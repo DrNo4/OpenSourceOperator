@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenSourceOperator — Dustfall Range</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ff8226' d='M1 26 11 6h6L7 26zm10 0L21 6h6L17 26zm10 0L31 6v12l-4 8Z'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <svg id="icons" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="rifle" viewBox="0 0 78 32">
+        <path
+          d="M1 11h16l5-3h19l1-2h2v2h17v3h11v-1h5v6h-5v-1H59v2H45l5 9-7 3-6-11h-5l-2 3h-5l-2 7h-6l3-12H12L3 22H1Z M25 17l-1 2h5l1-2zM24 3h12v4H24zM54 5h3v3h-3z"
+          fill-rule="evenodd"
+        />
+      </symbol>
+      <symbol id="fire" viewBox="0 0 36 36">
+        <path
+          d="M15 34C5 32 2 22 9 13c0 5 2 6 3 6C9 10 20 8 17 1c9 4 10 12 8 17 3-2 4-5 4-5 5 10 1 18-8 21 4-4 3-8 0-12 0 3-2 4-2 4 0-4-2-5-2-5 0 5-7 6-2 13Z"
+        />
+      </symbol>
+      <symbol id="blade" viewBox="0 0 36 36">
+        <path
+          d="m13 20 14-16 7-2-2 7-16 14-1-1 14-15-15 14zM8 16l12 12-4 1-4-4-6 7 1 1-4 1-2-2 1-4 1 1 7-6-4-4z"
+        />
+      </symbol>
+      <symbol id="dash" viewBox="0 0 38 32">
+        <path d="M10 4h7l8 12-14 12H3l15-12zm12 0h7l8 12-14 12h-8l15-12z" />
+      </symbol>
+      <symbol id="shield" viewBox="0 0 24 24">
+        <path d="m12 1 10 4v6c0 6-7 11-10 12C9 22 2 17 2 11V5z" />
+      </symbol>
+      <symbol id="skull" viewBox="0 0 24 24">
+        <path
+          fill-rule="evenodd"
+          d="M2 10a10 9 0 1 1 20 0v5l-4 2v5h-3v-3h-2v3h-2v-3H9v3H6v-5l-4-2zm3 0 5 1v3H6zm14 0-5 1v3h4z"
+        />
+      </symbol>
+      <symbol id="mouse" viewBox="0 0 20 26">
+        <rect x="2" y="1" width="16" height="24" rx="8" stroke="currentColor" stroke-width="2" fill="none" />
+        <rect x="8.6" y="5" width="2.8" height="6" rx="1.4" />
+      </symbol>
+    </svg>
+    <main id="game">
+      <canvas id="viewport" tabindex="0" aria-label="Dustfall combat range"></canvas>
+      <div id="hud">
+        <div class="brand"><i></i>OpenSource<span>Operator</span></div>
+        <div id="location">SANDBOX <b>/</b> DUSTFALL RANGE</div>
+        <div id="compass"><div id="ticks"></div></div>
+        <div id="stats">
+          <svg><use href="#skull" /></svg><span id="kills">00</span> <i></i><span id="fps">— FPS</span><i></i>
+          <button id="pause" aria-label="Pause and tune sandbox"><kbd>ESC</kbd><span>MENU</span></button>
+        </div>
+        <div id="markers"></div>
+        <div id="reticle"><i></i><i></i><i></i><i></i></div>
+        <div id="hit">✕</div>
+        <div id="damage"></div>
+        <div id="message"></div>
+        <div id="prompt">
+          <svg><use href="#mouse" /></svg>Click to play
+        </div>
+        <div id="vitals">
+          <div class="armor">
+            <svg><use href="#shield" /></svg><strong id="armor">50</strong>
+            <div class="meter"><div id="blue"></div></div>
+          </div>
+          <div class="health">
+            <b>+</b><strong id="health">100</strong>
+            <div class="meter"><div id="hp"></div></div>
+          </div>
+        </div>
+        <div id="kits">
+          <div class="slot chosen">
+            <span>1</span><svg><use href="#rifle" /></svg>
+          </div>
+          <div class="slot">
+            <span>2</span><svg><use href="#fire" /></svg>
+          </div>
+          <div class="slot">
+            <span>3</span><svg><use href="#blade" /></svg>
+          </div>
+          <div class="slot" id="rush">
+            <span>Q</span><svg><use href="#dash" /></svg><i></i>
+          </div>
+        </div>
+        <div id="help">
+          <div>Switch view <kbd>V</kbd></div>
+          <div>Grab / drop <kbd>F</kbd></div>
+          <div>Dash <kbd>Q</kbd></div>
+        </div>
+        <div id="readout">
+          <div id="gunName">VX-07 <span>/</span> RIFLE</div>
+          <div id="ammo"><strong>30</strong><span>/</span><b>∞</b></div>
+          <div id="mag"><div></div></div>
+        </div>
+      </div>
+      <section id="menu" hidden>
+        <div class="panel">
+          <header>
+            <div class="brand"><i></i>OpenSource<span>Operator</span></div>
+            <button id="resume">Resume <kbd>ESC</kbd></button>
+          </header>
+          <div class="columns">
+            <div>
+              <h2>Sandbox settings</h2>
+              <div id="sliders"></div>
+              <label
+                >Camera
+                <select id="view">
+                  <option>First person</option>
+                  <option>Third person</option>
+                </select></label
+              >
+              <label>Armor accent <input id="tint" type="color" value="#ff7824" /></label>
+              <label
+                >Render scale
+                <select id="quality">
+                  <option value="0.7">70%</option>
+                  <option value="1" selected>100%</option>
+                  <option value="1.5">150%</option>
+                </select></label
+              >
+              <button id="defaults">Restore defaults</button>
+            </div>
+            <div>
+              <h2>Range controls</h2>
+              <label>Hostile bots <input id="hostile" type="checkbox" /></label>
+              <label>Auto-respawn bots <input id="respawn" type="checkbox" checked /></label>
+              <label>Invulnerable <input id="god" type="checkbox" /></label>
+              <label>Show key hints <input id="hints" type="checkbox" checked /></label>
+              <div class="actions">
+                <button id="add">Add bot</button><button id="reset">Reset range</button>
+              </div>
+              <h2>Field guide</h2>
+              <dl>
+                <dt>Mouse / arrows</dt>
+                <dd>Look around</dd>
+                <dt>WASD / Shift / Space</dt>
+                <dd>Move / sprint / jump</dd>
+                <dt>1 / 2 / 3 · Wheel</dt>
+                <dd>Rifle / arc / blade</dd>
+                <dt>Left mouse</dt>
+                <dd>Fire / cast / slash</dd>
+                <dt>Right mouse</dt>
+                <dd>Aim / blast / guard</dd>
+                <dt>Q</dt>
+                <dd>Dash · blade rush</dd>
+                <dt>F / Left mouse</dt>
+                <dd>Grab or drop / throw</dd>
+                <dt>R / V</dt>
+                <dd>Reload / change view</dd>
+              </dl>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div id="loading">
+        <div class="brand"><i></i>OpenSource<span>Operator</span></div>
+        <div id="status">Preparing Dustfall Range</div>
+      </div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
