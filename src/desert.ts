@@ -13,41 +13,6 @@ export function desert(scene: T.Scene) {
   sun.shadow.radius = 2
   scene.add(sun, new T.HemisphereLight(0xc9e4ff, 0xffd2be, 1.55))
   scene.fog = new T.FogExp2(0xffe2c4, 0.0103)
-  // Render the sky once. The high-frequency cloud layers needn't run every frame.
-  const sky = new T.Mesh(
-    new T.SphereGeometry(180, 48, 24),
-    new T.ShaderMaterial({
-      side: T.BackSide,
-      depthWrite: false,
-      vertexShader: `varying vec3 dir;void main(){dir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-      fragmentShader: `
-      varying vec3 dir;
-      float hash(vec2 v){vec3 p=fract(vec3(v.xyx)*.1031);p+=dot(p,p.yzx+33.33);return fract((p.x+p.y)*p.z);}
-      float noise(vec2 p){
-        vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
-        return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
-      }
-      float cloud(vec2 p){
-        float a=.52,s=0.;
-        for(int i=0;i<7;i++){s+=noise(p)*a;p=mat2(1.6,-1.2,1.2,1.6)*p+2.3;a*=.5;}
-        return s;
-      }
-      void main(){
-        vec3 d=normalize(dir);
-        float h=max(0.,d.y);
-        float s=max(dot(d,normalize(vec3(-.84,.64,-.68))),0.);
-        vec3 col=mix(vec3(1.,.87,.69),vec3(.27,.64,.86),smoothstep(-.06,.38,h));
-        col=mix(col,vec3(.045,.29,.57),smoothstep(.24,.95,h));
-        vec2 p=d.xz/(h+.04)*1.45;
-        float g=cloud(p*vec2(.84,1.6));
-        col=mix(col,mix(vec3(.91,.9,.86),vec3(1.),smoothstep(.56,.69,g)),
-          smoothstep(.56,.75,g)*smoothstep(.0,.25,h)*.94);
-        col+=vec3(1.,.77,.48)*(.29*pow(s,5.)+.6*pow(s,70.)+1.1*pow(s,1200.));
-        gl_FragColor=vec4(pow(col,vec3(2.2)),1.);
-      }`,
-    }),
-  )
-  scene.add(sky)
   const rock = surface(0xffffff, 'sand', 3, 2)
   rock.vertexColors = true
   const cliffs = group(scene)
@@ -151,17 +116,56 @@ export function desert(scene: T.Scene) {
     }
   }
   bake(detail)
+  let skyTarget: T.WebGLCubeRenderTarget | undefined
+  // Render the sky into a cubemap (also re-invoked after WebGL context restoration).
   return (renderer: T.WebGLRenderer) => {
+    const prevTarget = skyTarget
+    const sky = new T.Mesh(
+      new T.SphereGeometry(180, 48, 24),
+      new T.ShaderMaterial({
+        side: T.BackSide,
+        depthWrite: false,
+        vertexShader: `varying vec3 dir;void main(){dir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+        fragmentShader: `
+      varying vec3 dir;
+      float hash(vec2 v){vec3 p=fract(vec3(v.xyx)*.1031);p+=dot(p,p.yzx+33.33);return fract((p.x+p.y)*p.z);}
+      float noise(vec2 p){
+        vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+        return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
+      }
+      float cloud(vec2 p){
+        float a=.52,s=0.;
+        for(int i=0;i<7;i++){s+=noise(p)*a;p=mat2(1.6,-1.2,1.2,1.6)*p+2.3;a*=.5;}
+        return s;
+      }
+      void main(){
+        vec3 d=normalize(dir);
+        float h=max(0.,d.y);
+        float s=max(dot(d,normalize(vec3(-.84,.64,-.68))),0.);
+        vec3 col=mix(vec3(1.,.87,.69),vec3(.27,.64,.86),smoothstep(-.06,.38,h));
+        col=mix(col,vec3(.045,.29,.57),smoothstep(.24,.95,h));
+        vec2 p=d.xz/(h+.04)*1.45;
+        float g=cloud(p*vec2(.84,1.6));
+        col=mix(col,mix(vec3(.91,.9,.86),vec3(1.),smoothstep(.56,.69,g)),
+          smoothstep(.56,.75,g)*smoothstep(.0,.25,h)*.94);
+        col+=vec3(1.,.77,.48)*(.29*pow(s,5.)+.6*pow(s,70.)+1.1*pow(s,1200.));
+        gl_FragColor=vec4(pow(col,vec3(2.2)),1.);
+      }`,
+      }),
+    )
     const target = new T.WebGLCubeRenderTarget(768, {
       generateMipmaps: true,
       minFilter: T.LinearMipmapLinearFilter,
       colorSpace: T.SRGBColorSpace,
+      depthBuffer: false,
     })
     const dome = new T.Scene()
     dome.add(sky)
     const camera = new T.CubeCamera(0.1, 220, target)
     camera.update(renderer, dome)
     scene.background = target.texture
+    skyTarget = target
+    prevTarget?.dispose()
     sky.geometry.dispose()
     sky.material.dispose()
   }

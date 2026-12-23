@@ -78,13 +78,6 @@ export type ZoneHit = {
   graceKill: boolean
 }
 
-type ObbDef = {
-  zone: Exclude<HitZone, 'vitals'>
-  parent: T.Object3D
-  center: [number, number, number]
-  half: [number, number, number]
-}
-
 // Local-space bounds aligned tightly to the procedural humanoid meshes in src/models.ts.
 // Vital heart/spine core inside `body` local space:
 export const VITAL_CORE_CENTER = new V(0, 0.28, 0.02)
@@ -93,9 +86,8 @@ export const VITAL_CORE_HALF = new V(0.11, 0.135, 0.19)
 const _inv = new T.Matrix4()
 const _ro = new V()
 const _rd = new V()
-const _nLocal = new V()
+const _nWorld = new V()
 const _pLocal = new V()
-const _qWorld = new T.Quaternion()
 
 function rayObb(
   origin: Vec,
@@ -108,62 +100,104 @@ function rayObb(
   hx: number,
   hy: number,
   hz: number,
-): { t: number; localPoint: Vec; normal: Vec } | null {
+): number {
   _inv.copy(parent.matrixWorld).invert()
   _ro.copy(origin).applyMatrix4(_inv)
-  // Transform direction vector without translation
+  // Transform direction vector without translation (humanoid parts are unit-scaled).
   _rd.copy(dir).transformDirection(_inv)
-  // Account for any scale on parent (our humanoid parts are unit-scaled, so transformDirection is exact).
   let tmin = 0
   let tmax = maxDist
   let hitAxis = -1
   let hitSign = 1
 
-  const mins = [cx - hx, cy - hy, cz - hz]
-  const maxs = [cx + hx, cy + hy, cz + hz]
-  const ros = [_ro.x, _ro.y, _ro.z]
-  const rds = [_rd.x, _rd.y, _rd.z]
-
-  for (let axis = 0; axis < 3; axis++) {
-    const o = ros[axis]
-    const d = rds[axis]
-    if (Math.abs(d) < 1e-7) {
-      if (o < mins[axis] || o > maxs[axis]) return null
-    } else {
-      let t1 = (mins[axis] - o) / d
-      let t2 = (maxs[axis] - o) / d
-      let sign = -1
-      if (t1 > t2) {
-        const tmp = t1
-        t1 = t2
-        t2 = tmp
-        sign = 1
-      }
-      if (t1 > tmin) {
-        tmin = t1
-        hitAxis = axis
-        hitSign = sign
-      }
-      if (t2 < tmax) tmax = t2
-      if (tmin > tmax) return null
+  // X slab
+  if (Math.abs(_rd.x) < 1e-7) {
+    if (_ro.x < cx - hx || _ro.x > cx + hx) return -1
+  } else {
+    let t1 = (cx - hx - _ro.x) / _rd.x
+    let t2 = (cx + hx - _ro.x) / _rd.x
+    let sign = -1
+    if (t1 > t2) {
+      const tmp = t1
+      t1 = t2
+      t2 = tmp
+      sign = 1
     }
+    if (t1 > tmin) {
+      tmin = t1
+      hitAxis = 0
+      hitSign = sign
+    }
+    if (t2 < tmax) tmax = t2
+    if (tmin > tmax) return -1
   }
-  if (tmin < 0 || tmin > maxDist) return null
+
+  // Y slab
+  if (Math.abs(_rd.y) < 1e-7) {
+    if (_ro.y < cy - hy || _ro.y > cy + hy) return -1
+  } else {
+    let t1 = (cy - hy - _ro.y) / _rd.y
+    let t2 = (cy + hy - _ro.y) / _rd.y
+    let sign = -1
+    if (t1 > t2) {
+      const tmp = t1
+      t1 = t2
+      t2 = tmp
+      sign = 1
+    }
+    if (t1 > tmin) {
+      tmin = t1
+      hitAxis = 1
+      hitSign = sign
+    }
+    if (t2 < tmax) tmax = t2
+    if (tmin > tmax) return -1
+  }
+
+  // Z slab
+  if (Math.abs(_rd.z) < 1e-7) {
+    if (_ro.z < cz - hz || _ro.z > cz + hz) return -1
+  } else {
+    let t1 = (cz - hz - _ro.z) / _rd.z
+    let t2 = (cz + hz - _ro.z) / _rd.z
+    let sign = -1
+    if (t1 > t2) {
+      const tmp = t1
+      t1 = t2
+      t2 = tmp
+      sign = 1
+    }
+    if (t1 > tmin) {
+      tmin = t1
+      hitAxis = 2
+      hitSign = sign
+    }
+    if (t2 < tmax) tmax = t2
+    if (tmin > tmax) return -1
+  }
+
+  if (tmin < 0 || tmin > maxDist) return -1
   _pLocal.copy(_ro).addScaledVector(_rd, tmin)
-  _nLocal.set(hitAxis === 0 ? hitSign : 0, hitAxis === 1 ? hitSign : 0, hitAxis === 2 ? hitSign : 0)
-  if (hitAxis === -1) _nLocal.copy(_rd).negate().normalize()
-  parent.getWorldQuaternion(_qWorld)
-  return {
-    t: tmin,
-    localPoint: _pLocal.clone(),
-    normal: _nLocal.clone().applyQuaternion(_qWorld).normalize(),
-  }
+  if (hitAxis === -1) _nWorld.copy(_rd).negate().normalize()
+  else _nWorld.set(hitAxis === 0 ? hitSign : 0, hitAxis === 1 ? hitSign : 0, hitAxis === 2 ? hitSign : 0)
+  _nWorld.transformDirection(parent.matrixWorld)
+  return tmin
 }
 
-function distToBox(p: Vec, c: Vec, h: Vec) {
-  const dx = Math.max(0, Math.abs(p.x - c.x) - h.x)
-  const dy = Math.max(0, Math.abs(p.y - c.y) - h.y)
-  const dz = Math.max(0, Math.abs(p.z - c.z) - h.z)
+function distToBoxCoords(
+  px: number,
+  py: number,
+  pz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  hx: number,
+  hy: number,
+  hz: number,
+) {
+  const dx = Math.max(0, Math.abs(px - cx) - hx)
+  const dy = Math.max(0, Math.abs(py - cy) - hy)
+  const dz = Math.max(0, Math.abs(pz - cz) - hz)
   return Math.hypot(dx, dy, dz)
 }
 
@@ -183,119 +217,147 @@ export function raycastAnatomy(
   vitalGrace: number,
   headGrace: number,
   penetratesLimb: boolean,
+  skipMatrixUpdate = false,
 ): ZoneHit | null {
-  rig.root.updateMatrixWorld(true)
+  if (!skipMatrixUpdate) rig.root.updateMatrixWorld(true)
 
-  const defs: ObbDef[] = []
+  let bestZone: HitZone | null = null
+  let bestDist = Infinity
+  let bestGrace = false
+  let bestLx = 0,
+    bestLy = 0,
+    bestLz = 0,
+    bestNx = 0,
+    bestNy = 0,
+    bestNz = 0
+
+  let vitalZone: HitZone | null = null
+  let vitalDist = Infinity
+  let vitalGraceHit = false
+  let vitalLx = 0,
+    vitalLy = 0,
+    vitalLz = 0,
+    vitalNx = 0,
+    vitalNy = 0,
+    vitalNz = 0
+
+  const record = (zone: HitZone, t: number, graceKill: boolean) => {
+    if (t < bestDist) {
+      bestZone = zone
+      bestDist = t
+      bestGrace = graceKill
+      bestLx = _pLocal.x
+      bestLy = _pLocal.y
+      bestLz = _pLocal.z
+      bestNx = _nWorld.x
+      bestNy = _nWorld.y
+      bestNz = _nWorld.z
+    }
+    if ((zone === 'head' || zone === 'vitals') && t < vitalDist) {
+      vitalZone = zone
+      vitalDist = t
+      vitalGraceHit = graceKill
+      vitalLx = _pLocal.x
+      vitalLy = _pLocal.y
+      vitalLz = _pLocal.z
+      vitalNx = _nWorld.x
+      vitalNy = _nWorld.y
+      vitalNz = _nWorld.z
+    }
+  }
+
+  // Test zones in exact [head, torso, armR, armL, legR, legL] order for stable tie-breaking.
   if (anatomy.headIntact) {
-    defs.push({
-      zone: 'head',
-      parent: rig.head,
-      center: [0, 0.19, 0.03],
-      half: [0.2 + headGrace, 0.21 + headGrace * 0.8, 0.2 + headGrace],
-    })
-  }
-  // Torso (chest + gut + pelvis)
-  defs.push({
-    zone: 'torso',
-    parent: rig.body,
-    center: [0, 0.14, 0.01],
-    half: [0.295, 0.355, 0.215],
-  })
-  if (!anatomy.severed.armR) {
-    defs.push({
-      zone: 'armR',
-      parent: rig.arms[0],
-      center: [0, -0.22, 0.14],
-      half: [0.145, 0.34, 0.28],
-    })
-  }
-  if (!anatomy.severed.armL) {
-    defs.push({
-      zone: 'armL',
-      parent: rig.arms[1],
-      center: [0, -0.22, 0.12],
-      half: [0.145, 0.34, 0.25],
-    })
-  }
-  if (!anatomy.severed.legR) {
-    defs.push({
-      zone: 'legR',
-      parent: rig.legs[0],
-      center: [0, -0.45, 0.02],
-      half: [0.14, 0.46, 0.17],
-    })
-  }
-  if (!anatomy.severed.legL) {
-    defs.push({
-      zone: 'legL',
-      parent: rig.legs[1],
-      center: [0, -0.45, 0.02],
-      half: [0.14, 0.46, 0.17],
-    })
-  }
-
-  const hits: ZoneHit[] = []
-  for (const def of defs) {
-    const res = rayObb(
+    const t = rayObb(
       origin,
       dir,
       maxDist,
-      def.parent,
-      def.center[0],
-      def.center[1],
-      def.center[2],
-      def.half[0],
-      def.half[1],
-      def.half[2],
+      rig.head,
+      0,
+      0.19,
+      0.03,
+      0.2 + headGrace,
+      0.21 + headGrace * 0.8,
+      0.2 + headGrace,
     )
-    if (!res) continue
-    let zone: HitZone = def.zone
-    let graceKill = false
+    if (t >= 0) {
+      const coreHeadDist = distToBoxCoords(_pLocal.x, _pLocal.y, _pLocal.z, 0, 0.19, 0.03, 0.2, 0.21, 0.2)
+      record('head', t, coreHeadDist > 0.005)
+    }
+  }
 
-    if (def.zone === 'head') {
-      // Check whether it hit true cranium or the caliber head-grace shell
-      const coreHeadDist = distToBox(res.localPoint, new V(0, 0.19, 0.03), new V(0.2, 0.21, 0.2))
-      graceKill = coreHeadDist > 0.005
-    } else if (def.zone === 'torso') {
-      // Evaluate distance to the vital heart/mediastinum core inside the torso!
-      // Sample along the ray segment through the torso so angled shots that pierce the core count!
-      const localRayDir = dir.clone().transformDirection(_inv.copy(rig.body.matrixWorld).invert()).normalize()
+  // Torso (chest + gut + pelvis)
+  {
+    const t = rayObb(origin, dir, maxDist, rig.body, 0, 0.14, 0.01, 0.295, 0.355, 0.215)
+    if (t >= 0) {
+      let zone: HitZone = 'torso'
+      let graceKill = false
+      // `_rd` already holds the normalized ray direction in `rig.body` local space from `rayObb`.
       let minCoreDist = Infinity
-      for (const s of [0, 0.09, 0.18, 0.27, 0.36]) {
-        const sample = res.localPoint.clone().addScaledVector(localRayDir, s)
-        const d = distToBox(sample, VITAL_CORE_CENTER, VITAL_CORE_HALF)
+      for (let stepIdx = 0; stepIdx < 5; stepIdx++) {
+        const s = stepIdx * 0.09
+        const d = distToBoxCoords(
+          _pLocal.x + _rd.x * s,
+          _pLocal.y + _rd.y * s,
+          _pLocal.z + _rd.z * s,
+          VITAL_CORE_CENTER.x,
+          VITAL_CORE_CENTER.y,
+          VITAL_CORE_CENTER.z,
+          VITAL_CORE_HALF.x,
+          VITAL_CORE_HALF.y,
+          VITAL_CORE_HALF.z,
+        )
         if (d < minCoreDist) minCoreDist = d
       }
       if (minCoreDist <= 0.001) {
         zone = 'vitals'
-        graceKill = false
       } else if (minCoreDist <= vitalGrace) {
         zone = 'vitals'
         graceKill = true
       }
+      record(zone, t, graceKill)
     }
-
-    hits.push({
-      zone,
-      distance: res.t,
-      point: origin.clone().addScaledVector(dir, res.t),
-      normal: res.normal,
-      localPoint: res.localPoint,
-      graceKill,
-    })
   }
 
-  if (!hits.length) return null
-  hits.sort((a, b) => a.distance - b.distance)
-
-  // High-caliber over-penetration: if the first hit is an arm, check if the shot also passes through head/vitals!
-  if (penetratesLimb && (hits[0].zone === 'armR' || hits[0].zone === 'armL')) {
-    const vitalBehind = hits.find((h) => h.zone === 'head' || h.zone === 'vitals')
-    if (vitalBehind) return vitalBehind
+  if (!anatomy.severed.armR) {
+    const t = rayObb(origin, dir, maxDist, rig.arms[0], 0, -0.22, 0.14, 0.145, 0.34, 0.28)
+    if (t >= 0) record('armR', t, false)
+  }
+  if (!anatomy.severed.armL) {
+    const t = rayObb(origin, dir, maxDist, rig.arms[1], 0, -0.22, 0.12, 0.145, 0.34, 0.25)
+    if (t >= 0) record('armL', t, false)
+  }
+  if (!anatomy.severed.legR) {
+    const t = rayObb(origin, dir, maxDist, rig.legs[0], 0, -0.45, 0.02, 0.14, 0.46, 0.17)
+    if (t >= 0) record('legR', t, false)
+  }
+  if (!anatomy.severed.legL) {
+    const t = rayObb(origin, dir, maxDist, rig.legs[1], 0, -0.45, 0.02, 0.14, 0.46, 0.17)
+    if (t >= 0) record('legL', t, false)
   }
 
-  return hits[0]
+  if (!bestZone) return null
+
+  // High-caliber over-penetration: if the first hit is an arm, resolve against the vital zone behind it!
+  if (penetratesLimb && (bestZone === 'armR' || bestZone === 'armL') && vitalZone) {
+    return {
+      zone: vitalZone,
+      distance: vitalDist,
+      point: origin.clone().addScaledVector(dir, vitalDist),
+      normal: new V(vitalNx, vitalNy, vitalNz),
+      localPoint: new V(vitalLx, vitalLy, vitalLz),
+      graceKill: vitalGraceHit,
+    }
+  }
+
+  return {
+    zone: bestZone,
+    distance: bestDist,
+    point: origin.clone().addScaledVector(dir, bestDist),
+    normal: new V(bestNx, bestNy, bestNz),
+    localPoint: new V(bestLx, bestLy, bestLz),
+    graceKill: bestGrace,
+  }
 }
 
 export function severedLegCount(a: AnatomyState) {

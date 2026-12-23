@@ -1,6 +1,17 @@
 import * as T from 'three'
 import { V, group } from './art'
-import { rifle, heavyRifle, shotgun, glow, spell, sword, breacherFist, humanoid, gauntlet } from './models'
+import {
+  rifle,
+  heavyRifle,
+  shotgun,
+  glow,
+  spell,
+  sword,
+  breacherFist,
+  humanoid,
+  disposeHumanoid,
+  gauntlet,
+} from './models'
 import type { Sandbox } from './sandbox'
 import type { ArchetypeId } from './archetypes'
 
@@ -17,25 +28,17 @@ export class View {
   blade = sword(false)
   katana = sword(true)
   breacher = breacherFist()
-  flashCarbine = glow(this.rifle.p, 0xffb029, 0, -0.11, -0.85, 0.5)
-  flashHeavy = glow(this.heavy.p, 0xff9a1a, 0, -0.15, -1.25, 0.85)
-  flashShotgun = glow(this.shotgun.p, 0xff7020, 0, -0.12, -0.88, 0.78)
-  operator = humanoid(false)
-  accent = -1
-  archetypeId: ArchetypeId | '' = ''
+  flashCarbine: T.Sprite
+  flashHeavy: T.Sprite
+  flashShotgun: T.Sprite
+  operator: ReturnType<typeof humanoid>
+  accent: number
+  archetypeId: ArchetypeId
   aim = 0
   guard = 0
   roll = 0
   weaponLight = new T.PointLight(0xff9a47, 0, 2.2)
-  thirdWeapons = [
-    rifle().p,
-    heavyRifle().p,
-    shotgun().p,
-    sword(false),
-    breacherFist(),
-    spell().p,
-    sword(true),
-  ]
+  thirdWeapons: T.Group[]
 
   constructor(private game: Sandbox) {
     this.scene.add(new T.HemisphereLight(0xe5f5ff, 0xffc193, 1.58))
@@ -44,6 +47,21 @@ export class View {
     const rim = new T.DirectionalLight(0xbddeff, 1.26)
     rim.position.set(2, 3, 2)
     this.scene.add(light, rim)
+
+    // Clone third-person weapon meshes BEFORE attaching first-person muzzle flashes and support hands.
+    this.thirdWeapons = [
+      this.rifle.p.clone(true),
+      this.heavy.p.clone(true),
+      this.shotgun.p.clone(true),
+      this.blade.clone(true),
+      this.breacher.clone(true),
+      this.magic.p.clone(true),
+      this.katana.clone(true),
+    ]
+
+    this.flashCarbine = glow(this.rifle.p, 0xffb029, 0, -0.11, -0.85, 0.5)
+    this.flashHeavy = glow(this.heavy.p, 0xff9a1a, 0, -0.15, -1.25, 0.85)
+    this.flashShotgun = glow(this.shotgun.p, 0xff7020, 0, -0.12, -0.88, 0.78)
 
     this.root.add(
       this.rifle.p,
@@ -69,7 +87,6 @@ export class View {
       grip.rotation.set(0.99, 0.22, -1.26)
     }
 
-    game.scene.add(this.operator.root)
     // Position third-person weapons on operator body/arm
     this.thirdWeapons[0].rotation.y = Math.PI
     this.thirdWeapons[0].position.set(-0.14, 0.23, 0.65)
@@ -81,11 +98,30 @@ export class View {
     this.thirdWeapons[4].position.set(0, -0.45, 0.44)
     this.thirdWeapons[5].position.set(0.37, 0.14, 0.6)
     this.thirdWeapons[6].position.set(0, -0.33, 0.42)
+
+    this.accent = parseInt(game.settings.tint.slice(1), 16)
+    this.archetypeId = game.archetype.id
+    this.operator = humanoid(false, this.accent, game.archetype)
+    this.attachThirdWeapons()
+    this.operator.root.visible = false
+    game.scene.add(this.operator.root)
+  }
+
+  private attachThirdWeapons() {
+    this.operator.body.add(
+      this.thirdWeapons[0],
+      this.thirdWeapons[1],
+      this.thirdWeapons[2],
+      this.thirdWeapons[5],
+    )
+    this.operator.arms[0].add(this.thirdWeapons[3], this.thirdWeapons[4], this.thirdWeapons[6])
   }
 
   resize() {
     const cfg = this.game.settings
-    this.camera.aspect = this.game.camera.aspect = innerWidth / innerHeight
+    const w = Math.max(1, innerWidth)
+    const h = Math.max(1, innerHeight)
+    this.camera.aspect = this.game.camera.aspect = w / h
     this.camera.fov = Math.max(71, (2 * Math.atan(0.87 / this.camera.aspect) * 180) / Math.PI)
     this.camera.updateProjectionMatrix()
     this.game.camera.fov = cfg.fov
@@ -96,17 +132,9 @@ export class View {
     const old = this.operator
     this.thirdWeapons.forEach((w) => w.removeFromParent())
     old.root.removeFromParent()
-    old.root.traverse((m) => {
-      if (m instanceof T.Mesh) m.geometry.dispose()
-    })
+    disposeHumanoid(old)
     this.operator = humanoid(false, tint, this.game.archetype)
-    this.operator.body.add(
-      this.thirdWeapons[0],
-      this.thirdWeapons[1],
-      this.thirdWeapons[2],
-      this.thirdWeapons[5],
-    )
-    this.operator.arms[0].add(this.thirdWeapons[3], this.thirdWeapons[4], this.thirdWeapons[6])
+    this.attachThirdWeapons()
     this.game.scene.add(this.operator.root)
   }
 
@@ -127,15 +155,18 @@ export class View {
     g.camera.fov = damp(g.camera.fov, targetFov, 15, dt)
     g.camera.updateProjectionMatrix()
 
-    const tint = parseInt(s.tint.slice(1), 16)
-    if (tint !== this.accent || g.archetype.id !== this.archetypeId) {
-      this.accent = tint
-      this.archetypeId = g.archetype.id
-      this.rebuildOperator(tint)
+    const showOperator = s.third && g.camera.position.distanceTo(g.eye) > 0.73
+    if (showOperator) {
+      const tint = parseInt(s.tint.slice(1), 16)
+      if (tint !== this.accent || g.archetype.id !== this.archetypeId) {
+        this.accent = tint
+        this.archetypeId = g.archetype.id
+        this.rebuildOperator(tint)
+      }
     }
 
     const o = this.operator
-    o.root.visible = s.third && g.camera.position.distanceTo(g.eye) > 0.73
+    o.root.visible = showOperator
     const swing = g.swing > 0 ? Math.sin((1 - g.swing / 0.38) * Math.PI) : 0
     const change = Math.max(0, g.switchTime / 0.22)
     const reloadDur = kit < 3 ? g.currentFirearm().reloadTime : 1.25
