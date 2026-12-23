@@ -1,60 +1,63 @@
-# OpenSourceOperator — Dustfall Range
+# Super Soldier — Dustfall Sandbox
 
-A single-player combat lab for desktop keyboard and mouse. No missions or progression yet.
+A single-player **Super Soldier** combat mechanics lab built on Dustfall Range (desktop keyboard and mouse). No levels or missions yet — designed to tune Bullet Time, locational vital-shot lethality, instant-clotting resilience, Soldier of Fortune–style gore/dismemberment, caliber aim grace, and playable Super Soldier classes.
+
+## Core Super Soldier Mechanics
+
+- **Instant-Clot Resilience (Vitals Only):** Both you and every enemy are Super Soldiers. Non-vital hits (arms, legs, outer torso) burst blood that **clots instantly**, leaving dark sealed wounds and brief stagger — with **zero bleedout** and no HP-chip attrition.
+- **Instant Vital Kills & Caliber Aim Grace:** Hitting an enemy's **head** or **center-mass heart/sternum core** drops them immediately. Higher-caliber weapons (like the `.50 BMG K-50 Kodiak`) create a wider hydrostatic shock cavity, giving visibly larger aim grace around the heart core and over-penetrating arms.
+- **Soldier of Fortune Gore & Dismemberment:** Limbs and heads are modular anatomical hitboxes. Repeated light hits or a single heavy/shotgun blast severs arms and legs into physics-driven tumbling pieces with exposed bone/clot stumps, expanding clotted blood pools, exit wall splatters, and collapsing corpses. Dismembered Super Soldiers refuse to die — missing their weapon arm they draw a backup left-arm sidearm (or berserk-charge if both arms are gone); missing legs they limp or brace low and keep shooting until you hit their vitals.
+- **Bullet Time Reflexes (`E` or Middle Mouse):** Slows world time, physics, enemies, projectiles, and gore sprays while keeping your movement and aim razor-fast. Tactical vital-zone optics highlight enemy heads and heart cores scaled live to your current weapon's caliber vital grace. Vital kills refund Focus.
+- **Playable Super Soldier Classes (`C` or Esc Menu):**
+  - **Vanguard** *(Tactical Soldier)* — Balanced Bullet Time, crisp optics, Rift Monoblade.
+  - **Juggernaut** *(Heavy Breacher)* — +35% caliber vital grace, massive dismemberment/gore force, low recoil, Titan Shock Fist & seismic slam.
+  - **Arc-Soldier** *(Bio-Electric Ops)* — Electrified rounds that sear clots and convulse enemies, vital kills arc stun nearby targets, Arc Conduit bolt & nova blast.
+  - **Reaper** *(Reflex Assassin)* — Deepest Bullet Time (0.15x), fastest movement/dash, Phantom Katana that cleanly decapitates and reflects enemy rounds.
 
 ## Play on another computer
 
-**Easiest:** open the hosted build in a desktop browser:
-
-https://drno4.github.io/OpenSourceOperator/
-
-**Offline file:** clone the repo, then open `docs/index.html` in Chrome, Chromium, Edge, or Firefox. No Node install is needed for that file.
-
-```bash
-git clone https://github.com/DrNo4/OpenSourceOperator.git
-cd OpenSourceOperator
-```
+**Offline file:** open `docs/index.html` in Chrome, Chromium, Edge, or Firefox. No Node install is needed.
 
 **From source:** Node 22.12+ is required.
 
 ```bash
-git clone https://github.com/DrNo4/OpenSourceOperator.git
-cd OpenSourceOperator
 npm ci
 npm run dev
 ```
 
-Then open the local URL Vite prints. Click the range to capture the mouse.
+Then open the local URL Vite prints and click the range to capture the mouse.
 
 ## First playtest
 
-1. Start with the passive targets. Walk, sprint and jump; use **V** to compare the same movements through both cameras. Check the FPS counter at your usual window size.
-2. Shoot the bots, then shoot a barrel. Walk up to a crate, look at it, press **F** and left-click to throw it. Try the arc blast beside a stack.
-3. Switch to the blade, line up a bot about eight meters away and press **Q** to rush and strike. Repeat with a wall in the way.
-4. Press **Esc** and enable **Hostile bots**. Try defending with the blade, then switching to the rifle while moving. Enable **Invulnerable** for uninterrupted practice.
+1. Use the **VX-07 Carbine (`1`)** to shoot an enemy's arm or leg — watch the wound spray, clot instantly, sever on follow-up shots, and notice they refuse to bleed out.
+2. Press **`E`** for **Bullet Time** to reveal enemy vital optics, then switch between **`1` (5.56mm VX-07)** and **`2` (.50 Cal K-50 Kodiak)** to watch the heart-core vital-grace halo expand — test an upper-chest edge shot with both calibers.
+3. Switch to **`3` (SG-12 12-Gauge Shotgun)** at close range to shred limbs and heads in slow motion.
+4. Press **`C`** (or press **`Esc`**) to cycle through **Vanguard**, **Juggernaut**, **Arc-Soldier**, and **Reaper**, testing their Bullet Time flavor, gore/impact adaptation, and Slot **`4`** signature kits.
+5. Press **`Esc`** to enable **Hostile bots** and live-tune **Bullet time scale**, **Vital grace mult**, **Gore intensity**, and **Vital zone optics**.
 
 | Control | Action |
 | --- | --- |
 | Mouse / arrows | Look |
 | WASD / Shift / Space | Move / sprint / jump |
-| 1 / 2 / 3 or wheel | Rifle / arc magic / blade |
-| Left mouse | Fire / cast a bolt / slash |
-| Right mouse | Aim down sights / radial blast / guard against frontal shots |
-| R | Reload rifle |
-| Q | Directional dash, or forward rush with a blade strike |
-| F / left mouse | Grab or drop a nearby prop / throw a held prop |
+| E / Middle mouse | Toggle Bullet Time |
+| 1 / 2 / 3 / 4 or wheel | VX-07 (5.56mm) / K-50 (.50 Cal) / SG-12 (12ga) / Signature kit |
+| C | Cycle Super Soldier class |
+| Left mouse | Fire / strike / cast |
+| Right mouse | Aim down sights / seismic slam or arc nova / blade guard |
+| R | Reload firearm |
+| Q | Directional dash, or forward melee rush |
+| F / Left mouse | Grab or drop a nearby prop / throw a held prop |
 | V | First person / third person |
 | Esc | Pause, tune or resume |
-
-Settings apply for this session. **Reset range** restores the original targets, props and player while keeping your tuning. **Restore defaults** resets tuning. The armor accent is visible in third person. Try reducing render scale if the FPS counter drops.
 
 ## Development
 
 Use Node 22.12+ and `npm ci`. Run `npm run dev` for the Vite development server, `npm run build` to type-check and regenerate the portable HTML, `cp dist/index.html docs/index.html` to refresh the playable copy, and `npm test` for the browser and simulation tests. Set `CHROMIUM_PATH` if Chromium isn't at `/usr/bin/chromium`. After building, `OFFLINE=1 npm test` exercises the portable file as well as the development simulation. `CAPTURE=1` saves test screenshots.
 
-- `src/sandbox.ts`: gameplay defaults, 60 Hz Rapier simulation, damage and bot behavior.
-- `src/main.ts`, `src/view.ts`: input, interpolation, cameras and first/third-person animation.
-- `src/range.ts`, `src/desert.ts`, `src/models.ts`, `src/art.ts`: procedural environment, equipment, characters and materials.
-- `src/hud.ts`, `src/style.css`, `src/effects.ts`: controls, HUD, sound and hit feedback.
-
-The range uses simple local steering for bots, not mission AI or navigation meshes. It is a stylized rendering and interaction baseline, not a benchmark for a future large world. The portable build embeds third-party notices for Three.js, Rapier and the Barlow fonts.
+- `src/sandbox.ts`: Super Soldier 60 Hz dual-timescale simulation, locational ballistics, Bullet Time, and resilient dismembered bot AI.
+- `src/anatomy.ts`: exact articulated OBB hitboxes, hydrostatic-shock vital grace math, instant-clot state, and stance drop.
+- `src/gore.ts`: Soldier of Fortune pooled arterial sprays, gibs/bone/armor chunks, physics-driven severed limbs, clotted blood pools, and on-body wound seals.
+- `src/archetypes.ts`, `src/weapons.ts`: playable Super Soldier classes and firearm caliber definitions.
+- `src/main.ts`, `src/view.ts`: input, interpolation, cameras, and first/third-person viewmodels.
+- `src/range.ts`, `src/desert.ts`, `src/models.ts`, `src/art.ts`: procedural environment, firearms, articulated humanoids, and materials.
+- `src/hud.ts`, `src/style.css`, `src/effects.ts`: HUD, sandbox tuning controls, Bullet Time pitch-shifted sound, and hit feedback.

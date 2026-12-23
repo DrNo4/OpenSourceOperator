@@ -1,5 +1,7 @@
 import * as T from 'three'
 import { V, bake, beam, box, cylinder, decal, group, label, lit, mesh, texture, type Paint } from './art'
+import type { ArchetypeSpec } from './archetypes'
+import { VITAL_CORE_CENTER } from './anatomy'
 
 const dark = 0x131923,
   metal = 0x35414c,
@@ -8,8 +10,15 @@ const dark = 0x131923,
   glove = 0x252934,
   white = 0xd9d7cc
 const amber = 0xff731c,
+  brass = 0xd8a848,
+  shellRed = 0xb82222,
+  meatDark = 0x4b070b,
+  meatBright = 0xa81116,
+  boneCol = 0xe8dfc9,
   ice = lit(0x73faff),
-  hot = lit(0xff3912)
+  hot = lit(0xff3912),
+  crimsonLit = lit(0xff3852),
+  goldLit = lit(0xffb52e)
 const steel = new T.MeshStandardMaterial({ color: 0x303941, roughness: 0.48, metalness: 0.28 })
 const halo = texture(128, 128, (c) => {
   const grad = c.createRadialGradient(64, 64, 0, 64, 64, 64)
@@ -20,6 +29,7 @@ const halo = texture(128, 128, (c) => {
   c.fillStyle = grad
   c.fillRect(0, 0, 128, 128)
 })
+
 export function glow(p: T.Object3D, color: number, x: number, y: number, z: number, size: number) {
   const m = new T.Sprite(
     new T.SpriteMaterial({
@@ -35,10 +45,12 @@ export function glow(p: T.Object3D, color: number, x: number, y: number, z: numb
   p.add(m)
   return m
 }
+
 function tube(p: T.Object3D, color: Paint, z: number, r: number, l: number, x = 0, y = 0) {
   return cylinder(p, color, x, y, z, r, l, 16).rotateX(Math.PI / 2)
 }
 
+// Slot 1: VX-07 5.56mm Carbine — tight vital grace precision rifle.
 // The optic's aperture is at the local origin, for a true sight picture when aiming.
 export function rifle() {
   const p = new T.Group()
@@ -114,13 +126,126 @@ export function rifle() {
   return { p, dot }
 }
 
-export function gauntlet(parent: T.Group, open: boolean) {
+// Slot 2: K-50 KODIAK (.50 BMG Heavy Anti-Materiel DMR) — huge vital grace & 1-shot dismemberment!
+export function heavyRifle() {
+  const p = new T.Group()
+  const gun = group(p, 0, -0.2, 0)
+  // Chunky machined heavy receiver & upper rail
+  box(gun, dark, 0, 0.01, 0.06, 0.185, 0.165, 0.62, 0.02)
+  box(gun, steel, 0, 0.04, -0.34, 0.16, 0.115, 0.56, 0.018)
+  box(gun, black, 0, -0.04, -0.34, 0.14, 0.065, 0.54, 0.01)
+  // Heavy fluted .50 barrel + angular twin-baffle muzzle brake
+  tube(gun, steel, -0.82, 0.042, 0.52, 0, 0.03)
+  tube(gun, black, -0.66, 0.056, 0.12, 0, 0.03)
+  box(gun, dark, 0, 0.03, -1.14, 0.135, 0.092, 0.22, 0.012)
+  for (const s of [-1, 1]) {
+    // Muzzle brake vent baffles
+    for (let i = 0; i < 3; i++) {
+      box(gun, black, s * 0.064, 0.03, -1.07 - i * 0.062, 0.018, 0.062, 0.028)
+    }
+    // Side receiver ribs & brass .50 BMG accent plates
+    box(gun, edge, s * 0.095, 0.022, 0.05, 0.016, 0.064, 0.44, 0.006)
+    box(gun, brass, s * 0.098, -0.03, -0.08, 0.014, 0.042, 0.11, 0.004)
+    for (let i = 0; i < 6; i++) {
+      box(gun, black, s * 0.082, 0.04, -0.58 + i * 0.062, 0.01, 0.054, 0.036, 0.002)
+    }
+    // Folding bipod legs tucked along lower handguard
+    tube(gun, metal, -0.44, 0.018, 0.34, s * 0.086, -0.045)
+  }
+  // Charging handle on right side
+  cylinder(gun, brass, 0.125, 0.035, 0.12, 0.014, 0.065, 8).rotation.z = Math.PI / 2
+  // Wide heavy straight .50 box magazine & grip
+  box(gun, metal, 0, -0.175, -0.11, 0.132, 0.23, 0.21, 0.014)
+  box(gun, brass, 0, -0.265, -0.11, 0.138, 0.03, 0.215, 0.006)
+  box(gun, black, 0, -0.155, 0.19, 0.094, 0.2, 0.115, 0.012).rotation.x = -0.22
+  // Heavy recoil-pad stock
+  box(gun, dark, 0, 0.0, 0.48, 0.162, 0.172, 0.34, 0.022)
+  box(gun, amber, 0, 0.04, 0.39, 0.168, 0.09, 0.038, 0.01)
+  // Top rail
+  box(gun, black, 0, 0.095, -0.08, 0.09, 0.024, 0.98)
+  // Heavy combat optic hood centered at (0,0,0) for crystal-clear ADS!
+  box(p, black, 0, -0.072, 0, 0.196, 0.068, 0.26, 0.01)
+  box(p, metal, 0, -0.052, 0, 0.172, 0.048, 0.21, 0.01)
+  for (const s of [-1, 1]) {
+    box(p, dark, s * 0.08, 0.01, 0, 0.026, 0.112, 0.195, 0.007)
+    box(p, steel, s * 0.062, 0.068, 0, 0.024, 0.056, 0.195, 0.005).rotation.z = s * 0.75
+    box(p, brass, s * 0.085, 0.012, 0.096, 0.016, 0.06, 0.008)
+    cylinder(p, brass, s * 0.098, -0.012, 0.01, 0.028, 0.032, 14).rotation.z = Math.PI / 2
+  }
+  box(p, dark, 0, 0.084, 0, 0.102, 0.024, 0.198, 0.005)
+  box(p, amber, 0, 0.098, 0.04, 0.052, 0.014, 0.032, 0.004)
+  for (let i = 0; i < 4; i++) box(p, goldLit, -0.036 + i * 0.024, -0.055, 0.132, 0.014, 0.007, 0.005)
+  label(p, 'K-50', '#ffd27a', 0, -0.084, 0.133, 0.058, 0.016)
+  bake(p)
+  decal(
+    p,
+    new T.MeshBasicMaterial({ color: 0xffb84d, opacity: 0.1, transparent: true, depthWrite: false }),
+    0,
+    0.016,
+    -0.025,
+    0.142,
+    0.104,
+  )
+  const dot = mesh(p, new T.RingGeometry(0.013, 0.0155, 24), goldLit, 0, 0.012, -0.02)
+  mesh(dot, new T.CircleGeometry(0.003, 12), lit(0xff5216))
+  glow(dot, 0xff9a1a, 0, 0, 0, 0.034)
+  return { p, dot }
+}
+
+// Slot 3: SG-12 SHREDDER (12-Gauge Combat Shotgun) — brutal close-quarters dismemberment & gore!
+export function shotgun() {
+  const p = new T.Group()
+  const gun = group(p, 0, -0.175, 0)
+  // Wide chunky shotgun receiver
+  box(gun, steel, 0, 0.006, 0.04, 0.175, 0.15, 0.46, 0.02)
+  box(gun, black, 0, -0.045, 0.08, 0.155, 0.105, 0.38, 0.014)
+  // Upper heavy barrel + perforated heatshield + lower tube magazine
+  tube(gun, dark, -0.49, 0.046, 0.64, 0, 0.035)
+  tube(gun, steel, -0.78, 0.054, 0.1, 0, 0.035)
+  tube(gun, metal, -0.45, 0.038, 0.58, 0, -0.038)
+  tube(gun, amber, -0.74, 0.042, 0.035, 0, -0.038)
+  // Heatshield shroud & tactical ribbed pump forend
+  box(gun, metal, 0, 0.052, -0.37, 0.112, 0.048, 0.42, 0.012)
+  box(gun, black, 0, -0.042, -0.39, 0.142, 0.095, 0.28, 0.016)
+  for (let i = 0; i < 6; i++) {
+    box(gun, dark, 0, -0.042, -0.5 + i * 0.044, 0.152, 0.1, 0.018, 0.005)
+  }
+  // Iconic side-saddle shell rack holding 5 bright red brass-capped 12-gauge shells!
+  for (const s of [-1, 1]) {
+    box(gun, black, s * 0.092, 0.01, -0.02, 0.016, 0.072, 0.24, 0.004)
+    if (s === -1) {
+      for (let i = 0; i < 5; i++) {
+        const z = -0.1 + i * 0.042
+        cylinder(gun, shellRed, -0.106, 0.014, z, 0.014, 0.062, 10)
+        cylinder(gun, brass, -0.106, -0.022, z, 0.0148, 0.02, 10)
+      }
+    }
+  }
+  // Angled shotgun pistol grip & heavy tactical buttstock
+  box(gun, black, 0, -0.135, 0.2, 0.092, 0.185, 0.11, 0.014).rotation.x = -0.3
+  box(gun, dark, 0, -0.012, 0.41, 0.145, 0.15, 0.28, 0.022)
+  box(gun, shellRed, 0, 0.016, 0.34, 0.152, 0.06, 0.028, 0.008)
+  // Wide ghost-ring reflex aperture at (0,0,0)
+  box(p, black, 0, -0.058, 0, 0.172, 0.056, 0.16, 0.008)
+  for (const s of [-1, 1]) {
+    box(p, steel, s * 0.068, 0.008, 0, 0.022, 0.088, 0.086, 0.006)
+    box(p, shellRed, s * 0.072, 0.018, 0.045, 0.012, 0.032, 0.006)
+  }
+  box(p, steel, 0, 0.056, 0, 0.152, 0.02, 0.086, 0.005)
+  label(p, 'SG-12', '#ff6454', 0, -0.068, 0.084, 0.056, 0.015)
+  bake(p)
+  const dot = mesh(p, new T.RingGeometry(0.022, 0.0255, 24), hot, 0, 0.01, -0.02)
+  glow(dot, 0xff3c16, 0, 0, 0, 0.042)
+  return { p, dot }
+}
+
+export function gauntlet(parent: T.Group, open: boolean, trimColor: number = amber) {
   const p = group(parent)
   const arm = group(p, 0, -0.018, 0.21)
   tube(arm, dark, 0.124, 0.091, 0.34)
   tube(arm, steel, 0.026, 0.099, 0.219)
   tube(arm, black, -0.051, 0.103, 0.045)
-  tube(arm, amber, -0.087, 0.088, 0.019)
+  tube(arm, trimColor, -0.087, 0.088, 0.019)
   tube(arm, glove, -0.123, 0.074, 0.093)
   for (const s of [-1, 1]) box(arm, metal, s * 0.065, 0.04, 0.034, 0.052, 0.101, 0.196, 0.016)
   box(arm, metal, 0, 0.077, 0.003, 0.116, 0.053, 0.146, 0.014)
@@ -138,9 +263,10 @@ export function gauntlet(parent: T.Group, open: boolean) {
   box(p, dark, 0.109, 0.072, -0.025, 0.05, 0.06, 0.072, 0.014).rotation.x = 0.79
   return bake(p)
 }
+
 export function spell() {
   const p = new T.Group()
-  const hand = gauntlet(p, true)
+  const hand = gauntlet(p, true, 0x28d8ff)
   hand.rotation.z = 0.3
   const orb = group(p, 0.027, 0.238, -0.071)
   mesh(orb, new T.IcosahedronGeometry(0.073, 1), lit(0xd3ffff))
@@ -173,74 +299,277 @@ export function spell() {
   orb.add(light)
   return { p, orb }
 }
-export function sword() {
+
+export function breacherFist() {
   const p = new T.Group()
-  cylinder(p, black, 0, -0.168, 0, 0.047, 0.34)
-  for (let i = 0; i < 8; i++) cylinder(p, metal, 0, -0.038 - i * 0.038, 0, 0.049, 0.016)
-  box(p, steel, 0, 0, 0, 0.37, 0.064, 0.093, 0.014)
+  // Heavy armored hydraulic ram gauntlet
+  const arm = group(p, 0, -0.02, 0.24)
+  tube(arm, dark, 0.14, 0.115, 0.38)
+  box(arm, steel, 0, 0.06, 0.02, 0.22, 0.14, 0.32, 0.022)
+  box(arm, amber, 0, 0.125, -0.02, 0.15, 0.036, 0.22, 0.008)
   for (const s of [-1, 1]) {
-    box(p, amber, s * 0.12, 0, 0, 0.046, 0.067, 0.098, 0.006)
-    box(p, metal, s * 0.193, 0.038, 0, 0.049, 0.129, 0.087, 0.009).rotation.z = -s * 0.51
+    cylinder(arm, brass, s * 0.11, 0.02, -0.03, 0.022, 0.26, 8).rotation.x = Math.PI / 2
+    box(arm, metal, s * 0.11, -0.02, 0.08, 0.06, 0.13, 0.22, 0.014)
   }
-  box(p, edge, 0, 0.53, 0, 0.145, 1.06, 0.044, 0.011)
-  box(p, steel, 0.012, 0.56, 0.018, 0.103, 1.05, 0.023)
-  box(p, ice, -0.062, 0.536, 0, 0.014, 1.041, 0.047)
-  box(p, ice, -0.004, 0.593, 0.032, 0.009, 0.97, 0.005)
-  for (let i = 0; i < 4; i++)
-    box(p, amber, 0.027, 0.119 + i * 0.039, 0.033, 0.03, 0.012, 0.006).rotation.z = 0.32
-  cylinder(p, edge, 0, 1.165, 0, 0.078, 0.22, 4, 0.001).scale.z = 0.35
-  beam(p, ice, new V(-0.061, 1.05, 0.01), new V(0, 1.27, 0.001), 0.007)
+  // Oversized kinetic impact knuckle block
+  box(p, dark, 0, 0.02, -0.05, 0.24, 0.19, 0.22, 0.032)
+  box(p, steel, 0, 0.03, -0.14, 0.26, 0.16, 0.09, 0.02)
+  for (let i = 0; i < 4; i++) {
+    box(p, goldLit, -0.09 + i * 0.06, 0.04, -0.19, 0.036, 0.085, 0.025, 0.006)
+  }
   bake(p)
-  glow(p, 0x00d3ff, -0.04, 0.18, 0.034, 0.27)
+  glow(p, 0xffaa24, 0, 0.04, -0.2, 0.42)
   return p
 }
 
-export function humanoid(enemy: boolean, tint = 0xf27719) {
+export function sword(crimson = false) {
+  const p = new T.Group()
+  const edgeGlow = crimson ? crimsonLit : ice
+  const guardAccent = crimson ? 0xff384c : amber
+  cylinder(p, black, 0, -0.168, 0, 0.047, 0.34)
+  for (let i = 0; i < 8; i++) cylinder(p, metal, 0, -0.038 - i * 0.038, 0, 0.049, 0.016)
+  box(p, steel, 0, 0, 0, crimson ? 0.28 : 0.37, 0.064, 0.093, 0.014)
+  for (const s of [-1, 1]) {
+    box(p, guardAccent, s * (crimson ? 0.095 : 0.12), 0, 0, 0.046, 0.067, 0.098, 0.006)
+    box(p, metal, s * (crimson ? 0.15 : 0.193), 0.038, 0, 0.049, 0.129, 0.087, 0.009).rotation.z = -s * 0.51
+  }
+  const len = crimson ? 1.18 : 1.06
+  box(p, crimson ? dark : edge, 0, len * 0.5, 0, crimson ? 0.115 : 0.145, len, 0.04, 0.01)
+  box(p, steel, 0.012, len * 0.52, 0.018, 0.088, len - 0.01, 0.022)
+  box(p, edgeGlow, crimson ? -0.052 : -0.062, len * 0.51, 0, 0.014, len - 0.02, 0.045)
+  box(p, edgeGlow, -0.004, len * 0.55, 0.03, 0.009, len - 0.09, 0.005)
+  for (let i = 0; i < 4; i++)
+    box(p, guardAccent, 0.027, 0.119 + i * 0.039, 0.033, 0.03, 0.012, 0.006).rotation.z = 0.32
+  cylinder(p, crimson ? dark : edge, 0, len + 0.105, 0, 0.072, 0.22, 4, 0.001).scale.z = 0.35
+  beam(p, edgeGlow, new V(crimson ? -0.05 : -0.061, len - 0.01, 0.01), new V(0, len + 0.21, 0.001), 0.007)
+  bake(p)
+  glow(p, crimson ? 0xff2848 : 0x00d3ff, -0.04, 0.18, 0.034, 0.3)
+  return p
+}
+
+function makeStump(
+  parent: T.Object3D,
+  x: number,
+  y: number,
+  z: number,
+  r: number,
+  dir: 'up' | 'down' | 'side',
+  sideSign = 1,
+) {
+  const g = group(parent, x, y, z)
+  const meat = new T.MeshLambertMaterial({ color: meatBright })
+  const clot = new T.MeshLambertMaterial({ color: meatDark })
+  const bone = new T.MeshLambertMaterial({ color: boneCol })
+  if (dir === 'up') {
+    cylinder(g, meat, 0, 0.02, 0, r, 0.055, 10)
+    cylinder(g, clot, 0, 0.05, 0, r * 0.88, 0.025, 10)
+    cylinder(g, bone, 0, 0.065, 0, r * 0.34, 0.07, 8)
+  } else if (dir === 'down') {
+    cylinder(g, meat, 0, -0.03, 0, r, 0.06, 10)
+    cylinder(g, clot, 0, -0.06, 0, r * 0.88, 0.03, 10)
+    cylinder(g, bone, 0, -0.08, 0, r * 0.34, 0.08, 8)
+  } else {
+    cylinder(g, meat, 0, 0, 0, r, 0.06, 10).rotation.z = Math.PI / 2
+    cylinder(g, clot, sideSign * 0.035, 0, 0, r * 0.88, 0.028, 10).rotation.z = Math.PI / 2
+    cylinder(g, bone, sideSign * 0.055, 0, 0, r * 0.32, 0.075, 8).rotation.z = Math.PI / 2
+  }
+  bake(g)
+  g.visible = false
+  return g
+}
+
+export type HumanoidRig = {
+  root: T.Group
+  body: T.Group
+  head: T.Group
+  legs: [T.Group, T.Group]
+  arms: [T.Group, T.Group]
+  stumps: {
+    head: T.Group
+    armR: T.Group
+    armL: T.Group
+    legR: T.Group
+    legL: T.Group
+  }
+  openChest: T.Group
+  leftBlaster: T.Group
+  vitalOverlay: {
+    head: T.Mesh
+    heart: T.Mesh
+    graceRing: T.Mesh
+  }
+}
+
+export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeSpec): HumanoidRig {
   const root = new T.Group()
-  const suit = enemy ? 0xddd9cd : 0x48545c
+  const suit = enemy ? 0xddd9cd : (archetype?.suitColor ?? 0x48545c)
   const accent = enemy ? 0xcb3922 : tint
+  const visorMat = enemy ? hot : lit(archetype?.visorColor ?? 0x73faff)
+  const silhouette = enemy ? 'tactical' : (archetype?.silhouette ?? 'tactical')
+
   const body = group(root, 0, 1.09, 0)
   const chest = group(body)
   box(chest, dark, 0, 0.108, 0, 0.44, 0.51, 0.304, 0.07)
   for (let i = 0; i < 3; i++) box(chest, metal, 0, -0.058 + i * 0.082, 0.027, 0.456, 0.052, 0.32, 0.015)
-  box(chest, suit, 0, 0.299, 0, 0.584, 0.323, 0.394, 0.061)
+  box(
+    chest,
+    suit,
+    0,
+    0.299,
+    0,
+    silhouette === 'heavy' ? 0.65 : 0.584,
+    0.323,
+    silhouette === 'heavy' ? 0.44 : 0.394,
+    0.061,
+  )
   box(chest, metal, 0, 0.312, 0.155, 0.368, 0.227, 0.14, 0.028)
   box(chest, dark, 0, 0.33, 0.231, 0.216, 0.057, 0.014)
-  box(chest, enemy ? hot : ice, 0, 0.33, 0.242, 0.174, 0.024, 0.01)
-  box(chest, black, 0, 0.51, 0, 0.21, 0.17, 0.21, 0.03)
-  box(chest, suit, 0, 0.687, 0.027, 0.379, 0.367, 0.365, 0.072)
-  box(chest, dark, 0, 0.66, 0.128, 0.384, 0.225, 0.238, 0.047)
-  box(chest, enemy ? hot : ice, 0, 0.688, 0.25, 0.298, 0.052, 0.022, 0.009)
-  box(chest, metal, 0, 0.557, 0.162, 0.196, 0.104, 0.158, 0.016)
-  box(chest, accent, 0, 0.85, 0.027, 0.13, 0.046, 0.226, 0.012)
+  // Vital heart-core chest indicator (serves as clear visual cue for the super-soldier center-mass vital!)
+  box(chest, visorMat, 0, 0.31, 0.242, 0.174, 0.036, 0.012)
+  if (enemy) {
+    box(chest, accent, 0, 0.25, 0.235, 0.085, 0.085, 0.014, 0.008)
+  }
+  box(chest, black, 0, 0.48, 0, 0.21, 0.12, 0.21, 0.03)
   box(chest, metal, 0, 0.241, -0.243, 0.456, 0.56, 0.224, 0.034)
   box(chest, accent, 0, 0.312, -0.362, 0.344, 0.081, 0.026)
   box(chest, dark, 0, -0.125, 0, 0.51, 0.18, 0.349, 0.042)
+
+  // Archetype-specific third-person torso armor details
   if (!enemy) {
-    box(chest, black, 0, 0.683, -0.155, 0.371, 0.073, 0.049, 0.012)
-    box(chest, accent, 0, 0.683, -0.184, 0.127, 0.027, 0.018)
     box(chest, dark, 0, 0.096, -0.353, 0.31, 0.214, 0.029, 0.016)
     for (let i = 0; i < 4; i++) box(chest, edge, 0, 0.029 + i * 0.045, -0.372, 0.26, 0.016, 0.016)
     for (let i = 0; i < 3; i++)
       box(chest, white, -0.058 + i * 0.058, 0.312, -0.381, 0.031, 0.06, 0.013).rotation.z = 0.42
     for (const s of [-1, 1]) {
-      box(chest, black, s * 0.193, 0.669, 0, 0.046, 0.187, 0.156, 0.015)
-      box(chest, metal, s * 0.21, 0.669, 0, 0.051, 0.125, 0.108, 0.015)
       box(chest, black, s * 0.217, 0.22, -0.24, 0.067, 0.465, 0.228, 0.013)
       box(chest, edge, s * 0.165, 0.428, -0.351, 0.055, 0.086, 0.052, 0.009)
       box(chest, metal, s * 0.179, -0.115, -0.198, 0.146, 0.176, 0.114, 0.017)
       box(chest, edge, s * 0.179, -0.075, -0.249, 0.132, 0.044, 0.02)
     }
-    cylinder(chest, black, 0.201, 0.556, -0.218, 0.012, 0.296, 6)
+    if (silhouette === 'heavy') {
+      // Juggernaut collar blast shield & heavy dorsal reactor pack
+      box(chest, suit, 0, 0.48, -0.08, 0.48, 0.15, 0.34, 0.03)
+      box(chest, accent, 0, 0.49, -0.26, 0.4, 0.1, 0.06, 0.014)
+      for (const s of [-1, 1]) box(chest, metal, s * 0.26, 0.44, -0.28, 0.14, 0.34, 0.24, 0.022)
+    } else if (silhouette === 'conduit') {
+      // Arc-Soldier glowing twin bio-capacitor coils on back
+      for (const s of [-1, 1]) {
+        cylinder(chest, dark, s * 0.13, 0.3, -0.38, 0.055, 0.44, 10)
+        cylinder(chest, visorMat, s * 0.13, 0.3, -0.38, 0.062, 0.14, 10)
+        cylinder(chest, visorMat, s * 0.13, 0.47, -0.38, 0.042, 0.08, 10)
+      }
+    } else if (silhouette === 'stealth') {
+      // Reaper angled jump thrusters & crimson spine strip
+      for (const s of [-1, 1]) {
+        box(chest, dark, s * 0.17, 0.36, -0.36, 0.11, 0.28, 0.12, 0.02).rotation.z = s * -0.24
+        box(chest, visorMat, s * 0.17, 0.22, -0.39, 0.05, 0.05, 0.05)
+      }
+      box(chest, visorMat, 0, 0.24, -0.37, 0.04, 0.38, 0.025)
+    } else {
+      cylinder(chest, black, 0.201, 0.556, -0.218, 0.012, 0.296, 6)
+    }
   }
-  const legs: T.Group[] = [],
-    arms: T.Group[] = []
+  bake(chest)
+
+  // Separate articulated HEAD group mounted at (0, 0.50, 0) on body — severable / poppable!
+  const head = group(body, 0, 0.5, 0)
+  box(head, suit, 0, 0.187, 0.027, 0.379, 0.367, 0.365, 0.072)
+  box(head, dark, 0, 0.16, 0.128, 0.384, 0.225, 0.238, 0.047)
+  box(head, visorMat, 0, 0.188, 0.25, 0.298, 0.052, 0.022, 0.009)
+  box(head, metal, 0, 0.057, 0.162, 0.196, 0.104, 0.158, 0.016)
+  box(head, accent, 0, 0.35, 0.027, 0.13, 0.046, 0.226, 0.012)
+  if (!enemy) {
+    box(head, black, 0, 0.183, -0.155, 0.371, 0.073, 0.049, 0.012)
+    box(head, accent, 0, 0.183, -0.184, 0.127, 0.027, 0.018)
+    for (const s of [-1, 1]) {
+      box(head, black, s * 0.193, 0.169, 0, 0.046, 0.187, 0.156, 0.015)
+      box(head, metal, s * 0.21, 0.169, 0, 0.051, 0.125, 0.108, 0.015)
+    }
+    if (silhouette === 'stealth') {
+      // Reaper swept twin ear-fins
+      for (const s of [-1, 1]) {
+        box(head, accent, s * 0.19, 0.32, -0.08, 0.032, 0.16, 0.18, 0.008).rotation.x = -0.45
+      }
+    } else if (silhouette === 'heavy') {
+      // Juggernaut heavy brow plate
+      box(head, metal, 0, 0.28, 0.18, 0.39, 0.09, 0.14, 0.02)
+    } else if (silhouette === 'conduit') {
+      // Arc-Soldier glowing halo crest
+      box(head, visorMat, 0, 0.37, 0.03, 0.055, 0.055, 0.29, 0.01)
+    }
+  }
+  bake(head)
+  if (enemy) glow(head, 0xff2818, 0, 0.18, 0.287, 0.55)
+
+  // Ruptured chest cavity revealed on lethal center-mass vital kill
+  const openChest = group(body, 0, 0.29, 0.17)
+  box(openChest, meatDark, 0, 0, 0.01, 0.26, 0.24, 0.14, 0.02)
+  box(openChest, meatBright, 0, 0, 0.06, 0.19, 0.17, 0.07, 0.015)
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      box(openChest, boneCol, s * 0.095, -0.06 + i * 0.06, 0.085, 0.075, 0.018, 0.025).rotation.z = s * 0.25
+    }
+  }
+  bake(openChest)
+  openChest.visible = false
+
+  // Severed stumps (hidden until each respective part is blown off!)
+  const stumps = {
+    head: makeStump(body, 0, 0.5, 0, 0.11, 'up'),
+    armR: makeStump(body, -0.3, 0.36, 0, 0.095, 'side', -1),
+    armL: makeStump(body, 0.3, 0.36, 0, 0.095, 'side', 1),
+    legR: makeStump(root, -0.154, 0.9, 0, 0.105, 'down'),
+    legL: makeStump(root, 0.154, 0.9, 0, 0.105, 'down'),
+  }
+
+  // Bullet-Time / Tactical Vital-Zone Highlight Overlays (head + heart core + caliber grace ring!)
+  const vitalMatHead = new T.MeshBasicMaterial({
+    color: 0xff3b24,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.65,
+    depthTest: false,
+  })
+  const vitalMatHeart = new T.MeshBasicMaterial({
+    color: 0xffa624,
+    transparent: true,
+    opacity: 0.42,
+    depthTest: false,
+  })
+  const vitalMatGrace = new T.MeshBasicMaterial({
+    color: 0xffe26a,
+    transparent: true,
+    opacity: 0.55,
+    side: T.DoubleSide,
+    depthTest: false,
+  })
+  const vitalHead = new T.Mesh(new T.BoxGeometry(0.41, 0.41, 0.41), vitalMatHead)
+  vitalHead.position.set(0, 0.19, 0.03)
+  vitalHead.visible = false
+  vitalHead.renderOrder = 20
+  head.add(vitalHead)
+
+  const vitalHeart = new T.Mesh(new T.OctahedronGeometry(0.115, 0), vitalMatHeart)
+  vitalHeart.position.copy(VITAL_CORE_CENTER)
+  vitalHeart.position.z += 0.12
+  vitalHeart.visible = false
+  vitalHeart.renderOrder = 20
+  body.add(vitalHeart)
+
+  const vitalGraceRing = new T.Mesh(new T.RingGeometry(0.86, 1.0, 28), vitalMatGrace)
+  vitalGraceRing.position.set(VITAL_CORE_CENTER.x, VITAL_CORE_CENTER.y, 0.265)
+  vitalGraceRing.visible = false
+  vitalGraceRing.renderOrder = 21
+  body.add(vitalGraceRing)
+
+  const legs: T.Group[] = []
+  const arms: T.Group[] = []
   for (const s of [-1, 1]) {
     const leg = group(root, s * 0.154, 0.922, 0)
     leg.rotation.z = s * 0.125
     box(leg, dark, 0, -0.397, 0, 0.191, 0.758, 0.206, 0.049)
-    box(leg, metal, 0, -0.196, 0.019, 0.24, 0.329, 0.265, 0.03)
-    box(leg, suit, 0, -0.597, 0.015, 0.221, 0.331, 0.268, 0.04)
+    box(leg, metal, 0, -0.196, 0.019, silhouette === 'heavy' ? 0.28 : 0.24, 0.329, 0.265, 0.03)
+    box(leg, suit, 0, -0.597, 0.015, silhouette === 'heavy' ? 0.26 : 0.221, 0.331, 0.268, 0.04)
     if (!enemy) {
       box(leg, dark, 0, -0.263, 0.018, 0.247, 0.045, 0.275)
       box(leg, metal, s * 0.117, -0.181, 0.028, 0.089, 0.253, 0.185, 0.025)
@@ -250,22 +579,54 @@ export function humanoid(enemy: boolean, tint = 0xf27719) {
     box(leg, dark, 0, -0.464, 0.142, 0.194, 0.204, 0.103, 0.029)
     box(leg, dark, 0, -0.831, 0.045, 0.247, 0.176, 0.399, 0.032)
     legs.push(bake(leg))
-    const arm = group(body, s * 0.361, 0.387, 0)
+
+    const arm = group(body, s * (silhouette === 'heavy' ? 0.41 : 0.361), 0.387, 0)
     box(arm, dark, 0, -0.176, 0, 0.187, 0.485, 0.217, 0.042)
-    box(arm, accent, 0, -0.038, 0, 0.253, 0.267, 0.315, 0.058)
+    box(
+      arm,
+      accent,
+      0,
+      -0.038,
+      0,
+      silhouette === 'heavy' ? 0.34 : 0.253,
+      silhouette === 'heavy' ? 0.33 : 0.267,
+      silhouette === 'heavy' ? 0.38 : 0.315,
+      0.058,
+    )
     box(arm, suit, 0, -0.104, 0.012, 0.259, 0.069, 0.308, 0.021)
     box(arm, suit, 0, -0.408, 0.138, 0.202, 0.222, 0.391, 0.043).rotation.x = 0.42
     box(arm, dark, 0, -0.477, 0.361, 0.191, 0.177, 0.182, 0.039)
     arms.push(bake(arm))
   }
+
+  // Backup wrist sidearm on enemy left arm (arms[1]) if their main weapon arm (arms[0]) is blown off!
+  const leftBlaster = group(arms[1])
   if (enemy) {
     const blaster = arms[0]
     box(blaster, black, 0, -0.346, 0.435, 0.182, 0.176, 0.527, 0.026)
     tube(blaster, metal, 0.72, 0.067, 0.147, 0, -0.346)
     tube(blaster, hot, 0.798, 0.048, 0.016, 0, -0.346)
     bake(blaster)
-    glow(body, 0xff2818, 0, 0.68, 0.287, 0.57)
+
+    box(leftBlaster, black, 0, -0.36, 0.44, 0.14, 0.13, 0.36, 0.02)
+    tube(leftBlaster, hot, 0.63, 0.038, 0.02, 0, -0.36)
+    bake(leftBlaster)
   }
-  bake(chest)
-  return { root, legs, arms, body }
+  leftBlaster.visible = false
+
+  return {
+    root,
+    body,
+    head,
+    legs: [legs[0], legs[1]],
+    arms: [arms[0], arms[1]],
+    stumps,
+    openChest,
+    leftBlaster,
+    vitalOverlay: {
+      head: vitalHead,
+      heart: vitalHeart,
+      graceRing: vitalGraceRing,
+    },
+  }
 }

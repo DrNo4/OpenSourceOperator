@@ -4,6 +4,8 @@ import { glow } from './models'
 
 export class AudioFX {
   volume = 0.65
+  // Scales pitch and tail length during Bullet Time for deep cinematic gunshots & impacts.
+  pitchScale = 1
   private ctx?: AudioContext
   private noise?: AudioBuffer
   start() {
@@ -15,13 +17,17 @@ export class AudioFX {
     }
     this.ctx.resume()
   }
-  play(start: number, end: number, seconds: number, gain: number, noise = false, delay = 0) {
+  play(start: number, end: number, seconds: number, gain: number, noise = false, delay = 0, raw = false) {
     const c = this.ctx
     if (!c || !this.volume) return
+    const p = raw ? 1 : this.pitchScale
+    const dur = raw ? seconds : seconds / Math.max(0.45, Math.sqrt(p))
+    const fStart = Math.max(20, start * p)
+    const fEnd = Math.max(20, end * p)
     const t = c.currentTime + delay,
       volume = c.createGain()
     volume.gain.setValueAtTime(gain * this.volume, t)
-    volume.gain.exponentialRampToValueAtTime(0.0001, t + seconds)
+    volume.gain.exponentialRampToValueAtTime(0.0001, t + dur)
     volume.connect(c.destination)
     const source = noise ? c.createBufferSource() : c.createOscillator()
     let param: AudioParam
@@ -35,13 +41,15 @@ export class AudioFX {
       param = source.frequency
       source.connect(volume)
     }
-    param.setValueAtTime(start, t)
-    param.exponentialRampToValueAtTime(end, t + seconds)
+    param.setValueAtTime(fStart, t)
+    param.exponentialRampToValueAtTime(fEnd, t + dur)
     source.start(t)
-    source.stop(t + seconds)
+    source.stop(t + dur)
   }
 }
+
 type Particle = { obj: T.Mesh; vel: Vec; ttl: number; max: number }
+
 export class Effects {
   audio = new AudioFX()
   private particles: Particle[] = []
@@ -86,7 +94,7 @@ export class Effects {
   }
   line(a: Vec, b: Vec, color: number, width = 0.012, time = 0.06) {
     const p = this.piece(a.clone().lerp(b, 0.5), color, time)
-    p.obj.scale.set(width, width, a.distanceTo(b))
+    p.obj.scale.set(width, width, Math.max(0.01, a.distanceTo(b)))
     p.obj.lookAt(b)
   }
   burst(pos: Vec, color: number, n = 12, speed = 4) {
