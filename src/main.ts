@@ -7,7 +7,7 @@ import { Sandbox, step } from './sandbox'
 import { View } from './view'
 
 async function start() {
-  await Promise.all([R.init(), document.fonts.load('900 240px "Barlow Condensed"')])
+  await Promise.all([R.init(), document.fonts?.load('900 240px "Barlow Condensed"').catch(() => undefined)])
   const canvas = el<HTMLCanvasElement>('viewport')
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
   renderer.shadowMap.enabled = true
@@ -15,29 +15,64 @@ async function start() {
   renderer.autoClear = false
   const scene = new T.Scene()
   const camera = new T.PerspectiveCamera(68, 1, 0.045, 210)
-  desert(scene)(renderer)
+  const bakeSky = desert(scene)
+  bakeSky(renderer)
   const g = new Sandbox(scene, camera)
   const view = new View(g)
+  let state: 'ready' | 'running' | 'paused' = 'ready'
+  let contextLost = false
+  let locked = false,
+    queuedFire = false
+  let rafId = 0
+  let last = performance.now(),
+    acc = 0,
+    frames = 0,
+    elapsed = 0,
+    wind = 0
+  const draw = () => {
+    if (contextLost) return
+    renderer.clear()
+    renderer.render(scene, camera)
+    if (view.root.visible) {
+      renderer.clearDepth()
+      renderer.render(view.scene, view.camera)
+    }
+  }
+  const stopLoop = () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId)
+      rafId = 0
+    }
+  }
+  const startLoop = () => {
+    if (rafId || state === 'paused' || document.hidden || contextLost) return
+    last = performance.now()
+    rafId = requestAnimationFrame(frame)
+  }
   const resize = () => {
+    const w = Math.max(1, innerWidth)
+    const h = Math.max(1, innerHeight)
     renderer.setPixelRatio(Math.min(devicePixelRatio, 1.6) * g.settings.quality)
-    renderer.setSize(innerWidth, innerHeight)
+    renderer.setSize(w, h)
     view.resize()
+    if (state === 'paused' && !contextLost) draw()
   }
   addEventListener('resize', resize)
   resize()
   const hud = new Hud(g, resize)
-  let state: 'ready' | 'running' | 'paused' = 'ready'
-  let locked = false,
-    queuedFire = false
   const pause = () => {
     state = 'paused'
+    stopLoop()
+    acc = frames = elapsed = 0
     g.release()
     queuedFire = false
     hud.prepare()
     el('menu').hidden = false
     el('hud').hidden = true
     canvas.style.cursor = 'default'
-    if (document.pointerLockElement) document.exitPointerLock()
+    try {
+      if (document.pointerLockElement) document.exitPointerLock()
+    } catch {}
   }
   const play = () => {
     state = 'running'
@@ -47,6 +82,7 @@ async function start() {
     canvas.focus()
     canvas.style.cursor = 'none'
     g.fx.audio.start()
+    startLoop()
     // Embedded browsers can deny mouse capture. Relative motion still works over the canvas.
     try {
       canvas.requestPointerLock()?.catch(() => g.say('Mouse capture unavailable · Esc for menu', 2))
@@ -57,9 +93,30 @@ async function start() {
   el('pause').onclick = pause
   el('resume').onclick = play
   document.addEventListener('pointerlockchange', () => {
+    const isLocked = document.pointerLockElement === canvas
+    if (isLocked && state !== 'running') {
+      locked = false
+      try {
+        document.exitPointerLock?.()
+      } catch {}
+      return
+    }
     const wasLocked = locked
-    locked = document.pointerLockElement === canvas
+    locked = isLocked
     if (wasLocked && !locked && state === 'running') pause()
+  })
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault()
+    contextLost = true
+    stopLoop()
+    if (state === 'running') pause()
+  })
+  canvas.addEventListener('webglcontextrestored', () => {
+    if (renderer.getContext().isContextLost()) return
+    contextLost = false
+    bakeSky(renderer)
+    resize()
+    if (state !== 'paused') startLoop()
   })
   canvas.oncontextmenu = (e) => e.preventDefault()
   canvas.onmousedown = (e) => {
@@ -105,16 +162,22 @@ async function start() {
   addEventListener('blur', () => {
     if (state === 'running') pause()
   })
-  let last = performance.now(),
-    acc = 0,
-    frames = 0,
-    elapsed = 0,
-    wind = 0
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (state === 'running') pause()
+      else {
+        stopLoop()
+        frames = elapsed = 0
+      }
+    } else {
+      startLoop()
+    }
+  })
   function frame(now: number) {
-    requestAnimationFrame(frame)
+    rafId = 0
     const dt = Math.max(0, (now - last) / 1000)
     last = now
-    if (state === 'paused') return
+    if (state === 'paused' || contextLost) return
     if (state === 'running') {
       acc += Math.min(dt, 0.15)
       while (acc >= step) {
@@ -126,23 +189,21 @@ async function start() {
         acc -= step
       }
     }
-    wind += dt * g.worldScale
+    wind += Math.min(dt, 0.1) * g.worldScale
     g.animateRange(wind)
     g.sync(acc / step)
     g.look(g.renderPosition)
     view.update(Math.min(dt, 0.1))
     hud.update()
-    renderer.clear()
-    renderer.render(scene, camera)
-    if (view.root.visible) {
-      renderer.clearDepth()
-      renderer.render(view.scene, view.camera)
-    }
+    draw()
     frames++
     elapsed += dt
     if (elapsed > 0.6) {
       el('fps').textContent = `${Math.round(frames / elapsed)} FPS`
       frames = elapsed = 0
+    }
+    if (!document.hidden) {
+      rafId = requestAnimationFrame(frame)
     }
   }
   frame(last)

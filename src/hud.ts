@@ -7,11 +7,12 @@ import { stanceDrop } from './anatomy'
 export function el<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id) as T
 }
-const meter = (id: string, n: number) => (el(id).style.width = Math.max(0, Math.min(100, n)) + '%')
 function text(id: string, value: string | number) {
   const node = el(id)
-  if (node.textContent !== String(value)) node.textContent = String(value)
+  const str = String(value)
+  if (node.textContent !== str) node.textContent = str
 }
+const clampPct = (n: number) => Math.max(0, Math.min(100, n)) + '%'
 
 const controls = [
   ['bulletTimeScale', 'Bullet time scale', 0.1, 0.6, 0.02],
@@ -30,6 +31,7 @@ const controls = [
 const input = (id: string) => el<HTMLInputElement>(id)
 const selectEl = (id: string) => el<HTMLSelectElement>(id)
 const checks = ['hostile', 'respawn', 'god', 'hints'] as const
+const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 
 const sigIcons = {
   blade: '#blade',
@@ -38,12 +40,83 @@ const sigIcons = {
   arc: '#fire',
 } as const
 
+const _mPos = new V()
+const _mDir = new V()
+const _mScreen = new V()
+
+type MarkerCache = {
+  hidden: boolean
+  x: number
+  y: number
+  clotting: boolean
+  limbs: [string, string, string, string]
+  limbEls: HTMLElement[]
+}
+
 export class Hud {
-  private ticks: HTMLDivElement[] = []
+  private ticks: { tick: HTMLDivElement; label: HTMLElement }[] = []
   private bucket = NaN
   private kit = -1
   private archId: ArchetypeId | '' = ''
   private slots = document.querySelectorAll('#kits .slot')
+  private markerCache = new WeakMap<HTMLDivElement, MarkerCache>()
+
+  // Cached HUD DOM nodes
+  private ticksEl = el('ticks')
+  private archNameEl = el('archName')
+  private archTagEl = el('archTag')
+  private healthEl = el('health')
+  private armorEl = el('armor')
+  private focusValEl = el('focusVal')
+  private hpEl = el('hp')
+  private blueEl = el('blue')
+  private focusBarEl = el('focusBar')
+  private killsEl = el('kills')
+  private btVigEl = el('btVignette')
+  private btSlotEl = el('btSlot')
+  private btSlotBar = el('btSlot').lastElementChild!
+  private damageEl = el('damage')
+  private hitEl = el('hit')
+  private calloutEl = el('callout')
+  private reticleEl = el('reticle')
+  private messageEl = el('message')
+  private helpEl = el('help')
+  private sigIconEl = el('sigIcon')
+  private gunNameEl = el('gunName')
+  private ammoEl = el('ammo')
+  private ammoValEl = el('ammo').firstElementChild as HTMLElement
+  private caliberTagEl = el('caliberTag')
+  private magEl = el('mag')
+  private magBar = el('mag').firstElementChild!
+  private rushBar = el('rush').lastElementChild!
+
+  // Dirty-check caches for per-frame DOM writes
+  private lastTicksTransform = ''
+  private lastHealth = ''
+  private lastArmor = ''
+  private lastFocus = ''
+  private lastKills = ''
+  private lastHpW = ''
+  private lastBlueW = ''
+  private lastFocusW = ''
+  private lastBtOpacity = ''
+  private lastBtShadow = ''
+  private lastBtActive: boolean | null = null
+  private lastBtSlotStyle = ''
+  private lastDamageBg = ''
+  private lastHitOpacity = ''
+  private lastHitColor = ''
+  private lastHitTransform = ''
+  private lastCalloutText = ''
+  private lastCalloutOpacity = ''
+  private lastCalloutClass = ''
+  private lastReticleHidden: boolean | null = null
+  private lastSpread = ''
+  private lastMessage = ''
+  private lastHelpHidden: boolean | null = null
+  private lastAmmoText = ''
+  private lastMagBarStyle = ''
+  private lastRushStyle = ''
 
   constructor(
     private g: Sandbox,
@@ -52,8 +125,12 @@ export class Hud {
     const s = g.settings
     for (let i = -15; i <= 15; i++) {
       const tick = document.createElement('div')
-      this.ticks.push(tick)
-      el('ticks').append(tick)
+      tick.style.left = i * 1.1 + 'rem'
+      const label = document.createElement('b')
+      label.hidden = true
+      tick.append(label)
+      this.ticks.push({ tick, label })
+      this.ticksEl.append(tick)
     }
     for (const [id, title, min, max, step] of controls) {
       const row = document.createElement('label')
@@ -118,83 +195,160 @@ export class Hud {
     const bucket = Math.floor(angle / 5)
     if (this.bucket !== bucket) {
       this.bucket = bucket
-      this.ticks.forEach((tick, i) => {
+      for (let i = 0; i < this.ticks.length; i++) {
+        const { tick, label } = this.ticks[i]
         const n = ((((bucket + i - 15) % 72) + 72) % 72) * 5
-        tick.style.left = (i - 15) * 1.1 + 'rem'
-        tick.className = n % 15 ? '' : 'major'
-        tick.innerHTML =
-          n % 15
-            ? ''
-            : `<b class="${n % 45 ? '' : 'cardinal'}">${n % 45 ? n : ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][n / 45]}</b>`
-      })
+        const major = n % 15 === 0
+        const nextTickClass = major ? 'major' : ''
+        if (tick.className !== nextTickClass) tick.className = nextTickClass
+        if (major) {
+          if (label.hidden) label.hidden = false
+          const isCardinal = n % 45 === 0
+          const nextLabelClass = isCardinal ? 'cardinal' : ''
+          if (label.className !== nextLabelClass) label.className = nextLabelClass
+          const nextLabelText = isCardinal ? cardinals[n / 45] : String(n)
+          if (label.textContent !== nextLabelText) label.textContent = nextLabelText
+        } else if (!label.hidden) {
+          label.hidden = true
+        }
+      }
     }
-    el('ticks').style.transform = `translateX(${-(angle / 5 - bucket) * 1.1}rem)`
+    const transform = `translateX(${-(angle / 5 - bucket) * 1.1}rem)`
+    if (transform !== this.lastTicksTransform) {
+      this.lastTicksTransform = transform
+      this.ticksEl.style.transform = transform
+    }
   }
 
   private markers() {
     const g = this.g
+    const vw = innerWidth
+    const vh = innerHeight
     for (const b of g.bots) {
       const m = b.marker
+      let cache = this.markerCache.get(m)
+      if (!cache) {
+        cache = {
+          hidden: m.hidden,
+          x: NaN,
+          y: NaN,
+          clotting: false,
+          limbs: ['', '', '', ''],
+          limbEls: Array.from(m.firstElementChild!.children) as HTMLElement[],
+        }
+        this.markerCache.set(m, cache)
+      }
+
+      if (!b.anatomy.alive) {
+        if (!cache.hidden) {
+          m.hidden = true
+          cache.hidden = true
+        }
+        continue
+      }
+
       const drop = stanceDrop(b.anatomy)
-      const p = b.model.root.position.clone().add(new V(0, 1.56 - drop * 0.2, 0))
-      const d = p.clone().sub(g.camera.position)
-      const screen = p
-        .clone()
-        .add(new V(0, 0.62, 0))
-        .project(g.camera)
-      m.hidden =
-        !b.anatomy.alive ||
-        screen.z > 1 ||
-        screen.z < 0 ||
-        Math.abs(screen.x) > 1 ||
-        Math.abs(screen.y) > 1 ||
-        g.ray(g.camera.position, d.clone().normalize(), d.length())?.collider !== b.collider
-      if (m.hidden) continue
-      m.style.left = (screen.x + 1) * 50 + '%'
-      m.style.top = (1 - screen.y) * 50 + '%'
-      m.classList.toggle('clotting', b.anatomy.clotFlash > 0)
-      const limbs = m.firstElementChild!.children
-      limbs[0].className = b.anatomy.severed.armR ? 'gone' : b.anatomy.limbs.armR < 100 ? 'hurt' : ''
-      limbs[1].className = b.anatomy.severed.armL ? 'gone' : b.anatomy.limbs.armL < 100 ? 'hurt' : ''
-      limbs[2].className = b.anatomy.severed.legR ? 'gone' : b.anatomy.limbs.legR < 100 ? 'hurt' : ''
-      limbs[3].className = b.anatomy.severed.legL ? 'gone' : b.anatomy.limbs.legL < 100 ? 'hurt' : ''
+      _mPos.copy(b.model.root.position)
+      _mPos.y += 1.56 - drop * 0.2
+      _mScreen.copy(_mPos)
+      _mScreen.y += 0.62
+      _mScreen.project(g.camera)
+
+      let hidden =
+        !Number.isFinite(_mScreen.x) ||
+        !Number.isFinite(_mScreen.y) ||
+        !Number.isFinite(_mScreen.z) ||
+        _mScreen.z > 1 ||
+        _mScreen.z < 0 ||
+        Math.abs(_mScreen.x) > 1 ||
+        Math.abs(_mScreen.y) > 1
+
+      if (!hidden) {
+        _mDir.copy(_mPos).sub(g.camera.position)
+        const dist = _mDir.length()
+        if (dist > 1e-6) {
+          _mDir.divideScalar(dist)
+          hidden = g.ray(g.camera.position, _mDir, dist)?.collider !== b.collider
+        }
+      }
+
+      if (hidden) {
+        if (!cache.hidden) {
+          m.hidden = true
+          cache.hidden = true
+        }
+        continue
+      }
+
+      if (cache.hidden) {
+        m.hidden = false
+        cache.hidden = false
+      }
+
+      const px = Math.round((_mScreen.x + 1) * 0.5 * vw * 2) / 2
+      const py = Math.round((1 - _mScreen.y) * 0.5 * vh * 2) / 2
+      if (px !== cache.x || py !== cache.y) {
+        cache.x = px
+        cache.y = py
+        m.style.transform = `translate3d(${px}px,${py}px,0) translate(-50%,-100%)`
+      }
+
+      const clotting = b.anatomy.clotFlash > 0
+      if (clotting !== cache.clotting) {
+        cache.clotting = clotting
+        m.classList.toggle('clotting', clotting)
+      }
+
+      const l0 = b.anatomy.severed.armR ? 'gone' : b.anatomy.limbs.armR < 100 ? 'hurt' : ''
+      const l1 = b.anatomy.severed.armL ? 'gone' : b.anatomy.limbs.armL < 100 ? 'hurt' : ''
+      const l2 = b.anatomy.severed.legR ? 'gone' : b.anatomy.limbs.legR < 100 ? 'hurt' : ''
+      const l3 = b.anatomy.severed.legL ? 'gone' : b.anatomy.limbs.legL < 100 ? 'hurt' : ''
+      if (cache.limbs[0] !== l0) cache.limbEls[0].className = cache.limbs[0] = l0
+      if (cache.limbs[1] !== l1) cache.limbEls[1].className = cache.limbs[1] = l1
+      if (cache.limbs[2] !== l2) cache.limbEls[2].className = cache.limbs[2] = l2
+      if (cache.limbs[3] !== l3) cache.limbEls[3].className = cache.limbs[3] = l3
     }
   }
 
   private refreshWeaponReadout() {
     const g = this.g
+    this.kit = g.kit
     const sig = g.archetype.signature
     for (let i = 0; i < 4; i++) this.slots[i].classList.toggle('chosen', i === g.kit)
-    el('sigIcon').setAttribute('href', sigIcons[sig])
+    this.sigIconEl.setAttribute('href', sigIcons[sig])
 
     if (g.kit < 3) {
       const gun = firearms[g.kit]
-      el('gunName').innerHTML = `${gun.code} <span>/</span> ${gun.role}`
-      el('ammo').innerHTML = '<strong></strong><span>/</span><b>∞</b>'
+      this.gunNameEl.innerHTML = `${gun.code} <span>/</span> ${gun.role}`
+      this.ammoEl.innerHTML = '<strong></strong><span>/</span><b>∞</b>'
+      this.magEl.style.setProperty('--pips', String(gun.magSize))
       const graceLabel =
         g.kit === 0
           ? `${gun.caliber} · TIGHT VITALS`
           : g.kit === 1
             ? `${gun.caliber} · WIDE SHOCK GRACE`
             : `${gun.caliber} · LIMB SHREDDER`
-      text('caliberTag', graceLabel)
+      if (this.caliberTagEl.textContent !== graceLabel) this.caliberTagEl.textContent = graceLabel
     } else {
       const meta = signatureMeta[sig]
-      el('gunName').innerHTML = `${meta.code} <span>/</span> ${meta.role}`
-      el('ammo').innerHTML = meta.usesEnergy
+      this.gunNameEl.innerHTML = `${meta.code} <span>/</span> ${meta.role}`
+      this.ammoEl.innerHTML = meta.usesEnergy
         ? '<strong></strong><span>/</span><b>100</b>'
         : '<strong>∞</strong>'
-      text(
-        'caliberTag',
+      this.magEl.style.setProperty('--pips', meta.usesEnergy ? '10' : '1')
+      const sigLabel =
         sig === 'katana'
           ? 'RAZOR CLEAVE · DEFLECTS ROUNDS'
           : sig === 'breacher'
             ? 'KINETIC RAM · SEISMIC SLAM'
             : sig === 'arc'
               ? 'BIO-ARC BOLT · NOVA BLAST'
-              : 'MONOBLADE · GUARD & RUSH',
-      )
+              : 'MONOBLADE · GUARD & RUSH'
+      if (this.caliberTagEl.textContent !== sigLabel) this.caliberTagEl.textContent = sigLabel
     }
+    this.ammoValEl = this.ammoEl.firstElementChild as HTMLElement
+    this.lastAmmoText = ''
+    this.lastMagBarStyle = ''
   }
 
   update() {
@@ -206,59 +360,92 @@ export class Hud {
     // Archetype badge & CSS accent
     if (this.archId !== arch.id) {
       this.archId = arch.id
-      text('archName', arch.name.toUpperCase())
-      text('archTag', arch.tag)
+      this.archNameEl.textContent = arch.name.toUpperCase()
+      this.archTagEl.textContent = arch.tag
       document.documentElement.style.setProperty('--arch', arch.accentHex)
+      this.btVigEl.style.background = `radial-gradient(ellipse 68% 72% at 50% 50%, transparent 46%, ${arch.btTint} 100%)`
+      this.lastBtShadow = ''
+      this.refreshWeaponReadout()
+    } else if (this.kit !== g.kit) {
       this.refreshWeaponReadout()
     }
 
     // Vitals & Focus (Bullet Time)
-    text('health', Math.ceil(g.health))
-    text('armor', Math.ceil(g.armor))
-    text('focusVal', Math.floor(g.focus))
-    meter('hp', g.health)
-    meter('blue', (g.armor / arch.maxArmor) * 100)
-    meter('focusBar', (g.focus / arch.btMaxFocus) * 100)
-    text('kills', String(g.kills).padStart(2, '0'))
+    const healthStr = String(Math.ceil(g.health))
+    if (healthStr !== this.lastHealth) this.healthEl.textContent = this.lastHealth = healthStr
+    const armorStr = String(Math.ceil(g.armor))
+    if (armorStr !== this.lastArmor) this.armorEl.textContent = this.lastArmor = armorStr
+    const focusStr = String(Math.floor(g.focus))
+    if (focusStr !== this.lastFocus) this.focusValEl.textContent = this.lastFocus = focusStr
+    const hpW = clampPct(g.health)
+    if (hpW !== this.lastHpW) this.hpEl.style.width = this.lastHpW = hpW
+    const blueW = clampPct((g.armor / arch.maxArmor) * 100)
+    if (blueW !== this.lastBlueW) this.blueEl.style.width = this.lastBlueW = blueW
+    const focusW = clampPct((g.focus / arch.btMaxFocus) * 100)
+    if (focusW !== this.lastFocusW) this.focusBarEl.style.width = this.lastFocusW = focusW
+    const killsStr = String(g.kills).padStart(2, '0')
+    if (killsStr !== this.lastKills) this.killsEl.textContent = this.lastKills = killsStr
 
     // Bullet Time screen vignette & E slot indicator
-    const btVig = el('btVignette')
     if (g.bulletTimeBlend > 0.01) {
-      btVig.style.opacity = String(g.bulletTimeBlend)
-      btVig.style.background = `radial-gradient(ellipse 68% 72% at 50% 50%, transparent 46%, ${arch.btTint} 100%)`
-      btVig.style.boxShadow = `inset 0 0 ${Math.round(g.bulletTimeBlend * 44)}px ${arch.btTint}`
-    } else {
-      btVig.style.opacity = '0'
+      const btOp = String(g.bulletTimeBlend)
+      if (btOp !== this.lastBtOpacity) this.btVigEl.style.opacity = this.lastBtOpacity = btOp
+      const btShadow = `inset 0 0 ${Math.round(g.bulletTimeBlend * 44)}px ${arch.btTint}`
+      if (btShadow !== this.lastBtShadow) this.btVigEl.style.boxShadow = this.lastBtShadow = btShadow
+    } else if (this.lastBtOpacity !== '0') {
+      this.btVigEl.style.opacity = this.lastBtOpacity = '0'
     }
-    el('btSlot').classList.toggle('active', g.bulletTime)
-    el('btSlot').lastElementChild!.setAttribute(
-      'style',
-      `width:${Math.max(0, (g.focus / arch.btMaxFocus) * 100)}%`,
-    )
+    if (this.lastBtActive !== g.bulletTime) {
+      this.lastBtActive = g.bulletTime
+      this.btSlotEl.classList.toggle('active', g.bulletTime)
+    }
+    const btSlotStyle = `width:${Math.max(0, (g.focus / arch.btMaxFocus) * 100)}%`
+    if (btSlotStyle !== this.lastBtSlotStyle) {
+      this.lastBtSlotStyle = btSlotStyle
+      this.btSlotBar.setAttribute('style', btSlotStyle)
+    }
 
-    el('damage').style.background =
+    const damageBg =
       g.damage > 0 ? `radial-gradient(transparent 36%,rgba(235,21,7,${g.damage * 1.8}))` : 'none'
+    if (damageBg !== this.lastDamageBg) this.damageEl.style.background = this.lastDamageBg = damageBg
 
     // Hitmarker & anatomical callout
-    el('hit').style.opacity = String(Math.max(0, g.hit * 8))
-    el('hit').style.color = g.lethal ? '#ff4028' : 'white'
-    el('hit').style.transform = `translate(-50%, -50%) scale(${g.lethal ? 1.25 : 1})`
+    const hitOp = String(Math.max(0, g.hit * 8))
+    if (hitOp !== this.lastHitOpacity) this.hitEl.style.opacity = this.lastHitOpacity = hitOp
+    const hitCol = g.lethal ? '#ff4028' : 'white'
+    if (hitCol !== this.lastHitColor) this.hitEl.style.color = this.lastHitColor = hitCol
+    const hitTr = `translate(-50%, -50%) scale(${g.lethal ? 1.25 : 1})`
+    if (hitTr !== this.lastHitTransform) this.hitEl.style.transform = this.lastHitTransform = hitTr
 
-    const callout = el('callout')
     if (g.hitCalloutTimer > 0 && g.hitCallout) {
-      text('callout', g.hitCallout)
-      callout.style.opacity = String(Math.min(1, g.hitCalloutTimer * 2.2))
-      callout.className = g.lethal ? (g.hitGrace ? 'vital grace' : 'vital') : 'clot'
-    } else {
-      callout.style.opacity = '0'
+      if (g.hitCallout !== this.lastCalloutText) {
+        this.calloutEl.textContent = this.lastCalloutText = g.hitCallout
+      }
+      const callOp = String(Math.min(1, g.hitCalloutTimer * 2.2))
+      if (callOp !== this.lastCalloutOpacity) {
+        this.calloutEl.style.opacity = this.lastCalloutOpacity = callOp
+      }
+      const callCls = g.lethal ? (g.hitGrace ? 'vital grace' : 'vital') : 'clot'
+      if (callCls !== this.lastCalloutClass) {
+        this.calloutEl.className = this.lastCalloutClass = callCls
+      }
+    } else if (this.lastCalloutOpacity !== '0') {
+      this.calloutEl.style.opacity = this.lastCalloutOpacity = '0'
     }
 
-    el('reticle').hidden = g.aiming && g.camera.position.distanceTo(g.eye) < 0.73
-    const spreadPx = g.kit === 2 ? 12 + g.kick * 8 : g.kick * 7 + g.motion * 3
-    el('reticle').style.setProperty('--spread', `${spreadPx}px`)
+    const reticleHidden = g.aiming && g.camera.position.distanceTo(g.eye) < 0.73
+    if (reticleHidden !== this.lastReticleHidden) {
+      this.lastReticleHidden = reticleHidden
+      this.reticleEl.hidden = reticleHidden
+    }
+    const rawSpread = g.kit === 2 ? 12 + g.kick * 8 : g.kick * 7 + g.motion * 3
+    const spread = `${Math.round(rawSpread * 20) / 20}px`
+    if (spread !== this.lastSpread) {
+      this.lastSpread = spread
+      this.reticleEl.style.setProperty('--spread', spread)
+    }
 
-    text(
-      'message',
+    const msg =
       g.notice > 0
         ? g.message
         : g.held
@@ -269,44 +456,46 @@ export class Hud {
               ? 'Guarding'
               : g.bulletTime
                 ? `BULLET TIME  ·  ${Math.round(g.worldScale * 100)}%`
-                : '',
-    )
-    el('help').hidden = !g.settings.hints
+                : ''
+    if (msg !== this.lastMessage) this.messageEl.textContent = this.lastMessage = msg
 
-    if (this.kit !== g.kit) {
-      this.kit = g.kit
-      this.refreshWeaponReadout()
+    const helpHidden = !g.settings.hints
+    if (helpHidden !== this.lastHelpHidden) {
+      this.lastHelpHidden = helpHidden
+      this.helpEl.hidden = helpHidden
     }
 
     const sigMeta = signatureMeta[arch.signature]
-    const magEl = el('mag')
     if (g.kit < 3) {
       const gun = firearms[g.kit]
-      magEl.style.setProperty('--pips', String(gun.magSize))
-      el('ammo').firstElementChild!.textContent = String(g.mags[g.kit])
-      magEl.firstElementChild!.setAttribute(
-        'style',
-        `width:${(g.mags[g.kit] / gun.magSize) * 100}%;background:${g.kit === 1 ? '#ffc044' : g.kit === 2 ? '#ff5844' : 'var(--orange)'}`,
-      )
+      const ammoStr = String(g.mags[g.kit])
+      if (ammoStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = ammoStr
+      const magStyle = `width:${(g.mags[g.kit] / gun.magSize) * 100}%;background:${g.kit === 1 ? '#ffc044' : g.kit === 2 ? '#ff5844' : 'var(--orange)'}`
+      if (magStyle !== this.lastMagBarStyle) {
+        this.lastMagBarStyle = magStyle
+        this.magBar.setAttribute('style', magStyle)
+      }
     } else if (sigMeta.usesEnergy) {
-      magEl.style.setProperty('--pips', '10')
-      el('ammo').firstElementChild!.textContent = String(Math.floor(g.mana))
-      magEl.firstElementChild!.setAttribute(
-        'style',
-        `width:${g.mana}%;background:${arch.signature === 'breacher' ? '#ffb020' : 'var(--ice)'}`,
-      )
+      const manaStr = String(Math.floor(g.mana))
+      if (manaStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = manaStr
+      const magStyle = `width:${g.mana}%;background:${arch.signature === 'breacher' ? '#ffb020' : 'var(--ice)'}`
+      if (magStyle !== this.lastMagBarStyle) {
+        this.lastMagBarStyle = magStyle
+        this.magBar.setAttribute('style', magStyle)
+      }
     } else {
-      magEl.style.setProperty('--pips', '1')
-      magEl.firstElementChild!.setAttribute(
-        'style',
-        `width:100%;background:${arch.signature === 'katana' ? '#ff384c' : 'var(--ice)'}`,
-      )
+      const magStyle = `width:100%;background:${arch.signature === 'katana' ? '#ff384c' : 'var(--ice)'}`
+      if (magStyle !== this.lastMagBarStyle) {
+        this.lastMagBarStyle = magStyle
+        this.magBar.setAttribute('style', magStyle)
+      }
     }
 
     const dashMax = arch.id === 'reaper' ? 1.2 : 1.6
-    el('rush').lastElementChild!.setAttribute(
-      'style',
-      `width:${100 - Math.max(0, g.cooldown / dashMax) * 100}%`,
-    )
+    const rushStyle = `width:${100 - Math.max(0, g.cooldown / dashMax) * 100}%`
+    if (rushStyle !== this.lastRushStyle) {
+      this.lastRushStyle = rushStyle
+      this.rushBar.setAttribute('style', rushStyle)
+    }
   }
 }

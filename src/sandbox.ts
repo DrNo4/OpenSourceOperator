@@ -2,7 +2,7 @@ import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
 import { V, type Vec, shadow } from './art'
 import { range, propModel } from './range'
-import { humanoid, type HumanoidRig } from './models'
+import { humanoid, disposeHumanoid, type HumanoidRig } from './models'
 import { Effects } from './effects'
 import { GoreSystem } from './gore'
 import { archetypeOrder, archetypes, type ArchetypeId, type ArchetypeSpec } from './archetypes'
@@ -181,6 +181,25 @@ export class Sandbox {
   private jumpBuffer = 0
   private grace = 0
   private geometry = new R.Ball(0.18)
+  private queryRay = new R.Ray(new V(), new V())
+  private matrixSynced = new Set<Bot>()
+  private _zeroVec = new V()
+  private _idQuat = new T.Quaternion()
+  private _invMat = new T.Matrix4()
+  private _syncPos = new V()
+  private _botPos = new V()
+  private _botTo = new V()
+  private _botDir = new V()
+  private _botMove = new V()
+  private _botMuzzle = new V()
+  private _botAim = new V()
+  private _botStrafe = new V()
+  private _botDest = new V()
+  private _projDir = new V()
+  private _projTrail = new V()
+  private _fireToBot = new V()
+  private _fireEnd = new V()
+  private _fireImpulse = new V()
 
   constructor(
     public scene: T.Scene,
@@ -368,9 +387,7 @@ export class Sandbox {
       this.world.removeRigidBody(b.body)
       this.scene.remove(b.model.root, b.shade)
       b.marker.remove()
-      b.model.root.traverse((m) => {
-        if (m instanceof T.Mesh) m.geometry.dispose()
-      })
+      disposeHumanoid(b.model)
       b.shade.geometry.dispose()
     }
     for (const p of this.props) {
@@ -392,6 +409,9 @@ export class Sandbox {
     this.player.setTranslation(spawn, true)
     this.previous.copy(spawn)
     this.velocity.setScalar(0)
+    this.rushing.setScalar(0)
+    this.held = undefined
+    this.aiming = this.guarding = false
     this.yaw = 0
     this.pitch = -0.012
     this.mags = [firearms[0].magSize, firearms[1].magSize, firearms[2].magSize]
@@ -436,20 +456,21 @@ export class Sandbox {
   }
 
   ray(pos: Vec, dir: Vec, len: number, ignore = this.player) {
-    return this.world.castRay(new R.Ray(pos, dir), len, true, undefined, undefined, undefined, ignore)
+    this.queryRay.origin = pos
+    this.queryRay.dir = dir
+    return this.world.castRay(this.queryRay, len, true, undefined, undefined, undefined, ignore)
   }
 
   private rayEnvironment(pos: Vec, dir: Vec, len: number) {
-    return this.world.castRayAndGetNormal(
-      new R.Ray(pos, dir),
-      len,
-      true,
-      undefined,
-      undefined,
-      undefined,
-      this.player,
-      (col) => !this.bots.some((b) => b.collider === col),
-    )
+    // Player and bots are the only kinematic bodies in the world.
+    this.queryRay.origin = pos
+    this.queryRay.dir = dir
+    return this.world.castRayAndGetNormal(this.queryRay, len, true, R.QueryFilterFlags.EXCLUDE_KINEMATIC)
+  }
+
+  private aimDirection() {
+    const dir = this.target.clone().sub(this.eye)
+    return dir.lengthSq() > 1e-8 ? dir.normalize() : this.forward.clone()
   }
 
   look(p = vec(this.player.translation())) {
@@ -540,7 +561,7 @@ export class Sandbox {
         this.held = undefined
         return
       }
-      const hit = this.ray(this.eye, this.target.clone().sub(this.eye).normalize(), 4.7)
+      const hit = this.ray(this.eye, this.aimDirection(), 4.7)
       this.held = this.props.find((p) => p.body === hit?.collider.parent())
       if (!this.held) this.say('Aim at a nearby crate or barrel')
     }
@@ -608,17 +629,21 @@ export class Sandbox {
     }
     if (v.y > 0 && actual.y < delta.y * 0.5) v.y = 0
     const dest = vec(this.player.translation()).add(actual)
-    if (dest.y < -4 || Math.max(Math.abs(dest.x), Math.abs(dest.z)) > 23) this.effectsReset()
-    else this.player.setNextKinematicTranslation(dest)
+    if (dest.y < -4 || Math.max(Math.abs(dest.x), Math.abs(dest.z)) > 23) {
+      this.effectsReset()
+      return true
+    }
+    this.player.setNextKinematicTranslation(dest)
     const last = Math.floor(this.stride / Math.PI)
     const speed = Math.hypot(actual.x, actual.z) / Math.max(1e-4, dt)
     this.motion += ((this.grounded ? Math.min(1, speed * 0.17) : 0) - this.motion) * 0.23
     this.stride += Math.min(9, speed) * dt * 1.76
     if (this.grounded && Math.floor(this.stride / Math.PI) !== last)
       this.fx.audio.play(arch.id === 'juggernaut' ? 280 : 450, 34, 0.17, 0.19, true)
+    return false
   }
 
-  private syncBotPose(b: Bot, pos: Vec) {
+  private syncBotPose(b: Bot, pos: Vec, updateMatrices = false) {
     if (b.anatomy.alive) {
       const drop = stanceDrop(b.anatomy)
       b.model.root.position.set(pos.x, pos.y - 0.99 - drop, pos.z)
@@ -652,7 +677,7 @@ export class Sandbox {
       )
       b.model.body.rotation.set(0, 0, 0)
     }
-    b.model.root.updateMatrixWorld(true)
+    if (updateMatrices) b.model.root.updateMatrixWorld(true)
   }
 
   private sprayExitSplatter(point: Vec, dir: Vec, scale: number) {
@@ -831,9 +856,10 @@ export class Sandbox {
 
     if (zone === 'torso') {
       // Non-vital gut / flank / outer chest wound — instant clot, zero bleedout!
+      b.model.body.updateWorldMatrix(true, false)
       const localNormal = normal
         .clone()
-        .transformDirection(b.model.body.matrixWorld.clone().invert())
+        .transformDirection(this._invMat.copy(b.model.body.matrixWorld).invert())
         .normalize()
       this.gore.attachWound(b.model.body, localPoint, localNormal, 0.95 + Math.min(0.6, opts.gorePower * 0.3))
       this.gore.spray(point, dir, goreIntensity, false, electric)
@@ -859,7 +885,11 @@ export class Sandbox {
             : zone === 'legR'
               ? b.model.legs[0]
               : b.model.legs[1]
-      const localNormal = normal.clone().transformDirection(partObj.matrixWorld.clone().invert()).normalize()
+      partObj.updateWorldMatrix(true, false)
+      const localNormal = normal
+        .clone()
+        .transformDirection(this._invMat.copy(partObj.matrixWorld).invert())
+        .normalize()
       this.gore.attachWound(partObj, localPoint, localNormal, 0.85)
       this.gore.spray(point, dir, goreIntensity * 0.9, false, electric)
       this.fx.audio.play(600, 230, 0.1, 0.07)
@@ -874,12 +904,15 @@ export class Sandbox {
     this.fireLatch = !gun.auto
 
     const muzzle = this.eye.clone().add(new V(0.14, -0.13, -0.73).applyQuaternion(this.camera.quaternion))
-    const baseDir = this.target.clone().sub(this.eye).normalize()
+    const baseDir = this.aimDirection()
     const right = new V(1, 0, 0).applyQuaternion(this.camera.quaternion)
     const camUp = new V(0, 1, 0).applyQuaternion(this.camera.quaternion)
 
-    // Ensure all bot matrices match their latest simulation positions before exact anatomical raycasting
-    for (const b of this.bots) this.syncBotPose(b, vec(b.body.translation()))
+    // Snap local bot poses to exact physics positions (world matrices update lazily per broadphase match)
+    for (const b of this.bots) {
+      this.syncBotPose(b, this._syncPos.copy(b.body.translation()), false)
+    }
+    this.matrixSynced.clear()
 
     const [b0, b1, b2, b3, c0, c1, c2, c3] = gun.sfx
     this.fx.audio.play(b0, b1, b2, b3)
@@ -922,13 +955,19 @@ export class Sandbox {
       let bestZoneHit: ReturnType<typeof raycastAnatomy> = null
 
       for (const b of this.bots) {
-        const bPos = b.anatomy.alive ? vec(b.body.translation()) : b.corpsePos
+        if (b.anatomy.alive) this._fireToBot.copy(b.body.translation())
+        else this._fireToBot.copy(b.corpsePos)
         // Fast broadphase sphere reject
-        const toBot = bPos.clone().sub(this.eye)
-        const proj = toBot.dot(dir)
+        this._fireToBot.sub(this.eye)
+        const proj = this._fireToBot.dot(dir)
         if (proj < -1.2 || proj > bestDist + 1.2) continue
-        const perpSq = toBot.lengthSq() - proj * proj
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
         if (perpSq > 1.85) continue
+
+        if (!this.matrixSynced.has(b)) {
+          b.model.root.updateMatrixWorld(true)
+          this.matrixSynced.add(b)
+        }
 
         const hit = raycastAnatomy(
           this.eye,
@@ -939,6 +978,7 @@ export class Sandbox {
           vitalGrace,
           headGrace,
           gun.penetratesLimb,
+          true,
         )
         if (hit && hit.distance < bestDist) {
           bestDist = hit.distance
@@ -947,8 +987,8 @@ export class Sandbox {
         }
       }
 
-      const end = this.eye.clone().addScaledVector(dir, bestDist)
-      this.fx.line(muzzle, end, this.archetype.tracerColor, gun.tracerWidth, gun.tracerLife)
+      this._fireEnd.copy(this.eye).addScaledVector(dir, bestDist)
+      this.fx.line(muzzle, this._fireEnd, this.archetype.tracerColor, gun.tracerWidth, gun.tracerLife)
 
       if (bestBot && bestZoneHit) {
         if (gun.pellets > 1 && bestZoneHit.zone === 'torso' && bestBot.anatomy.alive) {
@@ -981,9 +1021,19 @@ export class Sandbox {
         }
       } else if (envHit) {
         const body = envHit.collider.parent()
-        if (body?.isDynamic())
-          body.applyImpulseAtPoint(dir.clone().multiplyScalar(gun.propImpulse), end, true)
-        this.fx.burst(end, this.archetype.electricGore ? 0x62f6ff : 0xffc36a, gun.pellets > 1 ? 5 : 10, 4)
+        if (body?.isDynamic()) {
+          body.applyImpulseAtPoint(
+            this._fireImpulse.copy(dir).multiplyScalar(gun.propImpulse),
+            this._fireEnd,
+            true,
+          )
+        }
+        this.fx.burst(
+          this._fireEnd,
+          this.archetype.electricGore ? 0x62f6ff : 0xffc36a,
+          gun.pellets > 1 ? 5 : 10,
+          4,
+        )
       }
     }
 
@@ -1027,7 +1077,7 @@ export class Sandbox {
       stagger?: number
     } = {},
   ) {
-    for (const b of this.bots) this.syncBotPose(b, vec(b.body.translation()))
+    for (const b of this.bots) this.syncBotPose(b, this._syncPos.copy(b.body.translation()), false)
     for (const item of [...this.bots, ...this.props]) {
       if (!item.body.isEnabled()) continue
       const center = vec(item.body.translation())
@@ -1206,7 +1256,7 @@ export class Sandbox {
       this.mana -= 18
       this.attack = 0.33
       this.kick = 1
-      const dir = this.target.clone().sub(this.eye).normalize()
+      const dir = this.aimDirection()
       const obj = fx.bolt(this.eye, false)
       this.shots.push({ obj, vel: dir.multiplyScalar(32), life: 2.6, electric: true })
       fx.audio.play(230, 1140, 0.34, 0.12)
@@ -1252,12 +1302,12 @@ export class Sandbox {
     a.electrified = Math.max(0, a.electrified - dt)
     b.meleeCooldown = Math.max(0, b.meleeCooldown - dt)
 
-    const pos = vec(b.body.translation())
+    const pos = this._botPos.copy(b.body.translation())
     const drop = stanceDrop(a)
-    const to = this.eye.clone().sub(pos)
+    const to = this._botTo.copy(this.eye).sub(pos)
     const distance = to.length()
-    const dir = to.clone().setY(0).normalize()
-    const move = new V()
+    const dir = this._botDir.copy(to).setY(0).normalize()
+    const move = this._botMove.setScalar(0)
 
     const legsLost = severedLegCount(a)
     const armsLost = severedArmCount(a)
@@ -1275,13 +1325,14 @@ export class Sandbox {
           this.hurtPlayer(12)
         }
       } else {
-        const muzzle = pos.clone()
+        const muzzle = this._botMuzzle.copy(pos)
         muzzle.y += 0.42 - drop
-        const aim = this.eye.clone().sub(muzzle).normalize()
+        const aim = this._botAim.copy(this.eye).sub(muzzle).normalize()
         const visible = this.ray(muzzle, aim, 35, b.body)?.collider.parent() === this.player
         const side = Math.sin(this.worldTime * 1.42 + b.phase)
         move.copy(dir).multiplyScalar((distance > 10 ? 1.84 : distance < 4 ? -1.35 : 0) * legSpeedMult)
-        move.addScaledVector(new V(dir.z, 0, -dir.x), side * (visible ? 1.63 : 3.1) * legSpeedMult)
+        this._botStrafe.set(dir.z, 0, -dir.x)
+        move.addScaledVector(this._botStrafe, side * (visible ? 1.63 : 3.1) * legSpeedMult)
         b.fire -= dt
         if (b.fire <= 0 && visible) {
           // Slightly slower cadence & wider spread if forced onto backup left wrist-blaster
@@ -1307,8 +1358,16 @@ export class Sandbox {
     b.velocity.z *= dampXZ
     this.controller.computeColliderMovement(b.collider, move.multiplyScalar(dt))
     if (this.controller.computedGrounded()) b.velocity.y = 0
-    const dest = pos.add(vec(this.controller.computedMovement()))
-    b.body.setNextKinematicTranslation(dest)
+    const mv = this.controller.computedMovement()
+    const dest = this._botDest.set(pos.x + mv.x, pos.y + mv.y, pos.z + mv.z)
+    if (dest.y < -4) {
+      b.body.setTranslation(b.home, true)
+      b.previous.copy(b.home)
+      b.velocity.setScalar(0)
+      dest.copy(b.home)
+    } else {
+      b.body.setNextKinematicTranslation(dest)
+    }
 
     b.model.root.rotation.y = Math.atan2(dir.x, dir.z)
     const strideAmp = legsLost === 1 ? 0.35 : legsLost === 2 ? 0 : Math.min(0.59, move.length() * 13)
@@ -1317,7 +1376,7 @@ export class Sandbox {
     })
     b.model.arms[0].rotation.x = this.settings.hostile ? -0.84 : -0.22
     b.model.arms[1].rotation.x = a.severed.armR && this.settings.hostile ? -0.88 : -0.18
-    this.syncBotPose(b, dest)
+    this.syncBotPose(b, dest, false)
   }
 
   private hurtPlayer(rawDmg: number) {
@@ -1333,16 +1392,22 @@ export class Sandbox {
   }
 
   private projectiles(worldDt: number) {
-    this.shots = this.shots.filter((s) => {
+    if (!this.shots.length) return
+    let write = 0
+    for (let i = 0; i < this.shots.length; i++) {
+      const s = this.shots[i]
       s.life -= worldDt
-      const dir = s.vel.clone().normalize()
-      const len = s.vel.length() * worldDt
+      const speed = s.vel.length()
+      const dir = speed > 1e-8 ? this._projDir.copy(s.vel).divideScalar(speed) : this._projDir.set(0, 0, -1)
+      const len = speed * worldDt
       const pos = s.obj.position
       const hit = this.ray(pos, dir, len, s.owner)
       if (!hit && s.life > 0) {
         pos.addScaledVector(dir, len)
-        this.fx.line(pos, pos.clone().addScaledVector(dir, -0.48), s.owner ? 0xff4112 : 0x51faff, 0.03, 0.075)
-        return true
+        this._projTrail.copy(pos).addScaledVector(dir, -0.48)
+        this.fx.line(pos, this._projTrail, s.owner ? 0xff4112 : 0x51faff, 0.03, 0.075)
+        this.shots[write++] = s
+        continue
       }
       if (hit) {
         pos.addScaledVector(dir, Math.max(0, hit.timeOfImpact - 0.08))
@@ -1369,7 +1434,7 @@ export class Sandbox {
           })
           this.fx.audio.play(150, 22, 0.46, 0.25)
           s.obj.visible = false
-          return false
+          continue
         } else if (hit.collider === this.capsule) {
           const block = this.guarding && dir.dot(this.forward) < -0.18
           if (block) {
@@ -1380,19 +1445,20 @@ export class Sandbox {
               s.vel.copy(this.forward).multiplyScalar(28)
               s.life = 2.2
               this.say('DEFLECTED', 0.45)
-              return true
+              this.shots[write++] = s
+              continue
             }
             s.obj.visible = false
-            return false
+            continue
           }
           this.hurtPlayer(14)
           s.obj.visible = false
-          return false
+          continue
         }
       }
       s.obj.visible = false
-      return false
-    })
+    }
+    this.shots.length = write
   }
 
   tick() {
@@ -1468,20 +1534,31 @@ export class Sandbox {
     const isMeleeKit = this.kit === 3 && signatureMeta[sig].melee
     const finishingRush = isMeleeKit && !this.held && this.dashTime > 0 && this.dashTime <= playerDt + 1e-6
 
-    this.move(playerDt)
-    if (!finishingRush) this.combat(playerDt)
+    const respawned = this.move(playerDt)
+    if (respawned) this.look()
+    else if (!finishingRush) this.combat(playerDt)
     this.bots.forEach((b) => this.botTick(b, worldDt))
     this.projectiles(worldDt)
     this.world.step()
 
     // Resolve melee rush at the actual collision-limited endpoint
-    if (finishingRush) {
+    if (finishingRush && !respawned) {
       this.look()
       this.slash(true)
     }
 
-    // Thrown heavy props slam into bots with massive kinetic trauma
+    // Thrown heavy props slam into bots with massive kinetic trauma; recover props fallen off the floor
     for (const p of this.props) {
+      if (p.body.translation().y < -4) {
+        if (this.held === p) this.held = undefined
+        p.body.setTranslation(p.home, true)
+        p.previous.copy(p.home)
+        p.body.setRotation(this._idQuat, true)
+        p.body.setLinvel(this._zeroVec, true)
+        p.body.setAngvel(this._zeroVec, true)
+        p.thrown = 0
+        continue
+      }
       if (p.thrown <= 0) continue
       p.thrown -= worldDt
       const hit = this.bots.find(
@@ -1540,12 +1617,12 @@ export class Sandbox {
 
     for (const b of this.bots) {
       if (b.anatomy.alive) {
-        const pos = vec(b.body.translation()).lerp(b.previous, 1 - alpha)
-        this.syncBotPose(b, pos)
+        const pos = this._syncPos.copy(b.body.translation()).lerp(b.previous, 1 - alpha)
+        this.syncBotPose(b, pos, false)
         b.shade.position.set(pos.x, 0.016, pos.z)
         b.shade.visible = pos.y < 1.42
       } else {
-        this.syncBotPose(b, b.corpsePos)
+        this.syncBotPose(b, b.corpsePos, false)
         b.shade.position.set(b.corpsePos.x, 0.016, b.corpsePos.z)
         b.shade.visible = true
       }

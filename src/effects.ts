@@ -8,18 +8,32 @@ export class AudioFX {
   pitchScale = 1
   private ctx?: AudioContext
   private noise?: AudioBuffer
+  private unavailable = false
   start() {
+    if (this.unavailable) return
     if (!this.ctx) {
-      const c = (this.ctx = new AudioContext())
-      const b = (this.noise = c.createBuffer(1, c.sampleRate, c.sampleRate))
-      const data = b.getChannelData(0)
-      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1
+      if (typeof AudioContext === 'undefined') {
+        this.unavailable = true
+        return
+      }
+      try {
+        const c = new AudioContext()
+        const b = c.createBuffer(1, c.sampleRate, c.sampleRate)
+        const data = b.getChannelData(0)
+        for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1
+        this.ctx = c
+        this.noise = b
+      } catch {
+        this.unavailable = true
+        return
+      }
     }
-    this.ctx.resume()
+    this.ctx.resume().catch(() => {})
   }
   play(start: number, end: number, seconds: number, gain: number, noise = false, delay = 0, raw = false) {
     const c = this.ctx
-    if (!c || !this.volume) return
+    if (!c || !this.volume || c.state !== 'running') return
+    if (noise && !this.noise) return
     const p = raw ? 1 : this.pitchScale
     const dur = raw ? seconds : seconds / Math.max(0.45, Math.sqrt(p))
     const fStart = Math.max(20, start * p)
@@ -30,16 +44,23 @@ export class AudioFX {
     volume.gain.exponentialRampToValueAtTime(0.0001, t + dur)
     volume.connect(c.destination)
     const source = noise ? c.createBufferSource() : c.createOscillator()
+    let filter: BiquadFilterNode | undefined
     let param: AudioParam
     if (source instanceof AudioBufferSourceNode) {
       source.buffer = this.noise!
-      const filter = c.createBiquadFilter()
+      filter = c.createBiquadFilter()
       filter.type = 'lowpass'
       param = filter.frequency
       source.connect(filter).connect(volume)
     } else {
       param = source.frequency
       source.connect(volume)
+    }
+    source.onended = () => {
+      source.onended = null
+      source.disconnect()
+      filter?.disconnect()
+      volume.disconnect()
     }
     param.setValueAtTime(fStart, t)
     param.exponentialRampToValueAtTime(fEnd, t + dur)
@@ -48,16 +69,42 @@ export class AudioFX {
   }
 }
 
-type Particle = { obj: T.Mesh; vel: Vec; ttl: number; max: number }
+const MAX_PARTICLES = 1024
+const _dummy = new T.Object3D()
+const _color = new T.Color()
+const _target = new V()
+
+type Particle = {
+  pos: Vec
+  vel: Vec
+  scale: Vec
+  quat: T.Quaternion
+  ttl: number
+  moving: boolean
+}
 
 export class Effects {
   audio = new AudioFX()
   private particles: Particle[] = []
+  private particleCount = 0
   private cube = new T.BoxGeometry(1, 1, 1)
+  private particleMesh: T.InstancedMesh
   private ball = new T.IcosahedronGeometry(0.112, 1)
   private colors = new Map<number, T.MeshBasicMaterial>()
   private bolts: T.Mesh[] = []
-  constructor(private scene: T.Scene) {}
+  constructor(private scene: T.Scene) {
+    this.particleMesh = new T.InstancedMesh(
+      this.cube,
+      new T.MeshBasicMaterial({ color: 0xffffff }),
+      MAX_PARTICLES,
+    )
+    this.particleMesh.castShadow = this.particleMesh.receiveShadow = false
+    this.particleMesh.frustumCulled = false
+    this.particleMesh.count = 0
+    this.particleMesh.visible = false
+    this.particleMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_PARTICLES * 3), 3)
+    scene.add(this.particleMesh)
+  }
   private paint(color: number) {
     if (!this.colors.has(color)) this.colors.set(color, lit(color))
     return this.colors.get(color)!
@@ -77,55 +124,115 @@ export class Effects {
     this.bolts.push(b)
     return b
   }
-  private piece(pos: Vec, color: number, ttl: number) {
-    let p = this.particles.find((p) => p.ttl <= 0)
-    if (!p) {
-      const obj = mesh(this.scene, this.cube, this.paint(color))
-      obj.castShadow = obj.receiveShadow = false
-      p = { obj, ttl, max: ttl, vel: new V() }
-      this.particles.push(p)
+  private allocParticle(color: number, ttl: number) {
+    let idx: number
+    if (this.particleCount < MAX_PARTICLES) {
+      idx = this.particleCount++
+      if (idx === this.particles.length) {
+        this.particles.push({
+          pos: new V(),
+          vel: new V(),
+          scale: new V(1, 1, 1),
+          quat: new T.Quaternion(),
+          ttl: 0,
+          moving: false,
+        })
+      }
+    } else {
+      idx = 0
+      let minTtl = this.particles[0].ttl
+      for (let i = 1; i < MAX_PARTICLES; i++) {
+        if (this.particles[i].ttl < minTtl) {
+          minTtl = this.particles[i].ttl
+          idx = i
+        }
+      }
     }
-    p.ttl = p.max = ttl
-    p.vel.setScalar(0)
-    p.obj.visible = true
-    p.obj.position.copy(pos)
-    p.obj.material = this.paint(color)
-    return p
+    this.particles[idx].ttl = ttl
+    _color.setHex(color)
+    this.particleMesh.setColorAt(idx, _color)
+    this.particleMesh.instanceColor!.needsUpdate = true
+    this.particleMesh.count = this.particleCount
+    this.particleMesh.visible = true
+    return idx
   }
   line(a: Vec, b: Vec, color: number, width = 0.012, time = 0.06) {
-    const p = this.piece(a.clone().lerp(b, 0.5), color, time)
-    p.obj.scale.set(width, width, Math.max(0.01, a.distanceTo(b)))
-    p.obj.lookAt(b)
+    const idx = this.allocParticle(color, time)
+    const p = this.particles[idx]
+    p.pos.copy(a).lerp(b, 0.5)
+    p.vel.setScalar(0)
+    p.moving = false
+    p.scale.set(width, width, Math.max(0.01, a.distanceTo(b)))
+    _dummy.position.copy(p.pos)
+    _dummy.scale.copy(p.scale)
+    _dummy.lookAt(b)
+    _dummy.updateMatrix()
+    p.quat.copy(_dummy.quaternion)
+    this.particleMesh.setMatrixAt(idx, _dummy.matrix)
+    this.particleMesh.instanceMatrix.needsUpdate = true
   }
   burst(pos: Vec, color: number, n = 12, speed = 4) {
     for (let i = 0; i < n; i++) {
-      const p = this.piece(pos, i % 3 ? color : 0xfff5dd, 0.15 + Math.random() * 0.32)
+      const idx = this.allocParticle(i % 3 ? color : 0xfff5dd, 0.15 + Math.random() * 0.32)
+      const p = this.particles[idx]
+      p.pos.copy(pos)
       p.vel.randomDirection().multiplyScalar(speed * (0.35 + Math.random()))
       p.vel.y += speed * 0.33
-      p.obj.scale.set(0.026, 0.026, 0.12)
-      p.obj.lookAt(pos.clone().add(p.vel))
+      p.moving = true
+      p.scale.set(0.026, 0.026, 0.12)
+      _target.copy(pos).add(p.vel)
+      _dummy.position.copy(p.pos)
+      _dummy.scale.copy(p.scale)
+      _dummy.lookAt(_target)
+      _dummy.updateMatrix()
+      p.quat.copy(_dummy.quaternion)
+      this.particleMesh.setMatrixAt(idx, _dummy.matrix)
     }
+    if (n > 0) this.particleMesh.instanceMatrix.needsUpdate = true
   }
   update(dt: number) {
-    for (const p of this.particles) {
-      if (p.ttl <= 0) continue
+    if (!this.particleCount) return
+    let matDirty = false
+    let colDirty = false
+    const matArr = this.particleMesh.instanceMatrix.array as Float32Array
+    const colArr = this.particleMesh.instanceColor!.array as Float32Array
+    let i = 0
+    while (i < this.particleCount) {
+      const p = this.particles[i]
       p.ttl -= dt
       if (p.ttl <= 0) {
-        p.obj.visible = false
+        const last = --this.particleCount
+        if (i !== last) {
+          this.particles[i] = this.particles[last]
+          this.particles[last] = p
+          matArr.copyWithin(i * 16, last * 16, last * 16 + 16)
+          colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
+          matDirty = colDirty = true
+        }
         continue
       }
-      if (p.vel.lengthSq()) {
-        p.obj.position.addScaledVector(p.vel, dt)
+      if (p.moving) {
+        p.pos.addScaledVector(p.vel, dt)
         p.vel.y -= 12 * dt
-        p.obj.scale.multiplyScalar(p.ttl / (p.ttl + dt))
+        p.scale.multiplyScalar(p.ttl / (p.ttl + dt))
+        _dummy.position.copy(p.pos)
+        _dummy.quaternion.copy(p.quat)
+        _dummy.scale.copy(p.scale)
+        _dummy.updateMatrix()
+        this.particleMesh.setMatrixAt(i, _dummy.matrix)
+        matDirty = true
       }
+      i++
     }
+    this.particleMesh.count = this.particleCount
+    this.particleMesh.visible = this.particleCount > 0
+    if (matDirty) this.particleMesh.instanceMatrix.needsUpdate = true
+    if (colDirty) this.particleMesh.instanceColor!.needsUpdate = true
   }
   clear() {
-    for (const p of this.particles) {
-      p.obj.visible = false
-      p.ttl = 0
-    }
+    this.particleCount = 0
+    this.particleMesh.count = 0
+    this.particleMesh.visible = false
     this.bolts.forEach((b) => (b.visible = false))
   }
 }

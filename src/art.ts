@@ -110,25 +110,46 @@ export function texture(w: number, h: number, draw: (c: CanvasRenderingContext2D
 export function surface(color: number, style: 'sand' | 'stone' | 'paint' | 'slab', u = 1, v = 1) {
   const map = texture(512, 512, (c) => {
     const image = c.createImageData(512, 512)
-    const noise = Array.from({ length: 65536 }, rng)
-    const val = (x: number, y: number, n: number) => noise[(x % n) + 256 * (y % n)]
-    for (let y = 0; y < 512; y++)
-      for (let x = 0; x < 512; x++) {
-        let sum = 0
-        for (let n = 4; n <= 256; n *= 2) {
-          const a = (x * n) / 512,
-            b = (y * n) / 512,
-            i = Math.floor(a),
-            j = Math.floor(b)
-          sum +=
-            ((val(i, j, n) * (1 - a + i) + val(i + 1, j, n) * (a - i)) * (1 - b + j) +
-              (val(i, j + 1, n) * (1 - a + i) + val(i + 1, j + 1, n) * (a - i)) * (b - j) -
+    const data = image.data
+    const noise = new Float64Array(65536)
+    for (let k = 0; k < 65536; k++) noise[k] = rng()
+    const rowSum = new Float64Array(512)
+    const gain = style === 'paint' ? 0.42 : 1
+    for (let y = 0; y < 512; y++) {
+      rowSum.fill(0)
+      for (let n = 4; n <= 256; n *= 2) {
+        const mask = n - 1
+        const b = (y * n) / 512
+        const j = b | 0
+        const fb = b - j
+        const fb0 = 1 - b + j
+        const r0 = (j & mask) << 8
+        const r1 = ((j + 1) & mask) << 8
+        const stepX = n / 512
+        for (let x = 0; x < 512; x++) {
+          const a = x * stepX
+          const i = a | 0
+          const fa = a - i
+          const fa0 = 1 - a + i
+          const c0 = i & mask
+          const c1 = (i + 1) & mask
+          rowSum[x] +=
+            ((noise[r0 + c0] * fa0 + noise[r0 + c1] * fa) * fb0 +
+              (noise[r1 + c0] * fa0 + noise[r1 + c1] * fa) * fb -
               0.5) *
             17
         }
-        const g = 219 + (sum + (rng() - 0.5) * 42) * (style === 'paint' ? 0.42 : 1)
-        image.data.set([g, g, g, 255], (y * 512 + x) * 4)
       }
+      let off = y * 512 * 4
+      for (let x = 0; x < 512; x++) {
+        const g = 219 + (rowSum[x] + (rng() - 0.5) * 42) * gain
+        data[off] = g
+        data[off + 1] = g
+        data[off + 2] = g
+        data[off + 3] = 255
+        off += 4
+      }
+    }
     c.putImageData(image, 0, 0)
     for (let i = 0; i < (style === 'sand' ? 5000 : 950); i++) {
       c.fillStyle = rng() < 0.7 ? '#37211430' : '#fff6da59'

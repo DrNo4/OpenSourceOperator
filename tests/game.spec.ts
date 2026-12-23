@@ -99,3 +99,60 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await expect(page.locator('#gunName')).toContainText('VX-07')
   expect(errors).toEqual([])
 })
+
+test('lifecycle & HUD hardening: composited markers across resize, paused quality redraw, and weapon ammo sync', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+
+  await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
+  await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
+
+  // Verify markers use GPU-composited translate3d transforms and reposition cleanly across viewport resize
+  const marker = page.locator('.marker:visible').first()
+  await expect(marker).toBeVisible()
+  const initialTransform = await marker.evaluate((n) => (n as HTMLElement).style.transform)
+  expect(initialTransform).toMatch(
+    /^translate3d\([\d.]+px,\s*[\d.]+px,\s*0(?:px)?\)\s+translate\(-50%,\s*-100%\)$/,
+  )
+
+  await page.setViewportSize({ width: 960, height: 540 })
+  await page.waitForTimeout(100)
+  const resizedTransform = await marker.evaluate((n) => (n as HTMLElement).style.transform)
+  expect(resizedTransform).toMatch(
+    /^translate3d\([\d.]+px,\s*[\d.]+px,\s*0(?:px)?\)\s+translate\(-50%,\s*-100%\)$/,
+  )
+  expect(resizedTransform).not.toBe(initialTransform)
+
+  // Enter gameplay, switch weapons & archetypes, and verify cached #ammo strong stays bound after readout swaps
+  await page.mouse.click(480, 270)
+  await page.keyboard.press('2')
+  await expect(page.locator('#ammo strong')).toHaveText('8')
+  await page.mouse.down()
+  await expect(page.locator('#ammo strong')).toHaveText('7')
+  await page.mouse.up()
+  await page.keyboard.press('4')
+  await page.keyboard.press('c')
+  await page.keyboard.press('1')
+  await expect(page.locator('#ammo strong')).toHaveText('30')
+
+  // Pause, change render scale & restore defaults while paused, then verify canvas dimensions & clean resume
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#quality').selectOption('0.7')
+  await page.locator('#defaults').click()
+  const canvasDims = await page.locator('#viewport').evaluate((c) => {
+    const el = c as HTMLCanvasElement
+    return { w: el.width, h: el.height }
+  })
+  expect(canvasDims.w).toBeGreaterThan(0)
+  expect(canvasDims.h).toBeGreaterThan(0)
+
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
+  expect(errors).toEqual([])
+})

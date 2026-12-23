@@ -30,16 +30,32 @@ const halo = texture(128, 128, (c) => {
   c.fillRect(0, 0, 128, 128)
 })
 
+const glowMats = new Map<number, T.SpriteMaterial>()
+const visorMats = new Map<number, T.MeshBasicMaterial>()
+const playerAccentMat = new T.MeshLambertMaterial()
+
+function cachedVisor(color: number) {
+  let m = visorMats.get(color)
+  if (!m) {
+    m = lit(color)
+    visorMats.set(color, m)
+  }
+  return m
+}
+
 export function glow(p: T.Object3D, color: number, x: number, y: number, z: number, size: number) {
-  const m = new T.Sprite(
-    new T.SpriteMaterial({
+  let mat = glowMats.get(color)
+  if (!mat) {
+    mat = new T.SpriteMaterial({
       map: halo,
       color,
       blending: T.AdditiveBlending,
       depthWrite: false,
       transparent: true,
-    }),
-  )
+    })
+    glowMats.set(color, mat)
+  }
+  const m = new T.Sprite(mat)
   m.position.set(x, y, z)
   m.scale.setScalar(size)
   p.add(m)
@@ -357,21 +373,18 @@ function makeStump(
   sideSign = 1,
 ) {
   const g = group(parent, x, y, z)
-  const meat = new T.MeshLambertMaterial({ color: meatBright })
-  const clot = new T.MeshLambertMaterial({ color: meatDark })
-  const bone = new T.MeshLambertMaterial({ color: boneCol })
   if (dir === 'up') {
-    cylinder(g, meat, 0, 0.02, 0, r, 0.055, 10)
-    cylinder(g, clot, 0, 0.05, 0, r * 0.88, 0.025, 10)
-    cylinder(g, bone, 0, 0.065, 0, r * 0.34, 0.07, 8)
+    cylinder(g, meatBright, 0, 0.02, 0, r, 0.055, 10)
+    cylinder(g, meatDark, 0, 0.05, 0, r * 0.88, 0.025, 10)
+    cylinder(g, boneCol, 0, 0.065, 0, r * 0.34, 0.07, 8)
   } else if (dir === 'down') {
-    cylinder(g, meat, 0, -0.03, 0, r, 0.06, 10)
-    cylinder(g, clot, 0, -0.06, 0, r * 0.88, 0.03, 10)
-    cylinder(g, bone, 0, -0.08, 0, r * 0.34, 0.08, 8)
+    cylinder(g, meatBright, 0, -0.03, 0, r, 0.06, 10)
+    cylinder(g, meatDark, 0, -0.06, 0, r * 0.88, 0.03, 10)
+    cylinder(g, boneCol, 0, -0.08, 0, r * 0.34, 0.08, 8)
   } else {
-    cylinder(g, meat, 0, 0, 0, r, 0.06, 10).rotation.z = Math.PI / 2
-    cylinder(g, clot, sideSign * 0.035, 0, 0, r * 0.88, 0.028, 10).rotation.z = Math.PI / 2
-    cylinder(g, bone, sideSign * 0.055, 0, 0, r * 0.32, 0.075, 8).rotation.z = Math.PI / 2
+    cylinder(g, meatBright, 0, 0, 0, r, 0.06, 10).rotation.z = Math.PI / 2
+    cylinder(g, meatDark, sideSign * 0.035, 0, 0, r * 0.88, 0.028, 10).rotation.z = Math.PI / 2
+    cylinder(g, boneCol, sideSign * 0.055, 0, 0, r * 0.32, 0.075, 8).rotation.z = Math.PI / 2
   }
   bake(g)
   g.visible = false
@@ -400,11 +413,26 @@ export type HumanoidRig = {
   }
 }
 
+export function disposeHumanoid(rig: HumanoidRig) {
+  rig.root.traverse((o) => {
+    if (o instanceof T.Mesh) o.geometry.dispose()
+  })
+  ;(rig.vitalOverlay.head.material as T.Material).dispose()
+  ;(rig.vitalOverlay.heart.material as T.Material).dispose()
+  ;(rig.vitalOverlay.graceRing.material as T.Material).dispose()
+}
+
 export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeSpec): HumanoidRig {
   const root = new T.Group()
   const suit = enemy ? 0xddd9cd : (archetype?.suitColor ?? 0x48545c)
-  const accent = enemy ? 0xcb3922 : tint
-  const visorMat = enemy ? hot : lit(archetype?.visorColor ?? 0x73faff)
+  let accent: Paint
+  if (enemy) {
+    accent = 0xcb3922
+  } else {
+    playerAccentMat.color.setHex(tint)
+    accent = playerAccentMat
+  }
+  const visorMat = enemy ? hot : cachedVisor(archetype?.visorColor ?? 0x73faff)
   const silhouette = enemy ? 'tactical' : (archetype?.silhouette ?? 'tactical')
 
   const body = group(root, 0, 1.09, 0)

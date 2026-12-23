@@ -9,20 +9,34 @@ const ARMOR_WHITE = 0xddd9cd
 const ARMOR_RED = 0xcb3922
 const ARC_CYAN = 0x4df4ff
 
+const MAX_DROPS = 260
+const MAX_GIBS = 48
+const _dummy = new T.Object3D()
+const _color = new T.Color()
+const _target = new V()
+const _poolPos = new V()
+
+type LimbTemplateKey = 'head' | 'armR' | 'armL' | 'leg'
+
 type Drop = {
-  obj: T.Mesh
+  pos: Vec
   vel: Vec
+  scale: Vec
+  quat: T.Quaternion
   ttl: number
   max: number
   gravity: number
   clot: boolean
   electric: boolean
+  grounded: boolean
 }
 
 type Gib = {
-  obj: T.Mesh
+  pos: Vec
   vel: Vec
   rot: Vec
+  euler: T.Euler
+  scale: Vec
   ttl: number
   bounces: number
   color: number
@@ -91,7 +105,9 @@ const clotCol = new T.Color(BLOOD_CLOT)
  */
 export class GoreSystem {
   private drops: Drop[] = []
+  private dropCount = 0
   private gibs: Gib[] = []
+  private gibCount = 0
   private pieces: SeveredPiece[] = []
   private pools: BloodPool[] = []
   private wounds: BodyWound[] = []
@@ -99,25 +115,39 @@ export class GoreSystem {
   private chunkGeo = new T.DodecahedronGeometry(0.055, 0)
   private poolGeo = new T.PlaneGeometry(1, 1)
   private woundGeo = new T.PlaneGeometry(0.16, 0.16)
+  private dropMesh: T.InstancedMesh
+  private gibMesh: T.InstancedMesh
   private mats = new Map<number, T.MeshLambertMaterial>()
-  private basicMats = new Map<number, T.MeshBasicMaterial>()
+  private limbTemplates = new Map<LimbTemplateKey, T.Group>()
 
-  constructor(private scene: T.Scene) {}
+  constructor(private scene: T.Scene) {
+    this.dropMesh = new T.InstancedMesh(this.cubeGeo, new T.MeshBasicMaterial({ color: 0xffffff }), MAX_DROPS)
+    this.dropMesh.castShadow = this.dropMesh.receiveShadow = false
+    this.dropMesh.frustumCulled = false
+    this.dropMesh.count = 0
+    this.dropMesh.visible = false
+    this.dropMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_DROPS * 3), 3)
+
+    this.gibMesh = new T.InstancedMesh(
+      this.chunkGeo,
+      new T.MeshLambertMaterial({ color: 0xffffff }),
+      MAX_GIBS,
+    )
+    this.gibMesh.castShadow = true
+    this.gibMesh.receiveShadow = false
+    this.gibMesh.frustumCulled = false
+    this.gibMesh.count = 0
+    this.gibMesh.visible = false
+    this.gibMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_GIBS * 3), 3)
+
+    scene.add(this.dropMesh, this.gibMesh)
+  }
 
   private lambert(color: number) {
     let m = this.mats.get(color)
     if (!m) {
       m = new T.MeshLambertMaterial({ color })
       this.mats.set(color, m)
-    }
-    return m
-  }
-
-  private basic(color: number) {
-    let m = this.basicMats.get(color)
-    if (!m) {
-      m = new T.MeshBasicMaterial({ color })
-      this.basicMats.set(color, m)
     }
     return m
   }
@@ -131,54 +161,105 @@ export class GoreSystem {
     clot = true,
     electric = false,
   ) {
-    let d = this.drops.find((x) => x.ttl <= 0)
-    if (!d) {
-      if (this.drops.length >= 260) {
-        d = this.drops.reduce((a, b) => (a.ttl < b.ttl ? a : b))
-      } else {
-        const obj = new T.Mesh(this.cubeGeo, this.basic(color))
-        obj.castShadow = obj.receiveShadow = false
-        this.scene.add(obj)
-        d = { obj, vel: new V(), ttl: 0, max: 0, gravity: 15, clot, electric }
-        this.drops.push(d)
+    let idx: number
+    if (this.dropCount < MAX_DROPS) {
+      idx = this.dropCount++
+      if (idx === this.drops.length) {
+        this.drops.push({
+          pos: new V(),
+          vel: new V(),
+          scale: new V(1, 1, 1),
+          quat: new T.Quaternion(),
+          ttl: 0,
+          max: 0,
+          gravity: 15,
+          clot: true,
+          electric: false,
+          grounded: false,
+        })
+      }
+    } else {
+      idx = 0
+      let minTtl = this.drops[0].ttl
+      for (let i = 1; i < MAX_DROPS; i++) {
+        if (this.drops[i].ttl < minTtl) {
+          minTtl = this.drops[i].ttl
+          idx = i
+        }
       }
     }
+    const d = this.drops[idx]
     d.ttl = d.max = ttl
+    d.pos.copy(pos)
     d.vel.copy(vel)
     d.gravity = electric ? 6 : 15
     d.clot = clot
     d.electric = electric
-    d.obj.visible = true
-    d.obj.position.copy(pos)
-    d.obj.material = this.basic(color)
-    d.obj.scale.set(size, size, size * 3.4)
-    d.obj.lookAt(pos.clone().add(vel))
+    d.grounded = false
+    d.scale.set(size, size, size * 3.4)
+    _target.copy(pos).add(vel)
+    _dummy.position.copy(pos)
+    _dummy.scale.copy(d.scale)
+    _dummy.lookAt(_target)
+    _dummy.updateMatrix()
+    d.quat.copy(_dummy.quaternion)
+    this.dropMesh.setMatrixAt(idx, _dummy.matrix)
+    _color.setHex(color)
+    this.dropMesh.setColorAt(idx, _color)
+    this.dropMesh.instanceMatrix.needsUpdate = true
+    this.dropMesh.instanceColor!.needsUpdate = true
+    this.dropMesh.count = this.dropCount
+    this.dropMesh.visible = true
   }
 
   private spawnGib(pos: Vec, vel: Vec, color: number, scale: number, isMeat: boolean) {
-    let g = this.gibs.find((x) => x.ttl <= 0)
-    if (!g) {
-      if (this.gibs.length >= 48) {
-        g = this.gibs.reduce((a, b) => (a.ttl < b.ttl ? a : b))
-      } else {
-        const obj = new T.Mesh(this.chunkGeo, this.lambert(color))
-        obj.castShadow = true
-        obj.receiveShadow = false
-        this.scene.add(obj)
-        g = { obj, vel: new V(), rot: new V(), ttl: 0, bounces: 0, color, isMeat }
-        this.gibs.push(g)
+    let idx: number
+    if (this.gibCount < MAX_GIBS) {
+      idx = this.gibCount++
+      if (idx === this.gibs.length) {
+        this.gibs.push({
+          pos: new V(),
+          vel: new V(),
+          rot: new V(),
+          euler: new T.Euler(),
+          scale: new V(1, 1, 1),
+          ttl: 0,
+          bounces: 0,
+          color: 0,
+          isMeat: false,
+        })
+      }
+    } else {
+      idx = 0
+      let minTtl = this.gibs[0].ttl
+      for (let i = 1; i < MAX_GIBS; i++) {
+        if (this.gibs[i].ttl < minTtl) {
+          minTtl = this.gibs[i].ttl
+          idx = i
+        }
       }
     }
+    const g = this.gibs[idx]
     g.ttl = 7.5 + Math.random() * 4
     g.bounces = 0
     g.color = color
     g.isMeat = isMeat
+    g.pos.copy(pos)
     g.vel.copy(vel)
     g.rot.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14)
-    g.obj.visible = true
-    g.obj.position.copy(pos)
-    g.obj.scale.set(scale * (0.7 + Math.random() * 0.7), scale * (0.6 + Math.random() * 0.7), scale)
-    g.obj.material = this.lambert(color)
+    g.euler.set(0, 0, 0)
+    g.scale.set(scale * (0.7 + Math.random() * 0.7), scale * (0.6 + Math.random() * 0.7), scale)
+    _dummy.position.copy(g.pos)
+    _dummy.rotation.copy(g.euler)
+    _dummy.scale.copy(g.scale)
+    _dummy.updateMatrix()
+    this.gibMesh.setMatrixAt(idx, _dummy.matrix)
+    _color.setHex(color)
+    this.gibMesh.setColorAt(idx, _color)
+    this.gibMesh.instanceMatrix.needsUpdate = true
+    this.gibMesh.instanceColor!.needsUpdate = true
+    this.gibMesh.count = this.gibCount
+    this.gibMesh.visible = true
   }
 
   /**
@@ -269,6 +350,48 @@ export class GoreSystem {
     }
   }
 
+  private getLimbTemplate(kind: 'armR' | 'armL' | 'legR' | 'legL' | 'head') {
+    const key: LimbTemplateKey = kind === 'legR' || kind === 'legL' ? 'leg' : kind
+    let tpl = this.limbTemplates.get(key)
+    if (tpl) return tpl
+
+    tpl = new T.Group()
+    const meatMat = this.lambert(BLOOD_DARK)
+    const boneMat = this.lambert(BONE)
+    const suitMat = this.lambert(ARMOR_WHITE)
+    const darkMat = this.lambert(0x131923)
+    const redMat = this.lambert(ARMOR_RED)
+
+    if (key === 'head') {
+      box(tpl, suitMat, 0, 0.04, 0, 0.32, 0.3, 0.32, 0.05)
+      box(tpl, darkMat, 0, 0.02, 0.11, 0.33, 0.17, 0.18, 0.03)
+      box(tpl, redMat, 0, 0.18, 0, 0.12, 0.045, 0.2, 0.01)
+      cylinder(tpl, meatMat, 0, -0.11, 0, 0.1, 0.05, 8)
+      cylinder(tpl, boneMat, 0, -0.14, 0, 0.038, 0.06, 6)
+    } else if (key === 'armR' || key === 'armL') {
+      // Exposed severed shoulder flesh + humerus bone
+      cylinder(tpl, meatMat, 0, 0.14, 0, 0.085, 0.06, 8)
+      cylinder(tpl, boneMat, 0, 0.19, 0, 0.032, 0.07, 6)
+      box(tpl, redMat, 0, 0.06, 0, 0.22, 0.2, 0.24, 0.04)
+      box(tpl, suitMat, 0, -0.18, 0.08, 0.18, 0.2, 0.34, 0.03)
+      box(tpl, darkMat, 0, -0.24, 0.28, 0.17, 0.16, 0.16, 0.03)
+      if (key === 'armR') {
+        // Detached blaster still gripped in the severed weapon arm!
+        box(tpl, darkMat, 0, -0.14, 0.38, 0.15, 0.15, 0.42, 0.02)
+      }
+    } else {
+      cylinder(tpl, meatMat, 0, 0.32, 0, 0.1, 0.06, 8)
+      cylinder(tpl, boneMat, 0, 0.37, 0, 0.04, 0.08, 6)
+      box(tpl, darkMat, 0, 0.05, 0, 0.19, 0.56, 0.2, 0.04)
+      box(tpl, suitMat, 0, -0.16, 0.01, 0.21, 0.3, 0.24, 0.03)
+      box(tpl, darkMat, 0, -0.36, 0.04, 0.23, 0.16, 0.36, 0.03)
+    }
+
+    bake(tpl)
+    this.limbTemplates.set(key, tpl)
+    return tpl
+  }
+
   /**
    * Spawn a physics-driven severed limb or decapitated head that spins and sprays blood as it tumbles!
    */
@@ -278,45 +401,9 @@ export class GoreSystem {
     impulseDir: Vec,
     power: number,
   ) {
-    const root = new T.Group()
+    const radius = kind === 'head' ? 0.18 : kind === 'armR' || kind === 'armL' ? 0.13 : 0.15
+    const root = this.getLimbTemplate(kind).clone(true)
     root.position.copy(worldPos)
-
-    const meatMat = this.lambert(BLOOD_DARK)
-    const boneMat = this.lambert(BONE)
-    const suitMat = this.lambert(ARMOR_WHITE)
-    const darkMat = this.lambert(0x131923)
-    const redMat = this.lambert(ARMOR_RED)
-
-    let radius = 0.14
-    if (kind === 'head') {
-      radius = 0.18
-      box(root, suitMat, 0, 0.04, 0, 0.32, 0.3, 0.32, 0.05)
-      box(root, darkMat, 0, 0.02, 0.11, 0.33, 0.17, 0.18, 0.03)
-      box(root, redMat, 0, 0.18, 0, 0.12, 0.045, 0.2, 0.01)
-      cylinder(root, meatMat, 0, -0.11, 0, 0.1, 0.05, 8)
-      cylinder(root, boneMat, 0, -0.14, 0, 0.038, 0.06, 6)
-    } else if (kind === 'armR' || kind === 'armL') {
-      radius = 0.13
-      // Exposed severed shoulder flesh + humerus bone
-      cylinder(root, meatMat, 0, 0.14, 0, 0.085, 0.06, 8)
-      cylinder(root, boneMat, 0, 0.19, 0, 0.032, 0.07, 6)
-      box(root, redMat, 0, 0.06, 0, 0.22, 0.2, 0.24, 0.04)
-      box(root, suitMat, 0, -0.18, 0.08, 0.18, 0.2, 0.34, 0.03)
-      box(root, darkMat, 0, -0.24, 0.28, 0.17, 0.16, 0.16, 0.03)
-      if (kind === 'armR') {
-        // Detached blaster still gripped in the severed weapon arm!
-        box(root, darkMat, 0, -0.14, 0.38, 0.15, 0.15, 0.42, 0.02)
-      }
-    } else {
-      radius = 0.15
-      cylinder(root, meatMat, 0, 0.32, 0, 0.1, 0.06, 8)
-      cylinder(root, boneMat, 0, 0.37, 0, 0.04, 0.08, 6)
-      box(root, darkMat, 0, 0.05, 0, 0.19, 0.56, 0.2, 0.04)
-      box(root, suitMat, 0, -0.16, 0.01, 0.21, 0.3, 0.24, 0.03)
-      box(root, darkMat, 0, -0.36, 0.04, 0.23, 0.16, 0.36, 0.03)
-    }
-
-    bake(root)
     this.scene.add(root)
 
     if (this.pieces.length >= 16) {
@@ -410,61 +497,121 @@ export class GoreSystem {
   }
 
   private disposePiece(p: SeveredPiece) {
+    // Limb meshes share immutable cached template geometries, so only detach from the scene.
     this.scene.remove(p.root)
-    p.root.traverse((o) => {
-      if (o instanceof T.Mesh && o.geometry !== this.cubeGeo && o.geometry !== this.chunkGeo) {
-        o.geometry.dispose()
-      }
-    })
   }
 
   update(dt: number) {
     if (dt <= 0) return
 
-    for (const d of this.drops) {
-      if (d.ttl <= 0) continue
-      d.ttl -= dt
-      if (d.ttl <= 0) {
-        d.obj.visible = false
-        continue
+    if (this.dropCount) {
+      let matDirty = false
+      let colDirty = false
+      const matArr = this.dropMesh.instanceMatrix.array as Float32Array
+      const colArr = this.dropMesh.instanceColor!.array as Float32Array
+      let i = 0
+      while (i < this.dropCount) {
+        const d = this.drops[i]
+        d.ttl -= dt
+        if (d.ttl <= 0) {
+          const last = --this.dropCount
+          if (i !== last) {
+            this.drops[i] = this.drops[last]
+            this.drops[last] = d
+            matArr.copyWithin(i * 16, last * 16, last * 16 + 16)
+            colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
+            matDirty = colDirty = true
+          }
+          continue
+        }
+        if (!d.grounded) {
+          d.pos.addScaledVector(d.vel, dt)
+          d.vel.y -= d.gravity * dt
+          if (d.pos.y <= 0.025) {
+            d.pos.y = 0.025
+            d.vel.setScalar(0)
+            d.ttl = Math.min(d.ttl, 0.1)
+            d.grounded = true
+          } else if (d.vel.lengthSq() > 0.01) {
+            _target.copy(d.pos).add(d.vel)
+            _dummy.position.copy(d.pos)
+            _dummy.scale.copy(d.scale)
+            _dummy.lookAt(_target)
+            d.quat.copy(_dummy.quaternion)
+          }
+          _dummy.position.copy(d.pos)
+          _dummy.quaternion.copy(d.quat)
+          _dummy.scale.copy(d.scale)
+          _dummy.updateMatrix()
+          this.dropMesh.setMatrixAt(i, _dummy.matrix)
+          matDirty = true
+        }
+        i++
       }
-      d.obj.position.addScaledVector(d.vel, dt)
-      d.vel.y -= d.gravity * dt
-      if (d.obj.position.y <= 0.025) {
-        d.obj.position.y = 0.025
-        d.vel.setScalar(0)
-        d.ttl = Math.min(d.ttl, 0.1)
-      } else if (d.vel.lengthSq() > 0.01) {
-        d.obj.lookAt(d.obj.position.clone().add(d.vel))
-      }
+      this.dropMesh.count = this.dropCount
+      this.dropMesh.visible = this.dropCount > 0
+      if (matDirty) this.dropMesh.instanceMatrix.needsUpdate = true
+      if (colDirty) this.dropMesh.instanceColor!.needsUpdate = true
     }
 
-    for (const g of this.gibs) {
-      if (g.ttl <= 0) continue
-      g.ttl -= dt
-      if (g.ttl <= 0) {
-        g.obj.visible = false
-        continue
-      }
-      if (g.bounces < 4) {
-        g.obj.position.addScaledVector(g.vel, dt)
-        g.vel.y -= 17 * dt
-        g.obj.rotation.x += g.rot.x * dt
-        g.obj.rotation.y += g.rot.y * dt
-        g.obj.rotation.z += g.rot.z * dt
-        if (g.obj.position.y <= 0.04) {
-          g.obj.position.y = 0.04
-          g.vel.y = Math.abs(g.vel.y) * 0.34
-          g.vel.x *= 0.56
-          g.vel.z *= 0.56
-          g.rot.multiplyScalar(0.5)
-          g.bounces++
-          if (g.bounces === 1 && g.isMeat) {
-            this.addPool(new V(g.obj.position.x, 0.02, g.obj.position.z), 0.32 + Math.random() * 0.24)
+    if (this.gibCount) {
+      let matDirty = false
+      let colDirty = false
+      const matArr = this.gibMesh.instanceMatrix.array as Float32Array
+      const colArr = this.gibMesh.instanceColor!.array as Float32Array
+      let i = 0
+      while (i < this.gibCount) {
+        const g = this.gibs[i]
+        g.ttl -= dt
+        if (g.ttl <= 0) {
+          const last = --this.gibCount
+          if (i !== last) {
+            this.gibs[i] = this.gibs[last]
+            this.gibs[last] = g
+            matArr.copyWithin(i * 16, last * 16, last * 16 + 16)
+            colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
+            matDirty = colDirty = true
           }
+          continue
         }
+        let moved = false
+        if (g.bounces < 4) {
+          g.pos.addScaledVector(g.vel, dt)
+          g.vel.y -= 17 * dt
+          g.euler.x += g.rot.x * dt
+          g.euler.y += g.rot.y * dt
+          g.euler.z += g.rot.z * dt
+          if (g.pos.y <= 0.04) {
+            g.pos.y = 0.04
+            g.vel.y = Math.abs(g.vel.y) * 0.34
+            g.vel.x *= 0.56
+            g.vel.z *= 0.56
+            g.rot.multiplyScalar(0.5)
+            g.bounces++
+            if (g.bounces === 1 && g.isMeat) {
+              this.addPool(_poolPos.set(g.pos.x, 0.02, g.pos.z), 0.32 + Math.random() * 0.24)
+            }
+          }
+          moved = true
+        }
+        if (g.ttl < 0.7) {
+          g.scale.multiplyScalar(Math.max(0.01, 1 - dt * 1.4))
+          moved = true
+        }
+        if (moved) {
+          _dummy.position.copy(g.pos)
+          _dummy.rotation.copy(g.euler)
+          _dummy.scale.copy(g.scale)
+          _dummy.updateMatrix()
+          this.gibMesh.setMatrixAt(i, _dummy.matrix)
+          matDirty = true
+        }
+        i++
       }
-      if (g.ttl < 0.7) g.obj.scale.multiplyScalar(Math.max(0.01, 1 - dt * 1.4))
+      this.gibMesh.count = this.gibCount
+      this.gibMesh.visible = this.gibCount > 0
+      if (matDirty) this.gibMesh.instanceMatrix.needsUpdate = true
+      if (colDirty) this.gibMesh.instanceColor!.needsUpdate = true
     }
 
     for (let i = this.pieces.length - 1; i >= 0; i--) {
@@ -530,14 +677,12 @@ export class GoreSystem {
   }
 
   clear() {
-    for (const d of this.drops) {
-      d.ttl = 0
-      d.obj.visible = false
-    }
-    for (const g of this.gibs) {
-      g.ttl = 0
-      g.obj.visible = false
-    }
+    this.dropCount = 0
+    this.dropMesh.count = 0
+    this.dropMesh.visible = false
+    this.gibCount = 0
+    this.gibMesh.count = 0
+    this.gibMesh.visible = false
     for (const p of this.pieces) this.disposePiece(p)
     this.pieces = []
     for (const p of this.pools) {

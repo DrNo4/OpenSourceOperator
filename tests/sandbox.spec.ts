@@ -319,3 +319,217 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
   expect(results.restored).toBeLessThan(0.05)
   expect(results.armorAfterHostile).toBeLessThan(results.maxArmor)
 })
+
+test('hardening invariants: aim fallback, OOB/void recovery, instanced pools, and EXCLUDE_KINEMATIC', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const artUrl = '/src/art.ts'
+    const { createSandbox, V, R }: typeof import('./harness') = await import(harnessUrl)
+    const { surface }: typeof import('../src/art') = await import(artUrl)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+
+    // 1. Zero-length aim fallback when camera.position overlaps a point-blank bot capsule (target === eye)
+    g.reset()
+    g.select(1) // K-50 .50 Cal
+    run(16)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 14.0), true)
+    g.world.step()
+    g.pitch = 0
+    g.yaw = 0
+    g.look()
+    const targetCollapsed = g.target.distanceTo(g.eye) < 1e-4
+    g.key('Fire')
+    run(1)
+    g.release()
+    const pointBlankOverlapKill = !g.bots[0].anatomy.alive && g.kills === 1
+
+    // 2. OOB player respawn cleans up held prop, rushing velocity, and skips same-tick finishingRush slash
+    g.reset()
+    g.setArchetype('vanguard', true)
+    g.select(3)
+    run(16)
+    g.held = g.props[0]
+    g.key('KeyQ')
+    g.player.setTranslation(new V(24, 1, 0), true)
+    g.tick()
+    const oobRespawnedZ = g.player.translation().z
+    const oobClearedHeld = g.held === undefined
+    const oobClearedRush = g.rushing.lengthSq() === 0
+
+    // Trigger OOB on the exact final tick of an unheld melee rush (finishingRush === true)
+    g.reset()
+    g.setArchetype('vanguard', true)
+    g.select(3)
+    run(16)
+    g.key('KeyQ')
+    g.dashTime = 0.01
+    g.player.setTranslation(new V(24, 1, 0), true)
+    g.tick()
+    const oobNoPhantomSwing = g.swing === 0 && g.player.translation().z > 13
+
+    // 3. Void recovery (y < -4) for dynamic props (including held prop) and alive bots
+    g.reset()
+    const fallenProp = g.props[0]
+    const fallenBot = g.bots[0]
+    g.held = fallenProp
+    fallenProp.body.setTranslation(new V(0, -6, 0), true)
+    fallenBot.body.setTranslation(new V(0, -6, 0), true)
+    run(2)
+    const propRecoveredDist = new V().copy(fallenProp.body.translation()).distanceTo(fallenProp.home)
+    const propHeldCleared = g.held === undefined
+    const botRecoveredDist = new V().copy(fallenBot.body.translation()).distanceTo(fallenBot.home)
+    const botStillAlive = fallenBot.anatomy.alive
+
+    // 4. Instanced Effects & Gore pools keep scene.children bounded & share cached severed-limb geometries
+    g.reset()
+    const baseSceneChildren = g.scene.children.length
+    for (let i = 0; i < 110; i++) g.fx.burst(new V(0, 1, 0), 0xffaa00, 12, 4)
+    for (let i = 0; i < 15; i++) g.gore.spray(new V(0, 1, 0), new V(0, 0, -1), 1.5, true)
+    g.gore.spawnSeveredLimb('legR', new V(0, 1, 0), new V(0, 0, -1), 3)
+    g.gore.spawnSeveredLimb('legL', new V(0.5, 1, 0), new V(0, 0, -1), 3)
+    const lastTwoChildren = g.scene.children.slice(-2)
+    const legGeo0 = (lastTwoChildren[0].children[0] as { geometry?: unknown } | undefined)?.geometry
+    const legGeo1 = (lastTwoChildren[1].children[0] as { geometry?: unknown } | undefined)?.geometry
+    const limbGeometriesShared = !!legGeo0 && legGeo0 === legGeo1
+    const peakDeltaChildren = g.scene.children.length - baseSceneChildren
+    g.fx.clear()
+    g.gore.clear()
+    const sceneChildrenRestored = g.scene.children.length === baseSceneChildren
+
+    // 5. EXCLUDE_KINEMATIC still hits dynamic props and standalone static colliders, and non-vital headless wounds have finite transforms
+    g.reset()
+    g.select(1) // K-50 .50 Cal
+    run(16)
+    const crate = g.props[0]
+    crate.body.setTranslation(new V(0, 1.55, 10), true)
+    crate.body.setLinvel(new V(), true)
+    g.world.step()
+    aim(new V(0, 1.55, 10))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const dynamicPropHitSpeed = new V().copy(crate.body.linvel()).length()
+
+    g.reset()
+    g.select(1)
+    run(16)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 4.3), true)
+    const staticWall = g.world.createCollider(R.ColliderDesc.cuboid(2, 2, 0.25).setTranslation(0, 1.5, 9))
+    run(2)
+    aim(new V(0, 1.78, 4.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const staticWallBlockedBullet = g.bots[0].anatomy.alive
+    g.world.removeCollider(staticWall, true)
+
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    const bodyChildrenBefore = g.bots[0].model.body.children.length
+    aim(new V(0.21, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const bodyChildrenAfter = g.bots[0].model.body.children.length
+    const woundObj = g.bots[0].model.body.children[bodyChildrenAfter - 1]
+    const woundFinite =
+      bodyChildrenAfter === bodyChildrenBefore + 1 &&
+      Number.isFinite(woundObj.position.x) &&
+      Number.isFinite(woundObj.position.y) &&
+      Number.isFinite(woundObj.position.z) &&
+      Number.isFinite(woundObj.quaternion.w)
+
+    // 6. Repeated addBot + reset leaves zero leaked scene children
+    g.reset()
+    const resetBaseline = g.scene.children.length
+    while (g.addBot()) {}
+    const maxBots = g.bots.length
+    g.reset()
+    const resetMatchesBaseline = g.scene.children.length === resetBaseline && g.bots.length === 5
+
+    // 7. AudioFX safe when AudioContext is not running (no throw)
+    g.fx.audio.play(440, 220, 0.1, 0.2, true)
+
+    // 8. Optimized surface() generates a valid 512x512 opaque texture with non-uniform pixels
+    const mat = surface(0xffffff, 'sand', 1, 1)
+    const canvas = mat.map!.image as HTMLCanvasElement
+    const px = canvas.getContext('2d')!.getImageData(0, 0, 512, 512).data
+    let minR = 255,
+      maxR = 0,
+      allOpaque = true
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i] < minR) minR = px[i]
+      if (px[i] > maxR) maxR = px[i]
+      if (px[i + 3] !== 255) allOpaque = false
+    }
+    mat.map!.dispose()
+    mat.dispose()
+
+    return {
+      targetCollapsed,
+      pointBlankOverlapKill,
+      oobRespawnedZ,
+      oobClearedHeld,
+      oobClearedRush,
+      oobNoPhantomSwing,
+      propRecoveredDist,
+      propHeldCleared,
+      botRecoveredDist,
+      botStillAlive,
+      limbGeometriesShared,
+      peakDeltaChildren,
+      sceneChildrenRestored,
+      dynamicPropHitSpeed,
+      staticWallBlockedBullet,
+      woundFinite,
+      maxBots,
+      resetMatchesBaseline,
+      surfaceDims: [canvas.width, canvas.height],
+      surfaceAllOpaque: allOpaque,
+      surfaceSpread: maxR - minR,
+    }
+  })
+
+  expect(results).toMatchObject({
+    targetCollapsed: true,
+    pointBlankOverlapKill: true,
+    oobClearedHeld: true,
+    oobClearedRush: true,
+    oobNoPhantomSwing: true,
+    propHeldCleared: true,
+    botStillAlive: true,
+    limbGeometriesShared: true,
+    sceneChildrenRestored: true,
+    staticWallBlockedBullet: true,
+    woundFinite: true,
+    resetMatchesBaseline: true,
+    surfaceDims: [512, 512],
+    surfaceAllOpaque: true,
+  })
+  expect(results.oobRespawnedZ).toBeGreaterThan(13)
+  expect(results.propRecoveredDist).toBeLessThan(0.2)
+  expect(results.botRecoveredDist).toBeLessThan(0.2)
+  expect(results.peakDeltaChildren).toBeLessThan(20)
+  expect(results.dynamicPropHitSpeed).toBeGreaterThan(0.5)
+  expect(results.maxBots).toBeGreaterThan(5)
+  expect(results.surfaceSpread).toBeGreaterThan(20)
+})
