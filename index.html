@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>OpenSourceOperator — Dustfall Range</title>
+    <title>Super Soldier — Dustfall Sandbox</title>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ff8226' d='M1 26 11 6h6L7 26zm10 0L21 6h6L17 26zm10 0L31 6v12l-4 8Z'/%3E%3C/svg%3E"
@@ -17,6 +17,18 @@
           fill-rule="evenodd"
         />
       </symbol>
+      <symbol id="heavy" viewBox="0 0 92 32">
+        <path
+          d="M1 12h15l5-3h25v2h32v-2h11v6H78v-2H49v3h-5l3 10h-9l-3-10h-9l-2 9h-6l2-10H13L4 23H1Z M25 4h19v4H25z M46 15h8v3h-8z"
+          fill-rule="evenodd"
+        />
+      </symbol>
+      <symbol id="shotgun" viewBox="0 0 78 32">
+        <path
+          d="M2 14h15l6-4h48v4H49v3h19v3H39l-2 2h-7l-4 7h-6l3-8H13L3 24H2Z M28 7h10v2H28z"
+          fill-rule="evenodd"
+        />
+      </symbol>
       <symbol id="fire" viewBox="0 0 36 36">
         <path
           d="M15 34C5 32 2 22 9 13c0 5 2 6 3 6C9 10 20 8 17 1c9 4 10 12 8 17 3-2 4-5 4-5 5 10 1 18-8 21 4-4 3-8 0-12 0 3-2 4-2 4 0-4-2-5-2-5 0 5-7 6-2 13Z"
@@ -27,8 +39,19 @@
           d="m13 20 14-16 7-2-2 7-16 14-1-1 14-15-15 14zM8 16l12 12-4 1-4-4-6 7 1 1-4 1-2-2 1-4 1 1 7-6-4-4z"
         />
       </symbol>
+      <symbol id="fist" viewBox="0 0 36 36">
+        <path
+          d="M7 11a3 3 0 0 1 6 0v4h1V9a3 3 0 0 1 6 0v6h1v-5a3 3 0 0 1 6 0v6h1v-3a2.5 2.5 0 0 1 5 0v9c0 5-4 10-10 10H14c-5 0-9-4-9-9v-9a2 2 0 0 1 2-3z"
+        />
+      </symbol>
       <symbol id="dash" viewBox="0 0 38 32">
         <path d="M10 4h7l8 12-14 12H3l15-12zm12 0h7l8 12-14 12h-8l15-12z" />
+      </symbol>
+      <symbol id="focus" viewBox="0 0 32 32">
+        <path
+          fill-rule="evenodd"
+          d="M16 3a13 13 0 1 0 0 26 13 13 0 0 0 0-26zm0 4a9 9 0 1 1 0 18 9 9 0 0 1 0-18zm-1 3v7l5 3 1.4-2.2-3.9-2.3V10z"
+        />
       </symbol>
       <symbol id="shield" viewBox="0 0 24 24">
         <path d="m12 1 10 4v6c0 6-7 11-10 12C9 22 2 17 2 11V5z" />
@@ -45,9 +68,10 @@
       </symbol>
     </svg>
     <main id="game">
-      <canvas id="viewport" tabindex="0" aria-label="Dustfall combat range"></canvas>
+      <canvas id="viewport" tabindex="0" aria-label="Super Soldier Dustfall Sandbox"></canvas>
       <div id="hud">
-        <div class="brand"><i></i>OpenSource<span>Operator</span></div>
+        <div id="btVignette"></div>
+        <div class="brand"><i></i>Super<span>Soldier</span></div>
         <div id="location">SANDBOX <b>/</b> DUSTFALL RANGE</div>
         <div id="compass"><div id="ticks"></div></div>
         <div id="stats">
@@ -57,14 +81,24 @@
         <div id="markers"></div>
         <div id="reticle"><i></i><i></i><i></i><i></i></div>
         <div id="hit">✕</div>
+        <div id="callout"></div>
         <div id="damage"></div>
         <div id="message"></div>
         <div id="prompt">
           <svg><use href="#mouse" /></svg>Click to play
         </div>
         <div id="vitals">
+          <div id="archBadge">
+            <span id="archName">VANGUARD</span>
+            <em id="archTag">TACTICAL SOLDIER</em>
+            <kbd>C</kbd>
+          </div>
+          <div class="focusRow">
+            <svg><use href="#focus" /></svg><strong id="focusVal">100</strong>
+            <div class="meter"><div id="focusBar"></div></div>
+          </div>
           <div class="armor">
-            <svg><use href="#shield" /></svg><strong id="armor">50</strong>
+            <svg><use href="#shield" /></svg><strong id="armor">60</strong>
             <div class="meter"><div id="blue"></div></div>
           </div>
           <div class="health">
@@ -77,22 +111,31 @@
             <span>1</span><svg><use href="#rifle" /></svg>
           </div>
           <div class="slot">
-            <span>2</span><svg><use href="#fire" /></svg>
+            <span>2</span><svg class="wide"><use href="#heavy" /></svg>
           </div>
           <div class="slot">
-            <span>3</span><svg><use href="#blade" /></svg>
+            <span>3</span><svg class="wide"><use href="#shotgun" /></svg>
+          </div>
+          <div class="slot" id="sigSlot">
+            <span>4</span><svg><use id="sigIcon" href="#blade" /></svg>
           </div>
           <div class="slot" id="rush">
             <span>Q</span><svg><use href="#dash" /></svg><i></i>
           </div>
+          <div class="slot" id="btSlot">
+            <span>E</span><svg><use href="#focus" /></svg><i></i>
+          </div>
         </div>
         <div id="help">
+          <div>Bullet time <kbd>E</kbd></div>
+          <div>Switch soldier <kbd>C</kbd></div>
           <div>Switch view <kbd>V</kbd></div>
           <div>Grab / drop <kbd>F</kbd></div>
           <div>Dash <kbd>Q</kbd></div>
         </div>
         <div id="readout">
-          <div id="gunName">VX-07 <span>/</span> RIFLE</div>
+          <div id="caliberTag">5.56mm NATO · TIGHT VITALS</div>
+          <div id="gunName">VX-07 <span>/</span> 5.56 CARBINE</div>
           <div id="ammo"><strong>30</strong><span>/</span><b>∞</b></div>
           <div id="mag"><div></div></div>
         </div>
@@ -100,13 +143,31 @@
       <section id="menu" hidden>
         <div class="panel">
           <header>
-            <div class="brand"><i></i>OpenSource<span>Operator</span></div>
+            <div class="brand"><i></i>Super<span>Soldier</span></div>
             <button id="resume">Resume <kbd>ESC</kbd></button>
           </header>
           <div class="columns">
             <div>
-              <h2>Sandbox settings</h2>
+              <h2>Super Soldier &amp; tuning</h2>
+              <label
+                >Soldier class
+                <select id="archetype">
+                  <option value="vanguard">Vanguard — Tactical</option>
+                  <option value="juggernaut">Juggernaut — Heavy</option>
+                  <option value="arc">Arc-Soldier — Bio-Electric</option>
+                  <option value="reaper">Reaper — Reflex Blade</option>
+                </select></label
+              >
+              <p id="archSummary"></p>
               <div id="sliders"></div>
+              <label
+                >Vital zone optics
+                <select id="vitalOverlay">
+                  <option value="bt" selected>During Bullet Time</option>
+                  <option value="always">Always visible</option>
+                  <option value="off">Off</option>
+                </select></label
+              >
               <label
                 >Camera
                 <select id="view">
@@ -134,20 +195,27 @@
               <div class="actions">
                 <button id="add">Add bot</button><button id="reset">Reset range</button>
               </div>
+              <div class="rules">
+                <strong>Super Soldier physiology:</strong> All units clot instantly — limb and outer-torso
+                hits wound, stagger, or dismember without bleeding out. Hit <b>head</b> or <b>heart core</b>
+                for an instant kill. Higher-caliber rounds expand vital shock grace.
+              </div>
               <h2>Field guide</h2>
               <dl>
                 <dt>Mouse / arrows</dt>
                 <dd>Look around</dd>
                 <dt>WASD / Shift / Space</dt>
                 <dd>Move / sprint / jump</dd>
-                <dt>1 / 2 / 3 · Wheel</dt>
-                <dd>Rifle / arc / blade</dd>
-                <dt>Left mouse</dt>
-                <dd>Fire / cast / slash</dd>
-                <dt>Right mouse</dt>
-                <dd>Aim / blast / guard</dd>
+                <dt>E · Middle mouse</dt>
+                <dd>Toggle Bullet Time</dd>
+                <dt>1 / 2 / 3 / 4 · Wheel</dt>
+                <dd>Carbine / .50 / Shotgun / Signature</dd>
+                <dt>C</dt>
+                <dd>Cycle Super Soldier class</dd>
+                <dt>Left / Right mouse</dt>
+                <dd>Fire or strike / ADS or alt</dd>
                 <dt>Q</dt>
-                <dd>Dash · blade rush</dd>
+                <dd>Dash · melee rush</dd>
                 <dt>F / Left mouse</dt>
                 <dd>Grab or drop / throw</dd>
                 <dt>R / V</dt>
@@ -158,8 +226,8 @@
         </div>
       </section>
       <div id="loading">
-        <div class="brand"><i></i>OpenSource<span>Operator</span></div>
-        <div id="status">Preparing Dustfall Range</div>
+        <div class="brand"><i></i>Super<span>Soldier</span></div>
+        <div id="status">Preparing Dustfall Sandbox</div>
       </div>
     </main>
     <script type="module" src="/src/main.ts"></script>

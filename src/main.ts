@@ -72,9 +72,16 @@ async function start() {
       queuedFire = !g.held
       g.key('Fire')
     }
+    if (e.button === 1) {
+      e.preventDefault()
+      g.key('BulletTime')
+    }
     if (e.button === 2) g.key('AltFire')
   }
-  addEventListener('mouseup', (e) => g.keys.delete(e.button === 2 ? 'AltFire' : 'Fire'))
+  addEventListener('mouseup', (e) => {
+    if (e.button === 0) g.keys.delete('Fire')
+    if (e.button === 2) g.keys.delete('AltFire')
+  })
   addEventListener('mousemove', (e) => {
     if (state !== 'running') return
     const speed = 0.002 * g.settings.sensitivity * (g.aiming ? 0.62 : 1)
@@ -82,7 +89,7 @@ async function start() {
     g.pitch = T.MathUtils.clamp(g.pitch - e.movementY * speed, -1.47, 1.47)
   })
   canvas.onwheel = (e) => {
-    if (state === 'running') g.select((g.kit + (e.deltaY > 0 ? 1 : 2)) % 3)
+    if (state === 'running') g.select((g.kit + (e.deltaY > 0 ? 1 : 3)) % 4)
   }
   addEventListener('keydown', (e) => {
     if (e.repeat || e.metaKey || e.altKey || e.ctrlKey) return
@@ -119,7 +126,7 @@ async function start() {
         acc -= step
       }
     }
-    wind += dt
+    wind += dt * g.worldScale
     g.animateRange(wind)
     g.sync(acc / step)
     g.look(g.renderPosition)

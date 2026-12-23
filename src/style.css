@@ -11,7 +11,9 @@
   font-family: Barlow, sans-serif;
   color: white;
   --orange: #ff862b;
+  --arch: #ff7824;
   --ice: #75e7ff;
+  --gold: #ffd25a;
   --ink: #0d131b;
   --pad: 3.1rem;
   font-size: clamp(11px, min(1.16vw, 1.96vh), 21px);
@@ -27,11 +29,17 @@ canvas,
 #hud,
 #menu,
 #loading,
-#damage {
+#damage,
+#btVignette {
   position: fixed;
   inset: 0;
   width: 100%;
   height: 100%;
+}
+#btVignette {
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.08s linear;
 }
 #icons,
 [hidden] {
@@ -209,6 +217,7 @@ kbd {
 }
 #reticle,
 #hit,
+#callout,
 #message,
 #prompt,
 #kits {
@@ -244,6 +253,34 @@ kbd {
 #hit {
   font-size: 2.4rem;
   opacity: 0;
+  transition: transform 0.06s ease-out;
+}
+#callout {
+  top: 55.2%;
+  font:
+    800 0.84rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.14rem;
+  text-transform: uppercase;
+  padding: 0.22rem 0.65rem;
+  border-radius: 0.18rem;
+  opacity: 0;
+  white-space: nowrap;
+}
+#callout.vital {
+  color: #ffedea;
+  background: #9f1812cc;
+  border: 1px solid #ff5638;
+}
+#callout.vital.grace {
+  background: #9e4b0ecc;
+  border-color: #ffd046;
+  color: #fff6d6;
+}
+#callout.clot {
+  color: #e4ebf2;
+  background: #141f2bcc;
+  border: 1px solid #ffffff52;
 }
 #markers {
   inset: 0;
@@ -251,28 +288,44 @@ kbd {
 .marker {
   position: absolute;
   transform: translate(-50%, -100%);
-  width: 2.8rem;
-  height: 1.05rem;
+  width: 3rem;
+  height: 1.2rem;
   filter: drop-shadow(0 1px 2px #420f0a99);
 }
-.marker:after {
-  content: '';
+.marker b {
+  display: block;
   position: absolute;
-  width: 0.81rem;
-  height: 0.62rem;
+  width: 0.78rem;
+  height: 0.56rem;
   bottom: 0;
   left: 50%;
   transform: translateX(-50%);
   background: #ff3726;
   clip-path: polygon(0 0, 50% 31%, 100% 0, 50% 100%);
 }
-.marker i {
-  display: block;
+.marker .limbs {
+  display: flex;
+  justify-content: center;
+  gap: 2px;
+}
+.marker .limbs span {
+  width: 0.5rem;
   height: 3px;
-  background: #ff3923;
+  background: #fff9;
+  border-radius: 1px;
+}
+.marker .limbs span.hurt {
+  background: #ffb438;
+}
+.marker .limbs span.gone {
+  background: #ff2c24;
+  opacity: 0.45;
+}
+.marker.clotting b {
+  background: #ffb938;
 }
 #message {
-  top: 59%;
+  top: 60.5%;
   font-weight: 700;
   letter-spacing: 0.08rem;
   font-size: 0.82rem;
@@ -280,7 +333,7 @@ kbd {
 }
 #prompt {
   top: auto;
-  bottom: 7.13rem;
+  bottom: 7.4rem;
   transform: translateX(-50%);
   padding: 0.64rem 1.2rem;
   gap: 0.57rem;
@@ -297,25 +350,47 @@ kbd {
   color: var(--orange);
 }
 #vitals {
-  bottom: 2.84rem;
+  bottom: 2.6rem;
   left: var(--pad);
 }
+#archBadge {
+  gap: 0.52rem;
+  margin-bottom: 0.45rem;
+  height: auto !important;
+}
+#archName {
+  font:
+    italic 800 1.05rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.06rem;
+  color: var(--arch);
+  padding: 0.16rem 0.5rem;
+  border-left: 3px solid var(--arch);
+  background: #0d1724b8;
+}
+#archTag {
+  font-style: normal;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.12rem;
+  color: #dce4ec;
+}
 #vitals > div {
-  height: 2.57rem;
+  height: 2.25rem;
 }
 #vitals strong,
 #ammo strong {
-  font: italic 800 2.88rem/1 'Barlow Condensed';
-  width: 5.12rem;
-  padding-left: 0.64rem;
+  font: italic 800 2.6rem/1 'Barlow Condensed';
+  width: 4.5rem;
+  padding-left: 0.55rem;
 }
 .health b {
-  font: 900 2.4rem/0.7 'Barlow Condensed';
-  width: 1.52rem;
+  font: 900 2.2rem/0.7 'Barlow Condensed';
+  width: 1.4rem;
 }
 .meter {
-  width: 13rem;
-  height: 0.74rem;
+  width: 12.2rem;
+  height: 0.66rem;
   transform: skew(-14deg);
   background: #111b27a8;
   mask: repeating-linear-gradient(90deg, #000 0 calc(10% - 2px), transparent 0 10%);
@@ -325,32 +400,46 @@ kbd {
   height: 100%;
   background: currentColor;
 }
+.focusRow {
+  color: var(--gold);
+}
+.focusRow svg {
+  width: 1.24rem;
+  height: 1.24rem;
+  margin-right: 0.14rem;
+}
+#vitals .focusRow strong {
+  font-size: 1.75rem;
+}
+.focusRow .meter {
+  height: 0.44rem;
+}
 .armor {
   color: var(--ice);
 }
 .armor svg {
-  width: 1.38rem;
-  height: 1.38rem;
+  width: 1.28rem;
+  height: 1.28rem;
   margin-right: 0.14rem;
 }
 #vitals .armor strong {
-  font-size: 1.97rem;
+  font-size: 1.85rem;
 }
 .armor .meter {
-  height: 0.48rem;
+  height: 0.46rem;
 }
 #kits {
   display: flex;
   top: auto;
   bottom: 2.55rem;
   transform: translateX(-50%);
-  gap: 0.43rem;
+  gap: 0.4rem;
 }
 .slot {
   justify-content: center;
   position: relative;
-  width: 4.58rem;
-  height: 3.53rem;
+  width: 4.35rem;
+  height: 3.45rem;
   border: 1px solid #fff5;
   background: linear-gradient(#14212c8f, #0a1019d9);
   border-radius: 0.22rem;
@@ -359,17 +448,18 @@ kbd {
 .slot span {
   position: absolute;
   top: 0.16rem;
-  left: 0.37rem;
-  font: bold 0.77rem Barlow;
+  left: 0.34rem;
+  font: bold 0.74rem Barlow;
 }
 .slot svg {
-  width: 2.12rem;
-  height: 2.12rem;
-  margin-top: 0.37rem;
+  width: 2.1rem;
+  height: 2.1rem;
+  margin-top: 0.35rem;
   filter: drop-shadow(0 2px 1px #0004);
 }
-.slot:first-child svg {
-  width: 3.38rem;
+.slot:first-child svg,
+.slot svg.wide {
+  width: 3.25rem;
 }
 .slot.chosen {
   border: 1.5px solid var(--orange);
@@ -380,13 +470,29 @@ kbd {
   color: #ff9d46;
 }
 #rush {
-  margin-left: 0.89rem;
-  width: 3.92rem;
+  margin-left: 0.65rem;
+  width: 3.65rem;
 }
-#rush svg {
-  width: 1.9rem;
+#rush svg,
+#btSlot svg {
+  width: 1.75rem;
 }
-#rush i {
+#btSlot {
+  width: 3.65rem;
+}
+#btSlot.active {
+  border: 1.5px solid var(--gold);
+  background: linear-gradient(#26394db8, #144d6bcc);
+  box-shadow:
+    inset 0 -0.16rem var(--gold),
+    0 0 14px #45d8ff55;
+}
+#btSlot.active span,
+#btSlot.active svg {
+  color: var(--gold);
+}
+#rush i,
+#btSlot i {
   position: absolute;
   bottom: 0;
   left: 0;
@@ -394,25 +500,35 @@ kbd {
   background: var(--ice);
   width: 100%;
 }
+#btSlot i {
+  background: var(--gold);
+}
 #help {
-  bottom: 11.27rem;
+  bottom: 11.4rem;
   right: var(--pad);
   font-weight: 600;
-  font-size: 0.92rem;
+  font-size: 0.88rem;
 }
 #help > div {
-  gap: 0.76rem;
+  gap: 0.72rem;
   justify-content: flex-end;
-  margin-top: 0.43rem;
+  margin-top: 0.36rem;
 }
 #readout {
-  bottom: 2.8rem;
+  bottom: 2.65rem;
   right: var(--pad);
   text-align: right;
 }
+#caliberTag {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.13rem;
+  color: #ffd088;
+  margin-bottom: 0.22rem;
+}
 #gunName {
-  font-size: 1.03rem;
-  letter-spacing: 0.116rem;
+  font-size: 1.02rem;
+  letter-spacing: 0.11rem;
   font-weight: 700;
 }
 #gunName span {
@@ -422,28 +538,32 @@ kbd {
 #ammo {
   justify-content: flex-end;
   gap: 0.72rem;
-  padding-bottom: 0.5rem;
-  height: 4.56rem;
+  padding-bottom: 0.48rem;
+  height: 4.3rem;
 }
 #ammo strong {
-  font-size: 4.4rem;
+  font-size: 4.2rem;
   width: auto;
 }
 #ammo span {
   color: #fffc;
-  font-size: 2.25rem;
+  font-size: 2.15rem;
   font-style: italic;
   font-weight: 600;
 }
 #ammo b {
-  font-size: 2.42rem;
+  font-size: 2.3rem;
   font-family: Arial, sans-serif;
 }
 #mag {
   width: 10.82rem;
   height: 0.54rem;
   background: #14182270;
-  mask: repeating-linear-gradient(90deg, #000 0 calc(100% / 30 - 2px), transparent 0 calc(100% / 30));
+  mask: repeating-linear-gradient(
+    90deg,
+    #000 0 calc(100% / var(--pips, 30) - 2px),
+    transparent 0 calc(100% / var(--pips, 30))
+  );
   transform: skew(-14deg);
 }
 #mag div {
@@ -469,11 +589,11 @@ kbd {
   align-content: safe center;
 }
 .panel {
-  width: min(62rem, 94vw);
+  width: min(65rem, 95vw);
   background: #111a23f5;
   box-shadow: 0 1rem 6rem #07131a80;
   border-top: 3px solid var(--orange);
-  padding: 2rem 2.5rem 2.6rem;
+  padding: 1.25rem 2.1rem 1.55rem;
   border-radius: 0.3rem;
 }
 header,
@@ -482,48 +602,67 @@ label {
 }
 header {
   border-bottom: 1px solid #fff2;
-  padding-bottom: 1.7rem;
+  padding-bottom: 0.9rem;
 }
 .columns {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 4rem;
+  gap: 3.2rem;
 }
 h2 {
-  font: 700 1.55rem 'Barlow Condensed';
+  font: 700 1.38rem 'Barlow Condensed';
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  margin: 1.5rem 0 0.47rem;
+  margin: 0.9rem 0 0.3rem;
+}
+#archSummary {
+  margin: 0.1rem 0 0.48rem;
+  font-size: 0.82rem;
+  line-height: 1.3;
+  color: #aebdca;
+}
+.rules {
+  margin-top: 0.8rem;
+  padding: 0.62rem 0.85rem;
+  border-left: 3px solid var(--orange);
+  background: #1a2633cc;
+  font-size: 0.82rem;
+  line-height: 1.38;
+  color: #d6dfe8;
+}
+.rules strong,
+.rules b {
+  color: #ffba66;
 }
 label,
 dt,
 dd {
-  font-size: 0.97rem;
+  font-size: 0.9rem;
   font-weight: 600;
   color: #e0e5eb;
 }
 label {
-  min-height: 2.5rem;
-  gap: 0.6rem;
+  min-height: 1.85rem;
+  gap: 0.55rem;
 }
 input {
   accent-color: var(--orange);
-  width: 9.4rem;
+  width: 9rem;
   margin: 0;
 }
 input[type='checkbox'] {
-  height: 1.14rem;
-  width: 1.14rem;
+  height: 1.12rem;
+  width: 1.12rem;
 }
 input[type='color'] {
-  height: 1.65rem;
+  height: 1.55rem;
   width: 3rem;
   padding: 0;
   border: none;
   background: none;
 }
 output {
-  width: 3.4rem;
+  width: 3.2rem;
   text-align: right;
   color: var(--orange);
   font-variant-numeric: tabular-nums;
@@ -533,11 +672,11 @@ output {
 }
 select,
 .panel button {
-  padding: 0.53rem 0.92rem;
+  padding: 0.46rem 0.86rem;
   background: #273440;
   border: 0;
   border-radius: 0.2rem;
-  font-size: 0.92rem;
+  font-size: 0.88rem;
   font-weight: 700;
 }
 #resume {
@@ -557,7 +696,7 @@ select,
 }
 #defaults,
 .actions {
-  margin-top: 1.1rem;
+  margin-top: 0.95rem;
   gap: 0.6rem;
 }
 .actions button {
@@ -565,9 +704,9 @@ select,
 }
 dl {
   display: grid;
-  grid-template-columns: 1fr 1.2fr;
-  gap: 0.54rem;
-  margin: 0.86rem 0 0;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 0.46rem;
+  margin: 0.72rem 0 0;
 }
 dt {
   color: #aebdca;
@@ -592,7 +731,9 @@ dd {
   #help,
   #fps,
   #stats i,
-  .meter {
+  .meter,
+  #archTag,
+  #caliberTag {
     display: none;
   }
   .columns {

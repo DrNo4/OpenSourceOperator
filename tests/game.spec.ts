@@ -1,7 +1,9 @@
 import { expect, test } from '@playwright/test'
 import { pathToFileURL } from 'node:url'
 
-test('loads the range, fires and reloads, changes kits and tunes the sandbox', async ({ page }, info) => {
+test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and tuning menu', async ({
+  page,
+}, info) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => {
@@ -10,40 +12,90 @@ test('loads the range, fires and reloads, changes kits and tunes the sandbox', a
   const snapshot = async (name: string) => {
     if (process.env.CAPTURE) await page.screenshot({ path: info.outputPath(name + '.png') })
   }
+
   await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
   await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
   await expect(page.locator('.marker:visible').first()).toBeVisible()
+  await expect(page.locator('#archName')).toHaveText('VANGUARD')
   await snapshot('range')
+
   await page.mouse.click(683, 384)
   await expect(page.locator('#prompt')).toBeHidden()
+
+  // Slot 1: VX-07 Carbine ADS + fire + reload
   await page.mouse.down({ button: 'right' })
   await expect(page.locator('#reticle')).toBeHidden()
-  await snapshot('aim')
+  await snapshot('aim-vx07')
   await page.mouse.up({ button: 'right' })
   await page.mouse.down()
   await expect(page.locator('#ammo strong')).not.toHaveText('30')
   await page.mouse.up()
   await page.keyboard.press('r')
   await expect(page.locator('#ammo strong')).toHaveText('30', { timeout: 15000 })
+
+  // Slot 2: K-50 Kodiak (.50 Cal) + Bullet Time (E) to show vital optics & grace ring
   await page.keyboard.press('2')
-  await expect(page.locator('#gunName')).toContainText('MAGIC')
-  await snapshot('magic')
+  await expect(page.locator('#gunName')).toContainText('K-50')
+  await page.keyboard.press('e')
+  await expect(page.locator('#btSlot')).toHaveClass(/active/)
+  await expect(page.locator('#message')).toContainText('BULLET TIME')
+  await page.waitForTimeout(250)
+  await snapshot('bullettime-k50')
+
+  // Aim slightly right at the center-right super soldier and fire a .50 cal shot in Bullet Time!
+  await page.keyboard.down('ArrowRight')
+  await page.waitForTimeout(210)
+  await page.keyboard.up('ArrowRight')
+  await page.mouse.down()
+  await page.waitForTimeout(160)
+  await page.mouse.up()
+  await snapshot('bullettime-action')
+  await page.keyboard.down('ArrowLeft')
+  await page.waitForTimeout(210)
+  await page.keyboard.up('ArrowLeft')
+
+  await page.keyboard.press('e')
+  await expect(page.locator('#btSlot')).not.toHaveClass(/active/)
+
+  // Slot 3: SG-12 Shredder 12-Gauge Shotgun
   await page.keyboard.press('3')
-  await expect(page.locator('#gunName')).toContainText('BLADE')
-  await snapshot('blade')
+  await expect(page.locator('#gunName')).toContainText('SG-12')
+  await snapshot('shotgun')
+
+  // Slot 4: Signature kit + cycling Super Soldier archetypes (C) + Third-person view (V)
+  await page.keyboard.press('4')
+  await expect(page.locator('#gunName')).toContainText('MONOBLADE')
+  await page.keyboard.press('c')
+  await expect(page.locator('#archName')).toHaveText('JUGGERNAUT')
+  await expect(page.locator('#gunName')).toContainText('SHOCK FIST')
   await page.keyboard.press('v')
+  await snapshot('third-juggernaut')
+
+  await page.keyboard.press('c')
+  await expect(page.locator('#archName')).toHaveText('ARC-SOLDIER')
+  await expect(page.locator('#gunName')).toContainText('CONDUIT')
+  await page.keyboard.press('c')
+  await expect(page.locator('#archName')).toHaveText('REAPER')
+  await expect(page.locator('#gunName')).toContainText('KATANA')
   await page.keyboard.press('q')
   await expect(page.locator('#rush i')).not.toHaveAttribute('style', 'width:100%')
-  await snapshot('third')
+  await snapshot('third-reaper')
+
+  // Esc Menu: verify Super Soldier tuning controls, class select, add bot, reset
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await expect(page.locator('#bulletTimeScale')).toBeVisible()
+  await expect(page.locator('#vitalGrace')).toBeVisible()
+  await expect(page.locator('#gore')).toBeVisible()
+  await page.locator('#archetype').selectOption('vanguard')
   await page.locator('#hostile').check()
   await page.locator('#add').click()
   await expect(page.locator('.marker')).toHaveCount(6)
   await page.locator('#reset').click()
   await expect(page.locator('.marker')).toHaveCount(5)
   await snapshot('menu')
+
   await page.locator('#resume').click()
-  await expect(page.locator('#gunName')).toContainText('RIFLE')
+  await expect(page.locator('#gunName')).toContainText('VX-07')
   expect(errors).toEqual([])
 })
