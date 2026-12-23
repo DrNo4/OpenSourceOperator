@@ -361,7 +361,7 @@ test('hardening invariants: aim fallback, OOB/void recovery, instanced pools, an
     g.release()
     const pointBlankOverlapKill = !g.bots[0].anatomy.alive && g.kills === 1
 
-    // 2. OOB player respawn cleans up held prop, rushing velocity, and skips same-tick melee rush slash
+    // 2. OOB player respawn cleans up held prop, rushing velocity, and skips same-tick finishingRush slash
     g.reset()
     g.setArchetype('vanguard', true)
     g.select(3)
@@ -373,7 +373,17 @@ test('hardening invariants: aim fallback, OOB/void recovery, instanced pools, an
     const oobRespawnedZ = g.player.translation().z
     const oobClearedHeld = g.held === undefined
     const oobClearedRush = g.rushing.lengthSq() === 0
-    const oobNoPhantomSwing = g.swing === 0
+
+    // Trigger OOB on the exact final tick of an unheld melee rush (finishingRush === true)
+    g.reset()
+    g.setArchetype('vanguard', true)
+    g.select(3)
+    run(16)
+    g.key('KeyQ')
+    g.dashTime = 0.01
+    g.player.setTranslation(new V(24, 1, 0), true)
+    g.tick()
+    const oobNoPhantomSwing = g.swing === 0 && g.player.translation().z > 13
 
     // 3. Void recovery (y < -4) for dynamic props (including held prop) and alive bots
     g.reset()
