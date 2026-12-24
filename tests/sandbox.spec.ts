@@ -533,3 +533,226 @@ test('hardening invariants: aim fallback, OOB/void recovery, instanced pools, an
   expect(results.maxBots).toBeGreaterThan(5)
   expect(results.surfaceSpread).toBeGreaterThan(20)
 })
+
+test('soldier archetypes, ballistic armor plates, helmet deflection, and equipment debris lifecycle', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function shoot(target: InstanceType<typeof V>) {
+      aim(target)
+      g.key('Fire')
+      run(1)
+      g.release()
+      run(10)
+    }
+
+    // 1. Default 5 soldiers + addBot yields all 6 distinct soldier archetypes
+    g.reset()
+    g.addBot()
+    const roles = g.bots.map((b) => b.role)
+
+    // 2. Heavy Breacher ballistic helmet deflects 5.56mm & pops off; follow-up 5.56mm kills exposed head
+    g.rebuildSquad('heavy')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    g.select(0) // VX-07 5.56mm
+    run(16)
+    shoot(new V(0, 1.78, 5.3))
+    const heavyHelmetDeflected = {
+      alive: g.bots[0].anatomy.alive,
+      helmetHp: g.bots[0].anatomy.helmetHp,
+      headgearOff: !g.bots[0].anatomy.headgearOn && !g.bots[0].model.headgear.visible,
+      callout: g.hitCallout,
+      reportDeflect: g.lastHit?.helmetDeflected ?? false,
+    }
+    shoot(new V(0, 1.78, 5.3))
+    const heavySecondHeadKill = !g.bots[0].anatomy.alive && !g.bots[0].anatomy.weaponHeld
+
+    // 3. Heavy Breacher Level IV chest plate stops 5.56mm center-mass until shattered, then exposes heart core
+    g.rebuildSquad('heavy')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    g.select(0)
+    run(16)
+    shoot(new V(0, 1.37, 5.3))
+    const heavyPlateShot1 = {
+      alive: g.bots[0].anatomy.alive,
+      plateHp: g.bots[0].anatomy.plateHp,
+      armorKind: g.hitKind,
+    }
+    shoot(new V(0, 1.37, 5.3))
+    const heavyPlateShot2 = {
+      alive: g.bots[0].anatomy.alive,
+      plateHp: g.bots[0].anatomy.plateHp,
+      damagedVisual: !g.bots[0].model.plateIntact.visible && g.bots[0].model.plateDamaged.visible,
+    }
+    shoot(new V(0, 1.37, 5.3))
+    const heavyPlateShot3Kill = !g.bots[0].anatomy.alive && g.bots[0].anatomy.chestRuptured
+
+    // 4. .50 BMG K-50 Kodiak punches straight through Heavy Breacher's intact helmet & chest plate in 1 shot!
+    g.rebuildSquad('heavy')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    g.select(1) // K-50 .50 Cal
+    run(16)
+    shoot(new V(0, 1.37, 5.3))
+    const k50PiercedPlateKill = !g.bots[0].anatomy.alive && g.bots[0].anatomy.plateHp === 0
+
+    g.rebuildSquad('heavy')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(26)
+    g.select(1)
+    run(16)
+    shoot(new V(0, 1.78, 5.3))
+    const k50PiercedHelmetKill = !g.bots[0].anatomy.alive && !g.bots[0].anatomy.headgearOn
+
+    // 5. Unarmored Recon Scout has zero plateMax
+    g.rebuildSquad('recon')
+    const reconUnarmored = g.bots[0].anatomy.plateMax === 0 && g.bots[0].anatomy.plateHp === 0
+
+    // 6. rebuildSquad + reset cleanly frees all equipment debris and in-flight shots with zero leaks
+    g.rebuildSquad('mixed')
+    g.reset()
+    const baselineChildren = g.scene.children.length
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    shoot(new V(0, 1.78, 5.3)) // Pops helmet + drops weapon
+    const afterDebrisChildren = g.scene.children.length
+    g.rebuildSquad('heavy')
+    g.rebuildSquad('mixed')
+    g.reset()
+    const restoredChildren = g.scene.children.length
+
+    // 7. rebuildSquad() while hostile tracers are mid-flight clears shots safely with zero Rapier errors
+    g.reset()
+    g.settings.hostile = true
+    run(95)
+    const shotsBeforeRebuild = g.shots.length
+    g.rebuildSquad('heavy')
+    const shotsClearedOnRebuild = g.shots.length === 0
+    run(12)
+
+    // 8. Setting settings.squad directly and calling reset() preserves distinct per-slot phase values
+    g.settings.hostile = false
+    g.settings.squad = 'recon'
+    g.reset()
+    const resetPhases = g.bots.map((b) => b.phase)
+
+    // 9. Post-mortem armR sever does NOT equip leftBlaster on corpse; post-mortem head-pop pops headgear
+    g.rebuildSquad('mixed')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    g.select(1) // K-50 .50 Cal
+    run(26)
+    shoot(new V(0, 1.37, 5.3)) // Lethal heart shot -> headgear still on, body collapsing
+    const corpseHeadgearBeforePop = g.bots[0].anatomy.headgearOn
+    // Step to the corpse's right (-X) side so armR and head are unobstructed
+    run(32)
+    g.player.setTranslation(new V(-1.6, 0.93, g.bots[0].corpsePos.z - 1.3), true)
+    run(2)
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const armWorld = new V(0, -0.22, 0.14).applyMatrix4(g.bots[0].model.arms[0].matrixWorld)
+    shoot(armWorld)
+    const corpseArmSevered = g.bots[0].anatomy.severed.armR
+    const corpseNoBackupPistol = !g.bots[0].model.leftBlaster.visible
+    run(26)
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const headWorld = new V(0, 0.19, 0.03).applyMatrix4(g.bots[0].model.head.matrixWorld)
+    shoot(headWorld)
+    const corpseHeadgearPopped = !g.bots[0].anatomy.headgearOn && !g.bots[0].anatomy.headIntact
+
+    // 10. Reaper Phantom Katana deflecting hostile tracer re-orients tracer mesh along deflected forward dir
+    g.reset()
+    g.setArchetype('reaper', true)
+    g.select(3)
+    run(16)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 8.3), true)
+    g.settings.hostile = true
+    g.yaw = 0.08
+    g.pitch = 0
+    g.key('AltFire')
+    let deflectedAligned = false
+    for (let i = 0; i < 160; i++) {
+      g.tick()
+      const reflected = g.shots.find((s) => !s.owner && s.obj.userData.hostile)
+      if (reflected) {
+        const meshFwd = new V(0, 0, 1).applyQuaternion(reflected.obj.quaternion).normalize()
+        const velDir = reflected.vel.clone().normalize()
+        deflectedAligned = meshFwd.dot(velDir) > 0.98
+        break
+      }
+    }
+    g.release()
+
+    return {
+      roles,
+      heavyHelmetDeflected,
+      heavySecondHeadKill,
+      heavyPlateShot1,
+      heavyPlateShot2,
+      heavyPlateShot3Kill,
+      k50PiercedPlateKill,
+      k50PiercedHelmetKill,
+      reconUnarmored,
+      debrisSpawned: afterDebrisChildren > baselineChildren,
+      zeroLeaksAfterRebuild: restoredChildren === baselineChildren,
+      shotsBeforeRebuild,
+      shotsClearedOnRebuild,
+      resetPhases,
+      corpseHeadgearBeforePop,
+      corpseArmSevered,
+      corpseNoBackupPistol,
+      corpseHeadgearPopped,
+      deflectedAligned,
+    }
+  })
+
+  expect(results).toMatchObject({
+    roles: ['rifleman', 'recon', 'heavy', 'medic', 'marksman', 'grenadier'],
+    heavyHelmetDeflected: {
+      alive: true,
+      helmetHp: 0,
+      headgearOff: true,
+      reportDeflect: true,
+    },
+    heavySecondHeadKill: true,
+    heavyPlateShot1: { alive: true, armorKind: 'armor' },
+    heavyPlateShot2: { alive: true, plateHp: 0, damagedVisual: true },
+    heavyPlateShot3Kill: true,
+    k50PiercedPlateKill: true,
+    k50PiercedHelmetKill: true,
+    reconUnarmored: true,
+    debrisSpawned: true,
+    zeroLeaksAfterRebuild: true,
+    shotsClearedOnRebuild: true,
+    resetPhases: [0, 4, 8, 12, 16],
+    corpseHeadgearBeforePop: true,
+    corpseArmSevered: true,
+    corpseNoBackupPistol: true,
+    corpseHeadgearPopped: true,
+    deflectedAligned: true,
+  })
+  expect(results.shotsBeforeRebuild).toBeGreaterThan(0)
+  expect(results.heavyPlateShot1.plateHp).toBeGreaterThan(0)
+  expect(results.heavyPlateShot1.plateHp).toBeLessThan(95)
+})

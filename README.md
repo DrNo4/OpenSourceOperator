@@ -54,8 +54,9 @@ Then open the local URL Vite prints and click the range to capture the mouse.
 
 Use Node 22.12+ and `npm ci`. Run `npm run dev` for the Vite development server, `npm run build` to type-check and regenerate the portable HTML, `cp dist/index.html docs/index.html` to refresh the playable copy, and `npm test` for the browser and simulation tests. Set `CHROMIUM_PATH` if Chromium isn't at `/usr/bin/chromium`. After building, `OFFLINE=1 npm test` exercises the portable file as well as the development simulation. `CAPTURE=1` saves test screenshots.
 
-- `src/sandbox.ts`: Super Soldier 60 Hz dual-timescale simulation, locational ballistics, Bullet Time, and resilient dismembered bot AI.
-- `src/anatomy.ts`: exact articulated OBB hitboxes, hydrostatic-shock vital grace math, instant-clot state, and stance drop.
+- `src/sandbox.ts`: Super Soldier 60 Hz dual-timescale simulation, locational ballistics, armor penetration, Bullet Time, and resilient dismembered soldier AI.
+- `src/soldier.ts`: six articulated human soldier target classes (Rifleman, Recon, Heavy Breacher, Medic, Marksman, Grenadier) with breakable ballistic plates, detachable headgear, and held weapons.
+- `src/anatomy.ts`: exact articulated OBB hitboxes, hydrostatic-shock vital grace math, directional flinch, instant-clot state, and stance drop.
 - `src/gore.ts`: Soldier of Fortune pooled arterial sprays, gibs/bone/armor chunks, physics-driven severed limbs, clotted blood pools, and on-body wound seals.
 - `src/archetypes.ts`, `src/weapons.ts`: playable Super Soldier classes and firearm caliber definitions.
 - `src/main.ts`, `src/view.ts`: input, interpolation, cameras, and first/third-person viewmodels.

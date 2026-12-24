@@ -282,6 +282,11 @@ kbd {
   background: #141f2bcc;
   border: 1px solid #ffffff52;
 }
+#callout.armor {
+  color: #daf8ff;
+  background: #0d2b3ccc;
+  border: 1px solid var(--ice);
+}
 #markers {
   inset: 0;
 }
@@ -291,8 +296,15 @@ kbd {
   top: 0;
   transform: translate(-50%, -100%);
   width: 3rem;
-  height: 1.2rem;
+  height: 1.45rem;
   filter: drop-shadow(0 1px 2px #420f0a99);
+}
+.marker .plateBar {
+  display: block;
+  height: 2px;
+  margin: 2px auto 0;
+  background: var(--ice);
+  border-radius: 1px;
 }
 .marker b {
   display: block;
@@ -350,6 +362,80 @@ kbd {
 #prompt svg {
   width: 0.98rem;
   color: var(--orange);
+}
+#ballistics {
+  bottom: 12.1rem;
+  left: var(--pad);
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.52rem 0.88rem 0.52rem 0.64rem;
+  background: #0d1620cc;
+  border-left: 2.5px solid var(--orange);
+  border-radius: 0.22rem;
+  text-shadow: none;
+}
+#bodyDiagram {
+  width: 2.15rem;
+  height: 3.75rem;
+  flex-shrink: 0;
+}
+#bodyDiagram rect {
+  fill: #51617099;
+  stroke: #0c131c;
+  stroke-width: 1.5;
+  transition: fill 0.14s ease;
+}
+#bodyDiagram rect.armored {
+  stroke: var(--ice);
+  stroke-width: 1.7;
+}
+#bodyDiagram rect.hurt {
+  fill: #ff9a38;
+}
+#bodyDiagram rect.gone {
+  fill: #ff3928;
+  opacity: 0.45;
+}
+#bodyDiagram rect.vital {
+  fill: #ff3928;
+}
+#bodyDiagram rect.struck {
+  stroke: #ffffff;
+  stroke-width: 2.2;
+}
+#ballisticsInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+  min-width: 12rem;
+}
+#hitTarget {
+  font:
+    800 0.88rem/1.1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.08rem;
+  color: #dce4ec;
+}
+#hitDetail {
+  font:
+    700 0.84rem/1.15 Barlow,
+    sans-serif;
+  letter-spacing: 0.04rem;
+  color: #ffffff;
+}
+#hitDetail.armor {
+  color: var(--ice);
+}
+#hitDetail.lethal {
+  color: #ff563d;
+}
+#hitStatus {
+  font:
+    700 0.7rem/1.15 Barlow,
+    sans-serif;
+  letter-spacing: 0.07rem;
+  color: #a4b5c4;
 }
 #vitals {
   bottom: 2.6rem;
@@ -733,6 +819,7 @@ dd {
   #help,
   #fps,
   #stats i,
+  #ballistics,
   .meter,
   #archTag,
   #caliberTag {

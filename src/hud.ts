@@ -2,7 +2,8 @@ import { V } from './art'
 import { archetypes, type ArchetypeId } from './archetypes'
 import { firearms, signatureMeta } from './weapons'
 import { defaults, type Sandbox, type VitalOverlayMode } from './sandbox'
-import { stanceDrop } from './anatomy'
+import { stanceDrop, type HitZone } from './anatomy'
+import type { SquadPreset } from './soldier'
 
 export function el<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id) as T
@@ -49,9 +50,27 @@ type MarkerCache = {
   x: number
   y: number
   clotting: boolean
+  plateW: string
+  plateEl: HTMLElement
   limbs: [string, string, string, string]
   limbEls: HTMLElement[]
 }
+
+const diagramParts: HitZone[] = ['head', 'vitals', 'torso', 'armR', 'armL', 'legR', 'legL']
+const zoneName = (z: HitZone) =>
+  z === 'head'
+    ? 'HEAD'
+    : z === 'vitals'
+      ? 'HEART CORE'
+      : z === 'torso'
+        ? 'OUTER TORSO'
+        : z === 'armR'
+          ? 'R. ARM'
+          : z === 'armL'
+            ? 'L. ARM'
+            : z === 'legR'
+              ? 'R. LEG'
+              : 'L. LEG'
 
 export class Hud {
   private ticks: { tick: HTMLDivElement; label: HTMLElement }[] = []
@@ -89,8 +108,19 @@ export class Hud {
   private magEl = el('mag')
   private magBar = el('mag').firstElementChild!
   private rushBar = el('rush').lastElementChild!
+  private ballisticsEl = el('ballistics')
+  private hitTargetEl = el('hitTarget')
+  private hitDetailEl = el('hitDetail')
+  private hitStatusEl = el('hitStatus')
+  private diagramEls = new Map<HitZone, SVGElement>()
 
   // Dirty-check caches for per-frame DOM writes
+  private lastBallisticsHidden = true
+  private lastHitTarget = ''
+  private lastHitDetail = ''
+  private lastHitDetailClass = ''
+  private lastHitStatus = ''
+  private lastPartClasses = new Map<HitZone, string>()
   private lastTicksTransform = ''
   private lastHealth = ''
   private lastArmor = ''
@@ -123,6 +153,10 @@ export class Hud {
     resize: () => void,
   ) {
     const s = g.settings
+    for (const part of diagramParts) {
+      const node = document.querySelector<SVGElement>(`#bodyDiagram [data-part="${part}"]`)
+      if (node) this.diagramEls.set(part, node)
+    }
     for (let i = -15; i <= 15; i++) {
       const tick = document.createElement('div')
       tick.style.left = i * 1.1 + 'rem'
@@ -147,6 +181,10 @@ export class Hud {
       g.setArchetype(selectEl('archetype').value as ArchetypeId, true)
       this.prepare()
     }
+    selectEl('squad').onchange = () => {
+      g.rebuildSquad(selectEl('squad').value as SquadPreset)
+      text('add', 'Add soldier')
+    }
     selectEl('vitalOverlay').onchange = () => {
       s.vitalOverlay = selectEl('vitalOverlay').value as VitalOverlayMode
     }
@@ -161,11 +199,13 @@ export class Hud {
       text('reset', 'Range reset ✓')
     }
     el('add').onclick = () => {
-      text('add', g.addBot() ? `Bots: ${g.bots.length}` : 'Range full')
+      text('add', g.addBot() ? `Soldiers: ${g.bots.length}` : 'Range full')
       g.sync()
     }
     el('defaults').onclick = () => {
+      const squadChanged = s.squad !== defaults.squad
       Object.assign(s, defaults)
+      if (squadChanged) g.rebuildSquad(defaults.squad)
       g.setArchetype(defaults.archetype, true)
       this.prepare()
       resize()
@@ -176,6 +216,7 @@ export class Hud {
   prepare() {
     const s = this.g.settings
     selectEl('archetype').value = s.archetype
+    selectEl('squad').value = s.squad
     text('archSummary', archetypes[s.archetype].summary)
     selectEl('vitalOverlay').value = s.vitalOverlay
     selectEl('view').selectedIndex = +s.third
@@ -186,7 +227,7 @@ export class Hud {
     for (const id of checks) input(id).checked = s[id]
     selectEl('quality').value = String(s.quality)
     input('tint').value = s.tint
-    text('add', 'Add bot')
+    text('add', 'Add soldier')
     text('reset', 'Reset range')
   }
 
@@ -233,6 +274,8 @@ export class Hud {
           x: NaN,
           y: NaN,
           clotting: false,
+          plateW: '',
+          plateEl: m.children[1] as HTMLElement,
           limbs: ['', '', '', ''],
           limbEls: Array.from(m.firstElementChild!.children) as HTMLElement[],
         }
@@ -299,6 +342,15 @@ export class Hud {
         m.classList.toggle('clotting', clotting)
       }
 
+      const plateW =
+        b.anatomy.plateMax > 0 && (b.anatomy.plateHp < b.anatomy.plateMax || b.anatomy.clotCount > 0)
+          ? `${Math.round((b.anatomy.plateHp / b.anatomy.plateMax) * 100)}%`
+          : '0'
+      if (cache.plateW !== plateW) {
+        cache.plateW = plateW
+        cache.plateEl.style.width = plateW
+      }
+
       const l0 = b.anatomy.severed.armR ? 'gone' : b.anatomy.limbs.armR < 100 ? 'hurt' : ''
       const l1 = b.anatomy.severed.armL ? 'gone' : b.anatomy.limbs.armL < 100 ? 'hurt' : ''
       const l2 = b.anatomy.severed.legR ? 'gone' : b.anatomy.limbs.legR < 100 ? 'hurt' : ''
@@ -351,11 +403,82 @@ export class Hud {
     this.lastMagBarStyle = ''
   }
 
+  private ballistics() {
+    const g = this.g
+    const rep = g.lastHit
+    const hide = !rep || g.time - rep.time > 4.6
+    if (hide !== this.lastBallisticsHidden) {
+      this.lastBallisticsHidden = hide
+      this.ballisticsEl.hidden = hide
+    }
+    if (hide || !rep) return
+
+    const a = rep.bot.anatomy
+    const fresh = g.time - rep.time < 0.45
+    for (const [part, node] of this.diagramEls) {
+      let cls = ''
+      if (part === 'head') {
+        if (!a.headIntact || (!a.alive && rep.zone === 'head')) cls = 'vital'
+        else if (a.helmetHp > 0) cls = 'armored'
+      } else if (part === 'vitals') {
+        if (a.chestRuptured || (!a.alive && rep.zone === 'vitals')) cls = 'vital'
+        else if (a.plateHp > 0) cls = 'armored'
+        else if (a.plateMax > 0) cls = 'hurt'
+      } else if (part === 'torso') {
+        if (a.clotCount > 0 && rep.zone === 'torso') cls = 'hurt'
+      } else {
+        if (a.severed[part]) cls = 'gone'
+        else if (a.limbs[part] < 100) cls = 'hurt'
+      }
+      if (fresh && part === rep.zone) cls = cls ? `${cls} struck` : 'struck'
+      if (this.lastPartClasses.get(part) !== cls) {
+        this.lastPartClasses.set(part, cls)
+        node.setAttribute('class', cls)
+      }
+    }
+
+    const tags: string[] = []
+    if (!a.alive) tags.push('DOWN')
+    else {
+      if (a.helmetMax > 0 && !a.headgearOn) tags.push('HELMET OFF')
+      if (a.plateMax > 0 && a.plateHp === 0) tags.push('PLATE BROKEN')
+      if (a.clotFlash > 0) tags.push('CLOTTED')
+    }
+    const targetText = tags.length ? `${rep.label}  ·  ${tags.join(' · ')}` : rep.label
+    if (targetText !== this.lastHitTarget) this.hitTargetEl.textContent = this.lastHitTarget = targetText
+
+    const suffix = rep.lethal
+      ? rep.grace
+        ? 'CALIBER GRACE'
+        : 'VITAL KILL'
+      : rep.helmetDeflected
+        ? 'HELMET DEFLECT'
+        : rep.armorBroken
+          ? 'PLATE SHATTER'
+          : rep.armorHit
+            ? 'ARMOR HIT'
+            : rep.severed
+              ? 'SEVERED'
+              : 'CLOTTED'
+    const detailText = `${zoneName(rep.zone)}  ·  ${suffix}`
+    if (detailText !== this.lastHitDetail) this.hitDetailEl.textContent = this.lastHitDetail = detailText
+    const detailCls = rep.lethal ? 'lethal' : rep.armorHit || rep.helmetDeflected ? 'armor' : ''
+    if (detailCls !== this.lastHitDetailClass) {
+      this.hitDetailEl.className = this.lastHitDetailClass = detailCls
+    }
+
+    const plateStatus = a.plateMax > 0 ? `PLATE ${Math.ceil(a.plateHp)} / ${a.plateMax}` : 'UNARMORED'
+    const helmStatus = a.helmetMax > 0 ? (a.helmetHp > 0 ? '  ·  HELMET INTACT' : '  ·  HELMET GONE') : ''
+    const statusText = `${plateStatus}${helmStatus}`
+    if (statusText !== this.lastHitStatus) this.hitStatusEl.textContent = this.lastHitStatus = statusText
+  }
+
   update() {
     const g = this.g
     const arch = g.archetype
     this.compass()
     this.markers()
+    this.ballistics()
 
     // Archetype badge & CSS accent
     if (this.archId !== arch.id) {
@@ -412,7 +535,7 @@ export class Hud {
     // Hitmarker & anatomical callout
     const hitOp = String(Math.max(0, g.hit * 8))
     if (hitOp !== this.lastHitOpacity) this.hitEl.style.opacity = this.lastHitOpacity = hitOp
-    const hitCol = g.lethal ? '#ff4028' : 'white'
+    const hitCol = g.hitKind === 'critical' ? '#ff4028' : g.hitKind === 'armor' ? '#75e7ff' : 'white'
     if (hitCol !== this.lastHitColor) this.hitEl.style.color = this.lastHitColor = hitCol
     const hitTr = `translate(-50%, -50%) scale(${g.lethal ? 1.25 : 1})`
     if (hitTr !== this.lastHitTransform) this.hitEl.style.transform = this.lastHitTransform = hitTr
@@ -425,7 +548,13 @@ export class Hud {
       if (callOp !== this.lastCalloutOpacity) {
         this.calloutEl.style.opacity = this.lastCalloutOpacity = callOp
       }
-      const callCls = g.lethal ? (g.hitGrace ? 'vital grace' : 'vital') : 'clot'
+      const callCls = g.lethal
+        ? g.hitGrace
+          ? 'vital grace'
+          : 'vital'
+        : g.hitKind === 'armor'
+          ? 'armor'
+          : 'clot'
       if (callCls !== this.lastCalloutClass) {
         this.calloutEl.className = this.lastCalloutClass = callCls
       }

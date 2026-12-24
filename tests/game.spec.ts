@@ -88,6 +88,8 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await expect(page.locator('#vitalGrace')).toBeVisible()
   await expect(page.locator('#gore')).toBeVisible()
   await page.locator('#archetype').selectOption('vanguard')
+  await page.locator('#squad').selectOption('heavy')
+  await page.locator('#squad').selectOption('mixed')
   await page.locator('#hostile').check()
   await page.locator('#add').click()
   await expect(page.locator('.marker')).toHaveCount(6)

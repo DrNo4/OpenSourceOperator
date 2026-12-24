@@ -90,6 +90,7 @@ export class Effects {
   private cube = new T.BoxGeometry(1, 1, 1)
   private particleMesh: T.InstancedMesh
   private ball = new T.IcosahedronGeometry(0.112, 1)
+  private tracerGeo = new T.BoxGeometry(0.04, 0.04, 0.44)
   private colors = new Map<number, T.MeshBasicMaterial>()
   private bolts: T.Mesh[] = []
   constructor(private scene: T.Scene) {
@@ -116,11 +117,19 @@ export class Effects {
     return obj
   }
   private newBolt(hostile: boolean) {
-    const b = mesh(this.scene, this.ball, this.paint(hostile ? 0xffc38c : 0xb1ffff))
+    const b = mesh(
+      this.scene,
+      hostile ? this.tracerGeo : this.ball,
+      this.paint(hostile ? 0xffe49c : 0xb1ffff),
+    )
     b.castShadow = false
     b.userData.hostile = hostile
-    glow(b, hostile ? 0xff3306 : 0x00bfff, 0, 0, 0, 1.52)
-    glow(b, hostile ? 0xff4517 : 0x20faff, 0, 0, 0, 0.87)
+    if (hostile) {
+      glow(b, 0xff8c28, 0, 0, 0, 0.52)
+    } else {
+      glow(b, 0x00bfff, 0, 0, 0, 1.52)
+      glow(b, 0x20faff, 0, 0, 0, 0.87)
+    }
     this.bolts.push(b)
     return b
   }
@@ -189,6 +198,44 @@ export class Effects {
       this.particleMesh.setMatrixAt(idx, _dummy.matrix)
     }
     if (n > 0) this.particleMesh.instanceMatrix.needsUpdate = true
+  }
+  armorSpall(pos: Vec, normal: Vec, count = 16, shatter = false) {
+    for (let i = 0; i < count; i++) {
+      const spark = i % 3 !== 0
+      const color = spark ? (i % 2 ? 0xffe4a0 : 0xff9b38) : shatter ? 0x454d54 : 0x9aa2a6
+      const idx = this.allocParticle(color, (shatter ? 0.34 : 0.18) + Math.random() * 0.24)
+      const p = this.particles[idx]
+      p.pos.copy(pos)
+      p.vel
+        .copy(normal)
+        .addScaledVector(new V().randomDirection(), shatter ? 0.95 : 0.65)
+        .normalize()
+        .multiplyScalar((shatter ? 5.6 : 4.5) * (0.4 + Math.random() * 0.85))
+      p.vel.y += 1.2
+      p.moving = true
+      if (spark) p.scale.set(0.018, 0.018, 0.14)
+      else p.scale.set(0.055, 0.045, 0.024)
+      _target.copy(pos).add(p.vel)
+      _dummy.position.copy(p.pos)
+      _dummy.scale.copy(p.scale)
+      _dummy.lookAt(_target)
+      _dummy.updateMatrix()
+      p.quat.copy(_dummy.quaternion)
+      this.particleMesh.setMatrixAt(idx, _dummy.matrix)
+    }
+    if (count > 0) this.particleMesh.instanceMatrix.needsUpdate = true
+  }
+  soldierShot(role: string) {
+    if (role === 'recon') {
+      this.audio.play(2200, 340, 0.11, 0.11, true)
+      this.audio.play(320, 95, 0.09, 0.08)
+    } else if (role === 'marksman' || role === 'heavy') {
+      this.audio.play(150, 30, 0.24, 0.22)
+      this.audio.play(3800, 110, 0.24, 0.24, true)
+    } else {
+      this.audio.play(195, 42, 0.18, 0.18)
+      this.audio.play(4600, 140, 0.18, 0.2, true)
+    }
   }
   update(dt: number) {
     if (!this.particleCount) return
