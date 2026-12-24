@@ -2,7 +2,16 @@ import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
 import { V, type Vec, shadow } from './art'
 import { range, propModel } from './range'
-import { humanoid, disposeHumanoid, type HumanoidRig } from './models'
+import {
+  ROLES,
+  ROLE_ORDER,
+  createSoldierTarget,
+  disposeSoldier,
+  type RoleSpec,
+  type SoldierRig,
+  type SoldierRole,
+  type SquadPreset,
+} from './soldier'
 import { Effects } from './effects'
 import { GoreSystem } from './gore'
 import { archetypeOrder, archetypes, type ArchetypeId, type ArchetypeSpec } from './archetypes'
@@ -23,6 +32,7 @@ export type VitalOverlayMode = 'bt' | 'always' | 'off'
 
 export const defaults = {
   archetype: 'vanguard' as ArchetypeId,
+  squad: 'mixed' as SquadPreset,
   bulletTimeScale: 0.22,
   vitalGrace: 1,
   gore: 1.3,
@@ -90,15 +100,35 @@ const supplies = [
 
 type Prop = { body: R.RigidBody; model: T.Group; shade: T.Mesh; home: Vec; previous: Vec; thrown: number }
 
+export type HitReport = {
+  time: number
+  bot: Bot
+  role: SoldierRole
+  label: string
+  zone: HitZone
+  lethal: boolean
+  grace: boolean
+  armorHit: boolean
+  armorBroken: boolean
+  helmetDeflected: boolean
+  severed: boolean
+}
+
 export type Bot = {
   body: R.RigidBody
   collider: R.Collider
-  model: HumanoidRig
+  model: SoldierRig
+  role: SoldierRole
+  spec: RoleSpec
   anatomy: AnatomyState
   home: Vec
   shade: T.Mesh
   dead: number
   fire: number
+  burstLeft: number
+  burstTimer: number
+  shootKick: number
+  muzzleTimer: number
   velocity: Vec
   phase: number
   marker: HTMLDivElement
@@ -108,7 +138,7 @@ export type Bot = {
   meleeCooldown: number
 }
 
-type Shot = { obj: T.Mesh; vel: Vec; owner?: R.RigidBody; life: number; electric?: boolean }
+type Shot = { obj: T.Mesh; vel: Vec; owner?: R.RigidBody; life: number; electric?: boolean; damage?: number }
 
 export class Sandbox {
   world = new R.World({ x: 0, y: -defaults.gravity, z: 0 })
@@ -157,10 +187,12 @@ export class Sandbox {
   regen = 0
   clotTimer = 0
   hit = 0
+  hitKind: 'flesh' | 'armor' | 'critical' = 'flesh'
   lethal = false
   hitCallout = ''
   hitCalloutTimer = 0
   hitGrace = false
+  lastHit?: HitReport
 
   // 4-slot Arsenal: 0=VX-07 (5.56mm), 1=K-50 (.50 Cal), 2=SG-12 (12ga), 3=Archetype Signature Kit
   kit = 0
@@ -297,7 +329,41 @@ export class Sandbox {
     }
   }
 
-  addBot(x?: number, z?: number) {
+  private roleForIndex(index: number): SoldierRole {
+    return this.settings.squad === 'mixed' ? ROLE_ORDER[index % ROLE_ORDER.length] : this.settings.squad
+  }
+
+  private removeBot(b: Bot) {
+    this.gore.clearWoundsFor(b.model.root)
+    this.world.removeRigidBody(b.body)
+    this.scene.remove(b.model.root, b.shade)
+    b.marker.remove()
+    disposeSoldier(b.model)
+    b.shade.geometry.dispose()
+  }
+
+  rebuildSquad(preset: SquadPreset) {
+    this.settings.squad = preset
+    this.lastHit = undefined
+    this.matrixSynced.clear()
+    // Clear in-flight shots and debris before removing RigidBodies & disposing shared geometries.
+    for (const s of this.shots) s.obj.visible = false
+    this.shots.length = 0
+    this.gore.clear()
+    const positions = this.bots.map((b) => [b.home.x, b.home.z] as [number, number])
+    const count = Math.max(starts.length, positions.length)
+    for (const b of this.bots.splice(0)) this.removeBot(b)
+    for (let i = 0; i < count; i++) {
+      const [x, z] = positions[i] ?? starts[i]
+      this.addBot(x, z, this.roleForIndex(i), i)
+    }
+    this.world.timestep = step
+    this.world.step()
+    this.look()
+    this.sync()
+  }
+
+  addBot(x?: number, z?: number, role?: SoldierRole, slotIndex?: number) {
     if (x === undefined || z === undefined) {
       const point = extra.find(
         ([i, j]) =>
@@ -307,30 +373,40 @@ export class Sandbox {
       if (!point) return false
       ;[x, z] = point
     }
+    const index = slotIndex ?? this.bots.length
+    const chosenRole = role ?? this.roleForIndex(index)
+    const spec = ROLES[chosenRole]
     const home = new V(x, 0.99, z)
     const body = this.world.createRigidBody(
       R.RigidBodyDesc.kinematicPositionBased().setTranslation(x, 0.99, z),
     )
     const collider = this.world.createCollider(R.ColliderDesc.capsule(0.601, 0.375), body)
-    const model = humanoid(true)
+    const model = createSoldierTarget(chosenRole, index)
     this.scene.add(model.root)
     const marker = document.createElement('div')
     marker.className = 'marker'
-    marker.innerHTML = '<div class="limbs"><span></span><span></span><span></span><span></span></div><b></b>'
+    marker.innerHTML =
+      '<div class="limbs"><span></span><span></span><span></span><span></span></div><i class="plateBar"></i><b></b>'
     document.getElementById('markers')!.append(marker)
     const bot: Bot = {
       model,
-      anatomy: createAnatomy(),
+      role: chosenRole,
+      spec,
+      anatomy: createAnatomy(spec.plateMax, spec.helmetMax),
       body,
       collider,
       home,
       previous: home.clone(),
-      shade: shadow(this.scene, x, z, 1.78, 1.14),
+      shade: shadow(this.scene, x, z, 1.56, 1.04),
       marker,
       dead: 0,
-      fire: 1 + this.bots.length * 0.34,
+      fire: 1 + index * 0.34,
+      burstLeft: 0,
+      burstTimer: 0,
+      shootKick: 0,
+      muzzleTimer: 0,
       velocity: new V(),
-      phase: this.bots.length * 4,
+      phase: index * 4,
       corpsePos: home.clone(),
       corpseYaw: 0,
       meleeCooldown: 0,
@@ -349,16 +425,29 @@ export class Sandbox {
     resetAnatomy(b.anatomy)
     b.dead = 0
     b.fire = 1.25 + b.phase * 0.046
+    b.burstLeft = 0
+    b.burstTimer = 0
+    b.shootKick = 0
+    b.muzzleTimer = 0
     b.meleeCooldown = 0
     this.gore.clearWoundsFor(b.model.root)
     b.model.root.visible = true
     b.model.root.rotation.set(0, 0, 0)
     b.model.body.rotation.set(0, 0, 0)
+    b.model.head.rotation.set(0, 0, 0)
     b.model.head.visible = true
+    b.model.headgear.visible = true
+    b.model.weapon.visible = true
+    b.model.muzzleFlash.visible = false
+    b.model.plateIntact.visible = b.spec.plateMax > 0
+    b.model.plateDamaged.visible = false
     b.model.arms[0].visible = true
     b.model.arms[1].visible = true
     b.model.legs[0].visible = true
     b.model.legs[1].visible = true
+    b.model.legs[0].rotation.x = b.model.legs[1].rotation.x = 0
+    b.model.arms[0].rotation.x = -0.26
+    b.model.arms[1].rotation.x = -0.22
     b.model.stumps.head.visible = false
     b.model.stumps.armR.visible = false
     b.model.stumps.armL.visible = false
@@ -366,13 +455,13 @@ export class Sandbox {
     b.model.stumps.legL.visible = false
     b.model.openChest.visible = false
     b.model.leftBlaster.visible = false
-    b.model.root.position.set(b.home.x, b.home.y - 0.99, b.home.z)
-    b.model.root.updateMatrixWorld(true)
+    this.syncBotPose(b, b.home, true)
   }
 
   reset() {
     this.release()
     this.effectsReset()
+    this.matrixSynced.clear()
     this.time =
       this.worldTime =
       this.stride =
@@ -382,13 +471,18 @@ export class Sandbox {
       this.dismemberments =
         0
     this.kit = 0
-    for (const b of this.bots.splice(starts.length)) {
-      this.gore.clearWoundsFor(b.model.root)
-      this.world.removeRigidBody(b.body)
-      this.scene.remove(b.model.root, b.shade)
-      b.marker.remove()
-      disposeHumanoid(b.model)
-      b.shade.geometry.dispose()
+    this.lastHit = undefined
+    for (const b of this.bots.splice(starts.length)) this.removeBot(b)
+    for (let i = 0; i < this.bots.length; i++) {
+      const wantRole = this.roleForIndex(i)
+      if (this.bots[i].role !== wantRole) {
+        const home = this.bots[i].home.clone()
+        this.removeBot(this.bots[i])
+        this.bots.splice(i, 1)
+        this.addBot(home.x, home.z, wantRole, i)
+        const added = this.bots.pop()!
+        this.bots.splice(i, 0, added)
+      }
     }
     for (const p of this.props) {
       p.body.setTranslation(p.home, true)
@@ -440,6 +534,7 @@ export class Sandbox {
     this.hitCallout = ''
     this.hitGrace = false
     this.lethal = false
+    this.lastHit = undefined
     this.fireLatch = false
     this.jumpBuffer = this.grace = 0
     this.grounded = true
@@ -515,12 +610,72 @@ export class Sandbox {
     this.notice = t
   }
 
-  private setHitFeedback(label: string, lethal: boolean, grace = false) {
+  private setHitFeedback(
+    label: string,
+    lethal: boolean,
+    grace = false,
+    kind: 'flesh' | 'armor' | 'critical' = lethal ? 'critical' : 'flesh',
+  ) {
     this.hit = lethal ? 0.26 : 0.18
     this.lethal = lethal
+    this.hitKind = kind
     this.hitGrace = grace
     this.hitCallout = label
     this.hitCalloutTimer = lethal ? 1.25 : 0.95
+  }
+
+  private popHeadgear(b: Bot, dir: Vec) {
+    if (!b.anatomy.headgearOn) return
+    b.anatomy.headgearOn = false
+    const vel = dir
+      .clone()
+      .normalize()
+      .multiplyScalar(3.4 + Math.random() * 1.6)
+      .add(new V((Math.random() - 0.5) * 1.6, 3.6 + Math.random() * 1.4, (Math.random() - 0.5) * 1.6))
+    const rot = new V(7 + Math.random() * 6, (Math.random() - 0.5) * 11, (Math.random() - 0.5) * 9)
+    this.gore.spawnEquipmentDebris(b.model.headgear, vel, rot, 0.12, 7.5)
+    b.model.headgear.visible = false
+  }
+
+  private dropWeapon(b: Bot, dir: Vec) {
+    if (!b.anatomy.weaponHeld) return
+    b.anatomy.weaponHeld = false
+    b.model.muzzleFlash.visible = false
+    const vel = dir
+      .clone()
+      .normalize()
+      .multiplyScalar(2.1 + Math.random() * 1.4)
+      .add(new V((Math.random() - 0.5) * 1.4, 2 + Math.random() * 1, (Math.random() - 0.5) * 1.4))
+    const rot = new V((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 8, 4 + Math.random() * 5)
+    this.gore.spawnEquipmentDebris(b.model.weapon, vel, rot, 0.06, 7.5)
+    b.model.weapon.visible = false
+  }
+
+  private recordHitReport(
+    b: Bot,
+    zone: HitZone,
+    opts: {
+      lethal?: boolean
+      grace?: boolean
+      armorHit?: boolean
+      armorBroken?: boolean
+      helmetDeflected?: boolean
+      severed?: boolean
+    } = {},
+  ) {
+    this.lastHit = {
+      time: this.time,
+      bot: b,
+      role: b.role,
+      label: b.spec.label,
+      zone,
+      lethal: !!opts.lethal,
+      grace: !!opts.grace,
+      armorHit: !!opts.armorHit,
+      armorBroken: !!opts.armorBroken,
+      helmetDeflected: !!opts.helmetDeflected,
+      severed: !!opts.severed,
+    }
   }
 
   select(i: number) {
@@ -644,38 +799,45 @@ export class Sandbox {
   }
 
   private syncBotPose(b: Bot, pos: Vec, updateMatrices = false) {
-    if (b.anatomy.alive) {
-      const drop = stanceDrop(b.anatomy)
+    const a = b.anatomy
+    if (a.alive) {
+      const drop = stanceDrop(a)
       b.model.root.position.set(pos.x, pos.y - 0.99 - drop, pos.z)
       // Subtle asymmetric tilt when missing one leg + directional recoil when staggered
-      const legTilt =
-        b.anatomy.severed.legR && !b.anatomy.severed.legL
-          ? -0.18
-          : b.anatomy.severed.legL && !b.anatomy.severed.legR
-            ? 0.18
-            : 0
-      const stag = Math.min(1, b.anatomy.stagger * 3.2)
-      const jitter = b.anatomy.electrified > 0 ? Math.sin(this.time * 75 + b.phase) * 0.12 : 0
+      const legTilt = a.severed.legR && !a.severed.legL ? -0.18 : a.severed.legL && !a.severed.legR ? 0.18 : 0
+      const stag = Math.min(1, a.stagger * 3.2)
+      const jitter = a.electrified > 0 ? Math.sin(this.time * 75 + b.phase) * 0.12 : 0
       b.model.root.rotation.x = 0
       b.model.root.rotation.z = legTilt
       b.model.body.rotation.x = -stag * 0.42 + (drop > 0.6 ? 0.22 : 0) + jitter
-      b.model.body.rotation.z = stag * b.anatomy.staggerDir.x * 0.35 + jitter * 0.8
+      b.model.body.rotation.y = a.torsoTwist * 0.55
+      b.model.body.rotation.z = stag * a.staggerDir.x * 0.35 + jitter * 0.8
+      b.model.head.rotation.set(a.headSnap.x, a.headSnap.y, a.headSnap.z)
+      const aimUp = this.settings.hostile && a.weaponHeld ? 1 : 0
+      const kick = b.shootKick * 0.2
+      b.model.weaponMount.position.set(
+        -0.06 - aimUp * 0.12,
+        0.13 + aimUp * 0.14,
+        0.29 + aimUp * 0.08 - kick * 0.05,
+      )
+      b.model.weaponMount.rotation.set(
+        0.22 * (1 - aimUp) - kick * 0.22,
+        0.52 * (1 - aimUp) - aimUp * 0.08,
+        -0.14 * (1 - aimUp),
+      )
     } else {
       // Collapsing corpse animation driven by bullet impact momentum!
-      const t = Math.min(1, b.anatomy.corpseFall)
+      const t = Math.min(1, a.corpseFall)
       const ease = 1 - (1 - t) ** 3
-      const drop = stanceDrop(b.anatomy)
+      const drop = stanceDrop(a)
       b.model.root.position.set(
         b.corpsePos.x,
         (1 - ease) * (b.corpsePos.y - 0.99 - drop) + ease * 0.24,
         b.corpsePos.z,
       )
-      b.model.root.rotation.set(
-        ease * (-Math.PI * 0.48) * b.anatomy.corpseDir,
-        b.corpseYaw,
-        ease * b.anatomy.corpseRoll,
-      )
+      b.model.root.rotation.set(ease * (-Math.PI * 0.48) * a.corpseDir, b.corpseYaw, ease * a.corpseRoll)
       b.model.body.rotation.set(0, 0, 0)
+      b.model.head.rotation.set(a.headSnap.x * 0.5, a.headSnap.y * 0.5, 0)
     }
     if (updateMatrices) b.model.root.updateMatrixWorld(true)
   }
@@ -708,9 +870,13 @@ export class Sandbox {
     partObj.visible = false
     b.model.stumps[zone].visible = true
 
-    // If weapon arm (armR) was blown off and off-hand (armL) is intact, enemy draws left backup blaster!
-    if (zone === 'armR' && !b.anatomy.severed.armL) {
-      b.model.leftBlaster.visible = true
+    // If weapon arm (armR) was blown off, drop primary rifle and (if alive) draw left backup sidearm!
+    if (zone === 'armR') {
+      b.burstLeft = 0
+      this.dropWeapon(b, dir)
+      if (b.anatomy.alive && !b.anatomy.severed.armL) {
+        b.model.leftBlaster.visible = true
+      }
     }
 
     this.gore.spawnSeveredLimb(zone, worldPos, dir, power)
@@ -755,6 +921,8 @@ export class Sandbox {
         b.anatomy.limbs[zone] -= opts.limbDamage * this.archetype.limbDamageMult
         if (b.anatomy.limbs[zone] <= 0) this.severLimb(b, zone, dir, opts.impulse, goreIntensity)
       } else if (zone === 'head' && b.anatomy.headIntact && goreIntensity >= 1.1) {
+        this.popHeadgear(b, dir)
+        b.anatomy.helmetHp = 0
         b.anatomy.headIntact = false
         b.model.head.visible = false
         b.model.stumps.head.visible = true
@@ -765,10 +933,59 @@ export class Sandbox {
 
     if (electric) b.anatomy.electrified = Math.max(b.anatomy.electrified, 0.55)
 
+    // --- BALLISTIC HELMET & HEAVY ARMOR PLATE INTERCEPTION ---
+    if (zone === 'head' && b.anatomy.helmetHp > 0 && opts.gorePower < 1.2 && !opts.decapitate) {
+      // Armored ballistic helmet deflects light 5.56mm headshot, flies off spinning & exposes bare head!
+      b.anatomy.helmetHp = 0
+      b.burstLeft = 0
+      b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.58)
+      b.anatomy.staggerDir.copy(dir).setY(0).normalize()
+      b.anatomy.headSnap.set(-0.75, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.35)
+      b.velocity.addScaledVector(dir, opts.impulse * 0.8)
+      b.fire = Math.max(b.fire, 0.6)
+      this.popHeadgear(b, dir)
+      this.fx.armorSpall(point, normal, 20, true)
+      this.fx.audio.play(1650, 920, 0.17, 0.2)
+      this.fx.audio.play(3200, 420, 0.14, 0.2, true)
+      this.setHitFeedback('HELMET DEFLECTED · EXPOSED', false, false, 'armor')
+      this.recordHitReport(b, 'head', { armorHit: true, armorBroken: true, helmetDeflected: true })
+      return
+    }
+
+    if (zone === 'vitals' && b.anatomy.plateHp > 0 && opts.gorePower < b.spec.platePenThreshold) {
+      // Level IV ballistic plate stops light rifle heart-core round until shattered!
+      b.anatomy.plateHp = Math.max(0, b.anatomy.plateHp - 48)
+      b.burstLeft = 0
+      const broken = b.anatomy.plateHp === 0
+      if (broken) {
+        b.model.plateIntact.visible = false
+        b.model.plateDamaged.visible = true
+      }
+      b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.48)
+      b.anatomy.staggerDir.copy(dir).setY(0).normalize()
+      b.anatomy.headSnap.set(0.35, 0, 0)
+      b.velocity.addScaledVector(dir, opts.impulse * 0.9)
+      b.fire = Math.max(b.fire, 0.45)
+      this.fx.armorSpall(point, normal, broken ? 24 : 14, broken)
+      this.fx.audio.play(broken ? 980 : 1220, broken ? 190 : 340, broken ? 0.22 : 0.12, broken ? 0.24 : 0.15)
+      this.fx.audio.play(broken ? 2600 : 1900, 240, broken ? 0.24 : 0.1, broken ? 0.28 : 0.14, true)
+      this.setHitFeedback(
+        broken ? 'PLATE SHATTERED · VITALS EXPOSED' : 'ARMOR PLATE STOPPED ROUND',
+        false,
+        false,
+        'armor',
+      )
+      this.recordHitReport(b, 'vitals', { armorHit: true, armorBroken: broken })
+      return
+    }
+
     // --- LETHAL VITAL HIT (HEAD OR HEART/STERNUM CORE) ---
     if (zone === 'head' || zone === 'vitals') {
       b.anatomy.alive = false
       b.dead = 7.5
+      b.burstLeft = 0
+      b.muzzleTimer = 0
+      b.model.muzzleFlash.visible = false
       b.body.setEnabled(false)
       b.corpsePos.copy(b.body.translation())
       b.corpseYaw = b.model.root.rotation.y
@@ -783,12 +1000,17 @@ export class Sandbox {
       b.anatomy.corpseDir = dir.dot(facing) > 0 ? -1 : 1
       b.anatomy.corpseRoll = (Math.random() - 0.5) * 0.55
 
+      this.dropWeapon(b, dir)
       this.kills++
       this.vitalKills++
       // Vital kills refund Bullet Time Focus!
       this.focus = Math.min(this.archetype.btMaxFocus, this.focus + this.archetype.btKillRefund)
 
+      let plateBrokenOnKill = false
       if (zone === 'head') {
+        this.popHeadgear(b, dir)
+        b.anatomy.helmetHp = 0
+        b.anatomy.headSnap.set(-0.85, (Math.random() - 0.5) * 0.4, 0)
         const popHead = opts.decapitate || goreIntensity >= 1.15
         if (popHead) {
           b.anatomy.headIntact = false
@@ -812,9 +1034,17 @@ export class Sandbox {
               : 'VITAL KILL · HEADSHOT',
           true,
           !!opts.graceKill,
+          'critical',
         )
       } else {
-        // Center-mass heart/spine vital rupture!
+        // Center-mass heart/spine vital rupture — shatter any remaining chest plate!
+        if (b.anatomy.plateHp > 0) {
+          b.anatomy.plateHp = 0
+          plateBrokenOnKill = true
+          b.model.plateIntact.visible = false
+          b.model.plateDamaged.visible = true
+          this.fx.armorSpall(point, normal, 22, true)
+        }
         b.anatomy.chestRuptured = true
         b.model.openChest.visible = true
         this.gore.spray(point, dir, goreIntensity * 1.5, true, electric)
@@ -825,8 +1055,15 @@ export class Sandbox {
           opts.graceKill ? 'VITAL KILL · CALIBER GRACE' : 'VITAL KILL · HEART CORE',
           true,
           !!opts.graceKill,
+          'critical',
         )
       }
+      this.recordHitReport(b, zone, {
+        lethal: true,
+        grace: !!opts.graceKill,
+        armorHit: plateBrokenOnKill,
+        armorBroken: plateBrokenOnKill,
+      })
 
       // Arc-Soldier vital kill discharges a stun arc to nearby enemies!
       if (electric) {
@@ -845,6 +1082,7 @@ export class Sandbox {
     }
 
     // --- NON-VITAL HIT: SUPER SOLDIER RESILIENCE (NO BLEEDOUT, INSTANT CLOT, STAGGER, DISMEMBERMENT!) ---
+    b.burstLeft = 0
     b.anatomy.stagger = Math.max(b.anatomy.stagger, opts.stagger * this.archetype.staggerMult)
     b.anatomy.staggerDir.copy(dir).setY(0).normalize()
     b.anatomy.clotFlash = 0.65
@@ -855,16 +1093,43 @@ export class Sandbox {
     b.fire = Math.max(b.fire, 0.32 * opts.stagger * this.archetype.staggerMult)
 
     if (zone === 'torso') {
-      // Non-vital gut / flank / outer chest wound — instant clot, zero bleedout!
+      // Non-vital outer chest/flank wound — chips chest armor plate if worn, instant clot, zero bleedout!
+      let armorHit = false
+      let armorBroken = false
+      if (b.anatomy.plateHp > 0 && localPoint.y > 0.12) {
+        armorHit = true
+        b.anatomy.plateHp = Math.max(0, b.anatomy.plateHp - 30)
+        armorBroken = b.anatomy.plateHp === 0
+        if (armorBroken) {
+          b.model.plateIntact.visible = false
+          b.model.plateDamaged.visible = true
+        }
+        this.fx.armorSpall(point, normal, armorBroken ? 22 : 12, armorBroken)
+      }
+      b.anatomy.torsoTwist = T.MathUtils.clamp(
+        b.anatomy.torsoTwist + (localPoint.x >= 0 ? -0.55 : 0.55),
+        -0.9,
+        0.9,
+      )
       b.model.body.updateWorldMatrix(true, false)
       const localNormal = normal
         .clone()
         .transformDirection(this._invMat.copy(b.model.body.matrixWorld).invert())
         .normalize()
       this.gore.attachWound(b.model.body, localPoint, localNormal, 0.95 + Math.min(0.6, opts.gorePower * 0.3))
-      this.gore.spray(point, dir, goreIntensity, false, electric)
-      this.fx.audio.play(540, 210, 0.11, 0.08)
-      this.setHitFeedback('TORSO WOUND · CLOTTED', false)
+      this.gore.spray(point, dir, goreIntensity * (armorHit ? 0.65 : 1), false, electric)
+      this.fx.audio.play(armorHit ? 1050 : 540, armorHit ? 260 : 210, 0.12, armorHit ? 0.13 : 0.08)
+      this.setHitFeedback(
+        armorBroken
+          ? 'PLATE SHATTERED · CLOTTED'
+          : armorHit
+            ? 'ARMOR CHIPPED · CLOTTED'
+            : 'TORSO WOUND · CLOTTED',
+        false,
+        false,
+        armorHit ? 'armor' : 'flesh',
+      )
+      this.recordHitReport(b, 'torso', { armorHit, armorBroken })
       return
     }
 
@@ -872,10 +1137,22 @@ export class Sandbox {
     const limbDmg = opts.limbDamage * this.archetype.limbDamageMult
     b.anatomy.limbs[zone] = Math.max(0, b.anatomy.limbs[zone] - limbDmg)
     const isArm = zone === 'armR' || zone === 'armL'
+    if (zone === 'armR') {
+      b.anatomy.armKick[0] = 1
+      b.anatomy.torsoTwist = T.MathUtils.clamp(b.anatomy.torsoTwist + 0.65, -0.9, 0.9)
+    } else if (zone === 'armL') {
+      b.anatomy.armKick[1] = 1
+      b.anatomy.torsoTwist = T.MathUtils.clamp(b.anatomy.torsoTwist - 0.65, -0.9, 0.9)
+    } else if (zone === 'legR') {
+      b.anatomy.legBuckle[0] = 1
+    } else {
+      b.anatomy.legBuckle[1] = 1
+    }
 
     if (b.anatomy.limbs[zone] <= 0) {
       this.severLimb(b, zone, dir, opts.impulse, goreIntensity)
-      this.setHitFeedback(isArm ? 'ARM SEVERED · CLOTTED' : 'LEG SEVERED · CLOTTED', false)
+      this.setHitFeedback(isArm ? 'ARM SEVERED · CLOTTED' : 'LEG SEVERED · CLOTTED', false, false, 'flesh')
+      this.recordHitReport(b, zone, { severed: true })
     } else {
       const partObj =
         zone === 'armR'
@@ -893,7 +1170,8 @@ export class Sandbox {
       this.gore.attachWound(partObj, localPoint, localNormal, 0.85)
       this.gore.spray(point, dir, goreIntensity * 0.9, false, electric)
       this.fx.audio.play(600, 230, 0.1, 0.07)
-      this.setHitFeedback(isArm ? 'ARM WOUND · CLOTTED' : 'LEG WOUND · CLOTTED', false)
+      this.setHitFeedback(isArm ? 'ARM WOUND · CLOTTED' : 'LEG WOUND · CLOTTED', false, false, 'flesh')
+      this.recordHitReport(b, zone)
     }
   }
 
@@ -957,12 +1235,13 @@ export class Sandbox {
       for (const b of this.bots) {
         if (b.anatomy.alive) this._fireToBot.copy(b.body.translation())
         else this._fireToBot.copy(b.corpsePos)
-        // Fast broadphase sphere reject
+        // Fast broadphase sphere reject (wider envelope for prone corpses whose head lies ~1.8m from root)
         this._fireToBot.sub(this.eye)
         const proj = this._fireToBot.dot(dir)
-        if (proj < -1.2 || proj > bestDist + 1.2) continue
+        const pad = b.anatomy.alive ? 1.2 : 2.2
+        if (proj < -pad || proj > bestDist + pad) continue
         const perpSq = this._fireToBot.lengthSq() - proj * proj
-        if (perpSq > 1.85) continue
+        if (perpSq > (b.anatomy.alive ? 1.85 : 4.4)) continue
 
         if (!this.matrixSynced.has(b)) {
           b.model.root.updateMatrixWorld(true)
@@ -1062,6 +1341,7 @@ export class Sandbox {
       1.45,
       this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult,
     )
+    this.matrixSynced.clear()
   }
 
   private strikeArea(
@@ -1266,8 +1546,65 @@ export class Sandbox {
     }
   }
 
+  private fireSoldierShot(b: Bot, playerTarget: Vec, oneHanded: boolean) {
+    b.model.root.updateMatrixWorld(true)
+    const muzzle = new V()
+    if (!oneHanded && b.anatomy.weaponHeld) {
+      b.model.muzzle.getWorldPosition(muzzle)
+    } else {
+      muzzle.copy(b.body.translation())
+      muzzle.y += 0.36 - stanceDrop(b.anatomy)
+    }
+    const fallbackDir = this._botDir.lengthSq() > 1e-8 ? this._botDir.clone() : new V(0, 0, 1)
+    const toTarget = playerTarget.clone().sub(muzzle)
+    const dist = toTarget.length()
+    const shotDir = dist > 1e-6 ? toTarget.divideScalar(dist) : fallbackDir.clone()
+    // If muzzle itself is tucked behind a corner/barrel (ignoring the player capsule), step origin to torso center line
+    const obs = this.ray(muzzle, shotDir, Math.min(1.1, dist), b.body)
+    if (obs && obs.collider !== this.capsule) {
+      muzzle.copy(b.body.translation())
+      muzzle.y += 0.4 - stanceDrop(b.anatomy)
+      shotDir.copy(playerTarget).sub(muzzle)
+      if (shotDir.lengthSq() > 1e-8) shotDir.normalize()
+      else shotDir.copy(fallbackDir)
+    }
+    if (oneHanded) {
+      shotDir.x += (Math.random() - 0.5) * 0.08
+      shotDir.y += (Math.random() - 0.5) * 0.06
+      shotDir.normalize()
+    }
+    const obj = this.fx.bolt(muzzle, true)
+    obj.lookAt(this._projTrail.copy(muzzle).add(shotDir))
+    this.shots.push({
+      obj,
+      vel: shotDir.multiplyScalar(b.spec.shotSpeed),
+      owner: b.body,
+      life: 3,
+      damage: b.spec.shotDamage,
+    })
+    b.shootKick = 1
+    if (!oneHanded && b.anatomy.weaponHeld) {
+      b.muzzleTimer = 0.055
+      b.model.muzzleFlash.visible = true
+    }
+    this.fx.soldierShot(b.role)
+  }
+
   private botTick(b: Bot, dt: number) {
     const a = b.anatomy
+    const flinchDamp = 0.84 ** (dt / step)
+    a.headSnap.multiplyScalar(flinchDamp)
+    a.torsoTwist *= flinchDamp
+    a.armKick[0] *= flinchDamp
+    a.armKick[1] *= flinchDamp
+    a.legBuckle[0] *= flinchDamp
+    a.legBuckle[1] *= flinchDamp
+    b.shootKick *= 0.78 ** (dt / step)
+    if (b.muzzleTimer > 0) {
+      b.muzzleTimer -= dt
+      if (b.muzzleTimer <= 0) b.model.muzzleFlash.visible = false
+    }
+
     if (!a.alive) {
       // Collapse corpse onto range floor in world-time (slow-mo in Bullet Time!)
       if (a.corpseFall < 1) {
@@ -1311,11 +1648,12 @@ export class Sandbox {
 
     const legsLost = severedLegCount(a)
     const armsLost = severedArmCount(a)
-    const legSpeedMult = legsLost === 0 ? 1 : legsLost === 1 ? 0.42 : 0.08
+    const legSpeedMult = (legsLost === 0 ? 1 : legsLost === 1 ? 0.42 : 0.08) * b.spec.speedMul
     const staggered = a.stagger > 0.04
 
     if (this.settings.hostile && !staggered) {
       if (armsLost === 2) {
+        b.burstLeft = 0
         // Both arms blown off -> Super Soldier STILL refuses to die and berserk-charges you!
         if (legsLost < 2) {
           move.copy(dir).multiplyScalar(3.4 * legSpeedMult)
@@ -1327,28 +1665,38 @@ export class Sandbox {
       } else {
         const muzzle = this._botMuzzle.copy(pos)
         muzzle.y += 0.42 - drop
-        const aim = this._botAim.copy(this.eye).sub(muzzle).normalize()
-        const visible = this.ray(muzzle, aim, 35, b.body)?.collider.parent() === this.player
+        const playerCenter = this._botAim.copy(this.eye)
+        playerCenter.y -= 0.22
+        const checkDir = playerCenter.clone().sub(muzzle).normalize()
+        const visible = this.ray(muzzle, checkDir, 35, b.body)?.collider.parent() === this.player
         const side = Math.sin(this.worldTime * 1.42 + b.phase)
         move.copy(dir).multiplyScalar((distance > 10 ? 1.84 : distance < 4 ? -1.35 : 0) * legSpeedMult)
         this._botStrafe.set(dir.z, 0, -dir.x)
         move.addScaledVector(this._botStrafe, side * (visible ? 1.63 : 3.1) * legSpeedMult)
         b.fire -= dt
-        if (b.fire <= 0 && visible) {
-          // Slightly slower cadence & wider spread if forced onto backup left wrist-blaster
-          const oneHanded = a.severed.armR
-          b.fire = (oneHanded ? 2.1 : 1.7) + Math.random() * 1.4
-          const shotDir = aim.clone()
-          if (oneHanded) {
-            shotDir.x += (Math.random() - 0.5) * 0.08
-            shotDir.y += (Math.random() - 0.5) * 0.06
-            shotDir.normalize()
+        const oneHanded = a.severed.armR
+        if (!visible || oneHanded) {
+          b.burstLeft = 0
+        }
+        if (b.burstLeft > 0) {
+          b.burstTimer -= dt
+          if (b.burstTimer <= 0) {
+            this.fireSoldierShot(b, playerCenter, oneHanded)
+            b.burstLeft--
+            b.burstTimer = 0.14
           }
-          const obj = this.fx.bolt(muzzle, true)
-          this.shots.push({ obj, vel: shotDir.multiplyScalar(13.5), owner: b.body, life: 3 })
-          this.fx.audio.play(510, 120, 0.3, 0.061)
+        } else if (b.fire <= 0 && visible) {
+          const [minCd, randCd] = b.spec.fireCooldown
+          b.fire = (oneHanded ? minCd + 0.4 : minCd) + Math.random() * randCd
+          this.fireSoldierShot(b, playerCenter, oneHanded)
+          if (!oneHanded && b.spec.burst > 1) {
+            b.burstLeft = b.spec.burst - 1
+            b.burstTimer = 0.14
+          }
         }
       }
+    } else {
+      b.burstLeft = 0
     }
 
     b.velocity.y -= this.settings.gravity * dt
@@ -1371,11 +1719,14 @@ export class Sandbox {
 
     b.model.root.rotation.y = Math.atan2(dir.x, dir.z)
     const strideAmp = legsLost === 1 ? 0.35 : legsLost === 2 ? 0 : Math.min(0.59, move.length() * 13)
-    b.model.legs.forEach((l, i) => {
-      l.rotation.x = (i ? 1 : -1) * Math.sin(this.worldTime * 7 + b.phase) * strideAmp
-    })
-    b.model.arms[0].rotation.x = this.settings.hostile ? -0.84 : -0.22
-    b.model.arms[1].rotation.x = a.severed.armR && this.settings.hostile ? -0.88 : -0.18
+    b.model.legs[0].rotation.x = -Math.sin(this.worldTime * 7 + b.phase) * strideAmp - a.legBuckle[0] * 0.45
+    b.model.legs[1].rotation.x = Math.sin(this.worldTime * 7 + b.phase) * strideAmp - a.legBuckle[1] * 0.45
+    b.model.arms[0].rotation.x =
+      (this.settings.hostile ? -0.78 : -0.26) + a.armKick[0] * 0.65 - b.shootKick * 0.18
+    b.model.arms[1].rotation.x =
+      (a.severed.armR && this.settings.hostile ? -0.88 : this.settings.hostile ? -0.68 : -0.22) +
+      a.armKick[1] * 0.65 -
+      b.shootKick * 0.12
     this.syncBotPose(b, dest, false)
   }
 
@@ -1404,8 +1755,9 @@ export class Sandbox {
       const hit = this.ray(pos, dir, len, s.owner)
       if (!hit && s.life > 0) {
         pos.addScaledVector(dir, len)
-        this._projTrail.copy(pos).addScaledVector(dir, -0.48)
-        this.fx.line(pos, this._projTrail, s.owner ? 0xff4112 : 0x51faff, 0.03, 0.075)
+        if (s.obj.userData.hostile) s.obj.lookAt(this._projTrail.copy(pos).add(dir))
+        this._projTrail.copy(pos).addScaledVector(dir, s.owner ? -0.58 : -0.48)
+        this.fx.line(pos, this._projTrail, s.owner ? 0xffae42 : 0x51faff, s.owner ? 0.018 : 0.03, 0.075)
         this.shots[write++] = s
         continue
       }
@@ -1444,6 +1796,7 @@ export class Sandbox {
               s.owner = undefined
               s.vel.copy(this.forward).multiplyScalar(28)
               s.life = 2.2
+              s.obj.lookAt(this._projTrail.copy(pos).add(this.forward))
               this.say('DEFLECTED', 0.45)
               this.shots[write++] = s
               continue
@@ -1451,7 +1804,7 @@ export class Sandbox {
             s.obj.visible = false
             continue
           }
-          this.hurtPlayer(14)
+          this.hurtPlayer(s.damage ?? 14)
           s.obj.visible = false
           continue
         }

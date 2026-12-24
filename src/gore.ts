@@ -5,8 +5,9 @@ const BLOOD_FRESH = 0xd6141a
 const BLOOD_DARK = 0x5c080c
 const BLOOD_CLOT = 0x2f0508
 const BONE = 0xe8e0cf
-const ARMOR_WHITE = 0xddd9cd
-const ARMOR_RED = 0xcb3922
+const ARMOR_OLIVE = 0x525849
+const ARMOR_TAN = 0x8f7c5e
+const ARMOR_SKIN = 0xdba784
 const ARC_CYAN = 0x4df4ff
 
 const MAX_DROPS = 260
@@ -51,6 +52,7 @@ type SeveredPiece = {
   trailTimer: number
   bounces: number
   radius: number
+  bleeds: boolean
 }
 
 type BloodPool = {
@@ -298,7 +300,7 @@ export class GoreSystem {
         .multiplyScalar(2.6 + Math.random() * 5.8)
       vel.y += 2.2
       const pick = i % 4
-      const color = pick === 0 ? ARMOR_WHITE : pick === 1 ? BONE : pick === 2 ? BLOOD_DARK : BLOOD_FRESH
+      const color = pick === 0 ? ARMOR_OLIVE : pick === 1 ? BONE : pick === 2 ? BLOOD_DARK : BLOOD_FRESH
       this.spawnGib(pos, vel, color, (lethal ? 1.1 : 0.72) * (0.7 + Math.random() * 0.6), pick >= 2)
     }
 
@@ -345,7 +347,7 @@ export class GoreSystem {
         .normalize()
         .multiplyScalar(3.5 + Math.random() * 4)
         .add(new V((Math.random() - 0.5) * 4, 2.5 + Math.random() * 3.5, (Math.random() - 0.5) * 4))
-      const col = i % 3 === 0 ? ARMOR_RED : i % 2 === 0 ? ARMOR_WHITE : BONE
+      const col = i % 3 === 0 ? ARMOR_OLIVE : i % 2 === 0 ? ARMOR_TAN : BONE
       this.spawnGib(neckPos, vel, col, 1.35, false)
     }
   }
@@ -358,33 +360,30 @@ export class GoreSystem {
     tpl = new T.Group()
     const meatMat = this.lambert(BLOOD_DARK)
     const boneMat = this.lambert(BONE)
-    const suitMat = this.lambert(ARMOR_WHITE)
-    const darkMat = this.lambert(0x131923)
-    const redMat = this.lambert(ARMOR_RED)
+    const oliveMat = this.lambert(ARMOR_OLIVE)
+    const tanMat = this.lambert(ARMOR_TAN)
+    const skinMat = this.lambert(ARMOR_SKIN)
+    const bootMat = this.lambert(0x23201d)
+    const gloveMat = this.lambert(0x26282a)
 
     if (key === 'head') {
-      box(tpl, suitMat, 0, 0.04, 0, 0.32, 0.3, 0.32, 0.05)
-      box(tpl, darkMat, 0, 0.02, 0.11, 0.33, 0.17, 0.18, 0.03)
-      box(tpl, redMat, 0, 0.18, 0, 0.12, 0.045, 0.2, 0.01)
-      cylinder(tpl, meatMat, 0, -0.11, 0, 0.1, 0.05, 8)
-      cylinder(tpl, boneMat, 0, -0.14, 0, 0.038, 0.06, 6)
+      box(tpl, skinMat, 0, 0.04, 0, 0.23, 0.22, 0.24, 0.045)
+      box(tpl, oliveMat, 0, 0.12, -0.01, 0.27, 0.14, 0.28, 0.045)
+      cylinder(tpl, meatMat, 0, -0.1, 0, 0.085, 0.05, 8)
+      cylinder(tpl, boneMat, 0, -0.13, 0, 0.032, 0.06, 6)
     } else if (key === 'armR' || key === 'armL') {
-      // Exposed severed shoulder flesh + humerus bone
-      cylinder(tpl, meatMat, 0, 0.14, 0, 0.085, 0.06, 8)
-      cylinder(tpl, boneMat, 0, 0.19, 0, 0.032, 0.07, 6)
-      box(tpl, redMat, 0, 0.06, 0, 0.22, 0.2, 0.24, 0.04)
-      box(tpl, suitMat, 0, -0.18, 0.08, 0.18, 0.2, 0.34, 0.03)
-      box(tpl, darkMat, 0, -0.24, 0.28, 0.17, 0.16, 0.16, 0.03)
-      if (key === 'armR') {
-        // Detached blaster still gripped in the severed weapon arm!
-        box(tpl, darkMat, 0, -0.14, 0.38, 0.15, 0.15, 0.42, 0.02)
-      }
+      // Exposed severed shoulder flesh + humerus bone + tactical sleeve & glove
+      cylinder(tpl, meatMat, 0, 0.14, 0, 0.075, 0.06, 8)
+      cylinder(tpl, boneMat, 0, 0.19, 0, 0.028, 0.07, 6)
+      box(tpl, oliveMat, 0, 0.04, 0, 0.15, 0.26, 0.155, 0.03)
+      box(tpl, oliveMat, 0, -0.16, 0.09, 0.125, 0.14, 0.26, 0.028)
+      box(tpl, gloveMat, 0, -0.2, 0.24, 0.11, 0.11, 0.12, 0.024)
     } else {
-      cylinder(tpl, meatMat, 0, 0.32, 0, 0.1, 0.06, 8)
-      cylinder(tpl, boneMat, 0, 0.37, 0, 0.04, 0.08, 6)
-      box(tpl, darkMat, 0, 0.05, 0, 0.19, 0.56, 0.2, 0.04)
-      box(tpl, suitMat, 0, -0.16, 0.01, 0.21, 0.3, 0.24, 0.03)
-      box(tpl, darkMat, 0, -0.36, 0.04, 0.23, 0.16, 0.36, 0.03)
+      cylinder(tpl, meatMat, 0, 0.32, 0, 0.095, 0.06, 8)
+      cylinder(tpl, boneMat, 0, 0.37, 0, 0.036, 0.08, 6)
+      box(tpl, tanMat, 0, 0.06, 0, 0.175, 0.52, 0.185, 0.036)
+      box(tpl, bootMat, 0, -0.16, 0.075, 0.13, 0.12, 0.055, 0.02)
+      box(tpl, bootMat, 0, -0.34, 0.06, 0.16, 0.14, 0.29, 0.025)
     }
 
     bake(tpl)
@@ -417,7 +416,45 @@ export class GoreSystem {
       .multiplyScalar(3.2 + power * 1.15)
       .add(new V((Math.random() - 0.5) * 2.4, 2.8 + Math.random() * 2.2, (Math.random() - 0.5) * 2.4))
     const rot = new V((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12)
-    this.pieces.push({ root, vel, rot, ttl: 11, trailTimer: 0, bounces: 0, radius })
+    this.pieces.push({ root, vel, rot, ttl: 11, trailTimer: 0, bounces: 0, radius, bleeds: true })
+  }
+
+  /**
+   * Spawn detached tactical equipment (popped helmet/cap/boonie or dropped rifle) with world-time physics.
+   * Shares immutable baked geometries and cleans up on `clear()`, keeping scene.children strictly bounded.
+   */
+  spawnEquipmentDebris(source: T.Object3D, vel: Vec, rot: Vec, radius = 0.09, ttl = 7.5) {
+    source.updateWorldMatrix(true, false)
+    const root = new T.Group()
+    const clone = source.clone(true)
+    clone.visible = true
+    const pos = new V()
+    const quat = new T.Quaternion()
+    const scale = new V()
+    source.matrixWorld.decompose(pos, quat, scale)
+    root.position.copy(pos)
+    root.quaternion.copy(quat)
+    root.scale.copy(scale)
+    clone.position.set(0, 0, 0)
+    clone.quaternion.identity()
+    clone.scale.set(1, 1, 1)
+    root.add(clone)
+    this.scene.add(root)
+
+    if (this.pieces.length >= 18) {
+      const oldest = this.pieces.shift()!
+      this.disposePiece(oldest)
+    }
+    this.pieces.push({
+      root,
+      vel: vel.clone(),
+      rot: rot.clone(),
+      ttl,
+      trailTimer: 0,
+      bounces: 0,
+      radius,
+      bleeds: false,
+    })
   }
 
   /**
@@ -628,14 +665,16 @@ export class GoreSystem {
         p.root.rotation.x += p.rot.x * dt
         p.root.rotation.y += p.rot.y * dt
         p.root.rotation.z += p.rot.z * dt
-        p.trailTimer -= dt
-        if (p.trailTimer <= 0 && p.bounces < 2) {
-          p.trailTimer = 0.032
-          const drip = p.vel
-            .clone()
-            .multiplyScalar(0.25)
-            .add(new V((Math.random() - 0.5) * 1.4, 0.5, (Math.random() - 0.5) * 1.4))
-          this.spawnDrop(p.root.position, drip, BLOOD_FRESH, 0.38, 0.022)
+        if (p.bleeds) {
+          p.trailTimer -= dt
+          if (p.trailTimer <= 0 && p.bounces < 2) {
+            p.trailTimer = 0.032
+            const drip = p.vel
+              .clone()
+              .multiplyScalar(0.25)
+              .add(new V((Math.random() - 0.5) * 1.4, 0.5, (Math.random() - 0.5) * 1.4))
+            this.spawnDrop(p.root.position, drip, BLOOD_FRESH, 0.38, 0.022)
+          }
         }
         if (p.root.position.y <= p.radius) {
           p.root.position.y = p.radius
@@ -644,7 +683,7 @@ export class GoreSystem {
           p.vel.z *= 0.52
           p.rot.multiplyScalar(0.45)
           p.bounces++
-          if (p.bounces === 1) {
+          if (p.bleeds && p.bounces === 1) {
             this.addPool(new V(p.root.position.x, 0.02, p.root.position.z), 0.75)
           }
         }

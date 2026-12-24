@@ -12,9 +12,20 @@ export type AnatomyState = {
   severed: Record<LimbZone, boolean>
   stagger: number
   staggerDir: Vec
+  headSnap: Vec
+  torsoTwist: number
+  armKick: [number, number]
+  legBuckle: [number, number]
   clotFlash: number // >0 right after non-vital hit, fades to 0 as clot seals
   clotCount: number
   electrified: number // >0 when hit by Arc-Soldier rounds
+  // Ballistic armor & equipment state
+  plateHp: number
+  plateMax: number
+  helmetHp: number
+  helmetMax: number
+  headgearOn: boolean
+  weaponHeld: boolean
   // Corpse collapse state once killed by a vital hit
   corpseVel: Vec
   corpseFall: number // 0 -> 1 collapse progress
@@ -23,7 +34,7 @@ export type AnatomyState = {
   corpsePoolSpawned: boolean
 }
 
-export function createAnatomy(): AnatomyState {
+export function createAnatomy(plateMax = 0, helmetMax = 0): AnatomyState {
   return {
     alive: true,
     headIntact: true,
@@ -32,9 +43,19 @@ export function createAnatomy(): AnatomyState {
     severed: { armR: false, armL: false, legR: false, legL: false },
     stagger: 0,
     staggerDir: new V(),
+    headSnap: new V(),
+    torsoTwist: 0,
+    armKick: [0, 0],
+    legBuckle: [0, 0],
     clotFlash: 0,
     clotCount: 0,
     electrified: 0,
+    plateHp: plateMax,
+    plateMax,
+    helmetHp: helmetMax,
+    helmetMax,
+    headgearOn: true,
+    weaponHeld: true,
     corpseVel: new V(),
     corpseFall: 0,
     corpseDir: 1,
@@ -51,9 +72,17 @@ export function resetAnatomy(a: AnatomyState) {
   a.severed.armR = a.severed.armL = a.severed.legR = a.severed.legL = false
   a.stagger = 0
   a.staggerDir.setScalar(0)
+  a.headSnap.setScalar(0)
+  a.torsoTwist = 0
+  a.armKick[0] = a.armKick[1] = 0
+  a.legBuckle[0] = a.legBuckle[1] = 0
   a.clotFlash = 0
   a.clotCount = 0
   a.electrified = 0
+  a.plateHp = a.plateMax
+  a.helmetHp = a.helmetMax
+  a.headgearOn = true
+  a.weaponHeld = true
   a.corpseVel.setScalar(0)
   a.corpseFall = 0
   a.corpseDir = 1
@@ -338,8 +367,8 @@ export function raycastAnatomy(
 
   if (!bestZone) return null
 
-  // High-caliber over-penetration: if the first hit is an arm, resolve against the vital zone behind it!
-  if (penetratesLimb && (bestZone === 'armR' || bestZone === 'armL') && vitalZone) {
+  // High-caliber over-penetration: on living targets, if the first hit is an arm, resolve against the vital zone behind it!
+  if (anatomy.alive && penetratesLimb && (bestZone === 'armR' || bestZone === 'armL') && vitalZone) {
     return {
       zone: vitalZone,
       distance: vitalDist,
