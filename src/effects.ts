@@ -70,9 +70,12 @@ export class AudioFX {
 }
 
 const MAX_PARTICLES = 1024
+const MAX_CASINGS = 64
 const _dummy = new T.Object3D()
 const _color = new T.Color()
 const _target = new V()
+
+export type CasingKind = 'rifle' | 'heavy' | 'shotgun'
 
 type Particle = {
   pos: Vec
@@ -83,16 +86,50 @@ type Particle = {
   moving: boolean
 }
 
+type Casing = {
+  pos: Vec
+  vel: Vec
+  rot: Vec
+  euler: T.Euler
+  scale: Vec
+  ttl: number
+  bounces: number
+  heavy: boolean
+}
+
+export type LaserBeam = {
+  beam: T.Mesh
+  glint: T.Sprite
+  mat: T.MeshBasicMaterial
+}
+
+export type GrenadeVisual = {
+  root: T.Group
+  halo: T.Sprite
+  led: T.Mesh
+  ledMat: T.MeshBasicMaterial
+  inUse: boolean
+}
+
 export class Effects {
   audio = new AudioFX()
   private particles: Particle[] = []
   private particleCount = 0
+  private casings: Casing[] = []
+  private casingCount = 0
   private cube = new T.BoxGeometry(1, 1, 1)
+  private casingGeo = new T.CylinderGeometry(0.011, 0.011, 0.048, 6)
   private particleMesh: T.InstancedMesh
+  private casingMesh: T.InstancedMesh
   private ball = new T.IcosahedronGeometry(0.112, 1)
   private tracerGeo = new T.BoxGeometry(0.04, 0.04, 0.44)
+  private laserGeo = new T.BoxGeometry(1, 1, 1)
   private colors = new Map<number, T.MeshBasicMaterial>()
   private bolts: T.Mesh[] = []
+  private lasers: LaserBeam[] = []
+  private laserUsed = 0
+  private grenadePool: GrenadeVisual[] = []
+
   constructor(private scene: T.Scene) {
     this.particleMesh = new T.InstancedMesh(
       this.cube,
@@ -104,7 +141,59 @@ export class Effects {
     this.particleMesh.count = 0
     this.particleMesh.visible = false
     this.particleMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_PARTICLES * 3), 3)
-    scene.add(this.particleMesh)
+
+    this.casingMesh = new T.InstancedMesh(
+      this.casingGeo,
+      new T.MeshLambertMaterial({ color: 0xffffff }),
+      MAX_CASINGS,
+    )
+    this.casingMesh.castShadow = false
+    this.casingMesh.receiveShadow = false
+    this.casingMesh.frustumCulled = false
+    this.casingMesh.count = 0
+    this.casingMesh.visible = false
+    this.casingMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_CASINGS * 3), 3)
+
+    scene.add(this.particleMesh, this.casingMesh)
+
+    // Pre-allocate pooled sniper telegraph lasers & frag grenade visuals so scene.children stays strictly bounded
+    for (let i = 0; i < 4; i++) {
+      const mat = new T.MeshBasicMaterial({
+        color: 0xff2620,
+        transparent: true,
+        opacity: 0.72,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+      })
+      const beam = new T.Mesh(this.laserGeo, mat)
+      beam.castShadow = beam.receiveShadow = false
+      beam.visible = false
+      scene.add(beam)
+      const glint = glow(scene, 0xff2b20, 0, 0, 0, 0.42)
+      glint.visible = false
+      this.lasers.push({ beam, glint, mat })
+    }
+
+    const bodyGeo = new T.CylinderGeometry(0.068, 0.062, 0.145, 10)
+    const capGeo = new T.CylinderGeometry(0.036, 0.044, 0.045, 8)
+    const ringGeo = new T.TorusGeometry(0.066, 0.014, 6, 12)
+    const bodyMat = new T.MeshLambertMaterial({ color: 0x3b4834 })
+    const capMat = new T.MeshLambertMaterial({ color: 0x5c646b })
+    for (let i = 0; i < 6; i++) {
+      const root = new T.Group()
+      const body = new T.Mesh(bodyGeo, bodyMat)
+      const cap = new T.Mesh(capGeo, capMat)
+      cap.position.y = 0.09
+      const ledMat = new T.MeshBasicMaterial({ color: 0xff3b22 })
+      const led = new T.Mesh(ringGeo, ledMat)
+      led.rotation.x = Math.PI / 2
+      led.position.y = 0.035
+      root.add(body, cap, led)
+      const halo = glow(root, 0xff3b1c, 0, 0.03, 0, 0.65)
+      root.visible = false
+      scene.add(root)
+      this.grenadePool.push({ root, halo, led, ledMat, inUse: false })
+    }
   }
   private paint(color: number) {
     if (!this.colors.has(color)) this.colors.set(color, lit(color))
@@ -242,7 +331,172 @@ export class Effects {
     this.audio.play(115, 28, 0.22, 0.22 * intensity)
     this.audio.play(420, 75, 0.18, 0.2 * intensity, true)
   }
+  laserWarning(progress: number) {
+    const f = 760 + progress * 920
+    this.audio.play(f, f * 1.14, 0.09, 0.065 + progress * 0.05)
+  }
+  grenadeBounce(speed: number) {
+    const g = Math.min(0.16, Math.max(0.04, speed * 0.018))
+    this.audio.play(1420, 960, 0.065, g)
+    this.audio.play(3200, 1200, 0.04, g * 0.6, true)
+  }
+  grenadeBeep(urgent: boolean) {
+    const f = urgent ? 1860 : 1280
+    this.audio.play(f, f * 0.96, 0.065, urgent ? 0.14 : 0.09)
+  }
+  grenadeExplode() {
+    this.audio.play(110, 22, 0.62, 0.56)
+    this.audio.play(1800, 58, 0.72, 0.52, true)
+    this.audio.play(540, 34, 0.42, 0.34, true, 0.04)
+  }
+  casingClink(heavy: boolean) {
+    this.audio.play(heavy ? 2400 : 3800, heavy ? 1600 : 2700, heavy ? 0.048 : 0.032, heavy ? 0.045 : 0.025)
+  }
+  spawnCasing(pos: Vec, vel: Vec, kind: CasingKind = 'rifle') {
+    let idx: number
+    if (this.casingCount < MAX_CASINGS) {
+      idx = this.casingCount++
+      if (idx === this.casings.length) {
+        this.casings.push({
+          pos: new V(),
+          vel: new V(),
+          rot: new V(),
+          euler: new T.Euler(),
+          scale: new V(1, 1, 1),
+          ttl: 0,
+          bounces: 0,
+          heavy: false,
+        })
+      }
+    } else {
+      idx = 0
+      let minTtl = this.casings[0].ttl
+      for (let i = 1; i < MAX_CASINGS; i++) {
+        if (this.casings[i].ttl < minTtl) {
+          minTtl = this.casings[i].ttl
+          idx = i
+        }
+      }
+    }
+    const c = this.casings[idx]
+    c.pos.copy(pos)
+    c.vel.copy(vel)
+    c.rot.set((Math.random() - 0.5) * 24, (Math.random() - 0.5) * 18, (Math.random() - 0.5) * 28)
+    c.euler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3)
+    c.ttl = 4.6 + Math.random() * 1.4
+    c.bounces = 0
+    c.heavy = kind !== 'rifle'
+    if (kind === 'heavy') c.scale.set(1.55, 2.05, 1.55)
+    else if (kind === 'shotgun') c.scale.set(1.75, 1.45, 1.75)
+    else c.scale.set(0.95, 1.0, 0.95)
+    _dummy.position.copy(c.pos)
+    _dummy.rotation.copy(c.euler)
+    _dummy.scale.copy(c.scale)
+    _dummy.updateMatrix()
+    this.casingMesh.setMatrixAt(idx, _dummy.matrix)
+    _color.setHex(kind === 'shotgun' ? 0xd22824 : kind === 'heavy' ? 0xf2c652 : 0xe5bb4c)
+    this.casingMesh.setColorAt(idx, _color)
+    this.casingMesh.instanceMatrix.needsUpdate = true
+    this.casingMesh.instanceColor!.needsUpdate = true
+    this.casingMesh.count = this.casingCount
+    this.casingMesh.visible = true
+  }
+  resetLasers() {
+    for (let i = 0; i < this.lasers.length; i++) {
+      this.lasers[i].beam.visible = false
+      this.lasers[i].glint.visible = false
+    }
+    this.laserUsed = 0
+  }
+  showLaser(from: Vec, to: Vec, progress: number) {
+    if (this.laserUsed >= this.lasers.length) return
+    const l = this.lasers[this.laserUsed++]
+    const len = Math.max(0.05, from.distanceTo(to))
+    const width = 0.014 - progress * 0.006
+    l.beam.position.copy(from).lerp(to, 0.5)
+    l.beam.scale.set(width, width, len)
+    l.beam.lookAt(to)
+    l.mat.color.setHex(progress > 0.72 ? 0xff9a6a : 0xff241c)
+    l.mat.opacity = 0.48 + progress * 0.48
+    l.beam.visible = true
+    l.glint.position.copy(from)
+    l.glint.scale.setScalar(0.32 + progress * 0.56)
+    l.glint.visible = true
+  }
+  acquireGrenade(): GrenadeVisual | null {
+    const slot = this.grenadePool.find((g) => !g.inUse)
+    if (!slot) return null
+    slot.inUse = true
+    slot.root.visible = true
+    return slot
+  }
+  releaseGrenade(g: GrenadeVisual) {
+    g.inUse = false
+    g.root.visible = false
+  }
   update(dt: number) {
+    if (this.casingCount && dt > 0) {
+      let matDirty = false
+      let colDirty = false
+      const matArr = this.casingMesh.instanceMatrix.array as Float32Array
+      const colArr = this.casingMesh.instanceColor!.array as Float32Array
+      let i = 0
+      while (i < this.casingCount) {
+        const c = this.casings[i]
+        c.ttl -= dt
+        if (c.ttl <= 0) {
+          const last = --this.casingCount
+          if (i !== last) {
+            this.casings[i] = this.casings[last]
+            this.casings[last] = c
+            matArr.copyWithin(i * 16, last * 16, last * 16 + 16)
+            colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
+            matDirty = colDirty = true
+          }
+          continue
+        }
+        let moved = false
+        if (c.bounces < 4) {
+          c.pos.addScaledVector(c.vel, dt)
+          c.vel.y -= 17 * dt
+          c.euler.x += c.rot.x * dt
+          c.euler.y += c.rot.y * dt
+          c.euler.z += c.rot.z * dt
+          if (c.pos.y <= 0.018) {
+            c.pos.y = 0.018
+            c.vel.y = Math.abs(c.vel.y) * 0.42
+            c.vel.x *= 0.58
+            c.vel.z *= 0.58
+            c.rot.multiplyScalar(0.55)
+            c.bounces++
+            if (c.bounces === 1) this.casingClink(c.heavy)
+            if (c.bounces >= 4) {
+              c.euler.x = Math.PI / 2
+              c.euler.z = 0
+            }
+          }
+          moved = true
+        }
+        if (c.ttl < 0.5) {
+          c.scale.multiplyScalar(Math.max(0.01, 1 - dt * 2.1))
+          moved = true
+        }
+        if (moved) {
+          _dummy.position.copy(c.pos)
+          _dummy.rotation.copy(c.euler)
+          _dummy.scale.copy(c.scale)
+          _dummy.updateMatrix()
+          this.casingMesh.setMatrixAt(i, _dummy.matrix)
+          matDirty = true
+        }
+        i++
+      }
+      this.casingMesh.count = this.casingCount
+      this.casingMesh.visible = this.casingCount > 0
+      if (matDirty) this.casingMesh.instanceMatrix.needsUpdate = true
+      if (colDirty) this.casingMesh.instanceColor!.needsUpdate = true
+    }
+
     if (!this.particleCount) return
     let matDirty = false
     let colDirty = false
@@ -285,6 +539,14 @@ export class Effects {
     this.particleCount = 0
     this.particleMesh.count = 0
     this.particleMesh.visible = false
+    this.casingCount = 0
+    this.casingMesh.count = 0
+    this.casingMesh.visible = false
     this.bolts.forEach((b) => (b.visible = false))
+    this.resetLasers()
+    for (const g of this.grenadePool) {
+      g.inUse = false
+      g.root.visible = false
+    }
   }
 }
