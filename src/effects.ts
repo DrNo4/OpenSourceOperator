@@ -352,6 +352,55 @@ export class Effects {
   casingClink(heavy: boolean) {
     this.audio.play(heavy ? 2400 : 3800, heavy ? 1600 : 2700, heavy ? 0.048 : 0.032, heavy ? 0.045 : 0.025)
   }
+  saberIgnite() {
+    this.audio.play(110, 420, 0.28, 0.2, false, 0, true)
+    this.audio.play(4200, 760, 0.34, 0.22, true, 0, true)
+  }
+  saberSwing(combo: number) {
+    const base = combo % 2 === 0 ? 195 : 235
+    this.audio.play(base, base * 0.62, 0.24, 0.22)
+    this.audio.play(2600, 420, 0.22, 0.16, true)
+  }
+  saberClash() {
+    this.audio.play(1850, 520, 0.19, 0.24)
+    this.audio.play(5200, 880, 0.22, 0.26, true)
+  }
+  phaserMelt() {
+    this.audio.play(820, 340, 0.15, 0.16)
+    this.audio.play(3800, 920, 0.18, 0.2, true)
+  }
+  railBeam(a: Vec, b: Vec) {
+    // Incandescent hypersonic inner core + cyan plasma envelope + ionized corkscrew helix segments!
+    this.line(a, b, 0xffffff, 0.022, 0.34)
+    this.line(a, b, 0x3ef4ff, 0.056, 0.44)
+    const dir = b.clone().sub(a)
+    const len = dir.length()
+    if (len < 0.8) return
+    dir.divideScalar(len)
+    const ref = Math.abs(dir.y) < 0.9 ? new V(0, 1, 0) : new V(1, 0, 0)
+    const u = new V().crossVectors(dir, ref).normalize()
+    const v = new V().crossVectors(dir, u).normalize()
+    const steps = Math.min(28, Math.max(6, Math.floor(len * 1.4)))
+    const pPrev = new V()
+    const pCurr = new V()
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps
+      const dist = t * Math.min(len, 42)
+      const ang = dist * 2.6
+      const rad = 0.08 + Math.sin(t * Math.PI) * 0.06
+      pCurr
+        .copy(a)
+        .addScaledVector(dir, dist)
+        .addScaledVector(u, Math.cos(ang) * rad)
+        .addScaledVector(v, Math.sin(ang) * rad)
+      if (i > 0) this.line(pPrev, pCurr, i % 2 ? 0x62f8ff : 0xc2ffff, 0.015, 0.42)
+      pPrev.copy(pCurr)
+    }
+  }
+  phaserBeam(a: Vec, b: Vec) {
+    this.line(a, b, 0xfff3ba, 0.014, 0.1)
+    this.line(a, b, 0xff7a1c, 0.036, 0.13)
+  }
   spawnCasing(pos: Vec, vel: Vec, kind: CasingKind = 'rifle') {
     let idx: number
     if (this.casingCount < MAX_CASINGS) {

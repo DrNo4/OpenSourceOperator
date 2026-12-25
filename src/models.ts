@@ -255,6 +255,149 @@ export function shotgun() {
   return { p, dot }
 }
 
+// Slot 5: M-90 RAILGUN (Electromagnetic Hypersonic Lance) — skewers armor & squads!
+export function railgun() {
+  const p = new T.Group()
+  const gun = group(p, 0, -0.195, 0)
+  // Heavy angular magnetic receiver & rear capacitor stock
+  box(gun, dark, 0, 0.01, 0.1, 0.185, 0.165, 0.56, 0.02)
+  box(gun, steel, 0, 0.025, -0.16, 0.16, 0.145, 0.34, 0.016)
+  box(gun, black, 0, -0.155, 0.21, 0.09, 0.195, 0.11, 0.012).rotation.x = -0.22
+  box(gun, dark, 0, 0.0, 0.48, 0.16, 0.175, 0.32, 0.022)
+  box(gun, ice, 0, 0.03, 0.36, 0.168, 0.06, 0.045, 0.006)
+  // Twin parallel electromagnetic accelerator rails with open glowing central bore
+  for (const s of [-1, 1]) {
+    box(gun, steel, s * 0.062, 0.045, -0.72, 0.046, 0.044, 0.94, 0.008)
+    box(gun, dark, s * 0.062, -0.018, -0.72, 0.046, 0.04, 0.94, 0.008)
+    box(gun, edge, s * 0.088, 0.014, -0.58, 0.012, 0.082, 0.62, 0.004)
+    // Glowing cyan induction coils running down the accelerator rails
+    for (let i = 0; i < 6; i++) {
+      box(gun, ice, s * 0.042, 0.014, -0.34 - i * 0.135, 0.024, 0.062, 0.046, 0.004)
+    }
+    // Side high-voltage battery pods
+    box(gun, black, s * 0.105, -0.02, 0.05, 0.04, 0.095, 0.26, 0.008)
+    box(gun, ice, s * 0.126, -0.02, 0.05, 0.008, 0.036, 0.19, 0.002)
+  }
+  // Muzzle magnetic stabilizer collar & central ionized bore rail
+  box(gun, black, 0, 0.014, -1.18, 0.18, 0.12, 0.08, 0.012)
+  box(gun, ice, 0, 0.014, -0.74, 0.022, 0.022, 0.92)
+  box(gun, metal, 0, -0.145, -0.12, 0.125, 0.18, 0.2, 0.014)
+  box(gun, ice, 0, -0.145, -0.12, 0.132, 0.03, 0.15, 0.004)
+  // Cyan holographic optic hood centered at (0,0,0) for ADS
+  box(p, black, 0, -0.068, 0, 0.19, 0.064, 0.22, 0.01)
+  for (const s of [-1, 1]) {
+    box(p, steel, s * 0.078, 0.01, 0, 0.024, 0.106, 0.16, 0.006)
+    box(p, ice, s * 0.082, 0.018, 0.078, 0.01, 0.052, 0.006)
+  }
+  box(p, dark, 0, 0.076, 0, 0.118, 0.022, 0.16, 0.005)
+  for (let i = 0; i < 4; i++) box(p, ice, -0.036 + i * 0.024, -0.052, 0.112, 0.014, 0.007, 0.005)
+  label(p, 'M-90', '#73faff', 0, -0.082, 0.113, 0.058, 0.015)
+  bake(p)
+  decal(
+    p,
+    new T.MeshBasicMaterial({ color: 0x3cf4ff, opacity: 0.12, transparent: true, depthWrite: false }),
+    0,
+    0.014,
+    -0.024,
+    0.136,
+    0.096,
+  )
+  const dot = mesh(p, new T.RingGeometry(0.012, 0.015, 24), ice, 0, 0.012, -0.02)
+  mesh(dot, new T.CircleGeometry(0.003, 12), lit(0xffffff))
+  glow(dot, 0x38f2ff, 0, 0, 0, 0.034)
+  glow(p, 0x38f2ff, 0, -0.18, -1.22, 0.26)
+  return { p, dot }
+}
+
+// Slot 6: X-4 PHASER (Directed Thermal Disintegrator) — melts plates & cauterizes wounds!
+export function phaser() {
+  const p = new T.Group()
+  const gun = group(p, 0, -0.175, 0)
+  const thermalGlow = lit(0xff8c24)
+  const hotCore = lit(0xffe296)
+  // Sleek sculpted titanium & obsidian emitter body
+  box(gun, edge, 0, 0.015, 0.04, 0.165, 0.14, 0.48, 0.032)
+  box(gun, dark, 0, -0.042, 0.02, 0.145, 0.095, 0.44, 0.02)
+  box(gun, dark, 0, 0.025, -0.34, 0.145, 0.115, 0.36, 0.026)
+  // Exposed glowing thermal crystal chamber + ribbed heat-sink cooling rings
+  tube(gun, hotCore, -0.44, 0.032, 0.36, 0, 0.02)
+  for (let i = 0; i < 5; i++) {
+    tube(gun, steel, -0.28 - i * 0.085, 0.064, 0.022, 0, 0.02)
+    tube(gun, thermalGlow, -0.31 - i * 0.085, 0.048, 0.014, 0, 0.02)
+  }
+  // Curved forward focusing emitter prongs & nozzle dish
+  tube(gun, black, -0.71, 0.068, 0.085, 0, 0.02)
+  tube(gun, thermalGlow, -0.76, 0.052, 0.024, 0, 0.02)
+  for (const s of [-1, 1]) {
+    box(gun, edge, s * 0.072, 0.02, -0.58, 0.024, 0.056, 0.44, 0.008)
+    box(gun, thermalGlow, s * 0.086, 0.018, 0.02, 0.01, 0.028, 0.28, 0.003)
+  }
+  // Angled energy-cell grip & compact contoured stock
+  box(gun, black, 0, -0.135, 0.18, 0.086, 0.185, 0.105, 0.016).rotation.x = -0.26
+  box(gun, thermalGlow, 0, -0.13, -0.08, 0.096, 0.13, 0.13, 0.012)
+  box(gun, dark, 0, -0.005, 0.39, 0.138, 0.142, 0.26, 0.028)
+  // Amber holographic emitter sight centered at (0,0,0)
+  box(p, black, 0, -0.058, 0, 0.168, 0.052, 0.17, 0.01)
+  for (const s of [-1, 1]) {
+    box(p, edge, s * 0.066, 0.01, 0, 0.02, 0.088, 0.11, 0.006)
+    box(p, thermalGlow, s * 0.07, 0.015, 0.056, 0.01, 0.042, 0.006)
+  }
+  box(p, dark, 0, 0.062, 0, 0.108, 0.018, 0.11, 0.005)
+  label(p, 'X-4', '#ffaa44', 0, -0.07, 0.088, 0.048, 0.015)
+  bake(p)
+  const dot = mesh(p, new T.RingGeometry(0.016, 0.0195, 24), thermalGlow, 0, 0.012, -0.02)
+  mesh(dot, new T.CircleGeometry(0.0035, 12), hotCore)
+  glow(dot, 0xff7b1c, 0, 0, 0, 0.036)
+  glow(p, 0xff7b1c, 0, -0.155, -0.78, 0.28)
+  return { p, dot }
+}
+
+// Slot 7: SOLARIS PLASMA LIGHTSABER — directional anatomical cleave & Bullet-Time deflection!
+export function lightsaber() {
+  const p = new T.Group()
+  const chrome = 0xb8c6d0
+  const hilt = group(p)
+  // Machined chrome & dark grip-ribbed lightsaber hilt
+  cylinder(hilt, chrome, 0, -0.16, 0, 0.042, 0.34, 14)
+  cylinder(hilt, black, 0, -0.32, 0, 0.046, 0.045, 14)
+  for (let i = 0; i < 6; i++) {
+    cylinder(hilt, black, 0, -0.09 - i * 0.036, 0, 0.045, 0.018, 12)
+  }
+  // Activator clamp box & flared emitter shroud
+  box(hilt, metal, 0, -0.055, 0.042, 0.034, 0.09, 0.028, 0.005)
+  box(hilt, lit(0x4cf4ff), 0, -0.042, 0.058, 0.016, 0.03, 0.008)
+  cylinder(hilt, dark, 0, 0.025, 0, 0.052, 0.068, 14, 0.06)
+  for (const s of [-1, 1]) {
+    box(hilt, chrome, s * 0.054, 0.052, 0, 0.018, 0.075, 0.038, 0.004).rotation.z = -s * 0.24
+  }
+  bake(hilt)
+
+  // Luminous white-hot inner plasma core + translucent electric-cyan outer sheath
+  const bladeLen = 1.24
+  const core = cylinder(p, lit(0xf4ffff), 0, bladeLen * 0.5 + 0.04, 0, 0.02, bladeLen, 12, 0.016)
+  core.castShadow = core.receiveShadow = false
+  const auraMat = new T.MeshBasicMaterial({
+    color: 0x26d8ff,
+    transparent: true,
+    opacity: 0.62,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+  })
+  const aura = new T.Mesh(new T.CylinderGeometry(0.036, 0.044, bladeLen + 0.04, 12), auraMat)
+  aura.position.set(0, bladeLen * 0.5 + 0.04, 0)
+  aura.castShadow = aura.receiveShadow = false
+  p.add(aura)
+
+  // Subtle glowing bloom sprites along the plasma blade & emitter
+  for (const y of [0.14, 0.48, 0.84, 1.18]) {
+    glow(p, 0x28dcff, 0, y, 0, 0.42)
+  }
+  const bladeLight = new T.PointLight(0x38e2ff, 0.75, 2.2)
+  bladeLight.position.set(0, 0.55, 0.08)
+  p.add(bladeLight)
+  return { p, aura }
+}
+
 export function gauntlet(parent: T.Group, open: boolean, trimColor: number = amber) {
   const p = group(parent)
   const arm = group(p, 0, -0.018, 0.21)

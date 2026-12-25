@@ -1,12 +1,18 @@
 import type { SignatureKit } from './archetypes'
 
-export type FirearmId = 'vx07' | 'k50' | 'sg12'
+export type FirearmId = 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4'
+
+export const TOTAL_KITS = 7
+export const SABER_KIT = 6
 
 export type FirearmSpec = {
   id: FirearmId
+  kit: number
   code: string
   role: string
   caliber: string
+  tagline: string
+  barColor: string
   magSize: number
   fireInterval: number
   reloadTime: number
@@ -21,6 +27,14 @@ export type FirearmSpec = {
   limbDamage: number
   // Can over-penetrate a severed/struck arm to hit vitals behind it.
   penetratesLimb: boolean
+  // Multi-target skewering penetration along full ray path (M-90 Railgun).
+  pierceTargets?: boolean
+  // Directed thermal plasma beam: melts ballistic armor rapidly and cauterizes wounds (X-4 Phaser).
+  thermal?: boolean
+  // Extra armor-plate melt damage per hit (for thermal weapons).
+  armorMelt?: number
+  // Ejected casing type ('none' for caseless EM / energy weapons).
+  casing: 'rifle' | 'heavy' | 'shotgun' | 'none'
   // Stagger duration (seconds) on non-vital hit.
   stagger: number
   // Knockback impulse scalar.
@@ -35,9 +49,10 @@ export type FirearmSpec = {
   gorePower: number
   // Whether the gun fires automatically while held.
   auto: boolean
-  // Tracer thickness & lifetime.
+  // Tracer thickness, lifetime & optional override color.
   tracerWidth: number
   tracerLife: number
+  tracerColor?: number
   // Audio signature: [bodyStart, bodyEnd, bodyDur, bodyGain, crackStart, crackEnd, crackDur, crackGain]
   sfx: readonly [number, number, number, number, number, number, number, number]
 }
@@ -45,9 +60,12 @@ export type FirearmSpec = {
 export const firearms: readonly FirearmSpec[] = [
   {
     id: 'vx07',
+    kit: 0,
     code: 'VX-07',
     role: '5.56 CARBINE',
     caliber: '5.56mm NATO',
+    tagline: '5.56mm NATO · TIGHT VITALS',
+    barColor: 'var(--orange)',
     magSize: 30,
     fireInterval: 0.1,
     reloadTime: 1.25,
@@ -58,6 +76,7 @@ export const firearms: readonly FirearmSpec[] = [
     headGrace: 0.01,
     limbDamage: 56,
     penetratesLimb: false,
+    casing: 'rifle',
     stagger: 0.24,
     impulse: 2.1,
     propImpulse: 30,
@@ -71,9 +90,12 @@ export const firearms: readonly FirearmSpec[] = [
   },
   {
     id: 'k50',
+    kit: 1,
     code: 'K-50 KODIAK',
     role: '.50 CAL DMR',
     caliber: '.50 BMG',
+    tagline: '.50 BMG · WIDE SHOCK GRACE',
+    barColor: '#ffc044',
     magSize: 8,
     fireInterval: 0.54,
     reloadTime: 1.65,
@@ -84,6 +106,7 @@ export const firearms: readonly FirearmSpec[] = [
     headGrace: 0.075,
     limbDamage: 145,
     penetratesLimb: true,
+    casing: 'heavy',
     stagger: 0.52,
     impulse: 7.4,
     propImpulse: 78,
@@ -97,9 +120,12 @@ export const firearms: readonly FirearmSpec[] = [
   },
   {
     id: 'sg12',
+    kit: 2,
     code: 'SG-12 SHREDDER',
     role: '12-GA SHOTGUN',
     caliber: '12-Gauge Buck',
+    tagline: '12-Gauge Buck · LIMB SHREDDER',
+    barColor: '#ff5844',
     magSize: 8,
     fireInterval: 0.62,
     reloadTime: 1.55,
@@ -110,6 +136,7 @@ export const firearms: readonly FirearmSpec[] = [
     headGrace: 0.03,
     limbDamage: 42,
     penetratesLimb: false,
+    casing: 'shotgun',
     stagger: 0.44,
     impulse: 4.8,
     propImpulse: 18,
@@ -121,7 +148,89 @@ export const firearms: readonly FirearmSpec[] = [
     tracerLife: 0.075,
     sfx: [135, 26, 0.34, 0.48, 4800, 82, 0.38, 0.52],
   },
+  {
+    id: 'm90',
+    kit: 4,
+    code: 'M-90 RAILGUN',
+    role: 'EM LANCE',
+    caliber: '14mm Tungsten Sabot',
+    tagline: 'HYPERSONIC SLUG · PIERCES ARMOR & SQUADS',
+    barColor: '#4cf4ff',
+    magSize: 4,
+    fireInterval: 0.88,
+    reloadTime: 1.9,
+    pellets: 1,
+    spread: 0.001,
+    adsSpread: 0.0001,
+    vitalGrace: 0.21,
+    headGrace: 0.095,
+    limbDamage: 240,
+    penetratesLimb: true,
+    pierceTargets: true,
+    casing: 'none',
+    stagger: 0.72,
+    impulse: 14.2,
+    propImpulse: 135,
+    recoilPitch: 0.032,
+    kick: 1.8,
+    gorePower: 2.35,
+    auto: false,
+    tracerWidth: 0.044,
+    tracerLife: 0.36,
+    tracerColor: 0x62f8ff,
+    sfx: [860, 42, 0.54, 0.56, 6200, 95, 0.52, 0.48],
+  },
+  {
+    id: 'x4',
+    kit: 5,
+    code: 'X-4 PHASER',
+    role: 'THERMAL BEAM',
+    caliber: 'Directed Plasma',
+    tagline: 'THERMAL PLASMA · MELTS ARMOR & CAUTERIZES',
+    barColor: '#ff7b24',
+    magSize: 40,
+    fireInterval: 0.085,
+    reloadTime: 1.45,
+    pellets: 1,
+    spread: 0.003,
+    adsSpread: 0.0005,
+    vitalGrace: 0.085,
+    headGrace: 0.045,
+    limbDamage: 48,
+    penetratesLimb: false,
+    thermal: true,
+    armorMelt: 64,
+    casing: 'none',
+    stagger: 0.32,
+    impulse: 2.6,
+    propImpulse: 16,
+    recoilPitch: 0.003,
+    kick: 0.48,
+    gorePower: 1.35,
+    auto: true,
+    tracerWidth: 0.03,
+    tracerLife: 0.11,
+    tracerColor: 0xff8424,
+    sfx: [640, 920, 0.11, 0.24, 3400, 1400, 0.1, 0.18],
+  },
 ] as const
+
+export const firearmByKit = new Map<number, FirearmSpec>(firearms.map((f) => [f.kit, f]))
+
+export function firearmForKit(kit: number): FirearmSpec | undefined {
+  return firearmByKit.get(kit)
+}
+
+export function isFirearmKit(kit: number): boolean {
+  return firearmByKit.has(kit)
+}
+
+export const saberMeta = {
+  code: 'SOLARIS',
+  role: 'LIGHTSABER',
+  tagline: 'PLASMA CLEAVE · DEFLECTS ALL ROUNDS',
+  barColor: '#48e6ff',
+} as const
 
 export type SignatureMeta = {
   code: string
