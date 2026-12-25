@@ -1,6 +1,6 @@
 import { V } from './art'
 import { archetypes, type ArchetypeId } from './archetypes'
-import { firearms, signatureMeta } from './weapons'
+import { firearmForKit, SABER_KIT, saberMeta, signatureMeta, TOTAL_KITS } from './weapons'
 import { defaults, type Sandbox, type VitalOverlayMode } from './sandbox'
 import { stanceDrop, type HitZone } from './anatomy'
 import type { SquadPreset } from './soldier'
@@ -393,21 +393,21 @@ export class Hud {
     const g = this.g
     this.kit = g.kit
     const sig = g.archetype.signature
-    for (let i = 0; i < 4; i++) this.slots[i].classList.toggle('chosen', i === g.kit)
+    for (let i = 0; i < TOTAL_KITS; i++) this.slots[i].classList.toggle('chosen', i === g.kit)
     this.sigIconEl.setAttribute('href', sigIcons[sig])
 
-    if (g.kit < 3) {
-      const gun = firearms[g.kit]
+    const gun = firearmForKit(g.kit)
+    if (gun) {
       this.gunNameEl.innerHTML = `${gun.code} <span>/</span> ${gun.role}`
       this.ammoEl.innerHTML = '<strong></strong><span>/</span><b>∞</b>'
-      this.magEl.style.setProperty('--pips', String(gun.magSize))
-      const graceLabel =
-        g.kit === 0
-          ? `${gun.caliber} · TIGHT VITALS`
-          : g.kit === 1
-            ? `${gun.caliber} · WIDE SHOCK GRACE`
-            : `${gun.caliber} · LIMB SHREDDER`
-      if (this.caliberTagEl.textContent !== graceLabel) this.caliberTagEl.textContent = graceLabel
+      this.magEl.style.setProperty('--pips', String(Math.min(gun.magSize, 20)))
+      if (this.caliberTagEl.textContent !== gun.tagline) this.caliberTagEl.textContent = gun.tagline
+    } else if (g.kit === SABER_KIT) {
+      this.gunNameEl.innerHTML = `${saberMeta.code} <span>/</span> ${saberMeta.role}`
+      this.ammoEl.innerHTML = '<strong>∞</strong>'
+      this.magEl.style.setProperty('--pips', '1')
+      if (this.caliberTagEl.textContent !== saberMeta.tagline)
+        this.caliberTagEl.textContent = saberMeta.tagline
     } else {
       const meta = signatureMeta[sig]
       this.gunNameEl.innerHTML = `${meta.code} <span>/</span> ${meta.role}`
@@ -648,7 +648,8 @@ export class Hud {
       this.lastReticleHidden = reticleHidden
       this.reticleEl.hidden = reticleHidden
     }
-    const rawSpread = g.kit === 2 ? 12 + g.kick * 8 : g.kick * 7 + g.motion * 3
+    const rawSpread =
+      g.kit === 2 ? 12 + g.kick * 8 : g.kit === 4 ? g.kick * 4 + g.motion * 1.5 : g.kick * 7 + g.motion * 3
     const spread = `${Math.round(rawSpread * 20) / 20}px`
     if (spread !== this.lastSpread) {
       this.lastSpread = spread
@@ -663,7 +664,9 @@ export class Hud {
           : g.reload > 0
             ? 'Reloading'
             : g.guarding
-              ? 'Guarding'
+              ? g.kit === SABER_KIT
+                ? 'Saber Guard · Deflect'
+                : 'Guarding'
               : g.bulletTime
                 ? `BULLET TIME  ·  ${Math.round(g.worldScale * 100)}%`
                 : ''
@@ -675,12 +678,18 @@ export class Hud {
       this.helpEl.hidden = helpHidden
     }
 
+    const gun = firearmForKit(g.kit)
     const sigMeta = signatureMeta[arch.signature]
-    if (g.kit < 3) {
-      const gun = firearms[g.kit]
+    if (gun) {
       const ammoStr = String(g.mags[g.kit])
       if (ammoStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = ammoStr
-      const magStyle = `width:${(g.mags[g.kit] / gun.magSize) * 100}%;background:${g.kit === 1 ? '#ffc044' : g.kit === 2 ? '#ff5844' : 'var(--orange)'}`
+      const magStyle = `width:${(g.mags[g.kit] / gun.magSize) * 100}%;background:${gun.barColor}`
+      if (magStyle !== this.lastMagBarStyle) {
+        this.lastMagBarStyle = magStyle
+        this.magBar.setAttribute('style', magStyle)
+      }
+    } else if (g.kit === SABER_KIT) {
+      const magStyle = `width:100%;background:${saberMeta.barColor}`
       if (magStyle !== this.lastMagBarStyle) {
         this.lastMagBarStyle = magStyle
         this.magBar.setAttribute('style', magStyle)

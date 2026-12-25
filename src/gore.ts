@@ -5,10 +5,12 @@ import { soldierPalette, type SoldierRole } from './soldier'
 const BLOOD_FRESH = 0xd6141a
 const BLOOD_DARK = 0x5c080c
 const BLOOD_CLOT = 0x2f0508
+const EMBER_HOT = 0xff8a24
+const EMBER_BRIGHT = 0xffe06e
+const CHAR_DARK = 0x1a1513
 const BONE = 0xe8e0cf
 const ARMOR_OLIVE = 0x525849
 const ARMOR_TAN = 0x8f7c5e
-const ARMOR_SKIN = 0xdba784
 const ARC_CYAN = 0x4df4ff
 
 const MAX_DROPS = 260
@@ -31,6 +33,7 @@ type ArterialSpurt = {
   timer: number
   intensity: number
   electric: boolean
+  thermal: boolean
 }
 
 type Drop = {
@@ -67,6 +70,7 @@ type SeveredPiece = {
   bounces: number
   radius: number
   bleeds: boolean
+  thermal?: boolean
 }
 
 type BloodPool = {
@@ -75,12 +79,14 @@ type BloodPool = {
   targetScale: number
   maxAge: number
   mat: T.MeshBasicMaterial
+  thermal?: boolean
 }
 
 type BodyWound = {
   mesh: T.Mesh
   age: number
   mat: T.MeshBasicMaterial
+  thermal?: boolean
 }
 
 const poolTexture = texture(128, 128, (c) => {
@@ -114,6 +120,8 @@ const woundTexture = texture(64, 64, (c) => {
 
 const freshCol = new T.Color(BLOOD_FRESH)
 const clotCol = new T.Color(BLOOD_CLOT)
+const emberCol = new T.Color(EMBER_HOT)
+const charCol = new T.Color(CHAR_DARK)
 
 /**
  * Soldier-of-Fortune style gore, dismemberment debris, arterial blood trails, and instant-clot seals.
@@ -337,9 +345,60 @@ export class GoreSystem {
   }
 
   /**
+   * High-energy thermal plasma/lightsaber cauterized burst — molten orange embers & dark vapor instead of blood!
+   */
+  thermalSpray(pos: Vec, dir: Vec, intensity: number, lethal: boolean) {
+    const n = Math.min(44, Math.max(8, Math.round((lethal ? 24 : 12) * intensity)))
+    const baseDir = dir.clone().normalize()
+    for (let i = 0; i < n; i++) {
+      const spread = lethal ? 0.95 : 0.7
+      const vel = baseDir
+        .clone()
+        .add(
+          new V(
+            (Math.random() - 0.5) * spread,
+            (Math.random() - 0.15) * spread,
+            (Math.random() - 0.5) * spread,
+          ),
+        )
+        .normalize()
+        .multiplyScalar((lethal ? 4.8 : 3.2) + Math.random() * 5.2)
+      vel.y += 1.6 + Math.random() * 2.1
+      const isSmoke = i % 4 === 0
+      const col = isSmoke ? CHAR_DARK : i % 3 === 0 ? EMBER_BRIGHT : EMBER_HOT
+      const size = isSmoke ? 0.032 : 0.017 + Math.random() * 0.016
+      this.spawnDrop(pos, vel, col, (lethal ? 0.45 : 0.28) + Math.random() * 0.3, size, false, true)
+    }
+
+    const slagCount = Math.min(10, Math.round((lethal ? 6 : 2) * intensity))
+    for (let i = 0; i < slagCount; i++) {
+      const vel = baseDir
+        .clone()
+        .add(new V((Math.random() - 0.5) * 1.1, 0.3 + Math.random() * 0.7, (Math.random() - 0.5) * 1.1))
+        .normalize()
+        .multiplyScalar(2.4 + Math.random() * 4.5)
+      vel.y += 2.0
+      const color = i % 3 === 0 ? EMBER_HOT : CHAR_DARK
+      this.spawnGib(pos, vel, color, (lethal ? 0.95 : 0.68) * (0.7 + Math.random() * 0.5), false)
+    }
+  }
+
+  /**
    * Head-pop / decapitation fountain & skull/helmet burst.
    */
-  headPop(neckPos: Vec, dir: Vec, intensity: number, electric = false) {
+  headPop(neckPos: Vec, dir: Vec, intensity: number, electric = false, thermal = false) {
+    if (thermal) {
+      this.thermalSpray(neckPos, dir, intensity * 1.6, true)
+      for (let i = 0; i < Math.min(10, Math.round(6 * intensity)); i++) {
+        const vel = dir
+          .clone()
+          .normalize()
+          .multiplyScalar(3.2 + Math.random() * 3.8)
+          .add(new V((Math.random() - 0.5) * 3.5, 2.2 + Math.random() * 3, (Math.random() - 0.5) * 3.5))
+        this.spawnGib(neckPos, vel, i % 2 === 0 ? EMBER_HOT : CHAR_DARK, 1.2, false)
+      }
+      return
+    }
     this.spray(neckPos, dir, intensity * 1.55, true, electric)
     // Vertical arterial fountain that quickly clots
     const fCount = Math.min(24, Math.round(14 * intensity))
@@ -367,20 +426,24 @@ export class GoreSystem {
     }
   }
 
-  private getLimbTemplate(kind: 'armR' | 'armL' | 'legR' | 'legL' | 'head', role: SoldierRole = 'rifleman') {
+  private getLimbTemplate(
+    kind: 'armR' | 'armL' | 'legR' | 'legL' | 'head',
+    role: SoldierRole = 'rifleman',
+    thermal = false,
+  ) {
     const key: LimbTemplateKey = kind === 'legR' || kind === 'legL' ? 'leg' : kind
-    const cacheKey = `${role}:${key}`
+    const cacheKey = thermal ? `${role}:${key}:char` : `${role}:${key}`
     let tpl = this.limbTemplates.get(cacheKey)
     if (tpl) return tpl
 
     tpl = new T.Group()
     const pal = soldierPalette(role, 0)
-    const meatMat = this.lambert(BLOOD_DARK)
-    const boneMat = this.lambert(BONE)
-    const shirtMat = this.lambert(pal.shirt)
-    const pantsMat = this.lambert(pal.pants)
+    const meatMat = this.lambert(thermal ? CHAR_DARK : BLOOD_DARK)
+    const boneMat = this.lambert(thermal ? EMBER_HOT : BONE)
+    const shirtMat = this.lambert(thermal ? CHAR_DARK : pal.shirt)
+    const pantsMat = this.lambert(thermal ? CHAR_DARK : pal.pants)
     const helmetMat = this.lambert(pal.helmet)
-    const skinMat = this.lambert(role === 'heavy' ? 0x23282e : pal.skin)
+    const skinMat = this.lambert(thermal ? CHAR_DARK : role === 'heavy' ? 0x23282e : pal.skin)
     const bootMat = this.lambert(0x23201d)
     const gloveMat = this.lambert(0x26282a)
 
@@ -410,7 +473,7 @@ export class GoreSystem {
   }
 
   /**
-   * Spawn a physics-driven severed limb or decapitated head that spins and sprays blood as it tumbles!
+   * Spawn a physics-driven severed limb or decapitated head that spins and sprays blood (or glowing cauterized embers!) as it tumbles.
    */
   spawnSeveredLimb(
     kind: 'armR' | 'armL' | 'legR' | 'legL' | 'head',
@@ -418,9 +481,10 @@ export class GoreSystem {
     impulseDir: Vec,
     power: number,
     role: SoldierRole = 'rifleman',
+    thermal = false,
   ) {
     const radius = kind === 'head' ? 0.18 : kind === 'armR' || kind === 'armL' ? 0.13 : 0.15
-    const root = this.getLimbTemplate(kind, role).clone(true)
+    const root = this.getLimbTemplate(kind, role, thermal).clone(true)
     root.position.copy(worldPos)
     this.scene.add(root)
 
@@ -435,7 +499,17 @@ export class GoreSystem {
       .multiplyScalar(3.2 + power * 1.15)
       .add(new V((Math.random() - 0.5) * 2.4, 2.8 + Math.random() * 2.2, (Math.random() - 0.5) * 2.4))
     const rot = new V((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12)
-    this.pieces.push({ root, vel, rot, ttl: 11, trailTimer: 0, bounces: 0, radius, bleeds: true })
+    this.pieces.push({
+      root,
+      vel,
+      rot,
+      ttl: 11,
+      trailTimer: 0,
+      bounces: 0,
+      radius,
+      bleeds: !thermal,
+      thermal,
+    })
   }
 
   /**
@@ -477,9 +551,9 @@ export class GoreSystem {
   }
 
   /**
-   * Ground or wall blood splatter / expanding pool that darkens as it clots!
+   * Ground or wall blood splatter / expanding pool (or blackened thermal scorch mark when `thermal` is true!).
    */
-  addPool(pos: Vec, targetScale = 1.15, normal?: Vec) {
+  addPool(pos: Vec, targetScale = 1.15, normal?: Vec, thermal = false) {
     if (this.pools.length >= 44) {
       const old = this.pools.shift()!
       this.scene.remove(old.mesh)
@@ -487,9 +561,9 @@ export class GoreSystem {
     }
     const mat = new T.MeshBasicMaterial({
       map: poolTexture,
-      color: BLOOD_FRESH,
+      color: thermal ? EMBER_HOT : BLOOD_FRESH,
       transparent: true,
-      opacity: 0.9,
+      opacity: thermal ? 0.88 : 0.9,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -506,16 +580,16 @@ export class GoreSystem {
       m.rotation.z = Math.random() * Math.PI * 2
     }
     m.scale.setScalar(0.18)
-    this.pools.push({ mesh: m, age: 0, targetScale, maxAge: 18, mat })
+    this.pools.push({ mesh: m, age: 0, targetScale, maxAge: 18, mat, thermal })
   }
 
   /**
-   * Attach a visible entry wound / instant-clot patch directly onto a bot's body mesh!
+   * Attach a visible entry wound / instant-clot patch (or glowing cauterized scorch wound when `thermal` is true!) onto a body mesh.
    */
-  attachWound(parent: T.Object3D, localPos: Vec, localNormal: Vec, scale = 1) {
+  attachWound(parent: T.Object3D, localPos: Vec, localNormal: Vec, scale = 1, thermal = false) {
     const mat = new T.MeshBasicMaterial({
       map: woundTexture,
-      color: 0xff2228,
+      color: thermal ? EMBER_HOT : 0xff2228,
       transparent: true,
       opacity: 0.95,
       depthWrite: false,
@@ -528,7 +602,7 @@ export class GoreSystem {
     m.rotateZ(Math.random() * Math.PI * 2)
     m.scale.setScalar(scale)
     parent.add(m)
-    this.wounds.push({ mesh: m, age: 0, mat })
+    this.wounds.push({ mesh: m, age: 0, mat, thermal })
     if (this.wounds.length > 48) {
       const old = this.wounds.shift()!
       old.mesh.removeFromParent()
@@ -538,10 +612,16 @@ export class GoreSystem {
   }
 
   /**
-   * Attach a short pulsing arterial spurt directly to a live stump (tracks staggering soldiers & tumbling ragdolls!)
-   * until super-soldier clotting seals it shut.
+   * Attach a short pulsing arterial spurt (or seared thermal ember wisp!) directly to a live stump.
    */
-  addArterialSpurt(target: T.Object3D, localDir: Vec, duration = 0.55, intensity = 1, electric = false) {
+  addArterialSpurt(
+    target: T.Object3D,
+    localDir: Vec,
+    duration = 0.55,
+    intensity = 1,
+    electric = false,
+    thermal = false,
+  ) {
     if (this.spurts.length >= 12) this.spurts.shift()
     this.spurts.push({
       target,
@@ -551,6 +631,7 @@ export class GoreSystem {
       timer: 0,
       intensity,
       electric,
+      thermal,
     })
   }
 
@@ -706,15 +787,23 @@ export class GoreSystem {
         p.root.rotation.x += p.rot.x * dt
         p.root.rotation.y += p.rot.y * dt
         p.root.rotation.z += p.rot.z * dt
-        if (p.bleeds) {
+        if (p.bleeds || p.thermal) {
           p.trailTimer -= dt
           if (p.trailTimer <= 0 && p.bounces < 2) {
-            p.trailTimer = 0.032
+            p.trailTimer = p.thermal ? 0.045 : 0.032
             const drip = p.vel
               .clone()
               .multiplyScalar(0.25)
-              .add(new V((Math.random() - 0.5) * 1.4, 0.5, (Math.random() - 0.5) * 1.4))
-            this.spawnDrop(p.root.position, drip, BLOOD_FRESH, 0.38, 0.022)
+              .add(new V((Math.random() - 0.5) * 1.4, p.thermal ? 0.9 : 0.5, (Math.random() - 0.5) * 1.4))
+            this.spawnDrop(
+              p.root.position,
+              drip,
+              p.thermal ? EMBER_HOT : BLOOD_FRESH,
+              0.38,
+              0.022,
+              !p.thermal,
+              !!p.thermal,
+            )
           }
         }
         if (p.root.position.y <= p.radius) {
@@ -726,6 +815,8 @@ export class GoreSystem {
           p.bounces++
           if (p.bleeds && p.bounces === 1) {
             this.addPool(new V(p.root.position.x, 0.02, p.root.position.z), 0.75)
+          } else if (p.thermal && p.bounces === 1) {
+            this.addPool(new V(p.root.position.x, 0.02, p.root.position.z), 0.52, undefined, true)
           }
         }
       }
@@ -740,22 +831,22 @@ export class GoreSystem {
         this.pools.splice(i, 1)
         continue
       }
-      // Expand rapidly on impact, then darken into clotted crimson!
+      // Expand rapidly on impact, then darken into clotted crimson (or cool from ember orange to charred carbon!)
       const grow = Math.min(1, p.age * 2.4)
       p.mesh.scale.setScalar(0.18 + (p.targetScale - 0.18) * (1 - (1 - grow) ** 3))
-      const clotT = Math.min(1, p.age / 1.4)
-      p.mat.color.copy(freshCol).lerp(clotCol, clotT)
+      const clotT = Math.min(1, p.age / (p.thermal ? 0.9 : 1.4))
+      p.mat.color.copy(p.thermal ? emberCol : freshCol).lerp(p.thermal ? charCol : clotCol, clotT)
       if (p.age > p.maxAge - 2) p.mat.opacity = 0.9 * ((p.maxAge - p.age) / 2)
     }
 
-    // On-body wounds rapidly shift from bright crimson to dark clotted scab (instant clotting!)
+    // On-body wounds shift from fresh blood to dark clot (or glowing molten ember to charred black carbon!)
     for (const w of this.wounds) {
       w.age += dt
-      const clotT = Math.min(1, w.age / 0.55)
-      w.mat.color.copy(freshCol).lerp(clotCol, clotT)
+      const t = Math.min(1, w.age / (w.thermal ? 1.35 : 0.55))
+      w.mat.color.copy(w.thermal ? emberCol : freshCol).lerp(w.thermal ? charCol : clotCol, t)
     }
 
-    // Pulsing arterial stump jets that taper rapidly as clotting seals the vessel
+    // Pulsing arterial stump jets (or rising thermal ember wisps on seared phaser/saber cuts)
     for (let i = this.spurts.length - 1; i >= 0; i--) {
       const s = this.spurts[i]
       s.ttl -= dt
@@ -765,28 +856,42 @@ export class GoreSystem {
       }
       s.timer -= dt
       if (s.timer <= 0) {
-        s.timer = 0.042
+        s.timer = s.thermal ? 0.055 : 0.042
         const pressure = Math.max(0.25, s.ttl / s.maxTtl)
         s.target.updateWorldMatrix(true, false)
         s.target.getWorldPosition(_spurtPos)
         s.target.getWorldQuaternion(_spurtQuat)
         _spurtDir.copy(s.localDir).applyQuaternion(_spurtQuat).normalize()
-        const count = Math.max(1, Math.round(3 * s.intensity * pressure))
+        const count = Math.max(1, Math.round((s.thermal ? 2.2 : 3) * s.intensity * pressure))
         for (let k = 0; k < count; k++) {
           const vel = _spurtDir
             .clone()
             .add(
-              new V((Math.random() - 0.5) * 0.42, 0.28 + Math.random() * 0.35, (Math.random() - 0.5) * 0.42),
+              new V(
+                (Math.random() - 0.5) * 0.42,
+                (s.thermal ? 0.65 : 0.28) + Math.random() * 0.35,
+                (Math.random() - 0.5) * 0.42,
+              ),
             )
             .normalize()
-            .multiplyScalar((2.4 + Math.random() * 2.8) * pressure)
-          const isSpark = s.electric && k === 0 && Math.random() < 0.45
-          const col = isSpark ? ARC_CYAN : pressure < 0.4 ? BLOOD_CLOT : k % 2 ? BLOOD_DARK : BLOOD_FRESH
+            .multiplyScalar((s.thermal ? 1.6 : 2.4 + Math.random() * 2.8) * pressure)
+          const isSpark = s.thermal || (s.electric && k === 0 && Math.random() < 0.45)
+          const col = s.thermal
+            ? k % 2 === 0
+              ? EMBER_HOT
+              : CHAR_DARK
+            : isSpark
+              ? ARC_CYAN
+              : pressure < 0.4
+                ? BLOOD_CLOT
+                : k % 2
+                  ? BLOOD_DARK
+                  : BLOOD_FRESH
           this.spawnDrop(
             _spurtPos,
             vel,
             col,
-            0.28 + Math.random() * 0.2,
+            (s.thermal ? 0.42 : 0.28) + Math.random() * 0.2,
             0.018 + pressure * 0.012,
             !isSpark,
             isSpark,

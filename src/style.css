@@ -621,13 +621,13 @@ kbd {
   top: auto;
   bottom: 2.55rem;
   transform: translateX(-50%);
-  gap: 0.4rem;
+  gap: 0.32rem;
 }
 .slot {
   justify-content: center;
   position: relative;
-  width: 4.35rem;
-  height: 3.45rem;
+  width: 3.72rem;
+  height: 3.35rem;
   border: 1px solid #fff5;
   background: linear-gradient(#14212c8f, #0a1019d9);
   border-radius: 0.22rem;
@@ -635,19 +635,19 @@ kbd {
 }
 .slot span {
   position: absolute;
-  top: 0.16rem;
-  left: 0.34rem;
-  font: bold 0.74rem Barlow;
+  top: 0.14rem;
+  left: 0.3rem;
+  font: bold 0.72rem Barlow;
 }
 .slot svg {
-  width: 2.1rem;
-  height: 2.1rem;
-  margin-top: 0.35rem;
+  width: 1.95rem;
+  height: 1.95rem;
+  margin-top: 0.34rem;
   filter: drop-shadow(0 2px 1px #0004);
 }
 .slot:first-child svg,
 .slot svg.wide {
-  width: 3.25rem;
+  width: 2.85rem;
 }
 .slot.chosen {
   border: 1.5px solid var(--orange);
@@ -657,16 +657,28 @@ kbd {
 .chosen span {
   color: #ff9d46;
 }
+#railSlot.chosen,
+#saberSlot.chosen {
+  border-color: #48e6ff;
+  background: linear-gradient(#17364ab8, #125670cc);
+  box-shadow:
+    inset 0 -0.16rem #48e6ff,
+    0 0 12px #3de2ff44;
+}
+#railSlot.chosen span,
+#saberSlot.chosen span {
+  color: #7df2ff;
+}
 #rush {
-  margin-left: 0.65rem;
-  width: 3.65rem;
+  margin-left: 0.5rem;
+  width: 3.35rem;
 }
 #rush svg,
 #btSlot svg {
-  width: 1.75rem;
+  width: 1.65rem;
 }
 #btSlot {
-  width: 3.65rem;
+  width: 3.35rem;
 }
 #btSlot.active {
   border: 1.5px solid var(--gold);

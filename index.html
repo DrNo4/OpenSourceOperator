@@ -29,6 +29,21 @@
           fill-rule="evenodd"
         />
       </symbol>
+      <symbol id="railgun" viewBox="0 0 92 32">
+        <path
+          d="M2 11h14l5-3h26v2h43v3H48v2h42v3H48v2H34l-3 9h-7l2-9H13L4 23H2Z M26 3h18v4H26z M53 12h4v4h-4z M64 12h4v4h-4z M75 12h4v4h-4z"
+          fill-rule="evenodd"
+        />
+      </symbol>
+      <symbol id="phaser" viewBox="0 0 78 32">
+        <path
+          d="M3 13h14l6-4h28l6 2h17v6H56l-5 3H36l-4 9h-7l2-9H15L5 22H3Z M29 5h14v3H29z M44 12h6v3h-6z M53 12h6v3h-6z"
+          fill-rule="evenodd"
+        />
+      </symbol>
+      <symbol id="saber" viewBox="0 0 36 36">
+        <path d="M3 30 9 24l3 3-6 6-3-3Zm8-7 2-2 3 3-2 2-3-3Zm4-4L31 3l2 2-16 16-2-2Z" />
+      </symbol>
       <symbol id="fire" viewBox="0 0 36 36">
         <path
           d="M15 34C5 32 2 22 9 13c0 5 2 6 3 6C9 10 20 8 17 1c9 4 10 12 8 17 3-2 4-5 4-5 5 10 1 18-8 21 4-4 3-8 0-12 0 3-2 4-2 4 0-4-2-5-2-5 0 5-7 6-2 13Z"
@@ -143,6 +158,15 @@
           <div class="slot" id="sigSlot">
             <span>4</span><svg><use id="sigIcon" href="#blade" /></svg>
           </div>
+          <div class="slot" id="railSlot">
+            <span>5</span><svg class="wide"><use href="#railgun" /></svg>
+          </div>
+          <div class="slot" id="phaserSlot">
+            <span>6</span><svg class="wide"><use href="#phaser" /></svg>
+          </div>
+          <div class="slot" id="saberSlot">
+            <span>7</span><svg><use href="#saber" /></svg>
+          </div>
           <div class="slot" id="rush">
             <span>Q</span><svg><use href="#dash" /></svg><i></i>
           </div>
@@ -247,8 +271,8 @@
                 <dd>Toggle Bullet Time</dd>
                 <dt>H</dt>
                 <dd>Toggle soldiers engaging on / off</dd>
-                <dt>1 / 2 / 3 / 4 · Wheel</dt>
-                <dd>Carbine / .50 / Shotgun / Signature</dd>
+                <dt>1–7 · Wheel</dt>
+                <dd>Guns / Sig / Railgun / Phaser / Saber</dd>
                 <dt>C</dt>
                 <dd>Cycle Super Soldier class</dd>
                 <dt>Left / Right mouse</dt>

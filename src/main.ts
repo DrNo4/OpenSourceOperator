@@ -4,6 +4,7 @@ import R from '@dimforge/rapier3d-compat'
 import { Hud, el } from './hud'
 import { desert } from './desert'
 import { Sandbox, step } from './sandbox'
+import { TOTAL_KITS } from './weapons'
 import { View } from './view'
 
 async function start() {
@@ -146,7 +147,7 @@ async function start() {
     g.pitch = T.MathUtils.clamp(g.pitch - e.movementY * speed, -1.47, 1.47)
   })
   canvas.onwheel = (e) => {
-    if (state === 'running') g.select((g.kit + (e.deltaY > 0 ? 1 : 3)) % 4)
+    if (state === 'running') g.select((g.kit + (e.deltaY > 0 ? 1 : TOTAL_KITS - 1)) % TOTAL_KITS)
   }
   addEventListener('keydown', (e) => {
     if (e.repeat || e.metaKey || e.altKey || e.ctrlKey) return

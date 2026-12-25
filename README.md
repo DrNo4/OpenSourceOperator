@@ -10,6 +10,10 @@ A single-player **Super Soldier** combat mechanics lab built on Dustfall Range (
 - **Live Combat Toggle (`H` or HUD Pill) & Class-Distinct Tactical AI:** Press **`H`** at any time during play to switch soldiers between **PASSIVE** and **ENGAGING** without pausing. Under live combat, every class fights differently: **Infantry Riflemen & Field Medics** seek cover behind concrete barriers/crates, crouch behind waist-high cover, and peek out for bursts; **Recon Scouts** sprint wide flanking arcs; **Heavy Breachers** march forward laying down suppressive 3-round bursts; **Designated Marksmen** project a visible crimson laser-sight lock-on telegraph before loosing high-velocity precision rounds; and **Assault Grenadiers** lob arcing physics frag grenades that you can dodge or **shoot right out of the air in Bullet Time**!
 - **Firefight Feedback & Juice:** Directional crimson hit-indicator arcs around the reticle, nearby grenade proximity warnings, spinning ejected brass casings / red shotgun shells scaled by Bullet Time, subtle impact hitstop and micro camera punch on plate shatters/dismemberments/vital kills, and a **Corpse duration (`4s`–`KEEP`)** slider in the `Esc` menu to inspect ragdoll battlefields.
 - **Bullet Time Reflexes (`E` or Middle Mouse):** Slows world time, physics, enemies, projectiles, and gore sprays while keeping your movement and aim razor-fast. Tactical vital-zone optics highlight enemy heads and heart cores scaled live to your current weapon's caliber vital grace. Vital kills refund Focus.
+- **Exotic Weapon Sandbox (`5` / `6` / `7`):**
+  - **Slot `5` — M-90 Railgun** *(EM Lance)*: Hypersonic caseless tungsten sabot that punches straight through Heavy Level IV plates and helmets, **skewers multiple lined-up soldiers and mid-air grenades in a single shot** with an ionized cyan corkscrew plasma wake, refunds extra Focus on multi-kills, and launches ragdolls across the range.
+  - **Slot `6` — X-4 Phaser** *(Thermal Plasma Beam)*: Rapid-pulse directed plasma beam that rapidly **melts ballistic plates and helmets** in showers of molten slag and leaves **cauterized orange-to-blackened scorch wounds**, smoking seared stumps, and charred severed limbs instead of crimson blood.
+  - **Slot `7` — Solaris Lightsaber** *(Universal Plasma Blade)*: Available to any Super Soldier class with snap-hiss ignition, alternating combo sweeps, **directional anatomical cleave** (aim at an arm, leg, head, or chest to slice that exact part cleanly with thermal cauterization, or slice incoming grenades out of mid-air), and **Right-Click plasma guard** that deflects all incoming rounds — including Marksman sniper bolts — straight back along your crosshair while refunding Focus.
 - **Playable Super Soldier Classes (`C` or Esc Menu):**
   - **Vanguard** *(Tactical Soldier)* — Balanced Bullet Time, crisp optics, Rift Monoblade.
   - **Juggernaut** *(Heavy Breacher)* — +35% caliber vital grace, massive dismemberment/gore force, low recoil, Titan Shock Fist & seismic slam.
@@ -34,8 +38,9 @@ Then open the local URL Vite prints and click the range to capture the mouse.
 1. Use the **VX-07 Carbine (`1`)** to shoot an enemy's arm or leg — watch the wound spray, clot instantly, sever on follow-up shots, and notice they refuse to bleed out.
 2. Press **`E`** for **Bullet Time** to reveal enemy vital optics, then switch between **`1` (5.56mm VX-07)** and **`2` (.50 Cal K-50 Kodiak)** to watch the heart-core vital-grace halo expand — test an upper-chest edge shot with both calibers.
 3. Switch to **`3` (SG-12 12-Gauge Shotgun)** at close range to shred limbs and heads in slow motion.
-4. Press **`C`** (or press **`Esc`**) to cycle through **Vanguard**, **Juggernaut**, **Arc-Soldier**, and **Reaper**, testing their Bullet Time flavor, gore/impact adaptation, and Slot **`4`** signature kits.
-5. Press **`H`** at any time to toggle **Combat ON / OFF** (soldiers start engaging immediately or stand down cleanly), or press **`Esc`** to live-tune **Bullet time scale**, **Vital grace mult**, **Gore intensity**, and **Vital zone optics**.
+4. Try the exotic arsenal on **`5` (M-90 Railgun)** to punch through Heavy Breacher armor and skewer multiple soldiers in one shot, **`6` (X-4 Phaser)** to melt ballistic plates and cauterize limbs, and **`7` (Solaris Lightsaber)** to cleave specific body parts or hold Right-Click to deflect live enemy fire straight back at them.
+5. Press **`C`** (or press **`Esc`**) to cycle through **Vanguard**, **Juggernaut**, **Arc-Soldier**, and **Reaper**, testing their Bullet Time flavor, gore/impact adaptation, and Slot **`4`** signature kits.
+6. Press **`H`** at any time to toggle **Combat ON / OFF** (soldiers start engaging immediately or stand down cleanly), or press **`Esc`** to live-tune **Bullet time scale**, **Vital grace mult**, **Gore intensity**, **Corpse duration**, and **Vital zone optics**.
 
 | Control | Action |
 | --- | --- |
@@ -43,10 +48,10 @@ Then open the local URL Vite prints and click the range to capture the mouse.
 | WASD / Shift / Space | Move / sprint / jump |
 | H | Toggle live soldier combat on / off |
 | E / Middle mouse | Toggle Bullet Time |
-| 1 / 2 / 3 / 4 or wheel | VX-07 (5.56mm) / K-50 (.50 Cal) / SG-12 (12ga) / Signature kit |
+| 1–7 or wheel | VX-07 / K-50 / SG-12 / Signature / M-90 Railgun / X-4 Phaser / Solaris Lightsaber |
 | C | Cycle Super Soldier class |
 | Left mouse | Fire / strike / cast |
-| Right mouse | Aim down sights / seismic slam or arc nova / blade guard |
+| Right mouse | Aim down sights / seismic slam or arc nova / blade or saber guard |
 | R | Reload firearm |
 | Q | Directional dash, or forward melee rush |
 | F / Left mouse | Grab or drop a nearby prop / throw a held prop |
