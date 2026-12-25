@@ -19,6 +19,7 @@ const controls = [
   ['bulletTimeScale', 'Bullet time scale', 0.1, 0.6, 0.02],
   ['vitalGrace', 'Vital grace mult', 0.5, 2, 0.05],
   ['gore', 'Gore intensity', 0.25, 2, 0.05],
+  ['corpseDuration', 'Corpse duration', 4, 30, 0.5],
   ['sensitivity', 'Mouse sensitivity', 0.2, 3, 0.05],
   ['fov', 'Field of view', 50, 100, 1],
   ['speed', 'Move speed', 2, 11, 0.1],
@@ -28,6 +29,9 @@ const controls = [
   ['recoil', 'Weapon recoil', 0, 2, 0.1],
   ['volume', 'Volume', 0, 1, 0.05],
 ] as const
+
+const formatControl = (id: (typeof controls)[number][0], val: number) =>
+  id === 'corpseDuration' ? (val >= 30 ? 'KEEP' : `${val}s`) : String(val)
 
 const input = (id: string) => el<HTMLInputElement>(id)
 const selectEl = (id: string) => el<HTMLSelectElement>(id)
@@ -97,6 +101,11 @@ export class Hud {
   private btSlotEl = el('btSlot')
   private btSlotBar = el('btSlot').lastElementChild!
   private damageEl = el('damage')
+  private hitArcsEl = el('hitArcs')
+  private hitArcNodes: HTMLDivElement[] = []
+  private grenadeWarnEl = el('grenadeWarn')
+  private grenadeArrowEl = el('grenadeArrow')
+  private grenadeDistEl = el('grenadeDist')
   private hitEl = el('hit')
   private calloutEl = el('callout')
   private reticleEl = el('reticle')
@@ -137,6 +146,9 @@ export class Hud {
   private lastBtActive: boolean | null = null
   private lastBtSlotStyle = ''
   private lastDamageBg = ''
+  private lastGrenadeHidden = true
+  private lastGrenadeDist = ''
+  private lastGrenadeRot = ''
   private lastHitOpacity = ''
   private lastHitColor = ''
   private lastHitTransform = ''
@@ -169,13 +181,19 @@ export class Hud {
       this.ticks.push({ tick, label })
       this.ticksEl.append(tick)
     }
+    for (let i = 0; i < 6; i++) {
+      const arc = document.createElement('div')
+      arc.className = 'hitArc'
+      this.hitArcsEl.append(arc)
+      this.hitArcNodes.push(arc)
+    }
     for (const [id, title, min, max, step] of controls) {
       const row = document.createElement('label')
       row.innerHTML = `<span>${title}</span><input id="${id}" type="range" min="${min}" max="${max}" step="${step}"><output id="${id}Out"></output>`
       el('sliders').append(row)
       input(id).oninput = () => {
         s[id] = +input(id).value
-        text(id + 'Out', s[id])
+        text(id + 'Out', formatControl(id, s[id]))
       }
     }
     for (const id of checks) {
@@ -231,7 +249,7 @@ export class Hud {
     selectEl('view').selectedIndex = +s.third
     for (const [id] of controls) {
       input(id).value = String(s[id])
-      text(id + 'Out', s[id])
+      text(id + 'Out', formatControl(id, s[id]))
     }
     for (const id of checks) input(id).checked = s[id]
     selectEl('quality').value = String(s.quality)
@@ -546,6 +564,54 @@ export class Hud {
     const damageBg =
       g.damage > 0 ? `radial-gradient(transparent 36%,rgba(235,21,7,${g.damage * 1.8}))` : 'none'
     if (damageBg !== this.lastDamageBg) this.damageEl.style.background = this.lastDamageBg = damageBg
+
+    // Directional hit-indicator arcs pointing toward recent off-screen/on-screen threats
+    const fwdX = -Math.sin(g.yaw)
+    const fwdZ = -Math.cos(g.yaw)
+    const rightX = Math.cos(g.yaw)
+    const rightZ = -Math.sin(g.yaw)
+    const px = g.renderPosition.x
+    const pz = g.renderPosition.z
+    for (let i = 0; i < this.hitArcNodes.length; i++) {
+      const node = this.hitArcNodes[i]
+      const ind = g.hitIndicators[i]
+      if (!ind) {
+        if (node.style.opacity !== '0') node.style.opacity = '0'
+        continue
+      }
+      const dx = ind.pos.x - px
+      const dz = ind.pos.z - pz
+      const deg = (Math.atan2(dx * rightX + dz * rightZ, dx * fwdX + dz * fwdZ) * 180) / Math.PI
+      const op = String(Math.min(1, (ind.ttl / ind.max) * 1.25).toFixed(2))
+      node.className = ind.heavy ? 'hitArc heavy' : 'hitArc'
+      node.style.transform = `rotate(${Math.round(deg)}deg)`
+      node.style.opacity = op
+    }
+
+    // Nearby armed frag grenade warning badge & directional arrow
+    let nearGrenade: (typeof g.grenades)[number] | undefined
+    let nearDist = 7.5
+    for (const gr of g.grenades) {
+      const d = Math.hypot(gr.pos.x - px, gr.pos.y - g.renderPosition.y, gr.pos.z - pz)
+      if (d < nearDist) {
+        nearDist = d
+        nearGrenade = gr
+      }
+    }
+    const hideGrenade = !nearGrenade
+    if (hideGrenade !== this.lastGrenadeHidden) {
+      this.lastGrenadeHidden = hideGrenade
+      this.grenadeWarnEl.hidden = hideGrenade
+    }
+    if (nearGrenade) {
+      const distStr = `${nearDist.toFixed(1)}m`
+      if (distStr !== this.lastGrenadeDist) this.grenadeDistEl.textContent = this.lastGrenadeDist = distStr
+      const dx = nearGrenade.pos.x - px
+      const dz = nearGrenade.pos.z - pz
+      const deg = Math.round((Math.atan2(dx * rightX + dz * rightZ, dx * fwdX + dz * fwdZ) * 180) / Math.PI)
+      const rot = `rotate(${deg}deg)`
+      if (rot !== this.lastGrenadeRot) this.grenadeArrowEl.style.transform = this.lastGrenadeRot = rot
+    }
 
     // Hitmarker & anatomical callout
     const hitOp = String(Math.max(0, g.hit * 8))
