@@ -92,10 +92,13 @@ export function resetAnatomy(a: AnatomyState) {
 
 export type RigParts = {
   root: T.Group
+  pelvis?: T.Group
   body: T.Group
   head: T.Group
   arms: [T.Group, T.Group] // [0]=armR (s=-1, blaster), [1]=armL (s=+1)
+  forearms?: [T.Group, T.Group]
   legs: [T.Group, T.Group] // [0]=legR (s=-1), [1]=legL (s=+1)
+  shins?: [T.Group, T.Group]
 }
 
 export type ZoneHit = {
@@ -315,9 +318,12 @@ export function raycastAnatomy(
     }
   }
 
-  // Torso (chest + gut + pelvis)
+  // Torso (chest + gut; pelvis is tested separately on ragdolled corpses so neck/shoulders never occlude head)
   {
-    const t = rayObb(origin, dir, maxDist, rig.body, 0, 0.14, 0.01, 0.295, 0.355, 0.215)
+    const t =
+      !anatomy.alive && rig.pelvis
+        ? rayObb(origin, dir, maxDist, rig.body, 0, 0.19, 0.01, 0.25, 0.245, 0.16)
+        : rayObb(origin, dir, maxDist, rig.body, 0, 0.14, 0.01, 0.265, 0.325, 0.17)
     if (t >= 0) {
       let zone: HitZone = 'torso'
       let graceKill = false
@@ -351,18 +357,44 @@ export function raycastAnatomy(
   if (!anatomy.severed.armR) {
     const t = rayObb(origin, dir, maxDist, rig.arms[0], 0, -0.22, 0.14, 0.145, 0.34, 0.28)
     if (t >= 0) record('armR', t, false)
+    if (!anatomy.alive && rig.forearms) {
+      const tf = rayObb(origin, dir, maxDist, rig.forearms[0], 0.06, -0.09, 0.14, 0.11, 0.14, 0.2)
+      if (tf >= 0) record('armR', tf, false)
+    }
   }
   if (!anatomy.severed.armL) {
     const t = rayObb(origin, dir, maxDist, rig.arms[1], 0, -0.22, 0.12, 0.145, 0.34, 0.25)
     if (t >= 0) record('armL', t, false)
+    if (!anatomy.alive && rig.forearms) {
+      const tf = rayObb(origin, dir, maxDist, rig.forearms[1], -0.06, -0.09, 0.14, 0.11, 0.14, 0.2)
+      if (tf >= 0) record('armL', tf, false)
+    }
   }
   if (!anatomy.severed.legR) {
-    const t = rayObb(origin, dir, maxDist, rig.legs[0], 0, -0.45, 0.02, 0.14, 0.46, 0.17)
-    if (t >= 0) record('legR', t, false)
+    if (!anatomy.alive && rig.shins) {
+      const t = rayObb(origin, dir, maxDist, rig.legs[0], 0, -0.22, 0.01, 0.14, 0.25, 0.15)
+      if (t >= 0) record('legR', t, false)
+      const ts = rayObb(origin, dir, maxDist, rig.shins[0], 0, -0.22, 0.03, 0.13, 0.26, 0.17)
+      if (ts >= 0) record('legR', ts, false)
+    } else {
+      const t = rayObb(origin, dir, maxDist, rig.legs[0], 0, -0.45, 0.02, 0.14, 0.46, 0.17)
+      if (t >= 0) record('legR', t, false)
+    }
   }
   if (!anatomy.severed.legL) {
-    const t = rayObb(origin, dir, maxDist, rig.legs[1], 0, -0.45, 0.02, 0.14, 0.46, 0.17)
-    if (t >= 0) record('legL', t, false)
+    if (!anatomy.alive && rig.shins) {
+      const t = rayObb(origin, dir, maxDist, rig.legs[1], 0, -0.22, 0.01, 0.14, 0.25, 0.15)
+      if (t >= 0) record('legL', t, false)
+      const ts = rayObb(origin, dir, maxDist, rig.shins[1], 0, -0.22, 0.03, 0.13, 0.26, 0.17)
+      if (ts >= 0) record('legL', ts, false)
+    } else {
+      const t = rayObb(origin, dir, maxDist, rig.legs[1], 0, -0.45, 0.02, 0.14, 0.46, 0.17)
+      if (t >= 0) record('legL', t, false)
+    }
+  }
+  if (!anatomy.alive && rig.pelvis) {
+    const tp = rayObb(origin, dir, maxDist, rig.pelvis, 0, 0, 0, 0.24, 0.12, 0.17)
+    if (tp >= 0) record('torso', tp, false)
   }
 
   if (!bestZone) return null

@@ -6,7 +6,8 @@ A single-player **Super Soldier** combat mechanics lab built on Dustfall Range (
 
 - **Instant-Clot Resilience (Vitals Only):** Both you and every enemy are Super Soldiers. Non-vital hits (arms, legs, outer torso) burst blood that **clots instantly**, leaving dark sealed wounds and brief stagger — with **zero bleedout** and no HP-chip attrition.
 - **Instant Vital Kills & Caliber Aim Grace:** Hitting an enemy's **head** or **center-mass heart/sternum core** drops them immediately. Higher-caliber weapons (like the `.50 BMG K-50 Kodiak`) create a wider hydrostatic shock cavity, giving visibly larger aim grace around the heart core and over-penetrating arms.
-- **Soldier of Fortune Gore & Dismemberment:** Limbs and heads are modular anatomical hitboxes. Repeated light hits or a single heavy/shotgun blast severs arms and legs into physics-driven tumbling pieces with exposed bone/clot stumps, expanding clotted blood pools, exit wall splatters, and collapsing corpses. Dismembered Super Soldiers refuse to die — missing their weapon arm they draw a backup left-arm sidearm (or berserk-charge if both arms are gone); missing legs they limp or brace low and keep shooting until you hit their vitals.
+- **Soldier of Fortune Gore, Dismemberment & Physics Ragdoll:** Limbs and heads are modular anatomical hitboxes. Repeated light hits or a single heavy/shotgun blast severs arms and legs into physics-driven class-matched tumbling pieces with pulsing arterial bone/clot stumps, expanding clotted blood pools, and exit wall splatters. Dismembered Super Soldiers refuse to die — missing their weapon arm they draw a backup left-arm sidearm (or berserk-charge if both arms are gone); missing legs they limp or brace low and keep shooting until you hit their vitals. Once a vital shot drops them, an articulated Rapier3D physics ragdoll (pelvis, chest, head, shoulders, elbows, hips, and anatomical knee hinges) takes over seamlessly in real time or Bullet Time — collapsing over barriers/crates, reacting to follow-up bullet impacts and AOE blasts, and allowing post-mortem limb severing or head-popping right on the ground.
+- **Live Combat Toggle (`H` or HUD Pill):** Press **`H`** at any time during play to switch soldiers between **PASSIVE** (firing-range targets) and **ENGAGING** (live firefight) without pausing — or click the top-right status pill.
 - **Bullet Time Reflexes (`E` or Middle Mouse):** Slows world time, physics, enemies, projectiles, and gore sprays while keeping your movement and aim razor-fast. Tactical vital-zone optics highlight enemy heads and heart cores scaled live to your current weapon's caliber vital grace. Vital kills refund Focus.
 - **Playable Super Soldier Classes (`C` or Esc Menu):**
   - **Vanguard** *(Tactical Soldier)* — Balanced Bullet Time, crisp optics, Rift Monoblade.
@@ -33,12 +34,13 @@ Then open the local URL Vite prints and click the range to capture the mouse.
 2. Press **`E`** for **Bullet Time** to reveal enemy vital optics, then switch between **`1` (5.56mm VX-07)** and **`2` (.50 Cal K-50 Kodiak)** to watch the heart-core vital-grace halo expand — test an upper-chest edge shot with both calibers.
 3. Switch to **`3` (SG-12 12-Gauge Shotgun)** at close range to shred limbs and heads in slow motion.
 4. Press **`C`** (or press **`Esc`**) to cycle through **Vanguard**, **Juggernaut**, **Arc-Soldier**, and **Reaper**, testing their Bullet Time flavor, gore/impact adaptation, and Slot **`4`** signature kits.
-5. Press **`Esc`** to enable **Hostile bots** and live-tune **Bullet time scale**, **Vital grace mult**, **Gore intensity**, and **Vital zone optics**.
+5. Press **`H`** at any time to toggle **Combat ON / OFF** (soldiers start engaging immediately or stand down cleanly), or press **`Esc`** to live-tune **Bullet time scale**, **Vital grace mult**, **Gore intensity**, and **Vital zone optics**.
 
 | Control | Action |
 | --- | --- |
 | Mouse / arrows | Look |
 | WASD / Shift / Space | Move / sprint / jump |
+| H | Toggle live soldier combat on / off |
 | E / Middle mouse | Toggle Bullet Time |
 | 1 / 2 / 3 / 4 or wheel | VX-07 (5.56mm) / K-50 (.50 Cal) / SG-12 (12ga) / Signature kit |
 | C | Cycle Super Soldier class |
@@ -57,7 +59,8 @@ Use Node 22.12+ and `npm ci`. Run `npm run dev` for the Vite development server,
 - `src/sandbox.ts`: Super Soldier 60 Hz dual-timescale simulation, locational ballistics, armor penetration, Bullet Time, and resilient dismembered soldier AI.
 - `src/soldier.ts`: six articulated human soldier target classes (Rifleman, Recon, Heavy Breacher, Medic, Marksman, Grenadier) with breakable ballistic plates, detachable headgear, and held weapons.
 - `src/anatomy.ts`: exact articulated OBB hitboxes, hydrostatic-shock vital grace math, directional flinch, instant-clot state, and stance drop.
-- `src/gore.ts`: Soldier of Fortune pooled arterial sprays, gibs/bone/armor chunks, physics-driven severed limbs, clotted blood pools, and on-body wound seals.
+- `src/ragdoll.ts`: articulated 11-body Rapier3D physics ragdoll with anatomical knee/elbow hinges, soft joint cone limits, bullet-time interpolation, post-mortem bullet/blast impulses, and dynamic mid-ragdoll limb detachment.
+- `src/gore.ts`: Soldier of Fortune pooled arterial sprays, pulsing stump spurts, gibs/bone/armor chunks, class-matched physics-driven severed limbs, clotted blood pools, and on-body wound seals.
 - `src/archetypes.ts`, `src/weapons.ts`: playable Super Soldier classes and firearm caliber definitions.
 - `src/main.ts`, `src/view.ts`: input, interpolation, cameras, and first/third-person viewmodels.
 - `src/range.ts`, `src/desert.ts`, `src/models.ts`, `src/art.ts`: procedural environment, firearms, articulated humanoids, and materials.

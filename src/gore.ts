@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { V, type Vec, bake, box, cylinder, mesh, texture } from './art'
+import { soldierPalette, type SoldierRole } from './soldier'
 
 const BLOOD_FRESH = 0xd6141a
 const BLOOD_DARK = 0x5c080c
@@ -16,8 +17,21 @@ const _dummy = new T.Object3D()
 const _color = new T.Color()
 const _target = new V()
 const _poolPos = new V()
+const _spurtPos = new V()
+const _spurtDir = new V()
+const _spurtQuat = new T.Quaternion()
 
 type LimbTemplateKey = 'head' | 'armR' | 'armL' | 'leg'
+
+type ArterialSpurt = {
+  target: T.Object3D
+  localDir: Vec
+  ttl: number
+  maxTtl: number
+  timer: number
+  intensity: number
+  electric: boolean
+}
 
 type Drop = {
   pos: Vec
@@ -113,6 +127,7 @@ export class GoreSystem {
   private pieces: SeveredPiece[] = []
   private pools: BloodPool[] = []
   private wounds: BodyWound[] = []
+  private spurts: ArterialSpurt[] = []
   private cubeGeo = new T.BoxGeometry(1, 1, 1)
   private chunkGeo = new T.DodecahedronGeometry(0.055, 0)
   private poolGeo = new T.PlaneGeometry(1, 1)
@@ -120,7 +135,7 @@ export class GoreSystem {
   private dropMesh: T.InstancedMesh
   private gibMesh: T.InstancedMesh
   private mats = new Map<number, T.MeshLambertMaterial>()
-  private limbTemplates = new Map<LimbTemplateKey, T.Group>()
+  private limbTemplates = new Map<string, T.Group>()
 
   constructor(private scene: T.Scene) {
     this.dropMesh = new T.InstancedMesh(this.cubeGeo, new T.MeshBasicMaterial({ color: 0xffffff }), MAX_DROPS)
@@ -352,42 +367,45 @@ export class GoreSystem {
     }
   }
 
-  private getLimbTemplate(kind: 'armR' | 'armL' | 'legR' | 'legL' | 'head') {
+  private getLimbTemplate(kind: 'armR' | 'armL' | 'legR' | 'legL' | 'head', role: SoldierRole = 'rifleman') {
     const key: LimbTemplateKey = kind === 'legR' || kind === 'legL' ? 'leg' : kind
-    let tpl = this.limbTemplates.get(key)
+    const cacheKey = `${role}:${key}`
+    let tpl = this.limbTemplates.get(cacheKey)
     if (tpl) return tpl
 
     tpl = new T.Group()
+    const pal = soldierPalette(role, 0)
     const meatMat = this.lambert(BLOOD_DARK)
     const boneMat = this.lambert(BONE)
-    const oliveMat = this.lambert(ARMOR_OLIVE)
-    const tanMat = this.lambert(ARMOR_TAN)
-    const skinMat = this.lambert(ARMOR_SKIN)
+    const shirtMat = this.lambert(pal.shirt)
+    const pantsMat = this.lambert(pal.pants)
+    const helmetMat = this.lambert(pal.helmet)
+    const skinMat = this.lambert(role === 'heavy' ? 0x23282e : pal.skin)
     const bootMat = this.lambert(0x23201d)
     const gloveMat = this.lambert(0x26282a)
 
     if (key === 'head') {
       box(tpl, skinMat, 0, 0.04, 0, 0.23, 0.22, 0.24, 0.045)
-      box(tpl, oliveMat, 0, 0.12, -0.01, 0.27, 0.14, 0.28, 0.045)
+      box(tpl, helmetMat, 0, 0.12, -0.01, 0.27, 0.14, 0.28, 0.045)
       cylinder(tpl, meatMat, 0, -0.1, 0, 0.085, 0.05, 8)
       cylinder(tpl, boneMat, 0, -0.13, 0, 0.032, 0.06, 6)
     } else if (key === 'armR' || key === 'armL') {
-      // Exposed severed shoulder flesh + humerus bone + tactical sleeve & glove
+      // Exposed severed shoulder flesh + humerus bone + class-matched tactical sleeve & glove
       cylinder(tpl, meatMat, 0, 0.14, 0, 0.075, 0.06, 8)
       cylinder(tpl, boneMat, 0, 0.19, 0, 0.028, 0.07, 6)
-      box(tpl, oliveMat, 0, 0.04, 0, 0.15, 0.26, 0.155, 0.03)
-      box(tpl, oliveMat, 0, -0.16, 0.09, 0.125, 0.14, 0.26, 0.028)
+      box(tpl, shirtMat, 0, 0.04, 0, 0.15, 0.26, 0.155, 0.03)
+      box(tpl, role === 'recon' ? skinMat : shirtMat, 0, -0.16, 0.09, 0.125, 0.14, 0.26, 0.028)
       box(tpl, gloveMat, 0, -0.2, 0.24, 0.11, 0.11, 0.12, 0.024)
     } else {
       cylinder(tpl, meatMat, 0, 0.32, 0, 0.095, 0.06, 8)
       cylinder(tpl, boneMat, 0, 0.37, 0, 0.036, 0.08, 6)
-      box(tpl, tanMat, 0, 0.06, 0, 0.175, 0.52, 0.185, 0.036)
-      box(tpl, bootMat, 0, -0.16, 0.075, 0.13, 0.12, 0.055, 0.02)
+      box(tpl, pantsMat, 0, 0.06, 0, 0.175, 0.52, 0.185, 0.036)
+      box(tpl, this.lambert(pal.pad), 0, -0.16, 0.075, 0.13, 0.12, 0.055, 0.02)
       box(tpl, bootMat, 0, -0.34, 0.06, 0.16, 0.14, 0.29, 0.025)
     }
 
     bake(tpl)
-    this.limbTemplates.set(key, tpl)
+    this.limbTemplates.set(cacheKey, tpl)
     return tpl
   }
 
@@ -399,9 +417,10 @@ export class GoreSystem {
     worldPos: Vec,
     impulseDir: Vec,
     power: number,
+    role: SoldierRole = 'rifleman',
   ) {
     const radius = kind === 'head' ? 0.18 : kind === 'armR' || kind === 'armL' ? 0.13 : 0.15
-    const root = this.getLimbTemplate(kind).clone(true)
+    const root = this.getLimbTemplate(kind, role).clone(true)
     root.position.copy(worldPos)
     this.scene.add(root)
 
@@ -518,19 +537,41 @@ export class GoreSystem {
     return m
   }
 
+  /**
+   * Attach a short pulsing arterial spurt directly to a live stump (tracks staggering soldiers & tumbling ragdolls!)
+   * until super-soldier clotting seals it shut.
+   */
+  addArterialSpurt(target: T.Object3D, localDir: Vec, duration = 0.55, intensity = 1, electric = false) {
+    if (this.spurts.length >= 12) this.spurts.shift()
+    this.spurts.push({
+      target,
+      localDir: localDir.clone().normalize(),
+      ttl: duration,
+      maxTtl: duration,
+      timer: 0,
+      intensity,
+      electric,
+    })
+  }
+
   clearWoundsFor(root: T.Object3D) {
-    this.wounds = this.wounds.filter((w) => {
-      let cur: T.Object3D | null = w.mesh.parent
+    const belongsToRoot = (obj: T.Object3D | null) => {
+      let cur = obj
       while (cur) {
-        if (cur === root) {
-          w.mesh.removeFromParent()
-          w.mat.dispose()
-          return false
-        }
+        if (cur === root) return true
         cur = cur.parent
+      }
+      return false
+    }
+    this.wounds = this.wounds.filter((w) => {
+      if (belongsToRoot(w.mesh.parent)) {
+        w.mesh.removeFromParent()
+        w.mat.dispose()
+        return false
       }
       return true
     })
+    this.spurts = this.spurts.filter((s) => !belongsToRoot(s.target))
   }
 
   private disposePiece(p: SeveredPiece) {
@@ -713,6 +754,46 @@ export class GoreSystem {
       const clotT = Math.min(1, w.age / 0.55)
       w.mat.color.copy(freshCol).lerp(clotCol, clotT)
     }
+
+    // Pulsing arterial stump jets that taper rapidly as clotting seals the vessel
+    for (let i = this.spurts.length - 1; i >= 0; i--) {
+      const s = this.spurts[i]
+      s.ttl -= dt
+      if (s.ttl <= 0 || !s.target.visible) {
+        this.spurts.splice(i, 1)
+        continue
+      }
+      s.timer -= dt
+      if (s.timer <= 0) {
+        s.timer = 0.042
+        const pressure = Math.max(0.25, s.ttl / s.maxTtl)
+        s.target.updateWorldMatrix(true, false)
+        s.target.getWorldPosition(_spurtPos)
+        s.target.getWorldQuaternion(_spurtQuat)
+        _spurtDir.copy(s.localDir).applyQuaternion(_spurtQuat).normalize()
+        const count = Math.max(1, Math.round(3 * s.intensity * pressure))
+        for (let k = 0; k < count; k++) {
+          const vel = _spurtDir
+            .clone()
+            .add(
+              new V((Math.random() - 0.5) * 0.42, 0.28 + Math.random() * 0.35, (Math.random() - 0.5) * 0.42),
+            )
+            .normalize()
+            .multiplyScalar((2.4 + Math.random() * 2.8) * pressure)
+          const isSpark = s.electric && k === 0 && Math.random() < 0.45
+          const col = isSpark ? ARC_CYAN : pressure < 0.4 ? BLOOD_CLOT : k % 2 ? BLOOD_DARK : BLOOD_FRESH
+          this.spawnDrop(
+            _spurtPos,
+            vel,
+            col,
+            0.28 + Math.random() * 0.2,
+            0.018 + pressure * 0.012,
+            !isSpark,
+            isSpark,
+          )
+        }
+      }
+    }
   }
 
   clear() {
@@ -734,5 +815,6 @@ export class GoreSystem {
       w.mat.dispose()
     }
     this.wounds = []
+    this.spurts = []
   }
 }

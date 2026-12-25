@@ -100,6 +100,11 @@ export const ROLE_ORDER: SoldierRole[] = ['rifleman', 'recon', 'heavy', 'medic',
 
 export type SoldierRig = HumanoidRig & {
   role: SoldierRole
+  variant: number
+  armX: number
+  pelvis: T.Group
+  forearms: [T.Group, T.Group]
+  shins: [T.Group, T.Group]
   headgear: T.Group
   plateIntact: T.Group
   plateDamaged: T.Group
@@ -157,10 +162,12 @@ function makeStump(
   return g
 }
 
-function paletteFor(role: SoldierRole, variant: number) {
+export function soldierPalette(role: SoldierRole, variant = 0) {
+  const skin = skinTones[variant % skinTones.length]
   switch (role) {
     case 'rifleman':
       return {
+        skin,
         shirt: variant % 2 ? 0x4d5940 : 0x556047,
         pants: variant % 2 ? 0x8f7c5e : 0x7a6a50,
         vest: 0x7c694d,
@@ -171,6 +178,7 @@ function paletteFor(role: SoldierRole, variant: number) {
       }
     case 'recon':
       return {
+        skin,
         shirt: 0xba9e76,
         pants: 0x52594a,
         vest: 0x6c5a43,
@@ -181,6 +189,7 @@ function paletteFor(role: SoldierRole, variant: number) {
       }
     case 'heavy':
       return {
+        skin,
         shirt: 0x333b42,
         pants: 0x2a3036,
         vest: 0x22272c,
@@ -191,6 +200,7 @@ function paletteFor(role: SoldierRole, variant: number) {
       }
     case 'medic':
       return {
+        skin,
         shirt: 0xa48e6a,
         pants: 0x6c5e47,
         vest: 0x4b5742,
@@ -201,6 +211,7 @@ function paletteFor(role: SoldierRole, variant: number) {
       }
     case 'marksman':
       return {
+        skin,
         shirt: 0x8d7a5c,
         pants: 0x685c48,
         vest: 0x5c5340,
@@ -211,6 +222,7 @@ function paletteFor(role: SoldierRole, variant: number) {
       }
     case 'grenadier':
       return {
+        skin,
         shirt: 0x5d5749,
         pants: 0x49533f,
         vest: 0x8b7454,
@@ -273,7 +285,7 @@ function buildWeapon(role: SoldierRole) {
   return { weapon: w, muzzle, muzzleFlash }
 }
 
-function buildHeadgear(role: SoldierRole, pal: ReturnType<typeof paletteFor>) {
+function buildHeadgear(role: SoldierRole, pal: ReturnType<typeof soldierPalette>) {
   const hg = new T.Group()
   if (role === 'rifleman') {
     box(hg, pal.helmet, 0, 0.23, 0.015, 0.28, 0.155, 0.295, 0.056)
@@ -344,26 +356,31 @@ function buildHeadgear(role: SoldierRole, pal: ReturnType<typeof paletteFor>) {
  * and GoreSystem decals line up to the millimeter!
  */
 export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig {
-  const pal = paletteFor(role, variant)
-  const skin = skinTones[variant % skinTones.length]
+  const pal = soldierPalette(role, variant)
+  const skin = pal.skin
   const hair = hairTones[(variant * 2 + (role === 'recon' ? 1 : 0)) % hairTones.length]
   const heavyScale = role === 'heavy' ? 1.09 : role === 'recon' ? 0.96 : 1
+  const armX = role === 'heavy' ? 0.385 : 0.361
 
   const root = new T.Group()
-  const body = group(root, 0, 1.09, 0)
 
-  // Torso (pelvis + combat belt + abdomen + upper chest + collar + pack)
-  const torso = group(body)
-  // Pelvis & belt
-  box(torso, pal.pants, 0, -0.125, 0, 0.44 * heavyScale, 0.185, 0.29 * heavyScale, 0.04)
-  box(torso, strapCol, 0, -0.05, 0, 0.455 * heavyScale, 0.052, 0.305 * heavyScale, 0.008)
-  box(torso, gunEdge, 0, -0.05, 0.158 * heavyScale, 0.072, 0.056, 0.022, 0.004)
+  // Articulated pelvis (hips, combat belt, groin guard) — separate rigid body in ragdoll!
+  const pelvis = group(root, 0, 0.965, 0)
+  box(pelvis, pal.pants, 0, 0, 0, 0.44 * heavyScale, 0.185, 0.29 * heavyScale, 0.04)
+  box(pelvis, strapCol, 0, 0.075, 0, 0.455 * heavyScale, 0.052, 0.305 * heavyScale, 0.008)
+  box(pelvis, gunEdge, 0, 0.075, 0.158 * heavyScale, 0.072, 0.056, 0.022, 0.004)
   for (const s of [-1, 1]) {
-    box(torso, pal.vest, s * 0.228 * heavyScale, -0.065, 0.02, 0.054, 0.105, 0.11, 0.01)
+    box(pelvis, pal.vest, s * 0.228 * heavyScale, 0.06, 0.02, 0.054, 0.105, 0.11, 0.01)
   }
   if (role === 'heavy') {
-    box(torso, pal.plate, 0, -0.195, 0.152, 0.225, 0.16, 0.048, 0.014)
+    box(pelvis, pal.plate, 0, -0.07, 0.152, 0.225, 0.16, 0.048, 0.014)
   }
+  bake(pelvis)
+
+  const body = group(root, 0, 1.09, 0)
+
+  // Upper Torso (abdomen + upper chest + collar + pack)
+  const torso = group(body)
 
   // Abdomen + lower vest / pouches
   box(torso, pal.shirt, 0, 0.095, 0, 0.415 * heavyScale, 0.265, 0.275 * heavyScale, 0.042)
@@ -534,13 +551,13 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
   bake(openChest)
   openChest.visible = false
 
-  // Severed stumps matching `HumanoidRig`
+  // Severed stumps matching `HumanoidRig` (leg stumps mounted on pelvis so they follow ragdoll hips!)
   const stumps = {
     head: makeStump(body, 0, 0.5, 0, 0.105, 'up'),
     armR: makeStump(body, -0.28, 0.36, 0, 0.09, 'side', -1),
     armL: makeStump(body, 0.28, 0.36, 0, 0.09, 'side', 1),
-    legR: makeStump(root, -0.154, 0.9, 0, 0.105, 'down'),
-    legL: makeStump(root, 0.154, 0.9, 0, 0.105, 'down'),
+    legR: makeStump(pelvis, -0.154, -0.065, 0, 0.105, 'down'),
+    legL: makeStump(pelvis, 0.154, -0.065, 0, 0.105, 'down'),
   }
 
   // Bullet-Time / Tactical Vital-Zone Highlight Overlays (head + heart core + caliber grace ring)
@@ -588,8 +605,9 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
   const { weapon, muzzle, muzzleFlash } = buildWeapon(role)
   weaponMount.add(weapon)
 
-  // Legs (s = -1 right leg, s = +1 left leg) — severable whole legs aligned with `anatomy.ts`
+  // Legs (s = -1 right leg, s = +1 left leg) — articulated thigh + knee-hinged shin!
   const legs: T.Group[] = []
+  const shins: T.Group[] = []
   for (const s of [-1, 1]) {
     const leg = group(root, s * 0.154, 0.922, 0)
     leg.rotation.z = s * 0.085
@@ -604,22 +622,29 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
       box(leg, medRed, 0.124, -0.18, 0.012, 0.008, 0.038, 0.015)
       box(leg, medRed, 0.124, -0.18, 0.012, 0.008, 0.015, 0.038)
     }
-    // Knee pad + shin + tactical combat boot
-    box(leg, pal.pad, 0, -0.45, 0.088 * heavyScale, 0.132, 0.13, 0.06, 0.024)
-    box(leg, pal.pants, 0, -0.61, 0.004, 0.155 * heavyScale, 0.35, 0.164 * heavyScale, 0.034)
+    bake(leg)
+
+    // Knee pad + shin + tactical combat boot (mounted at knee joint y = -0.45!)
+    const shin = group(leg, 0, -0.45, 0)
+    box(shin, pal.pad, 0, 0, 0.088 * heavyScale, 0.132, 0.13, 0.06, 0.024)
+    box(shin, pal.pants, 0, -0.16, 0.004, 0.155 * heavyScale, 0.35, 0.164 * heavyScale, 0.034)
     if (role === 'heavy') {
-      box(leg, pal.plate, 0, -0.62, 0.068, 0.138, 0.25, 0.056, 0.014)
+      box(shin, pal.plate, 0, -0.17, 0.068, 0.138, 0.25, 0.056, 0.014)
     }
-    box(leg, bootCol, 0, -0.785, 0.02, 0.152, 0.15, 0.185, 0.024)
-    box(leg, bootCol, 0, -0.858, 0.082, 0.158, 0.104, 0.305, 0.026)
-    box(leg, 0x151412, 0, -0.902, 0.082, 0.162, 0.024, 0.312, 0.006)
-    legs.push(bake(leg))
+    box(shin, bootCol, 0, -0.335, 0.02, 0.152, 0.15, 0.185, 0.024)
+    box(shin, bootCol, 0, -0.408, 0.082, 0.158, 0.104, 0.305, 0.026)
+    box(shin, 0x151412, 0, -0.452, 0.082, 0.162, 0.024, 0.312, 0.006)
+    bake(shin)
+
+    legs.push(leg)
+    shins.push(shin)
   }
 
-  // Arms (s = -1 right arm, s = +1 left arm) — bent combat arms gripping rifle across chest
+  // Arms (s = -1 right arm, s = +1 left arm) — articulated upper arm + elbow-hinged forearm!
   const arms: T.Group[] = []
+  const forearms: T.Group[] = []
   for (const s of [-1, 1]) {
-    const arm = group(body, s * (role === 'heavy' ? 0.385 : 0.361), 0.38, 0)
+    const arm = group(body, s * armX, 0.38, 0)
     const bareForearm = role === 'recon'
     // Upper arm + shoulder detail
     box(arm, pal.shirt, 0, -0.13, 0, 0.145 * heavyScale, 0.31, 0.152 * heavyScale, 0.036)
@@ -632,13 +657,16 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
     } else {
       box(arm, pal.trim, s * 0.014, -0.08, 0, 0.135, 0.06, 0.146, 0.008)
     }
-    // Elbow pad + angled forearm reaching toward rifle grip/handguard + tactical glove
-    box(arm, pal.pad, 0, -0.285, -0.025, 0.105, 0.095, 0.068, 0.018)
+    bake(arm)
+
+    // Elbow pad + angled forearm reaching toward rifle grip/handguard + tactical glove (elbow at y = -0.285!)
+    const forearm = group(arm, 0, -0.285, 0)
+    box(forearm, pal.pad, 0, 0, -0.025, 0.105, 0.095, 0.068, 0.018)
     box(
-      arm,
+      forearm,
       bareForearm ? skin : pal.shirt,
       -s * 0.065,
-      -0.365,
+      -0.08,
       0.13,
       0.118 * heavyScale,
       0.132,
@@ -646,23 +674,29 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
       0.032,
     ).rotation.set(0.32, -s * 0.36, 0)
     if (bareForearm && s === 1) {
-      box(arm, gunDark, -0.105, -0.395, 0.21, 0.125, 0.138, 0.03, 0.006)
+      box(forearm, gunDark, -0.105, -0.11, 0.21, 0.125, 0.138, 0.03, 0.006)
     }
-    box(arm, gloveCol, -s * 0.12, -0.41, 0.285, 0.105, 0.108, 0.118, 0.024)
-    arms.push(bake(arm))
+    box(forearm, gloveCol, -s * 0.12, -0.125, 0.285, 0.105, 0.108, 0.118, 0.024)
+    bake(forearm)
+
+    arms.push(arm)
+    forearms.push(forearm)
   }
 
-  // Backup tactical sidearm pistol on left hand (arms[1]) when right weapon arm is severed!
-  const leftBlaster = group(arms[1])
-  box(leftBlaster, gunDark, -0.12, -0.35, 0.41, 0.044, 0.058, 0.24, 0.008)
-  box(leftBlaster, gunMetal, -0.12, -0.34, 0.42, 0.048, 0.032, 0.21, 0.006)
-  box(leftBlaster, gunDark, -0.12, -0.41, 0.32, 0.038, 0.11, 0.055, 0.006).rotation.x = 0.25
+  // Backup tactical sidearm pistol on left hand (forearms[1]) when right weapon arm is severed!
+  const leftBlaster = group(forearms[1])
+  box(leftBlaster, gunDark, -0.12, -0.065, 0.41, 0.044, 0.058, 0.24, 0.008)
+  box(leftBlaster, gunMetal, -0.12, -0.055, 0.42, 0.048, 0.032, 0.21, 0.006)
+  box(leftBlaster, gunDark, -0.12, -0.125, 0.32, 0.038, 0.11, 0.055, 0.006).rotation.x = 0.25
   bake(leftBlaster)
   leftBlaster.visible = false
 
   return {
     role,
+    variant,
+    armX,
     root,
+    pelvis,
     body,
     head,
     headgear,
@@ -673,7 +707,9 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
     muzzle,
     muzzleFlash,
     legs: [legs[0], legs[1]],
+    shins: [shins[0], shins[1]],
     arms: [arms[0], arms[1]],
+    forearms: [forearms[0], forearms[1]],
     stumps,
     openChest,
     leftBlaster,
@@ -683,6 +719,32 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
       graceRing: vitalGraceRing,
     },
   }
+}
+
+export function resetSoldierPose(rig: SoldierRig) {
+  rig.root.rotation.set(0, 0, 0)
+  rig.pelvis.position.set(0, 0.965, 0)
+  rig.pelvis.rotation.set(0, 0, 0)
+  rig.body.position.set(0, 1.09, 0)
+  rig.body.rotation.set(0, 0, 0)
+  rig.head.position.set(0, 0.5, 0)
+  rig.head.rotation.set(0, 0, 0)
+  rig.arms[0].position.set(-rig.armX, 0.38, 0)
+  rig.arms[1].position.set(rig.armX, 0.38, 0)
+  rig.arms[0].rotation.set(-0.26, 0, 0)
+  rig.arms[1].rotation.set(-0.22, 0, 0)
+  rig.forearms[0].position.set(0, -0.285, 0)
+  rig.forearms[1].position.set(0, -0.285, 0)
+  rig.forearms[0].rotation.set(0, 0, 0)
+  rig.forearms[1].rotation.set(0, 0, 0)
+  rig.legs[0].position.set(-0.154, 0.922, 0)
+  rig.legs[1].position.set(0.154, 0.922, 0)
+  rig.legs[0].rotation.set(0, 0, -0.085)
+  rig.legs[1].rotation.set(0, 0, 0.085)
+  rig.shins[0].position.set(0, -0.45, 0)
+  rig.shins[1].position.set(0, -0.45, 0)
+  rig.shins[0].rotation.set(0, 0, 0)
+  rig.shins[1].rotation.set(0, 0, 0)
 }
 
 export function disposeSoldier(rig: SoldierRig) {
