@@ -756,3 +756,278 @@ test('soldier archetypes, ballistic armor plates, helmet deflection, and equipme
   expect(results.heavyPlateShot1.plateHp).toBeGreaterThan(0)
   expect(results.heavyPlateShot1.plateHp).toBeLessThan(95)
 })
+
+test('articulated Rapier ragdoll physics, Bullet Time slow-mo, post-mortem impulse/dismemberment, zero Rapier leaks, and H combat toggle', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function shoot(target: InstanceType<typeof V>) {
+      aim(target)
+      g.key('Fire')
+      run(1)
+      g.release()
+      run(10)
+    }
+    function countBodies() {
+      let n = 0
+      g.world.forEachRigidBody(() => n++)
+      return n
+    }
+
+    // 1. Heart-core kill spawns full 11-bone articulated ragdoll; bones stay joined, settle on ground, and knees bend anatomically
+    g.reset()
+    const baseBodies = countBodies()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(1) // K-50 .50 Cal
+    run(16)
+    aim(new V(0, 1.37, 6.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const rag = g.bots[0].ragdoll!
+    const fullBoneCount = rag ? rag.bones.size : 0
+    const chestStartY = rag ? rag.bones.get('chest')!.body.translation().y : 0
+    const chestStartZ = rag ? rag.bones.get('chest')!.body.translation().z : 0
+    run(105) // Let ragdoll tumble & settle
+    const chestEndPos = rag.bones.get('chest')!.body.translation()
+    const pelvisEndPos = rag.bones.get('pelvis')!.body.translation()
+    const headEndPos = rag.bones.get('head')!.body.translation()
+    const chestDropped = chestStartY - chestEndPos.y
+    const chestKnockedBack = chestStartZ - chestEndPos.z
+    const spineDist = Math.hypot(
+      chestEndPos.x - pelvisEndPos.x,
+      chestEndPos.y - pelvisEndPos.y,
+      chestEndPos.z - pelvisEndPos.z,
+    )
+    const ragdollSettled = rag.settled
+    const ragdollPoolSpawned = rag.poolSpawned
+    const allBonesFinite = Array.from(rag.bones.values()).every((b) => {
+      const p = b.body.translation()
+      return Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z) && p.y > -0.2
+    })
+    // Knee angle check: shins should never hyperextend forward (< -0.25 rad)
+    g.sync(1)
+    const kneeRx0 = g.bots[0].model.shins[0].rotation.x
+    const kneeRx1 = g.bots[0].model.shins[1].rotation.x
+
+    // 2. Post-mortem bullet impact physically kicks ragdoll bones; detaching arm & head removes Rapier bodies cleanly
+    const chestBeforeKick = rag.bones.get('chest')!.body.linvel()
+    const speedBeforeKick = Math.hypot(chestBeforeKick.x, chestBeforeKick.y, chestBeforeKick.z)
+    g.player.setTranslation(new V(-1.6, 0.93, g.bots[0].corpsePos.z - 1.3), true)
+    run(2)
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const armWorld = new V(0, -0.22, 0.14).applyMatrix4(g.bots[0].model.arms[0].matrixWorld)
+    aim(armWorld)
+    g.key('Fire')
+    run(1)
+    g.release()
+    const bonesAfterArmDetach = rag.bones.size
+    const chestAfterKick = rag.bones.get('chest')!.body.linvel()
+    const speedAfterKick = Math.hypot(chestAfterKick.x, chestAfterKick.y, chestAfterKick.z)
+    run(34)
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const headWorld = new V(0, 0.19, 0.03).applyMatrix4(g.bots[0].model.head.matrixWorld)
+    shoot(headWorld)
+    const bonesAfterHeadDetach = rag.bones.size
+    run(26)
+    const chestBeforeTorsoShot = rag.bones.get('chest')!.body.linvel()
+    const speedBeforeTorsoShot = Math.hypot(
+      chestBeforeTorsoShot.x,
+      chestBeforeTorsoShot.y,
+      chestBeforeTorsoShot.z,
+    )
+    const torsoWorld = rag.getCenter(new V())
+    aim(torsoWorld)
+    g.key('Fire')
+    run(1)
+    g.release()
+    const chestAfterTorsoShot = rag.bones.get('chest')!.body.linvel()
+    const speedAfterTorsoShot = Math.hypot(
+      chestAfterTorsoShot.x,
+      chestAfterTorsoShot.y,
+      chestAfterTorsoShot.z,
+    )
+
+    // 3. Player walks freely across a fallen ragdoll on the open runway without snagging on dead limbs
+    const walkCorpse = rag.getCenter(new V())
+    g.player.setTranslation(new V(walkCorpse.x, 0.93, walkCorpse.z + 1.8), true)
+    run(2)
+    const walkStartZ = g.player.translation().z
+    g.yaw = 0
+    g.pitch = 0
+    g.key('KeyW')
+    run(40)
+    g.release()
+    const walkedOverCorpse = walkStartZ - g.player.translation().z
+
+    // 4. AOE blast (Juggernaut Seismic Slam) launches settled ragdoll upward/outward
+    g.setArchetype('juggernaut', true)
+    g.select(3)
+    run(25)
+    const centerBeforeBlast = rag.getCenter(new V())
+    g.player.setTranslation(new V(centerBeforeBlast.x, 0.93, centerBeforeBlast.z + 1.8), true)
+    run(2)
+    g.key('AltFire')
+    run(3)
+    g.release()
+    const chestBlastVel = rag.bones.get('chest')!.body.linvel()
+    const blastSpeed = Math.hypot(chestBlastVel.x, chestBlastVel.y, chestBlastVel.z)
+
+    // 5. Head-pop kill spawns 10-bone ragdoll (no head bone); pre-severed leg spawns 8-bone ragdoll (no legL, shinL, head)
+    g.reset()
+    g.setArchetype('vanguard', true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(1)
+    run(16)
+    shoot(new V(0.16, 0.45, 6.3)) // Sever left leg first while alive
+    run(38) // Wait for stagger + K-50 fire interval to finish
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const kneelingHead = new V(0, 0.19, 0.03).applyMatrix4(g.bots[0].model.head.matrixWorld)
+    shoot(kneelingHead) // Head-pop kill while kneeling on one leg
+    const dismemberedRagBones = g.bots[0].ragdoll ? g.bots[0].ragdoll.bones.size : 0
+    const dismemberedHasHead = g.bots[0].ragdoll ? g.bots[0].ragdoll.bones.has('head') : true
+    const dismemberedHasLegL = g.bots[0].ragdoll ? g.bots[0].ragdoll.bones.has('legL') : true
+
+    // 6. Bullet Time slows ragdoll collapse dramatically vs real-time
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(0)
+    run(16)
+    shoot(new V(0, 1.78, 6.3))
+    const realStartY = g.bots[0].ragdoll!.bones.get('chest')!.body.translation().y
+    run(22)
+    const realDrop22 = realStartY - g.bots[0].ragdoll!.bones.get('chest')!.body.translation().y
+
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(0)
+    g.key('KeyE')
+    run(30)
+    shoot(new V(0, 1.78, 6.3))
+    const btStartY = g.bots[0].ragdoll!.bones.get('chest')!.body.translation().y
+    run(22)
+    const btDrop22 = btStartY - g.bots[0].ragdoll!.bones.get('chest')!.body.translation().y
+
+    // 7. Zero Rapier rigid-body leaks across kill -> respawn, rebuildSquad, and reset
+    g.reset()
+    const bodiesAfterReset = countBodies()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(1)
+    run(16)
+    shoot(new V(0, 1.37, 6.3))
+    const bodiesWithRagdoll = countBodies()
+    g.rebuildSquad('heavy')
+    g.rebuildSquad('mixed')
+    g.reset()
+    const bodiesAfterRebuildReset = countBodies()
+
+    // 8. Live H key toggles hostile combat ON/OFF, starts engagement, and clears hostile tracers immediately on OFF
+    g.reset()
+    const hostileInitial = g.settings.hostile
+    g.key('KeyH')
+    g.release()
+    const hostileAfterFirstH = g.settings.hostile
+    const msgEngage = g.message
+    run(90)
+    const shotsWhileLive = g.shots.filter((s) => !!s.owner).length
+    g.key('KeyH')
+    g.release()
+    const hostileAfterSecondH = g.settings.hostile
+    const msgStandDown = g.message
+    const hostileShotsCleared = g.shots.filter((s) => !!s.owner).length === 0
+
+    return {
+      fullBoneCount,
+      chestDropped,
+      chestKnockedBack,
+      spineDist,
+      ragdollSettled,
+      ragdollPoolSpawned,
+      allBonesFinite,
+      headEndY: headEndPos.y,
+      kneeRx0,
+      kneeRx1,
+      bonesAfterArmDetach,
+      bonesAfterHeadDetach,
+      speedBeforeKick,
+      speedAfterKick,
+      speedBeforeTorsoShot,
+      speedAfterTorsoShot,
+      blastSpeed,
+      walkedOverCorpse,
+      dismemberedRagBones,
+      dismemberedHasHead,
+      dismemberedHasLegL,
+      realDrop22,
+      btDrop22,
+      baseBodies,
+      bodiesAfterReset,
+      bodiesWithRagdoll,
+      bodiesAfterRebuildReset,
+      hostileInitial,
+      hostileAfterFirstH,
+      msgEngage,
+      shotsWhileLive,
+      hostileAfterSecondH,
+      msgStandDown,
+      hostileShotsCleared,
+    }
+  })
+
+  expect(results).toMatchObject({
+    fullBoneCount: 11,
+    ragdollSettled: true,
+    ragdollPoolSpawned: true,
+    allBonesFinite: true,
+    bonesAfterArmDetach: 9,
+    bonesAfterHeadDetach: 8,
+    dismemberedRagBones: 8,
+    dismemberedHasHead: false,
+    dismemberedHasLegL: false,
+    hostileInitial: false,
+    hostileAfterFirstH: true,
+    hostileAfterSecondH: false,
+    hostileShotsCleared: true,
+  })
+  expect(results.chestDropped).toBeGreaterThan(0.55)
+  expect(results.chestKnockedBack).toBeGreaterThan(0.4)
+  expect(results.spineDist).toBeLessThan(0.32)
+  expect(results.headEndY).toBeLessThan(0.55)
+  expect(results.kneeRx0).toBeGreaterThan(-0.35)
+  expect(results.kneeRx1).toBeGreaterThan(-0.35)
+  expect(results.speedAfterKick).toBeGreaterThan(results.speedBeforeKick + 0.18)
+  expect(results.speedAfterTorsoShot).toBeGreaterThan(results.speedBeforeTorsoShot + 0.8)
+  expect(results.blastSpeed).toBeGreaterThan(2.5)
+  expect(results.walkedOverCorpse).toBeGreaterThan(2.5)
+  expect(results.realDrop22).toBeGreaterThan(results.btDrop22 * 2)
+  expect(results.bodiesWithRagdoll).toBe(results.baseBodies + 11)
+  expect(results.bodiesAfterReset).toBe(results.baseBodies)
+  expect(results.bodiesAfterRebuildReset).toBe(results.baseBodies)
+  expect(results.shotsWhileLive).toBeGreaterThan(0)
+  expect(results.msgEngage).toContain('ENGAGING')
+  expect(results.msgStandDown).toContain('PASSIVE')
+})

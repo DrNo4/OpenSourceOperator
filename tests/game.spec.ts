@@ -33,29 +33,44 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await page.keyboard.press('r')
   await expect(page.locator('#ammo strong')).toHaveText('30', { timeout: 15000 })
 
-  // Slot 2: K-50 Kodiak (.50 Cal) + Bullet Time (E) to show vital optics & grace ring
+  // Live combat toggle hotkey (H) updates top-right pill & Esc checkbox without pausing
+  await expect(page.locator('#combatToggle')).toHaveClass(/passive/)
+  await expect(page.locator('#combatLabel')).toHaveText('PASSIVE')
+  await page.keyboard.press('h')
+  await expect(page.locator('#combatToggle')).toHaveClass(/live/)
+  await expect(page.locator('#combatLabel')).toHaveText('ENGAGING')
+  await expect(page.locator('#message')).toContainText('ENGAGING')
+  await snapshot('combat-live')
+  await page.keyboard.press('h')
+  await expect(page.locator('#combatToggle')).toHaveClass(/passive/)
+  await expect(page.locator('#combatLabel')).toHaveText('PASSIVE')
+
+  // Walk forward closer to the left Rifleman & drop him with K-50 in Bullet Time to capture live ragdoll + gore!
   await page.keyboard.press('2')
   await expect(page.locator('#gunName')).toContainText('K-50')
+  await page.keyboard.down('KeyW')
+  await page.waitForTimeout(850)
+  await page.keyboard.up('KeyW')
+  await page.keyboard.down('ArrowLeft')
+  await page.waitForTimeout(195)
+  await page.keyboard.up('ArrowLeft')
   await page.keyboard.press('e')
   await expect(page.locator('#btSlot')).toHaveClass(/active/)
   await expect(page.locator('#message')).toContainText('BULLET TIME')
   await page.waitForTimeout(250)
   await snapshot('bullettime-k50')
 
-  // Aim slightly right at the center-right super soldier and fire a .50 cal shot in Bullet Time!
-  await page.keyboard.down('ArrowRight')
-  await page.waitForTimeout(210)
-  await page.keyboard.up('ArrowRight')
   await page.mouse.down()
   await page.waitForTimeout(160)
   await page.mouse.up()
   await snapshot('bullettime-action')
-  await page.keyboard.down('ArrowLeft')
-  await page.waitForTimeout(210)
-  await page.keyboard.up('ArrowLeft')
-
   await page.keyboard.press('e')
   await expect(page.locator('#btSlot')).not.toHaveClass(/active/)
+  await page.waitForTimeout(750)
+  await snapshot('ragdoll-settled')
+  await page.keyboard.down('ArrowRight')
+  await page.waitForTimeout(195)
+  await page.keyboard.up('ArrowRight')
 
   // Slot 3: SG-12 Shredder 12-Gauge Shotgun
   await page.keyboard.press('3')

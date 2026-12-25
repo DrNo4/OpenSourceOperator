@@ -7,6 +7,7 @@ import {
   ROLE_ORDER,
   createSoldierTarget,
   disposeSoldier,
+  resetSoldierPose,
   type RoleSpec,
   type SoldierRig,
   type SoldierRole,
@@ -14,6 +15,7 @@ import {
 } from './soldier'
 import { Effects } from './effects'
 import { GoreSystem } from './gore'
+import { PLAYER_BOT_GROUPS, QUERY_NO_RAGDOLL, Ragdoll } from './ragdoll'
 import { archetypeOrder, archetypes, type ArchetypeId, type ArchetypeSpec } from './archetypes'
 import { firearms, signatureMeta, type FirearmSpec } from './weapons'
 import {
@@ -135,6 +137,7 @@ export type Bot = {
   previous: Vec
   corpsePos: Vec
   corpseYaw: number
+  ragdoll?: Ragdoll
   meleeCooldown: number
 }
 
@@ -148,7 +151,12 @@ export class Sandbox {
   player = this.world.createRigidBody(
     R.RigidBodyDesc.kinematicPositionBased().setTranslation(spawn.x, spawn.y, spawn.z),
   )
-  capsule = this.world.createCollider(R.ColliderDesc.capsule(0.555, 0.345), this.player)
+  capsule = this.world.createCollider(
+    R.ColliderDesc.capsule(0.555, 0.345)
+      .setCollisionGroups(PLAYER_BOT_GROUPS)
+      .setSolverGroups(PLAYER_BOT_GROUPS),
+    this.player,
+  )
   fx: Effects
   gore: GoreSystem
   animateRange: (time: number) => void
@@ -329,11 +337,43 @@ export class Sandbox {
     }
   }
 
+  toggleHostile(force?: boolean) {
+    const next = force ?? !this.settings.hostile
+    if (next === this.settings.hostile) return
+    this.settings.hostile = next
+    if (next) {
+      for (let i = 0; i < this.bots.length; i++) {
+        const b = this.bots[i]
+        if (b.anatomy.alive) b.fire = Math.min(b.fire, 0.45 + i * 0.22)
+      }
+      this.fx.audio.play(340, 680, 0.14, 0.15, false, 0, true)
+      this.fx.audio.play(680, 920, 0.12, 0.12, false, 0.08, true)
+      this.say('COMBAT LIVE  /  SOLDIERS ENGAGING', 2.0)
+    } else {
+      for (const b of this.bots) {
+        b.burstLeft = 0
+        b.muzzleTimer = 0
+        b.model.muzzleFlash.visible = false
+      }
+      let write = 0
+      for (let i = 0; i < this.shots.length; i++) {
+        const s = this.shots[i]
+        if (s.owner) s.obj.visible = false
+        else this.shots[write++] = s
+      }
+      this.shots.length = write
+      this.fx.audio.play(540, 260, 0.16, 0.13, false, 0, true)
+      this.say('COMBAT OFF  /  TARGETS PASSIVE', 1.8)
+    }
+  }
+
   private roleForIndex(index: number): SoldierRole {
     return this.settings.squad === 'mixed' ? ROLE_ORDER[index % ROLE_ORDER.length] : this.settings.squad
   }
 
   private removeBot(b: Bot) {
+    b.ragdoll?.destroy()
+    b.ragdoll = undefined
     this.gore.clearWoundsFor(b.model.root)
     this.world.removeRigidBody(b.body)
     this.scene.remove(b.model.root, b.shade)
@@ -380,7 +420,12 @@ export class Sandbox {
     const body = this.world.createRigidBody(
       R.RigidBodyDesc.kinematicPositionBased().setTranslation(x, 0.99, z),
     )
-    const collider = this.world.createCollider(R.ColliderDesc.capsule(0.601, 0.375), body)
+    const collider = this.world.createCollider(
+      R.ColliderDesc.capsule(0.601, 0.375)
+        .setCollisionGroups(PLAYER_BOT_GROUPS)
+        .setSolverGroups(PLAYER_BOT_GROUPS),
+      body,
+    )
     const model = createSoldierTarget(chosenRole, index)
     this.scene.add(model.root)
     const marker = document.createElement('div')
@@ -417,7 +462,12 @@ export class Sandbox {
   }
 
   private revive(b: Bot) {
+    b.ragdoll?.destroy()
+    b.ragdoll = undefined
     b.body.setEnabled(true)
+    b.collider.setEnabled(true)
+    b.collider.setCollisionGroups(PLAYER_BOT_GROUPS)
+    b.collider.setSolverGroups(PLAYER_BOT_GROUPS)
     b.body.setTranslation(b.home, true)
     b.previous.copy(b.home)
     b.corpsePos.copy(b.home)
@@ -432,9 +482,7 @@ export class Sandbox {
     b.meleeCooldown = 0
     this.gore.clearWoundsFor(b.model.root)
     b.model.root.visible = true
-    b.model.root.rotation.set(0, 0, 0)
-    b.model.body.rotation.set(0, 0, 0)
-    b.model.head.rotation.set(0, 0, 0)
+    resetSoldierPose(b.model)
     b.model.head.visible = true
     b.model.headgear.visible = true
     b.model.weapon.visible = true
@@ -445,9 +493,6 @@ export class Sandbox {
     b.model.arms[1].visible = true
     b.model.legs[0].visible = true
     b.model.legs[1].visible = true
-    b.model.legs[0].rotation.x = b.model.legs[1].rotation.x = 0
-    b.model.arms[0].rotation.x = -0.26
-    b.model.arms[1].rotation.x = -0.22
     b.model.stumps.head.visible = false
     b.model.stumps.armR.visible = false
     b.model.stumps.armL.visible = false
@@ -553,14 +598,20 @@ export class Sandbox {
   ray(pos: Vec, dir: Vec, len: number, ignore = this.player) {
     this.queryRay.origin = pos
     this.queryRay.dir = dir
-    return this.world.castRay(this.queryRay, len, true, undefined, undefined, undefined, ignore)
+    return this.world.castRay(this.queryRay, len, true, undefined, QUERY_NO_RAGDOLL, undefined, ignore)
   }
 
   private rayEnvironment(pos: Vec, dir: Vec, len: number) {
-    // Player and bots are the only kinematic bodies in the world.
+    // Player and bots are the only kinematic bodies; exclude ragdoll bones so anatomical OBBs handle corpse hits.
     this.queryRay.origin = pos
     this.queryRay.dir = dir
-    return this.world.castRayAndGetNormal(this.queryRay, len, true, R.QueryFilterFlags.EXCLUDE_KINEMATIC)
+    return this.world.castRayAndGetNormal(
+      this.queryRay,
+      len,
+      true,
+      R.QueryFilterFlags.EXCLUDE_KINEMATIC,
+      QUERY_NO_RAGDOLL,
+    )
   }
 
   private aimDirection() {
@@ -594,7 +645,7 @@ export class Sandbox {
         distance,
         true,
         undefined,
-        undefined,
+        QUERY_NO_RAGDOLL,
         undefined,
         this.player,
       )
@@ -694,6 +745,7 @@ export class Sandbox {
     if (code === 'Fire') this.fireLatch = false
     if (code === 'Space') this.jumpBuffer = 0.15
     if (code === 'KeyV') this.settings.third = !this.settings.third
+    if (code === 'KeyH') this.toggleHostile()
     if (code === 'KeyE' || code === 'BulletTime') this.toggleBulletTime()
     if (code === 'KeyC') this.cycleArchetype()
     if (/^Digit[1234]$/.test(code)) this.select(+code[5] - 1)
@@ -775,7 +827,7 @@ export class Sandbox {
       v.y = 0
     }
     const c = this.controller
-    c.computeColliderMovement(this.capsule, delta)
+    c.computeColliderMovement(this.capsule, delta, undefined, QUERY_NO_RAGDOLL)
     const actual = vec(c.computedMovement())
     this.grounded = c.computedGrounded()
     if (this.grounded && v.y < 0) {
@@ -825,8 +877,12 @@ export class Sandbox {
         0.52 * (1 - aimUp) - aimUp * 0.08,
         -0.14 * (1 - aimUp),
       )
+    } else if (b.ragdoll) {
+      b.ragdoll.syncToRig(b.model, 1, updateMatrices)
+      b.ragdoll.getCenter(b.corpsePos)
+      return
     } else {
-      // Collapsing corpse animation driven by bullet impact momentum!
+      // Fallback pose if no ragdoll exists
       const t = Math.min(1, a.corpseFall)
       const ease = 1 - (1 - t) ** 3
       const drop = stanceDrop(a)
@@ -869,6 +925,7 @@ export class Sandbox {
 
     partObj.visible = false
     b.model.stumps[zone].visible = true
+    b.ragdoll?.detachPart(zone)
 
     // If weapon arm (armR) was blown off, drop primary rifle and (if alive) draw left backup sidearm!
     if (zone === 'armR') {
@@ -879,7 +936,16 @@ export class Sandbox {
       }
     }
 
-    this.gore.spawnSeveredLimb(zone, worldPos, dir, power)
+    const spurtDir =
+      zone === 'armR' ? new V(-1, 0.25, 0.15) : zone === 'armL' ? new V(1, 0.25, 0.15) : new V(0, -0.7, 0.2)
+    this.gore.addArterialSpurt(
+      b.model.stumps[zone],
+      spurtDir,
+      0.52,
+      goreIntensity,
+      this.archetype.electricGore,
+    )
+    this.gore.spawnSeveredLimb(zone, worldPos, dir, power, b.role)
     this.gore.spray(worldPos, dir, goreIntensity * 1.45, false, this.archetype.electricGore)
     this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.72)
     this.fx.audio.play(260, 48, 0.34, 0.34, true)
@@ -911,23 +977,54 @@ export class Sandbox {
     const goreIntensity = opts.gorePower * this.archetype.goreScale * this.settings.gore
     const electric = this.archetype.electricGore
 
-    // Post-mortem gore interaction if shooting an already downed corpse!
+    // Post-mortem gore & live ragdoll physics interaction when shooting a fallen corpse!
     if (!b.anatomy.alive) {
-      this.gore.spray(point, dir, goreIntensity * 0.85, false, electric)
+      b.ragdoll?.applyHitImpulse(zone, point, dir, opts.impulse)
+      this.gore.spray(point, dir, goreIntensity * 0.9, false, electric)
+      if (goreIntensity >= 1.1) this.sprayExitSplatter(point, dir, 0.85)
       if (
         (zone === 'armR' || zone === 'armL' || zone === 'legR' || zone === 'legL') &&
         !b.anatomy.severed[zone]
       ) {
         b.anatomy.limbs[zone] -= opts.limbDamage * this.archetype.limbDamageMult
-        if (b.anatomy.limbs[zone] <= 0) this.severLimb(b, zone, dir, opts.impulse, goreIntensity)
+        if (b.anatomy.limbs[zone] <= 0) {
+          this.severLimb(b, zone, dir, opts.impulse, goreIntensity)
+        } else {
+          const partObj =
+            zone === 'armR'
+              ? b.model.arms[0]
+              : zone === 'armL'
+                ? b.model.arms[1]
+                : zone === 'legR'
+                  ? b.model.legs[0]
+                  : b.model.legs[1]
+          partObj.updateWorldMatrix(true, false)
+          this._invMat.copy(partObj.matrixWorld).invert()
+          const localPt = point.clone().applyMatrix4(this._invMat)
+          const localNormal = normal.clone().transformDirection(this._invMat).normalize()
+          this.gore.attachWound(partObj, localPt, localNormal, 0.85)
+        }
       } else if (zone === 'head' && b.anatomy.headIntact && goreIntensity >= 1.1) {
         this.popHeadgear(b, dir)
         b.anatomy.helmetHp = 0
         b.anatomy.headIntact = false
         b.model.head.visible = false
         b.model.stumps.head.visible = true
+        b.ragdoll?.detachPart('head')
         this.gore.headPop(point, dir, goreIntensity, electric)
+        this.gore.addArterialSpurt(b.model.stumps.head, new V(0, 1, 0), 0.55, goreIntensity, electric)
+      } else if (zone === 'vitals' && !b.anatomy.chestRuptured && goreIntensity >= 1.25) {
+        b.anatomy.chestRuptured = true
+        b.model.openChest.visible = true
+        this.gore.spray(point, dir, goreIntensity * 1.25, true, electric)
+      } else if (zone === 'torso' || zone === 'vitals') {
+        b.model.body.updateWorldMatrix(true, false)
+        this._invMat.copy(b.model.body.matrixWorld).invert()
+        const localPt = point.clone().applyMatrix4(this._invMat)
+        const localNormal = normal.clone().transformDirection(this._invMat).normalize()
+        this.gore.attachWound(b.model.body, localPt, localNormal, 0.9)
       }
+      this.fx.audio.play(480, 170, 0.1, 0.08)
       return
     }
 
@@ -986,6 +1083,10 @@ export class Sandbox {
       b.burstLeft = 0
       b.muzzleTimer = 0
       b.model.muzzleFlash.visible = false
+      // Disable collider & zero its groups BEFORE disabling body (works around Rapier 0.19 character-controller ghost cache)
+      b.collider.setEnabled(false)
+      b.collider.setCollisionGroups(0)
+      b.collider.setSolverGroups(0)
       b.body.setEnabled(false)
       b.corpsePos.copy(b.body.translation())
       b.corpseYaw = b.model.root.rotation.y
@@ -995,11 +1096,12 @@ export class Sandbox {
         .normalize()
         .multiplyScalar(Math.min(7.5, 2.2 + opts.impulse * 0.65))
       b.anatomy.corpseFall = 0
-      // Fall away from incoming bullet direction
       const facing = new V(Math.sin(b.corpseYaw), 0, Math.cos(b.corpseYaw))
       b.anatomy.corpseDir = dir.dot(facing) > 0 ? -1 : 1
       b.anatomy.corpseRoll = (Math.random() - 0.5) * 0.55
 
+      // Ensure visual pose & world matrices reflect the exact instant of death before spawning the ragdoll!
+      b.model.root.updateMatrixWorld(true)
       this.dropWeapon(b, dir)
       this.kills++
       this.vitalKills++
@@ -1019,7 +1121,8 @@ export class Sandbox {
           const neckPos = new V()
           b.model.stumps.head.getWorldPosition(neckPos)
           this.gore.headPop(neckPos, dir, goreIntensity, electric)
-          if (opts.decapitate) this.gore.spawnSeveredLimb('head', neckPos, dir, opts.impulse)
+          this.gore.addArterialSpurt(b.model.stumps.head, new V(0, 1, 0), 0.65, goreIntensity * 1.1, electric)
+          if (opts.decapitate) this.gore.spawnSeveredLimb('head', neckPos, dir, opts.impulse, b.role)
         } else {
           this.gore.spray(point, dir, goreIntensity * 1.45, true, electric)
         }
@@ -1058,6 +1161,19 @@ export class Sandbox {
           'critical',
         )
       }
+
+      // Spawn articulated Rapier3D physics ragdoll from the soldier's exact intact anatomy & live pose!
+      b.ragdoll?.destroy()
+      b.ragdoll = new Ragdoll(this.world, b.model, b.anatomy, {
+        zone,
+        hitPoint: point,
+        dir,
+        impulse: opts.impulse,
+        baseVelocity: b.velocity,
+        decapitate: opts.decapitate,
+      })
+      b.ragdoll.getCenter(b.corpsePos)
+
       this.recordHitReport(b, zone, {
         lethal: true,
         grace: !!opts.graceKill,
@@ -1357,8 +1473,27 @@ export class Sandbox {
       stagger?: number
     } = {},
   ) {
-    for (const b of this.bots) this.syncBotPose(b, this._syncPos.copy(b.body.translation()), false)
+    for (const b of this.bots) {
+      if (b.anatomy.alive) this.syncBotPose(b, this._syncPos.copy(b.body.translation()), false)
+      else if (b.ragdoll) {
+        b.ragdoll.syncToRig(b.model, 1, false)
+        b.ragdoll.getCenter(b.corpsePos)
+      }
+    }
     for (const item of [...this.bots, ...this.props]) {
+      if ('anatomy' in item && !item.anatomy.alive) {
+        if (item.ragdoll) {
+          const center = item.ragdoll.getCenter(new V())
+          if (center.distanceTo(pos) <= radius) {
+            const unit = center.clone().sub(pos).normalize()
+            if (!opts.cone || unit.dot(this.forward) >= 0.44) {
+              item.ragdoll.applyBlastImpulse(pos, radius, power * 0.72)
+              this.fx.burst(center, opts.color ?? 0xffd461, 8, 4)
+            }
+          }
+        }
+        continue
+      }
       if (!item.body.isEnabled()) continue
       const center = vec(item.body.translation())
       const d = center.clone().sub(pos)
@@ -1606,29 +1741,33 @@ export class Sandbox {
     }
 
     if (!a.alive) {
-      // Collapse corpse onto range floor in world-time (slow-mo in Bullet Time!)
-      if (a.corpseFall < 1) {
-        a.corpseFall = Math.min(1, a.corpseFall + dt * 2.6)
-        const speed = a.corpseVel.length()
-        if (speed > 0.05) {
-          const stepDir = a.corpseVel.clone().divideScalar(speed)
-          const wall = this.rayEnvironment(
-            new V(b.corpsePos.x, 0.5, b.corpsePos.z),
-            stepDir,
-            speed * dt + 0.45,
-          )
-          if (wall) a.corpseVel.setScalar(0)
-          else b.corpsePos.addScaledVector(a.corpseVel, dt)
-        }
-        b.corpsePos.x = T.MathUtils.clamp(b.corpsePos.x, -21, 21)
-        b.corpsePos.z = T.MathUtils.clamp(b.corpsePos.z, -21, 21)
-        a.corpseVel.multiplyScalar(Math.max(0, 1 - dt * 4.5))
-        if (a.corpseFall >= 0.75 && !a.corpsePoolSpawned) {
+      if (b.ragdoll) {
+        const thud = b.ragdoll.update(dt)
+        if (thud > 0) this.fx.bodyThud(thud)
+        b.ragdoll.getCenter(b.corpsePos)
+        if ((b.ragdoll.settled || b.ragdoll.age > 1.2) && !b.ragdoll.poolSpawned) {
+          b.ragdoll.poolSpawned = true
           a.corpsePoolSpawned = true
-          this.gore.addPool(new V(b.corpsePos.x, 0.02, b.corpsePos.z), 1.35)
+          this.gore.addPool(new V(b.corpsePos.x, 0.02, b.corpsePos.z), 1.38)
+          if (!a.headIntact) {
+            const neckPt = new V()
+            b.model.stumps.head.updateWorldMatrix(true, false)
+            b.model.stumps.head.getWorldPosition(neckPt)
+            this.gore.addPool(new V(neckPt.x, 0.02, neckPt.z), 0.92)
+          }
         }
+        b.ragdoll.syncToRig(b.model, 1, false)
+      } else {
+        // Fallback corpse collapse if no ragdoll exists
+        if (a.corpseFall < 1) {
+          a.corpseFall = Math.min(1, a.corpseFall + dt * 2.6)
+          if (a.corpseFall >= 0.75 && !a.corpsePoolSpawned) {
+            a.corpsePoolSpawned = true
+            this.gore.addPool(new V(b.corpsePos.x, 0.02, b.corpsePos.z), 1.35)
+          }
+        }
+        this.syncBotPose(b, b.corpsePos)
       }
-      this.syncBotPose(b, b.corpsePos)
       b.dead -= dt
       if (b.dead <= 0 && this.settings.respawn && b.home.distanceTo(this.eye) > 2) this.revive(b)
       return
@@ -1704,7 +1843,7 @@ export class Sandbox {
     const dampXZ = 0.84 ** (dt / step)
     b.velocity.x *= dampXZ
     b.velocity.z *= dampXZ
-    this.controller.computeColliderMovement(b.collider, move.multiplyScalar(dt))
+    this.controller.computeColliderMovement(b.collider, move.multiplyScalar(dt), undefined, QUERY_NO_RAGDOLL)
     if (this.controller.computedGrounded()) b.velocity.y = 0
     const mv = this.controller.computedMovement()
     const dest = this._botDest.set(pos.x + mv.x, pos.y + mv.y, pos.z + mv.z)
@@ -1719,8 +1858,12 @@ export class Sandbox {
 
     b.model.root.rotation.y = Math.atan2(dir.x, dir.z)
     const strideAmp = legsLost === 1 ? 0.35 : legsLost === 2 ? 0 : Math.min(0.59, move.length() * 13)
-    b.model.legs[0].rotation.x = -Math.sin(this.worldTime * 7 + b.phase) * strideAmp - a.legBuckle[0] * 0.45
-    b.model.legs[1].rotation.x = Math.sin(this.worldTime * 7 + b.phase) * strideAmp - a.legBuckle[1] * 0.45
+    const swingR = -Math.sin(this.worldTime * 7 + b.phase) * strideAmp
+    const swingL = Math.sin(this.worldTime * 7 + b.phase) * strideAmp
+    b.model.legs[0].rotation.x = swingR - a.legBuckle[0] * 0.45
+    b.model.legs[1].rotation.x = swingL - a.legBuckle[1] * 0.45
+    b.model.shins[0].rotation.x = Math.max(0, -swingR * 0.85) + a.legBuckle[0] * 0.55
+    b.model.shins[1].rotation.x = Math.max(0, -swingL * 0.85) + a.legBuckle[1] * 0.55
     b.model.arms[0].rotation.x =
       (this.settings.hostile ? -0.78 : -0.26) + a.armKick[0] * 0.65 - b.shootKick * 0.18
     b.model.arms[1].rotation.x =
@@ -1892,7 +2035,14 @@ export class Sandbox {
     else if (!finishingRush) this.combat(playerDt)
     this.bots.forEach((b) => this.botTick(b, worldDt))
     this.projectiles(worldDt)
+    for (const b of this.bots) b.ragdoll?.capturePrevious()
     this.world.step()
+    for (const b of this.bots) {
+      if (b.ragdoll) {
+        b.ragdoll.syncToRig(b.model, 1, false)
+        b.ragdoll.getCenter(b.corpsePos)
+      }
+    }
 
     // Resolve melee rush at the actual collision-limited endpoint
     if (finishingRush && !respawned) {
@@ -1974,6 +2124,11 @@ export class Sandbox {
         this.syncBotPose(b, pos, false)
         b.shade.position.set(pos.x, 0.016, pos.z)
         b.shade.visible = pos.y < 1.42
+      } else if (b.ragdoll) {
+        b.ragdoll.syncToRig(b.model, alpha, false)
+        b.ragdoll.getCenter(b.corpsePos)
+        b.shade.position.set(b.corpsePos.x, 0.016, b.corpsePos.z)
+        b.shade.visible = b.corpsePos.y < 1.6
       } else {
         this.syncBotPose(b, b.corpsePos, false)
         b.shade.position.set(b.corpsePos.x, 0.016, b.corpsePos.z)

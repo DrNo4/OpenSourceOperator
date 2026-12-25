@@ -76,6 +76,10 @@
         <div id="compass"><div id="ticks"></div></div>
         <div id="stats">
           <svg><use href="#skull" /></svg><span id="kills">00</span> <i></i><span id="fps">— FPS</span><i></i>
+          <button id="combatToggle" class="passive" aria-label="Toggle live soldier combat">
+            <kbd>H</kbd><b></b><span id="combatLabel">PASSIVE</span>
+          </button>
+          <i></i>
           <button id="pause" aria-label="Pause and tune sandbox"><kbd>ESC</kbd><span>MENU</span></button>
         </div>
         <div id="markers"></div>
@@ -143,6 +147,7 @@
           </div>
         </div>
         <div id="help">
+          <div>Combat on / off <kbd>H</kbd></div>
           <div>Bullet time <kbd>E</kbd></div>
           <div>Switch soldier <kbd>C</kbd></div>
           <div>Switch view <kbd>V</kbd></div>
@@ -236,6 +241,8 @@
                 <dd>Move / sprint / jump</dd>
                 <dt>E · Middle mouse</dt>
                 <dd>Toggle Bullet Time</dd>
+                <dt>H</dt>
+                <dd>Toggle soldiers engaging on / off</dd>
                 <dt>1 / 2 / 3 / 4 · Wheel</dt>
                 <dd>Carbine / .50 / Shotgun / Signature</dd>
                 <dt>C</dt>

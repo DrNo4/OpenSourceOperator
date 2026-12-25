@@ -148,12 +148,53 @@ label,
   background: #fff7;
   margin: 0 0.46rem;
 }
-#pause {
+#pause,
+#combatToggle {
   pointer-events: auto;
-  gap: 0.5rem;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
   text-shadow: inherit;
   font-size: 0.83rem;
   letter-spacing: 0.06rem;
+}
+#combatToggle {
+  padding: 0.14rem 0.56rem 0.14rem 0.24rem;
+  border-radius: 0.24rem;
+  border: 1px solid #ffffff48;
+  background: #101b2799;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+#combatToggle b {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: #8ea1b3;
+}
+#combatToggle.live {
+  border-color: #ff4a36;
+  background: #8e1510b8;
+  color: #fff0ec;
+  box-shadow: 0 0 12px #ff382444;
+}
+#combatToggle.live b {
+  background: #ff4a36;
+  box-shadow: 0 0 8px #ff4a36;
+  animation: combatPulse 1.1s ease-in-out infinite;
+}
+@keyframes combatPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.82);
+  }
 }
 kbd {
   display: inline-grid;

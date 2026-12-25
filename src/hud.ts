@@ -91,6 +91,8 @@ export class Hud {
   private blueEl = el('blue')
   private focusBarEl = el('focusBar')
   private killsEl = el('kills')
+  private combatToggleEl = el('combatToggle')
+  private combatLabelEl = el('combatLabel')
   private btVigEl = el('btVignette')
   private btSlotEl = el('btSlot')
   private btSlotBar = el('btSlot').lastElementChild!
@@ -126,6 +128,7 @@ export class Hud {
   private lastArmor = ''
   private lastFocus = ''
   private lastKills = ''
+  private lastHostile: boolean | null = null
   private lastHpW = ''
   private lastBlueW = ''
   private lastFocusW = ''
@@ -175,7 +178,13 @@ export class Hud {
         text(id + 'Out', s[id])
       }
     }
-    for (const id of checks) input(id).onchange = () => (s[id] = input(id).checked)
+    for (const id of checks) {
+      input(id).onchange = () => {
+        if (id === 'hostile') g.toggleHostile(input(id).checked)
+        else s[id] = input(id).checked
+      }
+    }
+    this.combatToggleEl.onclick = () => g.toggleHostile()
     input('tint').oninput = () => (s.tint = input('tint').value)
     selectEl('archetype').onchange = () => {
       g.setArchetype(selectEl('archetype').value as ArchetypeId, true)
@@ -508,6 +517,12 @@ export class Hud {
     if (focusW !== this.lastFocusW) this.focusBarEl.style.width = this.lastFocusW = focusW
     const killsStr = String(g.kills).padStart(2, '0')
     if (killsStr !== this.lastKills) this.killsEl.textContent = this.lastKills = killsStr
+
+    if (this.lastHostile !== g.settings.hostile) {
+      this.lastHostile = g.settings.hostile
+      this.combatToggleEl.className = g.settings.hostile ? 'live' : 'passive'
+      this.combatLabelEl.textContent = g.settings.hostile ? 'ENGAGING' : 'PASSIVE'
+    }
 
     // Bullet Time screen vignette & E slot indicator
     if (g.bulletTimeBlend > 0.01) {

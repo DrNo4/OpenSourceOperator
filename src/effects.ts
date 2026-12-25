@@ -237,6 +237,11 @@ export class Effects {
       this.audio.play(4600, 140, 0.18, 0.2, true)
     }
   }
+  bodyThud(speed: number) {
+    const intensity = Math.min(1, Math.max(0.2, (speed - 1.8) / 6.5))
+    this.audio.play(115, 28, 0.22, 0.22 * intensity)
+    this.audio.play(420, 75, 0.18, 0.2 * intensity, true)
+  }
   update(dt: number) {
     if (!this.particleCount) return
     let matDirty = false
