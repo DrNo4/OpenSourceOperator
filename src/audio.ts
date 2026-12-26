@@ -9,6 +9,7 @@ import {
   synthArc,
   synthBladeDeflect,
   synthBladeSlash,
+  synthBodyImpact,
   synthBodyThud,
   synthBreacher,
   synthBulletTimeShift,
@@ -1371,25 +1372,39 @@ export class AudioFX {
     })
   }
 
-  /** Heavy ragdoll body & plate-carrier ground collapse thud */
-  bodyThud(speed: number, pos?: Vec, surface: SurfaceType = 'sand') {
+  /** Multi-layered surface-aware 3D ragdoll body & gear collapse/wall-slam impact foley */
+  bodyImpact(
+    surface: SurfaceType,
+    kind: 'heavy' | 'head' | 'limb',
+    intensity: number,
+    heavy: boolean,
+    pos?: Vec,
+  ) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    if (!this.canPlay('bodyThud', 0.08)) return
+    if (!this.canPlay(`bImp:${kind}`, kind === 'heavy' ? 0.065 : 0.05)) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
-    const surf = surface === 'concrete' ? 'concrete' : 'sand'
-    const key = `thud:${surf}`
-    const vars = this.bank.getVars(key, 2, (v) => synthBodyThud(sr, surf, v))
-    const intensity = Math.min(1, Math.max(0.22, (speed - 1.5) / 6.2))
+    const key = `bimp:${surface}:${kind}`
+    const vars = this.bank.getVars(key, 2, (v) => synthBodyImpact(sr, surface, kind, v))
+    const scale = Math.min(1.4, Math.max(0.18, intensity)) * (heavy ? 1.18 : 1)
+    const baseGain = kind === 'heavy' ? 0.56 : kind === 'head' ? 0.42 : 0.34
+    const revMul = kind === 'heavy' && surface === 'metal' ? 0.65 : kind === 'heavy' ? 0.34 : 0.24
     this.playBuffer(this.pickVariant(key, vars), {
-      gain: (0.28 + intensity * 0.42) * sp.atten,
-      rate: 0.9 + Math.random() * 0.18,
+      gain: baseGain * scale * sp.atten,
+      rate: (heavy ? 0.88 : 0.96) + (Math.random() - 0.5) * 0.14,
       delay: sp.delay,
       pan: sp.pan,
       airHz: sp.airHz,
-      reverb: sp.reverb * 0.25,
+      hpHz: sp.hpHz,
+      reverb: sp.reverb * revMul,
       bus: 'world',
     })
+  }
+
+  /** Heavy ragdoll body & plate-carrier ground collapse thud */
+  bodyThud(speed: number, pos?: Vec, surface: SurfaceType = 'sand') {
+    const intensity = Math.min(1.25, Math.max(0.22, (speed - 1.5) / 6.2))
+    this.bodyImpact(surface, 'heavy', intensity, false, pos)
   }
 
   /** Steel barrel / crate grab, drop, throw, and slam foley */

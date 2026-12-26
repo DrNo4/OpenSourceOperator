@@ -684,8 +684,67 @@ export class Effects {
     this.audio.radioChirp(kind)
   }
 
+  bodyImpact(
+    pos: Vec,
+    normal: Vec,
+    speed: number,
+    kind: 'heavy' | 'head' | 'limb',
+    surface: SurfaceType,
+    heavy = false,
+    horizontal = false,
+  ) {
+    const intensity = Math.min(1.25, Math.max(0.22, (speed - 1.6) / 6.2))
+    this.audio.bodyImpact(surface, kind, intensity, heavy, pos)
+
+    // Emit surface-matched desert sand / concrete grit dust puffs on visceral body & wall slams!
+    if (kind === 'heavy' && speed >= 2.4 && (surface === 'sand' || surface === 'concrete')) {
+      const count = speed >= 5.5 ? 6 : speed >= 3.6 ? 4 : 2
+      const sandCol = surface === 'sand' ? 0xd4aa78 : 0xc4bcb0
+      const altCol = surface === 'sand' ? 0xbd8e5e : 0xa9a296
+      for (let i = 0; i < count; i++) {
+        const spread = horizontal ? 1.5 : 1.9
+        const vel = new V(
+          normal.x * (0.65 + Math.random() * 0.9) + (Math.random() - 0.5) * spread,
+          Math.max(0.3, normal.y * (0.6 + Math.random() * 0.85) + 0.35 + Math.random() * 0.55),
+          normal.z * (0.65 + Math.random() * 0.9) + (Math.random() - 0.5) * spread,
+        ).multiplyScalar(0.6 + intensity * 0.75)
+        this.smoke(
+          new V(
+            pos.x + (Math.random() - 0.5) * 0.34,
+            Math.max(0.05, pos.y + (horizontal ? (Math.random() - 0.5) * 0.28 : 0.04)),
+            pos.z + (Math.random() - 0.5) * 0.34,
+          ),
+          vel,
+          {
+            color: i % 2 === 0 ? sandCol : altCol,
+            size: (0.24 + intensity * 0.22) * (heavy ? 1.15 : 1),
+            grow: 0.75 + intensity * 0.55,
+            life: 0.45 + Math.random() * 0.32,
+            opacity: Math.min(0.46, 0.22 + intensity * 0.2),
+            drag: 2.8,
+            rise: 0.22,
+          },
+        )
+      }
+    } else if (kind !== 'heavy' && speed >= 3.4 && surface === 'sand') {
+      this.smoke(
+        new V(pos.x, Math.max(0.04, pos.y), pos.z),
+        new V((Math.random() - 0.5) * 0.9, 0.45 + Math.random() * 0.35, (Math.random() - 0.5) * 0.9),
+        {
+          color: 0xd0a676,
+          size: 0.18,
+          grow: 0.45,
+          life: 0.34,
+          opacity: 0.24,
+          drag: 3.0,
+          rise: 0.18,
+        },
+      )
+    }
+  }
+
   bodyThud(speed: number, pos?: Vec, surface: SurfaceType = 'sand') {
-    this.audio.bodyThud(speed, pos, surface)
+    this.bodyImpact(pos ?? new V(), new V(0, 1, 0), speed, 'heavy', surface, false, false)
   }
 
   laserWarning(progress: number, pos?: Vec) {

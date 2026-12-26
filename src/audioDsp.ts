@@ -2814,6 +2814,187 @@ export function synthBodyThud(sr: number, surface: 'concrete' | 'sand', variant:
   return finalizeMono(out, sr, 0.86, 16)
 }
 
+/**
+ * Multi-layered surface-aware 3D ragdoll wall/floor slam, head/helmet knock, and secondary limb slap.
+ * Handles concrete, desert sand, and corrugated steel shipping containers cleanly with zero chime overhang.
+ */
+export function synthBodyImpact(
+  sr: number,
+  surface: 'concrete' | 'sand' | 'metal',
+  kind: 'heavy' | 'head' | 'limb',
+  variant: number,
+): Float32Array {
+  const rng = makeRng(
+    (0xb0d900 + surface.charCodeAt(0) * 521 + kind.charCodeAt(0) * 193 + variant * 1499) >>> 0,
+  )
+  const jit = 0.93 + rng() * 0.14
+
+  if (kind === 'heavy') {
+    const len = Math.floor(sr * (surface === 'metal' ? 0.34 : 0.28))
+    const out = new Float32Array(len)
+    // Heavy chest/pelvis soft-tissue & armor weight impact
+    for (let i = 0; i < Math.floor(sr * 0.085); i++) {
+      const t = i / sr
+      out[i] += softClip(friedlander(t, 0.019 * jit, 2.25, 0.001) * 1.2, 1.4, 0.1)
+    }
+    if (surface === 'metal') {
+      // Corrugated steel shipping-container hollow wall-slam panel boom + tactical gear clack!
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: 0.002,
+          bodyHz: 165 * jit,
+          midHz: 620 * jit,
+          hiHz: 1950 * jit,
+          durSec: 0.048,
+          amp: 0.72,
+          thud: 0.75,
+          metalness: 0.42,
+        },
+        rng,
+      )
+      addModes(
+        out,
+        sr,
+        0.002,
+        [
+          [148 * jit, 0.072, 0.22],
+          [285 * jit, 0.055, 0.16],
+          [560 * jit, 0.036, 0.09],
+        ],
+        rng,
+        0.03,
+      )
+      addNoiseBurst(
+        out,
+        sr,
+        { startSec: 0.004, durSec: 0.14, f0: 1850 * jit, f1: 320, q: 1.0, mode: 'bp', amp: 0.36 },
+        rng,
+      )
+    } else if (surface === 'concrete') {
+      // Dense concrete slap + ceramic plate-carrier gear clack
+      addNoiseBurst(
+        out,
+        sr,
+        {
+          startSec: 0.002,
+          durSec: 0.14,
+          f0: 1180 * jit,
+          f1: 180,
+          q: 0.85,
+          mode: 'lp',
+          amp: 0.56,
+          crackleMix: 0.3,
+        },
+        rng,
+      )
+    } else {
+      // Desert sand/gravel compression + flying sand scatter
+      addNoiseBurst(
+        out,
+        sr,
+        {
+          startSec: 0.004,
+          durSec: 0.18,
+          f0: 1680 * jit,
+          f1: 210,
+          q: 0.75,
+          mode: 'lp',
+          amp: 0.56,
+          attackSec: 0.006,
+          decayPow: 1.8,
+          crackleMix: 0.56,
+        },
+        rng,
+      )
+    }
+    // Tactical plate-carrier / webbing gear clatter right behind body contact
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.016,
+        bodyHz: 320 * jit,
+        midHz: 1240 * jit,
+        hiHz: 2950 * jit,
+        durSec: 0.018,
+        amp: 0.28,
+        thud: 0.32,
+        metalness: 0.24,
+      },
+      rng,
+    )
+    return finalizeMono(out, sr, 0.88, 18)
+  }
+
+  if (kind === 'head') {
+    // Crisp dry skull / tactical helmet knock against concrete, steel, or sand
+    const len = Math.floor(sr * 0.16)
+    const out = new Float32Array(len)
+    for (let i = 0; i < Math.floor(sr * 0.032); i++) {
+      const t = i / sr
+      out[i] += softClip(friedlander(t, 0.0072 * jit, 2.6, 0.0003) * 0.95, 1.35, 0.08)
+    }
+    const hard = surface !== 'sand'
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.001,
+        bodyHz: (surface === 'metal' ? 320 : hard ? 240 : 180) * jit,
+        midHz: (surface === 'metal' ? 1180 : hard ? 920 : 640) * jit,
+        hiHz: (surface === 'metal' ? 2850 : hard ? 2150 : 1480) * jit,
+        durSec: hard ? 0.02 : 0.016,
+        amp: hard ? 0.62 : 0.44,
+        thud: 0.48,
+        metalness: surface === 'metal' ? 0.35 : 0.14,
+      },
+      rng,
+    )
+    addNoiseBurst(
+      out,
+      sr,
+      {
+        startSec: 0.002,
+        durSec: 0.085,
+        f0: 1550 * jit,
+        f1: 340,
+        q: 1.0,
+        mode: 'bp',
+        amp: 0.32,
+        crackleMix: surface === 'sand' ? 0.5 : 0.25,
+      },
+      rng,
+    )
+    return finalizeMono(out, sr, 0.84, 12)
+  }
+
+  // Secondary knee / boot / forearm limb slap
+  const len = Math.floor(sr * 0.14)
+  const out = new Float32Array(len)
+  for (let i = 0; i < Math.floor(sr * 0.036); i++) {
+    const t = i / sr
+    out[i] += friedlander(t, 0.009 * jit, 2.7, 0.0005) * 0.78
+  }
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0.002,
+      durSec: 0.085,
+      f0: (surface === 'concrete' ? 1420 : surface === 'metal' ? 1680 : 1120) * jit,
+      f1: 280,
+      q: 0.9,
+      mode: 'bp',
+      amp: 0.44,
+      crackleMix: surface === 'sand' ? 0.48 : 0.24,
+    },
+    rng,
+  )
+  return finalizeMono(out, sr, 0.8, 12)
+}
+
 // ============================================================================
 // 6. SOLARIS LIGHTSABER, BLADES, TITAN SHOCK FIST, ARC CONDUIT & RADIO COMMS
 // ============================================================================

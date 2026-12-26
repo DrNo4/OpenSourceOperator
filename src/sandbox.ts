@@ -15,7 +15,13 @@ import {
 } from './soldier'
 import { Effects, type CasingKind, type GrenadeVisual, type SurfaceType } from './effects'
 import { GoreSystem } from './gore'
-import { PLAYER_BOT_GROUPS, QUERY_NO_RAGDOLL, Ragdoll } from './ragdoll'
+import {
+  PLAYER_BOT_GROUPS,
+  QUERY_NO_RAGDOLL,
+  Ragdoll,
+  type ImpactStyle,
+  type RagdollImpactEvent,
+} from './ragdoll'
 import {
   GRENADE_FOLLOW_SEC,
   GRENADE_WINDUP_SEC,
@@ -190,6 +196,7 @@ export type Bot = {
   marker: HTMLDivElement
   previous: Vec
   corpsePos: Vec
+  corpseGroundY: number
   corpseYaw: number
   thermalDeath: boolean
   ragdoll?: Ragdoll
@@ -302,6 +309,8 @@ export class Sandbox {
   swing = 0
   saberCombo = 0
   saberDeflections = 0
+  ragdollImpactCount = 0
+  lastRagdollImpact?: RagdollImpactEvent
   cooldown = 0
   dashTime = 0
   aiming = false
@@ -347,6 +356,11 @@ export class Sandbox {
   private _footPos = new V()
   private _suppToBot = new V()
   private _listenerRight = new V()
+  private _ragdollImpacts: RagdollImpactEvent[] = []
+  private _deathVel = new V()
+  private _downVec = new V(0, -1, 0)
+  private _slashTangent = new V()
+  private _poolProbe = new V()
 
   constructor(
     public scene: T.Scene,
@@ -590,6 +604,7 @@ export class Sandbox {
       velocity: new V(),
       phase: index * 4,
       corpsePos: home.clone(),
+      corpseGroundY: 0.016,
       corpseYaw: 0,
       thermalDeath: false,
       meleeCooldown: 0,
@@ -609,6 +624,7 @@ export class Sandbox {
     b.body.setTranslation(b.home, true)
     b.previous.copy(b.home)
     b.corpsePos.copy(b.home)
+    b.corpseGroundY = Math.max(0.016, b.home.y - 0.974)
     b.velocity.setScalar(0)
     resetAnatomy(b.anatomy)
     resetBotAI(b.ai, b.role, b.phase)
@@ -746,6 +762,8 @@ export class Sandbox {
     this.hitGrace = false
     this.lethal = false
     this.lastHit = undefined
+    this.ragdollImpactCount = 0
+    this.lastRagdollImpact = undefined
     this.fireLatch = false
     this.jumpBuffer = this.grace = 0
     this.grounded = true
@@ -919,16 +937,26 @@ export class Sandbox {
     this.fx.audio.equipmentDrop('helmet', vec(b.body.translation()))
   }
 
-  private dropWeapon(b: Bot, dir: Vec) {
+  private dropWeapon(b: Bot, dir: Vec, impulse = 2.4) {
     if (!b.anatomy.weaponHeld) return
     b.anatomy.weaponHeld = false
     b.model.muzzleFlash.visible = false
+    const heavy = T.MathUtils.clamp((impulse - 2.0) / 10, 0, 1)
+    const kick = 0.65 + heavy * 2.4 + Math.random() * (0.45 + heavy * 0.9)
+    const lift = 0.55 + heavy * 1.9 + Math.random() * (0.35 + heavy * 0.7)
     const vel = dir
       .clone()
       .normalize()
-      .multiplyScalar(2.1 + Math.random() * 1.4)
-      .add(new V((Math.random() - 0.5) * 1.4, 2 + Math.random() * 1, (Math.random() - 0.5) * 1.4))
-    const rot = new V((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 8, 4 + Math.random() * 5)
+      .multiplyScalar(kick)
+      .add(
+        new V(
+          b.loc.velX * 0.85 + (Math.random() - 0.5) * (0.7 + heavy),
+          lift,
+          b.loc.velZ * 0.85 + (Math.random() - 0.5) * (0.7 + heavy),
+        ),
+      )
+    const spin = 2.2 + heavy * 5.2
+    const rot = new V((Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin, 2.0 + Math.random() * spin)
     this.gore.spawnEquipmentDebris(b.model.weapon, vel, rot, 0.06, 7.5)
     b.model.weapon.visible = false
     this.fx.audio.equipmentDrop('weapon', vec(b.body.translation()))
@@ -1256,6 +1284,9 @@ export class Sandbox {
       plateDamage?: number
       saber?: boolean
       source?: string
+      impactStyle?: ImpactStyle
+      slashTangent?: Vec
+      blastOrigin?: Vec
     },
   ) {
     const goreIntensity = opts.gorePower * this.archetype.goreScale * this.settings.gore
@@ -1264,10 +1295,12 @@ export class Sandbox {
     const gibScale = opts.gibScale ?? 1
     const canSever = opts.limbDismember !== 'none'
     const exitSplatter = opts.exitSplatter ?? true
+    const impactStyle: ImpactStyle =
+      opts.impactStyle ?? (opts.saber ? 'blade' : thermal ? 'thermal' : electric ? 'electric' : 'ballistic')
 
     // Post-mortem gore & live ragdoll physics interaction when shooting or cleaving a fallen corpse!
     if (!b.anatomy.alive) {
-      b.ragdoll?.applyHitImpulse(zone, point, dir, opts.impulse)
+      b.ragdoll?.applyHitImpulse(zone, point, dir, opts.impulse, impactStyle)
       if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 0.85, false, gibScale)
       else this.gore.spray(point, dir, goreIntensity * 0.85, false, electric, gibScale)
       if (exitSplatter && (opts.chestRupture || opts.headTrauma !== 'intact' || canSever)) {
@@ -1455,7 +1488,7 @@ export class Sandbox {
 
       // Ensure visual pose & world matrices reflect the exact instant of death before spawning the ragdoll!
       b.model.root.updateMatrixWorld(true)
-      this.dropWeapon(b, dir)
+      this.dropWeapon(b, dir, opts.impulse)
       this.kills++
       this.vitalKills++
       // Vital kills refund Bullet Time Focus!
@@ -1562,15 +1595,23 @@ export class Sandbox {
         )
       }
 
-      // Spawn articulated Rapier3D physics ragdoll from the soldier's exact intact anatomy & live pose!
+      // Spawn articulated Rapier3D physics ragdoll from the soldier's exact intact anatomy, live pose, and true momentum!
+      this._deathVel.set(b.loc.velX + b.velocity.x, b.velocity.y, b.loc.velZ + b.velocity.z)
       b.ragdoll?.destroy()
       b.ragdoll = new Ragdoll(this.world, b.model, b.anatomy, {
         zone,
         hitPoint: point,
         dir,
         impulse: opts.impulse,
-        baseVelocity: b.velocity,
+        baseVelocity: this._deathVel,
+        role: b.role,
+        impactStyle,
+        slashTangent: opts.slashTangent,
+        blastOrigin: opts.blastOrigin,
         decapitate: opts.headTrauma === 'decapitate',
+        stridePhase: b.loc.stridePhase,
+        moveSpeed: b.loc.speed,
+        headgearOn: b.anatomy.headgearOn,
       })
       b.ragdoll.getCenter(b.corpsePos)
       const heavyKill = headDestroyed || opts.chestRupture || plateBrokenOnKill || opts.impulse >= 7
@@ -1926,6 +1967,7 @@ export class Sandbox {
           gorePower: gun.gorePower,
           gibScale: gun.gibScale,
           graceKill: hit.graceKill,
+          impactStyle: 'railgun',
         })
         this.fx.burst(hit.point, 0x56f4ff, 14, 7)
         if (wasAlive && !bot.anatomy.alive) pierceKills++
@@ -2263,6 +2305,8 @@ export class Sandbox {
       source?: string
       color?: number
       stagger?: number
+      impactStyle?: ImpactStyle
+      slashTangent?: Vec
     } = {},
   ) {
     for (const b of this.bots) {
@@ -2333,6 +2377,9 @@ export class Sandbox {
               exitSplatter: false,
               electric: opts.electric,
               source: opts.source,
+              impactStyle: opts.impactStyle,
+              slashTangent: opts.slashTangent,
+              blastOrigin: opts.impactStyle === 'blast' ? pos : undefined,
             },
           )
         } else {
@@ -2364,6 +2411,9 @@ export class Sandbox {
               exitSplatter: false,
               electric: opts.electric,
               source: opts.source,
+              impactStyle: opts.impactStyle,
+              slashTangent: opts.slashTangent,
+              blastOrigin: opts.impactStyle === 'blast' ? pos : undefined,
             },
           )
         }
@@ -2481,6 +2531,8 @@ export class Sandbox {
           exitSplatter: false,
           thermal: true,
           saber: true,
+          impactStyle: 'blade',
+          slashTangent: this._slashTangent.copy(right).multiplyScalar(comboSign),
         })
         this.fx.burst(hit.point, 0x56f4ff, 14, 7)
         this.fx.saberClash(hit.point)
@@ -2524,6 +2576,7 @@ export class Sandbox {
         gibScale: 0.15,
         color: 0xffaa2c,
         stagger: 0.75,
+        impactStyle: 'blunt',
       })
       this.fx.audio.breacherPunch(rush)
       return
@@ -2544,6 +2597,8 @@ export class Sandbox {
       gibScale: 0.55,
       color: isKatana ? 0xff4662 : 0x73faff,
       stagger: 0.5,
+      impactStyle: 'blade',
+      slashTangent: this._slashTangent.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)),
     })
     this.fx.audio.bladeSlash(isKatana, rush)
   }
@@ -2607,6 +2662,7 @@ export class Sandbox {
           source: sig === 'arc' ? 'arc' : undefined,
           color: sig === 'breacher' ? 0xffa629 : 0x22ddff,
           stagger: 0.8,
+          impactStyle: sig === 'breacher' ? 'blast' : 'electric',
         })
         fx.burst(
           this.eye.clone().addScaledVector(this.forward, 0.75),
@@ -2841,6 +2897,8 @@ export class Sandbox {
           gorePower: epicenter ? 1.75 : lethal ? 1.2 : 0.9,
           gibScale: epicenter ? 1.15 : innerBlast ? 0.55 : 0.22,
           exitSplatter: epicenter,
+          impactStyle: 'blast',
+          blastOrigin: blastPos,
         })
       }
     }
@@ -3067,32 +3125,32 @@ export class Sandbox {
     if (!a.alive) {
       ai.callTag = ''
       if (b.ragdoll) {
-        const thud = b.ragdoll.update(dt)
-        if (thud > 0) {
-          const tSurf: SurfaceType =
-            Math.abs(b.corpsePos.x) <= 5.58 && b.corpsePos.z >= 0.9 && b.corpsePos.z <= 19.1
-              ? 'concrete'
-              : 'sand'
-          this.fx.bodyThud(thud, b.corpsePos, tSurf)
-        }
+        b.ragdoll.update(dt)
         b.ragdoll.getCenter(b.corpsePos)
+        this._poolProbe.set(b.corpsePos.x, b.corpsePos.y + 0.18, b.corpsePos.z)
+        const shadowHit = this.rayEnvironment(this._poolProbe, this._downVec, 3.2)
+        b.corpseGroundY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.016 : 0.016
         if ((b.ragdoll.settled || b.ragdoll.age > 1.2) && !b.ragdoll.poolSpawned) {
           b.ragdoll.poolSpawned = true
           a.corpsePoolSpawned = true
+          const poolY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.015 : 0.02
           this.gore.addPool(
-            new V(b.corpsePos.x, 0.02, b.corpsePos.z),
+            new V(b.corpsePos.x, poolY, b.corpsePos.z),
             b.thermalDeath ? 0.95 : 1.38,
-            undefined,
+            shadowHit ? vec(shadowHit.normal) : undefined,
             b.thermalDeath,
           )
           if (!a.headIntact) {
             const neckPt = new V()
             b.model.stumps.head.updateWorldMatrix(true, false)
             b.model.stumps.head.getWorldPosition(neckPt)
+            this._poolProbe.set(neckPt.x, neckPt.y + 0.15, neckPt.z)
+            const neckHit = this.rayEnvironment(this._poolProbe, this._downVec, 3.2)
+            const neckY = neckHit ? this._poolProbe.y - neckHit.timeOfImpact + 0.015 : 0.02
             this.gore.addPool(
-              new V(neckPt.x, 0.02, neckPt.z),
+              new V(neckPt.x, neckY, neckPt.z),
               b.thermalDeath ? 0.65 : 0.92,
-              undefined,
+              neckHit ? vec(neckHit.normal) : undefined,
               b.thermalDeath,
             )
           }
@@ -3994,6 +4052,36 @@ export class Sandbox {
     this.world.step()
     for (const b of this.bots) {
       if (b.ragdoll) {
+        this._ragdollImpacts.length = 0
+        b.ragdoll.detectImpacts(worldDt, -this.settings.gravity, this._ragdollImpacts)
+        let tickBest: RagdollImpactEvent | undefined
+        for (const ev of this._ragdollImpacts) {
+          const surf = this.surfaceAt(ev.pos, ev.normal)
+          this.fx.bodyImpact(ev.pos, ev.normal, ev.speed, ev.kind, surf, b.role === 'heavy', ev.horizontal)
+          this.ragdollImpactCount++
+          if (
+            !tickBest ||
+            (ev.kind === 'heavy' && tickBest.kind !== 'heavy') ||
+            (ev.kind === tickBest.kind && ev.speed > tickBest.speed)
+          ) {
+            tickBest = ev
+          }
+          // Hard high-speed torso slams into walls, containers, barriers, or floors leave a blood/scorch smear!
+          if (ev.kind === 'heavy' && ev.speed >= 4.4) {
+            const probeDir = ev.normal.clone().negate()
+            const surfHit = this.rayEnvironment(ev.pos, probeDir, 0.72)
+            if (surfHit) {
+              const smearPt = ev.pos.clone().addScaledVector(probeDir, surfHit.timeOfImpact)
+              this.gore.addPool(
+                smearPt,
+                Math.min(1.05, 0.45 + ev.speed * 0.06),
+                vec(surfHit.normal),
+                b.thermalDeath,
+              )
+            }
+          }
+        }
+        if (tickBest) this.lastRagdollImpact = tickBest
         b.ragdoll.syncToRig(b.model, 1, false)
         b.ragdoll.getCenter(b.corpsePos)
       }
@@ -4043,9 +4131,12 @@ export class Sandbox {
             gorePower: 0.7,
             gibScale: 0.1,
             exitSplatter: false,
+            impactStyle: 'blunt',
           },
         )
         this.fx.audio.propFoley('impact', pos)
+        // Dampen prop slightly after blunt transfer so it follows through naturally without frame-0 overlap pop
+        p.body.setLinvel(vel.multiplyScalar(0.35), true)
         p.thrown = 0
       }
     }
@@ -4094,8 +4185,8 @@ export class Sandbox {
       } else if (b.ragdoll) {
         b.ragdoll.syncToRig(b.model, alpha, false)
         b.ragdoll.getCenter(b.corpsePos)
-        b.shade.position.set(b.corpsePos.x, 0.016, b.corpsePos.z)
-        b.shade.visible = b.corpsePos.y < 1.6
+        b.shade.position.set(b.corpsePos.x, b.corpseGroundY, b.corpsePos.z)
+        b.shade.visible = b.corpsePos.y - b.corpseGroundY < 1.6
       } else {
         this.syncBotPose(b, b.corpsePos, false)
         b.shade.position.set(b.corpsePos.x, 0.016, b.corpsePos.z)
