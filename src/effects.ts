@@ -3,6 +3,7 @@ import { V, type Vec, mesh, lit, texture } from './art'
 import { glow } from './models'
 import { AudioFX, type SurfaceType } from './audio'
 import type { RadioEvent } from './ai'
+import type { FirearmId } from './weapons'
 
 export { AudioFX, type SurfaceType } from './audio'
 
@@ -669,30 +670,18 @@ export class Effects {
     }
   }
 
-  soldierReload(dist: number, stage: 'out' | 'in', pos?: Vec) {
+  soldierReload(dist: number, stage: 'out' | 'in', pos?: Vec, weaponId: FirearmId = 'vx07') {
     if (dist > 26) return
-    this.audio.reloadStage(stage === 'out' ? 'magOut' : 'magIn', pos)
+    this.audio.reloadStage(stage === 'out' ? 'magOut' : 'magIn', pos, weaponId)
   }
 
   grenadeThrow(dist: number, pos?: Vec) {
     if (dist > 28) return
-    const atten = Math.max(0.15, 1 - dist / 28)
-    this.audio.play(2900, 1400, 0.05, 0.09 * atten)
-    this.audio.play(680, 180, 0.15, 0.12 * atten, true, 0.05)
-    if (pos) this.audio.reloadStage('magOut', pos)
+    this.audio.grenadePin(pos)
   }
 
   radioChirp(kind: RadioEvent) {
-    this.audio.play(2400, 920, 0.055, 0.045, true, 0, true)
-    if (kind === 'frag' || kind === 'manDown') {
-      this.audio.play(1180, 840, 0.08, 0.05, false, 0.03, true)
-      this.audio.play(920, 1260, 0.07, 0.045, false, 0.1, true)
-    } else if (kind === 'flank' || kind === 'suppress') {
-      this.audio.play(960, 1220, 0.065, 0.04, false, 0.03, true)
-    } else {
-      this.audio.play(1040, 880, 0.06, 0.04, false, 0.03, true)
-    }
-    this.audio.play(1900, 740, 0.045, 0.035, true, 0.15, true)
+    this.audio.radioChirp(kind)
   }
 
   bodyImpact(
@@ -754,23 +743,20 @@ export class Effects {
     }
   }
 
-  bodyThud(speed: number, pos?: Vec) {
-    this.bodyImpact(pos ?? new V(), new V(0, 1, 0), speed, 'heavy', 'sand', false, false)
+  bodyThud(speed: number, pos?: Vec, surface: SurfaceType = 'sand') {
+    this.bodyImpact(pos ?? new V(), new V(0, 1, 0), speed, 'heavy', surface, false, false)
   }
 
-  laserWarning(progress: number) {
-    const f = 760 + progress * 920
-    this.audio.play(f, f * 1.14, 0.09, 0.065 + progress * 0.05)
+  laserWarning(progress: number, pos?: Vec) {
+    this.audio.laserWarning(progress, pos)
   }
 
-  grenadeBounce(speed: number, pos?: Vec) {
-    const g = Math.min(0.16, Math.max(0.04, speed * 0.018))
-    this.audio.impact('metal', pos, g * 3.5)
+  grenadeBounce(speed: number, pos?: Vec, surface: SurfaceType = 'concrete') {
+    this.audio.grenadeBounce(speed, pos, surface)
   }
 
-  grenadeBeep(urgent: boolean) {
-    const f = urgent ? 1860 : 1280
-    this.audio.play(f, f * 0.96, 0.065, urgent ? 0.14 : 0.09)
+  grenadeBeep(urgent: boolean, pos?: Vec) {
+    this.audio.grenadeBeep(urgent, pos)
   }
 
   grenadeExplode(pos?: Vec) {
@@ -816,24 +802,20 @@ export class Effects {
     }
   }
 
-  casingClink(kind: CasingKind, pos?: Vec) {
-    this.audio.casingClink(kind, pos)
+  casingClink(kind: CasingKind, pos?: Vec, surface: SurfaceType = 'concrete') {
+    this.audio.casingClink(kind, pos, surface)
   }
 
   saberIgnite() {
-    this.audio.play(110, 420, 0.28, 0.2, false, 0, true)
-    this.audio.play(4200, 760, 0.34, 0.22, true, 0, true)
+    this.audio.saberIgnite()
   }
 
   saberSwing(combo: number) {
-    const base = combo % 2 === 0 ? 195 : 235
-    this.audio.play(base, base * 0.62, 0.24, 0.22)
-    this.audio.play(2600, 420, 0.22, 0.16, true)
+    this.audio.saberSwing(combo)
   }
 
   saberClash(pos?: Vec) {
-    this.audio.play(1850, 520, 0.19, 0.24)
-    this.audio.play(5200, 880, 0.22, 0.26, true)
+    this.audio.saberClash(pos)
     if (pos) this.flashLight(pos, 0x56f4ff, 6.5, 8, 0.09)
   }
 
@@ -1059,7 +1041,11 @@ export class Effects {
             c.vel.z *= 0.58
             c.rot.multiplyScalar(0.55)
             c.bounces++
-            if (c.bounces === 1) this.casingClink(c.kind, c.pos)
+            if (c.bounces === 1 || c.bounces === 2) {
+              const surf: SurfaceType =
+                Math.abs(c.pos.x) <= 5.58 && c.pos.z >= 0.9 && c.pos.z <= 19.1 ? 'concrete' : 'sand'
+              this.casingClink(c.kind, c.pos, surf)
+            }
             if (c.bounces >= 4) {
               c.euler.x = Math.PI / 2
               c.euler.z = 0
