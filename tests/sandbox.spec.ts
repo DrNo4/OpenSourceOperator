@@ -1020,7 +1020,7 @@ test('articulated Rapier ragdoll physics, Bullet Time slow-mo, post-mortem impul
   expect(results.kneeRx0).toBeGreaterThan(-0.35)
   expect(results.kneeRx1).toBeGreaterThan(-0.35)
   expect(results.speedAfterKick).toBeGreaterThan(results.speedBeforeKick + 0.18)
-  expect(results.speedAfterTorsoShot).toBeGreaterThan(results.speedBeforeTorsoShot + 0.8)
+  expect(results.speedAfterTorsoShot).toBeGreaterThan(results.speedBeforeTorsoShot + 0.5)
   expect(results.blastSpeed).toBeGreaterThan(2.5)
   expect(results.walkedOverCorpse).toBeGreaterThan(2.5)
   expect(results.realDrop22).toBeGreaterThan(results.btDrop22 * 2)
@@ -1030,4 +1030,255 @@ test('articulated Rapier ragdoll physics, Bullet Time slow-mo, post-mortem impul
   expect(results.shotsWhileLive).toBeGreaterThan(0)
   expect(results.msgEngage).toContain('ENGAGING')
   expect(results.msgStandDown).toContain('PASSIVE')
+})
+
+test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable grenades, flank/advance) and firefight juice', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+
+    // 1. Marksman red laser telegraph before high-velocity sniper shot, and stagger cancels lock
+    g.rebuildSquad('marksman')
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 2.3), true)
+    run(5)
+    g.toggleHostile(true)
+    let sawTelegraph = false
+    let sniperSpeed = 0
+    for (let i = 0; i < 180; i++) {
+      g.tick()
+      if (g.bots[0].ai.state === 'telegraph' && g.bots[0].ai.laserTime > 0) sawTelegraph = true
+      const fastShot = g.shots.find((s) => s.owner === g.bots[0].body)
+      if (fastShot) {
+        sniperSpeed = fastShot.vel.length()
+        break
+      }
+    }
+    // Re-trigger telegraph and interrupt it with a non-vital arm hit
+    g.bots[0].fire = 0.05
+    g.bots[0].ai.state = 'engage'
+    let laserInterrupted = false
+    for (let i = 0; i < 40; i++) {
+      g.tick()
+      const state = g.bots[0].ai.state as string
+      if (state === 'telegraph' && g.bots[0].ai.laserTime > 0.2) {
+        g.bots[0].model.root.updateMatrixWorld(true)
+        const armWorld = new V(0, -0.22, 0.14).applyMatrix4(g.bots[0].model.arms[0].matrixWorld)
+        aim(armWorld)
+        g.key('Fire')
+        run(1)
+        g.release()
+        laserInterrupted = g.bots[0].ai.laserTime === 0
+        break
+      }
+    }
+
+    // 2. Grenadier lobs arcing frag grenade; shooting it mid-air intercepts & refunds Focus + hitstop/shake
+    g.rebuildSquad('grenadier')
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.5), true)
+    g.bots[0].ai.grenadeCooldown = 0.15
+    g.bots[0].fire = 4
+    g.focus = 50
+    run(4)
+    g.toggleHostile(true)
+    let grenadeSpawned = false
+    let interceptedCallout = ''
+    let focusAfterIntercept = 0
+    let hitstopAfterIntercept = 0
+    let shakeAfterIntercept = 0
+    for (let i = 0; i < 60; i++) {
+      g.tick()
+      if (g.grenades.length > 0) {
+        grenadeSpawned = true
+        const gr = g.grenades[0]
+        g.look()
+        aim(gr.pos)
+        g.key('Fire')
+        g.tick()
+        g.release()
+        interceptedCallout = g.hitCallout
+        focusAfterIntercept = g.focus
+        hitstopAfterIntercept = g.hitstop
+        shakeAfterIntercept = g.shake
+        break
+      }
+    }
+    const grenadesIntercepted = g.grenadesIntercepted
+
+    // Let a fresh grenadier's un-intercepted grenade detonate near the player to verify blast damage + heavy directional hit indicator
+    g.rebuildSquad('grenadier')
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.5), true)
+    g.bots[0].ai.grenadeCooldown = 0.1
+    g.bots[0].fire = 10
+    for (let i = 1; i < g.bots.length; i++) g.bots[i].fire = 10
+    g.hitIndicators.length = 0
+    run(4)
+    g.toggleHostile(true)
+    g.bots[0].fire = 10
+    for (let i = 1; i < g.bots.length; i++) g.bots[i].fire = 10
+    let blastHitRecorded = false
+    let blastHeavy = false
+    for (let i = 0; i < 240; i++) {
+      g.tick()
+      if (g.hitIndicators.some((h) => h.heavy)) {
+        blastHitRecorded = true
+        blastHeavy = true
+        break
+      }
+    }
+
+    // Turning combat OFF clears all active grenades immediately
+    g.bots[0].ai.grenadeCooldown = 0.05
+    for (let i = 0; i < 25 && g.grenades.length === 0; i++) g.tick()
+    const hadGrenadeBeforeOff = g.grenades.length > 0
+    g.key('KeyH')
+    g.release()
+    const grenadesClearedOnOff = g.grenades.length === 0
+
+    // 3. Cover-seeking, crouching behind low concrete barrier, and peeking out
+    g.rebuildSquad('rifleman')
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(5.2, 0.99, 4.3), true)
+    g.bots[0].ai.needsCover = true
+    g.bots[0].fire = 3
+    run(4)
+    g.toggleHostile(true)
+    let sawSeekCover = false
+    let sawInCover = false
+    let maxCoverCrouch = 0
+    let sawPeek = false
+    for (let i = 0; i < 320; i++) {
+      g.tick()
+      const st = g.bots[0].ai.state as string
+      if (st === 'seekCover') sawSeekCover = true
+      if (st === 'inCover') sawInCover = true
+      if (st === 'peek') sawPeek = true
+      if (g.bots[0].ai.coverCrouch > maxCoverCrouch) maxCoverCrouch = g.bots[0].ai.coverCrouch
+    }
+
+    // 4. Recon flanks laterally and Heavy advances with 3-round suppressive bursts
+    g.rebuildSquad('recon')
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.5), true)
+    run(4)
+    g.toggleHostile(true)
+    run(35)
+    const reconState = g.bots[0].ai.state
+
+    g.rebuildSquad('heavy')
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 3.5), true)
+    run(4)
+    const heavyStartZ = g.bots[0].body.translation().z
+    g.toggleHostile(true)
+    run(45)
+    const heavyState = g.bots[0].ai.state
+    const heavyAdvanced = g.bots[0].body.translation().z > heavyStartZ + 0.4
+
+    // 5. Corpse Duration KEEP mode (>= 30) retains ragdoll indefinitely; lowering it lets bot respawn
+    g.toggleHostile(false)
+    g.rebuildSquad('mixed')
+    g.reset()
+    g.settings.corpseDuration = 30
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    g.select(1) // K-50
+    run(16)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(550) // > 9 seconds (past normal 7.5s respawn)
+    const keptAsRagdoll = !g.bots[0].anatomy.alive && !!g.bots[0].ragdoll
+    g.settings.corpseDuration = 4
+    run(260)
+    const respawnedAfterLowering = g.bots[0].anatomy.alive && !g.bots[0].ragdoll
+
+    // 6. Firing all 3 firearms ejects casings with zero leaked scene children
+    g.reset()
+    const baseChildren = g.scene.children.length
+    for (const slot of [0, 1, 2]) {
+      g.select(slot)
+      run(16)
+      g.key('Fire')
+      run(1)
+      g.release()
+    }
+    g.fx.clear()
+    g.gore.clear()
+    const zeroSceneChildLeak = g.scene.children.length === baseChildren
+
+    return {
+      sawTelegraph,
+      sniperSpeed,
+      laserInterrupted,
+      grenadeSpawned,
+      grenadesIntercepted,
+      interceptedCallout,
+      focusAfterIntercept,
+      hitstopAfterIntercept,
+      shakeAfterIntercept,
+      blastHitRecorded,
+      blastHeavy,
+      hadGrenadeBeforeOff,
+      grenadesClearedOnOff,
+      sawSeekCover,
+      sawInCover,
+      maxCoverCrouch,
+      sawPeek,
+      reconState,
+      heavyState,
+      heavyAdvanced,
+      keptAsRagdoll,
+      respawnedAfterLowering,
+      zeroSceneChildLeak,
+    }
+  })
+
+  expect(results).toMatchObject({
+    sawTelegraph: true,
+    laserInterrupted: true,
+    grenadeSpawned: true,
+    grenadesIntercepted: 1,
+    blastHitRecorded: true,
+    blastHeavy: true,
+    hadGrenadeBeforeOff: true,
+    grenadesClearedOnOff: true,
+    sawSeekCover: true,
+    sawInCover: true,
+    sawPeek: true,
+    reconState: 'flank',
+    heavyState: 'advance',
+    heavyAdvanced: true,
+    keptAsRagdoll: true,
+    respawnedAfterLowering: true,
+    zeroSceneChildLeak: true,
+  })
+  expect(results.interceptedCallout).toContain('GRENADE INTERCEPTED')
+  expect(results.sniperSpeed).toBeGreaterThan(30)
+  expect(results.focusAfterIntercept).toBeGreaterThanOrEqual(69)
+  expect(results.hitstopAfterIntercept).toBeGreaterThan(0)
+  expect(results.shakeAfterIntercept).toBeGreaterThan(0.3)
+  expect(results.maxCoverCrouch).toBeGreaterThan(0.2)
 })

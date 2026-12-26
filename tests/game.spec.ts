@@ -96,12 +96,19 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await expect(page.locator('#rush i')).not.toHaveAttribute('style', 'width:100%')
   await snapshot('third-reaper')
 
-  // Esc Menu: verify Super Soldier tuning controls, class select, add bot, reset
+  // Esc Menu: verify Super Soldier tuning controls, corpse duration KEEP mode, class select, add bot, reset
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
   await expect(page.locator('#bulletTimeScale')).toBeVisible()
   await expect(page.locator('#vitalGrace')).toBeVisible()
   await expect(page.locator('#gore')).toBeVisible()
+  await expect(page.locator('#corpseDuration')).toBeVisible()
+  await expect(page.locator('#corpseDurationOut')).toHaveText('7.5s')
+  await page.locator('#corpseDuration').fill('30')
+  await page.locator('#corpseDuration').dispatchEvent('input')
+  await expect(page.locator('#corpseDurationOut')).toHaveText('KEEP')
+  await page.locator('#defaults').click()
+  await expect(page.locator('#corpseDurationOut')).toHaveText('7.5s')
   await page.locator('#archetype').selectOption('vanguard')
   await page.locator('#squad').selectOption('heavy')
   await page.locator('#squad').selectOption('mixed')

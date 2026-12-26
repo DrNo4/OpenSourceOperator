@@ -257,6 +257,8 @@ kbd {
   top: 0.69rem;
 }
 #reticle,
+#hitArcs,
+#grenadeWarn,
 #hit,
 #callout,
 #message,
@@ -265,6 +267,63 @@ kbd {
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
+}
+#hitArcs {
+  width: 15.5rem;
+  height: 15.5rem;
+  pointer-events: none;
+}
+.hitArc {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+.hitArc::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 3.8rem;
+  height: 0.9rem;
+  transform: translateX(-50%);
+  border-top: 4px solid #ff3624;
+  border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+  filter: drop-shadow(0 0 6px #ff2b1c);
+}
+.hitArc.heavy::before {
+  width: 5.2rem;
+  height: 1.15rem;
+  border-top-width: 6px;
+  border-top-color: #ff6e2a;
+  filter: drop-shadow(0 0 10px #ff3b1c);
+}
+#grenadeWarn {
+  top: 66.5%;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.24rem 0.68rem;
+  border-radius: 0.22rem;
+  border: 1.5px solid #ff4a2a;
+  background: #8f170ed9;
+  color: #fff2e8;
+  font:
+    800 0.84rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.12rem;
+  box-shadow: 0 0 14px #ff361c66;
+  animation: combatPulse 0.55s ease-in-out infinite;
+}
+#grenadeArrow {
+  display: inline-block;
+  color: #ffd046;
+  font-size: 0.92rem;
+  transition: transform 0.05s linear;
+}
+#grenadeDist {
+  color: #ffd88a;
+  font-variant-numeric: tabular-nums;
 }
 #reticle {
   width: 3px;

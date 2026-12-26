@@ -13,9 +13,10 @@ import {
   type SoldierRole,
   type SquadPreset,
 } from './soldier'
-import { Effects } from './effects'
+import { Effects, type CasingKind, type GrenadeVisual } from './effects'
 import { GoreSystem } from './gore'
 import { PLAYER_BOT_GROUPS, QUERY_NO_RAGDOLL, Ragdoll } from './ragdoll'
+import { computeGrenadeArc, createBotAI, findBestCover, resetBotAI, type BotAI } from './ai'
 import { archetypeOrder, archetypes, type ArchetypeId, type ArchetypeSpec } from './archetypes'
 import { firearms, signatureMeta, type FirearmSpec } from './weapons'
 import {
@@ -38,6 +39,7 @@ export const defaults = {
   bulletTimeScale: 0.22,
   vitalGrace: 1,
   gore: 1.3,
+  corpseDuration: 7.5, // >= 30 = keep ragdolls indefinitely
   vitalOverlay: 'bt' as VitalOverlayMode,
   speed: 5.4,
   sensitivity: 1,
@@ -116,6 +118,25 @@ export type HitReport = {
   severed: boolean
 }
 
+export type HitIndicator = {
+  pos: Vec
+  ttl: number
+  max: number
+  heavy: boolean
+}
+
+export type Grenade = {
+  visual: GrenadeVisual
+  pos: Vec
+  previous: Vec
+  vel: Vec
+  rot: Vec
+  fuse: number
+  maxFuse: number
+  beepTimer: number
+  owner?: R.RigidBody
+}
+
 export type Bot = {
   body: R.RigidBody
   collider: R.Collider
@@ -123,6 +144,7 @@ export type Bot = {
   role: SoldierRole
   spec: RoleSpec
   anatomy: AnatomyState
+  ai: BotAI
   home: Vec
   shade: T.Mesh
   dead: number
@@ -141,7 +163,15 @@ export type Bot = {
   meleeCooldown: number
 }
 
-type Shot = { obj: T.Mesh; vel: Vec; owner?: R.RigidBody; life: number; electric?: boolean; damage?: number }
+type Shot = {
+  obj: T.Mesh
+  vel: Vec
+  owner?: R.RigidBody
+  sourcePos?: Vec
+  life: number
+  electric?: boolean
+  damage?: number
+}
 
 export class Sandbox {
   world = new R.World({ x: 0, y: -defaults.gravity, z: 0 })
@@ -163,6 +193,8 @@ export class Sandbox {
   props: Prop[] = []
   bots: Bot[] = []
   shots: Shot[] = []
+  grenades: Grenade[] = []
+  hitIndicators: HitIndicator[] = []
   held?: Prop
   keys = new Set<string>()
   yaw = 0
@@ -191,10 +223,13 @@ export class Sandbox {
   kills = 0
   vitalKills = 0
   dismemberments = 0
+  grenadesIntercepted = 0
   damage = 0
   regen = 0
   clotTimer = 0
   hit = 0
+  hitstop = 0
+  shake = 0
   hitKind: 'flesh' | 'armor' | 'critical' = 'flesh'
   lethal = false
   hitCallout = ''
@@ -240,6 +275,11 @@ export class Sandbox {
   private _fireToBot = new V()
   private _fireEnd = new V()
   private _fireImpulse = new V()
+  private _claimedCover = new Set<number>()
+  private _losDir = new V()
+  private _laserEnd = new V()
+  private _casingPos = new V()
+  private _casingVel = new V()
 
   constructor(
     public scene: T.Scene,
@@ -354,6 +394,7 @@ export class Sandbox {
         b.burstLeft = 0
         b.muzzleTimer = 0
         b.model.muzzleFlash.visible = false
+        resetBotAI(b.ai, b.role, b.phase)
       }
       let write = 0
       for (let i = 0; i < this.shots.length; i++) {
@@ -362,9 +403,21 @@ export class Sandbox {
         else this.shots[write++] = s
       }
       this.shots.length = write
+      this.clearGrenades()
+      this.fx.resetLasers()
       this.fx.audio.play(540, 260, 0.16, 0.13, false, 0, true)
       this.say('COMBAT OFF  /  TARGETS PASSIVE', 1.8)
     }
+  }
+
+  private clearGrenades() {
+    for (const gr of this.grenades) this.fx.releaseGrenade(gr.visual)
+    this.grenades.length = 0
+  }
+
+  private triggerJuice(hitstopSec: number, shakeAmt: number) {
+    if (hitstopSec > this.hitstop) this.hitstop = hitstopSec
+    if (shakeAmt > this.shake) this.shake = Math.min(1, shakeAmt)
   }
 
   private roleForIndex(index: number): SoldierRole {
@@ -386,9 +439,11 @@ export class Sandbox {
     this.settings.squad = preset
     this.lastHit = undefined
     this.matrixSynced.clear()
-    // Clear in-flight shots and debris before removing RigidBodies & disposing shared geometries.
+    // Clear in-flight shots, grenades, and debris before removing RigidBodies & disposing shared geometries.
     for (const s of this.shots) s.obj.visible = false
     this.shots.length = 0
+    this.clearGrenades()
+    this.fx.resetLasers()
     this.gore.clear()
     const positions = this.bots.map((b) => [b.home.x, b.home.z] as [number, number])
     const count = Math.max(starts.length, positions.length)
@@ -438,6 +493,7 @@ export class Sandbox {
       role: chosenRole,
       spec,
       anatomy: createAnatomy(spec.plateMax, spec.helmetMax),
+      ai: createBotAI(chosenRole, index * 4),
       body,
       collider,
       home,
@@ -473,6 +529,7 @@ export class Sandbox {
     b.corpsePos.copy(b.home)
     b.velocity.setScalar(0)
     resetAnatomy(b.anatomy)
+    resetBotAI(b.ai, b.role, b.phase)
     b.dead = 0
     b.fire = 1.25 + b.phase * 0.046
     b.burstLeft = 0
@@ -514,6 +571,7 @@ export class Sandbox {
       this.kills =
       this.vitalKills =
       this.dismemberments =
+      this.grenadesIntercepted =
         0
     this.kit = 0
     this.lastHit = undefined
@@ -569,6 +627,8 @@ export class Sandbox {
       this.regen =
       this.clotTimer =
       this.hit =
+      this.hitstop =
+      this.shake =
       this.hitCalloutTimer =
       this.damage =
       this.kick =
@@ -584,6 +644,8 @@ export class Sandbox {
     this.jumpBuffer = this.grace = 0
     this.grounded = true
     this.shots = []
+    this.grenades = []
+    this.hitIndicators = []
     this.fx.clear()
     this.gore.clear()
   }
@@ -654,6 +716,13 @@ export class Sandbox {
     camera.updateMatrixWorld()
     const hit = this.ray(camera.position, this.forward, 95)
     this.target.copy(camera.position).addScaledVector(this.forward, hit?.timeOfImpact ?? 95)
+    // Visual-only micro camera roll/pitch punch after aim target is computed so gun accuracy never drifts!
+    if (this.shake > 0.004) {
+      const s = this.shake
+      camera.rotation.z = Math.sin(this.time * 68) * s * 0.022
+      camera.rotation.x += Math.cos(this.time * 54) * s * 0.011
+      camera.updateMatrixWorld()
+    }
   }
 
   say(msg: string, t = 1) {
@@ -853,7 +922,9 @@ export class Sandbox {
   private syncBotPose(b: Bot, pos: Vec, updateMatrices = false) {
     const a = b.anatomy
     if (a.alive) {
-      const drop = stanceDrop(a)
+      const legsLost = severedLegCount(a)
+      const crouch = legsLost === 0 ? b.ai.coverCrouch : 0
+      const drop = stanceDrop(a) + crouch
       b.model.root.position.set(pos.x, pos.y - 0.99 - drop, pos.z)
       // Subtle asymmetric tilt when missing one leg + directional recoil when staggered
       const legTilt = a.severed.legR && !a.severed.legL ? -0.18 : a.severed.legL && !a.severed.legR ? 0.18 : 0
@@ -861,7 +932,7 @@ export class Sandbox {
       const jitter = a.electrified > 0 ? Math.sin(this.time * 75 + b.phase) * 0.12 : 0
       b.model.root.rotation.x = 0
       b.model.root.rotation.z = legTilt
-      b.model.body.rotation.x = -stag * 0.42 + (drop > 0.6 ? 0.22 : 0) + jitter
+      b.model.body.rotation.x = -stag * 0.42 + (drop > 0.6 ? 0.22 : crouch * 0.55) + jitter
       b.model.body.rotation.y = a.torsoTwist * 0.55
       b.model.body.rotation.z = stag * a.staggerDir.x * 0.35 + jitter * 0.8
       b.model.head.rotation.set(a.headSnap.x, a.headSnap.y, a.headSnap.z)
@@ -950,6 +1021,8 @@ export class Sandbox {
     this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.72)
     this.fx.audio.play(260, 48, 0.34, 0.34, true)
     this.fx.audio.play(740, 180, 0.14, 0.14)
+    if (b.anatomy.alive) this.triggerJuice(0.028, 0.42)
+    else this.triggerJuice(0, 0.22)
   }
 
   /**
@@ -1044,6 +1117,10 @@ export class Sandbox {
       this.fx.armorSpall(point, normal, 20, true)
       this.fx.audio.play(1650, 920, 0.17, 0.2)
       this.fx.audio.play(3200, 420, 0.14, 0.2, true)
+      this.triggerJuice(0.024, 0.34)
+      b.ai.laserTime = 0
+      b.ai.needsCover = true
+      b.ai.lastHurtTime = this.time
       this.setHitFeedback('HELMET DEFLECTED · EXPOSED', false, false, 'armor')
       this.recordHitReport(b, 'head', { armorHit: true, armorBroken: true, helmetDeflected: true })
       return
@@ -1063,9 +1140,14 @@ export class Sandbox {
       b.anatomy.headSnap.set(0.35, 0, 0)
       b.velocity.addScaledVector(dir, opts.impulse * 0.9)
       b.fire = Math.max(b.fire, 0.45)
+      b.ai.laserTime = 0
+      b.ai.needsCover = true
+      b.ai.lastHurtTime = this.time
       this.fx.armorSpall(point, normal, broken ? 24 : 14, broken)
       this.fx.audio.play(broken ? 980 : 1220, broken ? 190 : 340, broken ? 0.22 : 0.12, broken ? 0.24 : 0.15)
       this.fx.audio.play(broken ? 2600 : 1900, 240, broken ? 0.24 : 0.1, broken ? 0.28 : 0.14, true)
+      if (broken) this.triggerJuice(0.026, 0.38)
+      else this.triggerJuice(0, 0.16)
       this.setHitFeedback(
         broken ? 'PLATE SHATTERED · VITALS EXPOSED' : 'ARMOR PLATE STOPPED ROUND',
         false,
@@ -1079,9 +1161,12 @@ export class Sandbox {
     // --- LETHAL VITAL HIT (HEAD OR HEART/STERNUM CORE) ---
     if (zone === 'head' || zone === 'vitals') {
       b.anatomy.alive = false
-      b.dead = 7.5
+      b.dead = this.settings.corpseDuration
       b.burstLeft = 0
       b.muzzleTimer = 0
+      b.ai.laserTime = 0
+      b.ai.coverId = -1
+      b.ai.coverCrouch = 0
       b.model.muzzleFlash.visible = false
       // Disable collider & zero its groups BEFORE disabling body (works around Rapier 0.19 character-controller ghost cache)
       b.collider.setEnabled(false)
@@ -1173,6 +1258,8 @@ export class Sandbox {
         decapitate: opts.decapitate,
       })
       b.ragdoll.getCenter(b.corpsePos)
+      const heavyKill = opts.decapitate || goreIntensity >= 1.35 || plateBrokenOnKill
+      this.triggerJuice(heavyKill ? 0.032 : 0.016, heavyKill ? 0.52 : 0.24)
 
       this.recordHitReport(b, zone, {
         lethal: true,
@@ -1199,6 +1286,9 @@ export class Sandbox {
 
     // --- NON-VITAL HIT: SUPER SOLDIER RESILIENCE (NO BLEEDOUT, INSTANT CLOT, STAGGER, DISMEMBERMENT!) ---
     b.burstLeft = 0
+    b.ai.laserTime = 0
+    b.ai.needsCover = true
+    b.ai.lastHurtTime = this.time
     b.anatomy.stagger = Math.max(b.anatomy.stagger, opts.stagger * this.archetype.staggerMult)
     b.anatomy.staggerDir.copy(dir).setY(0).normalize()
     b.anatomy.clotFlash = 0.65
@@ -1312,6 +1402,21 @@ export class Sandbox {
     this.fx.audio.play(b0, b1, b2, b3)
     this.fx.audio.play(c0, c1, c2, c3, true)
 
+    // Eject spinning brass casing or shotgun shell into world-time (slow-mo in Bullet Time!)
+    const casingKind: CasingKind = gun.id === 'k50' ? 'heavy' : gun.id === 'sg12' ? 'shotgun' : 'rifle'
+    this._casingPos
+      .copy(this.eye)
+      .addScaledVector(right, this.aiming ? 0.14 : 0.28)
+      .addScaledVector(camUp, -0.13)
+      .addScaledVector(this.forward, 0.42)
+    this._casingVel
+      .copy(right)
+      .multiplyScalar(2.4 + Math.random() * 1.1)
+      .addScaledVector(camUp, 1.55 + Math.random() * 0.75)
+      .addScaledVector(this.forward, -0.45 + (Math.random() - 0.5) * 0.6)
+      .add(this.velocity)
+    this.fx.spawnCasing(this._casingPos, this._casingVel, casingKind)
+
     const vitalGrace = this.effectiveVitalGrace()
     const headGrace = this.effectiveHeadGrace()
 
@@ -1347,6 +1452,19 @@ export class Sandbox {
       let bestDist = envHit ? envHit.timeOfImpact : 100
       let bestBot: Bot | undefined
       let bestZoneHit: ReturnType<typeof raycastAnatomy> = null
+      let hitGrenade: Grenade | undefined
+
+      // Check mid-air shootable grenades first (generous 0.28m radius for heroic Bullet Time intercepts!)
+      for (const gr of this.grenades) {
+        this._fireToBot.copy(gr.pos).sub(this.eye)
+        const proj = this._fireToBot.dot(dir)
+        if (proj < 0.2 || proj > bestDist) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq <= 0.28 * 0.28) {
+          bestDist = Math.max(0.2, proj - Math.sqrt(Math.max(0, 0.28 * 0.28 - perpSq)))
+          hitGrenade = gr
+        }
+      }
 
       for (const b of this.bots) {
         if (b.anatomy.alive) this._fireToBot.copy(b.body.translation())
@@ -1379,13 +1497,26 @@ export class Sandbox {
           bestDist = hit.distance
           bestBot = b
           bestZoneHit = hit
+          hitGrenade = undefined
         }
       }
 
       this._fireEnd.copy(this.eye).addScaledVector(dir, bestDist)
       this.fx.line(muzzle, this._fireEnd, this.archetype.tracerColor, gun.tracerWidth, gun.tracerLife)
 
-      if (bestBot && bestZoneHit) {
+      if (hitGrenade) {
+        const killsBefore = this.kills
+        this.grenadesIntercepted++
+        this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 20)
+        this.detonateGrenade(hitGrenade, true)
+        this.setHitFeedback(
+          this.kills > killsBefore ? 'GRENADE INTERCEPTED · BLAST KILL' : 'GRENADE INTERCEPTED',
+          true,
+          true,
+          'critical',
+        )
+        this.triggerJuice(0.036, 0.62)
+      } else if (bestBot && bestZoneHit) {
         if (gun.pellets > 1 && bestZoneHit.zone === 'torso' && bestBot.anatomy.alive) {
           const rec = pelletTorsoHits.get(bestBot)
           if (rec) rec.count++
@@ -1712,12 +1843,23 @@ export class Sandbox {
     obj.lookAt(this._projTrail.copy(muzzle).add(shotDir))
     this.shots.push({
       obj,
-      vel: shotDir.multiplyScalar(b.spec.shotSpeed),
+      vel: shotDir.clone().multiplyScalar(b.spec.shotSpeed),
       owner: b.body,
+      sourcePos: muzzle.clone(),
       life: 3,
       damage: b.spec.shotDamage,
     })
+    // Eject brass shell from enemy rifle
+    const sideRight = new V(shotDir.z, 0, -shotDir.x).normalize()
+    this._casingPos.copy(muzzle).addScaledVector(shotDir, -0.35).addScaledVector(sideRight, -0.14)
+    this._casingVel
+      .copy(sideRight)
+      .multiplyScalar(-(1.8 + Math.random() * 0.8))
+      .add(new V(0, 1.4 + Math.random() * 0.6, 0))
+    this.fx.spawnCasing(this._casingPos, this._casingVel, b.role === 'marksman' ? 'heavy' : 'rifle')
+
     b.shootKick = 1
+    b.ai.volleysFired++
     if (!oneHanded && b.anatomy.weaponHeld) {
       b.muzzleTimer = 0.055
       b.model.muzzleFlash.visible = true
@@ -1725,8 +1867,169 @@ export class Sandbox {
     this.fx.soldierShot(b.role)
   }
 
+  private spawnGrenade(b: Bot, targetPos: Vec) {
+    const visual = this.fx.acquireGrenade()
+    if (!visual) return
+    const origin = vec(b.body.translation())
+    origin.y += 0.52 - stanceDrop(b.anatomy)
+    // Lead moving player slightly without being unfair
+    const aimAt = targetPos.clone().addScaledVector(this.velocity, 0.35)
+    aimAt.y = 0.15
+    const vel = computeGrenadeArc(origin, aimAt, this.settings.gravity)
+    visual.root.position.copy(origin)
+    this.grenades.push({
+      visual,
+      pos: origin.clone(),
+      previous: origin.clone(),
+      vel,
+      rot: new V(9 + Math.random() * 5, (Math.random() - 0.5) * 8, 6 + Math.random() * 5),
+      fuse: 2.15,
+      maxFuse: 2.15,
+      beepTimer: 0.25,
+      owner: b.body,
+    })
+    b.shootKick = 0.9
+    this.fx.audio.play(320, 110, 0.18, 0.24, true)
+    this.fx.grenadeBeep(false)
+  }
+
+  private detonateGrenade(gr: Grenade, intercepted = false) {
+    const idx = this.grenades.indexOf(gr)
+    if (idx === -1) return
+    this.grenades.splice(idx, 1)
+    this.fx.releaseGrenade(gr.visual)
+
+    const blastPos = gr.pos.clone()
+    this.fx.burst(blastPos, 0xff7a22, 46, 13)
+    this.fx.burst(blastPos, 0xffe488, 22, 8)
+    this.fx.grenadeExplode()
+
+    const playerDist = blastPos.distanceTo(this.eye)
+    if (playerDist < 12) {
+      this.triggerJuice(intercepted ? 0.036 : 0, Math.max(0.25, (1 - playerDist / 12) * 0.95))
+    }
+    if (playerDist < 5.2 && !this.settings.god) {
+      const falloff = 1 - playerDist / 5.2
+      this.hurtPlayer(Math.round(14 + falloff * 32), blastPos, true)
+    }
+
+    // Blast props, ragdolls, and nearby enemy soldiers!
+    for (const p of this.props) {
+      const pPos = vec(p.body.translation())
+      const d = pPos.sub(blastPos)
+      const dist = d.length()
+      if (dist > 6.5 || dist < 1e-4) continue
+      const falloff = 1 - dist / 6.5
+      d.divideScalar(dist)
+      d.y += 0.45
+      p.body.applyImpulse(d.normalize().multiplyScalar(14 * falloff * p.body.mass()), true)
+    }
+    for (const b of this.bots) {
+      if (!b.anatomy.alive) {
+        b.ragdoll?.applyBlastImpulse(blastPos, 6.8, 13)
+        continue
+      }
+      const bPos = vec(b.body.translation())
+      const d = bPos.clone().sub(blastPos)
+      const dist = d.length()
+      if (dist > 5.0) continue
+      const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
+      if (intercepted || b.body !== gr.owner) {
+        const lethal = dist < (intercepted ? 3.2 : 2.2)
+        const intactLimbs: LimbZone[] = (['armR', 'armL', 'legR', 'legL'] as LimbZone[]).filter(
+          (z) => !b.anatomy.severed[z],
+        )
+        const zone: HitZone = lethal
+          ? 'vitals'
+          : intactLimbs.length
+            ? intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
+            : 'torso'
+        this.applyAnatomicalHit(b, zone, bPos, unit, unit.clone().negate(), new V(0, 0.2, 0.14), {
+          limbDamage: intercepted ? 130 : 85,
+          stagger: 0.75,
+          impulse: (1 - dist / 5.5) * 11,
+          gorePower: intercepted ? 1.7 : 1.35,
+        })
+      }
+    }
+  }
+
+  private updateGrenades(worldDt: number) {
+    if (!this.grenades.length || worldDt <= 0) return
+    for (let i = this.grenades.length - 1; i >= 0; i--) {
+      const gr = this.grenades[i]
+      gr.previous.copy(gr.pos)
+      gr.fuse -= worldDt
+      if (gr.fuse <= 0) {
+        this.detonateGrenade(gr, false)
+        continue
+      }
+
+      // Gravity + swept bounce against range geometry & crates
+      gr.vel.y -= this.settings.gravity * worldDt
+      const speed = gr.vel.length()
+      const stepLen = speed * worldDt
+      if (stepLen > 1e-5) {
+        const stepDir = this._projDir.copy(gr.vel).divideScalar(stepLen)
+        const hit = this.rayEnvironment(gr.pos, stepDir, stepLen + 0.08)
+        if (hit) {
+          const n = vec(hit.normal)
+          gr.pos.addScaledVector(stepDir, Math.max(0, hit.timeOfImpact - 0.08))
+          const vn = gr.vel.dot(n)
+          if (vn < 0) {
+            gr.vel.addScaledVector(n, -1.48 * vn)
+            gr.vel.multiplyScalar(0.68)
+            if (Math.abs(vn) > 1.4) this.fx.grenadeBounce(Math.abs(vn))
+            gr.rot.multiplyScalar(0.6)
+          }
+        } else {
+          gr.pos.addScaledVector(gr.vel, worldDt)
+        }
+      }
+      if (gr.pos.y < 0.08) {
+        gr.pos.y = 0.08
+        if (gr.vel.y < -1.2) {
+          this.fx.grenadeBounce(Math.abs(gr.vel.y))
+          gr.vel.y = -gr.vel.y * 0.42
+        } else {
+          gr.vel.y = 0
+        }
+        gr.vel.x *= 0.76
+        gr.vel.z *= 0.76
+        gr.rot.multiplyScalar(0.65)
+      }
+
+      // Fuse trail & urgent pulsing beacon
+      if (speed > 1.2) {
+        this.fx.line(gr.previous, gr.pos, 0xff6228, 0.016, 0.16)
+      }
+      gr.visual.root.rotation.x += gr.rot.x * worldDt
+      gr.visual.root.rotation.y += gr.rot.y * worldDt
+      gr.visual.root.rotation.z += gr.rot.z * worldDt
+      const urgent = gr.fuse < 0.72
+      const blink = Math.sin(this.worldTime * (urgent ? 32 : 12)) > 0
+      gr.visual.ledMat.color.setHex(blink ? 0xff4622 : 0x5c0c08)
+      gr.visual.halo.scale.setScalar(blink ? (urgent ? 0.92 : 0.62) : 0.25)
+
+      gr.beepTimer -= worldDt
+      if (gr.beepTimer <= 0) {
+        gr.beepTimer = urgent ? 0.14 : 0.42
+        this.fx.grenadeBeep(urgent)
+      }
+    }
+  }
+
+  private hasEnvLos(from: Vec, to: Vec) {
+    this._losDir.copy(to).sub(from)
+    const dist = this._losDir.length()
+    if (dist < 1e-4) return true
+    this._losDir.divideScalar(dist)
+    return !this.rayEnvironment(from, this._losDir, dist)
+  }
+
   private botTick(b: Bot, dt: number) {
     const a = b.anatomy
+    const ai = b.ai
     const flinchDamp = 0.84 ** (dt / step)
     a.headSnap.multiplyScalar(flinchDamp)
     a.torsoTwist *= flinchDamp
@@ -1768,8 +2071,12 @@ export class Sandbox {
         }
         this.syncBotPose(b, b.corpsePos)
       }
-      b.dead -= dt
-      if (b.dead <= 0 && this.settings.respawn && b.home.distanceTo(this.eye) > 2) this.revive(b)
+      // Corpse duration >= 30s keeps ragdolls indefinitely for inspection
+      if (this.settings.corpseDuration < 30) {
+        if (b.dead > this.settings.corpseDuration) b.dead = this.settings.corpseDuration
+        b.dead -= dt
+        if (b.dead <= 0 && this.settings.respawn && b.home.distanceTo(this.eye) > 2) this.revive(b)
+      }
       return
     }
 
@@ -1789,54 +2096,214 @@ export class Sandbox {
     const armsLost = severedArmCount(a)
     const legSpeedMult = (legsLost === 0 ? 1 : legsLost === 1 ? 0.42 : 0.08) * b.spec.speedMul
     const staggered = a.stagger > 0.04
+    let wantCrouch = 0
 
     if (this.settings.hostile && !staggered) {
       if (armsLost === 2) {
         b.burstLeft = 0
+        ai.state = 'berserk'
+        ai.laserTime = 0
+        ai.coverId = -1
         // Both arms blown off -> Super Soldier STILL refuses to die and berserk-charges you!
         if (legsLost < 2) {
-          move.copy(dir).multiplyScalar(3.4 * legSpeedMult)
+          move.copy(dir).multiplyScalar(3.5 * legSpeedMult)
         }
         if (distance < 1.9 && b.meleeCooldown <= 0 && !this.settings.god) {
           b.meleeCooldown = 1.15
-          this.hurtPlayer(12)
+          this.hurtPlayer(12, pos, false)
         }
       } else {
         const muzzle = this._botMuzzle.copy(pos)
-        muzzle.y += 0.42 - drop
+        muzzle.y += 0.42 - drop - ai.coverCrouch
         const playerCenter = this._botAim.copy(this.eye)
         playerCenter.y -= 0.22
         const checkDir = playerCenter.clone().sub(muzzle).normalize()
         const visible = this.ray(muzzle, checkDir, 35, b.body)?.collider.parent() === this.player
-        const side = Math.sin(this.worldTime * 1.42 + b.phase)
-        move.copy(dir).multiplyScalar((distance > 10 ? 1.84 : distance < 4 ? -1.35 : 0) * legSpeedMult)
-        this._botStrafe.set(dir.z, 0, -dir.x)
-        move.addScaledVector(this._botStrafe, side * (visible ? 1.63 : 3.1) * legSpeedMult)
-        b.fire -= dt
         const oneHanded = a.severed.armR
-        if (!visible || oneHanded) {
-          b.burstLeft = 0
-        }
-        if (b.burstLeft > 0) {
-          b.burstTimer -= dt
-          if (b.burstTimer <= 0) {
-            this.fireSoldierShot(b, playerCenter, oneHanded)
-            b.burstLeft--
-            b.burstTimer = 0.14
+        this._botStrafe.set(dir.z, 0, -dir.x)
+        ai.stateTimer -= dt
+
+        // --- ROLE-SPECIFIC TACTICAL STATE MACHINE ---
+        const coverRole =
+          b.role === 'rifleman' || b.role === 'medic' || b.role === 'marksman' || b.role === 'grenadier'
+
+        // Marksman laser-sight telegraph phase!
+        if (ai.state === 'telegraph') {
+          if (oneHanded || !visible) {
+            ai.laserTime = 0
+            ai.state = 'engage'
+          } else {
+            const prevProg = 1 - ai.laserTime / ai.laserDuration
+            ai.laserTime -= dt
+            const prog = Math.min(1, 1 - ai.laserTime / ai.laserDuration)
+            // Smoothly track player so dashing (Q) or Bullet Time sidestep can break lock
+            ai.laserTarget.lerp(playerCenter, Math.min(1, dt * 6.5))
+            b.model.root.updateMatrixWorld(true)
+            const laserStart = new V()
+            if (b.anatomy.weaponHeld) b.model.muzzle.getWorldPosition(laserStart)
+            else laserStart.copy(muzzle)
+            const lDir = this._losDir.copy(ai.laserTarget).sub(laserStart)
+            const lDist = Math.max(0.5, lDir.length())
+            lDir.divideScalar(lDist)
+            const envBlock = this.rayEnvironment(laserStart, lDir, lDist)
+            this._laserEnd.copy(laserStart).addScaledVector(lDir, envBlock ? envBlock.timeOfImpact : lDist)
+            this.fx.showLaser(laserStart, this._laserEnd, prog)
+            if ((prevProg < 0.25 && prog >= 0.25) || (prevProg < 0.72 && prog >= 0.72)) {
+              this.fx.laserWarning(prog)
+            }
+            if (ai.laserTime <= 0) {
+              const [minCd, randCd] = b.spec.fireCooldown
+              b.fire = minCd + Math.random() * randCd
+              this.fireSoldierShot(b, ai.laserTarget, false)
+              ai.state = ai.coverId >= 0 ? 'inCover' : 'engage'
+              ai.stateTimer = 0.85 + Math.random() * 0.45
+            }
           }
-        } else if (b.fire <= 0 && visible) {
-          const [minCd, randCd] = b.spec.fireCooldown
-          b.fire = (oneHanded ? minCd + 0.4 : minCd) + Math.random() * randCd
-          this.fireSoldierShot(b, playerCenter, oneHanded)
-          if (!oneHanded && b.spec.burst > 1) {
-            b.burstLeft = b.spec.burst - 1
-            b.burstTimer = 0.14
+        } else {
+          // Grenadier periodic arcing frag grenade throw!
+          if (b.role === 'grenadier' && !oneHanded) {
+            ai.grenadeCooldown -= dt
+            if (ai.grenadeCooldown <= 0 && distance > 4.6 && distance < 18.5 && this.grenades.length < 3) {
+              ai.grenadeCooldown = 5.4 + Math.random() * 2.4
+              this.spawnGrenade(b, playerCenter)
+              b.fire = Math.max(b.fire, 0.85)
+            }
+          }
+
+          // Decide tactical movement by role & cover state
+          if (b.role === 'recon' && legsLost === 0) {
+            ai.state = 'flank'
+            if (ai.stateTimer <= 0 || Math.abs(pos.x) > 18.5 || Math.abs(pos.z) > 18.5) {
+              ai.flankDir = -ai.flankDir
+              ai.stateTimer = 1.9 + Math.random() * 1.4
+            }
+            const radial = distance > 11 ? 1.7 : distance < 4.5 ? -1.4 : 0.35
+            move.copy(dir).multiplyScalar(radial * legSpeedMult)
+            move.addScaledVector(this._botStrafe, ai.flankDir * 3.15 * legSpeedMult)
+          } else if (b.role === 'heavy') {
+            ai.state = 'advance'
+            const push = distance > 5.5 ? 1.85 : distance < 3.5 ? -0.9 : 0.25
+            const sway = Math.sin(this.worldTime * 0.9 + b.phase)
+            move.copy(dir).multiplyScalar(push * legSpeedMult)
+            move.addScaledVector(this._botStrafe, sway * 0.95 * legSpeedMult)
+          } else if (
+            coverRole &&
+            legsLost === 0 &&
+            ai.state === 'engage' &&
+            (ai.needsCover || ai.volleysFired >= (b.role === 'marksman' ? 1 : 2)) &&
+            distance > 5.2
+          ) {
+            ai.needsCover = false
+            const choice = findBestCover(
+              pos,
+              this.eye,
+              this._claimedCover,
+              (f, t) => this.hasEnvLos(f, t),
+              b.role === 'marksman' || b.role === 'medic',
+            )
+            if (choice) {
+              ai.coverId = choice.id
+              ai.coverPos.copy(choice.hidePos)
+              ai.peekPos.copy(choice.peekPos)
+              ai.coverLow = choice.low
+              ai.state = 'seekCover'
+              ai.stateTimer = 3.2
+              this._claimedCover.add(choice.id)
+            } else {
+              ai.volleysFired = 0
+            }
+          }
+
+          if (ai.state === 'seekCover') {
+            const toCov = this._losDir.set(ai.coverPos.x - pos.x, 0, ai.coverPos.z - pos.z)
+            const cDist = toCov.length()
+            if (cDist < 0.62) {
+              ai.state = 'inCover'
+              ai.stateTimer = 0.72 + Math.random() * 0.55
+            } else if (ai.stateTimer <= 0 || distance < 4.2) {
+              ai.state = 'engage'
+              ai.coverId = -1
+            } else {
+              move
+                .copy(toCov)
+                .divideScalar(cDist)
+                .multiplyScalar(3.05 * legSpeedMult)
+            }
+          } else if (ai.state === 'inCover') {
+            if (ai.coverLow) wantCrouch = 0.4
+            // If player flanked around so cover is exposed, pop back to engage!
+            const exposed = this.hasEnvLos(new V(pos.x, ai.coverLow ? 0.85 : 1.35, pos.z), this.eye)
+            if (exposed || distance < 4.2) {
+              ai.state = 'engage'
+              ai.coverId = -1
+              ai.volleysFired = 0
+            } else if (ai.stateTimer <= 0) {
+              ai.state = 'peek'
+              ai.stateTimer = 1.55
+            }
+          } else if (ai.state === 'peek') {
+            const toPeek = this._losDir.set(ai.peekPos.x - pos.x, 0, ai.peekPos.z - pos.z)
+            const pDist = toPeek.length()
+            if (pDist > 0.35) {
+              move
+                .copy(toPeek)
+                .divideScalar(pDist)
+                .multiplyScalar(2.6 * legSpeedMult)
+            }
+            if (ai.stateTimer <= 0 || distance < 4.2) {
+              ai.state = distance < 4.2 ? 'engage' : 'inCover'
+              ai.stateTimer = 0.75 + Math.random() * 0.5
+              if (distance < 4.2) ai.coverId = -1
+            }
+          } else if (ai.state === 'engage') {
+            const idealFar = b.role === 'marksman' ? 14 : 10
+            const idealNear = b.role === 'marksman' ? 8 : 4
+            const side = Math.sin(this.worldTime * 1.42 + b.phase)
+            move
+              .copy(dir)
+              .multiplyScalar((distance > idealFar ? 1.84 : distance < idealNear ? -1.35 : 0) * legSpeedMult)
+            move.addScaledVector(this._botStrafe, side * (visible ? 1.63 : 3.1) * legSpeedMult)
+          }
+
+          // Weapon firing logic (suppressed only while crouching behind low cover)
+          const canShoot = visible && ai.state !== 'inCover'
+          b.fire -= dt
+          if (!canShoot || oneHanded) {
+            b.burstLeft = 0
+          }
+          if (b.burstLeft > 0) {
+            b.burstTimer -= dt
+            if (b.burstTimer <= 0) {
+              this.fireSoldierShot(b, playerCenter, oneHanded)
+              b.burstLeft--
+              b.burstTimer = b.role === 'recon' ? 0.1 : b.role === 'heavy' ? 0.16 : 0.13
+            }
+          } else if (b.fire <= 0 && canShoot) {
+            if (b.role === 'marksman' && !oneHanded) {
+              // Marksman initiates visible red laser lock-on telegraph!
+              ai.state = 'telegraph'
+              ai.laserTime = ai.laserDuration
+              ai.laserTarget.copy(playerCenter)
+              this.fx.laserWarning(0)
+            } else {
+              const [minCd, randCd] = b.spec.fireCooldown
+              b.fire = (oneHanded ? minCd + 0.4 : minCd) + Math.random() * randCd
+              this.fireSoldierShot(b, playerCenter, oneHanded)
+              if (!oneHanded && b.spec.burst > 1) {
+                b.burstLeft = b.spec.burst - 1
+                b.burstTimer = b.role === 'recon' ? 0.1 : b.role === 'heavy' ? 0.16 : 0.13
+              }
+            }
           }
         }
       }
     } else {
       b.burstLeft = 0
+      ai.laserTime = 0
     }
+
+    // Smoothly blend crouch behind low concrete barriers
+    ai.coverCrouch += (wantCrouch - ai.coverCrouch) * Math.min(1, dt * 9)
 
     b.velocity.y -= this.settings.gravity * dt
     move.add(b.velocity)
@@ -1858,12 +2325,13 @@ export class Sandbox {
 
     b.model.root.rotation.y = Math.atan2(dir.x, dir.z)
     const strideAmp = legsLost === 1 ? 0.35 : legsLost === 2 ? 0 : Math.min(0.59, move.length() * 13)
+    const crouchBend = legsLost === 0 ? ai.coverCrouch * 1.45 : 0
     const swingR = -Math.sin(this.worldTime * 7 + b.phase) * strideAmp
     const swingL = Math.sin(this.worldTime * 7 + b.phase) * strideAmp
-    b.model.legs[0].rotation.x = swingR - a.legBuckle[0] * 0.45
-    b.model.legs[1].rotation.x = swingL - a.legBuckle[1] * 0.45
-    b.model.shins[0].rotation.x = Math.max(0, -swingR * 0.85) + a.legBuckle[0] * 0.55
-    b.model.shins[1].rotation.x = Math.max(0, -swingL * 0.85) + a.legBuckle[1] * 0.55
+    b.model.legs[0].rotation.x = swingR - a.legBuckle[0] * 0.45 - crouchBend
+    b.model.legs[1].rotation.x = swingL - a.legBuckle[1] * 0.45 - crouchBend
+    b.model.shins[0].rotation.x = Math.max(0, -swingR * 0.85) + a.legBuckle[0] * 0.55 + crouchBend * 1.9
+    b.model.shins[1].rotation.x = Math.max(0, -swingL * 0.85) + a.legBuckle[1] * 0.55 + crouchBend * 1.9
     b.model.arms[0].rotation.x =
       (this.settings.hostile ? -0.78 : -0.26) + a.armKick[0] * 0.65 - b.shootKick * 0.18
     b.model.arms[1].rotation.x =
@@ -1873,15 +2341,24 @@ export class Sandbox {
     this.syncBotPose(b, dest, false)
   }
 
-  private hurtPlayer(rawDmg: number) {
+  private recordHitIndicator(sourcePos?: Vec, heavy = false) {
+    if (!sourcePos) return
+    if (this.hitIndicators.length >= 6) this.hitIndicators.shift()
+    const max = heavy ? 1.35 : 0.95
+    this.hitIndicators.push({ pos: sourcePos.clone(), ttl: max, max, heavy })
+  }
+
+  private hurtPlayer(rawDmg: number, sourcePos?: Vec, heavy = false) {
     if (this.settings.god) return
     const dmg = Math.max(1, Math.round(rawDmg * this.archetype.damageTakenMult))
     const taken = Math.min(dmg, this.armor)
     this.armor -= taken
     this.health = Math.max(0, this.health - (dmg - taken))
-    this.damage = 0.36
+    this.damage = heavy ? 0.48 : 0.36
     this.regen = 3.5
     this.clotTimer = 2.4
+    this.triggerJuice(0, heavy ? 0.62 : 0.26)
+    this.recordHitIndicator(sourcePos, heavy)
     this.fx.audio.play(260, 65, 0.36, 0.33, true)
   }
 
@@ -1947,7 +2424,7 @@ export class Sandbox {
             s.obj.visible = false
             continue
           }
-          this.hurtPlayer(s.damage ?? 14)
+          this.hurtPlayer(s.damage ?? 14, s.sourcePos ?? pos, (s.damage ?? 14) >= 20)
           s.obj.visible = false
           continue
         }
@@ -1982,7 +2459,16 @@ export class Sandbox {
     this.worldScale = T.MathUtils.lerp(1, targetWorld, this.bulletTimeBlend)
     this.playerScale = T.MathUtils.lerp(1, arch.btPlayerScale, this.bulletTimeBlend)
 
-    const worldDt = step * this.worldScale
+    this.hitstop = Math.max(0, this.hitstop - step)
+    this.shake *= 0.78
+    if (this.shake < 0.004) this.shake = 0
+    for (let i = this.hitIndicators.length - 1; i >= 0; i--) {
+      this.hitIndicators[i].ttl -= step
+      if (this.hitIndicators[i].ttl <= 0) this.hitIndicators.splice(i, 1)
+    }
+
+    const hitstopScale = this.hitstop > 0 ? 0.08 : 1
+    const worldDt = step * this.worldScale * hitstopScale
     const playerDt = step * this.playerScale
     this.worldTime += worldDt
 
@@ -2033,8 +2519,14 @@ export class Sandbox {
     const respawned = this.move(playerDt)
     if (respawned) this.look()
     else if (!finishingRush) this.combat(playerDt)
+    this._claimedCover.clear()
+    for (const b of this.bots) {
+      if (b.anatomy.alive && b.ai.coverId >= 0) this._claimedCover.add(b.ai.coverId)
+    }
+    this.fx.resetLasers()
     this.bots.forEach((b) => this.botTick(b, worldDt))
     this.projectiles(worldDt)
+    this.updateGrenades(worldDt)
     for (const b of this.bots) b.ragdoll?.capturePrevious()
     this.world.step()
     for (const b of this.bots) {
@@ -2106,6 +2598,9 @@ export class Sandbox {
       p.model.quaternion.copy(p.body.rotation())
       p.shade.position.set(pos.x, 0.014, pos.z)
       p.shade.visible = pos.y < 1.12
+    }
+    for (const gr of this.grenades) {
+      gr.visual.root.position.copy(gr.pos).lerp(gr.previous, 1 - alpha)
     }
 
     const showVitals =
