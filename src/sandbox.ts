@@ -44,6 +44,8 @@ import {
   signatureMeta,
   TOTAL_KITS,
   type FirearmSpec,
+  type HeadTrauma,
+  type LimbDismember,
 } from './weapons'
 import {
   createAnatomy,
@@ -142,6 +144,9 @@ export type HitReport = {
   armorBroken: boolean
   helmetDeflected: boolean
   severed: boolean
+  fractured?: boolean
+  headDestroyed?: boolean
+  chestRuptured?: boolean
 }
 
 export type HitIndicator = {
@@ -921,6 +926,9 @@ export class Sandbox {
       armorBroken?: boolean
       helmetDeflected?: boolean
       severed?: boolean
+      fractured?: boolean
+      headDestroyed?: boolean
+      chestRuptured?: boolean
     } = {},
   ) {
     this.lastHit = {
@@ -935,6 +943,9 @@ export class Sandbox {
       armorBroken: !!opts.armorBroken,
       helmetDeflected: !!opts.helmetDeflected,
       severed: !!opts.severed,
+      fractured: !!opts.fractured,
+      headDestroyed: !!opts.headDestroyed,
+      chestRuptured: !!opts.chestRuptured,
     }
   }
 
@@ -1105,6 +1116,34 @@ export class Sandbox {
     if (updateMatrices) b.model.root.updateMatrixWorld(true)
   }
 
+  private attachPartWound(
+    partObj: T.Object3D,
+    worldPoint: Vec,
+    worldNormal: Vec,
+    zone: HitZone,
+    scale: number,
+    thermal: boolean,
+  ) {
+    partObj.updateWorldMatrix(true, false)
+    this._invMat.copy(partObj.matrixWorld).invert()
+    const localPt = worldPoint.clone().applyMatrix4(this._invMat)
+    const localNormal = worldNormal.clone().transformDirection(this._invMat)
+    if (localNormal.lengthSq() < 1e-6) localNormal.set(0, 0, 1)
+    else localNormal.normalize()
+
+    // Clamp head & torso entry wounds onto rendered mesh bounds so OBB grace padding never floats decals.
+    if (zone === 'head') {
+      localPt.x = T.MathUtils.clamp(localPt.x, -0.118, 0.118)
+      localPt.y = T.MathUtils.clamp(localPt.y, 0.06, 0.265)
+      localPt.z = T.MathUtils.clamp(localPt.z, -0.105, 0.145)
+    } else if (zone === 'vitals' || zone === 'torso') {
+      localPt.x = T.MathUtils.clamp(localPt.x, -0.24, 0.24)
+      localPt.y = T.MathUtils.clamp(localPt.y, -0.02, 0.44)
+      localPt.z = T.MathUtils.clamp(localPt.z, -0.16, 0.19)
+    }
+    this.gore.attachWound(partObj, localPt, localNormal, scale, thermal)
+  }
+
   private sprayExitSplatter(point: Vec, dir: Vec, scale: number, thermal = false) {
     const behind = this.rayEnvironment(point.clone().addScaledVector(dir, 0.22), dir, 4.8)
     if (behind) {
@@ -1170,8 +1209,10 @@ export class Sandbox {
 
   /**
    * Core Super Soldier Locational Damage Resolution:
-   * - Head or Heart/Vitals Core (expanded by caliber hydrostatic shock grace) = INSTANT VITAL KILL + SoF gore!
-   * - Any non-vital zone (Arm, Leg, Outer Torso) = ZERO bleedout, instant clotting, stagger, and limb dismemberment!
+   * - Head or Heart/Vitals Core (expanded by caliber hydrostatic shock grace) = INSTANT VITAL KILL!
+   * - Weapon-specific destruction profile controls whether hits leave intact entry wounds or cause
+   *   cranial obliteration/decapitation, thoracic rupture, or limb dismemberment.
+   * - Any non-vital zone (Arm, Leg, Outer Torso) = ZERO bleedout, instant clotting/cauterization, and stagger.
    */
   private applyAnatomicalHit(
     b: Bot,
@@ -1182,33 +1223,51 @@ export class Sandbox {
     localPoint: Vec,
     opts: {
       limbDamage: number
+      limbDismember: LimbDismember
+      headTrauma: HeadTrauma
+      chestRupture: boolean
+      armorPen: number
       stagger: number
       impulse: number
       gorePower: number
+      gibScale?: number
+      exitSplatter?: boolean
       graceKill?: boolean
-      decapitate?: boolean
       thermal?: boolean
+      electric?: boolean
       armorMelt?: number
+      plateDamage?: number
       saber?: boolean
       source?: string
     },
   ) {
     const goreIntensity = opts.gorePower * this.archetype.goreScale * this.settings.gore
     const thermal = !!opts.thermal
-    const electric = !thermal && this.archetype.electricGore
+    const electric = opts.electric ?? (!thermal && this.archetype.electricGore)
+    const gibScale = opts.gibScale ?? 1
+    const canSever = opts.limbDismember !== 'none'
+    const exitSplatter = opts.exitSplatter ?? true
 
     // Post-mortem gore & live ragdoll physics interaction when shooting or cleaving a fallen corpse!
     if (!b.anatomy.alive) {
       b.ragdoll?.applyHitImpulse(zone, point, dir, opts.impulse)
-      if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 0.9, false)
-      else this.gore.spray(point, dir, goreIntensity * 0.9, false, electric)
-      if (goreIntensity >= 1.1) this.sprayExitSplatter(point, dir, 0.85, thermal)
+      if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 0.85, false, gibScale)
+      else this.gore.spray(point, dir, goreIntensity * 0.85, false, electric, gibScale)
+      if (exitSplatter && (opts.chestRupture || opts.headTrauma !== 'intact' || canSever)) {
+        this.sprayExitSplatter(point, dir, 0.85, thermal)
+      }
       if (
         (zone === 'armR' || zone === 'armL' || zone === 'legR' || zone === 'legL') &&
         !b.anatomy.severed[zone]
       ) {
-        b.anatomy.limbs[zone] -= opts.limbDamage * this.archetype.limbDamageMult
-        if (b.anatomy.limbs[zone] <= 0) {
+        const limbDmg = opts.limbDamage * this.archetype.limbDamageMult
+        if (canSever) {
+          b.anatomy.limbs[zone] = Math.max(0, b.anatomy.limbs[zone] - limbDmg)
+        } else {
+          const floor = Math.min(b.anatomy.limbs[zone], 10)
+          b.anatomy.limbs[zone] = Math.max(floor, b.anatomy.limbs[zone] - limbDmg)
+        }
+        if (canSever && b.anatomy.limbs[zone] <= 0) {
           this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal)
         } else {
           const partObj =
@@ -1219,56 +1278,54 @@ export class Sandbox {
                 : zone === 'legR'
                   ? b.model.legs[0]
                   : b.model.legs[1]
-          partObj.updateWorldMatrix(true, false)
-          this._invMat.copy(partObj.matrixWorld).invert()
-          const localPt = point.clone().applyMatrix4(this._invMat)
-          const localNormal = normal.clone().transformDirection(this._invMat).normalize()
-          this.gore.attachWound(partObj, localPt, localNormal, 0.85, thermal)
+          this.attachPartWound(partObj, point, normal, zone, 0.85, thermal)
         }
-      } else if (zone === 'head' && b.anatomy.headIntact && (opts.decapitate || goreIntensity >= 1.1)) {
-        this.popHeadgear(b, dir)
-        b.anatomy.helmetHp = 0
-        b.anatomy.headIntact = false
-        b.model.head.visible = false
-        b.model.stumps.head.visible = true
-        b.ragdoll?.detachPart('head')
-        this.gore.headPop(point, dir, goreIntensity, electric, thermal)
-        this.gore.addArterialSpurt(
-          b.model.stumps.head,
-          new V(0, 1, 0),
-          thermal ? 0.85 : 0.55,
-          goreIntensity,
-          electric,
-          thermal,
-        )
-        if (opts.decapitate) this.gore.spawnSeveredLimb('head', point, dir, opts.impulse, b.role, thermal)
-      } else if (zone === 'vitals' && !b.anatomy.chestRuptured && goreIntensity >= 1.25) {
+      } else if (zone === 'head' && b.anatomy.headIntact) {
+        if (opts.headTrauma !== 'intact') {
+          this.popHeadgear(b, dir)
+          b.anatomy.helmetHp = 0
+          b.anatomy.headIntact = false
+          b.model.head.visible = false
+          b.model.stumps.head.visible = true
+          b.ragdoll?.detachPart('head')
+          this.gore.headPop(point, dir, goreIntensity, electric, thermal)
+          this.gore.addArterialSpurt(
+            b.model.stumps.head,
+            new V(0, 1, 0),
+            thermal ? 0.85 : 0.55,
+            goreIntensity,
+            electric,
+            thermal,
+          )
+          if (opts.headTrauma === 'decapitate') {
+            this.gore.spawnSeveredLimb('head', point, dir, opts.impulse, b.role, thermal)
+          }
+        } else {
+          this.attachPartWound(b.model.head, point, normal, 'head', thermal ? 0.85 : 0.72, thermal)
+        }
+      } else if (zone === 'vitals' && !b.anatomy.chestRuptured && opts.chestRupture) {
         b.anatomy.chestRuptured = true
         b.model.openChest.visible = true
-        if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.25, true)
-        else this.gore.spray(point, dir, goreIntensity * 1.25, true, electric)
+        if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.25, true, gibScale)
+        else this.gore.spray(point, dir, goreIntensity * 1.25, true, electric, gibScale)
       } else if (zone === 'torso' || zone === 'vitals') {
-        b.model.body.updateWorldMatrix(true, false)
-        this._invMat.copy(b.model.body.matrixWorld).invert()
-        const localPt = point.clone().applyMatrix4(this._invMat)
-        const localNormal = normal.clone().transformDirection(this._invMat).normalize()
-        this.gore.attachWound(b.model.body, localPt, localNormal, 0.9, thermal)
+        this.attachPartWound(b.model.body, point, normal, zone, 0.9, thermal)
       }
       if (thermal) this.fx.phaserMelt(point)
       else this.fx.audio.impact('flesh', point, 0.7)
       return
     }
 
-    if (electric) b.anatomy.electrified = Math.max(b.anatomy.electrified, 0.55)
+    if (electric) b.anatomy.electrified = Math.max(b.anatomy.electrified, opts.source === 'arc' ? 0.85 : 0.55)
 
     // --- BALLISTIC HELMET & HEAVY ARMOR PLATE INTERCEPTION ---
     if (
       zone === 'head' &&
       b.anatomy.helmetHp > 0 &&
-      !opts.decapitate &&
-      (opts.gorePower < 1.2 || !!opts.armorMelt)
+      opts.headTrauma !== 'decapitate' &&
+      (opts.armorPen < 1.2 || !!opts.armorMelt)
     ) {
-      // Ballistic helmet either deflects light 5.56mm OR melts rapidly under X-4 thermal plasma!
+      // Ballistic helmet either deflects light/distant rounds OR melts rapidly under X-4 thermal plasma!
       const melt = !!opts.armorMelt
       b.anatomy.helmetHp = melt ? Math.max(0, b.anatomy.helmetHp - opts.armorMelt!) : 0
       b.burstLeft = 0
@@ -1306,11 +1363,11 @@ export class Sandbox {
     if (
       zone === 'vitals' &&
       b.anatomy.plateHp > 0 &&
-      (opts.gorePower < b.spec.platePenThreshold || !!opts.armorMelt)
+      (opts.armorPen < b.spec.platePenThreshold || !!opts.armorMelt)
     ) {
-      // Level IV ballistic plate stops light rounds until shattered, or rapidly melts under X-4 Phaser plasma!
+      // Level IV ballistic plate stops light/distant rounds until shattered, or rapidly melts under X-4 Phaser plasma!
       const melt = !!opts.armorMelt
-      b.anatomy.plateHp = Math.max(0, b.anatomy.plateHp - (opts.armorMelt ?? 48))
+      b.anatomy.plateHp = Math.max(0, b.anatomy.plateHp - (opts.armorMelt ?? opts.plateDamage ?? 48))
       b.burstLeft = 0
       const broken = b.anatomy.plateHp === 0
       if (broken) {
@@ -1327,7 +1384,7 @@ export class Sandbox {
       b.ai.lastHurtTime = this.time
       if (melt) {
         this.fx.burst(point, 0xff8c24, broken ? 28 : 16, broken ? 7 : 5)
-        this.gore.thermalSpray(point, normal, broken ? 1.1 : 0.65, false)
+        this.gore.thermalSpray(point, normal, broken ? 1.1 : 0.65, false, gibScale)
         this.fx.phaserMelt(point)
       } else {
         this.fx.armorSpall(point, normal, broken ? 24 : 14, broken)
@@ -1388,12 +1445,17 @@ export class Sandbox {
       this.focus = Math.min(this.archetype.btMaxFocus, this.focus + this.archetype.btKillRefund)
 
       let plateBrokenOnKill = false
+      let headDestroyed = false
       if (zone === 'head') {
-        this.popHeadgear(b, dir)
+        const destroyHead = opts.headTrauma !== 'intact'
+        const decap = opts.headTrauma === 'decapitate'
+        headDestroyed = destroyHead
+        if (destroyHead || (!thermal && opts.source !== 'arc' && opts.impulse >= 1.8)) {
+          this.popHeadgear(b, dir)
+        }
         b.anatomy.helmetHp = 0
         b.anatomy.headSnap.set(-0.85, (Math.random() - 0.5) * 0.4, 0)
-        const popHead = opts.decapitate || goreIntensity >= 1.15
-        if (popHead) {
+        if (destroyHead) {
           b.anatomy.headIntact = false
           b.model.head.visible = false
           b.model.stumps.head.visible = true
@@ -1408,33 +1470,37 @@ export class Sandbox {
             electric,
             thermal,
           )
-          if (opts.decapitate) this.gore.spawnSeveredLimb('head', neckPos, dir, opts.impulse, b.role, thermal)
+          if (decap) this.gore.spawnSeveredLimb('head', neckPos, dir, opts.impulse, b.role, thermal)
         } else {
-          if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.45, true)
-          else this.gore.spray(point, dir, goreIntensity * 1.45, true, electric)
+          // Intact lethal headshot: head remains on the 11-bone ragdoll with a visible entry wound!
+          this.attachPartWound(b.model.head, point, normal, 'head', thermal ? 0.85 : 0.72, thermal)
+          if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.15, true, gibScale)
+          else this.gore.spray(point, dir, goreIntensity * 1.15, true, electric, gibScale)
         }
-        this.sprayExitSplatter(point, dir, 1.05, thermal)
+        if (exitSplatter) this.sprayExitSplatter(point, dir, destroyHead ? 1.1 : 0.6, thermal)
         if (thermal) this.fx.phaserMelt(point)
         else {
-          this.fx.audio.impact('flesh', point, 1.45)
+          this.fx.audio.impact('flesh', point, destroyHead ? 1.45 : 1.15)
           this.fx.audio.play(1380, 320, 0.14, 0.14)
         }
         this.setHitFeedback(
           opts.saber
             ? 'SABER CLEAVE · DECAPITATION'
-            : opts.decapitate
+            : decap
               ? 'VITAL KILL · DECAPITATION'
               : thermal
                 ? 'VITAL KILL · THERMAL HEAD'
-                : opts.graceKill
-                  ? 'VITAL KILL · CRANIAL SHOCK'
-                  : 'VITAL KILL · HEADSHOT',
+                : opts.source === 'arc'
+                  ? 'VITAL KILL · BIO-ARC HEAD'
+                  : opts.graceKill
+                    ? 'VITAL KILL · CRANIAL SHOCK'
+                    : 'VITAL KILL · HEADSHOT',
           true,
           !!opts.graceKill,
           'critical',
         )
       } else {
-        // Center-mass heart/spine vital rupture — shatter any remaining chest plate!
+        // Center-mass heart/spine vital kill — shatter any remaining chest plate!
         if (b.anatomy.plateHp > 0) {
           b.anatomy.plateHp = 0
           plateBrokenOnKill = true
@@ -1442,14 +1508,29 @@ export class Sandbox {
           b.model.plateDamaged.visible = true
           this.fx.armorSpall(point, normal, 22, true)
         }
-        b.anatomy.chestRuptured = true
-        b.model.openChest.visible = true
-        if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.5, true)
-        else this.gore.spray(point, dir, goreIntensity * 1.5, true, electric)
-        this.sprayExitSplatter(point, dir, 1.35, thermal)
+        if (opts.chestRupture) {
+          b.anatomy.chestRuptured = true
+          b.model.openChest.visible = true
+          if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.5, true, gibScale)
+          else this.gore.spray(point, dir, goreIntensity * 1.5, true, electric, gibScale)
+          if (exitSplatter) this.sprayExitSplatter(point, dir, 1.35, thermal)
+        } else {
+          // Intact lethal vitals kill: entry wound decal on chest, torso stays structurally whole!
+          this.attachPartWound(
+            b.model.body,
+            point,
+            normal,
+            'vitals',
+            opts.saber ? 1.35 : thermal ? 1.15 : 0.98,
+            thermal,
+          )
+          if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.15, true, gibScale)
+          else this.gore.spray(point, dir, goreIntensity * 1.1, true, electric, gibScale)
+          if (exitSplatter) this.sprayExitSplatter(point, dir, 0.72, thermal)
+        }
         if (thermal) this.fx.phaserMelt(point)
         else {
-          this.fx.audio.impact('flesh', point, 1.4)
+          this.fx.audio.impact('flesh', point, opts.chestRupture ? 1.4 : 1.12)
           this.fx.audio.play(1120, 260, 0.16, 0.14)
         }
         this.setHitFeedback(
@@ -1459,9 +1540,11 @@ export class Sandbox {
               ? opts.graceKill
                 ? 'VITAL KILL · THERMAL SHOCK'
                 : 'VITAL KILL · THERMAL SEAR'
-              : opts.graceKill
-                ? 'VITAL KILL · CALIBER GRACE'
-                : 'VITAL KILL · HEART CORE',
+              : opts.source === 'arc'
+                ? 'VITAL KILL · BIO-ARC FRY'
+                : opts.graceKill
+                  ? 'VITAL KILL · CALIBER GRACE'
+                  : 'VITAL KILL · HEART CORE',
           true,
           !!opts.graceKill,
           'critical',
@@ -1476,10 +1559,10 @@ export class Sandbox {
         dir,
         impulse: opts.impulse,
         baseVelocity: b.velocity,
-        decapitate: opts.decapitate,
+        decapitate: opts.headTrauma === 'decapitate',
       })
       b.ragdoll.getCenter(b.corpsePos)
-      const heavyKill = opts.decapitate || goreIntensity >= 1.35 || plateBrokenOnKill
+      const heavyKill = headDestroyed || opts.chestRupture || plateBrokenOnKill || opts.impulse >= 7
       this.triggerJuice(heavyKill ? 0.032 : 0.016, heavyKill ? 0.52 : 0.24)
 
       this.recordHitReport(b, zone, {
@@ -1487,6 +1570,8 @@ export class Sandbox {
         grace: !!opts.graceKill,
         armorHit: plateBrokenOnKill,
         armorBroken: plateBrokenOnKill,
+        headDestroyed,
+        chestRuptured: zone === 'vitals' && opts.chestRupture,
       })
 
       // Alert nearby squadmates that a teammate just dropped (head glance, cover shift, radio chirp)
@@ -1516,7 +1601,7 @@ export class Sandbox {
       return
     }
 
-    // --- NON-VITAL HIT: SUPER SOLDIER RESILIENCE (NO BLEEDOUT, INSTANT CLOT / CAUTERIZE, STAGGER, DISMEMBERMENT!) ---
+    // --- NON-VITAL HIT: SUPER SOLDIER RESILIENCE (NO BLEEDOUT, INSTANT CLOT / CAUTERIZE, STAGGER, WEAPON-GATED DISMEMBERMENT) ---
     b.burstLeft = 0
     b.ai.laserTime = 0
     b.ai.needsCover = true
@@ -1536,7 +1621,7 @@ export class Sandbox {
       let armorBroken = false
       if (b.anatomy.plateHp > 0 && localPoint.y > 0.12) {
         armorHit = true
-        b.anatomy.plateHp = Math.max(0, b.anatomy.plateHp - (opts.armorMelt ?? 30))
+        b.anatomy.plateHp = Math.max(0, b.anatomy.plateHp - (opts.armorMelt ?? opts.plateDamage ?? 30))
         armorBroken = b.anatomy.plateHp === 0
         if (armorBroken) {
           b.model.plateIntact.visible = false
@@ -1550,23 +1635,19 @@ export class Sandbox {
         -0.9,
         0.9,
       )
-      b.model.body.updateWorldMatrix(true, false)
-      const localNormal = normal
-        .clone()
-        .transformDirection(this._invMat.copy(b.model.body.matrixWorld).invert())
-        .normalize()
-      this.gore.attachWound(
+      this.attachPartWound(
         b.model.body,
-        localPoint,
-        localNormal,
-        0.95 + Math.min(0.6, opts.gorePower * 0.3),
+        point,
+        normal,
+        'torso',
+        0.9 + Math.min(0.55, opts.gorePower * 0.25),
         thermal,
       )
       if (thermal) {
-        this.gore.thermalSpray(point, dir, goreIntensity * (armorHit ? 0.75 : 1), false)
+        this.gore.thermalSpray(point, dir, goreIntensity * (armorHit ? 0.75 : 1), false, gibScale)
         this.fx.phaserMelt(point)
       } else {
-        this.gore.spray(point, dir, goreIntensity * (armorHit ? 0.65 : 1), false, electric)
+        this.gore.spray(point, dir, goreIntensity * (armorHit ? 0.65 : 1), false, electric, gibScale)
         this.fx.audio.impact(armorHit ? (armorBroken ? 'armorBreak' : 'armor') : 'flesh', point, 0.9)
       }
       this.setHitFeedback(
@@ -1580,7 +1661,9 @@ export class Sandbox {
               : 'ARMOR CHIPPED · CLOTTED'
             : thermal
               ? 'TORSO WOUND · CAUTERIZED'
-              : 'TORSO WOUND · CLOTTED',
+              : opts.source === 'arc'
+                ? 'TORSO SHOCK · CONVULSED'
+                : 'TORSO WOUND · CLOTTED',
         false,
         false,
         armorHit ? 'armor' : 'flesh',
@@ -1591,7 +1674,12 @@ export class Sandbox {
 
     // Limb zone: armR, armL, legR, legL
     const limbDmg = opts.limbDamage * this.archetype.limbDamageMult
-    b.anatomy.limbs[zone] = Math.max(0, b.anatomy.limbs[zone] - limbDmg)
+    if (canSever) {
+      b.anatomy.limbs[zone] = Math.max(0, b.anatomy.limbs[zone] - limbDmg)
+    } else {
+      const floor = Math.min(b.anatomy.limbs[zone], 10)
+      b.anatomy.limbs[zone] = Math.max(floor, b.anatomy.limbs[zone] - limbDmg)
+    }
     const isArm = zone === 'armR' || zone === 'armL'
     if (zone === 'armR') {
       b.anatomy.armKick[0] = 1
@@ -1605,7 +1693,7 @@ export class Sandbox {
       b.anatomy.legBuckle[1] = 1
     }
 
-    if (b.anatomy.limbs[zone] <= 0) {
+    if (canSever && b.anatomy.limbs[zone] <= 0) {
       this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal)
       this.setHitFeedback(
         opts.saber
@@ -1633,32 +1721,36 @@ export class Sandbox {
             : zone === 'legR'
               ? b.model.legs[0]
               : b.model.legs[1]
-      partObj.updateWorldMatrix(true, false)
-      const localNormal = normal
-        .clone()
-        .transformDirection(this._invMat.copy(partObj.matrixWorld).invert())
-        .normalize()
-      this.gore.attachWound(partObj, localPoint, localNormal, 0.85, thermal)
+      this.attachPartWound(partObj, point, normal, zone, 0.85, thermal)
       if (thermal) {
-        this.gore.thermalSpray(point, dir, goreIntensity * 0.9, false)
+        this.gore.thermalSpray(point, dir, goreIntensity * 0.9, false, gibScale)
         this.fx.phaserMelt(point)
       } else {
-        this.gore.spray(point, dir, goreIntensity * 0.9, false, electric)
+        this.gore.spray(point, dir, goreIntensity * 0.9, false, electric, gibScale)
         this.fx.audio.impact('flesh', point, 0.85)
       }
+      const fractured = !canSever && b.anatomy.limbs[zone] <= 15
       this.setHitFeedback(
         thermal
           ? isArm
             ? 'ARM WOUND · CAUTERIZED'
             : 'LEG WOUND · CAUTERIZED'
-          : isArm
-            ? 'ARM WOUND · CLOTTED'
-            : 'LEG WOUND · CLOTTED',
+          : opts.source === 'arc'
+            ? isArm
+              ? 'ARM SHOCK · CONVULSED'
+              : 'LEG SHOCK · CONVULSED'
+            : fractured
+              ? isArm
+                ? 'ARM FRACTURED · CLOTTED'
+                : 'LEG FRACTURED · CLOTTED'
+              : isArm
+                ? 'ARM WOUND · CLOTTED'
+                : 'LEG WOUND · CLOTTED',
         false,
         false,
         'flesh',
       )
-      this.recordHitReport(b, zone)
+      this.recordHitReport(b, zone, { fractured })
     }
   }
 
@@ -1814,9 +1906,14 @@ export class Sandbox {
         const wasAlive = bot.anatomy.alive
         this.applyAnatomicalHit(bot, hit.zone, hit.point, dir, hit.normal, hit.localPoint, {
           limbDamage: gun.limbDamage,
+          limbDismember: gun.limbDismember,
+          headTrauma: gun.headTrauma,
+          chestRupture: gun.chestRupture,
+          armorPen: gun.armorPen,
           stagger: gun.stagger,
           impulse: gun.impulse,
           gorePower: gun.gorePower,
+          gibScale: gun.gibScale,
           graceKill: hit.graceKill,
         })
         this.fx.burst(hit.point, 0x56f4ff, 14, 7)
@@ -1856,11 +1953,17 @@ export class Sandbox {
       return
     }
 
-    // Track multi-pellet shotgun hits per bot so close-range torso bursts trigger combined shock grace!
-    const pelletTorsoHits = new Map<
-      Bot,
-      { count: number; point: Vec; normal: Vec; localPoint: Vec; dir: Vec }
-    >()
+    // Aggregate multi-pellet shotgun hits per bot & zone so close-range blasts shred/rupture while stray/far pellets only wound or kill cleanly!
+    type ShotgunZoneAccum = {
+      count: number
+      minDist: number
+      point: Vec
+      normal: Vec
+      localPoint: Vec
+      dir: Vec
+      graceKill: boolean
+    }
+    const shotgunHits = new Map<Bot, Map<HitZone, ShotgunZoneAccum>>()
 
     for (let p = 0; p < gun.pellets; p++) {
       const dir = baseDir.clone()
@@ -1965,17 +2068,28 @@ export class Sandbox {
         )
         this.triggerJuice(0.036, 0.62)
       } else if (bestBot && bestZoneHit) {
-        if (gun.pellets > 1 && bestZoneHit.zone === 'torso' && bestBot.anatomy.alive) {
-          const rec = pelletTorsoHits.get(bestBot)
-          if (rec) rec.count++
-          else
-            pelletTorsoHits.set(bestBot, {
+        if (gun.pellets > 1) {
+          let byZone = shotgunHits.get(bestBot)
+          if (!byZone) {
+            byZone = new Map()
+            shotgunHits.set(bestBot, byZone)
+          }
+          const rec = byZone.get(bestZoneHit.zone)
+          if (rec) {
+            rec.count++
+            if (bestZoneHit.distance < rec.minDist) rec.minDist = bestZoneHit.distance
+            rec.graceKill = rec.graceKill && bestZoneHit.graceKill
+          } else {
+            byZone.set(bestZoneHit.zone, {
               count: 1,
+              minDist: bestZoneHit.distance,
               point: bestZoneHit.point,
               normal: bestZoneHit.normal,
               localPoint: bestZoneHit.localPoint,
               dir,
+              graceKill: bestZoneHit.graceKill,
             })
+          }
         } else {
           this.applyAnatomicalHit(
             bestBot,
@@ -1986,9 +2100,14 @@ export class Sandbox {
             bestZoneHit.localPoint,
             {
               limbDamage: gun.limbDamage,
+              limbDismember: gun.limbDismember,
+              headTrauma: gun.headTrauma,
+              chestRupture: gun.chestRupture,
+              armorPen: gun.armorPen,
               stagger: gun.stagger,
               impulse: gun.impulse,
               gorePower: gun.gorePower,
+              gibScale: gun.gibScale,
               graceKill: bestZoneHit.graceKill,
               thermal: gun.thermal,
               armorMelt: gun.armorMelt,
@@ -2028,25 +2147,86 @@ export class Sandbox {
       }
     }
 
-    // Resolve shotgun multi-pellet torso convergence (3+ close pellets rupture vitals via combined hydrostatic shock!)
-    for (const [bot, rec] of pelletTorsoHits) {
-      if (!bot.anatomy.alive) continue
-      const ruptured = rec.count >= 3
-      this.applyAnatomicalHit(
-        bot,
-        ruptured ? 'vitals' : 'torso',
-        rec.point,
-        rec.dir,
-        rec.normal,
-        rec.localPoint,
-        {
-          limbDamage: gun.limbDamage * rec.count,
+    // Resolve aggregated shotgun blasts per bot with realistic distance & pellet-concentration falloff!
+    const dismemberRange = gun.dismemberRange ?? 8.5
+    const limbOrder: readonly LimbZone[] = ['armR', 'armL', 'legR', 'legL']
+    for (const [bot, zones] of shotgunHits) {
+      let botMinDist = Infinity
+      for (const rec of zones.values()) if (rec.minDist < botMinDist) botMinDist = rec.minDist
+      const rangeMul =
+        botMinDist <= 6.5 ? 1 : botMinDist <= 12.5 ? T.MathUtils.lerp(1, 0.45, (botMinDist - 6.5) / 6) : 0.35
+
+      // 1. Limbs first so a simultaneous CQB limb-shred + vital kill detaches the limb before spawning the ragdoll.
+      for (const lz of limbOrder) {
+        const rec = zones.get(lz)
+        if (!rec) continue
+        const limbClose = rec.minDist <= dismemberRange
+        const limbCanSever = limbClose || (rec.minDist <= dismemberRange + 2 && rec.count >= 3)
+        this.applyAnatomicalHit(bot, lz, rec.point, rec.dir, rec.normal, rec.localPoint, {
+          limbDamage: gun.limbDamage * rec.count * rangeMul,
+          limbDismember: limbCanSever ? gun.limbDismember : 'none',
+          headTrauma: 'intact',
+          chestRupture: false,
+          armorPen: gun.armorPen,
           stagger: gun.stagger,
-          impulse: gun.impulse * Math.min(1.6, 0.5 + rec.count * 0.3),
-          gorePower: gun.gorePower * (ruptured ? 1.25 : 0.9),
-          graceKill: ruptured,
-        },
-      )
+          impulse: gun.impulse * Math.min(1.45, 0.35 + rec.count * 0.28) * rangeMul,
+          gorePower: gun.gorePower * Math.min(1.35, 0.48 + rec.count * 0.22) * rangeMul,
+          gibScale: limbCanSever ? gun.gibScale * Math.min(1.2, 0.55 + rec.count * 0.25) : 0.2,
+          exitSplatter: limbClose && rec.count >= 2,
+        })
+      }
+
+      // 2. Torso & Vitals (3+ close-range pellets converge to rupture vitals; distant/stray pellets stay intact!).
+      const vitalsRec = zones.get('vitals')
+      const torsoRec = zones.get('torso')
+      const chestCount = (vitalsRec?.count ?? 0) + (torsoRec?.count ?? 0)
+      if (vitalsRec || torsoRec) {
+        const promoted = !vitalsRec && !!torsoRec && torsoRec.count >= 3 && torsoRec.minDist <= dismemberRange
+        const primary = vitalsRec ?? torsoRec!
+        const zone: HitZone = vitalsRec || promoted ? 'vitals' : 'torso'
+        const closeChest = primary.minDist <= dismemberRange
+        const rupture = zone === 'vitals' && chestCount >= 3 && closeChest
+        const armorPen = rupture
+          ? 1.35
+          : zone === 'vitals' && chestCount >= 2 && closeChest
+            ? 1.15
+            : gun.armorPen
+        this.applyAnatomicalHit(bot, zone, primary.point, primary.dir, primary.normal, primary.localPoint, {
+          limbDamage: gun.limbDamage * chestCount * rangeMul,
+          limbDismember: 'none',
+          headTrauma: 'intact',
+          chestRupture: rupture,
+          armorPen,
+          plateDamage: Math.max(8, Math.min(72, Math.round(24 * chestCount * rangeMul))),
+          stagger: gun.stagger,
+          impulse: gun.impulse * Math.min(1.6, 0.45 + chestCount * 0.26) * rangeMul,
+          gorePower: gun.gorePower * (rupture ? 1.2 : 0.72),
+          gibScale: rupture ? gun.gibScale : 0.22,
+          exitSplatter: rupture || (zone === 'vitals' && primary.minDist <= 10),
+          graceKill: promoted || (vitalsRec?.graceKill ?? false),
+        })
+      }
+
+      // 3. Head (concentrated CQB blast pops skull; single stray pellet or distant shot leaves intact headshot!).
+      const headRec = zones.get('head')
+      if (headRec) {
+        const headPop =
+          (headRec.count >= 2 && headRec.minDist <= dismemberRange + 0.5) ||
+          (headRec.count >= 3 && headRec.minDist <= 11.5)
+        this.applyAnatomicalHit(bot, 'head', headRec.point, headRec.dir, headRec.normal, headRec.localPoint, {
+          limbDamage: gun.limbDamage * headRec.count * rangeMul,
+          limbDismember: 'none',
+          headTrauma: headPop ? 'pop' : 'intact',
+          chestRupture: false,
+          armorPen: headPop ? 1.35 : headRec.minDist <= dismemberRange ? 1.05 : gun.armorPen,
+          stagger: gun.stagger,
+          impulse: gun.impulse * Math.min(1.5, 0.4 + headRec.count * 0.3) * rangeMul,
+          gorePower: gun.gorePower * (headPop ? 1.15 : 0.65),
+          gibScale: headPop ? gun.gibScale : 0.2,
+          exitSplatter: headPop || headRec.minDist <= 10,
+          graceKill: headRec.graceKill,
+        })
+      }
     }
 
     this.pitch = Math.min(
@@ -2063,8 +2243,13 @@ export class Sandbox {
     opts: {
       cone?: boolean
       lethalClose?: boolean
-      decapitate?: boolean
-      severLimb?: boolean
+      headTrauma?: HeadTrauma
+      limbDismember?: LimbDismember
+      chestRupture?: boolean
+      armorPen?: number
+      gibScale?: number
+      electric?: boolean
+      source?: string
       color?: number
       stagger?: number
     } = {},
@@ -2076,6 +2261,12 @@ export class Sandbox {
         b.ragdoll.getCenter(b.corpsePos)
       }
     }
+    const limbDismember = opts.limbDismember ?? 'none'
+    const headTrauma = opts.headTrauma ?? 'intact'
+    const chestRupture = !!opts.chestRupture
+    const armorPen = opts.armorPen ?? 1.4
+    const gibScale = opts.gibScale ?? 0.25
+
     for (const item of [...this.bots, ...this.props]) {
       if ('anatomy' in item && !item.anatomy.alive) {
         if (item.ragdoll) {
@@ -2107,10 +2298,10 @@ export class Sandbox {
 
       if ('anatomy' in item) {
         if (!item.anatomy.alive) continue
-        // Determine whether strike hits head/vitals or severs a limb based on vertical aim or close blast!
+        // Determine whether strike hits head/vitals or limbs based on vertical aim, distance, and weapon destruction profile!
         const hitPt = center.clone().add(new V(0, 0.25, 0))
         if (opts.lethalClose && (opts.cone || distance < radius * 0.52)) {
-          const isHead = opts.decapitate && this.pitch > -0.18
+          const isHead = headTrauma === 'decapitate' && this.pitch > -0.18
           this.applyAnatomicalHit(
             item,
             isHead ? 'head' : 'vitals',
@@ -2119,20 +2310,27 @@ export class Sandbox {
             unit.clone().negate(),
             new V(0, 0.28, 0.15),
             {
-              limbDamage: 160,
+              limbDamage: limbDismember === 'none' ? 40 : 150,
+              limbDismember,
+              headTrauma: isHead ? headTrauma : 'intact',
+              chestRupture,
+              armorPen,
               stagger: opts.stagger ?? 0.65,
               impulse: power * 0.85,
-              gorePower: 1.75,
-              decapitate: opts.decapitate,
+              gorePower: isHead || chestRupture ? 1.65 : 1.05,
+              gibScale,
+              exitSplatter: false,
+              electric: opts.electric,
+              source: opts.source,
             },
           )
         } else {
-          // Non-lethal shockwave / glancing cleave: stagger & rip a compromised limb!
+          // Non-lethal shockwave / low blade cleave: blades sever limbs, blunt/electric waves stagger & wound without severing!
           const intactLimbs: LimbZone[] = (['armR', 'armL', 'legR', 'legL'] as LimbZone[]).filter(
             (z) => !item.anatomy.severed[z],
           )
           const targetZone: HitZone =
-            opts.severLimb && intactLimbs.length
+            limbDismember !== 'none' && intactLimbs.length
               ? intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
               : 'torso'
           this.applyAnatomicalHit(
@@ -2143,10 +2341,18 @@ export class Sandbox {
             unit.clone().negate(),
             new V(0, 0.05, 0.16),
             {
-              limbDamage: opts.severLimb ? 120 : 60,
+              limbDamage: limbDismember !== 'none' ? 140 : 38,
+              limbDismember,
+              headTrauma: 'intact',
+              chestRupture: false,
+              armorPen,
               stagger: opts.stagger ?? 0.6,
               impulse: power * 0.7,
-              gorePower: 1.25,
+              gorePower: limbDismember !== 'none' ? 1.25 : 0.85,
+              gibScale,
+              exitSplatter: false,
+              electric: opts.electric,
+              source: opts.source,
             },
           )
         }
@@ -2253,10 +2459,15 @@ export class Sandbox {
         const zone: HitZone = rush && hit.zone === 'torso' ? 'vitals' : hit.zone
         this.applyAnatomicalHit(b, zone, hit.point, dir, hit.normal, hit.localPoint, {
           limbDamage: 180,
+          limbDismember: 'instant',
+          headTrauma: zone === 'head' ? 'decapitate' : 'intact',
+          chestRupture: false,
+          armorPen: 2.5,
           stagger: 0.65,
           impulse: rush ? 11.5 : 7.8,
-          gorePower: 2.1,
-          decapitate: zone === 'head',
+          gorePower: 1.85,
+          gibScale: 0.65,
+          exitSplatter: false,
           thermal: true,
           saber: true,
         })
@@ -2295,7 +2506,11 @@ export class Sandbox {
       this.strikeArea(this.eye, rush ? 4.3 : 3.5, rush ? 16 : 12, {
         cone: true,
         lethalClose: true,
-        severLimb: true,
+        headTrauma: 'intact',
+        limbDismember: 'none',
+        chestRupture: false,
+        armorPen: 1.6,
+        gibScale: 0.15,
         color: 0xffaa2c,
         stagger: 0.75,
       })
@@ -2306,13 +2521,16 @@ export class Sandbox {
     this.attack = isKatana ? 0.34 : 0.44
     this.swing = 0.38
     const reach = isKatana ? 3.9 : 3.46
-    // High aim / rush cleaves head or heart vitals; low aim cleaves limbs!
+    // High aim / rush cleanly decapitates or cuts heart vitals; low aim severs limbs!
     const aimLow = !rush && this.pitch < -0.35
     this.strikeArea(this.eye, reach, rush ? 11 : 7.5, {
       cone: true,
       lethalClose: !aimLow,
-      decapitate: rush || this.pitch > -0.15,
-      severLimb: true,
+      headTrauma: rush || this.pitch > -0.15 ? 'decapitate' : 'intact',
+      limbDismember: 'instant',
+      chestRupture: false,
+      armorPen: 1.6,
+      gibScale: 0.55,
       color: isKatana ? 0xff4662 : 0x73faff,
       stagger: 0.5,
     })
@@ -2369,7 +2587,13 @@ export class Sandbox {
         this.strikeArea(this.eye, sig === 'breacher' ? 6.8 : 6, sig === 'breacher' ? 18 : 14, {
           cone: false,
           lethalClose: sig === 'breacher',
-          severLimb: true,
+          headTrauma: 'intact',
+          limbDismember: 'none',
+          chestRupture: false,
+          armorPen: sig === 'breacher' ? 1.5 : 1.3,
+          gibScale: sig === 'breacher' ? 0.15 : 0,
+          electric: sig === 'arc',
+          source: sig === 'arc' ? 'arc' : undefined,
           color: sig === 'breacher' ? 0xffa629 : 0x22ddff,
           stagger: 0.8,
         })
@@ -2577,7 +2801,9 @@ export class Sandbox {
       if (dist > 5.0) continue
       const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
       if (intercepted || b.body !== gr.owner) {
+        const epicenter = dist < (intercepted ? 2.4 : 1.7)
         const lethal = dist < (intercepted ? 3.2 : 2.2)
+        const innerBlast = dist < (intercepted ? 3.5 : 2.7)
         const intactLimbs: LimbZone[] = (['armR', 'armL', 'legR', 'legL'] as LimbZone[]).filter(
           (z) => !b.anatomy.severed[z],
         )
@@ -2587,10 +2813,22 @@ export class Sandbox {
             ? intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
             : 'torso'
         this.applyAnatomicalHit(b, zone, bPos, unit, unit.clone().negate(), new V(0, 0.2, 0.14), {
-          limbDamage: intercepted ? 130 : 85,
+          limbDamage: epicenter ? 140 : innerBlast ? (intercepted ? 115 : 65) : 35,
+          limbDismember: epicenter
+            ? 'instant'
+            : innerBlast
+              ? intercepted
+                ? 'instant'
+                : 'sustained'
+              : 'none',
+          headTrauma: epicenter ? 'pop' : 'intact',
+          chestRupture: epicenter,
+          armorPen: epicenter ? 1.6 : lethal ? 1.35 : 0.9,
           stagger: 0.75,
           impulse: (1 - dist / 5.5) * 11,
-          gorePower: intercepted ? 1.7 : 1.35,
+          gorePower: epicenter ? 1.75 : lethal ? 1.2 : 0.9,
+          gibScale: epicenter ? 1.15 : innerBlast ? 0.55 : 0.22,
+          exitSplatter: epicenter,
         })
       }
     }
@@ -3515,26 +3753,59 @@ export class Sandbox {
         pos.addScaledVector(dir, Math.max(0, hit.timeOfImpact - 0.08))
         this.fx.burst(pos, s.owner ? 0xff4416 : 0x26dcff, 24, 6)
         if (!s.owner) {
-          // Player Arc Bolt: direct head/chest impact fries vitals; splash severs limbs & staggers!
           const directBot = this.bots.find((b) => b.body === hit.collider.parent())
-          if (directBot && directBot.anatomy.alive) {
+          if (s.electric) {
+            // Player Arc Bolt: direct impact fries vitals cleanly; splash convulses & staggers (zero dismemberment!)
+            if (directBot && directBot.anatomy.alive) {
+              const relY = pos.y - (directBot.body.translation().y - 0.99 - stanceDrop(directBot.anatomy))
+              const zone: HitZone = relY > 1.52 ? 'head' : relY > 1.05 ? 'vitals' : 'legR'
+              this.applyAnatomicalHit(directBot, zone, pos, dir, dir.clone().negate(), new V(0, 0.25, 0.16), {
+                limbDamage: 42,
+                limbDismember: 'none',
+                headTrauma: 'intact',
+                chestRupture: false,
+                armorPen: 1.3,
+                stagger: 0.72,
+                impulse: 6.5,
+                gorePower: 1.1,
+                gibScale: 0,
+                exitSplatter: false,
+                electric: true,
+                source: 'arc',
+              })
+            }
+            this.strikeArea(pos, 3.2, 8.5, {
+              cone: false,
+              lethalClose: false,
+              headTrauma: 'intact',
+              limbDismember: 'none',
+              chestRupture: false,
+              armorPen: 1.2,
+              gibScale: 0,
+              electric: true,
+              source: 'arc',
+              color: 0x3cf4ff,
+              stagger: 0.65,
+            })
+            this.fx.audio.play(150, 22, 0.46, 0.25)
+          } else if (directBot && directBot.anatomy.alive) {
+            // Deflected enemy rifle/marksman bullet: crisp single-target ballistic impact, no AOE dismemberment!
             const relY = pos.y - (directBot.body.translation().y - 0.99 - stanceDrop(directBot.anatomy))
             const zone: HitZone = relY > 1.52 ? 'head' : relY > 1.05 ? 'vitals' : 'legR'
+            const isSniper = (s.damage ?? 14) >= 20
             this.applyAnatomicalHit(directBot, zone, pos, dir, dir.clone().negate(), new V(0, 0.25, 0.16), {
-              limbDamage: 120,
-              stagger: 0.65,
-              impulse: 8.5,
-              gorePower: 1.5,
+              limbDamage: isSniper ? 48 : 34,
+              limbDismember: 'none',
+              headTrauma: 'intact',
+              chestRupture: false,
+              armorPen: isSniper ? 1.4 : 0.9,
+              stagger: isSniper ? 0.45 : 0.26,
+              impulse: isSniper ? 5.2 : 2.4,
+              gorePower: isSniper ? 1.1 : 0.85,
+              gibScale: isSniper ? 0.32 : 0.18,
+              exitSplatter: isSniper,
             })
           }
-          this.strikeArea(pos, 3.2, 10, {
-            cone: false,
-            lethalClose: false,
-            severLimb: true,
-            color: 0x3cf4ff,
-            stagger: 0.55,
-          })
-          this.fx.audio.play(150, 22, 0.46, 0.25)
           s.obj.visible = false
           continue
         } else if (hit.collider === this.capsule) {
@@ -3736,10 +4007,16 @@ export class Sandbox {
           vel.clone().negate().normalize(),
           new V(0, 0.25, 0.16),
           {
-            limbDamage: 140,
+            limbDamage: 45,
+            limbDismember: 'none',
+            headTrauma: 'intact',
+            chestRupture: false,
+            armorPen: 1.5,
             stagger: 0.8,
             impulse: vel.length() * 0.35,
-            gorePower: 1.65,
+            gorePower: 0.7,
+            gibScale: 0.1,
+            exitSplatter: false,
           },
         )
         p.thrown = 0

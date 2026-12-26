@@ -41,7 +41,8 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     run(50)
     const landed = g.grounded
 
-    // 2. Non-vital ARM shots: wound, instant clot, stagger, sever on 2nd shot — ZERO bleedout, stays ALIVE!
+    // 2. Non-vital ARM shots: 5.56mm VX-07 wounds, clots, staggers & fractures WITHOUT severing;
+    //    K-50 .50 BMG severs armR cleanly, drawing backup left sidearm — ZERO bleedout, stays ALIVE!
     setup(9)
     // Bot faces player (+Z), so bot's right arm (armR, s=-1) sits at x = -0.36, y ~= 1.25
     aim(new V(-0.36, 1.26, 5.3))
@@ -52,8 +53,18 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     const armWoundClots = g.bots[0].anatomy.clotCount
     const armWoundHp = g.bots[0].anatomy.limbs.armR
     const armWoundStagger = g.bots[0].anatomy.stagger > 0
-    // Let attack cooldown finish & fire 2nd shot into the same arm to sever it
-    run(10)
+    // Fire 3 more 5.56mm rounds into the same arm — wounds & fractures to floor without blowing the arm off!
+    for (let s = 0; s < 3; s++) {
+      run(10)
+      aim(new V(-0.36, 1.26, 5.3))
+      g.key('Fire')
+      run(1)
+      g.release()
+    }
+    const carbineDidNotSeverArm = !g.bots[0].anatomy.severed.armR && g.bots[0].model.arms[0].visible
+    // Switch to .50 BMG K-50 Kodiak to blow armR cleanly off!
+    g.select(1)
+    run(16)
     aim(new V(-0.36, 1.26, 5.3))
     g.key('Fire')
     run(1)
@@ -102,17 +113,26 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     const heavyOffCenterGrace = g.hitGrace
     const heavyChestRuptured = g.bots[0].anatomy.chestRuptured && g.bots[0].model.openChest.visible
 
-    // 5. Instant Headshot Vital Kill + Auto-Respawn restoration
+    // 5. Instant Headshot Vital Kill: VX-07 leaves head intact (11-bone ragdoll), K-50 pops head + Auto-Respawn restoration
     setup(10)
     aim(new V(0, 1.78, 4.3))
     g.key('Fire')
     run(1)
     g.release()
     const headshotKills = g.kills
-    const headPopped = !g.bots[0].anatomy.headIntact
+    const carbineHeadIntact = g.bots[0].anatomy.headIntact && g.bots[0].ragdoll?.bones.size === 11
     run(470) // Wait for corpse duration & respawn
     const respawnedAlive =
       g.bots[0].anatomy.alive && g.bots[0].anatomy.headIntact && !g.bots[0].anatomy.severed.armR
+
+    setup(10)
+    g.select(1) // K-50 .50 BMG pops head!
+    run(16)
+    aim(new V(0, 1.78, 4.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const headPopped = !g.bots[0].anatomy.headIntact && g.bots[0].ragdoll?.bones.size === 10
 
     // 6. SG-12 12-Gauge Shotgun close-range center-mass kill
     setup(4.5)
@@ -232,6 +252,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
       armWoundClots,
       armWoundHp,
       armWoundStagger,
+      carbineDidNotSeverArm,
       armSevered,
       armMeshHidden,
       armStumpShown,
@@ -246,6 +267,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
       heavyOffCenterGrace,
       heavyChestRuptured,
       headshotKills,
+      carbineHeadIntact,
       headPopped,
       respawnedAlive,
       shotgunKill,
@@ -278,6 +300,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     armWoundAlive: true,
     armWoundClots: 1,
     armWoundStagger: true,
+    carbineDidNotSeverArm: true,
     armSevered: true,
     armMeshHidden: true,
     armStumpShown: true,
@@ -290,6 +313,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     heavyOffCenterGrace: true,
     heavyChestRuptured: true,
     headshotKills: 1,
+    carbineHeadIntact: true,
     headPopped: true,
     respawnedAlive: true,
     shotgunKill: true,
@@ -636,7 +660,8 @@ test('soldier archetypes, ballistic armor plates, helmet deflection, and equipme
       damagedVisual: !g.bots[0].model.plateIntact.visible && g.bots[0].model.plateDamaged.visible,
     }
     shoot(new V(0, 1.37, 5.3))
-    const heavyPlateShot3Kill = !g.bots[0].anatomy.alive && g.bots[0].anatomy.chestRuptured
+    const heavyPlateShot3Kill =
+      !g.bots[0].anatomy.alive && !g.bots[0].anatomy.chestRuptured && !g.bots[0].model.openChest.visible
 
     // 4. .50 BMG K-50 Kodiak punches straight through Heavy Breacher's intact helmet & chest plate in 1 shot!
     g.rebuildSquad('heavy')
@@ -645,7 +670,8 @@ test('soldier archetypes, ballistic armor plates, helmet deflection, and equipme
     g.select(1) // K-50 .50 Cal
     run(16)
     shoot(new V(0, 1.37, 5.3))
-    const k50PiercedPlateKill = !g.bots[0].anatomy.alive && g.bots[0].anatomy.plateHp === 0
+    const k50PiercedPlateKill =
+      !g.bots[0].anatomy.alive && g.bots[0].anatomy.plateHp === 0 && g.bots[0].anatomy.chestRuptured
 
     g.rebuildSquad('heavy')
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
@@ -1436,10 +1462,11 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
     g.key('Fire')
     run(1)
     g.release()
-    const phaserPulse3Kill = !g.bots[0].anatomy.alive && g.bots[0].thermalDeath
+    const phaserPulse3Kill =
+      !g.bots[0].anatomy.alive && g.bots[0].thermalDeath && !g.bots[0].anatomy.chestRuptured
     const phaserPulse3Callout = g.hitCallout
 
-    // Non-vital limb cauterization & seared sever on Recon (no bleedout!)
+    // Non-vital limb cauterization (1-3 pulses stay intact) & sustained burn-through sever on 4th pulse (no bleedout!)
     g.rebuildSquad('recon')
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(5)
@@ -1451,11 +1478,14 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
     run(1)
     g.release()
     const phaserLimbWoundCallout = g.hitCallout
-    run(8)
-    aim(new V(-0.36, 1.26, 6.3))
-    g.key('Fire')
-    run(1)
-    g.release()
+    for (let s = 0; s < 2; s++) {
+      run(8)
+      aim(new V(-0.36, 1.26, 6.3))
+      g.key('Fire')
+      run(1)
+      g.release()
+    }
+    const phaser3PulsesStillIntact = !g.bots[0].anatomy.severed.armR && g.bots[0].anatomy.alive
     run(8)
     aim(new V(-0.36, 1.26, 6.3))
     g.key('Fire')
@@ -1570,6 +1600,7 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
       phaserPulse3Kill,
       phaserPulse3Callout,
       phaserLimbWoundCallout,
+      phaser3PulsesStillIntact,
       phaserLimbSevered,
       phaserLimbSeverCallout,
       saberKit,
@@ -1608,6 +1639,7 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
     phaserPulse2Alive: true,
     phaserPulse2Plate: 0,
     phaserPulse3Kill: true,
+    phaser3PulsesStillIntact: true,
     phaserLimbSevered: true,
     saberKit: 6,
     saberArmSevered: true,
@@ -2115,4 +2147,295 @@ test('modern realism overhaul: PBR normal/roughness maps, pooled smoke & decals,
   expect(results.peakLandingDip).toBeGreaterThan(0.06)
   expect(results.landingDipSettled).toBeLessThan(0.02)
   expect(results.peakSuppression).toBeGreaterThan(0.35)
+})
+
+test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs distant buckshot, thermal/arc/blunt trauma, and post-mortem fidelity', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const anatomyUrl = '/src/anatomy.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const { raycastAnatomy }: typeof import('../src/anatomy') = await import(anatomyUrl)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function shoot(target: InstanceType<typeof V>, waitTicks = 10) {
+      aim(target)
+      g.key('Fire')
+      run(1)
+      g.release()
+      run(waitTicks)
+    }
+    function moveToSeeZone(bot: (typeof g.bots)[0], targetPt: InstanceType<typeof V>, wantZone: string) {
+      bot.model.root.updateMatrixWorld(true)
+      for (const dist of [1.5, 2.2, 0.95]) {
+        for (let k = 0; k < 16; k++) {
+          const ang = (k / 16) * Math.PI * 2
+          g.player.setTranslation(
+            new V(targetPt.x + Math.cos(ang) * dist, 0.93, targetPt.z + Math.sin(ang) * dist),
+            true,
+          )
+          g.look()
+          aim(targetPt)
+          const d = targetPt.clone().sub(g.eye).normalize()
+          const h = raycastAnatomy(
+            g.eye,
+            d,
+            20,
+            bot.model,
+            bot.anatomy,
+            g.effectiveVitalGrace(),
+            g.effectiveHeadGrace(),
+            g.currentFirearm().penetratesLimb,
+            true,
+          )
+          if (h?.zone === wantZone && !g.ray(g.eye, d, h.distance)) return true
+        }
+      }
+      return false
+    }
+
+    // 1. VX-07 (5.56mm) NEVER blows limbs/heads off or ruptures chests — even on Juggernaut with max gore slider (2.0)!
+    g.rebuildSquad('recon')
+    g.reset()
+    g.setArchetype('juggernaut', true)
+    g.settings.gore = 2.0
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(0) // VX-07
+    run(16)
+    for (let i = 0; i < 5; i++) shoot(new V(-0.36, 1.26, 6.3), 8)
+    const vxArmFracturedNotSevered =
+      g.bots[0].anatomy.alive &&
+      !g.bots[0].anatomy.severed.armR &&
+      g.bots[0].anatomy.limbs.armR === 10 &&
+      g.dismemberments === 0 &&
+      g.hitCallout.includes('FRACTURED')
+
+    const headChildrenBefore = g.bots[0].model.head.children.length
+    shoot(new V(0, 1.78, 6.3), 10)
+    const vxHeadshotIntactWithWound =
+      !g.bots[0].anatomy.alive &&
+      g.bots[0].anatomy.headIntact &&
+      g.bots[0].ragdoll?.bones.size === 11 &&
+      g.bots[0].model.head.children.length === headChildrenBefore + 1
+
+    // Post-mortem VX-07 shots to corpse arm & head jolt ragdoll without severing arm or popping head!
+    run(90)
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const corpseArmPt = new V(0, -0.22, 0).applyMatrix4(g.bots[0].model.arms[0].matrixWorld)
+    moveToSeeZone(g.bots[0], corpseArmPt, 'armR')
+    for (let i = 0; i < 3; i++) shoot(corpseArmPt, 8)
+    const vxCorpseArmStillIntact = !g.bots[0].anatomy.severed.armR
+    const corpseHeadPt = new V(0, 0.19, 0.03).applyMatrix4(g.bots[0].model.head.matrixWorld)
+    moveToSeeZone(g.bots[0], corpseHeadPt, 'head')
+    shoot(corpseHeadPt, 8)
+    const vxCorpseHeadStillIntact = g.bots[0].anatomy.headIntact
+
+    // VX-07 heart-core kill leaves chest intact with entry wound (no openChest ribcage!)
+    g.reset()
+    g.setArchetype('vanguard', true)
+    g.settings.gore = 1.3
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(0)
+    run(16)
+    const bodyChildrenBefore = g.bots[0].model.body.children.length
+    shoot(new V(0, 1.37, 6.3), 10)
+    const vxHeartKillIntactChest =
+      !g.bots[0].anatomy.alive &&
+      !g.bots[0].anatomy.chestRuptured &&
+      !g.bots[0].model.openChest.visible &&
+      g.bots[0].model.body.children.length === bodyChildrenBefore + 1
+
+    // 2. SG-12 (12-Gauge Shotgun): devastating CQB dismemberment/head-pop/chest-rupture vs. intact wounds/kills at long range!
+    // 2a. CQB (4.5m): arm shreds off in 1-2 blasts, head pops, center-mass ruptures chest!
+    g.rebuildSquad('recon')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 9.8), true)
+    run(5)
+    g.select(2) // SG-12
+    run(16)
+    shoot(new V(-0.36, 1.26, 9.8), 42)
+    if (!g.bots[0].anatomy.severed.armR) shoot(new V(-0.36, 1.26, 9.8), 42)
+    const sgCqbArmSevered = g.bots[0].anatomy.severed.armR && g.bots[0].anatomy.alive
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const cqbHeadPt = new V(0, 0.19, 0.03).applyMatrix4(g.bots[0].model.head.matrixWorld)
+    shoot(cqbHeadPt, 10)
+    const sgCqbHeadPopped = !g.bots[0].anatomy.alive && !g.bots[0].anatomy.headIntact
+
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 9.8), true)
+    run(5)
+    g.select(2)
+    run(16)
+    shoot(new V(0, 1.37, 9.8), 10)
+    const sgCqbChestRuptured = !g.bots[0].anatomy.alive && g.bots[0].anatomy.chestRuptured
+
+    // 2b. Long range (16m): 1 stray center pellet on Rifleman head kills cleanly with head INTACT!
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, -1.7), true)
+    run(5)
+    g.select(2)
+    run(16)
+    shoot(new V(0, 1.78, -1.7), 10)
+    const sgFarHeadshotIntact = !g.bots[0].anatomy.alive && g.bots[0].anatomy.headIntact
+
+    // 2c. Long range (15m): repeated arm blasts wound & clot WITHOUT severing the arm (and stray chest pellets are stopped by vest)!
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, -0.7), true)
+    run(5)
+    g.select(2)
+    run(16)
+    for (let i = 0; i < 3; i++) {
+      g.bots[0].model.root.updateMatrixWorld(true)
+      const armWorld = new V(0, -0.22, 0.06).applyMatrix4(g.bots[0].model.arms[0].matrixWorld)
+      shoot(armWorld, 42)
+    }
+    const sgFarArmNotSevered =
+      g.bots[0].anatomy.alive && !g.bots[0].anatomy.severed.armR && g.bots[0].anatomy.limbs.armR < 100
+
+    // 2d. Long range (16m): single stray buckshot pellet deflects off Heavy Breacher's helmet instead of popping it!
+    g.rebuildSquad('heavy')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, -1.7), true)
+    run(5)
+    g.select(2)
+    run(16)
+    shoot(new V(0, 1.78, -1.7), 10)
+    const sgFarHeavyHelmetDeflected = g.bots[0].anatomy.alive && (g.lastHit?.helmetDeflected ?? false)
+
+    // 3. X-4 Phaser: thermal headshot leaves charred INTACT head (11-bone ragdoll, no head-pop)!
+    g.rebuildSquad('recon')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(5) // X-4 Phaser
+    run(16)
+    shoot(new V(0, 1.78, 6.3), 10)
+    const phaserHeadshotIntact =
+      !g.bots[0].anatomy.alive &&
+      g.bots[0].thermalDeath &&
+      g.bots[0].anatomy.headIntact &&
+      g.bots[0].ragdoll?.bones.size === 11
+
+    // 4. Arc Conduit (Bio-Arc Bolt + Arc Nova): kills & convulses cleanly with ZERO dismemberment / head-pop / chest-rupture!
+    g.rebuildSquad('recon')
+    g.reset()
+    g.setArchetype('arc', true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 10.3), true)
+    g.bots[1].body.setTranslation(new V(1.6, 0.99, 10.3), true)
+    run(5)
+    g.select(3) // Arc Conduit
+    run(16)
+    g.key('AltFire') // Arc Nova 6m electric wave
+    run(3)
+    g.release()
+    const arcNovaNoDismember =
+      g.dismemberments === 0 &&
+      g.bots[0].anatomy.electrified > 0 &&
+      !g.bots[0].anatomy.severed.armR &&
+      !g.bots[0].anatomy.severed.legR
+
+    run(55)
+    aim(new V(0, 1.78, 10.3))
+    g.key('Fire') // Bio-Arc Bolt direct headshot
+    run(1)
+    g.release()
+    run(18)
+    const arcBoltCleanKill =
+      !g.bots[0].anatomy.alive &&
+      g.bots[0].anatomy.headIntact &&
+      !g.bots[0].anatomy.chestRuptured &&
+      g.dismemberments === 0
+
+    // 5. Titan Shock Fist (Juggernaut blunt ram & Seismic Slam): kills/staggers with ZERO limb dismemberment or head-pop!
+    g.rebuildSquad('recon')
+    g.reset()
+    g.setArchetype('juggernaut', true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 11.8), true) // Close (2.5m -> lethal punch)
+    g.bots[1].body.setTranslation(new V(0, 0.99, 9.0), true) // Outer slam wave (5.3m -> non-lethal stagger)
+    run(5)
+    g.select(3) // Titan Shock Fist
+    run(16)
+    g.key('AltFire') // Seismic Slam
+    run(3)
+    g.release()
+    const breacherNoDismember =
+      !g.bots[0].anatomy.alive &&
+      g.bots[0].anatomy.headIntact &&
+      !g.bots[0].anatomy.chestRuptured &&
+      g.bots[1].anatomy.alive &&
+      g.bots[1].anatomy.stagger > 0 &&
+      g.dismemberments === 0
+
+    // 6. Solaris Lightsaber chest cleave kills cleanly with thermal scorch wound (no bloody red openChest!)
+    g.rebuildSquad('recon')
+    g.reset()
+    g.setArchetype('vanguard', true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 11.8), true)
+    run(5)
+    g.select(6) // Solaris Lightsaber
+    run(16)
+    shoot(new V(0, 1.37, 11.8), 10)
+    const saberHeartCleanThermal =
+      !g.bots[0].anatomy.alive &&
+      g.bots[0].thermalDeath &&
+      !g.bots[0].anatomy.chestRuptured &&
+      !g.bots[0].model.openChest.visible
+
+    return {
+      vxArmFracturedNotSevered,
+      vxHeadshotIntactWithWound,
+      vxCorpseArmStillIntact,
+      vxCorpseHeadStillIntact,
+      vxHeartKillIntactChest,
+      sgCqbArmSevered,
+      sgCqbHeadPopped,
+      sgCqbChestRuptured,
+      sgFarHeadshotIntact,
+      sgFarArmNotSevered,
+      sgFarHeavyHelmetDeflected,
+      phaserHeadshotIntact,
+      arcNovaNoDismember,
+      arcBoltCleanKill,
+      breacherNoDismember,
+      saberHeartCleanThermal,
+    }
+  })
+
+  expect(results).toEqual({
+    vxArmFracturedNotSevered: true,
+    vxHeadshotIntactWithWound: true,
+    vxCorpseArmStillIntact: true,
+    vxCorpseHeadStillIntact: true,
+    vxHeartKillIntactChest: true,
+    sgCqbArmSevered: true,
+    sgCqbHeadPopped: true,
+    sgCqbChestRuptured: true,
+    sgFarHeadshotIntact: true,
+    sgFarArmNotSevered: true,
+    sgFarHeavyHelmetDeflected: true,
+    phaserHeadshotIntact: true,
+    arcNovaNoDismember: true,
+    arcBoltCleanKill: true,
+    breacherNoDismember: true,
+    saberHeartCleanThermal: true,
+  })
 })

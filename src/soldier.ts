@@ -11,7 +11,7 @@ export type RoleSpec = {
   label: string
   plateMax: number
   helmetMax: number
-  // Minimum firearm gorePower that punches straight through intact chest armor plate into heart vitals
+  // Minimum weapon armorPen that punches straight through intact chest armor plate into heart vitals
   platePenThreshold: number
   speedMul: number
   fireCooldown: [number, number]
@@ -62,7 +62,7 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     label: 'HEAVY BREACHER',
     plateMax: 95,
     helmetMax: 45,
-    // Level IV ceramic plate stops 5.56mm (0.9) center-mass until shattered; .50 BMG (1.85) & 12ga (1.45) punch through!
+    // Level IV ceramic plate stops 5.56mm (0.9) and distant buckshot until shattered; .50 BMG (1.9) & close 12ga blasts punch through!
     platePenThreshold: 1.2,
     speedMul: 0.85,
     fireCooldown: [1.85, 1.15],

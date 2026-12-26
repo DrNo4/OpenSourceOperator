@@ -493,7 +493,11 @@ export class Hud {
     const suffix = rep.lethal
       ? rep.grace
         ? 'CALIBER GRACE'
-        : 'VITAL KILL'
+        : rep.headDestroyed
+          ? 'HEAD DESTROYED'
+          : rep.chestRuptured
+            ? 'CHEST RUPTURED'
+            : 'VITAL KILL'
       : rep.helmetDeflected
         ? 'HELMET DEFLECT'
         : rep.armorBroken
@@ -502,7 +506,9 @@ export class Hud {
             ? 'ARMOR HIT'
             : rep.severed
               ? 'SEVERED'
-              : 'CLOTTED'
+              : rep.fractured
+                ? 'FRACTURED'
+                : 'CLOTTED'
     const detailText = `${zoneName(rep.zone)}  ·  ${suffix}`
     if (detailText !== this.lastHitDetail) this.hitDetailEl.textContent = this.lastHitDetail = detailText
     const detailCls = rep.lethal ? 'lethal' : rep.armorHit || rep.helmetDeflected ? 'armor' : ''
