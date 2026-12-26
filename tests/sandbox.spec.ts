@@ -2589,8 +2589,16 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
       step(() => a.bodyImpact('sand', 'limb', 0.65, false, new V(1, 0.2, 10)))
       step(() => a.playerHurt(true, false, new V(0, 1.5, 9)))
       step(() => a.saberIgnite())
+      step(() => a.saberGuard(true))
       step(() => a.saberSwing(0))
+      step(() => a.saberSwing('heavy'))
+      step(() => a.saberSwing('rush'))
+      step(() => a.saberFlourish())
+      step(() => a.saberDeflect(new V(0, 1.5, 13), true, true))
+      step(() => a.saberCleave(new V(0, 1.4, 12.5), 'decap'))
+      step(() => a.saberEnvBurn(new V(1, 1.2, 12), 'metal'))
       step(() => a.saberClash(new V(0, 1.5, 13)))
+      step(() => a.saberRetract())
       step(() => a.bladeSlash(true, true))
       step(() => a.bladeDeflect(new V(0, 1.5, 13), true))
       step(() => a.breacherPunch(true))
@@ -2906,4 +2914,336 @@ test('realistic ragdoll physics: caliber momentum, off-center torque, sprint car
 
   expect(results.thermalSpeed0).toBeLessThan(1.0)
   expect(results.arcSettled).toBe(true)
+})
+
+test('Solaris Lightsaber perfection: SmoothSwing physical DSP audio, ignition/retract kinematics, 3-beat combo, R flourish, molten scorching & Perfect Deflect', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const audioResults = await page.evaluate(async () => {
+    const audioUrl = '/src/audio.ts'
+    const dspUrl = '/src/audioDsp.ts'
+    const artUrl = '/src/art.ts'
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+    const { buildSaberHumBuffers }: typeof import('../src/audioDsp') = await import(dspUrl)
+    const { V }: typeof import('../src/art') = await import(artUrl)
+    const SR = 44100
+
+    // 1. Verify seamless SmoothSwing stereo loop buffers have zero NaN and tiny wrap boundary jumps
+    const probeCtx = new OfflineAudioContext(2, SR, SR)
+    const hums = buildSaberHumBuffers(probeCtx)
+    const loopsClean = Object.values(hums).every((buf) => {
+      const d = buf.getChannelData(0)
+      const jump = Math.abs(d[0] - d[d.length - 1])
+      return buf.numberOfChannels === 2 && Number.isFinite(jump) && jump < 0.12
+    })
+
+    async function measure(durSec: number, fn: (a: InstanceType<typeof AudioFX>) => void) {
+      const ctx = new OfflineAudioContext(2, Math.ceil(SR * durSec), SR)
+      const a = new AudioFX()
+      a.volume = 0.85
+      a.start(ctx)
+      a.setListener(new V(0, 1.6, 14), new V(1, 0, 0))
+      fn(a)
+      const buf = await ctx.startRendering()
+      const L = buf.getChannelData(0)
+      const R = buf.getChannelData(1)
+      let peak = 0
+      let clipped = 0
+      let nonFinite = 0
+      let sum = 0
+      let sumEarlyL = 0
+      let sumEarlyR = 0
+      let sumLateL = 0
+      let sumLateR = 0
+      let zc = 0
+      const mid = Math.floor(L.length * 0.45)
+      for (let i = 0; i < L.length; i++) {
+        const l = L[i]
+        const r = R[i]
+        if (!Number.isFinite(l) || !Number.isFinite(r)) {
+          nonFinite++
+          continue
+        }
+        const m = Math.max(Math.abs(l), Math.abs(r))
+        if (m > peak) peak = m
+        if (m >= 0.995) clipped++
+        sum += 0.5 * (l * l + r * r)
+        if (i < mid) {
+          sumEarlyL += l * l
+          sumEarlyR += r * r
+        } else {
+          sumLateL += l * l
+          sumLateR += r * r
+        }
+        if (i > 0 && ((L[i - 1] >= 0 && l < 0) || (L[i - 1] < 0 && l >= 0))) zc++
+      }
+      return {
+        peak,
+        clipped,
+        nonFinite,
+        rms: Math.sqrt(sum / L.length),
+        earlyBal: Math.sqrt(sumEarlyR / Math.max(1, mid)) - Math.sqrt(sumEarlyL / Math.max(1, mid)),
+        lateBal:
+          Math.sqrt(sumLateR / Math.max(1, L.length - mid)) -
+          Math.sqrt(sumLateL / Math.max(1, L.length - mid)),
+        zcrHz: zc / (2 * (L.length / SR)),
+      }
+    }
+
+    // 2. Measure every lightsaber one-shot SFX family
+    const ignite = await measure(1.2, (a) => a.saberIgnite())
+    const retract = await measure(0.8, (a) => a.saberRetract())
+    const swFore = await measure(0.65, (a) => a.saberSwing('forehand', { panDir: 1 }))
+    const swBack = await measure(0.65, (a) => a.saberSwing('backhand', { panDir: -1 }))
+    const swHeavy = await measure(0.75, (a) => a.saberSwing('heavy', { panDir: 1 }))
+    const swRush = await measure(0.8, (a) => a.saberSwing('rush', { panDir: 1 }))
+    const swFlourish = await measure(0.95, (a) => a.saberFlourish())
+    const defStd = await measure(0.55, (a) => a.saberDeflect(new V(0, 1.5, 13), false, false))
+    const defPerf = await measure(0.7, (a) => a.saberDeflect(new V(0, 1.5, 13), true, true))
+    const clvFlesh = await measure(0.6, (a) => a.saberCleave(new V(0, 1.4, 12.5), 'flesh'))
+    const clvSever = await measure(0.65, (a) => a.saberCleave(new V(0, 1.4, 12.5), 'sever'))
+    const clvDecap = await measure(0.75, (a) => a.saberCleave(new V(0, 1.6, 12.5), 'decap'))
+    const clvArmor = await measure(0.65, (a) => a.saberCleave(new V(0, 1.4, 12.5), 'armor'))
+    const envMetal = await measure(0.6, (a) => a.saberEnvBurn(new V(0, 1.2, 12.2), 'metal'))
+    const envConc = await measure(0.55, (a) => a.saberEnvBurn(new V(0, 1.2, 12.2), 'concrete'))
+    const envSand = await measure(0.5, (a) => a.saberEnvBurn(new V(0, 0.1, 12.2), 'sand'))
+    const guardOn = await measure(0.4, (a) => a.saberGuard(true))
+
+    const allOneshotClean = [
+      ignite,
+      retract,
+      swFore,
+      swBack,
+      swHeavy,
+      swRush,
+      swFlourish,
+      defStd,
+      defPerf,
+      clvFlesh,
+      clvSever,
+      clvDecap,
+      clvArmor,
+      envMetal,
+      envConc,
+      envSand,
+      guardOn,
+    ].every((m) => m.nonFinite === 0 && m.clipped === 0 && m.peak > 0.12 && m.peak < 0.995 && m.rms > 0.015)
+
+    // Forehand pans right->left (earlyBal > lateBal), Backhand pans left->right (lateBal > earlyBal)!
+    const swingsStereoSweep = swFore.earlyBal > swFore.lateBal && swBack.lateBal > swBack.earlyBal
+    const perfectDeflectRicher = defPerf.rms > defStd.rms * 1.1
+    const envBurnsDistinct =
+      new Set([envMetal.rms.toFixed(3), envConc.rms.toFixed(3), envSand.rms.toFixed(3)]).size >= 2
+
+    // 3. Continuous SmoothSwing hum reacts dynamically to angular motion & Bullet Time pitch dilation
+    const humIdle = await measure(1.2, (a) => {
+      for (let k = 0; k < 70; k++) {
+        a.timeOffset = k / 60
+        a.updateContinuous(1 / 60, {
+          active: true,
+          time: k / 60,
+          bulletTimeBlend: 0,
+          saberActive: true,
+          saberMotion: 0,
+          saberGuard: false,
+          saberAngularVel: 0,
+          saberDeploy: 1,
+        })
+      }
+    })
+    const humMotion = await measure(1.2, (a) => {
+      for (let k = 0; k < 70; k++) {
+        a.timeOffset = k / 60
+        a.updateContinuous(1 / 60, {
+          active: true,
+          time: k / 60,
+          bulletTimeBlend: 0,
+          saberActive: true,
+          saberMotion: 0.7,
+          saberGuard: false,
+          saberAngularVel: 4.0,
+          saberDeploy: 1,
+        })
+      }
+    })
+    const humBulletTime = await measure(1.2, (a) => {
+      a.pitchScale = 0.56
+      for (let k = 0; k < 70; k++) {
+        a.timeOffset = k / 60
+        a.updateContinuous(1 / 60, {
+          active: true,
+          time: k / 60,
+          bulletTimeBlend: 1,
+          saberActive: true,
+          saberMotion: 0,
+          saberGuard: false,
+          saberAngularVel: 0,
+          saberDeploy: 1,
+        })
+      }
+    })
+
+    return {
+      loopsClean,
+      allOneshotClean,
+      swingsStereoSweep,
+      perfectDeflectRicher,
+      envBurnsDistinct,
+      humIdleAudible: humIdle.clipped === 0 && humIdle.rms > 0.03,
+      smoothSwingBoostsMotion: humMotion.clipped === 0 && humMotion.rms > humIdle.rms * 1.18,
+      bulletTimeDarkensHum: humBulletTime.clipped === 0 && humBulletTime.zcrHz < humIdle.zcrHz * 0.85,
+    }
+  })
+
+  expect(audioResults).toEqual({
+    loopsClean: true,
+    allOneshotClean: true,
+    swingsStereoSweep: true,
+    perfectDeflectRicher: true,
+    envBurnsDistinct: true,
+    humIdleAudible: true,
+    smoothSwingBoostsMotion: true,
+    bulletTimeDarkensHum: true,
+  })
+
+  // 4. Live Sandbox simulation: blade deploy, 3-beat combo, R flourish + cancel, molten wall slash, Perfect Deflect & 0 leaks!
+  const simResults = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const g = await createSandbox()
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+    }
+    const countBodies = () => {
+      let n = 0
+      g.world.forEachRigidBody(() => n++)
+      return n
+    }
+    const baseChildren = g.scene.children.length
+    const baseBodies = countBodies()
+
+    // Equip Slot 7: blade deploys smoothly 0 -> 1 over ~12 ticks
+    g.key('Digit7')
+    g.release()
+    const deployImmediate = g.saberDeploy
+    const flareOnIgnite = g.saberFlare
+    run(16)
+    const deployFull = g.saberDeploy
+
+    // R triggers Blade Flourish; LMB immediately cancels flourish into Combo Beat 1!
+    g.key('KeyR')
+    g.release()
+    run(4)
+    const flourishActive = g.saberFlourishTime > 0.35
+    g.key('Fire')
+    run(1)
+    g.release()
+    const flourishCanceledByAttack = g.saberFlourishTime === 0
+    const beatAfter1 = g.saberStep
+    run(24)
+    g.key('Fire')
+    run(1)
+    g.release()
+    const beatAfter2 = g.saberStep
+    run(24)
+    g.key('Fire')
+    run(1)
+    g.release()
+    const beatAfter3 = g.saberStep
+    const comboTotal = g.saberCombo
+
+    // Slashing a steel container / floor leaves glowing molten scorch decals cleanly
+    g.pitch = -0.9
+    g.look()
+    run(28)
+    const decalsBefore = (g.fx as unknown as { decalCount: number }).decalCount
+    g.key('Fire')
+    run(1)
+    g.release()
+    const decalsAfterEnvSlash = (g.fx as unknown as { decalCount: number }).decalCount
+
+    // Timed Perfect Deflect: raise RMB just as a Marksman sniper bolt is in flight (saberGuardTime <= 0.24s!)
+    g.rebuildSquad('marksman')
+    g.reset()
+    g.select(6)
+    run(16)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 8.3), true)
+    g.bots[0].fire = 0.05
+    g.focus = 50
+    g.toggleHostile(true)
+    g.yaw = 0.04
+    g.pitch = 0
+    let perfectSpeed = 0
+    let parryKickPeak = 0
+    let focusAfterPerfect = 0
+    for (let i = 0; i < 240; i++) {
+      if (g.shots.some((s) => s.owner && s.obj.position.distanceTo(g.eye) < 5.5)) g.key('AltFire')
+      g.tick()
+      if (g.saberParryKick > parryKickPeak) parryKickPeak = g.saberParryKick
+      const reflected = g.shots.find((s) => s.deflected)
+      if (reflected) {
+        perfectSpeed = reflected.vel.length()
+        focusAfterPerfect = g.focus
+        break
+      }
+    }
+    const perfectCount = g.saberPerfectDeflects
+    g.release()
+
+    // Holstering back to slot 1 resets deploy cleanly
+    g.select(0)
+    run(10)
+    const deployAfterHolster = g.saberDeploy
+
+    // Full clean reset -> ZERO scene child leaks & ZERO Rapier body leaks!
+    g.toggleHostile(false)
+    g.rebuildSquad('mixed')
+    g.reset()
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const zeroChildLeak = g.scene.children.length === baseChildren + pooledBolts
+    const zeroBodyLeak = countBodies() === baseBodies
+
+    return {
+      deployImmediate,
+      flareOnIgnite,
+      deployFull,
+      flourishActive,
+      flourishCanceledByAttack,
+      beatAfter1,
+      beatAfter2,
+      beatAfter3,
+      comboTotal,
+      envSlashAddedDecal: decalsAfterEnvSlash > decalsBefore,
+      perfectCount,
+      perfectSpeed,
+      parryKickPeak,
+      focusAfterPerfect,
+      deployAfterHolster,
+      zeroChildLeak,
+      zeroBodyLeak,
+    }
+  })
+
+  expect(simResults.deployImmediate).toBeLessThan(0.2)
+  expect(simResults.flareOnIgnite).toBeGreaterThan(0.8)
+  expect(simResults.deployFull).toBe(1)
+  expect(simResults.flourishActive).toBe(true)
+  expect(simResults.flourishCanceledByAttack).toBe(true)
+  expect(simResults.beatAfter1).toBe(1)
+  expect(simResults.beatAfter2).toBe(2)
+  expect(simResults.beatAfter3).toBe(0)
+  expect(simResults.comboTotal).toBe(3)
+  expect(simResults.envSlashAddedDecal).toBe(true)
+  expect(simResults.perfectCount).toBeGreaterThanOrEqual(1)
+  expect(simResults.perfectSpeed).toBeGreaterThan(41)
+  expect(simResults.parryKickPeak).toBeGreaterThan(0.5)
+  expect(simResults.focusAfterPerfect).toBeGreaterThan(50)
+  expect(simResults.deployAfterHolster).toBe(0)
+  expect(simResults.zeroChildLeak).toBe(true)
+  expect(simResults.zeroBodyLeak).toBe(true)
 })

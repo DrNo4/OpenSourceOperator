@@ -309,6 +309,23 @@ export class Sandbox {
   swing = 0
   saberCombo = 0
   saberDeflections = 0
+  saberPerfectDeflects = 0
+  saberDeploy = 0
+  saberStep = 0
+  saberStepTimer = 0
+  saberSwingDur = 0.38
+  saberRushSwing = false
+  saberFlourishTime = 0
+  saberFlare = 0
+  saberParryKick = 0
+  saberParrySide = 1
+  saberGuardTime = 0
+  saberAngularVel = 0
+  saberPanBias = 0
+  private prevSaberGuarding = false
+  private prevAudioYaw = 0
+  private prevAudioPitch = 0
+  private audioLookInit = false
   ragdollImpactCount = 0
   lastRagdollImpact?: RagdollImpactEvent
   cooldown = 0
@@ -676,6 +693,7 @@ export class Sandbox {
       this.dismemberments =
       this.grenadesIntercepted =
       this.saberDeflections =
+      this.saberPerfectDeflects =
         0
     this.kit = 0
     this.lastHit = undefined
@@ -754,9 +772,23 @@ export class Sandbox {
       this.kick =
       this.swing =
       this.saberCombo =
+      this.saberDeploy =
+      this.saberStep =
+      this.saberStepTimer =
+      this.saberFlourishTime =
+      this.saberFlare =
+      this.saberParryKick =
+      this.saberGuardTime =
+      this.saberAngularVel =
+      this.saberPanBias =
       this.notice =
       this.switchTime =
         0
+    this.saberSwingDur = 0.38
+    this.saberRushSwing = false
+    this.saberParrySide = 1
+    this.prevSaberGuarding = false
+    this.audioLookInit = false
     this.sprinting = false
     this.hitCallout = ''
     this.hitGrace = false
@@ -998,13 +1030,29 @@ export class Sandbox {
   select(i: number) {
     const next = ((i % TOTAL_KITS) + TOTAL_KITS) % TOTAL_KITS
     if (this.kit === next) return
+    const prev = this.kit
     this.kit = next
     this.switchTime = 0.22
-    this.reload = this.swing = 0
+    this.reload = this.swing = this.saberFlourishTime = this.saberGuardTime = 0
     this.aiming = this.guarding = false
     this.prevAiming = false
+    this.prevSaberGuarding = false
     this.fireLatch = false
-    this.fx.audio.weaponDraw(next, this.archetype.signature)
+    if (prev === SABER_KIT && !this.held) {
+      this.saberDeploy = 0
+      this.fx.saberRetract()
+    }
+    if (next === SABER_KIT) {
+      this.saberDeploy = this.held ? 0 : 0.01
+      this.saberStep = 0
+      this.saberStepTimer = 0
+      this.saberFlare = this.held ? 0 : 1
+      if (!this.held) {
+        this.fx.saberIgnite(this.eye.clone().addScaledVector(this.forward, 0.72))
+      }
+    } else {
+      this.fx.audio.weaponDraw(next, this.archetype.signature)
+    }
   }
 
   key(code: string) {
@@ -1016,7 +1064,22 @@ export class Sandbox {
     if (code === 'KeyE' || code === 'BulletTime') this.toggleBulletTime()
     if (code === 'KeyC') this.cycleArchetype()
     if (/^Digit[1-7]$/.test(code)) this.select(+code[5] - 1)
-    if (code === 'KeyR') this.startReload()
+    if (code === 'KeyR') {
+      if (
+        this.kit === SABER_KIT &&
+        !this.held &&
+        this.swing <= 0 &&
+        !this.guarding &&
+        this.saberFlourishTime <= 0 &&
+        this.saberDeploy > 0.65
+      ) {
+        this.saberFlourishTime = 0.62
+        this.saberFlare = Math.max(this.saberFlare, 0.68)
+        this.fx.saberFlourish()
+      } else {
+        this.startReload()
+      }
+    }
     if (code === 'KeyQ' && this.cooldown <= 0) {
       const dir = this.walkDirection()
       const isMeleeSlot =
@@ -1026,6 +1089,10 @@ export class Sandbox {
       this.rushing.copy(dir).multiplyScalar(dashDist / 0.2)
       this.dashTime = 0.2
       this.cooldown = this.archetype.id === 'reaper' ? 1.2 : 1.6
+      if (this.kit === SABER_KIT) {
+        this.saberFlourishTime = 0
+        this.saberFlare = Math.max(this.saberFlare, 0.72)
+      }
       if (this.archetype.id === 'reaper' && this.bulletTime) {
         this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 12)
       }
@@ -1035,12 +1102,23 @@ export class Sandbox {
       if (this.held) {
         this.fx.audio.propFoley('drop', vec(this.held.body.translation()))
         this.held = undefined
+        if (this.kit === SABER_KIT) {
+          this.saberDeploy = 0.01
+          this.saberFlare = 0.9
+          this.fx.saberIgnite(this.eye.clone().addScaledVector(this.forward, 0.72))
+        }
         return
       }
       const hit = this.ray(this.eye, this.aimDirection(), 4.7)
       this.held = this.props.find((p) => p.body === hit?.collider.parent())
-      if (this.held) this.fx.audio.propFoley('grab', vec(this.held.body.translation()))
-      else this.say('Aim at a nearby crate or barrel')
+      if (this.held) {
+        this.fx.audio.propFoley('grab', vec(this.held.body.translation()))
+        if (this.kit === SABER_KIT && this.saberDeploy > 0.1) {
+          this.saberDeploy = 0
+          this.saberFlourishTime = 0
+          this.fx.saberRetract()
+        }
+      } else this.say('Aim at a nearby crate or barrel')
     }
     if (code === 'Fire' && this.held) {
       this.held.body.setLinvel(this.forward.clone().multiplyScalar(this.archetype.throwForce), true)
@@ -1048,6 +1126,11 @@ export class Sandbox {
       this.held = undefined
       this.keys.delete('Fire')
       this.fx.audio.propFoley('throw')
+      if (this.kit === SABER_KIT) {
+        this.saberDeploy = 0.01
+        this.saberFlare = 0.9
+        this.fx.saberIgnite(this.eye.clone().addScaledVector(this.forward, 0.72))
+      }
     }
   }
 
@@ -1198,7 +1281,15 @@ export class Sandbox {
     }
   }
 
-  private severLimb(b: Bot, zone: LimbZone, dir: Vec, power: number, goreIntensity: number, thermal = false) {
+  private severLimb(
+    b: Bot,
+    zone: LimbZone,
+    dir: Vec,
+    power: number,
+    goreIntensity: number,
+    thermal = false,
+    saber = false,
+  ) {
     if (b.anatomy.severed[zone]) return
     b.anatomy.severed[zone] = true
     b.anatomy.limbs[zone] = 0
@@ -1242,7 +1333,8 @@ export class Sandbox {
     if (thermal) {
       this.gore.thermalSpray(worldPos, dir, goreIntensity * 1.45, false)
       this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.56, undefined, true)
-      this.fx.phaserMelt(worldPos)
+      if (saber) this.fx.saberCleave(worldPos, dir.clone().negate(), 'sever')
+      else this.fx.phaserMelt(worldPos)
     } else {
       this.gore.spray(worldPos, dir, goreIntensity * 1.45, false, this.archetype.electricGore)
       this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.72)
@@ -1318,7 +1410,7 @@ export class Sandbox {
           b.anatomy.limbs[zone] = Math.max(floor, b.anatomy.limbs[zone] - limbDmg)
         }
         if (canSever && b.anatomy.limbs[zone] <= 0) {
-          this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal)
+          this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal, !!opts.saber)
         } else {
           const partObj =
             zone === 'armR'
@@ -1361,7 +1453,13 @@ export class Sandbox {
       } else if (zone === 'torso' || zone === 'vitals') {
         this.attachPartWound(b.model.body, point, normal, zone, 0.9, thermal)
       }
-      if (thermal) this.fx.phaserMelt(point)
+      if (opts.saber) {
+        this.fx.saberCleave(
+          point,
+          normal,
+          zone === 'head' && opts.headTrauma !== 'intact' ? 'decap' : 'flesh',
+        )
+      } else if (thermal) this.fx.phaserMelt(point)
       else this.fx.audio.impact('flesh', point, 0.7)
       return
     }
@@ -1528,7 +1626,8 @@ export class Sandbox {
           else this.gore.spray(point, dir, goreIntensity * 1.15, true, electric, gibScale)
         }
         if (exitSplatter) this.sprayExitSplatter(point, dir, destroyHead ? 1.1 : 0.6, thermal)
-        if (thermal) this.fx.phaserMelt(point)
+        if (opts.saber) this.fx.saberCleave(point, normal, decap ? 'decap' : 'flesh')
+        else if (thermal) this.fx.phaserMelt(point)
         else this.fx.audio.headshot(point, destroyHead)
         this.setHitFeedback(
           opts.saber
@@ -1575,7 +1674,8 @@ export class Sandbox {
           else this.gore.spray(point, dir, goreIntensity * 1.1, true, electric, gibScale)
           if (exitSplatter) this.sprayExitSplatter(point, dir, 0.72, thermal)
         }
-        if (thermal) this.fx.phaserMelt(point)
+        if (opts.saber) this.fx.saberCleave(point, normal, plateBrokenOnKill ? 'armor' : 'flesh')
+        else if (thermal) this.fx.phaserMelt(point)
         else this.fx.audio.vitalKill(point, opts.chestRupture)
         this.setHitFeedback(
           opts.saber
@@ -1695,7 +1795,10 @@ export class Sandbox {
         0.9 + Math.min(0.55, opts.gorePower * 0.25),
         thermal,
       )
-      if (thermal) {
+      if (opts.saber) {
+        this.gore.thermalSpray(point, dir, goreIntensity * (armorHit ? 0.75 : 1), false, gibScale)
+        this.fx.saberCleave(point, normal, armorHit ? 'armor' : 'flesh')
+      } else if (thermal) {
         this.gore.thermalSpray(point, dir, goreIntensity * (armorHit ? 0.75 : 1), false, gibScale)
         this.fx.phaserMelt(point)
       } else {
@@ -1746,7 +1849,7 @@ export class Sandbox {
     }
 
     if (canSever && b.anatomy.limbs[zone] <= 0) {
-      this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal)
+      this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal, !!opts.saber)
       this.setHitFeedback(
         opts.saber
           ? isArm
@@ -1774,7 +1877,10 @@ export class Sandbox {
               ? b.model.legs[0]
               : b.model.legs[1]
       this.attachPartWound(partObj, point, normal, zone, 0.85, thermal)
-      if (thermal) {
+      if (opts.saber) {
+        this.gore.thermalSpray(point, dir, goreIntensity * 0.9, false, gibScale)
+        this.fx.saberCleave(point, normal, 'flesh')
+      } else if (thermal) {
         this.gore.thermalSpray(point, dir, goreIntensity * 0.9, false, gibScale)
         this.fx.phaserMelt(point)
       } else {
@@ -2426,27 +2532,43 @@ export class Sandbox {
 
   private saberSlash(rush: boolean) {
     this.guarding = false
+    this.saberFlourishTime = 0
     this.saberCombo++
-    this.attack = 0.34
-    this.swing = 0.38
-    this.fx.saberSwing(this.saberCombo)
+    const beat = this.saberStep
+    this.saberStep = (beat + 1) % 3
+    this.saberStepTimer = 1.35
+    this.saberRushSwing = rush
+    this.saberSwingDur = rush ? 0.44 : beat === 2 ? 0.44 : 0.36
+    this.attack = rush ? 0.36 : beat === 2 ? 0.36 : 0.32
+    this.swing = this.saberSwingDur
+    this.saberFlare = rush ? 1.0 : beat === 2 ? 0.92 : 0.74
+    const panDir = beat === 1 ? -1 : 1
+    this.saberPanBias = panDir * (rush || beat === 2 ? 0.95 : 0.75)
 
-    // Luminous cyan plasma slash arc in front of camera (pooled InstancedMesh lines)
+    const swingKind = rush ? 'rush' : beat === 1 ? 'backhand' : beat === 2 ? 'heavy' : 'forehand'
+    this.fx.saberSwing(swingKind, { panDir })
+
+    // Luminous HDR cyan-white plasma slash arc matched to exact 3-beat / rush blade plane!
     const right = new V(1, 0, 0).applyQuaternion(this.camera.quaternion)
     const camUp = new V(0, 1, 0).applyQuaternion(this.camera.quaternion)
-    const comboSign = this.saberCombo % 2 === 0 ? 1 : -1
+    const comboSign = beat === 1 ? -1 : 1
     const arcPrev = new V()
     const arcCurr = new V()
-    for (let i = 0; i <= 5; i++) {
-      const t = (i / 5) * 2 - 1
+    const steps = rush || beat === 2 ? 7 : 6
+    const widthScale = rush ? 1.32 : beat === 2 ? 1.24 : 1.0
+    for (let i = 0; i <= steps; i++) {
+      const t = (i / steps) * 2 - 1
+      const yCurve =
+        beat === 2 ? -t * 0.46 + (1 - t * t) * 0.08 - 0.06 : beat === 1 ? t * 0.34 - 0.08 : -t * 0.28 - 0.08
+      const fwdReach = (rush ? 1.56 : 1.36) - Math.abs(t) * 0.26
       arcCurr
         .copy(this.eye)
-        .addScaledVector(this.forward, 1.32 - Math.abs(t) * 0.22)
-        .addScaledVector(right, t * 0.72 * comboSign)
-        .addScaledVector(camUp, t * 0.24 * comboSign - 0.1)
+        .addScaledVector(this.forward, fwdReach)
+        .addScaledVector(right, t * 0.78 * comboSign * widthScale)
+        .addScaledVector(camUp, yCurve)
       if (i > 0) {
-        this.fx.line(arcPrev, arcCurr, 0x62f8ff, 0.032, 0.17)
-        this.fx.line(arcPrev, arcCurr, 0xf0ffff, 0.014, 0.12)
+        this.fx.line(arcPrev, arcCurr, 0x3cecff, 0.036 * widthScale, rush || beat === 2 ? 0.22 : 0.17)
+        this.fx.line(arcPrev, arcCurr, 0xf4ffff, 0.015 * widthScale, rush || beat === 2 ? 0.15 : 0.11)
       }
       arcPrev.copy(arcCurr)
     }
@@ -2460,9 +2582,12 @@ export class Sandbox {
     }
     this.matrixSynced.clear()
 
-    const reach = rush ? 4.4 : 3.7
+    const reach = rush ? 4.4 : beat === 2 ? 3.9 : 3.7
     const hitBots = new Set<Bot>()
     const hitProps = new Set<Prop>()
+    const envHits: { pt: Vec; n: Vec }[] = []
+    let envSurface: SurfaceType = 'concrete'
+    let envPropHit = false
     const offsets = [0, -0.16, 0.16, -0.32, 0.32]
     const cy = Math.cos(this.pitch)
     const sy = Math.sin(this.pitch)
@@ -2481,6 +2606,8 @@ export class Sandbox {
         if (perpSq <= 0.42 * 0.42) {
           this.grenadesIntercepted++
           this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 20)
+          this.saberFlare = 1.0
+          this.fx.saberClash(gr.pos)
           this.detonateGrenade(gr, true)
           this.setHitFeedback('SABER INTERCEPTED GRENADE', true, true, 'critical')
           this.triggerJuice(0.036, 0.62)
@@ -2517,6 +2644,7 @@ export class Sandbox {
         )
         if (!hit) continue
         hitBots.add(b)
+        this.saberFlare = 1.0
         const zone: HitZone = rush && hit.zone === 'torso' ? 'vitals' : hit.zone
         this.applyAnatomicalHit(b, zone, hit.point, dir, hit.normal, hit.localPoint, {
           limbDamage: 180,
@@ -2525,7 +2653,7 @@ export class Sandbox {
           chestRupture: false,
           armorPen: 2.5,
           stagger: 0.65,
-          impulse: rush ? 11.5 : 7.8,
+          impulse: rush ? 11.5 : beat === 2 ? 9.2 : 7.8,
           gorePower: 1.85,
           gibScale: 0.65,
           exitSplatter: false,
@@ -2534,23 +2662,36 @@ export class Sandbox {
           impactStyle: 'blade',
           slashTangent: this._slashTangent.copy(right).multiplyScalar(comboSign),
         })
-        this.fx.burst(hit.point, 0x56f4ff, 14, 7)
-        this.fx.saberClash(hit.point)
       }
 
       if (envHit) {
         const hitPt = this.eye.clone().addScaledVector(dir, maxDist)
+        const hitNorm = vec(envHit.normal)
         const body = envHit.collider.parent()
         const prop = body?.isDynamic() ? this.props.find((p) => p.body === body) : undefined
         if (prop && !hitProps.has(prop)) {
           hitProps.add(prop)
-          body!.applyImpulseAtPoint(dir.clone().multiplyScalar(48), hitPt, true)
-          this.fx.burst(hitPt, 0x56f4ff, 12, 6)
-        } else if (off === 0) {
-          this.fx.burst(hitPt, 0x56f4ff, 10, 5)
-          this.gore.addPool(hitPt, 0.45, vec(envHit.normal), true)
+          body!.applyImpulseAtPoint(dir.clone().multiplyScalar(52), hitPt, true)
+          envPropHit = true
+          envSurface = 'metal'
+          envHits.push({ pt: hitPt, n: hitNorm })
+        } else if (!prop && envHits.length < 4) {
+          envHits.push({ pt: hitPt, n: hitNorm })
+          if (envHits.length === 1) envSurface = this.surfaceAt(hitPt, hitNorm)
         }
       }
+    }
+
+    if (envHits.length > 0) {
+      // Sort paired hit points & normals left-to-right so molten scar line traces smoothly across walls/containers!
+      envHits.sort((a, b) => a.pt.clone().sub(this.eye).dot(right) - b.pt.clone().sub(this.eye).dot(right))
+      this.fx.saberEnvSlash(
+        envHits.map((h) => h.pt),
+        envHits.map((h) => h.n),
+        envSurface,
+        envPropHit,
+      )
+      this.saberFlare = Math.max(this.saberFlare, 0.85)
     }
 
     this.matrixSynced.clear()
@@ -3894,17 +4035,22 @@ export class Sandbox {
             // Solaris Lightsaber reflects ALL incoming rounds (including sniper bolts!) right back along your crosshair!
             if (this.kit === SABER_KIT) {
               const reflectDir = this.aimDirection()
+              const heavyBolt = (s.damage ?? 14) >= 20
+              const perfect = this.saberGuardTime <= 0.24 || this.bulletTime
               s.owner = undefined
               s.deflected = true
-              s.vel.copy(reflectDir).multiplyScalar(36)
+              s.vel.copy(reflectDir).multiplyScalar(perfect ? 44 : 38)
               s.life = 2.6
               s.obj.lookAt(this._projTrail.copy(pos).add(reflectDir))
-              this.fx.saberClash(pos)
-              this.fx.burst(pos, 0x56f4ff, 22, 8)
+              this.fx.saberDeflect(pos, reflectDir, heavyBolt, perfect)
               this.saberDeflections++
-              this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 10)
-              this.triggerJuice(0.018, 0.28)
-              this.say('SABER DEFLECTED', 0.55)
+              if (perfect) this.saberPerfectDeflects++
+              this.saberParryKick = 1
+              this.saberParrySide = -this.saberParrySide
+              this.saberFlare = 1
+              this.focus = Math.min(this.archetype.btMaxFocus, this.focus + (perfect ? 16 : 10))
+              this.triggerJuice(perfect ? 0.028 : 0.018, perfect ? 0.42 : 0.28)
+              this.say(perfect ? 'SABER PERFECT DEFLECT' : 'SABER DEFLECTED', 0.6)
               this.shots[write++] = s
               continue
             }
@@ -4027,6 +4173,62 @@ export class Sandbox {
       (this.kit === SABER_KIT || (this.kit === 3 && (sig === 'blade' || sig === 'katana'))) &&
       this.keys.has('AltFire') &&
       this.swing <= 0
+
+    // Solaris Lightsaber SmoothSwing kinematics, blade deploy/retract, guard tension & combo decay
+    const saberLive = this.kit === SABER_KIT && !this.held
+    if (saberLive) {
+      this.saberDeploy = Math.min(1, this.saberDeploy + step * 5.6)
+    } else {
+      this.saberDeploy = Math.max(0, this.saberDeploy - step * 8.5)
+    }
+    if (this.saberStepTimer > 0) {
+      this.saberStepTimer = Math.max(0, this.saberStepTimer - playerDt)
+      if (this.saberStepTimer <= 0) this.saberStep = 0
+    }
+    if (this.saberFlourishTime > 0) {
+      if (!saberLive || this.guarding || this.swing > 0) this.saberFlourishTime = 0
+      else this.saberFlourishTime = Math.max(0, this.saberFlourishTime - playerDt)
+    }
+    this.saberFlare = Math.max(0, this.saberFlare - step * 2.4)
+    this.saberParryKick = Math.max(0, this.saberParryKick - step * 6.8)
+
+    const saberGuarding = saberLive && this.guarding
+    if (saberGuarding) {
+      this.saberGuardTime += step
+    } else {
+      this.saberGuardTime = 0
+    }
+    if (saberGuarding !== this.prevSaberGuarding) {
+      if (saberLive && this.switchTime <= 0.05) {
+        this.fx.saberGuard(saberGuarding)
+        if (saberGuarding) this.saberFlare = Math.max(this.saberFlare, 0.52)
+      }
+      this.prevSaberGuarding = saberGuarding
+    }
+
+    if (!this.audioLookInit) {
+      this.prevAudioYaw = this.yaw
+      this.prevAudioPitch = this.pitch
+      this.audioLookInit = true
+    }
+    let dYawAudio = this.yaw - this.prevAudioYaw
+    while (dYawAudio > Math.PI) dYawAudio -= Math.PI * 2
+    while (dYawAudio < -Math.PI) dYawAudio += Math.PI * 2
+    const dPitchAudio = this.pitch - this.prevAudioPitch
+    this.prevAudioYaw = this.yaw
+    this.prevAudioPitch = this.pitch
+    const lookRate = Math.hypot(dYawAudio / step, dPitchAudio / step)
+    const signedTurn = T.MathUtils.clamp(-dYawAudio / (step * 2.4), -1, 1)
+    const flourishVel = this.saberFlourishTime > 0 ? 4.4 : 0
+    const targetAngVel = (saberLive ? Math.max(lookRate, flourishVel) : 0) * (signedTurn < 0 ? -1 : 1)
+    this.saberAngularVel += (targetAngVel - this.saberAngularVel) * Math.min(1, step * 14)
+    const targetPan =
+      this.swing > 0
+        ? this.saberPanBias * 0.92
+        : this.saberFlourishTime > 0
+          ? Math.sin(this.saberFlourishTime * 16) * 0.72
+          : signedTurn * 0.65
+    this.saberPanBias += (targetPan - this.saberPanBias) * Math.min(1, step * 10)
 
     this.look()
     const isMeleeKit = this.kit === SABER_KIT || (this.kit === 3 && signatureMeta[sig].melee)

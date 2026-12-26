@@ -445,50 +445,174 @@ export function phaser() {
   return { p, dot, mag }
 }
 
-// Slot 7: SOLARIS PLASMA LIGHTSABER — directional anatomical cleave & Bullet-Time deflection!
+// Slot 7: SOLARIS PLASMA LIGHTSABER — machined hero hilt, Fresnel GLSL plasma sheath & animated extension!
 export function lightsaber() {
   const p = new T.Group()
   const hilt = group(p)
-  // Machined mirror-chrome & grip-ribbed lightsaber hilt
-  cylinder(hilt, chrome, 0, -0.16, 0, 0.042, 0.34, 16)
-  cylinder(hilt, black, 0, -0.32, 0, 0.046, 0.045, 16)
+
+  // Machined mirror-chrome body + beveled pommel + D-ring cap
+  cylinder(hilt, chrome, 0, -0.155, 0, 0.039, 0.33, 18)
+  cylinder(hilt, dark, 0, -0.325, 0, 0.044, 0.042, 18)
+  cylinder(hilt, brass, 0, -0.298, 0, 0.043, 0.011, 16)
+  cylinder(hilt, chrome, 0, -0.352, 0, 0.031, 0.018, 14)
+  // Tactile radial T-track grip splines around lower handle
   for (let i = 0; i < 6; i++) {
-    cylinder(hilt, black, 0, -0.09 - i * 0.036, 0, 0.045, 0.018, 14)
+    const a = (i / 6) * Math.PI * 2 + 0.25
+    const gripFin = box(
+      hilt,
+      black,
+      Math.cos(a) * 0.041,
+      -0.2,
+      Math.sin(a) * 0.041,
+      0.011,
+      0.165,
+      0.014,
+      0.003,
+    )
+    gripFin.rotation.y = -a
   }
-  // Activator clamp box & flared emitter shroud
-  box(hilt, steel, 0, -0.055, 0.042, 0.034, 0.09, 0.028, 0.005)
-  box(hilt, lit(0x4cf4ff, 2.4), 0, -0.042, 0.058, 0.016, 0.03, 0.008)
-  cylinder(hilt, dark, 0, 0.025, 0, 0.052, 0.068, 16, 0.06)
+  for (const y of [-0.115, -0.285]) {
+    cylinder(hilt, steel, 0, y, 0, 0.0445, 0.016, 16)
+  }
+
+  // Precision activator control clamp box with brushed gunmetal + brass contact strip + power LED
+  box(hilt, steel, 0, -0.068, 0.041, 0.036, 0.094, 0.028, 0.005)
+  box(hilt, brass, 0, -0.092, 0.056, 0.022, 0.022, 0.008, 0.002)
+  box(hilt, lit(0x52f6ff, 2.5), 0, -0.048, 0.057, 0.016, 0.026, 0.007)
+
+  // Narrowed brass thermal choke neck & stacked gunmetal heat-sink cooling discs
+  cylinder(hilt, brass, 0, -0.006, 0, 0.03, 0.044, 16)
+  for (let i = 0; i < 3; i++) {
+    cylinder(hilt, dark, 0, -0.018 + i * 0.014, 0, 0.045, 0.0065, 16)
+  }
+
+  // Flared emitter shroud + angled twin chrome emitter blades + glowing crystal aperture vents
+  cylinder(hilt, dark, 0, 0.032, 0, 0.052, 0.062, 18, 0.058)
+  cylinder(hilt, chrome, 0, 0.058, 0, 0.054, 0.016, 18, 0.058)
   for (const s of [-1, 1]) {
-    box(hilt, chrome, s * 0.054, 0.052, 0, 0.018, 0.075, 0.038, 0.004).rotation.z = -s * 0.24
+    box(hilt, chrome, s * 0.056, 0.064, 0, 0.018, 0.088, 0.038, 0.004).rotation.z = -s * 0.22
+    box(hilt, lit(0x46f2ff, 2.4), s * 0.048, 0.034, 0.016, 0.008, 0.03, 0.01)
+    box(hilt, lit(0x46f2ff, 2.4), s * 0.048, 0.034, -0.016, 0.008, 0.03, 0.01)
   }
   bake(hilt)
 
-  // Luminous HDR white-hot inner plasma core + translucent electric-cyan outer sheath
-  const bladeLen = 1.24
-  const core = cylinder(p, lit(0xf4ffff, 2.8), 0, bladeLen * 0.5 + 0.04, 0, 0.02, bladeLen, 12, 0.016)
+  // Dynamic charge indicator LED on clamp box (brightens on guard/deflection)
+  const chargeLedMat = new T.MeshBasicMaterial({
+    color: new T.Color(0x5ef8ff).multiplyScalar(1.8),
+    toneMapped: false,
+  })
+  const chargeLed = mesh(p, new T.BoxGeometry(0.014, 0.014, 0.008), chargeLedMat, 0, -0.072, 0.058)
+  chargeLed.castShadow = chargeLed.receiveShadow = false
+
+  // Emitter throat plasma aperture ring
+  const throatMat = new T.MeshBasicMaterial({
+    color: new T.Color(0xd8ffff).multiplyScalar(2.6),
+    toneMapped: false,
+  })
+  const throatDisc = mesh(p, new T.CylinderGeometry(0.028, 0.022, 0.012, 14), throatMat, 0, 0.058, 0)
+  throatDisc.castShadow = throatDisc.receiveShadow = false
+  const throatGlow = glow(p, 0x52f6ff, 0, 0.066, 0, 0.34)
+
+  // Animated plasma blade assembly (pivots cleanly at emitter throat y = 0.052 for physical extension/retraction!)
+  const bladeLen = 1.28
+  const bladeGroup = new T.Group()
+  bladeGroup.name = 'saberBlade'
+  bladeGroup.position.set(0, 0.052, 0)
+  p.add(bladeGroup)
+
+  // Blinding pure-white HDR rounded-tip inner plasma core (CapsuleGeometry eliminates flat cylinder top!)
+  const coreMat = new T.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uFlare: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      varying float vY;
+      void main() {
+        vY = position.y;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uFlare;
+      varying float vY;
+      void main() {
+        float pulse = 0.94 + 0.06 * sin(vY * 42.0 - uTime * 68.0);
+        float boost = (2.65 + uFlare * 1.45) * pulse;
+        vec3 col = vec3(0.94, 0.99, 1.0) * boost;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+    toneMapped: false,
+  })
+  const coreGeo = new T.CapsuleGeometry(0.016, bladeLen - 0.032, 6, 14)
+  const core = new T.Mesh(coreGeo, coreMat)
+  core.position.set(0, bladeLen * 0.5, 0)
   core.castShadow = core.receiveShadow = false
-  const auraMat = new T.MeshBasicMaterial({
-    color: new T.Color(0x28dcff).multiplyScalar(1.65),
+  bladeGroup.add(core)
+
+  // View-dependent Fresnel HDR electric-cyan plasma containment sheath (zero hard polygon edges!)
+  const auraMat = new T.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uFlare: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      varying float vY;
+      void main() {
+        vY = position.y;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vNormalV = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uFlare;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      varying float vY;
+      void main() {
+        float ndotv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
+        // Smooth radial Gaussian-like falloff: blazing near white core, zero hard outer edge!
+        float fresnel = pow(ndotv, 1.85);
+        float waveA = sin(vY * 28.0 - uTime * 48.0);
+        float waveB = sin(vY * 67.0 - uTime * 86.0 + 1.4);
+        float turb = 0.86 + (0.14 + uFlare * 0.22) * (0.55 * waveA + 0.45 * waveB);
+        vec3 outerCol = vec3(0.03, 0.48, 1.0);
+        vec3 midCol = vec3(0.12, 0.88, 1.0);
+        vec3 innerCol = vec3(0.84, 0.99, 1.0);
+        vec3 col = mix(outerCol, midCol, smoothstep(0.12, 0.62, fresnel));
+        col = mix(col, innerCol, smoothstep(0.68, 0.98, fresnel));
+        float intensity = (1.55 + uFlare * 1.45) * turb;
+        float alpha = clamp(fresnel * (0.82 + uFlare * 0.28) * turb, 0.0, 1.0);
+        gl_FragColor = vec4(col * intensity, alpha);
+      }
+    `,
     transparent: true,
-    opacity: 0.56,
     blending: T.AdditiveBlending,
     depthWrite: false,
     toneMapped: false,
   })
-  const aura = new T.Mesh(new T.CylinderGeometry(0.038, 0.046, bladeLen + 0.04, 12), auraMat)
-  aura.position.set(0, bladeLen * 0.5 + 0.04, 0)
+  const auraGeo = new T.CapsuleGeometry(0.056, bladeLen + 0.02, 8, 16)
+  const aura = new T.Mesh(auraGeo, auraMat)
+  aura.position.set(0, bladeLen * 0.5, 0)
   aura.castShadow = aura.receiveShadow = false
-  p.add(aura)
+  bladeGroup.add(aura)
 
-  // Subtle glowing bloom sprites along the plasma blade & emitter
-  for (const y of [0.14, 0.48, 0.84, 1.18]) {
-    glow(p, 0x28dcff, 0, y, 0, 0.44)
+  // Luminous HDR bloom halos distributed along the extending blade
+  for (const y of [0.16, 0.52, 0.88, 1.2]) {
+    glow(bladeGroup, 0x26dcff, 0, y, 0, 0.42)
   }
-  const bladeLight = new T.PointLight(0x38e2ff, 1.1, 2.6)
-  bladeLight.position.set(0, 0.55, 0.08)
+
+  const bladeLight = new T.PointLight(0x38e4ff, 1.45, 3.0)
+  bladeLight.position.set(0, 0.62, 0.1)
   p.add(bladeLight)
-  return { p, aura }
+  return { p, aura, bladeGroup, coreMat, auraMat, bladeLight, throatGlow, chargeLedMat }
 }
 
 export function gauntlet(parent: T.Group, open: boolean, trimColor: number = 0xf06d1a) {

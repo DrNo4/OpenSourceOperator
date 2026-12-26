@@ -2773,7 +2773,7 @@ export function synthBodyThud(sr: number, surface: 'concrete' | 'sand', variant:
   const rng = makeRng(0xb0d700 + surface.charCodeAt(0) * 313 + variant * 1609)
   const len = Math.floor(sr * 0.28)
   const out = new Float32Array(len)
-  const jit = 0.93 + rng() * 0.14
+  const jit = 0.88 + (variant % 4) * 0.065 + (rng() - 0.5) * 0.05
 
   for (let i = 0; i < Math.floor(sr * 0.08); i++) {
     const t = i / sr
@@ -2827,7 +2827,7 @@ export function synthBodyImpact(
   const rng = makeRng(
     (0xb0d900 + surface.charCodeAt(0) * 521 + kind.charCodeAt(0) * 193 + variant * 1499) >>> 0,
   )
-  const jit = 0.93 + rng() * 0.14
+  const jit = 0.88 + (variant % 4) * 0.065 + (rng() - 0.5) * 0.05
 
   if (kind === 'heavy') {
     const len = Math.floor(sr * (surface === 'metal' ? 0.34 : 0.28))
@@ -2999,126 +2999,890 @@ export function synthBodyImpact(
 // 6. SOLARIS LIGHTSABER, BLADES, TITAN SHOCK FIST, ARC CONDUIT & RADIO COMMS
 // ============================================================================
 
-/** Iconic Solaris Lightsaber SNAP-HISS ignition (explosive plasma snap + white-hot hiss + warm harmonic swell) */
-export function synthSaberIgnite(sr: number): Float32Array {
-  const rng = makeRng(0x5abe41)
-  const len = Math.floor(sr * 0.56)
+export type SaberSwingKind = 'forehand' | 'backhand' | 'heavy' | 'rush' | 'flourish'
+export type SaberCleaveKind = 'flesh' | 'sever' | 'decap' | 'armor'
+
+/**
+ * Core Ben Burtt–inspired Solaris plasma projector-motor + CRT electromagnetic tube harmonic voice.
+ * Interlocks two slightly detuned motor fundamentals (hypnotic 1.6 Hz magnetic phase swirl) with
+ * warm, silky controlled partials — iconic cinema lightsaber hum, zero buzzy engine/sawtooth harshness.
+ */
+function saberCoreVoice(
+  phA: number,
+  phB: number,
+  phSub: number,
+  drive: number,
+  flutter: number,
+  brightness = 1,
+  subAmt = 0.15,
+): number {
+  const a1 = Math.sin(phA)
+  const a2 = Math.sin(phA * 2.0 + 0.3)
+  const a3 = Math.sin(phA * 3.0 + 0.85)
+  const a4 = Math.sin(phA * 4.0 + 1.45)
+  const a5 = Math.sin(phA * 5.0 + 2.05)
+  const a6 = Math.sin(phA * 6.0 + 0.55)
+
+  // Secondary slightly detuned projector motor + CRT tube magnetic coil hum
+  const b1 = Math.sin(phB)
+  const b2 = Math.sin(phB * 2.0 + 1.15)
+  const b3 = Math.sin(phB * 3.0 + 2.15)
+  const b4 = Math.sin(phB * 4.0 + 0.5)
+  const sub = Math.sin(phSub)
+
+  const body =
+    sub * subAmt +
+    (a1 * 0.62 + b1 * 0.52) +
+    (a2 * 0.34 + b2 * 0.28) +
+    (a3 * 0.19 + b3 * 0.15) * (0.78 + 0.22 * brightness) +
+    (a4 * 0.1 + b4 * 0.075 + a5 * 0.065 + a6 * 0.038) * brightness
+
+  return softClip(body * flutter, drive, 0.04)
+}
+
+/**
+ * Iconic Solaris Lightsaber SNAP-HISS ignition (multi-variant):
+ * Machined thumb-switch click -> explosive electrostatic spark-gap SNAP + emitter flash ->
+ * billowing superheated plasma-column extension HISS -> silky projector motor bloom settling onto 108 Hz.
+ */
+export function synthSaberIgnite(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0x5abe41 + variant * 4937)
+  const len = Math.floor(sr * 1.1)
   const out = new Float32Array(len)
+  const jit = 0.99 + (variant % 3) * 0.01 + (rng() - 0.5) * 0.012
+
+  // 1. Tactile machined activator switch thumb-click (0 - 10ms) right before ignition
+  addMechClick(
+    out,
+    sr,
+    {
+      startSec: 0.0,
+      bodyHz: 680 * jit,
+      midHz: 2600 * jit,
+      hiHz: 6100 * jit,
+      durSec: 0.01,
+      amp: 0.34,
+      thud: 0.22,
+      metalness: 0.52,
+    },
+    rng,
+  )
+
+  // Ultra-short energized chrome emitter flash (no musical chime!)
+  addModes(
+    out,
+    sr,
+    0.007,
+    [
+      [2520 * jit, 0.0075, 0.07],
+      [4280 * jit, 0.0055, 0.055],
+    ],
+    rng,
+    0.03,
+  )
+
   const svfSnap = new SVF()
-  const svfHiss = new SVF()
-  const svfHum = new SVF()
-  let ph1 = 0
-  let ph2 = 0
-  let ph3 = 0
+  const svfHissHi = new SVF()
+  const svfHissMid = new SVF()
+  const svfAir = new SVF()
+  const svfBody = new SVF()
+  const svfThroat = new SVF()
+  const svfEdge = new SVF()
+  let phA = rng() * Math.PI * 2
+  let phB = rng() * Math.PI * 2
+  let phSub = rng() * Math.PI * 2
+  let phThump = 0
 
   for (let i = 0; i < len; i++) {
     const t = i / sr
-    // 1. Explosive plasma ignition SNAP (0 - 16 ms)
-    const snapShock = friedlander(t, 0.0022, 2.2, 0.00006) * 1.2
+    const ts = t - 0.007 // Plasma erupts 7ms after switch click
+    if (ts < 0) continue
+
+    // 2. Iconic razor-sharp SNAP (electrostatic air-breakdown crack + tight chest thump)
+    const snapShock = friedlander(ts, 0.0017 * jit, 2.4, 0.00004) * 1.28
+    const subShock = friedlander(ts - 0.0005, 0.012 * jit, 2.35, 0.00035) * 0.56
+    const thumpHz = 102 * Math.exp(-ts * 22) + 52
+    phThump += (2 * Math.PI * thumpHz) / sr
+    const subThump = Math.sin(phThump) * Math.exp(-ts * 26) * 0.28
+
     const snapCrack =
       svfSnap.process(
-        crackle(rng, 2.15) * 1.7 + white(rng) * 0.3,
-        5200 * Math.exp(-t * 16) + 1200,
+        crackle(rng, 1.95) * 1.95 + white(rng) * 0.25,
+        (8600 * Math.exp(-ts * 22) + 1850) * jit,
+        0.88,
+        sr,
+        'bp',
+      ) *
+      (ts < 0.00025 ? ts / 0.00025 : 1) *
+      Math.exp(-ts * 68)
+
+    // 3. Billowing superheated plasma-column extension HISS (10 - 520ms)
+    const extendAtk = 1 - Math.exp(-ts / 0.009)
+    const hissHiEnv = extendAtk * (0.66 * Math.exp(-ts * 5.8) + 0.34 * Math.exp(-ts * 2.4))
+    const hissHiHz = (2200 + 5400 * Math.min(1, ts / 0.018) * Math.exp(-ts * 4.2) + 1100) * jit
+    const hissHi =
+      svfHissHi.process(white(rng) * 0.52 + crackle(rng, 2.3) * 1.35, hissHiHz, 0.92, sr, 'bp') * hissHiEnv
+
+    const hissMidEnv = extendAtk * Math.exp(-ts * 3.8)
+    const hissMid =
+      svfHissMid.process(
+        white(rng) * 0.58 + crackle(rng, 2.6) * 1.05,
+        (2100 * Math.exp(-ts * 3.2) + 560) * jit,
         0.85,
         sr,
         'bp',
-      ) * Math.exp(-t * 78)
+      ) * hissMidEnv
 
-    // 2. Iconic pressurized plasma HISS blooming outward (4 - 400 ms)
-    const hissEnv = (t < 0.004 ? t / 0.004 : 1) * Math.exp(-t * 5.8)
+    // Subtle rising plasma-extension whoosh as the 1.28m beam shoots to full length (0..220ms)
+    const extU = Math.min(1, ts / 0.23)
+    const extEnv = ts < 0.23 ? Math.sin(extU * Math.PI) : 0
+    const extAir =
+      svfAir.process(white(rng) * 0.65 + crackle(rng, 2.6) * 0.7, (720 + 2600 * extU) * jit, 1.15, sr, 'bp') *
+      extEnv *
+      0.56
+
+    // 4. Silky harmonic projector motor bloom: sweeps 74 Hz -> overshoots to 136 Hz -> settles seamlessly onto 108.0 Hz!
+    const uBloom = Math.min(1, ts / 0.36)
+    const overshoot = 30 * Math.exp(-ts * 7.2) * Math.sin(Math.min(1, ts / 0.24) * Math.PI)
+    const fBase = (74 + 34 * (1 - Math.exp(-uBloom * 5.2)) + overshoot) * jit
+    phA += (2 * Math.PI * fBase) / sr
+    phB += (2 * Math.PI * (fBase * 1.0148)) / sr
+    phSub += (2 * Math.PI * (fBase * 0.5)) / sr
+
+    const humAtk = Math.min(1, ts / 0.048)
+    const humRel = ts > 0.42 ? Math.exp(-(ts - 0.42) * 3.4) : 1
+    const humEnv = humAtk * humRel
+    const flutter = 0.92 + 0.08 * Math.sin(2 * Math.PI * (28 + 12 * Math.exp(-ts * 4.5)) * ts)
+    const bright = 0.92 + 0.48 * Math.exp(-ts * 4.6)
+    const core = saberCoreVoice(phA, phB, phSub, 1.24 + 0.32 * Math.exp(-ts * 5), flutter, bright, 0.14)
+
+    const fBody = svfBody.process(core, 260 + 440 * Math.exp(-ts * 4.4), 1.15, sr, 'lp')
+    const fThroat = svfThroat.process(core, 380 + 520 * Math.exp(-ts * 5.0), 1.55, sr, 'bp')
+    const fEdge = svfEdge.process(core, 880 + 780 * Math.exp(-ts * 5.8), 1.35, sr, 'bp')
+    const hum = (fBody * 0.68 + fThroat * 0.42 + fEdge * 0.24) * humEnv
+
+    const mix =
+      snapShock +
+      subShock +
+      subThump +
+      snapCrack * 1.22 +
+      hissHi * 1.18 +
+      hissMid * 0.68 +
+      extAir +
+      hum * 0.88
+    out[i] += softClip(mix, 1.38, 0.04)
+  }
+
+  return finalizeMono(out, sr, 0.91, 48)
+}
+
+/**
+ * Iconic Solaris Lightsaber magnetic-collapse retraction / extinguish:
+ * Smooth accelerating harmonic pitch-dive (108 Hz -> 42 Hz) + reverse-suction plasma collapse hiss + switch click shut.
+ */
+export function synthSaberRetract(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0x5abe77 + variant * 3191)
+  const len = Math.floor(sr * 0.64)
+  const out = new Float32Array(len)
+  const jit = 0.985 + (variant % 2) * 0.03
+
+  const svfBody = new SVF()
+  const svfThroat = new SVF()
+  const svfHiss = new SVF()
+  const svfAir = new SVF()
+  let phA = rng() * Math.PI * 2
+  let phB = rng() * Math.PI * 2
+  let phSub = rng() * Math.PI * 2
+
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    const u = Math.min(1, t / 0.48)
+
+    // Smooth iconic magnetic collapse pitch-dive from 108 Hz -> 36 Hz!
+    const fBase = 108 * Math.pow(1 - u * 0.67, 1.28) * jit
+    phA += (2 * Math.PI * Math.max(32, fBase)) / sr
+    phB += (2 * Math.PI * Math.max(32.5, fBase * 1.0155)) / sr
+    phSub += (2 * Math.PI * Math.max(16, fBase * 0.5)) / sr
+
+    const humEnv = (t < 0.015 ? t / 0.015 : 1) * Math.pow(Math.max(0, 1 - u), 1.05)
+    const flutter = 0.91 + 0.09 * Math.sin(2 * Math.PI * (28 - u * 16) * t)
+    const core = saberCoreVoice(phA, phB, phSub, 1.32 - u * 0.16, flutter, 1.08 - u * 0.52, 0.16)
+    const hum =
+      (svfBody.process(core, 820 * Math.pow(1 - u * 0.82, 1.2) + 120, 1.2, sr, 'lp') * 0.82 +
+        svfThroat.process(core, 500 * (1 - u * 0.68) + 130, 1.45, sr, 'bp') * 0.44) *
+      humEnv
+
+    // Silky reverse-suction plasma hiss collapsing smoothly back into the emitter cup
+    const hissU = Math.min(1, t / 0.46)
+    const hissEnv = Math.sin(Math.pow(hissU, 0.88) * Math.PI) * (t < 0.46 ? 1 : 0)
+    const hissHz = (880 + 2600 * Math.sin(hissU * Math.PI * 0.78)) * jit
     const hiss =
-      svfHiss.process(
-        white(rng) * 0.55 + crackle(rng, 2.55) * 1.15,
-        6400 * Math.exp(-t * 4.6) + 950,
+      svfHiss.process(white(rng) * 0.62 + crackle(rng, 2.65) * 0.72, hissHz, 0.88, sr, 'bp') * hissEnv * 0.64
+
+    const airEnv = t < 0.48 ? Math.pow(1 - t / 0.48, 1.65) * (t > 0.03 ? 1 : t / 0.03) : 0
+    const air =
+      svfAir.process(crackle(rng, 2.75) * 0.95, 1950 * (1 - u * 0.6) + 420, 1.05, sr, 'bp') * airEnv * 0.24
+
+    // Soft containment seal thump as beam fully retracts (~460ms)
+    const shutThump = friedlander(t - 0.455, 0.009, 2.8, 0.0008) * 0.16
+
+    out[i] += softClip(hum * 1.08 + hiss + air + shutThump, 1.28, 0.03)
+  }
+
+  // Subtle machined thumb-switch click shut & soft cool-down breath
+  addMechClick(
+    out,
+    sr,
+    {
+      startSec: 0.465,
+      bodyHz: 580 * jit,
+      midHz: 2100 * jit,
+      hiHz: 4800 * jit,
+      durSec: 0.01,
+      amp: 0.19,
+      thud: 0.14,
+      metalness: 0.42,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0.47,
+      durSec: 0.14,
+      f0: 2100,
+      f1: 520,
+      q: 0.82,
+      mode: 'bp',
+      amp: 0.11,
+      attackSec: 0.008,
+      decayPow: 2.3,
+      crackleMix: 0.2,
+    },
+    rng,
+  )
+
+  return finalizeMono(out, sr, 0.84, 30)
+}
+
+/**
+ * Physically modeled Ben Burtt moving-microphone Doppler + comb-filter Solaris Lightsaber swing!
+ * Velvety, fluid, sweeping cinema Doppler *VVVWWWOOOOOUUUUMMM* — zero harsh bass bark!
+ */
+export function synthSaberSwing(
+  sr: number,
+  kindOrAlt: SaberSwingKind | boolean = 'forehand',
+  variant = 0,
+): Float32Array {
+  const kind: SaberSwingKind =
+    typeof kindOrAlt === 'boolean' ? (kindOrAlt ? 'backhand' : 'forehand') : kindOrAlt
+  const seedBase =
+    kind === 'forehand'
+      ? 0x5abe51
+      : kind === 'backhand'
+        ? 0x5abe52
+        : kind === 'heavy'
+          ? 0x5abe53
+          : kind === 'rush'
+            ? 0x5abe54
+            : 0x5abe55
+  const rng = makeRng(seedBase + variant * 2837)
+
+  const dur =
+    kind === 'flourish'
+      ? 0.82
+      : kind === 'rush'
+        ? 0.7
+        : kind === 'heavy'
+          ? 0.64
+          : kind === 'backhand'
+            ? 0.5
+            : 0.54
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const jit = 0.97 + rng() * 0.06
+
+  // Anchored smoothly around our iconic 108 Hz plasma hum so swings emerge organically from the live blade!
+  const baseHz =
+    (kind === 'heavy'
+      ? 98
+      : kind === 'rush'
+        ? 104
+        : kind === 'backhand'
+          ? 116
+          : kind === 'flourish'
+            ? 110
+            : 108) * jit
+  const peakBoost =
+    kind === 'rush'
+      ? 0.44
+      : kind === 'heavy'
+        ? 0.38
+        : kind === 'backhand'
+          ? 0.3
+          : kind === 'flourish'
+            ? 0.28
+            : 0.33
+  const dropAmt = kind === 'heavy' ? 0.2 : kind === 'rush' ? 0.18 : 0.14
+
+  // Moving-source interpolated fractional delay line (models real speaker + swinging shotgun mic!)
+  const maxDelaySamples = Math.ceil(sr * 0.008) + 4
+  const delayLine = new Float32Array(maxDelaySamples)
+  let writeIdx = 0
+
+  const svfBody = new SVF()
+  const svfFormant = new SVF()
+  const svfAir = new SVF()
+  const svfCrackle = new SVF()
+  let phA = rng() * Math.PI * 2
+  let phB = rng() * Math.PI * 2
+  let phSub = rng() * Math.PI * 2
+
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    const u = i / len
+
+    // Silky, sweeping blade velocity envelope (smooth liquid bloom -> graceful receding Doppler tail!)
+    let vel: number
+    if (kind === 'flourish') {
+      // Two velvety connected figure-8 Doppler arches (vwooom — VWWOOOOM!)
+      const l1 = u < 0.56 ? Math.sin((u / 0.56) * Math.PI) : 0
+      const l2 = u > 0.36 ? Math.sin(((u - 0.36) / 0.64) * Math.PI) : 0
+      vel = Math.max(l1 * 0.86, l2)
+    } else {
+      const skew = Math.pow(u, 0.78)
+      vel = Math.sin(skew * Math.PI)
+    }
+
+    // Authentic cinema Doppler inflection: lifts smoothly approaching ear-plane, glides down receding!
+    const doppler = 1 + peakBoost * vel - dropAmt * Math.pow(u, 1.15)
+    const f = baseHz * doppler
+    phA += (2 * Math.PI * f) / sr
+    phB += (2 * Math.PI * (f * (1.015 + vel * 0.008))) / sr
+    phSub += (2 * Math.PI * (f * 0.5)) / sr
+
+    const flutterHz = 28 + vel * (kind === 'heavy' || kind === 'rush' ? 14 : 10)
+    const flutter = 0.9 + 0.1 * Math.sin(2 * Math.PI * flutterHz * t)
+    // Restrained warm tube saturation so swings ROAR smoothly instead of barking!
+    const drive = (kind === 'heavy' || kind === 'rush' ? 1.28 : 1.18) + vel * 0.46
+    const subAmt = kind === 'heavy' || kind === 'rush' ? 0.22 : 0.14
+    const core = saberCoreVoice(phA, phB, phSub, drive, flutter, 0.88 + vel * 0.55, subAmt)
+
+    // Write core into subtle moving-source acoustic comb delay line
+    delayLine[writeIdx] = core
+    const delayMs = kind === 'flourish' ? 2.2 - vel * 1.35 : 2.5 - vel * 1.65 + u * 0.35
+    const delaySamp = Math.max(1, Math.min(maxDelaySamples - 3, (delayMs / 1000) * sr))
+    let readPos = writeIdx - delaySamp
+    if (readPos < 0) readPos += maxDelaySamples
+    const idx0 = Math.floor(readPos)
+    const idx1 = (idx0 + 1) % maxDelaySamples
+    const frac = readPos - idx0
+    const delayed = delayLine[idx0] * (1 - frac) + delayLine[idx1] * frac
+    writeIdx = (writeIdx + 1) % maxDelaySamples
+
+    // Gentle comb phasing adds authentic hollow moving-air depth without nasal vowel honk!
+    const combCore = core * 0.82 + delayed * 0.24
+
+    const bodyCutoff = (kind === 'heavy' ? 300 : 340) + vel * (kind === 'rush' ? 880 : 680)
+    const body = svfBody.process(combCore, bodyCutoff, 0.92 + vel * 0.16, sr, 'lp')
+    const formantHz = (kind === 'backhand' ? 560 : 440) + vel * 480
+    const formant = svfFormant.process(combCore, formantHz, 1.05, sr, 'bp')
+
+    // Crisp, airy cinema blade-slice displacement + sparkling plasma-edge shimmer (replaces bassy "wah"!)
+    const airHz = (kind === 'backhand' ? 1280 : 980) + vel * (kind === 'rush' ? 2450 : 1850)
+    const air = svfAir.process(white(rng) * 0.72 + crackle(rng, 2.65) * 0.65, airHz * jit, 0.78, sr, 'bp')
+    const crackleEnv = Math.max(0, vel - 0.3) * 1.43
+    const spark =
+      svfCrackle.process(crackle(rng, 2.15) * 1.55, (3100 + vel * 3200) * jit, 1.05, sr, 'bp') *
+      crackleEnv *
+      (kind === 'heavy' || kind === 'rush' ? 0.46 : 0.28)
+
+    // Smooth supersonic plasma lunge surge on Q Rush (massive velocity, zero bass bark!)
+    const rushSurge =
+      kind === 'rush' ? friedlander(t - 0.008, 0.005, 2.5, 0.001) * 0.28 + Math.sin(phSub) * vel * 0.16 : 0
+
+    // Liquid cinema sweep envelope (smooth front air-slice + lingering Doppler tail!)
+    const env = Math.pow(vel, 0.88)
+    const mix = (body * 0.76 + formant * 0.28 + air * 0.78 + spark) * env + rushSurge
+    out[i] += softClip(mix, 1.24, 0.03)
+  }
+
+  return finalizeMono(out, sr, kind === 'rush' || kind === 'heavy' ? 0.88 : 0.82, 34)
+}
+
+/**
+ * Modern cinema (Rogue One / Jedi Survivor) Solaris Lightsaber Blaster / Sniper Bolt Deflection!
+ * ZERO cartoon "pew" laser glide: explosive electrostatic plasma-arc SNAP + ferocious gritty
+ * short plasma-ricochet spark streak + containment-field recoil shudder (+ epic crystal harmonic bloom on Perfect!).
+ */
+export function synthSaberDeflect(sr: number, heavy: boolean, perfect: boolean, variant = 0): Float32Array {
+  const rng = makeRng(0x5abedef + variant * 3517 + (heavy ? 701 : 0) + (perfect ? 1907 : 0))
+  const dur = perfect ? 0.56 : heavy ? 0.48 : 0.4
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const jit = 0.88 + (variant % 4) * 0.065 + (rng() - 0.5) * 0.05
+
+  const svfArc = new SVF()
+  const svfSpark = new SVF()
+  const svfRic = new SVF()
+  const svfSizzle = new SVF()
+  const svfField = new SVF()
+  let phRic = rng() * Math.PI * 2
+  let phNoiseMod = rng() * Math.PI * 2
+  let phField = rng() * Math.PI * 2
+  let phFieldB = rng() * Math.PI * 2
+
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    const u = i / len
+
+    // 1. Brutal sub-millisecond electrostatic plasma-arc SNAP + magnetic chest shock
+    const snap = friedlander(t, (heavy ? 0.0036 : 0.0022) * jit, 2.3, 0.00004) * (heavy ? 1.42 : 1.22)
+    const subPunch = friedlander(t - 0.0005, heavy ? 0.019 : 0.011, 2.25, 0.0004) * (heavy ? 0.88 : 0.48)
+
+    // 2. High-voltage transformer-short plasma CRACKLE (PKSHHH!)
+    const arcEnv = (t < 0.00025 ? t / 0.00025 : 1) * Math.exp(-t * (heavy ? 10.5 : 14))
+    const arc =
+      svfArc.process(
+        crackle(rng, 1.9) * 2.0 + white(rng) * 0.35,
+        (7800 * Math.exp(-t * 9.5) + 1350) * jit,
+        0.85,
+        sr,
+        'bp',
+      ) * arcEnv
+
+    // 3. Ferocious short plasma-bolt deflection SHING/KZZT (ultra-tight 65ms gritty metallic/spark streak, ZERO cartoon pew!)
+    const ricEnv = (t < 0.0012 ? t / 0.0012 : 1) * Math.exp(-t * (heavy ? 24 : 32))
+    const fRic = (heavy ? 3100 : 3850) * Math.exp(-t * 14) * jit + 1150
+    phNoiseMod += (2 * Math.PI * (740 + white(rng) * 420)) / sr
+    phRic += (2 * Math.PI * (fRic + Math.sin(phNoiseMod) * 680)) / sr
+    const ricExc = softClip(Math.sin(phRic) * 0.75 + crackle(rng, 2.0) * 1.55 + white(rng) * 0.45, 1.9, 0.1)
+    const ric = svfRic.process(ricExc, fRic, 1.65, sr, 'bp') * ricEnv * (heavy ? 0.9 : 0.82)
+
+    // 4. Secondary crackling electric-arc spark cluster (12 - 140ms)
+    const spkEnv = t > 0.008 ? Math.exp(-(t - 0.008) * 16) : t / 0.008
+    const spk =
+      svfSpark.process(crackle(rng, 1.85) * 1.95, (5200 * Math.exp(-t * 7) + 1900) * jit, 1.25, sr, 'bp') *
+      spkEnv *
+      0.72
+
+    // 5. Deep magnetic containment-field recoil groan as blade absorbs & reflects kinetic energy!
+    const fField = (148 * Math.exp(-t * 9.5) + 104) * jit
+    phField += (2 * Math.PI * fField) / sr
+    phFieldB += (2 * Math.PI * (fField * 1.038)) / sr
+    const fieldEnv = (t < 0.004 ? t / 0.004 : 1) * Math.exp(-t * (heavy ? 6.2 : 8.4))
+    const fieldRaw = saberCoreVoice(
+      phField,
+      phFieldB,
+      phField * 0.5,
+      1.85,
+      0.86 + 0.14 * Math.sin(2 * Math.PI * 44 * t),
+      1.25,
+      heavy ? 0.28 : 0.18,
+    )
+    const field =
+      svfField.process(fieldRaw, 480 + 780 * Math.exp(-t * 8.5), 1.45, sr, 'lp') *
+      fieldEnv *
+      (heavy ? 0.76 : 0.52)
+
+    // 6. Vaporized-lead / superheated plasma sizzle tail
+    const sizzle =
+      svfSizzle.process(
+        crackle(rng, 2.25) * 1.45 + white(rng) * 0.35,
+        4600 * (1 - u * 0.5) + 1250,
         0.95,
         sr,
         'bp',
-      ) * hissEnv
+      ) *
+      Math.pow(1 - u, 1.55) *
+      0.46
 
-    // 3. Smooth band-limited warm harmonic projector motor bloom settling onto 88 Hz (zero harsh aliased buzz!)
-    const u = Math.min(1, t / 0.26)
-    const f0 = 66 + 22 * (1 - Math.exp(-u * 5.5)) + 36 * Math.exp(-t * 9.5) * Math.sin(u * Math.PI)
-    ph1 += (2 * Math.PI * f0) / sr
-    ph2 += (2 * Math.PI * f0 * 2.01) / sr
-    ph3 += (2 * Math.PI * f0 * 3.022) / sr
-    const humEnv = (t < 0.035 ? t / 0.035 : 1) * Math.exp(-Math.max(0, t - 0.16) * 4.2)
-    const flutter = 0.84 + 0.16 * Math.sin(2 * Math.PI * 35 * t)
-    const rawHum =
-      (Math.tanh(Math.sin(ph1) * 1.9) * 0.5 + Math.sin(ph2) * 0.32 + Math.sin(ph3) * 0.18) * flutter
-    const hum = svfHum.process(rawHum, 360 + 520 * Math.exp(-t * 5.5), 1.8, sr, 'lp') * humEnv
-
-    out[i] += softClip(snapShock + snapCrack * 1.15 + hiss * 1.22 + hum * 0.68, 1.55, 0.07)
+    out[i] += softClip(snap + subPunch + arc * 1.38 + ric + spk + field + sizzle, 1.58, 0.07)
   }
-  return finalizeMono(out, sr, 0.9, 30)
-}
 
-/** Iconic Solaris Lightsaber Doppler-bending plasma swing */
-export function synthSaberSwing(sr: number, alt: boolean): Float32Array {
-  const rng = makeRng(alt ? 0x5abe52 : 0x5abe51)
-  const len = Math.floor(sr * 0.34)
-  const out = new Float32Array(len)
-  const svfDrone = new SVF()
-  const svfAir = new SVF()
-  let ph1 = 0
-  let ph2 = 0
-  let ph3 = 0
-  const base = alt ? 102 : 90
+  // Crisp dry steel-on-plasma deflection edge bite (3-8ms, zero bell)
+  addMechClick(
+    out,
+    sr,
+    {
+      startSec: 0.001,
+      bodyHz: 950 * jit,
+      midHz: 3250 * jit,
+      hiHz: 6900 * jit,
+      durSec: 0.014,
+      amp: heavy ? 0.56 : 0.44,
+      thud: 0.22,
+      metalness: 0.55,
+    },
+    rng,
+  )
 
-  for (let i = 0; i < len; i++) {
-    const t = i / sr
-    const u = t / (len / sr)
-    const arch = Math.sin(u * Math.PI)
-    const doppler = 1 + 0.4 * Math.sin(u * Math.PI * 1.15 - 0.15) - 0.16 * u
-    const f = base * doppler
-    ph1 += (2 * Math.PI * f) / sr
-    ph2 += (2 * Math.PI * f * 2.015) / sr
-    ph3 += (2 * Math.PI * f * 3.035) / sr
-    const flutter = 0.82 + 0.18 * Math.sin(2 * Math.PI * (34 + arch * 16) * t)
-    const droneRaw =
-      (Math.tanh(Math.sin(ph1) * 1.9) * 0.55 + Math.sin(ph2) * 0.3 + Math.sin(ph3) * 0.16) * flutter
-    const drone = svfDrone.process(droneRaw, 250 + arch * 720, 2.2, sr, 'lp')
-
-    const air = svfAir.process(
-      white(rng) * 0.62 + crackle(rng, 2.7) * 0.88,
-      (840 + arch * 2350) * (alt ? 1.1 : 0.95),
-      1.25,
+  // 7. Perfect Timed Parry / Bullet Time Deflect: epic high-energy plasma-crystal harmonic bloom!
+  if (perfect) {
+    addModes(
+      out,
       sr,
-      'bp',
+      0.004,
+      [
+        [432 * jit, 0.22, 0.18],
+        [868 * jit, 0.16, 0.14],
+        [1306 * jit, 0.11, 0.09],
+        [2180 * jit, 0.065, 0.055],
+      ],
+      rng,
+      0.012,
+      0.04,
     )
-
-    out[i] += softClip((drone * 0.88 + air * 0.68) * arch, 1.4, 0.04)
   }
-  return finalizeMono(out, sr, 0.86, 20)
+
+  return finalizeMono(out, sr, perfect || heavy ? 0.95 : 0.91, 26)
 }
 
-/** Violent Solaris Lightsaber plasma deflection / cleave clash */
-export function synthSaberClash(sr: number, variant: number): Float32Array {
-  const rng = makeRng(0x5abe90 + variant * 1747)
-  const len = Math.floor(sr * 0.36)
+/**
+ * Visceral material-aware Solaris Lightsaber plasma cleave & cauterization:
+ * - 'flesh': plasma contact crackle + magnetic drag dip + rich sizzling steam cauterization (KZZ-TSSSSHH!)
+ * - 'sever': razor plasma limb shear + bone vaporization crack + prolonged superheated steam hiss
+ * - 'decap': maximum cinematic plasma cleave bite + deep sub-bass finality + ionized steam sear
+ * - 'armor': molten titanium/ceramic plasma-cutter arc screech + sputtering slag pops
+ */
+export function synthSaberCleave(sr: number, kind: SaberCleaveKind, variant = 0): Float32Array {
+  const seedOff = kind === 'flesh' ? 101 : kind === 'sever' ? 211 : kind === 'decap' ? 307 : 409
+  const rng = makeRng(0x5abec1 + seedOff * 97 + variant * 1993)
+  const dur = kind === 'decap' ? 0.68 : kind === 'armor' ? 0.58 : kind === 'sever' ? 0.56 : 0.48
+  const len = Math.floor(sr * dur)
   const out = new Float32Array(len)
-  const jit = 0.95 + rng() * 0.1
+  const jit = 0.94 + rng() * 0.12
+
   const svfArc = new SVF()
-  let ph = 0
+  const svfSteam = new SVF()
+  const svfSteamHi = new SVF()
+  const svfDrag = new SVF()
+  const svfScreech = new SVF()
+  let phA = rng() * Math.PI * 2
+  let phB = rng() * Math.PI * 2
+  let phSub = rng() * Math.PI * 2
 
   for (let i = 0; i < len; i++) {
     const t = i / sr
-    const u = t / (len / sr)
-    const snap = friedlander(t, 0.0028 * jit, 2.3, 0.00007) * 1.15
-    const arcEnv = (t < 0.0004 ? t / 0.0004 : 1) * Math.exp(-t * 14)
-    const arc = svfArc.process(
-      crackle(rng, 2.2) * 1.7 + white(rng) * 0.35,
-      (6200 * Math.exp(-t * 9) + 950) * jit,
+    const u = i / len
+
+    // 1. Plasma bite transient + organic/sub impact weight
+    const snap = friedlander(t, (kind === 'decap' ? 0.0032 : 0.0022) * jit, 2.35, 0.00005) * 1.12
+    const thump =
+      friedlander(t - 0.001, kind === 'decap' ? 0.024 : kind === 'sever' ? 0.015 : 0.011, 2.25, 0.0005) *
+      (kind === 'decap' ? 0.92 : kind === 'armor' ? 0.5 : 0.62)
+
+    // 2. Magnetic containment-field resistance drag as plasma blade cuts through dense matter!
+    const dragHz =
+      (kind === 'decap' ? 132 : kind === 'armor' ? 148 : 124) * Math.exp(-t * 8.5) +
+      (kind === 'decap' ? 58 : 74)
+    phA += (2 * Math.PI * dragHz * jit) / sr
+    phB += (2 * Math.PI * dragHz * 1.036 * jit) / sr
+    phSub += (2 * Math.PI * dragHz * 0.5 * jit) / sr
+    const dragEnv = (t < 0.004 ? t / 0.004 : 1) * Math.exp(-t * (kind === 'decap' ? 5.2 : 7.2))
+    const dragCore = saberCoreVoice(
+      phA,
+      phB,
+      phSub,
+      1.95,
+      0.82 + 0.18 * Math.sin(2 * Math.PI * (48 - u * 22) * t),
+      1.35,
+      kind === 'decap' ? 0.28 : 0.18,
+    )
+    const drag =
+      svfDrag.process(dragCore, (kind === 'armor' ? 880 : 620) * Math.exp(-t * 4.5) + 210, 1.45, sr, 'lp') *
+      dragEnv *
+      0.84
+
+    // 3. Intense electrical plasma-contact crackle
+    const arcEnv = (t < 0.00035 ? t / 0.00035 : 1) * Math.exp(-t * (kind === 'armor' ? 8.5 : 12.5))
+    const arc =
+      svfArc.process(
+        crackle(rng, 1.95) * 1.9 + white(rng) * 0.35,
+        (kind === 'armor' ? 7200 : 5800) * Math.exp(-t * 6) + 1250,
+        0.92,
+        sr,
+        'bp',
+      ) * arcEnv
+
+    // 4. Unmistakable prolonged superheated tissue/steam cauterization HISS (KZZZ-TSSSSSHHHH!)
+    const steamEnv = (t < 0.006 ? t / 0.006 : 1) * Math.pow(1 - u, kind === 'decap' ? 1.1 : 1.32)
+    const steamHz = (kind === 'armor' ? 4600 : 3400) * Math.pow(0.4, u) + 980
+    const steam =
+      svfSteam.process(white(rng) * 0.66 + crackle(rng, 2.25) * 1.28, steamHz * jit, 0.82, sr, 'bp') *
+      steamEnv *
+      (kind === 'armor' ? 1.05 : 1.42)
+    const steamHi =
+      svfSteamHi.process(
+        white(rng) * 0.76 + crackle(rng, 2.45) * 0.85,
+        5800 * (1 - u * 0.42) + 1950,
+        0.92,
+        sr,
+        'bp',
+      ) *
+      steamEnv *
+      0.72
+
+    // 5. Armor-specific erratic molten arc-welder sputter OR decap/sever deep cinematic sub drop!
+    let extra = 0
+    if (kind === 'armor') {
+      const scEnv = (t < 0.003 ? t / 0.003 : 1) * Math.exp(-t * 7.2)
+      const scHz = (2800 + 2200 * Math.sin(t * 62 + rng() * 0.4) + 1200 * Math.exp(-t * 12)) * jit
+      extra = svfScreech.process(crackle(rng, 1.85) * 1.95, scHz, 1.85, sr, 'bp') * scEnv * 0.88
+    } else if (kind === 'decap' || kind === 'sever') {
+      extra =
+        Math.sin(phSub) * Math.exp(-t * (kind === 'decap' ? 5.8 : 9.2)) * (kind === 'decap' ? 0.48 : 0.28)
+    }
+
+    out[i] += softClip(snap + thump + drag + arc * 1.15 + steam + steamHi + extra, 1.56, 0.06)
+  }
+
+  if (kind === 'sever' || kind === 'decap') {
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.011,
+        bodyHz: 460 * jit,
+        midHz: 1680 * jit,
+        hiHz: 4100 * jit,
+        durSec: 0.018,
+        amp: kind === 'decap' ? 0.4 : 0.32,
+        thud: 0.4,
+        metalness: 0.14,
+      },
+      rng,
+    )
+  } else if (kind === 'armor') {
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.003,
+        bodyHz: 820 * jit,
+        midHz: 2750 * jit,
+        hiHz: 6400 * jit,
+        durSec: 0.02,
+        amp: 0.54,
+        thud: 0.28,
+        metalness: 0.52,
+      },
+      rng,
+    )
+  }
+
+  return finalizeMono(out, sr, kind === 'decap' || kind === 'armor' ? 0.93 : 0.89, 28)
+}
+
+/**
+ * Surface-aware Solaris Lightsaber carving / burn audio (realistic stochastic plasma-cutter / arc-welder!):
+ * - 'metal': erratic crackling arc-welder steel cut + sizzling molten spatter + damped container knock (ZERO tonal beep!)
+ * - 'concrete': thermal stone vitrification spall crackle + roaring plasma torch hiss
+ * - 'sand': silica glass-vitrification crackle + dry desert plasma hiss
+ */
+export function synthSaberEnvBurn(
+  sr: number,
+  surface: 'metal' | 'concrete' | 'sand',
+  variant = 0,
+): Float32Array {
+  const rng = makeRng(
+    (surface === 'metal' ? 0x5ab3e1 : surface === 'concrete' ? 0x5ab3e2 : 0x5ab3e3) + variant * 2311,
+  )
+  const dur = surface === 'metal' ? 0.5 : surface === 'concrete' ? 0.44 : 0.36
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const jit = 0.94 + rng() * 0.12
+
+  const svfWeld = new SVF()
+  const svfHiss = new SVF()
+  const svfTorch = new SVF()
+  const svfSpatter = new SVF()
+
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    const u = i / len
+    const env = (t < 0.005 ? t / 0.005 : 1) * Math.pow(1 - u, surface === 'metal' ? 1.35 : 1.65)
+    // Erratic stochastic arc-welder flutter (pure sputtering plasma, NEVER a tonal beep!)
+    const arcGate = 0.55 + 0.45 * Math.sin(2 * Math.PI * (76 + Math.sin(t * 29) * 24) * t)
+
+    // Dense plasma-torch thermal roar (low-mid turbulent hiss)
+    const torch =
+      svfTorch.process(
+        white(rng) * 0.6 + crackle(rng, 2.3) * 1.15,
+        (surface === 'metal' ? 780 : 540) * (1 - u * 0.35) + 220,
+        0.95,
+        sr,
+        'bp',
+      ) *
+      env *
+      arcGate *
+      (surface === 'metal' ? 0.62 : 0.48)
+
+    // High-voltage stochastic arc-weld crackle / thermal spall
+    const weldHz =
+      (surface === 'metal' ? 5400 : surface === 'concrete' ? 3400 : 4400) * Math.pow(0.4, u) + 1100
+    const weld =
+      svfWeld.process(crackle(rng, surface === 'metal' ? 1.85 : 2.15) * 1.9, weldHz * jit, 1.1, sr, 'bp') *
+      env *
+      (surface === 'metal' ? 1.15 : 0.92)
+
+    // Pressurized sizzling plasma contact hiss (TSSSSHHH!)
+    const hiss =
+      svfHiss.process(
+        white(rng) * 0.65 + crackle(rng, 2.55) * 0.85,
+        (surface === 'sand' ? 2800 : 3600) * (1 - u * 0.45) + 850,
+        0.82,
+        sr,
+        'bp',
+      ) *
+      env *
+      0.92
+
+    // Molten spark spatter pops (extra crisp on metal containers & barrels!)
+    const spatter =
+      svfSpatter.process(crackle(rng, 3.6) * 2.8, (surface === 'metal' ? 7200 : 4800) * jit, 1.4, sr, 'bp') *
+      Math.pow(1 - u, 1.2) *
+      (surface === 'metal' ? 0.88 : 0.45)
+
+    out[i] += softClip(torch + weld + hiss + spatter, 1.46, 0.05)
+  }
+
+  if (surface === 'metal') {
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.002,
+        bodyHz: 340 * jit,
+        midHz: 1580 * jit,
+        hiHz: 4200 * jit,
+        durSec: 0.018,
+        amp: 0.36,
+        thud: 0.25,
+        metalness: 0.54,
+      },
+      rng,
+    )
+  } else if (surface === 'concrete') {
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.005,
+        bodyHz: 520 * jit,
+        midHz: 1850 * jit,
+        hiHz: 4200 * jit,
+        durSec: 0.014,
+        amp: 0.26,
+        thud: 0.2,
+        metalness: 0.12,
+      },
+      rng,
+    )
+  }
+
+  return finalizeMono(out, sr, 0.84, 24)
+}
+
+/** Tactile Solaris Lightsaber Guard stance lock / release magnetic tension cue */
+export function synthSaberGuard(sr: number, enter: boolean): Float32Array {
+  const rng = makeRng(enter ? 0x5ab39a : 0x5ab39b)
+  const dur = enter ? 0.28 : 0.18
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const svf = new SVF()
+  const svfAir = new SVF()
+  let phA = rng() * Math.PI * 2
+  let phB = rng() * Math.PI * 2
+  let phSub = rng() * Math.PI * 2
+
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    const u = i / len
+    const env = Math.sin(Math.pow(u, 0.72) * Math.PI)
+    const f = enter ? 106 + 22 * Math.sin(u * Math.PI * 0.85) : 116 - 14 * u
+    phA += (2 * Math.PI * f) / sr
+    phB += (2 * Math.PI * (f * 1.016)) / sr
+    phSub += (2 * Math.PI * (f * 0.5)) / sr
+    const core = saberCoreVoice(
+      phA,
+      phB,
+      phSub,
+      enter ? 1.32 : 1.18,
+      0.92 + 0.08 * Math.sin(2 * Math.PI * 32 * t),
+      enter ? 1.15 : 0.85,
+      0.13,
+    )
+    const body = svf.process(core, enter ? 360 + 440 * env : 320 * (1 - u * 0.4), 1.35, sr, 'lp')
+    const air = svfAir.process(
+      white(rng) * 0.62 + crackle(rng, 2.6) * 0.72,
+      enter ? 1200 + 1400 * env : 980,
       0.95,
       sr,
       'bp',
     )
-    const fWhip = (2350 * Math.exp(-t * 12) + 320) * jit
-    ph += (2 * Math.PI * fWhip) / sr
-    const whip = Math.tanh(Math.sin(ph) * 2.1) * Math.exp(-t * 15) * 0.42
-    const sizzle = crackle(rng, 2.6) * Math.pow(1 - u, 1.8) * 0.35
-    out[i] += softClip(snap + arc * arcEnv * 1.35 + whip + sizzle, 1.7, 0.08)
+    out[i] += softClip((body * 0.82 + air * (enter ? 0.42 : 0.22)) * env, 1.25, 0.03)
   }
-  return finalizeMono(out, sr, 0.92, 18)
+
+  return finalizeMono(out, sr, enter ? 0.68 : 0.48, 18)
+}
+
+/** Violent Solaris Lightsaber plasma clash / grenade intercept discharge (zero cartoon pew!) */
+export function synthSaberClash(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0x5abe90 + variant * 1747)
+  const len = Math.floor(sr * 0.46)
+  const out = new Float32Array(len)
+  const jit = 0.95 + rng() * 0.1
+  const svfArc = new SVF()
+  const svfField = new SVF()
+  const svfSizzle = new SVF()
+  let phA = rng() * Math.PI * 2
+  let phB = rng() * Math.PI * 2
+
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    const u = i / len
+    const snap = friedlander(t, 0.0028 * jit, 2.3, 0.00005) * 1.28
+    const sub = friedlander(t - 0.0005, 0.015 * jit, 2.3, 0.0004) * 0.62
+    const arcEnv = (t < 0.0003 ? t / 0.0003 : 1) * Math.exp(-t * 11.5)
+    const arc =
+      svfArc.process(
+        crackle(rng, 1.9) * 1.95 + white(rng) * 0.35,
+        (7400 * Math.exp(-t * 8.5) + 1200) * jit,
+        0.88,
+        sr,
+        'bp',
+      ) * arcEnv
+
+    const fField = (152 * Math.exp(-t * 7.5) + 104) * jit
+    phA += (2 * Math.PI * fField) / sr
+    phB += (2 * Math.PI * (fField * 1.032)) / sr
+    const fieldRaw = saberCoreVoice(
+      phA,
+      phB,
+      phA * 0.5,
+      1.88,
+      0.86 + 0.14 * Math.sin(2 * Math.PI * 44 * t),
+      1.3,
+      0.22,
+    )
+    const field =
+      svfField.process(fieldRaw, 520 + 680 * Math.exp(-t * 7.5), 1.45, sr, 'lp') * Math.exp(-t * 6.4) * 0.62
+
+    const sizzle =
+      svfSizzle.process(
+        crackle(rng, 2.25) * 1.55 + white(rng) * 0.35,
+        4200 * (1 - u * 0.5) + 1000,
+        0.95,
+        sr,
+        'bp',
+      ) *
+      Math.pow(1 - u, 1.5) *
+      0.56
+    out[i] += softClip(snap + sub + arc * 1.4 + field + sizzle, 1.6, 0.06)
+  }
+  return finalizeMono(out, sr, 0.93, 24)
 }
 
 /** Razor Monoblade / Phantom Katana slash */
@@ -3695,4 +4459,194 @@ export function buildDesertAmbienceBuffer(ctx: BaseAudioContext): AudioBuffer {
     }
   }
   return buf
+}
+
+export type SaberHumBank = {
+  idle: AudioBuffer
+  swingLow: AudioBuffer
+  swingHigh: AudioBuffer
+  sizzle: AudioBuffer
+}
+
+/**
+ * Generate seamless, zero-click true-stereo SmoothSwing Solaris Lightsaber continuous loop buffers:
+ * - `idle`: Dual-interlocking 35mm projector-motor + CRT tube magnetic hum (92.5 Hz & 94.1 Hz organic swirl)
+ * - `swingLow`: Warm, deep, resonant Doppler body pair (87.5 Hz & 89.2 Hz) driven by live blade motion
+ * - `swingHigh`: Bright, aggressive harmonic Doppler edge pair (110 Hz & 112.1 Hz) crossfaded with swingLow
+ * - `sizzle`: Stereo ionized plasma corona shimmer & micro-crackle bed
+ */
+export function buildSaberHumBuffers(ctx: BaseAudioContext): SaberHumBank {
+  const sr = ctx.sampleRate
+
+  const makeHarmonicLoop = (
+    durSec: number,
+    fAHz: number,
+    fBHz: number,
+    flutterHz: number,
+    flutterDepth: number,
+    drive: number,
+    bright: number,
+    subAmt: number,
+    bodyHz: number,
+    throatHz: number,
+    edgeHz: number,
+    seed: number,
+    targetPeak: number,
+  ): AudioBuffer => {
+    const len = Math.floor(sr * durSec)
+    const actualDur = len / sr
+    const preRoll = Math.floor(sr * 0.3)
+    const xfade = Math.floor(sr * 0.24)
+    const buf = ctx.createBuffer(2, len, sr)
+    const rng = makeRng(seed)
+
+    // Snap every oscillator frequency to an exact integer number of cycles over `actualDur` for 0-click looping!
+    const snap = (hz: number) => Math.max(1, Math.round(hz * actualDur)) / actualDur
+    const fA = snap(fAHz)
+    const fB = snap(fBHz)
+    const fSub = snap(fAHz * 0.5)
+    const fFlut = snap(flutterHz)
+    const fBreath = snap(0.625)
+
+    for (let ch = 0; ch < 2; ch++) {
+      const raw = new Float32Array(len + xfade)
+      const svfBody = new SVF()
+      const svfThroat = new SVF()
+      const svfEdge = new SVF()
+      const svfAir = new SVF()
+      const chPhase = ch === 0 ? 0 : 0.22
+      const chThroatOff = ch === 0 ? -12 : 12
+
+      // Pre-roll filters for 0.3s so steady-state SVF memory matches exact periodic boundary (zero click!)
+      for (let i = -preRoll; i < len + xfade; i++) {
+        const t = i / sr
+        const phA = 2 * Math.PI * fA * t + chPhase * 0.32
+        const phB = 2 * Math.PI * fB * t - chPhase * 0.48
+        const phSub = 2 * Math.PI * fSub * t
+        const breath = 0.95 + 0.05 * Math.sin(2 * Math.PI * fBreath * t + chPhase)
+        const flutter =
+          (1 - flutterDepth + flutterDepth * Math.sin(2 * Math.PI * fFlut * t + chPhase * 0.35)) * breath
+        const core = saberCoreVoice(phA, phB, phSub, drive, flutter, bright, subAmt)
+
+        const bOut = svfBody.process(core, bodyHz, 1.08, sr, 'lp')
+        const tOut = svfThroat.process(core, throatHz + chThroatOff, 1.45, sr, 'bp')
+        const eOut = svfEdge.process(core, edgeHz - chThroatOff * 1.4, 1.25, sr, 'bp')
+        const ion = svfAir.process(white(rng) * 0.55 + crackle(rng, 2.7) * 0.72, edgeHz * 2.1, 0.95, sr, 'bp')
+        const sample = bOut * 0.68 + tOut * 0.4 + eOut * 0.22 * bright + ion * 0.055 * bright
+        if (i >= 0) raw[i] = sample
+      }
+
+      const out = buf.getChannelData(ch)
+      for (let i = 0; i < len; i++) {
+        if (i < xfade) {
+          const a = i / xfade
+          out[i] = raw[i] * Math.sqrt(a) + raw[len + i] * Math.sqrt(1 - a)
+        } else {
+          out[i] = raw[i]
+        }
+      }
+
+      // Exact zero-transient DC mean removal + clean normalization (keeps wrap boundary 100% click-free!)
+      let mean = 0
+      for (let i = 0; i < len; i++) mean += out[i]
+      mean /= len
+      let peak = 0
+      for (let i = 0; i < len; i++) {
+        const y = out[i] - mean
+        out[i] = y
+        if (Math.abs(y) > peak) peak = Math.abs(y)
+      }
+      if (peak > 1e-6) {
+        const s = targetPeak / peak
+        for (let i = 0; i < len; i++) out[i] *= s
+      }
+    }
+    return buf
+  }
+
+  // 1. Silky, iconic cinema projector-motor + magnetic hum (108.0 Hz & 109.6 Hz hypnotic swirl!)
+  const idle = makeHarmonicLoop(
+    2.5,
+    108.0,
+    109.6,
+    28.0,
+    0.065,
+    1.16,
+    0.88,
+    0.13,
+    280,
+    360,
+    740,
+    0x5ab101,
+    0.8,
+  )
+  // 2. SmoothSwing Pair A (Velvety warm resonant Doppler body — zero motor buzz!)
+  const swingLow = makeHarmonicLoop(
+    1.8,
+    102.0,
+    103.8,
+    32.0,
+    0.085,
+    1.32,
+    1.05,
+    0.16,
+    390,
+    350,
+    680,
+    0x5ab102,
+    0.84,
+  )
+  // 3. SmoothSwing Pair B (Luminous, airy high-harmonic Doppler edge!)
+  const swingHigh = makeHarmonicLoop(
+    1.8,
+    124.0,
+    126.2,
+    36.0,
+    0.09,
+    1.28,
+    1.34,
+    0.11,
+    520,
+    600,
+    1080,
+    0x5ab103,
+    0.84,
+  )
+
+  // 4. Seamless stereo ionized plasma corona shimmer & micro-crackle bed
+  const sDur = 2.0
+  const sLen = Math.floor(sr * sDur)
+  const sPre = Math.floor(sr * 0.15)
+  const sXfade = Math.floor(sr * 0.2)
+  const sizzle = ctx.createBuffer(2, sLen, sr)
+  const sRng = makeRng(0x5ab104)
+  for (let ch = 0; ch < 2; ch++) {
+    const raw = new Float32Array(sLen + sXfade)
+    const bp1 = new SVF()
+    const bp2 = new SVF()
+    for (let i = -sPre; i < sLen + sXfade; i++) {
+      const w = white(sRng)
+      const c = crackle(sRng, 2.35)
+      const hiss = bp1.process(w * 0.68 + c * 0.65, ch === 0 ? 3100 : 3400, 0.95, sr, 'bp')
+      const spark = bp2.process(crackle(sRng, 2.05) * 1.5, ch === 0 ? 5800 : 6300, 1.35, sr, 'bp')
+      if (i >= 0) raw[i] = hiss * 0.72 + spark * 0.38
+    }
+    const out = sizzle.getChannelData(ch)
+    for (let i = 0; i < sLen; i++) {
+      if (i < sXfade) {
+        const a = i / sXfade
+        out[i] = raw[i] * Math.sqrt(a) + raw[sLen + i] * Math.sqrt(1 - a)
+      } else {
+        out[i] = raw[i]
+      }
+    }
+    let peak = 0
+    for (let i = 0; i < sLen; i++) if (Math.abs(out[i]) > peak) peak = Math.abs(out[i])
+    if (peak > 1e-6) {
+      const s = 0.72 / peak
+      for (let i = 0; i < sLen; i++) out[i] *= s
+    }
+  }
+
+  return { idle, swingLow, swingHigh, sizzle }
 }
