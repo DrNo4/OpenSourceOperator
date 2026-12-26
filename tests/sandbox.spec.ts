@@ -2907,3 +2907,383 @@ test('realistic ragdoll physics: caliber momentum, off-center torque, sprint car
   expect(results.thermalSpeed0).toBeLessThan(1.0)
   expect(results.arcSettled).toBe(true)
 })
+
+test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds, armor/helmet marks, cauterized stumps, and surface/prop decals', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function shoot(target: InstanceType<typeof V>, kit: number, waitAfter = 2) {
+      g.select(kit)
+      g.attack = 0
+      g.switchTime = 0
+      g.reload = 0
+      g.mana = 100
+      aim(target)
+      g.key('Fire')
+      run(1)
+      g.release()
+      if (waitAfter > 0) run(waitAfter)
+    }
+
+    type WoundNode = {
+      userData: {
+        woundKind?: string
+        hasExit?: boolean
+        exitKind?: string
+        pelletCount?: number
+        alignedToTangent?: boolean
+      }
+      children: { scale: { x: number; y: number }; material: { emissiveIntensity?: number } }[]
+    }
+
+    // --- PART 1: WEAPON-DISTINCT WOUNDS ON ENEMIES (ENTRY + EXIT + PELLET SPREAD + ARMOR/HELMET + COOLING + STUMPS) ---
+    g.rebuildSquad('recon')
+    g.reset()
+    const baseSceneChildren = g.scene.children.length
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(4)
+
+    // 1a. VX-07 5.56mm torso shot -> bullet_small + through-and-through bullet_exit in ONE composite child!
+    const bodyBeforeVx = g.bots[0].model.body.children.length
+    shoot(new V(0.18, 1.32, 6.3), 0, 2)
+    const vxNode = g.bots[0].model.body.children[
+      g.bots[0].model.body.children.length - 1
+    ] as unknown as WoundNode
+    const vxSingleChild = g.bots[0].model.body.children.length === bodyBeforeVx + 1
+    const vxKind = vxNode.userData.woundKind
+    const vxHasExit = !!vxNode.userData.hasExit && vxNode.userData.exitKind === 'bullet_exit'
+    const vxEntryW = vxNode.children[0].scale.x
+
+    // 1b. K-50 .50 BMG lower-abdomen torso shot (dead-center x=0, outside 0.175m vitalGrace!) -> bullet_heavy + bullet_exit, noticeably larger than VX-07!
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(4)
+    shoot(new V(0, 0.99, 6.3), 1, 2)
+    const k50Node = g.bots[0].model.body.children[
+      g.bots[0].model.body.children.length - 1
+    ] as unknown as WoundNode
+    const k50Kind = k50Node.userData.woundKind
+    const k50HasExit = !!k50Node.userData.hasExit && k50Node.userData.exitKind === 'bullet_exit'
+    const k50LargerThanVx = k50Node.children[0].scale.x > vxEntryW * 1.5
+
+    // 1c. SG-12 Shotgun: CQB cluster (buckshot_cqb on 2-pellet CQB torso hit) vs medium-range spread pellets (buckshot_pellet)
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 9.3), true) // 5.0m hipfire CQB (<= 8.5m): 2 pellets hit left lower torso
+    run(4)
+    shoot(new V(0.12, 1.05, 9.3), 2, 2)
+    let sgCqbKind: string | undefined
+    g.bots[0].model.root.traverse((o) => {
+      const k = (o as unknown as WoundNode).userData?.woundKind
+      if (k === 'buckshot_cqb' || (!sgCqbKind && k)) sgCqbKind = k
+    })
+
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 3.8), true) // ~10.5m range -> spread pellets
+    run(4)
+    shoot(new V(0.16, 1.24, 3.8), 2, 2)
+    const sgFarNode = g.bots[0].model.body.children[
+      g.bots[0].model.body.children.length - 1
+    ] as unknown as WoundNode
+    const sgFarKind = sgFarNode.userData.woundKind
+
+    // 1d. X-4 Phaser flesh hit -> phaser wound with glowing molten emissive that cools down over worldDt!
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(4)
+    shoot(new V(0.18, 1.32, 6.3), 5, 1)
+    const phaserNode = g.bots[0].model.body.children[
+      g.bots[0].model.body.children.length - 1
+    ] as unknown as WoundNode
+    const phaserKind = phaserNode.userData.woundKind
+    const phaserGlowStart = phaserNode.children[0].material.emissiveIntensity ?? 0
+    run(90)
+    const phaserGlowCooled = phaserNode.children[0].material.emissiveIntensity ?? 0
+
+    // 1e. M-90 Railgun torso kill -> glowing ionized openChest thermalStump; outer torso wound -> railgun with exit!
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(4)
+    shoot(new V(0, 1.37, 6.3), 4, 2)
+    const railStumps = (g.gore as unknown as { thermalStumps: { mode: string }[] }).thermalStumps
+    const railChestIonized = g.bots[0].anatomy.chestRuptured && railStumps.some((s) => s.mode === 'railgun')
+
+    // 1f. Heavy Breacher ballistic armor plate & helmet marks (VX-07 cracked ceramic vs X-4 molten slag!)
+    g.rebuildSquad('heavy')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(4)
+    const plateBefore = g.bots[0].model.plateIntact.children.length
+    const damagedBefore = g.bots[0].model.plateDamaged.children.length
+    const helmBefore = g.bots[0].model.headgear.children.length
+    shoot(new V(0, 1.38, 6.3), 0, 2) // VX-07 (48 dmg) stopped by ceramic plate -> armor_ballistic on plateIntact
+    const plateAfterVx = g.bots[0].model.plateIntact.children.length
+    const plateVxKind = (
+      g.bots[0].model.plateIntact.children[plateAfterVx - 1] as unknown as WoundNode | undefined
+    )?.userData.woundKind
+    shoot(new V(0, 1.38, 6.3), 5, 2) // X-4 (64 melt) shatters remaining 47 HP -> armor_melt on plateDamaged!
+    const damagedAfterX4 = g.bots[0].model.plateDamaged.children.length
+    const plateX4Kind = (
+      g.bots[0].model.plateDamaged.children[damagedAfterX4 - 1] as unknown as WoundNode | undefined
+    )?.userData.woundKind
+    shoot(new V(0, 1.78, 6.3), 0, 2) // VX-07 deflects off helmet
+    const helmAfterVx = g.bots[0].model.headgear.children.length
+    const helmVxKind = (
+      g.bots[0].model.headgear.children[helmAfterVx - 1] as unknown as WoundNode | undefined
+    )?.userData.woundKind
+
+    // 1g. Solaris Lightsaber diagonal chest cleave + glowing cauterized arm stump!
+    g.rebuildSquad('recon')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 11.8), true)
+    run(4)
+    shoot(new V(-0.36, 1.35, 11.8), 6, 2) // Sever armR -> thermal cauterized stump
+    const saberStumps = (g.gore as unknown as { thermalStumps: { mode: string }[] }).thermalStumps
+    const saberThermalStump = g.bots[0].anatomy.severed.armR && saberStumps.some((s) => s.mode === 'thermal')
+    shoot(new V(0, 1.37, 11.8), 6, 2) // Chest cleave -> diagonal saber_slash wound
+    const saberNode = g.bots[0].model.body.children[
+      g.bots[0].model.body.children.length - 1
+    ] as unknown as WoundNode
+    const saberKind = saberNode.userData.woundKind
+    const saberAligned = !!saberNode.userData.alignedToTangent
+
+    // 1h. Katana diagonal laceration, Titan Shock Fist blunt contusion, and Arc Conduit Lichtenberg burn!
+    g.reset()
+    g.setArchetype('reaper', true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 12.1), true)
+    run(4)
+    aim(new V(0, 1.18, 12.1))
+    g.select(3)
+    g.attack = g.switchTime = 0
+    g.key('Fire')
+    run(1)
+    g.release()
+    const katanaNode = g.bots[0].model.body.children[
+      g.bots[0].model.body.children.length - 1
+    ] as unknown as WoundNode
+    const katanaKind = katanaNode.userData.woundKind
+    const katanaAligned = !!katanaNode.userData.alignedToTangent
+
+    g.reset()
+    g.setArchetype('juggernaut', true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 12.1), true)
+    run(4)
+    shoot(new V(0, 1.34, 12.1), 3, 2)
+    const bluntNode = g.bots[0].model.body.children[
+      g.bots[0].model.body.children.length - 1
+    ] as unknown as WoundNode
+    const bluntKind = bluntNode.userData.woundKind
+
+    g.reset()
+    g.setArchetype('arc', true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 10.6), true)
+    run(4)
+    shoot(new V(0, 1.34, 10.6), 3, 14)
+    const arcNode = g.bots[0].model.body.children[
+      g.bots[0].model.body.children.length - 1
+    ] as unknown as WoundNode
+    const arcKind = arcNode.userData.woundKind
+
+    // --- PART 2: WEAPON- & SURFACE-DISTINCT WORLD DECALS + PROP-ATTACHED DECALS + BARREL PASS-THROUGH ---
+    g.reset()
+    g.setArchetype('vanguard', true)
+    for (let i = 0; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(-18, 0.99, -18 + i), true)
+
+    // 2a. Concrete wall tiles differ cleanly by weapon
+    g.player.setTranslation(new V(-18.2, 0.93, 3.0), true)
+    run(2)
+    shoot(new V(-21.79, 1.5, 1.0), 0, 1)
+    const concVx = g.fx.lastDecalTile
+    shoot(new V(-21.79, 1.5, 2.0), 1, 1)
+    const concK50 = g.fx.lastDecalTile
+    shoot(new V(-21.79, 1.5, 3.0), 2, 1)
+    const concSg = g.fx.lastDecalTile
+    shoot(new V(-21.79, 1.5, 4.0), 4, 1)
+    const concM90 = g.fx.lastDecalTile
+    shoot(new V(-21.79, 1.5, 5.0), 5, 1)
+    const concX4 = g.fx.lastDecalTile
+    g.player.setTranslation(new V(-19.5, 0.93, 6.0), true)
+    run(1)
+    shoot(new V(-21.79, 1.5, 6.0), 6, 1)
+    const concSaber = g.fx.lastDecalTile
+
+    // 2b. Steel shipping container tiles differ cleanly by weapon
+    g.player.setTranslation(new V(11.4, 0.93, 6.2), true)
+    run(2)
+    shoot(new V(9.2, 1.5, 2.45), 0, 1)
+    const metalVx = g.fx.lastDecalTile
+    shoot(new V(10.2, 1.5, 2.45), 1, 1)
+    const metalK50 = g.fx.lastDecalTile
+    shoot(new V(11.2, 1.5, 2.45), 2, 1)
+    const metalSg = g.fx.lastDecalTile
+
+    // 2c. Open desert sand floor creates sand_crater & Bunker observation glass creates glass_shatter!
+    g.player.setTranslation(new V(7.5, 0.93, 15.0), true)
+    run(2)
+    shoot(new V(7.5, 0.0, 12.5), 1, 1)
+    const sandK50 = g.fx.lastDecalTile
+
+    g.player.setTranslation(new V(-11.3, 4.8, 3.8), true)
+    run(2)
+    shoot(new V(-10.6, 5.45, -0.52), 0, 1)
+    const glassVx = g.fx.lastDecalTile
+
+    // 2d. Dynamic props: decals weld directly onto barrel/crate (ZERO floating world decals!) + K-50 punches front & back exit through steel barrel!
+    g.reset()
+    for (let i = 0; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(-18, 0.99, -18 + i), true)
+    const barrel = g.props.find((p) => p.isBarrel)!
+    const crate = g.props.find((p) => !p.isBarrel)!
+    barrel.body.setTranslation(new V(-1.2, 0.53, 8.5), true)
+    barrel.body.setLinvel(new V(), true)
+    barrel.body.setAngvel(new V(), true)
+    barrel.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true)
+    crate.body.setTranslation(new V(1.4, 0.61, 8.5), true)
+    crate.body.setLinvel(new V(), true)
+    crate.body.setAngvel(new V(), true)
+    crate.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true)
+    g.player.setTranslation(new V(0, 0.93, 11.0), true)
+    run(2)
+
+    const barrelChildrenBefore = barrel.model.children.length
+    const worldDecalsBeforeProp = (g.fx as unknown as { decalCount: number }).decalCount
+    shoot(new V(-1.2, 0.58, 8.5), 1, 2) // K-50 .50 BMG punches front entry + rear exit breach on steel barrel!
+    const barrelDecalsAdded = barrel.model.children.length - barrelChildrenBefore
+    const worldDecalsAfterBarrel = (g.fx as unknown as { decalCount: number }).decalCount
+
+    // Solaris Lightsaber slashes crate -> glowing saber_slash welded directly onto crate.model & cools smoothly!
+    const crateChildrenBefore = crate.model.children.length
+    g.player.setTranslation(new V(1.4, 0.93, 10.6), true)
+    run(1)
+    shoot(new V(1.4, 0.65, 8.5), 6, 1)
+    const crateDecalsAdded = crate.model.children.length - crateChildrenBefore
+    const crateSlashMesh = crate.model.children[crate.model.children.length - 1] as unknown as {
+      userData: { propDecalTile?: string }
+      material: { emissiveIntensity?: number }
+    }
+    const crateSlashTile = crateSlashMesh.userData.propDecalTile
+    const crateGlowStart = crateSlashMesh.material.emissiveIntensity ?? 0
+    run(100)
+    const crateGlowCooled = crateSlashMesh.material.emissiveIntensity ?? 0
+
+    // 2e. Clean reset removes ALL prop decals, body wounds, thermal stumps, and keeps exact baseline scene.children!
+    g.reset()
+    const barrelCleared = barrel.model.children.length === barrelChildrenBefore
+    const crateCleared = crate.model.children.length === crateChildrenBefore
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const zeroSceneChildLeak = g.scene.children.length === baseSceneChildren + pooledBolts
+
+    return {
+      vxSingleChild,
+      vxKind,
+      vxHasExit,
+      k50Kind,
+      k50HasExit,
+      k50LargerThanVx,
+      sgCqbKind,
+      sgFarKind,
+      phaserKind,
+      phaserGlowStart,
+      phaserGlowCooled,
+      railChestIonized,
+      plateAddedVx: plateAfterVx === plateBefore + 1,
+      plateVxKind,
+      plateAddedX4: damagedAfterX4 === damagedBefore + 1,
+      plateX4Kind,
+      helmAddedVx: helmAfterVx === helmBefore + 1,
+      helmVxKind,
+      saberThermalStump,
+      saberKind,
+      saberAligned,
+      katanaKind,
+      katanaAligned,
+      bluntKind,
+      arcKind,
+      concVx,
+      concK50,
+      concSg,
+      concM90,
+      concX4,
+      concSaber,
+      metalVx,
+      metalK50,
+      metalSg,
+      sandK50,
+      glassVx,
+      barrelDecalsAdded,
+      noFloatingWorldDecal: worldDecalsAfterBarrel === worldDecalsBeforeProp,
+      crateDecalsAdded,
+      crateSlashTile,
+      crateGlowStart,
+      crateGlowCooled,
+      barrelCleared,
+      crateCleared,
+      zeroSceneChildLeak,
+    }
+  })
+
+  expect(results).toMatchObject({
+    vxSingleChild: true,
+    vxKind: 'bullet_small',
+    vxHasExit: true,
+    k50Kind: 'bullet_heavy',
+    k50HasExit: true,
+    k50LargerThanVx: true,
+    sgCqbKind: 'buckshot_cqb',
+    sgFarKind: 'buckshot_pellet',
+    phaserKind: 'phaser',
+    railChestIonized: true,
+    plateAddedVx: true,
+    plateVxKind: 'armor_ballistic',
+    plateAddedX4: true,
+    plateX4Kind: 'armor_melt',
+    helmAddedVx: true,
+    helmVxKind: 'armor_ballistic',
+    saberThermalStump: true,
+    saberKind: 'saber_slash',
+    saberAligned: true,
+    katanaKind: 'katana_slash',
+    katanaAligned: true,
+    bluntKind: 'blunt_bruise',
+    arcKind: 'arc_burn',
+    concVx: 'concrete_small',
+    concK50: 'concrete_heavy',
+    concSg: 'concrete_pellet',
+    concM90: 'railgun_bore',
+    concX4: 'phaser_melt',
+    concSaber: 'saber_slash',
+    metalVx: 'metal_small',
+    metalK50: 'metal_heavy',
+    metalSg: 'metal_pellet',
+    sandK50: 'sand_crater',
+    glassVx: 'glass_shatter',
+    barrelDecalsAdded: 2,
+    noFloatingWorldDecal: true,
+    crateDecalsAdded: 1,
+    crateSlashTile: 'saber_slash',
+    barrelCleared: true,
+    crateCleared: true,
+    zeroSceneChildLeak: true,
+  })
+  expect(results.phaserGlowStart).toBeGreaterThan(2.0)
+  expect(results.phaserGlowCooled).toBeLessThan(results.phaserGlowStart * 0.45)
+  expect(results.crateGlowStart).toBeGreaterThan(2.5)
+  expect(results.crateGlowCooled).toBeLessThan(results.crateGlowStart * 0.5)
+})
