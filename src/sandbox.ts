@@ -18,7 +18,15 @@ import { GoreSystem } from './gore'
 import { PLAYER_BOT_GROUPS, QUERY_NO_RAGDOLL, Ragdoll } from './ragdoll'
 import { computeGrenadeArc, createBotAI, findBestCover, resetBotAI, type BotAI } from './ai'
 import { archetypeOrder, archetypes, type ArchetypeId, type ArchetypeSpec } from './archetypes'
-import { firearms, signatureMeta, type FirearmSpec } from './weapons'
+import {
+  firearms,
+  firearmForKit,
+  isFirearmKit,
+  SABER_KIT,
+  signatureMeta,
+  TOTAL_KITS,
+  type FirearmSpec,
+} from './weapons'
 import {
   createAnatomy,
   raycastAnatomy,
@@ -159,6 +167,7 @@ export type Bot = {
   previous: Vec
   corpsePos: Vec
   corpseYaw: number
+  thermalDeath: boolean
   ragdoll?: Ragdoll
   meleeCooldown: number
 }
@@ -170,6 +179,7 @@ type Shot = {
   sourcePos?: Vec
   life: number
   electric?: boolean
+  deflected?: boolean
   damage?: number
 }
 
@@ -237,15 +247,25 @@ export class Sandbox {
   hitGrace = false
   lastHit?: HitReport
 
-  // 4-slot Arsenal: 0=VX-07 (5.56mm), 1=K-50 (.50 Cal), 2=SG-12 (12ga), 3=Archetype Signature Kit
+  // 7-slot Arsenal: 0=VX-07, 1=K-50, 2=SG-12, 3=Signature Kit, 4=M-90 Railgun, 5=X-4 Phaser, 6=Solaris Lightsaber
   kit = 0
-  mags = [firearms[0].magSize, firearms[1].magSize, firearms[2].magSize]
+  mags = [
+    firearms[0].magSize,
+    firearms[1].magSize,
+    firearms[2].magSize,
+    0,
+    firearms[3].magSize,
+    firearms[4].magSize,
+    0,
+  ]
   mana = 100
   reload = 0
   attack = 0
   kick = 0
   switchTime = 0
   swing = 0
+  saberCombo = 0
+  saberDeflections = 0
   cooldown = 0
   dashTime = 0
   aiming = false
@@ -326,20 +346,22 @@ export class Sandbox {
   }
 
   get ammo() {
-    return this.kit < 3 ? this.mags[this.kit] : 0
+    return isFirearmKit(this.kit) ? this.mags[this.kit] : 0
   }
 
   currentFirearm(): FirearmSpec {
-    return firearms[Math.min(2, Math.max(0, this.kit))]
+    return firearmForKit(this.kit) ?? firearms[0]
   }
 
   effectiveVitalGrace(): number {
-    const base = this.kit < 3 ? this.currentFirearm().vitalGrace : 0.12
+    const gun = firearmForKit(this.kit)
+    const base = gun ? gun.vitalGrace : 0.12
     return base * this.settings.vitalGrace * this.archetype.vitalGraceMult
   }
 
   effectiveHeadGrace(): number {
-    const base = this.kit < 3 ? this.currentFirearm().headGrace : 0.06
+    const gun = firearmForKit(this.kit)
+    const base = gun ? gun.headGrace : 0.06
     return base * this.settings.vitalGrace * this.archetype.vitalGraceMult
   }
 
@@ -510,6 +532,7 @@ export class Sandbox {
       phase: index * 4,
       corpsePos: home.clone(),
       corpseYaw: 0,
+      thermalDeath: false,
       meleeCooldown: 0,
     }
     this.bots.push(bot)
@@ -531,6 +554,7 @@ export class Sandbox {
     resetAnatomy(b.anatomy)
     resetBotAI(b.ai, b.role, b.phase)
     b.dead = 0
+    b.thermalDeath = false
     b.fire = 1.25 + b.phase * 0.046
     b.burstLeft = 0
     b.burstTimer = 0
@@ -572,6 +596,7 @@ export class Sandbox {
       this.vitalKills =
       this.dismemberments =
       this.grenadesIntercepted =
+      this.saberDeflections =
         0
     this.kit = 0
     this.lastHit = undefined
@@ -611,7 +636,15 @@ export class Sandbox {
     this.aiming = this.guarding = false
     this.yaw = 0
     this.pitch = -0.012
-    this.mags = [firearms[0].magSize, firearms[1].magSize, firearms[2].magSize]
+    this.mags = [
+      firearms[0].magSize,
+      firearms[1].magSize,
+      firearms[2].magSize,
+      0,
+      firearms[3].magSize,
+      firearms[4].magSize,
+      0,
+    ]
     this.health = this.mana = 100
     this.armor = this.archetype.maxArmor
     this.focus = this.archetype.btMaxFocus
@@ -633,6 +666,7 @@ export class Sandbox {
       this.damage =
       this.kick =
       this.swing =
+      this.saberCombo =
       this.notice =
       this.switchTime =
         0
@@ -799,14 +833,15 @@ export class Sandbox {
   }
 
   select(i: number) {
-    const next = ((i % 4) + 4) % 4
+    const next = ((i % TOTAL_KITS) + TOTAL_KITS) % TOTAL_KITS
     if (this.kit === next) return
     this.kit = next
     this.switchTime = 0.22
     this.reload = this.swing = 0
     this.aiming = this.guarding = false
     this.fireLatch = false
-    this.fx.audio.play(1900, 220, 0.19, 0.115, true)
+    if (next === SABER_KIT) this.fx.saberIgnite()
+    else this.fx.audio.play(1900, 220, 0.19, 0.115, true)
   }
 
   key(code: string) {
@@ -817,11 +852,12 @@ export class Sandbox {
     if (code === 'KeyH') this.toggleHostile()
     if (code === 'KeyE' || code === 'BulletTime') this.toggleBulletTime()
     if (code === 'KeyC') this.cycleArchetype()
-    if (/^Digit[1234]$/.test(code)) this.select(+code[5] - 1)
+    if (/^Digit[1-7]$/.test(code)) this.select(+code[5] - 1)
     if (code === 'KeyR') this.startReload()
     if (code === 'KeyQ' && this.cooldown <= 0) {
       const dir = this.walkDirection()
-      const isMeleeSlot = this.kit === 3 && signatureMeta[this.archetype.signature].melee
+      const isMeleeSlot =
+        this.kit === SABER_KIT || (this.kit === 3 && signatureMeta[this.archetype.signature].melee)
       if (!dir.lengthSq() || isMeleeSlot) dir.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw))
       const dashDist = this.settings.dash * this.archetype.dashMult
       this.rushing.copy(dir).multiplyScalar(dashDist / 0.2)
@@ -851,8 +887,8 @@ export class Sandbox {
   }
 
   private startReload() {
-    if (this.kit >= 3 || this.reload > 0) return
-    const gun = this.currentFirearm()
+    const gun = firearmForKit(this.kit)
+    if (!gun || this.reload > 0) return
     if (this.mags[this.kit] >= gun.magSize) return
     this.reload = gun.reloadTime
     this.fx.audio.play(3600, 180, 0.23, 0.18, true)
@@ -969,15 +1005,15 @@ export class Sandbox {
     if (updateMatrices) b.model.root.updateMatrixWorld(true)
   }
 
-  private sprayExitSplatter(point: Vec, dir: Vec, scale: number) {
+  private sprayExitSplatter(point: Vec, dir: Vec, scale: number, thermal = false) {
     const behind = this.rayEnvironment(point.clone().addScaledVector(dir, 0.22), dir, 4.8)
     if (behind) {
       const wallPt = point.clone().addScaledVector(dir, 0.22 + behind.timeOfImpact)
-      this.gore.addPool(wallPt, scale, vec(behind.normal))
+      this.gore.addPool(wallPt, scale, vec(behind.normal), thermal)
     }
   }
 
-  private severLimb(b: Bot, zone: LimbZone, dir: Vec, power: number, goreIntensity: number) {
+  private severLimb(b: Bot, zone: LimbZone, dir: Vec, power: number, goreIntensity: number, thermal = false) {
     if (b.anatomy.severed[zone]) return
     b.anatomy.severed[zone] = true
     b.anatomy.limbs[zone] = 0
@@ -1012,15 +1048,22 @@ export class Sandbox {
     this.gore.addArterialSpurt(
       b.model.stumps[zone],
       spurtDir,
-      0.52,
+      thermal ? 0.85 : 0.52,
       goreIntensity,
-      this.archetype.electricGore,
+      !thermal && this.archetype.electricGore,
+      thermal,
     )
-    this.gore.spawnSeveredLimb(zone, worldPos, dir, power, b.role)
-    this.gore.spray(worldPos, dir, goreIntensity * 1.45, false, this.archetype.electricGore)
-    this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.72)
-    this.fx.audio.play(260, 48, 0.34, 0.34, true)
-    this.fx.audio.play(740, 180, 0.14, 0.14)
+    this.gore.spawnSeveredLimb(zone, worldPos, dir, power, b.role, thermal)
+    if (thermal) {
+      this.gore.thermalSpray(worldPos, dir, goreIntensity * 1.45, false)
+      this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.56, undefined, true)
+      this.fx.phaserMelt()
+    } else {
+      this.gore.spray(worldPos, dir, goreIntensity * 1.45, false, this.archetype.electricGore)
+      this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.72)
+      this.fx.audio.play(260, 48, 0.34, 0.34, true)
+      this.fx.audio.play(740, 180, 0.14, 0.14)
+    }
     if (b.anatomy.alive) this.triggerJuice(0.028, 0.42)
     else this.triggerJuice(0, 0.22)
   }
@@ -1044,24 +1087,29 @@ export class Sandbox {
       gorePower: number
       graceKill?: boolean
       decapitate?: boolean
+      thermal?: boolean
+      armorMelt?: number
+      saber?: boolean
       source?: string
     },
   ) {
     const goreIntensity = opts.gorePower * this.archetype.goreScale * this.settings.gore
-    const electric = this.archetype.electricGore
+    const thermal = !!opts.thermal
+    const electric = !thermal && this.archetype.electricGore
 
-    // Post-mortem gore & live ragdoll physics interaction when shooting a fallen corpse!
+    // Post-mortem gore & live ragdoll physics interaction when shooting or cleaving a fallen corpse!
     if (!b.anatomy.alive) {
       b.ragdoll?.applyHitImpulse(zone, point, dir, opts.impulse)
-      this.gore.spray(point, dir, goreIntensity * 0.9, false, electric)
-      if (goreIntensity >= 1.1) this.sprayExitSplatter(point, dir, 0.85)
+      if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 0.9, false)
+      else this.gore.spray(point, dir, goreIntensity * 0.9, false, electric)
+      if (goreIntensity >= 1.1) this.sprayExitSplatter(point, dir, 0.85, thermal)
       if (
         (zone === 'armR' || zone === 'armL' || zone === 'legR' || zone === 'legL') &&
         !b.anatomy.severed[zone]
       ) {
         b.anatomy.limbs[zone] -= opts.limbDamage * this.archetype.limbDamageMult
         if (b.anatomy.limbs[zone] <= 0) {
-          this.severLimb(b, zone, dir, opts.impulse, goreIntensity)
+          this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal)
         } else {
           const partObj =
             zone === 'armR'
@@ -1075,60 +1123,95 @@ export class Sandbox {
           this._invMat.copy(partObj.matrixWorld).invert()
           const localPt = point.clone().applyMatrix4(this._invMat)
           const localNormal = normal.clone().transformDirection(this._invMat).normalize()
-          this.gore.attachWound(partObj, localPt, localNormal, 0.85)
+          this.gore.attachWound(partObj, localPt, localNormal, 0.85, thermal)
         }
-      } else if (zone === 'head' && b.anatomy.headIntact && goreIntensity >= 1.1) {
+      } else if (zone === 'head' && b.anatomy.headIntact && (opts.decapitate || goreIntensity >= 1.1)) {
         this.popHeadgear(b, dir)
         b.anatomy.helmetHp = 0
         b.anatomy.headIntact = false
         b.model.head.visible = false
         b.model.stumps.head.visible = true
         b.ragdoll?.detachPart('head')
-        this.gore.headPop(point, dir, goreIntensity, electric)
-        this.gore.addArterialSpurt(b.model.stumps.head, new V(0, 1, 0), 0.55, goreIntensity, electric)
+        this.gore.headPop(point, dir, goreIntensity, electric, thermal)
+        this.gore.addArterialSpurt(
+          b.model.stumps.head,
+          new V(0, 1, 0),
+          thermal ? 0.85 : 0.55,
+          goreIntensity,
+          electric,
+          thermal,
+        )
+        if (opts.decapitate) this.gore.spawnSeveredLimb('head', point, dir, opts.impulse, b.role, thermal)
       } else if (zone === 'vitals' && !b.anatomy.chestRuptured && goreIntensity >= 1.25) {
         b.anatomy.chestRuptured = true
         b.model.openChest.visible = true
-        this.gore.spray(point, dir, goreIntensity * 1.25, true, electric)
+        if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.25, true)
+        else this.gore.spray(point, dir, goreIntensity * 1.25, true, electric)
       } else if (zone === 'torso' || zone === 'vitals') {
         b.model.body.updateWorldMatrix(true, false)
         this._invMat.copy(b.model.body.matrixWorld).invert()
         const localPt = point.clone().applyMatrix4(this._invMat)
         const localNormal = normal.clone().transformDirection(this._invMat).normalize()
-        this.gore.attachWound(b.model.body, localPt, localNormal, 0.9)
+        this.gore.attachWound(b.model.body, localPt, localNormal, 0.9, thermal)
       }
-      this.fx.audio.play(480, 170, 0.1, 0.08)
+      if (thermal) this.fx.phaserMelt()
+      else this.fx.audio.play(480, 170, 0.1, 0.08)
       return
     }
 
     if (electric) b.anatomy.electrified = Math.max(b.anatomy.electrified, 0.55)
 
     // --- BALLISTIC HELMET & HEAVY ARMOR PLATE INTERCEPTION ---
-    if (zone === 'head' && b.anatomy.helmetHp > 0 && opts.gorePower < 1.2 && !opts.decapitate) {
-      // Armored ballistic helmet deflects light 5.56mm headshot, flies off spinning & exposes bare head!
-      b.anatomy.helmetHp = 0
+    if (
+      zone === 'head' &&
+      b.anatomy.helmetHp > 0 &&
+      !opts.decapitate &&
+      (opts.gorePower < 1.2 || !!opts.armorMelt)
+    ) {
+      // Ballistic helmet either deflects light 5.56mm OR melts rapidly under X-4 thermal plasma!
+      const melt = !!opts.armorMelt
+      b.anatomy.helmetHp = melt ? Math.max(0, b.anatomy.helmetHp - opts.armorMelt!) : 0
       b.burstLeft = 0
       b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.58)
       b.anatomy.staggerDir.copy(dir).setY(0).normalize()
       b.anatomy.headSnap.set(-0.75, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.35)
       b.velocity.addScaledVector(dir, opts.impulse * 0.8)
       b.fire = Math.max(b.fire, 0.6)
-      this.popHeadgear(b, dir)
-      this.fx.armorSpall(point, normal, 20, true)
-      this.fx.audio.play(1650, 920, 0.17, 0.2)
-      this.fx.audio.play(3200, 420, 0.14, 0.2, true)
+      if (b.anatomy.helmetHp === 0) this.popHeadgear(b, dir)
+      if (melt) {
+        this.fx.burst(point, 0xff8c24, 22, 6)
+        this.fx.phaserMelt()
+      } else {
+        this.fx.armorSpall(point, normal, 20, true)
+        this.fx.audio.play(1650, 920, 0.17, 0.2)
+        this.fx.audio.play(3200, 420, 0.14, 0.2, true)
+      }
       this.triggerJuice(0.024, 0.34)
       b.ai.laserTime = 0
       b.ai.needsCover = true
       b.ai.lastHurtTime = this.time
-      this.setHitFeedback('HELMET DEFLECTED · EXPOSED', false, false, 'armor')
-      this.recordHitReport(b, 'head', { armorHit: true, armorBroken: true, helmetDeflected: true })
+      this.setHitFeedback(
+        melt ? 'HELMET MELTED · EXPOSED' : 'HELMET DEFLECTED · EXPOSED',
+        false,
+        false,
+        'armor',
+      )
+      this.recordHitReport(b, 'head', {
+        armorHit: true,
+        armorBroken: b.anatomy.helmetHp === 0,
+        helmetDeflected: !melt,
+      })
       return
     }
 
-    if (zone === 'vitals' && b.anatomy.plateHp > 0 && opts.gorePower < b.spec.platePenThreshold) {
-      // Level IV ballistic plate stops light rifle heart-core round until shattered!
-      b.anatomy.plateHp = Math.max(0, b.anatomy.plateHp - 48)
+    if (
+      zone === 'vitals' &&
+      b.anatomy.plateHp > 0 &&
+      (opts.gorePower < b.spec.platePenThreshold || !!opts.armorMelt)
+    ) {
+      // Level IV ballistic plate stops light rounds until shattered, or rapidly melts under X-4 Phaser plasma!
+      const melt = !!opts.armorMelt
+      b.anatomy.plateHp = Math.max(0, b.anatomy.plateHp - (opts.armorMelt ?? 48))
       b.burstLeft = 0
       const broken = b.anatomy.plateHp === 0
       if (broken) {
@@ -1143,13 +1226,30 @@ export class Sandbox {
       b.ai.laserTime = 0
       b.ai.needsCover = true
       b.ai.lastHurtTime = this.time
-      this.fx.armorSpall(point, normal, broken ? 24 : 14, broken)
-      this.fx.audio.play(broken ? 980 : 1220, broken ? 190 : 340, broken ? 0.22 : 0.12, broken ? 0.24 : 0.15)
-      this.fx.audio.play(broken ? 2600 : 1900, 240, broken ? 0.24 : 0.1, broken ? 0.28 : 0.14, true)
+      if (melt) {
+        this.fx.burst(point, 0xff8c24, broken ? 28 : 16, broken ? 7 : 5)
+        this.gore.thermalSpray(point, normal, broken ? 1.1 : 0.65, false)
+        this.fx.phaserMelt()
+      } else {
+        this.fx.armorSpall(point, normal, broken ? 24 : 14, broken)
+        this.fx.audio.play(
+          broken ? 980 : 1220,
+          broken ? 190 : 340,
+          broken ? 0.22 : 0.12,
+          broken ? 0.24 : 0.15,
+        )
+        this.fx.audio.play(broken ? 2600 : 1900, 240, broken ? 0.24 : 0.1, broken ? 0.28 : 0.14, true)
+      }
       if (broken) this.triggerJuice(0.026, 0.38)
       else this.triggerJuice(0, 0.16)
       this.setHitFeedback(
-        broken ? 'PLATE SHATTERED · VITALS EXPOSED' : 'ARMOR PLATE STOPPED ROUND',
+        melt
+          ? broken
+            ? 'PLATE MELTED · VITALS EXPOSED'
+            : 'ARMOR MELTING'
+          : broken
+            ? 'PLATE SHATTERED · VITALS EXPOSED'
+            : 'ARMOR PLATE STOPPED ROUND',
         false,
         false,
         'armor',
@@ -1161,6 +1261,7 @@ export class Sandbox {
     // --- LETHAL VITAL HIT (HEAD OR HEART/STERNUM CORE) ---
     if (zone === 'head' || zone === 'vitals') {
       b.anatomy.alive = false
+      b.thermalDeath = thermal
       b.dead = this.settings.corpseDuration
       b.burstLeft = 0
       b.muzzleTimer = 0
@@ -1205,21 +1306,36 @@ export class Sandbox {
           b.model.stumps.head.visible = true
           const neckPos = new V()
           b.model.stumps.head.getWorldPosition(neckPos)
-          this.gore.headPop(neckPos, dir, goreIntensity, electric)
-          this.gore.addArterialSpurt(b.model.stumps.head, new V(0, 1, 0), 0.65, goreIntensity * 1.1, electric)
-          if (opts.decapitate) this.gore.spawnSeveredLimb('head', neckPos, dir, opts.impulse, b.role)
+          this.gore.headPop(neckPos, dir, goreIntensity, electric, thermal)
+          this.gore.addArterialSpurt(
+            b.model.stumps.head,
+            new V(0, 1, 0),
+            thermal ? 0.95 : 0.65,
+            goreIntensity * 1.1,
+            electric,
+            thermal,
+          )
+          if (opts.decapitate) this.gore.spawnSeveredLimb('head', neckPos, dir, opts.impulse, b.role, thermal)
         } else {
-          this.gore.spray(point, dir, goreIntensity * 1.45, true, electric)
+          if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.45, true)
+          else this.gore.spray(point, dir, goreIntensity * 1.45, true, electric)
         }
-        this.sprayExitSplatter(point, dir, 1.05)
-        this.fx.audio.play(1380, 320, 0.16, 0.16)
-        this.fx.audio.play(260, 42, 0.42, 0.4, true)
+        this.sprayExitSplatter(point, dir, 1.05, thermal)
+        if (thermal) this.fx.phaserMelt()
+        else {
+          this.fx.audio.play(1380, 320, 0.16, 0.16)
+          this.fx.audio.play(260, 42, 0.42, 0.4, true)
+        }
         this.setHitFeedback(
-          opts.decapitate
-            ? 'VITAL KILL · DECAPITATION'
-            : opts.graceKill
-              ? 'VITAL KILL · CRANIAL SHOCK'
-              : 'VITAL KILL · HEADSHOT',
+          opts.saber
+            ? 'SABER CLEAVE · DECAPITATION'
+            : opts.decapitate
+              ? 'VITAL KILL · DECAPITATION'
+              : thermal
+                ? 'VITAL KILL · THERMAL HEAD'
+                : opts.graceKill
+                  ? 'VITAL KILL · CRANIAL SHOCK'
+                  : 'VITAL KILL · HEADSHOT',
           true,
           !!opts.graceKill,
           'critical',
@@ -1235,12 +1351,24 @@ export class Sandbox {
         }
         b.anatomy.chestRuptured = true
         b.model.openChest.visible = true
-        this.gore.spray(point, dir, goreIntensity * 1.5, true, electric)
-        this.sprayExitSplatter(point, dir, 1.35)
-        this.fx.audio.play(1120, 260, 0.18, 0.15)
-        this.fx.audio.play(220, 36, 0.45, 0.44, true)
+        if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.5, true)
+        else this.gore.spray(point, dir, goreIntensity * 1.5, true, electric)
+        this.sprayExitSplatter(point, dir, 1.35, thermal)
+        if (thermal) this.fx.phaserMelt()
+        else {
+          this.fx.audio.play(1120, 260, 0.18, 0.15)
+          this.fx.audio.play(220, 36, 0.45, 0.44, true)
+        }
         this.setHitFeedback(
-          opts.graceKill ? 'VITAL KILL · CALIBER GRACE' : 'VITAL KILL · HEART CORE',
+          opts.saber
+            ? 'SABER CLEAVE · HEART CORE'
+            : thermal
+              ? opts.graceKill
+                ? 'VITAL KILL · THERMAL SHOCK'
+                : 'VITAL KILL · THERMAL SEAR'
+              : opts.graceKill
+                ? 'VITAL KILL · CALIBER GRACE'
+                : 'VITAL KILL · HEART CORE',
           true,
           !!opts.graceKill,
           'critical',
@@ -1284,7 +1412,7 @@ export class Sandbox {
       return
     }
 
-    // --- NON-VITAL HIT: SUPER SOLDIER RESILIENCE (NO BLEEDOUT, INSTANT CLOT, STAGGER, DISMEMBERMENT!) ---
+    // --- NON-VITAL HIT: SUPER SOLDIER RESILIENCE (NO BLEEDOUT, INSTANT CLOT / CAUTERIZE, STAGGER, DISMEMBERMENT!) ---
     b.burstLeft = 0
     b.ai.laserTime = 0
     b.ai.needsCover = true
@@ -1299,18 +1427,19 @@ export class Sandbox {
     b.fire = Math.max(b.fire, 0.32 * opts.stagger * this.archetype.staggerMult)
 
     if (zone === 'torso') {
-      // Non-vital outer chest/flank wound — chips chest armor plate if worn, instant clot, zero bleedout!
+      // Non-vital outer chest/flank wound — chips/melts chest armor plate if worn, instant clot/cauterize, zero bleedout!
       let armorHit = false
       let armorBroken = false
       if (b.anatomy.plateHp > 0 && localPoint.y > 0.12) {
         armorHit = true
-        b.anatomy.plateHp = Math.max(0, b.anatomy.plateHp - 30)
+        b.anatomy.plateHp = Math.max(0, b.anatomy.plateHp - (opts.armorMelt ?? 30))
         armorBroken = b.anatomy.plateHp === 0
         if (armorBroken) {
           b.model.plateIntact.visible = false
           b.model.plateDamaged.visible = true
         }
-        this.fx.armorSpall(point, normal, armorBroken ? 22 : 12, armorBroken)
+        if (opts.armorMelt) this.fx.burst(point, 0xff8c24, armorBroken ? 24 : 14, 6)
+        else this.fx.armorSpall(point, normal, armorBroken ? 22 : 12, armorBroken)
       }
       b.anatomy.torsoTwist = T.MathUtils.clamp(
         b.anatomy.torsoTwist + (localPoint.x >= 0 ? -0.55 : 0.55),
@@ -1322,15 +1451,32 @@ export class Sandbox {
         .clone()
         .transformDirection(this._invMat.copy(b.model.body.matrixWorld).invert())
         .normalize()
-      this.gore.attachWound(b.model.body, localPoint, localNormal, 0.95 + Math.min(0.6, opts.gorePower * 0.3))
-      this.gore.spray(point, dir, goreIntensity * (armorHit ? 0.65 : 1), false, electric)
-      this.fx.audio.play(armorHit ? 1050 : 540, armorHit ? 260 : 210, 0.12, armorHit ? 0.13 : 0.08)
+      this.gore.attachWound(
+        b.model.body,
+        localPoint,
+        localNormal,
+        0.95 + Math.min(0.6, opts.gorePower * 0.3),
+        thermal,
+      )
+      if (thermal) {
+        this.gore.thermalSpray(point, dir, goreIntensity * (armorHit ? 0.75 : 1), false)
+        this.fx.phaserMelt()
+      } else {
+        this.gore.spray(point, dir, goreIntensity * (armorHit ? 0.65 : 1), false, electric)
+        this.fx.audio.play(armorHit ? 1050 : 540, armorHit ? 260 : 210, 0.12, armorHit ? 0.13 : 0.08)
+      }
       this.setHitFeedback(
         armorBroken
-          ? 'PLATE SHATTERED · CLOTTED'
+          ? opts.armorMelt
+            ? 'PLATE MELTED · CAUTERIZED'
+            : 'PLATE SHATTERED · CLOTTED'
           : armorHit
-            ? 'ARMOR CHIPPED · CLOTTED'
-            : 'TORSO WOUND · CLOTTED',
+            ? opts.armorMelt
+              ? 'ARMOR MELTING · CAUTERIZED'
+              : 'ARMOR CHIPPED · CLOTTED'
+            : thermal
+              ? 'TORSO WOUND · CAUTERIZED'
+              : 'TORSO WOUND · CLOTTED',
         false,
         false,
         armorHit ? 'armor' : 'flesh',
@@ -1356,8 +1502,23 @@ export class Sandbox {
     }
 
     if (b.anatomy.limbs[zone] <= 0) {
-      this.severLimb(b, zone, dir, opts.impulse, goreIntensity)
-      this.setHitFeedback(isArm ? 'ARM SEVERED · CLOTTED' : 'LEG SEVERED · CLOTTED', false, false, 'flesh')
+      this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal)
+      this.setHitFeedback(
+        opts.saber
+          ? isArm
+            ? 'SABER CLEAVE · ARM SEVERED'
+            : 'SABER CLEAVE · LEG SEVERED'
+          : thermal
+            ? isArm
+              ? 'ARM SEVERED · SEARED'
+              : 'LEG SEVERED · SEARED'
+            : isArm
+              ? 'ARM SEVERED · CLOTTED'
+              : 'LEG SEVERED · CLOTTED',
+        false,
+        false,
+        'flesh',
+      )
       this.recordHitReport(b, zone, { severed: true })
     } else {
       const partObj =
@@ -1373,10 +1534,26 @@ export class Sandbox {
         .clone()
         .transformDirection(this._invMat.copy(partObj.matrixWorld).invert())
         .normalize()
-      this.gore.attachWound(partObj, localPoint, localNormal, 0.85)
-      this.gore.spray(point, dir, goreIntensity * 0.9, false, electric)
-      this.fx.audio.play(600, 230, 0.1, 0.07)
-      this.setHitFeedback(isArm ? 'ARM WOUND · CLOTTED' : 'LEG WOUND · CLOTTED', false, false, 'flesh')
+      this.gore.attachWound(partObj, localPoint, localNormal, 0.85, thermal)
+      if (thermal) {
+        this.gore.thermalSpray(point, dir, goreIntensity * 0.9, false)
+        this.fx.phaserMelt()
+      } else {
+        this.gore.spray(point, dir, goreIntensity * 0.9, false, electric)
+        this.fx.audio.play(600, 230, 0.1, 0.07)
+      }
+      this.setHitFeedback(
+        thermal
+          ? isArm
+            ? 'ARM WOUND · CAUTERIZED'
+            : 'LEG WOUND · CAUTERIZED'
+          : isArm
+            ? 'ARM WOUND · CLOTTED'
+            : 'LEG WOUND · CLOTTED',
+        false,
+        false,
+        'flesh',
+      )
       this.recordHitReport(b, zone)
     }
   }
@@ -1402,23 +1579,122 @@ export class Sandbox {
     this.fx.audio.play(b0, b1, b2, b3)
     this.fx.audio.play(c0, c1, c2, c3, true)
 
-    // Eject spinning brass casing or shotgun shell into world-time (slow-mo in Bullet Time!)
-    const casingKind: CasingKind = gun.id === 'k50' ? 'heavy' : gun.id === 'sg12' ? 'shotgun' : 'rifle'
-    this._casingPos
-      .copy(this.eye)
-      .addScaledVector(right, this.aiming ? 0.14 : 0.28)
-      .addScaledVector(camUp, -0.13)
-      .addScaledVector(this.forward, 0.42)
-    this._casingVel
-      .copy(right)
-      .multiplyScalar(2.4 + Math.random() * 1.1)
-      .addScaledVector(camUp, 1.55 + Math.random() * 0.75)
-      .addScaledVector(this.forward, -0.45 + (Math.random() - 0.5) * 0.6)
-      .add(this.velocity)
-    this.fx.spawnCasing(this._casingPos, this._casingVel, casingKind)
+    // Eject spinning brass casing or shotgun shell (skipped for caseless EM Railgun & X-4 Phaser)
+    if (gun.casing !== 'none') {
+      const casingKind: CasingKind = gun.casing
+      this._casingPos
+        .copy(this.eye)
+        .addScaledVector(right, this.aiming ? 0.14 : 0.28)
+        .addScaledVector(camUp, -0.13)
+        .addScaledVector(this.forward, 0.42)
+      this._casingVel
+        .copy(right)
+        .multiplyScalar(2.4 + Math.random() * 1.1)
+        .addScaledVector(camUp, 1.55 + Math.random() * 0.75)
+        .addScaledVector(this.forward, -0.45 + (Math.random() - 0.5) * 0.6)
+        .add(this.velocity)
+      this.fx.spawnCasing(this._casingPos, this._casingVel, casingKind)
+    }
 
     const vitalGrace = this.effectiveVitalGrace()
     const headGrace = this.effectiveHeadGrace()
+
+    // --- M-90 RAILGUN MULTI-TARGET OVER-PENETRATION ---
+    if (gun.pierceTargets) {
+      const dir = baseDir.clone()
+      const envHit = this.rayEnvironment(this.eye, dir, 100)
+      const envDist = envHit ? envHit.timeOfImpact : 100
+      this._fireEnd.copy(this.eye).addScaledVector(dir, envDist)
+      this.fx.railBeam(muzzle, this._fireEnd)
+
+      // Detonate any frag grenades along the hypersonic rail line!
+      const piercedGrenades: Grenade[] = []
+      for (const gr of this.grenades) {
+        this._fireToBot.copy(gr.pos).sub(this.eye)
+        const proj = this._fireToBot.dot(dir)
+        if (proj < 0.2 || proj > envDist) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq <= 0.34 * 0.34) piercedGrenades.push(gr)
+      }
+      for (const gr of piercedGrenades) {
+        this.grenadesIntercepted++
+        this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 20)
+        this.detonateGrenade(gr, true)
+      }
+
+      // Collect EVERY soldier (living or ragdoll) skewered along the beam up to the wall/prop backstop!
+      const pierced: { bot: Bot; hit: NonNullable<ReturnType<typeof raycastAnatomy>> }[] = []
+      for (const b of this.bots) {
+        if (b.anatomy.alive) this._fireToBot.copy(b.body.translation())
+        else this._fireToBot.copy(b.corpsePos)
+        this._fireToBot.sub(this.eye)
+        const proj = this._fireToBot.dot(dir)
+        const pad = b.anatomy.alive ? 1.2 : 2.2
+        if (proj < -pad || proj > envDist + pad) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq > (b.anatomy.alive ? 1.85 : 4.4)) continue
+
+        if (!this.matrixSynced.has(b)) {
+          b.model.root.updateMatrixWorld(true)
+          this.matrixSynced.add(b)
+        }
+        const hit = raycastAnatomy(
+          this.eye,
+          dir,
+          envDist,
+          b.model,
+          b.anatomy,
+          vitalGrace,
+          headGrace,
+          true,
+          true,
+        )
+        if (hit) pierced.push({ bot: b, hit })
+      }
+      pierced.sort((a, b) => a.hit.distance - b.hit.distance)
+
+      let pierceKills = 0
+      for (const { bot, hit } of pierced) {
+        const wasAlive = bot.anatomy.alive
+        this.applyAnatomicalHit(bot, hit.zone, hit.point, dir, hit.normal, hit.localPoint, {
+          limbDamage: gun.limbDamage,
+          stagger: gun.stagger,
+          impulse: gun.impulse,
+          gorePower: gun.gorePower,
+          graceKill: hit.graceKill,
+        })
+        this.fx.burst(hit.point, 0x56f4ff, 14, 7)
+        if (wasAlive && !bot.anatomy.alive) pierceKills++
+      }
+
+      if (envHit) {
+        const body = envHit.collider.parent()
+        if (body?.isDynamic()) {
+          body.applyImpulseAtPoint(
+            this._fireImpulse.copy(dir).multiplyScalar(gun.propImpulse),
+            this._fireEnd,
+            true,
+          )
+        }
+        this.fx.burst(this._fireEnd, 0x62f8ff, 18, 7)
+      }
+
+      if (pierceKills >= 2) {
+        this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 15 * (pierceKills - 1))
+        this.setHitFeedback(`RAILGUN MULTI-KILL · x${pierceKills}`, true, false, 'critical')
+        this.triggerJuice(0.042, 0.72)
+      } else if (piercedGrenades.length > 0 && pierceKills === 0) {
+        this.setHitFeedback('RAILGUN INTERCEPTED GRENADE', true, true, 'critical')
+        this.triggerJuice(0.036, 0.62)
+      }
+
+      this.pitch = Math.min(
+        1.45,
+        this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult,
+      )
+      this.matrixSynced.clear()
+      return
+    }
 
     // Track multi-pellet shotgun hits per bot so close-range torso bursts trigger combined shock grace!
     const pelletTorsoHits = new Map<
@@ -1502,7 +1778,15 @@ export class Sandbox {
       }
 
       this._fireEnd.copy(this.eye).addScaledVector(dir, bestDist)
-      this.fx.line(muzzle, this._fireEnd, this.archetype.tracerColor, gun.tracerWidth, gun.tracerLife)
+      if (gun.thermal) this.fx.phaserBeam(muzzle, this._fireEnd)
+      else
+        this.fx.line(
+          muzzle,
+          this._fireEnd,
+          gun.tracerColor ?? this.archetype.tracerColor,
+          gun.tracerWidth,
+          gun.tracerLife,
+        )
 
       if (hitGrenade) {
         const killsBefore = this.kills
@@ -1542,6 +1826,8 @@ export class Sandbox {
               impulse: gun.impulse,
               gorePower: gun.gorePower,
               graceKill: bestZoneHit.graceKill,
+              thermal: gun.thermal,
+              armorMelt: gun.armorMelt,
             },
           )
         }
@@ -1554,12 +1840,17 @@ export class Sandbox {
             true,
           )
         }
-        this.fx.burst(
-          this._fireEnd,
-          this.archetype.electricGore ? 0x62f6ff : 0xffc36a,
-          gun.pellets > 1 ? 5 : 10,
-          4,
-        )
+        if (gun.thermal) {
+          this.fx.burst(this._fireEnd, 0xff8c24, 10, 4.5)
+          this.gore.addPool(this._fireEnd, 0.42, vec(envHit.normal), true)
+        } else {
+          this.fx.burst(
+            this._fireEnd,
+            this.archetype.electricGore ? 0x62f6ff : 0xffc36a,
+            gun.pellets > 1 ? 5 : 10,
+            4,
+          )
+        }
       }
     }
 
@@ -1692,7 +1983,136 @@ export class Sandbox {
     }
   }
 
+  private saberSlash(rush: boolean) {
+    this.guarding = false
+    this.saberCombo++
+    this.attack = 0.34
+    this.swing = 0.38
+    this.fx.saberSwing(this.saberCombo)
+
+    // Luminous cyan plasma slash arc in front of camera (pooled InstancedMesh lines)
+    const right = new V(1, 0, 0).applyQuaternion(this.camera.quaternion)
+    const camUp = new V(0, 1, 0).applyQuaternion(this.camera.quaternion)
+    const comboSign = this.saberCombo % 2 === 0 ? 1 : -1
+    const arcPrev = new V()
+    const arcCurr = new V()
+    for (let i = 0; i <= 5; i++) {
+      const t = (i / 5) * 2 - 1
+      arcCurr
+        .copy(this.eye)
+        .addScaledVector(this.forward, 1.32 - Math.abs(t) * 0.22)
+        .addScaledVector(right, t * 0.72 * comboSign)
+        .addScaledVector(camUp, t * 0.24 * comboSign - 0.1)
+      if (i > 0) {
+        this.fx.line(arcPrev, arcCurr, 0x62f8ff, 0.032, 0.17)
+        this.fx.line(arcPrev, arcCurr, 0xf0ffff, 0.014, 0.12)
+      }
+      arcPrev.copy(arcCurr)
+    }
+
+    for (const b of this.bots) {
+      if (b.anatomy.alive) this.syncBotPose(b, this._syncPos.copy(b.body.translation()), false)
+      else if (b.ragdoll) {
+        b.ragdoll.syncToRig(b.model, 1, false)
+        b.ragdoll.getCenter(b.corpsePos)
+      }
+    }
+    this.matrixSynced.clear()
+
+    const reach = rush ? 4.4 : 3.7
+    const hitBots = new Set<Bot>()
+    const hitProps = new Set<Prop>()
+    const offsets = [0, -0.16, 0.16, -0.32, 0.32]
+    const cy = Math.cos(this.pitch)
+    const sy = Math.sin(this.pitch)
+
+    for (const off of offsets) {
+      const dir = new V(-Math.sin(this.yaw + off) * cy, sy, -Math.cos(this.yaw + off) * cy).normalize()
+      const envHit = this.rayEnvironment(this.eye, dir, reach)
+      const maxDist = envHit ? envHit.timeOfImpact : reach
+
+      // Slice incoming frag grenades out of mid-air!
+      for (const gr of [...this.grenades]) {
+        this._fireToBot.copy(gr.pos).sub(this.eye)
+        const proj = this._fireToBot.dot(dir)
+        if (proj < 0.2 || proj > maxDist) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq <= 0.42 * 0.42) {
+          this.grenadesIntercepted++
+          this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 20)
+          this.detonateGrenade(gr, true)
+          this.setHitFeedback('SABER INTERCEPTED GRENADE', true, true, 'critical')
+          this.triggerJuice(0.036, 0.62)
+        }
+      }
+
+      // Directional anatomical raycast: cuts whichever exact limb, head, or heart core the crosshair sweeps!
+      for (const b of this.bots) {
+        if (hitBots.has(b)) continue
+        if (b.anatomy.alive) this._fireToBot.copy(b.body.translation())
+        else this._fireToBot.copy(b.corpsePos)
+        this._fireToBot.sub(this.eye)
+        const proj = this._fireToBot.dot(dir)
+        const pad = b.anatomy.alive ? 1.2 : 2.2
+        if (proj < -pad || proj > maxDist + pad) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq > (b.anatomy.alive ? 1.85 : 4.4)) continue
+
+        if (!this.matrixSynced.has(b)) {
+          b.model.root.updateMatrixWorld(true)
+          this.matrixSynced.add(b)
+        }
+
+        const hit = raycastAnatomy(
+          this.eye,
+          dir,
+          maxDist,
+          b.model,
+          b.anatomy,
+          rush ? 0.2 : 0.04,
+          rush ? 0.1 : 0.03,
+          false,
+          true,
+        )
+        if (!hit) continue
+        hitBots.add(b)
+        const zone: HitZone = rush && hit.zone === 'torso' ? 'vitals' : hit.zone
+        this.applyAnatomicalHit(b, zone, hit.point, dir, hit.normal, hit.localPoint, {
+          limbDamage: 180,
+          stagger: 0.65,
+          impulse: rush ? 11.5 : 7.8,
+          gorePower: 2.1,
+          decapitate: zone === 'head',
+          thermal: true,
+          saber: true,
+        })
+        this.fx.burst(hit.point, 0x56f4ff, 14, 7)
+        this.fx.saberClash()
+      }
+
+      if (envHit) {
+        const hitPt = this.eye.clone().addScaledVector(dir, maxDist)
+        const body = envHit.collider.parent()
+        const prop = body?.isDynamic() ? this.props.find((p) => p.body === body) : undefined
+        if (prop && !hitProps.has(prop)) {
+          hitProps.add(prop)
+          body!.applyImpulseAtPoint(dir.clone().multiplyScalar(48), hitPt, true)
+          this.fx.burst(hitPt, 0x56f4ff, 12, 6)
+        } else if (off === 0) {
+          this.fx.burst(hitPt, 0x56f4ff, 10, 5)
+          this.gore.addPool(hitPt, 0.45, vec(envHit.normal), true)
+        }
+      }
+    }
+
+    this.matrixSynced.clear()
+  }
+
   private slash(rush: boolean) {
+    if (this.kit === SABER_KIT) {
+      this.saberSlash(rush)
+      return
+    }
     const sig = this.archetype.signature
     this.guarding = false
     if (sig === 'breacher') {
@@ -1729,8 +2149,9 @@ export class Sandbox {
     const fx = this.fx
     if (this.reload > 0) {
       this.reload -= playerDt
-      if (this.reload <= 0 && this.kit < 3) {
-        this.mags[this.kit] = this.currentFirearm().magSize
+      const gun = firearmForKit(this.kit)
+      if (this.reload <= 0 && gun) {
+        this.mags[this.kit] = gun.magSize
       }
     }
     this.mana = Math.min(100, this.mana + playerDt * 18)
@@ -1780,15 +2201,21 @@ export class Sandbox {
 
     if (!this.keys.has('Fire')) return
 
-    // Slots 1-3: Firearms (VX-07, K-50 Kodiak, SG-12 Shredder)
-    if (this.kit < 3) {
-      const gun = this.currentFirearm()
+    // Ballistic & Exotic Firearms (Slots 1-3: VX-07, K-50, SG-12; Slots 5-6: M-90 Railgun, X-4 Phaser)
+    const gun = firearmForKit(this.kit)
+    if (gun) {
       if (!gun.auto && this.fireLatch) return
       if (this.mags[this.kit] <= 0) {
         this.startReload()
         return
       }
       this.fireWeapon(gun)
+      return
+    }
+
+    // Slot 7: Solaris Plasma Lightsaber (available to every Super Soldier class)
+    if (this.kit === SABER_KIT) {
+      if (!this.dashTime) this.slash(false)
       return
     }
 
@@ -2051,12 +2478,22 @@ export class Sandbox {
         if ((b.ragdoll.settled || b.ragdoll.age > 1.2) && !b.ragdoll.poolSpawned) {
           b.ragdoll.poolSpawned = true
           a.corpsePoolSpawned = true
-          this.gore.addPool(new V(b.corpsePos.x, 0.02, b.corpsePos.z), 1.38)
+          this.gore.addPool(
+            new V(b.corpsePos.x, 0.02, b.corpsePos.z),
+            b.thermalDeath ? 0.95 : 1.38,
+            undefined,
+            b.thermalDeath,
+          )
           if (!a.headIntact) {
             const neckPt = new V()
             b.model.stumps.head.updateWorldMatrix(true, false)
             b.model.stumps.head.getWorldPosition(neckPt)
-            this.gore.addPool(new V(neckPt.x, 0.02, neckPt.z), 0.92)
+            this.gore.addPool(
+              new V(neckPt.x, 0.02, neckPt.z),
+              b.thermalDeath ? 0.65 : 0.92,
+              undefined,
+              b.thermalDeath,
+            )
           }
         }
         b.ragdoll.syncToRig(b.model, 1, false)
@@ -2377,7 +2814,13 @@ export class Sandbox {
         pos.addScaledVector(dir, len)
         if (s.obj.userData.hostile) s.obj.lookAt(this._projTrail.copy(pos).add(dir))
         this._projTrail.copy(pos).addScaledVector(dir, s.owner ? -0.58 : -0.48)
-        this.fx.line(pos, this._projTrail, s.owner ? 0xffae42 : 0x51faff, s.owner ? 0.018 : 0.03, 0.075)
+        this.fx.line(
+          pos,
+          this._projTrail,
+          s.deflected ? 0x56f4ff : s.owner ? 0xffae42 : 0x51faff,
+          s.deflected ? 0.028 : s.owner ? 0.018 : 0.03,
+          0.075,
+        )
         this.shots[write++] = s
         continue
       }
@@ -2410,6 +2853,23 @@ export class Sandbox {
         } else if (hit.collider === this.capsule) {
           const block = this.guarding && dir.dot(this.forward) < -0.18
           if (block) {
+            // Solaris Lightsaber reflects ALL incoming rounds (including sniper bolts!) right back along your crosshair!
+            if (this.kit === SABER_KIT) {
+              const reflectDir = this.aimDirection()
+              s.owner = undefined
+              s.deflected = true
+              s.vel.copy(reflectDir).multiplyScalar(36)
+              s.life = 2.6
+              s.obj.lookAt(this._projTrail.copy(pos).add(reflectDir))
+              this.fx.saberClash()
+              this.fx.burst(pos, 0x56f4ff, 22, 8)
+              this.saberDeflections++
+              this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 10)
+              this.triggerJuice(0.018, 0.28)
+              this.say('SABER DEFLECTED', 0.55)
+              this.shots[write++] = s
+              continue
+            }
             this.fx.audio.play(2000, 780, 0.23, 0.14)
             // Reaper Phantom Katana reflects deflected bolts right back!
             if (this.archetype.signature === 'katana') {
@@ -2508,12 +2968,14 @@ export class Sandbox {
     }
 
     const sig = arch.signature
-    this.aiming = this.kit < 3 && this.keys.has('AltFire') && this.reload <= 0 && !this.held
+    this.aiming = isFirearmKit(this.kit) && this.keys.has('AltFire') && this.reload <= 0 && !this.held
     this.guarding =
-      this.kit === 3 && (sig === 'blade' || sig === 'katana') && this.keys.has('AltFire') && this.swing <= 0
+      (this.kit === SABER_KIT || (this.kit === 3 && (sig === 'blade' || sig === 'katana'))) &&
+      this.keys.has('AltFire') &&
+      this.swing <= 0
 
     this.look()
-    const isMeleeKit = this.kit === 3 && signatureMeta[sig].melee
+    const isMeleeKit = this.kit === SABER_KIT || (this.kit === 3 && signatureMeta[sig].melee)
     const finishingRush = isMeleeKit && !this.held && this.dashTime > 0 && this.dashTime <= playerDt + 1e-6
 
     const respawned = this.move(playerDt)
