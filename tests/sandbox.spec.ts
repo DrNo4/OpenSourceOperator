@@ -1282,10 +1282,13 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
     const heavyState = g.bots[0].ai.state
     const heavyAdvanced = g.bots[0].body.translation().z > heavyStartZ + 0.4
 
-    // 5. Corpse Duration KEEP mode (>= 30) retains ragdoll indefinitely; lowering it lets bot respawn
+    // 5. Corpse Duration KEEP mode (>= 30) retains ragdoll indefinitely AND still respawns living soldiers;
+    //    detached corpses stay interactive and clean up cleanly when lowering corpseDuration (zero Rapier leaks)
     g.toggleHostile(false)
     g.rebuildSquad('mixed')
     g.reset()
+    let baseBodies = 0
+    g.world.forEachRigidBody(() => baseBodies++)
     g.settings.corpseDuration = 30
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(5)
@@ -1296,10 +1299,51 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
     run(1)
     g.release()
     run(550) // > 9 seconds (past normal 7.5s respawn)
-    const keptAsRagdoll = !g.bots[0].anatomy.alive && !!g.bots[0].ragdoll
+    const respawnedInKeepMode = g.bots[0].anatomy.alive && !g.bots[0].ragdoll
+    const keptAsRagdoll = g.corpses.length === 1 && !!g.corpses[0].ragdoll && !g.corpses[0].anatomy.alive
+    // Kill the respawned soldier a second time in KEEP mode -> respawns again & corpses accumulate
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(550)
+    const respawnedTwiceInKeep = g.bots[0].anatomy.alive && g.corpses.length === 2
+    // Detached corpse in KEEP mode remains shootable & physically interactive (live ragdoll hit impulse!)
+    const detachedChest = g.corpses[0].ragdoll!.bones.get('chest')!.body
+    const detachedPos = detachedChest.translation()
+    g.player.setTranslation(new V(detachedPos.x, 1.35, detachedPos.z + 2.5), true)
+    g.look()
+    run(2)
+    aim(new V(detachedPos.x, detachedPos.y, detachedPos.z))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const detachedVel = detachedChest.linvel()
+    const detachedCorpseInteractive = Math.hypot(detachedVel.x, detachedVel.y, detachedVel.z) > 0.3
+    // Lowering corpseDuration cleans up expired kept corpses with zero Rapier rigid-body leaks
     g.settings.corpseDuration = 4
-    run(260)
-    const respawnedAfterLowering = g.bots[0].anatomy.alive && !g.bots[0].ragdoll
+    run(10)
+    let bodiesAfterCorpseCleanup = 0
+    g.world.forEachRigidBody(() => bodiesAfterCorpseCleanup++)
+    const cleanedUpAfterLowering =
+      g.bots[0].anatomy.alive && g.corpses.length === 0 && bodiesAfterCorpseCleanup === baseBodies
+    // Long finite corpseDuration (12s): soldier still respawns at 7.5s, detached corpse expires at 12s
+    g.reset()
+    g.settings.corpseDuration = 12
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    g.select(1)
+    run(16)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(470) // ~7.8s: respawned while corpse still remains until 12s
+    const finiteRespawnedWithCorpse = g.bots[0].anatomy.alive && g.corpses.length === 1
+    run(280) // ~12.5s total: detached corpse now expired
+    const finiteCorpseExpired = g.corpses.length === 0
 
     // 6. Firing all 3 firearms ejects casings with zero leaked scene children
     g.reset()
@@ -1336,8 +1380,13 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
       reconState,
       heavyState,
       heavyAdvanced,
+      respawnedInKeepMode,
       keptAsRagdoll,
-      respawnedAfterLowering,
+      respawnedTwiceInKeep,
+      detachedCorpseInteractive,
+      cleanedUpAfterLowering,
+      finiteRespawnedWithCorpse,
+      finiteCorpseExpired,
       zeroSceneChildLeak,
     }
   })
@@ -1357,8 +1406,13 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
     reconState: 'flank',
     heavyState: 'advance',
     heavyAdvanced: true,
+    respawnedInKeepMode: true,
     keptAsRagdoll: true,
-    respawnedAfterLowering: true,
+    respawnedTwiceInKeep: true,
+    detachedCorpseInteractive: true,
+    cleanedUpAfterLowering: true,
+    finiteRespawnedWithCorpse: true,
+    finiteCorpseExpired: true,
     zeroSceneChildLeak: true,
   })
   expect(results.interceptedCallout).toContain('GRENADE INTERCEPTED')

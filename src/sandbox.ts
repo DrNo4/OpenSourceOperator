@@ -98,6 +98,8 @@ export const defaults = {
 }
 
 export const step = 1 / 60
+const RESPAWN_DELAY = 7.5
+const MAX_CORPSES = 24
 const up = new V(0, 1, 0)
 const spawn = new V(0, 0.93, 14.3)
 const vec = (p: R.Vector) => new V(p.x, p.y, p.z)
@@ -187,6 +189,20 @@ export type Grenade = {
   owner?: R.RigidBody
 }
 
+export type Corpse = {
+  model: SoldierRig
+  role: SoldierRole
+  spec: RoleSpec
+  anatomy: AnatomyState
+  shade: T.Mesh
+  corpsePos: Vec
+  corpseGroundY: number
+  corpseYaw: number
+  thermalDeath: boolean
+  ragdoll?: Ragdoll
+  age: number
+}
+
 export type Bot = {
   body: R.RigidBody
   collider: R.Collider
@@ -199,6 +215,8 @@ export type Bot = {
   home: Vec
   shade: T.Mesh
   dead: number
+  corpseAge: number
+  slotIndex: number
   fire: number
   burstLeft: number
   burstTimer: number
@@ -215,6 +233,8 @@ export type Bot = {
   ragdoll?: Ragdoll
   meleeCooldown: number
 }
+
+type AnatomicalTarget = Bot | Corpse
 
 type Shot = {
   obj: T.Mesh
@@ -249,6 +269,7 @@ export class Sandbox {
   animateRange: (time: number) => void
   props: Prop[] = []
   bots: Bot[] = []
+  corpses: Corpse[] = []
   shots: Shot[] = []
   grenades: Grenade[] = []
   hitIndicators: HitIndicator[] = []
@@ -335,7 +356,7 @@ export class Sandbox {
   private grace = 0
   private geometry = new R.Ball(0.18)
   private queryRay = new R.Ray(new V(), new V())
-  private matrixSynced = new Set<Bot>()
+  private matrixSynced = new Set<AnatomicalTarget>()
   private _zeroVec = new V()
   private _idQuat = new T.Quaternion()
   private _invMat = new T.Matrix4()
@@ -532,6 +553,50 @@ export class Sandbox {
     return this.settings.squad === 'mixed' ? ROLE_ORDER[index % ROLE_ORDER.length] : this.settings.squad
   }
 
+  private removeCorpse(c: Corpse) {
+    c.ragdoll?.destroy()
+    c.ragdoll = undefined
+    this.gore.clearWoundsFor(c.model.root)
+    this.scene.remove(c.model.root, c.shade)
+    disposeSoldier(c.model)
+    c.shade.geometry.dispose()
+  }
+
+  private clearCorpses() {
+    for (const c of this.corpses.splice(0)) this.removeCorpse(c)
+  }
+
+  private detachCorpse(b: Bot) {
+    while (this.corpses.length >= MAX_CORPSES) {
+      this.removeCorpse(this.corpses.shift()!)
+    }
+    const corpse: Corpse = {
+      model: b.model,
+      role: b.role,
+      spec: b.spec,
+      anatomy: b.anatomy,
+      shade: b.shade,
+      corpsePos: b.corpsePos.clone(),
+      corpseGroundY: b.corpseGroundY,
+      corpseYaw: b.corpseYaw,
+      thermalDeath: b.thermalDeath,
+      ragdoll: b.ragdoll,
+      age: b.corpseAge,
+    }
+    corpse.model.vitalOverlay.head.visible = false
+    corpse.model.vitalOverlay.heart.visible = false
+    corpse.model.vitalOverlay.graceRing.visible = false
+    this.corpses.push(corpse)
+
+    const freshModel = createSoldierTarget(b.role, b.slotIndex)
+    this.scene.add(freshModel.root)
+    b.model = freshModel
+    b.anatomy = createAnatomy(b.spec.plateMax, b.spec.helmetMax)
+    b.shade = shadow(this.scene, b.home.x, b.home.z, 1.56, 1.04)
+    b.ragdoll = undefined
+    b.corpseAge = 0
+  }
+
   private removeBot(b: Bot) {
     b.ragdoll?.destroy()
     b.ragdoll = undefined
@@ -553,6 +618,7 @@ export class Sandbox {
     this.clearGrenades()
     this.fx.resetLasers()
     this.gore.clear()
+    this.clearCorpses()
     const positions = this.bots.map((b) => [b.home.x, b.home.z] as [number, number])
     const count = Math.max(starts.length, positions.length)
     for (const b of this.bots.splice(0)) this.removeBot(b)
@@ -610,6 +676,8 @@ export class Sandbox {
       shade: shadow(this.scene, x, z, 1.56, 1.04),
       marker,
       dead: 0,
+      corpseAge: 0,
+      slotIndex: index,
       fire: 1 + index * 0.34,
       burstLeft: 0,
       burstTimer: 0,
@@ -646,6 +714,7 @@ export class Sandbox {
     const initYaw = Math.atan2(ref.x - b.home.x, ref.z - b.home.z)
     resetLocomotion(b.loc, b.phase, initYaw, b.home.x, b.home.z)
     b.dead = 0
+    b.corpseAge = 0
     b.thermalDeath = false
     b.fire = 1.25 + b.phase * 0.046
     b.burstLeft = 0
@@ -694,6 +763,7 @@ export class Sandbox {
         0
     this.kit = 0
     this.lastHit = undefined
+    this.clearCorpses()
     for (const b of this.bots.splice(starts.length)) this.removeBot(b)
     for (let i = 0; i < this.bots.length; i++) {
       const wantRole = this.roleForIndex(i)
@@ -952,7 +1022,7 @@ export class Sandbox {
     this.hitCalloutTimer = lethal ? 1.25 : 0.95
   }
 
-  private popHeadgear(b: Bot, dir: Vec) {
+  private popHeadgear(b: AnatomicalTarget, dir: Vec) {
     if (!b.anatomy.headgearOn) return
     b.anatomy.headgearOn = false
     const vel = dir
@@ -963,7 +1033,8 @@ export class Sandbox {
     const rot = new V(7 + Math.random() * 6, (Math.random() - 0.5) * 11, (Math.random() - 0.5) * 9)
     this.gore.spawnEquipmentDebris(b.model.headgear, vel, rot, 0.12, 7.5)
     b.model.headgear.visible = false
-    this.fx.audio.equipmentDrop('helmet', vec(b.body.translation()))
+    const audioPos = 'body' in b && b.anatomy.alive ? vec(b.body.translation()) : b.corpsePos
+    this.fx.audio.equipmentDrop('helmet', audioPos)
   }
 
   private dropWeapon(b: Bot, dir: Vec, impulse = 2.4) {
@@ -1377,7 +1448,7 @@ export class Sandbox {
   }
 
   private attachPartWound(
-    b: Bot,
+    b: AnatomicalTarget,
     partObj: T.Object3D,
     subPart: HitSubPart,
     worldPoint: Vec,
@@ -1509,7 +1580,7 @@ export class Sandbox {
     }
   }
 
-  private defaultSubPart(b: Bot, zone: HitZone): { partObj: T.Object3D; subPart: HitSubPart } {
+  private defaultSubPart(b: AnatomicalTarget, zone: HitZone): { partObj: T.Object3D; subPart: HitSubPart } {
     switch (zone) {
       case 'head':
         return { partObj: b.model.head, subPart: 'head' }
@@ -1551,7 +1622,7 @@ export class Sandbox {
   }
 
   private severLimb(
-    b: Bot,
+    b: AnatomicalTarget,
     zone: LimbZone,
     dir: Vec,
     power: number,
@@ -1582,7 +1653,7 @@ export class Sandbox {
     b.ragdoll?.detachPart(zone)
 
     // If weapon arm (armR) was blown off, drop primary rifle and (if alive) draw left backup sidearm!
-    if (zone === 'armR') {
+    if (zone === 'armR' && 'body' in b) {
       b.burstLeft = 0
       this.dropWeapon(b, dir)
       if (b.anatomy.alive && !b.anatomy.severed.armL) {
@@ -1631,7 +1702,7 @@ export class Sandbox {
    * - Any non-vital zone (Arm, Leg, Outer Torso) = ZERO bleedout, instant clotting/cauterization, and stagger.
    */
   private applyAnatomicalHit(
-    b: Bot,
+    target: AnatomicalTarget,
     zone: HitZone,
     point: Vec,
     dir: Vec,
@@ -1691,13 +1762,13 @@ export class Sandbox {
                     ? 'blade'
                     : 'vx07')
     const sprayStyle = this.sprayStyleForWeapon(weaponKind)
-    const fallbackPart = this.defaultSubPart(b, zone)
+    const fallbackPart = this.defaultSubPart(target, zone)
     const woundPartObj = opts.hitPartObj ?? fallbackPart.partObj
     const woundSubPart = opts.hitSubPart ?? fallbackPart.subPart
 
     // Post-mortem gore & live ragdoll physics interaction when shooting or cleaving a fallen corpse!
-    if (!b.anatomy.alive) {
-      b.ragdoll?.applyHitImpulse(zone, point, dir, opts.impulse, impactStyle)
+    if (!target.anatomy.alive) {
+      target.ragdoll?.applyHitImpulse(zone, point, dir, opts.impulse, impactStyle)
       if (thermal)
         this.gore.thermalSpray(point, dir, goreIntensity * 0.85, false, gibScale, opts.slashTangent)
       else
@@ -1716,38 +1787,38 @@ export class Sandbox {
       }
       if (
         (zone === 'armR' || zone === 'armL' || zone === 'legR' || zone === 'legL') &&
-        !b.anatomy.severed[zone]
+        !target.anatomy.severed[zone]
       ) {
         const limbDmg = opts.limbDamage * this.archetype.limbDamageMult
         if (canSever) {
-          b.anatomy.limbs[zone] = Math.max(0, b.anatomy.limbs[zone] - limbDmg)
+          target.anatomy.limbs[zone] = Math.max(0, target.anatomy.limbs[zone] - limbDmg)
         } else {
-          const floor = Math.min(b.anatomy.limbs[zone], 10)
-          b.anatomy.limbs[zone] = Math.max(floor, b.anatomy.limbs[zone] - limbDmg)
+          const floor = Math.min(target.anatomy.limbs[zone], 10)
+          target.anatomy.limbs[zone] = Math.max(floor, target.anatomy.limbs[zone] - limbDmg)
         }
-        if (canSever && b.anatomy.limbs[zone] <= 0) {
-          this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal, weaponKind)
+        if (canSever && target.anatomy.limbs[zone] <= 0) {
+          this.severLimb(target, zone, dir, opts.impulse, goreIntensity, thermal, weaponKind)
         } else {
-          this.attachPartWound(b, woundPartObj, woundSubPart, point, normal, dir, weaponKind, {
+          this.attachPartWound(target, woundPartObj, woundSubPart, point, normal, dir, weaponKind, {
             scaleMul: 0.9,
             cqbShotgun: opts.cqbShotgun,
             slashTangent: opts.slashTangent,
             extraPoints: opts.extraPoints,
           })
         }
-      } else if (zone === 'head' && b.anatomy.headIntact) {
+      } else if (zone === 'head' && target.anatomy.headIntact) {
         if (opts.headTrauma !== 'intact') {
-          this.popHeadgear(b, dir)
-          b.anatomy.helmetHp = 0
-          b.anatomy.headIntact = false
-          b.model.head.visible = false
-          b.model.stumps.head.visible = true
-          if (thermal) this.gore.applyThermalStump(b.model.stumps.head, 'thermal')
-          else if (weaponKind === 'm90') this.gore.applyThermalStump(b.model.stumps.head, 'railgun')
-          b.ragdoll?.detachPart('head')
+          this.popHeadgear(target, dir)
+          target.anatomy.helmetHp = 0
+          target.anatomy.headIntact = false
+          target.model.head.visible = false
+          target.model.stumps.head.visible = true
+          if (thermal) this.gore.applyThermalStump(target.model.stumps.head, 'thermal')
+          else if (weaponKind === 'm90') this.gore.applyThermalStump(target.model.stumps.head, 'railgun')
+          target.ragdoll?.detachPart('head')
           this.gore.headPop(point, dir, goreIntensity, electric, thermal, sprayStyle)
           this.gore.addArterialSpurt(
-            b.model.stumps.head,
+            target.model.stumps.head,
             new V(0, 1, 0),
             thermal || weaponKind === 'm90' ? 0.9 : 0.55,
             goreIntensity,
@@ -1756,20 +1827,20 @@ export class Sandbox {
             weaponKind === 'm90',
           )
           if (opts.headTrauma === 'decapitate') {
-            this.gore.spawnSeveredLimb('head', point, dir, opts.impulse, b.role, thermal)
+            this.gore.spawnSeveredLimb('head', point, dir, opts.impulse, target.role, thermal)
           }
         } else {
-          this.attachPartWound(b, b.model.head, 'head', point, normal, dir, weaponKind, {
+          this.attachPartWound(target, target.model.head, 'head', point, normal, dir, weaponKind, {
             scaleMul: 0.82,
             cqbShotgun: opts.cqbShotgun,
             slashTangent: opts.slashTangent,
             extraPoints: opts.extraPoints,
           })
         }
-      } else if (zone === 'vitals' && !b.anatomy.chestRuptured && opts.chestRupture) {
-        b.anatomy.chestRuptured = true
-        b.model.openChest.visible = true
-        if (weaponKind === 'm90') this.gore.applyThermalStump(b.model.openChest, 'railgun')
+      } else if (zone === 'vitals' && !target.anatomy.chestRuptured && opts.chestRupture) {
+        target.anatomy.chestRuptured = true
+        target.model.openChest.visible = true
+        if (weaponKind === 'm90') this.gore.applyThermalStump(target.model.openChest, 'railgun')
         if (thermal)
           this.gore.thermalSpray(point, dir, goreIntensity * 1.25, true, gibScale, opts.slashTangent)
         else
@@ -1784,9 +1855,9 @@ export class Sandbox {
             opts.slashTangent,
           )
       } else if (zone === 'torso' || zone === 'vitals') {
-        const torsoPart = woundSubPart === 'pelvis' ? b.model.pelvis : b.model.body
+        const torsoPart = woundSubPart === 'pelvis' ? target.model.pelvis : target.model.body
         const torsoSub: HitSubPart = woundSubPart === 'pelvis' ? 'pelvis' : 'body'
-        this.attachPartWound(b, torsoPart, torsoSub, point, normal, dir, weaponKind, {
+        this.attachPartWound(target, torsoPart, torsoSub, point, normal, dir, weaponKind, {
           scaleMul: 0.95,
           cqbShotgun: opts.cqbShotgun,
           slashTangent: opts.slashTangent,
@@ -1797,6 +1868,9 @@ export class Sandbox {
       else this.fx.audio.impact('flesh', point, 0.7)
       return
     }
+
+    if (!('body' in target)) return
+    const b: Bot = target
 
     if (electric) b.anatomy.electrified = Math.max(b.anatomy.electrified, opts.source === 'arc' ? 0.85 : 0.55)
 
@@ -1918,7 +1992,8 @@ export class Sandbox {
     if (zone === 'head' || zone === 'vitals') {
       b.anatomy.alive = false
       b.thermalDeath = thermal
-      b.dead = this.settings.corpseDuration
+      b.corpseAge = 0
+      b.dead = Math.min(this.settings.corpseDuration, RESPAWN_DELAY)
       b.burstLeft = 0
       b.muzzleTimer = 0
       b.ai.laserTime = 0
@@ -2386,9 +2461,15 @@ export class Sandbox {
     const right = new V(1, 0, 0).applyQuaternion(this.camera.quaternion)
     const camUp = new V(0, 1, 0).applyQuaternion(this.camera.quaternion)
 
-    // Snap local bot poses to exact physics positions (world matrices update lazily per broadphase match)
+    // Snap local bot & detached-corpse poses to exact physics positions (world matrices update lazily per broadphase match)
     for (const b of this.bots) {
       this.syncBotPose(b, this._syncPos.copy(b.body.translation()), false)
+    }
+    for (const c of this.corpses) {
+      if (c.ragdoll) {
+        c.ragdoll.syncToRig(c.model, 1, false)
+        c.ragdoll.getCenter(c.corpsePos)
+      }
     }
     this.matrixSynced.clear()
 
@@ -2451,40 +2532,42 @@ export class Sandbox {
       }
 
       // Collect EVERY soldier (living or ragdoll) skewered along the beam up to the wall/prop backstop!
-      const pierced: { bot: Bot; hit: NonNullable<ReturnType<typeof raycastAnatomy>> }[] = []
-      for (const b of this.bots) {
-        if (b.anatomy.alive) this._fireToBot.copy(b.body.translation())
-        else this._fireToBot.copy(b.corpsePos)
+      const pierced: { target: AnatomicalTarget; hit: NonNullable<ReturnType<typeof raycastAnatomy>> }[] = []
+      const targets: AnatomicalTarget[] = [...this.bots, ...this.corpses]
+      for (const t of targets) {
+        const alive = t.anatomy.alive && 'body' in t
+        if (alive) this._fireToBot.copy(t.body.translation())
+        else this._fireToBot.copy(t.corpsePos)
         this._fireToBot.sub(this.eye)
         const proj = this._fireToBot.dot(dir)
-        const pad = b.anatomy.alive ? 1.2 : 2.2
+        const pad = alive ? 1.2 : 2.2
         if (proj < -pad || proj > envDist + pad) continue
         const perpSq = this._fireToBot.lengthSq() - proj * proj
-        if (perpSq > (b.anatomy.alive ? 1.85 : 4.4)) continue
+        if (perpSq > (alive ? 1.85 : 4.4)) continue
 
-        if (!this.matrixSynced.has(b)) {
-          b.model.root.updateMatrixWorld(true)
-          this.matrixSynced.add(b)
+        if (!this.matrixSynced.has(t)) {
+          t.model.root.updateMatrixWorld(true)
+          this.matrixSynced.add(t)
         }
         const hit = raycastAnatomy(
           this.eye,
           dir,
           envDist,
-          b.model,
-          b.anatomy,
+          t.model,
+          t.anatomy,
           vitalGrace,
           headGrace,
           true,
           true,
         )
-        if (hit) pierced.push({ bot: b, hit })
+        if (hit) pierced.push({ target: t, hit })
       }
       pierced.sort((a, b) => a.hit.distance - b.hit.distance)
 
       let pierceKills = 0
-      for (const { bot, hit } of pierced) {
-        const wasAlive = bot.anatomy.alive
-        this.applyAnatomicalHit(bot, hit.zone, hit.point, dir, hit.normal, hit.localPoint, {
+      for (const { target, hit } of pierced) {
+        const wasAlive = target.anatomy.alive
+        this.applyAnatomicalHit(target, hit.zone, hit.point, dir, hit.normal, hit.localPoint, {
           limbDamage: gun.limbDamage,
           limbDismember: gun.limbDismember,
           headTrauma: gun.headTrauma,
@@ -2501,7 +2584,7 @@ export class Sandbox {
           hitPartObj: hit.partObj,
         })
         this.fx.burst(hit.point, 0x56f4ff, 14, 7)
-        if (wasAlive && !bot.anatomy.alive) pierceKills++
+        if (wasAlive && !target.anatomy.alive) pierceKills++
       }
       this.applyNearMissSuppression(this.eye, dir, envDist, gun.gorePower)
 
@@ -2550,7 +2633,8 @@ export class Sandbox {
       partObj: T.Object3D
       extraPoints: { point: Vec; normal: Vec }[]
     }
-    const shotgunHits = new Map<Bot, Map<HitZone, ShotgunZoneAccum>>()
+    const shotgunHits = new Map<AnatomicalTarget, Map<HitZone, ShotgunZoneAccum>>()
+    const targets: AnatomicalTarget[] = [...this.bots, ...this.corpses]
 
     for (let p = 0; p < gun.pellets; p++) {
       const dir = baseDir.clone()
@@ -2576,7 +2660,7 @@ export class Sandbox {
 
       const envHit = this.rayEnvironment(this.eye, dir, 100)
       let bestDist = envHit ? envHit.timeOfImpact : 100
-      let bestBot: Bot | undefined
+      let bestTarget: AnatomicalTarget | undefined
       let bestZoneHit: ReturnType<typeof raycastAnatomy> = null
       let hitGrenade: Grenade | undefined
 
@@ -2592,28 +2676,29 @@ export class Sandbox {
         }
       }
 
-      for (const b of this.bots) {
-        if (b.anatomy.alive) this._fireToBot.copy(b.body.translation())
-        else this._fireToBot.copy(b.corpsePos)
+      for (const t of targets) {
+        const alive = t.anatomy.alive && 'body' in t
+        if (alive) this._fireToBot.copy(t.body.translation())
+        else this._fireToBot.copy(t.corpsePos)
         // Fast broadphase sphere reject (wider envelope for prone corpses whose head lies ~1.8m from root)
         this._fireToBot.sub(this.eye)
         const proj = this._fireToBot.dot(dir)
-        const pad = b.anatomy.alive ? 1.2 : 2.2
+        const pad = alive ? 1.2 : 2.2
         if (proj < -pad || proj > bestDist + pad) continue
         const perpSq = this._fireToBot.lengthSq() - proj * proj
-        if (perpSq > (b.anatomy.alive ? 1.85 : 4.4)) continue
+        if (perpSq > (alive ? 1.85 : 4.4)) continue
 
-        if (!this.matrixSynced.has(b)) {
-          b.model.root.updateMatrixWorld(true)
-          this.matrixSynced.add(b)
+        if (!this.matrixSynced.has(t)) {
+          t.model.root.updateMatrixWorld(true)
+          this.matrixSynced.add(t)
         }
 
         const hit = raycastAnatomy(
           this.eye,
           dir,
           bestDist,
-          b.model,
-          b.anatomy,
+          t.model,
+          t.anatomy,
           vitalGrace,
           headGrace,
           gun.penetratesLimb,
@@ -2621,14 +2706,20 @@ export class Sandbox {
         )
         if (hit && hit.distance < bestDist) {
           bestDist = hit.distance
-          bestBot = b
+          bestTarget = t
           bestZoneHit = hit
           hitGrenade = undefined
         }
       }
 
       if (p === 0) {
-        this.applyNearMissSuppression(this.eye, dir, bestDist, gun.gorePower, bestBot)
+        this.applyNearMissSuppression(
+          this.eye,
+          dir,
+          bestDist,
+          gun.gorePower,
+          bestTarget && 'body' in bestTarget ? bestTarget : undefined,
+        )
       }
 
       this._fireEnd.copy(this.eye).addScaledVector(dir, bestDist)
@@ -2654,12 +2745,12 @@ export class Sandbox {
           'critical',
         )
         this.triggerJuice(0.036, 0.62)
-      } else if (bestBot && bestZoneHit) {
+      } else if (bestTarget && bestZoneHit) {
         if (gun.pellets > 1) {
-          let byZone = shotgunHits.get(bestBot)
+          let byZone = shotgunHits.get(bestTarget)
           if (!byZone) {
             byZone = new Map()
-            shotgunHits.set(bestBot, byZone)
+            shotgunHits.set(bestTarget, byZone)
           }
           const rec = byZone.get(bestZoneHit.zone)
           if (rec) {
@@ -2685,7 +2776,7 @@ export class Sandbox {
           }
         } else {
           this.applyAnatomicalHit(
-            bestBot,
+            bestTarget,
             bestZoneHit.zone,
             bestZoneHit.point,
             dir,
@@ -2867,6 +2958,12 @@ export class Sandbox {
         b.ragdoll.getCenter(b.corpsePos)
       }
     }
+    for (const c of this.corpses) {
+      if (c.ragdoll) {
+        c.ragdoll.syncToRig(c.model, 1, false)
+        c.ragdoll.getCenter(c.corpsePos)
+      }
+    }
     const limbDismember = opts.limbDismember ?? 'none'
     const headTrauma = opts.headTrauma ?? 'intact'
     const chestRupture = !!opts.chestRupture
@@ -2880,7 +2977,7 @@ export class Sandbox {
           ? 'breacher'
           : 'blade')
 
-    for (const item of [...this.bots, ...this.props]) {
+    for (const item of [...this.bots, ...this.corpses, ...this.props]) {
       if ('anatomy' in item && !item.anatomy.alive) {
         if (item.ragdoll) {
           const center = item.ragdoll.getCenter(new V())
@@ -2894,7 +2991,7 @@ export class Sandbox {
         }
         continue
       }
-      if (!item.body.isEnabled()) continue
+      if (!('body' in item) || !item.body.isEnabled()) continue
       const center = vec(item.body.translation())
       const d = center.clone().sub(pos)
       const distance = d.length()
@@ -3026,11 +3123,18 @@ export class Sandbox {
         b.ragdoll.getCenter(b.corpsePos)
       }
     }
+    for (const c of this.corpses) {
+      if (c.ragdoll) {
+        c.ragdoll.syncToRig(c.model, 1, false)
+        c.ragdoll.getCenter(c.corpsePos)
+      }
+    }
     this.matrixSynced.clear()
 
     const reach = rush ? 4.4 : 3.7
-    const hitBots = new Set<Bot>()
+    const hitTargets = new Set<AnatomicalTarget>()
     const hitProps = new Set<Prop>()
+    const targets: AnatomicalTarget[] = [...this.bots, ...this.corpses]
     const offsets = [0, -0.16, 0.16, -0.32, 0.32]
     const cy = Math.cos(this.pitch)
     const sy = Math.sin(this.pitch)
@@ -3056,42 +3160,43 @@ export class Sandbox {
       }
 
       // Directional anatomical raycast: cuts whichever exact limb, head, or heart core the crosshair sweeps!
-      for (const b of this.bots) {
-        if (hitBots.has(b)) continue
-        if (b.anatomy.alive) this._fireToBot.copy(b.body.translation())
-        else this._fireToBot.copy(b.corpsePos)
+      for (const t of targets) {
+        if (hitTargets.has(t)) continue
+        const alive = t.anatomy.alive && 'body' in t
+        if (alive) this._fireToBot.copy(t.body.translation())
+        else this._fireToBot.copy(t.corpsePos)
         this._fireToBot.sub(this.eye)
         const proj = this._fireToBot.dot(dir)
-        const pad = b.anatomy.alive ? 1.2 : 2.2
+        const pad = alive ? 1.2 : 2.2
         if (proj < -pad || proj > maxDist + pad) continue
         const perpSq = this._fireToBot.lengthSq() - proj * proj
-        if (perpSq > (b.anatomy.alive ? 1.85 : 4.4)) continue
+        if (perpSq > (alive ? 1.85 : 4.4)) continue
 
-        if (!this.matrixSynced.has(b)) {
-          b.model.root.updateMatrixWorld(true)
-          this.matrixSynced.add(b)
+        if (!this.matrixSynced.has(t)) {
+          t.model.root.updateMatrixWorld(true)
+          this.matrixSynced.add(t)
         }
 
         const hit = raycastAnatomy(
           this.eye,
           dir,
           maxDist,
-          b.model,
-          b.anatomy,
+          t.model,
+          t.anatomy,
           rush ? 0.2 : 0.04,
           rush ? 0.1 : 0.03,
           false,
           true,
         )
         if (!hit) continue
-        hitBots.add(b)
+        hitTargets.add(t)
         const zone: HitZone = rush && hit.zone === 'torso' ? 'vitals' : hit.zone
         const saberTan = this._slashTangent
           .copy(right)
           .multiplyScalar(comboSign)
           .addScaledVector(camUp, 0.34 * comboSign)
           .normalize()
-        this.applyAnatomicalHit(b, zone, hit.point, dir, hit.normal, hit.localPoint, {
+        this.applyAnatomicalHit(t, zone, hit.point, dir, hit.normal, hit.localPoint, {
           limbDamage: 180,
           limbDismember: 'instant',
           headTrauma: zone === 'head' ? 'decapitate' : 'intact',
@@ -3504,6 +3609,9 @@ export class Sandbox {
       d.y += 0.45
       p.body.applyImpulse(d.normalize().multiplyScalar(14 * falloff * p.body.mass()), true)
     }
+    for (const c of this.corpses) {
+      c.ragdoll?.applyBlastImpulse(blastPos, 6.8, 13)
+    }
     for (const b of this.bots) {
       if (!b.anatomy.alive) {
         b.ragdoll?.applyBlastImpulse(blastPos, 6.8, 13)
@@ -3753,6 +3861,101 @@ export class Sandbox {
     return false
   }
 
+  private updateCorpsePhysics(t: AnatomicalTarget, dt: number) {
+    const a = t.anatomy
+    if (t.ragdoll) {
+      t.ragdoll.update(dt)
+      t.ragdoll.getCenter(t.corpsePos)
+      this._poolProbe.set(t.corpsePos.x, t.corpsePos.y + 0.18, t.corpsePos.z)
+      const shadowHit = this.rayEnvironment(this._poolProbe, this._downVec, 3.2)
+      t.corpseGroundY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.016 : 0.016
+      if ((t.ragdoll.settled || t.ragdoll.age > 1.2) && !t.ragdoll.poolSpawned) {
+        t.ragdoll.poolSpawned = true
+        a.corpsePoolSpawned = true
+        const poolY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.015 : 0.02
+        this.gore.addPool(
+          new V(t.corpsePos.x, poolY, t.corpsePos.z),
+          t.thermalDeath ? 0.95 : 1.38,
+          shadowHit ? vec(shadowHit.normal) : undefined,
+          t.thermalDeath,
+        )
+        if (!a.headIntact) {
+          const neckPt = new V()
+          t.model.stumps.head.updateWorldMatrix(true, false)
+          t.model.stumps.head.getWorldPosition(neckPt)
+          this._poolProbe.set(neckPt.x, neckPt.y + 0.15, neckPt.z)
+          const neckHit = this.rayEnvironment(this._poolProbe, this._downVec, 3.2)
+          const neckY = neckHit ? this._poolProbe.y - neckHit.timeOfImpact + 0.015 : 0.02
+          this.gore.addPool(
+            new V(neckPt.x, neckY, neckPt.z),
+            t.thermalDeath ? 0.65 : 0.92,
+            neckHit ? vec(neckHit.normal) : undefined,
+            t.thermalDeath,
+          )
+        }
+      }
+      t.ragdoll.syncToRig(t.model, 1, false)
+    } else if ('body' in t) {
+      // Fallback corpse collapse if no ragdoll exists
+      if (a.corpseFall < 1) {
+        a.corpseFall = Math.min(1, a.corpseFall + dt * 2.6)
+        if (a.corpseFall >= 0.75 && !a.corpsePoolSpawned) {
+          a.corpsePoolSpawned = true
+          this.gore.addPool(new V(t.corpsePos.x, 0.02, t.corpsePos.z), 1.35)
+        }
+      }
+      this.syncBotPose(t, t.corpsePos)
+    }
+  }
+
+  private corpseTick(dt: number) {
+    for (let i = this.corpses.length - 1; i >= 0; i--) {
+      const c = this.corpses[i]
+      this.updateCorpsePhysics(c, dt)
+      c.age += dt
+      if (this.settings.corpseDuration < 30 && c.age >= this.settings.corpseDuration) {
+        this.corpses.splice(i, 1)
+        this.removeCorpse(c)
+      }
+    }
+  }
+
+  private processRagdollImpacts(t: AnatomicalTarget, worldDt: number) {
+    if (!t.ragdoll) return
+    this._ragdollImpacts.length = 0
+    t.ragdoll.detectImpacts(worldDt, -this.settings.gravity, this._ragdollImpacts)
+    let tickBest: RagdollImpactEvent | undefined
+    for (const ev of this._ragdollImpacts) {
+      const surf = this.surfaceAt(ev.pos, ev.normal)
+      this.fx.bodyImpact(ev.pos, ev.normal, ev.speed, ev.kind, surf, t.role === 'heavy', ev.horizontal)
+      this.ragdollImpactCount++
+      if (
+        !tickBest ||
+        (ev.kind === 'heavy' && tickBest.kind !== 'heavy') ||
+        (ev.kind === tickBest.kind && ev.speed > tickBest.speed)
+      ) {
+        tickBest = ev
+      }
+      // Hard high-speed torso slams into walls, containers, barriers, or floors leave a blood/scorch smear!
+      if (ev.kind === 'heavy' && ev.speed >= 4.4) {
+        const probeDir = ev.normal.clone().negate()
+        const surfHit = this.rayEnvironment(ev.pos, probeDir, 0.72)
+        if (surfHit) {
+          const smearPt = ev.pos.clone().addScaledVector(probeDir, surfHit.timeOfImpact)
+          this.gore.addPool(
+            smearPt,
+            Math.min(1.05, 0.45 + ev.speed * 0.06),
+            vec(surfHit.normal),
+            t.thermalDeath,
+          )
+        }
+      }
+    }
+    if (tickBest) this.lastRagdollImpact = tickBest
+    t.ragdoll.syncToRig(t.model, 1, false)
+    t.ragdoll.getCenter(t.corpsePos)
+  }
+
   private botTick(b: Bot, botIndex: number, dt: number) {
     const a = b.anatomy
     const ai = b.ai
@@ -3771,54 +3974,16 @@ export class Sandbox {
 
     if (!a.alive) {
       ai.callTag = ''
-      if (b.ragdoll) {
-        b.ragdoll.update(dt)
-        b.ragdoll.getCenter(b.corpsePos)
-        this._poolProbe.set(b.corpsePos.x, b.corpsePos.y + 0.18, b.corpsePos.z)
-        const shadowHit = this.rayEnvironment(this._poolProbe, this._downVec, 3.2)
-        b.corpseGroundY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.016 : 0.016
-        if ((b.ragdoll.settled || b.ragdoll.age > 1.2) && !b.ragdoll.poolSpawned) {
-          b.ragdoll.poolSpawned = true
-          a.corpsePoolSpawned = true
-          const poolY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.015 : 0.02
-          this.gore.addPool(
-            new V(b.corpsePos.x, poolY, b.corpsePos.z),
-            b.thermalDeath ? 0.95 : 1.38,
-            shadowHit ? vec(shadowHit.normal) : undefined,
-            b.thermalDeath,
-          )
-          if (!a.headIntact) {
-            const neckPt = new V()
-            b.model.stumps.head.updateWorldMatrix(true, false)
-            b.model.stumps.head.getWorldPosition(neckPt)
-            this._poolProbe.set(neckPt.x, neckPt.y + 0.15, neckPt.z)
-            const neckHit = this.rayEnvironment(this._poolProbe, this._downVec, 3.2)
-            const neckY = neckHit ? this._poolProbe.y - neckHit.timeOfImpact + 0.015 : 0.02
-            this.gore.addPool(
-              new V(neckPt.x, neckY, neckPt.z),
-              b.thermalDeath ? 0.65 : 0.92,
-              neckHit ? vec(neckHit.normal) : undefined,
-              b.thermalDeath,
-            )
-          }
-        }
-        b.ragdoll.syncToRig(b.model, 1, false)
-      } else {
-        // Fallback corpse collapse if no ragdoll exists
-        if (a.corpseFall < 1) {
-          a.corpseFall = Math.min(1, a.corpseFall + dt * 2.6)
-          if (a.corpseFall >= 0.75 && !a.corpsePoolSpawned) {
-            a.corpsePoolSpawned = true
-            this.gore.addPool(new V(b.corpsePos.x, 0.02, b.corpsePos.z), 1.35)
-          }
-        }
-        this.syncBotPose(b, b.corpsePos)
-      }
-      // Corpse duration >= 30s keeps ragdolls indefinitely for inspection
-      if (this.settings.corpseDuration < 30) {
-        if (b.dead > this.settings.corpseDuration) b.dead = this.settings.corpseDuration
-        b.dead -= dt
-        if (b.dead <= 0 && this.settings.respawn && b.home.distanceTo(this.eye) > 2) this.revive(b)
+      this.updateCorpsePhysics(b, dt)
+      b.corpseAge += dt
+      const respawnTarget = Math.min(this.settings.corpseDuration, RESPAWN_DELAY)
+      if (b.dead > respawnTarget) b.dead = respawnTarget
+      b.dead -= dt
+      if (b.dead <= 0 && this.settings.respawn && b.home.distanceTo(this.eye) > 2) {
+        const keepCorpse =
+          this.settings.corpseDuration >= 30 || b.corpseAge + 0.05 < this.settings.corpseDuration
+        if (keepCorpse) this.detachCorpse(b)
+        this.revive(b)
       }
       return
     }
@@ -4731,46 +4896,14 @@ export class Sandbox {
     }
     this.fx.resetLasers()
     for (let i = 0; i < this.bots.length; i++) this.botTick(this.bots[i], i, worldDt)
+    this.corpseTick(worldDt)
     this.projectiles(worldDt)
     this.updateGrenades(worldDt)
     for (const b of this.bots) b.ragdoll?.capturePrevious()
+    for (const c of this.corpses) c.ragdoll?.capturePrevious()
     this.world.step()
-    for (const b of this.bots) {
-      if (b.ragdoll) {
-        this._ragdollImpacts.length = 0
-        b.ragdoll.detectImpacts(worldDt, -this.settings.gravity, this._ragdollImpacts)
-        let tickBest: RagdollImpactEvent | undefined
-        for (const ev of this._ragdollImpacts) {
-          const surf = this.surfaceAt(ev.pos, ev.normal)
-          this.fx.bodyImpact(ev.pos, ev.normal, ev.speed, ev.kind, surf, b.role === 'heavy', ev.horizontal)
-          this.ragdollImpactCount++
-          if (
-            !tickBest ||
-            (ev.kind === 'heavy' && tickBest.kind !== 'heavy') ||
-            (ev.kind === tickBest.kind && ev.speed > tickBest.speed)
-          ) {
-            tickBest = ev
-          }
-          // Hard high-speed torso slams into walls, containers, barriers, or floors leave a blood/scorch smear!
-          if (ev.kind === 'heavy' && ev.speed >= 4.4) {
-            const probeDir = ev.normal.clone().negate()
-            const surfHit = this.rayEnvironment(ev.pos, probeDir, 0.72)
-            if (surfHit) {
-              const smearPt = ev.pos.clone().addScaledVector(probeDir, surfHit.timeOfImpact)
-              this.gore.addPool(
-                smearPt,
-                Math.min(1.05, 0.45 + ev.speed * 0.06),
-                vec(surfHit.normal),
-                b.thermalDeath,
-              )
-            }
-          }
-        }
-        if (tickBest) this.lastRagdollImpact = tickBest
-        b.ragdoll.syncToRig(b.model, 1, false)
-        b.ragdoll.getCenter(b.corpsePos)
-      }
-    }
+    for (const b of this.bots) this.processRagdollImpacts(b, worldDt)
+    for (const c of this.corpses) this.processRagdollImpacts(c, worldDt)
 
     // Resolve melee rush at the actual collision-limited endpoint
     if (finishingRush && !respawned) {
@@ -4891,6 +5024,18 @@ export class Sandbox {
         ;(ov.graceRing.material as T.MeshBasicMaterial).opacity = vitalOpacity * 0.9
         ov.heart.rotation.y = this.time * 2.2
         ov.graceRing.scale.setScalar(graceRadius * pulse)
+      }
+    }
+
+    for (const c of this.corpses) {
+      if (c.ragdoll) {
+        c.ragdoll.syncToRig(c.model, alpha, false)
+        c.ragdoll.getCenter(c.corpsePos)
+        c.shade.position.set(c.corpsePos.x, c.corpseGroundY, c.corpsePos.z)
+        c.shade.visible = c.corpsePos.y - c.corpseGroundY < 1.6
+      } else {
+        c.shade.position.set(c.corpsePos.x, 0.016, c.corpsePos.z)
+        c.shade.visible = true
       }
     }
   }
