@@ -294,9 +294,9 @@ export class GoreSystem {
   }
 
   /**
-   * High-velocity directional blood spray + flesh/bone/armor chunks.
+   * High-velocity directional blood spray + optional flesh/bone/armor chunks (`gibScale` controls chunkiness).
    */
-  spray(pos: Vec, dir: Vec, intensity: number, lethal: boolean, electric = false) {
+  spray(pos: Vec, dir: Vec, intensity: number, lethal: boolean, electric = false, gibScale = 1) {
     const n = Math.min(48, Math.max(6, Math.round((lethal ? 26 : 13) * intensity)))
     const baseDir = dir.clone().normalize()
     for (let i = 0; i < n; i++) {
@@ -319,8 +319,8 @@ export class GoreSystem {
       this.spawnDrop(pos, vel, col, (lethal ? 0.42 : 0.26) + Math.random() * 0.34, size, !isSpark, isSpark)
     }
 
-    // Fleshy chunks, bone splinters & shattered armor plates
-    const gibCount = Math.min(14, Math.round((lethal ? 8 : 3) * intensity))
+    // Fleshy chunks, bone splinters & shattered armor plates (suppressed/restrained for light non-dismembering rounds)
+    const gibCount = gibScale <= 0 ? 0 : Math.min(14, Math.round((lethal ? 8 : 3) * intensity * gibScale))
     for (let i = 0; i < gibCount; i++) {
       const vel = baseDir
         .clone()
@@ -330,7 +330,13 @@ export class GoreSystem {
       vel.y += 2.2
       const pick = i % 4
       const color = pick === 0 ? ARMOR_OLIVE : pick === 1 ? BONE : pick === 2 ? BLOOD_DARK : BLOOD_FRESH
-      this.spawnGib(pos, vel, color, (lethal ? 1.1 : 0.72) * (0.7 + Math.random() * 0.6), pick >= 2)
+      this.spawnGib(
+        pos,
+        vel,
+        color,
+        (lethal ? 1.05 : 0.72) * (0.65 + Math.random() * 0.55) * Math.min(1.15, 0.6 + gibScale * 0.45),
+        pick >= 2,
+      )
     }
 
     // Brief clot-steam hiss particles on non-lethal wounds (visual cue for instant super-soldier clotting!)
@@ -353,7 +359,7 @@ export class GoreSystem {
   /**
    * High-energy thermal plasma/lightsaber cauterized burst — molten orange embers & dark vapor instead of blood!
    */
-  thermalSpray(pos: Vec, dir: Vec, intensity: number, lethal: boolean) {
+  thermalSpray(pos: Vec, dir: Vec, intensity: number, lethal: boolean, slagScale = 1) {
     const n = Math.min(44, Math.max(8, Math.round((lethal ? 24 : 12) * intensity)))
     const baseDir = dir.clone().normalize()
     for (let i = 0; i < n; i++) {
@@ -376,7 +382,7 @@ export class GoreSystem {
       this.spawnDrop(pos, vel, col, (lethal ? 0.45 : 0.28) + Math.random() * 0.3, size, false, true)
     }
 
-    const slagCount = Math.min(10, Math.round((lethal ? 6 : 2) * intensity))
+    const slagCount = slagScale <= 0 ? 0 : Math.min(10, Math.round((lethal ? 6 : 2) * intensity * slagScale))
     for (let i = 0; i < slagCount; i++) {
       const vel = baseDir
         .clone()

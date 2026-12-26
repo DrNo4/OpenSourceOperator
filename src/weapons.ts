@@ -1,6 +1,8 @@
 import type { SignatureKit } from './archetypes'
 
 export type FirearmId = 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4'
+export type HeadTrauma = 'intact' | 'pop' | 'decapitate'
+export type LimbDismember = 'none' | 'sustained' | 'instant'
 
 export const TOTAL_KITS = 7
 export const SABER_KIT = 6
@@ -23,8 +25,18 @@ export type FirearmSpec = {
   vitalGrace: number
   // Extra radius around the head for high-caliber skull-shock grace (meters).
   headGrace: number
-  // Structural damage dealt to limbs (100 = instant sever).
+  // Ballistic armor penetration rating (compared against soldier platePenThreshold and helmet 1.2).
+  armorPen: number
+  // Structural damage dealt to limbs (100 = sever threshold when limbDismember permits severing).
   limbDamage: number
+  // Limb dismemberment capability: wound/fracture only ('none'), sustained burn/shred ('sustained'), or 1-shot sever ('instant').
+  limbDismember: LimbDismember
+  // Cranial trauma on lethal / post-mortem headshots: intact entry wound ('intact'), explosive pop ('pop'), or clean sever ('decapitate').
+  headTrauma: HeadTrauma
+  // Whether lethal heart/vitals shots catastrophically blow open the chest cavity (openChest).
+  chestRupture: boolean
+  // Max effective range (meters) for multi-pellet catastrophic dismemberment / cranial & thoracic rupture (SG-12).
+  dismemberRange?: number
   // Can over-penetrate a severed/struck arm to hit vitals behind it.
   penetratesLimb: boolean
   // Multi-target skewering penetration along full ray path (M-90 Railgun).
@@ -45,8 +57,10 @@ export type FirearmSpec = {
   recoilPitch: number
   // Viewmodel kick intensity.
   kick: number
-  // Gore intensity multiplier (head-pop threshold at >= 1.25).
+  // Visual blood/ember spray intensity multiplier (does not override weapon dismemberment capability).
   gorePower: number
+  // Meat/bone gib chunk scalar (0 = mist & wounds only, 1+ = heavy bone/flesh chunks).
+  gibScale: number
   // Whether the gun fires automatically while held.
   auto: boolean
   // Tracer thickness, lifetime & optional override color.
@@ -64,7 +78,7 @@ export const firearms: readonly FirearmSpec[] = [
     code: 'VX-07',
     role: '5.56 CARBINE',
     caliber: '5.56mm NATO',
-    tagline: '5.56mm NATO · TIGHT VITALS',
+    tagline: '5.56mm NATO · PRECISION VITALS',
     barColor: 'var(--orange)',
     magSize: 30,
     fireInterval: 0.1,
@@ -74,7 +88,11 @@ export const firearms: readonly FirearmSpec[] = [
     adsSpread: 0.0012,
     vitalGrace: 0.015,
     headGrace: 0.01,
-    limbDamage: 56,
+    armorPen: 0.9,
+    limbDamage: 34,
+    limbDismember: 'none',
+    headTrauma: 'intact',
+    chestRupture: false,
     penetratesLimb: false,
     casing: 'rifle',
     stagger: 0.24,
@@ -82,7 +100,8 @@ export const firearms: readonly FirearmSpec[] = [
     propImpulse: 30,
     recoilPitch: 0.0055,
     kick: 0.85,
-    gorePower: 0.9,
+    gorePower: 0.85,
+    gibScale: 0.18,
     auto: true,
     tracerWidth: 0.012,
     tracerLife: 0.065,
@@ -94,7 +113,7 @@ export const firearms: readonly FirearmSpec[] = [
     code: 'K-50 KODIAK',
     role: '.50 CAL DMR',
     caliber: '.50 BMG',
-    tagline: '.50 BMG · WIDE SHOCK GRACE',
+    tagline: '.50 BMG · DISMEMBER & SHOCK GRACE',
     barColor: '#ffc044',
     magSize: 8,
     fireInterval: 0.54,
@@ -104,7 +123,11 @@ export const firearms: readonly FirearmSpec[] = [
     adsSpread: 0.0004,
     vitalGrace: 0.175,
     headGrace: 0.075,
+    armorPen: 1.9,
     limbDamage: 145,
+    limbDismember: 'instant',
+    headTrauma: 'pop',
+    chestRupture: true,
     penetratesLimb: true,
     casing: 'heavy',
     stagger: 0.52,
@@ -113,6 +136,7 @@ export const firearms: readonly FirearmSpec[] = [
     recoilPitch: 0.024,
     kick: 1.65,
     gorePower: 1.85,
+    gibScale: 1.15,
     auto: false,
     tracerWidth: 0.026,
     tracerLife: 0.13,
@@ -124,7 +148,7 @@ export const firearms: readonly FirearmSpec[] = [
     code: 'SG-12 SHREDDER',
     role: '12-GA SHOTGUN',
     caliber: '12-Gauge Buck',
-    tagline: '12-Gauge Buck · LIMB SHREDDER',
+    tagline: '12-Gauge Buck · CQB LIMB SHREDDER',
     barColor: '#ff5844',
     magSize: 8,
     fireInterval: 0.62,
@@ -134,7 +158,12 @@ export const firearms: readonly FirearmSpec[] = [
     adsSpread: 0.036,
     vitalGrace: 0.06,
     headGrace: 0.03,
-    limbDamage: 42,
+    armorPen: 0.72,
+    limbDamage: 38,
+    limbDismember: 'sustained',
+    headTrauma: 'pop',
+    chestRupture: true,
+    dismemberRange: 8.5,
     penetratesLimb: false,
     casing: 'shotgun',
     stagger: 0.44,
@@ -143,6 +172,7 @@ export const firearms: readonly FirearmSpec[] = [
     recoilPitch: 0.02,
     kick: 1.45,
     gorePower: 1.45,
+    gibScale: 0.95,
     auto: false,
     tracerWidth: 0.011,
     tracerLife: 0.075,
@@ -164,7 +194,11 @@ export const firearms: readonly FirearmSpec[] = [
     adsSpread: 0.0001,
     vitalGrace: 0.21,
     headGrace: 0.095,
+    armorPen: 2.6,
     limbDamage: 240,
+    limbDismember: 'instant',
+    headTrauma: 'pop',
+    chestRupture: true,
     penetratesLimb: true,
     pierceTargets: true,
     casing: 'none',
@@ -174,6 +208,7 @@ export const firearms: readonly FirearmSpec[] = [
     recoilPitch: 0.032,
     kick: 1.8,
     gorePower: 2.35,
+    gibScale: 1.35,
     auto: false,
     tracerWidth: 0.044,
     tracerLife: 0.36,
@@ -196,7 +231,11 @@ export const firearms: readonly FirearmSpec[] = [
     adsSpread: 0.0005,
     vitalGrace: 0.085,
     headGrace: 0.045,
-    limbDamage: 48,
+    armorPen: 0.8,
+    limbDamage: 26,
+    limbDismember: 'sustained',
+    headTrauma: 'intact',
+    chestRupture: false,
     penetratesLimb: false,
     thermal: true,
     armorMelt: 64,
@@ -206,7 +245,8 @@ export const firearms: readonly FirearmSpec[] = [
     propImpulse: 16,
     recoilPitch: 0.003,
     kick: 0.48,
-    gorePower: 1.35,
+    gorePower: 1.15,
+    gibScale: 0.35,
     auto: true,
     tracerWidth: 0.03,
     tracerLife: 0.11,
