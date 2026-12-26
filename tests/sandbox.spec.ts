@@ -2439,3 +2439,198 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     saberHeartCleanThermal: true,
   })
 })
+
+test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 3D stereo spatialization, and full SFX catalog', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const audioUrl = '/src/audio.ts'
+    const artUrl = '/src/art.ts'
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+    const { V }: typeof import('../src/art') = await import(artUrl)
+    const SR = 44100
+
+    async function measure(durSec: number, fn: (a: InstanceType<typeof AudioFX>) => void) {
+      const ctx = new OfflineAudioContext(2, Math.ceil(SR * durSec), SR)
+      const a = new AudioFX()
+      a.volume = 0.85
+      a.start(ctx)
+      a.setListener(new V(0, 1.6, 14), new V(1, 0, 0))
+      fn(a)
+      const buf = await ctx.startRendering()
+      const L = buf.getChannelData(0)
+      const R = buf.getChannelData(1)
+      let peak = 0
+      let clipped = 0
+      let nonFinite = 0
+      let sumL = 0
+      let sumR = 0
+      let sumLate = 0
+      const lateStart = Math.floor(SR * 0.18)
+      for (let i = 0; i < L.length; i++) {
+        const l = L[i]
+        const r = R[i]
+        if (!Number.isFinite(l) || !Number.isFinite(r)) {
+          nonFinite++
+          continue
+        }
+        const m = Math.max(Math.abs(l), Math.abs(r))
+        if (m > peak) peak = m
+        if (m >= 0.995) clipped++
+        sumL += l * l
+        sumR += r * r
+        if (i >= lateStart) sumLate += 0.5 * (l * l + r * r)
+      }
+      return {
+        peak,
+        clipped,
+        nonFinite,
+        rmsL: Math.sqrt(sumL / L.length),
+        rmsR: Math.sqrt(sumR / R.length),
+        rms: Math.sqrt((sumL + sumR) / (2 * L.length)),
+        lateRms: Math.sqrt(sumLate / Math.max(1, L.length - lateStart)),
+      }
+    }
+
+    // 1. All 5 player firearms render rich, non-clipping, acoustically distinct output
+    const vx = await measure(0.8, (a) => a.gunshot('vx07', { ammoLeft: 20, magSize: 30 }))
+    const k50 = await measure(1.2, (a) => a.gunshot('k50'))
+    const sg12 = await measure(0.9, (a) => a.gunshot('sg12'))
+    const m90 = await measure(1.2, (a) => a.gunshot('m90'))
+    const x4 = await measure(0.6, (a) => a.gunshot('x4'))
+
+    const allWeaponsCleanAndAudible = [vx, k50, sg12, m90, x4].every(
+      (m) => m.clipped === 0 && m.peak > 0.15 && m.peak < 0.995 && m.rms > 0.01,
+    )
+    const k50HeavierThanVx07 = k50.lateRms > vx.lateRms * 1.35
+    const sg12HasPumpEnergy = sg12.lateRms > 0.015
+
+    // 2. Weapon-specific reloads across all 5 weapons render non-silent & distinct
+    const reloadMetrics = await Promise.all(
+      (['vx07', 'k50', 'sg12', 'm90', 'x4'] as const).map((w) =>
+        measure(1.5, (a) => {
+          a.timeOffset = 0.02
+          a.reloadStage('magOut', undefined, w)
+          a.timeOffset = 0.45
+          a.reloadStage('magIn', undefined, w)
+          a.timeOffset = 0.9
+          a.reloadStage('boltRack', undefined, w)
+        }),
+      ),
+    )
+    const allReloadsClean = reloadMetrics.every((m) => m.clipped === 0 && m.peak > 0.06 && m.rms > 0.004)
+    const reloadsDistinct = new Set(reloadMetrics.map((m) => m.rms.toFixed(4))).size >= 4
+
+    // 3. 3D spatial stereo panning, distance attenuation & enemy class differentiation
+    const shotLeft = await measure(0.6, (a) => a.soldierShot('rifleman', new V(-6, 1.5, 10)))
+    const shotRight = await measure(0.6, (a) => a.soldierShot('rifleman', new V(6, 1.5, 10)))
+    const shotNear = await measure(0.7, (a) => a.soldierShot('marksman', new V(0, 1.5, 10)))
+    const shotFar = await measure(0.7, (a) => a.soldierShot('marksman', new V(0, 1.5, -14)))
+    const shotRecon = await measure(0.7, (a) => a.soldierShot('recon', new V(0, 1.5, 8)))
+    const shotDmr = await measure(0.7, (a) => a.soldierShot('marksman', new V(0, 1.5, 8)))
+
+    const stereoPansLeft = shotLeft.rmsL > shotLeft.rmsR * 1.35
+    const stereoPansRight = shotRight.rmsR > shotRight.rmsL * 1.35
+    const distanceAttenuates = shotNear.rms > shotFar.rms * 1.4
+    const suppressedQuieterThanDmr = shotRecon.rms < shotDmr.rms * 0.55
+
+    // 4. Full end-to-end SFX catalog renders with zero clipping and audible output
+    const catalog = await measure(8.2, (a) => {
+      let t = 0.02
+      const step = (fn: () => void, dt = 0.14) => {
+        a.timeOffset = t
+        fn()
+        t += dt
+      }
+      step(() => a.dryFire('vx07'))
+      step(() => a.weaponDraw(0))
+      step(() => a.weaponDraw(1))
+      step(() => a.weaponDraw(2))
+      step(() => a.weaponDraw(3, 'katana'))
+      step(() => a.weaponDraw(3, 'breacher'))
+      step(() => a.weaponDraw(3, 'arc'))
+      step(() => a.adsToggle(true))
+      step(() => a.adsToggle(false))
+      step(() => a.impact('metal', new V(-3, 1.5, 9), 1.1))
+      step(() => a.impact('concrete', new V(3, 1.5, 9), 1.0))
+      step(() => a.impact('sand', new V(0, 0.2, 9), 1.0))
+      step(() => a.impact('armor', new V(0, 1.4, 9), 1.0))
+      step(() => a.impact('armorBreak', new V(0, 1.4, 9), 1.25))
+      step(() => a.impact('flesh', new V(0, 1.3, 9), 1.0))
+      step(() => a.headshot(new V(0, 1.6, 9), true))
+      step(() => a.vitalKill(new V(0, 1.3, 9), true))
+      step(() => a.dismember(new V(0, 1.2, 9)))
+      step(() => a.impact('thermal', new V(0, 1.3, 9), 1.1))
+      step(() => a.bulletWhiz(new V(0.7, 1.6, 13.7), 0.9))
+      step(() => a.casingClink('rifle', new V(0.4, 0.02, 14), 'concrete'))
+      step(() => a.casingClink('heavy', new V(0.4, 0.02, 14), 'sand'))
+      step(() => a.casingClink('shotgun', new V(0.4, 0.02, 14), 'concrete'))
+      step(() => a.footstep('concrete', false, false))
+      step(() => a.footstep('sand', true, true))
+      step(() => a.footstep('metal', true, false))
+      step(() => a.jump('concrete', false))
+      step(() => a.land('concrete', 0.85, true))
+      step(() => a.dash('reaper'))
+      step(() => a.propFoley('grab', new V(0, 1, 12)))
+      step(() => a.propFoley('throw'))
+      step(() => a.equipmentDrop('helmet', new V(0, 1, 10)))
+      step(() => a.grenadePin(new V(2, 1.5, 9)))
+      step(() => a.grenadeBounce(4.5, new V(1, 0.1, 10), 'concrete'))
+      step(() => a.grenadeBeep(true, new V(1, 0.1, 10)))
+      step(() => a.explosion(new V(1, 0.2, 9)), 0.3)
+      step(() => a.bodyThud(5, new V(-1, 0.3, 10), 'sand'))
+      step(() => a.playerHurt(true, false, new V(0, 1.5, 9)))
+      step(() => a.saberIgnite())
+      step(() => a.saberSwing(0))
+      step(() => a.saberClash(new V(0, 1.5, 13)))
+      step(() => a.bladeSlash(true, true))
+      step(() => a.bladeDeflect(new V(0, 1.5, 13), true))
+      step(() => a.breacherPunch(true))
+      step(() => a.seismicSlam())
+      step(() => a.arcCast())
+      step(() => a.arcImpact(new V(2, 1.4, 9)))
+      step(() => a.arcNova())
+      step(() => a.radioChirp('frag'))
+      step(() => a.laserWarning(0.8, new V(-4, 1.6, 3)))
+      step(() => a.bulletTimeShift(true))
+      step(() => a.bulletTimeShift(false))
+      step(() => a.uiCue('combatLive'))
+    })
+
+    return {
+      allWeaponsCleanAndAudible,
+      k50HeavierThanVx07,
+      sg12HasPumpEnergy,
+      allReloadsClean,
+      reloadsDistinct,
+      stereoPansLeft,
+      stereoPansRight,
+      distanceAttenuates,
+      suppressedQuieterThanDmr,
+      catalogCleanAndAudible:
+        catalog.nonFinite === 0 &&
+        catalog.clipped === 0 &&
+        catalog.peak > 0.4 &&
+        catalog.peak < 0.995 &&
+        catalog.rms > 0.03,
+    }
+  })
+
+  expect(results).toEqual({
+    allWeaponsCleanAndAudible: true,
+    k50HeavierThanVx07: true,
+    sg12HasPumpEnergy: true,
+    allReloadsClean: true,
+    reloadsDistinct: true,
+    stereoPansLeft: true,
+    stereoPansRight: true,
+    distanceAttenuates: true,
+    suppressedQuieterThanDmr: true,
+    catalogCleanAndAudible: true,
+  })
+})

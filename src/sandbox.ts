@@ -275,6 +275,7 @@ export class Sandbox {
   recoilTorque = 0
   pumpTimer = 0
   private reloadStage = 0
+  private prevAiming = false
   hitKind: 'flesh' | 'armor' | 'critical' = 'flesh'
   lethal = false
   hitCallout = ''
@@ -419,7 +420,7 @@ export class Sandbox {
     this.focus = Math.min(this.archetype.btMaxFocus, Math.max(this.focus, this.archetype.btMaxFocus * 0.75))
     this.reload = 0
     this.guarding = false
-    this.fx.audio.play(520, 980, 0.18, 0.14, false, 0, true)
+    this.fx.audio.uiCue('archetype')
     this.say(`${this.archetype.name.toUpperCase()}  /  ${this.archetype.tag}`, 2.1)
   }
 
@@ -437,12 +438,7 @@ export class Sandbox {
       return
     }
     this.bulletTime = want
-    if (want) {
-      this.fx.audio.play(230, 48, 0.42, 0.36, false, 0, true)
-      this.fx.audio.play(1100, 140, 0.32, 0.18, true, 0, true)
-    } else {
-      this.fx.audio.play(72, 310, 0.28, 0.24, false, 0, true)
-    }
+    this.fx.audio.bulletTimeShift(want)
   }
 
   toggleHostile(force?: boolean) {
@@ -462,8 +458,7 @@ export class Sandbox {
           b.ai.acqTimer = 0
         }
       }
-      this.fx.audio.play(340, 680, 0.14, 0.15, false, 0, true)
-      this.fx.audio.play(680, 920, 0.12, 0.12, false, 0.08, true)
+      this.fx.audio.uiCue('combatLive')
       this.say('COMBAT LIVE  /  SOLDIERS ENGAGING', 2.0)
     } else {
       for (const b of this.bots) {
@@ -490,7 +485,7 @@ export class Sandbox {
       this.shots.length = write
       this.clearGrenades()
       this.fx.resetLasers()
-      this.fx.audio.play(540, 260, 0.16, 0.13, false, 0, true)
+      this.fx.audio.uiCue('combatOff')
       this.say('COMBAT OFF  /  TARGETS PASSIVE', 1.8)
     }
   }
@@ -870,6 +865,27 @@ export class Sandbox {
     return 'concrete'
   }
 
+  private groundSurfaceAt(pos: Vec): SurfaceType {
+    const footY = pos.y - 0.99
+    if (footY > 0.28) {
+      // Corrugated steel shipping container roofs vs concrete bunker/platform
+      const x = pos.x
+      const z = pos.z
+      if (
+        (x > 7.7 && x < 15.6 && z > -0.7 && z < 2.7) ||
+        (x > 11.3 && x < 14.8 && z > -12.7 && z < -5.3) ||
+        (x > -15.7 && x < -8.3 && z > -14.7 && z < -11.3) ||
+        (x > 13.3 && x < 16.8 && z > 8.3 && z < 15.7) ||
+        (x > -16.8 && x < -13.3 && z > 10.3 && z < 17.7) ||
+        (x > 1.3 && x < 8.7 && z > 16.3 && z < 19.7)
+      ) {
+        return 'metal'
+      }
+      return 'concrete'
+    }
+    return Math.abs(pos.x) <= 5.58 && pos.z >= 0.9 && pos.z <= 19.1 ? 'concrete' : 'sand'
+  }
+
   say(msg: string, t = 1) {
     this.message = msg
     this.notice = t
@@ -900,6 +916,7 @@ export class Sandbox {
     const rot = new V(7 + Math.random() * 6, (Math.random() - 0.5) * 11, (Math.random() - 0.5) * 9)
     this.gore.spawnEquipmentDebris(b.model.headgear, vel, rot, 0.12, 7.5)
     b.model.headgear.visible = false
+    this.fx.audio.equipmentDrop('helmet', vec(b.body.translation()))
   }
 
   private dropWeapon(b: Bot, dir: Vec) {
@@ -914,6 +931,7 @@ export class Sandbox {
     const rot = new V((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 8, 4 + Math.random() * 5)
     this.gore.spawnEquipmentDebris(b.model.weapon, vel, rot, 0.06, 7.5)
     b.model.weapon.visible = false
+    this.fx.audio.equipmentDrop('weapon', vec(b.body.translation()))
   }
 
   private recordHitReport(
@@ -956,9 +974,9 @@ export class Sandbox {
     this.switchTime = 0.22
     this.reload = this.swing = 0
     this.aiming = this.guarding = false
+    this.prevAiming = false
     this.fireLatch = false
-    if (next === SABER_KIT) this.fx.saberIgnite()
-    else this.fx.audio.play(1900, 220, 0.19, 0.115, true)
+    this.fx.audio.weaponDraw(next, this.archetype.signature)
   }
 
   key(code: string) {
@@ -983,23 +1001,25 @@ export class Sandbox {
       if (this.archetype.id === 'reaper' && this.bulletTime) {
         this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 12)
       }
-      this.fx.audio.play(900, 90, 0.38, 0.48, true)
+      this.fx.audio.dash(this.archetype.id)
     }
     if (code === 'KeyF') {
       if (this.held) {
+        this.fx.audio.propFoley('drop', vec(this.held.body.translation()))
         this.held = undefined
         return
       }
       const hit = this.ray(this.eye, this.aimDirection(), 4.7)
       this.held = this.props.find((p) => p.body === hit?.collider.parent())
-      if (!this.held) this.say('Aim at a nearby crate or barrel')
+      if (this.held) this.fx.audio.propFoley('grab', vec(this.held.body.translation()))
+      else this.say('Aim at a nearby crate or barrel')
     }
     if (code === 'Fire' && this.held) {
       this.held.body.setLinvel(this.forward.clone().multiplyScalar(this.archetype.throwForce), true)
       this.held.thrown = 1.15
       this.held = undefined
       this.keys.delete('Fire')
-      this.fx.audio.play(360, 30, 0.24, 0.42, true)
+      this.fx.audio.propFoley('throw')
     }
   }
 
@@ -1009,7 +1029,7 @@ export class Sandbox {
     if (this.mags[this.kit] >= gun.magSize) return
     this.reload = gun.reloadTime
     this.reloadStage = 1
-    this.fx.audio.reloadStage('magOut')
+    this.fx.audio.reloadStage('magOut', undefined, gun.id)
   }
 
   private walkDirection() {
@@ -1039,7 +1059,7 @@ export class Sandbox {
     if (this.jumpBuffer > 0 && this.grace > 0) {
       this.jumpBuffer = this.grace = 0
       v.y = cfg.jump * arch.jumpMult
-      this.fx.audio.play(380, 55, 0.22, 0.14, true)
+      this.fx.audio.jump(this.groundSurfaceAt(vec(this.player.translation())), arch.id === 'juggernaut')
     }
     this.jumpBuffer -= dt
     v.y -= cfg.gravity * arch.gravityMult * dt
@@ -1058,14 +1078,12 @@ export class Sandbox {
     this.sprinting =
       sprintKey && moving && !this.aiming && !this.guarding && (this.grounded || this.grace > 0)
     const dest = vec(this.player.translation()).add(actual)
-    const groundSurf: SurfaceType =
-      Math.abs(dest.x) <= 5.58 && dest.z >= 0.9 && dest.z <= 19.1 ? 'concrete' : 'sand'
+    const groundSurf = this.groundSurfaceAt(dest)
     if (this.grounded && v.y < 0) {
       if (!wasGrounded && v.y < -3.2) {
         const impactStrength = Math.min(1, (-v.y - 3) / 9)
         this.landingVel = Math.max(this.landingVel, impactStrength * 6.5)
-        this.fx.audio.footstep(groundSurf, true, true)
-        if (v.y < -5.5) this.fx.audio.play(arch.id === 'juggernaut' ? 120 : 190, 32, 0.22, 0.28, true)
+        this.fx.audio.land(groundSurf, impactStrength, arch.id === 'juggernaut')
       }
       v.y = 0
     }
@@ -1200,8 +1218,7 @@ export class Sandbox {
     } else {
       this.gore.spray(worldPos, dir, goreIntensity * 1.45, false, this.archetype.electricGore)
       this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.72)
-      this.fx.audio.impact('flesh', worldPos, 1.35)
-      this.fx.audio.play(740, 180, 0.14, 0.14)
+      this.fx.audio.dismember(worldPos)
     }
     if (b.anatomy.alive) this.triggerJuice(0.028, 0.42)
     else this.triggerJuice(0, 0.22)
@@ -1479,10 +1496,7 @@ export class Sandbox {
         }
         if (exitSplatter) this.sprayExitSplatter(point, dir, destroyHead ? 1.1 : 0.6, thermal)
         if (thermal) this.fx.phaserMelt(point)
-        else {
-          this.fx.audio.impact('flesh', point, destroyHead ? 1.45 : 1.15)
-          this.fx.audio.play(1380, 320, 0.14, 0.14)
-        }
+        else this.fx.audio.headshot(point, destroyHead)
         this.setHitFeedback(
           opts.saber
             ? 'SABER CLEAVE · DECAPITATION'
@@ -1529,10 +1543,7 @@ export class Sandbox {
           if (exitSplatter) this.sprayExitSplatter(point, dir, 0.72, thermal)
         }
         if (thermal) this.fx.phaserMelt(point)
-        else {
-          this.fx.audio.impact('flesh', point, opts.chestRupture ? 1.4 : 1.12)
-          this.fx.audio.play(1120, 260, 0.16, 0.14)
-        }
+        else this.fx.audio.vitalKill(point, opts.chestRupture)
         this.setHitFeedback(
           opts.saber
             ? 'SABER CLEAVE · HEART CORE'
@@ -1812,7 +1823,7 @@ export class Sandbox {
     }
     this.matrixSynced.clear()
 
-    this.fx.audio.gunshot(gun.id)
+    this.fx.audio.gunshot(gun.id, { ammoLeft: this.mags[this.kit], magSize: gun.magSize })
     this.recoilTorque = (Math.random() - 0.5) * 2
     if (gun.id === 'sg12') this.pumpTimer = 0.42
     if (gun.id === 'm90') this.blastFlash = Math.max(this.blastFlash, 0.42)
@@ -2514,7 +2525,7 @@ export class Sandbox {
         color: 0xffaa2c,
         stagger: 0.75,
       })
-      this.fx.audio.play(160, 28, 0.4, 0.45, true)
+      this.fx.audio.breacherPunch(rush)
       return
     }
     const isKatana = sig === 'katana'
@@ -2534,7 +2545,7 @@ export class Sandbox {
       color: isKatana ? 0xff4662 : 0x73faff,
       stagger: 0.5,
     })
-    this.fx.audio.play(isKatana ? 4200 : 3400, 120, 0.3, 0.28, true)
+    this.fx.audio.bladeSlash(isKatana, rush)
   }
 
   private combat(playerDt: number) {
@@ -2546,10 +2557,10 @@ export class Sandbox {
         const prog = 1 - this.reload / gun.reloadTime
         if (this.reloadStage === 1 && prog >= 0.5) {
           this.reloadStage = 2
-          this.fx.audio.reloadStage('magIn')
+          this.fx.audio.reloadStage('magIn', undefined, gun.id)
         } else if (this.reloadStage === 2 && prog >= 0.8) {
           this.reloadStage = 3
-          this.fx.audio.reloadStage('boltRack')
+          this.fx.audio.reloadStage('boltRack', undefined, gun.id)
         }
       }
       if (this.reload <= 0 && gun) {
@@ -2603,7 +2614,8 @@ export class Sandbox {
           48,
           16,
         )
-        fx.audio.play(sig === 'breacher' ? 130 : 700, 26, 0.76, 0.44, true)
+        if (sig === 'breacher') fx.audio.seismicSlam()
+        else fx.audio.arcNova()
         return
       }
     }
@@ -2615,6 +2627,7 @@ export class Sandbox {
     if (gun) {
       if (!gun.auto && this.fireLatch) return
       if (this.mags[this.kit] <= 0) {
+        this.fx.audio.dryFire(gun.id)
         this.startReload()
         return
       }
@@ -2641,8 +2654,7 @@ export class Sandbox {
       const dir = this.aimDirection()
       const obj = fx.bolt(this.eye, false)
       this.shots.push({ obj, vel: dir.multiplyScalar(32), life: 2.6, electric: true })
-      fx.audio.play(230, 1140, 0.34, 0.12)
-      fx.audio.play(3600, 720, 0.4, 0.15, true)
+      fx.audio.arcCast()
     } else if (!this.dashTime) {
       this.slash(false)
     }
@@ -2753,8 +2765,8 @@ export class Sandbox {
     })
     b.shootKick = 0.8
     this.squad.lastGrenadeTime = this.worldTime
-    this.fx.audio.play(320, 110, 0.18, 0.24, true)
-    this.fx.grenadeBeep(false)
+    this.fx.audio.grenadeRelease(origin)
+    this.fx.grenadeBeep(false, origin)
   }
 
   private detonateGrenade(gr: Grenade, intercepted = false) {
@@ -2859,7 +2871,10 @@ export class Sandbox {
           if (vn < 0) {
             gr.vel.addScaledVector(n, -1.48 * vn)
             gr.vel.multiplyScalar(0.68)
-            if (Math.abs(vn) > 1.4) this.fx.grenadeBounce(Math.abs(vn), gr.pos)
+            if (Math.abs(vn) > 1.4) {
+              const gSurf = this.surfaceAt(gr.pos, n, false)
+              this.fx.grenadeBounce(Math.abs(vn), gr.pos, gSurf)
+            }
             gr.rot.multiplyScalar(0.6)
           }
         } else {
@@ -2869,7 +2884,9 @@ export class Sandbox {
       if (gr.pos.y < 0.08) {
         gr.pos.y = 0.08
         if (gr.vel.y < -1.2) {
-          this.fx.grenadeBounce(Math.abs(gr.vel.y), gr.pos)
+          const gSurf: SurfaceType =
+            Math.abs(gr.pos.x) <= 5.58 && gr.pos.z >= 0.9 && gr.pos.z <= 19.1 ? 'concrete' : 'sand'
+          this.fx.grenadeBounce(Math.abs(gr.vel.y), gr.pos, gSurf)
           gr.vel.y = -gr.vel.y * 0.42
         } else {
           gr.vel.y = 0
@@ -2894,7 +2911,7 @@ export class Sandbox {
       gr.beepTimer -= worldDt
       if (gr.beepTimer <= 0) {
         gr.beepTimer = urgent ? 0.14 : 0.42
-        this.fx.grenadeBeep(urgent)
+        this.fx.grenadeBeep(urgent, gr.pos)
       }
     }
   }
@@ -3051,7 +3068,13 @@ export class Sandbox {
       ai.callTag = ''
       if (b.ragdoll) {
         const thud = b.ragdoll.update(dt)
-        if (thud > 0) this.fx.bodyThud(thud, b.corpsePos)
+        if (thud > 0) {
+          const tSurf: SurfaceType =
+            Math.abs(b.corpsePos.x) <= 5.58 && b.corpsePos.z >= 0.9 && b.corpsePos.z <= 19.1
+              ? 'concrete'
+              : 'sand'
+          this.fx.bodyThud(thud, b.corpsePos, tSurf)
+        }
         b.ragdoll.getCenter(b.corpsePos)
         if ((b.ragdoll.settled || b.ragdoll.age > 1.2) && !b.ragdoll.poolSpawned) {
           b.ragdoll.poolSpawned = true
@@ -3226,7 +3249,7 @@ export class Sandbox {
           ai.reloadClickPlayed = false
           ai.laserTime = 0
           b.burstLeft = 0
-          this.fx.soldierReload(distance, 'out', pos)
+          this.fx.soldierReload(distance, 'out', pos, b.role === 'marksman' ? 'k50' : 'vx07')
           if (this.squad.canRadio(this.worldTime, 2.4)) this.fx.radioChirp('reload')
         }
 
@@ -3249,7 +3272,7 @@ export class Sandbox {
           const prog = 1 - Math.max(0, ai.reloadTimer) / Math.max(0.1, ai.reloadDuration)
           if (prog >= 0.62 && !ai.reloadClickPlayed) {
             ai.reloadClickPlayed = true
-            this.fx.soldierReload(distance, 'in', pos)
+            this.fx.soldierReload(distance, 'in', pos, b.role === 'marksman' ? 'k50' : 'vx07')
           }
           if (ai.coverId >= 0) {
             const cDist = Math.hypot(ai.coverPos.x - pos.x, ai.coverPos.z - pos.z)
@@ -3297,7 +3320,7 @@ export class Sandbox {
             this._laserEnd.copy(laserStart).addScaledVector(lDir, envBlock ? envBlock.timeOfImpact : lDist)
             this.fx.showLaser(laserStart, this._laserEnd, prog)
             if ((prevProg < 0.25 && prog >= 0.25) || (prevProg < 0.72 && prog >= 0.72)) {
-              this.fx.laserWarning(prog)
+              this.fx.laserWarning(prog, laserStart)
             }
             if (ai.laserTime <= 0) {
               const [minCd, randCd] = b.spec.fireCooldown
@@ -3607,7 +3630,7 @@ export class Sandbox {
               ai.state = 'telegraph'
               ai.laserTime = ai.laserDuration
               ai.laserTarget.copy(playerCenter)
-              this.fx.laserWarning(0)
+              this.fx.laserWarning(0, pos)
             } else {
               const [minCd, randCd] = b.spec.fireCooldown
               b.fire = (oneHanded ? minCd + 0.4 : minCd) + Math.random() * randCd
@@ -3680,8 +3703,7 @@ export class Sandbox {
 
     // Synced footstep audio & desert sand dust puffs when boots actually plant!
     if (b.loc.footstep && b.loc.speed > 0.45) {
-      const botSurf: SurfaceType =
-        Math.abs(dest.x) <= 5.58 && dest.z >= 0.9 && dest.z <= 19.1 ? 'concrete' : 'sand'
+      const botSurf = this.groundSurfaceAt(dest)
       this.fx.soldierFootstep(distance, sprinting, b.role === 'heavy', dest, botSurf)
       if (botSurf === 'sand' && (sprinting || b.role === 'heavy' || b.loc.speed > 2.2)) {
         this._footPos.set(dest.x, Math.max(0, dest.y - 0.99), dest.z)
@@ -3710,7 +3732,7 @@ export class Sandbox {
     this.clotTimer = 2.4
     this.triggerJuice(0, heavy ? 0.62 : 0.26)
     this.recordHitIndicator(sourcePos, heavy)
-    this.fx.audio.play(260, 65, 0.36, 0.33, true)
+    this.fx.audio.playerHurt(taken > 0, heavy, sourcePos)
   }
 
   private projectiles(worldDt: number) {
@@ -3787,7 +3809,7 @@ export class Sandbox {
               color: 0x3cf4ff,
               stagger: 0.65,
             })
-            this.fx.audio.play(150, 22, 0.46, 0.25)
+            this.fx.audio.arcImpact(pos)
           } else if (directBot && directBot.anatomy.alive) {
             // Deflected enemy rifle/marksman bullet: crisp single-target ballistic impact, no AOE dismemberment!
             const relY = pos.y - (directBot.body.translation().y - 0.99 - stanceDrop(directBot.anatomy))
@@ -3828,7 +3850,7 @@ export class Sandbox {
               this.shots[write++] = s
               continue
             }
-            this.fx.audio.play(2000, 780, 0.23, 0.14)
+            this.fx.audio.bladeDeflect(pos, this.archetype.signature === 'katana')
             // Reaper Phantom Katana reflects deflected bolts right back!
             if (this.archetype.signature === 'katana') {
               s.owner = undefined
@@ -3939,6 +3961,10 @@ export class Sandbox {
 
     const sig = arch.signature
     this.aiming = isFirearmKit(this.kit) && this.keys.has('AltFire') && this.reload <= 0 && !this.held
+    if (this.aiming !== this.prevAiming) {
+      if (this.switchTime <= 0 && this.reload <= 0) this.fx.audio.adsToggle(this.aiming)
+      this.prevAiming = this.aiming
+    }
     this.guarding =
       (this.kit === SABER_KIT || (this.kit === 3 && (sig === 'blade' || sig === 'katana'))) &&
       this.keys.has('AltFire') &&
@@ -4019,6 +4045,7 @@ export class Sandbox {
             exitSplatter: false,
           },
         )
+        this.fx.audio.propFoley('impact', pos)
         p.thrown = 0
       }
     }
