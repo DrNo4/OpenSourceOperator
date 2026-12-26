@@ -8,13 +8,15 @@ import {
   createSoldierTarget,
   disposeSoldier,
   resetSoldierPose,
+  restoreStumpMaterials,
   type RoleSpec,
   type SoldierRig,
   type SoldierRole,
   type SquadPreset,
 } from './soldier'
 import { Effects, type CasingKind, type GrenadeVisual, type SurfaceType } from './effects'
-import { GoreSystem } from './gore'
+import { GoreSystem, type SprayStyle } from './gore'
+import { resolveBodyWound, resolveSurfaceImpact, type ImpactSurface, type WeaponImpactKind } from './impacts'
 import {
   PLAYER_BOT_GROUPS,
   QUERY_NO_RAGDOLL,
@@ -56,11 +58,14 @@ import {
 import {
   createAnatomy,
   raycastAnatomy,
+  renderedPartBounds,
   resetAnatomy,
   severedArmCount,
   severedLegCount,
+  snapWoundAndComputeExit,
   stanceDrop,
   type AnatomyState,
+  type HitSubPart,
   type HitZone,
   type LimbZone,
 } from './anatomy'
@@ -136,7 +141,15 @@ const supplies = [
   [11, -4, 0, 1],
 ]
 
-type Prop = { body: R.RigidBody; model: T.Group; shade: T.Mesh; home: Vec; previous: Vec; thrown: number }
+type Prop = {
+  body: R.RigidBody
+  model: T.Group
+  shade: T.Mesh
+  home: Vec
+  previous: Vec
+  thrown: number
+  isBarrel: boolean
+}
 
 export type HitReport = {
   time: number
@@ -400,6 +413,7 @@ export class Sandbox {
         previous: home.clone(),
         shade: shadow(scene, x, z, 2.46, 2.46),
         thrown: 0,
+        isBarrel: !!barrel,
       })
     }
     starts.forEach(([x, z]) => this.addBot(x, z))
@@ -640,6 +654,7 @@ export class Sandbox {
     b.muzzleTimer = 0
     b.meleeCooldown = 0
     this.gore.clearWoundsFor(b.model.root)
+    restoreStumpMaterials(b.model)
     b.model.root.visible = true
     resetSoldierPose(b.model)
     b.model.head.visible = true
@@ -785,6 +800,20 @@ export class Sandbox {
     this.queryRay.origin = pos
     this.queryRay.dir = dir
     return this.world.castRay(this.queryRay, len, true, undefined, QUERY_NO_RAGDOLL, undefined, ignore)
+  }
+
+  private rayNormal(pos: Vec, dir: Vec, len: number, ignore = this.player) {
+    this.queryRay.origin = pos
+    this.queryRay.dir = dir
+    return this.world.castRayAndGetNormal(
+      this.queryRay,
+      len,
+      true,
+      undefined,
+      QUERY_NO_RAGDOLL,
+      undefined,
+      ignore,
+    )
   }
 
   private rayEnvironment(pos: Vec, dir: Vec, len: number) {
@@ -1162,13 +1191,207 @@ export class Sandbox {
     if (updateMatrices) b.model.root.updateMatrixWorld(true)
   }
 
+  private impactSurfaceAt(pos: Vec, normal?: Vec, dynamicBody = false): ImpactSurface {
+    if (dynamicBody) return 'metal'
+    // Range control bunker upper observation gallery glass windows (src/range.ts)
+    if (pos.y >= 4.72 && pos.y <= 6.18) {
+      if (pos.x >= -15.55 && pos.x <= -7.0 && pos.z >= -0.74 && pos.z <= -0.36) return 'glass'
+      if (pos.x >= -7.18 && pos.x <= -6.82 && pos.z >= -5.98 && pos.z <= -0.68) return 'glass'
+    }
+    return this.surfaceAt(pos, normal, false)
+  }
+
+  /**
+   * Apply weapon- and surface-specific environmental impact visuals:
+   * - Static geometry (concrete, steel containers, desert sand, bunker glass) receives pooled 16-tile PBR
+   *   decals with per-instance cooling glow, rubble/shards, sparks, smoke, and spatial sound.
+   * - Dynamic props (steel oil barrels & heavy crates) receive decals welded directly onto `prop.model`
+   *   so holes, molten melts, and glowing lightsaber scars move & tumble with the prop — including
+   *   through-and-through exit breaches on thin steel barrels for K-50 .50 BMG & M-90 Railgun!
+   */
+  private applyEnvironmentImpact(
+    hitPt: Vec,
+    envNormal: Vec,
+    rayDir: Vec,
+    hitCollider: R.Collider,
+    weapon: WeaponImpactKind,
+    opts: {
+      power?: number
+      tangent?: Vec | null
+      playAudio?: boolean
+      electric?: boolean
+      reducedParticles?: boolean
+    } = {},
+  ) {
+    const body = hitCollider.parent()
+    const prop = body?.isDynamic() ? this.props.find((p) => p.body === body) : undefined
+    const power = opts.power ?? 1
+
+    if (prop) {
+      prop.model.updateMatrixWorld(true)
+      this._invMat.copy(prop.model.matrixWorld).invert()
+      const localPt = hitPt.clone().applyMatrix4(this._invMat)
+      const localNorm = envNormal.clone().transformDirection(this._invMat)
+      if (localNorm.lengthSq() < 1e-6) localNorm.set(0, 0, 1)
+      else localNorm.normalize()
+      const localDir = rayDir.clone().transformDirection(this._invMat).normalize()
+      const localTan =
+        opts.tangent && opts.tangent.lengthSq() > 1e-6
+          ? opts.tangent.clone().transformDirection(this._invMat).normalize()
+          : null
+
+      const resolved = resolveSurfaceImpact(weapon, 'metal', power)
+
+      if (prop.isBarrel) {
+        const R_BARREL = 0.384
+        if (Math.abs(localNorm.y) < 0.7) {
+          const rad = Math.hypot(localPt.x, localPt.z)
+          if (rad > 1e-4) {
+            localNorm.set(localPt.x / rad, 0, localPt.z / rad)
+          } else {
+            localNorm.set(localNorm.x, 0, localNorm.z)
+            if (localNorm.lengthSq() < 1e-4) localNorm.set(0, 0, 1)
+            else localNorm.normalize()
+          }
+          localPt.set(
+            localNorm.x * R_BARREL,
+            T.MathUtils.clamp(localPt.y, -0.44, 0.44),
+            localNorm.z * R_BARREL,
+          )
+        } else {
+          const s = localNorm.y >= 0 ? 1 : -1
+          localNorm.set(0, s, 0)
+          const r = Math.hypot(localPt.x, localPt.z)
+          if (r > 0.28) {
+            localPt.x *= 0.28 / r
+            localPt.z *= 0.28 / r
+          }
+          localPt.y = s * 0.525
+        }
+
+        const sx = Math.min(0.46, resolved.scaleX)
+        const sy = Math.min(0.46, resolved.scaleY)
+        this.fx.attachPropDecal(prop.model, localPt, localNorm, resolved.tile, {
+          scaleX: sx,
+          scaleY: sy,
+          localTangent: resolved.alignToTangent ? localTan : null,
+          glow: resolved.glow,
+        })
+
+        // High-caliber .50 BMG and M-90 Railgun punch CLEAN THROUGH steel barrels with an opposite-side exit breach!
+        if (resolved.passThroughBarrel && Math.abs(localNorm.y) < 0.7 && resolved.exitTile) {
+          const a = localDir.x * localDir.x + localDir.z * localDir.z
+          if (a > 0.04) {
+            const b = 2 * (localPt.x * localDir.x + localPt.z * localDir.z)
+            const tExit = -b / a
+            if (tExit > 0.16 && tExit < 0.85) {
+              const ex = localPt.x + localDir.x * tExit
+              const ey = localPt.y + localDir.y * tExit
+              const ez = localPt.z + localDir.z * tExit
+              if (Math.abs(ey) <= 0.44) {
+                const eRad = Math.hypot(ex, ez)
+                if (eRad > 1e-4) {
+                  const exitNorm = new V(ex / eRad, 0, ez / eRad)
+                  const exitPt = new V(exitNorm.x * R_BARREL, ey, exitNorm.z * R_BARREL)
+                  const es = Math.min(0.46, resolved.exitScale ?? sx * 1.18)
+                  this.fx.attachPropDecal(prop.model, exitPt, exitNorm, resolved.exitTile, {
+                    scaleX: es,
+                    scaleY: es,
+                    glow: resolved.glow,
+                  })
+                  // Exit sparks shooting out the back of the steel drum!
+                  const worldExit = exitPt.clone().applyMatrix4(prop.model.matrixWorld)
+                  this.fx.burst(worldExit, weapon === 'm90' ? 0x62f8ff : 0xffb848, 10, 6.5)
+                }
+              }
+            }
+          }
+        }
+      } else {
+        // Heavy supply crate: snap cleanly onto outer surface (clearing steel ribs & stencil plates at ±0.613)
+        const ax = Math.abs(localNorm.x)
+        const ay = Math.abs(localNorm.y)
+        const az = Math.abs(localNorm.z)
+        if (ax >= ay && ax >= az) {
+          const s = localNorm.x >= 0 ? 1 : -1
+          localNorm.set(s, 0, 0)
+          localPt.set(
+            s * 0.618,
+            T.MathUtils.clamp(localPt.y, -0.45, 0.45),
+            T.MathUtils.clamp(localPt.z, -0.45, 0.45),
+          )
+        } else if (ay >= ax && ay >= az) {
+          const s = localNorm.y >= 0 ? 1 : -1
+          localNorm.set(0, s, 0)
+          localPt.set(
+            T.MathUtils.clamp(localPt.x, -0.45, 0.45),
+            s * 0.608,
+            T.MathUtils.clamp(localPt.z, -0.45, 0.45),
+          )
+        } else {
+          const s = localNorm.z >= 0 ? 1 : -1
+          localNorm.set(0, 0, s)
+          localPt.set(
+            T.MathUtils.clamp(localPt.x, -0.45, 0.45),
+            T.MathUtils.clamp(localPt.y, -0.45, 0.45),
+            s * 0.618,
+          )
+        }
+        const sx = Math.min(0.76, resolved.scaleX)
+        const sy = Math.min(0.76, resolved.scaleY)
+        this.fx.attachPropDecal(prop.model, localPt, localNorm, resolved.tile, {
+          scaleX: sx,
+          scaleY: sy,
+          localTangent: resolved.alignToTangent ? localTan : null,
+          glow: resolved.glow,
+        })
+      }
+
+      // Emit full surface sparks/smoke/debris/flash/audio without placing a floating world-space decal!
+      this.fx.weaponSurfaceImpact(hitPt, envNormal, 'metal', weapon, {
+        power,
+        tangent: opts.tangent,
+        placeDecal: false,
+        playAudio: opts.playAudio,
+        electric: opts.electric,
+        reducedParticles: opts.reducedParticles,
+      })
+      return
+    }
+
+    const surf = this.impactSurfaceAt(hitPt, envNormal, false)
+    const impactPos = hitPt.clone()
+    // Observation gallery glass panes in src/range.ts sit slightly proud of the bunker cement wall collider
+    if (surf === 'glass') {
+      if (envNormal.z > 0.7) impactPos.z = Math.max(impactPos.z, -0.456)
+      else if (envNormal.x > 0.7) impactPos.x = Math.max(impactPos.x, -6.922)
+    }
+    this.fx.weaponSurfaceImpact(impactPos, envNormal, surf, weapon, {
+      power,
+      tangent: opts.tangent,
+      placeDecal: true,
+      playAudio: opts.playAudio,
+      electric: opts.electric,
+      reducedParticles: opts.reducedParticles,
+    })
+  }
+
   private attachPartWound(
+    b: Bot,
     partObj: T.Object3D,
+    subPart: HitSubPart,
     worldPoint: Vec,
     worldNormal: Vec,
-    zone: HitZone,
-    scale: number,
-    thermal: boolean,
+    worldDir: Vec,
+    weapon: WeaponImpactKind,
+    opts: {
+      scaleMul?: number
+      cqbShotgun?: boolean
+      armorSurface?: boolean
+      slashTangent?: Vec | null
+      allowExit?: boolean
+      extraPoints?: { point: Vec; normal: Vec }[]
+    } = {},
   ) {
     partObj.updateWorldMatrix(true, false)
     this._invMat.copy(partObj.matrixWorld).invert()
@@ -1176,29 +1399,166 @@ export class Sandbox {
     const localNormal = worldNormal.clone().transformDirection(this._invMat)
     if (localNormal.lengthSq() < 1e-6) localNormal.set(0, 0, 1)
     else localNormal.normalize()
+    const localDir = worldDir.clone().transformDirection(this._invMat)
+    if (localDir.lengthSq() < 1e-6) localDir.set(0, 0, -1)
+    else localDir.normalize()
+    const localTan =
+      opts.slashTangent && opts.slashTangent.lengthSq() > 1e-6
+        ? opts.slashTangent.clone().transformDirection(this._invMat).normalize()
+        : null
 
-    // Clamp head & torso entry wounds onto rendered mesh bounds so OBB grace padding never floats decals.
-    if (zone === 'head') {
-      localPt.x = T.MathUtils.clamp(localPt.x, -0.118, 0.118)
-      localPt.y = T.MathUtils.clamp(localPt.y, 0.06, 0.265)
-      localPt.z = T.MathUtils.clamp(localPt.z, -0.105, 0.145)
-    } else if (zone === 'vitals' || zone === 'torso') {
-      localPt.x = T.MathUtils.clamp(localPt.x, -0.24, 0.24)
-      localPt.y = T.MathUtils.clamp(localPt.y, -0.02, 0.44)
-      localPt.z = T.MathUtils.clamp(localPt.z, -0.16, 0.19)
+    const heavyScale = b.role === 'heavy' ? 1.09 : b.role === 'recon' ? 0.96 : 1
+    const bounds = renderedPartBounds(
+      subPart,
+      heavyScale,
+      subPart === 'body' && b.spec.plateMax > 0 && b.model.plateIntact.visible,
+    )
+    const snapped = snapWoundAndComputeExit(localPt, localNormal, localDir, bounds)
+
+    // Clear front lower mag pouches on recon/unplated torsos & project back exit wounds onto rear backpack!
+    if (subPart === 'body') {
+      if (snapped.entryNormal.z > 0.5 && snapped.entryPt.y < 0.16 && Math.abs(snapped.entryPt.x) < 0.16) {
+        snapped.entryPt.z = Math.max(snapped.entryPt.z, 0.194 * heavyScale)
+      }
+      if (snapped.exitPt && snapped.exitNormal && snapped.exitNormal.z < -0.5) {
+        const packHalfW =
+          b.role === 'heavy' ? 0.2 : b.role === 'medic' ? 0.175 : b.role === 'recon' ? 0.132 : 0.16
+        const inPackY = snapped.exitPt.y >= 0.08 && snapped.exitPt.y <= 0.44
+        if (inPackY && Math.abs(snapped.exitPt.x) <= packHalfW - 0.03) {
+          const packBackZ =
+            b.role === 'heavy'
+              ? -0.362
+              : b.role === 'medic'
+                ? -0.335
+                : b.role === 'recon'
+                  ? -0.272
+                  : b.role === 'marksman'
+                    ? -0.288
+                    : -0.305
+          snapped.exitPt.z = packBackZ
+        } else if (inPackY && Math.abs(snapped.exitPt.x) < packHalfW + 0.035) {
+          // Avoid straddling the backpack side seam: seat cleanly onto the shirt back beside the pack!
+          snapped.exitPt.x = Math.sign(snapped.exitPt.x || 1) * (packHalfW + 0.04)
+        }
+      }
     }
-    this.gore.attachWound(partObj, localPt, localNormal, scale, thermal)
+    if (opts.armorSurface && subPart === 'head') {
+      // Clear ballistic helmet shell outer bounds
+      snapped.entryPt.multiplyScalar(1.16)
+    }
+
+    const resolved = resolveBodyWound(weapon, {
+      cqbShotgun: opts.cqbShotgun,
+      armorSurface: opts.armorSurface,
+    })
+    // Fit elongated slash wounds proportionally to limb/head widths so slashes never overhang into thin air!
+    const partFitMul =
+      resolved.alignToTangent && subPart !== 'body'
+        ? subPart === 'head'
+          ? 0.52
+          : subPart === 'pelvis'
+            ? 0.82
+            : 0.44
+        : subPart === 'armR' || subPart === 'armL' || subPart === 'forearmR' || subPart === 'forearmL'
+          ? 0.72
+          : subPart === 'legR' || subPart === 'legL' || subPart === 'shinR' || subPart === 'shinL'
+            ? 0.8
+            : 1
+    const scale = resolved.scale * (opts.scaleMul ?? 1) * partFitMul
+    const allowExit =
+      (opts.allowExit ?? true) &&
+      !opts.armorSurface &&
+      !!resolved.exitKind &&
+      !!snapped.exitPt &&
+      !!snapped.exitNormal
+
+    let extraPellets: { localPos: Vec; localNormal: Vec }[] | undefined
+    if (opts.extraPoints && opts.extraPoints.length > 0) {
+      extraPellets = []
+      for (const ep of opts.extraPoints) {
+        const lp = ep.point.clone().applyMatrix4(this._invMat)
+        const ln = ep.normal.clone().transformDirection(this._invMat)
+        if (ln.lengthSq() < 1e-6) ln.copy(localNormal)
+        else ln.normalize()
+        const epSnap = snapWoundAndComputeExit(lp, ln, localDir, bounds)
+        if (epSnap.entryPt.distanceTo(snapped.entryPt) > 0.025) {
+          extraPellets.push({ localPos: epSnap.entryPt, localNormal: epSnap.entryNormal })
+        }
+      }
+    }
+
+    return this.gore.attachDetailedWound(partObj, {
+      kind: resolved.kind,
+      localPos: snapped.entryPt,
+      localNormal: snapped.entryNormal,
+      scale,
+      localTangent: resolved.alignToTangent ? localTan : null,
+      exitKind: allowExit ? resolved.exitKind : undefined,
+      exitPos: allowExit ? snapped.exitPt : null,
+      exitNormal: allowExit ? snapped.exitNormal : null,
+      exitScale: allowExit ? (resolved.exitScale ?? scale * 1.3) * (opts.scaleMul ?? 1) : undefined,
+      extraPellets,
+    })
   }
 
-  private sprayExitSplatter(point: Vec, dir: Vec, scale: number, thermal = false) {
+  private sprayExitSplatter(point: Vec, dir: Vec, scale: number, thermal = false, electric = false) {
     const behind = this.rayEnvironment(point.clone().addScaledVector(dir, 0.22), dir, 4.8)
     if (behind) {
       const wallPt = point.clone().addScaledVector(dir, 0.22 + behind.timeOfImpact)
-      this.gore.addPool(wallPt, scale, vec(behind.normal), thermal)
+      this.gore.addPool(wallPt, scale, vec(behind.normal), thermal, electric)
     }
   }
 
-  private severLimb(b: Bot, zone: LimbZone, dir: Vec, power: number, goreIntensity: number, thermal = false) {
+  private defaultSubPart(b: Bot, zone: HitZone): { partObj: T.Object3D; subPart: HitSubPart } {
+    switch (zone) {
+      case 'head':
+        return { partObj: b.model.head, subPart: 'head' }
+      case 'vitals':
+      case 'torso':
+        return { partObj: b.model.body, subPart: 'body' }
+      case 'armR':
+        return { partObj: b.model.arms[0], subPart: 'armR' }
+      case 'armL':
+        return { partObj: b.model.arms[1], subPart: 'armL' }
+      case 'legR':
+        return { partObj: b.model.legs[0], subPart: 'legR' }
+      case 'legL':
+        return { partObj: b.model.legs[1], subPart: 'legL' }
+    }
+  }
+
+  private sprayStyleForWeapon(weapon: WeaponImpactKind): SprayStyle {
+    switch (weapon) {
+      case 'k50':
+        return 'heavy'
+      case 'sg12':
+        return 'shotgun'
+      case 'm90':
+        return 'railgun'
+      case 'katana':
+      case 'blade':
+        return 'blade'
+      case 'breacher':
+      case 'blunt_prop':
+        return 'blunt'
+      case 'arc':
+        return 'arc'
+      case 'grenade':
+        return 'shrapnel'
+      default:
+        return 'ballistic'
+    }
+  }
+
+  private severLimb(
+    b: Bot,
+    zone: LimbZone,
+    dir: Vec,
+    power: number,
+    goreIntensity: number,
+    thermal = false,
+    weapon: WeaponImpactKind = 'k50',
+  ) {
     if (b.anatomy.severed[zone]) return
     b.anatomy.severed[zone] = true
     b.anatomy.limbs[zone] = 0
@@ -1217,6 +1577,8 @@ export class Sandbox {
 
     partObj.visible = false
     b.model.stumps[zone].visible = true
+    if (thermal) this.gore.applyThermalStump(b.model.stumps[zone], 'thermal')
+    else if (weapon === 'm90') this.gore.applyThermalStump(b.model.stumps[zone], 'railgun')
     b.ragdoll?.detachPart(zone)
 
     // If weapon arm (armR) was blown off, drop primary rifle and (if alive) draw left backup sidearm!
@@ -1233,10 +1595,11 @@ export class Sandbox {
     this.gore.addArterialSpurt(
       b.model.stumps[zone],
       spurtDir,
-      thermal ? 0.85 : 0.52,
+      thermal || weapon === 'm90' ? 0.95 : 0.52,
       goreIntensity,
-      !thermal && this.archetype.electricGore,
+      !thermal && (this.archetype.electricGore || weapon === 'm90'),
       thermal,
+      weapon === 'm90',
     )
     this.gore.spawnSeveredLimb(zone, worldPos, dir, power, b.role, thermal)
     if (thermal) {
@@ -1244,7 +1607,15 @@ export class Sandbox {
       this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.56, undefined, true)
       this.fx.phaserMelt(worldPos)
     } else {
-      this.gore.spray(worldPos, dir, goreIntensity * 1.45, false, this.archetype.electricGore)
+      this.gore.spray(
+        worldPos,
+        dir,
+        goreIntensity * 1.45,
+        false,
+        this.archetype.electricGore || weapon === 'm90',
+        1,
+        this.sprayStyleForWeapon(weapon),
+      )
       this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.72)
       this.fx.audio.dismember(worldPos)
     }
@@ -1287,6 +1658,11 @@ export class Sandbox {
       impactStyle?: ImpactStyle
       slashTangent?: Vec
       blastOrigin?: Vec
+      weaponKind?: WeaponImpactKind
+      hitSubPart?: HitSubPart
+      hitPartObj?: T.Object3D
+      cqbShotgun?: boolean
+      extraPoints?: { point: Vec; normal: Vec }[]
     },
   ) {
     const goreIntensity = opts.gorePower * this.archetype.goreScale * this.settings.gore
@@ -1297,14 +1673,46 @@ export class Sandbox {
     const exitSplatter = opts.exitSplatter ?? true
     const impactStyle: ImpactStyle =
       opts.impactStyle ?? (opts.saber ? 'blade' : thermal ? 'thermal' : electric ? 'electric' : 'ballistic')
+    const weaponKind: WeaponImpactKind =
+      opts.weaponKind ??
+      (opts.saber
+        ? 'saber'
+        : impactStyle === 'railgun'
+          ? 'm90'
+          : thermal
+            ? 'x4'
+            : opts.source === 'arc'
+              ? 'arc'
+              : impactStyle === 'blunt'
+                ? 'breacher'
+                : impactStyle === 'blast'
+                  ? 'grenade'
+                  : impactStyle === 'blade'
+                    ? 'blade'
+                    : 'vx07')
+    const sprayStyle = this.sprayStyleForWeapon(weaponKind)
+    const fallbackPart = this.defaultSubPart(b, zone)
+    const woundPartObj = opts.hitPartObj ?? fallbackPart.partObj
+    const woundSubPart = opts.hitSubPart ?? fallbackPart.subPart
 
     // Post-mortem gore & live ragdoll physics interaction when shooting or cleaving a fallen corpse!
     if (!b.anatomy.alive) {
       b.ragdoll?.applyHitImpulse(zone, point, dir, opts.impulse, impactStyle)
-      if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 0.85, false, gibScale)
-      else this.gore.spray(point, dir, goreIntensity * 0.85, false, electric, gibScale)
+      if (thermal)
+        this.gore.thermalSpray(point, dir, goreIntensity * 0.85, false, gibScale, opts.slashTangent)
+      else
+        this.gore.spray(
+          point,
+          dir,
+          goreIntensity * 0.85,
+          false,
+          electric,
+          gibScale,
+          sprayStyle,
+          opts.slashTangent,
+        )
       if (exitSplatter && (opts.chestRupture || opts.headTrauma !== 'intact' || canSever)) {
-        this.sprayExitSplatter(point, dir, 0.85, thermal)
+        this.sprayExitSplatter(point, dir, 0.85, thermal, weaponKind === 'm90' || weaponKind === 'arc')
       }
       if (
         (zone === 'armR' || zone === 'armL' || zone === 'legR' || zone === 'legL') &&
@@ -1318,17 +1726,14 @@ export class Sandbox {
           b.anatomy.limbs[zone] = Math.max(floor, b.anatomy.limbs[zone] - limbDmg)
         }
         if (canSever && b.anatomy.limbs[zone] <= 0) {
-          this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal)
+          this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal, weaponKind)
         } else {
-          const partObj =
-            zone === 'armR'
-              ? b.model.arms[0]
-              : zone === 'armL'
-                ? b.model.arms[1]
-                : zone === 'legR'
-                  ? b.model.legs[0]
-                  : b.model.legs[1]
-          this.attachPartWound(partObj, point, normal, zone, 0.85, thermal)
+          this.attachPartWound(b, woundPartObj, woundSubPart, point, normal, dir, weaponKind, {
+            scaleMul: 0.9,
+            cqbShotgun: opts.cqbShotgun,
+            slashTangent: opts.slashTangent,
+            extraPoints: opts.extraPoints,
+          })
         }
       } else if (zone === 'head' && b.anatomy.headIntact) {
         if (opts.headTrauma !== 'intact') {
@@ -1337,29 +1742,56 @@ export class Sandbox {
           b.anatomy.headIntact = false
           b.model.head.visible = false
           b.model.stumps.head.visible = true
+          if (thermal) this.gore.applyThermalStump(b.model.stumps.head, 'thermal')
+          else if (weaponKind === 'm90') this.gore.applyThermalStump(b.model.stumps.head, 'railgun')
           b.ragdoll?.detachPart('head')
-          this.gore.headPop(point, dir, goreIntensity, electric, thermal)
+          this.gore.headPop(point, dir, goreIntensity, electric, thermal, sprayStyle)
           this.gore.addArterialSpurt(
             b.model.stumps.head,
             new V(0, 1, 0),
-            thermal ? 0.85 : 0.55,
+            thermal || weaponKind === 'm90' ? 0.9 : 0.55,
             goreIntensity,
-            electric,
+            electric || weaponKind === 'm90',
             thermal,
+            weaponKind === 'm90',
           )
           if (opts.headTrauma === 'decapitate') {
             this.gore.spawnSeveredLimb('head', point, dir, opts.impulse, b.role, thermal)
           }
         } else {
-          this.attachPartWound(b.model.head, point, normal, 'head', thermal ? 0.85 : 0.72, thermal)
+          this.attachPartWound(b, b.model.head, 'head', point, normal, dir, weaponKind, {
+            scaleMul: 0.82,
+            cqbShotgun: opts.cqbShotgun,
+            slashTangent: opts.slashTangent,
+            extraPoints: opts.extraPoints,
+          })
         }
       } else if (zone === 'vitals' && !b.anatomy.chestRuptured && opts.chestRupture) {
         b.anatomy.chestRuptured = true
         b.model.openChest.visible = true
-        if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.25, true, gibScale)
-        else this.gore.spray(point, dir, goreIntensity * 1.25, true, electric, gibScale)
+        if (weaponKind === 'm90') this.gore.applyThermalStump(b.model.openChest, 'railgun')
+        if (thermal)
+          this.gore.thermalSpray(point, dir, goreIntensity * 1.25, true, gibScale, opts.slashTangent)
+        else
+          this.gore.spray(
+            point,
+            dir,
+            goreIntensity * 1.25,
+            true,
+            electric,
+            gibScale,
+            sprayStyle,
+            opts.slashTangent,
+          )
       } else if (zone === 'torso' || zone === 'vitals') {
-        this.attachPartWound(b.model.body, point, normal, zone, 0.9, thermal)
+        const torsoPart = woundSubPart === 'pelvis' ? b.model.pelvis : b.model.body
+        const torsoSub: HitSubPart = woundSubPart === 'pelvis' ? 'pelvis' : 'body'
+        this.attachPartWound(b, torsoPart, torsoSub, point, normal, dir, weaponKind, {
+          scaleMul: 0.95,
+          cqbShotgun: opts.cqbShotgun,
+          slashTangent: opts.slashTangent,
+          extraPoints: opts.extraPoints,
+        })
       }
       if (thermal) this.fx.phaserMelt(point)
       else this.fx.audio.impact('flesh', point, 0.7)
@@ -1379,6 +1811,13 @@ export class Sandbox {
       const melt = !!opts.armorMelt
       b.anatomy.helmetHp = melt ? Math.max(0, b.anatomy.helmetHp - opts.armorMelt!) : 0
       b.burstLeft = 0
+      // Stamp visible metallic ricochet gouge / molten plasma burn onto the helmet BEFORE it pops off!
+      this.attachPartWound(b, b.model.headgear, 'head', point, normal, dir, weaponKind, {
+        scaleMul: 0.78,
+        cqbShotgun: opts.cqbShotgun,
+        armorSurface: true,
+        allowExit: false,
+      })
       b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.58)
       b.anatomy.staggerDir.copy(dir).setY(0).normalize()
       b.anatomy.headSnap.set(-0.75, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.35)
@@ -1423,6 +1862,23 @@ export class Sandbox {
       if (broken) {
         b.model.plateIntact.visible = false
         b.model.plateDamaged.visible = true
+        // Stamp cracked/melted ceramic trauma mark onto exposed damaged Kevlar plate!
+        this.attachPartWound(b, b.model.plateDamaged, 'body', point, normal, dir, weaponKind, {
+          scaleMul: 1.0,
+          cqbShotgun: opts.cqbShotgun,
+          armorSurface: true,
+          allowExit: false,
+          extraPoints: opts.extraPoints,
+        })
+      } else {
+        // Stamp visible ceramic spiderweb bullet crater or bubbling molten slag onto intact ballistic chest plate!
+        this.attachPartWound(b, b.model.plateIntact, 'body', point, normal, dir, weaponKind, {
+          scaleMul: 0.92,
+          cqbShotgun: opts.cqbShotgun,
+          armorSurface: true,
+          allowExit: false,
+          extraPoints: opts.extraPoints,
+        })
       }
       b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.48)
       b.anatomy.staggerDir.copy(dir).setY(0).normalize()
@@ -1509,25 +1965,51 @@ export class Sandbox {
           b.anatomy.headIntact = false
           b.model.head.visible = false
           b.model.stumps.head.visible = true
+          if (thermal) this.gore.applyThermalStump(b.model.stumps.head, 'thermal')
+          else if (weaponKind === 'm90') this.gore.applyThermalStump(b.model.stumps.head, 'railgun')
           const neckPos = new V()
           b.model.stumps.head.getWorldPosition(neckPos)
-          this.gore.headPop(neckPos, dir, goreIntensity, electric, thermal)
+          this.gore.headPop(neckPos, dir, goreIntensity, electric, thermal, sprayStyle)
           this.gore.addArterialSpurt(
             b.model.stumps.head,
             new V(0, 1, 0),
-            thermal ? 0.95 : 0.65,
+            thermal || weaponKind === 'm90' ? 0.95 : 0.65,
             goreIntensity * 1.1,
-            electric,
+            electric || weaponKind === 'm90',
             thermal,
+            weaponKind === 'm90',
           )
           if (decap) this.gore.spawnSeveredLimb('head', neckPos, dir, opts.impulse, b.role, thermal)
         } else {
-          // Intact lethal headshot: head remains on the 11-bone ragdoll with a visible entry wound!
-          this.attachPartWound(b.model.head, point, normal, 'head', thermal ? 0.85 : 0.72, thermal)
-          if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.15, true, gibScale)
-          else this.gore.spray(point, dir, goreIntensity * 1.15, true, electric, gibScale)
+          // Intact lethal headshot: head remains on the 11-bone ragdoll with weapon-specific entry (+ exit!) wound!
+          this.attachPartWound(b, b.model.head, 'head', point, normal, dir, weaponKind, {
+            scaleMul: 0.82,
+            cqbShotgun: opts.cqbShotgun,
+            slashTangent: opts.slashTangent,
+            extraPoints: opts.extraPoints,
+          })
+          if (thermal)
+            this.gore.thermalSpray(point, dir, goreIntensity * 1.15, true, gibScale, opts.slashTangent)
+          else
+            this.gore.spray(
+              point,
+              dir,
+              goreIntensity * 1.15,
+              true,
+              electric,
+              gibScale,
+              sprayStyle,
+              opts.slashTangent,
+            )
         }
-        if (exitSplatter) this.sprayExitSplatter(point, dir, destroyHead ? 1.1 : 0.6, thermal)
+        if (exitSplatter)
+          this.sprayExitSplatter(
+            point,
+            dir,
+            destroyHead ? 1.15 : 0.65,
+            thermal,
+            weaponKind === 'm90' || weaponKind === 'arc',
+          )
         if (thermal) this.fx.phaserMelt(point)
         else this.fx.audio.headshot(point, destroyHead)
         this.setHitFeedback(
@@ -1558,22 +2040,45 @@ export class Sandbox {
         if (opts.chestRupture) {
           b.anatomy.chestRuptured = true
           b.model.openChest.visible = true
-          if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.5, true, gibScale)
-          else this.gore.spray(point, dir, goreIntensity * 1.5, true, electric, gibScale)
-          if (exitSplatter) this.sprayExitSplatter(point, dir, 1.35, thermal)
+          if (weaponKind === 'm90') this.gore.applyThermalStump(b.model.openChest, 'railgun')
+          if (thermal)
+            this.gore.thermalSpray(point, dir, goreIntensity * 1.5, true, gibScale, opts.slashTangent)
+          else
+            this.gore.spray(
+              point,
+              dir,
+              goreIntensity * 1.5,
+              true,
+              electric,
+              gibScale,
+              sprayStyle,
+              opts.slashTangent,
+            )
+          if (exitSplatter)
+            this.sprayExitSplatter(point, dir, 1.38, thermal, weaponKind === 'm90' || weaponKind === 'arc')
         } else {
-          // Intact lethal vitals kill: entry wound decal on chest, torso stays structurally whole!
-          this.attachPartWound(
-            b.model.body,
-            point,
-            normal,
-            'vitals',
-            opts.saber ? 1.35 : thermal ? 1.15 : 0.98,
-            thermal,
-          )
-          if (thermal) this.gore.thermalSpray(point, dir, goreIntensity * 1.15, true, gibScale)
-          else this.gore.spray(point, dir, goreIntensity * 1.1, true, electric, gibScale)
-          if (exitSplatter) this.sprayExitSplatter(point, dir, 0.72, thermal)
+          // Intact lethal vitals kill: weapon-specific chest entry (+ exit!) wound, torso stays structurally whole!
+          this.attachPartWound(b, b.model.body, 'body', point, normal, dir, weaponKind, {
+            scaleMul: 1.0,
+            cqbShotgun: opts.cqbShotgun,
+            slashTangent: opts.slashTangent,
+            extraPoints: opts.extraPoints,
+          })
+          if (thermal)
+            this.gore.thermalSpray(point, dir, goreIntensity * 1.15, true, gibScale, opts.slashTangent)
+          else
+            this.gore.spray(
+              point,
+              dir,
+              goreIntensity * 1.1,
+              true,
+              electric,
+              gibScale,
+              sprayStyle,
+              opts.slashTangent,
+            )
+          if (exitSplatter)
+            this.sprayExitSplatter(point, dir, 0.72, thermal, weaponKind === 'm90' || weaponKind === 'arc')
         }
         if (thermal) this.fx.phaserMelt(point)
         else this.fx.audio.vitalKill(point, opts.chestRupture)
@@ -1687,19 +2192,36 @@ export class Sandbox {
         -0.9,
         0.9,
       )
-      this.attachPartWound(
-        b.model.body,
-        point,
-        normal,
-        'torso',
-        0.9 + Math.min(0.55, opts.gorePower * 0.25),
-        thermal,
-      )
+      const hitFrontPlate = armorHit && Math.abs(localPoint.x) <= 0.185 && localPoint.z > 0
+      this.attachPartWound(b, b.model.body, 'body', point, normal, dir, weaponKind, {
+        scaleMul: 0.96,
+        cqbShotgun: opts.cqbShotgun,
+        armorSurface: hitFrontPlate,
+        slashTangent: opts.slashTangent,
+        allowExit: !armorHit,
+        extraPoints: opts.extraPoints,
+      })
       if (thermal) {
-        this.gore.thermalSpray(point, dir, goreIntensity * (armorHit ? 0.75 : 1), false, gibScale)
+        this.gore.thermalSpray(
+          point,
+          dir,
+          goreIntensity * (armorHit ? 0.75 : 1),
+          false,
+          gibScale,
+          opts.slashTangent,
+        )
         this.fx.phaserMelt(point)
       } else {
-        this.gore.spray(point, dir, goreIntensity * (armorHit ? 0.65 : 1), false, electric, gibScale)
+        this.gore.spray(
+          point,
+          dir,
+          goreIntensity * (armorHit ? 0.65 : 1),
+          false,
+          electric,
+          gibScale,
+          sprayStyle,
+          opts.slashTangent,
+        )
         this.fx.audio.impact(armorHit ? (armorBroken ? 'armorBreak' : 'armor') : 'flesh', point, 0.9)
       }
       this.setHitFeedback(
@@ -1746,7 +2268,7 @@ export class Sandbox {
     }
 
     if (canSever && b.anatomy.limbs[zone] <= 0) {
-      this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal)
+      this.severLimb(b, zone, dir, opts.impulse, goreIntensity, thermal, weaponKind)
       this.setHitFeedback(
         opts.saber
           ? isArm
@@ -1765,20 +2287,26 @@ export class Sandbox {
       )
       this.recordHitReport(b, zone, { severed: true })
     } else {
-      const partObj =
-        zone === 'armR'
-          ? b.model.arms[0]
-          : zone === 'armL'
-            ? b.model.arms[1]
-            : zone === 'legR'
-              ? b.model.legs[0]
-              : b.model.legs[1]
-      this.attachPartWound(partObj, point, normal, zone, 0.85, thermal)
+      this.attachPartWound(b, woundPartObj, woundSubPart, point, normal, dir, weaponKind, {
+        scaleMul: 0.88,
+        cqbShotgun: opts.cqbShotgun,
+        slashTangent: opts.slashTangent,
+        extraPoints: opts.extraPoints,
+      })
       if (thermal) {
-        this.gore.thermalSpray(point, dir, goreIntensity * 0.9, false, gibScale)
+        this.gore.thermalSpray(point, dir, goreIntensity * 0.9, false, gibScale, opts.slashTangent)
         this.fx.phaserMelt(point)
       } else {
-        this.gore.spray(point, dir, goreIntensity * 0.9, false, electric, gibScale)
+        this.gore.spray(
+          point,
+          dir,
+          goreIntensity * 0.9,
+          false,
+          electric,
+          gibScale,
+          sprayStyle,
+          opts.slashTangent,
+        )
         this.fx.audio.impact('flesh', point, 0.85)
       }
       const fractured = !canSever && b.anatomy.limbs[zone] <= 15
@@ -1968,6 +2496,9 @@ export class Sandbox {
           gibScale: gun.gibScale,
           graceKill: hit.graceKill,
           impactStyle: 'railgun',
+          weaponKind: 'm90',
+          hitSubPart: hit.subPart,
+          hitPartObj: hit.partObj,
         })
         this.fx.burst(hit.point, 0x56f4ff, 14, 7)
         if (wasAlive && !bot.anatomy.alive) pierceKills++
@@ -1983,10 +2514,10 @@ export class Sandbox {
             true,
           )
         }
-        const envNormal = vec(envHit.normal)
-        const surf = this.surfaceAt(this._fireEnd, envNormal, !!body?.isDynamic())
-        this.fx.envImpact(this._fireEnd, envNormal, surf, gun.gorePower, false, true)
-        this.fx.burst(this._fireEnd, 0x62f8ff, 14, 7)
+        this.applyEnvironmentImpact(this._fireEnd, vec(envHit.normal), dir, envHit.collider, 'm90', {
+          power: gun.gorePower,
+          electric: true,
+        })
       }
 
       if (pierceKills >= 2) {
@@ -2015,6 +2546,9 @@ export class Sandbox {
       localPoint: Vec
       dir: Vec
       graceKill: boolean
+      subPart: HitSubPart
+      partObj: T.Object3D
+      extraPoints: { point: Vec; normal: Vec }[]
     }
     const shotgunHits = new Map<Bot, Map<HitZone, ShotgunZoneAccum>>()
 
@@ -2132,6 +2666,9 @@ export class Sandbox {
             rec.count++
             if (bestZoneHit.distance < rec.minDist) rec.minDist = bestZoneHit.distance
             rec.graceKill = rec.graceKill && bestZoneHit.graceKill
+            if (rec.extraPoints.length < 5) {
+              rec.extraPoints.push({ point: bestZoneHit.point, normal: bestZoneHit.normal })
+            }
           } else {
             byZone.set(bestZoneHit.zone, {
               count: 1,
@@ -2141,6 +2678,9 @@ export class Sandbox {
               localPoint: bestZoneHit.localPoint,
               dir,
               graceKill: bestZoneHit.graceKill,
+              subPart: bestZoneHit.subPart,
+              partObj: bestZoneHit.partObj,
+              extraPoints: [],
             })
           }
         } else {
@@ -2164,6 +2704,9 @@ export class Sandbox {
               graceKill: bestZoneHit.graceKill,
               thermal: gun.thermal,
               armorMelt: gun.armorMelt,
+              weaponKind: gun.id,
+              hitSubPart: bestZoneHit.subPart,
+              hitPartObj: bestZoneHit.partObj,
             },
           )
         }
@@ -2177,26 +2720,13 @@ export class Sandbox {
           )
         }
         const envNormal = vec(envHit.normal)
-        if (gun.thermal) {
-          this.fx.envImpact(this._fireEnd, envNormal, 'concrete', gun.gorePower, true, false)
-          this.gore.addPool(this._fireEnd, 0.42, envNormal, true)
-        } else {
-          const surf = this.surfaceAt(this._fireEnd, envNormal, !!body?.isDynamic())
-          // For shotgun pellets, only play full audio/smoke on first two pellets to keep crisp sound balance
-          if (gun.pellets === 1 || p < 2) {
-            this.fx.envImpact(
-              this._fireEnd,
-              envNormal,
-              surf,
-              gun.pellets > 1 ? 0.7 : gun.gorePower,
-              false,
-              this.archetype.electricGore,
-            )
-          } else {
-            this.fx.addBulletDecal(this._fireEnd, envNormal, 0.14, false)
-            this.fx.burst(this._fireEnd, surf === 'metal' ? 0xffd068 : 0xd8c2a4, 3, 3.5)
-          }
-        }
+        const secondaryPellet = gun.pellets > 1 && p >= 2
+        this.applyEnvironmentImpact(this._fireEnd, envNormal, dir, envHit.collider, gun.id, {
+          power: gun.pellets > 1 ? 0.72 : gun.gorePower,
+          playAudio: !secondaryPellet,
+          electric: this.archetype.electricGore,
+          reducedParticles: secondaryPellet,
+        })
       }
     }
 
@@ -2226,6 +2756,11 @@ export class Sandbox {
           gorePower: gun.gorePower * Math.min(1.35, 0.48 + rec.count * 0.22) * rangeMul,
           gibScale: limbCanSever ? gun.gibScale * Math.min(1.2, 0.55 + rec.count * 0.25) : 0.2,
           exitSplatter: limbClose && rec.count >= 2,
+          weaponKind: 'sg12',
+          hitSubPart: rec.subPart,
+          hitPartObj: rec.partObj,
+          cqbShotgun: limbClose && rec.count >= 2,
+          extraPoints: rec.extraPoints,
         })
       }
 
@@ -2244,6 +2779,11 @@ export class Sandbox {
           : zone === 'vitals' && chestCount >= 2 && closeChest
             ? 1.15
             : gun.armorPen
+        const combinedExtra = [...primary.extraPoints]
+        const secondary = vitalsRec && torsoRec ? torsoRec : undefined
+        if (secondary) {
+          combinedExtra.push({ point: secondary.point, normal: secondary.normal }, ...secondary.extraPoints)
+        }
         this.applyAnatomicalHit(bot, zone, primary.point, primary.dir, primary.normal, primary.localPoint, {
           limbDamage: gun.limbDamage * chestCount * rangeMul,
           limbDismember: 'none',
@@ -2257,6 +2797,11 @@ export class Sandbox {
           gibScale: rupture ? gun.gibScale : 0.22,
           exitSplatter: rupture || (zone === 'vitals' && primary.minDist <= 10),
           graceKill: promoted || (vitalsRec?.graceKill ?? false),
+          weaponKind: 'sg12',
+          hitSubPart: primary.subPart,
+          hitPartObj: primary.partObj,
+          cqbShotgun: closeChest && chestCount >= 2,
+          extraPoints: combinedExtra.slice(0, 5),
         })
       }
 
@@ -2278,6 +2823,11 @@ export class Sandbox {
           gibScale: headPop ? gun.gibScale : 0.2,
           exitSplatter: headPop || headRec.minDist <= 10,
           graceKill: headRec.graceKill,
+          weaponKind: 'sg12',
+          hitSubPart: headRec.subPart,
+          hitPartObj: headRec.partObj,
+          cqbShotgun: headRec.minDist <= dismemberRange && headRec.count >= 2,
+          extraPoints: headRec.extraPoints,
         })
       }
     }
@@ -2307,6 +2857,7 @@ export class Sandbox {
       stagger?: number
       impactStyle?: ImpactStyle
       slashTangent?: Vec
+      weaponKind?: WeaponImpactKind
     } = {},
   ) {
     for (const b of this.bots) {
@@ -2321,6 +2872,13 @@ export class Sandbox {
     const chestRupture = !!opts.chestRupture
     const armorPen = opts.armorPen ?? 1.4
     const gibScale = opts.gibScale ?? 0.25
+    const weaponKind: WeaponImpactKind =
+      opts.weaponKind ??
+      (opts.source === 'arc'
+        ? 'arc'
+        : opts.impactStyle === 'blunt' || opts.impactStyle === 'blast'
+          ? 'breacher'
+          : 'blade')
 
     for (const item of [...this.bots, ...this.props]) {
       if ('anatomy' in item && !item.anatomy.alive) {
@@ -2344,7 +2902,7 @@ export class Sandbox {
       const unit = d.clone().normalize()
       if (opts.cone && unit.dot(this.forward) < 0.44) continue
       const start = pos.clone().addScaledVector(unit, 0.04)
-      const hit = this.ray(start, unit, distance)
+      const hit = this.rayNormal(start, unit, distance)
       if (hit && hit.collider.parent() !== item.body) continue
 
       const push = unit.clone()
@@ -2380,6 +2938,7 @@ export class Sandbox {
               impactStyle: opts.impactStyle,
               slashTangent: opts.slashTangent,
               blastOrigin: opts.impactStyle === 'blast' ? pos : undefined,
+              weaponKind,
             },
           )
         } else {
@@ -2414,11 +2973,20 @@ export class Sandbox {
               impactStyle: opts.impactStyle,
               slashTangent: opts.slashTangent,
               blastOrigin: opts.impactStyle === 'blast' ? pos : undefined,
+              weaponKind,
             },
           )
         }
       } else {
         item.body.applyImpulse(push.multiplyScalar(item.body.mass()), true)
+        if (hit) {
+          const hitPt = start.clone().addScaledVector(unit, hit.timeOfImpact)
+          this.applyEnvironmentImpact(hitPt, vec(hit.normal), unit, hit.collider, weaponKind, {
+            power: 1.1,
+            tangent: opts.slashTangent,
+            playAudio: false,
+          })
+        }
       }
       this.fx.burst(center, opts.color ?? (opts.cone ? 0xffd461 : 0x49edff))
     }
@@ -2518,6 +3086,11 @@ export class Sandbox {
         if (!hit) continue
         hitBots.add(b)
         const zone: HitZone = rush && hit.zone === 'torso' ? 'vitals' : hit.zone
+        const saberTan = this._slashTangent
+          .copy(right)
+          .multiplyScalar(comboSign)
+          .addScaledVector(camUp, 0.34 * comboSign)
+          .normalize()
         this.applyAnatomicalHit(b, zone, hit.point, dir, hit.normal, hit.localPoint, {
           limbDamage: 180,
           limbDismember: 'instant',
@@ -2532,7 +3105,10 @@ export class Sandbox {
           thermal: true,
           saber: true,
           impactStyle: 'blade',
-          slashTangent: this._slashTangent.copy(right).multiplyScalar(comboSign),
+          slashTangent: saberTan,
+          weaponKind: 'saber',
+          hitSubPart: hit.subPart,
+          hitPartObj: hit.partObj,
         })
         this.fx.burst(hit.point, 0x56f4ff, 14, 7)
         this.fx.saberClash(hit.point)
@@ -2540,15 +3116,26 @@ export class Sandbox {
 
       if (envHit) {
         const hitPt = this.eye.clone().addScaledVector(dir, maxDist)
+        const envNormal = vec(envHit.normal)
         const body = envHit.collider.parent()
         const prop = body?.isDynamic() ? this.props.find((p) => p.body === body) : undefined
+        const saberTan = this._slashTangent
+          .copy(right)
+          .multiplyScalar(comboSign)
+          .addScaledVector(camUp, 0.34 * comboSign)
+          .normalize()
         if (prop && !hitProps.has(prop)) {
           hitProps.add(prop)
           body!.applyImpulseAtPoint(dir.clone().multiplyScalar(48), hitPt, true)
-          this.fx.burst(hitPt, 0x56f4ff, 12, 6)
-        } else if (off === 0) {
-          this.fx.burst(hitPt, 0x56f4ff, 10, 5)
-          this.gore.addPool(hitPt, 0.45, vec(envHit.normal), true)
+          this.applyEnvironmentImpact(hitPt, envNormal, dir, envHit.collider, 'saber', {
+            power: 1.25,
+            tangent: saberTan,
+          })
+        } else if (!prop && off === 0) {
+          this.applyEnvironmentImpact(hitPt, envNormal, dir, envHit.collider, 'saber', {
+            power: 1.25,
+            tangent: saberTan,
+          })
         }
       }
     }
@@ -2563,10 +3150,13 @@ export class Sandbox {
     }
     const sig = this.archetype.signature
     this.guarding = false
+    const right = new V(1, 0, 0).applyQuaternion(this.camera.quaternion)
+    const camUp = new V(0, 1, 0).applyQuaternion(this.camera.quaternion)
     if (sig === 'breacher') {
       this.attack = 0.52
       this.swing = 0.38
-      this.strikeArea(this.eye, rush ? 4.3 : 3.5, rush ? 16 : 12, {
+      const reach = rush ? 4.3 : 3.5
+      this.strikeArea(this.eye, reach, rush ? 16 : 12, {
         cone: true,
         lethalClose: true,
         headTrauma: 'intact',
@@ -2577,7 +3167,17 @@ export class Sandbox {
         color: 0xffaa2c,
         stagger: 0.75,
         impactStyle: 'blunt',
+        weaponKind: 'breacher',
       })
+      // Punching static concrete/metal/sand leaves a crushed impact fracture & shockwave dust!
+      const dir = this.aimDirection()
+      const envHit = this.rayEnvironment(this.eye, dir, reach * 0.85)
+      if (envHit && !envHit.collider.parent()?.isDynamic()) {
+        const hitPt = this.eye.clone().addScaledVector(dir, envHit.timeOfImpact)
+        this.applyEnvironmentImpact(hitPt, vec(envHit.normal), dir, envHit.collider, 'breacher', {
+          power: rush ? 1.5 : 1.15,
+        })
+      }
       this.fx.audio.breacherPunch(rush)
       return
     }
@@ -2585,6 +3185,10 @@ export class Sandbox {
     this.attack = isKatana ? 0.34 : 0.44
     this.swing = 0.38
     const reach = isKatana ? 3.9 : 3.46
+    const bladeTan = this._slashTangent
+      .copy(right)
+      .addScaledVector(camUp, isKatana ? -0.32 : 0.28)
+      .normalize()
     // High aim / rush cleanly decapitates or cuts heart vitals; low aim severs limbs!
     const aimLow = !rush && this.pitch < -0.35
     this.strikeArea(this.eye, reach, rush ? 11 : 7.5, {
@@ -2598,8 +3202,23 @@ export class Sandbox {
       color: isKatana ? 0xff4662 : 0x73faff,
       stagger: 0.5,
       impactStyle: 'blade',
-      slashTangent: this._slashTangent.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)),
+      slashTangent: bladeTan,
+      weaponKind: isKatana ? 'katana' : 'blade',
     })
+    // Slashing static walls/containers leaves gleaming steel scrapes or angled stone score marks!
+    const dir = this.aimDirection()
+    const envHit = this.rayEnvironment(this.eye, dir, reach * 0.9)
+    if (envHit && !envHit.collider.parent()?.isDynamic()) {
+      const hitPt = this.eye.clone().addScaledVector(dir, envHit.timeOfImpact)
+      this.applyEnvironmentImpact(
+        hitPt,
+        vec(envHit.normal),
+        dir,
+        envHit.collider,
+        isKatana ? 'katana' : 'blade',
+        { power: 1.1, tangent: bladeTan },
+      )
+    }
     this.fx.audio.bladeSlash(isKatana, rush)
   }
 
@@ -2663,7 +3282,21 @@ export class Sandbox {
           color: sig === 'breacher' ? 0xffa629 : 0x22ddff,
           stagger: 0.8,
           impactStyle: sig === 'breacher' ? 'blast' : 'electric',
+          weaponKind: sig === 'arc' ? 'arc' : 'breacher',
         })
+        // Stamp ground crater/electric scorch directly beneath Seismic Slam / Arc Nova!
+        const groundHit = this.rayEnvironment(this.eye, this._downVec, 3.2)
+        if (groundHit) {
+          const gPt = this.eye.clone().addScaledVector(this._downVec, groundHit.timeOfImpact)
+          this.applyEnvironmentImpact(
+            gPt,
+            vec(groundHit.normal),
+            this._downVec,
+            groundHit.collider,
+            sig === 'arc' ? 'arc' : 'breacher',
+            { power: 1.5, playAudio: false },
+          )
+        }
         fx.burst(
           this.eye.clone().addScaledVector(this.forward, 0.75),
           sig === 'breacher' ? 0xffaa2c : 0x22ddff,
@@ -2850,10 +3483,23 @@ export class Sandbox {
     // Blast props, ragdolls, and nearby enemy soldiers!
     for (const p of this.props) {
       const pPos = vec(p.body.translation())
-      const d = pPos.sub(blastPos)
+      const d = pPos.clone().sub(blastPos)
       const dist = d.length()
       if (dist > 6.5 || dist < 1e-4) continue
       const falloff = 1 - dist / 6.5
+      const dirToProp = d.clone().divideScalar(dist)
+      if (dist < 3.6) {
+        // Scorch the blast-facing side of nearby barrels & crates!
+        const hitPt = pPos.clone().addScaledVector(dirToProp, -(p.isBarrel ? 0.37 : 0.6))
+        this.applyEnvironmentImpact(
+          hitPt,
+          dirToProp.clone().negate(),
+          dirToProp,
+          p.body.collider(0),
+          'grenade',
+          { power: falloff, playAudio: false, reducedParticles: true },
+        )
+      }
       d.divideScalar(dist)
       d.y += 0.45
       p.body.applyImpulse(d.normalize().multiplyScalar(14 * falloff * p.body.mass()), true)
@@ -2899,6 +3545,7 @@ export class Sandbox {
           exitSplatter: epicenter,
           impactStyle: 'blast',
           blastOrigin: blastPos,
+          weaponKind: 'grenade',
         })
       }
     }
@@ -3803,7 +4450,7 @@ export class Sandbox {
       const dir = speed > 1e-8 ? this._projDir.copy(s.vel).divideScalar(speed) : this._projDir.set(0, 0, -1)
       const len = speed * worldDt
       const pos = s.obj.position
-      const hit = this.ray(pos, dir, len, s.owner)
+      const hit = this.rayNormal(pos, dir, len, s.owner)
       if (!hit && s.life > 0) {
         // Supersonic near-miss bullet crack & player suppression when hostile rounds zip close past your head!
         if (s.owner && !s.whizzed) {
@@ -3830,11 +4477,12 @@ export class Sandbox {
         continue
       }
       if (hit) {
+        const impactPt = pos.clone().addScaledVector(dir, Math.max(0, hit.timeOfImpact))
         pos.addScaledVector(dir, Math.max(0, hit.timeOfImpact - 0.08))
-        this.fx.burst(pos, s.owner ? 0xff4416 : 0x26dcff, 24, 6)
         if (!s.owner) {
           const directBot = this.bots.find((b) => b.body === hit.collider.parent())
           if (s.electric) {
+            this.fx.burst(pos, 0x26dcff, 20, 6)
             // Player Arc Bolt: direct impact fries vitals cleanly; splash convulses & staggers (zero dismemberment!)
             if (directBot && directBot.anatomy.alive) {
               const relY = pos.y - (directBot.body.translation().y - 0.99 - stanceDrop(directBot.anatomy))
@@ -3852,6 +4500,12 @@ export class Sandbox {
                 exitSplatter: false,
                 electric: true,
                 source: 'arc',
+                weaponKind: 'arc',
+              })
+            } else if (!directBot) {
+              this.applyEnvironmentImpact(impactPt, vec(hit.normal), dir, hit.collider, 'arc', {
+                power: 1.2,
+                playAudio: false,
               })
             }
             this.strikeArea(pos, 3.2, 8.5, {
@@ -3866,6 +4520,7 @@ export class Sandbox {
               source: 'arc',
               color: 0x3cf4ff,
               stagger: 0.65,
+              weaponKind: 'arc',
             })
             this.fx.audio.arcImpact(pos)
           } else if (directBot && directBot.anatomy.alive) {
@@ -3884,11 +4539,23 @@ export class Sandbox {
               gorePower: isSniper ? 1.1 : 0.85,
               gibScale: isSniper ? 0.32 : 0.18,
               exitSplatter: isSniper,
+              weaponKind: isSniper ? 'enemy_marksman' : 'enemy_rifle',
             })
+          } else if (!directBot) {
+            const isSniper = (s.damage ?? 14) >= 20
+            this.applyEnvironmentImpact(
+              impactPt,
+              vec(hit.normal),
+              dir,
+              hit.collider,
+              isSniper ? 'enemy_marksman' : 'enemy_rifle',
+              { power: isSniper ? 1.1 : 0.8 },
+            )
           }
           s.obj.visible = false
           continue
         } else if (hit.collider === this.capsule) {
+          this.fx.burst(pos, 0xff4416, 18, 5)
           const block = this.guarding && dir.dot(this.forward) < -0.18
           if (block) {
             // Solaris Lightsaber reflects ALL incoming rounds (including sniper bolts!) right back along your crosshair!
@@ -3925,6 +4592,24 @@ export class Sandbox {
           this.hurtPlayer(s.damage ?? 14, s.sourcePos ?? pos, (s.damage ?? 14) >= 20)
           s.obj.visible = false
           continue
+        } else {
+          // Hostile enemy rifle / marksman shot hitting range walls, containers, barrels, crates, glass, or sand!
+          const hitBot = this.bots.find((b) => b.body === hit.collider.parent())
+          if (!hitBot) {
+            const isSniper = (s.damage ?? 14) >= 20
+            const body = hit.collider.parent()
+            if (body?.isDynamic()) {
+              body.applyImpulseAtPoint(dir.clone().multiplyScalar(isSniper ? 28 : 14), impactPt, true)
+            }
+            this.applyEnvironmentImpact(
+              impactPt,
+              vec(hit.normal),
+              dir,
+              hit.collider,
+              isSniper ? 'enemy_marksman' : 'enemy_rifle',
+              { power: isSniper ? 1.05 : 0.75 },
+            )
+          }
         }
       }
       s.obj.visible = false
@@ -4132,6 +4817,7 @@ export class Sandbox {
             gibScale: 0.1,
             exitSplatter: false,
             impactStyle: 'blunt',
+            weaponKind: 'blunt_prop',
           },
         )
         this.fx.audio.propFoley('impact', pos)
