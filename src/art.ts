@@ -292,14 +292,85 @@ function buildNormalAndRoughness(
   return { normalMap, roughnessMap }
 }
 
-export function surface(color: number, style: 'sand' | 'stone' | 'paint' | 'slab' | 'metal', u = 1, v = 1) {
+export type SurfaceStyle = 'sand' | 'stone' | 'paint' | 'slab' | 'metal'
+
+const SURFACE_CFG: Record<
+  SurfaceStyle,
+  {
+    seed: number
+    normalStrength: number
+    roughBase: number
+    roughAmp: number
+    metalness: number
+    env: number
+    scale: number
+  }
+> = {
+  sand: {
+    seed: 1585,
+    normalStrength: 1.55,
+    roughBase: 0.9,
+    roughAmp: 0.14,
+    metalness: 0.02,
+    env: 0.65,
+    scale: 0.95,
+  },
+  stone: {
+    seed: 2689,
+    normalStrength: 1.45,
+    roughBase: 0.86,
+    roughAmp: 0.2,
+    metalness: 0.03,
+    env: 0.75,
+    scale: 0.9,
+  },
+  slab: {
+    seed: 3793,
+    normalStrength: 1.2,
+    roughBase: 0.72,
+    roughAmp: 0.28,
+    metalness: 0.06,
+    env: 0.9,
+    scale: 0.85,
+  },
+  metal: {
+    seed: 4897,
+    normalStrength: 0.85,
+    roughBase: 0.36,
+    roughAmp: 0.24,
+    metalness: 0.76,
+    env: 1.25,
+    scale: 0.6,
+  },
+  paint: {
+    seed: 6001,
+    normalStrength: 0.95,
+    roughBase: 0.52,
+    roughAmp: 0.32,
+    metalness: 0.34,
+    env: 1.05,
+    scale: 0.72,
+  },
+}
+
+const surfaceBaseCache = new Map<
+  SurfaceStyle,
+  { map: T.CanvasTexture; normalMap: T.DataTexture; roughnessMap: T.DataTexture }
+>()
+
+function getSurfaceBase(style: SurfaceStyle) {
+  const cached = surfaceBaseCache.get(style)
+  if (cached) return cached
+
+  const cfg = SURFACE_CFG[style]
+  const r = random(cfg.seed)
   const size = 512
   const height = new Float32Array(size * size)
   const map = texture(size, size, (c) => {
     const image = c.createImageData(size, size)
     const data = image.data
     const noise = new Float64Array(65536)
-    for (let k = 0; k < 65536; k++) noise[k] = rng()
+    for (let k = 0; k < 65536; k++) noise[k] = r()
     const rowSum = new Float64Array(size)
     const gain = style === 'paint' ? 0.5 : style === 'metal' ? 0.34 : 1
 
@@ -332,7 +403,7 @@ export function surface(color: number, style: 'sand' | 'stone' | 'paint' | 'slab
       const hRow = y * size
       for (let x = 0; x < size; x++) {
         let fbm = rowSum[x]
-        const grain = (rng() - 0.5) * (style === 'metal' ? 18 : 38)
+        const grain = (r() - 0.5) * (style === 'metal' ? 18 : 38)
         let extra = 0
         if (style === 'sand') {
           // Wind-sculpted desert sand ripples warped organically by fBm
@@ -369,12 +440,12 @@ export function surface(color: number, style: 'sand' | 'stone' | 'paint' | 'slab
     // Micro-speckles, mineral grit, pebbles & dust
     const specks = style === 'sand' ? 6200 : style === 'metal' ? 400 : 1200
     for (let i = 0; i < specks; i++) {
-      const px = rng() * size
-      const py = rng() * size
-      const darkSpeck = rng() < 0.72
+      const px = r() * size
+      const py = r() * size
+      const darkSpeck = r() < 0.72
       c.fillStyle = darkSpeck ? '#37211432' : '#fff6da52'
-      const sw = rng() * (style === 'sand' ? 3.2 : 2.6)
-      const sh = rng() * (style === 'sand' ? 2.4 : 2.2)
+      const sw = r() * (style === 'sand' ? 3.2 : 2.6)
+      const sh = r() * (style === 'sand' ? 2.4 : 2.2)
       c.fillRect(px, py, sw, sh)
       const ix = px | 0
       const iy = py | 0
@@ -437,9 +508,9 @@ export function surface(color: number, style: 'sand' | 'stone' | 'paint' | 'slab
       // Subtle hairline cracks & oil/weathering blotches on concrete slabs
       if (style === 'slab') {
         for (let i = 0; i < 6; i++) {
-          const ox = rng() * size
-          const oy = rng() * size
-          const or = 18 + rng() * 44
+          const ox = r() * size
+          const oy = r() * size
+          const or = 18 + r() * 44
           const gr = c.createRadialGradient(ox, oy, 2, ox, oy, or)
           gr.addColorStop(0, '#2a221c22')
           gr.addColorStop(1, '#2a221c00')
@@ -453,13 +524,13 @@ export function surface(color: number, style: 'sand' | 'stone' | 'paint' | 'slab
       // Industrial weathering streaks, scuffs & bare-metal micro-scratches
       for (let i = 0; i < 520; i++) {
         c.fillStyle = style === 'paint' ? '#4f2c1b0e' : '#1b222a14'
-        c.fillRect(rng() * size, rng() * size, rng() * 4, rng() * 90)
+        c.fillRect(r() * size, r() * size, r() * 4, r() * 90)
       }
       for (let i = 0; i < 65; i++) {
-        const sx = rng() * size
-        const sy = rng() * size
-        const sl = 8 + rng() * 34
-        const sa = (rng() - 0.5) * 0.45
+        const sx = r() * size
+        const sy = r() * size
+        const sl = 8 + r() * 34
+        const sa = (r() - 0.5) * 0.45
         c.strokeStyle = style === 'paint' ? '#d8dde234' : '#ffffff26'
         c.lineWidth = 1
         c.beginPath()
@@ -470,38 +541,12 @@ export function surface(color: number, style: 'sand' | 'stone' | 'paint' | 'slab
     } else if (style !== 'sand') {
       for (let i = 0; i < 420; i++) {
         c.fillStyle = '#5838280d'
-        c.fillRect(rng() * size, rng() * size, rng() * 4, rng() * 82)
+        c.fillRect(r() * size, r() * size, r() * 4, r() * 82)
       }
     }
   })
 
   map.wrapS = map.wrapT = T.RepeatWrapping
-  map.repeat.set(u, v)
-
-  const cfg =
-    style === 'sand'
-      ? { normalStrength: 1.55, roughBase: 0.9, roughAmp: 0.14, metalness: 0.02, env: 0.65, scale: 0.95 }
-      : style === 'stone'
-        ? { normalStrength: 1.45, roughBase: 0.86, roughAmp: 0.2, metalness: 0.03, env: 0.75, scale: 0.9 }
-        : style === 'slab'
-          ? { normalStrength: 1.2, roughBase: 0.72, roughAmp: 0.28, metalness: 0.06, env: 0.9, scale: 0.85 }
-          : style === 'metal'
-            ? {
-                normalStrength: 0.85,
-                roughBase: 0.36,
-                roughAmp: 0.24,
-                metalness: 0.76,
-                env: 1.25,
-                scale: 0.6,
-              }
-            : {
-                normalStrength: 0.95,
-                roughBase: 0.52,
-                roughAmp: 0.32,
-                metalness: 0.34,
-                env: 1.05,
-                scale: 0.72,
-              }
 
   const { normalMap, roughnessMap } = buildNormalAndRoughness(
     height,
@@ -509,9 +554,30 @@ export function surface(color: number, style: 'sand' | 'stone' | 'paint' | 'slab
     cfg.normalStrength,
     cfg.roughBase,
     cfg.roughAmp,
-    u,
-    v,
+    1,
+    1,
   )
+
+  const entry = { map, normalMap, roughnessMap }
+  surfaceBaseCache.set(style, entry)
+  return entry
+}
+
+export function surface(color: number, style: SurfaceStyle, u = 1, v = 1) {
+  const cfg = SURFACE_CFG[style]
+  const base = getSurfaceBase(style)
+
+  const map = base.map.clone()
+  map.repeat.set(u, v)
+  map.needsUpdate = true
+
+  const normalMap = base.normalMap.clone()
+  normalMap.repeat.set(u, v)
+  normalMap.needsUpdate = true
+
+  const roughnessMap = base.roughnessMap.clone()
+  roughnessMap.repeat.set(u, v)
+  roughnessMap.needsUpdate = true
 
   return new T.MeshStandardMaterial({
     map,
@@ -611,6 +677,8 @@ export function decal(
   return m
 }
 
+const labelMats = new Map<string, T.MeshStandardMaterial>()
+
 export function label(
   parent: T.Object3D,
   text: string,
@@ -621,31 +689,29 @@ export function label(
   w: number,
   h: number,
 ) {
-  const map = texture(512, 256, (c) => {
-    c.font = '900 240px "Barlow Condensed", sans-serif'
-    c.fillStyle = color
-    c.textAlign = 'center'
-    c.scale(490 / c.measureText(text).width, 1.38)
-    c.fillText(text, (c.measureText(text).width * 256) / 490, 176)
-    c.globalCompositeOperation = 'destination-out'
-    for (let i = 0; i < 2400; i++) c.fillRect(rng() * 512, rng() * 256, rng() * 4, rng() * 3)
-  })
-  return decal(
-    parent,
-    new T.MeshStandardMaterial({
+  const key = `${text}\0${color}`
+  let mat = labelMats.get(key)
+  if (!mat) {
+    const map = texture(512, 256, (c) => {
+      c.font = '900 240px "Barlow Condensed", sans-serif'
+      c.fillStyle = color
+      c.textAlign = 'center'
+      c.scale(490 / c.measureText(text).width, 1.38)
+      c.fillText(text, (c.measureText(text).width * 256) / 490, 176)
+      c.globalCompositeOperation = 'destination-out'
+      for (let i = 0; i < 2400; i++) c.fillRect(rng() * 512, rng() * 256, rng() * 4, rng() * 3)
+    })
+    mat = new T.MeshStandardMaterial({
       map,
       alphaTest: 0.4,
       roughness: 0.85,
       metalness: 0.04,
       polygonOffset: true,
       polygonOffsetFactor: -1,
-    }),
-    x,
-    y,
-    z,
-    w,
-    h,
-  )
+    })
+    labelMats.set(key, mat)
+  }
+  return decal(parent, mat, x, y, z, w, h)
 }
 
 const contact = new T.MeshBasicMaterial({

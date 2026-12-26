@@ -238,6 +238,7 @@ export class Effects {
   private decalGlowAttr: T.InstancedBufferAttribute
   private decalStates: WorldDecalState[] = []
   private propDecals: PropDecalEntry[] = []
+  private propCooledMat: T.MeshStandardMaterial | null = null
   private cube = new T.BoxGeometry(1, 1, 1)
   private casingGeo = new T.CylinderGeometry(0.011, 0.011, 0.048, 8)
   private debrisGeo = new T.DodecahedronGeometry(0.036, 0)
@@ -657,6 +658,28 @@ export class Effects {
       tint: 0xffffff,
       glow: thermal ? { startColor: 0xff9a24, midColor: 0xd83408, intensity: 2.2, duration: 2.4 } : undefined,
     })
+  }
+
+  private getPropCooledMat(): T.MeshStandardMaterial {
+    if (!this.propCooledMat) {
+      this.propCooledMat = new T.MeshStandardMaterial({
+        map: this.atlas.map,
+        normalMap: this.atlas.normalMap,
+        normalScale: new T.Vector2(1.15, 1.15),
+        roughnessMap: this.atlas.roughnessMap,
+        roughness: 1,
+        metalness: 0.25,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        envMapIntensity: 1.1,
+        transparent: true,
+        opacity: 0.97,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+      })
+    }
+    return this.propCooledMat
   }
 
   /**
@@ -1632,8 +1655,14 @@ export class Effects {
       // Cool glowing decals attached directly to moving barrels & crates!
       for (const pd of this.propDecals) {
         if (!pd.glow || !pd.ownedMat) continue
-        if (pd.age >= pd.glow.duration) continue
         pd.age = Math.min(pd.glow.duration, pd.age + dt)
+        if (pd.age >= pd.glow.duration) {
+          pd.mesh.material = this.getPropCooledMat()
+          pd.ownedMat.dispose()
+          pd.ownedMat = undefined
+          pd.glow = undefined
+          continue
+        }
         const t = pd.age / pd.glow.duration
         const cool = (1 - t) * (1 - t)
         _colorA.setHex(pd.glow.startColor)

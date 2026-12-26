@@ -317,3 +317,56 @@ test('pointer lock recovers cleanly after using menu and allows full 360+ degree
   await page.mouse.up()
   expect(errors).toEqual([])
 })
+
+test('UI & input hardening: Defaults clears live combat, wheel deltaY=0 ignored, damage opacity & non-MSAA backbuffer', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+
+  await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
+  await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
+
+  // Enter play
+  await page.mouse.click(683, 384)
+  await expect(page.locator('#hud')).toBeVisible()
+
+  // 1. Default backbuffer has antialias=false (PostFX.sceneTarget handles MSAA) and #damage uses static gradient + opacity
+  const renderChecks = await page.evaluate(() => {
+    const canvas = document.getElementById('viewport') as HTMLCanvasElement
+    const gl = canvas.getContext('webgl2')
+    const damageStyle = getComputedStyle(document.getElementById('damage')!)
+    return {
+      backbufferAntialias: gl?.getContextAttributes()?.antialias ?? null,
+      damageHasGradient: damageStyle.backgroundImage.includes('radial-gradient'),
+      damageIdleOpacity: damageStyle.opacity,
+    }
+  })
+  expect(renderChecks).toEqual({
+    backbufferAntialias: false,
+    damageHasGradient: true,
+    damageIdleOpacity: '0',
+  })
+
+  // 2. Horizontal trackpad swipe (deltaY=0) and pinch-zoom (ctrlKey=true) must NOT swap weapons
+  const beforeWeapon = await page.locator('#gunName').textContent()
+  await page.evaluate(() => {
+    const canvas = document.getElementById('viewport')!
+    canvas.dispatchEvent(new WheelEvent('wheel', { deltaX: 120, deltaY: 0, bubbles: true }))
+    canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, ctrlKey: true, bubbles: true }))
+  })
+  await expect(page.locator('#gunName')).toHaveText(beforeWeapon!)
+
+  // 3. Clicking #defaults while live combat is ENGAGING cleanly tears down hostile mode to PASSIVE
+  await page.keyboard.press('KeyH')
+  await expect(page.locator('#combatLabel')).toHaveText('ENGAGING')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#defaults').click()
+  await page.locator('#resume').click()
+  await expect(page.locator('#combatLabel')).toHaveText('PASSIVE')
+  expect(errors).toEqual([])
+})

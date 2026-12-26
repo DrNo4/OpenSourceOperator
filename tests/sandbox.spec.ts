@@ -1301,10 +1301,11 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
     run(550) // > 9 seconds (past normal 7.5s respawn)
     const respawnedInKeepMode = g.bots[0].anatomy.alive && !g.bots[0].ragdoll
     const keptAsRagdoll = g.corpses.length === 1 && !!g.corpses[0].ragdoll && !g.corpses[0].anatomy.alive
-    // Kill the respawned soldier a second time in KEEP mode -> respawns again & corpses accumulate
-    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    // Kill the respawned soldier a second time in KEEP mode at an unobstructed lane offset
+    // so corpses[1] doesn't pile directly over corpses[0] before testing corpses[0] interactivity
+    g.bots[0].body.setTranslation(new V(2.0, 0.99, 5.3), true)
     run(5)
-    aim(new V(0, 1.37, 5.3))
+    aim(new V(2.0, 1.37, 5.3))
     g.key('Fire')
     run(1)
     g.release()
@@ -3680,4 +3681,333 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
   expect(results.phaserGlowCooled).toBeLessThan(results.phaserGlowStart * 0.45)
   expect(results.crateGlowStart).toBeGreaterThan(2.5)
   expect(results.crateGlowCooled).toBeLessThan(results.crateGlowStart * 0.5)
+})
+
+test('production hardening invariants: ragdoll sleep, cached rigs/surfaces, cooled material reclamation, cover pre-scoring, audio safety & simulation guards', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const artUrl = '/src/art.ts'
+    const soldierUrl = '/src/soldier.ts'
+    const aiUrl = '/src/ai.ts'
+    const audioUrl = '/src/audio.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { group, surface, label }: typeof import('../src/art') = await import(artUrl)
+    const { createSoldierTarget, disposeSoldier }: typeof import('../src/soldier') = await import(soldierUrl)
+    const { findBestCover }: typeof import('../src/ai') = await import(aiUrl)
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+
+    const g = await createSandbox()
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+    }
+    const aim = (pt: InstanceType<typeof V>) => {
+      g.look()
+      const d = pt.clone().sub(g.eye).normalize()
+      g.yaw = Math.atan2(-d.x, -d.z)
+      g.pitch = Math.asin(Math.max(-0.999, Math.min(0.999, d.y)))
+      g.look()
+    }
+
+    // 1. H2: Ragdoll unlocks Rapier sleep, sets sleepSynced, wakes on shot, and recovers from NaN quaternion
+    g.toggleHostile(false)
+    g.settings.corpseDuration = 30
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(4)
+    g.select(1) // K-50
+    run(16)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    let reachedSleep = false
+    for (let i = 0; i < 420; i++) {
+      g.tick()
+      const rag = g.bots[0].ragdoll
+      if (rag && rag.isAsleep() && rag.sleepSynced) {
+        reachedSleep = true
+        break
+      }
+    }
+    const sleepingRag = g.bots[0].ragdoll!
+    const chestBody = sleepingRag.bones.get('chest')!.body
+    const cp = chestBody.translation()
+    g.player.setTranslation(new V(cp.x, 1.35, cp.z + 2.5), true)
+    g.look()
+    run(2)
+    aim(new V(cp.x, cp.y, cp.z))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const wokeOnShot = !sleepingRag.isAsleep() && !sleepingRag.sleepSynced
+    const lv = chestBody.linvel()
+    const shotMovedSleepingCorpse = Math.hypot(lv.x, lv.y, lv.z) > 0.3
+
+    // Inject NaN quaternion into chest bone and verify full recovery
+    chestBody.setRotation({ x: Number.NaN, y: 0, z: 0, w: 1 }, true)
+    run(2)
+    const recT = chestBody.translation()
+    const recR = chestBody.rotation()
+    const recV = chestBody.linvel()
+    const nanQuatRecovered =
+      Number.isFinite(recT.x + recT.y + recT.z) &&
+      Number.isFinite(recR.x + recR.y + recR.z + recR.w) &&
+      recR.x * recR.x + recR.y * recR.y + recR.z * recR.z + recR.w * recR.w > 0.5 &&
+      Number.isFinite(recV.x + recV.y + recV.z)
+
+    // 2. H3: Cached soldier geometries share BufferGeometry across identical (role, variant % 30)
+    const sA = createSoldierTarget('rifleman', 2)
+    const sB = createSoldierTarget('rifleman', 32)
+    const meshA = sA.body.children.find((o) => 'isMesh' in o) as
+      { geometry: { userData: Record<string, unknown> } } | undefined
+    const meshB = sB.body.children.find((o) => 'isMesh' in o) as
+      { geometry: { userData: Record<string, unknown> } } | undefined
+    const soldierGeoShared =
+      !!meshA &&
+      !!meshB &&
+      meshA.geometry === meshB.geometry &&
+      meshA.geometry.userData.shared === true &&
+      sA.vitalOverlay.head.material !== sB.vitalOverlay.head.material
+    disposeSoldier(sA)
+    disposeSoldier(sB)
+
+    // 3. H8: surface() shares texture sources while isolating repeat & safe dispose; label() shares material
+    const matA = surface(0xd95b1e, 'paint', 1, 1)
+    const matB = surface(0x4d5963, 'paint', 2, 3)
+    const surfaceSourceShared =
+      matA.map!.source === matB.map!.source &&
+      matA.normalMap!.source === matB.normalMap!.source &&
+      matA.roughnessMap!.source === matB.roughnessMap!.source &&
+      matA.map!.repeat.x === 1 &&
+      matB.map!.repeat.x === 2 &&
+      matB.map!.repeat.y === 3
+    matA.map!.dispose()
+    matA.normalMap!.dispose()
+    matA.roughnessMap!.dispose()
+    matA.dispose()
+    const surfaceDisposeSafe = !!matB.map!.image && matB.map!.repeat.x === 2
+    matB.map!.dispose()
+    matB.normalMap!.dispose()
+    matB.roughnessMap!.dispose()
+    matB.dispose()
+
+    const lblGroup = group(g.scene)
+    const lbl1 = label(lblGroup, 'OSO  427  06', '#f2e8cf', 0, 0, 0, 1, 0.2)
+    const lbl2 = label(lblGroup, 'OSO  427  06', '#f2e8cf', 1, 0, 0, 1, 0.2)
+    const labelMatShared = lbl1.material === lbl2.material
+    lblGroup.removeFromParent()
+
+    // 4. H5: Simulation invariants (zero/NaN ray guard, prop catch disarms thrown, corpseDuration clamp, ballistics snapshot, rebuildSquad reset)
+    g.reset()
+    const unmutatedDir = new V(0, 0, 0)
+    const zeroRayNull = g.ray(g.eye, unmutatedDir, 10) === null && unmutatedDir.lengthSq() === 0
+    const nanRayNull = g.ray(g.eye, new V(Number.NaN, 0, -1), 10) === null
+    const negLenRayNull = g.ray(g.eye, new V(0, 0, -1), -5) === null
+
+    // Catching a mid-flight prop disarms `thrown`
+    const prop = g.props[0]
+    prop.body.setTranslation(new V(0, 1.35, 11.8), true)
+    prop.body.setLinvel(new V(0, 0, 0), true)
+    g.player.setTranslation(new V(0, 0.93, 14.3), true)
+    run(2)
+    prop.thrown = 1.1
+    const propPos = prop.body.translation()
+    aim(new V(propPos.x, propPos.y, propPos.z))
+    g.key('KeyF')
+    const caughtPropDisarmed = g.held === prop && prop.thrown === 0
+    g.release()
+
+    // Dynamic corpseDuration lowering respects elapsed corpseAge on un-detached dead bot
+    g.reset()
+    g.settings.corpseDuration = 30
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(4)
+    g.select(1)
+    run(16)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(310) // ~5.17s dead (still un-detached since RESPAWN_DELAY is 7.5s)
+    const deadBeforeLower = !g.bots[0].anatomy.alive
+    g.settings.corpseDuration = 4
+    run(3)
+    const expiredImmediatelyOnLower = deadBeforeLower && g.bots[0].anatomy.alive && g.corpses.length === 0
+
+    // Fast 4s corpseDuration respawn preserves lastHit.anatomy dead snapshot during 4.6s ballistics window
+    g.reset()
+    g.settings.corpseDuration = 4
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(4)
+    g.select(1)
+    run(16)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(250) // 4.17s -> bot revived, still inside 4.6s ballistics window
+    const ballisticsSnapshotPreserved =
+      g.bots[0].anatomy.alive && !!g.lastHit?.anatomy && g.lastHit.anatomy.alive === false
+
+    // rebuildSquad resets SquadCoordinator blackboard
+    g.squad.lastSeenTime = 42
+    g.rebuildSquad('mixed')
+    const squadResetOnRebuild = g.squad.lastSeenTime < 0
+
+    // 5. H6: findBestCover pre-scoring prunes worse obstacles before hasLos while preserving preferFlank tall-cover break
+    let prunedCalls = 0
+    const tallCoverChoice = findBestCover(
+      new V(5.2, 0.99, 4.3),
+      new V(0, 1.5, 14.3),
+      new Set<number>(),
+      (from) => {
+        prunedCalls++
+        // Hide checks sit below y=1.42 (return false = hidden); peek checks sit >=1.45 (return true = clear LOS)
+        return from.y >= 1.42
+      },
+      { preferFlank: true, flankSign: 1 },
+    )
+    const coverPreScored = tallCoverChoice !== null && prunedCalls < 18
+
+    // 6. H9: Cooled wound, thermal stump & prop decal swap to shared cooled materials with emissiveIntensity === 0
+    g.reset()
+    g.settings.corpseDuration = 30
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(4)
+    g.select(5) // X-4 Phaser
+    run(16)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    // Also scorch a barrel with phaser and apply thermal stump directly to verify stump reclamation + defaultMat restore
+    const barrel = g.props.find((p) => p.isBarrel)!
+    barrel.body.setTranslation(new V(-2.2, 0.52, 8.5), true)
+    barrel.body.setLinvel(new V(0, 0, 0), true)
+    run(8)
+    const bp = barrel.body.translation()
+    aim(new V(bp.x, bp.y, bp.z))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const stumpMesh = g.bots[1].model.stumps.armR.children.find((o) => 'isMesh' in o) as unknown as {
+      material: { emissiveIntensity: number }
+      userData: { defaultMat: unknown }
+    }
+    const origStumpMat = stumpMesh.userData.defaultMat
+    g.gore.applyThermalStump(g.bots[1].model.stumps.armR, 'thermal')
+    // Run 260 ticks (4.33s > max 3.8s cooling duration)
+    run(260)
+    const goreAny = g.gore as unknown as {
+      wounds: { tracks: { done: boolean; owned: boolean }[] }[]
+      thermalStumps: unknown[]
+    }
+    const fxAny = g.fx as unknown as {
+      propDecals: { ownedMat?: unknown; mesh: { material: { emissiveIntensity: number } } }[]
+    }
+    const woundsCooledReclaimed =
+      goreAny.wounds.length > 0 && goreAny.wounds.every((w) => w.tracks.every((tr) => tr.done && !tr.owned))
+    const stumpCooledReclaimed =
+      goreAny.thermalStumps.length === 0 && stumpMesh.material.emissiveIntensity === 0
+    g.gore.clearWoundsFor(g.bots[1].model.root)
+    const stumpRestoredOnClear = stumpMesh.material === origStumpMat
+    const propDecalCooledReclaimed =
+      fxAny.propDecals.length > 0 &&
+      fxAny.propDecals.every((pd) => pd.ownedMat === undefined && pd.mesh.material.emissiveIntensity === 0)
+
+    // 7. H4: Audio lazy single-variant synthesis & non-finite AudioParam safety
+    const offCtx = new OfflineAudioContext(2, 48000, 48000)
+    const audio = new AudioFX()
+    audio.start(offCtx)
+    const bankAny = (
+      audio as unknown as {
+        bank?: {
+          getSlot: (k: string, c: number, idx: number, s: (v: number) => Float32Array) => AudioBuffer
+        }
+      }
+    ).bank!
+    let synthCalls = 0
+    const origGetSlot = bankAny.getSlot.bind(bankAny)
+    bankAny.getSlot = (k, c, idx, synth) =>
+      origGetSlot(k, c, idx, (v) => {
+        synthCalls++
+        return synth(v)
+      })
+    audio.saberDeflect(new V(0, 1.4, -1), false, false)
+    const builtDeflectCount = synthCalls
+    let audioParamSafe = true
+    try {
+      audio.setListener(new V(Number.NaN, 1, 0), new V(1, 0, 0))
+      audio.updateContinuous(Number.NaN, {
+        active: true,
+        time: Number.NaN,
+        bulletTimeBlend: Number.NaN,
+        saberActive: false,
+        saberMotion: Number.NaN,
+        saberGuard: false,
+      })
+      audio.play(0, -10, -1, Number.NaN, true)
+      audio.play(0, -10, -1, Number.NaN, false)
+      audio.grenadeBeep(true, new V(Number.POSITIVE_INFINITY, 0, 0))
+    } catch {
+      audioParamSafe = false
+    }
+
+    return {
+      reachedSleep,
+      wokeOnShot,
+      shotMovedSleepingCorpse,
+      nanQuatRecovered,
+      soldierGeoShared,
+      surfaceSourceShared,
+      surfaceDisposeSafe,
+      labelMatShared,
+      zeroRayNull,
+      nanRayNull,
+      negLenRayNull,
+      caughtPropDisarmed,
+      expiredImmediatelyOnLower,
+      ballisticsSnapshotPreserved,
+      squadResetOnRebuild,
+      coverPreScored,
+      woundsCooledReclaimed,
+      stumpCooledReclaimed,
+      stumpRestoredOnClear,
+      propDecalCooledReclaimed,
+      builtDeflectCount,
+      audioParamSafe,
+    }
+  })
+
+  expect(results).toEqual({
+    reachedSleep: true,
+    wokeOnShot: true,
+    shotMovedSleepingCorpse: true,
+    nanQuatRecovered: true,
+    soldierGeoShared: true,
+    surfaceSourceShared: true,
+    surfaceDisposeSafe: true,
+    labelMatShared: true,
+    zeroRayNull: true,
+    nanRayNull: true,
+    negLenRayNull: true,
+    caughtPropDisarmed: true,
+    expiredImmediatelyOnLower: true,
+    ballisticsSnapshotPreserved: true,
+    squadResetOnRebuild: true,
+    coverPreScored: true,
+    woundsCooledReclaimed: true,
+    stumpCooledReclaimed: true,
+    stumpRestoredOnClear: true,
+    propDecalCooledReclaimed: true,
+    builtDeflectCount: 1,
+    audioParamSafe: true,
+  })
 })

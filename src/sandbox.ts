@@ -156,6 +156,7 @@ type Prop = {
 export type HitReport = {
   time: number
   bot: Bot
+  anatomy?: AnatomyState
   role: SoldierRole
   label: string
   zone: HitZone
@@ -397,6 +398,11 @@ export class Sandbox {
   private _casingPos = new V()
   private _casingVel = new V()
   private _squadViews: SquadMemberView[] = []
+  private _squadViewPool: SquadMemberView[] = []
+  private _targets: AnatomicalTarget[] = []
+  private _rayDir = new V()
+  private _coverCheckPos = new V()
+  private _laserStart = new V()
   private _botPositions: Vec[] = []
   private _botAlives: boolean[] = []
   private _sepForce = new V()
@@ -604,6 +610,9 @@ export class Sandbox {
     corpse.model.vitalOverlay.heart.visible = false
     corpse.model.vitalOverlay.graceRing.visible = false
     this.corpses.push(corpse)
+    if (this.lastHit?.bot === b && !this.lastHit.anatomy) {
+      this.lastHit.anatomy = corpse.anatomy
+    }
 
     const freshModel = createSoldierTarget(b.role, b.slotIndex)
     this.scene.add(freshModel.root)
@@ -629,6 +638,7 @@ export class Sandbox {
     this.settings.squad = preset
     this.lastHit = undefined
     this.matrixSynced.clear()
+    this.squad.reset()
     // Clear in-flight shots, grenades, and debris before removing RigidBodies & disposing shared geometries.
     for (const s of this.shots) s.obj.visible = false
     this.shots.length = 0
@@ -725,6 +735,14 @@ export class Sandbox {
     b.corpsePos.copy(b.home)
     b.corpseGroundY = Math.max(0.016, b.home.y - 0.974)
     b.velocity.setScalar(0)
+    if (this.lastHit?.bot === b && !this.lastHit.anatomy) {
+      this.lastHit.anatomy = {
+        ...b.anatomy,
+        limbs: { ...b.anatomy.limbs },
+        severed: { ...b.anatomy.severed },
+        clotFlash: 0,
+      }
+    }
     resetAnatomy(b.anatomy)
     resetBotAI(b.ai, b.role, b.phase)
     const ref = this.eye.lengthSq() > 1e-4 ? this.eye : spawn
@@ -898,15 +916,28 @@ export class Sandbox {
     this.fireLatch = false
   }
 
-  ray(pos: Vec, dir: Vec, len: number, ignore = this.player) {
+  private prepareRay(pos: Vec, dir: Vec, len: number): boolean {
+    if (!Number.isFinite(len) || len <= 0) return false
+    if (!Number.isFinite(pos.x + pos.y + pos.z) || !Number.isFinite(dir.x + dir.y + dir.z)) return false
+    const lenSq = dir.lengthSq()
+    if (lenSq < 1e-12) return false
     this.queryRay.origin = pos
-    this.queryRay.dir = dir
+    if (Math.abs(lenSq - 1) > 1e-4) {
+      this._rayDir.copy(dir).divideScalar(Math.sqrt(lenSq))
+      this.queryRay.dir = this._rayDir
+    } else {
+      this.queryRay.dir = dir
+    }
+    return true
+  }
+
+  ray(pos: Vec, dir: Vec, len: number, ignore = this.player) {
+    if (!this.prepareRay(pos, dir, len)) return null
     return this.world.castRay(this.queryRay, len, true, undefined, QUERY_NO_RAGDOLL, undefined, ignore)
   }
 
   private rayNormal(pos: Vec, dir: Vec, len: number, ignore = this.player) {
-    this.queryRay.origin = pos
-    this.queryRay.dir = dir
+    if (!this.prepareRay(pos, dir, len)) return null
     return this.world.castRayAndGetNormal(
       this.queryRay,
       len,
@@ -920,8 +951,7 @@ export class Sandbox {
 
   private rayEnvironment(pos: Vec, dir: Vec, len: number) {
     // Player and bots are the only kinematic bodies; exclude ragdoll bones so anatomical OBBs handle corpse hits.
-    this.queryRay.origin = pos
-    this.queryRay.dir = dir
+    if (!this.prepareRay(pos, dir, len)) return null
     return this.world.castRayAndGetNormal(
       this.queryRay,
       len,
@@ -929,6 +959,42 @@ export class Sandbox {
       R.QueryFilterFlags.EXCLUDE_KINEMATIC,
       QUERY_NO_RAGDOLL,
     )
+  }
+
+  private rayEnvironmentHit(pos: Vec, dir: Vec, len: number) {
+    if (!this.prepareRay(pos, dir, len)) return null
+    return this.world.castRay(
+      this.queryRay,
+      len,
+      true,
+      R.QueryFilterFlags.EXCLUDE_KINEMATIC,
+      QUERY_NO_RAGDOLL,
+    )
+  }
+
+  private collectTargets(): AnatomicalTarget[] {
+    const out = this._targets
+    out.length = 0
+    for (let i = 0; i < this.bots.length; i++) out.push(this.bots[i])
+    for (let i = 0; i < this.corpses.length; i++) out.push(this.corpses[i])
+    return out
+  }
+
+  private syncTargetForRaycast(t: AnatomicalTarget) {
+    if (this.matrixSynced.has(t)) return
+    if (t.anatomy.alive && 'body' in t) {
+      this.syncBotPose(t, this._syncPos.copy(t.body.translation()), true)
+    } else if (t.ragdoll) {
+      if (!t.ragdoll.sleepSynced || !t.ragdoll.isAsleep()) {
+        t.ragdoll.syncToRig(t.model, 1, true)
+        t.ragdoll.getCenter(t.corpsePos)
+      } else {
+        t.model.root.updateMatrixWorld(true)
+      }
+    } else {
+      t.model.root.updateMatrixWorld(true)
+    }
+    this.matrixSynced.add(t)
   }
 
   private aimDirection() {
@@ -1212,6 +1278,7 @@ export class Sandbox {
       const hit = this.ray(this.eye, this.aimDirection(), 4.7)
       this.held = this.props.find((p) => p.body === hit?.collider.parent())
       if (this.held) {
+        this.held.thrown = 0
         this.fx.audio.propFoley('grab', vec(this.held.body.translation()))
         if (this.kit === SABER_KIT && this.saberDeploy > 0.1) {
           this.saberDeploy = 0
@@ -1299,7 +1366,11 @@ export class Sandbox {
       v.y = 0
     }
     if (v.y > 0 && actual.y < delta.y * 0.5) v.y = 0
-    if (dest.y < -4 || Math.max(Math.abs(dest.x), Math.abs(dest.z)) > 23) {
+    if (
+      !Number.isFinite(dest.x + dest.y + dest.z) ||
+      dest.y < -4 ||
+      Math.max(Math.abs(dest.x), Math.abs(dest.z)) > 23
+    ) {
       this.effectsReset()
       return true
     }
@@ -2566,16 +2637,7 @@ export class Sandbox {
     const right = new V(1, 0, 0).applyQuaternion(this.camera.quaternion)
     const camUp = new V(0, 1, 0).applyQuaternion(this.camera.quaternion)
 
-    // Snap local bot & detached-corpse poses to exact physics positions (world matrices update lazily per broadphase match)
-    for (const b of this.bots) {
-      this.syncBotPose(b, this._syncPos.copy(b.body.translation()), false)
-    }
-    for (const c of this.corpses) {
-      if (c.ragdoll) {
-        c.ragdoll.syncToRig(c.model, 1, false)
-        c.ragdoll.getCenter(c.corpsePos)
-      }
-    }
+    // Bot poses & world matrices sync lazily per broadphase match in syncTargetForRaycast()
     this.matrixSynced.clear()
 
     this.fx.audio.gunshot(gun.id, { ammoLeft: this.mags[this.kit], magSize: gun.magSize })
@@ -2638,7 +2700,7 @@ export class Sandbox {
 
       // Collect EVERY soldier (living or ragdoll) skewered along the beam up to the wall/prop backstop!
       const pierced: { target: AnatomicalTarget; hit: NonNullable<ReturnType<typeof raycastAnatomy>> }[] = []
-      const targets: AnatomicalTarget[] = [...this.bots, ...this.corpses]
+      const targets = this.collectTargets()
       for (const t of targets) {
         const alive = t.anatomy.alive && 'body' in t
         if (alive) this._fireToBot.copy(t.body.translation())
@@ -2650,10 +2712,7 @@ export class Sandbox {
         const perpSq = this._fireToBot.lengthSq() - proj * proj
         if (perpSq > (alive ? 1.85 : 4.4)) continue
 
-        if (!this.matrixSynced.has(t)) {
-          t.model.root.updateMatrixWorld(true)
-          this.matrixSynced.add(t)
-        }
+        this.syncTargetForRaycast(t)
         const hit = raycastAnatomy(
           this.eye,
           dir,
@@ -2739,7 +2798,7 @@ export class Sandbox {
       extraPoints: { point: Vec; normal: Vec }[]
     }
     const shotgunHits = new Map<AnatomicalTarget, Map<HitZone, ShotgunZoneAccum>>()
-    const targets: AnatomicalTarget[] = [...this.bots, ...this.corpses]
+    const targets = this.collectTargets()
 
     for (let p = 0; p < gun.pellets; p++) {
       const dir = baseDir.clone()
@@ -2793,10 +2852,7 @@ export class Sandbox {
         const perpSq = this._fireToBot.lengthSq() - proj * proj
         if (perpSq > (alive ? 1.85 : 4.4)) continue
 
-        if (!this.matrixSynced.has(t)) {
-          t.model.root.updateMatrixWorld(true)
-          this.matrixSynced.add(t)
-        }
+        this.syncTargetForRaycast(t)
 
         const hit = raycastAnatomy(
           this.eye,
@@ -3086,8 +3142,9 @@ export class Sandbox {
       if ('anatomy' in item && !item.anatomy.alive) {
         if (item.ragdoll) {
           const center = item.ragdoll.getCenter(new V())
-          if (center.distanceTo(pos) <= radius) {
-            const unit = center.clone().sub(pos).normalize()
+          const dSq = center.distanceToSquared(pos)
+          if (dSq <= radius * radius) {
+            const unit = dSq > 1e-10 ? center.clone().sub(pos).divideScalar(Math.sqrt(dSq)) : this.forward
             if (!opts.cone || unit.dot(this.forward) >= 0.44) {
               item.ragdoll.applyBlastImpulse(pos, radius, power * 0.72)
               this.fx.burst(center, opts.color ?? 0xffd461, 8, 4)
@@ -3101,10 +3158,10 @@ export class Sandbox {
       const d = center.clone().sub(pos)
       const distance = d.length()
       if (distance > radius) continue
-      const unit = d.clone().normalize()
+      const unit = distance > 1e-5 ? d.clone().divideScalar(distance) : this.forward.clone()
       if (opts.cone && unit.dot(this.forward) < 0.44) continue
       const start = pos.clone().addScaledVector(unit, 0.04)
-      const hit = this.rayNormal(start, unit, distance)
+      const hit = distance > 1e-5 ? this.rayNormal(start, unit, distance) : null
       if (hit && hit.collider.parent() !== item.body) continue
 
       const push = unit.clone()
@@ -3237,25 +3294,12 @@ export class Sandbox {
       arcPrev.copy(arcCurr)
     }
 
-    for (const b of this.bots) {
-      if (b.anatomy.alive) this.syncBotPose(b, this._syncPos.copy(b.body.translation()), false)
-      else if (b.ragdoll) {
-        b.ragdoll.syncToRig(b.model, 1, false)
-        b.ragdoll.getCenter(b.corpsePos)
-      }
-    }
-    for (const c of this.corpses) {
-      if (c.ragdoll) {
-        c.ragdoll.syncToRig(c.model, 1, false)
-        c.ragdoll.getCenter(c.corpsePos)
-      }
-    }
     this.matrixSynced.clear()
 
     const reach = rush ? 4.4 : beat === 2 ? 3.9 : 3.7
     const hitTargets = new Set<AnatomicalTarget>()
     const hitProps = new Set<Prop>()
-    const targets: AnatomicalTarget[] = [...this.bots, ...this.corpses]
+    const targets = this.collectTargets()
     const envHits: { pt: Vec; n: Vec }[] = []
     let envSurface: SurfaceType = 'concrete'
     let envPropHit = false
@@ -3298,10 +3342,7 @@ export class Sandbox {
         const perpSq = this._fireToBot.lengthSq() - proj * proj
         if (perpSq > (alive ? 1.85 : 4.4)) continue
 
-        if (!this.matrixSynced.has(t)) {
-          t.model.root.updateMatrixWorld(true)
-          this.matrixSynced.add(t)
-        }
+        this.syncTargetForRaycast(t)
 
         const hit = raycastAnatomy(
           this.eye,
@@ -3768,6 +3809,7 @@ export class Sandbox {
       if (dist > 5.0) continue
       const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
       if (intercepted || b.body !== gr.owner) {
+        this.syncBotPose(b, bPos, true)
         const epicenter = dist < (intercepted ? 2.4 : 1.7)
         const lethal = dist < (intercepted ? 3.2 : 2.2)
         const innerBlast = dist < (intercepted ? 3.5 : 2.7)
@@ -3820,7 +3862,7 @@ export class Sandbox {
       const speed = gr.vel.length()
       const stepLen = speed * worldDt
       if (stepLen > 1e-5) {
-        const stepDir = this._projDir.copy(gr.vel).divideScalar(stepLen)
+        const stepDir = this._projDir.copy(gr.vel).divideScalar(speed)
         const hit = this.rayEnvironment(gr.pos, stepDir, stepLen + 0.08)
         if (hit) {
           const n = vec(hit.normal)
@@ -3879,7 +3921,7 @@ export class Sandbox {
     const dist = this._losDir.length()
     if (dist < 1e-4) return true
     this._losDir.divideScalar(dist)
-    return !this.rayEnvironment(from, this._losDir, dist)
+    return !this.rayEnvironmentHit(from, this._losDir, dist)
   }
 
   private buildSquadViews(computeLos: boolean): SquadMemberView[] {
@@ -3912,16 +3954,30 @@ export class Sandbox {
         b.anatomy.severed.armL ||
         b.anatomy.severed.legR ||
         b.anatomy.severed.legL
-      this._squadViews.push({
-        index: i,
-        role: b.role,
-        alive: b.anatomy.alive,
-        pos: this._botPositions[i],
-        hasLos,
-        injured,
-        suppressed: b.ai.suppression,
-        ai: b.ai,
-      })
+      let entry = this._squadViewPool[i]
+      if (!entry) {
+        entry = {
+          index: i,
+          role: b.role,
+          alive: b.anatomy.alive,
+          pos: this._botPositions[i],
+          hasLos,
+          injured,
+          suppressed: b.ai.suppression,
+          ai: b.ai,
+        }
+        this._squadViewPool[i] = entry
+      } else {
+        entry.index = i
+        entry.role = b.role
+        entry.alive = b.anatomy.alive
+        entry.pos = this._botPositions[i]
+        entry.hasLos = hasLos
+        entry.injured = injured
+        entry.suppressed = b.ai.suppression
+        entry.ai = b.ai
+      }
+      this._squadViews.push(entry)
     }
     return this._squadViews
   }
@@ -3961,7 +4017,7 @@ export class Sandbox {
 
     // Dynamic-prop obstacle whisker feeler: steer cleanly around crates/barrels pushed into path!
     this._whiskerPos.set(pos.x, pos.y - 0.25, pos.z)
-    const aheadHit = this.rayEnvironment(this._whiskerPos, this._navDir, Math.min(1.15, dist))
+    const aheadHit = this.rayEnvironmentHit(this._whiskerPos, this._navDir, Math.min(1.15, dist))
     if (aheadHit) {
       const cos55 = 0.5736
       const sin55 = 0.8192
@@ -3970,7 +4026,7 @@ export class Sandbox {
         0,
         this._navDir.x * sin55 + this._navDir.z * cos55,
       )
-      const leftClear = !this.rayEnvironment(this._whiskerPos, this._whiskerDir, 1.25)
+      const leftClear = !this.rayEnvironmentHit(this._whiskerPos, this._whiskerDir, 1.25)
       if (leftClear) {
         this._navDir.copy(this._whiskerDir)
       } else {
@@ -3979,7 +4035,7 @@ export class Sandbox {
           0,
           -this._navDir.x * sin55 + this._navDir.z * cos55,
         )
-        if (!this.rayEnvironment(this._whiskerPos, this._whiskerDir, 1.25)) {
+        if (!this.rayEnvironmentHit(this._whiskerPos, this._whiskerDir, 1.25)) {
           this._navDir.copy(this._whiskerDir)
         }
       }
@@ -4010,36 +4066,42 @@ export class Sandbox {
     const a = t.anatomy
     if (t.ragdoll) {
       t.ragdoll.update(dt)
+      if (t.ragdoll.sleepSynced && t.ragdoll.isAsleep() && t.ragdoll.poolSpawned) return
       t.ragdoll.getCenter(t.corpsePos)
       this._poolProbe.set(t.corpsePos.x, t.corpsePos.y + 0.18, t.corpsePos.z)
-      const shadowHit = this.rayEnvironment(this._poolProbe, this._downVec, 3.2)
-      t.corpseGroundY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.016 : 0.016
-      if ((t.ragdoll.settled || t.ragdoll.age > 1.2) && !t.ragdoll.poolSpawned) {
-        t.ragdoll.poolSpawned = true
-        a.corpsePoolSpawned = true
-        const poolY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.015 : 0.02
-        this.gore.addPool(
-          new V(t.corpsePos.x, poolY, t.corpsePos.z),
-          t.thermalDeath ? 0.95 : 1.38,
-          shadowHit ? vec(shadowHit.normal) : undefined,
-          t.thermalDeath,
-        )
-        if (!a.headIntact) {
-          const neckPt = new V()
-          t.model.stumps.head.updateWorldMatrix(true, false)
-          t.model.stumps.head.getWorldPosition(neckPt)
-          this._poolProbe.set(neckPt.x, neckPt.y + 0.15, neckPt.z)
-          const neckHit = this.rayEnvironment(this._poolProbe, this._downVec, 3.2)
-          const neckY = neckHit ? this._poolProbe.y - neckHit.timeOfImpact + 0.015 : 0.02
+      if (!t.ragdoll.poolSpawned) {
+        const shadowHit = this.rayEnvironment(this._poolProbe, this._downVec, 3.2)
+        t.corpseGroundY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.016 : 0.016
+        if (t.ragdoll.settled || t.ragdoll.age > 1.2) {
+          t.ragdoll.poolSpawned = true
+          a.corpsePoolSpawned = true
+          const poolY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.015 : 0.02
           this.gore.addPool(
-            new V(neckPt.x, neckY, neckPt.z),
-            t.thermalDeath ? 0.65 : 0.92,
-            neckHit ? vec(neckHit.normal) : undefined,
+            new V(t.corpsePos.x, poolY, t.corpsePos.z),
+            t.thermalDeath ? 0.95 : 1.38,
+            shadowHit ? vec(shadowHit.normal) : undefined,
             t.thermalDeath,
           )
+          if (!a.headIntact) {
+            t.ragdoll.syncToRig(t.model, 1, false)
+            const neckPt = new V()
+            t.model.stumps.head.updateWorldMatrix(true, false)
+            t.model.stumps.head.getWorldPosition(neckPt)
+            this._poolProbe.set(neckPt.x, neckPt.y + 0.15, neckPt.z)
+            const neckHit = this.rayEnvironment(this._poolProbe, this._downVec, 3.2)
+            const neckY = neckHit ? this._poolProbe.y - neckHit.timeOfImpact + 0.015 : 0.02
+            this.gore.addPool(
+              new V(neckPt.x, neckY, neckPt.z),
+              t.thermalDeath ? 0.65 : 0.92,
+              neckHit ? vec(neckHit.normal) : undefined,
+              t.thermalDeath,
+            )
+          }
         }
+      } else {
+        const shadowHit = this.rayEnvironmentHit(this._poolProbe, this._downVec, 3.2)
+        t.corpseGroundY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.016 : 0.016
       }
-      t.ragdoll.syncToRig(t.model, 1, false)
     } else if ('body' in t) {
       // Fallback corpse collapse if no ragdoll exists
       if (a.corpseFall < 1) {
@@ -4067,6 +4129,9 @@ export class Sandbox {
 
   private processRagdollImpacts(t: AnatomicalTarget, worldDt: number) {
     if (!t.ragdoll) return
+    const asleep = t.ragdoll.isAsleep()
+    if (t.ragdoll.sleepSynced && asleep) return
+    if (!asleep) t.ragdoll.sleepSynced = false
     this._ragdollImpacts.length = 0
     t.ragdoll.detectImpacts(worldDt, -this.settings.gravity, this._ragdollImpacts)
     let tickBest: RagdollImpactEvent | undefined
@@ -4099,9 +4164,15 @@ export class Sandbox {
     if (tickBest) this.lastRagdollImpact = tickBest
     t.ragdoll.syncToRig(t.model, 1, false)
     t.ragdoll.getCenter(t.corpsePos)
+    if (asleep && t.ragdoll.poolSpawned) {
+      t.ragdoll.capturePrevious()
+      t.shade.position.set(t.corpsePos.x, t.corpseGroundY, t.corpsePos.z)
+      t.shade.visible = t.corpsePos.y - t.corpseGroundY < 1.6
+      t.ragdoll.sleepSynced = true
+    }
   }
 
-  private botTick(b: Bot, botIndex: number, dt: number) {
+  private botTick(b: Bot, botIndex: number, dt: number, prePos: Vec, preLos?: boolean): boolean {
     const a = b.anatomy
     const ai = b.ai
     const flinchDamp = 0.84 ** (dt / step)
@@ -4122,15 +4193,15 @@ export class Sandbox {
       this.updateCorpsePhysics(b, dt)
       b.corpseAge += dt
       const respawnTarget = Math.min(this.settings.corpseDuration, RESPAWN_DELAY)
-      if (b.dead > respawnTarget) b.dead = respawnTarget
-      b.dead -= dt
+      b.dead = Math.min(b.dead - dt, Math.max(0, respawnTarget - b.corpseAge))
       if (b.dead <= 0 && this.settings.respawn && b.home.distanceTo(this.eye) > 2) {
         const keepCorpse =
           this.settings.corpseDuration >= 30 || b.corpseAge + 0.05 < this.settings.corpseDuration
         if (keepCorpse) this.detachCorpse(b)
         this.revive(b)
+        return true
       }
-      return
+      return false
     }
 
     a.stagger = Math.max(0, a.stagger - dt)
@@ -4143,7 +4214,7 @@ export class Sandbox {
     ai.grenadeFollow = Math.max(0, ai.grenadeFollow - dt)
     ai.pathTimer = Math.max(0, ai.pathTimer - dt)
 
-    const pos = this._botPos.copy(b.body.translation())
+    const pos = this._botPos.copy(prePos)
     const drop = stanceDrop(a)
     const to = this._botTo.copy(this.eye).sub(pos)
     const distance = to.length()
@@ -4185,8 +4256,19 @@ export class Sandbox {
         muzzle.y += 0.42 - drop - ai.coverCrouch
         const playerCenter = this._botAim.copy(this.eye)
         playerCenter.y -= 0.22
-        const checkDir = playerCenter.clone().sub(muzzle).normalize()
-        const visible = this.ray(muzzle, checkDir, 35, b.body)?.collider.parent() === this.player
+        let visible: boolean
+        if (preLos !== undefined) {
+          visible = preLos
+        } else {
+          this._losDir.copy(playerCenter).sub(muzzle)
+          const d = this._losDir.length()
+          if (d > 1e-4) {
+            this._losDir.divideScalar(d)
+            visible = this.ray(muzzle, this._losDir, 35, b.body)?.collider.parent() === this.player
+          } else {
+            visible = true
+          }
+        }
         const oneHanded = a.severed.armR
         this._botStrafe.set(dir.z, 0, -dir.x)
         ai.stateTimer -= dt
@@ -4325,14 +4407,18 @@ export class Sandbox {
             ai.laserTarget.lerp(playerCenter, Math.min(1, dt * 6.5))
             this._lookTarget.copy(ai.laserTarget)
             b.model.root.updateMatrixWorld(true)
-            const laserStart = new V()
+            const laserStart = this._laserStart
             if (b.anatomy.weaponHeld) b.model.muzzle.getWorldPosition(laserStart)
             else laserStart.copy(muzzle)
             const lDir = this._losDir.copy(ai.laserTarget).sub(laserStart)
-            const lDist = Math.max(0.5, lDir.length())
-            lDir.divideScalar(lDist)
-            const envBlock = this.rayEnvironment(laserStart, lDir, lDist)
-            this._laserEnd.copy(laserStart).addScaledVector(lDir, envBlock ? envBlock.timeOfImpact : lDist)
+            const rawLen = lDir.length()
+            if (rawLen > 1e-4) {
+              lDir.divideScalar(rawLen)
+              const envBlock = this.rayEnvironmentHit(laserStart, lDir, rawLen)
+              this._laserEnd.copy(laserStart).addScaledVector(lDir, envBlock ? envBlock.timeOfImpact : rawLen)
+            } else {
+              this._laserEnd.copy(ai.laserTarget)
+            }
             this.fx.showLaser(laserStart, this._laserEnd, prog)
             if ((prevProg < 0.25 && prog >= 0.25) || (prevProg < 0.72 && prog >= 0.72)) {
               this.fx.laserWarning(prog, laserStart)
@@ -4468,7 +4554,10 @@ export class Sandbox {
             ai.callTag = 'COVER'
             if (ai.coverLow) wantCrouch = 0.96
             else wantCrouch = 0.24
-            const exposed = this.hasEnvLos(new V(pos.x, ai.coverLow ? 0.85 : 1.35, pos.z), this.eye)
+            const exposed = this.hasEnvLos(
+              this._coverCheckPos.set(pos.x, ai.coverLow ? 0.85 : 1.35, pos.z),
+              this.eye,
+            )
             if (exposed || distance < 4.2) {
               ai.state = 'engage'
               ai.coverId = -1
@@ -4707,7 +4796,7 @@ export class Sandbox {
     if (this.controller.computedGrounded()) b.velocity.y = 0
     const mv = this.controller.computedMovement()
     const dest = this._botDest.set(pos.x + mv.x, pos.y + mv.y, pos.z + mv.z)
-    if (dest.y < -4) {
+    if (!Number.isFinite(dest.x + dest.y + dest.z) || dest.y < -4) {
       b.body.setTranslation(b.home, true)
       b.previous.copy(b.home)
       b.velocity.setScalar(0)
@@ -4727,6 +4816,7 @@ export class Sandbox {
     }
 
     this.syncBotPose(b, dest, false)
+    return false
   }
 
   private recordHitIndicator(sourcePos?: Vec, heavy = false) {
@@ -4988,7 +5078,6 @@ export class Sandbox {
 
     this.previous.copy(this.player.translation())
     for (const p of this.props) p.previous.copy(p.body.translation())
-    for (const b of this.bots) b.previous.copy(b.body.translation())
 
     // Keyboard look stays crisp in real time even during Bullet Time
     this.yaw += (+this.keys.has('ArrowLeft') - +this.keys.has('ArrowRight')) * step * 1.92
@@ -5065,10 +5154,15 @@ export class Sandbox {
       this.prevAudioPitch = this.pitch
       this.audioLookInit = true
     }
-    let dYawAudio = this.yaw - this.prevAudioYaw
-    while (dYawAudio > Math.PI) dYawAudio -= Math.PI * 2
-    while (dYawAudio < -Math.PI) dYawAudio += Math.PI * 2
-    const dPitchAudio = this.pitch - this.prevAudioPitch
+    const rawYawAudio = this.yaw - this.prevAudioYaw
+    const TAU = Math.PI * 2
+    const dYawAudio = !Number.isFinite(rawYawAudio)
+      ? 0
+      : rawYawAudio > Math.PI || rawYawAudio < -Math.PI
+        ? ((((rawYawAudio + Math.PI) % TAU) + TAU) % TAU) - Math.PI
+        : rawYawAudio
+    const rawPitchAudio = this.pitch - this.prevAudioPitch
+    const dPitchAudio = Number.isFinite(rawPitchAudio) ? rawPitchAudio : 0
     this.prevAudioYaw = this.yaw
     this.prevAudioPitch = this.pitch
     const lookRate = Math.hypot(dYawAudio / step, dPitchAudio / step)
@@ -5096,12 +5190,17 @@ export class Sandbox {
       if (b.anatomy.alive && b.ai.coverId >= 0) this._claimedCover.add(b.ai.coverId)
     }
     const squadViews = this.buildSquadViews(this.settings.hostile)
+    for (let i = 0; i < this.bots.length; i++) this.bots[i].previous.copy(this._botPositions[i])
     if (this.settings.hostile) {
       const radio = this.squad.update(this.worldTime, worldDt, this.eye, squadViews)
       if (radio) this.fx.radioChirp(radio)
     }
     this.fx.resetLasers()
-    for (let i = 0; i < this.bots.length; i++) this.botTick(this.bots[i], i, worldDt)
+    let anyRevived = false
+    for (let i = 0; i < this.bots.length; i++) {
+      const preLos = this.settings.hostile && !anyRevived ? squadViews[i]?.hasLos : undefined
+      if (this.botTick(this.bots[i], i, worldDt, this._botPositions[i], preLos)) anyRevived = true
+    }
     this.corpseTick(worldDt)
     this.projectiles(worldDt)
     this.updateGrenades(worldDt)
@@ -5119,7 +5218,8 @@ export class Sandbox {
 
     // Thrown heavy props slam into bots with massive kinetic trauma; recover props fallen off the floor
     for (const p of this.props) {
-      if (p.body.translation().y < -4) {
+      const pp = p.body.translation()
+      if (!Number.isFinite(pp.x + pp.y + pp.z) || pp.y < -4) {
         if (this.held === p) this.held = undefined
         p.body.setTranslation(p.home, true)
         p.previous.copy(p.home)
@@ -5129,7 +5229,7 @@ export class Sandbox {
         p.thrown = 0
         continue
       }
-      if (p.thrown <= 0) continue
+      if (p.thrown <= 0 || this.held === p) continue
       p.thrown -= worldDt
       const hit = this.bots.find(
         (b) => b.anatomy.alive && p.body.collider(0).contactCollider(b.collider, 0.06),
@@ -5208,10 +5308,12 @@ export class Sandbox {
         b.shade.position.set(pos.x, 0.016, pos.z)
         b.shade.visible = pos.y < 1.42
       } else if (b.ragdoll) {
-        b.ragdoll.syncToRig(b.model, alpha, false)
-        b.ragdoll.getCenter(b.corpsePos)
-        b.shade.position.set(b.corpsePos.x, b.corpseGroundY, b.corpsePos.z)
-        b.shade.visible = b.corpsePos.y - b.corpseGroundY < 1.6
+        if (!(b.ragdoll.sleepSynced && b.ragdoll.isAsleep())) {
+          b.ragdoll.syncToRig(b.model, alpha, false)
+          b.ragdoll.getCenter(b.corpsePos)
+          b.shade.position.set(b.corpsePos.x, b.corpseGroundY, b.corpsePos.z)
+          b.shade.visible = b.corpsePos.y - b.corpseGroundY < 1.6
+        }
       } else {
         this.syncBotPose(b, b.corpsePos, false)
         b.shade.position.set(b.corpsePos.x, 0.016, b.corpsePos.z)
@@ -5235,10 +5337,12 @@ export class Sandbox {
 
     for (const c of this.corpses) {
       if (c.ragdoll) {
-        c.ragdoll.syncToRig(c.model, alpha, false)
-        c.ragdoll.getCenter(c.corpsePos)
-        c.shade.position.set(c.corpsePos.x, c.corpseGroundY, c.corpsePos.z)
-        c.shade.visible = c.corpsePos.y - c.corpseGroundY < 1.6
+        if (!(c.ragdoll.sleepSynced && c.ragdoll.isAsleep())) {
+          c.ragdoll.syncToRig(c.model, alpha, false)
+          c.ragdoll.getCenter(c.corpsePos)
+          c.shade.position.set(c.corpsePos.x, c.corpseGroundY, c.corpsePos.z)
+          c.shade.visible = c.corpsePos.y - c.corpseGroundY < 1.6
+        }
       } else {
         c.shade.position.set(c.corpsePos.x, 0.016, c.corpsePos.z)
         c.shade.visible = true

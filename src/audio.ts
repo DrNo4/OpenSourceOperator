@@ -6,7 +6,10 @@ import {
   buildDesertAmbienceBuffer,
   buildDesertRangeIR,
   buildSaberHumBuffers,
+  buildSaberHumLayer,
   type SaberCleaveKind,
+  type SaberHumBank,
+  type SaberHumLayer,
   type SaberSwingKind,
   synthAdsRustle,
   synthArc,
@@ -62,6 +65,17 @@ export type ReloadStage = 'magOut' | 'magIn' | 'boltRack'
 export type EnemyRoleAudio = 'rifleman' | 'recon' | 'heavy' | 'medic' | 'marksman' | 'grenadier'
 
 const MAX_VOICES = 52
+const MAX_WORLD_VOICES = 40
+const SABER_HUM_LAYERS: readonly SaberHumLayer[] = ['idle', 'swingLow', 'swingHigh', 'sizzle']
+
+function disconnectNodes(nodes: readonly (AudioNode | undefined)[]) {
+  for (const n of nodes) {
+    if (!n) continue
+    try {
+      n.disconnect()
+    } catch {}
+  }
+}
 
 function makeSoftClipCurve(drive: number, ceiling = 0.985): Float32Array<ArrayBuffer> {
   const n = 1024
@@ -87,12 +101,13 @@ function makeWarmCurve(): Float32Array<ArrayBuffer> {
 
 type SoundBank = {
   get: (key: string, synth: () => Float32Array) => AudioBuffer
+  getSlot: (key: string, count: number, index: number, synth: (v: number) => Float32Array) => AudioBuffer
   getVars: (key: string, count: number, synth: (v: number) => Float32Array) => AudioBuffer[]
 }
 
 function buildBank(ctx: BaseAudioContext): SoundBank {
   const single = new Map<string, AudioBuffer>()
-  const multi = new Map<string, AudioBuffer[]>()
+  const multi = new Map<string, (AudioBuffer | undefined)[]>()
   return {
     get(key, synth) {
       let buf = single.get(key)
@@ -102,13 +117,39 @@ function buildBank(ctx: BaseAudioContext): SoundBank {
       }
       return buf
     },
+    getSlot(key, count, index, synth) {
+      let list = multi.get(key)
+      if (!list) {
+        list = new Array<AudioBuffer | undefined>(count)
+        multi.set(key, list)
+      } else if (list.length < count) {
+        list.length = count
+      }
+      let buf = list[index]
+      if (!buf) {
+        buf = toMonoBuffer(ctx, synth(index))
+        list[index] = buf
+      }
+      return buf
+    },
     getVars(key, count, synth) {
       let list = multi.get(key)
       if (!list) {
-        list = Array.from({ length: count }, (_, i) => toMonoBuffer(ctx, synth(i)))
+        list = new Array<AudioBuffer | undefined>(count)
         multi.set(key, list)
+      } else if (list.length < count) {
+        list.length = count
       }
-      return list
+      const out = new Array<AudioBuffer>(count)
+      for (let i = 0; i < count; i++) {
+        let buf = list[i]
+        if (!buf) {
+          buf = toMonoBuffer(ctx, synth(i))
+          list[i] = buf
+        }
+        out[i] = buf
+      }
+      return out
     },
   }
 }
@@ -139,9 +180,15 @@ export class AudioFX {
   private satCurve?: Float32Array<ArrayBuffer>
 
   // Continuous ambient desert breeze & SmoothSwing Solaris plasma lightsaber hum nodes
+  private windInitTimer = 0
+  private windSrc?: AudioBufferSourceNode
   private windGain?: GainNode
   private windFilter?: BiquadFilterNode
+  private suspendTimer = 0
+  private wantSuspended = false
+  private saberHumBank: Partial<SaberHumBank> = {}
   private saberReady = false
+  private saberOffElapsed = 0
   private saberIdleSrc?: AudioBufferSourceNode
   private saberSwLowSrc?: AudioBufferSourceNode
   private saberSwHighSrc?: AudioBufferSourceNode
@@ -154,11 +201,29 @@ export class AudioFX {
   private saberMasterGain?: GainNode
   private saberSwingDuck?: GainNode
   private saberPanner?: StereoPannerNode
+  private saberRevGain?: GainNode
   private saberSmoothPhase = 0
   private saberSmoothEnergy = 0
   private saberDeflectLastTime = -10
   private saberDeflectStreak = 0
   private heartbeatTimer = 0
+
+  // Dirty-check caches for continuous AudioParam targets (reset to NaN on init/rebuild)
+  private lastMasterGain = NaN
+  private lastBtFilterHz = NaN
+  private lastWindGain = NaN
+  private lastWindFilterHz = NaN
+  private lastSaberMasterGain = NaN
+  private lastSaberIdleGain = NaN
+  private lastSaberSwLowGain = NaN
+  private lastSaberSwHighGain = NaN
+  private lastSaberSizzleGain = NaN
+  private lastSaberIdleRate = NaN
+  private lastSaberSwLowRate = NaN
+  private lastSaberSwHighRate = NaN
+  private lastSaberFilterHz = NaN
+  private lastSaberFilterQ = NaN
+  private lastSaberPan = NaN
 
   // Listener frame for 3D stereo panning, pinna shadowing & air-absorption distance rolloff
   private lx = 0
@@ -173,17 +238,145 @@ export class AudioFX {
   private prevVariant = new Map<string, number>()
   private lastPlayed = new Map<string, number>()
 
+  private clearWindInitTimer() {
+    if (this.windInitTimer) {
+      if (typeof window !== 'undefined') window.clearTimeout(this.windInitTimer)
+      this.windInitTimer = 0
+    }
+  }
+
+  private cancelSuspend() {
+    this.wantSuspended = false
+    if (this.suspendTimer) {
+      if (typeof window !== 'undefined') window.clearTimeout(this.suspendTimer)
+      this.suspendTimer = 0
+    }
+  }
+
   /**
-   * Initialize the audio graph and pre-synthesized physical DSP sample bank.
+   * Schedule suspending a live AudioContext after pause/hide once master fade-out and active tails drain.
+   * Safe no-op on OfflineAudioContext or when already suspended/closed.
+   */
+  public scheduleSuspend() {
+    if (this.offline || typeof window === 'undefined') return
+    const c = this.ctx
+    if (!c || c.state !== 'running' || typeof (c as AudioContext).suspend !== 'function') return
+    this.wantSuspended = true
+    if (this.suspendTimer) return
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const attempt = (delayMs: number) => {
+      this.suspendTimer = window.setTimeout(() => {
+        this.suspendTimer = 0
+        if (!this.wantSuspended || this.ctx !== c || c.state !== 'running') return
+        const elapsedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt
+        if (this.activeVoices > 0 && elapsedMs < 1600) {
+          attempt(150)
+          return
+        }
+        ;(c as AudioContext).suspend().catch(() => {})
+      }, delayMs)
+    }
+    attempt(220)
+  }
+
+  private resetSaberParamCache() {
+    this.lastSaberMasterGain = NaN
+    this.lastSaberIdleGain = NaN
+    this.lastSaberSwLowGain = NaN
+    this.lastSaberSwHighGain = NaN
+    this.lastSaberSizzleGain = NaN
+    this.lastSaberIdleRate = NaN
+    this.lastSaberSwLowRate = NaN
+    this.lastSaberSwHighRate = NaN
+    this.lastSaberFilterHz = NaN
+    this.lastSaberFilterQ = NaN
+    this.lastSaberPan = NaN
+  }
+
+  private resetAllParamCaches() {
+    this.lastMasterGain = NaN
+    this.lastBtFilterHz = NaN
+    this.lastWindGain = NaN
+    this.lastWindFilterHz = NaN
+    this.resetSaberParamCache()
+  }
+
+  private stopContinuousWind() {
+    if (this.windSrc) {
+      try {
+        this.windSrc.stop()
+      } catch {}
+    }
+    disconnectNodes([this.windSrc, this.windFilter, this.windGain])
+    this.windSrc = undefined
+    this.windFilter = undefined
+    this.windGain = undefined
+    this.lastWindGain = NaN
+    this.lastWindFilterHz = NaN
+  }
+
+  private stopSaberContinuous() {
+    const sources = [this.saberIdleSrc, this.saberSwLowSrc, this.saberSwHighSrc, this.saberSizzleSrc]
+    for (const src of sources) {
+      if (!src) continue
+      try {
+        src.stop()
+      } catch {}
+    }
+    disconnectNodes([
+      this.saberIdleSrc,
+      this.saberSwLowSrc,
+      this.saberSwHighSrc,
+      this.saberSizzleSrc,
+      this.saberIdleGain,
+      this.saberSwLowGain,
+      this.saberSwHighGain,
+      this.saberSizzleGain,
+      this.saberFilter,
+      this.saberMasterGain,
+      this.saberSwingDuck,
+      this.saberPanner,
+      this.saberRevGain,
+    ])
+    this.saberIdleSrc = this.saberSwLowSrc = this.saberSwHighSrc = this.saberSizzleSrc = undefined
+    this.saberIdleGain =
+      this.saberSwLowGain =
+      this.saberSwHighGain =
+      this.saberSizzleGain =
+      this.saberMasterGain =
+      this.saberSwingDuck =
+      this.saberRevGain =
+        undefined
+    this.saberFilter = undefined
+    this.saberPanner = undefined
+    this.saberReady = false
+    this.saberOffElapsed = 0
+    this.saberSmoothEnergy = 0
+    this.resetSaberParamCache()
+  }
+
+  /**
+   * Initialize the audio graph and lazy physical DSP sample bank.
    * Accepts an optional injected BaseAudioContext (e.g., OfflineAudioContext for rendering/testing).
    */
   start(injectedCtx?: BaseAudioContext) {
     if (this.unavailable && !injectedCtx) return
-    if (!this.ctx || injectedCtx) {
+    this.cancelSuspend()
+    const needsInit = !this.ctx || !!injectedCtx || (!this.offline && this.ctx.state === 'closed')
+    if (needsInit) {
+      this.clearWindInitTimer()
+      this.stopContinuousWind()
+      this.stopSaberContinuous()
+      this.saberHumBank = {}
+      this.noise = undefined
+      this.pinkNoise = undefined
+      this.resetAllParamCaches()
+
       let c: BaseAudioContext
+      let isOffline = false
       if (injectedCtx) {
         c = injectedCtx
-        this.offline = typeof OfflineAudioContext !== 'undefined' && c instanceof OfflineAudioContext
+        isOffline = typeof OfflineAudioContext !== 'undefined' && c instanceof OfflineAudioContext
       } else {
         if (typeof AudioContext === 'undefined') {
           this.unavailable = true
@@ -191,45 +384,17 @@ export class AudioFX {
         }
         try {
           c = new AudioContext()
-          this.offline = false
+          isOffline = false
         } catch {
           this.unavailable = true
           return
         }
       }
       try {
-        const sr = c.sampleRate
-        const len = Math.floor(sr * 2)
-
-        // Crisp white noise & warm Paul Kellet pink noise buffers (for utility cues + continuous plasma sizzle)
-        const wb = c.createBuffer(1, len, sr)
-        const wd = wb.getChannelData(0)
-        for (let i = 0; i < len; i++) wd[i] = Math.random() * 2 - 1
-
-        const pb = c.createBuffer(1, len, sr)
-        const pd = pb.getChannelData(0)
-        let b0 = 0,
-          b1 = 0,
-          b2 = 0,
-          b3 = 0,
-          b4 = 0,
-          b5 = 0,
-          b6 = 0
-        for (let i = 0; i < len; i++) {
-          const w = Math.random() * 2 - 1
-          b0 = 0.99886 * b0 + w * 0.0555179
-          b1 = 0.99332 * b1 + w * 0.0750759
-          b2 = 0.969 * b2 + w * 0.153852
-          b3 = 0.8665 * b3 + w * 0.3104856
-          b4 = 0.55 * b4 + w * 0.5329522
-          b5 = -0.7616 * b5 - w * 0.016898
-          pd[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11
-          b6 = w * 0.115926
-        }
-
         // --- MASTERING CHAIN: masterMix -> earDuck -> masterComp -> brickwallSoftLimiter -> masterGain -> dest ---
         const master = c.createGain()
-        master.gain.value = this.volume
+        const safeVol = Number.isFinite(this.volume) ? Math.max(0, this.volume) : 0.65
+        master.gain.value = safeVol
 
         const limiter = c.createWaveShaper()
         limiter.curve = makeSoftClipCurve(1.45, 0.985)
@@ -292,8 +457,7 @@ export class AudioFX {
         ambientDuck.connect(btFilter)
 
         this.ctx = c
-        this.noise = wb
-        this.pinkNoise = pb
+        this.offline = isOffline
         this.master = master
         this.earDuck = earDuck
         this.btFilter = btFilter
@@ -304,17 +468,6 @@ export class AudioFX {
         this.ambientDuck = ambientDuck
         this.satCurve = makeSoftClipCurve(3.2, 0.98)
         this.activeVoices = 0
-        this.saberReady = false
-        this.saberIdleSrc = this.saberSwLowSrc = this.saberSwHighSrc = this.saberSizzleSrc = undefined
-        this.saberIdleGain =
-          this.saberSwLowGain =
-          this.saberSwHighGain =
-          this.saberSizzleGain =
-          this.saberMasterGain =
-          this.saberSwingDuck =
-            undefined
-        this.saberFilter = undefined
-        this.saberPanner = undefined
         this.saberSmoothPhase = 0
         this.saberSmoothEnergy = 0
         this.saberDeflectLastTime = -10
@@ -324,27 +477,64 @@ export class AudioFX {
         this.lastPlayed.clear()
         this.bank = buildBank(c)
 
-        if (!this.offline) {
-          this.initContinuousBeds(c, ambientDuck)
+        if (!this.offline && typeof window !== 'undefined') {
+          const ambDest = ambientDuck
+          this.windInitTimer = window.setTimeout(() => {
+            this.windInitTimer = 0
+            if (this.ctx !== c || this.ambientDuck !== ambDest || this.windGain) return
+            if (c.state === 'closed') return
+            try {
+              this.initContinuousBeds(c, ambDest)
+            } catch {}
+          }, 0)
         }
       } catch {
-        this.unavailable = true
+        if (!injectedCtx && !isOffline && 'close' in c) {
+          ;(c as AudioContext).close().catch(() => {})
+        }
+        this.ctx = undefined
+        this.offline = false
+        this.bank = undefined
+        this.master =
+          this.earDuck =
+          this.weaponBus =
+          this.worldBus =
+          this.uiBus =
+          this.reverbSend =
+          this.ambientDuck =
+            undefined
+        this.btFilter = undefined
+        this.activeVoices = 0
         return
       }
     }
-    if (!this.offline && 'resume' in this.ctx) {
+    if (this.ctx && !this.offline && 'resume' in this.ctx) {
       ;(this.ctx as AudioContext).resume().catch(() => {})
     }
   }
 
   private ready(): boolean {
     const c = this.ctx
-    if (!c || !this.bank || this.volume <= 0) return false
+    if (!c || !this.bank || !this.weaponBus || !this.worldBus || !this.uiBus) return false
+    if (!Number.isFinite(this.volume) || this.volume <= 0) return false
     return this.offline || c.state === 'running'
   }
 
+  private hasVoiceHeadroom(bus: 'weapon' | 'world' | 'ui'): boolean {
+    if (this.offline) return true
+    const cap = bus === 'world' ? MAX_WORLD_VOICES : MAX_VOICES
+    return this.activeVoices < cap
+  }
+
+  private safePitchScale(): number {
+    return Number.isFinite(this.pitchScale) && this.pitchScale > 0 ? this.pitchScale : 1
+  }
+
   private now(): number {
-    return (this.ctx?.currentTime ?? 0) + this.timeOffset
+    const base = this.ctx?.currentTime ?? 0
+    const off = Number.isFinite(this.timeOffset) ? this.timeOffset : 0
+    const t = base + off
+    return Number.isFinite(t) && t >= 0 ? t : 0
   }
 
   private canPlay(tag: string, minIntervalSec: number): boolean {
@@ -355,26 +545,76 @@ export class AudioFX {
     return true
   }
 
-  private pickVariant(key: string, variants: readonly AudioBuffer[]): AudioBuffer {
-    if (variants.length <= 1) return variants[0]
-    const last = this.lastVariant.get(key) ?? -1
-    const prev = variants.length >= 4 ? (this.prevVariant.get(key) ?? -1) : -1
-    let idx = Math.floor(Math.random() * variants.length)
+  private pickVariantIndex(historyKey: string, count: number): number {
+    if (count <= 1) return 0
+    const last = this.lastVariant.get(historyKey) ?? -1
+    const prev = count >= 4 ? (this.prevVariant.get(historyKey) ?? -1) : -1
+    let idx = Math.floor(Math.random() * count)
     for (let tries = 0; tries < 6 && (idx === last || idx === prev); tries++) {
-      idx = (idx + 1 + Math.floor(Math.random() * (variants.length - 1))) % variants.length
+      idx = (idx + 1 + Math.floor(Math.random() * (count - 1))) % count
     }
-    if (idx === last) idx = (last + 1) % variants.length
-    this.prevVariant.set(key, last)
-    this.lastVariant.set(key, idx)
-    return variants[idx]
+    if (idx === last) idx = (last + 1) % count
+    this.prevVariant.set(historyKey, last)
+    this.lastVariant.set(historyKey, idx)
+    return idx
+  }
+
+  private pickVar(
+    bankKey: string,
+    count: number,
+    synth: (v: number) => Float32Array,
+    historyKey = bankKey,
+  ): AudioBuffer {
+    const idx = this.pickVariantIndex(historyKey, count)
+    return this.bank!.getSlot(bankKey, count, idx, synth)
+  }
+
+  private getNoiseBuffer(c: BaseAudioContext, pink: boolean): AudioBuffer {
+    if (pink) {
+      if (this.pinkNoise) return this.pinkNoise
+      const sr = c.sampleRate
+      const len = Math.floor(sr * 2)
+      const pb = c.createBuffer(1, len, sr)
+      const pd = pb.getChannelData(0)
+      let b0 = 0,
+        b1 = 0,
+        b2 = 0,
+        b3 = 0,
+        b4 = 0,
+        b5 = 0,
+        b6 = 0
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1
+        b0 = 0.99886 * b0 + w * 0.0555179
+        b1 = 0.99332 * b1 + w * 0.0750759
+        b2 = 0.969 * b2 + w * 0.153852
+        b3 = 0.8665 * b3 + w * 0.3104856
+        b4 = 0.55 * b4 + w * 0.5329522
+        b5 = -0.7616 * b5 - w * 0.016898
+        pd[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11
+        b6 = w * 0.115926
+      }
+      this.pinkNoise = pb
+      return pb
+    }
+    if (this.noise) return this.noise
+    const sr = c.sampleRate
+    const len = Math.floor(sr * 2)
+    const wb = c.createBuffer(1, len, sr)
+    const wd = wb.getChannelData(0)
+    for (let i = 0; i < len; i++) wd[i] = Math.random() * 2 - 1
+    this.noise = wb
+    return wb
   }
 
   /** Brief click-free acoustic ear-ducking & ambience dip on colossal close blasts (.50 BMG, railgun, grenades) */
   private triggerBlastDuck(intensity: number, delay = 0) {
     const c = this.ctx
     if (!c || !this.ambientDuck || !this.earDuck) return
-    const t = this.now() + delay
+    if (!Number.isFinite(intensity) || !Number.isFinite(delay)) return
     const amt = Math.max(0, Math.min(1, intensity))
+    if (amt <= 0) return
+    const t = Math.max(0, this.now() + Math.max(0, delay))
     const amb = this.ambientDuck.gain
     if (typeof amb.cancelAndHoldAtTime === 'function') amb.cancelAndHoldAtTime(t)
     else {
@@ -409,111 +649,186 @@ export class AudioFX {
     const windGain = c.createGain()
     windGain.gain.value = 0
     windSrc.connect(windFilter).connect(windGain).connect(ambDest)
-    windSrc.start()
+    try {
+      windSrc.start()
+    } catch {
+      disconnectNodes([windSrc, windFilter, windGain])
+      return
+    }
+    this.windSrc = windSrc
     this.windGain = windGain
     this.windFilter = windFilter
+    this.lastWindGain = NaN
+    this.lastWindFilterHz = NaN
+  }
+
+  private ensureSaberBus(c: BaseAudioContext): boolean {
+    if (this.saberMasterGain && this.saberFilter && this.saberSwingDuck) return true
+    if (!this.btFilter) return false
+    const created: AudioNode[] = []
+    try {
+      // Dynamic emitter-cavity lowpass filter opening during swings, turns, guard, and flares
+      const sf = c.createBiquadFilter()
+      sf.type = 'lowpass'
+      sf.frequency.value = 640
+      sf.Q.value = 1.65
+      created.push(sf)
+
+      const masterGain = c.createGain()
+      masterGain.gain.value = 0
+      created.push(masterGain)
+
+      // ProffieOS-style hum-ducking node: gently ducks the continuous hum during active attack swings
+      // so ONE single plasma blade morphs smoothly from hum -> Doppler swing -> hum!
+      const swingDuck = c.createGain()
+      swingDuck.gain.value = 1
+      created.push(swingDuck)
+
+      sf.connect(masterGain)
+      masterGain.connect(swingDuck)
+
+      let outNode: AudioNode = swingDuck
+      let panner: StereoPannerNode | undefined
+      if (typeof c.createStereoPanner === 'function') {
+        panner = c.createStereoPanner()
+        panner.pan.value = 0
+        swingDuck.connect(panner)
+        outNode = panner
+        created.push(panner)
+      }
+      outNode.connect(this.btFilter)
+
+      // Subtle canyon ambience send so the plasma hum breathes inside Dustfall Range
+      let rev: GainNode | undefined
+      if (this.reverbSend) {
+        rev = c.createGain()
+        rev.gain.value = 0.14
+        outNode.connect(rev).connect(this.reverbSend)
+        created.push(rev)
+      }
+
+      this.saberFilter = sf
+      this.saberMasterGain = masterGain
+      this.saberSwingDuck = swingDuck
+      this.saberPanner = panner
+      this.saberRevGain = rev
+      this.resetSaberParamCache()
+      return true
+    } catch {
+      disconnectNodes(created)
+      return false
+    }
+  }
+
+  private startSaberLayer(
+    c: BaseAudioContext,
+    layer: SaberHumLayer,
+    buffer: AudioBuffer,
+    startAt: number,
+  ): boolean {
+    if (!this.saberFilter || !this.saberMasterGain) return false
+    const src = c.createBufferSource()
+    src.buffer = buffer
+    src.loop = true
+    const gain = c.createGain()
+    gain.gain.value = 0
+    try {
+      const dest = layer === 'sizzle' ? this.saberMasterGain : this.saberFilter
+      src.connect(gain).connect(dest)
+      src.start(startAt)
+    } catch {
+      disconnectNodes([src, gain])
+      return false
+    }
+    if (layer === 'idle') {
+      this.saberIdleSrc = src
+      this.saberIdleGain = gain
+      this.lastSaberIdleGain = NaN
+      this.lastSaberIdleRate = NaN
+    } else if (layer === 'swingLow') {
+      this.saberSwLowSrc = src
+      this.saberSwLowGain = gain
+      this.lastSaberSwLowGain = NaN
+      this.lastSaberSwLowRate = NaN
+    } else if (layer === 'swingHigh') {
+      this.saberSwHighSrc = src
+      this.saberSwHighGain = gain
+      this.lastSaberSwHighGain = NaN
+      this.lastSaberSwHighRate = NaN
+    } else {
+      this.saberSizzleSrc = src
+      this.saberSizzleGain = gain
+      this.lastSaberSizzleGain = NaN
+    }
+    return true
   }
 
   /**
-   * Lazily initializes the true-stereo 4-layer SmoothSwing Solaris Lightsaber hum engine
-   * on first saber activation (keeps initial startup instant and supports OfflineAudioContext testing!).
+   * Lazily initializes the true-stereo 4-layer SmoothSwing Solaris Lightsaber hum engine.
+   * OfflineAudioContext builds all 4 layers synchronously; live AudioContext stages 1 missing layer
+   * per frame (`idle` -> `swingLow` -> `swingHigh` -> `sizzle`) and caches buffers for instant re-equip.
    */
   private ensureSaberContinuous() {
-    if (this.saberReady) return
     const c = this.ctx
     if (!c || !this.btFilter) return
-    this.saberReady = true
 
-    const humBank = buildSaberHumBuffers(c)
-    const startAt = this.offline ? this.now() : 0
-
-    const idleSrc = c.createBufferSource()
-    idleSrc.buffer = humBank.idle
-    idleSrc.loop = true
-
-    const swLowSrc = c.createBufferSource()
-    swLowSrc.buffer = humBank.swingLow
-    swLowSrc.loop = true
-
-    const swHighSrc = c.createBufferSource()
-    swHighSrc.buffer = humBank.swingHigh
-    swHighSrc.loop = true
-
-    const sizzleSrc = c.createBufferSource()
-    sizzleSrc.buffer = humBank.sizzle
-    sizzleSrc.loop = true
-
-    const idleGain = c.createGain()
-    idleGain.gain.value = 0
-    const swLowGain = c.createGain()
-    swLowGain.gain.value = 0
-    const swHighGain = c.createGain()
-    swHighGain.gain.value = 0
-    const sizzleGain = c.createGain()
-    sizzleGain.gain.value = 0
-
-    // Dynamic emitter-cavity lowpass filter opening during swings, turns, guard, and flares
-    const sf = c.createBiquadFilter()
-    sf.type = 'lowpass'
-    sf.frequency.value = 640
-    sf.Q.value = 1.65
-
-    const masterGain = c.createGain()
-    masterGain.gain.value = 0
-
-    // ProffieOS-style hum-ducking node: gently ducks the continuous hum during active attack swings
-    // so ONE single plasma blade morphs smoothly from hum -> Doppler swing -> hum!
-    const swingDuck = c.createGain()
-    swingDuck.gain.value = 1
-
-    idleSrc.connect(idleGain).connect(sf)
-    swLowSrc.connect(swLowGain).connect(sf)
-    swHighSrc.connect(swHighGain).connect(sf)
-    sf.connect(masterGain)
-    sizzleSrc.connect(sizzleGain).connect(masterGain)
-    masterGain.connect(swingDuck)
-
-    let outNode: AudioNode = swingDuck
-    if (typeof c.createStereoPanner === 'function') {
-      const panner = c.createStereoPanner()
-      panner.pan.value = 0
-      swingDuck.connect(panner)
-      outNode = panner
-      this.saberPanner = panner
-    }
-    outNode.connect(this.btFilter)
-
-    // Subtle canyon ambience send so the plasma hum breathes inside Dustfall Range
-    if (this.reverbSend) {
-      const rev = c.createGain()
-      rev.gain.value = 0.14
-      outNode.connect(rev).connect(this.reverbSend)
+    if (this.offline) {
+      if (this.saberReady) return
+      if (!this.ensureSaberBus(c)) return
+      try {
+        const humBank = buildSaberHumBuffers(c)
+        this.saberHumBank = humBank
+        const startAt = this.now()
+        for (const layer of SABER_HUM_LAYERS) {
+          if (!this.startSaberLayer(c, layer, humBank[layer], startAt)) {
+            this.stopSaberContinuous()
+            return
+          }
+        }
+        this.saberReady = true
+      } catch {
+        this.stopSaberContinuous()
+      }
+      return
     }
 
-    idleSrc.start(startAt)
-    swLowSrc.start(startAt)
-    swHighSrc.start(startAt)
-    sizzleSrc.start(startAt)
+    const nextLayer: SaberHumLayer | null = !this.saberIdleSrc
+      ? 'idle'
+      : !this.saberSwLowSrc
+        ? 'swingLow'
+        : !this.saberSwHighSrc
+          ? 'swingHigh'
+          : !this.saberSizzleSrc
+            ? 'sizzle'
+            : null
+    if (!nextLayer) return
 
-    this.saberIdleSrc = idleSrc
-    this.saberSwLowSrc = swLowSrc
-    this.saberSwHighSrc = swHighSrc
-    this.saberSizzleSrc = sizzleSrc
-    this.saberIdleGain = idleGain
-    this.saberSwLowGain = swLowGain
-    this.saberSwHighGain = swHighGain
-    this.saberSizzleGain = sizzleGain
-    this.saberFilter = sf
-    this.saberMasterGain = masterGain
-    this.saberSwingDuck = swingDuck
+    if (!this.ensureSaberBus(c)) return
+    try {
+      const buf = (this.saberHumBank[nextLayer] ??= buildSaberHumLayer(c, nextLayer))
+      if (!this.startSaberLayer(c, nextLayer, buf, 0)) {
+        if (!this.saberReady) this.stopSaberContinuous()
+        return
+      }
+      this.saberReady = true
+    } catch {
+      if (!this.saberReady) this.stopSaberContinuous()
+    }
   }
 
   setListener(pos: Vec, right: Vec) {
-    this.lx = pos.x
-    this.ly = pos.y
-    this.lz = pos.z
-    this.rx = right.x
-    this.rz = right.z
+    if (Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.z)) {
+      this.lx = pos.x
+      this.ly = pos.y
+      this.lz = pos.z
+    }
+    if (Number.isFinite(right.x) && Number.isFinite(right.z)) {
+      const len = Math.hypot(right.x, right.z)
+      if (len > 1e-6) {
+        this.rx = right.x / len
+        this.rz = right.z / len
+      }
+    }
   }
 
   updateContinuous(
@@ -531,61 +846,93 @@ export class AudioFX {
       saberFlare?: number
     },
   ) {
+    if (opts.active) this.cancelSuspend()
     const c = this.ctx
     if (!c || (!this.offline && c.state !== 'running') || !this.master || !this.btFilter) return
     const now = this.now()
-    const vol = opts.active ? this.volume : 0
-    this.master.gain.setTargetAtTime(vol, now, 0.04)
+    const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0
+    const safeTime = Number.isFinite(opts.time) ? opts.time : 0
+    const safeVol = Number.isFinite(this.volume) ? Math.max(0, this.volume) : 0
+    const vol = opts.active ? safeVol : 0
+    if (!(Math.abs(vol - this.lastMasterGain) <= 1e-4)) {
+      this.lastMasterGain = vol
+      this.master.gain.setTargetAtTime(vol, now, 0.04)
+    }
+
+    if (!this.offline && !opts.active) {
+      this.scheduleSuspend()
+    }
 
     // Smooth cinematic Bullet Time hyper-focus lowpass filter sweep
-    const bt = opts.bulletTimeBlend
+    const bt = Number.isFinite(opts.bulletTimeBlend) ? Math.max(0, Math.min(1, opts.bulletTimeBlend)) : 0
     const targetCutoff = 20000 * Math.pow(760 / 20000, bt)
-    this.btFilter.frequency.setTargetAtTime(targetCutoff, now, 0.05)
+    if (!(Math.abs(targetCutoff - this.lastBtFilterHz) <= 0.5)) {
+      this.lastBtFilterHz = targetCutoff
+      this.btFilter.frequency.setTargetAtTime(targetCutoff, now, 0.05)
+    }
 
     // Arid desert breeze modulated organically with wind gusts (ducks gently during Bullet Time)
     if (this.windGain && this.windFilter) {
-      const gust = 0.5 + 0.5 * Math.sin(opts.time * 0.34) * Math.cos(opts.time * 0.17 + 0.9)
+      const gust = 0.5 + 0.5 * Math.sin(safeTime * 0.34) * Math.cos(safeTime * 0.17 + 0.9)
       const windLevel = opts.active ? (0.022 + gust * 0.024) * (1 - bt * 0.6) : 0
-      this.windGain.gain.setTargetAtTime(windLevel, now, 0.2)
-      this.windFilter.frequency.setTargetAtTime(420 + gust * 520, now, 0.24)
+      const windHz = 420 + gust * 520
+      if (!(Math.abs(windLevel - this.lastWindGain) <= 1e-4)) {
+        this.lastWindGain = windLevel
+        this.windGain.gain.setTargetAtTime(windLevel, now, 0.2)
+      }
+      if (!(Math.abs(windHz - this.lastWindFilterHz) <= 0.5)) {
+        this.lastWindFilterHz = windHz
+        this.windFilter.frequency.setTargetAtTime(windHz, now, 0.24)
+      }
     }
 
     // True-stereo SmoothSwing Solaris Lightsaber plasma hum + organic irrational living drift + deadzoned angular Doppler
     const wantSaber = opts.active && opts.saberActive
-    if (wantSaber && !this.saberReady) {
-      this.ensureSaberContinuous()
+    if (wantSaber) {
+      this.saberOffElapsed = 0
+      if (
+        !this.saberReady ||
+        (!this.offline &&
+          (!this.saberIdleSrc || !this.saberSwLowSrc || !this.saberSwHighSrc || !this.saberSizzleSrc))
+      ) {
+        this.ensureSaberContinuous()
+      }
+    } else if (!this.offline && (this.saberReady || this.saberMasterGain)) {
+      this.saberOffElapsed += safeDt
+      if (this.saberOffElapsed >= 0.28) {
+        this.stopSaberContinuous()
+      }
     }
-    if (
-      this.saberMasterGain &&
-      this.saberIdleGain &&
-      this.saberSwLowGain &&
-      this.saberSwHighGain &&
-      this.saberSizzleGain &&
-      this.saberIdleSrc &&
-      this.saberSwLowSrc &&
-      this.saberSwHighSrc &&
-      this.saberFilter
-    ) {
-      const deploy = Math.max(0, Math.min(1, opts.saberDeploy ?? 1))
-      const angVel = opts.saberAngularVel ?? 0
+
+    if (this.saberMasterGain && this.saberFilter) {
+      const deploy =
+        opts.saberDeploy !== undefined && Number.isFinite(opts.saberDeploy)
+          ? Math.max(0, Math.min(1, opts.saberDeploy))
+          : 1
+      const angVel =
+        opts.saberAngularVel !== undefined && Number.isFinite(opts.saberAngularVel) ? opts.saberAngularVel : 0
       // Subtle deadzone so resting camera never jitters SmoothSwing, then smooth asymmetric rise/release!
       const angEffective = Math.max(0, Math.abs(angVel) - 0.32)
       const angNorm = Math.min(1, angEffective / 3.4)
-      const flare = Math.max(0, Math.min(1, opts.saberFlare ?? 0))
+      const flare =
+        opts.saberFlare !== undefined && Number.isFinite(opts.saberFlare)
+          ? Math.max(0, Math.min(1, opts.saberFlare))
+          : 0
+      const saberMotion = Number.isFinite(opts.saberMotion) ? Math.max(0, opts.saberMotion) : 0
       const guard = opts.saberGuard ? 1 : 0
-      const rawEnergy = Math.min(1, opts.saberMotion * 0.64 + angNorm * 0.94 + flare * 0.32)
+      const rawEnergy = Math.min(1, saberMotion * 0.64 + angNorm * 0.94 + flare * 0.32)
 
       // Fast SmoothSwing swell on blade acceleration, silky decay as the blade settles!
       const rateSmooth = rawEnergy > this.saberSmoothEnergy ? 18 : 6.8
-      this.saberSmoothEnergy += (rawEnergy - this.saberSmoothEnergy) * Math.min(1, dt * rateSmooth)
+      this.saberSmoothEnergy += (rawEnergy - this.saberSmoothEnergy) * Math.min(1, safeDt * rateSmooth)
       const swingEnergy = wantSaber ? this.saberSmoothEnergy : 0
 
       // Irrational-period organic micro-drift so holding the blade still feels alive & NEVER repeats!
-      const tLive = opts.time
-      const pitchDrift = 1 + 0.0045 * Math.sin(tLive * 0.71) * Math.cos(tLive * 1.13 + 0.6)
-      const filterDrift = 42 * Math.sin(tLive * 0.53 + 1.2) + 26 * Math.cos(tLive * 1.37)
+      const pitchDrift = 1 + 0.0045 * Math.sin(safeTime * 0.71) * Math.cos(safeTime * 1.13 + 0.6)
+      const filterDrift = 42 * Math.sin(safeTime * 0.53 + 1.2) + 26 * Math.cos(safeTime * 1.37)
 
-      this.saberSmoothPhase += dt * (1.8 + swingEnergy * 4.8) + angVel * dt * 1.35
+      this.saberSmoothPhase += safeDt * (1.8 + swingEnergy * 4.8) + angVel * safeDt * 1.35
+      if (Math.abs(this.saberSmoothPhase) > 1e6) this.saberSmoothPhase %= Math.PI * 2
       const wHigh = 0.5 + 0.5 * Math.sin(this.saberSmoothPhase)
 
       const masterLvl = wantSaber ? deploy : 0
@@ -596,34 +943,80 @@ export class AudioFX {
       // Whisper-quiet ionized air at idle (zero static fatigue!), swelling dynamically on motion/guard/flare!
       const sizzleLvl = wantSaber ? 0.022 + swingEnergy * 0.068 + guard * 0.045 + flare * 0.11 : 0
 
-      const btPitch = 0.64 + 0.36 * this.pitchScale
-      const idleRate = (1.0 + guard * 0.038 + flare * 0.03 + swingEnergy * 0.042) * pitchDrift * btPitch
+      const btPitch = 0.64 + 0.36 * this.safePitchScale()
+      const idleRate = Math.max(
+        0.4,
+        (1.0 + guard * 0.038 + flare * 0.03 + swingEnergy * 0.042) * pitchDrift * btPitch,
+      )
       const swRate = (0.94 + swingEnergy * 0.24 + guard * 0.035 + flare * 0.035) * pitchDrift * btPitch
+      const swLowRate = Math.max(0.4, swRate * 0.985)
+      const swHighRate = Math.max(0.4, swRate * 1.032)
       const filterHz = Math.max(240, 620 + filterDrift + swingEnergy * 1620 + guard * 360 + flare * 1350)
       const filterQ = 0.98 + swingEnergy * 0.42 + guard * 0.28
 
       const smooth = wantSaber ? 0.045 : 0.035
-      this.saberMasterGain.gain.setTargetAtTime(masterLvl, now, wantSaber ? 0.048 : 0.032)
-      this.saberIdleGain.gain.setTargetAtTime(idleLvl, now, smooth)
-      this.saberSwLowGain.gain.setTargetAtTime(swLowLvl, now, 0.034)
-      this.saberSwHighGain.gain.setTargetAtTime(swHighLvl, now, 0.034)
-      this.saberSizzleGain.gain.setTargetAtTime(sizzleLvl, now, 0.042)
-
-      this.saberIdleSrc.playbackRate.setTargetAtTime(Math.max(0.4, idleRate), now, 0.045)
-      this.saberSwLowSrc.playbackRate.setTargetAtTime(Math.max(0.4, swRate * 0.985), now, 0.034)
-      this.saberSwHighSrc.playbackRate.setTargetAtTime(Math.max(0.4, swRate * 1.032), now, 0.034)
-      this.saberFilter.frequency.setTargetAtTime(filterHz, now, 0.04)
-      this.saberFilter.Q.setTargetAtTime(filterQ, now, 0.05)
-
+      if (!(Math.abs(masterLvl - this.lastSaberMasterGain) <= 1e-4)) {
+        this.lastSaberMasterGain = masterLvl
+        this.saberMasterGain.gain.setTargetAtTime(masterLvl, now, wantSaber ? 0.048 : 0.032)
+      }
+      if (!(Math.abs(filterHz - this.lastSaberFilterHz) <= 0.5)) {
+        this.lastSaberFilterHz = filterHz
+        this.saberFilter.frequency.setTargetAtTime(filterHz, now, 0.04)
+      }
+      if (!(Math.abs(filterQ - this.lastSaberFilterQ) <= 1e-4)) {
+        this.lastSaberFilterQ = filterQ
+        this.saberFilter.Q.setTargetAtTime(filterQ, now, 0.05)
+      }
+      if (this.saberIdleGain && this.saberIdleSrc) {
+        if (!(Math.abs(idleLvl - this.lastSaberIdleGain) <= 1e-4)) {
+          this.lastSaberIdleGain = idleLvl
+          this.saberIdleGain.gain.setTargetAtTime(idleLvl, now, smooth)
+        }
+        if (!(Math.abs(idleRate - this.lastSaberIdleRate) <= 1e-4)) {
+          this.lastSaberIdleRate = idleRate
+          this.saberIdleSrc.playbackRate.setTargetAtTime(idleRate, now, 0.045)
+        }
+      }
+      if (this.saberSwLowGain && this.saberSwLowSrc) {
+        if (!(Math.abs(swLowLvl - this.lastSaberSwLowGain) <= 1e-4)) {
+          this.lastSaberSwLowGain = swLowLvl
+          this.saberSwLowGain.gain.setTargetAtTime(swLowLvl, now, 0.034)
+        }
+        if (!(Math.abs(swLowRate - this.lastSaberSwLowRate) <= 1e-4)) {
+          this.lastSaberSwLowRate = swLowRate
+          this.saberSwLowSrc.playbackRate.setTargetAtTime(swLowRate, now, 0.034)
+        }
+      }
+      if (this.saberSwHighGain && this.saberSwHighSrc) {
+        if (!(Math.abs(swHighLvl - this.lastSaberSwHighGain) <= 1e-4)) {
+          this.lastSaberSwHighGain = swHighLvl
+          this.saberSwHighGain.gain.setTargetAtTime(swHighLvl, now, 0.034)
+        }
+        if (!(Math.abs(swHighRate - this.lastSaberSwHighRate) <= 1e-4)) {
+          this.lastSaberSwHighRate = swHighRate
+          this.saberSwHighSrc.playbackRate.setTargetAtTime(swHighRate, now, 0.034)
+        }
+      }
+      if (this.saberSizzleGain) {
+        if (!(Math.abs(sizzleLvl - this.lastSaberSizzleGain) <= 1e-4)) {
+          this.lastSaberSizzleGain = sizzleLvl
+          this.saberSizzleGain.gain.setTargetAtTime(sizzleLvl, now, 0.042)
+        }
+      }
       if (this.saberPanner) {
-        const pan = wantSaber ? Math.max(-0.42, Math.min(0.42, (opts.saberPanBias ?? 0) * 0.36)) : 0
-        this.saberPanner.pan.setTargetAtTime(pan, now, 0.048)
+        const panBias =
+          opts.saberPanBias !== undefined && Number.isFinite(opts.saberPanBias) ? opts.saberPanBias : 0
+        const pan = wantSaber ? Math.max(-0.42, Math.min(0.42, panBias * 0.36)) : 0
+        if (!(Math.abs(pan - this.lastSaberPan) <= 1e-4)) {
+          this.lastSaberPan = pan
+          this.saberPanner.pan.setTargetAtTime(pan, now, 0.048)
+        }
       }
     }
 
     // Subtle deep Bullet Time focus heartbeat pulse (realistic double lub-dub)
     if (opts.active && bt > 0.45) {
-      this.heartbeatTimer -= dt
+      this.heartbeatTimer -= safeDt
       if (this.heartbeatTimer <= 0) {
         this.heartbeatTimer = 1.08
         this.playRawPulse(64, 34, 0.11, 0.075 * bt, 0)
@@ -637,22 +1030,49 @@ export class AudioFX {
   private playRawPulse(f0: number, f1: number, dur: number, gain: number, delay: number) {
     const c = this.ctx
     if (!c || (!this.offline && c.state !== 'running') || !this.uiBus) return
-    const t = this.now() + delay
+    if (!this.hasVoiceHeadroom('ui')) return
+    if (
+      !Number.isFinite(f0) ||
+      !Number.isFinite(f1) ||
+      !Number.isFinite(dur) ||
+      !Number.isFinite(gain) ||
+      !Number.isFinite(delay) ||
+      dur <= 0 ||
+      gain <= 0
+    ) {
+      return
+    }
+    const t = Math.max(0, this.now() + Math.max(0, delay))
+    const safeDur = Math.max(0.005, dur)
+    const safeF0 = Math.max(18, f0)
+    const safeF1 = Math.max(18, f1)
+    const safeGain = Math.max(0.0002, gain)
     const g = c.createGain()
     g.gain.setValueAtTime(0.0001, t)
-    g.gain.linearRampToValueAtTime(gain, t + 0.015)
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur)
+    g.gain.linearRampToValueAtTime(safeGain, t + Math.min(0.015, safeDur * 0.5))
+    g.gain.exponentialRampToValueAtTime(0.0001, t + safeDur)
     const osc = c.createOscillator()
     osc.type = 'sine'
-    osc.frequency.setValueAtTime(f0, t)
-    osc.frequency.exponentialRampToValueAtTime(f1, t + dur)
+    osc.frequency.setValueAtTime(safeF0, t)
+    osc.frequency.exponentialRampToValueAtTime(safeF1, t + safeDur)
     osc.connect(g).connect(this.uiBus)
     osc.onended = () => {
-      osc.disconnect()
-      g.disconnect()
+      osc.onended = null
+      this.activeVoices = Math.max(0, this.activeVoices - 1)
+      disconnectNodes([osc, g])
     }
-    osc.start(t)
-    osc.stop(t + dur + 0.01)
+    try {
+      osc.start(t)
+      osc.stop(t + safeDur + 0.01)
+    } catch {
+      osc.onended = null
+      try {
+        osc.stop()
+      } catch {}
+      disconnectNodes([osc, g])
+      return
+    }
+    this.activeVoices++
   }
 
   /**
@@ -665,15 +1085,23 @@ export class AudioFX {
    * - Distance-scaled desert canyon reverb wet ratio
    */
   private spatial(pos?: Vec) {
-    if (!pos) {
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) {
       return { pan: 0, atten: 1, airHz: 20000, hpHz: 20, delay: 0, reverb: 0.34, dist: 0 }
     }
     const dx = pos.x - this.lx
     const dy = pos.y - this.ly
     const dz = pos.z - this.lz
     const dist = Math.hypot(dx, dy, dz)
-    if (dist < 0.45) {
-      return { pan: 0, atten: 1, airHz: 20000, hpHz: 20, delay: 0, reverb: 0.3, dist }
+    if (!Number.isFinite(dist) || dist < 0.45) {
+      return {
+        pan: 0,
+        atten: 1,
+        airHz: 20000,
+        hpHz: 20,
+        delay: 0,
+        reverb: 0.3,
+        dist: Number.isFinite(dist) ? dist : 0,
+      }
     }
     const inv = 1 / dist
     const pan = Math.max(-0.92, Math.min(0.92, (dx * this.rx + dz * this.rz) * inv))
@@ -710,15 +1138,32 @@ export class AudioFX {
     },
   ) {
     const c = this.ctx
-    if (!c || !this.ready()) return
-    if (!this.offline && this.activeVoices >= MAX_VOICES) return
-
+    if (!c || !this.ready() || !buffer) return
     const bus = opts.bus ?? 'world'
+    if (!this.hasVoiceHeadroom(bus)) return
+
+    if (!Number.isFinite(opts.gain) || opts.gain <= 0) return
+    const rawDelay = opts.delay ?? 0
+    if (!Number.isFinite(rawDelay)) return
+    const t = Math.max(0, this.now() + Math.max(0, rawDelay))
+    if (!Number.isFinite(t)) return
+
     const dest = bus === 'weapon' ? this.weaponBus! : bus === 'ui' ? this.uiBus! : this.worldBus!
     const useBt = opts.bulletTimePitch ?? bus !== 'ui'
-    const btRate = useBt ? this.pitchScale : 1
-    const rate = Math.max(0.28, Math.min(2.2, (opts.rate ?? 1) * btRate))
-    const t = this.now() + (opts.delay ?? 0)
+    const btRate = useBt ? this.safePitchScale() : 1
+    const rawRate = opts.rate ?? 1
+    if (!Number.isFinite(rawRate) || rawRate <= 0) return
+    const rate = Math.max(0.28, Math.min(2.2, rawRate * btRate))
+    if (!Number.isFinite(rate) || rate <= 0) return
+
+    const pan = opts.pan !== undefined && Number.isFinite(opts.pan) ? Math.max(-1, Math.min(1, opts.pan)) : 0
+    const panEnd =
+      opts.panEnd !== undefined && Number.isFinite(opts.panEnd)
+        ? Math.max(-0.92, Math.min(0.92, opts.panEnd))
+        : undefined
+    const airHz = opts.airHz !== undefined && Number.isFinite(opts.airHz) ? opts.airHz : 20000
+    const hpHz = opts.hpHz !== undefined && Number.isFinite(opts.hpHz) ? opts.hpHz : 20
+    const rev = opts.reverb !== undefined && Number.isFinite(opts.reverb) ? Math.max(0, opts.reverb) : 0
 
     const src = c.createBufferSource()
     src.buffer = buffer
@@ -728,11 +1173,18 @@ export class AudioFX {
     const nodes: AudioNode[] = [src]
 
     // Optional live acoustic body-formant peaking filter for organic per-hit timbral variation
-    if (opts.formantHz && opts.formantGainDb && Math.abs(opts.formantGainDb) > 0.25) {
+    if (
+      opts.formantHz !== undefined &&
+      Number.isFinite(opts.formantHz) &&
+      opts.formantGainDb !== undefined &&
+      Number.isFinite(opts.formantGainDb) &&
+      Math.abs(opts.formantGainDb) > 0.25
+    ) {
       const pk = c.createBiquadFilter()
       pk.type = 'peaking'
       pk.frequency.setValueAtTime(Math.max(120, Math.min(8000, opts.formantHz)), t)
-      pk.Q.value = opts.formantQ ?? 1.35
+      pk.Q.value =
+        opts.formantQ !== undefined && Number.isFinite(opts.formantQ) ? Math.max(0.1, opts.formantQ) : 1.35
       pk.gain.setValueAtTime(opts.formantGainDb, t)
       chain.connect(pk)
       chain = pk
@@ -740,7 +1192,6 @@ export class AudioFX {
     }
 
     // Distance air-absorption lowpass (skipped when wide open)
-    const airHz = opts.airHz ?? 20000
     if (airHz < 17500) {
       const lp = c.createBiquadFilter()
       lp.type = 'lowpass'
@@ -752,11 +1203,10 @@ export class AudioFX {
     }
 
     // Distance proximity highpass (keeps distant explosions/shots tight and realistic)
-    const hpHz = opts.hpHz ?? 20
     if (hpHz > 35) {
       const hp = c.createBiquadFilter()
       hp.type = 'highpass'
-      hp.frequency.setValueAtTime(hpHz, t)
+      hp.frequency.setValueAtTime(Math.min(c.sampleRate * 0.45, hpHz), t)
       hp.Q.value = 0.65
       chain.connect(hp)
       chain = hp
@@ -769,14 +1219,17 @@ export class AudioFX {
     chain = gNode
     nodes.push(gNode)
 
-    const pan = opts.pan ?? 0
-    const hasPanSweep = opts.panEnd !== undefined && Math.abs(opts.panEnd - pan) > 0.02
+    const hasPanSweep = panEnd !== undefined && Math.abs(panEnd - pan) > 0.02
     if ((Math.abs(pan) > 0.015 || hasPanSweep) && typeof c.createStereoPanner === 'function') {
       const pNode = c.createStereoPanner()
       pNode.pan.setValueAtTime(pan, t)
-      if (hasPanSweep) {
-        const sweepDur = Math.max(0.06, (opts.panDur ?? buffer.duration) / rate)
-        pNode.pan.linearRampToValueAtTime(Math.max(-0.92, Math.min(0.92, opts.panEnd!)), t + sweepDur)
+      if (hasPanSweep && panEnd !== undefined) {
+        const rawPanDur =
+          opts.panDur !== undefined && Number.isFinite(opts.panDur) && opts.panDur > 0
+            ? opts.panDur
+            : buffer.duration
+        const sweepDur = Math.max(0.06, rawPanDur / rate)
+        pNode.pan.linearRampToValueAtTime(panEnd, t + sweepDur)
       }
       chain.connect(pNode)
       chain = pNode
@@ -785,7 +1238,6 @@ export class AudioFX {
 
     chain.connect(dest)
 
-    const rev = opts.reverb ?? 0
     if (rev > 0.01 && this.reverbSend && bus !== 'ui') {
       const rSend = c.createGain()
       rSend.gain.setValueAtTime(rev, t)
@@ -794,41 +1246,44 @@ export class AudioFX {
       nodes.push(rSend)
     }
 
-    this.activeVoices++
     src.onended = () => {
       src.onended = null
       this.activeVoices = Math.max(0, this.activeVoices - 1)
-      for (const n of nodes) {
-        try {
-          n.disconnect()
-        } catch {}
-      }
+      disconnectNodes(nodes)
     }
-    src.start(t)
+    try {
+      src.start(t)
+    } catch {
+      src.onended = null
+      disconnectNodes(nodes)
+      return
+    }
+    this.activeVoices++
   }
 
   private route(node: AudioNode, pan: number, reverbAmt: number, raw: boolean) {
     const c = this.ctx!
     const dest = raw ? this.uiBus! : this.worldBus!
+    const safePan = Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : 0
+    const safeRev = Number.isFinite(reverbAmt) ? Math.max(0, reverbAmt) : 0
     let out: AudioNode = node
-    if (Math.abs(pan) > 0.02 && typeof c.createStereoPanner === 'function') {
+    if (Math.abs(safePan) > 0.02 && typeof c.createStereoPanner === 'function') {
       const p = c.createStereoPanner()
-      p.pan.value = pan
+      p.pan.value = safePan
       node.connect(p)
       out = p
     }
     out.connect(dest)
-    if (reverbAmt > 0.01 && this.reverbSend && !raw) {
+    if (safeRev > 0.01 && this.reverbSend && !raw) {
       const send = c.createGain()
-      send.gain.value = reverbAmt
+      send.gain.value = safeRev
       out.connect(send).connect(this.reverbSend)
       return () => {
-        out.disconnect()
-        send.disconnect()
+        disconnectNodes([out, send])
       }
     }
     return () => {
-      out.disconnect()
+      disconnectNodes([out])
     }
   }
 
@@ -848,24 +1303,40 @@ export class AudioFX {
     raw?: boolean
   }) {
     const c = this.ctx
-    if (!c || !this.ready()) return
-    const buf = opts.pink ? this.pinkNoise : this.noise
-    if (!buf) return
-    const p = opts.raw ? 1 : this.pitchScale
-    const dur = opts.raw ? opts.dur : opts.dur / Math.max(0.46, Math.sqrt(p))
-    const t = this.now() + (opts.delay ?? 0)
+    const bus = opts.raw ? 'ui' : 'world'
+    if (!c || !this.ready() || !this.hasVoiceHeadroom(bus)) return
+    if (
+      !Number.isFinite(opts.f0) ||
+      !Number.isFinite(opts.f1) ||
+      !Number.isFinite(opts.dur) ||
+      !Number.isFinite(opts.gain) ||
+      opts.dur <= 0 ||
+      opts.gain <= 0
+    ) {
+      return
+    }
+    const rawDelay = opts.delay ?? 0
+    if (!Number.isFinite(rawDelay)) return
+    const buf = this.getNoiseBuffer(c, !!opts.pink)
+    const p = opts.raw ? 1 : this.safePitchScale()
+    const dur = Math.max(0.005, opts.raw ? opts.dur : opts.dur / Math.max(0.46, Math.sqrt(p)))
+    const t = Math.max(0, this.now() + Math.max(0, rawDelay))
     const src = c.createBufferSource()
     src.buffer = buf
-    const offset = Math.random() * Math.max(0.1, buf.duration - dur - 0.05)
+    const offset = Math.max(
+      0,
+      Math.min(Math.max(0, buf.duration - 0.05), Math.random() * Math.max(0.1, buf.duration - dur - 0.05)),
+    )
 
     const filter = c.createBiquadFilter()
     filter.type = opts.filterType
-    filter.Q.value = opts.q ?? 0.9
+    filter.Q.value = opts.q !== undefined && Number.isFinite(opts.q) ? Math.max(0.1, opts.q) : 0.9
     filter.frequency.setValueAtTime(Math.max(24, opts.f0 * p), t)
     filter.frequency.exponentialRampToValueAtTime(Math.max(24, opts.f1 * p), t + dur)
 
     const env = c.createGain()
-    const atk = opts.attack ?? 0.002
+    const atk =
+      opts.attack !== undefined && Number.isFinite(opts.attack) && opts.attack > 0 ? opts.attack : 0.002
     env.gain.setValueAtTime(0.0001, t)
     env.gain.linearRampToValueAtTime(Math.max(0.0002, opts.gain), t + Math.min(atk, dur * 0.25))
     env.gain.exponentialRampToValueAtTime(0.0001, t + dur)
@@ -879,15 +1350,23 @@ export class AudioFX {
       src.connect(filter).connect(env)
     }
     const cleanupRoute = this.route(env, opts.pan ?? 0, opts.reverb ?? 0, !!opts.raw)
-    src.onended = () => {
-      src.onended = null
-      src.disconnect()
-      filter.disconnect()
-      shaper?.disconnect()
-      env.disconnect()
+    const cleanup = () => {
+      disconnectNodes([src, filter, shaper, env])
       cleanupRoute()
     }
-    src.start(t, offset, dur + 0.02)
+    src.onended = () => {
+      src.onended = null
+      this.activeVoices = Math.max(0, this.activeVoices - 1)
+      cleanup()
+    }
+    try {
+      src.start(t, offset, dur + 0.02)
+    } catch {
+      src.onended = null
+      cleanup()
+      return
+    }
+    this.activeVoices++
   }
 
   private toneLayer(opts: {
@@ -904,17 +1383,31 @@ export class AudioFX {
     raw?: boolean
   }) {
     const c = this.ctx
-    if (!c || !this.ready()) return
-    const p = opts.raw ? 1 : this.pitchScale
-    const dur = opts.raw ? opts.dur : opts.dur / Math.max(0.46, Math.sqrt(p))
-    const t = this.now() + (opts.delay ?? 0)
+    const bus = opts.raw ? 'ui' : 'world'
+    if (!c || !this.ready() || !this.hasVoiceHeadroom(bus)) return
+    if (
+      !Number.isFinite(opts.f0) ||
+      !Number.isFinite(opts.f1) ||
+      !Number.isFinite(opts.dur) ||
+      !Number.isFinite(opts.gain) ||
+      opts.dur <= 0 ||
+      opts.gain <= 0
+    ) {
+      return
+    }
+    const rawDelay = opts.delay ?? 0
+    if (!Number.isFinite(rawDelay)) return
+    const p = opts.raw ? 1 : this.safePitchScale()
+    const dur = Math.max(0.005, opts.raw ? opts.dur : opts.dur / Math.max(0.46, Math.sqrt(p)))
+    const t = Math.max(0, this.now() + Math.max(0, rawDelay))
     const osc = c.createOscillator()
     osc.type = opts.type ?? 'sine'
     osc.frequency.setValueAtTime(Math.max(18, opts.f0 * p), t)
     osc.frequency.exponentialRampToValueAtTime(Math.max(18, opts.f1 * p), t + dur)
 
     const env = c.createGain()
-    const atk = opts.attack ?? 0.002
+    const atk =
+      opts.attack !== undefined && Number.isFinite(opts.attack) && opts.attack > 0 ? opts.attack : 0.002
     env.gain.setValueAtTime(0.0001, t)
     env.gain.linearRampToValueAtTime(Math.max(0.0002, opts.gain), t + Math.min(atk, dur * 0.25))
     env.gain.exponentialRampToValueAtTime(0.0001, t + dur)
@@ -928,15 +1421,27 @@ export class AudioFX {
       osc.connect(env)
     }
     const cleanupRoute = this.route(env, opts.pan ?? 0, opts.reverb ?? 0, !!opts.raw)
-    osc.onended = () => {
-      osc.onended = null
-      osc.disconnect()
-      shaper?.disconnect()
-      env.disconnect()
+    const cleanup = () => {
+      disconnectNodes([osc, shaper, env])
       cleanupRoute()
     }
-    osc.start(t)
-    osc.stop(t + dur + 0.015)
+    osc.onended = () => {
+      osc.onended = null
+      this.activeVoices = Math.max(0, this.activeVoices - 1)
+      cleanup()
+    }
+    try {
+      osc.start(t)
+      osc.stop(t + dur + 0.015)
+    } catch {
+      osc.onended = null
+      try {
+        osc.stop()
+      } catch {}
+      cleanup()
+      return
+    }
+    this.activeVoices++
   }
 
   /** Backward-compatible low-level synth cue kept for external/test compatibility */
@@ -976,17 +1481,16 @@ export class AudioFX {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
     const jit = 0.975 + Math.random() * 0.05
-    const variants =
+    const buf =
       id === 'vx07'
-        ? this.bank.getVars('gun:vx07', 4, (v) => synthVX07(sr, v))
+        ? this.pickVar('gun:vx07', 4, (v) => synthVX07(sr, v))
         : id === 'k50'
-          ? this.bank.getVars('gun:k50', 3, (v) => synthK50(sr, v))
+          ? this.pickVar('gun:k50', 3, (v) => synthK50(sr, v))
           : id === 'sg12'
-            ? this.bank.getVars('gun:sg12', 3, (v) => synthSG12Shot(sr, v))
+            ? this.pickVar('gun:sg12', 3, (v) => synthSG12Shot(sr, v))
             : id === 'm90'
-              ? this.bank.getVars('gun:m90', 3, (v) => synthM90(sr, v))
-              : this.bank.getVars('gun:x4', 4, (v) => synthX4(sr, v))
-    const buf = this.pickVariant(`gun:${id}`, variants)
+              ? this.pickVar('gun:m90', 3, (v) => synthM90(sr, v))
+              : this.pickVar('gun:x4', 4, (v) => synthX4(sr, v), `gun:${id}`)
 
     if (id === 'vx07') {
       this.playBuffer(buf, { gain: 0.78, rate: jit, reverb: 0.56, bus: 'weapon' })
@@ -998,15 +1502,17 @@ export class AudioFX {
       this.playBuffer(buf, { gain: 0.9, rate: jit, reverb: 0.76, bus: 'weapon' })
       this.triggerBlastDuck(0.54)
       // Synced dry gunmetal two-stroke pump-action cycle matching view.ts pumpTimer
-      const pumpDelay = 0.175 / Math.max(0.55, Math.sqrt(this.pitchScale))
-      const pumpVars = this.bank.getVars('sg12:pump', 2, (v) => synthSG12Pump(sr, v))
-      this.playBuffer(this.pickVariant('sg12:pump', pumpVars), {
-        gain: 0.44,
-        rate: 0.97 + Math.random() * 0.06,
-        delay: pumpDelay,
-        reverb: 0.14,
-        bus: 'world',
-      })
+      const pumpDelay = 0.175 / Math.max(0.55, Math.sqrt(this.safePitchScale()))
+      this.playBuffer(
+        this.pickVar('sg12:pump', 2, (v) => synthSG12Pump(sr, v)),
+        {
+          gain: 0.44,
+          rate: 0.97 + Math.random() * 0.06,
+          delay: pumpDelay,
+          reverb: 0.14,
+          bus: 'world',
+        },
+      )
     } else if (id === 'm90') {
       this.playBuffer(buf, { gain: 0.95, rate: jit, reverb: 0.88, bus: 'weapon' })
       this.triggerBlastDuck(0.82)
@@ -1121,8 +1627,7 @@ export class AudioFX {
         ? role
         : 'rifleman'
     const sp = this.spatial(pos)
-    const variants = this.bank.getVars(`enemy:${key}`, 3, (v) => synthEnemyShot(sr, key, v))
-    const buf = this.pickVariant(`enemy:${key}`, variants)
+    const buf = this.pickVar(`enemy:${key}`, 3, (v) => synthEnemyShot(sr, key, v))
     const baseGain =
       key === 'recon'
         ? 0.44
@@ -1152,10 +1657,7 @@ export class AudioFX {
     if (!this.canPlay('whiz', 0.05)) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
-    const buf = this.pickVariant(
-      'whiz',
-      this.bank.getVars('whiz', 3, (v) => synthBulletWhiz(sr, v)),
-    )
+    const buf = this.pickVar('whiz', 3, (v) => synthBulletWhiz(sr, v))
     const intensity = 0.42 + Math.max(0, Math.min(1, closeness)) * 0.46
     this.playBuffer(buf, {
       gain: intensity,
@@ -1176,21 +1678,20 @@ export class AudioFX {
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const scale = Math.min(1.35, 0.58 + power * 0.42)
-    const variants =
+    const buf =
       kind === 'metal'
-        ? this.bank.getVars('imp:metal', 3, (v) => synthImpactMetal(sr, v))
+        ? this.pickVar('imp:metal', 3, (v) => synthImpactMetal(sr, v))
         : kind === 'concrete'
-          ? this.bank.getVars('imp:concrete', 3, (v) => synthImpactConcrete(sr, v))
+          ? this.pickVar('imp:concrete', 3, (v) => synthImpactConcrete(sr, v))
           : kind === 'sand'
-            ? this.bank.getVars('imp:sand', 3, (v) => synthImpactSand(sr, v))
+            ? this.pickVar('imp:sand', 3, (v) => synthImpactSand(sr, v))
             : kind === 'armor'
-              ? this.bank.getVars('imp:armor', 2, (v) => synthImpactArmor(sr, false, v))
+              ? this.pickVar('imp:armor', 2, (v) => synthImpactArmor(sr, false, v))
               : kind === 'armorBreak'
-                ? this.bank.getVars('imp:armorBreak', 2, (v) => synthImpactArmor(sr, true, v))
+                ? this.pickVar('imp:armorBreak', 2, (v) => synthImpactArmor(sr, true, v))
                 : kind === 'thermal'
-                  ? this.bank.getVars('imp:thermal', 3, (v) => synthImpactThermal(sr, v))
-                  : this.bank.getVars('imp:flesh', 3, (v) => synthImpactFlesh(sr, 'hit', v))
-    const buf = this.pickVariant(`imp:${kind}`, variants)
+                  ? this.pickVar('imp:thermal', 3, (v) => synthImpactThermal(sr, v))
+                  : this.pickVar('imp:flesh', 3, (v) => synthImpactFlesh(sr, 'hit', v), `imp:${kind}`)
     const baseGain =
       kind === 'armorBreak'
         ? 0.66
@@ -1224,16 +1725,18 @@ export class AudioFX {
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const key = destroyed ? 'imp:headPop' : 'imp:headshot'
-    const vars = this.bank.getVars(key, 2, (v) => synthImpactFlesh(sr, destroyed ? 'headPop' : 'headshot', v))
-    this.playBuffer(this.pickVariant(key, vars), {
-      gain: (destroyed ? 0.78 : 0.66) * Math.max(0.36, sp.atten),
-      rate: 0.94 + Math.random() * 0.12,
-      delay: sp.delay,
-      pan: sp.pan,
-      airHz: sp.airHz,
-      reverb: sp.reverb * 0.35,
-      bus: 'world',
-    })
+    this.playBuffer(
+      this.pickVar(key, 2, (v) => synthImpactFlesh(sr, destroyed ? 'headPop' : 'headshot', v)),
+      {
+        gain: (destroyed ? 0.78 : 0.66) * Math.max(0.36, sp.atten),
+        rate: 0.94 + Math.random() * 0.12,
+        delay: sp.delay,
+        pan: sp.pan,
+        airHz: sp.airHz,
+        reverb: sp.reverb * 0.35,
+        bus: 'world',
+      },
+    )
   }
 
   /** Realistic lethal heart/sternum vital kill impact (deep thoracic thump + sternum snap) */
@@ -1242,16 +1745,18 @@ export class AudioFX {
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const key = ruptured ? 'imp:sever' : 'imp:vital'
-    const vars = this.bank.getVars(key, 2, (v) => synthImpactFlesh(sr, ruptured ? 'sever' : 'vital', v))
-    this.playBuffer(this.pickVariant(key, vars), {
-      gain: (ruptured ? 0.76 : 0.62) * Math.max(0.36, sp.atten),
-      rate: 0.94 + Math.random() * 0.12,
-      delay: sp.delay,
-      pan: sp.pan,
-      airHz: sp.airHz,
-      reverb: sp.reverb * 0.35,
-      bus: 'world',
-    })
+    this.playBuffer(
+      this.pickVar(key, 2, (v) => synthImpactFlesh(sr, ruptured ? 'sever' : 'vital', v)),
+      {
+        gain: (ruptured ? 0.76 : 0.62) * Math.max(0.36, sp.atten),
+        rate: 0.94 + Math.random() * 0.12,
+        delay: sp.delay,
+        pan: sp.pan,
+        airHz: sp.airHz,
+        reverb: sp.reverb * 0.35,
+        bus: 'world',
+      },
+    )
   }
 
   /** Visceral ballistic limb dismemberment (bone fracture + wet tissue tear) */
@@ -1259,16 +1764,18 @@ export class AudioFX {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
-    const vars = this.bank.getVars('imp:sever', 2, (v) => synthImpactFlesh(sr, 'sever', v))
-    this.playBuffer(this.pickVariant('imp:sever', vars), {
-      gain: 0.74 * Math.max(0.34, sp.atten),
-      rate: 0.92 + Math.random() * 0.16,
-      delay: sp.delay,
-      pan: sp.pan,
-      airHz: sp.airHz,
-      reverb: sp.reverb * 0.35,
-      bus: 'world',
-    })
+    this.playBuffer(
+      this.pickVar('imp:sever', 2, (v) => synthImpactFlesh(sr, 'sever', v)),
+      {
+        gain: 0.74 * Math.max(0.34, sp.atten),
+        rate: 0.92 + Math.random() * 0.16,
+        delay: sp.delay,
+        pan: sp.pan,
+        airHz: sp.airHz,
+        reverb: sp.reverb * 0.35,
+        bus: 'world',
+      },
+    )
   }
 
   // ==========================================================================
@@ -1283,10 +1790,9 @@ export class AudioFX {
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const key = `step:${surface}:${heavy ? 'h' : 'n'}`
-    const list = this.bank.getVars(key, heavy || surface === 'metal' ? 2 : 3, (v) =>
+    const buf = this.pickVar(key, heavy || surface === 'metal' ? 2 : 3, (v) =>
       synthFootstep(sr, surface, heavy, v),
     )
-    const buf = this.pickVariant(key, list)
     const gain = (pos ? 0.34 : 0.28) * (sprint ? 1.32 : 0.88) * (heavy ? 1.25 : 1) * sp.atten
     this.playBuffer(buf, {
       gain,
@@ -1312,15 +1818,20 @@ export class AudioFX {
   jump(surface: SurfaceType, heavy: boolean) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
-    const list = this.bank.getVars(`step:${surface}:n`, surface === 'metal' ? 2 : 3, (v) =>
-      synthFootstep(sr, surface, false, v),
+    this.playBuffer(
+      this.pickVar(
+        `step:${surface}:n`,
+        surface === 'metal' ? 2 : 3,
+        (v) => synthFootstep(sr, surface, false, v),
+        `jmp:${surface}`,
+      ),
+      {
+        gain: heavy ? 0.32 : 0.24,
+        rate: heavy ? 0.85 : 1.12,
+        reverb: 0.1,
+        bus: 'world',
+      },
     )
-    this.playBuffer(this.pickVariant(`jmp:${surface}`, list), {
-      gain: heavy ? 0.32 : 0.24,
-      rate: heavy ? 0.85 : 1.12,
-      reverb: 0.1,
-      bus: 'world',
-    })
     const rustle = this.bank.get('ads:1', () => synthAdsRustle(sr, true))
     this.playBuffer(rustle, {
       gain: 0.14,
@@ -1335,17 +1846,19 @@ export class AudioFX {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
     const s = Math.max(0.25, Math.min(1, strength))
-    const list = this.bank.getVars(`step:${surface}:h`, 2, (v) => synthFootstep(sr, surface, true, v))
-    this.playBuffer(this.pickVariant(`land:${surface}`, list), {
-      gain: (0.34 + s * 0.32) * (heavy ? 1.25 : 1),
-      rate: (heavy ? 0.78 : 0.94) - s * 0.1,
-      reverb: 0.24,
-      bus: 'world',
-    })
+    this.playBuffer(
+      this.pickVar(`step:${surface}:h`, 2, (v) => synthFootstep(sr, surface, true, v), `land:${surface}`),
+      {
+        gain: (0.34 + s * 0.32) * (heavy ? 1.25 : 1),
+        rate: (heavy ? 0.78 : 0.94) - s * 0.1,
+        reverb: 0.24,
+        bus: 'world',
+      },
+    )
     if (s > 0.35 || heavy) {
       const surf = surface === 'sand' ? 'sand' : 'concrete'
-      const thudList = this.bank.getVars(`thud:${surf}`, 2, (v) => synthBodyThud(sr, surf, v))
-      this.playBuffer(thudList[0], {
+      const thud = this.bank.get(`thud:${surf}`, () => synthBodyThud(sr, surf, 0))
+      this.playBuffer(thud, {
         gain: (0.24 + s * 0.34) * (heavy ? 1.3 : 1),
         rate: heavy ? 0.76 : 0.96,
         delay: 0.024,
@@ -1398,10 +1911,9 @@ export class AudioFX {
     if (sp.dist > 14) return
     const surf = surface === 'sand' ? 'sand' : 'concrete'
     const key = `cas:${kind}:${surf}`
-    const vars = this.bank.getVars(key, kind === 'rifle' && surf === 'concrete' ? 3 : 2, (v) =>
+    const buf = this.pickVar(key, kind === 'rifle' && surf === 'concrete' ? 3 : 2, (v) =>
       synthCasing(sr, kind, surf, v),
     )
-    const buf = this.pickVariant(key, vars)
     const baseGain = kind === 'heavy' ? 0.22 : kind === 'shotgun' ? 0.22 : 0.15
     this.playBuffer(buf, {
       gain: baseGain * sp.atten * (surf === 'sand' ? 0.72 : 1),
@@ -1419,17 +1931,19 @@ export class AudioFX {
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const g = Math.max(0.36, sp.atten)
-    const vars = this.bank.getVars('exp', 2, (v) => synthExplosion(sr, v))
-    this.playBuffer(this.pickVariant('exp', vars), {
-      gain: 1.05 * g,
-      rate: 0.96 + Math.random() * 0.08,
-      delay: sp.delay,
-      pan: sp.pan,
-      airHz: sp.airHz,
-      hpHz: Math.min(85, sp.hpHz * 0.45),
-      reverb: Math.min(1.0, 0.78 + sp.dist * 0.015),
-      bus: 'weapon',
-    })
+    this.playBuffer(
+      this.pickVar('exp', 2, (v) => synthExplosion(sr, v)),
+      {
+        gain: 1.05 * g,
+        rate: 0.96 + Math.random() * 0.08,
+        delay: sp.delay,
+        pan: sp.pan,
+        airHz: sp.airHz,
+        hpHz: Math.min(85, sp.hpHz * 0.45),
+        reverb: Math.min(1.0, 0.78 + sp.dist * 0.015),
+        bus: 'weapon',
+      },
+    )
     if (sp.dist < 16) {
       this.triggerBlastDuck(Math.max(0.4, 1 - sp.dist / 16), sp.delay)
     }
@@ -1477,17 +1991,19 @@ export class AudioFX {
     const sp = this.spatial(pos)
     const surf = surface === 'sand' ? 'sand' : 'concrete'
     const key = `gb:${surf}`
-    const vars = this.bank.getVars(key, 2, (v) => synthGrenadeBounce(sr, surf, v))
     const velGain = Math.min(0.55, Math.max(0.14, speed * 0.075))
-    this.playBuffer(this.pickVariant(key, vars), {
-      gain: velGain * sp.atten,
-      rate: 0.92 + Math.random() * 0.16,
-      delay: sp.delay,
-      pan: sp.pan,
-      airHz: sp.airHz,
-      reverb: sp.reverb * 0.32,
-      bus: 'world',
-    })
+    this.playBuffer(
+      this.pickVar(key, 2, (v) => synthGrenadeBounce(sr, surf, v)),
+      {
+        gain: velGain * sp.atten,
+        rate: 0.92 + Math.random() * 0.16,
+        delay: sp.delay,
+        pan: sp.pan,
+        airHz: sp.airHz,
+        reverb: sp.reverb * 0.32,
+        bus: 'world',
+      },
+    )
   }
 
   /** Spatialized proximity-fuse grenade warning pip */
@@ -1530,20 +2046,22 @@ export class AudioFX {
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const key = `bimp:${surface}:${kind}`
-    const vars = this.bank.getVars(key, 2, (v) => synthBodyImpact(sr, surface, kind, v))
     const scale = Math.min(1.4, Math.max(0.18, intensity)) * (heavy ? 1.18 : 1)
     const baseGain = kind === 'heavy' ? 0.56 : kind === 'head' ? 0.42 : 0.34
     const revMul = kind === 'heavy' && surface === 'metal' ? 0.65 : kind === 'heavy' ? 0.34 : 0.24
-    this.playBuffer(this.pickVariant(key, vars), {
-      gain: baseGain * scale * sp.atten,
-      rate: (heavy ? 0.88 : 0.96) + (Math.random() - 0.5) * 0.14,
-      delay: sp.delay,
-      pan: sp.pan,
-      airHz: sp.airHz,
-      hpHz: sp.hpHz,
-      reverb: sp.reverb * revMul,
-      bus: 'world',
-    })
+    this.playBuffer(
+      this.pickVar(key, 2, (v) => synthBodyImpact(sr, surface, kind, v)),
+      {
+        gain: baseGain * scale * sp.atten,
+        rate: (heavy ? 0.88 : 0.96) + (Math.random() - 0.5) * 0.14,
+        delay: sp.delay,
+        pan: sp.pan,
+        airHz: sp.airHz,
+        hpHz: sp.hpHz,
+        reverb: sp.reverb * revMul,
+        bus: 'world',
+      },
+    )
   }
 
   /** Heavy ragdoll body & plate-carrier ground collapse thud */
@@ -1596,32 +2114,36 @@ export class AudioFX {
   saberIgnite() {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
-    const vars = this.bank.getVars('saber:ign', 4, (v) => synthSaberIgnite(sr, v))
-    this.playBuffer(this.pickVariant('saber:ign', vars), {
-      gain: 0.72,
-      rate: 0.965 + Math.random() * 0.07,
-      formantHz: 520 + Math.random() * 680,
-      formantGainDb: (Math.random() - 0.5) * 4.5,
-      reverb: 0.4,
-      bus: 'weapon',
-      bulletTimePitch: false,
-    })
+    this.playBuffer(
+      this.pickVar('saber:ign', 4, (v) => synthSaberIgnite(sr, v)),
+      {
+        gain: 0.72,
+        rate: 0.965 + Math.random() * 0.07,
+        formantHz: 520 + Math.random() * 680,
+        formantGainDb: (Math.random() - 0.5) * 4.5,
+        reverb: 0.4,
+        bus: 'weapon',
+        bulletTimePitch: false,
+      },
+    )
   }
 
   /** Iconic Solaris Lightsaber magnetic-collapse retraction / extinguish */
   saberRetract() {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
-    const vars = this.bank.getVars('saber:ret', 3, (v) => synthSaberRetract(sr, v))
-    this.playBuffer(this.pickVariant('saber:ret', vars), {
-      gain: 0.58,
-      rate: 0.96 + Math.random() * 0.08,
-      formantHz: 380 + Math.random() * 440,
-      formantGainDb: (Math.random() - 0.5) * 4,
-      reverb: 0.26,
-      bus: 'weapon',
-      bulletTimePitch: false,
-    })
+    this.playBuffer(
+      this.pickVar('saber:ret', 3, (v) => synthSaberRetract(sr, v)),
+      {
+        gain: 0.58,
+        rate: 0.96 + Math.random() * 0.08,
+        formantHz: 380 + Math.random() * 440,
+        formantGainDb: (Math.random() - 0.5) * 4,
+        reverb: 0.26,
+        bus: 'weapon',
+        bulletTimePitch: false,
+      },
+    )
   }
 
   /**
@@ -1646,14 +2168,13 @@ export class AudioFX {
     }
 
     const varCount = kind === 'flourish' || kind === 'rush' ? 3 : 6
-    const vars = this.bank.getVars(`saber:sw:${kind}`, varCount, (v) => synthSaberSwing(sr, kind, v))
     const dir = opts?.panDir ?? defaultPanDir
     const basePan = kind === 'heavy' ? 0.4 : kind === 'rush' ? 0.25 : kind === 'flourish' ? 0.34 : 0.32
     const panWidth = basePan * (0.85 + Math.random() * 0.3)
     const gain =
       (kind === 'rush' ? 0.72 : kind === 'heavy' ? 0.68 : kind === 'flourish' ? 0.54 : 0.6) *
       (0.92 + Math.random() * 0.14)
-    const buf = this.pickVariant(`saber:sw:${kind}`, vars)
+    const buf = this.pickVar(`saber:sw:${kind}`, varCount, (v) => synthSaberSwing(sr, kind, v))
     // Smoothly duck the continuous hum underneath the swing so ONE living blade morphs seamlessly!
     if (this.saberSwingDuck) {
       const t = this.now()
@@ -1663,7 +2184,7 @@ export class AudioFX {
         duck.cancelScheduledValues(t)
         duck.setValueAtTime(duck.value, t)
       }
-      const swingSec = buf.duration / Math.max(0.4, this.pitchScale)
+      const swingSec = buf.duration / Math.max(0.4, this.safePitchScale())
       duck.linearRampToValueAtTime(0.38, t + 0.045)
       duck.setTargetAtTime(1, t + swingSec * 0.5, 0.14)
     }
@@ -1692,13 +2213,15 @@ export class AudioFX {
     if (!this.canPlay('saberGuard', 0.22)) return
     const sr = this.ctx.sampleRate
     const key = enter ? 'saber:grd1' : 'saber:grd0'
-    const vars = this.bank.getVars(key, 3, (v) => synthSaberGuard(sr, enter, v))
-    this.playBuffer(this.pickVariant(key, vars), {
-      gain: enter ? 0.24 : 0.15,
-      rate: 0.94 + Math.random() * 0.12,
-      reverb: 0.2,
-      bus: 'world',
-    })
+    this.playBuffer(
+      this.pickVar(key, 3, (v) => synthSaberGuard(sr, enter, v)),
+      {
+        gain: enter ? 0.24 : 0.15,
+        rate: 0.94 + Math.random() * 0.12,
+        reverb: 0.2,
+        bus: 'world',
+      },
+    )
   }
 
   /**
@@ -1718,22 +2241,24 @@ export class AudioFX {
     // Gentle rapid-volley attenuation & pitch contour so multi-shot bursts feel organic & non-fatiguing!
     const volleyScale = 1 - this.saberDeflectStreak * 0.032
     const key = `saber:def:${heavy ? 'h' : 'n'}:${perfect ? 'p' : 's'}`
-    const vars = this.bank.getVars(key, 8, (v) => synthSaberDeflect(sr, heavy, perfect, v))
-    this.playBuffer(this.pickVariant(key, vars), {
-      gain:
-        (perfect ? 0.88 : heavy ? 0.82 : 0.72) *
-        volleyScale *
-        (0.93 + Math.random() * 0.14) *
-        Math.max(0.55, sp.atten),
-      rate: 0.86 + Math.random() * 0.28,
-      formantHz: 900 + Math.random() * 1900,
-      formantGainDb: (Math.random() - 0.5) * 7.2,
-      formantQ: 1.3 + Math.random() * 0.8,
-      pan: sp.pan * 0.75 + (Math.random() - 0.5) * 0.12,
-      airHz: sp.airHz,
-      reverb: perfect || heavy ? 0.58 : 0.46,
-      bus: 'weapon',
-    })
+    this.playBuffer(
+      this.pickVar(key, 8, (v) => synthSaberDeflect(sr, heavy, perfect, v)),
+      {
+        gain:
+          (perfect ? 0.88 : heavy ? 0.82 : 0.72) *
+          volleyScale *
+          (0.93 + Math.random() * 0.14) *
+          Math.max(0.55, sp.atten),
+        rate: 0.86 + Math.random() * 0.28,
+        formantHz: 900 + Math.random() * 1900,
+        formantGainDb: (Math.random() - 0.5) * 7.2,
+        formantQ: 1.3 + Math.random() * 0.8,
+        pan: sp.pan * 0.75 + (Math.random() - 0.5) * 0.12,
+        airHz: sp.airHz,
+        reverb: perfect || heavy ? 0.58 : 0.46,
+        bus: 'weapon',
+      },
+    )
     if (heavy || perfect) this.triggerBlastDuck(perfect ? 0.38 : 0.24)
   }
 
@@ -1743,18 +2268,20 @@ export class AudioFX {
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const key = `saber:clv:${kind}`
-    const vars = this.bank.getVars(key, 5, (v) => synthSaberCleave(sr, kind, v))
     const baseGain = kind === 'decap' ? 0.84 : kind === 'armor' ? 0.78 : kind === 'sever' ? 0.78 : 0.68
-    this.playBuffer(this.pickVariant(key, vars), {
-      gain: baseGain * (0.93 + Math.random() * 0.14) * Math.max(0.5, sp.atten),
-      rate: 0.9 + Math.random() * 0.2,
-      formantHz: 650 + Math.random() * 1650,
-      formantGainDb: (Math.random() - 0.5) * 6.5,
-      pan: sp.pan,
-      airHz: sp.airHz,
-      reverb: kind === 'decap' || kind === 'armor' ? 0.5 : 0.38,
-      bus: 'weapon',
-    })
+    this.playBuffer(
+      this.pickVar(key, 5, (v) => synthSaberCleave(sr, kind, v)),
+      {
+        gain: baseGain * (0.93 + Math.random() * 0.14) * Math.max(0.5, sp.atten),
+        rate: 0.9 + Math.random() * 0.2,
+        formantHz: 650 + Math.random() * 1650,
+        formantGainDb: (Math.random() - 0.5) * 6.5,
+        pan: sp.pan,
+        airHz: sp.airHz,
+        reverb: kind === 'decap' || kind === 'armor' ? 0.5 : 0.38,
+        bus: 'weapon',
+      },
+    )
     if (kind === 'decap') this.triggerBlastDuck(0.32)
   }
 
@@ -1765,20 +2292,22 @@ export class AudioFX {
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const key = `saber:env:${surface}`
-    const vars = this.bank.getVars(key, 4, (v) => synthSaberEnvBurn(sr, surface, v))
-    this.playBuffer(this.pickVariant(key, vars), {
-      gain:
-        (surface === 'metal' ? 0.62 : surface === 'concrete' ? 0.52 : 0.44) *
-        (0.92 + Math.random() * 0.16) *
-        Math.max(0.45, sp.atten),
-      rate: 0.9 + Math.random() * 0.2,
-      formantHz: 850 + Math.random() * 1500,
-      formantGainDb: (Math.random() - 0.5) * 6.0,
-      pan: sp.pan,
-      airHz: sp.airHz,
-      reverb: surface === 'metal' ? 0.44 : 0.3,
-      bus: 'world',
-    })
+    this.playBuffer(
+      this.pickVar(key, 4, (v) => synthSaberEnvBurn(sr, surface, v)),
+      {
+        gain:
+          (surface === 'metal' ? 0.62 : surface === 'concrete' ? 0.52 : 0.44) *
+          (0.92 + Math.random() * 0.16) *
+          Math.max(0.45, sp.atten),
+        rate: 0.9 + Math.random() * 0.2,
+        formantHz: 850 + Math.random() * 1500,
+        formantGainDb: (Math.random() - 0.5) * 6.0,
+        pan: sp.pan,
+        airHz: sp.airHz,
+        reverb: surface === 'metal' ? 0.44 : 0.3,
+        bus: 'world',
+      },
+    )
   }
 
   /** Violent Solaris Lightsaber plasma clash / grenade intercept discharge */
@@ -1786,30 +2315,34 @@ export class AudioFX {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
-    const vars = this.bank.getVars('saber:clash', 4, (v) => synthSaberClash(sr, v))
-    this.playBuffer(this.pickVariant('saber:clash', vars), {
-      gain: 0.76 * Math.max(0.48, sp.atten),
-      rate: 0.91 + Math.random() * 0.18,
-      formantHz: 750 + Math.random() * 1400,
-      formantGainDb: (Math.random() - 0.5) * 5.5,
-      pan: sp.pan,
-      airHz: sp.airHz,
-      reverb: 0.46,
-      bus: 'weapon',
-    })
+    this.playBuffer(
+      this.pickVar('saber:clash', 4, (v) => synthSaberClash(sr, v)),
+      {
+        gain: 0.76 * Math.max(0.48, sp.atten),
+        rate: 0.91 + Math.random() * 0.18,
+        formantHz: 750 + Math.random() * 1400,
+        formantGainDb: (Math.random() - 0.5) * 5.5,
+        pan: sp.pan,
+        airHz: sp.airHz,
+        reverb: 0.46,
+        bus: 'weapon',
+      },
+    )
   }
 
   bladeSlash(isKatana: boolean, rush = false) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
     const key = isKatana ? 'kat:sw' : 'bld:sw'
-    const list = this.bank.getVars(key, 2, (v) => synthBladeSlash(sr, isKatana, v))
-    this.playBuffer(this.pickVariant(key, list), {
-      gain: rush ? 0.58 : 0.46,
-      rate: (rush ? 1.08 : 0.98) + (Math.random() - 0.5) * 0.08,
-      reverb: 0.22,
-      bus: 'world',
-    })
+    this.playBuffer(
+      this.pickVar(key, 2, (v) => synthBladeSlash(sr, isKatana, v)),
+      {
+        gain: rush ? 0.58 : 0.46,
+        rate: (rush ? 1.08 : 0.98) + (Math.random() - 0.5) * 0.08,
+        reverb: 0.22,
+        bus: 'world',
+      },
+    )
   }
 
   bladeDeflect(pos?: Vec, isKatana = false) {

@@ -11,7 +11,7 @@ import { View } from './view'
 async function start() {
   await Promise.all([R.init(), document.fonts?.load('900 240px "Barlow Condensed"').catch(() => undefined)])
   const canvas = el<HTMLCanvasElement>('viewport')
-  const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
+  const renderer = new T.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = T.PCFSoftShadowMap
   renderer.toneMapping = T.NoToneMapping // Handled inside HDR PostFX ACES Filmic composite pass
@@ -104,6 +104,7 @@ async function start() {
     last = performance.now()
     rafId = requestAnimationFrame(frame)
   }
+  let hud!: Hud
   const resize = () => {
     const w = Math.max(1, innerWidth)
     const h = Math.max(1, innerHeight)
@@ -112,11 +113,12 @@ async function start() {
     renderer.setSize(w, h)
     post.resize(w, h, dpr)
     view.resize()
+    if (hud) hud.resize(w, h)
     if (state === 'paused' && !contextLost) draw()
   }
   addEventListener('resize', resize)
   resize()
-  const hud = new Hud(g, resize)
+  hud = new Hud(g, resize)
   const onLockFailed = (attemptId: number, source: LockSource) => {
     if (attemptId !== lockAttemptId || !lockPending || state !== 'running') return
     if (document.pointerLockElement === canvas) {
@@ -156,7 +158,7 @@ async function start() {
     }
   }
   const requestLock = (source: LockSource) => {
-    if (state !== 'running') return
+    if (state !== 'running' || contextLost) return
     if (document.pointerLockElement === canvas) {
       syncLocked()
       return
@@ -228,6 +230,7 @@ async function start() {
     } catch {}
   }
   const play = (source: LockSource) => {
+    if (contextLost) return
     if (document.activeElement instanceof HTMLElement && document.activeElement !== canvas) {
       document.activeElement.blur()
     }
@@ -235,15 +238,16 @@ async function start() {
     el('menu').hidden = true
     el('hud').hidden = false
     canvas.focus({ preventScroll: true })
-    g.fx.audio.start()
-    startLoop()
     // Embedded browsers can deny mouse capture. Relative motion still works over the canvas.
+    // Acquire pointer lock while transient user activation is freshest, before audio DSP init.
     if (captureUnsupported) {
       setPrompt('Click to play', false)
       canvas.style.cursor = 'none'
     } else {
       requestLock(source)
     }
+    g.fx.audio.start()
+    startLoop()
   }
   el('pause').onclick = pause
   el('resume').onclick = () => play('resume')
@@ -317,12 +321,15 @@ async function start() {
   addEventListener('mousemove', (e) => {
     if (state !== 'running') return
     if (!locked && !captureUnsupported) return
+    if (!Number.isFinite(e.movementX) || !Number.isFinite(e.movementY)) return
     const speed = 0.002 * g.settings.sensitivity * (g.aiming ? 0.62 : 1)
     g.yaw -= e.movementX * speed
     g.pitch = T.MathUtils.clamp(g.pitch - e.movementY * speed, -1.47, 1.47)
   })
   canvas.onwheel = (e) => {
-    if (state === 'running') g.select((g.kit + (e.deltaY > 0 ? 1 : TOTAL_KITS - 1)) % TOTAL_KITS)
+    if (state === 'running' && !e.ctrlKey && e.deltaY !== 0) {
+      g.select((g.kit + (e.deltaY > 0 ? 1 : TOTAL_KITS - 1)) % TOTAL_KITS)
+    }
   }
   addEventListener('keydown', (e) => {
     if (e.repeat || e.metaKey || e.altKey || e.ctrlKey) return
@@ -348,6 +355,7 @@ async function start() {
       if (state === 'running') pause()
       else {
         stopLoop()
+        g.fx.audio.scheduleSuspend()
         frames = elapsed = 0
       }
     } else {

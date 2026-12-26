@@ -2032,6 +2032,8 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     roughnessMap,
     roughness: 1,
     metalness: 0.22,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
     envMapIntensity: 1.1,
     transparent: true,
     opacity: 0.96,
