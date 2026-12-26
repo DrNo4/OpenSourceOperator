@@ -26,10 +26,21 @@ async function start() {
   const post = new PostFX(renderer)
   bakeSky(renderer, view.scene)
 
+  type LockSource = 'canvas' | 'resume' | 'escape' | 'key' | 'timer'
   let state: 'ready' | 'running' | 'paused' = 'ready'
   let contextLost = false
-  let locked = false,
-    queuedFire = false
+  let locked = false
+  let everLocked = false
+  let lockPending = false
+  let needsPointerLock = false
+  let captureUnsupported = false
+  let lockAttemptId = 0
+  let lastLockSource: LockSource = 'canvas'
+  let lastUnlockAt = 0
+  let unlockedPauseAt = 0
+  let lockFallbackTimer = 0
+  let retryLockTimer = 0
+  let queuedFire = false
   let rafId = 0
   let last = performance.now(),
     acc = 0,
@@ -37,6 +48,32 @@ async function start() {
     elapsed = 0,
     wind = 0
 
+  const promptEl = el('prompt')
+  const promptTextEl = el('promptText')
+  const setPrompt = (label: string, visible: boolean) => {
+    if (promptTextEl.textContent !== label) promptTextEl.textContent = label
+    promptEl.hidden = !visible
+  }
+  const clearLockTimers = () => {
+    if (lockFallbackTimer) {
+      window.clearTimeout(lockFallbackTimer)
+      lockFallbackTimer = 0
+    }
+    if (retryLockTimer) {
+      window.clearTimeout(retryLockTimer)
+      retryLockTimer = 0
+    }
+  }
+  const syncLocked = () => {
+    locked = true
+    everLocked = true
+    lockPending = false
+    needsPointerLock = false
+    captureUnsupported = false
+    clearLockTimers()
+    setPrompt('Click to play', false)
+    canvas.style.cursor = 'none'
+  }
   const draw = () => {
     if (contextLost) return
     const lowHealth = Math.max(0, Math.min(1, (45 - g.health) / 45))
@@ -80,8 +117,95 @@ async function start() {
   addEventListener('resize', resize)
   resize()
   const hud = new Hud(g, resize)
+  const onLockFailed = (attemptId: number, source: LockSource) => {
+    if (attemptId !== lockAttemptId || !lockPending || state !== 'running') return
+    if (document.pointerLockElement === canvas) {
+      syncLocked()
+      return
+    }
+    lockPending = false
+    if (lockFallbackTimer) {
+      window.clearTimeout(lockFallbackTimer)
+      lockFallbackTimer = 0
+    }
+    const elapsedSinceUnlock = lastUnlockAt > 0 ? performance.now() - lastUnlockAt : Infinity
+    const inCooldown = elapsedSinceUnlock < 1800
+    const canRetry =
+      typeof canvas.requestPointerLock === 'function' && (everLocked || inCooldown || source !== 'canvas')
+    if (!canRetry) {
+      captureUnsupported = true
+      needsPointerLock = false
+      setPrompt('Click to play', false)
+      canvas.style.cursor = 'none'
+      g.say('Mouse capture unavailable · Esc for menu', 2)
+      return
+    }
+    needsPointerLock = true
+    setPrompt('Click to lock mouse', true)
+    canvas.style.cursor = 'default'
+    // Chromium enforces a ~1.25s cooldown after Escape exits pointer lock, even on valid clicks.
+    // Retry once automatically after the cooldown while transient user activation is still live.
+    if (inCooldown && source !== 'timer' && !retryLockTimer) {
+      const delay = Math.max(150, Math.ceil(1350 - elapsedSinceUnlock))
+      retryLockTimer = window.setTimeout(() => {
+        retryLockTimer = 0
+        if (state === 'running' && !locked && !lockPending && needsPointerLock) {
+          requestLock('timer')
+        }
+      }, delay)
+    }
+  }
+  const requestLock = (source: LockSource) => {
+    if (state !== 'running') return
+    if (document.pointerLockElement === canvas) {
+      syncLocked()
+      return
+    }
+    if (lockPending) return
+    const attemptId = ++lockAttemptId
+    lastLockSource = source
+    lockPending = true
+    clearLockTimers()
+    if (typeof canvas.requestPointerLock !== 'function') {
+      onLockFailed(attemptId, source)
+      return
+    }
+    if (source === 'canvas' || source === 'resume') {
+      setPrompt('Click to lock mouse', false)
+      canvas.style.cursor = 'none'
+    }
+    try {
+      const result = canvas.requestPointerLock() as unknown as Promise<void> | undefined
+      if (result && typeof result.then === 'function') {
+        result.then(
+          () => {
+            if (attemptId !== lockAttemptId) return
+            if (state === 'running' && document.pointerLockElement === canvas) {
+              syncLocked()
+            } else {
+              onLockFailed(attemptId, source)
+            }
+          },
+          () => onLockFailed(attemptId, source),
+        )
+      } else {
+        lockFallbackTimer = window.setTimeout(() => {
+          lockFallbackTimer = 0
+          if (attemptId === lockAttemptId && lockPending && document.pointerLockElement !== canvas) {
+            onLockFailed(attemptId, source)
+          }
+        }, 400)
+      }
+    } catch {
+      onLockFailed(attemptId, source)
+    }
+  }
   const pause = () => {
     state = 'paused'
+    lockAttemptId++
+    lockPending = false
+    needsPointerLock = false
+    clearLockTimers()
     stopLoop()
     acc = frames = elapsed = 0
     g.release()
@@ -97,29 +221,32 @@ async function start() {
     hud.prepare()
     el('menu').hidden = false
     el('hud').hidden = true
+    setPrompt('Click to play', false)
     canvas.style.cursor = 'default'
     try {
       if (document.pointerLockElement) document.exitPointerLock()
     } catch {}
   }
-  const play = () => {
+  const play = (source: LockSource) => {
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== canvas) {
+      document.activeElement.blur()
+    }
     state = 'running'
     el('menu').hidden = true
     el('hud').hidden = false
-    el('prompt').hidden = true
-    canvas.focus()
-    canvas.style.cursor = 'none'
+    canvas.focus({ preventScroll: true })
     g.fx.audio.start()
     startLoop()
     // Embedded browsers can deny mouse capture. Relative motion still works over the canvas.
-    try {
-      canvas.requestPointerLock()?.catch(() => g.say('Mouse capture unavailable · Esc for menu', 2))
-    } catch {
-      g.say('Mouse capture unavailable · Esc for menu', 2)
+    if (captureUnsupported) {
+      setPrompt('Click to play', false)
+      canvas.style.cursor = 'none'
+    } else {
+      requestLock(source)
     }
   }
   el('pause').onclick = pause
-  el('resume').onclick = play
+  el('resume').onclick = () => play('resume')
   document.addEventListener('pointerlockchange', () => {
     const isLocked = document.pointerLockElement === canvas
     if (isLocked && state !== 'running') {
@@ -131,7 +258,18 @@ async function start() {
     }
     const wasLocked = locked
     locked = isLocked
-    if (wasLocked && !locked && state === 'running') pause()
+    if (isLocked) {
+      syncLocked()
+      return
+    }
+    if (wasLocked && state === 'running') {
+      lastUnlockAt = performance.now()
+      unlockedPauseAt = lastUnlockAt
+      pause()
+    }
+  })
+  document.addEventListener('pointerlockerror', () => {
+    onLockFailed(lockAttemptId, lastLockSource)
   })
   canvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault()
@@ -150,10 +288,18 @@ async function start() {
   canvas.oncontextmenu = (e) => e.preventDefault()
   canvas.onmousedown = (e) => {
     if (state === 'ready') {
-      play()
+      play('canvas')
       return
     }
     if (state !== 'running') return
+    if (!locked && !captureUnsupported) {
+      const recapturing = needsPointerLock
+      requestLock('canvas')
+      if (recapturing) {
+        if (e.button === 1) e.preventDefault()
+        return
+      }
+    }
     if (e.button === 0) {
       queuedFire = !g.held
       g.key('Fire')
@@ -170,6 +316,7 @@ async function start() {
   })
   addEventListener('mousemove', (e) => {
     if (state !== 'running') return
+    if (!locked && !captureUnsupported) return
     const speed = 0.002 * g.settings.sensitivity * (g.aiming ? 0.62 : 1)
     g.yaw -= e.movementX * speed
     g.pitch = T.MathUtils.clamp(g.pitch - e.movementY * speed, -1.47, 1.47)
@@ -180,10 +327,15 @@ async function start() {
   addEventListener('keydown', (e) => {
     if (e.repeat || e.metaKey || e.altKey || e.ctrlKey) return
     if (e.code === 'Escape') {
-      if (state === 'paused') play()
-      else pause()
+      if (state === 'paused') {
+        if (performance.now() - unlockedPauseAt < 80) return
+        play('escape')
+      } else {
+        pause()
+      }
     } else if (state === 'running') {
       if (e.code === 'Space') e.preventDefault()
+      if (!locked && !lockPending && !captureUnsupported) requestLock('key')
       g.key(e.code)
     }
   })

@@ -218,3 +218,102 @@ test('lifecycle & HUD hardening: composited markers across resize, paused qualit
   await expect(page.locator('#menu')).toBeHidden()
   expect(errors).toEqual([])
 })
+
+test('pointer lock recovers cleanly after using menu and allows full 360+ degree turning', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+
+  // Allow tests to simulate transient browser pointer-lock rejections (e.g. Escape resume / cooldown)
+  await page.addInitScript(() => {
+    const orig = Element.prototype.requestPointerLock
+    ;(window as unknown as { __rejectLockCalls: number }).__rejectLockCalls = 0
+    Element.prototype.requestPointerLock = function (...args: Parameters<typeof orig>) {
+      const w = window as unknown as { __rejectLockCalls: number }
+      if (w.__rejectLockCalls > 0) {
+        w.__rejectLockCalls--
+        const err = new DOMException('User gesture required or cooldown active', 'SecurityError')
+        document.dispatchEvent(new Event('pointerlockerror'))
+        return Promise.reject(err)
+      }
+      return orig.apply(this, args)
+    }
+  })
+
+  await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
+  await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
+
+  // 1. Initial click engages pointer lock
+  await page.mouse.click(683, 384)
+  await expect(page.locator('#prompt')).toBeHidden()
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+
+  // 2. Open menu with Escape, interact with menu controls, and simulate Escape resume lock rejection
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#vitalOverlay').selectOption('always')
+  await page.evaluate(() => {
+    ;(window as unknown as { __rejectLockCalls: number }).__rejectLockCalls = 1
+  })
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeHidden()
+
+  // Should clearly prompt to recapture mouse with visible cursor instead of silently trapping at ~90 deg
+  await expect(page.locator('#prompt')).toBeVisible()
+  await expect(page.locator('#promptText')).toHaveText('Click to lock mouse')
+  await expect
+    .poll(() => page.evaluate(() => document.getElementById('viewport')!.style.cursor))
+    .toBe('default')
+
+  // Clicking canvas recaptures pointer lock without wasting ammo, hides prompt, and restores hidden cursor
+  await page.mouse.click(683, 384)
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+  await expect(page.locator('#prompt')).toBeHidden()
+  await expect(page.locator('#ammo strong')).toHaveText('30')
+  await expect.poll(() => page.evaluate(() => document.getElementById('viewport')!.style.cursor)).toBe('none')
+
+  // Verify full >360 degree continuous turning works after menu recovery (compass passes through all cardinals)
+  const seenCardinals = new Set<string>()
+  for (let i = 0; i < 9; i++) {
+    await page.evaluate(() => {
+      window.dispatchEvent(new MouseEvent('mousemove', { movementX: 400, movementY: 0 }))
+    })
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(undefined))))
+    const visible = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('#ticks b.cardinal:not([hidden])')).map(
+        (n) => n.textContent ?? '',
+      ),
+    )
+    for (const c of visible) seenCardinals.add(c)
+  }
+  expect(seenCardinals.has('N')).toBe(true)
+  expect(seenCardinals.has('E')).toBe(true)
+  expect(seenCardinals.has('S')).toBe(true)
+  expect(seenCardinals.has('W')).toBe(true)
+
+  // 3. Open menu again, simulate quick #resume click failing during Chromium's Escape cooldown,
+  //    then verify pressing a gameplay key (KeyW) recaptures pointer lock cleanly.
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.evaluate(() => {
+    ;(window as unknown as { __rejectLockCalls: number }).__rejectLockCalls = 1
+  })
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
+  await expect(page.locator('#prompt')).toBeVisible()
+
+  await page.keyboard.down('KeyW')
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+  await page.keyboard.up('KeyW')
+  await expect(page.locator('#prompt')).toBeHidden()
+
+  // Subsequent firing works normally once pointer lock is re-acquired
+  await page.mouse.down()
+  await expect(page.locator('#ammo strong')).not.toHaveText('30')
+  await page.mouse.up()
+  expect(errors).toEqual([])
+})
