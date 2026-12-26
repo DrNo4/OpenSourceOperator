@@ -3003,7 +3003,7 @@ test('Solaris Lightsaber perfection: SmoothSwing physical DSP audio, ignition/re
     const swHeavy = await measure(0.75, (a) => a.saberSwing('heavy', { panDir: 1 }))
     const swRush = await measure(0.8, (a) => a.saberSwing('rush', { panDir: 1 }))
     const swFlourish = await measure(0.95, (a) => a.saberFlourish())
-    const defStd = await measure(0.55, (a) => a.saberDeflect(new V(0, 1.5, 13), false, false))
+    const defStd = await measure(0.7, (a) => a.saberDeflect(new V(0, 1.5, 13), false, false))
     const defPerf = await measure(0.7, (a) => a.saberDeflect(new V(0, 1.5, 13), true, true))
     const clvFlesh = await measure(0.6, (a) => a.saberCleave(new V(0, 1.4, 12.5), 'flesh'))
     const clvSever = await measure(0.65, (a) => a.saberCleave(new V(0, 1.4, 12.5), 'sever'))
