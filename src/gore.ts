@@ -78,14 +78,14 @@ type BloodPool = {
   age: number
   targetScale: number
   maxAge: number
-  mat: T.MeshBasicMaterial
+  mat: T.MeshStandardMaterial
   thermal?: boolean
 }
 
 type BodyWound = {
   mesh: T.Mesh
   age: number
-  mat: T.MeshBasicMaterial
+  mat: T.MeshStandardMaterial
   thermal?: boolean
 }
 
@@ -142,7 +142,7 @@ export class GoreSystem {
   private woundGeo = new T.PlaneGeometry(0.16, 0.16)
   private dropMesh: T.InstancedMesh
   private gibMesh: T.InstancedMesh
-  private mats = new Map<number, T.MeshLambertMaterial>()
+  private mats = new Map<number, T.MeshStandardMaterial>()
   private limbTemplates = new Map<string, T.Group>()
 
   constructor(private scene: T.Scene) {
@@ -155,7 +155,7 @@ export class GoreSystem {
 
     this.gibMesh = new T.InstancedMesh(
       this.chunkGeo,
-      new T.MeshLambertMaterial({ color: 0xffffff }),
+      new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.36, metalness: 0.06, envMapIntensity: 1.0 }),
       MAX_GIBS,
     )
     this.gibMesh.castShadow = true
@@ -171,7 +171,13 @@ export class GoreSystem {
   private lambert(color: number) {
     let m = this.mats.get(color)
     if (!m) {
-      m = new T.MeshLambertMaterial({ color })
+      const wet = color === BLOOD_DARK || color === BLOOD_FRESH
+      m = new T.MeshStandardMaterial({
+        color,
+        roughness: wet ? 0.22 : 0.78,
+        metalness: 0.04,
+        envMapIntensity: wet ? 1.2 : 0.8,
+      })
       this.mats.set(color, m)
     }
     return m
@@ -559,11 +565,16 @@ export class GoreSystem {
       this.scene.remove(old.mesh)
       old.mat.dispose()
     }
-    const mat = new T.MeshBasicMaterial({
+    const mat = new T.MeshStandardMaterial({
       map: poolTexture,
       color: thermal ? EMBER_HOT : BLOOD_FRESH,
+      emissive: thermal ? EMBER_HOT : 0x000000,
+      emissiveIntensity: thermal ? 1.4 : 0,
+      roughness: thermal ? 0.85 : 0.14,
+      metalness: 0.05,
+      envMapIntensity: thermal ? 0.5 : 1.35,
       transparent: true,
-      opacity: thermal ? 0.88 : 0.9,
+      opacity: thermal ? 0.88 : 0.92,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -587,9 +598,13 @@ export class GoreSystem {
    * Attach a visible entry wound / instant-clot patch (or glowing cauterized scorch wound when `thermal` is true!) onto a body mesh.
    */
   attachWound(parent: T.Object3D, localPos: Vec, localNormal: Vec, scale = 1, thermal = false) {
-    const mat = new T.MeshBasicMaterial({
+    const mat = new T.MeshStandardMaterial({
       map: woundTexture,
       color: thermal ? EMBER_HOT : 0xff2228,
+      emissive: thermal ? EMBER_HOT : 0x000000,
+      emissiveIntensity: thermal ? 1.6 : 0,
+      roughness: thermal ? 0.82 : 0.2,
+      metalness: 0.04,
       transparent: true,
       opacity: 0.95,
       depthWrite: false,
@@ -831,19 +846,23 @@ export class GoreSystem {
         this.pools.splice(i, 1)
         continue
       }
-      // Expand rapidly on impact, then darken into clotted crimson (or cool from ember orange to charred carbon!)
+      // Expand rapidly on impact, then darken & dry from glossy wet crimson into matte clotted blood (or cool ember to char!)
       const grow = Math.min(1, p.age * 2.4)
       p.mesh.scale.setScalar(0.18 + (p.targetScale - 0.18) * (1 - (1 - grow) ** 3))
       const clotT = Math.min(1, p.age / (p.thermal ? 0.9 : 1.4))
       p.mat.color.copy(p.thermal ? emberCol : freshCol).lerp(p.thermal ? charCol : clotCol, clotT)
-      if (p.age > p.maxAge - 2) p.mat.opacity = 0.9 * ((p.maxAge - p.age) / 2)
+      if (p.thermal) p.mat.emissiveIntensity = Math.max(0, 1.4 * (1 - clotT))
+      else p.mat.roughness = 0.14 + clotT * 0.64
+      if (p.age > p.maxAge - 2) p.mat.opacity = 0.92 * ((p.maxAge - p.age) / 2)
     }
 
-    // On-body wounds shift from fresh blood to dark clot (or glowing molten ember to charred black carbon!)
+    // On-body wounds shift from wet fresh blood to matte clot (or glowing molten ember to charred black carbon!)
     for (const w of this.wounds) {
       w.age += dt
       const t = Math.min(1, w.age / (w.thermal ? 1.35 : 0.55))
       w.mat.color.copy(w.thermal ? emberCol : freshCol).lerp(w.thermal ? charCol : clotCol, t)
+      if (w.thermal) w.mat.emissiveIntensity = Math.max(0, 1.6 * (1 - t))
+      else w.mat.roughness = 0.2 + t * 0.62
     }
 
     // Pulsing arterial stump jets (or rising thermal ember wisps on seared phaser/saber cuts)

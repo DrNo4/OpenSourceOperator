@@ -7,10 +7,15 @@ import {
   box,
   cylinder,
   decal,
+  fabric,
+  glass,
   group,
   label,
   lit,
+  matte,
   mesh,
+  metal,
+  polymer,
   random,
   shadow,
   surface,
@@ -18,29 +23,47 @@ import {
   type Paint,
 } from './art'
 
-const steel = 0x34404a,
-  trim = 0x53606a,
-  black = 0x19212a,
-  orange = 0xff6519,
-  white = 0xfff3d9
-const concrete = surface(0xdad3c4, 'stone', 4, 2)
-const cement = surface(0xd5c9b6, 'paint')
-const rust = surface(0xf46a24, 'paint')
-const grey = surface(0x54616a, 'paint')
-const yellow = 0xffac15
-const stripes = new T.MeshLambertMaterial({
+const steel = metal(0x2f3c46, 0.38, 0.78),
+  trim = metal(0x52606b, 0.42, 0.66),
+  galv = metal(0x7c868d, 0.34, 0.82),
+  black = polymer(0x161d25, 0.56),
+  orange = polymer(0xe65c19, 0.44, 0.14),
+  white = matte(0xe8dec9),
+  yellow = polymer(0xeb9f18, 0.46, 0.12)
+
+const concrete = surface(0xd4cdc0, 'stone', 4, 2)
+const cement = surface(0xcec3b0, 'stone', 2, 1)
+const rust = surface(0xd95b1e, 'paint', 1, 1)
+const grey = surface(0x4d5963, 'paint', 1, 1)
+const towerGlass = glass(0x163042, 0.96, 0.04, 2.25)
+const glassGlint = glass(0x456e85, 0.96, 0.03, 2.4)
+const lampGlow = lit(0xfff0cc, 2.2)
+
+const stripes = new T.MeshStandardMaterial({
   map: texture(512, 64, (c) => {
-    c.fillStyle = '#292824'
+    c.fillStyle = '#252420'
     c.fillRect(0, 0, 512, 64)
     c.transform(1, 0, -0.65, 1, 0, 0)
-    c.fillStyle = '#ffae19'
+    c.fillStyle = '#efa218'
     for (let i = 0; i <= 8; i++) c.fillRect(i * 64, 0, 32, 64)
+    // Subtle weathering grit over hazard stripes
+    c.setTransform(1, 0, 0, 1, 0, 0)
+    c.fillStyle = '#1b181426'
+    for (let i = 0; i < 160; i++) {
+      c.fillRect((i * 73) % 512, (i * 29) % 64, 4 + (i % 7), 2 + (i % 3))
+    }
   }),
+  roughness: 0.64,
+  metalness: 0.12,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
 })
 
 export function range(scene: T.Scene, world: R.World) {
   const g = group(scene)
   const rng = random(541)
+  const beacons: T.MeshBasicMaterial[] = []
+
   const solid = (x: number, y: number, z: number, w: number, h: number, d: number, yaw = 0) => {
     world.createCollider(
       R.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
@@ -53,7 +76,7 @@ export function range(scene: T.Scene, world: R.World) {
     return box(g, c, x, y, z, w, h, d)
   }
   solid(0, -0.25, 0, 90, 0.5, 90)
-  wall(surface(0xb3aca0, 'slab', 4, 7), 0, -0.1, 10, 11, 0.2, 18)
+  wall(surface(0xaba49a, 'slab', 4, 7), 0, -0.1, 10, 11, 0.2, 18)
   for (const s of [-1, 1]) {
     box(g, yellow, s * 4.96, 0.004, 10, 0.1, 0.008, 18)
     box(g, white, s * 2.34, 0.004, 10, 0.064, 0.008, 18)
@@ -72,7 +95,7 @@ export function range(scene: T.Scene, world: R.World) {
         k.rotation.y = (dir * Math.PI) / 2
         box(k, steel, p, 2.92, s * 22, 4, 0.13, 0.48)
         box(k, steel, p, 3.44, s * 22, 0.09, 1.22, 0.09)
-        for (let j = 0; j < 3; j++) box(k, trim, p, 3.3 + j * 0.32, s * 22, 4, 0.024, 0.022)
+        for (let j = 0; j < 3; j++) box(k, galv, p, 3.3 + j * 0.32, s * 22, 4, 0.024, 0.022)
       }
     }
   }
@@ -87,7 +110,7 @@ export function range(scene: T.Scene, world: R.World) {
     box(g, black, x, h / 2, z, w + 0.32, h + 0.4, 0.28)
     for (let j = 0; j < 10; j++) box(g, steel, x, (h * (j + 0.5)) / 10, z + 0.15, w, h / 10 - 0.016, 0.04)
     box(g, trim, x, h + 0.24, z, w + 0.53, 0.14, 0.65)
-    box(g, lit(0xfff1cf), x, h + 0.145, z + 0.24, w * 0.6, 0.06, 0.05)
+    box(g, lampGlow, x, h + 0.145, z + 0.24, w * 0.6, 0.06, 0.05)
     for (const s of [-1, 1]) {
       box(g, trim, x + s * (w / 2 + 0.11), h / 2, z + 0.13, 0.22, h, 0.21)
       box(g, yellow, x + s * (w / 2 + 0.11), 0.6, z + 0.26, 0.21, 1.2, 0.05)
@@ -103,28 +126,32 @@ export function range(scene: T.Scene, world: R.World) {
     }
     for (const s of [-1, 1]) {
       box(g, cement, x + s * 0.57, y + h * 0.72, z, 0.23, 1.48, 0.22)
-      beam(g, trim, new V(x, y + h * 0.65, z), new V(x + s * 1.6, y, z), 0.021)
+      beam(g, galv, new V(x, y + h * 0.65, z), new V(x + s * 1.6, y, z), 0.021)
     }
-    cylinder(g, lit(0xff3011), x, y + h, z, 0.085, 0.18)
+    const beaconMat = lit(0xff2c12, 2.5)
+    beacons.push(beaconMat)
+    cylinder(g, beaconMat, x, y + h, z, 0.085, 0.18)
   }
   const flags: T.PlaneGeometry[] = []
-  const cloth = new T.MeshLambertMaterial({
+  const cloth = new T.MeshStandardMaterial({
     side: T.DoubleSide,
+    roughness: 0.9,
+    metalness: 0.02,
     map: texture(128, 32, (c) => {
-      c.fillStyle = '#ff641a'
+      c.fillStyle = '#e85b18'
       c.fillRect(0, 0, 128, 32)
-      c.fillStyle = '#fff3d9'
+      c.fillStyle = '#f2e6cc'
       c.fillRect(19, 0, 19, 32)
     }),
   })
   function flag(x: number, y: number, z: number) {
-    cylinder(g, steel, x, y + 1.85, z, 0.046, 3.7)
+    cylinder(g, galv, x, y + 1.85, z, 0.046, 3.7)
     const geo = new T.PlaneGeometry(2.4, 1.05, 18, 4)
     geo.translate(1.2, 0, 0)
     flags.push(geo)
     mesh(scene, geo, cloth, x, y + 2.94, z)
   }
-  // Range control bunker, with an upper observation gallery.
+  // Range control bunker, with an upper observation gallery and reflective sky-tinted glass.
   wall(concrete, -10.5, 2.1, -2.7, 10.6, 4.2, 7.2)
   wall(steel, -10.5, 4.24, -2.7, 11, 0.26, 7.6)
   wall(cement, -11.3, 5.38, -3.4, 8.55, 2.3, 5.6)
@@ -132,10 +159,13 @@ export function range(scene: T.Scene, world: R.World) {
   box(g, orange, -11.3, 6.45, -0.38, 9, 0.13, 0.14)
   for (let i = 0; i < 6; i++) {
     box(g, black, -14.73 + i * 1.37, 5.43, -0.58, 1.35, 1.38, 0.08)
-    box(g, 0x244457, -14.73 + i * 1.37, 5.44, -0.52, 1.24, 1.22, 0.065)
-    box(g, 0x486573, -14.73 + i * 1.37, 5.87, -0.475, 1.24, 0.26, 0.03)
+    box(g, towerGlass, -14.73 + i * 1.37, 5.44, -0.52, 1.24, 1.22, 0.065)
+    box(g, glassGlint, -14.73 + i * 1.37, 5.87, -0.475, 1.24, 0.26, 0.03)
   }
-  for (let i = 0; i < 4; i++) box(g, black, -7.01, 5.43, -1.4 - i * 1.29, 0.16, 1.38, 1.24)
+  for (let i = 0; i < 4; i++) {
+    box(g, black, -7.01, 5.43, -1.4 - i * 1.29, 0.16, 1.38, 1.24)
+    box(g, towerGlass, -6.97, 5.44, -1.4 - i * 1.29, 0.06, 1.22, 1.12)
+  }
   rail(-10.5, 4.37, 0.92, 10.8)
   rail(-5.28, 4.37, -2.8, 7.4, Math.PI / 2)
   label(g, '01', '#242f34', -7.45, 2.27, 0.919, 2.43, 2.57)
@@ -153,7 +183,7 @@ export function range(scene: T.Scene, world: R.World) {
   // Backstop and access gate.
   wall(concrete, 1.6, 2.38, -18, 14, 4.76, 4)
   door(1.58, -15.93, 5.7, 3.78)
-  label(g, 'RANGE', '#afaf9f', 1.58, 2.53, -15.749, 3, 0.74)
+  label(g, 'RANGE', '#b4b2a2', 1.58, 2.53, -15.749, 3, 0.74)
   decal(g, stripes, 1.58, 0.28, -15.747, 5.68, 0.24)
   wall(steel, 1.6, 4.87, -18, 14.4, 0.22, 4.55)
   rail(1.6, 5, -16, 14)
@@ -163,12 +193,12 @@ export function range(scene: T.Scene, world: R.World) {
   mast(4.7, 4.98, -19, 6)
   for (const x of [-16, 15]) {
     const z = x > 0 ? -8 : 7
-    cylinder(g, trim, x, 4.85, z, 0.11, 9.7)
+    cylinder(g, galv, x, 4.85, z, 0.11, 9.7)
     cylinder(g, steel, x, 0.8, z, 0.25, 1.6)
     box(g, steel, x, 9.5, z, 2.52, 1.25, 0.33)
     for (let i = 0; i < 4; i++)
       for (const h of [9.24, 9.8])
-        box(g, 0xf2e7ce, x - 0.89 + i * 0.59, h, z + 0.22, 0.49, 0.44, 0.16).rotation.x = 0.28
+        box(g, lampGlow, x - 0.89 + i * 0.59, h, z + 0.22, 0.49, 0.44, 0.16).rotation.x = 0.28
   }
   for (const [a, b] of [
     [new V(-15, 6.35, -3), new V(-16, 9.2, 7)],
@@ -195,14 +225,14 @@ export function range(scene: T.Scene, world: R.World) {
         box(p, c, d * 3.43, 1.42, s * 1.46, 0.17, 2.9, 0.17)
         box(p, steel, d * 3.51, 1.45, s * 0.682, 0.06, 2.68, 1.34)
         box(p, c, d * 3.56, 1.45, s * 0.682, 0.06, 2.56, 1.29)
-        for (const k of [0.26, 1.05]) cylinder(p, trim, d * 3.61, 1.45, s * k, 0.04, 2.62)
+        for (const k of [0.26, 1.05]) cylinder(p, galv, d * 3.61, 1.45, s * k, 0.04, 2.62)
         for (const h of [0.68, 2.2]) box(p, black, d * 3.63, h, s * 0.66, 0.075, 0.09, 0.98)
         box(p, steel, d * 3.44, 2.82, s * 1.46, 0.16, 0.2, 0.21)
       }
     }
     for (let i = 0; i < 3; i++)
       box(p, white, -2.5 + i * 0.35, 2.1, 1.504, 0.21, 0.82, 0.015).rotation.z = -0.42
-    label(p, 'OSO  427  06', '#fff6dd', 2.56, 2.26, 1.512, 1.1, 0.19)
+    label(p, 'OSO  427  06', '#f2e8cf', 2.56, 2.26, 1.512, 1.1, 0.19)
     box(p, yellow, 2.88, 0.62, 1.51, 0.38, 0.35, 0.018)
     if (y === 0) shadow(p, 0, 0, 11, 5.5)
   }
@@ -241,7 +271,7 @@ export function range(scene: T.Scene, world: R.World) {
       z = (rng() - 0.5) * 41
     if (Math.abs(x) < 6 && z > 0) continue
     const r = 0.15 + rng() * 0.38
-    cylinder(g, 0xc58c5e, x, 0.005, z, r, 0.008, 7).scale.z = 0.23
+    cylinder(g, fabric(0xb88154, 0.94), x, 0.005, z, r, 0.008, 7).scale.z = 0.23
   }
   bake(g)
   return (time: number) => {
@@ -257,6 +287,11 @@ export function range(scene: T.Scene, world: R.World) {
       position.needsUpdate = true
       geo.computeVertexNormals()
     }
+    // Realistic aviation obstruction beacon pulse atop radio masts
+    for (let i = 0; i < beacons.length; i++) {
+      const pulse = 0.65 + 2.4 * Math.pow(Math.max(0, Math.sin(time * 2.4 + i * 1.7)), 4)
+      beacons[i].color.setRGB(1.0 * pulse, 0.16 * pulse, 0.07 * pulse)
+    }
   }
 }
 
@@ -266,13 +301,13 @@ export function propModel(barrel: boolean) {
     cylinder(p, rust, 0, 0, 0, 0.362, 1.04, 20)
     for (const h of [-0.51, -0.23, 0.23, 0.51]) cylinder(p, steel, 0, h, 0, 0.38, 0.048, 20)
     cylinder(p, white, 0, 0.32, 0, 0.365, 0.1, 20)
-    cylinder(p, black, 0.19, 0.53, 0, 0.056, 0.045)
+    cylinder(p, galv, 0.19, 0.53, 0, 0.056, 0.045)
   } else {
     box(p, grey, 0, 0, 0, 1.17, 1.13, 1.17, 0.07)
     for (const s of [-1, 1]) {
       for (const d of [-1, 1]) {
         box(p, trim, s * 0.526, 0, d * 0.526, 0.152, 1.2, 0.152, 0.022)
-        for (const h of [-0.39, 0.39]) box(p, 0x828688, s * 0.526, h, d * 0.526, 0.157, 0.064, 0.157)
+        for (const h of [-0.39, 0.39]) box(p, galv, s * 0.526, h, d * 0.526, 0.157, 0.064, 0.157)
         box(p, black, s * 0.37, d * 0.505, 0, 0.092, 0.2, 1.197)
         box(p, black, 0, d * 0.505, s * 0.37, 1.197, 0.2, 0.092)
       }

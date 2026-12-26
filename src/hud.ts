@@ -103,6 +103,7 @@ export class Hud {
   private btSlotEl = el('btSlot')
   private btSlotBar = el('btSlot').lastElementChild!
   private damageEl = el('damage')
+  private suppressionEl = el('suppression')
   private hitArcsEl = el('hitArcs')
   private hitArcNodes: HTMLDivElement[] = []
   private grenadeWarnEl = el('grenadeWarn')
@@ -148,6 +149,7 @@ export class Hud {
   private lastBtActive: boolean | null = null
   private lastBtSlotStyle = ''
   private lastDamageBg = ''
+  private lastSuppressionOp = ''
   private lastGrenadeHidden = true
   private lastGrenadeDist = ''
   private lastGrenadeRot = ''
@@ -578,6 +580,9 @@ export class Hud {
     const damageBg =
       g.damage > 0 ? `radial-gradient(transparent 36%,rgba(235,21,7,${g.damage * 1.8}))` : 'none'
     if (damageBg !== this.lastDamageBg) this.damageEl.style.background = this.lastDamageBg = damageBg
+
+    const suppOp = g.suppression > 0.02 ? String(Math.min(1, g.suppression).toFixed(2)) : '0'
+    if (suppOp !== this.lastSuppressionOp) this.suppressionEl.style.opacity = this.lastSuppressionOp = suppOp
 
     // Directional hit-indicator arcs pointing toward recent off-screen/on-screen threats
     const fwdX = -Math.sin(g.yaw)

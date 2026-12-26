@@ -1,20 +1,38 @@
 import * as T from 'three'
-import { bake, group, mesh, random, shadow, surface } from './art'
+import { V, bake, group, mesh, random, shadow, surface, texture } from './art'
+
+const SUN_POS = new V(-34, 30, 14)
+const SUN_DIR = SUN_POS.clone().normalize()
+
+const MOTE_COUNT = 140
+const _moteDummy = new T.Object3D()
 
 export function desert(scene: T.Scene) {
   const rand = random(4823)
-  const sun = new T.DirectionalLight(0xffe4c7, 3.08)
-  sun.position.set(-33, 32, 19)
+
+  // Calibrated golden-afternoon desert key light aligned with sky shader sun & PMREM IBL
+  const sun = new T.DirectionalLight(0xffdfb4, 3.5)
+  sun.position.copy(SUN_POS)
   sun.castShadow = true
-  Object.assign(sun.shadow.camera, { left: -33, right: 33, top: 33, bottom: -33, near: 0.5, far: 100 })
+  Object.assign(sun.shadow.camera, { left: -28, right: 28, top: 28, bottom: -28, near: 4, far: 96 })
   sun.shadow.mapSize.set(2048, 2048)
-  sun.shadow.bias = -0.00025
-  sun.shadow.normalBias = 0.022
-  sun.shadow.radius = 2
-  scene.add(sun, new T.HemisphereLight(0xc9e4ff, 0xffd2be, 1.55))
-  scene.fog = new T.FogExp2(0xffe2c4, 0.0103)
+  sun.shadow.bias = -0.0003
+  sun.shadow.normalBias = 0.028
+  sun.shadow.radius = 2.4
+
+  // Cool azure zenith sky fill + warm ochre sand bounce + subtle cool rim counter-fill
+  const hemi = new T.HemisphereLight(0x9bcaff, 0xc98c58, 0.72)
+  const rim = new T.DirectionalLight(0x9bc4f0, 0.36)
+  rim.position.set(26, 18, -22)
+
+  scene.add(sun, hemi, rim)
+  scene.fog = new T.FogExp2(0xe4c49e, 0.0088)
+  scene.environmentIntensity = 0.76
+
   const rock = surface(0xffffff, 'sand', 3, 2)
   rock.vertexColors = true
+  rock.roughness = 1
+  rock.metalness = 0.02
   const cliffs = group(scene)
   function mesa(x: number, z: number, r: number, height: number) {
     const geo = new T.BufferGeometry()
@@ -32,8 +50,8 @@ export function desert(scene: T.Scene) {
       1.48, 1.14, 1.1, 0.99, 0.96, 0.98, 0.93, 0.88, 0.89, 0.82, 0.8, 0.82, 0.77, 0.75, 0.68, 0.59, 0,
     ]
     const palette = [
-      0xb56442, 0xd97d51, 0xd68659, 0xc06b49, 0xdd8d5d, 0xd58356, 0xc37551, 0xad583a, 0xd17a50, 0xffad74,
-      0xde8759, 0xd88a5f, 0xe79568, 0xc27650, 0xe79c6a, 0xfdb580, 0xfdb580,
+      0x9d5236, 0xc46d45, 0xc3774e, 0xa85b3c, 0xc97c51, 0xc07249, 0xad6444, 0x974b30, 0xbc6a44, 0xe89b66,
+      0xc9774d, 0xc47b53, 0xd4855b, 0xae6644, 0xd48c5d, 0xeaa371, 0xeaa371,
     ]
     const tone = 0.86 + 0.24 * rand()
     rings.forEach((level, j) => {
@@ -80,9 +98,10 @@ export function desert(scene: T.Scene) {
   bake(cliffs)
   cliffs.children.forEach((m) => (m.castShadow = false))
 
-  const ground = mesh(scene, new T.PlaneGeometry(190, 190), surface(0xf4bf87, 'sand', 50, 50), 0, -0.018, 0)
+  const ground = mesh(scene, new T.PlaneGeometry(190, 190), surface(0xe2b17c, 'sand', 50, 50), 0, -0.018, 0)
   ground.rotation.x = -Math.PI / 2
   ground.castShadow = false
+
   const detail = group(scene)
   const stone = new T.DodecahedronGeometry(1)
   const bush = new T.ConeGeometry(0.045, 1, 3)
@@ -92,7 +111,7 @@ export function desert(scene: T.Scene) {
     if (Math.abs(x) < 5.6 && z > 1 && z < 18) continue
     const edge = Math.abs(x) > 18 || Math.abs(z) > 19
     const r = edge ? rand() ** 3 * 1.6 + 0.03 : rand() ** 3 * 0.13 + 0.012
-    const m = mesh(detail, stone, [0xd9996b, 0xb4734f, 0xd58956, 0xf7c18a][i % 4], x, 0, z)
+    const m = mesh(detail, stone, [0xc88a5d, 0xa36645, 0xc37b4d, 0xe3af7a][i % 4], x, 0, z)
     m.scale.set(r, r * 0.72, r * 0.83)
     m.rotation.set(rand(), rand() * 4, rand())
     if (i % 14 === 0 || (edge && i % 6 === 0)) {
@@ -103,7 +122,7 @@ export function desert(scene: T.Scene) {
         const leaf = mesh(
           detail,
           bush,
-          [0xb09b53, 0xc9a35b, 0x867d41, 0xe4bd75][j % 4],
+          [0x9d8a48, 0xb59150, 0x766e39, 0xcfa965][j % 4],
           x + Math.sin(a) * size * 0.42,
           size * 0.26,
           z + Math.cos(a) * size * 0.42,
@@ -116,17 +135,80 @@ export function desert(scene: T.Scene) {
     }
   }
   bake(detail)
+
+  // Pooled sunlit desert dust motes & blowing sand wisps (1 InstancedMesh total; slows in Bullet Time!)
+  const moteTex = texture(64, 64, (c) => {
+    const g = c.createRadialGradient(32, 32, 0, 32, 32, 32)
+    g.addColorStop(0, 'rgba(255, 236, 200, 0.78)')
+    g.addColorStop(0.45, 'rgba(238, 198, 146, 0.34)')
+    g.addColorStop(1, 'rgba(230, 185, 130, 0)')
+    c.fillStyle = g
+    c.fillRect(0, 0, 64, 64)
+  })
+  const moteMat = new T.MeshBasicMaterial({
+    map: moteTex,
+    transparent: true,
+    opacity: 0.22,
+    depthWrite: false,
+    side: T.DoubleSide,
+  })
+  const moteGeo = new T.PlaneGeometry(1, 1)
+  const moteMesh = new T.InstancedMesh(moteGeo, moteMat, MOTE_COUNT)
+  moteMesh.castShadow = moteMesh.receiveShadow = false
+  moteMesh.frustumCulled = false
+  const moteSeeds = new Float32Array(MOTE_COUNT * 5) // x0, y0, z0, speed, scale
+  for (let i = 0; i < MOTE_COUNT; i++) {
+    const base = i * 5
+    moteSeeds[base] = (rand() - 0.5) * 40
+    moteSeeds[base + 1] = 0.35 + rand() * 5.2
+    moteSeeds[base + 2] = (rand() - 0.5) * 40
+    moteSeeds[base + 3] = 0.55 + rand() * 1.15
+    // Delicate floating dust motes & subtle ground-hugging blowing desert sand wisps
+    moteSeeds[base + 4] = i % 6 === 0 ? 0.38 + rand() * 0.42 : 0.045 + rand() * 0.06
+  }
+  scene.add(moteMesh)
+
+  function updateAtmosphere(windTime: number, camQuat?: T.Quaternion) {
+    for (let i = 0; i < MOTE_COUNT; i++) {
+      const base = i * 5
+      const spd = moteSeeds[base + 3]
+      const isWisp = i % 6 === 0
+      const rawX = moteSeeds[base] + windTime * spd * (isWisp ? 2.2 : 0.48)
+      const x = ((((rawX + 20) % 40) + 40) % 40) - 20
+      const rawZ = moteSeeds[base + 2] + windTime * spd * (isWisp ? 0.42 : 0.16)
+      const z = ((((rawZ + 20) % 40) + 40) % 40) - 20
+      const yBase = isWisp ? 0.12 + (moteSeeds[base + 1] % 0.22) : moteSeeds[base + 1]
+      const y = yBase + Math.sin(windTime * (0.9 + spd * 0.4) + i * 1.7) * (isWisp ? 0.05 : 0.28)
+      const sc = moteSeeds[base + 4]
+      _moteDummy.position.set(x, y, z)
+      if (camQuat) _moteDummy.quaternion.copy(camQuat)
+      else _moteDummy.rotation.set(0, 0, 0)
+      _moteDummy.scale.set(isWisp ? sc * 2.8 : sc, isWisp ? sc * 0.36 : sc, 1)
+      _moteDummy.updateMatrix()
+      moteMesh.setMatrixAt(i, _moteDummy.matrix)
+    }
+    moteMesh.instanceMatrix.needsUpdate = true
+  }
+  updateAtmosphere(0)
+
   let skyTarget: T.WebGLCubeRenderTarget | undefined
-  // Render the sky into a cubemap (also re-invoked after WebGL context restoration).
-  return (renderer: T.WebGLRenderer) => {
-    const prevTarget = skyTarget
+  let envTarget: T.WebGLRenderTarget | undefined
+
+  // Render the physical desert sky into a cubemap & prefilter it via PMREM for real PBR sky IBL!
+  const bakeSky = (renderer: T.WebGLRenderer, ...extraScenes: T.Scene[]) => {
+    const prevSky = skyTarget
+    const prevEnv = envTarget
     const sky = new T.Mesh(
       new T.SphereGeometry(180, 48, 24),
       new T.ShaderMaterial({
         side: T.BackSide,
         depthWrite: false,
+        uniforms: {
+          uSunDir: { value: SUN_DIR },
+        },
         vertexShader: `varying vec3 dir;void main(){dir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
         fragmentShader: `
+      uniform vec3 uSunDir;
       varying vec3 dir;
       float hash(vec2 v){vec3 p=fract(vec3(v.xyx)*.1031);p+=dot(p,p.yzx+33.33);return fract((p.x+p.y)*p.z);}
       float noise(vec2 p){
@@ -141,22 +223,45 @@ export function desert(scene: T.Scene) {
       void main(){
         vec3 d=normalize(dir);
         float h=max(0.,d.y);
-        float s=max(dot(d,normalize(vec3(-.84,.64,-.68))),0.);
-        vec3 col=mix(vec3(1.,.87,.69),vec3(.27,.64,.86),smoothstep(-.06,.38,h));
-        col=mix(col,vec3(.045,.29,.57),smoothstep(.24,.95,h));
-        vec2 p=d.xz/(h+.04)*1.45;
-        float g=cloud(p*vec2(.84,1.6));
-        col=mix(col,mix(vec3(.91,.9,.86),vec3(1.),smoothstep(.56,.69,g)),
-          smoothstep(.56,.75,g)*smoothstep(.0,.25,h)*.94);
-        col+=vec3(1.,.77,.48)*(.29*pow(s,5.)+.6*pow(s,70.)+1.1*pow(s,1200.));
-        gl_FragColor=vec4(pow(col,vec3(2.2)),1.);
+        float s=max(dot(d,uSunDir),0.);
+        // Physical desert sky gradient: dusty ochre horizon -> azure mid-sky -> deep cobalt zenith
+        vec3 horizon=vec3(.96,.83,.66);
+        vec3 midSky=vec3(.24,.58,.84);
+        vec3 zenith=vec3(.04,.22,.49);
+        vec3 col=mix(horizon,midSky,smoothstep(-.04,.34,h));
+        col=mix(col,zenith,smoothstep(.22,.92,h));
+        // Warm desert dust ground bounce below horizon (crucial for accurate PMREM lower-hemisphere IBL!)
+        if(d.y<0.){
+          col=mix(horizon,vec3(.56,.36,.22),smoothstep(0.,-.45,d.y));
+        }
+        // Subtle Mie scattering band toward the sun
+        col+=vec3(1.,.74,.44)*(.26*pow(s,4.)+.48*pow(s,36.));
+        // Volumetric-feel backlit desert clouds with silver lining
+        if(d.y>0.01){
+          vec2 p=d.xz/(h+.055)*1.42;
+          float g=cloud(p*vec2(.84,1.6));
+          float cMask=smoothstep(.55,.74,g)*smoothstep(0.,.22,h)*.92;
+          float cRim=smoothstep(.52,.66,g)*pow(s,3.)*.55;
+          vec3 cShadow=mix(vec3(.68,.72,.78),vec3(.88,.84,.78),smoothstep(.0,.4,h));
+          vec3 cLit=vec3(1.,.96,.88)+vec3(.35,.22,.08)*pow(s,2.);
+          vec3 cCol=mix(cShadow,cLit,smoothstep(.56,.72,g))+vec3(1.,.86,.62)*cRim;
+          col=mix(col,cCol,cMask);
+        }
+        // HDR sun disc & corona for realistic bloom and specular highlights
+        col+=vec3(1.8,1.35,.85)*(pow(s,320.)*1.2+pow(s,1600.)*3.2);
+        gl_FragColor=vec4(pow(max(col,0.),vec3(2.2)),1.);
       }`,
       }),
     )
+    const useHalfFloat =
+      renderer.capabilities.isWebGL2 &&
+      (!!renderer.extensions.get('EXT_color_buffer_float') ||
+        !!renderer.extensions.get('EXT_color_buffer_half_float'))
     const target = new T.WebGLCubeRenderTarget(768, {
+      type: useHalfFloat ? T.HalfFloatType : T.UnsignedByteType,
       generateMipmaps: true,
       minFilter: T.LinearMipmapLinearFilter,
-      colorSpace: T.SRGBColorSpace,
+      colorSpace: T.LinearSRGBColorSpace,
       depthBuffer: false,
     })
     const dome = new T.Scene()
@@ -164,9 +269,24 @@ export function desert(scene: T.Scene) {
     const camera = new T.CubeCamera(0.1, 220, target)
     camera.update(renderer, dome)
     scene.background = target.texture
+
+    const pmrem = new T.PMREMGenerator(renderer)
+    pmrem.compileCubemapShader()
+    const env = pmrem.fromCubemap(target.texture)
+    pmrem.dispose()
+
+    scene.environment = env.texture
+    for (const extra of extraScenes) {
+      extra.environment = env.texture
+    }
+
     skyTarget = target
-    prevTarget?.dispose()
+    envTarget = env
+    prevSky?.dispose()
+    prevEnv?.dispose()
     sky.geometry.dispose()
     sky.material.dispose()
   }
+
+  return { bakeSky, updateAtmosphere }
 }
