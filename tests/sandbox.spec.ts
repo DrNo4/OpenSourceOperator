@@ -1635,3 +1635,334 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
   expect(results.saberDeflectedSpeed).toBeGreaterThan(34)
   expect(results.saberFocusAfterDeflect).toBeGreaterThan(58)
 })
+
+test('realistic soldier locomotion, grounded 2-bone kneeling IK, reloads, suppression, LKP perception, navgrid pathing, and fireteam tactics', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function countBodies() {
+      let n = 0
+      g.world.forEachRigidBody(() => n++)
+      return n
+    }
+
+    const baseChildren = g.scene.children.length
+    const baseBodies = countBodies()
+
+    // 1. Grounded 2-bone analytical leg IK when kneeling in cover: root stays grounded, pelvis drops, boots never sink underground!
+    g.rebuildSquad('rifleman')
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(5.2, 0.99, 4.3), true)
+    g.bots[0].ai.needsCover = true
+    g.bots[0].fire = 4
+    run(4)
+    g.toggleHostile(true)
+    let kneelSnapshot = {
+      reached: false,
+      rootY: 0,
+      pelvisY: 1,
+      kneeR: 0,
+      kneeL: 0,
+      bootRY: -9,
+      bootLY: -9,
+    }
+    for (let i = 0; i < 240; i++) {
+      g.tick()
+      const b = g.bots[0]
+      if (b.ai.state === 'inCover' && b.loc.crouch > 0.72) {
+        b.model.root.updateMatrixWorld(true)
+        const bootR = new V(0, -0.464, 0).applyMatrix4(b.model.shins[0].matrixWorld)
+        const bootL = new V(0, -0.464, 0).applyMatrix4(b.model.shins[1].matrixWorld)
+        kneelSnapshot = {
+          reached: true,
+          rootY: b.model.root.position.y,
+          pelvisY: b.model.pelvis.position.y,
+          kneeR: b.model.shins[0].rotation.x,
+          kneeL: b.model.shins[1].rotation.x,
+          bootRY: bootR.y,
+          bootLY: bootL.y,
+        }
+        break
+      }
+    }
+
+    // 2. Decoupled lower/upper yaw, distance-driven stride phase, footstep emission & elbow articulation while flanking/sprinting
+    g.rebuildSquad('recon')
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.5), true)
+    run(4)
+    const startStride = g.bots[0].loc.stridePhase
+    g.toggleHostile(true)
+    let maxYawSplit = 0
+    let footstepsHeard = 0
+    let maxSprintBlend = 0
+    let elbowAnimated = false
+    for (let i = 0; i < 120; i++) {
+      g.tick()
+      const loc = g.bots[0].loc
+      const rawDiff = Math.atan2(Math.sin(loc.legYaw - loc.aimYaw), Math.cos(loc.legYaw - loc.aimYaw))
+      maxYawSplit = Math.max(maxYawSplit, Math.abs(rawDiff))
+      if (loc.footstep) footstepsHeard++
+      maxSprintBlend = Math.max(maxSprintBlend, loc.sprintBlend)
+      if (Math.abs(g.bots[0].model.forearms[0].rotation.x) > 0.05) elbowAnimated = true
+    }
+    const strideDelta = g.bots[0].loc.stridePhase - startStride
+
+    // 3. Tactical magazine depletion -> reload state + kneeling reload pose -> magazine refilled!
+    g.rebuildSquad('rifleman')
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.5), true)
+    g.bots[0].ai.ammo = 1
+    g.bots[0].fire = 0.05
+    run(4)
+    g.toggleHostile(true)
+    let sawReloadState = false
+    let maxReloadBlend = 0
+    let reloadCrouch = 0
+    let refilledAfterReload = false
+    for (let i = 0; i < 200; i++) {
+      g.tick()
+      const b = g.bots[0]
+      if (b.ai.state === 'reload') {
+        sawReloadState = true
+        maxReloadBlend = Math.max(maxReloadBlend, b.loc.reloadBlend)
+        reloadCrouch = Math.max(reloadCrouch, b.loc.crouch)
+      } else if (sawReloadState && b.ai.ammo === b.spec.magSize) {
+        refilledAfterReload = true
+        break
+      }
+    }
+
+    // 4. Readable grenade overhand wind-up choreography BEFORE release + nearby soldier grenade evasion reflex!
+    g.rebuildSquad('grenadier')
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.5), true)
+    g.bots[0].ai.grenadeCooldown = 0.05
+    g.bots[0].fire = 5
+    run(4)
+    g.toggleHostile(true)
+    let sawWindup = false
+    let minThrowArmX = 0
+    let sawFollowThrough = false
+    for (let i = 0; i < 60; i++) {
+      g.tick()
+      const b = g.bots[0]
+      if (b.ai.grenadeWindup > 0) {
+        sawWindup = true
+        minThrowArmX = Math.min(minThrowArmX, b.model.arms[1].rotation.x)
+      }
+      if (b.ai.grenadeFollow > 0 && g.grenades.length > 0) {
+        sawFollowThrough = true
+        break
+      }
+    }
+
+    // Place a grounded live grenade near bots[1] -> triggers evade sprint!
+    g.grenades[0].pos.set(0, 0.3, 9.0)
+    g.grenades[0].vel.set(0, 0, 0)
+    g.bots[1].body.setTranslation(new V(1.4, 0.99, 9.0), true)
+    let sawEvade = false
+    for (let i = 0; i < 25; i++) {
+      g.tick()
+      if (g.bots[1].ai.state === 'evade') {
+        sawEvade = true
+        break
+      }
+    }
+
+    // 5. Near-miss suppression flinch breaks Marksman laser telegraph without landing a direct hit!
+    g.rebuildSquad('marksman')
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 4.3), true)
+    g.bots[0].fire = 0.05
+    run(4)
+    g.toggleHostile(true)
+    let suppressedBeforeBreak = 0
+    let flinchDuckPeak = 0
+    let nearMissBrokeLock = false
+    let marksmanStillUnhurt = false
+    for (let i = 0; i < 60; i++) {
+      g.tick()
+      if (g.bots[0].ai.state === 'telegraph' && g.bots[0].ai.laserTime > 0.3) {
+        // Fire 3 VX-07 rounds 0.65m past their left shoulder (near miss, zero direct hit!)
+        for (let s = 0; s < 3; s++) {
+          aim(new V(0.65, 1.4, 4.3))
+          g.key('Fire')
+          run(1)
+          g.release()
+          run(7)
+          flinchDuckPeak = Math.max(flinchDuckPeak, g.bots[0].ai.flinchDuck)
+        }
+        suppressedBeforeBreak = g.bots[0].ai.suppression
+        nearMissBrokeLock = g.bots[0].ai.laserTime === 0 && g.bots[0].ai.needsCover
+        marksmanStillUnhurt = g.bots[0].anatomy.alive && g.bots[0].anatomy.clotCount === 0
+        break
+      }
+    }
+
+    // 6. Perception & LKP: when player hides behind Bunker 01 out of squad LOS, lkpAge rises & overwatch enters suppress!
+    g.rebuildSquad('rifleman')
+    g.toggleHostile(false)
+    g.player.setTranslation(new V(-10.5, 0.93, 3.2), true) // South of Bunker 01
+    // Put all bots north of Bunker 01 (-10.5, -2.7, halfW=5.3, halfD=3.6 -> z in [-6.3, 0.9]) so bunker blocks squad LOS!
+    for (let i = 0; i < g.bots.length; i++) {
+      g.bots[i].body.setTranslation(new V(-12.5 + i * 1.4, 0.99, -8.5), true)
+      g.bots[i].fire = 3
+    }
+    run(4)
+    g.toggleHostile(true)
+    for (const b of g.bots) {
+      b.ai.lkp.set(-4.5, 1.3, 0.5)
+      b.ai.lkpAge = 0.4
+    }
+    let sawSuppressOrder = false
+    for (let i = 0; i < 45; i++) {
+      g.tick()
+      if (g.bots.some((b) => b.ai.state === 'suppress')) sawSuppressOrder = true
+    }
+    const lkpAged = g.bots[0].ai.lkpAge > 0.7
+
+    // 7. Tactical NavGrid pathfinding routes cleanly AROUND shipping container & UP stairs to elevated platform + squad separation!
+    const containerPath = g.nav.findPath(new V(11.4, 0.99, 4.0), new V(11.4, 0.99, -2.2))
+    const pathAvoidsContainer =
+      containerPath.length >= 2 &&
+      containerPath.every((p) => !(Math.abs(p.x - 11.4) < 3.4 && Math.abs(p.z - 0.95) < 1.4))
+    // Start south-west of platform behind container -> must route around container & climb stairs to y = 2.99!
+    const stairPath = g.nav.findPath(new V(12.5, 0.99, 6.2), new V(16.8, 2.99, -3.0))
+    const pathClimbsPlatform = stairPath.length >= 2 && stairPath[stairPath.length - 1].y > 2.5
+
+    // Inter-soldier personal-space separation spreads shoulder-to-shoulder teammates apart
+    g.rebuildSquad('rifleman')
+    g.toggleHostile(false)
+    g.player.setTranslation(new V(0, 0.93, 14.3), true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.0), true)
+    g.bots[1].body.setTranslation(new V(0.84, 0.99, 6.0), true)
+    run(4)
+    g.toggleHostile(true)
+    g.bots[0].fire = 5
+    g.bots[1].fire = 5
+    run(55)
+    const p0 = g.bots[0].body.translation()
+    const p1 = g.bots[1].body.translation()
+    const squadSpreadDist = Math.hypot(p0.x - p1.x, p0.z - p1.z)
+
+    // 8. Fireteam coordination (overwatch/push + flank) & casualty reaction when buddy drops nearby!
+    g.rebuildSquad('mixed')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(-1.5, 0.99, 6.3), true)
+    g.bots[1].body.setTranslation(new V(1.5, 0.99, 6.3), true)
+    run(4)
+    g.toggleHostile(true)
+    run(10)
+    const orders = g.bots.map((b) => b.ai.squadOrder)
+    const hasOverwatchOrPush = orders.some((o) => o === 'overwatch' || o === 'push')
+    const hasFlankOrder = orders.some((o) => o === 'flank')
+
+    // Drop bots[0] with K-50 headshot -> nearby bots[1] reacts with casualtyGlanceTimer & needsCover!
+    g.select(1)
+    run(16)
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const headPt = new V(0, 0.19, 0.03).applyMatrix4(g.bots[0].model.head.matrixWorld)
+    aim(headPt)
+    g.key('Fire')
+    run(1)
+    g.release()
+    const buddyReacted =
+      !g.bots[0].anatomy.alive && g.bots[1].ai.casualtyGlanceTimer > 0 && g.bots[1].ai.needsCover
+
+    // 9. Zero scene-child and zero Rapier rigid-body leaks after all new effects & AI states
+    g.toggleHostile(false)
+    g.rebuildSquad('mixed')
+    g.reset()
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const zeroChildLeak = g.scene.children.length === baseChildren + pooledBolts
+    const zeroBodyLeak = countBodies() === baseBodies
+
+    return {
+      kneelSnapshot,
+      strideDelta,
+      maxYawSplit,
+      footstepsHeard,
+      maxSprintBlend,
+      elbowAnimated,
+      sawReloadState,
+      maxReloadBlend,
+      reloadCrouch,
+      refilledAfterReload,
+      sawWindup,
+      minThrowArmX,
+      sawFollowThrough,
+      sawEvade,
+      suppressedBeforeBreak,
+      flinchDuckPeak,
+      nearMissBrokeLock,
+      marksmanStillUnhurt,
+      sawSuppressOrder,
+      lkpAged,
+      pathAvoidsContainer,
+      pathClimbsPlatform,
+      squadSpreadDist,
+      hasOverwatchOrPush,
+      hasFlankOrder,
+      buddyReacted,
+      zeroChildLeak,
+      zeroBodyLeak,
+    }
+  })
+
+  expect(results).toMatchObject({
+    kneelSnapshot: { reached: true },
+    elbowAnimated: true,
+    sawReloadState: true,
+    refilledAfterReload: true,
+    sawWindup: true,
+    sawFollowThrough: true,
+    sawEvade: true,
+    nearMissBrokeLock: true,
+    marksmanStillUnhurt: true,
+    sawSuppressOrder: true,
+    lkpAged: true,
+    pathAvoidsContainer: true,
+    pathClimbsPlatform: true,
+    hasOverwatchOrPush: true,
+    hasFlankOrder: true,
+    buddyReacted: true,
+    zeroChildLeak: true,
+    zeroBodyLeak: true,
+  })
+  expect(results.kneelSnapshot.rootY).toBeGreaterThan(-0.08)
+  expect(results.kneelSnapshot.pelvisY).toBeLessThan(0.72)
+  expect(results.kneelSnapshot.kneeR).toBeGreaterThan(0.8)
+  expect(results.kneelSnapshot.kneeL).toBeGreaterThan(0.8)
+  expect(results.kneelSnapshot.bootRY).toBeGreaterThan(-0.06)
+  expect(results.kneelSnapshot.bootLY).toBeGreaterThan(-0.06)
+  expect(results.strideDelta).toBeGreaterThan(3)
+  expect(results.maxYawSplit).toBeGreaterThan(0.25)
+  expect(results.footstepsHeard).toBeGreaterThanOrEqual(2)
+  expect(results.maxSprintBlend).toBeGreaterThan(0.3)
+  expect(results.maxReloadBlend).toBeGreaterThan(0.3)
+  expect(results.reloadCrouch).toBeGreaterThan(0.3)
+  expect(results.minThrowArmX).toBeLessThan(-1.2)
+  expect(results.suppressedBeforeBreak).toBeGreaterThan(0.5)
+  expect(results.flinchDuckPeak).toBeGreaterThan(0.25)
+  expect(results.squadSpreadDist).toBeGreaterThan(1.0)
+})

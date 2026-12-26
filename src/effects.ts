@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { V, type Vec, mesh, lit } from './art'
 import { glow } from './models'
+import type { RadioEvent } from './ai'
 
 export class AudioFX {
   volume = 0.65
@@ -325,6 +326,71 @@ export class Effects {
       this.audio.play(195, 42, 0.18, 0.18)
       this.audio.play(4600, 140, 0.18, 0.2, true)
     }
+  }
+  soldierFootstep(dist: number, sprint: boolean, heavy: boolean) {
+    if (dist > 22) return
+    const atten = Math.max(0.06, 1 - dist / 22)
+    const gain = (sprint ? 0.11 : 0.055) * (heavy ? 1.35 : 1) * atten
+    this.audio.play(heavy ? 240 : 390, heavy ? 36 : 48, sprint ? 0.11 : 0.085, gain, true)
+  }
+  footDust(pos: Vec, sprint: boolean) {
+    const n = sprint ? 5 : 2
+    for (let i = 0; i < n; i++) {
+      const idx = this.allocParticle(
+        i % 2 ? 0xdcb484 : 0xc19363,
+        (sprint ? 0.34 : 0.22) + Math.random() * 0.18,
+      )
+      const p = this.particles[idx]
+      p.pos.set(
+        pos.x + (Math.random() - 0.5) * 0.18,
+        Math.max(0.03, pos.y + 0.03),
+        pos.z + (Math.random() - 0.5) * 0.18,
+      )
+      p.vel.set(
+        (Math.random() - 0.5) * (sprint ? 1.4 : 0.7),
+        0.75 + Math.random() * (sprint ? 1.1 : 0.5),
+        (Math.random() - 0.5) * (sprint ? 1.4 : 0.7),
+      )
+      p.moving = true
+      const s = sprint ? 0.075 : 0.05
+      p.scale.set(s, s * 0.85, s)
+      p.quat.identity()
+      _dummy.position.copy(p.pos)
+      _dummy.scale.copy(p.scale)
+      _dummy.quaternion.copy(p.quat)
+      _dummy.updateMatrix()
+      this.particleMesh.setMatrixAt(idx, _dummy.matrix)
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true
+  }
+  soldierReload(dist: number, stage: 'out' | 'in') {
+    if (dist > 26) return
+    const atten = Math.max(0.12, 1 - dist / 26)
+    if (stage === 'out') {
+      this.audio.play(2600, 420, 0.08, 0.08 * atten, true)
+    } else {
+      this.audio.play(1850, 620, 0.07, 0.11 * atten)
+      this.audio.play(3400, 520, 0.06, 0.09 * atten, true, 0.04)
+    }
+  }
+  grenadeThrow(dist: number) {
+    if (dist > 28) return
+    const atten = Math.max(0.15, 1 - dist / 28)
+    this.audio.play(2900, 1400, 0.05, 0.09 * atten)
+    this.audio.play(680, 180, 0.15, 0.12 * atten, true, 0.05)
+  }
+  radioChirp(kind: RadioEvent) {
+    // Crisp, tasteful UHF military radio squelch + tonal confirmation
+    this.audio.play(2400, 920, 0.055, 0.045, true, 0, true)
+    if (kind === 'frag' || kind === 'manDown') {
+      this.audio.play(1180, 840, 0.08, 0.05, false, 0.03, true)
+      this.audio.play(920, 1260, 0.07, 0.045, false, 0.1, true)
+    } else if (kind === 'flank' || kind === 'suppress') {
+      this.audio.play(960, 1220, 0.065, 0.04, false, 0.03, true)
+    } else {
+      this.audio.play(1040, 880, 0.06, 0.04, false, 0.03, true)
+    }
+    this.audio.play(1900, 740, 0.045, 0.035, true, 0.15, true)
   }
   bodyThud(speed: number) {
     const intensity = Math.min(1, Math.max(0.2, (speed - 1.8) / 6.5))

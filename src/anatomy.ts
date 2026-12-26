@@ -371,7 +371,7 @@ export function raycastAnatomy(
     }
   }
   if (!anatomy.severed.legR) {
-    if (!anatomy.alive && rig.shins) {
+    if (rig.shins) {
       const t = rayObb(origin, dir, maxDist, rig.legs[0], 0, -0.22, 0.01, 0.14, 0.25, 0.15)
       if (t >= 0) record('legR', t, false)
       const ts = rayObb(origin, dir, maxDist, rig.shins[0], 0, -0.22, 0.03, 0.13, 0.26, 0.17)
@@ -382,7 +382,7 @@ export function raycastAnatomy(
     }
   }
   if (!anatomy.severed.legL) {
-    if (!anatomy.alive && rig.shins) {
+    if (rig.shins) {
       const t = rayObb(origin, dir, maxDist, rig.legs[1], 0, -0.22, 0.01, 0.14, 0.25, 0.15)
       if (t >= 0) record('legL', t, false)
       const ts = rayObb(origin, dir, maxDist, rig.shins[1], 0, -0.22, 0.03, 0.13, 0.26, 0.17)

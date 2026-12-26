@@ -469,8 +469,8 @@ export class Ragdoll {
       _imp
         .copy(dir)
         .normalize()
-        .multiplyScalar(mag * 3.0)
-      _imp.y = Math.max(mag * 3.4, _imp.y + mag * 1.8)
+        .multiplyScalar(mag * 4.4)
+      _imp.y = Math.max(mag * 3.6, _imp.y + mag * 2.0)
       chest.body.applyImpulse(_imp, true)
     }
     this.settled = false
