@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { V, type Vec, mesh, lit, texture } from './art'
 import { glow } from './models'
-import { AudioFX, type SurfaceType } from './audio'
+import { AudioFX, type SaberCleaveKind, type SaberSwingKind, type SurfaceType } from './audio'
 import type { RadioEvent } from './ai'
 import type { FirearmId } from './weapons'
 import {
@@ -249,6 +249,7 @@ export class Effects {
   private smokeMesh: T.InstancedMesh
   private decalMesh: T.InstancedMesh
   private flashLights: FlashLightSlot[] = []
+  private saberWorldLight: T.PointLight
   private ball = new T.IcosahedronGeometry(0.112, 1)
   private tracerGeo = new T.BoxGeometry(0.036, 0.036, 0.56)
   private laserGeo = new T.BoxGeometry(1, 1, 1)
@@ -356,6 +357,11 @@ export class Effects {
       scene.add(light)
       this.flashLights.push({ light, ttl: 0, maxTtl: 0.08, peak: 0 })
     }
+
+    // Dedicated pooled world-space Solaris Lightsaber plasma PointLight (casts live cyan illumination on walls & enemies!)
+    this.saberWorldLight = new T.PointLight(0x3ce8ff, 0, 6.4, 1.65)
+    this.saberWorldLight.castShadow = false
+    scene.add(this.saberWorldLight)
 
     // Pre-allocate pooled sniper telegraph lasers & frag grenade visuals so scene.children stays strictly bounded
     for (let i = 0; i < 4; i++) {
@@ -842,7 +848,7 @@ export class Effects {
           { color: 0x2a221e, size: 0.19, grow: 0.62, life: 1.0, opacity: 0.42, rise: 0.75 },
         )
       }
-      if (playAudio) this.audio.impact('thermal', pos, 1.15)
+      if (playAudio) this.audio.saberEnvBurn(pos, surface === 'glass' ? 'metal' : surface)
       return
     }
 
@@ -1311,17 +1317,145 @@ export class Effects {
     this.audio.casingClink(kind, pos, surface)
   }
 
-  saberIgnite() {
-    this.audio.saberIgnite()
+  updateSaberLight(active: boolean, pos: Vec, intensity: number, flare = 0) {
+    if (!active || intensity <= 0.01) {
+      this.saberWorldLight.intensity = 0
+      return
+    }
+    this.saberWorldLight.position.copy(pos)
+    this.saberWorldLight.intensity = intensity
+    this.saberWorldLight.distance = 5.6 + flare * 3.8
+    this.saberWorldLight.color.setHex(flare > 0.55 ? 0x8efaff : 0x36e4ff)
   }
 
-  saberSwing(combo: number) {
-    this.audio.saberSwing(combo)
+  saberIgnite(pos?: Vec) {
+    this.audio.saberIgnite()
+    if (pos) this.flashLight(pos, 0x62f8ff, 7.2, 8.5, 0.16)
+  }
+
+  saberRetract() {
+    this.audio.saberRetract()
+  }
+
+  saberSwing(comboOrKind: number | SaberSwingKind, opts?: { rush?: boolean; panDir?: number }) {
+    this.audio.saberSwing(comboOrKind, opts)
+  }
+
+  saberFlourish() {
+    this.audio.saberFlourish()
+  }
+
+  saberGuard(enter: boolean) {
+    this.audio.saberGuard(enter)
+  }
+
+  saberDeflect(pos: Vec, reflectDir: Vec, heavy = false, perfect = false) {
+    this.audio.saberDeflect(pos, heavy, perfect)
+    this.flashLight(
+      pos,
+      perfect ? 0xb4ffff : 0x56f4ff,
+      perfect ? 11.5 : heavy ? 9.5 : 7.2,
+      10,
+      perfect ? 0.14 : 0.1,
+    )
+    this.burst(pos, perfect ? 0xb8ffff : 0x56f4ff, perfect ? 34 : heavy ? 28 : 22, perfect ? 11 : 8.5)
+    // Bright plasma-charged bolt streak screaming away from the blade!
+    const end = pos.clone().addScaledVector(reflectDir, perfect ? 2.4 : 1.65)
+    this.line(pos, end, 0xf2ffff, perfect ? 0.026 : 0.018, 0.11)
+    this.line(pos, end, 0x3ef4ff, perfect ? 0.054 : 0.036, 0.15)
+  }
+
+  saberCleave(pos: Vec, normal: Vec, kind: SaberCleaveKind) {
+    this.audio.saberCleave(pos, kind)
+    const isHeavy = kind === 'decap' || kind === 'armor' || kind === 'sever'
+    this.flashLight(
+      pos,
+      kind === 'armor' ? 0x9cf8ff : 0x56f4ff,
+      isHeavy ? 8.2 : 5.8,
+      8.5,
+      isHeavy ? 0.12 : 0.085,
+    )
+    this.burst(pos, 0x56f4ff, isHeavy ? 20 : 13, isHeavy ? 8.5 : 6.2)
+    if (kind === 'armor') {
+      this.armorSpall(pos, normal, 22, true)
+    }
+    // Rising seared thermal plasma vapor wisps
+    const puffs = isHeavy ? 3 : 2
+    for (let i = 0; i < puffs; i++) {
+      const v = normal
+        .clone()
+        .multiplyScalar(0.6 + Math.random() * 0.9)
+        .add(new V((Math.random() - 0.5) * 0.8, 0.65 + Math.random() * 0.7, (Math.random() - 0.5) * 0.8))
+      this.smoke(pos.clone().addScaledVector(normal, 0.06), v, {
+        color: i === 0 ? 0x3a3430 : 0x24201e,
+        size: 0.16 + (isHeavy ? 0.06 : 0),
+        grow: 0.58,
+        life: 0.72 + Math.random() * 0.35,
+        opacity: 0.38,
+        rise: 0.75,
+      })
+    }
+  }
+
+  saberEnvSlash(
+    points: readonly Vec[],
+    normals: readonly Vec[],
+    surface: SurfaceType,
+    propHit = false,
+    placeDecals = true,
+  ) {
+    if (!points.length) return
+    const mid = points[Math.floor(points.length / 2)]
+    this.audio.saberEnvBurn(mid, surface)
+    this.flashLight(
+      mid,
+      surface === 'metal' ? 0xffc66b : 0x58f4ff,
+      surface === 'metal' ? 6.8 : 4.8,
+      7.5,
+      0.12,
+    )
+
+    // Glowing molten plasma gash cooling smoothly from incandescent white-orange -> ember-orange -> charred scorch!
+    for (let i = 0; i < points.length; i++) {
+      const pt = points[i]
+      const n = normals[i]
+      const surfPt = pt.clone().addScaledVector(n, 0.018)
+      if (placeDecals) this.addBulletDecal(pt, n, surface === 'metal' ? 0.28 : 0.24, true)
+      this.burst(
+        pt,
+        surface === 'metal' ? 0xffb24c : 0x56f4ff,
+        propHit ? 14 : 9,
+        surface === 'metal' ? 6.8 : 5.2,
+      )
+      if (i > 0) {
+        const prev = points[i - 1].clone().addScaledVector(normals[i - 1], 0.018)
+        if (prev.distanceTo(surfPt) < 1.9) {
+          this.line(prev, surfPt, 0xfff0be, 0.016, 0.32)
+          this.line(prev, surfPt, 0xff6b1c, 0.036, 1.15)
+        }
+      }
+      // Rising thermal smoke wisp along the scorched cut
+      this.smoke(
+        surfPt,
+        n
+          .clone()
+          .multiplyScalar(0.55)
+          .add(new V((Math.random() - 0.5) * 0.5, 0.75 + Math.random() * 0.5, (Math.random() - 0.5) * 0.5)),
+        {
+          color: surface === 'sand' ? 0xc29e78 : 0x2c2724,
+          size: 0.16,
+          grow: 0.55,
+          life: 0.8 + Math.random() * 0.4,
+          opacity: 0.4,
+          rise: 0.65,
+        },
+      )
+    }
   }
 
   saberClash(pos?: Vec) {
     this.audio.saberClash(pos)
-    if (pos) this.flashLight(pos, 0x56f4ff, 6.5, 8, 0.09)
+    if (pos) this.flashLight(pos, 0x56f4ff, 7.2, 8.5, 0.1)
   }
 
   phaserMelt(pos?: Vec) {
@@ -1757,6 +1891,7 @@ export class Effects {
       fl.ttl = 0
       fl.light.intensity = 0
     }
+    this.saberWorldLight.intensity = 0
     this.bolts.forEach((b) => (b.visible = false))
     this.resetLasers()
     for (const g of this.grenadePool) {

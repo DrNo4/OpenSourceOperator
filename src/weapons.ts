@@ -268,7 +268,7 @@ export function isFirearmKit(kit: number): boolean {
 export const saberMeta = {
   code: 'SOLARIS',
   role: 'LIGHTSABER',
-  tagline: 'PLASMA CLEAVE · DEFLECTS ALL ROUNDS',
+  tagline: 'PLASMA CLEAVE · RMB DEFLECT · R FLOURISH',
   barColor: '#48e6ff',
 } as const
 
