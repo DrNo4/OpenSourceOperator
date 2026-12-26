@@ -72,7 +72,7 @@ Then open the local URL Vite prints and click the range to capture the mouse.
 
 ## Development
 
-Use Node 22.12+ and `npm ci`. Run `npm run dev` for the Vite development server, `npm run build` to type-check and regenerate the portable HTML, `cp dist/index.html docs/index.html` to refresh the playable copy, and `npm test` for the browser and simulation tests. Set `CHROMIUM_PATH` if Chromium isn't at `/usr/bin/chromium`. After building, `OFFLINE=1 npm test` exercises the portable file as well as the development simulation. `CAPTURE=1` saves test screenshots.
+Use Node 22.12+ and `npm ci`. Run `npm run dev` for the Vite development server, `npm run build` to type-check and regenerate the portable HTML, `cp dist/* docs/` to refresh the playable copy and static icons, and `npm test` for the browser and simulation tests. Set `CHROMIUM_PATH` if Chromium isn't at `/usr/bin/chromium`. After building, `OFFLINE=1 npm test` exercises the portable file as well as the development simulation. `CAPTURE=1` saves test screenshots.
 
 - `src/sandbox.ts`: Super Soldier 60 Hz dual-timescale simulation, locational ballistics, armor penetration, Bullet Time, and resilient dismembered soldier AI.
 - `src/soldier.ts`: six articulated human soldier target classes (Rifleman, Recon, Heavy Breacher, Medic, Marksman, Grenadier) with breakable ballistic plates, detachable headgear, and held weapons.
