@@ -717,7 +717,9 @@ export class Hud {
         this.magBar.setAttribute('style', magStyle)
       }
     } else if (g.kit === SABER_KIT) {
-      const magStyle = `width:100%;background:${saberMeta.barColor}`
+      const glowPx = Math.round(6 + g.saberFlare * 10 + (g.guarding ? 6 : 0))
+      const barCol = g.saberFlare > 0.55 ? '#b4ffff' : saberMeta.barColor
+      const magStyle = `width:${Math.round(Math.max(4, g.saberDeploy * 100))}%;background:${barCol};box-shadow:0 0 ${glowPx}px ${barCol}`
       if (magStyle !== this.lastMagBarStyle) {
         this.lastMagBarStyle = magStyle
         this.magBar.setAttribute('style', magStyle)

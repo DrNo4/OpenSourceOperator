@@ -382,8 +382,18 @@ async function start() {
       time: g.time,
       bulletTimeBlend: g.bulletTimeBlend,
       saberActive: g.kit === SABER_KIT && !g.held,
-      saberMotion: Math.min(1, g.swing * 2.5 + g.motion * 0.4),
+      saberMotion: Math.min(
+        1,
+        (g.swing > 0 ? 0.92 : 0) +
+          (g.saberFlourishTime > 0 ? 0.72 : 0) +
+          (g.dashTime > 0 ? 0.78 : 0) +
+          g.motion * 0.38,
+      ),
       saberGuard: g.guarding && g.kit === SABER_KIT,
+      saberAngularVel: g.saberAngularVel,
+      saberPanBias: g.saberPanBias,
+      saberDeploy: g.saberDeploy,
+      saberFlare: g.saberFlare,
     })
     hud.update()
     draw()

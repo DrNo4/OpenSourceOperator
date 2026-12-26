@@ -5,6 +5,9 @@ import type { FirearmId } from './weapons'
 import {
   buildDesertAmbienceBuffer,
   buildDesertRangeIR,
+  buildSaberHumBuffers,
+  type SaberCleaveKind,
+  type SaberSwingKind,
   synthAdsRustle,
   synthArc,
   synthBladeDeflect,
@@ -36,7 +39,12 @@ import {
   synthRadioChirp,
   synthReloadFoley,
   synthSaberClash,
+  synthSaberCleave,
+  synthSaberDeflect,
+  synthSaberEnvBurn,
+  synthSaberGuard,
   synthSaberIgnite,
+  synthSaberRetract,
   synthSaberSwing,
   synthSG12Pump,
   synthSG12Shot,
@@ -45,6 +53,8 @@ import {
   synthX4,
   toMonoBuffer,
 } from './audioDsp'
+
+export type { SaberCleaveKind, SaberSwingKind } from './audioDsp'
 
 export type SurfaceType = 'concrete' | 'sand' | 'metal'
 export type ImpactSoundKind = SurfaceType | 'flesh' | 'armor' | 'armorBreak' | 'thermal'
@@ -128,16 +138,26 @@ export class AudioFX {
   private ambientDuck?: GainNode
   private satCurve?: Float32Array<ArrayBuffer>
 
-  // Continuous ambient desert breeze & Solaris plasma lightsaber hum nodes
+  // Continuous ambient desert breeze & SmoothSwing Solaris plasma lightsaber hum nodes
   private windGain?: GainNode
   private windFilter?: BiquadFilterNode
-  private saberGain?: GainNode
-  private saberOsc1?: OscillatorNode
-  private saberOsc2?: OscillatorNode
-  private saberSub?: OscillatorNode
-  private saberFilter?: BiquadFilterNode
+  private saberReady = false
+  private saberIdleSrc?: AudioBufferSourceNode
+  private saberSwLowSrc?: AudioBufferSourceNode
+  private saberSwHighSrc?: AudioBufferSourceNode
+  private saberSizzleSrc?: AudioBufferSourceNode
+  private saberIdleGain?: GainNode
+  private saberSwLowGain?: GainNode
+  private saberSwHighGain?: GainNode
   private saberSizzleGain?: GainNode
-  private saberLfo?: OscillatorNode
+  private saberFilter?: BiquadFilterNode
+  private saberMasterGain?: GainNode
+  private saberSwingDuck?: GainNode
+  private saberPanner?: StereoPannerNode
+  private saberSmoothPhase = 0
+  private saberSmoothEnergy = 0
+  private saberDeflectLastTime = -10
+  private saberDeflectStreak = 0
   private heartbeatTimer = 0
 
   // Listener frame for 3D stereo panning, pinna shadowing & air-absorption distance rolloff
@@ -150,6 +170,7 @@ export class AudioFX {
   // Polyphony & anti-spam state
   private activeVoices = 0
   private lastVariant = new Map<string, number>()
+  private prevVariant = new Map<string, number>()
   private lastPlayed = new Map<string, number>()
 
   /**
@@ -283,12 +304,28 @@ export class AudioFX {
         this.ambientDuck = ambientDuck
         this.satCurve = makeSoftClipCurve(3.2, 0.98)
         this.activeVoices = 0
+        this.saberReady = false
+        this.saberIdleSrc = this.saberSwLowSrc = this.saberSwHighSrc = this.saberSizzleSrc = undefined
+        this.saberIdleGain =
+          this.saberSwLowGain =
+          this.saberSwHighGain =
+          this.saberSizzleGain =
+          this.saberMasterGain =
+          this.saberSwingDuck =
+            undefined
+        this.saberFilter = undefined
+        this.saberPanner = undefined
+        this.saberSmoothPhase = 0
+        this.saberSmoothEnergy = 0
+        this.saberDeflectLastTime = -10
+        this.saberDeflectStreak = 0
         this.lastVariant.clear()
+        this.prevVariant.clear()
         this.lastPlayed.clear()
         this.bank = buildBank(c)
 
         if (!this.offline) {
-          this.initContinuousBeds(c, wb, ambientDuck, btFilter)
+          this.initContinuousBeds(c, ambientDuck)
         }
       } catch {
         this.unavailable = true
@@ -320,9 +357,14 @@ export class AudioFX {
 
   private pickVariant(key: string, variants: readonly AudioBuffer[]): AudioBuffer {
     if (variants.length <= 1) return variants[0]
-    const prev = this.lastVariant.get(key) ?? -1
+    const last = this.lastVariant.get(key) ?? -1
+    const prev = variants.length >= 4 ? (this.prevVariant.get(key) ?? -1) : -1
     let idx = Math.floor(Math.random() * variants.length)
-    if (idx === prev) idx = (idx + 1 + Math.floor(Math.random() * (variants.length - 1))) % variants.length
+    for (let tries = 0; tries < 6 && (idx === last || idx === prev); tries++) {
+      idx = (idx + 1 + Math.floor(Math.random() * (variants.length - 1))) % variants.length
+    }
+    if (idx === last) idx = (last + 1) % variants.length
+    this.prevVariant.set(key, last)
     this.lastVariant.set(key, idx)
     return variants[idx]
   }
@@ -355,12 +397,7 @@ export class AudioFX {
     }
   }
 
-  private initContinuousBeds(
-    c: BaseAudioContext,
-    whiteNoise: AudioBuffer,
-    ambDest: AudioNode,
-    btDest: AudioNode,
-  ) {
+  private initContinuousBeds(c: BaseAudioContext, ambDest: AudioNode) {
     // 1. Stereo organic arid desert breeze bed
     const windSrc = c.createBufferSource()
     windSrc.buffer = buildDesertAmbienceBuffer(c)
@@ -375,70 +412,100 @@ export class AudioFX {
     windSrc.start()
     this.windGain = windGain
     this.windFilter = windFilter
+  }
 
-    // 2. Authentic Solaris plasma lightsaber continuous hum:
-    // Detuned harmonic projector drone + sub warmth + 35 Hz emitter flutter LFO + sizzling plasma shimmer
-    const o1 = c.createOscillator()
-    o1.type = 'sawtooth'
-    o1.frequency.value = 88
-    const o2 = c.createOscillator()
-    o2.type = 'triangle'
-    o2.frequency.value = 176.8
-    const oSub = c.createOscillator()
-    oSub.type = 'sine'
-    oSub.frequency.value = 44
+  /**
+   * Lazily initializes the true-stereo 4-layer SmoothSwing Solaris Lightsaber hum engine
+   * on first saber activation (keeps initial startup instant and supports OfflineAudioContext testing!).
+   */
+  private ensureSaberContinuous() {
+    if (this.saberReady) return
+    const c = this.ctx
+    if (!c || !this.btFilter) return
+    this.saberReady = true
 
-    const sf = c.createBiquadFilter()
-    sf.type = 'lowpass'
-    sf.frequency.value = 340
-    sf.Q.value = 2.6
+    const humBank = buildSaberHumBuffers(c)
+    const startAt = this.offline ? this.now() : 0
 
-    // Authentic 35 Hz subtle plasma emitter flutter AM
-    const flutterGain = c.createGain()
-    flutterGain.gain.value = 0.88
-    const lfo = c.createOscillator()
-    lfo.type = 'sine'
-    lfo.frequency.value = 35
-    const lfoDepth = c.createGain()
-    lfoDepth.gain.value = 0.12
-    lfo.connect(lfoDepth).connect(flutterGain.gain)
+    const idleSrc = c.createBufferSource()
+    idleSrc.buffer = humBank.idle
+    idleSrc.loop = true
 
-    // Quiet sizzling plasma hiss bed
+    const swLowSrc = c.createBufferSource()
+    swLowSrc.buffer = humBank.swingLow
+    swLowSrc.loop = true
+
+    const swHighSrc = c.createBufferSource()
+    swHighSrc.buffer = humBank.swingHigh
+    swHighSrc.loop = true
+
     const sizzleSrc = c.createBufferSource()
-    sizzleSrc.buffer = whiteNoise
+    sizzleSrc.buffer = humBank.sizzle
     sizzleSrc.loop = true
-    const sizzleFilter = c.createBiquadFilter()
-    sizzleFilter.type = 'bandpass'
-    sizzleFilter.frequency.value = 3600
-    sizzleFilter.Q.value = 1.6
+
+    const idleGain = c.createGain()
+    idleGain.gain.value = 0
+    const swLowGain = c.createGain()
+    swLowGain.gain.value = 0
+    const swHighGain = c.createGain()
+    swHighGain.gain.value = 0
     const sizzleGain = c.createGain()
     sizzleGain.gain.value = 0
-    sizzleSrc.connect(sizzleFilter).connect(sizzleGain)
 
-    const sg = c.createGain()
-    sg.gain.value = 0
-    const subMix = c.createGain()
-    subMix.gain.value = 0.42
-    o1.connect(sf)
-    o2.connect(sf)
-    oSub.connect(subMix).connect(sf)
-    sf.connect(flutterGain).connect(sg)
-    sizzleGain.connect(sg)
-    sg.connect(btDest)
+    // Dynamic emitter-cavity lowpass filter opening during swings, turns, guard, and flares
+    const sf = c.createBiquadFilter()
+    sf.type = 'lowpass'
+    sf.frequency.value = 640
+    sf.Q.value = 1.65
 
-    o1.start()
-    o2.start()
-    oSub.start()
-    lfo.start()
-    sizzleSrc.start()
+    const masterGain = c.createGain()
+    masterGain.gain.value = 0
 
-    this.saberOsc1 = o1
-    this.saberOsc2 = o2
-    this.saberSub = oSub
-    this.saberFilter = sf
+    // ProffieOS-style hum-ducking node: gently ducks the continuous hum during active attack swings
+    // so ONE single plasma blade morphs smoothly from hum -> Doppler swing -> hum!
+    const swingDuck = c.createGain()
+    swingDuck.gain.value = 1
+
+    idleSrc.connect(idleGain).connect(sf)
+    swLowSrc.connect(swLowGain).connect(sf)
+    swHighSrc.connect(swHighGain).connect(sf)
+    sf.connect(masterGain)
+    sizzleSrc.connect(sizzleGain).connect(masterGain)
+    masterGain.connect(swingDuck)
+
+    let outNode: AudioNode = swingDuck
+    if (typeof c.createStereoPanner === 'function') {
+      const panner = c.createStereoPanner()
+      panner.pan.value = 0
+      swingDuck.connect(panner)
+      outNode = panner
+      this.saberPanner = panner
+    }
+    outNode.connect(this.btFilter)
+
+    // Subtle canyon ambience send so the plasma hum breathes inside Dustfall Range
+    if (this.reverbSend) {
+      const rev = c.createGain()
+      rev.gain.value = 0.14
+      outNode.connect(rev).connect(this.reverbSend)
+    }
+
+    idleSrc.start(startAt)
+    swLowSrc.start(startAt)
+    swHighSrc.start(startAt)
+    sizzleSrc.start(startAt)
+
+    this.saberIdleSrc = idleSrc
+    this.saberSwLowSrc = swLowSrc
+    this.saberSwHighSrc = swHighSrc
+    this.saberSizzleSrc = sizzleSrc
+    this.saberIdleGain = idleGain
+    this.saberSwLowGain = swLowGain
+    this.saberSwHighGain = swHighGain
     this.saberSizzleGain = sizzleGain
-    this.saberLfo = lfo
-    this.saberGain = sg
+    this.saberFilter = sf
+    this.saberMasterGain = masterGain
+    this.saberSwingDuck = swingDuck
   }
 
   setListener(pos: Vec, right: Vec) {
@@ -458,6 +525,10 @@ export class AudioFX {
       saberActive: boolean
       saberMotion: number
       saberGuard: boolean
+      saberAngularVel?: number
+      saberPanBias?: number
+      saberDeploy?: number
+      saberFlare?: number
     },
   ) {
     const c = this.ctx
@@ -479,22 +550,74 @@ export class AudioFX {
       this.windFilter.frequency.setTargetAtTime(420 + gust * 520, now, 0.24)
     }
 
-    // Continuous Solaris Lightsaber plasma hum with dynamic motion/guard Doppler bend & plasma sizzle
-    if (this.saberGain && this.saberOsc1 && this.saberOsc2 && this.saberSub && this.saberFilter) {
-      const wantSaber = opts.active && opts.saberActive
-      const energy = Math.min(1, opts.saberMotion * 0.78 + (opts.saberGuard ? 0.58 : 0))
-      const humGain = wantSaber ? 0.046 + energy * 0.038 : 0
-      const baseHz = (86 + energy * 20) * (0.72 + 0.28 * this.pitchScale)
-      this.saberGain.gain.setTargetAtTime(humGain, now, wantSaber ? 0.055 : 0.04)
-      this.saberOsc1.frequency.setTargetAtTime(baseHz, now, 0.045)
-      this.saberOsc2.frequency.setTargetAtTime(baseHz * 2.012, now, 0.045)
-      this.saberSub.frequency.setTargetAtTime(baseHz * 0.5, now, 0.05)
-      this.saberFilter.frequency.setTargetAtTime(320 + energy * 560, now, 0.045)
-      if (this.saberSizzleGain) {
-        this.saberSizzleGain.gain.setTargetAtTime(wantSaber ? 0.16 + energy * 0.22 : 0, now, 0.05)
-      }
-      if (this.saberLfo) {
-        this.saberLfo.frequency.setTargetAtTime(34 + energy * 16, now, 0.06)
+    // True-stereo SmoothSwing Solaris Lightsaber plasma hum + organic irrational living drift + deadzoned angular Doppler
+    const wantSaber = opts.active && opts.saberActive
+    if (wantSaber && !this.saberReady) {
+      this.ensureSaberContinuous()
+    }
+    if (
+      this.saberMasterGain &&
+      this.saberIdleGain &&
+      this.saberSwLowGain &&
+      this.saberSwHighGain &&
+      this.saberSizzleGain &&
+      this.saberIdleSrc &&
+      this.saberSwLowSrc &&
+      this.saberSwHighSrc &&
+      this.saberFilter
+    ) {
+      const deploy = Math.max(0, Math.min(1, opts.saberDeploy ?? 1))
+      const angVel = opts.saberAngularVel ?? 0
+      // Subtle deadzone so resting camera never jitters SmoothSwing, then smooth asymmetric rise/release!
+      const angEffective = Math.max(0, Math.abs(angVel) - 0.32)
+      const angNorm = Math.min(1, angEffective / 3.4)
+      const flare = Math.max(0, Math.min(1, opts.saberFlare ?? 0))
+      const guard = opts.saberGuard ? 1 : 0
+      const rawEnergy = Math.min(1, opts.saberMotion * 0.64 + angNorm * 0.94 + flare * 0.32)
+
+      // Fast SmoothSwing swell on blade acceleration, silky decay as the blade settles!
+      const rateSmooth = rawEnergy > this.saberSmoothEnergy ? 18 : 6.8
+      this.saberSmoothEnergy += (rawEnergy - this.saberSmoothEnergy) * Math.min(1, dt * rateSmooth)
+      const swingEnergy = wantSaber ? this.saberSmoothEnergy : 0
+
+      // Irrational-period organic micro-drift so holding the blade still feels alive & NEVER repeats!
+      const tLive = opts.time
+      const pitchDrift = 1 + 0.0045 * Math.sin(tLive * 0.71) * Math.cos(tLive * 1.13 + 0.6)
+      const filterDrift = 42 * Math.sin(tLive * 0.53 + 1.2) + 26 * Math.cos(tLive * 1.37)
+
+      this.saberSmoothPhase += dt * (1.8 + swingEnergy * 4.8) + angVel * dt * 1.35
+      const wHigh = 0.5 + 0.5 * Math.sin(this.saberSmoothPhase)
+
+      const masterLvl = wantSaber ? deploy : 0
+      const idleLvl = wantSaber ? (0.2 + guard * 0.036 + flare * 0.04) * (1 - swingEnergy * 0.3) : 0
+      const swTotal = wantSaber ? Math.pow(swingEnergy, 1.18) * 0.27 : 0
+      const swLowLvl = swTotal * Math.sqrt(1 - wHigh * 0.72)
+      const swHighLvl = swTotal * Math.sqrt(0.28 + wHigh * 0.72)
+      // Whisper-quiet ionized air at idle (zero static fatigue!), swelling dynamically on motion/guard/flare!
+      const sizzleLvl = wantSaber ? 0.022 + swingEnergy * 0.068 + guard * 0.045 + flare * 0.11 : 0
+
+      const btPitch = 0.64 + 0.36 * this.pitchScale
+      const idleRate = (1.0 + guard * 0.038 + flare * 0.03 + swingEnergy * 0.042) * pitchDrift * btPitch
+      const swRate = (0.94 + swingEnergy * 0.24 + guard * 0.035 + flare * 0.035) * pitchDrift * btPitch
+      const filterHz = Math.max(240, 620 + filterDrift + swingEnergy * 1620 + guard * 360 + flare * 1350)
+      const filterQ = 0.98 + swingEnergy * 0.42 + guard * 0.28
+
+      const smooth = wantSaber ? 0.045 : 0.035
+      this.saberMasterGain.gain.setTargetAtTime(masterLvl, now, wantSaber ? 0.048 : 0.032)
+      this.saberIdleGain.gain.setTargetAtTime(idleLvl, now, smooth)
+      this.saberSwLowGain.gain.setTargetAtTime(swLowLvl, now, 0.034)
+      this.saberSwHighGain.gain.setTargetAtTime(swHighLvl, now, 0.034)
+      this.saberSizzleGain.gain.setTargetAtTime(sizzleLvl, now, 0.042)
+
+      this.saberIdleSrc.playbackRate.setTargetAtTime(Math.max(0.4, idleRate), now, 0.045)
+      this.saberSwLowSrc.playbackRate.setTargetAtTime(Math.max(0.4, swRate * 0.985), now, 0.034)
+      this.saberSwHighSrc.playbackRate.setTargetAtTime(Math.max(0.4, swRate * 1.032), now, 0.034)
+      this.saberFilter.frequency.setTargetAtTime(filterHz, now, 0.04)
+      this.saberFilter.Q.setTargetAtTime(filterQ, now, 0.05)
+
+      if (this.saberPanner) {
+        const pan = wantSaber ? Math.max(-0.42, Math.min(0.42, (opts.saberPanBias ?? 0) * 0.36)) : 0
+        this.saberPanner.pan.setTargetAtTime(pan, now, 0.048)
       }
     }
 
@@ -574,8 +697,13 @@ export class AudioFX {
       rate?: number
       delay?: number
       pan?: number
+      panEnd?: number
+      panDur?: number
       airHz?: number
       hpHz?: number
+      formantHz?: number
+      formantGainDb?: number
+      formantQ?: number
       reverb?: number
       bus?: 'weapon' | 'world' | 'ui'
       bulletTimePitch?: boolean
@@ -598,6 +726,18 @@ export class AudioFX {
 
     let chain: AudioNode = src
     const nodes: AudioNode[] = [src]
+
+    // Optional live acoustic body-formant peaking filter for organic per-hit timbral variation
+    if (opts.formantHz && opts.formantGainDb && Math.abs(opts.formantGainDb) > 0.25) {
+      const pk = c.createBiquadFilter()
+      pk.type = 'peaking'
+      pk.frequency.setValueAtTime(Math.max(120, Math.min(8000, opts.formantHz)), t)
+      pk.Q.value = opts.formantQ ?? 1.35
+      pk.gain.setValueAtTime(opts.formantGainDb, t)
+      chain.connect(pk)
+      chain = pk
+      nodes.push(pk)
+    }
 
     // Distance air-absorption lowpass (skipped when wide open)
     const airHz = opts.airHz ?? 20000
@@ -630,9 +770,14 @@ export class AudioFX {
     nodes.push(gNode)
 
     const pan = opts.pan ?? 0
-    if (Math.abs(pan) > 0.015 && typeof c.createStereoPanner === 'function') {
+    const hasPanSweep = opts.panEnd !== undefined && Math.abs(opts.panEnd - pan) > 0.02
+    if ((Math.abs(pan) > 0.015 || hasPanSweep) && typeof c.createStereoPanner === 'function') {
       const pNode = c.createStereoPanner()
       pNode.pan.setValueAtTime(pan, t)
+      if (hasPanSweep) {
+        const sweepDur = Math.max(0.06, (opts.panDur ?? buffer.duration) / rate)
+        pNode.pan.linearRampToValueAtTime(Math.max(-0.92, Math.min(0.92, opts.panEnd!)), t + sweepDur)
+      }
       chain.connect(pNode)
       chain = pNode
       nodes.push(pNode)
@@ -1447,32 +1592,209 @@ export class AudioFX {
   // SOLARIS LIGHTSABER, BLADES, BREACHER FIST & ARC CONDUIT
   // ==========================================================================
 
+  /** Iconic multi-variant Solaris Lightsaber SNAP-HISS plasma ignition */
   saberIgnite() {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
-    const buf = this.bank.get('saber:ign', () => synthSaberIgnite(sr))
-    this.playBuffer(buf, { gain: 0.62, reverb: 0.32, bus: 'weapon', bulletTimePitch: false })
+    const vars = this.bank.getVars('saber:ign', 4, (v) => synthSaberIgnite(sr, v))
+    this.playBuffer(this.pickVariant('saber:ign', vars), {
+      gain: 0.72,
+      rate: 0.965 + Math.random() * 0.07,
+      formantHz: 520 + Math.random() * 680,
+      formantGainDb: (Math.random() - 0.5) * 4.5,
+      reverb: 0.4,
+      bus: 'weapon',
+      bulletTimePitch: false,
+    })
   }
 
-  saberSwing(combo: number) {
+  /** Iconic Solaris Lightsaber magnetic-collapse retraction / extinguish */
+  saberRetract() {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
-    const alt = combo % 2 !== 0
-    const buf = this.bank.get(alt ? 'saber:swB' : 'saber:swA', () => synthSaberSwing(sr, alt))
-    this.playBuffer(buf, { gain: 0.56, rate: 0.97 + Math.random() * 0.06, reverb: 0.25, bus: 'world' })
+    const vars = this.bank.getVars('saber:ret', 3, (v) => synthSaberRetract(sr, v))
+    this.playBuffer(this.pickVariant('saber:ret', vars), {
+      gain: 0.58,
+      rate: 0.96 + Math.random() * 0.08,
+      formantHz: 380 + Math.random() * 440,
+      formantGainDb: (Math.random() - 0.5) * 4,
+      reverb: 0.26,
+      bus: 'weapon',
+      bulletTimePitch: false,
+    })
   }
 
+  /**
+   * Multi-tier moving-mic Doppler & comb-filter Solaris Lightsaber swing with 6 sculpted stroke archetypes,
+   * live acoustic formant coloration & dynamic stereo pan sweep!
+   */
+  saberSwing(comboOrKind: number | SaberSwingKind, opts?: { rush?: boolean; panDir?: number }) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    let kind: SaberSwingKind
+    let defaultPanDir = 1
+    if (typeof comboOrKind === 'string') {
+      kind = comboOrKind
+      defaultPanDir = kind === 'backhand' ? -1 : 1
+    } else if (opts?.rush) {
+      kind = 'rush'
+      defaultPanDir = comboOrKind % 2 === 0 ? 1 : -1
+    } else {
+      const beat = ((comboOrKind % 3) + 3) % 3
+      kind = beat === 1 ? 'backhand' : beat === 2 ? 'heavy' : 'forehand'
+      defaultPanDir = beat === 1 ? -1 : 1
+    }
+
+    const varCount = kind === 'flourish' || kind === 'rush' ? 3 : 6
+    const vars = this.bank.getVars(`saber:sw:${kind}`, varCount, (v) => synthSaberSwing(sr, kind, v))
+    const dir = opts?.panDir ?? defaultPanDir
+    const basePan = kind === 'heavy' ? 0.4 : kind === 'rush' ? 0.25 : kind === 'flourish' ? 0.34 : 0.32
+    const panWidth = basePan * (0.85 + Math.random() * 0.3)
+    const gain =
+      (kind === 'rush' ? 0.72 : kind === 'heavy' ? 0.68 : kind === 'flourish' ? 0.54 : 0.6) *
+      (0.92 + Math.random() * 0.14)
+    const buf = this.pickVariant(`saber:sw:${kind}`, vars)
+    // Smoothly duck the continuous hum underneath the swing so ONE living blade morphs seamlessly!
+    if (this.saberSwingDuck) {
+      const t = this.now()
+      const duck = this.saberSwingDuck.gain
+      if (typeof duck.cancelAndHoldAtTime === 'function') duck.cancelAndHoldAtTime(t)
+      else {
+        duck.cancelScheduledValues(t)
+        duck.setValueAtTime(duck.value, t)
+      }
+      const swingSec = buf.duration / Math.max(0.4, this.pitchScale)
+      duck.linearRampToValueAtTime(0.38, t + 0.045)
+      duck.setTargetAtTime(1, t + swingSec * 0.5, 0.14)
+    }
+    this.playBuffer(buf, {
+      gain,
+      rate: 0.93 + Math.random() * 0.14,
+      formantHz: 360 + Math.random() * 620,
+      formantGainDb: (Math.random() - 0.5) * 6.4,
+      formantQ: 1.2 + Math.random() * 0.7,
+      pan: dir * panWidth,
+      panEnd: -dir * panWidth,
+      panDur: buf.duration * (0.76 + Math.random() * 0.14),
+      reverb: kind === 'rush' || kind === 'heavy' ? 0.42 : 0.32,
+      bus: 'weapon',
+    })
+  }
+
+  /** Silky twin-Doppler Solaris Lightsaber figure-8 flourish spin */
+  saberFlourish() {
+    this.saberSwing('flourish', { panDir: Math.random() < 0.5 ? 1 : -1 })
+  }
+
+  /** Subtle organic Solaris Lightsaber Guard stance shift (breathy & understated even on rapid RMB taps!) */
+  saberGuard(enter: boolean) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('saberGuard', 0.22)) return
+    const sr = this.ctx.sampleRate
+    const key = enter ? 'saber:grd1' : 'saber:grd0'
+    const vars = this.bank.getVars(key, 3, (v) => synthSaberGuard(sr, enter, v))
+    this.playBuffer(this.pickVariant(key, vars), {
+      gain: enter ? 0.24 : 0.15,
+      rate: 0.94 + Math.random() * 0.12,
+      reverb: 0.2,
+      bus: 'world',
+    })
+  }
+
+  /**
+   * Iconic Solaris Lightsaber blaster / Marksman sniper bolt deflection!
+   * 8 distinct physical archetypes + live formant variation + rapid-volley dynamic shaping!
+   */
+  saberDeflect(pos?: Vec, heavy = false, perfect = false) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const now = this.now()
+    const sincePrev = now - this.saberDeflectLastTime
+    this.saberDeflectStreak =
+      sincePrev >= 0 && sincePrev < 0.36 ? Math.min(5, this.saberDeflectStreak + 1) : 0
+    this.saberDeflectLastTime = now
+
+    // Gentle rapid-volley attenuation & pitch contour so multi-shot bursts feel organic & non-fatiguing!
+    const volleyScale = 1 - this.saberDeflectStreak * 0.032
+    const key = `saber:def:${heavy ? 'h' : 'n'}:${perfect ? 'p' : 's'}`
+    const vars = this.bank.getVars(key, 8, (v) => synthSaberDeflect(sr, heavy, perfect, v))
+    this.playBuffer(this.pickVariant(key, vars), {
+      gain:
+        (perfect ? 0.88 : heavy ? 0.82 : 0.72) *
+        volleyScale *
+        (0.93 + Math.random() * 0.14) *
+        Math.max(0.55, sp.atten),
+      rate: 0.86 + Math.random() * 0.28,
+      formantHz: 900 + Math.random() * 1900,
+      formantGainDb: (Math.random() - 0.5) * 7.2,
+      formantQ: 1.3 + Math.random() * 0.8,
+      pan: sp.pan * 0.75 + (Math.random() - 0.5) * 0.12,
+      airHz: sp.airHz,
+      reverb: perfect || heavy ? 0.58 : 0.46,
+      bus: 'weapon',
+    })
+    if (heavy || perfect) this.triggerBlastDuck(perfect ? 0.38 : 0.24)
+  }
+
+  /** Material-aware Solaris Lightsaber plasma cleave & cauterization (5 varied variants + live formant variation) */
+  saberCleave(pos?: Vec, kind: SaberCleaveKind = 'flesh') {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const key = `saber:clv:${kind}`
+    const vars = this.bank.getVars(key, 5, (v) => synthSaberCleave(sr, kind, v))
+    const baseGain = kind === 'decap' ? 0.84 : kind === 'armor' ? 0.78 : kind === 'sever' ? 0.78 : 0.68
+    this.playBuffer(this.pickVariant(key, vars), {
+      gain: baseGain * (0.93 + Math.random() * 0.14) * Math.max(0.5, sp.atten),
+      rate: 0.9 + Math.random() * 0.2,
+      formantHz: 650 + Math.random() * 1650,
+      formantGainDb: (Math.random() - 0.5) * 6.5,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: kind === 'decap' || kind === 'armor' ? 0.5 : 0.38,
+      bus: 'weapon',
+    })
+    if (kind === 'decap') this.triggerBlastDuck(0.32)
+  }
+
+  /** Surface-aware Solaris Lightsaber carving burn on metal containers, concrete, or desert sand (4 variants) */
+  saberEnvBurn(pos: Vec, surface: SurfaceType) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('saberEnv', 0.085)) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const key = `saber:env:${surface}`
+    const vars = this.bank.getVars(key, 4, (v) => synthSaberEnvBurn(sr, surface, v))
+    this.playBuffer(this.pickVariant(key, vars), {
+      gain:
+        (surface === 'metal' ? 0.62 : surface === 'concrete' ? 0.52 : 0.44) *
+        (0.92 + Math.random() * 0.16) *
+        Math.max(0.45, sp.atten),
+      rate: 0.9 + Math.random() * 0.2,
+      formantHz: 850 + Math.random() * 1500,
+      formantGainDb: (Math.random() - 0.5) * 6.0,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: surface === 'metal' ? 0.44 : 0.3,
+      bus: 'world',
+    })
+  }
+
+  /** Violent Solaris Lightsaber plasma clash / grenade intercept discharge */
   saberClash(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
-    const vars = this.bank.getVars('saber:clash', 2, (v) => synthSaberClash(sr, v))
+    const vars = this.bank.getVars('saber:clash', 4, (v) => synthSaberClash(sr, v))
     this.playBuffer(this.pickVariant('saber:clash', vars), {
-      gain: 0.72 * Math.max(0.45, sp.atten),
-      rate: 0.95 + Math.random() * 0.1,
+      gain: 0.76 * Math.max(0.48, sp.atten),
+      rate: 0.91 + Math.random() * 0.18,
+      formantHz: 750 + Math.random() * 1400,
+      formantGainDb: (Math.random() - 0.5) * 5.5,
       pan: sp.pan,
       airHz: sp.airHz,
-      reverb: 0.44,
+      reverb: 0.46,
       bus: 'weapon',
     })
   }

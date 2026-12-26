@@ -20,6 +20,192 @@ import type { Sandbox } from './sandbox'
 import type { ArchetypeId } from './archetypes'
 
 const damp = T.MathUtils.damp
+const TRAIL_SEGMENTS = 18
+
+/** Pre-allocated volumetric additive plasma motion-blur ribbon for the Solaris Lightsaber (0 GC per frame!) */
+class SaberTrail {
+  mesh: T.Mesh
+  private geo: T.BufferGeometry
+  private positions = new Float32Array(TRAIL_SEGMENTS * 2 * 3)
+  private alphas = new Float32Array(TRAIL_SEGMENTS * 2)
+  private bases = Array.from({ length: TRAIL_SEGMENTS }, () => new V())
+  private tips = Array.from({ length: TRAIL_SEGMENTS }, () => new V())
+  private weights = new Float32Array(TRAIL_SEGMENTS)
+  private active = false
+  private prevTip = new V()
+  private curBase = new V()
+  private curTip = new V()
+  private mat: T.ShaderMaterial
+
+  constructor() {
+    this.geo = new T.BufferGeometry()
+    const uvs = new Float32Array(TRAIL_SEGMENTS * 2 * 2)
+    const indices: number[] = []
+    for (let i = 0; i < TRAIL_SEGMENTS; i++) {
+      const u = i / (TRAIL_SEGMENTS - 1)
+      uvs[i * 2 * 2] = u
+      uvs[i * 2 * 2 + 1] = 0
+      uvs[(i * 2 + 1) * 2] = u
+      uvs[(i * 2 + 1) * 2 + 1] = 1
+      if (i < TRAIL_SEGMENTS - 1) {
+        const a = i * 2
+        const b = a + 1
+        const c = a + 2
+        const d = a + 3
+        indices.push(a, b, c, b, d, c)
+      }
+    }
+    this.geo.setAttribute('position', new T.BufferAttribute(this.positions, 3))
+    this.geo.setAttribute('uv', new T.BufferAttribute(uvs, 2))
+    this.geo.setAttribute('aAlpha', new T.BufferAttribute(this.alphas, 1))
+    this.geo.setIndex(indices)
+
+    this.mat = new T.ShaderMaterial({
+      uniforms: {
+        uFlare: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        attribute float aAlpha;
+        varying vec2 vUv;
+        varying float vAlpha;
+        void main() {
+          vUv = uv;
+          vAlpha = aAlpha;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uFlare;
+        varying vec2 vUv;
+        varying float vAlpha;
+        void main() {
+          float trailFade = pow(max(0.0, 1.0 - vUv.x), 1.85);
+          float edgeFeather = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.86, vUv.y);
+          float a = trailFade * edgeFeather * vAlpha;
+          if (a < 0.008) discard;
+          vec3 lead = vec3(0.92, 0.99, 1.0) * (2.3 + uFlare * 0.9);
+          vec3 mid = vec3(0.14, 0.88, 1.0) * (1.75 + uFlare * 0.7);
+          vec3 tail = vec3(0.02, 0.42, 0.98) * 1.1;
+          vec3 col = mix(lead, mid, smoothstep(0.0, 0.32, vUv.x));
+          col = mix(col, tail, smoothstep(0.32, 1.0, vUv.x));
+          gl_FragColor = vec4(col * a, a * 0.82);
+        }
+      `,
+      transparent: true,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      side: T.DoubleSide,
+      toneMapped: false,
+    })
+
+    this.mesh = new T.Mesh(this.geo, this.mat)
+    this.mesh.frustumCulled = false
+    this.mesh.visible = false
+    this.mesh.renderOrder = 5
+  }
+
+  clear() {
+    this.active = false
+    this.weights.fill(0)
+    this.mesh.visible = false
+  }
+
+  update(
+    saberObj: T.Object3D,
+    deploy: number,
+    dt: number,
+    dYaw: number,
+    dPitch: number,
+    boost: number,
+    flare: number,
+  ) {
+    if (deploy < 0.22) {
+      this.clear()
+      return
+    }
+    this.curBase.set(0, 0.058, 0).applyMatrix4(saberObj.matrixWorld)
+    this.curTip.set(0, 0.058 + 1.28 * deploy, 0).applyMatrix4(saberObj.matrixWorld)
+
+    if (!this.active) {
+      this.active = true
+      this.prevTip.copy(this.curTip)
+      for (let i = 0; i < TRAIL_SEGMENTS; i++) {
+        this.bases[i].copy(this.curBase)
+        this.tips[i].copy(this.curTip)
+        this.weights[i] = 0
+      }
+      this.mesh.visible = false
+      return
+    }
+
+    const safeDt = Math.max(1e-4, dt)
+    const tipSpeed = this.curTip.distanceTo(this.prevTip) / safeDt
+    this.prevTip.copy(this.curTip)
+
+    const turnShiftX = T.MathUtils.clamp(-dYaw * 0.42, -0.18, 0.18)
+    const turnShiftY = T.MathUtils.clamp(dPitch * 0.3, -0.14, 0.14)
+    const decay = Math.exp(-safeDt * 13.5)
+
+    for (let i = TRAIL_SEGMENTS - 1; i > 0; i--) {
+      this.bases[i].copy(this.bases[i - 1])
+      this.tips[i].copy(this.tips[i - 1])
+      this.bases[i].x += turnShiftX * 0.55
+      this.bases[i].y += turnShiftY * 0.55
+      this.tips[i].x += turnShiftX
+      this.tips[i].y += turnShiftY
+      this.weights[i] = this.weights[i - 1] * decay
+    }
+    this.bases[0].copy(this.curBase)
+    this.tips[0].copy(this.curTip)
+    const speedWeight = T.MathUtils.clamp((tipSpeed - 0.72) / 5.4, 0, 1)
+    this.weights[0] = Math.min(1, Math.max(speedWeight, boost))
+
+    let maxW = 0
+    for (let i = 0; i < TRAIL_SEGMENTS; i++) {
+      const w = this.weights[i]
+      if (w > maxW) maxW = w
+      const pIdx = i * 6
+      this.positions[pIdx] = this.bases[i].x
+      this.positions[pIdx + 1] = this.bases[i].y
+      this.positions[pIdx + 2] = this.bases[i].z
+      this.positions[pIdx + 3] = this.tips[i].x
+      this.positions[pIdx + 4] = this.tips[i].y
+      this.positions[pIdx + 5] = this.tips[i].z
+      this.alphas[i * 2] = w
+      this.alphas[i * 2 + 1] = w
+    }
+
+    this.mesh.visible = maxW > 0.025
+    if (this.mesh.visible) {
+      this.mat.uniforms.uFlare.value = flare
+      ;(this.geo.attributes.position as T.BufferAttribute).needsUpdate = true
+      ;(this.geo.attributes.aAlpha as T.BufferAttribute).needsUpdate = true
+    }
+  }
+}
+
+/** Asymmetric kinetic slash curve: crisp anticipation -> explosive whip strike -> graceful settle */
+function kineticSlashCurve(u: number): number {
+  const c = T.MathUtils.clamp(u, 0, 1)
+  if (c < 0.12) {
+    // Rapid wind-up pullback (-0.18)
+    return -0.18 * Math.sin((c / 0.12) * Math.PI * 0.5)
+  }
+  if (c < 0.44) {
+    // Explosive whip acceleration from -0.18 -> +1.08
+    const t = (c - 0.12) / 0.32
+    const ease = 1 - Math.pow(1 - t, 3)
+    return -0.18 + 1.26 * ease
+  }
+  if (c < 0.72) {
+    // Follow-through momentum carry settling from 1.08 -> 0.88
+    const t = (c - 0.44) / 0.28
+    return 1.08 - 0.2 * t * t
+  }
+  // Smooth fluid recovery back to ready stance (0.88 -> 0)
+  const t = (c - 0.72) / 0.28
+  return 0.88 * (1 - t * t * (3 - 2 * t))
+}
 
 export class View {
   scene = new T.Scene()
@@ -49,6 +235,10 @@ export class View {
   sprintPose = 0
   weaponLight = new T.PointLight(0xff9a47, 0, 2.8)
   thirdWeapons: T.Group[]
+  private thirdSaberBlade?: T.Object3D
+  private saberTrail = new SaberTrail()
+  private _saberWorldPos = new V()
+  private _saberRight = new V()
 
   // Critically-damped AAA mouse-look sway, jump/landing inertia & spring recoil state
   private prevYaw = 0
@@ -106,6 +296,8 @@ export class View {
     )
     this.root.add(this.weaponLight)
     this.weaponLight.position.set(0.15, -0.08, -0.78)
+    this.scene.add(this.saberTrail.mesh)
+    this.thirdSaberBlade = this.thirdWeapons[9].getObjectByName('saberBlade') ?? undefined
 
     // Left support hand on firearms
     for (const gun of [this.rifle.p, this.heavy.p, this.shotgun.p, this.railgun.p, this.phaser.p]) {
@@ -279,8 +471,17 @@ export class View {
       this.thirdWeapons.forEach((w, i) => (w.visible = i === activeThird))
       if (kit === SABER_KIT || (kit === 3 && (sig === 'blade' || sig === 'katana'))) {
         const w = this.thirdWeapons[kit === SABER_KIT ? 9 : sig === 'katana' ? 6 : 3]
-        o.arms[0].rotation.set(-0.3 - swing * 0.4, 0.07 + swing * 0.64, -0.26)
-        w.rotation.set(0.66 + swing * 1.38, 0, 0.26 - this.guard * 1.65)
+        const thirdSlash =
+          kit === SABER_KIT && g.swing > 0
+            ? kineticSlashCurve(1 - g.swing / Math.max(0.08, g.saberSwingDur))
+            : swing
+        o.arms[0].rotation.set(-0.3 - thirdSlash * 0.44, 0.07 + thirdSlash * 0.68, -0.26)
+        w.rotation.set(0.66 + thirdSlash * 1.42, 0, 0.26 - this.guard * 1.65)
+        if (kit === SABER_KIT && this.thirdSaberBlade) {
+          const d = Math.max(0.001, g.saberDeploy)
+          this.thirdSaberBlade.visible = g.saberDeploy > 0.015
+          this.thirdSaberBlade.scale.set(1, d, 1)
+        }
       } else if (kit === 3 && sig === 'breacher') {
         o.arms[0].rotation.set(-0.45 - swing * 1.2, 0.18, -0.1)
       }
@@ -454,20 +655,158 @@ export class View {
       -0.54 + swing * 1.71 + this.guard * 1.61,
     )
 
-    // Solaris Plasma Lightsaber: right-hand idle stance + alternating forehand/rising combo sweeps + cross-body guard!
-    const altSwing = g.saberCombo % 2 === 1
-    const shimmer = 1 + Math.sin(g.time * 52) * 0.06
-    this.saber.aura.scale.set(shimmer, 1, shimmer)
+    // Solaris Plasma Lightsaber: physical ignition extension, Fresnel GLSL shimmer, 3-hit asymmetric combo,
+    // driving Q rush lunge, R figure-8 flourish, reactive guard parry recoil, volumetric ribbon trail & world light!
+    const saberEquipped = kit === SABER_KIT && !g.held
+    const deploy = g.saberDeploy
+    const bladeActive = saberEquipped && deploy > 0.015
+    const plasmaFlutter = 0.92 + 0.08 * Math.sin(g.time * 66) * Math.cos(g.time * 29 + 0.7)
+    const dynamicFlare = Math.min(
+      1,
+      g.saberFlare +
+        this.guard * 0.28 +
+        (g.swing > 0 ? 0.35 : 0) +
+        (g.saberFlourishTime > 0 ? 0.22 : 0) +
+        Math.min(0.35, Math.abs(g.saberAngularVel) * 0.08),
+    )
+
+    this.saber.bladeGroup.visible = bladeActive
+    this.saber.bladeGroup.scale.set(1, Math.max(0.001, deploy), 1)
+    this.saber.coreMat.uniforms.uTime.value = g.time
+    this.saber.coreMat.uniforms.uFlare.value = dynamicFlare
+    this.saber.auraMat.uniforms.uTime.value = g.time
+    this.saber.auraMat.uniforms.uFlare.value = dynamicFlare
+    const auraPulse = 1 + (0.045 + dynamicFlare * 0.14) * Math.sin(g.time * 74)
+    this.saber.aura.scale.set(auraPulse, 1, auraPulse)
+    this.saber.throatGlow.visible = bladeActive
+    this.saber.throatGlow.scale.setScalar((0.3 + dynamicFlare * 0.28) * Math.min(1, deploy * 2.2))
+    this.saber.bladeLight.intensity = bladeActive ? (1.4 + dynamicFlare * 2.4) * deploy * plasmaFlutter : 0
+    this.saber.chargeLedMat.color
+      .setHex(g.saberParryKick > 0.15 ? 0xfff5c4 : this.guard > 0.35 ? 0x8efaff : 0x4ceeff)
+      .multiplyScalar(1.6 + dynamicFlare * 1.4)
+
+    // Asymmetric 3-hit combo, rush lunge, flourish spin & reactive guard parry choreography
+    const activeBeat = (g.saberStep + 2) % 3
+    const slashU = g.swing > 0 ? 1 - g.swing / Math.max(0.08, g.saberSwingDur) : 0
+    const slashK = g.swing > 0 ? kineticSlashCurve(slashU) : 0
+    const sp = this.sprintPose * (1 - this.guard) * (g.swing > 0 ? 0 : 1)
+    const parrySnap = g.saberParryKick * g.saberParrySide
+
+    let px = 0.39
+    let py = -0.31
+    let pz = -0.68
+    let rx = -0.76
+    let ry = 0.22
+    let rz = -0.48
+
+    if (g.saberFlourishTime > 0) {
+      // Silky 0.62s Jedi figure-8 infinity wrist-twirl showcase!
+      const fu = 1 - g.saberFlourishTime / 0.62
+      const env = Math.sin(fu * Math.PI)
+      const angle = fu * Math.PI * 2
+      px = 0.22 + Math.sin(angle) * 0.24 * env
+      py = -0.26 + Math.sin(angle * 2) * 0.14 * env
+      pz = -0.72 - Math.cos(angle) * 0.1 * env
+      rx = -0.58 + angle * 1.0 * env
+      ry = 0.18 + Math.cos(angle) * 0.55 * env
+      rz = -0.32 + Math.sin(angle) * 1.15 * env
+    } else if (g.swing > 0) {
+      if (g.saberRushSwing) {
+        // Explosive driving forward Plasma Rush lunge cleave!
+        px = 0.36 - slashK * 0.72
+        py = -0.28 + slashK * 0.14
+        pz = -0.66 - slashK * 0.38
+        rx = -0.62 - slashK * 0.88
+        ry = 0.16 - slashK * 0.68
+        rz = -0.36 + slashK * 1.56
+      } else if (activeBeat === 1) {
+        // Beat 2: Rising left-to-right diagonal backhand riposte!
+        px = -0.32 + slashK * 0.82
+        py = -0.44 + slashK * 0.42
+        pz = -0.68 - Math.sin(Math.max(0, slashU) * Math.PI) * 0.22
+        rx = -1.16 + slashK * 0.62
+        ry = -0.52 + slashK * 0.84
+        rz = 1.08 - slashK * 1.66
+      } else if (activeBeat === 2) {
+        // Beat 3: Heavy wide overhead-to-low diagonal power cleaver!
+        px = 0.44 - slashK * 0.96
+        py = -0.14 - slashK * 0.22 + Math.sin(slashU * Math.PI) * 0.28
+        pz = -0.64 - Math.sin(slashU * Math.PI) * 0.26
+        rx = -0.38 - slashK * 1.05
+        ry = 0.34 - slashK * 1.02
+        rz = -0.82 + slashK * 2.25
+      } else {
+        // Beat 1: Crisp descending right-to-left diagonal forehand cleave!
+        px = 0.42 - slashK * 0.86
+        py = -0.26 + Math.sin(slashU * Math.PI) * 0.12 - slashK * 0.1
+        pz = -0.68 - Math.sin(slashU * Math.PI) * 0.2
+        rx = -0.72 - slashK * 0.56
+        ry = 0.26 - slashK * 0.92
+        rz = -0.52 + slashK * 1.92
+      }
+    } else {
+      // Tactical sprint carry lean + gentle idle breathing poise
+      px = 0.39 + sp * 0.05
+      py = -0.31 - sp * 0.06
+      pz = -0.68 + sp * 0.04
+      rx = -0.76 - sp * 0.26
+      ry = 0.22 + sp * 0.18
+      rz = -0.48 - sp * 0.24
+    }
+
+    // Blend smoothly into Jedi Soresu cross-body Guard + reactive bolt-deflection parry kick!
+    const grd = this.guard
+    const guardX = -0.04 + parrySnap * 0.14
+    const guardY = -0.18 + g.saberParryKick * 0.07
+    const guardZ = -0.66 + g.saberParryKick * 0.08
+    const guardRx = -0.08 - g.saberParryKick * 0.28
+    const guardRy = 0.16 + parrySnap * 0.34
+    const guardRz = 1.14 + parrySnap * 0.38
+
     this.saber.p.position.set(
-      (0.39 - swing * (altSwing ? 0.68 : 0.82)) * (1 - this.guard) - this.guard * 0.02,
-      -0.31 + swing * (altSwing ? 0.34 : 0.16) + this.guard * 0.12,
-      -0.68 - swing * 0.16,
+      T.MathUtils.lerp(px, guardX, grd),
+      T.MathUtils.lerp(py, guardY, grd),
+      T.MathUtils.lerp(pz, guardZ, grd),
     )
     this.saber.p.rotation.set(
-      -0.76 - (altSwing ? 0.64 : 0.42) * swing + 0.72 * this.guard,
-      0.22 - swing * (altSwing ? 0.55 : 0.85),
-      (-0.48 + swing * (altSwing ? 1.35 : 1.85)) * (1 - this.guard) + this.guard * 1.18,
+      T.MathUtils.lerp(rx, guardRx, grd),
+      T.MathUtils.lerp(ry, guardRy, grd),
+      T.MathUtils.lerp(rz, guardRz, grd),
     )
+
+    // Update volumetric plasma motion-blur ribbon trail in first-person viewmodel space!
+    if (this.root.visible && bladeActive) {
+      this.root.updateMatrixWorld(true)
+      const trailBoost =
+        g.swing > 0
+          ? 0.55 + Math.max(0, slashK) * 0.42
+          : g.saberFlourishTime > 0
+            ? 0.78
+            : g.saberParryKick > 0.15
+              ? 0.65
+              : 0
+      this.saberTrail.update(this.saber.p, deploy, safeDt, dYaw, dPitch, trailBoost, dynamicFlare)
+    } else {
+      this.saberTrail.clear()
+    }
+
+    // Drive live world-space Solaris plasma PointLight so the blade lights nearby walls, containers, sand & soldiers!
+    if (bladeActive) {
+      this._saberRight.set(1, 0, 0).applyQuaternion(g.camera.quaternion)
+      this._saberWorldPos
+        .copy(g.eye)
+        .addScaledVector(g.forward, 0.78)
+        .addScaledVector(this._saberRight, this.guard > 0.4 ? 0 : 0.24)
+      this._saberWorldPos.y -= 0.08
+      g.fx.updateSaberLight(
+        true,
+        this._saberWorldPos,
+        (2.6 + dynamicFlare * 3.8) * deploy * plasmaFlutter,
+        dynamicFlare,
+      )
+    } else {
+      g.fx.updateSaberLight(false, this._saberWorldPos, 0, 0)
+    }
 
     // Titan Shock Fist (Juggernaut)
     this.breacher.position.set(0.36 - swing * 0.22, -0.34 + swing * 0.14 + kick * 0.08, -0.58 - swing * 0.36)
