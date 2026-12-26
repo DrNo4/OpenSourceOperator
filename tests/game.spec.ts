@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test'
+import { existsSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and tuning menu', async ({
@@ -316,4 +318,59 @@ test('pointer lock recovers cleanly after using menu and allows full 360+ degree
   await expect(page.locator('#ammo strong')).not.toHaveText('30')
   await page.mouse.up()
   expect(errors).toEqual([])
+})
+
+test('exposes valid favicon, touch icon, and web app manifest assets', async ({ page }) => {
+  const offline = Boolean(process.env.OFFLINE)
+  await page.goto(offline ? pathToFileURL('dist/index.html').href : '/')
+
+  const links = await page.evaluate(() =>
+    Array.from(
+      document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"], link[rel="manifest"]'),
+    ).map((el) => ({
+      rel: el.getAttribute('rel') ?? '',
+      href: el.getAttribute('href') ?? '',
+      type: el.getAttribute('type') ?? '',
+      sizes: el.getAttribute('sizes') ?? '',
+    })),
+  )
+
+  expect(links.some((l) => l.rel === 'icon' && l.href.endsWith('favicon.ico'))).toBe(true)
+  expect(
+    links.some((l) => l.rel === 'icon' && l.type === 'image/svg+xml' && l.href.endsWith('favicon.svg')),
+  ).toBe(true)
+  expect(links.some((l) => l.rel === 'apple-touch-icon' && l.href.endsWith('apple-touch-icon.png'))).toBe(
+    true,
+  )
+  const manifestLink = links.find((l) => l.rel === 'manifest')
+  expect(manifestLink).toBeTruthy()
+
+  const checkAsset = async (href: string) => {
+    if (offline) {
+      const target = resolve('dist', href)
+      expect(existsSync(target), `Missing offline asset: ${target}`).toBe(true)
+      return readFileSync(target)
+    }
+    const res = await page.request.get(new URL(href, page.url()).href)
+    expect(res.status(), `Failed to fetch ${href}`).toBe(200)
+    const body = await res.body()
+    expect(body.byteLength).toBeGreaterThan(0)
+    return body
+  }
+
+  for (const link of links) {
+    const body = await checkAsset(link.href)
+    if (link.rel === 'manifest') {
+      const manifest = JSON.parse(body.toString('utf8')) as {
+        name: string
+        short_name: string
+        icons: Array<{ src: string; sizes: string; type: string }>
+      }
+      expect(manifest.name).toContain('Super Soldier')
+      expect(manifest.icons.length).toBeGreaterThanOrEqual(3)
+      for (const icon of manifest.icons) {
+        await checkAsset(icon.src)
+      }
+    }
+  }
 })

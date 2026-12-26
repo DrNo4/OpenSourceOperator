@@ -1,0 +1,278 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <clipPath id="tileClip">
+      <rect x="0" y="0" width="512" height="512" rx="112" ry="112" />
+    </clipPath>
+
+    <clipPath id="visorClip">
+      <path d="M132 204 L198 214 L256 230 L314 214 L380 204 L366 258 L308 274 L256 256 L204 274 L146 258 Z" />
+    </clipPath>
+
+    <linearGradient id="bgGrad" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#1b2938" />
+      <stop offset="46%" stop-color="#0e1620" />
+      <stop offset="100%" stop-color="#070b10" />
+    </linearGradient>
+
+    <radialGradient id="topOrangeAura" cx="50%" cy="15%" r="52%">
+      <stop offset="0%" stop-color="#ff862b" stop-opacity="0.32" />
+      <stop offset="52%" stop-color="#ff6612" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#ff6612" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="visorAura" cx="50%" cy="47%" r="44%">
+      <stop offset="0%" stop-color="#58ecff" stop-opacity="0.46" />
+      <stop offset="42%" stop-color="#18c2ff" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#18c2ff" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="borderRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#607890" stop-opacity="0.72" />
+      <stop offset="48%" stop-color="#2a3a4a" stop-opacity="0.5" />
+      <stop offset="100%" stop-color="#141e29" stop-opacity="0.88" />
+    </linearGradient>
+
+    <linearGradient id="helmetShell" x1="0.18" y1="0.04" x2="0.82" y2="0.96">
+      <stop offset="0%" stop-color="#71889f" />
+      <stop offset="28%" stop-color="#4b5e70" />
+      <stop offset="68%" stop-color="#2c3947" />
+      <stop offset="100%" stop-color="#161f29" />
+    </linearGradient>
+
+    <linearGradient id="helmetLeftFacet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#9bb4cc" stop-opacity="0.45" />
+      <stop offset="55%" stop-color="#52677c" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#1c2733" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="helmetRightFacet" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#768ea6" stop-opacity="0.26" />
+      <stop offset="55%" stop-color="#25313f" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#0c121a" stop-opacity="0.44" />
+    </linearGradient>
+
+    <linearGradient id="cheekArmor" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#53687c" />
+      <stop offset="45%" stop-color="#324150" />
+      <stop offset="100%" stop-color="#1a232d" />
+    </linearGradient>
+
+    <linearGradient id="jawGuard" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#405163" />
+      <stop offset="48%" stop-color="#25313e" />
+      <stop offset="100%" stop-color="#121a23" />
+    </linearGradient>
+
+    <linearGradient id="crestLeft" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffd273" />
+      <stop offset="35%" stop-color="#ff9433" />
+      <stop offset="100%" stop-color="#f26512" />
+    </linearGradient>
+
+    <linearGradient id="crestRight" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff8c29" />
+      <stop offset="55%" stop-color="#ea590d" />
+      <stop offset="100%" stop-color="#b53804" />
+    </linearGradient>
+
+    <linearGradient id="orangeAccent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ff6814" />
+      <stop offset="50%" stop-color="#ffa940" />
+      <stop offset="100%" stop-color="#ff6814" />
+    </linearGradient>
+
+    <linearGradient id="visorCore" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#1ec5ff" />
+      <stop offset="30%" stop-color="#6eeeff" />
+      <stop offset="52%" stop-color="#ddfcff" />
+      <stop offset="76%" stop-color="#5ce4ff" />
+      <stop offset="100%" stop-color="#0f9be0" />
+    </linearGradient>
+
+    <linearGradient id="visorSheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.62" />
+      <stop offset="48%" stop-color="#ffffff" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="earPod" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#4a5d70" />
+      <stop offset="50%" stop-color="#283542" />
+      <stop offset="100%" stop-color="#141c25" />
+    </linearGradient>
+
+    <linearGradient id="shoulderGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#2c3a48" />
+      <stop offset="100%" stop-color="#0e1620" />
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#tileClip)">
+    <!-- Armored tile backdrop -->
+    <rect x="0" y="0" width="512" height="512" fill="url(#bgGrad)" />
+    <rect x="0" y="0" width="512" height="512" fill="url(#topOrangeAura)" />
+    <rect x="0" y="0" width="512" height="512" fill="url(#visorAura)" />
+
+    <!-- Subtle tactical armor chamber lines -->
+    <path d="M0 370 L124 304 H388 L512 370 V512 H0 Z" fill="#080d15" opacity="0.62" />
+    <path d="M0 116 L96 72 H416 L512 116" fill="none" stroke="#ffffff" stroke-opacity="0.06" stroke-width="2" />
+
+    <!-- Corner targeting reticle brackets -->
+    <g fill="none" stroke="#ff862b" stroke-width="8" stroke-linecap="square" opacity="0.86">
+      <path d="M46 98 V46 H98" />
+      <path d="M414 46 H466 V98" />
+      <path d="M46 414 V466 H98" />
+      <path d="M414 466 H466 V414" />
+    </g>
+
+    <!-- Shoulder / collar base -->
+    <path d="M108 512 L134 426 L192 396 H320 L378 426 L404 512 Z" fill="url(#shoulderGrad)" stroke="#090e15" stroke-width="5" />
+    <path d="M180 400 H332 L346 436 H166 Z" fill="#0d141d" />
+    <!-- Iconic 3-bar orange tactical insignia from HUD brand -->
+    <g fill="#ff8426">
+      <polygon points="210,482 225,446 241,446 226,482" />
+      <polygon points="240,482 255,446 271,446 256,482" />
+      <polygon points="270,482 285,446 301,446 286,482" />
+    </g>
+
+    <!-- Drop shadow behind helmet -->
+    <path
+      d="M112 214 C114 128 172 80 256 80 C340 80 398 128 400 214 L414 232 L410 314 L390 328 L358 388 L308 424 L256 434 L204 424 L154 388 L122 328 L102 314 L98 232 Z"
+      fill="#020509"
+      opacity="0.72"
+    />
+
+    <!-- Ear comms pods -->
+    <path d="M88 210 L116 192 L124 314 L96 306 L84 282 V230 Z" fill="url(#earPod)" stroke="#0b1118" stroke-width="6" stroke-linejoin="round" />
+    <path d="M424 210 L396 192 L388 314 L416 306 L428 282 V230 Z" fill="url(#earPod)" stroke="#0b1118" stroke-width="6" stroke-linejoin="round" />
+    <rect x="93" y="230" width="9" height="46" rx="3" fill="#ff8426" />
+    <rect x="410" y="230" width="9" height="46" rx="3" fill="#ff8426" />
+
+    <!-- Main sculpted ballistic helmet shell -->
+    <path
+      d="M112 212
+         C116 142 158 92 216 84
+         H296
+         C354 92 396 142 400 212
+         L392 306
+         L352 374
+         L302 410
+         L256 420
+         L210 410
+         L160 374
+         L120 306 Z"
+      fill="url(#helmetShell)"
+      stroke="#0a1017"
+      stroke-width="7"
+      stroke-linejoin="round"
+    />
+
+    <!-- Faceted upper dome armor bevels -->
+    <path d="M120 198 C126 144 162 102 218 89 L224 188 L128 198 Z" fill="url(#helmetLeftFacet)" />
+    <path d="M392 198 C386 144 350 102 294 89 L288 188 L384 198 Z" fill="url(#helmetRightFacet)" />
+    <!-- Sculpted ballistic brow ridge & specular dome edges -->
+    <path
+      d="M132 162 C148 126 178 102 218 93 M294 93 C334 102 364 126 380 162"
+      fill="none"
+      stroke="#a8c0d6"
+      stroke-opacity="0.58"
+      stroke-width="4"
+      stroke-linecap="round"
+    />
+    <path
+      d="M124 188 L196 196 L256 208 L316 196 L388 188"
+      fill="none"
+      stroke="#8da5bc"
+      stroke-opacity="0.45"
+      stroke-width="3.5"
+      stroke-linecap="round"
+    />
+
+    <!-- Crown crest recess & sculpted faceted blazing-orange tactical crest -->
+    <path d="M214 82 H298 L289 194 L256 208 L223 194 Z" fill="#101720" />
+    <path
+      d="M226 68 H286 L292 86 L282 186 L256 200 L230 186 L220 86 Z"
+      fill="url(#crestLeft)"
+      stroke="#0b1118"
+      stroke-width="5.5"
+      stroke-linejoin="round"
+    />
+    <!-- Right bevel facet of orange crest for machined 3D ridge -->
+    <path d="M256 71 H284 L289 87 L279 184 L256 197 Z" fill="url(#crestRight)" />
+    <!-- Crisp crown spine specular edge -->
+    <path d="M256 74 V194" stroke="#ffe5a3" stroke-opacity="0.65" stroke-width="3" stroke-linecap="round" />
+    <path d="M230 74 H282" stroke="#ffecc2" stroke-opacity="0.7" stroke-width="3.5" stroke-linecap="round" />
+
+    <!-- Deep recessed armored visor housing -->
+    <path
+      d="M122 192 L198 202 L256 218 L314 202 L390 192 L382 272 L314 290 L256 272 L198 290 L130 272 Z"
+      fill="#070c12"
+      stroke="#1f2d3b"
+      stroke-width="4"
+      stroke-linejoin="round"
+    />
+
+    <!-- Soft cyan HDR bloom around visor -->
+    <path
+      d="M126 198 L198 208 L256 224 L314 208 L386 198 L372 264 L311 282 L256 264 L201 282 L140 264 Z"
+      fill="#3be2ff"
+      opacity="0.34"
+    />
+
+    <!-- Signature Luminous Cyan Vanguard Visor -->
+    <path
+      d="M132 204 L198 214 L256 230 L314 214 L380 204 L366 258 L308 274 L256 256 L204 274 L146 258 Z"
+      fill="url(#visorCore)"
+    />
+
+    <!-- Crisp visor internal core horizon glow & sleek glass reflection -->
+    <g clip-path="url(#visorClip)">
+      <path
+        d="M134 232 L202 242 L256 244 L310 242 L378 232 L374 244 L310 252 L256 252 L202 252 L138 244 Z"
+        fill="#f2feff"
+        opacity="0.88"
+      />
+      <polygon points="154,194 212,194 174,284 126,284" fill="url(#visorSheen)" />
+      <polygon points="228,194 246,194 208,284 190,284" fill="#ffffff" opacity="0.22" />
+    </g>
+
+    <!-- Visor bright rim edge -->
+    <path
+      d="M132 204 L198 214 L256 230 L314 214 L380 204 L366 258 L308 274 L256 256 L204 274 L146 258 Z"
+      fill="none"
+      stroke="#c8faff"
+      stroke-width="3.5"
+      stroke-linejoin="round"
+    />
+
+    <!-- Cheek armor plates flush with shell edges -->
+    <path d="M126 274 L198 292 L206 396 L158 368 L121 305 Z" fill="url(#cheekArmor)" stroke="#0b1118" stroke-width="4.5" stroke-linejoin="round" />
+    <path d="M386 274 L314 292 L306 396 L354 368 L391 305 Z" fill="url(#cheekArmor)" stroke="#0b1118" stroke-width="4.5" stroke-linejoin="round" />
+
+    <!-- Tactical orange cheek accent trims -->
+    <polygon points="135,302 178,320 175,334 137,317" fill="#ff8426" />
+    <polygon points="377,302 334,320 337,334 375,317" fill="#ff8426" />
+
+    <!-- Sculpted armored chin / respirator module -->
+    <path
+      d="M196 292 L256 274 L316 292 L306 408 L256 420 L206 408 Z"
+      fill="url(#jawGuard)"
+      stroke="#0a1017"
+      stroke-width="5.5"
+      stroke-linejoin="round"
+    />
+    <!-- Top respirator ridge specular -->
+    <path d="M204 297 L256 282 L308 297" fill="none" stroke="#89a1b8" stroke-opacity="0.7" stroke-width="4" stroke-linecap="round" />
+
+    <!-- Respirator grille vents -->
+    <rect x="216" y="320" width="80" height="12" rx="4" fill="#0a1017" />
+    <rect x="220" y="344" width="72" height="12" rx="4" fill="#0a1017" />
+    <rect x="228" y="368" width="56" height="12" rx="4" fill="#0a1017" />
+    <rect x="236" y="392" width="40" height="9" rx="3" fill="#ff8426" />
+
+    <!-- Outer metallic tile border -->
+    <rect x="4" y="4" width="504" height="504" rx="108" ry="108" fill="none" stroke="url(#borderRim)" stroke-width="8" />
+    <!-- Top blazing orange brand bar flush with outer rim -->
+    <path d="M144 0 H368 L354 14 H158 Z" fill="url(#orangeAccent)" />
+  </g>
+</svg>
