@@ -932,6 +932,138 @@ export class AudioFX {
     }
   }
 
+  /** Multi-layered surface-aware 3D body & gear collapse/wall-slam impact foley */
+  bodyImpact(
+    surface: SurfaceType,
+    kind: 'heavy' | 'head' | 'limb',
+    intensity: number,
+    heavy: boolean,
+    pos?: Vec,
+  ) {
+    const sp = this.spatial(pos)
+    const g = sp.atten * Math.min(1.4, Math.max(0.18, intensity)) * (heavy ? 1.18 : 1)
+    const jit = 0.9 + Math.random() * 0.2
+
+    if (kind === 'heavy') {
+      // Deep soft-tissue chest/hip impact thump
+      this.toneLayer({
+        type: 'sine',
+        f0: (heavy ? 88 : 108) * jit,
+        f1: heavy ? 24 : 30,
+        dur: 0.22,
+        gain: 0.26 * g,
+        delay: sp.delay,
+        pan: sp.pan,
+        reverb: sp.reverb * 0.28,
+      })
+      // Surface-specific contact signature (sand crunch, concrete slap, or resonant steel container slam)
+      if (surface === 'metal') {
+        this.toneLayer({
+          type: 'triangle',
+          f0: 340 * jit,
+          f1: 118 * jit,
+          dur: 0.24,
+          gain: 0.22 * g,
+          delay: sp.delay,
+          pan: sp.pan,
+          reverb: sp.reverb * 0.65,
+        })
+        this.noiseLayer({
+          filterType: 'bandpass',
+          f0: 1950 * jit,
+          f1: 420,
+          q: 1.6,
+          dur: 0.14,
+          gain: 0.18 * g,
+          delay: sp.delay,
+          pan: sp.pan,
+        })
+      } else if (surface === 'concrete') {
+        this.noiseLayer({
+          pink: true,
+          filterType: 'bandpass',
+          f0: 960 * jit,
+          f1: 190,
+          q: 0.9,
+          dur: 0.13,
+          gain: 0.22 * g,
+          delay: sp.delay,
+          pan: sp.pan,
+          reverb: sp.reverb * 0.35,
+        })
+      } else {
+        // Desert sand / gravel compression + scatter
+        this.noiseLayer({
+          pink: true,
+          filterType: 'bandpass',
+          f0: 1180 * jit,
+          f1: 240,
+          q: 0.75,
+          dur: 0.17,
+          gain: 0.21 * g,
+          delay: sp.delay,
+          pan: sp.pan,
+        })
+      }
+      // Tactical vest / ceramic plate / webbing gear clack immediately following body hit
+      this.noiseLayer({
+        filterType: 'bandpass',
+        f0: (heavy ? 2450 : 3100) * jit,
+        f1: 950,
+        q: 2.1,
+        dur: 0.085,
+        gain: (heavy ? 0.13 : 0.08) * g,
+        delay: sp.delay + 0.018,
+        pan: sp.pan,
+      })
+    } else if (kind === 'head') {
+      // Crisp skull / helmet knock against surface
+      this.toneLayer({
+        type: 'triangle',
+        f0: (surface === 'metal' ? 480 : surface === 'concrete' ? 235 : 165) * jit,
+        f1: 58,
+        dur: 0.11,
+        gain: 0.15 * g,
+        delay: sp.delay,
+        pan: sp.pan,
+        reverb: sp.reverb * 0.25,
+      })
+      this.noiseLayer({
+        pink: true,
+        filterType: 'bandpass',
+        f0: 1650 * jit,
+        f1: 380,
+        q: 1.2,
+        dur: 0.075,
+        gain: 0.12 * g,
+        delay: sp.delay,
+        pan: sp.pan,
+      })
+    } else {
+      // Lighter secondary knee / boot / forearm slap
+      this.toneLayer({
+        type: 'sine',
+        f0: 132 * jit,
+        f1: 42,
+        dur: 0.085,
+        gain: 0.11 * g,
+        delay: sp.delay,
+        pan: sp.pan,
+      })
+      this.noiseLayer({
+        pink: true,
+        filterType: 'bandpass',
+        f0: (surface === 'concrete' ? 1400 : 1080) * jit,
+        f1: 300,
+        q: 0.9,
+        dur: 0.075,
+        gain: 0.095 * g,
+        delay: sp.delay,
+        pan: sp.pan,
+      })
+    }
+  }
+
   /** Surface-aware footsteps & boot landings with subtle tactical gear rustle */
   footstep(surface: SurfaceType, sprint: boolean, heavy: boolean, pos?: Vec) {
     const sp = this.spatial(pos)

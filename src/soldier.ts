@@ -706,6 +706,8 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
   for (const s of [-1, 1]) {
     const arm = group(body, s * armX, 0.38, 0)
     const bareForearm = role === 'recon'
+    // Rounded deltoid shoulder cap bridges the glenohumeral socket cleanly across full 3D ragdoll articulation
+    box(arm, shirtMat, -s * 0.032, 0.008, 0, 0.155 * heavyScale, 0.155, 0.158 * heavyScale, 0.052)
     box(arm, shirtMat, 0, -0.13, 0, 0.145 * heavyScale, 0.31, 0.152 * heavyScale, 0.036)
     if (role === 'heavy') {
       box(arm, plateMat, s * 0.03, -0.055, 0, 0.175, 0.21, 0.195, 0.026)

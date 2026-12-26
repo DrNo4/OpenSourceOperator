@@ -592,7 +592,7 @@ export class GoreSystem {
       m.lookAt(m.position.clone().add(normal))
       m.rotateZ(Math.random() * Math.PI * 2)
     } else {
-      m.position.y = 0.019 + this.pools.length * 0.0002
+      m.position.y = Math.max(0.019, pos.y) + this.pools.length * 0.0002
       m.rotation.x = -Math.PI / 2
       m.rotation.z = Math.random() * Math.PI * 2
     }
