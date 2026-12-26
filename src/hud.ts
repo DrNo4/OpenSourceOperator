@@ -54,6 +54,8 @@ type MarkerCache = {
   x: number
   y: number
   clotting: boolean
+  tag: string
+  tagEl: HTMLElement
   plateW: string
   plateEl: HTMLElement
   limbs: [string, string, string, string]
@@ -296,15 +298,20 @@ export class Hud {
       const m = b.marker
       let cache = this.markerCache.get(m)
       if (!cache) {
+        const tagEl = m.querySelector<HTMLElement>('.tag')!
+        const limbsWrap = m.querySelector<HTMLElement>('.limbs')!
+        const plateEl = m.querySelector<HTMLElement>('.plateBar')!
         cache = {
           hidden: m.hidden,
           x: NaN,
           y: NaN,
           clotting: false,
+          tag: '',
+          tagEl,
           plateW: '',
-          plateEl: m.children[1] as HTMLElement,
+          plateEl,
           limbs: ['', '', '', ''],
-          limbEls: Array.from(m.firstElementChild!.children) as HTMLElement[],
+          limbEls: Array.from(limbsWrap.children) as HTMLElement[],
         }
         this.markerCache.set(m, cache)
       }
@@ -367,6 +374,13 @@ export class Hud {
       if (clotting !== cache.clotting) {
         cache.clotting = clotting
         m.classList.toggle('clotting', clotting)
+      }
+
+      const tag = g.settings.hostile ? b.ai.callTag : ''
+      if (tag !== cache.tag) {
+        cache.tag = tag
+        cache.tagEl.textContent = tag
+        cache.tagEl.hidden = !tag
       }
 
       const plateW =

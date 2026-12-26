@@ -18,6 +18,10 @@ export type RoleSpec = {
   shotSpeed: number
   shotDamage: number
   burst: number
+  magSize: number
+  reloadTime: number
+  suppressResist: number // 0..1 multiplier on incoming near-miss suppression
+  accuracySpread: number // base angular spread (rad) when planted
 }
 
 export const ROLES: Record<SoldierRole, RoleSpec> = {
@@ -32,6 +36,10 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     shotSpeed: 16,
     shotDamage: 13,
     burst: 2,
+    magSize: 18,
+    reloadTime: 1.65,
+    suppressResist: 0.85,
+    accuracySpread: 0.014,
   },
   recon: {
     role: 'recon',
@@ -44,6 +52,10 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     shotSpeed: 16,
     shotDamage: 10,
     burst: 3,
+    magSize: 24,
+    reloadTime: 1.45,
+    suppressResist: 0.9,
+    accuracySpread: 0.02,
   },
   heavy: {
     role: 'heavy',
@@ -57,6 +69,10 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     shotSpeed: 15,
     shotDamage: 15,
     burst: 3,
+    magSize: 30,
+    reloadTime: 2.15,
+    suppressResist: 0.25,
+    accuracySpread: 0.022,
   },
   medic: {
     role: 'medic',
@@ -69,6 +85,10 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     shotSpeed: 16,
     shotDamage: 12,
     burst: 2,
+    magSize: 16,
+    reloadTime: 1.65,
+    suppressResist: 1.0,
+    accuracySpread: 0.016,
   },
   marksman: {
     role: 'marksman',
@@ -81,6 +101,10 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     shotSpeed: 34,
     shotDamage: 22,
     burst: 1,
+    magSize: 5,
+    reloadTime: 1.95,
+    suppressResist: 1.05,
+    accuracySpread: 0.004,
   },
   grenadier: {
     role: 'grenadier',
@@ -93,6 +117,10 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     shotSpeed: 15,
     shotDamage: 14,
     burst: 2,
+    magSize: 16,
+    reloadTime: 1.75,
+    suppressResist: 0.65,
+    accuracySpread: 0.018,
   },
 }
 
