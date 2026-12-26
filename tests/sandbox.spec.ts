@@ -2439,3 +2439,273 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     saberHeartCleanThermal: true,
   })
 })
+
+test('realistic ragdoll physics: caliber momentum, off-center torque, sprint carry, role mass, wall slams, elevated pools, stacking, and bone-targeted post-mortem hits', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function fireOnce(target: InstanceType<typeof V>) {
+      aim(target)
+      g.key('Fire')
+      run(1)
+      g.release()
+    }
+
+    // 1. Light 5.56mm VX-07 headshot: crisp cranial whip, low chest launch, immediate knee buckle, zero joint stretch
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(0)
+    run(16)
+    fireOnce(new V(0, 1.78, 6.3))
+    const ragVx = g.bots[0].ragdoll!
+    const vxHeadV = ragVx.bones.get('head')!.body.linvel()
+    const vxChestV = ragVx.bones.get('chest')!.body.linvel()
+    const vxHeadSpeed0 = Math.hypot(vxHeadV.x, vxHeadV.y, vxHeadV.z)
+    const vxChestSpeed0 = Math.hypot(vxChestV.x, vxChestV.y, vxChestV.z)
+    run(20)
+    g.sync(1)
+    const vxMidKnee = Math.max(g.bots[0].model.shins[0].rotation.x, g.bots[0].model.shins[1].rotation.x)
+    run(85)
+    g.sync(1)
+    const vxPel = ragVx.bones.get('pelvis')!.body.translation()
+    const vxCh = ragVx.bones.get('chest')!.body.translation()
+    const vxSpineErr = Math.abs(Math.hypot(vxCh.x - vxPel.x, vxCh.y - vxPel.y, vxCh.z - vxPel.z) - 0.125)
+    const vxSettled = ragVx.settled
+
+    // 2. Heavy .50 BMG K-50 chest impact: stronger knockdown + physically opposite-sign off-center shoulder twist (no spinning top!)
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(1)
+    run(16)
+    fireOnce(new V(-0.14, 1.37, 6.3))
+    const k50LeftVel = g.bots[0].ragdoll!.bones.get('chest')!.body.linvel()
+    const k50ChestSpeed0 = Math.hypot(k50LeftVel.x, k50LeftVel.y, k50LeftVel.z)
+    const wyNegX = g.bots[0].ragdoll!.bones.get('chest')!.body.angvel().y
+
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(1)
+    run(16)
+    fireOnce(new V(0.14, 1.37, 6.3))
+    const wyPosX = g.bots[0].ragdoll!.bones.get('chest')!.body.angvel().y
+
+    // 3. Pre-death sprint velocity continuity: sprinting soldier shot in the head tumbles forward along travel vector
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.bots[0].loc.velX = 0
+    g.bots[0].loc.velZ = 5.0
+    g.bots[0].loc.speed = 5.0
+    g.select(0)
+    run(1)
+    g.bots[0].loc.velZ = 5.0
+    g.bots[0].loc.speed = 5.0
+    fireOnce(new V(0, 1.78, g.bots[0].body.translation().z))
+    const sprintStartZ = g.bots[0].ragdoll!.bones.get('chest')!.body.translation().z
+    run(105)
+    const sprintEndZ = g.bots[0].ragdoll!.bones.get('chest')!.body.translation().z
+    const forwardCarryZ = sprintEndZ - sprintStartZ
+
+    // 4. Role-weighted armor mass: Recon Scout accelerates noticeably faster than Heavy Breacher on identical .50 BMG hit
+    g.rebuildSquad('recon')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(1)
+    run(16)
+    fireOnce(new V(0, 1.37, 6.3))
+    const rv = g.bots[0].ragdoll!.bones.get('chest')!.body.linvel()
+    const reconSpeed0 = Math.hypot(rv.x, rv.y, rv.z)
+
+    g.rebuildSquad('heavy')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(1)
+    run(16)
+    fireOnce(new V(0, 1.37, 6.3))
+    const hv = g.bots[0].ragdoll!.bones.get('chest')!.body.linvel()
+    const heavySpeed0 = Math.hypot(hv.x, hv.y, hv.z)
+
+    // 5. M-90 Railgun horizontal wall slam: detects real horizontal wall impact event with zero joint separation
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.player.setTranslation(new V(1.5, 0.93, -11.5), true)
+    g.bots[0].body.setTranslation(new V(1.5, 0.99, -14.2), true)
+    run(5)
+    g.select(4) // M-90 Railgun
+    run(16)
+    fireOnce(new V(1.5, 1.37, -14.2))
+    let wallSlamSpeed = 0
+    for (let i = 0; i < 105; i++) {
+      g.tick()
+      if (g.lastRagdollImpact?.horizontal && g.lastRagdollImpact.speed > wallSlamSpeed) {
+        wallSlamSpeed = g.lastRagdollImpact.speed
+      }
+    }
+    const railImpacts = g.ragdollImpactCount
+    const railPel = g.bots[0].ragdoll!.bones.get('pelvis')!.body.translation()
+    const railCh = g.bots[0].ragdoll!.bones.get('chest')!.body.translation()
+    const railSpineErr = Math.abs(
+      Math.hypot(railCh.x - railPel.x, railCh.y - railPel.y, railCh.z - railPel.z) - 0.125,
+    )
+
+    // 6. Elevated 2m platform kill: settles cleanly, spawns blood pool on platform, and projects shadow onto platform
+    g.reset()
+    g.player.setTranslation(new V(17, 2.93, -0.8), true)
+    g.bots[0].body.setTranslation(new V(17, 2.99, -3.5), true)
+    run(5)
+    g.select(0)
+    run(16)
+    fireOnce(new V(17, 3.78, -3.5))
+    run(105)
+    g.sync(1)
+    const platSettled = g.bots[0].ragdoll!.settled
+    const platChestY = g.bots[0].ragdoll!.bones.get('chest')!.body.translation().y
+    const platShadeY = g.bots[0].shade.position.y
+    const gorePools = (g.gore as unknown as { pools: { mesh: { position: { y: number } } }[] }).pools
+    const platMaxPoolY = Math.max(...gorePools.map((p) => p.mesh.position.y))
+
+    // 7. Corpse-vs-corpse stacking: second body collides & separates physically from settled first body
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    g.bots[1].body.setTranslation(new V(2.5, 0.99, 6.3), true)
+    run(5)
+    g.select(0)
+    run(16)
+    fireOnce(new V(0, 1.78, 6.3))
+    run(95)
+    const baseCenter = g.bots[0].ragdoll!.getCenter(new V())
+    g.bots[1].body.setTranslation(new V(baseCenter.x, 0.99, baseCenter.z), true)
+    run(2)
+    fireOnce(new V(baseCenter.x, 1.78, baseCenter.z))
+    run(105)
+    const p0 = g.bots[0].ragdoll!.bones.get('chest')!.body.translation()
+    const p1 = g.bots[1].ragdoll!.bones.get('chest')!.body.translation()
+    const stackSep3D = Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z)
+
+    // 8. Bone-targeted post-mortem downward shot on shin: jolts shin locally without artificial upward trampoline launch
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(0)
+    run(16)
+    fireOnce(new V(0, 1.78, 6.3))
+    run(105)
+    g.sync(1)
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const ragPm = g.bots[0].ragdoll!
+    const shinPt = new V(0, -0.22, 0.03).applyMatrix4(g.bots[0].model.shins[0].matrixWorld)
+    g.player.setTranslation(new V(shinPt.x, 0.93, shinPt.z + 1.2), true)
+    g.look()
+    fireOnce(shinPt)
+    const sv = ragPm.bones.get('shinR')!.body.linvel()
+    const cv = ragPm.bones.get('chest')!.body.linvel()
+    const pmShinSpeed = Math.hypot(sv.x, sv.y, sv.z)
+    const pmChestSpeed = Math.hypot(cv.x, cv.y, cv.z)
+    const pmChestVy = cv.y
+
+    // 9. Thermal X-4 Phaser & Bio-Electric Arc kills produce crisp style-specific responses and clean settling
+    g.rebuildSquad('recon')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(5) // X-4 Phaser
+    run(16)
+    fireOnce(new V(0, 1.78, 6.3))
+    const tv = g.bots[0].ragdoll!.bones.get('chest')!.body.linvel()
+    const thermalSpeed0 = Math.hypot(tv.x, tv.y, tv.z)
+
+    g.reset()
+    g.setArchetype('arc', true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 10.3), true)
+    run(5)
+    g.select(3) // Arc Conduit
+    run(16)
+    fireOnce(new V(0, 1.78, 10.3))
+    run(125)
+    const arcSettled = !g.bots[0].anatomy.alive && !!g.bots[0].ragdoll?.settled
+
+    return {
+      vxHeadSpeed0,
+      vxChestSpeed0,
+      vxMidKnee,
+      vxSpineErr,
+      vxSettled,
+      k50ChestSpeed0,
+      wyNegX,
+      wyPosX,
+      forwardCarryZ,
+      reconSpeed0,
+      heavySpeed0,
+      wallSlamSpeed,
+      railImpacts,
+      railSpineErr,
+      platSettled,
+      platChestY,
+      platShadeY,
+      platMaxPoolY,
+      stackSep3D,
+      pmShinSpeed,
+      pmChestSpeed,
+      pmChestVy,
+      thermalSpeed0,
+      arcSettled,
+    }
+  })
+
+  expect(results.vxSettled).toBe(true)
+  expect(results.vxHeadSpeed0).toBeGreaterThan(results.vxChestSpeed0 * 2.5)
+  expect(results.vxChestSpeed0).toBeLessThan(1.2)
+  expect(results.vxMidKnee).toBeGreaterThan(0.3)
+  expect(results.vxSpineErr).toBeLessThan(0.015)
+
+  expect(results.k50ChestSpeed0).toBeGreaterThan(results.vxChestSpeed0 * 4)
+  expect(results.wyNegX).toBeLessThan(-2)
+  expect(results.wyNegX).toBeGreaterThan(-10)
+  expect(results.wyPosX).toBeGreaterThan(2)
+  expect(results.wyPosX).toBeLessThan(10)
+
+  expect(results.forwardCarryZ).toBeGreaterThan(1.5)
+  expect(results.reconSpeed0).toBeGreaterThan(results.heavySpeed0 * 1.35)
+
+  expect(results.wallSlamSpeed).toBeGreaterThan(3.5)
+  expect(results.railImpacts).toBeGreaterThanOrEqual(2)
+  expect(results.railSpineErr).toBeLessThan(0.015)
+
+  expect(results.platSettled).toBe(true)
+  expect(results.platChestY).toBeGreaterThan(2.05)
+  expect(results.platShadeY).toBeGreaterThan(1.95)
+  expect(results.platMaxPoolY).toBeGreaterThan(1.95)
+
+  expect(results.stackSep3D).toBeGreaterThan(0.35)
+
+  expect(results.pmShinSpeed).toBeGreaterThan(results.pmChestSpeed * 2)
+  expect(results.pmChestVy).toBeLessThan(0.35)
+
+  expect(results.thermalSpeed0).toBeLessThan(1.0)
+  expect(results.arcSettled).toBe(true)
+})
