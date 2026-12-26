@@ -544,7 +544,9 @@ test('soldier archetypes, ballistic armor plates, helmet deflection, and equipme
 
   const results = await page.evaluate(async () => {
     const url = '/tests/harness.ts'
+    const anatomyUrl = '/src/anatomy.ts'
     const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const { raycastAnatomy }: typeof import('../src/anatomy') = await import(anatomyUrl)
     const g = await createSandbox()
 
     function run(ticks: number) {
@@ -563,6 +565,34 @@ test('soldier archetypes, ballistic armor plates, helmet deflection, and equipme
       run(1)
       g.release()
       run(10)
+    }
+    function moveToSeeZone(bot: (typeof g.bots)[0], targetPt: InstanceType<typeof V>, wantZone: string) {
+      bot.model.root.updateMatrixWorld(true)
+      for (const dist of [1.5, 2.2, 0.95]) {
+        for (let k = 0; k < 16; k++) {
+          const ang = (k / 16) * Math.PI * 2
+          g.player.setTranslation(
+            new V(targetPt.x + Math.cos(ang) * dist, 0.93, targetPt.z + Math.sin(ang) * dist),
+            true,
+          )
+          g.look()
+          aim(targetPt)
+          const d = targetPt.clone().sub(g.eye).normalize()
+          const h = raycastAnatomy(
+            g.eye,
+            d,
+            20,
+            bot.model,
+            bot.anatomy,
+            g.effectiveVitalGrace(),
+            g.effectiveHeadGrace(),
+            g.currentFirearm().penetratesLimb,
+            true,
+          )
+          if (h?.zone === wantZone && !g.ray(g.eye, d, h.distance)) return true
+        }
+      }
+      return false
     }
 
     // 1. Default 5 soldiers + addBot yields all 6 distinct soldier archetypes
@@ -666,19 +696,19 @@ test('soldier archetypes, ballistic armor plates, helmet deflection, and equipme
     run(26)
     shoot(new V(0, 1.37, 5.3)) // Lethal heart shot -> headgear still on, body collapsing
     const corpseHeadgearBeforePop = g.bots[0].anatomy.headgearOn
-    // Step to the corpse's right (-X) side so armR and head are unobstructed
-    run(32)
-    g.player.setTranslation(new V(-1.6, 0.93, g.bots[0].corpsePos.z - 1.3), true)
-    run(2)
+    // Let ragdoll settle, then step around the fallen corpse to an unobstructed vantage on armR and head
+    run(95)
     g.bots[0].model.root.updateMatrixWorld(true)
-    const armWorld = new V(0, -0.22, 0.14).applyMatrix4(g.bots[0].model.arms[0].matrixWorld)
-    shoot(armWorld)
+    const armTarget = new V(0, -0.22, 0).applyMatrix4(g.bots[0].model.arms[0].matrixWorld)
+    moveToSeeZone(g.bots[0], armTarget, 'armR')
+    shoot(armTarget)
     const corpseArmSevered = g.bots[0].anatomy.severed.armR
     const corpseNoBackupPistol = !g.bots[0].model.leftBlaster.visible
-    run(26)
+    run(34)
     g.bots[0].model.root.updateMatrixWorld(true)
-    const headWorld = new V(0, 0.19, 0.03).applyMatrix4(g.bots[0].model.head.matrixWorld)
-    shoot(headWorld)
+    const headTarget = new V(0, 0.19, 0.03).applyMatrix4(g.bots[0].model.head.matrixWorld)
+    moveToSeeZone(g.bots[0], headTarget, 'head')
+    shoot(headTarget)
     const corpseHeadgearPopped = !g.bots[0].anatomy.headgearOn && !g.bots[0].anatomy.headIntact
 
     // 10. Reaper Phantom Katana deflecting hostile tracer re-orients tracer mesh along deflected forward dir
@@ -767,7 +797,9 @@ test('articulated Rapier ragdoll physics, Bullet Time slow-mo, post-mortem impul
 
   const results = await page.evaluate(async () => {
     const url = '/tests/harness.ts'
+    const anatomyUrl = '/src/anatomy.ts'
     const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const { raycastAnatomy }: typeof import('../src/anatomy') = await import(anatomyUrl)
     const g = await createSandbox()
 
     function run(ticks: number) {
@@ -786,6 +818,34 @@ test('articulated Rapier ragdoll physics, Bullet Time slow-mo, post-mortem impul
       run(1)
       g.release()
       run(10)
+    }
+    function moveToSeeZone(bot: (typeof g.bots)[0], targetPt: InstanceType<typeof V>, wantZone: string) {
+      bot.model.root.updateMatrixWorld(true)
+      for (const dist of [1.5, 2.2, 0.95]) {
+        for (let k = 0; k < 16; k++) {
+          const ang = (k / 16) * Math.PI * 2
+          g.player.setTranslation(
+            new V(targetPt.x + Math.cos(ang) * dist, 0.93, targetPt.z + Math.sin(ang) * dist),
+            true,
+          )
+          g.look()
+          aim(targetPt)
+          const d = targetPt.clone().sub(g.eye).normalize()
+          const h = raycastAnatomy(
+            g.eye,
+            d,
+            20,
+            bot.model,
+            bot.anatomy,
+            g.effectiveVitalGrace(),
+            g.effectiveHeadGrace(),
+            g.currentFirearm().penetratesLimb,
+            true,
+          )
+          if (h?.zone === wantZone && !g.ray(g.eye, d, h.distance)) return true
+        }
+      }
+      return false
     }
     function countBodies() {
       let n = 0
@@ -833,10 +893,9 @@ test('articulated Rapier ragdoll physics, Bullet Time slow-mo, post-mortem impul
     // 2. Post-mortem bullet impact physically kicks ragdoll bones; detaching arm & head removes Rapier bodies cleanly
     const chestBeforeKick = rag.bones.get('chest')!.body.linvel()
     const speedBeforeKick = Math.hypot(chestBeforeKick.x, chestBeforeKick.y, chestBeforeKick.z)
-    g.player.setTranslation(new V(-1.6, 0.93, g.bots[0].corpsePos.z - 1.3), true)
-    run(2)
     g.bots[0].model.root.updateMatrixWorld(true)
-    const armWorld = new V(0, -0.22, 0.14).applyMatrix4(g.bots[0].model.arms[0].matrixWorld)
+    const armWorld = new V(0, -0.22, 0).applyMatrix4(g.bots[0].model.arms[0].matrixWorld)
+    moveToSeeZone(g.bots[0], armWorld, 'armR')
     aim(armWorld)
     g.key('Fire')
     run(1)
@@ -847,6 +906,7 @@ test('articulated Rapier ragdoll physics, Bullet Time slow-mo, post-mortem impul
     run(34)
     g.bots[0].model.root.updateMatrixWorld(true)
     const headWorld = new V(0, 0.19, 0.03).applyMatrix4(g.bots[0].model.head.matrixWorld)
+    moveToSeeZone(g.bots[0], headWorld, 'head')
     shoot(headWorld)
     const bonesAfterHeadDetach = rag.bones.size
     run(26)
@@ -1281,4 +1341,297 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
   expect(results.hitstopAfterIntercept).toBeGreaterThan(0)
   expect(results.shakeAfterIntercept).toBeGreaterThan(0.3)
   expect(results.maxCoverCrouch).toBeGreaterThan(0.2)
+})
+
+test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor melt & cauterized gore, and Solaris Lightsaber cleave & deflection', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function countBodies() {
+      let n = 0
+      g.world.forEachRigidBody(() => n++)
+      return n
+    }
+
+    const baseChildren = g.scene.children.length
+    const baseBodies = countBodies()
+
+    // 1. M-90 Railgun (Slot 5): punches through TWO lined-up Heavy Breachers' intact Level IV plates in 1 shot!
+    g.rebuildSquad('heavy')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 8.3), true)
+    g.bots[1].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    g.fx.clear()
+    g.focus = 40
+    g.key('Digit5')
+    g.release()
+    run(16)
+    const railKit = g.kit
+    const railMagStart = g.ammo
+    aim(new V(0, 1.37, 8.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const railMultiDead = !g.bots[0].anatomy.alive && !g.bots[1].anatomy.alive
+    const railMultiKills = g.kills
+    const railMultiCallout = g.hitCallout
+    const railPlatesShattered = g.bots[0].anatomy.plateHp === 0 && g.bots[1].anatomy.plateHp === 0
+    const railVel0 = g.bots[0].ragdoll!.bones.get('chest')!.body.linvel()
+    const railKnockbackSpeed = Math.hypot(railVel0.x, railVel0.y, railVel0.z)
+    const railFocusAfter = g.focus
+    const railCasings = (g.fx as unknown as { casingCount: number }).casingCount
+    const railAmmoAfterShot = g.ammo
+    g.key('KeyR')
+    g.release()
+    run(130)
+    const railAmmoReloaded = g.ammo
+
+    // 2. X-4 Phaser (Slot 6): rapidly melts Heavy armor plate in 2 pulses -> thermal vital kill on 3rd; cauterizes & sears limbs!
+    g.rebuildSquad('heavy')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.fx.clear()
+    g.key('Digit6')
+    g.release()
+    run(16)
+    const phaserKit = g.kit
+    const phaserMagStart = g.ammo
+    aim(new V(0, 1.37, 6.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const phaserPulse1Alive = g.bots[0].anatomy.alive
+    const phaserPulse1Plate = g.bots[0].anatomy.plateHp
+    const phaserPulse1Callout = g.hitCallout
+    const phaserCasings = (g.fx as unknown as { casingCount: number }).casingCount
+    run(8)
+    aim(new V(0, 1.37, 6.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const phaserPulse2Alive = g.bots[0].anatomy.alive
+    const phaserPulse2Plate = g.bots[0].anatomy.plateHp
+    const phaserPulse2Callout = g.hitCallout
+    run(8)
+    aim(new V(0, 1.37, 6.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const phaserPulse3Kill = !g.bots[0].anatomy.alive && g.bots[0].thermalDeath
+    const phaserPulse3Callout = g.hitCallout
+
+    // Non-vital limb cauterization & seared sever on Recon (no bleedout!)
+    g.rebuildSquad('recon')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.key('Digit6')
+    g.release()
+    run(16)
+    aim(new V(-0.36, 1.26, 6.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const phaserLimbWoundCallout = g.hitCallout
+    run(8)
+    aim(new V(-0.36, 1.26, 6.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(8)
+    aim(new V(-0.36, 1.26, 6.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const phaserLimbSevered = g.bots[0].anatomy.severed.armR && g.bots[0].anatomy.alive
+    const phaserLimbSeverCallout = g.hitCallout
+
+    // 3. Solaris Lightsaber (Slot 7) works on Vanguard: directional arm cleave, directional decapitation, Q rush, and sniper bolt deflection!
+    g.rebuildSquad('mixed')
+    g.reset()
+    g.setArchetype('vanguard', true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 11.8), true)
+    g.bots[1].body.setTranslation(new V(0, 0.99, 7.3), true)
+    run(5)
+    g.key('Digit7')
+    g.release()
+    run(16)
+    const saberKit = g.kit
+    // Aim directly at armR -> severs ONLY armR while soldier stays alive!
+    aim(new V(-0.36, 1.26, 11.8))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const saberArmSevered = g.bots[0].anatomy.severed.armR
+    const saberArmStillAlive = g.bots[0].anatomy.alive
+    const saberArmCallout = g.hitCallout
+    const saberCombo1 = g.saberCombo
+
+    // Wait for swing cooldown, aim at head -> clean cauterized decapitation!
+    run(26)
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const headPt = new V(0, 0.19, 0.03).applyMatrix4(g.bots[0].model.head.matrixWorld)
+    aim(headPt)
+    g.key('Fire')
+    run(1)
+    g.release()
+    const saberDecapKill = !g.bots[0].anatomy.alive && !g.bots[0].anatomy.headIntact && g.bots[0].thermalDeath
+    const saberDecapCallout = g.hitCallout
+    const saberCombo2 = g.saberCombo
+
+    // Saber Q rush cleaves next soldier at 7m
+    run(26)
+    g.yaw = 0
+    g.pitch = 0
+    g.look()
+    g.key('KeyQ')
+    run(18)
+    g.release()
+    const saberRushKill = !g.bots[1].anatomy.alive
+
+    // Saber Right-Click Guard reflects Marksman sniper bolt along crosshair + Focus refund!
+    g.rebuildSquad('marksman')
+    g.reset()
+    g.setArchetype('vanguard', true)
+    g.select(6)
+    run(16)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 8.3), true)
+    g.bots[0].fire = 0.05
+    g.focus = 50
+    g.toggleHostile(true)
+    g.yaw = 0.06
+    g.pitch = 0
+    g.key('AltFire')
+    let saberDeflectedAligned = false
+    let saberDeflectedSpeed = 0
+    let saberFocusAfterDeflect = 0
+    for (let i = 0; i < 200; i++) {
+      g.tick()
+      const reflected = g.shots.find((s) => s.deflected)
+      if (reflected) {
+        saberDeflectedSpeed = reflected.vel.length()
+        const velDir = reflected.vel.clone().normalize()
+        saberDeflectedAligned = velDir.dot(g.forward) > 0.95
+        saberFocusAfterDeflect = g.focus
+        break
+      }
+    }
+    g.release()
+    const saberDeflections = g.saberDeflections
+    const saberZeroDamageTaken = g.armor === g.archetype.maxArmor && g.health === 100
+
+    // 4. Clean reset restores exact baseline scene children (+ lazy pooled bolt meshes) and Rapier bodies
+    g.toggleHostile(false)
+    g.rebuildSquad('mixed')
+    g.reset()
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const zeroChildLeak = g.scene.children.length === baseChildren + pooledBolts
+    const zeroBodyLeak = countBodies() === baseBodies
+
+    return {
+      railKit,
+      railMagStart,
+      railMultiDead,
+      railMultiKills,
+      railMultiCallout,
+      railPlatesShattered,
+      railKnockbackSpeed,
+      railFocusAfter,
+      railCasings,
+      railAmmoAfterShot,
+      railAmmoReloaded,
+      phaserKit,
+      phaserMagStart,
+      phaserPulse1Alive,
+      phaserPulse1Plate,
+      phaserPulse1Callout,
+      phaserCasings,
+      phaserPulse2Alive,
+      phaserPulse2Plate,
+      phaserPulse2Callout,
+      phaserPulse3Kill,
+      phaserPulse3Callout,
+      phaserLimbWoundCallout,
+      phaserLimbSevered,
+      phaserLimbSeverCallout,
+      saberKit,
+      saberArmSevered,
+      saberArmStillAlive,
+      saberArmCallout,
+      saberCombo1,
+      saberDecapKill,
+      saberDecapCallout,
+      saberCombo2,
+      saberRushKill,
+      saberDeflections,
+      saberDeflectedAligned,
+      saberDeflectedSpeed,
+      saberFocusAfterDeflect,
+      saberZeroDamageTaken,
+      zeroChildLeak,
+      zeroBodyLeak,
+    }
+  })
+
+  expect(results).toMatchObject({
+    railKit: 4,
+    railMagStart: 4,
+    railMultiDead: true,
+    railMultiKills: 2,
+    railPlatesShattered: true,
+    railCasings: 0,
+    railAmmoAfterShot: 3,
+    railAmmoReloaded: 4,
+    phaserKit: 5,
+    phaserMagStart: 40,
+    phaserPulse1Alive: true,
+    phaserPulse1Plate: 31,
+    phaserCasings: 0,
+    phaserPulse2Alive: true,
+    phaserPulse2Plate: 0,
+    phaserPulse3Kill: true,
+    phaserLimbSevered: true,
+    saberKit: 6,
+    saberArmSevered: true,
+    saberArmStillAlive: true,
+    saberCombo1: 1,
+    saberDecapKill: true,
+    saberCombo2: 2,
+    saberRushKill: true,
+    saberDeflections: 1,
+    saberDeflectedAligned: true,
+    saberZeroDamageTaken: true,
+    zeroChildLeak: true,
+    zeroBodyLeak: true,
+  })
+  expect(results.railMultiCallout).toContain('RAILGUN MULTI-KILL · x2')
+  expect(results.railKnockbackSpeed).toBeGreaterThan(5)
+  expect(results.railFocusAfter).toBeGreaterThan(75)
+  expect(results.phaserPulse1Callout).toContain('ARMOR MELTING')
+  expect(results.phaserPulse2Callout).toContain('PLATE MELTED')
+  expect(results.phaserPulse3Callout).toContain('THERMAL')
+  expect(results.phaserLimbWoundCallout).toContain('CAUTERIZED')
+  expect(results.phaserLimbSeverCallout).toContain('SEARED')
+  expect(results.saberArmCallout).toContain('SABER CLEAVE · ARM SEVERED')
+  expect(results.saberDecapCallout).toContain('SABER CLEAVE · DECAPITATION')
+  expect(results.saberDeflectedSpeed).toBeGreaterThan(34)
+  expect(results.saberFocusAfterDeflect).toBeGreaterThan(58)
 })
