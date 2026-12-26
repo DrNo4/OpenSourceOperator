@@ -206,7 +206,10 @@ export class Hud {
         else s[id] = input(id).checked
       }
     }
-    this.combatToggleEl.onclick = () => g.toggleHostile()
+    this.combatToggleEl.onclick = () => {
+      g.toggleHostile()
+      this.combatToggleEl.blur()
+    }
     input('tint').oninput = () => (s.tint = input('tint').value)
     selectEl('archetype').onchange = () => {
       g.setArchetype(selectEl('archetype').value as ArchetypeId, true)
