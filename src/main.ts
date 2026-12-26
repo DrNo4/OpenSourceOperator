@@ -3,8 +3,9 @@ import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
 import { Hud, el } from './hud'
 import { desert } from './desert'
+import { PostFX } from './postfx'
 import { Sandbox, step } from './sandbox'
-import { TOTAL_KITS } from './weapons'
+import { SABER_KIT, TOTAL_KITS } from './weapons'
 import { View } from './view'
 
 async function start() {
@@ -13,13 +14,18 @@ async function start() {
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = T.PCFSoftShadowMap
+  renderer.toneMapping = T.NoToneMapping // Handled inside HDR PostFX ACES Filmic composite pass
+  renderer.outputColorSpace = T.SRGBColorSpace
   renderer.autoClear = false
+
   const scene = new T.Scene()
   const camera = new T.PerspectiveCamera(68, 1, 0.045, 210)
-  const bakeSky = desert(scene)
-  bakeSky(renderer)
+  const { bakeSky, updateAtmosphere } = desert(scene)
   const g = new Sandbox(scene, camera)
   const view = new View(g)
+  const post = new PostFX(renderer)
+  bakeSky(renderer, view.scene)
+
   let state: 'ready' | 'running' | 'paused' = 'ready'
   let contextLost = false
   let locked = false,
@@ -30,14 +36,25 @@ async function start() {
     frames = 0,
     elapsed = 0,
     wind = 0
+
   const draw = () => {
     if (contextLost) return
-    renderer.clear()
-    renderer.render(scene, camera)
-    if (view.root.visible) {
-      renderer.clearDepth()
-      renderer.render(view.scene, view.camera)
-    }
+    const lowHealth = Math.max(0, Math.min(1, (45 - g.health) / 45))
+    post.render(
+      scene,
+      camera,
+      view.root.visible ? view.scene : null,
+      view.root.visible ? view.camera : null,
+      {
+        time: g.time,
+        bulletTime: g.bulletTimeBlend,
+        damage: Math.max(0, g.damage),
+        lowHealth,
+        suppression: g.suppression,
+        shake: g.shake,
+        flash: g.blastFlash,
+      },
+    )
   }
   const stopLoop = () => {
     if (rafId) {
@@ -53,8 +70,10 @@ async function start() {
   const resize = () => {
     const w = Math.max(1, innerWidth)
     const h = Math.max(1, innerHeight)
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 1.6) * g.settings.quality)
+    const dpr = Math.min(devicePixelRatio, 1.6) * g.settings.quality
+    renderer.setPixelRatio(dpr)
     renderer.setSize(w, h)
+    post.resize(w, h, dpr)
     view.resize()
     if (state === 'paused' && !contextLost) draw()
   }
@@ -67,6 +86,14 @@ async function start() {
     acc = frames = elapsed = 0
     g.release()
     queuedFire = false
+    g.fx.audio.updateContinuous(0.016, {
+      active: false,
+      time: g.time,
+      bulletTimeBlend: 0,
+      saberActive: false,
+      saberMotion: 0,
+      saberGuard: false,
+    })
     hud.prepare()
     el('menu').hidden = false
     el('hud').hidden = true
@@ -115,7 +142,8 @@ async function start() {
   canvas.addEventListener('webglcontextrestored', () => {
     if (renderer.getContext().isContextLost()) return
     contextLost = false
-    bakeSky(renderer)
+    bakeSky(renderer, view.scene)
+    post.recreate()
     resize()
     if (state !== 'paused') startLoop()
   })
@@ -190,11 +218,21 @@ async function start() {
         acc -= step
       }
     }
-    wind += Math.min(dt, 0.1) * g.worldScale
+    const clampedDt = Math.min(dt, 0.1)
+    wind += clampedDt * g.worldScale
     g.animateRange(wind)
     g.sync(acc / step)
     g.look(g.renderPosition)
-    view.update(Math.min(dt, 0.1))
+    updateAtmosphere(wind, camera.quaternion)
+    view.update(clampedDt)
+    g.fx.audio.updateContinuous(clampedDt, {
+      active: state === 'running',
+      time: g.time,
+      bulletTimeBlend: g.bulletTimeBlend,
+      saberActive: g.kit === SABER_KIT && !g.held,
+      saberMotion: Math.min(1, g.swing * 2.5 + g.motion * 0.4),
+      saberGuard: g.guarding && g.kit === SABER_KIT,
+    })
     hud.update()
     draw()
     frames++

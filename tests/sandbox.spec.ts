@@ -1966,3 +1966,153 @@ test('realistic soldier locomotion, grounded 2-bone kneeling IK, reloads, suppre
   expect(results.flinchDuckPeak).toBeGreaterThan(0.25)
   expect(results.squadSpreadDist).toBeGreaterThan(1.0)
 })
+
+test('modern realism overhaul: PBR normal/roughness maps, pooled smoke & decals, near-miss suppression, landing spring, pump cycle, and spatial audio safety', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const artUrl = '/src/art.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const { surface }: typeof import('../src/art') = await import(artUrl)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+
+    // 1. Procedural PBR surface() produces valid albedo + normalMap + roughnessMap across all surface styles
+    const styles = ['sand', 'stone', 'slab', 'paint', 'metal'] as const
+    let allHaveNormalAndRoughness = true
+    for (const st of styles) {
+      const m = surface(0xffffff, st, 1, 1)
+      if (!m.map || !m.normalMap || !m.roughnessMap || !m.isMeshStandardMaterial) {
+        allHaveNormalAndRoughness = false
+      }
+      m.map?.dispose()
+      m.normalMap?.dispose()
+      m.roughnessMap?.dispose()
+      m.dispose()
+    }
+
+    // 2. Pooled volumetric smoke, persistent bullet impact decals & dynamic flash lights add ZERO scene children!
+    g.reset()
+    const baseChildren = g.scene.children.length
+    for (let i = 0; i < 40; i++) {
+      g.fx.envImpact(
+        new V(i * 0.1, 1, 0),
+        new V(0, 0, 1),
+        i % 3 === 0 ? 'metal' : i % 3 === 1 ? 'concrete' : 'sand',
+        1.2,
+      )
+    }
+    g.fx.grenadeExplode(new V(0, 0.5, 4))
+    const childrenAfterHeavyVfx = g.scene.children.length
+    run(20)
+    g.fx.clear()
+    const childrenAfterClear = g.scene.children.length
+
+    // 3. Tactical sprint state, jump/landing spring compression, and SG-12 pump-action animation timer
+    g.reset()
+    g.key('ShiftLeft')
+    g.key('KeyW')
+    run(12)
+    const sprintActive = g.sprinting
+    g.release()
+    run(6)
+
+    g.key('Space')
+    run(5)
+    g.release()
+    let peakLandingDip = 0
+    for (let i = 0; i < 90; i++) {
+      g.tick()
+      if (g.landingDip > peakLandingDip) peakLandingDip = g.landingDip
+    }
+    const landingDipSettled = g.landingDip
+
+    g.select(2) // SG-12 Shotgun
+    run(16)
+    g.key('Fire')
+    run(1)
+    g.release()
+    const pumpActiveAfterShot = g.pumpTimer > 0.25
+    run(40)
+    const pumpFinished = g.pumpTimer === 0
+
+    // 4. Hostile near-miss bullet triggers supersonic whiz & player suppression vignette that decays smoothly
+    g.reset()
+    const bulletObj = g.fx.bolt(new V(1.1, 1.68, 10.5), true)
+    g.shots.push({
+      obj: bulletObj,
+      vel: new V(0, 0, 26),
+      owner: g.bots[0].body,
+      sourcePos: new V(1.1, 1.68, 8),
+      life: 2,
+      damage: 12,
+    })
+    let peakSuppression = 0
+    for (let i = 0; i < 30; i++) {
+      g.tick()
+      if (g.suppression > peakSuppression) peakSuppression = g.suppression
+    }
+    run(90)
+    const suppressionDecayed = g.suppression < peakSuppression * 0.4
+
+    // 5. Spatial & procedural AudioFX API safely executes without throw in headless environment
+    g.fx.audio.setListener(new V(0, 1.6, 14), new V(1, 0, 0))
+    g.fx.audio.gunshot('vx07')
+    g.fx.audio.gunshot('k50')
+    g.fx.audio.gunshot('sg12')
+    g.fx.audio.gunshot('m90')
+    g.fx.audio.gunshot('x4')
+    g.fx.audio.soldierShot('marksman', new V(-5, 1.5, 2))
+    g.fx.audio.bulletWhiz(new V(0.8, 1.6, 13.5), 0.8)
+    g.fx.audio.impact('metal', new V(4, 1, 2), 1.1)
+    g.fx.audio.impact('concrete', new V(-3, 1, 2), 1.0)
+    g.fx.audio.footstep('concrete', true, false)
+    g.fx.audio.reloadStage('magOut')
+    g.fx.audio.reloadStage('magIn')
+    g.fx.audio.reloadStage('boltRack')
+    g.fx.audio.casingClink('heavy', new V(0.4, 0.02, 14))
+    g.fx.audio.explosion(new V(0, 0.5, 6))
+    g.fx.audio.updateContinuous(0.016, {
+      active: true,
+      time: 1.5,
+      bulletTimeBlend: 0.7,
+      saberActive: true,
+      saberMotion: 0.5,
+      saberGuard: false,
+    })
+
+    return {
+      allHaveNormalAndRoughness,
+      zeroExtraChildren: childrenAfterHeavyVfx === baseChildren && childrenAfterClear === baseChildren,
+      sprintActive,
+      peakLandingDip,
+      landingDipSettled,
+      pumpActiveAfterShot,
+      pumpFinished,
+      peakSuppression,
+      suppressionDecayed,
+    }
+  })
+
+  expect(results).toMatchObject({
+    allHaveNormalAndRoughness: true,
+    zeroExtraChildren: true,
+    sprintActive: true,
+    pumpActiveAfterShot: true,
+    pumpFinished: true,
+    suppressionDecayed: true,
+  })
+  expect(results.peakLandingDip).toBeGreaterThan(0.06)
+  expect(results.landingDipSettled).toBeLessThan(0.02)
+  expect(results.peakSuppression).toBeGreaterThan(0.35)
+})

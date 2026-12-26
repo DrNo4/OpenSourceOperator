@@ -1,25 +1,47 @@
 import * as T from 'three'
-import { V, bake, beam, box, cylinder, decal, group, label, lit, mesh, texture, type Paint } from './art'
+import {
+  V,
+  bake,
+  beam,
+  box,
+  cylinder,
+  decal,
+  fabric,
+  glass,
+  gripPolymer,
+  group,
+  gunmetal,
+  label,
+  lit,
+  mesh,
+  metal,
+  polymer,
+  texture,
+  type Paint,
+} from './art'
 import type { ArchetypeSpec } from './archetypes'
 import { VITAL_CORE_CENTER } from './anatomy'
 
-const dark = 0x131923,
-  metal = 0x35414c,
-  edge = 0x61717c,
-  black = 0x0a0e14,
-  glove = 0x252934,
-  white = 0xd9d7cc
-const amber = 0xff731c,
-  brass = 0xd8a848,
-  shellRed = 0xb82222,
-  meatDark = 0x4b070b,
-  meatBright = 0xa81116,
-  boneCol = 0xe8dfc9,
-  ice = lit(0x73faff),
-  hot = lit(0xff3912),
-  crimsonLit = lit(0xff3852),
-  goldLit = lit(0xffb52e)
-const steel = new T.MeshStandardMaterial({ color: 0x303941, roughness: 0.48, metalness: 0.28 })
+// Calibrated PBR weapon & operator materials
+const steel = gunmetal(0x323c46, 0.95, 0.78),
+  receiverMetal = gunmetal(0x3d4a56, 1.0, 0.7),
+  edge = metal(0x6e7f8c, 0.28, 0.86, 1.3),
+  dark = polymer(0x161c26, 0.54, 0.14),
+  black = gripPolymer(0x10151c),
+  glove = gripPolymer(0x252a34),
+  white = polymer(0xd8d5ca, 0.58),
+  amber = polymer(0xf06d1a, 0.38, 0.18),
+  brass = metal(0xdda942, 0.22, 0.92, 1.45),
+  chrome = metal(0xc8d4de, 0.16, 0.94, 1.55),
+  shellRed = polymer(0xb82222, 0.3, 0.12),
+  meatDark = polymer(0x4b070b, 0.24, 0.04),
+  meatBright = polymer(0xa81116, 0.18, 0.04),
+  boneCol = polymer(0xe6dcc5, 0.45, 0.02),
+  ice = lit(0x6af6ff, 2.2),
+  hot = lit(0xff3e14, 2.3),
+  crimsonLit = lit(0xff3852, 2.2),
+  goldLit = lit(0xffbc34, 2.15)
+
 const halo = texture(128, 128, (c) => {
   const grad = c.createRadialGradient(64, 64, 0, 64, 64, 64)
   grad.addColorStop(0, '#fff')
@@ -30,14 +52,48 @@ const halo = texture(128, 128, (c) => {
   c.fillRect(0, 0, 128, 128)
 })
 
+// Crisp multi-lobe star muzzle flash texture for incandescent propellant gas
+const flashTex = texture(128, 128, (c) => {
+  c.clearRect(0, 0, 128, 128)
+  const core = c.createRadialGradient(64, 64, 0, 64, 64, 48)
+  core.addColorStop(0, 'rgba(255,255,255,1)')
+  core.addColorStop(0.22, 'rgba(255,244,200,0.92)')
+  core.addColorStop(0.55, 'rgba(255,180,70,0.34)')
+  core.addColorStop(1, 'rgba(255,120,20,0)')
+  c.fillStyle = core
+  c.fillRect(0, 0, 128, 128)
+  c.save()
+  c.translate(64, 64)
+  for (let i = 0; i < 6; i++) {
+    c.rotate(Math.PI / 3)
+    const g = c.createLinearGradient(0, 0, 58, 0)
+    g.addColorStop(0, 'rgba(255,252,230,0.95)')
+    g.addColorStop(0.45, 'rgba(255,195,90,0.45)')
+    g.addColorStop(1, 'rgba(255,130,30,0)')
+    c.fillStyle = g
+    c.beginPath()
+    c.moveTo(0, -7)
+    c.lineTo(58, 0)
+    c.lineTo(0, 7)
+    c.closePath()
+    c.fill()
+  }
+  c.restore()
+})
+
 const glowMats = new Map<number, T.SpriteMaterial>()
+const flashMats = new Map<number, T.SpriteMaterial>()
 const visorMats = new Map<number, T.MeshBasicMaterial>()
-const playerAccentMat = new T.MeshLambertMaterial()
+const playerAccentMat = new T.MeshStandardMaterial({
+  roughness: 0.36,
+  metalness: 0.38,
+  envMapIntensity: 1.15,
+})
 
 function cachedVisor(color: number) {
   let m = visorMats.get(color)
   if (!m) {
-    m = lit(color)
+    m = lit(color, 2.0)
     visorMats.set(color, m)
   }
   return m
@@ -48,12 +104,40 @@ export function glow(p: T.Object3D, color: number, x: number, y: number, z: numb
   if (!mat) {
     mat = new T.SpriteMaterial({
       map: halo,
-      color,
+      color: new T.Color(color).multiplyScalar(1.35),
       blending: T.AdditiveBlending,
       depthWrite: false,
       transparent: true,
+      toneMapped: false,
     })
     glowMats.set(color, mat)
+  }
+  const m = new T.Sprite(mat)
+  m.position.set(x, y, z)
+  m.scale.setScalar(size)
+  p.add(m)
+  return m
+}
+
+export function muzzleFlashSprite(
+  p: T.Object3D,
+  color: number,
+  x: number,
+  y: number,
+  z: number,
+  size: number,
+) {
+  let mat = flashMats.get(color)
+  if (!mat) {
+    mat = new T.SpriteMaterial({
+      map: flashTex,
+      color: new T.Color(color).multiplyScalar(1.75),
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      transparent: true,
+      toneMapped: false,
+    })
+    flashMats.set(color, mat)
   }
   const m = new T.Sprite(mat)
   m.position.set(x, y, z)
@@ -73,7 +157,7 @@ export function rifle() {
   const gun = group(p, 0, -0.18, 0)
   box(gun, steel, 0, 0, 0.035, 0.157, 0.14, 0.516, 0.018)
   box(gun, dark, 0, -0.05, 0.095, 0.142, 0.117, 0.42, 0.016)
-  box(gun, metal, 0, 0.026, -0.36, 0.132, 0.098, 0.39, 0.018)
+  box(gun, receiverMetal, 0, 0.026, -0.36, 0.132, 0.098, 0.39, 0.018)
   box(gun, black, 0, -0.029, -0.371, 0.117, 0.048, 0.38, 0.009)
   for (const s of [-1, 1]) {
     box(gun, edge, s * 0.077, 0.016, 0.032, 0.012, 0.056, 0.36, 0.005)
@@ -91,23 +175,22 @@ export function rifle() {
       cylinder(gun, edge, s * 0.089, -0.042, z, 0.005, 0.003, 6).rotation.z = Math.PI / 2
     }
   }
-  tube(gun, dark, -0.62, 0.039, 0.19, 0, 0.018)
-  tube(gun, steel, -0.738, 0.052, 0.17, 0, 0.018)
+  tube(gun, steel, -0.62, 0.039, 0.19, 0, 0.018)
+  tube(gun, edge, -0.738, 0.052, 0.17, 0, 0.018)
   for (const z of [-0.652, -0.686, -0.8]) tube(gun, black, z, 0.055, 0.016, 0, 0.018)
   tube(gun, amber, -0.665, 0.054, 0.012, 0, 0.018)
   box(gun, black, 0, 0.073, -0.119, 0.083, 0.023, 0.82)
   for (let i = 0; i < 33; i++) box(gun, steel, 0, 0.088, -0.515 + i * 0.0245, 0.097, 0.017, 0.015, 0.002)
   box(gun, black, 0, 0.11, -0.523, 0.022, 0.045, 0.02)
   box(gun, amber, 0, 0.131, -0.517, 0.012, 0.012, 0.013)
-  box(gun, metal, 0, -0.15, -0.119, 0.11, 0.198, 0.154, 0.014).rotation.x = 0.16
   box(gun, black, 0, -0.146, 0.16, 0.088, 0.19, 0.104, 0.012).rotation.x = -0.23
   box(gun, dark, 0, -0.01, 0.39, 0.141, 0.148, 0.29, 0.021)
-  box(gun, metal, 0, 0.02, 0.393, 0.15, 0.11, 0.19, 0.024)
+  box(gun, receiverMetal, 0, 0.02, 0.393, 0.15, 0.11, 0.19, 0.024)
   box(gun, amber, 0, 0.02, 0.317, 0.151, 0.113, 0.029, 0.014)
   for (let i = 0; i < 6; i++) box(gun, black, 0, 0.077, 0.355 + i * 0.023, 0.1, 0.005, 0.008)
   // Machined hood, mounting plate, lens and windage knobs.
-  box(p, black, 0, -0.063, 0, 0.178, 0.063, 0.195, 0.009)
-  box(p, metal, 0, -0.047, 0, 0.156, 0.048, 0.143, 0.011)
+  box(p, dark, 0, -0.063, 0, 0.178, 0.063, 0.195, 0.009)
+  box(p, receiverMetal, 0, -0.047, 0, 0.156, 0.048, 0.143, 0.011)
   for (const s of [-1, 1]) {
     box(p, steel, s * 0.071, 0.006, 0, 0.022, 0.094, 0.112, 0.006)
     box(p, steel, s * 0.054, 0.056, 0, 0.022, 0.055, 0.112, 0.005).rotation.z = s * 0.79
@@ -116,30 +199,34 @@ export function rifle() {
     box(p, amber, s * 0.071, 0.026, 0.063, 0.013, 0.012, 0.003)
     for (const y of [-0.009, 0.018]) tube(p, edge, 0.063, 0.003, 0.004, s * 0.071, y)
     cylinder(p, dark, s * 0.085, -0.026, 0, 0.026, 0.036, 16).rotation.z = Math.PI / 2
-    cylinder(p, metal, s * 0.105, -0.026, 0, 0.02, 0.009, 16).rotation.z = Math.PI / 2
+    cylinder(p, edge, s * 0.105, -0.026, 0, 0.02, 0.009, 16).rotation.z = Math.PI / 2
     for (let i = 0; i < 4; i++) box(p, edge, s * 0.077, -0.049, -0.058 + i * 0.032, 0.013, 0.022, 0.013)
   }
   box(p, steel, 0, 0.071, 0, 0.083, 0.022, 0.115, 0.005)
-  box(p, metal, 0, 0.072, 0.057, 0.072, 0.01, 0.004)
+  box(p, receiverMetal, 0, 0.072, 0.057, 0.072, 0.01, 0.004)
   box(p, black, 0, -0.049, 0.098, 0.118, 0.03, 0.012, 0.005)
   for (let i = 0; i < 5; i++)
     box(p, i < 4 ? ice : edge, -0.039 + i * 0.019, -0.049, 0.106, 0.011, 0.006, 0.005)
   box(p, amber, 0.069, -0.055, 0.099, 0.019, 0.023, 0.008)
   label(p, 'VX-07', '#e4e4dc', 0, -0.077, 0.099, 0.055, 0.014)
   bake(p)
-  decal(
-    p,
-    new T.MeshBasicMaterial({ color: 0x45bccc, opacity: 0.13, transparent: true, depthWrite: false }),
-    0,
-    0.016,
-    -0.023,
-    0.124,
-    0.088,
-  )
+
+  // Separate animated reciprocating bolt carrier & detachable 5.56mm magazine
+  const bolt = group(p, 0.092, -0.164, -0.03)
+  box(bolt, edge, 0, 0, 0, 0.024, 0.028, 0.085, 0.004)
+  cylinder(bolt, chrome, 0.022, 0, -0.022, 0.009, 0.032, 8).rotation.z = Math.PI / 2
+  bake(bolt)
+
+  const mag = group(p, 0, -0.33, -0.119)
+  box(mag, receiverMetal, 0, 0, 0, 0.11, 0.198, 0.154, 0.014).rotation.x = 0.16
+  box(mag, black, 0, -0.095, -0.016, 0.116, 0.028, 0.16, 0.006).rotation.x = 0.16
+  bake(mag)
+
+  decal(p, glass(0x3cb4c8, 0.16, 0.04, 1.4), 0, 0.016, -0.023, 0.124, 0.088)
   const dot = mesh(p, new T.RingGeometry(0.009, 0.0105, 32), hot, 0, 0.01, -0.02)
-  mesh(dot, new T.CircleGeometry(0.0023, 12), lit(0xff3c16))
+  mesh(dot, new T.CircleGeometry(0.0023, 12), lit(0xff4218, 2.6))
   glow(dot, 0xff4211, 0, 0, 0, 0.026)
-  return { p, dot }
+  return { p, dot, bolt, mag }
 }
 
 // Slot 2: K-50 KODIAK (.50 BMG Heavy Anti-Materiel DMR) — huge vital grace & 1-shot dismemberment!
@@ -153,7 +240,7 @@ export function heavyRifle() {
   // Heavy fluted .50 barrel + angular twin-baffle muzzle brake
   tube(gun, steel, -0.82, 0.042, 0.52, 0, 0.03)
   tube(gun, black, -0.66, 0.056, 0.12, 0, 0.03)
-  box(gun, dark, 0, 0.03, -1.14, 0.135, 0.092, 0.22, 0.012)
+  box(gun, steel, 0, 0.03, -1.14, 0.135, 0.092, 0.22, 0.012)
   for (const s of [-1, 1]) {
     // Muzzle brake vent baffles
     for (let i = 0; i < 3; i++) {
@@ -166,13 +253,8 @@ export function heavyRifle() {
       box(gun, black, s * 0.082, 0.04, -0.58 + i * 0.062, 0.01, 0.054, 0.036, 0.002)
     }
     // Folding bipod legs tucked along lower handguard
-    tube(gun, metal, -0.44, 0.018, 0.34, s * 0.086, -0.045)
+    tube(gun, receiverMetal, -0.44, 0.018, 0.34, s * 0.086, -0.045)
   }
-  // Charging handle on right side
-  cylinder(gun, brass, 0.125, 0.035, 0.12, 0.014, 0.065, 8).rotation.z = Math.PI / 2
-  // Wide heavy straight .50 box magazine & grip
-  box(gun, metal, 0, -0.175, -0.11, 0.132, 0.23, 0.21, 0.014)
-  box(gun, brass, 0, -0.265, -0.11, 0.138, 0.03, 0.215, 0.006)
   box(gun, black, 0, -0.155, 0.19, 0.094, 0.2, 0.115, 0.012).rotation.x = -0.22
   // Heavy recoil-pad stock
   box(gun, dark, 0, 0.0, 0.48, 0.162, 0.172, 0.34, 0.022)
@@ -180,11 +262,11 @@ export function heavyRifle() {
   // Top rail
   box(gun, black, 0, 0.095, -0.08, 0.09, 0.024, 0.98)
   // Heavy combat optic hood centered at (0,0,0) for crystal-clear ADS!
-  box(p, black, 0, -0.072, 0, 0.196, 0.068, 0.26, 0.01)
-  box(p, metal, 0, -0.052, 0, 0.172, 0.048, 0.21, 0.01)
+  box(p, dark, 0, -0.072, 0, 0.196, 0.068, 0.26, 0.01)
+  box(p, receiverMetal, 0, -0.052, 0, 0.172, 0.048, 0.21, 0.01)
   for (const s of [-1, 1]) {
-    box(p, dark, s * 0.08, 0.01, 0, 0.026, 0.112, 0.195, 0.007)
-    box(p, steel, s * 0.062, 0.068, 0, 0.024, 0.056, 0.195, 0.005).rotation.z = s * 0.75
+    box(p, steel, s * 0.08, 0.01, 0, 0.026, 0.112, 0.195, 0.007)
+    box(p, edge, s * 0.062, 0.068, 0, 0.024, 0.056, 0.195, 0.005).rotation.z = s * 0.75
     box(p, brass, s * 0.085, 0.012, 0.096, 0.016, 0.06, 0.008)
     cylinder(p, brass, s * 0.098, -0.012, 0.01, 0.028, 0.032, 14).rotation.z = Math.PI / 2
   }
@@ -193,19 +275,23 @@ export function heavyRifle() {
   for (let i = 0; i < 4; i++) box(p, goldLit, -0.036 + i * 0.024, -0.055, 0.132, 0.014, 0.007, 0.005)
   label(p, 'K-50', '#ffd27a', 0, -0.084, 0.133, 0.058, 0.016)
   bake(p)
-  decal(
-    p,
-    new T.MeshBasicMaterial({ color: 0xffb84d, opacity: 0.1, transparent: true, depthWrite: false }),
-    0,
-    0.016,
-    -0.025,
-    0.142,
-    0.104,
-  )
+
+  // Separate animated heavy brass charging bolt & detachable .50 BMG box magazine
+  const bolt = group(p, 0.115, -0.165, 0.12)
+  cylinder(bolt, brass, 0.01, 0, 0, 0.014, 0.065, 10).rotation.z = Math.PI / 2
+  box(bolt, chrome, -0.02, 0, 0, 0.022, 0.032, 0.11, 0.004)
+  bake(bolt)
+
+  const mag = group(p, 0, -0.375, -0.11)
+  box(mag, receiverMetal, 0, 0, 0, 0.132, 0.23, 0.21, 0.014)
+  box(mag, brass, 0, -0.09, 0, 0.138, 0.03, 0.215, 0.006)
+  bake(mag)
+
+  decal(p, glass(0xffb84d, 0.12, 0.04, 1.35), 0, 0.016, -0.025, 0.142, 0.104)
   const dot = mesh(p, new T.RingGeometry(0.013, 0.0155, 24), goldLit, 0, 0.012, -0.02)
-  mesh(dot, new T.CircleGeometry(0.003, 12), lit(0xff5216))
+  mesh(dot, new T.CircleGeometry(0.003, 12), lit(0xff5216, 2.5))
   glow(dot, 0xff9a1a, 0, 0, 0, 0.034)
-  return { p, dot }
+  return { p, dot, bolt, mag }
 }
 
 // Slot 3: SG-12 SHREDDER (12-Gauge Combat Shotgun) — brutal close-quarters dismemberment & gore!
@@ -214,18 +300,14 @@ export function shotgun() {
   const gun = group(p, 0, -0.175, 0)
   // Wide chunky shotgun receiver
   box(gun, steel, 0, 0.006, 0.04, 0.175, 0.15, 0.46, 0.02)
-  box(gun, black, 0, -0.045, 0.08, 0.155, 0.105, 0.38, 0.014)
+  box(gun, dark, 0, -0.045, 0.08, 0.155, 0.105, 0.38, 0.014)
   // Upper heavy barrel + perforated heatshield + lower tube magazine
-  tube(gun, dark, -0.49, 0.046, 0.64, 0, 0.035)
-  tube(gun, steel, -0.78, 0.054, 0.1, 0, 0.035)
-  tube(gun, metal, -0.45, 0.038, 0.58, 0, -0.038)
+  tube(gun, steel, -0.49, 0.046, 0.64, 0, 0.035)
+  tube(gun, edge, -0.78, 0.054, 0.1, 0, 0.035)
+  tube(gun, receiverMetal, -0.45, 0.038, 0.58, 0, -0.038)
   tube(gun, amber, -0.74, 0.042, 0.035, 0, -0.038)
-  // Heatshield shroud & tactical ribbed pump forend
-  box(gun, metal, 0, 0.052, -0.37, 0.112, 0.048, 0.42, 0.012)
-  box(gun, black, 0, -0.042, -0.39, 0.142, 0.095, 0.28, 0.016)
-  for (let i = 0; i < 6; i++) {
-    box(gun, dark, 0, -0.042, -0.5 + i * 0.044, 0.152, 0.1, 0.018, 0.005)
-  }
+  // Heatshield shroud
+  box(gun, receiverMetal, 0, 0.052, -0.37, 0.112, 0.048, 0.42, 0.012)
   // Iconic side-saddle shell rack holding 5 bright red brass-capped 12-gauge shells!
   for (const s of [-1, 1]) {
     box(gun, black, s * 0.092, 0.01, -0.02, 0.016, 0.072, 0.24, 0.004)
@@ -242,7 +324,7 @@ export function shotgun() {
   box(gun, dark, 0, -0.012, 0.41, 0.145, 0.15, 0.28, 0.022)
   box(gun, shellRed, 0, 0.016, 0.34, 0.152, 0.06, 0.028, 0.008)
   // Wide ghost-ring reflex aperture at (0,0,0)
-  box(p, black, 0, -0.058, 0, 0.172, 0.056, 0.16, 0.008)
+  box(p, dark, 0, -0.058, 0, 0.172, 0.056, 0.16, 0.008)
   for (const s of [-1, 1]) {
     box(p, steel, s * 0.068, 0.008, 0, 0.022, 0.088, 0.086, 0.006)
     box(p, shellRed, s * 0.072, 0.018, 0.045, 0.012, 0.032, 0.006)
@@ -250,9 +332,18 @@ export function shotgun() {
   box(p, steel, 0, 0.056, 0, 0.152, 0.02, 0.086, 0.005)
   label(p, 'SG-12', '#ff6454', 0, -0.068, 0.084, 0.056, 0.015)
   bake(p)
+
+  // Animated ribbed tactical pump-action forend!
+  const pump = group(p, 0, -0.217, -0.39)
+  box(pump, black, 0, 0, 0, 0.142, 0.095, 0.28, 0.016)
+  for (let i = 0; i < 6; i++) {
+    box(pump, dark, 0, 0, -0.11 + i * 0.044, 0.152, 0.1, 0.018, 0.005)
+  }
+  bake(pump)
+
   const dot = mesh(p, new T.RingGeometry(0.022, 0.0255, 24), hot, 0, 0.01, -0.02)
   glow(dot, 0xff3c16, 0, 0, 0, 0.042)
-  return { p, dot }
+  return { p, dot, pump }
 }
 
 // Slot 5: M-90 RAILGUN (Electromagnetic Hypersonic Lance) — skewers armor & squads!
@@ -279,12 +370,10 @@ export function railgun() {
     box(gun, ice, s * 0.126, -0.02, 0.05, 0.008, 0.036, 0.19, 0.002)
   }
   // Muzzle magnetic stabilizer collar & central ionized bore rail
-  box(gun, black, 0, 0.014, -1.18, 0.18, 0.12, 0.08, 0.012)
+  box(gun, steel, 0, 0.014, -1.18, 0.18, 0.12, 0.08, 0.012)
   box(gun, ice, 0, 0.014, -0.74, 0.022, 0.022, 0.92)
-  box(gun, metal, 0, -0.145, -0.12, 0.125, 0.18, 0.2, 0.014)
-  box(gun, ice, 0, -0.145, -0.12, 0.132, 0.03, 0.15, 0.004)
   // Cyan holographic optic hood centered at (0,0,0) for ADS
-  box(p, black, 0, -0.068, 0, 0.19, 0.064, 0.22, 0.01)
+  box(p, dark, 0, -0.068, 0, 0.19, 0.064, 0.22, 0.01)
   for (const s of [-1, 1]) {
     box(p, steel, s * 0.078, 0.01, 0, 0.024, 0.106, 0.16, 0.006)
     box(p, ice, s * 0.082, 0.018, 0.078, 0.01, 0.052, 0.006)
@@ -293,32 +382,31 @@ export function railgun() {
   for (let i = 0; i < 4; i++) box(p, ice, -0.036 + i * 0.024, -0.052, 0.112, 0.014, 0.007, 0.005)
   label(p, 'M-90', '#73faff', 0, -0.082, 0.113, 0.058, 0.015)
   bake(p)
-  decal(
-    p,
-    new T.MeshBasicMaterial({ color: 0x3cf4ff, opacity: 0.12, transparent: true, depthWrite: false }),
-    0,
-    0.014,
-    -0.024,
-    0.136,
-    0.096,
-  )
+
+  // Detachable high-voltage sabot magazine cell
+  const mag = group(p, 0, -0.34, -0.12)
+  box(mag, receiverMetal, 0, 0, 0, 0.125, 0.18, 0.2, 0.014)
+  box(mag, ice, 0, 0, 0, 0.132, 0.03, 0.15, 0.004)
+  bake(mag)
+
+  decal(p, glass(0x3cf4ff, 0.14, 0.04, 1.45), 0, 0.014, -0.024, 0.136, 0.096)
   const dot = mesh(p, new T.RingGeometry(0.012, 0.015, 24), ice, 0, 0.012, -0.02)
-  mesh(dot, new T.CircleGeometry(0.003, 12), lit(0xffffff))
+  mesh(dot, new T.CircleGeometry(0.003, 12), lit(0xffffff, 2.5))
   glow(dot, 0x38f2ff, 0, 0, 0, 0.034)
   glow(p, 0x38f2ff, 0, -0.18, -1.22, 0.26)
-  return { p, dot }
+  return { p, dot, mag }
 }
 
 // Slot 6: X-4 PHASER (Directed Thermal Disintegrator) — melts plates & cauterizes wounds!
 export function phaser() {
   const p = new T.Group()
   const gun = group(p, 0, -0.175, 0)
-  const thermalGlow = lit(0xff8c24)
-  const hotCore = lit(0xffe296)
+  const thermalGlow = lit(0xff8c24, 2.2)
+  const hotCore = lit(0xffe69c, 2.4)
   // Sleek sculpted titanium & obsidian emitter body
   box(gun, edge, 0, 0.015, 0.04, 0.165, 0.14, 0.48, 0.032)
   box(gun, dark, 0, -0.042, 0.02, 0.145, 0.095, 0.44, 0.02)
-  box(gun, dark, 0, 0.025, -0.34, 0.145, 0.115, 0.36, 0.026)
+  box(gun, steel, 0, 0.025, -0.34, 0.145, 0.115, 0.36, 0.026)
   // Exposed glowing thermal crystal chamber + ribbed heat-sink cooling rings
   tube(gun, hotCore, -0.44, 0.032, 0.36, 0, 0.02)
   for (let i = 0; i < 5; i++) {
@@ -334,10 +422,9 @@ export function phaser() {
   }
   // Angled energy-cell grip & compact contoured stock
   box(gun, black, 0, -0.135, 0.18, 0.086, 0.185, 0.105, 0.016).rotation.x = -0.26
-  box(gun, thermalGlow, 0, -0.13, -0.08, 0.096, 0.13, 0.13, 0.012)
   box(gun, dark, 0, -0.005, 0.39, 0.138, 0.142, 0.26, 0.028)
   // Amber holographic emitter sight centered at (0,0,0)
-  box(p, black, 0, -0.058, 0, 0.168, 0.052, 0.17, 0.01)
+  box(p, dark, 0, -0.058, 0, 0.168, 0.052, 0.17, 0.01)
   for (const s of [-1, 1]) {
     box(p, edge, s * 0.066, 0.01, 0, 0.02, 0.088, 0.11, 0.006)
     box(p, thermalGlow, s * 0.07, 0.015, 0.056, 0.01, 0.042, 0.006)
@@ -345,69 +432,76 @@ export function phaser() {
   box(p, dark, 0, 0.062, 0, 0.108, 0.018, 0.11, 0.005)
   label(p, 'X-4', '#ffaa44', 0, -0.07, 0.088, 0.048, 0.015)
   bake(p)
+
+  // Detachable glowing thermal plasma power cell
+  const mag = group(p, 0, -0.305, -0.08)
+  box(mag, thermalGlow, 0, 0, 0, 0.096, 0.13, 0.13, 0.012)
+  bake(mag)
+
   const dot = mesh(p, new T.RingGeometry(0.016, 0.0195, 24), thermalGlow, 0, 0.012, -0.02)
   mesh(dot, new T.CircleGeometry(0.0035, 12), hotCore)
   glow(dot, 0xff7b1c, 0, 0, 0, 0.036)
   glow(p, 0xff7b1c, 0, -0.155, -0.78, 0.28)
-  return { p, dot }
+  return { p, dot, mag }
 }
 
 // Slot 7: SOLARIS PLASMA LIGHTSABER — directional anatomical cleave & Bullet-Time deflection!
 export function lightsaber() {
   const p = new T.Group()
-  const chrome = 0xb8c6d0
   const hilt = group(p)
-  // Machined chrome & dark grip-ribbed lightsaber hilt
-  cylinder(hilt, chrome, 0, -0.16, 0, 0.042, 0.34, 14)
-  cylinder(hilt, black, 0, -0.32, 0, 0.046, 0.045, 14)
+  // Machined mirror-chrome & grip-ribbed lightsaber hilt
+  cylinder(hilt, chrome, 0, -0.16, 0, 0.042, 0.34, 16)
+  cylinder(hilt, black, 0, -0.32, 0, 0.046, 0.045, 16)
   for (let i = 0; i < 6; i++) {
-    cylinder(hilt, black, 0, -0.09 - i * 0.036, 0, 0.045, 0.018, 12)
+    cylinder(hilt, black, 0, -0.09 - i * 0.036, 0, 0.045, 0.018, 14)
   }
   // Activator clamp box & flared emitter shroud
-  box(hilt, metal, 0, -0.055, 0.042, 0.034, 0.09, 0.028, 0.005)
-  box(hilt, lit(0x4cf4ff), 0, -0.042, 0.058, 0.016, 0.03, 0.008)
-  cylinder(hilt, dark, 0, 0.025, 0, 0.052, 0.068, 14, 0.06)
+  box(hilt, steel, 0, -0.055, 0.042, 0.034, 0.09, 0.028, 0.005)
+  box(hilt, lit(0x4cf4ff, 2.4), 0, -0.042, 0.058, 0.016, 0.03, 0.008)
+  cylinder(hilt, dark, 0, 0.025, 0, 0.052, 0.068, 16, 0.06)
   for (const s of [-1, 1]) {
     box(hilt, chrome, s * 0.054, 0.052, 0, 0.018, 0.075, 0.038, 0.004).rotation.z = -s * 0.24
   }
   bake(hilt)
 
-  // Luminous white-hot inner plasma core + translucent electric-cyan outer sheath
+  // Luminous HDR white-hot inner plasma core + translucent electric-cyan outer sheath
   const bladeLen = 1.24
-  const core = cylinder(p, lit(0xf4ffff), 0, bladeLen * 0.5 + 0.04, 0, 0.02, bladeLen, 12, 0.016)
+  const core = cylinder(p, lit(0xf4ffff, 2.8), 0, bladeLen * 0.5 + 0.04, 0, 0.02, bladeLen, 12, 0.016)
   core.castShadow = core.receiveShadow = false
   const auraMat = new T.MeshBasicMaterial({
-    color: 0x26d8ff,
+    color: new T.Color(0x28dcff).multiplyScalar(1.65),
     transparent: true,
-    opacity: 0.62,
+    opacity: 0.56,
     blending: T.AdditiveBlending,
     depthWrite: false,
+    toneMapped: false,
   })
-  const aura = new T.Mesh(new T.CylinderGeometry(0.036, 0.044, bladeLen + 0.04, 12), auraMat)
+  const aura = new T.Mesh(new T.CylinderGeometry(0.038, 0.046, bladeLen + 0.04, 12), auraMat)
   aura.position.set(0, bladeLen * 0.5 + 0.04, 0)
   aura.castShadow = aura.receiveShadow = false
   p.add(aura)
 
   // Subtle glowing bloom sprites along the plasma blade & emitter
   for (const y of [0.14, 0.48, 0.84, 1.18]) {
-    glow(p, 0x28dcff, 0, y, 0, 0.42)
+    glow(p, 0x28dcff, 0, y, 0, 0.44)
   }
-  const bladeLight = new T.PointLight(0x38e2ff, 0.75, 2.2)
+  const bladeLight = new T.PointLight(0x38e2ff, 1.1, 2.6)
   bladeLight.position.set(0, 0.55, 0.08)
   p.add(bladeLight)
   return { p, aura }
 }
 
-export function gauntlet(parent: T.Group, open: boolean, trimColor: number = amber) {
+export function gauntlet(parent: T.Group, open: boolean, trimColor: number = 0xf06d1a) {
   const p = group(parent)
+  const trimMat = polymer(trimColor, 0.36, 0.22)
   const arm = group(p, 0, -0.018, 0.21)
   tube(arm, dark, 0.124, 0.091, 0.34)
   tube(arm, steel, 0.026, 0.099, 0.219)
   tube(arm, black, -0.051, 0.103, 0.045)
-  tube(arm, trimColor, -0.087, 0.088, 0.019)
+  tube(arm, trimMat, -0.087, 0.088, 0.019)
   tube(arm, glove, -0.123, 0.074, 0.093)
-  for (const s of [-1, 1]) box(arm, metal, s * 0.065, 0.04, 0.034, 0.052, 0.101, 0.196, 0.016)
-  box(arm, metal, 0, 0.077, 0.003, 0.116, 0.053, 0.146, 0.014)
+  for (const s of [-1, 1]) box(arm, receiverMetal, s * 0.065, 0.04, 0.034, 0.052, 0.101, 0.196, 0.016)
+  box(arm, receiverMetal, 0, 0.077, 0.003, 0.116, 0.053, 0.146, 0.014)
   for (let i = 0; i < 3; i++) box(arm, open ? ice : black, 0, 0.105, -0.033 + i * 0.025, 0.059, 0.005, 0.014)
   box(p, glove, 0, 0, -0.007, 0.162, 0.09, 0.161, 0.031)
   for (let i = 0; i < 4; i++) {
@@ -428,11 +522,15 @@ export function spell() {
   const hand = gauntlet(p, true, 0x28d8ff)
   hand.rotation.z = 0.3
   const orb = group(p, 0.027, 0.238, -0.071)
-  mesh(orb, new T.IcosahedronGeometry(0.073, 1), lit(0xd3ffff))
+  mesh(orb, new T.IcosahedronGeometry(0.073, 1), lit(0xd3ffff, 2.4))
   mesh(
     orb,
     new T.IcosahedronGeometry(0.098, 1),
-    new T.MeshBasicMaterial({ color: 0x00eaff, wireframe: true }),
+    new T.MeshBasicMaterial({
+      color: new T.Color(0x00eaff).multiplyScalar(2.0),
+      wireframe: true,
+      toneMapped: false,
+    }),
   )
   for (let i = 0; i < 3; i++) {
     const loop = group(orb)
@@ -442,7 +540,7 @@ export function spell() {
       const a = j * 1.67
       box(
         loop,
-        j % 2 ? ice : lit(0x478dff),
+        j % 2 ? ice : lit(0x478dff, 2.0),
         0.155 * Math.cos(a),
         0.155 * Math.sin(a),
         0,
@@ -454,7 +552,7 @@ export function spell() {
   }
   glow(orb, 0x008aff, 0, 0, 0, 0.85)
   glow(orb, 0x00dfff, 0, 0, 0, 0.52)
-  const light = new T.PointLight(0x00ffff, 0.25, 0.62)
+  const light = new T.PointLight(0x00ffff, 0.55, 0.85)
   orb.add(light)
   return { p, orb }
 }
@@ -467,8 +565,8 @@ export function breacherFist() {
   box(arm, steel, 0, 0.06, 0.02, 0.22, 0.14, 0.32, 0.022)
   box(arm, amber, 0, 0.125, -0.02, 0.15, 0.036, 0.22, 0.008)
   for (const s of [-1, 1]) {
-    cylinder(arm, brass, s * 0.11, 0.02, -0.03, 0.022, 0.26, 8).rotation.x = Math.PI / 2
-    box(arm, metal, s * 0.11, -0.02, 0.08, 0.06, 0.13, 0.22, 0.014)
+    cylinder(arm, brass, s * 0.11, 0.02, -0.03, 0.022, 0.26, 10).rotation.x = Math.PI / 2
+    box(arm, receiverMetal, s * 0.11, -0.02, 0.08, 0.06, 0.13, 0.22, 0.014)
   }
   // Oversized kinetic impact knuckle block
   box(p, dark, 0, 0.02, -0.05, 0.24, 0.19, 0.22, 0.032)
@@ -484,22 +582,24 @@ export function breacherFist() {
 export function sword(crimson = false) {
   const p = new T.Group()
   const edgeGlow = crimson ? crimsonLit : ice
-  const guardAccent = crimson ? 0xff384c : amber
+  const guardAccent = crimson ? polymer(0xe02c40, 0.34, 0.3) : amber
   cylinder(p, black, 0, -0.168, 0, 0.047, 0.34)
-  for (let i = 0; i < 8; i++) cylinder(p, metal, 0, -0.038 - i * 0.038, 0, 0.049, 0.016)
+  for (let i = 0; i < 8; i++) cylinder(p, edge, 0, -0.038 - i * 0.038, 0, 0.049, 0.016)
   box(p, steel, 0, 0, 0, crimson ? 0.28 : 0.37, 0.064, 0.093, 0.014)
   for (const s of [-1, 1]) {
     box(p, guardAccent, s * (crimson ? 0.095 : 0.12), 0, 0, 0.046, 0.067, 0.098, 0.006)
-    box(p, metal, s * (crimson ? 0.15 : 0.193), 0.038, 0, 0.049, 0.129, 0.087, 0.009).rotation.z = -s * 0.51
+    box(p, receiverMetal, s * (crimson ? 0.15 : 0.193), 0.038, 0, 0.049, 0.129, 0.087, 0.009).rotation.z =
+      -s * 0.51
   }
   const len = crimson ? 1.18 : 1.06
-  box(p, crimson ? dark : edge, 0, len * 0.5, 0, crimson ? 0.115 : 0.145, len, 0.04, 0.01)
+  const bladeCol = crimson ? metal(0x1b212a, 0.22, 0.88, 1.4) : chrome
+  box(p, bladeCol, 0, len * 0.5, 0, crimson ? 0.115 : 0.145, len, 0.04, 0.01)
   box(p, steel, 0.012, len * 0.52, 0.018, 0.088, len - 0.01, 0.022)
   box(p, edgeGlow, crimson ? -0.052 : -0.062, len * 0.51, 0, 0.014, len - 0.02, 0.045)
   box(p, edgeGlow, -0.004, len * 0.55, 0.03, 0.009, len - 0.09, 0.005)
   for (let i = 0; i < 4; i++)
     box(p, guardAccent, 0.027, 0.119 + i * 0.039, 0.033, 0.03, 0.012, 0.006).rotation.z = 0.32
-  cylinder(p, crimson ? dark : edge, 0, len + 0.105, 0, 0.072, 0.22, 4, 0.001).scale.z = 0.35
+  cylinder(p, bladeCol, 0, len + 0.105, 0, 0.072, 0.22, 4, 0.001).scale.z = 0.35
   beam(p, edgeGlow, new V(crimson ? -0.05 : -0.061, len - 0.01, 0.01), new V(0, len + 0.21, 0.001), 0.007)
   bake(p)
   glow(p, crimson ? 0xff2848 : 0x00d3ff, -0.04, 0.18, 0.034, 0.3)
@@ -567,10 +667,13 @@ export function disposeHumanoid(rig: HumanoidRig) {
 
 export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeSpec): HumanoidRig {
   const root = new T.Group()
-  const suit = enemy ? 0xddd9cd : (archetype?.suitColor ?? 0x48545c)
+  const suitHex = enemy ? 0xddd9cd : (archetype?.suitColor ?? 0x48545c)
+  const suit = enemy ? fabric(suitHex, 0.82) : polymer(suitHex, 0.44, 0.32)
+  const undersuit = fabric(0x181e27, 0.82)
+  const opMetal = metal(0x3a4652, 0.38, 0.72)
   let accent: Paint
   if (enemy) {
-    accent = 0xcb3922
+    accent = polymer(0xcb3922, 0.48, 0.15)
   } else {
     playerAccentMat.color.setHex(tint)
     accent = playerAccentMat
@@ -580,8 +683,8 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
 
   const body = group(root, 0, 1.09, 0)
   const chest = group(body)
-  box(chest, dark, 0, 0.108, 0, 0.44, 0.51, 0.304, 0.07)
-  for (let i = 0; i < 3; i++) box(chest, metal, 0, -0.058 + i * 0.082, 0.027, 0.456, 0.052, 0.32, 0.015)
+  box(chest, undersuit, 0, 0.108, 0, 0.44, 0.51, 0.304, 0.07)
+  for (let i = 0; i < 3; i++) box(chest, opMetal, 0, -0.058 + i * 0.082, 0.027, 0.456, 0.052, 0.32, 0.015)
   box(
     chest,
     suit,
@@ -593,15 +696,15 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
     silhouette === 'heavy' ? 0.44 : 0.394,
     0.061,
   )
-  box(chest, metal, 0, 0.312, 0.155, 0.368, 0.227, 0.14, 0.028)
+  box(chest, opMetal, 0, 0.312, 0.155, 0.368, 0.227, 0.14, 0.028)
   box(chest, dark, 0, 0.33, 0.231, 0.216, 0.057, 0.014)
-  // Vital heart-core chest indicator (serves as clear visual cue for the super-soldier center-mass vital!)
+  // Vital heart-core chest indicator
   box(chest, visorMat, 0, 0.31, 0.242, 0.174, 0.036, 0.012)
   if (enemy) {
     box(chest, accent, 0, 0.25, 0.235, 0.085, 0.085, 0.014, 0.008)
   }
   box(chest, black, 0, 0.48, 0, 0.21, 0.12, 0.21, 0.03)
-  box(chest, metal, 0, 0.241, -0.243, 0.456, 0.56, 0.224, 0.034)
+  box(chest, opMetal, 0, 0.241, -0.243, 0.456, 0.56, 0.224, 0.034)
   box(chest, accent, 0, 0.312, -0.362, 0.344, 0.081, 0.026)
   box(chest, dark, 0, -0.125, 0, 0.51, 0.18, 0.349, 0.042)
 
@@ -614,23 +717,20 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
     for (const s of [-1, 1]) {
       box(chest, black, s * 0.217, 0.22, -0.24, 0.067, 0.465, 0.228, 0.013)
       box(chest, edge, s * 0.165, 0.428, -0.351, 0.055, 0.086, 0.052, 0.009)
-      box(chest, metal, s * 0.179, -0.115, -0.198, 0.146, 0.176, 0.114, 0.017)
+      box(chest, opMetal, s * 0.179, -0.115, -0.198, 0.146, 0.176, 0.114, 0.017)
       box(chest, edge, s * 0.179, -0.075, -0.249, 0.132, 0.044, 0.02)
     }
     if (silhouette === 'heavy') {
-      // Juggernaut collar blast shield & heavy dorsal reactor pack
       box(chest, suit, 0, 0.48, -0.08, 0.48, 0.15, 0.34, 0.03)
       box(chest, accent, 0, 0.49, -0.26, 0.4, 0.1, 0.06, 0.014)
-      for (const s of [-1, 1]) box(chest, metal, s * 0.26, 0.44, -0.28, 0.14, 0.34, 0.24, 0.022)
+      for (const s of [-1, 1]) box(chest, opMetal, s * 0.26, 0.44, -0.28, 0.14, 0.34, 0.24, 0.022)
     } else if (silhouette === 'conduit') {
-      // Arc-Soldier glowing twin bio-capacitor coils on back
       for (const s of [-1, 1]) {
         cylinder(chest, dark, s * 0.13, 0.3, -0.38, 0.055, 0.44, 10)
         cylinder(chest, visorMat, s * 0.13, 0.3, -0.38, 0.062, 0.14, 10)
         cylinder(chest, visorMat, s * 0.13, 0.47, -0.38, 0.042, 0.08, 10)
       }
     } else if (silhouette === 'stealth') {
-      // Reaper angled jump thrusters & crimson spine strip
       for (const s of [-1, 1]) {
         box(chest, dark, s * 0.17, 0.36, -0.36, 0.11, 0.28, 0.12, 0.02).rotation.z = s * -0.24
         box(chest, visorMat, s * 0.17, 0.22, -0.39, 0.05, 0.05, 0.05)
@@ -642,37 +742,32 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
   }
   bake(chest)
 
-  // Separate articulated HEAD group mounted at (0, 0.50, 0) on body — severable / poppable!
   const head = group(body, 0, 0.5, 0)
   box(head, suit, 0, 0.187, 0.027, 0.379, 0.367, 0.365, 0.072)
   box(head, dark, 0, 0.16, 0.128, 0.384, 0.225, 0.238, 0.047)
   box(head, visorMat, 0, 0.188, 0.25, 0.298, 0.052, 0.022, 0.009)
-  box(head, metal, 0, 0.057, 0.162, 0.196, 0.104, 0.158, 0.016)
+  box(head, opMetal, 0, 0.057, 0.162, 0.196, 0.104, 0.158, 0.016)
   box(head, accent, 0, 0.35, 0.027, 0.13, 0.046, 0.226, 0.012)
   if (!enemy) {
     box(head, black, 0, 0.183, -0.155, 0.371, 0.073, 0.049, 0.012)
     box(head, accent, 0, 0.183, -0.184, 0.127, 0.027, 0.018)
     for (const s of [-1, 1]) {
       box(head, black, s * 0.193, 0.169, 0, 0.046, 0.187, 0.156, 0.015)
-      box(head, metal, s * 0.21, 0.169, 0, 0.051, 0.125, 0.108, 0.015)
+      box(head, opMetal, s * 0.21, 0.169, 0, 0.051, 0.125, 0.108, 0.015)
     }
     if (silhouette === 'stealth') {
-      // Reaper swept twin ear-fins
       for (const s of [-1, 1]) {
         box(head, accent, s * 0.19, 0.32, -0.08, 0.032, 0.16, 0.18, 0.008).rotation.x = -0.45
       }
     } else if (silhouette === 'heavy') {
-      // Juggernaut heavy brow plate
-      box(head, metal, 0, 0.28, 0.18, 0.39, 0.09, 0.14, 0.02)
+      box(head, opMetal, 0, 0.28, 0.18, 0.39, 0.09, 0.14, 0.02)
     } else if (silhouette === 'conduit') {
-      // Arc-Soldier glowing halo crest
       box(head, visorMat, 0, 0.37, 0.03, 0.055, 0.055, 0.29, 0.01)
     }
   }
   bake(head)
   if (enemy) glow(head, 0xff2818, 0, 0.18, 0.287, 0.55)
 
-  // Ruptured chest cavity revealed on lethal center-mass vital kill
   const openChest = group(body, 0, 0.29, 0.17)
   box(openChest, meatDark, 0, 0, 0.01, 0.26, 0.24, 0.14, 0.02)
   box(openChest, meatBright, 0, 0, 0.06, 0.19, 0.17, 0.07, 0.015)
@@ -684,7 +779,6 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
   bake(openChest)
   openChest.visible = false
 
-  // Severed stumps (hidden until each respective part is blown off!)
   const stumps = {
     head: makeStump(body, 0, 0.5, 0, 0.11, 'up'),
     armR: makeStump(body, -0.3, 0.36, 0, 0.095, 'side', -1),
@@ -693,19 +787,20 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
     legL: makeStump(root, 0.154, 0.9, 0, 0.105, 'down'),
   }
 
-  // Bullet-Time / Tactical Vital-Zone Highlight Overlays (head + heart core + caliber grace ring!)
   const vitalMatHead = new T.MeshBasicMaterial({
     color: 0xff3b24,
     wireframe: true,
     transparent: true,
     opacity: 0.65,
     depthTest: false,
+    toneMapped: false,
   })
   const vitalMatHeart = new T.MeshBasicMaterial({
     color: 0xffa624,
     transparent: true,
     opacity: 0.42,
     depthTest: false,
+    toneMapped: false,
   })
   const vitalMatGrace = new T.MeshBasicMaterial({
     color: 0xffe26a,
@@ -713,6 +808,7 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
     opacity: 0.55,
     side: T.DoubleSide,
     depthTest: false,
+    toneMapped: false,
   })
   const vitalHead = new T.Mesh(new T.BoxGeometry(0.41, 0.41, 0.41), vitalMatHead)
   vitalHead.position.set(0, 0.19, 0.03)
@@ -738,13 +834,13 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
   for (const s of [-1, 1]) {
     const leg = group(root, s * 0.154, 0.922, 0)
     leg.rotation.z = s * 0.125
-    box(leg, dark, 0, -0.397, 0, 0.191, 0.758, 0.206, 0.049)
-    box(leg, metal, 0, -0.196, 0.019, silhouette === 'heavy' ? 0.28 : 0.24, 0.329, 0.265, 0.03)
+    box(leg, undersuit, 0, -0.397, 0, 0.191, 0.758, 0.206, 0.049)
+    box(leg, opMetal, 0, -0.196, 0.019, silhouette === 'heavy' ? 0.28 : 0.24, 0.329, 0.265, 0.03)
     box(leg, suit, 0, -0.597, 0.015, silhouette === 'heavy' ? 0.26 : 0.221, 0.331, 0.268, 0.04)
     if (!enemy) {
       box(leg, dark, 0, -0.263, 0.018, 0.247, 0.045, 0.275)
-      box(leg, metal, s * 0.117, -0.181, 0.028, 0.089, 0.253, 0.185, 0.025)
-      box(leg, metal, 0, -0.627, -0.101, 0.184, 0.163, 0.041, 0.015)
+      box(leg, opMetal, s * 0.117, -0.181, 0.028, 0.089, 0.253, 0.185, 0.025)
+      box(leg, opMetal, 0, -0.627, -0.101, 0.184, 0.163, 0.041, 0.015)
       box(leg, accent, 0, -0.594, -0.124, 0.104, 0.027, 0.015)
     }
     box(leg, dark, 0, -0.464, 0.142, 0.194, 0.204, 0.103, 0.029)
@@ -752,7 +848,7 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
     legs.push(bake(leg))
 
     const arm = group(body, s * (silhouette === 'heavy' ? 0.41 : 0.361), 0.387, 0)
-    box(arm, dark, 0, -0.176, 0, 0.187, 0.485, 0.217, 0.042)
+    box(arm, undersuit, 0, -0.176, 0, 0.187, 0.485, 0.217, 0.042)
     box(
       arm,
       accent,
@@ -770,12 +866,11 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
     arms.push(bake(arm))
   }
 
-  // Backup wrist sidearm on enemy left arm (arms[1]) if their main weapon arm (arms[0]) is blown off!
   const leftBlaster = group(arms[1])
   if (enemy) {
     const blaster = arms[0]
     box(blaster, black, 0, -0.346, 0.435, 0.182, 0.176, 0.527, 0.026)
-    tube(blaster, metal, 0.72, 0.067, 0.147, 0, -0.346)
+    tube(blaster, opMetal, 0.72, 0.067, 0.147, 0, -0.346)
     tube(blaster, hot, 0.798, 0.048, 0.016, 0, -0.346)
     bake(blaster)
 
