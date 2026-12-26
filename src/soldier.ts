@@ -191,7 +191,26 @@ function makeStump(
   }
   bake(g)
   g.visible = false
+  g.traverse((o) => {
+    if (o instanceof T.Mesh) o.userData.defaultMat = o.material
+  })
   return g
+}
+
+export function restoreStumpMaterials(rig: SoldierRig) {
+  const restore = (grp: T.Object3D) => {
+    grp.traverse((o) => {
+      if (o instanceof T.Mesh && o.userData.defaultMat) {
+        o.material = o.userData.defaultMat
+      }
+    })
+  }
+  restore(rig.stumps.head)
+  restore(rig.stumps.armR)
+  restore(rig.stumps.armL)
+  restore(rig.stumps.legR)
+  restore(rig.stumps.legL)
+  restore(rig.openChest)
 }
 
 export function soldierPalette(role: SoldierRole, variant = 0) {
@@ -612,6 +631,9 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
   }
   bake(openChest)
   openChest.visible = false
+  openChest.traverse((o) => {
+    if (o instanceof T.Mesh) o.userData.defaultMat = o.material
+  })
 
   const stumps = {
     head: makeStump(body, 0, 0.5, 0, 0.105, 'up'),

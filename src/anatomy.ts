@@ -3,6 +3,8 @@ import { V, type Vec } from './art'
 
 export type LimbZone = 'armR' | 'armL' | 'legR' | 'legL'
 export type HitZone = 'head' | 'vitals' | 'torso' | LimbZone
+export type HitSubPart =
+  'head' | 'body' | 'pelvis' | 'armR' | 'armL' | 'forearmR' | 'forearmL' | 'legR' | 'legL' | 'shinR' | 'shinL'
 
 export type AnatomyState = {
   alive: boolean
@@ -103,6 +105,8 @@ export type RigParts = {
 
 export type ZoneHit = {
   zone: HitZone
+  subPart: HitSubPart
+  partObj: T.Object3D
   distance: number
   point: Vec
   normal: Vec
@@ -254,6 +258,8 @@ export function raycastAnatomy(
   if (!skipMatrixUpdate) rig.root.updateMatrixWorld(true)
 
   let bestZone: HitZone | null = null
+  let bestSub: HitSubPart = 'body'
+  let bestPart: T.Object3D = rig.body
   let bestDist = Infinity
   let bestGrace = false
   let bestLx = 0,
@@ -264,6 +270,8 @@ export function raycastAnatomy(
     bestNz = 0
 
   let vitalZone: HitZone | null = null
+  let vitalSub: HitSubPart = 'body'
+  let vitalPart: T.Object3D = rig.body
   let vitalDist = Infinity
   let vitalGraceHit = false
   let vitalLx = 0,
@@ -273,9 +281,11 @@ export function raycastAnatomy(
     vitalNy = 0,
     vitalNz = 0
 
-  const record = (zone: HitZone, t: number, graceKill: boolean) => {
+  const record = (zone: HitZone, sub: HitSubPart, part: T.Object3D, t: number, graceKill: boolean) => {
     if (t < bestDist) {
       bestZone = zone
+      bestSub = sub
+      bestPart = part
       bestDist = t
       bestGrace = graceKill
       bestLx = _pLocal.x
@@ -287,6 +297,8 @@ export function raycastAnatomy(
     }
     if ((zone === 'head' || zone === 'vitals') && t < vitalDist) {
       vitalZone = zone
+      vitalSub = sub
+      vitalPart = part
       vitalDist = t
       vitalGraceHit = graceKill
       vitalLx = _pLocal.x
@@ -314,7 +326,7 @@ export function raycastAnatomy(
     )
     if (t >= 0) {
       const coreHeadDist = distToBoxCoords(_pLocal.x, _pLocal.y, _pLocal.z, 0, 0.19, 0.03, 0.2, 0.21, 0.2)
-      record('head', t, coreHeadDist > 0.005)
+      record('head', 'head', rig.head, t, coreHeadDist > 0.005)
     }
   }
 
@@ -350,51 +362,51 @@ export function raycastAnatomy(
         zone = 'vitals'
         graceKill = true
       }
-      record(zone, t, graceKill)
+      record(zone, 'body', rig.body, t, graceKill)
     }
   }
 
   if (!anatomy.severed.armR) {
     const t = rayObb(origin, dir, maxDist, rig.arms[0], 0, -0.22, 0.14, 0.145, 0.34, 0.28)
-    if (t >= 0) record('armR', t, false)
+    if (t >= 0) record('armR', 'armR', rig.arms[0], t, false)
     if (!anatomy.alive && rig.forearms) {
       const tf = rayObb(origin, dir, maxDist, rig.forearms[0], 0.06, -0.09, 0.14, 0.11, 0.14, 0.2)
-      if (tf >= 0) record('armR', tf, false)
+      if (tf >= 0) record('armR', 'forearmR', rig.forearms[0], tf, false)
     }
   }
   if (!anatomy.severed.armL) {
     const t = rayObb(origin, dir, maxDist, rig.arms[1], 0, -0.22, 0.12, 0.145, 0.34, 0.25)
-    if (t >= 0) record('armL', t, false)
+    if (t >= 0) record('armL', 'armL', rig.arms[1], t, false)
     if (!anatomy.alive && rig.forearms) {
       const tf = rayObb(origin, dir, maxDist, rig.forearms[1], -0.06, -0.09, 0.14, 0.11, 0.14, 0.2)
-      if (tf >= 0) record('armL', tf, false)
+      if (tf >= 0) record('armL', 'forearmL', rig.forearms[1], tf, false)
     }
   }
   if (!anatomy.severed.legR) {
     if (rig.shins) {
       const t = rayObb(origin, dir, maxDist, rig.legs[0], 0, -0.22, 0.01, 0.14, 0.25, 0.15)
-      if (t >= 0) record('legR', t, false)
+      if (t >= 0) record('legR', 'legR', rig.legs[0], t, false)
       const ts = rayObb(origin, dir, maxDist, rig.shins[0], 0, -0.22, 0.03, 0.13, 0.26, 0.17)
-      if (ts >= 0) record('legR', ts, false)
+      if (ts >= 0) record('legR', 'shinR', rig.shins[0], ts, false)
     } else {
       const t = rayObb(origin, dir, maxDist, rig.legs[0], 0, -0.45, 0.02, 0.14, 0.46, 0.17)
-      if (t >= 0) record('legR', t, false)
+      if (t >= 0) record('legR', 'legR', rig.legs[0], t, false)
     }
   }
   if (!anatomy.severed.legL) {
     if (rig.shins) {
       const t = rayObb(origin, dir, maxDist, rig.legs[1], 0, -0.22, 0.01, 0.14, 0.25, 0.15)
-      if (t >= 0) record('legL', t, false)
+      if (t >= 0) record('legL', 'legL', rig.legs[1], t, false)
       const ts = rayObb(origin, dir, maxDist, rig.shins[1], 0, -0.22, 0.03, 0.13, 0.26, 0.17)
-      if (ts >= 0) record('legL', ts, false)
+      if (ts >= 0) record('legL', 'shinL', rig.shins[1], ts, false)
     } else {
       const t = rayObb(origin, dir, maxDist, rig.legs[1], 0, -0.45, 0.02, 0.14, 0.46, 0.17)
-      if (t >= 0) record('legL', t, false)
+      if (t >= 0) record('legL', 'legL', rig.legs[1], t, false)
     }
   }
   if (!anatomy.alive && rig.pelvis) {
     const tp = rayObb(origin, dir, maxDist, rig.pelvis, 0, 0, 0, 0.24, 0.12, 0.17)
-    if (tp >= 0) record('torso', tp, false)
+    if (tp >= 0) record('torso', 'pelvis', rig.pelvis, tp, false)
   }
 
   if (!bestZone) return null
@@ -403,6 +415,8 @@ export function raycastAnatomy(
   if (anatomy.alive && penetratesLimb && (bestZone === 'armR' || bestZone === 'armL') && vitalZone) {
     return {
       zone: vitalZone,
+      subPart: vitalSub,
+      partObj: vitalPart,
       distance: vitalDist,
       point: origin.clone().addScaledVector(dir, vitalDist),
       normal: new V(vitalNx, vitalNy, vitalNz),
@@ -413,6 +427,8 @@ export function raycastAnatomy(
 
   return {
     zone: bestZone,
+    subPart: bestSub,
+    partObj: bestPart,
     distance: bestDist,
     point: origin.clone().addScaledVector(dir, bestDist),
     normal: new V(bestNx, bestNy, bestNz),
@@ -437,4 +453,123 @@ export function stanceDrop(a: AnatomyState) {
   if (legsLost === 0) return 0
   if (legsLost === 1) return 0.44
   return 0.78
+}
+
+export type LocalBoxBounds = readonly [cx: number, cy: number, cz: number, hx: number, hy: number, hz: number]
+
+/**
+ * Rendered mesh local AABB bounds matching `src/soldier.ts` so entry & exit wounds snap flush to clothing,
+ * skin, or armor rather than floating on padded hitboxes.
+ */
+export function renderedPartBounds(sub: HitSubPart, heavyScale = 1, hasPlateFront = false): LocalBoxBounds {
+  switch (sub) {
+    case 'head':
+      return [0, 0.165, 0.022, 0.125, 0.12, 0.132]
+    case 'body': {
+      // Clear front steel chest plate / mag pouches cleanly without floating!
+      const hz = hasPlateFront ? (heavyScale > 1.04 ? 0.222 : 0.198) : 0.166 * heavyScale
+      return [0, 0.225, 0, 0.256 * heavyScale, 0.225, hz]
+    }
+    case 'pelvis':
+      return [0, 0, 0, 0.225 * heavyScale, 0.095, 0.155 * heavyScale]
+    case 'armR':
+    case 'armL':
+      return [0, -0.13, 0, 0.08 * heavyScale, 0.155, 0.084 * heavyScale]
+    case 'forearmR':
+      return [0.065, -0.08, 0.13, 0.068 * heavyScale, 0.072, 0.145]
+    case 'forearmL':
+      return [-0.065, -0.08, 0.13, 0.068 * heavyScale, 0.072, 0.145]
+    case 'legR':
+    case 'legL':
+      return [0, -0.22, 0.008, 0.098 * heavyScale, 0.225, 0.104 * heavyScale]
+    case 'shinR':
+    case 'shinL':
+      return [0, -0.18, 0.012, 0.082 * heavyScale, 0.23, 0.092 * heavyScale]
+  }
+}
+
+/**
+ * Snap a local impact point flush onto the rendered surface AABB face aligned with `localNormal`,
+ * and optionally compute the exact opposite-side exit point + outward exit normal along `localDir`.
+ */
+export function snapWoundAndComputeExit(
+  localPt: Vec,
+  localNormal: Vec,
+  localDir: Vec,
+  bounds: LocalBoxBounds,
+): {
+  entryPt: Vec
+  entryNormal: Vec
+  exitPt: Vec | null
+  exitNormal: Vec | null
+} {
+  const [cx, cy, cz, hx, hy, hz] = bounds
+  const ex = T.MathUtils.clamp(localPt.x, cx - hx, cx + hx)
+  const ey = T.MathUtils.clamp(localPt.y, cy - hy, cy + hy)
+  const ez = T.MathUtils.clamp(localPt.z, cz - hz, cz + hz)
+
+  const ax = Math.abs(localNormal.x)
+  const ay = Math.abs(localNormal.y)
+  const az = Math.abs(localNormal.z)
+
+  const entryPt = new V(ex, ey, ez)
+  const entryNormal = new V()
+  if (ax >= ay && ax >= az) {
+    const s = localNormal.x >= 0 ? 1 : -1
+    entryPt.x = cx + s * hx
+    entryNormal.set(s, 0, 0)
+  } else if (ay >= ax && ay >= az) {
+    const s = localNormal.y >= 0 ? 1 : -1
+    entryPt.y = cy + s * hy
+    entryNormal.set(0, s, 0)
+  } else {
+    const s = localNormal.z >= 0 ? 1 : -1
+    entryPt.z = cz + s * hz
+    entryNormal.set(0, 0, s)
+  }
+
+  // Compute exit face by intersecting ray (entryPt + t * localDir) with the 6 AABB boundary planes (t > 0.04)
+  let exitT = Infinity
+  let exitAxis = -1
+  let exitSign = 1
+  const dirLen = localDir.length()
+  if (dirLen > 1e-5) {
+    const dx = localDir.x / dirLen
+    const dy = localDir.y / dirLen
+    const dz = localDir.z / dirLen
+
+    const checkAxis = (p: number, d: number, c: number, h: number, axis: number) => {
+      if (Math.abs(d) < 1e-5) return
+      const s = d > 0 ? 1 : -1
+      const plane = c + s * h
+      const t = (plane - p) / d
+      if (t > 0.04 && t < exitT) {
+        exitT = t
+        exitAxis = axis
+        exitSign = s
+      }
+    }
+    checkAxis(entryPt.x, dx, cx, hx, 0)
+    checkAxis(entryPt.y, dy, cy, hy, 1)
+    checkAxis(entryPt.z, dz, cz, hz, 2)
+
+    if (exitAxis >= 0 && exitT < 0.75) {
+      const exitPt = new V(
+        T.MathUtils.clamp(entryPt.x + dx * exitT, cx - hx, cx + hx),
+        T.MathUtils.clamp(entryPt.y + dy * exitT, cy - hy, cy + hy),
+        T.MathUtils.clamp(entryPt.z + dz * exitT, cz - hz, cz + hz),
+      )
+      const exitNormal = new V(
+        exitAxis === 0 ? exitSign : 0,
+        exitAxis === 1 ? exitSign : 0,
+        exitAxis === 2 ? exitSign : 0,
+      )
+      // Avoid degenerate overlapping exit if grazing hit exited same face
+      if (exitNormal.dot(entryNormal) < 0.5 && exitPt.distanceTo(entryPt) > 0.07) {
+        return { entryPt, entryNormal, exitPt, exitNormal }
+      }
+    }
+  }
+
+  return { entryPt, entryNormal, exitPt: null, exitNormal: null }
 }

@@ -4,20 +4,40 @@ import { glow } from './models'
 import { AudioFX, type SaberCleaveKind, type SaberSwingKind, type SurfaceType } from './audio'
 import type { RadioEvent } from './ai'
 import type { FirearmId } from './weapons'
+import {
+  createInstancedDecalAtlasMaterial,
+  getWorldDecalAtlas,
+  resolveSurfaceImpact,
+  tileUvRect,
+  type DecalGlowConfig,
+  type ImpactSurface,
+  type WeaponImpactKind,
+  type WorldDecalAtlas,
+  type WorldDecalTile,
+} from './impacts'
 
 export { AudioFX, type SurfaceType } from './audio'
 
 const MAX_PARTICLES = 1024
 const MAX_CASINGS = 64
-const MAX_SMOKE = 128
-const MAX_DECALS = 64
+const MAX_SMOKE = 144
+const MAX_DECALS = 192
+const MAX_DEBRIS = 96
+const MAX_PROP_DECALS = 96
 
 const _dummy = new T.Object3D()
 const _color = new T.Color()
+const _colorA = new T.Color()
+const _colorB = new T.Color()
 const _target = new V()
 const _up = new V(0, 1, 0)
 const _qRot = new T.Quaternion()
 const _zAxis = new V(0, 0, 1)
+const _bX = new V()
+const _bY = new V()
+const _bZ = new V()
+const _bUp = new V()
+const _bMat = new T.Matrix4()
 
 export type CasingKind = 'rifle' | 'heavy' | 'shotgun'
 
@@ -41,6 +61,16 @@ type Casing = {
   kind: CasingKind
 }
 
+type DebrisChunk = {
+  pos: Vec
+  vel: Vec
+  rot: Vec
+  euler: T.Euler
+  scale: Vec
+  ttl: number
+  bounces: number
+}
+
 type SmokePuff = {
   pos: Vec
   vel: Vec
@@ -53,6 +83,24 @@ type SmokePuff = {
   opacity: number
   drag: number
   rise: number
+}
+
+type WorldDecalState = {
+  active: boolean
+  age: number
+  duration: number
+  startColor: number
+  midColor?: number
+  intensity: number
+  flicker: boolean
+}
+
+type PropDecalEntry = {
+  mesh: T.Mesh
+  ownedMat?: T.MeshStandardMaterial
+  glow?: DecalGlowConfig
+  age: number
+  seed: number
 }
 
 type FlashLightSlot = {
@@ -98,30 +146,6 @@ const smokeTexture = texture(128, 128, (c) => {
   }
 })
 
-// Crisp bullet impact crater / scorch hole decal texture
-const impactDecalTex = texture(128, 128, (c) => {
-  c.clearRect(0, 0, 128, 128)
-  const outer = c.createRadialGradient(64, 64, 10, 64, 64, 60)
-  outer.addColorStop(0, 'rgba(18,16,14,0.96)')
-  outer.addColorStop(0.28, 'rgba(34,30,26,0.88)')
-  outer.addColorStop(0.55, 'rgba(92,84,74,0.45)')
-  outer.addColorStop(0.82, 'rgba(128,118,104,0.16)')
-  outer.addColorStop(1, 'rgba(128,118,104,0)')
-  c.fillStyle = outer
-  c.fillRect(0, 0, 128, 128)
-  // Subtle radial impact fracture lines
-  c.strokeStyle = 'rgba(22,19,16,0.68)'
-  c.lineWidth = 2
-  for (let i = 0; i < 8; i++) {
-    const a = i * 0.785 + (i % 3) * 0.14
-    const len = 28 + (i % 4) * 8
-    c.beginPath()
-    c.moveTo(64 + Math.cos(a) * 10, 64 + Math.sin(a) * 10)
-    c.lineTo(64 + Math.cos(a) * len, 64 + Math.sin(a) * len)
-    c.stroke()
-  }
-})
-
 function createSmokeMaterial() {
   return new T.ShaderMaterial({
     uniforms: {
@@ -159,24 +183,69 @@ function createSmokeMaterial() {
   })
 }
 
+function orientSurfaceQuat(normal: Vec, outQuat: T.Quaternion, tangent?: Vec | null, randomSpin = true) {
+  _bZ.copy(normal)
+  if (_bZ.lengthSq() < 1e-6) _bZ.set(0, 1, 0)
+  else _bZ.normalize()
+
+  if (tangent && tangent.lengthSq() > 1e-6) {
+    _bX.copy(tangent).addScaledVector(_bZ, -tangent.dot(_bZ))
+    if (_bX.lengthSq() < 1e-5) {
+      _bUp.set(0, Math.abs(_bZ.y) > 0.9 ? 0 : 1, Math.abs(_bZ.y) > 0.9 ? 1 : 0)
+      _bX.crossVectors(_bUp, _bZ)
+    }
+    _bX.normalize()
+    _bY.crossVectors(_bZ, _bX).normalize()
+  } else {
+    _bUp.set(0, Math.abs(_bZ.y) > 0.9 ? 0 : 1, Math.abs(_bZ.y) > 0.9 ? 1 : 0)
+    _bX.crossVectors(_bUp, _bZ).normalize()
+    _bY.crossVectors(_bZ, _bX).normalize()
+    if (randomSpin) {
+      const a = Math.random() * Math.PI * 2
+      const ca = Math.cos(a)
+      const sa = Math.sin(a)
+      const rx = _bX.x * ca + _bY.x * sa
+      const ry = _bX.y * ca + _bY.y * sa
+      const rz = _bX.z * ca + _bY.z * sa
+      _bY.set(-_bX.x * sa + _bY.x * ca, -_bX.y * sa + _bY.y * ca, -_bX.z * sa + _bY.z * ca)
+      _bX.set(rx, ry, rz)
+    }
+  }
+  _bMat.makeBasis(_bX, _bY, _bZ)
+  outQuat.setFromRotationMatrix(_bMat)
+}
+
 export class Effects {
   audio = new AudioFX()
+  lastDecalTile: WorldDecalTile | null = null
+  lastImpactWeapon: WeaponImpactKind | null = null
+  private atlas: WorldDecalAtlas
   private particles: Particle[] = []
   private particleCount = 0
   private casings: Casing[] = []
   private casingCount = 0
+  private debris: DebrisChunk[] = []
+  private debrisCount = 0
   private smokes: SmokePuff[] = []
   private smokeCount = 0
   private smokeAlphas = new Float32Array(MAX_SMOKE)
   private smokeAlphaAttr: T.InstancedBufferAttribute
   private decalCursor = 0
   private decalCount = 0
+  private decalTiles = new Float32Array(MAX_DECALS * 4)
+  private decalGlows = new Float32Array(MAX_DECALS * 4)
+  private decalTileAttr: T.InstancedBufferAttribute
+  private decalGlowAttr: T.InstancedBufferAttribute
+  private decalStates: WorldDecalState[] = []
+  private propDecals: PropDecalEntry[] = []
   private cube = new T.BoxGeometry(1, 1, 1)
   private casingGeo = new T.CylinderGeometry(0.011, 0.011, 0.048, 8)
+  private debrisGeo = new T.DodecahedronGeometry(0.036, 0)
   private smokeGeo = new T.PlaneGeometry(1, 1)
   private decalGeo = new T.PlaneGeometry(1, 1)
   private particleMesh: T.InstancedMesh
   private casingMesh: T.InstancedMesh
+  private debrisMesh: T.InstancedMesh
   private smokeMesh: T.InstancedMesh
   private decalMesh: T.InstancedMesh
   private flashLights: FlashLightSlot[] = []
@@ -191,6 +260,8 @@ export class Effects {
   private grenadePool: GrenadeVisual[] = []
 
   constructor(private scene: T.Scene) {
+    this.atlas = getWorldDecalAtlas()
+
     // HDR-capable instanced spark & tracer streaks
     this.particleMesh = new T.InstancedMesh(
       this.cube,
@@ -221,6 +292,24 @@ export class Effects {
     this.casingMesh.visible = false
     this.casingMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_CASINGS * 3), 3)
 
+    // Pooled physical impact rubble / steel chips / glass shards / sand clods (1 draw call, 0 scene.children growth!)
+    this.debrisMesh = new T.InstancedMesh(
+      this.debrisGeo,
+      new T.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.58,
+        metalness: 0.22,
+        envMapIntensity: 1.0,
+      }),
+      MAX_DEBRIS,
+    )
+    this.debrisMesh.castShadow = false
+    this.debrisMesh.receiveShadow = false
+    this.debrisMesh.frustumCulled = false
+    this.debrisMesh.count = 0
+    this.debrisMesh.visible = false
+    this.debrisMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_DEBRIS * 3), 3)
+
     // Pooled volumetric alpha-faded smoke & desert dust clouds (1 draw call, 0 scene.children growth!)
     this.smokeAlphaAttr = new T.InstancedBufferAttribute(this.smokeAlphas, 1)
     this.smokeGeo.setAttribute('aAlpha', this.smokeAlphaAttr)
@@ -232,19 +321,24 @@ export class Effects {
     this.smokeMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_SMOKE * 3), 3)
     this.smokeMesh.renderOrder = 4
 
-    // Pooled persistent bullet-hole & scorch impact decals (1 draw call, 0 scene.children growth!)
+    // Pooled 16-tile PBR + cooling HDR glow persistent world impact decals (1 draw call, 0 scene.children growth!)
+    this.decalTileAttr = new T.InstancedBufferAttribute(this.decalTiles, 4)
+    this.decalGlowAttr = new T.InstancedBufferAttribute(this.decalGlows, 4)
+    this.decalGeo.setAttribute('aTile', this.decalTileAttr)
+    this.decalGeo.setAttribute('aGlow', this.decalGlowAttr)
+    for (let i = 0; i < MAX_DECALS; i++) {
+      this.decalStates.push({
+        active: false,
+        age: 0,
+        duration: 1,
+        startColor: 0,
+        intensity: 0,
+        flicker: false,
+      })
+    }
     this.decalMesh = new T.InstancedMesh(
       this.decalGeo,
-      new T.MeshStandardMaterial({
-        map: impactDecalTex,
-        transparent: true,
-        opacity: 0.92,
-        roughness: 0.9,
-        metalness: 0.04,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-      }),
+      createInstancedDecalAtlasMaterial(this.atlas),
       MAX_DECALS,
     )
     this.decalMesh.castShadow = false
@@ -254,7 +348,7 @@ export class Effects {
     this.decalMesh.visible = false
     this.decalMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_DECALS * 3), 3)
 
-    scene.add(this.particleMesh, this.casingMesh, this.smokeMesh, this.decalMesh)
+    scene.add(this.particleMesh, this.casingMesh, this.debrisMesh, this.smokeMesh, this.decalMesh)
 
     // Pre-allocate 2 pooled dynamic world PointLights for gun muzzle flashes & grenade blasts
     for (let i = 0; i < 2; i++) {
@@ -354,6 +448,63 @@ export class Effects {
     slot.ttl = slot.maxTtl = duration
   }
 
+  /** Spawn tumbling 3D surface debris (concrete rubble, metal paint flakes, glass shards, sand pebbles) */
+  spawnDebris(pos: Vec, normal: Vec, color: number, count: number, speed = 4.5, scale = 1) {
+    for (let i = 0; i < count; i++) {
+      let idx: number
+      if (this.debrisCount < MAX_DEBRIS) {
+        idx = this.debrisCount++
+        if (idx === this.debris.length) {
+          this.debris.push({
+            pos: new V(),
+            vel: new V(),
+            rot: new V(),
+            euler: new T.Euler(),
+            scale: new V(1, 1, 1),
+            ttl: 0,
+            bounces: 0,
+          })
+        }
+      } else {
+        idx = 0
+        let minTtl = this.debris[0].ttl
+        for (let k = 1; k < MAX_DEBRIS; k++) {
+          if (this.debris[k].ttl < minTtl) {
+            minTtl = this.debris[k].ttl
+            idx = k
+          }
+        }
+      }
+      const d = this.debris[idx]
+      d.pos.copy(pos).addScaledVector(normal, 0.03)
+      d.vel
+        .copy(normal)
+        .addScaledVector(new V().randomDirection(), 0.85)
+        .normalize()
+        .multiplyScalar(speed * (0.4 + Math.random() * 0.85))
+      d.vel.y += 1.4 + Math.random() * 1.8
+      d.rot.set((Math.random() - 0.5) * 18, (Math.random() - 0.5) * 18, (Math.random() - 0.5) * 18)
+      d.euler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3)
+      d.ttl = 2.6 + Math.random() * 2.2
+      d.bounces = 0
+      const sc = scale * (0.55 + Math.random() * 0.85)
+      d.scale.set(sc * (0.7 + Math.random() * 0.6), sc * (0.45 + Math.random() * 0.6), sc)
+      _dummy.position.copy(d.pos)
+      _dummy.rotation.copy(d.euler)
+      _dummy.scale.copy(d.scale)
+      _dummy.updateMatrix()
+      this.debrisMesh.setMatrixAt(idx, _dummy.matrix)
+      _color.setHex(color).multiplyScalar(0.85 + Math.random() * 0.3)
+      this.debrisMesh.setColorAt(idx, _color)
+    }
+    if (count > 0) {
+      this.debrisMesh.instanceMatrix.needsUpdate = true
+      this.debrisMesh.instanceColor!.needsUpdate = true
+      this.debrisMesh.count = this.debrisCount
+      this.debrisMesh.visible = true
+    }
+  }
+
   /** Spawn a soft volumetric smoke or desert dust puff */
   smoke(
     pos: Vec,
@@ -425,30 +576,148 @@ export class Effects {
     this.smokeMesh.visible = true
   }
 
-  /** Place a persistent bullet-hole or thermal scorch decal flush on world geometry */
-  addBulletDecal(pos: Vec, normal: Vec, scale = 0.2, thermal = false) {
+  /**
+   * Place a weapon- & surface-specific PBR decal from the 16-tile atlas onto static world geometry,
+   * supporting directional slash orientation and per-instance cooling HDR emissive glow!
+   */
+  addSurfaceDecal(
+    pos: Vec,
+    normal: Vec,
+    opts: {
+      tile: WorldDecalTile
+      scaleX?: number
+      scaleY?: number
+      tint?: number
+      tangent?: Vec | null
+      glow?: DecalGlowConfig
+    },
+  ) {
     const idx = this.decalCursor
     this.decalCursor = (this.decalCursor + 1) % MAX_DECALS
     if (this.decalCount < MAX_DECALS) this.decalCount++
 
-    _dummy.position.copy(pos).addScaledVector(normal, 0.015)
-    _target.copy(_dummy.position).add(normal)
-    _dummy.up.set(
-      Math.abs(normal.y) > 0.9 ? 0 : 0,
-      Math.abs(normal.y) > 0.9 ? 0 : 1,
-      Math.abs(normal.y) > 0.9 ? 1 : 0,
-    )
-    _dummy.lookAt(_target)
-    _dummy.rotateZ(Math.random() * Math.PI * 2)
-    _dummy.scale.setScalar(scale * (0.85 + Math.random() * 0.35))
+    const jitter = opts.tangent ? 1 : 0.88 + Math.random() * 0.26
+    const sx = (opts.scaleX ?? 0.2) * jitter
+    const sy = (opts.scaleY ?? opts.scaleX ?? 0.2) * jitter
+
+    // Tiny staggered offset along normal clears corrugated container ribs & prevents coplanar decal z-fighting
+    _dummy.position.copy(pos).addScaledVector(normal, 0.018 + (idx % 16) * 0.0003)
+    orientSurfaceQuat(normal, _dummy.quaternion, opts.tangent, !opts.tangent)
+    _dummy.scale.set(sx, sy, 1)
     _dummy.updateMatrix()
     this.decalMesh.setMatrixAt(idx, _dummy.matrix)
-    _color.setHex(thermal ? 0x1a120d : 0xd8d0c4)
+
+    _color.setHex(opts.tint ?? 0xffffff)
     this.decalMesh.setColorAt(idx, _color)
+
+    const [ox, oy, tw, th] = tileUvRect(opts.tile)
+    const tOff = idx * 4
+    this.decalTiles[tOff] = ox
+    this.decalTiles[tOff + 1] = oy
+    this.decalTiles[tOff + 2] = tw
+    this.decalTiles[tOff + 3] = th
+
+    const st = this.decalStates[idx]
+    if (opts.glow) {
+      st.active = true
+      st.age = 0
+      st.duration = opts.glow.duration
+      st.startColor = opts.glow.startColor
+      st.midColor = opts.glow.midColor
+      st.intensity = opts.glow.intensity
+      st.flicker = !!opts.glow.flicker
+      _colorA.setHex(st.startColor)
+      this.decalGlows[tOff] = _colorA.r
+      this.decalGlows[tOff + 1] = _colorA.g
+      this.decalGlows[tOff + 2] = _colorA.b
+      this.decalGlows[tOff + 3] = st.intensity
+    } else {
+      st.active = false
+      this.decalGlows[tOff] = 0
+      this.decalGlows[tOff + 1] = 0
+      this.decalGlows[tOff + 2] = 0
+      this.decalGlows[tOff + 3] = 0
+    }
+
     this.decalMesh.instanceMatrix.needsUpdate = true
     this.decalMesh.instanceColor!.needsUpdate = true
+    this.decalTileAttr.needsUpdate = true
+    this.decalGlowAttr.needsUpdate = true
     this.decalMesh.count = this.decalCount
     this.decalMesh.visible = true
+    this.lastDecalTile = opts.tile
+  }
+
+  /** Backward-compatible bullet-hole / scorch decal helper */
+  addBulletDecal(pos: Vec, normal: Vec, scale = 0.2, thermal = false) {
+    this.addSurfaceDecal(pos, normal, {
+      tile: thermal ? 'phaser_melt' : 'concrete_small',
+      scaleX: scale,
+      scaleY: scale,
+      tint: 0xffffff,
+      glow: thermal ? { startColor: 0xff9a24, midColor: 0xd83408, intensity: 2.2, duration: 2.4 } : undefined,
+    })
+  }
+
+  /**
+   * Stamp a weapon-specific PBR impact decal directly onto a moving dynamic prop (`barrel` or `crate`)
+   * so bullet holes, .50 BMG breaches, Railgun glowing bores, Phaser slag melts, and Lightsaber slashes
+   * ride & tumble physically with the prop (and add ZERO children to `scene.children`)!
+   */
+  attachPropDecal(
+    propModel: T.Object3D,
+    localPos: Vec,
+    localNormal: Vec,
+    tile: WorldDecalTile,
+    opts: {
+      scaleX: number
+      scaleY: number
+      localTangent?: Vec | null
+      glow?: DecalGlowConfig
+    },
+  ) {
+    let mat: T.MeshStandardMaterial
+    let ownedMat: T.MeshStandardMaterial | undefined
+    if (opts.glow) {
+      mat = new T.MeshStandardMaterial({
+        map: this.atlas.map,
+        normalMap: this.atlas.normalMap,
+        normalScale: new T.Vector2(1.15, 1.15),
+        roughnessMap: this.atlas.roughnessMap,
+        roughness: 1,
+        metalness: 0.25,
+        emissive: opts.glow.startColor,
+        emissiveMap: this.atlas.emissiveMap,
+        emissiveIntensity: opts.glow.intensity,
+        envMapIntensity: 1.1,
+        transparent: true,
+        opacity: 0.97,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+      })
+      ownedMat = mat
+    } else {
+      mat = this.atlas.propStaticMat
+    }
+
+    const decalMesh = new T.Mesh(this.atlas.tileGeos[tile], mat)
+    decalMesh.position.copy(localPos).addScaledVector(localNormal, 0.011)
+    orientSurfaceQuat(localNormal, decalMesh.quaternion, opts.localTangent, !opts.localTangent)
+    decalMesh.scale.set(opts.scaleX, opts.scaleY, 1)
+    decalMesh.castShadow = false
+    decalMesh.receiveShadow = true
+    decalMesh.userData.propDecalTile = tile
+    propModel.add(decalMesh)
+
+    this.propDecals.push({ mesh: decalMesh, ownedMat, glow: opts.glow, age: 0, seed: Math.random() * 100 })
+    if (this.propDecals.length > MAX_PROP_DECALS) {
+      const old = this.propDecals.shift()!
+      old.mesh.removeFromParent()
+      old.ownedMat?.dispose()
+    }
+    this.lastDecalTile = tile
+    return decalMesh
   }
 
   /** Gun-barrel translucent muzzle smoke wisp */
@@ -471,67 +740,297 @@ export class Effects {
     }
   }
 
-  /** Surface-aware realistic environment impact VFX + decal + spatial sound */
-  envImpact(pos: Vec, normal: Vec, surface: SurfaceType, power = 1, thermal = false, electric = false) {
-    if (thermal) {
-      this.burst(pos, 0xff8c24, 12, 5)
-      this.addBulletDecal(pos, normal, 0.24 + power * 0.08, true)
+  /**
+   * Full weapon- and surface-differentiated world/object impact VFX:
+   * distinct decals, cooling glows, sparks, smoke plumes, dynamic flashes, 3D rubble/metal/glass debris, and spatial audio!
+   */
+  weaponSurfaceImpact(
+    pos: Vec,
+    normal: Vec,
+    surface: ImpactSurface,
+    weapon: WeaponImpactKind,
+    opts: {
+      power?: number
+      tangent?: Vec | null
+      placeDecal?: boolean
+      playAudio?: boolean
+      electric?: boolean
+      reducedParticles?: boolean
+    } = {},
+  ) {
+    const power = opts.power ?? 1
+    const placeDecal = opts.placeDecal ?? true
+    const playAudio = opts.playAudio ?? true
+    const reduced = !!opts.reducedParticles
+    const resolved = resolveSurfaceImpact(weapon, surface, power)
+    this.lastImpactWeapon = weapon
+
+    if (placeDecal) {
+      this.addSurfaceDecal(pos, normal, {
+        tile: resolved.tile,
+        scaleX: resolved.scaleX,
+        scaleY: resolved.scaleY,
+        tint: resolved.tint,
+        tangent: resolved.alignToTangent ? opts.tangent : null,
+        glow: resolved.glow,
+      })
+    }
+
+    // --- EXOTIC & ENERGY WEAPON IMPACTS ---
+    if (weapon === 'm90') {
+      // M-90 Railgun: blinding cyan-white flash + ionized spark storm + vitrified debris + rising superheated vapor!
+      this.flashLight(pos, 0x5ef8ff, 8.5, 11, 0.14)
+      this.burst(pos, 0x62f8ff, 26, 9.5)
+      this.burst(pos, 0xffb44c, 12, 6.2)
+      const chunkCol =
+        surface === 'metal'
+          ? 0x6c7882
+          : surface === 'sand'
+            ? 0xd6a672
+            : surface === 'glass'
+              ? 0xbce8ff
+              : 0xc8c0b2
+      this.spawnDebris(pos, normal, chunkCol, 12, 7.2, 1.25)
+      for (let i = 0; i < 4; i++) {
+        const v = normal
+          .clone()
+          .multiplyScalar(1.4 + Math.random() * 2.2)
+          .add(new V((Math.random() - 0.5) * 1.4, 0.8 + Math.random() * 1.2, (Math.random() - 0.5) * 1.4))
+        this.smoke(pos.clone().addScaledVector(normal, 0.06), v, {
+          color: i < 2 ? 0xc2f6ff : surface === 'sand' ? 0xdcb484 : 0xc8c0b4,
+          size: 0.34,
+          grow: 1.2,
+          life: 1.05 + Math.random() * 0.4,
+          opacity: 0.52,
+          rise: 0.65,
+        })
+      }
+      if (playAudio) this.audio.impact(surface === 'glass' ? 'metal' : surface, pos, 1.55)
+      return
+    }
+
+    if (weapon === 'x4') {
+      // X-4 Phaser: molten orange slag splatter + sputtering fiery embers + dark charring smoke column!
+      this.flashLight(pos, 0xff8a20, 4.2, 6.5, 0.085)
+      this.burst(pos, 0xff8c24, 16, 5.4)
+      this.spawnDebris(pos, normal, 0xff7c18, 4, 3.2, 0.65)
+      for (let i = 0; i < 2; i++) {
+        const v = normal
+          .clone()
+          .multiplyScalar(0.75 + Math.random() * 0.6)
+          .add(new V((Math.random() - 0.5) * 0.6, 0.8 + Math.random() * 0.6, (Math.random() - 0.5) * 0.6))
+        this.smoke(pos.clone().addScaledVector(normal, 0.05), v, {
+          color: i === 0 ? 0x26201d : 0x3b302a,
+          size: 0.2,
+          grow: 0.68,
+          life: 0.95,
+          opacity: 0.46,
+          rise: 0.72,
+        })
+      }
+      if (playAudio) this.audio.impact('thermal', pos, power)
+      return
+    }
+
+    if (weapon === 'saber') {
+      // Solaris Lightsaber: sizzling molten spark shower sprayed along the cut line + cyan clash glint + thin smoke!
+      this.flashLight(pos, 0xff9a34, 5.4, 7.5, 0.1)
+      this.burst(pos, 0xff9a28, 18, 6.2)
+      this.burst(pos, 0x62f8ff, 8, 5.2)
+      for (let i = 0; i < 2; i++) {
+        const off = opts.tangent ? opts.tangent.clone().multiplyScalar((i - 0.5) * 0.35) : new V()
+        this.smoke(
+          pos.clone().add(off).addScaledVector(normal, 0.05),
+          normal
+            .clone()
+            .multiplyScalar(0.7)
+            .add(new V(0, 0.85, 0)),
+          { color: 0x2a221e, size: 0.19, grow: 0.62, life: 1.0, opacity: 0.42, rise: 0.75 },
+        )
+      }
+      if (playAudio) this.audio.saberEnvBurn(pos, surface === 'glass' ? 'metal' : surface)
+      return
+    }
+
+    if (weapon === 'arc') {
+      // Arc Conduit: electric cyan lightning spark burst + ozone vapor!
+      this.flashLight(pos, 0x48f2ff, 6.5, 9, 0.11)
+      this.burst(pos, 0x52f6ff, 22, 7.2)
       this.smoke(
         pos.clone().addScaledVector(normal, 0.06),
         normal
           .clone()
-          .multiplyScalar(0.8)
+          .multiplyScalar(0.9)
           .add(new V(0, 0.7, 0)),
-        { color: 0x2d2622, size: 0.18, grow: 0.55, life: 0.8, opacity: 0.42 },
+        { color: 0xa2eeff, size: 0.28, grow: 0.85, life: 0.78, opacity: 0.38, rise: 0.6 },
       )
-      this.audio.impact('thermal', pos, power)
+      if (playAudio) this.audio.arcImpact(pos)
       return
     }
 
-    if (surface === 'metal') {
-      // Bright incandescent metal-on-metal spark cone + dark scorch dent
-      this.armorSpall(pos, normal, Math.min(20, Math.round(10 + power * 6)), power > 1.3)
-      this.addBulletDecal(pos, normal, 0.14 + power * 0.05, true)
-      this.flashLight(pos, 0xffb854, 2.2 * Math.min(1.5, power), 4.5, 0.055)
-      this.audio.impact('metal', pos, power)
-    } else if (surface === 'concrete') {
-      this.burst(pos, electric ? 0x62f6ff : 0xd9cbb8, Math.min(12, Math.round(6 + power * 4)), 4.2)
-      this.addBulletDecal(pos, normal, 0.18 + power * 0.07, false)
-      const puffs = power > 1.2 ? 3 : 2
-      for (let i = 0; i < puffs; i++) {
-        const v = normal
-          .clone()
-          .multiplyScalar(1.1 + Math.random() * 1.4)
-          .add(new V((Math.random() - 0.5) * 1.1, 0.4 + Math.random() * 0.8, (Math.random() - 0.5) * 1.1))
-        this.smoke(pos.clone().addScaledVector(normal, 0.05), v, {
-          color: 0xd0c6b6,
-          size: 0.18 + power * 0.06,
-          grow: 0.68,
-          life: 0.65 + Math.random() * 0.35,
-          opacity: 0.42,
-        })
+    if (weapon === 'katana' || weapon === 'blade') {
+      // Cold steel melee slash on walls/barrels/crates: bright metallic spark sweep or stone flint chips!
+      if (surface === 'metal') {
+        this.armorSpall(pos, normal, 16, false)
+        this.flashLight(pos, 0xfff0cc, 2.6, 5, 0.05)
+      } else if (surface === 'glass') {
+        this.spawnDebris(pos, normal, 0xc8eeff, 9, 4.4, 0.85)
+      } else {
+        this.burst(pos, 0xffe4a8, 7, 4.2)
+        this.spawnDebris(pos, normal, 0xc6beb0, 4, 3.4, 0.7)
+        this.smoke(
+          pos.clone().addScaledVector(normal, 0.04),
+          normal
+            .clone()
+            .multiplyScalar(0.8)
+            .add(new V(0, 0.4, 0)),
+          { color: 0xd0c6b6, size: 0.18, grow: 0.5, life: 0.55, opacity: 0.36 },
+        )
       }
-      this.audio.impact('concrete', pos, power)
-    } else {
-      // Desert sand puff + flying sand/pebble spray
-      this.burst(pos, electric ? 0x62f6ff : 0xdbb07c, Math.min(12, Math.round(6 + power * 4)), 4.6)
-      const puffs = power > 1.2 ? 3 : 2
-      for (let i = 0; i < puffs; i++) {
-        const v = normal
-          .clone()
-          .multiplyScalar(1.3 + Math.random() * 1.6)
-          .add(new V((Math.random() - 0.5) * 1.2, 0.6 + Math.random() * 1.1, (Math.random() - 0.5) * 1.2))
-        this.smoke(pos.clone().addScaledVector(normal, 0.05), v, {
-          color: 0xd8b182,
-          size: 0.22 + power * 0.08,
-          grow: 0.85,
-          life: 0.78 + Math.random() * 0.35,
-          opacity: 0.46,
-          rise: 0.3,
-        })
-      }
-      this.audio.impact('sand', pos, power)
+      if (playAudio) this.audio.impact(surface === 'glass' ? 'metal' : surface, pos, 0.9)
+      return
     }
+
+    if (weapon === 'breacher' || weapon === 'blunt_prop') {
+      // Heavy blunt kinetic slam: dust shockwave ring + heavy rubble chunks!
+      const chunkCol = surface === 'sand' ? 0xd2a470 : surface === 'metal' ? 0x6a7680 : 0xc4bcb0
+      this.spawnDebris(pos, normal, chunkCol, 8, 4.2, 1.1)
+      for (let i = 0; i < 4; i++) {
+        const v = normal
+          .clone()
+          .multiplyScalar(1.0 + Math.random() * 1.4)
+          .add(new V((Math.random() - 0.5) * 2.2, 0.5 + Math.random() * 0.7, (Math.random() - 0.5) * 2.2))
+        this.smoke(pos.clone().addScaledVector(normal, 0.06), v, {
+          color: surface === 'sand' ? 0xd8b080 : 0xc8c0b2,
+          size: 0.34,
+          grow: 1.15,
+          life: 0.85,
+          opacity: 0.48,
+        })
+      }
+      if (playAudio) this.audio.impact(surface === 'glass' ? 'concrete' : surface, pos, 1.25)
+      return
+    }
+
+    // --- BALLISTIC FIREARMS (VX-07, K-50, SG-12, ENEMY RIFLE / MARKSMAN) ---
+    const isHeavy = weapon === 'k50'
+    const isPellet = weapon === 'sg12'
+    const electric = !!opts.electric
+
+    if (surface === 'glass') {
+      this.spawnDebris(
+        pos,
+        normal,
+        0xc8eeff,
+        reduced ? 2 : isHeavy ? 16 : 8,
+        isHeavy ? 6.5 : 4.2,
+        isHeavy ? 1.15 : 0.78,
+      )
+      this.burst(pos, 0xe8f8ff, reduced ? 2 : isHeavy ? 14 : 7, 4.5)
+      if (playAudio) this.audio.impact('metal', pos, isHeavy ? 1.25 : 0.8)
+    } else if (surface === 'metal') {
+      if (reduced) {
+        this.burst(pos, 0xffd272, 4, 4.2)
+      } else {
+        const sparkCount = isHeavy ? 28 : isPellet ? 10 : 14
+        this.armorSpall(pos, normal, sparkCount, isHeavy)
+        this.spawnDebris(pos, normal, 0x8d98a2, isHeavy ? 9 : 3, isHeavy ? 6.2 : 3.8, isHeavy ? 0.95 : 0.58)
+        this.flashLight(
+          pos,
+          isHeavy ? 0xffc864 : 0xffb24c,
+          isHeavy ? 4.8 : 2.2,
+          isHeavy ? 7 : 4.5,
+          isHeavy ? 0.08 : 0.05,
+        )
+      }
+      if (playAudio) this.audio.impact('metal', pos, isHeavy ? 1.45 : isPellet ? 0.8 : power)
+    } else if (surface === 'concrete') {
+      if (reduced) {
+        this.burst(pos, electric ? 0x62f6ff : 0xd9cbb8, 3, 3.6)
+        this.spawnDebris(pos, normal, 0xc6beb0, 1, 3.2, 0.5)
+      } else {
+        this.burst(pos, electric ? 0x62f6ff : 0xd9cbb8, isHeavy ? 18 : isPellet ? 6 : 9, isHeavy ? 6.5 : 4.2)
+        this.spawnDebris(
+          pos,
+          normal,
+          0xc4bcb0,
+          isHeavy ? 14 : isPellet ? 3 : 5,
+          isHeavy ? 6.4 : 3.8,
+          isHeavy ? 1.3 : 0.65,
+        )
+        if (isHeavy) this.flashLight(pos, 0xffcc88, 3.2, 6, 0.065)
+        const puffs = isHeavy ? 5 : isPellet ? 1 : 2
+        for (let i = 0; i < puffs; i++) {
+          const v = normal
+            .clone()
+            .multiplyScalar((isHeavy ? 1.8 : 1.0) + Math.random() * 1.6)
+            .add(
+              new V(
+                (Math.random() - 0.5) * (isHeavy ? 1.8 : 1.0),
+                0.4 + Math.random() * (isHeavy ? 1.2 : 0.7),
+                (Math.random() - 0.5) * (isHeavy ? 1.8 : 1.0),
+              ),
+            )
+          this.smoke(pos.clone().addScaledVector(normal, 0.05), v, {
+            color: i % 2 === 0 ? 0xd2c8b8 : 0xb8afa2,
+            size: isHeavy ? 0.34 : isPellet ? 0.14 : 0.2,
+            grow: isHeavy ? 1.25 : 0.65,
+            life: (isHeavy ? 1.15 : 0.65) + Math.random() * 0.35,
+            opacity: isHeavy ? 0.56 : 0.4,
+          })
+        }
+      }
+      if (playAudio) this.audio.impact('concrete', pos, isHeavy ? 1.45 : isPellet ? 0.75 : power)
+    } else {
+      // Desert sand: compact sand puff for 5.56mm vs tall volcanic desert sand geyser for .50 BMG!
+      if (reduced) {
+        this.burst(pos, 0xdbb07c, 3, 3.8)
+      } else {
+        this.burst(pos, electric ? 0x62f6ff : 0xdbb07c, isHeavy ? 20 : isPellet ? 6 : 10, isHeavy ? 7.2 : 4.5)
+        this.spawnDebris(
+          pos,
+          normal,
+          0xc99662,
+          isHeavy ? 12 : isPellet ? 3 : 4,
+          isHeavy ? 6.6 : 3.8,
+          isHeavy ? 1.25 : 0.6,
+        )
+        const puffs = isHeavy ? 5 : isPellet ? 1 : 2
+        for (let i = 0; i < puffs; i++) {
+          const v = normal
+            .clone()
+            .multiplyScalar((isHeavy ? 2.2 : 1.2) + Math.random() * 1.8)
+            .add(
+              new V(
+                (Math.random() - 0.5) * (isHeavy ? 1.6 : 1.1),
+                (isHeavy ? 1.4 : 0.55) + Math.random() * (isHeavy ? 1.5 : 0.9),
+                (Math.random() - 0.5) * (isHeavy ? 1.6 : 1.1),
+              ),
+            )
+          this.smoke(pos.clone().addScaledVector(normal, 0.05), v, {
+            color: i % 2 === 0 ? 0xdcb484 : 0xc49460,
+            size: isHeavy ? 0.38 : isPellet ? 0.16 : 0.22,
+            grow: isHeavy ? 1.38 : 0.82,
+            life: (isHeavy ? 1.2 : 0.75) + Math.random() * 0.35,
+            opacity: isHeavy ? 0.58 : 0.44,
+            rise: isHeavy ? 0.45 : 0.28,
+          })
+        }
+      }
+      if (playAudio) this.audio.impact('sand', pos, isHeavy ? 1.45 : isPellet ? 0.75 : power)
+    }
+  }
+
+  /** Backward-compatible surface-aware realistic environment impact VFX + decal + spatial sound */
+  envImpact(pos: Vec, normal: Vec, surface: SurfaceType, power = 1, thermal = false, electric = false) {
+    const weapon: WeaponImpactKind = thermal
+      ? 'x4'
+      : electric && power >= 2
+        ? 'm90'
+        : power >= 1.6
+          ? 'k50'
+          : 'vx07'
+    this.weaponSurfaceImpact(pos, normal, surface, weapon, { power, electric })
   }
 
   private allocParticle(color: number, ttl: number, hdrBoost = 1.65) {
@@ -768,8 +1267,9 @@ export class Effects {
   grenadeExplode(pos?: Vec) {
     this.audio.explosion(pos)
     if (pos) {
-      // Blinding flash + incandescent fire core + rising billowing dark smoke & desert dirt column
+      // Blinding flash + incandescent fire core + rising billowing dark smoke & desert dirt column + wide blast crater!
       this.flashLight(pos, 0xff9428, 16, 18, 0.26)
+      this.spawnDebris(pos, _up, 0x3b3531, 14, 8.2, 1.35)
       for (let i = 0; i < 6; i++) {
         this.smoke(
           pos
@@ -804,7 +1304,12 @@ export class Effects {
           },
         )
       }
-      this.addBulletDecal(new V(pos.x, 0.02, pos.z), _up, 1.65, true)
+      this.addSurfaceDecal(new V(pos.x, 0.02, pos.z), _up, {
+        tile: 'blast_crater',
+        scaleX: 1.85,
+        scaleY: 1.85,
+        tint: 0xffffff,
+      })
     }
   }
 
@@ -892,10 +1397,15 @@ export class Effects {
     }
   }
 
-  saberEnvSlash(points: readonly Vec[], normals: readonly Vec[], surface: SurfaceType, propHit = false) {
+  saberEnvSlash(
+    points: readonly Vec[],
+    normals: readonly Vec[],
+    surface: SurfaceType,
+    propHit = false,
+    placeDecals = true,
+  ) {
     if (!points.length) return
     const mid = points[Math.floor(points.length / 2)]
-    const midN = normals[Math.floor(normals.length / 2)]
     this.audio.saberEnvBurn(mid, surface)
     this.flashLight(
       mid,
@@ -910,7 +1420,7 @@ export class Effects {
       const pt = points[i]
       const n = normals[i]
       const surfPt = pt.clone().addScaledVector(n, 0.018)
-      this.addBulletDecal(pt, n, surface === 'metal' ? 0.28 : 0.24, true)
+      if (placeDecals) this.addBulletDecal(pt, n, surface === 'metal' ? 0.28 : 0.24, true)
       this.burst(
         pt,
         surface === 'metal' ? 0xffb24c : 0x56f4ff,
@@ -1086,6 +1596,115 @@ export class Effects {
           fl.light.intensity = fl.peak * t * t
         }
       }
+
+      // Cool glowing world impact decals (Railgun bores, Phaser melt pits, Lightsaber slashes, Arc webs!)
+      if (this.decalCount) {
+        let glowDirty = false
+        for (let i = 0; i < this.decalCount; i++) {
+          const st = this.decalStates[i]
+          if (!st.active) continue
+          st.age += dt
+          const t = Math.min(1, st.age / st.duration)
+          const cool = (1 - t) * (1 - t)
+          const off = i * 4
+          if (t >= 1) {
+            st.active = false
+            this.decalGlows[off + 3] = 0
+          } else {
+            _colorA.setHex(st.startColor)
+            if (st.midColor !== undefined) {
+              _colorB.setHex(st.midColor)
+              _colorA.lerp(_colorB, Math.min(1, t * 1.85))
+            }
+            const flick = st.flicker
+              ? 0.5 + 0.5 * Math.abs(Math.sin(st.age * 48 + i) * Math.cos(st.age * 83))
+              : 1
+            this.decalGlows[off] = _colorA.r
+            this.decalGlows[off + 1] = _colorA.g
+            this.decalGlows[off + 2] = _colorA.b
+            this.decalGlows[off + 3] = st.intensity * cool * flick
+          }
+          glowDirty = true
+        }
+        if (glowDirty) this.decalGlowAttr.needsUpdate = true
+      }
+
+      // Cool glowing decals attached directly to moving barrels & crates!
+      for (const pd of this.propDecals) {
+        if (!pd.glow || !pd.ownedMat) continue
+        if (pd.age >= pd.glow.duration) continue
+        pd.age = Math.min(pd.glow.duration, pd.age + dt)
+        const t = pd.age / pd.glow.duration
+        const cool = (1 - t) * (1 - t)
+        _colorA.setHex(pd.glow.startColor)
+        if (pd.glow.midColor !== undefined) {
+          _colorB.setHex(pd.glow.midColor)
+          _colorA.lerp(_colorB, Math.min(1, t * 1.85))
+        }
+        const flick = pd.glow.flicker
+          ? 0.5 + 0.5 * Math.abs(Math.sin(pd.age * 48 + pd.seed) * Math.cos(pd.age * 81))
+          : 1
+        pd.ownedMat.emissive.copy(_colorA)
+        pd.ownedMat.emissiveIntensity = Math.max(0, pd.glow.intensity * cool * flick)
+      }
+    }
+
+    // Update tumbling 3D surface debris chunks (concrete rubble, steel chips, glass shards, sand clods)
+    if (this.debrisCount && dt > 0) {
+      let matDirty = false
+      let colDirty = false
+      const matArr = this.debrisMesh.instanceMatrix.array as Float32Array
+      const colArr = this.debrisMesh.instanceColor!.array as Float32Array
+      let i = 0
+      while (i < this.debrisCount) {
+        const d = this.debris[i]
+        d.ttl -= dt
+        if (d.ttl <= 0) {
+          const last = --this.debrisCount
+          if (i !== last) {
+            this.debris[i] = this.debris[last]
+            this.debris[last] = d
+            matArr.copyWithin(i * 16, last * 16, last * 16 + 16)
+            colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
+            matDirty = colDirty = true
+          }
+          continue
+        }
+        let moved = false
+        if (d.bounces < 3) {
+          d.pos.addScaledVector(d.vel, dt)
+          d.vel.y -= 17.5 * dt
+          d.euler.x += d.rot.x * dt
+          d.euler.y += d.rot.y * dt
+          d.euler.z += d.rot.z * dt
+          if (d.pos.y <= 0.03) {
+            d.pos.y = 0.03
+            d.vel.y = Math.abs(d.vel.y) * 0.32
+            d.vel.x *= 0.55
+            d.vel.z *= 0.55
+            d.rot.multiplyScalar(0.5)
+            d.bounces++
+          }
+          moved = true
+        }
+        if (d.ttl < 0.55) {
+          d.scale.multiplyScalar(Math.max(0.01, 1 - dt * 1.9))
+          moved = true
+        }
+        if (moved) {
+          _dummy.position.copy(d.pos)
+          _dummy.rotation.copy(d.euler)
+          _dummy.scale.copy(d.scale)
+          _dummy.updateMatrix()
+          this.debrisMesh.setMatrixAt(i, _dummy.matrix)
+          matDirty = true
+        }
+        i++
+      }
+      this.debrisMesh.count = this.debrisCount
+      this.debrisMesh.visible = this.debrisCount > 0
+      if (matDirty) this.debrisMesh.instanceMatrix.needsUpdate = true
+      if (colDirty) this.debrisMesh.instanceColor!.needsUpdate = true
     }
 
     // Update volumetric billowing smoke & dust plumes
@@ -1248,6 +1867,9 @@ export class Effects {
     this.casingCount = 0
     this.casingMesh.count = 0
     this.casingMesh.visible = false
+    this.debrisCount = 0
+    this.debrisMesh.count = 0
+    this.debrisMesh.visible = false
     this.smokeCount = 0
     this.smokeMesh.count = 0
     this.smokeMesh.visible = false
@@ -1255,6 +1877,16 @@ export class Effects {
     this.decalCursor = 0
     this.decalMesh.count = 0
     this.decalMesh.visible = false
+    this.decalGlows.fill(0)
+    this.decalGlowAttr.needsUpdate = true
+    for (const st of this.decalStates) st.active = false
+    for (const pd of this.propDecals) {
+      pd.mesh.removeFromParent()
+      pd.ownedMat?.dispose()
+    }
+    this.propDecals = []
+    this.lastDecalTile = null
+    this.lastImpactWeapon = null
     for (const fl of this.flashLights) {
       fl.ttl = 0
       fl.light.intensity = 0

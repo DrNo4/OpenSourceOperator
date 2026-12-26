@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { V, type Vec, bake, box, cylinder, mesh, texture } from './art'
 import { soldierPalette, type SoldierRole } from './soldier'
+import { getWoundTextureSet, type WoundCoolingSpec, type WoundKind } from './impacts'
 
 const BLOOD_FRESH = 0xd6141a
 const BLOOD_DARK = 0x5c080c
@@ -12,18 +13,48 @@ const BONE = 0xe8e0cf
 const ARMOR_OLIVE = 0x525849
 const ARMOR_TAN = 0x8f7c5e
 const ARC_CYAN = 0x4df4ff
+const ARC_WHITE = 0xdcfbff
 
-const MAX_DROPS = 260
-const MAX_GIBS = 48
+const MAX_DROPS = 320
+const MAX_GIBS = 56
+const MAX_WOUNDS = 72
+
 const _dummy = new T.Object3D()
 const _color = new T.Color()
+const _colorA = new T.Color()
+const _colorB = new T.Color()
 const _target = new V()
 const _poolPos = new V()
 const _spurtPos = new V()
 const _spurtDir = new V()
 const _spurtQuat = new T.Quaternion()
+const _upRef = new V()
+const _basisX = new V()
+const _basisY = new V()
+const _basisZ = new V()
+const _rotMat = new T.Matrix4()
+const _invGroup = new T.Matrix4()
+const _localPos = new V()
+const _localNorm = new V()
+const _localTan = new V()
 
 type LimbTemplateKey = 'head' | 'armR' | 'armL' | 'leg'
+
+export type SprayStyle =
+  'ballistic' | 'heavy' | 'shotgun' | 'railgun' | 'blade' | 'blunt' | 'arc' | 'shrapnel'
+
+export type DetailedWoundSpec = {
+  kind: WoundKind
+  localPos: Vec
+  localNormal: Vec
+  scale?: number
+  localTangent?: Vec | null
+  exitKind?: WoundKind
+  exitPos?: Vec | null
+  exitNormal?: Vec | null
+  exitScale?: number
+  extraPellets?: { localPos: Vec; localNormal: Vec }[]
+}
 
 type ArterialSpurt = {
   target: T.Object3D
@@ -34,6 +65,7 @@ type ArterialSpurt = {
   intensity: number
   electric: boolean
   thermal: boolean
+  railgun?: boolean
 }
 
 type Drop = {
@@ -71,6 +103,7 @@ type SeveredPiece = {
   radius: number
   bleeds: boolean
   thermal?: boolean
+  ownedMats?: T.Material[]
 }
 
 type BloodPool = {
@@ -80,13 +113,27 @@ type BloodPool = {
   maxAge: number
   mat: T.MeshStandardMaterial
   thermal?: boolean
+  electric?: boolean
+}
+
+type WoundMatTrack = {
+  mat: T.MeshStandardMaterial
+  cooling: WoundCoolingSpec
 }
 
 type BodyWound = {
-  mesh: T.Mesh
+  group: T.Group
   age: number
+  seed: number
+  tracks: WoundMatTrack[]
+}
+
+type ThermalStumpTrack = {
+  mesh: T.Mesh
   mat: T.MeshStandardMaterial
-  thermal?: boolean
+  age: number
+  duration: number
+  mode: 'thermal' | 'railgun'
 }
 
 const poolTexture = texture(128, 128, (c) => {
@@ -108,24 +155,83 @@ const poolTexture = texture(128, 128, (c) => {
   }
 })
 
-const woundTexture = texture(64, 64, (c) => {
-  const grad = c.createRadialGradient(32, 32, 2, 32, 32, 30)
-  grad.addColorStop(0, '#120102ff')
-  grad.addColorStop(0.42, '#9c090dff')
-  grad.addColorStop(0.75, '#680508b8')
-  grad.addColorStop(1, '#40020400')
-  c.fillStyle = grad
-  c.fillRect(0, 0, 64, 64)
-})
-
 const freshCol = new T.Color(BLOOD_FRESH)
 const clotCol = new T.Color(BLOOD_CLOT)
 const emberCol = new T.Color(EMBER_HOT)
 const charCol = new T.Color(CHAR_DARK)
+const arcCol = new T.Color(ARC_CYAN)
 
 /**
- * Soldier-of-Fortune style gore, dismemberment debris, arterial blood trails, and instant-clot seals.
- * Everything updates with `worldDt` so Bullet Time turns sprays, gibs, and flying limbs into slow-motion spectacle.
+ * Orient a planar wound quad with Z = normal and X aligned either to an explicit slash tangent
+ * (for directional blades/lightsabers) or with Y pointing upward along local gravity (for downward blood drips).
+ */
+function buildWoundQuaternion(normal: Vec, outQuat: T.Quaternion, tangent?: Vec | null, randomSpin = false) {
+  _basisZ.copy(normal)
+  if (_basisZ.lengthSq() < 1e-6) _basisZ.set(0, 0, 1)
+  else _basisZ.normalize()
+
+  if (tangent && tangent.lengthSq() > 1e-6) {
+    // Project slash tangent onto the surface plane
+    _basisX.copy(tangent).addScaledVector(_basisZ, -tangent.dot(_basisZ))
+    if (_basisX.lengthSq() < 1e-5) {
+      _upRef.set(0, Math.abs(_basisZ.y) > 0.9 ? 0 : 1, Math.abs(_basisZ.y) > 0.9 ? 1 : 0)
+      _basisX.crossVectors(_upRef, _basisZ)
+    }
+    _basisX.normalize()
+    _basisY.crossVectors(_basisZ, _basisX).normalize()
+  } else {
+    // Align local +Y with body/world up projected onto the surface so blood drips run downward!
+    _upRef.set(0, 1, 0)
+    if (Math.abs(_basisZ.y) > 0.92) _upRef.set(0, 0, -1)
+    _basisX.crossVectors(_upRef, _basisZ).normalize()
+    _basisY.crossVectors(_basisZ, _basisX).normalize()
+    if (randomSpin) {
+      const a = Math.random() * Math.PI * 2
+      const ca = Math.cos(a)
+      const sa = Math.sin(a)
+      const rx = _basisX.x * ca + _basisY.x * sa
+      const ry = _basisX.y * ca + _basisY.y * sa
+      const rz = _basisX.z * ca + _basisY.z * sa
+      _basisY.set(
+        -_basisX.x * sa + _basisY.x * ca,
+        -_basisX.y * sa + _basisY.y * ca,
+        -_basisX.z * sa + _basisY.z * ca,
+      )
+      _basisX.set(rx, ry, rz)
+    }
+  }
+  _rotMat.makeBasis(_basisX, _basisY, _basisZ)
+  outQuat.setFromRotationMatrix(_rotMat)
+}
+
+function makeWoundMaterial(kind: WoundKind): { mat: T.MeshStandardMaterial; cooling: WoundCoolingSpec } {
+  const set = getWoundTextureSet(kind)
+  const c = set.cooling
+  const mat = new T.MeshStandardMaterial({
+    map: set.map,
+    normalMap: set.normalMap,
+    normalScale: new T.Vector2(1.25, 1.25),
+    roughnessMap: set.roughnessMap,
+    roughness: c.roughStart,
+    metalness: c.metalness,
+    color: c.startColor,
+    emissive: c.emissivePeak > 0 ? c.emissiveStart : 0x000000,
+    emissiveMap: set.emissiveMap,
+    emissiveIntensity: c.emissivePeak,
+    envMapIntensity: c.mode === 'blood' ? 1.3 : 1.05,
+    transparent: true,
+    opacity: 0.97,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+  })
+  return { mat, cooling: c }
+}
+
+/**
+ * Soldier-of-Fortune style gore, weapon-specific PBR wounds (entry + exit + drips + scorch/arc cooling),
+ * dismemberment debris, cauterized thermal stumps, and instant-clot seals.
+ * Everything updates with `worldDt` so Bullet Time turns sprays, gibs, cooling embers, and flying limbs into slow-motion spectacle.
  */
 export class GoreSystem {
   private drops: Drop[] = []
@@ -136,10 +242,11 @@ export class GoreSystem {
   private pools: BloodPool[] = []
   private wounds: BodyWound[] = []
   private spurts: ArterialSpurt[] = []
+  private thermalStumps: ThermalStumpTrack[] = []
   private cubeGeo = new T.BoxGeometry(1, 1, 1)
   private chunkGeo = new T.DodecahedronGeometry(0.055, 0)
   private poolGeo = new T.PlaneGeometry(1, 1)
-  private woundGeo = new T.PlaneGeometry(0.16, 0.16)
+  private woundGeo = new T.PlaneGeometry(0.175, 0.175)
   private dropMesh: T.InstancedMesh
   private gibMesh: T.InstancedMesh
   private mats = new Map<number, T.MeshStandardMaterial>()
@@ -223,11 +330,11 @@ export class GoreSystem {
     d.ttl = d.max = ttl
     d.pos.copy(pos)
     d.vel.copy(vel)
-    d.gravity = electric ? 6 : 15
+    d.gravity = electric ? 5.5 : 15
     d.clot = clot
     d.electric = electric
     d.grounded = false
-    d.scale.set(size, size, size * 3.4)
+    d.scale.set(size, size, size * (electric ? 2.4 : 3.4))
     _target.copy(pos).add(vel)
     _dummy.position.copy(pos)
     _dummy.scale.copy(d.scale)
@@ -294,47 +401,140 @@ export class GoreSystem {
   }
 
   /**
-   * High-velocity directional blood spray + optional flesh/bone/armor chunks (`gibScale` controls chunkiness).
+   * Weapon-differentiated directional blood / ionized mist / blade ribbon / blunt puff spray + flesh/bone chunks.
    */
-  spray(pos: Vec, dir: Vec, intensity: number, lethal: boolean, electric = false, gibScale = 1) {
-    const n = Math.min(48, Math.max(6, Math.round((lethal ? 26 : 13) * intensity)))
+  spray(
+    pos: Vec,
+    dir: Vec,
+    intensity: number,
+    lethal: boolean,
+    electric = false,
+    gibScale = 1,
+    style: SprayStyle = 'ballistic',
+    slashTangent?: Vec,
+  ) {
     const baseDir = dir.clone().normalize()
+
+    if (style === 'blunt') {
+      // Blunt kinetic slam: compact bruised mist & cloth dust puff, almost zero blood splatter!
+      const n = Math.min(12, Math.max(4, Math.round(6 * intensity)))
+      for (let i = 0; i < n; i++) {
+        const vel = baseDir
+          .clone()
+          .add(new V((Math.random() - 0.5) * 1.4, 0.25 + Math.random() * 0.7, (Math.random() - 0.5) * 1.4))
+          .normalize()
+          .multiplyScalar(1.8 + Math.random() * 2.4)
+        const col = i % 3 === 0 ? BLOOD_DARK : 0x9c8e7c
+        this.spawnDrop(pos, vel, col, 0.24 + Math.random() * 0.2, 0.022, false, true)
+      }
+      return
+    }
+
+    if (style === 'arc') {
+      // Bio-Arc electrical discharge: crackling cyan/white plasma arcs + ozone char sparks!
+      const n = Math.min(34, Math.max(10, Math.round((lethal ? 22 : 12) * intensity)))
+      for (let i = 0; i < n; i++) {
+        const vel = baseDir
+          .clone()
+          .add(new V((Math.random() - 0.5) * 1.5, (Math.random() - 0.2) * 1.3, (Math.random() - 0.5) * 1.5))
+          .normalize()
+          .multiplyScalar(3.2 + Math.random() * 5.8)
+        const col = i % 4 === 0 ? ARC_WHITE : i % 5 === 0 ? CHAR_DARK : ARC_CYAN
+        this.spawnDrop(pos, vel, col, 0.26 + Math.random() * 0.3, 0.02 + Math.random() * 0.016, false, true)
+      }
+      return
+    }
+
+    const mult = style === 'heavy' || style === 'railgun' ? 1.35 : style === 'shotgun' ? 1.18 : 1
+    const n = Math.min(54, Math.max(6, Math.round((lethal ? 26 : 13) * intensity * mult)))
+    const tan = slashTangent && slashTangent.lengthSq() > 1e-6 ? slashTangent.clone().normalize() : null
+
     for (let i = 0; i < n; i++) {
-      const spread = lethal ? 0.85 : 0.62
-      const vel = baseDir
-        .clone()
-        .add(
-          new V(
-            (Math.random() - 0.5) * spread,
-            (Math.random() - 0.25) * spread,
-            (Math.random() - 0.5) * spread,
-          ),
-        )
-        .normalize()
-        .multiplyScalar((lethal ? 4.5 : 3) + Math.random() * (lethal ? 6.5 : 4.2))
-      vel.y += 1.4 + Math.random() * 2.2
-      const isSpark = electric && i % 4 === 0
-      const col = isSpark ? ARC_CYAN : i % 3 === 0 ? BLOOD_DARK : BLOOD_FRESH
-      const size = isSpark ? 0.022 : 0.018 + Math.random() * (lethal ? 0.024 : 0.015)
+      let vel: Vec
+      if (style === 'blade' && tan) {
+        // Directional arterial ribbon fanning along the Katana / Monoblade cut plane!
+        const arc = (i / Math.max(1, n - 1) - 0.5) * 2
+        vel = tan
+          .clone()
+          .multiplyScalar(arc * 4.8)
+          .addScaledVector(baseDir, 2.2 + Math.random() * 2.4)
+          .add(new V((Math.random() - 0.5) * 0.5, 1.2 + Math.random() * 1.8, (Math.random() - 0.5) * 0.5))
+      } else {
+        const spread =
+          style === 'shotgun'
+            ? 1.15
+            : style === 'heavy' || style === 'railgun'
+              ? 0.96
+              : style === 'ballistic'
+                ? 0.46
+                : lethal
+                  ? 0.85
+                  : 0.62
+        const speedBase = style === 'railgun' ? 6.8 : style === 'heavy' ? 5.6 : lethal ? 4.4 : 2.9
+        const speedSpan = style === 'railgun' ? 7.8 : style === 'heavy' ? 6.8 : lethal ? 5.6 : 3.8
+        vel = baseDir
+          .clone()
+          .add(
+            new V(
+              (Math.random() - 0.5) * spread,
+              (Math.random() - 0.25) * spread,
+              (Math.random() - 0.5) * spread,
+            ),
+          )
+          .normalize()
+          .multiplyScalar(speedBase + Math.random() * speedSpan)
+        vel.y += 1.3 + Math.random() * 2.1
+      }
+
+      const isRailSpark = style === 'railgun' && (i % 3 === 0 || i % 7 === 0)
+      const isRailEmber = style === 'railgun' && i % 5 === 0
+      const isShrapSmoke = style === 'shrapnel' && i % 3 === 0
+      const isSpark = isRailSpark || isRailEmber || (electric && i % 4 === 0)
+      const col = isRailSpark
+        ? i % 6 === 0
+          ? ARC_WHITE
+          : ARC_CYAN
+        : isRailEmber
+          ? EMBER_HOT
+          : isShrapSmoke
+            ? CHAR_DARK
+            : isSpark
+              ? ARC_CYAN
+              : i % 3 === 0
+                ? BLOOD_DARK
+                : BLOOD_FRESH
+      const size = isSpark
+        ? 0.022
+        : (style === 'heavy' || style === 'railgun' ? 0.022 : 0.015) +
+          Math.random() * (lethal ? 0.024 : 0.014)
       this.spawnDrop(pos, vel, col, (lethal ? 0.42 : 0.26) + Math.random() * 0.34, size, !isSpark, isSpark)
     }
 
     // Fleshy chunks, bone splinters & shattered armor plates (suppressed/restrained for light non-dismembering rounds)
-    const gibCount = gibScale <= 0 ? 0 : Math.min(14, Math.round((lethal ? 8 : 3) * intensity * gibScale))
+    const gibCount = gibScale <= 0 ? 0 : Math.min(16, Math.round((lethal ? 8 : 3) * intensity * gibScale))
     for (let i = 0; i < gibCount; i++) {
       const vel = baseDir
         .clone()
         .add(new V((Math.random() - 0.5) * 1.1, 0.2 + Math.random() * 0.8, (Math.random() - 0.5) * 1.1))
         .normalize()
-        .multiplyScalar(2.6 + Math.random() * 5.8)
+        .multiplyScalar((style === 'railgun' ? 4.2 : 2.6) + Math.random() * 5.8)
       vel.y += 2.2
       const pick = i % 4
-      const color = pick === 0 ? ARMOR_OLIVE : pick === 1 ? BONE : pick === 2 ? BLOOD_DARK : BLOOD_FRESH
+      const color =
+        style === 'railgun' && pick === 0
+          ? CHAR_DARK
+          : pick === 0
+            ? ARMOR_OLIVE
+            : pick === 1
+              ? BONE
+              : pick === 2
+                ? BLOOD_DARK
+                : BLOOD_FRESH
       this.spawnGib(
         pos,
         vel,
         color,
-        (lethal ? 1.05 : 0.72) * (0.65 + Math.random() * 0.55) * Math.min(1.15, 0.6 + gibScale * 0.45),
+        (lethal ? 1.05 : 0.72) * (0.65 + Math.random() * 0.55) * Math.min(1.2, 0.6 + gibScale * 0.45),
         pick >= 2,
       )
     }
@@ -346,7 +546,7 @@ export class GoreSystem {
         this.spawnDrop(
           pos,
           vel,
-          electric ? ARC_CYAN : BLOOD_CLOT,
+          electric || style === 'railgun' ? ARC_CYAN : BLOOD_CLOT,
           0.35 + Math.random() * 0.2,
           0.024,
           false,
@@ -359,23 +559,35 @@ export class GoreSystem {
   /**
    * High-energy thermal plasma/lightsaber cauterized burst — molten orange embers & dark vapor instead of blood!
    */
-  thermalSpray(pos: Vec, dir: Vec, intensity: number, lethal: boolean, slagScale = 1) {
-    const n = Math.min(44, Math.max(8, Math.round((lethal ? 24 : 12) * intensity)))
+  thermalSpray(pos: Vec, dir: Vec, intensity: number, lethal: boolean, slagScale = 1, slashTangent?: Vec) {
+    const n = Math.min(48, Math.max(8, Math.round((lethal ? 26 : 13) * intensity)))
     const baseDir = dir.clone().normalize()
+    const tan = slashTangent && slashTangent.lengthSq() > 1e-6 ? slashTangent.clone().normalize() : null
+
     for (let i = 0; i < n; i++) {
-      const spread = lethal ? 0.95 : 0.7
-      const vel = baseDir
-        .clone()
-        .add(
-          new V(
-            (Math.random() - 0.5) * spread,
-            (Math.random() - 0.15) * spread,
-            (Math.random() - 0.5) * spread,
-          ),
-        )
-        .normalize()
-        .multiplyScalar((lethal ? 4.8 : 3.2) + Math.random() * 5.2)
-      vel.y += 1.6 + Math.random() * 2.1
+      let vel: Vec
+      if (tan && i % 2 === 0) {
+        const arc = (i / Math.max(1, n - 1) - 0.5) * 2
+        vel = tan
+          .clone()
+          .multiplyScalar(arc * 5.2)
+          .addScaledVector(baseDir, 2.5 + Math.random() * 2.5)
+          .add(new V((Math.random() - 0.5) * 0.7, 1.4 + Math.random() * 2.0, (Math.random() - 0.5) * 0.7))
+      } else {
+        const spread = lethal ? 0.95 : 0.7
+        vel = baseDir
+          .clone()
+          .add(
+            new V(
+              (Math.random() - 0.5) * spread,
+              (Math.random() - 0.15) * spread,
+              (Math.random() - 0.5) * spread,
+            ),
+          )
+          .normalize()
+          .multiplyScalar((lethal ? 4.8 : 3.2) + Math.random() * 5.2)
+        vel.y += 1.6 + Math.random() * 2.1
+      }
       const isSmoke = i % 4 === 0
       const col = isSmoke ? CHAR_DARK : i % 3 === 0 ? EMBER_BRIGHT : EMBER_HOT
       const size = isSmoke ? 0.032 : 0.017 + Math.random() * 0.016
@@ -398,7 +610,14 @@ export class GoreSystem {
   /**
    * Head-pop / decapitation fountain & skull/helmet burst.
    */
-  headPop(neckPos: Vec, dir: Vec, intensity: number, electric = false, thermal = false) {
+  headPop(
+    neckPos: Vec,
+    dir: Vec,
+    intensity: number,
+    electric = false,
+    thermal = false,
+    style: SprayStyle = 'heavy',
+  ) {
     if (thermal) {
       this.thermalSpray(neckPos, dir, intensity * 1.6, true)
       for (let i = 0; i < Math.min(10, Math.round(6 * intensity)); i++) {
@@ -411,7 +630,7 @@ export class GoreSystem {
       }
       return
     }
-    this.spray(neckPos, dir, intensity * 1.55, true, electric)
+    this.spray(neckPos, dir, intensity * 1.55, true, electric, 1, style)
     // Vertical arterial fountain that quickly clots
     const fCount = Math.min(24, Math.round(14 * intensity))
     for (let i = 0; i < fCount; i++) {
@@ -419,11 +638,11 @@ export class GoreSystem {
       this.spawnDrop(
         neckPos,
         vel,
-        i % 3 ? BLOOD_FRESH : BLOOD_DARK,
+        style === 'railgun' && i % 4 === 0 ? ARC_CYAN : i % 3 ? BLOOD_FRESH : BLOOD_DARK,
         0.48 + Math.random() * 0.35,
         0.028,
-        true,
-        false,
+        !(style === 'railgun' && i % 4 === 0),
+        style === 'railgun' && i % 4 === 0,
       )
     }
     // Helmet & skull fragments
@@ -436,6 +655,32 @@ export class GoreSystem {
       const col = i % 3 === 0 ? ARMOR_OLIVE : i % 2 === 0 ? ARMOR_TAN : BONE
       this.spawnGib(neckPos, vel, col, 1.35, false)
     }
+  }
+
+  /**
+   * Apply a glowing molten cauterized or ionized material to a severed stump or blown-open chest cavity,
+   * cooling smoothly over `worldDt` down to charred carbon tissue!
+   */
+  applyThermalStump(stumpGroup: T.Object3D, mode: 'thermal' | 'railgun' = 'thermal') {
+    stumpGroup.traverse((o) => {
+      if (!(o instanceof T.Mesh)) return
+      const mat = new T.MeshStandardMaterial({
+        color: mode === 'railgun' ? 0x222024 : 0x201815,
+        emissive: mode === 'railgun' ? 0x7ef8ff : 0xff8c1c,
+        emissiveIntensity: mode === 'railgun' ? 2.6 : 2.8,
+        roughness: 0.72,
+        metalness: 0.08,
+        envMapIntensity: 0.65,
+      })
+      o.material = mat
+      this.thermalStumps.push({
+        mesh: o,
+        mat,
+        age: 0,
+        duration: mode === 'railgun' ? 2.6 : 2.9,
+        mode,
+      })
+    })
   }
 
   private getLimbTemplate(
@@ -526,13 +771,21 @@ export class GoreSystem {
 
   /**
    * Spawn detached tactical equipment (popped helmet/cap/boonie or dropped rifle) with world-time physics.
-   * Shares immutable baked geometries and cleans up on `clear()`, keeping scene.children strictly bounded.
+   * Preserves any impact dents/scorch wounds stamped onto the helmet with independently owned cloned materials!
    */
   spawnEquipmentDebris(source: T.Object3D, vel: Vec, rot: Vec, radius = 0.09, ttl = 7.5) {
     source.updateWorldMatrix(true, false)
     const root = new T.Group()
     const clone = source.clone(true)
     clone.visible = true
+    const ownedMats: T.Material[] = []
+    clone.traverse((o) => {
+      if (o instanceof T.Mesh && o.userData.isWoundSubmesh && o.material instanceof T.Material) {
+        const cloned = o.material.clone()
+        o.material = cloned
+        ownedMats.push(cloned)
+      }
+    })
     const pos = new V()
     const quat = new T.Quaternion()
     const scale = new V()
@@ -559,26 +812,27 @@ export class GoreSystem {
       bounces: 0,
       radius,
       bleeds: false,
+      ownedMats: ownedMats.length ? ownedMats : undefined,
     })
   }
 
   /**
-   * Ground or wall blood splatter / expanding pool (or blackened thermal scorch mark when `thermal` is true!).
+   * Ground or wall blood splatter / expanding pool (or blackened thermal scorch mark / electric char when specified!).
    */
-  addPool(pos: Vec, targetScale = 1.15, normal?: Vec, thermal = false) {
-    if (this.pools.length >= 44) {
+  addPool(pos: Vec, targetScale = 1.15, normal?: Vec, thermal = false, electric = false) {
+    if (this.pools.length >= 52) {
       const old = this.pools.shift()!
       this.scene.remove(old.mesh)
       old.mat.dispose()
     }
     const mat = new T.MeshStandardMaterial({
       map: poolTexture,
-      color: thermal ? EMBER_HOT : BLOOD_FRESH,
-      emissive: thermal ? EMBER_HOT : 0x000000,
-      emissiveIntensity: thermal ? 1.4 : 0,
-      roughness: thermal ? 0.85 : 0.14,
+      color: thermal ? EMBER_HOT : electric ? ARC_CYAN : BLOOD_FRESH,
+      emissive: thermal ? EMBER_HOT : electric ? ARC_CYAN : 0x000000,
+      emissiveIntensity: thermal ? 1.6 : electric ? 1.4 : 0,
+      roughness: thermal || electric ? 0.85 : 0.14,
       metalness: 0.05,
-      envMapIntensity: thermal ? 0.5 : 1.35,
+      envMapIntensity: thermal || electric ? 0.5 : 1.35,
       transparent: true,
       opacity: thermal ? 0.88 : 0.92,
       depthWrite: false,
@@ -588,7 +842,7 @@ export class GoreSystem {
     const m = mesh(this.scene, this.poolGeo, mat, pos.x, pos.y, pos.z)
     m.castShadow = m.receiveShadow = false
     if (normal && Math.abs(normal.y) < 0.7) {
-      m.position.addScaledVector(normal, 0.025)
+      m.position.addScaledVector(normal, 0.022)
       m.lookAt(m.position.clone().add(normal))
       m.rotateZ(Math.random() * Math.PI * 2)
     } else {
@@ -597,43 +851,149 @@ export class GoreSystem {
       m.rotation.z = Math.random() * Math.PI * 2
     }
     m.scale.setScalar(0.18)
-    this.pools.push({ mesh: m, age: 0, targetScale, maxAge: 18, mat, thermal })
+    this.pools.push({ mesh: m, age: 0, targetScale, maxAge: 18, mat, thermal, electric })
   }
 
   /**
-   * Attach a visible entry wound / instant-clot patch (or glowing cauterized scorch wound when `thermal` is true!) onto a body mesh.
+   * Attach a weapon-specific PBR composite wound (entry wound + optional through-and-through exit wound +
+   * optional multi-pellet shotgun spread punctures) as a single clean child Group on the struck body part!
+   */
+  attachDetailedWound(parent: T.Object3D, spec: DetailedWoundSpec) {
+    const scale = spec.scale ?? 1
+    const set = getWoundTextureSet(spec.kind)
+    const randomSpin =
+      !spec.localTangent &&
+      spec.kind !== 'bullet_small' &&
+      spec.kind !== 'bullet_exit' &&
+      spec.kind !== 'bullet_heavy' &&
+      spec.kind !== 'buckshot_cqb'
+
+    const woundGroup = new T.Group()
+    woundGroup.position.copy(spec.localPos).addScaledVector(spec.localNormal, 0.009)
+    buildWoundQuaternion(spec.localNormal, woundGroup.quaternion, spec.localTangent, randomSpin)
+
+    const tracks: WoundMatTrack[] = []
+
+    // 1. Primary entry wound mesh
+    const primary = makeWoundMaterial(spec.kind)
+    tracks.push(primary)
+    const entryMesh = new T.Mesh(this.woundGeo, primary.mat)
+    entryMesh.scale.set(scale * set.aspect[0], scale * set.aspect[1], 1)
+    entryMesh.userData.isWoundSubmesh = true
+    woundGroup.add(entryMesh)
+
+    // Precompute inverse transform of woundGroup (in parent-local space) for exit / extra pellet sub-meshes
+    const needsInv = !!(spec.exitKind && spec.exitPos && spec.exitNormal) || !!spec.extraPellets?.length
+    if (needsInv) {
+      woundGroup.updateMatrix()
+      _invGroup.copy(woundGroup.matrix).invert()
+    }
+
+    // 2. Optional through-and-through exit wound on opposite face of body part!
+    let hasExit = false
+    if (spec.exitKind && spec.exitPos && spec.exitNormal) {
+      const exitSet = getWoundTextureSet(spec.exitKind)
+      const exitTrack = makeWoundMaterial(spec.exitKind)
+      tracks.push(exitTrack)
+      const exitMesh = new T.Mesh(this.woundGeo, exitTrack.mat)
+      _localPos.copy(spec.exitPos).addScaledVector(spec.exitNormal, 0.01).applyMatrix4(_invGroup)
+      _localNorm.copy(spec.exitNormal).transformDirection(_invGroup).normalize()
+      // Transform parent's up vector into woundGroup space so exit drips run downward too!
+      const exitSpin = spec.exitKind === 'railgun'
+      exitMesh.position.copy(_localPos)
+      if (exitSpin) {
+        buildWoundQuaternion(_localNorm, exitMesh.quaternion, null, true)
+      } else {
+        _localTan.set(0, 1, 0).transformDirection(_invGroup)
+        // Compute basis with Y along parent's local +Y
+        _basisZ.copy(_localNorm)
+        _basisX.crossVectors(_localTan, _basisZ)
+        if (_basisX.lengthSq() < 1e-5) {
+          _upRef.set(0, 0, 1).transformDirection(_invGroup)
+          _basisX.crossVectors(_upRef, _basisZ)
+        }
+        _basisX.normalize()
+        _basisY.crossVectors(_basisZ, _basisX).normalize()
+        _rotMat.makeBasis(_basisX, _basisY, _basisZ)
+        exitMesh.quaternion.setFromRotationMatrix(_rotMat)
+      }
+      const es = spec.exitScale ?? scale * 1.35
+      exitMesh.scale.set(es * exitSet.aspect[0], es * exitSet.aspect[1], 1)
+      exitMesh.userData.isWoundSubmesh = true
+      woundGroup.add(exitMesh)
+      hasExit = true
+    }
+
+    // 3. Optional extra shotgun spread pellet punctures inside the same wound group!
+    let pelletCount = 1
+    if (spec.extraPellets && spec.extraPellets.length > 0) {
+      const pKind: WoundKind = spec.kind === 'armor_ballistic' ? 'armor_ballistic' : 'buckshot_pellet'
+      const pSet = getWoundTextureSet(pKind)
+      const pScale = spec.kind === 'armor_ballistic' ? 0.56 : 0.58
+      for (const extra of spec.extraPellets) {
+        const pTrack = makeWoundMaterial(pKind)
+        tracks.push(pTrack)
+        const pm = new T.Mesh(this.woundGeo, pTrack.mat)
+        _localPos.copy(extra.localPos).addScaledVector(extra.localNormal, 0.009).applyMatrix4(_invGroup)
+        _localNorm.copy(extra.localNormal).transformDirection(_invGroup).normalize()
+        pm.position.copy(_localPos)
+        buildWoundQuaternion(_localNorm, pm.quaternion, null, true)
+        pm.scale.set(pScale * pSet.aspect[0], pScale * pSet.aspect[1], 1)
+        pm.userData.isWoundSubmesh = true
+        woundGroup.add(pm)
+        pelletCount++
+      }
+    }
+
+    woundGroup.userData.woundKind = spec.kind
+    woundGroup.userData.hasExit = hasExit
+    woundGroup.userData.exitKind = hasExit ? spec.exitKind : undefined
+    woundGroup.userData.pelletCount = pelletCount
+    woundGroup.userData.alignedToTangent = !!spec.localTangent
+
+    parent.add(woundGroup)
+    this.wounds.push({ group: woundGroup, age: 0, seed: Math.random() * 100, tracks })
+
+    // Rising smoke / ember / crackling arc wisp directly off superheated or electrified wounds!
+    if (
+      spec.kind === 'phaser' ||
+      spec.kind === 'saber_slash' ||
+      spec.kind === 'armor_melt' ||
+      spec.kind === 'railgun' ||
+      spec.kind === 'arc_burn'
+    ) {
+      this.addArterialSpurt(
+        woundGroup,
+        new V(0, 0.45, 0.85),
+        spec.kind === 'arc_burn' ? 1.15 : 1.35,
+        0.55,
+        spec.kind === 'arc_burn' || spec.kind === 'railgun',
+        spec.kind === 'phaser' || spec.kind === 'saber_slash' || spec.kind === 'armor_melt',
+        spec.kind === 'railgun',
+      )
+    }
+
+    if (this.wounds.length > MAX_WOUNDS) {
+      const old = this.wounds.shift()!
+      this.disposeWound(old)
+    }
+    return woundGroup
+  }
+
+  /**
+   * Backward-compatible shorthand for simple wounds.
    */
   attachWound(parent: T.Object3D, localPos: Vec, localNormal: Vec, scale = 1, thermal = false) {
-    const mat = new T.MeshStandardMaterial({
-      map: woundTexture,
-      color: thermal ? EMBER_HOT : 0xff2228,
-      emissive: thermal ? EMBER_HOT : 0x000000,
-      emissiveIntensity: thermal ? 1.6 : 0,
-      roughness: thermal ? 0.82 : 0.2,
-      metalness: 0.04,
-      transparent: true,
-      opacity: 0.95,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -3,
+    return this.attachDetailedWound(parent, {
+      kind: thermal ? 'phaser' : 'bullet_small',
+      localPos,
+      localNormal,
+      scale,
     })
-    const m = new T.Mesh(this.woundGeo, mat)
-    m.position.copy(localPos).addScaledVector(localNormal, 0.016)
-    m.lookAt(m.position.clone().add(localNormal))
-    m.rotateZ(Math.random() * Math.PI * 2)
-    m.scale.setScalar(scale)
-    parent.add(m)
-    this.wounds.push({ mesh: m, age: 0, mat, thermal })
-    if (this.wounds.length > 48) {
-      const old = this.wounds.shift()!
-      old.mesh.removeFromParent()
-      old.mat.dispose()
-    }
-    return m
   }
 
   /**
-   * Attach a short pulsing arterial spurt (or seared thermal ember wisp!) directly to a live stump.
+   * Attach a short pulsing arterial spurt (or seared thermal ember / ionized railgun wisp!) directly to a live stump or wound.
    */
   addArterialSpurt(
     target: T.Object3D,
@@ -642,8 +1002,9 @@ export class GoreSystem {
     intensity = 1,
     electric = false,
     thermal = false,
+    railgun = false,
   ) {
-    if (this.spurts.length >= 12) this.spurts.shift()
+    if (this.spurts.length >= 18) this.spurts.shift()
     this.spurts.push({
       target,
       localDir: localDir.clone().normalize(),
@@ -653,7 +1014,13 @@ export class GoreSystem {
       intensity,
       electric,
       thermal,
+      railgun,
     })
+  }
+
+  private disposeWound(w: BodyWound) {
+    w.group.removeFromParent()
+    for (const tr of w.tracks) tr.mat.dispose()
   }
 
   clearWoundsFor(root: T.Object3D) {
@@ -666,9 +1033,16 @@ export class GoreSystem {
       return false
     }
     this.wounds = this.wounds.filter((w) => {
-      if (belongsToRoot(w.mesh.parent)) {
-        w.mesh.removeFromParent()
-        w.mat.dispose()
+      if (belongsToRoot(w.group.parent)) {
+        this.disposeWound(w)
+        return false
+      }
+      return true
+    })
+    this.thermalStumps = this.thermalStumps.filter((ts) => {
+      if (belongsToRoot(ts.mesh)) {
+        if (ts.mesh.userData.defaultMat) ts.mesh.material = ts.mesh.userData.defaultMat
+        ts.mat.dispose()
         return false
       }
       return true
@@ -677,8 +1051,10 @@ export class GoreSystem {
   }
 
   private disposePiece(p: SeveredPiece) {
-    // Limb meshes share immutable cached template geometries, so only detach from the scene.
     this.scene.remove(p.root)
+    if (p.ownedMats) {
+      for (const m of p.ownedMats) m.dispose()
+    }
   }
 
   update(dt: number) {
@@ -852,72 +1228,129 @@ export class GoreSystem {
         this.pools.splice(i, 1)
         continue
       }
-      // Expand rapidly on impact, then darken & dry from glossy wet crimson into matte clotted blood (or cool ember to char!)
+      // Expand rapidly on impact, then darken & dry from glossy wet crimson into matte clotted blood (or cool ember/arc to char!)
       const grow = Math.min(1, p.age * 2.4)
       p.mesh.scale.setScalar(0.18 + (p.targetScale - 0.18) * (1 - (1 - grow) ** 3))
-      const clotT = Math.min(1, p.age / (p.thermal ? 0.9 : 1.4))
-      p.mat.color.copy(p.thermal ? emberCol : freshCol).lerp(p.thermal ? charCol : clotCol, clotT)
-      if (p.thermal) p.mat.emissiveIntensity = Math.max(0, 1.4 * (1 - clotT))
-      else p.mat.roughness = 0.14 + clotT * 0.64
+      const clotT = Math.min(1, p.age / (p.thermal ? 0.95 : p.electric ? 0.85 : 1.4))
+      if (p.thermal) {
+        p.mat.color.copy(emberCol).lerp(charCol, clotT)
+        p.mat.emissiveIntensity = Math.max(0, 1.6 * (1 - clotT) * (1 - clotT))
+      } else if (p.electric) {
+        p.mat.color.copy(arcCol).lerp(charCol, clotT)
+        p.mat.emissiveIntensity = Math.max(0, 1.4 * (1 - clotT) * (0.6 + 0.4 * Math.sin(p.age * 42)))
+      } else {
+        p.mat.color.copy(freshCol).lerp(clotCol, clotT)
+        p.mat.roughness = 0.14 + clotT * 0.64
+      }
       if (p.age > p.maxAge - 2) p.mat.opacity = 0.92 * ((p.maxAge - p.age) / 2)
     }
 
-    // On-body wounds shift from wet fresh blood to matte clot (or glowing molten ember to charred black carbon!)
+    // Update weapon-specific on-body wound cooling: glossy blood clotting, molten thermal/railgun cooling, or flickering Lichtenberg arcs!
     for (const w of this.wounds) {
       w.age += dt
-      const t = Math.min(1, w.age / (w.thermal ? 1.35 : 0.55))
-      w.mat.color.copy(w.thermal ? emberCol : freshCol).lerp(w.thermal ? charCol : clotCol, t)
-      if (w.thermal) w.mat.emissiveIntensity = Math.max(0, 1.6 * (1 - t))
-      else w.mat.roughness = 0.2 + t * 0.62
+      for (const tr of w.tracks) {
+        const c = tr.cooling
+        if (c.mode === 'static') continue
+        const t = Math.min(1, w.age / c.duration)
+        if (c.mode === 'blood') {
+          _colorA.setHex(c.startColor)
+          _colorB.setHex(c.endColor)
+          tr.mat.color.copy(_colorA).lerp(_colorB, t)
+          tr.mat.roughness = c.roughStart + (c.roughEnd - c.roughStart) * t
+        } else {
+          // Thermal / Railgun / Arc cooling curve
+          _colorA.setHex(c.startColor)
+          _colorB.setHex(c.endColor)
+          tr.mat.color.copy(_colorA).lerp(_colorB, Math.min(1, t * 1.15))
+          tr.mat.roughness = c.roughStart + (c.roughEnd - c.roughStart) * t
+          if (c.emissivePeak > 0) {
+            const coolCurve = (1 - t) * (1 - t)
+            if (c.emissiveMid !== undefined) {
+              _colorA.setHex(c.emissiveStart)
+              _colorB.setHex(c.emissiveMid)
+              const shift = c.mode === 'railgun' ? Math.min(1, t * 2.1) : Math.min(1, t * 1.4)
+              tr.mat.emissive.copy(_colorA).lerp(_colorB, shift)
+            }
+            const flick = c.flicker
+              ? 0.52 + 0.48 * Math.abs(Math.sin(w.age * 46 + w.seed) * Math.cos(w.age * 79))
+              : 1
+            tr.mat.emissiveIntensity = Math.max(0, c.emissivePeak * coolCurve * flick)
+          }
+        }
+      }
     }
 
-    // Pulsing arterial stump jets (or rising thermal ember wisps on seared phaser/saber cuts)
+    // Cool molten cauterized stumps & railgun blown-open chest interiors smoothly into blackened char!
+    for (const ts of this.thermalStumps) {
+      if (ts.age >= ts.duration) continue
+      ts.age = Math.min(ts.duration, ts.age + dt)
+      const t = ts.age / ts.duration
+      const cool = (1 - t) * (1 - t)
+      if (ts.mode === 'railgun') {
+        _colorA.setHex(0x0cf2ff)
+        _colorB.setHex(0xff6c12)
+        ts.mat.emissive.copy(_colorA).lerp(_colorB, Math.min(1, t * 2.2))
+        ts.mat.emissiveIntensity = 2.6 * cool
+      } else {
+        _colorA.setHex(0xff9a24)
+        _colorB.setHex(0xc82a08)
+        ts.mat.emissive.copy(_colorA).lerp(_colorB, Math.min(1, t * 1.5))
+        ts.mat.emissiveIntensity = 2.8 * cool
+      }
+      ts.mat.roughness = 0.72 + t * 0.24
+    }
+
+    // Pulsing arterial stump jets (or rising thermal ember / ionized railgun / static arc wisps!)
     for (let i = this.spurts.length - 1; i >= 0; i--) {
       const s = this.spurts[i]
       s.ttl -= dt
-      if (s.ttl <= 0 || !s.target.visible) {
+      if (s.ttl <= 0 || !s.target.visible || !s.target.parent) {
         this.spurts.splice(i, 1)
         continue
       }
       s.timer -= dt
       if (s.timer <= 0) {
-        s.timer = s.thermal ? 0.055 : 0.042
+        s.timer = s.thermal || s.railgun ? 0.065 : s.electric ? 0.08 : 0.042
         const pressure = Math.max(0.25, s.ttl / s.maxTtl)
         s.target.updateWorldMatrix(true, false)
         s.target.getWorldPosition(_spurtPos)
         s.target.getWorldQuaternion(_spurtQuat)
         _spurtDir.copy(s.localDir).applyQuaternion(_spurtQuat).normalize()
-        const count = Math.max(1, Math.round((s.thermal ? 2.2 : 3) * s.intensity * pressure))
+        const count = Math.max(1, Math.round((s.thermal || s.railgun ? 2 : 3) * s.intensity * pressure))
         for (let k = 0; k < count; k++) {
           const vel = _spurtDir
             .clone()
             .add(
               new V(
-                (Math.random() - 0.5) * 0.42,
-                (s.thermal ? 0.65 : 0.28) + Math.random() * 0.35,
-                (Math.random() - 0.5) * 0.42,
+                (Math.random() - 0.5) * 0.45,
+                (s.thermal || s.railgun ? 0.75 : 0.28) + Math.random() * 0.4,
+                (Math.random() - 0.5) * 0.45,
               ),
             )
             .normalize()
-            .multiplyScalar((s.thermal ? 1.6 : 2.4 + Math.random() * 2.8) * pressure)
-          const isSpark = s.thermal || (s.electric && k === 0 && Math.random() < 0.45)
-          const col = s.thermal
+            .multiplyScalar((s.thermal || s.railgun ? 1.45 : 2.4 + Math.random() * 2.8) * pressure)
+          const isSpark = s.thermal || s.railgun || (s.electric && Math.random() < 0.75)
+          const col = s.railgun
             ? k % 2 === 0
-              ? EMBER_HOT
-              : CHAR_DARK
-            : isSpark
               ? ARC_CYAN
-              : pressure < 0.4
-                ? BLOOD_CLOT
-                : k % 2
-                  ? BLOOD_DARK
-                  : BLOOD_FRESH
+              : EMBER_HOT
+            : s.thermal
+              ? k % 2 === 0
+                ? EMBER_HOT
+                : CHAR_DARK
+              : isSpark
+                ? ARC_CYAN
+                : pressure < 0.4
+                  ? BLOOD_CLOT
+                  : k % 2
+                    ? BLOOD_DARK
+                    : BLOOD_FRESH
           this.spawnDrop(
             _spurtPos,
             vel,
             col,
-            (s.thermal ? 0.42 : 0.28) + Math.random() * 0.2,
-            0.018 + pressure * 0.012,
+            (s.thermal || s.railgun ? 0.42 : 0.28) + Math.random() * 0.2,
+            0.017 + pressure * 0.011,
             !isSpark,
             isSpark,
           )
@@ -940,11 +1373,13 @@ export class GoreSystem {
       p.mat.dispose()
     }
     this.pools = []
-    for (const w of this.wounds) {
-      w.mesh.removeFromParent()
-      w.mat.dispose()
-    }
+    for (const w of this.wounds) this.disposeWound(w)
     this.wounds = []
+    for (const ts of this.thermalStumps) {
+      if (ts.mesh.userData.defaultMat) ts.mesh.material = ts.mesh.userData.defaultMat
+      ts.mat.dispose()
+    }
+    this.thermalStumps = []
     this.spurts = []
   }
 }
