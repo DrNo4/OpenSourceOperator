@@ -104,6 +104,7 @@ type SeveredPiece = {
   bleeds: boolean
   thermal?: boolean
   ownedMats?: T.Material[]
+  ownedGeos?: T.BufferGeometry[]
 }
 
 type BloodPool = {
@@ -117,8 +118,12 @@ type BloodPool = {
 }
 
 type WoundMatTrack = {
+  kind: WoundKind
   mat: T.MeshStandardMaterial
   cooling: WoundCoolingSpec
+  meshes: T.Mesh[]
+  owned: boolean
+  done: boolean
 }
 
 type BodyWound = {
@@ -251,8 +256,12 @@ export class GoreSystem {
   private gibMesh: T.InstancedMesh
   private mats = new Map<number, T.MeshStandardMaterial>()
   private limbTemplates = new Map<string, T.Group>()
+  private cooledWoundMats = new Map<WoundKind, T.MeshStandardMaterial>()
+  private cooledStumpMats: Partial<Record<'thermal' | 'railgun', T.MeshStandardMaterial>> = {}
+  private cooledStumpMeshes = new Set<T.Mesh>()
 
   constructor(private scene: T.Scene) {
+    this.woundGeo.userData.shared = true
     this.dropMesh = new T.InstancedMesh(this.cubeGeo, new T.MeshBasicMaterial({ color: 0xffffff }), MAX_DROPS)
     this.dropMesh.castShadow = this.dropMesh.receiveShadow = false
     this.dropMesh.frustumCulled = false
@@ -657,6 +666,50 @@ export class GoreSystem {
     }
   }
 
+  private getCooledWoundMat(kind: WoundKind): T.MeshStandardMaterial {
+    let m = this.cooledWoundMats.get(kind)
+    if (!m) {
+      const set = getWoundTextureSet(kind)
+      const c = set.cooling
+      const isStatic = c.mode === 'static'
+      m = new T.MeshStandardMaterial({
+        map: set.map,
+        normalMap: set.normalMap,
+        normalScale: new T.Vector2(1.25, 1.25),
+        roughnessMap: set.roughnessMap,
+        roughness: isStatic ? c.roughStart : c.roughEnd,
+        metalness: c.metalness,
+        color: isStatic ? c.startColor : c.endColor,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        envMapIntensity: c.mode === 'blood' ? 1.3 : 1.05,
+        transparent: true,
+        opacity: 0.97,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+      })
+      this.cooledWoundMats.set(kind, m)
+    }
+    return m
+  }
+
+  private getCooledStumpMat(mode: 'thermal' | 'railgun'): T.MeshStandardMaterial {
+    let m = this.cooledStumpMats[mode]
+    if (!m) {
+      m = new T.MeshStandardMaterial({
+        color: mode === 'railgun' ? 0x222024 : 0x201815,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.96,
+        metalness: 0.08,
+        envMapIntensity: 0.65,
+      })
+      this.cooledStumpMats[mode] = m
+    }
+    return m
+  }
+
   /**
    * Apply a glowing molten cauterized or ionized material to a severed stump or blown-open chest cavity,
    * cooling smoothly over `worldDt` down to charred carbon tissue!
@@ -664,6 +717,13 @@ export class GoreSystem {
   applyThermalStump(stumpGroup: T.Object3D, mode: 'thermal' | 'railgun' = 'thermal') {
     stumpGroup.traverse((o) => {
       if (!(o instanceof T.Mesh)) return
+      this.cooledStumpMeshes.delete(o)
+      for (let i = this.thermalStumps.length - 1; i >= 0; i--) {
+        if (this.thermalStumps[i].mesh === o) {
+          this.thermalStumps[i].mat.dispose()
+          this.thermalStumps.splice(i, 1)
+        }
+      }
       const mat = new T.MeshStandardMaterial({
         color: mode === 'railgun' ? 0x222024 : 0x201815,
         emissive: mode === 'railgun' ? 0x7ef8ff : 0xff8c1c,
@@ -779,11 +839,19 @@ export class GoreSystem {
     const clone = source.clone(true)
     clone.visible = true
     const ownedMats: T.Material[] = []
+    const ownedGeos: T.BufferGeometry[] = []
     clone.traverse((o) => {
-      if (o instanceof T.Mesh && o.userData.isWoundSubmesh && o.material instanceof T.Material) {
-        const cloned = o.material.clone()
-        o.material = cloned
-        ownedMats.push(cloned)
+      if (!(o instanceof T.Mesh)) return
+      if (o.userData.isWoundSubmesh) {
+        if (!o.userData.sharedWoundMat && o.material instanceof T.Material) {
+          const cloned = o.material.clone()
+          o.material = cloned
+          ownedMats.push(cloned)
+        }
+      } else if (!o.geometry.userData?.shared) {
+        const g = o.geometry.clone()
+        o.geometry = g
+        ownedGeos.push(g)
       }
     })
     const pos = new V()
@@ -813,6 +881,7 @@ export class GoreSystem {
       radius,
       bleeds: false,
       ownedMats: ownedMats.length ? ownedMats : undefined,
+      ownedGeos: ownedGeos.length ? ownedGeos : undefined,
     })
   }
 
@@ -875,11 +944,31 @@ export class GoreSystem {
     const tracks: WoundMatTrack[] = []
 
     // 1. Primary entry wound mesh
-    const primary = makeWoundMaterial(spec.kind)
-    tracks.push(primary)
-    const entryMesh = new T.Mesh(this.woundGeo, primary.mat)
+    let primaryTrack: WoundMatTrack | undefined
+    let entryMat: T.MeshStandardMaterial
+    if (set.cooling.mode === 'static') {
+      entryMat = this.getCooledWoundMat(spec.kind)
+    } else {
+      const primary = makeWoundMaterial(spec.kind)
+      entryMat = primary.mat
+      primaryTrack = {
+        kind: spec.kind,
+        mat: primary.mat,
+        cooling: primary.cooling,
+        meshes: [],
+        owned: true,
+        done: false,
+      }
+      tracks.push(primaryTrack)
+    }
+    const entryMesh = new T.Mesh(this.woundGeo, entryMat)
     entryMesh.scale.set(scale * set.aspect[0], scale * set.aspect[1], 1)
     entryMesh.userData.isWoundSubmesh = true
+    if (set.cooling.mode === 'static') {
+      entryMesh.userData.sharedWoundMat = true
+    } else {
+      primaryTrack!.meshes.push(entryMesh)
+    }
     woundGroup.add(entryMesh)
 
     // Precompute inverse transform of woundGroup (in parent-local space) for exit / extra pellet sub-meshes
@@ -893,9 +982,27 @@ export class GoreSystem {
     let hasExit = false
     if (spec.exitKind && spec.exitPos && spec.exitNormal) {
       const exitSet = getWoundTextureSet(spec.exitKind)
-      const exitTrack = makeWoundMaterial(spec.exitKind)
-      tracks.push(exitTrack)
-      const exitMesh = new T.Mesh(this.woundGeo, exitTrack.mat)
+      let exitMat: T.MeshStandardMaterial
+      let exitTrack: WoundMatTrack | undefined
+      if (exitSet.cooling.mode === 'static') {
+        exitMat = this.getCooledWoundMat(spec.exitKind)
+      } else if (primaryTrack && primaryTrack.kind === spec.exitKind) {
+        exitTrack = primaryTrack
+        exitMat = primaryTrack.mat
+      } else {
+        const made = makeWoundMaterial(spec.exitKind)
+        exitMat = made.mat
+        exitTrack = {
+          kind: spec.exitKind,
+          mat: made.mat,
+          cooling: made.cooling,
+          meshes: [],
+          owned: true,
+          done: false,
+        }
+        tracks.push(exitTrack)
+      }
+      const exitMesh = new T.Mesh(this.woundGeo, exitMat)
       _localPos.copy(spec.exitPos).addScaledVector(spec.exitNormal, 0.01).applyMatrix4(_invGroup)
       _localNorm.copy(spec.exitNormal).transformDirection(_invGroup).normalize()
       // Transform parent's up vector into woundGroup space so exit drips run downward too!
@@ -920,6 +1027,11 @@ export class GoreSystem {
       const es = spec.exitScale ?? scale * 1.35
       exitMesh.scale.set(es * exitSet.aspect[0], es * exitSet.aspect[1], 1)
       exitMesh.userData.isWoundSubmesh = true
+      if (exitSet.cooling.mode === 'static') {
+        exitMesh.userData.sharedWoundMat = true
+      } else {
+        exitTrack!.meshes.push(exitMesh)
+      }
       woundGroup.add(exitMesh)
       hasExit = true
     }
@@ -930,16 +1042,39 @@ export class GoreSystem {
       const pKind: WoundKind = spec.kind === 'armor_ballistic' ? 'armor_ballistic' : 'buckshot_pellet'
       const pSet = getWoundTextureSet(pKind)
       const pScale = spec.kind === 'armor_ballistic' ? 0.56 : 0.58
+      let pelletMat: T.MeshStandardMaterial
+      let pelletTrack: WoundMatTrack | undefined
+      if (pSet.cooling.mode === 'static') {
+        pelletMat = this.getCooledWoundMat(pKind)
+      } else if (primaryTrack && primaryTrack.kind === pKind) {
+        pelletTrack = primaryTrack
+        pelletMat = primaryTrack.mat
+      } else {
+        const made = makeWoundMaterial(pKind)
+        pelletMat = made.mat
+        pelletTrack = {
+          kind: pKind,
+          mat: made.mat,
+          cooling: made.cooling,
+          meshes: [],
+          owned: true,
+          done: false,
+        }
+        tracks.push(pelletTrack)
+      }
       for (const extra of spec.extraPellets) {
-        const pTrack = makeWoundMaterial(pKind)
-        tracks.push(pTrack)
-        const pm = new T.Mesh(this.woundGeo, pTrack.mat)
+        const pm = new T.Mesh(this.woundGeo, pelletMat)
         _localPos.copy(extra.localPos).addScaledVector(extra.localNormal, 0.009).applyMatrix4(_invGroup)
         _localNorm.copy(extra.localNormal).transformDirection(_invGroup).normalize()
         pm.position.copy(_localPos)
         buildWoundQuaternion(_localNorm, pm.quaternion, null, true)
         pm.scale.set(pScale * pSet.aspect[0], pScale * pSet.aspect[1], 1)
         pm.userData.isWoundSubmesh = true
+        if (pSet.cooling.mode === 'static') {
+          pm.userData.sharedWoundMat = true
+        } else {
+          pelletTrack!.meshes.push(pm)
+        }
         woundGroup.add(pm)
         pelletCount++
       }
@@ -1020,7 +1155,12 @@ export class GoreSystem {
 
   private disposeWound(w: BodyWound) {
     w.group.removeFromParent()
-    for (const tr of w.tracks) tr.mat.dispose()
+    for (const tr of w.tracks) {
+      if (tr.owned) {
+        tr.mat.dispose()
+        tr.owned = false
+      }
+    }
   }
 
   clearWoundsFor(root: T.Object3D) {
@@ -1047,6 +1187,12 @@ export class GoreSystem {
       }
       return true
     })
+    for (const m of this.cooledStumpMeshes) {
+      if (belongsToRoot(m)) {
+        if (m.userData.defaultMat) m.material = m.userData.defaultMat
+        this.cooledStumpMeshes.delete(m)
+      }
+    }
     this.spurts = this.spurts.filter((s) => !belongsToRoot(s.target))
   }
 
@@ -1054,6 +1200,9 @@ export class GoreSystem {
     this.scene.remove(p.root)
     if (p.ownedMats) {
       for (const m of p.ownedMats) m.dispose()
+    }
+    if (p.ownedGeos) {
+      for (const g of p.ownedGeos) g.dispose()
     }
   }
 
@@ -1249,9 +1398,27 @@ export class GoreSystem {
     for (const w of this.wounds) {
       w.age += dt
       for (const tr of w.tracks) {
+        if (tr.done) continue
         const c = tr.cooling
-        if (c.mode === 'static') continue
-        const t = Math.min(1, w.age / c.duration)
+        if (c.mode === 'static') {
+          tr.done = true
+          continue
+        }
+        if (w.age >= c.duration) {
+          const cooled = this.getCooledWoundMat(tr.kind)
+          for (const m of tr.meshes) {
+            m.material = cooled
+            m.userData.sharedWoundMat = true
+          }
+          if (tr.owned) {
+            tr.mat.dispose()
+            tr.owned = false
+          }
+          tr.mat = cooled
+          tr.done = true
+          continue
+        }
+        const t = w.age / c.duration
         if (c.mode === 'blood') {
           _colorA.setHex(c.startColor)
           _colorB.setHex(c.endColor)
@@ -1281,9 +1448,16 @@ export class GoreSystem {
     }
 
     // Cool molten cauterized stumps & railgun blown-open chest interiors smoothly into blackened char!
-    for (const ts of this.thermalStumps) {
-      if (ts.age >= ts.duration) continue
+    for (let i = this.thermalStumps.length - 1; i >= 0; i--) {
+      const ts = this.thermalStumps[i]
       ts.age = Math.min(ts.duration, ts.age + dt)
+      if (ts.age >= ts.duration) {
+        ts.mesh.material = this.getCooledStumpMat(ts.mode)
+        ts.mat.dispose()
+        this.cooledStumpMeshes.add(ts.mesh)
+        this.thermalStumps.splice(i, 1)
+        continue
+      }
       const t = ts.age / ts.duration
       const cool = (1 - t) * (1 - t)
       if (ts.mode === 'railgun') {
@@ -1380,6 +1554,10 @@ export class GoreSystem {
       ts.mat.dispose()
     }
     this.thermalStumps = []
+    for (const m of this.cooledStumpMeshes) {
+      if (m.userData.defaultMat) m.material = m.userData.defaultMat
+    }
+    this.cooledStumpMeshes.clear()
     this.spurts = []
   }
 }

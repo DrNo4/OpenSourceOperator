@@ -31,35 +31,53 @@ const steel = metal(0x2f3c46, 0.38, 0.78),
   white = matte(0xe8dec9),
   yellow = polymer(0xeb9f18, 0.46, 0.12)
 
-const concrete = surface(0xd4cdc0, 'stone', 4, 2)
-const cement = surface(0xcec3b0, 'stone', 2, 1)
-const rust = surface(0xd95b1e, 'paint', 1, 1)
-const grey = surface(0x4d5963, 'paint', 1, 1)
 const towerGlass = glass(0x163042, 0.96, 0.04, 2.25)
 const glassGlint = glass(0x456e85, 0.96, 0.03, 2.4)
 const lampGlow = lit(0xfff0cc, 2.2)
 
-const stripes = new T.MeshStandardMaterial({
-  map: texture(512, 64, (c) => {
-    c.fillStyle = '#252420'
-    c.fillRect(0, 0, 512, 64)
-    c.transform(1, 0, -0.65, 1, 0, 0)
-    c.fillStyle = '#efa218'
-    for (let i = 0; i <= 8; i++) c.fillRect(i * 64, 0, 32, 64)
-    // Subtle weathering grit over hazard stripes
-    c.setTransform(1, 0, 0, 1, 0, 0)
-    c.fillStyle = '#1b181426'
-    for (let i = 0; i < 160; i++) {
-      c.fillRect((i * 73) % 512, (i * 29) % 64, 4 + (i % 7), 2 + (i % 3))
+type RangeMaterials = {
+  concrete: T.MeshStandardMaterial
+  cement: T.MeshStandardMaterial
+  rust: T.MeshStandardMaterial
+  grey: T.MeshStandardMaterial
+  stripes: T.MeshStandardMaterial
+}
+
+let _rangeMaterials: RangeMaterials | null = null
+
+function getRangeMaterials(): RangeMaterials {
+  if (!_rangeMaterials) {
+    _rangeMaterials = {
+      concrete: surface(0xd4cdc0, 'stone', 4, 2),
+      cement: surface(0xcec3b0, 'stone', 2, 1),
+      rust: surface(0xd95b1e, 'paint', 1, 1),
+      grey: surface(0x4d5963, 'paint', 1, 1),
+      stripes: new T.MeshStandardMaterial({
+        map: texture(512, 64, (c) => {
+          c.fillStyle = '#252420'
+          c.fillRect(0, 0, 512, 64)
+          c.transform(1, 0, -0.65, 1, 0, 0)
+          c.fillStyle = '#efa218'
+          for (let i = 0; i <= 8; i++) c.fillRect(i * 64, 0, 32, 64)
+          // Subtle weathering grit over hazard stripes
+          c.setTransform(1, 0, 0, 1, 0, 0)
+          c.fillStyle = '#1b181426'
+          for (let i = 0; i < 160; i++) {
+            c.fillRect((i * 73) % 512, (i * 29) % 64, 4 + (i % 7), 2 + (i % 3))
+          }
+        }),
+        roughness: 0.64,
+        metalness: 0.12,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      }),
     }
-  }),
-  roughness: 0.64,
-  metalness: 0.12,
-  polygonOffset: true,
-  polygonOffsetFactor: -1,
-})
+  }
+  return _rangeMaterials
+}
 
 export function range(scene: T.Scene, world: R.World) {
+  const { concrete, cement, rust, grey, stripes } = getRangeMaterials()
   const g = group(scene)
   const rng = random(541)
   const beacons: T.MeshBasicMaterial[] = []
@@ -296,6 +314,7 @@ export function range(scene: T.Scene, world: R.World) {
 }
 
 export function propModel(barrel: boolean) {
+  const { rust, grey } = getRangeMaterials()
   const p = new T.Group()
   if (barrel) {
     cylinder(p, rust, 0, 0, 0, 0.362, 1.04, 20)

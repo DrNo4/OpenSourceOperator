@@ -30,8 +30,8 @@ function crackle(rng: Rng, power = 3.2): number {
 
 /** Asymmetric soft-saturation / acoustic overpressure waveshaper */
 function softClip(x: number, drive = 1, bias = 0): number {
-  const y = x * drive + bias
-  return Math.tanh(y) - Math.tanh(bias)
+  if (bias === 0) return Math.tanh(x * drive)
+  return Math.tanh(x * drive + bias) - Math.tanh(bias)
 }
 
 /**
@@ -3012,6 +3012,22 @@ function makeWarmNoise(rng: Rng) {
   }
 }
 
+const TANH_0035 = Math.tanh(0.035)
+const SABER_COS_A2 = Math.cos(0.3)
+const SABER_SIN_A2 = Math.sin(0.3)
+const SABER_COS_A3 = Math.cos(0.85)
+const SABER_SIN_A3 = Math.sin(0.85)
+const SABER_COS_A4 = Math.cos(1.45)
+const SABER_SIN_A4 = Math.sin(1.45)
+const SABER_COS_A5 = Math.cos(2.05)
+const SABER_SIN_A5 = Math.sin(2.05)
+const SABER_COS_B2 = Math.cos(1.15)
+const SABER_SIN_B2 = Math.sin(1.15)
+const SABER_COS_B3 = Math.cos(2.15)
+const SABER_SIN_B3 = Math.sin(2.15)
+const SABER_COS_B4 = Math.cos(0.5)
+const SABER_SIN_B4 = Math.sin(0.5)
+
 /**
  * Core Ben Burtt–inspired Solaris plasma projector-motor + CRT electromagnetic tube harmonic voice.
  * Interlocks two slightly detuned motor fundamentals with warm, velvety vintage-mic harmonic rolloff —
@@ -3026,17 +3042,37 @@ function saberCoreVoice(
   brightness = 1,
   subAmt = 0.14,
 ): number {
-  const a1 = Math.sin(phA)
-  const a2 = Math.sin(phA * 2.0 + 0.3)
-  const a3 = Math.sin(phA * 3.0 + 0.85)
-  const a4 = Math.sin(phA * 4.0 + 1.45)
-  const a5 = Math.sin(phA * 5.0 + 2.05)
+  const sa1 = Math.sin(phA)
+  const ca1 = Math.cos(phA)
+  const sa2 = 2 * sa1 * ca1
+  const ca2 = ca1 * ca1 - sa1 * sa1
+  const sa3 = sa2 * ca1 + ca2 * sa1
+  const ca3 = ca2 * ca1 - sa2 * sa1
+  const sa4 = 2 * sa2 * ca2
+  const ca4 = ca2 * ca2 - sa2 * sa2
+  const sa5 = sa4 * ca1 + ca4 * sa1
+  const ca5 = ca4 * ca1 - sa4 * sa1
+
+  const a1 = sa1
+  const a2 = sa2 * SABER_COS_A2 + ca2 * SABER_SIN_A2
+  const a3 = sa3 * SABER_COS_A3 + ca3 * SABER_SIN_A3
+  const a4 = sa4 * SABER_COS_A4 + ca4 * SABER_SIN_A4
+  const a5 = sa5 * SABER_COS_A5 + ca5 * SABER_SIN_A5
 
   // Secondary slightly detuned projector motor + CRT tube magnetic coil hum
-  const b1 = Math.sin(phB)
-  const b2 = Math.sin(phB * 2.0 + 1.15)
-  const b3 = Math.sin(phB * 3.0 + 2.15)
-  const b4 = Math.sin(phB * 4.0 + 0.5)
+  const sb1 = Math.sin(phB)
+  const cb1 = Math.cos(phB)
+  const sb2 = 2 * sb1 * cb1
+  const cb2 = cb1 * cb1 - sb1 * sb1
+  const sb3 = sb2 * cb1 + cb2 * sb1
+  const cb3 = cb2 * cb1 - sb2 * sb1
+  const sb4 = 2 * sb2 * cb2
+  const cb4 = cb2 * cb2 - sb2 * sb2
+
+  const b1 = sb1
+  const b2 = sb2 * SABER_COS_B2 + cb2 * SABER_SIN_B2
+  const b3 = sb3 * SABER_COS_B3 + cb3 * SABER_SIN_B3
+  const b4 = sb4 * SABER_COS_B4 + cb4 * SABER_SIN_B4
   const sub = Math.sin(phSub)
 
   const body =
@@ -3046,7 +3082,7 @@ function saberCoreVoice(
     (a3 * 0.17 + b3 * 0.14) * (0.76 + 0.24 * brightness) +
     (a4 * 0.085 + b4 * 0.065 + a5 * 0.048) * brightness
 
-  return softClip(body * flutter, drive, 0.035)
+  return Math.tanh(body * flutter * drive + 0.035) - TANH_0035
 }
 
 /**
@@ -4578,6 +4614,8 @@ export function buildDesertAmbienceBuffer(ctx: BaseAudioContext): AudioBuffer {
   return buf
 }
 
+export type SaberHumLayer = 'idle' | 'swingLow' | 'swingHigh' | 'sizzle'
+
 export type SaberHumBank = {
   idle: AudioBuffer
   swingLow: AudioBuffer
@@ -4585,158 +4623,170 @@ export type SaberHumBank = {
   sizzle: AudioBuffer
 }
 
-/**
- * Generate seamless, zero-click true-stereo SmoothSwing Solaris Lightsaber continuous loop buffers:
- * - `idle`: Dual-interlocking 35mm projector-motor + CRT tube magnetic hum (92.5 Hz & 94.1 Hz organic swirl)
- * - `swingLow`: Warm, deep, resonant Doppler body pair (87.5 Hz & 89.2 Hz) driven by live blade motion
- * - `swingHigh`: Bright, aggressive harmonic Doppler edge pair (110 Hz & 112.1 Hz) crossfaded with swingLow
- * - `sizzle`: Stereo ionized plasma corona shimmer & micro-crackle bed
- */
-export function buildSaberHumBuffers(ctx: BaseAudioContext): SaberHumBank {
-  const sr = ctx.sampleRate
+function makeSaberHarmonicLoop(
+  ctx: BaseAudioContext,
+  sr: number,
+  durSec: number,
+  fAHz: number,
+  fBHz: number,
+  flutterHz: number,
+  flutterDepth: number,
+  drive: number,
+  bright: number,
+  subAmt: number,
+  bodyHz: number,
+  throatHz: number,
+  edgeHz: number,
+  seed: number,
+  targetPeak: number,
+): AudioBuffer {
+  const len = Math.floor(sr * durSec)
+  const actualDur = len / sr
+  const preRoll = Math.floor(sr * 0.3)
+  const xfade = Math.floor(sr * 0.24)
+  const buf = ctx.createBuffer(2, len, sr)
+  const rng = makeRng(seed)
 
-  const makeHarmonicLoop = (
-    durSec: number,
-    fAHz: number,
-    fBHz: number,
-    flutterHz: number,
-    flutterDepth: number,
-    drive: number,
-    bright: number,
-    subAmt: number,
-    bodyHz: number,
-    throatHz: number,
-    edgeHz: number,
-    seed: number,
-    targetPeak: number,
-  ): AudioBuffer => {
-    const len = Math.floor(sr * durSec)
-    const actualDur = len / sr
-    const preRoll = Math.floor(sr * 0.3)
-    const xfade = Math.floor(sr * 0.24)
-    const buf = ctx.createBuffer(2, len, sr)
-    const rng = makeRng(seed)
+  // Snap every oscillator frequency to an exact integer number of cycles over `actualDur` for 0-click looping!
+  const snap = (hz: number) => Math.max(1, Math.round(hz * actualDur)) / actualDur
+  const fA = snap(fAHz)
+  const fB = snap(fBHz)
+  const fSub = snap(fAHz * 0.5)
+  const fFlut = snap(flutterHz)
+  const fBreath = snap(0.625)
 
-    // Snap every oscillator frequency to an exact integer number of cycles over `actualDur` for 0-click looping!
-    const snap = (hz: number) => Math.max(1, Math.round(hz * actualDur)) / actualDur
-    const fA = snap(fAHz)
-    const fB = snap(fBHz)
-    const fSub = snap(fAHz * 0.5)
-    const fFlut = snap(flutterHz)
-    const fBreath = snap(0.625)
+  for (let ch = 0; ch < 2; ch++) {
+    const raw = new Float32Array(len + xfade)
+    const svfBody = new SVF()
+    const svfThroat = new SVF()
+    const svfEdge = new SVF()
+    const svfAir = new SVF()
+    const chPhase = ch === 0 ? 0 : 0.22
+    const chThroatOff = ch === 0 ? -12 : 12
 
-    for (let ch = 0; ch < 2; ch++) {
-      const raw = new Float32Array(len + xfade)
-      const svfBody = new SVF()
-      const svfThroat = new SVF()
-      const svfEdge = new SVF()
-      const svfAir = new SVF()
-      const chPhase = ch === 0 ? 0 : 0.22
-      const chThroatOff = ch === 0 ? -12 : 12
+    // Pre-roll filters for 0.3s so steady-state SVF memory matches exact periodic boundary (zero click!)
+    for (let i = -preRoll; i < len + xfade; i++) {
+      const t = i / sr
+      const phA = 2 * Math.PI * fA * t + chPhase * 0.32
+      const phB = 2 * Math.PI * fB * t - chPhase * 0.48
+      const phSub = 2 * Math.PI * fSub * t
+      const breath = 0.95 + 0.05 * Math.sin(2 * Math.PI * fBreath * t + chPhase)
+      const flutter =
+        (1 - flutterDepth + flutterDepth * Math.sin(2 * Math.PI * fFlut * t + chPhase * 0.35)) * breath
+      const core = saberCoreVoice(phA, phB, phSub, drive, flutter, bright, subAmt)
 
-      // Pre-roll filters for 0.3s so steady-state SVF memory matches exact periodic boundary (zero click!)
-      for (let i = -preRoll; i < len + xfade; i++) {
-        const t = i / sr
-        const phA = 2 * Math.PI * fA * t + chPhase * 0.32
-        const phB = 2 * Math.PI * fB * t - chPhase * 0.48
-        const phSub = 2 * Math.PI * fSub * t
-        const breath = 0.95 + 0.05 * Math.sin(2 * Math.PI * fBreath * t + chPhase)
-        const flutter =
-          (1 - flutterDepth + flutterDepth * Math.sin(2 * Math.PI * fFlut * t + chPhase * 0.35)) * breath
-        const core = saberCoreVoice(phA, phB, phSub, drive, flutter, bright, subAmt)
+      const bOut = svfBody.process(core, bodyHz, 1.08, sr, 'lp')
+      const tOut = svfThroat.process(core, throatHz + chThroatOff, 1.45, sr, 'bp')
+      const eOut = svfEdge.process(core, edgeHz - chThroatOff * 1.4, 1.25, sr, 'bp')
+      const ion = svfAir.process(white(rng) * 0.55 + crackle(rng, 2.7) * 0.72, edgeHz * 2.1, 0.95, sr, 'bp')
+      const sample = bOut * 0.68 + tOut * 0.4 + eOut * 0.22 * bright + ion * 0.055 * bright
+      if (i >= 0) raw[i] = sample
+    }
 
-        const bOut = svfBody.process(core, bodyHz, 1.08, sr, 'lp')
-        const tOut = svfThroat.process(core, throatHz + chThroatOff, 1.45, sr, 'bp')
-        const eOut = svfEdge.process(core, edgeHz - chThroatOff * 1.4, 1.25, sr, 'bp')
-        const ion = svfAir.process(white(rng) * 0.55 + crackle(rng, 2.7) * 0.72, edgeHz * 2.1, 0.95, sr, 'bp')
-        const sample = bOut * 0.68 + tOut * 0.4 + eOut * 0.22 * bright + ion * 0.055 * bright
-        if (i >= 0) raw[i] = sample
-      }
-
-      const out = buf.getChannelData(ch)
-      for (let i = 0; i < len; i++) {
-        if (i < xfade) {
-          const a = i / xfade
-          out[i] = raw[i] * Math.sqrt(a) + raw[len + i] * Math.sqrt(1 - a)
-        } else {
-          out[i] = raw[i]
-        }
-      }
-
-      // Exact zero-transient DC mean removal + clean normalization (keeps wrap boundary 100% click-free!)
-      let mean = 0
-      for (let i = 0; i < len; i++) mean += out[i]
-      mean /= len
-      let peak = 0
-      for (let i = 0; i < len; i++) {
-        const y = out[i] - mean
-        out[i] = y
-        if (Math.abs(y) > peak) peak = Math.abs(y)
-      }
-      if (peak > 1e-6) {
-        const s = targetPeak / peak
-        for (let i = 0; i < len; i++) out[i] *= s
-      }
-      // 8-sample smooth wrap bridge guarantees zero click discontinuity at loop boundary
-      const seam = 0.5 * (out[0] + out[len - 1])
-      for (let k = 0; k < 4; k++) {
-        const w = k / 4
-        out[k] = seam * (1 - w) + out[k] * w
-        out[len - 1 - k] = seam * (1 - w) + out[len - 1 - k] * w
+    const out = buf.getChannelData(ch)
+    for (let i = 0; i < len; i++) {
+      if (i < xfade) {
+        const a = i / xfade
+        out[i] = raw[i] * Math.sqrt(a) + raw[len + i] * Math.sqrt(1 - a)
+      } else {
+        out[i] = raw[i]
       }
     }
-    return buf
+
+    // Exact zero-transient DC mean removal + clean normalization (keeps wrap boundary 100% click-free!)
+    let mean = 0
+    for (let i = 0; i < len; i++) mean += out[i]
+    mean /= len
+    let peak = 0
+    for (let i = 0; i < len; i++) {
+      const y = out[i] - mean
+      out[i] = y
+      if (Math.abs(y) > peak) peak = Math.abs(y)
+    }
+    if (peak > 1e-6) {
+      const s = targetPeak / peak
+      for (let i = 0; i < len; i++) out[i] *= s
+    }
+    // 8-sample smooth wrap bridge guarantees zero click discontinuity at loop boundary
+    const seam = 0.5 * (out[0] + out[len - 1])
+    for (let k = 0; k < 4; k++) {
+      const w = k / 4
+      out[k] = seam * (1 - w) + out[k] * w
+      out[len - 1 - k] = seam * (1 - w) + out[len - 1 - k] * w
+    }
+  }
+  return buf
+}
+
+/**
+ * Generate a single seamless, zero-click true-stereo SmoothSwing Solaris Lightsaber continuous loop layer.
+ * Mutually-prime long cycle lengths (4.7s / 3.7s / 3.1s / 4.3s) ensure layered plasma hum never repeats.
+ */
+export function buildSaberHumLayer(ctx: BaseAudioContext, layer: SaberHumLayer): AudioBuffer {
+  const sr = ctx.sampleRate
+
+  if (layer === 'idle') {
+    // 1. Ultra-silky, warm cinema projector-motor + magnetic hum (108.0 Hz & 109.5 Hz organic drift!)
+    return makeSaberHarmonicLoop(
+      ctx,
+      sr,
+      4.7,
+      108.0,
+      109.5,
+      26.5,
+      0.048,
+      1.14,
+      0.84,
+      0.12,
+      270,
+      350,
+      700,
+      0x5ab101,
+      0.8,
+    )
   }
 
-  // Mutually-prime long cycle lengths (4.7s / 3.7s / 3.1s / 4.3s) so layered plasma hum NEVER repeats!
-  // 1. Ultra-silky, warm cinema projector-motor + magnetic hum (108.0 Hz & 109.5 Hz organic drift!)
-  const idle = makeHarmonicLoop(
-    4.7,
-    108.0,
-    109.5,
-    26.5,
-    0.048,
-    1.14,
-    0.84,
-    0.12,
-    270,
-    350,
-    700,
-    0x5ab101,
-    0.8,
-  )
-  // 2. SmoothSwing Pair A (Velvety warm resonant Doppler body)
-  const swingLow = makeHarmonicLoop(
-    3.7,
-    102.0,
-    103.7,
-    30.0,
-    0.068,
-    1.28,
-    1.02,
-    0.15,
-    380,
-    340,
-    650,
-    0x5ab102,
-    0.84,
-  )
-  // 3. SmoothSwing Pair B (Luminous, airy high-harmonic Doppler edge)
-  const swingHigh = makeHarmonicLoop(
-    3.1,
-    124.0,
-    126.1,
-    34.0,
-    0.072,
-    1.24,
-    1.28,
-    0.1,
-    500,
-    580,
-    1020,
-    0x5ab103,
-    0.84,
-  )
+  if (layer === 'swingLow') {
+    // 2. SmoothSwing Pair A (Velvety warm resonant Doppler body)
+    return makeSaberHarmonicLoop(
+      ctx,
+      sr,
+      3.7,
+      102.0,
+      103.7,
+      30.0,
+      0.068,
+      1.28,
+      1.02,
+      0.15,
+      380,
+      340,
+      650,
+      0x5ab102,
+      0.84,
+    )
+  }
+
+  if (layer === 'swingHigh') {
+    // 3. SmoothSwing Pair B (Luminous, airy high-harmonic Doppler edge)
+    return makeSaberHarmonicLoop(
+      ctx,
+      sr,
+      3.1,
+      124.0,
+      126.1,
+      34.0,
+      0.072,
+      1.24,
+      1.28,
+      0.1,
+      500,
+      580,
+      1020,
+      0x5ab103,
+      0.84,
+    )
+  }
 
   // 4. Long seamless stereo warm ionized plasma corona shimmer bed (zero shrill white static!)
   const sDur = 4.3
@@ -4781,5 +4831,21 @@ export function buildSaberHumBuffers(ctx: BaseAudioContext): SaberHumBank {
     }
   }
 
-  return { idle, swingLow, swingHigh, sizzle }
+  return sizzle
+}
+
+/**
+ * Generate seamless, zero-click true-stereo SmoothSwing Solaris Lightsaber continuous loop buffers:
+ * - `idle`: Dual-interlocking 35mm projector-motor + CRT tube magnetic hum (92.5 Hz & 94.1 Hz organic swirl)
+ * - `swingLow`: Warm, deep, resonant Doppler body pair (87.5 Hz & 89.2 Hz) driven by live blade motion
+ * - `swingHigh`: Bright, aggressive harmonic Doppler edge pair (110 Hz & 112.1 Hz) crossfaded with swingLow
+ * - `sizzle`: Stereo ionized plasma corona shimmer & micro-crackle bed
+ */
+export function buildSaberHumBuffers(ctx: BaseAudioContext): SaberHumBank {
+  return {
+    idle: buildSaberHumLayer(ctx, 'idle'),
+    swingLow: buildSaberHumLayer(ctx, 'swingLow'),
+    swingHigh: buildSaberHumLayer(ctx, 'swingHigh'),
+    sizzle: buildSaberHumLayer(ctx, 'sizzle'),
+  }
 }

@@ -80,6 +80,10 @@ type HingeMotor = {
   kind: 'knee' | 'elbow'
   baseDamping: number
   targetAngle: number
+  motorMode: 'none' | 'vel' | 'pos'
+  motorArg0: number
+  motorArg1: number
+  motorArg2: number
 }
 
 export type RagdollDeathImpulse = {
@@ -120,6 +124,9 @@ const _scale = new V()
 const _pPos = new V()
 const _pQuat = new T.Quaternion()
 const _pInvQuat = new T.Quaternion()
+const _chestPos = new V()
+const _chestQuat = new T.Quaternion()
+const _chestInvQuat = new T.Quaternion()
 const _cPos = new V()
 const _cQuat = new T.Quaternion()
 const _relQuat = new T.Quaternion()
@@ -209,9 +216,13 @@ export class Ragdoll {
   private spasmTimer = 0
   private spasmPhase = Math.random() * Math.PI * 2
   private externalImpulseGuard = 0
+  private lastLinExtra = NaN
+  private lastAngExtra = NaN
+  private armsPendingPromote = 0
   age = 0
   settled = false
   poolSpawned = false
+  public sleepSynced = false
 
   constructor(
     private world: R.World,
@@ -265,6 +276,7 @@ export class Ragdoll {
         isArm,
         armPromoted: !isArm,
       })
+      if (isArm) this.armsPendingPromote++
       return body
     }
 
@@ -312,7 +324,16 @@ export class Ragdoll {
       j.configureMotorModel(R.MotorModel.AccelerationBased)
       j.configureMotorVelocity(0, baseDamping)
       this.joints.set(key, j)
-      this.hinges.push({ joint: j, kind, baseDamping, targetAngle })
+      this.hinges.push({
+        joint: j,
+        kind,
+        baseDamping,
+        targetAngle,
+        motorMode: 'vel',
+        motorArg0: 0,
+        motorArg1: baseDamping,
+        motorArg2: NaN,
+      })
     }
 
     // 1. Pelvis & Chest (always present — rounded colliders + rear tactical pack for authentic body roll!)
@@ -916,7 +937,16 @@ export class Ragdoll {
     this.settleAccum = 0
     this.sleepBlend = 0
     this.groundAbsorb = 0
+    this.sleepSynced = false
     this.externalImpulseGuard = 2
+    this.lastLinExtra = 0
+    this.lastAngExtra = 0
+    for (const h of this.hinges) {
+      h.motorMode = 'none'
+      h.motorArg0 = NaN
+      h.motorArg1 = NaN
+      h.motorArg2 = NaN
+    }
     for (const bone of this.bones.values()) {
       bone.body.setLinearDamping(bone.baseLinearDamp)
       bone.body.setAngularDamping(bone.baseAngularDamp)
@@ -1051,6 +1081,7 @@ export class Ragdoll {
     const removeBone = (id: BoneId) => {
       const b = this.bones.get(id)
       if (!b) return
+      if (!b.armPromoted) this.armsPendingPromote = Math.max(0, this.armsPendingPromote - 1)
       this.world.removeRigidBody(b.body)
       this.bones.delete(id)
     }
@@ -1086,11 +1117,36 @@ export class Ragdoll {
   }
 
   /**
+   * True once this ragdoll has fully settled, finished all damping/tone/arm-promotion ramps,
+   * and every remaining Rapier bone body is sleeping (zero WASM vector allocations).
+   */
+  public isAsleep(): boolean {
+    if (
+      this.destroyed ||
+      !this.settled ||
+      this.sleepBlend < 1 ||
+      this.groundAbsorb < 1 ||
+      this.muscleTone > 0 ||
+      this.spasmTimer > 0
+    ) {
+      return false
+    }
+    for (const bone of this.bones.values()) {
+      if (!bone.body.isSleeping()) return false
+    }
+    return true
+  }
+
+  /**
    * Save pre-step bone transforms & velocities for smooth high-Hz interpolation and exact post-step
    * 3D collision impact detection. Call right before `world.step()`.
    */
   capturePrevious() {
     if (this.destroyed) return
+    if (this.sleepSynced) {
+      if (this.isAsleep()) return
+      this.sleepSynced = false
+    }
     for (const bone of this.bones.values()) {
       const t = bone.body.translation()
       const r = bone.body.rotation()
@@ -1191,6 +1247,9 @@ export class Ragdoll {
     this.headThudCd = Math.max(0, this.headThudCd - worldDt)
     this.limbThudCd = Math.max(0, this.limbThudCd - worldDt)
 
+    if (this.isAsleep()) return 0
+    this.sleepSynced = false
+
     // Decay active dying muscle tone smoothly in worldDt (dramatic slow-motion collapse in Bullet Time!)
     const electricSpasm = this.spasmTimer > 0
     if (electricSpasm) {
@@ -1206,31 +1265,66 @@ export class Ragdoll {
     }
 
     // Update revolute knee/elbow motors: brief dying posture resistance -> viscous tendon friction -> quiet settle
+    // Dirty-gated: calling configureMotor* every tick in Rapier 0.19.3 keeps the island permanently awake!
     for (const h of this.hinges) {
       if (!h.joint.isValid()) continue
       const settleDamp = h.baseDamping + this.sleepBlend * 5.0
       if (electricSpasm) {
         const tgt = h.kind === 'elbow' ? -0.78 : 0.35
-        h.joint.configureMotorPosition(tgt, 28, 6.5)
+        if (
+          h.motorMode !== 'pos' ||
+          !(Math.abs(tgt - h.motorArg0) <= 1e-4) ||
+          !(Math.abs(28 - h.motorArg1) <= 1e-4) ||
+          !(Math.abs(6.5 - h.motorArg2) <= 1e-4)
+        ) {
+          h.joint.configureMotorPosition(tgt, 28, 6.5)
+          h.motorMode = 'pos'
+          h.motorArg0 = tgt
+          h.motorArg1 = 28
+          h.motorArg2 = 6.5
+        }
       } else if (this.muscleTone > 0.06 && h.kind === 'elbow') {
         // Subtle dying arm curl before relaxing flat onto the sand!
-        h.joint.configureMotorPosition(
-          h.targetAngle,
-          this.muscleTone * 14,
-          settleDamp + this.muscleTone * 2.5,
-        )
+        const stiff = this.muscleTone * 14
+        const damp = settleDamp + this.muscleTone * 2.5
+        if (
+          h.motorMode !== 'pos' ||
+          !(Math.abs(h.targetAngle - h.motorArg0) <= 1e-4) ||
+          !(Math.abs(stiff - h.motorArg1) <= 1e-4) ||
+          !(Math.abs(damp - h.motorArg2) <= 1e-4)
+        ) {
+          h.joint.configureMotorPosition(h.targetAngle, stiff, damp)
+          h.motorMode = 'pos'
+          h.motorArg0 = h.targetAngle
+          h.motorArg1 = stiff
+          h.motorArg2 = damp
+        }
       } else {
-        h.joint.configureMotorVelocity(0, settleDamp + this.muscleTone * 2.0)
+        const damp = settleDamp + this.muscleTone * 2.0
+        if (
+          h.motorMode !== 'vel' ||
+          !(Math.abs(h.motorArg0) <= 1e-4) ||
+          !(Math.abs(damp - h.motorArg1) <= 1e-4)
+        ) {
+          h.joint.configureMotorVelocity(0, damp)
+          h.motorMode = 'vel'
+          h.motorArg0 = 0
+          h.motorArg1 = damp
+          h.motorArg2 = NaN
+        }
       }
     }
 
-    // Read TRUE post-solver chest/pelvis velocities BEFORE applying pre-step joint constraint kicks!
+    // Read TRUE post-solver velocities BEFORE applying pre-step joint constraint kicks!
     const chest = this.bones.get('chest')
     const pelvis = this.bones.get('pelvis')
     let cLinSq = 0
     let cAngSq = 0
     let cVy = 0
     let pLinSq = 0
+    let maxLinSq = 0
+    let maxAngSq = 0
+    const checkSleepVel = this.settled && this.sleepBlend < 1 && this.age > 0.55
     if (chest) {
       const cv = chest.body.linvel()
       const cw = chest.body.angvel()
@@ -1241,11 +1335,21 @@ export class Ragdoll {
         const pv = pelvis.body.linvel()
         pLinSq = pv.x * pv.x + pv.y * pv.y + pv.z * pv.z
       }
+      if (checkSleepVel) {
+        for (const bone of this.bones.values()) {
+          const v = bone.body.linvel()
+          const w = bone.body.angvel()
+          const lsq = v.x * v.x + v.y * v.y + v.z * v.z
+          const asq = w.x * w.x + w.y * w.y + w.z * w.z
+          if (lsq > maxLinSq) maxLinSq = lsq
+          if (asq > maxAngSq) maxAngSq = asq
+        }
+      }
     }
 
     // Promote arm colliders to collide with chest/legs/other ragdolls ONLY once genuinely clear of the chest
     // envelope (never force-promote while overlapping under a fallen torso, eliminating delayed self-collision pops!)
-    if (this.age >= 0.14 && chest) {
+    if (this.armsPendingPromote > 0 && this.age >= 0.14 && chest) {
       const ct = chest.body.translation()
       for (const bone of this.bones.values()) {
         if (bone.armPromoted) continue
@@ -1255,6 +1359,7 @@ export class Ragdoll {
         const dz = bt.z - ct.z
         if (dx * dx + dy * dy + dz * dz > 0.34 * 0.34) {
           bone.armPromoted = true
+          this.armsPendingPromote--
           for (const col of bone.colliders) {
             col.setCollisionGroups(RAGDOLL_ARM_ACTIVE_GROUPS)
             col.setSolverGroups(RAGDOLL_ARM_ACTIVE_GROUPS)
@@ -1360,9 +1465,10 @@ export class Ragdoll {
           // Kill ONLY outward relative angular velocity (perfect inelastic stop, zero bounce/jitter!)
           const outVel = _relAngVel.dot(_errWorld)
           const cancelOut = outVel > 0 ? outVel * 0.92 : 0
-          // Small 0.035 rad (~2 deg) Baumgarte slop eliminates floor-contact vs joint-limit fighting so corpses sleep dead-still!
+          // Small 0.035 rad (~2 deg) Baumgarte slop eliminates floor-contact vs joint-limit fighting;
+          // fade active spring out as sleepBlend -> 1 so resting limbs never fight floor contacts & block Rapier sleep.
           const penSlop = Math.max(0, eAng - 0.035)
-          const restoreVel = Math.min(7.5, penSlop * lim.stiffness * 0.42)
+          const restoreVel = Math.min(7.5, penSlop * lim.stiffness * 0.42) * (1 - this.sleepBlend)
           const totalLimCorr = cancelOut + restoreVel
           corrX -= _errWorld.x * totalLimCorr
           corrY -= _errWorld.y * totalLimCorr
@@ -1442,59 +1548,79 @@ export class Ragdoll {
           this.settled = false
           this.sleepBlend = 0
           this.groundAbsorb = 0
-          for (const b of this.bones.values()) {
-            b.body.setLinearDamping(b.baseLinearDamp)
-            b.body.setAngularDamping(b.baseAngularDamp)
+          if (this.lastLinExtra !== 0 || this.lastAngExtra !== 0) {
+            this.lastLinExtra = 0
+            this.lastAngExtra = 0
+            for (const b of this.bones.values()) {
+              b.body.setLinearDamping(b.baseLinearDamp)
+              b.body.setAngularDamping(b.baseAngularDamp)
+            }
           }
         }
       }
 
       // Smooth anti-twitch sleep-assist damping once settled so corpses rest dead-still without floor micro-jitter
-      if (this.settled && this.age > 0.55) {
-        let maxLinSq = 0
-        let maxAngSq = 0
-        for (const bone of this.bones.values()) {
-          const v = bone.body.linvel()
-          const w = bone.body.angvel()
-          const lsq = v.x * v.x + v.y * v.y + v.z * v.z
-          const asq = w.x * w.x + w.y * w.y + w.z * w.z
-          if (lsq > maxLinSq) maxLinSq = lsq
-          if (asq > maxAngSq) maxAngSq = asq
-        }
-        if (maxLinSq < 0.45 && maxAngSq < 2.4) {
-          this.sleepBlend = Math.min(1, this.sleepBlend + worldDt * 2.8)
-        }
+      if (checkSleepVel && this.settled && maxLinSq < 0.45 && maxAngSq < 2.4) {
+        this.sleepBlend = Math.min(1, this.sleepBlend + worldDt * 2.8)
       }
 
       if (this.groundAbsorb > 0.01 || this.sleepBlend > 0.01) {
         const linExtra = this.groundAbsorb * 0.42 + this.sleepBlend * 2.5
         const angExtra = this.groundAbsorb * 1.15 + this.sleepBlend * 4.2
-        for (const bone of this.bones.values()) {
-          bone.body.setLinearDamping(bone.baseLinearDamp + linExtra)
-          bone.body.setAngularDamping(bone.baseAngularDamp + angExtra)
+        if (
+          !(Math.abs(linExtra - this.lastLinExtra) <= 1e-4) ||
+          !(Math.abs(angExtra - this.lastAngExtra) <= 1e-4)
+        ) {
+          this.lastLinExtra = linExtra
+          this.lastAngExtra = angExtra
+          for (const bone of this.bones.values()) {
+            bone.body.setLinearDamping(bone.baseLinearDamp + linExtra)
+            bone.body.setAngularDamping(bone.baseAngularDamp + angExtra)
+          }
         }
       }
     }
 
-    // Safety recovery if any bone gets blasted out of range bounds or NaN
+    // Safety recovery if any bone gets blasted out of range bounds or NaN / degenerate quaternion
     for (const bone of this.bones.values()) {
+      if (bone.body.isSleeping()) continue
       const t = bone.body.translation()
-      if (!Number.isFinite(t.x) || !Number.isFinite(t.y) || !Number.isFinite(t.z)) {
+      const r = bone.body.rotation()
+      const lv = bone.body.linvel()
+      const av = bone.body.angvel()
+      const rLenSq = r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w
+      if (
+        !Number.isFinite(t.x) ||
+        !Number.isFinite(t.y) ||
+        !Number.isFinite(t.z) ||
+        !Number.isFinite(r.x) ||
+        !Number.isFinite(r.y) ||
+        !Number.isFinite(r.z) ||
+        !Number.isFinite(r.w) ||
+        !(rLenSq > 1e-6) ||
+        !Number.isFinite(lv.x) ||
+        !Number.isFinite(lv.y) ||
+        !Number.isFinite(lv.z) ||
+        !Number.isFinite(av.x) ||
+        !Number.isFinite(av.y) ||
+        !Number.isFinite(av.z)
+      ) {
         bone.body.setTranslation({ x: 0, y: 0.4, z: 0 }, true)
+        bone.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true)
         bone.body.setLinvel({ x: 0, y: 0, z: 0 }, true)
         bone.body.setAngvel({ x: 0, y: 0, z: 0 }, true)
+        bone.prevPos.set(0, 0.4, 0)
+        bone.prevQuat.identity()
+        bone.preStepVel.set(0, 0, 0)
         continue
       }
       if (t.y < -3.5 || Math.abs(t.x) > 22.5 || Math.abs(t.z) > 22.5) {
-        bone.body.setTranslation(
-          {
-            x: T.MathUtils.clamp(t.x, -21, 21),
-            y: Math.max(0.25, t.y),
-            z: T.MathUtils.clamp(t.z, -21, 21),
-          },
-          true,
-        )
+        const cx = T.MathUtils.clamp(t.x, -21, 21)
+        const cy = Math.max(0.25, t.y)
+        const cz = T.MathUtils.clamp(t.z, -21, 21)
+        bone.body.setTranslation({ x: cx, y: cy, z: cz }, true)
         bone.body.setLinvel({ x: 0, y: 0, z: 0 }, true)
+        bone.prevPos.set(cx, cy, cz)
       }
     }
 
@@ -1525,16 +1651,24 @@ export class Ragdoll {
     return true
   }
 
-  private applyRelative(childObj: T.Object3D, childId: BoneId, parentId: BoneId, alpha: number) {
-    if (!this.sampleBone(childId, alpha, _cPos, _cQuat)) return
-    if (!this.sampleBone(parentId, alpha, _pPos, _pQuat)) return
-    _pInvQuat.copy(_pQuat).invert()
-    childObj.position.copy(_cPos).sub(_pPos).applyQuaternion(_pInvQuat)
-    childObj.quaternion.copy(_pInvQuat).multiply(_cQuat)
+  private applyRelativeToParent(
+    childObj: T.Object3D,
+    childId: BoneId,
+    parentPos: Vec,
+    parentInvQuat: T.Quaternion,
+    alpha: number,
+    posOut: Vec = _cPos,
+    quatOut: T.Quaternion = _cQuat,
+  ): boolean {
+    if (!this.sampleBone(childId, alpha, posOut, quatOut)) return false
+    childObj.position.copy(posOut).sub(parentPos).applyQuaternion(parentInvQuat)
+    childObj.quaternion.copy(parentInvQuat).multiply(quatOut)
+    return true
   }
 
   /**
    * Synchronize all articulated Three.js rig groups to the live interpolated Rapier ragdoll bodies.
+   * Samples each bone at most once (11 sampleBone calls instead of 18) with bit-for-bit identical transforms.
    */
   syncToRig(rig: SoldierRig, alpha = 1, updateMatrices = false) {
     if (this.destroyed) return
@@ -1546,27 +1680,36 @@ export class Ragdoll {
       rig.pelvis.position.copy(_cPos)
       rig.pelvis.quaternion.copy(_cQuat)
     }
-    if (this.sampleBone('chest', alpha, _cPos, _cQuat)) {
-      rig.body.position.copy(_cPos)
-      rig.body.quaternion.copy(_cQuat)
-    }
-    this.applyRelative(rig.head, 'head', 'chest', alpha)
-    this.applyRelative(rig.arms[0], 'armR', 'chest', alpha)
-    this.applyRelative(rig.forearms[0], 'forearmR', 'armR', alpha)
-    this.applyRelative(rig.arms[1], 'armL', 'chest', alpha)
-    this.applyRelative(rig.forearms[1], 'forearmL', 'armL', alpha)
+    if (this.sampleBone('chest', alpha, _chestPos, _chestQuat)) {
+      rig.body.position.copy(_chestPos)
+      rig.body.quaternion.copy(_chestQuat)
+      _chestInvQuat.copy(_chestQuat).invert()
 
-    if (this.sampleBone('legR', alpha, _cPos, _cQuat)) {
-      rig.legs[0].position.copy(_cPos)
-      rig.legs[0].quaternion.copy(_cQuat)
-    }
-    this.applyRelative(rig.shins[0], 'shinR', 'legR', alpha)
+      this.applyRelativeToParent(rig.head, 'head', _chestPos, _chestInvQuat, alpha)
 
-    if (this.sampleBone('legL', alpha, _cPos, _cQuat)) {
-      rig.legs[1].position.copy(_cPos)
-      rig.legs[1].quaternion.copy(_cQuat)
+      if (this.applyRelativeToParent(rig.arms[0], 'armR', _chestPos, _chestInvQuat, alpha, _pPos, _pQuat)) {
+        _pInvQuat.copy(_pQuat).invert()
+        this.applyRelativeToParent(rig.forearms[0], 'forearmR', _pPos, _pInvQuat, alpha)
+      }
+      if (this.applyRelativeToParent(rig.arms[1], 'armL', _chestPos, _chestInvQuat, alpha, _pPos, _pQuat)) {
+        _pInvQuat.copy(_pQuat).invert()
+        this.applyRelativeToParent(rig.forearms[1], 'forearmL', _pPos, _pInvQuat, alpha)
+      }
     }
-    this.applyRelative(rig.shins[1], 'shinL', 'legL', alpha)
+
+    if (this.sampleBone('legR', alpha, _pPos, _pQuat)) {
+      rig.legs[0].position.copy(_pPos)
+      rig.legs[0].quaternion.copy(_pQuat)
+      _pInvQuat.copy(_pQuat).invert()
+      this.applyRelativeToParent(rig.shins[0], 'shinR', _pPos, _pInvQuat, alpha)
+    }
+
+    if (this.sampleBone('legL', alpha, _pPos, _pQuat)) {
+      rig.legs[1].position.copy(_pPos)
+      rig.legs[1].quaternion.copy(_pQuat)
+      _pInvQuat.copy(_pQuat).invert()
+      this.applyRelativeToParent(rig.shins[1], 'shinL', _pPos, _pInvQuat, alpha)
+    }
 
     if (updateMatrices) rig.root.updateMatrixWorld(true)
   }
@@ -1574,6 +1717,8 @@ export class Ragdoll {
   destroy() {
     if (this.destroyed) return
     this.destroyed = true
+    this.sleepSynced = false
+    this.armsPendingPromote = 0
     for (const j of this.joints.values()) {
       if (j.isValid()) this.world.removeImpulseJoint(j, false)
     }

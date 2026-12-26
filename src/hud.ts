@@ -106,6 +106,9 @@ export class Hud {
   private suppressionEl = el('suppression')
   private hitArcsEl = el('hitArcs')
   private hitArcNodes: HTMLDivElement[] = []
+  private hitArcCache: { op: string; deg: number; heavy: boolean }[] = []
+  private vw = Math.max(1, innerWidth)
+  private vh = Math.max(1, innerHeight)
   private grenadeWarnEl = el('grenadeWarn')
   private grenadeArrowEl = el('grenadeArrow')
   private grenadeDistEl = el('grenadeDist')
@@ -148,7 +151,7 @@ export class Hud {
   private lastBtShadow = ''
   private lastBtActive: boolean | null = null
   private lastBtSlotStyle = ''
-  private lastDamageBg = ''
+  private lastDamageOp = ''
   private lastSuppressionOp = ''
   private lastGrenadeHidden = true
   private lastGrenadeDist = ''
@@ -190,6 +193,7 @@ export class Hud {
       arc.className = 'hitArc'
       this.hitArcsEl.append(arc)
       this.hitArcNodes.push(arc)
+      this.hitArcCache.push({ op: '0', deg: NaN, heavy: false })
     }
     for (const [id, title, min, max, step] of controls) {
       const row = document.createElement('label')
@@ -238,6 +242,7 @@ export class Hud {
     }
     el('defaults').onclick = () => {
       const squadChanged = s.squad !== defaults.squad
+      if (s.hostile !== defaults.hostile) g.toggleHostile(defaults.hostile)
       Object.assign(s, defaults)
       if (squadChanged) g.rebuildSquad(defaults.squad)
       g.setArchetype(defaults.archetype, true)
@@ -245,6 +250,11 @@ export class Hud {
       resize()
     }
     this.prepare()
+  }
+
+  resize(w: number, h: number) {
+    this.vw = Math.max(1, w)
+    this.vh = Math.max(1, h)
   }
 
   prepare() {
@@ -297,8 +307,8 @@ export class Hud {
 
   private markers() {
     const g = this.g
-    const vw = innerWidth
-    const vh = innerHeight
+    const vw = this.vw
+    const vh = this.vh
     for (const b of g.bots) {
       const m = b.marker
       let cache = this.markerCache.get(m)
@@ -459,7 +469,7 @@ export class Hud {
     }
     if (hide || !rep) return
 
-    const a = rep.bot.anatomy
+    const a = rep.anatomy ?? rep.bot.anatomy
     const fresh = g.time - rep.time < 0.45
     for (const [part, node] of this.diagramEls) {
       let cls = ''
@@ -586,9 +596,8 @@ export class Hud {
       this.btSlotBar.setAttribute('style', btSlotStyle)
     }
 
-    const damageBg =
-      g.damage > 0 ? `radial-gradient(transparent 36%,rgba(235,21,7,${g.damage * 1.8}))` : 'none'
-    if (damageBg !== this.lastDamageBg) this.damageEl.style.background = this.lastDamageBg = damageBg
+    const damageOp = g.damage > 0 ? Math.min(1, g.damage * 1.8).toFixed(2) : '0'
+    if (damageOp !== this.lastDamageOp) this.damageEl.style.opacity = this.lastDamageOp = damageOp
 
     const suppOp = g.suppression > 0.02 ? String(Math.min(1, g.suppression).toFixed(2)) : '0'
     if (suppOp !== this.lastSuppressionOp) this.suppressionEl.style.opacity = this.lastSuppressionOp = suppOp
@@ -602,18 +611,31 @@ export class Hud {
     const pz = g.renderPosition.z
     for (let i = 0; i < this.hitArcNodes.length; i++) {
       const node = this.hitArcNodes[i]
+      const cache = this.hitArcCache[i]
       const ind = g.hitIndicators[i]
       if (!ind) {
-        if (node.style.opacity !== '0') node.style.opacity = '0'
+        if (cache.op !== '0') {
+          cache.op = '0'
+          node.style.opacity = '0'
+        }
         continue
       }
       const dx = ind.pos.x - px
       const dz = ind.pos.z - pz
-      const deg = (Math.atan2(dx * rightX + dz * rightZ, dx * fwdX + dz * fwdZ) * 180) / Math.PI
-      const op = String(Math.min(1, (ind.ttl / ind.max) * 1.25).toFixed(2))
-      node.className = ind.heavy ? 'hitArc heavy' : 'hitArc'
-      node.style.transform = `rotate(${Math.round(deg)}deg)`
-      node.style.opacity = op
+      const deg = Math.round((Math.atan2(dx * rightX + dz * rightZ, dx * fwdX + dz * fwdZ) * 180) / Math.PI)
+      const op = Math.min(1, (ind.ttl / ind.max) * 1.25).toFixed(2)
+      if (cache.heavy !== ind.heavy) {
+        cache.heavy = ind.heavy
+        node.className = ind.heavy ? 'hitArc heavy' : 'hitArc'
+      }
+      if (cache.deg !== deg) {
+        cache.deg = deg
+        node.style.transform = `rotate(${deg}deg)`
+      }
+      if (cache.op !== op) {
+        cache.op = op
+        node.style.opacity = op
+      }
     }
 
     // Nearby armed frag grenade warning badge & directional arrow
@@ -642,7 +664,7 @@ export class Hud {
     }
 
     // Hitmarker & anatomical callout
-    const hitOp = String(Math.max(0, g.hit * 8))
+    const hitOp = g.hit > 0 ? Math.min(1, g.hit * 8).toFixed(2) : '0'
     if (hitOp !== this.lastHitOpacity) this.hitEl.style.opacity = this.lastHitOpacity = hitOp
     const hitCol = g.hitKind === 'critical' ? '#ff4028' : g.hitKind === 'armor' ? '#75e7ff' : 'white'
     if (hitCol !== this.lastHitColor) this.hitEl.style.color = this.lastHitColor = hitCol

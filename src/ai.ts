@@ -212,6 +212,9 @@ export type CoverSearchOptions = {
   nav?: TacticalNav
 }
 
+const _testHide = new V()
+const _testPeek = new V()
+
 /**
  * Find the best tactical cover spot for a soldier relative to the player, avoiding claimed spots,
  * ensuring the hide position breaks LOS, and choosing tight corner-peek spots with lean directions on tall cover.
@@ -233,9 +236,15 @@ export function findBestCover(
   const nav = opts.nav
 
   let bestScore = Infinity
-  let best: CoverChoice | null = null
-  const testHide = new V()
-  const testPeek = new V()
+  let bestId = -1
+  let bestHx = 0
+  let bestHy = 0
+  let bestHz = 0
+  let bestPx = 0
+  let bestPy = 0
+  let bestPz = 0
+  let bestLow = false
+  let bestLean = 0
 
   // Unit vector from player toward bot (for scoring lateral flanking angle)
   const pbX = botPos.x - playerPos.x
@@ -267,19 +276,20 @@ export function findBestCover(
       const px = cov.x - 1.35
       const pz = cov.z
       if (nav && (!nav.isWalkable(hx, hz) || !nav.isWalkable(px, pz))) continue
-      testPeek.set(px, baseY + 1.48, pz)
-      if (!hasLos(testPeek, playerPos)) continue
       const score = distBot * 0.72 + Math.abs(distPlayer - 15) * 0.3 - (preferHigh ? 4.2 : 1.0)
-      if (score < bestScore) {
-        bestScore = score
-        best = {
-          id: cov.id,
-          hidePos: new V(hx, baseY + 0.99, hz),
-          peekPos: new V(px, baseY + 0.99, pz),
-          low: true,
-          peekLean: 0,
-        }
-      }
+      if (!(score < bestScore)) continue
+      _testPeek.set(px, baseY + 1.48, pz)
+      if (!hasLos(_testPeek, playerPos)) continue
+      bestScore = score
+      bestId = cov.id
+      bestHx = hx
+      bestHy = baseY + 0.99
+      bestHz = hz
+      bestPx = px
+      bestPy = baseY + 0.99
+      bestPz = pz
+      bestLow = true
+      bestLean = 0
       continue
     }
 
@@ -302,16 +312,10 @@ export function findBestCover(
       if (Math.abs(hx) > 20.3 || Math.abs(hz) > 20.3) continue
       if (nav && !nav.isWalkable(hx, hz)) continue
 
-      // Verify crouch eye height behind low barrier is shielded from player
-      testHide.set(hx, 0.85, hz)
-      if (hasLos(testHide, playerPos)) continue
-
       const leanSide = (botPos.x - cov.x) * tx + (botPos.z - cov.z) * tz >= 0 ? 0.45 : -0.45
       const px = hx + tx * leanSide
       const pz = hz + tz * leanSide
       if (Math.abs(px) > 20.3 || Math.abs(pz) > 20.3) continue
-      testPeek.set(px, 1.48, pz)
-      if (!hasLos(testPeek, playerPos)) continue
 
       const idealPlayerDist = preferFar ? 14 : 9.5
       let score = distBot + Math.abs(distPlayer - idealPlayerDist) * 0.45 - 0.8
@@ -319,73 +323,153 @@ export function findBestCover(
         const lateral = (hx - playerPos.x) * pSideX + (hz - playerPos.z) * pSideZ
         score -= lateral * flankSign * 0.35
       }
-      if (score < bestScore) {
-        bestScore = score
-        best = {
-          id: cov.id,
-          hidePos: new V(hx, 0.99, hz),
-          peekPos: new V(px, 0.99, pz),
-          low: true,
-          peekLean: 0,
-        }
-      }
+      if (!(score < bestScore)) continue
+
+      // Verify crouch eye height behind low barrier is shielded from player
+      _testHide.set(hx, 0.85, hz)
+      if (hasLos(_testHide, playerPos)) continue
+
+      _testPeek.set(px, 1.48, pz)
+      if (!hasLos(_testPeek, playerPos)) continue
+
+      bestScore = score
+      bestId = cov.id
+      bestHx = hx
+      bestHy = 0.99
+      bestHz = hz
+      bestPx = px
+      bestPy = 0.99
+      bestPz = pz
+      bestLow = true
+      bestLean = 0
     } else {
       // Tall cover (crate stacks, shipping containers, bunker): tuck tightly near the closest clear corner
       // and compute a realistic corner-lean peek instead of walking 4m into the open!
       const prefSide = (botPos.x - cov.x) * tx + (botPos.z - cov.z) * tz >= 0 ? 1 : -1
-      for (const sideSign of [prefSide, -prefSide]) {
-        const hideAlong = sideSign * Math.max(0, cov.halfW - 0.48)
-        const hx = cov.x + tx * hideAlong + nx * sign * offset
-        const hz = cov.z + tz * hideAlong + nz * sign * offset
-        if (Math.abs(hx) > 20.2 || Math.abs(hz) > 20.2) continue
-        if (nav && !nav.isWalkable(hx, hz)) continue
+      const altSide = -prefSide
+      const halfHide = Math.max(0, cov.halfW - 0.48)
+      const peekStep = cov.halfW + 0.62
+      const hideOffX = nx * sign * offset
+      const hideOffZ = nz * sign * offset
+      const peekOffX = nx * sign * (cov.halfD + 0.35)
+      const peekOffZ = nz * sign * (cov.halfD + 0.35)
+      const idealPlayerDist = preferFar ? 14.5 : 9.8
+      const distPenalty = Math.abs(distPlayer - idealPlayerDist) * 0.45
 
-        testHide.set(hx, 1.38, hz)
-        if (hasLos(testHide, playerPos)) continue
-
-        const peekStep = cov.halfW + 0.62
-        const px = cov.x + tx * sideSign * peekStep + nx * sign * (cov.halfD + 0.35)
-        const pz = cov.z + tz * sideSign * peekStep + nz * sign * (cov.halfD + 0.35)
-        if (Math.abs(px) > 20.2 || Math.abs(pz) > 20.2) continue
-        if (nav && !nav.isWalkable(px, pz)) continue
-
-        testPeek.set(px, 1.45, pz)
-        if (!hasLos(testPeek, playerPos)) continue
-
-        // Determine soldier-local lean direction (+1 right, -1 left) when facing player from peekPos
-        const toPlX = playerPos.x - px
-        const toPlZ = playerPos.z - pz
-        const plLen = Math.hypot(toPlX, toPlZ) || 1
-        // Soldier's local right vector (-X in rig) points at (-toPlZ, toPlX) / plLen
-        const rightX = -toPlZ / plLen
-        const rightZ = toPlX / plLen
-        const stepDirX = px - hx
-        const stepDirZ = pz - hz
-        const peekLean = stepDirX * rightX + stepDirZ * rightZ >= 0 ? 1 : -1
-
-        const dBotCorner = Math.hypot(hx - botPos.x, hz - botPos.z)
-        const idealPlayerDist = preferFar ? 14.5 : 9.8
-        let score = dBotCorner + Math.abs(distPlayer - idealPlayerDist) * 0.45
+      const hideAlong1 = prefSide * halfHide
+      const hx1 = cov.x + tx * hideAlong1 + hideOffX
+      const hz1 = cov.z + tz * hideAlong1 + hideOffZ
+      const px1 = cov.x + tx * prefSide * peekStep + peekOffX
+      const pz1 = cov.z + tz * prefSide * peekStep + peekOffZ
+      const ok1 =
+        Math.abs(hx1) <= 20.2 &&
+        Math.abs(hz1) <= 20.2 &&
+        Math.abs(px1) <= 20.2 &&
+        Math.abs(pz1) <= 20.2 &&
+        (!nav || (nav.isWalkable(hx1, hz1) && nav.isWalkable(px1, pz1)))
+      let s1 = Infinity
+      if (ok1) {
+        s1 = Math.hypot(hx1 - botPos.x, hz1 - botPos.z) + distPenalty
         if (preferFlank) {
-          const lateral = (px - playerPos.x) * pSideX + (pz - playerPos.z) * pSideZ
-          score -= lateral * flankSign * 0.42
+          const lateral = (px1 - playerPos.x) * pSideX + (pz1 - playerPos.z) * pSideZ
+          s1 -= lateral * flankSign * 0.42
         }
-        if (score < bestScore) {
-          bestScore = score
-          best = {
-            id: cov.id,
-            hidePos: new V(hx, 0.99, hz),
-            peekPos: new V(px, 0.99, pz),
-            low: false,
-            peekLean,
+      }
+
+      const hideAlong2 = altSide * halfHide
+      const hx2 = cov.x + tx * hideAlong2 + hideOffX
+      const hz2 = cov.z + tz * hideAlong2 + hideOffZ
+      const px2 = cov.x + tx * altSide * peekStep + peekOffX
+      const pz2 = cov.z + tz * altSide * peekStep + peekOffZ
+      const ok2 =
+        Math.abs(hx2) <= 20.2 &&
+        Math.abs(hz2) <= 20.2 &&
+        Math.abs(px2) <= 20.2 &&
+        Math.abs(pz2) <= 20.2 &&
+        (!nav || (nav.isWalkable(hx2, hz2) && nav.isWalkable(px2, pz2)))
+      let s2 = Infinity
+      if (ok2) {
+        s2 = Math.hypot(hx2 - botPos.x, hz2 - botPos.z) + distPenalty
+        if (preferFlank) {
+          const lateral = (px2 - playerPos.x) * pSideX + (pz2 - playerPos.z) * pSideZ
+          s2 -= lateral * flankSign * 0.42
+        }
+      }
+
+      // Skip all raycasts when neither side can improve on the current best score
+      if ((!ok1 || !(s1 < bestScore)) && (!ok2 || !(s2 < bestScore))) continue
+
+      // Check prefSide first whenever ok1 to preserve original `break` semantics even when
+      // preferFlank yields s1 >= bestScore && s2 < bestScore.
+      if (ok1) {
+        _testHide.set(hx1, 1.38, hz1)
+        if (!hasLos(_testHide, playerPos)) {
+          _testPeek.set(px1, 1.45, pz1)
+          if (hasLos(_testPeek, playerPos)) {
+            if (s1 < bestScore) {
+              // Determine soldier-local lean direction (+1 right, -1 left) when facing player from peekPos
+              const toPlX = playerPos.x - px1
+              const toPlZ = playerPos.z - pz1
+              const plLen = Math.hypot(toPlX, toPlZ) || 1
+              // Soldier's local right vector (-X in rig) points at (-toPlZ, toPlX) / plLen
+              const rightX = -toPlZ / plLen
+              const rightZ = toPlX / plLen
+              const stepDirX = px1 - hx1
+              const stepDirZ = pz1 - hz1
+              bestScore = s1
+              bestId = cov.id
+              bestHx = hx1
+              bestHy = 0.99
+              bestHz = hz1
+              bestPx = px1
+              bestPy = 0.99
+              bestPz = pz1
+              bestLow = false
+              bestLean = stepDirX * rightX + stepDirZ * rightZ >= 0 ? 1 : -1
+            }
+            continue
           }
         }
-        break
+      }
+
+      if (ok2 && s2 < bestScore) {
+        _testHide.set(hx2, 1.38, hz2)
+        if (!hasLos(_testHide, playerPos)) {
+          _testPeek.set(px2, 1.45, pz2)
+          if (hasLos(_testPeek, playerPos)) {
+            // Determine soldier-local lean direction (+1 right, -1 left) when facing player from peekPos
+            const toPlX = playerPos.x - px2
+            const toPlZ = playerPos.z - pz2
+            const plLen = Math.hypot(toPlX, toPlZ) || 1
+            // Soldier's local right vector (-X in rig) points at (-toPlZ, toPlX) / plLen
+            const rightX = -toPlZ / plLen
+            const rightZ = toPlX / plLen
+            const stepDirX = px2 - hx2
+            const stepDirZ = pz2 - hz2
+            bestScore = s2
+            bestId = cov.id
+            bestHx = hx2
+            bestHy = 0.99
+            bestHz = hz2
+            bestPx = px2
+            bestPy = 0.99
+            bestPz = pz2
+            bestLow = false
+            bestLean = stepDirX * rightX + stepDirZ * rightZ >= 0 ? 1 : -1
+          }
+        }
       }
     }
   }
 
-  return best
+  if (bestId < 0) return null
+  return {
+    id: bestId,
+    hidePos: new V(bestHx, bestHy, bestHz),
+    peekPos: new V(bestPx, bestPy, bestPz),
+    low: bestLow,
+    peekLean: bestLean,
+  }
 }
 
 /**

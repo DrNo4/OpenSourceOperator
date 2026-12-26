@@ -20,6 +20,9 @@ import type { Sandbox } from './sandbox'
 import type { ArchetypeId } from './archetypes'
 
 const damp = T.MathUtils.damp
+const TAU = Math.PI * 2
+const wrapAngleDelta = (d: number) =>
+  !Number.isFinite(d) ? 0 : d > Math.PI || d < -Math.PI ? ((((d + Math.PI) % TAU) + TAU) % TAU) - Math.PI : d
 const TRAIL_SEGMENTS = 18
 
 /** Pre-allocated volumetric additive plasma motion-blur ribbon for the Solaris Lightsaber (0 GC per frame!) */
@@ -386,10 +389,8 @@ export class View {
       this.yawInitialized = true
     }
     // Shortest-arc yaw & pitch angular velocity -> critically damped mouse-look weapon inertia
-    let dYaw = g.yaw - this.prevYaw
-    while (dYaw > Math.PI) dYaw -= Math.PI * 2
-    while (dYaw < -Math.PI) dYaw += Math.PI * 2
-    const dPitch = g.pitch - this.prevPitch
+    const dYaw = wrapAngleDelta(g.yaw - this.prevYaw)
+    const dPitch = Number.isFinite(g.pitch - this.prevPitch) ? g.pitch - this.prevPitch : 0
     this.prevYaw = g.yaw
     this.prevPitch = g.pitch
 
