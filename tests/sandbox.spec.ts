@@ -5709,13 +5709,13 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     shoot(new V(10.2, 1.5, 2.45), 'k50', 1) // 2nd K-50 same spot -> escalates to metal_breach!
     const containerChewedBreach = g.fx.lastDecalTile === 'metal_breach'
 
-    // --- 6. ENHANCED PBR GORE REALISM (256PX WOUNDS, WET PBR DROPS, BLOOD MIST, WALL SPLATTER, LIMB WEAR, DSP AUDIO) ---
+    // --- 6. ENHANCED PBR GORE REALISM (512PX WOUNDS, WET PBR DROPS, BLOOD MIST, WALL SPLATTER, LIMB WEAR, DSP AUDIO) ---
     g.rebuildSquad('recon')
     g.reset()
     const wound256 =
-      WOUND_PX === 256 &&
-      (getWoundTextureSet('bullet_heavy').map.image as HTMLCanvasElement).width === 256 &&
-      (getWoundTextureSet('bullet_small').map.image as HTMLCanvasElement).width === 256
+      WOUND_PX >= 512 &&
+      (getWoundTextureSet('bullet_heavy').map.image as HTMLCanvasElement).width === WOUND_PX &&
+      (getWoundTextureSet('bullet_small').map.image as HTMLCanvasElement).width === WOUND_PX
     const goreAny = g.gore as unknown as {
       dropMesh: { material: { isMeshStandardMaterial?: boolean; roughness?: number } }
       mistCount: number
@@ -7120,4 +7120,191 @@ test('configurable player jump height (exact apex across heights, gravity & clas
   expect(results.leadDeltaX).toBeGreaterThan(0.35)
   expect(results.guardThreatAfterDeflect).toBeGreaterThan(0.8)
   expect(results.antiCollinearNudgeX).toBeGreaterThan(0.8)
+})
+
+test('cutting-edge graphics & gore realism: PBR materials, meniscus blood pools, arterial strands, visor blood, and PostFX pipeline', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const harnessUrl = '/tests/harness.ts'
+    const artUrl = '/src/art.ts'
+    const shadersUrl = '/src/shaders.ts'
+    const postfxUrl = '/src/postfx.ts'
+    const impactsUrl = '/src/impacts.ts'
+
+    const T: typeof import('three') = await import(threeUrl)
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { surface, fleshMat, boneMat, tacticalCloth, gunmetal, gripPolymer }: typeof import('../src/art') =
+      await import(artUrl)
+    const { createHolographicOpticMaterial }: typeof import('../src/shaders') = await import(shadersUrl)
+    const { PostFX }: typeof import('../src/postfx') = await import(postfxUrl)
+    const { WOUND_PX }: typeof import('../src/impacts') = await import(impactsUrl)
+
+    // 1. Procedural PBR material library invariants
+    const strataMat = surface(0xffffff, 'strata', 3, 2)
+    const strataValid =
+      strataMat.isMeshStandardMaterial && !!strataMat.map && !!strataMat.normalMap && !!strataMat.roughnessMap
+    const flesh = fleshMat(0x881016) as unknown as InstanceType<typeof T.MeshPhysicalMaterial>
+    const fleshPhysical =
+      Boolean(flesh.isMeshPhysicalMaterial) && flesh.clearcoat >= 0.9 && flesh.clearcoatRoughness <= 0.1
+    const bone = boneMat(0xd6c7ae) as unknown as InstanceType<typeof T.MeshStandardMaterial>
+    const boneValid = Boolean(bone.isMeshStandardMaterial) && bone.userData.matKind === 'bone'
+    const clothCamo = tacticalCloth(0x4d5940, 0x3b4431, 0x7b6d52)
+    const clothPlain = tacticalCloth(0x4d5940)
+    const clothValid =
+      !!clothCamo.map &&
+      !!clothCamo.normalMap &&
+      !!clothCamo.roughnessMap &&
+      clothPlain.map === null &&
+      !!clothPlain.normalMap
+    const gun = gunmetal(0x283039)
+    const grip = gripPolymer(0x24282e)
+    const weaponMatsValid = !!gun.map && !!gun.normalMap && !!grip.normalMap && !!grip.roughnessMap
+    const holo = createHolographicOpticMaterial('eotech', 0xff5a22, 0x264852)
+    const holoValid =
+      'isShaderMaterial' in holo && Boolean(holo.isShaderMaterial) && holo.transparent && !holo.depthWrite
+
+    // 2. Gore realism: cohesive arterial strands, meniscus normal-mapped blood pools, 512px wounds, and CQB visor blood
+    const g = await createSandbox()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const baseChildren = g.scene.children.length
+    const goreAny = g.gore as unknown as {
+      strandCount: number
+      pools: { mat: InstanceType<typeof T.MeshPhysicalMaterial> }[]
+    }
+
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+    }
+    const aim = (target: InstanceType<typeof V>) => {
+      g.look()
+      const d = target.clone().sub(g.eye)
+      g.yaw = Math.atan2(-d.x, -d.z)
+      g.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z))
+      g.look()
+    }
+
+    g.selectWeapon('sg12')
+    g.player.setTranslation(new V(0, 1.0, 10.2), true)
+    const bot = g.bots[1]
+    bot.body.setTranslation(new V(0, 0.99, 7.6), true)
+    bot.body.setLinvel(new V(0, 0, 0), true)
+    run(8)
+    const p = bot.body.translation()
+    aim(new V(p.x - 0.3, 1.26, p.z))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(6)
+
+    const strandsActive = goreAny.strandCount > 0
+    const visorBloodTriggered = g.lensBlood > 0.25
+    const peakLensBlood = g.lensBlood
+
+    // Let blood settle into pools and visor droplets slide/decay
+    run(75)
+    const poolCount = goreAny.pools.length
+    const poolMat = goreAny.pools[0]?.mat
+    const meniscusPoolValid =
+      poolCount > 0 &&
+      !!poolMat &&
+      'isMeshPhysicalMaterial' in poolMat &&
+      Boolean(poolMat.isMeshPhysicalMaterial) &&
+      poolMat.clearcoat > 0.15 &&
+      poolMat.normalMap !== null
+    const visorBloodDecayed = g.lensBlood < peakLensBlood && g.lensBloodSlide > 0.05
+
+    // Reset must clear visor blood, dust, strands, pools, and preserve exact scene child count
+    g.reset()
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const resetClean =
+      g.lensBlood === 0 &&
+      g.lensDust === 0 &&
+      goreAny.strandCount === 0 &&
+      goreAny.pools.length === 0 &&
+      g.scene.children.length === baseChildren + pooledBolts
+
+    // 3. PostFX pipeline render, resize, and disposal with new uniforms
+    const canvas = document.createElement('canvas')
+    canvas.width = 320
+    canvas.height = 180
+    const renderer = new T.WebGLRenderer({ canvas, antialias: false })
+    renderer.setSize(320, 180, false)
+    const post = new PostFX(renderer)
+    post.resize(320, 180, 1)
+    const testScene = new T.Scene()
+    const testCam = new T.PerspectiveCamera(68, 320 / 180, 0.1, 100)
+    post.render(testScene, testCam, null, null, {
+      time: 1.2,
+      bulletTime: 0.4,
+      damage: 0.15,
+      lowHealth: 0.1,
+      suppression: 0.2,
+      shake: 0.05,
+      flash: 0.1,
+      lensBlood: 0.65,
+      lensBloodSeed: 0.42,
+      lensBloodSlide: 0.2,
+      lensDust: 0.35,
+      outdoor: 1,
+    })
+    post.resize(480, 270, 1)
+    post.render(testScene, testCam, null, null, {
+      time: 1.5,
+      bulletTime: 0,
+      damage: 0,
+      lowHealth: 0,
+      suppression: 0,
+      shake: 0,
+      flash: 0,
+      lensBlood: 0,
+      lensBloodSeed: 0,
+      lensBloodSlide: 0,
+      lensDust: 0,
+      outdoor: 1,
+    })
+    const glErr = renderer.getContext().getError()
+    post.dispose()
+    renderer.dispose()
+
+    return {
+      woundPx: WOUND_PX,
+      strataValid,
+      fleshPhysical,
+      boneValid,
+      clothValid,
+      weaponMatsValid,
+      holoValid,
+      strandsActive,
+      visorBloodTriggered,
+      meniscusPoolValid,
+      visorBloodDecayed,
+      resetClean,
+      glErrorZero: glErr === 0,
+    }
+  })
+
+  expect(results).toEqual({
+    woundPx: 512,
+    strataValid: true,
+    fleshPhysical: true,
+    boneValid: true,
+    clothValid: true,
+    weaponMatsValid: true,
+    holoValid: true,
+    strandsActive: true,
+    visorBloodTriggered: true,
+    meniscusPoolValid: true,
+    visorBloodDecayed: true,
+    resetClean: true,
+    glErrorZero: true,
+  })
 })

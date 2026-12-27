@@ -3,6 +3,7 @@ import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
 import { Hud, el } from './hud'
 import { desert } from './desert'
+import { setSoftwareRenderMode } from './shaders'
 import { PostFX } from './postfx'
 import { Sandbox, step } from './sandbox'
 import { SECTOR_CATALOG, type SectorId } from './sector'
@@ -21,7 +22,11 @@ async function start() {
 
   const scene = new T.Scene()
   const camera = new T.PerspectiveCamera(68, 1, 0.045, 280)
-  const { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole } = desert(scene)
+  const post = new PostFX(renderer)
+  setSoftwareRenderMode(post.isSoftwareRenderer())
+  const { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole } = desert(scene, {
+    highQualityShadows: !post.isSoftwareRenderer(),
+  })
   let openLevelMenuRef: (() => void) | undefined
   const g = new Sandbox(
     scene,
@@ -31,7 +36,6 @@ async function start() {
     () => openLevelMenuRef?.(),
   )
   const view = new View(g)
-  const post = new PostFX(renderer)
   bakeSky(renderer, view.scene)
 
   type LockSource = 'canvas' | 'resume' | 'escape' | 'key' | 'timer'
@@ -98,6 +102,11 @@ async function start() {
         suppression: g.suppression,
         shake: g.shake,
         flash: g.blastFlash,
+        lensBlood: g.lensBlood,
+        lensBloodSeed: g.lensBloodSeed,
+        lensBloodSlide: g.lensBloodSlide,
+        lensDust: g.lensDust,
+        outdoor: 1,
       },
     )
   }

@@ -1,24 +1,41 @@
 import * as T from 'three'
-import { V, type Vec, bake, box, cylinder, mesh, random, texture } from './art'
+import {
+  V,
+  type Vec,
+  bake,
+  boneMat,
+  box,
+  capsule,
+  cylinder,
+  fleshMat,
+  lathe,
+  mesh,
+  random,
+  skinMat as artSkinMat,
+  sphere,
+  texture,
+} from './art'
+import { SUN_DIRECTION } from './shaders'
 import { soldierPalette, type SoldierRole } from './soldier'
 import { getWoundTextureSet, type WoundCoolingSpec, type WoundKind } from './impacts'
 
-const BLOOD_FRESH = 0xd6141a
-const BLOOD_DARK = 0x5c080c
-const BLOOD_CLOT = 0x2f0508
+const BLOOD_FRESH = 0x8e080d
+const BLOOD_DARK = 0x3b0406
+const BLOOD_CLOT = 0x220406
 const EMBER_HOT = 0xff8a24
 const EMBER_BRIGHT = 0xffe06e
 const CHAR_DARK = 0x1a1513
-const BONE = 0xe8e0cf
+const BONE = 0xd6c7ae
 const ARMOR_OLIVE = 0x525849
 const ARMOR_TAN = 0x8f7c5e
 const ARC_CYAN = 0x4df4ff
 const ARC_WHITE = 0xdcfbff
 
-const MAX_DROPS = 420
+const MAX_DROPS = 440
+const MAX_STRANDS = 140
 const MAX_SPARK_DROPS = 180
 const MAX_MIST = 96
-const MAX_GIBS = 84
+const MAX_GIBS = 88
 const MAX_WOUNDS = 96
 
 const _dummy = new T.Object3D()
@@ -131,7 +148,7 @@ type BloodPool = {
   targetScaleX: number
   targetScaleY: number
   maxAge: number
-  mat: T.MeshStandardMaterial
+  mat: T.MeshPhysicalMaterial
   thermal?: boolean
   electric?: boolean
   isWall?: boolean
@@ -162,74 +179,157 @@ type ThermalStumpTrack = {
   mode: 'thermal' | 'railgun'
 }
 
-const poolTexture = texture(256, 256, (c) => {
+/**
+ * Generate a 512x512 Beer-Lambert depth-shaded blood decal texture AND a matching Sobel
+ * surface-tension meniscus normal map so pools & wall splatters reflect the desert sky like thick wet liquid!
+ */
+function buildFluidDecalMaps(size: number, drawAlpha: (c: CanvasRenderingContext2D, s: number) => void) {
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')!
+  drawAlpha(ctx, size)
+
+  const img = ctx.getImageData(0, 0, size, size)
+  const d = img.data
+  const nSize = 256
+  const scale = size / nSize
+  const h = new Float32Array(nSize * nSize)
+
+  // Beer-Lambert hemoglobin depth shading: thick pool center = deep glossy venous black-cherry,
+  // thinner rim = rich oxygenated crimson (prevents bright desert sunlight from washing splatters pink!)
+  for (let i = 0; i < d.length; i += 4) {
+    const a = d[i + 3] / 255
+    if (a <= 0.01) continue
+    const depth = Math.max(0, Math.min(1, (a - 0.22) / 0.78))
+    const lum = 236 - depth * 126
+    const redBoost = Math.min(255, lum * 1.12 + 12)
+    const gb = lum * 0.42
+    d[i] = Math.round(redBoost)
+    d[i + 1] = Math.round(gb)
+    d[i + 2] = Math.round(gb)
+    // Sharpen fluid droplet alpha meniscus so thin outer edges stay crisp liquid instead of pale pink haze
+    d[i + 3] = Math.round(Math.min(255, Math.pow(a, 0.72) * 255))
+  }
+  ctx.putImageData(img, 0, 0)
+
+  // Sample alpha thickness field into 256x256 heightfield for raised glossy surface-tension meniscus rim!
+  for (let y = 0; y < nSize; y++) {
+    const sy = Math.min(size - 1, Math.floor(y * scale))
+    for (let x = 0; x < nSize; x++) {
+      const sx = Math.min(size - 1, Math.floor(x * scale))
+      const a = d[(sy * size + sx) * 4 + 3] / 255
+      // Smooth dome profile with pronounced raised surface-tension meniscus lip around alpha ~0.5..0.85
+      h[y * nSize + x] = Math.pow(a, 0.55) * 0.85 + Math.sin(Math.min(1, a) * Math.PI) * 0.18
+    }
+  }
+
+  const nData = new Uint8Array(nSize * nSize * 4)
+  for (let y = 0; y < nSize; y++) {
+    const ym = Math.max(0, y - 1)
+    const yp = Math.min(nSize - 1, y + 1)
+    for (let x = 0; x < nSize; x++) {
+      const xm = Math.max(0, x - 1)
+      const xp = Math.min(nSize - 1, x + 1)
+      const dx =
+        (h[ym * nSize + xp] +
+          2 * h[y * nSize + xp] +
+          h[yp * nSize + xp] -
+          (h[ym * nSize + xm] + 2 * h[y * nSize + xm] + h[yp * nSize + xm])) *
+        3.2
+      const dy =
+        (h[yp * nSize + xm] +
+          2 * h[yp * nSize + x] +
+          h[yp * nSize + xp] -
+          (h[ym * nSize + xm] + 2 * h[ym * nSize + x] + h[ym * nSize + xp])) *
+        3.2
+      const invLen = 1 / Math.hypot(dx, dy, 1)
+      const off = (y * nSize + x) * 4
+      nData[off] = Math.max(0, Math.min(255, (-dx * invLen * 0.5 + 0.5) * 255))
+      nData[off + 1] = Math.max(0, Math.min(255, (dy * invLen * 0.5 + 0.5) * 255))
+      nData[off + 2] = Math.max(0, Math.min(255, (invLen * 0.5 + 0.5) * 255))
+      nData[off + 3] = 255
+    }
+  }
+
+  const map = new T.CanvasTexture(canvas)
+  map.colorSpace = T.SRGBColorSpace
+  map.anisotropy = 16
+  map.needsUpdate = true
+
+  const normalMap = new T.DataTexture(nData, nSize, nSize, T.RGBAFormat)
+  normalMap.flipY = true
+  normalMap.anisotropy = 8
+  normalMap.generateMipmaps = true
+  normalMap.minFilter = T.LinearMipmapLinearFilter
+  normalMap.needsUpdate = true
+
+  return { map, normalMap }
+}
+
+const poolMaps = buildFluidDecalMaps(512, (c, s) => {
   const r = random(8813)
-  const mid = 128
-  // Organic multi-lobed arterial pool with dark viscous center & glistening rim
-  const grad = c.createRadialGradient(mid, mid, 12, mid, mid, 114)
+  const mid = s * 0.5
+  const grad = c.createRadialGradient(mid, mid, 24, mid, mid, 224)
   grad.addColorStop(0, 'rgba(255,255,255,1)')
-  grad.addColorStop(0.52, 'rgba(244,244,244,0.96)')
-  grad.addColorStop(0.76, 'rgba(222,222,222,0.82)')
-  grad.addColorStop(0.92, 'rgba(204,204,204,0.34)')
+  grad.addColorStop(0.54, 'rgba(248,248,248,0.97)')
+  grad.addColorStop(0.76, 'rgba(232,232,232,0.84)')
+  grad.addColorStop(0.92, 'rgba(210,210,210,0.34)')
   grad.addColorStop(1, 'rgba(255,255,255,0)')
   c.fillStyle = grad
-  c.fillRect(0, 0, 256, 256)
+  c.fillRect(0, 0, s, s)
 
-  // Creeping organic fluid lobes around the perimeter
-  for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * Math.PI * 2 + (r() - 0.5) * 0.35
-    const dist = 42 + r() * 44
-    const rx = 20 + r() * 24
-    const ry = 14 + r() * 18
-    c.fillStyle = `rgba(255,255,255,${0.66 + r() * 0.28})`
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2 + (r() - 0.5) * 0.35
+    const dist = 76 + r() * 94
+    const rx = 38 + r() * 48
+    const ry = 26 + r() * 34
+    c.fillStyle = `rgba(255,255,255,${0.68 + r() * 0.28})`
     c.beginPath()
     c.ellipse(mid + Math.cos(a) * dist, mid + Math.sin(a) * dist, rx, ry, a, 0, Math.PI * 2)
     c.fill()
   }
-  // Fine peripheral satellite splatter drops
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 48; i++) {
     const a = r() * Math.PI * 2
-    const dist = 64 + r() * 54
-    const rad = 2.5 + r() * 6.5
-    c.fillStyle = `rgba(248,248,248,${0.55 + r() * 0.35})`
+    const dist = 128 + r() * 112
+    const rad = 4 + r() * 12
+    c.fillStyle = `rgba(250,250,250,${0.56 + r() * 0.38})`
     c.beginPath()
-    c.ellipse(mid + Math.cos(a) * dist, mid + Math.sin(a) * dist, rad * 1.45, rad * 0.85, a, 0, Math.PI * 2)
+    c.ellipse(mid + Math.cos(a) * dist, mid + Math.sin(a) * dist, rad * 1.5, rad * 0.85, a, 0, Math.PI * 2)
     c.fill()
   }
 })
 
-// High-velocity directional wall exit splatter with streaking impact fan & gravity-driven downward drips!
-const wallSplatterTexture = texture(256, 256, (c) => {
+// High-velocity 512px directional wall exit splatter with streaking impact fan & gravity-driven downward drips!
+const wallSplatterMaps = buildFluidDecalMaps(512, (c, s) => {
   const r = random(5527)
-  const cx = 128
-  const cy = 96
-  const core = c.createRadialGradient(cx, cy, 8, cx, cy, 76)
-  core.addColorStop(0, 'rgba(255,255,255,0.98)')
-  core.addColorStop(0.45, 'rgba(240,240,240,0.88)')
-  core.addColorStop(0.8, 'rgba(210,210,210,0.34)')
+  const cx = s * 0.5
+  const cy = s * 0.375
+  const core = c.createRadialGradient(cx, cy, 16, cx, cy, 152)
+  core.addColorStop(0, 'rgba(255,255,255,0.99)')
+  core.addColorStop(0.45, 'rgba(244,244,244,0.9)')
+  core.addColorStop(0.8, 'rgba(218,218,218,0.36)')
   core.addColorStop(1, 'rgba(255,255,255,0)')
   c.fillStyle = core
-  c.fillRect(0, 0, 256, 256)
+  c.fillRect(0, 0, s, s)
 
-  // Radiating high-velocity arterial streaks fanning away from impact center
-  for (let i = 0; i < 24; i++) {
-    const a = (i / 24) * Math.PI * 2 + (r() - 0.5) * 0.26
-    const len = 36 + r() * 78
-    const w = 2.4 + r() * 6.2
-    c.fillStyle = `rgba(252,252,252,${0.65 + r() * 0.32})`
+  for (let i = 0; i < 32; i++) {
+    const a = (i / 32) * Math.PI * 2 + (r() - 0.5) * 0.24
+    const len = 72 + r() * 158
+    const w = 4.2 + r() * 11.5
+    c.fillStyle = `rgba(252,252,252,${0.68 + r() * 0.3})`
     c.beginPath()
-    c.moveTo(cx + Math.cos(a - 0.12) * 14, cy + Math.sin(a - 0.12) * 14)
+    c.moveTo(cx + Math.cos(a - 0.11) * 26, cy + Math.sin(a - 0.11) * 26)
     c.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len)
-    c.lineTo(cx + Math.cos(a + 0.12) * 14, cy + Math.sin(a + 0.12) * 14)
+    c.lineTo(cx + Math.cos(a + 0.11) * 26, cy + Math.sin(a + 0.11) * 26)
     c.closePath()
     c.fill()
-    // Teardrop bead at end of high-velocity streak
     c.beginPath()
     c.ellipse(
-      cx + Math.cos(a) * (len + 4 + r() * 14),
-      cy + Math.sin(a) * (len + 4 + r() * 14),
-      w * 0.85,
-      w * 0.45,
+      cx + Math.cos(a) * (len + 8 + r() * 26),
+      cy + Math.sin(a) * (len + 8 + r() * 26),
+      w * 0.88,
+      w * 0.44,
       a,
       0,
       Math.PI * 2,
@@ -237,41 +337,40 @@ const wallSplatterTexture = texture(256, 256, (c) => {
     c.fill()
   }
 
-  // Gravity-driven downward vertical wall blood drips running down from the splatter!
-  for (let i = 0; i < 9; i++) {
-    const dx = (r() - 0.5) * 96
-    const startY = cy + 8 + r() * 24
-    const len = 46 + r() * 94
-    const w = 2.0 + r() * 3.8
-    c.fillStyle = `rgba(248,248,248,${0.76 + r() * 0.22})`
+  for (let i = 0; i < 12; i++) {
+    const dx = (r() - 0.5) * 196
+    const startY = cy + 16 + r() * 48
+    const len = 92 + r() * 195
+    const w = 3.8 + r() * 7.2
+    c.fillStyle = `rgba(248,248,248,${0.78 + r() * 0.2})`
     c.beginPath()
     c.moveTo(cx + dx - w, startY)
-    c.quadraticCurveTo(cx + dx - w * 0.4, startY + len * 0.55, cx + dx - w * 0.32, startY + len)
+    c.quadraticCurveTo(cx + dx - w * 0.42, startY + len * 0.55, cx + dx - w * 0.3, startY + len)
     c.arc(cx + dx, startY + len, w * 0.72, Math.PI, 0, true)
-    c.quadraticCurveTo(cx + dx + w * 0.4, startY + len * 0.55, cx + dx + w, startY)
+    c.quadraticCurveTo(cx + dx + w * 0.42, startY + len * 0.55, cx + dx + w, startY)
     c.closePath()
     c.fill()
   }
 })
 
 // Sleek whip-like directional blade cast-off splatter line (aligned to Katana / Monoblade cut plane!)
-const bladeSplatterTexture = texture(256, 256, (c) => {
+const bladeSplatterMaps = buildFluidDecalMaps(512, (c, s) => {
   const r = random(3109)
-  const cy = 128
-  for (let i = 0; i < 34; i++) {
-    const u = i / 33
-    const x = 18 + u * 220
-    const y = cy + (r() - 0.5) * (16 + Math.sin(u * Math.PI) * 28)
-    const rx = 5 + Math.sin(u * Math.PI) * (10 + r() * 14)
-    const ry = 2.5 + r() * 5.2
-    c.fillStyle = `rgba(252,252,252,${0.62 + r() * 0.34})`
+  const cy = s * 0.5
+  for (let i = 0; i < 46; i++) {
+    const u = i / 45
+    const x = 32 + u * 448
+    const y = cy + (r() - 0.5) * (30 + Math.sin(u * Math.PI) * 58)
+    const rx = 10 + Math.sin(u * Math.PI) * (18 + r() * 28)
+    const ry = 4.5 + r() * 10
+    c.fillStyle = `rgba(252,252,252,${0.64 + r() * 0.34})`
     c.beginPath()
     c.ellipse(x, y, rx, ry, (r() - 0.5) * 0.3, 0, Math.PI * 2)
     c.fill()
   }
 })
 
-// Volumetric aerosol blood mist / charred vapor puff texture
+// Volumetric backlit aerosol blood mist / charred vapor puff texture
 const mistTexture = texture(128, 128, (c) => {
   c.clearRect(0, 0, 128, 128)
   const blobs: readonly [number, number, number, number][] = [
@@ -295,30 +394,64 @@ const mistTexture = texture(128, 128, (c) => {
 
 function createMistMaterial() {
   return new T.ShaderMaterial({
-    uniforms: { uMap: { value: mistTexture } },
+    uniforms: {
+      uMap: { value: mistTexture },
+      uSunDir: { value: SUN_DIRECTION },
+    },
     vertexShader: /* glsl */ `
       attribute float aAlpha;
       varying vec2 vUv;
       varying vec3 vColor;
       varying float vAlpha;
+      varying vec3 vWorldPos;
+      varying vec3 vViewDir;
       void main() {
         vUv = uv;
         vColor = instanceColor;
         vAlpha = aAlpha;
-        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vViewDir = normalize(wp.xyz - cameraPosition);
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
       uniform sampler2D uMap;
+      uniform vec3 uSunDir;
       varying vec2 vUv;
       varying vec3 vColor;
       varying float vAlpha;
+      varying vec3 vWorldPos;
+      varying vec3 vViewDir;
+
+      float hash21(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+
       void main() {
         vec4 tex = texture2D(uMap, vUv);
-        float a = tex.a * vAlpha;
+        // Fine swirling aerosol mist breakup (eliminates round sprite edges!)
+        vec2 seed = vWorldPos.xz * 1.13 + vWorldPos.y * 0.71;
+        float turb = vnoise(vUv * 5.2 + seed) * 0.6 + vnoise(vUv * 11.4 - seed * 1.3) * 0.4;
+        float billow = smoothstep(0.16, 0.82, tex.a * (0.64 + turb * 0.78));
+        float a = billow * vAlpha;
         if (a < 0.01) discard;
-        float shade = mix(0.72, 1.15, vUv.y);
-        gl_FragColor = vec4(vColor * tex.rgb * shade, a);
+        // Backlit Henyey-Greenstein sunlight scattering through crimson blood mist!
+        float sunForward = pow(max(0.0, dot(normalize(vViewDir), uSunDir)), 3.0);
+        float topRim = mix(0.62, 1.24, clamp(vUv.y * 0.8 + turb * 0.35, 0.0, 1.0));
+        vec3 col = vColor * tex.rgb * topRim + vColor * vec3(1.65, 0.55, 0.42) * sunForward * 0.65;
+        gl_FragColor = vec4(col, a);
       }
     `,
     transparent: true,
@@ -379,10 +512,33 @@ function buildWoundQuaternion(normal: Vec, outQuat: T.Quaternion, tangent?: Vec 
 function makeWoundMaterial(kind: WoundKind): { mat: T.MeshStandardMaterial; cooling: WoundCoolingSpec } {
   const set = getWoundTextureSet(kind)
   const c = set.cooling
+  if (c.mode === 'blood') {
+    const mat = new T.MeshPhysicalMaterial({
+      map: set.map,
+      normalMap: set.normalMap,
+      normalScale: new T.Vector2(1.45, 1.45),
+      roughnessMap: set.roughnessMap,
+      roughness: c.roughStart,
+      metalness: c.metalness,
+      color: c.startColor,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.03,
+      sheen: 0.55,
+      sheenRoughness: 0.28,
+      sheenColor: new T.Color(0xaa0c14),
+      envMapIntensity: 1.65,
+      transparent: true,
+      opacity: 0.98,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+    })
+    return { mat, cooling: c }
+  }
   const mat = new T.MeshStandardMaterial({
     map: set.map,
     normalMap: set.normalMap,
-    normalScale: new T.Vector2(1.25, 1.25),
+    normalScale: new T.Vector2(1.35, 1.35),
     roughnessMap: set.roughnessMap,
     roughness: c.roughStart,
     metalness: c.metalness,
@@ -390,14 +546,29 @@ function makeWoundMaterial(kind: WoundKind): { mat: T.MeshStandardMaterial; cool
     emissive: c.emissivePeak > 0 ? c.emissiveStart : 0x000000,
     emissiveMap: set.emissiveMap,
     emissiveIntensity: c.emissivePeak,
-    envMapIntensity: c.mode === 'blood' ? 1.3 : 1.05,
+    envMapIntensity: 1.1,
     transparent: true,
-    opacity: 0.97,
+    opacity: 0.98,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -4,
   })
   return { mat, cooling: c }
+}
+
+/** Organic sculpted fleshy chunk geometry for visceral gibs */
+function createOrganicChunkGeo() {
+  const geo = new T.IcosahedronGeometry(0.054, 1)
+  const pos = geo.attributes.position
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i),
+      y = pos.getY(i),
+      z = pos.getZ(i)
+    const warp = 0.78 + 0.34 * Math.sin(x * 38 + y * 29) * Math.cos(z * 41 - x * 23)
+    pos.setXYZ(i, x * warp * 1.15, y * warp * 0.76, z * warp)
+  }
+  geo.computeVertexNormals()
+  return geo
 }
 
 /**
@@ -408,6 +579,8 @@ function makeWoundMaterial(kind: WoundKind): { mat: T.MeshStandardMaterial; cool
 export class GoreSystem {
   private drops: Drop[] = []
   private dropCount = 0
+  private strands: Drop[] = []
+  private strandCount = 0
   private sparkDrops: Drop[] = []
   private sparkDropCount = 0
   private mists: MistPuff[] = []
@@ -421,13 +594,15 @@ export class GoreSystem {
   private wounds: BodyWound[] = []
   private spurts: ArterialSpurt[] = []
   private thermalStumps: ThermalStumpTrack[] = []
-  private dropGeo = new T.OctahedronGeometry(0.65, 1)
+  private dropGeo = new T.SphereGeometry(0.4, 8, 6)
+  private strandGeo = new T.CylinderGeometry(0.14, 0.36, 1.0, 6).rotateX(Math.PI / 2)
   private sparkGeo = new T.BoxGeometry(1, 1, 1)
   private mistGeo = new T.PlaneGeometry(1, 1)
-  private chunkGeo = new T.DodecahedronGeometry(0.055, 0)
+  private chunkGeo = createOrganicChunkGeo()
   private poolGeo = new T.PlaneGeometry(1, 1)
   private woundGeo = new T.PlaneGeometry(0.175, 0.175)
   private dropMesh: T.InstancedMesh
+  private strandMesh: T.InstancedMesh
   private sparkDropMesh: T.InstancedMesh
   private mistMesh: T.InstancedMesh
   private gibMesh: T.InstancedMesh
@@ -440,22 +615,32 @@ export class GoreSystem {
   constructor(private scene: T.Scene) {
     this.woundGeo.userData.shared = true
 
-    // Glossy wet PBR blood droplets catching sunlight & sky IBL reflections!
-    this.dropMesh = new T.InstancedMesh(
-      this.dropGeo,
-      new T.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.1,
-        metalness: 0.05,
-        envMapIntensity: 1.6,
-      }),
-      MAX_DROPS,
-    )
+    // Mirror-wet clearcoat PBR arterial droplets catching sunlight & sky IBL reflections!
+    const wetBloodMat = new T.MeshPhysicalMaterial({
+      color: 0xffffff,
+      roughness: 0.06,
+      metalness: 0.04,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.02,
+      sheen: 0.45,
+      sheenColor: new T.Color(0xc81218),
+      envMapIntensity: 2.0,
+    })
+
+    this.dropMesh = new T.InstancedMesh(this.dropGeo, wetBloodMat, MAX_DROPS)
     this.dropMesh.castShadow = this.dropMesh.receiveShadow = false
     this.dropMesh.frustumCulled = false
     this.dropMesh.count = 0
     this.dropMesh.visible = false
     this.dropMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_DROPS * 3), 3)
+
+    // Cohesive high-velocity stretched arterial liquid ribbons/tendrils (breathtaking in Bullet Time!)
+    this.strandMesh = new T.InstancedMesh(this.strandGeo, wetBloodMat, MAX_STRANDS)
+    this.strandMesh.castShadow = this.strandMesh.receiveShadow = false
+    this.strandMesh.frustumCulled = false
+    this.strandMesh.count = 0
+    this.strandMesh.visible = false
+    this.strandMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_STRANDS * 3), 3)
 
     // HDR emissive sparks, molten embers, ionized cyan plasma & blunt dust droplets
     this.sparkDropMesh = new T.InstancedMesh(
@@ -485,7 +670,14 @@ export class GoreSystem {
 
     this.gibMesh = new T.InstancedMesh(
       this.chunkGeo,
-      new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.28, metalness: 0.06, envMapIntensity: 1.2 }),
+      new T.MeshPhysicalMaterial({
+        color: 0xffffff,
+        roughness: 0.22,
+        metalness: 0.05,
+        clearcoat: 0.88,
+        clearcoatRoughness: 0.07,
+        envMapIntensity: 1.5,
+      }),
       MAX_GIBS,
     )
     this.gibMesh.castShadow = true
@@ -495,7 +687,60 @@ export class GoreSystem {
     this.gibMesh.visible = false
     this.gibMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_GIBS * 3), 3)
 
-    scene.add(this.dropMesh, this.sparkDropMesh, this.mistMesh, this.gibMesh)
+    scene.add(this.dropMesh, this.strandMesh, this.sparkDropMesh, this.mistMesh, this.gibMesh)
+  }
+
+  /** Spawn a glistening cohesive liquid arterial ribbon/tendril streaking along velocity */
+  private spawnStrand(pos: Vec, vel: Vec, color: number, ttl: number, radius: number, length: number) {
+    let idx: number
+    if (this.strandCount < MAX_STRANDS) {
+      idx = this.strandCount++
+      if (idx === this.strands.length) {
+        this.strands.push({
+          pos: new V(),
+          vel: new V(),
+          scale: new V(1, 1, 1),
+          quat: new T.Quaternion(),
+          ttl: 0,
+          max: 0,
+          gravity: 14.5,
+          clot: true,
+          electric: false,
+          grounded: false,
+        })
+      }
+    } else {
+      idx = 0
+      let minTtl = this.strands[0].ttl
+      for (let i = 1; i < MAX_STRANDS; i++) {
+        if (this.strands[i].ttl < minTtl) {
+          minTtl = this.strands[i].ttl
+          idx = i
+        }
+      }
+    }
+    const d = this.strands[idx]
+    d.ttl = d.max = ttl
+    d.pos.copy(pos)
+    d.vel.copy(vel)
+    d.gravity = 14.5
+    d.clot = true
+    d.electric = false
+    d.grounded = false
+    d.scale.set(radius, radius, length)
+    _target.copy(pos).add(vel)
+    _dummy.position.copy(pos)
+    _dummy.scale.copy(d.scale)
+    _dummy.lookAt(_target)
+    _dummy.updateMatrix()
+    d.quat.copy(_dummy.quaternion)
+    this.strandMesh.setMatrixAt(idx, _dummy.matrix)
+    _color.setHex(color)
+    this.strandMesh.setColorAt(idx, _color)
+    this.strandMesh.instanceMatrix.needsUpdate = true
+    this.strandMesh.instanceColor!.needsUpdate = true
+    this.strandMesh.count = this.strandCount
+    this.strandMesh.visible = true
   }
 
   private lambert(color: number) {
@@ -880,6 +1125,48 @@ export class GoreSystem {
           : (style === 'heavy' || style === 'railgun' ? 0.022 : 0.015) +
             Math.random() * (lethal ? 0.024 : 0.014)
       this.spawnDrop(pos, vel, col, (lethal ? 0.42 : 0.26) + Math.random() * 0.34, size, !isSpark, isSpark)
+    }
+
+    // Cohesive high-velocity glossy arterial blood ribbons whipping through air (extraordinary in Bullet Time!)
+    const strandCount =
+      style === 'pinhole'
+        ? 0
+        : style === 'heavy' || style === 'railgun' || style === 'shotgun'
+          ? Math.min(14, Math.max(4, Math.round((lethal ? 10 : 5) * intensity)))
+          : style === 'blade'
+            ? Math.min(12, Math.max(4, Math.round((lethal ? 9 : 5) * intensity)))
+            : lethal
+              ? Math.min(6, Math.max(2, Math.round(4 * intensity)))
+              : 2
+    for (let i = 0; i < strandCount; i++) {
+      let sVel: Vec
+      if (style === 'blade' && tan) {
+        const arc = (i / Math.max(1, strandCount - 1) - 0.5) * 2
+        sVel = tan
+          .clone()
+          .multiplyScalar(arc * 5.6)
+          .addScaledVector(baseDir, 2.8 + Math.random() * 2.2)
+          .add(new V((Math.random() - 0.5) * 0.4, 1.2 + Math.random() * 1.4, (Math.random() - 0.5) * 0.4))
+      } else {
+        sVel = baseDir
+          .clone()
+          .add(
+            new V((Math.random() - 0.5) * 0.72, (Math.random() - 0.15) * 0.68, (Math.random() - 0.5) * 0.72),
+          )
+          .normalize()
+          .multiplyScalar((style === 'heavy' || style === 'railgun' ? 6.2 : 4.2) + Math.random() * 4.5)
+        sVel.y += 1.1 + Math.random() * 1.6
+      }
+      const rad = 0.014 + Math.random() * 0.015
+      const len = (style === 'blade' ? 0.32 : 0.22) + Math.random() * 0.26
+      this.spawnStrand(
+        pos,
+        sVel,
+        i % 3 === 0 ? BLOOD_DARK : BLOOD_FRESH,
+        (lethal ? 0.46 : 0.3) + Math.random() * 0.26,
+        rad,
+        len,
+      )
     }
 
     // Hanging volumetric crimson arterial aerosol mist (looks extraordinary in real time & Bullet Time!)
@@ -1288,10 +1575,10 @@ export class GoreSystem {
 
     tpl = new T.Group()
     const pal = soldierPalette(role, 0)
-    const meatMat = this.lambert(thermal ? CHAR_DARK : BLOOD_DARK)
-    const meatBrightMat = this.lambert(thermal ? CHAR_DARK : BLOOD_FRESH)
-    const marrowMat = this.lambert(thermal ? CHAR_DARK : BLOOD_CLOT)
-    const boneMat = this.lambert(thermal ? EMBER_HOT : BONE)
+    const meatMat = thermal ? this.lambert(CHAR_DARK) : fleshMat(BLOOD_DARK, 0.18)
+    const meatBrightMat = thermal ? this.lambert(CHAR_DARK) : fleshMat(0x8e0a10, 0.12)
+    const marrowMat = thermal ? this.lambert(CHAR_DARK) : fleshMat(BLOOD_CLOT, 0.2)
+    const boneM = thermal ? this.lambert(EMBER_HOT) : boneMat(BONE)
     const shirtMat = this.lambert(thermal ? CHAR_DARK : pal.shirt)
     const pantsMat = this.lambert(thermal ? CHAR_DARK : pal.pants)
     const soakedShirtMat = this.lambert(
@@ -1301,41 +1588,56 @@ export class GoreSystem {
       thermal ? CHAR_DARK : new T.Color(pal.pants).lerp(new T.Color(BLOOD_DARK), 0.55).getHex(),
     )
     const helmetMat = this.lambert(pal.helmet)
-    const skinMat = this.lambert(thermal ? CHAR_DARK : role === 'heavy' ? 0x23282e : pal.skin)
+    const skinM = thermal
+      ? this.lambert(CHAR_DARK)
+      : role === 'heavy'
+        ? this.lambert(0x23282e)
+        : artSkinMat(pal.skin)
     const bootMat = this.lambert(0x23201d)
     const gloveMat = this.lambert(0x26282a)
 
     if (key === 'head') {
-      box(tpl, skinMat, 0, 0.04, 0, 0.23, 0.22, 0.24, 0.045)
+      // Anatomically contoured severed head + tapered jaw + curved helmet dome + torn neck & spine!
+      sphere(tpl, skinM, 0, 0.055, 0.005, 0.122, 12, 10).scale.set(0.94, 0.96, 1.04)
+      capsule(tpl, skinM, 0, -0.025, 0.028, 0.078, 0.06, 4, 10)
       if (headgearOn) {
-        box(tpl, helmetMat, 0, 0.12, -0.01, 0.27, 0.14, 0.28, 0.045)
+        const pts: [number, number][] = [
+          [0.142, -0.024],
+          [0.144, 0.015],
+          [0.136, 0.058],
+          [0.114, 0.098],
+          [0.066, 0.13],
+          [0.0, 0.14],
+        ]
+        lathe(tpl, helmetMat, pts, 0, 0.062, 0, 14).scale.set(1.0, 1.0, 1.06)
       }
-      // Layered severed neck musculature + trachea + exposed cervical spine
-      cylinder(tpl, meatBrightMat, 0, -0.095, 0, 0.088, 0.044, 10)
-      cylinder(tpl, meatMat, 0, -0.116, 0, 0.074, 0.028, 10)
-      cylinder(tpl, boneMat, 0, -0.138, -0.018, 0.026, 0.064, 7)
+      cylinder(tpl, meatBrightMat, 0, -0.092, 0, 0.088, 0.044, 10)
+      sphere(tpl, meatMat, 0.022, -0.112, 0.01, 0.05, 8, 6).scale.set(1.1, 0.65, 1.0)
+      sphere(tpl, meatBrightMat, -0.024, -0.114, -0.012, 0.048, 8, 6).scale.set(1.0, 0.65, 1.0)
+      cylinder(tpl, boneM, 0, -0.138, -0.018, 0.026, 0.064, 8)
       cylinder(tpl, marrowMat, 0, -0.144, -0.018, 0.012, 0.068, 6)
-      cylinder(tpl, meatMat, 0, -0.132, 0.024, 0.018, 0.036, 7)
+      cylinder(tpl, meatMat, 0, -0.13, 0.024, 0.018, 0.036, 8)
     } else if (key === 'armR' || key === 'armL') {
-      // Shredded blood-soaked sleeve cuff + irregular torn deltoid flesh + jagged protruding humerus
-      box(tpl, soakedShirtMat, 0, 0.125, 0, 0.156, 0.075, 0.16, 0.02)
+      // Shredded blood-soaked sleeve cuff + torn wet deltoid flesh + jagged protruding humerus + sculpted arm & glove
+      cylinder(tpl, soakedShirtMat, 0, 0.125, 0, 0.078, 0.076, 10, 0.084)
       cylinder(tpl, meatBrightMat, 0, 0.162, 0, 0.074, 0.052, 10)
-      cylinder(tpl, meatMat, 0.012, 0.184, -0.008, 0.058, 0.032, 8)
-      cylinder(tpl, boneMat, 0, 0.214, 0, 0.025, 0.078, 7)
+      sphere(tpl, meatMat, 0.014, 0.184, -0.008, 0.052, 8, 6).scale.set(1.0, 0.68, 1.0)
+      cylinder(tpl, boneM, 0, 0.214, 0, 0.025, 0.078, 8)
       cylinder(tpl, marrowMat, 0, 0.222, 0, 0.011, 0.078, 6)
-      box(tpl, shirtMat, 0, 0.02, 0, 0.15, 0.24, 0.155, 0.03)
-      box(tpl, role === 'recon' ? skinMat : shirtMat, 0, -0.16, 0.09, 0.125, 0.14, 0.26, 0.028)
-      box(tpl, gloveMat, 0, -0.2, 0.24, 0.11, 0.11, 0.12, 0.024)
+      cylinder(tpl, shirtMat, 0, 0.015, 0, 0.066, 0.24, 10, 0.076)
+      const fa = capsule(tpl, role === 'recon' ? skinM : shirtMat, 0, -0.155, 0.095, 0.054, 0.18, 4, 10)
+      fa.rotation.x = Math.PI / 2 + 0.34
+      box(tpl, gloveMat, 0, -0.2, 0.24, 0.102, 0.096, 0.114, 0.03)
     } else {
-      // Shredded blood-soaked trouser cuff + layered quadriceps muscle + splintered protruding femur
-      box(tpl, soakedPantsMat, 0, 0.285, 0, 0.184, 0.09, 0.194, 0.024)
+      // Shredded blood-soaked trouser cuff + glistening quadriceps lobes + splintered femur + sculpted leg & boot
+      cylinder(tpl, soakedPantsMat, 0, 0.285, 0, 0.094, 0.09, 10, 0.104)
       cylinder(tpl, meatBrightMat, 0, 0.335, 0, 0.094, 0.056, 10)
-      cylinder(tpl, meatMat, -0.014, 0.36, 0.01, 0.074, 0.032, 8)
-      cylinder(tpl, boneMat, 0, 0.396, 0, 0.034, 0.088, 7)
+      sphere(tpl, meatMat, -0.014, 0.36, 0.01, 0.064, 8, 6).scale.set(1.0, 0.7, 1.0)
+      cylinder(tpl, boneM, 0, 0.396, 0, 0.034, 0.088, 8)
       cylinder(tpl, marrowMat, 0, 0.404, 0, 0.016, 0.088, 6)
-      box(tpl, pantsMat, 0, 0.05, 0, 0.175, 0.49, 0.185, 0.036)
-      box(tpl, this.lambert(pal.pad), 0, -0.16, 0.075, 0.13, 0.12, 0.055, 0.02)
-      box(tpl, bootMat, 0, -0.34, 0.06, 0.16, 0.14, 0.29, 0.025)
+      cylinder(tpl, pantsMat, 0, 0.04, 0, 0.072, 0.49, 12, 0.096)
+      box(tpl, this.lambert(pal.pad), 0, -0.16, 0.075, 0.12, 0.12, 0.052, 0.024)
+      box(tpl, bootMat, 0, -0.34, 0.06, 0.148, 0.132, 0.28, 0.036)
     }
 
     bake(tpl)
@@ -1459,21 +1761,22 @@ export class GoreSystem {
     }
     const isWall = !!normal && Math.abs(normal.y) < 0.7
     const isBlade = !thermal && !electric && !!opts?.bladeTangent && opts.bladeTangent.lengthSq() > 1e-6
-    const tex = isBlade
-      ? bladeSplatterTexture
-      : isWall && !thermal && !electric
-        ? wallSplatterTexture
-        : poolTexture
-    const mat = new T.MeshStandardMaterial({
-      map: tex,
+    const maps = isBlade ? bladeSplatterMaps : isWall && !thermal && !electric ? wallSplatterMaps : poolMaps
+    const isFluidBlood = !thermal && !electric
+    const mat = new T.MeshPhysicalMaterial({
+      map: maps.map,
+      normalMap: isFluidBlood ? maps.normalMap : null,
+      normalScale: new T.Vector2(1.45, 1.45),
       color: thermal ? EMBER_HOT : electric ? ARC_CYAN : BLOOD_FRESH,
       emissive: thermal ? EMBER_HOT : electric ? ARC_CYAN : 0x000000,
       emissiveIntensity: thermal ? 1.6 : electric ? 1.4 : 0,
-      roughness: thermal || electric ? 0.85 : 0.1,
-      metalness: 0.05,
-      envMapIntensity: thermal || electric ? 0.5 : 1.55,
+      roughness: isFluidBlood ? 0.055 : 0.85,
+      metalness: isFluidBlood ? 0.03 : 0.05,
+      clearcoat: isFluidBlood ? 1.0 : 0.0,
+      clearcoatRoughness: 0.018,
+      envMapIntensity: isFluidBlood ? 1.12 : 0.5,
       transparent: true,
-      opacity: thermal ? 0.88 : 0.94,
+      opacity: thermal ? 0.88 : 0.97,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -1872,6 +2175,7 @@ export class GoreSystem {
     }
 
     this.dropCount = stepDropPool(this.drops, this.dropCount, this.dropMesh)
+    this.strandCount = stepDropPool(this.strands, this.strandCount, this.strandMesh)
     this.sparkDropCount = stepDropPool(this.sparkDrops, this.sparkDropCount, this.sparkDropMesh)
 
     // Update hanging volumetric blood aerosol mist & thermal char clouds
@@ -2055,9 +2359,11 @@ export class GoreSystem {
         p.mat.emissiveIntensity = Math.max(0, 1.4 * (1 - clotT) * (0.6 + 0.4 * Math.sin(p.age * 42)))
       } else {
         p.mat.color.copy(freshCol).lerp(clotCol, clotT)
-        p.mat.roughness = 0.1 + clotT * 0.62
+        p.mat.roughness = 0.07 + clotT * 0.62
+        p.mat.clearcoat = Math.max(0.16, 1.0 - clotT * 0.84)
+        p.mat.clearcoatRoughness = 0.025 + clotT * 0.34
       }
-      if (p.age > p.maxAge - 2) p.mat.opacity = 0.94 * ((p.maxAge - p.age) / 2)
+      if (p.age > p.maxAge - 2) p.mat.opacity = 0.95 * ((p.maxAge - p.age) / 2)
     }
 
     // Update weapon-specific on-body wound cooling: glossy blood clotting, molten thermal/railgun cooling, or flickering Lichtenberg arcs!
@@ -2090,6 +2396,10 @@ export class GoreSystem {
           _colorB.setHex(c.endColor)
           tr.mat.color.copy(_colorA).lerp(_colorB, t)
           tr.mat.roughness = c.roughStart + (c.roughEnd - c.roughStart) * t
+          if (tr.mat instanceof T.MeshPhysicalMaterial) {
+            tr.mat.clearcoat = Math.max(0.15, 1.0 - t * 0.85)
+            tr.mat.clearcoatRoughness = 0.03 + t * 0.35
+          }
         } else {
           // Thermal / Railgun / Arc cooling curve
           _colorA.setHex(c.startColor)
@@ -2201,6 +2511,33 @@ export class GoreSystem {
             !isSpark,
             isSpark,
           )
+          // Rhythmic cohesive liquid arterial jet strand on systolic peak!
+          if (!isSpark && k === 0 && pressure > 0.55) {
+            this.spawnStrand(
+              _spurtPos,
+              vel,
+              BLOOD_FRESH,
+              0.32,
+              0.012 + pressure * 0.008,
+              0.16 + pressure * 0.16,
+            )
+          }
+        }
+        // Subtle warm visceral vapor or seared-tissue smoke curl rising off freshly opened stumps!
+        if (Math.random() < (s.thermal || s.railgun ? 0.42 : 0.18)) {
+          this.spawnMist(
+            _spurtPos,
+            new V((Math.random() - 0.5) * 0.45, 0.55 + Math.random() * 0.5, (Math.random() - 0.5) * 0.45),
+            {
+              color: s.thermal ? 0x261e1a : s.railgun ? 0x70d8ec : 0x7e1418,
+              size: s.thermal ? 0.15 : 0.13,
+              grow: 0.42,
+              life: 0.65,
+              opacity: s.thermal ? 0.34 : 0.18,
+              drag: 2.2,
+              rise: 0.48,
+            },
+          )
         }
       }
     }
@@ -2210,6 +2547,9 @@ export class GoreSystem {
     this.dropCount = 0
     this.dropMesh.count = 0
     this.dropMesh.visible = false
+    this.strandCount = 0
+    this.strandMesh.count = 0
+    this.strandMesh.visible = false
     this.sparkDropCount = 0
     this.sparkDropMesh.count = 0
     this.sparkDropMesh.visible = false

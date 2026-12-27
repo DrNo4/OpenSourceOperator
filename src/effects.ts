@@ -168,11 +168,14 @@ function createSmokeMaterial() {
       varying vec2 vUv;
       varying vec3 vColor;
       varying float vAlpha;
+      varying vec3 vWorldPos;
       void main() {
         vUv = uv;
         vColor = instanceColor;
         vAlpha = aAlpha;
-        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -180,12 +183,36 @@ function createSmokeMaterial() {
       varying vec2 vUv;
       varying vec3 vColor;
       varying float vAlpha;
+      varying vec3 vWorldPos;
+
+      float hash21(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+
       void main() {
         vec4 tex = texture2D(uMap, vUv);
-        float a = tex.a * vAlpha;
+        // Organic billowing FBM silhouette erosion so smoke plumes NEVER look like soft circles!
+        vec2 seed = vWorldPos.xz * 0.37;
+        float n = vnoise(vUv * 4.2 + seed) * 0.62 + vnoise(vUv * 9.0 - seed * 1.4) * 0.38;
+        float billow = smoothstep(0.18, 0.84, tex.a * (0.68 + n * 0.72));
+        float a = billow * vAlpha;
         if (a < 0.01) discard;
-        // Soft sunlit top-to-bottom shading across each puff
-        float shade = mix(0.76, 1.12, vUv.y);
+        // Directional desert sunlight top-rim scatter + cool shadowed underside!
+        float sunLit = clamp(vUv.y * 0.78 + (1.0 - vUv.x) * 0.25 + (n - 0.5) * 0.38, 0.0, 1.0);
+        vec3 shadowTone = vec3(0.54, 0.58, 0.66);
+        vec3 sunTone = vec3(1.24, 1.15, 1.04);
+        vec3 shade = mix(shadowTone, sunTone, smoothstep(0.15, 0.92, sunLit));
         gl_FragColor = vec4(vColor * tex.rgb * shade, a);
       }
     `,

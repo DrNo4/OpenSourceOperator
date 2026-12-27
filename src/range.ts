@@ -201,10 +201,22 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
   }
   // Range control bunker, with an upper observation gallery (glass panes are first-class destructibles!).
   wall(concrete, -10.5, 2.1, -2.7, 10.6, 4.2, 7.2)
+  shadow(g, -10.5, -2.7, 12.8, 9.2)
   wall(steel, -10.5, 4.24, -2.7, 11, 0.26, 7.6)
+  // Corner structural steel I-beam pilasters & roof drainage conduits on Bunker 01
+  for (const sx of [-15.82, -5.18]) {
+    for (const sz of [-6.32, 0.92]) {
+      box(g, steel, sx, 2.1, sz, 0.22, 4.24, 0.22)
+    }
+  }
+  cylinder(g, galv, -15.72, 2.1, 0.94, 0.055, 4.2, 8)
+  cylinder(g, galv, -5.28, 2.1, -6.28, 0.055, 4.2, 8)
   wall(cement, -11.3, 5.38, -3.4, 8.55, 2.3, 5.6)
   wall(steel, -11.3, 6.61, -3.4, 9.15, 0.22, 6.24)
   box(g, orange, -11.3, 6.45, -0.38, 9, 0.13, 0.14)
+  // Rooftop galvanized HVAC ducting & junction boxes
+  box(g, galv, -12.6, 6.95, -4.4, 2.4, 0.48, 0.62)
+  cylinder(g, steel, -10.8, 7.1, -4.8, 0.18, 0.65, 10)
   rail(-10.5, 4.37, 0.92, 10.8)
   rail(-5.28, 4.37, -2.8, 7.4, Math.PI / 2)
   label(g, '01', '#242f34', -7.45, 2.27, 0.919, 2.43, 2.57)
@@ -221,6 +233,8 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
   flag(-5.58, 4.36, -0.55)
   // Backstop and access gate.
   wall(concrete, 1.6, 2.38, -18, 14, 4.76, 4)
+  shadow(g, 1.6, -18, 16.2, 6.4)
+  for (const sx of [-5.42, 8.62]) box(g, steel, sx, 2.38, -15.98, 0.22, 4.78, 0.22)
   door(1.58, -15.93, 5.7, 3.78)
   label(g, 'RANGE', '#b4b2a2', 1.58, 2.53, -15.749, 3, 0.74)
   decal(g, stripes, 1.58, 0.28, -15.747, 5.68, 0.24)
