@@ -141,7 +141,7 @@ export const defaults = {
   sensitivity: 1,
   fov: 68,
   gravity: 21,
-  jumpHeight: 1.5, // meters (configurable super-soldier jump apex height)
+  jumpHeight: 3, // meters (configurable super-soldier jump apex height)
   dash: 7,
   recoil: 1,
   volume: 0.65,

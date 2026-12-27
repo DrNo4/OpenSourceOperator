@@ -6182,7 +6182,7 @@ test('configurable player jump height (exact apex across heights, gravity & clas
     const baseChildren = g.scene.children.length
     const baseBodies = countBodies()
 
-    // 1. Configurable Jump Height: exact apex across 0.6m, 1.5m (default), 6.0m super-jump, gravity independence & archetype scaling
+    // 1. Configurable Jump Height: exact apex across 0.6m, 3.0m (default), 6.0m super-jump, gravity independence & archetype scaling
     g.reset()
     g.setArchetype('vanguard', true)
     const defaultJump = measureJumpPeak(120)
@@ -6215,7 +6215,7 @@ test('configurable player jump height (exact apex across heights, gravity & clas
     // 2. 2.5D Horizon-Shadowcasting Threat Map & Stealth Flanking Pathfinding
     g.reset()
     g.setArchetype('vanguard', true)
-    g.settings.jumpHeight = 1.5
+    g.settings.jumpHeight = 3.0
     g.nav.updateThreatMap(0, 1.68, 14.3, 0, -1)
     const openCenterExposure = g.nav.exposureAt(0, 6)
     const behindBunkerShadow = g.nav.exposureAt(-10.5, -8.5)
@@ -6517,8 +6517,8 @@ test('configurable player jump height (exact apex across heights, gravity & clas
     zeroBodyLeak: true,
   })
   // Exact jump height calibration across settings, gravity, and classes
-  expect(results.defaultJump.rise).toBeGreaterThan(1.38)
-  expect(results.defaultJump.rise).toBeLessThan(1.62)
+  expect(results.defaultJump.rise).toBeGreaterThan(2.85)
+  expect(results.defaultJump.rise).toBeLessThan(3.15)
   expect(results.lowJump.rise).toBeGreaterThan(0.5)
   expect(results.lowJump.rise).toBeLessThan(0.7)
   expect(results.superJump.rise).toBeGreaterThan(5.75)
