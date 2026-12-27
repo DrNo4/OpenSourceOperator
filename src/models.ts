@@ -3,40 +3,46 @@ import {
   V,
   bake,
   beam,
+  boneMat,
   box,
+  capsule,
   cylinder,
   decal,
   fabric,
+  fleshMat,
   glass,
   gripPolymer,
   group,
   gunmetal,
   label,
+  lathe,
   lit,
   mesh,
   metal,
   polymer,
+  sphere,
   texture,
   type Paint,
 } from './art'
+import { createHolographicOpticMaterial } from './shaders'
 import type { ArchetypeSpec } from './archetypes'
 import { VITAL_CORE_CENTER } from './anatomy'
 
 // Calibrated PBR weapon & operator materials
-const steel = gunmetal(0x323c46, 0.95, 0.78),
-  receiverMetal = gunmetal(0x3d4a56, 1.0, 0.7),
-  edge = metal(0x6e7f8c, 0.28, 0.86, 1.3),
-  dark = polymer(0x161c26, 0.54, 0.14),
-  black = gripPolymer(0x10151c),
+const steel = gunmetal(0x323c46, 0.92, 0.8),
+  receiverMetal = gunmetal(0x3e4b58, 0.96, 0.74),
+  edge = metal(0x768896, 0.24, 0.88, 1.4),
+  dark = gunmetal(0x1b222c, 0.94, 0.52),
+  black = gripPolymer(0x11161d),
   glove = gripPolymer(0x252a34),
-  white = polymer(0xd8d5ca, 0.58),
-  amber = polymer(0xf06d1a, 0.38, 0.18),
-  brass = metal(0xdda942, 0.22, 0.92, 1.45),
-  chrome = metal(0xc8d4de, 0.16, 0.94, 1.55),
-  shellRed = polymer(0xb82222, 0.3, 0.12),
-  meatDark = polymer(0x4b070b, 0.24, 0.04),
-  meatBright = polymer(0xa81116, 0.18, 0.04),
-  boneCol = polymer(0xe6dcc5, 0.45, 0.02),
+  white = polymer(0xd8d5ca, 0.56),
+  amber = polymer(0xf06d1a, 0.34, 0.24),
+  brass = metal(0xe2ae46, 0.2, 0.94, 1.55),
+  chrome = metal(0xcfdbe6, 0.14, 0.96, 1.65),
+  shellRed = polymer(0xbc2222, 0.26, 0.14),
+  meatDark = fleshMat(0x4b070b, 0.18),
+  meatBright = fleshMat(0x9a0e14, 0.12),
+  boneCol = boneMat(0xe6dcc5),
   ice = lit(0x6af6ff, 2.2),
   mintLit = lit(0x6df5b8, 2.3),
   hot = lit(0xff3e14, 2.3),
@@ -53,29 +59,33 @@ const halo = texture(128, 128, (c) => {
   c.fillRect(0, 0, 128, 128)
 })
 
-// Crisp multi-lobe star muzzle flash texture for incandescent propellant gas
-const flashTex = texture(128, 128, (c) => {
-  c.clearRect(0, 0, 128, 128)
-  const core = c.createRadialGradient(64, 64, 0, 64, 64, 48)
+// Crisp multi-lobe supersonic muzzle flash texture with incandescent Mach shock diamond & gas spikes
+const flashTex = texture(256, 256, (c) => {
+  c.clearRect(0, 0, 256, 256)
+  const core = c.createRadialGradient(128, 128, 0, 128, 128, 108)
   core.addColorStop(0, 'rgba(255,255,255,1)')
-  core.addColorStop(0.22, 'rgba(255,244,200,0.92)')
-  core.addColorStop(0.55, 'rgba(255,180,70,0.34)')
-  core.addColorStop(1, 'rgba(255,120,20,0)')
+  core.addColorStop(0.16, 'rgba(255,250,224,0.96)')
+  core.addColorStop(0.42, 'rgba(255,192,82,0.5)')
+  core.addColorStop(0.75, 'rgba(255,124,28,0.14)')
+  core.addColorStop(1, 'rgba(255,90,10,0)')
   c.fillStyle = core
-  c.fillRect(0, 0, 128, 128)
+  c.fillRect(0, 0, 256, 256)
   c.save()
-  c.translate(64, 64)
-  for (let i = 0; i < 6; i++) {
-    c.rotate(Math.PI / 3)
-    const g = c.createLinearGradient(0, 0, 58, 0)
-    g.addColorStop(0, 'rgba(255,252,230,0.95)')
-    g.addColorStop(0.45, 'rgba(255,195,90,0.45)')
-    g.addColorStop(1, 'rgba(255,130,30,0)')
+  c.translate(128, 128)
+  for (let i = 0; i < 8; i++) {
+    c.rotate(Math.PI / 4)
+    const len = i % 2 === 0 ? 122 : 86
+    const w = i % 2 === 0 ? 15 : 10
+    const g = c.createLinearGradient(0, 0, len, 0)
+    g.addColorStop(0, 'rgba(255,255,244,0.98)')
+    g.addColorStop(0.32, 'rgba(255,214,118,0.68)')
+    g.addColorStop(0.72, 'rgba(255,142,42,0.22)')
+    g.addColorStop(1, 'rgba(255,100,20,0)')
     c.fillStyle = g
     c.beginPath()
-    c.moveTo(0, -7)
-    c.lineTo(58, 0)
-    c.lineTo(0, 7)
+    c.moveTo(0, -w)
+    c.quadraticCurveTo(len * 0.45, -w * 0.35, len, 0)
+    c.quadraticCurveTo(len * 0.45, w * 0.35, 0, w)
     c.closePath()
     c.fill()
   }
@@ -223,10 +233,15 @@ export function rifle() {
   box(mag, black, 0, -0.095, -0.016, 0.116, 0.028, 0.16, 0.006).rotation.x = 0.16
   bake(mag)
 
-  decal(p, glass(0x3cb4c8, 0.16, 0.04, 1.4), 0, 0.016, -0.023, 0.124, 0.088)
-  const dot = mesh(p, new T.RingGeometry(0.009, 0.0105, 32), hot, 0, 0.01, -0.02)
-  mesh(dot, new T.CircleGeometry(0.0023, 12), lit(0xff4218, 2.6))
-  glow(dot, 0xff4211, 0, 0, 0, 0.026)
+  const dot = decal(
+    p,
+    createHolographicOpticMaterial('eotech', 0xff4218, 0x3cb4c8),
+    0,
+    0.014,
+    -0.022,
+    0.126,
+    0.092,
+  )
   return { p, dot, bolt, mag }
 }
 
@@ -288,10 +303,15 @@ export function heavyRifle() {
   box(mag, brass, 0, -0.09, 0, 0.138, 0.03, 0.215, 0.006)
   bake(mag)
 
-  decal(p, glass(0xffb84d, 0.12, 0.04, 1.35), 0, 0.016, -0.025, 0.142, 0.104)
-  const dot = mesh(p, new T.RingGeometry(0.013, 0.0155, 24), goldLit, 0, 0.012, -0.02)
-  mesh(dot, new T.CircleGeometry(0.003, 12), lit(0xff5216, 2.5))
-  glow(dot, 0xff9a1a, 0, 0, 0, 0.034)
+  const dot = decal(
+    p,
+    createHolographicOpticMaterial('milDot', 0xffae26, 0xffb84d),
+    0,
+    0.014,
+    -0.024,
+    0.144,
+    0.106,
+  )
   return { p, dot, bolt, mag }
 }
 
@@ -342,8 +362,15 @@ export function shotgun() {
   }
   bake(pump)
 
-  const dot = mesh(p, new T.RingGeometry(0.022, 0.0255, 24), hot, 0, 0.01, -0.02)
-  glow(dot, 0xff3c16, 0, 0, 0, 0.042)
+  const dot = decal(
+    p,
+    createHolographicOpticMaterial('shotgunRing', 0xff3e1a, 0xff7048),
+    0,
+    0.01,
+    -0.02,
+    0.118,
+    0.076,
+  )
   return { p, dot, pump }
 }
 
@@ -390,10 +417,15 @@ export function railgun() {
   box(mag, ice, 0, 0, 0, 0.132, 0.03, 0.15, 0.004)
   bake(mag)
 
-  decal(p, glass(0x3cf4ff, 0.14, 0.04, 1.45), 0, 0.014, -0.024, 0.136, 0.096)
-  const dot = mesh(p, new T.RingGeometry(0.012, 0.015, 24), ice, 0, 0.012, -0.02)
-  mesh(dot, new T.CircleGeometry(0.003, 12), lit(0xffffff, 2.5))
-  glow(dot, 0x38f2ff, 0, 0, 0, 0.034)
+  const dot = decal(
+    p,
+    createHolographicOpticMaterial('railCross', 0x48f6ff, 0x3cf4ff),
+    0,
+    0.013,
+    -0.024,
+    0.138,
+    0.098,
+  )
   glow(p, 0x38f2ff, 0, -0.18, -1.22, 0.26)
   return { p, dot, mag }
 }
@@ -439,9 +471,15 @@ export function phaser() {
   box(mag, thermalGlow, 0, 0, 0, 0.096, 0.13, 0.13, 0.012)
   bake(mag)
 
-  const dot = mesh(p, new T.RingGeometry(0.016, 0.0195, 24), thermalGlow, 0, 0.012, -0.02)
-  mesh(dot, new T.CircleGeometry(0.0035, 12), hotCore)
-  glow(dot, 0xff7b1c, 0, 0, 0, 0.036)
+  const dot = decal(
+    p,
+    createHolographicOpticMaterial('phaserHex', 0xff8c24, 0xff9a44),
+    0,
+    0.012,
+    -0.02,
+    0.116,
+    0.082,
+  )
   glow(p, 0xff7b1c, 0, -0.155, -0.78, 0.28)
   return { p, dot, mag }
 }
@@ -523,10 +561,15 @@ export function pistol() {
   box(mag, mintLit, 0, -0.046, 0.07, 0.044, 0.012, 0.008).rotation.x = -0.24
   bake(mag)
 
-  decal(p, glass(0x52e8b4, 0.12, 0.04, 1.4), 0, 0.008, -0.02, 0.084, 0.062)
-  const dot = mesh(p, new T.RingGeometry(0.0075, 0.0088, 28), mintLit, 0, 0.007, -0.018)
-  mesh(dot, new T.CircleGeometry(0.0021, 12), lit(0xeafff6, 2.7))
-  glow(dot, 0x52f5b4, 0, 0, 0, 0.022)
+  const dot = decal(
+    p,
+    createHolographicOpticMaterial('pistolDot', 0x5effbe, 0x52e8b4),
+    0,
+    0.007,
+    -0.018,
+    0.086,
+    0.064,
+  )
   return { p, dot, slide, mag }
 }
 
@@ -703,8 +746,9 @@ export function lightsaber() {
 export function gauntlet(parent: T.Group, open: boolean, trimColor: number = 0xf06d1a) {
   const p = group(parent)
   const trimMat = polymer(trimColor, 0.36, 0.22)
+  const sleeveCarbon = polymer(0x1f252e, 0.46, 0.24)
   const arm = group(p, 0, -0.018, 0.21)
-  tube(arm, dark, 0.124, 0.091, 0.34)
+  tube(arm, sleeveCarbon, 0.124, 0.091, 0.34)
   tube(arm, steel, 0.026, 0.099, 0.219)
   tube(arm, black, -0.051, 0.103, 0.045)
   tube(arm, trimMat, -0.087, 0.088, 0.019)
@@ -892,94 +936,111 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
 
   const body = group(root, 0, 1.09, 0)
   const chest = group(body)
-  box(chest, undersuit, 0, 0.108, 0, 0.44, 0.51, 0.304, 0.07)
-  for (let i = 0; i < 3; i++) box(chest, opMetal, 0, -0.058 + i * 0.082, 0.027, 0.456, 0.052, 0.32, 0.015)
+  // Tapered athletic carbon-weave tactical undersuit core & sculpted abdominal plates
+  cylinder(chest, undersuit, 0, 0.12, 0, 0.18, 0.48, 14, 0.225).scale.set(1.16, 1, 0.82)
+  for (let i = 0; i < 3; i++)
+    box(chest, opMetal, 0, -0.05 + i * 0.08, 0.032, 0.39 - i * 0.015, 0.046, 0.28, 0.018)
+  // Sculpted angular ballistic chest cuirass + upper clavicle yoke
   box(
     chest,
     suit,
     0,
-    0.299,
-    0,
-    silhouette === 'heavy' ? 0.65 : 0.584,
-    0.323,
-    silhouette === 'heavy' ? 0.44 : 0.394,
-    0.061,
+    0.3,
+    0.01,
+    silhouette === 'heavy' ? 0.61 : 0.54,
+    0.31,
+    silhouette === 'heavy' ? 0.41 : 0.36,
+    0.082,
   )
-  box(chest, opMetal, 0, 0.312, 0.155, 0.368, 0.227, 0.14, 0.028)
-  box(chest, dark, 0, 0.33, 0.231, 0.216, 0.057, 0.014)
-  // Vital heart-core chest indicator
-  box(chest, visorMat, 0, 0.31, 0.242, 0.174, 0.036, 0.012)
+  box(chest, opMetal, 0, 0.314, 0.15, 0.35, 0.22, 0.125, 0.036)
+  box(chest, dark, 0, 0.33, 0.218, 0.208, 0.056, 0.018, 0.008)
+  // Vital heart-core chest energy indicator
+  box(chest, visorMat, 0, 0.31, 0.23, 0.168, 0.032, 0.012, 0.004)
   if (enemy) {
-    box(chest, accent, 0, 0.25, 0.235, 0.085, 0.085, 0.014, 0.008)
+    box(chest, accent, 0, 0.25, 0.224, 0.082, 0.082, 0.014, 0.008)
   }
-  box(chest, black, 0, 0.48, 0, 0.21, 0.12, 0.21, 0.03)
-  box(chest, opMetal, 0, 0.241, -0.243, 0.456, 0.56, 0.224, 0.034)
-  box(chest, accent, 0, 0.312, -0.362, 0.344, 0.081, 0.026)
-  box(chest, dark, 0, -0.125, 0, 0.51, 0.18, 0.349, 0.042)
+  // Contoured armored gorget / neck seal
+  cylinder(chest, black, 0, 0.478, 0, 0.105, 0.115, 14, 0.094)
+  // Sculpted ergonomic dorsal power/exo pack with tapered flanks
+  box(chest, opMetal, 0, 0.245, -0.228, 0.42, 0.52, 0.205, 0.055)
+  box(chest, accent, 0, 0.312, -0.34, 0.32, 0.078, 0.028, 0.01)
+  box(chest, dark, 0, -0.118, 0, 0.47, 0.175, 0.32, 0.058)
 
-  // Archetype-specific third-person torso armor details
+  // Archetype-specific third-person exosuit armor details
   if (!enemy) {
-    box(chest, dark, 0, 0.096, -0.353, 0.31, 0.214, 0.029, 0.016)
-    for (let i = 0; i < 4; i++) box(chest, edge, 0, 0.029 + i * 0.045, -0.372, 0.26, 0.016, 0.016)
+    box(chest, dark, 0, 0.096, -0.334, 0.29, 0.208, 0.032, 0.018)
+    for (let i = 0; i < 4; i++) box(chest, edge, 0, 0.03 + i * 0.044, -0.354, 0.245, 0.016, 0.016, 0.004)
     for (let i = 0; i < 3; i++)
-      box(chest, white, -0.058 + i * 0.058, 0.312, -0.381, 0.031, 0.06, 0.013).rotation.z = 0.42
+      box(chest, white, -0.058 + i * 0.058, 0.312, -0.36, 0.031, 0.06, 0.013).rotation.z = 0.42
     for (const s of [-1, 1]) {
-      box(chest, black, s * 0.217, 0.22, -0.24, 0.067, 0.465, 0.228, 0.013)
-      box(chest, edge, s * 0.165, 0.428, -0.351, 0.055, 0.086, 0.052, 0.009)
-      box(chest, opMetal, s * 0.179, -0.115, -0.198, 0.146, 0.176, 0.114, 0.017)
-      box(chest, edge, s * 0.179, -0.075, -0.249, 0.132, 0.044, 0.02)
+      box(chest, black, s * 0.202, 0.22, -0.224, 0.064, 0.44, 0.205, 0.022)
+      box(chest, edge, s * 0.158, 0.428, -0.332, 0.052, 0.086, 0.052, 0.012)
+      box(chest, opMetal, s * 0.17, -0.115, -0.188, 0.138, 0.17, 0.108, 0.022)
+      box(chest, edge, s * 0.17, -0.075, -0.236, 0.125, 0.042, 0.02, 0.006)
     }
     if (silhouette === 'heavy') {
-      box(chest, suit, 0, 0.48, -0.08, 0.48, 0.15, 0.34, 0.03)
-      box(chest, accent, 0, 0.49, -0.26, 0.4, 0.1, 0.06, 0.014)
-      for (const s of [-1, 1]) box(chest, opMetal, s * 0.26, 0.44, -0.28, 0.14, 0.34, 0.24, 0.022)
+      box(chest, suit, 0, 0.475, -0.08, 0.45, 0.145, 0.32, 0.042)
+      box(chest, accent, 0, 0.488, -0.248, 0.38, 0.096, 0.06, 0.018)
+      for (const s of [-1, 1]) box(chest, opMetal, s * 0.245, 0.44, -0.265, 0.132, 0.32, 0.225, 0.032)
     } else if (silhouette === 'conduit') {
       for (const s of [-1, 1]) {
-        cylinder(chest, dark, s * 0.13, 0.3, -0.38, 0.055, 0.44, 10)
-        cylinder(chest, visorMat, s * 0.13, 0.3, -0.38, 0.062, 0.14, 10)
-        cylinder(chest, visorMat, s * 0.13, 0.47, -0.38, 0.042, 0.08, 10)
+        cylinder(chest, dark, s * 0.128, 0.3, -0.36, 0.052, 0.42, 12)
+        cylinder(chest, visorMat, s * 0.128, 0.3, -0.36, 0.06, 0.14, 12)
+        cylinder(chest, visorMat, s * 0.128, 0.465, -0.36, 0.04, 0.08, 12)
       }
     } else if (silhouette === 'stealth') {
       for (const s of [-1, 1]) {
-        box(chest, dark, s * 0.17, 0.36, -0.36, 0.11, 0.28, 0.12, 0.02).rotation.z = s * -0.24
-        box(chest, visorMat, s * 0.17, 0.22, -0.39, 0.05, 0.05, 0.05)
+        box(chest, dark, s * 0.165, 0.36, -0.34, 0.105, 0.27, 0.11, 0.028).rotation.z = s * -0.24
+        box(chest, visorMat, s * 0.165, 0.22, -0.37, 0.048, 0.048, 0.048, 0.01)
       }
-      box(chest, visorMat, 0, 0.24, -0.37, 0.04, 0.38, 0.025)
+      box(chest, visorMat, 0, 0.24, -0.352, 0.038, 0.37, 0.024, 0.006)
     } else {
-      cylinder(chest, black, 0.201, 0.556, -0.218, 0.012, 0.296, 6)
+      cylinder(chest, black, 0.195, 0.556, -0.206, 0.01, 0.296, 8)
     }
   }
   bake(chest)
 
+  // Sculpted futuristic tactical exosuit helmet (curved dome + polarized curved visor + armored jaw!)
   const head = group(body, 0, 0.5, 0)
-  box(head, suit, 0, 0.187, 0.027, 0.379, 0.367, 0.365, 0.072)
-  box(head, dark, 0, 0.16, 0.128, 0.384, 0.225, 0.238, 0.047)
-  box(head, visorMat, 0, 0.188, 0.25, 0.298, 0.052, 0.022, 0.009)
-  box(head, opMetal, 0, 0.057, 0.162, 0.196, 0.104, 0.158, 0.016)
-  box(head, accent, 0, 0.35, 0.027, 0.13, 0.046, 0.226, 0.012)
+  const helmPts: [number, number][] = [
+    [0.145, 0.01],
+    [0.168, 0.06],
+    [0.18, 0.155],
+    [0.172, 0.245],
+    [0.142, 0.31],
+    [0.086, 0.352],
+    [0.0, 0.366],
+  ]
+  lathe(head, suit, helmPts, 0, 0.015, 0.015, 18).scale.set(1.0, 1.0, 1.08)
+  // Swept polarized helmet faceplate + glowing tactical visor slit + sculpted mandible breather
+  const visorShell = sphere(head, dark, 0, 0.186, 0.078, 0.152, 16, 12)
+  visorShell.scale.set(1.04, 0.72, 0.92)
+  box(head, visorMat, 0, 0.19, 0.214, 0.252, 0.042, 0.028, 0.012)
+  box(head, opMetal, 0, 0.072, 0.132, 0.175, 0.098, 0.148, 0.032)
+  box(head, accent, 0, 0.352, 0.012, 0.118, 0.044, 0.22, 0.018)
   if (!enemy) {
-    box(head, black, 0, 0.183, -0.155, 0.371, 0.073, 0.049, 0.012)
-    box(head, accent, 0, 0.183, -0.184, 0.127, 0.027, 0.018)
+    box(head, black, 0, 0.186, -0.146, 0.31, 0.072, 0.052, 0.018)
+    box(head, accent, 0, 0.186, -0.174, 0.12, 0.026, 0.018, 0.006)
     for (const s of [-1, 1]) {
-      box(head, black, s * 0.193, 0.169, 0, 0.046, 0.187, 0.156, 0.015)
-      box(head, opMetal, s * 0.21, 0.169, 0, 0.051, 0.125, 0.108, 0.015)
+      capsule(head, black, s * 0.178, 0.172, 0, 0.044, 0.095, 5, 10).scale.set(0.68, 1.0, 1.1)
+      cylinder(head, opMetal, s * 0.194, 0.172, 0, 0.052, 0.032, 12).rotation.z = Math.PI / 2
     }
     if (silhouette === 'stealth') {
       for (const s of [-1, 1]) {
-        box(head, accent, s * 0.19, 0.32, -0.08, 0.032, 0.16, 0.18, 0.008).rotation.x = -0.45
+        box(head, accent, s * 0.174, 0.32, -0.075, 0.03, 0.15, 0.165, 0.01).rotation.x = -0.45
       }
     } else if (silhouette === 'heavy') {
-      box(head, opMetal, 0, 0.28, 0.18, 0.39, 0.09, 0.14, 0.02)
+      box(head, opMetal, 0, 0.278, 0.155, 0.34, 0.082, 0.135, 0.028)
     } else if (silhouette === 'conduit') {
-      box(head, visorMat, 0, 0.37, 0.03, 0.055, 0.055, 0.29, 0.01)
+      box(head, visorMat, 0, 0.366, 0.02, 0.05, 0.05, 0.27, 0.012)
     }
   }
   bake(head)
-  if (enemy) glow(head, 0xff2818, 0, 0.18, 0.287, 0.55)
+  if (enemy) glow(head, 0xff2818, 0, 0.18, 0.26, 0.55)
 
   const openChest = group(body, 0, 0, 0)
-  box(openChest, meatDark, 0, 0.3, 0.145, 0.22, 0.19, 0.055, 0.014)
-  box(openChest, meatBright, 0, 0.3, 0.162, 0.16, 0.135, 0.032, 0.01)
+  box(openChest, meatDark, 0, 0.3, 0.145, 0.22, 0.19, 0.055, 0.018)
+  box(openChest, meatBright, 0, 0.3, 0.162, 0.16, 0.135, 0.032, 0.012)
   bake(openChest)
   openChest.visible = false
 
@@ -1033,40 +1094,76 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
   vitalGraceRing.renderOrder = 21
   body.add(vitalGraceRing)
 
+  // Sculpted armored exosuit legs & arms (tapered organic limbs + beveled armor greaves & pauldrons!)
   const legs: T.Group[] = []
   const arms: T.Group[] = []
   for (const s of [-1, 1]) {
     const leg = group(root, s * 0.154, 0.922, 0)
-    leg.rotation.z = s * 0.125
-    box(leg, undersuit, 0, -0.397, 0, 0.191, 0.758, 0.206, 0.049)
-    box(leg, opMetal, 0, -0.196, 0.019, silhouette === 'heavy' ? 0.28 : 0.24, 0.329, 0.265, 0.03)
-    box(leg, suit, 0, -0.597, 0.015, silhouette === 'heavy' ? 0.26 : 0.221, 0.331, 0.268, 0.04)
+    leg.rotation.z = s * 0.105
+    cylinder(leg, undersuit, 0, -0.39, 0, 0.088, 0.74, 14, 0.108)
+    cylinder(
+      leg,
+      opMetal,
+      0,
+      -0.195,
+      0.014,
+      silhouette === 'heavy' ? 0.125 : 0.11,
+      0.32,
+      14,
+      silhouette === 'heavy' ? 0.14 : 0.122,
+    )
+    cylinder(
+      leg,
+      suit,
+      0,
+      -0.59,
+      0.012,
+      silhouette === 'heavy' ? 0.115 : 0.1,
+      0.33,
+      14,
+      silhouette === 'heavy' ? 0.126 : 0.11,
+    )
     if (!enemy) {
-      box(leg, dark, 0, -0.263, 0.018, 0.247, 0.045, 0.275)
-      box(leg, opMetal, s * 0.117, -0.181, 0.028, 0.089, 0.253, 0.185, 0.025)
-      box(leg, opMetal, 0, -0.627, -0.101, 0.184, 0.163, 0.041, 0.015)
-      box(leg, accent, 0, -0.594, -0.124, 0.104, 0.027, 0.015)
+      cylinder(leg, dark, 0, -0.265, 0.014, 0.118, 0.044, 14)
+      box(leg, opMetal, s * 0.105, -0.18, 0.022, 0.075, 0.24, 0.175, 0.028)
+      box(leg, opMetal, 0, -0.625, -0.095, 0.165, 0.155, 0.042, 0.018)
+      box(leg, accent, 0, -0.594, -0.118, 0.098, 0.026, 0.015, 0.005)
     }
-    box(leg, dark, 0, -0.464, 0.142, 0.194, 0.204, 0.103, 0.029)
-    box(leg, dark, 0, -0.831, 0.045, 0.247, 0.176, 0.399, 0.032)
+    box(leg, dark, 0, -0.455, 0.125, 0.175, 0.185, 0.088, 0.036)
+    box(leg, dark, 0, -0.825, 0.044, 0.215, 0.162, 0.375, 0.048)
     legs.push(bake(leg))
 
-    const arm = group(body, s * (silhouette === 'heavy' ? 0.41 : 0.361), 0.387, 0)
-    box(arm, undersuit, 0, -0.176, 0, 0.187, 0.485, 0.217, 0.042)
-    box(
+    const arm = group(body, s * (silhouette === 'heavy' ? 0.39 : 0.348), 0.387, 0)
+    cylinder(arm, undersuit, -s * 0.012, -0.172, 0, 0.08, 0.46, 12, 0.096)
+    // Sleek layered beveled tactical armored pauldron (matte obsidian base + angled accent armor plate!)
+    const basePauldron = box(
+      arm,
+      opMetal,
+      s * 0.006,
+      -0.028,
+      0,
+      silhouette === 'heavy' ? 0.25 : 0.205,
+      silhouette === 'heavy' ? 0.22 : 0.185,
+      silhouette === 'heavy' ? 0.24 : 0.205,
+      0.048,
+    )
+    basePauldron.rotation.z = s * 0.16
+    const accentPauldron = box(
       arm,
       accent,
+      s * 0.024,
+      -0.012,
       0,
-      -0.038,
-      0,
-      silhouette === 'heavy' ? 0.34 : 0.253,
-      silhouette === 'heavy' ? 0.33 : 0.267,
-      silhouette === 'heavy' ? 0.38 : 0.315,
-      0.058,
+      silhouette === 'heavy' ? 0.22 : 0.175,
+      silhouette === 'heavy' ? 0.13 : 0.108,
+      silhouette === 'heavy' ? 0.215 : 0.182,
+      0.036,
     )
-    box(arm, suit, 0, -0.104, 0.012, 0.259, 0.069, 0.308, 0.021)
-    box(arm, suit, 0, -0.408, 0.138, 0.202, 0.222, 0.391, 0.043).rotation.x = 0.42
-    box(arm, dark, 0, -0.477, 0.361, 0.191, 0.177, 0.182, 0.039)
+    accentPauldron.rotation.z = s * 0.22
+    cylinder(arm, suit, -s * 0.01, -0.112, 0.01, 0.106, 0.068, 12)
+    const forearmExo = capsule(arm, suit, 0, -0.405, 0.135, 0.092, 0.22, 5, 12)
+    forearmExo.rotation.x = Math.PI / 2 + 0.42
+    box(arm, dark, 0, -0.475, 0.355, 0.168, 0.155, 0.17, 0.042)
     arms.push(bake(arm))
   }
 

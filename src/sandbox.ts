@@ -408,6 +408,10 @@ export class Sandbox {
   shake = 0
   suppression = 0
   blastFlash = 0
+  lensBlood = 0
+  lensBloodSeed = 1
+  lensBloodSlide = 0
+  lensDust = 0
   landingDip = 0
   landingVel = 0
   sprinting = false
@@ -827,6 +831,21 @@ export class Sandbox {
     if (shakeAmt > this.shake) this.shake = Math.min(1, shakeAmt)
   }
 
+  /** Splatter glistening refractive arterial droplets onto the player's visor when obliterating enemies at close range! */
+  private triggerLensBlood(worldPoint: Vec, intensity: number) {
+    if (this.settings.third) return
+    const dist = worldPoint.distanceTo(this.eye)
+    if (dist > 6.2) return
+    const closeness = Math.max(0, 1 - dist / 6.2)
+    const add = closeness * closeness * intensity * 0.85 * Math.min(1.5, this.settings.gore)
+    if (add < 0.08) return
+    if (this.lensBlood < 0.14) {
+      this.lensBloodSeed = (this.lensBloodSeed + 1.37) % 100
+      this.lensBloodSlide = 0
+    }
+    this.lensBlood = Math.min(1, this.lensBlood + add)
+  }
+
   private roleForIndex(index: number): SoldierRole {
     return this.settings.squad === 'mixed' ? ROLE_ORDER[index % ROLE_ORDER.length] : this.settings.squad
   }
@@ -1218,6 +1237,9 @@ export class Sandbox {
       this.shake =
       this.suppression =
       this.blastFlash =
+      this.lensBlood =
+      this.lensBloodSlide =
+      this.lensDust =
       this.landingDip =
       this.landingVel =
       this.recoilTorque =
@@ -2997,6 +3019,7 @@ export class Sandbox {
         this.sprayStyleForWeapon(weapon),
       )
       this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.72)
+      this.triggerLensBlood(worldPos, goreIntensity * 1.25)
       this.fx.audio.dismember(worldPos)
     }
     if (b.anatomy.alive) this.triggerJuice(0.028, 0.42)
@@ -3459,6 +3482,7 @@ export class Sandbox {
           const neckPos = new V()
           b.model.stumps.head.getWorldPosition(neckPos)
           this.gore.headPop(neckPos, dir, goreIntensity, electric, thermal, sprayStyle)
+          if (!thermal) this.triggerLensBlood(neckPos, goreIntensity * 1.45)
           this.gore.addArterialSpurt(
             b.model.stumps.head,
             new V(0, 1, 0),
@@ -3561,7 +3585,7 @@ export class Sandbox {
         if (deg.stage === 2) {
           if (thermal)
             this.gore.thermalSpray(point, dir, goreIntensity * 1.5, true, gibScale, opts.slashTangent)
-          else
+          else {
             this.gore.spray(
               point,
               dir,
@@ -3572,6 +3596,8 @@ export class Sandbox {
               sprayStyle,
               opts.slashTangent,
             )
+            this.triggerLensBlood(point, goreIntensity * 1.35)
+          }
           if (exitSplatter)
             this.sprayExitSplatter(point, dir, 1.38, thermal, weaponKind === 'm90' || weaponKind === 'arc')
         } else {
@@ -3584,7 +3610,7 @@ export class Sandbox {
           })
           if (thermal)
             this.gore.thermalSpray(point, dir, goreIntensity * 1.15, true, gibScale, opts.slashTangent)
-          else
+          else {
             this.gore.spray(
               point,
               dir,
@@ -3595,6 +3621,10 @@ export class Sandbox {
               sprayStyle,
               opts.slashTangent,
             )
+            if (sprayStyle !== 'blunt' && sprayStyle !== 'arc' && sprayStyle !== 'pinhole') {
+              this.triggerLensBlood(point, goreIntensity * 0.8)
+            }
+          }
           if (exitSplatter)
             this.sprayExitSplatter(
               point,
@@ -5598,6 +5628,7 @@ export class Sandbox {
     // Feel the seismic blast shockwave even from the safe 62m Overlook Ridge!
     const distScale = Math.max(mega ? 0.55 : 0.25, 1 - playerDist / (mega ? 120 : 85))
     this.blastFlash = Math.max(this.blastFlash, (mega ? 1.0 : 0.62) * distScale)
+    this.lensDust = Math.min(1, Math.max(this.lensDust, (mega ? 0.92 : 0.55) * distScale))
     this.triggerJuice(mega ? 0.042 : 0.018, Math.min(1.0, (mega ? 1.0 : 0.62) * distScale))
 
     // Danger-close player blast damage if standing inside the strike zone
@@ -8430,6 +8461,12 @@ export class Sandbox {
     if (this.shake < 0.004) this.shake = 0
     this.suppression = Math.max(0, this.suppression - step * 1.15)
     this.blastFlash = Math.max(0, this.blastFlash - step * 3.8)
+    if (this.lensBlood > 0) {
+      this.lensBlood = Math.max(0, this.lensBlood - step * 0.26)
+      this.lensBloodSlide = Math.min(1.5, this.lensBloodSlide + step * 0.32)
+      if (this.lensBlood === 0) this.lensBloodSlide = 0
+    }
+    this.lensDust = Math.max(0, this.lensDust - step * 0.34)
     // Critically damped landing compression spring (dip down -> crisp settle back to 0)
     if (this.landingDip > 0.0005 || Math.abs(this.landingVel) > 0.0005) {
       const springAccel = -140 * this.landingDip - 20 * this.landingVel

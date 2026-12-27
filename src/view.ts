@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { V, group } from './art'
+import { SUN_DIRECTION } from './shaders'
 import {
   rifle,
   heavyRifle,
@@ -84,16 +85,16 @@ class SaberTrail {
         varying vec2 vUv;
         varying float vAlpha;
         void main() {
-          float trailFade = pow(max(0.0, 1.0 - vUv.x), 1.85);
-          float edgeFeather = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.86, vUv.y);
+          float trailFade = pow(max(0.0, 1.0 - vUv.x), 3.1) * smoothstep(0.96, 0.28, vUv.x);
+          float edgeFeather = smoothstep(0.0, 0.24, vUv.y) * smoothstep(1.0, 0.7, vUv.y);
           float a = trailFade * edgeFeather * vAlpha;
-          if (a < 0.008) discard;
-          vec3 lead = vec3(0.92, 0.99, 1.0) * (2.3 + uFlare * 0.9);
-          vec3 mid = vec3(0.14, 0.88, 1.0) * (1.75 + uFlare * 0.7);
-          vec3 tail = vec3(0.02, 0.42, 0.98) * 1.1;
-          vec3 col = mix(lead, mid, smoothstep(0.0, 0.32, vUv.x));
-          col = mix(col, tail, smoothstep(0.32, 1.0, vUv.x));
-          gl_FragColor = vec4(col * a, a * 0.82);
+          if (a < 0.014) discard;
+          vec3 lead = vec3(0.92, 0.99, 1.0) * (1.75 + uFlare * 0.55);
+          vec3 mid = vec3(0.12, 0.86, 1.0) * (1.25 + uFlare * 0.45);
+          vec3 tail = vec3(0.02, 0.42, 0.98) * 0.65;
+          vec3 col = mix(lead, mid, smoothstep(0.0, 0.28, vUv.x));
+          col = mix(col, tail, smoothstep(0.28, 0.95, vUv.x));
+          gl_FragColor = vec4(col * a * 0.54, a * 0.54);
         }
       `,
       transparent: true,
@@ -246,6 +247,11 @@ export class View {
   private saberTrail = new SaberTrail()
   private _saberWorldPos = new V()
   private _saberRight = new V()
+  private _invCamQ = new T.Quaternion()
+  private _sunLocal = new V()
+  private _rimLocal = new V()
+  private sunKeyLight!: T.DirectionalLight
+  private skyRimLight!: T.DirectionalLight
 
   // Critically-damped AAA mouse-look sway, jump/landing inertia & spring recoil state
   private prevYaw = 0
@@ -258,16 +264,16 @@ export class View {
   private lastFlashOn = false
 
   constructor(private game: Sandbox) {
-    // Balanced PBR three-point + sky-IBL viewmodel rig so gunmetal, brass, polymer & optics shine realistically
-    this.scene.environmentIntensity = 0.85
-    this.scene.add(new T.HemisphereLight(0xb8dcff, 0xd49d6e, 0.92))
-    const key = new T.DirectionalLight(0xffe6c6, 2.95)
-    key.position.set(-4, 5.5, -2.5)
-    const rim = new T.DirectionalLight(0xa8d4ff, 1.35)
-    rim.position.set(3, 3.2, 2.2)
-    const fill = new T.DirectionalLight(0xffcda0, 0.55)
-    fill.position.set(1.5, -2, 3)
-    this.scene.add(key, rim, fill)
+    // Balanced PBR three-point + sky-IBL viewmodel rig dynamically synced to the world desert sun direction!
+    this.scene.environmentIntensity = 0.94
+    this.scene.add(new T.HemisphereLight(0xaad6ff, 0xd0925c, 0.86))
+    this.sunKeyLight = new T.DirectionalLight(0xffe4be, 3.35)
+    this.sunKeyLight.position.set(-4, 5.5, -2.5)
+    this.skyRimLight = new T.DirectionalLight(0x9ccdff, 1.25)
+    this.skyRimLight.position.set(3, 3.2, 2.2)
+    const fill = new T.DirectionalLight(0xffcda0, 0.48)
+    fill.position.set(1.2, -2.2, 2.8)
+    this.scene.add(this.sunKeyLight, this.skyRimLight, fill)
 
     // Clone third-person weapon meshes BEFORE attaching first-person muzzle flashes and support hands.
     this.thirdWeapons = {
@@ -395,6 +401,15 @@ export class View {
     const { settings: s, kit, kick, motion, stride } = g
     const wId = g.weaponId
     const safeDt = Math.max(1e-4, dt)
+
+    // Sync viewmodel key sun & sky counter-rim lights to the real world desert sun as player rotates 360 deg!
+    this._invCamQ.copy(g.camera.quaternion).invert()
+    this._sunLocal.copy(SUN_DIRECTION).applyQuaternion(this._invCamQ).multiplyScalar(6.0)
+    // Keep a gentle forward lift so weapons never turn pitch-black when staring dead into the sun
+    this._sunLocal.z = Math.min(this._sunLocal.z, 2.4)
+    this.sunKeyLight.position.copy(this._sunLocal)
+    this._rimLocal.set(0.65, 0.45, -0.58).applyQuaternion(this._invCamQ).multiplyScalar(5.0)
+    this.skyRimLight.position.copy(this._rimLocal)
 
     if (!this.yawInitialized) {
       this.prevYaw = g.yaw

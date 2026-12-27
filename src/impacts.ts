@@ -163,7 +163,7 @@ const ATLAS_HEIGHT = ATLAS_GRID_Y * ATLAS_TILE_PX // 1280
 const ATLAS_NR_TILE_PX = 128
 const ATLAS_NR_WIDTH = ATLAS_GRID_X * ATLAS_NR_TILE_PX // 512
 const ATLAS_NR_HEIGHT = ATLAS_GRID_Y * ATLAS_NR_TILE_PX // 640
-export const WOUND_PX = 256
+export const WOUND_PX = 512
 
 function makeCanvas(w: number, h: number) {
   const canvas = document.createElement('canvas')

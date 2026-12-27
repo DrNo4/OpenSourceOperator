@@ -1,5 +1,6 @@
 import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
+import { isSoftwareRenderMode } from './shaders'
 import {
   V,
   bake,
@@ -1139,6 +1140,15 @@ export function vault(
 
   bake(intactStatic)
 
+  // Cool holographic vault accent light inside intact Blueprint Vault & warm tungsten inside Command Tower
+  if (!isSoftwareRenderMode()) {
+    const vaultGlow = new T.PointLight(0x52d8ff, 6.4, 18, 1.55)
+    vaultGlow.position.set(-12.0, 2.75, -10.5)
+    const cmdGlow = new T.PointLight(0xffc982, 5.2, 17, 1.55)
+    cmdGlow.position.set(-1.5, 6.1, -22.5)
+    intactRoot.add(vaultGlow, cmdGlow)
+  }
+
   // ============================================================================
   // 3. CRATERED RUINS STATE (Hidden until Air Strike obliterates Ironspire Base!)
   // ============================================================================
@@ -1148,6 +1158,10 @@ export function vault(
   craterMesh.castShadow = false
   craterMesh.receiveShadow = true
   ruinsRoot.add(craterMesh)
+  // Incandescent magma/ember pit light illuminating crater walls & jagged rebar after Air Strike!
+  const craterGlow = new T.PointLight(0xff681a, 14.0, 24, 1.45)
+  craterGlow.position.set(VAULT_BASE_CENTER.x, -0.35, VAULT_BASE_CENTER.z)
+  ruinsRoot.add(craterGlow)
   // Exact walkable Rapier trimesh collider for the sculpted crater bowl!
   addCollider(ruinsColliders, R.ColliderDesc.trimesh(crater.vertices, crater.indices), false)
 
@@ -1557,11 +1571,12 @@ export function vault(
       mfBeaconMat.color.setHex(mfCol).multiplyScalar(mfPulse)
       mfRingMat.opacity = 0.28 + 0.25 * Math.sin(time * mfSpeed)
     } else {
-      // Flickering cooling molten slag fissures inside the blasted crater pit!
+      // Flickering cooling molten slag fissures & crater pit glow inside the blasted epicenter!
       for (let i = 0; i < ruinGlowMats.length; i++) {
         const flick = 1.25 + 0.75 * Math.sin(time * (3.2 + i * 0.9) + i * 1.7)
         ruinGlowMats[i].color.setHex(i % 2 === 0 ? 0xff5a16 : 0xff8c24).multiplyScalar(flick)
       }
+      craterGlow.intensity = 11.5 + 4.5 * Math.sin(time * 4.3) * Math.cos(time * 2.1 + 0.8)
     }
 
     if (exfilActive || (vipEvacActive && vipEvacPadIdx === 0)) {

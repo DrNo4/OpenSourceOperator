@@ -1,5 +1,6 @@
 import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
+import { isSoftwareRenderMode } from './shaders'
 import {
   V,
   bake,
@@ -921,6 +922,15 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   }
 
   bake(g)
+
+  // Atmospheric interior architectural accent lighting (cool emerald bio-lab vs warm tungsten Director's Command Suite!)
+  if (!isSoftwareRenderMode()) {
+    const labGlow = new T.PointLight(0x46f4b8, 6.2, 18, 1.55)
+    labGlow.position.set(-13.2, 2.8, -6.5)
+    const suiteGlow = new T.PointLight(0xffcb84, 5.4, 17, 1.55)
+    suiteGlow.position.set(-1.5, 6.1, -17.6)
+    root.add(labGlow, suiteGlow)
+  }
 
   // 7. First-class Destructibles: 4 Concrete Jersey Barriers, 14 See-Through Glass Panes, Floodlights & Security Beacons!
   const glassPanes: GlassPaneSpec[] = [
