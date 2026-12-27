@@ -2566,6 +2566,8 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
       let nonFinite = 0
       let sumL = 0
       let sumR = 0
+      let sumMid = 0
+      let sumSide = 0
       let sumLate = 0
       const lateStart = Math.floor(SR * 0.18)
       for (let i = 0; i < L.length; i++) {
@@ -2580,6 +2582,10 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
         if (m >= 0.995) clipped++
         sumL += l * l
         sumR += r * r
+        const mid = 0.5 * (l + r)
+        const side = 0.5 * (l - r)
+        sumMid += mid * mid
+        sumSide += side * side
         if (i >= lateStart) sumLate += 0.5 * (l * l + r * r)
       }
       return {
@@ -2589,6 +2595,7 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
         rmsL: Math.sqrt(sumL / L.length),
         rmsR: Math.sqrt(sumR / R.length),
         rms: Math.sqrt((sumL + sumR) / (2 * L.length)),
+        stereoWidth: Math.sqrt(sumSide / Math.max(1e-12, sumMid + sumSide)),
         lateRms: Math.sqrt(sumLate / Math.max(1, L.length - lateStart)),
       }
     }
@@ -2604,8 +2611,15 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
     const allWeaponsCleanAndAudible = [vx, k50, sg12, m90, x4, p42].every(
       (m) => m.clipped === 0 && m.peak > 0.15 && m.peak < 0.995 && m.rms > 0.01,
     )
+    const playerGunsTrueStereo = [vx, k50, sg12, m90, p42].every((m) => m.stereoWidth > 0.22)
     const k50HeavierThanVx07 = k50.lateRms > vx.lateRms * 1.35
     const sg12HasPumpEnergy = sg12.lateRms > 0.015
+    const glassImpact = await measure(0.55, (a) => a.impact('glass', new V(0, 1.6, 9), 1.0))
+    const glassImpactClean =
+      glassImpact.nonFinite === 0 &&
+      glassImpact.clipped === 0 &&
+      glassImpact.peak > 0.08 &&
+      glassImpact.rms > 0.008
 
     // 2. Weapon-specific reloads across all 6 weapons render non-silent & distinct
     const reloadMetrics = await Promise.all(
@@ -2658,6 +2672,7 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
       step(() => a.impact('metal', new V(-3, 1.5, 9), 1.1))
       step(() => a.impact('concrete', new V(3, 1.5, 9), 1.0))
       step(() => a.impact('sand', new V(0, 0.2, 9), 1.0))
+      step(() => a.impact('glass', new V(1, 1.8, 9), 1.0))
       step(() => a.impact('armor', new V(0, 1.4, 9), 1.0))
       step(() => a.impact('armorBreak', new V(0, 1.4, 9), 1.25))
       step(() => a.impact('flesh', new V(0, 1.3, 9), 1.0))
@@ -2715,8 +2730,10 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
 
     return {
       allWeaponsCleanAndAudible,
+      playerGunsTrueStereo,
       k50HeavierThanVx07,
       sg12HasPumpEnergy,
+      glassImpactClean,
       allReloadsClean,
       reloadsDistinct,
       stereoPansLeft,
@@ -2734,8 +2751,10 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
 
   expect(results).toEqual({
     allWeaponsCleanAndAudible: true,
+    playerGunsTrueStereo: true,
     k50HeavierThanVx07: true,
     sg12HasPumpEnergy: true,
+    glassImpactClean: true,
     allReloadsClean: true,
     reloadsDistinct: true,
     stereoPansLeft: true,
