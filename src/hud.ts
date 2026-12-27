@@ -25,7 +25,7 @@ function text(id: string, value: string | number) {
   const str = String(value)
   if (node.textContent !== str) node.textContent = str
 }
-const clampPct = (n: number) => Math.max(0, Math.min(100, n)) + '%'
+const clampPct = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0) + '%'
 
 const controls = [
   ['bulletTimeScale', 'Bullet time scale', 0.1, 0.6, 0.02],
@@ -98,6 +98,7 @@ export class Hud {
   private ticks: { tick: HTMLDivElement; label: HTMLElement }[] = []
   private bucket = NaN
   private kit = -1
+  private lastSlotSelection = WEAPON_GROUPS.map(() => -1)
   private archId: ArchetypeId | '' = ''
   private weaponSlots: WeaponSlotDom[] = []
   private markerCache = new WeakMap<HTMLDivElement, MarkerCache>()
@@ -509,6 +510,7 @@ export class Hud {
       const group = WEAPON_GROUPS[i]
       const dom = this.weaponSlots[i]
       const activeIdx = g.slotSelection[i] ?? 0
+      this.lastSlotSelection[i] = activeIdx
       const slotMeta = weaponById(group.weapons[activeIdx] ?? group.weapons[0])
       const chosen = i === meta.slot
       dom.root.classList.toggle('chosen', chosen)
@@ -673,7 +675,16 @@ export class Hud {
       this.btVigEl.style.background = `radial-gradient(ellipse 68% 72% at 50% 50%, transparent 46%, ${arch.btTint} 100%)`
       this.lastBtShadow = ''
     }
-    if (this.kit !== g.kit) {
+    let slotSelectionChanged = this.kit !== g.kit
+    if (!slotSelectionChanged) {
+      for (let i = 0; i < WEAPON_GROUPS.length; i++) {
+        if ((g.slotSelection[i] ?? 0) !== this.lastSlotSelection[i]) {
+          slotSelectionChanged = true
+          break
+        }
+      }
+    }
+    if (slotSelectionChanged) {
       this.refreshWeaponReadout()
     }
 
@@ -712,7 +723,7 @@ export class Hud {
       this.lastBtActive = g.bulletTime
       this.btSlotEl.classList.toggle('active', g.bulletTime)
     }
-    const btSlotStyle = `width:${Math.max(0, (g.focus / arch.btMaxFocus) * 100)}%`
+    const btSlotStyle = `width:${clampPct((g.focus / arch.btMaxFocus) * 100)}`
     if (btSlotStyle !== this.lastBtSlotStyle) {
       this.lastBtSlotStyle = btSlotStyle
       this.btSlotBar.setAttribute('style', btSlotStyle)
@@ -892,7 +903,7 @@ export class Hud {
     }
 
     const dashMax = arch.id === 'reaper' ? 1.2 : 1.6
-    const rushStyle = `width:${100 - Math.max(0, g.cooldown / dashMax) * 100}%`
+    const rushStyle = `width:${clampPct(100 - (g.cooldown / dashMax) * 100)}`
     if (rushStyle !== this.lastRushStyle) {
       this.lastRushStyle = rushStyle
       this.rushBar.setAttribute('style', rushStyle)

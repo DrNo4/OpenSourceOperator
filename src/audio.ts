@@ -216,7 +216,8 @@ export class AudioFX {
   private suspendTimer = 0
   private wantSuspended = false
   private suspendInFlight = false
-  private resumeInFlight = false
+  private resumeToken = 0
+  private activeResumeToken = 0
   private ctxHasRun = false
   private autoResumeAttempts = 0
   private lastResumeAttemptMs = -Infinity
@@ -319,12 +320,14 @@ export class AudioFX {
     if (c.state === 'running') {
       this.ctxHasRun = true
       this.autoResumeAttempts = 0
+      this.activeResumeToken = 0
       return
     }
     if (explicit) {
       this.autoResumeAttempts = 0
     }
-    if (this.resumeInFlight || this.suspendInFlight) return
+    if (this.suspendInFlight) return
+    if (!explicit && this.activeResumeToken !== 0) return
     if (!explicit) {
       if (!this.ctxHasRun || this.wantSuspended) return
       if (c.state !== 'suspended') return
@@ -335,16 +338,18 @@ export class AudioFX {
       this.lastResumeAttemptMs = nowMs
       this.autoResumeAttempts++
     }
-    this.resumeInFlight = true
+    const token = ++this.resumeToken
+    this.activeResumeToken = token
     ;(c as AudioContext)
       .resume()
       .catch(() => {})
       .finally(() => {
         if (this.ctx !== c) return
-        this.resumeInFlight = false
+        if (this.activeResumeToken === token) this.activeResumeToken = 0
         if (c.state === 'running') {
           this.ctxHasRun = true
           this.autoResumeAttempts = 0
+          this.activeResumeToken = 0
           if (this.wantSuspended) {
             this.muteMasterImmediate(c)
             if (this.activeVoices > 0) this.scheduleSuspend()
@@ -483,7 +488,7 @@ export class AudioFX {
       this.noise = undefined
       this.pinkNoise = undefined
       this.suspendInFlight = false
-      this.resumeInFlight = false
+      this.activeResumeToken = 0
       this.ctxHasRun = false
       this.autoResumeAttempts = 0
       this.lastResumeAttemptMs = -Infinity
@@ -604,6 +609,7 @@ export class AudioFX {
             if (c.state === 'running') {
               this.ctxHasRun = true
               this.autoResumeAttempts = 0
+              this.activeResumeToken = 0
               if (this.wantSuspended) {
                 this.muteMasterImmediate(c)
                 if (this.activeVoices > 0) this.scheduleSuspend()
@@ -648,7 +654,7 @@ export class AudioFX {
         this.activeVoices = 0
         this.ctxHasRun = false
         this.suspendInFlight = false
-        this.resumeInFlight = false
+        this.activeResumeToken = 0
         this.autoResumeAttempts = 0
         this.lastResumeAttemptMs = -Infinity
         return
@@ -1001,6 +1007,10 @@ export class AudioFX {
     const c = this.ctx
     if (!c || !this.master || !this.btFilter) return
     if (!this.offline && c.state !== 'running') {
+      if (!opts.active) this.muteMasterImmediate(c)
+      if ((!opts.active || !opts.saberActive) && (this.saberReady || this.saberMasterGain)) {
+        this.stopSaberContinuous()
+      }
       if (opts.active && c.state === 'suspended' && this.ctxHasRun) {
         this.resumeLiveContext(c, false)
       }

@@ -521,3 +521,62 @@ test('UI & input hardening: Defaults clears live combat, wheel deltaY=0 ignored,
   await expect(page.locator('#menu')).toBeHidden()
   expect(errors).toEqual([])
 })
+
+test('HUD hardening pass 3: stacked hotbar resets cleanly from kit 0 & Dash bar clamps on Reaper switch', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+
+  await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
+  await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
+
+  // Enter play on kit 0 (VX-07)
+  await page.mouse.click(683, 384)
+  await expect(page.locator('#hud')).toBeVisible()
+
+  // 1. Cycle stacked groups 4 (Solaris -> Katana) and 5 (M-90 -> X-4), then return to kit 0 (VX-07)
+  await page.keyboard.press('4')
+  await page.keyboard.press('4')
+  await expect(page.locator('#gunName')).toContainText('KATANA')
+  await page.keyboard.press('5')
+  await page.keyboard.press('5')
+  await expect(page.locator('#gunName')).toContainText('X-4')
+  await page.keyboard.press('1')
+  await expect(page.locator('#gunName')).toContainText('VX-07')
+
+  // Verify slots 4 & 5 show cycled icons (#blade, #phaser) before reset
+  await expect(page.locator('#slot-melee use')).toHaveAttribute('href', '#blade')
+  await expect(page.locator('#slot-exotic use')).toHaveAttribute('href', '#phaser')
+
+  // Open menu and click Reset range while still equipped on kit 0 -> slots 4 & 5 MUST revert visually!
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#reset').click()
+  await page.locator('#resume').click()
+  await expect(page.locator('#hud')).toBeVisible()
+  await expect(page.locator('#slot-melee use')).toHaveAttribute('href', '#saber')
+  await expect(page.locator('#slot-exotic use')).toHaveAttribute('href', '#railgun')
+
+  // 2. Dash as Vanguard (cooldown = 1.6s), immediately pause, switch to Reaper (dashMax = 1.2s), resume ->
+  // #rush i width MUST clamp to 0% (never negative CSS width falling back to 100%!)
+  await page.keyboard.press('KeyQ')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#archetype').selectOption('reaper')
+  await page.locator('#resume').click()
+  await expect(page.locator('#hud')).toBeVisible()
+  const rushCheck = await page.evaluate(() => {
+    const bar = document.querySelector('#rush i') as HTMLElement
+    const style = bar.getAttribute('style') ?? ''
+    const widthPx = bar.getBoundingClientRect().width
+    const parentPx = bar.parentElement!.getBoundingClientRect().width
+    return { style, ratio: parentPx > 0 ? widthPx / parentPx : 0 }
+  })
+  expect(rushCheck.style).not.toContain('-')
+  expect(rushCheck.ratio).toBeLessThan(0.5)
+  expect(errors).toEqual([])
+})

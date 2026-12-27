@@ -90,6 +90,7 @@ const SEG_W = 1.185
 const SEG_HALF_W = SEG_W * 0.5
 const SEG_HALF_D = 0.36
 const BARRIER_HEIGHTS: readonly [number, number, number, number] = [1.12, 1.08, 0.72, 0.28]
+const DEFAULT_COLLIDER_GROUPS = 0xffffffff >>> 0
 
 type DestructibleMats = {
   cement: T.Material
@@ -635,7 +636,16 @@ export class DestructibleEnvironment {
     pane.intact.visible = pane.stage === 0
     pane.cracked.visible = pane.stage === 1
     pane.shattered.visible = pane.stage === 2
-    pane.collider.setEnabled(pane.stage < 2)
+    if (pane.stage < 2) {
+      pane.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
+      pane.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
+      pane.collider.setEnabled(true)
+    } else {
+      // Zero interaction groups before disabling to avoid Rapier 0.19 ghost-collider cache hits.
+      pane.collider.setCollisionGroups(0)
+      pane.collider.setSolverGroups(0)
+      pane.collider.setEnabled(false)
+    }
   }
 
   applyHit(
@@ -703,6 +713,8 @@ export class DestructibleEnvironment {
     entry.broken = true
     entry.intactMesh.visible = false
     entry.brokenMesh.visible = true
+    entry.collider.setCollisionGroups(0)
+    entry.collider.setSolverGroups(0)
     entry.collider.setEnabled(false)
     return {
       kind: 'fixture',
@@ -774,6 +786,8 @@ export class DestructibleEnvironment {
       fix.broken = false
       fix.intactMesh.visible = true
       fix.brokenMesh.visible = false
+      fix.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
+      fix.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
       fix.collider.setEnabled(true)
     }
   }

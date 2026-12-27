@@ -164,6 +164,7 @@ export class PostFX {
   private isSoftware = false
   private useHalfFloat = false
   private maxTargetSize = 4096
+  private maxFormatSamples = 4
 
   constructor(private renderer: T.WebGLRenderer) {
     this.refreshCapabilities()
@@ -233,6 +234,24 @@ export class PostFX {
       if (typeof rb === 'number' && Number.isFinite(rb) && rb > 0) maxRb = rb
     } catch {}
     this.maxTargetSize = Math.max(2, Math.floor(Math.min(maxTex, maxRb)))
+    const maxSamples = Number.isFinite(caps.maxSamples) ? Math.max(0, caps.maxSamples) : 0
+    let formatSamples = maxSamples
+    if (caps.isWebGL2 && typeof (gl as WebGL2RenderingContext).getInternalformatParameter === 'function') {
+      try {
+        const gl2 = gl as WebGL2RenderingContext
+        const internalFormat = this.useHalfFloat ? gl2.RGBA16F : gl2.RGBA8
+        const supported = gl2.getInternalformatParameter(gl2.RENDERBUFFER, internalFormat, gl2.SAMPLES)
+        if (supported && typeof supported.length === 'number') {
+          let best = 0
+          for (let i = 0; i < supported.length; i++) {
+            const s = supported[i]
+            if (Number.isFinite(s) && s > best) best = s
+          }
+          formatSamples = best
+        }
+      } catch {}
+    }
+    this.maxFormatSamples = formatSamples
   }
 
   getMaxTargetSize(): number {
@@ -247,7 +266,8 @@ export class PostFX {
     const type = this.useHalfFloat ? T.HalfFloatType : T.UnsignedByteType
     const caps = this.renderer.capabilities
     const maxSamples = Number.isFinite(caps.maxSamples) ? caps.maxSamples : 0
-    const samples = !this.isSoftware && caps.isWebGL2 ? Math.min(4, Math.max(0, maxSamples)) : 0
+    const samples =
+      !this.isSoftware && caps.isWebGL2 ? Math.min(4, Math.max(0, maxSamples), this.maxFormatSamples) : 0
     this.sceneTarget = new T.WebGLRenderTarget(w, h, {
       type,
       minFilter: T.LinearFilter,
