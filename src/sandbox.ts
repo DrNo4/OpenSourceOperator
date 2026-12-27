@@ -42,10 +42,12 @@ import {
   computeGrenadeArc,
   createBotAI,
   findBestCover,
+  findSafeVipCover,
   resetBotAI,
   type AILevel,
   type BotAI,
   type GuardAlertState,
+  type SquadHvtContext,
   type SquadMemberView,
 } from './ai'
 import { TacticalNav, computeSquadSeparation, type NavHazard } from './nav'
@@ -341,6 +343,8 @@ export class Sandbox {
   private _missionBotViews: MissionBotView[] = []
   private _patrolGoal = new V()
   private _visCheckDir = new V()
+  private _vipGoalTmp = new V()
+  private _escortGoal = new V()
   props: Prop[] = []
   barrelExplosions = 0
   bots: Bot[] = []
@@ -1081,6 +1085,7 @@ export class Sandbox {
     this.sector.setAlarmVisual?.(false)
     this.sector.setMainframeState?.('idle', 0)
     this.sector.setExfilActive?.(false)
+    this.sector.setVipEvacVisual?.(false)
     this.mission.reset(this.mode === 'mission')
     this.nearbyTerminal = null
     this._threatMapTimer = 0
@@ -1445,7 +1450,8 @@ export class Sandbox {
           pos: new V(bp.x, bp.y, bp.z),
           eye: new V(bp.x, bp.y + 0.52, bp.z),
           aimYaw: b.loc.aimYaw,
-          alive: b.anatomy.alive,
+          alive: b.anatomy.alive && !b.ai.extracted,
+          role: b.role,
           ai: b.ai,
           corpsePos: b.corpsePos,
         }
@@ -1454,7 +1460,8 @@ export class Sandbox {
         view.pos.set(bp.x, bp.y, bp.z)
         view.eye.set(bp.x, bp.y + 0.52 - currentEyeDrop(b.loc, b.anatomy), bp.z)
         view.aimYaw = b.loc.aimYaw
-        view.alive = b.anatomy.alive
+        view.alive = b.anatomy.alive && !b.ai.extracted
+        view.role = b.role
         view.ai = b.ai
         view.corpsePos = b.corpsePos
       }
@@ -1797,10 +1804,14 @@ export class Sandbox {
       const views = this.buildMissionBotViews()
       const idx = this.bots.indexOf(b)
       if (idx >= 0 && views[idx]) {
-        const alarmed = this.mission.onBotDamaged(views[idx], this.eye, views, this.sector)
-        if (alarmed) {
+        const dmgRes = this.mission.onBotDamaged(views[idx], this.eye, views, this.sector)
+        if (dmgRes.vipBreakout) {
+          this.fx.audio.uiCue('vipBreakout')
+          this.fx.radioChirp('flank')
+          this.say('HVT UNDER FIRE  /  DR. KESTREL BREAKING FOR EVAC', 2.8)
+        } else if (dmgRes.alarmed) {
           this.fx.audio.uiCue('alarm')
-          this.say('HOSTILE CONTACT  /  COMPOUND ALERTED', 2.0)
+          this.say('HOSTILE CONTACT  /  VIP LOCKDOWN INITIATED', 2.2)
         }
       }
     }
@@ -1861,7 +1872,11 @@ export class Sandbox {
     if (code === 'KeyE' || code === 'BulletTime') this.toggleBulletTime()
     if (/^Digit[1-9]$/.test(code)) this.selectSlot(+code[5] - 1)
     if (code === 'KeyR') {
-      if (this.mode === 'mission' && this.mission.completed && !this.mission.dismissedDebrief) {
+      if (
+        this.mode === 'mission' &&
+        (this.mission.completed || this.mission.failed) &&
+        !this.mission.dismissedDebrief
+      ) {
         this.reset()
         this.say('CONTRACT RESTARTED  /  BLACKGLASS COMPOUND', 2.0)
         return
@@ -3325,7 +3340,14 @@ export class Sandbox {
       this.kills++
       this.vitalKills++
       if (this.mode === 'mission') {
-        const mKill = this.mission.onBotKilled(b.ai.isHvt, true, this.sector)
+        const views = this.buildMissionBotViews()
+        const mKill = this.mission.onBotKilled(
+          { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
+          true,
+          views,
+          this.sector,
+          this.eye,
+        )
         if (mKill.hvtDone) {
           this.fx.audio.uiCue('objectiveDone')
           this.say(
@@ -3334,6 +3356,10 @@ export class Sandbox {
               : 'HVT ELIMINATED  /  DR. KESTREL NEUTRALIZED',
             2.8,
           )
+        } else if (mKill.vipBreakout) {
+          this.fx.audio.uiCue('vipBreakout')
+          this.fx.radioChirp('flank')
+          this.say('VIP BODYGUARD DOWN  /  DR. KESTREL BREAKING FOR EVAC', 2.8)
         } else if (mKill.exfilUnlocked) {
           this.fx.audio.uiCue('objectiveDone')
           this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
@@ -5430,6 +5456,17 @@ export class Sandbox {
         })
       }
     }
+    if (this.mode === 'mission' && !this.mission.hvtEliminated && !this.mission.failed) {
+      const hvt = this.getHvtBot()
+      if (hvt && vec(hvt.body.translation()).distanceTo(blastPos) < 10.5) {
+        const views = this.buildMissionBotViews()
+        if (this.mission.triggerVipBreakout('grenade', views, this.sector, blastPos)) {
+          this.fx.audio.uiCue('vipBreakout')
+          this.fx.radioChirp('flank')
+          this.say('BLAST NEAR COMMAND SUITE  /  DR. KESTREL BREAKING FOR EVAC', 2.8)
+        }
+      }
+    }
   }
 
   private updateGrenades(worldDt: number) {
@@ -5649,8 +5686,9 @@ export class Sandbox {
       if (!this._botPositions[i]) this._botPositions[i] = new V()
       const bp = b.body.translation()
       this._botPositions[i].set(bp.x, bp.y, bp.z)
-      this._botAlives[i] = b.anatomy.alive
-      const combatActive = b.anatomy.alive && (this.mode !== 'mission' || b.ai.alertState === 'alert')
+      this._botAlives[i] = b.anatomy.alive && !b.ai.extracted
+      const combatActive =
+        b.anatomy.alive && !b.ai.extracted && (this.mode !== 'mission' || b.ai.alertState === 'alert')
       let hasLos = b.ai.hadLos
       if (computeLos && combatActive) {
         this._botMuzzle.set(bp.x, bp.y + 0.42 - currentEyeDrop(b.loc, b.anatomy), bp.z)
@@ -5947,9 +5985,255 @@ export class Sandbox {
     }
   }
 
+  private getHvtBot(): Bot | undefined {
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      if (b.ai.isHvt && b.anatomy.alive && !b.ai.extracted) return b
+    }
+    return undefined
+  }
+
+  private extractHvtBot() {
+    const hvt = this.getHvtBot()
+    if (!hvt) return
+    hvt.ai.extracted = true
+    hvt.burstLeft = 0
+    hvt.ai.laserTime = 0
+    hvt.ai.grenadeWindup = 0
+    hvt.ai.callTag = ''
+    hvt.model.root.visible = false
+    hvt.shade.visible = false
+    hvt.marker.hidden = true
+    hvt.body.setLinvel(new V(), true)
+    hvt.body.setEnabled(false)
+  }
+
+  /** Clamp a desired tactical point to the nearest walkable TacticalNav cell. */
+  private pickWalkableNear(tx: number, tz: number, fallback: Vec, out: Vec): Vec {
+    const lim = this.sector.navBoundsLimit
+    const cx = T.MathUtils.clamp(tx, -lim, lim)
+    const cz = T.MathUtils.clamp(tz, -lim, lim)
+    if (this.nav.isWalkable(cx, cz)) {
+      return out.set(cx, this.nav.elevationAt(cx, cz) + 0.99, cz)
+    }
+    for (const r of [1.2, 2.4, 3.6]) {
+      for (let k = 0; k < 8; k++) {
+        const a = (k * Math.PI) / 4
+        const nx = T.MathUtils.clamp(cx + Math.cos(a) * r, -lim, lim)
+        const nz = T.MathUtils.clamp(cz + Math.sin(a) * r, -lim, lim)
+        if (this.nav.isWalkable(nx, nz)) {
+          return out.set(nx, this.nav.elevationAt(nx, nz) + 0.99, nz)
+        }
+      }
+    }
+    return out.copy(fallback)
+  }
+
+  /**
+   * Compute Dr. Kestrel's active breakout waypoint along the safest 2-stage exit route
+   * (Upper Deck stair choice -> Ground-floor Main Gate or West Cargo Breach -> Helipad),
+   * dynamically rerouting if the player blocks his chosen exit!
+   */
+  private updateVipBreakoutRoute(b: Bot, pos: Vec, outGoal: Vec): { goal: Vec; doorwayBlocked: boolean } {
+    const ai = b.ai
+    const layout = this.sector.vipLayout
+    const exfil = this.sector.exfilPos
+    if (!layout || !exfil) {
+      return { goal: outGoal.copy(exfil ?? pos), doorwayBlocked: false }
+    }
+
+    const onUpperDeck = pos.y > 2.2
+    if (onUpperDeck) {
+      // If still inside Command Suite and player is standing right in the East doorway, fall back & wait for escorts!
+      if (pos.x < 8.6 && this.eye.y > 2.3 && Math.hypot(this.eye.x - 9.0, this.eye.z - -17.9) < 4.6) {
+        const safe = findSafeVipCover(
+          pos,
+          this.eye,
+          layout.bunkerSpots,
+          (f, t) => this.hasEnvLos(f, t),
+          this.nav,
+          this._coverHazards,
+          this._coverHazardCount,
+        )
+        if (safe) {
+          return { goal: outGoal.copy(safe.pos), doorwayBlocked: true }
+        }
+      }
+
+      // Pick safest upper stair exit (0 = East Exterior Maintenance Stairs, 1 = East Interior Stairs)
+      if (ai.vipRouteId < 0 || (pos.x < 10.5 && ai.vipRelocateTimer <= 0)) {
+        let bestId = 0
+        let bestScore = Infinity
+        for (let r = 0; r < layout.upperRoutes.length; r++) {
+          const route = layout.upperRoutes[r]
+          let score = r === 0 ? -1.5 : 0 // Slight preference for Exterior Maintenance Stairs
+          for (let w = 1; w < route.length; w++) {
+            const wp = route[w]
+            const dPlayer = Math.hypot(this.eye.x - wp[0], this.eye.z - wp[2])
+            if (dPlayer < 12) score += (12 - dPlayer) * 1.4
+          }
+          if (score < bestScore) {
+            bestScore = score
+            bestId = r
+          }
+        }
+        if (bestId !== ai.vipRouteId) {
+          ai.vipRouteId = bestId
+          ai.vipWaypointIdx = 0
+          ai.pathTimer = 0
+        }
+        ai.vipRelocateTimer = 1.1
+      }
+
+      const upperRoute = layout.upperRoutes[ai.vipRouteId] ?? layout.upperRoutes[0]
+      while (ai.vipWaypointIdx < upperRoute.length - 1) {
+        const wp = upperRoute[ai.vipWaypointIdx]
+        if (Math.hypot(wp[0] - pos.x, wp[2] - pos.z) < 1.85) ai.vipWaypointIdx++
+        else break
+      }
+      const wp = upperRoute[Math.min(ai.vipWaypointIdx, upperRoute.length - 1)]
+      return { goal: outGoal.set(wp[0], wp[1] + 0.99, wp[2]), doorwayBlocked: false }
+    }
+
+    // Ground-floor leg: pick safest perimeter exit to Helipad (0 = Main Gate, 1 = West Cargo Breach)
+    if (ai.vipLowerRouteId < 0) {
+      let bestId = 0
+      let bestScore = Infinity
+      for (let r = 0; r < layout.lowerRoutes.length; r++) {
+        const route = layout.lowerRoutes[r]
+        const firstWp = route[0]
+        let score = Math.hypot(firstWp[0] - pos.x, firstWp[2] - pos.z) * 0.28
+        for (let w = 0; w < route.length - 1; w++) {
+          const wp = route[w]
+          const dPlayer = Math.hypot(this.eye.x - wp[0], this.eye.z - wp[2])
+          if (dPlayer < 14) score += (14 - dPlayer) * 1.6
+        }
+        if (score < bestScore) {
+          bestScore = score
+          bestId = r
+        }
+      }
+      ai.vipLowerRouteId = bestId
+      ai.vipWaypointIdx = 0
+      ai.pathTimer = 0
+    } else if (ai.vipRelocateTimer <= 0 && pos.z < 11.5 && layout.lowerRoutes.length > 1) {
+      // Mid-route dynamic pivot if player moved directly onto our active gate lane!
+      const curRoute = layout.lowerRoutes[ai.vipLowerRouteId]
+      const nextWp = curRoute[Math.min(ai.vipWaypointIdx, curRoute.length - 1)]
+      const toWpX = nextWp[0] - pos.x
+      const toWpZ = nextWp[2] - pos.z
+      const toWpLen = Math.hypot(toWpX, toWpZ) || 1
+      const toPlX = this.eye.x - pos.x
+      const toPlZ = this.eye.z - pos.z
+      const toPlDist = Math.hypot(toPlX, toPlZ)
+      if (toPlDist < 8.5 && (toWpX * toPlX + toWpZ * toPlZ) / (toWpLen * (toPlDist || 1)) > 0.58) {
+        const altId = 1 - ai.vipLowerRouteId
+        const altRoute = layout.lowerRoutes[altId]
+        const altWp = altRoute[0]
+        if (Math.hypot(this.eye.x - altWp[0], this.eye.z - altWp[2]) > toPlDist + 2.5) {
+          ai.vipLowerRouteId = altId
+          ai.vipWaypointIdx = 0
+          ai.pathTimer = 0
+          ai.vipRelocateTimer = 2.4
+        }
+      }
+    }
+
+    const lowerRoute = layout.lowerRoutes[ai.vipLowerRouteId] ?? layout.lowerRoutes[0]
+    while (ai.vipWaypointIdx < lowerRoute.length - 1) {
+      const wp = lowerRoute[ai.vipWaypointIdx]
+      if (Math.hypot(wp[0] - pos.x, wp[2] - pos.z) < 2.1) ai.vipWaypointIdx++
+      else break
+    }
+    const wp = lowerRoute[Math.min(ai.vipWaypointIdx, lowerRoute.length - 1)]
+    return { goal: outGoal.set(wp[0], wp[1] + 0.99, wp[2]), doorwayBlocked: false }
+  }
+
+  /**
+   * Compute tactical Close-Protection Detail goal for an escort bodyguard:
+   * - bunker: hold upper-deck stair/doorway choke points or interpose between breacher and Kestrel
+   * - breakout: slot 0 rear-guard screen between player & VIP, slot 1 point-man ahead, slot 2 flank screen
+   * - evac_hold: semicircular defensive perimeter around the Extraction Helipad facing the player
+   */
+  private computeEscortGoal(b: Bot, hvt: Bot, hvtPos: Vec, pos: Vec, out: Vec): { goal: Vec; tag: string } {
+    const slot = Math.max(0, b.ai.escortSlot)
+    const phase = this.mission.vipPhase
+    const layout = this.sector.vipLayout
+    const exfil = this.sector.exfilPos
+
+    if (phase === 'bunker' && layout) {
+      const playerOnDeck = this.eye.y >= layout.deckMinY - 0.3 && this.eye.z <= layout.deckMaxZ + 1.5
+      if (playerOnDeck && this.eye.x > -11.5 && this.eye.x < 10.2) {
+        // Player breached inside the Command Suite -> physically interpose between player & Kestrel!
+        const frac = slot === 0 ? 0.45 : 0.3
+        const tx = T.MathUtils.lerp(hvtPos.x, this.eye.x, frac) + (slot === 1 ? -1.4 : 0)
+        const tz = T.MathUtils.lerp(hvtPos.z, this.eye.z, frac)
+        return { goal: this.pickWalkableNear(tx, tz, hvtPos, out), tag: 'SCREEN' }
+      }
+      if (slot === 0) {
+        // Lead Bodyguard locks down the active breach doorway / stair landing
+        const preferWest = this.eye.x < -8.0 && this.eye.y > 2.0
+        const choke = preferWest
+          ? (layout.chokePoints.find((c) => c.side === 'west') ?? layout.chokePoints[0])
+          : layout.chokePoints[0] // East Landing overlooking BOTH East staircases
+        return { goal: out.set(choke.x, choke.y + 0.99, choke.z), tag: 'BODYGUARD' }
+      }
+      // Secondary Escort anchors inside the Command Suite near Kestrel (East door / center desk)
+      const innerChoke =
+        this.eye.x < -6.0
+          ? (layout.chokePoints.find((c) => c.side === 'center') ?? layout.chokePoints[1])
+          : (layout.chokePoints[1] ?? layout.chokePoints[0])
+      return { goal: out.set(innerChoke.x, innerChoke.y + 0.99, innerChoke.z), tag: 'GUARDING' }
+    }
+
+    if (phase === 'evac_hold' && exfil) {
+      // Defensive cordon around the Helipad facing the player's approach angle
+      const baseAng = Math.atan2(this.eye.x - exfil.x, this.eye.z - exfil.z)
+      const spread = slot === 0 ? 0 : slot === 1 ? 0.64 : -0.64
+      const ang = baseAng + spread
+      const rad = slot === 0 ? 5.2 : 6.0
+      return {
+        goal: this.pickWalkableNear(exfil.x + Math.sin(ang) * rad, exfil.z + Math.cos(ang) * rad, exfil, out),
+        tag: 'DEFEND PAD',
+      }
+    }
+
+    // Active Breakout Convoy: Rear-Guard Screen (slot 0) + Point-Man (slot 1) + Outer Flank Screen (slot 2)
+    const threatDx = this.eye.x - hvtPos.x
+    const threatDz = this.eye.z - hvtPos.z
+    const threatLen = Math.hypot(threatDx, threatDz) || 1
+    const txDir = threatDx / threatLen
+    const tzDir = threatDz / threatLen
+
+    const evacTarget = hvt.ai.vipGoal.lengthSq() > 0.5 ? hvt.ai.vipGoal : (exfil ?? hvtPos)
+    const evacDx = evacTarget.x - hvtPos.x
+    const evacDz = evacTarget.z - hvtPos.z
+    const evacLen = Math.hypot(evacDx, evacDz) || 1
+    const exDir = evacDx / evacLen
+    const ezDir = evacDz / evacLen
+
+    if (slot === 0) {
+      // Rear-Guard Screen: stay ~4.2m between Kestrel and the pursuing player
+      const gx = hvtPos.x + txDir * Math.min(4.4, Math.max(2.2, threatLen * 0.45))
+      const gz = hvtPos.z + tzDir * Math.min(4.4, Math.max(2.2, threatLen * 0.45))
+      return { goal: this.pickWalkableNear(gx, gz, hvtPos, out), tag: 'REARGUARD' }
+    }
+    if (slot === 1) {
+      // Point-Man Escort: lead ~3.8m ahead of Kestrel along his breakout route clearing corners
+      const gx = hvtPos.x + exDir * 3.8 + ezDir * 1.4
+      const gz = hvtPos.z + ezDir * 3.8 - exDir * 1.4
+      return { goal: this.pickWalkableNear(gx, gz, evacTarget, out), tag: 'ESCORT' }
+    }
+    // Outer Screen: offset flanker intercepting pursuit vector
+    const gx = hvtPos.x + txDir * 5.2 - tzDir * 2.6
+    const gz = hvtPos.z + tzDir * 5.2 + txDir * 2.6
+    return { goal: this.pickWalkableNear(gx, gz, pos, out), tag: 'SCREEN' }
+  }
+
   private botTick(b: Bot, botIndex: number, dt: number, prePos: Vec, preLos?: boolean): boolean {
     const a = b.anatomy
     const ai = b.ai
+    if (ai.extracted) return false
     const flinchDamp = 0.84 ** (dt / step)
     a.headSnap.multiplyScalar(flinchDamp)
     a.torsoTwist *= flinchDamp
@@ -6003,6 +6287,7 @@ export class Sandbox {
     ai.barrelShotTimer = Math.max(0, ai.barrelShotTimer - dt)
     ai.peelBackTimer = Math.max(0, ai.peelBackTimer - dt)
     ai.pressTimer = Math.max(0, ai.pressTimer - dt)
+    ai.vipRelocateTimer = Math.max(0, ai.vipRelocateTimer - dt)
 
     const pos = this._botPos.copy(prePos)
     const eyeDrop = currentEyeDrop(b.loc, a)
@@ -6468,6 +6753,38 @@ export class Sandbox {
                 } else {
                   this.steerAlongNav(b, botIndex, pos, ai.boundTarget, 3.15 * legSpeedMult, undefined, move)
                 }
+              } else if (
+                this.mode === 'mission' &&
+                ai.isHvt &&
+                (this.mission.vipPhase === 'breakout' || this.mission.vipPhase === 'evac_hold')
+              ) {
+                // Crippled Dr. Kestrel refuses to surrender — crawls relentlessly toward evac while firing floor bursts!
+                const crawlTarget =
+                  this.mission.vipPhase === 'evac_hold' && this.sector.exfilPos
+                    ? this.sector.exfilPos
+                    : this.updateVipBreakoutRoute(b, pos, this._vipGoalTmp).goal
+                if (Math.hypot(crawlTarget.x - pos.x, crawlTarget.z - pos.z) > 1.2) {
+                  this.steerAlongNav(b, botIndex, pos, crawlTarget, 3.2 * legSpeedMult, this.eye, move)
+                }
+                ai.callTag = 'HVT · EVAC'
+              } else if (this.mode === 'mission' && ai.isHvt && this.mission.vipPhase === 'bunker') {
+                // Crippled Dr. Kestrel stays on upper deck behind hard cover instead of crawling into player
+                const layout = this.sector.vipLayout
+                const safe = layout
+                  ? findSafeVipCover(
+                      pos,
+                      this.eye,
+                      layout.bunkerSpots,
+                      (f, t) => this.hasEnvLos(f, t),
+                      this.nav,
+                      this._coverHazards,
+                      this._coverHazardCount,
+                    )
+                  : null
+                if (safe && Math.hypot(safe.pos.x - pos.x, safe.pos.z - pos.z) > 0.9) {
+                  this.steerAlongNav(b, botIndex, pos, safe.pos, 3.0 * legSpeedMult, this.eye, move)
+                }
+                ai.callTag = 'HVT · COVER'
               } else {
                 // Engage from the floor: crawl around obstacles when LOS is blocked, crawl closer when out of ideal range,
                 // or alternate aggressive crawl-surges with braced floor firing!
@@ -6552,6 +6869,17 @@ export class Sandbox {
               }
             }
 
+            // Normalize leftover VIP/escort/overwatch state cleanly when order shifts (e.g. after HVT eliminated)
+            if (
+              (ai.state === 'escort' && ai.squadOrder !== 'escort') ||
+              (ai.state === 'highOverwatch' && ai.squadOrder !== 'highOverwatch') ||
+              ((ai.state === 'vipBunker' || ai.state === 'vipBreakout' || ai.state === 'vipHoldout') &&
+                (!ai.isHvt || this.mode !== 'mission'))
+            ) {
+              ai.state = 'engage'
+              ai.coverId = -1
+            }
+
             // Detect CQB pressure (player rushing close with melee/shotgun) for tactical peel-back in Advanced/Apex
             const playerCloseThreat =
               profile.peelBackDist > 0 &&
@@ -6560,9 +6888,195 @@ export class Sandbox {
               visible &&
               distance < profile.peelBackDist &&
               (distance < 4.1 || this.weaponId === 'sg12' || isMeleeWeapon(this.weaponId))
+            const boundLim = this.sector.flankBoundsLimit - 0.7
 
-            // Decide tactical movement by role, fireteam order & cover state
-            if (b.role === 'recon') {
+            const vipPhase = this.mode === 'mission' ? this.mission.vipPhase : 'patrol'
+            const hvtActive =
+              this.mode === 'mission' &&
+              (vipPhase === 'bunker' || vipPhase === 'breakout' || vipPhase === 'evac_hold')
+            const hvtBot = hvtActive ? this.getHvtBot() : undefined
+
+            // Decide tactical movement by VIP doctrine, escort detail, overwatch, role & cover state
+            if (hvtActive && ai.isHvt) {
+              const layout = this.sector.vipLayout
+              if (vipPhase === 'bunker') {
+                ai.state = 'vipBunker'
+                const goalUnset = ai.vipGoal.lengthSq() < 0.5
+                const goalDist = Math.hypot(ai.vipGoal.x - pos.x, ai.vipGoal.z - pos.z)
+                const goalHazard =
+                  this._coverHazardCount > 0 &&
+                  this._coverHazards
+                    .slice(0, this._coverHazardCount)
+                    .some((hz) => Math.hypot(ai.vipGoal.x - hz.x, ai.vipGoal.z - hz.z) < hz.radius + 1.2)
+                if (
+                  layout &&
+                  (goalUnset || goalHazard || ai.vipRelocateTimer <= 0 || (visible && b.burstLeft === 0))
+                ) {
+                  const safe = findSafeVipCover(
+                    pos,
+                    this.eye,
+                    layout.bunkerSpots,
+                    (f, t) => this.hasEnvLos(f, t),
+                    this.nav,
+                    this._coverHazards,
+                    this._coverHazardCount,
+                  )
+                  if (safe) {
+                    const shifted = Math.hypot(safe.pos.x - ai.vipGoal.x, safe.pos.z - ai.vipGoal.z) > 1.2
+                    ai.vipGoal.copy(safe.pos)
+                    ai.vipGoalLow = safe.low
+                    ai.coverId = safe.coverId
+                    if (shifted) ai.pathTimer = 0
+                  }
+                  ai.vipRelocateTimer = 0.85
+                }
+                if (goalDist > 0.65 && ai.vipGoal.lengthSq() > 0.5) {
+                  // Bound quickly between hard cover spots on Command Deck; drop out of sprint if caught in sightline
+                  sprinting = !limping && goalDist > 1.5 && (!visible || b.fire > 0.25)
+                  const spd = (sprinting ? 3.45 : 2.45) * legSpeedMult
+                  this.steerAlongNav(b, botIndex, pos, ai.vipGoal, spd, this.eye, move)
+                  ai.callTag = visible ? 'HVT · DEFEND' : 'HVT · SHIFT'
+                } else {
+                  // Hunkered behind hard Command Suite cover; fires crisp defensive bursts ONLY if exposed!
+                  if (visible) {
+                    wantCrouch = limping ? 0 : ai.vipGoalLow ? 0.14 : 0.2
+                    ai.callTag = 'HVT · DEFEND'
+                    // After laying a defensive burst while exposed, immediately shift to blind-side cover
+                    if (b.burstLeft === 0 && b.fire > 0.35) ai.vipRelocateTimer = 0
+                  } else {
+                    wantCrouch = limping ? 0 : ai.vipGoalLow ? 0.96 : 0.35
+                    ai.callTag = 'HVT · BUNKER'
+                  }
+                }
+              } else if (vipPhase === 'breakout') {
+                ai.state = 'vipBreakout'
+                const routeStep = this.updateVipBreakoutRoute(b, pos, this._vipGoalTmp)
+                ai.vipGoal.copy(routeStep.goal)
+                const wpDist = Math.hypot(routeStep.goal.x - pos.x, routeStep.goal.z - pos.z)
+                if (routeStep.doorwayBlocked) {
+                  // Player is physically blocking the Suite doorway: fall back to cover & defend while escorts clear them!
+                  if (wpDist > 0.75) {
+                    sprinting = !limping && (!visible || b.fire > 0.22)
+                    this.steerAlongNav(
+                      b,
+                      botIndex,
+                      pos,
+                      routeStep.goal,
+                      (sprinting ? 3.3 : 2.35) * legSpeedMult,
+                      this.eye,
+                      move,
+                    )
+                    ai.callTag = 'HVT · FALLBACK'
+                  } else {
+                    wantCrouch = limping ? 0 : visible ? 0.16 : 0.9
+                    ai.callTag = visible ? 'HVT · DEFEND' : 'HVT · HOLD'
+                  }
+                } else {
+                  // Tactical fire-and-maneuver breakout to Extraction Helipad!
+                  const engageWhileMoving =
+                    visible && distance < 14.5 && (distance < 6.0 || b.burstLeft > 0 || b.fire <= 0.14)
+                  sprinting = !limping && !engageWhileMoving
+                  const spd = (sprinting ? 3.5 : 2.4) * legSpeedMult
+                  this.steerAlongNav(b, botIndex, pos, routeStep.goal, spd, this.eye, move)
+                  ai.callTag = engageWhileMoving ? 'HVT · DEFEND' : 'HVT · EVAC'
+                }
+              } else {
+                // vipPhase === 'evac_hold': defend inside the Extraction Helipad until liftoff!
+                ai.state = 'vipHoldout'
+                const exfil = this.sector.exfilPos
+                if (exfil) {
+                  // Shift to the far side of the helipad opposite the player while staying inside evac circle
+                  const awayX = exfil.x - dir.x * 2.1
+                  const awayZ = exfil.z - dir.z * 2.1
+                  this.pickWalkableNear(awayX, awayZ, exfil, ai.vipGoal)
+                  const padGoalDist = Math.hypot(ai.vipGoal.x - pos.x, ai.vipGoal.z - pos.z)
+                  if (padGoalDist > 0.75) {
+                    const spd = (visible && distance < 12 ? 2.25 : 3.0) * legSpeedMult
+                    this.steerAlongNav(b, botIndex, pos, ai.vipGoal, spd, this.eye, move)
+                  } else {
+                    wantCrouch = limping ? 0 : 0.82
+                  }
+                }
+                ai.callTag = 'HVT · EVACUATING'
+              }
+            } else if (hvtActive && ai.squadOrder === 'escort' && hvtBot) {
+              ai.state = 'escort'
+              const hvtPos = this._botPositions[this.bots.indexOf(hvtBot)] ?? vec(hvtBot.body.translation())
+              const escort = this.computeEscortGoal(b, hvtBot, hvtPos, pos, this._escortGoal)
+              ai.callTag = escort.tag
+              const eDist = Math.hypot(escort.goal.x - pos.x, escort.goal.z - pos.z)
+              if (eDist > 1.05) {
+                const urgentCatchup = (vipPhase === 'breakout' || vipPhase === 'evac_hold') && eDist > 4.6
+                sprinting =
+                  !limping &&
+                  (urgentCatchup || (!visible && eDist > 2.4) || (eDist > 3.2 && b.fire > 0.25)) &&
+                  b.burstLeft === 0
+                const spd = (sprinting ? 3.55 : b.role === 'heavy' ? 2.2 : 2.55) * legSpeedMult
+                this.steerAlongNav(
+                  b,
+                  botIndex,
+                  pos,
+                  escort.goal,
+                  spd,
+                  vipPhase === 'breakout' ? undefined : this.eye,
+                  move,
+                )
+              } else {
+                // Planted on choke point / screen / helipad perimeter!
+                computeSquadSeparation(
+                  botIndex,
+                  pos,
+                  this._botPositions,
+                  this._botAlives,
+                  this._sepForce,
+                  profile.smart ? this.eye : undefined,
+                )
+                move.copy(this._sepForce)
+                if (!limping && b.role !== 'heavy' && (visible || distance > 7)) {
+                  wantCrouch = 0.76
+                }
+              }
+            } else if (hvtActive && ai.squadOrder === 'highOverwatch') {
+              ai.state = 'highOverwatch'
+              ai.callTag = 'OVERWATCH'
+              const layout = this.sector.vipLayout
+              if (layout && layout.overwatchSpots.length > 0) {
+                // If player climbs onto West Balcony right next to Marksman, peel back east toward Suite doorway!
+                if (this.eye.y >= layout.deckMinY - 0.3 && distance < 7.8) {
+                  const retreatPt = this._whiskerPos.set(-9.2, 4.59, -17.8)
+                  sprinting = !limping && b.fire > 0.2
+                  this.steerAlongNav(
+                    b,
+                    botIndex,
+                    pos,
+                    retreatPt,
+                    (sprinting ? 3.2 : 2.3) * legSpeedMult,
+                    this.eye,
+                    move,
+                  )
+                  ai.callTag = 'FALL BACK'
+                } else {
+                  const spotIdx = ai.shotsFromCover % layout.overwatchSpots.length
+                  const sp = layout.overwatchSpots[spotIdx]
+                  const oGoal = this._whiskerPos.set(sp[0], sp[1] + 0.99, sp[2])
+                  const oDist = Math.hypot(oGoal.x - pos.x, oGoal.z - pos.z)
+                  if (oDist > 0.65) {
+                    sprinting = !limping && oDist > 2.0 && !visible
+                    this.steerAlongNav(
+                      b,
+                      botIndex,
+                      pos,
+                      oGoal,
+                      (sprinting ? 3.2 : 2.35) * legSpeedMult,
+                      this.eye,
+                      move,
+                    )
+                  } else if (!limping) {
+                    wantCrouch = ai.suppression > 0.45 ? 0.94 : 0.82
+                  }
+                }
+              }
+            } else if (b.role === 'recon') {
               ai.state = 'flank'
               ai.callTag = profile.smart && ai.hasDesiredAngle ? 'PINCER' : 'FLANK'
               const boundDist = Math.hypot(ai.boundTarget.x - pos.x, ai.boundTarget.z - pos.z)
@@ -6571,9 +7085,17 @@ export class Sandbox {
                 ai.peelBackTimer = 0.55
                 ai.callTag = 'FALL BACK'
                 const retreatGoal = this._whiskerPos.set(
-                  T.MathUtils.clamp(pos.x - dir.x * 4.5 + this._botStrafe.x * ai.flankDir * 2.5, -18.5, 18.5),
+                  T.MathUtils.clamp(
+                    pos.x - dir.x * 4.5 + this._botStrafe.x * ai.flankDir * 2.5,
+                    -boundLim,
+                    boundLim,
+                  ),
                   pos.y,
-                  T.MathUtils.clamp(pos.z - dir.z * 4.5 + this._botStrafe.z * ai.flankDir * 2.5, -18.5, 18.5),
+                  T.MathUtils.clamp(
+                    pos.z - dir.z * 4.5 + this._botStrafe.z * ai.flankDir * 2.5,
+                    -boundLim,
+                    boundLim,
+                  ),
                 )
                 this.steerAlongNav(b, botIndex, pos, retreatGoal, 2.85 * legSpeedMult, this.eye, move)
               } else {
@@ -6581,10 +7103,10 @@ export class Sandbox {
                   ai.stateTimer <= 0 ||
                   boundDist < 1.2 ||
                   (ai.boundTarget.x === 0 && ai.boundTarget.z === 0) ||
-                  Math.abs(pos.x) > 18.5 ||
-                  Math.abs(pos.z) > 18.5
+                  Math.abs(pos.x) > boundLim ||
+                  Math.abs(pos.z) > boundLim
                 ) {
-                  if (ai.stateTimer <= 0 || Math.abs(pos.x) > 18.5 || Math.abs(pos.z) > 18.5) {
+                  if (ai.stateTimer <= 0 || Math.abs(pos.x) > boundLim || Math.abs(pos.z) > boundLim) {
                     ai.flankDir = -ai.flankDir
                   }
                   ai.stateTimer = (this.settings.aiLevel === 'apex' ? 1.7 : 2.1) + Math.random() * 1.3
@@ -6599,9 +7121,9 @@ export class Sandbox {
                     )
                   ) {
                     ai.boundTarget.set(
-                      T.MathUtils.clamp(pos.x + this._botStrafe.x * ai.flankDir * 5, -18.5, 18.5),
+                      T.MathUtils.clamp(pos.x + this._botStrafe.x * ai.flankDir * 5, -boundLim, boundLim),
                       0.99,
-                      T.MathUtils.clamp(pos.z + this._botStrafe.z * ai.flankDir * 5, -18.5, 18.5),
+                      T.MathUtils.clamp(pos.z + this._botStrafe.z * ai.flankDir * 5, -boundLim, boundLim),
                     )
                   }
                   ai.pathTimer = 0
@@ -6934,9 +7456,17 @@ export class Sandbox {
                 ai.peelBackTimer = 0.55
                 ai.callTag = 'FALL BACK'
                 const retreatGoal = this._whiskerPos.set(
-                  T.MathUtils.clamp(pos.x - dir.x * 4.8 + this._botStrafe.x * ai.flankDir * 2.2, -18.5, 18.5),
+                  T.MathUtils.clamp(
+                    pos.x - dir.x * 4.8 + this._botStrafe.x * ai.flankDir * 2.2,
+                    -boundLim,
+                    boundLim,
+                  ),
                   pos.y,
-                  T.MathUtils.clamp(pos.z - dir.z * 4.8 + this._botStrafe.z * ai.flankDir * 2.2, -18.5, 18.5),
+                  T.MathUtils.clamp(
+                    pos.z - dir.z * 4.8 + this._botStrafe.z * ai.flankDir * 2.2,
+                    -boundLim,
+                    boundLim,
+                  ),
                 )
                 this.steerAlongNav(b, botIndex, pos, retreatGoal, 2.45 * legSpeedMult, this.eye, move)
               } else if (pressingReload && distance > 5.8) {
@@ -7566,6 +8096,19 @@ export class Sandbox {
       if (mRes.alarmTriggered) this.fx.audio.uiCue('alarm')
       if (mRes.uplinkTick) this.fx.audio.uiCue('uplinkTick')
       if (mRes.spawnQrf) this.spawnMissionQrf()
+      if (mRes.vipBreakout) {
+        this.fx.audio.uiCue('vipBreakout')
+        this.fx.radioChirp('flank')
+      }
+      if (mRes.vipEvacStarted) {
+        this.fx.audio.uiCue('vipBreakout')
+        this.fx.radioChirp('contact')
+      }
+      if (mRes.vipEvacTick) this.fx.audio.uiCue('vipEvacTick')
+      if (mRes.vipEscaped) {
+        this.extractHvtBot()
+        this.fx.audio.uiCue('missionFailed')
+      }
       if (mRes.uploadCompleted || mRes.exfilUnlocked) this.fx.audio.uiCue('objectiveDone')
       if (mRes.missionCompleted) this.fx.audio.uiCue('missionComplete')
       if (mRes.banner) this.say(mRes.banner, 2.8)
@@ -7573,17 +8116,33 @@ export class Sandbox {
 
     this._claimedCover.clear()
     for (const b of this.bots) {
-      if (b.anatomy.alive && b.ai.coverId >= 0) this._claimedCover.add(b.ai.coverId)
+      if (b.anatomy.alive && !b.ai.extracted && b.ai.coverId >= 0) this._claimedCover.add(b.ai.coverId)
     }
     const squadViews = this.buildSquadViews(this.settings.hostile)
     for (let i = 0; i < this.bots.length; i++) this.bots[i].previous.copy(this._botPositions[i])
     if (this.settings.hostile) {
       this.refreshTacticalGrid(worldDt)
+      let hvtCtx: SquadHvtContext | undefined
+      if (this.mode === 'mission' && !this.mission.hvtEliminated && !this.mission.failed) {
+        for (let i = 0; i < this.bots.length; i++) {
+          const b = this.bots[i]
+          if (b.ai.isHvt && b.anatomy.alive && !b.ai.extracted) {
+            hvtCtx = {
+              index: i,
+              pos: this._botPositions[i],
+              phase: this.mission.vipPhase,
+              evacPos: this.sector.exfilPos,
+            }
+            break
+          }
+        }
+      }
       const radio = this.squad.update(this.worldTime, worldDt, this.eye, squadViews, {
         aiLevel: this.settings.aiLevel,
         playerReloading: this.reload > 0.25,
         playerGrounded: this.grounded,
         playerFwd: this.forward,
+        hvt: hvtCtx,
       })
       if (radio) this.fx.radioChirp(radio)
     }

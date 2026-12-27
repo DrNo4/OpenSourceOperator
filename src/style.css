@@ -269,6 +269,14 @@ label,
   background: #ffbe3b44;
   animation: combatPulse 0.9s ease-in-out infinite;
 }
+.mObjectives li.danger {
+  color: #ffc8b8;
+}
+.mObjectives li.danger i {
+  border-color: #ff4a36;
+  background: #ff4a3666;
+  animation: combatPulse 0.55s ease-in-out infinite;
+}
 .mObjectives li.done {
   color: #88d9b1;
   opacity: 0.78;
@@ -286,12 +294,14 @@ label,
   flex-direction: column;
   gap: 0.24rem;
 }
-#uploadWrap {
+#uploadWrap,
+#vipEvacWrap {
   display: flex;
   align-items: center;
   gap: 0.45rem;
 }
-.uploadBar {
+.uploadBar,
+.evacBar {
   flex: 1;
   height: 0.36rem;
   background: #1d2b38;
@@ -304,11 +314,26 @@ label,
   background: linear-gradient(90deg, #ff9d28, #ffe066);
   transition: width 0.08s linear;
 }
+#vipEvacFill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, #ff6c24, #ff2e24);
+  transition: width 0.08s linear;
+}
 #uploadPct {
   font:
     800 0.74rem/1 'Barlow Condensed',
     sans-serif;
   color: #ffd87a;
+  min-width: 2.1rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+#vipEvacTime {
+  font:
+    800 0.74rem/1 'Barlow Condensed',
+    sans-serif;
+  color: #ff7e66;
   min-width: 2.1rem;
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -363,6 +388,15 @@ label,
 .wp-hvt b {
   background: #ffd25a;
   box-shadow: 0 0 6px #ffd25a;
+}
+.wp-hvt.urgent {
+  border-color: #ff5636cc;
+  color: #ffd4c7;
+  background: #2c0f0dd9;
+}
+.wp-hvt.urgent b {
+  background: #ff4a36;
+  box-shadow: 0 0 9px #ff4a36;
 }
 .wp-exfil {
   border-color: #3cf296b8;
@@ -464,8 +498,20 @@ label,
     sans-serif;
   color: #ffd25a;
 }
+.debriefCard.failed {
+  border-top-color: #ff4a36;
+}
+.debriefCard.failed .debriefEyebrow {
+  color: #ff7e6b;
+}
+.debriefCard.failed #debriefRating {
+  color: #ff563d;
+}
 .debriefGrid strong.ok {
   color: #5cf2a4;
+}
+.debriefGrid strong.fail {
+  color: #ff6e54;
 }
 .debriefActions {
   display: flex;

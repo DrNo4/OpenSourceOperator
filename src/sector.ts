@@ -30,6 +30,34 @@ export type BotSpawnSpec = {
   zone?: 'exterior' | 'courtyard' | 'lab' | 'command'
 }
 
+export type VipBunkerSpot = {
+  x: number
+  y: number
+  z: number
+  low: boolean
+  coverId?: number
+  side: 'west' | 'center' | 'east'
+}
+
+export type VipChokePoint = {
+  x: number
+  y: number
+  z: number
+  side: 'east' | 'west' | 'center'
+}
+
+export type VipTacticalLayout = {
+  deckMinY: number
+  deckMaxZ: number
+  suiteGlassMinY: number
+  suiteGlassMaxZ: number
+  bunkerSpots: readonly VipBunkerSpot[]
+  chokePoints: readonly VipChokePoint[]
+  overwatchSpots: readonly [x: number, y: number, z: number][]
+  upperRoutes: readonly (readonly [x: number, y: number, z: number][])[]
+  lowerRoutes: readonly (readonly [x: number, y: number, z: number][])[]
+}
+
 export type SectorInstance = {
   id: SectorId
   title: string
@@ -50,6 +78,7 @@ export type SectorInstance = {
   qrfSpawns?: readonly BotSpawnSpec[]
   terminals: readonly InteractiveTerminal[]
   exfilPos?: Vec
+  vipLayout?: VipTacticalLayout
   infiltrateBounds?: { minX: number; maxX: number; minZ: number; maxZ: number }
   surfaceAt: (pos: Vec, normal?: Vec, dynamicBody?: boolean) => SurfaceType
   groundSurfaceAt: (pos: Vec) => SurfaceType
@@ -57,6 +86,7 @@ export type SectorInstance = {
   setAlarmVisual?: (active: boolean) => void
   setMainframeState?: (state: MainframeVisualState, progress: number) => void
   setExfilActive?: (active: boolean) => void
+  setVipEvacVisual?: (active: boolean) => void
   dispose: () => void
 }
 

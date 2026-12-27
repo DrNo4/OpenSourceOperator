@@ -268,6 +268,248 @@ test('mission level test simulation: sector switching, stealth/reflex/alarm, mai
   expect(res.restoredSandboxProps).toBe(19)
 })
 
+test('VIP 2-stage protection protocol: bunker & bodyguard hold, glass/bodyguard breakout, live escorted evac to Helipad, interruptible countdown & fail debrief', async ({
+  page,
+}) => {
+  test.setTimeout(90_000)
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(Math.max(-0.99, Math.min(0.99, v.y)))
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function teleportPlayer(x: number, y: number, z: number, yaw = 0) {
+      g.player.setTranslation(new V(x, y, z), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.velocity.setScalar(0)
+      g.yaw = yaw
+      g.pitch = 0
+      g.look()
+    }
+
+    g.setMode('mission')
+    g.settings.god = true
+
+    // 1. Trigger Mainframe Lockdown while player fights downstairs -> VIP & Command Detail MUST bunker upstairs!
+    teleportPlayer(-11.5, 0.93, -3.1, 0)
+    run(2)
+    g.key('KeyF')
+    g.release()
+    run(480) // 8.0 full seconds of combat downstairs
+
+    const hvt = g.bots.find((b) => b.ai.isHvt)!
+    const cmdHeavy = g.bots.find((b) => b.ai.zone === 'command' && b.role === 'heavy')!
+    const cmdMarksman = g.bots.find((b) => b.ai.zone === 'command' && b.role === 'marksman')!
+    const hvtPosBunker = hvt.body.translation()
+    const heavyPosBunker = cmdHeavy.body.translation()
+    const marksmanPosBunker = cmdMarksman.body.translation()
+
+    const bunkerPhase = g.mission.vipPhase
+    const hvtStayedUpstairs = hvtPosBunker.y > 4.0 && hvtPosBunker.z < -13.5
+    const heavyGuardedUpstairs = heavyPosBunker.y > 3.5 && cmdHeavy.ai.squadOrder === 'escort'
+    const marksmanHeldHighGround = marksmanPosBunker.y > 3.5 && cmdMarksman.ai.squadOrder === 'highOverwatch'
+
+    // 2. Shatter Upper Command Suite panoramic glass from Courtyard -> triggers Stage 2 Escorted Breakout!
+    const suitePane = g.destructibles.glassPanes.find(
+      (p) => p.worldCenter.y > 4.2 && p.worldCenter.z < -12.0,
+    )!
+    g.selectWeapon('k50')
+    teleportPlayer(suitePane.worldCenter.x, 0.93, 6.0, 0)
+    run(18)
+    aim(new V(suitePane.worldCenter.x, suitePane.worldCenter.y, suitePane.worldCenter.z))
+    g.key('Fire')
+    run(4)
+    g.release()
+
+    const phaseAfterGlass = g.mission.vipPhase
+    const reasonAfterGlass = g.mission.vipBreakoutReason
+    const escortsOnBreakout = g.bots.filter((b) => b.anatomy.alive && b.ai.squadOrder === 'escort').length
+
+    // 3. Step back and let Dr. Kestrel & escorts execute live nav breakout all the way to the Extraction Helipad!
+    teleportPlayer(18.0, 0.93, 25.0, 0)
+    let ticksToPad = 0
+    let reachedGround = false
+    for (let stepBlock = 0; stepBlock < 45; stepBlock++) {
+      run(60)
+      ticksToPad += 60
+      if (hvt.body.translation().y < 1.6) reachedGround = true
+      if (g.mission.vipPhase === 'evac_hold' || g.mission.vipPhase === 'escaped') break
+    }
+    const phaseAtPad = g.mission.vipPhase
+    const hvtPadPos = hvt.body.translation()
+    const exfilPos = g.sector.exfilPos!
+    const hvtDistToPad = Math.hypot(hvtPadPos.x - exfilPos.x, hvtPadPos.z - exfilPos.z)
+    const escortNearPad = g.bots.some(
+      (b) =>
+        b.anatomy.alive &&
+        !b.ai.isHvt &&
+        b.ai.squadOrder === 'escort' &&
+        Math.hypot(b.body.translation().x - exfilPos.x, b.body.translation().z - exfilPos.z) < 16.0,
+    )
+
+    // Verify Bullet Time slows Kestrel's evac countdown, then let countdown finish -> Contract Failed!
+    const evacBeforeBt = g.mission.vipEvacProgress
+    g.toggleBulletTime(true)
+    run(60) // 1.0 real sec in Bullet Time (~0.22 world sec)
+    const evacDeltaBt = g.mission.vipEvacProgress - evacBeforeBt
+    g.toggleBulletTime(false)
+
+    for (let stepBlock = 0; stepBlock < 22; stepBlock++) {
+      run(60)
+      if (g.mission.failed) break
+    }
+    const missionFailed = g.mission.failed
+    const failReason = g.mission.failReason
+    const phaseAfterEscape = g.mission.vipPhase
+    const hvtExtractedClean = hvt.ai.extracted && !hvt.model.root.visible
+
+    // 4. KeyR restarts cleanly from Failed Debrief!
+    g.key('KeyR')
+    g.release()
+    run(4)
+    const restartedClean =
+      !g.mission.failed &&
+      g.mission.vipPhase === 'patrol' &&
+      g.bots.some((b) => b.ai.isHvt && b.anatomy.alive && !b.ai.extracted)
+
+    // 5. Bodyguard-down breakout trigger + Interruptible Evac mid-countdown!
+    g.settings.god = true
+    // Trigger alarm via gunfire noise near gate -> puts VIP into bunker
+    teleportPlayer(0, 0.93, 12.2, 0)
+    run(6)
+    g.mission.triggerFullAlarm(
+      g.eye,
+      g.bots.map((b) => ({
+        pos: b.body.translation() as unknown as InstanceType<typeof V>,
+        eye: b.body.translation() as unknown as InstanceType<typeof V>,
+        aimYaw: b.loc.aimYaw,
+        alive: b.anatomy.alive,
+        role: b.role,
+        ai: b.ai,
+        corpsePos: b.corpsePos,
+      })),
+      g.sector,
+    )
+    run(30)
+    const bunkerBeforeBodyguardKill = g.mission.vipPhase
+
+    // Snipe Command Heavy Bodyguard from East Catwalk approach (south of deckMaxZ=-9.5, clear line onto East Landing) -> triggers 'bodyguard' breakout!
+    const heavy2 = g.bots.find((b) => b.ai.zone === 'command' && b.role === 'heavy')!
+    run(260) // Let Command Heavy settle onto East Landing choke (14.2, 3.6, -16.8)
+    g.selectWeapon('k50')
+    teleportPlayer(21.2, 4.53, -6.5, 0)
+    run(18)
+    const h2pNow = heavy2.body.translation()
+    aim(new V(h2pNow.x, h2pNow.y + 0.72, h2pNow.z))
+    g.key('Fire')
+    run(4)
+    g.release()
+    const bodyguardKilled = !heavy2.anatomy.alive
+    const breakoutByBodyguard =
+      g.mission.vipPhase === 'breakout' && g.mission.vipBreakoutReason === 'bodyguard'
+
+    // Let Kestrel reach the Helipad & tick halfway through evac countdown, then INTERCEPT & kill him!
+    const hvt2 = g.bots.find((b) => b.ai.isHvt)!
+    teleportPlayer(18.0, 0.93, 25.0, 0)
+    for (let stepBlock = 0; stepBlock < 45; stepBlock++) {
+      run(60)
+      if (g.mission.vipPhase === 'evac_hold') break
+    }
+    run(240) // ~4s into 15s evac countdown
+    const progressBeforeIntercept = g.mission.vipEvacProgress
+    const p2 = hvt2.body.translation()
+    g.selectWeapon('vx07')
+    teleportPlayer(p2.x + 2.8, 0.93, p2.z, Math.PI * 0.5)
+    run(12)
+    const p2Now = hvt2.body.translation()
+    aim(new V(p2Now.x, p2Now.y + 0.42, p2Now.z))
+    g.key('Fire')
+    run(2)
+    g.release()
+    // Ensure lethal headshot if crouched at pad
+    if (hvt2.anatomy.alive) {
+      const p2b = hvt2.body.translation()
+      aim(new V(p2b.x, p2b.y + 0.72, p2b.z))
+      g.key('Fire')
+      run(2)
+      g.release()
+    }
+    const interceptedAliveFalse = !hvt2.anatomy.alive
+    const interceptedHvtElim = g.mission.hvtEliminated
+    const interceptedPhase = g.mission.vipPhase
+    const interceptedNotFailed = !g.mission.failed
+
+    return {
+      bunkerPhase,
+      hvtStayedUpstairs,
+      heavyGuardedUpstairs,
+      marksmanHeldHighGround,
+      phaseAfterGlass,
+      reasonAfterGlass,
+      escortsOnBreakout,
+      reachedGround,
+      ticksToPad,
+      phaseAtPad,
+      hvtDistToPad,
+      escortNearPad,
+      evacDeltaBt,
+      missionFailed,
+      failReason,
+      phaseAfterEscape,
+      hvtExtractedClean,
+      restartedClean,
+      bunkerBeforeBodyguardKill,
+      bodyguardKilled,
+      breakoutByBodyguard,
+      progressBeforeIntercept,
+      interceptedAliveFalse,
+      interceptedHvtElim,
+      interceptedPhase,
+      interceptedNotFailed,
+    }
+  })
+
+  expect(res.bunkerPhase).toBe('bunker')
+  expect(res.hvtStayedUpstairs).toBe(true)
+  expect(res.heavyGuardedUpstairs).toBe(true)
+  expect(res.marksmanHeldHighGround).toBe(true)
+  expect(res.phaseAfterGlass).toBe('breakout')
+  expect(res.reasonAfterGlass).toBe('glass')
+  expect(res.escortsOnBreakout).toBeGreaterThanOrEqual(2)
+  expect(res.reachedGround).toBe(true)
+  expect(res.phaseAtPad).toBe('evac_hold')
+  expect(res.hvtDistToPad).toBeLessThan(5.0)
+  expect(res.escortNearPad).toBe(true)
+  expect(res.evacDeltaBt).toBeLessThan(0.03)
+  expect(res.missionFailed).toBe(true)
+  expect(res.failReason).toBe('hvt_escaped')
+  expect(res.phaseAfterEscape).toBe('escaped')
+  expect(res.hvtExtractedClean).toBe(true)
+  expect(res.restartedClean).toBe(true)
+  expect(res.bunkerBeforeBodyguardKill).toBe('bunker')
+  expect(res.bodyguardKilled).toBe(true)
+  expect(res.breakoutByBodyguard).toBe(true)
+  expect(res.progressBeforeIntercept).toBeGreaterThan(0.15)
+  expect(res.interceptedAliveFalse).toBe(true)
+  expect(res.interceptedHvtElim).toBe(true)
+  expect(res.interceptedPhase).toBe('eliminated')
+  expect(res.interceptedNotFailed).toBe(true)
+})
+
 test('browser E2E: toggle Blackglass Level Test via M, HUD tracker, 3D waypoints, Esc menu & return to Sandbox', async ({
   page,
 }, info) => {

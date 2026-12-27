@@ -126,16 +126,25 @@ export class Hud {
   private uploadFillEl = el('uploadFill')
   private uploadPctEl = el('uploadPct')
   private objHvtEl = el('objHvt')
+  private objHvtTextEl = el('objHvtText')
+  private vipEvacWrapEl = el('vipEvacWrap')
+  private vipEvacFillEl = el('vipEvacFill')
+  private vipEvacTimeEl = el('vipEvacTime')
   private objExfilEl = el('objExfil')
   private interactPromptEl = el('interactPrompt')
   private interactTextEl = el('interactText')
   private missionDebriefEl = el('missionDebrief')
+  private debriefCardEl = el('debriefCard')
+  private debriefEyebrowEl = el('debriefEyebrow')
+  private debriefTitleEl = el('debriefTitle')
   private debriefRatingEl = el('debriefRating')
   private debriefTimeEl = el('debriefTime')
   private debriefKillsEl = el('debriefKills')
+  private debriefArchiveEl = el('debriefArchive')
   private wpMainframeEl = el('wpMainframe')
   private wpMainframeDistEl = el('wpMainframeDist')
   private wpHvtEl = el('wpHvt')
+  private wpHvtLabelEl = el('wpHvtLabel')
   private wpHvtDistEl = el('wpHvtDist')
   private wpExfilEl = el('wpExfil')
   private wpExfilDistEl = el('wpExfilDist')
@@ -230,15 +239,23 @@ export class Hud {
   private lastObjUploadText = ''
   private lastUploadHidden = true
   private lastUploadPct = ''
-  private lastObjHvt = false
+  private lastObjHvtCls = ''
+  private lastObjHvtText = ''
+  private lastVipEvacHidden = true
+  private lastVipEvacPct = ''
+  private lastVipEvacTime = ''
+  private lastWpHvtLabel = ''
+  private lastWpHvtUrgent = false
   private lastObjExfilHidden = true
   private lastObjExfilDone = false
   private lastInteractHidden = true
   private lastInteractText = ''
   private lastDebriefHidden = true
+  private lastDebriefFailed: boolean | null = null
   private lastDebriefRating = ''
   private lastDebriefTime = ''
   private lastDebriefKills = ''
+  private lastDebriefArchive = ''
   private wpCache = new WeakMap<HTMLElement, { hidden: boolean; tr: string; dist: string }>()
 
   constructor(
@@ -496,7 +513,7 @@ export class Hud {
         this.markerCache.set(m, cache)
       }
 
-      if (!b.anatomy.alive) {
+      if (!b.anatomy.alive || b.ai.extracted) {
         if (!cache.hidden) {
           m.hidden = true
           cache.hidden = true
@@ -819,16 +836,24 @@ export class Hud {
     }
 
     const m = g.mission
-    const alertText =
-      m.lockdownActive && m.uploadState === 'uploading'
-        ? 'LOCKDOWN'
-        : m.alertLevel === 'alarm'
-          ? 'ALARM'
-          : m.alertLevel === 'suspicious'
-            ? 'SPOTTED'
-            : 'STEALTH'
+    const vipUrgent = m.vipPhase === 'breakout' || m.vipPhase === 'evac_hold'
+    const alertText = m.failed
+      ? 'FAILED'
+      : vipUrgent
+        ? 'HVT EVAC'
+        : m.lockdownActive && m.uploadState === 'uploading'
+          ? 'LOCKDOWN'
+          : m.alertLevel === 'alarm'
+            ? 'ALARM'
+            : m.alertLevel === 'suspicious'
+              ? 'SPOTTED'
+              : 'STEALTH'
     const alertCls =
-      m.alertLevel === 'alarm' ? 'alarm' : m.alertLevel === 'suspicious' ? 'suspicious' : 'stealth'
+      m.failed || vipUrgent || m.alertLevel === 'alarm'
+        ? 'alarm'
+        : m.alertLevel === 'suspicious'
+          ? 'suspicious'
+          : 'stealth'
     if (alertText !== this.lastAlertBadgeText) {
       this.alertBadgeEl.textContent = this.lastAlertBadgeText = alertText
     }
@@ -871,9 +896,46 @@ export class Hud {
       }
     }
 
-    if (m.hvtEliminated !== this.lastObjHvt) {
-      this.lastObjHvt = m.hvtEliminated
-      this.objHvtEl.classList.toggle('done', m.hvtEliminated)
+    const hvtCls = m.hvtEliminated
+      ? 'done'
+      : m.failed || vipUrgent
+        ? 'danger'
+        : m.vipPhase === 'bunker'
+          ? 'active'
+          : ''
+    if (hvtCls !== this.lastObjHvtCls) {
+      this.objHvtEl.className = this.lastObjHvtCls = hvtCls
+    }
+    const hvtLabel = m.hvtEliminated
+      ? 'Lead Director Eliminated (Dr. Kestrel)'
+      : m.vipPhase === 'escaped'
+        ? 'FAILED — Dr. Kestrel Escaped'
+        : m.vipPhase === 'evac_hold'
+          ? `HVT Extracting at Helipad (${Math.ceil(m.vipEvacTimeRemaining)}s)`
+          : m.vipPhase === 'breakout'
+            ? 'Intercept Dr. Kestrel — Breaking for Helipad'
+            : m.vipPhase === 'bunker'
+              ? 'Dr. Kestrel Bunkered (Command Suite)'
+              : 'Eliminate Lead Director (Dr. Kestrel)'
+    if (hvtLabel !== this.lastObjHvtText) {
+      this.objHvtTextEl.textContent = this.lastObjHvtText = hvtLabel
+    }
+    const hideVipEvac = m.vipPhase !== 'evac_hold'
+    if (hideVipEvac !== this.lastVipEvacHidden) {
+      this.lastVipEvacHidden = hideVipEvac
+      this.vipEvacWrapEl.hidden = hideVipEvac
+    }
+    if (!hideVipEvac) {
+      const pct = `${Math.round(m.vipEvacProgress * 100)}%`
+      if (pct !== this.lastVipEvacPct) {
+        this.lastVipEvacPct = pct
+        this.vipEvacFillEl.style.width = pct
+      }
+      const secStr = `${Math.ceil(m.vipEvacTimeRemaining)}s`
+      if (secStr !== this.lastVipEvacTime) {
+        this.lastVipEvacTime = secStr
+        this.vipEvacTimeEl.textContent = secStr
+      }
     }
 
     const hideExfil = !m.exfilUnlocked
@@ -888,15 +950,33 @@ export class Hud {
 
     // 3D Projected Objective Waypoints
     const mfTerm = g.sector.terminals.find((t) => t.id === 'mainframe')
-    if (mfTerm && !uploadDone) {
+    if (mfTerm && !uploadDone && !m.failed) {
       _mPos.set(mfTerm.pos.x, mfTerm.pos.y + 2.35, mfTerm.pos.z)
       this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, _mPos)
     } else {
       this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, null)
     }
 
-    const hvtBot = !m.hvtEliminated ? g.bots.find((b) => b.ai.isHvt && b.anatomy.alive) : undefined
+    const hvtBot =
+      !m.hvtEliminated && !m.failed
+        ? g.bots.find((b) => b.ai.isHvt && b.anatomy.alive && !b.ai.extracted)
+        : undefined
     if (hvtBot) {
+      const wpLabel =
+        m.vipPhase === 'evac_hold'
+          ? `HVT · EVAC ${Math.ceil(m.vipEvacTimeRemaining)}s`
+          : m.vipPhase === 'breakout'
+            ? 'HVT · BREAKOUT'
+            : m.vipPhase === 'bunker'
+              ? 'HVT · BUNKERED'
+              : 'HVT · DIRECTOR'
+      if (wpLabel !== this.lastWpHvtLabel) {
+        this.wpHvtLabelEl.textContent = this.lastWpHvtLabel = wpLabel
+      }
+      if (vipUrgent !== this.lastWpHvtUrgent) {
+        this.lastWpHvtUrgent = vipUrgent
+        this.wpHvtEl.classList.toggle('urgent', vipUrgent)
+      }
       _mPos.copy(hvtBot.model.root.position)
       _mPos.y += 2.35
       this.projectWaypoint(this.wpHvtEl, this.wpHvtDistEl, _mPos)
@@ -904,22 +984,32 @@ export class Hud {
       this.projectWaypoint(this.wpHvtEl, this.wpHvtDistEl, null)
     }
 
-    if (m.exfilUnlocked && !m.completed && g.sector.exfilPos) {
+    if (m.exfilUnlocked && !m.completed && !m.failed && g.sector.exfilPos) {
       _mPos.set(g.sector.exfilPos.x, 2.1, g.sector.exfilPos.z)
       this.projectWaypoint(this.wpExfilEl, this.wpExfilDistEl, _mPos)
     } else {
       this.projectWaypoint(this.wpExfilEl, this.wpExfilDistEl, null)
     }
 
-    // Mission Complete Debrief Card
-    const hideDebrief = !m.completed || m.dismissedDebrief
+    // Mission Complete / Failed Debrief Card
+    const showDebrief = (m.completed || m.failed) && !m.dismissedDebrief
+    const hideDebrief = !showDebrief
     if (hideDebrief !== this.lastDebriefHidden) {
       this.lastDebriefHidden = hideDebrief
       this.missionDebriefEl.hidden = hideDebrief
     }
-    if (!hideDebrief) {
-      if (m.rating !== this.lastDebriefRating) {
-        this.debriefRatingEl.textContent = this.lastDebriefRating = m.rating
+    if (showDebrief) {
+      if (m.failed !== this.lastDebriefFailed) {
+        this.lastDebriefFailed = m.failed
+        this.debriefCardEl.classList.toggle('failed', m.failed)
+        this.debriefEyebrowEl.textContent = m.failed
+          ? 'CONTRACT FAILED // SECTOR 02'
+          : 'CONTRACT COMPLETE // SECTOR 02'
+        this.debriefTitleEl.textContent = m.failed ? 'DR. KESTREL ESCAPED' : 'BLACKGLASS NEUTRALIZED'
+      }
+      const ratingStr = m.failed ? 'FAILED' : m.rating
+      if (ratingStr !== this.lastDebriefRating) {
+        this.debriefRatingEl.textContent = this.lastDebriefRating = ratingStr
       }
       const timeStr = formatMissionTime(m.elapsedSec)
       if (timeStr !== this.lastDebriefTime) {
@@ -928,6 +1018,12 @@ export class Hud {
       const killsStr = String(m.guardsEliminated).padStart(2, '0')
       if (killsStr !== this.lastDebriefKills) {
         this.debriefKillsEl.textContent = this.lastDebriefKills = killsStr
+      }
+      const archStr = uploadDone ? 'WIPED' : 'INTACT'
+      if (archStr !== this.lastDebriefArchive) {
+        this.lastDebriefArchive = archStr
+        this.debriefArchiveEl.textContent = archStr
+        this.debriefArchiveEl.className = uploadDone ? 'ok' : 'fail'
       }
     }
   }

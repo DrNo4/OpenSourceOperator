@@ -1,6 +1,8 @@
 import { V, type Vec } from './art'
 import { ROLES, type SoldierRole } from './soldier'
 import type { NavHazard, NavPoint, TacticalNav } from './nav'
+import type { VipBunkerSpot } from './sector'
+import type { VipPhase } from './mission'
 
 export type AILevel = 'standard' | 'advanced' | 'apex'
 
@@ -100,8 +102,23 @@ export type AIState =
   | 'evade'
   | 'bound'
   | 'support'
+  | 'vipBunker'
+  | 'vipBreakout'
+  | 'vipHoldout'
+  | 'escort'
+  | 'highOverwatch'
 
-export type SquadOrder = 'none' | 'overwatch' | 'flank' | 'push' | 'support' | 'coverAlly' | 'bound'
+export type SquadOrder =
+  | 'none'
+  | 'overwatch'
+  | 'flank'
+  | 'push'
+  | 'support'
+  | 'coverAlly'
+  | 'bound'
+  | 'vipProtect'
+  | 'escort'
+  | 'highOverwatch'
 export type GuardAlertState = 'patrol' | 'suspicious' | 'alert'
 
 export type CoverObstacle = {
@@ -218,6 +235,15 @@ export type BotAI = {
   postYaw: number
   isHvt: boolean
   zone: 'exterior' | 'courtyard' | 'lab' | 'command'
+  // VIP protection, escort & dynamic evacuation state
+  escortSlot: number // -1 = none, 0 = lead bodyguard / rear-guard screen, 1 = point-man escort, 2 = outer screen
+  vipGoal: Vec
+  vipGoalLow: boolean
+  vipRouteId: number
+  vipLowerRouteId: number
+  vipWaypointIdx: number
+  vipRelocateTimer: number
+  extracted: boolean
 }
 
 export function createBotAI(role: SoldierRole, phase: number): BotAI {
@@ -288,6 +314,14 @@ export function createBotAI(role: SoldierRole, phase: number): BotAI {
     postYaw: 0,
     isHvt: false,
     zone: 'courtyard',
+    escortSlot: -1,
+    vipGoal: new V(),
+    vipGoalLow: true,
+    vipRouteId: -1,
+    vipLowerRouteId: -1,
+    vipWaypointIdx: 0,
+    vipRelocateTimer: 0,
+    extracted: false,
   }
 }
 
@@ -354,6 +388,14 @@ export function resetBotAI(ai: BotAI, role: SoldierRole, phase: number) {
   ai.spotTimer = 0
   ai.patrolIdx = 0
   ai.patrolPause = 0
+  ai.escortSlot = -1
+  ai.vipGoal.setScalar(0)
+  ai.vipGoalLow = true
+  ai.vipRouteId = -1
+  ai.vipLowerRouteId = -1
+  ai.vipWaypointIdx = 0
+  ai.vipRelocateTimer = 0
+  ai.extracted = false
 }
 
 export type CoverChoice = {
@@ -768,6 +810,75 @@ export function findBestCover(
   return result
 }
 
+export type VipSafeSpotChoice = {
+  pos: Vec
+  low: boolean
+  coverId: number
+  hidden: boolean
+}
+
+/**
+ * Survival-first cover selector for an HVT (Dr. Kestrel).
+ * Unlike infantry cover search, this prioritizes BREAKING player LOS, maximizing separation
+ * from the player's breach side, and dodging active blast hazards rather than seeking peek angles.
+ */
+export function findSafeVipCover(
+  vipPos: Vec,
+  playerPos: Vec,
+  spots: readonly VipBunkerSpot[],
+  hasLos: (from: Vec, to: Vec) => boolean,
+  nav?: TacticalNav,
+  hazards?: readonly NavHazard[],
+  hazardCount = hazards?.length ?? 0,
+): VipSafeSpotChoice | null {
+  let bestScore = Infinity
+  let bestSpot: VipBunkerSpot | null = null
+  let bestHidden = false
+
+  for (let i = 0; i < spots.length; i++) {
+    const sp = spots[i]
+    if (nav && !nav.isWalkable(sp.x, sp.z)) continue
+    const eyeY = sp.y + (sp.low ? 0.88 : 1.38)
+    _testHide.set(sp.x, eyeY, sp.z)
+    const exposed = hasLos(_testHide, playerPos)
+    const distPlayer = Math.hypot(sp.x - playerPos.x, sp.z - playerPos.z)
+    const distVip = Math.hypot(sp.x - vipPos.x, sp.z - vipPos.z)
+
+    // Strongly prefer breaking LOS, staying away from the player's breach side, and avoiding hazards
+    let score = (exposed ? 16.0 : 0) - Math.min(26, distPlayer) * 0.65 + distVip * 0.24
+    // Prefer staying on the opposite horizontal wing from where the player is pushing
+    if (playerPos.x > 5 && sp.side === 'east') score += 3.6
+    if (playerPos.x < -7 && sp.side === 'west') score += 3.6
+    // Slight preference for staying inside suite over exposed west balcony unless East is actively breached
+    if (sp.x < -12 && playerPos.x < 4) score += 2.2
+    if (nav) {
+      score += nav.exposureAt(sp.x, sp.z) * 4.5
+    }
+    if (hazards && hazardCount > 0) {
+      for (let h = 0; h < hazardCount; h++) {
+        const hz = hazards[h]
+        const hd = Math.hypot(sp.x - hz.x, sp.z - hz.z)
+        if (hd < hz.radius + 1.4) {
+          score += (1 - hd / (hz.radius + 1.4)) * 22
+        }
+      }
+    }
+    if (score < bestScore) {
+      bestScore = score
+      bestSpot = sp
+      bestHidden = !exposed
+    }
+  }
+
+  if (!bestSpot) return null
+  return {
+    pos: new V(bestSpot.x, bestSpot.y + 0.99, bestSpot.z),
+    low: bestSpot.low,
+    coverId: bestSpot.coverId ?? -1,
+    hidden: bestHidden,
+  }
+}
+
 /**
  * Compute initial ballistic velocity for a lobbed grenade arcing from `start` to `target` with gravity `g`.
  * Supports both ground-level flushes and high-arc throws onto elevated platforms/containers/rooftops.
@@ -795,11 +906,19 @@ export type SquadMemberView = {
   ai: BotAI
 }
 
+export type SquadHvtContext = {
+  index: number
+  pos: Vec
+  phase: VipPhase
+  evacPos?: Vec
+}
+
 export type SquadUpdateContext = {
   aiLevel?: AILevel
   playerReloading?: boolean
   playerGrounded?: boolean
   playerFwd?: Vec
+  hvt?: SquadHvtContext
 }
 
 export type RadioEvent = 'contact' | 'flank' | 'frag' | 'reload' | 'manDown' | 'suppress'
@@ -993,6 +1112,7 @@ export class SquadCoordinator {
     // Reset orders & decay medic rally before fresh assignment
     for (const m of members) {
       m.ai.squadOrder = 'none'
+      m.ai.escortSlot = -1
       m.ai.hasDesiredAngle = false
       m.ai.ralliedByMedic = Math.max(0, m.ai.ralliedByMedic - dt * 1.4)
     }
@@ -1004,12 +1124,67 @@ export class SquadCoordinator {
       if (this.canRadio(worldTime, 1.2)) radio = 'contact'
     }
 
+    // 0. VIP Protection & Close-Protection Detail assignment (Sector 02 HVT Doctrine)
+    const hvtCtx = ctx?.hvt
+    const hvtProtected =
+      !!hvtCtx && (hvtCtx.phase === 'bunker' || hvtCtx.phase === 'breakout' || hvtCtx.phase === 'evac_hold')
+    const hvtMember = hvtProtected ? members.find((m) => m.alive && m.index === hvtCtx.index) : undefined
+    if (hvtMember && hvtCtx) {
+      hvtMember.ai.squadOrder = 'vipProtect'
+
+      // Anchor elevated Command Deck Marksman on high-ground overwatch while HVT is bunkered
+      if (hvtCtx.phase === 'bunker') {
+        for (const m of members) {
+          if (m.alive && m !== hvtMember && m.role === 'marksman' && m.ai.zone === 'command') {
+            m.ai.squadOrder = 'highOverwatch'
+            this.assignedAngles.push(Math.atan2(m.pos.x - playerPos.x, m.pos.z - playerPos.z))
+          }
+        }
+      }
+
+      // Dynamically pick Close-Protection Detail (2 escorts in bunker, up to 3 during breakout/evac holdout)
+      const desiredEscorts = hvtCtx.phase === 'bunker' ? 2 : 3
+      const maxPullDist = hvtCtx.phase === 'bunker' ? 19 : hvtCtx.phase === 'evac_hold' ? 42 : 28
+      const escortCandidates: { member: SquadMemberView; score: number }[] = []
+      for (const m of members) {
+        if (!m.alive || m === hvtMember || m.ai.squadOrder !== 'none') continue
+        // Marksmen stay on ranged overwatch unless everyone else is gone during evac holdout
+        if (m.role === 'marksman' && hvtCtx.phase !== 'evac_hold') continue
+        const dHvt = m.pos.distanceTo(hvtCtx.pos)
+        const inCmd = m.ai.zone === 'command'
+        if (!inCmd && dHvt > maxPullDist) continue
+        // During bunker phase, don't yank a ground guard who is actively in CQB face-to-face with the player
+        if (hvtCtx.phase === 'bunker' && !inCmd && m.pos.distanceTo(playerPos) < 9.0) continue
+        // Role suitability: Command guards first, then Heavy > Medic > Rifleman > Grenadier > Recon
+        const roleBonus =
+          m.role === 'heavy'
+            ? -12
+            : m.role === 'medic'
+              ? -8
+              : m.role === 'rifleman'
+                ? -5
+                : m.role === 'grenadier'
+                  ? -3.5
+                  : -1
+        const zoneBonus = inCmd ? -18 : m.ai.zone === 'lab' ? -4 : 0
+        escortCandidates.push({ member: m, score: dHvt + roleBonus + zoneBonus })
+      }
+      escortCandidates.sort((a, b) => a.score - b.score)
+      const escortCount = Math.min(desiredEscorts, escortCandidates.length)
+      for (let e = 0; e < escortCount; e++) {
+        const em = escortCandidates[e].member
+        em.ai.squadOrder = 'escort'
+        em.ai.escortSlot = e
+        this.assignedAngles.push(Math.atan2(em.pos.x - playerPos.x, em.pos.z - playerPos.z))
+      }
+    }
+
     // 1. Pick base-of-fire / overwatch suppressor (Heavy > Marksman > Rifleman with LOS or clearest lane)
     let overwatchIdx = -1
     let bestOverScore = -Infinity
     let anchorAngle = 0
     for (const m of members) {
-      if (!m.alive) continue
+      if (!m.alive || m.ai.squadOrder !== 'none') continue
       let s = m.hasLos ? 4 : 0
       if (m.role === 'heavy') s += 4.5
       else if (m.role === 'marksman') s += 3.5
@@ -1039,6 +1214,7 @@ export class SquadCoordinator {
       let fallbackIdx = -1
       for (const m of members) {
         if (!m.alive || m.index === reloaderIdx || m.ai.reloadTimer > 0) continue
+        if (m.ai.squadOrder === 'vipProtect' || m.ai.squadOrder === 'escort') continue
         if (!m.hasLos || m.suppressed > 0.65) continue
         const d = m.pos.distanceTo(this.reloaderPos)
         if (d >= 14) continue
@@ -1111,7 +1287,9 @@ export class SquadCoordinator {
     let flankSide = 1
     const maxFlankers = profile.smart && this.guardThreat > 0.35 ? 3 : 2
     for (const m of members) {
-      if (!m.alive || m.index === overwatchIdx || m.index === coverAllyIdx) continue
+      if (!m.alive || m.index === overwatchIdx || m.index === coverAllyIdx || m.ai.squadOrder !== 'none') {
+        continue
+      }
       const distToPlayer = m.pos.distanceTo(playerPos)
       if (m.role === 'recon') {
         m.ai.squadOrder = 'flank'

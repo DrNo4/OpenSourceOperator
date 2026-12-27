@@ -33,6 +33,7 @@ import {
   type MainframeVisualState,
   type PropSpawnSpec,
   type SectorInstance,
+  type VipTacticalLayout,
 } from './sector'
 
 const steel = metal(0x2d3a44, 0.36, 0.8),
@@ -231,6 +232,75 @@ const COMPOUND_QRF_BOTS: readonly BotSpawnSpec[] = [
   { x: 10.6, z: -2.6, role: 'rifleman', zone: 'lab' },
   { x: -21.6, z: -4.0, role: 'heavy', zone: 'lab' },
 ]
+
+// Tactical VIP sanctuary spots, suite defense choke points, overwatch perches & modular 2-stage evac routes
+const COMPOUND_VIP_LAYOUT: VipTacticalLayout = {
+  deckMinY: 2.6,
+  deckMaxZ: -9.5,
+  suiteGlassMinY: 4.2,
+  suiteGlassMaxZ: -12.0,
+  bunkerSpots: [
+    // Deep behind Executive Desk (low hard cover facing south panoramic glass)
+    { x: -1.5, y: 3.6, z: -20.6, low: true, coverId: 16, side: 'center' },
+    // Behind West Server Pillar & NW Command Suite hard corner
+    { x: -8.0, y: 3.6, z: -20.4, low: false, coverId: 17, side: 'west' },
+    { x: -4.8, y: 3.6, z: -20.8, low: false, side: 'west' },
+    // Behind East Server Pillar & NE Command Suite hard corner
+    { x: 6.2, y: 3.6, z: -20.4, low: false, coverId: 18, side: 'east' },
+    { x: 2.4, y: 3.6, z: -20.8, low: false, side: 'east' },
+    // West Balcony sheltered fallback corner (when player pushes East doorway)
+    { x: -14.8, y: 3.6, z: -19.6, low: false, side: 'west' },
+    { x: -18.0, y: 3.6, z: -19.4, low: false, side: 'west' },
+  ],
+  chokePoints: [
+    // East Landing cover dominating BOTH East Interior & Exterior Staircases
+    { x: 14.2, y: 3.6, z: -16.8, side: 'east' },
+    // Inside East Suite Doorway covering breach funnel
+    { x: 7.2, y: 3.6, z: -17.8, side: 'east' },
+    // Inside West Suite Doorway covering West Balcony flank
+    { x: -9.2, y: 3.6, z: -17.8, side: 'west' },
+    // Suite Center forward anchor covering panoramic glass & desk
+    { x: -1.5, y: 3.6, z: -16.2, side: 'center' },
+  ],
+  overwatchSpots: [
+    [-15.5, 3.6, -15.8],
+    [-18.2, 3.6, -15.4],
+    [-13.0, 3.6, -15.8],
+  ],
+  upperRoutes: [
+    // Route 0: East Exterior Catwalk & Maintenance Stairs -> East Courtyard
+    [
+      [9.8, 3.6, -17.8],
+      [21.2, 3.6, -14.5],
+      [21.2, 3.6, -6.0],
+      [21.2, 0, 5.6],
+    ],
+    // Route 1: East Interior Staircase -> East Wing Side Doorway
+    [
+      [9.8, 3.6, -17.8],
+      [15.5, 3.6, -13.0],
+      [15.2, 0, -2.6],
+      [9.0, 0, 3.6],
+    ],
+  ],
+  lowerRoutes: [
+    // Route 0: Courtyard -> Main Gate -> South Checkpoint West Flank -> Extraction Helipad
+    [
+      [4.5, 0, 8.8],
+      [0.0, 0, 13.6],
+      [-6.2, 0, 17.6],
+      [-17.0, 0, 24.5],
+    ],
+    // Route 1: Courtyard Cross -> West Cargo Breach -> West Perimeter Flank -> Extraction Helipad
+    [
+      [-2.0, 0, 4.6],
+      [-13.5, 0, 4.6],
+      [-25.5, 0, 5.8],
+      [-26.2, 0, 17.5],
+      [-17.0, 0, 24.5],
+    ],
+  ],
+}
 
 function compoundElevation(wx: number, wz: number): number {
   // Upper Command Suite & Terraces (y = 3.6m): z in [-23.5, -13.0], x in [-20.5, 22.8]
@@ -812,15 +882,28 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
       return false
     },
     maxRayDist: 62,
-    maxExpansions: 680,
+    maxExpansions: 960,
   }
   const nav = new TacticalNav(navConfig)
 
   // Live animated state handles
   let alarmActive = false
   let exfilActive = false
+  let vipEvacActive = false
   let mfState: MainframeVisualState = 'idle'
   let mfProgressBucket = -1
+
+  const syncPadLights = () => {
+    const showBeam = exfilActive || vipEvacActive
+    const col = exfilActive ? 0x3cf296 : vipEvacActive ? 0xff5a28 : 0x284038
+    exfilBeam.visible = showBeam
+    exfilBeamMat.color.setHex(col)
+    exfilRingMat.color.setHex(exfilActive ? 0x3cf296 : vipEvacActive ? 0xff5a28 : 0x3cf296)
+    exfilRingMat.opacity = showBeam ? 0.72 : 0.14
+    for (const lm of exfilCornerLights) {
+      lm.color.setHex(col).multiplyScalar(showBeam ? 2.6 : 0.9)
+    }
+  }
 
   const setAlarmVisual = (active: boolean) => {
     alarmActive = active
@@ -851,11 +934,13 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
 
   const setExfilActive = (active: boolean) => {
     exfilActive = active
-    exfilBeam.visible = active
-    exfilRingMat.opacity = active ? 0.72 : 0.14
-    for (const lm of exfilCornerLights) {
-      lm.color.setHex(active ? 0x3cf296 : 0x284038).multiplyScalar(active ? 2.6 : 0.9)
-    }
+    syncPadLights()
+  }
+
+  const setVipEvacVisual = (active: boolean) => {
+    if (vipEvacActive === active) return
+    vipEvacActive = active
+    syncPadLights()
   }
 
   const surfaceAt = (pos: Vec, normal?: Vec, dynamicBody = false): SurfaceType => {
@@ -920,14 +1005,16 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     mfBeaconMat.color.setHex(mfCol).multiplyScalar(mfPulse)
     mfRingMat.opacity = 0.28 + 0.25 * Math.sin(time * mfSpeed)
 
-    // Extraction beacon flare animation when unlocked
-    if (exfilActive) {
-      const ep = 0.55 + 0.35 * Math.sin(time * 4.2)
-      exfilBeamMat.opacity = 0.26 + 0.14 * Math.sin(time * 5.6)
+    // Extraction beacon flare animation when unlocked (green) or VIP evac active (urgent amber-red)
+    if (exfilActive || vipEvacActive) {
+      const col = exfilActive ? 0x3cf296 : 0xff5a28
+      const speed = exfilActive ? 4.2 : 7.8
+      const ep = 0.55 + 0.35 * Math.sin(time * speed)
+      exfilBeamMat.opacity = 0.26 + 0.14 * Math.sin(time * (speed + 1.4))
       exfilRingMat.opacity = ep
       for (let i = 0; i < exfilCornerLights.length; i++) {
-        const lp = 1.8 + 1.4 * Math.sin(time * 6.0 + i * 1.57)
-        exfilCornerLights[i].color.setHex(0x3cf296).multiplyScalar(lp)
+        const lp = 1.8 + 1.4 * Math.sin(time * (speed + 1.8) + i * 1.57)
+        exfilCornerLights[i].color.setHex(col).multiplyScalar(lp)
       }
     }
   }
@@ -982,6 +1069,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
       },
     ],
     exfilPos: COMPOUND_EXFIL_POS.clone(),
+    vipLayout: COMPOUND_VIP_LAYOUT,
     infiltrateBounds: { minX: -24.2, maxX: 24.2, minZ: -24.2, maxZ: 14.2 },
     surfaceAt,
     groundSurfaceAt,
@@ -989,6 +1077,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     setAlarmVisual,
     setMainframeState,
     setExfilActive,
+    setVipEvacVisual,
     dispose,
   }
 }
