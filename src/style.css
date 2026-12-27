@@ -894,7 +894,9 @@ input[type='color'] {
   background: none;
 }
 output {
-  width: 3.2rem;
+  min-width: 3.9rem;
+  width: auto;
+  white-space: nowrap;
   text-align: right;
   color: var(--orange);
   font-variant-numeric: tabular-nums;

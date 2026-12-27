@@ -499,10 +499,13 @@ export function applySoldierPose(
       leg.rotation.set(ik.thighRx - anatomy.legBuckle[i] * 0.45, 0, s * (0.085 + stanceWiden) + strafeSplay)
       shin.rotation.set(ik.shinRx + anatomy.legBuckle[i] * 0.55, 0, 0)
     } else if (legsLost === 1) {
-      // One-legged resilient limp/hop cadence
-      const limpSwing = Math.sin(phase * 1.15) * 0.34 * moveFactor
-      leg.rotation.set(-0.22 + limpSwing - anatomy.legBuckle[i] * 0.45, 0, s * 0.12)
-      shin.rotation.set(0.45 + Math.max(0, -limpSwing * 0.7) + anatomy.legBuckle[i] * 0.55, 0, 0)
+      // One-legged resilient kneel/limp cadence using grounded 2-bone IK so the intact boot stays on the floor
+      // instead of embedding below ground when stanceDrop lowers the root by 0.42m!
+      const footZ = 0.08 + Math.cos(phase * 1.15) * 0.16 * moveFactor
+      const footY = 0.02 + Math.max(0, Math.sin(phase * 1.15)) * 0.08 * moveFactor
+      const ik = solveLegIK(Math.max(0.24, hipY - severDrop), footZ, footY)
+      leg.rotation.set(ik.thighRx - anatomy.legBuckle[i] * 0.35, 0, s * 0.12)
+      shin.rotation.set(Math.min(2.28, ik.shinRx + anatomy.legBuckle[i] * 0.4), 0, 0)
     } else {
       leg.rotation.set(0, 0, s * 0.085)
       shin.rotation.set(0, 0, 0)
