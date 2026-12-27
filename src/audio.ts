@@ -3,6 +3,7 @@ import type { ArchetypeId, SignatureKit } from './archetypes'
 import type { RadioEvent } from './ai'
 import type { FirearmId } from './weapons'
 import {
+  type AudioSampleData,
   buildDesertAmbienceBuffer,
   buildDesertRangeIR,
   buildSaberHumBuffers,
@@ -32,6 +33,7 @@ import {
   synthImpactArmor,
   synthImpactConcrete,
   synthImpactFlesh,
+  synthImpactGlass,
   synthImpactMetal,
   synthImpactSand,
   synthImpactThermal,
@@ -55,13 +57,13 @@ import {
   synthVX07,
   synthWeaponDraw,
   synthX4,
-  toMonoBuffer,
+  toAudioBuffer,
 } from './audioDsp'
 
 export type { SaberCleaveKind, SaberSwingKind } from './audioDsp'
 
 export type SurfaceType = 'concrete' | 'sand' | 'metal'
-export type ImpactSoundKind = SurfaceType | 'flesh' | 'armor' | 'armorBreak' | 'thermal'
+export type ImpactSoundKind = SurfaceType | 'glass' | 'flesh' | 'armor' | 'armorBreak' | 'thermal'
 export type ReloadStage = 'magOut' | 'magIn' | 'boltRack'
 export type EnemyRoleAudio = 'rifleman' | 'recon' | 'heavy' | 'medic' | 'marksman' | 'grenadier'
 
@@ -89,21 +91,42 @@ function makeSoftClipCurve(drive: number, ceiling = 0.985): Float32Array<ArrayBu
   return curve
 }
 
-function makeWarmCurve(): Float32Array<ArrayBuffer> {
-  const n = 512
+function makeTransparentLimiterCurve(knee = 0.78, ceiling = 0.985): Float32Array<ArrayBuffer> {
+  const n = 2048
   const curve = new Float32Array(new ArrayBuffer(n * 4))
+  const headroom = Math.max(0.02, ceiling - knee)
   for (let i = 0; i < n; i++) {
     const x = (i * 2) / (n - 1) - 1
-    // Gentle asymmetric analog tape/console warmth for weapon bus punch
-    curve[i] = Math.tanh(x * 1.45 + 0.06 * x * x) / Math.tanh(1.51)
+    const ax = Math.abs(x)
+    // 100% transparent linear pass-through below knee; smooth C1 soft-knee brickwall limiter above knee!
+    curve[i] = ax <= knee ? x : Math.sign(x) * (knee + headroom * Math.tanh((ax - knee) / headroom))
+  }
+  return curve
+}
+
+function makeWarmCurve(): Float32Array<ArrayBuffer> {
+  const n = 1024
+  const curve = new Float32Array(new ArrayBuffer(n * 4))
+  const knee = 0.42
+  for (let i = 0; i < n; i++) {
+    const x = (i * 2) / (n - 1) - 1
+    const ax = Math.abs(x)
+    // Transparent below 0.42 so clean foley/cracks never fuzz; subtle asymmetric analog punch on hot transients!
+    if (ax <= knee) {
+      curve[i] = x
+    } else {
+      const over = ax - knee
+      const shaped = knee + (1 - knee) * Math.tanh((over * 1.48) / (1 - knee))
+      curve[i] = Math.sign(x) * shaped + 0.022 * over * over
+    }
   }
   return curve
 }
 
 type SoundBank = {
-  get: (key: string, synth: () => Float32Array) => AudioBuffer
-  getSlot: (key: string, count: number, index: number, synth: (v: number) => Float32Array) => AudioBuffer
-  getVars: (key: string, count: number, synth: (v: number) => Float32Array) => AudioBuffer[]
+  get: (key: string, synth: () => AudioSampleData) => AudioBuffer
+  getSlot: (key: string, count: number, index: number, synth: (v: number) => AudioSampleData) => AudioBuffer
+  getVars: (key: string, count: number, synth: (v: number) => AudioSampleData) => AudioBuffer[]
 }
 
 function buildBank(ctx: BaseAudioContext): SoundBank {
@@ -113,7 +136,7 @@ function buildBank(ctx: BaseAudioContext): SoundBank {
     get(key, synth) {
       let buf = single.get(key)
       if (!buf) {
-        buf = toMonoBuffer(ctx, synth())
+        buf = toAudioBuffer(ctx, synth())
         single.set(key, buf)
       }
       return buf
@@ -128,7 +151,7 @@ function buildBank(ctx: BaseAudioContext): SoundBank {
       }
       let buf = list[index]
       if (!buf) {
-        buf = toMonoBuffer(ctx, synth(index))
+        buf = toAudioBuffer(ctx, synth(index))
         list[index] = buf
       }
       return buf
@@ -145,7 +168,7 @@ function buildBank(ctx: BaseAudioContext): SoundBank {
       for (let i = 0; i < count; i++) {
         let buf = list[i]
         if (!buf) {
-          buf = toMonoBuffer(ctx, synth(i))
+          buf = toAudioBuffer(ctx, synth(i))
           list[i] = buf
         }
         out[i] = buf
@@ -486,15 +509,15 @@ export class AudioFX {
         master.gain.value = safeVol
 
         const limiter = c.createWaveShaper()
-        limiter.curve = makeSoftClipCurve(1.45, 0.985)
+        limiter.curve = makeTransparentLimiterCurve(0.78, 0.985)
         limiter.oversample = '2x'
 
         const masterComp = c.createDynamicsCompressor()
-        masterComp.threshold.value = -8.5
-        masterComp.knee.value = 12
-        masterComp.ratio.value = 5.5
-        masterComp.attack.value = 0.0025
-        masterComp.release.value = 0.14
+        masterComp.threshold.value = -5.5
+        masterComp.knee.value = 8
+        masterComp.ratio.value = 4.0
+        masterComp.attack.value = 0.006
+        masterComp.release.value = 0.12
 
         const earDuck = c.createGain()
         earDuck.gain.value = 1
@@ -505,37 +528,41 @@ export class AudioFX {
         const btFilter = c.createBiquadFilter()
         btFilter.type = 'lowpass'
         btFilter.frequency.value = 20000
-        btFilter.Q.value = 0.72
+        btFilter.Q.value = 0.8
         btFilter.connect(earDuck)
 
         const uiBus = c.createGain()
         uiBus.gain.value = 1
         uiBus.connect(earDuck)
 
-        // Weapon Transient Bus: analog warmth + 11ms-attack punch compressor (preserves supersonic crack!)
+        // Weapon Transient Bus: sub-24Hz DC guard -> thresholded warmth -> 16ms-attack punch compressor (preserves razor shock cracks!)
         const weaponBus = c.createGain()
         weaponBus.gain.value = 1
+        const weaponHp = c.createBiquadFilter()
+        weaponHp.type = 'highpass'
+        weaponHp.frequency.value = 24
+        weaponHp.Q.value = 0.7
         const weaponSat = c.createWaveShaper()
         weaponSat.curve = makeWarmCurve()
         const weaponComp = c.createDynamicsCompressor()
-        weaponComp.threshold.value = -13
-        weaponComp.knee.value = 10
-        weaponComp.ratio.value = 3.2
-        weaponComp.attack.value = 0.011
-        weaponComp.release.value = 0.11
-        weaponBus.connect(weaponSat).connect(weaponComp).connect(btFilter)
+        weaponComp.threshold.value = -9.5
+        weaponComp.knee.value = 8
+        weaponComp.ratio.value = 2.5
+        weaponComp.attack.value = 0.016
+        weaponComp.release.value = 0.095
+        weaponBus.connect(weaponHp).connect(weaponSat).connect(weaponComp).connect(btFilter)
 
         // World / Impact / Foley Bus
         const worldBus = c.createGain()
         worldBus.gain.value = 1
         worldBus.connect(btFilter)
 
-        // True Stereo Outdoor Desert Canyon Slapback Reverb Bus (HPF removes low-end mud!)
+        // True Stereo Outdoor Desert Canyon Slapback Reverb Bus (clean 145 Hz HPF keeps desert reflections crisp!)
         const reverbSend = c.createGain()
-        reverbSend.gain.value = 0.42
+        reverbSend.gain.value = 0.44
         const reverbHp = c.createBiquadFilter()
         reverbHp.type = 'highpass'
-        reverbHp.frequency.value = 125
+        reverbHp.frequency.value = 145
         const convolver = c.createConvolver()
         convolver.buffer = buildDesertRangeIR(c)
         reverbSend.connect(reverbHp).connect(convolver).connect(btFilter)
@@ -680,7 +707,7 @@ export class AudioFX {
   private pickVar(
     bankKey: string,
     count: number,
-    synth: (v: number) => Float32Array,
+    synth: (v: number) => AudioSampleData,
     historyKey = bankKey,
   ): AudioBuffer {
     const idx = this.pickVariantIndex(historyKey, count)
@@ -984,9 +1011,9 @@ export class AudioFX {
       this.master.gain.setTargetAtTime(vol, now, 0.04)
     }
 
-    // Smooth cinematic Bullet Time hyper-focus lowpass filter sweep
+    // Smooth cinematic Bullet Time hyper-focus lowpass filter sweep (deep & clear, never underwater!)
     const bt = Number.isFinite(opts.bulletTimeBlend) ? Math.max(0, Math.min(1, opts.bulletTimeBlend)) : 0
-    const targetCutoff = 20000 * Math.pow(760 / 20000, bt)
+    const targetCutoff = 20000 * Math.pow(1550 / 20000, bt)
     if (!(Math.abs(targetCutoff - this.lastBtFilterHz) <= 0.5)) {
       this.lastBtFilterHz = targetCutoff
       this.btFilter.frequency.setTargetAtTime(targetCutoff, now, 0.05)
@@ -1229,12 +1256,13 @@ export class AudioFX {
     // Derive listener forward vector (upright camera: forward = (rz, 0, -rx))
     const fwdDot = (dx * this.rz - dz * this.rx) * inv
     // Subtle pinna shadowing when a sound originates behind the player
-    const rearShadow = fwdDot < 0 ? 1 + fwdDot * 0.28 : 1
-    const atten = 1 / (1 + dist * 0.072 + dist * dist * 0.0014)
-    const airHz = Math.max(1350, (19500 / (1 + dist * 0.14)) * rearShadow)
-    const hpHz = Math.min(185, 22 + dist * 3.8)
+    const rearShadow = fwdDot < 0 ? 1 + fwdDot * 0.25 : 1
+    const atten = 1 / (1 + dist * 0.068 + dist * dist * 0.0013)
+    // Natural dry-desert atmospheric absorption (preserves crisp distant gunfire cracks instead of muffling!)
+    const airHz = Math.max(1950, (19500 / (1 + dist * 0.095)) * rearShadow)
+    const hpHz = Math.min(165, 22 + dist * 3.1)
     const delay = Math.min(0.085, dist / 343)
-    const reverb = Math.min(0.95, 0.28 + dist * 0.026)
+    const reverb = Math.min(0.98, 0.3 + dist * 0.028)
     return { pan, atten, airHz, hpHz, delay, reverb, dist }
   }
 
@@ -1602,49 +1630,59 @@ export class AudioFX {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
     const jit = 0.975 + Math.random() * 0.05
+    const formantHz = 850 + Math.random() * 1750
+    const formantGainDb = (Math.random() - 0.5) * 3.2
     const buf =
       id === 'vx07'
-        ? this.pickVar('gun:vx07', 4, (v) => synthVX07(sr, v))
+        ? this.pickVar('gun:vx07', 6, (v) => synthVX07(sr, v))
         : id === 'k50'
-          ? this.pickVar('gun:k50', 3, (v) => synthK50(sr, v))
+          ? this.pickVar('gun:k50', 4, (v) => synthK50(sr, v))
           : id === 'sg12'
-            ? this.pickVar('gun:sg12', 3, (v) => synthSG12Shot(sr, v))
+            ? this.pickVar('gun:sg12', 4, (v) => synthSG12Shot(sr, v))
             : id === 'm90'
-              ? this.pickVar('gun:m90', 3, (v) => synthM90(sr, v))
+              ? this.pickVar('gun:m90', 4, (v) => synthM90(sr, v))
               : id === 'p42'
-                ? this.pickVar('gun:p42', 4, (v) => synthP42(sr, v))
-                : this.pickVar('gun:x4', 4, (v) => synthX4(sr, v), `gun:${id}`)
+                ? this.pickVar('gun:p42', 6, (v) => synthP42(sr, v))
+                : this.pickVar('gun:x4', 5, (v) => synthX4(sr, v), `gun:${id}`)
 
     if (id === 'vx07') {
-      this.playBuffer(buf, { gain: 0.78, rate: jit, reverb: 0.56, bus: 'weapon' })
+      this.playBuffer(buf, { gain: 0.96, rate: jit, formantHz, formantGainDb, reverb: 0.6, bus: 'weapon' })
       this.triggerBlastDuck(0.32)
     } else if (id === 'k50') {
-      this.playBuffer(buf, { gain: 0.96, rate: jit, reverb: 0.92, bus: 'weapon' })
+      this.playBuffer(buf, { gain: 1.02, rate: jit, reverb: 0.94, bus: 'weapon' })
       this.triggerBlastDuck(0.76)
     } else if (id === 'sg12') {
-      this.playBuffer(buf, { gain: 0.9, rate: jit, reverb: 0.76, bus: 'weapon' })
-      this.triggerBlastDuck(0.54)
-      // Synced dry gunmetal two-stroke pump-action cycle matching view.ts pumpTimer
+      this.playBuffer(buf, { gain: 1.02, rate: jit, reverb: 0.78, bus: 'weapon' })
+      this.triggerBlastDuck(0.56)
+      // Synced Remington-style heavy steel two-stroke pump-action cycle matching view.ts pumpTimer!
       const pumpDelay = 0.175 / Math.max(0.55, Math.sqrt(this.safePitchScale()))
       this.playBuffer(
-        this.pickVar('sg12:pump', 2, (v) => synthSG12Pump(sr, v)),
+        this.pickVar('sg12:pump', 3, (v) => synthSG12Pump(sr, v)),
         {
-          gain: 0.44,
+          gain: 0.6,
           rate: 0.97 + Math.random() * 0.06,
           delay: pumpDelay,
-          reverb: 0.14,
+          pan: 0.1,
+          reverb: 0.16,
           bus: 'world',
         },
       )
     } else if (id === 'm90') {
-      this.playBuffer(buf, { gain: 0.95, rate: jit, reverb: 0.88, bus: 'weapon' })
+      this.playBuffer(buf, { gain: 1.02, rate: jit, reverb: 0.92, bus: 'weapon' })
       this.triggerBlastDuck(0.82)
     } else if (id === 'p42') {
-      this.playBuffer(buf, { gain: 0.72, rate: jit, reverb: 0.46, bus: 'weapon' })
+      this.playBuffer(buf, { gain: 0.96, rate: jit, formantHz, formantGainDb, reverb: 0.54, bus: 'weapon' })
       this.triggerBlastDuck(0.24)
     } else {
-      this.playBuffer(buf, { gain: 0.58, rate: 0.96 + Math.random() * 0.08, reverb: 0.28, bus: 'weapon' })
-      this.triggerBlastDuck(0.18)
+      this.playBuffer(buf, {
+        gain: 0.88,
+        rate: 0.96 + Math.random() * 0.08,
+        formantHz,
+        formantGainDb,
+        reverb: 0.34,
+        bus: 'weapon',
+      })
+      this.triggerBlastDuck(0.2)
     }
 
     // Subtle tactile low-ammo mechanical metallic cue on the final rounds of a magazine
@@ -1654,10 +1692,11 @@ export class AudioFX {
         const urgency = 1 - opts.ammoLeft / Math.max(1, thresh)
         const dryBuf = this.bank.get(id === 'x4' ? 'dry:e' : 'dry:b', () => synthDryFire(sr, id === 'x4'))
         this.playBuffer(dryBuf, {
-          gain: 0.065 + urgency * 0.085,
+          gain: 0.08 + urgency * 0.1,
           rate: 1.04 + urgency * 0.16,
           delay: 0.022,
-          airHz: 5500,
+          pan: 0.14,
+          airHz: 6200,
           bus: 'world',
         })
       }
@@ -1672,8 +1711,9 @@ export class AudioFX {
     const energy = id === 'm90' || id === 'x4'
     const buf = this.bank.get(energy ? 'dry:e' : 'dry:b', () => synthDryFire(sr, energy))
     this.playBuffer(buf, {
-      gain: 0.36,
+      gain: 0.44,
       rate: 0.97 + Math.random() * 0.06,
+      pan: 0.08,
       bus: 'world',
     })
   }
@@ -1684,15 +1724,15 @@ export class AudioFX {
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const buf = this.bank.get(`rel:${weaponId}:${stage}`, () => synthReloadFoley(sr, weaponId, stage))
-    const baseGain = stage === 'boltRack' ? 0.5 : stage === 'magIn' ? 0.44 : 0.38
+    const baseGain = stage === 'boltRack' ? 0.6 : stage === 'magIn' ? 0.52 : 0.46
     this.playBuffer(buf, {
       gain: baseGain * sp.atten,
       rate: 0.97 + Math.random() * 0.06,
       delay: sp.delay,
-      pan: sp.pan,
+      pan: pos ? sp.pan : stage === 'boltRack' ? 0.12 : -0.06,
       airHz: sp.airHz,
       hpHz: sp.hpHz,
-      reverb: pos ? sp.reverb * 0.35 : 0.12,
+      reverb: pos ? sp.reverb * 0.35 : 0.14,
       bus: 'world',
     })
   }
@@ -1755,18 +1795,18 @@ export class AudioFX {
         ? role
         : 'rifleman'
     const sp = this.spatial(pos)
-    const buf = this.pickVar(`enemy:${key}`, 3, (v) => synthEnemyShot(sr, key, v))
+    const buf = this.pickVar(`enemy:${key}`, 4, (v) => synthEnemyShot(sr, key, v))
     const baseGain =
       key === 'recon'
-        ? 0.44
+        ? 0.48
         : key === 'marksman'
-          ? 0.88
+          ? 0.96
           : key === 'heavy'
-            ? 0.74
+            ? 0.86
             : key === 'medic'
-              ? 0.58
-              : 0.66
-    const revScale = key === 'recon' ? 0.26 : key === 'marksman' ? 1.05 : key === 'heavy' ? 0.85 : 0.74
+              ? 0.68
+              : 0.78
+    const revScale = key === 'recon' ? 0.24 : key === 'marksman' ? 1.1 : key === 'heavy' ? 0.88 : 0.78
     this.playBuffer(buf, {
       gain: baseGain * sp.atten,
       rate: 0.95 + Math.random() * 0.1,
@@ -1779,19 +1819,19 @@ export class AudioFX {
     })
   }
 
-  /** Supersonic near-miss bullet N-wave CRACK + Doppler air-vortex zip past the player's ears */
+  /** Supersonic near-miss bullet N-wave CRACK + broadband Doppler air-vortex rip past the player's ears */
   bulletWhiz(pos: Vec, closeness = 0.7) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('whiz', 0.05)) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
-    const buf = this.pickVar('whiz', 3, (v) => synthBulletWhiz(sr, v))
-    const intensity = 0.42 + Math.max(0, Math.min(1, closeness)) * 0.46
+    const buf = this.pickVar('whiz', 4, (v) => synthBulletWhiz(sr, v))
+    const intensity = 0.5 + Math.max(0, Math.min(1, closeness)) * 0.48
     this.playBuffer(buf, {
       gain: intensity,
       rate: 0.94 + Math.random() * 0.12,
       pan: sp.pan,
-      reverb: 0.34,
+      reverb: 0.36,
       bus: 'world',
     })
   }
@@ -1805,7 +1845,7 @@ export class AudioFX {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
-    const scale = Math.min(1.35, 0.58 + power * 0.42)
+    const scale = Math.min(1.35, 0.62 + power * 0.4)
     const buf =
       kind === 'metal'
         ? this.pickVar('imp:metal', 3, (v) => synthImpactMetal(sr, v))
@@ -1813,28 +1853,33 @@ export class AudioFX {
           ? this.pickVar('imp:concrete', 3, (v) => synthImpactConcrete(sr, v))
           : kind === 'sand'
             ? this.pickVar('imp:sand', 3, (v) => synthImpactSand(sr, v))
-            : kind === 'armor'
-              ? this.pickVar('imp:armor', 2, (v) => synthImpactArmor(sr, false, v))
-              : kind === 'armorBreak'
-                ? this.pickVar('imp:armorBreak', 2, (v) => synthImpactArmor(sr, true, v))
-                : kind === 'thermal'
-                  ? this.pickVar('imp:thermal', 3, (v) => synthImpactThermal(sr, v))
-                  : this.pickVar('imp:flesh', 3, (v) => synthImpactFlesh(sr, 'hit', v), `imp:${kind}`)
+            : kind === 'glass'
+              ? this.pickVar('imp:glass', 3, (v) => synthImpactGlass(sr, v))
+              : kind === 'armor'
+                ? this.pickVar('imp:armor', 2, (v) => synthImpactArmor(sr, false, v))
+                : kind === 'armorBreak'
+                  ? this.pickVar('imp:armorBreak', 2, (v) => synthImpactArmor(sr, true, v))
+                  : kind === 'thermal'
+                    ? this.pickVar('imp:thermal', 3, (v) => synthImpactThermal(sr, v))
+                    : this.pickVar('imp:flesh', 3, (v) => synthImpactFlesh(sr, 'hit', v), `imp:${kind}`)
     const baseGain =
       kind === 'armorBreak'
-        ? 0.66
-        : kind === 'metal'
-          ? 0.54
-          : kind === 'concrete'
-            ? 0.52
-            : kind === 'thermal'
-              ? 0.52
-              : kind === 'armor'
-                ? 0.5
-                : kind === 'flesh'
-                  ? 0.52
-                  : 0.48
-    const revMul = kind === 'metal' || kind === 'armorBreak' ? 0.55 : kind === 'concrete' ? 0.48 : 0.3
+        ? 0.74
+        : kind === 'glass'
+          ? 0.64
+          : kind === 'metal'
+            ? 0.62
+            : kind === 'concrete'
+              ? 0.58
+              : kind === 'thermal'
+                ? 0.56
+                : kind === 'armor'
+                  ? 0.58
+                  : kind === 'flesh'
+                    ? 0.58
+                    : 0.54
+    const revMul =
+      kind === 'metal' || kind === 'armorBreak' || kind === 'glass' ? 0.58 : kind === 'concrete' ? 0.5 : 0.32
     this.playBuffer(buf, {
       gain: baseGain * scale * sp.atten,
       rate: 0.93 + Math.random() * 0.14,
@@ -1921,20 +1966,21 @@ export class AudioFX {
     const buf = this.pickVar(key, heavy || surface === 'metal' ? 2 : 3, (v) =>
       synthFootstep(sr, surface, heavy, v),
     )
-    const gain = (pos ? 0.34 : 0.28) * (sprint ? 1.32 : 0.88) * (heavy ? 1.25 : 1) * sp.atten
+    const surfGain = surface === 'concrete' ? 1.15 : surface === 'metal' ? 1.12 : 0.96
+    const gain = (pos ? 0.44 : 0.38) * surfGain * (sprint ? 1.32 : 0.9) * (heavy ? 1.24 : 1) * sp.atten
     this.playBuffer(buf, {
       gain,
       rate: (sprint ? 1.04 : 0.96) + (Math.random() - 0.5) * 0.1,
       pan: sp.pan,
       airHz: sp.airHz,
       hpHz: sp.hpHz,
-      reverb: pos ? sp.reverb * 0.28 : 0.12,
+      reverb: pos ? sp.reverb * 0.28 : 0.14,
       bus: 'world',
     })
     if (!pos && (sprint || heavy)) {
       const rustle = this.bank.get('ads:0', () => synthAdsRustle(sr, false))
       this.playBuffer(rustle, {
-        gain: 0.075 * (heavy ? 1.45 : 1),
+        gain: 0.08 * (heavy ? 1.45 : 1),
         rate: heavy ? 0.78 : 1.05,
         delay: 0.025,
         bus: 'world',
@@ -2044,13 +2090,13 @@ export class AudioFX {
       (kind === 'rifle' || kind === 'pistol') && surf === 'concrete' ? 3 : 2,
       (v) => synthCasing(sr, kind, surf, v),
     )
-    const baseGain = kind === 'heavy' ? 0.22 : kind === 'shotgun' ? 0.22 : kind === 'pistol' ? 0.13 : 0.15
+    const baseGain = kind === 'heavy' ? 0.42 : kind === 'shotgun' ? 0.38 : kind === 'pistol' ? 0.28 : 0.34
     this.playBuffer(buf, {
       gain: baseGain * sp.atten * (surf === 'sand' ? 0.72 : 1),
       rate: 0.93 + Math.random() * 0.14,
       pan: sp.pan,
       airHz: sp.airHz,
-      reverb: surf === 'concrete' ? 0.16 : 0.06,
+      reverb: surf === 'concrete' ? 0.2 : 0.06,
       bus: 'world',
     })
   }
