@@ -1267,7 +1267,7 @@ export class Effects {
           rise: 0.65,
         })
       }
-      if (playAudio) this.audio.impact(surface === 'glass' ? 'metal' : surface, pos, 1.55)
+      if (playAudio) this.audio.impact(surface, pos, 1.55)
       return
     }
 
@@ -1349,7 +1349,7 @@ export class Effects {
           { color: 0xd0c6b6, size: 0.18, grow: 0.5, life: 0.55, opacity: 0.36 },
         )
       }
-      if (playAudio) this.audio.impact(surface === 'glass' ? 'metal' : surface, pos, 0.9)
+      if (playAudio) this.audio.impact(surface, pos, 0.9)
       return
     }
 
@@ -1370,7 +1370,7 @@ export class Effects {
           opacity: 0.48,
         })
       }
-      if (playAudio) this.audio.impact(surface === 'glass' ? 'concrete' : surface, pos, 1.25)
+      if (playAudio) this.audio.impact(surface, pos, 1.25)
       return
     }
 
@@ -1379,7 +1379,7 @@ export class Effects {
       if (surface === 'glass') {
         this.spawnDebris(pos, normal, 0xd4f4ff, reduced ? 2 : 4, 4.6, 0.48)
         this.burst(pos, 0xe8fff8, reduced ? 2 : 5, 5.2)
-        if (playAudio) this.audio.impact('metal', pos, 0.65)
+        if (playAudio) this.audio.impact('glass', pos, 0.65)
       } else if (surface === 'metal') {
         this.burst(pos, 0xd8fff0, reduced ? 4 : 9, 6.8)
         if (!reduced) {
@@ -1443,7 +1443,7 @@ export class Effects {
         isHeavy ? 0.95 : 0.65,
       )
       this.burst(pos, 0xe8f8ff, reduced ? 2 : isHeavy ? 14 : 7, 4.5)
-      if (playAudio) this.audio.glassBreak(isHeavy, pos)
+      if (playAudio) this.audio.impact('glass', pos, isHeavy ? 1.25 : 0.8)
     } else if (surface === 'metal') {
       if (reduced) {
         this.burst(pos, 0xffd272, 4, 4.2)
@@ -1663,6 +1663,30 @@ export class Effects {
   soldierFootstep(dist: number, sprint: boolean, heavy: boolean, pos?: Vec, surface: SurfaceType = 'sand') {
     if (dist > 24) return
     this.audio.footstep(surface, sprint, heavy, pos)
+  }
+
+  crawlDrag(dist: number, pos: Vec, surface: SurfaceType = 'sand', heavy = false) {
+    if (dist <= 22) this.audio.crawlDrag(surface, heavy, pos)
+    if (surface === 'sand' || surface === 'concrete') {
+      const col = surface === 'sand' ? 0xcfa474 : 0xbdb4a6
+      this.smoke(
+        new V(
+          pos.x + (Math.random() - 0.5) * 0.34,
+          Math.max(0.04, pos.y + 0.04),
+          pos.z + (Math.random() - 0.5) * 0.34,
+        ),
+        new V((Math.random() - 0.5) * 0.42, 0.22 + Math.random() * 0.2, (Math.random() - 0.5) * 0.42),
+        {
+          color: col,
+          size: 0.17,
+          grow: 0.38,
+          life: 0.38,
+          opacity: 0.24,
+          drag: 2.6,
+          rise: 0.16,
+        },
+      )
+    }
   }
 
   footDust(pos: Vec, sprint: boolean) {

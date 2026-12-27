@@ -49,24 +49,31 @@ import { TacticalNav, computeSquadSeparation, type NavHazard } from './nav'
 import {
   applySoldierPose,
   createLocomotion,
+  currentEyeDrop,
   resetLocomotion,
   updateLocomotion,
   type SoldierLocomotion,
 } from './locomotion'
-import { archetypeOrder, archetypes, type ArchetypeId, type ArchetypeSpec } from './archetypes'
+import { archetypes, type ArchetypeId, type ArchetypeSpec } from './archetypes'
 import {
   firearms,
   firearmForKit,
   isFirearmKit,
-  SABER_KIT,
-  signatureMeta,
+  isMeleeWeapon,
+  kitForWeapon,
   TOTAL_KITS,
+  WEAPON_GROUPS,
+  WEAPON_ORDER,
+  weaponForKit,
   type FirearmSpec,
   type HeadTrauma,
   type LimbDismember,
+  type WeaponId,
 } from './weapons'
 import {
   createAnatomy,
+  fracturedLegCount,
+  isDowned,
   raycastAnatomy,
   renderedPartBounds,
   resetAnatomy,
@@ -84,6 +91,7 @@ import {
 export type VitalOverlayMode = 'bt' | 'always' | 'off'
 
 export const CORPSE_DURATION_STEPS = [4, 7.5, 15, 30, 60, 180, 300, 900, Infinity] as const
+export const RESPAWN_TIME_STEPS = [0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 60] as const
 
 export function formatCorpseDuration(seconds: number): string {
   if (!Number.isFinite(seconds)) return 'Always'
@@ -94,18 +102,29 @@ export function formatCorpseDuration(seconds: number): string {
   return `${seconds}s`
 }
 
-export function corpseDurationStepIndex(seconds: number): number {
-  if (!Number.isFinite(seconds)) return CORPSE_DURATION_STEPS.length - 1
+export const formatRespawnTime = formatCorpseDuration
+
+function nearestStepIndex(steps: readonly number[], value: number): number {
+  if (!Number.isFinite(value)) return steps.length - 1
   let bestIdx = 0
   let bestDiff = Infinity
-  for (let i = 0; i < CORPSE_DURATION_STEPS.length - 1; i++) {
-    const diff = Math.abs(CORPSE_DURATION_STEPS[i] - seconds)
+  for (let i = 0; i < steps.length; i++) {
+    if (!Number.isFinite(steps[i])) continue
+    const diff = Math.abs(steps[i] - value)
     if (diff < bestDiff) {
       bestDiff = diff
       bestIdx = i
     }
   }
   return bestIdx
+}
+
+export function corpseDurationStepIndex(seconds: number): number {
+  return nearestStepIndex(CORPSE_DURATION_STEPS, seconds)
+}
+
+export function respawnTimeStepIndex(seconds: number): number {
+  return nearestStepIndex(RESPAWN_TIME_STEPS, seconds)
 }
 
 export const defaults = {
@@ -116,6 +135,7 @@ export const defaults = {
   vitalGrace: 1,
   gore: 1.3,
   corpseDuration: 300, // seconds (5 min default); Infinity = always keep ragdolls
+  respawnTime: 7.5, // seconds before a killed opponent respawns in the sandbox
   vitalOverlay: 'bt' as VitalOverlayMode,
   speed: 5.4,
   sensitivity: 1,
@@ -135,7 +155,6 @@ export const defaults = {
 }
 
 export const step = 1 / 60
-const RESPAWN_DELAY = 7.5
 const MAX_CORPSES = 32
 const up = new V(0, 1, 0)
 const spawn = new V(0, 0.93, 14.3)
@@ -274,6 +293,7 @@ export type Bot = {
   shade: T.Mesh
   dead: number
   corpseAge: number
+  corpseCleared: boolean
   slotIndex: number
   fire: number
   burstLeft: number
@@ -288,6 +308,8 @@ export type Bot = {
   corpseGroundY: number
   corpseYaw: number
   thermalDeath: boolean
+  thermalLegSever: boolean
+  crawlBleedDrops: number
   ragdoll?: Ragdoll
   meleeCooldown: number
 }
@@ -384,8 +406,9 @@ export class Sandbox {
   hitGrace = false
   lastHit?: HitReport
 
-  // 8-slot Arsenal: 0=VX-07, 1=K-50, 2=SG-12, 3=Signature Kit, 4=M-90 Railgun, 5=X-4 Phaser, 6=Solaris Lightsaber, 7=P-42 Lancet
+  // Stacked Arsenal grouped by weapon type (1=Rifles, 2=Sidearms, 3=Shotguns, 4=Melee, 5=Exotic)
   kit = 0
+  slotSelection = WEAPON_GROUPS.map(() => 0)
   mags = this.initMags()
   lastShotBarrierPierces = 0
   mana = 100
@@ -542,6 +565,10 @@ export class Sandbox {
     return mags
   }
 
+  get weaponId(): WeaponId {
+    return WEAPON_ORDER[this.kit]
+  }
+
   get ammo() {
     return isFirearmKit(this.kit) ? this.mags[this.kit] : 0
   }
@@ -582,12 +609,6 @@ export class Sandbox {
     this.guarding = false
     this.fx.audio.uiCue('archetype')
     this.say(`${this.archetype.name.toUpperCase()}  /  ${this.archetype.tag}`, 2.1)
-  }
-
-  cycleArchetype() {
-    const idx = archetypeOrder.indexOf(this.archetype.id)
-    const next = archetypeOrder[(idx + 1) % archetypeOrder.length]
-    this.setArchetype(next, true)
   }
 
   toggleBulletTime(force?: boolean) {
@@ -710,6 +731,24 @@ export class Sandbox {
     b.shade = shadow(this.scene, b.home.x, b.home.z, 1.56, 1.04)
     b.ragdoll = undefined
     b.corpseAge = 0
+    b.corpseCleared = false
+  }
+
+  private expireDeadBotCorpse(b: Bot) {
+    if (this.lastHit?.bot === b && !this.lastHit.anatomy) {
+      this.lastHit.anatomy = {
+        ...b.anatomy,
+        limbs: { ...b.anatomy.limbs },
+        severed: { ...b.anatomy.severed },
+        clotFlash: 0,
+      }
+    }
+    b.ragdoll?.destroy()
+    b.ragdoll = undefined
+    this.gore.clearWoundsFor(b.model.root)
+    b.model.root.visible = false
+    b.shade.visible = false
+    b.corpseCleared = true
   }
 
   private removeBot(b: Bot) {
@@ -793,6 +832,7 @@ export class Sandbox {
       marker,
       dead: 0,
       corpseAge: 0,
+      corpseCleared: false,
       slotIndex: index,
       fire: 1 + index * 0.34,
       burstLeft: 0,
@@ -805,6 +845,8 @@ export class Sandbox {
       corpseGroundY: 0.016,
       corpseYaw: 0,
       thermalDeath: false,
+      thermalLegSever: false,
+      crawlBleedDrops: 0,
       meleeCooldown: 0,
     }
     this.bots.push(bot)
@@ -840,7 +882,10 @@ export class Sandbox {
     resetLocomotion(b.loc, b.phase, initYaw, b.home.x, b.home.z)
     b.dead = 0
     b.corpseAge = 0
+    b.corpseCleared = false
     b.thermalDeath = false
+    b.thermalLegSever = false
+    b.crawlBleedDrops = 0
     b.fire = 1.25 + b.phase * 0.046
     b.burstLeft = 0
     b.burstTimer = 0
@@ -850,6 +895,7 @@ export class Sandbox {
     this.gore.clearWoundsFor(b.model.root)
     restoreStumpMaterials(b.model)
     b.model.root.visible = true
+    b.shade.visible = true
     resetSoldierPose(b.model)
     b.model.head.visible = true
     b.model.headgear.visible = true
@@ -877,6 +923,8 @@ export class Sandbox {
     b.model.limbWear.legL.visible = false
     b.model.openChest.visible = false
     b.model.leftBlaster.visible = false
+    b.shade.scale.set(1, 1, 1)
+    b.shade.rotation.z = 0
     this.syncBotPose(b, b.home, true)
   }
 
@@ -902,6 +950,7 @@ export class Sandbox {
     this._threatMapTimer = 0
     this._lastHazardCount = -1
     this.kit = 0
+    this.slotSelection.fill(0)
     this.lastHit = undefined
     this.clearCorpses()
     for (const b of this.bots.splice(starts.length)) this.removeBot(b)
@@ -1097,7 +1146,10 @@ export class Sandbox {
   private collectTargets(): AnatomicalTarget[] {
     const out = this._targets
     out.length = 0
-    for (let i = 0; i < this.bots.length; i++) out.push(this.bots[i])
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      if (b.anatomy.alive || !b.corpseCleared) out.push(b)
+    }
     for (let i = 0; i < this.corpses.length; i++) out.push(this.corpses[i])
     return out
   }
@@ -1485,10 +1537,27 @@ export class Sandbox {
     }
   }
 
+  selectWeapon(id: WeaponId) {
+    this.select(kitForWeapon(id))
+  }
+
+  selectSlot(slotIndex: number) {
+    const group = WEAPON_GROUPS[slotIndex]
+    if (!group) return
+    const cur = weaponForKit(this.kit)
+    const nextStack =
+      cur.slot === slotIndex ? (cur.stackIndex + 1) % group.weapons.length : this.slotSelection[slotIndex]
+    this.slotSelection[slotIndex] = nextStack
+    this.selectWeapon(group.weapons[nextStack])
+  }
+
   select(i: number) {
     const next = ((i % TOTAL_KITS) + TOTAL_KITS) % TOTAL_KITS
+    const nextMeta = weaponForKit(next)
+    this.slotSelection[nextMeta.slot] = nextMeta.stackIndex
     if (this.kit === next) return
-    const prev = this.kit
+    const prevId = this.weaponId
+    const nextId = nextMeta.id
     this.kit = next
     this.switchTime = 0.22
     this.reload = this.swing = this.saberFlourishTime = this.saberGuardTime = 0
@@ -1496,11 +1565,11 @@ export class Sandbox {
     this.prevAiming = false
     this.prevSaberGuarding = false
     this.fireLatch = false
-    if (prev === SABER_KIT && !this.held) {
+    if (prevId === 'saber' && !this.held) {
       this.saberDeploy = 0
       this.fx.saberRetract()
     }
-    if (next === SABER_KIT) {
+    if (nextId === 'saber') {
       this.saberDeploy = this.held ? 0 : 0.01
       this.saberStep = 0
       this.saberStepTimer = 0
@@ -1509,7 +1578,7 @@ export class Sandbox {
         this.fx.saberIgnite(this.eye.clone().addScaledVector(this.forward, 0.72))
       }
     } else {
-      this.fx.audio.weaponDraw(next, this.archetype.signature)
+      this.fx.audio.weaponDraw(nextId)
     }
   }
 
@@ -1520,11 +1589,10 @@ export class Sandbox {
     if (code === 'KeyV') this.settings.third = !this.settings.third
     if (code === 'KeyH') this.toggleHostile()
     if (code === 'KeyE' || code === 'BulletTime') this.toggleBulletTime()
-    if (code === 'KeyC') this.cycleArchetype()
-    if (/^Digit[1-8]$/.test(code)) this.select(+code[5] - 1)
+    if (/^Digit[1-9]$/.test(code)) this.selectSlot(+code[5] - 1)
     if (code === 'KeyR') {
       if (
-        this.kit === SABER_KIT &&
+        this.weaponId === 'saber' &&
         !this.held &&
         this.swing <= 0 &&
         !this.guarding &&
@@ -1540,14 +1608,13 @@ export class Sandbox {
     }
     if (code === 'KeyQ' && this.cooldown <= 0) {
       const dir = this.walkDirection()
-      const isMeleeSlot =
-        this.kit === SABER_KIT || (this.kit === 3 && signatureMeta[this.archetype.signature].melee)
+      const isMeleeSlot = isMeleeWeapon(this.weaponId)
       if (!dir.lengthSq() || isMeleeSlot) dir.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw))
       const dashDist = this.settings.dash * this.archetype.dashMult
       this.rushing.copy(dir).multiplyScalar(dashDist / 0.2)
       this.dashTime = 0.2
       this.cooldown = this.archetype.id === 'reaper' ? 1.2 : 1.6
-      if (this.kit === SABER_KIT) {
+      if (this.weaponId === 'saber') {
         this.saberFlourishTime = 0
         this.saberFlare = Math.max(this.saberFlare, 0.72)
       }
@@ -1560,7 +1627,7 @@ export class Sandbox {
       if (this.held) {
         this.fx.audio.propFoley('drop', vec(this.held.body.translation()))
         this.held = undefined
-        if (this.kit === SABER_KIT) {
+        if (this.weaponId === 'saber') {
           this.saberDeploy = 0.01
           this.saberFlare = 0.9
           this.fx.saberIgnite(this.eye.clone().addScaledVector(this.forward, 0.72))
@@ -1572,7 +1639,7 @@ export class Sandbox {
       if (this.held) {
         this.held.thrown = 0
         this.fx.audio.propFoley('grab', vec(this.held.body.translation()))
-        if (this.kit === SABER_KIT && this.saberDeploy > 0.1) {
+        if (this.weaponId === 'saber' && this.saberDeploy > 0.1) {
           this.saberDeploy = 0
           this.saberFlourishTime = 0
           this.fx.saberRetract()
@@ -1585,7 +1652,7 @@ export class Sandbox {
       this.held = undefined
       this.keys.delete('Fire')
       this.fx.audio.propFoley('throw')
-      if (this.kit === SABER_KIT) {
+      if (this.weaponId === 'saber') {
         this.saberDeploy = 0.01
         this.saberFlare = 0.9
         this.fx.saberIgnite(this.eye.clone().addScaledVector(this.forward, 0.72))
@@ -2516,6 +2583,32 @@ export class Sandbox {
         b.model.leftBlaster.visible = true
       }
     }
+    if (zone === 'armL' && 'body' in b) {
+      b.ai.grenadeWindup = 0
+      b.model.leftBlaster.visible = false
+    }
+    // Severing a leg knocks a living bipedal super soldier off their feet onto the floor!
+    if ((zone === 'legR' || zone === 'legL') && 'body' in b && b.anatomy.alive) {
+      b.thermalLegSever = thermal
+      const legsLostNow = severedLegCount(b.anatomy)
+      const armsLostNow = severedArmCount(b.anatomy)
+      if (b.loc.downedBlend === 0) {
+        // Front hit with 1 leg lost knocks them backward onto their hip/butt (seated tripod brace);
+        // rear/flank hit, 2 legs lost, or armless pitches them forward belly-down into prone crawl!
+        const facingDot = dir.x * Math.sin(b.loc.legYaw) + dir.z * Math.cos(b.loc.legYaw)
+        const landSeated = legsLostNow === 1 && armsLostNow < 2 && facingDot < -0.15
+        b.loc.fallToProne = !landSeated
+        b.loc.proneBlend = landSeated ? 0 : 1
+      } else if (legsLostNow >= 2) {
+        b.loc.fallToProne = true
+      }
+      b.burstLeft = 0
+      b.ai.laserTime = 0
+      b.ai.coverId = -1
+      b.ai.state = 'engage'
+      b.ai.stateTimer = 0.5
+      b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.36)
+    }
 
     const spurtDir =
       zone === 'armR' ? new V(-1, 0.25, 0.15) : zone === 'armL' ? new V(1, 0.25, 0.15) : new V(0, -0.7, 0.2)
@@ -2913,7 +3006,8 @@ export class Sandbox {
       b.anatomy.alive = false
       b.thermalDeath = thermal
       b.corpseAge = 0
-      b.dead = Math.min(this.settings.corpseDuration, RESPAWN_DELAY)
+      b.corpseCleared = false
+      b.dead = Math.max(0, this.settings.respawnTime)
       b.burstLeft = 0
       b.muzzleTimer = 0
       b.ai.laserTime = 0
@@ -3403,6 +3497,16 @@ export class Sandbox {
         this.fx.audio.impact('flesh', point, 0.85)
       }
       const fractured = !canSever && b.anatomy.limbs[zone] <= 15
+      const bothLegsCrippled = fractured && !isArm && fracturedLegCount(b.anatomy) >= 2
+      if (bothLegsCrippled && b.loc.downedBlend === 0) {
+        b.loc.fallToProne = true
+        b.loc.proneBlend = 1
+        b.burstLeft = 0
+        b.ai.laserTime = 0
+        b.ai.coverId = -1
+        b.ai.state = 'engage'
+        b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.36)
+      }
       this.setHitFeedback(
         opts.barrierPierced
           ? 'BARRIER PIERCED · CLOTTED'
@@ -3414,13 +3518,15 @@ export class Sandbox {
               ? isArm
                 ? 'ARM SHOCK · CONVULSED'
                 : 'LEG SHOCK · CONVULSED'
-              : fractured
-                ? isArm
-                  ? 'ARM FRACTURED · CLOTTED'
-                  : 'LEG FRACTURED · CLOTTED'
-                : isArm
-                  ? 'ARM WOUND · CLOTTED'
-                  : 'LEG WOUND · CLOTTED',
+              : bothLegsCrippled
+                ? 'LEGS CRIPPLED · DOWNED'
+                : fractured
+                  ? isArm
+                    ? 'ARM FRACTURED · CLOTTED'
+                    : 'LEG FRACTURED · CLOTTED'
+                  : isArm
+                    ? 'ARM WOUND · CLOTTED'
+                    : 'LEG WOUND · CLOTTED',
         false,
         false,
         'flesh',
@@ -3442,7 +3548,11 @@ export class Sandbox {
     for (const b of this.bots) {
       if (!b.anatomy.alive || b === directHitBot) continue
       const bp = b.body.translation()
-      this._suppToBot.set(bp.x - origin.x, bp.y + 0.35 - stanceDrop(b.anatomy) - origin.y, bp.z - origin.z)
+      this._suppToBot.set(
+        bp.x - origin.x,
+        bp.y + 0.35 - stanceDrop(b.anatomy) * b.loc.downedBlend - origin.y,
+        bp.z - origin.z,
+      )
       const proj = this._suppToBot.dot(dir)
       if (proj < 0.4 || proj > maxDist + 0.5) continue
       const perpSq = this._suppToBot.lengthSq() - proj * proj
@@ -3717,10 +3827,11 @@ export class Sandbox {
         else this._fireToBot.copy(t.corpsePos)
         this._fireToBot.sub(this.eye)
         const proj = this._fireToBot.dot(dir)
-        const pad = alive ? 1.2 : 2.2
+        const wideEnv = !alive || isDowned(t.anatomy)
+        const pad = wideEnv ? 2.2 : 1.2
         if (proj < -pad || proj > maxDist + pad) continue
         const perpSq = this._fireToBot.lengthSq() - proj * proj
-        if (perpSq > (alive ? 1.85 : 4.4)) continue
+        if (perpSq > (wideEnv ? 4.4 : 1.85)) continue
 
         this.syncTargetForRaycast(t)
         const hit = raycastAnatomy(
@@ -3913,13 +4024,14 @@ export class Sandbox {
         const alive = t.anatomy.alive && 'body' in t
         if (alive) this._fireToBot.copy(t.body.translation())
         else this._fireToBot.copy(t.corpsePos)
-        // Fast broadphase sphere reject (wider envelope for prone corpses whose head lies ~1.8m from root)
+        // Fast broadphase sphere reject (wider envelope for prone corpses & downed crawling soldiers)
         this._fireToBot.sub(this.eye)
         const proj = this._fireToBot.dot(dir)
-        const pad = alive ? 1.2 : 2.2
+        const wideEnv = !alive || isDowned(t.anatomy)
+        const pad = wideEnv ? 2.2 : 1.2
         if (proj < -pad || proj > bestDist + pad) continue
         const perpSq = this._fireToBot.lengthSq() - proj * proj
-        if (perpSq > (alive ? 1.85 : 4.4)) continue
+        if (perpSq > (wideEnv ? 4.4 : 1.85)) continue
 
         this.syncTargetForRaycast(t)
 
@@ -4215,7 +4327,7 @@ export class Sandbox {
         ? 'arc'
         : opts.impactStyle === 'blunt' || opts.impactStyle === 'blast'
           ? 'breacher'
-          : 'blade')
+          : 'katana')
 
     for (const item of [...this.bots, ...this.corpses, ...this.props]) {
       if ('anatomy' in item && !item.anatomy.alive) {
@@ -4417,10 +4529,11 @@ export class Sandbox {
         else this._fireToBot.copy(t.corpsePos)
         this._fireToBot.sub(this.eye)
         const proj = this._fireToBot.dot(dir)
-        const pad = alive ? 1.2 : 2.2
+        const wideEnv = !alive || isDowned(t.anatomy)
+        const pad = wideEnv ? 2.2 : 1.2
         if (proj < -pad || proj > maxDist + pad) continue
         const perpSq = this._fireToBot.lengthSq() - proj * proj
-        if (perpSq > (alive ? 1.85 : 4.4)) continue
+        if (perpSq > (wideEnv ? 4.4 : 1.85)) continue
 
         this.syncTargetForRaycast(t)
 
@@ -4515,15 +4628,15 @@ export class Sandbox {
   }
 
   private slash(rush: boolean) {
-    if (this.kit === SABER_KIT) {
+    const weapon = this.weaponId
+    if (weapon === 'saber') {
       this.saberSlash(rush)
       return
     }
-    const sig = this.archetype.signature
     this.guarding = false
     const right = new V(1, 0, 0).applyQuaternion(this.camera.quaternion)
     const camUp = new V(0, 1, 0).applyQuaternion(this.camera.quaternion)
-    if (sig === 'breacher') {
+    if (weapon === 'breacher') {
       this.attack = 0.52
       this.swing = 0.38
       const reach = rush ? 4.3 : 3.5
@@ -4552,14 +4665,10 @@ export class Sandbox {
       this.fx.audio.breacherPunch(rush)
       return
     }
-    const isKatana = sig === 'katana'
-    this.attack = isKatana ? 0.34 : 0.44
+    this.attack = 0.34
     this.swing = 0.38
-    const reach = isKatana ? 3.9 : 3.46
-    const bladeTan = this._slashTangent
-      .copy(right)
-      .addScaledVector(camUp, isKatana ? -0.32 : 0.28)
-      .normalize()
+    const reach = 3.9
+    const bladeTan = this._slashTangent.copy(right).addScaledVector(camUp, -0.32).normalize()
     // High aim / rush cleanly decapitates or cuts heart vitals; low aim severs limbs!
     const aimLow = !rush && this.pitch < -0.35
     this.strikeArea(this.eye, reach, rush ? 11 : 7.5, {
@@ -4570,27 +4679,23 @@ export class Sandbox {
       chestRupture: false,
       armorPen: 1.6,
       gibScale: 0.55,
-      color: isKatana ? 0xff4662 : 0x73faff,
+      color: 0xff4662,
       stagger: 0.5,
       impactStyle: 'blade',
       slashTangent: bladeTan,
-      weaponKind: isKatana ? 'katana' : 'blade',
+      weaponKind: 'katana',
     })
     // Slashing static walls/containers leaves gleaming steel scrapes or angled stone score marks!
     const dir = this.aimDirection()
     const envHit = this.rayEnvironment(this.eye, dir, reach * 0.9)
     if (envHit && !envHit.collider.parent()?.isDynamic()) {
       const hitPt = this.eye.clone().addScaledVector(dir, envHit.timeOfImpact)
-      this.applyEnvironmentImpact(
-        hitPt,
-        vec(envHit.normal),
-        dir,
-        envHit.collider,
-        isKatana ? 'katana' : 'blade',
-        { power: 1.1, tangent: bladeTan },
-      )
+      this.applyEnvironmentImpact(hitPt, vec(envHit.normal), dir, envHit.collider, 'katana', {
+        power: 1.1,
+        tangent: bladeTan,
+      })
     }
-    this.fx.audio.bladeSlash(isKatana, rush)
+    this.fx.audio.bladeSlash(true, rush)
   }
 
   private combat(playerDt: number) {
@@ -4629,60 +4734,55 @@ export class Sandbox {
 
     if (this.attack > 0 || this.reload > 0 || this.switchTime > 0.11) return
 
-    // Slot 4 Signature Alt-Fire (Arc Nova / Juggernaut Seismic Slam)
-    if (this.kit === 3 && this.keys.has('AltFire')) {
-      const sig = this.archetype.signature
-      if (sig === 'arc' || sig === 'breacher') {
-        if (this.mana < 40) {
-          this.say('Recharging', 0.18)
-          return
-        }
-        this.attack = 0.82
-        this.mana -= 40
-        this.kick = 1.2
-        this.strikeArea(this.eye, sig === 'breacher' ? 6.8 : 6, sig === 'breacher' ? 18 : 14, {
-          cone: false,
-          lethalClose: sig === 'breacher',
-          headTrauma: 'intact',
-          limbDismember: 'none',
-          chestRupture: false,
-          armorPen: sig === 'breacher' ? 1.5 : 1.3,
-          gibScale: sig === 'breacher' ? 0.15 : 0,
-          electric: sig === 'arc',
-          source: sig === 'arc' ? 'arc' : undefined,
-          color: sig === 'breacher' ? 0xffa629 : 0x22ddff,
-          stagger: 0.8,
-          impactStyle: sig === 'breacher' ? 'blast' : 'electric',
-          weaponKind: sig === 'arc' ? 'arc' : 'breacher',
-        })
-        // Stamp ground crater/electric scorch directly beneath Seismic Slam / Arc Nova!
-        const groundHit = this.rayEnvironment(this.eye, this._downVec, 3.2)
-        if (groundHit) {
-          const gPt = this.eye.clone().addScaledVector(this._downVec, groundHit.timeOfImpact)
-          this.applyEnvironmentImpact(
-            gPt,
-            vec(groundHit.normal),
-            this._downVec,
-            groundHit.collider,
-            sig === 'arc' ? 'arc' : 'breacher',
-            { power: 1.5, playAudio: false },
-          )
-        }
-        fx.burst(
-          this.eye.clone().addScaledVector(this.forward, 0.75),
-          sig === 'breacher' ? 0xffaa2c : 0x22ddff,
-          48,
-          16,
-        )
-        if (sig === 'breacher') fx.audio.seismicSlam()
-        else fx.audio.arcNova()
+    const weapon = this.weaponId
+
+    // Energy Alt-Fire (Arc Conduit Nova / Titan Shock Fist Seismic Slam)
+    if ((weapon === 'arc' || weapon === 'breacher') && this.keys.has('AltFire')) {
+      if (this.mana < 40) {
+        this.say('Recharging', 0.18)
         return
       }
+      this.attack = 0.82
+      this.mana -= 40
+      this.kick = 1.2
+      const isBreacher = weapon === 'breacher'
+      this.strikeArea(this.eye, isBreacher ? 6.8 : 6, isBreacher ? 18 : 14, {
+        cone: false,
+        lethalClose: isBreacher,
+        headTrauma: 'intact',
+        limbDismember: 'none',
+        chestRupture: false,
+        armorPen: isBreacher ? 1.5 : 1.3,
+        gibScale: isBreacher ? 0.15 : 0,
+        electric: !isBreacher,
+        source: isBreacher ? undefined : 'arc',
+        color: isBreacher ? 0xffa629 : 0x22ddff,
+        stagger: 0.8,
+        impactStyle: isBreacher ? 'blast' : 'electric',
+        weaponKind: isBreacher ? 'breacher' : 'arc',
+      })
+      // Stamp ground crater/electric scorch directly beneath Seismic Slam / Arc Nova!
+      const groundHit = this.rayEnvironment(this.eye, this._downVec, 3.2)
+      if (groundHit) {
+        const gPt = this.eye.clone().addScaledVector(this._downVec, groundHit.timeOfImpact)
+        this.applyEnvironmentImpact(
+          gPt,
+          vec(groundHit.normal),
+          this._downVec,
+          groundHit.collider,
+          isBreacher ? 'breacher' : 'arc',
+          { power: 1.5, playAudio: false },
+        )
+      }
+      fx.burst(this.eye.clone().addScaledVector(this.forward, 0.75), isBreacher ? 0xffaa2c : 0x22ddff, 48, 16)
+      if (isBreacher) fx.audio.seismicSlam()
+      else fx.audio.arcNova()
+      return
     }
 
     if (!this.keys.has('Fire')) return
 
-    // Ballistic & Exotic Firearms (Slots 1-3: VX-07, K-50, SG-12; Slots 5-6: M-90 Railgun, X-4 Phaser)
+    // Ballistic & Exotic Firearms
     const gun = firearmForKit(this.kit)
     if (gun) {
       if (!gun.auto && this.fireLatch) return
@@ -4695,15 +4795,8 @@ export class Sandbox {
       return
     }
 
-    // Slot 7: Solaris Plasma Lightsaber (available to every Super Soldier class)
-    if (this.kit === SABER_KIT) {
-      if (!this.dashTime) this.slash(false)
-      return
-    }
-
-    // Slot 4: Signature Kit Primary Attack
-    const sig = this.archetype.signature
-    if (sig === 'arc') {
+    // Arc Conduit Bio-Electric Bolt
+    if (weapon === 'arc') {
       if (this.mana < 18) {
         this.say('Recharging', 0.16)
         return
@@ -4716,6 +4809,7 @@ export class Sandbox {
       this.shots.push({ obj, vel: dir.multiplyScalar(32), life: 2.6, electric: true })
       fx.audio.arcCast()
     } else if (!this.dashTime) {
+      // Melee Weapons (Solaris Lightsaber, Phantom Katana, Titan Shock Fist)
       this.slash(false)
     }
   }
@@ -4723,12 +4817,15 @@ export class Sandbox {
   private fireSoldierShot(b: Bot, playerTarget: Vec, oneHanded: boolean, suppressive = false) {
     const profile = AI_PROFILES[this.settings.aiLevel]
     b.model.root.updateMatrixWorld(true)
+    const eyeDrop = currentEyeDrop(b.loc, b.anatomy)
     const muzzle = new V()
     if (!oneHanded && b.anatomy.weaponHeld) {
       b.model.muzzle.getWorldPosition(muzzle)
+    } else if (oneHanded && b.model.leftBlaster.visible) {
+      muzzle.set(-0.12, -0.06, 0.54).applyMatrix4(b.model.forearms[1].matrixWorld)
     } else {
       muzzle.copy(b.body.translation())
-      muzzle.y += 0.36 - stanceDrop(b.anatomy)
+      muzzle.y += 0.36 - eyeDrop
     }
     const fallbackDir = this._botDir.lengthSq() > 1e-8 ? this._botDir.clone() : new V(0, 0, 1)
 
@@ -4785,20 +4882,26 @@ export class Sandbox {
     const obs = this.ray(muzzle, shotDir, Math.min(1.1, dist), b.body)
     if (obs && obs.collider !== this.capsule && !barrelTrap) {
       muzzle.copy(b.body.translation())
-      muzzle.y += 0.4 - stanceDrop(b.anatomy)
+      muzzle.y += Math.max(-0.52, 0.4 - eyeDrop)
       shotDir.copy(aimTarget).sub(muzzle)
       if (shotDir.lengthSq() > 1e-8) shotDir.normalize()
       else shotDir.copy(fallbackDir)
     }
 
     // Realistic soldier firing dispersion:
-    // - Planted / kneeling shots are crisp; moving, suppressed, or burst-climb shots spread wider!
+    // - Planted / kneeling / prone-braced shots are crisp; moving, suppressed, one-handed, or burst-climb shots spread wider!
     // - Marksman locked shots & barrel trap shots stay razor-tight; Field Medic rally steadies suppression!
     const speedFactor = Math.min(1, b.loc.speed / 3.2)
-    const kneelBonus = b.loc.crouch > 0.45 && b.loc.speed < 0.4 ? 0.55 : 1
+    const proneBraced =
+      b.loc.downedBlend > 0.7 &&
+      b.loc.proneBlend > 0.5 &&
+      b.loc.crawlMoveBlend < 0.25 &&
+      !oneHanded &&
+      !b.anatomy.severed.armL
+    const kneelBonus = proneBraced ? 0.72 : b.loc.crouch > 0.45 && b.loc.speed < 0.4 ? 0.55 : 1
     const suppSpreadMul = b.ai.ralliedByMedic > 0.1 ? 0.017 : 0.028
     let spread =
-      (b.role === 'marksman' && !oneHanded) || barrelTrap
+      (b.role === 'marksman' && !oneHanded && !b.anatomy.severed.armL) || barrelTrap
         ? 0.004
         : (b.spec.accuracySpread * (0.45 + speedFactor * 0.95) +
             b.ai.burstIndex * 0.007 +
@@ -4806,6 +4909,8 @@ export class Sandbox {
             (suppressive ? 0.025 : 0)) *
           kneelBonus
     if (oneHanded) spread += 0.055
+    else if (b.anatomy.severed.armL) spread += 0.032
+    if (b.loc.downedBlend > 0.5 && b.loc.proneBlend < 0.35) spread += 0.012
     if (spread > 0.001) {
       shotDir.x += (Math.random() - 0.5) * spread
       shotDir.y += (Math.random() - 0.5) * spread * 0.72 + b.ai.burstIndex * 0.004
@@ -5227,7 +5332,7 @@ export class Sandbox {
       this._botAlives[i] = b.anatomy.alive
       let hasLos = b.ai.hadLos
       if (computeLos && b.anatomy.alive) {
-        this._botMuzzle.set(bp.x, bp.y + 0.42 - stanceDrop(b.anatomy) - b.ai.coverCrouch, bp.z)
+        this._botMuzzle.set(bp.x, bp.y + 0.42 - currentEyeDrop(b.loc, b.anatomy), bp.z)
         this._botAim.copy(this.eye)
         this._botAim.y -= 0.22
         this._losDir.copy(this._botAim).sub(this._botMuzzle)
@@ -5533,13 +5638,23 @@ export class Sandbox {
 
     if (!a.alive) {
       ai.callTag = ''
-      this.updateCorpsePhysics(b, dt)
       b.corpseAge += dt
-      const respawnTarget = Math.min(this.settings.corpseDuration, RESPAWN_DELAY)
-      b.dead = Math.min(b.dead - dt, Math.max(0, respawnTarget - b.corpseAge))
+      const corpseExpired =
+        Number.isFinite(this.settings.corpseDuration) && b.corpseAge >= this.settings.corpseDuration
+      if (!b.corpseCleared) {
+        if (corpseExpired) {
+          this.expireDeadBotCorpse(b)
+        } else {
+          this.updateCorpsePhysics(b, dt)
+        }
+      }
+      const respawnTarget = Math.max(0, this.settings.respawnTime)
+      b.dead = Math.max(0, respawnTarget - b.corpseAge)
       if (b.dead <= 0 && this.settings.respawn && b.home.distanceTo(this.eye) > 2) {
         const keepCorpse =
-          !Number.isFinite(this.settings.corpseDuration) || b.corpseAge + 0.05 < this.settings.corpseDuration
+          !b.corpseCleared &&
+          (!Number.isFinite(this.settings.corpseDuration) ||
+            b.corpseAge + 0.05 < this.settings.corpseDuration)
         if (keepCorpse) this.detachCorpse(b)
         this.revive(b)
         return true
@@ -5563,7 +5678,7 @@ export class Sandbox {
     ai.pressTimer = Math.max(0, ai.pressTimer - dt)
 
     const pos = this._botPos.copy(prePos)
-    const drop = stanceDrop(a)
+    const eyeDrop = currentEyeDrop(b.loc, a)
     const to = this._botTo.copy(this.eye).sub(pos)
     const distance = to.length()
     const dir = this._botDir.copy(to).setY(0)
@@ -5572,8 +5687,19 @@ export class Sandbox {
     const move = this._botMove.setScalar(0)
 
     const legsLost = severedLegCount(a)
+    const fracLegs = fracturedLegCount(a)
     const armsLost = severedArmCount(a)
-    const legSpeedMult = (legsLost === 0 ? 1 : legsLost === 1 ? 0.42 : 0.08) * b.spec.speedMul
+    const downed = isDowned(a)
+    const limping = !downed && fracLegs === 1
+    let mobilityMult = 1
+    if (limping) {
+      mobilityMult = 0.58
+    } else if (legsLost === 1) {
+      mobilityMult = armsLost === 0 ? 0.38 : armsLost === 1 ? 0.28 : 0.32
+    } else if (legsLost >= 2 || fracLegs >= 2) {
+      mobilityMult = armsLost === 0 ? 0.26 : armsLost === 1 ? 0.19 : 0.13
+    }
+    const legSpeedMult = mobilityMult * b.spec.speedMul
     const staggered = a.stagger > 0.04
     let wantCrouch = 0 // 0..1 locomotion crouch
     let wantPeekLean = 0 // -1..+1
@@ -5590,18 +5716,21 @@ export class Sandbox {
         ai.grenadeWindup = 0
         ai.coverId = -1
         ai.callTag = 'BERSERK'
-        // Both arms blown off -> Super Soldier STILL refuses to die and berserk-charges around obstacles!
-        if (legsLost < 2) {
-          sprinting = legsLost === 0
-          this.steerAlongNav(b, botIndex, pos, this.eye, 3.6 * legSpeedMult, undefined, move)
+        // Both arms blown off -> Super Soldier STILL refuses to die:
+        // upright charges full tilt, 1-leg crippled scoots/lunges furiously, quad-amputated inchworms toward you!
+        if (!downed || b.loc.downedBlend >= 0.72) {
+          sprinting = !downed && !limping
+          this.steerAlongNav(b, botIndex, pos, this.eye, (downed ? 3.8 : 3.6) * legSpeedMult, undefined, move)
         }
-        if (distance < 1.9 && b.meleeCooldown <= 0 && !this.settings.god) {
-          b.meleeCooldown = 1.15
-          this.hurtPlayer(12, pos, false)
+        const meleeReach = legsLost >= 2 || fracLegs >= 2 ? 1.45 : downed ? 1.75 : 1.9
+        if (distance < meleeReach && b.meleeCooldown <= 0 && !this.settings.god) {
+          b.meleeCooldown = downed ? 1.25 : 1.15
+          b.loc.lungePhase = 1
+          this.hurtPlayer(downed ? 9 : 12, pos, false)
         }
       } else {
         const muzzle = this._botMuzzle.copy(pos)
-        muzzle.y += 0.42 - drop - ai.coverCrouch
+        muzzle.y += 0.42 - eyeDrop
         const playerCenter = this._botAim.copy(this.eye)
         playerCenter.y -= 0.22
         let visible: boolean
@@ -5659,14 +5788,15 @@ export class Sandbox {
           }
         }
 
-        // --- LIVE GRENADE & IGNITED-BARREL EVASION REFLEX ---
-        if (legsLost === 0 && ai.state !== 'evade') {
+        // --- LIVE GRENADE & IGNITED-BARREL EVASION REFLEX (even downed soldiers desperately crawl away!) ---
+        if (ai.state !== 'evade' && (!downed || b.loc.downedBlend >= 0.72)) {
+          const evadeRadius = downed ? 4.2 : 4.6
           let hazardX = 0
           let hazardZ = 0
           let hasHazard = false
           for (const gr of this.grenades) {
             const horizDist = Math.hypot(gr.pos.x - pos.x, gr.pos.z - pos.z)
-            if ((gr.owner !== b.body || gr.fuse < 1.75) && gr.pos.y < 2.6 && horizDist < 4.6) {
+            if ((gr.owner !== b.body || gr.fuse < 1.75) && gr.pos.y < 2.6 && horizDist < evadeRadius) {
               hazardX = gr.pos.x
               hazardZ = gr.pos.z
               hasHazard = true
@@ -5691,11 +5821,11 @@ export class Sandbox {
             const awayX = pos.x - hazardX
             const awayZ = pos.z - hazardZ
             const awayLen = Math.hypot(awayX, awayZ) || 1
-            const ex = T.MathUtils.clamp(pos.x + (awayX / awayLen) * 6.2, -19.5, 19.5)
-            const ez = T.MathUtils.clamp(pos.z + (awayZ / awayLen) * 6.2, -19.5, 19.5)
+            const ex = T.MathUtils.clamp(pos.x + (awayX / awayLen) * (downed ? 3.8 : 6.2), -19.5, 19.5)
+            const ez = T.MathUtils.clamp(pos.z + (awayZ / awayLen) * (downed ? 3.8 : 6.2), -19.5, 19.5)
             ai.evadePos.set(ex, this.nav.elevationAt(ex, ez) + 0.99, ez)
             ai.state = 'evade'
-            ai.stateTimer = 1.15
+            ai.stateTimer = downed ? 1.5 : 1.15
             ai.coverId = -1
             ai.hasAltCorner = false
             ai.displacing = false
@@ -5735,8 +5865,9 @@ export class Sandbox {
           !oneHanded
         ) {
           ai.state = 'reload'
-          ai.reloadTimer = b.spec.reloadTime
-          ai.reloadDuration = b.spec.reloadTime
+          const reloadDur = b.spec.reloadTime * (a.severed.armL ? 1.45 : 1)
+          ai.reloadTimer = reloadDur
+          ai.reloadDuration = reloadDur
           ai.reloadClickPlayed = false
           ai.laserTime = 0
           b.burstLeft = 0
@@ -5750,7 +5881,7 @@ export class Sandbox {
 
         if (ai.state === 'evade') {
           ai.callTag = 'EVADE'
-          sprinting = true
+          sprinting = !downed && !limping
           this.steerAlongNav(b, botIndex, pos, ai.evadePos, 3.65 * legSpeedMult, undefined, move)
           const stillNear =
             this.grenades.some((gr) => gr.pos.distanceTo(pos) < 5.0) ||
@@ -5779,8 +5910,8 @@ export class Sandbox {
             if (cDist > 0.55) {
               this.steerAlongNav(b, botIndex, pos, ai.coverPos, 2.75 * legSpeedMult, this.eye, move)
             }
-            wantCrouch = ai.coverLow ? 0.96 : 0.72
-          } else if (legsLost === 0) {
+            wantCrouch = downed ? 0 : ai.coverLow ? 0.96 : 0.72
+          } else if (!downed && !limping) {
             // Drop to a tactical kneel in the open while cycling magazine
             wantCrouch = 0.86
           }
@@ -5797,10 +5928,10 @@ export class Sandbox {
             ai.laserTime = 0
             ai.state = 'engage'
           } else {
-            // Marksman drops to a braced tactical knee while locking on (unless peeking tall cover)
-            if (legsLost === 0 && (ai.coverId < 0 || ai.coverLow)) {
+            // Marksman drops to a braced tactical knee while locking on (or props prone on elbows when downed!)
+            if (!downed && !limping && (ai.coverId < 0 || ai.coverLow)) {
               wantCrouch = ai.coverId >= 0 && ai.coverLow ? 0.12 : 0.9
-            } else if (ai.coverId >= 0 && !ai.coverLow) {
+            } else if (!downed && ai.coverId >= 0 && !ai.coverLow) {
               wantPeekLean = ai.peekLean
             }
             const prevProg = 1 - ai.laserTime / ai.laserDuration
@@ -5850,266 +5981,461 @@ export class Sandbox {
             }
           }
         } else {
-          // Grenadier readable wind-up frag grenade throw (flushes cover, rooftops, or blade guard!)
-          if (b.role === 'grenadier' && !oneHanded && ai.grenadeWindup <= 0) {
-            const flushBoost = profile.smart && this.squad.flushRequested ? 1.45 : 1
-            ai.grenadeCooldown -= dt * flushBoost
-            const targetForFrag = visible ? playerCenter : ai.lkp
-            const fragDist = pos.distanceTo(targetForFrag)
-            const maxFragRange = profile.smart && this.squad.playerElevated ? 21 : 18.5
-            if (
-              ai.grenadeCooldown <= 0 &&
-              fragDist > 4.6 &&
-              fragDist < maxFragRange &&
-              this.grenades.length < 3 &&
-              (visible || ai.lkpAge < 4.5)
-            ) {
-              ai.grenadeCooldown = (this.settings.aiLevel === 'apex' ? 4.4 : 5.4) + Math.random() * 2.2
-              ai.grenadeWindup = GRENADE_WINDUP_SEC
-              ai.grenadeTarget.copy(targetForFrag)
-              b.burstLeft = 0
-              this.fx.grenadeThrow(distance, pos)
-              if (this.squad.canRadio(this.worldTime, 1.5)) this.fx.radioChirp('frag')
-            }
-          }
-
-          // Detect CQB pressure (player rushing close with melee/shotgun) for tactical peel-back in Advanced/Apex
-          const playerCloseThreat =
-            profile.peelBackDist > 0 &&
-            b.role !== 'heavy' &&
-            legsLost === 0 &&
-            visible &&
-            distance < profile.peelBackDist &&
-            (distance < 4.1 ||
-              this.kit === 2 ||
-              this.kit === SABER_KIT ||
-              (this.kit === 3 && signatureMeta[this.archetype.signature].melee))
-
-          // Decide tactical movement by role, fireteam order & cover state
-          if (b.role === 'recon' && legsLost === 0) {
-            ai.state = 'flank'
-            ai.callTag = profile.smart && ai.hasDesiredAngle ? 'PINCER' : 'FLANK'
-            const boundDist = Math.hypot(ai.boundTarget.x - pos.x, ai.boundTarget.z - pos.z)
-            if (playerCloseThreat) {
-              // Agile kiting peel-back while maintaining firing angle
-              ai.peelBackTimer = 0.55
-              ai.callTag = 'FALL BACK'
-              const retreatGoal = this._whiskerPos.set(
-                T.MathUtils.clamp(pos.x - dir.x * 4.5 + this._botStrafe.x * ai.flankDir * 2.5, -18.5, 18.5),
-                pos.y,
-                T.MathUtils.clamp(pos.z - dir.z * 4.5 + this._botStrafe.z * ai.flankDir * 2.5, -18.5, 18.5),
-              )
-              this.steerAlongNav(b, botIndex, pos, retreatGoal, 2.85 * legSpeedMult, this.eye, move)
-            } else {
+          if (downed) {
+            // --- GROUNDED FLOOR-COMBAT TACTICS (armed crippled soldier doing everything they can from the floor!) ---
+            // Grenadiers can still lob frag grenades from the floor if their throwing arm (armL) is intact!
+            if (b.role === 'grenadier' && !oneHanded && !a.severed.armL && ai.grenadeWindup <= 0) {
+              ai.grenadeCooldown -= dt
+              const targetForFrag = visible ? playerCenter : ai.lkp
+              const fragDist = pos.distanceTo(targetForFrag)
               if (
-                ai.stateTimer <= 0 ||
-                boundDist < 1.2 ||
-                (ai.boundTarget.x === 0 && ai.boundTarget.z === 0) ||
-                Math.abs(pos.x) > 18.5 ||
-                Math.abs(pos.z) > 18.5
+                ai.grenadeCooldown <= 0 &&
+                fragDist > 4.6 &&
+                fragDist < 16.5 &&
+                this.grenades.length < 3 &&
+                (visible || ai.lkpAge < 4.0)
               ) {
-                if (ai.stateTimer <= 0 || Math.abs(pos.x) > 18.5 || Math.abs(pos.z) > 18.5) {
-                  ai.flankDir = -ai.flankDir
-                }
-                ai.stateTimer = (this.settings.aiLevel === 'apex' ? 1.7 : 2.1) + Math.random() * 1.3
-                if (
-                  !this.pickFlankTarget(
-                    pos,
-                    this.eye,
-                    ai.flankDir,
-                    this.squad.guardThreat > 0.35 ? 7.8 : 8.8,
-                    ai.boundTarget,
-                    profile.smart && ai.hasDesiredAngle ? ai.desiredAngle : undefined,
-                  )
-                ) {
-                  ai.boundTarget.set(
-                    T.MathUtils.clamp(pos.x + this._botStrafe.x * ai.flankDir * 5, -18.5, 18.5),
-                    0.99,
-                    T.MathUtils.clamp(pos.z + this._botStrafe.z * ai.flankDir * 5, -18.5, 18.5),
-                  )
-                }
-                ai.pathTimer = 0
+                ai.grenadeCooldown = 6.0 + Math.random() * 2.5
+                ai.grenadeWindup = GRENADE_WINDUP_SEC
+                ai.grenadeTarget.copy(targetForFrag)
+                b.burstLeft = 0
+                this.fx.grenadeThrow(distance, pos)
+                if (this.squad.canRadio(this.worldTime, 1.5)) this.fx.radioChirp('frag')
               }
-              const wantSprintFlank = !visible || boundDist > 4.2 || b.fire > 0.45
-              sprinting = wantSprintFlank && b.burstLeft === 0
-              const flankSpeed = (sprinting ? 3.55 : 2.35) * legSpeedMult
-              this.steerAlongNav(b, botIndex, pos, ai.boundTarget, flankSpeed, this.eye, move)
             }
-          } else if (b.role === 'heavy') {
-            ai.state = 'advance'
-            const pressingReload =
-              profile.reloadPunish && this.squad.playerReloadingSeen && visible && distance < 16
-            if (pressingReload) ai.pressTimer = 0.6
-            ai.callTag =
-              ai.pressTimer > 0
-                ? 'PRESS!'
-                : ai.squadOrder === 'coverAlly'
-                  ? 'COVERING'
-                  : b.burstLeft > 0 || !visible
-                    ? 'SUPPRESS'
-                    : 'ADVANCE'
-            const goalDist = pressingReload ? 4.4 : distance > 5.8 ? 5.2 : distance < 3.4 ? 6.2 : distance
-            const advanceGoal = this._losDir
-              .copy(visible ? this.eye : ai.lkp)
-              .sub(pos)
-              .setY(0)
-            const aLen = advanceGoal.length()
-            if (aLen > 0.5 && (distance > 5.5 || distance < 3.5 || !visible || pressingReload)) {
-              const targetPt = this._whiskerPos
-                .copy(visible ? this.eye : ai.lkp)
-                .addScaledVector(advanceGoal.divideScalar(aLen), -goalDist * 0.45)
-              const spd = (b.burstLeft > 0 ? 1.15 : pressingReload ? 2.25 : 1.95) * legSpeedMult
-              this.steerAlongNav(b, botIndex, pos, targetPt, spd, undefined, move)
-            } else {
-              computeSquadSeparation(
-                botIndex,
-                pos,
-                this._botPositions,
-                this._botAlives,
-                this._sepForce,
-                profile.smart ? this.eye : undefined,
-              )
-              move.copy(this._sepForce)
-            }
-          } else if (
-            coverRole &&
-            legsLost === 0 &&
-            (ai.state === 'engage' || ai.state === 'bound' || ai.state === 'suppress') &&
-            (ai.needsCover ||
-              ai.suppression > 0.55 ||
-              ai.volleysFired >=
-                (b.role === 'marksman' ? 1 : profile.smart && this.squad.aliveCount === 1 ? 1 : 2) ||
-              (profile.smart && ai.squadOrder === 'bound' && distance > 9.5) ||
-              (profile.smart && b.spec.plateMax > 0 && a.plateHp === 0 && ai.volleysFired >= 1)) &&
-            distance > 5.0
-          ) {
-            ai.needsCover = false
-            const urgentCover = ai.suppression > 0.35 || ai.displacing || a.clotCount > 0
-            const useCrossfire = profile.smart && !urgentCover && ai.squadOrder === 'flank'
-            const choice = findBestCover(pos, this.eye, this._claimedCover, (f, t) => this.hasEnvLos(f, t), {
-              preferFar: b.role === 'marksman' || b.role === 'medic',
-              preferFlank: ai.squadOrder === 'flank' && !urgentCover,
-              flankSign: ai.flankDir,
-              preferHighGround:
-                b.role === 'marksman' || (profile.smart && b.role === 'rifleman' && distance > 12),
-              preferTall: profile.smart && this.squad.playerElevated,
-              nav: this.nav,
-              excludeCoverId: profile.smart ? ai.excludeCoverId : -1,
-              isCoverIntact: profile.smart ? (id) => this.isCoverIntact(id) : undefined,
-              desiredAngle: useCrossfire && ai.hasDesiredAngle ? ai.desiredAngle : undefined,
-              allyAngles: useCrossfire ? this.squad.allyAngles : undefined,
-              crossfireWeight: useCrossfire ? profile.crossfireWeight : 0,
-              hazards: profile.smart ? this._coverHazards : undefined,
-              hazardCount: profile.smart ? this._coverHazardCount : 0,
-              playerFwdX: useCrossfire ? this.forward.x : undefined,
-              playerFwdZ: useCrossfire ? this.forward.z : undefined,
-              wantAltCorner: profile.smart,
-            })
-            ai.excludeCoverId = -1
-            if (choice) {
-              ai.coverId = choice.id
-              ai.coverPos.copy(choice.hidePos)
-              ai.peekPos.copy(choice.peekPos)
-              ai.coverLow = choice.low
-              ai.peekLean = choice.peekLean
-              if (choice.altHidePos && choice.altPeekPos && choice.altPeekLean !== undefined) {
-                ai.altCoverPos.copy(choice.altHidePos)
-                ai.altPeekPos.copy(choice.altPeekPos)
-                ai.altPeekLean = choice.altPeekLean
-                ai.hasAltCorner = true
-              } else {
-                ai.hasAltCorner = false
-              }
-              ai.cornerSwaps = 0
-              ai.peekFeints = 0
-              ai.shotsFromCover = 0
-              ai.shiftingCorner = false
-              ai.state = 'seekCover'
-              ai.stateTimer = 3.8
-              ai.pathTimer = 0
-              this._claimedCover.add(choice.id)
-              if (ai.squadOrder === 'flank' && this.squad.canRadio(this.worldTime, 2.5)) {
-                this.fx.radioChirp('flank')
-              }
-            } else {
-              ai.volleysFired = 0
-              ai.displacing = false
-            }
-          }
 
-          if (ai.state === 'seekCover') {
-            ai.callTag = ai.shiftingCorner
-              ? 'SHIFTING'
-              : ai.displacing
-                ? 'DISPLACE'
-                : profile.smart && ai.squadOrder === 'bound'
-                  ? 'BOUNDING'
-                  : 'COVER'
-            const cDist = Math.hypot(ai.coverPos.x - pos.x, ai.coverPos.z - pos.z)
-            if (cDist < 0.65) {
-              ai.state = 'inCover'
-              ai.displacing = false
-              ai.shiftingCorner = false
-              ai.stateTimer =
-                (this.settings.aiLevel === 'apex' ? 0.5 : 0.72) +
-                Math.random() * (profile.smart ? 0.45 : 0.55)
-            } else if (ai.stateTimer <= 0 || distance < 4.2) {
-              ai.state = 'engage'
-              ai.coverId = -1
-              ai.hasAltCorner = false
-              ai.displacing = false
-              ai.shiftingCorner = false
-            } else {
-              sprinting =
-                cDist > 1.8 && (!visible || b.fire > 0.22 || ai.suppression > 0.35 || b.role !== 'marksman')
-              const spd = (sprinting ? 3.55 : 2.55) * legSpeedMult
-              this.steerAlongNav(b, botIndex, pos, ai.coverPos, spd, this.eye, move)
-            }
-          } else if (ai.state === 'inCover') {
-            ai.callTag = 'COVER'
-            if (ai.coverLow) wantCrouch = 0.96
-            else wantCrouch = 0.24
-            const exposed = this.hasEnvLos(
-              this._coverCheckPos.set(pos.x, ai.coverLow ? 0.85 : 1.35, pos.z),
-              this.eye,
-            )
-            if (exposed || distance < 4.2) {
-              ai.state = 'engage'
-              ai.coverId = -1
-              ai.hasAltCorner = false
-              ai.volleysFired = 0
-            } else if (ai.stateTimer <= 0) {
-              // Stay hunkered briefly if actively pinned under heavy suppression
-              if (ai.suppression > 0.62) {
-                ai.stateTimer = 0.45
-              } else if (
-                profile.smart &&
-                ai.peekFeints < 1 &&
-                this.isPlayerWatchingPoint(ai.peekPos) &&
-                Math.random() < profile.peekFeintChance
+            if (b.loc.downedBlend >= 0.72) {
+              // Try claiming nearby tall corner cover (within 6.2m) when hurt/suppressed or after firing volleys
+              if (
+                coverRole &&
+                ai.state === 'engage' &&
+                (ai.needsCover || ai.suppression > 0.55 || ai.volleysFired >= 2) &&
+                distance > 4.8
               ) {
-                // Aim-gaze awareness! Player is hard-scoping our exact peek corner:
-                // swap to opposite corner of tall cover, or feint/displace instead of popping straight into scope!
-                if (!ai.coverLow && ai.hasAltCorner && ai.cornerSwaps < 2) {
-                  const tmpX = ai.coverPos.x,
-                    tmpY = ai.coverPos.y,
-                    tmpZ = ai.coverPos.z
-                  ai.coverPos.copy(ai.altCoverPos)
-                  ai.altCoverPos.set(tmpX, tmpY, tmpZ)
-                  const ptx = ai.peekPos.x,
-                    pty = ai.peekPos.y,
-                    ptz = ai.peekPos.z
-                  ai.peekPos.copy(ai.altPeekPos)
-                  ai.altPeekPos.set(ptx, pty, ptz)
-                  const tl = ai.peekLean
-                  ai.peekLean = ai.altPeekLean
-                  ai.altPeekLean = tl
-                  ai.cornerSwaps++
-                  ai.shiftingCorner = true
+                ai.needsCover = false
+                const choice = findBestCover(
+                  pos,
+                  this.eye,
+                  this._claimedCover,
+                  (f, t) => this.hasEnvLos(f, t),
+                  {
+                    preferFar: b.role === 'marksman' || b.role === 'medic',
+                    preferFlank: ai.squadOrder === 'flank',
+                    flankSign: ai.flankDir,
+                    maxBotDist: 6.2,
+                    nav: this.nav,
+                    isCoverIntact: profile.smart ? (id) => this.isCoverIntact(id) : undefined,
+                  },
+                )
+                // Prefer ground-level cover corners a prone soldier can actually crawl around (avoid elevated platform)
+                if (choice && choice.hidePos.y < 1.3 && !choice.low) {
+                  ai.coverId = choice.id
+                  ai.coverPos.copy(choice.hidePos)
+                  ai.peekPos.copy(choice.peekPos)
+                  ai.coverLow = false
+                  ai.peekLean = 0
                   ai.state = 'seekCover'
-                  ai.stateTimer = 2.6
+                  ai.stateTimer = 5.5
                   ai.pathTimer = 0
-                } else if (this.squad.aliveCount === 1) {
+                  this._claimedCover.add(choice.id)
+                } else {
+                  ai.volleysFired = 0
+                }
+              }
+
+              if (ai.state === 'seekCover') {
+                const cDist = Math.hypot(ai.coverPos.x - pos.x, ai.coverPos.z - pos.z)
+                if (cDist < 0.75) {
+                  ai.state = 'inCover'
+                  ai.stateTimer = 0.95 + Math.random() * 0.6
+                } else if (ai.stateTimer <= 0 || distance < 3.8) {
+                  ai.state = 'engage'
+                  ai.coverId = -1
+                } else {
+                  this.steerAlongNav(b, botIndex, pos, ai.coverPos, 3.1 * legSpeedMult, this.eye, move)
+                }
+              } else if (ai.state === 'inCover') {
+                const exposed = this.hasEnvLos(this._coverCheckPos.set(pos.x, 0.52, pos.z), this.eye)
+                if (exposed || distance < 3.8) {
+                  ai.state = 'engage'
+                  ai.coverId = -1
+                  ai.volleysFired = 0
+                } else if (ai.stateTimer <= 0) {
+                  if (ai.suppression > 0.62) ai.stateTimer = 0.5
+                  else {
+                    ai.state = 'peek'
+                    ai.stateTimer = 2.4
+                  }
+                }
+              } else if (ai.state === 'peek') {
+                const pDist = Math.hypot(ai.peekPos.x - pos.x, ai.peekPos.z - pos.z)
+                if (pDist > 0.45 && !visible) {
+                  this.steerAlongNav(b, botIndex, pos, ai.peekPos, 2.9 * legSpeedMult, undefined, move)
+                }
+                if (ai.stateTimer <= 0 || distance < 3.8) {
+                  ai.state = distance < 3.8 ? 'engage' : 'inCover'
+                  ai.stateTimer = 0.85 + Math.random() * 0.5
+                  if (distance < 3.8) ai.coverId = -1
+                }
+              } else if (ai.state === 'bound') {
+                const bDist = Math.hypot(ai.boundTarget.x - pos.x, ai.boundTarget.z - pos.z)
+                if (bDist < 0.85 || ai.stateTimer <= 0) {
+                  ai.state = 'engage'
+                  ai.stateTimer = 1.6 + Math.random() * 1.0
+                } else {
+                  this.steerAlongNav(b, botIndex, pos, ai.boundTarget, 3.15 * legSpeedMult, undefined, move)
+                }
+              } else {
+                // Engage from the floor: crawl around obstacles when LOS is blocked, crawl closer when out of ideal range,
+                // or alternate aggressive crawl-surges with braced floor firing!
+                const idealFar = b.role === 'marksman' ? 15.5 : b.role === 'heavy' ? 6.5 : 11.5
+                const idealNear = b.role === 'heavy' ? 3.0 : 3.8
+                if (!visible) {
+                  // Blocked by a low concrete barrier, crate, or corner -> actively crawl to clear firing angle!
+                  this.steerAlongNav(b, botIndex, pos, ai.lkp, 3.15 * legSpeedMult, undefined, move)
+                } else if (distance > idealFar) {
+                  // Crawl forward toward firing range
+                  this.steerAlongNav(b, botIndex, pos, this.eye, 3.0 * legSpeedMult, undefined, move)
+                } else if (
+                  ai.stateTimer <= 0 &&
+                  (b.role === 'recon' || b.role === 'heavy' || ai.volleysFired >= 2)
+                ) {
+                  // Reposition / crawl to a fresh firing angle instead of staying completely static forever!
+                  ai.volleysFired = 0
+                  if (
+                    this.pickFlankTarget(
+                      pos,
+                      this.eye,
+                      ai.flankDir,
+                      Math.min(idealFar, Math.max(idealNear + 1.2, distance - 1.2)),
+                      ai.boundTarget,
+                    )
+                  ) {
+                    ai.flankDir = -ai.flankDir
+                    ai.state = 'bound'
+                    ai.stateTimer = 2.4
+                    ai.pathTimer = 0
+                  } else {
+                    ai.stateTimer = 1.8
+                  }
+                } else if (distance < idealNear && b.loc.proneBlend > 0.5) {
+                  // Slightly too close while prone -> stay braced on floor or nudge clear of squadmates
+                  computeSquadSeparation(botIndex, pos, this._botPositions, this._botAlives, this._sepForce)
+                  move.copy(this._sepForce).multiplyScalar(0.5)
+                } else {
+                  computeSquadSeparation(botIndex, pos, this._botPositions, this._botAlives, this._sepForce)
+                  move.copy(this._sepForce).multiplyScalar(0.5)
+                }
+              }
+
+              // Crawl-and-brace rhythm: when ready to fire with clear LOS, pause hauling to prop up on elbows/hip and shoot!
+              const readyToBraceFire =
+                visible &&
+                ai.state !== 'inCover' &&
+                ai.state !== 'seekCover' &&
+                ai.grenadeWindup <= 0 &&
+                (oneHanded || ai.ammo > 0) &&
+                (b.burstLeft > 0 || b.fire <= 0.22)
+              if (readyToBraceFire) {
+                move.multiplyScalar(0.06)
+              }
+            }
+
+            if (!ai.callTag) {
+              ai.callTag = b.loc.crawlMoveBlend > 0.35 ? 'CRAWL' : 'DOWNED'
+            }
+          } else {
+            // --- UPRIGHT / LIMPING TACTICAL MOVEMENT ---
+            // Grenadier readable wind-up frag grenade throw (flushes cover, rooftops, or blade guard!)
+            if (b.role === 'grenadier' && !oneHanded && !a.severed.armL && ai.grenadeWindup <= 0) {
+              const flushBoost = profile.smart && this.squad.flushRequested ? 1.45 : 1
+              ai.grenadeCooldown -= dt * flushBoost
+              const targetForFrag = visible ? playerCenter : ai.lkp
+              const fragDist = pos.distanceTo(targetForFrag)
+              const maxFragRange = profile.smart && this.squad.playerElevated ? 21 : 18.5
+              if (
+                ai.grenadeCooldown <= 0 &&
+                fragDist > 4.6 &&
+                fragDist < maxFragRange &&
+                this.grenades.length < 3 &&
+                (visible || ai.lkpAge < 4.5)
+              ) {
+                ai.grenadeCooldown = (this.settings.aiLevel === 'apex' ? 4.4 : 5.4) + Math.random() * 2.2
+                ai.grenadeWindup = GRENADE_WINDUP_SEC
+                ai.grenadeTarget.copy(targetForFrag)
+                b.burstLeft = 0
+                this.fx.grenadeThrow(distance, pos)
+                if (this.squad.canRadio(this.worldTime, 1.5)) this.fx.radioChirp('frag')
+              }
+            }
+
+            // Detect CQB pressure (player rushing close with melee/shotgun) for tactical peel-back in Advanced/Apex
+            const playerCloseThreat =
+              profile.peelBackDist > 0 &&
+              b.role !== 'heavy' &&
+              !limping &&
+              visible &&
+              distance < profile.peelBackDist &&
+              (distance < 4.1 || this.weaponId === 'sg12' || isMeleeWeapon(this.weaponId))
+
+            // Decide tactical movement by role, fireteam order & cover state
+            if (b.role === 'recon') {
+              ai.state = 'flank'
+              ai.callTag = profile.smart && ai.hasDesiredAngle ? 'PINCER' : 'FLANK'
+              const boundDist = Math.hypot(ai.boundTarget.x - pos.x, ai.boundTarget.z - pos.z)
+              if (playerCloseThreat) {
+                // Agile kiting peel-back while maintaining firing angle
+                ai.peelBackTimer = 0.55
+                ai.callTag = 'FALL BACK'
+                const retreatGoal = this._whiskerPos.set(
+                  T.MathUtils.clamp(pos.x - dir.x * 4.5 + this._botStrafe.x * ai.flankDir * 2.5, -18.5, 18.5),
+                  pos.y,
+                  T.MathUtils.clamp(pos.z - dir.z * 4.5 + this._botStrafe.z * ai.flankDir * 2.5, -18.5, 18.5),
+                )
+                this.steerAlongNav(b, botIndex, pos, retreatGoal, 2.85 * legSpeedMult, this.eye, move)
+              } else {
+                if (
+                  ai.stateTimer <= 0 ||
+                  boundDist < 1.2 ||
+                  (ai.boundTarget.x === 0 && ai.boundTarget.z === 0) ||
+                  Math.abs(pos.x) > 18.5 ||
+                  Math.abs(pos.z) > 18.5
+                ) {
+                  if (ai.stateTimer <= 0 || Math.abs(pos.x) > 18.5 || Math.abs(pos.z) > 18.5) {
+                    ai.flankDir = -ai.flankDir
+                  }
+                  ai.stateTimer = (this.settings.aiLevel === 'apex' ? 1.7 : 2.1) + Math.random() * 1.3
+                  if (
+                    !this.pickFlankTarget(
+                      pos,
+                      this.eye,
+                      ai.flankDir,
+                      this.squad.guardThreat > 0.35 ? 7.8 : 8.8,
+                      ai.boundTarget,
+                      profile.smart && ai.hasDesiredAngle ? ai.desiredAngle : undefined,
+                    )
+                  ) {
+                    ai.boundTarget.set(
+                      T.MathUtils.clamp(pos.x + this._botStrafe.x * ai.flankDir * 5, -18.5, 18.5),
+                      0.99,
+                      T.MathUtils.clamp(pos.z + this._botStrafe.z * ai.flankDir * 5, -18.5, 18.5),
+                    )
+                  }
+                  ai.pathTimer = 0
+                }
+                const wantSprintFlank = !visible || boundDist > 4.2 || b.fire > 0.45
+                sprinting = wantSprintFlank && b.burstLeft === 0 && !limping
+                const flankSpeed = (sprinting ? 3.55 : 2.35) * legSpeedMult
+                this.steerAlongNav(b, botIndex, pos, ai.boundTarget, flankSpeed, this.eye, move)
+              }
+            } else if (b.role === 'heavy') {
+              ai.state = 'advance'
+              const pressingReload =
+                profile.reloadPunish && this.squad.playerReloadingSeen && visible && distance < 16
+              if (pressingReload) ai.pressTimer = 0.6
+              ai.callTag =
+                ai.pressTimer > 0
+                  ? 'PRESS!'
+                  : ai.squadOrder === 'coverAlly'
+                    ? 'COVERING'
+                    : b.burstLeft > 0 || !visible
+                      ? 'SUPPRESS'
+                      : 'ADVANCE'
+              const goalDist = pressingReload ? 4.4 : distance > 5.8 ? 5.2 : distance < 3.4 ? 6.2 : distance
+              const advanceGoal = this._losDir
+                .copy(visible ? this.eye : ai.lkp)
+                .sub(pos)
+                .setY(0)
+              const aLen = advanceGoal.length()
+              if (aLen > 0.5 && (distance > 5.5 || distance < 3.5 || !visible || pressingReload)) {
+                const targetPt = this._whiskerPos
+                  .copy(visible ? this.eye : ai.lkp)
+                  .addScaledVector(advanceGoal.divideScalar(aLen), -goalDist * 0.45)
+                const spd = (b.burstLeft > 0 ? 1.15 : pressingReload ? 2.25 : 1.95) * legSpeedMult
+                this.steerAlongNav(b, botIndex, pos, targetPt, spd, undefined, move)
+              } else {
+                computeSquadSeparation(
+                  botIndex,
+                  pos,
+                  this._botPositions,
+                  this._botAlives,
+                  this._sepForce,
+                  profile.smart ? this.eye : undefined,
+                )
+                move.copy(this._sepForce)
+              }
+            } else if (
+              coverRole &&
+              (ai.state === 'engage' || ai.state === 'bound' || ai.state === 'suppress') &&
+              (ai.needsCover ||
+                ai.suppression > 0.55 ||
+                ai.volleysFired >=
+                  (b.role === 'marksman' ? 1 : profile.smart && this.squad.aliveCount === 1 ? 1 : 2) ||
+                (profile.smart && ai.squadOrder === 'bound' && distance > 9.5) ||
+                (profile.smart && b.spec.plateMax > 0 && a.plateHp === 0 && ai.volleysFired >= 1)) &&
+              distance > 5.0
+            ) {
+              ai.needsCover = false
+              const urgentCover = ai.suppression > 0.35 || ai.displacing || a.clotCount > 0
+              const useCrossfire = profile.smart && !urgentCover && ai.squadOrder === 'flank'
+              const choice = findBestCover(
+                pos,
+                this.eye,
+                this._claimedCover,
+                (f, t) => this.hasEnvLos(f, t),
+                {
+                  preferFar: b.role === 'marksman' || b.role === 'medic',
+                  preferFlank: ai.squadOrder === 'flank' && !urgentCover,
+                  flankSign: ai.flankDir,
+                  preferHighGround:
+                    b.role === 'marksman' || (profile.smart && b.role === 'rifleman' && distance > 12),
+                  preferTall: profile.smart && this.squad.playerElevated,
+                  nav: this.nav,
+                  excludeCoverId: profile.smart ? ai.excludeCoverId : -1,
+                  isCoverIntact: profile.smart ? (id) => this.isCoverIntact(id) : undefined,
+                  desiredAngle: useCrossfire && ai.hasDesiredAngle ? ai.desiredAngle : undefined,
+                  allyAngles: useCrossfire ? this.squad.allyAngles : undefined,
+                  crossfireWeight: useCrossfire ? profile.crossfireWeight : 0,
+                  hazards: profile.smart ? this._coverHazards : undefined,
+                  hazardCount: profile.smart ? this._coverHazardCount : 0,
+                  playerFwdX: useCrossfire ? this.forward.x : undefined,
+                  playerFwdZ: useCrossfire ? this.forward.z : undefined,
+                  wantAltCorner: profile.smart,
+                },
+              )
+              ai.excludeCoverId = -1
+              if (choice) {
+                ai.coverId = choice.id
+                ai.coverPos.copy(choice.hidePos)
+                ai.peekPos.copy(choice.peekPos)
+                ai.coverLow = choice.low
+                ai.peekLean = choice.peekLean
+                if (choice.altHidePos && choice.altPeekPos && choice.altPeekLean !== undefined) {
+                  ai.altCoverPos.copy(choice.altHidePos)
+                  ai.altPeekPos.copy(choice.altPeekPos)
+                  ai.altPeekLean = choice.altPeekLean
+                  ai.hasAltCorner = true
+                } else {
+                  ai.hasAltCorner = false
+                }
+                ai.cornerSwaps = 0
+                ai.peekFeints = 0
+                ai.shotsFromCover = 0
+                ai.shiftingCorner = false
+                ai.state = 'seekCover'
+                ai.stateTimer = 3.8
+                ai.pathTimer = 0
+                this._claimedCover.add(choice.id)
+                if (ai.squadOrder === 'flank' && this.squad.canRadio(this.worldTime, 2.5)) {
+                  this.fx.radioChirp('flank')
+                }
+              } else {
+                ai.volleysFired = 0
+                ai.displacing = false
+              }
+            }
+
+            if (ai.state === 'seekCover') {
+              ai.callTag = ai.shiftingCorner
+                ? 'SHIFTING'
+                : ai.displacing
+                  ? 'DISPLACE'
+                  : profile.smart && ai.squadOrder === 'bound'
+                    ? 'BOUNDING'
+                    : 'COVER'
+              const cDist = Math.hypot(ai.coverPos.x - pos.x, ai.coverPos.z - pos.z)
+              if (cDist < 0.65) {
+                ai.state = 'inCover'
+                ai.displacing = false
+                ai.shiftingCorner = false
+                ai.stateTimer =
+                  (this.settings.aiLevel === 'apex' ? 0.5 : 0.72) +
+                  Math.random() * (profile.smart ? 0.45 : 0.55)
+              } else if (ai.stateTimer <= 0 || distance < 4.2) {
+                ai.state = 'engage'
+                ai.coverId = -1
+                ai.hasAltCorner = false
+                ai.displacing = false
+                ai.shiftingCorner = false
+              } else {
+                sprinting =
+                  !limping &&
+                  cDist > 1.8 &&
+                  (!visible || b.fire > 0.22 || ai.suppression > 0.35 || b.role !== 'marksman')
+                const spd = (sprinting ? 3.55 : 2.55) * legSpeedMult
+                this.steerAlongNav(b, botIndex, pos, ai.coverPos, spd, this.eye, move)
+              }
+            } else if (ai.state === 'inCover') {
+              ai.callTag = 'COVER'
+              if (ai.coverLow) wantCrouch = limping ? 0 : 0.96
+              else wantCrouch = limping ? 0 : 0.24
+              const exposed = this.hasEnvLos(
+                this._coverCheckPos.set(pos.x, ai.coverLow ? 0.85 : 1.35, pos.z),
+                this.eye,
+              )
+              if (exposed || distance < 4.2) {
+                ai.state = 'engage'
+                ai.coverId = -1
+                ai.hasAltCorner = false
+                ai.volleysFired = 0
+              } else if (ai.stateTimer <= 0) {
+                if (ai.suppression > 0.62) {
+                  ai.stateTimer = 0.45
+                } else if (
+                  profile.smart &&
+                  ai.peekFeints < 1 &&
+                  this.isPlayerWatchingPoint(ai.peekPos) &&
+                  Math.random() < profile.peekFeintChance
+                ) {
+                  // Aim-gaze awareness! Player is hard-scoping our exact peek corner:
+                  // swap to opposite corner of tall cover, or feint/displace instead of popping straight into scope!
+                  if (!ai.coverLow && ai.hasAltCorner && ai.cornerSwaps < 2) {
+                    const tmpX = ai.coverPos.x,
+                      tmpY = ai.coverPos.y,
+                      tmpZ = ai.coverPos.z
+                    ai.coverPos.copy(ai.altCoverPos)
+                    ai.altCoverPos.set(tmpX, tmpY, tmpZ)
+                    const ptx = ai.peekPos.x,
+                      pty = ai.peekPos.y,
+                      ptz = ai.peekPos.z
+                    ai.peekPos.copy(ai.altPeekPos)
+                    ai.altPeekPos.set(ptx, pty, ptz)
+                    const tl = ai.peekLean
+                    ai.peekLean = ai.altPeekLean
+                    ai.altPeekLean = tl
+                    ai.cornerSwaps++
+                    ai.shiftingCorner = true
+                    ai.state = 'seekCover'
+                    ai.stateTimer = 2.6
+                    ai.pathTimer = 0
+                  } else if (this.squad.aliveCount === 1) {
+                    ai.excludeCoverId = ai.coverId
+                    ai.coverId = -1
+                    ai.hasAltCorner = false
+                    ai.needsCover = true
+                    ai.displacing = true
+                    ai.state = 'engage'
+                  } else {
+                    ai.peekFeints++
+                    ai.stateTimer = 0.42 + Math.random() * 0.35
+                  }
+                } else {
+                  ai.peekFeints = 0
+                  ai.state = 'peek'
+                  ai.stateTimer = this.settings.aiLevel === 'apex' ? 1.35 : 1.65
+                }
+              }
+            } else if (ai.state === 'peek') {
+              ai.callTag = ai.squadOrder === 'coverAlly' ? 'COVERING' : 'PEEK'
+              const pDist = Math.hypot(ai.peekPos.x - pos.x, ai.peekPos.z - pos.z)
+              if (pDist > 0.35) {
+                this.steerAlongNav(b, botIndex, pos, ai.peekPos, 2.45 * legSpeedMult, undefined, move)
+              }
+              if (!ai.coverLow) wantPeekLean = ai.peekLean
+              else wantCrouch = limping ? 0 : 0.08
+              if (ai.stateTimer <= 0 || distance < 4.2) {
+                if (profile.smart && this.squad.aliveCount === 1 && distance >= 4.2) {
+                  // Last-survivor shoot-and-scoot: relocate cover after peeking!
                   ai.excludeCoverId = ai.coverId
                   ai.coverId = -1
                   ai.hasAltCorner = false
@@ -6117,216 +6443,186 @@ export class Sandbox {
                   ai.displacing = true
                   ai.state = 'engage'
                 } else {
-                  ai.peekFeints++
-                  ai.stateTimer = 0.42 + Math.random() * 0.35
+                  ai.state = distance < 4.2 ? 'engage' : 'inCover'
+                  ai.stateTimer = 0.75 + Math.random() * 0.5
+                  if (distance < 4.2) {
+                    ai.coverId = -1
+                    ai.hasAltCorner = false
+                  }
                 }
-              } else {
-                ai.peekFeints = 0
-                ai.state = 'peek'
-                ai.stateTimer = this.settings.aiLevel === 'apex' ? 1.35 : 1.65
               }
-            }
-          } else if (ai.state === 'peek') {
-            ai.callTag = ai.squadOrder === 'coverAlly' ? 'COVERING' : 'PEEK'
-            const pDist = Math.hypot(ai.peekPos.x - pos.x, ai.peekPos.z - pos.z)
-            if (pDist > 0.35) {
-              this.steerAlongNav(b, botIndex, pos, ai.peekPos, 2.45 * legSpeedMult, undefined, move)
-            }
-            if (!ai.coverLow) wantPeekLean = ai.peekLean
-            else wantCrouch = 0.08
-            if (ai.stateTimer <= 0 || distance < 4.2) {
-              if (profile.smart && this.squad.aliveCount === 1 && distance >= 4.2) {
-                // Last-survivor shoot-and-scoot: relocate cover after peeking!
-                ai.excludeCoverId = ai.coverId
-                ai.coverId = -1
-                ai.hasAltCorner = false
-                ai.needsCover = true
-                ai.displacing = true
+            } else if (
+              ai.state === 'support' ||
+              (b.role === 'medic' && ai.squadOrder === 'support' && ai.state === 'engage')
+            ) {
+              ai.state = 'support'
+              ai.callTag = profile.smart ? 'TRIAGE' : 'SUPPORT'
+              let allyPos: Vec | null = null
+              let bestAllyD = Infinity
+              for (const other of this.bots) {
+                if (other === b || !other.anatomy.alive) continue
+                const hurt =
+                  other.anatomy.clotCount > 0 ||
+                  other.anatomy.severed.armR ||
+                  other.anatomy.severed.legR ||
+                  other.anatomy.severed.legL ||
+                  other.ai.suppression > 0.38
+                if (!hurt) continue
+                const d = pos.distanceTo(other.body.translation())
+                if (d < bestAllyD) {
+                  bestAllyD = d
+                  allyPos = this._whiskerPos.copy(other.body.translation())
+                }
+              }
+              if (!allyPos || bestAllyD < 3.6) {
                 ai.state = 'engage'
               } else {
-                ai.state = distance < 4.2 ? 'engage' : 'inCover'
-                ai.stateTimer = 0.75 + Math.random() * 0.5
-                if (distance < 4.2) {
-                  ai.coverId = -1
-                  ai.hasAltCorner = false
-                }
+                sprinting = bestAllyD > 5.5 && !limping
+                this.steerAlongNav(
+                  b,
+                  botIndex,
+                  pos,
+                  allyPos,
+                  (sprinting ? 3.2 : 2.3) * legSpeedMult,
+                  this.eye,
+                  move,
+                )
               }
-            }
-          } else if (
-            ai.state === 'support' ||
-            (b.role === 'medic' && ai.squadOrder === 'support' && ai.state === 'engage')
-          ) {
-            ai.state = 'support'
-            ai.callTag = profile.smart ? 'TRIAGE' : 'SUPPORT'
-            // Find closest hurt or suppressed ally to move near and rally
-            let allyPos: Vec | null = null
-            let bestAllyD = Infinity
-            for (const other of this.bots) {
-              if (other === b || !other.anatomy.alive) continue
-              const hurt =
-                other.anatomy.clotCount > 0 ||
-                other.anatomy.severed.armR ||
-                other.anatomy.severed.legR ||
-                other.ai.suppression > 0.38
-              if (!hurt) continue
-              const d = pos.distanceTo(other.body.translation())
-              if (d < bestAllyD) {
-                bestAllyD = d
-                allyPos = this._whiskerPos.copy(other.body.translation())
+            } else if (ai.state === 'suppress') {
+              ai.callTag = ai.squadOrder === 'coverAlly' ? 'COVERING' : 'SUPPRESS'
+              wantCrouch = !limping && distance > 7 ? 0.85 : 0
+              if (visible || ai.lkpAge > 2.6 || ai.stateTimer <= 0) {
+                ai.state = 'engage'
               }
-            }
-            if (!allyPos || bestAllyD < 3.6) {
-              ai.state = 'engage'
-            } else {
-              sprinting = bestAllyD > 5.5
-              this.steerAlongNav(
-                b,
-                botIndex,
-                pos,
-                allyPos,
-                (sprinting ? 3.2 : 2.3) * legSpeedMult,
-                this.eye,
-                move,
-              )
-            }
-          } else if (ai.state === 'suppress') {
-            ai.callTag = ai.squadOrder === 'coverAlly' ? 'COVERING' : 'SUPPRESS'
-            wantCrouch = legsLost === 0 && distance > 7 ? 0.85 : 0
-            if (visible || ai.lkpAge > 2.6 || ai.stateTimer <= 0) {
-              ai.state = 'engage'
-            }
-          } else if (ai.state === 'bound') {
-            ai.callTag = profile.smart && ai.hasDesiredAngle ? 'PINCER' : 'FLANK'
-            const bDist = Math.hypot(ai.boundTarget.x - pos.x, ai.boundTarget.z - pos.z)
-            if (bDist < 0.9 || ai.stateTimer <= 0) {
-              ai.state = 'engage'
-              ai.stateTimer = 1.4 + Math.random() * 0.9
-            } else {
-              sprinting = bDist > 2.2 && legsLost === 0
-              this.steerAlongNav(
-                b,
-                botIndex,
-                pos,
-                ai.boundTarget,
-                (sprinting ? 3.45 : 2.35) * legSpeedMult,
-                this.eye,
-                move,
-              )
-            }
-          } else if (ai.state === 'engage') {
-            const idealFar = b.role === 'marksman' ? 14.5 : 10.5
-            const idealNear = b.role === 'marksman' ? 8.0 : 4.4
-            const pressingReload =
-              profile.reloadPunish &&
-              this.squad.playerReloadingSeen &&
-              visible &&
-              distance < 16 &&
-              b.role === 'rifleman'
-            if (pressingReload) ai.pressTimer = 0.65
+            } else if (ai.state === 'bound') {
+              ai.callTag = profile.smart && ai.hasDesiredAngle ? 'PINCER' : 'FLANK'
+              const bDist = Math.hypot(ai.boundTarget.x - pos.x, ai.boundTarget.z - pos.z)
+              if (bDist < 0.9 || ai.stateTimer <= 0) {
+                ai.state = 'engage'
+                ai.stateTimer = 1.4 + Math.random() * 0.9
+              } else {
+                sprinting = bDist > 2.2 && !limping
+                this.steerAlongNav(
+                  b,
+                  botIndex,
+                  pos,
+                  ai.boundTarget,
+                  (sprinting ? 3.45 : 2.35) * legSpeedMult,
+                  this.eye,
+                  move,
+                )
+              }
+            } else if (ai.state === 'engage') {
+              const idealFar = b.role === 'marksman' ? 14.5 : 10.5
+              const idealNear = b.role === 'marksman' ? 8.0 : 4.4
+              const pressingReload =
+                profile.reloadPunish &&
+                this.squad.playerReloadingSeen &&
+                visible &&
+                distance < 16 &&
+                b.role === 'rifleman'
+              if (pressingReload) ai.pressTimer = 0.65
 
-            if (ai.squadOrder === 'coverAlly') {
-              ai.callTag = 'COVERING'
-            } else if (ai.pressTimer > 0) {
-              ai.callTag = 'PRESS!'
-            } else if (profile.smart && ai.squadOrder === 'overwatch' && visible && distance > 9) {
-              ai.callTag = 'BASE FIRE'
-            }
+              if (ai.squadOrder === 'coverAlly') {
+                ai.callTag = 'COVERING'
+              } else if (ai.pressTimer > 0) {
+                ai.callTag = 'PRESS!'
+              } else if (profile.smart && ai.squadOrder === 'overwatch' && visible && distance > 9) {
+                ai.callTag = 'BASE FIRE'
+              }
 
-            // If assigned fireteam overwatch/coverAlly and player broke LOS behind cover -> suppress last known corner!
-            if (
-              !visible &&
-              (ai.squadOrder === 'overwatch' || ai.squadOrder === 'coverAlly') &&
-              ai.lkpAge > 0.25 &&
-              ai.lkpAge < 2.2 &&
-              b.role !== 'marksman'
-            ) {
-              ai.state = 'suppress'
-              ai.stateTimer = 1.4
-              if (this.squad.canRadio(this.worldTime, 2.5)) this.fx.radioChirp('suppress')
-            } else if (playerCloseThreat) {
-              // Tactical CQB peel-back instead of letting a shotgun/saber player walk straight into melee!
-              ai.peelBackTimer = 0.55
-              ai.callTag = 'FALL BACK'
-              const retreatGoal = this._whiskerPos.set(
-                T.MathUtils.clamp(pos.x - dir.x * 4.8 + this._botStrafe.x * ai.flankDir * 2.2, -18.5, 18.5),
-                pos.y,
-                T.MathUtils.clamp(pos.z - dir.z * 4.8 + this._botStrafe.z * ai.flankDir * 2.2, -18.5, 18.5),
-              )
-              this.steerAlongNav(b, botIndex, pos, retreatGoal, 2.45 * legSpeedMult, this.eye, move)
-            } else if (pressingReload && distance > 5.8) {
-              // Press forward aggressively while player is caught mid-reload!
-              this.steerAlongNav(b, botIndex, pos, this.eye, 2.55 * legSpeedMult, undefined, move)
-            } else if (!visible && legsLost < 2) {
-              // Advance tactically via nav toward Last Known Position / crossfire flanking angle to reacquire sight!
-              sprinting = ai.lkpAge > 1.2 && legsLost === 0 && distance > 6
-              const pursueThreat = profile.smart && ai.squadOrder === 'flank' ? this.eye : undefined
-              this.steerAlongNav(
-                b,
-                botIndex,
-                pos,
-                ai.lkp,
-                (sprinting ? 3.2 : 2.25) * legSpeedMult,
-                pursueThreat,
-                move,
-              )
-            } else if (ai.stateTimer <= 0 && legsLost === 0 && distance > 5.5) {
-              // Purposeful tactical bound to a new crossfire firing lane!
+              // If assigned fireteam overwatch/coverAlly and player broke LOS behind cover -> suppress last known corner!
               if (
-                this.pickFlankTarget(
+                !visible &&
+                (ai.squadOrder === 'overwatch' || ai.squadOrder === 'coverAlly') &&
+                ai.lkpAge > 0.25 &&
+                ai.lkpAge < 2.2 &&
+                b.role !== 'marksman'
+              ) {
+                ai.state = 'suppress'
+                ai.stateTimer = 1.4
+                if (this.squad.canRadio(this.worldTime, 2.5)) this.fx.radioChirp('suppress')
+              } else if (playerCloseThreat) {
+                // Tactical CQB peel-back instead of letting a shotgun/saber player walk straight into melee!
+                ai.peelBackTimer = 0.55
+                ai.callTag = 'FALL BACK'
+                const retreatGoal = this._whiskerPos.set(
+                  T.MathUtils.clamp(pos.x - dir.x * 4.8 + this._botStrafe.x * ai.flankDir * 2.2, -18.5, 18.5),
+                  pos.y,
+                  T.MathUtils.clamp(pos.z - dir.z * 4.8 + this._botStrafe.z * ai.flankDir * 2.2, -18.5, 18.5),
+                )
+                this.steerAlongNav(b, botIndex, pos, retreatGoal, 2.45 * legSpeedMult, this.eye, move)
+              } else if (pressingReload && distance > 5.8) {
+                // Press forward aggressively while player is caught mid-reload!
+                this.steerAlongNav(b, botIndex, pos, this.eye, 2.55 * legSpeedMult, undefined, move)
+              } else if (!visible) {
+                // Advance tactically via nav toward Last Known Position / crossfire flanking angle to reacquire sight!
+                sprinting = ai.lkpAge > 1.2 && !limping && distance > 6
+                const pursueThreat = profile.smart && ai.squadOrder === 'flank' ? this.eye : undefined
+                this.steerAlongNav(
+                  b,
+                  botIndex,
+                  pos,
+                  ai.lkp,
+                  (sprinting ? 3.2 : 2.25) * legSpeedMult,
+                  pursueThreat,
+                  move,
+                )
+              } else if (ai.stateTimer <= 0 && !limping && distance > 5.5) {
+                // Purposeful tactical bound to a new crossfire firing lane!
+                if (
+                  this.pickFlankTarget(
+                    pos,
+                    this.eye,
+                    ai.flankDir,
+                    Math.min(idealFar, Math.max(idealNear + 1.5, distance)),
+                    ai.boundTarget,
+                    profile.smart && ai.hasDesiredAngle ? ai.desiredAngle : undefined,
+                  )
+                ) {
+                  ai.flankDir = -ai.flankDir
+                  ai.state = 'bound'
+                  ai.stateTimer = 2.4
+                  ai.pathTimer = 0
+                } else {
+                  ai.stateTimer = 1.5
+                }
+              } else if (distance > idealFar) {
+                this.steerAlongNav(
+                  b,
+                  botIndex,
                   pos,
                   this.eye,
-                  ai.flankDir,
-                  Math.min(idealFar, Math.max(idealNear + 1.5, distance)),
-                  ai.boundTarget,
-                  profile.smart && ai.hasDesiredAngle ? ai.desiredAngle : undefined,
+                  2.0 * legSpeedMult,
+                  profile.smart && ai.squadOrder === 'flank' ? this.eye : undefined,
+                  move,
                 )
-              ) {
-                ai.flankDir = -ai.flankDir
-                ai.state = 'bound'
-                ai.stateTimer = 2.4
-                ai.pathTimer = 0
+              } else if (distance < idealNear) {
+                // Controlled tactical backpedal to maintain spacing
+                move.copy(dir).multiplyScalar(-1.45 * legSpeedMult)
+                computeSquadSeparation(
+                  botIndex,
+                  pos,
+                  this._botPositions,
+                  this._botAlives,
+                  this._sepForce,
+                  profile.smart ? this.eye : undefined,
+                )
+                move.add(this._sepForce)
               } else {
-                ai.stateTimer = 1.5
-              }
-            } else if (distance > idealFar) {
-              this.steerAlongNav(
-                b,
-                botIndex,
-                pos,
-                this.eye,
-                2.0 * legSpeedMult,
-                profile.smart && ai.squadOrder === 'flank' ? this.eye : undefined,
-                move,
-              )
-            } else if (distance < idealNear) {
-              // Controlled tactical backpedal to maintain spacing
-              move.copy(dir).multiplyScalar(-1.45 * legSpeedMult)
-              computeSquadSeparation(
-                botIndex,
-                pos,
-                this._botPositions,
-                this._botAlives,
-                this._sepForce,
-                profile.smart ? this.eye : undefined,
-              )
-              move.add(this._sepForce)
-            } else {
-              // Planted firing lane! Apply personal-space + anti-collinear spread so squadmates don't line up!
-              computeSquadSeparation(
-                botIndex,
-                pos,
-                this._botPositions,
-                this._botAlives,
-                this._sepForce,
-                profile.smart ? this.eye : undefined,
-              )
-              move.copy(this._sepForce)
-              if (
-                (b.role === 'marksman' || ai.squadOrder === 'overwatch') &&
-                legsLost === 0 &&
-                distance > 8
-              ) {
-                wantCrouch = 0.85
+                // Planted firing lane! Apply personal-space + anti-collinear spread so squadmates don't line up!
+                computeSquadSeparation(
+                  botIndex,
+                  pos,
+                  this._botPositions,
+                  this._botAlives,
+                  this._sepForce,
+                  profile.smart ? this.eye : undefined,
+                )
+                move.copy(this._sepForce)
+                if ((b.role === 'marksman' || ai.squadOrder === 'overwatch') && !limping && distance > 8) {
+                  wantCrouch = 0.85
+                }
               }
             }
           }
@@ -6344,12 +6640,14 @@ export class Sandbox {
             visible &&
             dir.dot(this.forward) < -0.25
           const suppressFire = ai.state === 'suppress' && !visible && ai.lkpAge < 2.4 && !oneHanded
+          const downedFiringReady = !downed || (b.loc.downedBlend >= 0.72 && b.loc.crawlMoveBlend < 0.55)
           const canShoot =
             (visible || suppressFire) &&
             ai.state !== 'inCover' &&
             ai.grenadeWindup <= 0 &&
             !sprinting &&
             !frontalGuardBlocked &&
+            downedFiringReady &&
             (oneHanded || ai.ammo > 0) &&
             (suppressFire || ai.acqTimer <= 0)
 
@@ -6364,8 +6662,7 @@ export class Sandbox {
             b.burstLeft = 0
           }
           if (b.burstLeft > 0) {
-            // Brief stance stabilization while firing a burst
-            if (b.role !== 'recon') move.multiplyScalar(0.55)
+            if (b.role !== 'recon' || downed) move.multiplyScalar(downed ? 0.08 : 0.55)
             b.burstTimer -= dt
             if (b.burstTimer <= 0) {
               this.fireSoldierShot(b, suppressFire ? ai.lkp : playerCenter, oneHanded, suppressFire)
@@ -6374,7 +6671,6 @@ export class Sandbox {
             }
           } else if (b.fire <= 0 && canShoot) {
             if (b.role === 'marksman' && !oneHanded && visible) {
-              // Marksman initiates visible red laser lock-on telegraph!
               ai.state = 'telegraph'
               ai.laserTime = ai.laserDuration
               ai.laserTarget.copy(playerCenter)
@@ -6398,7 +6694,7 @@ export class Sandbox {
       ai.grenadeWindup = 0
     }
 
-    // Update biomechanical locomotion (velocity inertia, decoupled lower/upper yaw, grounded 2-bone leg IK, weapon stances)
+    // Update biomechanical locomotion (velocity inertia, decoupled lower/upper yaw, grounded 2-bone leg IK, floor combat & crawl)
     updateLocomotion(b.loc, {
       dt,
       worldTime: this.worldTime,
@@ -6448,6 +6744,31 @@ export class Sandbox {
       dest.copy(b.home)
     } else {
       b.body.setNextKinematicTranslation(dest)
+    }
+
+    // Visceral knockdown slam thud + dust + landing blood splash the instant a crippled soldier hits the dirt!
+    if (b.loc.downedImpact) {
+      const botSurf = this.groundSurfaceAt(dest)
+      const floorY = Math.max(0.02, dest.y - 0.97)
+      this._footPos.set(dest.x, floorY, dest.z)
+      this.fx.bodyImpact(this._footPos, new V(0, 1, 0), 4.6, 'heavy', botSurf, b.role === 'heavy', false)
+      if (legsLost >= 1 && !b.thermalLegSever) {
+        this.gore.addPool(new V(dest.x, floorY, dest.z), 0.62)
+      }
+    }
+
+    // Synced floor-crawl drag scrape audio, sand dust puffs, and dragged stump blood trail smears!
+    if (b.loc.crawlStep) {
+      const botSurf = this.groundSurfaceAt(dest)
+      const floorY = Math.max(0.02, dest.y - 0.97)
+      this._footPos.set(dest.x, floorY, dest.z)
+      this.fx.crawlDrag(distance, this._footPos, botSurf, b.role === 'heavy')
+      if (legsLost >= 1 && !b.thermalLegSever && b.crawlBleedDrops < 16 && b.loc.speed > 0.08) {
+        b.crawlBleedDrops++
+        const backX = dest.x - Math.sin(b.loc.legYaw) * 0.28 + (Math.random() - 0.5) * 0.14
+        const backZ = dest.z - Math.cos(b.loc.legYaw) * 0.28 + (Math.random() - 0.5) * 0.14
+        this.gore.addPool(new V(backX, floorY, backZ), 0.3 + Math.random() * 0.18)
+      }
     }
 
     // Synced footstep audio & desert sand dust puffs when boots actually plant!
@@ -6530,7 +6851,9 @@ export class Sandbox {
             this.fx.burst(pos, 0x26dcff, 20, 6)
             // Player Arc Bolt: direct impact fries vitals cleanly; splash convulses & staggers (zero dismemberment!)
             if (directBot && directBot.anatomy.alive) {
-              const relY = pos.y - (directBot.body.translation().y - 0.99 - stanceDrop(directBot.anatomy))
+              const relY =
+                pos.y -
+                (directBot.body.translation().y - 0.99 - currentEyeDrop(directBot.loc, directBot.anatomy))
               const zone: HitZone = relY > 1.52 ? 'head' : relY > 1.05 ? 'vitals' : 'legR'
               this.applyAnatomicalHit(directBot, zone, pos, dir, dir.clone().negate(), new V(0, 0.25, 0.16), {
                 limbDamage: 42,
@@ -6570,7 +6893,9 @@ export class Sandbox {
             this.fx.audio.arcImpact(pos)
           } else if (directBot && directBot.anatomy.alive) {
             // Deflected enemy rifle/marksman bullet: crisp single-target ballistic impact, no AOE dismemberment!
-            const relY = pos.y - (directBot.body.translation().y - 0.99 - stanceDrop(directBot.anatomy))
+            const relY =
+              pos.y -
+              (directBot.body.translation().y - 0.99 - currentEyeDrop(directBot.loc, directBot.anatomy))
             const zone: HitZone = relY > 1.52 ? 'head' : relY > 1.05 ? 'vitals' : 'legR'
             const isSniper = (s.damage ?? 14) >= 20
             this.applyAnatomicalHit(directBot, zone, pos, dir, dir.clone().negate(), new V(0, 0.25, 0.16), {
@@ -6604,7 +6929,7 @@ export class Sandbox {
           const block = this.guarding && dir.dot(this.forward) < -0.18
           if (block) {
             // Solaris Lightsaber reflects ALL incoming rounds (including sniper bolts!) right back along your crosshair!
-            if (this.kit === SABER_KIT) {
+            if (this.weaponId === 'saber') {
               const reflectDir = this.aimDirection()
               const heavyBolt = (s.damage ?? 14) >= 20
               const perfect = this.saberGuardTime <= 0.24 || this.bulletTime
@@ -6629,22 +6954,18 @@ export class Sandbox {
               this.shots[write++] = s
               continue
             }
-            this.fx.audio.bladeDeflect(pos, this.archetype.signature === 'katana')
-            // Reaper Phantom Katana reflects deflected bolts right back!
-            if (this.archetype.signature === 'katana') {
-              s.owner = undefined
-              s.vel.copy(this.forward).multiplyScalar(28)
-              s.life = 2.2
-              s.obj.lookAt(this._projTrail.copy(pos).add(this.forward))
-              this.say('DEFLECTED', 0.45)
-              if (AI_PROFILES[this.settings.aiLevel].guardAdapt) {
-                const rad = this.squad.recordPlayerDeflect(this.worldTime)
-                if (rad) this.fx.radioChirp(rad)
-              }
-              this.shots[write++] = s
-              continue
+            // Phantom Katana reflects deflected bolts right back!
+            this.fx.audio.bladeDeflect(pos, true)
+            s.owner = undefined
+            s.vel.copy(this.forward).multiplyScalar(28)
+            s.life = 2.2
+            s.obj.lookAt(this._projTrail.copy(pos).add(this.forward))
+            this.say('DEFLECTED', 0.45)
+            if (AI_PROFILES[this.settings.aiLevel].guardAdapt) {
+              const rad = this.squad.recordPlayerDeflect(this.worldTime)
+              if (rad) this.fx.radioChirp(rad)
             }
-            s.obj.visible = false
+            this.shots[write++] = s
             continue
           }
           this.hurtPlayer(s.damage ?? 14, s.sourcePos ?? pos, (s.damage ?? 14) >= 20)
@@ -6759,19 +7080,17 @@ export class Sandbox {
       this.health = Math.min(100, this.health + step * arch.clotRate)
     }
 
-    const sig = arch.signature
+    const curWeapon = this.weaponId
     this.aiming = isFirearmKit(this.kit) && this.keys.has('AltFire') && this.reload <= 0 && !this.held
     if (this.aiming !== this.prevAiming) {
       if (this.switchTime <= 0 && this.reload <= 0) this.fx.audio.adsToggle(this.aiming)
       this.prevAiming = this.aiming
     }
     this.guarding =
-      (this.kit === SABER_KIT || (this.kit === 3 && (sig === 'blade' || sig === 'katana'))) &&
-      this.keys.has('AltFire') &&
-      this.swing <= 0
+      (curWeapon === 'saber' || curWeapon === 'katana') && this.keys.has('AltFire') && this.swing <= 0
 
     // Solaris Lightsaber SmoothSwing kinematics, blade deploy/retract, guard tension & combo decay
-    const saberLive = this.kit === SABER_KIT && !this.held
+    const saberLive = curWeapon === 'saber' && !this.held
     if (saberLive) {
       this.saberDeploy = Math.min(1, this.saberDeploy + step * 5.6)
     } else {
@@ -6832,7 +7151,7 @@ export class Sandbox {
     this.saberPanBias += (targetPan - this.saberPanBias) * Math.min(1, step * 10)
 
     this.look()
-    const isMeleeKit = this.kit === SABER_KIT || (this.kit === 3 && signatureMeta[sig].melee)
+    const isMeleeKit = isMeleeWeapon(curWeapon)
     const finishingRush = isMeleeKit && !this.held && this.dashTime > 0 && this.dashTime <= playerDt + 1e-6
 
     const respawned = this.move(playerDt)
@@ -6972,18 +7291,31 @@ export class Sandbox {
       if (b.anatomy.alive) {
         const pos = this._syncPos.copy(b.body.translation()).lerp(b.previous, 1 - alpha)
         this.syncBotPose(b, pos, false)
-        b.shade.position.set(pos.x, 0.016, pos.z)
-        b.shade.visible = pos.y < 1.42
+        const floorY = Math.max(0.016, pos.y - 0.974)
+        b.shade.position.set(pos.x, floorY, pos.z)
+        b.shade.scale.set(
+          1 + b.loc.downedBlend * b.loc.proneBlend * 0.15,
+          1 + b.loc.downedBlend * b.loc.proneBlend * 0.45,
+          1,
+        )
+        b.shade.rotation.z = b.loc.downedBlend > 0.1 ? b.loc.legYaw : 0
+        b.shade.visible = pos.y - floorY < 1.45
       } else if (b.ragdoll) {
         if (!(b.ragdoll.sleepSynced && b.ragdoll.isAsleep())) {
           b.ragdoll.syncToRig(b.model, alpha, false)
           b.ragdoll.getCenter(b.corpsePos)
           b.shade.position.set(b.corpsePos.x, b.corpseGroundY, b.corpsePos.z)
+          b.shade.scale.set(1, 1, 1)
+          b.shade.rotation.z = 0
           b.shade.visible = b.corpsePos.y - b.corpseGroundY < 1.6
         }
+      } else if (b.corpseCleared) {
+        b.shade.visible = false
       } else {
         this.syncBotPose(b, b.corpsePos, false)
         b.shade.position.set(b.corpsePos.x, 0.016, b.corpsePos.z)
+        b.shade.scale.set(1, 1, 1)
+        b.shade.rotation.z = 0
         b.shade.visible = true
       }
 

@@ -318,6 +318,9 @@ export function raycastAnatomy(
     }
   }
 
+  const downed = isDowned(anatomy)
+  const useArticulatedParts = !anatomy.alive || downed
+
   // Test zones in exact [head, torso, armR, armL, legR, legL] order for stable tie-breaking.
   if (anatomy.headIntact) {
     const t = rayObb(
@@ -338,10 +341,10 @@ export function raycastAnatomy(
     }
   }
 
-  // Torso (chest + gut; pelvis is tested separately on ragdolled corpses so neck/shoulders never occlude head)
+  // Torso (chest + gut; pelvis is tested separately on corpses & downed soldiers so bent waist/neck never occlude head)
   {
     const t =
-      !anatomy.alive && rig.pelvis
+      useArticulatedParts && rig.pelvis
         ? rayObb(origin, dir, maxDist, rig.body, 0, 0.19, 0.01, 0.25, 0.245, 0.16)
         : rayObb(origin, dir, maxDist, rig.body, 0, 0.14, 0.01, 0.265, 0.325, 0.17)
     if (t >= 0) {
@@ -377,7 +380,7 @@ export function raycastAnatomy(
   if (!anatomy.severed.armR) {
     const t = rayObb(origin, dir, maxDist, rig.arms[0], 0, -0.22, 0.14, 0.145, 0.34, 0.28)
     if (t >= 0) record('armR', 'armR', rig.arms[0], t, false)
-    if (!anatomy.alive && rig.forearms) {
+    if (useArticulatedParts && rig.forearms) {
       const tf = rayObb(origin, dir, maxDist, rig.forearms[0], 0.06, -0.09, 0.14, 0.11, 0.14, 0.2)
       if (tf >= 0) record('armR', 'forearmR', rig.forearms[0], tf, false)
     }
@@ -385,7 +388,7 @@ export function raycastAnatomy(
   if (!anatomy.severed.armL) {
     const t = rayObb(origin, dir, maxDist, rig.arms[1], 0, -0.22, 0.12, 0.145, 0.34, 0.25)
     if (t >= 0) record('armL', 'armL', rig.arms[1], t, false)
-    if (!anatomy.alive && rig.forearms) {
+    if (useArticulatedParts && rig.forearms) {
       const tf = rayObb(origin, dir, maxDist, rig.forearms[1], -0.06, -0.09, 0.14, 0.11, 0.14, 0.2)
       if (tf >= 0) record('armL', 'forearmL', rig.forearms[1], tf, false)
     }
@@ -412,7 +415,7 @@ export function raycastAnatomy(
       if (t >= 0) record('legL', 'legL', rig.legs[1], t, false)
     }
   }
-  if (!anatomy.alive && rig.pelvis) {
+  if (useArticulatedParts && rig.pelvis) {
     const tp = rayObb(origin, dir, maxDist, rig.pelvis, 0, 0, 0, 0.24, 0.12, 0.17)
     if (tp >= 0) record('torso', 'pelvis', rig.pelvis, tp, false)
   }
@@ -445,8 +448,14 @@ export function raycastAnatomy(
   }
 }
 
+export type CrippleMode = 'intact' | 'limp' | 'oneLegDown' | 'noLegsDown'
+
 export function severedLegCount(a: AnatomyState) {
   return +a.severed.legR + +a.severed.legL
+}
+
+export function fracturedLegCount(a: AnatomyState) {
+  return +(!a.severed.legR && a.limbs.legR <= 15) + +(!a.severed.legL && a.limbs.legL <= 15)
 }
 
 export function severedArmCount(a: AnatomyState) {
@@ -454,13 +463,32 @@ export function severedArmCount(a: AnatomyState) {
 }
 
 /**
- * Vertical stance offset (meters) for bots missing legs so they visibly drop to a limp/kneel/crawl!
+ * True when bipedal upright stance is physically impossible (any severed leg or both femurs fractured).
+ * Downed super soldiers collapse to the floor and continue fighting/crawling from the ground.
+ */
+export function isDowned(a: AnatomyState) {
+  return severedLegCount(a) >= 1 || fracturedLegCount(a) >= 2
+}
+
+export function crippleMode(a: AnatomyState): CrippleMode {
+  const legsLost = severedLegCount(a)
+  if (legsLost >= 2) return 'noLegsDown'
+  if (legsLost === 1) return 'oneLegDown'
+  const frac = fracturedLegCount(a)
+  if (frac >= 2) return 'noLegsDown'
+  if (frac === 1) return 'limp'
+  return 'intact'
+}
+
+/**
+ * Vertical stance/eye drop (meters) for crippled bots (limping, seated hip-brace, or prone/crawling on floor).
  */
 export function stanceDrop(a: AnatomyState) {
-  const legsLost = severedLegCount(a)
-  if (legsLost === 0) return 0
-  if (legsLost === 1) return 0.44
-  return 0.78
+  const mode = crippleMode(a)
+  if (mode === 'intact') return 0
+  if (mode === 'limp') return 0.1
+  if (mode === 'oneLegDown') return 0.78
+  return 1.02
 }
 
 export type LocalBoxBounds = readonly [cx: number, cy: number, cz: number, hx: number, hy: number, hz: number]

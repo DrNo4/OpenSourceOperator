@@ -96,6 +96,9 @@ export class SVF {
   }
 }
 
+export type StereoData = readonly [Float32Array, Float32Array]
+export type AudioSampleData = Float32Array | StereoData
+
 /** 1-pole DC blocker (~18 Hz HPF) + boundary fade to guarantee click-free buffers */
 function finalizeMono(data: Float32Array, sr: number, targetPeak = 0.92, fadeOutMs = 10): Float32Array {
   const n = data.length
@@ -123,6 +126,247 @@ function finalizeMono(data: Float32Array, sr: number, targetPeak = 0.92, fadeOut
     for (let i = 0; i < n; i++) data[i] *= scale
   }
   return data
+}
+
+/** Linked-stereo 20 Hz DC blocker + boundary fade + exact balance-preserving peak normalization */
+function finalizeStereo(
+  left: Float32Array,
+  right: Float32Array,
+  sr: number,
+  targetPeak = 0.94,
+  fadeOutMs = 14,
+): StereoData {
+  const n = Math.min(left.length, right.length)
+  const r = Math.exp((-2 * Math.PI * 20) / sr)
+  let lx1 = 0
+  let ly1 = 0
+  let rx1 = 0
+  let ry1 = 0
+  let peak = 0
+  for (let i = 0; i < n; i++) {
+    const lx = Number.isFinite(left[i]) ? left[i] : 0
+    const ly = lx - lx1 + r * ly1
+    lx1 = lx
+    ly1 = ly
+    left[i] = ly
+
+    const rx = Number.isFinite(right[i]) ? right[i] : 0
+    const ry = rx - rx1 + r * ry1
+    rx1 = rx
+    ry1 = ry
+    right[i] = ry
+
+    const m = Math.max(Math.abs(ly), Math.abs(ry))
+    if (m > peak) peak = m
+  }
+  const fadeSamples = Math.min(Math.floor((fadeOutMs / 1000) * sr), Math.floor(n * 0.25))
+  for (let i = 0; i < fadeSamples; i++) {
+    const idx = n - 1 - i
+    const w = i / fadeSamples
+    left[idx] *= w
+    right[idx] *= w
+  }
+  if (peak > 1e-6) {
+    const scale = targetPeak / peak
+    for (let i = 0; i < n; i++) {
+      left[i] *= scale
+      right[i] *= scale
+    }
+  }
+  return [left, right] as const
+}
+
+/**
+ * Physically modeled supersonic ballistic propellant / downrange micro-N-wave crackle.
+ * Real outdoor gunfire crackle is NOT smooth Gaussian noise — it is a Poisson stream of
+ * discrete asymmetric micro-shocklets (Mach shock cells & supersonic bullet wake reflections)
+ * with heavy-tailed amplitudes and micro-second N-wave steepening!
+ */
+function addSupersonicCrackle(
+  out: Float32Array,
+  sr: number,
+  opts: {
+    startSec: number
+    durSec: number
+    rateHz: number
+    amp: number
+    widthMsMin?: number
+    widthMsMax?: number
+    decayPow?: number
+    fLow?: number
+    fHigh?: number
+  },
+  rng: Rng,
+) {
+  const n = out.length
+  const startSec = Math.max(0, opts.startSec)
+  const dur = Math.max(0.004, opts.durSec)
+  const endSec = Math.min(n / sr, startSec + dur)
+  const wMin = (opts.widthMsMin ?? 0.1) / 1000
+  const wMax = (opts.widthMsMax ?? 0.55) / 1000
+  const decayPow = opts.decayPow ?? 1.85
+  const rate = Math.max(20, opts.rateHz)
+
+  const temp = new Float32Array(Math.min(n, Math.ceil((endSec + 0.005) * sr)))
+  let t = startSec
+  let count = 0
+  const maxEvents = 420
+  while (t < endSec && count < maxEvents) {
+    const u = (t - startSec) / dur
+    const env = (u < 0.06 ? u / 0.06 : 1) * Math.pow(Math.max(0, 1 - u), decayPow)
+    // Heavy-tailed Pareto-like amplitude distribution: occasional loud snapping whips amidst finer crackle!
+    const heavyTail = Math.pow(Math.max(0.08, rng()), -0.35)
+    const a = Math.min(1.45, heavyTail * 0.34) * env * opts.amp
+    const w = wMin + (wMax - wMin) * Math.pow(rng(), 1.4) * (0.65 + u * 0.85)
+    const sign = rng() < 0.72 ? 1 : -0.85
+    const idx0 = Math.floor(t * sr)
+    const wSamp = Math.max(4, Math.floor(w * sr * 3.4))
+    for (let k = 0; k < wSamp && idx0 + k < temp.length; k++) {
+      const tau = k / sr / w
+      // Sharp asymmetric N-wave micro-shocklet: instant positive rise -> linear fall -> negative rarefaction
+      const shape = (k < 2 ? (k + 1) / 2 : 1) * (1 - tau * 1.15) * Math.exp(-tau * 1.95)
+      temp[idx0 + k] += shape * sign * a
+    }
+    // Density tapers slightly over time as shock expands downrange
+    const localRate = rate * (1.25 - 0.65 * u)
+    const dt = -Math.log(Math.max(1e-5, 1 - rng())) / Math.max(15, localRate)
+    t += dt
+    count++
+  }
+
+  const svf = new SVF()
+  const f0 = opts.fHigh ?? 5800
+  const f1 = opts.fLow ?? 620
+  const sIdx = Math.max(0, Math.floor(startSec * sr))
+  const eIdx = Math.min(n, temp.length)
+  const span = Math.max(1, eIdx - sIdx)
+  for (let i = sIdx; i < eIdx; i++) {
+    const u = (i - sIdx) / span
+    const fc = f0 * Math.pow(f1 / f0, Math.pow(u, 0.75))
+    out[i] += softClip(svf.process(temp[i], fc, 0.68, sr, 'lp'), 1.35) * 0.74
+  }
+}
+
+/**
+ * Physically models an outdoor shooter-perspective stereo firearm recording:
+ * - Centered rock-solid direct shock & chest punch
+ * - Sub-2ms weapon chassis/barrel/shoulder comb reflections (real mic-near-gun realism!)
+ * - Concrete pad ground bounce (~7.8ms)
+ * - Asymmetric L/R Dustfall Range barrier & corrugated shipping container early slaps (15-52ms)
+ * - Right-panned ejection-port / bolt-carrier mechanical layer (`mechMono`, pan +0.18)
+ * - Optional wide lateral muzzle-brake blast wave (`lateralBrake`, L/R decorrelated!)
+ */
+function stereoizeGunshot(
+  dryMono: Float32Array,
+  sr: number,
+  opts: {
+    mechMono?: Float32Array
+    mechPan?: number
+    lateralL?: Float32Array
+    lateralR?: Float32Array
+    tailL?: Float32Array
+    tailR?: Float32Array
+    earlyGain?: number
+    groundGain?: number
+    wallGain?: number
+    width?: number
+  },
+  rng: Rng,
+): [Float32Array, Float32Array] {
+  const n = dryMono.length
+  const L = new Float32Array(n)
+  const R = new Float32Array(n)
+  const earlyG = opts.earlyGain ?? 0.24
+  const groundG = opts.groundGain ?? 0.2
+  const wallG = opts.wallGain ?? 0.22
+  const w = opts.width ?? 1.0
+
+  // Direct center shock + subtle chassis micro-comb (0.38ms L / 0.61ms R) + shoulder bounce (1.6ms / 2.0ms)
+  const dCombL = Math.max(2, Math.floor((0.00038 + rng() * 0.00018) * sr))
+  const dCombR = Math.max(2, Math.floor((0.00062 + rng() * 0.00022) * sr))
+  const dShL = Math.floor((0.00155 + rng() * 0.0003) * sr)
+  const dShR = Math.floor((0.00205 + rng() * 0.00035) * sr)
+  // Concrete shooting deck ground reflection (~7.6ms / ~8.3ms)
+  const dGndL = Math.floor((0.0075 + rng() * 0.0008) * sr)
+  const dGndR = Math.floor((0.0082 + rng() * 0.0008) * sr)
+  // Nearby Dustfall Range concrete barrier & steel shipping container wall reflections
+  const dW1L = Math.floor((0.0175 + rng() * 0.0025) * sr)
+  const dW1R = Math.floor((0.0235 + rng() * 0.003) * sr)
+  const dW2L = Math.floor((0.0385 + rng() * 0.004) * sr)
+  const dW2R = Math.floor((0.0495 + rng() * 0.005) * sr)
+
+  const mechPan = opts.mechPan ?? 0.18
+  const mechGL = Math.sqrt(0.5 * (1 - mechPan))
+  const mechGR = Math.sqrt(0.5 * (1 + mechPan))
+  const mech = opts.mechMono
+  const latL = opts.lateralL
+  const latR = opts.lateralR
+  const tailL = opts.tailL
+  const tailR = opts.tailR
+
+  // 1-pole air/surface absorption states for ground & wall reflections (blazingly fast!)
+  const aGnd = Math.exp((-2 * Math.PI * 3600) / sr)
+  const aW1 = Math.exp((-2 * Math.PI * 2700) / sr)
+  const aW2 = Math.exp((-2 * Math.PI * 1750) / sr)
+  let gLpL = 0
+  let gLpR = 0
+  let w1LpL = 0
+  let w1LpR = 0
+  let w2LpL = 0
+  let w2LpR = 0
+
+  for (let i = 0; i < n; i++) {
+    const x = dryMono[i]
+    const cL = i >= dCombL ? dryMono[i - dCombL] : 0
+    const cR = i >= dCombR ? dryMono[i - dCombR] : 0
+    const sL = i >= dShL ? dryMono[i - dShL] : 0
+    const sR = i >= dShR ? dryMono[i - dShR] : 0
+
+    const rawGL = i >= dGndL ? dryMono[i - dGndL] : 0
+    const rawGR = i >= dGndR ? dryMono[i - dGndR] : 0
+    gLpL = gLpL * aGnd + rawGL * (1 - aGnd)
+    gLpR = gLpR * aGnd + rawGR * (1 - aGnd)
+
+    const rawW1L = i >= dW1L ? dryMono[i - dW1L] : 0
+    const rawW1R = i >= dW1R ? dryMono[i - dW1R] : 0
+    w1LpL = w1LpL * aW1 + rawW1L * (1 - aW1)
+    w1LpR = w1LpR * aW1 + rawW1R * (1 - aW1)
+
+    const rawW2L = i >= dW2L ? dryMono[i - dW2L] : 0
+    const rawW2R = i >= dW2R ? dryMono[i - dW2R] : 0
+    w2LpL = w2LpL * aW2 + rawW2L * (1 - aW2)
+    w2LpR = w2LpR * aW2 + rawW2R * (1 - aW2)
+
+    let l =
+      x +
+      (cL * 0.16 - cR * 0.06 * w + sL * 0.12) * earlyG +
+      gLpL * groundG +
+      (w1LpL * 0.72 + w1LpR * 0.22 * (1 - 0.5 * w)) * wallG +
+      (w2LpL * 0.48 + w2LpR * 0.16) * wallG
+    let r =
+      x +
+      (cR * 0.16 - cL * 0.06 * w + sR * 0.12) * earlyG +
+      gLpR * groundG +
+      (w1LpR * 0.72 + w1LpL * 0.22 * (1 - 0.5 * w)) * wallG +
+      (w2LpR * 0.48 + w2LpL * 0.16) * wallG
+
+    if (mech) {
+      const m = mech[i]
+      l += m * mechGL
+      r += m * mechGR
+    }
+    if (latL && latR) {
+      l += latL[i]
+      r += latR[i]
+    }
+    if (tailL && tailR) {
+      l += tailL[i]
+      r += tailR[i]
+    }
+    L[i] = l
+    R[i] = r
+  }
+  return [L, R]
 }
 
 /** Add a bank of damped physical eigenmodes (used sparingly with short decays so metal never rings like a chime) */
@@ -157,9 +401,10 @@ function addModes(
 }
 
 /**
- * Realistic dry gunmetal / polymer mechanical click-clack primitive:
- * Noise-excited multi-band damped impulse with zero musical chime/bell overhang!
- * Models real steel-on-steel latches, bolts, slides, triggers, and mag catches.
+ * Realistic Hertzian rigid-body gunmetal / polymer / ceramic mechanical impact primitive:
+ * Models real steel-on-steel latches, bolts, slides, pump action locks, triggers & mag catches
+ * using a sub-millisecond Hertzian contact pulse + broadband friction burst + tightly damped
+ * inharmonic rigid-body eigenmodes + optional micro-rebound chatter!
  */
 function addMechClick(
   out: Float32Array,
@@ -173,46 +418,164 @@ function addMechClick(
     amp: number
     thud?: number
     metalness?: number
+    reboundMs?: number
   },
   rng: Rng,
 ) {
-  const startIdx = Math.max(0, Math.floor(opts.startSec * sr))
-  const dur = opts.durSec ?? 0.018
-  const len = Math.max(8, Math.floor(dur * sr))
-  const endIdx = Math.min(out.length, startIdx + len)
-  const svfMid = new SVF()
-  const svfHi = new SVF()
-  const svfBody = new SVF()
-  const bodyHz = opts.bodyHz ?? opts.midHz * 0.36
-  const thud = opts.thud ?? 0.35
-  const metalness = opts.metalness ?? 0.35
+  const strike = (startSec: number, ampScale: number, durScale: number) => {
+    const startIdx = Math.max(0, Math.floor(startSec * sr))
+    const dur = (opts.durSec ?? 0.018) * durScale
+    const len = Math.max(8, Math.floor(dur * sr))
+    const endIdx = Math.min(out.length, startIdx + len)
+    const svfMid = new SVF()
+    const svfHi = new SVF()
+    const svfBody = new SVF()
+    const bodyHz = opts.bodyHz ?? opts.midHz * 0.36
+    const thud = opts.thud ?? 0.35
+    const metalness = opts.metalness ?? 0.35
+    const contactSec = Math.max(0.00008, Math.min(0.00038, dur * 0.018))
+    const amp = opts.amp * ampScale
 
-  for (let i = startIdx; i < endIdx; i++) {
-    const k = i - startIdx
-    const t = k / sr
-    // Ultra-sharp 1-3ms mechanical impact exciter
-    const imp = (k < 4 ? (k + 1) / 4 : 1) * Math.exp(-t * (1 / Math.max(0.0018, dur * 0.22)))
-    const exc = (white(rng) * 0.55 + crackle(rng, 2.2) * 1.45) * imp
-    const mid = svfMid.process(exc, opts.midHz, 1.8 + metalness * 1.6, sr, 'bp')
-    const hi = svfHi.process(exc, opts.hiHz, 1.5 + metalness * 1.4, sr, 'bp')
-    const body = svfBody.process(exc, bodyHz, 0.9, sr, 'lp')
-    const hit = friedlander(t, dur * 0.16, 2.8, 0.0001) * thud
-    out[i] += softClip((mid * 0.85 + hi * 0.72 + body * thud * 0.7 + hit) * opts.amp, 1.4, 0.06)
+    for (let i = startIdx; i < endIdx; i++) {
+      const k = i - startIdx
+      const t = k / sr
+      // Sub-millisecond Hertzian contact pulse (sharp physical collision impulse!)
+      const hertz = t < contactSec ? Math.pow(Math.sin((Math.PI * t) / contactSec), 1.45) * 1.15 : 0
+      const imp = (k < 3 ? (k + 1) / 3 : 1) * Math.exp(-t * (1 / Math.max(0.0014, dur * 0.2)))
+      const exc = (white(rng) * 0.5 + crackle(rng, 2.15) * 1.55) * imp + hertz * 0.72
+      const mid = svfMid.process(exc, opts.midHz, 1.9 + metalness * 1.8, sr, 'bp')
+      const hi = svfHi.process(exc, opts.hiHz, 1.6 + metalness * 1.6, sr, 'bp')
+      const body = svfBody.process(exc, bodyHz, 0.95, sr, 'lp')
+      const hit = friedlander(t, dur * 0.15, 2.75, 0.00008) * thud
+      out[i] += softClip((mid * 0.9 + hi * 0.78 + body * thud * 0.75 + hit + hertz * 0.24) * amp, 1.45, 0.05)
+    }
+
+    // Tightly damped inharmonic steel/alloy rigid-body modes (frequency-dependent internal damping -> ZERO bell!)
+    if (metalness > 0.18) {
+      const mScale = amp * (0.1 + metalness * 0.16)
+      addModes(
+        out,
+        sr,
+        startSec,
+        [
+          [opts.midHz * 0.89, 0.0085 + metalness * 0.008, mScale * 0.82],
+          [opts.midHz * 1.41, 0.0062 + metalness * 0.006, mScale * 0.9],
+          [opts.hiHz * 0.93, 0.0045 + metalness * 0.0045, mScale * 0.76],
+          [opts.hiHz * 1.37, 0.003 + metalness * 0.0028, mScale * 0.52],
+        ],
+        rng,
+        0.035,
+      )
+    }
   }
 
-  // Tiny ultra-short (3-6ms) steel edge ping only when metalness > 0.2
-  if (metalness > 0.2) {
-    addModes(
-      out,
-      sr,
-      opts.startSec,
-      [
-        [opts.midHz * 1.07, 0.0045 + metalness * 0.003, opts.amp * 0.12 * metalness],
-        [opts.hiHz * 0.94, 0.003 + metalness * 0.002, opts.amp * 0.1 * metalness],
-      ],
-      rng,
-      0.04,
-    )
+  strike(opts.startSec, 1, 1)
+  // Authentic steel-on-steel micro-rebound chatter when heavy latches/bolts slam shut!
+  if (opts.reboundMs && opts.reboundMs > 0) {
+    strike(opts.startSec + opts.reboundMs / 1000, 0.36, 0.72)
+  }
+}
+
+/** Realistic tumbling deformed-lead bullet ricochet (aero tumble flutter + jagged Doppler, ZERO cartoon sine pew!) */
+function addRealRicochet(
+  out: Float32Array,
+  sr: number,
+  startSec: number,
+  durSec: number,
+  fStart: number,
+  fEnd: number,
+  amp: number,
+  rng: Rng,
+) {
+  const sIdx = Math.max(0, Math.floor(startSec * sr))
+  const len = Math.max(1, Math.floor(durSec * sr))
+  const eIdx = Math.min(out.length, sIdx + len)
+  const svf1 = new SVF()
+  const svf2 = new SVF()
+  let ph = rng() * Math.PI * 2
+  let ph2 = rng() * Math.PI * 2
+  let tumblePh = rng() * Math.PI * 2
+  const tumbleBase = 62 + rng() * 58
+  for (let i = sIdx; i < eIdx; i++) {
+    const u = (i - sIdx) / len
+    const f = fStart * Math.pow(fEnd / fStart, Math.pow(u, 0.62))
+    const jitter = 1 + (rng() - 0.5) * 0.075
+    ph += (2 * Math.PI * f * jitter) / sr
+    ph2 += (2 * Math.PI * f * 1.47 * jitter) / sr
+    tumblePh += (2 * Math.PI * tumbleBase * (1 - 0.35 * u)) / sr
+    // Deformed bullet tumbling end-over-end creates rapid choppy flutter AM!
+    const flutter = 0.28 + 0.72 * Math.pow(0.5 + 0.5 * Math.sin(tumblePh), 2.1)
+    const env = Math.sin(Math.min(1, u * 9) * (Math.PI / 2)) * Math.pow(1 - u, 1.85)
+    // Rich asymmetric harmonic core + turbulent wake noise (never a clean sci-fi/western sine!)
+    const raw =
+      Math.tanh(Math.sin(ph) * 2.4 + Math.sin(ph2) * 0.9) * 0.52 +
+      white(rng) * 0.38 +
+      crackle(rng, 2.5) * 0.35
+    const y = svf1.process(raw, f, 2.2, sr, 'bp') * 0.72 + svf2.process(raw, f * 1.9, 2.6, sr, 'bp') * 0.35
+    out[i] += y * env * flutter * amp
+  }
+}
+
+/** Realistic brittle cortical bone / cranium fracture cracks (clustered ultra-short dry snaps) */
+function addBoneFracture(
+  out: Float32Array,
+  sr: number,
+  startSec: number,
+  count: number,
+  spreadSec: number,
+  amp: number,
+  rng: Rng,
+) {
+  for (let k = 0; k < count; k++) {
+    const tc = startSec + Math.pow(rng(), 1.35) * spreadSec
+    const sIdx = Math.max(0, Math.floor(tc * sr))
+    const dur = 0.005 + rng() * 0.0085
+    const len = Math.max(8, Math.floor(dur * sr))
+    const eIdx = Math.min(out.length, sIdx + len)
+    const f1 = 1150 + rng() * 1450
+    const f2 = 2650 + rng() * 2400
+    const svf1 = new SVF()
+    const svf2 = new SVF()
+    const a = amp * (0.55 + rng() * 0.65) * (1 - (k / Math.max(1, count)) * 0.35)
+    for (let i = sIdx; i < eIdx; i++) {
+      const t = (i - sIdx) / sr
+      const imp = (i === sIdx ? 1.4 : Math.exp(-t * 520)) * (white(rng) * 0.35 + crackle(rng, 1.95) * 1.8)
+      const y = svf1.process(imp, f1, 2.1, sr, 'bp') * 0.78 + svf2.process(imp, f2, 1.8, sr, 'bp') * 0.62
+      out[i] += softClip(y * a, 1.6, 0.08)
+    }
+  }
+}
+
+/** Realistic organic liquid / arterial splatter via damped micro-cavitation chirps + wet fluid tear */
+function addWetSplatter(
+  out: Float32Array,
+  sr: number,
+  startSec: number,
+  durSec: number,
+  droplets: number,
+  amp: number,
+  rng: Rng,
+) {
+  const n = out.length
+  const svf = new SVF()
+  for (let d = 0; d < droplets; d++) {
+    const td = startSec + Math.pow(rng(), 1.3) * durSec
+    const sIdx = Math.max(0, Math.floor(td * sr))
+    const dropDur = 0.0022 + rng() * 0.0052
+    const len = Math.max(8, Math.floor(dropDur * sr))
+    const eIdx = Math.min(n, sIdx + len)
+    const f0 = 520 + rng() * 2100
+    const sweep = 1.28 + rng() * 0.35
+    const a = amp * (0.1 + rng() * 0.2) * Math.max(0.25, 1 - (td - startSec) / Math.max(0.01, durSec))
+    let ph = rng() * Math.PI * 2
+    for (let i = sIdx; i < eIdx; i++) {
+      const u = (i - sIdx) / len
+      const f = f0 * (1 + (sweep - 1) * u * u)
+      ph += (2 * Math.PI * f) / sr
+      const env = Math.sin(u * Math.PI) * Math.exp(-u * 2.8)
+      const wet = Math.sin(ph) * 0.55 + svf.process(crackle(rng, 2.2) * 1.4, f * 1.15, 2.2, sr, 'bp') * 0.65
+      out[i] += wet * env * a
+    }
   }
 }
 
@@ -284,16 +647,18 @@ function addRailScrape(
   const endIdx = Math.min(out.length, startIdx + len)
   const svf1 = new SVF()
   const svf2 = new SVF()
+  const svfHi = new SVF()
   for (let i = startIdx; i < endIdx; i++) {
     const k = i - startIdx
     const u = k / len
     const t = k / sr
-    const env = Math.sin(u * Math.PI)
-    const mod = 0.58 + 0.42 * Math.sin(2 * Math.PI * toothRateHz * t + rng() * 0.55)
-    const raw = white(rng) * 0.6 + crackle(rng, 2.7) * 0.95
+    const env = Math.sin(Math.pow(u, 0.85) * Math.PI)
+    const mod = 0.52 + 0.48 * Math.sin(2 * Math.PI * toothRateHz * t + rng() * 0.65)
+    const raw = white(rng) * 0.52 + crackle(rng, 2.35) * 1.15
     const y =
-      svf1.process(raw, fLow + (fHigh - fLow) * u, 2.1, sr, 'bp') * 0.62 +
-      svf2.process(raw, fHigh * 1.45, 2.6, sr, 'bp') * 0.38
+      svf1.process(raw, fLow + (fHigh - fLow) * u, 2.2, sr, 'bp') * 0.56 +
+      svf2.process(raw, fHigh * 1.42, 2.8, sr, 'bp') * 0.34 +
+      svfHi.process(raw, Math.min(sr * 0.38, fHigh * 2.2), 2.0, sr, 'bp') * 0.22
     out[i] += y * env * mod * amp
   }
 }
@@ -305,803 +670,859 @@ export function toMonoBuffer(ctx: BaseAudioContext, data: Float32Array): AudioBu
   return buf
 }
 
+/** Wrap a stereo pair into a 2-channel AudioBuffer */
+export function toStereoBuffer(ctx: BaseAudioContext, left: Float32Array, right: Float32Array): AudioBuffer {
+  const len = Math.min(left.length, right.length)
+  const buf = ctx.createBuffer(2, len, ctx.sampleRate)
+  buf.getChannelData(0).set(left.subarray(0, len))
+  buf.getChannelData(1).set(right.subarray(0, len))
+  return buf
+}
+
+/** Convert either mono or stereo synthesized data into an AudioBuffer */
+export function toAudioBuffer(ctx: BaseAudioContext, data: AudioSampleData): AudioBuffer {
+  return data instanceof Float32Array ? toMonoBuffer(ctx, data) : toStereoBuffer(ctx, data[0], data[1])
+}
+
 // ============================================================================
 // 1. TRUE STEREO OUTDOOR DESERT RANGE & CANYON IMPULSE RESPONSE
 // ============================================================================
 
 export function buildDesertRangeIR(ctx: BaseAudioContext): AudioBuffer {
   const sr = ctx.sampleRate
-  const dur = 1.55
+  const dur = 1.85
   const len = Math.floor(sr * dur)
   const buf = ctx.createBuffer(2, len, sr)
   const rng = makeRng(0x51a9c0de)
 
+  // Specular early taps off concrete deck, Jersey barriers, corrugated steel containers & range tower
   const earlyTaps: readonly [number, number, number, number, number][] = [
-    [0.0038, 0.32, 0.31, 9500, 1.4],
-    [0.0175, 0.38, 0.19, 6200, 2.5],
-    [0.0295, 0.18, 0.36, 5400, 3.0],
-    [0.044, 0.27, 0.22, 4800, 3.8],
-    [0.068, 0.22, 0.25, 3900, 5.2],
-    [0.094, 0.19, 0.27, 3400, 6.5],
-    [0.128, 0.23, 0.15, 2900, 8.0],
+    [0.0042, 0.36, 0.34, 9800, 1.1],
+    [0.0155, 0.44, 0.16, 7200, 2.0],
+    [0.0258, 0.15, 0.42, 6500, 2.4],
+    [0.039, 0.32, 0.21, 5600, 3.2],
+    [0.058, 0.19, 0.31, 4700, 4.4],
+    [0.084, 0.28, 0.18, 4000, 5.8],
+    [0.116, 0.17, 0.27, 3400, 7.2],
   ]
 
+  // Sparse, authentic arid desert mesa & rocky canyon slapbacks (alternating L/R across valley!)
   const canyonSlaps: readonly [number, number, number, number, number][] = [
-    [0.182, 0.26, 0.15, 2150, 28],
-    [0.245, 0.14, 0.25, 1820, 36],
-    [0.345, 0.21, 0.16, 1380, 52],
-    [0.485, 0.14, 0.19, 1020, 68],
-    [0.67, 0.13, 0.11, 740, 92],
-    [0.92, 0.085, 0.095, 520, 125],
+    [0.162, 0.36, 0.12, 2650, 22],
+    [0.224, 0.11, 0.34, 2250, 30],
+    [0.318, 0.28, 0.13, 1750, 44],
+    [0.438, 0.12, 0.26, 1320, 58],
+    [0.585, 0.21, 0.11, 980, 76],
+    [0.765, 0.1, 0.18, 720, 96],
+    [0.985, 0.13, 0.09, 520, 124],
+    [1.26, 0.07, 0.1, 380, 155],
   ]
 
   for (let ch = 0; ch < 2; ch++) {
     const d = buf.getChannelData(ch)
     const lp = new SVF()
     const hp = new SVF()
+    // Sparse rocky-terrain diffuse scatter (lighter than an indoor hall so desert air stays dry & crisp!)
     for (let i = 0; i < len; i++) {
       const t = i / sr
-      const attack = t < 0.014 ? t / 0.014 : 1
-      const env = attack * (0.68 * Math.exp(-t * 3.4) + 0.32 * Math.exp(-t * 1.85))
-      const fc = Math.max(320, 4800 * Math.exp(-t * 2.15))
-      const raw = white(rng) * 0.78 + crackle(rng, 2.9) * 0.42
-      const filtered = lp.process(raw, fc, 0.65, sr, 'lp')
-      d[i] = hp.process(filtered, 115, 0.7, sr, 'hp') * env * 0.2
+      const attack = t < 0.012 ? t / 0.012 : 1
+      const env = attack * (0.58 * Math.exp(-t * 3.8) + 0.42 * Math.exp(-t * 1.65))
+      const fc = Math.max(290, 5400 * Math.exp(-t * 1.95))
+      const raw = white(rng) * 0.62 + crackle(rng, 2.65) * 0.62
+      const filtered = lp.process(raw, fc, 0.68, sr, 'lp')
+      d[i] = hp.process(filtered, 145, 0.72, sr, 'hp') * env * 0.14
     }
 
     for (const [delaySec, gL, gR, fc, widthMs] of earlyTaps) {
       const g = ch === 0 ? gL : gR
-      const start = Math.floor((delaySec + (ch === 1 ? 0.00045 : 0)) * sr)
-      const wLen = Math.max(8, Math.floor((widthMs / 1000) * sr))
+      const start = Math.floor((delaySec + (ch === 1 ? 0.00055 : 0)) * sr)
+      const wLen = Math.max(6, Math.floor((widthMs / 1000) * sr))
       const tapFilter = new SVF()
       for (let k = 0; k < wLen && start + k < len; k++) {
         const u = k / wLen
-        const e = (k < 4 ? k / 4 : 1) * Math.exp(-u * 4.2)
-        const s = tapFilter.process(white(rng) * 0.8 + crackle(rng, 2.6) * 0.5, fc, 0.75, sr, 'lp')
-        d[start + k] += s * e * g * 0.75
+        // Specular hard-surface leading impulse + short textured scatter
+        const spec = k === 0 ? 1.8 : k === 1 ? -0.9 : 0
+        const e = (k < 3 ? (k + 1) / 3 : 1) * Math.exp(-u * 4.8)
+        const raw = spec + (white(rng) * 0.65 + crackle(rng, 2.3) * 0.7) * e
+        const s = tapFilter.process(raw, fc, 0.72, sr, 'lp')
+        d[start + k] += s * g * 0.85
       }
     }
 
     for (const [delaySec, gL, gR, fc, widthMs] of canyonSlaps) {
       const g = ch === 0 ? gL : gR
-      const start = Math.floor((delaySec + (ch === 1 ? 0.004 : 0)) * sr)
+      const start = Math.floor((delaySec + (ch === 1 ? 0.006 : 0)) * sr)
       const wLen = Math.max(24, Math.floor((widthMs / 1000) * sr))
-      const tapFilter = new SVF()
+      const tapLp = new SVF()
+      const tapHp = new SVF()
       for (let k = 0; k < wLen && start + k < len; k++) {
         const u = k / wLen
-        const e = Math.sin(u * Math.PI) * Math.exp(-u * 1.4)
-        const s = tapFilter.process(white(rng) * 0.65 + crackle(rng, 2.8) * 0.75, fc, 0.7, sr, 'lp')
-        d[start + k] += s * e * g * 0.42
+        // Steep cliff-face onset + rocky scatter decay
+        const e = Math.pow(Math.sin(Math.pow(u, 0.65) * Math.PI), 0.9) * Math.exp(-u * 1.15)
+        const s = tapLp.process(white(rng) * 0.5 + crackle(rng, 2.55) * 0.95, fc, 0.7, sr, 'lp')
+        d[start + k] += tapHp.process(s, 140, 0.7, sr, 'hp') * e * g * 0.56
       }
     }
 
     let rms = 0
     for (let i = 0; i < len; i++) rms += d[i] * d[i]
     rms = Math.sqrt(rms / len)
-    const norm = rms > 1e-6 ? 0.065 / rms : 1
+    const norm = rms > 1e-6 ? 0.072 / rms : 1
     for (let i = 0; i < len; i++) d[i] *= norm
   }
   return buf
 }
 
 // ============================================================================
-// 2. REALISTIC FIREARM SYNTHESIS (MULTI-LAYER PHYSICAL MODELING)
+// 2. REALISTIC FIREARM SYNTHESIS (MULTI-LAYER TRUE-STEREO PHYSICAL MODELING)
 // ============================================================================
 
-/** VX-07 — 5.56x45mm NATO Carbine (M4A1 / MK18): fierce supersonic crack + woody chest bark + dry AR bolt cycle */
-export function synthVX07(sr: number, variant: number): Float32Array {
+/** VX-07 — 5.56x45mm NATO Carbine (M4A1 / MK18): fierce supersonic crack + woody chest bark + dry AR bolt cycle + stereo desert rip */
+export function synthVX07(sr: number, variant: number): StereoData {
   const rng = makeRng(0x1055600 + variant * 7919)
-  const len = Math.floor(sr * 0.48)
-  const out = new Float32Array(len)
-  const jit = 0.97 + rng() * 0.06
+  const len = Math.floor(sr * 0.56)
+  const dry = new Float32Array(len)
+  const mech = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+  const jit = 0.965 + rng() * 0.07
 
   const svfCrack = new SVF()
+  const svfAirSnap = new SVF()
   const svfBark = new SVF()
   const svfBody = new SVF()
-  const svfSub = new SVF()
-  for (let i = 0; i < Math.floor(sr * 0.14); i++) {
+  const svfChest = new SVF()
+  const dryLen = Math.floor(sr * 0.16)
+  for (let i = 0; i < dryLen; i++) {
     const t = i / sr
-    // Sharp asymmetric supersonic N-wave overpressure shock
-    const shock = friedlander(t, 0.0032 * jit, 2.05, 0.00008)
-    const punch = friedlander(t - 0.0007, 0.0115 * jit, 2.6, 0.00035)
-    const subNoise = svfSub.process(white(rng), 175 * jit, 0.7, sr, 'lp') * Math.exp(-t * 34)
+    // 1. Sub-millisecond supersonic muzzle shock front (Friedlander N-wave) — ZERO drum sine!
+    const shock = friedlander(t, 0.0024 * jit, 2.0, 0.00005)
+    const punch = friedlander(t - 0.0005, 0.011 * jit, 2.45, 0.00022)
+    // 2. Broadband turbulent sternum punch (85-230 Hz air overpressure)
+    const subNoise =
+      svfChest.process(white(rng) * 0.78 + crackle(rng, 2.3) * 0.65, 205 * jit, 0.75, sr, 'lp') *
+      (t < 0.0008 ? t / 0.0008 : 1) *
+      Math.exp(-t * 28)
 
-    // Supersonic muzzle crack (1.8 - 7.5 kHz ripping snap)
-    const snapEnv = (t < 0.0002 ? t / 0.0002 : 1) * Math.exp(-t * 140)
+    // 3. Blinding supersonic air-splitting crack (2.0 - 12 kHz — fierce outdoor 5.56mm snap!)
+    const snapEnv = (t < 0.00014 ? t / 0.00014 : 1) * Math.exp(-t * 105)
     const snap = svfCrack.process(
-      white(rng) * 0.4 + crackle(rng, 2.45) * 1.45,
-      (4300 - 2400 * Math.min(1, t * 48)) * jit,
-      0.72,
+      white(rng) * 0.34 + crackle(rng, 2.1) * 1.75,
+      (5400 - 2900 * Math.min(1, t * 42)) * jit,
+      0.68,
       sr,
       'bp',
     )
+    const airWhip =
+      svfAirSnap.process(crackle(rng, 2.0) * 1.9 + white(rng) * 0.28, 7200 * jit, 0.8, sr, 'hp') *
+      Math.exp(-t * 145)
 
-    // Ferocious 5.56mm upper-mid chamber/barrel bark (550 - 1500 Hz)
-    const barkEnv = (t < 0.0009 ? t / 0.0009 : 1) * Math.exp(-t * 44)
+    // 4. Ferocious 5.56mm short-barrel chamber bark (580 - 1950 Hz woody-sharp roar)
+    const barkEnv = (t < 0.0007 ? t / 0.0007 : 1) * Math.exp(-t * 34)
     const bark = svfBark.process(
-      white(rng) * 0.5 + crackle(rng, 2.8) * 1.25,
-      (1250 * Math.exp(-t * 14) + 520) * jit,
-      0.85,
+      white(rng) * 0.48 + crackle(rng, 2.45) * 1.48,
+      (1680 * Math.exp(-t * 14) + 580) * jit,
+      0.82,
       sr,
       'bp',
     )
 
-    // Dense turbulent gas jet body
-    const bodyEnv = (t < 0.0012 ? t / 0.0012 : 1) * Math.exp(-t * 26)
+    // 5. Dense turbulent supersonic propellant gas jet
+    const bodyEnv = (t < 0.001 ? t / 0.001 : 1) * Math.exp(-t * 21)
     const body = svfBody.process(
-      white(rng) * 0.55 + crackle(rng, 3.0) * 1.15,
-      (2350 * Math.exp(-t * 17) + 250) * jit,
+      white(rng) * 0.52 + crackle(rng, 2.75) * 1.3,
+      (3100 * Math.exp(-t * 13.5) + 280) * jit,
       0.65,
       sr,
       'lp',
     )
 
-    const dry =
-      shock * 1.15 +
-      punch * 0.78 +
-      subNoise * 0.46 +
-      snap * snapEnv * 1.65 +
-      bark * barkEnv * 1.05 +
-      body * bodyEnv * 0.9
-    out[i] += softClip(dry, 1.72, 0.14)
+    const mix =
+      shock * 1.32 +
+      punch * 1.05 +
+      subNoise * 0.88 +
+      snap * snapEnv * 2.4 +
+      airWhip * 1.28 +
+      bark * barkEnv * 1.55 +
+      body * bodyEnv * 1.12
+    dry[i] += softClip(mix, 1.9, 0.14)
   }
 
-  // Downrange ballistic flight rip & immediate desert range wall slapback
-  addNoiseBurst(
-    out,
+  // Authentic Poisson supersonic micro-N-wave propellant crackle on the muzzle blast itself
+  addSupersonicCrackle(
+    dry,
     sr,
     {
-      startSec: 0.014,
-      durSec: 0.25,
-      f0: 3300 * jit,
-      f1: 380,
-      q: 0.65,
-      mode: 'bp',
-      amp: 0.36,
-      attackSec: 0.003,
-      decayPow: 2.25,
-      crackleMix: 0.6,
-      cracklePow: 3.0,
-      drive: 1.25,
-    },
-    rng,
-  )
-  addNoiseBurst(
-    out,
-    sr,
-    {
-      startSec: 0.042,
-      durSec: 0.32,
-      f0: 1950 * jit,
-      f1: 260,
-      q: 0.6,
-      mode: 'lp',
-      amp: 0.23,
-      attackSec: 0.008,
-      decayPow: 2.45,
-      crackleMix: 0.46,
-      cracklePow: 3.0,
+      startSec: 0.0018,
+      durSec: 0.09,
+      rateHz: 780,
+      amp: 0.55,
+      widthMsMin: 0.07,
+      widthMsMax: 0.3,
+      decayPow: 2.1,
+      fHigh: 7800,
+      fLow: 1050,
     },
     rng,
   )
 
-  // Dry steel AR-15 bolt carrier cycle (rearward at 11ms, forward chamber lock at 46ms) + faint spring vibration
-  addMechClick(
-    out,
+  // True stereo downrange supersonic flight crackle & arid desert range reflections
+  addSupersonicCrackle(
+    tailL,
     sr,
-    { startSec: 0.011, midHz: 2250, hiHz: 5100, durSec: 0.014, amp: 0.2, thud: 0.2, metalness: 0.45 },
+    {
+      startSec: 0.016,
+      durSec: 0.38,
+      rateHz: 420,
+      amp: 0.36,
+      widthMsMin: 0.12,
+      widthMsMax: 0.52,
+      decayPow: 2.0,
+      fHigh: 5200,
+      fLow: 520,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    tailR,
+    sr,
+    {
+      startSec: 0.019,
+      durSec: 0.4,
+      rateHz: 400,
+      amp: 0.36,
+      widthMsMin: 0.12,
+      widthMsMax: 0.54,
+      decayPow: 2.0,
+      fHigh: 5000,
+      fLow: 500,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailL,
+    sr,
+    {
+      startSec: 0.02,
+      durSec: 0.36,
+      f0: 3100 * jit,
+      f1: 310,
+      q: 0.62,
+      mode: 'lp',
+      amp: 0.28,
+      attackSec: 0.005,
+      decayPow: 2.2,
+      crackleMix: 0.54,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    {
+      startSec: 0.024,
+      durSec: 0.38,
+      f0: 2950 * jit,
+      f1: 295,
+      q: 0.62,
+      mode: 'lp',
+      amp: 0.28,
+      attackSec: 0.006,
+      decayPow: 2.2,
+      crackleMix: 0.54,
+    },
+    rng,
+  )
+
+  // Crisp steel AR-15 bolt carrier cycle (panned right +0.18 at ejection port!) + subtle buffer spring
+  addMechClick(
+    mech,
+    sr,
+    {
+      startSec: 0.01,
+      bodyHz: 460,
+      midHz: 2350,
+      hiHz: 5600,
+      durSec: 0.015,
+      amp: 0.36,
+      thud: 0.26,
+      metalness: 0.54,
+      reboundMs: 2.8,
+    },
     rng,
   )
   addMechClick(
-    out,
+    mech,
     sr,
-    { startSec: 0.046, midHz: 2580, hiHz: 5600, durSec: 0.015, amp: 0.18, thud: 0.22, metalness: 0.45 },
+    {
+      startSec: 0.044,
+      bodyHz: 520,
+      midHz: 2680,
+      hiHz: 6200,
+      durSec: 0.016,
+      amp: 0.34,
+      thud: 0.28,
+      metalness: 0.56,
+      reboundMs: 3.4,
+    },
     rng,
   )
   addModes(
-    out,
+    mech,
     sr,
     0.014,
     [
-      [430, 0.042, 0.022],
-      [880, 0.032, 0.016],
+      [418 * jit, 0.036, 0.034],
+      [856 * jit, 0.026, 0.024],
     ],
     rng,
-    0.03,
+    0.025,
   )
 
-  return finalizeMono(out, sr, 0.94, 18)
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    {
+      mechMono: mech,
+      mechPan: 0.18,
+      tailL,
+      tailR,
+      earlyGain: 0.28,
+      groundGain: 0.22,
+      wallGain: 0.24,
+      width: 1.0,
+    },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.52)
+    R[i] = softClip(R[i], 1.52)
+  }
+  return finalizeStereo(L, R, sr, 0.97, 22)
 }
 
-/** K-50 Kodiak — .50 BMG Anti-Materiel Rifle (Barrett M82/M107): seismic shock cannon + violent muzzle brake + heavy bolt */
-export function synthK50(sr: number, variant: number): Float32Array {
+/** K-50 Kodiak — .50 BMG Anti-Materiel Rifle (Barrett M82/M107): ear-splitting brake crack + seismic broadband shock + canyon thunder */
+export function synthK50(sr: number, variant: number): StereoData {
   const rng = makeRng(0x50b0000 + variant * 6133)
-  const len = Math.floor(sr * 1.18)
-  const out = new Float32Array(len)
-  const jit = 0.97 + rng() * 0.06
+  const len = Math.floor(sr * 1.42)
+  const dry = new Float32Array(len)
+  const mech = new Float32Array(len)
+  const latL = new Float32Array(len)
+  const latR = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+  const jit = 0.965 + rng() * 0.07
 
   const svfCrack = new SVF()
+  const svfAirWhip = new SVF()
+  const svfBark = new SVF()
   const svfBrake = new SVF()
   const svfSub = new SVF()
-  for (let i = 0; i < Math.floor(sr * 0.36); i++) {
+  const dryLen = Math.floor(sr * 0.42)
+  for (let i = 0; i < dryLen; i++) {
     const t = i / sr
-    // Colossal low-mid + supersonic Friedlander blast shockwave
-    const shockHi = friedlander(t, 0.0058 * jit, 1.85, 0.00009)
-    const shockSub = friedlander(t - 0.001, 0.03 * jit, 2.05, 0.0007)
-    // Earth-shaking sternum sub-bass pressure (32 - 115 Hz)
-    const subBoom =
-      svfSub.process(white(rng) * 0.8 + crackle(rng, 2.35) * 0.65, 108 * jit, 0.85, sr, 'lp') *
-      (t < 0.002 ? t / 0.002 : 1) *
-      Math.exp(-t * 9.5)
-    // Violent dry supersonic muzzle-brake blast crack
-    const snapEnv = (t < 0.00022 ? t / 0.00022 : 1) * Math.exp(-t * 58)
+    // 1. Blistering high-pressure Friedlander shock front + massive broadband low-end overpressure (ZERO 808 sine!)
+    const shockHi = friedlander(t, 0.0036 * jit, 1.85, 0.00005)
+    const shockSub = friedlander(t - 0.0008, 0.027 * jit, 1.95, 0.00045)
+    const subNoise =
+      svfSub.process(white(rng) * 0.8 + crackle(rng, 2.25) * 0.72, 125 * jit, 0.8, sr, 'lp') *
+      (t < 0.0018 ? t / 0.0018 : 1) *
+      Math.exp(-t * 8.6)
+
+    // 2. EAR-SPLITTING supersonic muzzle-brake CRACK (2.0 - 12 kHz — tears the desert air open!)
+    const snapEnv = (t < 0.00016 ? t / 0.00016 : 1) * Math.exp(-t * 42)
     const snap = svfCrack.process(
-      white(rng) * 0.35 + crackle(rng, 2.3) * 1.65,
-      (3600 * Math.exp(-t * 20) + 480) * jit,
+      white(rng) * 0.3 + crackle(rng, 2.05) * 1.85,
+      (5600 * Math.exp(-t * 14) + 1050) * jit,
       0.66,
       sr,
       'bp',
     )
-    // Thunderous dual-baffle lateral muzzle-brake roar
-    const brakeEnv = (t < 0.002 ? t / 0.002 : 1) * Math.exp(-t * 10.5)
+    const airWhip =
+      svfAirWhip.process(crackle(rng, 1.95) * 1.95 + white(rng) * 0.25, 6800 * jit, 0.8, sr, 'hp') *
+      Math.exp(-t * 72)
+
+    // 3. Violent high-pressure .50 cannon bark (420 - 2100 Hz)
+    const barkEnv = (t < 0.0009 ? t / 0.0009 : 1) * Math.exp(-t * 16.5)
+    const bark = svfBark.process(
+      white(rng) * 0.46 + crackle(rng, 2.45) * 1.5,
+      (1850 * Math.exp(-t * 9.5) + 460) * jit,
+      0.76,
+      sr,
+      'bp',
+    )
+
+    // 4. Thunderous propellant exhaust roar
+    const brakeEnv = (t < 0.0016 ? t / 0.0016 : 1) * Math.exp(-t * 9.0)
     const brake = svfBrake.process(
-      white(rng) * 0.48 + crackle(rng, 2.85) * 1.4,
-      (2850 * Math.exp(-t * 8.2) + 135) * jit,
+      white(rng) * 0.48 + crackle(rng, 2.7) * 1.4,
+      (3400 * Math.exp(-t * 7.2) + 160) * jit,
       0.62,
       sr,
       'lp',
     )
 
-    const dry =
-      shockHi * 1.28 + shockSub * 1.15 + subBoom * 1.08 + snap * snapEnv * 1.7 + brake * brakeEnv * 1.18
-    out[i] += softClip(dry, 2.05, 0.16)
+    const mix =
+      shockHi * 1.35 +
+      shockSub * 1.15 +
+      subNoise * 1.05 +
+      snap * snapEnv * 2.55 +
+      airWhip * 1.45 +
+      bark * barkEnv * 1.55 +
+      brake * brakeEnv * 1.15
+    dry[i] += softClip(mix, 1.95, 0.16)
   }
 
-  // Rolling desert canyon crackle & supersonic .50 slug flight thunder (32 ms - 1.15 s)
-  addNoiseBurst(
-    out,
+  // Wide stereo dual-baffle lateral muzzle brake blast wave (slams left & right ears simultaneously!)
+  addSupersonicCrackle(
+    latL,
     sr,
     {
-      startSec: 0.032,
-      durSec: 0.58,
-      f0: 2700 * jit,
-      f1: 165,
-      q: 0.58,
-      mode: 'lp',
-      amp: 0.55,
-      attackSec: 0.006,
-      decayPow: 1.9,
-      crackleMix: 0.68,
-      cracklePow: 3.0,
-      drive: 1.4,
+      startSec: 0.001,
+      durSec: 0.16,
+      rateHz: 700,
+      amp: 0.65,
+      widthMsMin: 0.08,
+      widthMsMax: 0.4,
+      decayPow: 1.85,
+      fHigh: 8800,
+      fLow: 920,
     },
     rng,
   )
-  addNoiseBurst(
-    out,
+  addSupersonicCrackle(
+    latR,
     sr,
     {
-      startSec: 0.16,
+      startSec: 0.0014,
+      durSec: 0.16,
+      rateHz: 700,
+      amp: 0.65,
+      widthMsMin: 0.08,
+      widthMsMax: 0.4,
+      decayPow: 1.85,
+      fHigh: 8600,
+      fLow: 900,
+    },
+    rng,
+  )
+
+  // Colossal stereo rolling supersonic .50 slug desert canyon crackle & thunder (25ms - 1.35s)
+  addSupersonicCrackle(
+    tailL,
+    sr,
+    {
+      startSec: 0.025,
       durSec: 0.96,
-      f0: 1180 * jit,
-      f1: 88,
-      q: 0.65,
+      rateHz: 440,
+      amp: 0.54,
+      widthMsMin: 0.14,
+      widthMsMax: 0.72,
+      decayPow: 1.8,
+      fHigh: 5400,
+      fLow: 240,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    tailR,
+    sr,
+    {
+      startSec: 0.03,
+      durSec: 0.98,
+      rateHz: 430,
+      amp: 0.54,
+      widthMsMin: 0.14,
+      widthMsMax: 0.74,
+      decayPow: 1.8,
+      fHigh: 5200,
+      fLow: 230,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailL,
+    sr,
+    {
+      startSec: 0.038,
+      durSec: 1.18,
+      f0: 2550 * jit,
+      f1: 92,
+      q: 0.6,
       mode: 'lp',
-      amp: 0.36,
-      attackSec: 0.035,
-      decayPow: 2.15,
-      crackleMix: 0.55,
-      cracklePow: 3.0,
+      amp: 0.46,
+      attackSec: 0.01,
+      decayPow: 1.9,
+      crackleMix: 0.6,
+      drive: 1.3,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    {
+      startSec: 0.046,
+      durSec: 1.22,
+      f0: 2400 * jit,
+      f1: 88,
+      q: 0.6,
+      mode: 'lp',
+      amp: 0.46,
+      attackSec: 0.012,
+      decayPow: 1.9,
+      crackleMix: 0.6,
+      drive: 1.3,
     },
     rng,
   )
 
-  // Heavy dry Barrett recoiling barrel & steel bolt mass (zero bell overhang!)
+  // Heavy Barrett M82 recoiling barrel & steel bolt mass (right-of-center)
   addMechClick(
-    out,
+    mech,
     sr,
     {
-      startSec: 0.058,
-      bodyHz: 320,
+      startSec: 0.056,
+      bodyHz: 290,
       midHz: 1180,
-      hiHz: 2950,
-      durSec: 0.024,
-      amp: 0.24,
-      thud: 0.45,
-      metalness: 0.35,
+      hiHz: 3200,
+      durSec: 0.026,
+      amp: 0.34,
+      thud: 0.52,
+      metalness: 0.46,
+      reboundMs: 4.2,
     },
     rng,
   )
   addMechClick(
-    out,
+    mech,
     sr,
     {
-      startSec: 0.135,
-      bodyHz: 380,
+      startSec: 0.138,
+      bodyHz: 340,
       midHz: 1420,
-      hiHz: 3400,
-      durSec: 0.022,
-      amp: 0.2,
-      thud: 0.4,
-      metalness: 0.35,
+      hiHz: 3650,
+      durSec: 0.024,
+      amp: 0.3,
+      thud: 0.46,
+      metalness: 0.46,
+      reboundMs: 3.8,
     },
     rng,
   )
 
-  return finalizeMono(out, sr, 0.96, 35)
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    {
+      mechMono: mech,
+      mechPan: 0.16,
+      lateralL: latL,
+      lateralR: latR,
+      tailL,
+      tailR,
+      earlyGain: 0.32,
+      groundGain: 0.25,
+      wallGain: 0.28,
+      width: 1.15,
+    },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.25)
+    R[i] = softClip(R[i], 1.25)
+  }
+  return finalizeStereo(L, R, sr, 0.97, 45)
 }
 
-/** SG-12 Shredder — 12-Gauge Combat Shotgun: wide 18.5mm bore deep chest cannon + gritty buckshot blast */
-export function synthSG12Shot(sr: number, variant: number): Float32Array {
+/** SG-12 Shredder — 12-Gauge Combat Shotgun: wide 18.5mm bore cannon BOOM + fierce powder crack + stereo range roar */
+export function synthSG12Shot(sr: number, variant: number): StereoData {
   const rng = makeRng(0x129a000 + variant * 5381)
-  const len = Math.floor(sr * 0.74)
-  const out = new Float32Array(len)
+  const len = Math.floor(sr * 0.86)
+  const dry = new Float32Array(len)
+  const mech = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
   const jit = 0.96 + rng() * 0.08
 
   const svfLow = new SVF()
   const svfBore = new SVF()
   const svfMid = new SVF()
   const svfCrack = new SVF()
-  for (let i = 0; i < Math.floor(sr * 0.28); i++) {
+  const svfAir = new SVF()
+  const dryLen = Math.floor(sr * 0.32)
+  for (let i = 0; i < dryLen; i++) {
     const t = i / sr
-    // Massive wide-bore low-pressure booming chest cannon (deep 45-180 Hz + hollow 320-650 Hz barrel punch!)
-    const boreWave = friedlander(t, 0.022 * jit, 1.9, 0.00025)
-    const snapWave = friedlander(t, 0.0045 * jit, 2.2, 0.0001)
+    // 1. Wide 18.5mm bore booming low-pressure shockwave + crisp muzzle ignition snap (ZERO 808 sine!)
+    const boreWave = friedlander(t, 0.02 * jit, 1.85, 0.00016)
+    const snapWave = friedlander(t, 0.0032 * jit, 2.05, 0.00005)
     const lowBoom =
-      svfLow.process(white(rng) * 0.78 + crackle(rng, 2.4) * 0.68, 165 * jit, 0.85, sr, 'lp') *
-      (t < 0.0018 ? t / 0.0018 : 1) *
-      Math.exp(-t * 13)
+      svfLow.process(white(rng) * 0.8 + crackle(rng, 2.3) * 0.72, 165 * jit, 0.82, sr, 'lp') *
+      (t < 0.0014 ? t / 0.0014 : 1) *
+      Math.exp(-t * 12.2)
+    // 2. Signature cavernous 12-gauge tubular barrel bark (210 - 720 Hz)
     const hollowBore =
       svfBore.process(
-        white(rng) * 0.6 + crackle(rng, 2.7) * 1.1,
-        (540 * Math.exp(-t * 9) + 240) * jit,
+        white(rng) * 0.56 + crackle(rng, 2.6) * 1.25,
+        (660 * Math.exp(-t * 9.2) + 235) * jit,
         0.9,
         sr,
         'bp',
       ) *
-      (t < 0.0014 ? t / 0.0014 : 1) *
-      Math.exp(-t * 18)
+      (t < 0.0011 ? t / 0.0011 : 1) *
+      Math.exp(-t * 16)
+    // 3. Fierce wide-open smokeless powder CRACK (1.8 - 10 kHz!)
+    const hiSnap =
+      svfCrack.process(
+        white(rng) * 0.32 + crackle(rng, 2.1) * 1.8,
+        (4800 * Math.exp(-t * 16) + 960) * jit,
+        0.66,
+        sr,
+        'bp',
+      ) * Math.exp(-t * 52)
+    const airCrack =
+      svfAir.process(crackle(rng, 2.0) * 1.85 + white(rng) * 0.25, 6400 * jit, 0.82, sr, 'hp') *
+      Math.exp(-t * 84)
+    // 4. Dense roaring buckshot propellant jet
     const midRoar =
       svfMid.process(
-        white(rng) * 0.5 + crackle(rng, 2.8) * 1.3,
-        (2050 * Math.exp(-t * 10.5) + 190) * jit,
-        0.65,
+        white(rng) * 0.48 + crackle(rng, 2.65) * 1.38,
+        (2750 * Math.exp(-t * 9.5) + 195) * jit,
+        0.64,
         sr,
         'lp',
       ) *
-      (t < 0.001 ? t / 0.001 : 1) *
-      Math.exp(-t * 14.5)
-    const hiSnap =
-      svfCrack.process(white(rng) * 0.42 + crackle(rng, 2.45) * 1.45, 2850 * jit, 0.7, sr, 'bp') *
-      Math.exp(-t * 78)
+      (t < 0.0009 ? t / 0.0009 : 1) *
+      Math.exp(-t * 13)
 
-    const dry =
-      boreWave * 1.35 + snapWave * 0.82 + lowBoom * 1.28 + hollowBore * 0.95 + midRoar * 1.05 + hiSnap * 1.2
-    out[i] += softClip(dry, 1.9, 0.18)
+    const mix =
+      boreWave * 1.48 +
+      snapWave * 1.18 +
+      lowBoom * 1.52 +
+      hollowBore * 1.32 +
+      midRoar * 1.16 +
+      hiSnap * 2.38 +
+      airCrack * 1.25
+    dry[i] += softClip(mix, 1.95, 0.16)
   }
 
-  // Thick booming outdoor range echo
-  addNoiseBurst(
-    out,
+  // Coarse gritty buckshot powder blast crackle
+  addSupersonicCrackle(
+    dry,
     sr,
     {
-      startSec: 0.028,
-      durSec: 0.6,
-      f0: 1650 * jit,
-      f1: 105,
+      startSec: 0.0014,
+      durSec: 0.115,
+      rateHz: 640,
+      amp: 0.52,
+      widthMsMin: 0.1,
+      widthMsMax: 0.44,
+      decayPow: 1.9,
+      fHigh: 6800,
+      fLow: 560,
+    },
+    rng,
+  )
+
+  // Heavy booming stereo outdoor range echo & buckshot air rip
+  addSupersonicCrackle(
+    tailL,
+    sr,
+    {
+      startSec: 0.022,
+      durSec: 0.56,
+      rateHz: 340,
+      amp: 0.4,
+      widthMsMin: 0.16,
+      widthMsMax: 0.68,
+      decayPow: 1.95,
+      fHigh: 3600,
+      fLow: 250,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    tailR,
+    sr,
+    {
+      startSec: 0.027,
+      durSec: 0.58,
+      rateHz: 330,
+      amp: 0.4,
+      widthMsMin: 0.16,
+      widthMsMax: 0.7,
+      decayPow: 1.95,
+      fHigh: 3450,
+      fLow: 240,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailL,
+    sr,
+    {
+      startSec: 0.025,
+      durSec: 0.66,
+      f0: 2150 * jit,
+      f1: 115,
       q: 0.62,
       mode: 'lp',
-      amp: 0.48,
+      amp: 0.44,
       attackSec: 0.007,
-      decayPow: 2.1,
+      decayPow: 2.0,
       crackleMix: 0.54,
-      cracklePow: 3.0,
+      drive: 1.25,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    {
+      startSec: 0.031,
+      durSec: 0.68,
+      f0: 2050 * jit,
+      f1: 110,
+      q: 0.62,
+      mode: 'lp',
+      amp: 0.44,
+      attackSec: 0.008,
+      decayPow: 2.0,
+      crackleMix: 0.54,
       drive: 1.25,
     },
     rng,
   )
 
-  // Dry shotgun action-bar release clack
+  // Dry shotgun steel action-bar unlock clack
   addMechClick(
-    out,
+    mech,
     sr,
     {
       startSec: 0.015,
-      bodyHz: 420,
-      midHz: 1580,
-      hiHz: 3650,
+      bodyHz: 400,
+      midHz: 1620,
+      hiHz: 3950,
       durSec: 0.018,
-      amp: 0.2,
-      thud: 0.35,
-      metalness: 0.35,
+      amp: 0.3,
+      thud: 0.36,
+      metalness: 0.45,
+      reboundMs: 3.0,
     },
     rng,
   )
 
-  return finalizeMono(out, sr, 0.95, 25)
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    {
+      mechMono: mech,
+      mechPan: 0.16,
+      tailL,
+      tailR,
+      earlyGain: 0.3,
+      groundGain: 0.24,
+      wallGain: 0.26,
+      width: 1.05,
+    },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.5)
+    R[i] = softClip(R[i], 1.5)
+  }
+  return finalizeStereo(L, R, sr, 0.97, 32)
 }
 
-/** SG-12 Authentic Dry Gunmetal Pump-Action Slide Rack (`CHK-CHACK!`) — ZERO bell tones! */
+/** SG-12 Iconic Remington 870 / Mossberg 590 Steel Pump-Action Slide Rack (`CHK-CHACK!`) */
 export function synthSG12Pump(sr: number, variant: number): Float32Array {
   const rng = makeRng(0x129a999 + variant * 3571)
   const len = Math.floor(sr * 0.34)
   const out = new Float32Array(len)
+  const jit = 0.97 + rng() * 0.06
 
-  // Backstroke (0.00 - 0.10 s): dry action-bar release + twin steel rails grinding back + hull pop + rear stop
+  // BACKSTROKE (0.00 - 0.105s): action-bar unlock -> twin solid steel bars grinding back -> hollow shell pop -> heavy steel rear stop!
   addMechClick(
     out,
     sr,
     {
       startSec: 0.002,
-      bodyHz: 520,
-      midHz: 1750,
-      hiHz: 4100,
-      durSec: 0.015,
-      amp: 0.36,
-      thud: 0.3,
-      metalness: 0.32,
-    },
-    rng,
-  )
-  addRailScrape(out, sr, 0.008, 0.082, 1150, 3200, 0.46, 175, rng)
-  // Hollow polymer hull eject pop (~66ms) + steel rear travel stop (~88ms)
-  addMechClick(
-    out,
-    sr,
-    {
-      startSec: 0.066,
-      bodyHz: 680,
-      midHz: 1950,
-      hiHz: 4400,
+      bodyHz: 460 * jit,
+      midHz: 1820 * jit,
+      hiHz: 4450 * jit,
       durSec: 0.014,
-      amp: 0.28,
-      thud: 0.25,
-      metalness: 0.2,
+      amp: 0.52,
+      thud: 0.34,
+      metalness: 0.48,
     },
     rng,
   )
+  addRailScrape(out, sr, 0.008, 0.08, 1080 * jit, 3450 * jit, 0.56, 195, rng)
+  // Hollow polymer 12ga hull eject pop (~64ms)
   addMechClick(
     out,
     sr,
     {
-      startSec: 0.088,
-      bodyHz: 420,
-      midHz: 1480,
-      hiHz: 3500,
-      durSec: 0.018,
+      startSec: 0.064,
+      bodyHz: 620 * jit,
+      midHz: 1850 * jit,
+      hiHz: 4100 * jit,
+      durSec: 0.014,
+      amp: 0.36,
+      thud: 0.28,
+      metalness: 0.18,
+    },
+    rng,
+  )
+  // Heavy steel slide-assembly hitting rear receiver stop (~86ms) — crisp first half of "CHK-"!
+  addMechClick(
+    out,
+    sr,
+    {
+      startSec: 0.086,
+      bodyHz: 380 * jit,
+      midHz: 1520 * jit,
+      hiHz: 3950 * jit,
+      durSec: 0.02,
+      amp: 0.72,
+      thud: 0.52,
+      metalness: 0.55,
+      reboundMs: 3.6,
+    },
+    rng,
+  )
+
+  // FORWARD STROKE (0.14 - 0.26s): shell carrier elevator snap -> brisk forward steel rail drive -> MASSIVE authoritative breech lock "CHACK!"
+  addMechClick(
+    out,
+    sr,
+    {
+      startSec: 0.138,
+      bodyHz: 560 * jit,
+      midHz: 2350 * jit,
+      hiHz: 5400 * jit,
+      durSec: 0.012,
       amp: 0.44,
-      thud: 0.45,
-      metalness: 0.35,
+      thud: 0.24,
+      metalness: 0.5,
     },
     rng,
   )
-
-  // Forward stroke (0.14 - 0.27 s): shell lifter click + steel rails slamming forward + authoritative breech lock!
+  addRailScrape(out, sr, 0.144, 0.072, 1450 * jit, 4200 * jit, 0.62, 225, rng)
+  // Authoritative heavy bolt locking block slamming shut into barrel extension (~216ms) + crisp detent snap (~226ms)!
   addMechClick(
     out,
     sr,
     {
-      startSec: 0.142,
-      bodyHz: 620,
-      midHz: 2250,
-      hiHz: 4900,
-      durSec: 0.012,
-      amp: 0.3,
-      thud: 0.2,
-      metalness: 0.35,
-    },
-    rng,
-  )
-  addRailScrape(out, sr, 0.148, 0.076, 1500, 3900, 0.52, 205, rng)
-  // Heavy bolt locking lugs slamming shut into barrel extension (~224ms)
-  addMechClick(
-    out,
-    sr,
-    {
-      startSec: 0.222,
-      bodyHz: 360,
-      midHz: 1620,
-      hiHz: 4350,
-      durSec: 0.024,
-      amp: 0.68,
-      thud: 0.58,
-      metalness: 0.38,
-    },
-    rng,
-  )
-  addMechClick(
-    out,
-    sr,
-    {
-      startSec: 0.232,
-      bodyHz: 540,
-      midHz: 2450,
-      hiHz: 5600,
-      durSec: 0.014,
-      amp: 0.36,
-      thud: 0.22,
-      metalness: 0.32,
-    },
-    rng,
-  )
-
-  return finalizeMono(out, sr, 0.88, 12)
-}
-
-/** M-90 Railgun — 14mm Hypersonic EM Lance: blinding HV arc snap + Mach-7 double sonic boom + tight rail recoil */
-export function synthM90(sr: number, variant: number): Float32Array {
-  const rng = makeRng(0x90ea11 + variant * 4219)
-  const len = Math.floor(sr * 1.24)
-  const out = new Float32Array(len)
-  const jit = 0.97 + rng() * 0.06
-
-  const svfArc = new SVF()
-  const svfBoom = new SVF()
-  const svfSub = new SVF()
-  let railPhase1 = 0
-  let railPhase2 = 0
-  for (let i = 0; i < Math.floor(sr * 0.68); i++) {
-    const t = i / sr
-    // Gigawatt electrical arc crack + apocalyptic Mach-7 double N-wave sonic boom!
-    const arcShock = friedlander(t, 0.0022 * jit, 2.1, 0.00006)
-    const sonicBoom1 = friedlander(t - 0.0035, 0.022 * jit, 2.0, 0.00018)
-    const sonicBoom2 = friedlander(t - 0.017, 0.036 * jit, 2.15, 0.0005)
-    const subBoom =
-      svfSub.process(white(rng) * 0.8 + crackle(rng, 2.3) * 0.65, 96 * jit, 0.85, sr, 'lp') *
-      (t < 0.002 ? t / 0.002 : 1) *
-      Math.exp(-t * 6.8)
-
-    // Violent superheated plasma arc discharge (2 - 11 kHz)
-    const arcEnv = (t < 0.0002 ? t / 0.0002 : 1) * Math.exp(-t * 28)
-    const arcNoise = svfArc.process(
-      crackle(rng, 2.15) * 1.8 + white(rng) * 0.3,
-      (7200 * Math.exp(-t * 13) + 1050) * jit,
-      0.7,
-      sr,
-      'bp',
-    )
-
-    // Hypersonic atmospheric tear thunder
-    const boomEnv = (t < 0.0025 ? t / 0.0025 : 1) * Math.exp(-t * 6.8)
-    const boom = svfBoom.process(
-      white(rng) * 0.55 + crackle(rng, 2.75) * 1.25,
-      (1850 * Math.exp(-t * 7.2) + 75) * jit,
-      0.65,
-      sr,
-      'lp',
-    )
-
-    // Grounded heavy capacitor magnetic discharge whine-down (gritty, short, zero bell ring)
-    const f1 = (780 * Math.exp(-t * 8.5) + 76) * jit
-    const f2 = (1460 * Math.exp(-t * 11) + 152) * jit
-    railPhase1 += (2 * Math.PI * f1) / sr
-    railPhase2 += (2 * Math.PI * f2) / sr
-    const emEnv = (t < 0.0012 ? t / 0.0012 : 1) * Math.exp(-t * 9.5)
-    const emSing = (Math.tanh(Math.sin(railPhase1) * 2.1) * 0.55 + Math.sin(railPhase2) * 0.25) * emEnv * 0.26
-
-    const dry =
-      arcShock * 1.2 +
-      sonicBoom1 * 1.22 +
-      sonicBoom2 * 0.84 +
-      subBoom * 0.95 +
-      arcNoise * arcEnv * 1.55 +
-      boom * boomEnv * 1.1 +
-      emSing
-    out[i] += softClip(dry, 1.95, 0.12)
-  }
-
-  // Tight damped tungsten rail recoil clack (short 18-32ms decay — mechanical steel, NOT a bell!)
-  addMechClick(
-    out,
-    sr,
-    {
-      startSec: 0.004,
-      bodyHz: 480,
-      midHz: 1850,
-      hiHz: 4600,
+      startSec: 0.216,
+      bodyHz: 310 * jit,
+      midHz: 1680 * jit,
+      hiHz: 4650 * jit,
       durSec: 0.026,
-      amp: 0.36,
-      thud: 0.4,
-      metalness: 0.5,
-    },
-    rng,
-  )
-  addModes(
-    out,
-    sr,
-    0.003,
-    [
-      [1540, 0.032, 0.07],
-      [2780, 0.024, 0.06],
-      [4420, 0.016, 0.04],
-    ],
-    rng,
-    0.025,
-    0.06,
-  )
-
-  // Ionized hypersonic wake crackle & rolling canyon sonic thunder
-  addNoiseBurst(
-    out,
-    sr,
-    {
-      startSec: 0.034,
-      durSec: 1.0,
-      f0: 3900 * jit,
-      f1: 105,
-      q: 0.62,
-      mode: 'lp',
-      amp: 0.48,
-      attackSec: 0.008,
-      decayPow: 1.85,
-      crackleMix: 0.68,
-      cracklePow: 2.85,
-      drive: 1.35,
-    },
-    rng,
-  )
-
-  return finalizeMono(out, sr, 0.96, 40)
-}
-
-/** X-4 Phaser — Directed Thermal Plasma Pulse: real pulsed-laser air-breakdown SNAP + searing plasma hiss (zero toy pew!) */
-export function synthX4(sr: number, variant: number): Float32Array {
-  const rng = makeRng(0x44f000 + variant * 2971)
-  const len = Math.floor(sr * 0.22)
-  const out = new Float32Array(len)
-  const jit = 0.96 + rng() * 0.08
-
-  const svfSnap = new SVF()
-  const svfSear = new SVF()
-  const svfPunch = new SVF()
-  let ph1 = 0
-  let phMod = 0
-  for (let i = 0; i < len; i++) {
-    const t = i / sr
-    // Ferocious pulsed-laser air-ionization breakdown SNAP!
-    const snapShock = friedlander(t, 0.0017 * jit, 2.3, 0.00005)
-    const snapEnv = Math.exp(-t * 145)
-    const snapNoise = svfSnap.process(
-      crackle(rng, 2.1) * 1.85 + white(rng) * 0.25,
-      5600 * jit,
-      0.85,
-      sr,
-      'bp',
-    )
-
-    // Focused ionized plasma pulse body (noisy thermal roar + subtle 180Hz AC plasma grit, zero sci-fi pew glide!)
-    const punchEnv = (t < 0.001 ? t / 0.001 : 1) * Math.exp(-t * 28)
-    const punch = svfPunch.process(
-      white(rng) * 0.55 + crackle(rng, 2.5) * 1.25,
-      (980 * Math.exp(-t * 14) + 280) * jit,
-      0.9,
-      sr,
-      'bp',
-    )
-    phMod += (2 * Math.PI * 190 * jit) / sr
-    ph1 += (2 * Math.PI * (340 * jit + Math.sin(phMod) * 130)) / sr
-    const plasmaGrit = Math.tanh(Math.sin(ph1) * 2.5) * Math.exp(-t * 34) * 0.22
-
-    // White-hot directed thermal sear hiss
-    const searEnv = (t < 0.0018 ? t / 0.0018 : 1) * Math.exp(-t * 16.5)
-    const sear = svfSear.process(
-      white(rng) * 0.5 + crackle(rng, 2.55) * 1.25,
-      (4200 * Math.exp(-t * 9) + 1250) * jit,
-      0.95,
-      sr,
-      'bp',
-    )
-
-    const dry =
-      snapShock * 0.95 +
-      snapNoise * snapEnv * 1.45 +
-      punch * punchEnv * 0.92 +
-      plasmaGrit +
-      sear * searEnv * 0.86
-    out[i] += softClip(dry, 1.55, 0.08)
-  }
-
-  addMechClick(
-    out,
-    sr,
-    { startSec: 0.001, midHz: 3100, hiHz: 6200, durSec: 0.01, amp: 0.22, thud: 0.12, metalness: 0.35 },
-    rng,
-  )
-  return finalizeMono(out, sr, 0.88, 12)
-}
-
-/** P-42 Lancet — 4.2mm Experimental HV-AP Pistol: razor-fast high-pitched supersonic whip-crack + crisp compact slide cycle */
-export function synthP42(sr: number, variant: number): Float32Array {
-  const rng = makeRng(0x42a900 + variant * 6737)
-  const len = Math.floor(sr * 0.36)
-  const out = new Float32Array(len)
-  const jit = 0.97 + rng() * 0.06
-
-  const svfWhip = new SVF()
-  const svfBark = new SVF()
-  const svfPop = new SVF()
-  const svfSub = new SVF()
-  for (let i = 0; i < Math.floor(sr * 0.095); i++) {
-    const t = i / sr
-    // Ultra-fast high-velocity micro-caliber Friedlander shockwave (much sharper & higher than 5.56mm!)
-    const shock = friedlander(t, 0.0017 * jit, 2.25, 0.00006)
-    const chamberPop = friedlander(t - 0.0004, 0.0068 * jit, 2.85, 0.00022)
-    const tightPunch = svfSub.process(white(rng), 240 * jit, 0.78, sr, 'lp') * Math.exp(-t * 58)
-
-    // Piercing supersonic whip-CRACK (3.0 - 9.2 kHz tungsten sabot snap!)
-    const whipEnv = (t < 0.00014 ? t / 0.00014 : 1) * Math.exp(-t * 175)
-    const whip = svfWhip.process(
-      white(rng) * 0.32 + crackle(rng, 2.25) * 1.65,
-      (6400 - 3400 * Math.min(1, t * 65)) * jit,
-      0.85,
-      sr,
-      'bp',
-    )
-
-    // Tight high-pressure pistol compensator bark (950 - 2400 Hz)
-    const barkEnv = (t < 0.0005 ? t / 0.0005 : 1) * Math.exp(-t * 62)
-    const bark = svfBark.process(
-      white(rng) * 0.48 + crackle(rng, 2.6) * 1.35,
-      (2150 * Math.exp(-t * 22) + 880) * jit,
-      0.95,
-      sr,
-      'bp',
-    )
-
-    // Compact muzzle gas jet
-    const popEnv = (t < 0.0007 ? t / 0.0007 : 1) * Math.exp(-t * 42)
-    const pop = svfPop.process(
-      white(rng) * 0.55 + crackle(rng, 2.9) * 1.1,
-      (3400 * Math.exp(-t * 26) + 460) * jit,
-      0.7,
-      sr,
-      'lp',
-    )
-
-    const dry =
-      shock * 1.25 +
-      chamberPop * 0.65 +
-      tightPunch * 0.28 +
-      whip * whipEnv * 1.85 +
-      bark * barkEnv * 0.96 +
-      pop * popEnv * 0.62
-    out[i] += softClip(dry, 1.65, 0.11)
-  }
-
-  // Crisp supersonic flight zip & tight desert slapback
-  addNoiseBurst(
-    out,
-    sr,
-    {
-      startSec: 0.009,
-      durSec: 0.18,
-      f0: 4800 * jit,
-      f1: 680,
-      q: 0.72,
-      mode: 'bp',
-      amp: 0.32,
-      attackSec: 0.002,
-      decayPow: 2.45,
-      crackleMix: 0.62,
-      cracklePow: 2.9,
-      drive: 1.2,
-    },
-    rng,
-  )
-
-  // Fast crisp machined-steel pistol slide reciprocation (rear stop 8ms, battery return 34ms)
-  addMechClick(
-    out,
-    sr,
-    {
-      startSec: 0.008,
-      bodyHz: 680,
-      midHz: 3150,
-      hiHz: 6900,
-      durSec: 0.011,
-      amp: 0.26,
-      thud: 0.14,
-      metalness: 0.5,
+      amp: 0.94,
+      thud: 0.68,
+      metalness: 0.58,
+      reboundMs: 4.4,
     },
     rng,
   )
@@ -1109,22 +1530,627 @@ export function synthP42(sr: number, variant: number): Float32Array {
     out,
     sr,
     {
-      startSec: 0.034,
-      bodyHz: 740,
-      midHz: 3450,
-      hiHz: 7400,
-      durSec: 0.012,
-      amp: 0.24,
-      thud: 0.16,
+      startSec: 0.228,
+      bodyHz: 520 * jit,
+      midHz: 2620 * jit,
+      hiHz: 6100 * jit,
+      durSec: 0.015,
+      amp: 0.52,
+      thud: 0.26,
       metalness: 0.52,
     },
     rng,
   )
 
-  return finalizeMono(out, sr, 0.93, 14)
+  return finalizeMono(out, sr, 0.93, 12)
 }
 
-/** Enemy soldier weapons — 6 distinct role-authentic ballistic signatures */
+/** M-90 Railgun — 14mm Hypersonic EM Lance: gigawatt arc snap + Mach-7 double sonic boom + tungsten rail Lorentz snap + relay reset */
+export function synthM90(sr: number, variant: number): StereoData {
+  const rng = makeRng(0x90ea11 + variant * 4219)
+  const len = Math.floor(sr * 1.44)
+  const dry = new Float32Array(len)
+  const mech = new Float32Array(len)
+  const latL = new Float32Array(len)
+  const latR = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+  const jit = 0.97 + rng() * 0.06
+
+  const svfArc = new SVF()
+  const svfAirWhip = new SVF()
+  const svfBoom = new SVF()
+  const svfSub = new SVF()
+  let railPhase1 = 0
+  let railPhase2 = 0
+
+  const mainLen = Math.floor(sr * 0.78)
+  for (let i = 0; i < mainLen; i++) {
+    const t = i / sr
+    // 1. Gigawatt HV plasma-arc ignition shock + apocalyptic Mach-7 DOUBLE N-wave sonic boom (bow + stern!)
+    const arcShock = friedlander(t, 0.0015 * jit, 2.05, 0.00004)
+    const sonicBoom1 = friedlander(t - 0.0026, 0.017 * jit, 1.95, 0.0001)
+    const sonicBoom2 = friedlander(t - 0.014, 0.028 * jit, 2.05, 0.0003)
+    // 2. Massive broadband hypersonic shock concussion (ZERO 808 sine!)
+    const subBoom =
+      svfSub.process(white(rng) * 0.8 + crackle(rng, 2.2) * 0.72, 112 * jit, 0.82, sr, 'lp') *
+      (t < 0.0016 ? t / 0.0016 : 1) *
+      Math.exp(-t * 6.8)
+
+    // 3. Blinding superheated HV plasma-arc discharge crack (2.5 - 14 kHz)
+    const arcEnv = (t < 0.00014 ? t / 0.00014 : 1) * Math.exp(-t * 22)
+    const arcNoise = svfArc.process(
+      crackle(rng, 1.95) * 1.95 + white(rng) * 0.24,
+      (8800 * Math.exp(-t * 10.5) + 1500) * jit,
+      0.7,
+      sr,
+      'bp',
+    )
+    const airWhip =
+      svfAirWhip.process(crackle(rng, 1.95) * 1.95 + white(rng) * 0.22, 8200 * jit, 0.8, sr, 'hp') *
+      Math.exp(-t * 48)
+
+    // 4. Hypersonic atmospheric tear thunder
+    const boomEnv = (t < 0.0018 ? t / 0.0018 : 1) * Math.exp(-t * 6.4)
+    const boom = svfBoom.process(
+      white(rng) * 0.5 + crackle(rng, 2.6) * 1.38,
+      (2450 * Math.exp(-t * 6.5) + 95) * jit,
+      0.64,
+      sr,
+      'lp',
+    )
+
+    // 5. Ultra-brief gritty Lorentz magnetic rail discharge impulse (dies cleanly in ~70ms — ZERO vocal moan!)
+    const f1 = (980 * Math.exp(-t * 16) + 95) * jit
+    const f2 = (1960 * Math.exp(-t * 20) + 190) * jit
+    railPhase1 += (2 * Math.PI * f1) / sr
+    railPhase2 += (2 * Math.PI * f2) / sr
+    const emEnv = (t < 0.0008 ? t / 0.0008 : 1) * Math.exp(-t * 24)
+    const emSing =
+      (Math.tanh(Math.sin(railPhase1) * 2.5) * 0.52 + Math.tanh(Math.sin(railPhase2) * 1.8) * 0.32) *
+      emEnv *
+      0.34
+
+    const mix =
+      arcShock * 1.38 +
+      sonicBoom1 * 1.25 +
+      sonicBoom2 * 0.92 +
+      subBoom * 0.96 +
+      arcNoise * arcEnv * 2.25 +
+      airWhip * 1.35 +
+      boom * boomEnv * 1.12 +
+      emSing
+    dry[i] += softClip(mix, 1.9, 0.12)
+  }
+
+  // Tight, high-tension tungsten-copper rail Lorentz recoil snap (crisp industrial steel recoil!)
+  addMechClick(
+    mech,
+    sr,
+    {
+      startSec: 0.0025,
+      bodyHz: 460,
+      midHz: 2250,
+      hiHz: 5600,
+      durSec: 0.024,
+      amp: 0.62,
+      thud: 0.44,
+      metalness: 0.72,
+      reboundMs: 3.4,
+    },
+    rng,
+  )
+  addModes(
+    mech,
+    sr,
+    0.002,
+    [
+      [1520 * jit, 0.032, 0.13],
+      [2640 * jit, 0.024, 0.12],
+      [4240 * jit, 0.016, 0.09],
+      [6580 * jit, 0.01, 0.055],
+    ],
+    rng,
+    0.02,
+    0.08,
+  )
+  // Crisp mechanical HV bus-bar relay reset click at 0.42s (replaces old weird vocal hum!)
+  addMechClick(
+    mech,
+    sr,
+    {
+      startSec: 0.42,
+      bodyHz: 520,
+      midHz: 2450,
+      hiHz: 5800,
+      durSec: 0.014,
+      amp: 0.26,
+      thud: 0.2,
+      metalness: 0.54,
+    },
+    rng,
+  )
+
+  // Wide stereo ionized hypersonic plasma crackle & rolling canyon sonic thunder
+  addSupersonicCrackle(
+    latL,
+    sr,
+    {
+      startSec: 0.0008,
+      durSec: 0.24,
+      rateHz: 780,
+      amp: 0.64,
+      widthMsMin: 0.06,
+      widthMsMax: 0.32,
+      decayPow: 1.75,
+      fHigh: 10200,
+      fLow: 1200,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    latR,
+    sr,
+    {
+      startSec: 0.0012,
+      durSec: 0.24,
+      rateHz: 780,
+      amp: 0.64,
+      widthMsMin: 0.06,
+      widthMsMax: 0.32,
+      decayPow: 1.75,
+      fHigh: 9900,
+      fLow: 1150,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    tailL,
+    sr,
+    {
+      startSec: 0.03,
+      durSec: 1.08,
+      rateHz: 480,
+      amp: 0.54,
+      widthMsMin: 0.13,
+      widthMsMax: 0.66,
+      decayPow: 1.8,
+      fHigh: 6000,
+      fLow: 220,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    tailR,
+    sr,
+    {
+      startSec: 0.036,
+      durSec: 1.12,
+      rateHz: 470,
+      amp: 0.54,
+      widthMsMin: 0.13,
+      widthMsMax: 0.68,
+      decayPow: 1.8,
+      fHigh: 5800,
+      fLow: 210,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailL,
+    sr,
+    {
+      startSec: 0.034,
+      durSec: 1.15,
+      f0: 3800 * jit,
+      f1: 98,
+      q: 0.62,
+      mode: 'lp',
+      amp: 0.44,
+      attackSec: 0.008,
+      decayPow: 1.85,
+      crackleMix: 0.64,
+      drive: 1.3,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    {
+      startSec: 0.042,
+      durSec: 1.18,
+      f0: 3650 * jit,
+      f1: 94,
+      q: 0.62,
+      mode: 'lp',
+      amp: 0.44,
+      attackSec: 0.01,
+      decayPow: 1.85,
+      crackleMix: 0.64,
+      drive: 1.3,
+    },
+    rng,
+  )
+
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    {
+      mechMono: mech,
+      mechPan: 0.1,
+      lateralL: latL,
+      lateralR: latR,
+      tailL,
+      tailR,
+      earlyGain: 0.3,
+      groundGain: 0.22,
+      wallGain: 0.28,
+      width: 1.2,
+    },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.25)
+    R[i] = softClip(R[i], 1.25)
+  }
+  return finalizeStereo(L, R, sr, 0.97, 45)
+}
+
+/** X-4 Phaser — Directed Thermal Plasma Pulse: broadband thermal-blooming THUMP + air-ionization SNAP + focused plasma torch roar */
+export function synthX4(sr: number, variant: number): StereoData {
+  const rng = makeRng(0x44f000 + variant * 2971)
+  const len = Math.floor(sr * 0.28)
+  const dry = new Float32Array(len)
+  const latL = new Float32Array(len)
+  const latR = new Float32Array(len)
+  const mech = new Float32Array(len)
+  const jit = 0.96 + rng() * 0.08
+
+  const svfSnap = new SVF()
+  const svfSear = new SVF()
+  const svfTorch = new SVF()
+  const svfLow = new SVF()
+  let ph1 = 0
+  let phMod = 0
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    // 1. Broadband thermal-blooming atmospheric pressure THUMP (ZERO drum sine!)
+    const snapShock = friedlander(t, 0.0017 * jit, 2.2, 0.00004)
+    const bloomThump = friedlander(t - 0.0004, 0.0125 * jit, 2.35, 0.00025)
+    const lowNoise =
+      svfLow.process(white(rng) * 0.72 + crackle(rng, 2.35) * 0.85, 290 * jit, 0.8, sr, 'lp') *
+      (t < 0.001 ? t / 0.001 : 1) *
+      Math.exp(-t * 23)
+
+    // 2. Crisp pulsed air-ionization SNAP (1.8 - 6.8 kHz)
+    const snapEnv = (t < 0.00016 ? t / 0.00016 : 1) * Math.exp(-t * 88)
+    const snapNoise = svfSnap.process(
+      crackle(rng, 2.05) * 1.85 + white(rng) * 0.25,
+      4600 * jit,
+      0.86,
+      sr,
+      'bp',
+    )
+
+    // 3. Focused superheated plasma-torch roaring jet body (280 - 1250 Hz)
+    const torchEnv = (t < 0.001 ? t / 0.001 : 1) * Math.exp(-t * 19)
+    const torch = svfTorch.process(
+      white(rng) * 0.5 + crackle(rng, 2.4) * 1.4,
+      (1120 * Math.exp(-t * 11) + 290) * jit,
+      0.9,
+      sr,
+      'bp',
+    )
+    // Subtle gritty 185Hz magnetic emitter plasma buzz
+    phMod += (2 * Math.PI * 185 * jit) / sr
+    ph1 += (2 * Math.PI * (245 * jit + Math.sin(phMod) * 70)) / sr
+    const plasmaGrit = Math.tanh(Math.sin(ph1) * 2.2) * Math.exp(-t * 26) * 0.24
+
+    // 4. Controlled hot thermal sear hiss
+    const searEnv = (t < 0.0018 ? t / 0.0018 : 1) * Math.exp(-t * 15)
+    const sear = svfSear.process(
+      white(rng) * 0.44 + crackle(rng, 2.5) * 1.3,
+      (3500 * Math.exp(-t * 8.5) + 1150) * jit,
+      0.92,
+      sr,
+      'bp',
+    )
+
+    const mix =
+      snapShock * 1.15 +
+      bloomThump * 1.02 +
+      lowNoise * 0.85 +
+      snapNoise * snapEnv * 1.45 +
+      torch * torchEnv * 1.35 +
+      plasmaGrit +
+      sear * searEnv * 0.82
+    dry[i] += softClip(mix, 1.65, 0.08)
+  }
+
+  addSupersonicCrackle(
+    latL,
+    sr,
+    {
+      startSec: 0.0015,
+      durSec: 0.16,
+      rateHz: 420,
+      amp: 0.34,
+      widthMsMin: 0.07,
+      widthMsMax: 0.28,
+      decayPow: 2.1,
+      fHigh: 5600,
+      fLow: 980,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    latR,
+    sr,
+    {
+      startSec: 0.002,
+      durSec: 0.16,
+      rateHz: 420,
+      amp: 0.34,
+      widthMsMin: 0.07,
+      widthMsMax: 0.28,
+      decayPow: 2.1,
+      fHigh: 5400,
+      fLow: 950,
+    },
+    rng,
+  )
+  addMechClick(
+    mech,
+    sr,
+    {
+      startSec: 0.001,
+      bodyHz: 520,
+      midHz: 2650,
+      hiHz: 5800,
+      durSec: 0.011,
+      amp: 0.32,
+      thud: 0.22,
+      metalness: 0.42,
+    },
+    rng,
+  )
+
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    {
+      mechMono: mech,
+      mechPan: 0.08,
+      lateralL: latL,
+      lateralR: latR,
+      earlyGain: 0.2,
+      groundGain: 0.14,
+      wallGain: 0.16,
+      width: 0.9,
+    },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.52)
+    R[i] = softClip(R[i], 1.52)
+  }
+  return finalizeStereo(L, R, sr, 0.96, 16)
+}
+
+/** P-42 Lancet — 4.2mm Experimental HV-AP Pistol: blinding hyper-velocity whip-crack + punchy pistol bark + crisp titanium slide */
+export function synthP42(sr: number, variant: number): StereoData {
+  const rng = makeRng(0x42a900 + variant * 6737)
+  const len = Math.floor(sr * 0.44)
+  const dry = new Float32Array(len)
+  const mech = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+  const jit = 0.965 + rng() * 0.07
+
+  const svfWhip = new SVF()
+  const svfAirWhip = new SVF()
+  const svfBark = new SVF()
+  const svfPop = new SVF()
+  const svfSub = new SVF()
+  const dryLen = Math.floor(sr * 0.125)
+  for (let i = 0; i < dryLen; i++) {
+    const t = i / sr
+    // 1. Needle-sharp hyper-velocity micro-caliber shock front (ZERO tom-drum sine!)
+    const shock = friedlander(t, 0.0016 * jit, 2.1, 0.00004)
+    const chamberPop = friedlander(t - 0.0003, 0.0085 * jit, 2.5, 0.00016)
+    const tightPunch =
+      svfSub.process(white(rng) * 0.78 + crackle(rng, 2.3) * 0.65, 295 * jit, 0.78, sr, 'lp') *
+      (t < 0.0006 ? t / 0.0006 : 1) *
+      Math.exp(-t * 36)
+
+    // 2. Blistering supersonic tungsten-needle whip-CRACK (2.8 - 13.5 kHz!)
+    const whipEnv = (t < 0.00012 ? t / 0.00012 : 1) * Math.exp(-t * 130)
+    const whip = svfWhip.process(
+      white(rng) * 0.28 + crackle(rng, 2.0) * 1.85,
+      (6800 - 3400 * Math.min(1, t * 52)) * jit,
+      0.76,
+      sr,
+      'bp',
+    )
+    const airNeedle =
+      svfAirWhip.process(crackle(rng, 1.95) * 1.95 + white(rng) * 0.22, 8600 * jit, 0.82, sr, 'hp') *
+      Math.exp(-t * 165)
+
+    // 3. Tight high-pressure pistol compensator bark (780 - 2600 Hz — gives lethal pistol authority!)
+    const barkEnv = (t < 0.0004 ? t / 0.0004 : 1) * Math.exp(-t * 44)
+    const bark = svfBark.process(
+      white(rng) * 0.45 + crackle(rng, 2.4) * 1.5,
+      (2350 * Math.exp(-t * 18) + 820) * jit,
+      0.86,
+      sr,
+      'bp',
+    )
+
+    // 4. Compact high-pressure muzzle gas jet
+    const popEnv = (t < 0.00055 ? t / 0.00055 : 1) * Math.exp(-t * 30)
+    const pop = svfPop.process(
+      white(rng) * 0.52 + crackle(rng, 2.7) * 1.25,
+      (3800 * Math.exp(-t * 20) + 460) * jit,
+      0.68,
+      sr,
+      'lp',
+    )
+
+    const mix =
+      shock * 1.44 +
+      chamberPop * 1.08 +
+      tightPunch * 0.92 +
+      whip * whipEnv * 2.55 +
+      airNeedle * 1.35 +
+      bark * barkEnv * 1.72 +
+      pop * popEnv * 1.05
+    dry[i] += softClip(mix, 1.92, 0.13)
+  }
+
+  // Sharp high-velocity propellant micro-crackle
+  addSupersonicCrackle(
+    dry,
+    sr,
+    {
+      startSec: 0.001,
+      durSec: 0.068,
+      rateHz: 880,
+      amp: 0.54,
+      widthMsMin: 0.055,
+      widthMsMax: 0.22,
+      decayPow: 2.2,
+      fHigh: 9600,
+      fLow: 1450,
+    },
+    rng,
+  )
+
+  // Whip-fast stereo downrange ballistic zip & tight range wall slap
+  addSupersonicCrackle(
+    tailL,
+    sr,
+    {
+      startSec: 0.01,
+      durSec: 0.24,
+      rateHz: 480,
+      amp: 0.36,
+      widthMsMin: 0.08,
+      widthMsMax: 0.36,
+      decayPow: 2.2,
+      fHigh: 6800,
+      fLow: 820,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    tailR,
+    sr,
+    {
+      startSec: 0.012,
+      durSec: 0.25,
+      rateHz: 460,
+      amp: 0.36,
+      widthMsMin: 0.08,
+      widthMsMax: 0.38,
+      decayPow: 2.2,
+      fHigh: 6600,
+      fLow: 800,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailL,
+    sr,
+    {
+      startSec: 0.011,
+      durSec: 0.24,
+      f0: 4400 * jit,
+      f1: 560,
+      q: 0.7,
+      mode: 'bp',
+      amp: 0.28,
+      attackSec: 0.002,
+      decayPow: 2.3,
+      crackleMix: 0.56,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    {
+      startSec: 0.014,
+      durSec: 0.25,
+      f0: 4250 * jit,
+      f1: 540,
+      q: 0.7,
+      mode: 'bp',
+      amp: 0.28,
+      attackSec: 0.0025,
+      decayPow: 2.3,
+      crackleMix: 0.56,
+    },
+    rng,
+  )
+
+  // Lightning-fast machined titanium/steel pistol slide reciprocation (rear stop 7.5ms, battery lock 32ms!)
+  addMechClick(
+    mech,
+    sr,
+    {
+      startSec: 0.0075,
+      bodyHz: 620,
+      midHz: 3150,
+      hiHz: 7100,
+      durSec: 0.012,
+      amp: 0.4,
+      thud: 0.2,
+      metalness: 0.6,
+      reboundMs: 2.2,
+    },
+    rng,
+  )
+  addMechClick(
+    mech,
+    sr,
+    {
+      startSec: 0.032,
+      bodyHz: 680,
+      midHz: 3500,
+      hiHz: 7600,
+      durSec: 0.013,
+      amp: 0.38,
+      thud: 0.22,
+      metalness: 0.62,
+      reboundMs: 2.5,
+    },
+    rng,
+  )
+
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    {
+      mechMono: mech,
+      mechPan: 0.14,
+      tailL,
+      tailR,
+      earlyGain: 0.24,
+      groundGain: 0.18,
+      wallGain: 0.22,
+      width: 0.95,
+    },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.65)
+    R[i] = softClip(R[i], 1.65)
+  }
+  return finalizeStereo(L, R, sr, 0.97, 16)
+}
+
+/** Enemy soldier weapons — 6 distinct role-authentic outdoor ballistic signatures (ZERO drum sines!) */
 export function synthEnemyShot(
   sr: number,
   role: 'rifleman' | 'recon' | 'heavy' | 'medic' | 'marksman' | 'grenadier',
@@ -1143,134 +2169,221 @@ export function synthEnemyShot(
               ? 0x2005
               : 0x2006
   const rng = makeRng(seedBase * 1009 + variant * 4093)
-  const jit = 0.96 + rng() * 0.08
+  const jit = 0.955 + rng() * 0.09
 
   if (role === 'recon') {
-    // Integrally suppressed tactical carbine / 300BLK subsonic: tight pneumatic baffle PHUT + dry bolt clack!
-    const len = Math.floor(sr * 0.18)
+    // Integrally suppressed 300BLK tactical carbine: tight trapped-gas baffle PHUT + pressurized whisper + LOUD steel bolt cycle!
+    const len = Math.floor(sr * 0.22)
     const out = new Float32Array(len)
+    const svfThump = new SVF()
     const svfPuff = new SVF()
     for (let i = 0; i < len; i++) {
       const t = i / sr
-      const puffShock = friedlander(t, 0.0052 * jit, 2.5, 0.00028)
-      const env = (t < 0.001 ? t / 0.001 : 1) * Math.exp(-t * 46)
-      const puff = svfPuff.process(
-        white(rng) * 0.65 + crackle(rng, 2.65) * 0.85,
-        (1750 * Math.exp(-t * 24) + 340) * jit,
-        0.88,
-        sr,
-        'bp',
-      )
-      out[i] += softClip(puffShock * 0.6 + puff * env * 0.98, 1.38, 0.08)
-    }
-    addMechClick(
-      out,
-      sr,
-      { startSec: 0.008, midHz: 2450, hiHz: 5400, durSec: 0.014, amp: 0.44, thud: 0.25, metalness: 0.45 },
-      rng,
-    )
-    addMechClick(
-      out,
-      sr,
-      { startSec: 0.038, midHz: 2850, hiHz: 5900, durSec: 0.012, amp: 0.3, thud: 0.2, metalness: 0.4 },
-      rng,
-    )
-    return finalizeMono(out, sr, 0.86, 10)
-  }
-
-  if (role === 'marksman') {
-    // .308 / .338 Lapua High-Velocity DMR: spine-tingling whip-crack + booming body + rolling canyon slapback
-    const len = Math.floor(sr * 0.78)
-    const out = new Float32Array(len)
-    const svfCrack = new SVF()
-    const svfBody = new SVF()
-    for (let i = 0; i < Math.floor(sr * 0.24); i++) {
-      const t = i / sr
-      const shock = friedlander(t, 0.0048 * jit, 1.95, 0.00008)
-      const sub = friedlander(t - 0.0009, 0.019 * jit, 2.35, 0.00045)
-      const snap =
-        svfCrack.process(
-          white(rng) * 0.35 + crackle(rng, 2.3) * 1.65,
-          (4300 * Math.exp(-t * 24) + 640) * jit,
-          0.7,
-          sr,
-          'bp',
-        ) * Math.exp(-t * 78)
-      const body =
-        svfBody.process(
-          white(rng) * 0.48 + crackle(rng, 2.85) * 1.3,
-          (2650 * Math.exp(-t * 10.5) + 175) * jit,
-          0.65,
+      const puffShock = friedlander(t, 0.0062 * jit, 2.35, 0.0002)
+      const lowGas =
+        svfThump.process(
+          white(rng) * 0.78 + crackle(rng, 2.4) * 0.82,
+          (460 * Math.exp(-t * 16) + 145) * jit,
+          0.85,
           sr,
           'lp',
-        ) * Math.exp(-t * 14.5)
-      out[i] += softClip(shock * 1.25 + sub * 0.92 + snap * 1.72 + body * 1.08, 1.9, 0.15)
+        ) *
+        (t < 0.0008 ? t / 0.0008 : 1) *
+        Math.exp(-t * 25)
+      const puff =
+        svfPuff.process(
+          white(rng) * 0.58 + crackle(rng, 2.45) * 1.02,
+          (2350 * Math.exp(-t * 22) + 420) * jit,
+          0.9,
+          sr,
+          'bp',
+        ) *
+        (t < 0.0009 ? t / 0.0009 : 1) *
+        Math.exp(-t * 34)
+      out[i] += softClip(puffShock * 1.05 + lowGas * 1.45 + puff * 0.95, 1.62, 0.09)
     }
-    addNoiseBurst(
+    addMechClick(
       out,
       sr,
       {
-        startSec: 0.024,
-        durSec: 0.68,
-        f0: 2650 * jit,
-        f1: 155,
-        q: 0.6,
-        mode: 'lp',
-        amp: 0.48,
-        attackSec: 0.005,
-        decayPow: 1.95,
-        crackleMix: 0.64,
-        cracklePow: 3.0,
-        drive: 1.35,
+        startSec: 0.009,
+        bodyHz: 460,
+        midHz: 2350,
+        hiHz: 5600,
+        durSec: 0.015,
+        amp: 0.62,
+        thud: 0.3,
+        metalness: 0.56,
+        reboundMs: 2.8,
       },
       rng,
     )
-    return finalizeMono(out, sr, 0.95, 24)
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.042,
+        bodyHz: 520,
+        midHz: 2750,
+        hiHz: 6200,
+        durSec: 0.013,
+        amp: 0.46,
+        thud: 0.24,
+        metalness: 0.54,
+      },
+      rng,
+    )
+    return finalizeMono(out, sr, 0.92, 12)
   }
 
-  if (role === 'heavy') {
-    // 7.62x51mm NATO SAW/LMG: deep throaty heavy automatic bark + dry feed-tray clatter
-    const len = Math.floor(sr * 0.54)
+  if (role === 'marksman') {
+    // .338 Lapua / .308 High-Velocity DMR: spine-tingling supersonic whip-crack + booming body + rolling canyon crackle!
+    const len = Math.floor(sr * 0.92)
     const out = new Float32Array(len)
     const svfCrack = new SVF()
+    const svfAir = new SVF()
     const svfBody = new SVF()
-    for (let i = 0; i < Math.floor(sr * 0.17); i++) {
+    const svfSub = new SVF()
+    for (let i = 0; i < Math.floor(sr * 0.28); i++) {
       const t = i / sr
-      const shock = friedlander(t, 0.0064 * jit, 2.05, 0.00011)
-      const thump = friedlander(t - 0.001, 0.017 * jit, 2.45, 0.00045)
+      const shock = friedlander(t, 0.0036 * jit, 1.9, 0.00005)
+      const sub = friedlander(t - 0.0007, 0.019 * jit, 2.25, 0.00035)
+      const subBody =
+        svfSub.process(white(rng) * 0.8 + crackle(rng, 2.3) * 0.65, 145 * jit, 0.8, sr, 'lp') *
+        Math.exp(-t * 13) *
+        0.72
       const snap =
         svfCrack.process(
-          white(rng) * 0.4 + crackle(rng, 2.45) * 1.5,
-          (2950 * Math.exp(-t * 26) + 460) * jit,
-          0.7,
+          white(rng) * 0.3 + crackle(rng, 2.1) * 1.85,
+          (5400 * Math.exp(-t * 18) + 840) * jit,
+          0.66,
           sr,
           'bp',
-        ) * Math.exp(-t * 88)
+        ) * Math.exp(-t * 56)
+      const airWhip =
+        svfAir.process(crackle(rng, 1.95) * 1.9 + white(rng) * 0.22, 7400 * jit, 0.82, sr, 'hp') *
+        Math.exp(-t * 92)
       const body =
         svfBody.process(
-          white(rng) * 0.52 + crackle(rng, 2.9) * 1.25,
-          (2050 * Math.exp(-t * 13.5) + 165) * jit,
-          0.65,
+          white(rng) * 0.46 + crackle(rng, 2.65) * 1.4,
+          (3100 * Math.exp(-t * 9.2) + 185) * jit,
+          0.64,
           sr,
           'lp',
-        ) * Math.exp(-t * 18)
-      out[i] += softClip(shock * 1.18 + thump * 0.96 + snap * 1.48 + body * 1.08, 1.8, 0.16)
+        ) * Math.exp(-t * 13)
+      out[i] += softClip(
+        shock * 1.32 + sub * 0.98 + subBody + snap * 2.35 + airWhip * 1.25 + body * 1.15,
+        1.9,
+        0.15,
+      )
     }
+    addSupersonicCrackle(
+      out,
+      sr,
+      {
+        startSec: 0.016,
+        durSec: 0.72,
+        rateHz: 440,
+        amp: 0.5,
+        widthMsMin: 0.13,
+        widthMsMax: 0.6,
+        decayPow: 1.9,
+        fHigh: 5600,
+        fLow: 250,
+      },
+      rng,
+    )
     addNoiseBurst(
       out,
       sr,
       {
-        startSec: 0.018,
+        startSec: 0.022,
+        durSec: 0.78,
+        f0: 2900 * jit,
+        f1: 145,
+        q: 0.6,
+        mode: 'lp',
+        amp: 0.46,
+        attackSec: 0.005,
+        decayPow: 1.95,
+        crackleMix: 0.6,
+        drive: 1.3,
+      },
+      rng,
+    )
+    for (let i = 0; i < len; i++) out[i] = softClip(out[i], 1.25)
+    return finalizeMono(out, sr, 0.96, 28)
+  }
+
+  if (role === 'heavy') {
+    // 7.62x51mm NATO SAW/LMG: ferocious hammering bark + crisp crack + dry steel feed-tray clatter!
+    const len = Math.floor(sr * 0.62)
+    const out = new Float32Array(len)
+    const svfCrack = new SVF()
+    const svfAir = new SVF()
+    const svfBody = new SVF()
+    const svfSub = new SVF()
+    for (let i = 0; i < Math.floor(sr * 0.2); i++) {
+      const t = i / sr
+      const shock = friedlander(t, 0.0046 * jit, 2.0, 0.00007)
+      const thump = friedlander(t - 0.0007, 0.016 * jit, 2.35, 0.0003)
+      const subNoise =
+        svfSub.process(white(rng) * 0.8 + crackle(rng, 2.3) * 0.65, 165 * jit, 0.8, sr, 'lp') *
+        Math.exp(-t * 16.5) *
+        0.74
+      const snap =
+        svfCrack.process(
+          white(rng) * 0.34 + crackle(rng, 2.15) * 1.75,
+          (4300 * Math.exp(-t * 19) + 660) * jit,
+          0.68,
+          sr,
+          'bp',
+        ) * Math.exp(-t * 64)
+      const air = svfAir.process(crackle(rng, 2.05) * 1.85, 6200 * jit, 0.82, sr, 'hp') * Math.exp(-t * 102)
+      const body =
+        svfBody.process(
+          white(rng) * 0.5 + crackle(rng, 2.7) * 1.35,
+          (2550 * Math.exp(-t * 11.5) + 175) * jit,
+          0.64,
+          sr,
+          'lp',
+        ) * Math.exp(-t * 16)
+      out[i] += softClip(
+        shock * 1.28 + thump * 0.98 + subNoise + snap * 2.15 + air * 1.05 + body * 1.15,
+        1.85,
+        0.16,
+      )
+    }
+    addSupersonicCrackle(
+      out,
+      sr,
+      {
+        startSec: 0.014,
         durSec: 0.44,
-        f0: 2050 * jit,
-        f1: 185,
-        q: 0.65,
+        rateHz: 480,
+        amp: 0.44,
+        widthMsMin: 0.11,
+        widthMsMax: 0.48,
+        decayPow: 2.0,
+        fHigh: 5000,
+        fLow: 290,
+      },
+      rng,
+    )
+    addNoiseBurst(
+      out,
+      sr,
+      {
+        startSec: 0.016,
+        durSec: 0.48,
+        f0: 2450 * jit,
+        f1: 180,
+        q: 0.64,
         mode: 'lp',
         amp: 0.38,
         attackSec: 0.004,
-        decayPow: 2.15,
+        decayPow: 2.1,
         crackleMix: 0.55,
-        cracklePow: 3.0,
       },
       rng,
     )
@@ -1279,72 +2392,103 @@ export function synthEnemyShot(
       sr,
       {
         startSec: 0.016,
-        bodyHz: 480,
-        midHz: 1850,
-        hiHz: 4250,
+        bodyHz: 460,
+        midHz: 1920,
+        hiHz: 4650,
         durSec: 0.016,
-        amp: 0.22,
-        thud: 0.25,
-        metalness: 0.4,
+        amp: 0.32,
+        thud: 0.28,
+        metalness: 0.52,
+        reboundMs: 3.0,
       },
       rng,
     )
-    return finalizeMono(out, sr, 0.93, 18)
+    for (let i = 0; i < len; i++) out[i] = softClip(out[i], 1.25)
+    return finalizeMono(out, sr, 0.96, 22)
   }
 
-  // Rifleman (5.56), Medic (snappy compact PDW), Grenadier (punchy short-barrel carbine)
+  // Rifleman (5.56), Medic (snappy compact 9mm/4.6mm PDW), Grenadier (punchy short-barrel carbine)
   const isMedic = role === 'medic'
   const isGren = role === 'grenadier'
-  const len = Math.floor(sr * (isMedic ? 0.36 : 0.46))
+  const len = Math.floor(sr * (isMedic ? 0.4 : 0.52))
   const out = new Float32Array(len)
   const svfCrack = new SVF()
+  const svfAir = new SVF()
   const svfBody = new SVF()
-  const fScale = isMedic ? 1.22 : isGren ? 0.86 : 1.0
-  for (let i = 0; i < Math.floor(sr * 0.13); i++) {
+  const svfSub = new SVF()
+  const fScale = isMedic ? 1.24 : isGren ? 0.86 : 1.0
+  for (let i = 0; i < Math.floor(sr * 0.15); i++) {
     const t = i / sr
-    const shock = friedlander(t, (0.0036 / fScale) * jit, 2.15, 0.00009)
-    const punch = friedlander(t - 0.0008, (0.011 / fScale) * jit, 2.65, 0.0004)
+    const shock = friedlander(t, (0.0028 / fScale) * jit, 2.05, 0.00005)
+    const punch = friedlander(t - 0.0005, (0.0105 / fScale) * jit, 2.45, 0.00025)
+    const subNoise =
+      svfSub.process(white(rng) * 0.78 + crackle(rng, 2.3) * 0.65, 200 * fScale * jit, 0.78, sr, 'lp') *
+      Math.exp(-t * 26) *
+      0.58
     const snap =
       svfCrack.process(
-        white(rng) * 0.4 + crackle(rng, 2.4) * 1.55,
-        (3950 * fScale * Math.exp(-t * 34) + 560) * jit,
-        0.72,
+        white(rng) * 0.34 + crackle(rng, 2.1) * 1.8,
+        (5100 * fScale * Math.exp(-t * 24) + 720) * jit,
+        0.68,
         sr,
         'bp',
-      ) * Math.exp(-t * 120)
+      ) * Math.exp(-t * 88)
+    const air =
+      svfAir.process(crackle(rng, 2.0) * 1.85, Math.min(sr * 0.36, 7000 * fScale * jit), 0.82, sr, 'hp') *
+      Math.exp(-t * 128)
     const body =
       svfBody.process(
-        white(rng) * 0.52 + crackle(rng, 2.95) * 1.15,
-        (2350 * fScale * Math.exp(-t * 17) + 230) * jit,
-        0.65,
+        white(rng) * 0.5 + crackle(rng, 2.75) * 1.28,
+        (2850 * fScale * Math.exp(-t * 14) + 250) * jit,
+        0.64,
         sr,
         'lp',
-      ) * Math.exp(-t * 24)
-    out[i] += softClip(shock * 1.1 + punch * 0.76 + snap * 1.58 + body * 0.95, 1.72, 0.14)
+      ) * Math.exp(-t * 21)
+    out[i] += softClip(
+      shock * 1.24 + punch * 0.86 + subNoise + snap * 2.18 + air * 1.05 + body * 1.05,
+      1.8,
+      0.14,
+    )
   }
+  addSupersonicCrackle(
+    out,
+    sr,
+    {
+      startSec: 0.011,
+      durSec: isMedic ? 0.25 : 0.36,
+      rateHz: 480,
+      amp: 0.4,
+      widthMsMin: 0.09,
+      widthMsMax: 0.42,
+      decayPow: 2.1,
+      fHigh: 5800 * fScale,
+      fLow: 380,
+    },
+    rng,
+  )
   addNoiseBurst(
     out,
     sr,
     {
-      startSec: 0.015,
-      durSec: isMedic ? 0.27 : 0.35,
-      f0: 2650 * fScale * jit,
-      f1: 250,
-      q: 0.65,
+      startSec: 0.014,
+      durSec: isMedic ? 0.29 : 0.38,
+      f0: 2950 * fScale * jit,
+      f1: 255,
+      q: 0.64,
       mode: 'lp',
-      amp: 0.32,
+      amp: 0.34,
       attackSec: 0.004,
-      decayPow: 2.25,
+      decayPow: 2.2,
       crackleMix: 0.54,
-      cracklePow: 3.0,
     },
     rng,
   )
-  return finalizeMono(out, sr, 0.92, 15)
+  for (let i = 0; i < len; i++) out[i] = softClip(out[i], 1.25)
+  return finalizeMono(out, sr, 0.95, 18)
 }
 
 // ============================================================================
-// 3. WEAPON-SPECIFIC DRY MECHANICAL RELOAD & HANDLING FOLEY (ZERO CHIME!)
+// 3. WEAPON-SPECIFIC DRY MECHANICAL RELOAD & HANDLING FOLEY (HERTZIAN STEEL!)
 // ============================================================================
 
 export function synthReloadFoley(
@@ -1362,31 +2506,32 @@ export function synthReloadFoley(
     const out = new Float32Array(len)
     const clicks = stage === 'magOut' ? [0.015, 0.155] : [0.018, 0.162]
     clicks.forEach((t0, idx) => {
-      const pitch = stage === 'magIn' ? 1.06 + idx * 0.06 : 0.96 + idx * 0.05
-      // Dry thumb-push of brass-rimmed 12ga shell past steel loading gate into tube spring
-      addRailScrape(out, sr, t0, 0.044, 1250 * pitch, 2750 * pitch, 0.34, 155, rng)
+      const pitch = stage === 'magIn' ? 1.05 + idx * 0.06 : 0.96 + idx * 0.05
+      // Thumb pushing brass-rimmed 12ga shell past stiff steel loading gate into tubular magazine spring!
+      addRailScrape(out, sr, t0, 0.042, 1300 * pitch, 2950 * pitch, 0.42, 175, rng)
       addMechClick(
         out,
         sr,
         {
-          startSec: t0 + 0.04,
-          bodyHz: 460 * pitch,
-          midHz: 1920 * pitch,
-          hiHz: 4650 * pitch,
-          durSec: 0.016,
-          amp: 0.58,
-          thud: 0.34,
-          metalness: 0.32,
+          startSec: t0 + 0.038,
+          bodyHz: 420 * pitch,
+          midHz: 1980 * pitch,
+          hiHz: 4850 * pitch,
+          durSec: 0.017,
+          amp: 0.72,
+          thud: 0.4,
+          metalness: 0.48,
+          reboundMs: 3.0,
         },
         rng,
       )
     })
-    return finalizeMono(out, sr, 0.84, 12)
+    return finalizeMono(out, sr, 0.88, 12)
   }
 
   if (weapon === 'm90') {
-    // M-90 Railgun: magnetic clamp release + coolant purge hiss + heavy battery thunk + industrial HV coil charge!
-    const len = Math.floor(sr * (stage === 'boltRack' ? 0.42 : 0.28))
+    // M-90 Railgun: magnetic clamp release + pressurized cryogenic coolant purge + heavy battery seat + industrial HV rail lock!
+    const len = Math.floor(sr * (stage === 'boltRack' ? 0.42 : 0.3))
     const out = new Float32Array(len)
     if (stage === 'magOut') {
       addMechClick(
@@ -1394,90 +2539,128 @@ export function synthReloadFoley(
         sr,
         {
           startSec: 0.004,
-          bodyHz: 380,
-          midHz: 1620,
-          hiHz: 3900,
-          durSec: 0.018,
-          amp: 0.56,
-          thud: 0.4,
-          metalness: 0.35,
+          bodyHz: 340,
+          midHz: 1680,
+          hiHz: 4150,
+          durSec: 0.019,
+          amp: 0.68,
+          thud: 0.48,
+          metalness: 0.52,
+          reboundMs: 3.4,
+        },
+        rng,
+      )
+      // Crisp pressurized cryogenic coolant vent hiss (PSSSSHH!)
+      addNoiseBurst(
+        out,
+        sr,
+        {
+          startSec: 0.014,
+          durSec: 0.19,
+          f0: 6400,
+          f1: 1950,
+          q: 1.05,
+          mode: 'bp',
+          amp: 0.52,
+          attackSec: 0.004,
+          decayPow: 1.7,
+          crackleMix: 0.18,
+        },
+        rng,
+      )
+      addRailScrape(out, sr, 0.044, 0.115, 760, 1850, 0.42, 125, rng)
+    } else if (stage === 'magIn') {
+      addRailScrape(out, sr, 0.008, 0.072, 860, 2050, 0.42, 135, rng)
+      // Heavy tungsten battery-cell magnetic clamp THUNK!
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: 0.074,
+          bodyHz: 195,
+          midHz: 1120,
+          hiHz: 3150,
+          durSec: 0.03,
+          amp: 0.86,
+          thud: 0.76,
+          metalness: 0.48,
+          reboundMs: 4.5,
+        },
+        rng,
+      )
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: 0.098,
+          bodyHz: 480,
+          midHz: 2450,
+          hiHz: 5400,
+          durSec: 0.015,
+          amp: 0.52,
+          thud: 0.28,
+          metalness: 0.52,
+        },
+        rng,
+      )
+    } else {
+      // Heavy mechanical tungsten rail lock-in + pressurized pneumatic solenoid clamp + HV bus-bar engage (ZERO synth drone!)
+      addRailScrape(out, sr, 0.006, 0.075, 1150, 2950, 0.48, 175, rng)
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: 0.082,
+          bodyHz: 250,
+          midHz: 1480,
+          hiHz: 4100,
+          durSec: 0.026,
+          amp: 0.84,
+          thud: 0.64,
+          metalness: 0.58,
+          reboundMs: 4.2,
         },
         rng,
       )
       addNoiseBurst(
         out,
         sr,
-        { startSec: 0.014, durSec: 0.17, f0: 5600, f1: 1850, q: 1.25, mode: 'bp', amp: 0.42, decayPow: 1.75 },
-        rng,
-      )
-      addRailScrape(out, sr, 0.042, 0.11, 780, 1750, 0.32, 115, rng)
-    } else if (stage === 'magIn') {
-      addRailScrape(out, sr, 0.008, 0.072, 880, 1950, 0.34, 125, rng)
-      addMechClick(
-        out,
-        sr,
         {
-          startSec: 0.076,
-          bodyHz: 220,
-          midHz: 1080,
-          hiHz: 2950,
-          durSec: 0.028,
-          amp: 0.72,
-          thud: 0.68,
-          metalness: 0.32,
+          startSec: 0.115,
+          durSec: 0.14,
+          f0: 4200,
+          f1: 1200,
+          q: 1.2,
+          mode: 'bp',
+          amp: 0.34,
+          attackSec: 0.008,
+          decayPow: 1.8,
+          crackleMix: 0.32,
         },
         rng,
       )
-      addMechClick(
-        out,
-        sr,
-        {
-          startSec: 0.095,
-          bodyHz: 480,
-          midHz: 2350,
-          hiHz: 5100,
-          durSec: 0.014,
-          amp: 0.44,
-          thud: 0.25,
-          metalness: 0.38,
-        },
-        rng,
-      )
-    } else {
-      // Industrial HV transformer/capacitor charge buzz (filtered pulse/sawtooth harmonics, ZERO slide-whistle!) + rail lock clack
-      const svf = new SVF()
-      let ph = 0
-      for (let i = 0; i < Math.floor(sr * 0.3); i++) {
-        const t = i / sr
-        const u = t / 0.3
-        const f = 110 + u * 210
-        ph += (2 * Math.PI * f) / sr
-        const pulse =
-          Math.tanh(Math.sin(ph) * 3.5) * 0.55 + Math.sin(ph * 3) * 0.25 + crackle(rng, 2.8) * 0.35
-        const y = svf.process(pulse, 450 + u * 2400, 1.8, sr, 'bp')
-        out[i] += y * Math.sin(u * Math.PI) * 0.34
-      }
       addMechClick(
         out,
         sr,
         {
           startSec: 0.255,
-          bodyHz: 320,
-          midHz: 1560,
-          hiHz: 3950,
-          durSec: 0.022,
-          amp: 0.74,
-          thud: 0.55,
-          metalness: 0.4,
+          bodyHz: 390,
+          midHz: 2250,
+          hiHz: 5450,
+          durSec: 0.018,
+          amp: 0.78,
+          thud: 0.4,
+          metalness: 0.6,
+          reboundMs: 3.0,
         },
         rng,
       )
     }
-    return finalizeMono(out, sr, 0.85, 14)
+    return finalizeMono(out, sr, 0.9, 14)
   }
 
   if (weapon === 'x4') {
-    // X-4 Phaser: pressurized thermal steam purge hiss + magnetic cell snap + dry optical relay lock!
+    // X-4 Phaser: pressurized thermal steam purge hiss -> magnetic cell snap -> optical relay lock!
     const len = Math.floor(sr * (stage === 'magOut' ? 0.32 : 0.24))
     const out = new Float32Array(len)
     if (stage === 'magOut') {
@@ -1486,13 +2669,14 @@ export function synthReloadFoley(
         sr,
         {
           startSec: 0.004,
-          bodyHz: 520,
+          bodyHz: 480,
           midHz: 2150,
-          hiHz: 4800,
-          durSec: 0.014,
-          amp: 0.46,
-          thud: 0.28,
-          metalness: 0.3,
+          hiHz: 4950,
+          durSec: 0.015,
+          amp: 0.56,
+          thud: 0.32,
+          metalness: 0.44,
+          reboundMs: 2.6,
         },
         rng,
       )
@@ -1502,54 +2686,49 @@ export function synthReloadFoley(
         {
           startSec: 0.01,
           durSec: 0.26,
-          f0: 7200,
-          f1: 1650,
-          q: 0.95,
+          f0: 6600,
+          f1: 1550,
+          q: 0.92,
           mode: 'bp',
           amp: 0.62,
           attackSec: 0.005,
           decayPow: 1.65,
-          crackleMix: 0.24,
+          crackleMix: 0.22,
         },
         rng,
       )
     } else if (stage === 'magIn') {
-      addNoiseBurst(
-        out,
-        sr,
-        { startSec: 0.005, durSec: 0.045, f0: 2500, f1: 950, q: 1.3, mode: 'bp', amp: 0.22 },
-        rng,
-      )
+      addRailScrape(out, sr, 0.006, 0.04, 1450, 2950, 0.32, 165, rng)
       addMechClick(
         out,
         sr,
         {
           startSec: 0.044,
-          bodyHz: 310,
-          midHz: 1520,
-          hiHz: 3750,
-          durSec: 0.02,
-          amp: 0.64,
-          thud: 0.52,
-          metalness: 0.3,
+          bodyHz: 280,
+          midHz: 1580,
+          hiHz: 3950,
+          durSec: 0.022,
+          amp: 0.76,
+          thud: 0.58,
+          metalness: 0.45,
+          reboundMs: 3.4,
         },
         rng,
       )
     } else {
-      // Thermal plasma emitter ignition click + subtle hot hiss stabilization
       addNoiseBurst(
         out,
         sr,
         {
           startSec: 0.01,
-          durSec: 0.14,
-          f0: 2200,
-          f1: 4200,
-          q: 1.5,
+          durSec: 0.13,
+          f0: 1850,
+          f1: 3600,
+          q: 1.25,
           mode: 'bp',
-          amp: 0.26,
-          attackSec: 0.025,
-          crackleMix: 0.35,
+          amp: 0.28,
+          attackSec: 0.022,
+          crackleMix: 0.32,
         },
         rng,
       )
@@ -1557,24 +2736,25 @@ export function synthReloadFoley(
         out,
         sr,
         {
-          startSec: 0.12,
-          bodyHz: 480,
-          midHz: 2450,
-          hiHz: 5400,
-          durSec: 0.015,
-          amp: 0.62,
-          thud: 0.3,
-          metalness: 0.38,
+          startSec: 0.118,
+          bodyHz: 440,
+          midHz: 2550,
+          hiHz: 5650,
+          durSec: 0.016,
+          amp: 0.72,
+          thud: 0.34,
+          metalness: 0.5,
+          reboundMs: 2.6,
         },
         rng,
       )
     }
-    return finalizeMono(out, sr, 0.84, 12)
+    return finalizeMono(out, sr, 0.88, 12)
   }
 
   if (weapon === 'p42') {
-    // P-42 Lancet: snappy tactical pistol mag drop -> brisk grip mag slap -> crisp high-pitched slide release SNAP!
-    const len = Math.floor(sr * (stage === 'boltRack' ? 0.18 : 0.17))
+    // P-42 Lancet: snappy tactical pistol mag drop -> brisk grip mag slap-seat -> crisp titanium slide release SHLIK-CLAK!
+    const len = Math.floor(sr * (stage === 'boltRack' ? 0.19 : 0.18))
     const out = new Float32Array(len)
     if (stage === 'magOut') {
       addMechClick(
@@ -1582,31 +2762,32 @@ export function synthReloadFoley(
         sr,
         {
           startSec: 0.003,
-          bodyHz: 640,
-          midHz: 2750,
-          hiHz: 6200,
-          durSec: 0.011,
-          amp: 0.5,
-          thud: 0.2,
-          metalness: 0.36,
+          bodyHz: 600,
+          midHz: 2850,
+          hiHz: 6450,
+          durSec: 0.012,
+          amp: 0.62,
+          thud: 0.22,
+          metalness: 0.48,
         },
         rng,
       )
-      addRailScrape(out, sr, 0.014, 0.068, 1250, 3450, 0.38, 185, rng)
+      addRailScrape(out, sr, 0.014, 0.068, 1300, 3650, 0.44, 200, rng)
     } else if (stage === 'magIn') {
-      addRailScrape(out, sr, 0.005, 0.042, 1380, 3100, 0.3, 175, rng)
+      addRailScrape(out, sr, 0.005, 0.04, 1450, 3300, 0.36, 185, rng)
       addMechClick(
         out,
         sr,
         {
           startSec: 0.044,
-          bodyHz: 390,
-          midHz: 1980,
-          hiHz: 4950,
-          durSec: 0.017,
-          amp: 0.68,
-          thud: 0.44,
-          metalness: 0.34,
+          bodyHz: 360,
+          midHz: 2050,
+          hiHz: 5200,
+          durSec: 0.018,
+          amp: 0.78,
+          thud: 0.5,
+          metalness: 0.46,
+          reboundMs: 2.8,
         },
         rng,
       )
@@ -1615,98 +2796,99 @@ export function synthReloadFoley(
         sr,
         {
           startSec: 0.058,
-          bodyHz: 720,
-          midHz: 3300,
-          hiHz: 6850,
-          durSec: 0.01,
-          amp: 0.44,
-          thud: 0.16,
-          metalness: 0.44,
+          bodyHz: 680,
+          midHz: 3450,
+          hiHz: 7200,
+          durSec: 0.011,
+          amp: 0.54,
+          thud: 0.18,
+          metalness: 0.55,
         },
         rng,
       )
     } else {
-      // Crisp pistol slide-release latch flick + snappy steel slide return SHLIK-CLACK!
       addMechClick(
         out,
         sr,
         {
           startSec: 0.003,
-          bodyHz: 680,
-          midHz: 2950,
-          hiHz: 6500,
-          durSec: 0.01,
-          amp: 0.42,
-          thud: 0.16,
-          metalness: 0.42,
+          bodyHz: 640,
+          midHz: 3050,
+          hiHz: 6800,
+          durSec: 0.011,
+          amp: 0.52,
+          thud: 0.18,
+          metalness: 0.52,
         },
         rng,
       )
-      addRailScrape(out, sr, 0.014, 0.036, 2250, 5200, 0.42, 260, rng)
+      addRailScrape(out, sr, 0.013, 0.036, 2350, 5600, 0.48, 280, rng)
       addMechClick(
         out,
         sr,
         {
-          startSec: 0.05,
-          bodyHz: 560,
-          midHz: 2650,
-          hiHz: 6350,
-          durSec: 0.017,
-          amp: 0.78,
-          thud: 0.36,
-          metalness: 0.48,
+          startSec: 0.048,
+          bodyHz: 520,
+          midHz: 2780,
+          hiHz: 6650,
+          durSec: 0.018,
+          amp: 0.9,
+          thud: 0.42,
+          metalness: 0.6,
+          reboundMs: 3.0,
         },
         rng,
       )
     }
-    return finalizeMono(out, sr, 0.85, 10)
+    return finalizeMono(out, sr, 0.9, 10)
   }
 
   // Ballistic box-magazine rifles: VX-07 (crisp 5.56 AR-15) vs K-50 (massive heavy steel .50 BMG)
   const heavy = weapon === 'k50'
   const pitch = heavy ? 0.66 : 1.0
-  const len = Math.floor(sr * (stage === 'boltRack' ? (heavy ? 0.35 : 0.24) : 0.22))
+  const len = Math.floor(sr * (stage === 'boltRack' ? (heavy ? 0.36 : 0.25) : 0.23))
   const out = new Float32Array(len)
 
   if (stage === 'magOut') {
-    // Crisp mag-release button click + hollow polymer/steel mag sliding out of magwell
     addMechClick(
       out,
       sr,
       {
         startSec: 0.004,
-        bodyHz: 440 * pitch,
-        midHz: 1950 * pitch,
-        hiHz: 4800 * pitch,
-        durSec: 0.014,
-        amp: 0.52,
-        thud: 0.28,
-        metalness: 0.32,
+        bodyHz: 420 * pitch,
+        midHz: 2050 * pitch,
+        hiHz: 5000 * pitch,
+        durSec: 0.015,
+        amp: 0.64,
+        thud: 0.32,
+        metalness: 0.46,
+        reboundMs: 2.6,
       },
       rng,
     )
-    addRailScrape(out, sr, 0.018, heavy ? 0.12 : 0.088, 780 * pitch, 2350 * pitch, 0.42, 135, rng)
+    addRailScrape(out, sr, 0.018, heavy ? 0.12 : 0.086, 820 * pitch, 2550 * pitch, 0.48, 150, rng)
     addNoiseBurst(
       out,
       sr,
-      { startSec: 0.024, durSec: 0.09, f0: 1350 * pitch, f1: 380, q: 1.0, mode: 'bp', amp: 0.24 },
+      { startSec: 0.022, durSec: 0.09, f0: 1350 * pitch, f1: 360, q: 1.0, mode: 'bp', amp: 0.26 },
       rng,
     )
   } else if (stage === 'magIn') {
-    // Magazine insertion slide + solid palm-seat THOCK + crisp steel mag-catch SNAP!
-    addRailScrape(out, sr, 0.006, heavy ? 0.072 : 0.05, 860 * pitch, 2100 * pitch, 0.32, 130, rng)
+    addRailScrape(out, sr, 0.006, heavy ? 0.072 : 0.048, 900 * pitch, 2250 * pitch, 0.38, 145, rng)
+    // Solid palm-seat THOCK + crisp steel mag-catch latch SNAP!
     addMechClick(
       out,
       sr,
       {
-        startSec: heavy ? 0.074 : 0.052,
-        bodyHz: 240 * pitch,
-        midHz: 1380 * pitch,
-        hiHz: 3850 * pitch,
-        durSec: heavy ? 0.026 : 0.02,
-        amp: 0.72,
-        thud: heavy ? 0.72 : 0.56,
-        metalness: 0.3,
+        startSec: heavy ? 0.074 : 0.05,
+        bodyHz: 220 * pitch,
+        midHz: 1420 * pitch,
+        hiHz: 4050 * pitch,
+        durSec: heavy ? 0.028 : 0.022,
+        amp: 0.86,
+        thud: heavy ? 0.78 : 0.62,
+        metalness: 0.44,
+        reboundMs: 3.6,
       },
       rng,
     )
@@ -1714,49 +2896,51 @@ export function synthReloadFoley(
       out,
       sr,
       {
-        startSec: heavy ? 0.092 : 0.068,
-        bodyHz: 520 * pitch,
-        midHz: 2550 * pitch,
-        hiHz: 5400 * pitch,
-        durSec: 0.012,
-        amp: 0.42,
-        thud: 0.2,
-        metalness: 0.38,
+        startSec: heavy ? 0.094 : 0.068,
+        bodyHz: 500 * pitch,
+        midHz: 2650 * pitch,
+        hiHz: 5800 * pitch,
+        durSec: 0.013,
+        amp: 0.56,
+        thud: 0.22,
+        metalness: 0.54,
       },
       rng,
     )
   } else {
     if (heavy) {
-      // K-50: Heavy charging handle steel grind back -> massive bolt carrier slam home!
-      addRailScrape(out, sr, 0.008, 0.105, 680, 1950, 0.48, 155, rng)
+      // K-50: Heavy steel charging handle grind back -> rear stop -> thunderous .50 BMG bolt carrier slam home!
+      addRailScrape(out, sr, 0.008, 0.102, 720, 2150, 0.56, 165, rng)
       addMechClick(
         out,
         sr,
         {
-          startSec: 0.112,
-          bodyHz: 320,
-          midHz: 1320,
-          hiHz: 3250,
-          durSec: 0.02,
-          amp: 0.54,
-          thud: 0.48,
-          metalness: 0.36,
+          startSec: 0.108,
+          bodyHz: 290,
+          midHz: 1380,
+          hiHz: 3450,
+          durSec: 0.022,
+          amp: 0.68,
+          thud: 0.54,
+          metalness: 0.52,
+          reboundMs: 3.8,
         },
         rng,
       )
-      addRailScrape(out, sr, 0.155, 0.068, 880, 2350, 0.44, 175, rng)
+      addRailScrape(out, sr, 0.152, 0.068, 920, 2550, 0.52, 185, rng)
       addMechClick(
         out,
         sr,
         {
-          startSec: 0.22,
-          bodyHz: 210,
-          midHz: 1180,
-          hiHz: 3450,
-          durSec: 0.03,
-          amp: 0.82,
-          thud: 0.75,
-          metalness: 0.38,
+          startSec: 0.218,
+          bodyHz: 195,
+          midHz: 1220,
+          hiHz: 3750,
+          durSec: 0.032,
+          amp: 0.96,
+          thud: 0.82,
+          metalness: 0.56,
+          reboundMs: 5.0,
         },
         rng,
       )
@@ -1765,70 +2949,70 @@ export function synthReloadFoley(
         sr,
         {
           startSec: 0.236,
-          bodyHz: 460,
-          midHz: 2150,
-          hiHz: 4900,
-          durSec: 0.015,
-          amp: 0.42,
-          thud: 0.25,
-          metalness: 0.34,
+          bodyHz: 440,
+          midHz: 2250,
+          hiHz: 5250,
+          durSec: 0.016,
+          amp: 0.52,
+          thud: 0.28,
+          metalness: 0.5,
         },
         rng,
       )
     } else {
-      // VX-07: Palm bolt-catch slap + rapid steel carrier slide + crisp dry AR-15 chamber KLACK!
+      // VX-07: Authentic palm bolt-catch ping-paddle slap + rapid steel carrier slide + crisp dry AR-15 chamber KLACK + buffer spring!
       addMechClick(
         out,
         sr,
         {
           startSec: 0.004,
-          bodyHz: 340,
-          midHz: 1150,
-          hiHz: 2800,
+          bodyHz: 310,
+          midHz: 1180,
+          hiHz: 2950,
           durSec: 0.016,
-          amp: 0.38,
-          thud: 0.48,
-          metalness: 0.12,
+          amp: 0.48,
+          thud: 0.54,
+          metalness: 0.16,
         },
         rng,
       )
-      addRailScrape(out, sr, 0.022, 0.052, 1650, 3950, 0.42, 215, rng)
+      addRailScrape(out, sr, 0.022, 0.05, 1750, 4250, 0.48, 230, rng)
       addMechClick(
         out,
         sr,
         {
-          startSec: 0.072,
-          bodyHz: 360,
-          midHz: 1780,
-          hiHz: 4650,
-          durSec: 0.022,
-          amp: 0.78,
-          thud: 0.52,
-          metalness: 0.42,
+          startSec: 0.07,
+          bodyHz: 340,
+          midHz: 1880,
+          hiHz: 4950,
+          durSec: 0.024,
+          amp: 0.92,
+          thud: 0.58,
+          metalness: 0.56,
+          reboundMs: 3.8,
         },
         rng,
       )
-      // Very subtle authentic AR buffer spring vibration
       addModes(
         out,
         sr,
-        0.078,
+        0.076,
         [
-          [430, 0.048, 0.042],
-          [875, 0.036, 0.028],
+          [424, 0.044, 0.052],
+          [862, 0.034, 0.032],
         ],
         rng,
         0.02,
       )
     }
   }
-  return finalizeMono(out, sr, 0.86, 12)
+  return finalizeMono(out, sr, 0.91, 12)
 }
 
-/** Crisp dry-fire hammer/striker drop click (ballistic) or dry electronic relay lock (energy) */
+/** Crisp dry-fire hammer/striker drop click (ballistic) or dry electronic safety-relay double-click (energy) */
 export function synthDryFire(sr: number, energy: boolean): Float32Array {
   const rng = makeRng(energy ? 0xd0e1 : 0xd0b1)
-  const len = Math.floor(sr * 0.085)
+  const len = Math.floor(sr * 0.09)
   const out = new Float32Array(len)
   if (energy) {
     addMechClick(
@@ -1836,13 +3020,13 @@ export function synthDryFire(sr: number, energy: boolean): Float32Array {
       sr,
       {
         startSec: 0.002,
-        bodyHz: 620,
-        midHz: 2450,
-        hiHz: 5200,
+        bodyHz: 580,
+        midHz: 2550,
+        hiHz: 5600,
         durSec: 0.012,
-        amp: 0.52,
-        thud: 0.2,
-        metalness: 0.3,
+        amp: 0.62,
+        thud: 0.22,
+        metalness: 0.42,
       },
       rng,
     )
@@ -1851,35 +3035,36 @@ export function synthDryFire(sr: number, energy: boolean): Float32Array {
       sr,
       {
         startSec: 0.034,
-        bodyHz: 480,
-        midHz: 1920,
-        hiHz: 4200,
+        bodyHz: 460,
+        midHz: 1980,
+        hiHz: 4450,
         durSec: 0.012,
-        amp: 0.44,
-        thud: 0.2,
-        metalness: 0.25,
+        amp: 0.52,
+        thud: 0.22,
+        metalness: 0.36,
       },
       rng,
     )
   } else {
-    // Dry 4ms steel firing pin / hammer strike TIK!
+    // Unmistakable dry steel firing-pin / hammer drop TIK!
     addMechClick(
       out,
       sr,
       {
         startSec: 0.001,
-        bodyHz: 750,
-        midHz: 2950,
-        hiHz: 6400,
-        durSec: 0.011,
-        amp: 0.72,
-        thud: 0.18,
-        metalness: 0.42,
+        bodyHz: 680,
+        midHz: 3150,
+        hiHz: 6900,
+        durSec: 0.012,
+        amp: 0.86,
+        thud: 0.2,
+        metalness: 0.58,
+        reboundMs: 2.2,
       },
       rng,
     )
   }
-  return finalizeMono(out, sr, 0.82, 8)
+  return finalizeMono(out, sr, 0.86, 8)
 }
 
 /** Realistic cloth/sling/polymer/metal handling foley for weapon draws */
@@ -1892,36 +3077,51 @@ export function synthWeaponDraw(
   const len = Math.floor(sr * (kind === 'katana' || kind === 'heavy' ? 0.32 : 0.24))
   const out = new Float32Array(len)
 
-  // Tactical nylon vest / glove cloth sweep
+  // Tactical Cordura nylon vest / glove cloth sweep
   addNoiseBurst(
     out,
     sr,
     {
       startSec: 0.005,
       durSec: 0.14,
-      f0: kind === 'heavy' ? 1100 : 1800,
-      f1: 340,
+      f0: kind === 'heavy' ? 1050 : 1750,
+      f1: 320,
       q: 0.85,
       mode: 'bp',
-      amp: 0.32,
-      attackSec: 0.02,
+      amp: 0.34,
+      attackSec: 0.018,
       decayPow: 1.6,
     },
     rng,
   )
 
   if (kind === 'blade' || kind === 'katana') {
-    // Authentic high-carbon steel unsheathe sliding past scabbard mouth (whisper-sharp scrape + faint high shimmer)
-    const hi = kind === 'katana' ? 1.24 : 0.94
-    addRailScrape(out, sr, 0.012, 0.175, 2600 * hi, 6900 * hi, 0.44, 260, rng)
+    // Authentic high-carbon steel blade sliding cleanly out of scabbard mouth (SHIIING!)
+    const hi = kind === 'katana' ? 1.24 : 0.96
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.006,
+        bodyHz: 520,
+        midHz: 2250 * hi,
+        hiHz: 5400 * hi,
+        durSec: 0.012,
+        amp: 0.38,
+        thud: 0.22,
+        metalness: 0.45,
+      },
+      rng,
+    )
+    addRailScrape(out, sr, 0.014, 0.18, 2850 * hi, 7400 * hi, 0.5, 290, rng)
     addModes(
       out,
       sr,
-      0.04,
+      0.036,
       [
-        [3950 * hi, 0.068, 0.075],
-        [6420 * hi, 0.052, 0.068],
-        [8950 * hi, 0.036, 0.045],
+        [3640 * hi, 0.095, 0.09],
+        [5780 * hi, 0.072, 0.085],
+        [8420 * hi, 0.048, 0.055],
       ],
       rng,
       0.015,
@@ -1930,7 +3130,7 @@ export function synthWeaponDraw(
     addNoiseBurst(
       out,
       sr,
-      { startSec: 0.012, durSec: 0.12, f0: 3400, f1: 980, q: 1.2, mode: 'bp', amp: 0.32, attackSec: 0.015 },
+      { startSec: 0.012, durSec: 0.12, f0: 3200, f1: 880, q: 1.15, mode: 'bp', amp: 0.36, attackSec: 0.014 },
       rng,
     )
     addMechClick(
@@ -1938,30 +3138,31 @@ export function synthWeaponDraw(
       sr,
       {
         startSec: 0.088,
-        bodyHz: 210,
-        midHz: 940,
-        hiHz: 2450,
-        durSec: 0.028,
-        amp: 0.72,
-        thud: 0.72,
-        metalness: 0.32,
+        bodyHz: 190,
+        midHz: 960,
+        hiHz: 2650,
+        durSec: 0.03,
+        amp: 0.82,
+        thud: 0.78,
+        metalness: 0.44,
+        reboundMs: 4.0,
       },
       rng,
     )
   } else if (kind === 'arc') {
-    addNoiseBurst(
+    addSupersonicCrackle(
       out,
       sr,
       {
-        startSec: 0.012,
+        startSec: 0.014,
         durSec: 0.17,
-        f0: 5400,
-        f1: 1850,
-        q: 1.35,
-        mode: 'bp',
-        amp: 0.44,
-        crackleMix: 0.76,
-        cracklePow: 2.5,
+        rateHz: 260,
+        amp: 0.48,
+        widthMsMin: 0.07,
+        widthMsMax: 0.24,
+        decayPow: 1.7,
+        fHigh: 6200,
+        fLow: 1650,
       },
       rng,
     )
@@ -1973,12 +3174,12 @@ export function synthWeaponDraw(
         startSec: 0.014,
         durSec: 0.13,
         f0: 1400,
-        f1: 3200,
-        q: 1.4,
+        f1: 3000,
+        q: 1.35,
         mode: 'bp',
         amp: 0.24,
-        attackSec: 0.025,
-        crackleMix: 0.3,
+        attackSec: 0.022,
+        crackleMix: 0.28,
       },
       rng,
     )
@@ -1986,50 +3187,53 @@ export function synthWeaponDraw(
       out,
       sr,
       {
-        startSec: 0.095,
-        bodyHz: 360,
-        midHz: 1750,
-        hiHz: 4200,
-        durSec: 0.018,
-        amp: 0.56,
-        thud: 0.36,
-        metalness: 0.35,
+        startSec: 0.092,
+        bodyHz: 340,
+        midHz: 1820,
+        hiHz: 4450,
+        durSec: 0.019,
+        amp: 0.66,
+        thud: 0.4,
+        metalness: 0.48,
+        reboundMs: 3.0,
       },
       rng,
     )
   } else if (kind === 'pistol') {
-    // Fast kydex holster zip draw + crisp compact slide safety tick
-    addRailScrape(out, sr, 0.012, 0.072, 1650, 4200, 0.34, 210, rng)
+    // Fast kydex holster zip draw + crisp steel safety tick
+    addRailScrape(out, sr, 0.012, 0.07, 1750, 4500, 0.4, 225, rng)
     addMechClick(
       out,
       sr,
       {
         startSec: 0.068,
-        bodyHz: 620,
-        midHz: 2850,
-        hiHz: 6400,
-        durSec: 0.012,
-        amp: 0.52,
-        thud: 0.2,
-        metalness: 0.42,
+        bodyHz: 580,
+        midHz: 2950,
+        hiHz: 6750,
+        durSec: 0.013,
+        amp: 0.62,
+        thud: 0.22,
+        metalness: 0.54,
+        reboundMs: 2.2,
       },
       rng,
     )
   } else {
-    // Ballistic firearms: dry polymer/steel sling shoulder + safety selector click / forend rattle
+    // Ballistic firearms: polymer/steel sling shoulder + safety selector click / forend rattle
     const p = kind === 'heavy' ? 0.68 : kind === 'shotgun' ? 0.86 : 1.0
     addMechClick(
       out,
       sr,
       {
-        startSec: 0.068,
-        bodyHz: 380 * p,
-        midHz: 1850 * p,
-        hiHz: 4550 * p,
-        durSec: 0.016,
-        amp: 0.48,
-        thud: 0.35,
-        metalness: 0.3,
+        startSec: 0.066,
+        bodyHz: 360 * p,
+        midHz: 1920 * p,
+        hiHz: 4800 * p,
+        durSec: 0.017,
+        amp: 0.58,
+        thud: 0.38,
+        metalness: 0.45,
+        reboundMs: 2.8,
       },
       rng,
     )
@@ -2039,36 +3243,37 @@ export function synthWeaponDraw(
         sr,
         {
           startSec: 0.132,
-          bodyHz: 310 * p,
-          midHz: 1480 * p,
-          hiHz: 3650 * p,
-          durSec: 0.018,
-          amp: 0.44,
-          thud: 0.4,
-          metalness: 0.3,
+          bodyHz: 295 * p,
+          midHz: 1540 * p,
+          hiHz: 3850 * p,
+          durSec: 0.019,
+          amp: 0.54,
+          thud: 0.44,
+          metalness: 0.46,
+          reboundMs: 3.4,
         },
         rng,
       )
     }
   }
-  return finalizeMono(out, sr, 0.78, 12)
+  return finalizeMono(out, sr, 0.84, 12)
 }
 
 export function synthAdsRustle(sr: number, raise: boolean): Float32Array {
   const rng = makeRng(raise ? 0xad51 : 0xad50)
-  const len = Math.floor(sr * 0.11)
+  const len = Math.floor(sr * 0.115)
   const out = new Float32Array(len)
   addNoiseBurst(
     out,
     sr,
     {
       startSec: 0.004,
-      durSec: 0.082,
-      f0: raise ? 1850 : 1380,
-      f1: raise ? 580 : 390,
-      q: 0.95,
+      durSec: 0.086,
+      f0: raise ? 1750 : 1320,
+      f1: raise ? 520 : 360,
+      q: 0.92,
       mode: 'bp',
-      amp: raise ? 0.42 : 0.32,
+      amp: raise ? 0.44 : 0.34,
       attackSec: 0.016,
       decayPow: 1.6,
     },
@@ -2079,313 +3284,382 @@ export function synthAdsRustle(sr: number, raise: boolean): Float32Array {
     sr,
     {
       startSec: raise ? 0.042 : 0.024,
-      bodyHz: 420,
-      midHz: 1950,
-      hiHz: 4400,
-      durSec: 0.01,
-      amp: 0.18,
-      thud: 0.15,
-      metalness: 0.22,
+      bodyHz: 380,
+      midHz: 1920,
+      hiHz: 4550,
+      durSec: 0.011,
+      amp: 0.24,
+      thud: 0.18,
+      metalness: 0.32,
     },
     rng,
   )
-  return finalizeMono(out, sr, 0.65, 10)
+  return finalizeMono(out, sr, 0.7, 10)
 }
 
 // ============================================================================
-// 4. REALISTIC BALLISTIC & MATERIAL IMPACTS (METAL, CONCRETE, SAND, ARMOR, FLESH)
+// 4. REALISTIC BALLISTIC & MATERIAL IMPACTS (METAL, CONCRETE, SAND, GLASS, ARMOR, FLESH)
 // ============================================================================
 
 export function synthImpactMetal(sr: number, variant: number): Float32Array {
   const rng = makeRng(0x3e7a10 + variant * 2897)
-  const len = Math.floor(sr * 0.28)
+  const len = Math.floor(sr * 0.34)
   const out = new Float32Array(len)
-  const jit = 0.94 + rng() * 0.12
+  const jit = 0.93 + rng() * 0.14
 
-  // 1. Violent supersonic bullet-on-steel SMACK + corrugated panel impact thump
+  // 1. Blinding supersonic bullet-on-steel lead-splatter CRACK + heavy corrugated steel panel punch
   const svf = new SVF()
+  const svfHi = new SVF()
+  const svfLow = new SVF()
   const svfClang = new SVF()
-  for (let i = 0; i < Math.floor(sr * 0.07); i++) {
+  for (let i = 0; i < Math.floor(sr * 0.09); i++) {
     const t = i / sr
-    const shock = friedlander(t, 0.002 * jit, 2.4, 0.00007)
-    const panelThump = friedlander(t - 0.0008, 0.0085 * jit, 2.7, 0.00035)
+    const shock = friedlander(t, 0.0014 * jit, 2.3, 0.00004)
+    const panelThump = friedlander(t - 0.0006, 0.0095 * jit, 2.4, 0.00024)
+    const lowBody =
+      svfLow.process(white(rng) * 0.76 + crackle(rng, 2.35) * 0.7, 360 * jit, 0.85, sr, 'lp') *
+      Math.exp(-t * 34)
     const smack =
       svf.process(
-        crackle(rng, 2.2) * 1.65 + white(rng) * 0.35,
-        (4200 * Math.exp(-t * 24) + 900) * jit,
-        0.85,
+        crackle(rng, 2.0) * 1.95 + white(rng) * 0.28,
+        (6200 * Math.exp(-t * 18) + 1450) * jit,
+        0.75,
         sr,
         'bp',
-      ) * Math.exp(-t * 78)
+      ) * Math.exp(-t * 62)
+    const splatter =
+      svfHi.process(crackle(rng, 1.9) * 2.0 + white(rng) * 0.2, 6800 * jit, 0.85, sr, 'hp') *
+      Math.exp(-t * 95)
     const gritClang =
-      svfClang.process(white(rng) * 0.55 + crackle(rng, 2.6) * 1.15, 1850 * jit, 2.6, sr, 'bp') *
+      svfClang.process(white(rng) * 0.5 + crackle(rng, 2.4) * 1.25, 1950 * jit, 1.9, sr, 'bp') *
       Math.exp(-t * 42)
-    out[i] += softClip(shock * 1.0 + panelThump * 0.72 + smack * 1.25 + gritClang * 0.72, 1.6, 0.1)
+    out[i] += softClip(
+      shock * 1.28 + panelThump * 1.02 + lowBody * 0.95 + smack * 1.85 + splatter * 1.35 + gritClang * 0.75,
+      1.8,
+      0.1,
+    )
   }
 
-  // 2. Short damped sheet-steel resonance (18-44ms max — authentic steel container clang, ZERO church-bell dong!)
+  // 2. Dry tightly damped structural steel plate modes (wide spectrum, crisp metallic bite, ZERO tin-can/cowbell!)
+  const f0 = 420 * jit
   addModes(
     out,
     sr,
-    0.001,
+    0.0008,
     [
-      [430 * jit, 0.028, 0.11],
-      [740 * jit, 0.036, 0.13],
-      [1185 * jit, 0.044, 0.14],
-      [1720 * jit, 0.038, 0.12],
-      [2540 * jit, 0.03, 0.11],
-      [3680 * jit, 0.022, 0.08],
-      [5120 * jit, 0.015, 0.05],
+      [f0 * 1.0, 0.024, 0.052],
+      [f0 * 1.63, 0.028, 0.058],
+      [f0 * 2.31, 0.028, 0.058],
+      [f0 * 3.14, 0.022, 0.052],
+      [f0 * 4.42, 0.017, 0.048],
+      [f0 * 6.28, 0.013, 0.044],
+      [f0 * 8.95, 0.009, 0.036],
+      [f0 * 12.6, 0.006, 0.026],
     ],
     rng,
-    0.035,
+    0.04,
   )
 
-  // Occasional authentic gritty grazing ricochet zing on variant 2
+  // Real tumbling deformed-lead ricochet zing on variant 2 (zero cartoon western sine!)
   if (variant === 2) {
-    const svfRic = new SVF()
-    let ph = 0
-    const ricStart = Math.floor(sr * 0.01)
-    const ricEnd = Math.floor(sr * 0.2)
-    const ricLen = Math.max(1, ricEnd - ricStart)
-    for (let i = ricStart; i < ricEnd; i++) {
-      const u = (i - ricStart) / ricLen
-      const f = (3850 - 2450 * Math.pow(u, 0.62)) * jit
-      ph += (2 * Math.PI * (f + white(rng) * 85)) / sr
-      const env = Math.sin(Math.min(1, u * 6) * (Math.PI / 2)) * Math.pow(1 - u, 1.85)
-      const ric = svfRic.process(Math.tanh(Math.sin(ph) * 2.1) * 0.7 + white(rng) * 0.35, f, 2.8, sr, 'bp')
-      out[i] += ric * env * 0.22
-    }
+    addRealRicochet(out, sr, 0.008, 0.22, 4150 * jit, 1080 * jit, 0.34, rng)
   }
 
-  return finalizeMono(out, sr, 0.9, 14)
+  for (let i = 0; i < len; i++) out[i] = softClip(out[i], 1.35)
+  return finalizeMono(out, sr, 0.95, 16)
 }
 
 export function synthImpactConcrete(sr: number, variant: number): Float32Array {
   const rng = makeRng(0xc09c00 + variant * 3191)
-  const len = Math.floor(sr * 0.34)
+  const len = Math.floor(sr * 0.38)
   const out = new Float32Array(len)
-  const jit = 0.94 + rng() * 0.12
+  const jit = 0.93 + rng() * 0.14
 
-  // 1. Sharp brittle stone chip CRACK + solid concrete slab thud
+  // 1. Solid masonry slab THUD-CRACK (heavy low-mid stone punch + sharp brittle fracture snap)
   const svfCrack = new SVF()
-  for (let i = 0; i < Math.floor(sr * 0.045); i++) {
+  const svfRock = new SVF()
+  const svfLow = new SVF()
+  for (let i = 0; i < Math.floor(sr * 0.075); i++) {
     const t = i / sr
-    const thud = friedlander(t, 0.0065 * jit, 2.7, 0.00025)
-    const crack =
-      svfCrack.process(
-        crackle(rng, 2.2) * 1.65 + white(rng) * 0.35,
-        (3600 * Math.exp(-t * 32) + 680) * jit,
+    const thud = friedlander(t, 0.0076 * jit, 2.35, 0.00014)
+    const lowStone =
+      svfLow.process(white(rng) * 0.78 + crackle(rng, 2.25) * 0.8, 340 * jit, 0.82, sr, 'lp') *
+      Math.exp(-t * 30)
+    const rockMid =
+      svfRock.process(
+        white(rng) * 0.56 + crackle(rng, 2.2) * 1.45,
+        (920 * Math.exp(-t * 20) + 320) * jit,
         0.85,
         sr,
         'bp',
-      ) * Math.exp(-t * 95)
-    out[i] += softClip(thud * 0.72 + crack * 1.25, 1.5, 0.1)
+      ) * Math.exp(-t * 38)
+    const crack =
+      svfCrack.process(
+        crackle(rng, 2.0) * 1.85 + white(rng) * 0.28,
+        (4000 * Math.exp(-t * 25) + 860) * jit,
+        0.8,
+        sr,
+        'bp',
+      ) * Math.exp(-t * 72)
+    out[i] += softClip(thud * 1.22 + lowStone * 1.35 + rockMid * 1.38 + crack * 1.55, 1.75, 0.1)
   }
 
-  // 2. Concrete dust puff
+  // 2. Dry powdery concrete dust puff
   addNoiseBurst(
     out,
     sr,
     {
       startSec: 0.006,
-      durSec: 0.11,
-      f0: 2100 * jit,
-      f1: 380,
+      durSec: 0.12,
+      f0: 2150 * jit,
+      f1: 360,
       q: 0.8,
       mode: 'bp',
-      amp: 0.34,
-      crackleMix: 0.45,
+      amp: 0.36,
+      crackleMix: 0.46,
     },
     rng,
   )
 
-  // 3. Cascading falling concrete masonry chips & pebbles (dry noise-excited stone clicks!)
-  const numChips = 14 + Math.floor(rng() * 8)
+  // 3. Cascading concrete masonry chunks & pebbles bouncing onto hard ground
+  const numChips = 18 + Math.floor(rng() * 8)
   for (let c = 0; c < numChips; c++) {
-    const tChip = 0.022 + Math.pow(rng(), 1.35) * 0.24
-    const fChip = (2100 + rng() * 4200) * jit
-    const aChip = (0.08 + rng() * 0.14) * (1 - tChip * 2.5)
-    if (aChip > 0.015) {
-      addNoiseBurst(
-        out,
-        sr,
-        {
-          startSec: tChip,
-          durSec: 0.006 + rng() * 0.007,
-          f0: fChip,
-          f1: fChip * 0.6,
-          q: 1.8,
-          mode: 'bp',
-          amp: aChip,
-          crackleMix: 0.7,
-        },
-        rng,
-      )
-    }
+    const tChip = 0.018 + Math.pow(rng(), 1.3) * 0.28
+    const fChip = (1650 + rng() * 4400) * jit
+    const aChip = (0.1 + rng() * 0.18) * Math.max(0.2, 1 - tChip * 2.4)
+    addNoiseBurst(
+      out,
+      sr,
+      {
+        startSec: tChip,
+        durSec: 0.005 + rng() * 0.007,
+        f0: fChip,
+        f1: fChip * 0.58,
+        q: 1.9,
+        mode: 'bp',
+        amp: aChip,
+        attackSec: 0.0002,
+        crackleMix: 0.72,
+      },
+      rng,
+    )
   }
 
-  // Rare gritty desert concrete ricochet whine on variant 2
+  // Realistic gritty grazing concrete ricochet on variant 2 (zero cartoon sine!)
   if (variant === 2) {
-    const svfRic = new SVF()
-    let ph = 0
-    const ricStart = Math.floor(sr * 0.016)
-    const ricEnd = Math.floor(sr * 0.22)
-    const ricLen = Math.max(1, ricEnd - ricStart)
-    for (let i = ricStart; i < ricEnd; i++) {
-      const u = (i - ricStart) / ricLen
-      const f = (3050 - 1880 * Math.pow(u, 0.68)) * jit
-      ph += (2 * Math.PI * (f + white(rng) * 70)) / sr
-      const env = Math.sin(Math.min(1, u * 6) * (Math.PI / 2)) * Math.pow(1 - u, 1.9)
-      out[i] +=
-        svfRic.process(Math.tanh(Math.sin(ph) * 1.9) * 0.75 + white(rng) * 0.3, f, 3.0, sr, 'bp') * env * 0.18
-    }
+    addRealRicochet(out, sr, 0.014, 0.22, 3350 * jit, 920 * jit, 0.26, rng)
   }
 
-  return finalizeMono(out, sr, 0.88, 14)
+  return finalizeMono(out, sr, 0.93, 16)
 }
 
 export function synthImpactSand(sr: number, variant: number): Float32Array {
   const rng = makeRng(0x5a9d00 + variant * 2411)
-  const len = Math.floor(sr * 0.26)
+  const len = Math.floor(sr * 0.32)
   const out = new Float32Array(len)
-  const jit = 0.94 + rng() * 0.12
+  const jit = 0.93 + rng() * 0.14
 
-  for (let i = 0; i < Math.floor(sr * 0.048); i++) {
+  const svfEarth = new SVF()
+  for (let i = 0; i < Math.floor(sr * 0.065); i++) {
     const t = i / sr
-    out[i] += friedlander(t, 0.0105 * jit, 2.5, 0.00038) * 1.02
+    const low =
+      svfEarth.process(white(rng) * 0.78 + crackle(rng, 2.3) * 0.65, 220 * jit, 0.8, sr, 'lp') *
+      Math.exp(-t * 28)
+    out[i] += softClip(friedlander(t, 0.0105 * jit, 2.4, 0.00028) * 1.1 + low * 0.85, 1.45, 0.08)
   }
   addNoiseBurst(
     out,
     sr,
     {
       startSec: 0.003,
-      durSec: 0.14,
-      f0: 1350 * jit,
-      f1: 230,
+      durSec: 0.15,
+      f0: 1450 * jit,
+      f1: 210,
       q: 0.75,
       mode: 'lp',
-      amp: 0.58,
+      amp: 0.68,
       attackSec: 0.003,
-      decayPow: 2.0,
-      crackleMix: 0.35,
+      decayPow: 1.95,
+      crackleMix: 0.42,
     },
     rng,
   )
-  addNoiseBurst(
-    out,
-    sr,
-    {
-      startSec: 0.016,
-      durSec: 0.19,
-      f0: 5400 * jit,
-      f1: 1800,
-      q: 0.85,
-      mode: 'bp',
-      amp: 0.24,
-      attackSec: 0.018,
-      decayPow: 1.9,
-      crackleMix: 0.65,
-      cracklePow: 3.1,
-    },
-    rng,
-  )
+  // Coarse desert grit & pebbles raining back down onto sand
+  for (let g = 0; g < 18; g++) {
+    const tg = 0.02 + Math.pow(rng(), 1.25) * 0.22
+    addNoiseBurst(
+      out,
+      sr,
+      {
+        startSec: tg,
+        durSec: 0.007 + rng() * 0.009,
+        f0: (1900 + rng() * 3400) * jit,
+        f1: 680,
+        q: 1.6,
+        mode: 'bp',
+        amp: 0.1 + rng() * 0.12,
+        crackleMix: 0.68,
+      },
+      rng,
+    )
+  }
 
-  return finalizeMono(out, sr, 0.86, 14)
+  return finalizeMono(out, sr, 0.91, 16)
 }
 
-/** Dense composite Level IV ceramic plate strike & violent brittle ceramic fracture shatter (ZERO chimes!) */
-export function synthImpactArmor(sr: number, broken: boolean, variant: number): Float32Array {
-  const rng = makeRng((broken ? 0xa2b00 : 0xa2a00) + variant * 1993)
-  const len = Math.floor(sr * (broken ? 0.32 : 0.16))
+/** Realistic tempered glass impact & cascading crystal shard shatter */
+export function synthImpactGlass(sr: number, variant: number): Float32Array {
+  const rng = makeRng(0x61a550 + variant * 3109)
+  const len = Math.floor(sr * 0.44)
   const out = new Float32Array(len)
-  const jit = 0.95 + rng() * 0.1
+  const jit = 0.94 + rng() * 0.12
 
-  // Dense composite Kevlar/ceramic strike THOCK-CRACK
+  // 1. Instant razor crystalline glass-pane crack
+  const svfCrack = new SVF()
   for (let i = 0; i < Math.floor(sr * 0.032); i++) {
     const t = i / sr
-    out[i] += softClip(friedlander(t, 0.0048 * jit, 2.5, 0.0001) * 1.25, 1.55, 0.1)
+    const shock = friedlander(t, 0.0011 * jit, 2.5, 0.00004)
+    const crack =
+      svfCrack.process(crackle(rng, 1.9) * 1.95 + white(rng) * 0.25, 6800 * jit, 0.85, sr, 'hp') *
+      Math.exp(-t * 95)
+    out[i] += softClip(shock * 0.95 + crack * 1.35, 1.5, 0.05)
+  }
+
+  // 2. Dense cascading crystalline glass shards (44 tiny Hertzian glass tinkles 3.2 - 14 kHz!)
+  for (let s = 0; s < 44; s++) {
+    const ts = 0.0015 + Math.pow(rng(), 1.65) * 0.34
+    const fBase = (3400 + rng() * 7600) * jit
+    const dec = 0.006 + rng() * 0.016
+    const a = (0.065 + rng() * 0.13) * Math.max(0.22, 1 - ts * 2.1)
+    addModes(
+      out,
+      sr,
+      ts,
+      [
+        [fBase, dec, a],
+        [Math.min(sr * 0.42, fBase * 1.57), dec * 0.72, a * 0.76],
+      ],
+      rng,
+      0.04,
+    )
+    if (s % 2 === 0) {
+      addNoiseBurst(
+        out,
+        sr,
+        {
+          startSec: ts,
+          durSec: 0.004 + rng() * 0.005,
+          f0: fBase * 1.15,
+          f1: fBase * 0.7,
+          q: 2.2,
+          mode: 'bp',
+          amp: a * 1.15,
+          attackSec: 0.00015,
+          crackleMix: 0.75,
+        },
+        rng,
+      )
+    }
+  }
+
+  return finalizeMono(out, sr, 0.9, 20)
+}
+
+/** Heavy composite Level IV Kevlar/ceramic SAPI plate strike THOCK & violent brittle ceramic slab SHATTER */
+export function synthImpactArmor(sr: number, broken: boolean, variant: number): Float32Array {
+  const rng = makeRng((broken ? 0xa2b00 : 0xa2a00) + variant * 1993)
+  const len = Math.floor(sr * (broken ? 0.38 : 0.19))
+  const out = new Float32Array(len)
+  const jit = 0.94 + rng() * 0.12
+
+  // 1. Heavy dense trauma-plate THOCK-SMACK (broadband composite punch + hard ceramic crack, ZERO drum sine!)
+  const svfCrack = new SVF()
+  const svfBody = new SVF()
+  for (let i = 0; i < Math.floor(sr * 0.052); i++) {
+    const t = i / sr
+    const thock = friedlander(t, (broken ? 0.0072 : 0.0052) * jit, 2.35, 0.00007)
+    const trauma =
+      svfBody.process(white(rng) * 0.72 + crackle(rng, 2.3) * 0.85, 320 * jit, 0.85, sr, 'lp') *
+      Math.exp(-t * 32) *
+      (broken ? 1.1 : 0.9)
+    const surfaceCrack =
+      svfCrack.process(
+        crackle(rng, 2.0) * 1.85 + white(rng) * 0.28,
+        (3500 * Math.exp(-t * 24) + 740) * jit,
+        0.9,
+        sr,
+        'bp',
+      ) * Math.exp(-t * 68)
+    out[i] += softClip(thock * 1.38 + trauma + surfaceCrack * 1.32, 1.62, 0.1)
   }
   addMechClick(
     out,
     sr,
     {
       startSec: 0.001,
-      bodyHz: 340 * jit,
-      midHz: 1380 * jit,
-      hiHz: 3550 * jit,
-      durSec: 0.022,
-      amp: 0.72,
-      thud: 0.58,
-      metalness: 0.25,
-    },
-    rng,
-  )
-  addNoiseBurst(
-    out,
-    sr,
-    {
-      startSec: 0.002,
-      durSec: broken ? 0.14 : 0.065,
-      f0: 3800 * jit,
-      f1: 480,
-      q: 1.0,
-      mode: 'bp',
-      amp: 0.46,
-      crackleMix: 0.62,
-      cracklePow: 2.5,
+      bodyHz: 280 * jit,
+      midHz: 1420 * jit,
+      hiHz: 3750 * jit,
+      durSec: 0.024,
+      amp: 0.88,
+      thud: 0.68,
+      metalness: 0.34,
+      reboundMs: 3.2,
     },
     rng,
   )
 
   if (broken) {
-    // Catastrophic ceramic SAPI plate fracture: explosive dry brittle porcelain/stone cracking snaps!
-    for (let s = 0; s < 20; s++) {
-      const tShard = 0.003 + Math.pow(rng(), 1.55) * 0.175
-      const fShard = (2600 + rng() * 5800) * jit
-      const amp = (0.14 + rng() * 0.22) * (1 - tShard * 3.4)
-      if (amp > 0.02) {
-        addNoiseBurst(
-          out,
-          sr,
-          {
-            startSec: tShard,
-            durSec: 0.005 + rng() * 0.008,
-            f0: fShard,
-            f1: fShard * 0.52,
-            q: 1.9,
-            mode: 'bp',
-            amp,
-            attackSec: 0.0002,
-            decayPow: 2.6,
-            crackleMix: 0.82,
-            cracklePow: 2.2,
-          },
-          rng,
-        )
+    // Catastrophic Level IV SAPI ceramic plate CRUSH & explosive brittle porcelain slab SHATTER!
+    addBoneFracture(out, sr, 0.002, 12, 0.065, 0.72, rng)
+    for (let s = 0; s < 24; s++) {
+      const tShard = 0.004 + Math.pow(rng(), 1.5) * 0.24
+      const fShard = (2200 + rng() * 5400) * jit
+      const amp = (0.14 + rng() * 0.22) * Math.max(0.2, 1 - tShard * 2.9)
+      addNoiseBurst(
+        out,
+        sr,
+        {
+          startSec: tShard,
+          durSec: 0.005 + rng() * 0.008,
+          f0: fShard,
+          f1: fShard * 0.55,
+          q: 2.0,
+          mode: 'bp',
+          amp,
+          attackSec: 0.0002,
+          decayPow: 2.4,
+          crackleMix: 0.8,
+          cracklePow: 2.15,
+        },
+        rng,
+      )
+      if (s < 10) {
+        addModes(out, sr, tShard, [[fShard * 0.95, 0.008, amp * 0.26]], rng, 0.04)
       }
     }
-    // Heavy trauma backing-plate dull metallic knock
+    // Heavy trauma backing-plate dull metallic clunk
     addMechClick(
       out,
       sr,
       {
-        startSec: 0.008,
-        bodyHz: 420 * jit,
-        midHz: 1180 * jit,
+        startSec: 0.012,
+        bodyHz: 340 * jit,
+        midHz: 1120 * jit,
         hiHz: 2850 * jit,
-        durSec: 0.028,
-        amp: 0.5,
-        thud: 0.5,
-        metalness: 0.38,
+        durSec: 0.03,
+        amp: 0.66,
+        thud: 0.6,
+        metalness: 0.42,
       },
       rng,
     )
   }
 
-  return finalizeMono(out, sr, 0.92, 16)
+  return finalizeMono(out, sr, 0.94, 18)
 }
 
+/** Visceral ballistic flesh, cranial fracture, vital thoracic kill, and hydraulic dismemberment impacts */
 export function synthImpactFlesh(
   sr: number,
   kind: 'hit' | 'headshot' | 'headPop' | 'vital' | 'sever',
@@ -2393,107 +3667,101 @@ export function synthImpactFlesh(
 ): Float32Array {
   const rng = makeRng(kind.charCodeAt(0) * 5113 + kind.length * 919 + variant * 1777)
   const heavy = kind === 'headPop' || kind === 'sever'
-  const len = Math.floor(sr * (heavy ? 0.28 : 0.19))
+  const len = Math.floor(sr * (heavy ? 0.34 : 0.22))
   const out = new Float32Array(len)
-  const jit = 0.94 + rng() * 0.12
+  const jit = 0.93 + rng() * 0.14
 
-  // 1. Visceral damp ballistic flesh thud (meatier low-mid body!)
-  for (let i = 0; i < Math.floor(sr * 0.05); i++) {
+  // 1. Visceral ballistic meat slap & dense hydrostatic tissue punch (ZERO drum-head sine!)
+  const svfMeat = new SVF()
+  const svfSlap = new SVF()
+  for (let i = 0; i < Math.floor(sr * 0.075); i++) {
     const t = i / sr
-    out[i] += softClip(
-      friedlander(t, (kind === 'hit' ? 0.0095 : 0.0078) * jit, 2.5, 0.00025) * (heavy ? 1.28 : 1.05),
-      1.45,
-      0.12,
-    )
-  }
-  // 2. Tight tissue slap / wet meat impact
-  addNoiseBurst(
-    out,
-    sr,
-    {
-      startSec: 0.001,
-      durSec: 0.075,
-      f0: (kind === 'hit' ? 1450 : 1700) * jit,
-      f1: 220,
-      q: 0.9,
-      mode: 'bp',
-      amp: 0.58,
-      attackSec: 0.0006,
-      decayPow: 2.1,
-      crackleMix: 0.36,
-    },
-    rng,
-  )
-
-  if (kind === 'headshot' || kind === 'headPop' || kind === 'vital' || kind === 'sever') {
-    const cracks = kind === 'headPop' ? 12 : kind === 'sever' ? 10 : 6
-    for (let k = 0; k < cracks; k++) {
-      const tc = 0.002 + rng() * (heavy ? 0.048 : 0.022)
-      addNoiseBurst(
-        out,
+    const thud =
+      friedlander(t, (kind === 'hit' ? 0.0088 : 0.0074) * jit, 2.35, 0.00016) * (heavy ? 1.35 : 1.12)
+    const meatBody =
+      svfMeat.process(
+        white(rng) * 0.72 + crackle(rng, 2.35) * 0.85,
+        (320 * Math.exp(-t * 24) + 120) * jit,
+        0.85,
         sr,
-        {
-          startSec: tc,
-          durSec: 0.011 + rng() * 0.012,
-          f0: (2800 + rng() * 2400) * jit,
-          f1: 720,
-          q: 1.5,
-          mode: 'bp',
-          amp: heavy ? 0.36 : 0.28,
-          attackSec: 0.0002,
-          decayPow: 2.8,
-          crackleMix: 0.78,
-          cracklePow: 2.4,
-        },
-        rng,
-      )
-    }
+        'lp',
+      ) *
+      (t < 0.0008 ? t / 0.0008 : 1) *
+      Math.exp(-t * 28) *
+      (kind === 'vital' ? 1.15 : 0.9)
+    // Unmistakable wet skin/muscle entry slap (500 - 2400 Hz!)
+    const slap =
+      svfSlap.process(
+        white(rng) * 0.48 + crackle(rng, 2.15) * 1.55,
+        (2200 * Math.exp(-t * 32) + 480) * jit,
+        0.88,
+        sr,
+        'bp',
+      ) * Math.exp(-t * 50)
+    out[i] += softClip(thud + meatBody + slap * 1.48, 1.58, 0.12)
   }
 
-  if (heavy) {
+  // Tight organic wet tissue entry squelch
+  addWetSplatter(out, sr, 0.003, 0.052, kind === 'hit' ? 7 : 10, kind === 'hit' ? 0.42 : 0.48, rng)
+
+  if (kind === 'headshot') {
+    // Unmistakable crisp dry cranium bone CRACK!
+    addBoneFracture(out, sr, 0.0015, 8, 0.028, 0.85, rng)
+    addWetSplatter(out, sr, 0.007, 0.085, 12, 0.45, rng)
+  } else if (kind === 'vital') {
+    // Deep sternum/rib snap + thoracic hydro-shock
+    addBoneFracture(out, sr, 0.002, 6, 0.024, 0.68, rng)
+    addWetSplatter(out, sr, 0.007, 0.08, 10, 0.42, rng)
+  } else if (heavy) {
+    // Catastrophic cranial pop or ballistic limb dismemberment: violent bone shatter + hydraulic tear + rich wet arterial splatter!
+    addBoneFracture(out, sr, 0.001, kind === 'headPop' ? 14 : 11, 0.056, 0.94, rng)
+    addWetSplatter(out, sr, 0.005, 0.22, kind === 'headPop' ? 30 : 24, 0.68, rng)
     addNoiseBurst(
       out,
       sr,
       {
-        startSec: 0.012,
+        startSec: 0.008,
         durSec: 0.2,
-        f0: 2400 * jit,
-        f1: 380,
-        q: 1.15,
+        f0: 2150 * jit,
+        f1: 320,
+        q: 1.05,
         mode: 'bp',
-        amp: 0.42,
-        attackSec: 0.008,
-        decayPow: 1.9,
-        crackleMix: 0.62,
-        cracklePow: 2.7,
+        amp: 0.5,
+        attackSec: 0.006,
+        decayPow: 1.85,
+        crackleMix: 0.56,
       },
       rng,
     )
   }
 
-  return finalizeMono(out, sr, 0.9, 12)
+  return finalizeMono(out, sr, 0.94, 14)
 }
 
 export function synthImpactThermal(sr: number, variant: number): Float32Array {
   const rng = makeRng(0x74e00 + variant * 1871)
-  const len = Math.floor(sr * 0.28)
+  const len = Math.floor(sr * 0.32)
   const out = new Float32Array(len)
-  const jit = 0.95 + rng() * 0.1
+  const jit = 0.94 + rng() * 0.12
 
+  // Flash-steam contact thump + sizzling molten char
+  for (let i = 0; i < Math.floor(sr * 0.035); i++) {
+    out[i] += friedlander(i / sr, 0.0052 * jit, 2.4, 0.00012) * 0.85
+  }
   addNoiseBurst(
     out,
     sr,
     {
       startSec: 0,
-      durSec: 0.035,
-      f0: 5600 * jit,
-      f1: 1400,
-      q: 1.1,
+      durSec: 0.038,
+      f0: 5200 * jit,
+      f1: 1250,
+      q: 1.05,
       mode: 'bp',
-      amp: 0.68,
+      amp: 0.72,
       attackSec: 0.0004,
-      crackleMix: 0.75,
-      cracklePow: 2.3,
+      crackleMix: 0.74,
+      cracklePow: 2.2,
     },
     rng,
   )
@@ -2502,64 +3770,83 @@ export function synthImpactThermal(sr: number, variant: number): Float32Array {
     sr,
     {
       startSec: 0.008,
-      durSec: 0.24,
-      f0: 6400 * jit,
-      f1: 1950,
-      q: 0.8,
-      mode: 'hp',
-      amp: 0.44,
+      durSec: 0.27,
+      f0: 5800 * jit,
+      f1: 1650,
+      q: 0.82,
+      mode: 'bp',
+      amp: 0.48,
       attackSec: 0.006,
-      decayPow: 1.75,
-      crackleMix: 0.58,
-      cracklePow: 2.9,
+      decayPow: 1.7,
+      crackleMix: 0.56,
+      cracklePow: 2.8,
     },
     rng,
   )
   addNoiseBurst(
     out,
     sr,
-    { startSec: 0.005, durSec: 0.14, f0: 680 * jit, f1: 190, q: 1.2, mode: 'bp', amp: 0.25 },
+    { startSec: 0.004, durSec: 0.16, f0: 640 * jit, f1: 170, q: 1.15, mode: 'bp', amp: 0.34 },
     rng,
   )
-  return finalizeMono(out, sr, 0.88, 16)
+  return finalizeMono(out, sr, 0.9, 16)
 }
 
 // ============================================================================
-// 5. SUPERSONIC BULLET WHIZ, CASINGS, EXPLOSIONS, FOOTSTEPS & FOLEY
+// 5. SUPERSONIC BULLET WHIZ, CASINGS, TRUE-STEREO EXPLOSIONS, FOOTSTEPS & FOLEY
 // ============================================================================
 
-/** Terrifying authentic supersonic near-miss bullet N-wave CRACK + ultra-fast Doppler zip! */
-export function synthBulletWhiz(sr: number, variant: number): Float32Array {
+/** Terrifying authentic supersonic near-miss bullet N-wave CRACK + broadband aerodynamic Doppler RIP! */
+export function synthBulletWhiz(sr: number, variant: number): StereoData {
   const rng = makeRng(0xb011e7 + variant * 2713)
-  const len = Math.floor(sr * 0.15)
-  const out = new Float32Array(len)
-  const jit = 0.94 + rng() * 0.12
+  const len = Math.floor(sr * 0.2)
+  const L = new Float32Array(len)
+  const R = new Float32Array(len)
+  const jit = 0.93 + rng() * 0.14
+  const dir = variant % 2 === 0 ? 1 : -1
 
+  // 1. Ear-splitting supersonic ballistic bow-shock N-wave CRACK (0 - 16ms)
   const svfCrack = new SVF()
-  const svfZip = new SVF()
-  for (let i = 0; i < Math.floor(sr * 0.025); i++) {
+  const svfAir = new SVF()
+  for (let i = 0; i < Math.floor(sr * 0.028); i++) {
     const t = i / sr
-    const nWave = friedlander(t, 0.0013 * jit, 2.3, 0.00005)
+    const nWave = friedlander(t, 0.0011 * jit, 2.25, 0.00004)
     const crack =
-      svfCrack.process(crackle(rng, 2.15) * 1.75 + white(rng) * 0.25, 4800 * jit, 0.85, sr, 'bp') *
-      Math.exp(-t * 175)
-    out[i] += softClip(nWave * 1.18 + crack * 1.5, 1.85, 0.1)
+      svfCrack.process(
+        crackle(rng, 2.0) * 1.9 + white(rng) * 0.22,
+        (5800 * Math.exp(-t * 60) + 1400) * jit,
+        0.78,
+        sr,
+        'bp',
+      ) * Math.exp(-t * 145)
+    const whip = svfAir.process(crackle(rng, 1.95) * 1.85, 8600 * jit, 0.85, sr, 'hp') * Math.exp(-t * 195)
+    const s = softClip(nWave * 1.25 + crack * 1.7 + whip * 0.85, 1.8, 0.1)
+    L[i] += s
+    R[i] += s * 0.96
   }
 
-  const zipStart = Math.floor(sr * 0.006)
+  // 2. Fast broadband aerodynamic Doppler vortex RIP (wide Q = 1.35 -> organic tearing air, ZERO squeaky whistle!)
+  const svfL = new SVF()
+  const svfR = new SVF()
+  const zipStart = Math.floor(sr * 0.004)
   const zipLen = Math.max(1, len - zipStart)
   for (let i = zipStart; i < len; i++) {
     const u = (i - zipStart) / zipLen
-    const f = 3500 * Math.pow(0.13, Math.pow(u, 0.68)) * jit
-    const env = Math.sin(Math.min(1, u * 6.5) * (Math.PI / 2)) * Math.pow(1 - u, 1.9)
-    const z = svfZip.process(white(rng) * 0.72 + crackle(rng, 2.8) * 0.55, f, 3.2, sr, 'bp')
-    out[i] += z * env * 0.58
+    const f = 4400 * Math.pow(0.11, Math.pow(u, 0.62)) * jit
+    const env = Math.sin(Math.min(1, u * 8) * (Math.PI / 2)) * Math.pow(1 - u, 1.85)
+    const rawL = white(rng) * 0.68 + crackle(rng, 2.55) * 0.65
+    const rawR = white(rng) * 0.68 + crackle(rng, 2.55) * 0.65
+    const pan = dir * (0.42 - u * 0.84)
+    const gL = Math.sqrt(0.5 * (1 - pan))
+    const gR = Math.sqrt(0.5 * (1 + pan))
+    L[i] += svfL.process(rawL, f, 1.35, sr, 'bp') * env * 0.72 * gL
+    R[i] += svfR.process(rawR, f * 1.03, 1.35, sr, 'bp') * env * 0.72 * gR
   }
 
-  return finalizeMono(out, sr, 0.94, 12)
+  return finalizeStereo(L, R, sr, 0.95, 14)
 }
 
-/** Realistic crisp short-decay brass casing & shotgun hull bounces (ZERO windchime ring!) */
+/** Realistic physical multi-bounce hollow brass shell casings & 12ga polymer hulls */
 export function synthCasing(
   sr: number,
   kind: 'rifle' | 'heavy' | 'shotgun' | 'pistol',
@@ -2568,232 +3855,331 @@ export function synthCasing(
 ): Float32Array {
   const rng = makeRng((kind.charCodeAt(0) * 6007 + surface.charCodeAt(0) * 977 + variant * 1361) >>> 0)
   const hard = surface === 'concrete'
-  const len = Math.floor(sr * (hard ? 0.11 : 0.07))
+  const len = Math.floor(sr * (hard ? 0.19 : 0.09))
   const out = new Float32Array(len)
-  const jit = 0.95 + rng() * 0.1
+  const jit = 0.94 + rng() * 0.12
 
   if (kind === 'shotgun') {
-    // Hollow plastic polymer hull clack-tok + faint dry brass head tap
-    addMechClick(
-      out,
-      sr,
-      {
-        startSec: 0.001,
-        bodyHz: 480 * jit,
-        midHz: 1450 * jit,
-        hiHz: 3650 * jit,
-        durSec: hard ? 0.016 : 0.012,
-        amp: 0.62,
-        thud: 0.34,
-        metalness: hard ? 0.25 : 0.1,
-      },
-      rng,
-    )
-    if (hard) {
+    // Hollow plastic polymer 12ga hull tumbling on concrete (`klak-tok-tok` + faint brass head tick)
+    const bounces = hard
+      ? [
+          [0.001, 1.0],
+          [0.044 + rng() * 0.012, 0.62],
+          [0.078 + rng() * 0.014, 0.38],
+          [0.104 + rng() * 0.012, 0.22],
+        ]
+      : [
+          [0.001, 0.85],
+          [0.036 + rng() * 0.01, 0.34],
+        ]
+    for (const [tb, a] of bounces) {
+      const p = jit * (0.96 + rng() * 0.08)
       addMechClick(
         out,
         sr,
         {
-          startSec: 0.036,
-          bodyHz: 520 * jit,
-          midHz: 1620 * jit,
-          hiHz: 3950 * jit,
-          durSec: 0.012,
-          amp: 0.34,
-          thud: 0.2,
-          metalness: 0.2,
+          startSec: tb,
+          bodyHz: 420 * p,
+          midHz: 1380 * p,
+          hiHz: 3850 * p,
+          durSec: hard ? 0.015 : 0.012,
+          amp: 0.72 * a,
+          thud: 0.36,
+          metalness: hard ? 0.28 : 0.1,
         },
         rng,
       )
+      if (hard) {
+        addModes(
+          out,
+          sr,
+          tb,
+          [
+            [6200 * p, 0.009, 0.12 * a],
+            [9400 * p, 0.006, 0.08 * a],
+          ],
+          rng,
+          0.03,
+        )
+      }
     }
-  } else {
-    // Crisp high-frequency dry brass tink-tik (tight 8-14ms decay + rapid settling micro-bounce on concrete!)
-    const heavy = kind === 'heavy'
-    const pistol = kind === 'pistol'
-    const base = (heavy ? 0.62 : pistol ? 1.38 : 1.0) * jit
-    const dec = (heavy ? 1.35 : pistol ? 0.78 : 1.0) * (hard ? 1.0 : 0.35)
-    addMechClick(
-      out,
-      sr,
-      {
-        startSec: 0.001,
-        bodyHz: 1600 * base,
-        midHz: 4600 * base,
-        hiHz: 8800 * base,
-        durSec: 0.01,
-        amp: 0.55,
-        thud: 0.08,
-        metalness: 0.55,
-      },
-      rng,
-    )
-    addModes(
-      out,
-      sr,
-      0.001,
-      [
-        [5250 * base, 0.011 * dec, hard ? 0.18 : 0.09],
-        [7840 * base, 0.009 * dec, hard ? 0.16 : 0.07],
-        [10850 * base, 0.006 * dec, hard ? 0.12 : 0.03],
-      ],
-      rng,
-      0.03,
-    )
-    if (hard) {
-      const t2 = 0.028 + rng() * 0.022
-      addMechClick(
-        out,
-        sr,
-        {
-          startSec: t2,
-          bodyHz: 1800 * base,
-          midHz: 4950 * base,
-          hiHz: 9400 * base,
-          durSec: 0.008,
-          amp: 0.34,
-          thud: 0.05,
-          metalness: 0.5,
-        },
-        rng,
-      )
-      addModes(
-        out,
-        sr,
-        t2,
-        [
-          [5420 * base, 0.008 * dec, 0.1],
-          [8150 * base, 0.006 * dec, 0.08],
-        ],
-        rng,
-        0.03,
-      )
-    } else {
+    if (!hard) {
       addNoiseBurst(
         out,
         sr,
         {
           startSec: 0.001,
-          durSec: 0.032,
-          f0: 2800,
-          f1: 880,
-          q: 1.0,
+          durSec: 0.045,
+          f0: 2100,
+          f1: 580,
+          q: 0.9,
           mode: 'bp',
-          amp: 0.28,
-          crackleMix: 0.55,
+          amp: 0.34,
+          crackleMix: 0.52,
         },
         rng,
       )
     }
+    return finalizeMono(out, sr, 0.88, 10)
   }
-  return finalizeMono(out, sr, 0.78, 8)
+
+  // Hollow thin-walled brass cartridge cases with genuine gravitational bounce acceleration!
+  const heavy = kind === 'heavy'
+  const pistol = kind === 'pistol'
+  const base = (heavy ? 0.6 : pistol ? 1.32 : 1.0) * jit
+  const dec = (heavy ? 1.45 : pistol ? 0.82 : 1.0) * (hard ? 1.0 : 0.32)
+  const bounces = hard
+    ? [
+        [0.001, 1.0],
+        [0.042 + rng() * 0.015, 0.68],
+        [0.074 + rng() * 0.016, 0.45],
+        [0.098 + rng() * 0.015, 0.28],
+        [0.118 + rng() * 0.012, 0.16],
+      ]
+    : [
+        [0.001, 0.8],
+        [0.032 + rng() * 0.01, 0.32],
+      ]
+
+  for (const [tb, a] of bounces) {
+    const bp = base * (0.97 + rng() * 0.06)
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: tb,
+        bodyHz: 1450 * bp,
+        midHz: 4650 * bp,
+        hiHz: Math.min(sr * 0.4, 9200 * bp),
+        durSec: 0.01,
+        amp: 0.62 * a,
+        thud: 0.08,
+        metalness: 0.62,
+      },
+      rng,
+    )
+    // True hollow brass cylinder ring modes (crisp 14-28ms metallic brass tink — bright, glassy, zero church bell!)
+    const f1 = Math.min(sr * 0.41, 4850 * bp)
+    const f2 = Math.min(sr * 0.42, 7420 * bp)
+    const f3 = Math.min(sr * 0.43, 10680 * bp)
+    const f4 = Math.min(sr * 0.44, 13850 * bp)
+    addModes(
+      out,
+      sr,
+      tb,
+      [
+        [f1, 0.022 * dec, (hard ? 0.28 : 0.11) * a],
+        [f2, 0.017 * dec, (hard ? 0.26 : 0.09) * a],
+        [f3, 0.012 * dec, (hard ? 0.2 : 0.05) * a],
+        [f4, 0.008 * dec, (hard ? 0.14 : 0.03) * a],
+      ],
+      rng,
+      0.025,
+    )
+  }
+  if (!hard) {
+    addNoiseBurst(
+      out,
+      sr,
+      { startSec: 0.001, durSec: 0.042, f0: 2500, f1: 720, q: 0.95, mode: 'bp', amp: 0.36, crackleMix: 0.56 },
+      rng,
+    )
+  }
+  return finalizeMono(out, sr, 0.88, 10)
 }
 
-/** Realistic M67 Composition-B Frag Grenade Detonation: blinding HE crack + sub concussion + shrapnel + raining debris */
-export function synthExplosion(sr: number, variant: number): Float32Array {
+/** Realistic M67 Composition-B Frag Grenade Detonation (TRUE STEREO!): blinding HE crack + broadband sub concussion + stereo shrapnel + raining desert debris */
+export function synthExplosion(sr: number, variant: number): StereoData {
   const rng = makeRng(0xe89105 + variant * 4999)
-  const len = Math.floor(sr * 1.95)
-  const out = new Float32Array(len)
+  const len = Math.floor(sr * 2.15)
+  const dry = new Float32Array(len)
+  const latL = new Float32Array(len)
+  const latR = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
   const jit = 0.96 + rng() * 0.08
 
   const svfCrack = new SVF()
+  const svfAirWhip = new SVF()
   const svfBlast = new SVF()
   const svfSub = new SVF()
-  for (let i = 0; i < Math.floor(sr * 0.75); i++) {
+  const coreLen = Math.floor(sr * 0.85)
+  for (let i = 0; i < coreLen; i++) {
     const t = i / sr
-    const heCrack = friedlander(t, 0.0045 * jit, 1.9, 0.00008)
-    const pressureWave = friedlander(t - 0.002, 0.042 * jit, 1.85, 0.0008)
+    // 1. Instantaneous air-splitting Composition-B supersonic detonation shock front (ZERO 808 sine!)
+    const heCrack = friedlander(t, 0.003 * jit, 1.85, 0.00004)
+    const pressureWave = friedlander(t - 0.0014, 0.044 * jit, 1.8, 0.00055)
+    // 2. Earth-shaking broadband 28-115 Hz chest concussion wave
     const sub =
-      svfSub.process(white(rng) * 0.8 + crackle(rng, 2.3) * 0.65, 88 * jit, 0.85, sr, 'lp') *
-      (t < 0.004 ? t / 0.004 : 1) *
-      Math.exp(-t * 4.4)
+      svfSub.process(white(rng) * 0.82 + crackle(rng, 2.2) * 0.72, 108 * jit, 0.82, sr, 'lp') *
+      (t < 0.003 ? t / 0.003 : 1) *
+      Math.exp(-t * 4.2)
+    // 3. Blinding high-frequency HE shockwave CRACK (1.8 - 13 kHz!)
     const crack =
       svfCrack.process(
-        crackle(rng, 2.2) * 1.65 + white(rng) * 0.35,
-        (3800 * Math.exp(-t * 18) + 460) * jit,
+        crackle(rng, 2.0) * 1.9 + white(rng) * 0.28,
+        (5800 * Math.exp(-t * 13) + 740) * jit,
         0.65,
         sr,
         'bp',
-      ) * Math.exp(-t * 38)
+      ) * Math.exp(-t * 28)
+    const airWhip =
+      svfAirWhip.process(crackle(rng, 1.95) * 1.95 + white(rng) * 0.22, 7200 * jit, 0.8, sr, 'hp') *
+      Math.exp(-t * 48)
+    // 4. Violent expanding fireball & overpressure roar
     const blast =
       svfBlast.process(
-        white(rng) * 0.5 + crackle(rng, 2.8) * 1.35,
-        (2200 * Math.exp(-t * 4.8) + 95) * jit,
+        white(rng) * 0.48 + crackle(rng, 2.6) * 1.44,
+        (3100 * Math.exp(-t * 4.4) + 105) * jit,
         0.62,
         sr,
         'lp',
       ) *
-      (t < 0.0025 ? t / 0.0025 : 1) *
-      Math.exp(-t * 5.2)
+      (t < 0.0018 ? t / 0.0018 : 1) *
+      Math.exp(-t * 4.6)
 
-    out[i] += softClip(
-      heCrack * 1.25 + pressureWave * 1.15 + sub * 1.1 + crack * 1.45 + blast * 1.1,
-      2.05,
+    dry[i] += softClip(
+      heCrack * 1.38 + pressureWave * 1.2 + sub * 1.15 + crack * 2.45 + airWhip * 1.4 + blast * 1.22,
+      1.95,
       0.16,
     )
   }
 
-  addNoiseBurst(
-    out,
+  // Wide stereo ripping supersonic steel shrapnel & Mach shock crackle (6ms - 380ms)
+  addSupersonicCrackle(
+    latL,
     sr,
     {
-      startSec: 0.014,
-      durSec: 0.24,
-      f0: 5400 * jit,
-      f1: 1150,
-      q: 1.1,
-      mode: 'bp',
-      amp: 0.36,
-      attackSec: 0.004,
-      decayPow: 2.1,
-      crackleMix: 0.72,
-      cracklePow: 2.6,
+      startSec: 0.005,
+      durSec: 0.34,
+      rateHz: 660,
+      amp: 0.62,
+      widthMsMin: 0.07,
+      widthMsMax: 0.42,
+      decayPow: 1.75,
+      fHigh: 8800,
+      fLow: 980,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    latR,
+    sr,
+    {
+      startSec: 0.007,
+      durSec: 0.36,
+      rateHz: 640,
+      amp: 0.62,
+      widthMsMin: 0.07,
+      widthMsMax: 0.44,
+      decayPow: 1.75,
+      fHigh: 8600,
+      fLow: 940,
     },
     rng,
   )
 
+  // Rolling true-stereo desert canyon explosion thunder (0.08s - 2.05s)
   addNoiseBurst(
-    out,
+    tailL,
     sr,
     {
-      startSec: 0.12,
-      durSec: 1.45,
-      f0: 980 * jit,
+      startSec: 0.085,
+      durSec: 1.75,
+      f0: 1350 * jit,
       f1: 72,
-      q: 0.65,
+      q: 0.64,
       mode: 'lp',
-      amp: 0.42,
-      attackSec: 0.04,
-      decayPow: 2.0,
-      crackleMix: 0.48,
-      cracklePow: 3.0,
+      amp: 0.48,
+      attackSec: 0.032,
+      decayPow: 1.9,
+      crackleMix: 0.54,
     },
     rng,
   )
-  for (let d = 0; d < 36; d++) {
-    const td = 0.22 + Math.pow(rng(), 1.15) * 1.35
-    const amp = (0.03 + rng() * 0.085) * Math.max(0.15, 1 - td * 0.55)
+  addNoiseBurst(
+    tailR,
+    sr,
+    {
+      startSec: 0.105,
+      durSec: 1.8,
+      f0: 1280 * jit,
+      f1: 68,
+      q: 0.64,
+      mode: 'lp',
+      amp: 0.48,
+      attackSec: 0.036,
+      decayPow: 1.9,
+      crackleMix: 0.54,
+    },
+    rng,
+  )
+
+  // Crisp stereo raining blast debris, concrete chunks, and desert gravel pattering down around the crater!
+  for (let d = 0; d < 44; d++) {
+    const td = 0.18 + Math.pow(rng(), 1.18) * 1.55
+    const amp = (0.045 + rng() * 0.115) * Math.max(0.18, 1 - td * 0.48)
+    const ch = rng() < 0.5 ? tailL : tailR
+    const other = ch === tailL ? tailR : tailL
+    const f0 = 1650 + rng() * 4800
+    const dur = 0.009 + rng() * 0.018
     addNoiseBurst(
-      out,
+      ch,
       sr,
       {
         startSec: td,
-        durSec: 0.012 + rng() * 0.02,
-        f0: 1800 + rng() * 4400,
-        f1: 520,
-        q: 1.4,
+        durSec: dur,
+        f0,
+        f1: 480,
+        q: 1.5,
         mode: 'bp',
         amp,
-        attackSec: 0.0005,
+        attackSec: 0.0004,
+        crackleMix: 0.66,
+      },
+      rng,
+    )
+    addNoiseBurst(
+      other,
+      sr,
+      {
+        startSec: td + 0.0005,
+        durSec: dur,
+        f0: f0 * 0.96,
+        f1: 460,
+        q: 1.4,
+        mode: 'bp',
+        amp: amp * 0.38,
+        attackSec: 0.0004,
         crackleMix: 0.6,
       },
       rng,
     )
   }
 
-  return finalizeMono(out, sr, 0.96, 60)
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    {
+      lateralL: latL,
+      lateralR: latR,
+      tailL,
+      tailR,
+      earlyGain: 0.24,
+      groundGain: 0.22,
+      wallGain: 0.28,
+      width: 1.1,
+    },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.25)
+    R[i] = softClip(R[i], 1.25)
+  }
+  return finalizeStereo(L, R, sr, 0.97, 65)
 }
 
-/** Realistic heel-to-toe surface-aware tactical boot footsteps (concrete, sand, steel deck) */
+/** Realistic heel-to-toe surface-aware tactical combat boot footsteps (concrete, granular desert sand, corrugated steel deck) */
 export function synthFootstep(
   sr: number,
   surface: 'concrete' | 'sand' | 'metal',
@@ -2801,222 +4187,300 @@ export function synthFootstep(
   variant: number,
 ): Float32Array {
   const rng = makeRng((surface.charCodeAt(0) * 4441 + (heavy ? 777 : 333) + variant * 1237) >>> 0)
-  const len = Math.floor(sr * (surface === 'sand' ? 0.15 : 0.12))
+  const len = Math.floor(sr * (surface === 'sand' ? 0.165 : 0.135))
   const out = new Float32Array(len)
-  const jit = 0.94 + rng() * 0.12
-  const w = heavy ? 0.8 : 1.0
+  const jit = 0.93 + rng() * 0.14
+  const w = heavy ? 0.78 : 1.0
 
   if (surface === 'concrete') {
-    for (let i = 0; i < Math.floor(sr * 0.032); i++) {
+    // Solid Vibram rubber-sole heel strike THUMP + crisp dry concrete grit + toe-off roll (+36ms)
+    const svfSole = new SVF()
+    for (let i = 0; i < Math.floor(sr * 0.042); i++) {
       const t = i / sr
-      out[i] += friedlander(t, 0.0068 / w, 2.8, 0.0005) * (heavy ? 0.9 : 0.68)
+      const low =
+        svfSole.process(white(rng) * 0.75 + crackle(rng, 2.4) * 0.5, 220 * w * jit, 0.8, sr, 'lp') *
+        Math.exp(-t * 42)
+      out[i] += friedlander(t, 0.0072 / w, 2.6, 0.0004) * (heavy ? 1.05 : 0.82) + low * (heavy ? 0.65 : 0.5)
     }
     addNoiseBurst(
       out,
       sr,
       {
         startSec: 0.001,
-        durSec: 0.034,
-        f0: 2100 * jit,
-        f1: 480,
-        q: 1.2,
+        durSec: 0.036,
+        f0: 2350 * jit,
+        f1: 420,
+        q: 1.1,
         mode: 'bp',
-        amp: 0.44,
-        crackleMix: 0.4,
+        amp: 0.62,
+        crackleMix: 0.44,
       },
       rng,
     )
+    for (let i = Math.floor(sr * 0.034); i < Math.floor(sr * 0.068); i++) {
+      const t = (i - Math.floor(sr * 0.034)) / sr
+      out[i] += friedlander(t, 0.006 / w, 2.8, 0.0006) * 0.36
+    }
     addNoiseBurst(
       out,
       sr,
       {
-        startSec: 0.025,
-        durSec: 0.038,
-        f0: 1550 * jit,
-        f1: 360,
-        q: 1.1,
+        startSec: 0.034,
+        durSec: 0.042,
+        f0: 1750 * jit,
+        f1: 350,
+        q: 1.05,
         mode: 'bp',
-        amp: 0.3,
-        crackleMix: 0.35,
+        amp: 0.42,
+        crackleMix: 0.42,
       },
       rng,
     )
   } else if (surface === 'metal') {
-    // Heavy hollow corrugated container deck boot stomp (short dry steel thud, zero boing!)
-    for (let i = 0; i < Math.floor(sr * 0.038); i++) {
+    // Heavy hollow corrugated steel shipping-container deck stomp
+    const svfDeck = new SVF()
+    for (let i = 0; i < Math.floor(sr * 0.048); i++) {
       const t = i / sr
-      out[i] += friedlander(t, 0.009 / w, 2.5, 0.00045) * 0.95
+      const low =
+        svfDeck.process(white(rng) * 0.8 + crackle(rng, 2.3) * 0.6, 210 * w * jit, 0.8, sr, 'lp') *
+        Math.exp(-t * 32)
+      out[i] += friedlander(t, 0.0092 / w, 2.4, 0.00038) * 1.05 + low * 0.68
     }
     addMechClick(
       out,
       sr,
       {
         startSec: 0.002,
-        bodyHz: 195 * jit * w,
-        midHz: 720 * jit,
+        bodyHz: 185 * jit * w,
+        midHz: 680 * jit,
         hiHz: 2150 * jit,
-        durSec: 0.028,
-        amp: 0.54,
-        thud: 0.55,
-        metalness: 0.32,
+        durSec: 0.03,
+        amp: 0.66,
+        thud: 0.62,
+        metalness: 0.4,
       },
       rng,
+    )
+    addModes(
+      out,
+      sr,
+      0.002,
+      [
+        [158 * jit * w, 0.036, 0.12],
+        [312 * jit * w, 0.026, 0.08],
+      ],
+      rng,
+      0.03,
     )
     addNoiseBurst(
       out,
       sr,
-      { startSec: 0.022, durSec: 0.035, f0: 1650 * jit, f1: 420, q: 1.1, mode: 'bp', amp: 0.28 },
+      { startSec: 0.026, durSec: 0.038, f0: 1750 * jit, f1: 400, q: 1.1, mode: 'bp', amp: 0.36 },
       rng,
     )
   } else {
-    for (let i = 0; i < Math.floor(sr * 0.04); i++) {
+    // Grounded desert sand/gravel boot step: soft low-end weight compression THUD + organic granular pebble crunch!
+    const svfSand = new SVF()
+    for (let i = 0; i < Math.floor(sr * 0.056); i++) {
       const t = i / sr
-      out[i] += friedlander(t, 0.011 / w, 2.6, 0.0012) * (heavy ? 0.72 : 0.54)
+      const low =
+        svfSand.process(white(rng) * 0.78 + crackle(rng, 2.4) * 0.55, 190 * w * jit, 0.8, sr, 'lp') *
+        Math.exp(-t * 28)
+      out[i] += friedlander(t, 0.012 / w, 2.4, 0.0012) * (heavy ? 0.96 : 0.78) + low * (heavy ? 0.68 : 0.52)
     }
     addNoiseBurst(
       out,
       sr,
       {
-        startSec: 0.004,
-        durSec: 0.095,
-        f0: 2650 * jit,
-        f1: 520,
-        q: 0.85,
+        startSec: 0.003,
+        durSec: 0.11,
+        f0: 1720 * jit,
+        f1: 320,
+        q: 0.82,
         mode: 'bp',
-        amp: 0.48,
-        attackSec: 0.008,
-        decayPow: 1.7,
-        crackleMix: 0.62,
+        amp: 0.58,
+        attackSec: 0.009,
+        decayPow: 1.75,
+        crackleMix: 0.46,
         cracklePow: 2.8,
       },
       rng,
     )
-    for (let g = 0; g < 10; g++) {
-      const tg = 0.008 + rng() * 0.078
+    for (let g = 0; g < 28; g++) {
+      const u = g / 28
+      const tg = 0.006 + u * 0.095 + (rng() - 0.5) * 0.006
+      const rollEnv = Math.sin(u * Math.PI)
       addNoiseBurst(
         out,
         sr,
         {
-          startSec: tg,
-          durSec: 0.008 + rng() * 0.008,
-          f0: 3200 + rng() * 3400,
-          f1: 1100,
-          q: 1.6,
+          startSec: Math.max(0.002, tg),
+          durSec: 0.005 + rng() * 0.006,
+          f0: (1450 + rng() * 2400) * jit,
+          f1: 620,
+          q: 1.75,
           mode: 'bp',
-          amp: 0.14 + rng() * 0.12,
-          crackleMix: 0.7,
+          amp: (0.1 + rng() * 0.12) * (0.4 + 0.6 * rollEnv),
+          attackSec: 0.0002,
+          crackleMix: 0.72,
         },
         rng,
       )
     }
   }
 
-  return finalizeMono(out, sr, 0.82, 10)
+  return finalizeMono(out, sr, 0.9, 12)
 }
 
-/** Heavy cast-iron M67 frag grenade floor bounce (dull dense iron clunk-tok, zero chime!) */
+/** Heavy cast-iron M67 frag grenade floor bounce (dull dense iron clunk-tumble + natural settle tap!) */
 export function synthGrenadeBounce(sr: number, surface: 'concrete' | 'sand', variant: number): Float32Array {
   const rng = makeRng(0x67e9b + surface.charCodeAt(0) * 419 + variant * 1117)
   const hard = surface === 'concrete'
-  const len = Math.floor(sr * 0.11)
+  const len = Math.floor(sr * (hard ? 0.16 : 0.12))
   const out = new Float32Array(len)
-  const jit = 0.94 + rng() * 0.12
+  const jit = 0.93 + rng() * 0.14
 
-  for (let i = 0; i < Math.floor(sr * 0.025); i++) {
+  for (let i = 0; i < Math.floor(sr * 0.028); i++) {
     const t = i / sr
-    out[i] += friedlander(t, 0.0055 * jit, 2.7, 0.0002) * (hard ? 0.92 : 0.76)
+    out[i] += friedlander(t, 0.0058 * jit, 2.55, 0.00018) * (hard ? 0.98 : 0.82)
   }
   addMechClick(
     out,
     sr,
     {
       startSec: 0.001,
-      bodyHz: (hard ? 380 : 280) * jit,
-      midHz: (hard ? 1150 : 780) * jit,
-      hiHz: (hard ? 2650 : 1650) * jit,
-      durSec: hard ? 0.018 : 0.014,
-      amp: hard ? 0.68 : 0.44,
-      thud: 0.56,
-      metalness: hard ? 0.34 : 0.14,
+      bodyHz: (hard ? 340 : 250) * jit,
+      midHz: (hard ? 1120 : 740) * jit,
+      hiHz: (hard ? 2750 : 1620) * jit,
+      durSec: hard ? 0.02 : 0.015,
+      amp: hard ? 0.78 : 0.5,
+      thud: 0.62,
+      metalness: hard ? 0.44 : 0.16,
+      reboundMs: hard ? 3.8 : 0,
     },
     rng,
   )
-  if (!hard) {
+  if (hard) {
+    // Dull cast-iron shell body resonance (very short 16ms) + small secondary spoon rattle
+    addModes(
+      out,
+      sr,
+      0.001,
+      [
+        [920 * jit, 0.016, 0.12],
+        [1740 * jit, 0.011, 0.09],
+      ],
+      rng,
+      0.04,
+    )
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.052 + rng() * 0.018,
+        bodyHz: 420 * jit,
+        midHz: 1450 * jit,
+        hiHz: 3450 * jit,
+        durSec: 0.013,
+        amp: 0.34,
+        thud: 0.25,
+        metalness: 0.46,
+      },
+      rng,
+    )
+  } else {
     addNoiseBurst(
       out,
       sr,
-      { startSec: 0.001, durSec: 0.05, f0: 1400, f1: 360, q: 0.9, mode: 'bp', amp: 0.38, crackleMix: 0.48 },
+      { startSec: 0.001, durSec: 0.055, f0: 1350, f1: 320, q: 0.9, mode: 'bp', amp: 0.42, crackleMix: 0.5 },
       rng,
     )
   }
-  return finalizeMono(out, sr, 0.84, 10)
+  return finalizeMono(out, sr, 0.88, 12)
 }
 
-/** Dry metallic grenade cotter-pin pull & safety spoon release tick */
+/** Dry metallic grenade pull-ring scrape -> crisp cotter-pin SNAP -> spring-loaded safety spoon fly-off PING-TIK! */
 export function synthGrenadePin(sr: number): Float32Array {
   const rng = makeRng(0x67e911)
-  const len = Math.floor(sr * 0.2)
+  const len = Math.floor(sr * 0.22)
   const out = new Float32Array(len)
-  addRailScrape(out, sr, 0.004, 0.038, 2800, 6000, 0.36, 240, rng)
+  // Ring twisting + cotter pin pulling free of fuse tunnel
+  addRailScrape(out, sr, 0.004, 0.04, 2900, 6400, 0.44, 260, rng)
   addMechClick(
     out,
     sr,
     {
-      startSec: 0.04,
-      bodyHz: 920,
-      midHz: 3450,
-      hiHz: 6800,
-      durSec: 0.012,
-      amp: 0.56,
-      thud: 0.12,
-      metalness: 0.48,
+      startSec: 0.042,
+      bodyHz: 860,
+      midHz: 3550,
+      hiHz: 7400,
+      durSec: 0.013,
+      amp: 0.72,
+      thud: 0.14,
+      metalness: 0.62,
+      reboundMs: 2.5,
     },
     rng,
   )
-  // Safety spoon spring flip-off tick (~100ms)
+  // Spring-loaded sheet-steel safety spoon flying off (~105ms) with brief crisp spring ping!
   addMechClick(
     out,
     sr,
     {
-      startSec: 0.1,
-      bodyHz: 740,
-      midHz: 2550,
-      hiHz: 5400,
-      durSec: 0.016,
-      amp: 0.5,
-      thud: 0.15,
-      metalness: 0.52,
+      startSec: 0.104,
+      bodyHz: 720,
+      midHz: 2650,
+      hiHz: 5900,
+      durSec: 0.017,
+      amp: 0.64,
+      thud: 0.18,
+      metalness: 0.64,
     },
     rng,
   )
-  return finalizeMono(out, sr, 0.82, 12)
+  addModes(
+    out,
+    sr,
+    0.105,
+    [
+      [3420, 0.024, 0.14],
+      [5680, 0.017, 0.11],
+    ],
+    rng,
+    0.03,
+  )
+  return finalizeMono(out, sr, 0.88, 12)
 }
 
 /** Ragdoll body collapse thud: heavy torso weight + plate-carrier/gear flop + ground scuff */
 export function synthBodyThud(sr: number, surface: 'concrete' | 'sand', variant: number): Float32Array {
   const rng = makeRng(0xb0d700 + surface.charCodeAt(0) * 313 + variant * 1609)
-  const len = Math.floor(sr * 0.28)
+  const len = Math.floor(sr * 0.3)
   const out = new Float32Array(len)
   const jit = 0.88 + (variant % 4) * 0.065 + (rng() - 0.5) * 0.05
 
-  for (let i = 0; i < Math.floor(sr * 0.08); i++) {
+  const svfLow = new SVF()
+  for (let i = 0; i < Math.floor(sr * 0.09); i++) {
     const t = i / sr
-    out[i] += softClip(friedlander(t, 0.018 * jit, 2.3, 0.0012) * 1.15, 1.35, 0.1)
+    const low =
+      svfLow.process(white(rng) * 0.78 + crackle(rng, 2.35) * 0.6, 145 * jit, 0.8, sr, 'lp') *
+      Math.exp(-t * 20)
+    out[i] += softClip(friedlander(t, 0.019 * jit, 2.25, 0.001) * 1.18 + low * 0.72, 1.38, 0.1)
   }
   addNoiseBurst(
     out,
     sr,
     {
       startSec: 0.004,
-      durSec: 0.16,
-      f0: surface === 'concrete' ? 1250 * jit : 1650 * jit,
-      f1: 180,
+      durSec: 0.17,
+      f0: surface === 'concrete' ? 1200 * jit : 1550 * jit,
+      f1: 170,
       q: 0.75,
       mode: 'lp',
-      amp: 0.54,
+      amp: 0.6,
       attackSec: 0.006,
       decayPow: 1.8,
-      crackleMix: surface === 'sand' ? 0.55 : 0.28,
+      crackleMix: surface === 'sand' ? 0.52 : 0.28,
     },
     rng,
   )
@@ -3024,23 +4488,22 @@ export function synthBodyThud(sr: number, surface: 'concrete' | 'sand', variant:
     out,
     sr,
     {
-      startSec: 0.014,
-      bodyHz: 320 * jit,
-      midHz: 1180 * jit,
-      hiHz: 2650 * jit,
-      durSec: 0.016,
-      amp: 0.24,
-      thud: 0.3,
-      metalness: 0.2,
+      startSec: 0.016,
+      bodyHz: 310 * jit,
+      midHz: 1220 * jit,
+      hiHz: 2850 * jit,
+      durSec: 0.018,
+      amp: 0.34,
+      thud: 0.34,
+      metalness: 0.28,
     },
     rng,
   )
-  return finalizeMono(out, sr, 0.86, 16)
+  return finalizeMono(out, sr, 0.89, 16)
 }
 
 /**
  * Multi-layered surface-aware 3D ragdoll wall/floor slam, head/helmet knock, and secondary limb slap.
- * Handles concrete, desert sand, and corrugated steel shipping containers cleanly with zero chime overhang.
  */
 export function synthBodyImpact(
   sr: number,
@@ -3054,27 +4517,29 @@ export function synthBodyImpact(
   const jit = 0.88 + (variant % 4) * 0.065 + (rng() - 0.5) * 0.05
 
   if (kind === 'heavy') {
-    const len = Math.floor(sr * (surface === 'metal' ? 0.34 : 0.28))
+    const len = Math.floor(sr * (surface === 'metal' ? 0.36 : 0.3))
     const out = new Float32Array(len)
-    // Heavy chest/pelvis soft-tissue & armor weight impact
-    for (let i = 0; i < Math.floor(sr * 0.085); i++) {
+    const svfLow = new SVF()
+    for (let i = 0; i < Math.floor(sr * 0.09); i++) {
       const t = i / sr
-      out[i] += softClip(friedlander(t, 0.019 * jit, 2.25, 0.001) * 1.2, 1.4, 0.1)
+      const low =
+        svfLow.process(white(rng) * 0.78 + crackle(rng, 2.35) * 0.6, 155 * jit, 0.8, sr, 'lp') *
+        Math.exp(-t * 19)
+      out[i] += softClip(friedlander(t, 0.019 * jit, 2.2, 0.0009) * 1.2 + low * 0.76, 1.42, 0.1)
     }
     if (surface === 'metal') {
-      // Corrugated steel shipping-container hollow wall-slam panel boom + tactical gear clack!
       addMechClick(
         out,
         sr,
         {
           startSec: 0.002,
-          bodyHz: 165 * jit,
+          bodyHz: 155 * jit,
           midHz: 620 * jit,
-          hiHz: 1950 * jit,
+          hiHz: 2050 * jit,
           durSec: 0.048,
-          amp: 0.72,
-          thud: 0.75,
-          metalness: 0.42,
+          amp: 0.78,
+          thud: 0.78,
+          metalness: 0.48,
         },
         rng,
       )
@@ -3083,9 +4548,9 @@ export function synthBodyImpact(
         sr,
         0.002,
         [
-          [148 * jit, 0.072, 0.22],
-          [285 * jit, 0.055, 0.16],
-          [560 * jit, 0.036, 0.09],
+          [142 * jit, 0.078, 0.24],
+          [268 * jit, 0.058, 0.18],
+          [495 * jit, 0.038, 0.11],
         ],
         rng,
         0.03,
@@ -3093,11 +4558,10 @@ export function synthBodyImpact(
       addNoiseBurst(
         out,
         sr,
-        { startSec: 0.004, durSec: 0.14, f0: 1850 * jit, f1: 320, q: 1.0, mode: 'bp', amp: 0.36 },
+        { startSec: 0.004, durSec: 0.14, f0: 1850 * jit, f1: 300, q: 1.0, mode: 'bp', amp: 0.38 },
         rng,
       )
     } else if (surface === 'concrete') {
-      // Dense concrete slap + ceramic plate-carrier gear clack
       addNoiseBurst(
         out,
         sr,
@@ -3105,60 +4569,58 @@ export function synthBodyImpact(
           startSec: 0.002,
           durSec: 0.14,
           f0: 1180 * jit,
-          f1: 180,
+          f1: 175,
           q: 0.85,
           mode: 'lp',
-          amp: 0.56,
+          amp: 0.58,
           crackleMix: 0.3,
         },
         rng,
       )
     } else {
-      // Desert sand/gravel compression + flying sand scatter
       addNoiseBurst(
         out,
         sr,
         {
           startSec: 0.004,
-          durSec: 0.18,
-          f0: 1680 * jit,
-          f1: 210,
+          durSec: 0.19,
+          f0: 1550 * jit,
+          f1: 195,
           q: 0.75,
           mode: 'lp',
-          amp: 0.56,
+          amp: 0.58,
           attackSec: 0.006,
           decayPow: 1.8,
-          crackleMix: 0.56,
+          crackleMix: 0.52,
         },
         rng,
       )
     }
-    // Tactical plate-carrier / webbing gear clatter right behind body contact
     addMechClick(
       out,
       sr,
       {
-        startSec: 0.016,
-        bodyHz: 320 * jit,
-        midHz: 1240 * jit,
-        hiHz: 2950 * jit,
+        startSec: 0.017,
+        bodyHz: 310 * jit,
+        midHz: 1280 * jit,
+        hiHz: 3100 * jit,
         durSec: 0.018,
-        amp: 0.28,
-        thud: 0.32,
-        metalness: 0.24,
+        amp: 0.34,
+        thud: 0.34,
+        metalness: 0.32,
+        reboundMs: 3.2,
       },
       rng,
     )
-    return finalizeMono(out, sr, 0.88, 18)
+    return finalizeMono(out, sr, 0.9, 18)
   }
 
   if (kind === 'head') {
-    // Crisp dry skull / tactical helmet knock against concrete, steel, or sand
-    const len = Math.floor(sr * 0.16)
+    const len = Math.floor(sr * 0.17)
     const out = new Float32Array(len)
-    for (let i = 0; i < Math.floor(sr * 0.032); i++) {
+    for (let i = 0; i < Math.floor(sr * 0.036); i++) {
       const t = i / sr
-      out[i] += softClip(friedlander(t, 0.0072 * jit, 2.6, 0.0003) * 0.95, 1.35, 0.08)
+      out[i] += softClip(friedlander(t, 0.0074 * jit, 2.55, 0.00028) * 0.98, 1.35, 0.08)
     }
     const hard = surface !== 'sand'
     addMechClick(
@@ -3166,13 +4628,13 @@ export function synthBodyImpact(
       sr,
       {
         startSec: 0.001,
-        bodyHz: (surface === 'metal' ? 320 : hard ? 240 : 180) * jit,
-        midHz: (surface === 'metal' ? 1180 : hard ? 920 : 640) * jit,
-        hiHz: (surface === 'metal' ? 2850 : hard ? 2150 : 1480) * jit,
-        durSec: hard ? 0.02 : 0.016,
-        amp: hard ? 0.62 : 0.44,
-        thud: 0.48,
-        metalness: surface === 'metal' ? 0.35 : 0.14,
+        bodyHz: (surface === 'metal' ? 300 : hard ? 235 : 175) * jit,
+        midHz: (surface === 'metal' ? 1180 : hard ? 920 : 620) * jit,
+        hiHz: (surface === 'metal' ? 2950 : hard ? 2200 : 1450) * jit,
+        durSec: hard ? 0.022 : 0.016,
+        amp: hard ? 0.68 : 0.48,
+        thud: 0.52,
+        metalness: surface === 'metal' ? 0.42 : 0.18,
       },
       rng,
     )
@@ -3182,41 +4644,40 @@ export function synthBodyImpact(
       {
         startSec: 0.002,
         durSec: 0.085,
-        f0: 1550 * jit,
-        f1: 340,
+        f0: 1520 * jit,
+        f1: 320,
         q: 1.0,
         mode: 'bp',
-        amp: 0.32,
-        crackleMix: surface === 'sand' ? 0.5 : 0.25,
+        amp: 0.34,
+        crackleMix: surface === 'sand' ? 0.48 : 0.25,
       },
       rng,
     )
-    return finalizeMono(out, sr, 0.84, 12)
+    return finalizeMono(out, sr, 0.86, 12)
   }
 
-  // Secondary knee / boot / forearm limb slap
-  const len = Math.floor(sr * 0.14)
+  const len = Math.floor(sr * 0.145)
   const out = new Float32Array(len)
-  for (let i = 0; i < Math.floor(sr * 0.036); i++) {
+  for (let i = 0; i < Math.floor(sr * 0.038); i++) {
     const t = i / sr
-    out[i] += friedlander(t, 0.009 * jit, 2.7, 0.0005) * 0.78
+    out[i] += friedlander(t, 0.009 * jit, 2.65, 0.00045) * 0.82
   }
   addNoiseBurst(
     out,
     sr,
     {
       startSec: 0.002,
-      durSec: 0.085,
+      durSec: 0.088,
       f0: (surface === 'concrete' ? 1420 : surface === 'metal' ? 1680 : 1120) * jit,
-      f1: 280,
+      f1: 260,
       q: 0.9,
       mode: 'bp',
-      amp: 0.44,
-      crackleMix: surface === 'sand' ? 0.48 : 0.24,
+      amp: 0.46,
+      crackleMix: surface === 'sand' ? 0.46 : 0.24,
     },
     rng,
   )
-  return finalizeMono(out, sr, 0.8, 12)
+  return finalizeMono(out, sr, 0.82, 12)
 }
 
 // ============================================================================
@@ -4262,230 +5723,375 @@ export function synthSaberClash(sr: number, variant = 0): Float32Array {
   return finalizeMono(out, sr, 0.91, 26)
 }
 
-/** Razor Monoblade / Phantom Katana slash */
-export function synthBladeSlash(sr: number, isKatana: boolean, variant: number): Float32Array {
+/** Razor Monoblade / Phantom Katana slash (TRUE STEREO wind-shear + authentic high-carbon steel Tachikaze fuller cut!) */
+export function synthBladeSlash(sr: number, isKatana: boolean, variant: number): StereoData {
   const rng = makeRng((isKatana ? 0x4a7a0 : 0xb1ad0) + variant * 1553)
-  const len = Math.floor(sr * (isKatana ? 0.24 : 0.28))
-  const out = new Float32Array(len)
+  const len = Math.floor(sr * (isKatana ? 0.26 : 0.3))
+  const L = new Float32Array(len)
+  const R = new Float32Array(len)
   const jit = 0.95 + rng() * 0.1
-  const svf1 = new SVF()
-  const svf2 = new SVF()
-  const hi = isKatana ? 1.32 : 0.96
+  const dir = variant % 2 === 0 ? 1 : -1
+  const svfAir = new SVF()
+  const svfTachi = new SVF()
+  const svfBody = new SVF()
+  const hi = isKatana ? 1.28 : 0.94
 
   for (let i = 0; i < len; i++) {
     const u = i / len
-    const env = Math.sin(Math.pow(u, 0.65) * Math.PI)
-    const fAir = (3200 * Math.pow(0.16, u) + 360) * hi * jit
-    const fEdge = (5600 * Math.pow(0.32, u) + 1200) * hi * jit
+    const env = Math.sin(Math.pow(u, 0.58) * Math.PI)
+    const fBody = (950 * Math.pow(0.24, u) + 180) * hi * jit
+    const fAir = (3400 * Math.pow(0.18, u) + 460) * hi * jit
+    // Authentic katana "Tachikaze" aerodynamic fuller whistle (sharp sweeping narrow wind-edge!)
+    const fEdge = (5400 * Math.pow(0.35, u) + 1450) * hi * jit
     const w = white(rng)
-    const air = svf1.process(w, fAir, 1.6, sr, 'bp')
-    const edge = svf2.process(w * 0.7 + crackle(rng, 2.9) * 0.6, fEdge, 3.8, sr, 'bp')
-    out[i] += (air * 0.72 + edge * 0.46) * env
+    const body = svfBody.process(w, fBody, 1.0, sr, 'bp')
+    const air = svfAir.process(w * 0.8 + crackle(rng, 2.7) * 0.45, fAir, 1.5, sr, 'bp')
+    const edge = svfTachi.process(w * 0.65 + crackle(rng, 2.4) * 0.75, fEdge, isKatana ? 4.4 : 2.8, sr, 'bp')
+    const s = (body * 0.48 + air * 0.76 + edge * (isKatana ? 0.68 : 0.42)) * env
+    const pan = dir * (0.38 - u * 0.76)
+    L[i] += s * Math.sqrt(0.5 * (1 - pan))
+    R[i] += s * Math.sqrt(0.5 * (1 + pan))
   }
   addModes(
-    out,
+    L,
     sr,
-    0.018,
+    0.016,
     [
-      [3680 * hi * jit, 0.036, 0.055],
-      [6140 * hi * jit, 0.028, 0.045],
+      [3520 * hi * jit, 0.042, 0.06],
+      [5840 * hi * jit, 0.032, 0.05],
     ],
     rng,
     0.02,
   )
-  return finalizeMono(out, sr, 0.86, 14)
+  addModes(
+    R,
+    sr,
+    0.018,
+    [
+      [3560 * hi * jit, 0.042, 0.06],
+      [5910 * hi * jit, 0.032, 0.05],
+    ],
+    rng,
+    0.02,
+  )
+  return finalizeStereo(L, R, sr, 0.88, 16)
 }
 
-/** Bullet deflected off hardened Monoblade / Katana steel (sharp spark SHING + gritty lead ricochet!) */
+/** Bullet deflected off hardened Monoblade / Katana steel (sharp spark SHING + REAL tumbling lead ricochet!) */
 export function synthBladeDeflect(sr: number, isKatana: boolean): Float32Array {
   const rng = makeRng(isKatana ? 0x4a7df : 0xb1adf)
-  const len = Math.floor(sr * 0.3)
+  const len = Math.floor(sr * 0.36)
   const out = new Float32Array(len)
-  const hi = isKatana ? 1.18 : 0.94
+  const hi = isKatana ? 1.16 : 0.94
 
-  for (let i = 0; i < Math.floor(sr * 0.015); i++) {
-    out[i] += friedlander(i / sr, 0.0013, 2.5, 0.00005) * 0.95
+  for (let i = 0; i < Math.floor(sr * 0.018); i++) {
+    out[i] += friedlander(i / sr, 0.0012, 2.4, 0.00004) * 1.08
   }
   addMechClick(
     out,
     sr,
     {
       startSec: 0.001,
-      bodyHz: 1100 * hi,
-      midHz: 3200 * hi,
-      hiHz: 6800 * hi,
-      durSec: 0.016,
-      amp: 0.62,
-      thud: 0.2,
-      metalness: 0.55,
+      bodyHz: 980 * hi,
+      midHz: 3350 * hi,
+      hiHz: 7200 * hi,
+      durSec: 0.017,
+      amp: 0.74,
+      thud: 0.22,
+      metalness: 0.68,
+      reboundMs: 2.5,
     },
     rng,
   )
+  // Authentic high-carbon steel sword parry inharmonic shimmer modes
   addModes(
     out,
     sr,
     0.001,
     [
-      [2680 * hi, 0.075, 0.14],
-      [4320 * hi, 0.062, 0.15],
-      [6840 * hi, 0.045, 0.11],
+      [2460 * hi, 0.11, 0.16],
+      [3940 * hi, 0.088, 0.18],
+      [6120 * hi, 0.062, 0.14],
+      [8860 * hi, 0.038, 0.09],
     ],
     rng,
-    0.02,
+    0.018,
   )
-  // Gritty spinning ricocheting bullet zing
-  const svfRic = new SVF()
-  let ph = 0
-  const ricStart = Math.floor(sr * 0.006)
-  const ricEnd = Math.floor(sr * 0.21)
-  const ricLen = Math.max(1, ricEnd - ricStart)
-  for (let i = ricStart; i < ricEnd; i++) {
-    const u = (i - ricStart) / ricLen
-    const f = 4250 * Math.pow(0.24, u)
-    ph += (2 * Math.PI * (f + white(rng) * 90)) / sr
-    out[i] +=
-      svfRic.process(Math.tanh(Math.sin(ph) * 2.0) * 0.72 + white(rng) * 0.3, f, 2.6, sr, 'bp') *
-      Math.pow(1 - u, 1.75) *
-      0.24
-  }
-  return finalizeMono(out, sr, 0.9, 16)
+  // Real tumbling deformed-lead ricochet away from the blade (ZERO cartoon sine glide!)
+  addRealRicochet(out, sr, 0.006, 0.25, 4450 * hi, 1120 * hi, 0.36, rng)
+  return finalizeMono(out, sr, 0.92, 18)
 }
 
-/** Juggernaut Titan Shock Fist punch & Seismic Slam */
-export function synthBreacher(sr: number, slam: boolean): Float32Array {
+/** Juggernaut Titan Shock Fist punch & Seismic Slam (TRUE STEREO on slam!) */
+export function synthBreacher(sr: number, slam: boolean): AudioSampleData {
   const rng = makeRng(slam ? 0xb4eac5 : 0xb4eac1)
-  const len = Math.floor(sr * (slam ? 0.92 : 0.34))
-  const out = new Float32Array(len)
-  const svfSub = new SVF()
-  const svfAir = new SVF()
 
   if (!slam) {
+    const len = Math.floor(sr * 0.36)
+    const out = new Float32Array(len)
+    const svfAir = new SVF()
+    const svfSub = new SVF()
     addNoiseBurst(
       out,
       sr,
-      { startSec: 0, durSec: 0.085, f0: 2800, f1: 680, q: 1.2, mode: 'bp', amp: 0.32, attackSec: 0.008 },
+      { startSec: 0, durSec: 0.085, f0: 2600, f1: 540, q: 1.15, mode: 'bp', amp: 0.38, attackSec: 0.007 },
       rng,
     )
-    const punchStart = Math.floor(sr * 0.028)
-    for (let i = punchStart; i < Math.floor(sr * 0.28); i++) {
+    const punchStart = Math.floor(sr * 0.026)
+    for (let i = punchStart; i < Math.floor(sr * 0.3); i++) {
       const t = (i - punchStart) / sr
-      const punch = friedlander(t, 0.022, 2.2, 0.0006)
-      const air = svfAir.process(white(rng), 620 * Math.exp(-t * 14) + 95, 0.7, sr, 'lp') * Math.exp(-t * 14)
-      out[i] += softClip(punch * 1.15 + air * 0.85, 1.65, 0.14)
+      const punch = friedlander(t, 0.019, 2.1, 0.00035)
+      const subBody =
+        svfSub.process(white(rng) * 0.8 + crackle(rng, 2.3) * 0.65, 165, 0.8, sr, 'lp') *
+        Math.exp(-t * 14) *
+        0.92
+      const air =
+        svfAir.process(
+          white(rng) * 0.65 + crackle(rng, 2.2) * 1.1,
+          1850 * Math.exp(-t * 14) + 140,
+          0.72,
+          sr,
+          'lp',
+        ) * Math.exp(-t * 13)
+      out[i] += softClip(punch * 1.28 + subBody + air * 1.1, 1.72, 0.14)
     }
     addMechClick(
       out,
       sr,
       {
-        startSec: 0.026,
-        bodyHz: 240,
-        midHz: 860,
-        hiHz: 2150,
-        durSec: 0.024,
-        amp: 0.42,
-        thud: 0.55,
-        metalness: 0.25,
+        startSec: 0.025,
+        bodyHz: 220,
+        midHz: 940,
+        hiHz: 2650,
+        durSec: 0.028,
+        amp: 0.68,
+        thud: 0.68,
+        metalness: 0.44,
+        reboundMs: 3.8,
       },
       rng,
     )
-    return finalizeMono(out, sr, 0.92, 16)
+    return finalizeMono(out, sr, 0.94, 18)
   }
 
-  for (let i = 0; i < Math.floor(sr * 0.65); i++) {
+  // Seismic Slam (TRUE STEREO!): earth-shattering broadband shockwave + concrete slab crack + raining desert boulders!
+  const len = Math.floor(sr * 1.12)
+  const dry = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+  const svfSub = new SVF()
+  const svfCrack = new SVF()
+  const svfAir = new SVF()
+
+  for (let i = 0; i < Math.floor(sr * 0.72); i++) {
     const t = i / sr
-    const shock = friedlander(t, 0.038, 1.9, 0.0005)
+    const shock = friedlander(t, 0.034, 1.85, 0.0003)
+    const snap = friedlander(t, 0.0038, 2.05, 0.00006)
     const sub =
-      svfSub.process(white(rng) * 0.85 + crackle(rng, 2.4) * 0.5, 92, 0.85, sr, 'lp') * Math.exp(-t * 5.2)
+      svfSub.process(white(rng) * 0.82 + crackle(rng, 2.25) * 0.68, 108, 0.82, sr, 'lp') * Math.exp(-t * 4.8)
     const crack =
+      svfCrack.process(
+        crackle(rng, 2.0) * 1.9 + white(rng) * 0.28,
+        4200 * Math.exp(-t * 13) + 520,
+        0.72,
+        sr,
+        'bp',
+      ) * Math.exp(-t * 25)
+    const rumble =
       svfAir.process(
-        crackle(rng, 2.3) * 1.5 + white(rng) * 0.4,
-        2400 * Math.exp(-t * 8) + 140,
-        0.65,
+        crackle(rng, 2.5) * 1.5 + white(rng) * 0.45,
+        2500 * Math.exp(-t * 7.2) + 135,
+        0.64,
         sr,
         'lp',
-      ) * Math.exp(-t * 7.8)
-    out[i] += softClip(shock * 1.25 + sub * 1.1 + crack * 0.95, 1.85, 0.14)
+      ) * Math.exp(-t * 6.8)
+    dry[i] += softClip(shock * 1.32 + snap * 1.08 + sub * 1.15 + crack * 2.1 + rumble * 1.1, 1.9, 0.14)
   }
-  for (let g = 0; g < 22; g++) {
-    const tg = 0.03 + Math.pow(rng(), 1.25) * 0.68
+  addBoneFracture(dry, sr, 0.002, 12, 0.055, 0.85, rng)
+  for (let g = 0; g < 34; g++) {
+    const tg = 0.025 + Math.pow(rng(), 1.2) * 0.86
+    const ch = rng() < 0.5 ? tailL : tailR
+    const other = ch === tailL ? tailR : tailL
+    const f0 = 1650 + rng() * 3800
+    const amp = 0.18 * Math.max(0.18, 1 - tg * 0.9)
     addNoiseBurst(
-      out,
+      ch,
       sr,
       {
         startSec: tg,
-        durSec: 0.015 + rng() * 0.022,
-        f0: 2100 + rng() * 3400,
-        f1: 420,
+        durSec: 0.012 + rng() * 0.02,
+        f0,
+        f1: 380,
+        q: 1.4,
+        mode: 'bp',
+        amp,
+        attackSec: 0.0004,
+        crackleMix: 0.66,
+      },
+      rng,
+    )
+    addNoiseBurst(
+      other,
+      sr,
+      {
+        startSec: tg + 0.0005,
+        durSec: 0.012 + rng() * 0.02,
+        f0: f0 * 0.95,
+        f1: 360,
         q: 1.3,
         mode: 'bp',
-        amp: 0.16 * (1 - tg),
+        amp: amp * 0.35,
+        attackSec: 0.0004,
         crackleMix: 0.6,
       },
       rng,
     )
   }
-  return finalizeMono(out, sr, 0.95, 35)
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    { tailL, tailR, earlyGain: 0.24, groundGain: 0.22, wallGain: 0.28, width: 1.15 },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.25)
+    R[i] = softClip(R[i], 1.25)
+  }
+  return finalizeStereo(L, R, sr, 0.96, 40)
 }
 
-/** Arc-Soldier High-Voltage Bio-Electric Cast, Impact & Nova (authentic crackling Tesla lightning, ZERO ray-gun buzz!) */
-export function synthArc(sr: number, kind: 'cast' | 'impact' | 'nova'): Float32Array {
+/**
+ * Arc-Soldier High-Voltage Bio-Electric Cast, Impact & Nova (TRUE STEREO on Nova!):
+ * Authentic substation arc-flash & close lightning strike physics — staccato micro-second leader snaps
+ * with real dynamic crest gaps + deep broadband thermal-expansion thunderclap!
+ */
+export function synthArc(sr: number, kind: 'cast' | 'impact' | 'nova'): AudioSampleData {
   const rng = makeRng(kind === 'nova' ? 0xa4c99 : kind === 'impact' ? 0xa4c22 : 0xa4c11)
-  const dur = kind === 'nova' ? 0.85 : kind === 'impact' ? 0.48 : 0.3
+  const isNova = kind === 'nova'
+  const dur = isNova ? 1.15 : kind === 'impact' ? 0.54 : 0.34
   const len = Math.floor(sr * dur)
-  const out = new Float32Array(len)
-  const svfZap = new SVF()
-  const svfOzone = new SVF()
+  const dry = new Float32Array(len)
+  const latL = isNova ? new Float32Array(len) : undefined
+  const latR = isNova ? new Float32Array(len) : undefined
   const svfThunder = new SVF()
+  const svfSub = new SVF()
+  const svfArc = new SVF()
 
   for (let i = 0; i < len; i++) {
     const t = i / sr
     const u = t / dur
-    const snap = friedlander(t, kind === 'nova' ? 0.012 : kind === 'cast' ? 0.0026 : 0.0045, 2.15, 0.00006)
-    // Authentic erratic high-voltage Jacob's-ladder AC arc bursts (120Hz + chaotic micro-arcs!)
-    const acGate =
-      0.25 + 0.75 * Math.pow(Math.abs(Math.sin(2 * Math.PI * 120 * t + Math.sin(t * 73) * 0.6)), 0.5)
-    const zapEnv = (t < 0.0008 ? t / 0.0008 : 1) * Math.pow(1 - u, kind === 'nova' ? 1.6 : 1.95)
-    const zap =
-      svfZap.process(
-        crackle(rng, 2.05) * 1.95 + white(rng) * 0.2,
-        (kind === 'cast' ? 5800 : 4500) * Math.exp(-t * 4.5) + 1150,
-        0.9,
+    const snap = friedlander(t, isNova ? 0.0055 : kind === 'cast' ? 0.002 : 0.0034, 2.05, 0.00004)
+    const boomWave = friedlander(
+      t - 0.0018,
+      isNova ? 0.034 : kind === 'impact' ? 0.017 : 0.0075,
+      2.0,
+      0.00035,
+    )
+    const subNoise =
+      svfSub.process(white(rng) * 0.82 + crackle(rng, 2.2) * 0.72, 130, 0.82, sr, 'lp') *
+      Math.exp(-t * (isNova ? 3.8 : kind === 'impact' ? 7.6 : 16)) *
+      (isNova ? 1.55 : kind === 'impact' ? 0.95 : 0.42)
+
+    // Intermittent high-crest 120Hz nonlinear arc sputter (gated with quiet breathing gaps — NEVER a flat noise wall!)
+    const s1 = Math.sin(2 * Math.PI * 120 * t + Math.sin(t * 58) * 0.8)
+    const burstGate = Math.pow(Math.max(0, Math.abs(s1) - 0.34) / 0.66, 1.65)
+    const arcEnv = (t < 0.0004 ? t / 0.0004 : 1) * Math.pow(1 - u, isNova ? 2.05 : 2.15)
+    const arcBuzz =
+      svfArc.process(
+        crackle(rng, 1.95) * 1.7 + white(rng) * 0.18,
+        (kind === 'cast' ? 5600 : 4400) * Math.exp(-t * 4.8) + 920,
+        1.05,
         sr,
         'bp',
       ) *
-      acGate *
-      zapEnv
+      burstGate *
+      arcEnv *
+      0.95
 
-    // Crisp ozone discharge whip (especially on cast!)
-    const ozone =
-      svfOzone.process(
-        crackle(rng, 2.3) * 1.5 + white(rng) * 0.3,
-        2800 * Math.pow(0.28, u) + 420,
-        1.35,
-        sr,
-        'bp',
-      ) *
-      zapEnv *
-      (kind === 'cast' ? 0.62 : 0.38)
-
-    // Thunderclap body on impact & nova (and crisp tight air-snap on cast)
     const thunder =
       svfThunder.process(
-        white(rng) * 0.6 + crackle(rng, 2.65) * 1.15,
-        (kind === 'cast' ? 950 : 1480) * Math.exp(-t * 7) + 85,
+        white(rng) * 0.56 + crackle(rng, 2.55) * 1.32,
+        (isNova ? 1550 : 1320) * Math.exp(-t * (isNova ? 4.4 : 7.5)) + 78,
         0.65,
         sr,
         'lp',
       ) *
-      Math.exp(-t * (kind === 'nova' ? 4.8 : kind === 'impact' ? 7.6 : 16)) *
-      (kind === 'nova' ? 1.1 : kind === 'impact' ? 0.85 : 0.45)
+      Math.exp(-t * (isNova ? 3.4 : kind === 'impact' ? 6.6 : 15)) *
+      (isNova ? 1.48 : kind === 'impact' ? 0.92 : 0.48)
 
-    out[i] += softClip(snap * (kind === 'nova' ? 1.25 : 1.0) + zap * 1.32 + ozone + thunder, 1.8, 0.06)
+    dry[i] += softClip(
+      snap * (isNova ? 1.38 : 1.12) + boomWave * (isNova ? 1.32 : 0.8) + subNoise + arcBuzz + thunder,
+      1.8,
+      0.08,
+    )
   }
-  return finalizeMono(out, sr, 0.94, 24)
+
+  if (isNova && latL && latR) {
+    addSupersonicCrackle(
+      latL,
+      sr,
+      {
+        startSec: 0.001,
+        durSec: 0.55,
+        rateHz: 290,
+        amp: 0.62,
+        widthMsMin: 0.06,
+        widthMsMax: 0.25,
+        decayPow: 2.1,
+        fHigh: 8600,
+        fLow: 1200,
+      },
+      rng,
+    )
+    addSupersonicCrackle(
+      latR,
+      sr,
+      {
+        startSec: 0.002,
+        durSec: 0.58,
+        rateHz: 280,
+        amp: 0.62,
+        widthMsMin: 0.06,
+        widthMsMax: 0.27,
+        decayPow: 2.1,
+        fHigh: 8400,
+        fLow: 1150,
+      },
+      rng,
+    )
+    const [L, R] = stereoizeGunshot(
+      dry,
+      sr,
+      { lateralL: latL, lateralR: latR, earlyGain: 0.24, groundGain: 0.18, wallGain: 0.26, width: 1.2 },
+      rng,
+    )
+    for (let i = 0; i < len; i++) {
+      L[i] = softClip(L[i], 1.25)
+      R[i] = softClip(R[i], 1.25)
+    }
+    return finalizeStereo(L, R, sr, 0.95, 36)
+  }
+
+  addSupersonicCrackle(
+    dry,
+    sr,
+    {
+      startSec: 0.001,
+      durSec: kind === 'cast' ? 0.2 : 0.34,
+      rateHz: kind === 'cast' ? 340 : 300,
+      amp: 0.58,
+      widthMsMin: 0.06,
+      widthMsMax: 0.23,
+      decayPow: 2.15,
+      fHigh: 8800,
+      fLow: 1300,
+    },
+    rng,
+  )
+  return finalizeMono(dry, sr, 0.94, 24)
 }
 
-/** Authentic military VHF tactical radio squelch + band-limited encrypted comms chirp */
+/** Authentic military PRC-152 / Motorola VHF tactical radio squelch + band-limited encrypted comms chirp */
 export function synthRadioChirp(
   sr: number,
   kind: 'contact' | 'frag' | 'manDown' | 'flank' | 'suppress' | 'reload',
@@ -4495,26 +6101,26 @@ export function synthRadioChirp(
   const out = new Float32Array(len)
   const svf = new SVF()
 
-  // 1. PTT key-in white noise VHF squelch burst (0 - 38 ms)
-  for (let i = 0; i < Math.floor(sr * 0.04); i++) {
+  // 1. Crisp PTT key-in FM discriminator white-noise squelch kerchunk (0 - 36 ms)
+  for (let i = 0; i < Math.floor(sr * 0.038); i++) {
     const t = i / sr
-    const env = (t < 0.002 ? t / 0.002 : 1) * Math.exp(-t * 54)
-    out[i] += softClip(svf.process(white(rng), 1920, 1.3, sr, 'bp') * 1.7, 1.85) * env * 0.68
+    const env = (t < 0.0018 ? t / 0.0018 : 1) * Math.exp(-t * 58)
+    out[i] += softClip(svf.process(white(rng), 1980, 1.35, sr, 'bp') * 1.75, 1.85) * env * 0.7
   }
 
-  // 2. Band-limited Motorola/PRC-152 tactical confirmation pip (subtler, grittier radio texture)
+  // 2. Band-limited Motorola/PRC-152 tactical telemetry confirmation pip
   const notes: readonly [number, number, number][] =
     kind === 'frag' || kind === 'manDown'
       ? [
-          [0.03, 0.048, 1320],
-          [0.086, 0.048, 1000],
+          [0.028, 0.046, 1340],
+          [0.082, 0.046, 980],
         ]
       : kind === 'flank' || kind === 'suppress'
         ? [
-            [0.03, 0.046, 1080],
-            [0.082, 0.044, 1360],
+            [0.028, 0.044, 1060],
+            [0.078, 0.042, 1380],
           ]
-        : [[0.032, 0.052, 1160]]
+        : [[0.03, 0.05, 1180]]
 
   for (const [startSec, durSec, freq] of notes) {
     const sIdx = Math.floor(startSec * sr)
@@ -4522,40 +6128,42 @@ export function synthRadioChirp(
     const bp = new SVF()
     let ph = 0
     for (let k = 0; k < nLen && sIdx + k < len; k++) {
-      const env = Math.min(1, k / (0.0025 * sr)) * Math.min(1, (nLen - k) / (0.0035 * sr))
+      const env = Math.min(1, k / (0.002 * sr)) * Math.min(1, (nLen - k) / (0.003 * sr))
       ph += (2 * Math.PI * freq) / sr
-      const tone = softClip(Math.sin(ph) * 0.58 + white(rng) * 0.24, 1.65)
-      out[sIdx + k] += bp.process(tone, 1580, 0.95, sr, 'bp') * env * 0.26
+      const tone = softClip(Math.sin(ph) * 0.58 + white(rng) * 0.22, 1.65)
+      out[sIdx + k] += bp.process(tone, 1580, 0.95, sr, 'bp') * env * 0.28
     }
   }
 
-  // 3. Crisp VHF squelch tail release click
+  // 3. Crisp VHF squelch-tail release snap
   addNoiseBurst(
     out,
     sr,
     {
-      startSec: 0.148,
-      durSec: 0.056,
-      f0: 2350,
-      f1: 960,
-      q: 1.5,
+      startSec: 0.144,
+      durSec: 0.052,
+      f0: 2450,
+      f1: 920,
+      q: 1.55,
       mode: 'bp',
-      amp: 0.48,
+      amp: 0.5,
       attackSec: 0.001,
-      decayPow: 2.3,
+      decayPow: 2.35,
     },
     rng,
   )
-  return finalizeMono(out, sr, 0.78, 10)
+  return finalizeMono(out, sr, 0.8, 10)
 }
 
-/** Cinematic Bullet Time transition (entering: deep time-dilation sub drop; exiting: crisp reverse-air phase snap) */
-export function synthBulletTimeShift(sr: number, entering: boolean): Float32Array {
+/** Cinematic Bullet Time transition (TRUE STEREO!): entering deep sub dive & vacuum draw; exiting reverse air rush & snap */
+export function synthBulletTimeShift(sr: number, entering: boolean): StereoData {
   const rng = makeRng(entering ? 0xb7101 : 0xb7100)
-  const dur = entering ? 0.54 : 0.28
+  const dur = entering ? 0.58 : 0.3
   const len = Math.floor(sr * dur)
-  const out = new Float32Array(len)
-  const svfAir = new SVF()
+  const L = new Float32Array(len)
+  const R = new Float32Array(len)
+  const svfAirL = new SVF()
+  const svfAirR = new SVF()
   const svfSub = new SVF()
   let phSub = 0
   let phHarm = 0
@@ -4564,39 +6172,46 @@ export function synthBulletTimeShift(sr: number, entering: boolean): Float32Arra
     const t = i / sr
     const u = t / dur
     if (entering) {
-      const fSub = 152 * Math.pow(0.24, Math.pow(u, 0.65))
+      const fSub = 148 * Math.pow(0.23, Math.pow(u, 0.64))
       phSub += (2 * Math.PI * fSub) / sr
       phHarm += (2 * Math.PI * fSub * 1.5) / sr
-      const subEnv = (t < 0.012 ? t / 0.012 : 1) * Math.pow(1 - u, 1.35)
-      const sub = (Math.sin(phSub) * 0.8 + Math.sin(phHarm) * 0.18) * subEnv
-      const air =
-        svfAir.process(white(rng), 2800 * Math.pow(0.08, Math.pow(u, 0.7)), 1.35, sr, 'lp') *
-        Math.sin(u * Math.PI) *
-        0.54
-      out[i] += softClip(sub * 0.95 + air, 1.35)
+      const subEnv = (t < 0.014 ? t / 0.014 : 1) * Math.pow(1 - u, 1.32)
+      const sub = (Math.sin(phSub) * 0.82 + Math.sin(phHarm) * 0.18) * subEnv * 0.96
+      const fc = 3100 * Math.pow(0.075, Math.pow(u, 0.68))
+      const airEnv = Math.sin(u * Math.PI) * 0.52
+      const airL = svfAirL.process(white(rng), fc, 1.25, sr, 'lp') * airEnv
+      const airR = svfAirR.process(white(rng), fc * 1.05, 1.25, sr, 'lp') * airEnv
+      L[i] += softClip(sub + airL, 1.32)
+      R[i] += softClip(sub + airR, 1.32)
     } else {
-      // Crisp atmospheric reverse-rush & subtle sub phase-snap back to real time (zero cartoon bloop!)
-      const airEnv = Math.pow(u, 1.15) * Math.pow(1 - u, 0.55) * 2.4
-      const air =
-        svfAir.process(white(rng) * 0.85 + crackle(rng, 3.0) * 0.3, 320 * Math.pow(16, u), 1.15, sr, 'bp') *
-        airEnv
-      const snap = friedlander(t - dur * 0.72, 0.014, 2.6, 0.001) * 0.65
-      const sub = svfSub.process(white(rng), 110, 0.8, sr, 'lp') * Math.sin(u * Math.PI) * 0.35
-      out[i] += softClip(air * 0.78 + snap + sub, 1.4)
+      const airEnv = Math.pow(u, 1.12) * Math.pow(1 - u, 0.52) * 2.4
+      const fc = 300 * Math.pow(17, u)
+      const airL =
+        svfAirL.process(white(rng) * 0.85 + crackle(rng, 2.9) * 0.3, fc, 1.1, sr, 'bp') * airEnv * 0.78
+      const airR =
+        svfAirR.process(white(rng) * 0.85 + crackle(rng, 2.9) * 0.3, fc * 1.06, 1.1, sr, 'bp') * airEnv * 0.78
+      const snap = friedlander(t - dur * 0.72, 0.013, 2.55, 0.0008) * 0.68
+      const sub = svfSub.process(white(rng), 115, 0.8, sr, 'lp') * Math.sin(u * Math.PI) * 0.36
+      L[i] += softClip(airL + snap + sub, 1.38)
+      R[i] += softClip(airR + snap + sub, 1.38)
     }
   }
-  return finalizeMono(out, sr, 0.88, 16)
+  return finalizeStereo(L, R, sr, 0.9, 18)
 }
 
-/** Realistic Player Hurt impact (brutal dry ceramic plate THOCK vs muffled flesh body hit — zero chime!) */
+/** Realistic Player Hurt impact (brutal dense SAPI ceramic plate THOCK vs visceral chest body hit) */
 export function synthPlayerHurt(sr: number, armor: boolean, heavy: boolean): Float32Array {
   const rng = makeRng((armor ? 0x91a0 : 0x91f0) + (heavy ? 7 : 1))
-  const len = Math.floor(sr * (heavy ? 0.42 : 0.24))
+  const len = Math.floor(sr * (heavy ? 0.44 : 0.25))
   const out = new Float32Array(len)
+  const svfLow = new SVF()
 
-  for (let i = 0; i < Math.floor(sr * 0.09); i++) {
+  for (let i = 0; i < Math.floor(sr * 0.095); i++) {
     const t = i / sr
-    out[i] += softClip(friedlander(t, heavy ? 0.024 : 0.013, 2.2, 0.0004) * 1.25, 1.6, 0.12)
+    const low =
+      svfLow.process(white(rng) * 0.78 + crackle(rng, 2.3) * 0.65, heavy ? 145 : 195, 0.8, sr, 'lp') *
+      Math.exp(-t * 20)
+    out[i] += softClip(friedlander(t, heavy ? 0.023 : 0.013, 2.15, 0.0003) * 1.25 + low * 0.82, 1.58, 0.12)
   }
   if (armor) {
     addMechClick(
@@ -4604,39 +6219,41 @@ export function synthPlayerHurt(sr: number, armor: boolean, heavy: boolean): Flo
       sr,
       {
         startSec: 0.001,
-        bodyHz: 290,
-        midHz: 1180,
-        hiHz: 2950,
+        bodyHz: 270,
+        midHz: 1220,
+        hiHz: 3250,
         durSec: 0.024,
-        amp: 0.74,
-        thud: 0.62,
-        metalness: 0.22,
+        amp: 0.82,
+        thud: 0.68,
+        metalness: 0.3,
+        reboundMs: 3.2,
       },
       rng,
     )
     addNoiseBurst(
       out,
       sr,
-      { startSec: 0.001, durSec: 0.09, f0: 2400, f1: 360, q: 1.0, mode: 'bp', amp: 0.48, crackleMix: 0.5 },
+      { startSec: 0.001, durSec: 0.095, f0: 2650, f1: 360, q: 1.0, mode: 'bp', amp: 0.52, crackleMix: 0.52 },
       rng,
     )
   } else {
     addNoiseBurst(
       out,
       sr,
-      { startSec: 0.002, durSec: 0.14, f0: 980, f1: 160, q: 0.85, mode: 'lp', amp: 0.58, crackleMix: 0.25 },
+      { startSec: 0.002, durSec: 0.15, f0: 1080, f1: 155, q: 0.85, mode: 'lp', amp: 0.62, crackleMix: 0.28 },
       rng,
     )
+    addWetSplatter(out, sr, 0.005, 0.06, 8, 0.34, rng)
   }
   if (heavy) {
     addNoiseBurst(
       out,
       sr,
-      { startSec: 0.01, durSec: 0.34, f0: 420, f1: 68, q: 0.7, mode: 'lp', amp: 0.48, decayPow: 1.8 },
+      { startSec: 0.01, durSec: 0.36, f0: 440, f1: 64, q: 0.7, mode: 'lp', amp: 0.52, decayPow: 1.8 },
       rng,
     )
   }
-  return finalizeMono(out, sr, 0.92, 20)
+  return finalizeMono(out, sr, 0.93, 20)
 }
 
 /** Archetype-tailored kinetic dash whoosh */
@@ -4655,22 +6272,22 @@ export function synthDash(sr: number, kind: 'vanguard' | 'juggernaut' | 'arc' | 
     const fc = f0 * Math.pow(f1 / f0, u)
     const raw =
       kind === 'arc'
-        ? white(rng) * 0.45 + crackle(rng, 2.3) * 1.25
+        ? white(rng) * 0.45 + crackle(rng, 2.25) * 1.25
         : white(rng) * 0.85 + crackle(rng, 3.0) * 0.4
-    out[i] += svf.process(raw, fc, kind === 'reaper' ? 1.6 : 0.95, sr, 'bp') * env * 0.85
+    out[i] += svf.process(raw, fc, kind === 'reaper' ? 1.55 : 0.95, sr, 'bp') * env * 0.86
     if (kind === 'juggernaut' || kind === 'vanguard') {
       out[i] +=
         friedlander(t, kind === 'juggernaut' ? 0.022 : 0.011, 2.4, 0.001) *
-        (kind === 'juggernaut' ? 0.8 : 0.45)
+        (kind === 'juggernaut' ? 0.84 : 0.48)
     }
   }
-  return finalizeMono(out, sr, 0.86, 18)
+  return finalizeMono(out, sr, 0.88, 18)
 }
 
 /** Crate / steel barrel prop grab, drop, throw, and impact foley */
 export function synthPropFoley(sr: number, kind: 'grab' | 'drop' | 'throw' | 'impact'): Float32Array {
   const rng = makeRng(0x9809 + kind.charCodeAt(0) * 211)
-  const len = Math.floor(sr * (kind === 'impact' ? 0.28 : 0.22))
+  const len = Math.floor(sr * (kind === 'impact' ? 0.3 : 0.22))
   const out = new Float32Array(len)
 
   if (kind === 'throw') {
@@ -4684,49 +6301,50 @@ export function synthPropFoley(sr: number, kind: 'grab' | 'drop' | 'throw' | 'im
         f1: 140,
         q: 0.85,
         mode: 'bp',
-        amp: 0.65,
+        amp: 0.68,
         attackSec: 0.014,
         decayPow: 1.7,
       },
       rng,
     )
     for (let i = 0; i < Math.floor(sr * 0.05); i++) {
-      out[i] += friedlander(i / sr, 0.014, 2.5, 0.002) * 0.55
+      out[i] += friedlander(i / sr, 0.014, 2.5, 0.002) * 0.56
     }
   } else {
-    const heavy = kind === 'impact' ? 1.2 : kind === 'drop' ? 0.95 : 0.72
-    for (let i = 0; i < Math.floor(sr * 0.05); i++) {
-      out[i] += friedlander(i / sr, 0.011, 2.5, 0.0004) * heavy
+    const heavy = kind === 'impact' ? 1.22 : kind === 'drop' ? 0.96 : 0.74
+    for (let i = 0; i < Math.floor(sr * 0.055); i++) {
+      out[i] += friedlander(i / sr, 0.0115, 2.45, 0.00038) * heavy
     }
     addMechClick(
       out,
       sr,
       {
         startSec: 0.002,
-        bodyHz: 220,
+        bodyHz: 210,
         midHz: 780,
-        hiHz: 2150,
-        durSec: 0.028,
-        amp: 0.62 * heavy,
-        thud: 0.6,
-        metalness: 0.32,
+        hiHz: 2250,
+        durSec: 0.03,
+        amp: 0.68 * heavy,
+        thud: 0.64,
+        metalness: 0.4,
+        reboundMs: kind === 'impact' ? 4.2 : 0,
       },
       rng,
     )
     addNoiseBurst(
       out,
       sr,
-      { startSec: 0.002, durSec: 0.075, f0: 1650, f1: 320, q: 1.0, mode: 'bp', amp: 0.34 * heavy },
+      { startSec: 0.002, durSec: 0.08, f0: 1680, f1: 300, q: 1.0, mode: 'bp', amp: 0.36 * heavy },
       rng,
     )
   }
-  return finalizeMono(out, sr, 0.84, 14)
+  return finalizeMono(out, sr, 0.86, 14)
 }
 
 /** Dropped helmet or dropped soldier rifle ground clatter */
 export function synthEquipmentDrop(sr: number, kind: 'helmet' | 'weapon'): Float32Array {
   const rng = makeRng(kind === 'helmet' ? 0x4e1e7 : 0x5ea90)
-  const len = Math.floor(sr * 0.22)
+  const len = Math.floor(sr * 0.24)
   const out = new Float32Array(len)
   if (kind === 'helmet') {
     addMechClick(
@@ -4734,13 +6352,14 @@ export function synthEquipmentDrop(sr: number, kind: 'helmet' | 'weapon'): Float
       sr,
       {
         startSec: 0.002,
-        bodyHz: 340,
-        midHz: 960,
-        hiHz: 2200,
+        bodyHz: 320,
+        midHz: 940,
+        hiHz: 2250,
         durSec: 0.022,
-        amp: 0.65,
-        thud: 0.48,
-        metalness: 0.18,
+        amp: 0.72,
+        thud: 0.52,
+        metalness: 0.22,
+        reboundMs: 3.5,
       },
       rng,
     )
@@ -4748,14 +6367,14 @@ export function synthEquipmentDrop(sr: number, kind: 'helmet' | 'weapon'): Float
       out,
       sr,
       {
-        startSec: 0.088,
-        bodyHz: 370,
+        startSec: 0.092,
+        bodyHz: 360,
         midHz: 1050,
-        hiHz: 2400,
+        hiHz: 2450,
         durSec: 0.016,
-        amp: 0.36,
-        thud: 0.32,
-        metalness: 0.16,
+        amp: 0.4,
+        thud: 0.34,
+        metalness: 0.2,
       },
       rng,
     )
@@ -4763,7 +6382,7 @@ export function synthEquipmentDrop(sr: number, kind: 'helmet' | 'weapon'): Float
     addNoiseBurst(
       out,
       sr,
-      { startSec: 0.002, durSec: 0.055, f0: 1750, f1: 340, q: 1.0, mode: 'bp', amp: 0.34 },
+      { startSec: 0.002, durSec: 0.055, f0: 1750, f1: 320, q: 1.0, mode: 'bp', amp: 0.36 },
       rng,
     )
     addMechClick(
@@ -4771,13 +6390,14 @@ export function synthEquipmentDrop(sr: number, kind: 'helmet' | 'weapon'): Float
       sr,
       {
         startSec: 0.004,
-        bodyHz: 380,
-        midHz: 1520,
-        hiHz: 3750,
-        durSec: 0.02,
-        amp: 0.64,
-        thud: 0.44,
-        metalness: 0.34,
+        bodyHz: 360,
+        midHz: 1580,
+        hiHz: 3950,
+        durSec: 0.022,
+        amp: 0.72,
+        thud: 0.48,
+        metalness: 0.44,
+        reboundMs: 3.5,
       },
       rng,
     )
@@ -4785,19 +6405,19 @@ export function synthEquipmentDrop(sr: number, kind: 'helmet' | 'weapon'): Float
       out,
       sr,
       {
-        startSec: 0.072,
-        bodyHz: 480,
-        midHz: 1920,
-        hiHz: 4350,
-        durSec: 0.015,
-        amp: 0.38,
-        thud: 0.25,
-        metalness: 0.32,
+        startSec: 0.076,
+        bodyHz: 460,
+        midHz: 1980,
+        hiHz: 4550,
+        durSec: 0.016,
+        amp: 0.44,
+        thud: 0.28,
+        metalness: 0.42,
       },
       rng,
     )
   }
-  return finalizeMono(out, sr, 0.78, 12)
+  return finalizeMono(out, sr, 0.82, 12)
 }
 
 /** Generate continuous stereo arid desert breeze buffer (seamless 4-second loop) */
@@ -4815,8 +6435,8 @@ export function buildDesertAmbienceBuffer(ctx: BaseAudioContext): AudioBuffer {
     const bpAir = new SVF()
     for (let i = 0; i < raw.length; i++) {
       const w = white(rng)
-      const lowWind = lpLow.process(w, 260, 0.7, sr, 'lp') * 0.65
-      const dryAir = bpAir.process(w, 720 + (ch === 0 ? -45 : 45), 0.75, sr, 'bp') * 0.35
+      const lowWind = lpLow.process(w, 230, 0.72, sr, 'lp') * 0.68
+      const dryAir = bpAir.process(w, 640 + (ch === 0 ? -42 : 42), 0.75, sr, 'bp') * 0.32
       raw[i] = lowWind + dryAir
     }
     const out = buf.getChannelData(ch)

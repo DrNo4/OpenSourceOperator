@@ -263,23 +263,44 @@ export class Ragdoll {
     const ragdollGroups = allocateRagdollGroups()
 
     // Ensure no bone collider starts embedded below the local floor plane (prevents underground ejection pops
-    // when dying mid-kneel, missing a leg, or stepping over uneven terrain!)
+    // when dying mid-kneel, downed seated/prone/crawling, missing a leg, or stepping over uneven terrain!)
     let spawnLiftY = 0
     if (death.floorY !== undefined && Number.isFinite(death.floorY)) {
       let minColliderY = Infinity
-      _pos.set(0, -0.1, 0).applyMatrix4(rig.pelvis.matrixWorld)
-      if (_pos.y < minColliderY) minColliderY = _pos.y
+      const samplePoint = (obj: T.Object3D, lx: number, ly: number, lz: number, pad = 0) => {
+        _pos.set(lx, ly, lz).applyMatrix4(obj.matrixWorld)
+        const y = _pos.y - pad
+        if (y < minColliderY) minColliderY = y
+      }
+      samplePoint(rig.pelvis, 0, -0.1, 0)
+      samplePoint(rig.pelvis, 0, 0, 0.13 * hs)
+      samplePoint(rig.pelvis, 0, 0, -0.13 * hs)
+      samplePoint(rig.body, 0, 0.25, 0, 0.15 * hs)
+      samplePoint(rig.body, 0, 0.42, 0.12 * hs, 0.05)
+      if (anatomy.headIntact) {
+        samplePoint(rig.head, 0, 0.164, 0.024, 0.115)
+      }
+      for (const [zone, idx] of [
+        ['armR', 0],
+        ['armL', 1],
+      ] as const) {
+        if (anatomy.severed[zone]) continue
+        const s = idx === 0 ? -1 : 1
+        samplePoint(rig.arms[idx], 0, -0.22, 0, 0.068 * hs)
+        samplePoint(rig.forearms[idx], -s * 0.06, -0.065, 0.145, 0.062 * hs)
+      }
       for (const [zone, idx] of [
         ['legR', 0],
         ['legL', 1],
       ] as const) {
         if (anatomy.severed[zone]) continue
+        samplePoint(rig.legs[idx], 0, -0.225, 0, 0.088 * hs)
+        samplePoint(rig.legs[idx], 0, -0.44, 0, 0.075 * hs)
         for (const zOff of [-0.064, 0.076, 0.216]) {
-          _pos.set(0, -0.462, zOff).applyMatrix4(rig.shins[idx].matrixWorld)
-          if (_pos.y < minColliderY) minColliderY = _pos.y
+          samplePoint(rig.shins[idx], 0, -0.462, zOff)
         }
       }
-      const targetMinY = death.floorY + 0.006
+      const targetMinY = death.floorY + 0.008
       if (minColliderY < targetMinY) {
         spawnLiftY = Math.min(0.45, targetMinY - minColliderY)
       }
