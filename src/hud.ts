@@ -27,7 +27,10 @@ function text(id: string, value: string | number) {
   const str = String(value)
   if (node.textContent !== str) node.textContent = str
 }
-const clampPct = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0) + '%'
+const clampScale = (ratio: number) => {
+  const v = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0
+  return v <= 0.0005 ? 'scaleX(0)' : v >= 0.9995 ? 'scaleX(1)' : `scaleX(${v.toFixed(3)})`
+}
 
 const controls = [
   ['bulletTimeScale', 'Bullet time scale', 0.1, 0.6, 0.02],
@@ -175,7 +178,7 @@ export class Hud {
   private combatLabelEl = el('combatLabel')
   private btVigEl = el('btVignette')
   private btSlotEl = el('btSlot')
-  private btSlotBar = el('btSlot').lastElementChild!
+  private btSlotBar = el('btSlot').lastElementChild as HTMLElement
   private damageEl = el('damage')
   private suppressionEl = el('suppression')
   private hitArcsEl = el('hitArcs')
@@ -198,8 +201,8 @@ export class Hud {
   private ammoValEl = el('ammo').firstElementChild as HTMLElement
   private caliberTagEl = el('caliberTag')
   private magEl = el('mag')
-  private magBar = el('mag').firstElementChild!
-  private rushBar = el('rush').lastElementChild!
+  private magBar = el('mag').firstElementChild as HTMLElement
+  private rushBar = el('rush').lastElementChild as HTMLElement
   private ballisticsEl = el('ballistics')
   private hitTargetEl = el('hitTarget')
   private hitDetailEl = el('hitDetail')
@@ -219,13 +222,12 @@ export class Hud {
   private lastFocus = ''
   private lastKills = ''
   private lastHostile: boolean | null = null
-  private lastHpW = ''
-  private lastBlueW = ''
-  private lastFocusW = ''
+  private lastHpTr = ''
+  private lastBlueTr = ''
+  private lastFocusTr = ''
   private lastBtOpacity = ''
-  private lastBtShadow = ''
   private lastBtActive: boolean | null = null
-  private lastBtSlotStyle = ''
+  private lastBtSlotTr = ''
   private lastDamageOp = ''
   private lastSuppressionOp = ''
   private lastGrenadeHidden = true
@@ -242,8 +244,9 @@ export class Hud {
   private lastMessage = ''
   private lastHelpHidden: boolean | null = null
   private lastAmmoText = ''
-  private lastMagBarStyle = ''
-  private lastRushStyle = ''
+  private lastMagBarTr = ''
+  private lastMagBarBg = ''
+  private lastRushTr = ''
   private lastMode: SectorId | '' = ''
   private lastAlertBadgeText = ''
   private lastAlertBadgeClass = ''
@@ -252,10 +255,11 @@ export class Hud {
   private lastObjUploadText = ''
   private lastUploadHidden = true
   private lastUploadPct = ''
+  private lastUploadScale = ''
   private lastObjHvtCls = ''
   private lastObjHvtText = ''
   private lastVipEvacHidden = true
-  private lastVipEvacPct = ''
+  private lastVipEvacScale = ''
   private lastVipEvacTime = ''
   private lastWpHvtLabel = ''
   private lastWpHvtUrgent = false
@@ -749,7 +753,8 @@ export class Hud {
     }
     this.ammoValEl = this.ammoEl.firstElementChild as HTMLElement
     this.lastAmmoText = ''
-    this.lastMagBarStyle = ''
+    this.lastMagBarTr = ''
+    this.lastMagBarBg = ''
   }
 
   private ballistics() {
@@ -1018,7 +1023,11 @@ export class Hud {
       if (pct !== this.lastUploadPct) {
         this.lastUploadPct = pct
         this.uploadPctEl.textContent = pct
-        this.uploadFillEl.style.width = pct
+      }
+      const uploadTr = clampScale(m.uploadProgress)
+      if (uploadTr !== this.lastUploadScale) {
+        this.lastUploadScale = uploadTr
+        this.uploadFillEl.style.transform = uploadTr
       }
     }
 
@@ -1054,10 +1063,10 @@ export class Hud {
       this.vipEvacWrapEl.hidden = hideVipEvac
     }
     if (!hideVipEvac) {
-      const pct = `${Math.round(m.vipEvacProgress * 100)}%`
-      if (pct !== this.lastVipEvacPct) {
-        this.lastVipEvacPct = pct
-        this.vipEvacFillEl.style.width = pct
+      const evacTr = clampScale(m.vipEvacProgress)
+      if (evacTr !== this.lastVipEvacScale) {
+        this.lastVipEvacScale = evacTr
+        this.vipEvacFillEl.style.transform = evacTr
       }
       const secStr = `${Math.ceil(m.vipEvacTimeRemaining)}s`
       if (secStr !== this.lastVipEvacTime) {
@@ -1246,7 +1255,7 @@ export class Hud {
       this.archTagEl.textContent = arch.tag
       document.documentElement.style.setProperty('--arch', arch.accentHex)
       this.btVigEl.style.background = `radial-gradient(ellipse 68% 72% at 50% 50%, transparent 46%, ${arch.btTint} 100%)`
-      this.lastBtShadow = ''
+      this.btVigEl.style.boxShadow = `inset 0 0 44px ${arch.btTint}`
     }
     let slotSelectionChanged = this.kit !== g.kit
     if (!slotSelectionChanged) {
@@ -1268,12 +1277,12 @@ export class Hud {
     if (armorStr !== this.lastArmor) this.armorEl.textContent = this.lastArmor = armorStr
     const focusStr = String(Math.floor(g.focus))
     if (focusStr !== this.lastFocus) this.focusValEl.textContent = this.lastFocus = focusStr
-    const hpW = clampPct(g.health)
-    if (hpW !== this.lastHpW) this.hpEl.style.width = this.lastHpW = hpW
-    const blueW = clampPct((g.armor / arch.maxArmor) * 100)
-    if (blueW !== this.lastBlueW) this.blueEl.style.width = this.lastBlueW = blueW
-    const focusW = clampPct((g.focus / arch.btMaxFocus) * 100)
-    if (focusW !== this.lastFocusW) this.focusBarEl.style.width = this.lastFocusW = focusW
+    const hpTr = clampScale(g.health / 100)
+    if (hpTr !== this.lastHpTr) this.hpEl.style.transform = this.lastHpTr = hpTr
+    const blueTr = clampScale(g.armor / arch.maxArmor)
+    if (blueTr !== this.lastBlueTr) this.blueEl.style.transform = this.lastBlueTr = blueTr
+    const focusTr = clampScale(g.focus / arch.btMaxFocus)
+    if (focusTr !== this.lastFocusTr) this.focusBarEl.style.transform = this.lastFocusTr = focusTr
     const killsStr = String(g.kills).padStart(2, '0')
     if (killsStr !== this.lastKills) this.killsEl.textContent = this.lastKills = killsStr
 
@@ -1284,22 +1293,15 @@ export class Hud {
     }
 
     // Bullet Time screen vignette & E slot indicator
-    if (g.bulletTimeBlend > 0.01) {
-      const btOp = String(g.bulletTimeBlend)
-      if (btOp !== this.lastBtOpacity) this.btVigEl.style.opacity = this.lastBtOpacity = btOp
-      const btShadow = `inset 0 0 ${Math.round(g.bulletTimeBlend * 44)}px ${arch.btTint}`
-      if (btShadow !== this.lastBtShadow) this.btVigEl.style.boxShadow = this.lastBtShadow = btShadow
-    } else if (this.lastBtOpacity !== '0') {
-      this.btVigEl.style.opacity = this.lastBtOpacity = '0'
-    }
+    const btOp = !(g.bulletTimeBlend > 0.01) ? '0' : Math.min(1, g.bulletTimeBlend).toFixed(2)
+    if (btOp !== this.lastBtOpacity) this.btVigEl.style.opacity = this.lastBtOpacity = btOp
     if (this.lastBtActive !== g.bulletTime) {
       this.lastBtActive = g.bulletTime
       this.btSlotEl.classList.toggle('active', g.bulletTime)
     }
-    const btSlotStyle = `width:${clampPct((g.focus / arch.btMaxFocus) * 100)}`
-    if (btSlotStyle !== this.lastBtSlotStyle) {
-      this.lastBtSlotStyle = btSlotStyle
-      this.btSlotBar.setAttribute('style', btSlotStyle)
+    if (focusTr !== this.lastBtSlotTr) {
+      this.lastBtSlotTr = focusTr
+      this.btSlotBar.style.transform = focusTr
     }
 
     const damageOp = g.damage > 0 ? Math.min(1, g.damage * 1.8).toFixed(2) : '0'
@@ -1381,7 +1383,7 @@ export class Hud {
       if (g.hitCallout !== this.lastCalloutText) {
         this.calloutEl.textContent = this.lastCalloutText = g.hitCallout
       }
-      const callOp = String(Math.min(1, g.hitCalloutTimer * 2.2))
+      const callOp = Math.min(1, g.hitCalloutTimer * 2.2).toFixed(2)
       if (callOp !== this.lastCalloutOpacity) {
         this.calloutEl.style.opacity = this.lastCalloutOpacity = callOp
       }
@@ -1445,64 +1447,49 @@ export class Hud {
 
     const gun = firearmForKit(g.kit)
     const meta = weaponForKit(g.kit)
+    let magRatio = 1
+    let magCol = meta.barColor
     if (gun) {
       const ammoStr = String(g.mags[g.kit])
       if (ammoStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = ammoStr
-      const magStyle = `width:${(g.mags[g.kit] / gun.magSize) * 100}%;background:${gun.barColor}`
-      if (magStyle !== this.lastMagBarStyle) {
-        this.lastMagBarStyle = magStyle
-        this.magBar.setAttribute('style', magStyle)
-      }
+      magRatio = g.mags[g.kit] / gun.magSize
+      magCol = gun.barColor
     } else if (wId === 'airstrike') {
       const as = g.airstrike
       const ammoStr = as.active ? 'INB' : as.cooldown > 0 ? `${Math.ceil(as.cooldown)}s` : 'RDY'
       if (ammoStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = ammoStr
-      const pct = as.active
-        ? 100
-        : as.cooldown > 0
-          ? Math.max(0, Math.min(100, (1 - as.cooldown / AIRSTRIKE_COOLDOWN_SEC) * 100))
-          : 100
-      const barCol = as.active
+      magRatio = as.active ? 1 : as.cooldown > 0 ? 1 - as.cooldown / AIRSTRIKE_COOLDOWN_SEC : 1
+      magCol = as.active
         ? '#ff3824'
         : as.preview.mode === 'base'
           ? '#4ef2a4'
           : as.cooldown > 0
             ? '#ffb438'
             : meta.barColor
-      const magStyle = `width:${pct.toFixed(1)}%;background:${barCol}`
-      if (magStyle !== this.lastMagBarStyle) {
-        this.lastMagBarStyle = magStyle
-        this.magBar.setAttribute('style', magStyle)
-      }
     } else if (wId === 'saber') {
-      const glowPx = Math.round(6 + g.saberFlare * 10 + (g.guarding ? 6 : 0))
-      const barCol = g.saberFlare > 0.55 ? '#b4ffff' : saberMeta.barColor
-      const magStyle = `width:${Math.round(Math.max(4, g.saberDeploy * 100))}%;background:${barCol};box-shadow:0 0 ${glowPx}px ${barCol}`
-      if (magStyle !== this.lastMagBarStyle) {
-        this.lastMagBarStyle = magStyle
-        this.magBar.setAttribute('style', magStyle)
-      }
+      magRatio = Math.max(0.04, g.saberDeploy)
+      magCol = g.saberFlare > 0.55 ? '#b4ffff' : saberMeta.barColor
     } else if (meta.usesEnergy) {
       const manaStr = String(Math.floor(g.mana))
       if (manaStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = manaStr
-      const magStyle = `width:${g.mana}%;background:${meta.barColor}`
-      if (magStyle !== this.lastMagBarStyle) {
-        this.lastMagBarStyle = magStyle
-        this.magBar.setAttribute('style', magStyle)
-      }
-    } else {
-      const magStyle = `width:100%;background:${meta.barColor}`
-      if (magStyle !== this.lastMagBarStyle) {
-        this.lastMagBarStyle = magStyle
-        this.magBar.setAttribute('style', magStyle)
-      }
+      magRatio = g.mana / 100
+      magCol = meta.barColor
+    }
+    const magTr = clampScale(magRatio)
+    if (magTr !== this.lastMagBarTr) {
+      this.lastMagBarTr = magTr
+      this.magBar.style.transform = magTr
+    }
+    if (magCol !== this.lastMagBarBg) {
+      this.lastMagBarBg = magCol
+      this.magBar.style.backgroundColor = magCol
     }
 
     const dashMax = arch.id === 'reaper' ? 1.2 : 1.6
-    const rushStyle = `width:${clampPct(100 - (g.cooldown / dashMax) * 100)}`
-    if (rushStyle !== this.lastRushStyle) {
-      this.lastRushStyle = rushStyle
-      this.rushBar.setAttribute('style', rushStyle)
+    const rushTr = clampScale(1 - g.cooldown / dashMax)
+    if (rushTr !== this.lastRushTr) {
+      this.lastRushTr = rushTr
+      this.rushBar.style.transform = rushTr
     }
   }
 }

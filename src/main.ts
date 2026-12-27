@@ -11,7 +11,22 @@ import { TOTAL_KITS } from './weapons'
 import { View } from './view'
 
 async function start() {
-  await Promise.all([R.init(), document.fonts?.load('900 240px "Barlow Condensed"').catch(() => undefined)])
+  const fontLoad = document.fonts?.load('900 240px "Barlow Condensed"').catch(() => undefined)
+  let fontTimer = 0
+  const fontReady = fontLoad
+    ? Promise.race([
+        fontLoad,
+        new Promise<void>((resolve) => {
+          fontTimer = window.setTimeout(resolve, 1500)
+        }),
+      ]).finally(() => {
+        if (fontTimer) {
+          window.clearTimeout(fontTimer)
+          fontTimer = 0
+        }
+      })
+    : Promise.resolve()
+  await Promise.all([R.init(), fontReady])
   const canvas = el<HTMLCanvasElement>('viewport')
   const renderer = new T.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })
   renderer.shadowMap.enabled = true
@@ -24,8 +39,9 @@ async function start() {
   const camera = new T.PerspectiveCamera(68, 1, 0.045, 280)
   const post = new PostFX(renderer)
   setSoftwareRenderMode(post.isSoftwareRenderer())
-  const { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole } = desert(scene, {
+  const { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole, syncShadowMap } = desert(scene, {
     highQualityShadows: !post.isSoftwareRenderer(),
+    maxShadowSize: post.getMaxTargetSize(),
   })
   let openLevelMenuRef: (() => void) | undefined
   const g = new Sandbox(
@@ -126,7 +142,7 @@ async function start() {
     const w = Math.max(1, Number.isFinite(innerWidth) ? innerWidth : 1)
     const h = Math.max(1, Number.isFinite(innerHeight) ? innerHeight : 1)
     const rawDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1
-    const rawScale = Math.min(rawDpr, 1.6) * g.settings.quality
+    const rawScale = Math.min(rawDpr, post.isSoftwareRenderer() ? 1 : 1.6) * g.settings.quality
     const maxDim = post.getMaxTargetSize()
     const maxSide = Math.max(w, h) * rawScale
     const dpr = maxSide > maxDim ? rawScale * (maxDim / maxSide) : rawScale
@@ -332,6 +348,7 @@ async function start() {
     contextLost = false
     post.refreshCapabilities()
     setSoftwareRenderMode(post.isSoftwareRenderer())
+    syncShadowMap(renderer, !post.isSoftwareRenderer())
     bakeSky(renderer, view.scene)
     resize(true)
     if (state !== 'paused' && state !== 'levels') startLoop()

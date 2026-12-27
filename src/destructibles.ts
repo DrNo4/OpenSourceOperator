@@ -489,6 +489,7 @@ export class DestructibleEnvironment {
   glassPanes: DestructibleGlassPane[] = []
   fixtures: DestructibleFixture[] = []
   alarmMode = false
+  private activeSeeThroughGlassCount = 0
   private byCollider = new Map<
     number,
     DestructibleBarrierSegment | DestructibleGlassPane | DestructibleFixture
@@ -633,6 +634,7 @@ export class DestructibleEnvironment {
     }
     this.glassPanes.push(pane)
     this.byCollider.set(collider.handle, pane)
+    if (pane.seeThrough) this.activeSeeThroughGlassCount++
   }
 
   lookupCollider(collider: R.Collider) {
@@ -646,6 +648,15 @@ export class DestructibleEnvironment {
   isSeeThroughGlassCollider(collider: R.Collider): boolean {
     const entry = this.byCollider.get(collider.handle)
     return entry?.kind === 'glass' && entry.seeThrough
+  }
+
+  hasActiveSeeThroughGlass(): boolean {
+    return this.root.visible && this.activeSeeThroughGlassCount > 0
+  }
+
+  isSeeThroughGlassHandle(handle: number): boolean {
+    const entry = this.byCollider.get(handle)
+    return !!entry && entry.kind === 'glass' && entry.seeThrough && entry.stage < 2
   }
 
   isFixtureCollider(collider: R.Collider): boolean {
@@ -753,7 +764,12 @@ export class DestructibleEnvironment {
       const nextStage: GlassStage = entry.hp <= 0 ? 2 : 1
       const stageChanged = nextStage > prevStage
       entry.stage = nextStage
-      if (stageChanged) this.syncGlassPane(entry)
+      if (stageChanged) {
+        if (entry.seeThrough && prevStage < 2 && nextStage === 2) {
+          this.activeSeeThroughGlassCount = Math.max(0, this.activeSeeThroughGlassCount - 1)
+        }
+        this.syncGlassPane(entry)
+      }
       return {
         kind: 'glass',
         stageChanged,
@@ -850,6 +866,7 @@ export class DestructibleEnvironment {
     this.barriers.length = 0
     this.glassPanes.length = 0
     this.fixtures.length = 0
+    this.activeSeeThroughGlassCount = 0
     this.byCollider.clear()
     this.scene.remove(this.root)
     this.root.traverse((o) => {
@@ -869,9 +886,11 @@ export class DestructibleEnvironment {
       seg.collider.setEnabled(true)
       this.syncBarrierSegment(seg)
     }
+    this.activeSeeThroughGlassCount = 0
     for (const pane of this.glassPanes) {
       pane.hp = pane.maxHp
       pane.stage = 0
+      if (pane.seeThrough) this.activeSeeThroughGlassCount++
       this.syncGlassPane(pane)
     }
     for (const fix of this.fixtures) {

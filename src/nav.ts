@@ -98,6 +98,15 @@ const NEIGHBOR_DX = [1, -1, 0, 0, 1, -1, 1, -1]
 const NEIGHBOR_DZ = [0, 0, 1, -1, 1, 1, -1, -1]
 const NEIGHBOR_COST = [1, 1, 1, 1, 1.414, 1.414, 1.414, 1.414]
 
+const THREAT_RAYS = 144
+const THREAT_RAY_DX = new Float64Array(THREAT_RAYS)
+const THREAT_RAY_DZ = new Float64Array(THREAT_RAYS)
+for (let r = 0; r < THREAT_RAYS; r++) {
+  const ang = (r / THREAT_RAYS) * Math.PI * 2
+  THREAT_RAY_DX[r] = Math.cos(ang)
+  THREAT_RAY_DZ[r] = Math.sin(ang)
+}
+
 /**
  * Lightweight elevation-aware tactical navigation grid with A* pathfinding,
  * stair transitions, sightline-exposure cost weighting, and string-pulling smoothing.
@@ -108,6 +117,7 @@ export class TacticalNav {
   private readonly minZ: number
   private readonly maxZ: number
   private readonly cellSize: number
+  private readonly invCellSize: number
   private readonly dimX: number
   private readonly dimZ: number
   private readonly cellCount: number
@@ -121,12 +131,15 @@ export class TacticalNav {
   private exposure: Float32Array
   private hazard: Float32Array
   private threatReady = false
-  // Pre-allocated A* scratch buffers (zero allocations during path queries!)
+  // Pre-allocated generation-stamped A* scratch buffers (zero allocations or full-grid wipes during path queries!)
   private gScore: Float32Array
   private fScore: Float32Array
   private cameFrom: Int32Array
-  private closed: Uint8Array
+  private visitedGen: Uint32Array
+  private closedGen: Uint32Array
+  private searchGen = 0
   private openHeap: Int32Array
+  private heapSize = 0
   private rawPath: number[] = []
 
   constructor(config: NavMapConfig = RANGE_NAV_CONFIG) {
@@ -135,6 +148,7 @@ export class TacticalNav {
     this.minZ = config.minZ
     this.maxZ = config.maxZ
     this.cellSize = config.cellSize
+    this.invCellSize = 1 / this.cellSize
     this.dimX = Math.round((this.maxX - this.minX) / this.cellSize)
     this.dimZ = Math.round((this.maxZ - this.minZ) / this.cellSize)
     this.cellCount = this.dimX * this.dimZ
@@ -151,7 +165,8 @@ export class TacticalNav {
     this.gScore = new Float32Array(this.cellCount)
     this.fScore = new Float32Array(this.cellCount)
     this.cameFrom = new Int32Array(this.cellCount)
-    this.closed = new Uint8Array(this.cellCount)
+    this.visitedGen = new Uint32Array(this.cellCount)
+    this.closedGen = new Uint32Array(this.cellCount)
     this.openHeap = new Int32Array(this.cellCount * 2)
 
     this.cellBarrierId.fill(-1)
@@ -198,11 +213,15 @@ export class TacticalNav {
   }
 
   private toCellX(x: number): number {
-    return Math.max(0, Math.min(this.dimX - 1, Math.floor((x - this.minX) / this.cellSize)))
+    const u = (x - this.minX) * this.invCellSize
+    const maxIx = this.dimX - 1
+    return !(u > 0) ? 0 : u >= maxIx ? maxIx : u | 0
   }
 
   private toCellZ(z: number): number {
-    return Math.max(0, Math.min(this.dimZ - 1, Math.floor((z - this.minZ) / this.cellSize)))
+    const u = (z - this.minZ) * this.invCellSize
+    const maxIz = this.dimZ - 1
+    return !(u > 0) ? 0 : u >= maxIz ? maxIz : u | 0
   }
 
   private cellCenterX(ix: number): number {
@@ -282,19 +301,21 @@ export class TacticalNav {
     const fx = fwdLen > 1e-4 ? playerFwdX / fwdLen : 0
     const fz = fwdLen > 1e-4 ? playerFwdZ / fwdLen : -1
 
-    const RAYS = 144
     const STEP = 0.65
     const MAX_DIST = this.maxRayDist
     const soldierEyeH = 1.38
-    const rayMinX = this.minX + 0.1
+    const minX = this.minX
+    const minZ = this.minZ
+    const invCellSize = this.invCellSize
+    const dimX = this.dimX
+    const rayMinX = minX + 0.1
     const rayMaxX = this.maxX - 0.1
-    const rayMinZ = this.minZ + 0.1
+    const rayMinZ = minZ + 0.1
     const rayMaxZ = this.maxZ - 0.1
 
-    for (let r = 0; r < RAYS; r++) {
-      const ang = (r / RAYS) * Math.PI * 2
-      const dx = Math.cos(ang)
-      const dz = Math.sin(ang)
+    for (let r = 0; r < THREAT_RAYS; r++) {
+      const dx = THREAT_RAY_DX[r]
+      const dz = THREAT_RAY_DZ[r]
       // Constant view-cone factor along this ray: directly in crosshair = 1.0, peripheral = 0.48, behind back = 0.24
       const dot = dx * fx + dz * fz
       const viewWeight = dot > 0.5 ? 0.55 + (dot - 0.5) * 0.9 : 0.24 + Math.max(0, dot + 0.35) * 0.36
@@ -303,10 +324,10 @@ export class TacticalNav {
       for (let dist = 1.0; dist <= MAX_DIST; dist += STEP) {
         const wx = playerX + dx * dist
         const wz = playerZ + dz * dist
-        if (wx < rayMinX || wx > rayMaxX || wz < rayMinZ || wz > rayMaxZ) break
-        const ix = this.toCellX(wx)
-        const iz = this.toCellZ(wz)
-        const idx = iz * this.dimX + ix
+        if (!(wx >= rayMinX && wx <= rayMaxX && wz >= rayMinZ && wz <= rayMaxZ)) break
+        const ix = ((wx - minX) * invCellSize) | 0
+        const iz = ((wz - minZ) * invCellSize) | 0
+        const idx = iz * dimX + ix
 
         const obsH = this.opaqueHeight[idx]
         if (obsH > 0.35) {
@@ -407,6 +428,48 @@ export class TacticalNav {
     return true
   }
 
+  private pushHeap(idx: number) {
+    if (this.heapSize >= this.openHeap.length) return
+    let i = this.heapSize++
+    this.openHeap[i] = idx
+    const f = this.fScore[idx]
+    while (i > 0) {
+      const p = (i - 1) >> 1
+      const pIdx = this.openHeap[p]
+      if (this.fScore[pIdx] <= f) break
+      this.openHeap[i] = pIdx
+      i = p
+    }
+    this.openHeap[i] = idx
+  }
+
+  private popHeap(): number {
+    const top = this.openHeap[0]
+    const last = this.openHeap[--this.heapSize]
+    if (this.heapSize > 0) {
+      let i = 0
+      const f = this.fScore[last]
+      while (true) {
+        const l = (i << 1) + 1
+        const r = l + 1
+        let smallest = i
+        let smallestF = f
+        if (l < this.heapSize && this.fScore[this.openHeap[l]] < smallestF) {
+          smallest = l
+          smallestF = this.fScore[this.openHeap[l]]
+        }
+        if (r < this.heapSize && this.fScore[this.openHeap[r]] < smallestF) {
+          smallest = r
+        }
+        if (smallest === i) break
+        this.openHeap[i] = this.openHeap[smallest]
+        i = smallest
+      }
+      this.openHeap[i] = last
+    }
+    return top
+  }
+
   /**
    * Compute a smooth waypoint path from `start` to `goal`.
    * If `avoidThreat` is provided, cells close to threat receive a penalty; if `stealthWeight > 0`
@@ -433,66 +496,31 @@ export class TacticalNav {
     const gx = gIdx % this.dimX
     const gz = (gIdx / this.dimX) | 0
 
-    this.gScore.fill(Infinity)
-    this.closed.fill(0)
-    this.cameFrom.fill(-1)
-
-    let heapSize = 0
-    const pushHeap = (idx: number) => {
-      if (heapSize >= this.openHeap.length) return
-      let i = heapSize++
-      this.openHeap[i] = idx
-      const f = this.fScore[idx]
-      while (i > 0) {
-        const p = (i - 1) >> 1
-        const pIdx = this.openHeap[p]
-        if (this.fScore[pIdx] <= f) break
-        this.openHeap[i] = pIdx
-        i = p
-      }
-      this.openHeap[i] = idx
+    if (++this.searchGen >= 0xffffffff) {
+      this.visitedGen.fill(0)
+      this.closedGen.fill(0)
+      this.searchGen = 1
     }
+    const gen = this.searchGen
+    this.heapSize = 0
 
-    const popHeap = (): number => {
-      const top = this.openHeap[0]
-      const last = this.openHeap[--heapSize]
-      if (heapSize > 0) {
-        let i = 0
-        const f = this.fScore[last]
-        while (true) {
-          const l = (i << 1) + 1
-          const r = l + 1
-          let smallest = i
-          let smallestF = f
-          if (l < heapSize && this.fScore[this.openHeap[l]] < smallestF) {
-            smallest = l
-            smallestF = this.fScore[this.openHeap[l]]
-          }
-          if (r < heapSize && this.fScore[this.openHeap[r]] < smallestF) {
-            smallest = r
-          }
-          if (smallest === i) break
-          this.openHeap[i] = this.openHeap[smallest]
-          i = smallest
-        }
-        this.openHeap[i] = last
-      }
-      return top
-    }
-
+    this.visitedGen[sIdx] = gen
     this.gScore[sIdx] = 0
-    this.fScore[sIdx] = Math.hypot(gx - (sIdx % this.dimX), gz - ((sIdx / this.dimX) | 0))
-    pushHeap(sIdx)
+    this.cameFrom[sIdx] = -1
+    const sdx = gx - (sIdx % this.dimX)
+    const sdz = gz - ((sIdx / this.dimX) | 0)
+    this.fScore[sIdx] = Math.sqrt(sdx * sdx + sdz * sdz)
+    this.pushHeap(sIdx)
 
     let bestNode = sIdx
     let bestH = this.fScore[sIdx]
     let expansions = 0
     const MAX_EXPANSIONS = useThreatMap ? Math.round(this.baseMaxExpansions * 1.28) : this.baseMaxExpansions
 
-    while (heapSize > 0 && expansions < MAX_EXPANSIONS) {
-      const cur = popHeap()
-      if (this.closed[cur]) continue
-      this.closed[cur] = 1
+    while (this.heapSize > 0 && expansions < MAX_EXPANSIONS) {
+      const cur = this.popHeap()
+      if (this.closedGen[cur] === gen) continue
+      this.closedGen[cur] = gen
       expansions++
 
       if (cur === gIdx) {
@@ -503,7 +531,9 @@ export class TacticalNav {
       const cx = cur % this.dimX
       const cz = (cur / this.dimX) | 0
       const curElev = this.elev[cur]
-      const hCur = Math.hypot(gx - cx, gz - cz)
+      const hdx = gx - cx
+      const hdz = gz - cz
+      const hCur = Math.sqrt(hdx * hdx + hdz * hdz)
       if (hCur < bestH) {
         bestH = hCur
         bestNode = cur
@@ -514,7 +544,7 @@ export class TacticalNav {
         const nz = cz + NEIGHBOR_DZ[d]
         if (nx < 0 || nx >= this.dimX || nz < 0 || nz >= this.dimZ) continue
         const nIdx = nz * this.dimX + nx
-        if (this.blocked[nIdx] || this.closed[nIdx]) continue
+        if (this.blocked[nIdx] || this.closedGen[nIdx] === gen) continue
 
         // Prevent corner-cutting on diagonals through obstacle corners
         if (d >= 4) {
@@ -532,8 +562,10 @@ export class TacticalNav {
         if (avoidThreat) {
           const wx = this.cellCenterX(nx)
           const wz = this.cellCenterZ(nz)
-          const dThreat = Math.hypot(wx - avoidThreat.x, wz - avoidThreat.z)
-          if (dThreat < 5.5) stepCost += (5.5 - dThreat) * 0.48
+          const tdx = wx - avoidThreat.x
+          const tdz = wz - avoidThreat.z
+          const dSq = tdx * tdx + tdz * tdz
+          if (dSq < 30.25) stepCost += (5.5 - Math.sqrt(dSq)) * 0.48
         }
         // Sightline exposure & live hazard avoidance (routes flankers behind containers & out of player crosshair!)
         if (useThreatMap) {
@@ -543,11 +575,14 @@ export class TacticalNav {
         }
 
         const tentativeG = this.gScore[cur] + stepCost
-        if (tentativeG < this.gScore[nIdx]) {
+        if (this.visitedGen[nIdx] !== gen || tentativeG < this.gScore[nIdx]) {
+          this.visitedGen[nIdx] = gen
           this.cameFrom[nIdx] = cur
           this.gScore[nIdx] = tentativeG
-          this.fScore[nIdx] = tentativeG + Math.hypot(gx - nx, gz - nz)
-          pushHeap(nIdx)
+          const ndx = gx - nx
+          const ndz = gz - nz
+          this.fScore[nIdx] = tentativeG + Math.sqrt(ndx * ndx + ndz * ndz)
+          this.pushHeap(nIdx)
         }
       }
     }

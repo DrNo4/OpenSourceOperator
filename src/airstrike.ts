@@ -240,17 +240,21 @@ export class AirstrikeController {
     this.beaconGroup.visible = false
     this.root.add(this.beaconGroup)
 
-    // 3. Twin Valkyrie Stealth Strike Fighters
-    for (let i = 0; i < 2; i++) {
-      const jet = valkyrieJet()
-      jet.root.visible = false
-      this.root.add(jet.root)
-      this.jets.push({ ...jet, trailAccum: 0 })
-    }
+    // 3. Twin Valkyrie Stealth Strike Fighters (build once, clone wingman to share baked geometries & materials)
+    const leadJet = valkyrieJet()
+    leadJet.root.visible = false
+    this.root.add(leadJet.root)
+    this.jets.push({ ...leadJet, trailAccum: 0 })
+    const wingJetRoot = leadJet.root.clone(true)
+    wingJetRoot.visible = false
+    this.root.add(wingJetRoot)
+    const wingAfterburner = wingJetRoot.getObjectByName('afterburnerGroup') as T.Group
+    this.jets.push({ root: wingJetRoot, afterburnerGroup: wingAfterburner, trailAccum: 0 })
 
-    // 4. 6 Guided JDAM / Bunker-Buster Bombs
+    // 4. 6 Guided JDAM / Bunker-Buster Bombs (build template once, clone instances)
+    const baseBomb = jdamBomb()
     for (let i = 0; i < 6; i++) {
-      const mesh = jdamBomb()
+      const mesh = i === 0 ? baseBomb : baseBomb.clone(true)
       mesh.visible = false
       this.root.add(mesh)
       this.bombs.push({

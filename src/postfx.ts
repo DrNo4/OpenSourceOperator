@@ -32,7 +32,6 @@ uniform vec2 uProjParams; // (tanHalfFov * aspect, tanHalfFov)
 uniform float uNear;
 uniform float uFar;
 uniform vec3 uSunDirView;
-uniform float uTime;
 varying vec2 vUv;
 
 float linearizeDepth(float d) {
@@ -73,7 +72,6 @@ void main() {
     ? viewPosFromDepth(vUv + vec2(0.0, uTexel.y), zU) - P
     : P - viewPosFromDepth(vUv - vec2(0.0, uTexel.y), zD);
   vec3 N = normalize(cross(dPdx, dPdy));
-  vec3 V = normalize(-P);
 
   // Fade GTAO smoothly in deep distance (>52m) so distant mesas stay clean
   float distFade = 1.0 - smoothstep(34.0, 68.0, zC);
@@ -86,12 +84,12 @@ void main() {
 
     float noise = interleavedGradientNoise(gl_FragCoord.xy);
     float baseAng = noise * 3.14159265;
+    vec2 unitDir = vec2(cos(baseAng), sin(baseAng));
     float occ = 0.0;
 
     // 4 directional slices x 3 steps = 12 fast horizon taps with cosine-weighted falloff
     for (int d = 0; d < 4; d++) {
-      float ang = baseAng + float(d) * 1.5707963;
-      vec2 dir = vec2(cos(ang), sin(ang)) * radiusUv;
+      vec2 dir = unitDir * radiusUv;
       float maxH = 0.0;
       for (int s = 1; s <= 3; s++) {
         float frac = (float(s) - 0.35 + noise * 0.3) / 3.0;
@@ -110,6 +108,7 @@ void main() {
         maxH = max(maxH, max(0.0, nd) * rangeAtten);
       }
       occ += maxH;
+      unitDir = vec2(-unitDir.y, unitDir.x);
     }
     ao = clamp(1.0 - (occ * 0.25) * 1.18 * distFade, 0.26, 1.0);
   }
@@ -184,7 +183,6 @@ uniform float uFar;
 uniform float uTime;
 uniform float uOutdoor;
 uniform float uBulletTime;
-uniform vec2 uProjParams;
 varying vec2 vUv;
 
 float linearizeDepth(float d) {
@@ -237,25 +235,27 @@ void main() {
 
   // Screen-Space Volumetric Sun Shafts / Crepuscular God-Rays when looking toward the afternoon desert sun!
   if (uSunVisible > 0.02 && uOutdoor > 0.05) {
-    vec2 rayDelta = (vUv - uSunScreen) * (1.0 / 12.0) * 0.86;
-    vec2 uvS = vUv;
-    float jitter = hash12(gl_FragCoord.xy + fract(uTime * 11.3) * 19.0);
-    uvS -= rayDelta * jitter;
-    float illum = 0.0;
-    float decay = 1.0;
-    for (int i = 0; i < 12; i++) {
-      uvS -= rayDelta;
-      if (uvS.x < 0.0 || uvS.x > 1.0 || uvS.y < 0.0 || uvS.y > 1.0) break;
-      float sd = texture2D(tDepth, uvS).r;
-      // Sky pixels pass sun light shafts through gaps in canyon mesas, bunker roofs & container stacks!
-      float isSky = step(0.9994, sd);
-      illum += isSky * decay;
-      decay *= 0.88;
-    }
     vec2 dSun = (vUv - uSunScreen) * vec2(1.5, 1.0);
     float radialFalloff = exp(-dot(dSun, dSun) * 2.4);
-    float shafts = (illum / 12.0) * radialFalloff * uSunVisible * uOutdoor;
-    col += vec3(1.15, 0.82, 0.46) * shafts * 0.24;
+    if (radialFalloff > 0.004) {
+      vec2 rayDelta = (vUv - uSunScreen) * (1.0 / 12.0) * 0.86;
+      vec2 uvS = vUv;
+      float jitter = hash12(gl_FragCoord.xy + fract(uTime * 11.3) * 19.0);
+      uvS -= rayDelta * jitter;
+      float illum = 0.0;
+      float decay = 1.0;
+      for (int i = 0; i < 12; i++) {
+        uvS -= rayDelta;
+        if (uvS.x < 0.0 || uvS.x > 1.0 || uvS.y < 0.0 || uvS.y > 1.0) break;
+        float sd = texture2D(tDepth, uvS).r;
+        // Sky pixels pass sun light shafts through gaps in canyon mesas, bunker roofs & container stacks!
+        float isSky = step(0.9994, sd);
+        illum += isSky * decay;
+        decay *= 0.88;
+      }
+      float shafts = (illum / 12.0) * radialFalloff * uSunVisible * uOutdoor;
+      col += vec3(1.15, 0.82, 0.46) * shafts * 0.24;
+    }
   }
 
   gl_FragColor = vec4(col, 1.0);
@@ -406,13 +406,15 @@ void evalLensBlood(vec2 uv, float intensity, float seed, float slide, out float 
 
     vec2 d = uv - center;
     d.x *= aspect;
+    float stretch = isStreak ? (1.75 + rnd3.x * 1.35) : (1.05 + rnd3.x * 0.42);
+    float maxR = dropSize * stretch * (1.0 + dropSlide * 5.2) * 1.35;
+    if (dot(d, d) > maxR * maxR) continue;
 
     // Directional radial impact streak + subtle downward drip tail
     vec2 dir = normalize(vec2(radialDir.x * aspect, radialDir.y));
     vec2 perp = vec2(-dir.y, dir.x);
     float along = dot(d, dir);
     float across = dot(d, perp);
-    float stretch = isStreak ? (1.75 + rnd3.x * 1.35) : (1.05 + rnd3.x * 0.42);
     // Taper tail behind impact bead for authentic ballistic velocity streak
     float tailTaper = mix(1.0, 0.56, smoothstep(-dropSize * stretch, dropSize * stretch * 0.8, along));
     vec2 sd = vec2(along / stretch, across / max(tailTaper, 0.35));
@@ -545,12 +547,16 @@ void main() {
 }
 `
 
+const SOFTWARE_RENDERER_RE =
+  /swiftshader|llvmpipe|softpipe|swrast|software|mesa offscreen|microsoft basic render driver|\bwarp\b/i
+
 export function detectSoftwareRenderer(renderer: T.WebGLRenderer): boolean {
   try {
     const gl = renderer.getContext()
     const dbg = gl.getExtension('WEBGL_debug_renderer_info')
-    const str = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : ''
-    return /swiftshader|llvmpipe|software|mesa offscreen/i.test(str)
+    const unmasked = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '') : ''
+    const masked = String(gl.getParameter(gl.RENDERER) ?? '')
+    return SOFTWARE_RENDERER_RE.test(unmasked) || SOFTWARE_RENDERER_RE.test(masked)
   } catch {
     return false
   }
@@ -603,7 +609,6 @@ export class PostFX {
         uNear: { value: 0.045 },
         uFar: { value: 280 },
         uSunDirView: { value: new T.Vector3(0, 1, 0) },
-        uTime: { value: 0 },
       },
       vertexShader: VERT,
       fragmentShader: GTAO_CONTACT_FRAG,
@@ -634,7 +639,6 @@ export class PostFX {
         uTime: { value: 0 },
         uOutdoor: { value: 1 },
         uBulletTime: { value: 0 },
-        uProjParams: { value: new T.Vector2(1, 1) },
       },
       vertexShader: VERT,
       fragmentShader: WORLD_ENHANCE_FRAG,
@@ -718,15 +722,12 @@ export class PostFX {
     if (gl.isContextLost()) return
     this.isSoftware = detectSoftwareRenderer(this.renderer)
     const caps = this.renderer.capabilities
-    this.useHalfFloat =
-      caps.isWebGL2 &&
-      (!!this.renderer.extensions.get('EXT_color_buffer_float') ||
-        !!this.renderer.extensions.get('EXT_color_buffer_half_float'))
+    const hasFloat = this.renderer.extensions.has('EXT_color_buffer_float')
+    const hasHalfFloat = this.renderer.extensions.has('EXT_color_buffer_half_float')
+    this.useHalfFloat = caps.isWebGL2 && (hasFloat || hasHalfFloat)
     // Full depth-based GTAO + Contact Shadows + Volumetric Sun Shafts enabled on hardware WebGL2 GPUs!
     this.useDepthFx = !this.isSoftware && caps.isWebGL2
-    this.hasMultisampledRtt = !!(
-      this.renderer.extensions as { has?: (name: string) => boolean }
-    ).has?.('WEBGL_multisampled_render_to_texture')
+    this.hasMultisampledRtt = this.renderer.extensions.has('WEBGL_multisampled_render_to_texture')
     const maxTex =
       Number.isFinite(caps.maxTextureSize) && caps.maxTextureSize > 0 ? caps.maxTextureSize : 4096
     let maxRb = maxTex
@@ -736,14 +737,22 @@ export class PostFX {
     } catch {}
     this.maxTargetSize = Math.max(2, Math.floor(Math.min(maxTex, maxRb)))
     const maxSamples = Number.isFinite(caps.maxSamples) ? Math.max(0, caps.maxSamples) : 0
-    let formatSamples = maxSamples
+    let formatSamples = 0
     let supportedList: number[] | null = null
-    if (caps.isWebGL2 && typeof (gl as WebGL2RenderingContext).getInternalformatParameter === 'function') {
+    if (this.useHalfFloat && !hasFloat) {
+      // EXT_color_buffer_half_float without EXT_color_buffer_float cannot safely query RGBA16F MSAA
+      formatSamples = 0
+      supportedList = [0]
+    } else if (
+      caps.isWebGL2 &&
+      typeof (gl as WebGL2RenderingContext).getInternalformatParameter === 'function'
+    ) {
+      if (this.useHalfFloat) supportedList = [0]
       try {
         const gl2 = gl as WebGL2RenderingContext
         const internalFormat = this.useHalfFloat ? gl2.RGBA16F : gl2.RGBA8
         const supported = gl2.getInternalformatParameter(gl2.RENDERBUFFER, internalFormat, gl2.SAMPLES)
-        if (supported && typeof supported.length === 'number') {
+        if (supported && typeof supported.length === 'number' && supported.length > 0) {
           const vals: number[] = []
           for (let i = 0; i < supported.length; i++) {
             const s = supported[i]
@@ -767,13 +776,24 @@ export class PostFX {
           } else {
             supportedList = vals
           }
+          if (this.useHalfFloat && supportedList.length === 0) supportedList = [0]
           let best = 0
           for (let i = 0; i < supportedList.length; i++) {
             if (supportedList[i] > best) best = supportedList[i]
           }
           formatSamples = best
         }
-      } catch {}
+      } catch {
+        if (this.useHalfFloat) {
+          formatSamples = 0
+          supportedList = [0]
+        }
+      }
+    } else if (!this.useHalfFloat) {
+      formatSamples = maxSamples
+    } else {
+      formatSamples = 0
+      supportedList = [0]
     }
     this.supportedSamples = supportedList
     this.maxFormatSamples = formatSamples
@@ -950,7 +970,6 @@ export class PostFX {
       this.gtaoMat.uniforms.uNear.value = persp.near
       this.gtaoMat.uniforms.uFar.value = persp.far
       this.gtaoMat.uniforms.uSunDirView.value.copy(_sunView)
-      this.gtaoMat.uniforms.uTime.value = params.time
       this.quad.material = this.gtaoMat
       r.setRenderTarget(this.aoA)
       r.render(this.quadScene, this.quadCam)
@@ -979,11 +998,10 @@ export class PostFX {
       wu.uTime.value = params.time
       wu.uOutdoor.value = params.outdoor ?? 1
       wu.uBulletTime.value = params.bulletTime
-      wu.uProjParams.value.set(projX, projY)
 
       this.quad.material = this.worldEnhanceMat
       r.setRenderTarget(this.sceneTarget)
-      r.clear(true, true, false)
+      r.clear(true, false, false)
       r.render(this.quadScene, this.quadCam)
 
       // 5. Render depth-cleared First-Person ViewModel right on top into MSAA HDR sceneTarget!

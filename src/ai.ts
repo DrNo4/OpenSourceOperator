@@ -844,31 +844,34 @@ export function findSafeVipCover(
   for (let i = 0; i < spots.length; i++) {
     const sp = spots[i]
     if (nav && !nav.isWalkable(sp.x, sp.z)) continue
-    const eyeY = sp.y + (sp.low ? 0.88 : 1.38)
-    _testHide.set(sp.x, eyeY, sp.z)
-    const exposed = hasLos(_testHide, playerPos)
     const distPlayer = Math.hypot(sp.x - playerPos.x, sp.z - playerPos.z)
     const distVip = Math.hypot(sp.x - vipPos.x, sp.z - vipPos.z)
 
     // Strongly prefer breaking LOS, staying away from the player's breach side, and avoiding hazards
-    let score = (exposed ? 16.0 : 0) - Math.min(26, distPlayer) * 0.65 + distVip * 0.24
+    let baseScore = -Math.min(26, distPlayer) * 0.65 + distVip * 0.24
     // Prefer staying on the opposite horizontal wing from where the player is pushing
-    if (playerPos.x > 5 && sp.side === 'east') score += 3.6
-    if (playerPos.x < -7 && sp.side === 'west') score += 3.6
+    if (playerPos.x > 5 && sp.side === 'east') baseScore += 3.6
+    if (playerPos.x < -7 && sp.side === 'west') baseScore += 3.6
     // Slight preference for staying inside suite over exposed west balcony unless East is actively breached
-    if (sp.x < -12 && playerPos.x < 4) score += 2.2
+    if (sp.x < -12 && playerPos.x < 4) baseScore += 2.2
     if (nav) {
-      score += nav.exposureAt(sp.x, sp.z) * 4.5
+      baseScore += nav.exposureAt(sp.x, sp.z) * 4.5
     }
     if (hazards && hazardCount > 0) {
       for (let h = 0; h < hazardCount; h++) {
         const hz = hazards[h]
         const hd = Math.hypot(sp.x - hz.x, sp.z - hz.z)
         if (hd < hz.radius + 1.4) {
-          score += (1 - hd / (hz.radius + 1.4)) * 22
+          baseScore += (1 - hd / (hz.radius + 1.4)) * 22
         }
       }
     }
+    if (!(baseScore < bestScore)) continue
+
+    const eyeY = sp.y + (sp.low ? 0.88 : 1.38)
+    _testHide.set(sp.x, eyeY, sp.z)
+    const exposed = hasLos(_testHide, playerPos)
+    const score = baseScore + (exposed ? 16.0 : 0)
     if (score < bestScore) {
       bestScore = score
       bestSpot = sp

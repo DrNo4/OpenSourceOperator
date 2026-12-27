@@ -8,6 +8,7 @@ import {
   cylinder,
   decal,
   fabric,
+  freezeStatic,
   group,
   label,
   lit,
@@ -308,6 +309,7 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
     cylinder(g, fabric(0xb88154, 0.94), x, 0.005, z, r, 0.008, 7).scale.z = 0.23
   }
   bake(g)
+  freezeStatic(g)
 
   // In-world Sector 02 Level Test Dispatch Console on south-west tarmac shoulder (tucked behind Barrier 4, clear of all firing lanes)
   const dispatchPos = new V(-4.8, 0, 18.4)

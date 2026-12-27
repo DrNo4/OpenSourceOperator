@@ -478,6 +478,7 @@ function addModes(
   for (const [baseFreq, decaySec, amp] of modes) {
     const freq = baseFreq * (1 + (rng() - 0.5) * 2 * pitchJitter)
     const phase0 = rng() * Math.PI * 2
+    if (!(freq > 0 && freq < sr * 0.46)) continue
     const endIdx = Math.min(n, startIdx + Math.ceil(decaySec * 5.8 * sr))
     if (startIdx >= endIdx || amp === 0) continue
     const invDecay = 1 / Math.max(0.0008, decaySec)
@@ -826,24 +827,39 @@ function addRailScrape(
 }
 
 /** Wrap a Float32Array into a mono AudioBuffer */
-export function toMonoBuffer(ctx: BaseAudioContext, data: Float32Array): AudioBuffer {
-  const buf = ctx.createBuffer(1, data.length, ctx.sampleRate)
+export function toMonoBuffer(
+  ctx: BaseAudioContext,
+  data: Float32Array,
+  sampleRate = ctx.sampleRate,
+): AudioBuffer {
+  const buf = ctx.createBuffer(1, data.length, sampleRate)
   buf.getChannelData(0).set(data)
   return buf
 }
 
 /** Wrap a stereo pair into a 2-channel AudioBuffer */
-export function toStereoBuffer(ctx: BaseAudioContext, left: Float32Array, right: Float32Array): AudioBuffer {
+export function toStereoBuffer(
+  ctx: BaseAudioContext,
+  left: Float32Array,
+  right: Float32Array,
+  sampleRate = ctx.sampleRate,
+): AudioBuffer {
   const len = Math.min(left.length, right.length)
-  const buf = ctx.createBuffer(2, len, ctx.sampleRate)
+  const buf = ctx.createBuffer(2, len, sampleRate)
   buf.getChannelData(0).set(left.subarray(0, len))
   buf.getChannelData(1).set(right.subarray(0, len))
   return buf
 }
 
 /** Convert either mono or stereo synthesized data into an AudioBuffer */
-export function toAudioBuffer(ctx: BaseAudioContext, data: AudioSampleData): AudioBuffer {
-  return data instanceof Float32Array ? toMonoBuffer(ctx, data) : toStereoBuffer(ctx, data[0], data[1])
+export function toAudioBuffer(
+  ctx: BaseAudioContext,
+  data: AudioSampleData,
+  sampleRate = ctx.sampleRate,
+): AudioBuffer {
+  return data instanceof Float32Array
+    ? toMonoBuffer(ctx, data, sampleRate)
+    : toStereoBuffer(ctx, data[0], data[1], sampleRate)
 }
 
 // ============================================================================
@@ -880,34 +896,107 @@ export function buildDesertRangeIR(ctx: BaseAudioContext): AudioBuffer {
     [1.26, 0.07, 0.1, 380, 155],
   ]
 
+  const invSr = 1 / sr
+  const atkSamples = 0.012 * sr
+  const invAtkSamples = 1 / atkSamples
+  const decayStep1 = Math.exp(-3.8 * invSr)
+  const decayStep2 = Math.exp(-1.65 * invSr)
+  const fcStep = Math.exp(-1.95 * invSr)
+  const hpC = computeSvfCoeffs(145, 0.72, sr)
+  const hpK = hpC.k,
+    hpA1 = hpC.a1,
+    hpA2 = hpC.a2,
+    hpA3 = hpC.a3
+  const slapHpC = computeSvfCoeffs(140, 0.7, sr)
+  const slapHpK = slapHpC.k,
+    slapHpA1 = slapHpC.a1,
+    slapHpA2 = slapHpC.a2,
+    slapHpA3 = slapHpC.a3
+
   for (let ch = 0; ch < 2; ch++) {
     const d = buf.getChannelData(ch)
-    const lp = new SVF()
-    const hp = new SVF()
+    let lp1 = 0
+    let lp2 = 0
+    let hp1 = 0
+    let hp2 = 0
+    let lastLpFc = -1
+    let lpA1 = 0
+    let lpA2 = 0
+    let lpA3 = 0
+    let e1 = 1
+    let e2 = 1
+    let eFc = 1
     // Sparse rocky-terrain diffuse scatter (lighter than an indoor hall so desert air stays dry & crisp!)
     for (let i = 0; i < len; i++) {
-      const t = i / sr
-      const attack = t < 0.012 ? t / 0.012 : 1
-      const env = attack * (0.58 * Math.exp(-t * 3.8) + 0.42 * Math.exp(-t * 1.65))
-      const fc = Math.max(290, 5400 * Math.exp(-t * 1.95))
+      if ((i & 4095) === 0) {
+        const t = i * invSr
+        e1 = Math.exp(-t * 3.8)
+        e2 = Math.exp(-t * 1.65)
+        eFc = Math.exp(-t * 1.95)
+      } else {
+        e1 *= decayStep1
+        e2 *= decayStep2
+        eFc *= fcStep
+      }
+      const attack = i < atkSamples ? i * invAtkSamples : 1
+      const env = attack * (0.58 * e1 + 0.42 * e2)
+      const rawFc = 5400 * eFc
+      const fc = rawFc > 290 ? rawFc : 290
+      if (lastLpFc < 0 || Math.abs(fc - lastLpFc) > fc * 0.005) {
+        const lpC = computeSvfCoeffs(fc, 0.68, sr)
+        lastLpFc = fc
+        lpA1 = lpC.a1
+        lpA2 = lpC.a2
+        lpA3 = lpC.a3
+      }
       const raw = white(rng) * 0.62 + crackle(rng, 2.65) * 0.62
-      const filtered = lp.process(raw, fc, 0.68, sr, 'lp')
-      d[i] = hp.process(filtered, 145, 0.72, sr, 'hp') * env * 0.14
+      const lv3 = raw - lp2
+      const lv1 = lpA1 * lp1 + lpA2 * lv3
+      const lv2 = lp2 + lpA2 * lp1 + lpA3 * lv3
+      lp1 = 2 * lv1 - lp1
+      lp2 = 2 * lv2 - lp2
+      if (Math.abs(lp1) < 1e-24) lp1 = 0
+      if (Math.abs(lp2) < 1e-24) lp2 = 0
+
+      const hv3 = lv2 - hp2
+      const hv1 = hpA1 * hp1 + hpA2 * hv3
+      const hv2 = hp2 + hpA2 * hp1 + hpA3 * hv3
+      hp1 = 2 * hv1 - hp1
+      hp2 = 2 * hv2 - hp2
+      if (Math.abs(hp1) < 1e-24) hp1 = 0
+      if (Math.abs(hp2) < 1e-24) hp2 = 0
+      const hpOut = lv2 - hpK * hv1 - hv2
+      d[i] = hpOut * env * 0.14
     }
 
     for (const [delaySec, gL, gR, fc, widthMs] of earlyTaps) {
       const g = ch === 0 ? gL : gR
       const start = Math.floor((delaySec + (ch === 1 ? 0.00055 : 0)) * sr)
       const wLen = Math.max(6, Math.floor((widthMs / 1000) * sr))
-      const tapFilter = new SVF()
-      for (let k = 0; k < wLen && start + k < len; k++) {
-        const u = k / wLen
+      const tapC = computeSvfCoeffs(fc, 0.72, sr)
+      const tA1 = tapC.a1,
+        tA2 = tapC.a2,
+        tA3 = tapC.a3
+      const tapStep = Math.exp(-4.8 / wLen)
+      const scale = g * 0.85
+      let t1 = 0
+      let t2 = 0
+      let eDecay = 1
+      const maxK = Math.min(wLen, len - start)
+      for (let k = 0; k < maxK; k++) {
+        if (k > 0) eDecay *= tapStep
         // Specular hard-surface leading impulse + short textured scatter
         const spec = k === 0 ? 1.8 : k === 1 ? -0.9 : 0
-        const e = (k < 3 ? (k + 1) / 3 : 1) * Math.exp(-u * 4.8)
+        const e = (k < 3 ? (k + 1) / 3 : 1) * eDecay
         const raw = spec + (white(rng) * 0.65 + crackle(rng, 2.3) * 0.7) * e
-        const s = tapFilter.process(raw, fc, 0.72, sr, 'lp')
-        d[start + k] += s * g * 0.85
+        const v3 = raw - t2
+        const v1 = tA1 * t1 + tA2 * v3
+        const v2 = t2 + tA2 * t1 + tA3 * v3
+        t1 = 2 * v1 - t1
+        t2 = 2 * v2 - t2
+        if (Math.abs(t1) < 1e-24) t1 = 0
+        if (Math.abs(t2) < 1e-24) t2 = 0
+        d[start + k] += v2 * scale
       }
     }
 
@@ -915,14 +1004,43 @@ export function buildDesertRangeIR(ctx: BaseAudioContext): AudioBuffer {
       const g = ch === 0 ? gL : gR
       const start = Math.floor((delaySec + (ch === 1 ? 0.006 : 0)) * sr)
       const wLen = Math.max(24, Math.floor((widthMs / 1000) * sr))
-      const tapLp = new SVF()
-      const tapHp = new SVF()
-      for (let k = 0; k < wLen && start + k < len; k++) {
-        const u = k / wLen
+      const slapLpC = computeSvfCoeffs(fc, 0.7, sr)
+      const lA1 = slapLpC.a1,
+        lA2 = slapLpC.a2,
+        lA3 = slapLpC.a3
+      const invWLen = 1 / wLen
+      const slapStep = Math.exp(-1.15 * invWLen)
+      const scale = g * 0.56
+      let l1 = 0
+      let l2 = 0
+      let h1 = 0
+      let h2 = 0
+      let eDecay = 1
+      const maxK = Math.min(wLen, len - start)
+      for (let k = 0; k < maxK; k++) {
+        const u = k * invWLen
+        if ((k & 4095) === 0) eDecay = Math.exp(-u * 1.15)
+        else eDecay *= slapStep
         // Steep cliff-face onset + rocky scatter decay
-        const e = Math.pow(Math.sin(Math.pow(u, 0.65) * Math.PI), 0.9) * Math.exp(-u * 1.15)
-        const s = tapLp.process(white(rng) * 0.5 + crackle(rng, 2.55) * 0.95, fc, 0.7, sr, 'lp')
-        d[start + k] += tapHp.process(s, 140, 0.7, sr, 'hp') * e * g * 0.56
+        const e = Math.pow(Math.sin(Math.pow(u, 0.65) * Math.PI), 0.9) * eDecay
+        const raw = white(rng) * 0.5 + crackle(rng, 2.55) * 0.95
+        const lv3 = raw - l2
+        const lv1 = lA1 * l1 + lA2 * lv3
+        const lv2 = l2 + lA2 * l1 + lA3 * lv3
+        l1 = 2 * lv1 - l1
+        l2 = 2 * lv2 - l2
+        if (Math.abs(l1) < 1e-24) l1 = 0
+        if (Math.abs(l2) < 1e-24) l2 = 0
+
+        const hv3 = lv2 - h2
+        const hv1 = slapHpA1 * h1 + slapHpA2 * hv3
+        const hv2 = h2 + slapHpA2 * h1 + slapHpA3 * hv3
+        h1 = 2 * hv1 - h1
+        h2 = 2 * hv2 - h2
+        if (Math.abs(h1) < 1e-24) h1 = 0
+        if (Math.abs(h2) < 1e-24) h2 = 0
+        const hpOut = lv2 - slapHpK * hv1 - hv2
+        d[start + k] += hpOut * e * scale
       }
     }
 
@@ -6612,8 +6730,8 @@ export function synthEquipmentDrop(sr: number, kind: 'helmet' | 'weapon'): Float
 }
 
 /** Generate continuous stereo arid desert breeze buffer (seamless 4-second loop) */
-export function buildDesertAmbienceBuffer(ctx: BaseAudioContext): AudioBuffer {
-  const sr = ctx.sampleRate
+export function buildDesertAmbienceBuffer(ctx: BaseAudioContext, sampleRate = ctx.sampleRate): AudioBuffer {
+  const sr = sampleRate
   const dur = 4.0
   const len = Math.floor(sr * dur)
   const buf = ctx.createBuffer(2, len, sr)
@@ -6882,8 +7000,12 @@ function makeSaberHarmonicLoop(
  * Generate a single seamless, zero-click true-stereo SmoothSwing Solaris Lightsaber continuous loop layer.
  * Mutually-prime long cycle lengths (4.7s / 3.7s / 3.1s / 4.3s) ensure layered plasma hum never repeats.
  */
-export function buildSaberHumLayer(ctx: BaseAudioContext, layer: SaberHumLayer): AudioBuffer {
-  const sr = ctx.sampleRate
+export function buildSaberHumLayer(
+  ctx: BaseAudioContext,
+  layer: SaberHumLayer,
+  sampleRate = ctx.sampleRate,
+): AudioBuffer {
+  const sr = sampleRate
 
   if (layer === 'idle') {
     // 1. Ultra-silky, warm cinema projector-motor + magnetic hum (108.0 Hz & 109.5 Hz organic drift!)
@@ -7025,12 +7147,12 @@ export function buildSaberHumLayer(ctx: BaseAudioContext, layer: SaberHumLayer):
  * - `swingHigh`: Bright, aggressive harmonic Doppler edge pair (110 Hz & 112.1 Hz) crossfaded with swingLow
  * - `sizzle`: Stereo ionized plasma corona shimmer & micro-crackle bed
  */
-export function buildSaberHumBuffers(ctx: BaseAudioContext): SaberHumBank {
+export function buildSaberHumBuffers(ctx: BaseAudioContext, sampleRate = ctx.sampleRate): SaberHumBank {
   return {
-    idle: buildSaberHumLayer(ctx, 'idle'),
-    swingLow: buildSaberHumLayer(ctx, 'swingLow'),
-    swingHigh: buildSaberHumLayer(ctx, 'swingHigh'),
-    sizzle: buildSaberHumLayer(ctx, 'sizzle'),
+    idle: buildSaberHumLayer(ctx, 'idle', sampleRate),
+    swingLow: buildSaberHumLayer(ctx, 'swingLow', sampleRate),
+    swingHigh: buildSaberHumLayer(ctx, 'swingHigh', sampleRate),
+    sizzle: buildSaberHumLayer(ctx, 'sizzle', sampleRate),
   }
 }
 
@@ -7415,74 +7537,219 @@ export function synthJetFlyover(sr: number): StereoData {
   const L = new Float32Array(len)
   const R = new Float32Array(len)
 
-  const svfJetL = new SVF()
-  const svfJetR = new SVF()
-  const svfSubL = new SVF()
-  const svfSubR = new SVF()
-  const svfAirL = new SVF()
-  const svfAirR = new SVF()
-
   let phase1 = 0
   let phase2 = 0
   const passTime = 1.48 // Closest approach directly overhead!
+  const altitude = 34
+  const altSq = altitude * altitude
+  const invSr = 1 / sr
+  const phaseScale1 = Math.PI * 2 * 520 * invSr
+  const phaseScale2 = Math.PI * 2 * 548 * invSr
+  const BLOCK = 16
 
-  for (let i = 0; i < len; i++) {
-    const t = i / sr
+  let jL1 = 0,
+    jL2 = 0,
+    jR1 = 0,
+    jR2 = 0
+  let sL1 = 0,
+    sL2 = 0,
+    sR1 = 0,
+    sR2 = 0
+  let aL1 = 0,
+    aL2 = 0,
+    aR1 = 0,
+    aR2 = 0
+
+  let lastFcRoar = -1
+  let jLA1 = 0,
+    jLA2 = 0,
+    jLA3 = 0
+  let jRA1 = 0,
+    jRA2 = 0,
+    jRA3 = 0
+  let lastDop = -1
+  let sLA1 = 0,
+    sLA2 = 0,
+    sLA3 = 0
+  let sRA1 = 0,
+    sRA2 = 0,
+    sRA3 = 0
+  let aLA1 = 0,
+    aLA2 = 0,
+    aLA3 = 0
+  let aRA1 = 0,
+    aRA2 = 0,
+    aRA3 = 0
+
+  const evalKinematics = (t: number) => {
     const dt = t - passTime
-    // Smooth horizontal jet flyby kinematics -> distance, Doppler ratio, and stereo pan [-0.88 .. +0.88]
     const xPos = dt * 115 // meters along flight path (Mach ~0.85 low pass!)
-    const altitude = 34
-    const dist = Math.hypot(xPos, altitude)
+    const dist = Math.sqrt(xPos * xPos + altSq)
     const radialVel = (xPos * 115) / dist // negative approaching, positive receding
     const doppler = 340 / (340 + radialVel * 0.62) // ~1.25 approaching -> 1.0 overhead -> ~0.78 receding
     const prox = Math.pow(altitude / dist, 1.32)
-    const fadeIn = Math.min(1, t / 0.42)
-    const fadeOut = Math.min(1, (dur - t) / 0.85)
+    const fadeIn = t < 0.42 ? t / 0.42 : 1
+    const rem = dur - t
+    const fadeOut = rem < 0.85 ? (rem > 0 ? rem / 0.85 : 0) : 1
     const env = prox * fadeIn * fadeOut
-
-    // Twin turbofan compressor whine (slightly detuned for twin-jet formation!)
-    const fTurb1 = 520 * doppler
-    const fTurb2 = 548 * doppler
-    phase1 += (Math.PI * 2 * fTurb1) / sr
-    phase2 += (Math.PI * 2 * fTurb2) / sr
-    const whine =
-      (Math.sin(phase1) * 0.45 +
-        Math.sin(phase1 * 2.02) * 0.22 +
-        Math.sin(phase2) * 0.35 +
-        Math.sin(phase2 * 2.98) * 0.14) *
-      (dt < 0.25 ? 0.38 : 0.14)
-
-    // Broadband roaring twin afterburner exhaust (strongest as jets pass and blast exhaust rearward!)
     const exhaustBias = 0.55 + 0.65 / (1 + Math.exp(-dt * 4.5))
-    const nL = white(rng) * 0.55 + crackle(rng, 2.3) * 0.95
-    const nR = white(rng) * 0.55 + crackle(rng, 2.3) * 0.95
-    const fcRoar = Math.max(140, Math.min(4200, (980 + 1850 * prox) * doppler))
-    const roarL = svfJetL.process(nL, fcRoar, 0.72, sr, 'lp') * exhaustBias
-    const roarR = svfJetR.process(nR, fcRoar * 0.96, 0.72, sr, 'lp') * exhaustBias
-
-    // Heavy jet-wash sub rumble
-    const subL = svfSubL.process(white(rng) + crackle(rng, 2.6) * 0.6, 135 * doppler, 0.78, sr, 'lp')
-    const subR = svfSubR.process(white(rng) + crackle(rng, 2.6) * 0.6, 132 * doppler, 0.78, sr, 'lp')
-
-    // High-speed supersonic air-rip hiss right at closest approach
-    const airRipL = svfAirL.process(crackle(rng, 2.1), 3600 * doppler, 0.8, sr, 'bp') * prox * 0.42
-    const airRipR = svfAirR.process(crackle(rng, 2.1), 3520 * doppler, 0.8, sr, 'bp') * prox * 0.42
-
-    // Transonic overhead shock-thump right at closest approach
-    const shock = dt > -0.02 && dt < 0.18 ? friedlander(dt + 0.02, 0.035, 1.9, 0.002) * 0.62 : 0
-
-    // Smooth constant-power stereo pan from left (-0.85) -> center -> right (+0.85)
     const pan = Math.tanh(dt * 1.15) * 0.86
     const pAngle = (pan + 1) * 0.25 * Math.PI
-    const gL = Math.cos(pAngle)
-    const gR = Math.sin(pAngle)
+    return {
+      doppler,
+      prox,
+      env,
+      exhaustBias,
+      gL: Math.cos(pAngle),
+      gR: Math.sin(pAngle),
+    }
+  }
 
-    const sigL = (whine + roarL * 1.15 + subL * 0.95 + airRipL + shock) * env
-    const sigR = (whine + roarR * 1.15 + subR * 0.95 + airRipR + shock) * env
+  let cur = evalKinematics(0)
+  for (let i0 = 0; i0 < len; i0 += BLOCK) {
+    const i1 = i0 + BLOCK < len ? i0 + BLOCK : len
+    const next = evalKinematics(i1 * invSr)
+    const invBlock = 1 / (i1 - i0)
 
-    // Keep wide stereo presence with subtle crossfeed for outdoor desert acoustics
-    L[i] = softClip(sigL * (0.28 + 0.88 * gL) + sigR * 0.16, 1.35)
-    R[i] = softClip(sigR * (0.28 + 0.88 * gR) + sigL * 0.16, 1.35)
+    const midDop = 0.5 * (cur.doppler + next.doppler)
+    const midProx = 0.5 * (cur.prox + next.prox)
+    const fcRoar = Math.max(140, Math.min(4200, (980 + 1850 * midProx) * midDop))
+    if (lastFcRoar < 0 || Math.abs(fcRoar - lastFcRoar) > fcRoar * 0.004) {
+      lastFcRoar = fcRoar
+      const cJL = computeSvfCoeffs(fcRoar, 0.72, sr)
+      jLA1 = cJL.a1
+      jLA2 = cJL.a2
+      jLA3 = cJL.a3
+      const cJR = computeSvfCoeffs(fcRoar * 0.96, 0.72, sr)
+      jRA1 = cJR.a1
+      jRA2 = cJR.a2
+      jRA3 = cJR.a3
+    }
+    if (lastDop < 0 || Math.abs(midDop - lastDop) > midDop * 0.004) {
+      lastDop = midDop
+      const cSL = computeSvfCoeffs(135 * midDop, 0.78, sr)
+      sLA1 = cSL.a1
+      sLA2 = cSL.a2
+      sLA3 = cSL.a3
+      const cSR = computeSvfCoeffs(132 * midDop, 0.78, sr)
+      sRA1 = cSR.a1
+      sRA2 = cSR.a2
+      sRA3 = cSR.a3
+      const cAL = computeSvfCoeffs(3600 * midDop, 0.8, sr)
+      aLA1 = cAL.a1
+      aLA2 = cAL.a2
+      aLA3 = cAL.a3
+      const cAR = computeSvfCoeffs(3520 * midDop, 0.8, sr)
+      aRA1 = cAR.a1
+      aRA2 = cAR.a2
+      aRA3 = cAR.a3
+    }
+
+    let dop = cur.doppler
+    let prox = cur.prox
+    let env = cur.env
+    let exBias = cur.exhaustBias
+    let gL = cur.gL
+    let gR = cur.gR
+    const dDop = (next.doppler - dop) * invBlock
+    const dProx = (next.prox - prox) * invBlock
+    const dEnv = (next.env - env) * invBlock
+    const dExBias = (next.exhaustBias - exBias) * invBlock
+    const dgL = (next.gL - gL) * invBlock
+    const dgR = (next.gR - gR) * invBlock
+
+    for (let i = i0; i < i1; i++) {
+      const dt = i * invSr - passTime
+
+      // Twin turbofan compressor whine (slightly detuned for twin-jet formation!)
+      phase1 += phaseScale1 * dop
+      phase2 += phaseScale2 * dop
+      const whine =
+        (Math.sin(phase1) * 0.45 +
+          Math.sin(phase1 * 2.02) * 0.22 +
+          Math.sin(phase2) * 0.35 +
+          Math.sin(phase2 * 2.98) * 0.14) *
+        (dt < 0.25 ? 0.38 : 0.14)
+
+      // Broadband roaring twin afterburner exhaust (strongest as jets pass and blast exhaust rearward!)
+      const nL = white(rng) * 0.55 + crackle(rng, 2.3) * 0.95
+      const nR = white(rng) * 0.55 + crackle(rng, 2.3) * 0.95
+      const jLv3 = nL - jL2
+      const jLv1 = jLA1 * jL1 + jLA2 * jLv3
+      const jLv2 = jL2 + jLA2 * jL1 + jLA3 * jLv3
+      jL1 = 2 * jLv1 - jL1
+      jL2 = 2 * jLv2 - jL2
+      if (Math.abs(jL1) < 1e-24) jL1 = 0
+      if (Math.abs(jL2) < 1e-24) jL2 = 0
+      const roarL = jLv2 * exBias
+
+      const jRv3 = nR - jR2
+      const jRv1 = jRA1 * jR1 + jRA2 * jRv3
+      const jRv2 = jR2 + jRA2 * jR1 + jRA3 * jRv3
+      jR1 = 2 * jRv1 - jR1
+      jR2 = 2 * jRv2 - jR2
+      if (Math.abs(jR1) < 1e-24) jR1 = 0
+      if (Math.abs(jR2) < 1e-24) jR2 = 0
+      const roarR = jRv2 * exBias
+
+      // Heavy jet-wash sub rumble
+      const snL = white(rng) + crackle(rng, 2.6) * 0.6
+      const sLv3 = snL - sL2
+      const sLv1 = sLA1 * sL1 + sLA2 * sLv3
+      const sLv2 = sL2 + sLA2 * sL1 + sLA3 * sLv3
+      sL1 = 2 * sLv1 - sL1
+      sL2 = 2 * sLv2 - sL2
+      if (Math.abs(sL1) < 1e-24) sL1 = 0
+      if (Math.abs(sL2) < 1e-24) sL2 = 0
+
+      const snR = white(rng) + crackle(rng, 2.6) * 0.6
+      const sRv3 = snR - sR2
+      const sRv1 = sRA1 * sR1 + sRA2 * sRv3
+      const sRv2 = sR2 + sRA2 * sR1 + sRA3 * sRv3
+      sR1 = 2 * sRv1 - sR1
+      sR2 = 2 * sRv2 - sR2
+      if (Math.abs(sR1) < 1e-24) sR1 = 0
+      if (Math.abs(sR2) < 1e-24) sR2 = 0
+
+      // High-speed supersonic air-rip hiss right at closest approach
+      const anL = crackle(rng, 2.1)
+      const aLv3 = anL - aL2
+      const aLv1 = aLA1 * aL1 + aLA2 * aLv3
+      const aLv2 = aL2 + aLA2 * aL1 + aLA3 * aLv3
+      aL1 = 2 * aLv1 - aL1
+      aL2 = 2 * aLv2 - aL2
+      if (Math.abs(aL1) < 1e-24) aL1 = 0
+      if (Math.abs(aL2) < 1e-24) aL2 = 0
+      const airRipL = aLv1 * prox * 0.42
+
+      const anR = crackle(rng, 2.1)
+      const aRv3 = anR - aR2
+      const aRv1 = aRA1 * aR1 + aRA2 * aRv3
+      const aRv2 = aR2 + aRA2 * aR1 + aRA3 * aRv3
+      aR1 = 2 * aRv1 - aR1
+      aR2 = 2 * aRv2 - aR2
+      if (Math.abs(aR1) < 1e-24) aR1 = 0
+      if (Math.abs(aR2) < 1e-24) aR2 = 0
+      const airRipR = aRv1 * prox * 0.42
+
+      // Transonic overhead shock-thump right at closest approach
+      const shock = dt > -0.02 && dt < 0.18 ? friedlander(dt + 0.02, 0.035, 1.9, 0.002) * 0.62 : 0
+
+      const sigL = (whine + roarL * 1.15 + sLv2 * 0.95 + airRipL + shock) * env
+      const sigR = (whine + roarR * 1.15 + sRv2 * 0.95 + airRipR + shock) * env
+
+      // Keep wide stereo presence with subtle crossfeed for outdoor desert acoustics
+      L[i] = softClip(sigL * (0.28 + 0.88 * gL) + sigR * 0.16, 1.35)
+      R[i] = softClip(sigR * (0.28 + 0.88 * gR) + sigL * 0.16, 1.35)
+
+      dop += dDop
+      prox += dProx
+      env += dEnv
+      exBias += dExBias
+      gL += dgL
+      gR += dgR
+    }
+    cur = next
   }
 
   return finalizeStereo(L, R, sr, 0.94, 48)
@@ -7527,62 +7794,165 @@ export function synthAirstrikeBlast(sr: number, mega: boolean, variant = 0): Ste
   const tailR = new Float32Array(len)
   const jit = 0.95 + rng() * 0.1
 
-  const svfSub = new SVF()
-  const svfBlast = new SVF()
-  const svfCrack = new SVF()
-  const svfShear = new SVF()
+  const subC = computeSvfCoeffs((mega ? 78 : 96) * jit, 0.86, sr)
+  const subA1 = subC.a1,
+    subA2 = subC.a2,
+    subA3 = subC.a3
+  const shearC = computeSvfCoeffs(880 * jit, 0.72, sr)
+  const shA1 = shearC.a1,
+    shA2 = shearC.a2,
+    shA3 = shearC.a3
+
+  const invSr = 1 / sr
+  const subDecay = mega ? 1.85 : 2.9
+  const crackEnvRate = mega ? 14 : 20
+  const blastFcRate = mega ? 2.1 : 3.2
+  const blastEnvRate = mega ? 1.95 : 3.1
+  const shearRate = mega ? 2.4 : 4.2
+  const subStep = Math.exp(-subDecay * invSr)
+  const crackFcStep = Math.exp(-9.5 * invSr)
+  const crackEnvStep = Math.exp(-crackEnvRate * invSr)
+  const blastFcStep = Math.exp(-blastFcRate * invSr)
+  const blastEnvStep = Math.exp(-blastEnvRate * invSr)
+  const shearStep = Math.exp(-shearRate * invSr)
+  const shock1Pos = (mega ? 0.0055 : 0.0038) * jit
+  const wave1Pos = (mega ? 0.095 : 0.062) * jit
+  const shock2Pos = 0.012 * jit
+  const wave2Pos = 0.145 * jit
+  const shock1End = shock1Pos * 20
+  const shock2End = 0.036 + shock2Pos * 20
+  const subGain = mega ? 1.55 : 1.25
+  const blastGain = mega ? 1.48 : 1.24
+  const shearGain = mega ? 0.92 : 0.42
+
+  let sub1 = 0,
+    sub2 = 0
+  let crk1 = 0,
+    crk2 = 0
+  let bl1 = 0,
+    bl2 = 0
+  let sh1 = 0,
+    sh2 = 0
+  let lastCrackFc = -1
+  let crkA1 = 0,
+    crkA2 = 0,
+    crkA3 = 0
+  let lastBlastFc = -1
+  let blA1 = 0,
+    blA2 = 0,
+    blA3 = 0
+  let eSub = 1
+  let eCrackFc = 1
+  let eCrackEnv = 1
+  let eBlastFc = 1
+  let eBlastEnv = 1
+  let eShear = 1
+  let shearStarted = false
 
   const coreLen = Math.floor(sr * (mega ? 1.75 : 1.15))
   for (let i = 0; i < coreLen; i++) {
-    const t = i / sr
+    const t = i * invSr
+    if ((i & 4095) === 0) {
+      eSub = Math.exp(-t * subDecay)
+      eCrackFc = Math.exp(-t * 9.5)
+      eCrackEnv = Math.exp(-t * crackEnvRate)
+      eBlastFc = Math.exp(-t * blastFcRate)
+      eBlastEnv = Math.exp(-t * blastEnvRate)
+    } else {
+      eSub *= subStep
+      eCrackFc *= crackFcStep
+      eCrackEnv *= crackEnvStep
+      eBlastFc *= blastFcStep
+      eBlastEnv *= blastEnvStep
+    }
+
     // Primary penetration shock + secondary massive thermobaric core detonation 38ms later (mega)!
-    const shock1 = friedlander(t, (mega ? 0.0055 : 0.0038) * jit, 1.85, 0.00008)
-    const wave1 = friedlander(t - 0.002, (mega ? 0.095 : 0.062) * jit, 1.75, 0.0012)
-    const shock2 = mega && t > 0.036 ? friedlander(t - 0.036, 0.012 * jit, 1.9, 0.0003) * 1.25 : 0
-    const wave2 = mega && t > 0.04 ? friedlander(t - 0.04, 0.145 * jit, 1.65, 0.0025) * 1.4 : 0
+    const shock1 = t < shock1End ? friedlander(t, shock1Pos, 1.85, 0.00008) : 0
+    const wave1 = t >= 0.002 ? friedlander(t - 0.002, wave1Pos, 1.75, 0.0012) : 0
+    const shock2 =
+      mega && t > 0.036 && t < shock2End ? friedlander(t - 0.036, shock2Pos, 1.9, 0.0003) * 1.25 : 0
+    const wave2 = mega && t > 0.04 ? friedlander(t - 0.04, wave2Pos, 1.65, 0.0025) * 1.4 : 0
 
     // Seismic 22-85 Hz chest-rattling overpressure wave
-    const subDecay = mega ? 1.85 : 2.9
-    const sub =
-      svfSub.process(white(rng) * 0.85 + crackle(rng, 2.0) * 0.9, (mega ? 78 : 96) * jit, 0.86, sr, 'lp') *
-      Math.min(1, t / 0.004) *
-      Math.exp(-t * subDecay)
+    const subX = white(rng) * 0.85 + crackle(rng, 2.0) * 0.9
+    const subV3 = subX - sub2
+    const subV1 = subA1 * sub1 + subA2 * subV3
+    const subV2 = sub2 + subA2 * sub1 + subA3 * subV3
+    sub1 = 2 * subV1 - sub1
+    sub2 = 2 * subV2 - sub2
+    if (Math.abs(sub1) < 1e-24) sub1 = 0
+    if (Math.abs(sub2) < 1e-24) sub2 = 0
+    const subAtk = t < 0.004 ? t * 250 : 1
+    const sub = subV2 * subAtk * eSub
 
     // Air-splitting supersonic HE crack
-    const crack =
-      svfCrack.process(
-        crackle(rng, 1.85) * 2.1 + white(rng) * 0.35,
-        (6400 * Math.exp(-t * 9.5) + 520) * jit,
-        0.68,
-        sr,
-        'bp',
-      ) * Math.exp(-t * (mega ? 14 : 20))
+    const crackFc = (6400 * eCrackFc + 520) * jit
+    if (lastCrackFc < 0 || Math.abs(crackFc - lastCrackFc) > crackFc * 0.005) {
+      const cCrk = computeSvfCoeffs(crackFc, 0.68, sr)
+      lastCrackFc = crackFc
+      crkA1 = cCrk.a1
+      crkA2 = cCrk.a2
+      crkA3 = cCrk.a3
+    }
+    const crkX = crackle(rng, 1.85) * 2.1 + white(rng) * 0.35
+    const crkV3 = crkX - crk2
+    const crkV1 = crkA1 * crk1 + crkA2 * crkV3
+    const crkV2 = crk2 + crkA2 * crk1 + crkA3 * crkV3
+    crk1 = 2 * crkV1 - crk1
+    crk2 = 2 * crkV2 - crk2
+    if (Math.abs(crk1) < 1e-24) crk1 = 0
+    if (Math.abs(crk2) < 1e-24) crk2 = 0
+    const crack = crkV1 * eCrackEnv
 
     // Expanding fireball & earth-cratering roar
-    const blast =
-      svfBlast.process(
-        white(rng) * 0.55 + crackle(rng, 2.5) * 1.55,
-        (2800 * Math.exp(-t * (mega ? 2.1 : 3.2)) + 82) * jit,
-        0.64,
-        sr,
-        'lp',
-      ) *
-      Math.min(1, t / 0.0025) *
-      Math.exp(-t * (mega ? 1.95 : 3.1))
+    const blastFc = (2800 * eBlastFc + 82) * jit
+    if (lastBlastFc < 0 || Math.abs(blastFc - lastBlastFc) > blastFc * 0.005) {
+      const cBl = computeSvfCoeffs(blastFc, 0.64, sr)
+      lastBlastFc = blastFc
+      blA1 = cBl.a1
+      blA2 = cBl.a2
+      blA3 = cBl.a3
+    }
+    const blX = white(rng) * 0.55 + crackle(rng, 2.5) * 1.55
+    const blV3 = blX - bl2
+    const blV1 = blA1 * bl1 + blA2 * blV3
+    const blV2 = bl2 + blA2 * bl1 + blA3 * blV3
+    bl1 = 2 * blV1 - bl1
+    bl2 = 2 * blV2 - bl2
+    if (Math.abs(bl1) < 1e-24) bl1 = 0
+    if (Math.abs(bl2) < 1e-24) bl2 = 0
+    const blAtk = t < 0.0025 ? t * 400 : 1
+    const blast = blV2 * blAtk * eBlastEnv
 
     // Concrete & steel structural collapse shear crunch (especially violent on mega base-cratering hit!)
-    const shearEnv = t > 0.06 ? Math.min(1, (t - 0.06) * 8) * Math.exp(-(t - 0.06) * (mega ? 2.4 : 4.2)) : 0
-    const shear =
-      svfShear.process(crackle(rng, 1.75) * 1.8 + white(rng) * 0.4, 880 * jit, 0.72, sr, 'bp') *
-      shearEnv *
-      (mega ? 0.92 : 0.42)
+    let shearEnv = 0
+    if (t > 0.06) {
+      const dtShear = t - 0.06
+      if (!shearStarted || (i & 4095) === 0) {
+        shearStarted = true
+        eShear = Math.exp(-dtShear * shearRate)
+      } else {
+        eShear *= shearStep
+      }
+      const sAtk = dtShear * 8
+      shearEnv = (sAtk < 1 ? sAtk : 1) * eShear
+    }
+    const shX = crackle(rng, 1.75) * 1.8 + white(rng) * 0.4
+    const shV3 = shX - sh2
+    const shV1 = shA1 * sh1 + shA2 * shV3
+    const shV2 = sh2 + shA2 * sh1 + shA3 * shV3
+    sh1 = 2 * shV1 - sh1
+    sh2 = 2 * shV2 - sh2
+    if (Math.abs(sh1) < 1e-24) sh1 = 0
+    if (Math.abs(sh2) < 1e-24) sh2 = 0
+    const shear = shV1 * shearEnv * shearGain
 
     dry[i] += softClip(
       (shock1 + shock2) * 1.42 +
         (wave1 + wave2) * 1.35 +
-        sub * (mega ? 1.55 : 1.25) +
+        sub * subGain +
         crack * 2.15 +
-        blast * (mega ? 1.48 : 1.24) +
+        blast * blastGain +
         shear,
       2.15,
       0.18,

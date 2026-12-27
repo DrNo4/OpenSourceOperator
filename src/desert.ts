@@ -1,6 +1,6 @@
 import * as T from 'three'
-import { V, bake, group, mesh, random, shadow, surface, texture } from './art'
-import { isSoftwareRenderMode, SUN_DIRECTION } from './shaders'
+import { V, bake, freezeStatic, group, mesh, random, shadow, surface, texture } from './art'
+import { enhanceBatchMaterial, isSoftwareRenderMode, SUN_DIRECTION } from './shaders'
 import type { SectorId } from './sector'
 
 const SUN_POS = new V(-34, 30, 14)
@@ -8,25 +8,57 @@ const SUN_DIR = SUN_DIRECTION.clone()
 
 const MOTE_COUNT = 180
 const _moteDummy = new T.Object3D()
+const STONE_COLORS = [0xc48658, 0x9c6040, 0xbd7448, 0xdca774] as const
+const BUSH_COLORS = [0x8c7f44, 0xa88a4c, 0x676335, 0xc49f5e] as const
 
 export type DesertOptions = {
   highQualityShadows?: boolean
+  maxShadowSize?: number
+}
+
+function clampShadowSize(hiRes: boolean, maxDim?: number): number {
+  const target = hiRes ? 4096 : 2048
+  const limit = Number.isFinite(maxDim) && (maxDim as number) > 0 ? (maxDim as number) : 4096
+  const clamped = Math.max(256, Math.min(target, limit))
+  return Math.max(256, 1 << Math.floor(Math.log2(clamped)))
 }
 
 export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   const rand = random(4823)
-  const hiRes = !!opts.highQualityShadows
+  let hiRes = !!opts.highQualityShadows
 
   // Calibrated late-afternoon golden desert sun key light aligned with Rayleigh/Mie sky & PMREM IBL
   const sun = new T.DirectionalLight(0xffe1b8, 3.75)
   sun.position.copy(SUN_POS)
   sun.castShadow = true
   Object.assign(sun.shadow.camera, { left: -28, right: 28, top: 28, bottom: -28, near: 4, far: 96 })
-  const shadowSize = hiRes ? 4096 : 2048
-  sun.shadow.mapSize.set(shadowSize, shadowSize)
-  sun.shadow.bias = hiRes ? -0.00018 : -0.00028
-  sun.shadow.normalBias = hiRes ? 0.02 : 0.028
-  sun.shadow.radius = hiRes ? 2.1 : 2.4
+  const applyShadowConfig = (shadowSize: number) => {
+    const changed = sun.shadow.mapSize.x !== shadowSize || sun.shadow.mapSize.y !== shadowSize
+    const effectiveHiRes = shadowSize >= 4096
+    sun.shadow.mapSize.set(shadowSize, shadowSize)
+    sun.shadow.bias = effectiveHiRes ? -0.00018 : -0.00028
+    sun.shadow.normalBias = effectiveHiRes ? 0.02 : 0.028
+    sun.shadow.radius = effectiveHiRes ? 2.1 : 2.4
+    if (changed && sun.shadow.map) {
+      sun.shadow.map.dispose()
+      sun.shadow.map = null
+    }
+  }
+  applyShadowConfig(clampShadowSize(hiRes, opts.maxShadowSize))
+
+  const syncShadowMap = (renderer: T.WebGLRenderer, nextHiRes: boolean) => {
+    hiRes = nextHiRes
+    const caps = renderer.capabilities
+    const gl = renderer.getContext()
+    const maxTex =
+      Number.isFinite(caps.maxTextureSize) && caps.maxTextureSize > 0 ? caps.maxTextureSize : 4096
+    let maxRb = maxTex
+    try {
+      const rb = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)
+      if (typeof rb === 'number' && Number.isFinite(rb) && rb > 0) maxRb = rb
+    } catch {}
+    applyShadowConfig(clampShadowSize(nextHiRes, Math.min(maxTex, maxRb)))
+  }
 
   // Cool azure zenith sky fill + warm terracotta sand ground bounce + crisp canyon counter-rim
   const hemi = new T.HemisphereLight(0x88bfff, 0xc8844c, 0.66)
@@ -162,12 +194,15 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   bake(innerCliffs)
   cliffs.children.forEach((m) => (m.castShadow = false))
   innerCliffs.children.forEach((m) => (m.castShadow = false))
+  freezeStatic(cliffs)
+  freezeStatic(innerCliffs)
 
   const groundMat = surface(0xe2b17c, 'sand', 68, 68)
   const groundSize = 260
   const ground = mesh(scene, new T.PlaneGeometry(groundSize, groundSize), groundMat, 0, -0.018, 0)
   ground.rotation.x = -Math.PI / 2
   ground.castShadow = false
+  freezeStatic(ground)
 
   // Optional perforated desert plane used when a base is cratered below ground level (identical PBR sand UVs!)
   let craterGround: T.Mesh | null = null
@@ -208,6 +243,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       craterGround.castShadow = false
       craterGround.receiveShadow = true
       scene.add(craterGround)
+      freezeStatic(craterGround)
       craterKey = key
     }
     ground.visible = false
@@ -229,38 +265,87 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   stone.computeVertexNormals()
 
   const bush = new T.ConeGeometry(0.036, 1, 4)
+  const shadowsGroup = group(detail)
+  const stoneDummy = new T.Object3D()
+  const leafDummy = new T.Object3D()
+  leafDummy.rotation.order = 'YXZ'
+  const boulderMatrices: number[] = []
+  const boulderColors: number[] = []
+  const pebbleMatrices: number[] = []
+  const pebbleColors: number[] = []
+  const bushMatrices: number[] = []
+  const bushColors: number[] = []
+
   for (let i = 0; i < 3200; i++) {
     const x = (rand() - 0.5) * 55,
       z = (rand() - 0.5) * 55
     if (Math.abs(x) < 5.6 && z > 1 && z < 18) continue
     const edge = Math.abs(x) > 18 || Math.abs(z) > 19
     const r = edge ? rand() ** 3 * 1.6 + 0.03 : rand() ** 3 * 0.13 + 0.012
-    const m = mesh(detail, stone, [0xc48658, 0x9c6040, 0xbd7448, 0xdca774][i % 4], x, r * 0.14, z)
-    m.scale.set(r * (0.9 + rand() * 0.35), r * (0.58 + rand() * 0.25), r * (0.76 + rand() * 0.32))
-    m.rotation.set(rand(), rand() * 4, rand())
-    if (r > 0.42) shadow(detail, x, z, r * 2.6, r * 2.2)
+    const stoneHex = STONE_COLORS[i % 4]
+    stoneDummy.position.set(x, r * 0.14, z)
+    stoneDummy.scale.set(r * (0.9 + rand() * 0.35), r * (0.58 + rand() * 0.25), r * (0.76 + rand() * 0.32))
+    stoneDummy.rotation.set(rand(), rand() * 4, rand())
+    stoneDummy.updateMatrix()
+    const targetMats = r > 0.25 ? boulderMatrices : pebbleMatrices
+    const targetCols = r > 0.25 ? boulderColors : pebbleColors
+    const me = stoneDummy.matrix.elements
+    for (let k = 0; k < 16; k++) targetMats.push(me[k])
+    targetCols.push(stoneHex)
+    if (r > 0.42) shadow(shadowsGroup, x, z, r * 2.6, r * 2.2)
     if (i % 14 === 0 || (edge && i % 6 === 0)) {
       const size = 0.18 + rand() * 0.42
-      shadow(detail, x, z, size * 3.1, size * 2.1)
+      shadow(shadowsGroup, x, z, size * 3.1, size * 2.1)
       for (let j = 0; j < 18; j++) {
         const a = rand() * 6.28
         const rad = size * (0.15 + rand() * 0.38)
-        const leaf = mesh(
-          detail,
-          bush,
-          [0x8c7f44, 0xa88a4c, 0x676335, 0xc49f5e][j % 4],
-          x + Math.sin(a) * rad,
-          size * 0.24,
-          z + Math.cos(a) * rad,
-        )
-        leaf.scale.set(size * 1.25, size * (0.45 + rand() * 0.95), size * 0.85)
-        leaf.rotation.order = 'YXZ'
-        leaf.rotation.y = a
-        leaf.rotation.x = 0.25 + rand() * 1.15
+        leafDummy.position.set(x + Math.sin(a) * rad, size * 0.24, z + Math.cos(a) * rad)
+        leafDummy.scale.set(size * 1.25, size * (0.45 + rand() * 0.95), size * 0.85)
+        leafDummy.rotation.set(0.25 + rand() * 1.15, a, 0)
+        leafDummy.updateMatrix()
+        const le = leafDummy.matrix.elements
+        for (let k = 0; k < 16; k++) bushMatrices.push(le[k])
+        bushColors.push(BUSH_COLORS[j % 4])
       }
     }
   }
-  bake(detail)
+  bake(shadowsGroup)
+
+  const detailMat = new T.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.78,
+    metalness: 0.05,
+    envMapIntensity: 0.85,
+  })
+  detailMat.userData.matKind = 'matte'
+  enhanceBatchMaterial(detailMat, 'matte')
+
+  const tmpColor = new T.Color()
+  const buildInstancedDetail = (
+    geo: T.BufferGeometry,
+    matrices: number[],
+    colors: number[],
+    castShadow: boolean,
+  ) => {
+    const inst = new T.InstancedMesh(geo, detailMat, colors.length)
+    const matrixArr = inst.instanceMatrix.array as Float32Array
+    matrixArr.set(matrices)
+    for (let i = 0; i < colors.length; i++) {
+      inst.setColorAt(i, tmpColor.setHex(colors[i]))
+    }
+    inst.instanceMatrix.needsUpdate = true
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true
+    inst.computeBoundingSphere()
+    inst.castShadow = castShadow
+    inst.receiveShadow = true
+    return inst
+  }
+
+  const boulderMesh = buildInstancedDetail(stone, boulderMatrices, boulderColors, true)
+  const pebbleMesh = buildInstancedDetail(stone, pebbleMatrices, pebbleColors, false)
+  const bushMesh = buildInstancedDetail(bush, bushMatrices, bushColors, false)
+  detail.add(boulderMesh, pebbleMesh, bushMesh)
+  freezeStatic(detail)
 
   // Pooled sunlit desert dust motes & ground-hugging blowing sand spindrift (1 InstancedMesh; slows in Bullet Time!)
   const moteTex = texture(64, 64, (c) => {
@@ -304,6 +389,8 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     setCraterHole(false)
     if (isAirstrike) {
       cliffs.scale.set(1.88, 1.28, 1.88)
+      cliffs.updateMatrix()
+      cliffs.updateMatrixWorld(true)
       moteHalfSpan = 48
       if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.0048
       Object.assign(sun.shadow.camera, {
@@ -316,6 +403,8 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       })
     } else {
       cliffs.scale.set(1, 1, 1)
+      cliffs.updateMatrix()
+      cliffs.updateMatrixWorld(true)
       moteHalfSpan = isMission ? 32 : 22
       if (scene.fog instanceof T.FogExp2) scene.fog.density = isMission ? 0.0074 : 0.0078
       const shadowHalf = isMission ? 38 : 28
@@ -495,22 +584,13 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     const gl = renderer.getContext()
     const useHalfFloat =
       caps.isWebGL2 &&
-      (!!renderer.extensions.get('EXT_color_buffer_float') ||
-        !!renderer.extensions.get('EXT_color_buffer_half_float'))
+      (renderer.extensions.has('EXT_color_buffer_float') ||
+        renderer.extensions.has('EXT_color_buffer_half_float'))
     const skyHiRes = hiRes && !isSoftwareRenderMode()
     const maxCube =
       Number.isFinite(caps.maxCubemapSize) && caps.maxCubemapSize > 0 ? caps.maxCubemapSize : 1024
     const clampedCube = Math.min(skyHiRes ? 1024 : 512, maxCube)
     const cubeRes = Math.max(64, 1 << Math.floor(Math.log2(Math.max(64, clampedCube))))
-    const maxTex =
-      Number.isFinite(caps.maxTextureSize) && caps.maxTextureSize > 0 ? caps.maxTextureSize : 2048
-    let maxRb = maxTex
-    try {
-      const rb = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)
-      if (typeof rb === 'number' && Number.isFinite(rb) && rb > 0) maxRb = rb
-    } catch {}
-    const maxPmrem = Math.max(16, Math.floor(Math.min(maxTex, maxRb) / 4))
-    const pmremSize = Math.max(16, 1 << Math.floor(Math.log2(Math.min(256, maxPmrem))))
 
     const target = new T.WebGLCubeRenderTarget(cubeRes, {
       type: useHalfFloat ? T.HalfFloatType : T.UnsignedByteType,
@@ -525,13 +605,31 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     camera.update(renderer, dome)
     scene.background = target.texture
 
-    const pmrem = new T.PMREMGenerator(renderer)
-    const env = pmrem.fromScene(dome, 0, 0.1, 220, { size: pmremSize })
-    pmrem.dispose()
+    let env: T.WebGLRenderTarget | undefined
+    if (useHalfFloat) {
+      const maxTex =
+        Number.isFinite(caps.maxTextureSize) && caps.maxTextureSize > 0 ? caps.maxTextureSize : 2048
+      let maxRb = maxTex
+      try {
+        const rb = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)
+        if (typeof rb === 'number' && Number.isFinite(rb) && rb > 0) maxRb = rb
+      } catch {}
+      const maxPmrem = Math.max(16, Math.floor(Math.min(maxTex, maxRb) / 4))
+      const pmremSize = Math.max(16, 1 << Math.floor(Math.log2(Math.min(256, maxPmrem))))
 
-    scene.environment = env.texture
-    for (const extra of extraScenes) {
-      extra.environment = env.texture
+      const pmrem = new T.PMREMGenerator(renderer)
+      env = pmrem.fromScene(dome, 0, 0.1, 220, { size: pmremSize })
+      pmrem.dispose()
+
+      scene.environment = env.texture
+      for (const extra of extraScenes) {
+        extra.environment = env.texture
+      }
+    } else {
+      scene.environment = null
+      for (const extra of extraScenes) {
+        extra.environment = null
+      }
     }
 
     skyTarget = target
@@ -542,5 +640,5 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     sky.material.dispose()
   }
 
-  return { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole }
+  return { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole, syncShadowMap }
 }

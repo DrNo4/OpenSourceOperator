@@ -8,6 +8,7 @@ import {
   cylinder,
   decal,
   fabric,
+  freezeStatic,
   glass,
   group,
   label,
@@ -791,11 +792,12 @@ export function vault(
 
   // SW Extraction Helipad at (-20.0, 0, 22.5) — safe outside blast crater so extraction works after both routes!
   const exfilGroup = group(root, VAULT_EXFIL_POS.x, 0, VAULT_EXFIL_POS.z)
-  box(exfilGroup, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2)
-  box(exfilGroup, steel, 0, 0.03, 0, 8.4, 0.03, 0.16)
-  box(exfilGroup, exfilYellow, -1.35, 0.046, 0, 0.42, 0.012, 3.4)
-  box(exfilGroup, exfilYellow, 1.35, 0.046, 0, 0.42, 0.012, 3.4)
-  box(exfilGroup, exfilYellow, 0, 0.046, 0, 2.7, 0.012, 0.42)
+  const exfilStatic = group(exfilGroup)
+  box(exfilStatic, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2).castShadow = false
+  box(exfilStatic, steel, 0, 0.03, 0, 8.4, 0.03, 0.16).castShadow = false
+  box(exfilStatic, exfilYellow, -1.35, 0.046, 0, 0.42, 0.012, 3.4).castShadow = false
+  box(exfilStatic, exfilYellow, 1.35, 0.046, 0, 0.42, 0.012, 3.4).castShadow = false
+  box(exfilStatic, exfilYellow, 0, 0.046, 0, 2.7, 0.012, 0.42).castShadow = false
   const exfilRingMat = new T.MeshBasicMaterial({
     color: 0x3cf296,
     transparent: true,
@@ -823,21 +825,24 @@ export function vault(
   const exfilCornerLights: T.MeshBasicMaterial[] = []
   for (const sx of [-3.7, 3.7]) {
     for (const sz of [-3.7, 3.7]) {
-      box(exfilGroup, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
+      box(exfilStatic, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
       const lm = lit(0x284038, 0.9)
       exfilCornerLights.push(lm)
       box(exfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
     }
   }
+  bake(exfilStatic)
+  freezeStatic(exfilStatic)
 
   // Secondary SE Armored VIP Evac Pad at (21.0, 0, 22.5)
   const altExfilGroup = group(root, VAULT_ALT_EXFIL_POS.x, 0, VAULT_ALT_EXFIL_POS.z)
-  box(altExfilGroup, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2)
-  box(altExfilGroup, steel, 0, 0.03, 0, 8.4, 0.03, 0.16)
-  box(altExfilGroup, orange, -1.2, 0.046, 0, 0.42, 0.012, 3.2)
-  box(altExfilGroup, orange, 0.15, 0.046, -1.4, 2.7, 0.012, 0.4)
-  box(altExfilGroup, orange, -0.05, 0.046, 0, 2.3, 0.012, 0.38)
-  box(altExfilGroup, orange, 0.15, 0.046, 1.4, 2.7, 0.012, 0.4)
+  const altExfilStatic = group(altExfilGroup)
+  box(altExfilStatic, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2).castShadow = false
+  box(altExfilStatic, steel, 0, 0.03, 0, 8.4, 0.03, 0.16).castShadow = false
+  box(altExfilStatic, orange, -1.2, 0.046, 0, 0.42, 0.012, 3.2).castShadow = false
+  box(altExfilStatic, orange, 0.15, 0.046, -1.4, 2.7, 0.012, 0.4).castShadow = false
+  box(altExfilStatic, orange, -0.05, 0.046, 0, 2.3, 0.012, 0.38).castShadow = false
+  box(altExfilStatic, orange, 0.15, 0.046, 1.4, 2.7, 0.012, 0.4).castShadow = false
   const altRingMat = new T.MeshBasicMaterial({
     color: 0xff5a28,
     transparent: true,
@@ -865,12 +870,14 @@ export function vault(
   const altCornerLights: T.MeshBasicMaterial[] = []
   for (const sx of [-3.7, 3.7]) {
     for (const sz of [-3.7, 3.7]) {
-      box(altExfilGroup, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
+      box(altExfilStatic, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
       const lm = lit(0x3a2822, 0.9)
       altCornerLights.push(lm)
       box(altExfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
     }
   }
+  bake(altExfilStatic)
+  freezeStatic(altExfilStatic)
 
   // Subtle desert pebbles outside the compound
   for (let i = 0; i < 85; i++) {
@@ -883,6 +890,7 @@ export function vault(
     cylinder(staticWorld, fabric(0xb68156, 0.94), x, 0.005, z, r, 0.008, 7).scale.z = 0.24
   }
   bake(staticWorld)
+  freezeStatic(staticWorld)
 
   // ============================================================================
   // 2. INTACT IRONSPIRE FORTRESS BASE (x in [-24, 24], z in [-28, 8], centered at (0, 0, -10))
@@ -1017,12 +1025,13 @@ export function vault(
     yaw: 0,
     height: 2.2,
   })
+  const bpStatic = group(bpGroup)
   for (const s of [-1, 1]) {
-    box(bpGroup, darkWall, s * 0.84, 1.08, -0.1, 0.56, 2.16, 1.1, 0.03)
-    box(bpGroup, goldTrim, s * 0.84, 2.2, -0.1, 0.62, 0.09, 1.16)
+    box(bpStatic, darkWall, s * 0.84, 1.08, -0.1, 0.56, 2.16, 1.1, 0.03)
+    box(bpStatic, goldTrim, s * 0.84, 2.2, -0.1, 0.62, 0.09, 1.16)
     for (let r = 0; r < 6; r++) {
       box(
-        bpGroup,
+        bpStatic,
         r % 2 === 0 ? bpLedGold : bpLedCyan,
         s * 0.84,
         0.5 + r * 0.26,
@@ -1033,8 +1042,10 @@ export function vault(
       )
     }
   }
-  box(bpGroup, steel, 0, 0.48, 0.08, 1.16, 0.96, 1.18, 0.03)
-  box(bpGroup, darkWall, 0, 1.38, -0.05, 1.18, 0.78, 0.16, 0.03)
+  box(bpStatic, steel, 0, 0.48, 0.08, 1.16, 0.96, 1.18, 0.03)
+  box(bpStatic, darkWall, 0, 1.38, -0.05, 1.18, 0.78, 0.16, 0.03)
+  bake(bpStatic)
+  freezeStatic(bpStatic)
   let mfTex = buildBlueprintScreenTexture('idle', 0)
   const mfScreenMat = new T.MeshBasicMaterial({ map: mfTex, toneMapped: false })
   decal(bpGroup, mfScreenMat, 0, 1.38, 0.04, 1.06, 0.66)
@@ -1131,9 +1142,8 @@ export function vault(
   // Iconic Rooftop Twin Rotating Radar Dishes & Central Communications Spire atop Command Tower!
   const radarDishes: T.Group[] = []
   for (const rx of [-6.8, 4.8]) {
-    const ped = group(intactRoot, rx, 7.2, -23.5)
-    cylinder(ped, steel, 0, 0.75, 0, 0.48, 1.5, 12)
-    const dish = group(ped, 0, 1.75, 0)
+    cylinder(intactStatic, steel, rx, 7.95, -23.5, 0.48, 1.5, 12)
+    const dish = group(intactRoot, rx, 8.95, -23.5)
     box(dish, matte(0xd8d2c4), 0, 0.4, 0, 3.6, 1.4, 0.18, 0.04).rotation.x = -0.26
     box(dish, crimson, 0, 0.4, 0.11, 2.8, 0.18, 0.05)
     cylinder(dish, galv, 0, 0.4, 0.65, 0.05, 1.1, 8).rotation.x = Math.PI / 2
@@ -1143,6 +1153,7 @@ export function vault(
   box(intactStatic, crimson, -1.0, 13.8, -24.5, 1.8, 0.14, 0.14)
 
   bake(intactStatic)
+  freezeStatic(intactStatic)
 
   // Cool holographic vault accent light inside intact Blueprint Vault & warm tungsten inside Command Tower
   if (!isSoftwareRenderMode()) {
@@ -1162,6 +1173,7 @@ export function vault(
   craterMesh.castShadow = false
   craterMesh.receiveShadow = true
   ruinsRoot.add(craterMesh)
+  freezeStatic(craterMesh)
   // Incandescent magma/ember pit light illuminating crater walls & jagged rebar after Air Strike!
   const craterGlow = new T.PointLight(0xff681a, 14.0, 24, 1.45)
   craterGlow.position.set(VAULT_BASE_CENTER.x, -0.35, VAULT_BASE_CENTER.z)
@@ -1293,6 +1305,7 @@ export function vault(
     )
   }
   bake(ruinsStatic)
+  freezeStatic(ruinsStatic)
 
   // ============================================================================
   // 4. DESTRUCTIBLES & TACTICAL NAV

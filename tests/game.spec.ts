@@ -119,7 +119,7 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await expect(page.locator('#gunName')).toContainText('KATANA')
   await expect(page.locator('#stackBar .active')).toHaveText('KATANA')
   await page.keyboard.press('q')
-  await expect(page.locator('#rush i')).not.toHaveAttribute('style', 'width:100%')
+  await expect(page.locator('#rush i')).not.toHaveAttribute('style', /scaleX\(1(?:\.0+)?\)/)
 
   await page.keyboard.press('4')
   await expect(page.locator('#gunName')).toContainText('SHOCK FIST')
