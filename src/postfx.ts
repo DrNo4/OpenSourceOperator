@@ -271,7 +271,8 @@ varying vec2 vUv;
 void main() {
   vec3 c = texture2D(tDiffuse, vUv).rgb;
   // Prevent NaN/Inf fireflies from blowing out the bloom pyramid
-  c = min(c, vec3(16.0));
+  c = mix(c, vec3(0.0), isnan(c));
+  c = clamp(c, vec3(0.0), vec3(16.0));
   float br = max(c.r, max(c.g, c.b));
   float soft = clamp(br - uThreshold + uKnee, 0.0, 2.0 * uKnee);
   soft = (soft * soft) / max(4.0 * uKnee, 1e-4);
@@ -586,8 +587,10 @@ export class PostFX {
   private isSoftware = false
   private useHalfFloat = false
   private useDepthFx = false
+  private hasMultisampledRtt = false
   private maxTargetSize = 4096
   private maxFormatSamples = 4
+  private supportedSamples: number[] | null = null
 
   constructor(private renderer: T.WebGLRenderer) {
     this.refreshCapabilities()
@@ -721,6 +724,9 @@ export class PostFX {
         !!this.renderer.extensions.get('EXT_color_buffer_half_float'))
     // Full depth-based GTAO + Contact Shadows + Volumetric Sun Shafts enabled on hardware WebGL2 GPUs!
     this.useDepthFx = !this.isSoftware && caps.isWebGL2
+    this.hasMultisampledRtt = !!(
+      this.renderer.extensions as { has?: (name: string) => boolean }
+    ).has?.('WEBGL_multisampled_render_to_texture')
     const maxTex =
       Number.isFinite(caps.maxTextureSize) && caps.maxTextureSize > 0 ? caps.maxTextureSize : 4096
     let maxRb = maxTex
@@ -731,21 +737,45 @@ export class PostFX {
     this.maxTargetSize = Math.max(2, Math.floor(Math.min(maxTex, maxRb)))
     const maxSamples = Number.isFinite(caps.maxSamples) ? Math.max(0, caps.maxSamples) : 0
     let formatSamples = maxSamples
+    let supportedList: number[] | null = null
     if (caps.isWebGL2 && typeof (gl as WebGL2RenderingContext).getInternalformatParameter === 'function') {
       try {
         const gl2 = gl as WebGL2RenderingContext
         const internalFormat = this.useHalfFloat ? gl2.RGBA16F : gl2.RGBA8
         const supported = gl2.getInternalformatParameter(gl2.RENDERBUFFER, internalFormat, gl2.SAMPLES)
         if (supported && typeof supported.length === 'number') {
-          let best = 0
+          const vals: number[] = []
           for (let i = 0; i < supported.length; i++) {
             const s = supported[i]
-            if (Number.isFinite(s) && s > best) best = s
+            if (Number.isFinite(s) && s >= 0 && !vals.includes(s)) vals.push(s)
+          }
+          let depthSupported: ArrayLike<number> | null = null
+          try {
+            depthSupported = gl2.getInternalformatParameter(
+              gl2.RENDERBUFFER,
+              gl2.DEPTH_COMPONENT24,
+              gl2.SAMPLES,
+            )
+          } catch {}
+          if (depthSupported && typeof depthSupported.length === 'number') {
+            const depthSet = new Set<number>()
+            for (let i = 0; i < depthSupported.length; i++) {
+              const s = depthSupported[i]
+              if (Number.isFinite(s) && s >= 0) depthSet.add(s)
+            }
+            supportedList = vals.filter((s) => depthSet.has(s))
+          } else {
+            supportedList = vals
+          }
+          let best = 0
+          for (let i = 0; i < supportedList.length; i++) {
+            if (supportedList[i] > best) best = supportedList[i]
           }
           formatSamples = best
         }
       } catch {}
     }
+    this.supportedSamples = supportedList
     this.maxFormatSamples = formatSamples
   }
 
@@ -774,8 +804,18 @@ export class PostFX {
     const type = this.useHalfFloat ? T.HalfFloatType : T.UnsignedByteType
     const caps = this.renderer.capabilities
     const maxSamples = Number.isFinite(caps.maxSamples) ? caps.maxSamples : 0
-    const samples =
-      !this.isSoftware && caps.isWebGL2 ? Math.min(4, Math.max(0, maxSamples), this.maxFormatSamples) : 0
+    const sampleCap = !this.isSoftware && caps.isWebGL2 ? Math.min(4, Math.max(0, maxSamples)) : 0
+    let samples = 0
+    if (sampleCap > 0) {
+      if (this.supportedSamples) {
+        for (let i = 0; i < this.supportedSamples.length; i++) {
+          const s = this.supportedSamples[i]
+          if (s <= sampleCap && s > samples) samples = s
+        }
+      } else {
+        samples = Math.min(sampleCap, this.maxFormatSamples)
+      }
+    }
 
     this.sceneTarget = new T.WebGLRenderTarget(w, h, {
       type,
@@ -802,7 +842,8 @@ export class PostFX {
         depthTexture,
         resolveDepthBuffer: true,
         resolveStencilBuffer: false,
-        samples,
+        // WEBGL_multisampled_render_to_texture rejects DEPTH_ATTACHMENT on framebufferTexture2DMultisampleEXT.
+        samples: this.hasMultisampledRtt ? 0 : samples,
       })
 
       const aw = Math.max(2, Math.floor(w * 0.5))

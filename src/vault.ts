@@ -53,6 +53,10 @@ const steel = metal(0x28323c, 0.36, 0.8),
   vaultGlass = glass(0x52c8ff, 0.3, 0.06, 1.9),
   lampGlow = lit(0xfff0cc, 2.1),
   vaultLamp = lit(0xe8f6ff, 2.2),
+  archivePanelMat = lit(0x52e2ff, 1.8),
+  bpLedGold = lit(0xffd25a, 1.7),
+  bpLedCyan = lit(0x4ee6ff, 1.7),
+  cmdDisplayMat = lit(0xff5a36, 1.7),
   exfilYellow = polymer(0xf2ba24, 0.42, 0.1)
 
 type VaultMaterials = {
@@ -999,7 +1003,7 @@ export function vault(
     const pz = -15.8
     box(intactStatic, darkWall, px, 1.45, pz, 1.5, 2.9, 1.35, 0.04)
     box(intactStatic, goldTrim, px, 2.94, pz, 1.58, 0.12, 1.42)
-    box(intactStatic, lit(0x52e2ff, 1.8), px, 1.6, pz + 0.69, 0.95, 1.6, 0.04)
+    box(intactStatic, archivePanelMat, px, 1.6, pz + 0.69, 0.95, 1.6, 0.04)
   }
 
   // PRIMARY OBJECTIVE A: Secret Blueprint Terminal with Rotating 3D Holographic Prototype Schematic!
@@ -1019,7 +1023,7 @@ export function vault(
     for (let r = 0; r < 6; r++) {
       box(
         bpGroup,
-        lit(r % 2 === 0 ? 0xffd25a : 0x4ee6ff, 1.7),
+        r % 2 === 0 ? bpLedGold : bpLedCyan,
         s * 0.84,
         0.5 + r * 0.26,
         0.46,
@@ -1113,7 +1117,7 @@ export function vault(
   // Suite Interior Cover
   intactWall(darkWall, -1.5, 4.16, -23.8, 3.7, 1.12, 1.15, true)
   box(intactStatic, goldTrim, -1.5, 4.74, -23.8, 3.85, 0.08, 1.25)
-  box(intactStatic, lit(0xff5a36, 1.7), -1.5, 5.55, -27.52, 5.2, 1.75, 0.08)
+  box(intactStatic, cmdDisplayMat, -1.5, 5.55, -27.52, 5.2, 1.75, 0.08)
   intactWall(darkConcrete, -6.5, 5.3, -22.4, 1.25, 3.4, 1.25, true)
   intactWall(darkConcrete, 4.5, 5.3, -22.4, 1.25, 3.4, 1.25, true)
 

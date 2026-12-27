@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { V, bake, group, mesh, random, shadow, surface, texture } from './art'
-import { SUN_DIRECTION } from './shaders'
+import { isSoftwareRenderMode, SUN_DIRECTION } from './shaders'
 import type { SectorId } from './sector'
 
 const SUN_POS = new V(-34, 30, 14)
@@ -367,6 +367,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       new T.SphereGeometry(180, 64, 32),
       new T.ShaderMaterial({
         side: T.BackSide,
+        depthTest: false,
         depthWrite: false,
         uniforms: {
           uSunDir: { value: SUN_DIR },
@@ -490,11 +491,27 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
         `,
       }),
     )
+    const caps = renderer.capabilities
+    const gl = renderer.getContext()
     const useHalfFloat =
-      renderer.capabilities.isWebGL2 &&
+      caps.isWebGL2 &&
       (!!renderer.extensions.get('EXT_color_buffer_float') ||
         !!renderer.extensions.get('EXT_color_buffer_half_float'))
-    const cubeRes = hiRes ? 1024 : 512
+    const skyHiRes = hiRes && !isSoftwareRenderMode()
+    const maxCube =
+      Number.isFinite(caps.maxCubemapSize) && caps.maxCubemapSize > 0 ? caps.maxCubemapSize : 1024
+    const clampedCube = Math.min(skyHiRes ? 1024 : 512, maxCube)
+    const cubeRes = Math.max(64, 1 << Math.floor(Math.log2(Math.max(64, clampedCube))))
+    const maxTex =
+      Number.isFinite(caps.maxTextureSize) && caps.maxTextureSize > 0 ? caps.maxTextureSize : 2048
+    let maxRb = maxTex
+    try {
+      const rb = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)
+      if (typeof rb === 'number' && Number.isFinite(rb) && rb > 0) maxRb = rb
+    } catch {}
+    const maxPmrem = Math.max(16, Math.floor(Math.min(maxTex, maxRb) / 4))
+    const pmremSize = Math.max(16, 1 << Math.floor(Math.log2(Math.min(256, maxPmrem))))
+
     const target = new T.WebGLCubeRenderTarget(cubeRes, {
       type: useHalfFloat ? T.HalfFloatType : T.UnsignedByteType,
       generateMipmaps: true,
@@ -509,8 +526,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     scene.background = target.texture
 
     const pmrem = new T.PMREMGenerator(renderer)
-    pmrem.compileCubemapShader()
-    const env = pmrem.fromCubemap(target.texture)
+    const env = pmrem.fromScene(dome, 0, 0.1, 220, { size: pmremSize })
     pmrem.dispose()
 
     scene.environment = env.texture

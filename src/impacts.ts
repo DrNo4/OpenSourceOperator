@@ -2674,6 +2674,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
   const tileGeos = {} as Record<WorldDecalTile, T.PlaneGeometry>
   for (const key of Object.keys(WORLD_TILE_INDEX) as WorldDecalTile[]) {
     const geo = new T.PlaneGeometry(1, 1)
+    geo.userData.shared = true
     const [ox, oy, sx, sy] = tileUvRect(key)
     const uvAttr = geo.attributes.uv as T.BufferAttribute
     for (let i = 0; i < uvAttr.count; i++) {

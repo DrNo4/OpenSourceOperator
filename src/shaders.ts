@@ -57,9 +57,9 @@ float osoFbm3(vec3 p) {
  * directly into Three.js MeshStandardMaterial!
  */
 export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: WorldSurfaceStyle) {
-  if (_softwareRenderMode) return
-  mat.customProgramCacheKey = () => `oso-world-surface-v1-${style}`
+  mat.customProgramCacheKey = () => (_softwareRenderMode ? '' : `oso-world-surface-v1-${style}`)
   mat.onBeforeCompile = (shader) => {
+    if (_softwareRenderMode) return
     shader.uniforms.uSunDir = { value: SUN_DIRECTION }
 
     shader.vertexShader = shader.vertexShader
@@ -232,9 +232,9 @@ export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: 
  * like flat untextured plastic!
  */
 export function enhanceBatchMaterial(mat: T.MeshStandardMaterial, kind: BatchMaterialKind) {
-  if (_softwareRenderMode) return
-  mat.customProgramCacheKey = () => `oso-batch-pbr-v1-${kind}`
+  mat.customProgramCacheKey = () => (_softwareRenderMode ? '' : `oso-batch-pbr-v1-${kind}`)
   mat.onBeforeCompile = (shader) => {
+    if (_softwareRenderMode) return
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',

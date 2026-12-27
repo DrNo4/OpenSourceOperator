@@ -615,7 +615,11 @@ export class AirstrikeController {
   private spawnShockwave(pos: Vec, maxRadius: number, maxAge: number, mega: boolean) {
     let slot = this.shockwaves[0]
     for (const s of this.shockwaves) {
-      if (!s.active || s.age / s.maxAge > slot.age / slot.maxAge) slot = s
+      if (!s.active) {
+        slot = s
+        break
+      }
+      if (s.age / s.maxAge > slot.age / slot.maxAge) slot = s
     }
     slot.active = true
     slot.age = 0
@@ -644,7 +648,11 @@ export class AirstrikeController {
   ) {
     let slot = this.fireballs[0]
     for (const s of this.fireballs) {
-      if (!s.active || s.age / s.maxAge > slot.age / slot.maxAge) slot = s
+      if (!s.active) {
+        slot = s
+        break
+      }
+      if (s.age / s.maxAge > slot.age / slot.maxAge) slot = s
     }
     slot.active = true
     slot.age = 0
@@ -1063,11 +1071,13 @@ export class AirstrikeController {
     }
     for (const sw of this.shockwaves) {
       sw.active = false
+      sw.age = 0
       sw.dome.visible = false
       sw.ring.visible = false
     }
     for (const fb of this.fireballs) {
       fb.active = false
+      fb.age = 0
       fb.mesh.visible = false
     }
   }

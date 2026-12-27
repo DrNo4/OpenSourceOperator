@@ -237,6 +237,7 @@ export class Ragdoll {
   private headThudCd = 0
   private limbThudCd = 0
   private settleAccum = 0
+  private quietAccum = 0
   private sleepBlend = 0
   private groundAbsorb = 0
   private muscleTone = 0
@@ -1030,6 +1031,7 @@ export class Ragdoll {
   private wakeForImpact() {
     this.settled = false
     this.settleAccum = 0
+    this.quietAccum = 0
     this.sleepBlend = 0
     this.groundAbsorb = 0
     this.sleepSynced = false
@@ -1519,7 +1521,7 @@ export class Ragdoll {
     let pLinSq = 0
     let maxLinSq = 0
     let maxAngSq = 0
-    const checkSleepVel = this.settled && this.sleepBlend < 1 && this.age > 0.55
+    const checkSleepVel = this.settled && this.age > 0.55
 
     const reuseSnapshot = useCache && this.postStepCached
     for (const bone of this.bones.values()) {
@@ -1541,8 +1543,13 @@ export class Ragdoll {
         const av = bone.curAngvel
         const lsq = lv.x * lv.x + lv.y * lv.y + lv.z * lv.z
         const asq = av.x * av.x + av.y * av.y + av.z * av.z
-        if (lsq > maxLinSq) maxLinSq = lsq
-        if (asq > maxAngSq) maxAngSq = asq
+        if (!Number.isFinite(lsq + asq)) {
+          maxLinSq = Infinity
+          maxAngSq = Infinity
+        } else {
+          if (lsq > maxLinSq) maxLinSq = lsq
+          if (asq > maxAngSq) maxAngSq = asq
+        }
       }
     }
 
@@ -1656,9 +1663,9 @@ export class Ragdoll {
           const invSin = 1 / eSin
           // World-space unit normal pointing OUT of the allowed cone/twist bound
           _errWorld.set(_errQuat.x * invSin, _errQuat.y * invSin, _errQuat.z * invSin).applyQuaternion(_pQuat)
-          // Kill ONLY outward relative angular velocity (perfect inelastic stop, zero bounce/jitter!)
+          // Kill ONLY post-damping outward relative angular velocity (inelastic stop without reversing spin!)
           const outVel = _relAngVel.dot(_errWorld)
-          const cancelOut = outVel > 0 ? outVel * 0.92 : 0
+          const cancelOut = outVel > 0 ? outVel * (1 - dampFactor) * 0.92 * (1 - this.sleepBlend) : 0
           // Small 0.035 rad (~2 deg) Baumgarte slop eliminates floor-contact vs joint-limit fighting;
           // fade active spring out as sleepBlend -> 1 so resting limbs never fight floor contacts & block Rapier sleep.
           const penSlop = Math.max(0, eAng - 0.035)
@@ -1773,6 +1780,7 @@ export class Ragdoll {
         // If knocked hard by a rolling barrel/crate/falling comrade, immediately wake damping!
         if (cLinSq > 2.2) {
           this.settled = false
+          this.quietAccum = 0
           this.sleepBlend = 0
           this.groundAbsorb = 0
           if (this.lastLinExtra !== 0 || this.lastAngExtra !== 0) {
@@ -1787,8 +1795,22 @@ export class Ragdoll {
       }
 
       // Smooth anti-twitch sleep-assist damping once settled so corpses rest dead-still without floor micro-jitter
-      if (checkSleepVel && this.settled && maxLinSq < 0.45 && maxAngSq < 2.4) {
+      if (checkSleepVel && this.settled && this.sleepBlend < 1 && maxLinSq < 0.45 && maxAngSq < 2.4) {
         this.sleepBlend = Math.min(1, this.sleepBlend + worldDt * 2.8)
+      }
+
+      // Dead-still convergence hysteresis: prevents 1-tick PGS forearm micro-blips from resetting Rapier's 120-tick sleep timer forever
+      const checkQuietSleep =
+        checkSleepVel &&
+        this.settled &&
+        this.sleepBlend >= 1 &&
+        this.groundAbsorb >= 1 &&
+        this.muscleTone === 0 &&
+        this.spasmTimer === 0
+      if (checkQuietSleep && maxLinSq < 0.01 && maxAngSq < 0.5625 && cLinSq < 0.0025 && cAngSq < 0.09) {
+        this.quietAccum += worldDt
+      } else {
+        this.quietAccum = Math.max(0, this.quietAccum - worldDt * 2)
       }
 
       if (this.groundAbsorb > 0.01 || this.sleepBlend > 0.01) {
@@ -1929,7 +1951,28 @@ export class Ragdoll {
           bone.preStepVel.set(0, 0, 0)
         }
       }
+      this.quietAccum = 0
       this.postStepCached = false
+    } else if (
+      this.quietAccum >= 1.5 &&
+      this.settled &&
+      this.sleepBlend >= 1 &&
+      this.groundAbsorb >= 1 &&
+      this.muscleTone === 0 &&
+      this.spasmTimer === 0
+    ) {
+      for (const bone of this.bones.values()) {
+        bone.curLinvel.x = bone.curLinvel.y = bone.curLinvel.z = 0
+        bone.curAngvel.x = bone.curAngvel.y = bone.curAngvel.z = 0
+        bone.preStepVel.set(0, 0, 0)
+        if (!bone.sleeping) {
+          bone.body.setLinvel(bone.curLinvel, false)
+          bone.body.setAngvel(bone.curAngvel, false)
+          bone.body.sleep()
+          bone.sleeping = true
+        }
+      }
+      this.quietAccum = 0
     }
 
     return 0
