@@ -128,7 +128,7 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await expect(page.locator('#rush i')).not.toHaveAttribute('style', 'width:100%')
   await snapshot('third-reaper')
 
-  // Esc Menu: verify Super Soldier tuning controls, corpse duration KEEP mode, class select, add bot, reset
+  // Esc Menu: verify Super Soldier tuning controls, multi-minute & Always corpse duration steps, class select, add bot, reset
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
   await expect(page.locator('#bulletTimeScale')).toBeVisible()
@@ -136,9 +136,17 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await expect(page.locator('#gore')).toBeVisible()
   await expect(page.locator('#corpseDuration')).toBeVisible()
   await expect(page.locator('#corpseDurationOut')).toHaveText('7.5s')
-  await page.locator('#corpseDuration').fill('30')
-  await page.locator('#corpseDuration').dispatchEvent('input')
-  await expect(page.locator('#corpseDurationOut')).toHaveText('KEEP')
+  for (const [stepIdx, label] of [
+    ['4', '1 min'],
+    ['5', '3 min'],
+    ['6', '5 min'],
+    ['7', '15 min'],
+    ['8', 'Always'],
+  ] as const) {
+    await page.locator('#corpseDuration').fill(stepIdx)
+    await page.locator('#corpseDuration').dispatchEvent('input')
+    await expect(page.locator('#corpseDurationOut')).toHaveText(label)
+  }
   await page.locator('#defaults').click()
   await expect(page.locator('#corpseDurationOut')).toHaveText('7.5s')
   await page.locator('#archetype').selectOption('vanguard')

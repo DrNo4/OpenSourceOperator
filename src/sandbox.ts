@@ -72,13 +72,38 @@ import {
 
 export type VitalOverlayMode = 'bt' | 'always' | 'off'
 
+export const CORPSE_DURATION_STEPS = [4, 7.5, 15, 30, 60, 180, 300, 900, Infinity] as const
+
+export function formatCorpseDuration(seconds: number): string {
+  if (!Number.isFinite(seconds)) return 'Always'
+  if (seconds >= 60) {
+    const mins = seconds / 60
+    return Number.isInteger(mins) ? `${mins} min` : `${mins.toFixed(1)} min`
+  }
+  return `${seconds}s`
+}
+
+export function corpseDurationStepIndex(seconds: number): number {
+  if (!Number.isFinite(seconds)) return CORPSE_DURATION_STEPS.length - 1
+  let bestIdx = 0
+  let bestDiff = Infinity
+  for (let i = 0; i < CORPSE_DURATION_STEPS.length - 1; i++) {
+    const diff = Math.abs(CORPSE_DURATION_STEPS[i] - seconds)
+    if (diff < bestDiff) {
+      bestDiff = diff
+      bestIdx = i
+    }
+  }
+  return bestIdx
+}
+
 export const defaults = {
   archetype: 'vanguard' as ArchetypeId,
   squad: 'mixed' as SquadPreset,
   bulletTimeScale: 0.22,
   vitalGrace: 1,
   gore: 1.3,
-  corpseDuration: 7.5, // >= 30 = keep ragdolls indefinitely
+  corpseDuration: 7.5, // seconds; Infinity = always keep ragdolls
   vitalOverlay: 'bt' as VitalOverlayMode,
   speed: 5.4,
   sensitivity: 1,
@@ -99,7 +124,7 @@ export const defaults = {
 
 export const step = 1 / 60
 const RESPAWN_DELAY = 7.5
-const MAX_CORPSES = 24
+const MAX_CORPSES = 32
 const up = new V(0, 1, 0)
 const spawn = new V(0, 0.93, 14.3)
 const vec = (p: R.Vector) => new V(p.x, p.y, p.z)
@@ -1896,6 +1921,7 @@ export class Sandbox {
       hitPartObj?: T.Object3D
       cqbShotgun?: boolean
       extraPoints?: { point: Vec; normal: Vec }[]
+      skipCorpseImpulse?: boolean
     },
   ) {
     const goreIntensity = opts.gorePower * this.archetype.goreScale * this.settings.gore
@@ -1930,7 +1956,9 @@ export class Sandbox {
 
     // Post-mortem gore & live ragdoll physics interaction when shooting or cleaving a fallen corpse!
     if (!target.anatomy.alive) {
-      target.ragdoll?.applyHitImpulse(zone, point, dir, opts.impulse, impactStyle)
+      if (!opts.skipCorpseImpulse) {
+        target.ragdoll?.applyHitImpulse(zone, point, dir, opts.impulse, impactStyle, opts.hitSubPart)
+      }
       if (thermal)
         this.gore.thermalSpray(point, dir, goreIntensity * 0.85, false, gibScale, opts.slashTangent)
       else
@@ -2063,7 +2091,7 @@ export class Sandbox {
       b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.58)
       b.anatomy.staggerDir.copy(dir).setY(0).normalize()
       b.anatomy.headSnap.set(-0.75, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.35)
-      b.velocity.addScaledVector(dir, opts.impulse * 0.8)
+      b.velocity.addScaledVector(dir, Math.min(2.4, opts.impulse * 0.42))
       b.fire = Math.max(b.fire, 0.6)
       if (b.anatomy.helmetHp === 0) this.popHeadgear(b, dir)
       if (melt) {
@@ -2125,7 +2153,7 @@ export class Sandbox {
       b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.48)
       b.anatomy.staggerDir.copy(dir).setY(0).normalize()
       b.anatomy.headSnap.set(0.35, 0, 0)
-      b.velocity.addScaledVector(dir, opts.impulse * 0.9)
+      b.velocity.addScaledVector(dir, Math.min(2.6, opts.impulse * 0.45))
       b.fire = Math.max(b.fire, 0.45)
       b.ai.laserTime = 0
       b.ai.needsCover = true
@@ -2346,7 +2374,17 @@ export class Sandbox {
       }
 
       // Spawn articulated Rapier3D physics ragdoll from the soldier's exact intact anatomy, live pose, and true momentum!
-      this._deathVel.set(b.loc.velX + b.velocity.x, b.velocity.y, b.loc.velZ + b.velocity.z)
+      // Carry 100% of true locomotion velocity (so sprinting soldiers tumble forward naturally), while capping
+      // residual non-vital stagger knockback so pre-kill hits don't stack artificial blow-back on top of death momentum!
+      const stagVx = b.velocity.x * 0.22
+      const stagVz = b.velocity.z * 0.22
+      const stagLen = Math.hypot(stagVx, stagVz)
+      const stagScale = stagLen > 0.75 ? 0.75 / stagLen : 1
+      this._deathVel.set(
+        b.loc.velX + stagVx * stagScale,
+        Math.min(0, b.velocity.y),
+        b.loc.velZ + stagVz * stagScale,
+      )
       b.ragdoll?.destroy()
       b.ragdoll = new Ragdoll(this.world, b.model, b.anatomy, {
         zone,
@@ -2362,6 +2400,7 @@ export class Sandbox {
         stridePhase: b.loc.stridePhase,
         moveSpeed: b.loc.speed,
         headgearOn: b.anatomy.headgearOn,
+        floorY: b.body.translation().y - 0.99,
       })
       b.ragdoll.getCenter(b.corpsePos)
       const heavyKill = headDestroyed || opts.chestRupture || plateBrokenOnKill || opts.impulse >= 7
@@ -2412,7 +2451,7 @@ export class Sandbox {
     b.anatomy.staggerDir.copy(dir).setY(0).normalize()
     b.anatomy.clotFlash = 0.65
     b.anatomy.clotCount++
-    b.velocity.addScaledVector(dir, opts.impulse * 0.75)
+    b.velocity.addScaledVector(dir, Math.min(2.4, opts.impulse * 0.42))
 
     // Brief stagger interrupts enemy aim timer slightly
     b.fire = Math.max(b.fire, 0.32 * opts.stagger * this.archetype.staggerMult)
@@ -2993,6 +3032,7 @@ export class Sandbox {
     const dismemberRange = gun.dismemberRange ?? 8.5
     const limbOrder: readonly LimbZone[] = ['armR', 'armL', 'legR', 'legL']
     for (const [bot, zones] of shotgunHits) {
+      const wasAliveAtShot = bot.anatomy.alive
       let botMinDist = Infinity
       for (const rec of zones.values()) if (rec.minDist < botMinDist) botMinDist = rec.minDist
       const rangeMul =
@@ -3011,7 +3051,7 @@ export class Sandbox {
           chestRupture: false,
           armorPen: gun.armorPen,
           stagger: gun.stagger,
-          impulse: gun.impulse * Math.min(1.45, 0.35 + rec.count * 0.28) * rangeMul,
+          impulse: gun.impulse * Math.min(1.05, 0.32 + rec.count * 0.2) * rangeMul,
           gorePower: gun.gorePower * Math.min(1.35, 0.48 + rec.count * 0.22) * rangeMul,
           gibScale: limbCanSever ? gun.gibScale * Math.min(1.2, 0.55 + rec.count * 0.25) : 0.2,
           exitSplatter: limbClose && rec.count >= 2,
@@ -3051,7 +3091,7 @@ export class Sandbox {
           armorPen,
           plateDamage: Math.max(8, Math.min(72, Math.round(24 * chestCount * rangeMul))),
           stagger: gun.stagger,
-          impulse: gun.impulse * Math.min(1.6, 0.45 + chestCount * 0.26) * rangeMul,
+          impulse: gun.impulse * Math.min(1.08, 0.36 + chestCount * 0.16) * rangeMul,
           gorePower: gun.gorePower * (rupture ? 1.2 : 0.72),
           gibScale: rupture ? gun.gibScale : 0.22,
           exitSplatter: rupture || (zone === 'vitals' && primary.minDist <= 10),
@@ -3070,6 +3110,7 @@ export class Sandbox {
         const headPop =
           (headRec.count >= 2 && headRec.minDist <= dismemberRange + 0.5) ||
           (headRec.count >= 3 && headRec.minDist <= 11.5)
+        const alreadyKilledThisBlast = wasAliveAtShot && !bot.anatomy.alive
         this.applyAnatomicalHit(bot, 'head', headRec.point, headRec.dir, headRec.normal, headRec.localPoint, {
           limbDamage: gun.limbDamage * headRec.count * rangeMul,
           limbDismember: 'none',
@@ -3077,7 +3118,7 @@ export class Sandbox {
           chestRupture: false,
           armorPen: headPop ? 1.35 : headRec.minDist <= dismemberRange ? 1.05 : gun.armorPen,
           stagger: gun.stagger,
-          impulse: gun.impulse * Math.min(1.5, 0.4 + headRec.count * 0.3) * rangeMul,
+          impulse: gun.impulse * Math.min(1.05, 0.35 + headRec.count * 0.2) * rangeMul,
           gorePower: gun.gorePower * (headPop ? 1.15 : 0.65),
           gibScale: headPop ? gun.gibScale : 0.2,
           exitSplatter: headPop || headRec.minDist <= 10,
@@ -3087,6 +3128,7 @@ export class Sandbox {
           hitPartObj: headRec.partObj,
           cqbShotgun: headRec.minDist <= dismemberRange && headRec.count >= 2,
           extraPoints: headRec.extraPoints,
+          skipCorpseImpulse: alreadyKilledThisBlast,
         })
       }
     }
@@ -4127,7 +4169,7 @@ export class Sandbox {
       const c = this.corpses[i]
       this.updateCorpsePhysics(c, dt)
       c.age += dt
-      if (this.settings.corpseDuration < 30 && c.age >= this.settings.corpseDuration) {
+      if (Number.isFinite(this.settings.corpseDuration) && c.age >= this.settings.corpseDuration) {
         this.corpses.splice(i, 1)
         this.removeCorpse(c)
       }
@@ -4203,7 +4245,7 @@ export class Sandbox {
       b.dead = Math.min(b.dead - dt, Math.max(0, respawnTarget - b.corpseAge))
       if (b.dead <= 0 && this.settings.respawn && b.home.distanceTo(this.eye) > 2) {
         const keepCorpse =
-          this.settings.corpseDuration >= 30 || b.corpseAge + 0.05 < this.settings.corpseDuration
+          !Number.isFinite(this.settings.corpseDuration) || b.corpseAge + 0.05 < this.settings.corpseDuration
         if (keepCorpse) this.detachCorpse(b)
         this.revive(b)
         return true
