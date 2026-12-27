@@ -254,6 +254,32 @@ function orientSurfaceQuat(normal: Vec, outQuat: T.Quaternion, tangent?: Vec | n
   outQuat.setFromRotationMatrix(_bMat)
 }
 
+function markPrefixDirty(attr: T.BufferAttribute | T.InstancedBufferAttribute | null, count: number) {
+  if (!attr || count <= 0) return
+  attr.clearUpdateRanges()
+  attr.addUpdateRange(0, count * attr.itemSize)
+  attr.needsUpdate = true
+}
+
+function markRangeDirty(
+  attr: T.BufferAttribute | T.InstancedBufferAttribute | null,
+  minIdx: number,
+  maxIdx: number,
+  activeCount: number,
+  maxRanges = 32,
+) {
+  if (!attr || activeCount <= 0 || maxIdx < minIdx) return
+  const endIdx = Math.min(maxIdx, activeCount - 1)
+  if (endIdx < minIdx) return
+  if (attr.updateRanges.length >= maxRanges) {
+    attr.clearUpdateRanges()
+    attr.addUpdateRange(0, activeCount * attr.itemSize)
+  } else {
+    attr.addUpdateRange(minIdx * attr.itemSize, (endIdx - minIdx + 1) * attr.itemSize)
+  }
+  attr.needsUpdate = true
+}
+
 export class Effects {
   audio = new AudioFX()
   lastDecalTile: WorldDecalTile | null = null
@@ -322,7 +348,11 @@ export class Effects {
     this.particleMesh.frustumCulled = false
     this.particleMesh.count = 0
     this.particleMesh.visible = false
-    this.particleMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_PARTICLES * 3), 3)
+    this.particleMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.particleMesh.instanceColor = new T.InstancedBufferAttribute(
+      new Float32Array(MAX_PARTICLES * 3),
+      3,
+    ).setUsage(T.DynamicDrawUsage)
 
     // Metallic brass / shotgun-hull PBR casings
     this.casingMesh = new T.InstancedMesh(
@@ -340,7 +370,11 @@ export class Effects {
     this.casingMesh.frustumCulled = false
     this.casingMesh.count = 0
     this.casingMesh.visible = false
-    this.casingMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_CASINGS * 3), 3)
+    this.casingMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.casingMesh.instanceColor = new T.InstancedBufferAttribute(
+      new Float32Array(MAX_CASINGS * 3),
+      3,
+    ).setUsage(T.DynamicDrawUsage)
 
     // Pooled physical impact rubble / steel chips / glass shards / sand clods (1 draw call, 0 scene.children growth!)
     this.debrisMesh = new T.InstancedMesh(
@@ -358,7 +392,11 @@ export class Effects {
     this.debrisMesh.frustumCulled = false
     this.debrisMesh.count = 0
     this.debrisMesh.visible = false
-    this.debrisMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_DEBRIS * 3), 3)
+    this.debrisMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.debrisMesh.instanceColor = new T.InstancedBufferAttribute(
+      new Float32Array(MAX_DEBRIS * 3),
+      3,
+    ).setUsage(T.DynamicDrawUsage)
 
     // Pooled heavy wreckage slabs (torn crate panels, curved drum steel, broken concrete blocks)
     this.slabMesh = new T.InstancedMesh(
@@ -376,7 +414,11 @@ export class Effects {
     this.slabMesh.frustumCulled = false
     this.slabMesh.count = 0
     this.slabMesh.visible = false
-    this.slabMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_SLABS * 3), 3)
+    this.slabMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.slabMesh.instanceColor = new T.InstancedBufferAttribute(
+      new Float32Array(MAX_SLABS * 3),
+      3,
+    ).setUsage(T.DynamicDrawUsage)
 
     // Pooled sparkling translucent glass shards for shattered observation panes & lamps
     this.glassShardMesh = new T.InstancedMesh(
@@ -398,25 +440,30 @@ export class Effects {
     this.glassShardMesh.frustumCulled = false
     this.glassShardMesh.count = 0
     this.glassShardMesh.visible = false
+    this.glassShardMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
     this.glassShardMesh.instanceColor = new T.InstancedBufferAttribute(
       new Float32Array(MAX_GLASS_SHARDS * 3),
       3,
-    )
+    ).setUsage(T.DynamicDrawUsage)
 
     // Pooled volumetric alpha-faded smoke & desert dust clouds (1 draw call, 0 scene.children growth!)
-    this.smokeAlphaAttr = new T.InstancedBufferAttribute(this.smokeAlphas, 1)
+    this.smokeAlphaAttr = new T.InstancedBufferAttribute(this.smokeAlphas, 1).setUsage(T.DynamicDrawUsage)
     this.smokeGeo.setAttribute('aAlpha', this.smokeAlphaAttr)
     this.smokeMesh = new T.InstancedMesh(this.smokeGeo, createSmokeMaterial(), MAX_SMOKE)
     this.smokeMesh.castShadow = this.smokeMesh.receiveShadow = false
     this.smokeMesh.frustumCulled = false
     this.smokeMesh.count = 0
     this.smokeMesh.visible = false
-    this.smokeMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_SMOKE * 3), 3)
+    this.smokeMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.smokeMesh.instanceColor = new T.InstancedBufferAttribute(
+      new Float32Array(MAX_SMOKE * 3),
+      3,
+    ).setUsage(T.DynamicDrawUsage)
     this.smokeMesh.renderOrder = 4
 
     // Pooled 16-tile PBR + cooling HDR glow persistent world impact decals (1 draw call, 0 scene.children growth!)
-    this.decalTileAttr = new T.InstancedBufferAttribute(this.decalTiles, 4)
-    this.decalGlowAttr = new T.InstancedBufferAttribute(this.decalGlows, 4)
+    this.decalTileAttr = new T.InstancedBufferAttribute(this.decalTiles, 4).setUsage(T.DynamicDrawUsage)
+    this.decalGlowAttr = new T.InstancedBufferAttribute(this.decalGlows, 4).setUsage(T.DynamicDrawUsage)
     this.decalGeo.setAttribute('aTile', this.decalTileAttr)
     this.decalGeo.setAttribute('aGlow', this.decalGlowAttr)
     for (let i = 0; i < MAX_DECALS; i++) {
@@ -439,7 +486,11 @@ export class Effects {
     this.decalMesh.frustumCulled = false
     this.decalMesh.count = 0
     this.decalMesh.visible = false
-    this.decalMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_DECALS * 3), 3)
+    this.decalMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.decalMesh.instanceColor = new T.InstancedBufferAttribute(
+      new Float32Array(MAX_DECALS * 3),
+      3,
+    ).setUsage(T.DynamicDrawUsage)
 
     scene.add(
       this.particleMesh,
@@ -551,6 +602,8 @@ export class Effects {
 
   /** Spawn tumbling 3D surface debris (concrete rubble, metal paint flakes, glass shards, sand pebbles) */
   spawnDebris(pos: Vec, normal: Vec, color: number, count: number, speed = 4.5, scale = 1) {
+    let minIdx = MAX_DEBRIS
+    let maxIdx = -1
     for (let i = 0; i < count; i++) {
       let idx: number
       if (this.debrisCount < MAX_DEBRIS) {
@@ -597,10 +650,12 @@ export class Effects {
       this.debrisMesh.setMatrixAt(idx, _dummy.matrix)
       _color.setHex(color).multiplyScalar(0.85 + Math.random() * 0.3)
       this.debrisMesh.setColorAt(idx, _color)
+      if (idx < minIdx) minIdx = idx
+      if (idx > maxIdx) maxIdx = idx
     }
     if (count > 0) {
-      this.debrisMesh.instanceMatrix.needsUpdate = true
-      this.debrisMesh.instanceColor!.needsUpdate = true
+      markRangeDirty(this.debrisMesh.instanceMatrix, minIdx, maxIdx, this.debrisCount)
+      markRangeDirty(this.debrisMesh.instanceColor, minIdx, maxIdx, this.debrisCount)
       this.debrisMesh.count = this.debrisCount
       this.debrisMesh.visible = true
     }
@@ -616,6 +671,8 @@ export class Effects {
     scale = 1,
     spread = 0.95,
   ) {
+    let minIdx = MAX_SLABS
+    let maxIdx = -1
     for (let i = 0; i < count; i++) {
       let idx: number
       if (this.slabCount < MAX_SLABS) {
@@ -669,10 +726,12 @@ export class Effects {
       const colHex = colors[i % colors.length]
       _color.setHex(colHex).multiplyScalar(0.88 + Math.random() * 0.24)
       this.slabMesh.setColorAt(idx, _color)
+      if (idx < minIdx) minIdx = idx
+      if (idx > maxIdx) maxIdx = idx
     }
     if (count > 0) {
-      this.slabMesh.instanceMatrix.needsUpdate = true
-      this.slabMesh.instanceColor!.needsUpdate = true
+      markRangeDirty(this.slabMesh.instanceMatrix, minIdx, maxIdx, this.slabCount)
+      markRangeDirty(this.slabMesh.instanceColor, minIdx, maxIdx, this.slabCount)
       this.slabMesh.count = this.slabCount
       this.slabMesh.visible = true
     }
@@ -680,6 +739,8 @@ export class Effects {
 
   /** Spawn glittering tumbling translucent glass shards (shattered bunker observation windows & popped lamps) */
   spawnGlassShards(pos: Vec, dir: Vec, count: number, speed = 4.6, scale = 1) {
+    let minIdx = MAX_GLASS_SHARDS
+    let maxIdx = -1
     for (let i = 0; i < count; i++) {
       let idx: number
       if (this.glassShardCount < MAX_GLASS_SHARDS) {
@@ -728,10 +789,12 @@ export class Effects {
       this.glassShardMesh.setMatrixAt(idx, _dummy.matrix)
       _color.setHex(i % 3 === 0 ? 0xeefaff : 0xaad8ec)
       this.glassShardMesh.setColorAt(idx, _color)
+      if (idx < minIdx) minIdx = idx
+      if (idx > maxIdx) maxIdx = idx
     }
     if (count > 0) {
-      this.glassShardMesh.instanceMatrix.needsUpdate = true
-      this.glassShardMesh.instanceColor!.needsUpdate = true
+      markRangeDirty(this.glassShardMesh.instanceMatrix, minIdx, maxIdx, this.glassShardCount)
+      markRangeDirty(this.glassShardMesh.instanceColor, minIdx, maxIdx, this.glassShardCount)
       this.glassShardMesh.count = this.glassShardCount
       this.glassShardMesh.visible = true
     }
@@ -1018,9 +1081,9 @@ export class Effects {
     _dummy.scale.setScalar(s.size)
     _dummy.updateMatrix()
     this.smokeMesh.setMatrixAt(idx, _dummy.matrix)
-    this.smokeMesh.instanceColor!.needsUpdate = true
-    this.smokeAlphaAttr.needsUpdate = true
-    this.smokeMesh.instanceMatrix.needsUpdate = true
+    markRangeDirty(this.smokeMesh.instanceColor, idx, idx, this.smokeCount)
+    markRangeDirty(this.smokeAlphaAttr, idx, idx, this.smokeCount)
+    markRangeDirty(this.smokeMesh.instanceMatrix, idx, idx, this.smokeCount)
     this.smokeMesh.count = this.smokeCount
     this.smokeMesh.visible = true
   }
@@ -1088,10 +1151,10 @@ export class Effects {
       this.decalGlows[tOff + 3] = 0
     }
 
-    this.decalMesh.instanceMatrix.needsUpdate = true
-    this.decalMesh.instanceColor!.needsUpdate = true
-    this.decalTileAttr.needsUpdate = true
-    this.decalGlowAttr.needsUpdate = true
+    markRangeDirty(this.decalMesh.instanceMatrix, idx, idx, this.decalCount, 64)
+    markRangeDirty(this.decalMesh.instanceColor, idx, idx, this.decalCount, 64)
+    markRangeDirty(this.decalTileAttr, idx, idx, this.decalCount, 64)
+    markRangeDirty(this.decalGlowAttr, idx, idx, this.decalCount, 64)
     this.decalMesh.count = this.decalCount
     this.decalMesh.visible = true
     this.lastDecalTile = opts.tile
@@ -1603,7 +1666,7 @@ export class Effects {
     this.particles[idx].ttl = ttl
     _color.setHex(color).multiplyScalar(hdrBoost)
     this.particleMesh.setColorAt(idx, _color)
-    this.particleMesh.instanceColor!.needsUpdate = true
+    markRangeDirty(this.particleMesh.instanceColor, idx, idx, this.particleCount)
     this.particleMesh.count = this.particleCount
     this.particleMesh.visible = true
     return idx
@@ -1623,10 +1686,12 @@ export class Effects {
     _dummy.updateMatrix()
     p.quat.copy(_dummy.quaternion)
     this.particleMesh.setMatrixAt(idx, _dummy.matrix)
-    this.particleMesh.instanceMatrix.needsUpdate = true
+    markRangeDirty(this.particleMesh.instanceMatrix, idx, idx, this.particleCount)
   }
 
   burst(pos: Vec, color: number, n = 12, speed = 4) {
+    let minIdx = MAX_PARTICLES
+    let maxIdx = -1
     for (let i = 0; i < n; i++) {
       const bright = i % 3 === 0
       const idx = this.allocParticle(
@@ -1648,11 +1713,15 @@ export class Effects {
       _dummy.updateMatrix()
       p.quat.copy(_dummy.quaternion)
       this.particleMesh.setMatrixAt(idx, _dummy.matrix)
+      if (idx < minIdx) minIdx = idx
+      if (idx > maxIdx) maxIdx = idx
     }
-    if (n > 0) this.particleMesh.instanceMatrix.needsUpdate = true
+    if (n > 0) markRangeDirty(this.particleMesh.instanceMatrix, minIdx, maxIdx, this.particleCount)
   }
 
   armorSpall(pos: Vec, normal: Vec, count = 16, shatter = false) {
+    let minIdx = MAX_PARTICLES
+    let maxIdx = -1
     for (let i = 0; i < count; i++) {
       const spark = i % 3 !== 0
       const color = spark ? (i % 2 ? 0xffe8a8 : 0xff9b38) : shatter ? 0x454d54 : 0x9aa2a6
@@ -1676,8 +1745,10 @@ export class Effects {
       _dummy.updateMatrix()
       p.quat.copy(_dummy.quaternion)
       this.particleMesh.setMatrixAt(idx, _dummy.matrix)
+      if (idx < minIdx) minIdx = idx
+      if (idx > maxIdx) maxIdx = idx
     }
-    if (count > 0) this.particleMesh.instanceMatrix.needsUpdate = true
+    if (count > 0) markRangeDirty(this.particleMesh.instanceMatrix, minIdx, maxIdx, this.particleCount)
   }
 
   soldierShot(role: string, pos?: Vec) {
@@ -1884,15 +1955,15 @@ export class Effects {
     this.audio.casingClink(kind, pos, surface)
   }
 
-  updateSaberLight(active: boolean, pos: Vec, intensity: number, flare = 0) {
-    if (!active || intensity <= 0.01) {
+  updateSaberLight(active: boolean, pos?: Vec, intensity = 1.6, color = 0x38e4ff, distance = 4.6) {
+    if (!active || !pos || intensity <= 0.01) {
       this.saberWorldLight.intensity = 0
       return
     }
     this.saberWorldLight.position.copy(pos)
     this.saberWorldLight.intensity = intensity
-    this.saberWorldLight.distance = 5.6 + flare * 3.8
-    this.saberWorldLight.color.setHex(flare > 0.55 ? 0x8efaff : 0x36e4ff)
+    this.saberWorldLight.distance = distance
+    this.saberWorldLight.color.setHex(color)
   }
 
   saberIgnite(pos?: Vec) {
@@ -2078,6 +2149,8 @@ export class Effects {
     const isGlass = surface === 'glass'
     const col = isMetal ? 0xd8fff0 : isGlass ? 0xe0f8ff : surface === 'sand' ? 0xdcb484 : 0xd6cfc2
     const n = isMetal ? 8 : 5
+    let minIdx = MAX_PARTICLES
+    let maxIdx = -1
     for (let i = 0; i < n; i++) {
       const idx = this.allocParticle(
         i % 2 === 0 ? 0xffffff : col,
@@ -2101,8 +2174,10 @@ export class Effects {
       _dummy.updateMatrix()
       p.quat.copy(_dummy.quaternion)
       this.particleMesh.setMatrixAt(idx, _dummy.matrix)
+      if (idx < minIdx) minIdx = idx
+      if (idx > maxIdx) maxIdx = idx
     }
-    this.particleMesh.instanceMatrix.needsUpdate = true
+    markRangeDirty(this.particleMesh.instanceMatrix, minIdx, maxIdx, this.particleCount)
     this.smoke(
       pos.clone().addScaledVector(dir, 0.05),
       dir
@@ -2167,8 +2242,8 @@ export class Effects {
       kind === 'shotgun' ? 0xc82420 : kind === 'heavy' ? 0xf2c858 : kind === 'pistol' ? 0xf0e0a8 : 0xe6be50,
     )
     this.casingMesh.setColorAt(idx, _color)
-    this.casingMesh.instanceMatrix.needsUpdate = true
-    this.casingMesh.instanceColor!.needsUpdate = true
+    markRangeDirty(this.casingMesh.instanceMatrix, idx, idx, this.casingCount)
+    markRangeDirty(this.casingMesh.instanceColor, idx, idx, this.casingCount)
     this.casingMesh.count = this.casingCount
     this.casingMesh.visible = true
   }
@@ -2223,7 +2298,8 @@ export class Effects {
 
       // Cool glowing world impact decals (Railgun bores, Phaser melt pits, Lightsaber slashes, Arc webs!)
       if (this.decalCount) {
-        let glowDirty = false
+        let minGlowIdx = this.decalCount
+        let maxGlowIdx = -1
         for (let i = 0; i < this.decalCount; i++) {
           const st = this.decalStates[i]
           if (!st.active) continue
@@ -2248,9 +2324,12 @@ export class Effects {
             this.decalGlows[off + 2] = _colorA.b
             this.decalGlows[off + 3] = st.intensity * cool * flick
           }
-          glowDirty = true
+          if (i < minGlowIdx) minGlowIdx = i
+          if (i > maxGlowIdx) maxGlowIdx = i
         }
-        if (glowDirty) this.decalGlowAttr.needsUpdate = true
+        if (maxGlowIdx >= minGlowIdx) {
+          markRangeDirty(this.decalGlowAttr, minGlowIdx, maxGlowIdx, this.decalCount, 64)
+        }
       }
 
       // Cool glowing decals attached directly to moving barrels & crates!
@@ -2342,8 +2421,8 @@ export class Effects {
         }
         meshInst.count = count
         meshInst.visible = count > 0
-        if (matDirty) meshInst.instanceMatrix.needsUpdate = true
-        if (colDirty) meshInst.instanceColor!.needsUpdate = true
+        if (matDirty) markPrefixDirty(meshInst.instanceMatrix, count)
+        if (colDirty) markPrefixDirty(meshInst.instanceColor, count)
         return count
       }
       this.debrisCount = stepDebrisPool(this.debris, this.debrisCount, this.debrisMesh, 0.03, 17.5, 0.32)
@@ -2401,9 +2480,9 @@ export class Effects {
       }
       this.smokeMesh.count = this.smokeCount
       this.smokeMesh.visible = this.smokeCount > 0
-      this.smokeMesh.instanceMatrix.needsUpdate = true
-      this.smokeAlphaAttr.needsUpdate = true
-      if (colDirty) this.smokeMesh.instanceColor!.needsUpdate = true
+      markPrefixDirty(this.smokeMesh.instanceMatrix, this.smokeCount)
+      markPrefixDirty(this.smokeAlphaAttr, this.smokeCount)
+      if (colDirty) markPrefixDirty(this.smokeMesh.instanceColor, this.smokeCount)
     }
 
     if (this.casingCount && dt > 0) {
@@ -2468,8 +2547,8 @@ export class Effects {
       }
       this.casingMesh.count = this.casingCount
       this.casingMesh.visible = this.casingCount > 0
-      if (matDirty) this.casingMesh.instanceMatrix.needsUpdate = true
-      if (colDirty) this.casingMesh.instanceColor!.needsUpdate = true
+      if (matDirty) markPrefixDirty(this.casingMesh.instanceMatrix, this.casingCount)
+      if (colDirty) markPrefixDirty(this.casingMesh.instanceColor, this.casingCount)
     }
 
     if (!this.particleCount) return
@@ -2507,37 +2586,53 @@ export class Effects {
     }
     this.particleMesh.count = this.particleCount
     this.particleMesh.visible = this.particleCount > 0
-    if (matDirty) this.particleMesh.instanceMatrix.needsUpdate = true
-    if (colDirty) this.particleMesh.instanceColor!.needsUpdate = true
+    if (matDirty) markPrefixDirty(this.particleMesh.instanceMatrix, this.particleCount)
+    if (colDirty) markPrefixDirty(this.particleMesh.instanceColor, this.particleCount)
   }
 
   clear() {
     this.particleCount = 0
     this.particleMesh.count = 0
     this.particleMesh.visible = false
+    this.particleMesh.instanceMatrix.clearUpdateRanges()
+    this.particleMesh.instanceColor!.clearUpdateRanges()
     this.casingCount = 0
     this.casingMesh.count = 0
     this.casingMesh.visible = false
+    this.casingMesh.instanceMatrix.clearUpdateRanges()
+    this.casingMesh.instanceColor!.clearUpdateRanges()
     this.debrisCount = 0
     this.debrisMesh.count = 0
     this.debrisMesh.visible = false
+    this.debrisMesh.instanceMatrix.clearUpdateRanges()
+    this.debrisMesh.instanceColor!.clearUpdateRanges()
     this.slabCount = 0
     this.slabMesh.count = 0
     this.slabMesh.visible = false
+    this.slabMesh.instanceMatrix.clearUpdateRanges()
+    this.slabMesh.instanceColor!.clearUpdateRanges()
     this.glassShardCount = 0
     this.glassShardMesh.count = 0
     this.glassShardMesh.visible = false
+    this.glassShardMesh.instanceMatrix.clearUpdateRanges()
+    this.glassShardMesh.instanceColor!.clearUpdateRanges()
     this.chewZones = []
     this.chewCursor = 0
     this.smokeCount = 0
     this.smokeMesh.count = 0
     this.smokeMesh.visible = false
+    this.smokeMesh.instanceMatrix.clearUpdateRanges()
+    this.smokeMesh.instanceColor!.clearUpdateRanges()
+    this.smokeAlphaAttr.clearUpdateRanges()
     this.decalCount = 0
     this.decalCursor = 0
     this.decalMesh.count = 0
     this.decalMesh.visible = false
     this.decalGlows.fill(0)
-    this.decalGlowAttr.needsUpdate = true
+    this.decalMesh.instanceMatrix.clearUpdateRanges()
+    this.decalMesh.instanceColor!.clearUpdateRanges()
+    this.decalTileAttr.clearUpdateRanges()
+    this.decalGlowAttr.clearUpdateRanges()
     for (const st of this.decalStates) st.active = false
     for (const pd of this.propDecals) {
       pd.mesh.removeFromParent()

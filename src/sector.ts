@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { V, box, cylinder, decal, group, lit, metal, polymer, texture, type Vec } from './art'
+import { V, bake, box, cylinder, decal, freezeStatic, group, lit, metal, polymer, texture, type Vec } from './art'
 import type { SurfaceType } from './effects'
 import type { DestructibleEnvironment } from './destructibles'
 import type { TacticalNav } from './nav'
@@ -217,13 +217,14 @@ export function buildFieldConsole(
   const root = group(parent, x, y, z)
   root.rotation.y = yaw
 
+  const chassis = group(root)
   // Rugged tactical base pedestal + angled console hood
-  box(root, consoleSteel, 0, 0.08, 0, 0.92, 0.16, 0.72, 0.02)
-  box(root, consoleBody, 0, 0.56, -0.04, 0.74, 0.84, 0.48, 0.03)
-  box(root, consoleTrim, 0, 0.99, 0.06, 0.82, 0.08, 0.62, 0.02)
+  box(chassis, consoleSteel, 0, 0.08, 0, 0.92, 0.16, 0.72, 0.02)
+  box(chassis, consoleBody, 0, 0.56, -0.04, 0.74, 0.84, 0.48, 0.03)
+  box(chassis, consoleTrim, 0, 0.99, 0.06, 0.82, 0.08, 0.62, 0.02)
 
   // Tilted rugged screen enclosure
-  const hood = group(root, 0, 1.32, -0.06)
+  const hood = group(chassis, 0, 1.32, -0.06)
   hood.rotation.x = -0.22
   box(hood, consoleBody, 0, 0, 0, 0.88, 0.58, 0.12, 0.02)
   box(hood, consoleTrim, 0, 0.31, 0.06, 0.92, 0.045, 0.18)
@@ -257,7 +258,10 @@ export function buildFieldConsole(
   decal(hood, screenMat, 0, 0, 0.066, 0.78, 0.48)
 
   // Overhead status beacon mast so players spot the terminal instantly
-  cylinder(root, consoleTrim, 0.34, 1.56, -0.18, 0.022, 0.66, 8)
+  cylinder(chassis, consoleTrim, 0.34, 1.56, -0.18, 0.022, 0.66, 8)
+  bake(chassis)
+  freezeStatic(chassis)
+
   const beaconMat = lit(accentColor, 2.2)
   const beacon = cylinder(root, beaconMat, 0.34, 1.92, -0.18, 0.052, 0.11, 10)
   beacon.castShadow = false

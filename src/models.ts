@@ -737,10 +737,7 @@ export function lightsaber() {
     glow(bladeGroup, 0x26dcff, 0, y, 0, 0.42)
   }
 
-  const bladeLight = new T.PointLight(0x38e4ff, 1.45, 3.0)
-  bladeLight.position.set(0, 0.62, 0.1)
-  p.add(bladeLight)
-  return { p, aura, bladeGroup, coreMat, auraMat, bladeLight, throatGlow, chargeLedMat }
+  return { p, aura, bladeGroup, coreMat, auraMat, throatGlow, chargeLedMat }
 }
 
 export function gauntlet(parent: T.Group, open: boolean, trimColor: number = 0xf06d1a) {
@@ -785,6 +782,7 @@ export function spell() {
       toneMapped: false,
     }),
   )
+  const blueLit = lit(0x478dff, 2.0)
   for (let i = 0; i < 3; i++) {
     const loop = group(orb)
     loop.rotation.set(i * 1.22, 0, i * 2)
@@ -793,7 +791,7 @@ export function spell() {
       const a = j * 1.67
       box(
         loop,
-        j % 2 ? ice : lit(0x478dff, 2.0),
+        j % 2 ? ice : blueLit,
         0.155 * Math.cos(a),
         0.155 * Math.sin(a),
         0,
@@ -803,10 +801,9 @@ export function spell() {
       ).rotation.z = a
     }
   }
+  bake(orb)
   glow(orb, 0x008aff, 0, 0, 0, 0.85)
   glow(orb, 0x00dfff, 0, 0, 0, 0.52)
-  const light = new T.PointLight(0x00ffff, 0.55, 0.85)
-  orb.add(light)
   return { p, orb }
 }
 
@@ -1327,6 +1324,7 @@ export function valkyrieJet() {
 
   // Glowing HDR dual afterburner thruster plumes + additive halos (animated dynamically during flyover!)
   const afterburnerGroup = new T.Group()
+  afterburnerGroup.name = 'afterburnerGroup'
   const plumeMat = new T.MeshBasicMaterial({
     color: new T.Color(0x6ad8ff).multiplyScalar(3.2),
     transparent: true,

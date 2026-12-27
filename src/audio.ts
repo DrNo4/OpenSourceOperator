@@ -81,6 +81,8 @@ const MAX_UI_VOICES = 60
 const MAX_WEAPON_VOICES = 52
 const MAX_WORLD_VOICES = 40
 const SABER_HUM_LAYERS: readonly SaberHumLayer[] = ['idle', 'swingLow', 'swingHigh', 'sizzle']
+const maxHz = (c: BaseAudioContext) => Math.max(1000, c.sampleRate * 0.45)
+const synthSr = (c: BaseAudioContext) => Math.min(c.sampleRate, 48000)
 
 function disconnectNodes(nodes: readonly (AudioNode | undefined)[]) {
   for (const n of nodes) {
@@ -140,14 +142,14 @@ type SoundBank = {
   getVars: (key: string, count: number, synth: (v: number) => AudioSampleData) => AudioBuffer[]
 }
 
-function buildBank(ctx: BaseAudioContext): SoundBank {
+function buildBank(ctx: BaseAudioContext, sampleRate = ctx.sampleRate): SoundBank {
   const single = new Map<string, AudioBuffer>()
   const multi = new Map<string, (AudioBuffer | undefined)[]>()
   return {
     get(key, synth) {
       let buf = single.get(key)
       if (!buf) {
-        buf = toAudioBuffer(ctx, synth())
+        buf = toAudioBuffer(ctx, synth(), sampleRate)
         single.set(key, buf)
       }
       return buf
@@ -162,7 +164,7 @@ function buildBank(ctx: BaseAudioContext): SoundBank {
       }
       let buf = list[index]
       if (!buf) {
-        buf = toAudioBuffer(ctx, synth(index))
+        buf = toAudioBuffer(ctx, synth(index), sampleRate)
         list[index] = buf
       }
       return buf
@@ -179,7 +181,7 @@ function buildBank(ctx: BaseAudioContext): SoundBank {
       for (let i = 0; i < count; i++) {
         let buf = list[i]
         if (!buf) {
-          buf = toAudioBuffer(ctx, synth(i))
+          buf = toAudioBuffer(ctx, synth(i), sampleRate)
           list[i] = buf
         }
         out[i] = buf
@@ -216,6 +218,7 @@ export class AudioFX {
 
   // Continuous ambient desert breeze & SmoothSwing Solaris plasma lightsaber hum nodes
   private windInitTimer = 0
+  private windBuffer?: AudioBuffer
   private windSrc?: AudioBufferSourceNode
   private windGain?: GainNode
   private windFilter?: BiquadFilterNode
@@ -496,6 +499,7 @@ export class AudioFX {
       this.clearWindInitTimer()
       this.stopContinuousWind()
       this.stopSaberContinuous()
+      this.windBuffer = undefined
       this.saberHumBank = {}
       this.noise = undefined
       this.pinkNoise = undefined
@@ -512,12 +516,16 @@ export class AudioFX {
         c = injectedCtx
         isOffline = typeof OfflineAudioContext !== 'undefined' && c instanceof OfflineAudioContext
       } else {
-        if (typeof AudioContext === 'undefined') {
+        const AudioCtx =
+          typeof AudioContext !== 'undefined'
+            ? AudioContext
+            : (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        if (!AudioCtx) {
           this.unavailable = true
           return
         }
         try {
-          c = new AudioContext()
+          c = new AudioCtx()
           isOffline = false
         } catch {
           this.unavailable = true
@@ -550,7 +558,7 @@ export class AudioFX {
         // Bullet Time dynamic lowpass filter sits on the world mix (UI/comms bypass it cleanly!)
         const btFilter = c.createBiquadFilter()
         btFilter.type = 'lowpass'
-        btFilter.frequency.value = 20000
+        btFilter.frequency.value = Math.min(20000, maxHz(c))
         btFilter.Q.value = 0.8
         btFilter.connect(earDuck)
 
@@ -614,7 +622,7 @@ export class AudioFX {
         this.lastVariant.clear()
         this.prevVariant.clear()
         this.lastPlayed.clear()
-        this.bank = buildBank(c)
+        this.bank = buildBank(c, synthSr(c))
         this.ctxHasRun = !isOffline && c.state === 'running'
         if (!isOffline && typeof c.addEventListener === 'function') {
           const onStateChange = () => {
@@ -636,12 +644,13 @@ export class AudioFX {
           this.stateChangeCleanup = () => c.removeEventListener('statechange', onStateChange)
         }
 
-        if (!this.offline && typeof window !== 'undefined') {
+        if (!this.offline && typeof window !== 'undefined' && safeVol > 0) {
           const ambDest = ambientDuck
           this.windInitTimer = window.setTimeout(() => {
             this.windInitTimer = 0
             if (this.ctx !== c || this.ambientDuck !== ambDest || this.windGain) return
             if (c.state === 'closed') return
+            if (!Number.isFinite(this.volume) || this.volume <= 0) return
             try {
               this.initContinuousBeds(c, ambDest)
             } catch {}
@@ -741,7 +750,7 @@ export class AudioFX {
   private getNoiseBuffer(c: BaseAudioContext, pink: boolean): AudioBuffer {
     if (pink) {
       if (this.pinkNoise) return this.pinkNoise
-      const sr = c.sampleRate
+      const sr = synthSr(c)
       const len = Math.floor(sr * 2)
       const pb = c.createBuffer(1, len, sr)
       const pd = pb.getChannelData(0)
@@ -767,7 +776,7 @@ export class AudioFX {
       return pb
     }
     if (this.noise) return this.noise
-    const sr = c.sampleRate
+    const sr = synthSr(c)
     const len = Math.floor(sr * 2)
     const wb = c.createBuffer(1, len, sr)
     const wd = wb.getChannelData(0)
@@ -809,11 +818,11 @@ export class AudioFX {
   private initContinuousBeds(c: BaseAudioContext, ambDest: AudioNode) {
     // 1. Stereo organic arid desert breeze bed
     const windSrc = c.createBufferSource()
-    windSrc.buffer = buildDesertAmbienceBuffer(c)
+    windSrc.buffer = this.windBuffer ??= buildDesertAmbienceBuffer(c, synthSr(c))
     windSrc.loop = true
     const windFilter = c.createBiquadFilter()
     windFilter.type = 'lowpass'
-    windFilter.frequency.value = 680
+    windFilter.frequency.value = Math.max(20, Math.min(maxHz(c), 680))
     windFilter.Q.value = 0.75
     const windGain = c.createGain()
     windGain.gain.value = 0
@@ -839,7 +848,7 @@ export class AudioFX {
       // Dynamic emitter-cavity lowpass filter opening during swings, turns, guard, and flares
       const sf = c.createBiquadFilter()
       sf.type = 'lowpass'
-      sf.frequency.value = 640
+      sf.frequency.value = Math.max(20, Math.min(maxHz(c), 640))
       sf.Q.value = 1.65
       created.push(sf)
 
@@ -945,7 +954,7 @@ export class AudioFX {
       if (this.saberReady) return
       if (!this.ensureSaberBus(c)) return
       try {
-        const humBank = buildSaberHumBuffers(c)
+        const humBank = buildSaberHumBuffers(c, synthSr(c))
         this.saberHumBank = humBank
         const startAt = this.now()
         for (const layer of SABER_HUM_LAYERS) {
@@ -974,7 +983,7 @@ export class AudioFX {
 
     if (!this.ensureSaberBus(c)) return
     try {
-      const buf = (this.saberHumBank[nextLayer] ??= buildSaberHumLayer(c, nextLayer))
+      const buf = (this.saberHumBank[nextLayer] ??= buildSaberHumLayer(c, nextLayer, synthSr(c)))
       if (!this.startSaberLayer(c, nextLayer, buf, 0)) {
         if (!this.saberReady) this.stopSaberContinuous()
         return
@@ -1040,23 +1049,40 @@ export class AudioFX {
     }
 
     // Smooth cinematic Bullet Time hyper-focus lowpass filter sweep (deep & clear, never underwater!)
+    const hiHz = maxHz(c)
     const bt = Number.isFinite(opts.bulletTimeBlend) ? Math.max(0, Math.min(1, opts.bulletTimeBlend)) : 0
-    const targetCutoff = 20000 * Math.pow(1550 / 20000, bt)
+    const btMax = Math.min(20000, hiHz)
+    const btMin = Math.min(1550, btMax)
+    const targetCutoff = Math.max(20, Math.min(hiHz, btMax * Math.pow(btMin / btMax, bt)))
     if (!(Math.abs(targetCutoff - this.lastBtFilterHz) <= 0.5)) {
       this.lastBtFilterHz = targetCutoff
       this.btFilter.frequency.setTargetAtTime(targetCutoff, now, 0.05)
     }
 
+    // Lazily initialize continuous desert breeze when starting muted and unmuting later
+    if (
+      opts.active &&
+      safeVol > 0 &&
+      !this.windGain &&
+      !this.windInitTimer &&
+      !this.offline &&
+      this.ambientDuck
+    ) {
+      try {
+        this.initContinuousBeds(c, this.ambientDuck)
+      } catch {}
+    }
+
     // Arid desert breeze modulated organically with wind gusts (ducks gently during Bullet Time)
-    if (this.windGain && this.windFilter) {
+    if (this.windGain && this.windFilter && (safeVol > 0 || this.lastWindGain !== 0)) {
       const gust = 0.5 + 0.5 * Math.sin(safeTime * 0.34) * Math.cos(safeTime * 0.17 + 0.9)
-      const windLevel = opts.active ? (0.022 + gust * 0.024) * (1 - bt * 0.6) : 0
-      const windHz = 420 + gust * 520
+      const windLevel = opts.active && safeVol > 0 ? (0.022 + gust * 0.024) * (1 - bt * 0.6) : 0
+      const windHz = Math.max(20, Math.min(hiHz, 420 + gust * 520))
       if (!(Math.abs(windLevel - this.lastWindGain) <= 1e-4)) {
         this.lastWindGain = windLevel
         this.windGain.gain.setTargetAtTime(windLevel, now, 0.2)
       }
-      if (!(Math.abs(windHz - this.lastWindFilterHz) <= 0.5)) {
+      if (safeVol > 0 && !(Math.abs(windHz - this.lastWindFilterHz) <= 0.5)) {
         this.lastWindFilterHz = windHz
         this.windFilter.frequency.setTargetAtTime(windHz, now, 0.24)
       }
@@ -1127,7 +1153,10 @@ export class AudioFX {
       const swRate = (0.94 + swingEnergy * 0.24 + guard * 0.035 + flare * 0.035) * pitchDrift * btPitch
       const swLowRate = Math.max(0.4, swRate * 0.985)
       const swHighRate = Math.max(0.4, swRate * 1.032)
-      const filterHz = Math.max(240, 620 + filterDrift + swingEnergy * 1620 + guard * 360 + flare * 1350)
+      const filterHz = Math.max(
+        240,
+        Math.min(hiHz, 620 + filterDrift + swingEnergy * 1620 + guard * 360 + flare * 1350),
+      )
       const filterQ = 0.98 + swingEnergy * 0.42 + guard * 0.28
 
       const smooth = wantSaber ? 0.045 : 0.035
@@ -1220,8 +1249,9 @@ export class AudioFX {
     }
     const t = Math.max(0, this.now() + Math.max(0, delay))
     const safeDur = Math.max(0.005, dur)
-    const safeF0 = Math.max(18, f0)
-    const safeF1 = Math.max(18, f1)
+    const hiHz = maxHz(c)
+    const safeF0 = Math.max(20, Math.min(hiHz, f0))
+    const safeF1 = Math.max(20, Math.min(hiHz, f1))
     const safeGain = Math.max(0.0002, gain)
     const g = c.createGain()
     g.gain.setValueAtTime(0.0001, t)
@@ -1349,6 +1379,8 @@ export class AudioFX {
     let chain: AudioNode = src
     const nodes: AudioNode[] = [src]
 
+    const hiHz = maxHz(c)
+
     // Optional live acoustic body-formant peaking filter for organic per-hit timbral variation
     if (
       opts.formantHz !== undefined &&
@@ -1359,7 +1391,7 @@ export class AudioFX {
     ) {
       const pk = c.createBiquadFilter()
       pk.type = 'peaking'
-      pk.frequency.setValueAtTime(Math.max(120, Math.min(8000, opts.formantHz)), t)
+      pk.frequency.setValueAtTime(Math.max(120, Math.min(Math.min(8000, hiHz), opts.formantHz)), t)
       pk.Q.value =
         opts.formantQ !== undefined && Number.isFinite(opts.formantQ) ? Math.max(0.1, opts.formantQ) : 1.35
       pk.gain.setValueAtTime(opts.formantGainDb, t)
@@ -1372,7 +1404,7 @@ export class AudioFX {
     if (airHz < 17500) {
       const lp = c.createBiquadFilter()
       lp.type = 'lowpass'
-      lp.frequency.setValueAtTime(Math.max(400, airHz), t)
+      lp.frequency.setValueAtTime(Math.max(400, Math.min(hiHz, airHz)), t)
       lp.Q.value = 0.65
       chain.connect(lp)
       chain = lp
@@ -1383,7 +1415,7 @@ export class AudioFX {
     if (hpHz > 35) {
       const hp = c.createBiquadFilter()
       hp.type = 'highpass'
-      hp.frequency.setValueAtTime(Math.min(c.sampleRate * 0.45, hpHz), t)
+      hp.frequency.setValueAtTime(Math.max(20, Math.min(hiHz, hpHz)), t)
       hp.Q.value = 0.65
       chain.connect(hp)
       chain = hp
@@ -1505,11 +1537,12 @@ export class AudioFX {
       Math.min(Math.max(0, buf.duration - 0.05), Math.random() * Math.max(0.1, buf.duration - dur - 0.05)),
     )
 
+    const hiHz = maxHz(c)
     const filter = c.createBiquadFilter()
     filter.type = opts.filterType
     filter.Q.value = opts.q !== undefined && Number.isFinite(opts.q) ? Math.max(0.1, opts.q) : 0.9
-    filter.frequency.setValueAtTime(Math.max(24, opts.f0 * p), t)
-    filter.frequency.exponentialRampToValueAtTime(Math.max(24, opts.f1 * p), t + dur)
+    filter.frequency.setValueAtTime(Math.max(24, Math.min(hiHz, opts.f0 * p)), t)
+    filter.frequency.exponentialRampToValueAtTime(Math.max(24, Math.min(hiHz, opts.f1 * p)), t + dur)
 
     const env = c.createGain()
     const atk =
@@ -1577,10 +1610,11 @@ export class AudioFX {
     const p = opts.raw ? 1 : this.safePitchScale()
     const dur = Math.max(0.005, opts.raw ? opts.dur : opts.dur / Math.max(0.46, Math.sqrt(p)))
     const t = Math.max(0, this.now() + Math.max(0, rawDelay))
+    const hiHz = maxHz(c)
     const osc = c.createOscillator()
     osc.type = opts.type ?? 'sine'
-    osc.frequency.setValueAtTime(Math.max(18, opts.f0 * p), t)
-    osc.frequency.exponentialRampToValueAtTime(Math.max(18, opts.f1 * p), t + dur)
+    osc.frequency.setValueAtTime(Math.max(20, Math.min(hiHz, opts.f0 * p)), t)
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, Math.min(hiHz, opts.f1 * p)), t + dur)
 
     const env = c.createGain()
     const atk =
@@ -1656,7 +1690,7 @@ export class AudioFX {
   /** Physically modeled multi-variant player gunshot with canyon reflections, pump timing & low-ammo mechanical cue */
   gunshot(id: FirearmId, opts?: { ammoLeft?: number; magSize?: number }) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const jit = 0.975 + Math.random() * 0.05
     const formantHz = 850 + Math.random() * 1750
     const formantGainDb = (Math.random() - 0.5) * 3.2
@@ -1735,7 +1769,7 @@ export class AudioFX {
   dryFire(id: FirearmId) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('dryFire', 0.16)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const energy = id === 'm90' || id === 'x4'
     const buf = this.bank.get(energy ? 'dry:e' : 'dry:b', () => synthDryFire(sr, energy))
     this.playBuffer(buf, {
@@ -1749,7 +1783,7 @@ export class AudioFX {
   /** Weapon-specific tactical reload choreography (supports both player and spatialized enemy soldiers) */
   reloadStage(stage: ReloadStage, pos?: Vec, weaponId: FirearmId = 'vx07') {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.bank.get(`rel:${weaponId}:${stage}`, () => synthReloadFoley(sr, weaponId, stage))
     const baseGain = stage === 'boltRack' ? 0.6 : stage === 'magIn' ? 0.52 : 0.46
@@ -1772,7 +1806,7 @@ export class AudioFX {
       this.saberIgnite()
       return
     }
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const key =
       weapon === 'vx07'
         ? 'rifle'
@@ -1801,7 +1835,7 @@ export class AudioFX {
   adsToggle(aiming: boolean) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('ads', 0.12)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const buf = this.bank.get(aiming ? 'ads:1' : 'ads:0', () => synthAdsRustle(sr, aiming))
     this.playBuffer(buf, {
       gain: aiming ? 0.22 : 0.16,
@@ -1817,7 +1851,7 @@ export class AudioFX {
   /** Spatialized enemy gunfire with 6 class-distinct acoustic signatures & realistic distance acoustics */
   soldierShot(role: string, pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const key: EnemyRoleAudio =
       role === 'recon' || role === 'heavy' || role === 'medic' || role === 'marksman' || role === 'grenadier'
         ? role
@@ -1853,7 +1887,7 @@ export class AudioFX {
   bulletWhiz(pos: Vec, closeness = 0.7) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('whiz', 0.05)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.pickVar('whiz', 4, (v) => synthBulletWhiz(sr, v))
     const intensity = 0.5 + Math.max(0, Math.min(1, closeness)) * 0.48
@@ -1873,7 +1907,7 @@ export class AudioFX {
   /** Surface-aware spatialized bullet & melee impacts */
   impact(kind: ImpactSoundKind, pos?: Vec, power = 1) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const scale = Math.min(1.35, 0.62 + power * 0.4)
     const buf =
@@ -1926,7 +1960,7 @@ export class AudioFX {
   headshot(pos?: Vec, destroyed = false) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay(destroyed ? 'imp:head:1' : 'imp:head:0', 0.04)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const key = destroyed ? 'imp:headPop' : 'imp:headshot'
     this.playBuffer(
@@ -1947,7 +1981,7 @@ export class AudioFX {
   vitalKill(pos?: Vec, ruptured = false) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay(ruptured ? 'imp:vital:1' : 'imp:vital:0', 0.04)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const key = ruptured ? 'imp:sever' : 'imp:vital'
     this.playBuffer(
@@ -1968,7 +2002,7 @@ export class AudioFX {
   dismember(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('imp:sever', 0.04)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     this.playBuffer(
       this.pickVar('imp:sever', 2, (v) => synthImpactFlesh(sr, 'sever', v)),
@@ -1993,7 +2027,7 @@ export class AudioFX {
     if (!this.ready() || !this.bank || !this.ctx) return
     const tag = pos ? 'step:bot' : 'step:player'
     if (!this.canPlay(tag, pos ? 0.055 : 0.11)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const key = `step:${surface}:${heavy ? 'h' : 'n'}`
     const buf = this.pickVar(key, heavy || surface === 'metal' ? 2 : 3, (v) =>
@@ -2024,7 +2058,7 @@ export class AudioFX {
   /** Tactical boot jump push-off */
   jump(surface: SurfaceType, heavy: boolean) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     this.playBuffer(
       this.pickVar(
         `step:${surface}:n`,
@@ -2051,7 +2085,7 @@ export class AudioFX {
   /** Heavy surface-aware dual-boot landing impact scaled by fall velocity */
   land(surface: SurfaceType, strength: number, heavy: boolean) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const s = Math.max(0.25, Math.min(1, strength))
     this.playBuffer(
       this.pickVar(`step:${surface}:h`, 2, (v) => synthFootstep(sr, surface, true, v), `land:${surface}`),
@@ -2078,7 +2112,7 @@ export class AudioFX {
   /** Class-tailored Super Soldier kinetic dash whoosh */
   dash(archetypeId: ArchetypeId) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const buf = this.bank.get(`dash:${archetypeId}`, () => synthDash(sr, archetypeId))
     this.playBuffer(buf, {
       gain: 0.46,
@@ -2091,7 +2125,7 @@ export class AudioFX {
   /** Player hit impact (ceramic armor plate THOCK vs flesh hit + heavy blast shock) */
   playerHurt(armorAbsorbed: boolean, heavy: boolean, pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const key = `hurt:${armorAbsorbed ? 'a' : 'f'}:${heavy ? 'h' : 'l'}`
     const buf = this.bank.get(key, () => synthPlayerHurt(sr, armorAbsorbed, heavy))
@@ -2113,7 +2147,7 @@ export class AudioFX {
   casingClink(kind: 'rifle' | 'heavy' | 'shotgun' | 'pistol', pos?: Vec, surface: SurfaceType = 'concrete') {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay(`casing:${kind}`, 0.032)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     if (sp.dist > 14) return
     const surf = surface === 'sand' ? 'sand' : 'concrete'
@@ -2138,7 +2172,7 @@ export class AudioFX {
   explosion(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('exp', 0.04)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const g = Math.max(0.36, sp.atten)
     this.playBuffer(
@@ -2163,7 +2197,7 @@ export class AudioFX {
   glassBreak(shatter: boolean, pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay(shatter ? 'dest:glass:1' : 'dest:glass:0', 0.04)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.pickVar(shatter ? 'dest:glassShatter' : 'dest:glassCrack', 2, (v) =>
       synthGlassBreak(sr, shatter, v),
@@ -2183,7 +2217,7 @@ export class AudioFX {
   concreteCrumble(heavy: boolean, pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay(heavy ? 'dest:conc:1' : 'dest:conc:0', 0.04)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.pickVar(heavy ? 'dest:concHeavy' : 'dest:concChip', 2, (v) =>
       synthConcreteCrumble(sr, heavy, v),
@@ -2203,7 +2237,7 @@ export class AudioFX {
   metalTear(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('dest:metal', 0.04)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.pickVar('dest:metalTear', 2, (v) => synthMetalTear(sr, v))
     this.playBuffer(buf, {
@@ -2221,7 +2255,7 @@ export class AudioFX {
   fuelHiss(igniting: boolean, pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay(igniting ? 'dest:fuel:1' : 'dest:fuel:0', 0.04)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.bank.get(igniting ? 'dest:fuelIgnite' : 'dest:fuelHiss', () =>
       synthFuelHiss(sr, igniting),
@@ -2241,7 +2275,7 @@ export class AudioFX {
   lampPop(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('dest:lamp', 0.04)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.bank.get('dest:lampPop', () => synthLampPop(sr))
     this.playBuffer(buf, {
@@ -2258,7 +2292,7 @@ export class AudioFX {
   /** Metallic grenade safety-pin pull & spoon fly-off tick */
   grenadePin(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.bank.get('gPin', () => synthGrenadePin(sr))
     this.playBuffer(buf, {
@@ -2275,7 +2309,7 @@ export class AudioFX {
   /** Weighted arm-throw air whoosh on grenade release */
   grenadeRelease(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.bank.get('prop:throw', () => synthPropFoley(sr, 'throw'))
     this.playBuffer(buf, {
@@ -2293,7 +2327,7 @@ export class AudioFX {
   grenadeBounce(speed: number, pos?: Vec, surface: SurfaceType = 'concrete') {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('gBounce', 0.06)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const surf = surface === 'sand' ? 'sand' : 'concrete'
     const key = `gb:${surf}`
@@ -2349,7 +2383,7 @@ export class AudioFX {
   ) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay(`bImp:${kind}`, kind === 'heavy' ? 0.065 : 0.05)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const key = `bimp:${surface}:${kind}`
     const scale = Math.min(1.4, Math.max(0.18, intensity)) * (heavy ? 1.18 : 1)
@@ -2380,7 +2414,7 @@ export class AudioFX {
   crawlDrag(surface: SurfaceType, heavy: boolean, pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('crawl:bot', 0.14)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const scrape = this.pickVar(`bimp:${surface}:limb`, 2, (v) => synthBodyImpact(sr, surface, 'limb', v))
     this.playBuffer(scrape, {
@@ -2407,7 +2441,7 @@ export class AudioFX {
   /** Steel barrel / crate grab, drop, throw, and slam foley */
   propFoley(kind: 'grab' | 'drop' | 'throw' | 'impact', pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const g = kind === 'impact' ? 0.64 : kind === 'throw' ? 0.48 : kind === 'drop' ? 0.42 : 0.34
     const buf = this.bank.get(`prop:${kind}`, () => synthPropFoley(sr, kind))
@@ -2426,7 +2460,7 @@ export class AudioFX {
   equipmentDrop(kind: 'helmet' | 'weapon', pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay(`eq:${kind}`, 0.12)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.bank.get(`eq:${kind}`, () => synthEquipmentDrop(sr, kind))
     this.playBuffer(buf, {
@@ -2447,7 +2481,7 @@ export class AudioFX {
   /** Iconic multi-variant Solaris Lightsaber SNAP-HISS plasma ignition */
   saberIgnite() {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     this.playBuffer(
       this.pickVar('saber:ign', 4, (v) => synthSaberIgnite(sr, v)),
       {
@@ -2465,7 +2499,7 @@ export class AudioFX {
   /** Iconic Solaris Lightsaber magnetic-collapse retraction / extinguish */
   saberRetract() {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     this.playBuffer(
       this.pickVar('saber:ret', 3, (v) => synthSaberRetract(sr, v)),
       {
@@ -2486,7 +2520,7 @@ export class AudioFX {
    */
   saberSwing(comboOrKind: number | SaberSwingKind, opts?: { rush?: boolean; panDir?: number }) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     let kind: SaberSwingKind
     let defaultPanDir = 1
     if (typeof comboOrKind === 'string') {
@@ -2545,7 +2579,7 @@ export class AudioFX {
   saberGuard(enter: boolean) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('saberGuard', 0.22)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const key = enter ? 'saber:grd1' : 'saber:grd0'
     this.playBuffer(
       this.pickVar(key, 3, (v) => synthSaberGuard(sr, enter, v)),
@@ -2564,7 +2598,7 @@ export class AudioFX {
    */
   saberDeflect(pos?: Vec, heavy = false, perfect = false) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const now = this.now()
     const sincePrev = now - this.saberDeflectLastTime
@@ -2599,7 +2633,7 @@ export class AudioFX {
   /** Material-aware Solaris Lightsaber plasma cleave & cauterization (5 varied variants + live formant variation) */
   saberCleave(pos?: Vec, kind: SaberCleaveKind = 'flesh') {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const key = `saber:clv:${kind}`
     const baseGain = kind === 'decap' ? 0.84 : kind === 'armor' ? 0.78 : kind === 'sever' ? 0.78 : 0.68
@@ -2623,7 +2657,7 @@ export class AudioFX {
   saberEnvBurn(pos: Vec, surface: SurfaceType) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('saberEnv', 0.085)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const key = `saber:env:${surface}`
     this.playBuffer(
@@ -2647,7 +2681,7 @@ export class AudioFX {
   /** Violent Solaris Lightsaber plasma clash / grenade intercept discharge */
   saberClash(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     this.playBuffer(
       this.pickVar('saber:clash', 4, (v) => synthSaberClash(sr, v)),
@@ -2666,7 +2700,7 @@ export class AudioFX {
 
   bladeSlash(isKatana: boolean, rush = false) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const key = isKatana ? 'kat:sw' : 'bld:sw'
     this.playBuffer(
       this.pickVar(key, 2, (v) => synthBladeSlash(sr, isKatana, v)),
@@ -2681,7 +2715,7 @@ export class AudioFX {
 
   bladeDeflect(pos?: Vec, isKatana = false) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.bank.get(isKatana ? 'kat:def' : 'bld:def', () => synthBladeDeflect(sr, isKatana))
     this.playBuffer(buf, {
@@ -2695,7 +2729,7 @@ export class AudioFX {
 
   breacherPunch(rush = false) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const buf = this.bank.get('br:punch', () => synthBreacher(sr, false))
     this.playBuffer(buf, {
       gain: rush ? 0.82 : 0.68,
@@ -2707,7 +2741,7 @@ export class AudioFX {
 
   seismicSlam() {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const buf = this.bank.get('br:slam', () => synthBreacher(sr, true))
     this.playBuffer(buf, { gain: 0.94, reverb: 0.82, bus: 'weapon' })
     this.triggerBlastDuck(0.75)
@@ -2715,7 +2749,7 @@ export class AudioFX {
 
   arcCast() {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const buf = this.bank.get('arc:cast', () => synthArc(sr, 'cast'))
     this.playBuffer(buf, {
       gain: 0.58,
@@ -2727,7 +2761,7 @@ export class AudioFX {
 
   arcImpact(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.bank.get('arc:imp', () => synthArc(sr, 'impact'))
     this.playBuffer(buf, {
@@ -2743,7 +2777,7 @@ export class AudioFX {
 
   arcNova() {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const buf = this.bank.get('arc:nova', () => synthArc(sr, 'nova'))
     this.playBuffer(buf, { gain: 0.92, reverb: 0.86, bus: 'weapon' })
     this.triggerBlastDuck(0.72)
@@ -2756,7 +2790,7 @@ export class AudioFX {
   /** LD-9 Valkyrie SOFLAM target-designation lock confirm */
   airstrikeLock() {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const buf = this.bank.get('as:lock', () => synthDesignatorLock(sr))
     this.playBuffer(buf, { gain: 0.42, bus: 'ui', bulletTimePitch: false })
   }
@@ -2764,7 +2798,7 @@ export class AudioFX {
   /** Encrypted VHF CAS flight radio confirm ('inbound' / 'splash') */
   airstrikeRadio(stage: 'inbound' | 'splash') {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const buf = this.bank.get(`as:rad:${stage}`, () => synthAirstrikeRadio(sr, stage))
     this.playBuffer(buf, { gain: 0.34, bus: 'ui', bulletTimePitch: false })
   }
@@ -2772,7 +2806,7 @@ export class AudioFX {
   /** True-stereo supersonic low-altitude twin-jet flyover (scales dramatically in Bullet Time!) */
   airstrikeJetPass() {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const buf = this.bank.get('as:jet', () => synthJetFlyover(sr))
     this.playBuffer(buf, {
       gain: 0.92,
@@ -2785,7 +2819,7 @@ export class AudioFX {
   /** Descending aerodynamic JDAM bomb whistle */
   airstrikeBombWhistle(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.pickVar('as:whistle', 3, (v) => synthBombWhistle(sr, v))
     this.playBuffer(buf, {
@@ -2801,7 +2835,7 @@ export class AudioFX {
   /** Colossal bunker-buster / carpet air strike detonation with desert canyon thunder & ear-pressure duck */
   airstrikeBlast(pos: Vec, mega: boolean) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     // Authentic light-before-thunder acoustic arrival delay (capped at 0.24s so blasts stay punchy from the 62m overlook!)
     const acousticDelay = Math.min(0.24, sp.delay)
@@ -2825,7 +2859,7 @@ export class AudioFX {
   radioChirp(kind: RadioEvent) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('radio', 0.35)) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const buf = this.bank.get(`rad:${kind}`, () => synthRadioChirp(sr, kind))
     this.playBuffer(buf, {
       gain: 0.24,
@@ -2866,7 +2900,7 @@ export class AudioFX {
   /** Iconic cinematic Bullet Time enter/exit time-dilation shift */
   bulletTimeShift(entering: boolean) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     const buf = this.bank.get(entering ? 'bt:in' : 'bt:out', () => synthBulletTimeShift(sr, entering))
     this.playBuffer(buf, {
       gain: entering ? 0.66 : 0.48,
@@ -2894,7 +2928,7 @@ export class AudioFX {
       | 'smokePop',
   ) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    const sr = this.ctx.sampleRate
+    const sr = synthSr(this.ctx)
     if (kind === 'smokePop') {
       if (!this.canPlay('smokePop', 0.45)) return
       // Pressurized tactical smoke canister pop + hiss

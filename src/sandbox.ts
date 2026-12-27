@@ -525,6 +525,9 @@ export class Sandbox {
   private _barrelAim = new V()
   private _peekCheckDir = new V()
   private _flankCand = new V()
+  private _tickPlayerPos = new V()
+  private _moveDest = new V()
+  private readonly skipSeeThroughGlassHandle = (h: number) => !this.destructibles.isSeeThroughGlassHandle(h)
 
   constructor(
     public scene: T.Scene,
@@ -1313,59 +1316,86 @@ export class Sandbox {
     return true
   }
 
+  private castRayFast(
+    maxToi: number,
+    solid: boolean,
+    filterFlags?: R.QueryFilterFlags,
+    filterGroups?: number,
+    excludeCollider?: R.Collider,
+    excludeRigidBody?: R.RigidBody,
+    filterPredicate?: (handle: number) => boolean,
+  ): R.RayColliderHit | null {
+    return this.world.broadPhase.castRay(
+      this.world.narrowPhase,
+      this.world.bodies,
+      this.world.colliders,
+      this.queryRay,
+      maxToi,
+      solid,
+      filterFlags,
+      filterGroups,
+      excludeCollider?.handle,
+      excludeRigidBody?.handle,
+      filterPredicate,
+    )
+  }
+
+  private castRayNormalFast(
+    maxToi: number,
+    solid: boolean,
+    filterFlags?: R.QueryFilterFlags,
+    filterGroups?: number,
+    excludeCollider?: R.Collider,
+    excludeRigidBody?: R.RigidBody,
+    filterPredicate?: (handle: number) => boolean,
+  ): R.RayColliderIntersection | null {
+    return this.world.broadPhase.castRayAndGetNormal(
+      this.world.narrowPhase,
+      this.world.bodies,
+      this.world.colliders,
+      this.queryRay,
+      maxToi,
+      solid,
+      filterFlags,
+      filterGroups,
+      excludeCollider?.handle,
+      excludeRigidBody?.handle,
+      filterPredicate,
+    )
+  }
+
   ray(pos: Vec, dir: Vec, len: number, ignore = this.player) {
     if (!this.prepareRay(pos, dir, len)) return null
-    return this.world.castRay(this.queryRay, len, true, undefined, QUERY_NO_RAGDOLL, undefined, ignore)
+    return this.castRayFast(len, true, undefined, QUERY_NO_RAGDOLL, undefined, ignore)
   }
 
   private rayNormal(pos: Vec, dir: Vec, len: number, ignore = this.player) {
     if (!this.prepareRay(pos, dir, len)) return null
-    return this.world.castRayAndGetNormal(
-      this.queryRay,
-      len,
-      true,
-      undefined,
-      QUERY_NO_RAGDOLL,
-      undefined,
-      ignore,
-    )
+    return this.castRayNormalFast(len, true, undefined, QUERY_NO_RAGDOLL, undefined, ignore)
   }
 
   private rayEnvironment(pos: Vec, dir: Vec, len: number) {
     // Player and bots are the only kinematic bodies; exclude ragdoll bones so anatomical OBBs handle corpse hits.
     if (!this.prepareRay(pos, dir, len)) return null
-    return this.world.castRayAndGetNormal(
-      this.queryRay,
-      len,
-      true,
-      R.QueryFilterFlags.EXCLUDE_KINEMATIC,
-      QUERY_NO_RAGDOLL,
-    )
+    return this.castRayNormalFast(len, true, R.QueryFilterFlags.EXCLUDE_KINEMATIC, QUERY_NO_RAGDOLL)
   }
 
   private rayEnvironmentFiltered(pos: Vec, dir: Vec, len: number, skipHandles: Set<number>) {
     if (!this.prepareRay(pos, dir, len)) return null
-    return this.world.castRayAndGetNormal(
-      this.queryRay,
+    return this.castRayNormalFast(
       len,
       true,
       R.QueryFilterFlags.EXCLUDE_KINEMATIC,
       QUERY_NO_RAGDOLL,
       undefined,
       undefined,
-      (col) => !skipHandles.has(col.handle),
+      skipHandles.size > 0 ? (h) => !skipHandles.has(h) : undefined,
     )
   }
 
   private rayEnvironmentHit(pos: Vec, dir: Vec, len: number) {
     if (!this.prepareRay(pos, dir, len)) return null
-    return this.world.castRay(
-      this.queryRay,
-      len,
-      true,
-      R.QueryFilterFlags.EXCLUDE_KINEMATIC,
-      QUERY_NO_RAGDOLL,
-    )
+    return this.castRayFast(len, true, R.QueryFilterFlags.EXCLUDE_KINEMATIC, QUERY_NO_RAGDOLL)
   }
 
   private collectTargets(): AnatomicalTarget[] {
@@ -1472,17 +1502,31 @@ export class Sandbox {
     if (dist <= 1e-4) return true
     this._visCheckDir.divideScalar(dist)
     if (!this.prepareRay(from, this._visCheckDir, dist)) return false
-    const hit = this.world.castRay(
-      this.queryRay,
+    const hit = this.castRayFast(
       dist,
       true,
       R.QueryFilterFlags.EXCLUDE_KINEMATIC,
       QUERY_NO_RAGDOLL,
       undefined,
       ignore,
-      (col) => !this.destructibles.isSeeThroughGlassCollider(col),
     )
-    return !hit
+    if (!hit) return true
+    if (
+      !this.destructibles.hasActiveSeeThroughGlass() ||
+      !this.destructibles.isSeeThroughGlassHandle(hit.collider.handle)
+    ) {
+      return false
+    }
+    const filtered = this.castRayFast(
+      dist,
+      true,
+      R.QueryFilterFlags.EXCLUDE_KINEMATIC,
+      QUERY_NO_RAGDOLL,
+      undefined,
+      ignore,
+      this.skipSeeThroughGlassHandle,
+    )
+    return !filtered
   }
 
   /** Check if a target bot is visually visible from camera (sees through clear lab/office glass). */
@@ -1493,24 +1537,44 @@ export class Sandbox {
     if (dist <= 1e-4) return true
     this._visCheckDir.divideScalar(dist)
     if (!this.prepareRay(from, this._visCheckDir, dist)) return false
-    const hit = this.world.castRay(
-      this.queryRay,
+    const hit = this.castRayFast(dist, true, undefined, QUERY_NO_RAGDOLL, undefined, this.player)
+    if (!hit) return false
+    if (hit.collider === botCollider) return true
+    if (
+      !this.destructibles.hasActiveSeeThroughGlass() ||
+      !this.destructibles.isSeeThroughGlassHandle(hit.collider.handle)
+    ) {
+      return false
+    }
+    const filtered = this.castRayFast(
       dist,
       true,
       undefined,
       QUERY_NO_RAGDOLL,
       undefined,
       this.player,
-      (col) => !this.destructibles.isSeeThroughGlassCollider(col),
+      this.skipSeeThroughGlassHandle,
     )
-    return hit?.collider === botCollider
+    return filtered?.collider === botCollider
   }
 
-  private buildMissionBotViews(): MissionBotView[] {
+  private refreshBotPositions(startIdx = 0) {
+    this._botPositions.length = this.bots.length
+    for (let i = startIdx; i < this.bots.length; i++) {
+      let pos = this._botPositions[i]
+      if (!pos) {
+        pos = new V()
+        this._botPositions[i] = pos
+      }
+      pos.copy(this.bots[i].body.translation())
+    }
+  }
+
+  private buildMissionBotViews(useCachedPos = false): MissionBotView[] {
     this._missionBotViews.length = this.bots.length
     for (let i = 0; i < this.bots.length; i++) {
       const b = this.bots[i]
-      const bp = b.body.translation()
+      const bp = useCachedPos && this._botPositions[i] ? this._botPositions[i] : b.body.translation()
       let view = this._missionBotViews[i]
       if (!view) {
         view = {
@@ -1536,10 +1600,10 @@ export class Sandbox {
     return this._missionBotViews
   }
 
-  private findNearbyTerminal(): InteractiveTerminal | null {
+  private findNearbyTerminal(playerPos?: Vec): InteractiveTerminal | null {
     const terminals = this.sector?.terminals
     if (!terminals || !terminals.length) return null
-    const p = this.player.translation()
+    const p = playerPos ?? this.player.translation()
     let best: InteractiveTerminal | null = null
     let bestDist = Infinity
     for (let i = 0; i < terminals.length; i++) {
@@ -2053,7 +2117,7 @@ export class Sandbox {
       .applyAxisAngle(up, this.yaw)
   }
 
-  private move(dt: number) {
+  private move(dt: number, playerPos?: Vec) {
     const cfg = this.settings
     const arch = this.archetype
     const walkDir = this.walkDirection()
@@ -2073,7 +2137,10 @@ export class Sandbox {
       const targetHeight = this.effectiveJumpHeight()
       // Exact discrete Euler half-step compensation so apex reaches targetHeight cleanly across any gravity or Bullet Time!
       v.y = Math.sqrt(2 * gEff * targetHeight) + 0.5 * gEff * dt
-      this.fx.audio.jump(this.groundSurfaceAt(vec(this.player.translation())), arch.id === 'juggernaut')
+      this.fx.audio.jump(
+        this.groundSurfaceAt(playerPos ?? vec(this.player.translation())),
+        arch.id === 'juggernaut',
+      )
     }
     this.jumpBuffer -= dt
     v.y -= gEff * dt
@@ -2091,7 +2158,7 @@ export class Sandbox {
     this.grounded = c.computedGrounded()
     this.sprinting =
       sprintKey && moving && !this.aiming && !this.guarding && (this.grounded || this.grace > 0)
-    const dest = vec(this.player.translation()).add(actual)
+    const dest = this._moveDest.copy(playerPos ?? this.player.translation()).add(actual)
     const groundSurf = this.groundSurfaceAt(dest)
     if (this.grounded && v.y < 0) {
       if (!wasGrounded && v.y < -3.2) {
@@ -5958,7 +6025,7 @@ export class Sandbox {
       for (let j = 0; j < this.bots.length; j++) {
         const other = this.bots[j]
         if (!other.anatomy.alive || other.ai.extracted) continue
-        const op = other.body.translation()
+        const op = this._botPositions[j] ?? other.body.translation()
         if (Math.hypot(pp.x - op.x, pp.z - op.z) < 5.0) {
           allyNear = true
           break
@@ -5999,15 +6066,20 @@ export class Sandbox {
     return !this.rayEnvironmentHit(from, this._losDir, dist)
   }
 
-  private buildSquadViews(computeLos: boolean): SquadMemberView[] {
+  private buildSquadViews(computeLos: boolean, useCachedPos = false): SquadMemberView[] {
     this._squadViews.length = 0
     this._botPositions.length = this.bots.length
     this._botAlives.length = this.bots.length
     for (let i = 0; i < this.bots.length; i++) {
       const b = this.bots[i]
-      if (!this._botPositions[i]) this._botPositions[i] = new V()
-      const bp = b.body.translation()
-      this._botPositions[i].set(bp.x, bp.y, bp.z)
+      let bp = this._botPositions[i]
+      if (!bp) {
+        bp = new V()
+        this._botPositions[i] = bp
+        bp.copy(b.body.translation())
+      } else if (!useCachedPos) {
+        bp.copy(b.body.translation())
+      }
       this._botAlives[i] = b.anatomy.alive && !b.ai.extracted
       const combatActive =
         b.anatomy.alive && !b.ai.extracted && (!this.isMissionMode || b.ai.alertState === 'alert')
@@ -6780,6 +6852,7 @@ export class Sandbox {
             b.corpseAge + 0.05 < this.settings.corpseDuration)
         if (keepCorpse) this.detachCorpse(b)
         this.revive(b)
+        this._botPositions[botIndex]?.copy(b.home)
         return true
       }
       return false
@@ -7935,7 +8008,8 @@ export class Sandbox {
               ai.callTag = profile.smart ? 'TRIAGE' : 'SUPPORT'
               let allyPos: Vec | null = null
               let bestAllyD = Infinity
-              for (const other of this.bots) {
+              for (let j = 0; j < this.bots.length; j++) {
+                const other = this.bots[j]
                 if (other === b || !other.anatomy.alive || other.ai.extracted) continue
                 const hurt =
                   other.anatomy.clotCount > 0 ||
@@ -7944,10 +8018,11 @@ export class Sandbox {
                   other.anatomy.severed.legL ||
                   other.ai.suppression > 0.38
                 if (!hurt) continue
-                const d = pos.distanceTo(other.body.translation())
+                const op = this._botPositions[j] ?? other.body.translation()
+                const d = pos.distanceTo(op)
                 if (d < bestAllyD) {
                   bestAllyD = d
-                  allyPos = this._whiskerPos.copy(other.body.translation())
+                  allyPos = this._whiskerPos.copy(op)
                 }
               }
               if (!allyPos || bestAllyD < 3.6) {
@@ -8228,6 +8303,7 @@ export class Sandbox {
       b.body.setTranslation(b.home, true)
       this.world.propagateModifiedBodyPositionsToColliders()
       b.previous.copy(b.home)
+      this._botPositions[botIndex]?.copy(b.home)
       b.velocity.setScalar(0)
       dest.copy(b.home)
     } else {
@@ -8545,6 +8621,7 @@ export class Sandbox {
     this.fx.audio.pitchScale = T.MathUtils.lerp(1, 0.56, this.bulletTimeBlend)
 
     this.previous.copy(this.player.translation())
+    this._tickPlayerPos.copy(this.previous)
     for (const p of this.props) p.previous.copy(p.body.translation())
 
     // Keyboard look stays crisp in real time even during Bullet Time
@@ -8648,16 +8725,20 @@ export class Sandbox {
           : signedTurn * 0.65
     this.saberPanBias += (targetPan - this.saberPanBias) * Math.min(1, step * 10)
 
-    this.look()
+    this.look(this._tickPlayerPos)
     const isMeleeKit = isMeleeWeapon(curWeapon)
     const finishingRush = isMeleeKit && !this.held && this.dashTime > 0 && this.dashTime <= playerDt + 1e-6
 
-    const respawned = this.move(playerDt)
-    if (respawned) this.look()
-    else if (!finishingRush) this.combat(playerDt)
+    const respawned = this.move(playerDt, this._tickPlayerPos)
+    if (respawned) {
+      this._tickPlayerPos.copy(this.player.translation())
+      this.look(this._tickPlayerPos)
+    } else if (!finishingRush) {
+      this.combat(playerDt)
+    }
 
     // Update nearby interactive terminal prompt & active Mission state machine
-    this.nearbyTerminal = this.findNearbyTerminal()
+    this.nearbyTerminal = this.findNearbyTerminal(this._tickPlayerPos)
     const designatorEquipped = curWeapon === 'airstrike' && !this.held
     const designatorAim = designatorEquipped && this.airstrike.canCall ? this.resolveDesignatorPoint() : null
     this.airstrike.updatePreview(
@@ -8665,7 +8746,7 @@ export class Sandbox {
       this.eye,
       this.camera.quaternion,
       designatorAim,
-      vec(this.player.translation()),
+      this._tickPlayerPos,
       this.sector.airstrikeZone,
       !!this.sector.isBaseCratered?.(),
       this.time,
@@ -8680,21 +8761,26 @@ export class Sandbox {
       this.sector.isBaseCratered?.() ? this.sector.ruinSmokePoints : undefined,
     )
 
+    this.refreshBotPositions(0)
     if (this.isMissionMode) {
       const mRes = this.mission.update(
         step,
         worldDt,
-        vec(this.player.translation()),
+        this._tickPlayerPos,
         this.eye,
         this.settings.hostile,
-        this.buildMissionBotViews(),
+        this.buildMissionBotViews(true),
         this.sector,
         (f, t) => this.hasVisualLos(f, t),
       )
       if (mRes.spottedNew) this.fx.audio.uiCue('spotted')
       if (mRes.alarmTriggered) this.fx.audio.uiCue('alarm')
       if (mRes.uplinkTick) this.fx.audio.uiCue('uplinkTick')
-      if (mRes.spawnQrf) this.spawnMissionQrf()
+      if (mRes.spawnQrf) {
+        const preQrfLen = this.bots.length
+        this.spawnMissionQrf()
+        this.refreshBotPositions(preQrfLen)
+      }
       if (mRes.vipBreakout) {
         this.deployBreakoutSmoke()
         this.fx.audio.uiCue('vipBreakout')
@@ -8718,7 +8804,7 @@ export class Sandbox {
     for (const b of this.bots) {
       if (b.anatomy.alive && !b.ai.extracted && b.ai.coverId >= 0) this._claimedCover.add(b.ai.coverId)
     }
-    const squadViews = this.buildSquadViews(this.settings.hostile)
+    const squadViews = this.buildSquadViews(this.settings.hostile, true)
     for (let i = 0; i < this.bots.length; i++) this.bots[i].previous.copy(this._botPositions[i])
     if (this.settings.hostile) {
       this.refreshTacticalGrid(worldDt)

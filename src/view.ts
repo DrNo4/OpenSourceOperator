@@ -234,7 +234,7 @@ export class View {
   flashRail: T.Sprite
   flashPhaser: T.Sprite
   flashPistol: T.Sprite
-  operator: ReturnType<typeof humanoid>
+  private operator?: ReturnType<typeof humanoid>
   accent: number
   archetypeId: ArchetypeId
   aim = 0
@@ -247,6 +247,7 @@ export class View {
   private saberTrail = new SaberTrail()
   private _saberWorldPos = new V()
   private _saberRight = new V()
+  private _lightLocal = new V()
   private _invCamQ = new T.Quaternion()
   private _sunLocal = new V()
   private _rimLocal = new V()
@@ -355,14 +356,21 @@ export class View {
 
     this.accent = parseInt(game.settings.tint.slice(1), 16)
     this.archetypeId = game.archetype.id
-    this.operator = humanoid(false, this.accent, game.archetype)
-    this.attachThirdWeapons()
-    this.operator.root.visible = false
-    game.scene.add(this.operator.root)
   }
 
-  private attachThirdWeapons() {
-    this.operator.body.add(
+  private ensureOperator(tint: number) {
+    if (!this.operator) {
+      this.accent = tint
+      this.archetypeId = this.game.archetype.id
+      this.operator = humanoid(false, tint, this.game.archetype)
+      this.attachThirdWeapons(this.operator)
+      this.game.scene.add(this.operator.root)
+    }
+    return this.operator
+  }
+
+  private attachThirdWeapons(op: ReturnType<typeof humanoid>) {
+    op.body.add(
       this.thirdWeapons.vx07,
       this.thirdWeapons.k50,
       this.thirdWeapons.sg12,
@@ -372,7 +380,7 @@ export class View {
       this.thirdWeapons.p42,
       this.thirdWeapons.airstrike,
     )
-    this.operator.arms[0].add(this.thirdWeapons.breacher, this.thirdWeapons.katana, this.thirdWeapons.saber)
+    op.arms[0].add(this.thirdWeapons.breacher, this.thirdWeapons.katana, this.thirdWeapons.saber)
   }
 
   resize() {
@@ -388,11 +396,12 @@ export class View {
 
   private rebuildOperator(tint: number) {
     const old = this.operator
+    if (!old) return
     for (const id of WEAPON_ORDER) this.thirdWeapons[id].removeFromParent()
     old.root.removeFromParent()
     disposeHumanoid(old)
     this.operator = humanoid(false, tint, this.game.archetype)
-    this.attachThirdWeapons()
+    this.attachThirdWeapons(this.operator)
     this.game.scene.add(this.operator.root)
   }
 
@@ -465,17 +474,20 @@ export class View {
     g.camera.updateProjectionMatrix()
 
     const showOperator = s.third && g.camera.position.distanceTo(g.eye) > 0.73
+    let o = this.operator
     if (showOperator) {
       const tint = parseInt(s.tint.slice(1), 16)
-      if (tint !== this.accent || g.archetype.id !== this.archetypeId) {
+      if (!o) {
+        o = this.ensureOperator(tint)
+      } else if (tint !== this.accent || g.archetype.id !== this.archetypeId) {
         this.accent = tint
         this.archetypeId = g.archetype.id
         this.rebuildOperator(tint)
+        o = this.operator!
       }
     }
 
-    const o = this.operator
-    o.root.visible = showOperator
+    if (o) o.root.visible = showOperator
     const swing = g.swing > 0 ? Math.sin((1 - g.swing / 0.38) * Math.PI) : 0
     const changeRaw = Math.max(0, g.switchTime / 0.22)
     // Weighted equip draw curve (ease-out back settle)
@@ -484,7 +496,7 @@ export class View {
     const reloadDur = firearm ? g.currentFirearm().reloadTime : 1.25
     const reloadProg = g.reload > 0 ? 1 - g.reload / reloadDur : 0
 
-    if (o.root.visible) {
+    if (o && o.root.visible) {
       const p = g.renderPosition
       o.root.position.set(p.x, p.y - 0.92, p.z)
       o.root.rotation.y = g.yaw + Math.PI
@@ -514,7 +526,7 @@ export class View {
     }
 
     // First-person viewmodels
-    this.root.visible = !o.root.visible
+    this.root.visible = !showOperator
     this.rifle.p.visible = wId === 'vx07'
     this.heavy.p.visible = wId === 'k50'
     this.shotgun.p.visible = wId === 'sg12'
@@ -694,27 +706,6 @@ export class View {
       f.material.rotation = this.flashSpin
     }
 
-    this.weaponLight.intensity = firingFlash
-      ? wId === 'm90'
-        ? 2.4
-        : wId === 'p42'
-          ? 0.95
-          : wId === 'vx07'
-            ? 1.05
-            : 1.95
-      : 0
-    this.weaponLight.color.setHex(
-      wId === 'm90'
-        ? 0x4ef6ff
-        : wId === 'x4'
-          ? 0xff8420
-          : wId === 'p42'
-            ? 0xb8ffe8
-            : g.archetype.electricGore
-              ? 0x6ef6ff
-              : 0xffa648,
-    )
-
     // Arc Conduit
     this.magic.p.position.set(-0.354, -0.457 + kick * 0.07, -0.64 - kick * 0.19)
     this.magic.orb.rotation.set(g.time * 0.46, g.time * 2.4, 0.26)
@@ -758,7 +749,6 @@ export class View {
     this.saber.aura.scale.set(auraPulse, 1, auraPulse)
     this.saber.throatGlow.visible = bladeActive
     this.saber.throatGlow.scale.setScalar((0.3 + dynamicFlare * 0.28) * Math.min(1, deploy * 2.2))
-    this.saber.bladeLight.intensity = bladeActive ? (1.4 + dynamicFlare * 2.4) * deploy * plasmaFlutter : 0
     this.saber.chargeLedMat.color
       .setHex(g.saberParryKick > 0.15 ? 0xfff5c4 : this.guard > 0.35 ? 0x8efaff : 0x4ceeff)
       .multiplyScalar(1.6 + dynamicFlare * 1.4)
@@ -852,6 +842,48 @@ export class View {
       T.MathUtils.lerp(rz, guardRz, grd),
     )
 
+    // Drive single permanent FP viewmodel PointLight across firearms, Solaris Lightsaber & Arc Conduit (NUM_POINT_LIGHTS === 1)
+    if (firearm) {
+      this.weaponLight.position.set(0.15, -0.08, -0.78)
+      this.weaponLight.distance = 2.8
+      this.weaponLight.intensity = firingFlash
+        ? wId === 'm90'
+          ? 2.4
+          : wId === 'p42'
+            ? 0.95
+            : wId === 'vx07'
+              ? 1.05
+              : 1.95
+        : 0
+      this.weaponLight.color.setHex(
+        wId === 'm90'
+          ? 0x4ef6ff
+          : wId === 'x4'
+            ? 0xff8420
+            : wId === 'p42'
+              ? 0xb8ffe8
+              : g.archetype.electricGore
+                ? 0x6ef6ff
+                : 0xffa648,
+      )
+    } else if (wId === 'saber') {
+      this.saber.p.updateMatrix()
+      this._lightLocal.set(0, 0.62, 0.1).applyMatrix4(this.saber.p.matrix)
+      this.weaponLight.position.copy(this._lightLocal)
+      this.weaponLight.color.setHex(0x38e4ff)
+      this.weaponLight.distance = 3.0
+      this.weaponLight.intensity = bladeActive ? (1.4 + dynamicFlare * 2.4) * deploy * plasmaFlutter : 0
+    } else if (wId === 'arc') {
+      this.weaponLight.position.copy(this.magic.p.position).add(this.magic.orb.position)
+      this.weaponLight.color.setHex(0x00ffff)
+      this.weaponLight.distance = 0.85
+      this.weaponLight.intensity = 0.55
+    } else {
+      this.weaponLight.position.set(0.15, -0.08, -0.78)
+      this.weaponLight.distance = 2.8
+      this.weaponLight.intensity = 0
+    }
+
     // Update volumetric plasma motion-blur ribbon trail in first-person viewmodel space!
     if (this.root.visible && bladeActive) {
       this.root.updateMatrixWorld(true)
@@ -868,7 +900,7 @@ export class View {
       this.saberTrail.clear()
     }
 
-    // Drive live world-space Solaris plasma PointLight so the blade lights nearby walls, containers, sand & soldiers!
+    // Drive live world-space Solaris plasma / 3P Arc Conduit PointLight so NUM_POINT_LIGHTS stays strictly constant!
     if (bladeActive) {
       this._saberRight.set(1, 0, 0).applyQuaternion(g.camera.quaternion)
       this._saberWorldPos
@@ -880,10 +912,15 @@ export class View {
         true,
         this._saberWorldPos,
         (2.6 + dynamicFlare * 3.8) * deploy * plasmaFlutter,
-        dynamicFlare,
+        dynamicFlare > 0.55 ? 0x8efaff : 0x36e4ff,
+        5.6 + dynamicFlare * 3.8,
       )
+    } else if (wId === 'arc' && !g.held && showOperator && o) {
+      o.root.updateMatrixWorld(true)
+      this.thirdWeapons.arc.children[1].getWorldPosition(this._saberWorldPos)
+      g.fx.updateSaberLight(true, this._saberWorldPos, 0.55, 0x00ffff, 0.85)
     } else {
-      g.fx.updateSaberLight(false, this._saberWorldPos, 0, 0)
+      g.fx.updateSaberLight(false)
     }
 
     // LD-9 Valkyrie Laser Target Designator (raises smoothly to eye for optical rangefinder binocular zoom!)

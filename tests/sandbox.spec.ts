@@ -7629,3 +7629,426 @@ test('hardening pass 4 invariants: limiter ceiling, single range slab & ragdoll 
     saberTornDownOnSuspend: true,
   })
 })
+
+test('hardening pass 5 invariants: WebGL2 half-float/PMREM/shadow/SW guards, instanced desert & indexed bake, PointLight/Arc/View/Airstrike, broadPhase LOS, gen-stamped Nav, VFX streaming & wound PBR, audio Hi-Res/Nyquist & soldier dedup', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const harnessUrl = '/tests/harness.ts'
+    const postfxUrl = '/src/postfx.ts'
+    const desertUrl = '/src/desert.ts'
+    const artUrl = '/src/art.ts'
+    const modelsUrl = '/src/models.ts'
+    const viewUrl = '/src/view.ts'
+    const impactsUrl = '/src/impacts.ts'
+    const soldierUrl = '/src/soldier.ts'
+    const navUrl = '/src/nav.ts'
+    const aiUrl = '/src/ai.ts'
+    const audioUrl = '/src/audio.ts'
+    const dspUrl = '/src/audioDsp.ts'
+
+    const T: typeof import('three') = await import(threeUrl)
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { PostFX, detectSoftwareRenderer }: typeof import('../src/postfx') = await import(postfxUrl)
+    const { desert }: typeof import('../src/desert') = await import(desertUrl)
+    const { bake, box, cylinder, lit }: typeof import('../src/art') = await import(artUrl)
+    const { lightsaber, spell }: typeof import('../src/models') = await import(modelsUrl)
+    const { View }: typeof import('../src/view') = await import(viewUrl)
+    const { WOUND_PX, getWoundTextureSet }: typeof import('../src/impacts') = await import(impactsUrl)
+    const { createSoldierTarget, disposeSoldier }: typeof import('../src/soldier') = await import(soldierUrl)
+    const { TacticalNav }: typeof import('../src/nav') = await import(navUrl)
+    const { findSafeVipCover }: typeof import('../src/ai') = await import(aiUrl)
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+    const {
+      buildDesertRangeIR,
+      synthAirstrikeBlast,
+      synthGlassBreak,
+      synthJetFlyover,
+    }: typeof import('../src/audioDsp') = await import(dspUrl)
+
+    // 1. H1: Half-float-only MSAA fail-safe, non-float PMREM skip, shadow clamping & broadened SW detection
+    const testCanvas = document.createElement('canvas')
+    const testRenderer = new T.WebGLRenderer({ canvas: testCanvas, antialias: false })
+    const gl2 = testRenderer.getContext() as WebGL2RenderingContext
+    const origGetParam = gl2.getParameter.bind(gl2)
+    const origGetExt = gl2.getExtension.bind(gl2)
+    ;(gl2 as unknown as { getExtension: (name: string) => unknown }).getExtension = (name: string) =>
+      name === 'WEBGL_debug_renderer_info' ? null : origGetExt(name)
+    ;(gl2 as unknown as { getParameter: (p: number) => unknown }).getParameter = (p: number) =>
+      p === gl2.RENDERER ? 'ANGLE (Microsoft Basic Render Driver Direct3D11)' : origGetParam(p)
+    const detectsWarpFallback = detectSoftwareRenderer(testRenderer)
+    ;(gl2 as unknown as { getExtension: typeof origGetExt }).getExtension = origGetExt
+    ;(gl2 as unknown as { getParameter: typeof origGetParam }).getParameter = origGetParam
+
+    const post = new PostFX(testRenderer)
+    const postAny = post as unknown as {
+      sceneTarget: InstanceType<typeof T.WebGLRenderTarget>
+      isSoftware: boolean
+      useHalfFloat: boolean
+      gtaoMat: InstanceType<typeof T.ShaderMaterial>
+      worldEnhanceMat: InstanceType<typeof T.ShaderMaterial>
+      compMat: InstanceType<typeof T.ShaderMaterial>
+    }
+    const extObj = testRenderer.extensions as unknown as { has: (name: string) => boolean }
+    const origExtHas = extObj.has.bind(extObj)
+    // Half-float ONLY (no EXT_color_buffer_float) -> must fail-safe to samples = 0
+    extObj.has = (name: string) =>
+      name === 'EXT_color_buffer_float'
+        ? false
+        : name === 'EXT_color_buffer_half_float'
+          ? true
+          : origExtHas(name)
+    post.refreshCapabilities()
+    postAny.isSoftware = false
+    post.resize(320, 180, 1, true)
+    const halfFloatOnlyMsaaZero = postAny.useHalfFloat && postAny.sceneTarget.samples === 0
+
+    // Non-float-renderable GPU -> bakeSky skips PMREMGenerator cleanly (scene.environment === null)
+    extObj.has = (name: string) =>
+      name === 'EXT_color_buffer_float' || name === 'EXT_color_buffer_half_float'
+        ? false
+        : origExtHas(name)
+    const dScene = new T.Scene()
+    const extraScene = new T.Scene()
+    const dApi = desert(dScene, { highQualityShadows: true, maxShadowSize: 1024 })
+    dApi.bakeSky(testRenderer, extraScene)
+    const nonFloatPmremSkipped = dScene.environment === null && extraScene.environment === null
+    const sunLight = dScene.children.find(
+      (c) => (c as { isDirectionalLight?: boolean }).isDirectionalLight && c.castShadow,
+    ) as InstanceType<typeof T.DirectionalLight> | undefined
+    const shadowClamped = !!sunLight && sunLight.shadow.mapSize.x === 1024 && sunLight.shadow.mapSize.y === 1024
+    extObj.has = origExtHas
+
+    // H5: Shader dead-work guards present
+    const postShadersTrimmed =
+      postAny.worldEnhanceMat.fragmentShader.includes('radialFalloff > 0.004') &&
+      postAny.compMat.fragmentShader.includes('dot(d, d) > maxR * maxR') &&
+      !postAny.gtaoMat.fragmentShader.includes('vec3 V = normalize(-P)')
+
+    post.dispose()
+    testRenderer.dispose()
+
+    // 2. H3 + H10(art): Desert detail uses 3 InstancedMeshes; bake() preserves indexed geometry & castShadow flags
+    const instancedDetails: InstanceType<typeof T.InstancedMesh>[] = []
+    dScene.traverse((o) => {
+      const im = o as unknown as { isInstancedMesh?: boolean; count?: number }
+      if (im.isInstancedMesh && (im.count ?? 0) > 100 && im.count !== 180) {
+        instancedDetails.push(o as InstanceType<typeof T.InstancedMesh>)
+      }
+    })
+    const desertDetailInstanced =
+      instancedDetails.length === 3 &&
+      instancedDetails.filter((m) => m.castShadow).length === 1 &&
+      instancedDetails.filter((m) => !m.castShadow).length === 2 &&
+      instancedDetails.every((m) => m.boundingSphere !== null && m.boundingSphere.radius > 10)
+
+    const bakeGrp = new T.Group()
+    box(bakeGrp, 0x778899, 0, 0, 0, 1, 1, 1, 0.05) // non-indexed RoundedBox
+    cylinder(bakeGrp, 0x778899, 2, 0, 0, 0.4, 1.2, 16) // indexed Cylinder
+    const b3 = box(bakeGrp, 0x778899, -2, 0, 0, 0.5, 0.5, 0.5)
+    b3.castShadow = false
+    const litMesh = box(bakeGrp, lit(0x38e4ff, 2.0), 0, 2, 0, 0.2, 0.2, 0.2)
+    const litNoShadowBeforeBake = !litMesh.castShadow && !litMesh.receiveShadow
+    bake(bakeGrp)
+    const bakedMeshes = bakeGrp.children.filter(
+      (c) => (c as { isMesh?: boolean }).isMesh,
+    ) as InstanceType<typeof T.Mesh>[]
+    const indexedMixedBake = bakedMeshes.some(
+      (m) =>
+        m.castShadow &&
+        m.geometry.index !== null &&
+        m.geometry.attributes.position.count < m.geometry.index.count,
+    )
+    const respectsCastShadowFalse = bakedMeshes.some((m) => !m.castShadow && m.receiveShadow)
+    const keepSharedCubeIntact = b3.geometry.userData?.shared === true
+
+    // 3. H4: Zero child PointLights on saber/spell, baked spell orb + 2 glow sprites, lazy 3P operator, cloned airstrike
+    const sb = lightsaber()
+    const sp = spell()
+    let modelPointLights = 0
+    sb.p.traverse((o) => {
+      if ((o as { isPointLight?: boolean }).isPointLight) modelPointLights++
+    })
+    sp.p.traverse((o) => {
+      if ((o as { isPointLight?: boolean }).isPointLight) modelPointLights++
+    })
+    const orbMeshes = sp.orb.children.filter((c) => (c as { isMesh?: boolean }).isMesh)
+    const orbSprites = sp.orb.children.filter((c) => (c as { isSprite?: boolean }).isSprite)
+    const spellOrbBakedClean =
+      modelPointLights === 0 &&
+      sp.p.children[1] === sp.orb &&
+      orbMeshes.length <= 4 &&
+      orbMeshes.every((m) => !m.castShadow) &&
+      orbSprites.length === 2
+
+    const g = await createSandbox()
+    g.toggleHostile(false)
+    const view = new View(g)
+    const viewAny = view as unknown as {
+      operator?: unknown
+      thirdWeapons: Record<string, InstanceType<typeof T.Object3D>>
+    }
+    const operatorLazyBefore3P = viewAny.operator === undefined
+    g.settings.third = true
+    g.look()
+    view.update(0.016)
+    const operatorCreatedOn3P = viewAny.operator !== undefined
+    g.settings.third = false
+    g.look()
+    view.update(0.016)
+
+    const airAny = g.airstrike as unknown as {
+      jets: { root: InstanceType<typeof T.Group>; afterburnerGroup: InstanceType<typeof T.Group> }[]
+      bombs: { mesh: InstanceType<typeof T.Group> }[]
+    }
+    const findFirstGeo = (obj: InstanceType<typeof T.Object3D>) => {
+      let geo: InstanceType<typeof T.BufferGeometry> | null = null
+      obj.traverse((o) => {
+        if (!geo && (o as { isMesh?: boolean }).isMesh) geo = (o as InstanceType<typeof T.Mesh>).geometry
+      })
+      return geo
+    }
+    const airstrikeClonedClean =
+      airAny.jets.length === 2 &&
+      airAny.jets[0].afterburnerGroup !== airAny.jets[1].afterburnerGroup &&
+      findFirstGeo(airAny.jets[0].root) === findFirstGeo(airAny.jets[1].root) &&
+      airAny.bombs.length === 6 &&
+      findFirstGeo(airAny.bombs[0].mesh) === findFirstGeo(airAny.bombs[1].mesh)
+
+    // 4. H6: Destructible see-through glass counter & fast two-phase visual LOS
+    const sandboxNoSeeThrough = !g.destructibles.hasActiveSeeThroughGlass()
+    g.setMode('mission')
+    const missionHasSeeThrough = g.destructibles.hasActiveSeeThroughGlass()
+    const firstSeeThrough = g.destructibles.glassPanes.find((p) => p.seeThrough && p.stage < 2)
+    let glassLosAccurate = false
+    if (firstSeeThrough) {
+      const pPos = firstSeeThrough.worldCenter
+      const nrm = firstSeeThrough.normal
+      const from = pPos.clone().addScaledVector(nrm, 1.5)
+      const to = pPos.clone().addScaledVector(nrm, -1.5)
+      // Clear glass lets visual LOS pass through!
+      const throughIntact = g.hasVisualLos(from, to)
+      glassLosAccurate = throughIntact && g.destructibles.isSeeThroughGlassHandle(firstSeeThrough.collider.handle)
+    }
+    g.setMode('sandbox')
+
+    // 5. H7: Generation-stamped TacticalNav wraparound & findSafeVipCover pre-LOS pruning equivalence
+    const nav = new TacticalNav({
+      minX: -12,
+      maxX: 12,
+      minZ: -12,
+      maxZ: 12,
+      cellSize: 1,
+      obstacles: [{ x: 0, z: 0, halfW: 1, halfD: 6, yaw: 0, height: 3 }],
+      elevationFn: () => 0,
+    })
+    const navAny = nav as unknown as { searchGen: number }
+    navAny.searchGen = 0xfffffffe
+    const pWrap1 = nav.findPath(new V(-8, 0, 0), new V(8, 0, 0))
+    const pWrap2 = nav.findPath(new V(8, 0, 0), new V(-8, 0, 0))
+    const navWrapSafe = pWrap1.length >= 2 && pWrap2.length >= 2 && navAny.searchGen < 10
+
+    const spots = [
+      { x: 0, y: 0, z: 0, low: true, side: 'center' as const, coverId: 1 },
+      { x: 10, y: 0, z: 0, low: true, side: 'east' as const, coverId: 2 },
+      { x: 20, y: 0, z: 0, low: true, side: 'east' as const, coverId: 3 },
+      { x: 30, y: 0, z: 0, low: true, side: 'east' as const, coverId: 4 },
+      { x: 40, y: 0, z: 0, low: true, side: 'east' as const, coverId: 5 },
+      { x: 50, y: 0, z: 0, low: true, side: 'east' as const, coverId: 6 },
+      { x: 60, y: 0, z: 0, low: true, side: 'east' as const, coverId: 7 },
+    ]
+    let losCalls = 0
+    const bestSpot = findSafeVipCover(
+      new V(0.1, 0, 0),
+      new V(20, 0, 20),
+      spots,
+      () => {
+        losCalls++
+        return false
+      },
+      undefined,
+      [],
+      0,
+    )
+    const vipCoverPruned = bestSpot !== null && bestSpot.coverId === 1 && losCalls < spots.length
+
+    // 6. H8: DynamicDrawUsage + prefix updateRanges on VFX/Gore pools & 256px wound normal/roughness
+    const fxAny = g.fx as unknown as {
+      particleMesh: InstanceType<typeof T.InstancedMesh>
+      decalMesh: InstanceType<typeof T.InstancedMesh>
+    }
+    const goreAny = g.gore as unknown as {
+      dropMesh: InstanceType<typeof T.InstancedMesh>
+      mistMesh: InstanceType<typeof T.InstancedMesh>
+    }
+    g.fx.burst(new V(0, 1.5, 0), 0xffaa44, 3, 2)
+    g.gore.spray(new V(0, 1.5, 0), new V(0, 0, 1), 1, false)
+    const streamingRangesUsed =
+      fxAny.particleMesh.instanceMatrix.usage === T.DynamicDrawUsage &&
+      fxAny.decalMesh.instanceMatrix.usage === T.DynamicDrawUsage &&
+      goreAny.dropMesh.instanceMatrix.usage === T.DynamicDrawUsage &&
+      goreAny.mistMesh.instanceMatrix.usage === T.DynamicDrawUsage &&
+      fxAny.particleMesh.instanceMatrix.updateRanges.length > 0 &&
+      goreAny.dropMesh.instanceMatrix.updateRanges.length > 0
+
+    const woundSet = getWoundTextureSet('bullet_small')
+    const woundAlbedo512 =
+      WOUND_PX === 512 && (woundSet.map.image as HTMLCanvasElement).width === 512
+    const woundNormalRough256 =
+      (woundSet.normalMap.image as { width: number }).width === 256 &&
+      (woundSet.roughnessMap.image as { width: number }).width === 256
+
+    // 7. H10(soldier): Role-invariant sub-part sharing across variants, openChest non-shadow, unique vitalOverlay mats
+    const sol0 = createSoldierTarget('rifleman', 0)
+    const sol1 = createSoldierTarget('rifleman', 1)
+    const weaponGeo0 = findFirstGeo(sol0.weapon)
+    const weaponGeo1 = findFirstGeo(sol1.weapon)
+    let openChestCastsShadow = false
+    sol0.openChest.traverse((o) => {
+      if ((o as { isMesh?: boolean }).isMesh && o.castShadow) openChestCastsShadow = true
+    })
+    const soldierDedupValid =
+      weaponGeo0 !== null &&
+      weaponGeo0 === weaponGeo1 &&
+      sol0.vitalOverlay.head.material !== sol1.vitalOverlay.head.material &&
+      !openChestCastsShadow
+    disposeSoldier(sol0)
+    disposeSoldier(sol1)
+
+    // 8. H2: Audio 96kHz cap (with native 96kHz IR), 16kHz Nyquist safety, DSP IR/jet/blast finite & muted wind deferred
+    const off96 = new OfflineAudioContext(2, 9600, 96000)
+    const playedSources96: AudioBufferSourceNode[] = []
+    const convolvers96: ConvolverNode[] = []
+    const origCreateSrc96 = off96.createBufferSource.bind(off96)
+    off96.createBufferSource = () => {
+      const s = origCreateSrc96()
+      playedSources96.push(s)
+      return s
+    }
+    const origCreateConv96 = off96.createConvolver.bind(off96)
+    off96.createConvolver = () => {
+      const cv = origCreateConv96()
+      convolvers96.push(cv)
+      return cv
+    }
+    const audio96 = new AudioFX()
+    audio96.volume = 0
+    audio96.start(off96)
+    const audio96Any = audio96 as unknown as {
+      windBuffer?: AudioBuffer
+      windInitTimer: number
+    }
+    const windDeferredWhenMuted = !audio96Any.windBuffer && audio96Any.windInitTimer === 0
+    audio96.volume = 0.7
+    audio96.gunshot('vx07')
+    const shotBuf96 = playedSources96.find((s) => s.buffer !== null)?.buffer ?? null
+    const hiResCappedConvolverNative =
+      windDeferredWhenMuted &&
+      shotBuf96 !== null &&
+      shotBuf96.sampleRate === 48000 &&
+      convolvers96[0]?.buffer?.sampleRate === 96000
+
+    // 16kHz headset Nyquist guard in addModes (via high-frequency glass break) + live filter clamping
+    const lowGlass = synthGlassBreak(16000, true, 0)
+    let lowGlassFinite = true
+    for (let i = 0; i < lowGlass.length; i++) if (!Number.isFinite(lowGlass[i])) lowGlassFinite = false
+    const off16 = new OfflineAudioContext(2, 4000, 16000)
+    const audio16 = new AudioFX()
+    audio16.volume = 0.7
+    audio16.start(off16)
+    audio16.gunshot('vx07')
+    audio16.glassBreak(true, new V(0, 1.5, -2))
+    const rendered16 = await off16.startRendering()
+    let finite16 = true
+    for (let ch = 0; ch < 2; ch++) {
+      const d = rendered16.getChannelData(ch)
+      for (let i = 0; i < d.length; i++) if (!Number.isFinite(d[i])) finite16 = false
+    }
+    const lowSrSafe = lowGlassFinite && finite16
+
+    // Optimized IR / Jet / Airstrike DSP output sanity
+    const off48 = new OfflineAudioContext(2, 4800, 48000)
+    const irBuf = buildDesertRangeIR(off48)
+    const jet = synthJetFlyover(48000)
+    const blast = synthAirstrikeBlast(48000, true, 0)
+    const checkFinitePeak = (arr: Float32Array) => {
+      let peak = 0
+      for (let i = 0; i < arr.length; i++) {
+        if (!Number.isFinite(arr[i])) return -1
+        const a = Math.abs(arr[i])
+        if (a > peak) peak = a
+      }
+      return peak
+    }
+    const dspOptimizedValid =
+      checkFinitePeak(irBuf.getChannelData(0)) > 0.02 &&
+      checkFinitePeak(jet[0]) > 0.25 &&
+      checkFinitePeak(jet[1]) > 0.25 &&
+      checkFinitePeak(blast[0]) > 0.45 &&
+      checkFinitePeak(blast[1]) > 0.45
+
+    return {
+      detectsWarpFallback,
+      halfFloatOnlyMsaaZero,
+      nonFloatPmremSkipped,
+      shadowClamped,
+      postShadersTrimmed,
+      desertDetailInstanced,
+      litNoShadowBeforeBake,
+      indexedMixedBake,
+      respectsCastShadowFalse,
+      keepSharedCubeIntact,
+      spellOrbBakedClean,
+      operatorLazyBefore3P,
+      operatorCreatedOn3P,
+      airstrikeClonedClean,
+      sandboxNoSeeThrough,
+      missionHasSeeThrough,
+      glassLosAccurate,
+      navWrapSafe,
+      vipCoverPruned,
+      streamingRangesUsed,
+      woundAlbedo512,
+      woundNormalRough256,
+      soldierDedupValid,
+      hiResCappedConvolverNative,
+      lowSrSafe,
+      dspOptimizedValid,
+    }
+  })
+
+  expect(results).toEqual({
+    detectsWarpFallback: true,
+    halfFloatOnlyMsaaZero: true,
+    nonFloatPmremSkipped: true,
+    shadowClamped: true,
+    postShadersTrimmed: true,
+    desertDetailInstanced: true,
+    litNoShadowBeforeBake: true,
+    indexedMixedBake: true,
+    respectsCastShadowFalse: true,
+    keepSharedCubeIntact: true,
+    spellOrbBakedClean: true,
+    operatorLazyBefore3P: true,
+    operatorCreatedOn3P: true,
+    airstrikeClonedClean: true,
+    sandboxNoSeeThrough: true,
+    missionHasSeeThrough: true,
+    glassLosAccurate: true,
+    navWrapSafe: true,
+    vipCoverPruned: true,
+    streamingRangesUsed: true,
+    woundAlbedo512: true,
+    woundNormalRough256: true,
+    soldierDedupValid: true,
+    hiResCappedConvolverNative: true,
+    lowSrSafe: true,
+    dspOptimizedValid: true,
+  })
+})

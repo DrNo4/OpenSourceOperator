@@ -164,6 +164,9 @@ const ATLAS_NR_TILE_PX = 128
 const ATLAS_NR_WIDTH = ATLAS_GRID_X * ATLAS_NR_TILE_PX // 512
 const ATLAS_NR_HEIGHT = ATLAS_GRID_Y * ATLAS_NR_TILE_PX // 640
 export const WOUND_PX = 512
+const WOUND_NR_PX = 256
+const _woundHeightScratch = new Float32Array(WOUND_NR_PX * WOUND_NR_PX)
+const _woundRoughScratch = new Float32Array(WOUND_NR_PX * WOUND_NR_PX)
 
 function makeCanvas(w: number, h: number) {
   const canvas = document.createElement('canvas')
@@ -590,11 +593,14 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
     ec.scale(scale, scale)
   }
 
-  const height = new Float32Array(PX * PX).fill(0.5)
-  const rough = new Float32Array(PX * PX).fill(0.86)
+  const NR_PX = WOUND_NR_PX
+  const height = _woundHeightScratch
+  const rough = _woundRoughScratch
+  height.fill(0.5)
+  rough.fill(0.86)
 
   // Subtle organic micro-grain in heightfield so sun grazing highlights look fleshy/tactile
-  for (let i = 0; i < PX * PX; i++) height[i] += (rng() - 0.5) * 0.036
+  for (let i = 0; i < height.length; i++) height[i] += (rng() - 0.5) * 0.036
 
   let aspect: [number, number] = [1, 1]
   let cooling: WoundCoolingSpec = {
@@ -641,7 +647,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.arc(mid, cy, 5.1, 0, Math.PI * 2)
       c.fill()
 
-      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, cy / S, 0.042, 0.15, 0.42, 0.1, 0.12, 0.78)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.042, 0.15, 0.42, 0.1, 0.12, 0.78)
       cooling = {
         mode: 'blood',
         duration: 1.25,
@@ -705,7 +711,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         c.fillRect(mid + Math.cos(a) * r, cy + Math.sin(a) * r, 1.4, 1.4)
       }
 
-      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, cy / S, 0.085, 0.3, 0.46, 0.2, 0.1, 0.72)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.085, 0.3, 0.46, 0.2, 0.1, 0.72)
       cooling = {
         mode: 'blood',
         duration: 1.4,
@@ -756,7 +762,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.fillStyle = 'rgba(9, 1, 3, 1)'
       c.fill()
 
-      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, cy / S, 0.15, 0.44, 0.48, 0.3, 0.09, 0.64)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.15, 0.44, 0.48, 0.3, 0.09, 0.64)
       cooling = {
         mode: 'blood',
         duration: 1.6,
@@ -808,7 +814,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         c.fill()
       }
 
-      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, cy / S, 0.18, 0.46, 0.49, 0.34, 0.09, 0.58)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.18, 0.46, 0.49, 0.34, 0.09, 0.58)
       cooling = {
         mode: 'blood',
         duration: 1.7,
@@ -855,10 +861,10 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         stampRadialProfile(
           height,
           rough,
-          PX,
+          NR_PX,
           0,
           0,
-          PX,
+          NR_PX,
           (mid + ox) / S,
           (mid + oy) / S,
           (r * 0.8) / S,
@@ -903,7 +909,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.arc(mid, mid, 7.5, 0, Math.PI * 2)
       c.fill()
       drawFrayedTissueEdge(c, mid, mid, 8, 15, 10, rng, 'rgba(38, 8, 12, 0.72)', 0.65)
-      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.07, 0.22, 0.38, 0.15, 0.12, 0.76)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, 0.5, 0.07, 0.22, 0.38, 0.15, 0.12, 0.76)
       break
     }
 
@@ -953,7 +959,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         ec.fillRect(0, 0, S, S)
       }
 
-      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.14, 0.42, 0.48, 0.28, 0.32, 0.88)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, 0.5, 0.14, 0.42, 0.48, 0.28, 0.32, 0.88)
       cooling = {
         mode: 'railgun',
         duration: 3.0,
@@ -1008,7 +1014,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         }
       }
 
-      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.16, 0.42, 0.44, 0.22, 0.85, 0.96)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, 0.5, 0.16, 0.42, 0.44, 0.22, 0.85, 0.96)
       cooling = {
         mode: 'thermal',
         duration: 2.5,
@@ -1071,7 +1077,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         ec.restore()
       }
 
-      stampSlashProfile(height, rough, PX, 0, 0, PX, 0.44, 0.08, 0.46, 0.24, 0.88)
+      stampSlashProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.44, 0.08, 0.46, 0.24, 0.88)
       cooling = {
         mode: 'thermal',
         duration: 2.9,
@@ -1127,7 +1133,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.quadraticCurveTo(mid, mid - 8.2, S - 10, mid)
       c.quadraticCurveTo(mid, mid + 8.2, 10, mid)
       c.stroke()
-      stampSlashProfile(height, rough, PX, 0, 0, PX, 0.44, 0.045, 0.44, 0.15, 0.1)
+      stampSlashProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.44, 0.045, 0.44, 0.15, 0.1)
       cooling = {
         mode: 'blood',
         duration: 1.25,
@@ -1177,7 +1183,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
 
       // Torn cloth fibers + ragged striated muscle edges framing the heavy monoblade gash
       drawFrayedTissueEdge(c, mid, mid, 14, 24, 14, rng, 'rgba(32, 10, 12, 0.65)', 0.75)
-      stampSlashProfile(height, rough, PX, 0, 0, PX, 0.41, 0.075, 0.47, 0.24, 0.1)
+      stampSlashProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.41, 0.075, 0.47, 0.24, 0.1)
       cooling = {
         mode: 'blood',
         duration: 1.25,
@@ -1217,7 +1223,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         drawLichtenberg(ec, mid, mid, 54, 9, emRng, 'rgba(255, 255, 255, 1)', 3.2)
       }
 
-      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.08, 0.34, 0.22, 0.1, 0.86, 0.94)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, 0.5, 0.08, 0.34, 0.22, 0.1, 0.86, 0.94)
       cooling = {
         mode: 'arc',
         duration: 2.3,
@@ -1273,7 +1279,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         c.stroke()
       }
 
-      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.22, 0.42, 0.2, 0.1, 0.84, 0.92)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, 0.5, 0.22, 0.42, 0.2, 0.1, 0.84, 0.92)
       cooling = {
         mode: 'static',
         duration: 1,
@@ -1316,10 +1322,10 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         stampRadialProfile(
           height,
           rough,
-          PX,
+          NR_PX,
           0,
           0,
-          PX,
+          NR_PX,
           px / S,
           py / S,
           sr / S,
@@ -1379,7 +1385,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
 
       // Exposed woven Kevlar fiber strands inside the fractured ceramic crater
       drawFrayedTissueEdge(c, mid, mid, 8, 17, 14, rng, 'rgba(182, 168, 120, 0.55)', 0.7)
-      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.09, 0.34, 0.42, 0.26, 0.26, 0.86)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, 0.5, 0.09, 0.34, 0.42, 0.26, 0.26, 0.86)
       cooling = {
         mode: 'static',
         duration: 1,
@@ -1419,7 +1425,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         ec.fillRect(0, 0, S, S)
       }
 
-      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.16, 0.38, 0.44, 0.28, 0.35, 0.92)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, 0.5, 0.16, 0.38, 0.44, 0.28, 0.35, 0.92)
       cooling = {
         mode: 'thermal',
         duration: 2.7,
@@ -1508,10 +1514,10 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       stampRadialProfile(
         height,
         rough,
-        PX,
+        NR_PX,
         0,
         0,
-        PX,
+        NR_PX,
         0.5,
         cy / S,
         0.25,
@@ -1564,7 +1570,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
 
   const map = finalizeCanvasTexture(albCanvas, true)
   const emissiveMap = emCanvas ? finalizeCanvasTexture(emCanvas, true) : null
-  const { normalMap, roughnessMap } = buildDecalPbrMaps(height, rough, PX, PX, 2.35, 1, 1)
+  const { normalMap, roughnessMap } = buildDecalPbrMaps(height, rough, NR_PX, NR_PX, 2.35, 1, 1)
 
   return { map, normalMap, roughnessMap, emissiveMap, aspect, cooling }
 }

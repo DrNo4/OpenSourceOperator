@@ -60,7 +60,6 @@ export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: 
   mat.customProgramCacheKey = () => (_softwareRenderMode ? '' : `oso-world-surface-v1-${style}`)
   mat.onBeforeCompile = (shader) => {
     if (_softwareRenderMode) return
-    shader.uniforms.uSunDir = { value: SUN_DIRECTION }
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -110,14 +109,18 @@ export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: 
             float fineBed = sin(wp.y * 9.8 + warp * 2.1) * 0.5 + 0.5;
             float crag = osoFbm3(wp * vec3(0.28, 0.16, 0.28));
             float micro = osoVNoise3(wp * 0.95);
-            float varnish = smoothstep(0.54, 0.86, osoFbm3(vec3(wp.x * 0.18, wp.y * 0.028, wp.z * 0.18)));
+            float vertFace = 1.0 - abs(wn.y);
+            float varnish = 0.0;
+            if (vertFace > 0.01) {
+              varnish = smoothstep(0.54, 0.86, osoFbm3(vec3(wp.x * 0.18, wp.y * 0.028, wp.z * 0.18)));
+            }
             vec3 strataLight = vec3(1.12, 0.97, 0.82);
             vec3 strataRust = vec3(0.72, 0.47, 0.34);
             vec3 strataDark = vec3(0.46, 0.34, 0.29);
             float strataMix = smoothstep(0.18, 0.86, bandA * 0.58 + bandB * 0.28 + fineBed * 0.14);
             vec3 rockMod = mix(strataRust, strataLight, strataMix);
             // Dark vertical desert-varnish manganese mineral streaks on sheer vertical cliff faces
-            rockMod = mix(rockMod, strataDark, varnish * (1.0 - abs(wn.y)) * 0.48);
+            rockMod = mix(rockMod, strataDark, varnish * vertFace * 0.48);
             // Subtle sunlit crag relief contrast
             rockMod *= 0.86 + 0.28 * crag;
             // Warm sand dust settling cleanly on flat caprock plateaus & stepped erosion benches
@@ -129,12 +132,16 @@ export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: 
           : style === 'stone'
             ? /* glsl */ `
               float macro = osoFbm3(wp * 0.16);
-              float streak = osoVNoise3(vec3(wp.x * 0.85, wp.y * 0.16, wp.z * 0.85));
               float fine = osoVNoise3(wp * 3.8);
               // Architectural concrete tonal shifts + vertical rain/grime staining + desert sand base skirting
               diffuseColor.rgb *= 0.88 + 0.24 * macro;
-              float rainGrime = smoothstep(0.55, 0.88, streak) * (1.0 - abs(wn.y)) * 0.18;
-              diffuseColor.rgb *= (1.0 - rainGrime);
+              float vertFace = 1.0 - abs(wn.y);
+              float rainGrime = 0.0;
+              if (vertFace > 0.01) {
+                float streak = osoVNoise3(vec3(wp.x * 0.85, wp.y * 0.16, wp.z * 0.85));
+                rainGrime = smoothstep(0.55, 0.88, streak) * vertFace * 0.18;
+                diffuseColor.rgb *= (1.0 - rainGrime);
+              }
               // Ground-contact wind-blown ochre dust near floor (y < 0.85m)
               float baseDust = (1.0 - smoothstep(0.0, 0.88, max(0.0, wp.y))) * (0.45 + 0.55 * macro);
               float topDust = smoothstep(0.65, 0.92, wn.y) * (0.35 + 0.45 * macro);
@@ -167,14 +174,18 @@ export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: 
                 ? /* glsl */ `
                   // Industrial painted steel containers & barrels: sun-bleaching, vertical rain/oxide streaks & realistic dusty skirts!
                   float macro = osoFbm3(wp * 0.42);
-                  float streak = osoVNoise3(vec3(wp.x * 2.2, wp.y * 0.32, wp.z * 2.2));
                   float micro = osoVNoise3(wp * 14.0);
                   float sunFade = smoothstep(0.45, 0.92, wn.y) * 0.1;
                   float baseDust = (1.0 - smoothstep(0.0, 0.58, max(0.0, wp.y))) * 0.28 * macro;
                   diffuseColor.rgb *= (0.91 + 0.16 * macro + sunFade + (micro - 0.5) * 0.045);
                   // Subtle vertical rain grime & oxidized rust runs on vertical container panels
-                  float rustMask = smoothstep(0.68, 0.92, streak * macro * 1.32) * (1.0 - abs(wn.y));
-                  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.26, 0.13, 0.07), rustMask * 0.34);
+                  float vertFace = 1.0 - abs(wn.y);
+                  float rustMask = 0.0;
+                  if (vertFace > 0.01) {
+                    float streak = osoVNoise3(vec3(wp.x * 2.2, wp.y * 0.32, wp.z * 2.2));
+                    rustMask = smoothstep(0.68, 0.92, streak * macro * 1.32) * vertFace;
+                    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.26, 0.13, 0.07), rustMask * 0.34);
+                  }
                   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74, 0.57, 0.40), baseDust);
                   // Subtle metallic micro-scuff roughness variation (never pale polka dots!)
                   float wearSpec = smoothstep(0.76, 0.94, micro * macro * 1.25);
@@ -199,7 +210,6 @@ export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: 
         `#include <common>
         varying vec3 vOsoWorldPos;
         varying vec3 vOsoWorldNorm;
-        uniform vec3 uSunDir;
         ${GLSL_HASH_NOISE}`,
       )
       .replace(
@@ -239,14 +249,16 @@ export function enhanceBatchMaterial(mat: T.MeshStandardMaterial, kind: BatchMat
       .replace(
         '#include <common>',
         `#include <common>
-        varying vec3 vOsoLocalPos;
-        varying vec3 vOsoLocalNorm;`,
+        varying vec3 vOsoLocalPos;`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        vOsoLocalPos = position;
-        vOsoLocalNorm = normalize(objectNormal);`,
+        #ifdef USE_INSTANCING
+          vOsoLocalPos = (instanceMatrix * vec4(position, 1.0)).xyz;
+        #else
+          vOsoLocalPos = position;
+        #endif`,
       )
 
     let colorSnippet = ''
@@ -352,7 +364,6 @@ export function enhanceBatchMaterial(mat: T.MeshStandardMaterial, kind: BatchMat
         '#include <common>',
         `#include <common>
         varying vec3 vOsoLocalPos;
-        varying vec3 vOsoLocalNorm;
         ${GLSL_HASH_NOISE}`,
       )
       .replace(

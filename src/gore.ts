@@ -571,6 +571,32 @@ function createOrganicChunkGeo() {
   return geo
 }
 
+function markPrefixDirty(attr: T.BufferAttribute | T.InstancedBufferAttribute | null, count: number) {
+  if (!attr || count <= 0) return
+  attr.clearUpdateRanges()
+  attr.addUpdateRange(0, count * attr.itemSize)
+  attr.needsUpdate = true
+}
+
+function markRangeDirty(
+  attr: T.BufferAttribute | T.InstancedBufferAttribute | null,
+  minIdx: number,
+  maxIdx: number,
+  activeCount: number,
+  maxRanges = 32,
+) {
+  if (!attr || activeCount <= 0 || maxIdx < minIdx) return
+  const endIdx = Math.min(maxIdx, activeCount - 1)
+  if (endIdx < minIdx) return
+  if (attr.updateRanges.length >= maxRanges) {
+    attr.clearUpdateRanges()
+    attr.addUpdateRange(0, activeCount * attr.itemSize)
+  } else {
+    attr.addUpdateRange(minIdx * attr.itemSize, (endIdx - minIdx + 1) * attr.itemSize)
+  }
+  attr.needsUpdate = true
+}
+
 /**
  * Soldier-of-Fortune style gore, weapon-specific PBR wounds (entry + exit + drips + scorch/arc cooling),
  * dismemberment debris, cauterized thermal stumps, and instant-clot seals.
@@ -632,7 +658,11 @@ export class GoreSystem {
     this.dropMesh.frustumCulled = false
     this.dropMesh.count = 0
     this.dropMesh.visible = false
-    this.dropMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_DROPS * 3), 3)
+    this.dropMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.dropMesh.instanceColor = new T.InstancedBufferAttribute(
+      new Float32Array(MAX_DROPS * 3),
+      3,
+    ).setUsage(T.DynamicDrawUsage)
 
     // Cohesive high-velocity stretched arterial liquid ribbons/tendrils (breathtaking in Bullet Time!)
     this.strandMesh = new T.InstancedMesh(this.strandGeo, wetBloodMat, MAX_STRANDS)
@@ -640,7 +670,11 @@ export class GoreSystem {
     this.strandMesh.frustumCulled = false
     this.strandMesh.count = 0
     this.strandMesh.visible = false
-    this.strandMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_STRANDS * 3), 3)
+    this.strandMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.strandMesh.instanceColor = new T.InstancedBufferAttribute(
+      new Float32Array(MAX_STRANDS * 3),
+      3,
+    ).setUsage(T.DynamicDrawUsage)
 
     // HDR emissive sparks, molten embers, ionized cyan plasma & blunt dust droplets
     this.sparkDropMesh = new T.InstancedMesh(
@@ -652,20 +686,25 @@ export class GoreSystem {
     this.sparkDropMesh.frustumCulled = false
     this.sparkDropMesh.count = 0
     this.sparkDropMesh.visible = false
+    this.sparkDropMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
     this.sparkDropMesh.instanceColor = new T.InstancedBufferAttribute(
       new Float32Array(MAX_SPARK_DROPS * 3),
       3,
-    )
+    ).setUsage(T.DynamicDrawUsage)
 
     // Pooled volumetric arterial blood aerosol mist & thermal char vapor clouds (1 draw call!)
-    this.mistAlphaAttr = new T.InstancedBufferAttribute(this.mistAlphas, 1)
+    this.mistAlphaAttr = new T.InstancedBufferAttribute(this.mistAlphas, 1).setUsage(T.DynamicDrawUsage)
     this.mistGeo.setAttribute('aAlpha', this.mistAlphaAttr)
     this.mistMesh = new T.InstancedMesh(this.mistGeo, createMistMaterial(), MAX_MIST)
     this.mistMesh.castShadow = this.mistMesh.receiveShadow = false
     this.mistMesh.frustumCulled = false
     this.mistMesh.count = 0
     this.mistMesh.visible = false
-    this.mistMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_MIST * 3), 3)
+    this.mistMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.mistMesh.instanceColor = new T.InstancedBufferAttribute(
+      new Float32Array(MAX_MIST * 3),
+      3,
+    ).setUsage(T.DynamicDrawUsage)
     this.mistMesh.renderOrder = 5
 
     this.gibMesh = new T.InstancedMesh(
@@ -685,7 +724,11 @@ export class GoreSystem {
     this.gibMesh.frustumCulled = false
     this.gibMesh.count = 0
     this.gibMesh.visible = false
-    this.gibMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_GIBS * 3), 3)
+    this.gibMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.gibMesh.instanceColor = new T.InstancedBufferAttribute(
+      new Float32Array(MAX_GIBS * 3),
+      3,
+    ).setUsage(T.DynamicDrawUsage)
 
     scene.add(this.dropMesh, this.strandMesh, this.sparkDropMesh, this.mistMesh, this.gibMesh)
   }
@@ -737,8 +780,8 @@ export class GoreSystem {
     this.strandMesh.setMatrixAt(idx, _dummy.matrix)
     _color.setHex(color)
     this.strandMesh.setColorAt(idx, _color)
-    this.strandMesh.instanceMatrix.needsUpdate = true
-    this.strandMesh.instanceColor!.needsUpdate = true
+    markRangeDirty(this.strandMesh.instanceMatrix, idx, idx, this.strandCount)
+    markRangeDirty(this.strandMesh.instanceColor, idx, idx, this.strandCount)
     this.strandMesh.count = this.strandCount
     this.strandMesh.visible = true
   }
@@ -821,9 +864,9 @@ export class GoreSystem {
     _dummy.scale.setScalar(m.size)
     _dummy.updateMatrix()
     this.mistMesh.setMatrixAt(idx, _dummy.matrix)
-    this.mistMesh.instanceColor!.needsUpdate = true
-    this.mistAlphaAttr.needsUpdate = true
-    this.mistMesh.instanceMatrix.needsUpdate = true
+    markRangeDirty(this.mistMesh.instanceColor, idx, idx, this.mistCount)
+    markRangeDirty(this.mistAlphaAttr, idx, idx, this.mistCount)
+    markRangeDirty(this.mistMesh.instanceMatrix, idx, idx, this.mistCount)
     this.mistMesh.count = this.mistCount
     this.mistMesh.visible = true
   }
@@ -884,8 +927,8 @@ export class GoreSystem {
       const hdr = color === CHAR_DARK || color === BLOOD_CLOT || color === 0x9c8e7c ? 1.0 : 1.75
       _color.setHex(color).multiplyScalar(hdr)
       this.sparkDropMesh.setColorAt(idx, _color)
-      this.sparkDropMesh.instanceMatrix.needsUpdate = true
-      this.sparkDropMesh.instanceColor!.needsUpdate = true
+      markRangeDirty(this.sparkDropMesh.instanceMatrix, idx, idx, this.sparkDropCount)
+      markRangeDirty(this.sparkDropMesh.instanceColor, idx, idx, this.sparkDropCount)
       this.sparkDropMesh.count = this.sparkDropCount
       this.sparkDropMesh.visible = true
       return
@@ -937,8 +980,8 @@ export class GoreSystem {
     this.dropMesh.setMatrixAt(idx, _dummy.matrix)
     _color.setHex(color)
     this.dropMesh.setColorAt(idx, _color)
-    this.dropMesh.instanceMatrix.needsUpdate = true
-    this.dropMesh.instanceColor!.needsUpdate = true
+    markRangeDirty(this.dropMesh.instanceMatrix, idx, idx, this.dropCount)
+    markRangeDirty(this.dropMesh.instanceColor, idx, idx, this.dropCount)
     this.dropMesh.count = this.dropCount
     this.dropMesh.visible = true
   }
@@ -995,8 +1038,8 @@ export class GoreSystem {
     this.gibMesh.setMatrixAt(idx, _dummy.matrix)
     _color.setHex(color)
     this.gibMesh.setColorAt(idx, _color)
-    this.gibMesh.instanceMatrix.needsUpdate = true
-    this.gibMesh.instanceColor!.needsUpdate = true
+    markRangeDirty(this.gibMesh.instanceMatrix, idx, idx, this.gibCount)
+    markRangeDirty(this.gibMesh.instanceColor, idx, idx, this.gibCount)
     this.gibMesh.count = this.gibCount
     this.gibMesh.visible = true
   }
@@ -2169,8 +2212,8 @@ export class GoreSystem {
       }
       meshInst.count = count
       meshInst.visible = count > 0
-      if (matDirty) meshInst.instanceMatrix.needsUpdate = true
-      if (colDirty) meshInst.instanceColor!.needsUpdate = true
+      if (matDirty) markPrefixDirty(meshInst.instanceMatrix, count)
+      if (colDirty) markPrefixDirty(meshInst.instanceColor, count)
       return count
     }
 
@@ -2220,9 +2263,9 @@ export class GoreSystem {
       }
       this.mistMesh.count = this.mistCount
       this.mistMesh.visible = this.mistCount > 0
-      this.mistMesh.instanceMatrix.needsUpdate = true
-      this.mistAlphaAttr.needsUpdate = true
-      if (colDirty) this.mistMesh.instanceColor!.needsUpdate = true
+      markPrefixDirty(this.mistMesh.instanceMatrix, this.mistCount)
+      markPrefixDirty(this.mistAlphaAttr, this.mistCount)
+      if (colDirty) markPrefixDirty(this.mistMesh.instanceColor, this.mistCount)
     }
 
     if (this.gibCount) {
@@ -2281,8 +2324,8 @@ export class GoreSystem {
       }
       this.gibMesh.count = this.gibCount
       this.gibMesh.visible = this.gibCount > 0
-      if (matDirty) this.gibMesh.instanceMatrix.needsUpdate = true
-      if (colDirty) this.gibMesh.instanceColor!.needsUpdate = true
+      if (matDirty) markPrefixDirty(this.gibMesh.instanceMatrix, this.gibCount)
+      if (colDirty) markPrefixDirty(this.gibMesh.instanceColor, this.gibCount)
     }
 
     for (let i = this.pieces.length - 1; i >= 0; i--) {
@@ -2547,18 +2590,29 @@ export class GoreSystem {
     this.dropCount = 0
     this.dropMesh.count = 0
     this.dropMesh.visible = false
+    this.dropMesh.instanceMatrix.clearUpdateRanges()
+    this.dropMesh.instanceColor!.clearUpdateRanges()
     this.strandCount = 0
     this.strandMesh.count = 0
     this.strandMesh.visible = false
+    this.strandMesh.instanceMatrix.clearUpdateRanges()
+    this.strandMesh.instanceColor!.clearUpdateRanges()
     this.sparkDropCount = 0
     this.sparkDropMesh.count = 0
     this.sparkDropMesh.visible = false
+    this.sparkDropMesh.instanceMatrix.clearUpdateRanges()
+    this.sparkDropMesh.instanceColor!.clearUpdateRanges()
     this.mistCount = 0
     this.mistMesh.count = 0
     this.mistMesh.visible = false
+    this.mistMesh.instanceMatrix.clearUpdateRanges()
+    this.mistMesh.instanceColor!.clearUpdateRanges()
+    this.mistAlphaAttr.clearUpdateRanges()
     this.gibCount = 0
     this.gibMesh.count = 0
     this.gibMesh.visible = false
+    this.gibMesh.instanceMatrix.clearUpdateRanges()
+    this.gibMesh.instanceColor!.clearUpdateRanges()
     for (const p of this.pieces) this.disposePiece(p)
     this.pieces = []
     for (const p of this.pools) {

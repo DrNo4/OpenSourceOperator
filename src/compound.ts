@@ -8,6 +8,7 @@ import {
   cylinder,
   decal,
   fabric,
+  freezeStatic,
   glass,
   group,
   label,
@@ -549,12 +550,13 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
 
   // Extraction Helipad at (-17, 0, 24.5)
   const exfilGroup = group(root, COMPOUND_EXFIL_POS.x, 0, COMPOUND_EXFIL_POS.z)
-  box(exfilGroup, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2)
-  box(exfilGroup, steel, 0, 0.03, 0, 8.4, 0.03, 0.16)
+  const exfilStatic = group(exfilGroup)
+  box(exfilStatic, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2).castShadow = false
+  box(exfilStatic, steel, 0, 0.03, 0, 8.4, 0.03, 0.16).castShadow = false
   // Crisp yellow 'H' helipad stencil
-  box(exfilGroup, exfilYellow, -1.35, 0.046, 0, 0.42, 0.012, 3.4)
-  box(exfilGroup, exfilYellow, 1.35, 0.046, 0, 0.42, 0.012, 3.4)
-  box(exfilGroup, exfilYellow, 0, 0.046, 0, 2.7, 0.012, 0.42)
+  box(exfilStatic, exfilYellow, -1.35, 0.046, 0, 0.42, 0.012, 3.4).castShadow = false
+  box(exfilStatic, exfilYellow, 1.35, 0.046, 0, 0.42, 0.012, 3.4).castShadow = false
+  box(exfilStatic, exfilYellow, 0, 0.046, 0, 2.7, 0.012, 0.42).castShadow = false
   const exfilRingMat = new T.MeshBasicMaterial({
     color: 0x3cf296,
     transparent: true,
@@ -584,22 +586,25 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   const exfilCornerLights: T.MeshBasicMaterial[] = []
   for (const sx of [-3.7, 3.7]) {
     for (const sz of [-3.7, 3.7]) {
-      box(exfilGroup, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
+      box(exfilStatic, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
       const lm = lit(0x284038, 0.9)
       exfilCornerLights.push(lm)
       box(exfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
     }
   }
+  bake(exfilStatic)
+  freezeStatic(exfilStatic)
 
   // Secondary SE Armored VIP Evac Pad at (18.5, 0, 24.5)
   const altExfilGroup = group(root, COMPOUND_ALT_EXFIL_POS.x, 0, COMPOUND_ALT_EXFIL_POS.z)
-  box(altExfilGroup, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2)
-  box(altExfilGroup, steel, 0, 0.03, 0, 8.4, 0.03, 0.16)
+  const altExfilStatic = group(altExfilGroup)
+  box(altExfilStatic, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2).castShadow = false
+  box(altExfilStatic, steel, 0, 0.03, 0, 8.4, 0.03, 0.16).castShadow = false
   // Crisp tactical chevron / 'E' evac stencil
-  box(altExfilGroup, orange, -1.2, 0.046, 0, 0.42, 0.012, 3.2)
-  box(altExfilGroup, orange, 0.15, 0.046, -1.4, 2.7, 0.012, 0.4)
-  box(altExfilGroup, orange, -0.05, 0.046, 0, 2.3, 0.012, 0.38)
-  box(altExfilGroup, orange, 0.15, 0.046, 1.4, 2.7, 0.012, 0.4)
+  box(altExfilStatic, orange, -1.2, 0.046, 0, 0.42, 0.012, 3.2).castShadow = false
+  box(altExfilStatic, orange, 0.15, 0.046, -1.4, 2.7, 0.012, 0.4).castShadow = false
+  box(altExfilStatic, orange, -0.05, 0.046, 0, 2.3, 0.012, 0.38).castShadow = false
+  box(altExfilStatic, orange, 0.15, 0.046, 1.4, 2.7, 0.012, 0.4).castShadow = false
   const altRingMat = new T.MeshBasicMaterial({
     color: 0xff5a28,
     transparent: true,
@@ -629,12 +634,14 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   const altCornerLights: T.MeshBasicMaterial[] = []
   for (const sx of [-3.7, 3.7]) {
     for (const sz of [-3.7, 3.7]) {
-      box(altExfilGroup, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
+      box(altExfilStatic, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
       const lm = lit(0x3a2822, 0.9)
       altCornerLights.push(lm)
       box(altExfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
     }
   }
+  bake(altExfilStatic)
+  freezeStatic(altExfilStatic)
 
   // Return-to-Sandbox Field Console on right staging ridge
   const returnConsole = buildFieldConsole(
@@ -764,19 +771,25 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   const podRings: T.Mesh[] = []
   solid(-15.0, 1.5, -10.8, 6.0, 3.0, 1.7)
   navObstacles.push({ x: -15.0, z: -10.8, halfW: 3.0, halfD: 0.9, yaw: 0, height: 3.0 })
+  const podsStatic = group(root)
   for (let i = 0; i < 3; i++) {
     const px = -17.4 + i * 2.4
     const pz = -10.8
+    const podFrame = group(podsStatic, px, 0, pz)
+    cylinder(podFrame, steel, 0, 0.24, 0, 0.78, 0.48, 16)
+    cylinder(podFrame, yellow, 0, 0.5, 0, 0.72, 0.08, 16)
+    cylinder(podFrame, steel, 0, 2.86, 0, 0.78, 0.36, 16)
+    const shell = cylinder(podFrame, podGlass, 0, 1.66, 0, 0.62, 2.2, 16)
+    shell.castShadow = false
+    for (let k = 0; k < 4; k++) {
+      const a = (k * Math.PI) / 2 + Math.PI / 4
+      cylinder(podFrame, galv, Math.cos(a) * 0.68, 1.66, Math.sin(a) * 0.68, 0.038, 2.4, 6)
+    }
     const pod = group(root, px, 0, pz)
-    cylinder(pod, steel, 0, 0.24, 0, 0.78, 0.48, 16)
-    cylinder(pod, yellow, 0, 0.5, 0, 0.72, 0.08, 16)
-    cylinder(pod, steel, 0, 2.86, 0, 0.78, 0.36, 16)
     const coreMat = lit(0x2cf298, 1.85)
     podCores.push(coreMat)
     const core = cylinder(pod, coreMat, 0, 1.66, 0, 0.22, 2.1, 12)
     core.castShadow = false
-    const shell = cylinder(pod, podGlass, 0, 1.66, 0, 0.62, 2.2, 16)
-    shell.castShadow = false
     const ringMat = lit(0x5affb4, 2.0)
     podRingMats.push(ringMat)
     const ring = new T.Mesh(new T.TorusGeometry(0.46, 0.035, 8, 20), ringMat)
@@ -785,11 +798,9 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     ring.castShadow = false
     pod.add(ring)
     podRings.push(ring)
-    for (let k = 0; k < 4; k++) {
-      const a = (k * Math.PI) / 2 + Math.PI / 4
-      cylinder(pod, galv, Math.cos(a) * 0.68, 1.66, Math.sin(a) * 0.68, 0.038, 2.4, 6)
-    }
   }
+  bake(podsStatic)
+  freezeStatic(podsStatic)
 
   // PRIMARY OBJECTIVE A: Mainframe Uplink Terminal at (-11.5, 0, -4.8)
   const mfGroup = group(root, COMPOUND_MAINFRAME_POS.x, 0, COMPOUND_MAINFRAME_POS.z)
@@ -802,13 +813,14 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     yaw: 0,
     height: 2.2,
   })
+  const mfStatic = group(mfGroup)
   // Twin server towers flanking central uplink console
   for (const s of [-1, 1]) {
-    box(mfGroup, darkWall, s * 0.84, 1.08, -0.1, 0.56, 2.16, 1.1, 0.03)
-    box(mfGroup, steel, s * 0.84, 2.2, -0.1, 0.62, 0.08, 1.16)
+    box(mfStatic, darkWall, s * 0.84, 1.08, -0.1, 0.56, 2.16, 1.1, 0.03)
+    box(mfStatic, steel, s * 0.84, 2.2, -0.1, 0.62, 0.08, 1.16)
     for (let r = 0; r < 6; r++) {
       box(
-        mfGroup,
+        mfStatic,
         r % 2 === 0 ? mfLedCyan : mfLedAmber,
         s * 0.84,
         0.5 + r * 0.26,
@@ -820,8 +832,10 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     }
   }
   // Center desk & tilted main terminal monitor
-  box(mfGroup, steel, 0, 0.48, 0.08, 1.16, 0.96, 1.18, 0.03)
-  box(mfGroup, darkWall, 0, 1.38, -0.05, 1.18, 0.78, 0.16, 0.03)
+  box(mfStatic, steel, 0, 0.48, 0.08, 1.16, 0.96, 1.18, 0.03)
+  box(mfStatic, darkWall, 0, 1.38, -0.05, 1.18, 0.78, 0.16, 0.03)
+  bake(mfStatic)
+  freezeStatic(mfStatic)
   let mfTex = buildMainframeTexture('idle', 0)
   const mfScreenMat = new T.MeshBasicMaterial({ map: mfTex, toneMapped: false })
   decal(mfGroup, mfScreenMat, 0, 1.38, 0.04, 1.06, 0.66)
@@ -925,6 +939,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   }
 
   bake(g)
+  freezeStatic(g)
 
   // Atmospheric interior architectural accent lighting (cool emerald bio-lab vs warm tungsten Director's Command Suite!)
   if (!isSoftwareRenderMode()) {
