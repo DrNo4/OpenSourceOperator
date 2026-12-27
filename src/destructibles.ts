@@ -592,6 +592,37 @@ export class DestructibleEnvironment {
     return this.byCollider.get(collider.handle)?.kind === 'fixture'
   }
 
+  /** Fraction [0..1] of segments in a concrete barrier (0..5) still offering solid cover (stage < 2). */
+  barrierCoverIntegrity(barrierId: number): number {
+    let total = 0
+    let intact = 0
+    for (let i = 0; i < this.barriers.length; i++) {
+      const seg = this.barriers[i]
+      if (seg.barrierId !== barrierId) continue
+      total++
+      if (seg.stage < 2) intact++
+    }
+    return total > 0 ? intact / total : 1
+  }
+
+  /** Damage stage (0..3) of the barrier segment closest to `pos` for barrierId 0..5. */
+  barrierStageAt(barrierId: number, pos: Vec): BarrierStage {
+    let bestDistSq = Infinity
+    let bestStage: BarrierStage = 0
+    for (let i = 0; i < this.barriers.length; i++) {
+      const seg = this.barriers[i]
+      if (seg.barrierId !== barrierId) continue
+      const dx = seg.worldCenter.x - pos.x
+      const dz = seg.worldCenter.z - pos.z
+      const dSq = dx * dx + dz * dz
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq
+        bestStage = seg.stage
+      }
+    }
+    return bestStage
+  }
+
   private syncBarrierSegment(seg: DestructibleBarrierSegment) {
     for (let i = 0; i < 4; i++) seg.stages[i].visible = seg.stage === i
     const h = BARRIER_HEIGHTS[seg.stage]

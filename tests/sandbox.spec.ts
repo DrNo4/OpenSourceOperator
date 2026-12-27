@@ -6706,3 +6706,417 @@ test('hardening pass 3 invariants: destructibles/P-42 hygiene, Rapier groups, au
     dspWaveformsValid: true,
   })
 })
+
+test('configurable player jump height (exact apex across heights, gravity & classes) and Advanced/Apex tactical AI', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const aiUrl = '/src/ai.ts'
+    const navUrl = '/src/nav.ts'
+    const weaponsUrl = '/src/weapons.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { computeGrenadeArc }: typeof import('../src/ai') = await import(aiUrl)
+    const { computeSquadSeparation }: typeof import('../src/nav') = await import(navUrl)
+    const { SABER_KIT }: typeof import('../src/weapons') = await import(weaponsUrl)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      g.look()
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(Math.max(-0.999, Math.min(0.999, v.y)))
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function countBodies() {
+      let n = 0
+      g.world.forEachRigidBody(() => n++)
+      return n
+    }
+    function measureJumpPeak(maxTicks = 180) {
+      const startY = g.player.translation().y
+      g.key('Space')
+      g.tick()
+      g.release()
+      let peakY = startY
+      let landed = false
+      for (let i = 0; i < maxTicks; i++) {
+        g.tick()
+        const y = g.player.translation().y
+        if (y > peakY) peakY = y
+        if (i > 6 && g.grounded) {
+          landed = true
+          break
+        }
+      }
+      return { rise: peakY - startY, landed }
+    }
+
+    const baseChildren = g.scene.children.length
+    const baseBodies = countBodies()
+
+    // 1. Configurable Jump Height: exact apex across 0.6m, 3.0m (default), 6.0m super-jump, gravity independence & archetype scaling
+    g.reset()
+    g.setArchetype('vanguard', true)
+    const defaultJump = measureJumpPeak(120)
+
+    g.reset()
+    g.settings.jumpHeight = 0.6
+    const lowJump = measureJumpPeak(120)
+
+    g.reset()
+    g.settings.jumpHeight = 6.0
+    const superJump = measureJumpPeak(180)
+
+    // Gravity independence: lowering gravity from 21 to 12 still hits 4.0m apex!
+    g.reset()
+    g.settings.jumpHeight = 4.0
+    g.settings.gravity = 12
+    const lowGravJump = measureJumpPeak(200)
+
+    // Archetype scaling: Arc-Soldier (1.14x) > Vanguard (1.0x) > Juggernaut (0.94x) at same setting
+    g.reset()
+    g.settings.gravity = 21
+    g.settings.jumpHeight = 3.0
+    g.setArchetype('juggernaut', true)
+    const jugJump = measureJumpPeak(160)
+    g.reset()
+    g.settings.jumpHeight = 3.0
+    g.setArchetype('arc', true)
+    const arcJump = measureJumpPeak(160)
+
+    // 2. 2.5D Horizon-Shadowcasting Threat Map & Stealth Flanking Pathfinding
+    g.reset()
+    g.setArchetype('vanguard', true)
+    g.settings.jumpHeight = 3.0
+    g.nav.updateThreatMap(0, 1.68, 14.3, 0, -1)
+    const openCenterExposure = g.nav.exposureAt(0, 6)
+    const behindBunkerShadow = g.nav.exposureAt(-10.5, -8.5)
+    const behindContainerShadow = g.nav.exposureAt(11.4, -2.2)
+
+    // High-ground elevation check: from Bunker 01 lower roof deck (y = 5.9), cell behind low barrier 0 (1.12m) is exposed!
+    g.nav.updateThreatMap(-6.2, 5.9, 0.2, 1, 0.5)
+    const lowBarrierExposedFromRoof = g.nav.exposureAt(6.8, 7.6) > 0.2
+
+    // Stealth A* chooses lower-exposure route behind obstacles than direct center path
+    g.nav.updateThreatMap(0, 1.68, 14.3, 0, -1)
+    const stealthPath = g.nav.findPath(
+      new V(8.5, 0.99, 5.0),
+      new V(12.5, 0.99, -4.5),
+      new V(0, 1.68, 14.3),
+      [],
+      3.2,
+    )
+    const stealthPathValid = stealthPath.length >= 2
+
+    // 3. Destructible Cover Breach -> Immediate Cover Displacement in Advanced AI!
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.setAILevel('advanced')
+    g.bots[0].body.setTranslation(new V(5.2, 0.99, 4.3), true)
+    g.bots[0].ai.needsCover = true
+    g.bots[0].fire = 6
+    run(4)
+    g.toggleHostile(true)
+    let enteredBarrier0 = false
+    for (let i = 0; i < 180; i++) {
+      g.tick()
+      if (
+        g.bots[0].ai.coverId === 0 &&
+        (g.bots[0].ai.state === 'inCover' || g.bots[0].ai.state === 'seekCover')
+      ) {
+        enteredBarrier0 = true
+        break
+      }
+    }
+    // Demolish all 3 segments of Barrier 0 (simulating player chewing their cover down!)
+    for (const seg of g.destructibles.barriers) {
+      if (seg.barrierId !== 0) continue
+      g.destructibles.applyHit(seg.collider, 'm90', 6, 3)
+      g.destructibles.applyHit(seg.collider, 'm90', 6, 3)
+    }
+    ;(g as unknown as { syncNavBarriers(): void }).syncNavBarriers()
+    let displacedFromDemolished = false
+    for (let i = 0; i < 25; i++) {
+      g.tick()
+      if (g.bots[0].ai.coverId !== 0 && g.bots[0].ai.displacing) {
+        displacedFromDemolished = true
+        break
+      }
+    }
+    const barrier0IntegrityZero = g.destructibles.barrierCoverIntegrity(0) === 0
+
+    // 4. Ignited Explosive Barrel Evasion + Opportunistic Barrel Trap (BARREL!)
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.setAILevel('advanced')
+    const barrel = g.props.find((p) => p.isBarrel)!
+    barrel.body.setTranslation(new V(0, 0.54, 7.0), true)
+    barrel.ignitedFuse = 2.0
+    g.bots[0].body.setTranslation(new V(1.6, 0.99, 7.0), true)
+    g.bots[0].fire = 5
+    run(3)
+    g.toggleHostile(true)
+    let evadedIgnitedBarrel = false
+    for (let i = 0; i < 30; i++) {
+      g.tick()
+      if (g.bots[0].ai.state === 'evade') {
+        evadedIgnitedBarrel = true
+        break
+      }
+    }
+
+    // Opportunistic Barrel Trap: intact red barrel beside player with Rifleman in clear LOS -> soldier shoots barrel!
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.setAILevel('advanced')
+    const trapBarrel = g.props.find((p) => p.isBarrel)!
+    trapBarrel.body.setTranslation(new V(1.5, 0.54, 13.6), true)
+    trapBarrel.body.setLinvel(new V(), true)
+    trapBarrel.hp = 100
+    trapBarrel.ignitedFuse = 0
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.5), true)
+    g.bots[0].fire = 0.05
+    for (let i = 1; i < g.bots.length; i++) {
+      g.bots[i].body.setTranslation(new V(-18, 0.99, -18), true)
+      g.bots[i].fire = 10
+    }
+    run(4)
+    g.toggleHostile(true)
+    g.bots[0].fire = 0.05
+    let tookBarrelTrapShot = false
+    for (let i = 0; i < 55; i++) {
+      g.tick()
+      if (g.bots[0].ai.barrelShotTimer > 0) {
+        tookBarrelTrapShot = true
+        break
+      }
+    }
+
+    // 5. Ballistic Velocity Lead Prediction: Advanced/Apex tracks strafing velocity & leads shots; Standard does not!
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.setAILevel('apex')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 3.0), true)
+    g.bots[0].fire = 0.45
+    for (let i = 1; i < g.bots.length; i++) g.bots[i].fire = 10
+    run(4)
+    g.toggleHostile(true)
+    g.bots[0].fire = 0.45
+    g.key('KeyD') // Strafe right (+X)
+    let leadDeltaX = 0
+    let trackedVelX = 0
+    for (let i = 0; i < 65; i++) {
+      g.tick()
+      trackedVelX = Math.max(trackedVelX, g.squad.estPlayerVel.x)
+      const shot = g.shots.find((s) => s.owner === g.bots[0].body)
+      if (shot) {
+        // Project shot velocity ray forward to player's Z plane to verify lead ahead of current player X
+        const tToZ = (g.eye.z - shot.obj.position.z) / Math.max(0.1, shot.vel.z)
+        const predictedHitX = shot.obj.position.x + shot.vel.x * tToZ
+        leadDeltaX = predictedHitX - g.eye.x
+        break
+      }
+    }
+    g.release()
+
+    // Compare Standard mode: estPlayerVel stays 0
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.setAILevel('standard')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 3.0), true)
+    run(4)
+    g.toggleHostile(true)
+    g.key('KeyD')
+    run(25)
+    g.release()
+    const standardVelZero = g.squad.estPlayerVel.lengthSq() === 0
+
+    // 6. Reactive Blade Guard Adaptation: deflecting a round raises guardThreat & triggers frontal HOLD + flushRequested
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.setAILevel('advanced')
+    g.select(SABER_KIT) // Solaris Lightsaber
+    run(16)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 8.3), true)
+    g.bots[0].fire = 0.05
+    g.toggleHostile(true)
+    g.bots[0].fire = 0.05
+    g.yaw = 0
+    g.pitch = 0
+    g.key('AltFire')
+    let guardThreatAfterDeflect = 0
+    let flushAfterDeflect = false
+    for (let i = 0; i < 160; i++) {
+      g.tick()
+      if (g.saberDeflections > 0) {
+        guardThreatAfterDeflect = g.squad.guardThreat
+        g.tick()
+        flushAfterDeflect = g.squad.flushRequested
+        break
+      }
+    }
+    g.release()
+
+    // 7. Aim-Gaze Awareness & Corner-Swap Peek Feint behind tall Shipping Container 12 in Apex AI!
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.setAILevel('apex')
+    g.player.setTranslation(new V(-12.0, 0.93, -7.2), true)
+    g.bots[0].body.setTranslation(new V(-9.0, 0.99, -15.4), true)
+    g.bots[0].ai.needsCover = true
+    g.bots[0].fire = 10
+    for (let i = 1; i < g.bots.length; i++) g.bots[i].fire = 10
+    run(4)
+    g.toggleHostile(true)
+    g.bots[0].fire = 10
+    let cornerSwapped = false
+    for (let i = 0; i < 240; i++) {
+      const b0 = g.bots[0]
+      if (b0.ai.coverId >= 0 && !b0.ai.coverLow && b0.ai.hasAltCorner) {
+        // Hard-scope straight at their peek corner!
+        aim(new V(b0.ai.peekPos.x, b0.ai.peekPos.y + 0.45, b0.ai.peekPos.z))
+      }
+      g.tick()
+      if (b0.ai.cornerSwaps >= 1 && b0.ai.shiftingCorner) {
+        cornerSwapped = true
+        break
+      }
+    }
+
+    // 8. Cover-My-Reload, Crossfire Pincer Angles, Reload Punish, Anti-Collinear Spread & Elevated Rooftop Grenade Arc
+    g.rebuildSquad('mixed')
+    g.reset()
+    g.setAILevel('advanced')
+    g.bots[0].body.setTranslation(new V(-2.0, 0.99, 6.0), true)
+    g.bots[1].body.setTranslation(new V(2.0, 0.99, 6.0), true)
+    g.bots[2].body.setTranslation(new V(0.0, 0.99, 3.0), true)
+    g.bots[0].ai.ammo = 0 // Triggers reload on tick 1
+    run(4)
+    g.toggleHostile(true)
+    g.bots[0].ai.ammo = 0
+    g.mags[0] = 5
+    g.key('KeyR') // Player reloads in sight -> triggers playerReloadingSeen!
+    g.release()
+    let sawCoverAlly = false
+    let sawReloadPunish = false
+    let sawDesiredAngle = false
+    for (let i = 0; i < 30; i++) {
+      g.tick()
+      if (g.bots.some((b) => b.ai.squadOrder === 'coverAlly')) sawCoverAlly = true
+      if (g.squad.playerReloadingSeen) sawReloadPunish = true
+      if (g.bots.some((b) => b.ai.hasDesiredAngle)) sawDesiredAngle = true
+    }
+
+    // Anti-collinear spread nudges a soldier standing directly behind a teammate along player's line of fire
+    const sepOut = new V()
+    computeSquadSeparation(
+      1,
+      new V(0, 0.99, 2.0),
+      [new V(0, 0.99, 6.0), new V(0, 0.99, 2.0)],
+      [true, true],
+      sepOut,
+      new V(0, 1.68, 14.3),
+    )
+    const antiCollinearNudgeX = Math.abs(sepOut.x)
+
+    // Elevated rooftop grenade arc clears 4.3m Bunker roof
+    const roofArc = computeGrenadeArc(new V(0, 1.4, 8), new V(-10.5, 4.35, -2.7), 21)
+    const roofArcHighVy = roofArc.y > 11.5
+
+    // 9. Clean reset leaves zero scene-child and zero Rapier rigid-body leaks
+    g.toggleHostile(false)
+    g.rebuildSquad('mixed')
+    g.reset()
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const zeroChildLeak = g.scene.children.length === baseChildren + pooledBolts
+    const zeroBodyLeak = countBodies() === baseBodies
+
+    return {
+      defaultJump,
+      lowJump,
+      superJump,
+      lowGravJump,
+      jugJump,
+      arcJump,
+      openCenterExposure,
+      behindBunkerShadow,
+      behindContainerShadow,
+      lowBarrierExposedFromRoof,
+      stealthPathValid,
+      enteredBarrier0,
+      displacedFromDemolished,
+      barrier0IntegrityZero,
+      evadedIgnitedBarrel,
+      tookBarrelTrapShot,
+      trackedVelX,
+      leadDeltaX,
+      standardVelZero,
+      guardThreatAfterDeflect,
+      flushAfterDeflect,
+      cornerSwapped,
+      sawCoverAlly,
+      sawReloadPunish,
+      sawDesiredAngle,
+      antiCollinearNudgeX,
+      roofArcHighVy,
+      zeroChildLeak,
+      zeroBodyLeak,
+    }
+  })
+
+  expect(results).toMatchObject({
+    defaultJump: { landed: true },
+    lowJump: { landed: true },
+    superJump: { landed: true },
+    lowGravJump: { landed: true },
+    jugJump: { landed: true },
+    arcJump: { landed: true },
+    lowBarrierExposedFromRoof: true,
+    stealthPathValid: true,
+    enteredBarrier0: true,
+    displacedFromDemolished: true,
+    barrier0IntegrityZero: true,
+    evadedIgnitedBarrel: true,
+    tookBarrelTrapShot: true,
+    standardVelZero: true,
+    flushAfterDeflect: true,
+    cornerSwapped: true,
+    sawCoverAlly: true,
+    sawReloadPunish: true,
+    sawDesiredAngle: true,
+    roofArcHighVy: true,
+    zeroChildLeak: true,
+    zeroBodyLeak: true,
+  })
+  // Exact jump height calibration across settings, gravity, and classes
+  expect(results.defaultJump.rise).toBeGreaterThan(2.85)
+  expect(results.defaultJump.rise).toBeLessThan(3.15)
+  expect(results.lowJump.rise).toBeGreaterThan(0.5)
+  expect(results.lowJump.rise).toBeLessThan(0.7)
+  expect(results.superJump.rise).toBeGreaterThan(5.75)
+  expect(results.superJump.rise).toBeLessThan(6.25)
+  expect(results.lowGravJump.rise).toBeGreaterThan(3.75)
+  expect(results.lowGravJump.rise).toBeLessThan(4.25)
+  expect(results.arcJump.rise).toBeGreaterThan(results.jugJump.rise + 0.45)
+
+  // Threat map exposure vs sightline shadow
+  expect(results.openCenterExposure).toBeGreaterThan(0.7)
+  expect(results.behindBunkerShadow).toBeLessThan(0.05)
+  expect(results.behindContainerShadow).toBeLessThan(0.05)
+
+  // Ballistic lead, guard threat & anti-collinear spread
+  expect(results.trackedVelX).toBeGreaterThan(2.5)
+  expect(results.leadDeltaX).toBeGreaterThan(0.35)
+  expect(results.guardThreatAfterDeflect).toBeGreaterThan(0.8)
+  expect(results.antiCollinearNudgeX).toBeGreaterThan(0.8)
+})

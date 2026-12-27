@@ -901,7 +901,8 @@ h2 {
   letter-spacing: 0.04em;
   margin: 0.9rem 0 0.3rem;
 }
-#archSummary {
+#archSummary,
+#aiSummary {
   margin: 0.1rem 0 0.48rem;
   font-size: 0.82rem;
   line-height: 1.3;

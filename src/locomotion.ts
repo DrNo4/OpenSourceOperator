@@ -253,7 +253,7 @@ export function updateLocomotion(loc: SoldierLocomotion, inp: LocomotionInput) {
   const targetAimYaw = horizLook > 1e-4 ? Math.atan2(dxLook, dzLook) : loc.aimYaw
   const eyeY = inp.pos.y + 0.56 - currentEyeDrop(loc, a)
   const targetAimPitch =
-    horizLook > 0.35 ? T.MathUtils.clamp(Math.atan2(inp.lookTarget.y - eyeY, horizLook), -0.62, 0.78) : 0
+    horizLook > 0.35 ? T.MathUtils.clamp(Math.atan2(inp.lookTarget.y - eyeY, horizLook), -0.62, 1.12) : 0
 
   // Detect instant setup teleport (e.g. test positioning or respawn) and snap orientation cleanly
   const teleportSq =
