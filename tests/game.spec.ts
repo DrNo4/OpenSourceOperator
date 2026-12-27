@@ -135,8 +135,9 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await expect(page.locator('#vitalGrace')).toBeVisible()
   await expect(page.locator('#gore')).toBeVisible()
   await expect(page.locator('#corpseDuration')).toBeVisible()
-  await expect(page.locator('#corpseDurationOut')).toHaveText('7.5s')
+  await expect(page.locator('#corpseDurationOut')).toHaveText('5 min')
   for (const [stepIdx, label] of [
+    ['1', '7.5s'],
     ['4', '1 min'],
     ['5', '3 min'],
     ['6', '5 min'],
@@ -148,7 +149,7 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
     await expect(page.locator('#corpseDurationOut')).toHaveText(label)
   }
   await page.locator('#defaults').click()
-  await expect(page.locator('#corpseDurationOut')).toHaveText('7.5s')
+  await expect(page.locator('#corpseDurationOut')).toHaveText('5 min')
   await page.locator('#archetype').selectOption('vanguard')
   await page.locator('#squad').selectOption('heavy')
   await page.locator('#squad').selectOption('mixed')

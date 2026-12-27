@@ -103,7 +103,7 @@ export const defaults = {
   bulletTimeScale: 0.22,
   vitalGrace: 1,
   gore: 1.3,
-  corpseDuration: 7.5, // seconds; Infinity = always keep ragdolls
+  corpseDuration: 300, // seconds (5 min default); Infinity = always keep ragdolls
   vitalOverlay: 'bt' as VitalOverlayMode,
   speed: 5.4,
   sensitivity: 1,
