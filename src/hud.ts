@@ -521,26 +521,34 @@ export class Hud {
     if (targetText !== this.lastHitTarget) this.hitTargetEl.textContent = this.lastHitTarget = targetText
 
     const suffix = rep.lethal
-      ? rep.grace
-        ? 'CALIBER GRACE'
-        : rep.headDestroyed
-          ? 'HEAD DESTROYED'
-          : rep.chestRuptured
-            ? 'CHEST CAVED'
-            : 'VITAL KILL'
+      ? rep.barrierPierced
+        ? 'BARRIER PIERCED'
+        : rep.armorPierced
+          ? 'ARMOR PIERCED'
+          : rep.grace
+            ? 'CALIBER GRACE'
+            : rep.headDestroyed
+              ? 'HEAD DESTROYED'
+              : rep.chestRuptured
+                ? 'CHEST CAVED'
+                : 'VITAL KILL'
       : rep.helmetCrumbled
         ? 'HELMET CRUMBLED'
         : rep.helmetDeflected
           ? 'HELMET DEFLECT'
           : rep.armorBroken
             ? 'PLATE SHATTER'
-            : rep.armorHit
-              ? 'ARMOR HIT'
-              : rep.severed
-                ? 'SEVERED'
-                : rep.fractured
-                  ? 'FRACTURED'
-                  : 'CLOTTED'
+            : rep.barrierPierced
+              ? 'BARRIER PIERCED'
+              : rep.armorPierced
+                ? 'ARMOR PIERCED'
+                : rep.armorHit
+                  ? 'ARMOR HIT'
+                  : rep.severed
+                    ? 'SEVERED'
+                    : rep.fractured
+                      ? 'FRACTURED'
+                      : 'CLOTTED'
     const detailText = `${zoneName(rep.zone)}  ·  ${suffix}`
     if (detailText !== this.lastHitDetail) this.hitDetailEl.textContent = this.lastHitDetail = detailText
     const detailCls = rep.lethal ? 'lethal' : rep.armorHit || rep.helmetDeflected ? 'armor' : ''
@@ -551,9 +559,11 @@ export class Hud {
     const plateStatus = a.plateMax > 0 ? `PLATE ${Math.ceil(a.plateHp)} / ${a.plateMax}` : 'UNARMORED'
     const helmStatus =
       a.helmetMax > 0
-        ? a.helmetHp > 0
-          ? `  ·  HELMET ${Math.ceil(a.helmetHp)} / ${a.helmetMax}`
-          : '  ·  HELMET CRUMBLED'
+        ? rep.armorPierced && rep.zone === 'head' && a.headgearOn
+          ? '  ·  HELMET PIERCED'
+          : a.helmetHp > 0
+            ? `  ·  HELMET ${Math.ceil(a.helmetHp)} / ${a.helmetMax}`
+            : '  ·  HELMET CRUMBLED'
         : ''
     const statusText = `${plateStatus}${helmStatus}`
     if (statusText !== this.lastHitStatus) this.hitStatusEl.textContent = this.lastHitStatus = statusText
@@ -723,7 +733,13 @@ export class Hud {
       this.reticleEl.hidden = reticleHidden
     }
     const rawSpread =
-      g.kit === 2 ? 12 + g.kick * 8 : g.kit === 4 ? g.kick * 4 + g.motion * 1.5 : g.kick * 7 + g.motion * 3
+      g.kit === 2
+        ? 12 + g.kick * 8
+        : g.kit === 4
+          ? g.kick * 4 + g.motion * 1.5
+          : g.kit === 7
+            ? g.kick * 4.5 + g.motion * 1.8
+            : g.kick * 7 + g.motion * 3
     const spread = `${Math.round(rawSpread * 20) / 20}px`
     if (spread !== this.lastSpread) {
       this.lastSpread = spread

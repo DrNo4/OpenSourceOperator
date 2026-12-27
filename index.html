@@ -51,6 +51,12 @@
       <symbol id="saber" viewBox="0 0 36 36">
         <path d="M3 30 9 24l3 3-6 6-3-3Zm8-7 2-2 3 3-2 2-3-3Zm4-4L31 3l2 2-16 16-2-2Z" />
       </symbol>
+      <symbol id="pistol" viewBox="0 0 60 32">
+        <path
+          d="M10 7h36v1.5h11v5H46V17H31v3.5h-9L19 30H9.5l5-14H10ZM23 15.5h6V19h-6.8ZM20 3h9v3.5h-9Z"
+          fill-rule="evenodd"
+        />
+      </symbol>
       <symbol id="fire" viewBox="0 0 36 36">
         <path
           d="M15 34C5 32 2 22 9 13c0 5 2 6 3 6C9 10 20 8 17 1c9 4 10 12 8 17 3-2 4-5 4-5 5 10 1 18-8 21 4-4 3-8 0-12 0 3-2 4-2 4 0-4-2-5-2-5 0 5-7 6-2 13Z"
@@ -175,6 +181,9 @@
           <div class="slot" id="saberSlot">
             <span>7</span><svg><use href="#saber" /></svg>
           </div>
+          <div class="slot" id="pistolSlot">
+            <span>8</span><svg class="wide"><use href="#pistol" /></svg>
+          </div>
           <div class="slot" id="rush">
             <span>Q</span><svg><use href="#dash" /></svg><i></i>
           </div>
@@ -267,9 +276,9 @@
               <div class="rules">
                 <strong>Super Soldier physiology:</strong> All units clot instantly — limb and outer-torso
                 hits wound, fracture, or dismember depending on weapon trauma without bleeding out. Standard
-                5.56mm rifles, bio-arc blasts, and blunt rams kill or wound cleanly; heavy anti-materiel
-                calibers, close-range buckshot, and blades sever limbs and rupture vitals. Hit <b>head</b> or
-                <b>heart core</b> for an instant kill.
+                5.56mm rifles, experimental HV-AP pistol rounds, bio-arc blasts, and blunt rams kill or wound
+                cleanly; heavy anti-materiel calibers, close-range buckshot, and blades sever limbs and
+                rupture vitals. Hit <b>head</b> or <b>heart core</b> for an instant kill.
               </div>
               <h2>Field guide</h2>
               <dl>
@@ -281,8 +290,8 @@
                 <dd>Toggle Bullet Time</dd>
                 <dt>H</dt>
                 <dd>Toggle soldiers engaging on / off</dd>
-                <dt>1–7 · Wheel</dt>
-                <dd>Guns / Sig / Railgun / Phaser / Saber</dd>
+                <dt>1–8 · Wheel</dt>
+                <dd>Guns / Sig / Rail / Phaser / Saber / AP Pistol</dd>
                 <dt>C</dt>
                 <dd>Cycle Super Soldier class</dd>
                 <dt>Left / Right mouse</dt>

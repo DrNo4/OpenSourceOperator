@@ -2594,22 +2594,23 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
       }
     }
 
-    // 1. All 5 player firearms render rich, non-clipping, acoustically distinct output
+    // 1. All 6 player firearms render rich, non-clipping, acoustically distinct output
     const vx = await measure(0.8, (a) => a.gunshot('vx07', { ammoLeft: 20, magSize: 30 }))
     const k50 = await measure(1.2, (a) => a.gunshot('k50'))
     const sg12 = await measure(0.9, (a) => a.gunshot('sg12'))
     const m90 = await measure(1.2, (a) => a.gunshot('m90'))
     const x4 = await measure(0.6, (a) => a.gunshot('x4'))
+    const p42 = await measure(0.7, (a) => a.gunshot('p42', { ammoLeft: 20, magSize: 60 }))
 
-    const allWeaponsCleanAndAudible = [vx, k50, sg12, m90, x4].every(
+    const allWeaponsCleanAndAudible = [vx, k50, sg12, m90, x4, p42].every(
       (m) => m.clipped === 0 && m.peak > 0.15 && m.peak < 0.995 && m.rms > 0.01,
     )
     const k50HeavierThanVx07 = k50.lateRms > vx.lateRms * 1.35
     const sg12HasPumpEnergy = sg12.lateRms > 0.015
 
-    // 2. Weapon-specific reloads across all 5 weapons render non-silent & distinct
+    // 2. Weapon-specific reloads across all 6 weapons render non-silent & distinct
     const reloadMetrics = await Promise.all(
-      (['vx07', 'k50', 'sg12', 'm90', 'x4'] as const).map((w) =>
+      (['vx07', 'k50', 'sg12', 'm90', 'x4', 'p42'] as const).map((w) =>
         measure(1.5, (a) => {
           a.timeOffset = 0.02
           a.reloadStage('magOut', undefined, w)
@@ -2621,7 +2622,7 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
       ),
     )
     const allReloadsClean = reloadMetrics.every((m) => m.clipped === 0 && m.peak > 0.06 && m.rms > 0.004)
-    const reloadsDistinct = new Set(reloadMetrics.map((m) => m.rms.toFixed(4))).size >= 4
+    const reloadsDistinct = new Set(reloadMetrics.map((m) => m.rms.toFixed(4))).size >= 5
 
     // 3. 3D spatial stereo panning, distance attenuation & enemy class differentiation
     const shotLeft = await measure(0.6, (a) => a.soldierShot('rifleman', new V(-6, 1.5, 10)))
@@ -2645,9 +2646,11 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
         t += dt
       }
       step(() => a.dryFire('vx07'))
+      step(() => a.dryFire('p42'))
       step(() => a.weaponDraw(0))
       step(() => a.weaponDraw(1))
       step(() => a.weaponDraw(2))
+      step(() => a.weaponDraw(7))
       step(() => a.weaponDraw(3, 'katana'))
       step(() => a.weaponDraw(3, 'breacher'))
       step(() => a.weaponDraw(3, 'arc'))
@@ -2665,6 +2668,7 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
       step(() => a.impact('thermal', new V(0, 1.3, 9), 1.1))
       step(() => a.bulletWhiz(new V(0.7, 1.6, 13.7), 0.9))
       step(() => a.casingClink('rifle', new V(0.4, 0.02, 14), 'concrete'))
+      step(() => a.casingClink('pistol', new V(0.4, 0.02, 14), 'concrete'))
       step(() => a.casingClink('heavy', new V(0.4, 0.02, 14), 'sand'))
       step(() => a.casingClink('shotgun', new V(0.4, 0.02, 14), 'concrete'))
       step(() => a.footstep('concrete', false, false))
@@ -4898,5 +4902,264 @@ test('realistic torso degradation (recessed non-protruding cavity, 3-stage wear)
     corpseHelmetWorn: true,
     corpseHelmetCrumbled: true,
     cleanAfterReset: true,
+  })
+})
+
+test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, tiny pinholes, and penetrates barriers & squads', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const impactsUrl = '/src/impacts.ts'
+    const { createSandbox, V, R }: typeof import('./harness') = await import(harnessUrl)
+    const { resolveSurfaceImpact }: typeof import('../src/impacts') = await import(impactsUrl)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function shoot(target: InstanceType<typeof V>) {
+      aim(target)
+      g.key('Fire')
+      run(1)
+      g.release()
+      run(10)
+    }
+
+    // 1. High-capacity pistol slot (Digit8 -> kit 7), 60-round mag, semi-auto latch, crisp reload
+    g.reset()
+    g.key('Digit8')
+    run(16)
+    const equippedKit = g.kit
+    const gunCode = g.currentFirearm().code
+    const magCapacity = g.mags[7]
+    aim(new V(0, 1.5, -10))
+    g.key('Fire')
+    run(15) // Holding trigger only fires 1 semi-auto shot
+    const semiAutoAmmoAfterHold = g.mags[7]
+    g.release()
+    g.key('KeyR')
+    run(75) // 1.05s pistol reload completes
+    const reloadedMag = g.mags[7]
+
+    // 2. Defeats Heavy Breacher Level IV chest plate in 1 accurate heart-core shot (clean pinhole, no plate shatter or chest cave-in)
+    g.rebuildSquad('heavy')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    g.key('Digit8')
+    run(16)
+    shoot(new V(0, 1.37, 5.3))
+    const heavyPlatePiercedKill = !g.bots[0].anatomy.alive && g.kills === 1
+    const heavyChestIntact =
+      !g.bots[0].anatomy.chestRuptured &&
+      g.bots[0].anatomy.torsoStage === 0 &&
+      !g.bots[0].model.openChest.visible
+    const heavyPlateStillMounted =
+      g.bots[0].model.plateIntact.visible && !g.bots[0].model.plateDamaged.visible
+    const heavyPlateArmorPiercedReport = !!g.lastHit?.armorPierced && g.hitCallout.includes('ARMOR PIERCED')
+
+    // 3. Defeats Heavy Breacher ballistic helmet in 1 headshot (head stays intact 11-bone ragdoll, clean pinhole through helmet)
+    g.rebuildSquad('heavy')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    g.key('Digit8')
+    run(16)
+    shoot(new V(0, 1.78, 5.3))
+    const heavyHelmetPiercedKill = !g.bots[0].anatomy.alive
+    const heavyHeadIntact11Bones = g.bots[0].anatomy.headIntact && g.bots[0].ragdoll?.bones.size === 11
+    const heavyHelmetKeptOnHead = g.bots[0].anatomy.headgearOn && g.bots[0].model.headgear.visible
+    const heavyHelmetPiercedReport = !!g.lastHit?.armorPierced && g.hitCallout.includes('ARMOR PIERCED')
+
+    // 4. Precision reward (razor-tight vitalGrace): off-center chest hit misses vital core & clots; limb shots never sever
+    g.rebuildSquad('recon')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    g.key('Digit8')
+    run(16)
+    // Vital core half-width is 0.11m; aiming at x=0.14 is 0.03m outside vital core -> must NOT kill!
+    shoot(new V(0.14, 1.37, 5.3))
+    const offCenterClottedAlive = g.bots[0].anatomy.alive && g.bots[0].anatomy.clotCount === 1
+    const p42WoundNode = g.bots[0].model.body.children[g.bots[0].model.body.children.length - 1]
+    const p42WoundKind = p42WoundNode.userData.woundKind
+    const p42HasTinyExit =
+      !!p42WoundNode.userData.hasExit && p42WoundNode.userData.exitKind === 'bullet_pinhole'
+    const p42EntryW = p42WoundNode.children[0].scale.x
+    // Compare pinhole wound size against 5.56mm VX-07 entry wound on the next bot
+    g.select(0)
+    run(16)
+    g.bots[1].body.setTranslation(new V(0, 0.99, 5.3), true)
+    g.bots[0].body.setTranslation(new V(6, 0.99, 5.3), true)
+    run(4)
+    shoot(new V(0.21, 1.37, 5.3))
+    const vxWoundNode = g.bots[1].model.body.children[g.bots[1].model.body.children.length - 1]
+    const vxEntryW = vxWoundNode.children[0].scale.x
+    const pinholeSmallerThanCarbine = p42EntryW < vxEntryW * 0.65
+
+    // Verify P-42 surface decal scale is dramatically smaller than VX-07 & K-50
+    const p42ConcreteScale = resolveSurfaceImpact('p42', 'concrete', 0.42).scaleX
+    const vxConcreteScale = resolveSurfaceImpact('vx07', 'concrete', 0.85).scaleX
+    const tinySurfaceDecal = p42ConcreteScale < vxConcreteScale * 0.6
+
+    // Repeated arm shots never dismember
+    g.rebuildSquad('recon')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(5)
+    g.key('Digit8')
+    run(16)
+    for (let i = 0; i < 6; i++) shoot(new V(-0.36, 1.26, 5.3))
+    const limbNeverSevered = !g.bots[0].anatomy.severed.armR && g.bots[0].anatomy.alive
+
+    // 5. Concrete Jersey barrier penetration: K-50 is blocked by a 0.72m barrier, P-42 punches straight through & kills armored Heavy behind it!
+    g.rebuildSquad('heavy')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 4.3), true)
+    const jerseyBarrier = g.world.createCollider(
+      R.ColliderDesc.cuboid(2, 1.6, 0.36).setTranslation(0, 1.2, 8.5),
+    )
+    run(4)
+    g.select(1) // K-50 .50 BMG blocked by concrete barrier
+    run(16)
+    shoot(new V(0, 1.37, 4.3))
+    const k50BlockedByBarrier = g.bots[0].anatomy.alive
+
+    g.key('Digit8') // P-42 punches cleanly through 0.72m concrete barrier + Level IV plate!
+    run(34) // Clear K-50 0.54s fireInterval + switch draw
+    shoot(new V(0, 1.37, 4.3))
+    const p42PiercedBarrierAndArmor =
+      !g.bots[0].anatomy.alive &&
+      g.lastShotBarrierPierces >= 1 &&
+      !!g.lastHit?.barrierPierced &&
+      !!g.lastHit?.armorPierced &&
+      g.hitCallout.includes('BARRIER PIERCED')
+    g.world.removeCollider(jerseyBarrier, true)
+
+    // 6. Penetrates dynamic crate (1.22m) + steel barrel (0.76m) stacked in front of a soldier AND attaches entry+exit decals on both props!
+    g.rebuildSquad('rifleman')
+    g.key('Digit8')
+    run(16)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 3.8), true)
+    const crate = g.props.find((p) => !p.isBarrel)!
+    const barrel = g.props.find((p) => p.isBarrel)!
+    crate.body.setTranslation(new V(0, 1.45, 9.6), true)
+    crate.body.setLinvel(new V(), true)
+    barrel.body.setTranslation(new V(0, 1.45, 7.2), true)
+    barrel.body.setLinvel(new V(), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    run(1)
+    const crateDecalsBefore = crate.model.children.length
+    const barrelDecalsBefore = barrel.model.children.length
+    shoot(new V(0, 1.37, 3.8))
+    const piercedTwoPropsAndKilled =
+      !g.bots[0].anatomy.alive && !!g.lastHit?.barrierPierced && g.lastShotBarrierPierces >= 2
+    const propEntryExitDecalsPlaced =
+      crate.model.children.length >= crateDecalsBefore + 2 &&
+      barrel.model.children.length >= barrelDecalsBefore + 2
+
+    // 7. Penetrates a full 3.0m wide steel shipping container AND skewers 2 lined-up soldiers behind a concrete barrier!
+    g.rebuildSquad('rifleman')
+    const containerBlock = g.world.createCollider(
+      R.ColliderDesc.cuboid(3.5, 1.45, 1.5).setTranslation(0, 1.45, 8.5),
+    )
+    g.bots[0].body.setTranslation(new V(0, 0.99, 4.0), true)
+    g.bots[1].body.setTranslation(new V(0, 0.99, 1.8), true)
+    for (let i = 2; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(12 + i, 0.99, -12), true)
+    run(4)
+    g.key('Digit8')
+    run(16)
+    const killsBeforeMulti = g.kills
+    shoot(new V(0, 1.37, 4.0))
+    const piercedContainerAndDoubleKill =
+      !g.bots[0].anatomy.alive &&
+      !g.bots[1].anatomy.alive &&
+      g.kills - killsBeforeMulti === 2 &&
+      g.lastShotBarrierPierces >= 1 &&
+      g.hitCallout.includes('MULTI-KILL')
+    g.world.removeCollider(containerBlock, true)
+
+    // 8. Safety bounds: ground floor stops shots cleanly, and ultra-thick 10m solid block (>8.5m budget) stops round
+    g.rebuildSquad('recon')
+    g.key('Digit8')
+    run(16)
+    aim(new V(0, 0, 11.5))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const groundStoppedShot = g.lastShotBarrierPierces === 0
+
+    g.bots[0].body.setTranslation(new V(0, 0.99, -1.5), true)
+    const bunkerSlab = g.world.createCollider(R.ColliderDesc.cuboid(3, 2, 5.0).setTranslation(0, 1.5, 6.0))
+    run(4)
+    shoot(new V(0, 1.37, -1.5))
+    const thickSlabStoppedShot = g.bots[0].anatomy.alive && g.lastShotBarrierPierces === 0
+    g.world.removeCollider(bunkerSlab, true)
+
+    return {
+      equippedKit,
+      gunCode,
+      magCapacity,
+      semiAutoAmmoAfterHold,
+      reloadedMag,
+      heavyPlatePiercedKill,
+      heavyChestIntact,
+      heavyPlateStillMounted,
+      heavyPlateArmorPiercedReport,
+      heavyHelmetPiercedKill,
+      heavyHeadIntact11Bones,
+      heavyHelmetKeptOnHead,
+      heavyHelmetPiercedReport,
+      offCenterClottedAlive,
+      p42WoundKind,
+      p42HasTinyExit,
+      pinholeSmallerThanCarbine,
+      tinySurfaceDecal,
+      limbNeverSevered,
+      k50BlockedByBarrier,
+      p42PiercedBarrierAndArmor,
+      piercedTwoPropsAndKilled,
+      propEntryExitDecalsPlaced,
+      piercedContainerAndDoubleKill,
+      groundStoppedShot,
+      thickSlabStoppedShot,
+    }
+  })
+
+  expect(results).toEqual({
+    equippedKit: 7,
+    gunCode: 'P-42 LANCET',
+    magCapacity: 60,
+    semiAutoAmmoAfterHold: 59,
+    reloadedMag: 60,
+    heavyPlatePiercedKill: true,
+    heavyChestIntact: true,
+    heavyPlateStillMounted: true,
+    heavyPlateArmorPiercedReport: true,
+    heavyHelmetPiercedKill: true,
+    heavyHeadIntact11Bones: true,
+    heavyHelmetKeptOnHead: true,
+    heavyHelmetPiercedReport: true,
+    offCenterClottedAlive: true,
+    p42WoundKind: 'bullet_pinhole',
+    p42HasTinyExit: true,
+    pinholeSmallerThanCarbine: true,
+    tinySurfaceDecal: true,
+    limbNeverSevered: true,
+    k50BlockedByBarrier: true,
+    p42PiercedBarrierAndArmor: true,
+    piercedTwoPropsAndKilled: true,
+    propEntryExitDecalsPlaced: true,
+    piercedContainerAndDoubleKill: true,
+    groundStoppedShot: true,
+    thickSlabStoppedShot: true,
   })
 })

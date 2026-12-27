@@ -190,6 +190,8 @@ export type HitReport = {
   grace: boolean
   armorHit: boolean
   armorBroken: boolean
+  armorPierced?: boolean
+  barrierPierced?: boolean
   helmetDeflected: boolean
   helmetCrumbled?: boolean
   severed: boolean
@@ -353,17 +355,10 @@ export class Sandbox {
   hitGrace = false
   lastHit?: HitReport
 
-  // 7-slot Arsenal: 0=VX-07, 1=K-50, 2=SG-12, 3=Signature Kit, 4=M-90 Railgun, 5=X-4 Phaser, 6=Solaris Lightsaber
+  // 8-slot Arsenal: 0=VX-07, 1=K-50, 2=SG-12, 3=Signature Kit, 4=M-90 Railgun, 5=X-4 Phaser, 6=Solaris Lightsaber, 7=P-42 Lancet
   kit = 0
-  mags = [
-    firearms[0].magSize,
-    firearms[1].magSize,
-    firearms[2].magSize,
-    0,
-    firearms[3].magSize,
-    firearms[4].magSize,
-    0,
-  ]
+  mags = this.initMags()
+  lastShotBarrierPierces = 0
   mana = 100
   reload = 0
   attack = 0
@@ -490,6 +485,12 @@ export class Sandbox {
     }
     starts.forEach(([x, z]) => this.addBot(x, z))
     this.reset()
+  }
+
+  private initMags(): number[] {
+    const mags = new Array<number>(TOTAL_KITS).fill(0)
+    for (const f of firearms) mags[f.kit] = f.magSize
+    return mags
   }
 
   get ammo() {
@@ -872,15 +873,8 @@ export class Sandbox {
     this.aiming = this.guarding = false
     this.yaw = 0
     this.pitch = -0.012
-    this.mags = [
-      firearms[0].magSize,
-      firearms[1].magSize,
-      firearms[2].magSize,
-      0,
-      firearms[3].magSize,
-      firearms[4].magSize,
-      0,
-    ]
+    this.mags = this.initMags()
+    this.lastShotBarrierPierces = 0
     this.health = this.mana = 100
     this.armor = this.archetype.maxArmor
     this.focus = this.archetype.btMaxFocus
@@ -994,6 +988,20 @@ export class Sandbox {
       true,
       R.QueryFilterFlags.EXCLUDE_KINEMATIC,
       QUERY_NO_RAGDOLL,
+    )
+  }
+
+  private rayEnvironmentFiltered(pos: Vec, dir: Vec, len: number, skipHandles: Set<number>) {
+    if (!this.prepareRay(pos, dir, len)) return null
+    return this.world.castRayAndGetNormal(
+      this.queryRay,
+      len,
+      true,
+      R.QueryFilterFlags.EXCLUDE_KINEMATIC,
+      QUERY_NO_RAGDOLL,
+      undefined,
+      undefined,
+      (col) => !skipHandles.has(col.handle),
     )
   }
 
@@ -1367,6 +1375,8 @@ export class Sandbox {
       grace?: boolean
       armorHit?: boolean
       armorBroken?: boolean
+      armorPierced?: boolean
+      barrierPierced?: boolean
       helmetDeflected?: boolean
       helmetCrumbled?: boolean
       severed?: boolean
@@ -1385,6 +1395,8 @@ export class Sandbox {
       grace: !!opts.grace,
       armorHit: !!opts.armorHit,
       armorBroken: !!opts.armorBroken,
+      armorPierced: !!opts.armorPierced,
+      barrierPierced: !!opts.barrierPierced,
       helmetDeflected: !!opts.helmetDeflected,
       helmetCrumbled: !!opts.helmetCrumbled,
       severed: !!opts.severed,
@@ -1431,7 +1443,7 @@ export class Sandbox {
     if (code === 'KeyH') this.toggleHostile()
     if (code === 'KeyE' || code === 'BulletTime') this.toggleBulletTime()
     if (code === 'KeyC') this.cycleArchetype()
-    if (/^Digit[1-7]$/.test(code)) this.select(+code[5] - 1)
+    if (/^Digit[1-8]$/.test(code)) this.select(+code[5] - 1)
     if (code === 'KeyR') {
       if (
         this.kit === SABER_KIT &&
@@ -1961,6 +1973,8 @@ export class Sandbox {
 
   private sprayStyleForWeapon(weapon: WeaponImpactKind): SprayStyle {
     switch (weapon) {
+      case 'p42':
+        return 'pinhole'
       case 'k50':
         return 'heavy'
       case 'sg12':
@@ -2088,6 +2102,8 @@ export class Sandbox {
       electric?: boolean
       armorMelt?: number
       plateDamage?: number
+      cleanArmorPierce?: boolean
+      barrierPierced?: boolean
       saber?: boolean
       source?: string
       impactStyle?: ImpactStyle
@@ -2448,6 +2464,8 @@ export class Sandbox {
       this.focus = Math.min(this.archetype.btMaxFocus, this.focus + this.archetype.btKillRefund)
 
       let plateBrokenOnKill = false
+      let platePiercedOnKill = false
+      let helmetPiercedOnKill = false
       let headDestroyed = false
       let helmetCrumbledOnKill = false
       if (zone === 'head') {
@@ -2455,6 +2473,10 @@ export class Sandbox {
         const decap = opts.headTrauma === 'decapitate'
         const hadHeadgear = b.anatomy.headgearOn
         headDestroyed = destroyHead
+        helmetPiercedOnKill = !!opts.cleanArmorPierce && b.anatomy.helmetHp > 0
+        if (helmetPiercedOnKill) {
+          this.fx.armorSpall(point, normal, 8, false)
+        }
         b.anatomy.headSnap.set(-0.85, (Math.random() - 0.5) * 0.4, 0)
         if (destroyHead) {
           if (!decap) {
@@ -2521,7 +2543,7 @@ export class Sandbox {
           this.sprayExitSplatter(
             point,
             dir,
-            destroyHead ? 1.15 : 0.65,
+            destroyHead ? 1.15 : opts.cleanArmorPierce ? 0.42 : 0.65,
             thermal,
             weaponKind === 'm90' || weaponKind === 'arc',
           )
@@ -2537,20 +2559,31 @@ export class Sandbox {
                 ? 'VITAL KILL · THERMAL HEAD'
                 : opts.source === 'arc'
                   ? 'VITAL KILL · BIO-ARC HEAD'
-                  : opts.graceKill
-                    ? 'VITAL KILL · CRANIAL SHOCK'
-                    : 'VITAL KILL · HEADSHOT',
+                  : opts.barrierPierced
+                    ? 'BARRIER PIERCED · HEADSHOT'
+                    : helmetPiercedOnKill
+                      ? 'ARMOR PIERCED · HEADSHOT'
+                      : opts.graceKill
+                        ? 'VITAL KILL · CRANIAL SHOCK'
+                        : 'VITAL KILL · HEADSHOT',
           true,
           !!opts.graceKill,
           'critical',
         )
       } else {
-        // Center-mass heart/spine vital kill — shatter any remaining chest plate!
+        // Center-mass heart/spine vital kill — either shatter chest plate or punch a clean AP pinhole straight through!
         if (b.anatomy.plateHp > 0) {
-          b.anatomy.plateHp = 0
-          plateBrokenOnKill = true
-          this.syncTorsoVisuals(b)
-          this.fx.armorSpall(point, normal, 22, true)
+          if (opts.cleanArmorPierce) {
+            platePiercedOnKill = true
+            b.anatomy.plateHp = Math.max(1, b.anatomy.plateHp - 12)
+            this.syncTorsoVisuals(b)
+            this.fx.armorSpall(point, normal, 8, false)
+          } else {
+            b.anatomy.plateHp = 0
+            plateBrokenOnKill = true
+            this.syncTorsoVisuals(b)
+            this.fx.armorSpall(point, normal, 22, true)
+          }
         }
         const deg = this.degradeTorso(b, point, normal, dir, weaponKind, {
           torsoDamage: torsoDmg,
@@ -2596,7 +2629,13 @@ export class Sandbox {
               opts.slashTangent,
             )
           if (exitSplatter)
-            this.sprayExitSplatter(point, dir, 0.72, thermal, weaponKind === 'm90' || weaponKind === 'arc')
+            this.sprayExitSplatter(
+              point,
+              dir,
+              opts.cleanArmorPierce ? 0.44 : 0.72,
+              thermal,
+              weaponKind === 'm90' || weaponKind === 'arc',
+            )
         }
         if (opts.saber) this.fx.saberCleave(point, normal, plateBrokenOnKill ? 'armor' : 'flesh')
         else if (thermal) this.fx.phaserMelt(point)
@@ -2610,9 +2649,13 @@ export class Sandbox {
                 : 'VITAL KILL · THERMAL SEAR'
               : opts.source === 'arc'
                 ? 'VITAL KILL · BIO-ARC FRY'
-                : opts.graceKill
-                  ? 'VITAL KILL · CALIBER GRACE'
-                  : 'VITAL KILL · HEART CORE',
+                : opts.barrierPierced
+                  ? 'BARRIER PIERCED · HEART CORE'
+                  : platePiercedOnKill
+                    ? 'ARMOR PIERCED · HEART CORE'
+                    : opts.graceKill
+                      ? 'VITAL KILL · CALIBER GRACE'
+                      : 'VITAL KILL · HEART CORE',
           true,
           !!opts.graceKill,
           'critical',
@@ -2655,8 +2698,10 @@ export class Sandbox {
       this.recordHitReport(b, zone, {
         lethal: true,
         grace: !!opts.graceKill,
-        armorHit: plateBrokenOnKill || helmetCrumbledOnKill,
+        armorHit: plateBrokenOnKill || platePiercedOnKill || helmetPiercedOnKill || helmetCrumbledOnKill,
         armorBroken: plateBrokenOnKill || helmetCrumbledOnKill,
+        armorPierced: platePiercedOnKill || helmetPiercedOnKill,
+        barrierPierced: !!opts.barrierPierced,
         helmetCrumbled: helmetCrumbledOnKill,
         headDestroyed,
         chestRuptured: b.anatomy.chestRuptured,
@@ -2709,21 +2754,23 @@ export class Sandbox {
       let armorBroken = false
       if (b.anatomy.plateHp > 0 && localPoint.y > 0.12) {
         armorHit = true
-        b.anatomy.plateHp = Math.max(0, b.anatomy.plateHp - (opts.armorMelt ?? opts.plateDamage ?? 30))
+        const dmg = opts.cleanArmorPierce ? 8 : (opts.armorMelt ?? opts.plateDamage ?? 30)
+        b.anatomy.plateHp = Math.max(0, b.anatomy.plateHp - dmg)
         armorBroken = b.anatomy.plateHp === 0
         if (armorBroken) {
           b.model.plateIntact.visible = false
           b.model.plateDamaged.visible = true
         }
         if (opts.armorMelt) this.fx.burst(point, 0xff8c24, armorBroken ? 24 : 14, 6)
-        else this.fx.armorSpall(point, normal, armorBroken ? 22 : 12, armorBroken)
+        else this.fx.armorSpall(point, normal, armorBroken ? 22 : opts.cleanArmorPierce ? 6 : 12, armorBroken)
       }
       b.anatomy.torsoTwist = T.MathUtils.clamp(
         b.anatomy.torsoTwist + (localPoint.x >= 0 ? -0.55 : 0.55),
         -0.9,
         0.9,
       )
-      const hitFrontPlate = armorHit && Math.abs(localPoint.x) <= 0.185 && localPoint.z > 0
+      const hitFrontPlate =
+        !opts.cleanArmorPierce && armorHit && Math.abs(localPoint.x) <= 0.185 && localPoint.z > 0
       // Non-vital outer torso hits progressively degrade torso cloth/tissue up to Stage 1 (torn) while alive!
       if (!hitFrontPlate) {
         this.degradeTorso(b, point, normal, dir, weaponKind, {
@@ -2737,7 +2784,7 @@ export class Sandbox {
         cqbShotgun: opts.cqbShotgun,
         armorSurface: hitFrontPlate,
         slashTangent: opts.slashTangent,
-        allowExit: !armorHit,
+        allowExit: !armorHit || !!opts.cleanArmorPierce,
         extraPoints: opts.extraPoints,
       })
       if (opts.saber) {
@@ -2774,24 +2821,33 @@ export class Sandbox {
         this.fx.audio.impact(armorHit ? (armorBroken ? 'armorBreak' : 'armor') : 'flesh', point, 0.9)
       }
       this.setHitFeedback(
-        armorBroken
-          ? opts.armorMelt
-            ? 'PLATE MELTED · CAUTERIZED'
-            : 'PLATE SHATTERED · CLOTTED'
-          : armorHit
+        opts.barrierPierced
+          ? 'BARRIER PIERCED · CLOTTED'
+          : armorBroken
             ? opts.armorMelt
-              ? 'ARMOR MELTING · CAUTERIZED'
-              : 'ARMOR CHIPPED · CLOTTED'
-            : thermal
-              ? 'TORSO WOUND · CAUTERIZED'
-              : opts.source === 'arc'
-                ? 'TORSO SHOCK · CONVULSED'
-                : 'TORSO WOUND · CLOTTED',
+              ? 'PLATE MELTED · CAUTERIZED'
+              : 'PLATE SHATTERED · CLOTTED'
+            : armorHit
+              ? opts.armorMelt
+                ? 'ARMOR MELTING · CAUTERIZED'
+                : opts.cleanArmorPierce
+                  ? 'ARMOR PIERCED · CLOTTED'
+                  : 'ARMOR CHIPPED · CLOTTED'
+              : thermal
+                ? 'TORSO WOUND · CAUTERIZED'
+                : opts.source === 'arc'
+                  ? 'TORSO SHOCK · CONVULSED'
+                  : 'TORSO WOUND · CLOTTED',
         false,
         false,
         armorHit ? 'armor' : 'flesh',
       )
-      this.recordHitReport(b, 'torso', { armorHit, armorBroken })
+      this.recordHitReport(b, 'torso', {
+        armorHit,
+        armorBroken,
+        armorPierced: armorHit && !!opts.cleanArmorPierce,
+        barrierPierced: !!opts.barrierPierced,
+      })
       return
     }
 
@@ -2863,26 +2919,28 @@ export class Sandbox {
       }
       const fractured = !canSever && b.anatomy.limbs[zone] <= 15
       this.setHitFeedback(
-        thermal
-          ? isArm
-            ? 'ARM WOUND · CAUTERIZED'
-            : 'LEG WOUND · CAUTERIZED'
-          : opts.source === 'arc'
+        opts.barrierPierced
+          ? 'BARRIER PIERCED · CLOTTED'
+          : thermal
             ? isArm
-              ? 'ARM SHOCK · CONVULSED'
-              : 'LEG SHOCK · CONVULSED'
-            : fractured
+              ? 'ARM WOUND · CAUTERIZED'
+              : 'LEG WOUND · CAUTERIZED'
+            : opts.source === 'arc'
               ? isArm
-                ? 'ARM FRACTURED · CLOTTED'
-                : 'LEG FRACTURED · CLOTTED'
-              : isArm
-                ? 'ARM WOUND · CLOTTED'
-                : 'LEG WOUND · CLOTTED',
+                ? 'ARM SHOCK · CONVULSED'
+                : 'LEG SHOCK · CONVULSED'
+              : fractured
+                ? isArm
+                  ? 'ARM FRACTURED · CLOTTED'
+                  : 'LEG FRACTURED · CLOTTED'
+                : isArm
+                  ? 'ARM WOUND · CLOTTED'
+                  : 'LEG WOUND · CLOTTED',
         false,
         false,
         'flesh',
       )
-      this.recordHitReport(b, zone, { fractured })
+      this.recordHitReport(b, zone, { fractured, barrierPierced: !!opts.barrierPierced })
     }
   }
 
@@ -2941,16 +2999,17 @@ export class Sandbox {
     // Bot poses & world matrices sync lazily per broadphase match in syncTargetForRaycast()
     this.matrixSynced.clear()
 
+    this.lastShotBarrierPierces = 0
     this.fx.audio.gunshot(gun.id, { ammoLeft: this.mags[this.kit], magSize: gun.magSize })
     this.recoilTorque = (Math.random() - 0.5) * 2
     if (gun.id === 'sg12') this.pumpTimer = 0.42
     if (gun.id === 'm90') this.blastFlash = Math.max(this.blastFlash, 0.42)
     this.fx.flashLight(
       muzzle,
-      gun.id === 'm90' ? 0x4ef6ff : gun.id === 'x4' ? 0xff8420 : 0xffaa44,
-      gun.id === 'vx07' ? 3.8 : gun.id === 'x4' ? 2.8 : 6.4,
-      gun.id === 'k50' || gun.id === 'm90' ? 11 : 7.5,
-      gun.id === 'vx07' ? 0.055 : 0.08,
+      gun.id === 'm90' ? 0x4ef6ff : gun.id === 'x4' ? 0xff8420 : gun.id === 'p42' ? 0xc8fff0 : 0xffaa44,
+      gun.id === 'p42' ? 2.6 : gun.id === 'vx07' ? 3.8 : gun.id === 'x4' ? 2.8 : 6.4,
+      gun.id === 'k50' || gun.id === 'm90' ? 11 : gun.id === 'p42' ? 6 : 7.5,
+      gun.id === 'p42' ? 0.048 : gun.id === 'vx07' ? 0.055 : 0.08,
     )
     if (gun.id !== 'x4') {
       this.fx.muzzleSmoke(muzzle, baseDir, gun.id === 'k50' || gun.id === 'sg12')
@@ -2976,22 +3035,187 @@ export class Sandbox {
     const vitalGrace = this.effectiveVitalGrace()
     const headGrace = this.effectiveHeadGrace()
 
-    // --- M-90 RAILGUN MULTI-TARGET OVER-PENETRATION ---
-    if (gun.pierceTargets) {
+    // --- MULTI-TARGET & BARRIER OVER-PENETRATION (M-90 RAILGUN & P-42 LANCET HV-AP PISTOL) ---
+    if (gun.pierceTargets || gun.pierceBarriers) {
       const dir = baseDir.clone()
-      const envHit = this.rayEnvironment(this.eye, dir, 100)
-      const envDist = envHit ? envHit.timeOfImpact : 100
-      this._fireEnd.copy(this.eye).addScaledVector(dir, envDist)
-      this.fx.railBeam(muzzle, this._fireEnd)
+      if (gun.pierceBarriers) {
+        const bloom = Math.max(0, this.kick - gun.kick - 0.05)
+        if (bloom > 0) {
+          const sp = (this.aiming ? gun.adsSpread : gun.spread) * Math.min(1.5, bloom)
+          dir.addScaledVector(right, (Math.random() - 0.5) * sp)
+          dir.addScaledVector(camUp, (Math.random() - 0.5) * sp)
+          dir.normalize()
+        }
+      }
 
-      // Detonate any frag grenades along the hypersonic rail line!
+      type BarrierHitEvent = {
+        collider: R.Collider
+        entryPt: Vec
+        entryNormal: Vec
+        entryDist: number
+        exitPt: Vec
+        exitNormal: Vec
+        exitDist: number
+        penetrated: boolean
+        buriedEntry: boolean
+        buriedExit: boolean
+      }
+      const barrierEvents: BarrierHitEvent[] = []
+      let maxDist = 100
+      let singleEnvHit: ReturnType<Sandbox['rayEnvironment']> = null
+
+      if (gun.pierceBarriers) {
+        let totalDist = 0
+        let remainingSolid = gun.pierceBarriers
+        const maxPierces = gun.maxBarrierPierces ?? 6
+        let pierces = 0
+        const skipped = new Set<number>()
+        const segOrigin = this.eye.clone()
+        const insideRay = new R.Ray(new V(), dir)
+
+        for (let iter = 0; iter < maxPierces + 6 && totalDist < 100; iter++) {
+          const hit = this.rayEnvironmentFiltered(segOrigin, dir, 100 - totalDist, skipped)
+          if (!hit) {
+            maxDist = 100
+            break
+          }
+          const tEntry = hit.timeOfImpact
+          const entryDist = totalDist + tEntry
+          const entryPt = this.eye.clone().addScaledVector(dir, entryDist)
+          const entryNormal = vec(hit.normal)
+          const col = hit.collider
+          const body = col.parent()
+          const isGround = !body?.isDynamic() && entryPt.y <= 0.06 && entryNormal.y > 0.72 && dir.y < -0.02
+
+          if (isGround || pierces >= maxPierces || remainingSolid <= 0.02) {
+            barrierEvents.push({
+              collider: col,
+              entryPt,
+              entryNormal,
+              entryDist,
+              exitPt: entryPt,
+              exitNormal: entryNormal,
+              exitDist: entryDist,
+              penetrated: false,
+              buriedEntry: tEntry < 0.012 && barrierEvents.length > 0,
+              buriedExit: true,
+            })
+            maxDist = entryDist
+            break
+          }
+
+          skipped.add(col.handle)
+          const probeStep = 0.005
+          const insidePt = entryPt.clone().addScaledVector(dir, probeStep)
+          let thickness = probeStep
+          let exitNormal = dir.clone()
+          let grazing = false
+
+          if (!col.containsPoint(insidePt)) {
+            // Grazed a thin corner/edge (< 5mm chord)
+            grazing = true
+          } else {
+            insideRay.origin = insidePt
+            insideRay.dir = dir
+            const exitHit = col.castRayAndGetNormal(insideRay, remainingSolid + 0.02, false)
+            if (!exitHit) {
+              // Solid obstacle exceeds remaining penetration budget — round embeds here!
+              barrierEvents.push({
+                collider: col,
+                entryPt,
+                entryNormal,
+                entryDist,
+                exitPt: entryPt,
+                exitNormal: entryNormal,
+                exitDist: entryDist,
+                penetrated: false,
+                buriedEntry: tEntry < 0.012 && barrierEvents.length > 0,
+                buriedExit: true,
+              })
+              maxDist = entryDist
+              break
+            }
+            thickness = probeStep + exitHit.timeOfImpact
+            if (thickness > remainingSolid) {
+              barrierEvents.push({
+                collider: col,
+                entryPt,
+                entryNormal,
+                entryDist,
+                exitPt: entryPt,
+                exitNormal: entryNormal,
+                exitDist: entryDist,
+                penetrated: false,
+                buriedEntry: tEntry < 0.012 && barrierEvents.length > 0,
+                buriedExit: true,
+              })
+              maxDist = entryDist
+              break
+            }
+            exitNormal = vec(exitHit.normal)
+            if (exitNormal.dot(dir) < 0) exitNormal.negate()
+            if (exitNormal.lengthSq() < 1e-6) exitNormal.copy(dir)
+            else exitNormal.normalize()
+          }
+
+          remainingSolid -= thickness
+          pierces++
+          const exitDist = entryDist + thickness
+          const exitPt = this.eye.clone().addScaledVector(dir, exitDist)
+          barrierEvents.push({
+            collider: col,
+            entryPt,
+            entryNormal,
+            entryDist,
+            exitPt,
+            exitNormal,
+            exitDist,
+            penetrated: true,
+            buriedEntry: tEntry < 0.012 && barrierEvents.length > 0,
+            buriedExit: grazing,
+          })
+
+          if (body?.isDynamic()) {
+            body.applyImpulseAtPoint(
+              this._fireImpulse.copy(dir).multiplyScalar(gun.propImpulse),
+              entryPt,
+              true,
+            )
+          }
+
+          totalDist = exitDist + 0.008
+          segOrigin.copy(this.eye).addScaledVector(dir, totalDist)
+          maxDist = 100
+        }
+
+        // Suppress decals on buried internal seams between touching/overlapping colliders
+        for (let i = 0; i < barrierEvents.length - 1; i++) {
+          const cur = barrierEvents[i]
+          const next = barrierEvents[i + 1]
+          if (cur.penetrated && next.entryDist - cur.exitDist < 0.025) {
+            cur.buriedExit = true
+            next.buriedEntry = true
+          }
+        }
+        this.lastShotBarrierPierces = pierces
+      } else {
+        singleEnvHit = this.rayEnvironment(this.eye, dir, 100)
+        maxDist = singleEnvHit ? singleEnvHit.timeOfImpact : 100
+      }
+
+      this._fireEnd.copy(this.eye).addScaledVector(dir, maxDist)
+      if (gun.id === 'm90') this.fx.railBeam(muzzle, this._fireEnd)
+      else this.fx.apTracer(muzzle, this._fireEnd)
+
+      // Detonate any frag grenades along the high-velocity trajectory!
       const piercedGrenades: Grenade[] = []
       for (const gr of this.grenades) {
         this._fireToBot.copy(gr.pos).sub(this.eye)
         const proj = this._fireToBot.dot(dir)
-        if (proj < 0.2 || proj > envDist) continue
+        if (proj < 0.2 || proj > maxDist) continue
         const perpSq = this._fireToBot.lengthSq() - proj * proj
-        if (perpSq <= 0.34 * 0.34) piercedGrenades.push(gr)
+        const r = gun.id === 'm90' ? 0.34 : 0.28
+        if (perpSq <= r * r) piercedGrenades.push(gr)
       }
       for (const gr of piercedGrenades) {
         this.grenadesIntercepted++
@@ -2999,7 +3223,7 @@ export class Sandbox {
         this.detonateGrenade(gr, true)
       }
 
-      // Collect EVERY soldier (living or ragdoll) skewered along the beam up to the wall/prop backstop!
+      // Collect EVERY soldier (living or ragdoll) pierced along the trajectory up to final backstop!
       const pierced: { target: AnatomicalTarget; hit: NonNullable<ReturnType<typeof raycastAnatomy>> }[] = []
       const targets = this.collectTargets()
       for (const t of targets) {
@@ -3009,7 +3233,7 @@ export class Sandbox {
         this._fireToBot.sub(this.eye)
         const proj = this._fireToBot.dot(dir)
         const pad = alive ? 1.2 : 2.2
-        if (proj < -pad || proj > envDist + pad) continue
+        if (proj < -pad || proj > maxDist + pad) continue
         const perpSq = this._fireToBot.lengthSq() - proj * proj
         if (perpSq > (alive ? 1.85 : 4.4)) continue
 
@@ -3017,12 +3241,12 @@ export class Sandbox {
         const hit = raycastAnatomy(
           this.eye,
           dir,
-          envDist,
+          maxDist,
           t.model,
           t.anatomy,
           vitalGrace,
           headGrace,
-          true,
+          gun.penetratesLimb,
           true,
         )
         if (hit) pierced.push({ target: t, hit })
@@ -3030,8 +3254,13 @@ export class Sandbox {
       pierced.sort((a, b) => a.hit.distance - b.hit.distance)
 
       let pierceKills = 0
+      let anyBarrierKill = false
       for (const { target, hit } of pierced) {
         const wasAlive = target.anatomy.alive
+        const barriersBefore = barrierEvents.reduce(
+          (acc, ev) => acc + (ev.penetrated && ev.exitDist < hit.distance ? 1 : 0),
+          0,
+        )
         this.applyAnatomicalHit(target, hit.zone, hit.point, dir, hit.normal, hit.localPoint, {
           limbDamage: gun.limbDamage,
           limbDismember: gun.limbDismember,
@@ -3045,18 +3274,48 @@ export class Sandbox {
           gorePower: gun.gorePower,
           gibScale: gun.gibScale,
           graceKill: hit.graceKill,
-          impactStyle: 'railgun',
-          weaponKind: 'm90',
+          cleanArmorPierce: gun.cleanArmorPierce,
+          barrierPierced: barriersBefore > 0,
+          impactStyle: gun.id === 'm90' ? 'railgun' : 'ballistic',
+          weaponKind: gun.id,
           hitSubPart: hit.subPart,
           hitPartObj: hit.partObj,
         })
-        this.fx.burst(hit.point, 0x56f4ff, 14, 7)
-        if (wasAlive && !target.anatomy.alive) pierceKills++
+        if (gun.id === 'm90') this.fx.burst(hit.point, 0x56f4ff, 14, 7)
+        if (wasAlive && !target.anatomy.alive) {
+          pierceKills++
+          if (barriersBefore > 0) anyBarrierKill = true
+        }
       }
-      this.applyNearMissSuppression(this.eye, dir, envDist, gun.gorePower)
+      this.applyNearMissSuppression(this.eye, dir, maxDist, gun.gorePower)
 
-      if (envHit) {
-        const body = envHit.collider.parent()
+      if (gun.pierceBarriers) {
+        let playedAudio = false
+        for (let i = 0; i < barrierEvents.length; i++) {
+          const ev = barrierEvents[i]
+          const isDyn = !!ev.collider.parent()?.isDynamic()
+          if (!ev.buriedEntry) {
+            this.applyEnvironmentImpact(ev.entryPt, ev.entryNormal, dir, ev.collider, gun.id, {
+              power: gun.gorePower,
+              playAudio: !playedAudio,
+              electric: this.archetype.electricGore,
+              reducedParticles: i > 0,
+            })
+            playedAudio = true
+          }
+          if (ev.penetrated && !ev.buriedExit) {
+            this.applyEnvironmentImpact(ev.exitPt, ev.exitNormal, dir, ev.collider, gun.id, {
+              power: gun.gorePower * 0.85,
+              playAudio: false,
+              electric: this.archetype.electricGore,
+              reducedParticles: true,
+            })
+            const exitSurf = this.impactSurfaceAt(ev.exitPt, ev.exitNormal, isDyn)
+            this.fx.barrierExitBurst(ev.exitPt, dir, exitSurf)
+          }
+        }
+      } else if (singleEnvHit) {
+        const body = singleEnvHit.collider.parent()
         if (body?.isDynamic()) {
           body.applyImpulseAtPoint(
             this._fireImpulse.copy(dir).multiplyScalar(gun.propImpulse),
@@ -3064,18 +3323,39 @@ export class Sandbox {
             true,
           )
         }
-        this.applyEnvironmentImpact(this._fireEnd, vec(envHit.normal), dir, envHit.collider, 'm90', {
-          power: gun.gorePower,
-          electric: true,
-        })
+        this.applyEnvironmentImpact(
+          this._fireEnd,
+          vec(singleEnvHit.normal),
+          dir,
+          singleEnvHit.collider,
+          gun.id,
+          {
+            power: gun.gorePower,
+            electric: gun.id === 'm90' || this.archetype.electricGore,
+          },
+        )
       }
 
       if (pierceKills >= 2) {
         this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 15 * (pierceKills - 1))
-        this.setHitFeedback(`RAILGUN MULTI-KILL · x${pierceKills}`, true, false, 'critical')
-        this.triggerJuice(0.042, 0.72)
+        this.setHitFeedback(
+          gun.id === 'm90'
+            ? `RAILGUN MULTI-KILL · x${pierceKills}`
+            : anyBarrierKill
+              ? `BARRIER MULTI-KILL · x${pierceKills}`
+              : `AP OVER-PENETRATION · x${pierceKills}`,
+          true,
+          false,
+          'critical',
+        )
+        this.triggerJuice(gun.id === 'm90' ? 0.042 : 0.03, gun.id === 'm90' ? 0.72 : 0.42)
       } else if (piercedGrenades.length > 0 && pierceKills === 0) {
-        this.setHitFeedback('RAILGUN INTERCEPTED GRENADE', true, true, 'critical')
+        this.setHitFeedback(
+          gun.id === 'm90' ? 'RAILGUN INTERCEPTED GRENADE' : 'AP ROUND INTERCEPTED GRENADE',
+          true,
+          true,
+          'critical',
+        )
         this.triggerJuice(0.036, 0.62)
       }
 

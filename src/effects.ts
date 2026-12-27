@@ -39,7 +39,7 @@ const _bZ = new V()
 const _bUp = new V()
 const _bMat = new T.Matrix4()
 
-export type CasingKind = 'rifle' | 'heavy' | 'shotgun'
+export type CasingKind = 'rifle' | 'heavy' | 'shotgun' | 'pistol'
 
 type Particle = {
   pos: Vec
@@ -935,6 +935,61 @@ export class Effects {
       return
     }
 
+    // --- EXPERIMENTAL HV-AP NEEDLE (P-42 LANCET) ---
+    if (weapon === 'p42') {
+      if (surface === 'glass') {
+        this.spawnDebris(pos, normal, 0xd4f4ff, reduced ? 2 : 4, 4.6, 0.48)
+        this.burst(pos, 0xe8fff8, reduced ? 2 : 5, 5.2)
+        if (playAudio) this.audio.impact('metal', pos, 0.65)
+      } else if (surface === 'metal') {
+        this.burst(pos, 0xd8fff0, reduced ? 4 : 9, 6.8)
+        if (!reduced) {
+          this.burst(pos, 0xffe49c, 6, 5.6)
+          this.flashLight(pos, 0xc8fff0, 2.0, 4.2, 0.045)
+        }
+        if (playAudio) this.audio.impact('metal', pos, 0.78)
+      } else if (surface === 'concrete') {
+        this.burst(pos, opts.electric ? 0x62f6ff : 0xd9d2c4, reduced ? 3 : 6, 5.2)
+        this.spawnDebris(pos, normal, 0xc8c0b2, reduced ? 1 : 2, 4.4, 0.36)
+        this.smoke(
+          pos.clone().addScaledVector(normal, 0.04),
+          normal
+            .clone()
+            .multiplyScalar(1.25)
+            .add(
+              new V((Math.random() - 0.5) * 0.55, 0.3 + Math.random() * 0.35, (Math.random() - 0.5) * 0.55),
+            ),
+          {
+            color: 0xd4ccc0,
+            size: reduced ? 0.1 : 0.13,
+            grow: 0.42,
+            life: 0.48,
+            opacity: 0.34,
+          },
+        )
+        if (playAudio) this.audio.impact('concrete', pos, 0.72)
+      } else {
+        this.burst(pos, opts.electric ? 0x62f6ff : 0xdcb484, reduced ? 3 : 6, 4.8)
+        this.smoke(
+          pos.clone().addScaledVector(normal, 0.04),
+          normal
+            .clone()
+            .multiplyScalar(1.1)
+            .add(new V((Math.random() - 0.5) * 0.6, 0.45 + Math.random() * 0.4, (Math.random() - 0.5) * 0.6)),
+          {
+            color: 0xd8b080,
+            size: 0.14,
+            grow: 0.52,
+            life: 0.52,
+            opacity: 0.36,
+            rise: 0.22,
+          },
+        )
+        if (playAudio) this.audio.impact('sand', pos, 0.7)
+      }
+      return
+    }
+
     // --- BALLISTIC FIREARMS (VX-07, K-50, SG-12, ENEMY RIFLE / MARKSMAN) ---
     const isHeavy = weapon === 'k50'
     const isPellet = weapon === 'sg12'
@@ -1522,6 +1577,60 @@ export class Effects {
     this.flashLight(a, 0xff8420, 3.2, 6, 0.05)
   }
 
+  /** Ultra-thin hyper-velocity AP tungsten needle tracer (razor-sharp white core + pale tungsten-mint shock wake) */
+  apTracer(a: Vec, b: Vec) {
+    this.line(a, b, 0xffffff, 0.0045, 0.085)
+    this.line(a, b, 0x86ffd0, 0.011, 0.115)
+  }
+
+  /** Focused supersonic exit spray jet shooting out the far side of a penetrated barrier, crate, barrel, or container */
+  barrierExitBurst(pos: Vec, dir: Vec, surface: ImpactSurface) {
+    const isMetal = surface === 'metal'
+    const isGlass = surface === 'glass'
+    const col = isMetal ? 0xd8fff0 : isGlass ? 0xe0f8ff : surface === 'sand' ? 0xdcb484 : 0xd6cfc2
+    const n = isMetal ? 8 : 5
+    for (let i = 0; i < n; i++) {
+      const idx = this.allocParticle(
+        i % 2 === 0 ? 0xffffff : col,
+        0.12 + Math.random() * 0.16,
+        isMetal ? 2.2 : 1.35,
+      )
+      const p = this.particles[idx]
+      p.pos.copy(pos)
+      p.vel
+        .copy(dir)
+        .add(new V((Math.random() - 0.5) * 0.32, (Math.random() - 0.5) * 0.32, (Math.random() - 0.5) * 0.32))
+        .normalize()
+        .multiplyScalar(6.5 + Math.random() * 4.5)
+      p.moving = true
+      p.scale.set(0.011, 0.011, 0.14)
+      _target.copy(pos).add(p.vel)
+      _dummy.position.copy(p.pos)
+      _dummy.scale.copy(p.scale)
+      _dummy.up.copy(_up)
+      _dummy.lookAt(_target)
+      _dummy.updateMatrix()
+      p.quat.copy(_dummy.quaternion)
+      this.particleMesh.setMatrixAt(idx, _dummy.matrix)
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true
+    this.smoke(
+      pos.clone().addScaledVector(dir, 0.05),
+      dir
+        .clone()
+        .multiplyScalar(1.8)
+        .add(new V((Math.random() - 0.5) * 0.4, 0.25 + Math.random() * 0.3, (Math.random() - 0.5) * 0.4)),
+      {
+        color: isMetal ? 0xc8d8d4 : 0xd2cabd,
+        size: 0.11,
+        grow: 0.38,
+        life: 0.45,
+        opacity: 0.34,
+        drag: 3.4,
+      },
+    )
+  }
+
   spawnCasing(pos: Vec, vel: Vec, kind: CasingKind = 'rifle') {
     let idx: number
     if (this.casingCount < MAX_CASINGS) {
@@ -1558,13 +1667,16 @@ export class Effects {
     c.kind = kind
     if (kind === 'heavy') c.scale.set(1.55, 2.05, 1.55)
     else if (kind === 'shotgun') c.scale.set(1.75, 1.45, 1.75)
+    else if (kind === 'pistol') c.scale.set(0.68, 0.72, 0.68)
     else c.scale.set(0.95, 1.0, 0.95)
     _dummy.position.copy(c.pos)
     _dummy.rotation.copy(c.euler)
     _dummy.scale.copy(c.scale)
     _dummy.updateMatrix()
     this.casingMesh.setMatrixAt(idx, _dummy.matrix)
-    _color.setHex(kind === 'shotgun' ? 0xc82420 : kind === 'heavy' ? 0xf2c858 : 0xe6be50)
+    _color.setHex(
+      kind === 'shotgun' ? 0xc82420 : kind === 'heavy' ? 0xf2c858 : kind === 'pistol' ? 0xf0e0a8 : 0xe6be50,
+    )
     this.casingMesh.setColorAt(idx, _color)
     this.casingMesh.instanceMatrix.needsUpdate = true
     this.casingMesh.instanceColor!.needsUpdate = true

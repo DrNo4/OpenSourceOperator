@@ -41,7 +41,7 @@ const _localTan = new V()
 type LimbTemplateKey = 'head' | 'armR' | 'armL' | 'leg'
 
 export type SprayStyle =
-  'ballistic' | 'heavy' | 'shotgun' | 'railgun' | 'blade' | 'blunt' | 'arc' | 'shrapnel'
+  'ballistic' | 'pinhole' | 'heavy' | 'shotgun' | 'railgun' | 'blade' | 'blunt' | 'arc' | 'shrapnel'
 
 export type DetailedWoundSpec = {
   kind: WoundKind
@@ -462,8 +462,18 @@ export class GoreSystem {
       return
     }
 
-    const mult = style === 'heavy' || style === 'railgun' ? 1.35 : style === 'shotgun' ? 1.18 : 1
-    const n = Math.min(54, Math.max(6, Math.round((lethal ? 26 : 13) * intensity * mult)))
+    const mult =
+      style === 'heavy' || style === 'railgun'
+        ? 1.35
+        : style === 'shotgun'
+          ? 1.18
+          : style === 'pinhole'
+            ? 0.62
+            : 1
+    const n = Math.min(
+      54,
+      Math.max(style === 'pinhole' ? 4 : 6, Math.round((lethal ? 26 : 13) * intensity * mult)),
+    )
     const tan = slashTangent && slashTangent.lengthSq() > 1e-6 ? slashTangent.clone().normalize() : null
 
     for (let i = 0; i < n; i++) {
@@ -482,13 +492,17 @@ export class GoreSystem {
             ? 1.15
             : style === 'heavy' || style === 'railgun'
               ? 0.96
-              : style === 'ballistic'
-                ? 0.46
-                : lethal
-                  ? 0.85
-                  : 0.62
-        const speedBase = style === 'railgun' ? 6.8 : style === 'heavy' ? 5.6 : lethal ? 4.4 : 2.9
-        const speedSpan = style === 'railgun' ? 7.8 : style === 'heavy' ? 6.8 : lethal ? 5.6 : 3.8
+              : style === 'pinhole'
+                ? 0.24
+                : style === 'ballistic'
+                  ? 0.46
+                  : lethal
+                    ? 0.85
+                    : 0.62
+        const speedBase =
+          style === 'railgun' ? 6.8 : style === 'pinhole' ? 5.2 : style === 'heavy' ? 5.6 : lethal ? 4.4 : 2.9
+        const speedSpan =
+          style === 'railgun' ? 7.8 : style === 'pinhole' ? 4.6 : style === 'heavy' ? 6.8 : lethal ? 5.6 : 3.8
         vel = baseDir
           .clone()
           .add(
@@ -500,7 +514,7 @@ export class GoreSystem {
           )
           .normalize()
           .multiplyScalar(speedBase + Math.random() * speedSpan)
-        vel.y += 1.3 + Math.random() * 2.1
+        vel.y += style === 'pinhole' ? 0.5 + Math.random() * 0.9 : 1.3 + Math.random() * 2.1
       }
 
       const isRailSpark = style === 'railgun' && (i % 3 === 0 || i % 7 === 0)
@@ -522,8 +536,10 @@ export class GoreSystem {
                 : BLOOD_FRESH
       const size = isSpark
         ? 0.022
-        : (style === 'heavy' || style === 'railgun' ? 0.022 : 0.015) +
-          Math.random() * (lethal ? 0.024 : 0.014)
+        : style === 'pinhole'
+          ? 0.009 + Math.random() * (lethal ? 0.01 : 0.007)
+          : (style === 'heavy' || style === 'railgun' ? 0.022 : 0.015) +
+            Math.random() * (lethal ? 0.024 : 0.014)
       this.spawnDrop(pos, vel, col, (lethal ? 0.42 : 0.26) + Math.random() * 0.34, size, !isSpark, isSpark)
     }
 
@@ -1023,6 +1039,7 @@ export class GoreSystem {
     const set = getWoundTextureSet(spec.kind)
     const randomSpin =
       !spec.localTangent &&
+      spec.kind !== 'bullet_pinhole' &&
       spec.kind !== 'bullet_small' &&
       spec.kind !== 'bullet_exit' &&
       spec.kind !== 'bullet_heavy' &&

@@ -38,6 +38,7 @@ const steel = gunmetal(0x323c46, 0.95, 0.78),
   meatBright = polymer(0xa81116, 0.18, 0.04),
   boneCol = polymer(0xe6dcc5, 0.45, 0.02),
   ice = lit(0x6af6ff, 2.2),
+  mintLit = lit(0x6df5b8, 2.3),
   hot = lit(0xff3e14, 2.3),
   crimsonLit = lit(0xff3852, 2.2),
   goldLit = lit(0xffbc34, 2.15)
@@ -443,6 +444,90 @@ export function phaser() {
   glow(dot, 0xff7b1c, 0, 0, 0, 0.036)
   glow(p, 0xff7b1c, 0, -0.155, -0.78, 0.28)
   return { p, dot, mag }
+}
+
+// Slot 8: P-42 LANCET (4.2mm Experimental HV-AP High-Capacity Pistol) — compact reciprocating slide, extended 60rd mag & micro-RMR!
+export function pistol() {
+  const p = new T.Group()
+  const gun = group(p, 0, -0.105, 0)
+  const mintTrim = polymer(0x52d89c, 0.34, 0.28)
+
+  // Compact polymer tactical frame, full-length dustcover & undercut trigger guard
+  box(gun, dark, 0, -0.036, -0.145, 0.088, 0.054, 0.44, 0.011)
+  box(gun, black, 0, -0.012, -0.125, 0.082, 0.022, 0.42, 0.006)
+  // Trigger guard + skeletonized straight match trigger
+  box(gun, dark, 0, -0.1, -0.105, 0.04, 0.016, 0.13, 0.004)
+  box(gun, dark, 0, -0.072, -0.165, 0.04, 0.058, 0.018, 0.004)
+  box(gun, chrome, 0, -0.072, -0.085, 0.016, 0.046, 0.014, 0.003).rotation.x = 0.22
+  // Ergonomic angled high-capacity double-stack pistol grip + flared tactical magwell
+  box(gun, black, 0, -0.162, 0.008, 0.084, 0.215, 0.122, 0.015).rotation.x = -0.24
+  for (const s of [-1, 1]) {
+    box(gun, dark, s * 0.043, -0.16, 0.008, 0.01, 0.165, 0.088, 0.004).rotation.x = -0.24
+    box(gun, edge, s * 0.047, -0.034, -0.022, 0.01, 0.016, 0.055, 0.003) // Slide stop lever
+    box(gun, mintTrim, s * 0.046, -0.036, -0.2, 0.008, 0.014, 0.072, 0.002)
+  }
+  box(gun, receiverMetal, 0, -0.26, 0.032, 0.096, 0.028, 0.136, 0.007).rotation.x = -0.24
+
+  // Under-barrel experimental HV-AP ballistic laser/capacitor module
+  box(gun, receiverMetal, 0, -0.082, -0.275, 0.074, 0.044, 0.155, 0.008)
+  box(gun, black, 0, -0.082, -0.355, 0.056, 0.032, 0.018, 0.004)
+  tube(gun, mintLit, -0.362, 0.009, 0.01, 0, -0.082)
+  for (const s of [-1, 1]) {
+    box(gun, mintLit, s * 0.038, -0.082, -0.275, 0.005, 0.009, 0.082)
+  }
+
+  // Fixed precision fluted tungsten match barrel + angular micro-ported compensator
+  tube(gun, chrome, -0.415, 0.021, 0.18, 0, 0.014)
+  tube(gun, mintTrim, -0.432, 0.024, 0.014, 0, 0.014)
+  box(gun, steel, 0, 0.01, -0.485, 0.078, 0.072, 0.112, 0.01)
+  box(gun, black, 0, 0.044, -0.485, 0.038, 0.012, 0.064, 0.003) // Top gas port
+  for (const s of [-1, 1]) {
+    box(gun, black, s * 0.039, 0.012, -0.478, 0.008, 0.034, 0.042, 0.002) // Side baffle ports
+  }
+  tube(gun, black, -0.542, 0.014, 0.012, 0, 0.014) // Bore muzzle crown
+
+  // Low-profile open-frame Micro-RMR reflex optic hood centered at (0, 0, 0) for razor-clear ADS!
+  box(p, dark, 0, -0.042, -0.01, 0.108, 0.026, 0.125, 0.006)
+  for (const s of [-1, 1]) {
+    box(p, steel, s * 0.048, 0.006, -0.01, 0.014, 0.074, 0.076, 0.004)
+    box(p, mintLit, s * 0.052, 0.01, 0.028, 0.006, 0.024, 0.005)
+  }
+  box(p, steel, 0, 0.044, -0.01, 0.098, 0.014, 0.076, 0.004)
+  label(p, 'P-42', '#7cf5be', 0, -0.042, 0.054, 0.042, 0.012)
+  bake(p)
+
+  // Separate animated reciprocating machined top slide!
+  const slide = group(p, 0, -0.092, 0)
+  box(slide, steel, 0, 0, -0.175, 0.092, 0.07, 0.47, 0.012)
+  box(slide, edge, 0, 0.032, -0.175, 0.072, 0.012, 0.45, 0.005)
+  // Chrome breech chamber visible through right-side ejection port
+  box(slide, chrome, 0.038, 0.012, -0.205, 0.024, 0.04, 0.11, 0.005)
+  for (const s of [-1, 1]) {
+    // Rear & front tactical slide cocking serrations
+    for (let i = 0; i < 5; i++) {
+      box(slide, black, s * 0.046, 0.002, -0.045 + i * 0.017, 0.006, 0.046, 0.007, 0.001).rotation.x = 0.24
+    }
+    for (let i = 0; i < 4; i++) {
+      box(slide, black, s * 0.046, 0.002, -0.37 + i * 0.018, 0.006, 0.042, 0.007, 0.001).rotation.x = 0.24
+    }
+  }
+  // Low co-witness front fiber-optic iron sight post (sits cleanly below the central RMR dot)
+  box(slide, black, 0, 0.042, -0.388, 0.013, 0.02, 0.02, 0.002)
+  box(slide, mintLit, 0, 0.047, -0.378, 0.007, 0.007, 0.006)
+  bake(slide)
+
+  // Separate animated extended 60-round quad-stack HV-AP pistol magazine!
+  const mag = group(p, 0, -0.348, 0.045)
+  box(mag, receiverMetal, 0, 0.06, -0.014, 0.068, 0.185, 0.098, 0.009).rotation.x = -0.24
+  box(mag, dark, 0, -0.038, 0.01, 0.082, 0.052, 0.118, 0.008).rotation.x = -0.24
+  box(mag, mintLit, 0, -0.046, 0.07, 0.044, 0.012, 0.008).rotation.x = -0.24
+  bake(mag)
+
+  decal(p, glass(0x52e8b4, 0.12, 0.04, 1.4), 0, 0.008, -0.02, 0.084, 0.062)
+  const dot = mesh(p, new T.RingGeometry(0.0075, 0.0088, 28), mintLit, 0, 0.007, -0.018)
+  mesh(dot, new T.CircleGeometry(0.0021, 12), lit(0xeafff6, 2.7))
+  glow(dot, 0x52f5b4, 0, 0, 0, 0.022)
+  return { p, dot, slide, mag }
 }
 
 // Slot 7: SOLARIS PLASMA LIGHTSABER — machined hero hilt, Fresnel GLSL plasma sheath & animated extension!
