@@ -186,6 +186,12 @@ export class AudioFX {
   private windFilter?: BiquadFilterNode
   private suspendTimer = 0
   private wantSuspended = false
+  private suspendInFlight = false
+  private resumeInFlight = false
+  private ctxHasRun = false
+  private autoResumeAttempts = 0
+  private lastResumeAttemptMs = -Infinity
+  private stateChangeCleanup?: () => void
   private saberHumBank: Partial<SaberHumBank> = {}
   private saberReady = false
   private saberOffElapsed = 0
@@ -245,6 +251,79 @@ export class AudioFX {
     }
   }
 
+  private detachStateListener() {
+    if (this.stateChangeCleanup) {
+      this.stateChangeCleanup()
+      this.stateChangeCleanup = undefined
+    }
+  }
+
+  private muteMasterImmediate(c: BaseAudioContext) {
+    if (!this.master || this.ctx !== c) return
+    this.lastMasterGain = 0
+    try {
+      const t = c.currentTime
+      this.master.gain.cancelScheduledValues(t)
+      this.master.gain.setValueAtTime(0, t)
+    } catch {}
+  }
+
+  private suspendLiveContext(c: BaseAudioContext) {
+    if (this.offline || this.ctx !== c || this.suspendInFlight) return
+    if (c.state !== 'running' || typeof (c as AudioContext).suspend !== 'function') return
+    this.suspendInFlight = true
+    ;(c as AudioContext)
+      .suspend()
+      .catch(() => {})
+      .finally(() => {
+        if (this.ctx !== c) return
+        this.suspendInFlight = false
+        if (!this.wantSuspended && c.state !== 'running' && c.state !== 'closed') {
+          this.resumeLiveContext(c, true)
+        }
+      })
+  }
+
+  private resumeLiveContext(c: BaseAudioContext, explicit = false) {
+    if (this.offline || this.ctx !== c || typeof (c as AudioContext).resume !== 'function') return
+    if (c.state === 'closed') return
+    if (c.state === 'running') {
+      this.ctxHasRun = true
+      this.autoResumeAttempts = 0
+      return
+    }
+    if (!explicit) {
+      if (!this.ctxHasRun || this.wantSuspended) return
+      if (c.state !== 'suspended') return
+      if (typeof document !== 'undefined' && document.hidden) return
+      if (this.autoResumeAttempts >= 4) return
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      if (nowMs - this.lastResumeAttemptMs < 1500) return
+      this.lastResumeAttemptMs = nowMs
+      this.autoResumeAttempts++
+    } else {
+      this.autoResumeAttempts = 0
+    }
+    if (this.resumeInFlight || this.suspendInFlight) return
+    this.resumeInFlight = true
+    ;(c as AudioContext)
+      .resume()
+      .catch(() => {})
+      .finally(() => {
+        if (this.ctx !== c) return
+        this.resumeInFlight = false
+        if (c.state === 'running') {
+          this.ctxHasRun = true
+          this.autoResumeAttempts = 0
+          if (this.wantSuspended) {
+            this.muteMasterImmediate(c)
+            if (this.activeVoices > 0) this.scheduleSuspend()
+            else this.suspendLiveContext(c)
+          }
+        }
+      })
+  }
+
   private cancelSuspend() {
     this.wantSuspended = false
     if (this.suspendTimer) {
@@ -255,14 +334,16 @@ export class AudioFX {
 
   /**
    * Schedule suspending a live AudioContext after pause/hide once master fade-out and active tails drain.
-   * Safe no-op on OfflineAudioContext or when already suspended/closed.
+   * Safe no-op on OfflineAudioContext or when already closed.
    */
   public scheduleSuspend() {
-    if (this.offline || typeof window === 'undefined') return
+    if (this.offline) return
     const c = this.ctx
-    if (!c || c.state !== 'running' || typeof (c as AudioContext).suspend !== 'function') return
+    if (!c || c.state === 'closed' || typeof (c as AudioContext).suspend !== 'function') return
     this.wantSuspended = true
-    if (this.suspendTimer) return
+    if (c.state !== 'running' || this.suspendTimer || this.suspendInFlight || typeof window === 'undefined') {
+      return
+    }
     const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
     const attempt = (delayMs: number) => {
       this.suspendTimer = window.setTimeout(() => {
@@ -273,7 +354,7 @@ export class AudioFX {
           attempt(150)
           return
         }
-        ;(c as AudioContext).suspend().catch(() => {})
+        this.suspendLiveContext(c)
       }, delayMs)
     }
     attempt(220)
@@ -364,12 +445,18 @@ export class AudioFX {
     this.cancelSuspend()
     const needsInit = !this.ctx || !!injectedCtx || (!this.offline && this.ctx.state === 'closed')
     if (needsInit) {
+      this.detachStateListener()
       this.clearWindInitTimer()
       this.stopContinuousWind()
       this.stopSaberContinuous()
       this.saberHumBank = {}
       this.noise = undefined
       this.pinkNoise = undefined
+      this.suspendInFlight = false
+      this.resumeInFlight = false
+      this.ctxHasRun = false
+      this.autoResumeAttempts = 0
+      this.lastResumeAttemptMs = -Infinity
       this.resetAllParamCaches()
 
       let c: BaseAudioContext
@@ -476,6 +563,25 @@ export class AudioFX {
         this.prevVariant.clear()
         this.lastPlayed.clear()
         this.bank = buildBank(c)
+        this.ctxHasRun = !isOffline && c.state === 'running'
+        if (!isOffline && typeof c.addEventListener === 'function') {
+          const onStateChange = () => {
+            if (this.ctx !== c) return
+            if (c.state === 'running') {
+              this.ctxHasRun = true
+              this.autoResumeAttempts = 0
+              if (this.wantSuspended) {
+                this.muteMasterImmediate(c)
+                if (this.activeVoices > 0) this.scheduleSuspend()
+                else this.suspendLiveContext(c)
+              }
+            } else if (c.state === 'suspended' && this.ctxHasRun && !this.wantSuspended) {
+              this.resumeLiveContext(c, false)
+            }
+          }
+          c.addEventListener('statechange', onStateChange)
+          this.stateChangeCleanup = () => c.removeEventListener('statechange', onStateChange)
+        }
 
         if (!this.offline && typeof window !== 'undefined') {
           const ambDest = ambientDuck
@@ -489,6 +595,7 @@ export class AudioFX {
           }, 0)
         }
       } catch {
+        this.detachStateListener()
         if (!injectedCtx && !isOffline && 'close' in c) {
           ;(c as AudioContext).close().catch(() => {})
         }
@@ -505,11 +612,16 @@ export class AudioFX {
             undefined
         this.btFilter = undefined
         this.activeVoices = 0
+        this.ctxHasRun = false
+        this.suspendInFlight = false
+        this.resumeInFlight = false
+        this.autoResumeAttempts = 0
+        this.lastResumeAttemptMs = -Infinity
         return
       }
     }
     if (this.ctx && !this.offline && 'resume' in this.ctx) {
-      ;(this.ctx as AudioContext).resume().catch(() => {})
+      this.resumeLiveContext(this.ctx, true)
     }
   }
 
@@ -517,7 +629,11 @@ export class AudioFX {
     const c = this.ctx
     if (!c || !this.bank || !this.weaponBus || !this.worldBus || !this.uiBus) return false
     if (!Number.isFinite(this.volume) || this.volume <= 0) return false
-    return this.offline || c.state === 'running'
+    if (this.offline || c.state === 'running') return true
+    if (c.state === 'suspended' && this.ctxHasRun && !this.wantSuspended) {
+      this.resumeLiveContext(c, false)
+    }
+    return false
   }
 
   private hasVoiceHeadroom(bus: 'weapon' | 'world' | 'ui'): boolean {
@@ -847,8 +963,15 @@ export class AudioFX {
     },
   ) {
     if (opts.active) this.cancelSuspend()
+    else if (!this.offline) this.scheduleSuspend()
     const c = this.ctx
-    if (!c || (!this.offline && c.state !== 'running') || !this.master || !this.btFilter) return
+    if (!c || !this.master || !this.btFilter) return
+    if (!this.offline && c.state !== 'running') {
+      if (opts.active && c.state === 'suspended' && this.ctxHasRun) {
+        this.resumeLiveContext(c, false)
+      }
+      return
+    }
     const now = this.now()
     const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0
     const safeTime = Number.isFinite(opts.time) ? opts.time : 0
@@ -857,10 +980,6 @@ export class AudioFX {
     if (!(Math.abs(vol - this.lastMasterGain) <= 1e-4)) {
       this.lastMasterGain = vol
       this.master.gain.setTargetAtTime(vol, now, 0.04)
-    }
-
-    if (!this.offline && !opts.active) {
-      this.scheduleSuspend()
     }
 
     // Smooth cinematic Bullet Time hyper-focus lowpass filter sweep

@@ -51,12 +51,29 @@ type BoneState = {
   prevPos: Vec
   prevQuat: T.Quaternion
   preStepVel: Vec
+  curPos: { x: number; y: number; z: number }
+  curQuat: { x: number; y: number; z: number; w: number }
+  curLinvel: { x: number; y: number; z: number }
+  curAngvel: { x: number; y: number; z: number }
+  sleeping: boolean
+  snapped: boolean
+  angDirty: boolean
   mass: number
   baseLinearDamp: number
   baseAngularDamp: number
   isArm: boolean
   armPromoted: boolean
 }
+
+const IMPACT_CHECK_ORDER: readonly [BoneId, 'heavy' | 'head' | 'limb', number][] = [
+  ['chest', 'heavy', 2.05],
+  ['pelvis', 'heavy', 2.15],
+  ['head', 'head', 2.55],
+  ['legR', 'limb', 3.1],
+  ['legL', 'limb', 3.1],
+  ['armR', 'limb', 3.3],
+  ['armL', 'limb', 3.3],
+]
 
 type SwingTwistLimit = {
   parent: BoneId
@@ -270,6 +287,13 @@ export class Ragdoll {
         prevPos: pos,
         prevQuat: quat,
         preStepVel: v0.clone(),
+        curPos: { x: pos.x, y: pos.y, z: pos.z },
+        curQuat: { x: quat.x, y: quat.y, z: quat.z, w: quat.w },
+        curLinvel: { x: v0.x, y: v0.y, z: v0.z },
+        curAngvel: { x: 0, y: 0, z: 0 },
+        sleeping: false,
+        snapped: false,
+        angDirty: false,
         mass: totalMass,
         baseLinearDamp: linearDamp,
         baseAngularDamp: angularDamp,
@@ -1173,17 +1197,7 @@ export class Ragdoll {
     let maxCoreSpeed = 0
 
     // Check torso/pelvis (heavy), head, and extremities (limbs) for authentic multi-beat impact sound & dust!
-    const checkOrder: readonly [BoneId, 'heavy' | 'head' | 'limb', number][] = [
-      ['chest', 'heavy', 2.05],
-      ['pelvis', 'heavy', 2.15],
-      ['head', 'head', 2.55],
-      ['legR', 'limb', 3.1],
-      ['legL', 'limb', 3.1],
-      ['armR', 'limb', 3.3],
-      ['armL', 'limb', 3.3],
-    ]
-
-    for (const [id, kind, threshold] of checkOrder) {
+    for (const [id, kind, threshold] of IMPACT_CHECK_ORDER) {
       if (kind === 'heavy' && this.coreThudCd > 0) continue
       if (kind === 'head' && this.headThudCd > 0) continue
       if (kind === 'limb' && this.limbThudCd > 0) continue
@@ -1315,7 +1329,7 @@ export class Ragdoll {
       }
     }
 
-    // Read TRUE post-solver velocities BEFORE applying pre-step joint constraint kicks!
+    // Snapshot awake bones once after hinges to avoid redundant Rapier WASM round-trips across passes!
     const chest = this.bones.get('chest')
     const pelvis = this.bones.get('pelvis')
     let cLinSq = 0
@@ -1325,35 +1339,49 @@ export class Ragdoll {
     let maxLinSq = 0
     let maxAngSq = 0
     const checkSleepVel = this.settled && this.sleepBlend < 1 && this.age > 0.55
-    if (chest) {
-      const cv = chest.body.linvel()
-      const cw = chest.body.angvel()
-      cLinSq = cv.x * cv.x + cv.y * cv.y + cv.z * cv.z
-      cAngSq = cw.x * cw.x + cw.y * cw.y + cw.z * cw.z
-      cVy = cv.y
-      if (pelvis) {
-        const pv = pelvis.body.linvel()
-        pLinSq = pv.x * pv.x + pv.y * pv.y + pv.z * pv.z
+
+    for (const bone of this.bones.values()) {
+      bone.angDirty = false
+      const sleeping = bone.body.isSleeping()
+      bone.sleeping = sleeping
+      if (sleeping) {
+        bone.snapped = false
+        continue
       }
-      if (checkSleepVel) {
-        for (const bone of this.bones.values()) {
-          const v = bone.body.linvel()
-          const w = bone.body.angvel()
-          const lsq = v.x * v.x + v.y * v.y + v.z * v.z
-          const asq = w.x * w.x + w.y * w.y + w.z * w.z
-          if (lsq > maxLinSq) maxLinSq = lsq
-          if (asq > maxAngSq) maxAngSq = asq
-        }
+      this.snapBone(bone)
+      if (checkSleepVel && chest) {
+        const lv = bone.curLinvel
+        const av = bone.curAngvel
+        const lsq = lv.x * lv.x + lv.y * lv.y + lv.z * lv.z
+        const asq = av.x * av.x + av.y * av.y + av.z * av.z
+        if (lsq > maxLinSq) maxLinSq = lsq
+        if (asq > maxAngSq) maxAngSq = asq
+      }
+    }
+
+    if (chest) {
+      if (!chest.sleeping) {
+        const cv = chest.curLinvel
+        const cw = chest.curAngvel
+        cLinSq = cv.x * cv.x + cv.y * cv.y + cv.z * cv.z
+        cAngSq = cw.x * cw.x + cw.y * cw.y + cw.z * cw.z
+        cVy = cv.y
+      }
+      if (pelvis && !pelvis.sleeping) {
+        const pv = pelvis.curLinvel
+        pLinSq = pv.x * pv.x + pv.y * pv.y + pv.z * pv.z
       }
     }
 
     // Promote arm colliders to collide with chest/legs/other ragdolls ONLY once genuinely clear of the chest
     // envelope (never force-promote while overlapping under a fallen torso, eliminating delayed self-collision pops!)
     if (this.armsPendingPromote > 0 && this.age >= 0.14 && chest) {
-      const ct = chest.body.translation()
+      if (!chest.snapped) this.snapBone(chest)
+      const ct = chest.curPos
       for (const bone of this.bones.values()) {
         if (bone.armPromoted) continue
-        const bt = bone.body.translation()
+        if (!bone.snapped) this.snapBone(bone)
+        const bt = bone.curPos
         const dx = bt.x - ct.x
         const dy = bt.y - (ct.y + 0.25)
         const dz = bt.z - ct.z
@@ -1375,10 +1403,12 @@ export class Ragdoll {
       const p = this.bones.get(lim.parent)
       const c = this.bones.get(lim.child)
       if (!p || !c) continue
-      if (p.body.isSleeping() && c.body.isSleeping()) continue
+      if (p.sleeping && c.sleeping) continue
+      if (!p.snapped) this.snapBone(p)
+      if (!c.snapped) this.snapBone(c)
 
-      const pr = p.body.rotation()
-      const cr = c.body.rotation()
+      const pr = p.curQuat
+      const cr = c.curQuat
       _pQuat.set(pr.x, pr.y, pr.z, pr.w)
       _cQuat.set(cr.x, cr.y, cr.z, cr.w)
       _pInvQuat.copy(_pQuat).invert()
@@ -1425,8 +1455,8 @@ export class Ragdoll {
         cv = sv / coneR
       }
 
-      const pw = p.body.angvel()
-      const cw = c.body.angvel()
+      const pw = p.curAngvel
+      const cw = c.curAngvel
       _angVelP.set(pw.x, pw.y, pw.z)
       _angVelC.set(cw.x, cw.y, cw.z)
       _relAngVel.copy(_angVelC).sub(_angVelP)
@@ -1513,14 +1543,19 @@ export class Ragdoll {
         const totalMass = p.mass + c.mass
         const shareC = p.mass / totalMass
         const shareP = c.mass / totalMass
-        c.body.setAngvel(
-          { x: cw.x + corrX * shareC, y: cw.y + corrY * shareC, z: cw.z + corrZ * shareC },
-          false,
-        )
-        p.body.setAngvel(
-          { x: pw.x - corrX * shareP, y: pw.y - corrY * shareP, z: pw.z - corrZ * shareP },
-          false,
-        )
+        cw.x = Math.fround(cw.x + corrX * shareC)
+        cw.y = Math.fround(cw.y + corrY * shareC)
+        cw.z = Math.fround(cw.z + corrZ * shareC)
+        pw.x = Math.fround(pw.x - corrX * shareP)
+        pw.y = Math.fround(pw.y - corrY * shareP)
+        pw.z = Math.fround(pw.z - corrZ * shareP)
+        c.angDirty = true
+        p.angDirty = true
+      }
+    }
+    for (const bone of this.bones.values()) {
+      if (bone.angDirty) {
+        bone.body.setAngvel(bone.curAngvel, false)
       }
     }
 
@@ -1583,11 +1618,11 @@ export class Ragdoll {
 
     // Safety recovery if any bone gets blasted out of range bounds or NaN / degenerate quaternion
     for (const bone of this.bones.values()) {
-      if (bone.body.isSleeping()) continue
-      const t = bone.body.translation()
-      const r = bone.body.rotation()
-      const lv = bone.body.linvel()
-      const av = bone.body.angvel()
+      if (bone.sleeping) continue
+      const t = bone.curPos
+      const r = bone.curQuat
+      const lv = bone.curLinvel
+      const av = bone.curAngvel
       const rLenSq = r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w
       if (
         !Number.isFinite(t.x) ||
@@ -1625,6 +1660,27 @@ export class Ragdoll {
     }
 
     return 0
+  }
+
+  private snapBone(bone: BoneState) {
+    const t = bone.body.translation()
+    const r = bone.body.rotation()
+    const lv = bone.body.linvel()
+    const av = bone.body.angvel()
+    bone.curPos.x = t.x
+    bone.curPos.y = t.y
+    bone.curPos.z = t.z
+    bone.curQuat.x = r.x
+    bone.curQuat.y = r.y
+    bone.curQuat.z = r.z
+    bone.curQuat.w = r.w
+    bone.curLinvel.x = lv.x
+    bone.curLinvel.y = lv.y
+    bone.curLinvel.z = lv.z
+    bone.curAngvel.x = av.x
+    bone.curAngvel.y = av.y
+    bone.curAngvel.z = av.z
+    bone.snapped = true
   }
 
   /**

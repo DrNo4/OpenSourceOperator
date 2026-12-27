@@ -731,6 +731,7 @@ export class Sandbox {
     b.collider.setCollisionGroups(PLAYER_BOT_GROUPS)
     b.collider.setSolverGroups(PLAYER_BOT_GROUPS)
     b.body.setTranslation(b.home, true)
+    this.world.propagateModifiedBodyPositionsToColliders()
     b.previous.copy(b.home)
     b.corpsePos.copy(b.home)
     b.corpseGroundY = Math.max(0.016, b.home.y - 0.974)
@@ -830,6 +831,7 @@ export class Sandbox {
 
   private effectsReset() {
     this.player.setTranslation(spawn, true)
+    this.world.propagateModifiedBodyPositionsToColliders()
     this.previous.copy(spawn)
     this.velocity.setScalar(0)
     this.rushing.setScalar(0)
@@ -891,6 +893,7 @@ export class Sandbox {
     this.saberRushSwing = false
     this.saberParrySide = 1
     this.prevSaberGuarding = false
+    this.prevAiming = false
     this.audioLookInit = false
     this.sprinting = false
     this.hitCallout = ''
@@ -1453,6 +1456,10 @@ export class Sandbox {
     const power = opts.power ?? 1
 
     if (prop) {
+      const pt = prop.body.translation()
+      const pr = prop.body.rotation()
+      prop.model.position.set(pt.x, pt.y, pt.z)
+      prop.model.quaternion.set(pr.x, pr.y, pr.z, pr.w)
       prop.model.updateMatrixWorld(true)
       this._invMat.copy(prop.model.matrixWorld).invert()
       const localPt = hitPt.clone().applyMatrix4(this._invMat)
@@ -2604,7 +2611,7 @@ export class Sandbox {
       const perpSq = this._suppToBot.lengthSq() - proj * proj
       if (perpSq >= radiusSq) continue
 
-      const closeness = 1 - Math.sqrt(perpSq) / radius
+      const closeness = 1 - Math.sqrt(Math.max(0, perpSq)) / radius
       const resist = b.spec.suppressResist
       const add = (0.18 + closeness * 0.28) * Math.min(1.6, power) * resist
       b.ai.suppression = Math.min(1, b.ai.suppression + add)
@@ -4798,6 +4805,7 @@ export class Sandbox {
     const dest = this._botDest.set(pos.x + mv.x, pos.y + mv.y, pos.z + mv.z)
     if (!Number.isFinite(dest.x + dest.y + dest.z) || dest.y < -4) {
       b.body.setTranslation(b.home, true)
+      this.world.propagateModifiedBodyPositionsToColliders()
       b.previous.copy(b.home)
       b.velocity.setScalar(0)
       dest.copy(b.home)
@@ -5222,6 +5230,7 @@ export class Sandbox {
       if (!Number.isFinite(pp.x + pp.y + pp.z) || pp.y < -4) {
         if (this.held === p) this.held = undefined
         p.body.setTranslation(p.home, true)
+        this.world.propagateModifiedBodyPositionsToColliders()
         p.previous.copy(p.home)
         p.body.setRotation(this._idQuat, true)
         p.body.setLinvel(this._zeroVec, true)
@@ -5269,6 +5278,7 @@ export class Sandbox {
     if (this.health <= 0) {
       this.release()
       this.effectsReset()
+      this.look()
       this.say('Super Soldier down  /  Respawned', 2.2)
     }
 

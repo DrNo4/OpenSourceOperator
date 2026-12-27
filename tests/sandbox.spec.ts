@@ -4011,3 +4011,446 @@ test('production hardening invariants: ragdoll sleep, cached rigs/surfaces, cool
     audioParamSafe: true,
   })
 })
+
+test('hardening pass 2 invariants: NaN suppression guard, teleport collider sync, moving-prop decals, audio lifecycle, PostFX depth-resolve/clamping, nav rotation, spurt hygiene & ragdoll WASM batching', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const audioUrl = '/src/audio.ts'
+    const navUrl = '/src/nav.ts'
+    const postfxUrl = '/src/postfx.ts'
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+    const { TacticalNav }: typeof import('../src/nav') = await import(navUrl)
+    const { PostFX }: typeof import('../src/postfx') = await import(postfxUrl)
+    const T: typeof import('three') = await import(threeUrl)
+
+    const g = await createSandbox()
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+    }
+    const aim = (pt: InstanceType<typeof V>) => {
+      g.look()
+      const d = pt.clone().sub(g.eye).normalize()
+      g.yaw = Math.atan2(-d.x, -d.z)
+      g.pitch = Math.asin(Math.max(-0.999, Math.min(0.999, d.y)))
+      g.look()
+    }
+
+    // 1. H1: Collinear ray with float64 lengthSq > 1 never produces NaN suppression/skeleton collapse
+    g.toggleHostile(true)
+    const bot0 = g.bots[0]
+    bot0.body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(2)
+    const bp0 = bot0.body.translation()
+    const targetPt = new V(bp0.x, bp0.y + 0.35, bp0.z)
+    const origin0 = new V(bp0.x, bp0.y + 0.35, bp0.z + 6)
+    // Unit-ish vector with lengthSq = 1 + 4e-16 so lengthSq - proj^2 is strictly negative
+    const dirOver = targetPt.clone().sub(origin0).normalize().multiplyScalar(1 + 2e-16)
+    ;(
+      g as unknown as {
+        applyNearMissSuppression: (o: InstanceType<typeof V>, d: InstanceType<typeof V>, m: number, p: number) => void
+      }
+    ).applyNearMissSuppression(origin0, dirOver, 12, 1.0)
+    run(2)
+    bot0.model.root.updateMatrixWorld(true)
+    const nanSuppressionSafe =
+      Number.isFinite(bot0.ai.suppression) &&
+      Number.isFinite(bot0.ai.flinchDuck) &&
+      bot0.ai.suppression > 0 &&
+      Number.isFinite(bot0.model.pelvis.position.y) &&
+      bot0.model.root.matrixWorld.elements.every((v) => Number.isFinite(v))
+
+    // 2. H2: Teleport collider sync & death respawn eye/prevAiming hygiene
+    g.reset()
+    g.toggleHostile(false)
+    g.player.setTranslation(new V(8, 0.93, 4), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.look()
+    ;(g as unknown as { prevAiming: boolean }).prevAiming = true
+    g.health = 0
+    g.tick()
+    const capAfterDeath = g.capsule.translation()
+    const deathRespawnSynced =
+      Math.hypot(capAfterDeath.x, capAfterDeath.z - 14.3) < 0.05 &&
+      Math.hypot(g.eye.x, g.eye.z - 14.3) < 0.05 &&
+      (g as unknown as { prevAiming: boolean }).prevAiming === false
+
+    const prop0 = g.props[0]
+    prop0.body.setTranslation(new V(0, -10, 0), true)
+    g.tick()
+    const propColAfterOob = prop0.body.collider(0).translation()
+    const propOobColliderSynced =
+      Math.hypot(propColAfterOob.x - prop0.home.x, propColAfterOob.z - prop0.home.z) < 0.05 &&
+      propColAfterOob.y > 0
+
+    const bot1 = g.bots[1]
+    bot1.body.setTranslation(new V(9, 0.99, 9), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    ;(g as unknown as { revive: (b: typeof bot1) => void }).revive(bot1)
+    const botColAfterRevive = bot1.collider.translation()
+    const botReviveColliderSynced =
+      Math.hypot(botColAfterRevive.x - bot1.home.x, botColAfterRevive.z - bot1.home.z) < 0.05
+
+    // 3. H3: Moving/displaced prop syncs prop.model from prop.body before decal projection
+    g.reset()
+    const barrel = g.props.find((p) => p.isBarrel)!
+    barrel.body.setTranslation(new V(0, 0.53, 8.5), true)
+    barrel.body.setLinvel(new V(0, 0, 0), true)
+    barrel.body.setAngvel(new V(0, 0, 0), true)
+    barrel.body.setRotation(new T.Quaternion(), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    // Intentionally leave barrel.model stale at barrel.home (>2.5m away) and do NOT call g.sync()
+    const fxAny = g.fx as unknown as { propDecals: { mesh: { position: InstanceType<typeof V> } }[] }
+    const decalsBefore = fxAny.propDecals.length
+    g.select(1) // K-50 .50 BMG
+    run(16)
+    aim(new V(0, 0.53, 8.5))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const entryDecal = fxAny.propDecals[decalsBefore]
+    const movingPropDecalAccurate =
+      !!entryDecal &&
+      Math.hypot(barrel.model.position.x, barrel.model.position.z - 8.5) < 0.05 &&
+      entryDecal.mesh.position.z > 0.3 &&
+      Math.abs(entryDecal.mesh.position.x) < 0.15
+
+    // 4. H4: AudioFX unified suspend/resume race & OS interruption state machine
+    const makeFakeLiveCtx = (initialState: 'suspended' | 'running') => {
+      const backing = new OfflineAudioContext(2, 48000, 48000)
+      const listeners = new Set<() => void>()
+      let state: 'suspended' | 'running' | 'interrupted' | 'closed' = initialState
+      let resumeCalls = 0
+      let suspendCalls = 0
+      let pendingResumeResolve: (() => void) | null = null
+      let pendingSuspendResolve: (() => void) | null = null
+      let deferResume = false
+      let deferSuspend = false
+      let failResume = false
+      const emitState = () => {
+        for (const fn of [...listeners]) fn()
+      }
+      const ctx = {
+        get state() {
+          return state
+        },
+        get sampleRate() {
+          return backing.sampleRate
+        },
+        get currentTime() {
+          return backing.currentTime
+        },
+        get destination() {
+          return backing.destination
+        },
+        createGain: () => backing.createGain(),
+        createWaveShaper: () => backing.createWaveShaper(),
+        createDynamicsCompressor: () => backing.createDynamicsCompressor(),
+        createBiquadFilter: () => backing.createBiquadFilter(),
+        createConvolver: () => backing.createConvolver(),
+        createBuffer: (ch: number, len: number, sr: number) => backing.createBuffer(ch, len, sr),
+        createBufferSource: () => backing.createBufferSource(),
+        createOscillator: () => backing.createOscillator(),
+        createStereoPanner: () => backing.createStereoPanner(),
+        addEventListener: (type: string, fn: () => void) => {
+          if (type === 'statechange') listeners.add(fn)
+        },
+        removeEventListener: (type: string, fn: () => void) => {
+          if (type === 'statechange') listeners.delete(fn)
+        },
+        resume: () => {
+          resumeCalls++
+          if (failResume) return Promise.reject(new Error('device unavailable'))
+          if (deferResume) {
+            return new Promise<void>((res) => {
+              pendingResumeResolve = () => {
+                state = 'running'
+                emitState()
+                res()
+              }
+            })
+          }
+          state = 'running'
+          emitState()
+          return Promise.resolve()
+        },
+        suspend: () => {
+          suspendCalls++
+          if (deferSuspend) {
+            return new Promise<void>((res) => {
+              pendingSuspendResolve = () => {
+                state = 'suspended'
+                emitState()
+                res()
+              }
+            })
+          }
+          state = 'suspended'
+          emitState()
+          return Promise.resolve()
+        },
+      }
+      return {
+        ctx: ctx as unknown as BaseAudioContext,
+        setDeferResume: (v: boolean) => {
+          deferResume = v
+        },
+        setDeferSuspend: (v: boolean) => {
+          deferSuspend = v
+        },
+        setFailResume: (v: boolean) => {
+          failResume = v
+        },
+        resolveResume: () => {
+          const fn = pendingResumeResolve
+          pendingResumeResolve = null
+          fn?.()
+        },
+        resolveSuspend: () => {
+          const fn = pendingSuspendResolve
+          pendingSuspendResolve = null
+          fn?.()
+        },
+        forceState: (next: 'suspended' | 'running' | 'interrupted' | 'closed') => {
+          state = next
+          emitState()
+        },
+        getCounts: () => ({ state, resumeCalls, suspendCalls, listenerCount: listeners.size }),
+      }
+    }
+
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i++) await Promise.resolve()
+    }
+
+    // 4a: Pause during in-flight resume immediately mutes and suspends once resume resolves
+    const fake1 = makeFakeLiveCtx('suspended')
+    fake1.setDeferResume(true)
+    const audio1 = new AudioFX()
+    audio1.start(fake1.ctx)
+    audio1.updateContinuous(0.016, {
+      active: false,
+      time: 0,
+      bulletTimeBlend: 0,
+      saberActive: false,
+      saberMotion: 0,
+      saberGuard: false,
+    })
+    fake1.resolveResume()
+    await flushMicrotasks()
+    const audioPauseDuringResume =
+      fake1.getCounts().state === 'suspended' &&
+      fake1.getCounts().suspendCalls === 1 &&
+      (audio1 as unknown as { lastMasterGain: number }).lastMasterGain === 0
+
+    // 4b: Quick resume during in-flight suspend hands off to resume when suspend settles
+    const fake2 = makeFakeLiveCtx('running')
+    const audio2 = new AudioFX()
+    audio2.start(fake2.ctx)
+    fake2.setDeferSuspend(true)
+    ;(audio2 as unknown as { wantSuspended: boolean; suspendLiveContext: (c: BaseAudioContext) => void }).wantSuspended =
+      true
+    ;(audio2 as unknown as { suspendLiveContext: (c: BaseAudioContext) => void }).suspendLiveContext(fake2.ctx)
+    audio2.start() // user clicks resume while suspend is in flight
+    fake2.resolveSuspend()
+    await flushMicrotasks()
+    const audioResumeDuringSuspend =
+      fake2.getCounts().state === 'running' && fake2.getCounts().resumeCalls >= 1
+
+    // 4c: OS interrupted -> suspended auto-recovers only after leaving interrupted
+    const fake3 = makeFakeLiveCtx('running')
+    const audio3 = new AudioFX()
+    audio3.start(fake3.ctx)
+    const beforeInterruptResumes = fake3.getCounts().resumeCalls
+    fake3.forceState('interrupted')
+    const ignoredDuringInterrupt = fake3.getCounts().resumeCalls === beforeInterruptResumes
+    fake3.forceState('suspended')
+    await flushMicrotasks()
+    const recoveredAfterInterrupt =
+      ignoredDuringInterrupt &&
+      fake3.getCounts().resumeCalls === beforeInterruptResumes + 1 &&
+      fake3.getCounts().state === 'running'
+
+    // 4d: Auto-resume retries stay capped when backend rejects & listener detaches on re-init
+    fake3.setFailResume(true)
+    fake3.forceState('suspended')
+    await flushMicrotasks()
+    for (let i = 0; i < 10; i++) {
+      ;(audio3 as unknown as { lastResumeAttemptMs: number }).lastResumeAttemptMs = -1e9
+      audio3.updateContinuous(0.016, {
+        active: true,
+        time: i,
+        bulletTimeBlend: 0,
+        saberActive: false,
+        saberMotion: 0,
+        saberGuard: false,
+      })
+      await flushMicrotasks()
+    }
+    const retriesCapped =
+      fake3.getCounts().resumeCalls - (beforeInterruptResumes + 1) <= 4
+    const fake4 = makeFakeLiveCtx('running')
+    audio3.start(fake4.ctx)
+    const oldListenerDetached = fake3.getCounts().listenerCount === 0
+
+    // 5. H6 & H7: PostFX skips MSAA depth resolves, guards maxSamples, clamps to maxTargetSize & survives lost context
+    const testCanvas = document.createElement('canvas')
+    const testRenderer = new T.WebGLRenderer({ canvas: testCanvas, antialias: false })
+    const post = new PostFX(testRenderer)
+    const postAny = post as unknown as {
+      sceneTarget: InstanceType<typeof T.WebGLRenderTarget>
+      bloomA: InstanceType<typeof T.WebGLRenderTarget>
+      bloomB: InstanceType<typeof T.WebGLRenderTarget>
+      isSoftware: boolean
+      maxTargetSize: number
+      allocateTargets: (w: number, h: number) => void
+    }
+    const postNoDepthResolve =
+      postAny.sceneTarget.resolveDepthBuffer === false &&
+      postAny.sceneTarget.resolveStencilBuffer === false
+    postAny.maxTargetSize = 2048
+    post.resize(3840, 2160, 1.5)
+    const postClampedSize =
+      postAny.sceneTarget.width === 2048 && postAny.sceneTarget.height === 1152
+    post.resize(1280, 720, Number.NaN)
+    const postNanDprSafe =
+      postAny.sceneTarget.width === 1280 && postAny.sceneTarget.height === 720
+    const origCaps = testRenderer.capabilities.maxSamples
+    testRenderer.capabilities.maxSamples = 0
+    postAny.isSoftware = false
+    post.resize(640, 360, 1, true)
+    const postZeroMaxSamplesSafe = postAny.sceneTarget.samples === 0
+    testRenderer.capabilities.maxSamples = origCaps
+    const gl = testRenderer.getContext()
+    const origIsLost = gl.isContextLost.bind(gl)
+    gl.isContextLost = () => true
+    post.refreshCapabilities()
+    const postLostContextGuard = post.getMaxTargetSize() === 2048
+    gl.isContextLost = origIsLost
+    postAny.sceneTarget.dispose()
+    postAny.bloomA.dispose()
+    postAny.bloomB.dispose()
+    testRenderer.dispose()
+
+    // 6. H8: TacticalNav angled barrier #3 matches physical +yaw collider and cover hide spots
+    const nav = new TacticalNav()
+    const navAngledBarrierFixed =
+      !nav.isWalkable(9.5, -9.5) &&
+      !nav.isWalkable(6.5, -7.5) &&
+      nav.isWalkable(7.29, -9.66) &&
+      nav.isWalkable(8.71, -7.98)
+
+    // 7. H9: GoreSystem spurt hygiene (hidden-ancestor prune & clearWoundsFor ordering)
+    g.reset()
+    const goreAny = g.gore as unknown as { spurts: unknown[] }
+    const spurtBot = g.bots[0]
+    spurtBot.model.headgear.visible = true
+    g.gore.attachDetailedWound(spurtBot.model.headgear, {
+      kind: 'armor_melt',
+      localPos: new V(0, 0.08, 0.12),
+      localNormal: new V(0, 0, 1),
+    })
+    const spurtAdded1 = goreAny.spurts.length === 1
+    spurtBot.model.headgear.visible = false
+    g.gore.update(0.016)
+    const spurtPrunedOnHiddenAncestor = spurtAdded1 && goreAny.spurts.length === 0
+
+    spurtBot.model.headgear.visible = true
+    g.gore.attachDetailedWound(spurtBot.model.headgear, {
+      kind: 'armor_melt',
+      localPos: new V(0, 0.08, 0.12),
+      localNormal: new V(0, 0, 1),
+    })
+    const spurtAdded2 = goreAny.spurts.length === 1
+    g.gore.clearWoundsFor(spurtBot.model.root)
+    const spurtClearedImmediately = spurtAdded2 && goreAny.spurts.length === 0
+
+    // 8. H10: Ragdoll.update() single-pass WASM snapshot + batched setAngvel flush
+    g.reset()
+    g.toggleHostile(false)
+    g.settings.corpseDuration = 30
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(4)
+    g.select(1)
+    run(16)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const rag = g.bots[0].ragdoll!
+    let wasmVecCalls = 0
+    let setAngvelCalls = 0
+    const restores: (() => void)[] = []
+    for (const bone of rag.bones.values()) {
+      const body = bone.body as unknown as Record<string, (...args: unknown[]) => unknown>
+      for (const m of ['translation', 'rotation', 'linvel', 'angvel', 'setAngvel']) {
+        const orig = body[m].bind(body)
+        body[m] = (...args: unknown[]) => {
+          wasmVecCalls++
+          if (m === 'setAngvel') setAngvelCalls++
+          return orig(...args)
+        }
+        restores.push(() => {
+          body[m] = orig
+        })
+      }
+    }
+    rag.update(1 / 60)
+    for (const r of restores) r()
+    // 11 awake bones: 44 snapshot reads + <=7 batched setAngvel writes (previously 88-110 calls, 12 setAngvel)
+    const ragdollWasmBatched = wasmVecCalls <= 55 && setAngvelCalls <= 7
+
+    return {
+      nanSuppressionSafe,
+      deathRespawnSynced,
+      propOobColliderSynced,
+      botReviveColliderSynced,
+      movingPropDecalAccurate,
+      audioPauseDuringResume,
+      audioResumeDuringSuspend,
+      recoveredAfterInterrupt,
+      retriesCapped,
+      oldListenerDetached,
+      postNoDepthResolve,
+      postClampedSize,
+      postNanDprSafe,
+      postZeroMaxSamplesSafe,
+      postLostContextGuard,
+      navAngledBarrierFixed,
+      spurtPrunedOnHiddenAncestor,
+      spurtClearedImmediately,
+      ragdollWasmBatched,
+    }
+  })
+
+  expect(results).toEqual({
+    nanSuppressionSafe: true,
+    deathRespawnSynced: true,
+    propOobColliderSynced: true,
+    botReviveColliderSynced: true,
+    movingPropDecalAccurate: true,
+    audioPauseDuringResume: true,
+    audioResumeDuringSuspend: true,
+    recoveredAfterInterrupt: true,
+    retriesCapped: true,
+    oldListenerDetached: true,
+    postNoDepthResolve: true,
+    postClampedSize: true,
+    postNanDprSafe: true,
+    postZeroMaxSamplesSafe: true,
+    postLostContextGuard: true,
+    navAngledBarrierFixed: true,
+    spurtPrunedOnHiddenAncestor: true,
+    spurtClearedImmediately: true,
+    ragdollWasmBatched: true,
+  })
+})

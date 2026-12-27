@@ -161,16 +161,12 @@ export class PostFX {
   private bloomB!: T.WebGLRenderTarget
   private width = 1
   private height = 1
-  private isSoftware: boolean
-  private useHalfFloat: boolean
+  private isSoftware = false
+  private useHalfFloat = false
+  private maxTargetSize = 4096
 
   constructor(private renderer: T.WebGLRenderer) {
-    this.isSoftware = detectSoftwareRenderer(renderer)
-    const caps = renderer.capabilities
-    this.useHalfFloat =
-      caps.isWebGL2 &&
-      (!!renderer.extensions.get('EXT_color_buffer_float') ||
-        !!renderer.extensions.get('EXT_color_buffer_half_float'))
+    this.refreshCapabilities()
 
     this.threshMat = new T.ShaderMaterial({
       uniforms: {
@@ -220,19 +216,46 @@ export class PostFX {
     this.allocateTargets(1, 1)
   }
 
+  refreshCapabilities() {
+    const gl = this.renderer.getContext()
+    if (gl.isContextLost()) return
+    this.isSoftware = detectSoftwareRenderer(this.renderer)
+    const caps = this.renderer.capabilities
+    this.useHalfFloat =
+      caps.isWebGL2 &&
+      (!!this.renderer.extensions.get('EXT_color_buffer_float') ||
+        !!this.renderer.extensions.get('EXT_color_buffer_half_float'))
+    const maxTex =
+      Number.isFinite(caps.maxTextureSize) && caps.maxTextureSize > 0 ? caps.maxTextureSize : 4096
+    let maxRb = maxTex
+    try {
+      const rb = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)
+      if (typeof rb === 'number' && Number.isFinite(rb) && rb > 0) maxRb = rb
+    } catch {}
+    this.maxTargetSize = Math.max(2, Math.floor(Math.min(maxTex, maxRb)))
+  }
+
+  getMaxTargetSize(): number {
+    return this.maxTargetSize
+  }
+
   private allocateTargets(w: number, h: number) {
     this.sceneTarget?.dispose()
     this.bloomA?.dispose()
     this.bloomB?.dispose()
 
     const type = this.useHalfFloat ? T.HalfFloatType : T.UnsignedByteType
-    const samples = !this.isSoftware && this.renderer.capabilities.isWebGL2 ? 4 : 0
+    const caps = this.renderer.capabilities
+    const maxSamples = Number.isFinite(caps.maxSamples) ? caps.maxSamples : 0
+    const samples = !this.isSoftware && caps.isWebGL2 ? Math.min(4, Math.max(0, maxSamples)) : 0
     this.sceneTarget = new T.WebGLRenderTarget(w, h, {
       type,
       minFilter: T.LinearFilter,
       magFilter: T.LinearFilter,
       depthBuffer: true,
       stencilBuffer: false,
+      resolveDepthBuffer: false,
+      resolveStencilBuffer: false,
       samples,
     })
 
@@ -249,17 +272,33 @@ export class PostFX {
     this.bloomB = new T.WebGLRenderTarget(bw, bh, bloomOpts)
   }
 
-  resize(cssWidth: number, cssHeight: number, pixelRatio: number) {
-    const w = Math.max(2, Math.round(cssWidth * pixelRatio))
-    const h = Math.max(2, Math.round(cssHeight * pixelRatio))
-    if (w === this.width && h === this.height && this.sceneTarget) return
+  resize(cssWidth: number, cssHeight: number, pixelRatio: number, force = false) {
+    const safeW = Number.isFinite(cssWidth) && cssWidth > 0 ? cssWidth : 1
+    const safeH = Number.isFinite(cssHeight) && cssHeight > 0 ? cssHeight : 1
+    const safeRatio = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1
+    const rawW = safeW * safeRatio
+    const rawH = safeH * safeRatio
+    const limit = this.maxTargetSize
+    const maxRaw = Math.max(rawW, rawH)
+    const scale = maxRaw > limit ? limit / maxRaw : 1
+    const w = Math.min(limit, Math.max(2, Math.round(rawW * scale)))
+    const h = Math.min(limit, Math.max(2, Math.round(rawH * scale)))
+    if (!force && w === this.width && h === this.height && this.sceneTarget) return
     this.width = w
     this.height = h
     this.allocateTargets(w, h)
   }
 
   recreate() {
-    this.allocateTargets(Math.max(2, this.width), Math.max(2, this.height))
+    this.refreshCapabilities()
+    const limit = this.maxTargetSize
+    const curW = Math.max(2, this.width)
+    const curH = Math.max(2, this.height)
+    const maxCur = Math.max(curW, curH)
+    const scale = maxCur > limit ? limit / maxCur : 1
+    this.width = Math.min(limit, Math.max(2, Math.round(curW * scale)))
+    this.height = Math.min(limit, Math.max(2, Math.round(curH * scale)))
+    this.allocateTargets(this.width, this.height)
   }
 
   render(

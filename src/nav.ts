@@ -43,8 +43,8 @@ function pointInsideBox(px: number, pz: number, b: StaticBox, pad: number): bool
   if (b.yaw === 0) {
     return Math.abs(dx) <= b.halfW + pad && Math.abs(dz) <= b.halfD + pad
   }
-  const cos = Math.cos(-b.yaw)
-  const sin = Math.sin(-b.yaw)
+  const cos = Math.cos(b.yaw)
+  const sin = Math.sin(b.yaw)
   const lx = dx * cos - dz * sin
   const lz = dx * sin + dz * cos
   return Math.abs(lx) <= b.halfW + pad && Math.abs(lz) <= b.halfD + pad
