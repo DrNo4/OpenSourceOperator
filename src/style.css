@@ -28,10 +28,12 @@ body {
 canvas,
 #hud,
 #menu,
+#levelMenu,
 #loading,
 #damage,
 #suppression,
-#btVignette {
+#btVignette,
+#designatorHud {
   position: fixed;
   inset: 0;
   width: 100%;
@@ -1231,7 +1233,8 @@ kbd {
   background: var(--orange);
 }
 #loading,
-#menu {
+#menu,
+#levelMenu {
   display: grid;
   place-content: center;
   background: #0c131d;
@@ -1242,12 +1245,334 @@ kbd {
   text-align: center;
   letter-spacing: 0.08rem;
 }
-#menu {
-  background: #080f1987;
-  backdrop-filter: blur(9px);
+#menu,
+#levelMenu {
+  background: #080f199c;
+  backdrop-filter: blur(10px);
   overflow: auto;
   padding: 1rem;
   align-content: safe center;
+}
+.levelPanel {
+  width: min(70rem, 95vw);
+  border-top-color: #ff6238;
+}
+.levelHead {
+  display: flex;
+  align-items: baseline;
+  gap: 1.1rem;
+}
+.levelSub {
+  font:
+    800 0.88rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.16rem;
+  color: #9bb4c8;
+}
+#levelClose {
+  background: var(--orange);
+  color: #141820;
+  text-transform: uppercase;
+  letter-spacing: 0.052rem;
+}
+#levelClose kbd {
+  margin-left: 0.55rem;
+  background: none;
+  border-color: #0007;
+}
+.levelIntro {
+  margin: 0.8rem 0 1.05rem;
+  font-size: 0.88rem;
+  line-height: 1.4;
+  color: #b7c8d6;
+}
+.levelIntro b {
+  color: #ff9a68;
+}
+.levelGrid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1rem;
+}
+.levelCard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 1rem 1.08rem 1.05rem;
+  background: linear-gradient(180deg, #172330ee, #0e1620f2);
+  border: 1px solid #ffffff22;
+  border-top: 3px solid var(--card-accent, var(--orange));
+  border-radius: 0.28rem;
+  text-align: left;
+  transition:
+    transform 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+.levelCard:hover {
+  transform: translateY(-2px);
+  border-color: var(--card-accent, var(--orange));
+  box-shadow: 0 0.5rem 2rem color-mix(in srgb, var(--card-accent, var(--orange)) 22%, transparent);
+}
+.levelCard.current {
+  border-color: var(--card-accent, var(--orange));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--card-accent, var(--orange)) 16%, #182634),
+    #0e1722f5
+  );
+  box-shadow: 0 0 20px color-mix(in srgb, var(--card-accent, var(--orange)) 24%, transparent);
+}
+.levelCardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+.levelCode {
+  font:
+    800 0.72rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.14rem;
+  color: var(--card-accent, var(--orange));
+}
+.levelBadges {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.levelActivePill {
+  font:
+    800 0.64rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.1rem;
+  padding: 0.16rem 0.42rem;
+  border-radius: 0.16rem;
+  background: #103229dd;
+  border: 1px solid #3cf29699;
+  color: #7dfbc0;
+}
+.levelName {
+  font:
+    italic 800 1.48rem/1.05 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.02rem;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+.levelCardSub {
+  font:
+    700 0.78rem/1.15 Barlow,
+    sans-serif;
+  letter-spacing: 0.06rem;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--card-accent, var(--orange)) 75%, #ffffff);
+}
+.levelDesc {
+  flex: 1;
+  margin: 0.1rem 0 0.25rem;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: #bfd0de;
+}
+.levelTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.levelTags span {
+  font:
+    700 0.64rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.09rem;
+  padding: 0.18rem 0.42rem;
+  border-radius: 0.16rem;
+  background: #0b121b;
+  border: 1px solid #ffffff24;
+  color: #dce7f2;
+}
+.levelCardActions {
+  display: flex;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+}
+.levelCardActions button {
+  flex: 1;
+  padding: 0.48rem 0.72rem;
+  font-size: 0.8rem;
+  letter-spacing: 0.06rem;
+  text-transform: uppercase;
+  background: #243342;
+  border: 1px solid #ffffff28;
+}
+.levelCardActions button.primary {
+  background: var(--card-accent, var(--orange));
+  border-color: var(--card-accent, var(--orange));
+  color: #0e141c;
+}
+#objAirstrikeHint {
+  margin-top: 0.48rem;
+  padding-top: 0.42rem;
+  border-top: 1px solid #ffffff1c;
+  font:
+    800 0.7rem/1.15 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.1rem;
+  color: #ff9c70;
+  display: flex;
+  align-items: center;
+  gap: 0.38rem;
+}
+#objAirstrikeHint kbd {
+  min-width: 1.25rem;
+  height: 1.15rem;
+  font-size: 0.68rem;
+  border-color: #ff6238;
+  color: #ff8a62;
+}
+#designatorHud {
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 58% 60% at 50% 50%, transparent 45%, rgba(6, 14, 18, 0.82) 100%),
+    repeating-linear-gradient(0deg, transparent 0 3px, rgba(60, 230, 175, 0.03) 3px 4px);
+  z-index: 3;
+}
+.desCorner {
+  position: absolute;
+  width: 3.4rem;
+  height: 3.4rem;
+  border-color: #5ef2b4aa;
+  border-style: solid;
+  border-width: 0;
+}
+.desCorner.tl {
+  top: 11%;
+  left: 25%;
+  border-top-width: 2.5px;
+  border-left-width: 2.5px;
+}
+.desCorner.tr {
+  top: 11%;
+  right: 25%;
+  border-top-width: 2.5px;
+  border-right-width: 2.5px;
+}
+.desCorner.bl {
+  bottom: 16%;
+  left: 25%;
+  border-bottom-width: 2.5px;
+  border-left-width: 2.5px;
+}
+.desCorner.br {
+  bottom: 16%;
+  right: 25%;
+  border-bottom-width: 2.5px;
+  border-right-width: 2.5px;
+}
+.desTopBar,
+.desBottomBar {
+  position: absolute;
+  left: 26.2%;
+  right: 26.2%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font:
+    800 0.78rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.14rem;
+  color: #9cf8d2;
+  text-shadow: 0 0 8px #18c88466;
+}
+.desTopBar {
+  top: 12.6%;
+}
+.desBottomBar {
+  bottom: 17.5%;
+}
+.desBottomBar > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+}
+.desBottomBar span {
+  font-size: 0.64rem;
+  color: #7ab8a2;
+}
+.desBottomBar strong {
+  font-size: 1.15rem;
+  color: #e4fff3;
+  font-variant-numeric: tabular-nums;
+}
+.desStatus {
+  padding: 0.34rem 0.9rem;
+  border-radius: 0.2rem;
+  border: 1px solid #5ef2b499;
+  background: #0a201ad8;
+  color: #8effd0;
+  font-size: 0.86rem;
+  letter-spacing: 0.14rem;
+}
+.desStatus.base {
+  border-color: #ffd25acc;
+  background: #2a2008df;
+  color: #ffe88a;
+  box-shadow: 0 0 18px #ffb92844;
+}
+.desStatus.danger,
+.desStatus.inbound {
+  border-color: #ff4a36dd;
+  background: #3b0d0ae0;
+  color: #ffd0c4;
+  animation: combatPulse 0.65s ease-in-out infinite;
+}
+.desCross {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+.desCross i {
+  position: absolute;
+  background: #6cf8bfcc;
+}
+.desCross .hL {
+  width: 5.5rem;
+  height: 1.5px;
+  right: 2.2rem;
+  top: 0;
+}
+.desCross .hR {
+  width: 5.5rem;
+  height: 1.5px;
+  left: 2.2rem;
+  top: 0;
+}
+.desCross .vT {
+  height: 3.6rem;
+  width: 1.5px;
+  bottom: 2.2rem;
+  left: 0;
+}
+.desCross .vB {
+  height: 3.6rem;
+  width: 1.5px;
+  top: 2.2rem;
+  left: 0;
+}
+.desRing {
+  width: 3.8rem;
+  height: 3.8rem;
+  margin: -1.9rem 0 0 -1.9rem;
+  border: 1.5px solid #ff5638dd;
+  border-radius: 50%;
+  box-shadow: 0 0 10px #ff3e2466;
+}
+@media (max-width: 900px) {
+  .levelGrid {
+    grid-template-columns: 1fr;
+  }
 }
 .panel {
   width: min(65rem, 95vw);

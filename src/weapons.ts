@@ -1,7 +1,7 @@
 export type FirearmId = 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42'
-export type SpecialWeaponId = 'saber' | 'katana' | 'breacher' | 'arc'
+export type SpecialWeaponId = 'saber' | 'katana' | 'breacher' | 'arc' | 'airstrike'
 export type WeaponId = FirearmId | SpecialWeaponId
-export type WeaponCategoryId = 'rifles' | 'sidearms' | 'shotguns' | 'melee' | 'exotic'
+export type WeaponCategoryId = 'rifles' | 'sidearms' | 'shotguns' | 'melee' | 'exotic' | 'ordnance'
 export type WeaponIconId =
   | '#rifle'
   | '#heavy'
@@ -13,6 +13,7 @@ export type WeaponIconId =
   | '#railgun'
   | '#phaser'
   | '#fire'
+  | '#airstrike'
 
 export type HeadTrauma = 'intact' | 'pop' | 'decapitate'
 export type LimbDismember = 'none' | 'sustained' | 'instant'
@@ -35,6 +36,7 @@ export const WEAPON_GROUPS: readonly WeaponGroupSpec[] = [
   { id: 'shotguns', key: 3, label: 'SHOTGUNS', weapons: ['sg12'] },
   { id: 'melee', key: 4, label: 'MELEE', weapons: ['saber', 'katana', 'breacher'] },
   { id: 'exotic', key: 5, label: 'EXOTIC', weapons: ['m90', 'x4', 'arc'] },
+  { id: 'ordnance', key: 6, label: 'ORDNANCE', weapons: ['airstrike'] },
 ] as const
 
 export const WEAPON_ORDER: readonly WeaponId[] = WEAPON_GROUPS.flatMap((g) => g.weapons)
@@ -415,7 +417,7 @@ export type WeaponMeta = {
   accentColor: string
   icon: WeaponIconId
   wideIcon?: boolean
-  kind: 'firearm' | 'melee' | 'conduit'
+  kind: 'firearm' | 'melee' | 'conduit' | 'designator'
   usesEnergy?: boolean
   canGuard?: boolean
 }
@@ -428,7 +430,7 @@ type SpecialWeaponMetaDef = {
   barColor: string
   accentColor: string
   icon: WeaponIconId
-  kind: 'melee' | 'conduit'
+  kind: 'melee' | 'conduit' | 'designator'
   usesEnergy?: boolean
   canGuard?: boolean
 }
@@ -477,6 +479,16 @@ const specialWeaponMeta: Record<SpecialWeaponId, SpecialWeaponMetaDef> = {
     icon: '#fire',
     kind: 'conduit',
     usesEnergy: true,
+  },
+  airstrike: {
+    code: 'LD-9 VALKYRIE',
+    shortName: 'AIR STRIKE',
+    role: 'DESIGNATOR',
+    tagline: 'LASER DESIGNATOR · LMB CALL AIR STRIKE · RMB OPTICS',
+    barColor: '#ff4c2e',
+    accentColor: '#ff4c2e',
+    icon: '#airstrike',
+    kind: 'designator',
   },
 }
 

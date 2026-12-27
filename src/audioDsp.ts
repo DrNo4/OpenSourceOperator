@@ -3233,7 +3233,17 @@ export function synthDryFire(sr: number, energy: boolean): Float32Array {
 export function synthWeaponDraw(
   sr: number,
   kind:
-    'rifle' | 'heavy' | 'shotgun' | 'pistol' | 'railgun' | 'phaser' | 'blade' | 'katana' | 'breacher' | 'arc',
+    | 'rifle'
+    | 'heavy'
+    | 'shotgun'
+    | 'pistol'
+    | 'railgun'
+    | 'phaser'
+    | 'blade'
+    | 'katana'
+    | 'breacher'
+    | 'arc'
+    | 'airstrike',
 ): Float32Array {
   const rng = makeRng(kind.charCodeAt(0) * 8191 + kind.length * 131)
   const len = Math.floor(sr * (kind === 'katana' || kind === 'heavy' ? 0.32 : 0.24))
@@ -7294,4 +7304,424 @@ export function synthLampPop(sr: number): Float32Array {
   }
 
   return finalizeMono(out, sr, 0.88, 14)
+}
+
+/** LD-9 Valkyrie SOFLAM laser-lock chirp + encrypted satellite targeting confirm tone */
+export function synthDesignatorLock(sr: number): Float32Array {
+  const rng = makeRng(0x1d9a11)
+  const len = Math.floor(sr * 0.62)
+  const out = new Float32Array(len)
+  // Tactile switch snap
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0,
+      durSec: 0.018,
+      f0: 3600,
+      f1: 1200,
+      q: 1.4,
+      mode: 'bp',
+      amp: 0.55,
+      attackSec: 0.0004,
+      decayPow: 2.2,
+    },
+    rng,
+  )
+  // Triple rapid military laser rangefinder lock chirps -> crisp sustained target-confirmed tone
+  const beeps: readonly [number, number, number, number][] = [
+    [0.02, 0.055, 1680, 0.42],
+    [0.095, 0.055, 1980, 0.46],
+    [0.17, 0.06, 2340, 0.52],
+    [0.255, 0.28, 2680, 0.58],
+  ]
+  for (const [t0, dur, freq, amp] of beeps) {
+    const start = Math.floor(t0 * sr)
+    const n = Math.min(len - start, Math.floor(dur * sr))
+    for (let i = 0; i < n; i++) {
+      const u = i / Math.max(1, n)
+      const env = Math.min(1, u * 18) * Math.pow(Math.max(0, 1 - u), t0 > 0.2 ? 1.45 : 0.7)
+      const t = i / sr
+      const sig = Math.sin(Math.PI * 2 * freq * t) * 0.72 + Math.sin(Math.PI * 2 * freq * 1.5 * t) * 0.24
+      out[start + i] += sig * env * amp
+    }
+  }
+  return finalizeMono(out, sr, 0.88, 12)
+}
+
+/** Military VHF CAS air-support radio squelch & encrypted confirmation burst */
+export function synthAirstrikeRadio(sr: number, stage: 'inbound' | 'splash'): Float32Array {
+  const rng = makeRng(stage === 'inbound' ? 0xca5001 : 0xca5002)
+  const len = Math.floor(sr * (stage === 'inbound' ? 0.92 : 0.78))
+  const out = new Float32Array(len)
+  // VHF carrier squelch bed (bandpass 600–2900 Hz)
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0.01,
+      durSec: stage === 'inbound' ? 0.82 : 0.68,
+      f0: 1950,
+      f1: 1450,
+      q: 1.5,
+      mode: 'bp',
+      amp: 0.34,
+      attackSec: 0.004,
+      decayPow: 0.45,
+      crackleMix: 0.42,
+    },
+    rng,
+  )
+  // Opening PTT click + modulated NATO tactical comms cadence + closing roger beep!
+  const tones =
+    stage === 'inbound'
+      ? [
+          [0.015, 0.032, 1180, 0.5],
+          [0.09, 0.09, 1480, 0.22],
+          [0.24, 0.11, 1320, 0.24],
+          [0.44, 0.12, 1620, 0.26],
+          [0.72, 0.065, 1920, 0.48],
+          [0.8, 0.075, 2240, 0.42],
+        ]
+      : [
+          [0.015, 0.032, 1260, 0.48],
+          [0.12, 0.1, 1520, 0.24],
+          [0.34, 0.12, 1740, 0.24],
+          [0.58, 0.065, 1680, 0.46],
+          [0.66, 0.08, 1280, 0.44],
+        ]
+  for (const [t0, dur, f, amp] of tones) {
+    const start = Math.floor(t0 * sr)
+    const n = Math.min(len - start, Math.floor(dur * sr))
+    for (let i = 0; i < n; i++) {
+      const u = i / Math.max(1, n)
+      const env = Math.min(1, u * 16) * Math.min(1, (1 - u) * 14)
+      const t = i / sr
+      out[start + i] += Math.sin(Math.PI * 2 * f * t) * env * amp
+    }
+  }
+  return finalizeMono(out, sr, 0.85, 12)
+}
+
+/**
+ * TRUE STEREO Supersonic Low-Altitude Twin-Jet Afterburner Flyover!
+ * Models realistic Doppler pitch glide, approaching twin turbine compressor whine,
+ * violent transonic overhead shock-wash crackle, roaring afterburner rumble, and L->R stereo sweep.
+ */
+export function synthJetFlyover(sr: number): StereoData {
+  const rng = makeRng(0xf16a77)
+  const dur = 3.5
+  const len = Math.floor(sr * dur)
+  const L = new Float32Array(len)
+  const R = new Float32Array(len)
+
+  const svfJetL = new SVF()
+  const svfJetR = new SVF()
+  const svfSubL = new SVF()
+  const svfSubR = new SVF()
+  const svfAirL = new SVF()
+  const svfAirR = new SVF()
+
+  let phase1 = 0
+  let phase2 = 0
+  const passTime = 1.48 // Closest approach directly overhead!
+
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    const dt = t - passTime
+    // Smooth horizontal jet flyby kinematics -> distance, Doppler ratio, and stereo pan [-0.88 .. +0.88]
+    const xPos = dt * 115 // meters along flight path (Mach ~0.85 low pass!)
+    const altitude = 34
+    const dist = Math.hypot(xPos, altitude)
+    const radialVel = (xPos * 115) / dist // negative approaching, positive receding
+    const doppler = 340 / (340 + radialVel * 0.62) // ~1.25 approaching -> 1.0 overhead -> ~0.78 receding
+    const prox = Math.pow(altitude / dist, 1.32)
+    const fadeIn = Math.min(1, t / 0.42)
+    const fadeOut = Math.min(1, (dur - t) / 0.85)
+    const env = prox * fadeIn * fadeOut
+
+    // Twin turbofan compressor whine (slightly detuned for twin-jet formation!)
+    const fTurb1 = 520 * doppler
+    const fTurb2 = 548 * doppler
+    phase1 += (Math.PI * 2 * fTurb1) / sr
+    phase2 += (Math.PI * 2 * fTurb2) / sr
+    const whine =
+      (Math.sin(phase1) * 0.45 +
+        Math.sin(phase1 * 2.02) * 0.22 +
+        Math.sin(phase2) * 0.35 +
+        Math.sin(phase2 * 2.98) * 0.14) *
+      (dt < 0.25 ? 0.38 : 0.14)
+
+    // Broadband roaring twin afterburner exhaust (strongest as jets pass and blast exhaust rearward!)
+    const exhaustBias = 0.55 + 0.65 / (1 + Math.exp(-dt * 4.5))
+    const nL = white(rng) * 0.55 + crackle(rng, 2.3) * 0.95
+    const nR = white(rng) * 0.55 + crackle(rng, 2.3) * 0.95
+    const fcRoar = Math.max(140, Math.min(4200, (980 + 1850 * prox) * doppler))
+    const roarL = svfJetL.process(nL, fcRoar, 0.72, sr, 'lp') * exhaustBias
+    const roarR = svfJetR.process(nR, fcRoar * 0.96, 0.72, sr, 'lp') * exhaustBias
+
+    // Heavy jet-wash sub rumble
+    const subL = svfSubL.process(white(rng) + crackle(rng, 2.6) * 0.6, 135 * doppler, 0.78, sr, 'lp')
+    const subR = svfSubR.process(white(rng) + crackle(rng, 2.6) * 0.6, 132 * doppler, 0.78, sr, 'lp')
+
+    // High-speed supersonic air-rip hiss right at closest approach
+    const airRipL = svfAirL.process(crackle(rng, 2.1), 3600 * doppler, 0.8, sr, 'bp') * prox * 0.42
+    const airRipR = svfAirR.process(crackle(rng, 2.1), 3520 * doppler, 0.8, sr, 'bp') * prox * 0.42
+
+    // Transonic overhead shock-thump right at closest approach
+    const shock = dt > -0.02 && dt < 0.18 ? friedlander(dt + 0.02, 0.035, 1.9, 0.002) * 0.62 : 0
+
+    // Smooth constant-power stereo pan from left (-0.85) -> center -> right (+0.85)
+    const pan = Math.tanh(dt * 1.15) * 0.86
+    const pAngle = (pan + 1) * 0.25 * Math.PI
+    const gL = Math.cos(pAngle)
+    const gR = Math.sin(pAngle)
+
+    const sigL = (whine + roarL * 1.15 + subL * 0.95 + airRipL + shock) * env
+    const sigR = (whine + roarR * 1.15 + subR * 0.95 + airRipR + shock) * env
+
+    // Keep wide stereo presence with subtle crossfeed for outdoor desert acoustics
+    L[i] = softClip(sigL * (0.28 + 0.88 * gL) + sigR * 0.16, 1.35)
+    R[i] = softClip(sigR * (0.28 + 0.88 * gR) + sigL * 0.16, 1.35)
+  }
+
+  return finalizeStereo(L, R, sr, 0.94, 48)
+}
+
+/** Descending aerodynamic JDAM / GBU bomb whistle right before ground impact */
+export function synthBombWhistle(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0xb09b11 + variant * 733)
+  const dur = 0.88
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const svfAir = new SVF()
+  const fStart = 1280 + (variant % 3) * 140
+  const fEnd = 360 + (variant % 3) * 35
+  let ph = 0
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    const u = t / dur
+    const freq = fStart * Math.pow(fEnd / fStart, Math.pow(u, 1.35))
+    ph += (Math.PI * 2 * freq) / sr
+    const env = Math.min(1, u * 5.5) * (0.35 + 0.65 * u * u) * Math.min(1, (1 - u) * 18)
+    const whistle = Math.sin(ph) * 0.62 + Math.sin(ph * 2.01) * 0.22
+    const airRush = svfAir.process(white(rng), 650 + u * 2400, 0.9, sr, 'bp') * (0.3 + 0.7 * u)
+    out[i] = (whistle + airRush * 0.55) * env * 0.78
+  }
+  return finalizeMono(out, sr, 0.86, 12)
+}
+
+/**
+ * TRUE STEREO Colossal Bunker-Buster / Carpet Air Strike Detonation!
+ * Huge seismic sub-pressure wave + dual-stage HE supersonic shock front + structural collapse roar
+ * + wide stereo desert canyon thunder & raining concrete/steel wreckage.
+ */
+export function synthAirstrikeBlast(sr: number, mega: boolean, variant = 0): StereoData {
+  const rng = makeRng((mega ? 0x9e6a01 : 0xc09e01) + variant * 6131)
+  const dur = mega ? 3.85 : 2.75
+  const len = Math.floor(sr * dur)
+  const dry = new Float32Array(len)
+  const latL = new Float32Array(len)
+  const latR = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+  const jit = 0.95 + rng() * 0.1
+
+  const svfSub = new SVF()
+  const svfBlast = new SVF()
+  const svfCrack = new SVF()
+  const svfShear = new SVF()
+
+  const coreLen = Math.floor(sr * (mega ? 1.75 : 1.15))
+  for (let i = 0; i < coreLen; i++) {
+    const t = i / sr
+    // Primary penetration shock + secondary massive thermobaric core detonation 38ms later (mega)!
+    const shock1 = friedlander(t, (mega ? 0.0055 : 0.0038) * jit, 1.85, 0.00008)
+    const wave1 = friedlander(t - 0.002, (mega ? 0.095 : 0.062) * jit, 1.75, 0.0012)
+    const shock2 = mega && t > 0.036 ? friedlander(t - 0.036, 0.012 * jit, 1.9, 0.0003) * 1.25 : 0
+    const wave2 = mega && t > 0.04 ? friedlander(t - 0.04, 0.145 * jit, 1.65, 0.0025) * 1.4 : 0
+
+    // Seismic 22-85 Hz chest-rattling overpressure wave
+    const subDecay = mega ? 1.85 : 2.9
+    const sub =
+      svfSub.process(white(rng) * 0.85 + crackle(rng, 2.0) * 0.9, (mega ? 78 : 96) * jit, 0.86, sr, 'lp') *
+      Math.min(1, t / 0.004) *
+      Math.exp(-t * subDecay)
+
+    // Air-splitting supersonic HE crack
+    const crack =
+      svfCrack.process(
+        crackle(rng, 1.85) * 2.1 + white(rng) * 0.35,
+        (6400 * Math.exp(-t * 9.5) + 520) * jit,
+        0.68,
+        sr,
+        'bp',
+      ) * Math.exp(-t * (mega ? 14 : 20))
+
+    // Expanding fireball & earth-cratering roar
+    const blast =
+      svfBlast.process(
+        white(rng) * 0.55 + crackle(rng, 2.5) * 1.55,
+        (2800 * Math.exp(-t * (mega ? 2.1 : 3.2)) + 82) * jit,
+        0.64,
+        sr,
+        'lp',
+      ) *
+      Math.min(1, t / 0.0025) *
+      Math.exp(-t * (mega ? 1.95 : 3.1))
+
+    // Concrete & steel structural collapse shear crunch (especially violent on mega base-cratering hit!)
+    const shearEnv = t > 0.06 ? Math.min(1, (t - 0.06) * 8) * Math.exp(-(t - 0.06) * (mega ? 2.4 : 4.2)) : 0
+    const shear =
+      svfShear.process(crackle(rng, 1.75) * 1.8 + white(rng) * 0.4, 880 * jit, 0.72, sr, 'bp') *
+      shearEnv *
+      (mega ? 0.92 : 0.42)
+
+    dry[i] += softClip(
+      (shock1 + shock2) * 1.42 +
+        (wave1 + wave2) * 1.35 +
+        sub * (mega ? 1.55 : 1.25) +
+        crack * 2.15 +
+        blast * (mega ? 1.48 : 1.24) +
+        shear,
+      2.15,
+      0.18,
+    )
+  }
+
+  // Wide stereo ripping supersonic shock crackle & structural tear
+  addSupersonicCrackle(
+    latL,
+    sr,
+    {
+      startSec: 0.006,
+      durSec: mega ? 0.68 : 0.44,
+      rateHz: mega ? 760 : 660,
+      amp: mega ? 0.72 : 0.62,
+      widthMsMin: 0.08,
+      widthMsMax: 0.52,
+      decayPow: 1.55,
+      fHigh: 8200,
+      fLow: 760,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    latR,
+    sr,
+    {
+      startSec: 0.009,
+      durSec: mega ? 0.72 : 0.46,
+      rateHz: mega ? 740 : 640,
+      amp: mega ? 0.72 : 0.62,
+      widthMsMin: 0.08,
+      widthMsMax: 0.54,
+      decayPow: 1.55,
+      fHigh: 8000,
+      fLow: 720,
+    },
+    rng,
+  )
+
+  // Huge rolling true-stereo desert canyon thunder tail
+  const tailDur = mega ? 3.45 : 2.35
+  addNoiseBurst(
+    tailL,
+    sr,
+    {
+      startSec: 0.09,
+      durSec: tailDur,
+      f0: (mega ? 1120 : 1280) * jit,
+      f1: 48,
+      q: 0.65,
+      mode: 'lp',
+      amp: mega ? 0.68 : 0.52,
+      attackSec: 0.045,
+      decayPow: mega ? 1.65 : 1.85,
+      crackleMix: 0.58,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    {
+      startSec: 0.125,
+      durSec: tailDur,
+      f0: (mega ? 1050 : 1220) * jit,
+      f1: 46,
+      q: 0.65,
+      mode: 'lp',
+      amp: mega ? 0.68 : 0.52,
+      attackSec: 0.052,
+      decayPow: mega ? 1.65 : 1.85,
+      crackleMix: 0.58,
+    },
+    rng,
+  )
+
+  // Cascading heavy concrete slab crashes, twisted steel groans & raining debris shower!
+  const debrisCount = mega ? 76 : 44
+  for (let d = 0; d < debrisCount; d++) {
+    const td = 0.24 + Math.pow(rng(), 1.15) * (mega ? 2.95 : 1.95)
+    const amp = (0.05 + rng() * (mega ? 0.14 : 0.1)) * Math.max(0.16, 1 - td / dur)
+    const ch = rng() < 0.5 ? tailL : tailR
+    const other = ch === tailL ? tailR : tailL
+    const isHeavySlab = mega && d % 5 === 0
+    const f0 = isHeavySlab ? 420 + rng() * 680 : 1450 + rng() * 4400
+    const dDur = isHeavySlab ? 0.055 + rng() * 0.07 : 0.012 + rng() * 0.024
+    addNoiseBurst(
+      ch,
+      sr,
+      {
+        startSec: td,
+        durSec: dDur,
+        f0,
+        f1: isHeavySlab ? 110 : 420,
+        q: isHeavySlab ? 0.9 : 1.5,
+        mode: isHeavySlab ? 'lp' : 'bp',
+        amp,
+        attackSec: 0.0008,
+        crackleMix: 0.72,
+      },
+      rng,
+    )
+    addNoiseBurst(
+      other,
+      sr,
+      {
+        startSec: td + 0.0008,
+        durSec: dDur,
+        f0: f0 * 0.95,
+        f1: isHeavySlab ? 105 : 400,
+        q: isHeavySlab ? 0.9 : 1.4,
+        mode: isHeavySlab ? 'lp' : 'bp',
+        amp: amp * 0.42,
+        attackSec: 0.0008,
+        crackleMix: 0.66,
+      },
+      rng,
+    )
+  }
+
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    {
+      lateralL: latL,
+      lateralR: latR,
+      tailL,
+      tailR,
+      earlyGain: 0.26,
+      groundGain: 0.24,
+      wallGain: 0.32,
+      width: 1.18,
+    },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.28)
+    R[i] = softClip(R[i], 1.28)
+  }
+  return finalizeStereo(L, R, sr, 0.98, 80)
 }

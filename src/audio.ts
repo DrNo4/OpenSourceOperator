@@ -13,16 +13,20 @@ import {
   type SaberHumLayer,
   type SaberSwingKind,
   synthAdsRustle,
+  synthAirstrikeBlast,
+  synthAirstrikeRadio,
   synthArc,
   synthBladeDeflect,
   synthBladeSlash,
   synthBodyImpact,
   synthBodyThud,
+  synthBombWhistle,
   synthBreacher,
   synthBulletTimeShift,
   synthBulletWhiz,
   synthCasing,
   synthDash,
+  synthDesignatorLock,
   synthDryFire,
   synthEnemyShot,
   synthEquipmentDrop,
@@ -39,6 +43,7 @@ import {
   synthImpactMetal,
   synthImpactSand,
   synthImpactThermal,
+  synthJetFlyover,
   synthK50,
   synthLampPop,
   synthM90,
@@ -2730,6 +2735,74 @@ export class AudioFX {
   // ==========================================================================
   // TACTICAL COMMS, LASER OPTICS, BULLET TIME & UI CUES
   // ==========================================================================
+
+  /** LD-9 Valkyrie SOFLAM target-designation lock confirm */
+  airstrikeLock() {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const buf = this.bank.get('as:lock', () => synthDesignatorLock(sr))
+    this.playBuffer(buf, { gain: 0.42, bus: 'ui', bulletTimePitch: false })
+  }
+
+  /** Encrypted VHF CAS flight radio confirm ('inbound' / 'splash') */
+  airstrikeRadio(stage: 'inbound' | 'splash') {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const buf = this.bank.get(`as:rad:${stage}`, () => synthAirstrikeRadio(sr, stage))
+    this.playBuffer(buf, { gain: 0.34, bus: 'ui', bulletTimePitch: false })
+  }
+
+  /** True-stereo supersonic low-altitude twin-jet flyover (scales dramatically in Bullet Time!) */
+  airstrikeJetPass() {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const buf = this.bank.get('as:jet', () => synthJetFlyover(sr))
+    this.playBuffer(buf, {
+      gain: 0.92,
+      rate: 0.97 + Math.random() * 0.06,
+      reverb: 0.56,
+      bus: 'weapon',
+    })
+  }
+
+  /** Descending aerodynamic JDAM bomb whistle */
+  airstrikeBombWhistle(pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const buf = this.pickVar('as:whistle', 3, (v) => synthBombWhistle(sr, v))
+    this.playBuffer(buf, {
+      gain: 0.48 * Math.max(0.45, sp.atten),
+      rate: 0.94 + Math.random() * 0.12,
+      pan: sp.pan * 0.8,
+      airHz: Math.max(4200, sp.airHz),
+      reverb: 0.38,
+      bus: 'world',
+    })
+  }
+
+  /** Colossal bunker-buster / carpet air strike detonation with desert canyon thunder & ear-pressure duck */
+  airstrikeBlast(pos: Vec, mega: boolean) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    // Authentic light-before-thunder acoustic arrival delay (capped at 0.24s so blasts stay punchy from the 62m overlook!)
+    const acousticDelay = Math.min(0.24, sp.delay)
+    const distAtten = Math.max(mega ? 0.78 : 0.56, sp.atten)
+    const buf = this.pickVar(mega ? 'as:mega' : 'as:carpet', mega ? 2 : 3, (v) =>
+      synthAirstrikeBlast(sr, mega, v),
+    )
+    this.playBuffer(buf, {
+      gain: (mega ? 1.18 : 0.92) * distAtten,
+      rate: (mega ? 0.94 : 0.96) + Math.random() * 0.08,
+      delay: acousticDelay,
+      pan: sp.pan * 0.72,
+      airHz: Math.max(mega ? 8500 : 5800, sp.airHz),
+      reverb: mega ? 0.92 : 0.78,
+      bus: 'weapon',
+    })
+    this.triggerBlastDuck(mega ? 0.95 : 0.65, acousticDelay)
+  }
 
   /** Authentic military VHF radio squelch + encrypted comms chirp */
   radioChirp(kind: RadioEvent) {

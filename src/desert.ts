@@ -102,9 +102,56 @@ export function desert(scene: T.Scene) {
   cliffs.children.forEach((m) => (m.castShadow = false))
   innerCliffs.children.forEach((m) => (m.castShadow = false))
 
-  const ground = mesh(scene, new T.PlaneGeometry(190, 190), surface(0xe2b17c, 'sand', 50, 50), 0, -0.018, 0)
+  const groundMat = surface(0xe2b17c, 'sand', 68, 68)
+  const groundSize = 260
+  const ground = mesh(scene, new T.PlaneGeometry(groundSize, groundSize), groundMat, 0, -0.018, 0)
   ground.rotation.x = -Math.PI / 2
   ground.castShadow = false
+
+  // Optional perforated desert plane used when a base is cratered below ground level (identical PBR sand UVs!)
+  let craterGround: T.Mesh | null = null
+  let craterKey = ''
+  function setCraterHole(active: boolean, cx = 0, cz = -10, radius = 14.5) {
+    if (!active) {
+      ground.visible = true
+      if (craterGround) craterGround.visible = false
+      return
+    }
+    const key = `${cx.toFixed(1)},${cz.toFixed(1)},${radius.toFixed(1)}`
+    if (!craterGround || craterKey !== key) {
+      if (craterGround) {
+        scene.remove(craterGround)
+        craterGround.geometry.dispose()
+      }
+      const half = groundSize * 0.5
+      const shape = new T.Shape()
+      shape.moveTo(-half, -half)
+      shape.lineTo(half, -half)
+      shape.lineTo(half, half)
+      shape.lineTo(-half, half)
+      shape.closePath()
+      const hole = new T.Path()
+      // Plane rotated by -PI/2 around X maps local (x, y, 0) -> world (x, 0, -y), so world z = cz => local y = -cz!
+      hole.absarc(cx, -cz, radius, 0, Math.PI * 2, true)
+      shape.holes.push(hole)
+      const geo = new T.ShapeGeometry(shape, 36)
+      const pos = geo.attributes.position
+      const uv = geo.attributes.uv
+      for (let i = 0; i < pos.count; i++) {
+        uv.setXY(i, (pos.getX(i) + half) / groundSize, (pos.getY(i) + half) / groundSize)
+      }
+      uv.needsUpdate = true
+      craterGround = new T.Mesh(geo, groundMat)
+      craterGround.position.set(0, -0.018, 0)
+      craterGround.rotation.x = -Math.PI / 2
+      craterGround.castShadow = false
+      craterGround.receiveShadow = true
+      scene.add(craterGround)
+      craterKey = key
+    }
+    ground.visible = false
+    craterGround.visible = true
+  }
 
   const detail = group(scene)
   const stone = new T.DodecahedronGeometry(1)
@@ -175,19 +222,37 @@ export function desert(scene: T.Scene) {
   let moteHalfSpan = 20
 
   function setArenaProfile(mode: SectorId) {
-    const isMission = mode === 'mission'
+    const isMission = mode !== 'sandbox'
+    const isAirstrike = mode === 'airstrike'
     innerCliffs.visible = !isMission
     detail.visible = !isMission
-    moteHalfSpan = isMission ? 32 : 20
-    const shadowHalf = isMission ? 38 : 28
-    Object.assign(sun.shadow.camera, {
-      left: -shadowHalf,
-      right: shadowHalf,
-      top: shadowHalf,
-      bottom: -shadowHalf,
-      near: 4,
-      far: isMission ? 118 : 96,
-    })
+    setCraterHole(false)
+    if (isAirstrike) {
+      cliffs.scale.set(1.88, 1.28, 1.88)
+      moteHalfSpan = 48
+      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.0052
+      Object.assign(sun.shadow.camera, {
+        left: -58,
+        right: 58,
+        top: 66,
+        bottom: -58,
+        near: 4,
+        far: 175,
+      })
+    } else {
+      cliffs.scale.set(1, 1, 1)
+      moteHalfSpan = isMission ? 32 : 20
+      if (scene.fog instanceof T.FogExp2) scene.fog.density = isMission ? 0.0082 : 0.0088
+      const shadowHalf = isMission ? 38 : 28
+      Object.assign(sun.shadow.camera, {
+        left: -shadowHalf,
+        right: shadowHalf,
+        top: shadowHalf,
+        bottom: -shadowHalf,
+        near: 4,
+        far: isMission ? 118 : 96,
+      })
+    }
     sun.shadow.camera.updateProjectionMatrix()
   }
 
@@ -312,5 +377,5 @@ export function desert(scene: T.Scene) {
     sky.material.dispose()
   }
 
-  return { bakeSky, updateAtmosphere, setArenaProfile }
+  return { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole }
 }

@@ -1,15 +1,21 @@
-# Super Soldier — Dustfall Sandbox & Blackglass Level Test
+# Super Soldier — Dustfall Sandbox & Multi-Level Contract Simulator
 
-A single-player **Super Soldier** combat mechanics lab and mission test simulator built on Dustfall Range & Sector 02 Blackglass Compound (desktop keyboard and mouse). Tune Bullet Time, locational vital-shot lethality, instant-clotting resilience, Soldier of Fortune–style gore/dismemberment, caliber aim grace, and playable Super Soldier classes in Dustfall Sandbox — then toggle straight into the **Blackglass Compound Level Test** to play an open-world-style infiltration contract.
+A single-player **Super Soldier** combat mechanics lab and multi-level mission test simulator built on **Dustfall Range (Sector 01)**, **Blackglass Compound (Sector 02)**, and **Ironspire Vault (Sector 03)** (desktop keyboard and mouse). Tune Bullet Time, locational vital-shot lethality, instant-clotting resilience, Soldier of Fortune–style gore/dismemberment, caliber aim grace, and playable Super Soldier classes in Dustfall Sandbox — then press **`M`** anytime to open the **Sector & Level Select Menu** and deploy straight into any level test.
 
-## Sector 02 — Blackglass Compound (Level Test Simulator)
+## Multi-Level Sector Select Menu (`M`) & Mission Test Simulators
 
-Switch freely between **Dustfall Range (Sandbox)** and **Blackglass Compound (Level Test)** at any time via the **`M`** key, the top-right HUD pill, the **`Esc` menu** sector selector, or by walking up to the glowing **Sector Dispatch Console** (`F`) on the range tarmac shoulder:
+Press **`M`** (or click the top-right **`SECTORS`** HUD pill, use the **`Esc` menu** sector selector, or press **`F`** at an in-world Sector Dispatch Console) to open the **Sector & Level Select Menu**, highlight your active sector, and switch seamlessly across levels (or tap **`1`–`3`** while the menu is open):
 
-- **Multi-Route Desert Research Compound (`64m × 64m`):** Approach from a south staging ridge and choose your infiltration route — assault the front security gate, slip through the west cargo dock & side airlock into the Bio-Containment Lab, or use the east stairs / your `3.0m` Super Soldier jump + dash to scale the elevated upper terrace and breach through see-through destructible observation glass.
-- **Data Extraction & Virus Upload (Bio-Containment Lab):** Break into the glass-walled lab housing animated bio-containment pods, press **`F`** at the Mainframe Terminal to jack in, and hold inside the `10.5m` lab uplink tether for `12s` (pauses without losing progress if you leave) while fighting off the breaching QRF security response.
-- **High-Value Target — Lead Director (`Dr. Kestrel`):** Stationed in the elevated Upper Command Suite behind panoramic destructible glass with a dedicated bodyguard detail. Features a distinct slate-white armored lab-director coat, gold **`HVT · DIRECTOR`** HUD marker, concealed chest sub-vest, unarmored head, and defensive cover behavior.
-- **Stealth Patrol, Reflex Window & Exfiltration:** Guards patrol and scan vision cones with weapon-noise awareness (melee/blades stay quiet; loud firearms, shattered glass, and blasts alert nearby squads). Getting spotted triggers a `1.6s` Reflex Window (`! SPOTTED`) slowed naturally by Bullet Time before the facility alarm sounds. Complete both objectives in either order, then dash to the lit green Extraction Helipad for a contract debrief (`GHOST` / `SURGICAL` / `ASSAULT`). All Super Soldier sandbox tuning sliders, classes, and weapons stay live inside the level test.
+- **Sector 01 — Dustfall Range (Combat Sandbox):** Open-air Super Soldier mechanics proving ground with customizable squads, auto-respawn, Bullet Time, and live tuning sliders.
+- **Sector 02 — Blackglass Compound (Sabotage & HVT Contract):**
+  - **Multi-Route Desert Research Compound (`64m × 64m`):** Approach from a south staging ridge and choose your infiltration route — assault the front security gate, slip through the west cargo dock & side airlock into the Bio-Containment Lab, or scale the elevated upper terrace and breach through see-through destructible observation glass.
+  - **Data Extraction & Virus Upload (Bio-Containment Lab):** Break into the glass-walled lab housing animated bio-containment pods, press **`F`** at the Mainframe Terminal to jack in, and hold inside the `10.5m` lab uplink tether for `12s` while fighting off the breaching QRF security response.
+  - **High-Value Target — Lead Director (`Dr. Kestrel`):** Stationed in the elevated Upper Command Suite behind panoramic destructible glass with a 4-man Close-Protection Detail and 2-stage bunker/breakout evac protocol.
+- **Sector 03 — Ironspire Vault (Secret Blueprint Heist & Air Strike Cratering Test):**
+  - **Safe Elevated Canyon Overlook (`62m` from Base):** Spawn safely on an elevated desert bluff overlooking the fortified Ironspire compound (twin watchtowers, spinning rooftop radar dishes, armored Blueprint Vault, and elevated Command Tower).
+  - **Choice 1 — Infiltrate & Steal Secret Blueprint (`+Bonus`):** Descend the canyon road, breach the armored Blueprint Vault, download the rotating holographic prototype blueprint (`12s` tether with QRF response), and eliminate **Chief Architect (`Dr. Vance`)** for a full Blueprint Bonus contract clear.
+  - **Choice 2 — Level the Base with `[6]` LD-9 Valkyrie Air Strike:** Equip **Slot `6`** (`LD-9 VALKYRIE` laser designator), optionally hold **Right Click** for zoomed optical rangefinder binoculars, paint Ironspire Base (`BASE LOCKED · FULL CRATER STRIKE`), and press **Left Click** to call in twin supersonic stealth strike fighters delivering 6 JDAM / GBU bunker-buster bombs. Volumetric turbulent fireballs, Fresnel Mach shockwave domes, booming canyon thunder, and full structural cratering wipe the entire compound off the map into a walkable `2.35m`-deep smoking blast crater & shattered rebar ruins (eliminating the VIP while destroying any un-downloaded blueprint with no bonus — or steal the blueprint first, pull back to safety, and crater the base afterward!).
+- **Stealth Patrol, Reflex Window & Exfiltration:** Guards patrol and scan vision cones with weapon-noise awareness. Getting spotted triggers a `1.6s` Reflex Window (`! SPOTTED`) slowed naturally by Bullet Time before the facility alarm sounds. Complete mission objectives to unlock the lit green Extraction Helipad (`GHOST` / `SURGICAL` / `ASSAULT` / `SCORCHED EARTH`). All Super Soldier sandbox tuning sliders, classes, and weapons stay live inside every level.
 
 ## Core Super Soldier Mechanics
 
@@ -31,12 +37,13 @@ Switch freely between **Dustfall Range (Sandbox)** and **Blackglass Compound (Le
 - **AAA Weapon Handling & Camera Feel:** Critically-damped mouse-look weapon sway & inertia, idle breathing sway (calmed in ADS), tactical sprint carry posture with subtle FOV surge, spring-damped jump/landing camera and viewmodel compression, reciprocating bolts, sliding reload magazines, animated SG-12 pump forend, 3-beat tactical reload choreography, near-miss suppression edge vignette, and micro camera punch.
 - **Firefight Feedback & Juice:** Directional crimson hit-indicator arcs around the reticle, nearby grenade proximity warnings, metallic spinning ejected brass casings / red shotgun shells scaled by Bullet Time, subtle impact hitstop and micro camera punch on plate shatters/dismemberments/vital kills, plus **Corpse duration (`4s`–`15 min` / `Always`)** and **Respawn time (`0.5s`–`1 min`)** stepped sliders in the `Esc` menu to tune battlefield persistence and pacing.
 - **Bullet Time Reflexes (`E` or Middle Mouse):** Slows world time, physics, enemies, projectiles, and gore sprays while keeping your movement and aim razor-fast. Tactical vital-zone optics highlight enemy heads and heart cores scaled live to your current weapon's caliber vital grace. Vital kills refund Focus.
-- **Stacked Weapon-Type Arsenal (`1`–`5` or Scroll Wheel):** Weapons are organized into typed hotbar stacks open to every Super Soldier class — press a number key to select that weapon group, and tap the same key again to cycle through stacked weapons in that group:
+- **Stacked Weapon-Type Arsenal (`1`–`6` or Scroll Wheel):** Weapons are organized into typed hotbar stacks open to every Super Soldier class — press a number key to select that weapon group, and tap the same key again to cycle through stacked weapons in that group:
   - **Slot `1` — Rifles**: **VX-07** *(5.56 Carbine)* · **K-50 Kodiak** *(.50 Cal DMR)*
   - **Slot `2` — Sidearms**: **P-42 Lancet** *(Experimental 60-round 4.2mm HV-AP Pistol)* — punches cleanly through **any ballistic plate or helmet**, **concrete Jersey barriers, crates, steel barrels, shipping containers, and lined-up soldiers** while leaving only a **tiny entry & exit pinhole** (zero dismemberment or shock grace).
   - **Slot `3` — Shotguns**: **SG-12 Shredder** *(12-Gauge Buckshot)* — CQB limb shredder (`<= 8.5m`) and clean mid-range spread.
   - **Slot `4` — Melee**: **Solaris Lightsaber** *(Fresnel GLSL plasma blade, SmoothSwing audio, 3-hit combo, `R` flourish, directional anatomical cleave, molten wall slash scars, and Right-Click Perfect Deflect)* · **Phantom Katana** *(razor-fast steel blade that cleanly decapitates and reflects incoming rounds on guard)* · **Titan Shock Fist** *(kinetic hydraulic ram & Right-Click seismic slam)*.
   - **Slot `5` — Exotic**: **M-90 Railgun** *(hypersonic EM sabot that pierces Heavy Level IV plates, helmets, and lined-up squads)* · **X-4 Phaser** *(directed thermal plasma beam that melts armor and cauterizes wounds)* · **Arc Conduit** *(bio-electric orb casting LMB Arc Bolts and RMB Arc Nova blasts)*.
+  - **Slot `6` — Ordnance**: **LD-9 Valkyrie** *(Tactical Air Strike Laser Designator with Right-Click optical rangefinder binoculars, twin supersonic stealth jet flyover, 6 falling JDAM/bunker-buster bombs, volumetric fireballs, Mach shockwave domes, true-stereo jet/blast DSP audio, and full Ironspire Base cratering)*.
 - **Playable Super Soldier Classes (`Esc` Menu):**
   - **Vanguard** *(Tactical Soldier)* — Balanced Bullet Time, crisp vital optics, and versatile all-round handling.
   - **Juggernaut** *(Heavy Breacher)* — +35% caliber vital grace, heavy armor plating, low recoil, and massive impact force.
@@ -69,9 +76,9 @@ Then open the local URL Vite prints and click the range to capture the mouse.
 | Mouse / arrows | Look |
 | WASD / Shift / Space | Move / sprint / jump |
 | H | Toggle live soldier combat on / off |
-| M | Switch between Dustfall Sandbox & Blackglass Compound Level Test |
+| M | Open Sector & Level Select Menu (Dustfall / Blackglass / Ironspire) |
 | E / Middle mouse | Toggle Bullet Time |
-| 1–5 or wheel | Weapon groups (Rifles / Sidearms / Shotguns / Melee / Exotic — tap key to cycle stack) |
+| 1–6 or wheel | Weapon groups & LD-9 Valkyrie Air Strike (`6`) — tap key to cycle stack |
 | Left mouse | Fire / strike / cast |
 | Right mouse | Aim down sights / seismic slam or arc nova / katana or saber guard |
 | R | Reload firearm / lightsaber flourish / replay after mission debrief |
@@ -94,5 +101,5 @@ Use Node 22.12+ and `npm ci`. Run `npm run dev` for the Vite development server,
 - `src/gore.ts`: Soldier of Fortune pooled arterial sprays, pulsing stump spurts, gibs/bone/armor chunks, class-matched physics-driven severed limbs, clotted blood pools, and on-body wound seals.
 - `src/archetypes.ts`, `src/weapons.ts`: playable Super Soldier classes and firearm caliber definitions.
 - `src/main.ts`, `src/view.ts`: input, interpolation, cameras, and first/third-person viewmodels.
-- `src/range.ts`, `src/compound.ts`, `src/sector.ts`, `src/mission.ts`, `src/desert.ts`, `src/models.ts`, `src/art.ts`: procedural Dustfall Range & Blackglass Compound sectors, mission state machine & stealth-alert engine, firearms, articulated humanoids, and materials.
+- `src/range.ts`, `src/compound.ts`, `src/vault.ts`, `src/airstrike.ts`, `src/sector.ts`, `src/mission.ts`, `src/desert.ts`, `src/models.ts`, `src/art.ts`: procedural Dustfall Range, Blackglass Compound, & Ironspire Vault (intact base + sculpted walkable cratered ruins), Air Strike twin-jet/ordnance/volumetric-fireball VFX system, mission state machine & stealth-alert engine, firearms, articulated humanoids, and materials.
 - `src/hud.ts`, `src/style.css`, `src/effects.ts`, `src/audio.ts`, `src/audioDsp.ts`, `src/postfx.ts`: HUD, sandbox tuning controls, physical-modeling DSP sound bank & 3D spatial tactical sound engine with true-stereo desert canyon reverb & Bullet Time filtering, volumetric smoke/decals/lights, and HDR bloom + ACES Filmic post-processing.

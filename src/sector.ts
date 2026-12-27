@@ -6,9 +6,77 @@ import type { TacticalNav } from './nav'
 import type { CoverObstacle } from './ai'
 import type { SoldierRole } from './soldier'
 
-export type SectorId = 'sandbox' | 'mission'
+export type SectorId = 'sandbox' | 'mission' | 'airstrike'
+export type MissionKind = 'sabotage' | 'blueprint'
 export type TerminalId = 'dispatch' | 'return' | 'mainframe'
 export type MainframeVisualState = 'idle' | 'uploading' | 'paused' | 'complete'
+
+export type SectorMeta = {
+  id: SectorId
+  key: number
+  code: string
+  name: string
+  kind: 'sandbox' | 'mission'
+  missionKind?: MissionKind
+  subtitle: string
+  description: string
+  tags: readonly string[]
+  accent: string
+}
+
+/**
+ * Registry of all playable sectors / test levels selectable from the [M] Sector Select Menu
+ * and the [Esc] settings menu. Adding a new test level is as simple as adding an entry here
+ * and wiring its builder in Sandbox.mountSector().
+ */
+export const SECTOR_CATALOG: readonly SectorMeta[] = [
+  {
+    id: 'sandbox',
+    key: 1,
+    code: 'SECTOR 01',
+    name: 'Dustfall Range',
+    kind: 'sandbox',
+    subtitle: 'Combat Mechanics & Arsenal Lab',
+    description:
+      'Open-air Super Soldier proving ground for testing weapons, Bullet Time, locational ballistics, gore/ragdolls, destructibles, and Fireteam AI.',
+    tags: ['FREE SANDBOX', 'ALL WEAPONS', 'AI TUNING'],
+    accent: '#66e2ff',
+  },
+  {
+    id: 'mission',
+    key: 2,
+    code: 'SECTOR 02',
+    name: 'Blackglass Compound',
+    kind: 'mission',
+    missionKind: 'sabotage',
+    subtitle: 'Sabotage & HVT Contract',
+    description:
+      'Infiltrate the fortified bio-research compound, deploy the mainframe wipe virus, and eliminate Lead Director Dr. Kestrel before he evacuates.',
+    tags: ['STEALTH / ASSAULT', 'VIRUS UPLOAD', 'VIP EVAC'],
+    accent: '#ff9330',
+  },
+  {
+    id: 'airstrike',
+    key: 3,
+    code: 'SECTOR 03',
+    name: 'Ironspire Vault',
+    kind: 'mission',
+    missionKind: 'blueprint',
+    subtitle: 'Secret Blueprint Heist · Air Strike Test',
+    description:
+      'Deploy on a safe canyon overlook facing a fortified vault base. Assault inside to steal the secret blueprint (+Bonus) & kill Dr. Vance — or equip [6] LD-9 Valkyrie to call an Air Strike and crater the entire base into ruins.',
+    tags: ['BLUEPRINT BONUS', 'AIR STRIKE [6]', 'BASE CRATERING'],
+    accent: '#ff5236',
+  },
+] as const
+
+export function isMissionSector(id: SectorId): boolean {
+  return id !== 'sandbox'
+}
+
+export function getSectorMeta(id: SectorId): SectorMeta {
+  return SECTOR_CATALOG.find((s) => s.id === id) ?? SECTOR_CATALOG[0]
+}
 
 export type InteractiveTerminal = {
   id: TerminalId
@@ -81,6 +149,10 @@ export type SectorInstance = {
   id: SectorId
   title: string
   locationHtml: string
+  missionKind?: MissionKind
+  contractTitle?: string
+  hvtName?: string
+  hvtTitle?: string
   root: T.Group
   spawn: Vec
   spawnYaw: number
@@ -99,6 +171,8 @@ export type SectorInstance = {
   exfilPos?: Vec
   vipLayout?: VipTacticalLayout
   infiltrateBounds?: { minX: number; maxX: number; minZ: number; maxZ: number }
+  airstrikeZone?: { center: Vec; radius: number }
+  ruinSmokePoints?: readonly Vec[]
   surfaceAt: (pos: Vec, normal?: Vec, dynamicBody?: boolean) => SurfaceType
   groundSurfaceAt: (pos: Vec) => SurfaceType
   animate: (time: number) => void
@@ -106,6 +180,9 @@ export type SectorInstance = {
   setMainframeState?: (state: MainframeVisualState, progress: number) => void
   setExfilActive?: (active: boolean) => void
   setVipEvacVisual?: (active: boolean, evacIdx?: number) => void
+  craterBase?: () => void
+  restoreBase?: () => void
+  isBaseCratered?: () => boolean
   dispose: () => void
 }
 

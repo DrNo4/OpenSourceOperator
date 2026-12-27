@@ -1,10 +1,10 @@
 import { V, type Vec } from './art'
-import type { MainframeVisualState, SectorInstance } from './sector'
+import type { MainframeVisualState, MissionKind, SectorInstance } from './sector'
 import type { BotAI } from './ai'
 import type { SoldierRole } from './soldier'
 
 export type MissionAlertLevel = 'stealth' | 'suspicious' | 'alarm'
-export type MissionRating = 'GHOST' | 'SURGICAL' | 'ASSAULT'
+export type MissionRating = 'GHOST' | 'SURGICAL' | 'ASSAULT' | 'SCORCHED EARTH'
 export type VipPhase = 'patrol' | 'bunker' | 'breakout' | 'evac_hold' | 'escaped' | 'eliminated'
 export type VipBreakoutReason =
   'none' | 'breach' | 'glass' | 'bodyguard' | 'wounded' | 'grenade' | 'mainframe' | 'casualties'
@@ -51,9 +51,15 @@ export type MissionTickResult = {
 
 export class MissionController {
   active = false
+  kind: MissionKind = 'sabotage'
   infiltrated = false
   uploadState: MainframeVisualState = 'idle'
   uploadProgress = 0
+  blueprintStolen = false
+  blueprintDestroyed = false
+  bonusEarned = false
+  airstrikeUsed = false
+  hvtKilledByAirstrike = false
   hvtEliminated = false
   vipPhase: VipPhase = 'patrol'
   vipBreakoutReason: VipBreakoutReason = 'none'
@@ -77,11 +83,17 @@ export class MissionController {
   private evacCueAccum = 0
   private _toPlayer = new V()
 
-  reset(active: boolean) {
+  reset(active: boolean, kind: MissionKind = 'sabotage') {
     this.active = active
+    this.kind = kind
     this.infiltrated = false
     this.uploadState = 'idle'
     this.uploadProgress = 0
+    this.blueprintStolen = false
+    this.blueprintDestroyed = false
+    this.bonusEarned = false
+    this.airstrikeUsed = false
+    this.hvtKilledByAirstrike = false
     this.hvtEliminated = false
     this.vipPhase = 'patrol'
     this.vipBreakoutReason = 'none'
@@ -207,7 +219,7 @@ export class MissionController {
     bots: readonly MissionBotView[],
     sector: SectorInstance,
   ): { started: boolean; alreadyDone: boolean } {
-    if (!this.active || this.failed) return { started: false, alreadyDone: false }
+    if (!this.active || this.failed || this.blueprintDestroyed) return { started: false, alreadyDone: false }
     if (this.uploadState === 'complete') return { started: false, alreadyDone: true }
     if (this.uploadState === 'uploading') return { started: false, alreadyDone: false }
     this.infiltrated = true
@@ -274,6 +286,7 @@ export class MissionController {
     allBots: readonly MissionBotView[],
     sector: SectorInstance,
     sourcePos?: Vec,
+    fromAirstrike = false,
   ): { hvtDone: boolean; exfilUnlocked: boolean; vipBreakout: boolean } {
     if (!this.active) return { hvtDone: false, exfilUnlocked: false, vipBreakout: false }
     this.guardsEliminated++
@@ -282,6 +295,7 @@ export class MissionController {
     let vipBreakout = false
     if (killed.isHvt && !this.hvtEliminated && !this.failed) {
       this.hvtEliminated = true
+      if (fromAirstrike) this.hvtKilledByAirstrike = true
       this.vipPhase = 'eliminated'
       this.vipEvacProgress = 0
       sector.setVipEvacVisual?.(false)
@@ -380,8 +394,38 @@ export class MissionController {
     }
   }
 
+  onBaseCratered(
+    sector: SectorInstance,
+    hvtKilledByStrike: boolean,
+  ): { exfilUnlocked: boolean; blueprintDestroyedNow: boolean } {
+    if (!this.active || this.failed) return { exfilUnlocked: false, blueprintDestroyedNow: false }
+    this.airstrikeUsed = true
+    this.infiltrated = true
+    this.alertLevel = 'alarm'
+    this.detectedByPatrol = true
+    this.lockdownActive = false
+    let blueprintDestroyedNow = false
+    if (this.kind === 'blueprint' && this.uploadState !== 'complete' && !this.blueprintStolen) {
+      this.blueprintDestroyed = true
+      this.bonusEarned = false
+      this.uploadState = 'idle'
+      this.uploadProgress = 0
+      blueprintDestroyedNow = true
+    }
+    if (hvtKilledByStrike && !this.hvtEliminated) {
+      this.hvtEliminated = true
+      this.hvtKilledByAirstrike = true
+      this.vipPhase = 'eliminated'
+      this.vipEvacProgress = 0
+      sector.setVipEvacVisual?.(false)
+    }
+    const exfilUnlocked = this.checkExfilUnlock(sector)
+    return { exfilUnlocked, blueprintDestroyedNow }
+  }
+
   private checkExfilUnlock(sector: SectorInstance): boolean {
-    if (!this.failed && !this.exfilUnlocked && this.uploadState === 'complete' && this.hvtEliminated) {
+    const primaryDataResolved = this.uploadState === 'complete' || this.blueprintDestroyed
+    if (!this.failed && !this.exfilUnlocked && primaryDataResolved && this.hvtEliminated) {
       this.exfilUnlocked = true
       sector.setVipEvacVisual?.(false)
       sector.setExfilActive?.(true)
@@ -391,6 +435,9 @@ export class MissionController {
   }
 
   private computeRating(): MissionRating {
+    if (this.airstrikeUsed && this.kind === 'blueprint' && !this.blueprintStolen) {
+      return 'SCORCHED EARTH'
+    }
     if (!this.detectedByPatrol && this.guardsEliminated <= 5) return 'GHOST'
     if (!this.detectedByPatrol || (this.guardsEliminated > 0 && this.vitalKills >= this.guardsEliminated)) {
       return 'SURGICAL'
@@ -429,16 +476,20 @@ export class MissionController {
     }
 
     // 1. Check compound perimeter infiltration
+    const hvtName = (sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+    const isBlueprint = this.kind === 'blueprint'
     if (!this.infiltrated && sector.infiltrateBounds) {
       const b = sector.infiltrateBounds
       if (playerPos.x >= b.minX && playerPos.x <= b.maxX && playerPos.z >= b.minZ && playerPos.z <= b.maxZ) {
         this.infiltrated = true
-        res.banner = 'PERIMETER BREACHED  /  LOCATE MAINFRAME & DIRECTOR'
+        res.banner = isBlueprint
+          ? `PERIMETER BREACHED  /  STEAL BLUEPRINT (+BONUS) & ELIMINATE ${hvtName}`
+          : 'PERIMETER BREACHED  /  LOCATE MAINFRAME & DIRECTOR'
       }
     }
 
-    // 2. Mainframe Virus Upload tether progression
-    if (this.uploadState === 'uploading' || this.uploadState === 'paused') {
+    // 2. Mainframe Virus Upload / Secret Blueprint Download tether progression
+    if ((this.uploadState === 'uploading' || this.uploadState === 'paused') && !this.blueprintDestroyed) {
       const mfPos = sector.terminals.find((t) => t.id === 'mainframe')?.pos
       const dist = mfPos ? Math.hypot(playerPos.x - mfPos.x, playerPos.z - mfPos.z) : Infinity
       const dy = mfPos ? Math.abs(playerPos.y - mfPos.y) : Infinity
@@ -447,7 +498,9 @@ export class MissionController {
       if (inRange) {
         if (this.uploadState === 'paused') {
           this.uploadState = 'uploading'
-          res.banner = 'UPLINK RESUMED  /  HOLD CONTAINMENT LAB'
+          res.banner = isBlueprint
+            ? 'DOWNLOAD RESUMED  /  HOLD BLUEPRINT VAULT'
+            : 'UPLINK RESUMED  /  HOLD CONTAINMENT LAB'
         }
         this.uploadProgress = Math.min(1, this.uploadProgress + realDt / UPLOAD_DURATION_SEC)
         this.tickCueAccum += realDt
@@ -461,19 +514,31 @@ export class MissionController {
         }
         if (this.uploadProgress >= 1) {
           this.uploadState = 'complete'
+          if (isBlueprint) {
+            this.blueprintStolen = true
+            this.bonusEarned = true
+          }
           res.uploadCompleted = true
           res.exfilUnlocked = this.checkExfilUnlock(sector)
           res.banner = res.exfilUnlocked
-            ? 'DATA WIPED  /  PROCEED TO EXTRACTION PAD'
+            ? isBlueprint
+              ? 'BLUEPRINT SECURED (+BONUS)  /  PROCEED TO EXTRACTION PAD'
+              : 'DATA WIPED  /  PROCEED TO EXTRACTION PAD'
             : this.vipPhase === 'breakout' || this.vipPhase === 'evac_hold'
-              ? 'VIRUS UPLOADED  /  INTERCEPT DR. KESTREL'
-              : 'VIRUS UPLOADED  /  ELIMINATE DR. KESTREL'
+              ? isBlueprint
+                ? `BLUEPRINT STOLEN (+BONUS)  /  INTERCEPT ${hvtName}`
+                : `VIRUS UPLOADED  /  INTERCEPT ${hvtName}`
+              : isBlueprint
+                ? `BLUEPRINT STOLEN (+BONUS)  /  ELIMINATE ${hvtName}`
+                : `VIRUS UPLOADED  /  ELIMINATE ${hvtName}`
         }
         sector.setMainframeState?.(this.uploadState, this.uploadProgress)
       } else if (this.uploadState === 'uploading') {
         this.uploadState = 'paused'
         sector.setMainframeState?.('paused', this.uploadProgress)
-        res.banner = 'UPLINK SIGNAL PAUSED  /  RETURN TO LAB'
+        res.banner = isBlueprint
+          ? 'DOWNLOAD PAUSED  /  RETURN TO BLUEPRINT VAULT'
+          : 'UPLINK SIGNAL PAUSED  /  RETURN TO LAB'
       }
     }
 
@@ -640,14 +705,16 @@ export class MissionController {
             res.vipBreakout = true
             res.banner =
               breakoutReason === 'glass'
-                ? `SUITE COMPROMISED  /  DR. KESTREL BREAKING FOR ${this.vipEvacLabel}`
+                ? `SUITE COMPROMISED  /  ${hvtName} BREAKING FOR ${this.vipEvacLabel}`
                 : breakoutReason === 'bodyguard'
                   ? `VIP DETAIL BROKEN  /  EXTRACTING TO ${this.vipEvacLabel}`
                   : breakoutReason === 'mainframe'
-                    ? `MAINFRAME BREACHED  /  DR. KESTREL BREAKING FOR ${this.vipEvacLabel}`
+                    ? isBlueprint
+                      ? `VAULT BREACHED  /  ${hvtName} BREAKING FOR ${this.vipEvacLabel}`
+                      : `MAINFRAME BREACHED  /  ${hvtName} BREAKING FOR ${this.vipEvacLabel}`
                     : breakoutReason === 'casualties'
-                      ? `PERIMETER COLLAPSING  /  DR. KESTREL EVACUATING TO ${this.vipEvacLabel}`
-                      : `STAIRWELL BREACHED  /  DR. KESTREL BREAKING FOR ${this.vipEvacLabel}`
+                      ? `PERIMETER COLLAPSING  /  ${hvtName} EVACUATING TO ${this.vipEvacLabel}`
+                      : `STAIRWELL BREACHED  /  ${hvtName} BREAKING FOR ${this.vipEvacLabel}`
           }
         } else if (this.vipPhase === 'patrol' && layout) {
           // Even from stealth, shattering the Director's panoramic window immediately triggers alarm + breakout!
@@ -660,7 +727,7 @@ export class MissionController {
           if (glassBroken && this.triggerVipBreakout('glass', bots, sector, playerEye)) {
             res.alarmTriggered = true
             res.vipBreakout = true
-            res.banner = `SUITE GLASS SHATTERED  /  DR. KESTREL BREAKING FOR ${this.vipEvacLabel}`
+            res.banner = `SUITE GLASS SHATTERED  /  ${hvtName} BREAKING FOR ${this.vipEvacLabel}`
           }
         }
 
@@ -709,7 +776,7 @@ export class MissionController {
                 this.failReason = 'hvt_escaped'
                 sector.setVipEvacVisual?.(false)
                 res.vipEscaped = true
-                res.banner = `CONTRACT FAILED  /  DR. KESTREL ESCAPED VIA ${this.vipEvacLabel}`
+                res.banner = `CONTRACT FAILED  /  ${hvtName} ESCAPED VIA ${this.vipEvacLabel}`
               }
             }
           }
