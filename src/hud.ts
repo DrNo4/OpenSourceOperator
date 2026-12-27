@@ -1,11 +1,14 @@
 import { V } from './art'
 import { archetypes, type ArchetypeId } from './archetypes'
-import { firearmForKit, SABER_KIT, saberMeta, signatureMeta, TOTAL_KITS } from './weapons'
+import { firearmForKit, saberMeta, WEAPON_GROUPS, weaponById, weaponForKit } from './weapons'
 import {
   CORPSE_DURATION_STEPS,
   corpseDurationStepIndex,
   defaults,
   formatCorpseDuration,
+  formatRespawnTime,
+  RESPAWN_TIME_STEPS,
+  respawnTimeStepIndex,
   type Sandbox,
   type VitalOverlayMode,
 } from './sandbox'
@@ -45,12 +48,12 @@ const selectEl = (id: string) => el<HTMLSelectElement>(id)
 const checks = ['hostile', 'respawn', 'god', 'hints'] as const
 const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 
-const sigIcons = {
-  blade: '#blade',
-  katana: '#blade',
-  breacher: '#fist',
-  arc: '#fire',
-} as const
+type WeaponSlotDom = {
+  root: HTMLDivElement
+  svg: SVGSVGElement
+  use: SVGUseElement
+  pips: HTMLElement[]
+}
 
 const _mPos = new V()
 const _mDir = new V()
@@ -90,7 +93,7 @@ export class Hud {
   private bucket = NaN
   private kit = -1
   private archId: ArchetypeId | '' = ''
-  private slots = document.querySelectorAll('#kits .slot')
+  private weaponSlots: WeaponSlotDom[] = []
   private markerCache = new WeakMap<HTMLDivElement, MarkerCache>()
 
   // Cached HUD DOM nodes
@@ -124,7 +127,8 @@ export class Hud {
   private reticleEl = el('reticle')
   private messageEl = el('message')
   private helpEl = el('help')
-  private sigIconEl = el('sigIcon')
+  private kitsEl = el('kits')
+  private stackBarEl = el('stackBar')
   private gunNameEl = el('gunName')
   private ammoEl = el('ammo')
   private ammoValEl = el('ammo').firstElementChild as HTMLElement
@@ -182,6 +186,43 @@ export class Hud {
     resize: () => void,
   ) {
     const s = g.settings
+    const svgNs = 'http://www.w3.org/2000/svg'
+    const rushSlot = el('rush')
+    for (let i = 0; i < WEAPON_GROUPS.length; i++) {
+      const group = WEAPON_GROUPS[i]
+      const initial = weaponById(group.weapons[0])
+      const slotEl = document.createElement('div')
+      slotEl.className = 'slot weaponSlot'
+      slotEl.id = `slot-${group.id}`
+      slotEl.dataset.slot = String(i)
+
+      const num = document.createElement('span')
+      num.textContent = String(group.key)
+      slotEl.append(num)
+
+      const svg = document.createElementNS(svgNs, 'svg')
+      if (initial.wideIcon) svg.classList.add('wide')
+      const use = document.createElementNS(svgNs, 'use')
+      use.setAttribute('href', initial.icon)
+      svg.append(use)
+      slotEl.append(svg)
+
+      const pips: HTMLElement[] = []
+      if (group.weapons.length > 1) {
+        const pipsWrap = document.createElement('div')
+        pipsWrap.className = 'pips'
+        for (let k = 0; k < group.weapons.length; k++) {
+          const pip = document.createElement('i')
+          if (k === 0) pip.className = 'on'
+          pipsWrap.append(pip)
+          pips.push(pip)
+        }
+        slotEl.append(pipsWrap)
+      }
+
+      this.kitsEl.insertBefore(slotEl, rushSlot)
+      this.weaponSlots.push({ root: slotEl, svg, use, pips })
+    }
     for (const part of diagramParts) {
       const node = document.querySelector<SVGElement>(`#bodyDiagram [data-part="${part}"]`)
       if (node) this.diagramEls.set(part, node)
@@ -216,10 +257,22 @@ export class Hud {
         text(id + 'Out', formatControl(id, s[id]))
       }
     }
+    const respawnTimeInput = input('respawnTime')
+    respawnTimeInput.min = '0'
+    respawnTimeInput.max = String(RESPAWN_TIME_STEPS.length - 1)
+    respawnTimeInput.step = '1'
+    respawnTimeInput.oninput = () => {
+      const idx = Math.max(0, Math.min(RESPAWN_TIME_STEPS.length - 1, Math.round(+respawnTimeInput.value)))
+      s.respawnTime = RESPAWN_TIME_STEPS[idx]
+      text('respawnTimeOut', formatRespawnTime(s.respawnTime))
+    }
     for (const id of checks) {
       input(id).onchange = () => {
         if (id === 'hostile') g.toggleHostile(input(id).checked)
-        else s[id] = input(id).checked
+        else {
+          s[id] = input(id).checked
+          if (id === 'respawn') el('respawnTimeRow').classList.toggle('muted', !s.respawn)
+        }
       }
     }
     this.combatToggleEl.onclick = () => {
@@ -281,6 +334,9 @@ export class Hud {
         id === 'corpseDuration' ? String(corpseDurationStepIndex(s.corpseDuration)) : String(s[id])
       text(id + 'Out', formatControl(id, s[id]))
     }
+    input('respawnTime').value = String(respawnTimeStepIndex(s.respawnTime))
+    text('respawnTimeOut', formatRespawnTime(s.respawnTime))
+    el('respawnTimeRow').classList.toggle('muted', !s.respawn)
     for (const id of checks) input(id).checked = s[id]
     selectEl('quality').value = String(s.quality)
     input('tint').value = s.tint
@@ -434,9 +490,37 @@ export class Hud {
   private refreshWeaponReadout() {
     const g = this.g
     this.kit = g.kit
-    const sig = g.archetype.signature
-    for (let i = 0; i < TOTAL_KITS; i++) this.slots[i].classList.toggle('chosen', i === g.kit)
-    this.sigIconEl.setAttribute('href', sigIcons[sig])
+    const meta = weaponForKit(g.kit)
+
+    for (let i = 0; i < WEAPON_GROUPS.length; i++) {
+      const group = WEAPON_GROUPS[i]
+      const dom = this.weaponSlots[i]
+      const activeIdx = g.slotSelection[i] ?? 0
+      const slotMeta = weaponById(group.weapons[activeIdx] ?? group.weapons[0])
+      const chosen = i === meta.slot
+      dom.root.classList.toggle('chosen', chosen)
+      dom.root.style.setProperty('--slot-accent', slotMeta.accentColor)
+      dom.svg.classList.toggle('wide', !!slotMeta.wideIcon)
+      if (dom.use.getAttribute('href') !== slotMeta.icon) dom.use.setAttribute('href', slotMeta.icon)
+      for (let k = 0; k < dom.pips.length; k++) {
+        dom.pips[k].classList.toggle('on', k === activeIdx)
+      }
+    }
+
+    const activeGroup = WEAPON_GROUPS[meta.slot]
+    if (activeGroup && activeGroup.weapons.length > 1) {
+      this.stackBarEl.hidden = false
+      this.stackBarEl.style.setProperty('--slot-accent', meta.accentColor)
+      const items = activeGroup.weapons
+        .map((id) => {
+          const item = weaponById(id)
+          return `<span${id === meta.id ? ' class="active"' : ''}>${item.shortName}</span>`
+        })
+        .join('<em>·</em>')
+      this.stackBarEl.innerHTML = `<kbd>${activeGroup.key}</kbd>${items}`
+    } else {
+      this.stackBarEl.hidden = true
+    }
 
     const gun = firearmForKit(g.kit)
     if (gun) {
@@ -444,28 +528,19 @@ export class Hud {
       this.ammoEl.innerHTML = '<strong></strong><span>/</span><b>∞</b>'
       this.magEl.style.setProperty('--pips', String(Math.min(gun.magSize, 20)))
       if (this.caliberTagEl.textContent !== gun.tagline) this.caliberTagEl.textContent = gun.tagline
-    } else if (g.kit === SABER_KIT) {
+    } else if (meta.id === 'saber') {
       this.gunNameEl.innerHTML = `${saberMeta.code} <span>/</span> ${saberMeta.role}`
       this.ammoEl.innerHTML = '<strong>∞</strong>'
       this.magEl.style.setProperty('--pips', '1')
       if (this.caliberTagEl.textContent !== saberMeta.tagline)
         this.caliberTagEl.textContent = saberMeta.tagline
     } else {
-      const meta = signatureMeta[sig]
       this.gunNameEl.innerHTML = `${meta.code} <span>/</span> ${meta.role}`
       this.ammoEl.innerHTML = meta.usesEnergy
         ? '<strong></strong><span>/</span><b>100</b>'
         : '<strong>∞</strong>'
       this.magEl.style.setProperty('--pips', meta.usesEnergy ? '10' : '1')
-      const sigLabel =
-        sig === 'katana'
-          ? 'RAZOR CLEAVE · DEFLECTS ROUNDS'
-          : sig === 'breacher'
-            ? 'KINETIC RAM · SEISMIC SLAM'
-            : sig === 'arc'
-              ? 'BIO-ARC BOLT · NOVA BLAST'
-              : 'MONOBLADE · GUARD & RUSH'
-      if (this.caliberTagEl.textContent !== sigLabel) this.caliberTagEl.textContent = sigLabel
+      if (this.caliberTagEl.textContent !== meta.tagline) this.caliberTagEl.textContent = meta.tagline
     }
     this.ammoValEl = this.ammoEl.firstElementChild as HTMLElement
     this.lastAmmoText = ''
@@ -584,8 +659,8 @@ export class Hud {
       document.documentElement.style.setProperty('--arch', arch.accentHex)
       this.btVigEl.style.background = `radial-gradient(ellipse 68% 72% at 50% 50%, transparent 46%, ${arch.btTint} 100%)`
       this.lastBtShadow = ''
-      this.refreshWeaponReadout()
-    } else if (this.kit !== g.kit) {
+    }
+    if (this.kit !== g.kit) {
       this.refreshWeaponReadout()
     }
 
@@ -732,12 +807,13 @@ export class Hud {
       this.lastReticleHidden = reticleHidden
       this.reticleEl.hidden = reticleHidden
     }
+    const wId = g.weaponId
     const rawSpread =
-      g.kit === 2
+      wId === 'sg12'
         ? 12 + g.kick * 8
-        : g.kit === 4
+        : wId === 'm90'
           ? g.kick * 4 + g.motion * 1.5
-          : g.kit === 7
+          : wId === 'p42'
             ? g.kick * 4.5 + g.motion * 1.8
             : g.kick * 7 + g.motion * 3
     const spread = `${Math.round(rawSpread * 20) / 20}px`
@@ -754,7 +830,7 @@ export class Hud {
           : g.reload > 0
             ? 'Reloading'
             : g.guarding
-              ? g.kit === SABER_KIT
+              ? wId === 'saber'
                 ? 'Saber Guard · Deflect'
                 : 'Guarding'
               : g.bulletTime
@@ -769,7 +845,7 @@ export class Hud {
     }
 
     const gun = firearmForKit(g.kit)
-    const sigMeta = signatureMeta[arch.signature]
+    const meta = weaponForKit(g.kit)
     if (gun) {
       const ammoStr = String(g.mags[g.kit])
       if (ammoStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = ammoStr
@@ -778,7 +854,7 @@ export class Hud {
         this.lastMagBarStyle = magStyle
         this.magBar.setAttribute('style', magStyle)
       }
-    } else if (g.kit === SABER_KIT) {
+    } else if (wId === 'saber') {
       const glowPx = Math.round(6 + g.saberFlare * 10 + (g.guarding ? 6 : 0))
       const barCol = g.saberFlare > 0.55 ? '#b4ffff' : saberMeta.barColor
       const magStyle = `width:${Math.round(Math.max(4, g.saberDeploy * 100))}%;background:${barCol};box-shadow:0 0 ${glowPx}px ${barCol}`
@@ -786,16 +862,16 @@ export class Hud {
         this.lastMagBarStyle = magStyle
         this.magBar.setAttribute('style', magStyle)
       }
-    } else if (sigMeta.usesEnergy) {
+    } else if (meta.usesEnergy) {
       const manaStr = String(Math.floor(g.mana))
       if (manaStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = manaStr
-      const magStyle = `width:${g.mana}%;background:${arch.signature === 'breacher' ? '#ffb020' : 'var(--ice)'}`
+      const magStyle = `width:${g.mana}%;background:${meta.barColor}`
       if (magStyle !== this.lastMagBarStyle) {
         this.lastMagBarStyle = magStyle
         this.magBar.setAttribute('style', magStyle)
       }
     } else {
-      const magStyle = `width:100%;background:${arch.signature === 'katana' ? '#ff384c' : 'var(--ice)'}`
+      const magStyle = `width:100%;background:${meta.barColor}`
       if (magStyle !== this.lastMagBarStyle) {
         this.lastMagBarStyle = magStyle
         this.magBar.setAttribute('style', magStyle)

@@ -1,7 +1,7 @@
 import type { Vec } from './art'
-import type { ArchetypeId, SignatureKit } from './archetypes'
+import type { ArchetypeId } from './archetypes'
 import type { RadioEvent } from './ai'
-import type { FirearmId } from './weapons'
+import type { FirearmId, WeaponId } from './weapons'
 import {
   buildDesertAmbienceBuffer,
   buildDesertRangeIR,
@@ -1698,28 +1698,28 @@ export class AudioFX {
   }
 
   /** Weapon-specific draw/equip handling foley */
-  weaponDraw(kit: number, signature: SignatureKit = 'blade') {
+  weaponDraw(weapon: WeaponId) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    if (kit === 6) {
+    if (weapon === 'saber') {
       this.saberIgnite()
       return
     }
     const sr = this.ctx.sampleRate
     const key =
-      kit === 0
+      weapon === 'vx07'
         ? 'rifle'
-        : kit === 1
+        : weapon === 'k50'
           ? 'heavy'
-          : kit === 2
+          : weapon === 'sg12'
             ? 'shotgun'
-            : kit === 4
+            : weapon === 'm90'
               ? 'railgun'
-              : kit === 5
+              : weapon === 'x4'
                 ? 'phaser'
-                : kit === 7
+                : weapon === 'p42'
                   ? 'pistol'
-                  : signature
-    const gain = key === 'katana' || key === 'blade' ? 0.42 : key === 'heavy' ? 0.4 : 0.34
+                  : weapon
+    const gain = key === 'katana' ? 0.42 : key === 'heavy' ? 0.4 : 0.34
     const buf = this.bank.get(`draw:${key}`, () => synthWeaponDraw(sr, key))
     this.playBuffer(buf, {
       gain,

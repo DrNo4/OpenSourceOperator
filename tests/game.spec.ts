@@ -47,9 +47,12 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await expect(page.locator('#combatToggle')).toHaveClass(/passive/)
   await expect(page.locator('#combatLabel')).toHaveText('PASSIVE')
 
-  // Walk forward closer to the left Rifleman & drop him with K-50 in Bullet Time to capture live ragdoll + gore!
-  await page.keyboard.press('2')
+  // Slot 1 stack (Rifles): VX-07 -> tap 1 -> K-50 Kodiak; walk forward & drop Rifleman in Bullet Time!
+  await expect(page.locator('#stackBar')).toBeVisible()
+  await expect(page.locator('#stackBar .active')).toHaveText('VX-07')
+  await page.keyboard.press('1')
   await expect(page.locator('#gunName')).toContainText('K-50')
+  await expect(page.locator('#stackBar .active')).toHaveText('K-50')
   await page.keyboard.down('KeyW')
   await page.waitForTimeout(850)
   await page.keyboard.up('KeyW')
@@ -74,45 +77,11 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await page.waitForTimeout(195)
   await page.keyboard.up('ArrowRight')
 
-  // Slot 3: SG-12 Shredder 12-Gauge Shotgun
-  await page.keyboard.press('3')
-  await expect(page.locator('#gunName')).toContainText('SG-12')
-  await snapshot('shotgun')
-
-  // Slot 5: M-90 Railgun (EM Lance)
-  await page.keyboard.press('5')
-  await expect(page.locator('#gunName')).toContainText('M-90 RAILGUN')
-  await expect(page.locator('#ammo strong')).toHaveText('4')
-  await page.mouse.down()
-  await expect(page.locator('#ammo strong')).toHaveText('3')
-  await page.mouse.up()
-  await snapshot('railgun')
-
-  // Slot 6: X-4 Phaser (Thermal Beam)
-  await page.keyboard.press('6')
-  await expect(page.locator('#gunName')).toContainText('X-4 PHASER')
-  await expect(page.locator('#ammo strong')).toHaveText('40')
-  await page.mouse.down()
-  await expect(page.locator('#ammo strong')).not.toHaveText('40')
-  await page.mouse.up()
-  await snapshot('phaser')
-
-  // Slot 7: Solaris Lightsaber (Universal Plasma Blade + Deflection Guard)
-  await page.keyboard.press('7')
-  await expect(page.locator('#gunName')).toContainText('SOLARIS')
-  await expect(page.locator('#ammo strong')).toHaveText('∞')
-  await page.mouse.down({ button: 'right' })
-  await expect(page.locator('#message')).toContainText('Saber Guard')
-  await snapshot('saber-guard')
-  await page.mouse.up({ button: 'right' })
-  await page.mouse.click(683, 384)
-  await page.waitForTimeout(80)
-  await snapshot('saber-slash')
-
-  // Slot 8: P-42 Lancet (4.2mm Experimental HV-AP High-Capacity Pistol)
-  await page.keyboard.press('8')
+  // Slot 2 (Sidearms): P-42 Lancet 60-round HV-AP Pistol (single-weapon group hides #stackBar)
+  await page.keyboard.press('2')
   await expect(page.locator('#gunName')).toContainText('P-42 LANCET')
   await expect(page.locator('#ammo strong')).toHaveText('60')
+  await expect(page.locator('#stackBar')).toBeHidden()
   await snapshot('pistol')
   await page.mouse.down({ button: 'right' })
   await expect(page.locator('#reticle')).toBeHidden()
@@ -125,26 +94,68 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await page.keyboard.press('r')
   await expect(page.locator('#ammo strong')).toHaveText('60', { timeout: 15000 })
 
-  // Slot 4: Signature kit + cycling Super Soldier archetypes (C) + Third-person view (V)
-  await page.keyboard.press('4')
-  await expect(page.locator('#gunName')).toContainText('MONOBLADE')
-  await page.keyboard.press('c')
-  await expect(page.locator('#archName')).toHaveText('JUGGERNAUT')
-  await expect(page.locator('#gunName')).toContainText('SHOCK FIST')
-  await page.keyboard.press('v')
-  await snapshot('third-juggernaut')
+  // Slot 3 (Shotguns): SG-12 Shredder 12-Gauge Shotgun
+  await page.keyboard.press('3')
+  await expect(page.locator('#gunName')).toContainText('SG-12')
+  await expect(page.locator('#stackBar')).toBeHidden()
+  await snapshot('shotgun')
 
-  await page.keyboard.press('c')
-  await expect(page.locator('#archName')).toHaveText('ARC-SOLDIER')
-  await expect(page.locator('#gunName')).toContainText('CONDUIT')
-  await page.keyboard.press('c')
-  await expect(page.locator('#archName')).toHaveText('REAPER')
+  // Slot 4 stack (Melee): Solaris Lightsaber -> Phantom Katana -> Titan Shock Fist
+  await page.keyboard.press('4')
+  await expect(page.locator('#gunName')).toContainText('SOLARIS')
+  await expect(page.locator('#ammo strong')).toHaveText('∞')
+  await expect(page.locator('#stackBar')).toBeVisible()
+  await expect(page.locator('#stackBar .active')).toHaveText('SOLARIS')
+  await page.mouse.down({ button: 'right' })
+  await expect(page.locator('#message')).toContainText('Saber Guard')
+  await snapshot('saber-guard')
+  await page.mouse.up({ button: 'right' })
+  await page.mouse.click(683, 384)
+  await page.waitForTimeout(80)
+  await snapshot('saber-slash')
+
+  await page.keyboard.press('4')
   await expect(page.locator('#gunName')).toContainText('KATANA')
+  await expect(page.locator('#stackBar .active')).toHaveText('KATANA')
   await page.keyboard.press('q')
   await expect(page.locator('#rush i')).not.toHaveAttribute('style', 'width:100%')
-  await snapshot('third-reaper')
 
-  // Esc Menu: verify Super Soldier tuning controls, multi-minute & Always corpse duration steps, class select, add bot, reset
+  await page.keyboard.press('4')
+  await expect(page.locator('#gunName')).toContainText('SHOCK FIST')
+  await expect(page.locator('#stackBar .active')).toHaveText('TITAN FIST')
+  await page.keyboard.press('v')
+  await snapshot('third-melee')
+
+  // Slot 5 stack (Exotic): M-90 Railgun -> X-4 Phaser -> Arc Conduit
+  await page.keyboard.press('5')
+  await expect(page.locator('#gunName')).toContainText('M-90 RAILGUN')
+  await expect(page.locator('#ammo strong')).toHaveText('4')
+  await expect(page.locator('#stackBar .active')).toHaveText('M-90 RAIL')
+  await page.mouse.down()
+  await expect(page.locator('#ammo strong')).toHaveText('3')
+  await page.mouse.up()
+  await snapshot('railgun')
+
+  await page.keyboard.press('5')
+  await expect(page.locator('#gunName')).toContainText('X-4 PHASER')
+  await expect(page.locator('#ammo strong')).toHaveText('40')
+  await expect(page.locator('#stackBar .active')).toHaveText('X-4 PHASER')
+  await page.mouse.down()
+  await expect(page.locator('#ammo strong')).not.toHaveText('40')
+  await page.mouse.up()
+  await snapshot('phaser')
+
+  await page.keyboard.press('5')
+  await expect(page.locator('#gunName')).toContainText('CONDUIT')
+  await expect(page.locator('#stackBar .active')).toHaveText('ARC CONDUIT')
+  await snapshot('third-arc-conduit')
+
+  // C key is freed up and does NOT switch Super Soldier class or active weapon
+  await page.keyboard.press('c')
+  await expect(page.locator('#archName')).toHaveText('VANGUARD')
+  await expect(page.locator('#gunName')).toContainText('CONDUIT')
+
+  // Esc Menu: verify tuning controls, Corpse duration steps, Respawn time steps, class select, add bot, reset
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
   await expect(page.locator('#bulletTimeScale')).toBeVisible()
@@ -164,8 +175,26 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
     await page.locator('#corpseDuration').dispatchEvent('input')
     await expect(page.locator('#corpseDurationOut')).toHaveText(label)
   }
+  await expect(page.locator('#respawnTime')).toBeVisible()
+  await expect(page.locator('#respawnTimeOut')).toHaveText('7.5s')
+  for (const [stepIdx, label] of [
+    ['0', '0.5s'],
+    ['2', '2s'],
+    ['5', '7.5s'],
+    ['7', '15s'],
+    ['10', '1 min'],
+  ] as const) {
+    await page.locator('#respawnTime').fill(stepIdx)
+    await page.locator('#respawnTime').dispatchEvent('input')
+    await expect(page.locator('#respawnTimeOut')).toHaveText(label)
+  }
+  await page.locator('#respawn').uncheck()
+  await expect(page.locator('#respawnTimeRow')).toHaveClass(/muted/)
   await page.locator('#defaults').click()
   await expect(page.locator('#corpseDurationOut')).toHaveText('5 min')
+  await expect(page.locator('#respawnTimeOut')).toHaveText('7.5s')
+  await expect(page.locator('#respawnTimeRow')).not.toHaveClass(/muted/)
+  await page.locator('#archetype').selectOption('reaper')
   await page.locator('#archetype').selectOption('vanguard')
   await page.locator('#squad').selectOption('heavy')
   await page.locator('#squad').selectOption('mixed')
@@ -209,27 +238,28 @@ test('lifecycle & HUD hardening: composited markers across resize, paused qualit
   )
   expect(resizedTransform).not.toBe(initialTransform)
 
-  // Enter gameplay, switch weapons & archetypes (including Slots 5-7 + wheel wrap), and verify cached #ammo strong stays bound
+  // Enter gameplay, switch stacked weapon groups (Slots 1-5 + wheel wrap), and verify cached #ammo strong stays bound
   await page.mouse.click(480, 270)
-  await page.keyboard.press('2')
+  await page.keyboard.press('1') // VX-07 -> K-50
   await expect(page.locator('#ammo strong')).toHaveText('8')
   await page.mouse.down()
   await expect(page.locator('#ammo strong')).toHaveText('7')
   await page.mouse.up()
-  await page.keyboard.press('5')
-  await expect(page.locator('#ammo strong')).toHaveText('4')
-  await page.keyboard.press('6')
-  await expect(page.locator('#ammo strong')).toHaveText('40')
-  await page.keyboard.press('7')
-  await expect(page.locator('#ammo strong')).toHaveText('∞')
-  await page.keyboard.press('8')
+  await page.keyboard.press('2') // P-42 Lancet
   await expect(page.locator('#gunName')).toContainText('P-42 LANCET')
   await expect(page.locator('#ammo strong')).toHaveText('60')
-  await page.mouse.wheel(0, 120)
+  await page.keyboard.press('4') // Solaris Lightsaber
+  await expect(page.locator('#ammo strong')).toHaveText('∞')
+  await page.keyboard.press('4') // Phantom Katana
+  await expect(page.locator('#gunName')).toContainText('KATANA')
+  await page.keyboard.press('5') // M-90 Railgun
+  await expect(page.locator('#ammo strong')).toHaveText('4')
+  await page.keyboard.press('5') // X-4 Phaser
+  await expect(page.locator('#ammo strong')).toHaveText('40')
+  await page.keyboard.press('5') // Arc Conduit (last weapon in WEAPON_ORDER)
+  await expect(page.locator('#gunName')).toContainText('CONDUIT')
+  await page.mouse.wheel(0, 120) // Wraps cleanly back to VX-07
   await expect(page.locator('#gunName')).toContainText('VX-07')
-  await page.keyboard.press('4')
-  await page.keyboard.press('c')
-  await page.keyboard.press('1')
   await expect(page.locator('#ammo strong')).toHaveText('30')
 
   // Pause, change render scale & restore defaults while paused, then verify canvas dimensions & clean resume
