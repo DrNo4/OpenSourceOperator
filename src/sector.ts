@@ -43,19 +43,38 @@ export type VipChokePoint = {
   x: number
   y: number
   z: number
-  side: 'east' | 'west' | 'center'
+  side: 'east' | 'west' | 'center' | 'landing'
+}
+
+export type VipEvacZone = {
+  id: string
+  label: string
+  pos: Vec
+}
+
+export type VipUpperRoute = {
+  side: 'west' | 'east'
+  waypoints: readonly [x: number, y: number, z: number][]
+}
+
+export type VipLowerRoute = {
+  evacIdx: number
+  waypoints: readonly [x: number, y: number, z: number][]
 }
 
 export type VipTacticalLayout = {
   deckMinY: number
   deckMaxZ: number
+  stairAlertMinY: number
+  stairAlertMaxZ: number
   suiteGlassMinY: number
   suiteGlassMaxZ: number
   bunkerSpots: readonly VipBunkerSpot[]
   chokePoints: readonly VipChokePoint[]
   overwatchSpots: readonly [x: number, y: number, z: number][]
-  upperRoutes: readonly (readonly [x: number, y: number, z: number][])[]
-  lowerRoutes: readonly (readonly [x: number, y: number, z: number][])[]
+  evacZones: readonly VipEvacZone[]
+  upperRoutes: readonly VipUpperRoute[]
+  lowerRoutes: readonly VipLowerRoute[]
 }
 
 export type SectorInstance = {
@@ -86,7 +105,7 @@ export type SectorInstance = {
   setAlarmVisual?: (active: boolean) => void
   setMainframeState?: (state: MainframeVisualState, progress: number) => void
   setExfilActive?: (active: boolean) => void
-  setVipEvacVisual?: (active: boolean) => void
+  setVipEvacVisual?: (active: boolean, evacIdx?: number) => void
   dispose: () => void
 }
 

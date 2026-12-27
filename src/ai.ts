@@ -236,13 +236,15 @@ export type BotAI = {
   isHvt: boolean
   zone: 'exterior' | 'courtyard' | 'lab' | 'command'
   // VIP protection, escort & dynamic evacuation state
-  escortSlot: number // -1 = none, 0 = lead bodyguard / rear-guard screen, 1 = point-man escort, 2 = outer screen
+  escortSlot: number // -1 = none, 0 = lead rear-guard, 1 = point-man/west guard, 2 = frag/flank denial, 3 = close medic shield
   vipGoal: Vec
   vipGoalLow: boolean
   vipRouteId: number
   vipLowerRouteId: number
   vipWaypointIdx: number
   vipRelocateTimer: number
+  vipDashTimer: number
+  vipDashCooldown: number
   extracted: boolean
 }
 
@@ -321,6 +323,8 @@ export function createBotAI(role: SoldierRole, phase: number): BotAI {
     vipLowerRouteId: -1,
     vipWaypointIdx: 0,
     vipRelocateTimer: 0,
+    vipDashTimer: 0,
+    vipDashCooldown: 0,
     extracted: false,
   }
 }
@@ -395,6 +399,8 @@ export function resetBotAI(ai: BotAI, role: SoldierRole, phase: number) {
   ai.vipLowerRouteId = -1
   ai.vipWaypointIdx = 0
   ai.vipRelocateTimer = 0
+  ai.vipDashTimer = 0
+  ai.vipDashCooldown = 0
   ai.extracted = false
 }
 
@@ -1142,9 +1148,9 @@ export class SquadCoordinator {
         }
       }
 
-      // Dynamically pick Close-Protection Detail (2 escorts in bunker, up to 3 during breakout/evac holdout)
-      const desiredEscorts = hvtCtx.phase === 'bunker' ? 2 : 3
-      const maxPullDist = hvtCtx.phase === 'bunker' ? 19 : hvtCtx.phase === 'evac_hold' ? 42 : 28
+      // Dynamically pick 4-man Close-Protection Detail (all 4 Command protectors + backfill during breakout/evac)
+      const desiredEscorts = 4
+      const maxPullDist = hvtCtx.phase === 'bunker' ? 20 : hvtCtx.phase === 'evac_hold' ? 46 : 32
       const escortCandidates: { member: SquadMemberView; score: number }[] = []
       for (const m of members) {
         if (!m.alive || m === hvtMember || m.ai.squadOrder !== 'none') continue
@@ -1155,26 +1161,69 @@ export class SquadCoordinator {
         if (!inCmd && dHvt > maxPullDist) continue
         // During bunker phase, don't yank a ground guard who is actively in CQB face-to-face with the player
         if (hvtCtx.phase === 'bunker' && !inCmd && m.pos.distanceTo(playerPos) < 9.0) continue
-        // Role suitability: Command guards first, then Heavy > Medic > Rifleman > Grenadier > Recon
+        // Role suitability: Command Deck detail first, then Heavy > Grenadier > Medic > Rifleman > Recon
         const roleBonus =
           m.role === 'heavy'
             ? -12
-            : m.role === 'medic'
-              ? -8
-              : m.role === 'rifleman'
-                ? -5
-                : m.role === 'grenadier'
-                  ? -3.5
-                  : -1
-        const zoneBonus = inCmd ? -18 : m.ai.zone === 'lab' ? -4 : 0
+            : m.role === 'grenadier'
+              ? -9.5
+              : m.role === 'medic'
+                ? -8.5
+                : m.role === 'rifleman'
+                  ? -5
+                  : -1.5
+        const zoneBonus = inCmd ? -22 : m.ai.zone === 'lab' ? -4 : 0
         escortCandidates.push({ member: m, score: dHvt + roleBonus + zoneBonus })
       }
       escortCandidates.sort((a, b) => a.score - b.score)
-      const escortCount = Math.min(desiredEscorts, escortCandidates.length)
-      for (let e = 0; e < escortCount; e++) {
-        const em = escortCandidates[e].member
+      const selected = escortCandidates
+        .slice(0, Math.min(desiredEscorts, escortCandidates.length))
+        .map((c) => c.member)
+
+      // Assign specialist escort slots cleanly so each class plays to its strengths:
+      // slot 0 = Rear-Guard Anchor (Heavy), slot 1 = Point-Man / West Guard (2nd Heavy/Rifleman),
+      // slot 2 = Stair/Choke Frag Denial (Grenadier), slot 3 = Close Medic Shield (Medic)
+      const slotTaken = new Set<number>()
+      const memberAssigned = new Set<SquadMemberView>()
+      const assignRoleSlot = (role: SoldierRole, slot: number) => {
+        if (slotTaken.has(slot)) return
+        const pick = selected.find((m) => !memberAssigned.has(m) && m.role === role)
+        if (pick) {
+          pick.ai.squadOrder = 'escort'
+          pick.ai.escortSlot = slot
+          slotTaken.add(slot)
+          memberAssigned.add(pick)
+          this.assignedAngles.push(Math.atan2(pick.pos.x - playerPos.x, pick.pos.z - playerPos.z))
+        }
+      }
+      assignRoleSlot('grenadier', 2)
+      assignRoleSlot('medic', 3)
+      // Prefer east-most Heavy for slot 0 (East/Rear-Guard) and west-most Heavy for slot 1 (West/Point-Man)
+      const heavies = selected.filter((m) => !memberAssigned.has(m) && m.role === 'heavy')
+      if (heavies.length >= 2) {
+        heavies.sort((a, b) => b.pos.x - a.pos.x)
+        heavies[0].ai.squadOrder = 'escort'
+        heavies[0].ai.escortSlot = 0
+        slotTaken.add(0)
+        memberAssigned.add(heavies[0])
+        this.assignedAngles.push(Math.atan2(heavies[0].pos.x - playerPos.x, heavies[0].pos.z - playerPos.z))
+        heavies[1].ai.squadOrder = 'escort'
+        heavies[1].ai.escortSlot = 1
+        slotTaken.add(1)
+        memberAssigned.add(heavies[1])
+        this.assignedAngles.push(Math.atan2(heavies[1].pos.x - playerPos.x, heavies[1].pos.z - playerPos.z))
+      } else if (heavies.length === 1) {
+        assignRoleSlot('heavy', 0)
+      }
+      // Fill remaining unassigned escorts into open slots 0..3
+      for (const em of selected) {
+        if (memberAssigned.has(em)) continue
+        let openSlot = 0
+        while (slotTaken.has(openSlot)) openSlot++
         em.ai.squadOrder = 'escort'
-        em.ai.escortSlot = e
+        em.ai.escortSlot = openSlot
+        slotTaken.add(openSlot)
+        memberAssigned.add(em)
         this.assignedAngles.push(Math.atan2(em.pos.x - playerPos.x, em.pos.z - playerPos.z))
       }
     }

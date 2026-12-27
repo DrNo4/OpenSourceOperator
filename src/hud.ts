@@ -909,11 +909,11 @@ export class Hud {
     const hvtLabel = m.hvtEliminated
       ? 'Lead Director Eliminated (Dr. Kestrel)'
       : m.vipPhase === 'escaped'
-        ? 'FAILED — Dr. Kestrel Escaped'
+        ? `FAILED — Dr. Kestrel Escaped (${m.vipEvacLabel})`
         : m.vipPhase === 'evac_hold'
-          ? `HVT Extracting at Helipad (${Math.ceil(m.vipEvacTimeRemaining)}s)`
+          ? `HVT Extracting at ${m.vipEvacLabel} (${Math.ceil(m.vipEvacTimeRemaining)}s)`
           : m.vipPhase === 'breakout'
-            ? 'Intercept Dr. Kestrel — Breaking for Helipad'
+            ? `Intercept Dr. Kestrel — Breaking for ${m.vipEvacLabel}`
             : m.vipPhase === 'bunker'
               ? 'Dr. Kestrel Bunkered (Command Suite)'
               : 'Eliminate Lead Director (Dr. Kestrel)'
@@ -964,9 +964,9 @@ export class Hud {
     if (hvtBot) {
       const wpLabel =
         m.vipPhase === 'evac_hold'
-          ? `HVT · EVAC ${Math.ceil(m.vipEvacTimeRemaining)}s`
+          ? `HVT · ${m.vipEvacLabel} ${Math.ceil(m.vipEvacTimeRemaining)}s`
           : m.vipPhase === 'breakout'
-            ? 'HVT · BREAKOUT'
+            ? `HVT → ${m.vipEvacLabel}`
             : m.vipPhase === 'bunker'
               ? 'HVT · BUNKERED'
               : 'HVT · DIRECTOR'

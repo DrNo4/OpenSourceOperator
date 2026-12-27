@@ -6,13 +6,16 @@ import type { SoldierRole } from './soldier'
 export type MissionAlertLevel = 'stealth' | 'suspicious' | 'alarm'
 export type MissionRating = 'GHOST' | 'SURGICAL' | 'ASSAULT'
 export type VipPhase = 'patrol' | 'bunker' | 'breakout' | 'evac_hold' | 'escaped' | 'eliminated'
-export type VipBreakoutReason = 'none' | 'breach' | 'glass' | 'bodyguard' | 'wounded' | 'grenade'
+export type VipBreakoutReason =
+  'none' | 'breach' | 'glass' | 'bodyguard' | 'wounded' | 'grenade' | 'mainframe' | 'casualties'
 export type MissionFailReason = 'none' | 'hvt_escaped'
 
 export const UPLOAD_DURATION_SEC = 12.0
 export const UPLOAD_TETHER_RADIUS = 10.5
 export const VIP_EVAC_DURATION_SEC = 15.0
 export const VIP_EVAC_RADIUS = 4.6
+export const VIP_MAINFRAME_BREAKOUT_PROGRESS = 0.35
+export const VIP_CASUALTY_BREAKOUT_THRESHOLD = 4
 export const REFLEX_SPOT_SEC = 1.6
 export const EXFIL_RADIUS = 3.8
 export const VISION_RANGE = 21.0
@@ -55,6 +58,8 @@ export class MissionController {
   vipPhase: VipPhase = 'patrol'
   vipBreakoutReason: VipBreakoutReason = 'none'
   vipEvacProgress = 0
+  vipEvacZoneIdx = 0
+  vipEvacLabel = 'SW HELIPAD'
   exfilUnlocked = false
   completed = false
   failed = false
@@ -81,6 +86,8 @@ export class MissionController {
     this.vipPhase = 'patrol'
     this.vipBreakoutReason = 'none'
     this.vipEvacProgress = 0
+    this.vipEvacZoneIdx = 0
+    this.vipEvacLabel = 'SW HELIPAD'
     this.exfilUnlocked = false
     this.completed = false
     this.failed = false
@@ -104,6 +111,42 @@ export class MissionController {
 
   get vipEvacTimeRemaining(): number {
     return Math.max(0, (1 - this.vipEvacProgress) * VIP_EVAC_DURATION_SEC)
+  }
+
+  getActiveVipEvacPos(sector: SectorInstance): Vec | undefined {
+    const zones = sector.vipLayout?.evacZones
+    if (zones && zones.length > 0) {
+      return zones[Math.max(0, Math.min(zones.length - 1, this.vipEvacZoneIdx))].pos
+    }
+    return sector.exfilPos
+  }
+
+  setVipEvacZone(idx: number, sector: SectorInstance) {
+    const zones = sector.vipLayout?.evacZones
+    if (!zones || zones.length === 0) return
+    const clamped = Math.max(0, Math.min(zones.length - 1, idx))
+    this.vipEvacZoneIdx = clamped
+    this.vipEvacLabel = zones[clamped].label
+    if (this.vipPhase === 'breakout' || this.vipPhase === 'evac_hold') {
+      sector.setVipEvacVisual?.(true, clamped)
+    }
+  }
+
+  private pickInitialVipEvacZone(sector: SectorInstance, threatPos?: Vec): number {
+    const zones = sector.vipLayout?.evacZones
+    if (!zones || zones.length <= 1 || !threatPos) return 0
+    // Pick the extraction pad farthest from the player's current threat axis!
+    let bestIdx = 0
+    let bestDist = -Infinity
+    for (let i = 0; i < zones.length; i++) {
+      const zPos = zones[i].pos
+      const d = Math.hypot(zPos.x - threatPos.x, zPos.z - threatPos.z)
+      if (d > bestDist) {
+        bestDist = d
+        bestIdx = i
+      }
+    }
+    return bestIdx
   }
 
   private enterVipBunker(): boolean {
@@ -133,8 +176,12 @@ export class MissionController {
     this.evacCueAccum = 0
     this.alertLevel = 'alarm'
     this.detectedByPatrol = true
+    const chosenPad = this.pickInitialVipEvacZone(sector, threatPos)
+    const zones = sector.vipLayout?.evacZones
+    this.vipEvacZoneIdx = chosenPad
+    this.vipEvacLabel = zones?.[chosenPad]?.label ?? 'SW HELIPAD'
     sector.setAlarmVisual?.(true)
-    sector.setVipEvacVisual?.(true)
+    sector.setVipEvacVisual?.(true, chosenPad)
     for (const b of bots) {
       if (!b.alive) continue
       b.ai.alertState = 'alert'
@@ -147,6 +194,8 @@ export class MissionController {
         b.ai.vipRouteId = -1
         b.ai.vipLowerRouteId = -1
         b.ai.vipWaypointIdx = 0
+        b.ai.vipDashTimer = 0.55
+        b.ai.vipDashCooldown = 4.2
         b.ai.coverId = -1
         b.ai.pathTimer = 0
       }
@@ -535,7 +584,8 @@ export class MissionController {
           }
         }
 
-        // Check Stage 2 Breakout triggers: Command Suite glass damaged, upper deck breached, close proximity, or bodyguard lost
+        // Check Stage 2 Proactive Breakout triggers:
+        // suite glass shattered, stairwell/deck breached, mainframe compromise >=35%, heavy garrison casualties, or detail broken!
         if (this.vipPhase === 'bunker' || (this.vipPhase === 'patrol' && this.alertLevel === 'alarm')) {
           let breakoutReason: VipBreakoutReason = 'none'
           if (layout) {
@@ -550,21 +600,38 @@ export class MissionController {
                 break
               }
             }
-            // B) Player breached onto the elevated Command Deck or closed right on the VIP!
+            // B) Player started ascending ANY stairwell or breached onto Command Deck / close to HVT!
             if (
               breakoutReason === 'none' &&
-              ((playerPos.y >= layout.deckMinY && playerPos.z <= layout.deckMaxZ) ||
-                playerPos.distanceTo(hvt.pos) < 10.5)
+              ((playerPos.y >= layout.stairAlertMinY && playerPos.z <= layout.stairAlertMaxZ) ||
+                (playerPos.y >= layout.deckMinY && playerPos.z <= layout.deckMaxZ) ||
+                playerPos.distanceTo(hvt.pos) < 12.5)
             ) {
               breakoutReason = 'breach'
             }
           }
-          // C) Command Heavy bodyguard already down while in bunker
+          // C) Mainframe upload breached deep into countdown -> extract Director before Bio-Lab falls!
+          if (
+            breakoutReason === 'none' &&
+            (this.uploadState === 'uploading' || this.uploadState === 'complete') &&
+            this.uploadProgress >= VIP_MAINFRAME_BREAKOUT_PROGRESS
+          ) {
+            breakoutReason = 'mainframe'
+          }
+          // D) Heavy garrison casualties under alarm -> perimeter collapsing, pull VIP out proactively!
+          if (
+            breakoutReason === 'none' &&
+            this.alertLevel === 'alarm' &&
+            this.guardsEliminated >= VIP_CASUALTY_BREAKOUT_THRESHOLD
+          ) {
+            breakoutReason = 'casualties'
+          }
+          // E) Command protection detail broken
           if (breakoutReason === 'none') {
-            const hasCmdHeavy = bots.some(
-              (b) => b.alive && !b.ai.isHvt && b.ai.zone === 'command' && b.role === 'heavy',
-            )
-            if (!hasCmdHeavy) {
+            const cmdBodyguardsLeft = bots.filter(
+              (b) => b.alive && !b.ai.isHvt && b.ai.zone === 'command' && b.role !== 'marksman',
+            ).length
+            if (cmdBodyguardsLeft <= 1) {
               breakoutReason = 'bodyguard'
             }
           }
@@ -573,10 +640,14 @@ export class MissionController {
             res.vipBreakout = true
             res.banner =
               breakoutReason === 'glass'
-                ? 'SUITE COMPROMISED  /  DR. KESTREL BREAKING FOR EVAC'
+                ? `SUITE COMPROMISED  /  DR. KESTREL BREAKING FOR ${this.vipEvacLabel}`
                 : breakoutReason === 'bodyguard'
-                  ? 'VIP DETAIL BROKEN  /  DR. KESTREL EVACUATING TO HELIPAD'
-                  : 'COMMAND DECK BREACHED  /  INTERCEPT DR. KESTREL'
+                  ? `VIP DETAIL BROKEN  /  EXTRACTING TO ${this.vipEvacLabel}`
+                  : breakoutReason === 'mainframe'
+                    ? `MAINFRAME BREACHED  /  DR. KESTREL BREAKING FOR ${this.vipEvacLabel}`
+                    : breakoutReason === 'casualties'
+                      ? `PERIMETER COLLAPSING  /  DR. KESTREL EVACUATING TO ${this.vipEvacLabel}`
+                      : `STAIRWELL BREACHED  /  DR. KESTREL BREAKING FOR ${this.vipEvacLabel}`
           }
         } else if (this.vipPhase === 'patrol' && layout) {
           // Even from stealth, shattering the Director's panoramic window immediately triggers alarm + breakout!
@@ -589,37 +660,57 @@ export class MissionController {
           if (glassBroken && this.triggerVipBreakout('glass', bots, sector, playerEye)) {
             res.alarmTriggered = true
             res.vipBreakout = true
-            res.banner = 'SUITE GLASS SHATTERED  /  DR. KESTREL BREAKING FOR EVAC'
+            res.banner = `SUITE GLASS SHATTERED  /  DR. KESTREL BREAKING FOR ${this.vipEvacLabel}`
           }
         }
 
-        // Check arrival at Extraction Helipad -> Interruptible Evac Countdown!
-        if (this.vipPhase === 'breakout' && sector.exfilPos) {
-          const hvtPadDist = Math.hypot(hvt.pos.x - sector.exfilPos.x, hvt.pos.z - sector.exfilPos.z)
-          if (hvtPadDist <= VIP_EVAC_RADIUS && hvt.pos.y < 1.8) {
+        // Check arrival at ANY Evacuation Pad -> Interruptible Evac Countdown!
+        if (this.vipPhase === 'breakout') {
+          const zones = layout?.evacZones
+          let arrivedIdx = -1
+          if (zones && zones.length > 0) {
+            for (let z = 0; z < zones.length; z++) {
+              const zp = zones[z].pos
+              if (Math.hypot(hvt.pos.x - zp.x, hvt.pos.z - zp.z) <= VIP_EVAC_RADIUS && hvt.pos.y < 1.8) {
+                arrivedIdx = z
+                break
+              }
+            }
+          } else if (
+            sector.exfilPos &&
+            Math.hypot(hvt.pos.x - sector.exfilPos.x, hvt.pos.z - sector.exfilPos.z) <= VIP_EVAC_RADIUS &&
+            hvt.pos.y < 1.8
+          ) {
+            arrivedIdx = 0
+          }
+          if (arrivedIdx >= 0) {
+            this.setVipEvacZone(arrivedIdx, sector)
             this.vipPhase = 'evac_hold'
             this.vipEvacProgress = 0
             this.evacCueAccum = 0
             res.vipEvacStarted = true
-            res.banner = `HVT AT HELIPAD  /  ${VIP_EVAC_DURATION_SEC}s TO EVAC — INTERCEPT NOW`
+            res.banner = `HVT AT ${this.vipEvacLabel}  /  ${VIP_EVAC_DURATION_SEC}s TO LIFTOFF — INTERCEPT NOW`
           }
-        } else if (this.vipPhase === 'evac_hold' && worldDt > 0 && sector.exfilPos) {
-          const hvtPadDist = Math.hypot(hvt.pos.x - sector.exfilPos.x, hvt.pos.z - sector.exfilPos.z)
-          if (hvtPadDist <= VIP_EVAC_RADIUS + 2.2 && hvt.pos.y < 1.8) {
-            this.vipEvacProgress = Math.min(1, this.vipEvacProgress + worldDt / VIP_EVAC_DURATION_SEC)
-            const cueInterval = this.vipEvacTimeRemaining <= 5 ? 0.75 : 1.5
-            this.evacCueAccum += worldDt
-            if (this.evacCueAccum >= cueInterval) {
-              this.evacCueAccum = 0
-              res.vipEvacTick = true
-            }
-            if (this.vipEvacProgress >= 1) {
-              this.vipPhase = 'escaped'
-              this.failed = true
-              this.failReason = 'hvt_escaped'
-              sector.setVipEvacVisual?.(false)
-              res.vipEscaped = true
-              res.banner = 'CONTRACT FAILED  /  DR. KESTREL ESCAPED'
+        } else if (this.vipPhase === 'evac_hold' && worldDt > 0) {
+          const activePad = this.getActiveVipEvacPos(sector)
+          if (activePad) {
+            const hvtPadDist = Math.hypot(hvt.pos.x - activePad.x, hvt.pos.z - activePad.z)
+            if (hvtPadDist <= VIP_EVAC_RADIUS + 2.2 && hvt.pos.y < 1.8) {
+              this.vipEvacProgress = Math.min(1, this.vipEvacProgress + worldDt / VIP_EVAC_DURATION_SEC)
+              const cueInterval = this.vipEvacTimeRemaining <= 5 ? 0.75 : 1.5
+              this.evacCueAccum += worldDt
+              if (this.evacCueAccum >= cueInterval) {
+                this.evacCueAccum = 0
+                res.vipEvacTick = true
+              }
+              if (this.vipEvacProgress >= 1) {
+                this.vipPhase = 'escaped'
+                this.failed = true
+                this.failReason = 'hvt_escaped'
+                sector.setVipEvacVisual?.(false)
+                res.vipEscaped = true
+                res.banner = `CONTRACT FAILED  /  DR. KESTREL ESCAPED VIA ${this.vipEvacLabel}`
+              }
             }
           }
         }

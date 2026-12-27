@@ -92,6 +92,7 @@ function getCompoundMaterials(): CompoundMaterials {
 
 export const COMPOUND_MAINFRAME_POS = new V(-11.5, 0, -4.8)
 export const COMPOUND_EXFIL_POS = new V(-17.0, 0, 24.5)
+export const COMPOUND_ALT_EXFIL_POS = new V(18.5, 0, 24.5)
 export const COMPOUND_RETURN_POS = new V(5.4, 0, 26.2)
 
 const COMPOUND_BARRIERS: readonly [x: number, z: number, rot: number][] = [
@@ -208,9 +209,12 @@ const COMPOUND_INITIAL_BOTS: readonly BotSpawnSpec[] = [
     postYaw: 0,
     zone: 'lab',
   },
-  // Upper Command Terrace (y = 3.6m): Overwatch Marksman, Heavy Bodyguard, and HVT Lead Director!
+  // Upper Command Terrace (y = 3.6m): Overwatch Marksman, 4-man Elite Close-Protection Detail, and HVT Lead Director!
   { x: -15.5, y: 3.6, z: -15.8, role: 'marksman', postYaw: 0, zone: 'command' },
+  { x: -8.4, y: 3.6, z: -16.2, role: 'heavy', postYaw: 0.35, zone: 'command' },
+  { x: -2.5, y: 3.6, z: -20.6, role: 'medic', postYaw: 0, zone: 'command' },
   { x: 6.4, y: 3.6, z: -15.8, role: 'heavy', postYaw: -0.45, zone: 'command' },
+  { x: 13.8, y: 3.6, z: -17.0, role: 'grenadier', postYaw: -0.25, zone: 'command' },
   {
     x: -1.5,
     y: 3.6,
@@ -233,10 +237,12 @@ const COMPOUND_QRF_BOTS: readonly BotSpawnSpec[] = [
   { x: -21.6, z: -4.0, role: 'heavy', zone: 'lab' },
 ]
 
-// Tactical VIP sanctuary spots, suite defense choke points, overwatch perches & modular 2-stage evac routes
+// Tactical VIP sanctuary spots, dual-exit escape stairs, 4-man choke points & dual evac zones
 const COMPOUND_VIP_LAYOUT: VipTacticalLayout = {
   deckMinY: 2.6,
   deckMaxZ: -9.5,
+  stairAlertMinY: 1.65,
+  stairAlertMaxZ: -3.5,
   suiteGlassMinY: 4.2,
   suiteGlassMaxZ: -12.0,
   bunkerSpots: [
@@ -248,18 +254,18 @@ const COMPOUND_VIP_LAYOUT: VipTacticalLayout = {
     // Behind East Server Pillar & NE Command Suite hard corner
     { x: 6.2, y: 3.6, z: -20.4, low: false, coverId: 18, side: 'east' },
     { x: 2.4, y: 3.6, z: -20.8, low: false, side: 'east' },
-    // West Balcony sheltered fallback corner (when player pushes East doorway)
+    // West Balcony sheltered fallback corner leading to West Escape Stairs
     { x: -14.8, y: 3.6, z: -19.6, low: false, side: 'west' },
-    { x: -18.0, y: 3.6, z: -19.4, low: false, side: 'west' },
+    { x: -19.6, y: 3.6, z: -18.8, low: false, side: 'west' },
   ],
   chokePoints: [
-    // East Landing cover dominating BOTH East Interior & Exterior Staircases
-    { x: 14.2, y: 3.6, z: -16.8, side: 'east' },
-    // Inside East Suite Doorway covering breach funnel
+    // 0: East Landing dominating BOTH East staircases
+    { x: 14.2, y: 3.6, z: -16.8, side: 'landing' },
+    // 1: Inside East Suite Doorway covering breach funnel
     { x: 7.2, y: 3.6, z: -17.8, side: 'east' },
-    // Inside West Suite Doorway covering West Balcony flank
+    // 2: Inside West Suite Doorway covering West Escape Stairs / Balcony
     { x: -9.2, y: 3.6, z: -17.8, side: 'west' },
-    // Suite Center forward anchor covering panoramic glass & desk
+    // 3: Suite Center forward anchor covering panoramic glass & desk
     { x: -1.5, y: 3.6, z: -16.2, side: 'center' },
   ],
   overwatchSpots: [
@@ -267,44 +273,94 @@ const COMPOUND_VIP_LAYOUT: VipTacticalLayout = {
     [-18.2, 3.6, -15.4],
     [-13.0, 3.6, -15.8],
   ],
+  evacZones: [
+    { id: 'sw_helipad', label: 'SW HELIPAD', pos: COMPOUND_EXFIL_POS.clone() },
+    { id: 'se_pad', label: 'SE EVAC PAD', pos: COMPOUND_ALT_EXFIL_POS.clone() },
+  ],
   upperRoutes: [
-    // Route 0: East Exterior Catwalk & Maintenance Stairs -> East Courtyard
-    [
-      [9.8, 3.6, -17.8],
-      [21.2, 3.6, -14.5],
-      [21.2, 3.6, -6.0],
-      [21.2, 0, 5.6],
-    ],
-    // Route 1: East Interior Staircase -> East Wing Side Doorway
-    [
-      [9.8, 3.6, -17.8],
-      [15.5, 3.6, -13.0],
-      [15.2, 0, -2.6],
-      [9.0, 0, 3.6],
-    ],
+    // Route 0 (WEST): West Suite Doorway -> West Emergency Escape Stairs -> West Cargo Lane!
+    {
+      side: 'west',
+      waypoints: [
+        [-11.5, 3.6, -17.8],
+        [-21.8, 3.6, -16.5],
+        [-21.8, 3.6, -13.0],
+        [-21.8, 0, -4.5],
+      ],
+    },
+    // Route 1 (EAST EXTERIOR): East Suite Doorway -> East Exterior Catwalk & Maintenance Stairs -> East Courtyard
+    {
+      side: 'east',
+      waypoints: [
+        [9.8, 3.6, -17.8],
+        [21.2, 3.6, -14.5],
+        [21.2, 3.6, -6.0],
+        [21.2, 0, 5.6],
+      ],
+    },
+    // Route 2 (EAST INTERIOR): East Suite Doorway -> East Interior Staircase -> East Wing Side Doorway
+    {
+      side: 'east',
+      waypoints: [
+        [9.8, 3.6, -17.8],
+        [15.5, 3.6, -13.0],
+        [15.2, 0, -2.6],
+        [9.0, 0, 3.6],
+      ],
+    },
   ],
   lowerRoutes: [
-    // Route 0: Courtyard -> Main Gate -> South Checkpoint West Flank -> Extraction Helipad
-    [
-      [4.5, 0, 8.8],
-      [0.0, 0, 13.6],
-      [-6.2, 0, 17.6],
-      [-17.0, 0, 24.5],
-    ],
-    // Route 1: Courtyard Cross -> West Cargo Breach -> West Perimeter Flank -> Extraction Helipad
-    [
-      [-2.0, 0, 4.6],
-      [-13.5, 0, 4.6],
-      [-25.5, 0, 5.8],
-      [-26.2, 0, 17.5],
-      [-17.0, 0, 24.5],
-    ],
+    // Route 0 -> SW Helipad via West Cargo Breach (ideal from West Escape Stairs or Courtyard)
+    {
+      evacIdx: 0,
+      waypoints: [
+        [-21.8, 0, 3.8],
+        [-25.5, 0, 6.2],
+        [-26.2, 0, 17.5],
+        [-17.0, 0, 24.5],
+      ],
+    },
+    // Route 1 -> SW Helipad via Main Gate (ideal from East Stairs / Courtyard)
+    {
+      evacIdx: 0,
+      waypoints: [
+        [4.5, 0, 8.8],
+        [0.0, 0, 13.6],
+        [-6.2, 0, 17.6],
+        [-17.0, 0, 24.5],
+      ],
+    },
+    // Route 2 -> SE Armored Evac Pad via SE Service Gate (direct from East Stairs!)
+    {
+      evacIdx: 1,
+      waypoints: [
+        [19.5, 0, 7.6],
+        [19.2, 0, 14.5],
+        [19.0, 0, 20.5],
+        [18.5, 0, 24.5],
+      ],
+    },
+    // Route 3 -> SE Armored Evac Pad via Main Gate (cross-compound pivot from West/Center!)
+    {
+      evacIdx: 1,
+      waypoints: [
+        [-2.0, 0, 8.8],
+        [0.0, 0, 13.8],
+        [8.5, 0, 18.2],
+        [18.5, 0, 24.5],
+      ],
+    },
   ],
 }
 
 function compoundElevation(wx: number, wz: number): number {
-  // Upper Command Suite & Terraces (y = 3.6m): z in [-23.5, -13.0], x in [-20.5, 22.8]
-  if (wx >= -20.5 && wx <= 22.8 && wz >= -23.5 && wz <= -13.0) return 3.6
+  // Upper Command Suite & Terraces (y = 3.6m): z in [-23.5, -13.0], x in [-23.6, 22.8]
+  if (wx >= -23.6 && wx <= 22.8 && wz >= -23.5 && wz <= -13.0) return 3.6
+  // West Exterior Emergency Stairs (x in [-23.6, -20.2], z in [-13.0, -5.5], rising smoothly 0 -> 3.6m north)
+  if (wx >= -23.6 && wx <= -20.2 && wz > -13.0 && wz <= -5.5) {
+    const t = Math.max(0, Math.min(1, (-5.5 - wz) / 7.5))
+    return t * 3.6
+  }
   // East Exterior Upper Catwalk landing (x in [19.8, 22.8], z in [-13.0, -5.0])
   if (wx >= 19.8 && wx <= 22.8 && wz > -13.0 && wz <= -5.0) return 3.6
   // East Interior Walkable Stairs (x in [13.5, 17.5], z in [-13.0, -3.5], rising smoothly 0 -> 3.6m north)
@@ -531,6 +587,51 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     }
   }
 
+  // Secondary SE Armored VIP Evac Pad at (18.5, 0, 24.5)
+  const altExfilGroup = group(root, COMPOUND_ALT_EXFIL_POS.x, 0, COMPOUND_ALT_EXFIL_POS.z)
+  box(altExfilGroup, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2)
+  box(altExfilGroup, steel, 0, 0.03, 0, 8.4, 0.03, 0.16)
+  // Crisp tactical chevron / 'E' evac stencil
+  box(altExfilGroup, orange, -1.2, 0.046, 0, 0.42, 0.012, 3.2)
+  box(altExfilGroup, orange, 0.15, 0.046, -1.4, 2.7, 0.012, 0.4)
+  box(altExfilGroup, orange, -0.05, 0.046, 0, 2.3, 0.012, 0.38)
+  box(altExfilGroup, orange, 0.15, 0.046, 1.4, 2.7, 0.012, 0.4)
+  const altRingMat = new T.MeshBasicMaterial({
+    color: 0xff5a28,
+    transparent: true,
+    opacity: 0.14,
+    side: T.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const altRing = new T.Mesh(new T.RingGeometry(3.15, 3.55, 36), altRingMat)
+  altRing.rotation.x = -Math.PI / 2
+  altRing.position.y = 0.052
+  altRing.castShadow = false
+  altExfilGroup.add(altRing)
+  const altBeamMat = new T.MeshBasicMaterial({
+    color: 0xff5a28,
+    transparent: true,
+    opacity: 0.0,
+    side: T.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const altBeam = new T.Mesh(new T.CylinderGeometry(0.18, 1.35, 11, 18, 1, true), altBeamMat)
+  altBeam.position.y = 5.5
+  altBeam.visible = false
+  altBeam.castShadow = false
+  altExfilGroup.add(altBeam)
+  const altCornerLights: T.MeshBasicMaterial[] = []
+  for (const sx of [-3.7, 3.7]) {
+    for (const sz of [-3.7, 3.7]) {
+      box(altExfilGroup, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
+      const lm = lit(0x3a2822, 0.9)
+      altCornerLights.push(lm)
+      box(altExfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
+    }
+  }
+
   // Return-to-Sandbox Field Console on right staging ridge
   const returnConsole = buildFieldConsole(
     root,
@@ -546,9 +647,13 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   solid(COMPOUND_RETURN_POS.x, 0.75, COMPOUND_RETURN_POS.z, 0.92, 1.5, 0.72, -Math.PI * 0.72)
 
   // 3. Compound Perimeter Wall (x in [-24, 24], z in [-24, 14], h = 3.2m)
-  // South Perimeter with 9m Main Security Gate opening (x in [-4.5, 4.5])
+  // South Perimeter with 9m Main Security Gate (x in [-4.5, 4.5]) + 5m SE Armored Evac Gate (x in [16.5, 21.5])
   wall(concrete, -14.25, 1.6, 14.0, 19.5, 3.2, 0.55)
-  wall(concrete, 14.25, 1.6, 14.0, 19.5, 3.2, 0.55)
+  wall(concrete, 10.5, 1.6, 14.0, 12.0, 3.2, 0.55)
+  wall(concrete, 22.75, 1.6, 14.0, 2.5, 3.2, 0.55)
+  wall(darkConcrete, 19.0, 3.85, 14.0, 5.6, 0.9, 0.72, false)
+  decal(g, stripes, 19.0, 3.46, 14.38, 5.2, 0.18)
+  label(g, 'EVAC  GATE  02', '#f2d9b0', 19.0, 3.88, 14.38, 4.4, 0.44)
   // Gate overhead gantry & security booth
   wall(darkConcrete, 0, 4.1, 14.0, 10.6, 1.2, 0.85, false)
   for (const s of [-1, 1]) {
@@ -736,15 +841,24 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   mfGroup.add(mfRing)
 
   // 6. Elevated North Command Terrace & Director's Suite (y = 3.6m, z in [-23.5, -13.0])
-  // Solid concrete substructure block (y = 0..3.6m) — guarantees 0 vertical nav overlap!
-  wall(concrete, 1.1, 1.8, -18.25, 43.4, 3.6, 10.5, false)
+  // Solid concrete substructure block (y = 0..3.6m) spanning West Escape Stairhead to East Catwalk!
+  wall(concrete, -0.4, 1.8, -18.25, 46.4, 3.6, 10.5, false)
   // Top deck trim & subtle flooring
   box(g, labTile, -1.0, 3.61, -18.0, 20.0, 0.02, 9.6)
   label(g, 'CMD // DECK 02', '#e4dcc8', 2.8, 2.25, -12.98, 5.2, 0.68)
   decal(g, stripes, -1.0, 3.42, -12.98, 19.6, 0.24)
 
-  // East Interior Staircase (x in [13.5, 17.5], z in [-13.0, -3.5], 18 steps rising 0 -> 3.6m north)
+  // West Exterior Emergency Escape Stairs (x in [-23.5, -20.4], z in [-13.0, -5.5], 18 steel steps rising 0 -> 3.6m north)
   const STEP_COUNT = 18
+  for (let i = 0; i < STEP_COUNT; i++) {
+    const h = ((i + 1) / STEP_COUNT) * 3.6
+    const tread = 7.5 / STEP_COUNT
+    const sz = -5.5 - (i + 0.5) * tread
+    wall(steel, -21.95, h / 2, sz, 3.1, h, tread + 0.04, false)
+  }
+  label(g, 'EVAC // WEST', '#ffb868', -21.95, 3.92, -13.02, 2.6, 0.36)
+
+  // East Interior Staircase (x in [13.5, 17.5], z in [-13.0, -3.5], 18 steps rising 0 -> 3.6m north)
   for (let i = 0; i < STEP_COUNT; i++) {
     const h = ((i + 1) / STEP_COUNT) * 3.6
     const tread = 9.5 / STEP_COUNT
@@ -791,8 +905,8 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
 
   // West Overwatch Balcony & East Upper Landing cover & safety rails (y = 3.6m)
   wall(cement, -15.5, 4.16, -14.2, 3.6, 1.12, 0.6, true) // West balcony cover parapet
-  rail(-15.5, 3.6, -13.1, 9.2, 0)
-  rail(-20.4, 3.6, -18.2, 10.2, Math.PI / 2)
+  rail(-15.6, 3.6, -13.1, 9.2, 0)
+  rail(-23.55, 3.6, -18.25, 10.4, Math.PI / 2)
   wall(cement, 14.5, 4.16, -15.0, 2.8, 1.12, 0.65, true) // East landing cover
   rail(11.4, 3.6, -13.1, 4.4, 0)
 
@@ -874,15 +988,15 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     obstacles: navObstacles,
     elevationFn: compoundElevation,
     extraBlockedFn: (wx, wz) => {
-      // Keep bots inside railing edges on elevated terrace
-      if (wx < -20.2 && wz < -12.6 && wz > -23.8) return true
+      // Keep bots inside railing edges on elevated terrace & west/east exterior escape stairs
+      if (wx < -23.3 && wz < -5.2 && wz > -23.8) return true
       if (wx > 22.5 && wz < 4.5 && wz > -23.8) return true
       // Prevent walking off staircase side drops into lower floor
       if (wx > 17.5 && wx < 19.7 && wz > -13.0 && wz < -3.0) return true
       return false
     },
     maxRayDist: 62,
-    maxExpansions: 960,
+    maxExpansions: 1050,
   }
   const nav = new TacticalNav(navConfig)
 
@@ -890,18 +1004,28 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   let alarmActive = false
   let exfilActive = false
   let vipEvacActive = false
+  let vipEvacPadIdx = 0
   let mfState: MainframeVisualState = 'idle'
   let mfProgressBucket = -1
 
   const syncPadLights = () => {
-    const showBeam = exfilActive || vipEvacActive
-    const col = exfilActive ? 0x3cf296 : vipEvacActive ? 0xff5a28 : 0x284038
-    exfilBeam.visible = showBeam
-    exfilBeamMat.color.setHex(col)
-    exfilRingMat.color.setHex(exfilActive ? 0x3cf296 : vipEvacActive ? 0xff5a28 : 0x3cf296)
-    exfilRingMat.opacity = showBeam ? 0.72 : 0.14
+    const swVip = vipEvacActive && vipEvacPadIdx === 0
+    const seVip = vipEvacActive && vipEvacPadIdx === 1
+
+    const showSw = exfilActive || swVip
+    const swCol = exfilActive ? 0x3cf296 : swVip ? 0xff5a28 : 0x284038
+    exfilBeam.visible = showSw
+    exfilBeamMat.color.setHex(swCol)
+    exfilRingMat.color.setHex(exfilActive ? 0x3cf296 : swVip ? 0xff5a28 : 0x3cf296)
+    exfilRingMat.opacity = showSw ? 0.72 : 0.14
     for (const lm of exfilCornerLights) {
-      lm.color.setHex(col).multiplyScalar(showBeam ? 2.6 : 0.9)
+      lm.color.setHex(swCol).multiplyScalar(showSw ? 2.6 : 0.9)
+    }
+
+    altBeam.visible = seVip
+    altRingMat.opacity = seVip ? 0.72 : 0.14
+    for (const lm of altCornerLights) {
+      lm.color.setHex(seVip ? 0xff5a28 : 0x3a2822).multiplyScalar(seVip ? 2.6 : 0.9)
     }
   }
 
@@ -937,9 +1061,10 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     syncPadLights()
   }
 
-  const setVipEvacVisual = (active: boolean) => {
-    if (vipEvacActive === active) return
+  const setVipEvacVisual = (active: boolean, evacIdx = 0) => {
+    if (vipEvacActive === active && vipEvacPadIdx === evacIdx) return
     vipEvacActive = active
+    vipEvacPadIdx = evacIdx
     syncPadLights()
   }
 
@@ -948,14 +1073,20 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     if (pos.y < 0.14 && (!normal || normal.y > 0.7)) {
       if (pos.x >= -20.2 && pos.x <= 19.6 && pos.z >= -13.2 && pos.z <= 2.2) return 'concrete'
       if (Math.abs(pos.x) <= 6.2 && pos.z >= 2.0 && pos.z <= 30.2) return 'concrete'
-      if (Math.hypot(pos.x - COMPOUND_EXFIL_POS.x, pos.z - COMPOUND_EXFIL_POS.z) <= 4.6) return 'concrete'
+      if (
+        Math.hypot(pos.x - COMPOUND_EXFIL_POS.x, pos.z - COMPOUND_EXFIL_POS.z) <= 4.6 ||
+        Math.hypot(pos.x - COMPOUND_ALT_EXFIL_POS.x, pos.z - COMPOUND_ALT_EXFIL_POS.z) <= 4.6
+      ) {
+        return 'concrete'
+      }
       return 'sand'
     }
-    // Shipping containers & East exterior steel staircase
+    // Shipping containers & West/East exterior steel staircases
     if (
       (pos.x > -19.2 && pos.x < -15.8 && pos.z > 4.5 && pos.z < 11.9) ||
       (pos.x > 10.5 && pos.x < 17.9 && pos.z > 7.5 && pos.z < 10.9) ||
-      (pos.x >= 19.6 && pos.x <= 23.0 && pos.z >= -13.0 && pos.z <= 4.6)
+      (pos.x >= 19.6 && pos.x <= 23.0 && pos.z >= -13.0 && pos.z <= 4.6) ||
+      (pos.x >= -23.7 && pos.x <= -20.2 && pos.z >= -13.0 && pos.z <= -5.2)
     ) {
       return 'metal'
     }
@@ -965,7 +1096,12 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   const groundSurfaceAt = (pos: Vec): SurfaceType => {
     const footY = pos.y - 0.99
     if (footY > 0.25) {
-      if (pos.x >= 19.6 && pos.x <= 23.0 && pos.z >= -13.0 && pos.z <= 4.6) return 'metal'
+      if (
+        (pos.x >= 19.6 && pos.x <= 23.0 && pos.z >= -13.0 && pos.z <= 4.6) ||
+        (pos.x >= -23.7 && pos.x <= -20.2 && pos.z >= -13.0 && pos.z <= -5.2)
+      ) {
+        return 'metal'
+      }
       if (
         (pos.x > -19.2 && pos.x < -15.8 && pos.z > 4.5 && pos.z < 11.9) ||
         (pos.x > 10.5 && pos.x < 17.9 && pos.z > 7.5 && pos.z < 10.9)
@@ -976,7 +1112,12 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     }
     if (pos.x >= -20.2 && pos.x <= 19.6 && pos.z >= -13.2 && pos.z <= 2.2) return 'concrete'
     if (Math.abs(pos.x) <= 6.2 && pos.z >= 2.0 && pos.z <= 30.2) return 'concrete'
-    if (Math.hypot(pos.x - COMPOUND_EXFIL_POS.x, pos.z - COMPOUND_EXFIL_POS.z) <= 4.6) return 'concrete'
+    if (
+      Math.hypot(pos.x - COMPOUND_EXFIL_POS.x, pos.z - COMPOUND_EXFIL_POS.z) <= 4.6 ||
+      Math.hypot(pos.x - COMPOUND_ALT_EXFIL_POS.x, pos.z - COMPOUND_ALT_EXFIL_POS.z) <= 4.6
+    ) {
+      return 'concrete'
+    }
     return 'sand'
   }
 
@@ -1005,8 +1146,8 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     mfBeaconMat.color.setHex(mfCol).multiplyScalar(mfPulse)
     mfRingMat.opacity = 0.28 + 0.25 * Math.sin(time * mfSpeed)
 
-    // Extraction beacon flare animation when unlocked (green) or VIP evac active (urgent amber-red)
-    if (exfilActive || vipEvacActive) {
+    // Extraction beacon flare animation when unlocked (green) or VIP evac active (urgent amber-red on active pad!)
+    if (exfilActive || (vipEvacActive && vipEvacPadIdx === 0)) {
       const col = exfilActive ? 0x3cf296 : 0xff5a28
       const speed = exfilActive ? 4.2 : 7.8
       const ep = 0.55 + 0.35 * Math.sin(time * speed)
@@ -1015,6 +1156,15 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
       for (let i = 0; i < exfilCornerLights.length; i++) {
         const lp = 1.8 + 1.4 * Math.sin(time * (speed + 1.8) + i * 1.57)
         exfilCornerLights[i].color.setHex(col).multiplyScalar(lp)
+      }
+    }
+    if (vipEvacActive && vipEvacPadIdx === 1) {
+      const speed = 7.8
+      altBeamMat.opacity = 0.26 + 0.14 * Math.sin(time * (speed + 1.4))
+      altRingMat.opacity = 0.55 + 0.35 * Math.sin(time * speed)
+      for (let i = 0; i < altCornerLights.length; i++) {
+        const lp = 1.8 + 1.4 * Math.sin(time * (speed + 1.8) + i * 1.57)
+        altCornerLights[i].color.setHex(0xff5a28).multiplyScalar(lp)
       }
     }
   }
@@ -1030,7 +1180,10 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     mfRingMat.dispose()
     exfilRingMat.dispose()
     exfilBeamMat.dispose()
+    altRingMat.dispose()
+    altBeamMat.dispose()
     for (const lm of exfilCornerLights) lm.dispose()
+    for (const lm of altCornerLights) lm.dispose()
     for (const pc of podCores) pc.dispose()
     for (const rm of podRingMats) rm.dispose()
     disposeSectorObject(scene, root)

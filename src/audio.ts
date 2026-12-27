@@ -2800,11 +2800,18 @@ export class AudioFX {
       | 'missionComplete'
       | 'vipBreakout'
       | 'vipEvacTick'
-      | 'missionFailed',
+      | 'missionFailed'
+      | 'smokePop',
   ) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
-    if (kind === 'combatLive') {
+    if (kind === 'smokePop') {
+      if (!this.canPlay('smokePop', 0.45)) return
+      // Pressurized tactical smoke canister pop + hiss
+      this.toneLayer({ type: 'triangle', f0: 210, f1: 72, dur: 0.085, gain: 0.11, raw: true })
+      this.toneLayer({ type: 'sawtooth', f0: 1450, f1: 760, dur: 0.34, gain: 0.042, delay: 0.03, raw: true })
+      this.toneLayer({ type: 'sine', f0: 2400, f1: 1120, dur: 0.42, gain: 0.03, delay: 0.05, raw: true })
+    } else if (kind === 'combatLive') {
       const buf = this.bank.get('rad:contact', () => synthRadioChirp(sr, 'contact'))
       this.playBuffer(buf, { gain: 0.24, rate: 1.12, bus: 'ui', bulletTimePitch: false })
     } else if (kind === 'combatOff') {
