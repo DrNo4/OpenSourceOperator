@@ -1,12 +1,21 @@
 import { V, type Vec } from './art'
 import type { MainframeVisualState, SectorInstance } from './sector'
 import type { BotAI } from './ai'
+import type { SoldierRole } from './soldier'
 
 export type MissionAlertLevel = 'stealth' | 'suspicious' | 'alarm'
 export type MissionRating = 'GHOST' | 'SURGICAL' | 'ASSAULT'
+export type VipPhase = 'patrol' | 'bunker' | 'breakout' | 'evac_hold' | 'escaped' | 'eliminated'
+export type VipBreakoutReason =
+  'none' | 'breach' | 'glass' | 'bodyguard' | 'wounded' | 'grenade' | 'mainframe' | 'casualties'
+export type MissionFailReason = 'none' | 'hvt_escaped'
 
 export const UPLOAD_DURATION_SEC = 12.0
 export const UPLOAD_TETHER_RADIUS = 10.5
+export const VIP_EVAC_DURATION_SEC = 15.0
+export const VIP_EVAC_RADIUS = 4.6
+export const VIP_MAINFRAME_BREAKOUT_PROGRESS = 0.35
+export const VIP_CASUALTY_BREAKOUT_THRESHOLD = 4
 export const REFLEX_SPOT_SEC = 1.6
 export const EXFIL_RADIUS = 3.8
 export const VISION_RANGE = 21.0
@@ -19,6 +28,7 @@ export type MissionBotView = {
   eye: Vec
   aimYaw: number
   alive: boolean
+  role: SoldierRole
   ai: BotAI
   corpsePos: Vec
 }
@@ -31,6 +41,11 @@ export type MissionTickResult = {
   spawnQrf: boolean
   exfilUnlocked: boolean
   missionCompleted: boolean
+  vipBunkered: boolean
+  vipBreakout: boolean
+  vipEvacStarted: boolean
+  vipEvacTick: boolean
+  vipEscaped: boolean
   banner?: string
 }
 
@@ -40,8 +55,15 @@ export class MissionController {
   uploadState: MainframeVisualState = 'idle'
   uploadProgress = 0
   hvtEliminated = false
+  vipPhase: VipPhase = 'patrol'
+  vipBreakoutReason: VipBreakoutReason = 'none'
+  vipEvacProgress = 0
+  vipEvacZoneIdx = 0
+  vipEvacLabel = 'SW HELIPAD'
   exfilUnlocked = false
   completed = false
+  failed = false
+  failReason: MissionFailReason = 'none'
   dismissedDebrief = false
   alertLevel: MissionAlertLevel = 'stealth'
   detectedByPatrol = false
@@ -52,6 +74,7 @@ export class MissionController {
   vitalKills = 0
   rating: MissionRating = 'GHOST'
   private tickCueAccum = 0
+  private evacCueAccum = 0
   private _toPlayer = new V()
 
   reset(active: boolean) {
@@ -60,8 +83,15 @@ export class MissionController {
     this.uploadState = 'idle'
     this.uploadProgress = 0
     this.hvtEliminated = false
+    this.vipPhase = 'patrol'
+    this.vipBreakoutReason = 'none'
+    this.vipEvacProgress = 0
+    this.vipEvacZoneIdx = 0
+    this.vipEvacLabel = 'SW HELIPAD'
     this.exfilUnlocked = false
     this.completed = false
+    this.failed = false
+    this.failReason = 'none'
     this.dismissedDebrief = false
     this.alertLevel = 'stealth'
     this.detectedByPatrol = false
@@ -72,17 +102,112 @@ export class MissionController {
     this.vitalKills = 0
     this.rating = 'GHOST'
     this.tickCueAccum = 0
+    this.evacCueAccum = 0
   }
 
   get uploadTimeRemaining(): number {
     return Math.max(0, (1 - this.uploadProgress) * UPLOAD_DURATION_SEC)
   }
 
+  get vipEvacTimeRemaining(): number {
+    return Math.max(0, (1 - this.vipEvacProgress) * VIP_EVAC_DURATION_SEC)
+  }
+
+  getActiveVipEvacPos(sector: SectorInstance): Vec | undefined {
+    const zones = sector.vipLayout?.evacZones
+    if (zones && zones.length > 0) {
+      return zones[Math.max(0, Math.min(zones.length - 1, this.vipEvacZoneIdx))].pos
+    }
+    return sector.exfilPos
+  }
+
+  setVipEvacZone(idx: number, sector: SectorInstance) {
+    const zones = sector.vipLayout?.evacZones
+    if (!zones || zones.length === 0) return
+    const clamped = Math.max(0, Math.min(zones.length - 1, idx))
+    this.vipEvacZoneIdx = clamped
+    this.vipEvacLabel = zones[clamped].label
+    if (this.vipPhase === 'breakout' || this.vipPhase === 'evac_hold') {
+      sector.setVipEvacVisual?.(true, clamped)
+    }
+  }
+
+  private pickInitialVipEvacZone(sector: SectorInstance, threatPos?: Vec): number {
+    const zones = sector.vipLayout?.evacZones
+    if (!zones || zones.length <= 1 || !threatPos) return 0
+    // Pick the extraction pad farthest from the player's current threat axis!
+    let bestIdx = 0
+    let bestDist = -Infinity
+    for (let i = 0; i < zones.length; i++) {
+      const zPos = zones[i].pos
+      const d = Math.hypot(zPos.x - threatPos.x, zPos.z - threatPos.z)
+      if (d > bestDist) {
+        bestDist = d
+        bestIdx = i
+      }
+    }
+    return bestIdx
+  }
+
+  private enterVipBunker(): boolean {
+    if (this.hvtEliminated || this.failed || this.vipPhase !== 'patrol') return false
+    this.vipPhase = 'bunker'
+    return true
+  }
+
+  triggerVipBreakout(
+    reason: VipBreakoutReason,
+    bots: readonly MissionBotView[],
+    sector: SectorInstance,
+    threatPos?: Vec,
+  ): boolean {
+    if (!this.active || this.hvtEliminated || this.failed) return false
+    if (
+      this.vipPhase === 'breakout' ||
+      this.vipPhase === 'evac_hold' ||
+      this.vipPhase === 'escaped' ||
+      this.vipPhase === 'eliminated'
+    ) {
+      return false
+    }
+    this.vipPhase = 'breakout'
+    this.vipBreakoutReason = reason
+    this.vipEvacProgress = 0
+    this.evacCueAccum = 0
+    this.alertLevel = 'alarm'
+    this.detectedByPatrol = true
+    const chosenPad = this.pickInitialVipEvacZone(sector, threatPos)
+    const zones = sector.vipLayout?.evacZones
+    this.vipEvacZoneIdx = chosenPad
+    this.vipEvacLabel = zones?.[chosenPad]?.label ?? 'SW HELIPAD'
+    sector.setAlarmVisual?.(true)
+    sector.setVipEvacVisual?.(true, chosenPad)
+    for (const b of bots) {
+      if (!b.alive) continue
+      b.ai.alertState = 'alert'
+      b.ai.spotTimer = REFLEX_SPOT_SEC
+      if (threatPos) {
+        b.ai.lkp.copy(threatPos)
+        b.ai.lkpAge = 0
+      }
+      if (b.ai.isHvt) {
+        b.ai.vipRouteId = -1
+        b.ai.vipLowerRouteId = -1
+        b.ai.vipWaypointIdx = 0
+        b.ai.vipDashTimer = 0.55
+        b.ai.vipDashCooldown = 4.2
+        b.ai.coverId = -1
+        b.ai.pathTimer = 0
+      }
+    }
+    return true
+  }
+
   startUpload(
     bots: readonly MissionBotView[],
     sector: SectorInstance,
   ): { started: boolean; alreadyDone: boolean } {
-    if (!this.active) return { started: false, alreadyDone: false }
+    if (!this.active || this.failed) return { started: false, alreadyDone: false }
     if (this.uploadState === 'complete') return { started: false, alreadyDone: true }
     if (this.uploadState === 'uploading') return { started: false, alreadyDone: false }
     this.infiltrated = true
@@ -90,11 +215,18 @@ export class MissionController {
     this.lockdownActive = true
     this.alertLevel = 'alarm'
     this.tickCueAccum = 0
-    // Lab lockdown immediately puts nearby lab/courtyard guards on combat alert
+    // Lab lockdown puts lab/courtyard guards onto Mainframe response and locks Command Deck into VIP Bunker!
     const mf = sector.terminals.find((t) => t.id === 'mainframe')?.pos
     for (const b of bots) {
       if (!b.alive) continue
-      if (b.ai.zone === 'lab' || b.ai.zone === 'command' || (mf && b.pos.distanceTo(mf) < 22)) {
+      if (b.ai.zone === 'command') {
+        b.ai.alertState = 'alert'
+        b.ai.spotTimer = REFLEX_SPOT_SEC
+        if (mf) {
+          b.ai.lkp.set(mf.x, 1.4, mf.z)
+          b.ai.lkpAge = 0
+        }
+      } else if (b.ai.zone === 'lab' || (mf && b.pos.distanceTo(mf) < 22)) {
         b.ai.alertState = 'alert'
         b.ai.spotTimer = REFLEX_SPOT_SEC
         if (mf) {
@@ -103,6 +235,7 @@ export class MissionController {
         }
       }
     }
+    this.enterVipBunker()
     sector.setAlarmVisual?.(true)
     sector.setMainframeState?.('uploading', this.uploadProgress)
     return { started: true, alreadyDone: false }
@@ -113,38 +246,62 @@ export class MissionController {
     sourcePos: Vec,
     allBots: readonly MissionBotView[],
     sector: SectorInstance,
-  ): boolean {
-    if (!this.active || !target.alive) return false
+  ): { alarmed: boolean; vipBreakout: boolean } {
+    if (!this.active || !target.alive || this.failed) return { alarmed: false, vipBreakout: false }
     const wasAlarm = this.alertLevel === 'alarm'
     target.ai.alertState = 'alert'
     target.ai.spotTimer = REFLEX_SPOT_SEC
     target.ai.lkp.copy(sourcePos)
     target.ai.lkpAge = 0
     this.spreadAlert(target.pos, sourcePos, LOCAL_ALERT_RADIUS, allBots)
-    if (!wasAlarm) {
+    let vipBreakout = false
+    if (target.ai.isHvt) {
+      vipBreakout = this.triggerVipBreakout('wounded', allBots, sector, sourcePos)
+    } else if (!wasAlarm) {
       this.detectedByPatrol = true
       this.alertLevel = 'alarm'
+      this.enterVipBunker()
       sector.setAlarmVisual?.(true)
-      return true
+    } else {
+      this.enterVipBunker()
     }
-    return false
+    return { alarmed: !wasAlarm && this.alertLevel === 'alarm', vipBreakout }
   }
 
   onBotKilled(
-    isHvt: boolean,
+    killed: { isHvt: boolean; zone: BotAI['zone']; role: SoldierRole },
     isVital: boolean,
+    allBots: readonly MissionBotView[],
     sector: SectorInstance,
-  ): { hvtDone: boolean; exfilUnlocked: boolean } {
-    if (!this.active) return { hvtDone: false, exfilUnlocked: false }
+    sourcePos?: Vec,
+  ): { hvtDone: boolean; exfilUnlocked: boolean; vipBreakout: boolean } {
+    if (!this.active) return { hvtDone: false, exfilUnlocked: false, vipBreakout: false }
     this.guardsEliminated++
     if (isVital) this.vitalKills++
     let hvtDone = false
-    if (isHvt && !this.hvtEliminated) {
+    let vipBreakout = false
+    if (killed.isHvt && !this.hvtEliminated && !this.failed) {
       this.hvtEliminated = true
+      this.vipPhase = 'eliminated'
+      this.vipEvacProgress = 0
+      sector.setVipEvacVisual?.(false)
       hvtDone = true
+    } else if (!this.hvtEliminated && !this.failed && killed.zone === 'command') {
+      // Losing his Command Heavy Bodyguard (or all upper-deck protectors while alert) triggers immediate breakout!
+      const commandBodyguardsLeft = allBots.filter(
+        (b) => b.alive && !b.ai.isHvt && b.ai.zone === 'command',
+      ).length
+      const leadBodyguardDown = killed.role === 'heavy'
+      const hvtAware =
+        this.alertLevel === 'alarm' ||
+        this.vipPhase === 'bunker' ||
+        allBots.some((b) => b.alive && b.ai.isHvt && b.ai.alertState !== 'patrol')
+      if (hvtAware && (leadBodyguardDown || commandBodyguardsLeft === 0)) {
+        vipBreakout = this.triggerVipBreakout('bodyguard', allBots, sector, sourcePos)
+      }
     }
     const exfilNow = this.checkExfilUnlock(sector)
-    return { hvtDone, exfilUnlocked: exfilNow }
+    return { hvtDone, exfilUnlocked: exfilNow, vipBreakout }
   }
 
   emitNoise(
@@ -154,7 +311,7 @@ export class MissionController {
     sector: SectorInstance,
     escalateAlarm = true,
   ): boolean {
-    if (!this.active || radius <= 0) return false
+    if (!this.active || radius <= 0 || this.failed) return false
     let anyAlerted = false
     for (const b of allBots) {
       if (!b.alive) continue
@@ -178,7 +335,15 @@ export class MissionController {
     if (anyAlerted && escalateAlarm && this.alertLevel !== 'alarm') {
       this.detectedByPatrol = true
       this.alertLevel = 'alarm'
+      this.enterVipBunker()
       sector.setAlarmVisual?.(true)
+      // Ensure Command Deck detail enters bunker readiness on compound alarm
+      for (const b of allBots) {
+        if (b.alive && b.ai.zone === 'command') {
+          b.ai.alertState = 'alert'
+          b.ai.spotTimer = REFLEX_SPOT_SEC
+        }
+      }
       return true
     }
     if (anyAlerted && this.alertLevel === 'stealth') {
@@ -191,6 +356,7 @@ export class MissionController {
     const newlyAlarmed = this.alertLevel !== 'alarm'
     this.alertLevel = 'alarm'
     this.detectedByPatrol = true
+    this.enterVipBunker()
     sector.setAlarmVisual?.(true)
     for (const b of allBots) {
       if (!b.alive) continue
@@ -215,8 +381,9 @@ export class MissionController {
   }
 
   private checkExfilUnlock(sector: SectorInstance): boolean {
-    if (!this.exfilUnlocked && this.uploadState === 'complete' && this.hvtEliminated) {
+    if (!this.failed && !this.exfilUnlocked && this.uploadState === 'complete' && this.hvtEliminated) {
       this.exfilUnlocked = true
+      sector.setVipEvacVisual?.(false)
       sector.setExfilActive?.(true)
       return true
     }
@@ -249,8 +416,13 @@ export class MissionController {
       spawnQrf: false,
       exfilUnlocked: false,
       missionCompleted: false,
+      vipBunkered: false,
+      vipBreakout: false,
+      vipEvacStarted: false,
+      vipEvacTick: false,
+      vipEscaped: false,
     }
-    if (!this.active) return res
+    if (!this.active || this.failed) return res
 
     if (!this.completed) {
       this.elapsedSec += realDt
@@ -293,7 +465,9 @@ export class MissionController {
           res.exfilUnlocked = this.checkExfilUnlock(sector)
           res.banner = res.exfilUnlocked
             ? 'DATA WIPED  /  PROCEED TO EXTRACTION PAD'
-            : 'VIRUS UPLOADED  /  ELIMINATE DR. KESTREL'
+            : this.vipPhase === 'breakout' || this.vipPhase === 'evac_hold'
+              ? 'VIRUS UPLOADED  /  INTERCEPT DR. KESTREL'
+              : 'VIRUS UPLOADED  /  ELIMINATE DR. KESTREL'
         }
         sector.setMainframeState?.(this.uploadState, this.uploadProgress)
       } else if (this.uploadState === 'uploading') {
@@ -348,7 +522,7 @@ export class MissionController {
             const newlyAlarmed = this.triggerFullAlarm(playerEye, bots, sector)
             if (newlyAlarmed) {
               res.alarmTriggered = true
-              res.banner = 'COMPOUND ALARM TRIGGERED  /  GUARDS ENGAGING'
+              res.banner = 'COMPOUND ALARM  /  VIP LOCKDOWN ON COMMAND DECK'
             }
             anyAlert = true
             becameAlert = true
@@ -382,9 +556,10 @@ export class MissionController {
               if (this.alertLevel !== 'alarm') {
                 this.detectedByPatrol = true
                 this.alertLevel = 'alarm'
+                this.enterVipBunker()
                 sector.setAlarmVisual?.(true)
                 res.alarmTriggered = true
-                res.banner = 'BODY DISCOVERED  /  SECURITY ON HIGH ALERT'
+                res.banner = 'BODY DISCOVERED  /  VIP DETAIL ON HIGH ALERT'
               }
               anyAlert = true
               break
@@ -398,8 +573,152 @@ export class MissionController {
       }
     }
 
-    // 4. Exfil extraction check once both primary objectives are complete
-    if (this.exfilUnlocked && !this.completed && sector.exfilPos) {
+    // 4. Adaptive 2-Stage VIP Survival & Escorted Evacuation State Machine
+    if (hostileEnabled && !this.hvtEliminated && !this.completed) {
+      const hvt = bots.find((b) => b.alive && b.ai.isHvt)
+      const layout = sector.vipLayout
+      if (hvt) {
+        if (this.vipPhase === 'patrol' && (this.alertLevel === 'alarm' || hvt.ai.alertState === 'alert')) {
+          if (this.enterVipBunker()) {
+            res.vipBunkered = true
+          }
+        }
+
+        // Check Stage 2 Proactive Breakout triggers:
+        // suite glass shattered, stairwell/deck breached, mainframe compromise >=35%, heavy garrison casualties, or detail broken!
+        if (this.vipPhase === 'bunker' || (this.vipPhase === 'patrol' && this.alertLevel === 'alarm')) {
+          let breakoutReason: VipBreakoutReason = 'none'
+          if (layout) {
+            // A) Command Suite panoramic glass cracked or shattered!
+            for (const pane of sector.destructibles.glassPanes) {
+              if (
+                pane.stage >= 1 &&
+                pane.worldCenter.y >= layout.suiteGlassMinY &&
+                pane.worldCenter.z <= layout.suiteGlassMaxZ
+              ) {
+                breakoutReason = 'glass'
+                break
+              }
+            }
+            // B) Player started ascending ANY stairwell or breached onto Command Deck / close to HVT!
+            if (
+              breakoutReason === 'none' &&
+              ((playerPos.y >= layout.stairAlertMinY && playerPos.z <= layout.stairAlertMaxZ) ||
+                (playerPos.y >= layout.deckMinY && playerPos.z <= layout.deckMaxZ) ||
+                playerPos.distanceTo(hvt.pos) < 12.5)
+            ) {
+              breakoutReason = 'breach'
+            }
+          }
+          // C) Mainframe upload breached deep into countdown -> extract Director before Bio-Lab falls!
+          if (
+            breakoutReason === 'none' &&
+            (this.uploadState === 'uploading' || this.uploadState === 'complete') &&
+            this.uploadProgress >= VIP_MAINFRAME_BREAKOUT_PROGRESS
+          ) {
+            breakoutReason = 'mainframe'
+          }
+          // D) Heavy garrison casualties under alarm -> perimeter collapsing, pull VIP out proactively!
+          if (
+            breakoutReason === 'none' &&
+            this.alertLevel === 'alarm' &&
+            this.guardsEliminated >= VIP_CASUALTY_BREAKOUT_THRESHOLD
+          ) {
+            breakoutReason = 'casualties'
+          }
+          // E) Command protection detail broken
+          if (breakoutReason === 'none') {
+            const cmdBodyguardsLeft = bots.filter(
+              (b) => b.alive && !b.ai.isHvt && b.ai.zone === 'command' && b.role !== 'marksman',
+            ).length
+            if (cmdBodyguardsLeft <= 1) {
+              breakoutReason = 'bodyguard'
+            }
+          }
+
+          if (breakoutReason !== 'none' && this.triggerVipBreakout(breakoutReason, bots, sector, playerEye)) {
+            res.vipBreakout = true
+            res.banner =
+              breakoutReason === 'glass'
+                ? `SUITE COMPROMISED  /  DR. KESTREL BREAKING FOR ${this.vipEvacLabel}`
+                : breakoutReason === 'bodyguard'
+                  ? `VIP DETAIL BROKEN  /  EXTRACTING TO ${this.vipEvacLabel}`
+                  : breakoutReason === 'mainframe'
+                    ? `MAINFRAME BREACHED  /  DR. KESTREL BREAKING FOR ${this.vipEvacLabel}`
+                    : breakoutReason === 'casualties'
+                      ? `PERIMETER COLLAPSING  /  DR. KESTREL EVACUATING TO ${this.vipEvacLabel}`
+                      : `STAIRWELL BREACHED  /  DR. KESTREL BREAKING FOR ${this.vipEvacLabel}`
+          }
+        } else if (this.vipPhase === 'patrol' && layout) {
+          // Even from stealth, shattering the Director's panoramic window immediately triggers alarm + breakout!
+          const glassBroken = sector.destructibles.glassPanes.some(
+            (pane) =>
+              pane.stage >= 1 &&
+              pane.worldCenter.y >= layout.suiteGlassMinY &&
+              pane.worldCenter.z <= layout.suiteGlassMaxZ,
+          )
+          if (glassBroken && this.triggerVipBreakout('glass', bots, sector, playerEye)) {
+            res.alarmTriggered = true
+            res.vipBreakout = true
+            res.banner = `SUITE GLASS SHATTERED  /  DR. KESTREL BREAKING FOR ${this.vipEvacLabel}`
+          }
+        }
+
+        // Check arrival at ANY Evacuation Pad -> Interruptible Evac Countdown!
+        if (this.vipPhase === 'breakout') {
+          const zones = layout?.evacZones
+          let arrivedIdx = -1
+          if (zones && zones.length > 0) {
+            for (let z = 0; z < zones.length; z++) {
+              const zp = zones[z].pos
+              if (Math.hypot(hvt.pos.x - zp.x, hvt.pos.z - zp.z) <= VIP_EVAC_RADIUS && hvt.pos.y < 1.8) {
+                arrivedIdx = z
+                break
+              }
+            }
+          } else if (
+            sector.exfilPos &&
+            Math.hypot(hvt.pos.x - sector.exfilPos.x, hvt.pos.z - sector.exfilPos.z) <= VIP_EVAC_RADIUS &&
+            hvt.pos.y < 1.8
+          ) {
+            arrivedIdx = 0
+          }
+          if (arrivedIdx >= 0) {
+            this.setVipEvacZone(arrivedIdx, sector)
+            this.vipPhase = 'evac_hold'
+            this.vipEvacProgress = 0
+            this.evacCueAccum = 0
+            res.vipEvacStarted = true
+            res.banner = `HVT AT ${this.vipEvacLabel}  /  ${VIP_EVAC_DURATION_SEC}s TO LIFTOFF — INTERCEPT NOW`
+          }
+        } else if (this.vipPhase === 'evac_hold' && worldDt > 0) {
+          const activePad = this.getActiveVipEvacPos(sector)
+          if (activePad) {
+            const hvtPadDist = Math.hypot(hvt.pos.x - activePad.x, hvt.pos.z - activePad.z)
+            if (hvtPadDist <= VIP_EVAC_RADIUS + 2.2 && hvt.pos.y < 1.8) {
+              this.vipEvacProgress = Math.min(1, this.vipEvacProgress + worldDt / VIP_EVAC_DURATION_SEC)
+              const cueInterval = this.vipEvacTimeRemaining <= 5 ? 0.75 : 1.5
+              this.evacCueAccum += worldDt
+              if (this.evacCueAccum >= cueInterval) {
+                this.evacCueAccum = 0
+                res.vipEvacTick = true
+              }
+              if (this.vipEvacProgress >= 1) {
+                this.vipPhase = 'escaped'
+                this.failed = true
+                this.failReason = 'hvt_escaped'
+                sector.setVipEvacVisual?.(false)
+                res.vipEscaped = true
+                res.banner = `CONTRACT FAILED  /  DR. KESTREL ESCAPED VIA ${this.vipEvacLabel}`
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 5. Exfil extraction check once both primary objectives are complete
+    if (this.exfilUnlocked && !this.completed && !this.failed && sector.exfilPos) {
       const exDist = Math.hypot(playerPos.x - sector.exfilPos.x, playerPos.z - sector.exfilPos.z)
       if (exDist <= EXFIL_RADIUS) {
         this.completed = true

@@ -2797,11 +2797,21 @@ export class AudioFX {
       | 'spotted'
       | 'alarm'
       | 'objectiveDone'
-      | 'missionComplete',
+      | 'missionComplete'
+      | 'vipBreakout'
+      | 'vipEvacTick'
+      | 'missionFailed'
+      | 'smokePop',
   ) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
-    if (kind === 'combatLive') {
+    if (kind === 'smokePop') {
+      if (!this.canPlay('smokePop', 0.45)) return
+      // Pressurized tactical smoke canister pop + hiss
+      this.toneLayer({ type: 'triangle', f0: 210, f1: 72, dur: 0.085, gain: 0.11, raw: true })
+      this.toneLayer({ type: 'sawtooth', f0: 1450, f1: 760, dur: 0.34, gain: 0.042, delay: 0.03, raw: true })
+      this.toneLayer({ type: 'sine', f0: 2400, f1: 1120, dur: 0.42, gain: 0.03, delay: 0.05, raw: true })
+    } else if (kind === 'combatLive') {
       const buf = this.bank.get('rad:contact', () => synthRadioChirp(sr, 'contact'))
       this.playBuffer(buf, { gain: 0.24, rate: 1.12, bus: 'ui', bulletTimePitch: false })
     } else if (kind === 'combatOff') {
@@ -2826,6 +2836,27 @@ export class AudioFX {
       this.toneLayer({ type: 'sawtooth', f0: 440, f1: 290, dur: 0.24, gain: 0.08, delay: 0.28, raw: true })
       const buf = this.bank.get('rad:contact', () => synthRadioChirp(sr, 'contact'))
       this.playBuffer(buf, { gain: 0.22, rate: 1.04, bus: 'ui', bulletTimePitch: false })
+    } else if (kind === 'vipBreakout') {
+      if (!this.canPlay('vipBreakout', 0.6)) return
+      this.toneLayer({ type: 'sawtooth', f0: 540, f1: 820, dur: 0.14, gain: 0.085, raw: true })
+      this.toneLayer({ type: 'sawtooth', f0: 820, f1: 580, dur: 0.16, gain: 0.085, delay: 0.15, raw: true })
+      this.toneLayer({ type: 'triangle', f0: 1080, f1: 860, dur: 0.14, gain: 0.07, delay: 0.32, raw: true })
+    } else if (kind === 'vipEvacTick') {
+      if (!this.canPlay('vipEvacTick', 0.35)) return
+      this.toneLayer({ type: 'sawtooth', f0: 940, f1: 720, dur: 0.075, gain: 0.068, raw: true })
+      this.toneLayer({
+        type: 'triangle',
+        f0: 1420,
+        f1: 1180,
+        dur: 0.055,
+        gain: 0.048,
+        delay: 0.03,
+        raw: true,
+      })
+    } else if (kind === 'missionFailed') {
+      this.toneLayer({ type: 'sawtooth', f0: 360, f1: 290, dur: 0.22, gain: 0.085, raw: true })
+      this.toneLayer({ type: 'sawtooth', f0: 290, f1: 220, dur: 0.26, gain: 0.085, delay: 0.2, raw: true })
+      this.toneLayer({ type: 'triangle', f0: 220, f1: 148, dur: 0.42, gain: 0.095, delay: 0.42, raw: true })
     } else if (kind === 'objectiveDone') {
       this.toneLayer({ type: 'triangle', f0: 587, f1: 587, dur: 0.11, gain: 0.08, raw: true })
       this.toneLayer({ type: 'triangle', f0: 880, f1: 880, dur: 0.16, gain: 0.085, delay: 0.09, raw: true })

@@ -118,7 +118,16 @@
                 </div>
               </div>
             </li>
-            <li id="objHvt"><i></i><span>Eliminate Lead Director (Dr. Kestrel)</span></li>
+            <li id="objHvt">
+              <i></i>
+              <div class="objBody">
+                <span id="objHvtText">Eliminate Lead Director (Dr. Kestrel)</span>
+                <div id="vipEvacWrap" hidden>
+                  <div class="evacBar"><div id="vipEvacFill"></div></div>
+                  <b id="vipEvacTime">15s</b>
+                </div>
+              </div>
+            </li>
             <li id="objExfil" hidden><i></i><span>Reach Extraction Helipad</span></li>
           </ul>
         </div>
@@ -141,7 +150,7 @@
             <b></b><span>MAINFRAME</span><em id="wpMainframeDist">0m</em>
           </div>
           <div id="wpHvt" class="waypoint wp-hvt" hidden>
-            <b></b><span>HVT · DIRECTOR</span><em id="wpHvtDist">0m</em>
+            <b></b><span id="wpHvtLabel">HVT · DIRECTOR</span><em id="wpHvtDist">0m</em>
           </div>
           <div id="wpExfil" class="waypoint wp-exfil" hidden>
             <b></b><span>EXTRACTION</span><em id="wpExfilDist">0m</em>
@@ -159,14 +168,14 @@
         <div id="message"></div>
         <div id="interactPrompt" hidden><kbd>F</kbd><span id="interactText"></span></div>
         <div id="missionDebrief" hidden>
-          <div class="debriefCard">
-            <div class="debriefEyebrow">CONTRACT COMPLETE // SECTOR 02</div>
-            <div class="debriefTitle">BLACKGLASS NEUTRALIZED</div>
+          <div id="debriefCard" class="debriefCard">
+            <div id="debriefEyebrow" class="debriefEyebrow">CONTRACT COMPLETE // SECTOR 02</div>
+            <div id="debriefTitle" class="debriefTitle">BLACKGLASS NEUTRALIZED</div>
             <div class="debriefGrid">
               <div><span>RATING</span><strong id="debriefRating">GHOST</strong></div>
               <div><span>TIME</span><strong id="debriefTime">00:00</strong></div>
               <div><span>ELIMINATIONS</span><strong id="debriefKills">00</strong></div>
-              <div><span>BIO ARCHIVE</span><strong class="ok">WIPED</strong></div>
+              <div><span>BIO ARCHIVE</span><strong id="debriefArchive" class="ok">WIPED</strong></div>
             </div>
             <div class="debriefActions">
               <button id="debriefReplay">Replay <kbd>R</kbd></button>

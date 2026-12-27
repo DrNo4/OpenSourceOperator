@@ -122,6 +122,7 @@ export type RagdollDeathImpulse = {
   moveSpeed?: number
   headgearOn?: boolean
   floorY?: number
+  boundsLimit?: number
 }
 
 // Ragdoll gravity scale: Sandbox uses 21 m/s^2 for snappy Super Soldier jumps, while realistic
@@ -227,6 +228,7 @@ export class Ragdoll {
   readonly bones = new Map<BoneId, BoneState>()
   readonly role: SoldierRole
   readonly massScale: number
+  private readonly oobLimit: number
   private joints = new Map<string, R.ImpulseJoint>()
   private limits: SwingTwistLimit[] = []
   private hinges: HingeMotor[] = []
@@ -260,6 +262,7 @@ export class Ragdoll {
 
     this.role = death.role ?? rig.role
     this.massScale = ROLE_MASS_SCALE[this.role] ?? 1.0
+    this.oobLimit = death.boundsLimit ?? 22.5
     const hs = this.role === 'heavy' ? 1.07 : this.role === 'recon' ? 0.96 : 1.0
     const heavyArmorBonus = this.role === 'heavy' ? 1.15 : 1.0
     const ragdollGroups = allocateRagdollGroups()
@@ -1805,7 +1808,10 @@ export class Ragdoll {
       }
     }
 
-    // Joint-preserving whole-ragdoll safety recovery if any bone leaves bounds or hits NaN/degenerate state
+    // Joint-preserving whole-ragdoll safety recovery if any bone leaves sector bounds or hits NaN/degenerate state
+    const oobLim = this.oobLimit
+    const clampLim = Math.max(8, oobLim - 1.5)
+    const anchorLim = Math.max(8, oobLim - 2.5)
     let hasBadPos = false
     let hasBadRotOrVel = false
     let hasOob = false
@@ -1828,7 +1834,7 @@ export class Ragdoll {
       ) {
         hasBadRotOrVel = true
       }
-      if (t.y < -3.5 || Math.abs(t.x) > 22.5 || Math.abs(t.z) > 22.5) {
+      if (t.y < -3.5 || Math.abs(t.x) > oobLim || Math.abs(t.z) > oobLim) {
         hasOob = true
       }
     }
@@ -1853,16 +1859,16 @@ export class Ragdoll {
         if (t.y > maxY) maxY = t.y
         if (t.z < minZ) minZ = t.z
         if (t.z > maxZ) maxZ = t.z
-        if (t.y < -3.5 || Math.abs(t.x) > 22.5 || Math.abs(t.z) > 22.5) hasOob = true
+        if (t.y < -3.5 || Math.abs(t.x) > oobLim || Math.abs(t.z) > oobLim) hasOob = true
       }
 
       const coherentSpan =
         !hasBadPos && maxX - minX <= 4 && maxY - minY <= 4 && maxZ - minZ <= 4 && Number.isFinite(minX)
 
       if (coherentSpan) {
-        const dx = hasOob ? (maxX > 21 ? 21 - maxX : minX < -21 ? -21 - minX : 0) : 0
+        const dx = hasOob ? (maxX > clampLim ? clampLim - maxX : minX < -clampLim ? -clampLim - minX : 0) : 0
         const dy = hasOob && minY < 0.25 ? 0.25 - minY : 0
-        const dz = hasOob ? (maxZ > 21 ? 21 - maxZ : minZ < -21 ? -21 - minZ : 0) : 0
+        const dz = hasOob ? (maxZ > clampLim ? clampLim - maxZ : minZ < -clampLim ? -clampLim - minZ : 0) : 0
         for (const bone of this.bones.values()) {
           const t = bone.curPos
           const r = bone.curQuat
@@ -1892,16 +1898,16 @@ export class Ragdoll {
         let az = 0
         const anchorBone = chest ?? pelvis
         if (anchorBone && Number.isFinite(anchorBone.curPos.x + anchorBone.curPos.y + anchorBone.curPos.z)) {
-          ax = T.MathUtils.clamp(anchorBone.curPos.x, -20, 20)
+          ax = T.MathUtils.clamp(anchorBone.curPos.x, -anchorLim, anchorLim)
           ay = T.MathUtils.clamp(anchorBone.curPos.y, 0.4, 8)
-          az = T.MathUtils.clamp(anchorBone.curPos.z, -20, 20)
+          az = T.MathUtils.clamp(anchorBone.curPos.z, -anchorLim, anchorLim)
         } else {
           for (const bone of this.bones.values()) {
             const t = bone.curPos
             if (Number.isFinite(t.x + t.y + t.z)) {
-              ax = T.MathUtils.clamp(t.x, -20, 20)
+              ax = T.MathUtils.clamp(t.x, -anchorLim, anchorLim)
               ay = T.MathUtils.clamp(t.y, 0.4, 8)
-              az = T.MathUtils.clamp(t.z, -20, 20)
+              az = T.MathUtils.clamp(t.z, -anchorLim, anchorLim)
               break
             }
           }
