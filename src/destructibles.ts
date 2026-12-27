@@ -714,6 +714,7 @@ export class DestructibleEnvironment {
     dist = 8,
     damageMult = 1,
   ): DestructibleHitResult | null {
+    if (!this.root.visible || !collider.isEnabled()) return null
     const entry = this.byCollider.get(collider.handle)
     if (!entry) return null
 
@@ -792,8 +793,9 @@ export class DestructibleEnvironment {
   /** Apply radial explosion blast damage to nearby concrete barriers, glass panes, and fixtures! */
   applyBlast(origin: Vec, radius: number, weapon: WeaponImpactKind = 'grenade'): DestructibleHitResult[] {
     const results: DestructibleHitResult[] = []
+    if (!this.root.visible) return results
     for (const seg of this.barriers) {
-      if (seg.stage === 3) continue
+      if (seg.stage === 3 || !seg.collider.isEnabled()) continue
       const d = seg.worldCenter.distanceTo(origin)
       if (d > radius) continue
       const falloff = Math.max(0.35, 1 - d / radius)
@@ -801,14 +803,14 @@ export class DestructibleEnvironment {
       if (res) results.push(res)
     }
     for (const pane of this.glassPanes) {
-      if (pane.stage === 2) continue
+      if (pane.stage === 2 || !pane.collider.isEnabled()) continue
       const d = pane.worldCenter.distanceTo(origin)
       if (d > radius * 1.35) continue
       const res = this.applyHit(pane.collider, weapon, d, 1.2)
       if (res) results.push(res)
     }
     for (const fix of this.fixtures) {
-      if (fix.broken) continue
+      if (fix.broken || !fix.collider.isEnabled()) continue
       const d = fix.worldCenter.distanceTo(origin)
       if (d > radius * 1.1) continue
       const res = this.applyHit(fix.collider, weapon, d, 1.2)
@@ -862,6 +864,9 @@ export class DestructibleEnvironment {
     for (const seg of this.barriers) {
       seg.hp = seg.maxHp
       seg.stage = 0
+      seg.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
+      seg.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
+      seg.collider.setEnabled(true)
       this.syncBarrierSegment(seg)
     }
     for (const pane of this.glassPanes) {

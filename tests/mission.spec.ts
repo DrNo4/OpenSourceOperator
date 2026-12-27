@@ -832,3 +832,247 @@ test('browser E2E: M opens multi-level Sector Select Menu, switches between Blac
 
   expect(errors).toEqual([])
 })
+
+test('hardening pass 4 mission invariants: crater->reset barrier solidity, extracted HVT hygiene, airstrike VFX pool concurrency & elevated/Sector-03 AI + worldTime lastHurtTime', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const g = await createSandbox()
+    const gAny = g as unknown as {
+      sector: {
+        craterBase?: () => void
+        vipLayout?: { deckMinY: number; chokePoints: readonly { x: number; y: number; z: number; side: string }[] }
+      }
+      destructibles: {
+        barriers: { collider: { isEnabled: () => boolean; collisionGroups: () => number; solverGroups: () => number }; worldCenter: InstanceType<typeof V>; stage: number }[]
+        glassPanes: { collider: { isEnabled: () => boolean }; stage: number }[]
+        applyBlast: (origin: InstanceType<typeof V>, radius: number) => unknown[]
+        applyHit: (collider: unknown, weapon: string) => unknown
+      }
+      airstrike: {
+        shockwaves: { active: boolean; age: number; maxAge: number }[]
+        fireballs: { active: boolean; age: number; maxAge: number }[]
+        spawnShockwave: (pos: InstanceType<typeof V>, r: number, maxAge: number, mega: boolean) => void
+        spawnFireball: (pos: InstanceType<typeof V>, vel: InstanceType<typeof V>, s0: number, s1: number, maxAge: number, core: boolean) => void
+        clear: () => void
+      }
+      smokeClouds: { pos: InstanceType<typeof V> }[]
+      grenades: {
+        visual: unknown
+        pos: InstanceType<typeof V>
+        previous: InstanceType<typeof V>
+        vel: InstanceType<typeof V>
+        rot: InstanceType<typeof V>
+        fuse: number
+        maxFuse: number
+        beepTimer: number
+        owner: unknown
+      }[]
+      extractHvtBot: () => void
+      collectTargets: () => unknown[]
+      deployBreakoutSmoke: () => void
+      ray: (origin: InstanceType<typeof V>, dir: InstanceType<typeof V>, len: number) => { collider: unknown } | null
+    }
+
+    // 1. H3: Sector 03 craterBase() disables destructibles cleanly (no phantom crater blast hits), and reset() restores solid enabled barrier colliders!
+    g.setMode('airstrike')
+    const barrierCountBefore = gAny.destructibles.barriers.length
+    gAny.sector.craterBase?.()
+    const craterBlastHits = gAny.destructibles.applyBlast(new V(0, 0.5, -10), 40).length
+    const craterDirectHit = gAny.destructibles.applyHit(gAny.destructibles.barriers[0].collider, 'k50')
+    const glassStayedDisabledAfterBlast = gAny.destructibles.glassPanes.every((p) => !p.collider.isEnabled())
+
+    g.reset()
+    const allBarriersReenabled =
+      gAny.destructibles.barriers.length === barrierCountBefore &&
+      gAny.destructibles.barriers.every(
+        (seg) =>
+          seg.collider.isEnabled() &&
+          seg.collider.collisionGroups() !== 0 &&
+          seg.collider.solverGroups() !== 0,
+      )
+    const b0 = gAny.destructibles.barriers[0]
+    const barrierRayHit = gAny.ray(
+      new V(b0.worldCenter.x, b0.worldCenter.y, b0.worldCenter.z + 3),
+      new V(0, 0, -1),
+      6,
+    )
+    const restoredBarrierSolidToRay = barrierRayHit?.collider === b0.collider
+
+    // 2. H5: Airstrike shockwave & fireball pools allocate free slots before evicting active slots, and clear() zeroes ages
+    gAny.airstrike.clear()
+    for (let i = 0; i < 4; i++) {
+      for (const sw of gAny.airstrike.shockwaves) if (sw.active) sw.age += 0.15
+      gAny.airstrike.spawnShockwave(new V(i * 2, 0.2, -10), 12, 0.8, false)
+    }
+    for (let i = 0; i < 6; i++) {
+      for (const fb of gAny.airstrike.fireballs) if (fb.active) fb.age += 0.15
+      gAny.airstrike.spawnFireball(new V(i * 2, 1, -10), new V(0, 4, 0), 1, 5, 1.2, i === 0)
+    }
+    const activeShockwaves = gAny.airstrike.shockwaves.filter((s) => s.active).length
+    const activeFireballs = gAny.airstrike.fireballs.filter((f) => f.active).length
+    gAny.airstrike.clear()
+    const poolAgesReset =
+      gAny.airstrike.shockwaves.every((s) => !s.active && s.age === 0) &&
+      gAny.airstrike.fireballs.every((f) => !f.active && f.age === 0)
+
+    // 3. H9 (Sector 03): deployBreakoutSmoke uses Sector 03 north-shifted Command Tower chokePoints (z < -18.5)
+    g.reset()
+    const s3Hvt = g.bots.find((b) => b.ai.isHvt)!
+    s3Hvt.body.setTranslation(new V(-1.5, 4.59, -23.5), true)
+    g.player.setTranslation(new V(6, 4.53, -22.5), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.look()
+    gAny.smokeClouds.length = 0
+    gAny.deployBreakoutSmoke()
+    const s3SmokeEastZ = gAny.smokeClouds[0]?.pos.z ?? 0
+    const s3SmokeAlignedWithTower = s3SmokeEastZ < -21.5
+
+    // 4. H4: Extracted HVT disables & zero-groups Rapier collider, keeps shadow hidden in sync(), cannot be killed in Free Roam, and stays extracted across toggleHostile()
+    g.setMode('mission')
+    g.settings.vitalOverlay = 'always'
+    const hvt = g.bots.find((b) => b.ai.isHvt)!
+    const hvtPos = new V(-20, 0.99, 20)
+    hvt.body.setTranslation(hvtPos, true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    gAny.extractHvtBot()
+    const colliderDisabledAndZeroed =
+      !hvt.collider.isEnabled() &&
+      hvt.collider.collisionGroups() === 0 &&
+      hvt.collider.solverGroups() === 0 &&
+      !hvt.body.isEnabled()
+    g.sync(1)
+    const shadowAndVitalsHiddenAfterSync =
+      !hvt.shade.visible &&
+      !hvt.model.vitalOverlay.head.visible &&
+      !hvt.model.vitalOverlay.heart.visible &&
+      !hvt.model.vitalOverlay.graceRing.visible
+    const excludedFromTargets = !gAny.collectTargets().includes(hvt)
+
+    // Fire directly at the extracted HVT's former position in Free Roam -> must NOT kill or increment kills
+    const killsBefore = g.kills
+    g.player.setTranslation(new V(-20, 0.93, 24), true)
+    g.look()
+    g.select(1) // K-50
+    const toHvt = new V(-20, 1.55, 20).sub(g.eye).normalize()
+    g.yaw = Math.atan2(-toHvt.x, -toHvt.z)
+    g.pitch = Math.asin(Math.max(-0.99, Math.min(0.99, toHvt.y)))
+    g.look()
+    g.key('Fire')
+    g.tick()
+    g.keys.delete('Fire')
+    const immuneInFreeRoam = hvt.anatomy.alive && !hvt.ragdoll && g.kills === killsBefore
+
+    // Toggle Combat OFF then ON -> must keep HVT extracted
+    g.toggleHostile(false)
+    g.toggleHostile(true)
+    const stayedExtractedAcrossToggle = hvt.ai.extracted
+
+    // 5. H9 (Elevated grenade evasion + platformOverwatch + worldTime lastHurtTime)
+    g.reset()
+    const deckGuard = g.bots.find((b) => b.home.y > 3.5 && !b.ai.isHvt)!
+    deckGuard.ai.alertState = 'alert'
+    deckGuard.ai.state = 'engage'
+    deckGuard.ai.stateTimer = 2
+    const dPos = deckGuard.body.translation()
+    const grVisual = g.fx.acquireGrenade()!
+    // Ground-floor grenade directly below the 3.6m Command Deck must NOT trigger evasion upstairs
+    gAny.grenades.push({
+      visual: grVisual,
+      pos: new V(dPos.x, 0.25, dPos.z),
+      previous: new V(dPos.x, 0.25, dPos.z),
+      vel: new V(),
+      rot: new V(),
+      fuse: 1.5,
+      maxFuse: 2.15,
+      beepTimer: 1,
+      owner: g.player,
+    })
+    g.tick()
+    const groundGrenadeIgnoredUpstairs = (deckGuard.ai.state as string) !== 'evade'
+    // Command Deck grenade at y = 3.7m right beside the guard MUST trigger evasion!
+    gAny.grenades[0].pos.set(dPos.x + 1.0, 3.72, dPos.z)
+    gAny.grenades[0].previous.set(dPos.x + 1.0, 3.72, dPos.z)
+    g.tick()
+    const deckGrenadeTriggersEvade = (deckGuard.ai.state as string) === 'evade'
+    gAny.grenades.length = 0
+    g.fx.releaseGrenade(grVisual)
+
+    // Accumulate Bullet Time drift (time > worldTime) and verify non-lethal hit stamps lastHurtTime = worldTime
+    g.setMode('sandbox')
+    g.toggleHostile(false)
+    g.key('BulletTime')
+    for (let i = 0; i < 60; i++) g.tick()
+    g.key('BulletTime')
+    const targetBot = g.bots[0]
+    targetBot.body.setTranslation(new V(0, 0.99, 10), true)
+    g.player.setTranslation(new V(0, 0.93, 14), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.tick()
+    g.select(0) // VX-07 (non-lethal leg hit)
+    g.look()
+    const aimLeg = new V(0.14, 0.52, 10).sub(g.eye).normalize()
+    g.yaw = Math.atan2(-aimLeg.x, -aimLeg.z)
+    g.pitch = Math.asin(Math.max(-0.99, Math.min(0.99, aimLeg.y)))
+    g.look()
+    g.key('Fire')
+    for (let i = 0; i < 4 && targetBot.ai.lastHurtTime < 0; i++) g.tick()
+    g.keys.delete('Fire')
+    const lastHurtUsesWorldTime =
+      g.time - g.worldTime > 0.3 &&
+      targetBot.ai.lastHurtTime > 0 &&
+      Math.abs(targetBot.ai.lastHurtTime - g.worldTime) < 0.05
+
+    // Dustfall Range platformOverwatch (cover id 17, y=2.0) stays inCover without oscillating
+    g.reset()
+    g.toggleHostile(true)
+    const mBot = g.bots.find((b) => b.role === 'marksman') ?? g.bots[0]
+    mBot.body.setTranslation(new V(16.8, 2.99, -2.8), true)
+    mBot.ai.state = 'inCover'
+    mBot.ai.coverId = 17
+    mBot.ai.coverLow = true
+    mBot.ai.stateTimer = 2.0
+    mBot.ai.coverPos.set(16.8, 2.99, -2.8)
+    mBot.ai.peekPos.set(15.2, 2.99, -2.8)
+    g.player.setTranslation(new V(0, 0.93, 14), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.look()
+    g.tick()
+    const platformOverwatchHeld = mBot.ai.state === 'inCover'
+
+    return {
+      craterDestructiblesInert:
+        craterBlastHits === 0 && craterDirectHit === null && glassStayedDisabledAfterBlast,
+      restoredBarriersSolid: allBarriersReenabled && restoredBarrierSolidToRay,
+      airstrikePoolConcurrency: activeShockwaves === 4 && activeFireballs === 6 && poolAgesReset,
+      s3SmokeAlignedWithTower,
+      extractedHvtHygiene:
+        colliderDisabledAndZeroed &&
+        shadowAndVitalsHiddenAfterSync &&
+        excludedFromTargets &&
+        immuneInFreeRoam &&
+        stayedExtractedAcrossToggle,
+      elevatedGrenadeFixed: groundGrenadeIgnoredUpstairs && deckGrenadeTriggersEvade,
+      lastHurtUsesWorldTime,
+      platformOverwatchHeld,
+    }
+  })
+
+  expect(res).toEqual({
+    craterDestructiblesInert: true,
+    restoredBarriersSolid: true,
+    airstrikePoolConcurrency: true,
+    s3SmokeAlignedWithTower: true,
+    extractedHvtHygiene: true,
+    elevatedGrenadeFixed: true,
+    lastHurtUsesWorldTime: true,
+    platformOverwatchHeld: true,
+  })
+})

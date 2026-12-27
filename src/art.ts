@@ -139,6 +139,7 @@ export function group(parent: T.Object3D, x = 0, y = 0, z = 0) {
 }
 
 const cube = new T.BoxGeometry()
+cube.userData.shared = true
 
 export function box(
   parent: T.Object3D,

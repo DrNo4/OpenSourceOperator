@@ -50,6 +50,9 @@ const steel = metal(0x2d3a44, 0.36, 0.8),
   podGlass = glass(0x5ae8a8, 0.34, 0.06, 1.85),
   lampGlow = lit(0xfff0cc, 2.1),
   labLamp = lit(0xdaf4ff, 2.2),
+  mfLedCyan = lit(0x38e4ff, 1.6),
+  mfLedAmber = lit(0xffaa28, 1.6),
+  cmdDisplayMat = lit(0xffaa30, 1.7),
   exfilYellow = polymer(0xf2ba24, 0.42, 0.1)
 
 type CompoundMaterials = {
@@ -806,7 +809,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     for (let r = 0; r < 6; r++) {
       box(
         mfGroup,
-        lit(r % 2 === 0 ? 0x38e4ff : 0xffaa28, 1.6),
+        r % 2 === 0 ? mfLedCyan : mfLedAmber,
         s * 0.84,
         0.5 + r * 0.26,
         0.46,
@@ -900,7 +903,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   // Director's Suite Interior Cover: Executive Desk + Twin Server Pillars + Holo Map Wall
   wall(darkWall, -1.5, 4.16, -18.8, 3.7, 1.12, 1.15, true)
   box(g, trim, -1.5, 4.74, -18.8, 3.85, 0.08, 1.25)
-  box(g, lit(0xffaa30, 1.7), -1.5, 5.55, -22.52, 5.2, 1.75, 0.08) // Command tactical display backdrop
+  box(g, cmdDisplayMat, -1.5, 5.55, -22.52, 5.2, 1.75, 0.08) // Command tactical display backdrop
   wall(darkConcrete, -6.5, 5.3, -17.4, 1.25, 3.4, 1.25, true)
   wall(darkConcrete, 4.5, 5.3, -17.4, 1.25, 3.4, 1.25, true)
 

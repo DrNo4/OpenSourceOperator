@@ -77,7 +77,8 @@ export type ImpactSoundKind = SurfaceType | 'glass' | 'flesh' | 'armor' | 'armor
 export type ReloadStage = 'magOut' | 'magIn' | 'boltRack'
 export type EnemyRoleAudio = 'rifleman' | 'recon' | 'heavy' | 'medic' | 'marksman' | 'grenadier'
 
-const MAX_VOICES = 52
+const MAX_UI_VOICES = 60
+const MAX_WEAPON_VOICES = 52
 const MAX_WORLD_VOICES = 40
 const SABER_HUM_LAYERS: readonly SaberHumLayer[] = ['idle', 'swingLow', 'swingHigh', 'sizzle']
 
@@ -315,6 +316,12 @@ export class AudioFX {
         this.suspendInFlight = false
         if (!this.wantSuspended && c.state !== 'running' && c.state !== 'closed') {
           this.resumeLiveContext(c, true)
+        } else if (
+          this.wantSuspended &&
+          c.state !== 'running' &&
+          (this.saberReady || this.saberMasterGain)
+        ) {
+          this.stopSaberContinuous()
         }
       })
   }
@@ -525,7 +532,8 @@ export class AudioFX {
 
         const limiter = c.createWaveShaper()
         limiter.curve = makeTransparentLimiterCurve(0.78, 0.985)
-        limiter.oversample = '2x'
+        // Keep final brickwall limiter at 1x: 2x/4x post-clamp downsampling FIR causes Gibbs overshoot (> 1.0).
+        limiter.oversample = 'none'
 
         const masterComp = c.createDynamicsCompressor()
         masterComp.threshold.value = -5.5
@@ -683,7 +691,7 @@ export class AudioFX {
 
   private hasVoiceHeadroom(bus: 'weapon' | 'world' | 'ui'): boolean {
     if (this.offline) return true
-    const cap = bus === 'world' ? MAX_WORLD_VOICES : MAX_VOICES
+    const cap = bus === 'world' ? MAX_WORLD_VOICES : bus === 'weapon' ? MAX_WEAPON_VOICES : MAX_UI_VOICES
     return this.activeVoices < cap
   }
 
@@ -1917,6 +1925,7 @@ export class AudioFX {
   /** Realistic lethal headshot impact (cranium fracture + ballistic flesh thud; explosive rupture when popped) */
   headshot(pos?: Vec, destroyed = false) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay(destroyed ? 'imp:head:1' : 'imp:head:0', 0.04)) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const key = destroyed ? 'imp:headPop' : 'imp:headshot'
@@ -1937,6 +1946,7 @@ export class AudioFX {
   /** Realistic lethal heart/sternum vital kill impact (deep thoracic thump + sternum snap) */
   vitalKill(pos?: Vec, ruptured = false) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay(ruptured ? 'imp:vital:1' : 'imp:vital:0', 0.04)) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const key = ruptured ? 'imp:sever' : 'imp:vital'
@@ -1957,6 +1967,7 @@ export class AudioFX {
   /** Visceral ballistic limb dismemberment (bone fracture + wet tissue tear) */
   dismember(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('imp:sever', 0.04)) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     this.playBuffer(
@@ -2126,6 +2137,7 @@ export class AudioFX {
   /** Realistic M67 HE Frag Grenade detonation (supersonic crack + sub concussion + shrapnel + raining debris) */
   explosion(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('exp', 0.04)) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const g = Math.max(0.36, sp.atten)
@@ -2150,6 +2162,7 @@ export class AudioFX {
   /** Spatialized tempered glass crack or cascading pane shatter */
   glassBreak(shatter: boolean, pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay(shatter ? 'dest:glass:1' : 'dest:glass:0', 0.04)) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const buf = this.pickVar(shatter ? 'dest:glassShatter' : 'dest:glassCrack', 2, (v) =>
@@ -2169,6 +2182,7 @@ export class AudioFX {
   /** Spatialized concrete barrier spalling & heavy masonry collapse */
   concreteCrumble(heavy: boolean, pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay(heavy ? 'dest:conc:1' : 'dest:conc:0', 0.04)) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const buf = this.pickVar(heavy ? 'dest:concHeavy' : 'dest:concChip', 2, (v) =>
@@ -2188,6 +2202,7 @@ export class AudioFX {
   /** Spatialized sheet-metal crate / drum buckle, tear & clatter */
   metalTear(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('dest:metal', 0.04)) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const buf = this.pickVar('dest:metalTear', 2, (v) => synthMetalTear(sr, v))
@@ -2205,6 +2220,7 @@ export class AudioFX {
   /** Spatialized pressurized fuel drum leak hiss or pre-detonation torch ignition flare */
   fuelHiss(igniting: boolean, pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay(igniting ? 'dest:fuel:1' : 'dest:fuel:0', 0.04)) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const buf = this.bank.get(igniting ? 'dest:fuelIgnite' : 'dest:fuelHiss', () =>
@@ -2224,6 +2240,7 @@ export class AudioFX {
   /** Spatialized shootable floodlight / aviation beacon glass bulb pop + electrical zap */
   lampPop(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('dest:lamp', 0.04)) return
     const sr = this.ctx.sampleRate
     const sp = this.spatial(pos)
     const buf = this.bank.get('dest:lampPop', () => synthLampPop(sr))

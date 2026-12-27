@@ -7308,3 +7308,324 @@ test('cutting-edge graphics & gore realism: PBR materials, meniscus blood pools,
     glErrorZero: true,
   })
 })
+
+test('hardening pass 4 invariants: limiter ceiling, single range slab & ragdoll sleep, shared geometries, PMREM/software shaders, PostFX RTT/depth MSAA & audio cascade/saber suspend', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const harnessUrl = '/tests/harness.ts'
+    const audioUrl = '/src/audio.ts'
+    const artUrl = '/src/art.ts'
+    const impactsUrl = '/src/impacts.ts'
+    const desertUrl = '/src/desert.ts'
+    const shadersUrl = '/src/shaders.ts'
+    const postfxUrl = '/src/postfx.ts'
+    const T: typeof import('three') = await import(threeUrl)
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+    const { box, metal }: typeof import('../src/art') = await import(artUrl)
+    const { getWorldDecalAtlas }: typeof import('../src/impacts') = await import(impactsUrl)
+    const { desert }: typeof import('../src/desert') = await import(desertUrl)
+    const { isSoftwareRenderMode, setSoftwareRenderMode }: typeof import('../src/shaders') = await import(
+      shadersUrl,
+    )
+    const { PostFX }: typeof import('../src/postfx') = await import(postfxUrl)
+
+    // 1. H1: Master brickwall limiter uses oversample='none' and strictly prevents Gibbs >1.0 clipping even at volume=1.0
+    const renderLimiterPeak = async (vol: number) => {
+      const sr = 48000
+      const off = new OfflineAudioContext(2, Math.floor(sr * 1.4), sr)
+      const audio = new AudioFX()
+      audio.volume = vol
+      const createdShapers: WaveShaperNode[] = []
+      const origCreateWS = off.createWaveShaper.bind(off)
+      off.createWaveShaper = () => {
+        const ws = origCreateWS()
+        createdShapers.push(ws)
+        return ws
+      }
+      audio.start(off)
+      const oversample = createdShapers[0]?.oversample ?? 'missing'
+      audio.setListener(new V(0, 1.65, 14), new V(1, 0, 0))
+      audio.timeOffset = 0.05
+      audio.impact('thermal', new V(0.5, 1.6, 13.7), 1.4)
+      audio.dismember(new V(0.5, 1.6, 13.7))
+      audio.headshot(new V(0.5, 1.6, 13.7), true)
+      audio.timeOffset = 0.11
+      audio.bulletWhiz(new V(0.7, 1.6, 13.7), 0.98)
+      audio.explosion(new V(0.6, 1.5, 13.5))
+      const buf = await off.startRendering()
+      let peak = 0
+      let clipped = 0
+      for (let ch = 0; ch < 2; ch++) {
+        const d = buf.getChannelData(ch)
+        for (let i = 0; i < d.length; i++) {
+          const a = Math.abs(d[i])
+          if (a > peak) peak = a
+          if (a >= 0.999) clipped++
+        }
+      }
+      return { oversample, peak, clipped }
+    }
+    const limFull = await renderLimiterPeak(1.0)
+    const limDefault = await renderLimiterPeak(0.85)
+    const limiterBrickwallSafe =
+      limFull.oversample === 'none' &&
+      limFull.clipped === 0 &&
+      limFull.peak > 0.3 &&
+      limFull.peak < 0.99 &&
+      limDefault.clipped === 0 &&
+      limDefault.peak <= 0.81
+
+    // 2. H2: Dustfall Range has no duplicate coplanar slab collider at y=-0.1, and ragdoll settles/sleeps & wakes cleanly
+    const g = await createSandbox()
+    g.settings.respawn = false
+    g.settings.corpseDuration = 300
+    g.toggleHostile(false)
+
+    let coplanarSlabColliders = 0
+    g.world.forEachCollider((col) => {
+      const t = col.translation()
+      if (Math.abs(t.x) < 0.05 && Math.abs(t.y + 0.1) < 0.02 && Math.abs(t.z - 10) < 0.1) {
+        coplanarSlabColliders++
+      }
+    })
+    const noCoplanarRangeSlab = coplanarSlabColliders === 0
+
+    // Kill a bot right on the concrete firing slab and confirm rapid sleep convergence + wake/re-sleep
+    g.player.setTranslation(new V(0, 0.93, 14), true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 9.5), true)
+    for (let i = 1; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(-18 + i * 3, 0.99, -18), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.tick()
+    g.select(1) // K-50
+    for (let i = 0; i < 35; i++) g.tick()
+    const aim = new V(0, 1.56, 9.5).sub(g.eye).normalize()
+    g.yaw = Math.atan2(-aim.x, -aim.z)
+    g.pitch = Math.asin(Math.max(-0.99, Math.min(0.99, aim.y)))
+    g.look()
+    g.key('Fire')
+    for (let i = 0; i < 3 && !g.bots[0].ragdoll; i++) g.tick()
+    g.keys.delete('Fire')
+    const rag = g.bots[0].ragdoll
+    let sleptTicks = -1
+    for (let i = 0; i < 420; i++) {
+      g.tick()
+      if (rag && rag.isAsleep()) {
+        sleptTicks = i
+        break
+      }
+    }
+    let wokeAndReslept = false
+    if (rag && sleptTicks >= 0) {
+      const cPos = rag.getCenter(new V())
+      rag.applyBlastImpulse(cPos, 4, 12)
+      const woke = !rag.isAsleep()
+      let reslept = false
+      for (let i = 0; i < 420; i++) {
+        g.tick()
+        if (rag.isAsleep()) {
+          reslept = true
+          break
+        }
+      }
+      wokeAndReslept = woke && reslept
+    }
+
+    // 3. H6: Shared cube & tileGeos marked shared, and sector switches never dispose shared cube geometry
+    const probeBox = box(new T.Group(), 0xffffff, 0, 0, 0, 1, 1, 1)
+    const sharedCubeGeo = probeBox.geometry
+    const cubeMarkedShared = sharedCubeGeo.userData?.shared === true
+    let cubeDisposeEvents = 0
+    const onCubeDispose = () => {
+      cubeDisposeEvents++
+    }
+    sharedCubeGeo.addEventListener('dispose', onCubeDispose)
+    g.setMode('mission')
+    g.setMode('airstrike')
+    g.setMode('sandbox')
+    sharedCubeGeo.removeEventListener('dispose', onCubeDispose)
+    const sharedCubeNeverDisposed = cubeDisposeEvents === 0
+
+    const atlas = getWorldDecalAtlas()
+    const tileGeosShared = Object.values(atlas.tileGeos).every((geo) => geo.userData?.shared === true)
+
+    // 4. H7: Sky PMREM stays <= 768x1024 (canonical 256 face) & import-time materials honor dynamic setSoftwareRenderMode
+    const prevSw = isSoftwareRenderMode()
+    const cachedMetal = metal(0x28333d, 0.36, 0.78) as InstanceType<typeof T.MeshStandardMaterial>
+    setSoftwareRenderMode(false)
+    const hwKey = cachedMetal.customProgramCacheKey()
+    setSoftwareRenderMode(true)
+    const swKey = cachedMetal.customProgramCacheKey()
+    setSoftwareRenderMode(prevSw)
+    const dynamicShaderModeToggle = hwKey.includes('oso-batch-pbr-v1-metal') && swKey === ''
+
+    const testCanvas = document.createElement('canvas')
+    const testRenderer = new T.WebGLRenderer({ canvas: testCanvas, antialias: false })
+    const skyScene = new T.Scene()
+    const { bakeSky } = desert(skyScene, { highQualityShadows: true })
+    setSoftwareRenderMode(false)
+    bakeSky(testRenderer)
+    setSoftwareRenderMode(prevSw)
+    const envImg = (skyScene.environment as unknown as { image?: { width: number; height: number } })?.image
+    const pmremBounded = !!envImg && envImg.width <= 768 && envImg.height <= 1024
+
+    // 5. H8: PostFX disables worldTarget MSAA on WEBGL_multisampled_render_to_texture, intersects color+depth samples, & sanitizes NaN bloom
+    const post = new PostFX(testRenderer)
+    const postAny = post as unknown as {
+      sceneTarget: InstanceType<typeof T.WebGLRenderTarget>
+      worldTarget: InstanceType<typeof T.WebGLRenderTarget> | null
+      threshMat: InstanceType<typeof T.ShaderMaterial>
+      isSoftware: boolean
+      useDepthFx: boolean
+    }
+    const gl2 = testRenderer.getContext() as WebGL2RenderingContext
+    const origGetInternal = gl2.getInternalformatParameter?.bind(gl2)
+    const extObj = testRenderer.extensions as unknown as { has: (name: string) => boolean }
+    const origExtHas = extObj.has.bind(extObj)
+
+    // Mock non-4x color samples [8, 2] + depth samples [8, 4, 2] -> must select 2 (not 4!)
+    ;(
+      gl2 as unknown as { getInternalformatParameter: (t: number, fmt: number, p: number) => unknown }
+    ).getInternalformatParameter = (_t: number, fmt: number) =>
+      fmt === gl2.DEPTH_COMPONENT24 ? new Int32Array([8, 4, 2]) : new Int32Array([8, 2])
+    extObj.has = (name: string) =>
+      name === 'WEBGL_multisampled_render_to_texture' ? false : origExtHas(name)
+    post.refreshCapabilities()
+    postAny.isSoftware = false
+    postAny.useDepthFx = true
+    post.resize(640, 360, 1, true)
+    const non4xSampleSelectedTwo =
+      testRenderer.capabilities.maxSamples >= 2 ? postAny.sceneTarget.samples === 2 : true
+
+    // Mock WEBGL_multisampled_render_to_texture -> worldTarget must have samples=0 while sceneTarget keeps MSAA
+    extObj.has = (name: string) =>
+      name === 'WEBGL_multisampled_render_to_texture' ? true : origExtHas(name)
+    post.refreshCapabilities()
+    postAny.isSoftware = false
+    postAny.useDepthFx = true
+    post.resize(640, 360, 1, true)
+    const rttDisablesWorldMsaa =
+      postAny.worldTarget !== null &&
+      postAny.worldTarget.samples === 0 &&
+      (testRenderer.capabilities.maxSamples >= 2 ? postAny.sceneTarget.samples === 2 : true)
+
+    const bloomSanitizesNan = postAny.threshMat.fragmentShader.includes('isnan(')
+    extObj.has = origExtHas
+    if (origGetInternal) gl2.getInternalformatParameter = origGetInternal
+    post.dispose()
+    testRenderer.dispose()
+
+    // 6. H10: Same-tick blast dedup (keeping distinct severity variants), UI bus voice headroom, & saber teardown on suspendLiveContext
+    const audioMock = new AudioFX()
+    const sr = 48000
+    const offDedup = new OfflineAudioContext(2, Math.floor(sr * 0.5), sr)
+    audioMock.volume = 0.8
+    audioMock.start(offDedup)
+    let playBufferCalls = 0
+    const audioAny = audioMock as unknown as {
+      playBuffer: (...a: unknown[]) => void
+      hasVoiceHeadroom: (bus: 'weapon' | 'world' | 'ui') => boolean
+      activeVoices: number
+      offline: boolean
+      ctx: BaseAudioContext | null
+      wantSuspended: boolean
+      saberReady: boolean
+      saberMasterGain: GainNode | null
+      suspendLiveContext: (c: BaseAudioContext) => void
+      ensureSaberContinuous: () => void
+    }
+    const origPlayBuf = audioAny.playBuffer.bind(audioMock)
+    audioAny.playBuffer = (...a: unknown[]) => {
+      playBufferCalls++
+      return origPlayBuf(...a)
+    }
+    audioMock.timeOffset = 0.1
+    // 10 same-tick identical explosions -> deduplicated to 1
+    for (let i = 0; i < 10; i++) audioMock.explosion(new V(0, 1, 10))
+    const expAfterStorm = playBufferCalls
+    // Distinct severity variants in the same tick (crack vs shatter) both play!
+    audioMock.glassBreak(false, new V(0, 1, 10))
+    audioMock.glassBreak(true, new V(0, 1, 10))
+    audioMock.glassBreak(true, new V(0, 1, 10))
+    const glassDistinctPlayed = playBufferCalls - expAfterStorm === 2
+
+    // Dedicated UI voice headroom at activeVoices === 52
+    audioAny.offline = false
+    audioAny.activeVoices = 52
+    const uiVoiceHeadroomReserved =
+      !audioAny.hasVoiceHeadroom('world') &&
+      !audioAny.hasVoiceHeadroom('weapon') &&
+      audioAny.hasVoiceHeadroom('ui')
+
+    // Continuous saber tears down cleanly when suspendLiveContext completes while wantSuspended is true
+    let fakeState: AudioContextState = 'running'
+    const fakeCtx = new OfflineAudioContext(2, 4800, 48000) as unknown as AudioContext & {
+      suspend: () => Promise<void>
+    }
+    Object.defineProperty(fakeCtx, 'state', { get: () => fakeState, configurable: true })
+    fakeCtx.suspend = async () => {
+      fakeState = 'suspended'
+    }
+    const saberAudio = new AudioFX()
+    saberAudio.volume = 0.75
+    saberAudio.start(fakeCtx as unknown as OfflineAudioContext)
+    const saberAny = saberAudio as unknown as {
+      offline: boolean
+      wantSuspended: boolean
+      saberReady: boolean
+      saberMasterGain: GainNode | null
+      suspendLiveContext: (c: BaseAudioContext) => void
+      ensureSaberContinuous: () => void
+    }
+    saberAny.offline = false
+    for (let i = 0; i < 4; i++) saberAny.ensureSaberContinuous()
+    const saberWasActive = saberAny.saberReady && Boolean(saberAny.saberMasterGain)
+    saberAny.wantSuspended = true
+    saberAny.suspendLiveContext(fakeCtx)
+    await new Promise((r) => setTimeout(r, 20))
+    const saberTornDownOnSuspend = saberWasActive && !saberAny.saberReady && !saberAny.saberMasterGain
+
+    return {
+      limiterBrickwallSafe,
+      noCoplanarRangeSlab,
+      sleptWithinBudget: sleptTicks >= 0,
+      wokeAndReslept,
+      cubeMarkedShared,
+      sharedCubeNeverDisposed,
+      tileGeosShared,
+      dynamicShaderModeToggle,
+      pmremBounded,
+      non4xSampleSelectedTwo,
+      rttDisablesWorldMsaa,
+      bloomSanitizesNan,
+      blastDedupWorks: expAfterStorm === 1 && glassDistinctPlayed,
+      uiVoiceHeadroomReserved,
+      saberTornDownOnSuspend,
+    }
+  })
+
+  expect(results).toEqual({
+    limiterBrickwallSafe: true,
+    noCoplanarRangeSlab: true,
+    sleptWithinBudget: true,
+    wokeAndReslept: true,
+    cubeMarkedShared: true,
+    sharedCubeNeverDisposed: true,
+    tileGeosShared: true,
+    dynamicShaderModeToggle: true,
+    pmremBounded: true,
+    non4xSampleSelectedTwo: true,
+    rttDisablesWorldMsaa: true,
+    bloomSanitizesNan: true,
+    blastDedupWorks: true,
+    uiVoiceHeadroomReserved: true,
+    saberTornDownOnSuspend: true,
+  })
+})

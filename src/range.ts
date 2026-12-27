@@ -44,6 +44,7 @@ const lampGlow = lit(0xfff0cc, 2.2)
 type RangeMaterials = {
   concrete: T.MeshStandardMaterial
   cement: T.MeshStandardMaterial
+  slab: T.MeshStandardMaterial
   rust: T.MeshStandardMaterial
   grey: T.MeshStandardMaterial
   stripes: T.MeshStandardMaterial
@@ -57,6 +58,7 @@ function getRangeMaterials(): RangeMaterials {
     _rangeMaterials = {
       concrete: surface(0xd4cdc0, 'stone', 4, 2),
       cement: surface(0xcec3b0, 'stone', 2, 1),
+      slab: surface(0xaba49a, 'slab', 4, 7),
       rust: surface(0xd95b1e, 'paint', 1, 1),
       grey: surface(0x4d5963, 'paint', 1, 1),
       stripes: new T.MeshStandardMaterial({
@@ -117,7 +119,7 @@ export const RANGE_SUPPLIES: readonly PropSpawnSpec[] = [
 ]
 
 export function range(scene: T.Scene, world: R.World): SectorInstance {
-  const { concrete, cement, rust, grey, stripes, cloth } = getRangeMaterials()
+  const { concrete, cement, slab, rust, grey, stripes, cloth } = getRangeMaterials()
   const root = group(scene)
   const g = group(root)
   const rng = random(541)
@@ -138,7 +140,8 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
     return box(g, c, x, y, z, w, h, d)
   }
   solid(0, -0.25, 0, 90, 0.5, 90)
-  wall(surface(0xaba49a, 'slab', 4, 7), 0, -0.1, 10, 11, 0.2, 18)
+  // Visual-only flush slab: the 90x90 ground solid above already supplies the y=0 floor collider.
+  box(g, slab, 0, -0.1, 10, 11, 0.2, 18)
   for (const s of [-1, 1]) {
     box(g, yellow, s * 4.96, 0.004, 10, 0.1, 0.008, 18)
     box(g, white, s * 2.34, 0.004, 10, 0.064, 0.008, 18)

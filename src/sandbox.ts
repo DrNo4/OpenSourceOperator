@@ -771,7 +771,7 @@ export class Sandbox {
       const missionStealth = this.isMissionMode && this.mission.alertLevel !== 'alarm'
       for (let i = 0; i < this.bots.length; i++) {
         const b = this.bots[i]
-        if (b.anatomy.alive) {
+        if (b.anatomy.alive && !b.ai.extracted) {
           b.fire = Math.min(b.fire, 0.45 + i * 0.22)
           if (missionStealth) {
             b.ai.alertState = 'patrol'
@@ -791,11 +791,15 @@ export class Sandbox {
     } else {
       for (const b of this.bots) {
         const prevAlert = b.ai.alertState
+        const prevExtracted = b.ai.extracted
         b.burstLeft = 0
         b.muzzleTimer = 0
         b.model.muzzleFlash.visible = false
         resetBotAI(b.ai, b.role, b.phase)
-        if (this.isMissionMode) b.ai.alertState = prevAlert
+        if (this.isMissionMode) {
+          b.ai.alertState = prevAlert
+          b.ai.extracted = prevExtracted
+        }
         b.loc.velX = b.loc.velZ = b.loc.speed = 0
         b.loc.crouch =
           b.loc.peekLean =
@@ -1369,7 +1373,7 @@ export class Sandbox {
     out.length = 0
     for (let i = 0; i < this.bots.length; i++) {
       const b = this.bots[i]
-      if (b.anatomy.alive || !b.corpseCleared) out.push(b)
+      if ((b.anatomy.alive && !b.ai.extracted) || (!b.anatomy.alive && !b.corpseCleared)) out.push(b)
     }
     for (let i = 0; i < this.corpses.length; i++) out.push(this.corpses[i])
     return out
@@ -2369,6 +2373,7 @@ export class Sandbox {
       c.ragdoll?.applyBlastImpulse(blastPos, 7.2, 15)
     }
     for (const b of this.bots) {
+      if (b.ai.extracted) continue
       if (!b.anatomy.alive) {
         b.ragdoll?.applyBlastImpulse(blastPos, 7.2, 15)
         continue
@@ -3295,7 +3300,7 @@ export class Sandbox {
       this.triggerJuice(crumbled ? 0.026 : 0.012, crumbled ? 0.36 : 0.18)
       b.ai.laserTime = 0
       b.ai.needsCover = true
-      b.ai.lastHurtTime = this.time
+      b.ai.lastHurtTime = this.worldTime
       this.setHitFeedback(
         melt
           ? crumbled
@@ -3357,7 +3362,7 @@ export class Sandbox {
       b.fire = Math.max(b.fire, 0.45)
       b.ai.laserTime = 0
       b.ai.needsCover = true
-      b.ai.lastHurtTime = this.time
+      b.ai.lastHurtTime = this.worldTime
       if (melt) {
         this.fx.burst(point, 0xff8c24, broken ? 28 : 16, broken ? 7 : 5)
         this.gore.thermalSpray(point, normal, broken ? 1.1 : 0.65, false, gibScale)
@@ -3721,7 +3726,7 @@ export class Sandbox {
       if (electric) {
         this.fx.burst(point, 0x52f6ff, 26, 8)
         for (const other of this.bots) {
-          if (other === b || !other.anatomy.alive) continue
+          if (other === b || !other.anatomy.alive || other.ai.extracted) continue
           const op = vec(other.body.translation())
           if (op.distanceTo(point) < 4.5) {
             other.anatomy.stagger = Math.max(other.anatomy.stagger, 0.55)
@@ -3737,7 +3742,7 @@ export class Sandbox {
     b.burstLeft = 0
     b.ai.laserTime = 0
     b.ai.needsCover = true
-    b.ai.lastHurtTime = this.time
+    b.ai.lastHurtTime = this.worldTime
     b.anatomy.stagger = Math.max(b.anatomy.stagger, opts.stagger * this.archetype.staggerMult)
     b.anatomy.staggerDir.copy(dir).setY(0).normalize()
     b.anatomy.clotFlash = 0.65
@@ -3967,7 +3972,7 @@ export class Sandbox {
     const radius = 1.65
     const radiusSq = radius * radius
     for (const b of this.bots) {
-      if (!b.anatomy.alive || b === directHitBot) continue
+      if (!b.anatomy.alive || b.ai.extracted || b === directHitBot) continue
       const bp = b.body.translation()
       this._suppToBot.set(
         bp.x - origin.x,
@@ -4738,6 +4743,7 @@ export class Sandbox {
     } = {},
   ) {
     for (const b of this.bots) {
+      if (b.ai.extracted) continue
       if (b.anatomy.alive) this.syncBotPose(b, this._syncPos.copy(b.body.translation()), false)
       else if (b.ragdoll) {
         b.ragdoll.syncToRig(b.model, 1, false)
@@ -4764,6 +4770,7 @@ export class Sandbox {
           : 'katana')
 
     for (const item of [...this.bots, ...this.corpses, ...this.props]) {
+      if ('ai' in item && item.ai.extracted) continue
       if ('anatomy' in item && !item.anatomy.alive) {
         if (item.ragdoll) {
           const center = item.ragdoll.getCenter(new V())
@@ -5509,6 +5516,7 @@ export class Sandbox {
       c.ragdoll?.applyBlastImpulse(blastPos, 6.8, 13)
     }
     for (const b of this.bots) {
+      if (b.ai.extracted) continue
       if (!b.anatomy.alive) {
         b.ragdoll?.applyBlastImpulse(blastPos, 6.8, 13)
         continue
@@ -5682,6 +5690,7 @@ export class Sandbox {
       c.ragdoll?.applyBlastImpulse(pos, radius * 1.15, mega ? 26 : 18)
     }
     for (const b of this.bots) {
+      if (b.ai.extracted) continue
       if (!b.anatomy.alive) {
         b.ragdoll?.applyBlastImpulse(pos, radius * 1.15, mega ? 26 : 18)
         continue
@@ -5948,7 +5957,7 @@ export class Sandbox {
       let allyNear = false
       for (let j = 0; j < this.bots.length; j++) {
         const other = this.bots[j]
-        if (!other.anatomy.alive) continue
+        if (!other.anatomy.alive || other.ai.extracted) continue
         const op = other.body.translation()
         if (Math.hypot(pp.x - op.x, pp.z - op.z) < 5.0) {
           allyNear = true
@@ -6009,11 +6018,17 @@ export class Sandbox {
         this._botAim.y -= 0.22
         this._losDir.copy(this._botAim).sub(this._botMuzzle)
         const d = this._losDir.length()
-        if (d > 1e-4) {
+        if (d > 35) {
+          hasLos = false
+        } else if (d > 1e-4) {
           this._losDir.divideScalar(d)
-          hasLos =
-            !this.isObscuredBySmoke(this._botMuzzle, this._botAim) &&
-            this.ray(this._botMuzzle, this._losDir, 35, b.body)?.collider.parent() === this.player
+          if (this.isObscuredBySmoke(this._botMuzzle, this._botAim)) {
+            hasLos = false
+          } else {
+            const hit = this.ray(this._botMuzzle, this._losDir, d, b.body)
+            // Treat unobstructed rays to playerCenter as visible too, avoiding parry3d's axial ray-capsule f32 miss.
+            hasLos = !hit || hit.collider.parent() === this.player
+          }
         } else {
           hasLos = true
         }
@@ -6345,19 +6360,27 @@ export class Sandbox {
     return true
   }
 
-  /** Pop an immediate break-contact smoke screen across the breach side when Kestrel begins breakout! */
+  /** Pop an immediate break-contact smoke screen across the breach side when the HVT begins breakout! */
   private deployBreakoutSmoke() {
     const hvt = this.getHvtBot()
     if (!hvt) return
     const hp = vec(hvt.body.translation())
-    if (hp.y > 2.4) {
+    const layout = this.sector.vipLayout
+    if (layout && hp.y > layout.deckMinY - 0.2) {
+      const east = layout.chokePoints.find((c) => c.side === 'east')
+      const west = layout.chokePoints.find((c) => c.side === 'west')
+      const center = layout.chokePoints.find((c) => c.side === 'center')
       // Pop smoke across whichever Suite doorway / flank the player is pushing
-      if (this.eye.x > 2.5) {
-        this.deployTacticalSmoke(new V(8.6, 3.6, -17.8), 7.5, true)
-      } else if (this.eye.x < -5.5) {
-        this.deployTacticalSmoke(new V(-10.6, 3.6, -17.8), 7.5, true)
+      if (this.eye.x > 2.5 && east) {
+        this.deployTacticalSmoke(new V(east.x + 1.4, east.y, east.z), 7.5, true)
+      } else if (this.eye.x < -5.5 && west) {
+        this.deployTacticalSmoke(new V(west.x - 1.4, west.y, west.z), 7.5, true)
+      } else if (center) {
+        this.deployTacticalSmoke(new V(hp.x, center.y, center.z + 1.4), 7.5, true)
       } else {
-        this.deployTacticalSmoke(new V(hp.x, 3.6, -14.8), 7.5, true)
+        const mid = hp.clone().lerp(this.eye, 0.38)
+        mid.y = this.nav.elevationAt(mid.x, mid.z)
+        this.deployTacticalSmoke(mid, 7.5, true)
       }
     } else {
       const mid = hp.clone().lerp(this.eye, 0.38)
@@ -6433,15 +6456,25 @@ export class Sandbox {
     const hvt = this.getHvtBot()
     if (!hvt) return
     hvt.ai.extracted = true
+    hvt.ai.coverId = -1
     hvt.burstLeft = 0
+    hvt.muzzleTimer = 0
     hvt.ai.laserTime = 0
     hvt.ai.grenadeWindup = 0
     hvt.ai.callTag = ''
     hvt.model.root.visible = false
+    hvt.model.muzzleFlash.visible = false
+    hvt.model.vitalOverlay.head.visible = false
+    hvt.model.vitalOverlay.heart.visible = false
+    hvt.model.vitalOverlay.graceRing.visible = false
     hvt.shade.visible = false
     hvt.marker.hidden = true
-    hvt.body.setLinvel(new V(), true)
+    // Zero interaction groups before disabling collider/body to prevent Rapier 0.19 ghost-collider hits.
+    hvt.collider.setCollisionGroups(0)
+    hvt.collider.setSolverGroups(0)
+    hvt.collider.setEnabled(false)
     hvt.body.setEnabled(false)
+    this.world.propagateModifiedBodyPositionsToColliders()
   }
 
   /** Clamp a desired tactical point to the nearest walkable TacticalNav cell. */
@@ -6771,6 +6804,7 @@ export class Sandbox {
     ai.vipDashCooldown = Math.max(0, ai.vipDashCooldown - dt)
 
     const pos = this._botPos.copy(prePos)
+    const botFloorY = pos.y - 0.99
     const eyeDrop = currentEyeDrop(b.loc, a)
     const to = this._botTo.copy(this.eye).sub(pos)
     const distance = to.length()
@@ -6872,9 +6906,12 @@ export class Sandbox {
         } else {
           this._losDir.copy(playerCenter).sub(muzzle)
           const d = this._losDir.length()
-          if (d > 1e-4) {
+          if (d > 35) {
+            visible = false
+          } else if (d > 1e-4) {
             this._losDir.divideScalar(d)
-            visible = this.ray(muzzle, this._losDir, 35, b.body)?.collider.parent() === this.player
+            const hit = this.ray(muzzle, this._losDir, d, b.body)
+            visible = !hit || hit.collider.parent() === this.player
           } else {
             visible = true
           }
@@ -6929,7 +6966,13 @@ export class Sandbox {
           let hasHazard = false
           for (const gr of this.grenades) {
             const horizDist = Math.hypot(gr.pos.x - pos.x, gr.pos.z - pos.z)
-            if ((gr.owner !== b.body || gr.fuse < 1.75) && gr.pos.y < 2.6 && horizDist < evadeRadius) {
+            const grRelY = gr.pos.y - botFloorY
+            if (
+              (gr.owner !== b.body || gr.fuse < 1.75) &&
+              grRelY > -1.2 &&
+              grRelY < 2.6 &&
+              horizDist < evadeRadius
+            ) {
               hazardX = gr.pos.x
               hazardZ = gr.pos.z
               hasHazard = true
@@ -7204,7 +7247,10 @@ export class Sandbox {
                   this.steerAlongNav(b, botIndex, pos, ai.coverPos, 3.1 * legSpeedMult, this.eye, move)
                 }
               } else if (ai.state === 'inCover') {
-                const exposed = this.hasEnvLos(this._coverCheckPos.set(pos.x, 0.52, pos.z), this.eye)
+                const exposed = this.hasEnvLos(
+                  this._coverCheckPos.set(pos.x, botFloorY + 0.52, pos.z),
+                  this.eye,
+                )
                 if (exposed || distance < 3.8) {
                   ai.state = 'engage'
                   ai.coverId = -1
@@ -7557,7 +7603,10 @@ export class Sandbox {
               if (layout && layout.overwatchSpots.length > 0) {
                 // If player climbs onto West Balcony right next to Marksman, peel back east toward Suite doorway!
                 if (this.eye.y >= layout.deckMinY - 0.3 && distance < 7.8) {
-                  const retreatPt = this._whiskerPos.set(-9.2, 4.59, -17.8)
+                  const westChoke = layout.chokePoints.find((c) => c.side === 'west')
+                  const retreatPt = westChoke
+                    ? this._whiskerPos.set(westChoke.x, westChoke.y + 0.99, westChoke.z)
+                    : this._whiskerPos.set(-9.2, 4.59, -17.8)
                   sprinting = !limping && b.fire > 0.2
                   this.steerAlongNav(
                     b,
@@ -7792,10 +7841,14 @@ export class Sandbox {
               ai.callTag = 'COVER'
               if (ai.coverLow) wantCrouch = limping ? 0 : 0.96
               else wantCrouch = limping ? 0 : 0.24
-              const exposed = this.hasEnvLos(
-                this._coverCheckPos.set(pos.x, ai.coverLow ? 0.85 : 1.35, pos.z),
-                this.eye,
-              )
+              const activeCov =
+                ai.coverId >= 0 ? this.sector.cover.find((c) => c.id === ai.coverId) : undefined
+              const exposed =
+                !activeCov?.platformOverwatch &&
+                this.hasEnvLos(
+                  this._coverCheckPos.set(pos.x, botFloorY + (ai.coverLow ? 0.85 : 1.35), pos.z),
+                  this.eye,
+                )
               if (exposed || distance < 4.2) {
                 ai.state = 'engage'
                 ai.coverId = -1
@@ -7883,7 +7936,7 @@ export class Sandbox {
               let allyPos: Vec | null = null
               let bestAllyD = Infinity
               for (const other of this.bots) {
-                if (other === b || !other.anatomy.alive) continue
+                if (other === b || !other.anatomy.alive || other.ai.extracted) continue
                 const hurt =
                   other.anatomy.clotCount > 0 ||
                   other.anatomy.severed.armR ||
@@ -8285,7 +8338,7 @@ export class Sandbox {
           if (s.electric) {
             this.fx.burst(pos, 0x26dcff, 20, 6)
             // Player Arc Bolt: direct impact fries vitals cleanly; splash convulses & staggers (zero dismemberment!)
-            if (directBot && directBot.anatomy.alive) {
+            if (directBot && directBot.anatomy.alive && !directBot.ai.extracted) {
               const relY =
                 pos.y -
                 (directBot.body.translation().y - 0.99 - currentEyeDrop(directBot.loc, directBot.anatomy))
@@ -8326,7 +8379,7 @@ export class Sandbox {
               weaponKind: 'arc',
             })
             this.fx.audio.arcImpact(pos)
-          } else if (directBot && directBot.anatomy.alive) {
+          } else if (directBot && directBot.anatomy.alive && !directBot.ai.extracted) {
             // Deflected enemy rifle/marksman bullet: crisp single-target ballistic impact, no AOE dismemberment!
             const relY =
               pos.y -
@@ -8738,7 +8791,7 @@ export class Sandbox {
       if (p.thrown <= 0 || this.held === p) continue
       p.thrown -= worldDt
       const hit = this.bots.find(
-        (b) => b.anatomy.alive && p.body.collider(0).contactCollider(b.collider, 0.06),
+        (b) => b.anatomy.alive && !b.ai.extracted && p.body.collider(0).contactCollider(b.collider, 0.06),
       )
       if (hit) {
         const vel = vec(p.body.linvel())
@@ -8818,6 +8871,13 @@ export class Sandbox {
         : Math.min(0.85, this.bulletTimeBlend * 0.72 * this.archetype.btVitalBoost)
 
     for (const b of this.bots) {
+      if (b.ai.extracted) {
+        b.shade.visible = false
+        b.model.vitalOverlay.head.visible = false
+        b.model.vitalOverlay.heart.visible = false
+        b.model.vitalOverlay.graceRing.visible = false
+        continue
+      }
       if (b.anatomy.alive) {
         const pos = this._syncPos.copy(b.body.translation()).lerp(b.previous, 1 - alpha)
         this.syncBotPose(b, pos, false)

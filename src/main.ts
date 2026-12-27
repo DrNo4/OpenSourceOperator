@@ -330,8 +330,9 @@ async function start() {
   canvas.addEventListener('webglcontextrestored', () => {
     if (renderer.getContext().isContextLost()) return
     contextLost = false
-    bakeSky(renderer, view.scene)
     post.refreshCapabilities()
+    setSoftwareRenderMode(post.isSoftwareRenderer())
+    bakeSky(renderer, view.scene)
     resize(true)
     if (state !== 'paused' && state !== 'levels') startLoop()
   })
