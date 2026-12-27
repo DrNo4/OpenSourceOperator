@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { bake, box, cylinder, fabric, glass, group, metal, polymer, skinMat, type Paint } from './art'
-import { VITAL_CORE_CENTER } from './anatomy'
+import { VITAL_CORE_CENTER, type LimbZone } from './anatomy'
 import { muzzleFlashSprite, type HumanoidRig } from './models'
 
 export type SoldierRole = 'rifleman' | 'recon' | 'heavy' | 'medic' | 'marksman' | 'grenadier'
@@ -155,6 +155,7 @@ export type SoldierRig = HumanoidRig & {
   plateIntact: T.Group
   plateDamaged: T.Group
   plateBreached: T.Group
+  limbWear: Record<LimbZone, T.Group>
   weaponMount: T.Group
   weapon: T.Group
   muzzle: T.Object3D
@@ -177,11 +178,12 @@ const gunDark = polymer(0x1b2026, 0.56, 0.2),
   whiteCloth = fabric(0xe4e0d5, 0.9),
   medRed = fabric(0xc62922, 0.86),
   brass = metal(0xc29848, 0.26, 0.88),
-  meatDark = polymer(0x4b070b, 0.24, 0.04),
-  meatDeep = polymer(0x1f0304, 0.34, 0.03),
-  meatWall = polymer(0x3a0508, 0.28, 0.04),
-  meatBright = polymer(0x7c0b10, 0.22, 0.04),
-  boneCol = polymer(0xd8ccb5, 0.52, 0.02)
+  meatDark = polymer(0x4b070b, 0.2, 0.04),
+  meatDeep = polymer(0x1f0304, 0.3, 0.03),
+  meatWall = polymer(0x3a0508, 0.24, 0.04),
+  meatBright = polymer(0x7c0b10, 0.16, 0.04),
+  marrowCol = polymer(0x2a0507, 0.28, 0.03),
+  boneCol = polymer(0xd8ccb5, 0.48, 0.02)
 
 const vitalHeadGeo = new T.BoxGeometry(0.36, 0.38, 0.36)
 vitalHeadGeo.userData.shared = true
@@ -219,21 +221,37 @@ function makeStumpTemplate(
   r: number,
   dir: 'up' | 'down' | 'side',
   sideSign = 1,
+  cuffColor = 0x2d2420,
 ) {
   const g = new T.Group()
   g.position.set(x, y, z)
+  const cuffMat = fabric(cuffColor, 0.94)
   if (dir === 'up') {
-    cylinder(g, meatBright, 0, 0.02, 0, r, 0.055, 10)
-    cylinder(g, meatDark, 0, 0.05, 0, r * 0.88, 0.025, 10)
-    cylinder(g, boneCol, 0, 0.065, 0, r * 0.34, 0.07, 8)
+    // Torn blood-soaked collar cuff + irregular layered neck musculature + trachea ring + jagged cervical spine!
+    cylinder(g, cuffMat, 0, -0.005, 0, r * 1.12, 0.032, 10, r * 1.06)
+    cylinder(g, meatBright, 0, 0.022, 0, r, 0.052, 10)
+    cylinder(g, meatDark, 0.012, 0.048, -0.006, r * 0.86, 0.028, 10)
+    cylinder(g, meatWall, -0.016, 0.044, 0.01, r * 0.56, 0.026, 8)
+    // Exposed trachea + cervical vertebral bone stub with dark marrow center
+    cylinder(g, meatDeep, 0, 0.06, 0.028, r * 0.25, 0.038, 8)
+    cylinder(g, boneCol, 0, 0.068, -0.02, r * 0.32, 0.072, 8)
+    cylinder(g, marrowCol, 0, 0.074, -0.02, r * 0.14, 0.072, 6)
   } else if (dir === 'down') {
-    cylinder(g, meatBright, 0, -0.03, 0, r, 0.06, 10)
-    cylinder(g, meatDark, 0, -0.06, 0, r * 0.88, 0.03, 10)
-    cylinder(g, boneCol, 0, -0.08, 0, r * 0.34, 0.08, 8)
+    // Shredded trouser hem + uneven torn quadriceps flesh + splintered marrow-cored femur!
+    cylinder(g, cuffMat, 0, -0.002, 0, r * 1.14, 0.044, 10, r * 1.04)
+    cylinder(g, meatBright, 0, -0.032, 0, r, 0.058, 10)
+    cylinder(g, meatDark, -0.012, -0.058, 0.008, r * 0.85, 0.03, 10)
+    cylinder(g, meatWall, 0.018, -0.055, -0.01, r * 0.58, 0.028, 8)
+    cylinder(g, boneCol, 0, -0.084, 0, r * 0.33, 0.084, 8)
+    cylinder(g, marrowCol, 0, -0.09, 0, r * 0.15, 0.084, 6)
   } else {
-    cylinder(g, meatBright, 0, 0, 0, r, 0.06, 10).rotation.z = Math.PI / 2
-    cylinder(g, meatDark, sideSign * 0.035, 0, 0, r * 0.88, 0.028, 10).rotation.z = Math.PI / 2
-    cylinder(g, boneCol, sideSign * 0.055, 0, 0, r * 0.32, 0.075, 8).rotation.z = Math.PI / 2
+    // Frayed sleeve shoulder rim + torn deltoid tissue + protruding splintered humerus!
+    cylinder(g, cuffMat, -sideSign * 0.016, 0, 0, r * 1.14, 0.038, 10, r * 1.04).rotation.z = Math.PI / 2
+    cylinder(g, meatBright, 0.004 * sideSign, 0, 0, r, 0.058, 10).rotation.z = Math.PI / 2
+    cylinder(g, meatDark, sideSign * 0.036, -0.008, 0.006, r * 0.84, 0.03, 10).rotation.z = Math.PI / 2
+    cylinder(g, meatWall, sideSign * 0.032, 0.014, -0.01, r * 0.55, 0.028, 8).rotation.z = Math.PI / 2
+    cylinder(g, boneCol, sideSign * 0.058, 0, 0, r * 0.31, 0.078, 8).rotation.z = Math.PI / 2
+    cylinder(g, marrowCol, sideSign * 0.064, 0, 0, r * 0.14, 0.078, 6).rotation.z = Math.PI / 2
   }
   bakeShared(g)
   g.visible = false
@@ -546,6 +564,7 @@ type SoldierTemplate = {
   shins: [T.Group, T.Group]
   arms: [T.Group, T.Group]
   forearms: [T.Group, T.Group]
+  limbWear: Record<LimbZone, T.Group>
   leftBlaster: T.Group
 }
 
@@ -760,11 +779,59 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
   }
   bakeShared(torsoIntact)
 
-  // Stage 1: Degraded / Torn Upper Chest — battle-worn, blood-darkened upper torso cloth (actual localized PBR wounds carry the bullet holes cleanly!)
+  // Stage 1: Degraded / Torn Upper Chest — battle-worn, blood-darkened upper torso cloth with shredded vest rips & dark soaked patches!
   const torsoDamaged = new T.Group()
-  const wornShirtHex = new T.Color(pal.shirt).multiplyScalar(0.8).lerp(new T.Color(0x461012), 0.2).getHex()
+  const wornShirtHex = new T.Color(pal.shirt).multiplyScalar(0.76).lerp(new T.Color(0x460e10), 0.24).getHex()
   const wornShirtMat = fabric(wornShirtHex, 0.94)
+  const soakedPatchMat = fabric(
+    new T.Color(pal.shirt).multiplyScalar(0.54).lerp(new T.Color(0x52090d), 0.5).getHex(),
+    0.72,
+  )
+  const ripMat = fabric(0x1f1918, 0.96)
   box(torsoDamaged, wornShirtMat, 0, 0.305, 0, 0.515 * heavyScale, 0.315, 0.305 * heavyScale, 0.048)
+  // Flush blood-darkened soaking saturation patches & frayed ripstop tear bands across chest & back
+  box(
+    torsoDamaged,
+    soakedPatchMat,
+    -0.045 * heavyScale,
+    0.295,
+    0.146 * heavyScale,
+    0.22 * heavyScale,
+    0.17,
+    0.018,
+    0.006,
+  )
+  box(
+    torsoDamaged,
+    soakedPatchMat,
+    0.06 * heavyScale,
+    0.31,
+    -0.146 * heavyScale,
+    0.19 * heavyScale,
+    0.15,
+    0.018,
+    0.006,
+  )
+  box(
+    torsoDamaged,
+    ripMat,
+    -0.055 * heavyScale,
+    0.32,
+    0.151 * heavyScale,
+    0.11 * heavyScale,
+    0.022,
+    0.012,
+  ).rotation.z = 0.38
+  box(
+    torsoDamaged,
+    ripMat,
+    0.045 * heavyScale,
+    0.268,
+    0.151 * heavyScale,
+    0.095 * heavyScale,
+    0.018,
+    0.012,
+  ).rotation.z = -0.46
   if (role === 'recon' || role === 'marksman') {
     box(
       torsoDamaged,
@@ -941,70 +1008,120 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
   openChest.add(buildCavityWallLiner(heavyScale, meatWall))
   // Deep shadow-catching cavity interior floor
   box(openChest, meatDeep, 0, 0.305, -0.012 * heavyScale, 0.225 * heavyScale, 0.18, 0.024 * heavyScale, 0.006)
-  // Subtle recessed dark-crimson visceral depth inside the shadow pit
+  // Layered asymmetric torn visceral lung & pectoralis tissue inside the deep thoracic shadow pit
   box(
     openChest,
     meatBright,
-    -0.064 * heavyScale,
+    -0.062 * heavyScale,
     0.292,
+    0.042 * heavyScale,
     0.036 * heavyScale,
-    0.022 * heavyScale,
-    0.092,
-    0.052 * heavyScale,
-    0.006,
-  ).rotation.z = 0.14
+    0.104,
+    0.054 * heavyScale,
+    0.012,
+  ).rotation.set(0.08, 0.18, 0.16)
   box(
     openChest,
     meatDark,
-    0.062 * heavyScale,
-    0.316,
-    0.036 * heavyScale,
-    0.024 * heavyScale,
-    0.092,
+    0.06 * heavyScale,
+    0.314,
+    0.04 * heavyScale,
+    0.038 * heavyScale,
+    0.106,
+    0.056 * heavyScale,
+    0.012,
+  ).rotation.set(-0.06, -0.22, -0.18)
+  box(
+    openChest,
+    meatWall,
+    -0.028 * heavyScale,
+    0.264,
+    0.026 * heavyScale,
     0.052 * heavyScale,
-    0.006,
-  ).rotation.z = -0.16
-  // Deep central spine / mediastinum column at back of pit
-  box(openChest, meatWall, 0, 0.305, 0.004 * heavyScale, 0.042 * heavyScale, 0.146, 0.028 * heavyScale, 0.008)
-  for (let i = 0; i < 3; i++) {
+    0.05,
+    0.04 * heavyScale,
+    0.014,
+  ).rotation.z = -0.2
+  // Deep central spine / mediastinum column at back of pit with segmented thoracic vertebrae
+  box(openChest, meatWall, 0, 0.305, 0.004 * heavyScale, 0.044 * heavyScale, 0.152, 0.028 * heavyScale, 0.008)
+  for (let i = 0; i < 4; i++) {
     box(
       openChest,
       boneCol,
       0,
-      0.264 + i * 0.044,
-      0.017 * heavyScale,
-      0.02 * heavyScale,
-      0.016,
-      0.01 * heavyScale,
+      0.246 + i * 0.038,
+      0.018 * heavyScale,
+      0.024 * heavyScale,
+      0.015,
+      0.012 * heavyScale,
       0.004,
     )
   }
-  // Fractured rib stubs recessed DEEP inside the left/right cavity walls (maxZ <= 0.072*hs, deep in shadow!)
+  // Shattered upper manubrium / lower sternum bone shards recessed inside the upper/lower cavity lip (maxZ <= 0.095*hs!)
+  box(
+    openChest,
+    boneCol,
+    0.004 * heavyScale,
+    0.378,
+    0.072 * heavyScale,
+    0.034 * heavyScale,
+    0.016,
+    0.012 * heavyScale,
+    0.003,
+  ).rotation.z = 0.18
+  box(
+    openChest,
+    boneCol,
+    -0.006 * heavyScale,
+    0.232,
+    0.068 * heavyScale,
+    0.028 * heavyScale,
+    0.014,
+    0.011 * heavyScale,
+    0.003,
+  ).rotation.z = -0.22
+  // Curved multi-segment fractured ribs arcing inward from both left & right thoracic walls (all strictly recessed z <= 0.088*hs!)
   for (const s of [-1, 1]) {
     for (let i = 0; i < 3; i++) {
-      const rib = box(
+      const ry = 0.258 + i * 0.044
+      const ribBase = box(
         openChest,
         boneCol,
-        s * 0.07 * heavyScale,
-        0.262 + i * 0.045,
-        0.05 * heavyScale,
+        s * 0.078 * heavyScale,
+        ry,
         0.044 * heavyScale,
-        0.01,
-        0.011 * heavyScale,
+        0.044 * heavyScale,
+        0.011,
+        0.012 * heavyScale,
         0.003,
       )
-      rib.rotation.set(0, -s * 0.38, s * 0.2)
+      ribBase.rotation.set(0, -s * 0.48, s * 0.16)
+      // Splintered inner fractured rib tip angling forward toward center cavity
+      const ribTip = box(
+        openChest,
+        boneCol,
+        s * 0.048 * heavyScale,
+        ry + 0.005,
+        0.068 * heavyScale,
+        0.03 * heavyScale,
+        0.0085,
+        0.009 * heavyScale,
+        0.002,
+      )
+      ribTip.rotation.set(0.08, -s * 0.22, s * (0.28 + (i % 2) * 0.14))
     }
   }
   bakeShared(openChest)
   openChest.visible = false
 
+  const shirtCuffHex = new T.Color(pal.shirt).multiplyScalar(0.55).lerp(new T.Color(0x4b070b), 0.45).getHex()
+  const pantsCuffHex = new T.Color(pal.pants).multiplyScalar(0.55).lerp(new T.Color(0x4b070b), 0.45).getHex()
   const stumps = {
-    head: makeStumpTemplate(0, 0.5, 0, 0.105, 'up'),
-    armR: makeStumpTemplate(-0.28, 0.36, 0, 0.09, 'side', -1),
-    armL: makeStumpTemplate(0.28, 0.36, 0, 0.09, 'side', 1),
-    legR: makeStumpTemplate(-0.154, -0.065, 0, 0.105, 'down'),
-    legL: makeStumpTemplate(0.154, -0.065, 0, 0.105, 'down'),
+    head: makeStumpTemplate(0, 0.5, 0, 0.105, 'up', 1, shirtCuffHex),
+    armR: makeStumpTemplate(-0.28, 0.36, 0, 0.09, 'side', -1, shirtCuffHex),
+    armL: makeStumpTemplate(0.28, 0.36, 0, 0.09, 'side', 1, shirtCuffHex),
+    legR: makeStumpTemplate(-0.154, -0.065, 0, 0.105, 'down', 1, pantsCuffHex),
+    legL: makeStumpTemplate(0.154, -0.065, 0, 0.105, 'down', 1, pantsCuffHex),
   }
 
   const { weapon, zMuzzle } = buildWeaponTemplate(role)
@@ -1096,6 +1213,50 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
   bakeShared(leftBlaster)
   leftBlaster.visible = false
 
+  // Progressive pre-sever limb damage overlays (blood-soaked chewed sleeves & trousers shown when limb integrity <= 55%)
+  const buildLimbWear = (isArm: boolean, side: number) => {
+    const lw = new T.Group()
+    const soakedMat = fabric(isArm ? shirtCuffHex : pantsCuffHex, 0.72)
+    if (isArm) {
+      box(lw, soakedMat, 0, -0.14, 0, 0.152 * heavyScale, 0.16, 0.158 * heavyScale, 0.022)
+      box(lw, meatDark, side * 0.052 * heavyScale, -0.145, 0.042, 0.058, 0.072, 0.072, 0.012).rotation.z =
+        side * 0.28
+      box(
+        lw,
+        ripMat,
+        -side * 0.022 * heavyScale,
+        -0.095,
+        0.074 * heavyScale,
+        0.095,
+        0.016,
+        0.014,
+      ).rotation.z = -side * 0.42
+    } else {
+      box(lw, soakedMat, 0, -0.22, 0.008, 0.193 * heavyScale, 0.22, 0.206 * heavyScale, 0.028)
+      box(
+        lw,
+        meatDark,
+        side * 0.048 * heavyScale,
+        -0.21,
+        0.072 * heavyScale,
+        0.074,
+        0.095,
+        0.068,
+        0.012,
+      ).rotation.z = side * 0.2
+      box(lw, ripMat, 0, -0.265, 0.098 * heavyScale, 0.115, 0.018, 0.016).rotation.z = side * 0.38
+    }
+    bakeShared(lw)
+    lw.visible = false
+    return lw
+  }
+  const limbWear: Record<LimbZone, T.Group> = {
+    armR: buildLimbWear(true, -1),
+    armL: buildLimbWear(true, 1),
+    legR: buildLimbWear(false, -1),
+    legL: buildLimbWear(false, 1),
+  }
+
   return {
     armX,
     zMuzzle,
@@ -1117,6 +1278,7 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
     shins: [shins[0], shins[1]],
     arms: [arms[0], arms[1]],
     forearms: [forearms[0], forearms[1]],
+    limbWear,
     leftBlaster,
   }
 }
@@ -1244,21 +1406,32 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
 
   const leg0 = tpl.legs[0].clone(true)
   const shin0 = tpl.shins[0].clone(true)
-  leg0.add(shin0)
+  const wearLegR = tpl.limbWear.legR.clone(true)
+  leg0.add(shin0, wearLegR)
   root.add(leg0)
   const leg1 = tpl.legs[1].clone(true)
   const shin1 = tpl.shins[1].clone(true)
-  leg1.add(shin1)
+  const wearLegL = tpl.limbWear.legL.clone(true)
+  leg1.add(shin1, wearLegL)
   root.add(leg1)
 
   const arm0 = tpl.arms[0].clone(true)
   const forearm0 = tpl.forearms[0].clone(true)
-  arm0.add(forearm0)
+  const wearArmR = tpl.limbWear.armR.clone(true)
+  arm0.add(forearm0, wearArmR)
   body.add(arm0)
   const arm1 = tpl.arms[1].clone(true)
   const forearm1 = tpl.forearms[1].clone(true)
-  arm1.add(forearm1)
+  const wearArmL = tpl.limbWear.armL.clone(true)
+  arm1.add(forearm1, wearArmL)
   body.add(arm1)
+
+  const limbWear: Record<LimbZone, T.Group> = {
+    armR: wearArmR,
+    armL: wearArmL,
+    legR: wearLegR,
+    legL: wearLegL,
+  }
 
   const leftBlaster = tpl.leftBlaster.clone(true)
   forearm1.add(leftBlaster)
@@ -1279,6 +1452,7 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
     plateIntact,
     plateDamaged,
     plateBreached,
+    limbWear,
     weaponMount,
     weapon,
     muzzle,

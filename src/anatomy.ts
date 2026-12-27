@@ -512,9 +512,12 @@ export function snapWoundAndComputeExit(
   exitNormal: Vec | null
 } {
   const [cx, cy, cz, hx, hy, hz] = bounds
-  const ex = T.MathUtils.clamp(localPt.x, cx - hx, cx + hx)
-  const ey = T.MathUtils.clamp(localPt.y, cy - hy, cy + hy)
-  const ez = T.MathUtils.clamp(localPt.z, cz - hz, cz + hz)
+  const tx = hx * 0.86
+  const ty = hy * 0.86
+  const tz = hz * 0.86
+  const ex = T.MathUtils.clamp(localPt.x, cx - tx, cx + tx)
+  const ey = T.MathUtils.clamp(localPt.y, cy - ty, cy + ty)
+  const ez = T.MathUtils.clamp(localPt.z, cz - tz, cz + tz)
 
   const ax = Math.abs(localNormal.x)
   const ay = Math.abs(localNormal.y)
@@ -563,9 +566,9 @@ export function snapWoundAndComputeExit(
 
     if (exitAxis >= 0 && exitT < 0.75) {
       const exitPt = new V(
-        T.MathUtils.clamp(entryPt.x + dx * exitT, cx - hx, cx + hx),
-        T.MathUtils.clamp(entryPt.y + dy * exitT, cy - hy, cy + hy),
-        T.MathUtils.clamp(entryPt.z + dz * exitT, cz - hz, cz + hz),
+        exitAxis === 0 ? cx + exitSign * hx : T.MathUtils.clamp(entryPt.x + dx * exitT, cx - tx, cx + tx),
+        exitAxis === 1 ? cy + exitSign * hy : T.MathUtils.clamp(entryPt.y + dy * exitT, cy - ty, cy + ty),
+        exitAxis === 2 ? cz + exitSign * hz : T.MathUtils.clamp(entryPt.z + dz * exitT, cz - tz, cz + tz),
       )
       const exitNormal = new V(
         exitAxis === 0 ? exitSign : 0,
