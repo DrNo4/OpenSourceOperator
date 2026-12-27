@@ -6124,3 +6124,585 @@ test('realistic crippled super-soldier floor combat: knockdown collapse, seated 
   expect(results.proneRagMaxLin).toBeLessThan(10)
   expect(results.proneRagMaxAng).toBeLessThanOrEqual(15)
 })
+
+test('hardening pass 3 invariants: destructibles/P-42 hygiene, Rapier groups, audio resume/saber teardown, ragdoll safety/WASM cache, nav goal tracking, PostFX MSAA & DSP SVF', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const harnessUrl = '/tests/harness.ts'
+    const audioUrl = '/src/audio.ts'
+    const postfxUrl = '/src/postfx.ts'
+    const audioDspUrl = '/src/audioDsp.ts'
+    const weaponsUrl = '/src/weapons.ts'
+    const T: typeof import('three') = await import(threeUrl)
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+    const { PostFX }: typeof import('../src/postfx') = await import(postfxUrl)
+    const {
+      SVF,
+      buildDesertRangeIR,
+      buildDesertAmbienceBuffer,
+      buildSaberHumLayer,
+      synthK50,
+      synthM90,
+      synthExplosion,
+      synthGlassBreak,
+    }: typeof import('../src/audioDsp') = await import(audioDspUrl)
+    const { kitForWeapon }: typeof import('../src/weapons') = await import(weaponsUrl)
+
+    const g = await createSandbox()
+    g.toggleHostile(false)
+    g.settings.respawn = true
+
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+    }
+    const aim = (target: InstanceType<typeof V>) => {
+      g.look()
+      const d = target.clone().sub(g.eye)
+      g.yaw = Math.atan2(-d.x, -d.z)
+      g.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z))
+      g.look()
+    }
+    const shoot = (target: InstanceType<typeof V>, weapon: Parameters<typeof kitForWeapon>[0], ticks = 1) => {
+      g.select(kitForWeapon(weapon))
+      g.attack = g.switchTime = g.reload = 0
+      g.mana = 100
+      aim(target)
+      g.key('Fire')
+      run(ticks)
+      g.release()
+    }
+    const parkBots = () => {
+      for (let i = 0; i < g.bots.length; i++) {
+        g.bots[i].body.setTranslation(new V(-18 + i * 1.4, 0.99, -18), true)
+      }
+      g.world.propagateModifiedBodyPositionsToColliders()
+    }
+
+    // 1. H1 & H2: Stale bunker glass AABB removed, P-42 exit decals guarded on destroyed targets, and Rapier 0.19 groups zeroed/restored
+    g.reset()
+    parkBots()
+    const fxAny = g.fx as unknown as { decalCount: number; decalCursor: number }
+    const pane = g.destructibles.glassPanes[3]
+    g.player.setTranslation(new V(pane.worldCenter.x, 4.8, 3.8), true)
+    run(2)
+    // Shatter pane with K-50
+    shoot(pane.worldCenter.clone(), 'k50', 2)
+    const shatteredGlassGroupsZero =
+      pane.stage === 2 &&
+      !pane.collider.isEnabled() &&
+      pane.collider.collisionGroups() === 0 &&
+      pane.collider.solverGroups() === 0
+    // Shoot straight through empty shattered window into rear bunker concrete wall -> must NOT stamp glass_shatter!
+    g.fx.lastDecalTile = null
+    shoot(new V(pane.worldCenter.x, pane.worldCenter.y, -0.6), 'vx07', 2)
+    const shatteredOpeningHitsConcrete = g.fx.lastDecalTile !== 'glass_shatter' && g.fx.lastDecalTile !== null
+
+    // P-42 popping a fixture must zero Rapier groups and never stamp a phantom exit decal behind it
+    const lamp = g.destructibles.fixtures.find((f) => f.fixtureType === 'lamp')!
+    g.player.setTranslation(new V(-11.0, 0.93, 9.5), true)
+    run(2)
+    shoot(lamp.worldCenter.clone(), 'p42', 1)
+    const lampGroupsZero =
+      lamp.broken &&
+      !lamp.collider.isEnabled() &&
+      lamp.collider.collisionGroups() === 0 &&
+      lamp.collider.solverGroups() === 0
+    // Place a low-HP crate on the y=2.0 elevated platform and shoot upward through it into open sky -> zero floating static exit decals!
+    const crate = g.props.find((p) => !p.isBarrel)!
+    crate.hp = 1
+    crate.body.setTranslation(new V(16.5, 2.62, -2.0), true)
+    crate.body.setRotation(new T.Quaternion(), true)
+    crate.body.setLinvel(new V(0, 0, 0), true)
+    g.player.setTranslation(new V(16.5, 0.93, 4.0), true)
+    g.velocity.set(0, 0, 0)
+    run(2)
+    const decalsBeforeCrate = fxAny.decalCount
+    shoot(new V(16.5, 2.62, -2.0), 'p42', 1)
+    const crateDestroyedGroupsZero =
+      crate.destroyed &&
+      !crate.body.isEnabled() &&
+      !crate.body.collider(0).isEnabled() &&
+      crate.body.collider(0).collisionGroups() === 0 &&
+      crate.body.collider(0).solverGroups() === 0
+    const p42DestroyedCrateNoMidAirDecal = fxAny.decalCount === decalsBeforeCrate
+
+    // Verify P-42 shattering a glass pane does NOT stamp a phantom glass_shatter decal on exit
+    const paneP42 = g.destructibles.glassPanes[4]
+    paneP42.hp = 1
+    g.player.setTranslation(new V(paneP42.worldCenter.x, 4.8, 3.8), true)
+    g.look()
+    g.fx.lastDecalTile = null
+    shoot(paneP42.worldCenter.clone(), 'p42', 1)
+    // P-42 shatters glass pane (0 glass decals) and continues into concrete bunker wall behind it (concrete decal, NOT glass_shatter!)
+    const p42GlassShatterClean =
+      paneP42.stage === 2 &&
+      paneP42.collider.collisionGroups() === 0 &&
+      g.fx.lastDecalTile !== 'glass_shatter'
+
+    // Reset must restore full 0xffffffff collision/solver groups on props, glass panes, and fixtures
+    g.reset()
+    const FULL_GROUPS = 0xffffffff >>> 0
+    const groupsRestoredOnReset =
+      crate.body.collider(0).isEnabled() &&
+      crate.body.collider(0).collisionGroups() === FULL_GROUPS &&
+      crate.body.collider(0).solverGroups() === FULL_GROUPS &&
+      pane.collider.isEnabled() &&
+      pane.collider.collisionGroups() === FULL_GROUPS &&
+      pane.collider.solverGroups() === FULL_GROUPS &&
+      lamp.collider.isEnabled() &&
+      lamp.collider.collisionGroups() === FULL_GROUPS &&
+      lamp.collider.solverGroups() === FULL_GROUPS
+
+    // 2. H3: AudioContext stalled non-gesture resume unlocked by explicit gesture + paused-while-suspended saber teardown
+    const makeFakeLiveCtx = (initialState: 'suspended' | 'running') => {
+      const backing = new OfflineAudioContext(2, 48000, 48000)
+      const listeners = new Set<() => void>()
+      let state: 'suspended' | 'running' | 'interrupted' | 'closed' = initialState
+      let resumeCalls = 0
+      let deferResume = false
+      const emitState = () => {
+        for (const fn of [...listeners]) fn()
+      }
+      const ctx = {
+        get state() {
+          return state
+        },
+        get sampleRate() {
+          return backing.sampleRate
+        },
+        get currentTime() {
+          return backing.currentTime
+        },
+        get destination() {
+          return backing.destination
+        },
+        createGain: () => backing.createGain(),
+        createWaveShaper: () => backing.createWaveShaper(),
+        createDynamicsCompressor: () => backing.createDynamicsCompressor(),
+        createBiquadFilter: () => backing.createBiquadFilter(),
+        createConvolver: () => backing.createConvolver(),
+        createBuffer: (ch: number, len: number, sr: number) => backing.createBuffer(ch, len, sr),
+        createBufferSource: () => backing.createBufferSource(),
+        createOscillator: () => backing.createOscillator(),
+        createStereoPanner: () => backing.createStereoPanner(),
+        addEventListener: (type: string, fn: () => void) => {
+          if (type === 'statechange') listeners.add(fn)
+        },
+        removeEventListener: (type: string, fn: () => void) => {
+          if (type === 'statechange') listeners.delete(fn)
+        },
+        resume: () => {
+          resumeCalls++
+          if (deferResume) {
+            return new Promise<void>(() => {
+              // Intentionally stalled non-gesture promise that never settles!
+            })
+          }
+          state = 'running'
+          emitState()
+          return Promise.resolve()
+        },
+        suspend: () => {
+          state = 'suspended'
+          emitState()
+          return Promise.resolve()
+        },
+      }
+      return {
+        ctx: ctx as unknown as BaseAudioContext,
+        setDeferResume: (v: boolean) => {
+          deferResume = v
+        },
+        forceState: (next: 'suspended' | 'running' | 'interrupted' | 'closed') => {
+          state = next
+          emitState()
+        },
+        getCounts: () => ({ state, resumeCalls }),
+      }
+    }
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i++) await Promise.resolve()
+    }
+
+    const fakeStall = makeFakeLiveCtx('running')
+    const audioStall = new AudioFX()
+    audioStall.start(fakeStall.ctx)
+    // Simulate OS/background suspension where non-gesture auto-resume stalls pending forever
+    fakeStall.setDeferResume(true)
+    ;(audioStall as unknown as { lastResumeAttemptMs: number }).lastResumeAttemptMs = -1e9
+    fakeStall.forceState('suspended')
+    const callsAfterStalledAuto = fakeStall.getCounts().resumeCalls
+    // Explicit user gesture (clicking Resume -> audio.start()) MUST break through the stalled non-gesture promise!
+    fakeStall.setDeferResume(false)
+    audioStall.start()
+    await flushMicrotasks()
+    const explicitGestureUnstuck =
+      fakeStall.getCounts().state === 'running' &&
+      fakeStall.getCounts().resumeCalls === callsAfterStalledAuto + 1
+    // Subsequent OS suspension must still auto-recover (no leaked pending counter from the orphaned first promise!)
+    ;(audioStall as unknown as { lastResumeAttemptMs: number }).lastResumeAttemptMs = -1e9
+    fakeStall.forceState('suspended')
+    await flushMicrotasks()
+    const autoRecoveryStillWorksAfterOrphan =
+      fakeStall.getCounts().state === 'running' &&
+      fakeStall.getCounts().resumeCalls === callsAfterStalledAuto + 2
+
+    // Paused while AudioContext is suspended must mute master and tear down active saber loops while keeping bank cached
+    for (let f = 0; f < 6; f++) {
+      audioStall.updateContinuous(0.016, {
+        active: true,
+        time: f * 0.016,
+        bulletTimeBlend: 0,
+        saberActive: true,
+        saberMotion: 0.2,
+        saberGuard: false,
+      })
+    }
+    const audioInternal = audioStall as unknown as {
+      saberReady: boolean
+      saberHumBank: Record<string, unknown>
+      lastMasterGain: number
+    }
+    const saberWasActive = audioInternal.saberReady
+    // Suspend externally (e.g. OS sleep/tab throttle) before pause() runs updateContinuous(active: false)
+    fakeStall.setDeferResume(true)
+    fakeStall.forceState('suspended')
+    audioStall.updateContinuous(0.016, {
+      active: false,
+      time: 1,
+      bulletTimeBlend: 0,
+      saberActive: false,
+      saberMotion: 0,
+      saberGuard: false,
+    })
+    const suspendedPauseToreDownSaber =
+      saberWasActive &&
+      !audioInternal.saberReady &&
+      audioInternal.lastMasterGain === 0 &&
+      !!audioInternal.saberHumBank.idle
+
+    // 3. H4 & H8: Ragdoll Infinity/NaN safety, joint-preserving whole-ragdoll OOB shift, post-step WASM cache & sleeping scan reduction
+    g.reset()
+    parkBots()
+    g.player.setTranslation(new V(0, 0.93, 12), true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    run(2)
+    shoot(new V(0, 1.68, 6), 'vx07', 2)
+    run(2)
+    const rag = g.bots[0].ragdoll!
+    // Inject non-finite impulses & infinite velocity spike
+    rag.applyHitImpulse('vitals', new V(Number.NaN, 0, 0), new V(Number.NaN, 0, 0), Number.NaN)
+    rag.applyBlastImpulse(new V(0, 0, 0), 0, 10)
+    rag.applyBlastImpulse(new V(Number.NaN, 0, 0), 5, 10)
+    const chestBone = rag.bones.get('chest')!
+    chestBone.body.setLinvel({ x: Number.POSITIVE_INFINITY, y: 0, z: 0 }, true)
+    chestBone.body.setAngvel({ x: 0, y: Number.POSITIVE_INFINITY, z: 0 }, true)
+    run(2)
+    let ragAllFiniteAfterPoison = true
+    for (const bone of rag.bones.values()) {
+      const t = bone.body.translation()
+      const r = bone.body.rotation()
+      const lv = bone.body.linvel()
+      const av = bone.body.angvel()
+      if (
+        !Number.isFinite(t.x + t.y + t.z + r.x + r.y + r.z + r.w + lv.x + lv.y + lv.z + av.x + av.y + av.z)
+      ) {
+        ragAllFiniteAfterPoison = false
+      }
+    }
+
+    // Shift entire coherent ragdoll rigidly so an extremity crosses x > 22.5 -> recovery must preserve chest-to-forearmR joint distance!
+    const forearmBone = rag.bones.get('forearmR')!
+    const beforeChest = chestBone.body.translation()
+    const beforeArm = forearmBone.body.translation()
+    const origDist = Math.hypot(
+      beforeChest.x - beforeArm.x,
+      beforeChest.y - beforeArm.y,
+      beforeChest.z - beforeArm.z,
+    )
+    const shiftToEdge = 22.8 - Math.max(beforeChest.x, beforeArm.x)
+    for (const bone of rag.bones.values()) {
+      const p = bone.body.translation()
+      bone.body.setTranslation({ x: p.x + shiftToEdge, y: Math.max(0.5, p.y), z: p.z }, true)
+    }
+    rag.update(1 / 60)
+    const afterChest = chestBone.body.translation()
+    const afterArm = forearmBone.body.translation()
+    const afterDist = Math.hypot(
+      afterChest.x - afterArm.x,
+      afterChest.y - afterArm.y,
+      afterChest.z - afterArm.z,
+    )
+    const ragJointPreservedOnOob =
+      Math.abs(afterChest.x) <= 21.05 &&
+      Math.abs(afterArm.x) <= 21.05 &&
+      Math.abs(afterDist - origDist) < 0.02
+
+    // H8a: Count awake ragdoll Rapier WASM vector calls across 1 full tick + 3 high-Hz sync() frames (must stay <= 55!)
+    g.reset()
+    parkBots()
+    g.player.setTranslation(new V(0, 0.93, 12), true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    run(2)
+    shoot(new V(0, 1.68, 6), 'vx07', 2)
+    run(3) // populate postStepCached on tick 1..3
+    const awakeRag = g.bots[0].ragdoll!
+    let awakeVecCalls = 0
+    const restoreAwake: (() => void)[] = []
+    for (const bone of awakeRag.bones.values()) {
+      const body = bone.body as unknown as Record<string, (...args: unknown[]) => unknown>
+      for (const fn of ['translation', 'rotation', 'linvel', 'angvel']) {
+        const orig = body[fn]
+        body[fn] = (...args: unknown[]) => {
+          awakeVecCalls++
+          return orig.apply(body, args)
+        }
+        restoreAwake.push(() => {
+          body[fn] = orig
+        })
+      }
+    }
+    g.tick()
+    g.sync(0.25)
+    g.sync(0.5)
+    g.sync(0.75)
+    for (const r of restoreAwake) r()
+    // Before H8: ~199+ WASM vector calls across 1 tick + 3 sync frames; with H8: <= 44!
+    const awakeWasmCached = awakeVecCalls <= 55
+
+    // H8b: Let ragdoll sleep, then count isSleeping() calls across 1 tick + 3 sync frames (must be <= 11!)
+    g.settings.respawnTime = 30
+    g.settings.corpseDuration = Infinity
+    for (let i = 0; i < 480 && !awakeRag.sleepSynced; i++) g.tick()
+    const ragDidSleep = awakeRag.sleepSynced
+    let sleepChecks = 0
+    const restoreSleep: (() => void)[] = []
+    for (const bone of awakeRag.bones.values()) {
+      const body = bone.body as unknown as Record<string, (...args: unknown[]) => unknown>
+      const orig = body.isSleeping
+      body.isSleeping = (...args: unknown[]) => {
+        sleepChecks++
+        return orig.apply(body, args)
+      }
+      restoreSleep.push(() => {
+        body.isSleeping = orig
+      })
+    }
+    g.tick()
+    g.sync(0.25)
+    g.sync(0.5)
+    g.sync(0.75)
+    for (const r of restoreSleep) r()
+    // Only the single authoritative post-step processRagdollImpacts isAsleep() check runs (<= 11 calls)
+    const sleepingWasmBatched = ragDidSleep && sleepChecks <= 11
+
+    // 4. H5: Respawn-tick corpse is NOT double-ticked, and living bots / dynamic props recover from horizontal OOB (>23m)
+    g.reset()
+    parkBots()
+    g.settings.respawn = true
+    g.settings.respawnTime = 0.5
+    g.settings.corpseDuration = 300
+    g.player.setTranslation(new V(0, 0.93, 12), true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    run(2)
+    shoot(new V(0, 1.68, 6), 'vx07', 2)
+    // Run until right when bot 0 detaches into g.corpses
+    let prevBotCorpseAge = g.bots[0].corpseAge
+    let detachedAgeDelta = -1
+    for (let i = 0; i < 60; i++) {
+      prevBotCorpseAge = g.bots[0].corpseAge
+      g.tick()
+      if (g.corpses.length > 0) {
+        detachedAgeDelta = g.corpses[0].age - prevBotCorpseAge
+        break
+      }
+    }
+    // Single step (1/60 ≈ 0.01667s), NOT double-stepped (~0.0333s)!
+    const noCorpseDoubleTick = detachedAgeDelta > 0.01 && detachedAgeDelta < 0.022
+
+    // Horizontal OOB recovery for living bot and dynamic prop (y = 0.99 > -4, x = 24 > 23)
+    const oobBot = g.bots[1]
+    const oobProp = g.props[0]
+    oobBot.body.setTranslation(new V(24, 0.99, 0), true)
+    oobProp.body.setTranslation(new V(-24, 0.65, 0), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.tick()
+    const botHorizOobRecovered = Math.abs(oobBot.body.translation().x) < 22
+    const propHorizOobRecovered = Math.abs(oobProp.body.translation().x) < 22
+
+    // 5. H6: PostFX probes WebGL2 getInternalformatParameter for RGBA16F MSAA
+    const testCanvas = document.createElement('canvas')
+    const testRenderer = new T.WebGLRenderer({ canvas: testCanvas, antialias: false })
+    const post = new PostFX(testRenderer)
+    const postAny = post as unknown as {
+      sceneTarget: InstanceType<typeof T.WebGLRenderTarget>
+      isSoftware: boolean
+    }
+    const gl2 = testRenderer.getContext() as WebGL2RenderingContext
+    const origGetInternal = gl2.getInternalformatParameter?.bind(gl2)
+    let mockedSamples: Int32Array = new Int32Array(0)
+    ;(
+      gl2 as unknown as { getInternalformatParameter: (...a: unknown[]) => unknown }
+    ).getInternalformatParameter = () => mockedSamples
+    post.refreshCapabilities()
+    postAny.isSoftware = false
+    post.resize(640, 360, 1, true)
+    const postFloatMsaaZeroClamped = postAny.sceneTarget.samples === 0
+    mockedSamples = new Int32Array([2])
+    post.refreshCapabilities()
+    postAny.isSoftware = false
+    post.resize(640, 360, 1, true)
+    const postFloatMsaaTwoClamped =
+      testRenderer.capabilities.maxSamples >= 2 ? postAny.sceneTarget.samples === 2 : true
+    if (origGetInternal) gl2.getInternalformatParameter = origGetInternal
+    post.dispose()
+    testRenderer.dispose()
+
+    // 6. H9: Tactical A* tracks requested goal so partial paths respect the 0.42s replan throttle
+    g.reset()
+    g.toggleHostile(false)
+    const navBot = g.bots[0]
+    navBot.body.setTranslation(new V(-15, 0.99, -6), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    const navAny = g as unknown as {
+      nav: { findPath: (...args: unknown[]) => unknown }
+      steerAlongNav: (
+        b: typeof navBot,
+        idx: number,
+        pos: InstanceType<typeof V>,
+        goal: InstanceType<typeof V>,
+        speed: number,
+        avoid: InstanceType<typeof V> | undefined,
+        out: InstanceType<typeof V>,
+      ) => void
+    }
+    let findPathCalls = 0
+    const origFindPath = navAny.nav.findPath.bind(navAny.nav)
+    navAny.nav.findPath = (...args: unknown[]) => {
+      findPathCalls++
+      return origFindPath(...args)
+    }
+    const partialGoal = new V(16.8, 2.99, -2.8)
+    const steerOut = new V()
+    navBot.ai.path.length = 0
+    navBot.ai.pathTimer = 0
+    for (let i = 0; i < 20; i++) {
+      navAny.steerAlongNav(navBot, 0, new V(-15, 0.99, -6), partialGoal, 4.2, new V(0, 0.99, 4), steerOut)
+      navBot.ai.pathTimer -= 1 / 60
+    }
+    navAny.nav.findPath = origFindPath
+    const navPartialPathThrottled = findPathCalls === 1 && navBot.ai.path.length > 0
+
+    // 7. H10: SVF numerical hardening & DSP buffer finiteness/seam checks
+    const svf = new SVF()
+    const bad1 = svf.process(1, 1000, Number.NaN, 48000, 'lp')
+    const bad2 = svf.process(1, 1000, 0.7, 0, 'lp')
+    const bad3 = svf.process(Number.NaN, 1000, 0.7, 48000, 'lp')
+    const ok48 = svf.process(1, 1000, 0.7, 48000, 'lp')
+    svf.reset()
+    const ok22 = svf.process(1, 1000, 0.7, 22050, 'lp')
+    const svfHardened =
+      Number.isFinite(bad1) &&
+      Number.isFinite(bad2) &&
+      Number.isFinite(bad3) &&
+      Number.isFinite(ok48) &&
+      Number.isFinite(ok22) &&
+      ok48 !== ok22
+
+    const offCtx = new OfflineAudioContext(2, 48000, 48000)
+    const checkFiniteNonZero = (arr: Float32Array) => {
+      let peak = 0
+      for (let i = 0; i < arr.length; i++) {
+        const v = arr[i]
+        if (!Number.isFinite(v)) return false
+        const a = Math.abs(v)
+        if (a > peak) peak = a
+      }
+      return peak > 0.01
+    }
+    const irBuf = buildDesertRangeIR(offCtx)
+    const ambBuf = buildDesertAmbienceBuffer(offCtx)
+    const idleBuf = buildSaberHumLayer(offCtx, 'idle')
+    const sizzleBuf = buildSaberHumLayer(offCtx, 'sizzle')
+    const k50 = synthK50(48000, 0)
+    const m90 = synthM90(48000, 0)
+    const exp = synthExplosion(48000, 0)
+    const glass = synthGlassBreak(48000, true)
+    const idleCh0 = idleBuf.getChannelData(0)
+    const sizzleCh0 = sizzleBuf.getChannelData(0)
+    const dspWaveformsValid =
+      checkFiniteNonZero(irBuf.getChannelData(0)) &&
+      checkFiniteNonZero(ambBuf.getChannelData(0)) &&
+      checkFiniteNonZero(idleCh0) &&
+      checkFiniteNonZero(sizzleCh0) &&
+      Math.abs(idleCh0[0] - idleCh0[idleCh0.length - 1]) < 0.05 &&
+      Math.abs(sizzleCh0[0] - sizzleCh0[sizzleCh0.length - 1]) < 0.05 &&
+      checkFiniteNonZero(k50[0]) &&
+      checkFiniteNonZero(m90[0]) &&
+      checkFiniteNonZero(exp[0]) &&
+      checkFiniteNonZero(glass)
+
+    return {
+      shatteredGlassGroupsZero,
+      shatteredOpeningHitsConcrete,
+      lampGroupsZero,
+      crateDestroyedGroupsZero,
+      p42DestroyedCrateNoMidAirDecal,
+      p42GlassShatterClean,
+      groupsRestoredOnReset,
+      explicitGestureUnstuck,
+      autoRecoveryStillWorksAfterOrphan,
+      suspendedPauseToreDownSaber,
+      ragAllFiniteAfterPoison,
+      ragJointPreservedOnOob,
+      awakeWasmCached,
+      awakeVecCalls,
+      sleepingWasmBatched,
+      ragDidSleep,
+      sleepChecks,
+      noCorpseDoubleTick,
+      botHorizOobRecovered,
+      propHorizOobRecovered,
+      postFloatMsaaZeroClamped,
+      postFloatMsaaTwoClamped,
+      navPartialPathThrottled,
+      svfHardened,
+      dspWaveformsValid,
+    }
+  })
+
+  expect(results).toMatchObject({
+    shatteredGlassGroupsZero: true,
+    shatteredOpeningHitsConcrete: true,
+    lampGroupsZero: true,
+    crateDestroyedGroupsZero: true,
+    p42DestroyedCrateNoMidAirDecal: true,
+    p42GlassShatterClean: true,
+    groupsRestoredOnReset: true,
+    explicitGestureUnstuck: true,
+    autoRecoveryStillWorksAfterOrphan: true,
+    suspendedPauseToreDownSaber: true,
+    ragAllFiniteAfterPoison: true,
+    ragJointPreservedOnOob: true,
+    awakeWasmCached: true,
+    sleepingWasmBatched: true,
+    noCorpseDoubleTick: true,
+    botHorizOobRecovered: true,
+    propHorizOobRecovered: true,
+    postFloatMsaaZeroClamped: true,
+    postFloatMsaaTwoClamped: true,
+    navPartialPathThrottled: true,
+    svfHardened: true,
+    dspWaveformsValid: true,
+  })
+})
