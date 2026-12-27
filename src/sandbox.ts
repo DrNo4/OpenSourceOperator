@@ -3614,6 +3614,7 @@ export class Sandbox {
         moveSpeed: b.loc.speed,
         headgearOn: b.anatomy.headgearOn,
         floorY: b.body.translation().y - 0.99,
+        boundsLimit: this.sector.boundsRadius - 0.5,
       })
       b.ragdoll.getCenter(b.corpsePos)
       const heavyKill = headDestroyed || b.anatomy.chestRuptured || plateBrokenOnKill || opts.impulse >= 7

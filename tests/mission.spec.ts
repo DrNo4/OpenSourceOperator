@@ -445,6 +445,12 @@ test('VIP 2-stage protection protocol: 4-man detail, opposite-exit West escape s
     const interceptedPhase = g.mission.vipPhase
     const interceptedNotFailed = !g.mission.failed
 
+    // Regression check: killing a soldier outside +/-22.5m (SE Evac Pad at z=24.5) must NOT snap their ragdoll inward to z=21!
+    const killSpotZ = p2Now.z
+    run(60)
+    const corpseStayDist = Math.hypot(hvt2.corpsePos.x - p2Now.x, hvt2.corpsePos.z - p2Now.z)
+    const corpseStayedOutside22 = killSpotZ > 22.0 && hvt2.corpsePos.z > 22.0 && corpseStayDist < 3.0
+
     return {
       bunkerPhase,
       hvtStayedUpstairs,
@@ -474,6 +480,7 @@ test('VIP 2-stage protection protocol: 4-man detail, opposite-exit West escape s
       interceptedHvtElim,
       interceptedPhase,
       interceptedNotFailed,
+      corpseStayedOutside22,
     }
   })
 
@@ -505,6 +512,7 @@ test('VIP 2-stage protection protocol: 4-man detail, opposite-exit West escape s
   expect(res.interceptedHvtElim).toBe(true)
   expect(res.interceptedPhase).toBe('eliminated')
   expect(res.interceptedNotFailed).toBe(true)
+  expect(res.corpseStayedOutside22).toBe(true)
 })
 
 test('browser E2E: toggle Blackglass Level Test via M, HUD tracker, 3D waypoints, Esc menu & return to Sandbox', async ({
