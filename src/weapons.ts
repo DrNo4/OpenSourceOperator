@@ -1,20 +1,65 @@
-import type { SignatureKit } from './archetypes'
-
 export type FirearmId = 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42'
+export type SpecialWeaponId = 'saber' | 'katana' | 'breacher' | 'arc'
+export type WeaponId = FirearmId | SpecialWeaponId
+export type WeaponCategoryId = 'rifles' | 'sidearms' | 'shotguns' | 'melee' | 'exotic'
+export type WeaponIconId =
+  | '#rifle'
+  | '#heavy'
+  | '#pistol'
+  | '#shotgun'
+  | '#saber'
+  | '#blade'
+  | '#fist'
+  | '#railgun'
+  | '#phaser'
+  | '#fire'
+
 export type HeadTrauma = 'intact' | 'pop' | 'decapitate'
 export type LimbDismember = 'none' | 'sustained' | 'instant'
 
-export const TOTAL_KITS = 8
-export const SABER_KIT = 6
+export type WeaponGroupSpec = {
+  id: WeaponCategoryId
+  key: number
+  label: string
+  weapons: readonly WeaponId[]
+}
 
-export type FirearmSpec = {
+/**
+ * Stacked weapon-type hotbar groups (number keys 1..N).
+ * Pressing a group's key selects that group; pressing it again cycles through its stacked weapons.
+ * Adding new weapons is just adding a spec and placing its ID into a group (or adding a new group).
+ */
+export const WEAPON_GROUPS: readonly WeaponGroupSpec[] = [
+  { id: 'rifles', key: 1, label: 'RIFLES', weapons: ['vx07', 'k50'] },
+  { id: 'sidearms', key: 2, label: 'SIDEARMS', weapons: ['p42'] },
+  { id: 'shotguns', key: 3, label: 'SHOTGUNS', weapons: ['sg12'] },
+  { id: 'melee', key: 4, label: 'MELEE', weapons: ['saber', 'katana', 'breacher'] },
+  { id: 'exotic', key: 5, label: 'EXOTIC', weapons: ['m90', 'x4', 'arc'] },
+] as const
+
+export const WEAPON_ORDER: readonly WeaponId[] = WEAPON_GROUPS.flatMap((g) => g.weapons)
+export const TOTAL_KITS = WEAPON_ORDER.length
+export const TOTAL_SLOTS = WEAPON_GROUPS.length
+
+const kitByWeaponId = new Map<WeaponId, number>(WEAPON_ORDER.map((id, idx) => [id, idx]))
+
+export function kitForWeapon(id: WeaponId): number {
+  return kitByWeaponId.get(id) ?? 0
+}
+
+export const SABER_KIT = kitForWeapon('saber')
+
+type FirearmDef = {
   id: FirearmId
-  kit: number
   code: string
+  shortName: string
   role: string
   caliber: string
   tagline: string
   barColor: string
+  accentColor: string
+  icon: WeaponIconId
+  wideIcon?: boolean
   magSize: number
   fireInterval: number
   reloadTime: number
@@ -81,15 +126,20 @@ export type FirearmSpec = {
   sfx: readonly [number, number, number, number, number, number, number, number]
 }
 
-export const firearms: readonly FirearmSpec[] = [
+export type FirearmSpec = FirearmDef & { kit: number }
+
+const firearmDefs: readonly FirearmDef[] = [
   {
     id: 'vx07',
-    kit: 0,
     code: 'VX-07',
+    shortName: 'VX-07',
     role: '5.56 CARBINE',
     caliber: '5.56mm NATO',
     tagline: '5.56mm NATO · PRECISION VITALS',
     barColor: 'var(--orange)',
+    accentColor: '#ff862b',
+    icon: '#rifle',
+    wideIcon: true,
     magSize: 30,
     fireInterval: 0.1,
     reloadTime: 1.25,
@@ -121,12 +171,15 @@ export const firearms: readonly FirearmSpec[] = [
   },
   {
     id: 'k50',
-    kit: 1,
     code: 'K-50 KODIAK',
+    shortName: 'K-50',
     role: '.50 CAL DMR',
     caliber: '.50 BMG',
     tagline: '.50 BMG · DISMEMBER & SHOCK GRACE',
     barColor: '#ffc044',
+    accentColor: '#ffc044',
+    icon: '#heavy',
+    wideIcon: true,
     magSize: 8,
     fireInterval: 0.54,
     reloadTime: 1.65,
@@ -158,12 +211,15 @@ export const firearms: readonly FirearmSpec[] = [
   },
   {
     id: 'sg12',
-    kit: 2,
     code: 'SG-12 SHREDDER',
+    shortName: 'SG-12',
     role: '12-GA SHOTGUN',
     caliber: '12-Gauge Buck',
     tagline: '12-Gauge Buck · CQB LIMB SHREDDER',
     barColor: '#ff5844',
+    accentColor: '#ff5844',
+    icon: '#shotgun',
+    wideIcon: true,
     magSize: 8,
     fireInterval: 0.62,
     reloadTime: 1.55,
@@ -196,12 +252,15 @@ export const firearms: readonly FirearmSpec[] = [
   },
   {
     id: 'm90',
-    kit: 4,
     code: 'M-90 RAILGUN',
+    shortName: 'M-90 RAIL',
     role: 'EM LANCE',
     caliber: '14mm Tungsten Sabot',
     tagline: 'HYPERSONIC SLUG · PIERCES ARMOR & SQUADS',
     barColor: '#4cf4ff',
+    accentColor: '#48e6ff',
+    icon: '#railgun',
+    wideIcon: true,
     magSize: 4,
     fireInterval: 0.88,
     reloadTime: 1.9,
@@ -235,12 +294,15 @@ export const firearms: readonly FirearmSpec[] = [
   },
   {
     id: 'x4',
-    kit: 5,
     code: 'X-4 PHASER',
+    shortName: 'X-4 PHASER',
     role: 'THERMAL BEAM',
     caliber: 'Directed Plasma',
     tagline: 'THERMAL PLASMA · MELTS ARMOR & CAUTERIZES',
     barColor: '#ff7b24',
+    accentColor: '#ff7b24',
+    icon: '#phaser',
+    wideIcon: true,
     magSize: 40,
     fireInterval: 0.085,
     reloadTime: 1.45,
@@ -275,12 +337,15 @@ export const firearms: readonly FirearmSpec[] = [
   },
   {
     id: 'p42',
-    kit: 7,
     code: 'P-42 LANCET',
+    shortName: 'P-42',
     role: 'HV-AP PISTOL',
     caliber: '4.2mm Tungsten AP',
     tagline: '4.2mm HV-AP · PIERCES ARMOR & BARRIERS',
     barColor: '#6df5b8',
+    accentColor: '#6df5b8',
+    icon: '#pistol',
+    wideIcon: true,
     magSize: 60,
     fireInterval: 0.125,
     reloadTime: 1.05,
@@ -317,33 +382,152 @@ export const firearms: readonly FirearmSpec[] = [
   },
 ] as const
 
+export const firearms: readonly FirearmSpec[] = firearmDefs.map((f) => ({
+  ...f,
+  kit: kitForWeapon(f.id),
+}))
+
 export const firearmByKit = new Map<number, FirearmSpec>(firearms.map((f) => [f.kit, f]))
+export const firearmById = new Map<WeaponId, FirearmSpec>(firearms.map((f) => [f.id, f]))
 
 export function firearmForKit(kit: number): FirearmSpec | undefined {
   return firearmByKit.get(kit)
+}
+
+export function firearmForWeapon(id: WeaponId): FirearmSpec | undefined {
+  return firearmById.get(id)
 }
 
 export function isFirearmKit(kit: number): boolean {
   return firearmByKit.has(kit)
 }
 
-export const saberMeta = {
-  code: 'SOLARIS',
-  role: 'LIGHTSABER',
-  tagline: 'PLASMA CLEAVE · RMB DEFLECT · R FLOURISH',
-  barColor: '#48e6ff',
-} as const
-
-export type SignatureMeta = {
+export type WeaponMeta = {
+  id: WeaponId
+  kit: number
+  slot: number
+  stackIndex: number
   code: string
+  shortName: string
   role: string
-  usesEnergy: boolean
-  melee: boolean
+  tagline: string
+  barColor: string
+  accentColor: string
+  icon: WeaponIconId
+  wideIcon?: boolean
+  kind: 'firearm' | 'melee' | 'conduit'
+  usesEnergy?: boolean
+  canGuard?: boolean
 }
 
-export const signatureMeta: Record<SignatureKit, SignatureMeta> = {
-  blade: { code: 'RIFT', role: 'MONOBLADE', usesEnergy: false, melee: true },
-  breacher: { code: 'TITAN', role: 'SHOCK FIST', usesEnergy: true, melee: true },
-  arc: { code: 'ARC', role: 'CONDUIT', usesEnergy: true, melee: false },
-  katana: { code: 'PHANTOM', role: 'KATANA', usesEnergy: false, melee: true },
+type SpecialWeaponMetaDef = {
+  code: string
+  shortName: string
+  role: string
+  tagline: string
+  barColor: string
+  accentColor: string
+  icon: WeaponIconId
+  kind: 'melee' | 'conduit'
+  usesEnergy?: boolean
+  canGuard?: boolean
 }
+
+const specialWeaponMeta: Record<SpecialWeaponId, SpecialWeaponMetaDef> = {
+  saber: {
+    code: 'SOLARIS',
+    shortName: 'SOLARIS',
+    role: 'LIGHTSABER',
+    tagline: 'PLASMA CLEAVE · RMB DEFLECT · R FLOURISH',
+    barColor: '#48e6ff',
+    accentColor: '#48e6ff',
+    icon: '#saber',
+    kind: 'melee',
+    canGuard: true,
+  },
+  katana: {
+    code: 'PHANTOM',
+    shortName: 'KATANA',
+    role: 'KATANA',
+    tagline: 'RAZOR CLEAVE · RMB REFLECTS ROUNDS',
+    barColor: '#ff384c',
+    accentColor: '#ff384c',
+    icon: '#blade',
+    kind: 'melee',
+    canGuard: true,
+  },
+  breacher: {
+    code: 'TITAN',
+    shortName: 'TITAN FIST',
+    role: 'SHOCK FIST',
+    tagline: 'KINETIC RAM · RMB SEISMIC SLAM',
+    barColor: '#ffb020',
+    accentColor: '#ffb020',
+    icon: '#fist',
+    kind: 'melee',
+    usesEnergy: true,
+  },
+  arc: {
+    code: 'ARC',
+    shortName: 'ARC CONDUIT',
+    role: 'CONDUIT',
+    tagline: 'BIO-ARC BOLT · RMB NOVA BLAST',
+    barColor: 'var(--ice)',
+    accentColor: '#28d8ff',
+    icon: '#fire',
+    kind: 'conduit',
+    usesEnergy: true,
+  },
+}
+
+const weaponMetaById = new Map<WeaponId, WeaponMeta>()
+for (let slot = 0; slot < WEAPON_GROUPS.length; slot++) {
+  const group = WEAPON_GROUPS[slot]
+  for (let stackIndex = 0; stackIndex < group.weapons.length; stackIndex++) {
+    const id = group.weapons[stackIndex]
+    const kit = kitForWeapon(id)
+    const gun = firearmById.get(id)
+    if (gun) {
+      weaponMetaById.set(id, {
+        id,
+        kit,
+        slot,
+        stackIndex,
+        code: gun.code,
+        shortName: gun.shortName,
+        role: gun.role,
+        tagline: gun.tagline,
+        barColor: gun.barColor,
+        accentColor: gun.accentColor,
+        icon: gun.icon,
+        wideIcon: gun.wideIcon,
+        kind: 'firearm',
+      })
+    } else {
+      const sp = specialWeaponMeta[id as SpecialWeaponId]
+      weaponMetaById.set(id, {
+        id,
+        kit,
+        slot,
+        stackIndex,
+        ...sp,
+      })
+    }
+  }
+}
+
+export const weaponMetas: readonly WeaponMeta[] = WEAPON_ORDER.map((id) => weaponMetaById.get(id)!)
+
+export function weaponById(id: WeaponId): WeaponMeta {
+  return weaponMetaById.get(id)!
+}
+
+export function weaponForKit(kit: number): WeaponMeta {
+  return weaponMetas[((kit % TOTAL_KITS) + TOTAL_KITS) % TOTAL_KITS]
+}
+
+export function isMeleeWeapon(id: WeaponId): boolean {
+  return weaponById(id).kind === 'melee'
+}
+
+export const saberMeta = specialWeaponMeta.saber

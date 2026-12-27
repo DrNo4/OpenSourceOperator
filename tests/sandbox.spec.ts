@@ -63,7 +63,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     }
     const carbineDidNotSeverArm = !g.bots[0].anatomy.severed.armR && g.bots[0].model.arms[0].visible
     // Switch to .50 BMG K-50 Kodiak to blow armR cleanly off!
-    g.select(1)
+    g.selectWeapon('k50')
     run(16)
     aim(new V(-0.36, 1.26, 5.3))
     g.key('Fire')
@@ -79,7 +79,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
 
     // 3. Non-vital LEG sever with .50 Cal K-50 Kodiak: 1-shot dismemberment + stance drop, STILL ALIVE!
     setup(9)
-    g.select(1) // K-50 .50 Cal
+    g.selectWeapon('k50') // K-50 .50 Cal
     run(16)
     aim(new V(0.16, 0.45, 5.3)) // Left leg
     g.key('Fire')
@@ -93,7 +93,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     // 4. Caliber Aim Grace comparison: exact same off-center upper-chest shot!
     // Vital core half-width is 0.11m at y = 1.37; aiming at x = 0.21 is 0.10m outside the core!
     setup(10)
-    g.select(0) // 5.56mm VX-07 (tight vitalGrace = 0.015m -> misses vital core -> non-vital torso wound!)
+    g.selectWeapon('vx07') // 5.56mm VX-07 (tight vitalGrace = 0.015m -> misses vital core -> non-vital torso wound!)
     run(16)
     aim(new V(0.21, 1.37, 4.3))
     g.key('Fire')
@@ -103,7 +103,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     const carbineOffCenterCallout = g.hitCallout
 
     setup(10)
-    g.select(1) // .50 Cal K-50 Kodiak (wide vitalGrace = 0.175m -> hydrostatic shock ruptures vitals!)
+    g.selectWeapon('k50') // .50 Cal K-50 Kodiak (wide vitalGrace = 0.175m -> hydrostatic shock ruptures vitals!)
     run(16)
     aim(new V(0.21, 1.37, 4.3))
     g.key('Fire')
@@ -126,7 +126,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
       g.bots[0].anatomy.alive && g.bots[0].anatomy.headIntact && !g.bots[0].anatomy.severed.armR
 
     setup(10)
-    g.select(1) // K-50 .50 BMG pops head!
+    g.selectWeapon('k50') // K-50 .50 BMG pops head!
     run(16)
     aim(new V(0, 1.78, 4.3))
     g.key('Fire')
@@ -136,7 +136,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
 
     // 6. SG-12 12-Gauge Shotgun close-range center-mass kill
     setup(4.5)
-    g.select(2)
+    g.selectWeapon('sg12')
     run(16)
     aim(new V(0, 1.36, 9.8))
     g.key('Fire')
@@ -159,13 +159,13 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     g.release()
     const focusAfterKill = g.focus
 
-    // 8. Archetype adaptation: Juggernaut vital grace & breacher slam, Arc-Soldier electric rounds & conduit, Reaper deepest BT & katana rush
+    // 8. Archetype adaptation: Juggernaut vital grace & Titan Shock Fist slam, Arc-Soldier electric rounds & Arc Conduit, Reaper deepest BT & Phantom Katana rush
     setup(10)
     g.setArchetype('vanguard', true)
     const vanguardGrace = g.effectiveVitalGrace()
     g.setArchetype('juggernaut', true)
     const juggernautGrace = g.effectiveVitalGrace()
-    g.select(3) // Titan Breacher
+    g.selectWeapon('breacher') // Titan Shock Fist
     run(16)
     g.bots[0].body.setTranslation(new V(0, 0.99, 10.2), true)
     run(3)
@@ -182,7 +182,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     run(1)
     g.release()
     const arcElectrified = g.bots[0].anatomy.electrified > 0
-    g.select(3) // Arc Conduit
+    g.selectWeapon('arc') // Arc Conduit
     run(16)
     aim(new V(0, 1.37, 4.3))
     g.key('Fire')
@@ -198,7 +198,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     const reaperBtScale = g.worldScale
     g.toggleBulletTime(false)
     run(25)
-    g.select(3) // Phantom Katana
+    g.selectWeapon('katana') // Phantom Katana
     run(16)
     g.key('KeyQ') // Blade rush into bot at 8.5m (stops at capsule contact ~7.76m and decapitates!)
     run(18)
@@ -216,7 +216,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     // 9. Wall stops blade rush
     setup(7)
     g.setArchetype('vanguard', true)
-    g.select(3)
+    g.selectWeapon('katana')
     run(16)
     const wall = g.world.createCollider(R.ColliderDesc.cuboid(2, 2, 0.25).setTranslation(0, 2, 9))
     run(2)
@@ -388,7 +388,7 @@ test('hardening invariants: aim fallback, OOB/void recovery, instanced pools, an
     // 2. OOB player respawn cleans up held prop, rushing velocity, and skips same-tick finishingRush slash
     g.reset()
     g.setArchetype('vanguard', true)
-    g.select(3)
+    g.selectWeapon('katana')
     run(16)
     g.held = g.props[0]
     g.key('KeyQ')
@@ -401,7 +401,7 @@ test('hardening invariants: aim fallback, OOB/void recovery, instanced pools, an
     // Trigger OOB on the exact final tick of an unheld melee rush (finishingRush === true)
     g.reset()
     g.setArchetype('vanguard', true)
-    g.select(3)
+    g.selectWeapon('katana')
     run(16)
     g.key('KeyQ')
     g.dashTime = 0.01
@@ -754,10 +754,10 @@ test('soldier archetypes, ballistic armor plates, helmet deflection, and equipme
     shoot(headTarget)
     const corpseHeadgearPopped = !g.bots[0].anatomy.headgearOn && !g.bots[0].anatomy.headIntact
 
-    // 10. Reaper Phantom Katana deflecting hostile tracer re-orients tracer mesh along deflected forward dir
+    // 10. Phantom Katana deflecting hostile tracer re-orients tracer mesh along deflected forward dir
     g.reset()
     g.setArchetype('reaper', true)
-    g.select(3)
+    g.selectWeapon('katana')
     run(16)
     g.bots[0].body.setTranslation(new V(0, 0.99, 8.3), true)
     g.settings.hostile = true
@@ -988,9 +988,9 @@ test('articulated Rapier ragdoll physics, Bullet Time slow-mo, post-mortem impul
     g.release()
     const walkedOverCorpse = walkStartZ - g.player.translation().z
 
-    // 4. AOE blast (Juggernaut Seismic Slam) launches settled ragdoll upward/outward
+    // 4. AOE blast (Titan Shock Fist Seismic Slam) launches settled ragdoll upward/outward
     g.setArchetype('juggernaut', true)
-    g.select(3)
+    g.selectWeapon('breacher')
     run(25)
     const centerBeforeBlast = rag.getCenter(new V())
     g.player.setTranslation(new V(centerBeforeBlast.x, 0.93, centerBeforeBlast.z + 1.8), true)
@@ -1373,11 +1373,11 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
     run(35) // crosses 60s
     const finiteCorpseExpired = keptBeforeMinute && g.corpses.length === 0
 
-    // 6. Firing all 3 firearms ejects casings with zero leaked scene children
+    // 6. Firing all 3 ballistic rifles/shotgun ejects casings with zero leaked scene children
     g.reset()
     const baseChildren = g.scene.children.length
-    for (const slot of [0, 1, 2]) {
-      g.select(slot)
+    for (const weapon of ['vx07', 'k50', 'sg12'] as const) {
+      g.selectWeapon(weapon)
       run(16)
       g.key('Fire')
       run(1)
@@ -1483,7 +1483,7 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
     const baseChildren = g.scene.children.length
     const baseBodies = countBodies()
 
-    // 1. M-90 Railgun (Slot 5): punches through TWO lined-up Heavy Breachers' intact Level IV plates in 1 shot!
+    // 1. M-90 Railgun (Slot 5, stack 0): punches through TWO lined-up Heavy Breachers' intact Level IV plates in 1 shot!
     g.rebuildSquad('heavy')
     g.bots[0].body.setTranslation(new V(0, 0.99, 8.3), true)
     g.bots[1].body.setTranslation(new V(0, 0.99, 5.3), true)
@@ -1493,7 +1493,7 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
     g.key('Digit5')
     g.release()
     run(16)
-    const railKit = g.kit
+    const railWeapon = g.weaponId
     const railMagStart = g.ammo
     aim(new V(0, 1.37, 8.3))
     g.key('Fire')
@@ -1513,15 +1513,15 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
     run(130)
     const railAmmoReloaded = g.ammo
 
-    // 2. X-4 Phaser (Slot 6): rapidly melts Heavy armor plate in 2 pulses -> thermal vital kill on 3rd; cauterizes & sears limbs!
+    // 2. X-4 Phaser (Slot 5, tap 5 again -> stack 1): rapidly melts Heavy armor plate in 2 pulses -> thermal vital kill on 3rd; cauterizes & sears limbs!
     g.rebuildSquad('heavy')
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(5)
     g.fx.clear()
-    g.key('Digit6')
+    g.key('Digit5')
     g.release()
     run(16)
-    const phaserKit = g.kit
+    const phaserWeapon = g.weaponId
     const phaserMagStart = g.ammo
     aim(new V(0, 1.37, 6.3))
     g.key('Fire')
@@ -1552,8 +1552,7 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
     g.rebuildSquad('recon')
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(5)
-    g.key('Digit6')
-    g.release()
+    g.selectWeapon('x4')
     run(16)
     aim(new V(-0.36, 1.26, 6.3))
     g.key('Fire')
@@ -1576,17 +1575,17 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
     const phaserLimbSevered = g.bots[0].anatomy.severed.armR && g.bots[0].anatomy.alive
     const phaserLimbSeverCallout = g.hitCallout
 
-    // 3. Solaris Lightsaber (Slot 7) works on Vanguard: directional arm cleave, directional decapitation, Q rush, and sniper bolt deflection!
+    // 3. Solaris Lightsaber (Slot 4, stack 0) works on Vanguard: directional arm cleave, directional decapitation, Q rush, and sniper bolt deflection!
     g.rebuildSquad('mixed')
     g.reset()
     g.setArchetype('vanguard', true)
     g.bots[0].body.setTranslation(new V(0, 0.99, 11.8), true)
     g.bots[1].body.setTranslation(new V(0, 0.99, 7.3), true)
     run(5)
-    g.key('Digit7')
+    g.key('Digit4')
     g.release()
     run(16)
-    const saberKit = g.kit
+    const saberWeapon = g.weaponId
     // Aim directly at armR -> severs ONLY armR while soldier stays alive!
     aim(new V(-0.36, 1.26, 11.8))
     g.key('Fire')
@@ -1623,7 +1622,7 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
     g.rebuildSquad('marksman')
     g.reset()
     g.setArchetype('vanguard', true)
-    g.select(6)
+    g.selectWeapon('saber')
     run(16)
     g.bots[0].body.setTranslation(new V(0, 0.99, 8.3), true)
     g.bots[0].fire = 0.05
@@ -1659,7 +1658,7 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
     const zeroBodyLeak = countBodies() === baseBodies
 
     return {
-      railKit,
+      railWeapon,
       railMagStart,
       railMultiDead,
       railMultiKills,
@@ -1670,7 +1669,7 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
       railCasings,
       railAmmoAfterShot,
       railAmmoReloaded,
-      phaserKit,
+      phaserWeapon,
       phaserMagStart,
       phaserPulse1Alive,
       phaserPulse1Plate,
@@ -1685,7 +1684,7 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
       phaser3PulsesStillIntact,
       phaserLimbSevered,
       phaserLimbSeverCallout,
-      saberKit,
+      saberWeapon,
       saberArmSevered,
       saberArmStillAlive,
       saberArmCallout,
@@ -1705,7 +1704,7 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
   })
 
   expect(results).toMatchObject({
-    railKit: 4,
+    railWeapon: 'm90',
     railMagStart: 4,
     railMultiDead: true,
     railMultiKills: 2,
@@ -1713,7 +1712,7 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
     railCasings: 0,
     railAmmoAfterShot: 3,
     railAmmoReloaded: 4,
-    phaserKit: 5,
+    phaserWeapon: 'x4',
     phaserMagStart: 40,
     phaserPulse1Alive: true,
     phaserPulse1Plate: 31,
@@ -1723,7 +1722,7 @@ test('exotic weapon sandbox: M-90 Railgun over-penetration, X-4 Phaser armor mel
     phaserPulse3Kill: true,
     phaser3PulsesStillIntact: true,
     phaserLimbSevered: true,
-    saberKit: 6,
+    saberWeapon: 'saber',
     saberArmSevered: true,
     saberArmStillAlive: true,
     saberCombo1: 1,
@@ -2151,7 +2150,7 @@ test('modern realism overhaul: PBR normal/roughness maps, pooled smoke & decals,
     }
     const landingDipSettled = g.landingDip
 
-    g.select(2) // SG-12 Shotgun
+    g.selectWeapon('sg12') // SG-12 Shotgun
     run(16)
     g.key('Fire')
     run(1)
@@ -2351,7 +2350,7 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 9.8), true)
     run(5)
-    g.select(2) // SG-12
+    g.selectWeapon('sg12') // SG-12
     run(16)
     shoot(new V(-0.36, 1.26, 9.8), 42)
     if (!g.bots[0].anatomy.severed.armR) shoot(new V(-0.36, 1.26, 9.8), 42)
@@ -2364,7 +2363,7 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 9.8), true)
     run(5)
-    g.select(2)
+    g.selectWeapon('sg12')
     run(16)
     shoot(new V(0, 1.37, 9.8), 10)
     const sgCqbChestRuptured = !g.bots[0].anatomy.alive && g.bots[0].anatomy.chestRuptured
@@ -2375,7 +2374,7 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, -1.7), true)
     run(5)
-    g.select(2)
+    g.selectWeapon('sg12')
     run(16)
     shoot(new V(0, 1.78, -1.7), 10)
     const sgFarHeadshotIntact = !g.bots[0].anatomy.alive && g.bots[0].anatomy.headIntact
@@ -2384,7 +2383,7 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, -1.7), true)
     run(5)
-    g.select(2)
+    g.selectWeapon('sg12')
     run(16)
     shoot(new V(0, 1.78, -1.7), 10)
     const sgFarRiflemanHelmetDeflected =
@@ -2396,7 +2395,7 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, -0.7), true)
     run(5)
-    g.select(2)
+    g.selectWeapon('sg12')
     run(16)
     for (let i = 0; i < 3; i++) {
       g.bots[0].model.root.updateMatrixWorld(true)
@@ -2411,7 +2410,7 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, -1.7), true)
     run(5)
-    g.select(2)
+    g.selectWeapon('sg12')
     run(16)
     shoot(new V(0, 1.78, -1.7), 10)
     const sgFarHeavyHelmetDeflected = g.bots[0].anatomy.alive && (g.lastHit?.helmetDeflected ?? false)
@@ -2421,7 +2420,7 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(5)
-    g.select(5) // X-4 Phaser
+    g.selectWeapon('x4') // X-4 Phaser
     run(16)
     shoot(new V(0, 1.78, 6.3), 10)
     const phaserHeadshotIntact =
@@ -2437,7 +2436,7 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     g.bots[0].body.setTranslation(new V(0, 0.99, 10.3), true)
     g.bots[1].body.setTranslation(new V(1.6, 0.99, 10.3), true)
     run(5)
-    g.select(3) // Arc Conduit
+    g.selectWeapon('arc') // Arc Conduit
     run(16)
     g.key('AltFire') // Arc Nova 6m electric wave
     run(3)
@@ -2460,14 +2459,14 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
       !g.bots[0].anatomy.chestRuptured &&
       g.dismemberments === 0
 
-    // 5. Titan Shock Fist (Juggernaut blunt ram & Seismic Slam): kills/staggers with ZERO limb dismemberment or head-pop!
+    // 5. Titan Shock Fist (blunt ram & Seismic Slam): kills/staggers with ZERO limb dismemberment or head-pop!
     g.rebuildSquad('recon')
     g.reset()
     g.setArchetype('juggernaut', true)
     g.bots[0].body.setTranslation(new V(0, 0.99, 11.8), true) // Close (2.5m -> lethal punch)
     g.bots[1].body.setTranslation(new V(0, 0.99, 9.0), true) // Outer slam wave (5.3m -> non-lethal stagger)
     run(5)
-    g.select(3) // Titan Shock Fist
+    g.selectWeapon('breacher') // Titan Shock Fist
     run(16)
     g.key('AltFire') // Seismic Slam
     run(3)
@@ -2486,7 +2485,7 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     g.setArchetype('vanguard', true)
     g.bots[0].body.setTranslation(new V(0, 0.99, 11.8), true)
     run(5)
-    g.select(6) // Solaris Lightsaber
+    g.selectWeapon('saber') // Solaris Lightsaber
     run(16)
     shoot(new V(0, 1.37, 11.8), 10)
     const saberHeartCleanThermal =
@@ -2647,13 +2646,13 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
       }
       step(() => a.dryFire('vx07'))
       step(() => a.dryFire('p42'))
-      step(() => a.weaponDraw(0))
-      step(() => a.weaponDraw(1))
-      step(() => a.weaponDraw(2))
-      step(() => a.weaponDraw(7))
-      step(() => a.weaponDraw(3, 'katana'))
-      step(() => a.weaponDraw(3, 'breacher'))
-      step(() => a.weaponDraw(3, 'arc'))
+      step(() => a.weaponDraw('vx07'))
+      step(() => a.weaponDraw('k50'))
+      step(() => a.weaponDraw('sg12'))
+      step(() => a.weaponDraw('p42'))
+      step(() => a.weaponDraw('katana'))
+      step(() => a.weaponDraw('breacher'))
+      step(() => a.weaponDraw('arc'))
       step(() => a.adsToggle(true))
       step(() => a.adsToggle(false))
       step(() => a.impact('metal', new V(-3, 1.5, 9), 1.1))
@@ -2863,7 +2862,7 @@ test('realistic ragdoll physics: caliber momentum, off-center torque, sprint car
     g.player.setTranslation(new V(1.5, 0.93, -11.5), true)
     g.bots[0].body.setTranslation(new V(1.5, 0.99, -14.2), true)
     run(5)
-    g.select(4) // M-90 Railgun
+    g.selectWeapon('m90') // M-90 Railgun
     run(16)
     fireOnce(new V(1.5, 1.37, -14.2))
     let wallSlamSpeed = 0
@@ -2970,7 +2969,7 @@ test('realistic ragdoll physics: caliber momentum, off-center torque, sprint car
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(5)
-    g.select(5) // X-4 Phaser
+    g.selectWeapon('x4') // X-4 Phaser
     run(16)
     fireOnce(new V(0, 1.78, 6.3))
     const tv = g.bots[0].ragdoll!.bones.get('chest')!.body.linvel()
@@ -2980,7 +2979,7 @@ test('realistic ragdoll physics: caliber momentum, off-center torque, sprint car
     g.setArchetype('arc', true)
     g.bots[0].body.setTranslation(new V(0, 0.99, 10.3), true)
     run(5)
-    g.select(3) // Arc Conduit
+    g.selectWeapon('arc') // Arc Conduit
     run(16)
     fireOnce(new V(0, 1.78, 10.3))
     run(125)
@@ -2993,7 +2992,7 @@ test('realistic ragdoll physics: caliber momentum, off-center torque, sprint car
     g.setArchetype('vanguard', true)
     g.bots[0].body.setTranslation(new V(0, 0.99, 10.8), true)
     run(5)
-    g.select(2) // SG-12 Shotgun at 3.5m CQB
+    g.selectWeapon('sg12') // SG-12 Shotgun at 3.5m CQB
     run(16)
     fireOnce(new V(0, 1.52, 10.8))
     const sgRag = g.bots[0].ragdoll!
@@ -3334,8 +3333,8 @@ test('Solaris Lightsaber perfection: SmoothSwing physical DSP audio, ignition/re
     const baseChildren = g.scene.children.length
     const baseBodies = countBodies()
 
-    // Equip Slot 7: blade deploys smoothly 0 -> 1 over ~12 ticks
-    g.key('Digit7')
+    // Equip Slot 4 (Melee -> Solaris Lightsaber): blade deploys smoothly 0 -> 1 over ~12 ticks
+    g.key('Digit4')
     g.release()
     const deployImmediate = g.saberDeploy
     const flareOnIgnite = g.saberFlare
@@ -3377,7 +3376,7 @@ test('Solaris Lightsaber perfection: SmoothSwing physical DSP audio, ignition/re
     // Timed Perfect Deflect: raise RMB just as a Marksman sniper bolt is in flight (saberGuardTime <= 0.24s!)
     g.rebuildSquad('marksman')
     g.reset()
-    g.select(6)
+    g.selectWeapon('saber')
     run(16)
     g.bots[0].body.setTranslation(new V(0, 0.99, 8.3), true)
     g.bots[0].fire = 0.05
@@ -3478,8 +3477,12 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
       g.yaw = Math.atan2(-v.x, -v.z)
       g.look()
     }
-    function shoot(target: InstanceType<typeof V>, kit: number, waitAfter = 2) {
-      g.select(kit)
+    function shoot(
+      target: InstanceType<typeof V>,
+      weapon: Parameters<typeof g.selectWeapon>[0],
+      waitAfter = 2,
+    ) {
+      g.selectWeapon(weapon)
       g.attack = 0
       g.switchTime = 0
       g.reload = 0
@@ -3511,7 +3514,7 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
 
     // 1a. VX-07 5.56mm torso shot -> bullet_small + through-and-through bullet_exit in ONE composite child!
     const bodyBeforeVx = g.bots[0].model.body.children.length
-    shoot(new V(0.18, 1.32, 6.3), 0, 2)
+    shoot(new V(0.18, 1.32, 6.3), 'vx07', 2)
     const vxNode = g.bots[0].model.body.children[
       g.bots[0].model.body.children.length - 1
     ] as unknown as WoundNode
@@ -3524,7 +3527,7 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(4)
-    shoot(new V(0, 0.99, 6.3), 1, 2)
+    shoot(new V(0, 0.99, 6.3), 'k50', 2)
     const k50Node = g.bots[0].model.body.children[
       g.bots[0].model.body.children.length - 1
     ] as unknown as WoundNode
@@ -3536,7 +3539,7 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 9.3), true) // 5.0m hipfire CQB (<= 8.5m): 2 pellets hit left lower torso
     run(4)
-    shoot(new V(0.12, 1.05, 9.3), 2, 2)
+    shoot(new V(0.12, 1.05, 9.3), 'sg12', 2)
     let sgCqbKind: string | undefined
     g.bots[0].model.root.traverse((o) => {
       const k = (o as unknown as WoundNode).userData?.woundKind
@@ -3546,7 +3549,7 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 3.8), true) // ~10.5m range -> spread pellets
     run(4)
-    shoot(new V(0.16, 1.24, 3.8), 2, 2)
+    shoot(new V(0.16, 1.24, 3.8), 'sg12', 2)
     const sgFarNode = g.bots[0].model.body.children[
       g.bots[0].model.body.children.length - 1
     ] as unknown as WoundNode
@@ -3556,7 +3559,7 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(4)
-    shoot(new V(0.18, 1.32, 6.3), 5, 1)
+    shoot(new V(0.18, 1.32, 6.3), 'x4', 1)
     const phaserNode = g.bots[0].model.body.children[
       g.bots[0].model.body.children.length - 1
     ] as unknown as WoundNode
@@ -3569,7 +3572,7 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(4)
-    shoot(new V(0, 1.37, 6.3), 4, 2)
+    shoot(new V(0, 1.37, 6.3), 'm90', 2)
     const railStumps = (g.gore as unknown as { thermalStumps: { mode: string }[] }).thermalStumps
     const railChestIonized = g.bots[0].anatomy.chestRuptured && railStumps.some((s) => s.mode === 'railgun')
 
@@ -3581,17 +3584,17 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
     const plateBefore = g.bots[0].model.plateIntact.children.length
     const damagedBefore = g.bots[0].model.plateDamaged.children.length
     const helmBefore = g.bots[0].model.headgear.children.length
-    shoot(new V(0, 1.38, 6.3), 0, 2) // VX-07 (48 dmg) stopped by ceramic plate -> armor_ballistic on plateIntact
+    shoot(new V(0, 1.38, 6.3), 'vx07', 2) // VX-07 (48 dmg) stopped by ceramic plate -> armor_ballistic on plateIntact
     const plateAfterVx = g.bots[0].model.plateIntact.children.length
     const plateVxKind = (
       g.bots[0].model.plateIntact.children[plateAfterVx - 1] as unknown as WoundNode | undefined
     )?.userData.woundKind
-    shoot(new V(0, 1.38, 6.3), 5, 2) // X-4 (64 melt) shatters remaining 47 HP -> armor_melt on plateDamaged!
+    shoot(new V(0, 1.38, 6.3), 'x4', 2) // X-4 (64 melt) shatters remaining 47 HP -> armor_melt on plateDamaged!
     const damagedAfterX4 = g.bots[0].model.plateDamaged.children.length
     const plateX4Kind = (
       g.bots[0].model.plateDamaged.children[damagedAfterX4 - 1] as unknown as WoundNode | undefined
     )?.userData.woundKind
-    shoot(new V(0, 1.78, 6.3), 0, 2) // VX-07 deflects off helmet
+    shoot(new V(0, 1.78, 6.3), 'vx07', 2) // VX-07 deflects off helmet
     const helmAfterVx = g.bots[0].model.headgear.children.length
     const helmVxKind = (
       g.bots[0].model.headgear.children[helmAfterVx - 1] as unknown as WoundNode | undefined
@@ -3602,10 +3605,10 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 11.8), true)
     run(4)
-    shoot(new V(-0.36, 1.35, 11.8), 6, 2) // Sever armR -> thermal cauterized stump
+    shoot(new V(-0.36, 1.35, 11.8), 'saber', 2) // Sever armR -> thermal cauterized stump
     const saberStumps = (g.gore as unknown as { thermalStumps: { mode: string }[] }).thermalStumps
     const saberThermalStump = g.bots[0].anatomy.severed.armR && saberStumps.some((s) => s.mode === 'thermal')
-    shoot(new V(0, 1.37, 11.8), 6, 2) // Chest cleave -> diagonal saber_slash wound
+    shoot(new V(0, 1.37, 11.8), 'saber', 2) // Chest cleave -> diagonal saber_slash wound
     const saberNode = g.bots[0].model.body.children[
       g.bots[0].model.body.children.length - 1
     ] as unknown as WoundNode
@@ -3618,7 +3621,7 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
     g.bots[0].body.setTranslation(new V(0, 0.99, 12.1), true)
     run(4)
     aim(new V(0, 1.18, 12.1))
-    g.select(3)
+    g.selectWeapon('katana')
     g.attack = g.switchTime = 0
     g.key('Fire')
     run(1)
@@ -3633,7 +3636,7 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
     g.setArchetype('juggernaut', true)
     g.bots[0].body.setTranslation(new V(0, 0.99, 12.1), true)
     run(4)
-    shoot(new V(0, 1.34, 12.1), 3, 2)
+    shoot(new V(0, 1.34, 12.1), 'breacher', 2)
     const bluntNode = g.bots[0].model.body.children[
       g.bots[0].model.body.children.length - 1
     ] as unknown as WoundNode
@@ -3643,7 +3646,7 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
     g.setArchetype('arc', true)
     g.bots[0].body.setTranslation(new V(0, 0.99, 10.6), true)
     run(4)
-    shoot(new V(0, 1.34, 10.6), 3, 14)
+    shoot(new V(0, 1.34, 10.6), 'arc', 14)
     const arcNode = g.bots[0].model.body.children[
       g.bots[0].model.body.children.length - 1
     ] as unknown as WoundNode
@@ -3657,40 +3660,40 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
     // 2a. Concrete wall tiles differ cleanly by weapon
     g.player.setTranslation(new V(-18.2, 0.93, 3.0), true)
     run(2)
-    shoot(new V(-21.79, 1.5, 1.0), 0, 1)
+    shoot(new V(-21.79, 1.5, 1.0), 'vx07', 1)
     const concVx = g.fx.lastDecalTile
-    shoot(new V(-21.79, 1.5, 2.0), 1, 1)
+    shoot(new V(-21.79, 1.5, 2.0), 'k50', 1)
     const concK50 = g.fx.lastDecalTile
-    shoot(new V(-21.79, 1.5, 3.0), 2, 1)
+    shoot(new V(-21.79, 1.5, 3.0), 'sg12', 1)
     const concSg = g.fx.lastDecalTile
-    shoot(new V(-21.79, 1.5, 4.0), 4, 1)
+    shoot(new V(-21.79, 1.5, 4.0), 'm90', 1)
     const concM90 = g.fx.lastDecalTile
-    shoot(new V(-21.79, 1.5, 5.0), 5, 1)
+    shoot(new V(-21.79, 1.5, 5.0), 'x4', 1)
     const concX4 = g.fx.lastDecalTile
     g.player.setTranslation(new V(-19.5, 0.93, 6.0), true)
     run(1)
-    shoot(new V(-21.79, 1.5, 6.0), 6, 1)
+    shoot(new V(-21.79, 1.5, 6.0), 'saber', 1)
     const concSaber = g.fx.lastDecalTile
 
     // 2b. Steel shipping container tiles differ cleanly by weapon
     g.player.setTranslation(new V(11.4, 0.93, 6.2), true)
     run(2)
-    shoot(new V(9.2, 1.5, 2.45), 0, 1)
+    shoot(new V(9.2, 1.5, 2.45), 'vx07', 1)
     const metalVx = g.fx.lastDecalTile
-    shoot(new V(10.2, 1.5, 2.45), 1, 1)
+    shoot(new V(10.2, 1.5, 2.45), 'k50', 1)
     const metalK50 = g.fx.lastDecalTile
-    shoot(new V(11.2, 1.5, 2.45), 2, 1)
+    shoot(new V(11.2, 1.5, 2.45), 'sg12', 1)
     const metalSg = g.fx.lastDecalTile
 
     // 2c. Open desert sand floor creates sand_crater & Bunker observation glass creates glass_shatter!
     g.player.setTranslation(new V(7.5, 0.93, 15.0), true)
     run(2)
-    shoot(new V(7.5, 0.0, 12.5), 1, 1)
+    shoot(new V(7.5, 0.0, 12.5), 'k50', 1)
     const sandK50 = g.fx.lastDecalTile
 
     g.player.setTranslation(new V(-11.3, 4.8, 3.8), true)
     run(2)
-    shoot(new V(-10.6, 5.45, -0.52), 0, 1)
+    shoot(new V(-10.6, 5.45, -0.52), 'vx07', 1)
     const glassVx = g.fx.lastDecalTile
 
     // 2d. Dynamic props: decals weld directly onto barrel/crate (ZERO floating world decals!) + K-50 punches front & back exit through steel barrel!
@@ -3711,7 +3714,7 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
 
     const barrelChildrenBefore = barrel.model.children.length
     const worldDecalsBeforeProp = (g.fx as unknown as { decalCount: number }).decalCount
-    shoot(new V(-1.2, 0.58, 8.5), 1, 2) // K-50 .50 BMG punches front entry + rear exit breach on steel barrel!
+    shoot(new V(-1.2, 0.58, 8.5), 'k50', 2) // K-50 .50 BMG punches front entry + rear exit breach on steel barrel!
     const barrelDecalsAdded = barrel.model.children.length - barrelChildrenBefore
     const worldDecalsAfterBarrel = (g.fx as unknown as { decalCount: number }).decalCount
 
@@ -3719,7 +3722,7 @@ test('weapon-specific realistic hit effects: distinct enemy wounds, exit wounds,
     const crateChildrenBefore = crate.model.children.length
     g.player.setTranslation(new V(1.4, 0.93, 10.6), true)
     run(1)
-    shoot(new V(1.4, 0.65, 8.5), 6, 1)
+    shoot(new V(1.4, 0.65, 8.5), 'saber', 1)
     const crateDecalsAdded = crate.model.children.length - crateChildrenBefore
     const crateSlashMesh = crate.model.children[crate.model.children.length - 1] as unknown as {
       userData: { propDecalTile?: string }
@@ -3976,29 +3979,37 @@ test('production hardening invariants: ragdoll sleep, cached rigs/surfaces, cool
     const caughtPropDisarmed = g.held === prop && prop.thrown === 0
     g.release()
 
-    // Dynamic corpseDuration lowering respects elapsed corpseAge on un-detached dead bot
+    // Dynamic corpseDuration lowering respects elapsed corpseAge on un-detached dead bot without bypassing respawnTime
     g.reset()
     g.settings.corpseDuration = Infinity
+    g.settings.respawnTime = 7.5
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(4)
-    g.select(1)
+    g.selectWeapon('k50')
     run(16)
     aim(new V(0, 1.37, 5.3))
     g.key('Fire')
     run(1)
     g.release()
-    run(310) // ~5.17s dead (still un-detached since RESPAWN_DELAY is 7.5s)
+    run(310) // ~5.17s dead (still un-detached since respawnTime is 7.5s)
     const deadBeforeLower = !g.bots[0].anatomy.alive
     g.settings.corpseDuration = 4
     run(3)
-    const expiredImmediatelyOnLower = deadBeforeLower && g.bots[0].anatomy.alive && g.corpses.length === 0
+    const expiredImmediatelyOnLower =
+      deadBeforeLower &&
+      !g.bots[0].anatomy.alive &&
+      g.bots[0].corpseCleared &&
+      !g.bots[0].ragdoll &&
+      !g.bots[0].model.root.visible &&
+      g.corpses.length === 0
 
-    // Fast 4s corpseDuration respawn preserves lastHit.anatomy dead snapshot during 4.6s ballistics window
+    // Fast 4s respawnTime respawn preserves lastHit.anatomy dead snapshot during 4.6s ballistics window
     g.reset()
     g.settings.corpseDuration = 4
+    g.settings.respawnTime = 4
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(4)
-    g.select(1)
+    g.selectWeapon('k50')
     run(16)
     aim(new V(0, 1.37, 5.3))
     g.key('Fire')
@@ -4007,6 +4018,7 @@ test('production hardening invariants: ragdoll sleep, cached rigs/surfaces, cool
     run(250) // 4.17s -> bot revived, still inside 4.6s ballistics window
     const ballisticsSnapshotPreserved =
       g.bots[0].anatomy.alive && !!g.lastHit?.anatomy && g.lastHit.anatomy.alive === false
+    g.settings.respawnTime = 7.5
 
     // rebuildSquad resets SquadCoordinator blackboard
     g.squad.lastSeenTime = 42
@@ -4033,7 +4045,7 @@ test('production hardening invariants: ragdoll sleep, cached rigs/surfaces, cool
     g.settings.corpseDuration = Infinity
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(4)
-    g.select(5) // X-4 Phaser
+    g.selectWeapon('x4') // X-4 Phaser
     run(16)
     aim(new V(0, 1.37, 5.3))
     g.key('Fire')
@@ -4670,8 +4682,8 @@ test('realistic torso degradation (recessed non-protruding cavity, 3-stage wear)
       g.yaw = Math.atan2(-v.x, -v.z)
       g.look()
     }
-    const shoot = (pt: InstanceType<typeof V>, kit: number, wait = 10) => {
-      g.select(kit)
+    const shoot = (pt: InstanceType<typeof V>, weapon: Parameters<typeof g.selectWeapon>[0], wait = 10) => {
+      g.selectWeapon(weapon)
       g.attack = g.switchTime = 0
       aim(pt)
       g.key('Fire')
@@ -4741,16 +4753,16 @@ test('realistic torso degradation (recessed non-protruding cavity, 3-stage wear)
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(4)
-    shoot(new V(0.18, 1.32, 6.3), 0, 6) // 1st 5.56mm torso hit -> Stage 0 (76 integrity)
+    shoot(new V(0.18, 1.32, 6.3), 'vx07', 6) // 1st 5.56mm torso hit -> Stage 0 (76 integrity)
     const vxHit1Stage0 = g.bots[0].anatomy.torsoStage === 0 && g.bots[0].model.torsoIntact.visible
-    shoot(new V(-0.18, 1.32, 6.3), 0, 6) // 2nd 5.56mm torso hit -> Stage 1 torn/damaged (52 integrity)
+    shoot(new V(-0.18, 1.32, 6.3), 'vx07', 6) // 2nd 5.56mm torso hit -> Stage 1 torn/damaged (52 integrity)
     const vxHit2Stage1 =
       g.bots[0].anatomy.torsoStage === 1 &&
       !g.bots[0].model.torsoIntact.visible &&
       g.bots[0].model.torsoDamaged.visible &&
       !g.bots[0].model.torsoRuptured.visible
     // Dumping 3 more 5.56mm hits keeps torso at Stage 1 without faking a .50 BMG chest cavity
-    for (let i = 0; i < 3; i++) shoot(new V(0.18, 1.3, 6.3), 0, 6)
+    for (let i = 0; i < 3; i++) shoot(new V(0.18, 1.3, 6.3), 'vx07', 6)
     const vxNeverFakeCavity = g.bots[0].anatomy.torsoStage === 1 && !g.bots[0].anatomy.chestRuptured
 
     // 3. K-50 .50 BMG on Heavy Breacher: ruptures chest into Stage 2 recessed cavity + breached plate carrier framing the hole!
@@ -4758,7 +4770,7 @@ test('realistic torso degradation (recessed non-protruding cavity, 3-stage wear)
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(4)
-    shoot(new V(0, 1.37, 6.3), 1, 8)
+    shoot(new V(0, 1.37, 6.3), 'k50', 8)
     const heavyK50RecessedAndBreached =
       !g.bots[0].anatomy.alive &&
       g.bots[0].anatomy.torsoStage === 2 &&
@@ -4776,15 +4788,15 @@ test('realistic torso degradation (recessed non-protruding cavity, 3-stage wear)
     g.settings.corpseDuration = 30
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(4)
-    shoot(new V(0, 1.37, 6.3), 5, 6)
+    shoot(new V(0, 1.37, 6.3), 'x4', 6)
     const phaserKillCleanStage0 = !g.bots[0].anatomy.alive && g.bots[0].anatomy.torsoStage === 0
     run(85)
     for (let i = 0; i < 4; i++) {
       g.bots[0].model.root.updateMatrixWorld(true)
       const corpseChest = new V(0, 0.28, 0.02).applyMatrix4(g.bots[0].model.body.matrixWorld)
-      g.select(5)
+      g.selectWeapon('x4')
       if (!moveToSeeZone(g.bots[0], corpseChest, 'vitals')) moveToSeeZone(g.bots[0], corpseChest, 'torso')
-      shoot(corpseChest, 5, 6)
+      shoot(corpseChest, 'x4', 6)
     }
     const phaserSustainedBurnCavity =
       g.bots[0].anatomy.torsoStage === 2 &&
@@ -4798,7 +4810,7 @@ test('realistic torso degradation (recessed non-protruding cavity, 3-stage wear)
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(4)
     const piecesBeforeRifle = (g.gore as unknown as { pieces: unknown[] }).pieces.length
-    shoot(new V(0, 1.78, 6.3), 0, 8)
+    shoot(new V(0, 1.78, 6.3), 'vx07', 8)
     const riflemanPenetratedHelmetStaysOn =
       !g.bots[0].anatomy.alive &&
       g.bots[0].anatomy.headIntact &&
@@ -4814,13 +4826,13 @@ test('realistic torso degradation (recessed non-protruding cavity, 3-stage wear)
     run(4)
     const piecesBeforeGren = (g.gore as unknown as { pieces: unknown[] }).pieces.length
     const gibsBeforeGren = (g.gore as unknown as { gibCount: number }).gibCount
-    shoot(new V(0, 1.78, 6.3), 0, 6)
+    shoot(new V(0, 1.78, 6.3), 'vx07', 6)
     const grenadierShot1Cracked =
       g.bots[0].anatomy.alive &&
       g.bots[0].anatomy.helmetHp === 21 &&
       !g.bots[0].model.headgear.visible &&
       g.bots[0].model.headgearDamaged.visible
-    shoot(new V(0, 1.78, 6.3), 0, 6)
+    shoot(new V(0, 1.78, 6.3), 'vx07', 6)
     const grenadierShot2Crumbled =
       g.bots[0].anatomy.alive &&
       g.bots[0].anatomy.helmetHp === 0 &&
@@ -4829,7 +4841,7 @@ test('realistic torso degradation (recessed non-protruding cavity, 3-stage wear)
       !g.bots[0].model.headgearDamaged.visible &&
       (g.gore as unknown as { pieces: unknown[] }).pieces.length === piecesBeforeGren &&
       (g.gore as unknown as { gibCount: number }).gibCount > gibsBeforeGren
-    shoot(new V(0, 1.78, 6.3), 0, 6)
+    shoot(new V(0, 1.78, 6.3), 'vx07', 6)
     const grenadierShot3Killed = !g.bots[0].anatomy.alive
 
     //    - Post-mortem helmet protection: killing a Heavy Breacher via heart shot leaves helmet intact,
@@ -4839,14 +4851,14 @@ test('realistic torso degradation (recessed non-protruding cavity, 3-stage wear)
     g.settings.corpseDuration = 30
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(4)
-    shoot(new V(0, 1.37, 6.3), 1, 95) // K-50 heart kill -> helmet still 85/85 on corpse
+    shoot(new V(0, 1.37, 6.3), 'k50', 95) // K-50 heart kill -> helmet still 85/85 on corpse
     const corpseHelmetIntactStart = g.bots[0].anatomy.helmetHp === 85 && g.bots[0].anatomy.headgearOn
     const shootCorpseHead = () => {
       g.bots[0].model.root.updateMatrixWorld(true)
       const pt = new V(0, 0.19, 0.03).applyMatrix4(g.bots[0].model.head.matrixWorld)
-      g.select(0)
+      g.selectWeapon('vx07')
       moveToSeeZone(g.bots[0], pt, 'head')
-      shoot(pt, 0, 8)
+      shoot(pt, 'vx07', 8)
     }
     shootCorpseHead()
     const corpseHelmetWorn = g.bots[0].anatomy.helmetHp === 51 && g.bots[0].anatomy.headgearOn
@@ -4938,27 +4950,27 @@ test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, t
       run(10)
     }
 
-    // 1. High-capacity pistol slot (Digit8 -> kit 7), 60-round mag, semi-auto latch, crisp reload
+    // 1. High-capacity pistol slot (Digit2 -> Sidearms -> p42), 60-round mag, semi-auto latch, crisp reload
     g.reset()
-    g.key('Digit8')
+    g.key('Digit2')
     run(16)
-    const equippedKit = g.kit
+    const equippedWeapon = g.weaponId
     const gunCode = g.currentFirearm().code
-    const magCapacity = g.mags[7]
+    const magCapacity = g.ammo
     aim(new V(0, 1.5, -10))
     g.key('Fire')
     run(15) // Holding trigger only fires 1 semi-auto shot
-    const semiAutoAmmoAfterHold = g.mags[7]
+    const semiAutoAmmoAfterHold = g.ammo
     g.release()
     g.key('KeyR')
     run(75) // 1.05s pistol reload completes
-    const reloadedMag = g.mags[7]
+    const reloadedMag = g.ammo
 
     // 2. Defeats Heavy Breacher Level IV chest plate in 1 accurate heart-core shot (clean pinhole, no plate shatter or chest cave-in)
     g.rebuildSquad('heavy')
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(5)
-    g.key('Digit8')
+    g.key('Digit2')
     run(16)
     shoot(new V(0, 1.37, 5.3))
     const heavyPlatePiercedKill = !g.bots[0].anatomy.alive && g.kills === 1
@@ -4974,7 +4986,7 @@ test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, t
     g.rebuildSquad('heavy')
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(5)
-    g.key('Digit8')
+    g.key('Digit2')
     run(16)
     shoot(new V(0, 1.78, 5.3))
     const heavyHelmetPiercedKill = !g.bots[0].anatomy.alive
@@ -4986,7 +4998,7 @@ test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, t
     g.rebuildSquad('recon')
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(5)
-    g.key('Digit8')
+    g.key('Digit2')
     run(16)
     // Vital core half-width is 0.11m; aiming at x=0.14 is 0.03m outside vital core -> must NOT kill!
     shoot(new V(0.14, 1.37, 5.3))
@@ -4997,7 +5009,7 @@ test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, t
       !!p42WoundNode.userData.hasExit && p42WoundNode.userData.exitKind === 'bullet_pinhole'
     const p42EntryW = p42WoundNode.children[0].scale.x
     // Compare pinhole wound size against 5.56mm VX-07 entry wound on the next bot
-    g.select(0)
+    g.selectWeapon('vx07')
     run(16)
     g.bots[1].body.setTranslation(new V(0, 0.99, 5.3), true)
     g.bots[0].body.setTranslation(new V(6, 0.99, 5.3), true)
@@ -5016,7 +5028,7 @@ test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, t
     g.rebuildSquad('recon')
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(5)
-    g.key('Digit8')
+    g.key('Digit2')
     run(16)
     for (let i = 0; i < 6; i++) shoot(new V(-0.36, 1.26, 5.3))
     const limbNeverSevered = !g.bots[0].anatomy.severed.armR && g.bots[0].anatomy.alive
@@ -5028,12 +5040,12 @@ test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, t
       R.ColliderDesc.cuboid(2, 1.6, 0.36).setTranslation(0, 1.2, 8.5),
     )
     run(4)
-    g.select(1) // K-50 .50 BMG blocked by concrete barrier
+    g.selectWeapon('k50') // K-50 .50 BMG blocked by concrete barrier
     run(16)
     shoot(new V(0, 1.37, 4.3))
     const k50BlockedByBarrier = g.bots[0].anatomy.alive
 
-    g.key('Digit8') // P-42 punches cleanly through 0.72m concrete barrier + Level IV plate!
+    g.key('Digit2') // P-42 punches cleanly through 0.72m concrete barrier + Level IV plate!
     run(34) // Clear K-50 0.54s fireInterval + switch draw
     shoot(new V(0, 1.37, 4.3))
     const p42PiercedBarrierAndArmor =
@@ -5046,7 +5058,7 @@ test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, t
 
     // 6. Penetrates dynamic crate (1.22m) + steel barrel (0.76m) stacked in front of a soldier AND attaches entry+exit decals on both props!
     g.rebuildSquad('rifleman')
-    g.key('Digit8')
+    g.key('Digit2')
     run(16)
     g.bots[0].body.setTranslation(new V(0, 0.99, 3.8), true)
     const crate = g.props.find((p) => !p.isBarrel)!
@@ -5075,7 +5087,7 @@ test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, t
     g.bots[1].body.setTranslation(new V(0, 0.99, 1.8), true)
     for (let i = 2; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(12 + i, 0.99, -12), true)
     run(4)
-    g.key('Digit8')
+    g.key('Digit2')
     run(16)
     const killsBeforeMulti = g.kills
     shoot(new V(0, 1.37, 4.0))
@@ -5089,7 +5101,7 @@ test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, t
 
     // 8. Safety bounds: ground floor stops shots cleanly, and ultra-thick 10m solid block (>8.5m budget) stops round
     g.rebuildSquad('recon')
-    g.key('Digit8')
+    g.key('Digit2')
     run(16)
     aim(new V(0, 0, 11.5))
     g.key('Fire')
@@ -5105,7 +5117,7 @@ test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, t
     g.world.removeCollider(bunkerSlab, true)
 
     return {
-      equippedKit,
+      equippedWeapon,
       gunCode,
       magCapacity,
       semiAutoAmmoAfterHold,
@@ -5135,7 +5147,7 @@ test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, t
   })
 
   expect(results).toEqual({
-    equippedKit: 7,
+    equippedWeapon: 'p42',
     gunCode: 'P-42 LANCET',
     magCapacity: 60,
     semiAutoAmmoAfterHold: 59,
@@ -5161,6 +5173,272 @@ test('P-42 Lancet experimental HV-AP pistol: high capacity, defeats any armor, t
     piercedContainerAndDoubleKill: true,
     groundStoppedShot: true,
     thickSlabStoppedShot: true,
+  })
+})
+
+test('stacked weapon groups, freed C key, universal Melee & Arc Conduit, and configurable opponent respawnTime', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const weaponsUrl = '/src/weapons.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { WEAPON_GROUPS, WEAPON_ORDER }: typeof import('../src/weapons') = await import(weaponsUrl)
+    const g = await createSandbox()
+
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+    }
+    const aim = (pt: InstanceType<typeof V>) => {
+      const v = pt.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    const countBodies = () => {
+      let n = 0
+      g.world.forEachRigidBody(() => n++)
+      return n
+    }
+
+    // 1. KeyC is completely freed up (does NOT change archetype or weapon) & redundant Monoblade is removed
+    g.reset()
+    const archBeforeC = g.archetype.id
+    const weaponBeforeC = g.weaponId
+    g.key('KeyC')
+    g.release()
+    const cKeyFreed = g.archetype.id === archBeforeC && g.weaponId === weaponBeforeC
+    const noMonoblade = !(WEAPON_ORDER as readonly string[]).includes('blade')
+    const groupLayout = WEAPON_GROUPS.map((grp) => ({ key: grp.key, id: grp.id, weapons: [...grp.weapons] }))
+
+    // 2. Number keys select weapon groups & tapping the same number cycles stacked weapons; slots remember last selection
+    const seq: string[] = [g.weaponId]
+    g.key('Digit1') // vx07 -> k50
+    seq.push(g.weaponId)
+    g.key('Digit1') // k50 -> vx07
+    seq.push(g.weaponId)
+    g.key('Digit2') // p42
+    seq.push(g.weaponId)
+    g.key('Digit2') // single-weapon slot stays p42
+    seq.push(g.weaponId)
+    g.key('Digit3') // sg12
+    seq.push(g.weaponId)
+    g.key('Digit4') // saber
+    seq.push(g.weaponId)
+    g.key('Digit4') // katana
+    seq.push(g.weaponId)
+    g.key('Digit4') // breacher
+    seq.push(g.weaponId)
+    g.key('Digit4') // wraps -> saber
+    seq.push(g.weaponId)
+    g.key('Digit4') // -> katana (remembered in slot 4!)
+    g.key('Digit5') // m90
+    seq.push(g.weaponId)
+    g.key('Digit5') // x4
+    seq.push(g.weaponId)
+    g.key('Digit5') // arc
+    seq.push(g.weaponId)
+    g.key('Digit5') // wraps -> m90
+    seq.push(g.weaponId)
+    // Switch back to Slot 4 -> remembers katana, then tapping 4 again advances to breacher!
+    g.key('Digit4')
+    const rememberedKatana = g.weaponId === 'katana'
+    g.key('Digit4')
+    const cycledToBreacher = g.weaponId === 'breacher'
+    g.release()
+
+    // 3. Arc Conduit works identically on default Vanguard class (bio-arc bolt kill + RMB arc nova!)
+    g.rebuildSquad('recon')
+    g.reset()
+    g.setArchetype('vanguard', true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 10.3), true)
+    g.bots[1].body.setTranslation(new V(1.6, 0.99, 10.3), true)
+    run(5)
+    g.key('Digit5') // m90
+    g.key('Digit5') // x4
+    g.key('Digit5') // arc
+    g.release()
+    run(16)
+    const vanguardArcEquipped = g.weaponId === 'arc' && g.archetype.id === 'vanguard'
+    g.key('AltFire')
+    run(3)
+    g.release()
+    const vanguardArcNovaHit = g.bots[0].anatomy.electrified > 0 && g.bots[1].anatomy.electrified > 0
+    run(55)
+    aim(new V(0, 1.78, 10.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(20)
+    const vanguardArcBoltKill = !g.bots[0].anatomy.alive
+
+    // 4. Configurable opponent respawnTime (fast 1s, slow 15s with 4s corpseDuration, dynamic lower/raise, respawn=false)
+    g.rebuildSquad('mixed')
+    g.reset()
+    const baseBodies = countBodies()
+
+    // 4a. Fast respawn (1s) with 60s corpseDuration -> opponent revives at ~1.1s while corpse remains!
+    g.settings.respawnTime = 1
+    g.settings.corpseDuration = 60
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(4)
+    g.selectWeapon('k50')
+    run(16)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(45) // 0.75s -> still dead
+    const fastStillDeadAt075 = !g.bots[0].anatomy.alive
+    run(30) // 1.25s -> revived, detached corpse kept!
+    const fastRespawnedAt125 = g.bots[0].anatomy.alive && g.corpses.length === 1
+
+    // 4b. Slow respawn (15s) with short corpseDuration (4s): corpse clears at 4s with zero leaks, opponent revives at 15s!
+    g.reset()
+    g.settings.respawnTime = 15
+    g.settings.corpseDuration = 4
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(4)
+    g.selectWeapon('k50')
+    run(16)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(260) // 4.33s -> corpse expired & zero ragdoll bodies leaked, bot still dead waiting for 15s!
+    const slowCorpseClearedClean =
+      !g.bots[0].anatomy.alive &&
+      g.bots[0].corpseCleared &&
+      !g.bots[0].ragdoll &&
+      !g.bots[0].model.root.visible &&
+      !g.bots[0].shade.visible &&
+      g.corpses.length === 0 &&
+      countBodies() === baseBodies
+    run(600) // 14.33s -> still dead
+    const slowStillDeadAt14 = !g.bots[0].anatomy.alive
+    run(60) // 15.33s -> revived cleanly with visible model & shadow and no detached corpse!
+    const slowRevivedAt15 =
+      g.bots[0].anatomy.alive &&
+      !g.bots[0].corpseCleared &&
+      g.bots[0].model.root.visible &&
+      g.corpses.length === 0
+
+    // 4c. Dynamic respawnTime lowering & raising mid-countdown
+    g.reset()
+    g.settings.respawnTime = 30
+    g.settings.corpseDuration = 300
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(4)
+    g.selectWeapon('k50')
+    run(16)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(180) // 3s dead
+    g.settings.respawnTime = 2
+    run(3)
+    const dynamicLowerRevived = g.bots[0].anatomy.alive && g.corpses.length === 1
+
+    g.reset()
+    g.settings.respawnTime = 3
+    g.settings.corpseDuration = 300
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(4)
+    g.selectWeapon('k50')
+    run(16)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(120) // 2s dead
+    g.settings.respawnTime = 15
+    run(120) // 4s dead -> must NOT revive at old 3s timer
+    const dynamicRaiseHeld = !g.bots[0].anatomy.alive
+
+    // 4d. respawn=false still honors corpseDuration cleanly with zero rigid-body leaks
+    g.reset()
+    g.settings.respawn = false
+    g.settings.respawnTime = 1
+    g.settings.corpseDuration = 4
+    g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
+    run(4)
+    g.selectWeapon('k50')
+    run(16)
+    aim(new V(0, 1.37, 5.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(260) // 4.33s
+    const noRespawnCorpseCleared =
+      !g.bots[0].anatomy.alive && g.bots[0].corpseCleared && countBodies() === baseBodies
+
+    return {
+      cKeyFreed,
+      noMonoblade,
+      groupLayout,
+      seq,
+      rememberedKatana,
+      cycledToBreacher,
+      vanguardArcEquipped,
+      vanguardArcNovaHit,
+      vanguardArcBoltKill,
+      fastStillDeadAt075,
+      fastRespawnedAt125,
+      slowCorpseClearedClean,
+      slowStillDeadAt14,
+      slowRevivedAt15,
+      dynamicLowerRevived,
+      dynamicRaiseHeld,
+      noRespawnCorpseCleared,
+    }
+  })
+
+  expect(results).toEqual({
+    cKeyFreed: true,
+    noMonoblade: true,
+    groupLayout: [
+      { key: 1, id: 'rifles', weapons: ['vx07', 'k50'] },
+      { key: 2, id: 'sidearms', weapons: ['p42'] },
+      { key: 3, id: 'shotguns', weapons: ['sg12'] },
+      { key: 4, id: 'melee', weapons: ['saber', 'katana', 'breacher'] },
+      { key: 5, id: 'exotic', weapons: ['m90', 'x4', 'arc'] },
+    ],
+    seq: [
+      'vx07',
+      'k50',
+      'vx07',
+      'p42',
+      'p42',
+      'sg12',
+      'saber',
+      'katana',
+      'breacher',
+      'saber',
+      'm90',
+      'x4',
+      'arc',
+      'm90',
+    ],
+    rememberedKatana: true,
+    cycledToBreacher: true,
+    vanguardArcEquipped: true,
+    vanguardArcNovaHit: true,
+    vanguardArcBoltKill: true,
+    fastStillDeadAt075: true,
+    fastRespawnedAt125: true,
+    slowCorpseClearedClean: true,
+    slowStillDeadAt14: true,
+    slowRevivedAt15: true,
+    dynamicLowerRevived: true,
+    dynamicRaiseHeld: true,
+    noRespawnCorpseCleared: true,
   })
 })
 
@@ -5191,8 +5469,12 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
       g.yaw = Math.atan2(-v.x, -v.z)
       g.look()
     }
-    const shoot = (target: InstanceType<typeof V>, kit: number, waitAfter = 2) => {
-      g.select(kit)
+    const shoot = (
+      target: InstanceType<typeof V>,
+      weapon: Parameters<typeof g.selectWeapon>[0],
+      waitAfter = 2,
+    ) => {
+      g.selectWeapon(weapon)
       g.attack = g.switchTime = g.reload = 0
       g.mana = 100
       aim(target)
@@ -5223,25 +5505,24 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     run(4)
 
     // Verify intact 1.12m barrier BLOCKS a low leg shot to the soldier behind it (ray crosses z=7.2 at y≈1.02m < 1.12m!)
-    shoot(new V(-8.85, 0.5, 5.6), 0, 2)
+    shoot(new V(-8.85, 0.5, 5.6), 'vx07', 2)
     const intactBarrierBlockedShot = g.bots[0].anatomy.clotCount === 0 && barSeg.hp === 89
 
     // 1a. P-42 Lancet punches tiny surgical hole with minimal structural wear (89 -> 85, stays Stage 0!)
-    shoot(new V(-9, 0.72, 7.2), 7, 2)
+    shoot(new V(-9, 0.72, 7.2), 'p42', 2)
     const p42MinimalBarrierWear = barSeg.stage === 0 && barSeg.hp === 85
 
     // 1b. K-50 .50 BMG chews concrete rapidly: Stage 0 -> 1 (chipped) -> 2 (exposed rebar, lowered collider) -> 3 (breached rubble!)
-    shoot(new V(-9, 0.72, 7.2), 1, 2) // 85 -> 41 (Stage 1)
+    shoot(new V(-9, 0.72, 7.2), 'k50', 2) // 85 -> 41 (Stage 1)
     const k50BarrierStage1 = barSeg.stage === 1 && barSeg.stages[1].visible
-    shoot(new V(-9, 0.72, 7.2), 1, 2) // 41 -> 0 (wait: 44 dmg -> stage 3; test stage 2 with vx07 first, then k50!)
-    // Actually use a fresh segment for Stage 0 -> 1 -> 2 -> 3 step-by-step check AND verify breached shot!
+    shoot(new V(-9, 0.72, 7.2), 'k50', 2) // 41 -> 0 (breached rubble!)
     const k50BarrierDemolished =
       barSeg.stage === 3 && barSeg.stages[3].visible && barSeg.worldCenter.y <= 0.16
 
     // Step through Stage 0 -> 1 -> 2 cleanly on neighboring segment #2 of barrier #2!
     const barSegStep = g.destructibles.barriers.find((b) => b.barrierId === 2 && b.segmentIndex === 2)!
-    shoot(new V(barSegStep.worldCenter.x, 0.72, 7.2), 1, 2) // 100 -> 56 (Stage 1)
-    shoot(new V(barSegStep.worldCenter.x, 0.72, 7.2), 1, 2) // 56 -> 12 (Stage 2: exposed rebar + lowered collider!)
+    shoot(new V(barSegStep.worldCenter.x, 0.72, 7.2), 'k50', 2) // 100 -> 56 (Stage 1)
+    shoot(new V(barSegStep.worldCenter.x, 0.72, 7.2), 'k50', 2) // 56 -> 12 (Stage 2: exposed rebar + lowered collider!)
     const k50BarrierStage2 =
       barSegStep.stage === 2 && barSegStep.stages[2].visible && barSegStep.worldCenter.y < 0.42
 
@@ -5250,7 +5531,7 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     g.world.propagateModifiedBodyPositionsToColliders()
     g.player.setTranslation(new V(-9, 0.93, 9.2), true)
     run(2)
-    shoot(new V(-8.85, 0.5, 5.6), 0, 2)
+    shoot(new V(-8.85, 0.5, 5.6), 'vx07', 2)
     const shotPassedBreachedBarrier =
       intactBarrierBlockedShot && (g.bots[0].anatomy.clotCount >= 1 || !g.bots[0].anatomy.alive)
 
@@ -5259,7 +5540,7 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     g.setArchetype('reaper', true)
     g.player.setTranslation(new V(barSegKatana.worldCenter.x, 0.93, 9.2), true)
     run(2)
-    shoot(new V(barSegKatana.worldCenter.x, 0.72, 7.2), 3, 2)
+    shoot(new V(barSegKatana.worldCenter.x, 0.72, 7.2), 'katana', 2)
     const katanaLightConcreteScore = barSegKatana.stage === 0 && barSegKatana.hp >= 90
 
     // --- 2. DESTRUCTIBLE BUNKER OBSERVATION GLASS PANES (CRACK -> SHATTER OPEN) ---
@@ -5269,14 +5550,14 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     g.player.setTranslation(new V(pane.worldCenter.x, 4.8, 3.8), true)
     run(2)
     // 1st VX-07 cracks glass to Stage 1 (spiderweb pane, collider still enabled, glass_shatter decal)
-    shoot(pane.worldCenter.clone(), 0, 2)
+    shoot(pane.worldCenter.clone(), 'vx07', 2)
     const glassCrackedStage1 =
       pane.stage === 1 &&
       pane.cracked.visible &&
       pane.collider.isEnabled() &&
       g.fx.lastDecalTile === 'glass_shatter'
     // 2nd VX-07 shatters glass completely open (Stage 2, collider disabled, jagged teeth visible, glass shards spawned!)
-    shoot(pane.worldCenter.clone(), 0, 2)
+    shoot(pane.worldCenter.clone(), 'vx07', 2)
     const glassShatteredStage2 =
       pane.stage === 2 &&
       pane.shattered.visible &&
@@ -5285,7 +5566,7 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
 
     // K-50 .50 BMG shatters an intact glass pane in 1 shot!
     const pane2 = g.destructibles.glassPanes[4]
-    shoot(pane2.worldCenter.clone(), 1, 2)
+    shoot(pane2.worldCenter.clone(), 'k50', 2)
     const k50OneShotGlassShatter = pane2.stage === 2 && !pane2.collider.isEnabled()
 
     // --- 3. DESTRUCTIBLE FLOODLIGHT LAMPS & RADIO MAST AVIATION BEACONS ---
@@ -5293,13 +5574,13 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     const beacon = g.destructibles.fixtures.find((f) => f.fixtureType === 'beacon')!
     g.player.setTranslation(new V(-11.0, 0.93, 9.5), true)
     run(2)
-    shoot(lamp.worldCenter.clone(), 0, 2)
+    shoot(lamp.worldCenter.clone(), 'vx07', 2)
     const floodlightShotOut =
       lamp.broken && !lamp.intactMesh.visible && lamp.brokenMesh.visible && !lamp.collider.isEnabled()
 
     g.player.setTranslation(new V(beacon.worldCenter.x + 2, 4.8, beacon.worldCenter.z + 5), true)
     run(2)
-    shoot(beacon.worldCenter.clone(), 0, 2)
+    shoot(beacon.worldCenter.clone(), 'vx07', 2)
     const beaconShotOut = beacon.broken && !beacon.intactMesh.visible && beacon.brokenMesh.visible
 
     // --- 4. WEAPON-DIFFERENTIATED FUEL BARRELS & SUPPLY CRATES ---
@@ -5315,7 +5596,7 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     bLeak.body.setAngvel(new V(), true)
     g.player.setTranslation(new V(0, 0.93, 12.2), true)
     run(2)
-    shoot(new V(0, 0.55, 8.5), 0, 2)
+    shoot(new V(0, 0.55, 8.5), 'vx07', 2)
     const vxBarrelLeaking = !bLeak.destroyed && bLeak.leaks.length === 1 && !bLeak.leaks[0].flaming
     run(20) // >0.3s -> pressurized fuel drips oil_spill slick onto the floor!
     const vxBarrelOilSpill = g.fx.lastDecalTile === 'oil_spill'
@@ -5334,7 +5615,7 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     g.world.propagateModifiedBodyPositionsToColliders()
     g.player.setTranslation(new V(0, 0.93, 13.5), true)
     run(2)
-    shoot(new V(-0.6, 0.55, 7.5), 5, 2) // X-4 Phaser thermal hit -> ignites torch fuse!
+    shoot(new V(-0.6, 0.55, 7.5), 'x4', 2) // X-4 Phaser thermal hit -> ignites torch fuse!
     const phaserIgnitedFuse = !b1.destroyed && b1.ignitedFuse > 0
     run(55) // Fuse expires -> b1 explodes -> chain-ignites & explodes b2 -> kills nearby bot!
     const barrelChainExplosionAndKill =
@@ -5348,7 +5629,7 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     bRail.body.setLinvel(new V(), true)
     g.player.setTranslation(new V(0, 0.93, 13.0), true)
     run(2)
-    shoot(new V(0, 0.55, 7.5), 4, 2)
+    shoot(new V(0, 0.55, 7.5), 'm90', 2)
     const railgunInstantBarrelBoom = bRail.destroyed && g.barrelExplosions === 1
 
     // 4d. Cold-steel Katana splits a barrel open WITHOUT a Hollywood fireball!
@@ -5363,7 +5644,7 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     for (let i = 0; i < 3; i++) {
       bCold.body.setTranslation(new V(0, 0.53, 11.4), true)
       bCold.body.setLinvel(new V(), true)
-      shoot(new V(0, 0.55, 11.4), 3, 2)
+      shoot(new V(0, 0.55, 11.4), 'katana', 2)
     }
     const katanaSplitsBarrelNoBoom = bCold.destroyed && g.barrelExplosions === 0
 
@@ -5376,13 +5657,13 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     cTest.body.setLinvel(new V(), true)
     g.player.setTranslation(new V(0, 0.93, 12.2), true)
     run(2)
-    shoot(new V(0, 0.65, 8.2), 7, 2) // P-42 pinhole: Stage 0, HP 94
+    shoot(new V(0, 0.65, 8.2), 'p42', 2) // P-42 pinhole: Stage 0, HP 94
     const p42CrateIntact = !cTest.destroyed && cTest.stage === 0 && cTest.hp === 94
-    shoot(new V(0, 0.65, 8.2), 1, 2) // K-50 shot 1 -> Stage 1 dented/buckled!
+    shoot(new V(0, 0.65, 8.2), 'k50', 2) // K-50 shot 1 -> Stage 1 dented/buckled!
     const k50CrateDented = !cTest.destroyed && cTest.stage === 1 && cTest.model.children[1].visible
     cTest.body.setTranslation(new V(0, 0.61, 8.2), true)
     cTest.body.setLinvel(new V(), true)
-    shoot(new V(0, 0.65, 8.2), 1, 2) // K-50 shot 2 -> shattered into flying 3D slabs!
+    shoot(new V(0, 0.65, 8.2), 'k50', 2) // K-50 shot 2 -> shattered into flying 3D slabs!
     const k50CrateShattered =
       cTest.destroyed &&
       !cTest.model.visible &&
@@ -5394,18 +5675,18 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     parkBots()
     g.player.setTranslation(new V(-18.2, 0.93, 3.0), true)
     run(2)
-    shoot(new V(-21.79, 1.5, 2.0), 1, 1) // 1st K-50 -> concrete_heavy
+    shoot(new V(-21.79, 1.5, 2.0), 'k50', 1) // 1st K-50 -> concrete_heavy
     const wallShot1 = g.fx.lastDecalTile
-    shoot(new V(-21.79, 1.5, 2.0), 1, 1) // 2nd K-50 same spot -> escalates to concrete_rebar!
+    shoot(new V(-21.79, 1.5, 2.0), 'k50', 1) // 2nd K-50 same spot -> escalates to concrete_rebar!
     const wallChewedRebar = g.fx.lastDecalTile === 'concrete_rebar'
 
-    for (let i = 0; i < 3; i++) shoot(new V(-21.79, 1.5, 4.5), 5, 1) // 3 X-4 Phaser hits same spot -> thermal_slag!
+    for (let i = 0; i < 3; i++) shoot(new V(-21.79, 1.5, 4.5), 'x4', 1) // 3 X-4 Phaser hits same spot -> thermal_slag!
     const wallMeltedSlag = g.fx.lastDecalTile === 'thermal_slag'
 
     g.player.setTranslation(new V(11.4, 0.93, 6.2), true)
     run(2)
-    shoot(new V(10.2, 1.5, 2.45), 1, 1) // 1st K-50 on container -> metal_heavy
-    shoot(new V(10.2, 1.5, 2.45), 1, 1) // 2nd K-50 same spot -> escalates to metal_breach!
+    shoot(new V(10.2, 1.5, 2.45), 'k50', 1) // 1st K-50 on container -> metal_heavy
+    shoot(new V(10.2, 1.5, 2.45), 'k50', 1) // 2nd K-50 same spot -> escalates to metal_breach!
     const containerChewedBreach = g.fx.lastDecalTile === 'metal_breach'
 
     // --- 6. ENHANCED PBR GORE REALISM (256PX WOUNDS, WET PBR DROPS, BLOOD MIST, WALL SPLATTER, LIMB WEAR, DSP AUDIO) ---
@@ -5428,8 +5709,8 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     g.player.setTranslation(new V(-16.0, 0.93, 3.0), true)
     run(4)
     // First shoot right arm twice with VX-07 (never severs!) to trigger visible pre-sever progressive limb wear (HP <= 55)!
-    shoot(new V(-20.4, 1.24, 2.66), 0, 2)
-    shoot(new V(-20.4, 1.24, 2.66), 0, 2)
+    shoot(new V(-20.4, 1.24, 2.66), 'vx07', 2)
+    shoot(new V(-20.4, 1.24, 2.66), 'vx07', 2)
     const progressiveLimbWearVisible =
       g.bots[0].anatomy.alive &&
       !g.bots[0].anatomy.severed.armR &&
@@ -5437,7 +5718,7 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
       (g.bots[0].model.limbWear.armR.visible || g.bots[0].model.limbWear.armL.visible)
 
     // Now hit chest with K-50 -> spawns volumetric crimson blood mist & directional wall exit splatter behind target!
-    shoot(new V(-20.4, 1.37, 3.0), 1, 2)
+    shoot(new V(-20.4, 1.37, 3.0), 'k50', 2)
     const bloodMistSpawned = goreAny.mistCount > 0
     const wallSplatterProjected = goreAny.pools.some((p) => !!p.isWall)
 

@@ -50,17 +50,21 @@ import {
   updateLocomotion,
   type SoldierLocomotion,
 } from './locomotion'
-import { archetypeOrder, archetypes, type ArchetypeId, type ArchetypeSpec } from './archetypes'
+import { archetypes, type ArchetypeId, type ArchetypeSpec } from './archetypes'
 import {
   firearms,
   firearmForKit,
   isFirearmKit,
-  SABER_KIT,
-  signatureMeta,
+  isMeleeWeapon,
+  kitForWeapon,
   TOTAL_KITS,
+  WEAPON_GROUPS,
+  WEAPON_ORDER,
+  weaponForKit,
   type FirearmSpec,
   type HeadTrauma,
   type LimbDismember,
+  type WeaponId,
 } from './weapons'
 import {
   createAnatomy,
@@ -81,6 +85,7 @@ import {
 export type VitalOverlayMode = 'bt' | 'always' | 'off'
 
 export const CORPSE_DURATION_STEPS = [4, 7.5, 15, 30, 60, 180, 300, 900, Infinity] as const
+export const RESPAWN_TIME_STEPS = [0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 60] as const
 
 export function formatCorpseDuration(seconds: number): string {
   if (!Number.isFinite(seconds)) return 'Always'
@@ -91,18 +96,29 @@ export function formatCorpseDuration(seconds: number): string {
   return `${seconds}s`
 }
 
-export function corpseDurationStepIndex(seconds: number): number {
-  if (!Number.isFinite(seconds)) return CORPSE_DURATION_STEPS.length - 1
+export const formatRespawnTime = formatCorpseDuration
+
+function nearestStepIndex(steps: readonly number[], value: number): number {
+  if (!Number.isFinite(value)) return steps.length - 1
   let bestIdx = 0
   let bestDiff = Infinity
-  for (let i = 0; i < CORPSE_DURATION_STEPS.length - 1; i++) {
-    const diff = Math.abs(CORPSE_DURATION_STEPS[i] - seconds)
+  for (let i = 0; i < steps.length; i++) {
+    if (!Number.isFinite(steps[i])) continue
+    const diff = Math.abs(steps[i] - value)
     if (diff < bestDiff) {
       bestDiff = diff
       bestIdx = i
     }
   }
   return bestIdx
+}
+
+export function corpseDurationStepIndex(seconds: number): number {
+  return nearestStepIndex(CORPSE_DURATION_STEPS, seconds)
+}
+
+export function respawnTimeStepIndex(seconds: number): number {
+  return nearestStepIndex(RESPAWN_TIME_STEPS, seconds)
 }
 
 export const defaults = {
@@ -112,6 +128,7 @@ export const defaults = {
   vitalGrace: 1,
   gore: 1.3,
   corpseDuration: 300, // seconds (5 min default); Infinity = always keep ragdolls
+  respawnTime: 7.5, // seconds before a killed opponent respawns in the sandbox
   vitalOverlay: 'bt' as VitalOverlayMode,
   speed: 5.4,
   sensitivity: 1,
@@ -131,7 +148,6 @@ export const defaults = {
 }
 
 export const step = 1 / 60
-const RESPAWN_DELAY = 7.5
 const MAX_CORPSES = 32
 const up = new V(0, 1, 0)
 const spawn = new V(0, 0.93, 14.3)
@@ -270,6 +286,7 @@ export type Bot = {
   shade: T.Mesh
   dead: number
   corpseAge: number
+  corpseCleared: boolean
   slotIndex: number
   fire: number
   burstLeft: number
@@ -380,8 +397,9 @@ export class Sandbox {
   hitGrace = false
   lastHit?: HitReport
 
-  // 8-slot Arsenal: 0=VX-07, 1=K-50, 2=SG-12, 3=Signature Kit, 4=M-90 Railgun, 5=X-4 Phaser, 6=Solaris Lightsaber, 7=P-42 Lancet
+  // Stacked Arsenal grouped by weapon type (1=Rifles, 2=Sidearms, 3=Shotguns, 4=Melee, 5=Exotic)
   kit = 0
+  slotSelection = WEAPON_GROUPS.map(() => 0)
   mags = this.initMags()
   lastShotBarrierPierces = 0
   mana = 100
@@ -526,6 +544,10 @@ export class Sandbox {
     return mags
   }
 
+  get weaponId(): WeaponId {
+    return WEAPON_ORDER[this.kit]
+  }
+
   get ammo() {
     return isFirearmKit(this.kit) ? this.mags[this.kit] : 0
   }
@@ -556,12 +578,6 @@ export class Sandbox {
     this.guarding = false
     this.fx.audio.uiCue('archetype')
     this.say(`${this.archetype.name.toUpperCase()}  /  ${this.archetype.tag}`, 2.1)
-  }
-
-  cycleArchetype() {
-    const idx = archetypeOrder.indexOf(this.archetype.id)
-    const next = archetypeOrder[(idx + 1) % archetypeOrder.length]
-    this.setArchetype(next, true)
   }
 
   toggleBulletTime(force?: boolean) {
@@ -683,6 +699,24 @@ export class Sandbox {
     b.shade = shadow(this.scene, b.home.x, b.home.z, 1.56, 1.04)
     b.ragdoll = undefined
     b.corpseAge = 0
+    b.corpseCleared = false
+  }
+
+  private expireDeadBotCorpse(b: Bot) {
+    if (this.lastHit?.bot === b && !this.lastHit.anatomy) {
+      this.lastHit.anatomy = {
+        ...b.anatomy,
+        limbs: { ...b.anatomy.limbs },
+        severed: { ...b.anatomy.severed },
+        clotFlash: 0,
+      }
+    }
+    b.ragdoll?.destroy()
+    b.ragdoll = undefined
+    this.gore.clearWoundsFor(b.model.root)
+    b.model.root.visible = false
+    b.shade.visible = false
+    b.corpseCleared = true
   }
 
   private removeBot(b: Bot) {
@@ -766,6 +800,7 @@ export class Sandbox {
       marker,
       dead: 0,
       corpseAge: 0,
+      corpseCleared: false,
       slotIndex: index,
       fire: 1 + index * 0.34,
       burstLeft: 0,
@@ -813,6 +848,7 @@ export class Sandbox {
     resetLocomotion(b.loc, b.phase, initYaw, b.home.x, b.home.z)
     b.dead = 0
     b.corpseAge = 0
+    b.corpseCleared = false
     b.thermalDeath = false
     b.fire = 1.25 + b.phase * 0.046
     b.burstLeft = 0
@@ -823,6 +859,7 @@ export class Sandbox {
     this.gore.clearWoundsFor(b.model.root)
     restoreStumpMaterials(b.model)
     b.model.root.visible = true
+    b.shade.visible = true
     resetSoldierPose(b.model)
     b.model.head.visible = true
     b.model.headgear.visible = true
@@ -872,6 +909,7 @@ export class Sandbox {
         0
     this.destructibles.reset()
     this.kit = 0
+    this.slotSelection.fill(0)
     this.lastHit = undefined
     this.clearCorpses()
     for (const b of this.bots.splice(starts.length)) this.removeBot(b)
@@ -1067,7 +1105,10 @@ export class Sandbox {
   private collectTargets(): AnatomicalTarget[] {
     const out = this._targets
     out.length = 0
-    for (let i = 0; i < this.bots.length; i++) out.push(this.bots[i])
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      if (b.anatomy.alive || !b.corpseCleared) out.push(b)
+    }
     for (let i = 0; i < this.corpses.length; i++) out.push(this.corpses[i])
     return out
   }
@@ -1455,10 +1496,27 @@ export class Sandbox {
     }
   }
 
+  selectWeapon(id: WeaponId) {
+    this.select(kitForWeapon(id))
+  }
+
+  selectSlot(slotIndex: number) {
+    const group = WEAPON_GROUPS[slotIndex]
+    if (!group) return
+    const cur = weaponForKit(this.kit)
+    const nextStack =
+      cur.slot === slotIndex ? (cur.stackIndex + 1) % group.weapons.length : this.slotSelection[slotIndex]
+    this.slotSelection[slotIndex] = nextStack
+    this.selectWeapon(group.weapons[nextStack])
+  }
+
   select(i: number) {
     const next = ((i % TOTAL_KITS) + TOTAL_KITS) % TOTAL_KITS
+    const nextMeta = weaponForKit(next)
+    this.slotSelection[nextMeta.slot] = nextMeta.stackIndex
     if (this.kit === next) return
-    const prev = this.kit
+    const prevId = this.weaponId
+    const nextId = nextMeta.id
     this.kit = next
     this.switchTime = 0.22
     this.reload = this.swing = this.saberFlourishTime = this.saberGuardTime = 0
@@ -1466,11 +1524,11 @@ export class Sandbox {
     this.prevAiming = false
     this.prevSaberGuarding = false
     this.fireLatch = false
-    if (prev === SABER_KIT && !this.held) {
+    if (prevId === 'saber' && !this.held) {
       this.saberDeploy = 0
       this.fx.saberRetract()
     }
-    if (next === SABER_KIT) {
+    if (nextId === 'saber') {
       this.saberDeploy = this.held ? 0 : 0.01
       this.saberStep = 0
       this.saberStepTimer = 0
@@ -1479,7 +1537,7 @@ export class Sandbox {
         this.fx.saberIgnite(this.eye.clone().addScaledVector(this.forward, 0.72))
       }
     } else {
-      this.fx.audio.weaponDraw(next, this.archetype.signature)
+      this.fx.audio.weaponDraw(nextId)
     }
   }
 
@@ -1490,11 +1548,10 @@ export class Sandbox {
     if (code === 'KeyV') this.settings.third = !this.settings.third
     if (code === 'KeyH') this.toggleHostile()
     if (code === 'KeyE' || code === 'BulletTime') this.toggleBulletTime()
-    if (code === 'KeyC') this.cycleArchetype()
-    if (/^Digit[1-8]$/.test(code)) this.select(+code[5] - 1)
+    if (/^Digit[1-9]$/.test(code)) this.selectSlot(+code[5] - 1)
     if (code === 'KeyR') {
       if (
-        this.kit === SABER_KIT &&
+        this.weaponId === 'saber' &&
         !this.held &&
         this.swing <= 0 &&
         !this.guarding &&
@@ -1510,14 +1567,13 @@ export class Sandbox {
     }
     if (code === 'KeyQ' && this.cooldown <= 0) {
       const dir = this.walkDirection()
-      const isMeleeSlot =
-        this.kit === SABER_KIT || (this.kit === 3 && signatureMeta[this.archetype.signature].melee)
+      const isMeleeSlot = isMeleeWeapon(this.weaponId)
       if (!dir.lengthSq() || isMeleeSlot) dir.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw))
       const dashDist = this.settings.dash * this.archetype.dashMult
       this.rushing.copy(dir).multiplyScalar(dashDist / 0.2)
       this.dashTime = 0.2
       this.cooldown = this.archetype.id === 'reaper' ? 1.2 : 1.6
-      if (this.kit === SABER_KIT) {
+      if (this.weaponId === 'saber') {
         this.saberFlourishTime = 0
         this.saberFlare = Math.max(this.saberFlare, 0.72)
       }
@@ -1530,7 +1586,7 @@ export class Sandbox {
       if (this.held) {
         this.fx.audio.propFoley('drop', vec(this.held.body.translation()))
         this.held = undefined
-        if (this.kit === SABER_KIT) {
+        if (this.weaponId === 'saber') {
           this.saberDeploy = 0.01
           this.saberFlare = 0.9
           this.fx.saberIgnite(this.eye.clone().addScaledVector(this.forward, 0.72))
@@ -1542,7 +1598,7 @@ export class Sandbox {
       if (this.held) {
         this.held.thrown = 0
         this.fx.audio.propFoley('grab', vec(this.held.body.translation()))
-        if (this.kit === SABER_KIT && this.saberDeploy > 0.1) {
+        if (this.weaponId === 'saber' && this.saberDeploy > 0.1) {
           this.saberDeploy = 0
           this.saberFlourishTime = 0
           this.fx.saberRetract()
@@ -1555,7 +1611,7 @@ export class Sandbox {
       this.held = undefined
       this.keys.delete('Fire')
       this.fx.audio.propFoley('throw')
-      if (this.kit === SABER_KIT) {
+      if (this.weaponId === 'saber') {
         this.saberDeploy = 0.01
         this.saberFlare = 0.9
         this.fx.saberIgnite(this.eye.clone().addScaledVector(this.forward, 0.72))
@@ -2876,7 +2932,8 @@ export class Sandbox {
       b.anatomy.alive = false
       b.thermalDeath = thermal
       b.corpseAge = 0
-      b.dead = Math.min(this.settings.corpseDuration, RESPAWN_DELAY)
+      b.corpseCleared = false
+      b.dead = Math.max(0, this.settings.respawnTime)
       b.burstLeft = 0
       b.muzzleTimer = 0
       b.ai.laserTime = 0
@@ -4178,7 +4235,7 @@ export class Sandbox {
         ? 'arc'
         : opts.impactStyle === 'blunt' || opts.impactStyle === 'blast'
           ? 'breacher'
-          : 'blade')
+          : 'katana')
 
     for (const item of [...this.bots, ...this.corpses, ...this.props]) {
       if ('anatomy' in item && !item.anatomy.alive) {
@@ -4478,15 +4535,15 @@ export class Sandbox {
   }
 
   private slash(rush: boolean) {
-    if (this.kit === SABER_KIT) {
+    const weapon = this.weaponId
+    if (weapon === 'saber') {
       this.saberSlash(rush)
       return
     }
-    const sig = this.archetype.signature
     this.guarding = false
     const right = new V(1, 0, 0).applyQuaternion(this.camera.quaternion)
     const camUp = new V(0, 1, 0).applyQuaternion(this.camera.quaternion)
-    if (sig === 'breacher') {
+    if (weapon === 'breacher') {
       this.attack = 0.52
       this.swing = 0.38
       const reach = rush ? 4.3 : 3.5
@@ -4515,14 +4572,10 @@ export class Sandbox {
       this.fx.audio.breacherPunch(rush)
       return
     }
-    const isKatana = sig === 'katana'
-    this.attack = isKatana ? 0.34 : 0.44
+    this.attack = 0.34
     this.swing = 0.38
-    const reach = isKatana ? 3.9 : 3.46
-    const bladeTan = this._slashTangent
-      .copy(right)
-      .addScaledVector(camUp, isKatana ? -0.32 : 0.28)
-      .normalize()
+    const reach = 3.9
+    const bladeTan = this._slashTangent.copy(right).addScaledVector(camUp, -0.32).normalize()
     // High aim / rush cleanly decapitates or cuts heart vitals; low aim severs limbs!
     const aimLow = !rush && this.pitch < -0.35
     this.strikeArea(this.eye, reach, rush ? 11 : 7.5, {
@@ -4533,27 +4586,23 @@ export class Sandbox {
       chestRupture: false,
       armorPen: 1.6,
       gibScale: 0.55,
-      color: isKatana ? 0xff4662 : 0x73faff,
+      color: 0xff4662,
       stagger: 0.5,
       impactStyle: 'blade',
       slashTangent: bladeTan,
-      weaponKind: isKatana ? 'katana' : 'blade',
+      weaponKind: 'katana',
     })
     // Slashing static walls/containers leaves gleaming steel scrapes or angled stone score marks!
     const dir = this.aimDirection()
     const envHit = this.rayEnvironment(this.eye, dir, reach * 0.9)
     if (envHit && !envHit.collider.parent()?.isDynamic()) {
       const hitPt = this.eye.clone().addScaledVector(dir, envHit.timeOfImpact)
-      this.applyEnvironmentImpact(
-        hitPt,
-        vec(envHit.normal),
-        dir,
-        envHit.collider,
-        isKatana ? 'katana' : 'blade',
-        { power: 1.1, tangent: bladeTan },
-      )
+      this.applyEnvironmentImpact(hitPt, vec(envHit.normal), dir, envHit.collider, 'katana', {
+        power: 1.1,
+        tangent: bladeTan,
+      })
     }
-    this.fx.audio.bladeSlash(isKatana, rush)
+    this.fx.audio.bladeSlash(true, rush)
   }
 
   private combat(playerDt: number) {
@@ -4592,60 +4641,55 @@ export class Sandbox {
 
     if (this.attack > 0 || this.reload > 0 || this.switchTime > 0.11) return
 
-    // Slot 4 Signature Alt-Fire (Arc Nova / Juggernaut Seismic Slam)
-    if (this.kit === 3 && this.keys.has('AltFire')) {
-      const sig = this.archetype.signature
-      if (sig === 'arc' || sig === 'breacher') {
-        if (this.mana < 40) {
-          this.say('Recharging', 0.18)
-          return
-        }
-        this.attack = 0.82
-        this.mana -= 40
-        this.kick = 1.2
-        this.strikeArea(this.eye, sig === 'breacher' ? 6.8 : 6, sig === 'breacher' ? 18 : 14, {
-          cone: false,
-          lethalClose: sig === 'breacher',
-          headTrauma: 'intact',
-          limbDismember: 'none',
-          chestRupture: false,
-          armorPen: sig === 'breacher' ? 1.5 : 1.3,
-          gibScale: sig === 'breacher' ? 0.15 : 0,
-          electric: sig === 'arc',
-          source: sig === 'arc' ? 'arc' : undefined,
-          color: sig === 'breacher' ? 0xffa629 : 0x22ddff,
-          stagger: 0.8,
-          impactStyle: sig === 'breacher' ? 'blast' : 'electric',
-          weaponKind: sig === 'arc' ? 'arc' : 'breacher',
-        })
-        // Stamp ground crater/electric scorch directly beneath Seismic Slam / Arc Nova!
-        const groundHit = this.rayEnvironment(this.eye, this._downVec, 3.2)
-        if (groundHit) {
-          const gPt = this.eye.clone().addScaledVector(this._downVec, groundHit.timeOfImpact)
-          this.applyEnvironmentImpact(
-            gPt,
-            vec(groundHit.normal),
-            this._downVec,
-            groundHit.collider,
-            sig === 'arc' ? 'arc' : 'breacher',
-            { power: 1.5, playAudio: false },
-          )
-        }
-        fx.burst(
-          this.eye.clone().addScaledVector(this.forward, 0.75),
-          sig === 'breacher' ? 0xffaa2c : 0x22ddff,
-          48,
-          16,
-        )
-        if (sig === 'breacher') fx.audio.seismicSlam()
-        else fx.audio.arcNova()
+    const weapon = this.weaponId
+
+    // Energy Alt-Fire (Arc Conduit Nova / Titan Shock Fist Seismic Slam)
+    if ((weapon === 'arc' || weapon === 'breacher') && this.keys.has('AltFire')) {
+      if (this.mana < 40) {
+        this.say('Recharging', 0.18)
         return
       }
+      this.attack = 0.82
+      this.mana -= 40
+      this.kick = 1.2
+      const isBreacher = weapon === 'breacher'
+      this.strikeArea(this.eye, isBreacher ? 6.8 : 6, isBreacher ? 18 : 14, {
+        cone: false,
+        lethalClose: isBreacher,
+        headTrauma: 'intact',
+        limbDismember: 'none',
+        chestRupture: false,
+        armorPen: isBreacher ? 1.5 : 1.3,
+        gibScale: isBreacher ? 0.15 : 0,
+        electric: !isBreacher,
+        source: isBreacher ? undefined : 'arc',
+        color: isBreacher ? 0xffa629 : 0x22ddff,
+        stagger: 0.8,
+        impactStyle: isBreacher ? 'blast' : 'electric',
+        weaponKind: isBreacher ? 'breacher' : 'arc',
+      })
+      // Stamp ground crater/electric scorch directly beneath Seismic Slam / Arc Nova!
+      const groundHit = this.rayEnvironment(this.eye, this._downVec, 3.2)
+      if (groundHit) {
+        const gPt = this.eye.clone().addScaledVector(this._downVec, groundHit.timeOfImpact)
+        this.applyEnvironmentImpact(
+          gPt,
+          vec(groundHit.normal),
+          this._downVec,
+          groundHit.collider,
+          isBreacher ? 'breacher' : 'arc',
+          { power: 1.5, playAudio: false },
+        )
+      }
+      fx.burst(this.eye.clone().addScaledVector(this.forward, 0.75), isBreacher ? 0xffaa2c : 0x22ddff, 48, 16)
+      if (isBreacher) fx.audio.seismicSlam()
+      else fx.audio.arcNova()
+      return
     }
 
     if (!this.keys.has('Fire')) return
 
-    // Ballistic & Exotic Firearms (Slots 1-3: VX-07, K-50, SG-12; Slots 5-6: M-90 Railgun, X-4 Phaser)
+    // Ballistic & Exotic Firearms
     const gun = firearmForKit(this.kit)
     if (gun) {
       if (!gun.auto && this.fireLatch) return
@@ -4658,15 +4702,8 @@ export class Sandbox {
       return
     }
 
-    // Slot 7: Solaris Plasma Lightsaber (available to every Super Soldier class)
-    if (this.kit === SABER_KIT) {
-      if (!this.dashTime) this.slash(false)
-      return
-    }
-
-    // Slot 4: Signature Kit Primary Attack
-    const sig = this.archetype.signature
-    if (sig === 'arc') {
+    // Arc Conduit Bio-Electric Bolt
+    if (weapon === 'arc') {
       if (this.mana < 18) {
         this.say('Recharging', 0.16)
         return
@@ -4679,6 +4716,7 @@ export class Sandbox {
       this.shots.push({ obj, vel: dir.multiplyScalar(32), life: 2.6, electric: true })
       fx.audio.arcCast()
     } else if (!this.dashTime) {
+      // Melee Weapons (Solaris Lightsaber, Phantom Katana, Titan Shock Fist)
       this.slash(false)
     }
   }
@@ -5260,13 +5298,23 @@ export class Sandbox {
 
     if (!a.alive) {
       ai.callTag = ''
-      this.updateCorpsePhysics(b, dt)
       b.corpseAge += dt
-      const respawnTarget = Math.min(this.settings.corpseDuration, RESPAWN_DELAY)
-      b.dead = Math.min(b.dead - dt, Math.max(0, respawnTarget - b.corpseAge))
+      const corpseExpired =
+        Number.isFinite(this.settings.corpseDuration) && b.corpseAge >= this.settings.corpseDuration
+      if (!b.corpseCleared) {
+        if (corpseExpired) {
+          this.expireDeadBotCorpse(b)
+        } else {
+          this.updateCorpsePhysics(b, dt)
+        }
+      }
+      const respawnTarget = Math.max(0, this.settings.respawnTime)
+      b.dead = Math.max(0, respawnTarget - b.corpseAge)
       if (b.dead <= 0 && this.settings.respawn && b.home.distanceTo(this.eye) > 2) {
         const keepCorpse =
-          !Number.isFinite(this.settings.corpseDuration) || b.corpseAge + 0.05 < this.settings.corpseDuration
+          !b.corpseCleared &&
+          (!Number.isFinite(this.settings.corpseDuration) ||
+            b.corpseAge + 0.05 < this.settings.corpseDuration)
         if (keepCorpse) this.detachCorpse(b)
         this.revive(b)
         return true
@@ -6030,7 +6078,7 @@ export class Sandbox {
           const block = this.guarding && dir.dot(this.forward) < -0.18
           if (block) {
             // Solaris Lightsaber reflects ALL incoming rounds (including sniper bolts!) right back along your crosshair!
-            if (this.kit === SABER_KIT) {
+            if (this.weaponId === 'saber') {
               const reflectDir = this.aimDirection()
               const heavyBolt = (s.damage ?? 14) >= 20
               const perfect = this.saberGuardTime <= 0.24 || this.bulletTime
@@ -6051,18 +6099,14 @@ export class Sandbox {
               this.shots[write++] = s
               continue
             }
-            this.fx.audio.bladeDeflect(pos, this.archetype.signature === 'katana')
-            // Reaper Phantom Katana reflects deflected bolts right back!
-            if (this.archetype.signature === 'katana') {
-              s.owner = undefined
-              s.vel.copy(this.forward).multiplyScalar(28)
-              s.life = 2.2
-              s.obj.lookAt(this._projTrail.copy(pos).add(this.forward))
-              this.say('DEFLECTED', 0.45)
-              this.shots[write++] = s
-              continue
-            }
-            s.obj.visible = false
+            // Phantom Katana reflects deflected bolts right back!
+            this.fx.audio.bladeDeflect(pos, true)
+            s.owner = undefined
+            s.vel.copy(this.forward).multiplyScalar(28)
+            s.life = 2.2
+            s.obj.lookAt(this._projTrail.copy(pos).add(this.forward))
+            this.say('DEFLECTED', 0.45)
+            this.shots[write++] = s
             continue
           }
           this.hurtPlayer(s.damage ?? 14, s.sourcePos ?? pos, (s.damage ?? 14) >= 20)
@@ -6177,19 +6221,17 @@ export class Sandbox {
       this.health = Math.min(100, this.health + step * arch.clotRate)
     }
 
-    const sig = arch.signature
+    const curWeapon = this.weaponId
     this.aiming = isFirearmKit(this.kit) && this.keys.has('AltFire') && this.reload <= 0 && !this.held
     if (this.aiming !== this.prevAiming) {
       if (this.switchTime <= 0 && this.reload <= 0) this.fx.audio.adsToggle(this.aiming)
       this.prevAiming = this.aiming
     }
     this.guarding =
-      (this.kit === SABER_KIT || (this.kit === 3 && (sig === 'blade' || sig === 'katana'))) &&
-      this.keys.has('AltFire') &&
-      this.swing <= 0
+      (curWeapon === 'saber' || curWeapon === 'katana') && this.keys.has('AltFire') && this.swing <= 0
 
     // Solaris Lightsaber SmoothSwing kinematics, blade deploy/retract, guard tension & combo decay
-    const saberLive = this.kit === SABER_KIT && !this.held
+    const saberLive = curWeapon === 'saber' && !this.held
     if (saberLive) {
       this.saberDeploy = Math.min(1, this.saberDeploy + step * 5.6)
     } else {
@@ -6250,7 +6292,7 @@ export class Sandbox {
     this.saberPanBias += (targetPan - this.saberPanBias) * Math.min(1, step * 10)
 
     this.look()
-    const isMeleeKit = this.kit === SABER_KIT || (this.kit === 3 && signatureMeta[sig].melee)
+    const isMeleeKit = isMeleeWeapon(curWeapon)
     const finishingRush = isMeleeKit && !this.held && this.dashTime > 0 && this.dashTime <= playerDt + 1e-6
 
     const respawned = this.move(playerDt)
@@ -6393,6 +6435,8 @@ export class Sandbox {
           b.shade.position.set(b.corpsePos.x, b.corpseGroundY, b.corpsePos.z)
           b.shade.visible = b.corpsePos.y - b.corpseGroundY < 1.6
         }
+      } else if (b.corpseCleared) {
+        b.shade.visible = false
       } else {
         this.syncBotPose(b, b.corpsePos, false)
         b.shade.position.set(b.corpsePos.x, 0.016, b.corpsePos.z)

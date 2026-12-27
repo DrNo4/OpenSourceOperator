@@ -1,5 +1,4 @@
 export type ArchetypeId = 'vanguard' | 'juggernaut' | 'arc' | 'reaper'
-export type SignatureKit = 'blade' | 'breacher' | 'arc' | 'katana'
 
 export type ArchetypeSpec = {
   id: ArchetypeId
@@ -37,8 +36,6 @@ export type ArchetypeSpec = {
   staggerMult: number
   tracerColor: number
   electricGore: boolean
-  // Slot 4 signature kit
-  signature: SignatureKit
 }
 
 export const archetypeOrder: ArchetypeId[] = ['vanguard', 'juggernaut', 'arc', 'reaper']
@@ -48,7 +45,7 @@ export const archetypes: Record<ArchetypeId, ArchetypeSpec> = {
     id: 'vanguard',
     name: 'Vanguard',
     tag: 'TACTICAL SOLDIER',
-    summary: 'Balanced super-soldier reflexes, crisp optics, and monoblade backup.',
+    summary: 'Balanced super-soldier reflexes, crisp vital optics, and versatile handling.',
     accentHex: '#ff7824',
     accent: 0xff7824,
     suitColor: 0x48545c,
@@ -77,13 +74,12 @@ export const archetypes: Record<ArchetypeId, ArchetypeSpec> = {
     staggerMult: 1,
     tracerColor: 0xffdc86,
     electricGore: false,
-    signature: 'blade',
   },
   juggernaut: {
     id: 'juggernaut',
     name: 'Juggernaut',
     tag: 'HEAVY BREACHER',
-    summary: 'Massive caliber shock grace, instant limb-shattering force, and seismic slams.',
+    summary: 'Massive caliber shock grace, heavy armor plating, low recoil, and crushing limb force.',
     accentHex: '#ffb020',
     accent: 0xffb020,
     suitColor: 0x3b4248,
@@ -112,13 +108,12 @@ export const archetypes: Record<ArchetypeId, ArchetypeSpec> = {
     staggerMult: 1.45,
     tracerColor: 0xffb44c,
     electricGore: false,
-    signature: 'breacher',
   },
   arc: {
     id: 'arc',
     name: 'Arc-Soldier',
     tag: 'BIO-ELECTRIC OPS',
-    summary: 'Superheated arc rounds sear clots, convulse limbs, and unleash bio-arc blasts.',
+    summary: 'Superheated bio-electric rounds sear clots and convulse limbs on every impact.',
     accentHex: '#28d8ff',
     accent: 0x28d8ff,
     suitColor: 0xd0d8de,
@@ -147,13 +142,12 @@ export const archetypes: Record<ArchetypeId, ArchetypeSpec> = {
     staggerMult: 1.55,
     tracerColor: 0x72f6ff,
     electricGore: true,
-    signature: 'arc',
   },
   reaper: {
     id: 'reaper',
     name: 'Reaper',
     tag: 'REFLEX ASSASSIN',
-    summary: 'Deepest bullet time, surgical vital optics, blistering speed, and Phantom Katana.',
+    summary: 'Deepest bullet time, surgical vital optics, blistering speed, and rapid dashes.',
     accentHex: '#ff384c',
     accent: 0xff384c,
     suitColor: 0x242830,
@@ -182,6 +176,5 @@ export const archetypes: Record<ArchetypeId, ArchetypeSpec> = {
     staggerMult: 1.1,
     tracerColor: 0xff7a86,
     electricGore: false,
-    signature: 'katana',
   },
 }
