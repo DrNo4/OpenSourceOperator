@@ -3,8 +3,16 @@ import R from '@dimforge/rapier3d-compat'
 import { V, type Vec, shadow } from './art'
 import { range, propModel } from './range'
 import { compound } from './compound'
-import { type BotSpawnSpec, type InteractiveTerminal, type SectorId, type SectorInstance } from './sector'
+import { vault } from './vault'
+import {
+  isMissionSector,
+  type BotSpawnSpec,
+  type InteractiveTerminal,
+  type SectorId,
+  type SectorInstance,
+} from './sector'
 import { MissionController, type MissionBotView } from './mission'
+import { AirstrikeController, type AirstrikeImpactEvent } from './airstrike'
 import { DestructibleEnvironment } from './destructibles'
 import {
   ROLES,
@@ -337,6 +345,7 @@ export class Sandbox {
   )
   fx: Effects
   gore: GoreSystem
+  airstrike: AirstrikeController
   mode: SectorId = 'sandbox'
   sector!: SectorInstance
   mission = new MissionController()
@@ -517,9 +526,12 @@ export class Sandbox {
     public scene: T.Scene,
     public camera: T.PerspectiveCamera,
     private onSectorChange?: (mode: SectorId) => void,
+    private onCraterGround?: (active: boolean, cx?: number, cz?: number, radius?: number) => void,
+    private onOpenLevelMenu?: () => void,
   ) {
     this.fx = new Effects(scene)
     this.gore = new GoreSystem(scene)
+    this.airstrike = new AirstrikeController(scene)
     this.propModels = [propModel(false), propModel(true)]
     this.controller.enableAutostep(0.285, 0.17, false)
     this.controller.enableSnapToGround(0.24)
@@ -527,6 +539,10 @@ export class Sandbox {
     this.controller.setCharacterMass(15)
     this.mountSector('sandbox', false)
     this.reset()
+  }
+
+  get isMissionMode(): boolean {
+    return isMissionSector(this.mode)
   }
 
   private clearProps() {
@@ -583,6 +599,7 @@ export class Sandbox {
       for (const s of this.shots) s.obj.visible = false
       this.shots.length = 0
       this.clearGrenades()
+      this.airstrike.clear()
       this.fx.clear()
       this.gore.clear()
       this.clearCorpses()
@@ -591,7 +608,12 @@ export class Sandbox {
       this.sector.dispose()
     }
     this.mode = next
-    const built = next === 'mission' ? compound(this.scene, this.world) : range(this.scene, this.world)
+    const built =
+      next === 'airstrike'
+        ? vault(this.scene, this.world, this.onCraterGround)
+        : next === 'mission'
+          ? compound(this.scene, this.world)
+          : range(this.scene, this.world)
     this.sector = built
     this.destructibles = built.destructibles
     this.nav = built.nav
@@ -599,7 +621,7 @@ export class Sandbox {
     this.nearbyTerminal = null
     this.onSectorChange?.(next)
     this.rebuildProps()
-    if (next === 'mission' && built.botSpawns) {
+    if (isMissionSector(next) && built.botSpawns) {
       built.botSpawns.forEach((sp, i) =>
         this.addBot(sp.x, sp.z, sp.role, i, {
           y: sp.y,
@@ -621,7 +643,7 @@ export class Sandbox {
       this.savedSandboxHostile = this.settings.hostile
       this.savedSandboxRespawn = this.settings.respawn
     }
-    if (next === 'mission') {
+    if (isMissionSector(next)) {
       this.settings.hostile = true
       this.settings.respawn = false
     } else {
@@ -632,10 +654,12 @@ export class Sandbox {
     this.reset()
     this.fx.audio.uiCue('sectorSwap')
     this.say(
-      next === 'mission'
-        ? 'SECTOR 02  /  BLACKGLASS COMPOUND — UPLOAD VIRUS & ELIMINATE DIRECTOR'
-        : 'SECTOR 01  /  DUSTFALL RANGE SANDBOX',
-      2.6,
+      next === 'airstrike'
+        ? 'SECTOR 03  /  IRONSPIRE VAULT — STEAL BLUEPRINT (+BONUS) & KILL VIP, OR PRESS [6] FOR AIR STRIKE'
+        : next === 'mission'
+          ? 'SECTOR 02  /  BLACKGLASS COMPOUND — UPLOAD VIRUS & ELIMINATE DIRECTOR'
+          : 'SECTOR 01  /  DUSTFALL RANGE SANDBOX',
+      3.0,
     )
     return true
   }
@@ -740,7 +764,7 @@ export class Sandbox {
     this.settings.hostile = next
     this.squad.reset()
     if (next) {
-      const missionStealth = this.mode === 'mission' && this.mission.alertLevel !== 'alarm'
+      const missionStealth = this.isMissionMode && this.mission.alertLevel !== 'alarm'
       for (let i = 0; i < this.bots.length; i++) {
         const b = this.bots[i]
         if (b.anatomy.alive) {
@@ -767,7 +791,7 @@ export class Sandbox {
         b.muzzleTimer = 0
         b.model.muzzleFlash.visible = false
         resetBotAI(b.ai, b.role, b.phase)
-        if (this.mode === 'mission') b.ai.alertState = prevAlert
+        if (this.isMissionMode) b.ai.alertState = prevAlert
         b.loc.velX = b.loc.velZ = b.loc.speed = 0
         b.loc.crouch =
           b.loc.peekLean =
@@ -923,7 +947,7 @@ export class Sandbox {
     },
   ) {
     if (x === undefined || z === undefined) {
-      if (this.mode === 'mission') return false
+      if (this.isMissionMode) return false
       const point = extra.find(
         ([i, j]) =>
           this.bots.every((b) => b.home.x !== i || b.home.z !== j) &&
@@ -954,7 +978,7 @@ export class Sandbox {
       '<em class="tag" hidden></em><div class="limbs"><span></span><span></span><span></span><span></span></div><i class="plateBar"></i><b></b>'
     document.getElementById('markers')!.append(marker)
     const ai = createBotAI(chosenRole, index * 4)
-    const initialAlert: GuardAlertState = opts?.alertState ?? (this.mode === 'mission' ? 'patrol' : 'alert')
+    const initialAlert: GuardAlertState = opts?.alertState ?? (this.isMissionMode ? 'patrol' : 'alert')
     ai.alertState = initialAlert
     ai.patrolPoints = opts?.patrol ?? []
     ai.postYaw = opts?.postYaw ?? 0
@@ -1021,9 +1045,9 @@ export class Sandbox {
     }
     resetAnatomy(b.anatomy)
     resetBotAI(b.ai, b.role, b.phase)
-    b.ai.alertState = this.mode === 'mission' ? b.initialAlert : 'alert'
+    b.ai.alertState = this.isMissionMode ? b.initialAlert : 'alert'
     const ref = this.eye.lengthSq() > 1e-4 ? this.eye : this.sector.spawn
-    const initYaw = this.mode === 'mission' ? b.ai.postYaw : Math.atan2(ref.x - b.home.x, ref.z - b.home.z)
+    const initYaw = this.isMissionMode ? b.ai.postYaw : Math.atan2(ref.x - b.home.x, ref.z - b.home.z)
     resetLocomotion(b.loc, b.phase, initYaw, b.home.x, b.home.z)
     b.dead = 0
     b.corpseAge = 0
@@ -1090,13 +1114,15 @@ export class Sandbox {
       this.saberPerfectDeflects =
       this.barrelExplosions =
         0
+    this.airstrike.clear()
+    this.sector.restoreBase?.()
     this.destructibles.reset()
     this.nav.resetDynamicState()
     this.sector.setAlarmVisual?.(false)
     this.sector.setMainframeState?.('idle', 0)
     this.sector.setExfilActive?.(false)
     this.sector.setVipEvacVisual?.(false)
-    this.mission.reset(this.mode === 'mission')
+    this.mission.reset(this.isMissionMode, this.sector.missionKind ?? 'sabotage')
     this.nearbyTerminal = null
     this._threatMapTimer = 0
     this._lastHazardCount = -1
@@ -1104,7 +1130,7 @@ export class Sandbox {
     this.slotSelection.fill(0)
     this.lastHit = undefined
     this.clearCorpses()
-    if (this.mode === 'mission' && this.sector.botSpawns) {
+    if (this.isMissionMode && this.sector.botSpawns) {
       for (const b of this.bots.splice(0)) this.removeBot(b)
       this.sector.botSpawns.forEach((sp, i) =>
         this.addBot(sp.x, sp.z, sp.role, i, {
@@ -1382,8 +1408,8 @@ export class Sandbox {
       camera.position.addScaledVector(arm, wall ? Math.max(0, wall.time_of_impact - 0.04) : distance)
     }
     camera.updateMatrixWorld()
-    const hit = this.ray(camera.position, this.forward, 95)
-    this.target.copy(camera.position).addScaledVector(this.forward, hit?.timeOfImpact ?? 95)
+    const hit = this.ray(camera.position, this.forward, 145)
+    this.target.copy(camera.position).addScaledVector(this.forward, hit?.timeOfImpact ?? 145)
     // Visual-only landing compression, subtle strafe banking, and micro impact shake AFTER aim target is computed!
     let camDirty = false
     if (this.landingDip > 0.001) {
@@ -1494,7 +1520,10 @@ export class Sandbox {
       const t = terminals[i]
       if (
         t.id === 'mainframe' &&
-        (this.mission.uploadState === 'uploading' || this.mission.uploadState === 'complete')
+        (this.mission.uploadState === 'uploading' ||
+          this.mission.uploadState === 'complete' ||
+          this.mission.blueprintDestroyed ||
+          this.sector.isBaseCratered?.())
       ) {
         continue
       }
@@ -1520,11 +1549,13 @@ export class Sandbox {
     const target = term ?? this.findNearbyTerminal()
     if (!target) return false
     if (target.id === 'dispatch') {
-      this.setMode('mission')
+      if (this.onOpenLevelMenu) this.onOpenLevelMenu()
+      else this.setMode('mission')
       return true
     }
     if (target.id === 'return') {
-      this.setMode('sandbox')
+      if (this.mode === 'airstrike' && this.onOpenLevelMenu) this.onOpenLevelMenu()
+      else this.setMode('sandbox')
       return true
     }
     if (target.id === 'mainframe') {
@@ -1533,7 +1564,12 @@ export class Sandbox {
       if (res.started) {
         this.fx.audio.uiCue('uplinkStart')
         this.fx.audio.uiCue('alarm')
-        this.say('VIRUS UPLINK CONNECTED  /  HOLD CONTAINMENT LAB (12s)', 2.8)
+        this.say(
+          this.mission.kind === 'blueprint'
+            ? 'BLUEPRINT DOWNLOAD STARTED  /  HOLD VAULT TETHER (12s)'
+            : 'VIRUS UPLINK CONNECTED  /  HOLD CONTAINMENT LAB (12s)',
+          2.8,
+        )
         return true
       }
     }
@@ -1541,7 +1577,7 @@ export class Sandbox {
   }
 
   private emitMissionNoise(origin: Vec, radius: number, escalateAlarm = true) {
-    if (this.mode !== 'mission' || !this.settings.hostile) return
+    if (!this.isMissionMode || !this.settings.hostile) return
     const alarmed = this.mission.emitNoise(
       origin,
       radius,
@@ -1815,16 +1851,17 @@ export class Sandbox {
       chestRuptured: !!opts.chestRuptured,
       torsoStage: b.anatomy.torsoStage,
     }
-    if (this.mode === 'mission' && this.settings.hostile && b.anatomy.alive && !opts.lethal) {
+    if (this.isMissionMode && this.settings.hostile && b.anatomy.alive && !opts.lethal) {
       const views = this.buildMissionBotViews()
       const idx = this.bots.indexOf(b)
       if (idx >= 0 && views[idx]) {
         const dmgRes = this.mission.onBotDamaged(views[idx], this.eye, views, this.sector)
+        const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
         if (dmgRes.vipBreakout) {
           this.deployBreakoutSmoke()
           this.fx.audio.uiCue('vipBreakout')
           this.fx.radioChirp('flank')
-          this.say(`HVT UNDER FIRE  /  DR. KESTREL BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+          this.say(`HVT UNDER FIRE  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
         } else if (dmgRes.alarmed) {
           this.fx.audio.uiCue('alarm')
           this.say('HOSTILE CONTACT  /  VIP LOCKDOWN INITIATED', 2.2)
@@ -1884,17 +1921,20 @@ export class Sandbox {
     if (code === 'Space') this.jumpBuffer = 0.15
     if (code === 'KeyV') this.settings.third = !this.settings.third
     if (code === 'KeyH') this.toggleHostile()
-    if (code === 'KeyM') this.toggleMode()
+    if (code === 'KeyM') {
+      if (this.onOpenLevelMenu) this.onOpenLevelMenu()
+      else this.toggleMode()
+    }
     if (code === 'KeyE' || code === 'BulletTime') this.toggleBulletTime()
     if (/^Digit[1-9]$/.test(code)) this.selectSlot(+code[5] - 1)
     if (code === 'KeyR') {
       if (
-        this.mode === 'mission' &&
+        this.isMissionMode &&
         (this.mission.completed || this.mission.failed) &&
         !this.mission.dismissedDebrief
       ) {
         this.reset()
-        this.say('CONTRACT RESTARTED  /  BLACKGLASS COMPOUND', 2.0)
+        this.say(`CONTRACT RESTARTED  /  ${this.sector.title.toUpperCase()}`, 2.0)
         return
       }
       if (
@@ -3003,6 +3043,7 @@ export class Sandbox {
       slashTangent?: Vec
       blastOrigin?: Vec
       weaponKind?: WeaponImpactKind
+      fromAirstrike?: boolean
       hitSubPart?: HitSubPart
       hitPartObj?: T.Object3D
       cqbShotgun?: boolean
@@ -3355,7 +3396,7 @@ export class Sandbox {
       this.dropWeapon(b, dir, opts.impulse)
       this.kills++
       this.vitalKills++
-      if (this.mode === 'mission') {
+      if (this.isMissionMode) {
         const views = this.buildMissionBotViews()
         const mKill = this.mission.onBotKilled(
           { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
@@ -3363,20 +3404,23 @@ export class Sandbox {
           views,
           this.sector,
           this.eye,
+          !!opts.fromAirstrike,
         )
+        const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+        const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
         if (mKill.hvtDone) {
           this.fx.audio.uiCue('objectiveDone')
           this.say(
             mKill.exfilUnlocked
-              ? 'DIRECTOR ELIMINATED  /  PROCEED TO EXTRACTION PAD'
-              : 'HVT ELIMINATED  /  DR. KESTREL NEUTRALIZED',
+              ? `${hvtRoleUpper} ELIMINATED  /  PROCEED TO EXTRACTION PAD`
+              : `HVT ELIMINATED  /  ${hvtUpper} NEUTRALIZED`,
             2.8,
           )
         } else if (mKill.vipBreakout) {
           this.deployBreakoutSmoke()
           this.fx.audio.uiCue('vipBreakout')
           this.fx.radioChirp('flank')
-          this.say(`VIP BODYGUARD DOWN  /  DR. KESTREL BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+          this.say(`VIP BODYGUARD DOWN  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
         } else if (mKill.exfilUnlocked) {
           this.fx.audio.uiCue('objectiveDone')
           this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
@@ -3932,7 +3976,7 @@ export class Sandbox {
     this.kick = Math.min(1.8, this.kick * 0.35 + gun.kick)
     this.fireLatch = !gun.auto
     if (this.settings.hostile) this.squad.notifyPlayerGunshot(this.eye, this.worldTime)
-    if (this.mode === 'mission') {
+    if (this.isMissionMode) {
       const noiseRadius = gun.id === 'p42' ? 13 : gun.id === 'x4' ? 14 : gun.id === 'vx07' ? 23 : 34
       this.emitMissionNoise(this.eye, noiseRadius, true)
     }
@@ -5157,6 +5201,14 @@ export class Sandbox {
       return
     }
 
+    // LD-9 Valkyrie Tactical Air Strike Designator
+    if (weapon === 'airstrike') {
+      if (this.fireLatch) return
+      this.fireLatch = true
+      this.callAirstrike()
+      return
+    }
+
     // Arc Conduit Bio-Electric Bolt
     if (weapon === 'arc') {
       if (this.mana < 18) {
@@ -5474,7 +5526,7 @@ export class Sandbox {
         })
       }
     }
-    if (this.mode === 'mission' && !this.mission.hvtEliminated && !this.mission.failed) {
+    if (this.isMissionMode && !this.mission.hvtEliminated && !this.mission.failed) {
       const hvt = this.getHvtBot()
       if (hvt && vec(hvt.body.translation()).distanceTo(blastPos) < 10.5) {
         const views = this.buildMissionBotViews()
@@ -5482,9 +5534,220 @@ export class Sandbox {
           this.deployBreakoutSmoke()
           this.fx.audio.uiCue('vipBreakout')
           this.fx.radioChirp('flank')
-          this.say(`BLAST NEAR SUITE  /  DR. KESTREL BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+          const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+          this.say(`BLAST NEAR SUITE  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
         }
       }
+    }
+  }
+
+  /** Raycast forward up to 160m for LD-9 Valkyrie laser target painting (falls back to y=0 ground plane!) */
+  private resolveDesignatorPoint(): Vec | null {
+    const dir = this.aimDirection()
+    const hit = this.rayEnvironment(this.eye, dir, 160)
+    if (hit) {
+      return this.eye.clone().addScaledVector(dir, hit.timeOfImpact)
+    }
+    if (dir.y < -0.02) {
+      const tGround = -this.eye.y / dir.y
+      if (tGround > 1 && tGround < 165) {
+        return this.eye.clone().addScaledVector(dir, tGround)
+      }
+    }
+    return null
+  }
+
+  /** Designate & call in a Twin-Valkyrie Air Strike on the aimed point (or explicit target coordinate). */
+  callAirstrike(explicitTarget?: Vec): boolean {
+    if (!this.airstrike.canCall) {
+      this.say(
+        this.airstrike.active
+          ? 'VALKYRIE FLIGHT ALREADY INBOUND'
+          : `AIR STRIKE REARMING (${Math.ceil(this.airstrike.cooldown)}s)`,
+        1.2,
+      )
+      return false
+    }
+    const target = explicitTarget ? explicitTarget.clone() : this.resolveDesignatorPoint()
+    if (!target) {
+      this.say('AIM AT GROUND OR BASE STRUCTURE TO DESIGNATE STRIKE', 1.4)
+      return false
+    }
+    const baseCratered = !!this.sector.isBaseCratered?.()
+    const ok = this.airstrike.callStrike(target, this.yaw, this.sector.airstrikeZone, baseCratered, this.fx)
+    if (!ok) return false
+
+    this.kick = 0.55
+    this.attack = 0.45
+    // Incoming twin-jet roar immediately puts base security on full alert!
+    this.emitMissionNoise(target, 64, true)
+    this.say(
+      this.airstrike.willCraterBase
+        ? 'AIR STRIKE DESIGNATED  /  VALKYRIE FLIGHT INBOUND — CRATERING BASE'
+        : 'AIR STRIKE DESIGNATED  /  VALKYRIE FLIGHT INBOUND — STAND CLEAR',
+      3.0,
+    )
+    return true
+  }
+
+  /** Apply physical shockwave, destruction, barrel chains, ragdoll blast & seismic shake for an airstrike bomb impact! */
+  private applyAirstrikeImpact(ev: AirstrikeImpactEvent) {
+    const { pos, radius, mega } = ev
+    const playerDist = pos.distanceTo(this.eye)
+
+    // Feel the seismic blast shockwave even from the safe 62m Overlook Ridge!
+    const distScale = Math.max(mega ? 0.55 : 0.25, 1 - playerDist / (mega ? 120 : 85))
+    this.blastFlash = Math.max(this.blastFlash, (mega ? 1.0 : 0.62) * distScale)
+    this.triggerJuice(mega ? 0.042 : 0.018, Math.min(1.0, (mega ? 1.0 : 0.62) * distScale))
+
+    // Danger-close player blast damage if standing inside the strike zone
+    const playerHurtR = mega ? radius * 0.85 : radius * 0.68
+    if (playerDist < playerHurtR && !this.settings.god) {
+      const falloff = 1 - playerDist / playerHurtR
+      this.hurtPlayer(Math.round((mega ? 45 : 22) + falloff * (mega ? 95 : 52)), pos, true)
+    }
+
+    // Demolish destructible barriers, observation glass & light fixtures inside blast radius
+    const dHits = this.destructibles.applyBlast(pos, radius * 1.05, 'grenade')
+    let barrierChanged = false
+    for (const dh of dHits) {
+      if (dh.kind === 'barrier' && dh.stageChanged) {
+        barrierChanged = true
+        this.fx.barrierCrumbleVfx(dh.worldCenter, dh.worldCenter.clone().sub(pos).normalize(), dh.stage, true)
+      } else if (dh.kind === 'glass' && dh.stageChanged) {
+        this.fx.glassShatterVfx(
+          dh.worldCenter,
+          dh.worldCenter.clone().sub(pos).normalize(),
+          !!dh.isGlassShatter,
+        )
+      } else if (dh.kind === 'fixture' && dh.isFixturePop) {
+        this.fx.fixturePopVfx(dh.worldCenter)
+      }
+    }
+    if (barrierChanged) this.syncNavBarriers()
+
+    // Chain-detonate barrels & shatter crates in the blast radius
+    for (const prop of this.props) {
+      if (prop.destroyed) continue
+      const pPos = vec(prop.body.translation())
+      const dist = pPos.distanceTo(pos)
+      if (dist > radius * 1.1) continue
+      if (prop.isBarrel) {
+        this.explodeBarrel(prop)
+      } else {
+        prop.destroyed = true
+        prop.hp = 0
+        prop.stage = 3
+        this.syncPropStageVisuals(prop)
+        const outDir = pPos.clone().sub(pos)
+        if (outDir.lengthSq() < 1e-4) outDir.set(0, 1, 0)
+        else outDir.normalize()
+        this.fx.crateDestroyVfx(pPos, outDir, 'thermal')
+      }
+    }
+
+    // Violently launch corpses & obliterate living soldiers caught in the bomb blast!
+    for (const c of this.corpses) {
+      c.ragdoll?.applyBlastImpulse(pos, radius * 1.15, mega ? 26 : 18)
+    }
+    for (const b of this.bots) {
+      if (!b.anatomy.alive) {
+        b.ragdoll?.applyBlastImpulse(pos, radius * 1.15, mega ? 26 : 18)
+        continue
+      }
+      const bPos = vec(b.body.translation())
+      const d = bPos.clone().sub(pos)
+      const dist = d.length()
+      if (dist > radius) continue
+      const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
+      this.syncBotPose(b, bPos, true)
+      const coreHit = mega || dist < radius * 0.72
+      this.applyAnatomicalHit(b, 'vitals', bPos, unit, unit.clone().negate(), new V(0, 0.2, 0.14), {
+        limbDamage: coreHit ? 220 : 120,
+        limbDismember: coreHit ? 'instant' : 'sustained',
+        headTrauma: coreHit ? 'pop' : 'intact',
+        chestRupture: coreHit,
+        armorPen: 3.0,
+        helmetDamage: 240,
+        torsoDamage: 150,
+        stagger: 1.0,
+        impulse: Math.max(8, (1 - dist / (radius + 2)) * (mega ? 22 : 15)),
+        gorePower: coreHit ? 2.1 : 1.5,
+        gibScale: coreHit ? 1.4 : 0.85,
+        exitSplatter: true,
+        impactStyle: 'blast',
+        blastOrigin: pos,
+        weaponKind: 'grenade',
+        fromAirstrike: true,
+      })
+    }
+  }
+
+  /** Transform the entire target base into sculpted cratered ruins & resolve contract objectives! */
+  private executeBaseCratering() {
+    const zone = this.sector.airstrikeZone
+    if (!zone || this.sector.isBaseCratered?.()) return
+
+    // 1. Swap intact fortress structures & colliders for the deep sculpted blast crater + ruins!
+    this.sector.craterBase?.()
+
+    // 2. Sweep any remaining props inside the base footprint so nothing floats intact in the crater
+    const sweepR = zone.radius + 6.5
+    for (const prop of this.props) {
+      if (prop.destroyed) continue
+      const pp = vec(prop.body.translation())
+      if (Math.hypot(pp.x - zone.center.x, pp.z - zone.center.z) <= sweepR) {
+        prop.destroyed = true
+        prop.hp = 0
+        prop.stage = 3
+        this.syncPropStageVisuals(prop)
+      }
+    }
+
+    // 3. Ensure every soldier & VIP inside the compound perimeter is obliterated by the leveling blast!
+    let hvtEliminatedInStrike = this.mission.hvtEliminated
+    for (const b of this.bots) {
+      if (!b.anatomy.alive || b.ai.extracted) continue
+      const bp = vec(b.body.translation())
+      if (Math.hypot(bp.x - zone.center.x, bp.z - zone.center.z) <= sweepR + 2.0) {
+        const outDir = bp.clone().sub(zone.center)
+        if (outDir.lengthSq() < 1e-4) outDir.set(0, 1, 0)
+        else outDir.normalize()
+        this.syncBotPose(b, bp, true)
+        this.applyAnatomicalHit(b, 'vitals', bp, outDir, outDir.clone().negate(), new V(0, 0.2, 0.14), {
+          limbDamage: 240,
+          limbDismember: 'instant',
+          headTrauma: 'pop',
+          chestRupture: true,
+          armorPen: 3.0,
+          helmetDamage: 240,
+          torsoDamage: 160,
+          stagger: 1.0,
+          impulse: 20,
+          gorePower: 2.2,
+          gibScale: 1.4,
+          exitSplatter: true,
+          impactStyle: 'blast',
+          blastOrigin: zone.center,
+          weaponKind: 'grenade',
+          fromAirstrike: true,
+        })
+        if (b.ai.isHvt) hvtEliminatedInStrike = true
+      }
+    }
+
+    // 4. Update mission controller (destroys un-downloaded blueprint, unlocks exfil if VIP eliminated!)
+    if (this.isMissionMode) {
+      const mRes = this.mission.onBaseCratered(this.sector, hvtEliminatedInStrike)
+      if (mRes.exfilUnlocked) this.fx.audio.uiCue('objectiveDone')
+      this.say(
+        this.mission.blueprintStolen
+          ? 'IRONSPIRE CRATERED  /  BLUEPRINT BONUS SECURED — PROCEED TO EXTRACTION'
+          : mRes.exfilUnlocked
+            ? 'IRONSPIRE CRATERED  /  VIP KILLED · BLUEPRINT DESTROYED (NO BONUS) — EXTRACT AT HELIPAD'
+            : 'IRONSPIRE CRATERED  /  BLUEPRINT DESTROYED — INTERCEPT SURVIVING VIP',
+        3.6,
+      )
     }
   }
 
@@ -5707,7 +5970,7 @@ export class Sandbox {
       this._botPositions[i].set(bp.x, bp.y, bp.z)
       this._botAlives[i] = b.anatomy.alive && !b.ai.extracted
       const combatActive =
-        b.anatomy.alive && !b.ai.extracted && (this.mode !== 'mission' || b.ai.alertState === 'alert')
+        b.anatomy.alive && !b.ai.extracted && (!this.isMissionMode || b.ai.alertState === 'alert')
       let hasLos = b.ai.hadLos
       if (computeLos && combatActive) {
         this._botMuzzle.set(bp.x, bp.y + 0.42 - currentEyeDrop(b.loc, b.anatomy), bp.z)
@@ -6508,7 +6771,7 @@ export class Sandbox {
     this._lookTarget.copy(this.eye)
     this._lookTarget.y -= 0.2
 
-    const missionUnalerted = this.mode === 'mission' && ai.alertState !== 'alert'
+    const missionUnalerted = this.isMissionMode && ai.alertState !== 'alert'
 
     if (this.settings.hostile && !staggered && missionUnalerted) {
       b.burstLeft = 0
@@ -6941,11 +7204,11 @@ export class Sandbox {
                   this.steerAlongNav(b, botIndex, pos, ai.boundTarget, 3.15 * legSpeedMult, undefined, move)
                 }
               } else if (
-                this.mode === 'mission' &&
+                this.isMissionMode &&
                 ai.isHvt &&
                 (this.mission.vipPhase === 'breakout' || this.mission.vipPhase === 'evac_hold')
               ) {
-                // Crippled Dr. Kestrel refuses to surrender — crawls relentlessly toward evac while firing floor bursts!
+                // Crippled VIP refuses to surrender — crawls relentlessly toward evac while firing floor bursts!
                 const activePad = this.mission.getActiveVipEvacPos(this.sector) ?? this.sector.exfilPos
                 const crawlTarget =
                   this.mission.vipPhase === 'evac_hold' && activePad
@@ -6955,7 +7218,7 @@ export class Sandbox {
                   this.steerAlongNav(b, botIndex, pos, crawlTarget, 3.2 * legSpeedMult, this.eye, move)
                 }
                 ai.callTag = 'HVT · EVAC'
-              } else if (this.mode === 'mission' && ai.isHvt && this.mission.vipPhase === 'bunker') {
+              } else if (this.isMissionMode && ai.isHvt && this.mission.vipPhase === 'bunker') {
                 // Crippled Dr. Kestrel stays on upper deck behind hard cover instead of crawling into player
                 const layout = this.sector.vipLayout
                 const safe = layout
@@ -7065,7 +7328,7 @@ export class Sandbox {
               (ai.state === 'escort' && ai.squadOrder !== 'escort') ||
               (ai.state === 'highOverwatch' && ai.squadOrder !== 'highOverwatch') ||
               ((ai.state === 'vipBunker' || ai.state === 'vipBreakout' || ai.state === 'vipHoldout') &&
-                (!ai.isHvt || this.mode !== 'mission'))
+                (!ai.isHvt || !this.isMissionMode))
             ) {
               ai.state = 'engage'
               ai.coverId = -1
@@ -7081,9 +7344,9 @@ export class Sandbox {
               (distance < 4.1 || this.weaponId === 'sg12' || isMeleeWeapon(this.weaponId))
             const boundLim = this.sector.flankBoundsLimit - 0.7
 
-            const vipPhase = this.mode === 'mission' ? this.mission.vipPhase : 'patrol'
+            const vipPhase = this.isMissionMode ? this.mission.vipPhase : 'patrol'
             const hvtActive =
-              this.mode === 'mission' &&
+              this.isMissionMode &&
               (vipPhase === 'bunker' || vipPhase === 'breakout' || vipPhase === 'evac_hold')
             const hvtBot = hvtActive ? this.getHvtBot() : undefined
 
@@ -8222,7 +8485,11 @@ export class Sandbox {
     }
 
     const curWeapon = this.weaponId
-    this.aiming = isFirearmKit(this.kit) && this.keys.has('AltFire') && this.reload <= 0 && !this.held
+    this.aiming =
+      (isFirearmKit(this.kit) || curWeapon === 'airstrike') &&
+      this.keys.has('AltFire') &&
+      this.reload <= 0 &&
+      !this.held
     if (this.aiming !== this.prevAiming) {
       if (this.switchTime <= 0 && this.reload <= 0) this.fx.audio.adsToggle(this.aiming)
       this.prevAiming = this.aiming
@@ -8301,7 +8568,29 @@ export class Sandbox {
 
     // Update nearby interactive terminal prompt & active Mission state machine
     this.nearbyTerminal = this.findNearbyTerminal()
-    if (this.mode === 'mission') {
+    const designatorEquipped = curWeapon === 'airstrike' && !this.held
+    const designatorAim = designatorEquipped && this.airstrike.canCall ? this.resolveDesignatorPoint() : null
+    this.airstrike.updatePreview(
+      designatorEquipped,
+      this.eye,
+      this.camera.quaternion,
+      designatorAim,
+      vec(this.player.translation()),
+      this.sector.airstrikeZone,
+      !!this.sector.isBaseCratered?.(),
+      this.time,
+      this.aiming,
+    )
+    this.airstrike.update(
+      worldDt,
+      step,
+      this.fx,
+      (ev) => this.applyAirstrikeImpact(ev),
+      () => this.executeBaseCratering(),
+      this.sector.isBaseCratered?.() ? this.sector.ruinSmokePoints : undefined,
+    )
+
+    if (this.isMissionMode) {
       const mRes = this.mission.update(
         step,
         worldDt,
@@ -8344,7 +8633,7 @@ export class Sandbox {
     if (this.settings.hostile) {
       this.refreshTacticalGrid(worldDt)
       let hvtCtx: SquadHvtContext | undefined
-      if (this.mode === 'mission' && !this.mission.hvtEliminated && !this.mission.failed) {
+      if (this.isMissionMode && !this.mission.hvtEliminated && !this.mission.failed) {
         for (let i = 0; i < this.bots.length; i++) {
           const b = this.bots[i]
           if (b.ai.isHvt && b.anatomy.alive && !b.ai.extracted) {
@@ -8447,7 +8736,7 @@ export class Sandbox {
     }
 
     if (this.health <= 0) {
-      if (this.mode === 'mission') {
+      if (this.isMissionMode) {
         this.reset()
         this.say('OPERATOR DOWN  /  MISSION RESTARTED', 2.4)
       } else {

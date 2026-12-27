@@ -515,10 +515,216 @@ test('VIP 2-stage protection protocol: 4-man detail, opposite-exit West escape s
   expect(res.corpseStayedOutside22).toBe(true)
 })
 
-test('browser E2E: toggle Blackglass Level Test via M, HUD tracker, 3D waypoints, Esc menu & return to Sandbox', async ({
+test('Ironspire Vault (Sector 03): Blueprint download + bonus, Air Strike base cratering, walkable crater pit, DSP audio & zero leaks', async ({
+  page,
+}) => {
+  test.setTimeout(90_000)
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const dspUrl = '/src/audioDsp.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const dsp: typeof import('../src/audioDsp') = await import(dspUrl)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(Math.max(-0.99, Math.min(0.99, v.y)))
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function teleportPlayer(x: number, y: number, z: number, yaw = 0) {
+      g.player.setTranslation(new V(x, y, z), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.velocity.setScalar(0)
+      g.yaw = yaw
+      g.pitch = 0
+      g.look()
+    }
+
+    const baseColliders = g.world.colliders.len()
+    const baseBodies = g.world.bodies.len()
+
+    // 1. Deploy to Sector 03: Ironspire Vault -> starts at safe elevated Overlook Ridge (~62m from base!)
+    g.setMode('airstrike')
+    run(12)
+    const spawnPos = g.player.translation()
+    const baseCenter = g.sector.airstrikeZone!.center
+    const spawnDistFromBase = Math.hypot(spawnPos.x - baseCenter.x, spawnPos.z - baseCenter.z)
+    const startedOnOverlook = spawnPos.y > 4.8 && spawnDistFromBase > 55
+    const startedStealth = g.mission.alertLevel === 'stealth' && g.mission.kind === 'blueprint'
+    const allVaultSpawnsWalkable =
+      (g.sector.botSpawns ?? []).every((s) => g.nav.isWalkable(s.x, s.z)) &&
+      (g.sector.qrfSpawns ?? []).every((s) => g.nav.isWalkable(s.x, s.z))
+
+    // 2. Path A — Equip [6] LD-9 Valkyrie from safe Overlook Ridge, paint base, call Air Strike & crater entire base!
+    g.key('Digit6')
+    g.release()
+    run(4)
+    const equippedDesignator = g.weaponId === 'airstrike'
+    aim(new V(0, 1.5, -10))
+    run(2)
+    const previewLockedBase = g.airstrike.preview.valid && g.airstrike.preview.mode === 'base'
+    g.key('Fire')
+    run(2)
+    g.release()
+    const strikeCalled = g.airstrike.active && g.airstrike.willCraterBase
+
+    // Advance 3.6s (216 ticks) through twin-jet flyover, 6 bomb drops, and centerpiece bunker-buster cratering!
+    run(225)
+    const baseCratered = !!g.sector.isBaseCratered?.()
+    const blueprintDestroyedNoBonus =
+      g.mission.blueprintDestroyed && !g.mission.blueprintStolen && !g.mission.bonusEarned
+    const hvtKilledByStrike = g.mission.hvtEliminated && g.mission.hvtKilledByAirstrike
+    const allBaseGuardsDead = g.bots.every((b) => !b.anatomy.alive)
+    const allPropsDestroyed = g.props.every((p) => p.destroyed)
+    const exfilUnlockedByStrike = g.mission.exfilUnlocked
+    const playerSurvivedOnOverlook = g.health === 100
+
+    // Walk down into the sculpted 3D blast crater pit at (0, -10) -> verifies walkable recessed crater trimesh!
+    teleportPlayer(0, 1.5, -10, 0)
+    run(90) // Settle cleanly onto crater floor (~y = -2.35m -> player center ~ -1.4m!)
+    const craterPlayerY = g.player.translation().y
+    const walkedInsideCraterPit = g.grounded && craterPlayerY < -0.8 && craterPlayerY > -3.0
+
+    // Extract at SW Helipad -> Contract Complete with SCORCHED EARTH rating!
+    const ex = g.sector.exfilPos!
+    teleportPlayer(ex.x, 0.93, ex.z, 0)
+    run(6)
+    const strikeMissionComplete = g.mission.completed && g.mission.rating === 'SCORCHED EARTH'
+
+    // 3. Reset restores pristine intact base & Path B — Assault on foot to steal Secret Blueprint (+Bonus) & kill VIP!
+    g.reset()
+    g.settings.god = true
+    run(4)
+    const baseRestoredIntact =
+      !g.sector.isBaseCratered?.() &&
+      g.bots.length === 13 &&
+      g.bots.every((b) => b.anatomy.alive) &&
+      g.props.every((p) => !p.destroyed)
+
+    const bpPos = g.sector.terminals.find((t) => t.id === 'mainframe')!.pos
+    teleportPlayer(bpPos.x, 0.93, bpPos.z + 1.7, 0)
+    run(2)
+    g.key('KeyF')
+    g.release()
+    const downloadStarted = g.mission.uploadState === 'uploading'
+    run(750) // Complete 12s Secret Blueprint download!
+    const blueprintStolenWithBonus =
+      g.mission.uploadState === 'complete' && g.mission.blueprintStolen && g.mission.bonusEarned
+
+    // Hybrid play: after stealing the blueprint, step back to the ridge and Air Strike the base to finish the VIP!
+    teleportPlayer(0, 5.13, 52.5, 0)
+    g.selectWeapon('airstrike')
+    run(4)
+    g.callAirstrike(new V(0, 0, -10))
+    run(225)
+    const hybridCraterKeptBonus =
+      !!g.sector.isBaseCratered?.() &&
+      g.mission.blueprintStolen &&
+      g.mission.bonusEarned &&
+      !g.mission.blueprintDestroyed &&
+      g.mission.hvtEliminated &&
+      g.mission.exfilUnlocked
+
+    // 4. Verify Air Strike DSP audio buffers synthesize cleanly with strong energy & zero NaNs
+    const sr = 44100
+    const lockBuf = dsp.synthDesignatorLock(sr)
+    const radBuf = dsp.synthAirstrikeRadio(sr, 'inbound')
+    const jetBuf = dsp.synthJetFlyover(sr)
+    const whisBuf = dsp.synthBombWhistle(sr, 0)
+    const megaBuf = dsp.synthAirstrikeBlast(sr, true, 0)
+    const checkFinitePeak = (arr: Float32Array) => {
+      let peak = 0
+      for (let i = 0; i < arr.length; i++) {
+        const v = arr[i]
+        if (!Number.isFinite(v)) return -1
+        if (Math.abs(v) > peak) peak = Math.abs(v)
+      }
+      return peak
+    }
+    const audioPeaksValid =
+      checkFinitePeak(lockBuf) > 0.3 &&
+      checkFinitePeak(radBuf) > 0.3 &&
+      checkFinitePeak(jetBuf[0]) > 0.3 &&
+      checkFinitePeak(jetBuf[1]) > 0.3 &&
+      checkFinitePeak(whisBuf) > 0.3 &&
+      checkFinitePeak(megaBuf[0]) > 0.5 &&
+      checkFinitePeak(megaBuf[1]) > 0.5
+
+    // 5. Round-trip leak check across all 3 sectors (sandbox -> mission -> airstrike -> sandbox)
+    g.setMode('sandbox')
+    g.setMode('mission')
+    g.setMode('airstrike')
+    g.setMode('sandbox')
+    const afterColliders = g.world.colliders.len()
+    const afterBodies = g.world.bodies.len()
+
+    return {
+      startedOnOverlook,
+      startedStealth,
+      allVaultSpawnsWalkable,
+      equippedDesignator,
+      previewLockedBase,
+      strikeCalled,
+      baseCratered,
+      blueprintDestroyedNoBonus,
+      hvtKilledByStrike,
+      allBaseGuardsDead,
+      allPropsDestroyed,
+      exfilUnlockedByStrike,
+      playerSurvivedOnOverlook,
+      craterPlayerY,
+      walkedInsideCraterPit,
+      strikeMissionComplete,
+      baseRestoredIntact,
+      downloadStarted,
+      blueprintStolenWithBonus,
+      hybridCraterKeptBonus,
+      audioPeaksValid,
+      baseColliders,
+      afterColliders,
+      baseBodies,
+      afterBodies,
+    }
+  })
+
+  expect(res.startedOnOverlook).toBe(true)
+  expect(res.startedStealth).toBe(true)
+  expect(res.allVaultSpawnsWalkable).toBe(true)
+  expect(res.equippedDesignator).toBe(true)
+  expect(res.previewLockedBase).toBe(true)
+  expect(res.strikeCalled).toBe(true)
+  expect(res.baseCratered).toBe(true)
+  expect(res.blueprintDestroyedNoBonus).toBe(true)
+  expect(res.hvtKilledByStrike).toBe(true)
+  expect(res.allBaseGuardsDead).toBe(true)
+  expect(res.allPropsDestroyed).toBe(true)
+  expect(res.exfilUnlockedByStrike).toBe(true)
+  expect(res.playerSurvivedOnOverlook).toBe(true)
+  expect(res.walkedInsideCraterPit).toBe(true)
+  expect(res.strikeMissionComplete).toBe(true)
+  expect(res.baseRestoredIntact).toBe(true)
+  expect(res.downloadStarted).toBe(true)
+  expect(res.blueprintStolenWithBonus).toBe(true)
+  expect(res.hybridCraterKeptBonus).toBe(true)
+  expect(res.audioPeaksValid).toBe(true)
+  expect(res.afterColliders).toBe(res.baseColliders)
+  expect(res.afterBodies).toBe(res.baseBodies)
+})
+
+test('browser E2E: M opens multi-level Sector Select Menu, switches between Blackglass, Ironspire Air Strike Crater & Sandbox', async ({
   page,
 }, info) => {
-  test.setTimeout(90_000)
+  test.setTimeout(120_000)
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => {
@@ -532,15 +738,22 @@ test('browser E2E: toggle Blackglass Level Test via M, HUD tracker, 3D waypoints
   await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
   await expect(page.locator('#location')).toContainText('DUSTFALL RANGE')
   await expect(page.locator('#missionTracker')).toBeHidden()
-  await expect(page.locator('#modeLabel')).toHaveText('LEVEL TEST')
+  await expect(page.locator('#modeLabel')).toHaveText('SECTORS')
 
   await page.mouse.click(683, 384)
   await expect(page.locator('#prompt')).toBeHidden()
 
-  // Press M to launch Blackglass Compound Level Test
+  // Press M -> opens the Multi-Level Sector Select Menu showing all 3 levels with Dustfall active!
   await page.keyboard.press('m')
+  await expect(page.locator('#levelMenu')).toBeVisible()
+  await expect(page.locator('#levelMenu .levelCard')).toHaveCount(3)
+  await expect(page.locator('#levelMenu .levelCard[data-sector="sandbox"]')).toHaveClass(/current/)
+  await snapshot('level-select-menu')
+
+  // Select Sector 02: Blackglass Compound from the Level Select Menu
+  await page.locator('#levelMenu .levelCard[data-sector="mission"] .levelDeploy').click()
+  await expect(page.locator('#levelMenu')).toBeHidden()
   await expect(page.locator('#location')).toContainText('BLACKGLASS COMPOUND')
-  await expect(page.locator('#modeLabel')).toHaveText('SANDBOX')
   await expect(page.locator('#missionTracker')).toBeVisible()
   await expect(page.locator('#alertBadge')).toHaveText('STEALTH')
   await expect(page.locator('#wpMainframe')).toBeVisible()
@@ -550,7 +763,7 @@ test('browser E2E: toggle Blackglass Level Test via M, HUD tracker, 3D waypoints
   await page.waitForTimeout(250)
   await snapshot('mission-ridge')
 
-  // Sprint straight forward and Super Soldier jump cleanly over the 2.1m checkpoint blast wall into the Compound!
+  // Sprint forward and Super Soldier jump cleanly over the 2.1m checkpoint blast wall into Blackglass Compound!
   await page.keyboard.down('ShiftLeft')
   await page.keyboard.down('KeyW')
   await page.waitForTimeout(1600)
@@ -560,10 +773,47 @@ test('browser E2E: toggle Blackglass Level Test via M, HUD tracker, 3D waypoints
   await page.keyboard.up('ShiftLeft')
   await snapshot('mission-courtyard')
 
-  // Esc menu reflects Mission sector controls while preserving live Super Soldier tuning sliders
+  // Press M again -> switch to Sector 03: Ironspire Vault (Blueprint Heist & Air Strike Test!)
+  await page.keyboard.press('m')
+  await expect(page.locator('#levelMenu')).toBeVisible()
+  await expect(page.locator('#levelMenu .levelCard[data-sector="mission"]')).toHaveClass(/current/)
+  await page.locator('#levelMenu .levelCard[data-sector="airstrike"] .levelDeploy').click()
+  await expect(page.locator('#levelMenu')).toBeHidden()
+  await expect(page.locator('#location')).toContainText('IRONSPIRE VAULT')
+  await expect(page.locator('#mTitle')).toContainText('IRONSPIRE')
+  await expect(page.locator('#objUploadText')).toContainText('Blueprint')
+  await expect(page.locator('#objAirstrikeHint')).toBeVisible()
+  await page.waitForTimeout(250)
+  await snapshot('ironspire-overlook')
+
+  // Equip [6] LD-9 Valkyrie Air Strike Designator, raise optical rangefinder (RMB), paint base & call Air Strike!
+  await page.keyboard.press('6')
+  await expect(page.locator('#gunName')).toContainText('LD-9 VALKYRIE')
+  await page.mouse.down({ button: 'right' })
+  await expect(page.locator('#designatorHud')).toBeVisible()
+  await expect(page.locator('#desStatus')).toContainText('BASE LOCKED')
+  await page.waitForTimeout(200)
+  await snapshot('airstrike-optics')
+  await page.mouse.down({ button: 'left' })
+  await page.waitForTimeout(100)
+  await page.mouse.up({ button: 'left' })
+  await page.mouse.up({ button: 'right' })
+  await expect(page.locator('#message')).toContainText('VALKYRIE FLIGHT INBOUND')
+  await page.waitForTimeout(2400)
+  await snapshot('airstrike-impact')
+
+  // Wait for base cratering transformation & verify objectives update cleanly
+  await expect(page.locator('#alertBadge')).toHaveText('CRATERED', { timeout: 15000 })
+  await expect(page.locator('#objUploadText')).toContainText('Destroyed')
+  await expect(page.locator('#objHvt')).toHaveClass(/done/)
+  await expect(page.locator('#objExfil')).toBeVisible()
+  await page.waitForTimeout(600)
+  await snapshot('ironspire-cratered')
+
+  // Esc menu reflects Ironspire Vault selector & live tuning sliders
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
-  await expect(page.locator('#sectorMode')).toHaveValue('mission')
+  await expect(page.locator('#sectorMode')).toHaveValue('airstrike')
   await expect(page.locator('#reset')).toHaveText('Restart mission')
   await expect(page.locator('#squadRow')).toBeHidden()
   await expect(page.locator('#jumpHeight')).toBeVisible()
@@ -577,7 +827,7 @@ test('browser E2E: toggle Blackglass Level Test via M, HUD tracker, 3D waypoints
   await expect(page.locator('#location')).toContainText('DUSTFALL RANGE')
   await expect(page.locator('#missionTracker')).toBeHidden()
   await expect(page.locator('#wpMainframe')).toBeHidden()
-  await expect(page.locator('#modeLabel')).toHaveText('LEVEL TEST')
+  await expect(page.locator('#modeLabel')).toHaveText('SECTORS')
   await expect(page.locator('.marker')).toHaveCount(5)
 
   expect(errors).toEqual([])

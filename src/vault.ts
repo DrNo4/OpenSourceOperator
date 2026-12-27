@@ -1,0 +1,1666 @@
+import * as T from 'three'
+import R from '@dimforge/rapier3d-compat'
+import {
+  V,
+  bake,
+  box,
+  cylinder,
+  decal,
+  fabric,
+  glass,
+  group,
+  label,
+  lit,
+  matte,
+  mesh,
+  metal,
+  polymer,
+  random,
+  shadow,
+  surface,
+  texture,
+  type Paint,
+  type Vec,
+} from './art'
+import { DestructibleEnvironment, type DestructibleLayout, type GlassPaneSpec } from './destructibles'
+import { TacticalNav, type NavMapConfig, type StaticBox } from './nav'
+import type { CoverObstacle } from './ai'
+import type { SurfaceType } from './effects'
+import {
+  buildFieldConsole,
+  disposeSectorObject,
+  type BotSpawnSpec,
+  type MainframeVisualState,
+  type PropSpawnSpec,
+  type SectorInstance,
+  type VipTacticalLayout,
+} from './sector'
+
+const DEFAULT_GROUPS = 0xffffffff >>> 0
+
+const steel = metal(0x28323c, 0.36, 0.8),
+  trim = metal(0x4c5864, 0.4, 0.68),
+  galv = metal(0x7c868d, 0.34, 0.82),
+  rebarMat = metal(0x5a3524, 0.68, 0.72),
+  darkWall = polymer(0x181f27, 0.56, 0.14),
+  charredMat = polymer(0x161413, 0.92, 0.08),
+  crimson = polymer(0xc83824, 0.44, 0.14),
+  goldTrim = metal(0xd4a438, 0.32, 0.76),
+  orange = polymer(0xe65c19, 0.44, 0.14),
+  yellow = polymer(0xeb9f18, 0.46, 0.12),
+  vaultTile = polymer(0xc4cdd4, 0.38, 0.08),
+  vaultGlass = glass(0x52c8ff, 0.3, 0.06, 1.9),
+  lampGlow = lit(0xfff0cc, 2.1),
+  vaultLamp = lit(0xe8f6ff, 2.2),
+  exfilYellow = polymer(0xf2ba24, 0.42, 0.1)
+
+type VaultMaterials = {
+  concrete: T.MeshStandardMaterial
+  darkConcrete: T.MeshStandardMaterial
+  cement: T.MeshStandardMaterial
+  sandstone: T.MeshStandardMaterial
+  asphalt: T.MeshStandardMaterial
+  rust: T.MeshStandardMaterial
+  grey: T.MeshStandardMaterial
+  stripes: T.MeshStandardMaterial
+  craterSoil: T.MeshStandardMaterial
+  rubbleDark: T.MeshStandardMaterial
+}
+
+let _vaultMats: VaultMaterials | null = null
+
+function getVaultMaterials(): VaultMaterials {
+  if (!_vaultMats) {
+    const craterSoil = surface(0xffffff, 'sand', 10, 10)
+    craterSoil.vertexColors = true
+    craterSoil.roughness = 0.96
+    craterSoil.metalness = 0.04
+    _vaultMats = {
+      concrete: surface(0xc4bdb0, 'stone', 4, 2),
+      darkConcrete: surface(0x6e757d, 'stone', 3, 2),
+      cement: surface(0xc0b5a2, 'stone', 2, 1),
+      sandstone: surface(0xcf9b6c, 'sand', 6, 3),
+      asphalt: surface(0x5a6068, 'slab', 6, 6),
+      rust: surface(0xc64e1c, 'paint', 1, 1),
+      grey: surface(0x3f4a54, 'paint', 1, 1),
+      rubbleDark: surface(0x4a4540, 'stone', 2, 2),
+      craterSoil,
+      stripes: new T.MeshStandardMaterial({
+        map: texture(512, 64, (c) => {
+          c.fillStyle = '#1d1f22'
+          c.fillRect(0, 0, 512, 64)
+          c.transform(1, 0, -0.65, 1, 0, 0)
+          c.fillStyle = '#e89c1c'
+          for (let i = 0; i <= 8; i++) c.fillRect(i * 64, 0, 32, 64)
+        }),
+        roughness: 0.62,
+        metalness: 0.12,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      }),
+    }
+  }
+  return _vaultMats
+}
+
+// Key Sector 03 landmarks (base shifted north to center around z = -10 so South Overlook sits ~62m away!)
+export const VAULT_BASE_CENTER = new V(0, 0, -10.0)
+export const VAULT_BLUEPRINT_POS = new V(-11.5, 0, -9.8)
+export const VAULT_EXFIL_POS = new V(-20.0, 0, 22.5)
+export const VAULT_ALT_EXFIL_POS = new V(21.0, 0, 22.5)
+export const VAULT_RETURN_POS = new V(6.2, 4.2, 50.8)
+export const VAULT_SPAWN_POS = new V(0, 4.2 + 0.93, 52.5)
+
+const VAULT_BARRIERS: readonly [x: number, z: number, rot: number][] = [
+  [-2.6, 5.6, 0.12],
+  [2.7, 5.4, -0.14],
+  [-8.6, 1.4, 0.22],
+  [8.6, 1.0, -0.2],
+]
+
+const VAULT_PROPS: readonly PropSpawnSpec[] = [
+  [-12.6, 4.6],
+  [-12.6, 4.6, 1.22],
+  [-11.3, 4.5, 0, 1],
+  [10.2, 5.0],
+  [9.0, 4.6, 0, 1],
+  [-11.6, -1.2],
+  [6.4, -1.2],
+  [5.2, -1.1, 0, 1],
+  [-21.2, -4.0],
+  [-21.4, -5.3, 0, 1],
+  [12.0, -12.8],
+  [12.2, -14.2, 0, 1],
+  [-6.8, -16.4],
+  [-15.8, -6.2],
+]
+
+const VAULT_COVER: readonly CoverObstacle[] = [
+  { id: 0, x: -2.6, z: 5.6, halfW: 1.78, halfD: 0.36, yaw: 0.12, low: true },
+  { id: 1, x: 2.7, z: 5.4, halfW: 1.78, halfD: 0.36, yaw: -0.14, low: true },
+  { id: 2, x: -8.6, z: 1.4, halfW: 1.78, halfD: 0.36, yaw: 0.22, low: true },
+  { id: 3, x: 8.6, z: 1.0, halfW: 1.78, halfD: 0.36, yaw: -0.2, low: true },
+  { id: 4, x: -12.6, z: 4.6, halfW: 0.72, halfD: 0.72, yaw: 0, low: false },
+  { id: 5, x: 10.2, z: 5.0, halfW: 0.72, halfD: 0.72, yaw: 0, low: true },
+  { id: 6, x: 6.4, z: -1.2, halfW: 0.72, halfD: 0.72, yaw: 0, low: true },
+  { id: 7, x: -17.5, z: 2.8, halfW: 1.5, halfD: 3.5, yaw: 0, low: false },
+  { id: 8, x: 14.2, z: 3.8, halfW: 3.5, halfD: 1.5, yaw: 0, low: false },
+  { id: 9, x: 6.2, z: 7.2, halfW: 1.35, halfD: 1.25, yaw: 0, low: false },
+  { id: 10, x: 3.2, z: -8.8, halfW: 1.7, halfD: 0.55, yaw: 0, low: true },
+  { id: 11, x: -0.8, z: -12.8, halfW: 0.55, halfD: 0.55, yaw: 0, low: false },
+  { id: 12, x: 6.8, z: -12.8, halfW: 0.55, halfD: 0.55, yaw: 0, low: false },
+  { id: 13, x: -11.5, z: -9.8, halfW: 1.15, halfD: 0.78, yaw: 0, low: false },
+  { id: 14, x: -16.8, z: -11.8, halfW: 1.25, halfD: 0.55, yaw: 0, low: true },
+  { id: 15, x: -15.0, z: -15.8, halfW: 2.9, halfD: 0.85, yaw: 0, low: false },
+  // Upper Command Tower (y = 3.6m, z in [-28.5, -18.0])
+  { id: 16, x: -1.5, z: -23.8, halfW: 1.85, halfD: 0.6, yaw: 0, low: true, y: 3.6 },
+  { id: 17, x: -6.5, z: -22.4, halfW: 0.65, halfD: 0.65, yaw: 0, low: false, y: 3.6 },
+  { id: 18, x: 4.5, z: -22.4, halfW: 0.65, halfD: 0.65, yaw: 0, low: false, y: 3.6 },
+  { id: 19, x: -15.5, z: -19.2, halfW: 1.8, halfD: 0.42, yaw: 0, low: true, y: 3.6 },
+  { id: 20, x: 14.5, z: -20.0, halfW: 1.4, halfD: 0.45, yaw: 0, low: true, y: 3.6 },
+]
+
+const VAULT_INITIAL_BOTS: readonly BotSpawnSpec[] = [
+  // South Security Gate & Perimeter
+  { x: -5.6, z: 4.8, role: 'rifleman', postYaw: 0.45, zone: 'exterior' },
+  {
+    x: 5.6,
+    z: 4.6,
+    role: 'recon',
+    patrol: [
+      [5.6, 4.6],
+      [9.4, 4.2],
+    ],
+    postYaw: -0.45,
+    zone: 'exterior',
+  },
+  { x: -21.4, z: 0.2, role: 'recon', postYaw: 0.35, zone: 'exterior' },
+  // Central Courtyard Fireteam
+  {
+    x: -10.6,
+    z: 3.3,
+    role: 'rifleman',
+    patrol: [
+      [-10.6, 3.3],
+      [-10.4, -0.6],
+    ],
+    postYaw: 0.25,
+    zone: 'courtyard',
+  },
+  {
+    x: 1.4,
+    z: 0.6,
+    role: 'grenadier',
+    patrol: [
+      [1.4, 0.6],
+      [6.4, 0.2],
+    ],
+    postYaw: 0,
+    zone: 'courtyard',
+  },
+  // Blueprint Vault & Security Atrium
+  {
+    x: -14.5,
+    z: -10.4,
+    role: 'heavy',
+    patrol: [
+      [-14.5, -10.4],
+      [-8.5, -10.4],
+    ],
+    postYaw: 0,
+    zone: 'lab',
+  },
+  {
+    x: 2.2,
+    z: -13.4,
+    role: 'medic',
+    patrol: [
+      [2.2, -13.4],
+      [-7.2, -13.0],
+    ],
+    postYaw: 0,
+    zone: 'lab',
+  },
+  // Upper Command Tower (y = 3.6m): Overwatch Marksman, 4-man Close-Protection Detail & VIP Chief Architect (Dr. Vance)!
+  { x: -15.5, y: 3.6, z: -20.8, role: 'marksman', postYaw: 0, zone: 'command' },
+  { x: -8.4, y: 3.6, z: -21.2, role: 'heavy', postYaw: 0.35, zone: 'command' },
+  { x: -2.5, y: 3.6, z: -25.6, role: 'medic', postYaw: 0, zone: 'command' },
+  { x: 6.4, y: 3.6, z: -20.8, role: 'heavy', postYaw: -0.45, zone: 'command' },
+  { x: 13.8, y: 3.6, z: -22.0, role: 'grenadier', postYaw: -0.25, zone: 'command' },
+  {
+    x: -1.5,
+    y: 3.6,
+    z: -21.2,
+    role: 'director',
+    patrol: [
+      [-4.2, -21.0],
+      [2.2, -21.0],
+    ],
+    postYaw: 0,
+    isHvt: true,
+    zone: 'command',
+  },
+]
+
+const VAULT_QRF_BOTS: readonly BotSpawnSpec[] = [
+  { x: 11.4, z: 6.2, role: 'recon', zone: 'courtyard' },
+  { x: 10.6, z: -7.6, role: 'rifleman', zone: 'lab' },
+  { x: -21.6, z: -9.0, role: 'heavy', zone: 'lab' },
+]
+
+const VAULT_VIP_LAYOUT: VipTacticalLayout = {
+  deckMinY: 2.6,
+  deckMaxZ: -14.5,
+  stairAlertMinY: 1.65,
+  stairAlertMaxZ: -8.5,
+  suiteGlassMinY: 4.2,
+  suiteGlassMaxZ: -17.0,
+  bunkerSpots: [
+    { x: -1.5, y: 3.6, z: -25.6, low: true, coverId: 16, side: 'center' },
+    { x: -8.0, y: 3.6, z: -25.4, low: false, coverId: 17, side: 'west' },
+    { x: -4.8, y: 3.6, z: -25.8, low: false, side: 'west' },
+    { x: 6.2, y: 3.6, z: -25.4, low: false, coverId: 18, side: 'east' },
+    { x: 2.4, y: 3.6, z: -25.8, low: false, side: 'east' },
+    { x: -14.8, y: 3.6, z: -24.6, low: false, side: 'west' },
+    { x: -19.6, y: 3.6, z: -23.8, low: false, side: 'west' },
+  ],
+  chokePoints: [
+    { x: 14.2, y: 3.6, z: -21.8, side: 'landing' },
+    { x: 7.2, y: 3.6, z: -22.8, side: 'east' },
+    { x: -9.2, y: 3.6, z: -22.8, side: 'west' },
+    { x: -1.5, y: 3.6, z: -21.2, side: 'center' },
+  ],
+  overwatchSpots: [
+    [-15.5, 3.6, -20.8],
+    [-18.2, 3.6, -20.4],
+    [-13.0, 3.6, -20.8],
+  ],
+  evacZones: [
+    { id: 'sw_helipad', label: 'SW HELIPAD', pos: VAULT_EXFIL_POS.clone() },
+    { id: 'se_pad', label: 'SE EVAC PAD', pos: VAULT_ALT_EXFIL_POS.clone() },
+  ],
+  upperRoutes: [
+    {
+      side: 'west',
+      waypoints: [
+        [-11.5, 3.6, -22.8],
+        [-21.8, 3.6, -21.5],
+        [-21.8, 3.6, -18.0],
+        [-21.8, 0, -9.5],
+      ],
+    },
+    {
+      side: 'east',
+      waypoints: [
+        [9.8, 3.6, -22.8],
+        [21.2, 3.6, -19.5],
+        [21.2, 3.6, -11.0],
+        [21.2, 0, 0.6],
+      ],
+    },
+    {
+      side: 'east',
+      waypoints: [
+        [9.8, 3.6, -22.8],
+        [15.5, 3.6, -18.0],
+        [15.2, 0, -7.6],
+        [9.0, 0, -1.4],
+      ],
+    },
+  ],
+  lowerRoutes: [
+    {
+      evacIdx: 0,
+      waypoints: [
+        [-21.8, 0, -1.2],
+        [-26.2, 0, 3.0],
+        [-26.5, 0, 14.5],
+        [-20.0, 0, 22.5],
+      ],
+    },
+    {
+      evacIdx: 0,
+      waypoints: [
+        [4.5, 0, 3.8],
+        [0.0, 0, 9.2],
+        [-8.0, 0, 15.8],
+        [-20.0, 0, 22.5],
+      ],
+    },
+    {
+      evacIdx: 1,
+      waypoints: [
+        [19.5, 0, 2.6],
+        [19.8, 0, 10.5],
+        [20.5, 0, 17.5],
+        [21.0, 0, 22.5],
+      ],
+    },
+    {
+      evacIdx: 1,
+      waypoints: [
+        [-2.0, 0, 3.8],
+        [0.0, 0, 9.4],
+        [9.5, 0, 16.0],
+        [21.0, 0, 22.5],
+      ],
+    },
+  ],
+}
+
+const VAULT_RUIN_SMOKE_POINTS: readonly Vec[] = [
+  new V(0, -1.8, -10.0),
+  new V(-6.5, -1.2, -12.5),
+  new V(7.5, -0.8, -8.0),
+  new V(-11.5, 0.5, -9.8),
+  new V(-1.5, 0.8, -22.0),
+  new V(-17.0, 0.6, 2.5),
+  new V(14.5, 0.6, 3.5),
+  new V(0.5, 0.4, 7.5),
+]
+
+function vaultElevation(wx: number, wz: number): number {
+  // Upper Command Deck & Terraces (y = 3.6m): z in [-28.5, -18.0], x in [-23.6, 22.8]
+  if (wx >= -23.6 && wx <= 22.8 && wz >= -28.5 && wz <= -18.0) return 3.6
+  // West Exterior Emergency Escape Stairs (z in [-18.0, -10.5])
+  if (wx >= -23.6 && wx <= -20.2 && wz > -18.0 && wz <= -10.5) {
+    const t = Math.max(0, Math.min(1, (-10.5 - wz) / 7.5))
+    return t * 3.6
+  }
+  // East Exterior Upper Catwalk landing (z in [-18.0, -10.0])
+  if (wx >= 19.8 && wx <= 22.8 && wz > -18.0 && wz <= -10.0) return 3.6
+  // East Interior Walkable Stairs (z in [-18.0, -8.5])
+  if (wx >= 13.5 && wx <= 17.5 && wz > -18.0 && wz <= -8.5) {
+    const t = Math.max(0, Math.min(1, (-8.5 - wz) / 9.5))
+    return t * 3.6
+  }
+  // East Exterior Maintenance Stairs (z in [-10.0, -0.5])
+  if (wx >= 19.8 && wx <= 22.8 && wz > -10.0 && wz <= -0.5) {
+    const t = Math.max(0, Math.min(1, (-0.5 - wz) / 9.5))
+    return t * 3.6
+  }
+  // South Overlook Staging Ridge plateau & ramp (z in [31, 60])
+  if (wz >= 45.0 && Math.abs(wx) <= 24.0) return 4.2
+  if (wz >= 31.0 && wz < 45.0 && Math.abs(wx) <= 10.5) {
+    return ((wz - 31.0) / 14.0) * 4.2
+  }
+  return 0
+}
+
+function buildBlueprintScreenTexture(state: MainframeVisualState, progress: number) {
+  return texture(512, 320, (c) => {
+    const bg =
+      state === 'complete'
+        ? '#081e16'
+        : state === 'uploading'
+          ? '#1e1606'
+          : state === 'paused'
+            ? '#240b0a'
+            : '#0a1420'
+    const accent =
+      state === 'complete'
+        ? '#3cf296'
+        : state === 'uploading'
+          ? '#ffd25a'
+          : state === 'paused'
+            ? '#ff4e38'
+            : '#58e8ff'
+    c.fillStyle = bg
+    c.fillRect(0, 0, 512, 320)
+    c.strokeStyle = accent
+    c.lineWidth = 6
+    c.strokeRect(10, 10, 492, 300)
+    c.fillStyle = accent
+    c.fillRect(10, 10, 492, 52)
+    c.fillStyle = '#091118'
+    c.font = '900 29px "Barlow Condensed", sans-serif'
+    c.textAlign = 'left'
+    c.fillText('IRONSPIRE // SECRET BLUEPRINT VAULT', 24, 46)
+
+    c.fillStyle = '#eef8ff'
+    c.font = '800 40px "Barlow Condensed", sans-serif'
+    const title =
+      state === 'complete'
+        ? 'BLUEPRINT STOLEN · +BONUS SECURED'
+        : state === 'uploading'
+          ? `DOWNLOADING BLUEPRINT · ${Math.round(progress * 100)}%`
+          : state === 'paused'
+            ? `DOWNLOAD PAUSED · ${Math.round(progress * 100)}%`
+            : 'PROTOTYPE BLUEPRINT · ONLINE'
+    c.fillText(title, 24, 128)
+
+    c.fillStyle = '#a4bccb'
+    c.font = '700 22px Barlow, sans-serif'
+    const sub =
+      state === 'complete'
+        ? 'SCHEMATICS ENCRYPTED ON OPERATOR UPLINK'
+        : state === 'uploading'
+          ? 'HOLD VAULT TETHER · SECURITY ALERTED'
+          : state === 'paused'
+            ? 'RETURN INSIDE VAULT RANGE TO RESUME'
+            : 'PRESS [F] TO STEAL BLUEPRINT (+BONUS)'
+    c.fillText(sub, 24, 174)
+
+    c.fillStyle = '#18242e'
+    c.fillRect(24, 214, 464, 34)
+    c.fillStyle = accent
+    c.fillRect(28, 218, Math.round(456 * Math.max(0, Math.min(1, progress))), 26)
+  })
+}
+
+/**
+ * Build a sculpted 3D walkable multi-ring Blast Crater Bowl mesh + exact matching Rapier trimesh data!
+ * Center dips cleanly to y = -2.35m, rises smoothly across walkable crater slopes to a jagged +1.75m
+ * blast-ejecta berm at r = 15.8m (covering the r = 14.5m ground cutout), then blends seamlessly to y = -0.02m at r = 25m.
+ */
+function buildSculptedCrater(cx: number, cz: number, seed: number) {
+  const rng = random(seed)
+  const angSegs = 36
+  const radii = [0, 2.2, 4.8, 7.6, 10.4, 13.0, 14.8, 16.2, 18.2, 21.0, 25.0]
+  const baseHeights = [-2.35, -2.28, -1.96, -1.24, -0.32, 0.72, 1.52, 1.72, 1.04, 0.34, -0.025]
+  const ringColors = [
+    0x181312, 0x1e1715, 0x2a211c, 0x3a2e26, 0x4d3c30, 0x664e3b, 0x7e5f45, 0x9b7451, 0xba8d62, 0xd4a474,
+    0xe2b17c,
+  ]
+  const radialNoise = [0.05, 0.12, 0.18, 0.22, 0.26, 0.3, 0.34, 0.36, 0.22, 0.08, 0]
+
+  // Deterministic angular lobes so crater rim looks organically blasted rather than a smooth donut
+  const lobePhase1 = rng() * 6.28
+  const lobePhase2 = rng() * 6.28
+  const lobePhase3 = rng() * 6.28
+
+  const ringCount = radii.length
+  const vertCount = ringCount * (angSegs + 1)
+  const positions = new Float32Array(vertCount * 3)
+  const colors = new Float32Array(vertCount * 3)
+  const uvs = new Float32Array(vertCount * 2)
+  const indices: number[] = []
+  const colTmp = new T.Color()
+
+  for (let r = 0; r < ringCount; r++) {
+    const radBase = radii[r]
+    const hBase = baseHeights[r]
+    const nAmp = radialNoise[r]
+    const baseCol = new T.Color(ringColors[r])
+
+    for (let aIdx = 0; aIdx <= angSegs; aIdx++) {
+      const a = (aIdx / angSegs) * Math.PI * 2
+      const organic =
+        Math.sin(a * 3 + lobePhase1) * 0.45 +
+        Math.sin(a * 7 + lobePhase2 + r * 0.6) * 0.32 +
+        Math.cos(a * 11 + lobePhase3) * 0.23
+      const rad = radBase === 0 ? 0 : radBase * (1 + (r < ringCount - 1 ? organic * 0.065 : 0))
+      const wx = cx + Math.cos(a) * rad
+      const wz = cz + Math.sin(a) * rad
+      const wy = hBase + organic * nAmp
+
+      const vIdx = r * (angSegs + 1) + aIdx
+      positions[vIdx * 3] = wx
+      positions[vIdx * 3 + 1] = wy
+      positions[vIdx * 3 + 2] = wz
+
+      const shade = 0.9 + 0.16 * (organic * 0.5 + 0.5)
+      colTmp.copy(baseCol).multiplyScalar(r === ringCount - 1 ? 1 : shade)
+      colors[vIdx * 3] = colTmp.r
+      colors[vIdx * 3 + 1] = colTmp.g
+      colors[vIdx * 3 + 2] = colTmp.b
+
+      uvs[vIdx * 2] = (wx - cx) / 25
+      uvs[vIdx * 2 + 1] = (wz - cz) / 25
+    }
+  }
+
+  for (let r = 0; r < ringCount - 1; r++) {
+    for (let aIdx = 0; aIdx < angSegs; aIdx++) {
+      const i0 = r * (angSegs + 1) + aIdx
+      const i1 = i0 + 1
+      const i2 = (r + 1) * (angSegs + 1) + aIdx
+      const i3 = i2 + 1
+      // Upward-facing (+Y) winding for polar ring (x = cos(a), z = sin(a)):
+      indices.push(i0, i1, i2, i1, i3, i2)
+    }
+  }
+
+  const geo = new T.BufferGeometry()
+  geo.setAttribute('position', new T.BufferAttribute(positions, 3))
+  geo.setAttribute('color', new T.BufferAttribute(colors, 3))
+  geo.setAttribute('uv', new T.BufferAttribute(uvs, 2))
+  geo.setIndex(indices)
+  geo.computeVertexNormals()
+
+  return {
+    geo,
+    vertices: positions,
+    indices: new Uint32Array(indices),
+  }
+}
+
+export function vault(
+  scene: T.Scene,
+  world: R.World,
+  onCraterGround?: (active: boolean, cx?: number, cz?: number, radius?: number) => void,
+): SectorInstance {
+  const { concrete, darkConcrete, cement, sandstone, asphalt, rust, grey, stripes, craterSoil, rubbleDark } =
+    getVaultMaterials()
+
+  const root = group(scene)
+  const staticWorld = group(root) // Overlook ridge, canyon pads, outer boundary fence (always intact)
+  const intactRoot = group(root) // Fortified Ironspire Base (hidden & disabled once cratered!)
+  const intactStatic = group(intactRoot)
+  const ruinsRoot = group(root) // Deep sculpted blast crater + shattered ruins (enabled on craterBase!)
+  ruinsRoot.visible = false
+
+  const rng = random(9371)
+  const permanentColliders: R.Collider[] = []
+  const intactColliders: R.Collider[] = []
+  const ruinsColliders: R.Collider[] = []
+  const navObstacles: StaticBox[] = []
+  const ownedGeos: T.BufferGeometry[] = []
+  const ownedMats: T.Material[] = []
+
+  const addCollider = (bucket: R.Collider[], desc: R.ColliderDesc, startEnabled = true): R.Collider => {
+    const col = world.createCollider(desc)
+    if (!startEnabled) {
+      col.setCollisionGroups(0)
+      col.setSolverGroups(0)
+      col.setEnabled(false)
+    }
+    bucket.push(col)
+    return col
+  }
+
+  const solidIn = (
+    bucket: R.Collider[],
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    yaw = 0,
+    startEnabled = true,
+  ) =>
+    addCollider(
+      bucket,
+      R.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
+        .setTranslation(x, y, z)
+        .setRotation(new T.Quaternion().setFromAxisAngle(new V(0, 1, 0), yaw)),
+      startEnabled,
+    )
+
+  function intactWall(
+    c: Paint,
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    addNav = true,
+    yaw = 0,
+  ) {
+    solidIn(intactColliders, x, y, z, w, h, d, yaw, true)
+    const m = box(intactStatic, c, x, y, z, w, h, d)
+    if (yaw) m.rotation.y = yaw
+    if (addNav) {
+      navObstacles.push({
+        x,
+        z,
+        halfW: w / 2,
+        halfD: d / 2,
+        yaw,
+        height: h,
+        minY: Math.max(0, y - h / 2),
+      })
+    }
+    return m
+  }
+
+  function permWall(
+    c: Paint,
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    addNav = false,
+    yaw = 0,
+  ) {
+    solidIn(permanentColliders, x, y, z, w, h, d, yaw, true)
+    const m = box(staticWorld, c, x, y, z, w, h, d)
+    if (yaw) m.rotation.y = yaw
+    if (addNav) {
+      navObstacles.push({
+        x,
+        z,
+        halfW: w / 2,
+        halfD: d / 2,
+        yaw,
+        height: h,
+        minY: Math.max(0, y - h / 2),
+      })
+    }
+    return m
+  }
+
+  function rail(parent: T.Group, x: number, y: number, z: number, w: number, dir = 0) {
+    const a = group(parent, x, y, z)
+    a.rotation.y = dir
+    const posts = Math.max(2, Math.ceil(w / 2))
+    for (let i = 0; i <= posts; i++) box(a, steel, (i * w) / posts - w / 2, 0.52, 0, 0.06, 1.04, 0.06)
+    for (const h of [0.5, 1.02]) box(a, h === 0.5 ? steel : yellow, 0, h, 0, w, 0.06, 0.06)
+  }
+
+  function freight(x: number, y: number, z: number, turn: boolean, c: Paint) {
+    const p = group(intactStatic, x, y, z)
+    if (turn) p.rotation.y = Math.PI / 2
+    const w = turn ? 3 : 7
+    const d = turn ? 7 : 3
+    solidIn(intactColliders, x, y + 1.45, z, w, 2.9, d, 0, true)
+    navObstacles.push({ x, z, halfW: w / 2, halfD: d / 2, yaw: 0, height: 2.9, minY: y })
+    box(p, c, 0, 1.45, 0, 6.98, 2.84, 2.87)
+    for (const s of [-1, 1]) {
+      for (let i = 0; i < 24; i++) box(p, c, -3.28 + i * 0.284, 1.43, s * 1.45, 0.155, 2.61, 0.102)
+      for (const h of [0.095, 2.81]) box(p, c, 0, h, s * 1.461, 7.06, 0.19, 0.16)
+      for (const dd of [-1, 1]) {
+        box(p, c, dd * 3.43, 1.42, s * 1.46, 0.17, 2.9, 0.17)
+        box(p, steel, dd * 3.51, 1.45, s * 0.682, 0.06, 2.68, 1.34)
+        for (const k of [0.26, 1.05]) cylinder(p, galv, dd * 3.61, 1.45, s * k, 0.04, 2.62)
+      }
+    }
+    label(p, 'IS  VLT  03', '#f2e8cf', 2.4, 2.24, 1.512, 1.15, 0.2)
+    box(p, yellow, 2.88, 0.62, 1.51, 0.38, 0.35, 0.018)
+    if (y === 0) shadow(p, 0, 0, 10.6, 5.4)
+  }
+
+  // ============================================================================
+  // 1. PERMANENT TERRAIN: Ground Colliders (4 outer aprons + 1 removable center slab under crater!),
+  //    Tactical Canyon Boundary Fence, Elevated Safe South Overlook Ridge, & Dual Extraction Pads!
+  // ============================================================================
+  // 4 permanent desert floor slabs leaving a clean 30m x 30m window around VAULT_BASE_CENTER (0, -10) -> x in [-15, 15], z in [-25, 5]
+  solidIn(permanentColliders, 0, -0.25, 42.5, 140, 0.5, 75, 0, true) // South half (z in [5, 80])
+  solidIn(permanentColliders, 0, -0.25, -52.5, 140, 0.5, 55, 0, true) // North half (z in [-80, -25])
+  solidIn(permanentColliders, -42.5, -0.25, -10, 55, 0.5, 30, 0, true) // West flank (x in [-70, -15], z in [-25, 5])
+  solidIn(permanentColliders, 42.5, -0.25, -10, 55, 0.5, 30, 0, true) // East flank (x in [15, 70], z in [-25, 5])
+  // Removable center compound floor slab (disabled when craterBase() opens the deep 3D blast crater!)
+  solidIn(intactColliders, 0, -0.25, -10, 30.4, 0.5, 30.4, 0, true)
+
+  // Outer canyon tactical boundary fence (x = +/-42, z in [-40, 61])
+  solidIn(permanentColliders, 0, 3.0, -40.2, 85, 6.0, 0.6, 0, true)
+  solidIn(permanentColliders, 0, 5.5, 61.0, 85, 9.0, 0.6, 0, true)
+  solidIn(permanentColliders, -42.2, 3.5, 10.5, 0.6, 8.0, 102, 0, true)
+  solidIn(permanentColliders, 42.2, 3.5, 10.5, 0.6, 8.0, 102, 0, true)
+  for (let i = -10; i <= 10; i++) {
+    const px = i * 4
+    box(staticWorld, steel, px, 1.25, -39.8, 0.1, 2.5, 0.1)
+    box(staticWorld, steel, px, 5.45, 60.6, 0.1, 2.5, 0.1)
+  }
+  for (let z = -38; z <= 58; z += 4) {
+    for (const s of [-1, 1]) box(staticWorld, steel, s * 41.8, 1.25, z, 0.1, 2.5, 0.1)
+  }
+
+  // SAFE ELEVATED SOUTH OVERLOOK RIDGE (z in [45, 60.5], y = 4.2m — 62m from Base Center!)
+  permWall(sandstone, 0, 2.1, 52.8, 52.0, 4.2, 15.6, false)
+  // Smooth concrete staging pad atop overlook ridge
+  box(staticWorld, asphalt, 0, 4.21, 51.2, 18.0, 0.03, 10.4)
+  for (const s of [-1, 1]) {
+    box(staticWorld, yellow, s * 8.6, 4.23, 51.2, 0.12, 0.01, 10.2)
+  }
+  // Low tactical observation sandbag/concrete parapet along the overlook cliff edge (open central rampway x in [-6, 6]!)
+  permWall(cement, -11.5, 4.74, 45.4, 9.8, 1.08, 0.68, false)
+  permWall(cement, 11.5, 4.74, 45.4, 9.8, 1.08, 0.68, false)
+  decal(staticWorld, stripes, -11.5, 5.14, 45.76, 9.2, 0.18)
+  decal(staticWorld, stripes, 11.5, 5.14, 45.76, 9.2, 0.18)
+  label(staticWorld, 'OVERLOOK  03', '#ffd27a', -11.5, 4.78, 45.76, 4.4, 0.44)
+  label(staticWorld, 'STRIKE  SAFE', '#7ef8c2', 11.5, 4.78, 45.76, 4.4, 0.44)
+
+  // Silky-smooth walkable sloped canyon road descending from Overlook Ridge (z=45, y=4.2) -> Valley Floor (z=31, y=0)
+  const rampLen = Math.hypot(14.0, 4.2)
+  const rampTheta = Math.atan2(4.2, 14.0)
+  const rampThick = 0.9
+  const rampCy = 2.1 - rampThick * 0.5 * Math.cos(rampTheta)
+  const rampCz = 38.0 + rampThick * 0.5 * Math.sin(rampTheta)
+  const rampQuat = new T.Quaternion().setFromAxisAngle(new V(1, 0, 0), -rampTheta)
+  addCollider(
+    permanentColliders,
+    R.ColliderDesc.cuboid(10.0 / 2, rampThick / 2, rampLen / 2)
+      .setTranslation(0, rampCy, rampCz)
+      .setRotation(rampQuat),
+    true,
+  )
+  const rampMesh = box(staticWorld, asphalt, 0, rampCy, rampCz, 10.2, rampThick, rampLen)
+  rampMesh.rotation.x = -rampTheta
+  // Flanking sloped sandstone cliff aprons beside the ramp so the bluff merges organically into the valley
+  for (const s of [-1, 1]) {
+    const bluffW = 19.0
+    const bluffX = s * (5.0 + bluffW * 0.5)
+    addCollider(
+      permanentColliders,
+      R.ColliderDesc.cuboid(bluffW / 2, rampThick / 2, rampLen / 2)
+        .setTranslation(bluffX, rampCy - 0.06, rampCz)
+        .setRotation(rampQuat),
+      true,
+    )
+    const bluff = box(staticWorld, sandstone, bluffX, rampCy - 0.06, rampCz, bluffW, rampThick, rampLen)
+    bluff.rotation.x = -rampTheta
+    // Solid fill skirt beneath sloped bluff
+    box(staticWorld, sandstone, bluffX, 1.0, 42.5, bluffW, 2.0, 5.2)
+  }
+
+  // Valley approach tarmac & natural approach cover between Overlook ramp (z=31) and Main Gate (z=8)
+  box(staticWorld, asphalt, 0, 0.01, 19.5, 10.2, 0.02, 23.0)
+  for (const s of [-1, 1]) {
+    box(staticWorld, yellow, s * 4.6, 0.024, 19.5, 0.1, 0.008, 22.8)
+  }
+  permWall(cement, -5.8, 0.58, 17.5, 3.2, 1.16, 0.72, true, 0.18)
+  permWall(cement, 5.8, 0.58, 17.2, 3.2, 1.16, 0.72, true, -0.16)
+  // Checkpoint blast wall is part of the intact base perimeter so the Air Strike levels it cleanly too!
+  intactWall(darkConcrete, 0, 1.05, 11.4, 5.8, 2.1, 0.65, true)
+  decal(intactStatic, stripes, 0, 1.88, 11.74, 5.6, 0.24)
+  label(intactStatic, 'IRONSPIRE  CP', '#f0e8d4', 0, 1.15, 11.74, 4.1, 0.46)
+
+  // Return / Sector Dispatch Console right on the Overlook Staging Ridge!
+  const returnConsole = buildFieldConsole(
+    root,
+    VAULT_RETURN_POS.x,
+    VAULT_RETURN_POS.y,
+    VAULT_RETURN_POS.z,
+    -Math.PI * 0.72,
+    'SECTOR DISPATCH',
+    'SWITCH SECTOR / SANDBOX',
+    '#66e2ff',
+    0x4ee6ff,
+  )
+  solidIn(
+    permanentColliders,
+    VAULT_RETURN_POS.x,
+    VAULT_RETURN_POS.y + 0.75,
+    VAULT_RETURN_POS.z,
+    0.92,
+    1.5,
+    0.72,
+    -Math.PI * 0.72,
+    true,
+  )
+
+  // SW Extraction Helipad at (-20.0, 0, 22.5) — safe outside blast crater so extraction works after both routes!
+  const exfilGroup = group(root, VAULT_EXFIL_POS.x, 0, VAULT_EXFIL_POS.z)
+  box(exfilGroup, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2)
+  box(exfilGroup, steel, 0, 0.03, 0, 8.4, 0.03, 0.16)
+  box(exfilGroup, exfilYellow, -1.35, 0.046, 0, 0.42, 0.012, 3.4)
+  box(exfilGroup, exfilYellow, 1.35, 0.046, 0, 0.42, 0.012, 3.4)
+  box(exfilGroup, exfilYellow, 0, 0.046, 0, 2.7, 0.012, 0.42)
+  const exfilRingMat = new T.MeshBasicMaterial({
+    color: 0x3cf296,
+    transparent: true,
+    opacity: 0.14,
+    side: T.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const exfilRing = new T.Mesh(new T.RingGeometry(3.15, 3.55, 36), exfilRingMat)
+  exfilRing.rotation.x = -Math.PI / 2
+  exfilRing.position.y = 0.052
+  exfilGroup.add(exfilRing)
+  const exfilBeamMat = new T.MeshBasicMaterial({
+    color: 0x3cf296,
+    transparent: true,
+    opacity: 0.0,
+    side: T.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const exfilBeam = new T.Mesh(new T.CylinderGeometry(0.18, 1.35, 13, 18, 1, true), exfilBeamMat)
+  exfilBeam.position.y = 6.5
+  exfilBeam.visible = false
+  exfilGroup.add(exfilBeam)
+  const exfilCornerLights: T.MeshBasicMaterial[] = []
+  for (const sx of [-3.7, 3.7]) {
+    for (const sz of [-3.7, 3.7]) {
+      box(exfilGroup, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
+      const lm = lit(0x284038, 0.9)
+      exfilCornerLights.push(lm)
+      box(exfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
+    }
+  }
+
+  // Secondary SE Armored VIP Evac Pad at (21.0, 0, 22.5)
+  const altExfilGroup = group(root, VAULT_ALT_EXFIL_POS.x, 0, VAULT_ALT_EXFIL_POS.z)
+  box(altExfilGroup, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2)
+  box(altExfilGroup, steel, 0, 0.03, 0, 8.4, 0.03, 0.16)
+  box(altExfilGroup, orange, -1.2, 0.046, 0, 0.42, 0.012, 3.2)
+  box(altExfilGroup, orange, 0.15, 0.046, -1.4, 2.7, 0.012, 0.4)
+  box(altExfilGroup, orange, -0.05, 0.046, 0, 2.3, 0.012, 0.38)
+  box(altExfilGroup, orange, 0.15, 0.046, 1.4, 2.7, 0.012, 0.4)
+  const altRingMat = new T.MeshBasicMaterial({
+    color: 0xff5a28,
+    transparent: true,
+    opacity: 0.14,
+    side: T.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const altRing = new T.Mesh(new T.RingGeometry(3.15, 3.55, 36), altRingMat)
+  altRing.rotation.x = -Math.PI / 2
+  altRing.position.y = 0.052
+  altExfilGroup.add(altRing)
+  const altBeamMat = new T.MeshBasicMaterial({
+    color: 0xff5a28,
+    transparent: true,
+    opacity: 0.0,
+    side: T.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const altBeam = new T.Mesh(new T.CylinderGeometry(0.18, 1.35, 13, 18, 1, true), altBeamMat)
+  altBeam.position.y = 6.5
+  altBeam.visible = false
+  altExfilGroup.add(altBeam)
+  const altCornerLights: T.MeshBasicMaterial[] = []
+  for (const sx of [-3.7, 3.7]) {
+    for (const sz of [-3.7, 3.7]) {
+      box(altExfilGroup, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
+      const lm = lit(0x3a2822, 0.9)
+      altCornerLights.push(lm)
+      box(altExfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
+    }
+  }
+
+  // Subtle desert pebbles outside the compound
+  for (let i = 0; i < 85; i++) {
+    const x = (rng() - 0.5) * 76
+    const z = -34 + rng() * 76
+    if (Math.abs(x) < 25 && z > -30 && z < 10) continue
+    if (Math.abs(x) < 6 && z > 8) continue
+    if (z > 43) continue
+    const r = 0.16 + rng() * 0.36
+    cylinder(staticWorld, fabric(0xb68156, 0.94), x, 0.005, z, r, 0.008, 7).scale.z = 0.24
+  }
+  bake(staticWorld)
+
+  // ============================================================================
+  // 2. INTACT IRONSPIRE FORTRESS BASE (x in [-24, 24], z in [-28, 8], centered at (0, 0, -10))
+  // ============================================================================
+  // Courtyard tarmac & facility interior slabs
+  box(intactStatic, asphalt, 0, 0.01, 2.5, 12.5, 0.02, 11.5)
+  box(intactStatic, vaultTile, -12.25, 0.015, -10.5, 15.5, 0.03, 15.0) // Blueprint Vault floor
+  box(intactStatic, cement, 3.25, 0.012, -10.5, 15.5, 0.024, 15.0) // Atrium & East Wing floor
+
+  // South Perimeter Wall (z = 8.0) with 9m Main Gate + 5m SE Evac Gate
+  intactWall(concrete, -14.25, 1.7, 8.0, 19.5, 3.4, 0.6)
+  intactWall(concrete, 10.5, 1.7, 8.0, 12.0, 3.4, 0.6)
+  intactWall(concrete, 22.75, 1.7, 8.0, 2.5, 3.4, 0.6)
+  intactWall(darkConcrete, 19.0, 3.95, 8.0, 5.6, 0.95, 0.74, false)
+  decal(intactStatic, stripes, 19.0, 3.55, 8.39, 5.2, 0.18)
+  label(intactStatic, 'EVAC  GATE  03', '#f2d9b0', 19.0, 3.98, 8.39, 4.4, 0.44)
+
+  // Armored Main Gate Gantry & Security Booth
+  intactWall(darkConcrete, 0, 4.35, 8.0, 11.2, 1.4, 0.95, false)
+  for (const s of [-1, 1]) {
+    intactWall(steel, s * 4.85, 2.45, 8.0, 0.65, 4.9, 0.95)
+    box(intactStatic, crimson, s * 4.85, 1.0, 8.49, 0.56, 2.0, 0.05)
+  }
+  label(intactStatic, 'IRONSPIRE  03', '#ffe8be', 0, 4.42, 8.5, 8.4, 0.88)
+  decal(intactStatic, stripes, 0, 3.74, 8.5, 9.2, 0.24)
+  intactWall(darkConcrete, 6.2, 1.45, 6.8, 2.7, 2.9, 2.5)
+  box(intactStatic, steel, 6.2, 2.96, 6.8, 3.0, 0.16, 2.8)
+  box(intactStatic, lampGlow, 6.2, 2.86, 8.08, 1.6, 0.08, 0.06)
+
+  // Twin Iconic Perimeter Corner Security Watchtowers (dramatic silhouette from the Overlook Ridge!)
+  for (const s of [-1, 1]) {
+    const tx = s * 22.4
+    const tz = 6.8
+    intactWall(darkConcrete, tx, 3.2, tz, 3.2, 6.4, 3.2, false)
+    box(intactStatic, steel, tx, 6.55, tz, 3.8, 0.25, 3.8)
+    box(intactStatic, darkWall, tx, 7.65, tz, 3.2, 2.0, 3.2)
+    box(intactStatic, crimson, tx, 6.72, tz + 1.64, 3.2, 0.36, 0.06)
+    box(intactStatic, vaultGlass, tx, 7.75, tz + 1.62, 2.4, 0.95, 0.06)
+    box(intactStatic, steel, tx, 8.8, tz, 3.9, 0.24, 3.9)
+    cylinder(intactStatic, galv, tx, 10.1, tz, 0.07, 2.4, 8)
+  }
+
+  // West, East & North Perimeter Walls
+  intactWall(concrete, -24.0, 1.7, 5.25, 0.6, 3.4, 5.5)
+  intactWall(concrete, -24.0, 1.7, -15.75, 0.6, 3.4, 26.5)
+  intactWall(concrete, 24.0, 1.35, 3.0, 0.6, 2.7, 10.0)
+  intactWall(concrete, 24.0, 1.7, -15.0, 0.6, 3.4, 28.0)
+  intactWall(grey, 25.3, 0.65, 2.0, 1.4, 1.3, 1.4, false) // Parkour entry step crate
+  intactWall(concrete, 0, 3.7, -29.0, 48.8, 7.4, 0.65, false)
+
+  // Courtyard Shipping Containers & Floodlight Masts
+  freight(-17.5, 0, 2.8, true, grey)
+  freight(14.2, 0, 3.8, false, rust)
+  for (const [fx, fz] of [
+    [-22.5, 6.8],
+    [22.5, 6.8],
+  ]) {
+    box(intactStatic, steel, fx, 9.1, fz + 1.5, 2.2, 0.9, 0.32)
+  }
+
+  // Ground-Floor Blueprint Vault & Atrium Facades (z = -3.0)
+  intactWall(darkConcrete, -12.25, 0.52, -3.0, 15.5, 1.04, 0.42)
+  intactWall(darkConcrete, -12.25, 3.28, -3.0, 15.5, 0.76, 0.46, false)
+  for (const px of [-20.0, -16.8, -14.0, -11.2, -8.4, -5.6, -4.5]) {
+    box(intactStatic, steel, px, 2.0, -3.0, 0.24, 2.0, 0.46)
+  }
+  label(intactStatic, 'VAULT  //  BLUEPRINT', '#ffd668', -12.25, 3.3, -2.75, 5.4, 0.48)
+
+  // Central Atrium Entrance (z = -3.0, wide doorway x in [-2.1, 2.1])
+  intactWall(concrete, -3.3, 1.8, -3.0, 2.4, 3.6, 0.45)
+  intactWall(concrete, 3.3, 1.8, -3.0, 2.4, 3.6, 0.45)
+  intactWall(darkConcrete, 0, 3.25, -3.0, 4.4, 0.72, 0.52, false)
+  label(intactStatic, 'R&D  ATRIUM', '#f0e8d4', 0, 3.26, -2.72, 3.5, 0.44)
+
+  // East Power Wing Facade
+  intactWall(concrete, 5.95, 1.8, -3.0, 2.9, 3.6, 0.45)
+  intactWall(concrete, 15.05, 1.8, -3.0, 8.9, 3.6, 0.45)
+  intactWall(darkConcrete, 9.0, 3.25, -3.0, 3.4, 0.72, 0.48, false)
+  decal(intactStatic, stripes, 9.0, 2.94, -2.74, 3.2, 0.16)
+
+  // West Facility Wall (x = -20.0, doorway z in [-10.6, -7.4])
+  intactWall(concrete, -20.0, 1.8, -5.2, 0.45, 3.6, 4.4)
+  intactWall(concrete, -20.0, 1.8, -14.3, 0.45, 3.6, 7.4)
+  intactWall(darkConcrete, -20.0, 3.25, -9.0, 0.5, 0.72, 3.4, false)
+  box(intactStatic, crimson, -20.25, 1.4, -10.75, 0.08, 2.8, 0.24)
+  box(intactStatic, crimson, -20.25, 1.4, -7.25, 0.08, 2.8, 0.24)
+
+  // Interior Partitions
+  intactWall(darkConcrete, -4.5, 1.8, -16.3, 0.36, 3.6, 3.4)
+  intactWall(darkConcrete, -4.5, 0.52, -7.2, 0.36, 1.04, 8.4)
+  intactWall(darkConcrete, -4.5, 3.28, -7.2, 0.38, 0.76, 8.4, false)
+  intactWall(darkConcrete, -4.5, 3.28, -13.0, 0.38, 0.76, 3.4, false)
+  intactWall(concrete, 11.0, 1.8, -4.4, 0.4, 3.6, 2.8)
+  intactWall(concrete, 11.0, 1.8, -14.3, 0.4, 3.6, 7.4)
+  intactWall(darkConcrete, 11.0, 3.25, -8.2, 0.44, 0.72, 5.0, false)
+  intactWall(concrete, 19.5, 1.8, -10.5, 0.45, 3.6, 15.0)
+
+  // Skylight roof beams
+  for (const bz of [-16.5, -12.0, -7.5, -3.4]) {
+    box(intactStatic, steel, -4.5, 3.62, bz, 31.0, 0.18, 0.24)
+    box(intactStatic, vaultLamp, -12.0, 3.5, bz, 4.8, 0.06, 0.16)
+    box(intactStatic, vaultLamp, 3.0, 3.5, bz, 4.8, 0.06, 0.16)
+  }
+
+  // Interior Atrium Desk, Pillars & Vault Workbench
+  intactWall(darkWall, 3.2, 0.56, -8.8, 3.4, 1.12, 1.05)
+  box(intactStatic, trim, 3.2, 1.14, -8.8, 3.55, 0.08, 1.15)
+  intactWall(darkConcrete, -0.8, 1.8, -12.8, 1.0, 3.6, 1.0)
+  intactWall(darkConcrete, 6.8, 1.8, -12.8, 1.0, 3.6, 1.0)
+  intactWall(steel, -16.8, 0.52, -11.8, 2.5, 1.04, 1.05)
+  box(intactStatic, vaultTile, -16.8, 1.06, -11.8, 2.6, 0.08, 1.12)
+
+  // Armored Vault Blueprint Archive Bank along north vault wall (-15.0, -15.8)
+  solidIn(intactColliders, -15.0, 1.5, -15.8, 6.0, 3.0, 1.7, 0, true)
+  navObstacles.push({ x: -15.0, z: -15.8, halfW: 3.0, halfD: 0.9, yaw: 0, height: 3.0 })
+  for (let i = 0; i < 3; i++) {
+    const px = -17.4 + i * 2.4
+    const pz = -15.8
+    box(intactStatic, darkWall, px, 1.45, pz, 1.5, 2.9, 1.35, 0.04)
+    box(intactStatic, goldTrim, px, 2.94, pz, 1.58, 0.12, 1.42)
+    box(intactStatic, lit(0x52e2ff, 1.8), px, 1.6, pz + 0.69, 0.95, 1.6, 0.04)
+  }
+
+  // PRIMARY OBJECTIVE A: Secret Blueprint Terminal with Rotating 3D Holographic Prototype Schematic!
+  const bpGroup = group(intactRoot, VAULT_BLUEPRINT_POS.x, 0, VAULT_BLUEPRINT_POS.z)
+  solidIn(intactColliders, VAULT_BLUEPRINT_POS.x, 1.1, VAULT_BLUEPRINT_POS.z, 2.25, 2.2, 1.45, 0, true)
+  navObstacles.push({
+    x: VAULT_BLUEPRINT_POS.x,
+    z: VAULT_BLUEPRINT_POS.z,
+    halfW: 1.15,
+    halfD: 0.78,
+    yaw: 0,
+    height: 2.2,
+  })
+  for (const s of [-1, 1]) {
+    box(bpGroup, darkWall, s * 0.84, 1.08, -0.1, 0.56, 2.16, 1.1, 0.03)
+    box(bpGroup, goldTrim, s * 0.84, 2.2, -0.1, 0.62, 0.09, 1.16)
+    for (let r = 0; r < 6; r++) {
+      box(
+        bpGroup,
+        lit(r % 2 === 0 ? 0xffd25a : 0x4ee6ff, 1.7),
+        s * 0.84,
+        0.5 + r * 0.26,
+        0.46,
+        0.36,
+        0.04,
+        0.02,
+      )
+    }
+  }
+  box(bpGroup, steel, 0, 0.48, 0.08, 1.16, 0.96, 1.18, 0.03)
+  box(bpGroup, darkWall, 0, 1.38, -0.05, 1.18, 0.78, 0.16, 0.03)
+  let mfTex = buildBlueprintScreenTexture('idle', 0)
+  const mfScreenMat = new T.MeshBasicMaterial({ map: mfTex, toneMapped: false })
+  decal(bpGroup, mfScreenMat, 0, 1.38, 0.04, 1.06, 0.66)
+  decal(bpGroup, mfScreenMat, 0, 1.38, -0.14, 1.06, 0.66).rotation.y = Math.PI
+
+  // Hovering Animated 3D Holographic Secret Blueprint Projection above the pedestal!
+  const holoGroup = group(bpGroup, 0, 2.55, -0.05)
+  const holoCoreMat = new T.MeshBasicMaterial({
+    color: new T.Color(0x52f2ff).multiplyScalar(2.4),
+    wireframe: true,
+    transparent: true,
+    opacity: 0.92,
+    toneMapped: false,
+  })
+  const holoCore = new T.Mesh(new T.OctahedronGeometry(0.42, 1), holoCoreMat)
+  const holoRingMat = new T.MeshBasicMaterial({
+    color: new T.Color(0xffd25a).multiplyScalar(2.2),
+    transparent: true,
+    opacity: 0.85,
+    toneMapped: false,
+  })
+  const holoRing1 = new T.Mesh(new T.TorusGeometry(0.62, 0.024, 8, 28), holoRingMat)
+  const holoRing2 = new T.Mesh(new T.TorusGeometry(0.5, 0.018, 8, 24), holoRingMat)
+  holoRing2.rotation.x = Math.PI * 0.45
+  holoGroup.add(holoCore, holoRing1, holoRing2)
+  ownedMats.push(holoCoreMat, holoRingMat)
+
+  const mfBeaconMat = lit(0xffd25a, 2.4)
+  const mfBeacon = cylinder(bpGroup, mfBeaconMat, 0, 2.15, -0.05, 0.09, 0.12, 12)
+  mfBeacon.castShadow = false
+  const mfRingMat = new T.MeshBasicMaterial({
+    color: 0xffd25a,
+    transparent: true,
+    opacity: 0.48,
+    side: T.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const mfRing = new T.Mesh(new T.RingGeometry(1.55, 1.74, 32), mfRingMat)
+  mfRing.rotation.x = -Math.PI / 2
+  mfRing.position.y = 0.035
+  bpGroup.add(mfRing)
+
+  // Elevated North Command Tower & Chief Architect Suite (y = 3.6m, z in [-28.5, -18.0])
+  intactWall(concrete, -0.4, 1.8, -23.25, 46.4, 3.6, 10.5, false)
+  box(intactStatic, vaultTile, -1.0, 3.61, -23.0, 20.0, 0.02, 9.6)
+  label(intactStatic, 'IRONSPIRE // CMD', '#ffe29c', 2.8, 2.25, -17.98, 5.6, 0.68)
+  decal(intactStatic, stripes, -1.0, 3.42, -17.98, 19.6, 0.24)
+
+  // West Exterior Escape Stairs + East Interior & Exterior Stairs
+  const STEP_COUNT = 18
+  for (let i = 0; i < STEP_COUNT; i++) {
+    const h = ((i + 1) / STEP_COUNT) * 3.6
+    const treadW = 7.5 / STEP_COUNT
+    intactWall(steel, -21.95, h / 2, -10.5 - (i + 0.5) * treadW, 3.1, h, treadW + 0.04, false)
+    const treadE = 9.5 / STEP_COUNT
+    intactWall(cement, 15.5, h / 2, -8.5 - (i + 0.5) * treadE, 4.0, h, treadE + 0.04, false)
+    intactWall(steel, 21.3, h / 2, -0.5 - (i + 0.5) * treadE, 3.0, h, treadE + 0.04, false)
+  }
+  intactWall(steel, 21.3, 1.8, -14.0, 3.0, 3.6, 8.0, false)
+  rail(intactStatic, 22.75, 3.6, -14.0, 8.0, Math.PI / 2)
+
+  // Upper Command Suite Enclosure
+  intactWall(darkConcrete, -1.0, 5.3, -27.8, 20.4, 3.4, 0.45, true)
+  intactWall(steel, -1.0, 7.05, -23.0, 21.0, 0.24, 10.2, false)
+  box(intactStatic, crimson, -1.0, 6.92, -17.88, 20.6, 0.18, 0.14)
+  box(intactStatic, vaultLamp, -1.0, 6.88, -22.8, 12.0, 0.06, 0.22)
+  intactWall(darkConcrete, -11.0, 5.3, -19.8, 0.42, 3.4, 3.2, true)
+  intactWall(darkConcrete, -11.0, 5.3, -26.1, 0.42, 3.4, 3.4, true)
+  intactWall(darkConcrete, -11.0, 6.55, -22.9, 0.44, 0.9, 3.2, false)
+  intactWall(darkConcrete, 9.0, 5.3, -19.8, 0.42, 3.4, 3.2, true)
+  intactWall(darkConcrete, 9.0, 5.3, -26.1, 0.42, 3.4, 3.4, true)
+  intactWall(darkConcrete, 9.0, 6.55, -22.9, 0.44, 0.9, 3.2, false)
+  intactWall(darkConcrete, -1.0, 4.08, -18.2, 20.0, 0.96, 0.38, true)
+  intactWall(darkConcrete, -1.0, 6.62, -18.2, 20.0, 0.78, 0.42, false)
+  for (const px of [-10.6, -7.4, -4.2, -1.0, 2.2, 5.4, 8.6]) {
+    box(intactStatic, steel, px, 5.42, -18.2, 0.22, 1.84, 0.42)
+  }
+
+  // Suite Interior Cover
+  intactWall(darkWall, -1.5, 4.16, -23.8, 3.7, 1.12, 1.15, true)
+  box(intactStatic, goldTrim, -1.5, 4.74, -23.8, 3.85, 0.08, 1.25)
+  box(intactStatic, lit(0xff5a36, 1.7), -1.5, 5.55, -27.52, 5.2, 1.75, 0.08)
+  intactWall(darkConcrete, -6.5, 5.3, -22.4, 1.25, 3.4, 1.25, true)
+  intactWall(darkConcrete, 4.5, 5.3, -22.4, 1.25, 3.4, 1.25, true)
+
+  // West Balcony & East Landing
+  intactWall(cement, -15.5, 4.16, -19.2, 3.6, 1.12, 0.6, true)
+  rail(intactStatic, -15.6, 3.6, -18.1, 9.2, 0)
+  rail(intactStatic, -23.55, 3.6, -23.25, 10.4, Math.PI / 2)
+  intactWall(cement, 14.5, 4.16, -20.0, 2.8, 1.12, 0.65, true)
+  rail(intactStatic, 11.4, 3.6, -18.1, 4.4, 0)
+
+  // Iconic Rooftop Twin Rotating Radar Dishes & Central Communications Spire atop Command Tower!
+  const radarDishes: T.Group[] = []
+  for (const rx of [-6.8, 4.8]) {
+    const ped = group(intactRoot, rx, 7.2, -23.5)
+    cylinder(ped, steel, 0, 0.75, 0, 0.48, 1.5, 12)
+    const dish = group(ped, 0, 1.75, 0)
+    box(dish, matte(0xd8d2c4), 0, 0.4, 0, 3.6, 1.4, 0.18, 0.04).rotation.x = -0.26
+    box(dish, crimson, 0, 0.4, 0.11, 2.8, 0.18, 0.05)
+    cylinder(dish, galv, 0, 0.4, 0.65, 0.05, 1.1, 8).rotation.x = Math.PI / 2
+    radarDishes.push(dish)
+  }
+  cylinder(intactStatic, galv, -1.0, 10.8, -24.5, 0.12, 7.2, 8)
+  box(intactStatic, crimson, -1.0, 13.8, -24.5, 1.8, 0.14, 0.14)
+
+  bake(intactStatic)
+
+  // ============================================================================
+  // 3. CRATERED RUINS STATE (Hidden until Air Strike obliterates Ironspire Base!)
+  // ============================================================================
+  const crater = buildSculptedCrater(VAULT_BASE_CENTER.x, VAULT_BASE_CENTER.z, 6142)
+  ownedGeos.push(crater.geo)
+  const craterMesh = new T.Mesh(crater.geo, craterSoil)
+  craterMesh.castShadow = false
+  craterMesh.receiveShadow = true
+  ruinsRoot.add(craterMesh)
+  // Exact walkable Rapier trimesh collider for the sculpted crater bowl!
+  addCollider(ruinsColliders, R.ColliderDesc.trimesh(crater.vertices, crater.indices), false)
+
+  const ruinsStatic = group(ruinsRoot)
+  const addRubbleBlock = (
+    c: Paint,
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    rx = 0,
+    ry = 0,
+    rz = 0,
+    withCollider = true,
+  ) => {
+    const m = box(ruinsStatic, c, x, y, z, w, h, d, 0.04)
+    m.rotation.set(rx, ry, rz)
+    if (withCollider) {
+      const q = new T.Quaternion().setFromEuler(new T.Euler(rx, ry, rz))
+      addCollider(
+        ruinsColliders,
+        R.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
+          .setTranslation(x, y, z)
+          .setRotation(q),
+        false,
+      )
+    }
+    return m
+  }
+
+  // Glowing molten crater slag fissures & cooling embers deep in the blast epicenter!
+  const ruinGlowMats: T.MeshBasicMaterial[] = []
+  const fissureSpecs: readonly [number, number, number, number, number, number][] = [
+    [0, -2.28, -10.0, 4.4, 0.08, 0.55],
+    [-1.4, -2.24, -11.2, 3.6, 0.08, 0.42],
+    [1.8, -2.22, -8.8, 3.2, 0.08, 0.38],
+    [-0.5, -2.25, -8.4, 2.8, 0.08, 0.35],
+    [2.6, -2.05, -12.0, 2.4, 0.08, 0.32],
+  ]
+  for (let i = 0; i < fissureSpecs.length; i++) {
+    const [fx, fy, fz, fw, fh, fd] = fissureSpecs[i]
+    const gm = lit(i % 2 === 0 ? 0xff6218 : 0xff9228, 2.2)
+    ruinGlowMats.push(gm)
+    ownedMats.push(gm)
+    const m = box(ruinsRoot, gm, fx, fy, fz, fw, fh, fd)
+    m.rotation.y = i * 0.95 + 0.3
+    m.castShadow = false
+  }
+
+  // Collapsed huge concrete roof/wall slabs resting tilted into the crater slopes!
+  addRubbleBlock(rubbleDark, -6.4, -0.55, -13.6, 5.2, 0.55, 4.4, 0.34, 0.25, -0.22, true)
+  addRubbleBlock(concrete, 7.6, -0.2, -7.2, 4.8, 0.52, 3.8, -0.28, -0.4, 0.26, true)
+  addRubbleBlock(darkConcrete, -1.8, 0.65, -21.8, 7.8, 0.65, 4.6, 0.24, 0.1, -0.14, true)
+  addRubbleBlock(rubbleDark, 5.8, 0.85, -23.5, 5.4, 0.6, 4.2, 0.18, -0.35, 0.22, true)
+  addRubbleBlock(concrete, -11.6, 0.42, -9.8, 4.2, 0.5, 3.4, -0.18, 0.48, -0.24, true) // Smashed Vault roof slab
+
+  // Jagged blasted perimeter wall stubs + exposed bent rebar spikes (zero intact walls!)
+  const stubSpecs: readonly [number, number, number, number, number, number][] = [
+    [-16.5, 0.55, 8.0, 8.2, 1.1, 0.65],
+    [-8.2, 0.35, 8.0, 3.8, 0.7, 0.65],
+    [9.4, 0.5, 8.0, 6.4, 1.0, 0.65],
+    [16.2, 0.35, 8.0, 3.2, 0.7, 0.65],
+    [-24.0, 0.65, -3.5, 0.65, 1.3, 9.2],
+    [-24.0, 0.75, -18.5, 0.65, 1.5, 10.4],
+    [24.0, 0.6, -4.5, 0.65, 1.2, 8.8],
+    [24.0, 0.75, -19.2, 0.65, 1.5, 10.6],
+    [-12.0, 0.85, -29.0, 14.5, 1.7, 0.7],
+    [11.5, 0.9, -29.0, 15.0, 1.8, 0.7],
+    [0.0, 0.34, 11.4, 4.6, 0.68, 0.68], // Blasted checkpoint wall stump!
+  ]
+  for (const [sx, sy, sz, sw, sh, sd] of stubSpecs) {
+    addRubbleBlock(rubbleDark, sx, sy, sz, sw, sh, sd, 0, 0, 0, true)
+    // Bristling jagged rebar rods protruding from every blasted wall stump
+    const rods = Math.max(3, Math.floor(Math.max(sw, sd) * 0.7))
+    for (let k = 0; k < rods; k++) {
+      const frac = (k + 0.5) / rods - 0.5
+      const rx = sw > sd ? sx + frac * sw * 0.85 : sx + (rng() - 0.5) * 0.25
+      const rz = sd > sw ? sz + frac * sd * 0.85 : sz + (rng() - 0.5) * 0.25
+      const rod = cylinder(ruinsStatic, rebarMat, rx, sy + sh * 0.5 + 0.35, rz, 0.024, 0.85 + rng() * 0.55, 6)
+      rod.rotation.set((rng() - 0.5) * 0.95, 0, (rng() - 0.5) * 0.95)
+    }
+  }
+
+  // Collapsed Watchtower Footings + Toppled Twisted Steel Lattice Girders!
+  for (const s of [-1, 1]) {
+    addRubbleBlock(darkConcrete, s * 22.4, 0.65, 6.8, 3.3, 1.3, 3.3, 0, 0.08 * s, 0, true)
+    addRubbleBlock(steel, s * 18.8, 0.45, 5.4, 6.2, 0.38, 0.42, 0.14, 0.42 * s, -0.18 * s, false)
+    addRubbleBlock(charredMat, s * 19.6, 0.38, 3.6, 2.8, 0.65, 2.6, 0.2, 0.5 * s, 0.18, true)
+  }
+
+  // Crushed blackened shipping container husks tilted into the sand
+  addRubbleBlock(charredMat, -18.2, 0.72, 2.2, 2.8, 1.45, 6.4, 0.12, 0.28, -0.32, true)
+  addRubbleBlock(charredMat, 14.8, 0.7, 3.4, 6.2, 1.4, 2.7, -0.22, -0.24, 0.18, true)
+
+  // Snapped radar dish half-buried in northern rubble pile
+  const brokenDish = box(ruinsStatic, matte(0x7c7870), -5.4, 1.2, -25.2, 3.5, 1.3, 0.18)
+  brokenDish.rotation.set(0.68, 0.42, -0.55)
+  addRubbleBlock(steel, 4.2, 0.9, -24.4, 4.8, 0.24, 0.24, 0.25, -0.6, 0.35, false)
+
+  // Shattered twisted I-beams & scattered concrete masonry boulders around the crater lip
+  const rRng = random(4409)
+  for (let i = 0; i < 42; i++) {
+    const a = (i / 42) * Math.PI * 2 + rRng() * 0.25
+    const dist = 12.5 + rRng() * 14.5
+    const bx = VAULT_BASE_CENTER.x + Math.cos(a) * dist
+    const bz = VAULT_BASE_CENTER.z + Math.sin(a) * dist
+    const bw = 0.6 + rRng() * 1.6
+    const bh = 0.35 + rRng() * 0.85
+    const bd = 0.55 + rRng() * 1.4
+    const by = dist < 17.5 ? 0.95 + rRng() * 0.5 : bh * 0.42
+    addRubbleBlock(
+      i % 4 === 0 ? charredMat : i % 2 === 0 ? rubbleDark : concrete,
+      bx,
+      by,
+      bz,
+      bw,
+      bh,
+      bd,
+      (rRng() - 0.5) * 0.7,
+      rRng() * 3.14,
+      (rRng() - 0.5) * 0.7,
+      i % 3 === 0,
+    )
+  }
+  bake(ruinsStatic)
+
+  // ============================================================================
+  // 4. DESTRUCTIBLES & TACTICAL NAV
+  // ============================================================================
+  const glassPanes: GlassPaneSpec[] = [
+    [-18.2, 2.0, -3.0, 2.6, 1.82, 0, 0, 0, 1, true],
+    [-15.4, 2.0, -3.0, 2.55, 1.82, 0, 0, 0, 1, true],
+    [-12.6, 2.0, -3.0, 2.55, 1.82, 0, 0, 0, 1, true],
+    [-9.8, 2.0, -3.0, 2.55, 1.82, 0, 0, 0, 1, true],
+    [-7.0, 2.0, -3.0, 2.55, 1.82, 0, 0, 0, 1, true],
+    [-4.5, 2.0, -9.8, 2.5, 1.82, Math.PI / 2, 1, 0, 0, true],
+    [-4.5, 2.0, -7.1, 2.5, 1.82, Math.PI / 2, 1, 0, 0, true],
+    [-4.5, 2.0, -4.45, 2.4, 1.82, Math.PI / 2, 1, 0, 0, true],
+    [-9.0, 5.42, -18.2, 2.95, 1.78, 0, 0, 0, 1, true],
+    [-5.8, 5.42, -18.2, 2.95, 1.78, 0, 0, 0, 1, true],
+    [-2.6, 5.42, -18.2, 2.95, 1.78, 0, 0, 0, 1, true],
+    [0.6, 5.42, -18.2, 2.95, 1.78, 0, 0, 0, 1, true],
+    [3.8, 5.42, -18.2, 2.95, 1.78, 0, 0, 0, 1, true],
+    [7.0, 5.42, -18.2, 2.95, 1.78, 0, 0, 0, 1, true],
+  ]
+
+  const lamps: [number, number, number, number][] = []
+  for (const fx of [-22.5, 22.5]) {
+    for (let i = 0; i < 3; i++) {
+      lamps.push([fx - 0.62 + i * 0.62, 9.1, 8.5, 0.3])
+    }
+  }
+
+  const beacons: [number, number, number][] = [
+    [-4.85, 5.05, 8.0],
+    [4.85, 5.05, 8.0],
+    [-12.25, 3.82, -3.0],
+    [-10.6, 7.28, -18.2],
+    [8.6, 7.28, -18.2],
+  ]
+
+  const destructibleLayout: DestructibleLayout = {
+    barriers: VAULT_BARRIERS,
+    glassPanes,
+    lamps,
+    beacons,
+  }
+  const destructibles = new DestructibleEnvironment(scene, world, destructibleLayout)
+
+  VAULT_BARRIERS.forEach(([bx, bz, rot], barrierId) => {
+    navObstacles.push({
+      x: bx,
+      z: bz,
+      halfW: 1.78,
+      halfD: 0.36,
+      yaw: rot,
+      height: 1.12,
+      barrierId,
+    })
+  })
+
+  const navConfig: NavMapConfig = {
+    minX: -36,
+    maxX: 36,
+    minZ: -34,
+    maxZ: 34,
+    cellSize: 1.0,
+    obstacles: navObstacles,
+    elevationFn: vaultElevation,
+    extraBlockedFn: (wx, wz) => {
+      if (wx < -23.3 && wz < -10.2 && wz > -28.8) return true
+      if (wx > 22.5 && wz < -0.5 && wz > -28.8) return true
+      if (wx > 17.5 && wx < 19.7 && wz > -18.0 && wz < -8.0) return true
+      return false
+    },
+    maxRayDist: 66,
+    maxExpansions: 1150,
+  }
+  const nav = new TacticalNav(navConfig)
+
+  // Live animated & cratered state
+  let exfilActive = false
+  let vipEvacActive = false
+  let vipEvacPadIdx = 0
+  let mfState: MainframeVisualState = 'idle'
+  let mfProgressBucket = -1
+  let baseCratered = false
+
+  const syncPadLights = () => {
+    const swVip = vipEvacActive && vipEvacPadIdx === 0
+    const seVip = vipEvacActive && vipEvacPadIdx === 1
+
+    const showSw = exfilActive || swVip
+    const swCol = exfilActive ? 0x3cf296 : swVip ? 0xff5a28 : 0x284038
+    exfilBeam.visible = showSw
+    exfilBeamMat.color.setHex(swCol)
+    exfilRingMat.color.setHex(exfilActive ? 0x3cf296 : swVip ? 0xff5a28 : 0x3cf296)
+    exfilRingMat.opacity = showSw ? 0.72 : 0.14
+    for (const lm of exfilCornerLights) {
+      lm.color.setHex(swCol).multiplyScalar(showSw ? 2.6 : 0.9)
+    }
+
+    altBeam.visible = seVip
+    altRingMat.opacity = seVip ? 0.72 : 0.14
+    for (const lm of altCornerLights) {
+      lm.color.setHex(seVip ? 0xff5a28 : 0x3a2822).multiplyScalar(seVip ? 2.6 : 0.9)
+    }
+  }
+
+  const setAlarmVisual = (active: boolean) => {
+    destructibles.setAlarmMode(active)
+  }
+
+  const setMainframeState = (state: MainframeVisualState, progress: number) => {
+    const bucket = Math.round(Math.max(0, Math.min(1, progress)) * 20)
+    if (state === mfState && bucket === mfProgressBucket) return
+    mfState = state
+    mfProgressBucket = bucket
+    const prevTex = mfTex
+    mfTex = buildBlueprintScreenTexture(state, progress)
+    mfScreenMat.map = mfTex
+    mfScreenMat.needsUpdate = true
+    prevTex.dispose()
+    const accent =
+      state === 'complete'
+        ? 0x3cf296
+        : state === 'uploading'
+          ? 0xffd25a
+          : state === 'paused'
+            ? 0xff4e38
+            : 0x58e8ff
+    mfRingMat.color.setHex(accent)
+    mfBeaconMat.color.setHex(accent).multiplyScalar(2.4)
+    holoGroup.visible = state !== 'complete' && !baseCratered
+  }
+
+  const setExfilActive = (active: boolean) => {
+    exfilActive = active
+    syncPadLights()
+  }
+
+  const setVipEvacVisual = (active: boolean, evacIdx = 0) => {
+    if (vipEvacActive === active && vipEvacPadIdx === evacIdx) return
+    vipEvacActive = active
+    vipEvacPadIdx = evacIdx
+    syncPadLights()
+  }
+
+  /** Obliterate the entire intact Ironspire Base into the sculpted smoking crater & shattered ruins! */
+  const craterBase = () => {
+    if (baseCratered) return
+    baseCratered = true
+    intactRoot.visible = false
+    holoGroup.visible = false
+    for (const c of intactColliders) {
+      c.setCollisionGroups(0)
+      c.setSolverGroups(0)
+      c.setEnabled(false)
+    }
+    // Demolish all destructibles inside the base so zero intact barriers/glass/lamps float in midair!
+    destructibles.root.visible = false
+    for (const seg of destructibles.barriers) {
+      seg.collider.setCollisionGroups(0)
+      seg.collider.setSolverGroups(0)
+      seg.collider.setEnabled(false)
+    }
+    for (const pane of destructibles.glassPanes) {
+      pane.collider.setCollisionGroups(0)
+      pane.collider.setSolverGroups(0)
+      pane.collider.setEnabled(false)
+    }
+    for (const fix of destructibles.fixtures) {
+      fix.collider.setCollisionGroups(0)
+      fix.collider.setSolverGroups(0)
+      fix.collider.setEnabled(false)
+    }
+    ruinsRoot.visible = true
+    for (const c of ruinsColliders) {
+      c.setCollisionGroups(DEFAULT_GROUPS)
+      c.setSolverGroups(DEFAULT_GROUPS)
+      c.setEnabled(true)
+    }
+    world.propagateModifiedBodyPositionsToColliders()
+    onCraterGround?.(true, VAULT_BASE_CENTER.x, VAULT_BASE_CENTER.z, 14.5)
+  }
+
+  /** Cleanly restore the pristine intact Ironspire Base on restart with zero leaks! */
+  const restoreBase = () => {
+    baseCratered = false
+    ruinsRoot.visible = false
+    for (const c of ruinsColliders) {
+      c.setCollisionGroups(0)
+      c.setSolverGroups(0)
+      c.setEnabled(false)
+    }
+    intactRoot.visible = true
+    holoGroup.visible = mfState !== 'complete'
+    for (const c of intactColliders) {
+      c.setCollisionGroups(DEFAULT_GROUPS)
+      c.setSolverGroups(DEFAULT_GROUPS)
+      c.setEnabled(true)
+    }
+    destructibles.root.visible = true
+    destructibles.reset()
+    world.propagateModifiedBodyPositionsToColliders()
+    onCraterGround?.(false)
+  }
+
+  const surfaceAt = (pos: Vec, normal?: Vec, dynamicBody = false): SurfaceType => {
+    if (dynamicBody) return 'metal'
+    if (baseCratered) {
+      const d = Math.hypot(pos.x - VAULT_BASE_CENTER.x, pos.z - VAULT_BASE_CENTER.z)
+      if (d < 20) return pos.y > 0.25 ? 'concrete' : 'sand'
+    }
+    if (pos.y < 0.14 && (!normal || normal.y > 0.7)) {
+      if (!baseCratered && pos.x >= -20.2 && pos.x <= 19.6 && pos.z >= -18.2 && pos.z <= -2.8)
+        return 'concrete'
+      if (Math.abs(pos.x) <= 6.2 && pos.z >= -3.0 && pos.z <= 45.2) return 'concrete'
+      if (
+        Math.hypot(pos.x - VAULT_EXFIL_POS.x, pos.z - VAULT_EXFIL_POS.z) <= 4.6 ||
+        Math.hypot(pos.x - VAULT_ALT_EXFIL_POS.x, pos.z - VAULT_ALT_EXFIL_POS.z) <= 4.6
+      ) {
+        return 'concrete'
+      }
+      return 'sand'
+    }
+    if (pos.z >= 31 && pos.z <= 58 && Math.abs(pos.x) <= 9.5) return 'concrete'
+    if (
+      !baseCratered &&
+      ((pos.x > -19.2 && pos.x < -15.8 && pos.z > -0.9 && pos.z < 6.5) ||
+        (pos.x > 10.5 && pos.x < 17.9 && pos.z > 2.1 && pos.z < 5.5) ||
+        (pos.x >= 19.6 && pos.x <= 23.0 && pos.z >= -18.0 && pos.z <= -0.4) ||
+        (pos.x >= -23.7 && pos.x <= -20.2 && pos.z >= -18.0 && pos.z <= -10.2))
+    ) {
+      return 'metal'
+    }
+    return 'concrete'
+  }
+
+  const groundSurfaceAt = (pos: Vec): SurfaceType => {
+    if (baseCratered && Math.hypot(pos.x - VAULT_BASE_CENTER.x, pos.z - VAULT_BASE_CENTER.z) < 22) {
+      return 'sand'
+    }
+    if (pos.z >= 31 && pos.z <= 57 && Math.abs(pos.x) <= 9.5) return 'concrete'
+    if (pos.z > 44) return 'sand'
+    const footY = pos.y - 0.99
+    if (footY > 0.25) return 'concrete'
+    if (Math.abs(pos.x) <= 6.2 && pos.z >= -3.0 && pos.z <= 32.0) return 'concrete'
+    if (
+      Math.hypot(pos.x - VAULT_EXFIL_POS.x, pos.z - VAULT_EXFIL_POS.z) <= 4.6 ||
+      Math.hypot(pos.x - VAULT_ALT_EXFIL_POS.x, pos.z - VAULT_ALT_EXFIL_POS.z) <= 4.6
+    ) {
+      return 'concrete'
+    }
+    return 'sand'
+  }
+
+  const animate = (time: number) => {
+    returnConsole.animate(time)
+    if (!baseCratered) {
+      destructibles.animateBeacons(time)
+      // Rotate rooftop radar dishes
+      for (let i = 0; i < radarDishes.length; i++) {
+        radarDishes[i].rotation.y = time * (0.65 + i * 0.25) + i * 1.4
+      }
+      // Rotate & bob glowing holographic Secret Blueprint schematic!
+      if (holoGroup.visible) {
+        holoGroup.position.y = 2.55 + Math.sin(time * 2.4) * 0.14
+        holoCore.rotation.y = time * 1.25
+        holoCore.rotation.x = time * 0.65
+        holoRing1.rotation.z = time * 1.6
+        holoRing1.rotation.x = Math.PI * 0.35 + Math.sin(time * 1.1) * 0.25
+        holoRing2.rotation.y = -time * 1.9
+      }
+      const mfSpeed = mfState === 'uploading' ? 8.0 : mfState === 'paused' ? 11.0 : 2.8
+      const mfPulse = 1.6 + 1.1 * Math.sin(time * mfSpeed)
+      const mfCol =
+        mfState === 'complete'
+          ? 0x3cf296
+          : mfState === 'uploading'
+            ? 0xffd25a
+            : mfState === 'paused'
+              ? 0xff4e38
+              : 0x58e8ff
+      mfBeaconMat.color.setHex(mfCol).multiplyScalar(mfPulse)
+      mfRingMat.opacity = 0.28 + 0.25 * Math.sin(time * mfSpeed)
+    } else {
+      // Flickering cooling molten slag fissures inside the blasted crater pit!
+      for (let i = 0; i < ruinGlowMats.length; i++) {
+        const flick = 1.25 + 0.75 * Math.sin(time * (3.2 + i * 0.9) + i * 1.7)
+        ruinGlowMats[i].color.setHex(i % 2 === 0 ? 0xff5a16 : 0xff8c24).multiplyScalar(flick)
+      }
+    }
+
+    if (exfilActive || (vipEvacActive && vipEvacPadIdx === 0)) {
+      const col = exfilActive ? 0x3cf296 : 0xff5a28
+      const speed = exfilActive ? 4.2 : 7.8
+      exfilBeamMat.opacity = 0.26 + 0.14 * Math.sin(time * (speed + 1.4))
+      exfilRingMat.opacity = 0.55 + 0.35 * Math.sin(time * speed)
+      for (let i = 0; i < exfilCornerLights.length; i++) {
+        exfilCornerLights[i].color
+          .setHex(col)
+          .multiplyScalar(1.8 + 1.4 * Math.sin(time * (speed + 1.8) + i * 1.57))
+      }
+    }
+    if (vipEvacActive && vipEvacPadIdx === 1) {
+      const speed = 7.8
+      altBeamMat.opacity = 0.26 + 0.14 * Math.sin(time * (speed + 1.4))
+      altRingMat.opacity = 0.55 + 0.35 * Math.sin(time * speed)
+      for (let i = 0; i < altCornerLights.length; i++) {
+        altCornerLights[i].color
+          .setHex(0xff5a28)
+          .multiplyScalar(1.8 + 1.4 * Math.sin(time * (speed + 1.8) + i * 1.57))
+      }
+    }
+  }
+
+  const dispose = () => {
+    onCraterGround?.(false)
+    for (const c of permanentColliders) world.removeCollider(c, true)
+    for (const c of intactColliders) world.removeCollider(c, true)
+    for (const c of ruinsColliders) world.removeCollider(c, true)
+    permanentColliders.length = intactColliders.length = ruinsColliders.length = 0
+    returnConsole.dispose()
+    destructibles.dispose()
+    mfTex.dispose()
+    mfScreenMat.dispose()
+    mfBeaconMat.dispose()
+    mfRingMat.dispose()
+    exfilRingMat.dispose()
+    exfilBeamMat.dispose()
+    altRingMat.dispose()
+    altBeamMat.dispose()
+    for (const lm of exfilCornerLights) lm.dispose()
+    for (const lm of altCornerLights) lm.dispose()
+    for (const g of ownedGeos) g.dispose()
+    for (const m of ownedMats) m.dispose()
+    disposeSectorObject(scene, root)
+  }
+
+  return {
+    id: 'airstrike',
+    title: 'Ironspire Vault',
+    locationHtml: 'LEVEL TEST <b>/</b> IRONSPIRE VAULT',
+    missionKind: 'blueprint',
+    contractTitle: 'CONTRACT // IRONSPIRE',
+    hvtName: 'Dr. Vance',
+    hvtTitle: 'Chief Architect',
+    root,
+    spawn: VAULT_SPAWN_POS.clone(),
+    spawnYaw: 0,
+    boundsRadius: 68,
+    navBoundsLimit: 34.5,
+    flankBoundsLimit: 32.5,
+    destructibles,
+    nav,
+    cover: VAULT_COVER,
+    crateCoverIds: [4, 5, 6],
+    barrierCount: VAULT_BARRIERS.length,
+    propsSpec: VAULT_PROPS,
+    botSpawns: VAULT_INITIAL_BOTS,
+    qrfSpawns: VAULT_QRF_BOTS,
+    terminals: [
+      {
+        id: 'mainframe',
+        pos: VAULT_BLUEPRINT_POS.clone(),
+        radius: 3.2,
+        label: 'JACK IN · STEAL SECRET BLUEPRINT (+BONUS)',
+      },
+      {
+        id: 'return',
+        pos: VAULT_RETURN_POS.clone(),
+        radius: 3.4,
+        label: 'SECTOR DISPATCH · SWITCH LEVEL OR SANDBOX',
+      },
+    ],
+    exfilPos: VAULT_EXFIL_POS.clone(),
+    vipLayout: VAULT_VIP_LAYOUT,
+    infiltrateBounds: { minX: -24.2, maxX: 24.2, minZ: -29.2, maxZ: 8.5 },
+    airstrikeZone: { center: VAULT_BASE_CENTER.clone(), radius: 28.0 },
+    ruinSmokePoints: VAULT_RUIN_SMOKE_POINTS,
+    surfaceAt,
+    groundSurfaceAt,
+    animate,
+    setAlarmVisual,
+    setMainframeState,
+    setExfilActive,
+    setVipEvacVisual,
+    craterBase,
+    restoreBase,
+    isBaseCratered: () => baseCratered,
+    dispose,
+  }
+}

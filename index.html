@@ -72,6 +72,12 @@
           d="M7 11a3 3 0 0 1 6 0v4h1V9a3 3 0 0 1 6 0v6h1v-5a3 3 0 0 1 6 0v6h1v-3a2.5 2.5 0 0 1 5 0v9c0 5-4 10-10 10H14c-5 0-9-4-9-9v-9a2 2 0 0 1 2-3z"
         />
       </symbol>
+      <symbol id="airstrike" viewBox="0 0 36 36">
+        <path
+          fill-rule="evenodd"
+          d="M18 2l3.5 9.5L33 17v3.2L21.5 18l-1 8.5 4.2 3.2V32L18 30.2 11.3 32v-2.3l4.2-3.2-1-8.5L3 20.2V17l11.5-5.5L18 2zm0 8.5a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z"
+        />
+      </symbol>
       <symbol id="dash" viewBox="0 0 38 32">
         <path d="M10 4h7l8 12-14 12H3l15-12zm12 0h7l8 12-14 12h-8l15-12z" />
       </symbol>
@@ -103,11 +109,11 @@
         <div id="location">SANDBOX <b>/</b> DUSTFALL RANGE</div>
         <div id="missionTracker" hidden>
           <div class="mHeader">
-            <span class="mTitle">CONTRACT // BLACKGLASS</span>
+            <span id="mTitle" class="mTitle">CONTRACT // BLACKGLASS</span>
             <span id="alertBadge" class="stealth">STEALTH</span>
           </div>
           <ul class="mObjectives">
-            <li id="objInfiltrate"><i></i><span>Breach Blackglass Compound</span></li>
+            <li id="objInfiltrate"><i></i><span id="objInfiltrateText">Breach Blackglass Compound</span></li>
             <li id="objUpload">
               <i></i>
               <div class="objBody">
@@ -130,12 +136,13 @@
             </li>
             <li id="objExfil" hidden><i></i><span>Reach Extraction Helipad</span></li>
           </ul>
+          <div id="objAirstrikeHint" hidden>OPT: <kbd>6</kbd> CALL AIR STRIKE TO CRATER BASE</div>
         </div>
         <div id="compass"><div id="ticks"></div></div>
         <div id="stats">
           <svg><use href="#skull" /></svg><span id="kills">00</span> <i></i><span id="fps">— FPS</span><i></i>
-          <button id="modeToggle" aria-label="Switch between Sandbox and Level Test">
-            <kbd>M</kbd><span id="modeLabel">LEVEL TEST</span>
+          <button id="modeToggle" aria-label="Open Sector and Level Select Menu">
+            <kbd>M</kbd><span id="modeLabel">SECTORS</span>
           </button>
           <i></i>
           <button id="combatToggle" class="passive" aria-label="Toggle live soldier combat">
@@ -147,13 +154,32 @@
         <div id="markers"></div>
         <div id="waypoints">
           <div id="wpMainframe" class="waypoint wp-mainframe" hidden>
-            <b></b><span>MAINFRAME</span><em id="wpMainframeDist">0m</em>
+            <b></b><span id="wpMainframeLabel">MAINFRAME</span><em id="wpMainframeDist">0m</em>
           </div>
           <div id="wpHvt" class="waypoint wp-hvt" hidden>
             <b></b><span id="wpHvtLabel">HVT · DIRECTOR</span><em id="wpHvtDist">0m</em>
           </div>
           <div id="wpExfil" class="waypoint wp-exfil" hidden>
             <b></b><span>EXTRACTION</span><em id="wpExfilDist">0m</em>
+          </div>
+        </div>
+        <div id="designatorHud" hidden>
+          <div class="desCorner tl"></div>
+          <div class="desCorner tr"></div>
+          <div class="desCorner bl"></div>
+          <div class="desCorner br"></div>
+          <div class="desTopBar">
+            <span>LD-9 VALKYRIE // LASER TARGET DESIGNATOR</span>
+            <span id="desFlight">VALKYRIE-1 ON STATION</span>
+          </div>
+          <div class="desCross">
+            <i class="hL"></i><i class="hR"></i><i class="vT"></i><i class="vB"></i>
+            <div class="desRing"></div>
+          </div>
+          <div class="desBottomBar">
+            <div><span>RANGE</span><strong id="desRange">0.0m</strong></div>
+            <div id="desStatus" class="desStatus">READY · PAINT TARGET &amp; LMB</div>
+            <div><span>GRID</span><strong id="desGrid">000 / 000</strong></div>
           </div>
         </div>
         <div id="hitArcs" aria-hidden="true"></div>
@@ -175,12 +201,16 @@
               <div><span>RATING</span><strong id="debriefRating">GHOST</strong></div>
               <div><span>TIME</span><strong id="debriefTime">00:00</strong></div>
               <div><span>ELIMINATIONS</span><strong id="debriefKills">00</strong></div>
-              <div><span>BIO ARCHIVE</span><strong id="debriefArchive" class="ok">WIPED</strong></div>
+              <div>
+                <span id="debriefArchiveLabel">BIO ARCHIVE</span
+                ><strong id="debriefArchive" class="ok">WIPED</strong>
+              </div>
             </div>
             <div class="debriefActions">
               <button id="debriefReplay">Replay <kbd>R</kbd></button>
               <button id="debriefRoam">Free Roam</button>
-              <button id="debriefSandbox">Sandbox <kbd>M</kbd></button>
+              <button id="debriefSectors">Sectors <kbd>M</kbd></button>
+              <button id="debriefSandbox">Sandbox</button>
             </div>
           </div>
         </div>
@@ -231,10 +261,10 @@
           </div>
         </div>
         <div id="help">
-          <div>Level test / Sandbox <kbd>M</kbd></div>
+          <div>Level / Sector select <kbd>M</kbd></div>
           <div>Combat on / off <kbd>H</kbd></div>
           <div>Bullet time <kbd>E</kbd></div>
-          <div>Weapons / stack <kbd>1–5</kbd></div>
+          <div>Weapons / Air Strike <kbd>1–6</kbd></div>
           <div>Switch view <kbd>V</kbd></div>
           <div>Interact / Grab <kbd>F</kbd></div>
           <div>Dash <kbd>Q</kbd></div>
@@ -298,7 +328,8 @@
                 >Active sector
                 <select id="sectorMode">
                   <option value="sandbox" selected>Dustfall Range — Sandbox</option>
-                  <option value="mission">Blackglass Compound — Level Test</option>
+                  <option value="mission">Blackglass Compound — Sabotage &amp; HVT</option>
+                  <option value="airstrike">Ironspire Vault — Blueprint &amp; Air Strike</option>
                 </select></label
               >
               <label id="squadRow"
@@ -354,9 +385,9 @@
                 <dt>H</dt>
                 <dd>Toggle soldiers engaging on / off</dd>
                 <dt>M</dt>
-                <dd>Switch Sandbox / Blackglass Level Test</dd>
-                <dt>1–5 · Wheel</dt>
-                <dd>Weapon groups (tap key to cycle stack)</dd>
+                <dd>Open Sector / Level Select Menu</dd>
+                <dt>1–6 · Wheel</dt>
+                <dd>Weapon groups &amp; Air Strike [6]</dd>
                 <dt>Left / Right mouse</dt>
                 <dd>Fire or strike / ADS or alt</dd>
                 <dt>Q</dt>
@@ -368,6 +399,22 @@
               </dl>
             </div>
           </div>
+        </div>
+      </section>
+      <section id="levelMenu" hidden>
+        <div class="panel levelPanel">
+          <header>
+            <div class="levelHead">
+              <div class="brand"><i></i>Super<span>Soldier</span></div>
+              <span class="levelSub">SECTOR &amp; LEVEL SELECT</span>
+            </div>
+            <button id="levelClose">Resume <kbd>M</kbd></button>
+          </header>
+          <p class="levelIntro">
+            Choose a live sandbox or mission test sector. All Super Soldier tuning sliders, classes, and
+            weapons — including the <b>[6] LD-9 Valkyrie Air Strike Designator</b> — carry across every level.
+          </p>
+          <div id="levelGrid" class="levelGrid"></div>
         </div>
       </section>
       <div id="loading">

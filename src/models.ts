@@ -1100,3 +1100,182 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
     },
   }
 }
+
+// Slot 6: LD-9 VALKYRIE Tactical Laser Target Designator (SOFLAM binocular rangefinder & CAS strike uplink)
+export function airstrikeDesignator() {
+  const p = new T.Group()
+  const olive = polymer(0x464e3e, 0.54, 0.14)
+  const gunBody = group(p, 0, -0.04, 0)
+
+  // Ruggedized twin-housing tactical SOFLAM body with shock-absorbing ribbed rubber side bumpers
+  box(gunBody, olive, 0, 0, 0, 0.245, 0.125, 0.28, 0.018)
+  box(gunBody, dark, 0, 0.018, -0.02, 0.215, 0.095, 0.295, 0.014)
+  for (const s of [-1, 1]) {
+    box(gunBody, black, s * 0.128, 0, 0.01, 0.036, 0.132, 0.24, 0.01)
+    for (let i = 0; i < 4; i++) {
+      box(gunBody, dark, s * 0.148, -0.04 + i * 0.026, 0.01, 0.008, 0.014, 0.19, 0.002)
+    }
+    // Dual tactical side grips
+    box(gunBody, black, s * 0.118, -0.105, 0.06, 0.052, 0.125, 0.078, 0.012).rotation.z = s * -0.12
+  }
+
+  // Front armored twin optical objective shrouds (main emerald target acquisition optic + crimson laser emitter!)
+  tube(gunBody, steel, -0.17, 0.048, 0.085, -0.056, 0.004)
+  tube(gunBody, black, -0.195, 0.04, 0.022, -0.056, 0.004)
+  cylinder(gunBody, glass(0x2cf2a2, 0.28, 0.05, 2.2), -0.056, 0.004, -0.184, 0.036, 0.008, 16).rotation.x =
+    Math.PI / 2
+
+  tube(gunBody, steel, -0.17, 0.036, 0.085, 0.064, 0.008)
+  tube(gunBody, black, -0.195, 0.028, 0.022, 0.064, 0.008)
+  cylinder(gunBody, lit(0xff2c1a, 2.5), 0.064, 0.008, -0.184, 0.016, 0.008, 14).rotation.x = Math.PI / 2
+
+  // Top carry bridge, GPS dome, guarded red strike-designation switch & folding VHF comms whip antenna
+  box(gunBody, steel, 0, 0.078, 0.01, 0.18, 0.022, 0.18, 0.005)
+  cylinder(gunBody, dark, -0.05, 0.098, -0.02, 0.032, 0.024, 14)
+  // Guarded crimson FIRE switch on upper right deck
+  box(gunBody, amber, 0.052, 0.096, 0.038, 0.038, 0.022, 0.046, 0.004)
+  box(gunBody, lit(0xff3422, 2.4), 0.052, 0.104, 0.038, 0.024, 0.014, 0.028, 0.003)
+  // Folding VHF telemetry antenna mast
+  cylinder(gunBody, chrome, 0.11, 0.11, -0.08, 0.012, 0.045, 10)
+  cylinder(gunBody, black, 0.11, 0.24, -0.08, 0.0045, 0.24, 8)
+  cylinder(gunBody, amber, 0.11, 0.36, -0.08, 0.007, 0.016, 8)
+
+  // Rear rubber binocular eye-cup shrouds
+  for (const s of [-1, 1]) {
+    tube(gunBody, black, 0.165, 0.032, 0.05, s * 0.046, 0.018)
+  }
+
+  // Angled rear tactical OLED screen housing
+  const screenHood = group(gunBody, 0, -0.026, 0.148)
+  screenHood.rotation.x = -0.34
+  box(screenHood, black, 0, 0, 0, 0.155, 0.082, 0.022, 0.005)
+  const screenTex = texture(256, 128, (c) => {
+    c.fillStyle = '#07131a'
+    c.fillRect(0, 0, 256, 128)
+    c.strokeStyle = '#ff5436'
+    c.lineWidth = 4
+    c.strokeRect(6, 6, 244, 116)
+    c.fillStyle = '#ff5436'
+    c.fillRect(6, 6, 244, 24)
+    c.fillStyle = '#091118'
+    c.font = '900 16px "Barlow Condensed", sans-serif'
+    c.fillText('LD-9 VALKYRIE // CAS UPLINK', 14, 23)
+    c.strokeStyle = '#ff8a48'
+    c.lineWidth = 2
+    c.beginPath()
+    c.arc(128, 74, 24, 0, Math.PI * 2)
+    c.stroke()
+    c.beginPath()
+    c.moveTo(92, 74)
+    c.lineTo(164, 74)
+    c.moveTo(128, 42)
+    c.lineTo(128, 106)
+    c.stroke()
+    c.fillStyle = '#7ef8c2'
+    c.font = '800 15px "Barlow Condensed", sans-serif'
+    c.fillText('VALKYRIE-1 READY', 14, 112)
+    c.fillStyle = '#ffd25a'
+    c.fillText('LASER ARM', 176, 112)
+  })
+  const screenMat = new T.MeshBasicMaterial({ map: screenTex, toneMapped: false })
+  decal(screenHood, screenMat, 0, 0, 0.013, 0.138, 0.068)
+  label(gunBody, 'LD-9', '#ff7b5c', -0.072, 0.066, 0.144, 0.048, 0.016)
+  bake(gunBody)
+
+  const statusLedMat = new T.MeshBasicMaterial({
+    color: new T.Color(0x4effa6).multiplyScalar(2.2),
+    toneMapped: false,
+  })
+  const statusLed = mesh(p, new T.BoxGeometry(0.022, 0.011, 0.01), statusLedMat, 0.088, 0.022, 0.144)
+  statusLed.castShadow = statusLed.receiveShadow = false
+
+  const laserEmitGlow = glow(p, 0xff2818, 0.064, -0.032, -0.205, 0.12)
+
+  return { p, screenMat, statusLedMat, laserEmitGlow }
+}
+
+/** Procedural low-observable twin-tail stealth strike fighter (Valkyrie CAS jet) */
+export function valkyrieJet() {
+  const root = new T.Group()
+  const stealthHull = polymer(0x27303a, 0.44, 0.34)
+  const stealthDark = polymer(0x161c24, 0.5, 0.24)
+  const canopyMat = glass(0x3a647c, 0.85, 0.04, 2.2)
+
+  // Nose & sleek stealth fuselage (pointing along -Z forward)
+  const nose = cylinder(root, stealthDark, 0, 0, -5.8, 0.08, 3.4, 8, 0.68)
+  nose.rotation.x = Math.PI / 2
+  box(root, stealthHull, 0, 0.02, -0.6, 2.0, 0.95, 7.6, 0.14)
+  // Bubble canopy
+  box(root, canopyMat, 0, 0.64, -2.5, 0.98, 0.56, 2.5, 0.22)
+  // Swept delta wings (left & right)
+  for (const s of [-1, 1]) {
+    const inner = box(root, stealthHull, s * 2.5, -0.04, -0.1, 3.6, 0.22, 3.9, 0.04)
+    inner.rotation.y = s * -0.42
+    const outer = box(root, stealthDark, s * 5.2, -0.08, 1.25, 3.2, 0.14, 2.1, 0.03)
+    outer.rotation.y = s * -0.54
+    // Canted twin stealth tail fins
+    const fin = box(root, stealthHull, s * 1.18, 1.02, 2.7, 0.16, 1.9, 1.85, 0.03)
+    fin.rotation.z = s * -0.34
+    fin.rotation.y = s * -0.1
+    // Horizontal rear tailerons
+    const stab = box(root, stealthDark, s * 2.15, -0.06, 3.05, 1.9, 0.12, 1.25, 0.02)
+    stab.rotation.y = s * -0.36
+    // Twin vectoring exhaust nozzles
+    const noz = cylinder(root, steel, s * 0.56, -0.02, 3.4, 0.42, 0.85, 12, 0.34)
+    noz.rotation.x = Math.PI / 2
+    // Wingtip nav strobe
+    glow(root, s < 0 ? 0xff2820 : 0x38ff80, s * 6.5, -0.08, 1.9, 1.6)
+  }
+  bake(root)
+
+  // Glowing HDR dual afterburner thruster plumes + additive halos (animated dynamically during flyover!)
+  const afterburnerGroup = new T.Group()
+  const plumeMat = new T.MeshBasicMaterial({
+    color: new T.Color(0x6ad8ff).multiplyScalar(3.2),
+    transparent: true,
+    opacity: 0.9,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const outerPlumeMat = new T.MeshBasicMaterial({
+    color: new T.Color(0xff8424).multiplyScalar(2.4),
+    transparent: true,
+    opacity: 0.72,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  for (const s of [-1, 1]) {
+    const coreCone = new T.Mesh(new T.ConeGeometry(0.32, 3.8, 10, 1, true), plumeMat)
+    coreCone.rotation.x = Math.PI / 2
+    coreCone.position.set(s * 0.56, -0.02, 5.7)
+    const outerCone = new T.Mesh(new T.ConeGeometry(0.48, 5.4, 10, 1, true), outerPlumeMat)
+    outerCone.rotation.x = Math.PI / 2
+    outerCone.position.set(s * 0.56, -0.02, 6.5)
+    afterburnerGroup.add(coreCone, outerCone)
+    glow(afterburnerGroup, 0xff8c28, s * 0.56, -0.02, 4.1, 3.2)
+    glow(afterburnerGroup, 0x7ce8ff, s * 0.56, -0.02, 3.9, 1.9)
+  }
+  root.add(afterburnerGroup)
+
+  return { root, afterburnerGroup }
+}
+
+/** Heavy finned GBU-31 / Bunker-Buster guided bomb model */
+export function jdamBomb() {
+  const root = new T.Group()
+  const oliveBomb = polymer(0x3a4332, 0.5, 0.25)
+  const yellowBand = polymer(0xf2ba24, 0.42, 0.12)
+  // Oriented with nose down (-Y) for ballistic drop alignment!
+  cylinder(root, oliveBomb, 0, 0, 0, 0.22, 1.45, 10)
+  cylinder(root, dark, 0, -0.95, 0, 0.22, 0.48, 10, 0.04)
+  cylinder(root, yellowBand, 0, -0.52, 0, 0.228, 0.14, 10)
+  // Cruciform JDAM guidance tail fins
+  box(root, dark, 0, 0.58, 0, 0.88, 0.42, 0.05)
+  box(root, dark, 0, 0.58, 0, 0.05, 0.42, 0.88)
+  bake(root)
+  glow(root, 0xff9228, 0, 0.88, 0, 1.45)
+  glow(root, 0xfff0a8, 0, 0.82, 0, 0.72)
+  return root
+}

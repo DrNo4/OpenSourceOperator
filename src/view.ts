@@ -8,6 +8,7 @@ import {
   phaser,
   pistol,
   lightsaber,
+  airstrikeDesignator,
   muzzleFlashSprite,
   spell,
   sword,
@@ -222,6 +223,7 @@ export class View {
   phaser = phaser()
   pistol = pistol()
   saber = lightsaber()
+  designator = airstrikeDesignator()
   magic = spell()
   katana = sword(true)
   breacher = breacherFist()
@@ -279,6 +281,7 @@ export class View {
       saber: this.saber.p.clone(true),
       katana: this.katana.clone(true),
       breacher: this.breacher.clone(true),
+      airstrike: this.designator.p.clone(true),
     }
 
     this.flashCarbine = muzzleFlashSprite(this.rifle.p, 0xffbe42, 0, -0.11, -0.85, 0.52)
@@ -296,6 +299,7 @@ export class View {
       this.phaser.p,
       this.pistol.p,
       this.saber.p,
+      this.designator.p,
       this.magic.p,
       this.katana,
       this.breacher,
@@ -340,6 +344,8 @@ export class View {
     this.thirdWeapons.saber.position.set(0, -0.33, 0.42)
     this.thirdWeapons.p42.rotation.y = Math.PI
     this.thirdWeapons.p42.position.set(-0.14, 0.23, 0.56)
+    this.thirdWeapons.airstrike.rotation.y = Math.PI
+    this.thirdWeapons.airstrike.position.set(-0.08, 0.34, 0.48)
 
     this.accent = parseInt(game.settings.tint.slice(1), 16)
     this.archetypeId = game.archetype.id
@@ -358,6 +364,7 @@ export class View {
       this.thirdWeapons.m90,
       this.thirdWeapons.x4,
       this.thirdWeapons.p42,
+      this.thirdWeapons.airstrike,
     )
     this.operator.arms[0].add(this.thirdWeapons.breacher, this.thirdWeapons.katana, this.thirdWeapons.saber)
   }
@@ -422,19 +429,21 @@ export class View {
     const ads = this.aim
     const moveBob = motion * (1 - ads * 0.88)
 
-    // Dynamic FOV: ADS zoom (deeper on K-50 & M-90), subtle sprint surge, dash warp & Bullet Time focus cinch
+    // Dynamic FOV: ADS zoom (deeper on K-50, M-90 & LD-9 Valkyrie optics), subtle sprint surge, dash warp & Bullet Time focus cinch
     const adsZoom =
-      wId === 'm90'
-        ? 32
-        : wId === 'k50'
-          ? 29
-          : wId === 'sg12'
-            ? 14
-            : wId === 'x4'
-              ? 18
-              : wId === 'p42'
-                ? 15
-                : 21
+      wId === 'airstrike'
+        ? 34
+        : wId === 'm90'
+          ? 32
+          : wId === 'k50'
+            ? 29
+            : wId === 'sg12'
+              ? 14
+              : wId === 'x4'
+                ? 18
+                : wId === 'p42'
+                  ? 15
+                  : 21
     const sprintFov = this.sprintPose * 3.8
     const targetFov = s.fov - ads * adsZoom + sprintFov + (g.dashTime > 0 ? 12 : 0) - g.bulletTimeBlend * 5.5
     g.camera.fov = damp(g.camera.fov, targetFov, 15, dt)
@@ -498,6 +507,8 @@ export class View {
     this.phaser.p.visible = wId === 'x4'
     this.pistol.p.visible = wId === 'p42'
     this.saber.p.visible = wId === 'saber'
+    // Hide handheld SOFLAM housing once raised all the way into full binocular optical HUD!
+    this.designator.p.visible = wId === 'airstrike' && ads < 0.72
     this.breacher.visible = wId === 'breacher'
     this.magic.p.visible = wId === 'arc'
     this.katana.visible = wId === 'katana'
@@ -858,6 +869,35 @@ export class View {
       )
     } else {
       g.fx.updateSaberLight(false, this._saberWorldPos, 0, 0)
+    }
+
+    // LD-9 Valkyrie Laser Target Designator (raises smoothly to eye for optical rangefinder binocular zoom!)
+    if (wId === 'airstrike') {
+      const sp = this.sprintPose * (1 - ads)
+      this.designator.p.position.set(
+        T.MathUtils.lerp(0.24 - sp * 0.06, 0.0, ads),
+        T.MathUtils.lerp(-0.22 - sp * 0.05, -0.02, ads),
+        T.MathUtils.lerp(-0.56 + kick * 0.04, -0.22, ads),
+      )
+      this.designator.p.rotation.set(
+        T.MathUtils.lerp(0.08 - sp * 0.22, 0.0, ads),
+        T.MathUtils.lerp(-0.18 + sp * 0.3, 0.0, ads),
+        T.MathUtils.lerp(-0.06 + sp * 0.16, 0.0, ads),
+      )
+      const locked = g.airstrike.preview.mode === 'base'
+      const danger = g.airstrike.preview.mode === 'danger'
+      const ledHex = g.airstrike.active
+        ? 0xff3422
+        : g.airstrike.cooldown > 0
+          ? 0xffa824
+          : danger
+            ? 0xff2618
+            : locked
+              ? 0x4effa6
+              : 0xff7830
+      const pulse = 1.4 + 0.9 * Math.sin(g.time * (g.airstrike.active || danger ? 14 : 5))
+      this.designator.statusLedMat.color.setHex(ledHex).multiplyScalar(pulse)
+      this.designator.laserEmitGlow.visible = g.airstrike.canCall && !g.held
     }
 
     // Titan Shock Fist (Juggernaut)

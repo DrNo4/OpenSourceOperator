@@ -5,6 +5,7 @@ import { Hud, el } from './hud'
 import { desert } from './desert'
 import { PostFX } from './postfx'
 import { Sandbox, step } from './sandbox'
+import { SECTOR_CATALOG, type SectorId } from './sector'
 import { TOTAL_KITS } from './weapons'
 import { View } from './view'
 
@@ -19,15 +20,22 @@ async function start() {
   renderer.autoClear = false
 
   const scene = new T.Scene()
-  const camera = new T.PerspectiveCamera(68, 1, 0.045, 210)
-  const { bakeSky, updateAtmosphere, setArenaProfile } = desert(scene)
-  const g = new Sandbox(scene, camera, (mode) => setArenaProfile(mode))
+  const camera = new T.PerspectiveCamera(68, 1, 0.045, 280)
+  const { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole } = desert(scene)
+  let openLevelMenuRef: (() => void) | undefined
+  const g = new Sandbox(
+    scene,
+    camera,
+    (mode) => setArenaProfile(mode),
+    (active, cx, cz, radius) => setCraterHole(active, cx, cz, radius),
+    () => openLevelMenuRef?.(),
+  )
   const view = new View(g)
   const post = new PostFX(renderer)
   bakeSky(renderer, view.scene)
 
   type LockSource = 'canvas' | 'resume' | 'escape' | 'key' | 'timer'
-  let state: 'ready' | 'running' | 'paused' = 'ready'
+  let state: 'ready' | 'running' | 'paused' | 'levels' = 'ready'
   let contextLost = false
   let locked = false
   let everLocked = false
@@ -100,7 +108,7 @@ async function start() {
     }
   }
   const startLoop = () => {
-    if (rafId || state === 'paused' || document.hidden || contextLost) return
+    if (rafId || state === 'paused' || state === 'levels' || document.hidden || contextLost) return
     last = performance.now()
     rafId = requestAnimationFrame(frame)
   }
@@ -120,11 +128,22 @@ async function start() {
     }
     view.resize()
     if (hud) hud.resize(w, h)
-    if (state === 'paused' && !contextLost) draw()
+    if ((state === 'paused' || state === 'levels') && !contextLost) draw()
   }
   addEventListener('resize', () => resize())
   resize()
-  hud = new Hud(g, () => resize())
+  let play!: (source: LockSource) => void
+  let openLevelMenu!: () => void
+  hud = new Hud(g, () => resize(), {
+    openLevelMenu: () => openLevelMenu(),
+    selectLevel: (id: SectorId, restart?: boolean) => {
+      if (id !== g.mode) g.setMode(id)
+      else if (restart) g.reset()
+      hud.prepare()
+      hud.prepareLevelMenu()
+      play('resume')
+    },
+  })
   const onLockFailed = (attemptId: number, source: LockSource) => {
     if (attemptId !== lockAttemptId || !lockPending || state !== 'running') return
     if (document.pointerLockElement === canvas) {
@@ -208,8 +227,8 @@ async function start() {
       onLockFailed(attemptId, source)
     }
   }
-  const pause = () => {
-    state = 'paused'
+  const suspendForModal = (nextState: 'paused' | 'levels') => {
+    state = nextState
     locked = false
     lockAttemptId++
     lockPending = false
@@ -227,8 +246,8 @@ async function start() {
       saberMotion: 0,
       saberGuard: false,
     })
-    hud.prepare()
-    el('menu').hidden = false
+    el('menu').hidden = nextState !== 'paused'
+    el('levelMenu').hidden = nextState !== 'levels'
     el('hud').hidden = true
     setPrompt('Click to play', false)
     canvas.style.cursor = 'default'
@@ -236,13 +255,23 @@ async function start() {
       if (document.pointerLockElement) document.exitPointerLock()
     } catch {}
   }
-  const play = (source: LockSource) => {
+  const pause = () => {
+    hud.prepare()
+    suspendForModal('paused')
+  }
+  openLevelMenu = () => {
+    hud.prepareLevelMenu()
+    suspendForModal('levels')
+  }
+  openLevelMenuRef = openLevelMenu
+  play = (source: LockSource) => {
     if (contextLost) return
     if (document.activeElement instanceof HTMLElement && document.activeElement !== canvas) {
       document.activeElement.blur()
     }
     state = 'running'
     el('menu').hidden = true
+    el('levelMenu').hidden = true
     el('hud').hidden = false
     canvas.focus({ preventScroll: true })
     // Embedded browsers can deny mouse capture. Relative motion still works over the canvas.
@@ -258,6 +287,7 @@ async function start() {
   }
   el('pause').onclick = pause
   el('resume').onclick = () => play('resume')
+  el('levelClose').onclick = () => play('resume')
   document.addEventListener('pointerlockchange', () => {
     const isLocked = document.pointerLockElement === canvas
     if (isLocked && state !== 'running') {
@@ -294,7 +324,7 @@ async function start() {
     bakeSky(renderer, view.scene)
     post.refreshCapabilities()
     resize(true)
-    if (state !== 'paused') startLoop()
+    if (state !== 'paused' && state !== 'levels') startLoop()
   })
   canvas.oncontextmenu = (e) => e.preventDefault()
   canvas.onmousedown = (e) => {
@@ -341,11 +371,26 @@ async function start() {
   addEventListener('keydown', (e) => {
     if (e.repeat || e.metaKey || e.altKey || e.ctrlKey) return
     if (e.code === 'Escape') {
-      if (state === 'paused') {
+      if (state === 'paused' || state === 'levels') {
         if (performance.now() - unlockedPauseAt < 80) return
         play('escape')
       } else {
         pause()
+      }
+    } else if (e.code === 'KeyM') {
+      if (state === 'levels') {
+        play('key')
+      } else {
+        openLevelMenu()
+      }
+    } else if (state === 'levels' && /^Digit[1-9]$/.test(e.code)) {
+      const idx = +e.code[5] - 1
+      const target = SECTOR_CATALOG[idx]
+      if (target) {
+        if (target.id !== g.mode) g.setMode(target.id)
+        hud.prepare()
+        hud.prepareLevelMenu()
+        play('key')
       }
     } else if (state === 'running') {
       if (e.code === 'Space') e.preventDefault()
@@ -373,7 +418,7 @@ async function start() {
     rafId = 0
     const dt = Math.max(0, (now - last) / 1000)
     last = now
-    if (state === 'paused' || contextLost) return
+    if (state === 'paused' || state === 'levels' || contextLost) return
     if (state === 'running') {
       acc += Math.min(dt, 0.15)
       while (acc >= step) {

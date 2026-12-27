@@ -16,7 +16,8 @@ import type { HitZone } from './anatomy'
 import { AI_PROFILES, type AILevel } from './ai'
 import { currentEyeDrop } from './locomotion'
 import type { SquadPreset } from './soldier'
-import type { SectorId } from './sector'
+import { isMissionSector, SECTOR_CATALOG, type SectorId } from './sector'
+import { AIRSTRIKE_COOLDOWN_SEC } from './airstrike'
 
 export function el<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id) as T
@@ -118,8 +119,10 @@ export class Hud {
   private modeToggleEl = el('modeToggle')
   private modeLabelEl = el('modeLabel')
   private missionTrackerEl = el('missionTracker')
+  private mTitleEl = el('mTitle')
   private alertBadgeEl = el('alertBadge')
   private objInfiltrateEl = el('objInfiltrate')
+  private objInfiltrateTextEl = el('objInfiltrateText')
   private objUploadEl = el('objUpload')
   private objUploadTextEl = el('objUploadText')
   private uploadWrapEl = el('uploadWrap')
@@ -131,6 +134,7 @@ export class Hud {
   private vipEvacFillEl = el('vipEvacFill')
   private vipEvacTimeEl = el('vipEvacTime')
   private objExfilEl = el('objExfil')
+  private objAirstrikeHintEl = el('objAirstrikeHint')
   private interactPromptEl = el('interactPrompt')
   private interactTextEl = el('interactText')
   private missionDebriefEl = el('missionDebrief')
@@ -140,14 +144,23 @@ export class Hud {
   private debriefRatingEl = el('debriefRating')
   private debriefTimeEl = el('debriefTime')
   private debriefKillsEl = el('debriefKills')
+  private debriefArchiveLabelEl = el('debriefArchiveLabel')
   private debriefArchiveEl = el('debriefArchive')
   private wpMainframeEl = el('wpMainframe')
+  private wpMainframeLabelEl = el('wpMainframeLabel')
   private wpMainframeDistEl = el('wpMainframeDist')
   private wpHvtEl = el('wpHvt')
   private wpHvtLabelEl = el('wpHvtLabel')
   private wpHvtDistEl = el('wpHvtDist')
   private wpExfilEl = el('wpExfil')
   private wpExfilDistEl = el('wpExfilDist')
+  private designatorHudEl = el('designatorHud')
+  private desFlightEl = el('desFlight')
+  private desRangeEl = el('desRange')
+  private desStatusEl = el('desStatus')
+  private desGridEl = el('desGrid')
+  private levelGridEl = el('levelGrid')
+  private levelCards = new Map<SectorId, HTMLElement>()
   private ticksEl = el('ticks')
   private archNameEl = el('archName')
   private archTagEl = el('archTag')
@@ -251,16 +264,29 @@ export class Hud {
   private lastInteractHidden = true
   private lastInteractText = ''
   private lastDebriefHidden = true
-  private lastDebriefFailed: boolean | null = null
+  private lastDebriefKey = ''
   private lastDebriefRating = ''
   private lastDebriefTime = ''
   private lastDebriefKills = ''
   private lastDebriefArchive = ''
+  private lastAirstrikeHintHidden = true
+  private lastDesignatorHidden = true
+  private lastDesRange = ''
+  private lastDesGrid = ''
+  private lastDesStatus = ''
+  private lastDesStatusCls = ''
+  private lastDesFlight = ''
+  private lastObjInfiltrateText = ''
+  private lastWpMainframeLabel = ''
   private wpCache = new WeakMap<HTMLElement, { hidden: boolean; tr: string; dist: string }>()
 
   constructor(
     private g: Sandbox,
     resize: () => void,
+    private hooks?: {
+      openLevelMenu?: () => void
+      selectLevel?: (id: SectorId, restart?: boolean) => void
+    },
   ) {
     const s = g.settings
     const svgNs = 'http://www.w3.org/2000/svg'
@@ -357,13 +383,17 @@ export class Hud {
       this.combatToggleEl.blur()
     }
     this.modeToggleEl.onclick = () => {
-      g.toggleMode()
-      this.prepare()
+      if (this.hooks?.openLevelMenu) this.hooks.openLevelMenu()
+      else {
+        g.toggleMode()
+        this.prepare()
+      }
       this.modeToggleEl.blur()
     }
     selectEl('sectorMode').onchange = () => {
       g.setMode(selectEl('sectorMode').value as SectorId)
       this.prepare()
+      this.prepareLevelMenu()
     }
     el('debriefReplay').onclick = () => {
       g.reset()
@@ -374,11 +404,16 @@ export class Hud {
       g.dismissMissionDebrief()
       el('debriefRoam').blur()
     }
+    el('debriefSectors').onclick = () => {
+      if (this.hooks?.openLevelMenu) this.hooks.openLevelMenu()
+      el('debriefSectors').blur()
+    }
     el('debriefSandbox').onclick = () => {
       g.setMode('sandbox')
       this.prepare()
       el('debriefSandbox').blur()
     }
+    this.buildLevelMenuCards()
     input('tint').oninput = () => (s.tint = input('tint').value)
     selectEl('archetype').onchange = () => {
       g.setArchetype(selectEl('archetype').value as ArchetypeId, true)
@@ -403,7 +438,7 @@ export class Hud {
     el('reset').onclick = () => {
       g.reset()
       this.prepare()
-      text('reset', g.mode === 'mission' ? 'Mission restarted ✓' : 'Range reset ✓')
+      text('reset', g.isMissionMode ? 'Mission restarted ✓' : 'Range reset ✓')
     }
     el('add').onclick = () => {
       text('add', g.addBot() ? `Soldiers: ${g.bots.length}` : 'Range full')
@@ -422,6 +457,62 @@ export class Hud {
     this.prepare()
   }
 
+  private buildLevelMenuCards() {
+    this.levelGridEl.innerHTML = ''
+    this.levelCards.clear()
+    for (const meta of SECTOR_CATALOG) {
+      const card = document.createElement('div')
+      card.className = 'levelCard'
+      card.dataset.sector = meta.id
+      card.style.setProperty('--card-accent', meta.accent)
+      card.innerHTML = `
+        <div class="levelCardTop">
+          <span class="levelCode">${meta.code}</span>
+          <div class="levelBadges">
+            <span class="levelActivePill" hidden>ACTIVE</span>
+            <kbd>${meta.key}</kbd>
+          </div>
+        </div>
+        <div class="levelName">${meta.name}</div>
+        <div class="levelCardSub">${meta.subtitle}</div>
+        <p class="levelDesc">${meta.description}</p>
+        <div class="levelTags">${meta.tags.map((t) => `<span>${t}</span>`).join('')}</div>
+        <div class="levelCardActions">
+          <button class="primary levelDeploy" data-action="deploy">Deploy</button>
+          <button class="levelRestart" data-action="restart" hidden>Restart</button>
+        </div>
+      `
+      const deployBtn = card.querySelector<HTMLButtonElement>('.levelDeploy')!
+      const restartBtn = card.querySelector<HTMLButtonElement>('.levelRestart')!
+      deployBtn.onclick = (e) => {
+        e.stopPropagation()
+        this.hooks?.selectLevel?.(meta.id, false)
+      }
+      restartBtn.onclick = (e) => {
+        e.stopPropagation()
+        this.hooks?.selectLevel?.(meta.id, true)
+      }
+      card.onclick = () => {
+        this.hooks?.selectLevel?.(meta.id, false)
+      }
+      this.levelGridEl.append(card)
+      this.levelCards.set(meta.id, card)
+    }
+    this.prepareLevelMenu()
+  }
+
+  prepareLevelMenu() {
+    for (const meta of SECTOR_CATALOG) {
+      const card = this.levelCards.get(meta.id)
+      if (!card) continue
+      const isCur = this.g.mode === meta.id
+      card.classList.toggle('current', isCur)
+      card.querySelector<HTMLElement>('.levelActivePill')!.hidden = !isCur
+      card.querySelector<HTMLButtonElement>('.levelDeploy')!.textContent = isCur ? 'Resume' : 'Deploy'
+      card.querySelector<HTMLButtonElement>('.levelRestart')!.hidden = !isCur
+    }
+  }
+
   resize(w: number, h: number) {
     this.vw = Math.max(1, w)
     this.vh = Math.max(1, h)
@@ -429,7 +520,7 @@ export class Hud {
 
   prepare() {
     const s = this.g.settings
-    const isMission = this.g.mode === 'mission'
+    const isMission = isMissionSector(this.g.mode)
     selectEl('sectorMode').value = this.g.mode
     selectEl('archetype').value = s.archetype
     selectEl('squad').value = s.squad
@@ -637,6 +728,11 @@ export class Hud {
       this.ammoEl.innerHTML = '<strong></strong><span>/</span><b>∞</b>'
       this.magEl.style.setProperty('--pips', String(Math.min(gun.magSize, 20)))
       if (this.caliberTagEl.textContent !== gun.tagline) this.caliberTagEl.textContent = gun.tagline
+    } else if (meta.id === 'airstrike') {
+      this.gunNameEl.innerHTML = `${meta.code} <span>/</span> ${meta.role}`
+      this.ammoEl.innerHTML = '<strong>RDY</strong>'
+      this.magEl.style.setProperty('--pips', '1')
+      if (this.caliberTagEl.textContent !== meta.tagline) this.caliberTagEl.textContent = meta.tagline
     } else if (meta.id === 'saber') {
       this.gunNameEl.innerHTML = `${saberMeta.code} <span>/</span> ${saberMeta.role}`
       this.ammoEl.innerHTML = '<strong>∞</strong>'
@@ -803,14 +899,20 @@ export class Hud {
 
   private updateMissionHud() {
     const g = this.g
-    const isMission = g.mode === 'mission'
+    const isMission = g.isMissionMode
+    const isBlueprint = g.sector.missionKind === 'blueprint'
 
     if (this.lastMode !== g.mode) {
       this.lastMode = g.mode
       this.locationEl.innerHTML = g.sector.locationHtml
       this.modeToggleEl.classList.toggle('mission', isMission)
-      this.modeLabelEl.textContent = isMission ? 'SANDBOX' : 'LEVEL TEST'
+      this.modeLabelEl.textContent = 'SECTORS'
       this.missionTrackerEl.hidden = !isMission
+      if (isMission) {
+        this.mTitleEl.textContent = g.sector.contractTitle ?? 'CONTRACT // BLACKGLASS'
+      }
+      this.lastDebriefKey = ''
+      this.prepareLevelMenu()
     }
 
     // Contextual interactive console prompt ([F] ...)
@@ -828,6 +930,10 @@ export class Hud {
       this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, null)
       this.projectWaypoint(this.wpHvtEl, this.wpHvtDistEl, null)
       this.projectWaypoint(this.wpExfilEl, this.wpExfilDistEl, null)
+      if (!this.lastAirstrikeHintHidden) {
+        this.lastAirstrikeHintHidden = true
+        this.objAirstrikeHintEl.hidden = true
+      }
       if (!this.lastDebriefHidden) {
         this.lastDebriefHidden = true
         this.missionDebriefEl.hidden = true
@@ -836,20 +942,25 @@ export class Hud {
     }
 
     const m = g.mission
+    const hvtName = g.sector.hvtName ?? 'Dr. Kestrel'
+    const hvtTitle = g.sector.hvtTitle ?? 'Lead Director'
+    const baseCratered = !!g.sector.isBaseCratered?.()
     const vipUrgent = m.vipPhase === 'breakout' || m.vipPhase === 'evac_hold'
     const alertText = m.failed
       ? 'FAILED'
-      : vipUrgent
-        ? 'HVT EVAC'
-        : m.lockdownActive && m.uploadState === 'uploading'
-          ? 'LOCKDOWN'
-          : m.alertLevel === 'alarm'
-            ? 'ALARM'
-            : m.alertLevel === 'suspicious'
-              ? 'SPOTTED'
-              : 'STEALTH'
+      : baseCratered
+        ? 'CRATERED'
+        : vipUrgent
+          ? 'HVT EVAC'
+          : m.lockdownActive && m.uploadState === 'uploading'
+            ? 'LOCKDOWN'
+            : m.alertLevel === 'alarm'
+              ? 'ALARM'
+              : m.alertLevel === 'suspicious'
+                ? 'SPOTTED'
+                : 'STEALTH'
     const alertCls =
-      m.failed || vipUrgent || m.alertLevel === 'alarm'
+      m.failed || baseCratered || vipUrgent || m.alertLevel === 'alarm'
         ? 'alarm'
         : m.alertLevel === 'suspicious'
           ? 'suspicious'
@@ -861,24 +972,39 @@ export class Hud {
       this.alertBadgeEl.className = this.lastAlertBadgeClass = alertCls
     }
 
+    const infText = baseCratered ? `${g.sector.title} Leveled by Air Strike` : `Breach ${g.sector.title}`
+    if (infText !== this.lastObjInfiltrateText) {
+      this.objInfiltrateTextEl.textContent = this.lastObjInfiltrateText = infText
+    }
     if (m.infiltrated !== this.lastObjInfiltrate) {
       this.lastObjInfiltrate = m.infiltrated
       this.objInfiltrateEl.classList.toggle('done', m.infiltrated)
     }
 
     const uploadDone = m.uploadState === 'complete'
-    const uploadActive = m.uploadState === 'uploading' || m.uploadState === 'paused'
-    const uploadCls = uploadDone ? 'done' : uploadActive ? 'active' : ''
+    const uploadActive =
+      (m.uploadState === 'uploading' || m.uploadState === 'paused') && !m.blueprintDestroyed
+    const uploadCls = uploadDone ? 'done' : m.blueprintDestroyed ? 'danger' : uploadActive ? 'active' : ''
     if (uploadCls !== this.lastObjUploadCls) {
       this.objUploadEl.className = this.lastObjUploadCls = uploadCls
     }
-    const uploadLabel = uploadDone
-      ? 'Mainframe Virus Uploaded · Data Wiped'
-      : m.uploadState === 'paused'
-        ? 'Upload Paused — Return to Bio-Lab'
-        : m.uploadState === 'uploading'
-          ? `Uploading Virus (${Math.ceil(m.uploadTimeRemaining)}s)`
-          : 'Connect to Mainframe & Upload Virus'
+    const uploadLabel = isBlueprint
+      ? m.blueprintDestroyed
+        ? 'Secret Blueprint Destroyed in Blast (No Bonus)'
+        : uploadDone
+          ? 'Secret Blueprint Stolen · +Bonus Secured'
+          : m.uploadState === 'paused'
+            ? 'Download Paused — Return to Vault'
+            : m.uploadState === 'uploading'
+              ? `Downloading Blueprint (${Math.ceil(m.uploadTimeRemaining)}s)`
+              : 'Download Secret Blueprint (+Bonus)'
+      : uploadDone
+        ? 'Mainframe Virus Uploaded · Data Wiped'
+        : m.uploadState === 'paused'
+          ? 'Upload Paused — Return to Bio-Lab'
+          : m.uploadState === 'uploading'
+            ? `Uploading Virus (${Math.ceil(m.uploadTimeRemaining)}s)`
+            : 'Connect to Mainframe & Upload Virus'
     if (uploadLabel !== this.lastObjUploadText) {
       this.objUploadTextEl.textContent = this.lastObjUploadText = uploadLabel
     }
@@ -907,16 +1033,18 @@ export class Hud {
       this.objHvtEl.className = this.lastObjHvtCls = hvtCls
     }
     const hvtLabel = m.hvtEliminated
-      ? 'Lead Director Eliminated (Dr. Kestrel)'
+      ? m.hvtKilledByAirstrike
+        ? `${hvtTitle} Eliminated (Air Strike)`
+        : `${hvtTitle} Eliminated (${hvtName})`
       : m.vipPhase === 'escaped'
-        ? `FAILED — Dr. Kestrel Escaped (${m.vipEvacLabel})`
+        ? `FAILED — ${hvtName} Escaped (${m.vipEvacLabel})`
         : m.vipPhase === 'evac_hold'
           ? `HVT Extracting at ${m.vipEvacLabel} (${Math.ceil(m.vipEvacTimeRemaining)}s)`
           : m.vipPhase === 'breakout'
-            ? `Intercept Dr. Kestrel — Breaking for ${m.vipEvacLabel}`
+            ? `Intercept ${hvtName} — Breaking for ${m.vipEvacLabel}`
             : m.vipPhase === 'bunker'
-              ? 'Dr. Kestrel Bunkered (Command Suite)'
-              : 'Eliminate Lead Director (Dr. Kestrel)'
+              ? `${hvtName} Bunkered (Command Suite)`
+              : `Eliminate ${hvtTitle} (${hvtName})`
     if (hvtLabel !== this.lastObjHvtText) {
       this.objHvtTextEl.textContent = this.lastObjHvtText = hvtLabel
     }
@@ -948,9 +1076,19 @@ export class Hud {
       this.objExfilEl.classList.toggle('done', m.completed)
     }
 
+    const hideAirHint = !isBlueprint || baseCratered || m.completed || m.failed
+    if (hideAirHint !== this.lastAirstrikeHintHidden) {
+      this.lastAirstrikeHintHidden = hideAirHint
+      this.objAirstrikeHintEl.hidden = hideAirHint
+    }
+
     // 3D Projected Objective Waypoints
+    const mfLabel = isBlueprint ? 'BLUEPRINT VAULT' : 'MAINFRAME'
+    if (mfLabel !== this.lastWpMainframeLabel) {
+      this.wpMainframeLabelEl.textContent = this.lastWpMainframeLabel = mfLabel
+    }
     const mfTerm = g.sector.terminals.find((t) => t.id === 'mainframe')
-    if (mfTerm && !uploadDone && !m.failed) {
+    if (mfTerm && !uploadDone && !m.blueprintDestroyed && !baseCratered && !m.failed) {
       _mPos.set(mfTerm.pos.x, mfTerm.pos.y + 2.35, mfTerm.pos.z)
       this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, _mPos)
     } else {
@@ -962,6 +1100,7 @@ export class Hud {
         ? g.bots.find((b) => b.ai.isHvt && b.anatomy.alive && !b.ai.extracted)
         : undefined
     if (hvtBot) {
+      const hvtShort = isBlueprint ? 'ARCHITECT' : 'DIRECTOR'
       const wpLabel =
         m.vipPhase === 'evac_hold'
           ? `HVT · ${m.vipEvacLabel} ${Math.ceil(m.vipEvacTimeRemaining)}s`
@@ -969,7 +1108,7 @@ export class Hud {
             ? `HVT → ${m.vipEvacLabel}`
             : m.vipPhase === 'bunker'
               ? 'HVT · BUNKERED'
-              : 'HVT · DIRECTOR'
+              : `HVT · ${hvtShort}`
       if (wpLabel !== this.lastWpHvtLabel) {
         this.wpHvtLabelEl.textContent = this.lastWpHvtLabel = wpLabel
       }
@@ -999,13 +1138,22 @@ export class Hud {
       this.missionDebriefEl.hidden = hideDebrief
     }
     if (showDebrief) {
-      if (m.failed !== this.lastDebriefFailed) {
-        this.lastDebriefFailed = m.failed
+      const sectorCode = isBlueprint ? 'SECTOR 03' : 'SECTOR 02'
+      const debriefKey = `${g.mode}:${m.failed}:${m.airstrikeUsed}`
+      if (debriefKey !== this.lastDebriefKey) {
+        this.lastDebriefKey = debriefKey
         this.debriefCardEl.classList.toggle('failed', m.failed)
         this.debriefEyebrowEl.textContent = m.failed
-          ? 'CONTRACT FAILED // SECTOR 02'
-          : 'CONTRACT COMPLETE // SECTOR 02'
-        this.debriefTitleEl.textContent = m.failed ? 'DR. KESTREL ESCAPED' : 'BLACKGLASS NEUTRALIZED'
+          ? `CONTRACT FAILED // ${sectorCode}`
+          : `CONTRACT COMPLETE // ${sectorCode}`
+        this.debriefTitleEl.textContent = m.failed
+          ? `${hvtName.toUpperCase()} ESCAPED`
+          : isBlueprint
+            ? m.airstrikeUsed
+              ? 'IRONSPIRE CRATERED'
+              : 'IRONSPIRE NEUTRALIZED'
+            : 'BLACKGLASS NEUTRALIZED'
+        this.debriefArchiveLabelEl.textContent = isBlueprint ? 'BLUEPRINT' : 'BIO ARCHIVE'
       }
       const ratingStr = m.failed ? 'FAILED' : m.rating
       if (ratingStr !== this.lastDebriefRating) {
@@ -1019,12 +1167,66 @@ export class Hud {
       if (killsStr !== this.lastDebriefKills) {
         this.debriefKillsEl.textContent = this.lastDebriefKills = killsStr
       }
-      const archStr = uploadDone ? 'WIPED' : 'INTACT'
+      const archStr = isBlueprint
+        ? m.blueprintStolen
+          ? 'STOLEN (+BONUS)'
+          : m.blueprintDestroyed
+            ? 'DESTROYED (NO BONUS)'
+            : 'INTACT'
+        : uploadDone
+          ? 'WIPED'
+          : 'INTACT'
       if (archStr !== this.lastDebriefArchive) {
         this.lastDebriefArchive = archStr
         this.debriefArchiveEl.textContent = archStr
-        this.debriefArchiveEl.className = uploadDone ? 'ok' : 'fail'
+        this.debriefArchiveEl.className = isBlueprint
+          ? m.blueprintStolen
+            ? 'ok'
+            : 'fail'
+          : uploadDone
+            ? 'ok'
+            : 'fail'
       }
+    }
+  }
+
+  private updateDesignatorHud() {
+    const g = this.g
+    const show = g.weaponId === 'airstrike' && g.aiming && !g.held && !g.settings.third
+    const hide = !show
+    if (hide !== this.lastDesignatorHidden) {
+      this.lastDesignatorHidden = hide
+      this.designatorHudEl.hidden = hide
+    }
+    if (!show) return
+
+    const as = g.airstrike
+    const pv = as.preview
+    const rangeStr = pv.valid ? `${pv.distance.toFixed(1)}m` : '---.-m'
+    if (rangeStr !== this.lastDesRange) this.desRangeEl.textContent = this.lastDesRange = rangeStr
+
+    const gridStr = pv.valid ? `${pv.point.x.toFixed(1)} / ${pv.point.z.toFixed(1)}` : '--- / ---'
+    if (gridStr !== this.lastDesGrid) this.desGridEl.textContent = this.lastDesGrid = gridStr
+
+    const flightStr = as.active
+      ? 'VALKYRIE FLIGHT · ATTACK RUN'
+      : as.cooldown > 0
+        ? `VALKYRIE-1 · REARMING ${Math.ceil(as.cooldown)}s`
+        : 'VALKYRIE-1 · ON STATION'
+    if (flightStr !== this.lastDesFlight) this.desFlightEl.textContent = this.lastDesFlight = flightStr
+
+    const statusStr = as.statusText
+    if (statusStr !== this.lastDesStatus) this.desStatusEl.textContent = this.lastDesStatus = statusStr
+
+    const statusCls = as.active
+      ? 'desStatus inbound'
+      : pv.mode === 'danger'
+        ? 'desStatus danger'
+        : pv.mode === 'base'
+          ? 'desStatus base'
+          : 'desStatus'
+    if (statusCls !== this.lastDesStatusCls) {
+      this.desStatusEl.className = this.lastDesStatusCls = statusCls
     }
   }
 
@@ -1034,6 +1236,7 @@ export class Hud {
     this.compass()
     this.markers()
     this.updateMissionHud()
+    this.updateDesignatorHud()
     this.ballistics()
 
     // Archetype badge & CSS accent
@@ -1223,13 +1426,15 @@ export class Hud {
           ? 'LMB  Throw   ·   F  Drop'
           : g.reload > 0
             ? 'Reloading'
-            : g.guarding
-              ? wId === 'saber'
-                ? 'Saber Guard · Deflect'
-                : 'Guarding'
-              : g.bulletTime
-                ? `BULLET TIME  ·  ${Math.round(g.worldScale * 100)}%`
-                : ''
+            : wId === 'airstrike' && !g.aiming
+              ? g.airstrike.statusText
+              : g.guarding
+                ? wId === 'saber'
+                  ? 'Saber Guard · Deflect'
+                  : 'Guarding'
+                : g.bulletTime
+                  ? `BULLET TIME  ·  ${Math.round(g.worldScale * 100)}%`
+                  : ''
     if (msg !== this.lastMessage) this.messageEl.textContent = this.lastMessage = msg
 
     const helpHidden = !g.settings.hints
@@ -1244,6 +1449,27 @@ export class Hud {
       const ammoStr = String(g.mags[g.kit])
       if (ammoStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = ammoStr
       const magStyle = `width:${(g.mags[g.kit] / gun.magSize) * 100}%;background:${gun.barColor}`
+      if (magStyle !== this.lastMagBarStyle) {
+        this.lastMagBarStyle = magStyle
+        this.magBar.setAttribute('style', magStyle)
+      }
+    } else if (wId === 'airstrike') {
+      const as = g.airstrike
+      const ammoStr = as.active ? 'INB' : as.cooldown > 0 ? `${Math.ceil(as.cooldown)}s` : 'RDY'
+      if (ammoStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = ammoStr
+      const pct = as.active
+        ? 100
+        : as.cooldown > 0
+          ? Math.max(0, Math.min(100, (1 - as.cooldown / AIRSTRIKE_COOLDOWN_SEC) * 100))
+          : 100
+      const barCol = as.active
+        ? '#ff3824'
+        : as.preview.mode === 'base'
+          ? '#4ef2a4'
+          : as.cooldown > 0
+            ? '#ffb438'
+            : meta.barColor
+      const magStyle = `width:${pct.toFixed(1)}%;background:${barCol}`
       if (magStyle !== this.lastMagBarStyle) {
         this.lastMagBarStyle = magStyle
         this.magBar.setAttribute('style', magStyle)
