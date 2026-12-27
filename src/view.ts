@@ -6,6 +6,7 @@ import {
   shotgun,
   railgun,
   phaser,
+  pistol,
   lightsaber,
   muzzleFlashSprite,
   spell,
@@ -219,6 +220,7 @@ export class View {
   shotgun = shotgun()
   railgun = railgun()
   phaser = phaser()
+  pistol = pistol()
   saber = lightsaber()
   magic = spell()
   blade = sword(false)
@@ -229,6 +231,7 @@ export class View {
   flashShotgun: T.Sprite
   flashRail: T.Sprite
   flashPhaser: T.Sprite
+  flashPistol: T.Sprite
   operator: ReturnType<typeof humanoid>
   accent: number
   archetypeId: ArchetypeId
@@ -277,6 +280,7 @@ export class View {
       this.railgun.p.clone(true),
       this.phaser.p.clone(true),
       this.saber.p.clone(true),
+      this.pistol.p.clone(true),
     ]
 
     this.flashCarbine = muzzleFlashSprite(this.rifle.p, 0xffbe42, 0, -0.11, -0.85, 0.52)
@@ -284,6 +288,7 @@ export class View {
     this.flashShotgun = muzzleFlashSprite(this.shotgun.p, 0xff8228, 0, -0.12, -0.88, 0.82)
     this.flashRail = muzzleFlashSprite(this.railgun.p, 0x52f6ff, 0, -0.18, -1.28, 1.08)
     this.flashPhaser = muzzleFlashSprite(this.phaser.p, 0xff9228, 0, -0.15, -0.85, 0.78)
+    this.flashPistol = muzzleFlashSprite(this.pistol.p, 0xb8ffe8, 0, -0.094, -0.59, 0.34)
 
     this.root.add(
       this.rifle.p,
@@ -291,6 +296,7 @@ export class View {
       this.shotgun.p,
       this.railgun.p,
       this.phaser.p,
+      this.pistol.p,
       this.saber.p,
       this.magic.p,
       this.blade,
@@ -307,6 +313,12 @@ export class View {
       const hand = gauntlet(gun, false)
       hand.position.set(-0.044, -0.226, -0.34)
       hand.rotation.set(0.31, -0.57, -0.66)
+    }
+    {
+      // Compact two-handed tactical pistol grip support hand
+      const pistolHand = gauntlet(this.pistol.p, false, 0x52d89c)
+      pistolHand.position.set(-0.048, -0.275, 0.04)
+      pistolHand.rotation.set(0.34, -0.52, -0.58)
     }
     for (const bl of [this.blade, this.katana, this.saber.p]) {
       const grip = gauntlet(bl, false, bl === this.saber.p ? 0x38e2ff : undefined)
@@ -330,6 +342,8 @@ export class View {
     this.thirdWeapons[8].rotation.y = Math.PI
     this.thirdWeapons[8].position.set(-0.14, 0.22, 0.6)
     this.thirdWeapons[9].position.set(0, -0.33, 0.42)
+    this.thirdWeapons[10].rotation.y = Math.PI
+    this.thirdWeapons[10].position.set(-0.14, 0.23, 0.56)
 
     this.accent = parseInt(game.settings.tint.slice(1), 16)
     this.archetypeId = game.archetype.id
@@ -347,6 +361,7 @@ export class View {
       this.thirdWeapons[5],
       this.thirdWeapons[7],
       this.thirdWeapons[8],
+      this.thirdWeapons[10],
     )
     this.operator.arms[0].add(
       this.thirdWeapons[3],
@@ -417,7 +432,7 @@ export class View {
     const moveBob = motion * (1 - ads * 0.88)
 
     // Dynamic FOV: ADS zoom (deeper on K-50 & M-90), subtle sprint surge, dash warp & Bullet Time focus cinch
-    const adsZoom = kit === 4 ? 32 : kit === 1 ? 29 : kit === 2 ? 14 : kit === 5 ? 18 : 21
+    const adsZoom = kit === 4 ? 32 : kit === 1 ? 29 : kit === 2 ? 14 : kit === 5 ? 18 : kit === 7 ? 15 : 21
     const sprintFov = this.sprintPose * 3.8
     const targetFov = s.fov - ads * adsZoom + sprintFov + (g.dashTime > 0 ? 12 : 0) - g.bulletTimeBlend * 5.5
     g.camera.fov = damp(g.camera.fov, targetFov, 15, dt)
@@ -462,13 +477,15 @@ export class View {
               ? 8
               : kit === SABER_KIT
                 ? 9
-                : sig === 'blade'
-                  ? 3
-                  : sig === 'breacher'
-                    ? 4
-                    : sig === 'arc'
-                      ? 5
-                      : 6
+                : kit === 7
+                  ? 10
+                  : sig === 'blade'
+                    ? 3
+                    : sig === 'breacher'
+                      ? 4
+                      : sig === 'arc'
+                        ? 5
+                        : 6
       this.thirdWeapons.forEach((w, i) => (w.visible = i === activeThird))
       if (kit === SABER_KIT || (kit === 3 && (sig === 'blade' || sig === 'katana'))) {
         const w = this.thirdWeapons[kit === SABER_KIT ? 9 : sig === 'katana' ? 6 : 3]
@@ -496,6 +513,7 @@ export class View {
     this.shotgun.p.visible = kit === 2
     this.railgun.p.visible = kit === 4
     this.phaser.p.visible = kit === 5
+    this.pistol.p.visible = kit === 7
     this.saber.p.visible = kit === SABER_KIT
     this.blade.visible = kit === 3 && sig === 'blade'
     this.breacher.visible = kit === 3 && sig === 'breacher'
@@ -540,7 +558,9 @@ export class View {
               ? this.shotgun.p
               : kit === 4
                 ? this.railgun.p
-                : this.phaser.p
+                : kit === 5
+                  ? this.phaser.p
+                  : this.pistol.p
 
       // 3-beat tactical reload choreography: cant -> mag drop -> crisp seat bump -> bolt rack settle
       let cantRoll = 0
@@ -576,29 +596,59 @@ export class View {
 
       // Tactical sprint carry tilt (barrels dip slightly across chest in high-speed sprint)
       const sp = this.sprintPose * (1 - ads)
-      const zBase = kit === 4 ? -0.52 : kit === 1 ? -0.5 : kit === 5 ? -0.51 : -0.534
-      const kickZ = kit === 4 ? 0.115 : kit === 1 ? 0.095 : kit === 2 ? 0.082 : kit === 5 ? 0.026 : 0.054
-      const kickPitch = kit === 4 ? 0.105 : kit === 1 ? 0.088 : kit === 2 ? 0.105 : kit === 5 ? 0.02 : 0.048
+      const isPistol = kit === 7
+      const zBase = kit === 4 ? -0.52 : kit === 1 ? -0.5 : kit === 5 ? -0.51 : isPistol ? -0.49 : -0.534
+      const kickZ =
+        kit === 4
+          ? 0.115
+          : kit === 1
+            ? 0.095
+            : kit === 2
+              ? 0.082
+              : kit === 5
+                ? 0.026
+                : isPistol
+                  ? 0.042
+                  : 0.054
+      const kickPitch =
+        kit === 4
+          ? 0.105
+          : kit === 1
+            ? 0.088
+            : kit === 2
+              ? 0.105
+              : kit === 5
+                ? 0.02
+                : isPistol
+                  ? 0.072
+                  : 0.048
       const torque = g.recoilTorque * kick * 0.032 * (1 - ads * 0.65)
 
       gun.position.set(
-        0.241 * (1 - ads) - sp * 0.08,
-        -0.153 * (1 - ads) - 0.01 * ads - sp * 0.065 + reloadY,
-        zBase + ads * 0.188 + sp * 0.04 + kick * kickZ + reloadZ,
+        (isPistol ? 0.21 : 0.241) * (1 - ads) - sp * 0.08,
+        (isPistol ? -0.132 : -0.153) * (1 - ads) - (isPistol ? 0.008 : 0.01) * ads - sp * 0.065 + reloadY,
+        zBase + ads * (isPistol ? 0.145 : 0.188) + sp * 0.04 + kick * kickZ + reloadZ,
       )
       gun.rotation.set(
         0.065 * (1 - ads) - sp * 0.26 + kick * kickPitch * recoilScale + cantPitch,
-        0.144 * (1 - ads) + sp * 0.46 + cantYaw,
+        (isPistol ? 0.12 : 0.144) * (1 - ads) + sp * 0.46 + cantYaw,
         -0.071 * (1 - ads) + sp * 0.28 + torque + cantRoll,
       )
 
-      // Reciprocating bolts, sliding magazines, and shotgun pump-action forend animation!
+      // Reciprocating bolts, pistol slide, sliding magazines, and shotgun pump-action forend animation!
       this.rifle.bolt.position.z = -0.03 + (kit === 0 ? Math.min(1, kick * 1.15) * 0.11 : 0)
       this.rifle.mag.position.y = -0.33 - (kit === 0 ? magDrop : 0)
       this.heavy.bolt.position.z = 0.12 + (kit === 1 ? Math.min(1, kick * 0.9) * 0.14 : 0)
       this.heavy.mag.position.y = -0.375 - (kit === 1 ? magDrop : 0)
       this.railgun.mag.position.y = -0.34 - (kit === 4 ? magDrop : 0)
       this.phaser.mag.position.y = -0.305 - (kit === 5 ? magDrop : 0)
+      const pistolRack =
+        isPistol && g.reload > 0 && reloadProg > 0.78 && reloadProg < 0.94
+          ? Math.sin(((reloadProg - 0.78) / 0.16) * Math.PI) * 0.095
+          : 0
+      this.pistol.slide.position.z = isPistol ? Math.max(Math.min(1, kick * 1.45) * 0.095, pistolRack) : 0
+      this.pistol.mag.position.y = -0.348 - (isPistol ? magDrop * 0.92 : 0)
+      this.pistol.mag.position.z = 0.045 + (isPistol ? magDrop * 0.22 : 0)
 
       // SG-12 pump-action slide cycle (slides back smoothly after each blast!)
       let pumpSlide = 0
@@ -608,7 +658,7 @@ export class View {
       this.shotgun.pump.position.z = -0.39 + pumpSlide
     }
 
-    const firingFlash = kick > (kit === 5 ? 0.28 : 0.62) && firearm
+    const firingFlash = kick > (kit === 5 ? 0.28 : kit === 7 ? 0.42 : 0.62) && firearm
     if (firingFlash && !this.lastFlashOn) {
       this.flashSpin = Math.random() * Math.PI * 2
     }
@@ -618,6 +668,7 @@ export class View {
     this.flashShotgun.visible = firingFlash && kit === 2
     this.flashRail.visible = firingFlash && kit === 4
     this.flashPhaser.visible = firingFlash && kit === 5
+    this.flashPistol.visible = firingFlash && kit === 7
     if (firingFlash) {
       const f =
         kit === 0
@@ -628,13 +679,31 @@ export class View {
               ? this.flashShotgun
               : kit === 4
                 ? this.flashRail
-                : this.flashPhaser
+                : kit === 5
+                  ? this.flashPhaser
+                  : this.flashPistol
       f.material.rotation = this.flashSpin
     }
 
-    this.weaponLight.intensity = firingFlash ? (kit === 4 ? 2.4 : kit === 0 ? 1.05 : 1.95) : 0
+    this.weaponLight.intensity = firingFlash
+      ? kit === 4
+        ? 2.4
+        : kit === 7
+          ? 0.95
+          : kit === 0
+            ? 1.05
+            : 1.95
+      : 0
     this.weaponLight.color.setHex(
-      kit === 4 ? 0x4ef6ff : kit === 5 ? 0xff8420 : g.archetype.electricGore ? 0x6ef6ff : 0xffa648,
+      kit === 4
+        ? 0x4ef6ff
+        : kit === 5
+          ? 0xff8420
+          : kit === 7
+            ? 0xb8ffe8
+            : g.archetype.electricGore
+              ? 0x6ef6ff
+              : 0xffa648,
     )
 
     // Arc Conduit

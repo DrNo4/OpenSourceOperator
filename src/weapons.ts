@@ -1,10 +1,10 @@
 import type { SignatureKit } from './archetypes'
 
-export type FirearmId = 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4'
+export type FirearmId = 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42'
 export type HeadTrauma = 'intact' | 'pop' | 'decapitate'
 export type LimbDismember = 'none' | 'sustained' | 'instant'
 
-export const TOTAL_KITS = 7
+export const TOTAL_KITS = 8
 export const SABER_KIT = 6
 
 export type FirearmSpec = {
@@ -43,14 +43,20 @@ export type FirearmSpec = {
   dismemberRange?: number
   // Can over-penetrate a severed/struck arm to hit vitals behind it.
   penetratesLimb: boolean
-  // Multi-target skewering penetration along full ray path (M-90 Railgun).
+  // Multi-target skewering penetration along full ray path (M-90 Railgun, P-42 Lancet).
   pierceTargets?: boolean
+  // Max solid thickness (meters) the round can punch through walls, barriers, crates, barrels & containers.
+  pierceBarriers?: number
+  // Max number of solid environment/prop obstacles pierced in a single shot.
+  maxBarrierPierces?: number
+  // Ultra-clean micro-caliber AP: punches a tiny pinhole straight through intact plates/helmets without shattering them.
+  cleanArmorPierce?: boolean
   // Directed thermal plasma beam: melts ballistic armor rapidly and cauterizes wounds (X-4 Phaser).
   thermal?: boolean
   // Extra armor-plate melt damage per hit (for thermal weapons).
   armorMelt?: number
   // Ejected casing type ('none' for caseless EM / energy weapons).
-  casing: 'rifle' | 'heavy' | 'shotgun' | 'none'
+  casing: 'rifle' | 'heavy' | 'shotgun' | 'pistol' | 'none'
   // Stagger duration (seconds) on non-vital hit.
   stagger: number
   // Knockback impulse scalar.
@@ -266,6 +272,48 @@ export const firearms: readonly FirearmSpec[] = [
     tracerLife: 0.11,
     tracerColor: 0xff8424,
     sfx: [640, 920, 0.11, 0.24, 3400, 1400, 0.1, 0.18],
+  },
+  {
+    id: 'p42',
+    kit: 7,
+    code: 'P-42 LANCET',
+    role: 'HV-AP PISTOL',
+    caliber: '4.2mm Tungsten AP',
+    tagline: '4.2mm HV-AP · PIERCES ARMOR & BARRIERS',
+    barColor: '#6df5b8',
+    magSize: 60,
+    fireInterval: 0.125,
+    reloadTime: 1.05,
+    pellets: 1,
+    spread: 0.0022,
+    adsSpread: 0.0002,
+    vitalGrace: 0.003,
+    headGrace: 0.002,
+    armorPen: 3.0,
+    helmetDamage: 14,
+    torsoDamage: 10,
+    limbDamage: 16,
+    limbDismember: 'none',
+    headTrauma: 'intact',
+    chestRupture: false,
+    penetratesLimb: true,
+    pierceTargets: true,
+    pierceBarriers: 8.5,
+    maxBarrierPierces: 6,
+    cleanArmorPierce: true,
+    casing: 'pistol',
+    stagger: 0.14,
+    impulse: 1.15,
+    propImpulse: 12,
+    recoilPitch: 0.0042,
+    kick: 0.58,
+    gorePower: 0.42,
+    gibScale: 0,
+    auto: false,
+    tracerWidth: 0.0065,
+    tracerLife: 0.095,
+    tracerColor: 0xd8fff0,
+    sfx: [420, 72, 0.14, 0.28, 7800, 260, 0.16, 0.42],
   },
 ] as const
 

@@ -10,6 +10,7 @@ export type WeaponImpactKind =
   | 'sg12'
   | 'm90'
   | 'x4'
+  | 'p42'
   | 'saber'
   | 'katana'
   | 'blade'
@@ -21,6 +22,7 @@ export type WeaponImpactKind =
   | 'blunt_prop'
 
 export type WoundKind =
+  | 'bullet_pinhole'
   | 'bullet_small'
   | 'bullet_exit'
   | 'bullet_heavy'
@@ -460,6 +462,52 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
   }
 
   switch (kind) {
+    case 'bullet_pinhole': {
+      // Experimental 4.2mm HV-AP micro-caliber needle puncture: razor-tiny circular bore, minimal rim, delicate trickle
+      aspect = [0.76, 1.18]
+      const cy = mid * 0.8
+      const halo = c.createRadialGradient(mid, cy, 2, mid, cy, 20)
+      halo.addColorStop(0, 'rgba(155, 10, 14, 0.94)')
+      halo.addColorStop(0.45, 'rgba(116, 10, 14, 0.56)')
+      halo.addColorStop(0.8, 'rgba(72, 6, 10, 0.16)')
+      halo.addColorStop(1, 'rgba(38, 4, 6, 0)')
+      c.fillStyle = halo
+      c.fillRect(0, 0, S, S)
+
+      // Single delicate thin downward arterial trickle
+      drawBloodDrips(c, mid, cy + 4, 3.2, 34, 2, rng, 'rgba(150, 10, 14, 0.88)')
+
+      // Tight crisp dark abrasion collar
+      c.fillStyle = 'rgba(42, 6, 10, 0.96)'
+      c.beginPath()
+      c.arc(mid, cy, 7.6, 0, Math.PI * 2)
+      c.fill()
+
+      // Ultra-clean needle bore hole
+      const bore = c.createRadialGradient(mid, cy, 0.5, mid, cy, 5.1)
+      bore.addColorStop(0, 'rgba(4, 1, 2, 1)')
+      bore.addColorStop(0.7, 'rgba(14, 2, 4, 0.99)')
+      bore.addColorStop(1, 'rgba(68, 6, 10, 0.9)')
+      c.fillStyle = bore
+      c.beginPath()
+      c.arc(mid, cy, 5.1, 0, Math.PI * 2)
+      c.fill()
+
+      stampRadialProfile(height, rough, S, 0, 0, S, 0.5, cy / S, 0.042, 0.15, 0.42, 0.1, 0.14, 0.78)
+      cooling = {
+        mode: 'blood',
+        duration: 1.25,
+        startColor: 0xffffff,
+        endColor: 0x7c2024,
+        emissiveStart: 0x000000,
+        emissivePeak: 0,
+        roughStart: 0.16,
+        roughEnd: 0.78,
+        metalness: 0.04,
+      }
+      break
+    }
+
     case 'bullet_small': {
       // Crisp 5.56mm NATO entry wound: tight dark bore, abrasion collar, vivid wet crimson ring + clear downward blood drips
       aspect = [0.95, 1.42]
@@ -2411,6 +2459,23 @@ export function resolveSurfaceImpact(
         passThroughBarrel: false,
       }
 
+    case 'p42':
+      return {
+        tile:
+          surface === 'metal'
+            ? 'metal_small'
+            : surface === 'sand'
+              ? 'sand_crater'
+              : surface === 'glass'
+                ? 'glass_shatter'
+                : 'concrete_pellet',
+        scaleX: surface === 'sand' ? 0.095 : surface === 'glass' ? 0.12 : 0.068,
+        scaleY: surface === 'sand' ? 0.095 : surface === 'glass' ? 0.12 : 0.068,
+        tint: 0xffffff,
+        alignToTangent: false,
+        passThroughBarrel: false,
+      }
+
     case 'vx07':
     case 'enemy_rifle':
     default: {
@@ -2460,12 +2525,29 @@ export function resolveBodyWound(
     }
     return {
       kind: 'armor_ballistic',
-      scale: weapon === 'k50' ? 1.35 : weapon === 'sg12' ? (opts.cqbShotgun ? 1.25 : 0.62) : 0.82,
+      scale:
+        weapon === 'k50'
+          ? 1.35
+          : weapon === 'p42'
+            ? 0.34
+            : weapon === 'sg12'
+              ? opts.cqbShotgun
+                ? 1.25
+                : 0.62
+              : 0.82,
       alignToTangent: false,
     }
   }
 
   switch (weapon) {
+    case 'p42':
+      return {
+        kind: 'bullet_pinhole',
+        scale: 0.52,
+        exitKind: 'bullet_pinhole',
+        exitScale: 0.58,
+        alignToTangent: false,
+      }
     case 'k50':
       return {
         kind: 'bullet_heavy',

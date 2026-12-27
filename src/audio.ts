@@ -37,6 +37,7 @@ import {
   synthImpactThermal,
   synthK50,
   synthM90,
+  synthP42,
   synthPlayerHurt,
   synthPropFoley,
   synthRadioChirp,
@@ -1610,7 +1611,9 @@ export class AudioFX {
             ? this.pickVar('gun:sg12', 3, (v) => synthSG12Shot(sr, v))
             : id === 'm90'
               ? this.pickVar('gun:m90', 3, (v) => synthM90(sr, v))
-              : this.pickVar('gun:x4', 4, (v) => synthX4(sr, v), `gun:${id}`)
+              : id === 'p42'
+                ? this.pickVar('gun:p42', 4, (v) => synthP42(sr, v))
+                : this.pickVar('gun:x4', 4, (v) => synthX4(sr, v), `gun:${id}`)
 
     if (id === 'vx07') {
       this.playBuffer(buf, { gain: 0.78, rate: jit, reverb: 0.56, bus: 'weapon' })
@@ -1636,6 +1639,9 @@ export class AudioFX {
     } else if (id === 'm90') {
       this.playBuffer(buf, { gain: 0.95, rate: jit, reverb: 0.88, bus: 'weapon' })
       this.triggerBlastDuck(0.82)
+    } else if (id === 'p42') {
+      this.playBuffer(buf, { gain: 0.72, rate: jit, reverb: 0.46, bus: 'weapon' })
+      this.triggerBlastDuck(0.24)
     } else {
       this.playBuffer(buf, { gain: 0.58, rate: 0.96 + Math.random() * 0.08, reverb: 0.28, bus: 'weapon' })
       this.triggerBlastDuck(0.18)
@@ -1643,7 +1649,7 @@ export class AudioFX {
 
     // Subtle tactile low-ammo mechanical metallic cue on the final rounds of a magazine
     if (opts && opts.ammoLeft !== undefined && opts.magSize !== undefined) {
-      const thresh = id === 'vx07' ? 5 : id === 'x4' ? 6 : 2
+      const thresh = id === 'p42' ? 8 : id === 'vx07' ? 5 : id === 'x4' ? 6 : 2
       if (opts.ammoLeft <= thresh && id !== 'm90') {
         const urgency = 1 - opts.ammoLeft / Math.max(1, thresh)
         const dryBuf = this.bank.get(id === 'x4' ? 'dry:e' : 'dry:b', () => synthDryFire(sr, id === 'x4'))
@@ -1710,7 +1716,9 @@ export class AudioFX {
               ? 'railgun'
               : kit === 5
                 ? 'phaser'
-                : signature
+                : kit === 7
+                  ? 'pistol'
+                  : signature
     const gain = key === 'katana' || key === 'blade' ? 0.42 : key === 'heavy' ? 0.4 : 0.34
     const buf = this.bank.get(`draw:${key}`, () => synthWeaponDraw(sr, key))
     this.playBuffer(buf, {
@@ -2023,7 +2031,7 @@ export class AudioFX {
   // ==========================================================================
 
   /** Surface-aware realistic brass casing & shotgun hull floor clinks */
-  casingClink(kind: 'rifle' | 'heavy' | 'shotgun', pos?: Vec, surface: SurfaceType = 'concrete') {
+  casingClink(kind: 'rifle' | 'heavy' | 'shotgun' | 'pistol', pos?: Vec, surface: SurfaceType = 'concrete') {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay(`casing:${kind}`, 0.032)) return
     const sr = this.ctx.sampleRate
@@ -2031,10 +2039,12 @@ export class AudioFX {
     if (sp.dist > 14) return
     const surf = surface === 'sand' ? 'sand' : 'concrete'
     const key = `cas:${kind}:${surf}`
-    const buf = this.pickVar(key, kind === 'rifle' && surf === 'concrete' ? 3 : 2, (v) =>
-      synthCasing(sr, kind, surf, v),
+    const buf = this.pickVar(
+      key,
+      (kind === 'rifle' || kind === 'pistol') && surf === 'concrete' ? 3 : 2,
+      (v) => synthCasing(sr, kind, surf, v),
     )
-    const baseGain = kind === 'heavy' ? 0.22 : kind === 'shotgun' ? 0.22 : 0.15
+    const baseGain = kind === 'heavy' ? 0.22 : kind === 'shotgun' ? 0.22 : kind === 'pistol' ? 0.13 : 0.15
     this.playBuffer(buf, {
       gain: baseGain * sp.atten * (surf === 'sand' ? 0.72 : 1),
       rate: 0.93 + Math.random() * 0.14,

@@ -1010,6 +1010,120 @@ export function synthX4(sr: number, variant: number): Float32Array {
   return finalizeMono(out, sr, 0.88, 12)
 }
 
+/** P-42 Lancet — 4.2mm Experimental HV-AP Pistol: razor-fast high-pitched supersonic whip-crack + crisp compact slide cycle */
+export function synthP42(sr: number, variant: number): Float32Array {
+  const rng = makeRng(0x42a900 + variant * 6737)
+  const len = Math.floor(sr * 0.36)
+  const out = new Float32Array(len)
+  const jit = 0.97 + rng() * 0.06
+
+  const svfWhip = new SVF()
+  const svfBark = new SVF()
+  const svfPop = new SVF()
+  const svfSub = new SVF()
+  for (let i = 0; i < Math.floor(sr * 0.095); i++) {
+    const t = i / sr
+    // Ultra-fast high-velocity micro-caliber Friedlander shockwave (much sharper & higher than 5.56mm!)
+    const shock = friedlander(t, 0.0017 * jit, 2.25, 0.00006)
+    const chamberPop = friedlander(t - 0.0004, 0.0068 * jit, 2.85, 0.00022)
+    const tightPunch = svfSub.process(white(rng), 240 * jit, 0.78, sr, 'lp') * Math.exp(-t * 58)
+
+    // Piercing supersonic whip-CRACK (3.0 - 9.2 kHz tungsten sabot snap!)
+    const whipEnv = (t < 0.00014 ? t / 0.00014 : 1) * Math.exp(-t * 175)
+    const whip = svfWhip.process(
+      white(rng) * 0.32 + crackle(rng, 2.25) * 1.65,
+      (6400 - 3400 * Math.min(1, t * 65)) * jit,
+      0.85,
+      sr,
+      'bp',
+    )
+
+    // Tight high-pressure pistol compensator bark (950 - 2400 Hz)
+    const barkEnv = (t < 0.0005 ? t / 0.0005 : 1) * Math.exp(-t * 62)
+    const bark = svfBark.process(
+      white(rng) * 0.48 + crackle(rng, 2.6) * 1.35,
+      (2150 * Math.exp(-t * 22) + 880) * jit,
+      0.95,
+      sr,
+      'bp',
+    )
+
+    // Compact muzzle gas jet
+    const popEnv = (t < 0.0007 ? t / 0.0007 : 1) * Math.exp(-t * 42)
+    const pop = svfPop.process(
+      white(rng) * 0.55 + crackle(rng, 2.9) * 1.1,
+      (3400 * Math.exp(-t * 26) + 460) * jit,
+      0.7,
+      sr,
+      'lp',
+    )
+
+    const dry =
+      shock * 1.25 +
+      chamberPop * 0.65 +
+      tightPunch * 0.28 +
+      whip * whipEnv * 1.85 +
+      bark * barkEnv * 0.96 +
+      pop * popEnv * 0.62
+    out[i] += softClip(dry, 1.65, 0.11)
+  }
+
+  // Crisp supersonic flight zip & tight desert slapback
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0.009,
+      durSec: 0.18,
+      f0: 4800 * jit,
+      f1: 680,
+      q: 0.72,
+      mode: 'bp',
+      amp: 0.32,
+      attackSec: 0.002,
+      decayPow: 2.45,
+      crackleMix: 0.62,
+      cracklePow: 2.9,
+      drive: 1.2,
+    },
+    rng,
+  )
+
+  // Fast crisp machined-steel pistol slide reciprocation (rear stop 8ms, battery return 34ms)
+  addMechClick(
+    out,
+    sr,
+    {
+      startSec: 0.008,
+      bodyHz: 680,
+      midHz: 3150,
+      hiHz: 6900,
+      durSec: 0.011,
+      amp: 0.26,
+      thud: 0.14,
+      metalness: 0.5,
+    },
+    rng,
+  )
+  addMechClick(
+    out,
+    sr,
+    {
+      startSec: 0.034,
+      bodyHz: 740,
+      midHz: 3450,
+      hiHz: 7400,
+      durSec: 0.012,
+      amp: 0.24,
+      thud: 0.16,
+      metalness: 0.52,
+    },
+    rng,
+  )
+
+  return finalizeMono(out, sr, 0.93, 14)
+}
+
 /** Enemy soldier weapons — 6 distinct role-authentic ballistic signatures */
 export function synthEnemyShot(
   sr: number,
@@ -1235,7 +1349,7 @@ export function synthEnemyShot(
 
 export function synthReloadFoley(
   sr: number,
-  weapon: 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4',
+  weapon: 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42',
   stage: 'magOut' | 'magIn' | 'boltRack',
 ): Float32Array {
   const rng = makeRng(
@@ -1456,6 +1570,96 @@ export function synthReloadFoley(
       )
     }
     return finalizeMono(out, sr, 0.84, 12)
+  }
+
+  if (weapon === 'p42') {
+    // P-42 Lancet: snappy tactical pistol mag drop -> brisk grip mag slap -> crisp high-pitched slide release SNAP!
+    const len = Math.floor(sr * (stage === 'boltRack' ? 0.18 : 0.17))
+    const out = new Float32Array(len)
+    if (stage === 'magOut') {
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: 0.003,
+          bodyHz: 640,
+          midHz: 2750,
+          hiHz: 6200,
+          durSec: 0.011,
+          amp: 0.5,
+          thud: 0.2,
+          metalness: 0.36,
+        },
+        rng,
+      )
+      addRailScrape(out, sr, 0.014, 0.068, 1250, 3450, 0.38, 185, rng)
+    } else if (stage === 'magIn') {
+      addRailScrape(out, sr, 0.005, 0.042, 1380, 3100, 0.3, 175, rng)
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: 0.044,
+          bodyHz: 390,
+          midHz: 1980,
+          hiHz: 4950,
+          durSec: 0.017,
+          amp: 0.68,
+          thud: 0.44,
+          metalness: 0.34,
+        },
+        rng,
+      )
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: 0.058,
+          bodyHz: 720,
+          midHz: 3300,
+          hiHz: 6850,
+          durSec: 0.01,
+          amp: 0.44,
+          thud: 0.16,
+          metalness: 0.44,
+        },
+        rng,
+      )
+    } else {
+      // Crisp pistol slide-release latch flick + snappy steel slide return SHLIK-CLACK!
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: 0.003,
+          bodyHz: 680,
+          midHz: 2950,
+          hiHz: 6500,
+          durSec: 0.01,
+          amp: 0.42,
+          thud: 0.16,
+          metalness: 0.42,
+        },
+        rng,
+      )
+      addRailScrape(out, sr, 0.014, 0.036, 2250, 5200, 0.42, 260, rng)
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: 0.05,
+          bodyHz: 560,
+          midHz: 2650,
+          hiHz: 6350,
+          durSec: 0.017,
+          amp: 0.78,
+          thud: 0.36,
+          metalness: 0.48,
+        },
+        rng,
+      )
+    }
+    return finalizeMono(out, sr, 0.85, 10)
   }
 
   // Ballistic box-magazine rifles: VX-07 (crisp 5.56 AR-15) vs K-50 (massive heavy steel .50 BMG)
@@ -1681,7 +1885,8 @@ export function synthDryFire(sr: number, energy: boolean): Float32Array {
 /** Realistic cloth/sling/polymer/metal handling foley for weapon draws */
 export function synthWeaponDraw(
   sr: number,
-  kind: 'rifle' | 'heavy' | 'shotgun' | 'railgun' | 'phaser' | 'blade' | 'katana' | 'breacher' | 'arc',
+  kind:
+    'rifle' | 'heavy' | 'shotgun' | 'pistol' | 'railgun' | 'phaser' | 'blade' | 'katana' | 'breacher' | 'arc',
 ): Float32Array {
   const rng = makeRng(kind.charCodeAt(0) * 8191 + kind.length * 131)
   const len = Math.floor(sr * (kind === 'katana' || kind === 'heavy' ? 0.32 : 0.24))
@@ -1789,6 +1994,24 @@ export function synthWeaponDraw(
         amp: 0.56,
         thud: 0.36,
         metalness: 0.35,
+      },
+      rng,
+    )
+  } else if (kind === 'pistol') {
+    // Fast kydex holster zip draw + crisp compact slide safety tick
+    addRailScrape(out, sr, 0.012, 0.072, 1650, 4200, 0.34, 210, rng)
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.068,
+        bodyHz: 620,
+        midHz: 2850,
+        hiHz: 6400,
+        durSec: 0.012,
+        amp: 0.52,
+        thud: 0.2,
+        metalness: 0.42,
       },
       rng,
     )
@@ -2339,7 +2562,7 @@ export function synthBulletWhiz(sr: number, variant: number): Float32Array {
 /** Realistic crisp short-decay brass casing & shotgun hull bounces (ZERO windchime ring!) */
 export function synthCasing(
   sr: number,
-  kind: 'rifle' | 'heavy' | 'shotgun',
+  kind: 'rifle' | 'heavy' | 'shotgun' | 'pistol',
   surface: 'concrete' | 'sand',
   variant: number,
 ): Float32Array {
@@ -2386,8 +2609,9 @@ export function synthCasing(
   } else {
     // Crisp high-frequency dry brass tink-tik (tight 8-14ms decay + rapid settling micro-bounce on concrete!)
     const heavy = kind === 'heavy'
-    const base = (heavy ? 0.62 : 1.0) * jit
-    const dec = (heavy ? 1.35 : 1.0) * (hard ? 1.0 : 0.35)
+    const pistol = kind === 'pistol'
+    const base = (heavy ? 0.62 : pistol ? 1.38 : 1.0) * jit
+    const dec = (heavy ? 1.35 : pistol ? 0.78 : 1.0) * (hard ? 1.0 : 0.35)
     addMechClick(
       out,
       sr,
