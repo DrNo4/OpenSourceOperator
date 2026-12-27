@@ -4086,11 +4086,15 @@ test('hardening pass 2 invariants: NaN suppression guard, teleport collider sync
 
     const prop0 = g.props[0]
     prop0.body.setTranslation(new V(0, -10, 0), true)
+    prop0.body.setRotation(new T.Quaternion().setFromAxisAngle(new V(0, 0, 1), Math.PI * 0.5), true)
     g.tick()
     const propColAfterOob = prop0.body.collider(0).translation()
+    const propRotAfterOob = prop0.body.collider(0).rotation()
     const propOobColliderSynced =
       Math.hypot(propColAfterOob.x - prop0.home.x, propColAfterOob.z - prop0.home.z) < 0.05 &&
-      propColAfterOob.y > 0
+      propColAfterOob.y > 0 &&
+      Math.abs(propRotAfterOob.w) > 0.999 &&
+      Math.hypot(propRotAfterOob.x, propRotAfterOob.y, propRotAfterOob.z) < 0.01
 
     const bot1 = g.bots[1]
     bot1.body.setTranslation(new V(9, 0.99, 9), true)
@@ -4280,8 +4284,31 @@ test('hardening pass 2 invariants: NaN suppression guard, teleport collider sync
       fake3.getCounts().resumeCalls === beforeInterruptResumes + 1 &&
       fake3.getCounts().state === 'running'
 
-    // 4d: Auto-resume retries stay capped when backend rejects & listener detaches on re-init
+    // 4d: In-flight resume does not burn retry slots; auto-resume retries stay capped & listener detaches on re-init
+    fake3.setDeferResume(true)
+    ;(audio3 as unknown as { lastResumeAttemptMs: number }).lastResumeAttemptMs = -1e9
+    fake3.forceState('suspended')
+    const attemptsWhilePendingStart = (audio3 as unknown as { autoResumeAttempts: number }).autoResumeAttempts
+    for (let i = 0; i < 6; i++) {
+      ;(audio3 as unknown as { lastResumeAttemptMs: number }).lastResumeAttemptMs = -1e9
+      audio3.updateContinuous(0.016, {
+        active: true,
+        time: i,
+        bulletTimeBlend: 0,
+        saberActive: false,
+        saberMotion: 0,
+        saberGuard: false,
+      })
+    }
+    const inFlightDidNotBurnRetries =
+      attemptsWhilePendingStart === 1 &&
+      (audio3 as unknown as { autoResumeAttempts: number }).autoResumeAttempts === 1
+    fake3.resolveResume()
+    await flushMicrotasks()
+    fake3.setDeferResume(false)
     fake3.setFailResume(true)
+    const beforeFailResumes = fake3.getCounts().resumeCalls
+    ;(audio3 as unknown as { lastResumeAttemptMs: number }).lastResumeAttemptMs = -1e9
     fake3.forceState('suspended')
     await flushMicrotasks()
     for (let i = 0; i < 10; i++) {
@@ -4296,8 +4323,8 @@ test('hardening pass 2 invariants: NaN suppression guard, teleport collider sync
       })
       await flushMicrotasks()
     }
-    const retriesCapped =
-      fake3.getCounts().resumeCalls - (beforeInterruptResumes + 1) <= 4
+    const failResumes = fake3.getCounts().resumeCalls - beforeFailResumes
+    const retriesCapped = inFlightDidNotBurnRetries && failResumes === 4
     const fake4 = makeFakeLiveCtx('running')
     audio3.start(fake4.ctx)
     const oldListenerDetached = fake3.getCounts().listenerCount === 0

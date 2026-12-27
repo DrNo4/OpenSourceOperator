@@ -292,6 +292,10 @@ export class AudioFX {
       this.autoResumeAttempts = 0
       return
     }
+    if (explicit) {
+      this.autoResumeAttempts = 0
+    }
+    if (this.resumeInFlight || this.suspendInFlight) return
     if (!explicit) {
       if (!this.ctxHasRun || this.wantSuspended) return
       if (c.state !== 'suspended') return
@@ -301,10 +305,7 @@ export class AudioFX {
       if (nowMs - this.lastResumeAttemptMs < 1500) return
       this.lastResumeAttemptMs = nowMs
       this.autoResumeAttempts++
-    } else {
-      this.autoResumeAttempts = 0
     }
-    if (this.resumeInFlight || this.suspendInFlight) return
     this.resumeInFlight = true
     ;(c as AudioContext)
       .resume()

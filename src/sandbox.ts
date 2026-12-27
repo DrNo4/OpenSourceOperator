@@ -5230,9 +5230,9 @@ export class Sandbox {
       if (!Number.isFinite(pp.x + pp.y + pp.z) || pp.y < -4) {
         if (this.held === p) this.held = undefined
         p.body.setTranslation(p.home, true)
+        p.body.setRotation(this._idQuat, true)
         this.world.propagateModifiedBodyPositionsToColliders()
         p.previous.copy(p.home)
-        p.body.setRotation(this._idQuat, true)
         p.body.setLinvel(this._zeroVec, true)
         p.body.setAngvel(this._zeroVec, true)
         p.thrown = 0
