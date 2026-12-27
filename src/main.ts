@@ -20,8 +20,8 @@ async function start() {
 
   const scene = new T.Scene()
   const camera = new T.PerspectiveCamera(68, 1, 0.045, 210)
-  const { bakeSky, updateAtmosphere } = desert(scene)
-  const g = new Sandbox(scene, camera)
+  const { bakeSky, updateAtmosphere, setArenaProfile } = desert(scene)
+  const g = new Sandbox(scene, camera, (mode) => setArenaProfile(mode))
   const view = new View(g)
   const post = new PostFX(renderer)
   bakeSky(renderer, view.scene)

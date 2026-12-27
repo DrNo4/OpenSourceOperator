@@ -1,13 +1,8 @@
 import { V, type Vec } from './art'
 
-const GRID_MIN = -21
-const GRID_MAX = 21
-const CELL_SIZE = 1.0
-const GRID_DIM = Math.round((GRID_MAX - GRID_MIN) / CELL_SIZE) // 42x42 = 1764 cells
-const CELL_COUNT = GRID_DIM * GRID_DIM
 const PAD = 0.44 // Soldier capsule radius (0.375) + clearance margin
 
-type StaticBox = {
+export type StaticBox = {
   x: number
   z: number
   halfW: number
@@ -15,6 +10,20 @@ type StaticBox = {
   yaw: number
   height: number
   barrierId?: number
+  minY?: number // optional base elevation (obstacles raised above ground, e.g. upper-floor walls/cover)
+}
+
+export type NavMapConfig = {
+  minX: number
+  maxX: number
+  minZ: number
+  maxZ: number
+  cellSize: number
+  obstacles: readonly StaticBox[]
+  elevationFn: (wx: number, wz: number) => number
+  extraBlockedFn?: (wx: number, wz: number) => boolean
+  maxRayDist?: number
+  maxExpansions?: number
 }
 
 // Ground-level static obstacles matching src/range.ts (bunker, backstop, freight containers, concrete barriers)
@@ -59,7 +68,7 @@ function pointInsideBox(px: number, pz: number, b: StaticBox, pad: number): bool
   return Math.abs(lx) <= b.halfW + pad && Math.abs(lz) <= b.halfD + pad
 }
 
-function cellElevation(wx: number, wz: number): number {
+function rangeElevation(wx: number, wz: number): number {
   // Elevated concrete platform (x in [14.5, 19.5], z in [-6.5, 0.5], top y = 2.0)
   if (wx >= 14.55 && wx <= 19.3 && wz >= -6.4 && wz <= 0.5) return 2.0
   // Walkable stair approach (x in [15.0, 19.0], z in [0.5, 4.5], rising from 0.2 at z=4.5 to 2.0 at z=0.5)
@@ -70,6 +79,19 @@ function cellElevation(wx: number, wz: number): number {
   return 0
 }
 
+export const RANGE_NAV_CONFIG: NavMapConfig = {
+  minX: -21,
+  maxX: 21,
+  minZ: -21,
+  maxZ: 21,
+  cellSize: 1.0,
+  obstacles: STATIC_OBSTACLES,
+  elevationFn: rangeElevation,
+  extraBlockedFn: (wx, wz) => wx > 19.1 && wz >= -6.6 && wz <= 0.6,
+  maxRayDist: 44,
+  maxExpansions: 380,
+}
+
 export type NavPoint = { x: number; y: number; z: number }
 
 const NEIGHBOR_DX = [1, -1, 0, 0, 1, -1, 1, -1]
@@ -77,55 +99,97 @@ const NEIGHBOR_DZ = [0, 0, 1, -1, 1, 1, -1, -1]
 const NEIGHBOR_COST = [1, 1, 1, 1, 1.414, 1.414, 1.414, 1.414]
 
 /**
- * Lightweight 42x42 tactical navigation grid over Dustfall Range with A* pathfinding,
- * elevation-aware stair transitions, sightline-exposure cost weighting, and string-pulling smoothing.
+ * Lightweight elevation-aware tactical navigation grid with A* pathfinding,
+ * stair transitions, sightline-exposure cost weighting, and string-pulling smoothing.
  */
 export class TacticalNav {
-  private blocked = new Uint8Array(CELL_COUNT)
-  private elev = new Float32Array(CELL_COUNT)
-  private baseOpaqueHeight = new Float32Array(CELL_COUNT)
-  private opaqueHeight = new Float32Array(CELL_COUNT)
-  private cellBarrierId = new Int8Array(CELL_COUNT)
-  private exposure = new Float32Array(CELL_COUNT)
-  private hazard = new Float32Array(CELL_COUNT)
+  private readonly minX: number
+  private readonly maxX: number
+  private readonly minZ: number
+  private readonly maxZ: number
+  private readonly cellSize: number
+  private readonly dimX: number
+  private readonly dimZ: number
+  private readonly cellCount: number
+  private readonly maxRayDist: number
+  private readonly baseMaxExpansions: number
+  private blocked: Uint8Array
+  private elev: Float32Array
+  private baseOpaqueHeight: Float32Array
+  private opaqueHeight: Float32Array
+  private cellBarrierId: Int8Array
+  private exposure: Float32Array
+  private hazard: Float32Array
   private threatReady = false
   // Pre-allocated A* scratch buffers (zero allocations during path queries!)
-  private gScore = new Float32Array(CELL_COUNT)
-  private fScore = new Float32Array(CELL_COUNT)
-  private cameFrom = new Int32Array(CELL_COUNT)
-  private closed = new Uint8Array(CELL_COUNT)
-  private openHeap = new Int32Array(CELL_COUNT * 2)
+  private gScore: Float32Array
+  private fScore: Float32Array
+  private cameFrom: Int32Array
+  private closed: Uint8Array
+  private openHeap: Int32Array
   private rawPath: number[] = []
 
-  constructor() {
+  constructor(config: NavMapConfig = RANGE_NAV_CONFIG) {
+    this.minX = config.minX
+    this.maxX = config.maxX
+    this.minZ = config.minZ
+    this.maxZ = config.maxZ
+    this.cellSize = config.cellSize
+    this.dimX = Math.round((this.maxX - this.minX) / this.cellSize)
+    this.dimZ = Math.round((this.maxZ - this.minZ) / this.cellSize)
+    this.cellCount = this.dimX * this.dimZ
+    this.maxRayDist = config.maxRayDist ?? Math.hypot(this.maxX - this.minX, this.maxZ - this.minZ)
+    this.baseMaxExpansions = config.maxExpansions ?? 380
+
+    this.blocked = new Uint8Array(this.cellCount)
+    this.elev = new Float32Array(this.cellCount)
+    this.baseOpaqueHeight = new Float32Array(this.cellCount)
+    this.opaqueHeight = new Float32Array(this.cellCount)
+    this.cellBarrierId = new Int8Array(this.cellCount)
+    this.exposure = new Float32Array(this.cellCount)
+    this.hazard = new Float32Array(this.cellCount)
+    this.gScore = new Float32Array(this.cellCount)
+    this.fScore = new Float32Array(this.cellCount)
+    this.cameFrom = new Int32Array(this.cellCount)
+    this.closed = new Uint8Array(this.cellCount)
+    this.openHeap = new Int32Array(this.cellCount * 2)
+
     this.cellBarrierId.fill(-1)
-    for (let iz = 0; iz < GRID_DIM; iz++) {
-      const wz = GRID_MIN + (iz + 0.5) * CELL_SIZE
-      for (let ix = 0; ix < GRID_DIM; ix++) {
-        const wx = GRID_MIN + (ix + 0.5) * CELL_SIZE
-        const idx = iz * GRID_DIM + ix
-        this.elev[idx] = cellElevation(wx, wz)
+    const obstacles = config.obstacles
+    const borderXMin = this.minX + 0.4
+    const borderXMax = this.maxX - 0.4
+    const borderZMin = this.minZ + 0.4
+    const borderZMax = this.maxZ - 0.4
+
+    for (let iz = 0; iz < this.dimZ; iz++) {
+      const wz = this.minZ + (iz + 0.5) * this.cellSize
+      for (let ix = 0; ix < this.dimX; ix++) {
+        const wx = this.minX + (ix + 0.5) * this.cellSize
+        const idx = iz * this.dimX + ix
+        const cellY = config.elevationFn(wx, wz)
+        this.elev[idx] = cellY
         // Perimeter boundary check
-        if (Math.abs(wx) > 20.6 || Math.abs(wz) > 20.6) {
+        if (wx < borderXMin || wx > borderXMax || wz < borderZMin || wz > borderZMax) {
           this.blocked[idx] = 1
           continue
         }
-        // Check static ground obstacles (elevated platform itself is walkable at y=2!)
         let hit = false
         let obsH = 0
-        for (let k = 0; k < STATIC_OBSTACLES.length; k++) {
-          const obs = STATIC_OBSTACLES[k]
-          if (pointInsideBox(wx, wz, obs, PAD)) {
+        for (let k = 0; k < obstacles.length; k++) {
+          const obs = obstacles[k]
+          const baseY = obs.minY ?? 0
+          const topY = baseY + obs.height
+          // Only block walking if the obstacle spans this cell's standing elevation
+          if (cellY + 1.5 > baseY && cellY < topY - 0.15 && pointInsideBox(wx, wz, obs, PAD)) {
             hit = true
           }
-          // Sightline opacity uses true obstacle footprint (small 0.08m margin) so cover shadows stay crisp
-          if (pointInsideBox(wx, wz, obs, 0.08) && obs.height > obsH) {
-            obsH = obs.height
+          // Sightline opacity tracks world-space top height of any obstacle on this footprint
+          if (pointInsideBox(wx, wz, obs, 0.08) && topY > obsH) {
+            obsH = topY
             if (obs.barrierId !== undefined) this.cellBarrierId[idx] = obs.barrierId
           }
         }
-        // Platform east railing (x=19.45) and narrow gap between platform & shipping container
-        if (wx > 19.1 && wz >= -6.6 && wz <= 0.6) hit = true
+        if (config.extraBlockedFn && config.extraBlockedFn(wx, wz)) hit = true
         this.blocked[idx] = hit ? 1 : 0
         this.baseOpaqueHeight[idx] = obsH
         this.opaqueHeight[idx] = obsH
@@ -134,50 +198,50 @@ export class TacticalNav {
   }
 
   private toCellX(x: number): number {
-    return Math.max(0, Math.min(GRID_DIM - 1, Math.floor((x - GRID_MIN) / CELL_SIZE)))
+    return Math.max(0, Math.min(this.dimX - 1, Math.floor((x - this.minX) / this.cellSize)))
   }
 
   private toCellZ(z: number): number {
-    return Math.max(0, Math.min(GRID_DIM - 1, Math.floor((z - GRID_MIN) / CELL_SIZE)))
+    return Math.max(0, Math.min(this.dimZ - 1, Math.floor((z - this.minZ) / this.cellSize)))
   }
 
   private cellCenterX(ix: number): number {
-    return GRID_MIN + (ix + 0.5) * CELL_SIZE
+    return this.minX + (ix + 0.5) * this.cellSize
   }
 
   private cellCenterZ(iz: number): number {
-    return GRID_MIN + (iz + 0.5) * CELL_SIZE
+    return this.minZ + (iz + 0.5) * this.cellSize
   }
 
   isWalkable(x: number, z: number): boolean {
     const ix = this.toCellX(x)
     const iz = this.toCellZ(z)
-    return this.blocked[iz * GRID_DIM + ix] === 0
+    return this.blocked[iz * this.dimX + ix] === 0
   }
 
   elevationAt(x: number, z: number): number {
     const ix = this.toCellX(x)
     const iz = this.toCellZ(z)
-    return this.elev[iz * GRID_DIM + ix]
+    return this.elev[iz * this.dimX + ix]
   }
 
   exposureAt(x: number, z: number): number {
     if (!this.threatReady) return 0
     const ix = this.toCellX(x)
     const iz = this.toCellZ(z)
-    return this.exposure[iz * GRID_DIM + ix]
+    return this.exposure[iz * this.dimX + ix]
   }
 
   hazardAt(x: number, z: number): number {
     if (!this.threatReady) return 0
     const ix = this.toCellX(x)
     const iz = this.toCellZ(z)
-    return this.hazard[iz * GRID_DIM + ix]
+    return this.hazard[iz * this.dimX + ix]
   }
 
-  /** Update sightline height for a destructible concrete barrier (0..5) when chewed down to rubble. */
+  /** Update sightline height for a destructible concrete barrier when chewed down to rubble. */
   setBarrierCoverHeight(barrierId: number, height: number) {
-    for (let i = 0; i < CELL_COUNT; i++) {
+    for (let i = 0; i < this.cellCount; i++) {
       if (this.cellBarrierId[i] === barrierId) {
         this.opaqueHeight[i] = height
       }
@@ -220,8 +284,12 @@ export class TacticalNav {
 
     const RAYS = 144
     const STEP = 0.65
-    const MAX_DIST = 44
+    const MAX_DIST = this.maxRayDist
     const soldierEyeH = 1.38
+    const rayMinX = this.minX + 0.1
+    const rayMaxX = this.maxX - 0.1
+    const rayMinZ = this.minZ + 0.1
+    const rayMaxZ = this.maxZ - 0.1
 
     for (let r = 0; r < RAYS; r++) {
       const ang = (r / RAYS) * Math.PI * 2
@@ -235,10 +303,10 @@ export class TacticalNav {
       for (let dist = 1.0; dist <= MAX_DIST; dist += STEP) {
         const wx = playerX + dx * dist
         const wz = playerZ + dz * dist
-        if (Math.abs(wx) > 20.9 || Math.abs(wz) > 20.9) break
+        if (wx < rayMinX || wx > rayMaxX || wz < rayMinZ || wz > rayMaxZ) break
         const ix = this.toCellX(wx)
         const iz = this.toCellZ(wz)
-        const idx = iz * GRID_DIM + ix
+        const idx = iz * this.dimX + ix
 
         const obsH = this.opaqueHeight[idx]
         if (obsH > 0.35) {
@@ -252,7 +320,7 @@ export class TacticalNav {
         const cellStandH = this.elev[idx] + soldierEyeH
         const targetSlope = (cellStandH - playerY) / dist
         if (targetSlope > maxBlockSlope) {
-          const distFalloff = Math.max(0.35, 1 - dist / 46)
+          const distFalloff = Math.max(0.35, 1 - dist / (MAX_DIST + 2))
           const exp = viewWeight * distFalloff
           if (exp > this.exposure[idx]) this.exposure[idx] = exp
         }
@@ -274,7 +342,7 @@ export class TacticalNav {
             const d = Math.hypot(wx - hz.x, wz - hz.z)
             if (d < rad) {
               const weight = 1 - d / rad
-              const idx = iz * GRID_DIM + ix
+              const idx = iz * this.dimX + ix
               if (weight > this.hazard[idx]) this.hazard[idx] = weight
             }
           }
@@ -284,7 +352,7 @@ export class TacticalNav {
   }
 
   private findNearestOpen(ix: number, iz: number): number {
-    const startIdx = iz * GRID_DIM + ix
+    const startIdx = iz * this.dimX + ix
     if (this.blocked[startIdx] === 0) return startIdx
     for (let r = 1; r <= 4; r++) {
       for (let dz = -r; dz <= r; dz++) {
@@ -292,8 +360,8 @@ export class TacticalNav {
           if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue
           const nx = ix + dx
           const nz = iz + dz
-          if (nx < 0 || nx >= GRID_DIM || nz < 0 || nz >= GRID_DIM) continue
-          const ni = nz * GRID_DIM + nx
+          if (nx < 0 || nx >= this.dimX || nz < 0 || nz >= this.dimZ) continue
+          const ni = nz * this.dimX + nx
           if (this.blocked[ni] === 0) return ni
         }
       }
@@ -316,14 +384,18 @@ export class TacticalNav {
       respectThreat && this.threatReady
         ? Math.max(this.exposureAt(ax, az), this.exposureAt(bx, bz)) + 0.18
         : 2
+    const minX = this.minX + 0.4
+    const maxX = this.maxX - 0.4
+    const minZ = this.minZ + 0.4
+    const maxZ = this.maxZ - 0.4
     for (let i = 1; i <= steps; i++) {
       const t = i / steps
       const px = ax + dx * t
       const pz = az + dz * t
-      if (Math.abs(px) > 20.6 || Math.abs(pz) > 20.6) return false
+      if (px < minX || px > maxX || pz < minZ || pz > maxZ) return false
       const ix = this.toCellX(px)
       const iz = this.toCellZ(pz)
-      const idx = iz * GRID_DIM + ix
+      const idx = iz * this.dimX + ix
       if (this.blocked[idx]) return false
       if (respectThreat && this.threatReady && (this.hazard[idx] > 0.25 || this.exposure[idx] > maxEndExp)) {
         return false
@@ -358,8 +430,8 @@ export class TacticalNav {
       return out
     }
 
-    const gx = gIdx % GRID_DIM
-    const gz = (gIdx / GRID_DIM) | 0
+    const gx = gIdx % this.dimX
+    const gz = (gIdx / this.dimX) | 0
 
     this.gScore.fill(Infinity)
     this.closed.fill(0)
@@ -409,13 +481,13 @@ export class TacticalNav {
     }
 
     this.gScore[sIdx] = 0
-    this.fScore[sIdx] = Math.hypot(gx - (sIdx % GRID_DIM), gz - ((sIdx / GRID_DIM) | 0))
+    this.fScore[sIdx] = Math.hypot(gx - (sIdx % this.dimX), gz - ((sIdx / this.dimX) | 0))
     pushHeap(sIdx)
 
     let bestNode = sIdx
     let bestH = this.fScore[sIdx]
     let expansions = 0
-    const MAX_EXPANSIONS = useThreatMap ? 480 : 380
+    const MAX_EXPANSIONS = useThreatMap ? Math.round(this.baseMaxExpansions * 1.28) : this.baseMaxExpansions
 
     while (heapSize > 0 && expansions < MAX_EXPANSIONS) {
       const cur = popHeap()
@@ -428,8 +500,8 @@ export class TacticalNav {
         break
       }
 
-      const cx = cur % GRID_DIM
-      const cz = (cur / GRID_DIM) | 0
+      const cx = cur % this.dimX
+      const cz = (cur / this.dimX) | 0
       const curElev = this.elev[cur]
       const hCur = Math.hypot(gx - cx, gz - cz)
       if (hCur < bestH) {
@@ -440,18 +512,18 @@ export class TacticalNav {
       for (let d = 0; d < 8; d++) {
         const nx = cx + NEIGHBOR_DX[d]
         const nz = cz + NEIGHBOR_DZ[d]
-        if (nx < 0 || nx >= GRID_DIM || nz < 0 || nz >= GRID_DIM) continue
-        const nIdx = nz * GRID_DIM + nx
+        if (nx < 0 || nx >= this.dimX || nz < 0 || nz >= this.dimZ) continue
+        const nIdx = nz * this.dimX + nx
         if (this.blocked[nIdx] || this.closed[nIdx]) continue
 
         // Prevent corner-cutting on diagonals through obstacle corners
         if (d >= 4) {
-          const adj1 = cz * GRID_DIM + nx
-          const adj2 = nz * GRID_DIM + cx
+          const adj1 = cz * this.dimX + nx
+          const adj2 = nz * this.dimX + cx
           if (this.blocked[adj1] || this.blocked[adj2]) continue
         }
 
-        // Enforce walkable stair elevation delta (blocks stepping off 2m platform side walls!)
+        // Enforce walkable stair elevation delta (blocks stepping off raised ledges!)
         const nElev = this.elev[nIdx]
         if (Math.abs(nElev - curElev) > 0.68) continue
 
@@ -502,16 +574,16 @@ export class TacticalNav {
       let farthest = i
       for (let j = this.rawPath.length - 1; j > i; j--) {
         const cIdx = this.rawPath[j]
-        const wx = this.cellCenterX(cIdx % GRID_DIM)
-        const wz = this.cellCenterZ((cIdx / GRID_DIM) | 0)
+        const wx = this.cellCenterX(cIdx % this.dimX)
+        const wz = this.cellCenterZ((cIdx / this.dimX) | 0)
         if (this.hasClearSegment(anchorX, anchorZ, wx, wz, useThreatMap)) {
           farthest = j
           break
         }
       }
       const chosen = this.rawPath[farthest]
-      const wx = this.cellCenterX(chosen % GRID_DIM)
-      const wz = this.cellCenterZ((chosen / GRID_DIM) | 0)
+      const wx = this.cellCenterX(chosen % this.dimX)
+      const wz = this.cellCenterZ((chosen / this.dimX) | 0)
       const wy = this.elev[chosen] + 0.99
       out.push({ x: wx, y: wy, z: wz })
       anchorX = wx

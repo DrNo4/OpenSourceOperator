@@ -3,7 +3,7 @@ import { bake, box, cylinder, fabric, glass, group, metal, polymer, skinMat, typ
 import { VITAL_CORE_CENTER, type LimbZone } from './anatomy'
 import { muzzleFlashSprite, type HumanoidRig } from './models'
 
-export type SoldierRole = 'rifleman' | 'recon' | 'heavy' | 'medic' | 'marksman' | 'grenadier'
+export type SoldierRole = 'rifleman' | 'recon' | 'heavy' | 'medic' | 'marksman' | 'grenadier' | 'director'
 export type SquadPreset = 'mixed' | SoldierRole
 
 export type RoleSpec = {
@@ -135,6 +135,24 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     reloadTime: 1.75,
     suppressResist: 0.65,
     accuracySpread: 0.018,
+  },
+  director: {
+    role: 'director',
+    label: 'DR. KESTREL · DIRECTOR',
+    // Concealed executive Level IIIA sub-vest under armored lab coat; unarmored head for crisp assassin headshots!
+    plateMax: 45,
+    helmetMax: 0,
+    platePenThreshold: 0.85,
+    helmetPenThreshold: 0,
+    speedMul: 1.04,
+    fireCooldown: [1.35, 0.95],
+    shotSpeed: 17,
+    shotDamage: 12,
+    burst: 3,
+    magSize: 20,
+    reloadTime: 1.5,
+    suppressResist: 1.1,
+    accuracySpread: 0.015,
   },
 }
 
@@ -343,19 +361,44 @@ export function soldierPalette(role: SoldierRole, variant = 0) {
         trim: 0x3b4036,
         pad: 0x272a25,
       }
+    case 'director':
+      return {
+        skin: 0xdcb394,
+        shirt: 0xe6eaee, // Crisp slate-white armored lab-director coat
+        pants: 0x222933, // Tailored dark charcoal tactical trousers
+        vest: 0x1c222a, // Concealed black executive carrier
+        plate: 0x2c3642,
+        helmet: 0x1c222a,
+        trim: 0xd4a43c, // Gold/amber director insignia accent
+        pad: 0x1a1f26,
+      }
   }
 }
 
 function buildWeaponTemplate(role: SoldierRole) {
   const w = new T.Group()
-  const barrelLen = role === 'marksman' ? 0.52 : role === 'recon' ? 0.24 : role === 'heavy' ? 0.36 : 0.34
-  const zMuzzle = role === 'marksman' ? 0.86 : role === 'recon' ? 0.56 : role === 'heavy' ? 0.68 : 0.66
+  const barrelLen =
+    role === 'marksman'
+      ? 0.52
+      : role === 'recon' || role === 'director'
+        ? 0.24
+        : role === 'heavy'
+          ? 0.36
+          : 0.34
+  const zMuzzle =
+    role === 'marksman'
+      ? 0.86
+      : role === 'recon' || role === 'director'
+        ? 0.56
+        : role === 'heavy'
+          ? 0.68
+          : 0.66
   box(w, gunDark, 0, 0.01, -0.18, 0.044, 0.095, 0.22, 0.008)
   box(w, gunMetal, 0, 0.03, 0.08, 0.056, 0.088, 0.32, 0.009)
   box(w, gunDark, 0, -0.055, -0.02, 0.038, 0.11, 0.052, 0.006).rotation.x = 0.26
   box(
     w,
-    role === 'marksman' ? polymer(0x6c5e47, 0.62) : gunDark,
+    role === 'marksman' ? polymer(0x6c5e47, 0.62) : role === 'director' ? gunEdge : gunDark,
     0,
     0.036,
     0.24 + barrelLen * 0.3,
@@ -364,11 +407,23 @@ function buildWeaponTemplate(role: SoldierRole) {
     barrelLen * 0.72,
     0.007,
   )
-  tube(w, gunMetal, 0.24 + barrelLen * 0.72, role === 'recon' ? 0.02 : 0.014, barrelLen * 0.55, 0, 0.042)
-  if (role === 'recon') {
+  tube(
+    w,
+    gunMetal,
+    0.24 + barrelLen * 0.72,
+    role === 'recon' || role === 'director' ? 0.02 : 0.014,
+    barrelLen * 0.55,
+    0,
+    0.042,
+  )
+  if (role === 'recon' || role === 'director') {
     tube(w, gunDark, zMuzzle - 0.07, 0.024, 0.17, 0, 0.042)
     box(w, gunDark, 0, -0.02, 0.33, 0.028, 0.085, 0.03, 0.005)
-    box(w, gunMetal, 0, -0.07, 0.14, 0.03, 0.15, 0.038, 0.005).rotation.x = -0.12
+    box(w, role === 'director' ? brass : gunMetal, 0, -0.07, 0.14, 0.03, 0.15, 0.038, 0.005).rotation.x =
+      -0.12
+    if (role === 'director') {
+      box(w, brass, 0, 0.08, 0.12, 0.04, 0.028, 0.09, 0.004)
+    }
   } else if (role === 'heavy') {
     cylinder(w, gunDark, 0, -0.065, 0.16, 0.072, 0.068, 12).rotation.x = Math.PI / 2
     box(w, gunEdge, 0, 0.078, 0.24, 0.036, 0.022, 0.34)
@@ -440,6 +495,11 @@ function buildHeadgear(role: SoldierRole, pal: ReturnType<typeof soldierPalette>
     box(hg, strapCol, 0, 0.222, 0.155, 0.236, 0.06, 0.046, 0.01)
     box(hg, amberLens, 0, 0.222, 0.172, 0.204, 0.042, 0.018, 0.006)
     box(hg, trimMat, 0, 0.246, -0.118, 0.134, 0.072, 0.046, 0.008)
+  } else if (role === 'director') {
+    // Sleek executive wireless comms earpiece + brushed-silver hair sweep (unarmored bare head)
+    box(hg, gunDark, 0.132, 0.156, 0.014, 0.03, 0.056, 0.052, 0.01)
+    box(hg, brass, 0.146, 0.156, 0.02, 0.01, 0.024, 0.028, 0.003)
+    box(hg, fabric(0xb6bec8, 0.84), 0, 0.242, 0.015, 0.236, 0.068, 0.246, 0.03)
   } else {
     box(hg, helmetMat, 0, 0.23, 0.014, 0.276, 0.152, 0.292, 0.052)
     for (let i = 0; i < 6; i++) {
@@ -671,7 +731,10 @@ function buildCavityWallLiner(heavyScale: number, mat: T.Material) {
 function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTemplate {
   const pal = soldierPalette(role, variant)
   const skin = skinMat(pal.skin)
-  const hair = fabric(hairTones[(variant * 2 + (role === 'recon' ? 1 : 0)) % hairTones.length], 0.88)
+  const hair =
+    role === 'director'
+      ? fabric(0xa6aeb8, 0.85)
+      : fabric(hairTones[(variant * 2 + (role === 'recon' ? 1 : 0)) % hairTones.length], 0.88)
   const shirtMat = fabric(pal.shirt, 0.92)
   const pantsMat = fabric(pal.pants, 0.92)
   const vestMat = fabric(pal.vest, 0.84)
@@ -693,6 +756,12 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
   }
   if (role === 'heavy') {
     box(pelvis, plateMat, 0, -0.07, 0.152, 0.225, 0.16, 0.048, 0.014)
+  } else if (role === 'director') {
+    // Crisp white armored lab-coat tail flaps flanking hips for unmistakable silhouette
+    for (const s of [-1, 1]) {
+      box(pelvis, shirtMat, s * 0.215, -0.075, -0.02, 0.068, 0.24, 0.26, 0.012)
+    }
+    box(pelvis, shirtMat, 0, -0.085, -0.145, 0.44, 0.26, 0.05, 0.012)
   }
   bakeShared(pelvis)
 
@@ -755,6 +824,11 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
   } else if (role === 'recon') {
     box(torsoBase, vestMat, 0, 0.245, -0.2, 0.265, 0.32, 0.132, 0.024)
     cylinder(torsoBase, gunDark, 0.12, 0.56, -0.2, 0.007, 0.4, 6)
+  } else if (role === 'director') {
+    // Armored high-collar lab director back-panel + gold security badge & bio-hazard trim
+    box(torsoBase, shirtMat, 0, 0.27, -0.175, 0.44, 0.42, 0.08, 0.024)
+    box(torsoBase, brass, 0, 0.415, -0.22, 0.24, 0.038, 0.018, 0.004)
+    box(torsoBase, brass, -0.14, 0.36, 0.175, 0.075, 0.044, 0.016, 0.004)
   } else {
     box(torsoBase, vestMat, 0, 0.26, -0.22, 0.32, 0.38, 0.158, 0.028)
     box(torsoBase, gunDark, -0.155, 0.38, 0.17, 0.05, 0.1, 0.038, 0.006)
@@ -985,6 +1059,13 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
     for (const s of [-1, 1]) {
       box(headMesh, lensMat, s * 0.052, 0.164, 0.15, 0.078, 0.042, 0.016, 0.005)
       box(headMesh, strapCol, s * 0.112, 0.168, 0.07, 0.014, 0.018, 0.142)
+    }
+  } else if (role === 'director') {
+    // Gold-framed executive AR tactical visor glasses
+    box(headMesh, brass, 0, 0.17, 0.146, 0.214, 0.014, 0.018)
+    for (const s of [-1, 1]) {
+      box(headMesh, amberLens, s * 0.052, 0.165, 0.152, 0.08, 0.038, 0.014, 0.004)
+      box(headMesh, brass, s * 0.112, 0.168, 0.072, 0.012, 0.014, 0.14)
     }
   } else if (role === 'heavy') {
     box(headMesh, strapCol, 0, 0.168, 0.146, 0.224, 0.066, 0.042, 0.01)

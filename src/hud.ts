@@ -1,4 +1,4 @@
-import { V } from './art'
+import { V, type Vec } from './art'
 import { archetypes, type ArchetypeId } from './archetypes'
 import { firearmForKit, saberMeta, WEAPON_GROUPS, weaponById, weaponForKit } from './weapons'
 import {
@@ -16,6 +16,7 @@ import type { HitZone } from './anatomy'
 import { AI_PROFILES, type AILevel } from './ai'
 import { currentEyeDrop } from './locomotion'
 import type { SquadPreset } from './soldier'
+import type { SectorId } from './sector'
 
 export function el<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id) as T
@@ -62,8 +63,17 @@ type WeaponSlotDom = {
 }
 
 const _mPos = new V()
-const _mDir = new V()
 const _mScreen = new V()
+const _wpVec = new V()
+const _wpCamFwd = new V()
+const _wpTo = new V()
+
+function formatMissionTime(sec: number): string {
+  const total = Math.max(0, Math.floor(sec))
+  const m = Math.floor(total / 60)
+  const s = total % 60
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
 
 type MarkerCache = {
   hidden: boolean
@@ -104,6 +114,31 @@ export class Hud {
   private markerCache = new WeakMap<HTMLDivElement, MarkerCache>()
 
   // Cached HUD DOM nodes
+  private locationEl = el('location')
+  private modeToggleEl = el('modeToggle')
+  private modeLabelEl = el('modeLabel')
+  private missionTrackerEl = el('missionTracker')
+  private alertBadgeEl = el('alertBadge')
+  private objInfiltrateEl = el('objInfiltrate')
+  private objUploadEl = el('objUpload')
+  private objUploadTextEl = el('objUploadText')
+  private uploadWrapEl = el('uploadWrap')
+  private uploadFillEl = el('uploadFill')
+  private uploadPctEl = el('uploadPct')
+  private objHvtEl = el('objHvt')
+  private objExfilEl = el('objExfil')
+  private interactPromptEl = el('interactPrompt')
+  private interactTextEl = el('interactText')
+  private missionDebriefEl = el('missionDebrief')
+  private debriefRatingEl = el('debriefRating')
+  private debriefTimeEl = el('debriefTime')
+  private debriefKillsEl = el('debriefKills')
+  private wpMainframeEl = el('wpMainframe')
+  private wpMainframeDistEl = el('wpMainframeDist')
+  private wpHvtEl = el('wpHvt')
+  private wpHvtDistEl = el('wpHvtDist')
+  private wpExfilEl = el('wpExfil')
+  private wpExfilDistEl = el('wpExfilDist')
   private ticksEl = el('ticks')
   private archNameEl = el('archName')
   private archTagEl = el('archTag')
@@ -187,6 +222,24 @@ export class Hud {
   private lastAmmoText = ''
   private lastMagBarStyle = ''
   private lastRushStyle = ''
+  private lastMode: SectorId | '' = ''
+  private lastAlertBadgeText = ''
+  private lastAlertBadgeClass = ''
+  private lastObjInfiltrate = false
+  private lastObjUploadCls = ''
+  private lastObjUploadText = ''
+  private lastUploadHidden = true
+  private lastUploadPct = ''
+  private lastObjHvt = false
+  private lastObjExfilHidden = true
+  private lastObjExfilDone = false
+  private lastInteractHidden = true
+  private lastInteractText = ''
+  private lastDebriefHidden = true
+  private lastDebriefRating = ''
+  private lastDebriefTime = ''
+  private lastDebriefKills = ''
+  private wpCache = new WeakMap<HTMLElement, { hidden: boolean; tr: string; dist: string }>()
 
   constructor(
     private g: Sandbox,
@@ -286,6 +339,29 @@ export class Hud {
       g.toggleHostile()
       this.combatToggleEl.blur()
     }
+    this.modeToggleEl.onclick = () => {
+      g.toggleMode()
+      this.prepare()
+      this.modeToggleEl.blur()
+    }
+    selectEl('sectorMode').onchange = () => {
+      g.setMode(selectEl('sectorMode').value as SectorId)
+      this.prepare()
+    }
+    el('debriefReplay').onclick = () => {
+      g.reset()
+      this.prepare()
+      el('debriefReplay').blur()
+    }
+    el('debriefRoam').onclick = () => {
+      g.dismissMissionDebrief()
+      el('debriefRoam').blur()
+    }
+    el('debriefSandbox').onclick = () => {
+      g.setMode('sandbox')
+      this.prepare()
+      el('debriefSandbox').blur()
+    }
     input('tint').oninput = () => (s.tint = input('tint').value)
     selectEl('archetype').onchange = () => {
       g.setArchetype(selectEl('archetype').value as ArchetypeId, true)
@@ -310,7 +386,7 @@ export class Hud {
     el('reset').onclick = () => {
       g.reset()
       this.prepare()
-      text('reset', 'Range reset ✓')
+      text('reset', g.mode === 'mission' ? 'Mission restarted ✓' : 'Range reset ✓')
     }
     el('add').onclick = () => {
       text('add', g.addBot() ? `Soldiers: ${g.bots.length}` : 'Range full')
@@ -336,6 +412,8 @@ export class Hud {
 
   prepare() {
     const s = this.g.settings
+    const isMission = this.g.mode === 'mission'
+    selectEl('sectorMode').value = this.g.mode
     selectEl('archetype').value = s.archetype
     selectEl('squad').value = s.squad
     selectEl('aiLevel').value = s.aiLevel
@@ -350,12 +428,16 @@ export class Hud {
     }
     input('respawnTime').value = String(respawnTimeStepIndex(s.respawnTime))
     text('respawnTimeOut', formatRespawnTime(s.respawnTime))
+    el('squadRow').hidden = isMission
+    el('respawnRow').hidden = isMission
+    el('respawnTimeRow').hidden = isMission
     el('respawnTimeRow').classList.toggle('muted', !s.respawn)
+    el('add').hidden = isMission
     for (const id of checks) input(id).checked = s[id]
     selectEl('quality').value = String(s.quality)
     input('tint').value = s.tint
     text('add', 'Add soldier')
-    text('reset', 'Reset range')
+    text('reset', isMission ? 'Restart mission' : 'Reset range')
   }
 
   private compass() {
@@ -439,12 +521,7 @@ export class Hud {
         Math.abs(_mScreen.y) > 1
 
       if (!hidden) {
-        _mDir.copy(_mPos).sub(g.camera.position)
-        const dist = _mDir.length()
-        if (dist > 1e-6) {
-          _mDir.divideScalar(dist)
-          hidden = g.ray(g.camera.position, _mDir, dist)?.collider !== b.collider
-        }
+        hidden = !g.canSeeBotMarker(g.camera.position, _mPos, b.collider)
       }
 
       if (hidden) {
@@ -474,7 +551,7 @@ export class Hud {
         m.classList.toggle('clotting', clotting)
       }
 
-      const tag = g.settings.hostile ? b.ai.callTag : ''
+      const tag = g.settings.hostile ? b.ai.callTag : b.ai.isHvt ? 'DIRECTOR' : ''
       if (tag !== cache.tag) {
         cache.tag = tag
         cache.tagEl.textContent = tag
@@ -659,11 +736,208 @@ export class Hud {
     if (statusText !== this.lastHitStatus) this.hitStatusEl.textContent = this.lastHitStatus = statusText
   }
 
+  private projectWaypoint(node: HTMLElement, distEl: HTMLElement, worldPos: Vec | null) {
+    let cache = this.wpCache.get(node)
+    if (!cache) {
+      cache = { hidden: node.hidden, tr: '', dist: '' }
+      this.wpCache.set(node, cache)
+    }
+    if (!worldPos) {
+      if (!cache.hidden) {
+        node.hidden = true
+        cache.hidden = true
+      }
+      return
+    }
+    const g = this.g
+    const dist = Math.round(g.camera.position.distanceTo(worldPos))
+    const distStr = `${dist}m`
+    _wpVec.copy(worldPos).project(g.camera)
+    g.camera.getWorldDirection(_wpCamFwd)
+    _wpTo.copy(worldPos).sub(g.camera.position)
+    const behind = _wpTo.dot(_wpCamFwd) < 0
+    let sx = (_wpVec.x + 1) * 0.5 * this.vw
+    let sy = (1 - _wpVec.y) * 0.5 * this.vh
+    if (behind) {
+      sx = this.vw - sx
+      sy = this.vh - 48
+    }
+    const padX = 56
+    const padY = 64
+    sx = Math.max(padX, Math.min(this.vw - padX, sx))
+    sy = Math.max(padY, Math.min(this.vh - padY, sy))
+    const px = Math.round(sx * 2) / 2
+    const py = Math.round(sy * 2) / 2
+    const tr = `translate3d(${px}px,${py}px,0) translate(-50%,-50%)`
+
+    if (cache.hidden) {
+      node.hidden = false
+      cache.hidden = false
+    }
+    if (tr !== cache.tr) {
+      cache.tr = tr
+      node.style.transform = tr
+    }
+    if (distStr !== cache.dist) {
+      cache.dist = distStr
+      distEl.textContent = distStr
+    }
+  }
+
+  private updateMissionHud() {
+    const g = this.g
+    const isMission = g.mode === 'mission'
+
+    if (this.lastMode !== g.mode) {
+      this.lastMode = g.mode
+      this.locationEl.innerHTML = g.sector.locationHtml
+      this.modeToggleEl.classList.toggle('mission', isMission)
+      this.modeLabelEl.textContent = isMission ? 'SANDBOX' : 'LEVEL TEST'
+      this.missionTrackerEl.hidden = !isMission
+    }
+
+    // Contextual interactive console prompt ([F] ...)
+    const term = g.held ? null : g.nearbyTerminal
+    const hideInteract = !term
+    if (hideInteract !== this.lastInteractHidden) {
+      this.lastInteractHidden = hideInteract
+      this.interactPromptEl.hidden = hideInteract
+    }
+    if (term && term.label !== this.lastInteractText) {
+      this.interactTextEl.textContent = this.lastInteractText = term.label
+    }
+
+    if (!isMission) {
+      this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, null)
+      this.projectWaypoint(this.wpHvtEl, this.wpHvtDistEl, null)
+      this.projectWaypoint(this.wpExfilEl, this.wpExfilDistEl, null)
+      if (!this.lastDebriefHidden) {
+        this.lastDebriefHidden = true
+        this.missionDebriefEl.hidden = true
+      }
+      return
+    }
+
+    const m = g.mission
+    const alertText =
+      m.lockdownActive && m.uploadState === 'uploading'
+        ? 'LOCKDOWN'
+        : m.alertLevel === 'alarm'
+          ? 'ALARM'
+          : m.alertLevel === 'suspicious'
+            ? 'SPOTTED'
+            : 'STEALTH'
+    const alertCls =
+      m.alertLevel === 'alarm' ? 'alarm' : m.alertLevel === 'suspicious' ? 'suspicious' : 'stealth'
+    if (alertText !== this.lastAlertBadgeText) {
+      this.alertBadgeEl.textContent = this.lastAlertBadgeText = alertText
+    }
+    if (alertCls !== this.lastAlertBadgeClass) {
+      this.alertBadgeEl.className = this.lastAlertBadgeClass = alertCls
+    }
+
+    if (m.infiltrated !== this.lastObjInfiltrate) {
+      this.lastObjInfiltrate = m.infiltrated
+      this.objInfiltrateEl.classList.toggle('done', m.infiltrated)
+    }
+
+    const uploadDone = m.uploadState === 'complete'
+    const uploadActive = m.uploadState === 'uploading' || m.uploadState === 'paused'
+    const uploadCls = uploadDone ? 'done' : uploadActive ? 'active' : ''
+    if (uploadCls !== this.lastObjUploadCls) {
+      this.objUploadEl.className = this.lastObjUploadCls = uploadCls
+    }
+    const uploadLabel = uploadDone
+      ? 'Mainframe Virus Uploaded · Data Wiped'
+      : m.uploadState === 'paused'
+        ? 'Upload Paused — Return to Bio-Lab'
+        : m.uploadState === 'uploading'
+          ? `Uploading Virus (${Math.ceil(m.uploadTimeRemaining)}s)`
+          : 'Connect to Mainframe & Upload Virus'
+    if (uploadLabel !== this.lastObjUploadText) {
+      this.objUploadTextEl.textContent = this.lastObjUploadText = uploadLabel
+    }
+    const hideUploadBar = !uploadActive
+    if (hideUploadBar !== this.lastUploadHidden) {
+      this.lastUploadHidden = hideUploadBar
+      this.uploadWrapEl.hidden = hideUploadBar
+    }
+    if (uploadActive) {
+      const pct = `${Math.round(m.uploadProgress * 100)}%`
+      if (pct !== this.lastUploadPct) {
+        this.lastUploadPct = pct
+        this.uploadPctEl.textContent = pct
+        this.uploadFillEl.style.width = pct
+      }
+    }
+
+    if (m.hvtEliminated !== this.lastObjHvt) {
+      this.lastObjHvt = m.hvtEliminated
+      this.objHvtEl.classList.toggle('done', m.hvtEliminated)
+    }
+
+    const hideExfil = !m.exfilUnlocked
+    if (hideExfil !== this.lastObjExfilHidden) {
+      this.lastObjExfilHidden = hideExfil
+      this.objExfilEl.hidden = hideExfil
+    }
+    if (m.completed !== this.lastObjExfilDone) {
+      this.lastObjExfilDone = m.completed
+      this.objExfilEl.classList.toggle('done', m.completed)
+    }
+
+    // 3D Projected Objective Waypoints
+    const mfTerm = g.sector.terminals.find((t) => t.id === 'mainframe')
+    if (mfTerm && !uploadDone) {
+      _mPos.set(mfTerm.pos.x, mfTerm.pos.y + 2.35, mfTerm.pos.z)
+      this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, _mPos)
+    } else {
+      this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, null)
+    }
+
+    const hvtBot = !m.hvtEliminated ? g.bots.find((b) => b.ai.isHvt && b.anatomy.alive) : undefined
+    if (hvtBot) {
+      _mPos.copy(hvtBot.model.root.position)
+      _mPos.y += 2.35
+      this.projectWaypoint(this.wpHvtEl, this.wpHvtDistEl, _mPos)
+    } else {
+      this.projectWaypoint(this.wpHvtEl, this.wpHvtDistEl, null)
+    }
+
+    if (m.exfilUnlocked && !m.completed && g.sector.exfilPos) {
+      _mPos.set(g.sector.exfilPos.x, 2.1, g.sector.exfilPos.z)
+      this.projectWaypoint(this.wpExfilEl, this.wpExfilDistEl, _mPos)
+    } else {
+      this.projectWaypoint(this.wpExfilEl, this.wpExfilDistEl, null)
+    }
+
+    // Mission Complete Debrief Card
+    const hideDebrief = !m.completed || m.dismissedDebrief
+    if (hideDebrief !== this.lastDebriefHidden) {
+      this.lastDebriefHidden = hideDebrief
+      this.missionDebriefEl.hidden = hideDebrief
+    }
+    if (!hideDebrief) {
+      if (m.rating !== this.lastDebriefRating) {
+        this.debriefRatingEl.textContent = this.lastDebriefRating = m.rating
+      }
+      const timeStr = formatMissionTime(m.elapsedSec)
+      if (timeStr !== this.lastDebriefTime) {
+        this.debriefTimeEl.textContent = this.lastDebriefTime = timeStr
+      }
+      const killsStr = String(m.guardsEliminated).padStart(2, '0')
+      if (killsStr !== this.lastDebriefKills) {
+        this.debriefKillsEl.textContent = this.lastDebriefKills = killsStr
+      }
+    }
+  }
+
   update() {
     const g = this.g
     const arch = g.archetype
     this.compass()
     this.markers()
+    this.updateMissionHud()
     this.ballistics()
 
     // Archetype badge & CSS accent

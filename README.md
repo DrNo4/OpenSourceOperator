@@ -1,6 +1,15 @@
-# Super Soldier — Dustfall Sandbox
+# Super Soldier — Dustfall Sandbox & Blackglass Level Test
 
-A single-player **Super Soldier** combat mechanics lab built on Dustfall Range (desktop keyboard and mouse). No levels or missions yet — designed to tune Bullet Time, locational vital-shot lethality, instant-clotting resilience, Soldier of Fortune–style gore/dismemberment, caliber aim grace, and playable Super Soldier classes.
+A single-player **Super Soldier** combat mechanics lab and mission test simulator built on Dustfall Range & Sector 02 Blackglass Compound (desktop keyboard and mouse). Tune Bullet Time, locational vital-shot lethality, instant-clotting resilience, Soldier of Fortune–style gore/dismemberment, caliber aim grace, and playable Super Soldier classes in Dustfall Sandbox — then toggle straight into the **Blackglass Compound Level Test** to play an open-world-style infiltration contract.
+
+## Sector 02 — Blackglass Compound (Level Test Simulator)
+
+Switch freely between **Dustfall Range (Sandbox)** and **Blackglass Compound (Level Test)** at any time via the **`M`** key, the top-right HUD pill, the **`Esc` menu** sector selector, or by walking up to the glowing **Sector Dispatch Console** (`F`) on the range tarmac shoulder:
+
+- **Multi-Route Desert Research Compound (`64m × 64m`):** Approach from a south staging ridge and choose your infiltration route — assault the front security gate, slip through the west cargo dock & side airlock into the Bio-Containment Lab, or use the east stairs / your `3.0m` Super Soldier jump + dash to scale the elevated upper terrace and breach through see-through destructible observation glass.
+- **Data Extraction & Virus Upload (Bio-Containment Lab):** Break into the glass-walled lab housing animated bio-containment pods, press **`F`** at the Mainframe Terminal to jack in, and hold inside the `10.5m` lab uplink tether for `12s` (pauses without losing progress if you leave) while fighting off the breaching QRF security response.
+- **High-Value Target — Lead Director (`Dr. Kestrel`):** Stationed in the elevated Upper Command Suite behind panoramic destructible glass with a dedicated bodyguard detail. Features a distinct slate-white armored lab-director coat, gold **`HVT · DIRECTOR`** HUD marker, concealed chest sub-vest, unarmored head, and defensive cover behavior.
+- **Stealth Patrol, Reflex Window & Exfiltration:** Guards patrol and scan vision cones with weapon-noise awareness (melee/blades stay quiet; loud firearms, shattered glass, and blasts alert nearby squads). Getting spotted triggers a `1.6s` Reflex Window (`! SPOTTED`) slowed naturally by Bullet Time before the facility alarm sounds. Complete both objectives in either order, then dash to the lit green Extraction Helipad for a contract debrief (`GHOST` / `SURGICAL` / `ASSAULT`). All Super Soldier sandbox tuning sliders, classes, and weapons stay live inside the level test.
 
 ## Core Super Soldier Mechanics
 
@@ -60,13 +69,14 @@ Then open the local URL Vite prints and click the range to capture the mouse.
 | Mouse / arrows | Look |
 | WASD / Shift / Space | Move / sprint / jump |
 | H | Toggle live soldier combat on / off |
+| M | Switch between Dustfall Sandbox & Blackglass Compound Level Test |
 | E / Middle mouse | Toggle Bullet Time |
 | 1–5 or wheel | Weapon groups (Rifles / Sidearms / Shotguns / Melee / Exotic — tap key to cycle stack) |
 | Left mouse | Fire / strike / cast |
 | Right mouse | Aim down sights / seismic slam or arc nova / katana or saber guard |
-| R | Reload firearm / lightsaber flourish |
+| R | Reload firearm / lightsaber flourish / replay after mission debrief |
 | Q | Directional dash, or forward melee rush |
-| F / Left mouse | Grab or drop a nearby prop / throw a held prop |
+| F / Left mouse | Interact with terminal or grab / drop / throw a nearby prop |
 | V | First person / third person |
 | Esc | Pause, tune or resume |
 
@@ -84,5 +94,5 @@ Use Node 22.12+ and `npm ci`. Run `npm run dev` for the Vite development server,
 - `src/gore.ts`: Soldier of Fortune pooled arterial sprays, pulsing stump spurts, gibs/bone/armor chunks, class-matched physics-driven severed limbs, clotted blood pools, and on-body wound seals.
 - `src/archetypes.ts`, `src/weapons.ts`: playable Super Soldier classes and firearm caliber definitions.
 - `src/main.ts`, `src/view.ts`: input, interpolation, cameras, and first/third-person viewmodels.
-- `src/range.ts`, `src/desert.ts`, `src/models.ts`, `src/art.ts`: procedural environment, firearms, articulated humanoids, and materials.
+- `src/range.ts`, `src/compound.ts`, `src/sector.ts`, `src/mission.ts`, `src/desert.ts`, `src/models.ts`, `src/art.ts`: procedural Dustfall Range & Blackglass Compound sectors, mission state machine & stealth-alert engine, firearms, articulated humanoids, and materials.
 - `src/hud.ts`, `src/style.css`, `src/effects.ts`, `src/audio.ts`, `src/audioDsp.ts`, `src/postfx.ts`: HUD, sandbox tuning controls, physical-modeling DSP sound bank & 3D spatial tactical sound engine with true-stereo desert canyon reverb & Bullet Time filtering, volumetric smoke/decals/lights, and HDR bloom + ACES Filmic post-processing.

@@ -133,6 +133,7 @@ const MAX_RAGDOLL_LIN_VEL = 16.0
 
 const ROLE_MASS_SCALE: Record<SoldierRole, number> = {
   recon: 0.86,
+  director: 0.94,
   medic: 0.95,
   marksman: 0.97,
   rifleman: 1.0,

@@ -22,6 +22,10 @@ import {
   type Paint,
 } from './art'
 import { DestructibleEnvironment } from './destructibles'
+import { RANGE_COVER } from './ai'
+import { TacticalNav } from './nav'
+import type { SurfaceType } from './effects'
+import { buildFieldConsole, disposeSectorObject, type PropSpawnSpec, type SectorInstance } from './sector'
 
 const steel = metal(0x2f3c46, 0.38, 0.78),
   trim = metal(0x52606b, 0.42, 0.66),
@@ -43,6 +47,7 @@ type RangeMaterials = {
   rust: T.MeshStandardMaterial
   grey: T.MeshStandardMaterial
   stripes: T.MeshStandardMaterial
+  cloth: T.MeshStandardMaterial
 }
 
 let _rangeMaterials: RangeMaterials | null = null
@@ -73,23 +78,60 @@ function getRangeMaterials(): RangeMaterials {
         polygonOffset: true,
         polygonOffsetFactor: -1,
       }),
+      cloth: new T.MeshStandardMaterial({
+        side: T.DoubleSide,
+        roughness: 0.9,
+        metalness: 0.02,
+        map: texture(128, 32, (c) => {
+          c.fillStyle = '#e85b18'
+          c.fillRect(0, 0, 128, 32)
+          c.fillStyle = '#f2e6cc'
+          c.fillRect(19, 0, 19, 32)
+        }),
+      }),
     }
   }
   return _rangeMaterials
 }
 
-export function range(scene: T.Scene, world: R.World) {
-  const { concrete, cement, rust, grey, stripes } = getRangeMaterials()
-  const g = group(scene)
+export const RANGE_SUPPLIES: readonly PropSpawnSpec[] = [
+  [-5.75, 7.39],
+  [-4.42, 7.32],
+  [-5.75, 7.39, 1.22],
+  [-3.34, 6.88, 0, 1],
+  [6.64, 4.55],
+  [6.64, 4.55, 1.22],
+  [7.9, 4.5],
+  [3.86, 5.7, 0, 1],
+  [-4, -1.14],
+  [-3.04, -1.38, 0, 1],
+  [3.65, -6],
+  [4.89, -6],
+  [3.65, -6, 1.22],
+  [-8.3, 13, 0, 1],
+  [-8.7, 14],
+  [10, 13],
+  [11.25, 13],
+  [-3.55, -13, 0, 1],
+  [11, -4, 0, 1],
+]
+
+export function range(scene: T.Scene, world: R.World): SectorInstance {
+  const { concrete, cement, rust, grey, stripes, cloth } = getRangeMaterials()
+  const root = group(scene)
+  const g = group(root)
   const rng = random(541)
   const destructibles = new DestructibleEnvironment(scene, world)
+  const colliders: R.Collider[] = []
 
   const solid = (x: number, y: number, z: number, w: number, h: number, d: number, yaw = 0) => {
-    world.createCollider(
+    const col = world.createCollider(
       R.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
         .setTranslation(x, y, z)
         .setRotation(new T.Quaternion().setFromAxisAngle(new V(0, 1, 0), yaw)),
     )
+    colliders.push(col)
+    return col
   }
   function wall(c: Paint, x: number, y: number, z: number, w: number, h: number, d: number) {
     solid(x, y, z, w, h, d)
@@ -150,23 +192,12 @@ export function range(scene: T.Scene, world: R.World) {
     }
   }
   const flags: T.PlaneGeometry[] = []
-  const cloth = new T.MeshStandardMaterial({
-    side: T.DoubleSide,
-    roughness: 0.9,
-    metalness: 0.02,
-    map: texture(128, 32, (c) => {
-      c.fillStyle = '#e85b18'
-      c.fillRect(0, 0, 128, 32)
-      c.fillStyle = '#f2e6cc'
-      c.fillRect(19, 0, 19, 32)
-    }),
-  })
   function flag(x: number, y: number, z: number) {
     cylinder(g, galv, x, y + 1.85, z, 0.046, 3.7)
     const geo = new T.PlaneGeometry(2.4, 1.05, 18, 4)
     geo.translate(1.2, 0, 0)
     flags.push(geo)
-    mesh(scene, geo, cloth, x, y + 2.94, z)
+    mesh(root, geo, cloth, x, y + 2.94, z)
   }
   // Range control bunker, with an upper observation gallery (glass panes are first-class destructibles!).
   wall(concrete, -10.5, 2.1, -2.7, 10.6, 4.2, 7.2)
@@ -260,6 +291,62 @@ export function range(scene: T.Scene, world: R.World) {
     cylinder(g, fabric(0xb88154, 0.94), x, 0.005, z, r, 0.008, 7).scale.z = 0.23
   }
   bake(g)
+
+  // In-world Sector 02 Level Test Dispatch Console on south-west tarmac shoulder (tucked behind Barrier 4, clear of all firing lanes)
+  const dispatchPos = new V(-4.8, 0, 18.4)
+  const dispatchConsole = buildFieldConsole(
+    root,
+    dispatchPos.x,
+    0,
+    dispatchPos.z,
+    Math.PI * 0.22,
+    'SECTOR 02 // LEVEL TEST',
+    'BLACKGLASS COMPOUND',
+    '#ff9330',
+    0xff8c24,
+  )
+  solid(dispatchPos.x, 0.75, dispatchPos.z, 0.92, 1.5, 0.72, Math.PI * 0.22)
+
+  const surfaceAt = (pos: T.Vector3, normal?: T.Vector3, dynamicBody = false): SurfaceType => {
+    if (dynamicBody) return 'metal'
+    const x = pos.x
+    const z = pos.z
+    if (pos.y < 0.12 && (!normal || normal.y > 0.7)) {
+      return Math.abs(x) <= 5.58 && z >= 0.9 && z <= 19.1 ? 'concrete' : 'sand'
+    }
+    if (
+      (x > 7.7 && x < 15.6 && z > -0.7 && z < 2.7) ||
+      (x > 11.3 && x < 14.8 && z > -12.7 && z < -5.3) ||
+      (x > -15.7 && x < -8.3 && z > -14.7 && z < -11.3) ||
+      (x > 13.3 && x < 16.8 && z > 8.3 && z < 15.7) ||
+      (x > -16.8 && x < -13.3 && z > 10.3 && z < 17.7) ||
+      (x > 1.3 && x < 8.7 && z > 16.3 && z < 19.7)
+    ) {
+      return 'metal'
+    }
+    return 'concrete'
+  }
+
+  const groundSurfaceAt = (pos: T.Vector3): SurfaceType => {
+    const footY = pos.y - 0.99
+    if (footY > 0.28) {
+      const x = pos.x
+      const z = pos.z
+      if (
+        (x > 7.7 && x < 15.6 && z > -0.7 && z < 2.7) ||
+        (x > 11.3 && x < 14.8 && z > -12.7 && z < -5.3) ||
+        (x > -15.7 && x < -8.3 && z > -14.7 && z < -11.3) ||
+        (x > 13.3 && x < 16.8 && z > 8.3 && z < 15.7) ||
+        (x > -16.8 && x < -13.3 && z > 10.3 && z < 17.7) ||
+        (x > 1.3 && x < 8.7 && z > 16.3 && z < 19.7)
+      ) {
+        return 'metal'
+      }
+      return 'concrete'
+    }
+    return Math.abs(pos.x) <= 5.58 && pos.z >= 0.9 && pos.z <= 19.1 ? 'concrete' : 'sand'
+  }
+
   const animate = (time: number) => {
     for (const geo of flags) {
       const { position, uv } = geo.attributes
@@ -273,9 +360,47 @@ export function range(scene: T.Scene, world: R.World) {
       position.needsUpdate = true
       geo.computeVertexNormals()
     }
+    dispatchConsole.animate(time)
     destructibles.animateBeacons(time)
   }
-  return { animate, destructibles }
+
+  const dispose = () => {
+    for (const c of colliders) world.removeCollider(c, true)
+    colliders.length = 0
+    dispatchConsole.dispose()
+    destructibles.dispose()
+    disposeSectorObject(scene, root)
+  }
+
+  return {
+    id: 'sandbox',
+    title: 'Dustfall Range',
+    locationHtml: 'SANDBOX <b>/</b> DUSTFALL RANGE',
+    root,
+    spawn: new V(0, 0.93, 14.3),
+    spawnYaw: 0,
+    boundsRadius: 23,
+    navBoundsLimit: 20.3,
+    flankBoundsLimit: 19.2,
+    destructibles,
+    nav: new TacticalNav(),
+    cover: RANGE_COVER,
+    crateCoverIds: [6, 7, 8, 9],
+    barrierCount: 6,
+    propsSpec: RANGE_SUPPLIES,
+    terminals: [
+      {
+        id: 'dispatch',
+        pos: dispatchPos.clone(),
+        radius: 3.1,
+        label: 'LAUNCH LEVEL TEST · BLACKGLASS COMPOUND',
+      },
+    ],
+    surfaceAt,
+    groundSurfaceAt,
+    animate,
+    dispose,
+  }
 }
 
 /**

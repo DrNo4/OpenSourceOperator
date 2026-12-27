@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { V, bake, group, mesh, random, shadow, surface, texture } from './art'
+import type { SectorId } from './sector'
 
 const SUN_POS = new V(-34, 30, 14)
 const SUN_DIR = SUN_POS.clone().normalize()
@@ -34,7 +35,8 @@ export function desert(scene: T.Scene) {
   rock.roughness = 1
   rock.metalness = 0.02
   const cliffs = group(scene)
-  function mesa(x: number, z: number, r: number, height: number) {
+  const innerCliffs = group(scene)
+  function mesa(parent: T.Group, x: number, z: number, r: number, height: number) {
     const geo = new T.BufferGeometry()
     const pos: number[] = [],
       colors: number[] = [],
@@ -77,26 +79,28 @@ export function desert(scene: T.Scene) {
     geo.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
     const flat = geo.toNonIndexed()
     flat.computeVertexNormals()
-    mesh(cliffs, flat, rock)
+    mesh(parent, flat, rock)
   }
   for (let i = 0; i < 68; i++) {
     const a = i * 2.4,
       d = 49 + rand() * 43
-    mesa(Math.cos(a) * d, Math.sin(a) * d, 6 + rand() * 16, 6 + rand() * 22)
+    mesa(cliffs, Math.cos(a) * d, Math.sin(a) * d, 6 + rand() * 16, 6 + rand() * 22)
   }
   for (let i = 0; i < 40; i++) {
     const a = i * 2.4,
       d = 35 + rand() * 10
-    mesa(Math.cos(a) * d, Math.sin(a) * d, 4 + rand() * 6, 3 + rand() * 7)
+    mesa(innerCliffs, Math.cos(a) * d, Math.sin(a) * d, 4 + rand() * 6, 3 + rand() * 7)
   }
-  mesa(-27, -25, 9, 16)
-  mesa(-23, -24, 5, 13)
-  mesa(-20, -21, 4, 10)
-  mesa(30, -20, 9, 14)
-  mesa(26, -18, 6, 11)
-  mesa(22, -16, 4, 8)
+  mesa(innerCliffs, -27, -25, 9, 16)
+  mesa(innerCliffs, -23, -24, 5, 13)
+  mesa(innerCliffs, -20, -21, 4, 10)
+  mesa(innerCliffs, 30, -20, 9, 14)
+  mesa(innerCliffs, 26, -18, 6, 11)
+  mesa(innerCliffs, 22, -16, 4, 8)
   bake(cliffs)
+  bake(innerCliffs)
   cliffs.children.forEach((m) => (m.castShadow = false))
+  innerCliffs.children.forEach((m) => (m.castShadow = false))
 
   const ground = mesh(scene, new T.PlaneGeometry(190, 190), surface(0xe2b17c, 'sand', 50, 50), 0, -0.018, 0)
   ground.rotation.x = -Math.PI / 2
@@ -168,15 +172,35 @@ export function desert(scene: T.Scene) {
   }
   scene.add(moteMesh)
 
+  let moteHalfSpan = 20
+
+  function setArenaProfile(mode: SectorId) {
+    const isMission = mode === 'mission'
+    innerCliffs.visible = !isMission
+    detail.visible = !isMission
+    moteHalfSpan = isMission ? 32 : 20
+    const shadowHalf = isMission ? 38 : 28
+    Object.assign(sun.shadow.camera, {
+      left: -shadowHalf,
+      right: shadowHalf,
+      top: shadowHalf,
+      bottom: -shadowHalf,
+      near: 4,
+      far: isMission ? 118 : 96,
+    })
+    sun.shadow.camera.updateProjectionMatrix()
+  }
+
   function updateAtmosphere(windTime: number, camQuat?: T.Quaternion) {
+    const span = moteHalfSpan * 2
     for (let i = 0; i < MOTE_COUNT; i++) {
       const base = i * 5
       const spd = moteSeeds[base + 3]
       const isWisp = i % 6 === 0
       const rawX = moteSeeds[base] + windTime * spd * (isWisp ? 2.2 : 0.48)
-      const x = ((((rawX + 20) % 40) + 40) % 40) - 20
+      const x = ((((rawX + moteHalfSpan) % span) + span) % span) - moteHalfSpan
       const rawZ = moteSeeds[base + 2] + windTime * spd * (isWisp ? 0.42 : 0.16)
-      const z = ((((rawZ + 20) % 40) + 40) % 40) - 20
+      const z = ((((rawZ + moteHalfSpan) % span) + span) % span) - moteHalfSpan
       const yBase = isWisp ? 0.12 + (moteSeeds[base + 1] % 0.22) : moteSeeds[base + 1]
       const y = yBase + Math.sin(windTime * (0.9 + spd * 0.4) + i * 1.7) * (isWisp ? 0.05 : 0.28)
       const sc = moteSeeds[base + 4]
@@ -288,5 +312,5 @@ export function desert(scene: T.Scene) {
     sky.material.dispose()
   }
 
-  return { bakeSky, updateAtmosphere }
+  return { bakeSky, updateAtmosphere, setArenaProfile }
 }
