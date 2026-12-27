@@ -13,6 +13,8 @@ export type RoleSpec = {
   helmetMax: number
   // Minimum weapon armorPen that punches straight through intact chest armor plate into heart vitals
   platePenThreshold: number
+  // Minimum weapon armorPen that punches straight through an intact ballistic helmet (0 = soft cap/boonie)
+  helmetPenThreshold: number
   speedMul: number
   fireCooldown: [number, number]
   shotSpeed: number
@@ -29,8 +31,10 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     role: 'rifleman',
     label: 'INFANTRY RIFLEMAN',
     plateMax: 50,
-    helmetMax: 0,
+    // Standard NIJ IIIA FAST ballistic helmet: deflects distant buckshot & shrapnel, melts under thermal, defeated by 5.56mm+ rifles
+    helmetMax: 45,
     platePenThreshold: 0.85,
+    helmetPenThreshold: 0.85,
     speedMul: 1,
     fireCooldown: [1.55, 1.15],
     shotSpeed: 16,
@@ -45,8 +49,10 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     role: 'recon',
     label: 'RECON SCOUT',
     plateMax: 0,
+    // Soft cloth boonie hat offers zero ballistic protection
     helmetMax: 0,
     platePenThreshold: 0,
+    helmetPenThreshold: 0,
     speedMul: 1.28,
     fireCooldown: [1.2, 0.9],
     shotSpeed: 16,
@@ -61,9 +67,11 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     role: 'heavy',
     label: 'HEAVY BREACHER',
     plateMax: 95,
-    helmetMax: 45,
-    // Level IV ceramic plate stops 5.56mm (0.9) and distant buckshot until shattered; .50 BMG (1.9) & close 12ga blasts punch through!
+    // Reinforced Level III+/RF1 titanium-ceramic assault helmet: deflects 5.56mm & buckshot while wearing out and crumbling
+    helmetMax: 85,
+    // Level IV ceramic plate & heavy assault helmet stop 5.56mm (0.9) and distant buckshot until worn out; .50 BMG (1.9) & close 12ga blasts punch through!
     platePenThreshold: 1.2,
+    helmetPenThreshold: 1.2,
     speedMul: 0.85,
     fireCooldown: [1.85, 1.15],
     shotSpeed: 15,
@@ -78,8 +86,10 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     role: 'medic',
     label: 'FIELD MEDIC',
     plateMax: 35,
+    // Soft cloth patrol cap offers zero ballistic protection
     helmetMax: 0,
     platePenThreshold: 0.85,
+    helmetPenThreshold: 0,
     speedMul: 1.06,
     fireCooldown: [1.65, 1.1],
     shotSpeed: 16,
@@ -94,8 +104,10 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     role: 'marksman',
     label: 'DESIGNATED MARKSMAN',
     plateMax: 35,
-    helmetMax: 0,
+    // Scrimmed NIJ IIIA ballistic helmet
+    helmetMax: 40,
     platePenThreshold: 0.85,
+    helmetPenThreshold: 0.85,
     speedMul: 0.92,
     fireCooldown: [2.25, 1.15],
     shotSpeed: 34,
@@ -110,8 +122,10 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     role: 'grenadier',
     label: 'ASSAULT GRENADIER',
     plateMax: 70,
-    helmetMax: 0,
+    // Up-armored ECH/IHPS rifle-rated combat helmet: stops 5.56mm & buckshot until cracked and crumbled
+    helmetMax: 55,
     platePenThreshold: 1.15,
+    helmetPenThreshold: 1.15,
     speedMul: 0.96,
     fireCooldown: [1.65, 1.05],
     shotSpeed: 15,
@@ -133,9 +147,14 @@ export type SoldierRig = HumanoidRig & {
   pelvis: T.Group
   forearms: [T.Group, T.Group]
   shins: [T.Group, T.Group]
+  torsoIntact: T.Group
+  torsoDamaged: T.Group
+  torsoRuptured: T.Group
   headgear: T.Group
+  headgearDamaged: T.Group
   plateIntact: T.Group
   plateDamaged: T.Group
+  plateBreached: T.Group
   weaponMount: T.Group
   weapon: T.Group
   muzzle: T.Object3D
@@ -159,8 +178,10 @@ const gunDark = polymer(0x1b2026, 0.56, 0.2),
   medRed = fabric(0xc62922, 0.86),
   brass = metal(0xc29848, 0.26, 0.88),
   meatDark = polymer(0x4b070b, 0.24, 0.04),
-  meatBright = polymer(0xa81116, 0.18, 0.04),
-  boneCol = polymer(0xe6dcc5, 0.45, 0.02)
+  meatDeep = polymer(0x1f0304, 0.34, 0.03),
+  meatWall = polymer(0x3a0508, 0.28, 0.04),
+  meatBright = polymer(0x7c0b10, 0.22, 0.04),
+  boneCol = polymer(0xd8ccb5, 0.52, 0.02)
 
 const vitalHeadGeo = new T.BoxGeometry(0.36, 0.38, 0.36)
 vitalHeadGeo.userData.shared = true
@@ -422,15 +443,96 @@ function buildHeadgear(role: SoldierRole, pal: ReturnType<typeof soldierPalette>
   return bakeShared(hg)
 }
 
+function buildHeadgearDamaged(role: SoldierRole, pal: ReturnType<typeof soldierPalette>) {
+  const hg = new T.Group()
+  if (ROLES[role].helmetMax <= 0) {
+    hg.visible = false
+    return hg
+  }
+  const kevlar = fabric(0x1f2225, 0.94)
+  const crack = polymer(0x101113, 0.88)
+  const shell = polymer(pal.helmet, 0.72, 0.06)
+  const trimMat = polymer(pal.trim, 0.72, 0.08)
+
+  if (role === 'heavy') {
+    // Exposed dark titanium-aramid inner core where upper-left & front brow composite sheared off
+    box(hg, kevlar, 0, 0.232, 0.012, 0.278, 0.156, 0.288, 0.044)
+    box(hg, kevlar, 0, 0.165, -0.024, 0.286, 0.11, 0.222, 0.022)
+    // Jagged cracked outer ceramic shell remnants flanking the fracture
+    box(hg, shell, 0.062, 0.242, 0.02, 0.175, 0.16, 0.285, 0.036).rotation.z = -0.06
+    box(hg, shell, -0.095, 0.22, -0.045, 0.115, 0.135, 0.205, 0.026).rotation.z = 0.09
+    // Deep spiderweb fractures across crown & brow
+    box(hg, crack, -0.018, 0.262, 0.152, 0.145, 0.016, 0.018).rotation.z = 0.58
+    box(hg, crack, 0.042, 0.215, 0.152, 0.11, 0.014, 0.016).rotation.z = -0.74
+    box(hg, crack, -0.035, 0.312, 0.045, 0.16, 0.014, 0.018).rotation.y = 0.42
+    // Damaged mount & one bent/snapped NVG tube
+    box(hg, trimMat, 0.008, 0.268, 0.16, 0.062, 0.056, 0.04, 0.006).rotation.z = -0.14
+    const nvgR = group(hg, -0.04, 0.316, 0.162)
+    nvgR.rotation.set(-0.46, 0.18, 0.38)
+    tube(nvgR, gunDark, 0.018, 0.021, 0.082)
+    tube(nvgR, crack, 0.058, 0.016, 0.014)
+    box(hg, trimMat, 0.15, 0.19, 0.025, 0.022, 0.048, 0.15, 0.005)
+    box(hg, gunDark, 0.02, 0.194, 0.164, 0.185, 0.036, 0.036, 0.005).rotation.z = -0.08
+  } else if (role === 'grenadier') {
+    box(hg, kevlar, 0, 0.23, 0.013, 0.268, 0.146, 0.28, 0.044)
+    box(hg, shell, -0.058, 0.236, 0.015, 0.168, 0.152, 0.282, 0.036).rotation.z = 0.07
+    box(hg, shell, 0.088, 0.218, -0.035, 0.115, 0.13, 0.215, 0.024).rotation.z = -0.08
+    box(hg, shell, 0, 0.17, -0.026, 0.272, 0.09, 0.218, 0.022)
+    box(hg, crack, 0.022, 0.256, 0.148, 0.135, 0.015, 0.016).rotation.z = -0.62
+    box(hg, crack, -0.028, 0.296, 0.05, 0.14, 0.014, 0.016).rotation.y = -0.35
+    // Cracked/half-shattered amber goggles
+    box(hg, strapCol, -0.024, 0.22, 0.152, 0.175, 0.054, 0.042, 0.008).rotation.z = 0.09
+    box(hg, amberLens, -0.052, 0.222, 0.168, 0.088, 0.036, 0.016, 0.005).rotation.z = 0.09
+    box(hg, trimMat, 0, 0.244, -0.116, 0.125, 0.066, 0.042, 0.006)
+  } else if (role === 'rifleman') {
+    box(hg, kevlar, 0, 0.228, 0.014, 0.264, 0.144, 0.278, 0.044)
+    box(hg, shell, 0.052, 0.234, 0.016, 0.168, 0.148, 0.275, 0.036).rotation.z = -0.06
+    box(hg, shell, -0.086, 0.215, -0.038, 0.108, 0.125, 0.21, 0.024).rotation.z = 0.08
+    box(hg, shell, 0, 0.17, -0.026, 0.268, 0.088, 0.212, 0.022)
+    box(hg, crack, -0.018, 0.252, 0.146, 0.128, 0.014, 0.016).rotation.z = 0.56
+    box(hg, strapCol, 0.022, 0.222, 0.146, 0.17, 0.052, 0.042, 0.008).rotation.z = -0.11
+    box(hg, lensMat, 0.046, 0.22, 0.164, 0.085, 0.034, 0.016, 0.005).rotation.z = -0.11
+    for (const s of [-1, 1]) box(hg, strapCol, s * 0.12, 0.095, 0.035, 0.014, 0.115, 0.018)
+  } else {
+    // Marksman scrimmed helmet with torn scrim & exposed Kevlar fracture
+    box(hg, kevlar, 0, 0.228, 0.013, 0.26, 0.142, 0.274, 0.042)
+    box(hg, shell, -0.048, 0.232, 0.014, 0.168, 0.144, 0.272, 0.034).rotation.z = 0.06
+    box(hg, shell, 0.08, 0.214, -0.036, 0.105, 0.12, 0.205, 0.022).rotation.z = -0.08
+    box(hg, crack, 0.02, 0.25, 0.142, 0.122, 0.014, 0.016).rotation.z = -0.66
+    for (let i = 0; i < 3; i++) {
+      const a = i * 1.65 + 0.5
+      box(
+        hg,
+        fabric(pal.trim, 0.94),
+        Math.sin(a) * 0.115,
+        0.242 + (i % 2) * 0.022,
+        0.014 + Math.cos(a) * 0.124,
+        0.068,
+        0.032,
+        0.064,
+        0.006,
+      ).rotation.set(0.32, a, 0.35)
+    }
+  }
+  bakeShared(hg)
+  hg.visible = false
+  return hg
+}
+
 type SoldierTemplate = {
   armX: number
   zMuzzle: number
   pelvis: T.Group
-  torso: T.Group
+  torsoBase: T.Group
+  torsoIntact: T.Group
+  torsoDamaged: T.Group
+  torsoRuptured: T.Group
   plateIntact: T.Group
   plateDamaged: T.Group
+  plateBreached: T.Group
   headMesh: T.Group
   headgear: T.Group
+  headgearDamaged: T.Group
   openChest: T.Group
   stumps: {
     head: T.Group
@@ -448,6 +550,104 @@ type SoldierTemplate = {
 }
 
 const soldierTemplates = new Map<string, SoldierTemplate>()
+
+function roundedRectShape(w: number, h: number, r: number) {
+  const s = new T.Shape()
+  const hw = w * 0.5
+  const hh = h * 0.5
+  const cr = Math.min(r, hw * 0.45, hh * 0.45)
+  s.moveTo(-hw + cr, -hh)
+  s.lineTo(hw - cr, -hh)
+  s.quadraticCurveTo(hw, -hh, hw, -hh + cr)
+  s.lineTo(hw, hh - cr)
+  s.quadraticCurveTo(hw, hh, hw - cr, hh)
+  s.lineTo(-hw + cr, hh)
+  s.quadraticCurveTo(-hw, hh, -hw, hh - cr)
+  s.lineTo(-hw, -hh + cr)
+  s.quadraticCurveTo(-hw, -hh, -hw + cr, -hh)
+  return s
+}
+
+const CAVITY_JITTER = [
+  1.02, 0.88, 1.08, 0.94, 1.06, 0.91, 1.04, 0.96, 1.05, 0.89, 1.07, 0.92, 1.01, 0.95, 1.08, 0.9,
+] as const
+
+function buildRupturedChestShell(heavyScale: number, shirtMat: T.Material) {
+  const g = new T.Group()
+  // Seamless outer torso silhouette (exact match to intact upper chest) with an organic jagged hole carved straight through the front!
+  const outerW = 0.49 * heavyScale
+  const outerH = 0.29
+  const shape = roundedRectShape(outerW, outerH, 0.036)
+
+  // Organic jagged cavity opening (16 irregular points — natural blown-open silhouette, never a rigid square!)
+  const hole = new T.Path()
+  const rx = 0.106 * heavyScale
+  const ry = 0.084
+  for (let i = 0; i <= CAVITY_JITTER.length; i++) {
+    const idx = i % CAVITY_JITTER.length
+    const a = (idx / CAVITY_JITTER.length) * Math.PI * 2
+    // Clockwise winding for hole cutout
+    const px = Math.cos(-a) * rx * CAVITY_JITTER[idx]
+    const py = Math.sin(-a) * ry * CAVITY_JITTER[idx]
+    if (i === 0) hole.moveTo(px, py)
+    else hole.lineTo(px, py)
+  }
+  shape.holes.push(hole)
+
+  const extrudeGeo = new T.ExtrudeGeometry(shape, {
+    depth: 0.155 * heavyScale,
+    bevelEnabled: true,
+    bevelThickness: 0.015 * heavyScale,
+    bevelSize: 0.012 * heavyScale,
+    bevelSegments: 2,
+    curveSegments: 6,
+  })
+  // Position extruded shell so front face sits flush at z = +0.1525*hs (matching intact chest!) and spans back to z = -0.0325*hs
+  extrudeGeo.translate(0, 0.305, -0.018 * heavyScale)
+  const frontMesh = new T.Mesh(extrudeGeo, shirtMat)
+  frontMesh.castShadow = frontMesh.receiveShadow = true
+  g.add(frontMesh)
+
+  // Solid rear upper torso back-wall closing the cavity behind z = -0.018*hs down to z = -0.1525*hs
+  box(g, shirtMat, 0, 0.305, -0.084 * heavyScale, 0.514 * heavyScale, 0.314, 0.136 * heavyScale, 0.036)
+
+  return g
+}
+
+function buildCavityWallLiner(heavyScale: number, mat: T.Material) {
+  // Full-depth organic visceral wall sleeve lining the inside of the carved chest cavity (maxZ = +0.142*hs < zFront = 0.1525*hs)
+  // Completely hides the shirt material inside the tunnel AND glows uniformly when Railgun/Phaser applies thermalStump!
+  const rx = 0.106 * heavyScale
+  const ry = 0.084
+  const outer = new T.Shape()
+  const inner = new T.Path()
+  for (let i = 0; i <= CAVITY_JITTER.length; i++) {
+    const idx = i % CAVITY_JITTER.length
+    const a = (idx / CAVITY_JITTER.length) * Math.PI * 2
+    const ox = Math.cos(a) * (rx + 0.01 * heavyScale) * CAVITY_JITTER[idx]
+    const oy = Math.sin(a) * (ry + 0.01) * CAVITY_JITTER[idx]
+    if (i === 0) outer.moveTo(ox, oy)
+    else outer.lineTo(ox, oy)
+  }
+  for (let i = 0; i <= CAVITY_JITTER.length; i++) {
+    const idx = i % CAVITY_JITTER.length
+    const a = (idx / CAVITY_JITTER.length) * Math.PI * 2
+    const ix = Math.cos(-a) * (rx - 0.015 * heavyScale) * CAVITY_JITTER[idx]
+    const iy = Math.sin(-a) * (ry - 0.014) * CAVITY_JITTER[idx]
+    if (i === 0) inner.moveTo(ix, iy)
+    else inner.lineTo(ix, iy)
+  }
+  outer.holes.push(inner)
+  const geo = new T.ExtrudeGeometry(outer, {
+    depth: 0.168 * heavyScale,
+    bevelEnabled: false,
+    curveSegments: 6,
+  })
+  geo.translate(0, 0.305, -0.018 * heavyScale)
+  const m = new T.Mesh(geo, mat)
+  m.castShadow = m.receiveShadow = true
+  return m
+}
 
 function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTemplate {
   const pal = soldierPalette(role, variant)
@@ -477,33 +677,31 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
   }
   bakeShared(pelvis)
 
-  // Upper Torso (abdomen + upper chest + collar + pack)
-  const torso = new T.Group()
+  // Always-visible torso substructure (abdomen, lower pouches, shoulder straps, collar/neck, rear pack)
+  const torsoBase = new T.Group()
 
   // Abdomen + lower vest / pouches
-  box(torso, shirtMat, 0, 0.095, 0, 0.415 * heavyScale, 0.265, 0.275 * heavyScale, 0.042)
+  box(torsoBase, shirtMat, 0, 0.095, 0, 0.415 * heavyScale, 0.265, 0.275 * heavyScale, 0.042)
   if (role === 'recon') {
     for (let i = -1; i <= 1; i++) {
-      box(torso, vestMat, i * 0.102, 0.075, 0.148, 0.078, 0.13, 0.052, 0.008)
+      box(torsoBase, vestMat, i * 0.102, 0.075, 0.148, 0.078, 0.13, 0.052, 0.008)
     }
-    box(torso, strapCol, 0, 0.088, 0, 0.43, 0.046, 0.285)
+    box(torsoBase, strapCol, 0, 0.088, 0, 0.43, 0.046, 0.285)
   } else {
-    box(torso, vestMat, 0, 0.088, 0, 0.438 * heavyScale, 0.21, 0.295 * heavyScale, 0.026)
+    box(torsoBase, vestMat, 0, 0.088, 0, 0.438 * heavyScale, 0.21, 0.295 * heavyScale, 0.026)
     for (let i = -1; i <= 1; i++) {
-      box(torso, trimMat, i * 0.102, 0.07, 0.162 * heavyScale, 0.078, 0.13, 0.052, 0.008)
-      box(torso, strapCol, i * 0.102, 0.09, 0.186 * heavyScale, 0.05, 0.024, 0.014)
+      box(torsoBase, trimMat, i * 0.102, 0.07, 0.162 * heavyScale, 0.078, 0.13, 0.052, 0.008)
+      box(torsoBase, strapCol, i * 0.102, 0.09, 0.186 * heavyScale, 0.05, 0.024, 0.014)
     }
   }
 
-  // Upper chest & shoulders
-  box(torso, shirtMat, 0, 0.305, 0, 0.515 * heavyScale, 0.315, 0.305 * heavyScale, 0.048)
   for (const s of [-1, 1]) {
-    box(torso, vestMat, s * 0.155, 0.425, 0, 0.095, 0.12, 0.325 * heavyScale, 0.016)
+    box(torsoBase, vestMat, s * 0.155, 0.425, 0, 0.095, 0.12, 0.325 * heavyScale, 0.016)
   }
-  // Collar / shemagh / throat armor + neck base
+  // Collar / shemagh neck wrap / throat armor + neck base
   if (role === 'recon' || role === 'marksman') {
     box(
-      torso,
+      torsoBase,
       fabric(role === 'recon' ? 0xc8b28c : 0x6f7354, 0.94),
       0,
       0.455,
@@ -513,8 +711,43 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
       0.245,
       0.034,
     )
+  } else if (role === 'heavy') {
+    box(torsoBase, plateMat, 0, 0.458, 0.01, 0.285, 0.105, 0.265, 0.024)
+  } else {
+    box(torsoBase, shirtMat, 0, 0.452, 0, 0.22, 0.068, 0.215, 0.022)
+  }
+  cylinder(torsoBase, skin, 0, 0.49, 0.01, 0.075, 0.11, 10, 0.07)
+
+  // Rear pack / class silhouette detail
+  if (role === 'medic') {
+    box(torsoBase, vestMat, 0, 0.26, -0.23, 0.35, 0.41, 0.175, 0.03)
+    box(torsoBase, whiteCloth, 0, 0.295, -0.32, 0.185, 0.17, 0.018, 0.004)
+    box(torsoBase, medRed, 0, 0.295, -0.332, 0.122, 0.038, 0.008)
+    box(torsoBase, medRed, 0, 0.295, -0.332, 0.038, 0.122, 0.008)
+    cylinder(torsoBase, gunDark, 0.14, 0.58, -0.22, 0.008, 0.36, 6)
+  } else if (role === 'heavy') {
+    box(torsoBase, vestMat, 0, 0.27, -0.255, 0.4, 0.45, 0.2, 0.03)
+    box(torsoBase, trimMat, 0, 0.39, -0.36, 0.275, 0.135, 0.04, 0.008)
+    cylinder(torsoBase, gunDark, -0.155, 0.62, -0.24, 0.01, 0.38, 6)
+  } else if (role === 'marksman') {
+    box(torsoBase, vestMat, 0, 0.255, -0.21, 0.295, 0.365, 0.145, 0.026)
+    box(torsoBase, trimMat, 0, 0.41, -0.15, 0.51, 0.105, 0.21, 0.024).rotation.x = -0.22
+    box(torsoBase, fabric(0xa8956e, 0.94), 0, 0.46, -0.215, 0.275, 0.085, 0.098, 0.024)
+  } else if (role === 'recon') {
+    box(torsoBase, vestMat, 0, 0.245, -0.2, 0.265, 0.32, 0.132, 0.024)
+    cylinder(torsoBase, gunDark, 0.12, 0.56, -0.2, 0.007, 0.4, 6)
+  } else {
+    box(torsoBase, vestMat, 0, 0.26, -0.22, 0.32, 0.38, 0.158, 0.028)
+    box(torsoBase, gunDark, -0.155, 0.38, 0.17, 0.05, 0.1, 0.038, 0.006)
+  }
+  bakeShared(torsoBase)
+
+  // Stage 0: Intact Upper Chest (full clean silhouette)
+  const torsoIntact = new T.Group()
+  box(torsoIntact, shirtMat, 0, 0.305, 0, 0.515 * heavyScale, 0.315, 0.305 * heavyScale, 0.048)
+  if (role === 'recon' || role === 'marksman') {
     box(
-      torso,
+      torsoIntact,
       fabric(role === 'recon' ? 0xa9926c : 0x565b41, 0.94),
       0,
       0.395,
@@ -524,41 +757,54 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
       0.072,
       0.026,
     ).rotation.x = 0.28
-  } else if (role === 'heavy') {
-    box(torso, plateMat, 0, 0.458, 0.01, 0.285, 0.105, 0.265, 0.024)
-  } else {
-    box(torso, shirtMat, 0, 0.452, 0, 0.22, 0.068, 0.215, 0.022)
   }
-  cylinder(torso, skin, 0, 0.49, 0.01, 0.075, 0.11, 10, 0.07)
+  bakeShared(torsoIntact)
 
-  // Rear pack / class silhouette detail
-  if (role === 'medic') {
-    box(torso, vestMat, 0, 0.26, -0.23, 0.35, 0.41, 0.175, 0.03)
-    box(torso, whiteCloth, 0, 0.295, -0.32, 0.185, 0.17, 0.018, 0.004)
-    box(torso, medRed, 0, 0.295, -0.332, 0.122, 0.038, 0.008)
-    box(torso, medRed, 0, 0.295, -0.332, 0.038, 0.122, 0.008)
-    cylinder(torso, gunDark, 0.14, 0.58, -0.22, 0.008, 0.36, 6)
-  } else if (role === 'heavy') {
-    box(torso, vestMat, 0, 0.27, -0.255, 0.4, 0.45, 0.2, 0.03)
-    box(torso, trimMat, 0, 0.39, -0.36, 0.275, 0.135, 0.04, 0.008)
-    cylinder(torso, gunDark, -0.155, 0.62, -0.24, 0.01, 0.38, 6)
-  } else if (role === 'marksman') {
-    box(torso, vestMat, 0, 0.255, -0.21, 0.295, 0.365, 0.145, 0.026)
-    box(torso, trimMat, 0, 0.41, -0.15, 0.51, 0.105, 0.21, 0.024).rotation.x = -0.22
-    box(torso, fabric(0xa8956e, 0.94), 0, 0.46, -0.215, 0.275, 0.085, 0.098, 0.024)
-  } else if (role === 'recon') {
-    box(torso, vestMat, 0, 0.245, -0.2, 0.265, 0.32, 0.132, 0.024)
-    cylinder(torso, gunDark, 0.12, 0.56, -0.2, 0.007, 0.4, 6)
-  } else {
-    box(torso, vestMat, 0, 0.26, -0.22, 0.32, 0.38, 0.158, 0.028)
-    box(torso, gunDark, -0.155, 0.38, 0.17, 0.05, 0.1, 0.038, 0.006)
+  // Stage 1: Degraded / Torn Upper Chest — battle-worn, blood-darkened upper torso cloth (actual localized PBR wounds carry the bullet holes cleanly!)
+  const torsoDamaged = new T.Group()
+  const wornShirtHex = new T.Color(pal.shirt).multiplyScalar(0.8).lerp(new T.Color(0x461012), 0.2).getHex()
+  const wornShirtMat = fabric(wornShirtHex, 0.94)
+  box(torsoDamaged, wornShirtMat, 0, 0.305, 0, 0.515 * heavyScale, 0.315, 0.305 * heavyScale, 0.048)
+  if (role === 'recon' || role === 'marksman') {
+    box(
+      torsoDamaged,
+      fabric(role === 'recon' ? 0x8f7755 : 0x474a35, 0.95),
+      0,
+      0.402,
+      0.126,
+      0.185,
+      0.082,
+      0.064,
+      0.02,
+    ).rotation.set(0.27, 0, 0.1)
   }
-  bakeShared(torso)
+  bakeShared(torsoDamaged)
+  torsoDamaged.visible = false
 
-  // Ballistic Armor Plate (intact vs jagged fractured Kevlar backing)
+  // Stage 2: Ruptured Upper Chest Frame — seamless ExtrudeGeometry torso with an organic jagged 3D hollow carved straight into it!
+  const torsoRuptured = buildRupturedChestShell(heavyScale, wornShirtMat)
+  if (role === 'recon' || role === 'marksman') {
+    box(
+      torsoRuptured,
+      fabric(role === 'recon' ? 0x8f7755 : 0x474a35, 0.95),
+      0,
+      0.422,
+      0.118,
+      0.18,
+      0.046,
+      0.052,
+      0.015,
+    ).rotation.x = 0.22
+  }
+  bakeShared(torsoRuptured)
+  torsoRuptured.visible = false
+
+  // Ballistic Armor Plate (intact -> damaged Kevlar -> breached hollow frame framing chest cavity)
   const plateIntact = new T.Group()
   const plateDamaged = new T.Group()
+  const plateBreached = new T.Group()
   plateDamaged.visible = false
+  plateBreached.visible = false
   if (ROLES[role].plateMax > 0) {
     const pw = (role === 'heavy' ? 0.41 : 0.355) * heavyScale
     const ph = role === 'heavy' ? 0.34 : 0.3
@@ -613,6 +859,37 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
     box(plateDamaged, crack, -0.022, 0.315, pz + pd * 0.32, 0.135, 0.018, 0.012).rotation.z = 0.62
     box(plateDamaged, crack, 0.036, 0.27, pz + pd * 0.32, 0.125, 0.016, 0.012).rotation.z = -0.78
     bakeShared(plateDamaged)
+
+    // Blown-through carrier frame: retains back plate, side plates, and torn outer perimeter shards without blocking the recessed chest cavity!
+    box(plateBreached, plateMat, 0, 0.295, -pz, pw * 0.94, ph * 0.94, pd * 0.8, 0.012)
+    if (role === 'heavy') {
+      for (const s of [-1, 1]) box(plateBreached, plateMat, s * 0.255, 0.24, 0, 0.052, 0.22, 0.25, 0.01)
+    }
+    box(plateBreached, kevlar, -pw * 0.39, 0.295, pz - 0.01, pw * 0.2, ph * 0.88, pd * 0.52, 0.008)
+    box(plateBreached, kevlar, pw * 0.39, 0.295, pz - 0.01, pw * 0.2, ph * 0.88, pd * 0.52, 0.008)
+    box(
+      plateBreached,
+      plateMat,
+      -pw * 0.34,
+      0.395,
+      pz - 0.004,
+      pw * 0.26,
+      ph * 0.24,
+      pd * 0.58,
+      0.006,
+    ).rotation.z = 0.14
+    box(
+      plateBreached,
+      plateMat,
+      pw * 0.34,
+      0.205,
+      pz - 0.004,
+      pw * 0.26,
+      ph * 0.24,
+      pd * 0.58,
+      0.006,
+    ).rotation.z = -0.16
+    bakeShared(plateBreached)
   }
 
   // Separate articulated HEAD mesh — severable / poppable!
@@ -655,14 +932,68 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
   bakeShared(headMesh)
 
   const headgear = buildHeadgear(role, pal)
+  const headgearDamaged = buildHeadgearDamaged(role, pal)
 
+  // Recessed internal thoracic cavity lining — strictly sunken INSIDE the seamless ExtrudeGeometry hollow!
+  // Every vertex sits at z <= 0.142 * heavyScale, strictly behind the chest front plane (0.1525 * heavyScale): ZERO outward protrusion!
   const openChest = new T.Group()
-  openChest.position.set(0, 0.29, 0.175)
-  box(openChest, meatDark, 0, 0, 0.01, 0.25, 0.23, 0.14, 0.02)
-  box(openChest, meatBright, 0, 0, 0.06, 0.18, 0.16, 0.07, 0.015)
+  // Full-depth organic visceral sleeve lining the entire carved cavity tunnel (zero tan cloth visible inside!)
+  openChest.add(buildCavityWallLiner(heavyScale, meatWall))
+  // Deep shadow-catching cavity interior floor
+  box(openChest, meatDeep, 0, 0.305, -0.012 * heavyScale, 0.225 * heavyScale, 0.18, 0.024 * heavyScale, 0.006)
+  // Subtle recessed dark-crimson visceral depth inside the shadow pit
+  box(
+    openChest,
+    meatBright,
+    -0.064 * heavyScale,
+    0.292,
+    0.036 * heavyScale,
+    0.022 * heavyScale,
+    0.092,
+    0.052 * heavyScale,
+    0.006,
+  ).rotation.z = 0.14
+  box(
+    openChest,
+    meatDark,
+    0.062 * heavyScale,
+    0.316,
+    0.036 * heavyScale,
+    0.024 * heavyScale,
+    0.092,
+    0.052 * heavyScale,
+    0.006,
+  ).rotation.z = -0.16
+  // Deep central spine / mediastinum column at back of pit
+  box(openChest, meatWall, 0, 0.305, 0.004 * heavyScale, 0.042 * heavyScale, 0.146, 0.028 * heavyScale, 0.008)
+  for (let i = 0; i < 3; i++) {
+    box(
+      openChest,
+      boneCol,
+      0,
+      0.264 + i * 0.044,
+      0.017 * heavyScale,
+      0.02 * heavyScale,
+      0.016,
+      0.01 * heavyScale,
+      0.004,
+    )
+  }
+  // Fractured rib stubs recessed DEEP inside the left/right cavity walls (maxZ <= 0.072*hs, deep in shadow!)
   for (const s of [-1, 1]) {
     for (let i = 0; i < 3; i++) {
-      box(openChest, boneCol, s * 0.092, -0.055 + i * 0.056, 0.085, 0.072, 0.018, 0.025).rotation.z = s * 0.25
+      const rib = box(
+        openChest,
+        boneCol,
+        s * 0.07 * heavyScale,
+        0.262 + i * 0.045,
+        0.05 * heavyScale,
+        0.044 * heavyScale,
+        0.01,
+        0.011 * heavyScale,
+        0.003,
+      )
+      rib.rotation.set(0, -s * 0.38, s * 0.2)
     }
   }
   bakeShared(openChest)
@@ -769,11 +1100,16 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
     armX,
     zMuzzle,
     pelvis,
-    torso,
+    torsoBase,
+    torsoIntact,
+    torsoDamaged,
+    torsoRuptured,
     plateIntact,
     plateDamaged,
+    plateBreached,
     headMesh,
     headgear,
+    headgearDamaged,
     openChest,
     stumps,
     weapon,
@@ -811,17 +1147,27 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
   root.add(pelvis)
 
   const body = group(root, 0, 1.09, 0)
-  body.add(tpl.torso.clone(true))
+  body.add(tpl.torsoBase.clone(true))
+  const torsoIntact = tpl.torsoIntact.clone(true)
+  body.add(torsoIntact)
+  const torsoDamaged = tpl.torsoDamaged.clone(true)
+  body.add(torsoDamaged)
+  const torsoRuptured = tpl.torsoRuptured.clone(true)
+  body.add(torsoRuptured)
 
   const plateIntact = tpl.plateIntact.clone(true)
   body.add(plateIntact)
   const plateDamaged = tpl.plateDamaged.clone(true)
   body.add(plateDamaged)
+  const plateBreached = tpl.plateBreached.clone(true)
+  body.add(plateBreached)
 
   const head = group(body, 0, 0.5, 0)
   head.add(tpl.headMesh.clone(true))
   const headgear = tpl.headgear.clone(true)
   head.add(headgear)
+  const headgearDamaged = tpl.headgearDamaged.clone(true)
+  head.add(headgearDamaged)
 
   const openChest = tpl.openChest.clone(true)
   bindDefaultMats(openChest)
@@ -925,9 +1271,14 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
     pelvis,
     body,
     head,
+    torsoIntact,
+    torsoDamaged,
+    torsoRuptured,
     headgear,
+    headgearDamaged,
     plateIntact,
     plateDamaged,
+    plateBreached,
     weaponMount,
     weapon,
     muzzle,

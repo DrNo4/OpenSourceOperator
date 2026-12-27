@@ -892,14 +892,9 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
   bake(head)
   if (enemy) glow(head, 0xff2818, 0, 0.18, 0.287, 0.55)
 
-  const openChest = group(body, 0, 0.29, 0.17)
-  box(openChest, meatDark, 0, 0, 0.01, 0.26, 0.24, 0.14, 0.02)
-  box(openChest, meatBright, 0, 0, 0.06, 0.19, 0.17, 0.07, 0.015)
-  for (const s of [-1, 1]) {
-    for (let i = 0; i < 3; i++) {
-      box(openChest, boneCol, s * 0.095, -0.06 + i * 0.06, 0.085, 0.075, 0.018, 0.025).rotation.z = s * 0.25
-    }
-  }
+  const openChest = group(body, 0, 0, 0)
+  box(openChest, meatDark, 0, 0.3, 0.145, 0.22, 0.19, 0.055, 0.014)
+  box(openChest, meatBright, 0, 0.3, 0.162, 0.16, 0.135, 0.032, 0.01)
   bake(openChest)
   openChest.visible = false
 

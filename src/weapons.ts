@@ -25,8 +25,12 @@ export type FirearmSpec = {
   vitalGrace: number
   // Extra radius around the head for high-caliber skull-shock grace (meters).
   headGrace: number
-  // Ballistic armor penetration rating (compared against soldier platePenThreshold and helmet 1.2).
+  // Ballistic armor penetration rating (compared against soldier platePenThreshold and helmetPenThreshold).
   armorPen: number
+  // Structural damage dealt to a deflecting ballistic helmet before it cracks and crumbles.
+  helmetDamage: number
+  // Structural torso degradation damage per chest/torso hit (0..100).
+  torsoDamage: number
   // Structural damage dealt to limbs (100 = sever threshold when limbDismember permits severing).
   limbDamage: number
   // Limb dismemberment capability: wound/fracture only ('none'), sustained burn/shred ('sustained'), or 1-shot sever ('instant').
@@ -89,6 +93,8 @@ export const firearms: readonly FirearmSpec[] = [
     vitalGrace: 0.015,
     headGrace: 0.01,
     armorPen: 0.9,
+    helmetDamage: 34,
+    torsoDamage: 24,
     limbDamage: 34,
     limbDismember: 'none',
     headTrauma: 'intact',
@@ -124,6 +130,8 @@ export const firearms: readonly FirearmSpec[] = [
     vitalGrace: 0.175,
     headGrace: 0.075,
     armorPen: 1.9,
+    helmetDamage: 120,
+    torsoDamage: 65,
     limbDamage: 145,
     limbDismember: 'instant',
     headTrauma: 'pop',
@@ -159,6 +167,8 @@ export const firearms: readonly FirearmSpec[] = [
     vitalGrace: 0.06,
     headGrace: 0.03,
     armorPen: 0.72,
+    helmetDamage: 18,
+    torsoDamage: 28,
     limbDamage: 38,
     limbDismember: 'sustained',
     headTrauma: 'pop',
@@ -195,6 +205,8 @@ export const firearms: readonly FirearmSpec[] = [
     vitalGrace: 0.21,
     headGrace: 0.095,
     armorPen: 2.6,
+    helmetDamage: 180,
+    torsoDamage: 85,
     limbDamage: 240,
     limbDismember: 'instant',
     headTrauma: 'pop',
@@ -232,6 +244,8 @@ export const firearms: readonly FirearmSpec[] = [
     vitalGrace: 0.085,
     headGrace: 0.045,
     armorPen: 0.8,
+    helmetDamage: 64,
+    torsoDamage: 30,
     limbDamage: 26,
     limbDismember: 'sustained',
     headTrauma: 'intact',

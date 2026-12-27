@@ -36,6 +36,9 @@ export type WoundKind =
   | 'shrapnel'
   | 'armor_ballistic'
   | 'armor_melt'
+  | 'chest_cavity_rim'
+  | 'chest_cavity_rim_thermal'
+  | 'chest_cavity_rim_railgun'
 
 export type WorldDecalTile =
   | 'concrete_small'
@@ -426,7 +429,9 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
     kind === 'phaser' ||
     kind === 'saber_slash' ||
     kind === 'arc_burn' ||
-    kind === 'armor_melt'
+    kind === 'armor_melt' ||
+    kind === 'chest_cavity_rim_thermal' ||
+    kind === 'chest_cavity_rim_railgun'
   if (needEmissive) {
     const made = makeCanvas(S, S)
     emCanvas = made.canvas
@@ -1210,6 +1215,132 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         roughEnd: 0.88,
         metalness: 0.35,
       }
+      break
+    }
+
+    case 'chest_cavity_rim':
+    case 'chest_cavity_rim_thermal':
+    case 'chest_cavity_rim_railgun': {
+      // Hollow-center perimeter rim that blends the recessed 3D chest cavity seamlessly into surrounding cloth/armor:
+      // Smooth normal profile (zero micro-grain speckle) & transparent jagged center cutout!
+      const isThermal = kind === 'chest_cavity_rim_thermal'
+      const isRail = kind === 'chest_cavity_rim_railgun'
+      height.fill(0.5)
+      rough.fill(0.84)
+      aspect = [1.85, 1.92]
+      const cy = mid * 0.84
+
+      const halo = c.createRadialGradient(mid, cy, 24, mid, cy, 58)
+      if (isThermal) {
+        halo.addColorStop(0, 'rgba(16, 11, 9, 0.96)')
+        halo.addColorStop(0.56, 'rgba(26, 18, 15, 0.84)')
+        halo.addColorStop(0.82, 'rgba(38, 26, 20, 0.38)')
+        halo.addColorStop(1, 'rgba(24, 16, 12, 0)')
+      } else if (isRail) {
+        halo.addColorStop(0, 'rgba(15, 12, 14, 0.98)')
+        halo.addColorStop(0.48, 'rgba(34, 14, 16, 0.88)')
+        halo.addColorStop(0.76, 'rgba(110, 12, 16, 0.64)')
+        halo.addColorStop(1, 'rgba(40, 4, 6, 0)')
+      } else {
+        halo.addColorStop(0, 'rgba(156, 12, 16, 0.96)')
+        halo.addColorStop(0.48, 'rgba(128, 10, 14, 0.88)')
+        halo.addColorStop(0.76, 'rgba(78, 7, 11, 0.44)')
+        halo.addColorStop(1, 'rgba(38, 4, 6, 0)')
+      }
+      c.fillStyle = halo
+      c.fillRect(0, 0, S, S)
+
+      if (!isThermal) {
+        // Organic arterial splatter & downward wet drips trailing off the lower cavity rim
+        drawBloodDrips(c, mid, cy + 20, 26, 40, 6, rng, 'rgba(148, 11, 15, 0.92)')
+      }
+
+      // Torn ragged dark cloth/tissue lip framing the organic hollow
+      jaggedLoop(c, mid, cy, 37, 32, 20, 0.12, rng)
+      c.fillStyle = isThermal
+        ? 'rgba(14, 10, 9, 0.96)'
+        : isRail
+          ? 'rgba(16, 13, 15, 0.96)'
+          : 'rgba(74, 7, 11, 0.96)'
+      c.fill()
+
+      // Punch clean transparent center window matching the organic ExtrudeGeometry hole!
+      c.save()
+      c.globalCompositeOperation = 'destination-out'
+      jaggedLoop(c, mid, cy, 29.5, 25, 18, 0.09, rng)
+      c.fillStyle = '#000000'
+      c.fill()
+      c.restore()
+
+      if (ec && (isThermal || isRail)) {
+        const eg = ec.createRadialGradient(mid, cy, 23, mid, cy, 41)
+        eg.addColorStop(0, 'rgba(0, 0, 0, 0)')
+        eg.addColorStop(0.32, 'rgba(255, 255, 255, 1)')
+        eg.addColorStop(0.68, 'rgba(170, 170, 170, 0.72)')
+        eg.addColorStop(1, 'rgba(0, 0, 0, 0)')
+        ec.fillStyle = eg
+        ec.fillRect(0, 0, S, S)
+        ec.save()
+        ec.globalCompositeOperation = 'destination-out'
+        jaggedLoop(ec, mid, cy, 29, 24.5, 18, 0.09, rng)
+        ec.fillStyle = '#000000'
+        ec.fill()
+        ec.restore()
+      }
+
+      stampRadialProfile(
+        height,
+        rough,
+        S,
+        0,
+        0,
+        S,
+        0.5,
+        cy / S,
+        0.25,
+        0.44,
+        0.14,
+        0.06,
+        isThermal ? 0.84 : 0.38,
+        0.86,
+      )
+      cooling = isRail
+        ? {
+            mode: 'railgun',
+            duration: 3.0,
+            startColor: 0xffffff,
+            endColor: 0xbcb2b2,
+            emissiveStart: 0x0ef4ff,
+            emissiveMid: 0xff6e14,
+            emissivePeak: 2.5,
+            roughStart: 0.52,
+            roughEnd: 0.9,
+            metalness: 0.06,
+          }
+        : isThermal
+          ? {
+              mode: 'thermal',
+              duration: 2.8,
+              startColor: 0xffffff,
+              endColor: 0x241d1b,
+              emissiveStart: 0xff9a24,
+              emissiveMid: 0xd9380c,
+              emissivePeak: 2.6,
+              roughStart: 0.8,
+              roughEnd: 0.95,
+              metalness: 0.04,
+            }
+          : {
+              mode: 'blood',
+              duration: 1.65,
+              startColor: 0xffffff,
+              endColor: 0x6a181c,
+              emissiveStart: 0x000000,
+              emissivePeak: 0,
+              roughStart: 0.36,
+              roughEnd: 0.82,
+              metalness: 0.03,
+            }
       break
     }
   }

@@ -476,12 +476,14 @@ export class Hud {
       if (part === 'head') {
         if (!a.headIntact || (!a.alive && rep.zone === 'head')) cls = 'vital'
         else if (a.helmetHp > 0) cls = 'armored'
+        else if (a.helmetMax > 0) cls = 'hurt'
       } else if (part === 'vitals') {
         if (a.chestRuptured || (!a.alive && rep.zone === 'vitals')) cls = 'vital'
         else if (a.plateHp > 0) cls = 'armored'
         else if (a.plateMax > 0) cls = 'hurt'
       } else if (part === 'torso') {
-        if (a.clotCount > 0 && rep.zone === 'torso') cls = 'hurt'
+        if (a.torsoStage === 2) cls = 'vital'
+        else if (a.torsoStage === 1 || (a.clotCount > 0 && rep.zone === 'torso')) cls = 'hurt'
       } else {
         if (a.severed[part]) cls = 'gone'
         else if (a.limbs[part] < 100) cls = 'hurt'
@@ -496,8 +498,10 @@ export class Hud {
     const tags: string[] = []
     if (!a.alive) tags.push('DOWN')
     else {
-      if (a.helmetMax > 0 && !a.headgearOn) tags.push('HELMET OFF')
+      if (a.helmetMax > 0 && a.helmetHp === 0) tags.push('HELMET CRUMBLED')
+      else if (a.helmetMax > 0 && a.helmetHp <= a.helmetMax * 0.5) tags.push('HELMET CRACKED')
       if (a.plateMax > 0 && a.plateHp === 0) tags.push('PLATE BROKEN')
+      if (a.torsoStage >= 1) tags.push('TORSO TORN')
       if (a.clotFlash > 0) tags.push('CLOTTED')
     }
     const targetText = tags.length ? `${rep.label}  ·  ${tags.join(' · ')}` : rep.label
@@ -509,19 +513,21 @@ export class Hud {
         : rep.headDestroyed
           ? 'HEAD DESTROYED'
           : rep.chestRuptured
-            ? 'CHEST RUPTURED'
+            ? 'CHEST CAVED'
             : 'VITAL KILL'
-      : rep.helmetDeflected
-        ? 'HELMET DEFLECT'
-        : rep.armorBroken
-          ? 'PLATE SHATTER'
-          : rep.armorHit
-            ? 'ARMOR HIT'
-            : rep.severed
-              ? 'SEVERED'
-              : rep.fractured
-                ? 'FRACTURED'
-                : 'CLOTTED'
+      : rep.helmetCrumbled
+        ? 'HELMET CRUMBLED'
+        : rep.helmetDeflected
+          ? 'HELMET DEFLECT'
+          : rep.armorBroken
+            ? 'PLATE SHATTER'
+            : rep.armorHit
+              ? 'ARMOR HIT'
+              : rep.severed
+                ? 'SEVERED'
+                : rep.fractured
+                  ? 'FRACTURED'
+                  : 'CLOTTED'
     const detailText = `${zoneName(rep.zone)}  ·  ${suffix}`
     if (detailText !== this.lastHitDetail) this.hitDetailEl.textContent = this.lastHitDetail = detailText
     const detailCls = rep.lethal ? 'lethal' : rep.armorHit || rep.helmetDeflected ? 'armor' : ''
@@ -530,7 +536,12 @@ export class Hud {
     }
 
     const plateStatus = a.plateMax > 0 ? `PLATE ${Math.ceil(a.plateHp)} / ${a.plateMax}` : 'UNARMORED'
-    const helmStatus = a.helmetMax > 0 ? (a.helmetHp > 0 ? '  ·  HELMET INTACT' : '  ·  HELMET GONE') : ''
+    const helmStatus =
+      a.helmetMax > 0
+        ? a.helmetHp > 0
+          ? `  ·  HELMET ${Math.ceil(a.helmetHp)} / ${a.helmetMax}`
+          : '  ·  HELMET CRUMBLED'
+        : ''
     const statusText = `${plateStatus}${helmStatus}`
     if (statusText !== this.lastHitStatus) this.hitStatusEl.textContent = this.lastHitStatus = statusText
   }
