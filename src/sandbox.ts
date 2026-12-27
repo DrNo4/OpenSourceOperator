@@ -2,6 +2,9 @@ import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
 import { V, type Vec, shadow } from './art'
 import { range, propModel } from './range'
+import { compound } from './compound'
+import { type BotSpawnSpec, type InteractiveTerminal, type SectorId, type SectorInstance } from './sector'
+import { MissionController, type MissionBotView } from './mission'
 import { DestructibleEnvironment } from './destructibles'
 import {
   ROLES,
@@ -35,7 +38,6 @@ import {
   AI_PROFILES,
   GRENADE_FOLLOW_SEC,
   GRENADE_WINDUP_SEC,
-  RANGE_COVER,
   SquadCoordinator,
   computeGrenadeArc,
   createBotAI,
@@ -43,6 +45,7 @@ import {
   resetBotAI,
   type AILevel,
   type BotAI,
+  type GuardAlertState,
   type SquadMemberView,
 } from './ai'
 import { TacticalNav, computeSquadSeparation, type NavHazard } from './nav'
@@ -177,27 +180,6 @@ const extra = [
   [-11, 11],
   [1, 6],
 ]
-const supplies = [
-  [-5.75, 7.39],
-  [-4.42, 7.32],
-  [-5.75, 7.39, 1.22],
-  [-3.34, 6.88, 0, 1],
-  [6.64, 4.55],
-  [6.64, 4.55, 1.22],
-  [7.9, 4.5],
-  [3.86, 5.7, 0, 1],
-  [-4, -1.14],
-  [-3.04, -1.38, 0, 1],
-  [3.65, -6],
-  [4.89, -6],
-  [3.65, -6, 1.22],
-  [-8.3, 13, 0, 1],
-  [-8.7, 14],
-  [10, 13],
-  [11.25, 13],
-  [-3.55, -13, 0, 1],
-  [11, -4, 0, 1],
-]
 
 type BarrelLeak = {
   localPos: Vec
@@ -312,6 +294,7 @@ export type Bot = {
   crawlBleedDrops: number
   ragdoll?: Ragdoll
   meleeCooldown: number
+  initialAlert: GuardAlertState
 }
 
 type AnatomicalTarget = Bot | Corpse
@@ -344,10 +327,20 @@ export class Sandbox {
   )
   fx: Effects
   gore: GoreSystem
-  destructibles: DestructibleEnvironment
-  nav = new TacticalNav()
+  mode: SectorId = 'sandbox'
+  sector!: SectorInstance
+  mission = new MissionController()
+  nearbyTerminal: InteractiveTerminal | null = null
+  destructibles!: DestructibleEnvironment
+  nav!: TacticalNav
   squad = new SquadCoordinator()
-  animateRange: (time: number) => void
+  animateRange!: (time: number) => void
+  private propModels: [T.Group, T.Group]
+  private savedSandboxHostile = defaults.hostile
+  private savedSandboxRespawn = defaults.respawn
+  private _missionBotViews: MissionBotView[] = []
+  private _patrolGoal = new V()
+  private _visCheckDir = new V()
   props: Prop[] = []
   barrelExplosions = 0
   bots: Bot[] = []
@@ -509,18 +502,31 @@ export class Sandbox {
   constructor(
     public scene: T.Scene,
     public camera: T.PerspectiveCamera,
+    private onSectorChange?: (mode: SectorId) => void,
   ) {
     this.fx = new Effects(scene)
     this.gore = new GoreSystem(scene)
-    const builtRange = range(scene, this.world)
-    this.animateRange = builtRange.animate
-    this.destructibles = builtRange.destructibles
+    this.propModels = [propModel(false), propModel(true)]
     this.controller.enableAutostep(0.285, 0.17, false)
     this.controller.enableSnapToGround(0.24)
     this.controller.setApplyImpulsesToDynamicBodies(true)
     this.controller.setCharacterMass(15)
-    const models = [propModel(false), propModel(true)]
-    for (const [x, z, lift = 0, barrel = 0] of supplies) {
+    this.mountSector('sandbox', false)
+    this.reset()
+  }
+
+  private clearProps() {
+    this.held = undefined
+    for (const p of this.props.splice(0)) {
+      this.world.removeRigidBody(p.body)
+      this.scene.remove(p.model, p.shade)
+      p.shade.geometry.dispose()
+    }
+  }
+
+  private rebuildProps() {
+    this.clearProps()
+    for (const [x, z, lift = 0, barrel = 0] of this.sector.propsSpec) {
       const home = new V(x, lift + (barrel ? 0.53 : 0.61), z)
       const body = this.world.createRigidBody(
         R.RigidBodyDesc.dynamic()
@@ -537,14 +543,14 @@ export class Sandbox {
           .setRestitution(0.14),
         body,
       )
-      const model = models[barrel].clone(true)
-      scene.add(model)
+      const model = this.propModels[barrel].clone(true)
+      this.scene.add(model)
       this.props.push({
         model,
         body,
         home,
         previous: home.clone(),
-        shade: shadow(scene, x, z, 2.46, 2.46),
+        shade: shadow(this.scene, x, z, 2.46, 2.46),
         thrown: 0,
         isBarrel: !!barrel,
         hp: 100,
@@ -555,8 +561,100 @@ export class Sandbox {
         leaks: [],
       })
     }
-    starts.forEach(([x, z]) => this.addBot(x, z))
+  }
+
+  private mountSector(next: SectorId, disposePrev: boolean) {
+    if (disposePrev) {
+      this.release()
+      for (const s of this.shots) s.obj.visible = false
+      this.shots.length = 0
+      this.clearGrenades()
+      this.fx.clear()
+      this.gore.clear()
+      this.clearCorpses()
+      for (const b of this.bots.splice(0)) this.removeBot(b)
+      this.clearProps()
+      this.sector.dispose()
+    }
+    this.mode = next
+    const built = next === 'mission' ? compound(this.scene, this.world) : range(this.scene, this.world)
+    this.sector = built
+    this.destructibles = built.destructibles
+    this.nav = built.nav
+    this.animateRange = built.animate
+    this.nearbyTerminal = null
+    this.onSectorChange?.(next)
+    this.rebuildProps()
+    if (next === 'mission' && built.botSpawns) {
+      built.botSpawns.forEach((sp, i) =>
+        this.addBot(sp.x, sp.z, sp.role, i, {
+          y: sp.y,
+          patrol: sp.patrol,
+          postYaw: sp.postYaw,
+          isHvt: sp.isHvt,
+          zone: sp.zone,
+          alertState: 'patrol',
+        }),
+      )
+    } else {
+      starts.forEach(([x, z], i) => this.addBot(x, z, undefined, i))
+    }
+  }
+
+  setMode(next: SectorId) {
+    if (next === this.mode) return false
+    if (this.mode === 'sandbox') {
+      this.savedSandboxHostile = this.settings.hostile
+      this.savedSandboxRespawn = this.settings.respawn
+    }
+    if (next === 'mission') {
+      this.settings.hostile = true
+      this.settings.respawn = false
+    } else {
+      this.settings.hostile = this.savedSandboxHostile
+      this.settings.respawn = this.savedSandboxRespawn
+    }
+    this.mountSector(next, true)
     this.reset()
+    this.fx.audio.uiCue('sectorSwap')
+    this.say(
+      next === 'mission'
+        ? 'SECTOR 02  /  BLACKGLASS COMPOUND — UPLOAD VIRUS & ELIMINATE DIRECTOR'
+        : 'SECTOR 01  /  DUSTFALL RANGE SANDBOX',
+      2.6,
+    )
+    return true
+  }
+
+  toggleMode() {
+    return this.setMode(this.mode === 'sandbox' ? 'mission' : 'sandbox')
+  }
+
+  dismissMissionDebrief() {
+    this.mission.dismissedDebrief = true
+  }
+
+  private spawnMissionQrf() {
+    const qrf = this.sector.qrfSpawns
+    if (!qrf || !qrf.length) return
+    const mfPos = this.sector.terminals.find((t) => t.id === 'mainframe')?.pos ?? this.eye
+    const baseIdx = this.bots.length
+    for (let i = 0; i < qrf.length; i++) {
+      const sp = qrf[i]
+      this.addBot(sp.x, sp.z, sp.role, baseIdx + i, {
+        y: sp.y,
+        zone: sp.zone ?? 'lab',
+        alertState: 'alert',
+      })
+      const spawned = this.bots[this.bots.length - 1]
+      if (spawned) {
+        spawned.ai.lkp.set(mfPos.x, 1.4, mfPos.z)
+        spawned.ai.lkpAge = 0
+        spawned.fire = 0.55 + i * 0.25
+      }
+    }
+    this.fx.radioChirp('contact')
+    this.say('SECURITY QRF BREACHING LAB WING', 2.2)
   }
 
   private initMags(): number[] {
@@ -628,25 +726,34 @@ export class Sandbox {
     this.settings.hostile = next
     this.squad.reset()
     if (next) {
+      const missionStealth = this.mode === 'mission' && this.mission.alertLevel !== 'alarm'
       for (let i = 0; i < this.bots.length; i++) {
         const b = this.bots[i]
         if (b.anatomy.alive) {
           b.fire = Math.min(b.fire, 0.45 + i * 0.22)
-          b.ai.lkp.copy(this.eye)
-          b.ai.lkp.y -= 0.22
-          b.ai.lkpAge = 0
-          b.ai.hadLos = true
-          b.ai.acqTimer = 0
+          if (missionStealth) {
+            b.ai.alertState = 'patrol'
+            b.ai.spotTimer = 0
+          } else {
+            b.ai.alertState = 'alert'
+            b.ai.lkp.copy(this.eye)
+            b.ai.lkp.y -= 0.22
+            b.ai.lkpAge = 0
+            b.ai.hadLos = true
+            b.ai.acqTimer = 0
+          }
         }
       }
       this.fx.audio.uiCue('combatLive')
-      this.say('COMBAT LIVE  /  SOLDIERS ENGAGING', 2.0)
+      this.say(missionStealth ? 'GUARDS ACTIVE  /  STEALTH PATROL' : 'COMBAT LIVE  /  SOLDIERS ENGAGING', 2.0)
     } else {
       for (const b of this.bots) {
+        const prevAlert = b.ai.alertState
         b.burstLeft = 0
         b.muzzleTimer = 0
         b.model.muzzleFlash.visible = false
         resetBotAI(b.ai, b.role, b.phase)
+        if (this.mode === 'mission') b.ai.alertState = prevAlert
         b.loc.velX = b.loc.velZ = b.loc.speed = 0
         b.loc.crouch =
           b.loc.peekLean =
@@ -787,8 +894,22 @@ export class Sandbox {
     this.sync()
   }
 
-  addBot(x?: number, z?: number, role?: SoldierRole, slotIndex?: number) {
+  addBot(
+    x?: number,
+    z?: number,
+    role?: SoldierRole,
+    slotIndex?: number,
+    opts?: {
+      y?: number
+      patrol?: readonly [number, number][]
+      postYaw?: number
+      isHvt?: boolean
+      zone?: BotSpawnSpec['zone']
+      alertState?: GuardAlertState
+    },
+  ) {
     if (x === undefined || z === undefined) {
+      if (this.mode === 'mission') return false
       const point = extra.find(
         ([i, j]) =>
           this.bots.every((b) => b.home.x !== i || b.home.z !== j) &&
@@ -800,9 +921,10 @@ export class Sandbox {
     const index = slotIndex ?? this.bots.length
     const chosenRole = role ?? this.roleForIndex(index)
     const spec = ROLES[chosenRole]
-    const home = new V(x, 0.99, z)
+    const homeY = (opts?.y ?? 0) + 0.99
+    const home = new V(x, homeY, z)
     const body = this.world.createRigidBody(
-      R.RigidBodyDesc.kinematicPositionBased().setTranslation(x, 0.99, z),
+      R.RigidBodyDesc.kinematicPositionBased().setTranslation(x, homeY, z),
     )
     const collider = this.world.createCollider(
       R.ColliderDesc.capsule(0.601, 0.375)
@@ -813,16 +935,23 @@ export class Sandbox {
     const model = createSoldierTarget(chosenRole, index)
     this.scene.add(model.root)
     const marker = document.createElement('div')
-    marker.className = 'marker'
+    marker.className = opts?.isHvt ? 'marker hvt' : 'marker'
     marker.innerHTML =
       '<em class="tag" hidden></em><div class="limbs"><span></span><span></span><span></span><span></span></div><i class="plateBar"></i><b></b>'
     document.getElementById('markers')!.append(marker)
+    const ai = createBotAI(chosenRole, index * 4)
+    const initialAlert: GuardAlertState = opts?.alertState ?? (this.mode === 'mission' ? 'patrol' : 'alert')
+    ai.alertState = initialAlert
+    ai.patrolPoints = opts?.patrol ?? []
+    ai.postYaw = opts?.postYaw ?? 0
+    ai.isHvt = !!opts?.isHvt
+    ai.zone = opts?.zone ?? 'courtyard'
     const bot: Bot = {
       model,
       role: chosenRole,
       spec,
       anatomy: createAnatomy(spec.plateMax, spec.helmetMax),
-      ai: createBotAI(chosenRole, index * 4),
+      ai,
       loc: createLocomotion(index * 4),
       body,
       collider,
@@ -842,12 +971,13 @@ export class Sandbox {
       velocity: new V(),
       phase: index * 4,
       corpsePos: home.clone(),
-      corpseGroundY: 0.016,
-      corpseYaw: 0,
+      corpseGroundY: Math.max(0.016, homeY - 0.974),
+      corpseYaw: ai.postYaw,
       thermalDeath: false,
       thermalLegSever: false,
       crawlBleedDrops: 0,
       meleeCooldown: 0,
+      initialAlert,
     }
     this.bots.push(bot)
     this.revive(bot)
@@ -877,8 +1007,9 @@ export class Sandbox {
     }
     resetAnatomy(b.anatomy)
     resetBotAI(b.ai, b.role, b.phase)
-    const ref = this.eye.lengthSq() > 1e-4 ? this.eye : spawn
-    const initYaw = Math.atan2(ref.x - b.home.x, ref.z - b.home.z)
+    b.ai.alertState = this.mode === 'mission' ? b.initialAlert : 'alert'
+    const ref = this.eye.lengthSq() > 1e-4 ? this.eye : this.sector.spawn
+    const initYaw = this.mode === 'mission' ? b.ai.postYaw : Math.atan2(ref.x - b.home.x, ref.z - b.home.z)
     resetLocomotion(b.loc, b.phase, initYaw, b.home.x, b.home.z)
     b.dead = 0
     b.corpseAge = 0
@@ -947,22 +1078,41 @@ export class Sandbox {
         0
     this.destructibles.reset()
     this.nav.resetDynamicState()
+    this.sector.setAlarmVisual?.(false)
+    this.sector.setMainframeState?.('idle', 0)
+    this.sector.setExfilActive?.(false)
+    this.mission.reset(this.mode === 'mission')
+    this.nearbyTerminal = null
     this._threatMapTimer = 0
     this._lastHazardCount = -1
     this.kit = 0
     this.slotSelection.fill(0)
     this.lastHit = undefined
     this.clearCorpses()
-    for (const b of this.bots.splice(starts.length)) this.removeBot(b)
-    for (let i = 0; i < this.bots.length; i++) {
-      const wantRole = this.roleForIndex(i)
-      if (this.bots[i].role !== wantRole) {
-        const home = this.bots[i].home.clone()
-        this.removeBot(this.bots[i])
-        this.bots.splice(i, 1)
-        this.addBot(home.x, home.z, wantRole, i)
-        const added = this.bots.pop()!
-        this.bots.splice(i, 0, added)
+    if (this.mode === 'mission' && this.sector.botSpawns) {
+      for (const b of this.bots.splice(0)) this.removeBot(b)
+      this.sector.botSpawns.forEach((sp, i) =>
+        this.addBot(sp.x, sp.z, sp.role, i, {
+          y: sp.y,
+          patrol: sp.patrol,
+          postYaw: sp.postYaw,
+          isHvt: sp.isHvt,
+          zone: sp.zone,
+          alertState: 'patrol',
+        }),
+      )
+    } else {
+      for (const b of this.bots.splice(starts.length)) this.removeBot(b)
+      for (let i = 0; i < this.bots.length; i++) {
+        const wantRole = this.roleForIndex(i)
+        if (this.bots[i].role !== wantRole) {
+          const home = this.bots[i].home.clone()
+          this.removeBot(this.bots[i])
+          this.bots.splice(i, 1)
+          this.addBot(home.x, home.z, wantRole, i)
+          const added = this.bots.pop()!
+          this.bots.splice(i, 0, added)
+        }
       }
     }
     for (const p of this.props) {
@@ -994,14 +1144,15 @@ export class Sandbox {
   }
 
   private effectsReset() {
-    this.player.setTranslation(spawn, true)
+    const startPos = this.sector?.spawn ?? spawn
+    this.player.setTranslation(startPos, true)
     this.world.propagateModifiedBodyPositionsToColliders()
-    this.previous.copy(spawn)
+    this.previous.copy(startPos)
     this.velocity.setScalar(0)
     this.rushing.setScalar(0)
     this.held = undefined
     this.aiming = this.guarding = false
-    this.yaw = 0
+    this.yaw = this.sector?.spawnYaw ?? 0
     this.pitch = -0.012
     this.mags = this.initMags()
     this.lastShotBarrierPierces = 0
@@ -1236,46 +1387,150 @@ export class Sandbox {
   }
 
   private surfaceAt(pos: Vec, normal?: Vec, dynamicBody = false): SurfaceType {
-    if (dynamicBody) return 'metal'
-    const x = pos.x
-    const z = pos.z
-    // Ground plane: concrete tarmac firing pad vs desert sand
-    if (pos.y < 0.12 && (!normal || normal.y > 0.7)) {
-      return Math.abs(x) <= 5.58 && z >= 0.9 && z <= 19.1 ? 'concrete' : 'sand'
-    }
-    // Corrugated steel shipping containers matching src/range.ts
-    if (
-      (x > 7.7 && x < 15.6 && z > -0.7 && z < 2.7) ||
-      (x > 11.3 && x < 14.8 && z > -12.7 && z < -5.3) ||
-      (x > -15.7 && x < -8.3 && z > -14.7 && z < -11.3) ||
-      (x > 13.3 && x < 16.8 && z > 8.3 && z < 15.7) ||
-      (x > -16.8 && x < -13.3 && z > 10.3 && z < 17.7) ||
-      (x > 1.3 && x < 8.7 && z > 16.3 && z < 19.7)
-    ) {
-      return 'metal'
-    }
-    return 'concrete'
+    return this.sector.surfaceAt(pos, normal, dynamicBody)
   }
 
   private groundSurfaceAt(pos: Vec): SurfaceType {
-    const footY = pos.y - 0.99
-    if (footY > 0.28) {
-      // Corrugated steel shipping container roofs vs concrete bunker/platform
-      const x = pos.x
-      const z = pos.z
-      if (
-        (x > 7.7 && x < 15.6 && z > -0.7 && z < 2.7) ||
-        (x > 11.3 && x < 14.8 && z > -12.7 && z < -5.3) ||
-        (x > -15.7 && x < -8.3 && z > -14.7 && z < -11.3) ||
-        (x > 13.3 && x < 16.8 && z > 8.3 && z < 15.7) ||
-        (x > -16.8 && x < -13.3 && z > 10.3 && z < 17.7) ||
-        (x > 1.3 && x < 8.7 && z > 16.3 && z < 19.7)
-      ) {
-        return 'metal'
+    return this.sector.groundSurfaceAt(pos)
+  }
+
+  /** Visual line-of-sight check that sees through intact clear lab/office glass panes while respecting walls & barriers. */
+  hasVisualLos(from: Vec, to: Vec, ignore = this.player): boolean {
+    this._visCheckDir.copy(to).sub(from)
+    const dist = this._visCheckDir.length()
+    if (dist <= 1e-4) return true
+    this._visCheckDir.divideScalar(dist)
+    if (!this.prepareRay(from, this._visCheckDir, dist)) return false
+    const hit = this.world.castRay(
+      this.queryRay,
+      dist,
+      true,
+      R.QueryFilterFlags.EXCLUDE_KINEMATIC,
+      QUERY_NO_RAGDOLL,
+      undefined,
+      ignore,
+      (col) => !this.destructibles.isSeeThroughGlassCollider(col),
+    )
+    return !hit
+  }
+
+  /** Check if a target bot is visually visible from camera (sees through clear lab/office glass). */
+  canSeeBotMarker(from: Vec, targetPos: Vec, botCollider: R.Collider): boolean {
+    this._visCheckDir.copy(targetPos).sub(from)
+    const dist = this._visCheckDir.length()
+    if (dist <= 1e-4) return true
+    this._visCheckDir.divideScalar(dist)
+    if (!this.prepareRay(from, this._visCheckDir, dist)) return false
+    const hit = this.world.castRay(
+      this.queryRay,
+      dist,
+      true,
+      undefined,
+      QUERY_NO_RAGDOLL,
+      undefined,
+      this.player,
+      (col) => !this.destructibles.isSeeThroughGlassCollider(col),
+    )
+    return hit?.collider === botCollider
+  }
+
+  private buildMissionBotViews(): MissionBotView[] {
+    this._missionBotViews.length = this.bots.length
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      const bp = b.body.translation()
+      let view = this._missionBotViews[i]
+      if (!view) {
+        view = {
+          pos: new V(bp.x, bp.y, bp.z),
+          eye: new V(bp.x, bp.y + 0.52, bp.z),
+          aimYaw: b.loc.aimYaw,
+          alive: b.anatomy.alive,
+          ai: b.ai,
+          corpsePos: b.corpsePos,
+        }
+        this._missionBotViews[i] = view
+      } else {
+        view.pos.set(bp.x, bp.y, bp.z)
+        view.eye.set(bp.x, bp.y + 0.52 - currentEyeDrop(b.loc, b.anatomy), bp.z)
+        view.aimYaw = b.loc.aimYaw
+        view.alive = b.anatomy.alive
+        view.ai = b.ai
+        view.corpsePos = b.corpsePos
       }
-      return 'concrete'
     }
-    return Math.abs(pos.x) <= 5.58 && pos.z >= 0.9 && pos.z <= 19.1 ? 'concrete' : 'sand'
+    return this._missionBotViews
+  }
+
+  private findNearbyTerminal(): InteractiveTerminal | null {
+    const terminals = this.sector?.terminals
+    if (!terminals || !terminals.length) return null
+    const p = this.player.translation()
+    let best: InteractiveTerminal | null = null
+    let bestDist = Infinity
+    for (let i = 0; i < terminals.length; i++) {
+      const t = terminals[i]
+      if (
+        t.id === 'mainframe' &&
+        (this.mission.uploadState === 'uploading' || this.mission.uploadState === 'complete')
+      ) {
+        continue
+      }
+      const dx = t.pos.x - p.x
+      const dy = t.pos.y + 1.0 - p.y
+      const dz = t.pos.z - p.z
+      const dist = Math.hypot(dx, dz)
+      if (dist > t.radius || Math.abs(dy) > 2.2) continue
+      const horizLen = dist > 1e-4 ? dist : 1
+      const fwdX = -Math.sin(this.yaw)
+      const fwdZ = -Math.cos(this.yaw)
+      const dot = (dx * fwdX + dz * fwdZ) / horizLen
+      if (dist > 1.85 && dot < 0.25) continue
+      if (dist < bestDist) {
+        bestDist = dist
+        best = t
+      }
+    }
+    return best
+  }
+
+  interactTerminal(term?: InteractiveTerminal | null): boolean {
+    const target = term ?? this.findNearbyTerminal()
+    if (!target) return false
+    if (target.id === 'dispatch') {
+      this.setMode('mission')
+      return true
+    }
+    if (target.id === 'return') {
+      this.setMode('sandbox')
+      return true
+    }
+    if (target.id === 'mainframe') {
+      const views = this.buildMissionBotViews()
+      const res = this.mission.startUpload(views, this.sector)
+      if (res.started) {
+        this.fx.audio.uiCue('uplinkStart')
+        this.fx.audio.uiCue('alarm')
+        this.say('VIRUS UPLINK CONNECTED  /  HOLD CONTAINMENT LAB (12s)', 2.8)
+        return true
+      }
+    }
+    return false
+  }
+
+  private emitMissionNoise(origin: Vec, radius: number, escalateAlarm = true) {
+    if (this.mode !== 'mission' || !this.settings.hostile) return
+    const alarmed = this.mission.emitNoise(
+      origin,
+      radius,
+      this.buildMissionBotViews(),
+      this.sector,
+      escalateAlarm,
+    )
+    if (alarmed) {
+      this.fx.audio.uiCue('alarm')
+      this.say('GUNFIRE DETECTED  /  COMPOUND ALERTED', 2.0)
+    }
   }
 
   say(msg: string, t = 1) {
@@ -1538,6 +1793,17 @@ export class Sandbox {
       chestRuptured: !!opts.chestRuptured,
       torsoStage: b.anatomy.torsoStage,
     }
+    if (this.mode === 'mission' && this.settings.hostile && b.anatomy.alive && !opts.lethal) {
+      const views = this.buildMissionBotViews()
+      const idx = this.bots.indexOf(b)
+      if (idx >= 0 && views[idx]) {
+        const alarmed = this.mission.onBotDamaged(views[idx], this.eye, views, this.sector)
+        if (alarmed) {
+          this.fx.audio.uiCue('alarm')
+          this.say('HOSTILE CONTACT  /  COMPOUND ALERTED', 2.0)
+        }
+      }
+    }
   }
 
   selectWeapon(id: WeaponId) {
@@ -1591,9 +1857,15 @@ export class Sandbox {
     if (code === 'Space') this.jumpBuffer = 0.15
     if (code === 'KeyV') this.settings.third = !this.settings.third
     if (code === 'KeyH') this.toggleHostile()
+    if (code === 'KeyM') this.toggleMode()
     if (code === 'KeyE' || code === 'BulletTime') this.toggleBulletTime()
     if (/^Digit[1-9]$/.test(code)) this.selectSlot(+code[5] - 1)
     if (code === 'KeyR') {
+      if (this.mode === 'mission' && this.mission.completed && !this.mission.dismissedDebrief) {
+        this.reset()
+        this.say('CONTRACT RESTARTED  /  BLACKGLASS COMPOUND', 2.0)
+        return
+      }
       if (
         this.weaponId === 'saber' &&
         !this.held &&
@@ -1637,6 +1909,8 @@ export class Sandbox {
         }
         return
       }
+      const term = this.findNearbyTerminal()
+      if (term && this.interactTerminal(term)) return
       const hit = this.ray(this.eye, this.aimDirection(), 4.7)
       this.held = this.props.find((p) => !p.destroyed && p.body === hit?.collider.parent())
       if (this.held) {
@@ -1647,7 +1921,7 @@ export class Sandbox {
           this.saberFlourishTime = 0
           this.fx.saberRetract()
         }
-      } else this.say('Aim at a nearby crate or barrel')
+      } else this.say('Aim at a nearby crate, barrel, or terminal')
     }
     if (code === 'Fire' && this.held) {
       this.held.body.setLinvel(this.forward.clone().multiplyScalar(this.archetype.throwForce), true)
@@ -1734,7 +2008,7 @@ export class Sandbox {
     if (
       !Number.isFinite(dest.x + dest.y + dest.z) ||
       dest.y < -4 ||
-      Math.max(Math.abs(dest.x), Math.abs(dest.z)) > 23
+      Math.max(Math.abs(dest.x), Math.abs(dest.z)) > this.sector.boundsRadius
     ) {
       this.effectsReset()
       return true
@@ -1924,6 +2198,7 @@ export class Sandbox {
     this.barrelExplosions++
 
     this.fx.barrelExplosionVfx(blastPos)
+    this.emitMissionNoise(blastPos, 36, true)
 
     const playerDist = blastPos.distanceTo(this.eye)
     if (playerDist < 16) {
@@ -2326,6 +2601,7 @@ export class Sandbox {
           this.fx.lastDecalTile = 'glass_shatter'
           this.fx.lastImpactWeapon = weapon
           this.fx.glassShatterVfx(hitPt, envNormal, true)
+          this.emitMissionNoise(hitPt, 14, true)
           return
         }
         // Cracked pane (Stage 1): stamp glass_shatter decal + crisp glass crack burst!
@@ -3048,6 +3324,21 @@ export class Sandbox {
       this.dropWeapon(b, dir, opts.impulse)
       this.kills++
       this.vitalKills++
+      if (this.mode === 'mission') {
+        const mKill = this.mission.onBotKilled(b.ai.isHvt, true, this.sector)
+        if (mKill.hvtDone) {
+          this.fx.audio.uiCue('objectiveDone')
+          this.say(
+            mKill.exfilUnlocked
+              ? 'DIRECTOR ELIMINATED  /  PROCEED TO EXTRACTION PAD'
+              : 'HVT ELIMINATED  /  DR. KESTREL NEUTRALIZED',
+            2.8,
+          )
+        } else if (mKill.exfilUnlocked) {
+          this.fx.audio.uiCue('objectiveDone')
+          this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
+        }
+      }
       // Vital kills refund Bullet Time Focus!
       this.focus = Math.min(this.archetype.btMaxFocus, this.focus + this.archetype.btKillRefund)
 
@@ -3597,6 +3888,10 @@ export class Sandbox {
     this.kick = Math.min(1.8, this.kick * 0.35 + gun.kick)
     this.fireLatch = !gun.auto
     if (this.settings.hostile) this.squad.notifyPlayerGunshot(this.eye, this.worldTime)
+    if (this.mode === 'mission') {
+      const noiseRadius = gun.id === 'p42' ? 13 : gun.id === 'x4' ? 14 : gun.id === 'vx07' ? 23 : 34
+      this.emitMissionNoise(this.eye, noiseRadius, true)
+    }
 
     const muzzle = this.eye.clone().add(new V(0.14, -0.13, -0.73).applyQuaternion(this.camera.quaternion))
     const baseDir = this.aimDirection()
@@ -4481,6 +4776,7 @@ export class Sandbox {
 
     const swingKind = rush ? 'rush' : beat === 1 ? 'backhand' : beat === 2 ? 'heavy' : 'forehand'
     this.fx.saberSwing(swingKind, { panDir })
+    this.emitMissionNoise(this.eye, 5.5, false)
 
     // Luminous HDR cyan-white plasma slash arc matched to exact 3-beat / rush blade plane!
     const right = new V(1, 0, 0).applyQuaternion(this.camera.quaternion)
@@ -4658,6 +4954,7 @@ export class Sandbox {
     const right = new V(1, 0, 0).applyQuaternion(this.camera.quaternion)
     const camUp = new V(0, 1, 0).applyQuaternion(this.camera.quaternion)
     if (weapon === 'breacher') {
+      this.emitMissionNoise(this.eye, 9.5, false)
       this.attack = 0.52
       this.swing = 0.38
       const reach = rush ? 4.3 : 3.5
@@ -5019,6 +5316,7 @@ export class Sandbox {
     this.fx.burst(blastPos, 0xff7a22, 46, 13)
     this.fx.burst(blastPos, 0xffe488, 22, 8)
     this.fx.grenadeExplode(blastPos)
+    this.emitMissionNoise(blastPos, 36, true)
 
     const playerDist = blastPos.distanceTo(this.eye)
     if (playerDist < 14) {
@@ -5205,18 +5503,19 @@ export class Sandbox {
   }
 
   private syncNavBarriers() {
-    for (let id = 0; id < 6; id++) {
+    for (let id = 0; id < this.sector.barrierCount; id++) {
       const integrity = this.destructibles.barrierCoverIntegrity(id)
       this.nav.setBarrierCoverHeight(id, integrity >= 0.5 ? 1.12 : 0.28)
     }
   }
 
   private isCoverIntact(coverId: number): boolean {
-    if (coverId >= 0 && coverId <= 5) {
+    if (coverId >= 0 && coverId < this.sector.barrierCount) {
       return this.destructibles.barrierCoverIntegrity(coverId) >= 0.5
     }
-    if (coverId >= 6 && coverId <= 9) {
-      const cov = RANGE_COVER[coverId]
+    if (this.sector.crateCoverIds.includes(coverId)) {
+      const cov = this.sector.cover[coverId]
+      if (!cov) return false
       for (let i = 0; i < this.props.length; i++) {
         const p = this.props[i]
         if (p.destroyed || p.isBarrel) continue
@@ -5351,8 +5650,9 @@ export class Sandbox {
       const bp = b.body.translation()
       this._botPositions[i].set(bp.x, bp.y, bp.z)
       this._botAlives[i] = b.anatomy.alive
+      const combatActive = b.anatomy.alive && (this.mode !== 'mission' || b.ai.alertState === 'alert')
       let hasLos = b.ai.hadLos
-      if (computeLos && b.anatomy.alive) {
+      if (computeLos && combatActive) {
         this._botMuzzle.set(bp.x, bp.y + 0.42 - currentEyeDrop(b.loc, b.anatomy), bp.z)
         this._botAim.copy(this.eye)
         this._botAim.y -= 0.22
@@ -5376,7 +5676,7 @@ export class Sandbox {
         entry = {
           index: i,
           role: b.role,
-          alive: b.anatomy.alive,
+          alive: combatActive,
           pos: this._botPositions[i],
           hasLos,
           injured,
@@ -5387,7 +5687,7 @@ export class Sandbox {
       } else {
         entry.index = i
         entry.role = b.role
-        entry.alive = b.anatomy.alive
+        entry.alive = combatActive
         entry.pos = this._botPositions[i]
         entry.hasLos = hasLos
         entry.injured = injured
@@ -5499,8 +5799,9 @@ export class Sandbox {
         const ang = desiredAngle !== undefined ? anchor + offsets[i] : baseAngle + offsets[i] * flankDir
         for (const rScale of [1, 1.22, 0.82]) {
           const rad = Math.max(5.2, Math.min(16.5, idealDist * rScale))
-          const tx = T.MathUtils.clamp(playerPos.x + Math.sin(ang) * rad, -19.2, 19.2)
-          const tz = T.MathUtils.clamp(playerPos.z + Math.cos(ang) * rad, -19.2, 19.2)
+          const flankLim = this.sector.flankBoundsLimit
+          const tx = T.MathUtils.clamp(playerPos.x + Math.sin(ang) * rad, -flankLim, flankLim)
+          const tz = T.MathUtils.clamp(playerPos.z + Math.cos(ang) * rad, -flankLim, flankLim)
           if (!this.nav.isWalkable(tx, tz)) continue
           const hz = this.nav.hazardAt(tx, tz)
           if (hz > 0.25) continue
@@ -5521,10 +5822,11 @@ export class Sandbox {
       }
     }
 
+    const flankLim = this.sector.flankBoundsLimit
     for (const deltaAng of [0.58, 0.92, 0.32, -0.58]) {
       const ang = baseAngle + deltaAng * flankDir
-      const tx = T.MathUtils.clamp(playerPos.x + Math.sin(ang) * idealDist, -19.2, 19.2)
-      const tz = T.MathUtils.clamp(playerPos.z + Math.cos(ang) * idealDist, -19.2, 19.2)
+      const tx = T.MathUtils.clamp(playerPos.x + Math.sin(ang) * idealDist, -flankLim, flankLim)
+      const tz = T.MathUtils.clamp(playerPos.z + Math.cos(ang) * idealDist, -flankLim, flankLim)
       if (this.nav.isWalkable(tx, tz)) {
         out.set(tx, this.nav.elevationAt(tx, tz) + 0.99, tz)
         return true
@@ -5729,11 +6031,51 @@ export class Sandbox {
     let wantCrouch = 0 // 0..1 locomotion crouch
     let wantPeekLean = 0 // -1..+1
     let sprinting = false
+    let combatPosture = this.settings.hostile
     ai.callTag = ''
     this._lookTarget.copy(this.eye)
     this._lookTarget.y -= 0.2
 
-    if (this.settings.hostile && !staggered) {
+    const missionUnalerted = this.mode === 'mission' && ai.alertState !== 'alert'
+
+    if (this.settings.hostile && !staggered && missionUnalerted) {
+      b.burstLeft = 0
+      ai.laserTime = 0
+      ai.grenadeWindup = 0
+      if (ai.alertState === 'suspicious') {
+        // Reflex Spot Window: guard turns alertly toward player and calls out before triggering compound alarm!
+        combatPosture = true
+        ai.callTag = '! SPOTTED'
+        this._lookTarget.copy(ai.lkp)
+        wantCrouch = 0.25
+      } else {
+        // Calm stealth patrol or stationary sentry lookout
+        combatPosture = false
+        ai.callTag = ai.isHvt ? 'DIRECTOR' : ''
+        if (ai.patrolPoints.length >= 2) {
+          if (ai.patrolPause > 0) {
+            ai.patrolPause = Math.max(0, ai.patrolPause - dt)
+            const scanYaw = b.loc.aimYaw + Math.sin(this.worldTime * 0.9 + b.phase) * 0.22
+            this._lookTarget.set(pos.x + Math.sin(scanYaw) * 6, pos.y + 0.35, pos.z + Math.cos(scanYaw) * 6)
+          } else {
+            const wp = ai.patrolPoints[ai.patrolIdx % ai.patrolPoints.length]
+            const wpY = this.nav.elevationAt(wp[0], wp[1]) + 0.99
+            this._patrolGoal.set(wp[0], wpY, wp[1])
+            const wpDist = Math.hypot(wp[0] - pos.x, wp[1] - pos.z)
+            if (wpDist < 0.75) {
+              ai.patrolIdx = (ai.patrolIdx + 1) % ai.patrolPoints.length
+              ai.patrolPause = 1.5 + (b.phase % 3) * 0.35
+            } else {
+              this.steerAlongNav(b, botIndex, pos, this._patrolGoal, 1.55 * legSpeedMult, undefined, move)
+              this._lookTarget.set(wp[0], pos.y + 0.35, wp[1])
+            }
+          }
+        } else {
+          const scanYaw = ai.postYaw + Math.sin(this.worldTime * 0.55 + b.phase) * 0.28
+          this._lookTarget.set(pos.x + Math.sin(scanYaw) * 7, pos.y + 0.35, pos.z + Math.cos(scanYaw) * 7)
+        }
+      }
+    } else if (this.settings.hostile && !staggered) {
       if (armsLost === 2) {
         b.burstLeft = 0
         ai.state = 'berserk'
@@ -5846,8 +6188,17 @@ export class Sandbox {
             const awayX = pos.x - hazardX
             const awayZ = pos.z - hazardZ
             const awayLen = Math.hypot(awayX, awayZ) || 1
-            const ex = T.MathUtils.clamp(pos.x + (awayX / awayLen) * (downed ? 3.8 : 6.2), -19.5, 19.5)
-            const ez = T.MathUtils.clamp(pos.z + (awayZ / awayLen) * (downed ? 3.8 : 6.2), -19.5, 19.5)
+            const evadeLim = this.sector.flankBoundsLimit + 0.3
+            const ex = T.MathUtils.clamp(
+              pos.x + (awayX / awayLen) * (downed ? 3.8 : 6.2),
+              -evadeLim,
+              evadeLim,
+            )
+            const ez = T.MathUtils.clamp(
+              pos.z + (awayZ / awayLen) * (downed ? 3.8 : 6.2),
+              -evadeLim,
+              evadeLim,
+            )
             ai.evadePos.set(ex, this.nav.elevationAt(ex, ez) + 0.99, ez)
             ai.state = 'evade'
             ai.stateTimer = downed ? 1.5 : 1.15
@@ -5867,7 +6218,8 @@ export class Sandbox {
           (ai.state === 'seekCover' || ai.state === 'inCover' || ai.state === 'peek')
         ) {
           const barrierChewed =
-            ai.coverId <= 5 && this.destructibles.barrierStageAt(ai.coverId, ai.coverPos) >= 2
+            ai.coverId < this.sector.barrierCount &&
+            this.destructibles.barrierStageAt(ai.coverId, ai.coverPos) >= 2
           if (barrierChewed || !this.isCoverIntact(ai.coverId)) {
             ai.excludeCoverId = ai.coverId
             ai.coverId = -1
@@ -5902,7 +6254,11 @@ export class Sandbox {
 
         // --- ROLE & FIRETEAM TACTICAL STATE MACHINE ---
         const coverRole =
-          b.role === 'rifleman' || b.role === 'medic' || b.role === 'marksman' || b.role === 'grenadier'
+          b.role === 'rifleman' ||
+          b.role === 'medic' ||
+          b.role === 'marksman' ||
+          b.role === 'grenadier' ||
+          b.role === 'director'
 
         if (ai.state === 'evade') {
           ai.callTag = 'EVADE'
@@ -6044,11 +6400,13 @@ export class Sandbox {
                   this._claimedCover,
                   (f, t) => this.hasEnvLos(f, t),
                   {
-                    preferFar: b.role === 'marksman' || b.role === 'medic',
+                    preferFar: b.role === 'marksman' || b.role === 'medic' || b.role === 'director',
                     preferFlank: ai.squadOrder === 'flank',
                     flankSign: ai.flankDir,
                     maxBotDist: 6.2,
                     nav: this.nav,
+                    coverList: this.sector.cover,
+                    boundsLimit: this.sector.navBoundsLimit,
                     isCoverIntact: profile.smart ? (id) => this.isCoverIntact(id) : undefined,
                   },
                 )
@@ -6309,13 +6667,17 @@ export class Sandbox {
                 this._claimedCover,
                 (f, t) => this.hasEnvLos(f, t),
                 {
-                  preferFar: b.role === 'marksman' || b.role === 'medic',
+                  preferFar: b.role === 'marksman' || b.role === 'medic' || b.role === 'director',
                   preferFlank: ai.squadOrder === 'flank' && !urgentCover,
                   flankSign: ai.flankDir,
                   preferHighGround:
-                    b.role === 'marksman' || (profile.smart && b.role === 'rifleman' && distance > 12),
-                  preferTall: profile.smart && this.squad.playerElevated,
+                    b.role === 'marksman' ||
+                    b.role === 'director' ||
+                    (profile.smart && b.role === 'rifleman' && distance > 12),
+                  preferTall: (profile.smart && this.squad.playerElevated) || b.role === 'director',
                   nav: this.nav,
+                  coverList: this.sector.cover,
+                  boundsLimit: this.sector.navBoundsLimit,
                   excludeCoverId: profile.smart ? ai.excludeCoverId : -1,
                   isCoverIntact: profile.smart ? (id) => this.isCoverIntact(id) : undefined,
                   desiredAngle: useCrossfire && ai.hasDesiredAngle ? ai.desiredAngle : undefined,
@@ -6727,7 +7089,7 @@ export class Sandbox {
       desiredVelX: move.x,
       desiredVelZ: move.z,
       lookTarget: this._lookTarget,
-      hostile: this.settings.hostile,
+      hostile: combatPosture,
       sprinting,
       wantCrouch,
       wantPeekLean,
@@ -6764,7 +7126,7 @@ export class Sandbox {
     if (
       !Number.isFinite(dest.x + dest.y + dest.z) ||
       dest.y < -4 ||
-      Math.max(Math.abs(dest.x), Math.abs(dest.z)) > 23
+      Math.max(Math.abs(dest.x), Math.abs(dest.z)) > this.sector.boundsRadius
     ) {
       b.body.setTranslation(b.home, true)
       this.world.propagateModifiedBodyPositionsToColliders()
@@ -7186,6 +7548,29 @@ export class Sandbox {
     const respawned = this.move(playerDt)
     if (respawned) this.look()
     else if (!finishingRush) this.combat(playerDt)
+
+    // Update nearby interactive terminal prompt & active Mission state machine
+    this.nearbyTerminal = this.findNearbyTerminal()
+    if (this.mode === 'mission') {
+      const mRes = this.mission.update(
+        step,
+        worldDt,
+        vec(this.player.translation()),
+        this.eye,
+        this.settings.hostile,
+        this.buildMissionBotViews(),
+        this.sector,
+        (f, t) => this.hasVisualLos(f, t),
+      )
+      if (mRes.spottedNew) this.fx.audio.uiCue('spotted')
+      if (mRes.alarmTriggered) this.fx.audio.uiCue('alarm')
+      if (mRes.uplinkTick) this.fx.audio.uiCue('uplinkTick')
+      if (mRes.spawnQrf) this.spawnMissionQrf()
+      if (mRes.uploadCompleted || mRes.exfilUnlocked) this.fx.audio.uiCue('objectiveDone')
+      if (mRes.missionCompleted) this.fx.audio.uiCue('missionComplete')
+      if (mRes.banner) this.say(mRes.banner, 2.8)
+    }
+
     this._claimedCover.clear()
     for (const b of this.bots) {
       if (b.anatomy.alive && b.ai.coverId >= 0) this._claimedCover.add(b.ai.coverId)
@@ -7231,7 +7616,7 @@ export class Sandbox {
       if (
         !Number.isFinite(pp.x + pp.y + pp.z) ||
         pp.y < -4 ||
-        Math.max(Math.abs(pp.x), Math.abs(pp.z)) > 23
+        Math.max(Math.abs(pp.x), Math.abs(pp.z)) > this.sector.boundsRadius
       ) {
         if (this.held === p) this.held = undefined
         p.body.setTranslation(p.home, true)
@@ -7281,10 +7666,15 @@ export class Sandbox {
     }
 
     if (this.health <= 0) {
-      this.release()
-      this.effectsReset()
-      this.look()
-      this.say('Super Soldier down  /  Respawned', 2.2)
+      if (this.mode === 'mission') {
+        this.reset()
+        this.say('OPERATOR DOWN  /  MISSION RESTARTED', 2.4)
+      } else {
+        this.release()
+        this.effectsReset()
+        this.look()
+        this.say('Super Soldier down  /  Respawned', 2.2)
+      }
     }
 
     this._listenerRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw))

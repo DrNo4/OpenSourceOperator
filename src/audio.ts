@@ -1808,7 +1808,9 @@ export class AudioFX {
     const key: EnemyRoleAudio =
       role === 'recon' || role === 'heavy' || role === 'medic' || role === 'marksman' || role === 'grenadier'
         ? role
-        : 'rifleman'
+        : role === 'director'
+          ? 'recon'
+          : 'rifleman'
     const sp = this.spatial(pos)
     const buf = this.pickVar(`enemy:${key}`, 4, (v) => synthEnemyShot(sr, key, v))
     const baseGain =
@@ -2783,8 +2785,20 @@ export class AudioFX {
     })
   }
 
-  /** Grounded tactical HUD/comms toggle cues (combat live/passive & class selection) */
-  uiCue(kind: 'combatLive' | 'combatOff' | 'archetype') {
+  /** Grounded tactical HUD/comms/mission toggle cues */
+  uiCue(
+    kind:
+      | 'combatLive'
+      | 'combatOff'
+      | 'archetype'
+      | 'sectorSwap'
+      | 'uplinkStart'
+      | 'uplinkTick'
+      | 'spotted'
+      | 'alarm'
+      | 'objectiveDone'
+      | 'missionComplete',
+  ) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = this.ctx.sampleRate
     if (kind === 'combatLive') {
@@ -2793,6 +2807,34 @@ export class AudioFX {
     } else if (kind === 'combatOff') {
       const buf = this.bank.get('rad:reload', () => synthRadioChirp(sr, 'reload'))
       this.playBuffer(buf, { gain: 0.2, rate: 0.86, bus: 'ui', bulletTimePitch: false })
+    } else if (kind === 'sectorSwap') {
+      this.toneLayer({ type: 'triangle', f0: 320, f1: 640, dur: 0.14, gain: 0.08, raw: true })
+      this.toneLayer({ type: 'sine', f0: 640, f1: 960, dur: 0.12, gain: 0.065, delay: 0.08, raw: true })
+    } else if (kind === 'uplinkStart') {
+      this.toneLayer({ type: 'sawtooth', f0: 520, f1: 1180, dur: 0.11, gain: 0.06, raw: true })
+      this.toneLayer({ type: 'triangle', f0: 880, f1: 1320, dur: 0.14, gain: 0.075, delay: 0.09, raw: true })
+      this.toneLayer({ type: 'sine', f0: 1320, f1: 1320, dur: 0.12, gain: 0.06, delay: 0.19, raw: true })
+    } else if (kind === 'uplinkTick') {
+      this.toneLayer({ type: 'triangle', f0: 1120, f1: 1460, dur: 0.045, gain: 0.042, raw: true })
+    } else if (kind === 'spotted') {
+      if (!this.canPlay('spotted', 0.45)) return
+      this.toneLayer({ type: 'sawtooth', f0: 620, f1: 420, dur: 0.16, gain: 0.085, raw: true })
+      this.toneLayer({ type: 'triangle', f0: 1240, f1: 980, dur: 0.11, gain: 0.06, delay: 0.02, raw: true })
+    } else if (kind === 'alarm') {
+      if (!this.canPlay('alarm', 0.8)) return
+      this.toneLayer({ type: 'sawtooth', f0: 440, f1: 290, dur: 0.24, gain: 0.09, raw: true })
+      this.toneLayer({ type: 'sawtooth', f0: 440, f1: 290, dur: 0.24, gain: 0.08, delay: 0.28, raw: true })
+      const buf = this.bank.get('rad:contact', () => synthRadioChirp(sr, 'contact'))
+      this.playBuffer(buf, { gain: 0.22, rate: 1.04, bus: 'ui', bulletTimePitch: false })
+    } else if (kind === 'objectiveDone') {
+      this.toneLayer({ type: 'triangle', f0: 587, f1: 587, dur: 0.11, gain: 0.08, raw: true })
+      this.toneLayer({ type: 'triangle', f0: 880, f1: 880, dur: 0.16, gain: 0.085, delay: 0.09, raw: true })
+      this.toneLayer({ type: 'sine', f0: 1174, f1: 1174, dur: 0.24, gain: 0.075, delay: 0.18, raw: true })
+    } else if (kind === 'missionComplete') {
+      this.toneLayer({ type: 'triangle', f0: 523, f1: 523, dur: 0.14, gain: 0.085, raw: true })
+      this.toneLayer({ type: 'triangle', f0: 659, f1: 659, dur: 0.14, gain: 0.085, delay: 0.1, raw: true })
+      this.toneLayer({ type: 'triangle', f0: 784, f1: 784, dur: 0.16, gain: 0.09, delay: 0.2, raw: true })
+      this.toneLayer({ type: 'sine', f0: 1046, f1: 1046, dur: 0.38, gain: 0.095, delay: 0.3, raw: true })
     } else {
       const buf = this.bank.get('ads:1', () => synthAdsRustle(sr, true))
       this.playBuffer(buf, { gain: 0.2, rate: 1.08, bus: 'ui', bulletTimePitch: false })

@@ -1,0 +1,168 @@
+import * as T from 'three'
+import { V, box, cylinder, decal, group, lit, metal, polymer, texture, type Vec } from './art'
+import type { SurfaceType } from './effects'
+import type { DestructibleEnvironment } from './destructibles'
+import type { TacticalNav } from './nav'
+import type { CoverObstacle } from './ai'
+import type { SoldierRole } from './soldier'
+
+export type SectorId = 'sandbox' | 'mission'
+export type TerminalId = 'dispatch' | 'return' | 'mainframe'
+export type MainframeVisualState = 'idle' | 'uploading' | 'paused' | 'complete'
+
+export type InteractiveTerminal = {
+  id: TerminalId
+  pos: Vec
+  radius: number
+  label: string
+}
+
+export type PropSpawnSpec = readonly [x: number, z: number, lift?: number, barrel?: 0 | 1]
+
+export type BotSpawnSpec = {
+  x: number
+  y?: number
+  z: number
+  role: SoldierRole
+  patrol?: readonly [number, number][]
+  postYaw?: number
+  isHvt?: boolean
+  zone?: 'exterior' | 'courtyard' | 'lab' | 'command'
+}
+
+export type SectorInstance = {
+  id: SectorId
+  title: string
+  locationHtml: string
+  root: T.Group
+  spawn: Vec
+  spawnYaw: number
+  boundsRadius: number
+  navBoundsLimit: number
+  flankBoundsLimit: number
+  destructibles: DestructibleEnvironment
+  nav: TacticalNav
+  cover: readonly CoverObstacle[]
+  crateCoverIds: readonly number[]
+  barrierCount: number
+  propsSpec: readonly PropSpawnSpec[]
+  botSpawns?: readonly BotSpawnSpec[]
+  qrfSpawns?: readonly BotSpawnSpec[]
+  terminals: readonly InteractiveTerminal[]
+  exfilPos?: Vec
+  infiltrateBounds?: { minX: number; maxX: number; minZ: number; maxZ: number }
+  surfaceAt: (pos: Vec, normal?: Vec, dynamicBody?: boolean) => SurfaceType
+  groundSurfaceAt: (pos: Vec) => SurfaceType
+  animate: (time: number) => void
+  setAlarmVisual?: (active: boolean) => void
+  setMainframeState?: (state: MainframeVisualState, progress: number) => void
+  setExfilActive?: (active: boolean) => void
+  dispose: () => void
+}
+
+export function disposeSectorObject(scene: T.Scene, obj: T.Object3D) {
+  scene.remove(obj)
+  obj.traverse((o) => {
+    if (o instanceof T.Mesh && o.geometry && !o.geometry.userData?.shared) {
+      o.geometry.dispose()
+    }
+  })
+}
+
+const consoleSteel = metal(0x28333d, 0.36, 0.78)
+const consoleTrim = metal(0x4c5a66, 0.4, 0.68)
+const consoleBody = polymer(0x161d25, 0.52, 0.14)
+
+/**
+ * Reusable diegetic field console (used for the Sandbox Sector 02 Dispatch Terminal
+ * and the Compound Return-to-Sandbox Terminal).
+ */
+export function buildFieldConsole(
+  parent: T.Object3D,
+  x: number,
+  y: number,
+  z: number,
+  yaw: number,
+  header: string,
+  subline: string,
+  accentHex: string,
+  accentColor: number,
+) {
+  const root = group(parent, x, y, z)
+  root.rotation.y = yaw
+
+  // Rugged tactical base pedestal + angled console hood
+  box(root, consoleSteel, 0, 0.08, 0, 0.92, 0.16, 0.72, 0.02)
+  box(root, consoleBody, 0, 0.56, -0.04, 0.74, 0.84, 0.48, 0.03)
+  box(root, consoleTrim, 0, 0.99, 0.06, 0.82, 0.08, 0.62, 0.02)
+
+  // Tilted rugged screen enclosure
+  const hood = group(root, 0, 1.32, -0.06)
+  hood.rotation.x = -0.22
+  box(hood, consoleBody, 0, 0, 0, 0.88, 0.58, 0.12, 0.02)
+  box(hood, consoleTrim, 0, 0.31, 0.06, 0.92, 0.045, 0.18)
+
+  const screenTex = texture(512, 320, (c) => {
+    c.fillStyle = '#09131c'
+    c.fillRect(0, 0, 512, 320)
+    c.strokeStyle = accentHex
+    c.lineWidth = 6
+    c.strokeRect(10, 10, 492, 300)
+    c.fillStyle = accentHex
+    c.fillRect(10, 10, 492, 54)
+    c.fillStyle = '#09131c'
+    c.font = '900 32px "Barlow Condensed", sans-serif'
+    c.textAlign = 'left'
+    c.fillText(header, 26, 48)
+    c.fillStyle = '#e8f4ff'
+    c.font = '800 44px "Barlow Condensed", sans-serif'
+    c.fillText(subline, 26, 134)
+    c.fillStyle = '#9bb6c9'
+    c.font = '700 22px Barlow, sans-serif'
+    c.fillText('PRESS [F] TO DEPLOY  ·  OR [M] ANYTIME', 26, 188)
+    // Tactical telemetry bars
+    c.fillStyle = accentHex
+    for (let i = 0; i < 12; i++) {
+      const h = 18 + ((i * 29) % 44)
+      c.fillRect(26 + i * 38, 286 - h, 24, h)
+    }
+  })
+  const screenMat = new T.MeshBasicMaterial({ map: screenTex, toneMapped: false })
+  decal(hood, screenMat, 0, 0, 0.066, 0.78, 0.48)
+
+  // Overhead status beacon mast so players spot the terminal instantly
+  cylinder(root, consoleTrim, 0.34, 1.56, -0.18, 0.022, 0.66, 8)
+  const beaconMat = lit(accentColor, 2.2)
+  const beacon = cylinder(root, beaconMat, 0.34, 1.92, -0.18, 0.052, 0.11, 10)
+  beacon.castShadow = false
+
+  // Glowing floor footprint ring
+  const ringMat = new T.MeshBasicMaterial({
+    color: accentColor,
+    transparent: true,
+    opacity: 0.48,
+    side: T.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const ring = new T.Mesh(new T.RingGeometry(0.68, 0.78, 28), ringMat)
+  ring.rotation.x = -Math.PI / 2
+  ring.position.set(0, 0.022, 0.12)
+  ring.castShadow = false
+  root.add(ring)
+
+  return {
+    root,
+    animate(time: number) {
+      const pulse = 0.75 + 0.55 * Math.sin(time * 3.4)
+      beaconMat.color.setHex(accentColor).multiplyScalar(1.4 + pulse)
+      ringMat.opacity = 0.32 + 0.22 * Math.sin(time * 2.8)
+    },
+    dispose() {
+      screenTex.dispose()
+      screenMat.dispose()
+      beaconMat.dispose()
+      ringMat.dispose()
+    },
+  }
+}

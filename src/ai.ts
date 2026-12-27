@@ -102,6 +102,7 @@ export type AIState =
   | 'support'
 
 export type SquadOrder = 'none' | 'overwatch' | 'flank' | 'push' | 'support' | 'coverAlly' | 'bound'
+export type GuardAlertState = 'patrol' | 'suspicious' | 'alert'
 
 export type CoverObstacle = {
   id: number
@@ -111,7 +112,8 @@ export type CoverObstacle = {
   halfD: number
   yaw: number
   low: boolean // true = 1.12m waist-high barrier (kneel behind & pop up over)
-  y?: number // floor elevation (0 default, 2.0 on elevated stair platform)
+  y?: number // floor elevation (0 default, 2.0 on range platform, 3.6 on compound terrace)
+  platformOverwatch?: boolean // true = Dustfall Range open stair platform special offset
 }
 
 // Solid barriers, crate clusters, shipping container flanks, bunker corners, and high-ground platform matching src/range.ts
@@ -138,7 +140,7 @@ export const RANGE_COVER: readonly CoverObstacle[] = [
   // 16: Range control bunker 01 east/south corner
   { id: 16, x: -10.5, z: -2.7, halfW: 5.3, halfD: 3.6, yaw: 0, low: false },
   // 17: Elevated stair platform overwatch
-  { id: 17, x: 16.8, z: -2.8, halfW: 1.35, halfD: 1.5, yaw: 0, low: true, y: 2.0 },
+  { id: 17, x: 16.8, z: -2.8, halfW: 1.35, halfD: 1.5, yaw: 0, low: true, y: 2.0, platformOverwatch: true },
 ]
 
 export const GRENADE_WINDUP_SEC = 0.26
@@ -207,6 +209,15 @@ export type BotAI = {
   peelBackTimer: number
   pressTimer: number
   callTag: string
+  // Mission stealth patrol & awareness state (unused in Sandbox mode where alertState stays 'alert')
+  alertState: GuardAlertState
+  spotTimer: number
+  patrolPoints: readonly [number, number][]
+  patrolIdx: number
+  patrolPause: number
+  postYaw: number
+  isHvt: boolean
+  zone: 'exterior' | 'courtyard' | 'lab' | 'command'
 }
 
 export function createBotAI(role: SoldierRole, phase: number): BotAI {
@@ -269,6 +280,14 @@ export function createBotAI(role: SoldierRole, phase: number): BotAI {
     peelBackTimer: 0,
     pressTimer: 0,
     callTag: '',
+    alertState: 'alert',
+    spotTimer: 0,
+    patrolPoints: [],
+    patrolIdx: 0,
+    patrolPause: 0,
+    postYaw: 0,
+    isHvt: false,
+    zone: 'courtyard',
   }
 }
 
@@ -331,6 +350,10 @@ export function resetBotAI(ai: BotAI, role: SoldierRole, phase: number) {
   ai.peelBackTimer = 0
   ai.pressTimer = 0
   ai.callTag = ''
+  ai.alertState = 'alert'
+  ai.spotTimer = 0
+  ai.patrolIdx = 0
+  ai.patrolPause = 0
 }
 
 export type CoverChoice = {
@@ -362,6 +385,8 @@ export type CoverSearchOptions = {
   playerFwdX?: number
   playerFwdZ?: number
   wantAltCorner?: boolean
+  coverList?: readonly CoverObstacle[]
+  boundsLimit?: number
 }
 
 const _testHide = new V()
@@ -439,6 +464,9 @@ export function findBestCover(
   const excludeId = opts.excludeCoverId ?? -1
   const isCoverIntact = opts.isCoverIntact
   const wantAlt = !!opts.wantAltCorner
+  const coverList = opts.coverList ?? RANGE_COVER
+  const lowBound = opts.boundsLimit ?? 20.3
+  const tallBound = lowBound - 0.1
 
   let bestScore = Infinity
   let bestId = -1
@@ -468,7 +496,7 @@ export function findBestCover(
   const pSideX = pFwdZ
   const pSideZ = -pFwdX
 
-  for (const cov of RANGE_COVER) {
+  for (const cov of coverList) {
     if (claimedIds.has(cov.id) || cov.id === excludeId) continue
     if (isCoverIntact && !isCoverIntact(cov.id)) continue
     const baseY = cov.y ?? 0
@@ -480,10 +508,10 @@ export function findBestCover(
     const dxP = cov.x - playerPos.x
     const dzP = cov.z - playerPos.z
     const distPlayer = Math.hypot(dxP, dzP)
-    if (distPlayer < 3.8 || distPlayer > 28) continue
+    if (distPlayer < 3.8 || distPlayer > 34) continue
 
-    // Elevated platform overwatch: special open high-ground vantage (ideal for Marksmen & Riflemen!)
-    if (baseY > 0.5) {
+    // Elevated platform overwatch: special open high-ground vantage (ideal for Marksmen & Riflemen on Dustfall Range!)
+    if (cov.platformOverwatch) {
       if (!preferHigh && !preferFar) continue
       const hx = cov.x + 0.5
       const hz = cov.z
@@ -528,19 +556,20 @@ export function findBestCover(
     if (cov.low) {
       const hx = cov.x + nx * sign * offset
       const hz = cov.z + nz * sign * offset
-      if (Math.abs(hx) > 20.3 || Math.abs(hz) > 20.3) continue
+      if (Math.abs(hx) > lowBound || Math.abs(hz) > lowBound) continue
       if (nav && !nav.isWalkable(hx, hz)) continue
 
       const leanSide = (botPos.x - cov.x) * tx + (botPos.z - cov.z) * tz >= 0 ? 0.45 : -0.45
       const px = hx + tx * leanSide
       const pz = hz + tz * leanSide
-      if (Math.abs(px) > 20.3 || Math.abs(pz) > 20.3) continue
+      if (Math.abs(px) > lowBound || Math.abs(pz) > lowBound) continue
 
       const idealPlayerDist = preferFar ? 14 : 9.5
       let score =
         distBot +
         Math.abs(distPlayer - idealPlayerDist) * 0.45 -
-        0.8 +
+        0.8 -
+        (preferHigh && baseY > 1 ? 3.2 : 0) +
         (preferTall ? 2.6 : 0) +
         scoreTacticalSpot(hx, hz, playerPos, opts)
       if (preferFlank) {
@@ -550,25 +579,25 @@ export function findBestCover(
       if (!(score < bestScore)) continue
 
       // Verify crouch eye height behind low barrier is shielded from player
-      _testHide.set(hx, 0.85, hz)
+      _testHide.set(hx, baseY + 0.85, hz)
       if (hasLos(_testHide, playerPos)) continue
 
-      _testPeek.set(px, 1.48, pz)
+      _testPeek.set(px, baseY + 1.48, pz)
       if (!hasLos(_testPeek, playerPos)) continue
 
       bestScore = score
       bestId = cov.id
       bestHx = hx
-      bestHy = 0.99
+      bestHy = baseY + 0.99
       bestHz = hz
       bestPx = px
-      bestPy = 0.99
+      bestPy = baseY + 0.99
       bestPz = pz
       bestLow = true
       bestLean = 0
       hasBestAlt = false
     } else {
-      // Tall cover (crate stacks, shipping containers, bunker): tuck tightly near the closest clear corner
+      // Tall cover (crate stacks, shipping containers, bunker, pillars): tuck tightly near the closest clear corner
       // and compute a realistic corner-lean peek (plus optional alternate corner for corner-swap feints!)
       const prefSide = (botPos.x - cov.x) * tx + (botPos.z - cov.z) * tz >= 0 ? 1 : -1
       const altSide = -prefSide
@@ -581,7 +610,10 @@ export function findBestCover(
       const peekOffX = nx * sign * peekDepth
       const peekOffZ = nz * sign * peekDepth
       const idealPlayerDist = preferFar ? 14.5 : 9.8
-      const distPenalty = Math.abs(distPlayer - idealPlayerDist) * 0.45 - (preferTall ? 1.4 : 0)
+      const distPenalty =
+        Math.abs(distPlayer - idealPlayerDist) * 0.45 -
+        (preferTall ? 1.4 : 0) -
+        (preferHigh && baseY > 1 ? 3.2 : 0)
 
       const hideAlong1 = prefSide * halfHide
       const hx1 = cov.x + tx * hideAlong1 + hideOffX
@@ -589,10 +621,10 @@ export function findBestCover(
       const px1 = cov.x + tx * prefSide * peekStep + peekOffX
       const pz1 = cov.z + tz * prefSide * peekStep + peekOffZ
       const ok1 =
-        Math.abs(hx1) <= 20.2 &&
-        Math.abs(hz1) <= 20.2 &&
-        Math.abs(px1) <= 20.2 &&
-        Math.abs(pz1) <= 20.2 &&
+        Math.abs(hx1) <= tallBound &&
+        Math.abs(hz1) <= tallBound &&
+        Math.abs(px1) <= tallBound &&
+        Math.abs(pz1) <= tallBound &&
         (!nav || (nav.isWalkable(hx1, hz1) && nav.isWalkable(px1, pz1)))
       let s1 = Infinity
       if (ok1) {
@@ -612,10 +644,10 @@ export function findBestCover(
       const px2 = cov.x + tx * altSide * peekStep + peekOffX
       const pz2 = cov.z + tz * altSide * peekStep + peekOffZ
       const ok2 =
-        Math.abs(hx2) <= 20.2 &&
-        Math.abs(hz2) <= 20.2 &&
-        Math.abs(px2) <= 20.2 &&
-        Math.abs(pz2) <= 20.2 &&
+        Math.abs(hx2) <= tallBound &&
+        Math.abs(hz2) <= tallBound &&
+        Math.abs(px2) <= tallBound &&
+        Math.abs(pz2) <= tallBound &&
         (!nav || (nav.isWalkable(hx2, hz2) && nav.isWalkable(px2, pz2)))
       let s2 = Infinity
       if (ok2) {
@@ -644,33 +676,33 @@ export function findBestCover(
       // Check prefSide first whenever ok1 to preserve original `break` semantics even when
       // preferFlank yields s1 >= bestScore && s2 < bestScore.
       if (ok1) {
-        _testHide.set(hx1, 1.38, hz1)
+        _testHide.set(hx1, baseY + 1.38, hz1)
         if (!hasLos(_testHide, playerPos)) {
-          _testPeek.set(px1, 1.45, pz1)
+          _testPeek.set(px1, baseY + 1.45, pz1)
           if (hasLos(_testPeek, playerPos)) {
             if (s1 < bestScore) {
               bestScore = s1
               bestId = cov.id
               bestHx = hx1
-              bestHy = 0.99
+              bestHy = baseY + 0.99
               bestHz = hz1
               bestPx = px1
-              bestPy = 0.99
+              bestPy = baseY + 0.99
               bestPz = pz1
               bestLow = false
               bestLean = computeLean(hx1, hz1, px1, pz1)
               hasBestAlt = false
               if (wantAlt && ok2 && Math.hypot(px2 - px1, pz2 - pz1) > 1.2) {
-                _testHide.set(hx2, 1.38, hz2)
+                _testHide.set(hx2, baseY + 1.38, hz2)
                 if (!hasLos(_testHide, playerPos)) {
-                  _testPeek.set(px2, 1.45, pz2)
+                  _testPeek.set(px2, baseY + 1.45, pz2)
                   if (hasLos(_testPeek, playerPos)) {
                     hasBestAlt = true
                     bestAltHx = hx2
-                    bestAltHy = 0.99
+                    bestAltHy = baseY + 0.99
                     bestAltHz = hz2
                     bestAltPx = px2
-                    bestAltPy = 0.99
+                    bestAltPy = baseY + 0.99
                     bestAltPz = pz2
                     bestAltLean = computeLean(hx2, hz2, px2, pz2)
                   }
@@ -683,32 +715,32 @@ export function findBestCover(
       }
 
       if (ok2 && s2 < bestScore) {
-        _testHide.set(hx2, 1.38, hz2)
+        _testHide.set(hx2, baseY + 1.38, hz2)
         if (!hasLos(_testHide, playerPos)) {
-          _testPeek.set(px2, 1.45, pz2)
+          _testPeek.set(px2, baseY + 1.45, pz2)
           if (hasLos(_testPeek, playerPos)) {
             bestScore = s2
             bestId = cov.id
             bestHx = hx2
-            bestHy = 0.99
+            bestHy = baseY + 0.99
             bestHz = hz2
             bestPx = px2
-            bestPy = 0.99
+            bestPy = baseY + 0.99
             bestPz = pz2
             bestLow = false
             bestLean = computeLean(hx2, hz2, px2, pz2)
             hasBestAlt = false
             if (wantAlt && ok1 && Math.hypot(px2 - px1, pz2 - pz1) > 1.2) {
-              _testHide.set(hx1, 1.38, hz1)
+              _testHide.set(hx1, baseY + 1.38, hz1)
               if (!hasLos(_testHide, playerPos)) {
-                _testPeek.set(px1, 1.45, pz1)
+                _testPeek.set(px1, baseY + 1.45, pz1)
                 if (hasLos(_testPeek, playerPos)) {
                   hasBestAlt = true
                   bestAltHx = hx1
-                  bestAltHy = 0.99
+                  bestAltHy = baseY + 0.99
                   bestAltHz = hz1
                   bestAltPx = px1
-                  bestAltPy = 0.99
+                  bestAltPy = baseY + 0.99
                   bestAltPz = pz1
                   bestAltLean = computeLean(hx1, hz1, px1, pz1)
                 }

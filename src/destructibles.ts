@@ -43,6 +43,7 @@ export type DestructibleGlassPane = {
   normal: Vec
   width: number
   height: number
+  seeThrough: boolean
   hp: number
   maxHp: number
   stage: GlassStage
@@ -77,6 +78,26 @@ export type DestructibleHitResult = {
   thermal: boolean
 }
 
+export type GlassPaneSpec = readonly [
+  x: number,
+  y: number,
+  z: number,
+  width: number,
+  height: number,
+  rotY: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  seeThrough?: boolean,
+]
+
+export type DestructibleLayout = {
+  barriers: readonly [x: number, z: number, rot: number][]
+  glassPanes: readonly GlassPaneSpec[]
+  lamps: readonly [x: number, y: number, z: number, rotX?: number][]
+  beacons: readonly [x: number, y: number, z: number][]
+}
+
 const BARRIER_SPECS: readonly [x: number, z: number, rot: number][] = [
   [5.72, 6.43, -0.18],
   [-2.84, -5.22, 0.1],
@@ -85,6 +106,32 @@ const BARRIER_SPECS: readonly [x: number, z: number, rot: number][] = [
   [-5.5, 16, 0],
   [-15, -9, 0],
 ]
+
+function buildRangeDestructibleLayout(): DestructibleLayout {
+  const glassPanes: GlassPaneSpec[] = []
+  for (let i = 0; i < 6; i++) {
+    glassPanes.push([-14.73 + i * 1.37, 5.44, -0.52, 1.24, 1.22, 0, 0, 0, 1, false])
+  }
+  for (let i = 0; i < 4; i++) {
+    glassPanes.push([-6.97, 5.44, -1.4 - i * 1.29, 1.12, 1.22, Math.PI / 2, 1, 0, 0, false])
+  }
+  const lamps: [number, number, number, number][] = []
+  for (const x of [-16, 15]) {
+    const z = x > 0 ? -8 : 7
+    for (let i = 0; i < 4; i++) {
+      for (const h of [9.24, 9.8]) {
+        lamps.push([x - 0.89 + i * 0.59, h, z + 0.22, 0.28])
+      }
+    }
+  }
+  const beacons: [number, number, number][] = [
+    [-9.3, 6.72 + 4.26, -3.8],
+    [4.7, 4.98 + 6, -19],
+  ]
+  return { barriers: BARRIER_SPECS, glassPanes, lamps, beacons }
+}
+
+const RANGE_DESTRUCTIBLE_LAYOUT: DestructibleLayout = buildRangeDestructibleLayout()
 
 const SEG_W = 1.185
 const SEG_HALF_W = SEG_W * 0.5
@@ -103,8 +150,10 @@ type DestructibleMats = {
   stripes: T.MeshStandardMaterial
   black: T.Material
   towerGlass: T.Material
+  seeThroughGlass: T.Material
   glassGlint: T.Material
   crackedGlass: T.MeshPhysicalMaterial
+  crackedSeeThroughGlass: T.MeshPhysicalMaterial
   shardGlass: T.MeshPhysicalMaterial
   darkInterior: T.MeshStandardMaterial
   lampGlow: T.MeshBasicMaterial
@@ -190,6 +239,7 @@ function getDestructibleMats(): DestructibleMats {
       polygonOffsetFactor: -1,
     }),
     towerGlass: glass(0x163042, 0.96, 0.04, 2.25),
+    seeThroughGlass: glass(0x88c8dc, 0.34, 0.05, 1.9),
     glassGlint: glass(0x456e85, 0.96, 0.03, 2.4),
     crackedGlass: new T.MeshPhysicalMaterial({
       map: crackedTex,
@@ -200,6 +250,17 @@ function getDestructibleMats(): DestructibleMats {
       reflectivity: 0.88,
       clearcoat: 0.85,
       envMapIntensity: 1.6,
+    }),
+    crackedSeeThroughGlass: new T.MeshPhysicalMaterial({
+      map: crackedTex,
+      roughness: 0.2,
+      metalness: 0.06,
+      transparent: true,
+      opacity: 0.62,
+      reflectivity: 0.9,
+      clearcoat: 0.88,
+      envMapIntensity: 1.75,
+      depthWrite: false,
     }),
     shardGlass: new T.MeshPhysicalMaterial({
       color: 0xaad8ec,
@@ -364,10 +425,13 @@ function buildGlassPaneVisuals(
   w: number,
   h: number,
   mats: DestructibleMats,
+  seeThrough = false,
 ): { frame: T.Group; intact: T.Group; cracked: T.Group; shattered: T.Group } {
   const frame = new T.Group()
-  // Recessed darkened observation room interior backing behind the window pane
-  box(frame, mats.darkInterior, 0, 0, -0.065, w - 0.04, h - 0.04, 0.04)
+  // Recessed darkened observation room interior backing behind opaque bunker windows (omitted for see-through lab windows!)
+  if (!seeThrough) {
+    box(frame, mats.darkInterior, 0, 0, -0.065, w - 0.04, h - 0.04, 0.04)
+  }
   // Crisp perimeter mullion frame around the glass opening
   const t = 0.055
   box(frame, mats.black, 0, h * 0.5 + t * 0.5, -0.02, w + t * 2, t, 0.11)
@@ -377,12 +441,16 @@ function buildGlassPaneVisuals(
   bake(frame)
 
   const intact = new T.Group()
-  box(intact, mats.towerGlass, 0, 0, 0, w, h, 0.045)
-  box(intact, mats.glassGlint, 0, h * 0.35, 0.032, w, h * 0.21, 0.022)
+  if (seeThrough) {
+    box(intact, mats.seeThroughGlass, 0, 0, 0, w, h, 0.035)
+  } else {
+    box(intact, mats.towerGlass, 0, 0, 0, w, h, 0.045)
+    box(intact, mats.glassGlint, 0, h * 0.35, 0.032, w, h * 0.21, 0.022)
+  }
   bake(intact)
 
   const cracked = new T.Group()
-  box(cracked, mats.crackedGlass, 0, 0, 0.005, w, h, 0.045)
+  box(cracked, seeThrough ? mats.crackedSeeThroughGlass : mats.crackedGlass, 0, 0, 0.005, w, h, 0.04)
   bake(cracked)
   cracked.visible = false
 
@@ -420,20 +488,22 @@ export class DestructibleEnvironment {
   barriers: DestructibleBarrierSegment[] = []
   glassPanes: DestructibleGlassPane[] = []
   fixtures: DestructibleFixture[] = []
+  alarmMode = false
   private byCollider = new Map<
     number,
     DestructibleBarrierSegment | DestructibleGlassPane | DestructibleFixture
   >()
 
   constructor(
-    scene: T.Scene,
+    private scene: T.Scene,
     private world: R.World,
+    layout: DestructibleLayout = RANGE_DESTRUCTIBLE_LAYOUT,
   ) {
     const mats = getDestructibleMats()
     this.root = group(scene)
 
-    // 1. Build 6 Concrete Jersey Barriers (3 independent destructible segments each!)
-    BARRIER_SPECS.forEach(([bx, bz, rot], barrierId) => {
+    // 1. Build Concrete Jersey Barriers (3 independent destructible segments each!)
+    layout.barriers.forEach(([bx, bz, rot], barrierId) => {
       const cos = Math.cos(rot)
       const sin = Math.sin(rot)
       // Shadow spans whole barrier
@@ -471,51 +541,34 @@ export class DestructibleEnvironment {
       }
     })
 
-    // 2. Build 10 Destructible Bunker Observation Glass Panes (6 front + 4 east side)
-    let paneId = 0
-    for (let i = 0; i < 6; i++) {
-      this.addGlassPane(paneId++, -14.73 + i * 1.37, 5.44, -0.52, 1.24, 1.22, 0, new V(0, 0, 1), mats)
-    }
-    for (let i = 0; i < 4; i++) {
-      this.addGlassPane(paneId++, -6.97, 5.44, -1.4 - i * 1.29, 1.12, 1.22, Math.PI / 2, new V(1, 0, 0), mats)
-    }
+    // 2. Build Destructible Observation Glass Panes
+    layout.glassPanes.forEach(([gx, gy, gz, gw, gh, rotY, nx, ny, nz, seeThrough], paneId) => {
+      this.addGlassPane(paneId, gx, gy, gz, gw, gh, rotY, new V(nx, ny, nz), mats, !!seeThrough)
+    })
 
-    // 3. Build 16 Shootable Floodlight Tower Lamps (8 on each floodlight mast)
-    for (const x of [-16, 15]) {
-      const z = x > 0 ? -8 : 7
-      for (let i = 0; i < 4; i++) {
-        for (const h of [9.24, 9.8]) {
-          const lx = x - 0.89 + i * 0.59
-          const lz = z + 0.22
-          const fGroup = group(this.root, lx, h, lz)
-          fGroup.rotation.x = 0.28
-          const intactMesh = box(fGroup, mats.lampGlow, 0, 0, 0, 0.49, 0.44, 0.16)
-          const brokenMesh = box(fGroup, mats.lampDead, 0, 0, -0.02, 0.46, 0.41, 0.12)
-          brokenMesh.visible = false
-          const collider = world.createCollider(
-            R.ColliderDesc.cuboid(0.26, 0.24, 0.12).setTranslation(lx, h, lz),
-          )
-          const fix: DestructibleFixture = {
-            kind: 'fixture',
-            fixtureType: 'lamp',
-            collider,
-            worldCenter: new V(lx, h, lz),
-            broken: false,
-            intactMesh,
-            brokenMesh,
-          }
-          this.fixtures.push(fix)
-          this.byCollider.set(collider.handle, fix)
-        }
+    // 3. Build Shootable Floodlight Tower Lamps
+    for (const [lx, h, lz, rotX = 0.28] of layout.lamps) {
+      const fGroup = group(this.root, lx, h, lz)
+      fGroup.rotation.x = rotX
+      const intactMesh = box(fGroup, mats.lampGlow, 0, 0, 0, 0.49, 0.44, 0.16)
+      const brokenMesh = box(fGroup, mats.lampDead, 0, 0, -0.02, 0.46, 0.41, 0.12)
+      brokenMesh.visible = false
+      const collider = world.createCollider(R.ColliderDesc.cuboid(0.26, 0.24, 0.12).setTranslation(lx, h, lz))
+      const fix: DestructibleFixture = {
+        kind: 'fixture',
+        fixtureType: 'lamp',
+        collider,
+        worldCenter: new V(lx, h, lz),
+        broken: false,
+        intactMesh,
+        brokenMesh,
       }
+      this.fixtures.push(fix)
+      this.byCollider.set(collider.handle, fix)
     }
 
-    // 4. Build 2 Shootable Radio Mast Aviation Beacons
-    const mastCoords: readonly [number, number, number][] = [
-      [-9.3, 6.72 + 4.26, -3.8],
-      [4.7, 4.98 + 6, -19],
-    ]
-    for (const [mx, my, mz] of mastCoords) {
+    // 4. Build Shootable Aviation / Security Alarm Beacons
+    for (const [mx, my, mz] of layout.beacons) {
       const fGroup = group(this.root, mx, my, mz)
       const beaconMat = lit(0xff2c12, 2.5)
       const intactMesh = cylinder(fGroup, beaconMat, 0, 0, 0, 0.085, 0.18)
@@ -549,10 +602,11 @@ export class DestructibleEnvironment {
     rotY: number,
     normal: Vec,
     mats: DestructibleMats,
+    seeThrough = false,
   ) {
     const pGroup = group(this.root, x, y, z)
     pGroup.rotation.y = rotY
-    const { frame, intact, cracked, shattered } = buildGlassPaneVisuals(width, height, mats)
+    const { frame, intact, cracked, shattered } = buildGlassPaneVisuals(width, height, mats, seeThrough)
     pGroup.add(frame, intact, cracked, shattered)
 
     const q = new T.Quaternion().setFromAxisAngle(new V(0, 1, 0), rotY)
@@ -569,6 +623,7 @@ export class DestructibleEnvironment {
       normal: normal.clone(),
       width,
       height,
+      seeThrough,
       hp: 40,
       maxHp: 40,
       stage: 0,
@@ -586,6 +641,11 @@ export class DestructibleEnvironment {
 
   isGlassCollider(collider: R.Collider): boolean {
     return this.byCollider.get(collider.handle)?.kind === 'glass'
+  }
+
+  isSeeThroughGlassCollider(collider: R.Collider): boolean {
+    const entry = this.byCollider.get(collider.handle)
+    return entry?.kind === 'glass' && entry.seeThrough
   }
 
   isFixtureCollider(collider: R.Collider): boolean {
@@ -757,21 +817,48 @@ export class DestructibleEnvironment {
     return results
   }
 
+  setAlarmMode(active: boolean) {
+    this.alarmMode = active
+  }
+
   animateBeacons(time: number) {
     let idx = 0
+    const speed = this.alarmMode ? 7.8 : 2.4
+    const peak = this.alarmMode ? 4.2 : 2.4
     for (const fix of this.fixtures) {
       if (!fix.beaconMat) continue
       if (fix.broken) {
         fix.beaconMat.color.setRGB(0, 0, 0)
       } else {
-        const pulse = 0.65 + 2.4 * Math.pow(Math.max(0, Math.sin(time * 2.4 + idx * 1.7)), 4)
+        const pulse =
+          0.65 + peak * Math.pow(Math.max(0, Math.sin(time * speed + idx * 1.7)), this.alarmMode ? 2 : 4)
         fix.beaconMat.color.setRGB(1.0 * pulse, 0.16 * pulse, 0.07 * pulse)
       }
       idx++
     }
   }
 
+  dispose() {
+    for (const seg of this.barriers) this.world.removeCollider(seg.collider, true)
+    for (const pane of this.glassPanes) this.world.removeCollider(pane.collider, true)
+    for (const fix of this.fixtures) {
+      this.world.removeCollider(fix.collider, true)
+      fix.beaconMat?.dispose()
+    }
+    this.barriers.length = 0
+    this.glassPanes.length = 0
+    this.fixtures.length = 0
+    this.byCollider.clear()
+    this.scene.remove(this.root)
+    this.root.traverse((o) => {
+      if (o instanceof T.Mesh && o.geometry && !o.geometry.userData?.shared) {
+        o.geometry.dispose()
+      }
+    })
+  }
+
   reset() {
+    this.alarmMode = false
     for (const seg of this.barriers) {
       seg.hp = seg.maxHp
       seg.stage = 0

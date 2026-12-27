@@ -101,9 +101,34 @@
         <div id="btVignette"></div>
         <div class="brand"><i></i>Super<span>Soldier</span></div>
         <div id="location">SANDBOX <b>/</b> DUSTFALL RANGE</div>
+        <div id="missionTracker" hidden>
+          <div class="mHeader">
+            <span class="mTitle">CONTRACT // BLACKGLASS</span>
+            <span id="alertBadge" class="stealth">STEALTH</span>
+          </div>
+          <ul class="mObjectives">
+            <li id="objInfiltrate"><i></i><span>Breach Blackglass Compound</span></li>
+            <li id="objUpload">
+              <i></i>
+              <div class="objBody">
+                <span id="objUploadText">Connect to Mainframe &amp; Upload Virus</span>
+                <div id="uploadWrap" hidden>
+                  <div class="uploadBar"><div id="uploadFill"></div></div>
+                  <b id="uploadPct">0%</b>
+                </div>
+              </div>
+            </li>
+            <li id="objHvt"><i></i><span>Eliminate Lead Director (Dr. Kestrel)</span></li>
+            <li id="objExfil" hidden><i></i><span>Reach Extraction Helipad</span></li>
+          </ul>
+        </div>
         <div id="compass"><div id="ticks"></div></div>
         <div id="stats">
           <svg><use href="#skull" /></svg><span id="kills">00</span> <i></i><span id="fps">— FPS</span><i></i>
+          <button id="modeToggle" aria-label="Switch between Sandbox and Level Test">
+            <kbd>M</kbd><span id="modeLabel">LEVEL TEST</span>
+          </button>
+          <i></i>
           <button id="combatToggle" class="passive" aria-label="Toggle live soldier combat">
             <kbd>H</kbd><b></b><span id="combatLabel">PASSIVE</span>
           </button>
@@ -111,6 +136,17 @@
           <button id="pause" aria-label="Pause and tune sandbox"><kbd>ESC</kbd><span>MENU</span></button>
         </div>
         <div id="markers"></div>
+        <div id="waypoints">
+          <div id="wpMainframe" class="waypoint wp-mainframe" hidden>
+            <b></b><span>MAINFRAME</span><em id="wpMainframeDist">0m</em>
+          </div>
+          <div id="wpHvt" class="waypoint wp-hvt" hidden>
+            <b></b><span>HVT · DIRECTOR</span><em id="wpHvtDist">0m</em>
+          </div>
+          <div id="wpExfil" class="waypoint wp-exfil" hidden>
+            <b></b><span>EXTRACTION</span><em id="wpExfilDist">0m</em>
+          </div>
+        </div>
         <div id="hitArcs" aria-hidden="true"></div>
         <div id="grenadeWarn" hidden>
           <span id="grenadeArrow">▲</span><b>GRENADE</b><span id="grenadeDist">3.2m</span>
@@ -121,6 +157,24 @@
         <div id="damage"></div>
         <div id="suppression"></div>
         <div id="message"></div>
+        <div id="interactPrompt" hidden><kbd>F</kbd><span id="interactText"></span></div>
+        <div id="missionDebrief" hidden>
+          <div class="debriefCard">
+            <div class="debriefEyebrow">CONTRACT COMPLETE // SECTOR 02</div>
+            <div class="debriefTitle">BLACKGLASS NEUTRALIZED</div>
+            <div class="debriefGrid">
+              <div><span>RATING</span><strong id="debriefRating">GHOST</strong></div>
+              <div><span>TIME</span><strong id="debriefTime">00:00</strong></div>
+              <div><span>ELIMINATIONS</span><strong id="debriefKills">00</strong></div>
+              <div><span>BIO ARCHIVE</span><strong class="ok">WIPED</strong></div>
+            </div>
+            <div class="debriefActions">
+              <button id="debriefReplay">Replay <kbd>R</kbd></button>
+              <button id="debriefRoam">Free Roam</button>
+              <button id="debriefSandbox">Sandbox <kbd>M</kbd></button>
+            </div>
+          </div>
+        </div>
         <div id="prompt">
           <svg><use href="#mouse" /></svg><span id="promptText">Click to play</span>
         </div>
@@ -168,11 +222,12 @@
           </div>
         </div>
         <div id="help">
+          <div>Level test / Sandbox <kbd>M</kbd></div>
           <div>Combat on / off <kbd>H</kbd></div>
           <div>Bullet time <kbd>E</kbd></div>
           <div>Weapons / stack <kbd>1–5</kbd></div>
           <div>Switch view <kbd>V</kbd></div>
-          <div>Grab / drop <kbd>F</kbd></div>
+          <div>Interact / Grab <kbd>F</kbd></div>
           <div>Dash <kbd>Q</kbd></div>
         </div>
         <div id="readout">
@@ -229,8 +284,15 @@
               <button id="defaults">Restore defaults</button>
             </div>
             <div>
-              <h2>Range controls</h2>
+              <h2>Range &amp; sector controls</h2>
               <label
+                >Active sector
+                <select id="sectorMode">
+                  <option value="sandbox" selected>Dustfall Range — Sandbox</option>
+                  <option value="mission">Blackglass Compound — Level Test</option>
+                </select></label
+              >
+              <label id="squadRow"
                 >Target squad
                 <select id="squad">
                   <option value="mixed" selected>Mixed squad (6 classes)</option>
@@ -252,7 +314,9 @@
               >
               <p id="aiSummary"></p>
               <label>Hostile soldiers <input id="hostile" type="checkbox" /></label>
-              <label>Auto-respawn soldiers <input id="respawn" type="checkbox" checked /></label>
+              <label id="respawnRow"
+                >Auto-respawn soldiers <input id="respawn" type="checkbox" checked
+              /></label>
               <label class="sliderRow" id="respawnTimeRow">
                 <span>Respawn time</span>
                 <input id="respawnTime" type="range" min="0" max="10" step="1" />
@@ -280,6 +344,8 @@
                 <dd>Toggle Bullet Time</dd>
                 <dt>H</dt>
                 <dd>Toggle soldiers engaging on / off</dd>
+                <dt>M</dt>
+                <dd>Switch Sandbox / Blackglass Level Test</dd>
                 <dt>1–5 · Wheel</dt>
                 <dd>Weapon groups (tap key to cycle stack)</dd>
                 <dt>Left / Right mouse</dt>
@@ -287,7 +353,7 @@
                 <dt>Q</dt>
                 <dd>Dash · melee rush</dd>
                 <dt>F / Left mouse</dt>
-                <dd>Grab or drop / throw</dd>
+                <dd>Interact terminal or grab / throw</dd>
                 <dt>R / V</dt>
                 <dd>Reload or flourish / change view</dd>
               </dl>
