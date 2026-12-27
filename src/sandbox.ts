@@ -2,6 +2,7 @@ import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
 import { V, type Vec, shadow } from './art'
 import { range, propModel } from './range'
+import { DestructibleEnvironment } from './destructibles'
 import {
   ROLES,
   ROLE_ORDER,
@@ -16,7 +17,13 @@ import {
 } from './soldier'
 import { Effects, type CasingKind, type GrenadeVisual, type SurfaceType } from './effects'
 import { GoreSystem, type SprayStyle } from './gore'
-import { resolveBodyWound, resolveSurfaceImpact, type ImpactSurface, type WeaponImpactKind } from './impacts'
+import {
+  resolveBodyWound,
+  resolveStructureDamage,
+  resolveSurfaceImpact,
+  type ImpactSurface,
+  type WeaponImpactKind,
+} from './impacts'
 import {
   PLAYER_BOT_GROUPS,
   QUERY_NO_RAGDOLL,
@@ -185,6 +192,15 @@ const supplies = [
   [11, -4, 0, 1],
 ]
 
+type BarrelLeak = {
+  localPos: Vec
+  localNormal: Vec
+  ttl: number
+  timer: number
+  flaming: boolean
+  spillTimer: number
+}
+
 type Prop = {
   body: R.RigidBody
   model: T.Group
@@ -193,6 +209,13 @@ type Prop = {
   previous: Vec
   thrown: number
   isBarrel: boolean
+  hp: number
+  maxHp: number
+  stage: 0 | 1 | 2 | 3
+  destroyed: boolean
+  ignitedFuse: number
+  leaks: BarrelLeak[]
+  lastWeapon?: WeaponImpactKind
 }
 
 export type HitReport = {
@@ -312,10 +335,12 @@ export class Sandbox {
   )
   fx: Effects
   gore: GoreSystem
+  destructibles: DestructibleEnvironment
   nav = new TacticalNav()
   squad = new SquadCoordinator()
   animateRange: (time: number) => void
   props: Prop[] = []
+  barrelExplosions = 0
   bots: Bot[] = []
   corpses: Corpse[] = []
   shots: Shot[] = []
@@ -466,7 +491,9 @@ export class Sandbox {
   ) {
     this.fx = new Effects(scene)
     this.gore = new GoreSystem(scene)
-    this.animateRange = range(scene, this.world)
+    const builtRange = range(scene, this.world)
+    this.animateRange = builtRange.animate
+    this.destructibles = builtRange.destructibles
     this.controller.enableAutostep(0.285, 0.17, false)
     this.controller.enableSnapToGround(0.24)
     this.controller.setApplyImpulsesToDynamicBodies(true)
@@ -489,7 +516,7 @@ export class Sandbox {
           .setRestitution(0.14),
         body,
       )
-      const model = models[barrel].clone()
+      const model = models[barrel].clone(true)
       scene.add(model)
       this.props.push({
         model,
@@ -499,6 +526,12 @@ export class Sandbox {
         shade: shadow(scene, x, z, 2.46, 2.46),
         thrown: 0,
         isBarrel: !!barrel,
+        hp: 100,
+        maxHp: 100,
+        stage: 0,
+        destroyed: false,
+        ignitedFuse: 0,
+        leaks: [],
       })
     }
     starts.forEach(([x, z]) => this.addBot(x, z))
@@ -848,6 +881,10 @@ export class Sandbox {
     b.model.stumps.armL.visible = false
     b.model.stumps.legR.visible = false
     b.model.stumps.legL.visible = false
+    b.model.limbWear.armR.visible = false
+    b.model.limbWear.armL.visible = false
+    b.model.limbWear.legR.visible = false
+    b.model.limbWear.legL.visible = false
     b.model.openChest.visible = false
     b.model.leftBlaster.visible = false
     this.syncBotPose(b, b.home, true)
@@ -868,7 +905,9 @@ export class Sandbox {
       this.grenadesIntercepted =
       this.saberDeflections =
       this.saberPerfectDeflects =
+      this.barrelExplosions =
         0
+    this.destructibles.reset()
     this.kit = 0
     this.slotSelection.fill(0)
     this.lastHit = undefined
@@ -886,12 +925,21 @@ export class Sandbox {
       }
     }
     for (const p of this.props) {
+      p.hp = p.maxHp
+      p.stage = 0
+      p.destroyed = false
+      p.ignitedFuse = 0
+      p.leaks = []
+      p.lastWeapon = undefined
+      p.body.setEnabled(true)
+      p.body.collider(0).setEnabled(true)
       p.body.setTranslation(p.home, true)
       p.previous.copy(p.home)
       p.body.setRotation(new T.Quaternion(), true)
       p.body.setLinvel(new V(), true)
       p.body.setAngvel(new V(), true)
       p.thrown = 0
+      this.syncPropStageVisuals(p)
     }
     this.look()
     for (const b of this.bots) this.revive(b)
@@ -1546,7 +1594,7 @@ export class Sandbox {
         return
       }
       const hit = this.ray(this.eye, this.aimDirection(), 4.7)
-      this.held = this.props.find((p) => p.body === hit?.collider.parent())
+      this.held = this.props.find((p) => !p.destroyed && p.body === hit?.collider.parent())
       if (this.held) {
         this.held.thrown = 0
         this.fx.audio.propFoley('grab', vec(this.held.body.translation()))
@@ -1686,8 +1734,9 @@ export class Sandbox {
     if (updateMatrices) b.model.root.updateMatrixWorld(true)
   }
 
-  private impactSurfaceAt(pos: Vec, normal?: Vec, dynamicBody = false): ImpactSurface {
+  private impactSurfaceAt(pos: Vec, normal?: Vec, dynamicBody = false, collider?: R.Collider): ImpactSurface {
     if (dynamicBody) return 'metal'
+    if (collider && this.destructibles.isGlassCollider(collider)) return 'glass'
     // Range control bunker upper observation gallery glass windows (src/range.ts)
     if (pos.y >= 4.72 && pos.y <= 6.18) {
       if (pos.x >= -15.55 && pos.x <= -7.0 && pos.z >= -0.74 && pos.z <= -0.36) return 'glass'
@@ -1696,13 +1745,349 @@ export class Sandbox {
     return this.surfaceAt(pos, normal, false)
   }
 
+  private syncPropStageVisuals(p: Prop) {
+    p.model.visible = !p.destroyed
+    for (let i = 0; i < 3 && i < p.model.children.length; i++) {
+      p.model.children[i].visible = !p.destroyed && p.stage === i
+    }
+    if (p.destroyed) {
+      p.shade.visible = false
+      if (this.held === p) this.held = undefined
+      p.body.collider(0).setEnabled(false)
+      p.body.setEnabled(false)
+    }
+  }
+
   /**
-   * Apply weapon- and surface-specific environmental impact visuals:
-   * - Static geometry (concrete, steel containers, desert sand, bunker glass) receives pooled 16-tile PBR
-   *   decals with per-instance cooling glow, rubble/shards, sparks, smoke, and spatial sound.
-   * - Dynamic props (steel oil barrels & heavy crates) receive decals welded directly onto `prop.model`
-   *   so holes, molten melts, and glowing lightsaber scars move & tumble with the prop — including
-   *   through-and-through exit breaches on thin steel barrels for K-50 .50 BMG & M-90 Railgun!
+   * Apply weapon-specific progressive structural damage to dynamic supply crates & pressurized fuel drums:
+   * - Crates dent -> split -> wreck frame -> shatter into slabs (or glowing molten cleave for Phaser/Saber!)
+   * - Barrels puncture & spray pressurized fuel jets + oil spills -> ignite & chain-detonate on thermal/Railgun/heavy/grenade!
+   * - Cold steel (Katana/Monoblade) & Breacher Shock Fist split/crush barrels cleanly without Hollywood fireballs!
+   */
+  private damageProp(
+    prop: Prop,
+    hitPt: Vec,
+    localPt: Vec,
+    localNorm: Vec,
+    rayDir: Vec,
+    weapon: WeaponImpactKind,
+    dist: number,
+  ) {
+    if (prop.destroyed) return
+    prop.lastWeapon = weapon
+    const mat = prop.isBarrel ? 'barrel' : 'crate'
+    const spec = resolveStructureDamage(weapon, mat, dist)
+    const prevStage = prop.stage
+    prop.hp = Math.max(0, prop.hp - Math.max(1, spec.damage))
+
+    if (prop.isBarrel) {
+      const nextStage: 0 | 1 | 2 | 3 = prop.hp <= 0 ? 3 : prop.hp <= 28 ? 2 : prop.hp <= 65 ? 1 : 0
+      const stageChanged = nextStage > prevStage
+      prop.stage = nextStage
+
+      // Pressurized liquid/fuel puncture jet (spills an expanding dark oil slick on the floor as fuel drains!)
+      if (spec.punctureLeak && prop.hp > 0 && prop.leaks.length < 3) {
+        prop.leaks.push({
+          localPos: localPt.clone(),
+          localNormal: localNorm.clone(),
+          ttl: 5.5,
+          timer: 0,
+          flaming: false,
+          spillTimer: 0.22,
+        })
+        this.fx.audio.fuelHiss(false, hitPt)
+      }
+
+      // Thermal / Railgun / Arc / Grenade ignition!
+      // (Note: K-50 .50 BMG breaches through on shot 1 with intact decals, then explosively ruptures at 0 HP on shot 2!)
+      const igniteImmediate = spec.ignite && weapon !== 'k50'
+      if (igniteImmediate) {
+        if (spec.instantExplode || prop.hp <= 0 || prop.ignitedFuse > 0) {
+          this.explodeBarrel(prop)
+          return
+        }
+        prop.ignitedFuse = 0.34
+        if (prop.leaks.length < 3) {
+          prop.leaks.push({
+            localPos: localPt.clone(),
+            localNormal: localNorm.clone(),
+            ttl: 0.5,
+            timer: 0,
+            flaming: true,
+            spillTimer: -1,
+          })
+        } else {
+          prop.leaks[0].flaming = true
+        }
+        this.fx.audio.fuelHiss(true, hitPt)
+      }
+
+      if (prop.hp <= 0) {
+        // High-energy kinetic/incendiary tracers & heavy rounds detonate fuel drums at 0 HP; cold steel & blunt split/crush!
+        if (spec.ignite || weapon === 'vx07' || weapon === 'sg12' || weapon === 'enemy_marksman') {
+          this.explodeBarrel(prop)
+        } else {
+          prop.destroyed = true
+          prop.leaks = []
+          this.syncPropStageVisuals(prop)
+          this.fx.barrelRuptureVfx(vec(prop.body.translation()), rayDir, spec.crush)
+        }
+        return
+      }
+
+      if (stageChanged) {
+        this.syncPropStageVisuals(prop)
+        this.fx.spawnSlabs(hitPt, rayDir, [0xd95b1e, 0x7c868d, 0x2f3c46], 4, 4.4, 0.58)
+        this.fx.audio.metalTear(hitPt)
+      }
+      return
+    }
+
+    // Supply Crate progressive structural degradation & destruction
+    const nextStage: 0 | 1 | 2 | 3 = prop.hp <= 0 ? 3 : prop.hp <= 28 ? 2 : prop.hp <= 64 ? 1 : 0
+    const stageChanged = nextStage > prevStage
+    prop.stage = nextStage
+
+    if (prop.hp <= 0) {
+      prop.destroyed = true
+      this.syncPropStageVisuals(prop)
+      const mode: 'kinetic' | 'thermal' | 'blade' =
+        spec.heat > 0 ? 'thermal' : spec.cleave ? 'blade' : 'kinetic'
+      this.fx.crateDestroyVfx(vec(prop.body.translation()), rayDir, mode)
+      this.triggerJuice(0, 0.22)
+      return
+    }
+
+    if (stageChanged) {
+      this.syncPropStageVisuals(prop)
+      this.fx.spawnSlabs(hitPt, rayDir, [0x4d5963, 0x52606b, 0xeb9f18], 5, 4.6, 0.65)
+      this.fx.audio.metalTear(hitPt)
+    }
+  }
+
+  /** Catastrophic secondary fuel barrel explosion: fireball, chain-igniting nearby barrels, blasting soldiers & cover! */
+  private explodeBarrel(prop: Prop) {
+    if (prop.destroyed) return
+    prop.destroyed = true
+    prop.hp = 0
+    prop.stage = 3
+    prop.ignitedFuse = 0
+    prop.leaks = []
+    const blastPos = vec(prop.body.translation())
+    this.syncPropStageVisuals(prop)
+    this.barrelExplosions++
+
+    this.fx.barrelExplosionVfx(blastPos)
+
+    const playerDist = blastPos.distanceTo(this.eye)
+    if (playerDist < 16) {
+      const closeness = 1 - playerDist / 16
+      this.blastFlash = Math.max(this.blastFlash, closeness * 0.96)
+      this.triggerJuice(0.032, Math.max(0.32, closeness * 1.05))
+    }
+    if (playerDist < 5.6 && !this.settings.god) {
+      const falloff = 1 - playerDist / 5.6
+      this.hurtPlayer(Math.round(16 + falloff * 38), blastPos, true)
+    }
+
+    // Blast destructible concrete barriers, observation glass & light fixtures
+    const dHits = this.destructibles.applyBlast(blastPos, 6.2, 'grenade')
+    for (const dh of dHits) {
+      if (dh.kind === 'barrier' && dh.stageChanged) {
+        this.fx.barrierCrumbleVfx(
+          dh.worldCenter,
+          dh.worldCenter.clone().sub(blastPos).normalize(),
+          dh.stage,
+          true,
+        )
+      } else if (dh.kind === 'glass' && dh.stageChanged) {
+        this.fx.glassShatterVfx(
+          dh.worldCenter,
+          dh.worldCenter.clone().sub(blastPos).normalize(),
+          !!dh.isGlassShatter,
+        )
+      } else if (dh.kind === 'fixture' && dh.isFixturePop) {
+        this.fx.fixturePopVfx(dh.worldCenter)
+      }
+    }
+
+    // Knock & damage nearby crates, and chain-ignite adjacent pressurized fuel barrels!
+    for (const other of this.props) {
+      if (other === prop || other.destroyed) continue
+      const oPos = vec(other.body.translation())
+      const d = oPos.clone().sub(blastPos)
+      const dist = d.length()
+      if (dist > 6.8 || dist < 1e-4) continue
+      const falloff = 1 - dist / 6.8
+      const dirTo = d.clone().divideScalar(dist)
+      if (other.isBarrel && dist < 4.6) {
+        // Staggered sympathetic chain detonation!
+        if (other.ignitedFuse <= 0) {
+          other.ignitedFuse = 0.2 + dist * 0.045
+          other.hp = Math.min(other.hp, 35)
+          other.stage = Math.max(other.stage, 1) as 0 | 1 | 2 | 3
+          this.syncPropStageVisuals(other)
+          this.fx.audio.fuelHiss(true, oPos)
+        }
+      } else if (!other.isBarrel && dist < 3.4) {
+        other.hp = Math.max(0, other.hp - Math.round(90 * falloff))
+        if (other.hp <= 0) {
+          other.destroyed = true
+          other.stage = 3
+          this.syncPropStageVisuals(other)
+          this.fx.crateDestroyVfx(oPos, dirTo, 'thermal')
+          continue
+        } else {
+          other.stage = (other.hp <= 28 ? 2 : other.hp <= 64 ? 1 : other.stage) as 0 | 1 | 2 | 3
+          this.syncPropStageVisuals(other)
+        }
+      }
+      d.divideScalar(dist)
+      d.y += 0.5
+      other.body.applyImpulse(d.normalize().multiplyScalar(17 * falloff * other.body.mass()), true)
+    }
+
+    // Blast corpses & living soldiers with visceral shrapnel & thermal trauma!
+    for (const c of this.corpses) {
+      c.ragdoll?.applyBlastImpulse(blastPos, 7.2, 15)
+    }
+    for (const b of this.bots) {
+      if (!b.anatomy.alive) {
+        b.ragdoll?.applyBlastImpulse(blastPos, 7.2, 15)
+        continue
+      }
+      const bPos = vec(b.body.translation())
+      const d = bPos.clone().sub(blastPos)
+      const dist = d.length()
+      if (dist > 5.8) continue
+      const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
+      this.syncBotPose(b, bPos, true)
+      const epicenter = dist < 2.6
+      const lethal = dist < 3.8
+      const intactLimbs: LimbZone[] = (['armR', 'armL', 'legR', 'legL'] as LimbZone[]).filter(
+        (z) => !b.anatomy.severed[z],
+      )
+      const zone: HitZone = lethal
+        ? 'vitals'
+        : intactLimbs.length
+          ? intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
+          : 'torso'
+      this.applyAnatomicalHit(b, zone, bPos, unit, unit.clone().negate(), new V(0, 0.2, 0.14), {
+        limbDamage: epicenter ? 150 : lethal ? 115 : 55,
+        limbDismember: epicenter ? 'instant' : lethal ? 'sustained' : 'none',
+        headTrauma: epicenter ? 'pop' : 'intact',
+        chestRupture: epicenter,
+        armorPen: epicenter ? 1.8 : 1.4,
+        helmetDamage: epicenter ? 130 : 75,
+        torsoDamage: epicenter ? 100 : 65,
+        stagger: 0.85,
+        impulse: (1 - dist / 6.2) * 13.5,
+        gorePower: epicenter ? 1.9 : 1.3,
+        gibScale: epicenter ? 1.25 : 0.65,
+        exitSplatter: epicenter,
+        impactStyle: 'blast',
+        blastOrigin: blastPos,
+        weaponKind: 'grenade',
+      })
+    }
+  }
+
+  /** Step active barrel ignition fuses & pressurized fuel/flame leak jets moving live with tumbling barrels! */
+  private updatePropsAndLeaks(worldDt: number) {
+    if (worldDt <= 0) return
+    const q = new T.Quaternion()
+    const worldPt = new V()
+    const worldDir = new V()
+    for (const p of this.props) {
+      if (p.destroyed) continue
+      if (p.ignitedFuse > 0) {
+        p.ignitedFuse -= worldDt
+        const bp = p.body.translation()
+        if (Math.random() < 0.75) {
+          this.fx.burst(new V(bp.x, bp.y + 0.35, bp.z), 0xff8a20, 4, 5.2)
+          this.fx.smoke(
+            new V(bp.x, bp.y + 0.45, bp.z),
+            new V((Math.random() - 0.5) * 1.4, 2.2 + Math.random() * 1.4, (Math.random() - 0.5) * 1.4),
+            { color: 0x201916, size: 0.28, grow: 0.95, life: 0.65, opacity: 0.56, rise: 1.1 },
+          )
+        }
+        if (p.ignitedFuse <= 0) {
+          this.explodeBarrel(p)
+          continue
+        }
+      }
+
+      if (p.leaks.length > 0) {
+        const pt = p.body.translation()
+        const pr = p.body.rotation()
+        q.set(pr.x, pr.y, pr.z, pr.w)
+        for (let i = p.leaks.length - 1; i >= 0; i--) {
+          const lk = p.leaks[i]
+          lk.ttl -= worldDt
+          if (lk.ttl <= 0) {
+            p.leaks.splice(i, 1)
+            continue
+          }
+          if (!lk.flaming && lk.spillTimer > 0) {
+            lk.spillTimer -= worldDt
+            if (lk.spillTimer <= 0) {
+              lk.spillTimer = -1
+              this.fx.addSurfaceDecal(new V(pt.x, 0.02, pt.z), up, {
+                tile: 'oil_spill',
+                scaleX: 1.05 + Math.random() * 0.45,
+                scaleY: 1.05 + Math.random() * 0.45,
+                tint: 0xffffff,
+              })
+            }
+          }
+          lk.timer -= worldDt
+          if (lk.timer <= 0) {
+            lk.timer = lk.flaming ? 0.032 : 0.048
+            worldPt
+              .copy(lk.localPos)
+              .applyQuaternion(q)
+              .add(new V(pt.x, pt.y, pt.z))
+            worldDir.copy(lk.localNormal).applyQuaternion(q).normalize()
+            if (lk.flaming) {
+              this.fx.line(
+                worldPt,
+                worldPt.clone().addScaledVector(worldDir, 0.55 + Math.random() * 0.35),
+                0xff9c28,
+                0.042,
+                0.06,
+              )
+              this.fx.burst(worldPt, 0xff8c1c, 3, 4.8)
+            } else {
+              // Pressurized dark fuel/oil stream spraying out of bullet puncture!
+              this.fx.line(
+                worldPt,
+                worldPt.clone().addScaledVector(worldDir, 0.32 + Math.random() * 0.2),
+                0x282c32,
+                0.015,
+                0.055,
+              )
+              this.fx.smoke(
+                worldPt,
+                worldDir
+                  .clone()
+                  .multiplyScalar(1.6)
+                  .add(new V(0, 0.25, 0)),
+                { color: 0x2a2d30, size: 0.1, grow: 0.32, life: 0.38, opacity: 0.32, rise: 0.1 },
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Apply weapon- and surface-specific environmental impact visuals & progressive structural destruction:
+   * - Static geometry (concrete walls, containers, sand) receives pooled 20-tile PBR decals with cumulative surface chewing.
+   * - Destructible Concrete Barriers degrade across 4 visual+physical stages (Intact -> Chipped -> Exposed Rebar -> Breached Rubble).
+   * - Destructible Bunker Glass Panes crack spiderweb-style then shatter open into raining translucent glass shards.
+   * - Destructible Floodlights & Aviation Beacons pop in electrical spark waterfalls.
+   * - Dynamic props (fuel barrels & supply crates) receive welded moving decals AND progressively dent, leak, shatter, cleave, or explode!
    */
   private applyEnvironmentImpact(
     hitPt: Vec,
@@ -1716,11 +2101,13 @@ export class Sandbox {
       playAudio?: boolean
       electric?: boolean
       reducedParticles?: boolean
+      skipStructureDamage?: boolean
     } = {},
   ) {
     const body = hitCollider.parent()
-    const prop = body?.isDynamic() ? this.props.find((p) => p.body === body) : undefined
+    const prop = body?.isDynamic() ? this.props.find((p) => !p.destroyed && p.body === body) : undefined
     const power = opts.power ?? 1
+    const hitDist = hitPt.distanceTo(this.eye)
 
     if (prop) {
       const pt = prop.body.translation()
@@ -1798,7 +2185,6 @@ export class Sandbox {
                     scaleY: es,
                     glow: resolved.glow,
                   })
-                  // Exit sparks shooting out the back of the steel drum!
                   const worldExit = exitPt.clone().applyMatrix4(prop.model.matrixWorld)
                   this.fx.burst(worldExit, weapon === 'm90' ? 0x62f8ff : 0xffb848, 10, 6.5)
                 }
@@ -1846,7 +2232,7 @@ export class Sandbox {
         })
       }
 
-      // Emit full surface sparks/smoke/debris/flash/audio without placing a floating world-space decal!
+      // Emit surface sparks/smoke/debris/flash/audio without placing a floating world-space decal!
       this.fx.weaponSurfaceImpact(hitPt, envNormal, 'metal', weapon, {
         power,
         tangent: opts.tangent,
@@ -1855,10 +2241,60 @@ export class Sandbox {
         electric: opts.electric,
         reducedParticles: opts.reducedParticles,
       })
+
+      // Apply weapon-differentiated structural prop damage (dents, leaks, shatter, cleave, or barrel ignition!)
+      if (!opts.skipStructureDamage) {
+        this.damageProp(prop, hitPt, localPt, localNorm, rayDir, weapon, hitDist)
+      }
       return
     }
 
-    const surf = this.impactSurfaceAt(hitPt, envNormal, false)
+    // Check first-class destructible range structures (concrete barriers, bunker glass panes, floodlights/beacons!)
+    const dHit = !opts.skipStructureDamage ? this.destructibles.applyHit(hitCollider, weapon, hitDist) : null
+    if (dHit) {
+      if (dHit.kind === 'fixture') {
+        this.fx.fixturePopVfx(dHit.worldCenter)
+        return
+      }
+      if (dHit.kind === 'glass') {
+        if (dHit.isGlassShatter) {
+          this.fx.lastDecalTile = 'glass_shatter'
+          this.fx.lastImpactWeapon = weapon
+          this.fx.glassShatterVfx(hitPt, envNormal, true)
+          return
+        }
+        // Cracked pane (Stage 1): stamp glass_shatter decal + crisp glass crack burst!
+        this.fx.weaponSurfaceImpact(hitPt, envNormal, 'glass', weapon, {
+          power,
+          tangent: opts.tangent,
+          placeDecal: true,
+          playAudio: false,
+          electric: opts.electric,
+          reducedParticles: opts.reducedParticles,
+        })
+        this.fx.glassShatterVfx(hitPt, envNormal, false)
+        return
+      }
+      if (dHit.kind === 'barrier') {
+        // Place surface decal if barrier hasn't fully crumbled into rubble stub yet
+        this.fx.weaponSurfaceImpact(hitPt, envNormal, 'concrete', weapon, {
+          power,
+          tangent: opts.tangent,
+          placeDecal: !dHit.destroyed,
+          playAudio: !dHit.stageChanged && (opts.playAudio ?? true),
+          electric: opts.electric,
+          reducedParticles: opts.reducedParticles,
+        })
+        if (dHit.stageChanged) {
+          this.fx.barrierCrumbleVfx(dHit.worldCenter, envNormal, dHit.stage, dHit.thermal)
+        } else if (dHit.chipScale >= 1.2 && !opts.reducedParticles) {
+          this.fx.spawnSlabs(hitPt, envNormal, [0xcec3b0, 0x9c9488], 3, 4.4, 0.58)
+        }
+        return
+      }
+    }
+
+    const surf = this.impactSurfaceAt(hitPt, envNormal, false, hitCollider)
     const impactPos = hitPt.clone()
     // Observation gallery glass panes in src/range.ts sit slightly proud of the bunker cement wall collider
     if (surf === 'glass') {
@@ -2001,11 +2437,18 @@ export class Sandbox {
     })
   }
 
-  private sprayExitSplatter(point: Vec, dir: Vec, scale: number, thermal = false, electric = false) {
-    const behind = this.rayEnvironment(point.clone().addScaledVector(dir, 0.22), dir, 4.8)
+  private sprayExitSplatter(
+    point: Vec,
+    dir: Vec,
+    scale: number,
+    thermal = false,
+    electric = false,
+    bladeTangent?: Vec | null,
+  ) {
+    const behind = this.rayEnvironment(point.clone().addScaledVector(dir, 0.22), dir, 5.2)
     if (behind) {
       const wallPt = point.clone().addScaledVector(dir, 0.22 + behind.timeOfImpact)
-      this.gore.addPool(wallPt, scale, vec(behind.normal), thermal, electric)
+      this.gore.addPool(wallPt, scale, vec(behind.normal), thermal, electric, { bladeTangent })
     }
   }
 
@@ -2078,6 +2521,7 @@ export class Sandbox {
     partObj.getWorldPosition(worldPos)
 
     partObj.visible = false
+    b.model.limbWear[zone].visible = false
     b.model.stumps[zone].visible = true
     if (thermal) this.gore.applyThermalStump(b.model.stumps[zone], 'thermal')
     else if (weapon === 'm90') this.gore.applyThermalStump(b.model.stumps[zone], 'railgun')
@@ -2264,6 +2708,7 @@ export class Sandbox {
         if (canSever && target.anatomy.limbs[zone] <= 0) {
           this.severLimb(target, zone, dir, opts.impulse, goreIntensity, thermal, weaponKind)
         } else {
+          if (target.anatomy.limbs[zone] <= 55) target.model.limbWear[zone].visible = true
           this.attachPartWound(target, woundPartObj, woundSubPart, point, normal, dir, weaponKind, {
             scaleMul: 0.9,
             cqbShotgun: opts.cqbShotgun,
@@ -2603,6 +3048,7 @@ export class Sandbox {
             destroyHead ? 1.15 : opts.cleanArmorPierce ? 0.42 : 0.65,
             thermal,
             weaponKind === 'm90' || weaponKind === 'arc',
+            !thermal && (weaponKind === 'katana' || weaponKind === 'blade') ? opts.slashTangent : null,
           )
         if (opts.saber) this.fx.saberCleave(point, normal, decap ? 'decap' : 'flesh')
         else if (thermal) this.fx.phaserMelt(point)
@@ -2692,6 +3138,7 @@ export class Sandbox {
               opts.cleanArmorPierce ? 0.44 : 0.72,
               thermal,
               weaponKind === 'm90' || weaponKind === 'arc',
+              !thermal && (weaponKind === 'katana' || weaponKind === 'blade') ? opts.slashTangent : null,
             )
         }
         if (opts.saber) this.fx.saberCleave(point, normal, plateBrokenOnKill ? 'armor' : 'flesh')
@@ -2949,6 +3396,7 @@ export class Sandbox {
       )
       this.recordHitReport(b, zone, { severed: true })
     } else {
+      if (b.anatomy.limbs[zone] <= 55) b.model.limbWear[zone].visible = true
       this.attachPartWound(b, woundPartObj, woundSubPart, point, normal, dir, weaponKind, {
         scaleMul: 0.88,
         cqbShotgun: opts.cqbShotgun,
@@ -3366,6 +3814,7 @@ export class Sandbox {
               playAudio: false,
               electric: this.archetype.electricGore,
               reducedParticles: true,
+              skipStructureDamage: true,
             })
             const exitSurf = this.impactSurfaceAt(ev.exitPt, ev.exitNormal, isDyn)
             this.fx.barrierExitBurst(ev.exitPt, dir, exitSurf)
@@ -3841,7 +4290,7 @@ export class Sandbox {
               impulse: power * 0.85,
               gorePower: isHead || chestRupture ? 1.65 : 1.05,
               gibScale,
-              exitSplatter: false,
+              exitSplatter: weaponKind === 'katana' || weaponKind === 'blade',
               electric: opts.electric,
               source: opts.source,
               impactStyle: opts.impactStyle,
@@ -3887,6 +4336,7 @@ export class Sandbox {
           )
         }
       } else {
+        if ('destroyed' in item && item.destroyed) continue
         item.body.applyImpulse(push.multiplyScalar(item.body.mass()), true)
         if (hit) {
           const hitPt = start.clone().addScaledVector(unit, hit.timeOfImpact)
@@ -4039,7 +4489,7 @@ export class Sandbox {
         const hitPt = this.eye.clone().addScaledVector(dir, maxDist)
         const envNormal = vec(envHit.normal)
         const body = envHit.collider.parent()
-        const prop = body?.isDynamic() ? this.props.find((p) => p.body === body) : undefined
+        const prop = body?.isDynamic() ? this.props.find((p) => !p.destroyed && p.body === body) : undefined
         const saberTan = this._slashTangent
           .copy(right)
           .multiplyScalar(comboSign)
@@ -4402,16 +4852,38 @@ export class Sandbox {
       this.hurtPlayer(Math.round(14 + falloff * 32), blastPos, true)
     }
 
+    // Blast destructible concrete barriers, observation glass & light fixtures!
+    const dBlastHits = this.destructibles.applyBlast(blastPos, 5.8, 'grenade')
+    for (const dh of dBlastHits) {
+      if (dh.kind === 'barrier' && dh.stageChanged) {
+        this.fx.barrierCrumbleVfx(
+          dh.worldCenter,
+          dh.worldCenter.clone().sub(blastPos).normalize(),
+          dh.stage,
+          false,
+        )
+      } else if (dh.kind === 'glass' && dh.stageChanged) {
+        this.fx.glassShatterVfx(
+          dh.worldCenter,
+          dh.worldCenter.clone().sub(blastPos).normalize(),
+          !!dh.isGlassShatter,
+        )
+      } else if (dh.kind === 'fixture' && dh.isFixturePop) {
+        this.fx.fixturePopVfx(dh.worldCenter)
+      }
+    }
+
     // Blast props, ragdolls, and nearby enemy soldiers!
     for (const p of this.props) {
+      if (p.destroyed) continue
       const pPos = vec(p.body.translation())
       const d = pPos.clone().sub(blastPos)
       const dist = d.length()
       if (dist > 6.5 || dist < 1e-4) continue
       const falloff = 1 - dist / 6.5
       const dirToProp = d.clone().divideScalar(dist)
-      if (dist < 3.6) {
-        // Scorch the blast-facing side of nearby barrels & crates!
+      if (dist < 4.2) {
+        // Scorch & structurally damage/detonate blast-facing barrels & crates!
         const hitPt = pPos.clone().addScaledVector(dirToProp, -(p.isBarrel ? 0.37 : 0.6))
         this.applyEnvironmentImpact(
           hitPt,
@@ -4421,6 +4893,7 @@ export class Sandbox {
           'grenade',
           { power: falloff, playAudio: false, reducedParticles: true },
         )
+        if (p.destroyed) continue
       }
       d.divideScalar(dist)
       d.y += 0.45
@@ -4711,9 +5184,11 @@ export class Sandbox {
           const poolY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.015 : 0.02
           this.gore.addPool(
             new V(t.corpsePos.x, poolY, t.corpsePos.z),
-            t.thermalDeath ? 0.95 : 1.38,
+            t.thermalDeath ? 0.95 : 1.48,
             shadowHit ? vec(shadowHit.normal) : undefined,
             t.thermalDeath,
+            false,
+            { slowBleed: !t.thermalDeath },
           )
           if (!a.headIntact) {
             t.ragdoll.syncToRig(t.model, 1, false)
@@ -5842,6 +6317,7 @@ export class Sandbox {
     this.corpseTick(worldDt)
     this.projectiles(worldDt)
     this.updateGrenades(worldDt)
+    this.updatePropsAndLeaks(worldDt)
     for (const b of this.bots) b.ragdoll?.capturePrevious()
     for (const c of this.corpses) c.ragdoll?.capturePrevious()
     this.world.step()
@@ -5856,6 +6332,7 @@ export class Sandbox {
 
     // Thrown heavy props slam into bots with massive kinetic trauma; recover props fallen off the floor
     for (const p of this.props) {
+      if (p.destroyed) continue
       const pp = p.body.translation()
       if (!Number.isFinite(pp.x + pp.y + pp.z) || pp.y < -4) {
         if (this.held === p) this.held = undefined
@@ -5915,13 +6392,17 @@ export class Sandbox {
     this._listenerRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw))
     this.fx.audio.setListener(this.eye, this._listenerRight)
     this.fx.update(worldDt, this.camera.quaternion)
-    this.gore.update(worldDt)
+    this.gore.update(worldDt, this.camera.quaternion)
   }
 
   // Interpolate positions on high refresh displays, but sample mouse look every frame.
   sync(alpha = 1) {
     this.renderPosition.copy(this.player.translation()).lerp(this.previous, 1 - alpha)
     for (const p of this.props) {
+      if (p.destroyed) {
+        p.shade.visible = false
+        continue
+      }
       const pos = p.model.position.copy(p.body.translation()).lerp(p.previous, 1 - alpha)
       p.model.quaternion.copy(p.body.rotation())
       p.shade.position.set(pos.x, 0.014, pos.z)

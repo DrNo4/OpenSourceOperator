@@ -8,7 +8,6 @@ import {
   cylinder,
   decal,
   fabric,
-  glass,
   group,
   label,
   lit,
@@ -22,17 +21,20 @@ import {
   texture,
   type Paint,
 } from './art'
+import { DestructibleEnvironment } from './destructibles'
 
 const steel = metal(0x2f3c46, 0.38, 0.78),
   trim = metal(0x52606b, 0.42, 0.66),
   galv = metal(0x7c868d, 0.34, 0.82),
+  bareSteel = metal(0xa8b4be, 0.24, 0.9, 1.35),
+  darkVoid = polymer(0x101316, 0.88, 0.08),
+  oilStain = polymer(0x16191c, 0.16, 0.12),
+  cargoOlive = polymer(0x4b533e, 0.74, 0.08),
   black = polymer(0x161d25, 0.56),
   orange = polymer(0xe65c19, 0.44, 0.14),
   white = matte(0xe8dec9),
   yellow = polymer(0xeb9f18, 0.46, 0.12)
 
-const towerGlass = glass(0x163042, 0.96, 0.04, 2.25)
-const glassGlint = glass(0x456e85, 0.96, 0.03, 2.4)
 const lampGlow = lit(0xfff0cc, 2.2)
 
 type RangeMaterials = {
@@ -80,7 +82,7 @@ export function range(scene: T.Scene, world: R.World) {
   const { concrete, cement, rust, grey, stripes } = getRangeMaterials()
   const g = group(scene)
   const rng = random(541)
-  const beacons: T.MeshBasicMaterial[] = []
+  const destructibles = new DestructibleEnvironment(scene, world)
 
   const solid = (x: number, y: number, z: number, w: number, h: number, d: number, yaw = 0) => {
     world.createCollider(
@@ -146,9 +148,6 @@ export function range(scene: T.Scene, world: R.World) {
       box(g, cement, x + s * 0.57, y + h * 0.72, z, 0.23, 1.48, 0.22)
       beam(g, galv, new V(x, y + h * 0.65, z), new V(x + s * 1.6, y, z), 0.021)
     }
-    const beaconMat = lit(0xff2c12, 2.5)
-    beacons.push(beaconMat)
-    cylinder(g, beaconMat, x, y + h, z, 0.085, 0.18)
   }
   const flags: T.PlaneGeometry[] = []
   const cloth = new T.MeshStandardMaterial({
@@ -169,21 +168,12 @@ export function range(scene: T.Scene, world: R.World) {
     flags.push(geo)
     mesh(scene, geo, cloth, x, y + 2.94, z)
   }
-  // Range control bunker, with an upper observation gallery and reflective sky-tinted glass.
+  // Range control bunker, with an upper observation gallery (glass panes are first-class destructibles!).
   wall(concrete, -10.5, 2.1, -2.7, 10.6, 4.2, 7.2)
   wall(steel, -10.5, 4.24, -2.7, 11, 0.26, 7.6)
   wall(cement, -11.3, 5.38, -3.4, 8.55, 2.3, 5.6)
   wall(steel, -11.3, 6.61, -3.4, 9.15, 0.22, 6.24)
   box(g, orange, -11.3, 6.45, -0.38, 9, 0.13, 0.14)
-  for (let i = 0; i < 6; i++) {
-    box(g, black, -14.73 + i * 1.37, 5.43, -0.58, 1.35, 1.38, 0.08)
-    box(g, towerGlass, -14.73 + i * 1.37, 5.44, -0.52, 1.24, 1.22, 0.065)
-    box(g, glassGlint, -14.73 + i * 1.37, 5.87, -0.475, 1.24, 0.26, 0.03)
-  }
-  for (let i = 0; i < 4; i++) {
-    box(g, black, -7.01, 5.43, -1.4 - i * 1.29, 0.16, 1.38, 1.24)
-    box(g, towerGlass, -6.97, 5.44, -1.4 - i * 1.29, 0.06, 1.22, 1.12)
-  }
   rail(-10.5, 4.37, 0.92, 10.8)
   rail(-5.28, 4.37, -2.8, 7.4, Math.PI / 2)
   label(g, '01', '#242f34', -7.45, 2.27, 0.919, 2.43, 2.57)
@@ -214,9 +204,6 @@ export function range(scene: T.Scene, world: R.World) {
     cylinder(g, galv, x, 4.85, z, 0.11, 9.7)
     cylinder(g, steel, x, 0.8, z, 0.25, 1.6)
     box(g, steel, x, 9.5, z, 2.52, 1.25, 0.33)
-    for (let i = 0; i < 4; i++)
-      for (const h of [9.24, 9.8])
-        box(g, lampGlow, x - 0.89 + i * 0.59, h, z + 0.22, 0.49, 0.44, 0.16).rotation.x = 0.28
   }
   for (const [a, b] of [
     [new V(-15, 6.35, -3), new V(-16, 9.2, 7)],
@@ -261,25 +248,6 @@ export function range(scene: T.Scene, world: R.World) {
   freight(15, 0, 12, true, rust)
   freight(-15, 0, 14, true, grey)
   freight(5, 0, 18, false, grey)
-  function barrier(x: number, z: number, rot = 0) {
-    const p = group(g, x, 0, z)
-    p.rotation.y = rot
-    solid(x, 0.56, z, 3.55, 1.12, 0.72, rot)
-    box(p, cement, 0, 0.37, 0, 3.55, 0.74, 0.78, 0.09)
-    box(p, cement, 0, 0.86, 0, 3.5, 0.58, 0.52, 0.07)
-    box(p, orange, 0, 0.88, 0, 3.51, 0.26, 0.528)
-    for (const s of [-1, 1]) {
-      decal(p, stripes, 0, 0.88, s * 0.27, 3.44, 0.27).rotation.y = s < 0 ? Math.PI : 0
-      box(p, trim, s * 1.16, 0.074, 0, 0.4, 0.15, 0.79)
-    }
-    shadow(p, 0, 0, 5.68, 1.71)
-  }
-  barrier(5.72, 6.43, -0.18)
-  barrier(-2.84, -5.22, 0.1)
-  barrier(-9, 7.2)
-  barrier(8, -8.82, 0.7)
-  barrier(-5.5, 16)
-  barrier(-15, -9)
   // Short platform with a walkable stair approach.
   wall(concrete, 17, 1, -3, 5, 2, 7)
   for (let i = 0; i < 10; i++) wall(cement, 17, (10 - i) * 0.1, 0.7 + i * 0.4, 4, 2 - i * 0.2, 0.4)
@@ -292,7 +260,7 @@ export function range(scene: T.Scene, world: R.World) {
     cylinder(g, fabric(0xb88154, 0.94), x, 0.005, z, r, 0.008, 7).scale.z = 0.23
   }
   bake(g)
-  return (time: number) => {
+  const animate = (time: number) => {
     for (const geo of flags) {
       const { position, uv } = geo.attributes
       for (let i = 0; i < position.count; i++) {
@@ -305,39 +273,136 @@ export function range(scene: T.Scene, world: R.World) {
       position.needsUpdate = true
       geo.computeVertexNormals()
     }
-    // Realistic aviation obstruction beacon pulse atop radio masts
-    for (let i = 0; i < beacons.length; i++) {
-      const pulse = 0.65 + 2.4 * Math.pow(Math.max(0, Math.sin(time * 2.4 + i * 1.7)), 4)
-      beacons[i].color.setRGB(1.0 * pulse, 0.16 * pulse, 0.07 * pulse)
-    }
+    destructibles.animateBeacons(time)
   }
+  return { animate, destructibles }
 }
 
+/**
+ * Multi-stage destructible prop model (pre-built Stage 0 intact, Stage 1 dented/buckled, Stage 2 wrecked/ruptured).
+ * All 3 stage groups are children from construction so toggling visibility never changes child counts or decal order!
+ */
 export function propModel(barrel: boolean) {
   const { rust, grey } = getRangeMaterials()
-  const p = new T.Group()
+  const root = new T.Group()
+
   if (barrel) {
-    cylinder(p, rust, 0, 0, 0, 0.362, 1.04, 20)
-    for (const h of [-0.51, -0.23, 0.23, 0.51]) cylinder(p, steel, 0, h, 0, 0.38, 0.048, 20)
-    cylinder(p, white, 0, 0.32, 0, 0.365, 0.1, 20)
-    cylinder(p, galv, 0.19, 0.53, 0, 0.056, 0.045)
-  } else {
-    box(p, grey, 0, 0, 0, 1.17, 1.13, 1.17, 0.07)
-    for (const s of [-1, 1]) {
-      for (const d of [-1, 1]) {
-        box(p, trim, s * 0.526, 0, d * 0.526, 0.152, 1.2, 0.152, 0.022)
-        for (const h of [-0.39, 0.39]) box(p, galv, s * 0.526, h, d * 0.526, 0.157, 0.064, 0.157)
-        box(p, black, s * 0.37, d * 0.505, 0, 0.092, 0.2, 1.197)
-        box(p, black, 0, d * 0.505, s * 0.37, 1.197, 0.2, 0.092)
-      }
-      box(p, steel, 0, s * 0.527, 0, 1.22, 0.148, 1.22, 0.025)
-      for (let j = 0; j < 4; j++) box(p, steel, 0, -0.315 + j * 0.21, s * 0.59, 0.87, 0.072, 0.025)
-      box(p, yellow, 0, 0.21, s * 0.605, 0.38, 0.154, 0.016)
-      for (let j = 0; j < 3; j++)
-        box(p, black, -0.105 + j * 0.075, 0.21, s * 0.616, 0.036, 0.115, 0.01).rotation.z = -0.42
-      box(p, white, 0, -0.26, s * 0.603, 0.17, 0.062, 0.018)
-      box(p, yellow, s * 0.59, 0.21, 0, 0.016, 0.154, 0.38)
+    // Stage 0: Intact pressurized steel fuel drum
+    const s0 = new T.Group()
+    cylinder(s0, rust, 0, 0, 0, 0.362, 1.04, 20)
+    for (const h of [-0.51, -0.23, 0.23, 0.51]) cylinder(s0, steel, 0, h, 0, 0.38, 0.048, 20)
+    cylinder(s0, white, 0, 0.32, 0, 0.365, 0.1, 20)
+    cylinder(s0, galv, 0.19, 0.53, 0, 0.056, 0.045)
+    bake(s0)
+
+    // Stage 1: Dented / creased steel drum with scraped bare-silver folds & leaking dark oil streaks!
+    const s1 = new T.Group()
+    cylinder(s1, rust, 0, -0.28, 0, 0.362, 0.48, 16, 0.334)
+    cylinder(s1, rust, 0.015, 0.26, -0.01, 0.334, 0.52, 16, 0.36)
+    for (const h of [-0.51, -0.23, 0.23, 0.51]) {
+      const rib = cylinder(s1, steel, 0, h, 0, 0.376, 0.048, 16)
+      if (Math.abs(h) < 0.3) rib.rotation.z = h > 0 ? 0.06 : -0.07
+    }
+    cylinder(s1, white, 0.015, 0.32, -0.01, 0.352, 0.095, 16)
+    cylinder(s1, galv, 0.19, 0.53, 0, 0.056, 0.045)
+    // Bare-metal buckle creases + dark weeping oil trails down the drum wall
+    box(s1, bareSteel, 0.04, 0.02, 0.34, 0.32, 0.045, 0.032).rotation.z = 0.26
+    box(s1, bareSteel, -0.08, -0.08, -0.335, 0.28, 0.04, 0.032).rotation.z = -0.32
+    box(s1, oilStain, 0.08, -0.18, 0.348, 0.09, 0.42, 0.022)
+    box(s1, oilStain, -0.12, -0.22, 0.335, 0.065, 0.34, 0.022)
+    bake(s1)
+    s1.visible = false
+
+    // Stage 2: Critically crushed & ruptured steel drum with torn black breach seam & buckled top!
+    const s2 = new T.Group()
+    const lower = cylinder(s2, rust, 0, -0.26, 0, 0.368, 0.5, 14, 0.29)
+    lower.scale.set(1.06, 1, 0.86)
+    const upper = cylinder(s2, rust, 0.03, 0.24, -0.02, 0.29, 0.5, 14, 0.35)
+    upper.scale.set(1.08, 1, 0.84)
+    upper.rotation.z = -0.1
+    for (const h of [-0.5, 0.49]) {
+      const r = cylinder(s2, steel, h > 0 ? 0.05 : 0, h, 0, 0.37, 0.046, 14)
+      r.scale.set(1.05, 1, 0.86)
+      if (h > 0) r.rotation.set(0.08, 0, -0.12)
+    }
+    // Torn jagged steel rupture split revealing dark interior + bright peeled lip
+    box(s2, darkVoid, 0.02, 0.02, 0.295, 0.32, 0.22, 0.06).rotation.z = 0.22
+    box(s2, bareSteel, 0.02, 0.14, 0.315, 0.36, 0.04, 0.035).rotation.z = 0.22
+    box(s2, bareSteel, 0.02, -0.1, 0.315, 0.34, 0.04, 0.035).rotation.z = 0.22
+    box(s2, oilStain, 0, -0.22, 0.325, 0.24, 0.46, 0.024)
+    bake(s2)
+    s2.visible = false
+
+    root.add(s0, s1, s2)
+    return root
+  }
+
+  // Heavy Supply Crate — Stage 0 (intact)
+  const c0 = new T.Group()
+  box(c0, grey, 0, 0, 0, 1.17, 1.13, 1.17, 0.07)
+  for (const s of [-1, 1]) {
+    for (const d of [-1, 1]) {
+      box(c0, trim, s * 0.526, 0, d * 0.526, 0.152, 1.2, 0.152, 0.022)
+      for (const h of [-0.39, 0.39]) box(c0, galv, s * 0.526, h, d * 0.526, 0.157, 0.064, 0.157)
+      box(c0, black, s * 0.37, d * 0.505, 0, 0.092, 0.2, 1.197)
+      box(c0, black, 0, d * 0.505, s * 0.37, 1.197, 0.2, 0.092)
+    }
+    box(c0, steel, 0, s * 0.527, 0, 1.22, 0.148, 1.22, 0.025)
+    for (let j = 0; j < 4; j++) box(c0, steel, 0, -0.315 + j * 0.21, s * 0.59, 0.87, 0.072, 0.025)
+    box(c0, yellow, 0, 0.21, s * 0.605, 0.38, 0.154, 0.016)
+    for (let j = 0; j < 3; j++)
+      box(c0, black, -0.105 + j * 0.075, 0.21, s * 0.616, 0.036, 0.115, 0.01).rotation.z = -0.42
+    box(c0, white, 0, -0.26, s * 0.603, 0.17, 0.062, 0.018)
+    box(c0, yellow, s * 0.59, 0.21, 0, 0.016, 0.154, 0.38)
+  }
+  bake(c0)
+
+  // Stage 1: Dented / Buckled Supply Crate — warped slats, cracked panel opening revealing dark interior, bare-steel gouges!
+  const c1 = new T.Group()
+  box(c1, grey, 0, 0, 0, 1.14, 1.1, 1.14, 0.05)
+  for (const s of [-1, 1]) {
+    for (const d of [-1, 1]) {
+      const col = box(c1, trim, s * 0.526, 0, d * 0.526, 0.15, 1.19, 0.15, 0.02)
+      if (s === 1 && d === 1) col.rotation.set(0.05, 0, -0.07)
+      box(c1, black, s * 0.37, d * 0.505, 0, 0.092, 0.2, 1.18)
+    }
+    const cap = box(c1, steel, 0, s * 0.522, 0, 1.21, 0.142, 1.21, 0.02)
+    if (s === 1) cap.rotation.z = -0.04
+    for (let j = 0; j < 4; j++) {
+      if (j === 2 && s === 1) continue // Missing ripped slat
+      const slat = box(c1, steel, 0, -0.315 + j * 0.21, s * 0.585, 0.84, 0.068, 0.024)
+      if (j === 1) slat.rotation.z = s * 0.09
     }
   }
-  return bake(p)
+  // Torn panel breaches showing dark interior void + bare steel torn edges
+  box(c1, darkVoid, 0.08, 0.08, 0.555, 0.54, 0.34, 0.06).rotation.z = -0.08
+  box(c1, bareSteel, 0.08, 0.26, 0.575, 0.56, 0.036, 0.03).rotation.z = -0.08
+  box(c1, bareSteel, -0.22, -0.06, -0.565, 0.44, 0.04, 0.03).rotation.z = 0.2
+  box(c1, yellow, -0.1, 0.21, 0.59, 0.24, 0.14, 0.015)
+  bake(c1)
+  c1.visible = false
+
+  // Stage 2: Heavily Wrecked Crate Frame — side panels blown open, twisted frame bars, exposed internal olive cargo crates!
+  const c2 = new T.Group()
+  // Internal dark interior + stacked military supply boxes peeking out of broken frame
+  box(c2, darkVoid, 0, -0.05, 0, 0.94, 0.9, 0.94, 0.03)
+  box(c2, cargoOlive, -0.18, -0.16, 0.12, 0.44, 0.38, 0.52, 0.02).rotation.y = 0.18
+  box(c2, cargoOlive, 0.2, -0.12, -0.1, 0.42, 0.44, 0.48, 0.02).rotation.y = -0.24
+  box(c2, cargoOlive, 0.04, 0.22, 0.06, 0.5, 0.26, 0.44, 0.02).rotation.set(0.12, 0.22, -0.15)
+  // Bent steel base, buckled corner posts, and crooked hanging top frame
+  box(c2, steel, 0, -0.52, 0, 1.2, 0.13, 1.2, 0.02)
+  box(c2, steel, 0.04, 0.5, -0.03, 1.16, 0.12, 1.14, 0.02).rotation.set(0.08, 0.05, -0.11)
+  for (const s of [-1, 1]) {
+    for (const d of [-1, 1]) {
+      const post = box(c2, trim, s * 0.51, 0, d * 0.51, 0.13, 1.14, 0.13, 0.018)
+      post.rotation.set(d * 0.08, 0, -s * 0.09)
+    }
+    // Single dangling torn steel slat per side
+    box(c2, bareSteel, 0.06 * s, -0.22, s * 0.56, 0.78, 0.065, 0.025).rotation.z = s * 0.24
+  }
+  bake(c2)
+  c2.visible = false
+
+  root.add(c0, c1, c2)
+  return root
 }

@@ -59,6 +59,10 @@ export type WorldDecalTile =
   | 'phaser_melt'
   | 'saber_slash'
   | 'arc_web'
+  | 'concrete_rebar'
+  | 'metal_breach'
+  | 'thermal_slag'
+  | 'oil_spill'
 
 export const WORLD_TILE_INDEX: Record<WorldDecalTile, number> = {
   concrete_small: 0,
@@ -77,6 +81,25 @@ export const WORLD_TILE_INDEX: Record<WorldDecalTile, number> = {
   phaser_melt: 13,
   saber_slash: 14,
   arc_web: 15,
+  concrete_rebar: 16,
+  metal_breach: 17,
+  thermal_slag: 18,
+  oil_spill: 19,
+}
+
+export type DestructibleMaterial = 'concrete' | 'crate' | 'barrel' | 'glass' | 'fixture'
+
+export type StructureDamageSpec = {
+  damage: number
+  chew: number
+  heat: number
+  chipScale: number
+  punctureLeak: boolean
+  ignite: boolean
+  instantExplode: boolean
+  crush: boolean
+  cleave: boolean
+  shatterGlassInstant: boolean
 }
 
 export type WoundCoolingSpec = {
@@ -132,12 +155,15 @@ export type ResolvedSurfaceImpact = {
   smokeWisp?: { color: number; hot: boolean; electric?: boolean }
 }
 
-const ATLAS_GRID = 4
+const ATLAS_GRID_X = 4
+const ATLAS_GRID_Y = 5
 const ATLAS_TILE_PX = 256
-const ATLAS_SIZE = ATLAS_GRID * ATLAS_TILE_PX // 1024
+const ATLAS_WIDTH = ATLAS_GRID_X * ATLAS_TILE_PX // 1024
+const ATLAS_HEIGHT = ATLAS_GRID_Y * ATLAS_TILE_PX // 1280
 const ATLAS_NR_TILE_PX = 128
-const ATLAS_NR_SIZE = ATLAS_GRID * ATLAS_NR_TILE_PX // 512
-const WOUND_PX = 128
+const ATLAS_NR_WIDTH = ATLAS_GRID_X * ATLAS_NR_TILE_PX // 512
+const ATLAS_NR_HEIGHT = ATLAS_GRID_Y * ATLAS_NR_TILE_PX // 640
+export const WOUND_PX = 256
 
 function makeCanvas(w: number, h: number) {
   const canvas = document.createElement('canvas')
@@ -162,25 +188,28 @@ function finalizeCanvasTexture(canvas: HTMLCanvasElement, srgb = true) {
 function buildDecalPbrMaps(
   height: Float32Array,
   rough: Float32Array,
-  size: number,
+  width: number,
+  heightPx: number,
   normalStrength: number,
-  clampTileGrid = 1,
+  gridX = 1,
+  gridY = 1,
 ) {
-  const nData = new Uint8Array(size * size * 4)
-  const rData = new Uint8Array(size * size * 4)
-  const tileSize = size / clampTileGrid
+  const nData = new Uint8Array(width * heightPx * 4)
+  const rData = new Uint8Array(width * heightPx * 4)
+  const tileW = width / gridX
+  const tileH = heightPx / gridY
 
-  for (let y = 0; y < size; y++) {
-    const ty0 = Math.floor(y / tileSize) * tileSize
-    const ty1 = ty0 + tileSize - 1
+  for (let y = 0; y < heightPx; y++) {
+    const ty0 = Math.floor(y / tileH) * tileH
+    const ty1 = ty0 + tileH - 1
     const ym = Math.max(ty0, y - 1)
     const yp = Math.min(ty1, y + 1)
-    const row = y * size
-    const rowM = ym * size
-    const rowP = yp * size
-    for (let x = 0; x < size; x++) {
-      const tx0 = Math.floor(x / tileSize) * tileSize
-      const tx1 = tx0 + tileSize - 1
+    const row = y * width
+    const rowM = ym * width
+    const rowP = yp * width
+    for (let x = 0; x < width; x++) {
+      const tx0 = Math.floor(x / tileW) * tileW
+      const tx1 = tx0 + tileW - 1
       const xm = Math.max(tx0, x - 1)
       const xp = Math.min(tx1, x + 1)
 
@@ -211,14 +240,14 @@ function buildDecalPbrMaps(
     }
   }
 
-  const normalMap = new T.DataTexture(nData, size, size, T.RGBAFormat)
+  const normalMap = new T.DataTexture(nData, width, heightPx, T.RGBAFormat)
   normalMap.flipY = true
   normalMap.anisotropy = 8
   normalMap.generateMipmaps = true
   normalMap.minFilter = T.LinearMipmapLinearFilter
   normalMap.needsUpdate = true
 
-  const roughnessMap = new T.DataTexture(rData, size, size, T.RGBAFormat)
+  const roughnessMap = new T.DataTexture(rData, width, heightPx, T.RGBAFormat)
   roughnessMap.flipY = true
   roughnessMap.anisotropy = 4
   roughnessMap.generateMipmaps = true
@@ -412,18 +441,136 @@ function stampSlashProfile(
 }
 
 // ============================================================================
-// PART 1: PROCEDURAL PBR WOUND TEXTURE LIBRARY (15 DISTINCT WOUND KINDS)
+// PART 1: PROCEDURAL 256x256 PBR WOUND TEXTURE LIBRARY (19 DISTINCT WOUND KINDS)
 // ============================================================================
+
+/** Draw ragged frayed uniform cloth/tissue fibers peeling outward around a puncture or cut. */
+function drawFrayedTissueEdge(
+  c: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rInner: number,
+  rOuter: number,
+  count: number,
+  rng: () => number,
+  color: string,
+  width = 0.85,
+) {
+  c.save()
+  c.strokeStyle = color
+  c.lineWidth = width
+  c.lineCap = 'round'
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2 + (rng() - 0.5) * 0.35
+    const r0 = rInner * (0.85 + rng() * 0.28)
+    const r1 = rOuter * (0.78 + rng() * 0.42)
+    const bend = (rng() - 0.5) * 0.32
+    c.beginPath()
+    c.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0)
+    c.quadraticCurveTo(
+      cx + Math.cos(a + bend) * ((r0 + r1) * 0.54),
+      cy + Math.sin(a + bend) * ((r0 + r1) * 0.54),
+      cx + Math.cos(a + bend * 1.4) * r1,
+      cy + Math.sin(a + bend * 1.4) * r1,
+    )
+    c.stroke()
+  }
+  c.restore()
+}
+
+/** Paint fibrous torn crimson muscle strands + pale subcutaneous dermis margin + fine glossy blood beads. */
+function drawAnatomicalFleshDetail(
+  c: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rCore: number,
+  rRim: number,
+  rng: () => number,
+  opts: { boneShards?: number; arterialSpatter?: number; stipple?: number } = {},
+) {
+  // Subtle pale-pink torn dermis / subcutaneous margin between soaked cloth and torn muscle
+  c.save()
+  c.strokeStyle = 'rgba(202, 134, 122, 0.42)'
+  c.lineWidth = 1.65
+  jaggedLoop(c, cx, cy, rRim * 0.92, rRim * 0.88, 22, 0.14, rng)
+  c.stroke()
+
+  // Torn radial striated crimson muscle fibers pulling away from the bore
+  for (let i = 0; i < 20; i++) {
+    const a = (i / 20) * Math.PI * 2 + (rng() - 0.5) * 0.25
+    const len = rCore + (rRim - rCore) * (0.65 + rng() * 0.55)
+    c.strokeStyle = i % 3 === 0 ? 'rgba(218, 26, 30, 0.86)' : 'rgba(128, 10, 14, 0.82)'
+    c.lineWidth = 0.7 + rng() * 0.9
+    c.beginPath()
+    c.moveTo(cx + Math.cos(a) * (rCore * 0.82), cy + Math.sin(a) * (rCore * 0.82))
+    c.lineTo(cx + Math.cos(a + (rng() - 0.5) * 0.18) * len, cy + Math.sin(a + (rng() - 0.5) * 0.18) * len)
+    c.stroke()
+  }
+
+  // Dark frayed ripstop cloth shreds peeling back around the wound
+  drawFrayedTissueEdge(c, cx, cy, rRim * 0.72, rRim * 1.32, 16, rng, 'rgba(28, 16, 16, 0.62)', 0.75)
+
+  // Tiny satellite arterial micro-splatter droplets sprayed outward around the rim
+  const spatter = opts.arterialSpatter ?? 14
+  for (let i = 0; i < spatter; i++) {
+    const a = rng() * Math.PI * 2
+    const d = rRim * (1.05 + rng() * 0.85)
+    const px = cx + Math.cos(a) * d
+    const py = cy + Math.sin(a) * d
+    const rad = 0.75 + rng() * 1.65
+    c.fillStyle = i % 3 === 0 ? 'rgba(182, 14, 18, 0.9)' : 'rgba(118, 8, 12, 0.78)'
+    c.beginPath()
+    c.ellipse(px, py, rad * 1.35, rad * 0.72, a, 0, Math.PI * 2)
+    c.fill()
+  }
+
+  // Optional gunpowder stippling / soot tattooing around close ballistic entries
+  if (opts.stipple) {
+    c.fillStyle = 'rgba(20, 14, 12, 0.62)'
+    for (let i = 0; i < opts.stipple; i++) {
+      const a = rng() * Math.PI * 2
+      const d = rRim * (0.75 + rng() * 0.95)
+      c.beginPath()
+      c.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 0.55 + rng() * 0.8, 0, Math.PI * 2)
+      c.fill()
+    }
+  }
+
+  // Optional exposed fractured ivory bone / cartilage micro-splinters embedded in cavity lip
+  if (opts.boneShards) {
+    for (let i = 0; i < opts.boneShards; i++) {
+      const a = (i / opts.boneShards) * Math.PI * 2 + rng() * 0.6
+      const d = rCore * (0.72 + rng() * 0.34)
+      const bx = cx + Math.cos(a) * d
+      const by = cy + Math.sin(a) * d
+      c.save()
+      c.translate(bx, by)
+      c.rotate(a + (rng() - 0.5) * 0.9)
+      c.fillStyle = i % 2 === 0 ? 'rgba(238, 224, 198, 0.92)' : 'rgba(204, 186, 158, 0.88)'
+      c.beginPath()
+      c.moveTo(-2.4, -0.7)
+      c.lineTo(2.8, 0)
+      c.lineTo(-1.8, 1.1)
+      c.closePath()
+      c.fill()
+      c.restore()
+    }
+  }
+  c.restore()
+}
 
 const woundCache = new Map<WoundKind, WoundTextureSet>()
 
 function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
-  const S = WOUND_PX
+  const PX = WOUND_PX
+  const S = 128
+  const scale = PX / S
   const mid = S * 0.5
   const rng = random(
     1337 + kind.length * 919 + kind.charCodeAt(0) * 131 + kind.charCodeAt(kind.length - 1) * 53,
   )
-  const { canvas: albCanvas, ctx: c } = makeCanvas(S, S)
+  const { canvas: albCanvas, ctx: c } = makeCanvas(PX, PX)
+  c.scale(scale, scale)
   let emCanvas: HTMLCanvasElement | null = null
   let ec: CanvasRenderingContext2D | null = null
   const needEmissive =
@@ -435,18 +582,19 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
     kind === 'chest_cavity_rim_thermal' ||
     kind === 'chest_cavity_rim_railgun'
   if (needEmissive) {
-    const made = makeCanvas(S, S)
+    const made = makeCanvas(PX, PX)
     emCanvas = made.canvas
     ec = made.ctx
     ec.fillStyle = '#000000'
-    ec.fillRect(0, 0, S, S)
+    ec.fillRect(0, 0, PX, PX)
+    ec.scale(scale, scale)
   }
 
-  const height = new Float32Array(S * S).fill(0.5)
-  const rough = new Float32Array(S * S).fill(0.84)
+  const height = new Float32Array(PX * PX).fill(0.5)
+  const rough = new Float32Array(PX * PX).fill(0.86)
 
   // Subtle organic micro-grain in heightfield so sun grazing highlights look fleshy/tactile
-  for (let i = 0; i < S * S; i++) height[i] += (rng() - 0.5) * 0.04
+  for (let i = 0; i < PX * PX; i++) height[i] += (rng() - 0.5) * 0.036
 
   let aspect: [number, number] = [1, 1]
   let cooling: WoundCoolingSpec = {
@@ -493,7 +641,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.arc(mid, cy, 5.1, 0, Math.PI * 2)
       c.fill()
 
-      stampRadialProfile(height, rough, S, 0, 0, S, 0.5, cy / S, 0.042, 0.15, 0.42, 0.1, 0.14, 0.78)
+      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, cy / S, 0.042, 0.15, 0.42, 0.1, 0.12, 0.78)
       cooling = {
         mode: 'blood',
         duration: 1.25,
@@ -538,6 +686,8 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         c.stroke()
       }
 
+      drawAnatomicalFleshDetail(c, mid, cy, 10.5, 16.5, rng, { arterialSpatter: 16, stipple: 22 })
+
       // Deep crisp 5.56mm central entry puncture
       const hole = c.createRadialGradient(mid, cy, 1, mid, cy, 10.5)
       hole.addColorStop(0, 'rgba(5, 1, 2, 1)')
@@ -552,10 +702,10 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       for (let i = 0; i < 18; i++) {
         const a = rng() * Math.PI * 2
         const r = 12 + rng() * 14
-        c.fillRect(mid + Math.cos(a) * r, cy + Math.sin(a) * r, 1.6, 1.6)
+        c.fillRect(mid + Math.cos(a) * r, cy + Math.sin(a) * r, 1.4, 1.4)
       }
 
-      stampRadialProfile(height, rough, S, 0, 0, S, 0.5, cy / S, 0.085, 0.3, 0.44, 0.18, 0.12, 0.72)
+      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, cy / S, 0.085, 0.3, 0.46, 0.2, 0.1, 0.72)
       cooling = {
         mode: 'blood',
         duration: 1.4,
@@ -600,11 +750,13 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.fillStyle = 'rgba(135, 12, 16, 0.98)'
       c.fill()
 
+      drawAnatomicalFleshDetail(c, mid, cy, 17, 26, rng, { boneShards: 4, arterialSpatter: 24 })
+
       jaggedLoop(c, mid, cy, 17.5, 16.5, 12, 0.38, rng)
       c.fillStyle = 'rgba(9, 1, 3, 1)'
       c.fill()
 
-      stampRadialProfile(height, rough, S, 0, 0, S, 0.5, cy / S, 0.15, 0.44, 0.46, 0.28, 0.1, 0.65)
+      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, cy / S, 0.15, 0.44, 0.48, 0.3, 0.09, 0.64)
       cooling = {
         mode: 'blood',
         duration: 1.6,
@@ -641,20 +793,22 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.fillStyle = 'rgba(182, 18, 22, 0.97)'
       c.fill()
 
+      drawAnatomicalFleshDetail(c, mid, cy, 20, 31, rng, { boneShards: 7, arterialSpatter: 28, stipple: 16 })
+
       jaggedLoop(c, mid, cy, 21, 20, 16, 0.18, rng)
       c.fillStyle = 'rgba(7, 1, 2, 1)'
       c.fill()
 
       // Exposed ivory bone / tendon splinter specks inside torn cavity rim
       c.fillStyle = 'rgba(235, 220, 196, 0.88)'
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < 6; i++) {
         const a = rng() * Math.PI * 2
         c.beginPath()
-        c.arc(mid + Math.cos(a) * 19, cy + Math.sin(a) * 19, 2.1 + rng() * 1.6, 0, Math.PI * 2)
+        c.arc(mid + Math.cos(a) * 19, cy + Math.sin(a) * 19, 1.8 + rng() * 1.5, 0, Math.PI * 2)
         c.fill()
       }
 
-      stampRadialProfile(height, rough, S, 0, 0, S, 0.5, cy / S, 0.18, 0.46, 0.48, 0.32, 0.1, 0.6)
+      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, cy / S, 0.18, 0.46, 0.49, 0.34, 0.09, 0.58)
       cooling = {
         mode: 'blood',
         duration: 1.7,
@@ -701,20 +855,21 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         stampRadialProfile(
           height,
           rough,
-          S,
+          PX,
           0,
           0,
-          S,
+          PX,
           (mid + ox) / S,
           (mid + oy) / S,
           (r * 0.8) / S,
           (r * 1.9) / S,
-          0.42,
-          0.22,
-          0.12,
-          0.66,
+          0.44,
+          0.24,
+          0.1,
+          0.64,
         )
       }
+      drawAnatomicalFleshDetail(c, mid, mid, 14, 34, rng, { boneShards: 5, arterialSpatter: 26 })
       cooling = {
         mode: 'blood',
         duration: 1.25,
@@ -747,7 +902,8 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.beginPath()
       c.arc(mid, mid, 7.5, 0, Math.PI * 2)
       c.fill()
-      stampRadialProfile(height, rough, S, 0, 0, S, 0.5, 0.5, 0.07, 0.22, 0.36, 0.14, 0.14, 0.76)
+      drawFrayedTissueEdge(c, mid, mid, 8, 15, 10, rng, 'rgba(38, 8, 12, 0.72)', 0.65)
+      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.07, 0.22, 0.38, 0.15, 0.12, 0.76)
       break
     }
 
@@ -797,7 +953,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         ec.fillRect(0, 0, S, S)
       }
 
-      stampRadialProfile(height, rough, S, 0, 0, S, 0.5, 0.5, 0.14, 0.42, 0.48, 0.28, 0.32, 0.88)
+      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.14, 0.42, 0.48, 0.28, 0.32, 0.88)
       cooling = {
         mode: 'railgun',
         duration: 3.0,
@@ -852,7 +1008,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         }
       }
 
-      stampRadialProfile(height, rough, S, 0, 0, S, 0.5, 0.5, 0.16, 0.42, 0.44, 0.22, 0.85, 0.96)
+      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.16, 0.42, 0.44, 0.22, 0.85, 0.96)
       cooling = {
         mode: 'thermal',
         duration: 2.5,
@@ -915,7 +1071,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         ec.restore()
       }
 
-      stampSlashProfile(height, rough, S, 0, 0, S, 0.44, 0.08, 0.46, 0.24, 0.88)
+      stampSlashProfile(height, rough, PX, 0, 0, PX, 0.44, 0.08, 0.46, 0.24, 0.88)
       cooling = {
         mode: 'thermal',
         duration: 2.9,
@@ -963,7 +1119,15 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.closePath()
       c.fill()
 
-      stampSlashProfile(height, rough, S, 0, 0, S, 0.44, 0.045, 0.42, 0.14, 0.12)
+      // Subtle parted pale-dermis edge + glossy arterial seam along razor incision
+      c.strokeStyle = 'rgba(210, 146, 134, 0.45)'
+      c.lineWidth = 1.1
+      c.beginPath()
+      c.moveTo(10, mid)
+      c.quadraticCurveTo(mid, mid - 8.2, S - 10, mid)
+      c.quadraticCurveTo(mid, mid + 8.2, 10, mid)
+      c.stroke()
+      stampSlashProfile(height, rough, PX, 0, 0, PX, 0.44, 0.045, 0.44, 0.15, 0.1)
       cooling = {
         mode: 'blood',
         duration: 1.25,
@@ -1011,7 +1175,9 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.closePath()
       c.fill()
 
-      stampSlashProfile(height, rough, S, 0, 0, S, 0.41, 0.075, 0.46, 0.22, 0.12)
+      // Torn cloth fibers + ragged striated muscle edges framing the heavy monoblade gash
+      drawFrayedTissueEdge(c, mid, mid, 14, 24, 14, rng, 'rgba(32, 10, 12, 0.65)', 0.75)
+      stampSlashProfile(height, rough, PX, 0, 0, PX, 0.41, 0.075, 0.47, 0.24, 0.1)
       cooling = {
         mode: 'blood',
         duration: 1.25,
@@ -1051,7 +1217,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         drawLichtenberg(ec, mid, mid, 54, 9, emRng, 'rgba(255, 255, 255, 1)', 3.2)
       }
 
-      stampRadialProfile(height, rough, S, 0, 0, S, 0.5, 0.5, 0.08, 0.34, 0.22, 0.1, 0.86, 0.94)
+      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.08, 0.34, 0.22, 0.1, 0.86, 0.94)
       cooling = {
         mode: 'arc',
         duration: 2.3,
@@ -1107,7 +1273,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         c.stroke()
       }
 
-      stampRadialProfile(height, rough, S, 0, 0, S, 0.5, 0.5, 0.22, 0.42, 0.2, 0.1, 0.84, 0.92)
+      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.22, 0.42, 0.2, 0.1, 0.84, 0.92)
       cooling = {
         mode: 'static',
         duration: 1,
@@ -1150,20 +1316,21 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         stampRadialProfile(
           height,
           rough,
-          S,
+          PX,
           0,
           0,
-          S,
+          PX,
           px / S,
           py / S,
           sr / S,
           (sr * 2.1) / S,
-          0.34,
+          0.36,
+          0.18,
           0.16,
-          0.2,
           0.88,
         )
       }
+      drawFrayedTissueEdge(c, mid, mid, 16, 38, 16, rng, 'rgba(24, 14, 12, 0.72)', 0.85)
       cooling = {
         mode: 'blood',
         duration: 1.2,
@@ -1210,7 +1377,9 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.fillStyle = 'rgba(16, 18, 20, 1)'
       c.fill()
 
-      stampRadialProfile(height, rough, S, 0, 0, S, 0.5, 0.5, 0.09, 0.34, 0.4, 0.24, 0.28, 0.86)
+      // Exposed woven Kevlar fiber strands inside the fractured ceramic crater
+      drawFrayedTissueEdge(c, mid, mid, 8, 17, 14, rng, 'rgba(182, 168, 120, 0.55)', 0.7)
+      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.09, 0.34, 0.42, 0.26, 0.26, 0.86)
       cooling = {
         mode: 'static',
         duration: 1,
@@ -1250,7 +1419,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         ec.fillRect(0, 0, S, S)
       }
 
-      stampRadialProfile(height, rough, S, 0, 0, S, 0.5, 0.5, 0.16, 0.38, 0.42, 0.28, 0.35, 0.92)
+      stampRadialProfile(height, rough, PX, 0, 0, PX, 0.5, 0.5, 0.16, 0.38, 0.44, 0.28, 0.35, 0.92)
       cooling = {
         mode: 'thermal',
         duration: 2.7,
@@ -1339,17 +1508,17 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       stampRadialProfile(
         height,
         rough,
-        S,
+        PX,
         0,
         0,
-        S,
+        PX,
         0.5,
         cy / S,
         0.25,
         0.44,
-        0.14,
-        0.06,
-        isThermal ? 0.84 : 0.38,
+        0.16,
+        0.08,
+        isThermal ? 0.84 : 0.34,
         0.86,
       )
       cooling = isRail
@@ -1395,7 +1564,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
 
   const map = finalizeCanvasTexture(albCanvas, true)
   const emissiveMap = emCanvas ? finalizeCanvasTexture(emCanvas, true) : null
-  const { normalMap, roughnessMap } = buildDecalPbrMaps(height, rough, S, 2.2, 1)
+  const { normalMap, roughnessMap } = buildDecalPbrMaps(height, rough, PX, PX, 2.35, 1, 1)
 
   return { map, normalMap, roughnessMap, emissiveMap, aspect, cooling }
 }
@@ -1410,30 +1579,37 @@ export function getWoundTextureSet(kind: WoundKind): WoundTextureSet {
 }
 
 // ============================================================================
-// PART 2: 16-TILE (4×4, 1024×1024) PBR WORLD & PROP IMPACT DECAL ATLAS
+// PART 2: 20-TILE (4×5, 1024×1280) PBR WORLD & PROP IMPACT DECAL ATLAS
 // ============================================================================
 
 let cachedAtlas: WorldDecalAtlas | null = null
 
 export function tileUvRect(tile: WorldDecalTile): [number, number, number, number] {
   const idx = WORLD_TILE_INDEX[tile]
-  const col = idx % ATLAS_GRID
-  const row = Math.floor(idx / ATLAS_GRID)
-  const inset = 0.0025
-  const step = 1 / ATLAS_GRID
-  return [col * step + inset, (ATLAS_GRID - 1 - row) * step + inset, step - inset * 2, step - inset * 2]
+  const col = idx % ATLAS_GRID_X
+  const row = Math.floor(idx / ATLAS_GRID_X)
+  const insetX = 0.0025
+  const insetY = 0.002
+  const stepX = 1 / ATLAS_GRID_X
+  const stepY = 1 / ATLAS_GRID_Y
+  return [
+    col * stepX + insetX,
+    (ATLAS_GRID_Y - 1 - row) * stepY + insetY,
+    stepX - insetX * 2,
+    stepY - insetY * 2,
+  ]
 }
 
 export function getWorldDecalAtlas(): WorldDecalAtlas {
   if (cachedAtlas) return cachedAtlas
 
-  const { canvas: albCanvas, ctx: c } = makeCanvas(ATLAS_SIZE, ATLAS_SIZE)
-  const { canvas: emCanvas, ctx: ec } = makeCanvas(ATLAS_SIZE, ATLAS_SIZE)
+  const { canvas: albCanvas, ctx: c } = makeCanvas(ATLAS_WIDTH, ATLAS_HEIGHT)
+  const { canvas: emCanvas, ctx: ec } = makeCanvas(ATLAS_WIDTH, ATLAS_HEIGHT)
   ec.fillStyle = '#000000'
-  ec.fillRect(0, 0, ATLAS_SIZE, ATLAS_SIZE)
+  ec.fillRect(0, 0, ATLAS_WIDTH, ATLAS_HEIGHT)
 
-  const height = new Float32Array(ATLAS_NR_SIZE * ATLAS_NR_SIZE).fill(0.5)
-  const rough = new Float32Array(ATLAS_NR_SIZE * ATLAS_NR_SIZE).fill(0.86)
+  const height = new Float32Array(ATLAS_NR_WIDTH * ATLAS_NR_HEIGHT).fill(0.5)
+  const rough = new Float32Array(ATLAS_NR_WIDTH * ATLAS_NR_HEIGHT).fill(0.86)
   const rng = random(9041)
 
   const drawTile = (
@@ -1449,8 +1625,8 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     ) => void,
   ) => {
     const idx = WORLD_TILE_INDEX[tile]
-    const col = idx % ATLAS_GRID
-    const row = Math.floor(idx / ATLAS_GRID)
+    const col = idx % ATLAS_GRID_X
+    const row = Math.floor(idx / ATLAS_GRID_X)
     const ox = col * ATLAS_TILE_PX
     const oy = row * ATLAS_TILE_PX
     const nrOx = col * ATLAS_NR_TILE_PX
@@ -1503,7 +1679,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -1566,7 +1742,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -1599,7 +1775,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -1643,7 +1819,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -1695,7 +1871,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -1740,7 +1916,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -1774,7 +1950,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -1817,7 +1993,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampSlashProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -1860,7 +2036,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -1911,7 +2087,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -1942,7 +2118,19 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     c.quadraticCurveTo(cx, cy + 8, ox + 26, cy)
     c.closePath()
     c.fill()
-    stampSlashProfile(height, rough, ATLAS_NR_SIZE, nrOx, nrOy, ATLAS_NR_TILE_PX, 0.4, 0.05, 0.36, 0.16, 0.92)
+    stampSlashProfile(
+      height,
+      rough,
+      ATLAS_NR_WIDTH,
+      nrOx,
+      nrOy,
+      ATLAS_NR_TILE_PX,
+      0.4,
+      0.05,
+      0.36,
+      0.16,
+      0.92,
+    )
   })
 
   // Tile 11: blast_crater (Grenade explosion wide radial blackened soot crater)
@@ -1978,7 +2166,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -2038,7 +2226,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -2086,7 +2274,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -2147,7 +2335,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampSlashProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -2180,7 +2368,7 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     stampRadialProfile(
       height,
       rough,
-      ATLAS_NR_SIZE,
+      ATLAS_NR_WIDTH,
       nrOx,
       nrOy,
       ATLAS_NR_TILE_PX,
@@ -2195,13 +2383,274 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     )
   })
 
+  // Tile 16: concrete_rebar (Deeply chewed concrete crater exposing rusted ribbed steel rebar & raw aggregate!)
+  drawTile('concrete_rebar', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
+    const dust = c.createRadialGradient(cx, cy, 34, cx, cy, 118)
+    dust.addColorStop(0, 'rgba(18, 16, 14, 0.99)')
+    dust.addColorStop(0.52, 'rgba(196, 188, 174, 0.94)')
+    dust.addColorStop(0.8, 'rgba(170, 162, 150, 0.56)')
+    dust.addColorStop(1, 'rgba(148, 140, 128, 0)')
+    c.fillStyle = dust
+    c.fillRect(cx - 122, cy - 122, 244, 244)
+
+    // Wide stepped spalled limestone shelf
+    jaggedLoop(c, cx + 2, cy - 3, 94, 86, 22, 0.2, r)
+    c.fillStyle = 'rgba(194, 186, 174, 0.96)'
+    c.fill()
+
+    // Heavy structural fractures radiating outward
+    c.strokeStyle = 'rgba(24, 21, 18, 0.88)'
+    c.lineWidth = 3.4
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + (r() - 0.5) * 0.45
+      const len = 72 + r() * 44
+      const midA = a + (r() - 0.5) * 0.35
+      c.beginPath()
+      c.moveTo(cx + Math.cos(a) * 38, cy + Math.sin(a) * 38)
+      c.lineTo(cx + Math.cos(midA) * (len * 0.62), cy + Math.sin(midA) * (len * 0.62))
+      c.lineTo(cx + Math.cos(midA + (r() - 0.5) * 0.25) * len, cy + Math.sin(midA + (r() - 0.5) * 0.25) * len)
+      c.stroke()
+    }
+
+    // Deep shadowed chewed masonry hollow
+    jaggedLoop(c, cx, cy, 66, 60, 20, 0.22, r)
+    c.fillStyle = 'rgba(54, 49, 44, 0.99)'
+    c.fill()
+    jaggedLoop(c, cx - 2, cy + 2, 48, 44, 16, 0.22, r)
+    c.fillStyle = 'rgba(14, 12, 11, 1)'
+    c.fill()
+
+    // Exposed crossed rusty ribbed steel rebar rods spanning the chewed hollow!
+    c.save()
+    jaggedLoop(c, cx, cy, 64, 58, 20, 0.18, random(9912))
+    c.clip()
+    const bars: readonly [number, number, number, number][] = [
+      [cx - 66, cy - 16, cx + 66, cy - 12],
+      [cx - 66, cy + 20, cx + 66, cy + 16],
+      [cx - 18, cy - 64, cx - 12, cy + 64],
+      [cx + 22, cy - 64, cx + 18, cy + 64],
+    ]
+    for (const [x0, y0, x1, y1] of bars) {
+      c.strokeStyle = 'rgba(66, 44, 34, 0.98)'
+      c.lineWidth = 8.5
+      c.beginPath()
+      c.moveTo(x0, y0)
+      c.lineTo(x1, y1)
+      c.stroke()
+      c.strokeStyle = 'rgba(138, 92, 62, 0.9)'
+      c.lineWidth = 3.2
+      c.beginPath()
+      c.moveTo(x0 - 1.5, y0 - 1.5)
+      c.lineTo(x1 - 1.5, y1 - 1.5)
+      c.stroke()
+    }
+    c.restore()
+
+    // Chipped pale concrete aggregate chunks clinging to inner lip
+    for (let i = 0; i < 18; i++) {
+      const a = r() * Math.PI * 2
+      const d = 44 + r() * 34
+      c.fillStyle = i % 2 ? 'rgba(218, 210, 198, 0.9)' : 'rgba(104, 96, 86, 0.88)'
+      c.beginPath()
+      c.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 3.6 + r() * 5, 0, Math.PI * 2)
+      c.fill()
+    }
+
+    stampRadialProfile(
+      height,
+      rough,
+      ATLAS_NR_WIDTH,
+      nrOx,
+      nrOy,
+      ATLAS_NR_TILE_PX,
+      0.5,
+      0.5,
+      0.24,
+      0.47,
+      0.49,
+      0.34,
+      0.95,
+      0.96,
+    )
+  })
+
+  // Tile 17: metal_breach (Heavily torn sheet-metal breach with jagged outward-curled silver flaps & dark void!)
+  drawTile('metal_breach', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
+    const scorch = c.createRadialGradient(cx, cy, 34, cx, cy, 118)
+    scorch.addColorStop(0, 'rgba(6, 7, 9, 1)')
+    scorch.addColorStop(0.46, 'rgba(24, 26, 30, 0.9)')
+    scorch.addColorStop(0.76, 'rgba(46, 44, 42, 0.42)')
+    scorch.addColorStop(1, 'rgba(24, 24, 26, 0)')
+    c.fillStyle = scorch
+    c.fillRect(cx - 122, cy - 122, 244, 244)
+
+    // Wide peeled bare-silver sheet-metal petals tearing outward around breach
+    for (let i = 0; i < 11; i++) {
+      const a = (i / 11) * Math.PI * 2 + (r() - 0.5) * 0.25
+      const tip = 78 + r() * 32
+      c.fillStyle = i % 2 === 0 ? 'rgba(240, 245, 250, 0.96)' : 'rgba(164, 174, 186, 0.94)'
+      c.beginPath()
+      c.moveTo(cx + Math.cos(a - 0.28) * 38, cy + Math.sin(a - 0.28) * 38)
+      c.lineTo(cx + Math.cos(a) * tip, cy + Math.sin(a) * tip)
+      c.lineTo(cx + Math.cos(a + 0.28) * 38, cy + Math.sin(a + 0.28) * 38)
+      c.closePath()
+      c.fill()
+      c.strokeStyle = 'rgba(28, 32, 36, 0.85)'
+      c.lineWidth = 2.2
+      c.stroke()
+    }
+
+    // Large dark interior container/barrel breach void
+    jaggedLoop(c, cx, cy, 56, 52, 18, 0.24, r)
+    c.fillStyle = 'rgba(4, 5, 7, 1)'
+    c.fill()
+
+    stampRadialProfile(
+      height,
+      rough,
+      ATLAS_NR_WIDTH,
+      nrOx,
+      nrOy,
+      ATLAS_NR_TILE_PX,
+      0.5,
+      0.5,
+      0.24,
+      0.46,
+      0.49,
+      0.44,
+      0.15,
+      0.72,
+    )
+  })
+
+  // Tile 18: thermal_slag (Sustained Phaser/Saber/Fire superheated dripping molten slag crater!)
+  drawTile('thermal_slag', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
+    const charHalo = c.createRadialGradient(cx, cy, 24, cx, cy, 118)
+    charHalo.addColorStop(0, 'rgba(10, 7, 6, 1)')
+    charHalo.addColorStop(0.52, 'rgba(22, 16, 14, 0.96)')
+    charHalo.addColorStop(0.8, 'rgba(38, 26, 20, 0.56)')
+    charHalo.addColorStop(1, 'rgba(20, 14, 12, 0)')
+    c.fillStyle = charHalo
+    c.fillRect(cx - 122, cy - 122, 244, 244)
+
+    // Dripping downward molten slag streaks
+    c.fillStyle = 'rgba(18, 12, 10, 0.96)'
+    for (let i = 0; i < 6; i++) {
+      const dx = (r() - 0.5) * 62
+      const len = 36 + r() * 58
+      c.beginPath()
+      c.ellipse(cx + dx, cy + 28 + len * 0.45, 5 + r() * 6, len * 0.52, 0, 0, Math.PI * 2)
+      c.fill()
+    }
+
+    jaggedLoop(c, cx, cy, 66, 62, 22, 0.2, r)
+    c.fillStyle = 'rgba(11, 8, 7, 1)'
+    c.fill()
+
+    // Intense glowing slag pool + molten drip veins in emissiveMap
+    const mg = ec.createRadialGradient(cx, cy, 10, cx, cy, 78)
+    mg.addColorStop(0, 'rgba(255, 255, 255, 1)')
+    mg.addColorStop(0.58, 'rgba(235, 235, 235, 0.94)')
+    mg.addColorStop(0.84, 'rgba(120, 120, 120, 0.48)')
+    mg.addColorStop(1, 'rgba(0, 0, 0, 0)')
+    ec.fillStyle = mg
+    ec.fillRect(cx - 90, cy - 90, 180, 180)
+    ec.fillStyle = 'rgba(240, 240, 240, 0.85)'
+    for (let i = 0; i < 4; i++) {
+      const dx = (i - 1.5) * 18
+      ec.beginPath()
+      ec.ellipse(cx + dx, cy + 44 + (i % 2) * 16, 4.5, 24, 0, 0, Math.PI * 2)
+      ec.fill()
+    }
+    ec.fillStyle = 'rgba(0, 0, 0, 0.68)'
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + r() * 0.4
+      const d = 18 + r() * 34
+      ec.beginPath()
+      ec.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 8 + r() * 8, 0, Math.PI * 2)
+      ec.fill()
+    }
+
+    stampRadialProfile(
+      height,
+      rough,
+      ATLAS_NR_WIDTH,
+      nrOx,
+      nrOy,
+      ATLAS_NR_TILE_PX,
+      0.5,
+      0.5,
+      0.22,
+      0.45,
+      0.46,
+      0.3,
+      0.24,
+      0.94,
+    )
+  })
+
+  // Tile 19: oil_spill (Glossy dark iridescent oil/fuel puddle & leak stain from punctured drums!)
+  drawTile('oil_spill', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
+    const spill = c.createRadialGradient(cx, cy, 12, cx, cy, 112)
+    spill.addColorStop(0, 'rgba(10, 12, 15, 0.95)')
+    spill.addColorStop(0.45, 'rgba(18, 22, 26, 0.88)')
+    spill.addColorStop(0.75, 'rgba(26, 28, 30, 0.52)')
+    spill.addColorStop(1, 'rgba(16, 18, 20, 0)')
+    c.fillStyle = spill
+    c.fillRect(cx - 118, cy - 118, 236, 236)
+
+    // Organic lobed liquid oil fingers
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + r() * 0.45
+      const d = 32 + r() * 44
+      c.fillStyle = 'rgba(12, 14, 18, 0.82)'
+      c.beginPath()
+      c.ellipse(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 18 + r() * 22, 11 + r() * 14, a, 0, Math.PI * 2)
+      c.fill()
+    }
+    // Subtle iridescent petroleum sheen tint inside the slick
+    const sheen = c.createRadialGradient(cx - 16, cy - 12, 4, cx, cy, 58)
+    sheen.addColorStop(0, 'rgba(42, 76, 86, 0.24)')
+    sheen.addColorStop(0.55, 'rgba(72, 48, 86, 0.16)')
+    sheen.addColorStop(1, 'rgba(12, 14, 18, 0)')
+    c.fillStyle = sheen
+    c.beginPath()
+    c.arc(cx, cy, 62, 0, Math.PI * 2)
+    c.fill()
+
+    stampRadialProfile(
+      height,
+      rough,
+      ATLAS_NR_WIDTH,
+      nrOx,
+      nrOy,
+      ATLAS_NR_TILE_PX,
+      0.5,
+      0.5,
+      0.34,
+      0.46,
+      0.04,
+      0.02,
+      0.08,
+      0.52,
+    )
+  })
+
   // Subtle surface grain across atlas heightfield
   for (let i = 0; i < height.length; i++)
     height[i] = Math.max(0.02, Math.min(0.98, height[i] + (rng() - 0.5) * 0.025))
 
   const map = finalizeCanvasTexture(albCanvas, true)
   const emissiveMap = finalizeCanvasTexture(emCanvas, true)
-  const { normalMap, roughnessMap } = buildDecalPbrMaps(height, rough, ATLAS_NR_SIZE, 2.3, ATLAS_GRID)
+  const { normalMap, roughnessMap } = buildDecalPbrMaps(
+    height,
+    rough,
+    ATLAS_NR_WIDTH,
+    ATLAS_NR_HEIGHT,
+    2.3,
+    ATLAS_GRID_X,
+    ATLAS_GRID_Y,
+  )
 
   // Shared PBR material for static non-glowing decals attached to dynamic props (barrels & crates)
   const propStaticMat = new T.MeshStandardMaterial({
@@ -2611,5 +3060,272 @@ export function resolveBodyWound(
         exitScale: 1.18,
         alignToTangent: false,
       }
+  }
+}
+
+/**
+ * Resolve realistic weapon-vs-material structural chewing & failure-mode profiles across
+ * destructible concrete barriers, supply crates, pressurized fuel barrels, bunker glass, and range fixtures.
+ */
+export function resolveStructureDamage(
+  weapon: WeaponImpactKind,
+  material: DestructibleMaterial,
+  dist = 8,
+): StructureDamageSpec {
+  const closeMul = dist <= 8.5 ? 1 : dist <= 15 ? 0.52 : 0.3
+  switch (weapon) {
+    case 'p42':
+      // Surgical 4.2mm tungsten AP needle: punches tiny clean holes with minimal structural crumbling!
+      return {
+        damage:
+          material === 'glass'
+            ? 24
+            : material === 'fixture'
+              ? 35
+              : material === 'barrel'
+                ? 8
+                : material === 'crate'
+                  ? 6
+                  : 4,
+        chew: 4,
+        heat: 0,
+        chipScale: 0.42,
+        punctureLeak: material === 'barrel',
+        ignite: false,
+        instantExplode: false,
+        crush: false,
+        cleave: false,
+        shatterGlassInstant: false,
+      }
+    case 'k50':
+      // .50 BMG anti-materiel: blows massive concrete chunks, breaches barrels (explodes on 2nd shot), shatters crates & glass!
+      return {
+        damage:
+          material === 'glass' || material === 'fixture'
+            ? 100
+            : material === 'barrel'
+              ? 62
+              : material === 'crate'
+                ? 56
+                : 44,
+        chew: 42,
+        heat: 8,
+        chipScale: 1.45,
+        punctureLeak: material === 'barrel',
+        ignite: material === 'barrel',
+        instantExplode: false,
+        crush: false,
+        cleave: false,
+        shatterGlassInstant: true,
+      }
+    case 'm90':
+      // 14mm Hypersonic Railgun: obliterates cover & crates, instantly detonates fuel barrels with superheated shock!
+      return {
+        damage: material === 'concrete' ? 78 : 120,
+        chew: 68,
+        heat: 38,
+        chipScale: 1.75,
+        punctureLeak: false,
+        ignite: true,
+        instantExplode: true,
+        crush: false,
+        cleave: false,
+        shatterGlassInstant: true,
+      }
+    case 'sg12':
+      // 12-Ga Buckshot (per pellet!): devastating CQB shredding & paint stripping, drops off sharply at range
+      return {
+        damage:
+          material === 'glass' || material === 'fixture'
+            ? Math.round(28 * closeMul)
+            : material === 'barrel'
+              ? Math.max(2, Math.round(10 * closeMul))
+              : material === 'crate'
+                ? Math.max(2, Math.round(10 * closeMul))
+                : Math.max(2, Math.round(8 * closeMul)),
+        chew: Math.max(2, Math.round(6 * closeMul)),
+        heat: 0,
+        chipScale: 0.72 * closeMul + 0.28,
+        punctureLeak: material === 'barrel' && dist <= 13,
+        ignite: false,
+        instantExplode: false,
+        crush: false,
+        cleave: false,
+        shatterGlassInstant: dist <= 10,
+      }
+    case 'x4':
+      // X-4 Phaser thermal plasma: melts slag into steel/concrete & rapidly ignites pressurized fuel drums!
+      return {
+        damage:
+          material === 'glass' || material === 'fixture'
+            ? 60
+            : material === 'barrel'
+              ? 48
+              : material === 'crate'
+                ? 28
+                : 16,
+        chew: 14,
+        heat: 26,
+        chipScale: 0.78,
+        punctureLeak: false,
+        ignite: true,
+        instantExplode: false,
+        crush: false,
+        cleave: true,
+        shatterGlassInstant: true,
+      }
+    case 'saber':
+      // Solaris Lightsaber: plasma cleave carves molten trenches, cleaves crates in 2 slashes, ignites fuel barrels!
+      return {
+        damage:
+          material === 'glass' || material === 'fixture'
+            ? 100
+            : material === 'barrel'
+              ? 68
+              : material === 'crate'
+                ? 58
+                : 42,
+        chew: 32,
+        heat: 42,
+        chipScale: 1.0,
+        punctureLeak: false,
+        ignite: true,
+        instantExplode: false,
+        crush: false,
+        cleave: true,
+        shatterGlassInstant: true,
+      }
+    case 'katana':
+    case 'blade':
+      // Cold steel melee: deep metallic gashes & clean barrel splits (NO explosion!), light flint scoring on concrete
+      return {
+        damage:
+          material === 'glass' || material === 'fixture'
+            ? 48
+            : material === 'barrel'
+              ? weapon === 'blade'
+                ? 48
+                : 42
+              : material === 'crate'
+                ? weapon === 'blade'
+                  ? 42
+                  : 36
+                : weapon === 'blade'
+                  ? 9
+                  : 7,
+        chew: 7,
+        heat: 0,
+        chipScale: 0.72,
+        punctureLeak: material === 'barrel',
+        ignite: false,
+        instantExplode: false,
+        crush: false,
+        cleave: true,
+        shatterGlassInstant: false,
+      }
+    case 'breacher':
+    case 'blunt_prop':
+      // Kinetic shock fist / Seismic Slam: crushes barrels inward, collapses concrete barriers, smashes crates!
+      return {
+        damage:
+          material === 'glass' || material === 'fixture'
+            ? 100
+            : weapon === 'blunt_prop'
+              ? 36
+              : material === 'concrete'
+                ? 58
+                : material === 'crate'
+                  ? 78
+                  : 72,
+        chew: weapon === 'blunt_prop' ? 24 : 48,
+        heat: 0,
+        chipScale: 1.35,
+        punctureLeak: false,
+        ignite: false,
+        instantExplode: false,
+        crush: true,
+        cleave: false,
+        shatterGlassInstant: true,
+      }
+    case 'arc':
+      // Arc Conduit: electro-thermal spall + sparks ignite fuel barrels & blow electrical fixtures!
+      return {
+        damage:
+          material === 'glass' || material === 'fixture'
+            ? 100
+            : material === 'barrel'
+              ? 56
+              : material === 'crate'
+                ? 38
+                : 22,
+        chew: 20,
+        heat: 16,
+        chipScale: 0.9,
+        punctureLeak: false,
+        ignite: true,
+        instantExplode: false,
+        crush: false,
+        cleave: false,
+        shatterGlassInstant: true,
+      }
+    case 'grenade':
+      // Frag grenade detonation: massive structural demolition + instant barrel chain detonation!
+      return {
+        damage: material === 'concrete' ? 92 : 120,
+        chew: 78,
+        heat: 30,
+        chipScale: 1.65,
+        punctureLeak: false,
+        ignite: true,
+        instantExplode: true,
+        crush: true,
+        cleave: false,
+        shatterGlassInstant: true,
+      }
+    case 'enemy_marksman':
+      return {
+        damage: material === 'glass' || material === 'fixture' ? 60 : material === 'concrete' ? 20 : 30,
+        chew: 18,
+        heat: 0,
+        chipScale: 0.92,
+        punctureLeak: material === 'barrel',
+        ignite: false,
+        instantExplode: false,
+        crush: false,
+        cleave: false,
+        shatterGlassInstant: true,
+      }
+    case 'vx07':
+    case 'enemy_rifle':
+    default: {
+      const isEnemy = weapon === 'enemy_rifle'
+      return {
+        damage:
+          material === 'glass'
+            ? 24
+            : material === 'fixture'
+              ? 40
+              : material === 'barrel'
+                ? isEnemy
+                  ? 14
+                  : 22
+                : material === 'crate'
+                  ? isEnemy
+                    ? 12
+                    : 18
+                  : isEnemy
+                    ? 7
+                    : 11,
+        chew: isEnemy ? 7 : 12,
+        heat: 0,
+        chipScale: 0.72,
+        punctureLeak: material === 'barrel',
+        ignite: false,
+        instantExplode: false,
+        crush: false,
+        cleave: false,
+        shatterGlassInstant: false,
+      }
+    }
   }
 }

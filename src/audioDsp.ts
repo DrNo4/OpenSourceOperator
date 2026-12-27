@@ -5073,3 +5073,275 @@ export function buildSaberHumBuffers(ctx: BaseAudioContext): SaberHumBank {
     sizzle: buildSaberHumLayer(ctx, 'sizzle'),
   }
 }
+
+// ============================================================================
+// 9. DESTRUCTIBLE ENVIRONMENT PHYSICAL DSP (GLASS, CONCRETE, METAL, FUEL, LAMPS)
+// ============================================================================
+
+/** Tempered bunker observation glass spiderweb crack vs cascading multi-shard shatter! */
+export function synthGlassBreak(sr: number, shatter: boolean, variant = 0): Float32Array {
+  const rng = makeRng((shatter ? 0x61a55 : 0x61a11) + variant * 2381)
+  const len = Math.floor(sr * (shatter ? 0.62 : 0.24))
+  const out = new Float32Array(len)
+  const jit = 0.94 + rng() * 0.12
+
+  // 1. Sharp brittle tempered-glass fracture snap
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0,
+      durSec: shatter ? 0.045 : 0.028,
+      f0: 7200 * jit,
+      f1: 2400,
+      q: 1.2,
+      mode: 'hp',
+      amp: shatter ? 0.92 : 0.68,
+      attackSec: 0.0002,
+      decayPow: 2.3,
+      crackleMix: 0.85,
+      cracklePow: 2.2,
+    },
+    rng,
+  )
+
+  // 2. High-frequency crystalline glass pane ring + splintering shards
+  const shardCount = shatter ? 32 : 10
+  for (let i = 0; i < shardCount; i++) {
+    const t0 = shatter ? 0.004 + Math.pow(rng(), 1.45) * 0.44 : 0.004 + rng() * 0.12
+    const fBase = (2800 + rng() * 5800) * jit
+    const decay = shatter ? 0.022 + rng() * 0.055 : 0.012 + rng() * 0.022
+    const amp = (shatter ? 0.14 : 0.1) * (0.4 + rng() * 0.85) * (1 - t0 * 1.1)
+    if (amp > 0.015) {
+      addModes(
+        out,
+        sr,
+        t0,
+        [
+          [fBase, decay, amp],
+          [fBase * (1.42 + rng() * 0.35), decay * 0.72, amp * 0.58],
+        ],
+        rng,
+        0.04,
+      )
+    }
+  }
+
+  return finalizeMono(out, sr, 0.9, 14)
+}
+
+/** Concrete Jersey barrier spalling, rebar snap & heavy masonry collapse rumble! */
+export function synthConcreteCrumble(sr: number, heavy: boolean, variant = 0): Float32Array {
+  const rng = makeRng((heavy ? 0xc2b00 : 0xc2a00) + variant * 2713)
+  const len = Math.floor(sr * (heavy ? 0.78 : 0.44))
+  const out = new Float32Array(len)
+  const jit = 0.94 + rng() * 0.12
+
+  // 1. Deep structural masonry crack & collapse thud
+  for (let i = 0; i < Math.floor(sr * 0.085); i++) {
+    const t = i / sr
+    out[i] += softClip(
+      friedlander(t, (heavy ? 0.015 : 0.009) * jit, 2.5, 0.0003) * (heavy ? 1.35 : 0.95),
+      1.5,
+      0.1,
+    )
+  }
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0.004,
+      durSec: heavy ? 0.36 : 0.18,
+      f0: heavy ? 1100 * jit : 1650 * jit,
+      f1: 180,
+      q: 0.78,
+      mode: 'lp',
+      amp: heavy ? 0.74 : 0.52,
+      attackSec: 0.004,
+      decayPow: 1.75,
+      crackleMix: 0.55,
+    },
+    rng,
+  )
+
+  // 2. Cascading tumbling concrete boulders & raining gravel chunks
+  const chunks = heavy ? 28 : 14
+  for (let i = 0; i < chunks; i++) {
+    const t0 = 0.02 + Math.pow(rng(), 1.35) * (heavy ? 0.58 : 0.32)
+    const f0 = (420 + rng() * 2400) * jit
+    const amp = (heavy ? 0.24 : 0.16) * (0.45 + rng() * 0.75) * (1 - t0 / (heavy ? 0.82 : 0.48))
+    if (amp > 0.015) {
+      addNoiseBurst(
+        out,
+        sr,
+        {
+          startSec: t0,
+          durSec: 0.014 + rng() * 0.022,
+          f0,
+          f1: f0 * 0.45,
+          q: 1.4,
+          mode: 'bp',
+          amp,
+          attackSec: 0.0005,
+          decayPow: 2.3,
+          crackleMix: 0.72,
+        },
+        rng,
+      )
+    }
+  }
+
+  return finalizeMono(out, sr, 0.92, 14)
+}
+
+/** Buckling sheet-metal rip, hollow steel crate/drum crush & clattering metal panels! */
+export function synthMetalTear(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0x57ee10 + variant * 3019)
+  const len = Math.floor(sr * 0.52)
+  const out = new Float32Array(len)
+  const jit = 0.94 + rng() * 0.12
+
+  // 1. Heavy hollow drum/crate structural crunch
+  for (let i = 0; i < Math.floor(sr * 0.07); i++) {
+    const t = i / sr
+    out[i] += softClip(friedlander(t, 0.011 * jit, 2.4, 0.0002) * 1.2, 1.6, 0.12)
+  }
+  // 2. Harsh sheet-metal tear screech-rip burst
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0.005,
+      durSec: 0.18,
+      f0: 3200 * jit,
+      f1: 720,
+      q: 1.85,
+      mode: 'bp',
+      amp: 0.62,
+      attackSec: 0.003,
+      decayPow: 1.6,
+      crackleMix: 0.78,
+      cracklePow: 2.1,
+    },
+    rng,
+  )
+  // 3. Damped sheet-metal modes + clattering torn steel panels
+  addModes(
+    out,
+    sr,
+    0.002,
+    [
+      [285 * jit, 0.09, 0.24],
+      [512 * jit, 0.075, 0.2],
+      [890 * jit, 0.06, 0.17],
+      [1480 * jit, 0.048, 0.14],
+      [2340 * jit, 0.036, 0.1],
+    ],
+    rng,
+    0.05,
+  )
+  for (let i = 0; i < 6; i++) {
+    const t0 = 0.08 + i * 0.058 + rng() * 0.025
+    addModes(
+      out,
+      sr,
+      t0,
+      [
+        [(620 + rng() * 480) * jit, 0.032, 0.12 * (1 - i * 0.12)],
+        [(1350 + rng() * 900) * jit, 0.022, 0.09 * (1 - i * 0.12)],
+      ],
+      rng,
+      0.04,
+    )
+  }
+
+  return finalizeMono(out, sr, 0.9, 14)
+}
+
+/** Pressurized steel drum liquid/vapor puncture hiss or flaring pre-detonation torch roar! */
+export function synthFuelHiss(sr: number, igniting: boolean): Float32Array {
+  const rng = makeRng(igniting ? 0xf1a2e0 : 0x515500)
+  const len = Math.floor(sr * (igniting ? 0.38 : 0.42))
+  const out = new Float32Array(len)
+
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0,
+      durSec: igniting ? 0.35 : 0.38,
+      f0: igniting ? 3600 : 5400,
+      f1: igniting ? 1100 : 2800,
+      q: 0.95,
+      mode: igniting ? 'bp' : 'hp',
+      amp: igniting ? 0.72 : 0.52,
+      attackSec: 0.018,
+      decayPow: igniting ? 0.85 : 1.5,
+      crackleMix: igniting ? 0.55 : 0.28,
+      cracklePow: 2.5,
+    },
+    rng,
+  )
+  if (igniting) {
+    // Low roaring fuel torch ignition whoosh ramping up right before detonation!
+    addNoiseBurst(
+      out,
+      sr,
+      {
+        startSec: 0.02,
+        durSec: 0.34,
+        f0: 540,
+        f1: 180,
+        q: 0.85,
+        mode: 'lp',
+        amp: 0.68,
+        attackSec: 0.08,
+        decayPow: 0.6,
+        crackleMix: 0.2,
+      },
+      rng,
+    )
+  }
+
+  return finalizeMono(out, sr, 0.86, 14)
+}
+
+/** Shootable range floodlight / aviation beacon glass bulb pop + short electrical arc zap! */
+export function synthLampPop(sr: number): Float32Array {
+  const rng = makeRng(0x1a9001)
+  const len = Math.floor(sr * 0.36)
+  const out = new Float32Array(len)
+
+  // Hollow vacuum-bulb POP
+  for (let i = 0; i < Math.floor(sr * 0.025); i++) {
+    const t = i / sr
+    out[i] += softClip(friedlander(t, 0.0042, 2.5, 0.0001) * 1.15, 1.5, 0.1)
+  }
+  // Electrical ballast spark crackle
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0.004,
+      durSec: 0.14,
+      f0: 4800,
+      f1: 1200,
+      q: 1.5,
+      mode: 'bp',
+      amp: 0.56,
+      attackSec: 0.001,
+      decayPow: 1.9,
+      crackleMix: 0.9,
+      cracklePow: 1.8,
+    },
+    rng,
+  )
+  // Falling lamp glass tinkles
+  for (let i = 0; i < 12; i++) {
+    const t0 = 0.018 + rng() * 0.25
+    const f = 3400 + rng() * 4800
+    addModes(out, sr, t0, [[f, 0.025, 0.1 * (1 - t0 * 2.5)]], rng, 0.04)
+  }
+
+  return finalizeMono(out, sr, 0.88, 14)
+}

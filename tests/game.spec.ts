@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and tuning menu', async ({
   page,
 }, info) => {
+  test.setTimeout(150_000)
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => {

@@ -5441,3 +5441,386 @@ test('stacked weapon groups, freed C key, universal Melee & Arc Conduit, and con
     noRespawnCorpseCleared: true,
   })
 })
+
+test('destructible environment, weapon-differentiated chewing, barrel chain explosions, glass/fixtures, and enhanced PBR gore realism', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const impactsUrl = '/src/impacts.ts'
+    const dspUrl = '/src/audioDsp.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { getWoundTextureSet, WOUND_PX }: typeof import('../src/impacts') = await import(impactsUrl)
+    const dsp: typeof import('../src/audioDsp') = await import(dspUrl)
+    const g = await createSandbox()
+
+    const run = (ticks: number) => {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    const aim = (target: InstanceType<typeof V>) => {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(Math.max(-0.999, Math.min(0.999, v.y)))
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    const shoot = (
+      target: InstanceType<typeof V>,
+      weapon: Parameters<typeof g.selectWeapon>[0],
+      waitAfter = 2,
+    ) => {
+      g.selectWeapon(weapon)
+      g.attack = g.switchTime = g.reload = 0
+      g.mana = 100
+      aim(target)
+      g.key('Fire')
+      run(1)
+      g.release()
+      if (waitAfter > 0) run(waitAfter)
+    }
+
+    g.rebuildSquad('recon')
+    g.reset()
+    const baseSceneChildren = g.scene.children.length
+    const baseColliders = g.world.colliders.len()
+
+    // Move bots out of the way for environmental destruction checks
+    const parkBots = () => {
+      for (let i = 0; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(-18, 0.99, -18 + i), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+    }
+    parkBots()
+
+    // --- 1. DESTRUCTIBLE CONCRETE JERSEY BARRIERS (WEAPON-DIFFERENTIATED PROGRESSIVE DEGRADATION & BREACHING) ---
+    // Barrier #2 at (-9, 7.2, rot=0), center segment at (-9, 0.56, 7.2)
+    const barSeg = g.destructibles.barriers.find((b) => b.barrierId === 2 && b.segmentIndex === 1)!
+    g.bots[0].body.setTranslation(new V(-9, 0.99, 5.6), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.player.setTranslation(new V(-9, 0.93, 9.2), true)
+    run(4)
+
+    // Verify intact 1.12m barrier BLOCKS a low leg shot to the soldier behind it (ray crosses z=7.2 at y≈1.02m < 1.12m!)
+    shoot(new V(-8.85, 0.5, 5.6), 'vx07', 2)
+    const intactBarrierBlockedShot = g.bots[0].anatomy.clotCount === 0 && barSeg.hp === 89
+
+    // 1a. P-42 Lancet punches tiny surgical hole with minimal structural wear (89 -> 85, stays Stage 0!)
+    shoot(new V(-9, 0.72, 7.2), 'p42', 2)
+    const p42MinimalBarrierWear = barSeg.stage === 0 && barSeg.hp === 85
+
+    // 1b. K-50 .50 BMG chews concrete rapidly: Stage 0 -> 1 (chipped) -> 2 (exposed rebar, lowered collider) -> 3 (breached rubble!)
+    shoot(new V(-9, 0.72, 7.2), 'k50', 2) // 85 -> 41 (Stage 1)
+    const k50BarrierStage1 = barSeg.stage === 1 && barSeg.stages[1].visible
+    shoot(new V(-9, 0.72, 7.2), 'k50', 2) // 41 -> 0 (breached rubble!)
+    const k50BarrierDemolished =
+      barSeg.stage === 3 && barSeg.stages[3].visible && barSeg.worldCenter.y <= 0.16
+
+    // Step through Stage 0 -> 1 -> 2 cleanly on neighboring segment #2 of barrier #2!
+    const barSegStep = g.destructibles.barriers.find((b) => b.barrierId === 2 && b.segmentIndex === 2)!
+    shoot(new V(barSegStep.worldCenter.x, 0.72, 7.2), 'k50', 2) // 100 -> 56 (Stage 1)
+    shoot(new V(barSegStep.worldCenter.x, 0.72, 7.2), 'k50', 2) // 56 -> 12 (Stage 2: exposed rebar + lowered collider!)
+    const k50BarrierStage2 =
+      barSegStep.stage === 2 && barSegStep.stages[2].visible && barSegStep.worldCenter.y < 0.42
+
+    // Verify breaching barSeg ACTUALLY lets the EXACT same leg shot pass over the 0.28m rubble & hit the soldier behind it!
+    g.bots[0].body.setTranslation(new V(-9, 0.99, 5.6), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.player.setTranslation(new V(-9, 0.93, 9.2), true)
+    run(2)
+    shoot(new V(-8.85, 0.5, 5.6), 'vx07', 2)
+    const shotPassedBreachedBarrier =
+      intactBarrierBlockedShot && (g.bots[0].anatomy.clotCount >= 1 || !g.bots[0].anatomy.alive)
+
+    // 1c. Cold-steel Katana only lightly scores concrete (never demolishes a barrier segment!)
+    const barSegKatana = g.destructibles.barriers.find((b) => b.barrierId === 2 && b.segmentIndex === 0)!
+    g.setArchetype('reaper', true)
+    g.player.setTranslation(new V(barSegKatana.worldCenter.x, 0.93, 9.2), true)
+    run(2)
+    shoot(new V(barSegKatana.worldCenter.x, 0.72, 7.2), 'katana', 2)
+    const katanaLightConcreteScore = barSegKatana.stage === 0 && barSegKatana.hp >= 90
+
+    // --- 2. DESTRUCTIBLE BUNKER OBSERVATION GLASS PANES (CRACK -> SHATTER OPEN) ---
+    g.reset()
+    parkBots()
+    const pane = g.destructibles.glassPanes[3]
+    g.player.setTranslation(new V(pane.worldCenter.x, 4.8, 3.8), true)
+    run(2)
+    // 1st VX-07 cracks glass to Stage 1 (spiderweb pane, collider still enabled, glass_shatter decal)
+    shoot(pane.worldCenter.clone(), 'vx07', 2)
+    const glassCrackedStage1 =
+      pane.stage === 1 &&
+      pane.cracked.visible &&
+      pane.collider.isEnabled() &&
+      g.fx.lastDecalTile === 'glass_shatter'
+    // 2nd VX-07 shatters glass completely open (Stage 2, collider disabled, jagged teeth visible, glass shards spawned!)
+    shoot(pane.worldCenter.clone(), 'vx07', 2)
+    const glassShatteredStage2 =
+      pane.stage === 2 &&
+      pane.shattered.visible &&
+      !pane.collider.isEnabled() &&
+      (g.fx as unknown as { glassShardCount: number }).glassShardCount > 0
+
+    // K-50 .50 BMG shatters an intact glass pane in 1 shot!
+    const pane2 = g.destructibles.glassPanes[4]
+    shoot(pane2.worldCenter.clone(), 'k50', 2)
+    const k50OneShotGlassShatter = pane2.stage === 2 && !pane2.collider.isEnabled()
+
+    // --- 3. DESTRUCTIBLE FLOODLIGHT LAMPS & RADIO MAST AVIATION BEACONS ---
+    const lamp = g.destructibles.fixtures.find((f) => f.fixtureType === 'lamp')!
+    const beacon = g.destructibles.fixtures.find((f) => f.fixtureType === 'beacon')!
+    g.player.setTranslation(new V(-11.0, 0.93, 9.5), true)
+    run(2)
+    shoot(lamp.worldCenter.clone(), 'vx07', 2)
+    const floodlightShotOut =
+      lamp.broken && !lamp.intactMesh.visible && lamp.brokenMesh.visible && !lamp.collider.isEnabled()
+
+    g.player.setTranslation(new V(beacon.worldCenter.x + 2, 4.8, beacon.worldCenter.z + 5), true)
+    run(2)
+    shoot(beacon.worldCenter.clone(), 'vx07', 2)
+    const beaconShotOut = beacon.broken && !beacon.intactMesh.visible && beacon.brokenMesh.visible
+
+    // --- 4. WEAPON-DIFFERENTIATED FUEL BARRELS & SUPPLY CRATES ---
+    g.reset()
+    parkBots()
+    const barrels = g.props.filter((p) => p.isBarrel)
+    const crates = g.props.filter((p) => !p.isBarrel)
+
+    // 4a. VX-07 punctures barrel -> pressurized fuel leak jet -> drips oil_spill decal after 0.25s!
+    const bLeak = barrels[0]
+    bLeak.body.setTranslation(new V(0, 0.53, 8.5), true)
+    bLeak.body.setLinvel(new V(), true)
+    bLeak.body.setAngvel(new V(), true)
+    g.player.setTranslation(new V(0, 0.93, 12.2), true)
+    run(2)
+    shoot(new V(0, 0.55, 8.5), 'vx07', 2)
+    const vxBarrelLeaking = !bLeak.destroyed && bLeak.leaks.length === 1 && !bLeak.leaks[0].flaming
+    run(20) // >0.3s -> pressurized fuel drips oil_spill slick onto the floor!
+    const vxBarrelOilSpill = g.fx.lastDecalTile === 'oil_spill'
+
+    // 4b. X-4 Phaser ignites barrel with fiery fuse -> secondary explosion -> chain-detonates adjacent barrel & kills nearby soldier!
+    g.reset()
+    g.rebuildSquad('recon')
+    for (let i = 1; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(-18, 0.99, -18 + i), true)
+    const b1 = g.props.filter((p) => p.isBarrel)[0]
+    const b2 = g.props.filter((p) => p.isBarrel)[1]
+    b1.body.setTranslation(new V(-0.6, 0.53, 7.5), true)
+    b1.body.setLinvel(new V(), true)
+    b2.body.setTranslation(new V(1.1, 0.53, 7.5), true) // 1.7m away -> sympathetic chain detonation!
+    b2.body.setLinvel(new V(), true)
+    g.bots[0].body.setTranslation(new V(-0.6, 0.99, 5.5), true) // 2.0m behind b1 -> killed by barrel blast!
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.player.setTranslation(new V(0, 0.93, 13.5), true)
+    run(2)
+    shoot(new V(-0.6, 0.55, 7.5), 'x4', 2) // X-4 Phaser thermal hit -> ignites torch fuse!
+    const phaserIgnitedFuse = !b1.destroyed && b1.ignitedFuse > 0
+    run(55) // Fuse expires -> b1 explodes -> chain-ignites & explodes b2 -> kills nearby bot!
+    const barrelChainExplosionAndKill =
+      b1.destroyed && b2.destroyed && g.barrelExplosions >= 2 && !g.bots[0].anatomy.alive
+
+    // 4c. M-90 Railgun instantly detonates an intact barrel in 1 shot!
+    g.reset()
+    parkBots()
+    const bRail = g.props.filter((p) => p.isBarrel)[0]
+    bRail.body.setTranslation(new V(0, 0.53, 7.5), true)
+    bRail.body.setLinvel(new V(), true)
+    g.player.setTranslation(new V(0, 0.93, 13.0), true)
+    run(2)
+    shoot(new V(0, 0.55, 7.5), 'm90', 2)
+    const railgunInstantBarrelBoom = bRail.destroyed && g.barrelExplosions === 1
+
+    // 4d. Cold-steel Katana splits a barrel open WITHOUT a Hollywood fireball!
+    g.reset()
+    parkBots()
+    g.setArchetype('reaper', true)
+    const bCold = g.props.filter((p) => p.isBarrel)[0]
+    bCold.body.setTranslation(new V(0, 0.53, 11.4), true)
+    bCold.body.setLinvel(new V(), true)
+    g.player.setTranslation(new V(0, 0.93, 13.0), true)
+    run(2)
+    for (let i = 0; i < 3; i++) {
+      bCold.body.setTranslation(new V(0, 0.53, 11.4), true)
+      bCold.body.setLinvel(new V(), true)
+      shoot(new V(0, 0.55, 11.4), 'katana', 2)
+    }
+    const katanaSplitsBarrelNoBoom = bCold.destroyed && g.barrelExplosions === 0
+
+    // 4e. Supply Crate progressive degradation: P-42 preserves crate cleanly; K-50 dents Stage 1 then shatters Stage 3!
+    g.reset()
+    g.setArchetype('vanguard', true)
+    parkBots()
+    const cTest = crates[0]
+    cTest.body.setTranslation(new V(0, 0.61, 8.2), true)
+    cTest.body.setLinvel(new V(), true)
+    g.player.setTranslation(new V(0, 0.93, 12.2), true)
+    run(2)
+    shoot(new V(0, 0.65, 8.2), 'p42', 2) // P-42 pinhole: Stage 0, HP 94
+    const p42CrateIntact = !cTest.destroyed && cTest.stage === 0 && cTest.hp === 94
+    shoot(new V(0, 0.65, 8.2), 'k50', 2) // K-50 shot 1 -> Stage 1 dented/buckled!
+    const k50CrateDented = !cTest.destroyed && cTest.stage === 1 && cTest.model.children[1].visible
+    cTest.body.setTranslation(new V(0, 0.61, 8.2), true)
+    cTest.body.setLinvel(new V(), true)
+    shoot(new V(0, 0.65, 8.2), 'k50', 2) // K-50 shot 2 -> shattered into flying 3D slabs!
+    const k50CrateShattered =
+      cTest.destroyed &&
+      !cTest.model.visible &&
+      !cTest.body.isEnabled() &&
+      (g.fx as unknown as { slabCount: number }).slabCount > 0
+
+    // --- 5. CUMULATIVE STATIC SURFACE CHEWING (CONCRETE -> REBAR, METAL -> BREACH, THERMAL -> SLAG) ---
+    g.reset()
+    parkBots()
+    g.player.setTranslation(new V(-18.2, 0.93, 3.0), true)
+    run(2)
+    shoot(new V(-21.79, 1.5, 2.0), 'k50', 1) // 1st K-50 -> concrete_heavy
+    const wallShot1 = g.fx.lastDecalTile
+    shoot(new V(-21.79, 1.5, 2.0), 'k50', 1) // 2nd K-50 same spot -> escalates to concrete_rebar!
+    const wallChewedRebar = g.fx.lastDecalTile === 'concrete_rebar'
+
+    for (let i = 0; i < 3; i++) shoot(new V(-21.79, 1.5, 4.5), 'x4', 1) // 3 X-4 Phaser hits same spot -> thermal_slag!
+    const wallMeltedSlag = g.fx.lastDecalTile === 'thermal_slag'
+
+    g.player.setTranslation(new V(11.4, 0.93, 6.2), true)
+    run(2)
+    shoot(new V(10.2, 1.5, 2.45), 'k50', 1) // 1st K-50 on container -> metal_heavy
+    shoot(new V(10.2, 1.5, 2.45), 'k50', 1) // 2nd K-50 same spot -> escalates to metal_breach!
+    const containerChewedBreach = g.fx.lastDecalTile === 'metal_breach'
+
+    // --- 6. ENHANCED PBR GORE REALISM (256PX WOUNDS, WET PBR DROPS, BLOOD MIST, WALL SPLATTER, LIMB WEAR, DSP AUDIO) ---
+    g.rebuildSquad('recon')
+    g.reset()
+    const wound256 =
+      WOUND_PX === 256 &&
+      (getWoundTextureSet('bullet_heavy').map.image as HTMLCanvasElement).width === 256 &&
+      (getWoundTextureSet('bullet_small').map.image as HTMLCanvasElement).width === 256
+    const goreAny = g.gore as unknown as {
+      dropMesh: { material: { isMeshStandardMaterial?: boolean; roughness?: number } }
+      mistCount: number
+      pools: { isWall?: boolean }[]
+    }
+    const glossyPbrBloodDrops =
+      !!goreAny.dropMesh.material.isMeshStandardMaterial && (goreAny.dropMesh.material.roughness ?? 1) <= 0.15
+
+    // Place recon right in front of perimeter wall so K-50 hit casts crimson blood mist + gravity-aligned wall splatter!
+    g.bots[0].body.setTranslation(new V(-20.4, 0.99, 3.0), true)
+    g.player.setTranslation(new V(-16.0, 0.93, 3.0), true)
+    run(4)
+    // First shoot right arm twice with VX-07 (never severs!) to trigger visible pre-sever progressive limb wear (HP <= 55)!
+    shoot(new V(-20.4, 1.24, 2.66), 'vx07', 2)
+    shoot(new V(-20.4, 1.24, 2.66), 'vx07', 2)
+    const progressiveLimbWearVisible =
+      g.bots[0].anatomy.alive &&
+      !g.bots[0].anatomy.severed.armR &&
+      !g.bots[0].anatomy.severed.armL &&
+      (g.bots[0].model.limbWear.armR.visible || g.bots[0].model.limbWear.armL.visible)
+
+    // Now hit chest with K-50 -> spawns volumetric crimson blood mist & directional wall exit splatter behind target!
+    shoot(new V(-20.4, 1.37, 3.0), 'k50', 2)
+    const bloodMistSpawned = goreAny.mistCount > 0
+    const wallSplatterProjected = goreAny.pools.some((p) => !!p.isWall)
+
+    // Verify all 5 new physical destruction DSP audio synthesizers produce clean finite non-silent waveforms!
+    const checkDsp = (buf: Float32Array) => {
+      let peak = 0
+      for (let i = 0; i < buf.length; i++) {
+        if (!Number.isFinite(buf[i])) return false
+        const a = Math.abs(buf[i])
+        if (a > peak) peak = a
+      }
+      return buf.length > 512 && peak > 0.15 && peak <= 1.0
+    }
+    const destructionDspClean =
+      checkDsp(dsp.synthGlassBreak(48000, false, 0)) &&
+      checkDsp(dsp.synthGlassBreak(48000, true, 0)) &&
+      checkDsp(dsp.synthConcreteCrumble(48000, false, 0)) &&
+      checkDsp(dsp.synthConcreteCrumble(48000, true, 0)) &&
+      checkDsp(dsp.synthMetalTear(48000, 0)) &&
+      checkDsp(dsp.synthFuelHiss(48000, false)) &&
+      checkDsp(dsp.synthFuelHiss(48000, true)) &&
+      checkDsp(dsp.synthLampPop(48000))
+
+    // --- 7. FULL CLEAN RESET RESTORES EVERY DESTRUCTIBLE & PROP WITH ZERO SCENE / RAPIER LEAKS ---
+    g.reset()
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const cleanResetAllRestored =
+      g.destructibles.barriers.every(
+        (b) => b.stage === 0 && b.hp === 100 && Math.abs(b.worldCenter.y - 0.56) < 0.01,
+      ) &&
+      g.destructibles.glassPanes.every((p) => p.stage === 0 && p.collider.isEnabled() && p.intact.visible) &&
+      g.destructibles.fixtures.every((f) => !f.broken && f.collider.isEnabled() && f.intactMesh.visible) &&
+      g.props.every((p) => !p.destroyed && p.stage === 0 && p.hp === 100 && p.body.isEnabled()) &&
+      g.scene.children.length === baseSceneChildren + pooledBolts &&
+      g.world.colliders.len() === baseColliders
+
+    return {
+      p42MinimalBarrierWear,
+      k50BarrierStage1,
+      k50BarrierStage2,
+      k50BarrierDemolished,
+      shotPassedBreachedBarrier,
+      katanaLightConcreteScore,
+      glassCrackedStage1,
+      glassShatteredStage2,
+      k50OneShotGlassShatter,
+      floodlightShotOut,
+      beaconShotOut,
+      vxBarrelLeaking,
+      vxBarrelOilSpill,
+      phaserIgnitedFuse,
+      barrelChainExplosionAndKill,
+      railgunInstantBarrelBoom,
+      katanaSplitsBarrelNoBoom,
+      p42CrateIntact,
+      k50CrateDented,
+      k50CrateShattered,
+      wallShot1,
+      wallChewedRebar,
+      wallMeltedSlag,
+      containerChewedBreach,
+      wound256,
+      glossyPbrBloodDrops,
+      progressiveLimbWearVisible,
+      bloodMistSpawned,
+      wallSplatterProjected,
+      destructionDspClean,
+      cleanResetAllRestored,
+    }
+  })
+
+  expect(results).toEqual({
+    p42MinimalBarrierWear: true,
+    k50BarrierStage1: true,
+    k50BarrierStage2: true,
+    k50BarrierDemolished: true,
+    shotPassedBreachedBarrier: true,
+    katanaLightConcreteScore: true,
+    glassCrackedStage1: true,
+    glassShatteredStage2: true,
+    k50OneShotGlassShatter: true,
+    floodlightShotOut: true,
+    beaconShotOut: true,
+    vxBarrelLeaking: true,
+    vxBarrelOilSpill: true,
+    phaserIgnitedFuse: true,
+    barrelChainExplosionAndKill: true,
+    railgunInstantBarrelBoom: true,
+    katanaSplitsBarrelNoBoom: true,
+    p42CrateIntact: true,
+    k50CrateDented: true,
+    k50CrateShattered: true,
+    wallShot1: 'concrete_heavy',
+    wallChewedRebar: true,
+    wallMeltedSlag: true,
+    containerChewedBreach: true,
+    wound256: true,
+    glossyPbrBloodDrops: true,
+    progressiveLimbWearVisible: true,
+    bloodMistSpawned: true,
+    wallSplatterProjected: true,
+    destructionDspClean: true,
+    cleanResetAllRestored: true,
+  })
+})

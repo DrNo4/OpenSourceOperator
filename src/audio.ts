@@ -27,6 +27,8 @@ import {
   synthEquipmentDrop,
   synthExplosion,
   synthFootstep,
+  synthFuelHiss,
+  synthGlassBreak,
   synthGrenadeBounce,
   synthGrenadePin,
   synthImpactArmor,
@@ -36,7 +38,10 @@ import {
   synthImpactSand,
   synthImpactThermal,
   synthK50,
+  synthLampPop,
   synthM90,
+  synthMetalTear,
+  synthConcreteCrumble,
   synthP42,
   synthPlayerHurt,
   synthPropFoley,
@@ -2077,6 +2082,97 @@ export class AudioFX {
     if (sp.dist < 16) {
       this.triggerBlastDuck(Math.max(0.4, 1 - sp.dist / 16), sp.delay)
     }
+  }
+
+  /** Spatialized tempered glass crack or cascading pane shatter */
+  glassBreak(shatter: boolean, pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const buf = this.pickVar(shatter ? 'dest:glassShatter' : 'dest:glassCrack', 2, (v) =>
+      synthGlassBreak(sr, shatter, v),
+    )
+    this.playBuffer(buf, {
+      gain: (shatter ? 0.68 : 0.46) * Math.max(0.28, sp.atten),
+      rate: 0.94 + Math.random() * 0.12,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: sp.reverb * 0.42,
+      bus: 'world',
+    })
+  }
+
+  /** Spatialized concrete barrier spalling & heavy masonry collapse */
+  concreteCrumble(heavy: boolean, pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const buf = this.pickVar(heavy ? 'dest:concHeavy' : 'dest:concChip', 2, (v) =>
+      synthConcreteCrumble(sr, heavy, v),
+    )
+    this.playBuffer(buf, {
+      gain: (heavy ? 0.78 : 0.54) * Math.max(0.28, sp.atten),
+      rate: 0.93 + Math.random() * 0.14,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: sp.reverb * 0.52,
+      bus: 'world',
+    })
+  }
+
+  /** Spatialized sheet-metal crate / drum buckle, tear & clatter */
+  metalTear(pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const buf = this.pickVar('dest:metalTear', 2, (v) => synthMetalTear(sr, v))
+    this.playBuffer(buf, {
+      gain: 0.64 * Math.max(0.28, sp.atten),
+      rate: 0.93 + Math.random() * 0.14,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: sp.reverb * 0.48,
+      bus: 'world',
+    })
+  }
+
+  /** Spatialized pressurized fuel drum leak hiss or pre-detonation torch ignition flare */
+  fuelHiss(igniting: boolean, pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const buf = this.bank.get(igniting ? 'dest:fuelIgnite' : 'dest:fuelHiss', () =>
+      synthFuelHiss(sr, igniting),
+    )
+    this.playBuffer(buf, {
+      gain: (igniting ? 0.66 : 0.44) * Math.max(0.28, sp.atten),
+      rate: 0.95 + Math.random() * 0.1,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: sp.reverb * 0.25,
+      bus: 'world',
+    })
+  }
+
+  /** Spatialized shootable floodlight / aviation beacon glass bulb pop + electrical zap */
+  lampPop(pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const buf = this.bank.get('dest:lampPop', () => synthLampPop(sr))
+    this.playBuffer(buf, {
+      gain: 0.58 * Math.max(0.32, sp.atten),
+      rate: 0.94 + Math.random() * 0.12,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: sp.reverb * 0.4,
+      bus: 'world',
+    })
   }
 
   /** Metallic grenade safety-pin pull & spoon fly-off tick */
