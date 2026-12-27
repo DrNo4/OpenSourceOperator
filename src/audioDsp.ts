@@ -52,12 +52,54 @@ function fastTan(x: number): number {
   return (x * (1 - 0.095238095 * x2)) / (1 - 0.428571429 * x2 + 0.00952381 * x2 * x2)
 }
 
+function computeSvfCoeffs(cutoffHz: number, q: number, sr: number) {
+  const safeSr = Number.isFinite(sr) && sr > 0 ? sr : 44100
+  const maxFc = Math.max(15, safeSr * 0.43)
+  const safeFc = Number.isFinite(cutoffHz) ? cutoffHz : 1000
+  const fc = safeFc < 15 ? 15 : safeFc > maxFc ? maxFc : safeFc
+  const qClamped = Number.isFinite(q) && q >= 0.25 ? q : 0.25
+  const g = fastTan((Math.PI * fc) / safeSr)
+  const k = 1 / qClamped
+  const a1 = 1 / (1 + g * (g + k))
+  const a2 = g * a1
+  const a3 = g * a2
+  return { fc, qClamped, safeSr, k, a1, a2, a3 }
+}
+
+/** Next sample index where monotonic exponential cutoff sweep `f0 * (f1/f0)^(u^exp)` can cross SVF's 0.4% threshold */
+function nextSweepUpdateIndex(
+  k: number,
+  span: number,
+  lastFc: number,
+  f0: number,
+  logRatio: number,
+  invExp: number,
+  maxFc: number,
+): number {
+  if (Math.abs(logRatio) < 1e-9 || !(f0 > 0)) return span
+  let targetFc: number
+  if (logRatio < 0) {
+    if (lastFc <= 15) return span
+    targetFc = lastFc / 1.004
+    if (targetFc <= 15) return span
+  } else {
+    if (lastFc >= maxFc) return span
+    targetFc = lastFc / 0.996
+    if (targetFc >= maxFc) return span
+  }
+  const ratioLog = Math.log(targetFc / f0) / logRatio
+  if (!(ratioLog > 0)) return k + 1
+  if (ratioLog >= 1) return span
+  return Math.max(k + 1, Math.floor(Math.pow(ratioLog, invExp) * span))
+}
+
 /** Stateful 2-pole Chamberlin / SVF filter with cached coefficients for fast click-free synthesis */
 export class SVF {
   private ic1eq = 0
   private ic2eq = 0
   private lastFc = -1
   private lastQ = -1
+  private lastSr = -1
   private a1 = 0
   private a2 = 0
   private a3 = 0
@@ -67,17 +109,22 @@ export class SVF {
     this.ic1eq = 0
     this.ic2eq = 0
     this.lastFc = -1
+    this.lastQ = -1
+    this.lastSr = -1
   }
 
   process(x: number, cutoffHz: number, q: number, sr: number, mode: 'lp' | 'hp' | 'bp' | 'notch'): number {
     if (!Number.isFinite(x)) return 0
+    const safeSr = Number.isFinite(sr) && sr > 0 ? sr : 44100
+    const maxFc = Math.max(15, safeSr * 0.43)
     const safeFc = Number.isFinite(cutoffHz) ? cutoffHz : 1000
-    const fc = safeFc < 15 ? 15 : safeFc > sr * 0.43 ? sr * 0.43 : safeFc
-    const qClamped = q < 0.25 ? 0.25 : q
-    if (Math.abs(fc - this.lastFc) > fc * 0.004 || qClamped !== this.lastQ) {
+    const fc = safeFc < 15 ? 15 : safeFc > maxFc ? maxFc : safeFc
+    const qClamped = Number.isFinite(q) && q >= 0.25 ? q : 0.25
+    if (Math.abs(fc - this.lastFc) > fc * 0.004 || qClamped !== this.lastQ || safeSr !== this.lastSr) {
       this.lastFc = fc
       this.lastQ = qClamped
-      const g = fastTan((Math.PI * fc) / sr)
+      this.lastSr = safeSr
+      const g = fastTan((Math.PI * fc) / safeSr)
       const k = 1 / qClamped
       this.k = k
       this.a1 = 1 / (1 + g * (g + k))
@@ -87,8 +134,12 @@ export class SVF {
     const v3 = x - this.ic2eq
     const v1 = this.a1 * this.ic1eq + this.a2 * v3
     const v2 = this.ic2eq + this.a2 * this.ic1eq + this.a3 * v3
-    this.ic1eq = 2 * v1 - this.ic1eq
-    this.ic2eq = 2 * v2 - this.ic2eq
+    let ic1 = 2 * v1 - this.ic1eq
+    let ic2 = 2 * v2 - this.ic2eq
+    if (Math.abs(ic1) < 1e-24) ic1 = 0
+    if (Math.abs(ic2) < 1e-24) ic2 = 0
+    this.ic1eq = ic1
+    this.ic2eq = ic2
     if (mode === 'lp') return v2
     if (mode === 'bp') return v1
     if (mode === 'hp') return x - this.k * v1 - v2
@@ -207,7 +258,11 @@ function addSupersonicCrackle(
   const decayPow = opts.decayPow ?? 1.85
   const rate = Math.max(20, opts.rateHz)
 
-  const temp = new Float32Array(Math.min(n, Math.ceil((endSec + 0.005) * sr)))
+  const sIdx = Math.max(0, Math.floor(startSec * sr))
+  const eIdx = Math.min(n, Math.ceil((endSec + 0.005) * sr))
+  if (sIdx >= eIdx) return
+  const span = eIdx - sIdx
+  const temp = new Float32Array(span)
   let t = startSec
   let count = 0
   const maxEvents = 420
@@ -219,13 +274,16 @@ function addSupersonicCrackle(
     const a = Math.min(1.45, heavyTail * 0.34) * env * opts.amp
     const w = wMin + (wMax - wMin) * Math.pow(rng(), 1.4) * (0.65 + u * 0.85)
     const sign = rng() < 0.72 ? 1 : -0.85
-    const idx0 = Math.floor(t * sr)
+    const idx0 = Math.floor(t * sr) - sIdx
     const wSamp = Math.max(4, Math.floor(w * sr * 3.4))
-    for (let k = 0; k < wSamp && idx0 + k < temp.length; k++) {
+    for (let k = 0; k < wSamp; k++) {
+      const dst = idx0 + k
+      if (dst < 0) continue
+      if (dst >= span) break
       const tau = k / sr / w
       // Sharp asymmetric N-wave micro-shocklet: instant positive rise -> linear fall -> negative rarefaction
       const shape = (k < 2 ? (k + 1) / 2 : 1) * (1 - tau * 1.15) * Math.exp(-tau * 1.95)
-      temp[idx0 + k] += shape * sign * a
+      temp[dst] += shape * sign * a
     }
     // Density tapers slightly over time as shock expands downrange
     const localRate = rate * (1.25 - 0.65 * u)
@@ -234,16 +292,48 @@ function addSupersonicCrackle(
     count++
   }
 
-  const svf = new SVF()
   const f0 = opts.fHigh ?? 5800
   const f1 = opts.fLow ?? 620
-  const sIdx = Math.max(0, Math.floor(startSec * sr))
-  const eIdx = Math.min(n, temp.length)
-  const span = Math.max(1, eIdx - sIdx)
-  for (let i = sIdx; i < eIdx; i++) {
-    const u = (i - sIdx) / span
-    const fc = f0 * Math.pow(f1 / f0, Math.pow(u, 0.75))
-    out[i] += softClip(svf.process(temp[i], fc, 0.68, sr, 'lp'), 1.35) * 0.74
+  const safeSr = Number.isFinite(sr) && sr > 0 ? sr : 44100
+  const maxFc = Math.max(15, safeSr * 0.43)
+  const fRatio = f0 > 0 && f1 > 0 ? f1 / f0 : 1
+  const logRatio = Math.log(fRatio)
+  const kCoeff = 1 / 0.68
+  const invSpan = 1 / span
+  const invExp = 1 / 0.75
+  let ic1 = 0
+  let ic2 = 0
+  let lastFc = -1
+  let a1 = 0
+  let a2 = 0
+  let a3 = 0
+  let nextUpdateK = 0
+
+  for (let k = 0; k < span; k++) {
+    if (k >= nextUpdateK) {
+      const rawFc = k === 0 ? f0 : f0 * Math.pow(fRatio, Math.pow(k * invSpan, 0.75))
+      const fc = rawFc < 15 ? 15 : rawFc > maxFc ? maxFc : rawFc
+      if (lastFc < 0 || Math.abs(fc - lastFc) > fc * 0.004) {
+        lastFc = fc
+        const g = fastTan((Math.PI * fc) / safeSr)
+        a1 = 1 / (1 + g * (g + kCoeff))
+        a2 = g * a1
+        a3 = g * a2
+        nextUpdateK = nextSweepUpdateIndex(k, span, lastFc, f0, logRatio, invExp, maxFc)
+      } else {
+        nextUpdateK = k + 1
+      }
+    }
+    const x = temp[k]
+    if (x === 0 && ic1 === 0 && ic2 === 0) continue
+    const v3 = x - ic2
+    const v1 = a1 * ic1 + a2 * v3
+    const v2 = ic2 + a2 * ic1 + a3 * v3
+    ic1 = 2 * v1 - ic1
+    ic2 = 2 * v2 - ic2
+    if (Math.abs(ic1) < 1e-24) ic1 = 0
+    if (Math.abs(ic2) < 1e-24) ic2 = 0
+    out[sIdx + k] += softClip(v2, 1.35) * 0.74
   }
 }
 
@@ -381,21 +471,51 @@ function addModes(
 ) {
   const startIdx = Math.max(0, Math.floor(startSec * sr))
   const n = out.length
+  const attackSamples = Math.max(2, Math.floor(0.0003 * sr))
+  const invAttack = 1 / attackSamples
+  const invSr = 1 / sr
+  const twoPiInvSr = 2 * Math.PI * invSr
   for (const [baseFreq, decaySec, amp] of modes) {
     const freq = baseFreq * (1 + (rng() - 0.5) * 2 * pitchJitter)
     const phase0 = rng() * Math.PI * 2
     const endIdx = Math.min(n, startIdx + Math.ceil(decaySec * 5.8 * sr))
+    if (startIdx >= endIdx || amp === 0) continue
     const invDecay = 1 / Math.max(0.0008, decaySec)
-    const attackSamples = Math.max(2, Math.floor(0.0003 * sr))
-    let phase = phase0
-    for (let i = startIdx; i < endIdx; i++) {
-      const k = i - startIdx
-      const t = k / sr
-      const atk = k < attackSamples ? k / attackSamples : 1
-      const env = atk * Math.exp(-t * invDecay)
-      const instFreq = pitchDropRatio !== 0 ? freq * (1 - pitchDropRatio * (1 - Math.exp(-t * 32))) : freq
-      phase += (2 * Math.PI * instFreq) / sr
-      out[i] += Math.sin(phase) * env * amp
+    if (pitchDropRatio === 0) {
+      const w = twoPiInvSr * freq
+      const cosW = Math.cos(w)
+      const sinW = Math.sin(w)
+      const decayStep = Math.exp(-invDecay * invSr)
+      let env = 1
+      let s = 0
+      let c = 1
+      for (let i = startIdx; i < endIdx; i++) {
+        const k = i - startIdx
+        if ((k & 2047) === 0) {
+          const p = phase0 + (k + 1) * w
+          s = Math.sin(p)
+          c = Math.cos(p)
+          env = Math.exp(-(k * invSr) * invDecay)
+        } else {
+          const ns = s * cosW + c * sinW
+          c = c * cosW - s * sinW
+          s = ns
+          env *= decayStep
+        }
+        const atk = k < attackSamples ? k * invAttack : 1
+        out[i] += s * atk * env * amp
+      }
+    } else {
+      let phase = phase0
+      for (let i = startIdx; i < endIdx; i++) {
+        const k = i - startIdx
+        const t = k * invSr
+        const atk = k < attackSamples ? k * invAttack : 1
+        const env = atk * Math.exp(-t * invDecay)
+        const instFreq = freq * (1 - pitchDropRatio * (1 - Math.exp(-t * 32)))
+        phase += twoPiInvSr * instFreq
+        out[i] += Math.sin(phase) * env * amp
+      }
     }
   }
 }
@@ -603,30 +723,72 @@ function addNoiseBurst(
   const startIdx = Math.max(0, Math.floor(opts.startSec * sr))
   const len = Math.max(1, Math.floor(opts.durSec * sr))
   const endIdx = Math.min(out.length, startIdx + len)
+  if (startIdx >= endIdx) return
   const atkIdx = Math.max(1, Math.floor((opts.attackSec ?? 0.0008) * sr))
+  const invAtk = 1 / atkIdx
+  const invLen = 1 / len
   const q = opts.q ?? 0.8
+  const qClamped = Number.isFinite(q) && q >= 0.25 ? q : 0.25
+  const kCoeff = 1 / qClamped
   const mode = opts.mode ?? 'bp'
+  const modeCode = mode === 'lp' ? 0 : mode === 'bp' ? 1 : 2
   const decayPow = opts.decayPow ?? 1.8
   const crackleMix = opts.crackleMix ?? 0
+  const hasCrackle = crackleMix > 0
+  const dryMix = 1 - crackleMix
+  const crackleGain = crackleMix * 2.8
   const cracklePow = opts.cracklePow ?? 3.0
   const drive = opts.drive ?? 0
+  const hasDrive = drive > 0
   const bias = opts.bias ?? 0
-  const svf = new SVF()
-  const fRatio = Math.max(20, opts.f1) / Math.max(20, opts.f0)
+  const amp = opts.amp
+  const safeSr = Number.isFinite(sr) && sr > 0 ? sr : 44100
+  const maxFc = Math.max(15, safeSr * 0.43)
+  const f0 = opts.f0
+  const fRatio = Math.max(20, opts.f1) / Math.max(20, f0)
+  const logRatio = Math.log(fRatio)
+  const invExp = 1 / 0.72
+  let ic1 = 0
+  let ic2 = 0
+  let lastFc = -1
+  let a1 = 0
+  let a2 = 0
+  let a3 = 0
+  let nextUpdateK = 0
 
   for (let i = startIdx; i < endIdx; i++) {
     const k = i - startIdx
-    const u = k / len
-    const atk = k < atkIdx ? k / atkIdx : 1
+    const u = k * invLen
+    const atk = k < atkIdx ? k * invAtk : 1
     const env = atk * Math.pow(1 - u, decayPow)
-    const fc = opts.f0 * Math.pow(fRatio, Math.pow(u, 0.72))
-    let s = white(rng)
-    if (crackleMix > 0) {
-      s = s * (1 - crackleMix) + crackle(rng, cracklePow) * crackleMix * 2.8
+    if (k >= nextUpdateK) {
+      const rawFc = k === 0 ? f0 : f0 * Math.pow(fRatio, Math.pow(u, 0.72))
+      const fc = rawFc < 15 ? 15 : rawFc > maxFc ? maxFc : rawFc
+      if (lastFc < 0 || Math.abs(fc - lastFc) > fc * 0.004) {
+        lastFc = fc
+        const g = fastTan((Math.PI * fc) / safeSr)
+        a1 = 1 / (1 + g * (g + kCoeff))
+        a2 = g * a1
+        a3 = g * a2
+        nextUpdateK = nextSweepUpdateIndex(k, len, lastFc, f0, logRatio, invExp, maxFc)
+      } else {
+        nextUpdateK = k + 1
+      }
     }
-    let y = svf.process(s, fc, q, sr, mode)
-    if (drive > 0) y = softClip(y, drive, bias)
-    out[i] += y * env * opts.amp
+    let s = white(rng)
+    if (hasCrackle) {
+      s = s * dryMix + crackle(rng, cracklePow) * crackleGain
+    }
+    const v3 = s - ic2
+    const v1 = a1 * ic1 + a2 * v3
+    const v2 = ic2 + a2 * ic1 + a3 * v3
+    ic1 = 2 * v1 - ic1
+    ic2 = 2 * v2 - ic2
+    if (Math.abs(ic1) < 1e-24) ic1 = 0
+    if (Math.abs(ic2) < 1e-24) ic2 = 0
+    let y = modeCode === 0 ? v2 : modeCode === 1 ? v1 : s - kCoeff * v1 - v2
+    if (hasDrive) y = softClip(y, drive, bias)
+    out[i] += y * env * amp
   }
 }
 
@@ -4718,17 +4880,17 @@ const SABER_SIN_B4 = Math.sin(0.5)
  * Interlocks two slightly detuned motor fundamentals with warm, velvety vintage-mic harmonic rolloff —
  * iconic cinema lightsaber hum, zero buzzy sawtooth harshness.
  */
-function saberCoreVoice(
-  phA: number,
-  phB: number,
-  phSub: number,
+function saberCoreVoiceFromTrig(
+  sa1: number,
+  ca1: number,
+  sb1: number,
+  cb1: number,
+  sub: number,
   drive: number,
   flutter: number,
   brightness = 1,
   subAmt = 0.14,
 ): number {
-  const sa1 = Math.sin(phA)
-  const ca1 = Math.cos(phA)
   const sa2 = 2 * sa1 * ca1
   const ca2 = ca1 * ca1 - sa1 * sa1
   const sa3 = sa2 * ca1 + ca2 * sa1
@@ -4745,8 +4907,6 @@ function saberCoreVoice(
   const a5 = sa5 * SABER_COS_A5 + ca5 * SABER_SIN_A5
 
   // Secondary slightly detuned projector motor + CRT tube magnetic coil hum
-  const sb1 = Math.sin(phB)
-  const cb1 = Math.cos(phB)
   const sb2 = 2 * sb1 * cb1
   const cb2 = cb1 * cb1 - sb1 * sb1
   const sb3 = sb2 * cb1 + cb2 * sb1
@@ -4758,7 +4918,6 @@ function saberCoreVoice(
   const b2 = sb2 * SABER_COS_B2 + cb2 * SABER_SIN_B2
   const b3 = sb3 * SABER_COS_B3 + cb3 * SABER_SIN_B3
   const b4 = sb4 * SABER_COS_B4 + cb4 * SABER_SIN_B4
-  const sub = Math.sin(phSub)
 
   const body =
     sub * subAmt +
@@ -4768,6 +4927,28 @@ function saberCoreVoice(
     (a4 * 0.085 + b4 * 0.065 + a5 * 0.048) * brightness
 
   return Math.tanh(body * flutter * drive + 0.035) - TANH_0035
+}
+
+function saberCoreVoice(
+  phA: number,
+  phB: number,
+  phSub: number,
+  drive: number,
+  flutter: number,
+  brightness = 1,
+  subAmt = 0.14,
+): number {
+  return saberCoreVoiceFromTrig(
+    Math.sin(phA),
+    Math.cos(phA),
+    Math.sin(phB),
+    Math.cos(phB),
+    Math.sin(phSub),
+    drive,
+    flutter,
+    brightness,
+    subAmt,
+  )
 }
 
 /**
@@ -6427,25 +6608,45 @@ export function buildDesertAmbienceBuffer(ctx: BaseAudioContext): AudioBuffer {
   const len = Math.floor(sr * dur)
   const buf = ctx.createBuffer(2, len, sr)
   const rng = makeRng(0xde5e47)
-  const xfade = Math.floor(sr * 0.35)
+  const xfade = Math.min(len, Math.floor(sr * 0.35))
+  const invXfade = xfade > 0 ? 1 / xfade : 0
+  const lpC = computeSvfCoeffs(230, 0.72, sr)
+  const lpA1 = lpC.a1,
+    lpA2 = lpC.a2,
+    lpA3 = lpC.a3
+  const totalLen = len + xfade
 
   for (let ch = 0; ch < 2; ch++) {
-    const raw = new Float32Array(len + xfade)
-    const lpLow = new SVF()
-    const bpAir = new SVF()
-    for (let i = 0; i < raw.length; i++) {
-      const w = white(rng)
-      const lowWind = lpLow.process(w, 230, 0.72, sr, 'lp') * 0.68
-      const dryAir = bpAir.process(w, 640 + (ch === 0 ? -42 : 42), 0.75, sr, 'bp') * 0.32
-      raw[i] = lowWind + dryAir
-    }
+    const bpC = computeSvfCoeffs(640 + (ch === 0 ? -42 : 42), 0.75, sr)
+    const bpA1 = bpC.a1,
+      bpA2 = bpC.a2,
+      bpA3 = bpC.a3
     const out = buf.getChannelData(ch)
-    for (let i = 0; i < len; i++) {
-      if (i < xfade) {
-        const a = i / xfade
-        out[i] = raw[i] * Math.sqrt(a) + raw[len + i] * Math.sqrt(1 - a)
+    let lp1 = 0
+    let lp2 = 0
+    let bp1 = 0
+    let bp2 = 0
+    for (let i = 0; i < totalLen; i++) {
+      const w = white(rng)
+      const lv3 = w - lp2
+      const lv1 = lpA1 * lp1 + lpA2 * lv3
+      const lv2 = lp2 + lpA2 * lp1 + lpA3 * lv3
+      lp1 = 2 * lv1 - lp1
+      lp2 = 2 * lv2 - lp2
+
+      const bv3 = w - bp2
+      const bv1 = bpA1 * bp1 + bpA2 * bv3
+      const bv2 = bp2 + bpA2 * bp1 + bpA3 * bv3
+      bp1 = 2 * bv1 - bp1
+      bp2 = 2 * bv2 - bp2
+
+      const sample = lv2 * 0.68 + bv1 * 0.32
+      if (i < len) {
+        out[i] = sample
       } else {
-        out[i] = raw[i]
+        const k = i - len
+        const a = k * invXfade
+        out[k] = out[k] * Math.sqrt(a) + sample * Math.sqrt(1 - a)
       }
     }
     let peak = 0
@@ -6487,7 +6688,8 @@ function makeSaberHarmonicLoop(
   const len = Math.floor(sr * durSec)
   const actualDur = len / sr
   const preRoll = Math.floor(sr * 0.3)
-  const xfade = Math.floor(sr * 0.24)
+  const xfade = Math.min(len, Math.floor(sr * 0.24))
+  const invXfade = xfade > 0 ? 1 / xfade : 0
   const buf = ctx.createBuffer(2, len, sr)
   const rng = makeRng(seed)
 
@@ -6499,41 +6701,145 @@ function makeSaberHarmonicLoop(
   const fFlut = snap(flutterHz)
   const fBreath = snap(0.625)
 
+  const invSr = 1 / sr
+  const wA = 2 * Math.PI * fA * invSr
+  const wB = 2 * Math.PI * fB * invSr
+  const wSub = 2 * Math.PI * fSub * invSr
+  const wFlut = 2 * Math.PI * fFlut * invSr
+  const wBreath = 2 * Math.PI * fBreath * invSr
+  const cosWA = Math.cos(wA),
+    sinWA = Math.sin(wA)
+  const cosWB = Math.cos(wB),
+    sinWB = Math.sin(wB)
+  const cosWSub = Math.cos(wSub),
+    sinWSub = Math.sin(wSub)
+  const cosWFlut = Math.cos(wFlut),
+    sinWFlut = Math.sin(wFlut)
+  const cosWBreath = Math.cos(wBreath),
+    sinWBreath = Math.sin(wBreath)
+
+  const bodyC = computeSvfCoeffs(bodyHz, 1.08, sr)
+  const bodyA1 = bodyC.a1,
+    bodyA2 = bodyC.a2,
+    bodyA3 = bodyC.a3
+  const airC = computeSvfCoeffs(edgeHz * 2.1, 0.95, sr)
+  const airA1 = airC.a1,
+    airA2 = airC.a2,
+    airA3 = airC.a3
+  const edgeGain = 0.22 * bright
+  const ionGain = 0.055 * bright
+  const flutBase = 1 - flutterDepth
+  const totalEnd = len + xfade
+
   for (let ch = 0; ch < 2; ch++) {
-    const raw = new Float32Array(len + xfade)
-    const svfBody = new SVF()
-    const svfThroat = new SVF()
-    const svfEdge = new SVF()
-    const svfAir = new SVF()
+    const out = buf.getChannelData(ch)
     const chPhase = ch === 0 ? 0 : 0.22
     const chThroatOff = ch === 0 ? -12 : 12
+    const throatC = computeSvfCoeffs(throatHz + chThroatOff, 1.45, sr)
+    const thA1 = throatC.a1,
+      thA2 = throatC.a2,
+      thA3 = throatC.a3
+    const edgeC = computeSvfCoeffs(edgeHz - chThroatOff * 1.4, 1.25, sr)
+    const edA1 = edgeC.a1,
+      edA2 = edgeC.a2,
+      edA3 = edgeC.a3
+    const phA0 = chPhase * 0.32
+    const phB0 = -chPhase * 0.48
+    const phFlut0 = chPhase * 0.35
+
+    let b1 = 0,
+      b2 = 0
+    let t1 = 0,
+      t2 = 0
+    let e1 = 0,
+      e2 = 0
+    let a1s = 0,
+      a2s = 0
+    let sa = 0,
+      ca = 1
+    let sb = 0,
+      cb = 1
+    let sSub = 0,
+      cSub = 1
+    let sFlut = 0,
+      cFlut = 1
+    let sBreath = 0,
+      cBreath = 1
 
     // Pre-roll filters for 0.3s so steady-state SVF memory matches exact periodic boundary (zero click!)
-    for (let i = -preRoll; i < len + xfade; i++) {
-      const t = i / sr
-      const phA = 2 * Math.PI * fA * t + chPhase * 0.32
-      const phB = 2 * Math.PI * fB * t - chPhase * 0.48
-      const phSub = 2 * Math.PI * fSub * t
-      const breath = 0.95 + 0.05 * Math.sin(2 * Math.PI * fBreath * t + chPhase)
-      const flutter =
-        (1 - flutterDepth + flutterDepth * Math.sin(2 * Math.PI * fFlut * t + chPhase * 0.35)) * breath
-      const core = saberCoreVoice(phA, phB, phSub, drive, flutter, bright, subAmt)
-
-      const bOut = svfBody.process(core, bodyHz, 1.08, sr, 'lp')
-      const tOut = svfThroat.process(core, throatHz + chThroatOff, 1.45, sr, 'bp')
-      const eOut = svfEdge.process(core, edgeHz - chThroatOff * 1.4, 1.25, sr, 'bp')
-      const ion = svfAir.process(white(rng) * 0.55 + crackle(rng, 2.7) * 0.72, edgeHz * 2.1, 0.95, sr, 'bp')
-      const sample = bOut * 0.68 + tOut * 0.4 + eOut * 0.22 * bright + ion * 0.055 * bright
-      if (i >= 0) raw[i] = sample
-    }
-
-    const out = buf.getChannelData(ch)
-    for (let i = 0; i < len; i++) {
-      if (i < xfade) {
-        const a = i / xfade
-        out[i] = raw[i] * Math.sqrt(a) + raw[len + i] * Math.sqrt(1 - a)
+    for (let i = -preRoll; i < totalEnd; i++) {
+      if (((i + preRoll) & 2047) === 0) {
+        const phA = wA * i + phA0
+        const phB = wB * i + phB0
+        const phSub = wSub * i
+        const phFlut = wFlut * i + phFlut0
+        const phBreath = wBreath * i + chPhase
+        sa = Math.sin(phA)
+        ca = Math.cos(phA)
+        sb = Math.sin(phB)
+        cb = Math.cos(phB)
+        sSub = Math.sin(phSub)
+        cSub = Math.cos(phSub)
+        sFlut = Math.sin(phFlut)
+        cFlut = Math.cos(phFlut)
+        sBreath = Math.sin(phBreath)
+        cBreath = Math.cos(phBreath)
       } else {
-        out[i] = raw[i]
+        let ns = sa * cosWA + ca * sinWA
+        ca = ca * cosWA - sa * sinWA
+        sa = ns
+        ns = sb * cosWB + cb * sinWB
+        cb = cb * cosWB - sb * sinWB
+        sb = ns
+        ns = sSub * cosWSub + cSub * sinWSub
+        cSub = cSub * cosWSub - sSub * sinWSub
+        sSub = ns
+        ns = sFlut * cosWFlut + cFlut * sinWFlut
+        cFlut = cFlut * cosWFlut - sFlut * sinWFlut
+        sFlut = ns
+        ns = sBreath * cosWBreath + cBreath * sinWBreath
+        cBreath = cBreath * cosWBreath - sBreath * sinWBreath
+        sBreath = ns
+      }
+
+      const breath = 0.95 + 0.05 * sBreath
+      const flutter = (flutBase + flutterDepth * sFlut) * breath
+      const core = saberCoreVoiceFromTrig(sa, ca, sb, cb, sSub, drive, flutter, bright, subAmt)
+
+      const bv3 = core - b2
+      const bv1 = bodyA1 * b1 + bodyA2 * bv3
+      const bv2 = b2 + bodyA2 * b1 + bodyA3 * bv3
+      b1 = 2 * bv1 - b1
+      b2 = 2 * bv2 - b2
+
+      const tv3 = core - t2
+      const tv1 = thA1 * t1 + thA2 * tv3
+      const tv2 = t2 + thA2 * t1 + thA3 * tv3
+      t1 = 2 * tv1 - t1
+      t2 = 2 * tv2 - t2
+
+      const ev3 = core - e2
+      const ev1 = edA1 * e1 + edA2 * ev3
+      const ev2 = e2 + edA2 * e1 + edA3 * ev3
+      e1 = 2 * ev1 - e1
+      e2 = 2 * ev2 - e2
+
+      const ax = white(rng) * 0.55 + crackle(rng, 2.7) * 0.72
+      const av3 = ax - a2s
+      const av1 = airA1 * a1s + airA2 * av3
+      const av2 = a2s + airA2 * a1s + airA3 * av3
+      a1s = 2 * av1 - a1s
+      a2s = 2 * av2 - a2s
+
+      const sample = bv2 * 0.68 + tv1 * 0.4 + ev1 * edgeGain + av1 * ionGain
+      if (i >= 0) {
+        if (i < len) {
+          out[i] = sample
+        } else {
+          const k = i - len
+          const a = k * invXfade
+          out[k] = out[k] * Math.sqrt(a) + sample * Math.sqrt(1 - a)
+        }
       }
     }
 
@@ -6636,28 +6942,52 @@ export function buildSaberHumLayer(ctx: BaseAudioContext, layer: SaberHumLayer):
   const sDur = 4.3
   const sLen = Math.floor(sr * sDur)
   const sPre = Math.floor(sr * 0.15)
-  const sXfade = Math.floor(sr * 0.25)
+  const sXfade = Math.min(sLen, Math.floor(sr * 0.25))
+  const invSXfade = sXfade > 0 ? 1 / sXfade : 0
+  const sTotal = sLen + sXfade
   const sizzle = ctx.createBuffer(2, sLen, sr)
   const sRng = makeRng(0x5ab104)
   const warmSizzle = makeWarmNoise(sRng)
   for (let ch = 0; ch < 2; ch++) {
-    const raw = new Float32Array(sLen + sXfade)
-    const bp1 = new SVF()
-    const bp2 = new SVF()
-    for (let i = -sPre; i < sLen + sXfade; i++) {
+    const out = sizzle.getChannelData(ch)
+    const c1 = computeSvfCoeffs(ch === 0 ? 2750 : 3050, 0.88, sr)
+    const c1A1 = c1.a1,
+      c1A2 = c1.a2,
+      c1A3 = c1.a3
+    const c2 = computeSvfCoeffs(ch === 0 ? 5200 : 5700, 1.25, sr)
+    const c2A1 = c2.a1,
+      c2A2 = c2.a2,
+      c2A3 = c2.a3
+    let p1 = 0,
+      p2 = 0
+    let q1 = 0,
+      q2 = 0
+    for (let i = -sPre; i < sTotal; i++) {
       const wn = warmSizzle(0.68)
       const c = crackle(sRng, 2.7)
-      const hiss = bp1.process(wn * 0.82 + c * 0.42, ch === 0 ? 2750 : 3050, 0.88, sr, 'bp')
-      const spark = bp2.process(crackle(sRng, 2.35) * 1.15, ch === 0 ? 5200 : 5700, 1.25, sr, 'bp')
-      if (i >= 0) raw[i] = hiss * 0.78 + spark * 0.28
-    }
-    const out = sizzle.getChannelData(ch)
-    for (let i = 0; i < sLen; i++) {
-      if (i < sXfade) {
-        const a = i / sXfade
-        out[i] = raw[i] * Math.sqrt(a) + raw[sLen + i] * Math.sqrt(1 - a)
-      } else {
-        out[i] = raw[i]
+      const hx = wn * 0.82 + c * 0.42
+      const hv3 = hx - p2
+      const hv1 = c1A1 * p1 + c1A2 * hv3
+      const hv2 = p2 + c1A2 * p1 + c1A3 * hv3
+      p1 = 2 * hv1 - p1
+      p2 = 2 * hv2 - p2
+
+      const sx = crackle(sRng, 2.35) * 1.15
+      const sv3 = sx - q2
+      const sv1 = c2A1 * q1 + c2A2 * sv3
+      const sv2 = q2 + c2A2 * q1 + c2A3 * sv3
+      q1 = 2 * sv1 - q1
+      q2 = 2 * sv2 - q2
+
+      if (i >= 0) {
+        const sample = hv1 * 0.78 + sv1 * 0.28
+        if (i < sLen) {
+          out[i] = sample
+        } else {
+          const k = i - sLen
+          const a = k * invSXfade
+          out[k] = out[k] * Math.sqrt(a) + sample * Math.sqrt(1 - a)
+        }
       }
     }
     let peak = 0

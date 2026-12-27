@@ -98,6 +98,8 @@ export type BotAI = {
   path: NavPoint[]
   pathIndex: number
   pathTimer: number
+  pathGoalX: number
+  pathGoalZ: number
   boundTarget: Vec
   evadePos: Vec
   // Squad coordination & casualty awareness
@@ -143,6 +145,8 @@ export function createBotAI(role: SoldierRole, phase: number): BotAI {
     path: [],
     pathIndex: 0,
     pathTimer: 0,
+    pathGoalX: NaN,
+    pathGoalZ: NaN,
     boundTarget: new V(),
     evadePos: new V(),
     squadOrder: 'none',
@@ -187,6 +191,8 @@ export function resetBotAI(ai: BotAI, role: SoldierRole, phase: number) {
   ai.path.length = 0
   ai.pathIndex = 0
   ai.pathTimer = 0
+  ai.pathGoalX = NaN
+  ai.pathGoalZ = NaN
   ai.boundTarget.setScalar(0)
   ai.evadePos.setScalar(0)
   ai.squadOrder = 'none'

@@ -943,7 +943,10 @@ export class Sandbox {
       p.leaks = []
       p.lastWeapon = undefined
       p.body.setEnabled(true)
-      p.body.collider(0).setEnabled(true)
+      const pCol = p.body.collider(0)
+      pCol.setCollisionGroups(0xffffffff >>> 0)
+      pCol.setSolverGroups(0xffffffff >>> 0)
+      pCol.setEnabled(true)
       p.body.setTranslation(p.home, true)
       p.previous.copy(p.home)
       p.body.setRotation(new T.Quaternion(), true)
@@ -1129,9 +1132,9 @@ export class Sandbox {
     if (t.anatomy.alive && 'body' in t) {
       this.syncBotPose(t, this._syncPos.copy(t.body.translation()), true)
     } else if (t.ragdoll) {
-      if (!t.ragdoll.sleepSynced || !t.ragdoll.isAsleep()) {
-        t.ragdoll.syncToRig(t.model, 1, true)
-        t.ragdoll.getCenter(t.corpsePos)
+      if (!t.ragdoll.sleepSynced) {
+        t.ragdoll.syncToRig(t.model, 1, true, true)
+        t.ragdoll.getCenter(t.corpsePos, true)
       } else {
         t.model.root.updateMatrixWorld(true)
       }
@@ -1748,11 +1751,6 @@ export class Sandbox {
   private impactSurfaceAt(pos: Vec, normal?: Vec, dynamicBody = false, collider?: R.Collider): ImpactSurface {
     if (dynamicBody) return 'metal'
     if (collider && this.destructibles.isGlassCollider(collider)) return 'glass'
-    // Range control bunker upper observation gallery glass windows (src/range.ts)
-    if (pos.y >= 4.72 && pos.y <= 6.18) {
-      if (pos.x >= -15.55 && pos.x <= -7.0 && pos.z >= -0.74 && pos.z <= -0.36) return 'glass'
-      if (pos.x >= -7.18 && pos.x <= -6.82 && pos.z >= -5.98 && pos.z <= -0.68) return 'glass'
-    }
     return this.surfaceAt(pos, normal, false)
   }
 
@@ -1764,7 +1762,11 @@ export class Sandbox {
     if (p.destroyed) {
       p.shade.visible = false
       if (this.held === p) this.held = undefined
-      p.body.collider(0).setEnabled(false)
+      // Zero interaction groups before disabling to avoid Rapier 0.19 character-controller ghost cache.
+      const col = p.body.collider(0)
+      col.setCollisionGroups(0)
+      col.setSolverGroups(0)
+      col.setEnabled(false)
       p.body.setEnabled(false)
     }
   }
@@ -2117,6 +2119,7 @@ export class Sandbox {
   ) {
     const body = hitCollider.parent()
     const prop = body?.isDynamic() ? this.props.find((p) => !p.destroyed && p.body === body) : undefined
+    if (body?.isDynamic() && !prop) return
     const power = opts.power ?? 1
     const hitDist = hitPt.distanceTo(this.eye)
 
@@ -2261,8 +2264,23 @@ export class Sandbox {
     }
 
     // Check first-class destructible range structures (concrete barriers, bunker glass panes, floodlights/beacons!)
-    const dHit = !opts.skipStructureDamage ? this.destructibles.applyHit(hitCollider, weapon, hitDist) : null
-    if (dHit) {
+    const dEntry = this.destructibles.lookupCollider(hitCollider)
+    if (dEntry) {
+      if (opts.skipStructureDamage) {
+        if (dEntry.kind === 'barrier' && dEntry.stage < 3 && hitPt.y <= dEntry.worldCenter.y * 2) {
+          this.fx.weaponSurfaceImpact(hitPt, envNormal, 'concrete', weapon, {
+            power,
+            tangent: opts.tangent,
+            placeDecal: true,
+            playAudio: false,
+            electric: opts.electric,
+            reducedParticles: opts.reducedParticles,
+          })
+        }
+        return
+      }
+      const dHit = this.destructibles.applyHit(hitCollider, weapon, hitDist)
+      if (!dHit) return
       if (dHit.kind === 'fixture') {
         this.fx.fixturePopVfx(dHit.worldCenter)
         return
@@ -2287,11 +2305,11 @@ export class Sandbox {
         return
       }
       if (dHit.kind === 'barrier') {
-        // Place surface decal if barrier hasn't fully crumbled into rubble stub yet
+        // Place surface decal only if barrier remains above the hit point and has not crumbled to rubble stub
         this.fx.weaponSurfaceImpact(hitPt, envNormal, 'concrete', weapon, {
           power,
           tangent: opts.tangent,
-          placeDecal: !dHit.destroyed,
+          placeDecal: !dHit.destroyed && hitPt.y <= dEntry.worldCenter.y * 2,
           playAudio: !dHit.stageChanged && (opts.playAudio ?? true),
           electric: opts.electric,
           reducedParticles: opts.reducedParticles,
@@ -2301,18 +2319,12 @@ export class Sandbox {
         } else if (dHit.chipScale >= 1.2 && !opts.reducedParticles) {
           this.fx.spawnSlabs(hitPt, envNormal, [0xcec3b0, 0x9c9488], 3, 4.4, 0.58)
         }
-        return
       }
+      return
     }
 
     const surf = this.impactSurfaceAt(hitPt, envNormal, false, hitCollider)
-    const impactPos = hitPt.clone()
-    // Observation gallery glass panes in src/range.ts sit slightly proud of the bunker cement wall collider
-    if (surf === 'glass') {
-      if (envNormal.z > 0.7) impactPos.z = Math.max(impactPos.z, -0.456)
-      else if (envNormal.x > 0.7) impactPos.x = Math.max(impactPos.x, -6.922)
-    }
-    this.fx.weaponSurfaceImpact(impactPos, envNormal, surf, weapon, {
+    this.fx.weaponSurfaceImpact(hitPt, envNormal, surf, weapon, {
       power,
       tangent: opts.tangent,
       placeDecal: true,
@@ -3852,7 +3864,9 @@ export class Sandbox {
         let playedAudio = false
         for (let i = 0; i < barrierEvents.length; i++) {
           const ev = barrierEvents[i]
-          const isDyn = !!ev.collider.parent()?.isDynamic()
+          if (!ev.collider.isValid() || !ev.collider.isEnabled()) continue
+          const body = ev.collider.parent()
+          const isDyn = !!body?.isDynamic()
           if (!ev.buriedEntry) {
             this.applyEnvironmentImpact(ev.entryPt, ev.entryNormal, dir, ev.collider, gun.id, {
               power: gun.gorePower,
@@ -3863,6 +3877,13 @@ export class Sandbox {
             playedAudio = true
           }
           if (ev.penetrated && !ev.buriedExit) {
+            if (!ev.collider.isValid() || !ev.collider.isEnabled()) continue
+            if (isDyn && !this.props.some((p) => !p.destroyed && p.body === body)) continue
+            const dEntry = this.destructibles.lookupCollider(ev.collider)
+            if (dEntry?.kind === 'glass' || dEntry?.kind === 'fixture') continue
+            if (dEntry?.kind === 'barrier' && (dEntry.stage >= 3 || ev.exitPt.y > dEntry.worldCenter.y * 2)) {
+              continue
+            }
             this.applyEnvironmentImpact(ev.exitPt, ev.exitNormal, dir, ev.collider, gun.id, {
               power: gun.gorePower * 0.85,
               playAudio: false,
@@ -3870,13 +3891,13 @@ export class Sandbox {
               reducedParticles: true,
               skipStructureDamage: true,
             })
-            const exitSurf = this.impactSurfaceAt(ev.exitPt, ev.exitNormal, isDyn)
+            const exitSurf = this.impactSurfaceAt(ev.exitPt, ev.exitNormal, isDyn, ev.collider)
             this.fx.barrierExitBurst(ev.exitPt, dir, exitSurf)
           }
         }
-      } else if (singleEnvHit) {
+      } else if (singleEnvHit && singleEnvHit.collider.isValid() && singleEnvHit.collider.isEnabled()) {
         const body = singleEnvHit.collider.parent()
-        if (body?.isDynamic()) {
+        if (body?.isDynamic() && body.isEnabled()) {
           body.applyImpulseAtPoint(
             this._fireImpulse.copy(dir).multiplyScalar(gun.propImpulse),
             this._fireEnd,
@@ -5167,9 +5188,13 @@ export class Sandbox {
     const ai = b.ai
     const goalChanged =
       ai.path.length === 0 ||
-      Math.hypot(ai.path[ai.path.length - 1].x - goal.x, ai.path[ai.path.length - 1].z - goal.z) > 1.35
+      !Number.isFinite(ai.pathGoalX) ||
+      !Number.isFinite(ai.pathGoalZ) ||
+      Math.hypot(ai.pathGoalX - goal.x, ai.pathGoalZ - goal.z) > 1.35
     if (ai.pathTimer <= 0 || ai.pathIndex >= ai.path.length || goalChanged) {
       this.nav.findPath(pos, goal, avoidThreat, ai.path)
+      ai.pathGoalX = goal.x
+      ai.pathGoalZ = goal.z
       ai.pathIndex = 0
       ai.pathTimer = 0.42
     }
@@ -5238,9 +5263,9 @@ export class Sandbox {
   private updateCorpsePhysics(t: AnatomicalTarget, dt: number) {
     const a = t.anatomy
     if (t.ragdoll) {
-      t.ragdoll.update(dt)
-      if (t.ragdoll.sleepSynced && t.ragdoll.isAsleep() && t.ragdoll.poolSpawned) return
-      t.ragdoll.getCenter(t.corpsePos)
+      t.ragdoll.update(dt, true)
+      if (t.ragdoll.sleepSynced && t.ragdoll.poolSpawned) return
+      t.ragdoll.getCenter(t.corpsePos, true)
       this._poolProbe.set(t.corpsePos.x, t.corpsePos.y + 0.18, t.corpsePos.z)
       if (!t.ragdoll.poolSpawned) {
         const shadowHit = this.rayEnvironment(this._poolProbe, this._downVec, 3.2)
@@ -5258,7 +5283,7 @@ export class Sandbox {
             { slowBleed: !t.thermalDeath },
           )
           if (!a.headIntact) {
-            t.ragdoll.syncToRig(t.model, 1, false)
+            t.ragdoll.syncToRig(t.model, 1, false, true)
             const neckPt = new V()
             t.model.stumps.head.updateWorldMatrix(true, false)
             t.model.stumps.head.getWorldPosition(neckPt)
@@ -5337,10 +5362,10 @@ export class Sandbox {
       }
     }
     if (tickBest) this.lastRagdollImpact = tickBest
-    t.ragdoll.syncToRig(t.model, 1, false)
-    t.ragdoll.getCenter(t.corpsePos)
+    t.ragdoll.syncToRig(t.model, 1, false, true)
+    t.ragdoll.getCenter(t.corpsePos, true)
     if (asleep && t.ragdoll.poolSpawned) {
-      t.ragdoll.capturePrevious()
+      t.ragdoll.capturePrevious(true)
       t.shade.position.set(t.corpsePos.x, t.corpseGroundY, t.corpsePos.z)
       t.shade.visible = t.corpsePos.y - t.corpseGroundY < 1.6
       t.ragdoll.sleepSynced = true
@@ -6165,7 +6190,11 @@ export class Sandbox {
     if (this.controller.computedGrounded()) b.velocity.y = 0
     const mv = this.controller.computedMovement()
     const dest = this._botDest.set(pos.x + mv.x, pos.y + mv.y, pos.z + mv.z)
-    if (!Number.isFinite(dest.x + dest.y + dest.z) || dest.y < -4) {
+    if (
+      !Number.isFinite(dest.x + dest.y + dest.z) ||
+      dest.y < -4 ||
+      Math.max(Math.abs(dest.x), Math.abs(dest.z)) > 23
+    ) {
       b.body.setTranslation(b.home, true)
       this.world.propagateModifiedBodyPositionsToColliders()
       b.previous.copy(b.home)
@@ -6589,17 +6618,17 @@ export class Sandbox {
       if (radio) this.fx.radioChirp(radio)
     }
     this.fx.resetLasers()
+    this.corpseTick(worldDt)
     let anyRevived = false
     for (let i = 0; i < this.bots.length; i++) {
       const preLos = this.settings.hostile && !anyRevived ? squadViews[i]?.hasLos : undefined
       if (this.botTick(this.bots[i], i, worldDt, this._botPositions[i], preLos)) anyRevived = true
     }
-    this.corpseTick(worldDt)
     this.projectiles(worldDt)
     this.updateGrenades(worldDt)
     this.updatePropsAndLeaks(worldDt)
-    for (const b of this.bots) b.ragdoll?.capturePrevious()
-    for (const c of this.corpses) c.ragdoll?.capturePrevious()
+    for (const b of this.bots) b.ragdoll?.capturePrevious(true)
+    for (const c of this.corpses) c.ragdoll?.capturePrevious(true)
     this.world.step()
     for (const b of this.bots) this.processRagdollImpacts(b, worldDt)
     for (const c of this.corpses) this.processRagdollImpacts(c, worldDt)
@@ -6610,11 +6639,15 @@ export class Sandbox {
       this.slash(true)
     }
 
-    // Thrown heavy props slam into bots with massive kinetic trauma; recover props fallen off the floor
+    // Thrown heavy props slam into bots with massive kinetic trauma; recover props fallen off the floor or outside arena walls
     for (const p of this.props) {
       if (p.destroyed) continue
       const pp = p.body.translation()
-      if (!Number.isFinite(pp.x + pp.y + pp.z) || pp.y < -4) {
+      if (
+        !Number.isFinite(pp.x + pp.y + pp.z) ||
+        pp.y < -4 ||
+        Math.max(Math.abs(pp.x), Math.abs(pp.z)) > 23
+      ) {
         if (this.held === p) this.held = undefined
         p.body.setTranslation(p.home, true)
         p.body.setRotation(this._idQuat, true)
@@ -6716,9 +6749,9 @@ export class Sandbox {
         b.shade.rotation.z = b.loc.downedBlend > 0.1 ? b.loc.legYaw : 0
         b.shade.visible = pos.y - floorY < 1.45
       } else if (b.ragdoll) {
-        if (!(b.ragdoll.sleepSynced && b.ragdoll.isAsleep())) {
-          b.ragdoll.syncToRig(b.model, alpha, false)
-          b.ragdoll.getCenter(b.corpsePos)
+        if (!b.ragdoll.sleepSynced) {
+          b.ragdoll.syncToRig(b.model, alpha, false, true)
+          b.ragdoll.getCenter(b.corpsePos, true)
           b.shade.position.set(b.corpsePos.x, b.corpseGroundY, b.corpsePos.z)
           b.shade.scale.set(1, 1, 1)
           b.shade.rotation.z = 0
@@ -6751,9 +6784,9 @@ export class Sandbox {
 
     for (const c of this.corpses) {
       if (c.ragdoll) {
-        if (!(c.ragdoll.sleepSynced && c.ragdoll.isAsleep())) {
-          c.ragdoll.syncToRig(c.model, alpha, false)
-          c.ragdoll.getCenter(c.corpsePos)
+        if (!c.ragdoll.sleepSynced) {
+          c.ragdoll.syncToRig(c.model, alpha, false, true)
+          c.ragdoll.getCenter(c.corpsePos, true)
           c.shade.position.set(c.corpsePos.x, c.corpseGroundY, c.corpsePos.z)
           c.shade.visible = c.corpsePos.y - c.corpseGroundY < 1.6
         }
