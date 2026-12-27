@@ -2296,6 +2296,34 @@ export class AudioFX {
     this.bodyImpact(surface, 'heavy', intensity, false, pos)
   }
 
+  /** Grounded tactical crawl / drag scrape foley (surface grit + cloth/rig scuffle) */
+  crawlDrag(surface: SurfaceType, heavy: boolean, pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('crawl:bot', 0.14)) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const scrape = this.pickVar(`bimp:${surface}:limb`, 2, (v) => synthBodyImpact(sr, surface, 'limb', v))
+    this.playBuffer(scrape, {
+      gain: (heavy ? 0.17 : 0.12) * sp.atten,
+      rate: (heavy ? 0.72 : 0.84) + (Math.random() - 0.5) * 0.14,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      hpHz: sp.hpHz,
+      reverb: sp.reverb * 0.2,
+      bus: 'world',
+    })
+    const rustle = this.bank.get('ads:0', () => synthAdsRustle(sr, false))
+    this.playBuffer(rustle, {
+      gain: (heavy ? 0.1 : 0.075) * sp.atten,
+      rate: 0.78 + Math.random() * 0.18,
+      delay: sp.delay + 0.02,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      bus: 'world',
+    })
+  }
+
   /** Steel barrel / crate grab, drop, throw, and slam foley */
   propFoley(kind: 'grab' | 'drop' | 'throw' | 'impact', pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return

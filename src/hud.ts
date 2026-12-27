@@ -12,7 +12,8 @@ import {
   type Sandbox,
   type VitalOverlayMode,
 } from './sandbox'
-import { stanceDrop, type HitZone } from './anatomy'
+import type { HitZone } from './anatomy'
+import { currentEyeDrop } from './locomotion'
 import type { SquadPreset } from './soldier'
 
 export function el<T extends HTMLElement = HTMLElement>(id: string) {
@@ -408,11 +409,11 @@ export class Hud {
         continue
       }
 
-      const drop = stanceDrop(b.anatomy)
+      const eyeDrop = currentEyeDrop(b.loc, b.anatomy)
       _mPos.copy(b.model.root.position)
-      _mPos.y += 1.56 - drop * 0.2
+      _mPos.y += Math.max(0.52, 1.56 - eyeDrop * 0.92)
       _mScreen.copy(_mPos)
-      _mScreen.y += 0.62
+      _mScreen.y += b.loc.downedBlend > 0.35 ? 0.56 : 0.62
       _mScreen.project(g.camera)
 
       let hidden =

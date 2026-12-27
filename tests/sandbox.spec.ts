@@ -77,7 +77,7 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     run(120)
     const noBleedOutAfterArmSever = g.bots[0].anatomy.alive
 
-    // 3. Non-vital LEG sever with .50 Cal K-50 Kodiak: 1-shot dismemberment + stance drop, STILL ALIVE!
+    // 3. Non-vital LEG sever with .50 Cal K-50 Kodiak: 1-shot dismemberment + ballistic floor collapse, STILL ALIVE!
     setup(9)
     g.selectWeapon('k50') // K-50 .50 Cal
     run(16)
@@ -87,8 +87,8 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     g.release()
     const legSeveredOneShot = g.bots[0].anatomy.severed.legL
     const legSeverStillAlive = g.bots[0].anatomy.alive
-    run(4)
-    const legDropY = g.bots[0].model.root.position.y
+    run(32)
+    const legDropY = g.bots[0].model.pelvis.position.y - 0.965
 
     // 4. Caliber Aim Grace comparison: exact same off-center upper-chest shot!
     // Vital core half-width is 0.11m at y = 1.37; aiming at x = 0.21 is 0.10m outside the core!
@@ -5823,4 +5823,285 @@ test('destructible environment, weapon-differentiated chewing, barrel chain expl
     destructionDspClean: true,
     cleanResetAllRestored: true,
   })
+})
+
+test('realistic crippled super-soldier floor combat: knockdown collapse, seated hip-brace, combat crawl, blood trails, fractures, quad-amputated berserk, and prone ragdoll transition', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function shoot(target: InstanceType<typeof V>, waitTicks = 1) {
+      aim(target)
+      g.key('Fire')
+      run(1)
+      g.release()
+      if (waitTicks > 1) run(waitTicks - 1)
+    }
+    function countBodies() {
+      let n = 0
+      g.world.forEachRigidBody(() => n++)
+      return n
+    }
+
+    const baseBodies = countBodies()
+
+    // 1. Frontal 1-leg sever -> ballistic knockdown (not instant snap!), grounded Seated Hip-Brace Tripod (zero stump hover!)
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 8.3), true)
+    run(5)
+    g.select(1) // K-50 .50 BMG
+    run(16)
+    shoot(new V(0.16, 0.45, 8.3), 1)
+    const collapseNotInstant = g.bots[0].loc.downedBlend > 0 && g.bots[0].loc.downedBlend < 0.75
+    let sawDownedImpact = false
+    for (let i = 0; i < 40; i++) {
+      g.tick()
+      if (g.bots[0].loc.downedImpact) sawDownedImpact = true
+    }
+    g.look()
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const seatedRootY = g.bots[0].model.root.position.y
+    const seatedPelvisY = g.bots[0].model.pelvis.position.y
+    const seatedHeadY = new V(0, 0.17, 0.02).applyMatrix4(g.bots[0].model.head.matrixWorld).y
+    const seatedBootRY = new V(0, -0.464, 0).applyMatrix4(g.bots[0].model.shins[0].matrixWorld).y
+    const seatedGrounded =
+      g.bots[0].anatomy.alive &&
+      g.bots[0].loc.downedBlend === 1 &&
+      g.bots[0].loc.proneBlend < 0.05 &&
+      Math.abs(seatedRootY) < 0.05 &&
+      seatedPelvisY > 0.12 &&
+      seatedPelvisY < 0.25 &&
+      seatedHeadY < 1.15 &&
+      seatedBootRY >= -0.01 &&
+      seatedBootRY < 0.16
+
+    // Hostile seated 1-leg soldier returns fire cleanly from the floor!
+    g.toggleHostile(true)
+    const shotsBeforeSeated = g.shots.length
+    g.bots[0].fire = 0.05
+    let seatedFired = false
+    for (let i = 0; i < 45; i++) {
+      g.tick()
+      if (g.shots.length > shotsBeforeSeated) {
+        seatedFired = true
+        break
+      }
+    }
+
+    // 2. 1-leg severed active combat crawl -> rolls prone, crawls forward with boot above floor, emits crawlStep & blood smears, then props up to fire!
+    g.rebuildSquad('heavy')
+    g.reset()
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 1.5), true)
+    run(5)
+    g.select(1)
+    run(16)
+    shoot(new V(-0.16, 0.45, 1.5), 35) // Sever right leg
+    g.toggleHostile(true)
+    g.bots[0].fire = 5.0
+    const crawlStartZ = g.bots[0].body.translation().z
+    let sawCrawlStep = false
+    let sawCrawlTag = false
+    let minCrawlBootLY = Infinity
+    let minCrawlMuzzleY = Infinity
+    for (let i = 0; i < 95; i++) {
+      g.tick()
+      const b = g.bots[0]
+      if (b.loc.crawlStep) sawCrawlStep = true
+      if (b.ai.callTag === 'CRAWL') sawCrawlTag = true
+      if (b.loc.proneBlend > 0.8 && b.loc.crawlMoveBlend > 0.6) {
+        b.model.root.updateMatrixWorld(true)
+        const by = new V(0, -0.464, 0).applyMatrix4(b.model.shins[1].matrixWorld).y
+        const my = new V().setFromMatrixPosition(b.model.muzzle.matrixWorld).y
+        if (by < minCrawlBootLY) minCrawlBootLY = by
+        if (my < minCrawlMuzzleY) minCrawlMuzzleY = my
+      }
+    }
+    const crawlMovedDist = g.bots[0].body.translation().z - crawlStartZ
+    const crawlBloodTrailSpawned = g.bots[0].crawlBleedDrops > 0
+    const oneLegCrawlValid =
+      sawCrawlStep &&
+      sawCrawlTag &&
+      crawlMovedDist > 0.7 &&
+      crawlBloodTrailSpawned &&
+      g.bots[0].loc.proneBlend > 0.9 &&
+      minCrawlBootLY > 0.02 &&
+      minCrawlMuzzleY > 0.12
+
+    // 3. 2-legs severed -> collapses prone, actively arm-crawls toward distant player, props up to shoot above floor!
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 0.2), true)
+    run(5)
+    g.select(1)
+    run(16)
+    shoot(new V(0.16, 0.45, 0.2), 38) // Sever legL
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const rThigh = new V(0, -0.22, 0).applyMatrix4(g.bots[0].model.legs[0].matrixWorld)
+    shoot(rThigh, 35) // Sever legR too!
+    const bothLegsSeveredAlive =
+      g.bots[0].anatomy.alive && g.bots[0].anatomy.severed.legL && g.bots[0].anatomy.severed.legR
+    g.toggleHostile(true)
+    g.bots[0].fire = 5.0
+    const twoLegStartZ = g.bots[0].body.translation().z
+    run(75)
+    const twoLegCrawled = g.bots[0].body.translation().z - twoLegStartZ > 0.45
+    // Now move within ideal range & let him brace and fire from propped prone!
+    g.bots[0].body.setTranslation(new V(0, 0.99, 7.5), true)
+    g.bots[0].fire = 0.05
+    const shotsBeforeProne = g.shots.length
+    let proneFired = false
+    let proneMuzzleY = -1
+    for (let i = 0; i < 65; i++) {
+      g.tick()
+      if (g.shots.length > shotsBeforeProne) {
+        g.bots[0].model.root.updateMatrixWorld(true)
+        proneMuzzleY = new V().setFromMatrixPosition(g.bots[0].model.muzzle.matrixWorld).y
+        proneFired = true
+        break
+      }
+    }
+
+    // 4. Prone ragdoll death transition from 2-legs severed soldier: exact 7-bone ragdoll, zero floor ejection, settles cleanly!
+    g.toggleHostile(false)
+    g.select(0) // VX-07 intact headshot while prone
+    run(16)
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const proneHead = new V(0, 0.17, 0.02).applyMatrix4(g.bots[0].model.head.matrixWorld)
+    shoot(proneHead, 1)
+    const proneRag = g.bots[0].ragdoll
+    const proneRagBones = proneRag ? proneRag.bones.size : 0
+    let proneRagMaxLin = 0
+    let proneRagMaxAng = 0
+    for (let i = 0; i < 120; i++) {
+      g.tick()
+      if (proneRag) {
+        for (const bone of proneRag.bones.values()) {
+          const v = bone.body.linvel()
+          const w = bone.body.angvel()
+          proneRagMaxLin = Math.max(proneRagMaxLin, Math.hypot(v.x, v.y, v.z))
+          proneRagMaxAng = Math.max(proneRagMaxAng, Math.hypot(w.x, w.y, w.z))
+        }
+      }
+    }
+    const proneRagSettled = !g.bots[0].anatomy.alive && !!proneRag?.settled && proneRagBones === 7
+
+    // 5. Non-dismembering leg fractures (VX-07): 1 leg fractured = upright limp (no sprint); 2nd leg fractured = collapses prone!
+    g.rebuildSquad('recon')
+    g.reset()
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 8.3), true)
+    run(5)
+    g.select(0) // VX-07 5.56mm (non-dismembering)
+    run(16)
+    for (let k = 0; k < 4; k++) shoot(new V(0.16, 0.45, 8.3), 10) // Fracture legL to floor (10 HP)
+    run(20)
+    const oneLegFracStillUpright =
+      g.bots[0].anatomy.alive &&
+      !g.bots[0].anatomy.severed.legL &&
+      g.bots[0].anatomy.limbs.legL <= 15 &&
+      g.bots[0].loc.downedBlend === 0
+    for (let k = 0; k < 4; k++) shoot(new V(-0.16, 0.45, 8.3), 10) // Fracture legR too!
+    run(38)
+    const twoLegsFracDowned =
+      g.bots[0].anatomy.alive &&
+      !g.bots[0].anatomy.severed.legR &&
+      g.bots[0].anatomy.limbs.legR <= 15 &&
+      g.bots[0].loc.downedBlend === 1 &&
+      g.bots[0].loc.proneBlend > 0.9
+
+    // 6. Quad-amputated (all 4 limbs gone) -> BERSERK inchworm wriggle toward player & close-range head-snap lunge!
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.toggleHostile(false)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 11.5), true)
+    run(5)
+    const qb = g.bots[0]
+    for (const z of ['armR', 'armL', 'legR', 'legL'] as const) {
+      qb.anatomy.severed[z] = true
+      qb.anatomy.limbs[z] = 0
+      qb.model.stumps[z].visible = true
+    }
+    qb.anatomy.weaponHeld = false
+    qb.model.weapon.visible = false
+    qb.model.arms[0].visible = qb.model.arms[1].visible = false
+    qb.model.legs[0].visible = qb.model.legs[1].visible = false
+    g.toggleHostile(true)
+    const quadStartZ = qb.body.translation().z
+    run(90)
+    const quadCrawled = qb.body.translation().z - quadStartZ > 0.25 && qb.ai.callTag === 'BERSERK'
+    // Step right up to quad-amputated soldier -> head-snap lunge damages player!
+    g.player.setTranslation(new V(qb.body.translation().x, 0.93, qb.body.translation().z + 1.15), true)
+    const hpBeforeLunge = g.armor + g.health
+    let sawLunge = false
+    for (let i = 0; i < 35; i++) {
+      g.tick()
+      if (qb.loc.lungePhase > 0.1) sawLunge = true
+    }
+    const quadLungedAndHit = sawLunge && g.armor + g.health < hpBeforeLunge
+
+    g.reset()
+    const cleanBodiesAfterReset = countBodies() === baseBodies
+
+    return {
+      collapseNotInstant,
+      sawDownedImpact,
+      seatedGrounded,
+      seatedFired,
+      oneLegCrawlValid,
+      bothLegsSeveredAlive,
+      twoLegCrawled,
+      proneFired,
+      proneMuzzleY,
+      proneRagSettled,
+      proneRagMaxLin,
+      proneRagMaxAng,
+      oneLegFracStillUpright,
+      twoLegsFracDowned,
+      quadCrawled,
+      quadLungedAndHit,
+      cleanBodiesAfterReset,
+    }
+  })
+
+  expect(results).toMatchObject({
+    collapseNotInstant: true,
+    sawDownedImpact: true,
+    seatedGrounded: true,
+    seatedFired: true,
+    oneLegCrawlValid: true,
+    bothLegsSeveredAlive: true,
+    twoLegCrawled: true,
+    proneFired: true,
+    proneRagSettled: true,
+    oneLegFracStillUpright: true,
+    twoLegsFracDowned: true,
+    quadCrawled: true,
+    quadLungedAndHit: true,
+    cleanBodiesAfterReset: true,
+  })
+  expect(results.proneMuzzleY).toBeGreaterThan(0.22)
+  expect(results.proneRagMaxLin).toBeLessThan(10)
+  expect(results.proneRagMaxAng).toBeLessThanOrEqual(15)
 })

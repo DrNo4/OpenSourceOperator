@@ -1665,6 +1665,30 @@ export class Effects {
     this.audio.footstep(surface, sprint, heavy, pos)
   }
 
+  crawlDrag(dist: number, pos: Vec, surface: SurfaceType = 'sand', heavy = false) {
+    if (dist <= 22) this.audio.crawlDrag(surface, heavy, pos)
+    if (surface === 'sand' || surface === 'concrete') {
+      const col = surface === 'sand' ? 0xcfa474 : 0xbdb4a6
+      this.smoke(
+        new V(
+          pos.x + (Math.random() - 0.5) * 0.34,
+          Math.max(0.04, pos.y + 0.04),
+          pos.z + (Math.random() - 0.5) * 0.34,
+        ),
+        new V((Math.random() - 0.5) * 0.42, 0.22 + Math.random() * 0.2, (Math.random() - 0.5) * 0.42),
+        {
+          color: col,
+          size: 0.17,
+          grow: 0.38,
+          life: 0.38,
+          opacity: 0.24,
+          drag: 2.6,
+          rise: 0.16,
+        },
+      )
+    }
+  }
+
   footDust(pos: Vec, sprint: boolean) {
     const n = sprint ? 2 : 1
     for (let i = 0; i < n; i++) {
