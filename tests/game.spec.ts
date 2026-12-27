@@ -425,5 +425,25 @@ test('UI & input hardening: Defaults clears live combat, wheel deltaY=0 ignored,
   await page.locator('#defaults').click()
   await page.locator('#resume').click()
   await expect(page.locator('#combatLabel')).toHaveText('PASSIVE')
+
+  // 4. Programmatic pause (blur) + quick resume before async pointerlockchange must NOT spuriously re-pause
+  await page.mouse.click(683, 384)
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+  await page.evaluate(() => {
+    const origExit = document.exitPointerLock.bind(document)
+    document.exitPointerLock = () => {
+      // Simulate async pointerlockchange arriving right after a quick resume while lock is null
+      Object.defineProperty(document, 'pointerLockElement', { value: null, configurable: true })
+      origExit()
+    }
+    window.dispatchEvent(new Event('blur'))
+    ;(document.getElementById('resume') as HTMLButtonElement).click()
+    document.dispatchEvent(new Event('pointerlockchange'))
+    delete (document as unknown as { pointerLockElement?: unknown }).pointerLockElement
+    document.exitPointerLock = origExit
+  })
+  await expect(page.locator('#menu')).toBeHidden()
+  await page.waitForTimeout(80)
+  await expect(page.locator('#menu')).toBeHidden()
   expect(errors).toEqual([])
 })

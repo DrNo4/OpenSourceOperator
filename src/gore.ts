@@ -1172,6 +1172,7 @@ export class GoreSystem {
       }
       return false
     }
+    this.spurts = this.spurts.filter((s) => !belongsToRoot(s.target))
     this.wounds = this.wounds.filter((w) => {
       if (belongsToRoot(w.group.parent)) {
         this.disposeWound(w)
@@ -1193,7 +1194,16 @@ export class GoreSystem {
         this.cooledStumpMeshes.delete(m)
       }
     }
-    this.spurts = this.spurts.filter((s) => !belongsToRoot(s.target))
+  }
+
+  private isSpurtTargetLive(obj: T.Object3D): boolean {
+    let cur: T.Object3D | null = obj
+    while (cur) {
+      if (!cur.visible) return false
+      if (cur === this.scene) return true
+      cur = cur.parent
+    }
+    return false
   }
 
   private disposePiece(p: SeveredPiece) {
@@ -1478,7 +1488,7 @@ export class GoreSystem {
     for (let i = this.spurts.length - 1; i >= 0; i--) {
       const s = this.spurts[i]
       s.ttl -= dt
-      if (s.ttl <= 0 || !s.target.visible || !s.target.parent) {
+      if (s.ttl <= 0 || !this.isSpurtTargetLive(s.target)) {
         this.spurts.splice(i, 1)
         continue
       }

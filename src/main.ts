@@ -105,20 +105,26 @@ async function start() {
     rafId = requestAnimationFrame(frame)
   }
   let hud!: Hud
-  const resize = () => {
-    const w = Math.max(1, innerWidth)
-    const h = Math.max(1, innerHeight)
-    const dpr = Math.min(devicePixelRatio, 1.6) * g.settings.quality
-    renderer.setPixelRatio(dpr)
-    renderer.setSize(w, h)
-    post.resize(w, h, dpr)
+  const resize = (forcePost = false) => {
+    const w = Math.max(1, Number.isFinite(innerWidth) ? innerWidth : 1)
+    const h = Math.max(1, Number.isFinite(innerHeight) ? innerHeight : 1)
+    const rawDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1
+    const rawScale = Math.min(rawDpr, 1.6) * g.settings.quality
+    const maxDim = post.getMaxTargetSize()
+    const maxSide = Math.max(w, h) * rawScale
+    const dpr = maxSide > maxDim ? rawScale * (maxDim / maxSide) : rawScale
+    if (!contextLost) {
+      renderer.setPixelRatio(dpr)
+      renderer.setSize(w, h)
+      post.resize(w, h, dpr, forcePost)
+    }
     view.resize()
     if (hud) hud.resize(w, h)
     if (state === 'paused' && !contextLost) draw()
   }
-  addEventListener('resize', resize)
+  addEventListener('resize', () => resize())
   resize()
-  hud = new Hud(g, resize)
+  hud = new Hud(g, () => resize())
   const onLockFailed = (attemptId: number, source: LockSource) => {
     if (attemptId !== lockAttemptId || !lockPending || state !== 'running') return
     if (document.pointerLockElement === canvas) {
@@ -204,6 +210,7 @@ async function start() {
   }
   const pause = () => {
     state = 'paused'
+    locked = false
     lockAttemptId++
     lockPending = false
     needsPointerLock = false
@@ -285,8 +292,8 @@ async function start() {
     if (renderer.getContext().isContextLost()) return
     contextLost = false
     bakeSky(renderer, view.scene)
-    post.recreate()
-    resize()
+    post.refreshCapabilities()
+    resize(true)
     if (state !== 'paused') startLoop()
   })
   canvas.oncontextmenu = (e) => e.preventDefault()
