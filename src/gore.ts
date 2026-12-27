@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { V, type Vec, bake, box, cylinder, mesh, texture } from './art'
+import { V, type Vec, bake, box, cylinder, mesh, random, texture } from './art'
 import { soldierPalette, type SoldierRole } from './soldier'
 import { getWoundTextureSet, type WoundCoolingSpec, type WoundKind } from './impacts'
 
@@ -15,9 +15,11 @@ const ARMOR_TAN = 0x8f7c5e
 const ARC_CYAN = 0x4df4ff
 const ARC_WHITE = 0xdcfbff
 
-const MAX_DROPS = 320
-const MAX_GIBS = 56
-const MAX_WOUNDS = 72
+const MAX_DROPS = 420
+const MAX_SPARK_DROPS = 180
+const MAX_MIST = 96
+const MAX_GIBS = 84
+const MAX_WOUNDS = 96
 
 const _dummy = new T.Object3D()
 const _color = new T.Color()
@@ -37,6 +39,8 @@ const _invGroup = new T.Matrix4()
 const _localPos = new V()
 const _localNorm = new V()
 const _localTan = new V()
+const _mistQ = new T.Quaternion()
+const _zAxis = new V(0, 0, 1)
 
 type LimbTemplateKey = 'head' | 'armR' | 'armL' | 'leg'
 
@@ -107,14 +111,31 @@ type SeveredPiece = {
   ownedGeos?: T.BufferGeometry[]
 }
 
+type MistPuff = {
+  pos: Vec
+  vel: Vec
+  size: number
+  grow: number
+  age: number
+  maxAge: number
+  rot: number
+  rotSpd: number
+  opacity: number
+  drag: number
+  rise: number
+}
+
 type BloodPool = {
   mesh: T.Mesh
   age: number
-  targetScale: number
+  targetScaleX: number
+  targetScaleY: number
   maxAge: number
   mat: T.MeshStandardMaterial
   thermal?: boolean
   electric?: boolean
+  isWall?: boolean
+  slowBleed?: boolean
 }
 
 type WoundMatTrack = {
@@ -141,24 +162,170 @@ type ThermalStumpTrack = {
   mode: 'thermal' | 'railgun'
 }
 
-const poolTexture = texture(128, 128, (c) => {
-  const grad = c.createRadialGradient(64, 64, 6, 64, 64, 62)
-  grad.addColorStop(0, '#ffffff')
-  grad.addColorStop(0.58, '#f0f0f0e8')
-  grad.addColorStop(0.84, '#d8d8d888')
-  grad.addColorStop(1, '#ffffff00')
+const poolTexture = texture(256, 256, (c) => {
+  const r = random(8813)
+  const mid = 128
+  // Organic multi-lobed arterial pool with dark viscous center & glistening rim
+  const grad = c.createRadialGradient(mid, mid, 12, mid, mid, 114)
+  grad.addColorStop(0, 'rgba(255,255,255,1)')
+  grad.addColorStop(0.52, 'rgba(244,244,244,0.96)')
+  grad.addColorStop(0.76, 'rgba(222,222,222,0.82)')
+  grad.addColorStop(0.92, 'rgba(204,204,204,0.34)')
+  grad.addColorStop(1, 'rgba(255,255,255,0)')
   c.fillStyle = grad
-  c.fillRect(0, 0, 128, 128)
-  // Organic irregular droplets around the pool edge
-  c.fillStyle = '#ffffffcc'
-  for (let i = 0; i < 18; i++) {
-    const a = (i / 18) * Math.PI * 2 + (i % 3) * 0.19
-    const r = 34 + (i % 5) * 4.5
+  c.fillRect(0, 0, 256, 256)
+
+  // Creeping organic fluid lobes around the perimeter
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 + (r() - 0.5) * 0.35
+    const dist = 42 + r() * 44
+    const rx = 20 + r() * 24
+    const ry = 14 + r() * 18
+    c.fillStyle = `rgba(255,255,255,${0.66 + r() * 0.28})`
     c.beginPath()
-    c.arc(64 + Math.cos(a) * r, 64 + Math.sin(a) * r, 3 + (i % 4) * 1.8, 0, Math.PI * 2)
+    c.ellipse(mid + Math.cos(a) * dist, mid + Math.sin(a) * dist, rx, ry, a, 0, Math.PI * 2)
+    c.fill()
+  }
+  // Fine peripheral satellite splatter drops
+  for (let i = 0; i < 30; i++) {
+    const a = r() * Math.PI * 2
+    const dist = 64 + r() * 54
+    const rad = 2.5 + r() * 6.5
+    c.fillStyle = `rgba(248,248,248,${0.55 + r() * 0.35})`
+    c.beginPath()
+    c.ellipse(mid + Math.cos(a) * dist, mid + Math.sin(a) * dist, rad * 1.45, rad * 0.85, a, 0, Math.PI * 2)
     c.fill()
   }
 })
+
+// High-velocity directional wall exit splatter with streaking impact fan & gravity-driven downward drips!
+const wallSplatterTexture = texture(256, 256, (c) => {
+  const r = random(5527)
+  const cx = 128
+  const cy = 96
+  const core = c.createRadialGradient(cx, cy, 8, cx, cy, 76)
+  core.addColorStop(0, 'rgba(255,255,255,0.98)')
+  core.addColorStop(0.45, 'rgba(240,240,240,0.88)')
+  core.addColorStop(0.8, 'rgba(210,210,210,0.34)')
+  core.addColorStop(1, 'rgba(255,255,255,0)')
+  c.fillStyle = core
+  c.fillRect(0, 0, 256, 256)
+
+  // Radiating high-velocity arterial streaks fanning away from impact center
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2 + (r() - 0.5) * 0.26
+    const len = 36 + r() * 78
+    const w = 2.4 + r() * 6.2
+    c.fillStyle = `rgba(252,252,252,${0.65 + r() * 0.32})`
+    c.beginPath()
+    c.moveTo(cx + Math.cos(a - 0.12) * 14, cy + Math.sin(a - 0.12) * 14)
+    c.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len)
+    c.lineTo(cx + Math.cos(a + 0.12) * 14, cy + Math.sin(a + 0.12) * 14)
+    c.closePath()
+    c.fill()
+    // Teardrop bead at end of high-velocity streak
+    c.beginPath()
+    c.ellipse(
+      cx + Math.cos(a) * (len + 4 + r() * 14),
+      cy + Math.sin(a) * (len + 4 + r() * 14),
+      w * 0.85,
+      w * 0.45,
+      a,
+      0,
+      Math.PI * 2,
+    )
+    c.fill()
+  }
+
+  // Gravity-driven downward vertical wall blood drips running down from the splatter!
+  for (let i = 0; i < 9; i++) {
+    const dx = (r() - 0.5) * 96
+    const startY = cy + 8 + r() * 24
+    const len = 46 + r() * 94
+    const w = 2.0 + r() * 3.8
+    c.fillStyle = `rgba(248,248,248,${0.76 + r() * 0.22})`
+    c.beginPath()
+    c.moveTo(cx + dx - w, startY)
+    c.quadraticCurveTo(cx + dx - w * 0.4, startY + len * 0.55, cx + dx - w * 0.32, startY + len)
+    c.arc(cx + dx, startY + len, w * 0.72, Math.PI, 0, true)
+    c.quadraticCurveTo(cx + dx + w * 0.4, startY + len * 0.55, cx + dx + w, startY)
+    c.closePath()
+    c.fill()
+  }
+})
+
+// Sleek whip-like directional blade cast-off splatter line (aligned to Katana / Monoblade cut plane!)
+const bladeSplatterTexture = texture(256, 256, (c) => {
+  const r = random(3109)
+  const cy = 128
+  for (let i = 0; i < 34; i++) {
+    const u = i / 33
+    const x = 18 + u * 220
+    const y = cy + (r() - 0.5) * (16 + Math.sin(u * Math.PI) * 28)
+    const rx = 5 + Math.sin(u * Math.PI) * (10 + r() * 14)
+    const ry = 2.5 + r() * 5.2
+    c.fillStyle = `rgba(252,252,252,${0.62 + r() * 0.34})`
+    c.beginPath()
+    c.ellipse(x, y, rx, ry, (r() - 0.5) * 0.3, 0, Math.PI * 2)
+    c.fill()
+  }
+})
+
+// Volumetric aerosol blood mist / charred vapor puff texture
+const mistTexture = texture(128, 128, (c) => {
+  c.clearRect(0, 0, 128, 128)
+  const blobs: readonly [number, number, number, number][] = [
+    [64, 64, 52, 0.72],
+    [46, 58, 34, 0.48],
+    [82, 60, 34, 0.48],
+    [60, 78, 36, 0.42],
+    [70, 46, 30, 0.4],
+  ]
+  for (const [bx, by, rad, a] of blobs) {
+    const g = c.createRadialGradient(bx, by, rad * 0.08, bx, by, rad)
+    g.addColorStop(0, `rgba(255,255,255,${a})`)
+    g.addColorStop(0.55, `rgba(230,220,220,${a * 0.42})`)
+    g.addColorStop(1, 'rgba(200,190,190,0)')
+    c.fillStyle = g
+    c.beginPath()
+    c.arc(bx, by, rad, 0, Math.PI * 2)
+    c.fill()
+  }
+})
+
+function createMistMaterial() {
+  return new T.ShaderMaterial({
+    uniforms: { uMap: { value: mistTexture } },
+    vertexShader: /* glsl */ `
+      attribute float aAlpha;
+      varying vec2 vUv;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        vUv = uv;
+        vColor = instanceColor;
+        vAlpha = aAlpha;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uMap;
+      varying vec2 vUv;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        vec4 tex = texture2D(uMap, vUv);
+        float a = tex.a * vAlpha;
+        if (a < 0.01) discard;
+        float shade = mix(0.72, 1.15, vUv.y);
+        gl_FragColor = vec4(vColor * tex.rgb * shade, a);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+  })
+}
 
 const freshCol = new T.Color(BLOOD_FRESH)
 const clotCol = new T.Color(BLOOD_CLOT)
@@ -241,6 +408,12 @@ function makeWoundMaterial(kind: WoundKind): { mat: T.MeshStandardMaterial; cool
 export class GoreSystem {
   private drops: Drop[] = []
   private dropCount = 0
+  private sparkDrops: Drop[] = []
+  private sparkDropCount = 0
+  private mists: MistPuff[] = []
+  private mistCount = 0
+  private mistAlphas = new Float32Array(MAX_MIST)
+  private mistAlphaAttr: T.InstancedBufferAttribute
   private gibs: Gib[] = []
   private gibCount = 0
   private pieces: SeveredPiece[] = []
@@ -248,11 +421,15 @@ export class GoreSystem {
   private wounds: BodyWound[] = []
   private spurts: ArterialSpurt[] = []
   private thermalStumps: ThermalStumpTrack[] = []
-  private cubeGeo = new T.BoxGeometry(1, 1, 1)
+  private dropGeo = new T.OctahedronGeometry(0.65, 1)
+  private sparkGeo = new T.BoxGeometry(1, 1, 1)
+  private mistGeo = new T.PlaneGeometry(1, 1)
   private chunkGeo = new T.DodecahedronGeometry(0.055, 0)
   private poolGeo = new T.PlaneGeometry(1, 1)
   private woundGeo = new T.PlaneGeometry(0.175, 0.175)
   private dropMesh: T.InstancedMesh
+  private sparkDropMesh: T.InstancedMesh
+  private mistMesh: T.InstancedMesh
   private gibMesh: T.InstancedMesh
   private mats = new Map<number, T.MeshStandardMaterial>()
   private limbTemplates = new Map<string, T.Group>()
@@ -262,16 +439,53 @@ export class GoreSystem {
 
   constructor(private scene: T.Scene) {
     this.woundGeo.userData.shared = true
-    this.dropMesh = new T.InstancedMesh(this.cubeGeo, new T.MeshBasicMaterial({ color: 0xffffff }), MAX_DROPS)
+
+    // Glossy wet PBR blood droplets catching sunlight & sky IBL reflections!
+    this.dropMesh = new T.InstancedMesh(
+      this.dropGeo,
+      new T.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.1,
+        metalness: 0.05,
+        envMapIntensity: 1.6,
+      }),
+      MAX_DROPS,
+    )
     this.dropMesh.castShadow = this.dropMesh.receiveShadow = false
     this.dropMesh.frustumCulled = false
     this.dropMesh.count = 0
     this.dropMesh.visible = false
     this.dropMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_DROPS * 3), 3)
 
+    // HDR emissive sparks, molten embers, ionized cyan plasma & blunt dust droplets
+    this.sparkDropMesh = new T.InstancedMesh(
+      this.sparkGeo,
+      new T.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
+      MAX_SPARK_DROPS,
+    )
+    this.sparkDropMesh.castShadow = this.sparkDropMesh.receiveShadow = false
+    this.sparkDropMesh.frustumCulled = false
+    this.sparkDropMesh.count = 0
+    this.sparkDropMesh.visible = false
+    this.sparkDropMesh.instanceColor = new T.InstancedBufferAttribute(
+      new Float32Array(MAX_SPARK_DROPS * 3),
+      3,
+    )
+
+    // Pooled volumetric arterial blood aerosol mist & thermal char vapor clouds (1 draw call!)
+    this.mistAlphaAttr = new T.InstancedBufferAttribute(this.mistAlphas, 1)
+    this.mistGeo.setAttribute('aAlpha', this.mistAlphaAttr)
+    this.mistMesh = new T.InstancedMesh(this.mistGeo, createMistMaterial(), MAX_MIST)
+    this.mistMesh.castShadow = this.mistMesh.receiveShadow = false
+    this.mistMesh.frustumCulled = false
+    this.mistMesh.count = 0
+    this.mistMesh.visible = false
+    this.mistMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_MIST * 3), 3)
+    this.mistMesh.renderOrder = 5
+
     this.gibMesh = new T.InstancedMesh(
       this.chunkGeo,
-      new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.36, metalness: 0.06, envMapIntensity: 1.0 }),
+      new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.28, metalness: 0.06, envMapIntensity: 1.2 }),
       MAX_GIBS,
     )
     this.gibMesh.castShadow = true
@@ -281,7 +495,7 @@ export class GoreSystem {
     this.gibMesh.visible = false
     this.gibMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_GIBS * 3), 3)
 
-    scene.add(this.dropMesh, this.gibMesh)
+    scene.add(this.dropMesh, this.sparkDropMesh, this.mistMesh, this.gibMesh)
   }
 
   private lambert(color: number) {
@@ -290,13 +504,83 @@ export class GoreSystem {
       const wet = color === BLOOD_DARK || color === BLOOD_FRESH
       m = new T.MeshStandardMaterial({
         color,
-        roughness: wet ? 0.22 : 0.78,
+        roughness: wet ? 0.16 : 0.78,
         metalness: 0.04,
-        envMapIntensity: wet ? 1.2 : 0.8,
+        envMapIntensity: wet ? 1.45 : 0.8,
       })
       this.mats.set(color, m)
     }
     return m
+  }
+
+  /** Spawn a translucent hanging crimson blood aerosol mist or acrid thermal char cloud! */
+  spawnMist(
+    pos: Vec,
+    vel: Vec,
+    opts: {
+      color?: number
+      size?: number
+      grow?: number
+      life?: number
+      opacity?: number
+      drag?: number
+      rise?: number
+    } = {},
+  ) {
+    let idx: number
+    if (this.mistCount < MAX_MIST) {
+      idx = this.mistCount++
+      if (idx === this.mists.length) {
+        this.mists.push({
+          pos: new V(),
+          vel: new V(),
+          size: 0.22,
+          grow: 0.65,
+          age: 0,
+          maxAge: 0.7,
+          rot: 0,
+          rotSpd: 0,
+          opacity: 0.45,
+          drag: 3.4,
+          rise: 0.1,
+        })
+      }
+    } else {
+      idx = 0
+      let oldest = -1
+      for (let i = 0; i < MAX_MIST; i++) {
+        const r = this.mists[i].age / this.mists[i].maxAge
+        if (r > oldest) {
+          oldest = r
+          idx = i
+        }
+      }
+    }
+    const m = this.mists[idx]
+    m.pos.copy(pos)
+    m.vel.copy(vel)
+    m.size = opts.size ?? 0.26
+    m.grow = opts.grow ?? 0.75
+    m.age = 0
+    m.maxAge = opts.life ?? 0.62
+    m.rot = Math.random() * Math.PI * 2
+    m.rotSpd = (Math.random() - 0.5) * 1.4
+    m.opacity = opts.opacity ?? 0.48
+    m.drag = opts.drag ?? 3.6
+    m.rise = opts.rise ?? 0.08
+    _color.setHex(opts.color ?? 0x8a0c12)
+    this.mistMesh.setColorAt(idx, _color)
+    this.mistAlphas[idx] = m.opacity
+    _dummy.position.copy(m.pos)
+    _dummy.rotation.set(0, 0, m.rot)
+    _dummy.scale.setScalar(m.size)
+    _dummy.updateMatrix()
+    this.mistMesh.setMatrixAt(idx, _dummy.matrix)
+    this.mistMesh.instanceColor!.needsUpdate = true
+    this.mistAlphaAttr.needsUpdate = true
+    this.mistMesh.instanceMatrix.needsUpdate = true
+    this.mistMesh.count = this.mistCount
+    this.mistMesh.visible = true
   }
 
   private spawnDrop(
@@ -308,6 +592,60 @@ export class GoreSystem {
     clot = true,
     electric = false,
   ) {
+    if (electric) {
+      let idx: number
+      if (this.sparkDropCount < MAX_SPARK_DROPS) {
+        idx = this.sparkDropCount++
+        if (idx === this.sparkDrops.length) {
+          this.sparkDrops.push({
+            pos: new V(),
+            vel: new V(),
+            scale: new V(1, 1, 1),
+            quat: new T.Quaternion(),
+            ttl: 0,
+            max: 0,
+            gravity: 6.5,
+            clot: false,
+            electric: true,
+            grounded: false,
+          })
+        }
+      } else {
+        idx = 0
+        let minTtl = this.sparkDrops[0].ttl
+        for (let i = 1; i < MAX_SPARK_DROPS; i++) {
+          if (this.sparkDrops[i].ttl < minTtl) {
+            minTtl = this.sparkDrops[i].ttl
+            idx = i
+          }
+        }
+      }
+      const d = this.sparkDrops[idx]
+      d.ttl = d.max = ttl
+      d.pos.copy(pos)
+      d.vel.copy(vel)
+      d.gravity = color === CHAR_DARK ? 2.5 : 7.5
+      d.clot = false
+      d.electric = true
+      d.grounded = false
+      d.scale.set(size, size, size * 2.6)
+      _target.copy(pos).add(vel)
+      _dummy.position.copy(pos)
+      _dummy.scale.copy(d.scale)
+      _dummy.lookAt(_target)
+      _dummy.updateMatrix()
+      d.quat.copy(_dummy.quaternion)
+      this.sparkDropMesh.setMatrixAt(idx, _dummy.matrix)
+      const hdr = color === CHAR_DARK || color === BLOOD_CLOT || color === 0x9c8e7c ? 1.0 : 1.75
+      _color.setHex(color).multiplyScalar(hdr)
+      this.sparkDropMesh.setColorAt(idx, _color)
+      this.sparkDropMesh.instanceMatrix.needsUpdate = true
+      this.sparkDropMesh.instanceColor!.needsUpdate = true
+      this.sparkDropMesh.count = this.sparkDropCount
+      this.sparkDropMesh.visible = true
+      return
+    }
+
     let idx: number
     if (this.dropCount < MAX_DROPS) {
       idx = this.dropCount++
@@ -339,11 +677,12 @@ export class GoreSystem {
     d.ttl = d.max = ttl
     d.pos.copy(pos)
     d.vel.copy(vel)
-    d.gravity = electric ? 5.5 : 15
+    d.gravity = 15.5
     d.clot = clot
-    d.electric = electric
+    d.electric = false
     d.grounded = false
-    d.scale.set(size, size, size * (electric ? 2.4 : 3.4))
+    // Elongated aerodynamic glossy crimson droplet streak
+    d.scale.set(size * 1.15, size * 1.05, size * 3.85)
     _target.copy(pos).add(vel)
     _dummy.position.copy(pos)
     _dummy.scale.copy(d.scale)
@@ -543,6 +882,51 @@ export class GoreSystem {
       this.spawnDrop(pos, vel, col, (lethal ? 0.42 : 0.26) + Math.random() * 0.34, size, !isSpark, isSpark)
     }
 
+    // Hanging volumetric crimson arterial aerosol mist (looks extraordinary in real time & Bullet Time!)
+    const mistPuffs =
+      style === 'heavy' || style === 'railgun'
+        ? lethal
+          ? 5
+          : 3
+        : style === 'shotgun'
+          ? lethal
+            ? 4
+            : 2
+          : style === 'pinhole'
+            ? 1
+            : style === 'blade'
+              ? lethal
+                ? 3
+                : 2
+              : lethal
+                ? 2
+                : 1
+    for (let i = 0; i < mistPuffs; i++) {
+      const mv = baseDir
+        .clone()
+        .multiplyScalar((style === 'railgun' ? 2.4 : style === 'heavy' ? 1.85 : 1.25) + Math.random() * 1.1)
+        .add(new V((Math.random() - 0.5) * 0.9, 0.25 + Math.random() * 0.55, (Math.random() - 0.5) * 0.9))
+      const mistCol =
+        style === 'railgun' && i === 0
+          ? 0x72d8e8
+          : style === 'shrapnel' && i % 2 === 0
+            ? 0x2c2420
+            : i % 2 === 0
+              ? 0x8f0d14
+              : 0x5c080c
+      this.spawnMist(pos.clone().addScaledVector(baseDir, 0.08), mv, {
+        color: mistCol,
+        size:
+          (style === 'heavy' || style === 'railgun' ? 0.34 : style === 'pinhole' ? 0.14 : 0.24) *
+          Math.min(1.3, 0.75 + intensity * 0.25),
+        grow: style === 'heavy' || style === 'railgun' ? 1.05 : style === 'pinhole' ? 0.34 : 0.68,
+        life: (lethal ? 0.85 : 0.55) + Math.random() * 0.35,
+        opacity: style === 'pinhole' ? 0.26 : style === 'heavy' || style === 'railgun' ? 0.54 : 0.4,
+        drag: 3.2,
+        rise: 0.06,
+      })
+    }
+
     // Fleshy chunks, bone splinters & shattered armor plates (suppressed/restrained for light non-dismembering rounds)
     const gibCount = gibScale <= 0 ? 0 : Math.min(16, Math.round((lethal ? 8 : 3) * intensity * gibScale))
     for (let i = 0; i < gibCount; i++) {
@@ -638,6 +1022,24 @@ export class GoreSystem {
       const color = i % 3 === 0 ? EMBER_HOT : CHAR_DARK
       this.spawnGib(pos, vel, color, (lethal ? 0.95 : 0.68) * (0.7 + Math.random() * 0.5), false)
     }
+
+    // Acrid rising dark seared-tissue char vapor clouds
+    const vaporPuffs = lethal ? 4 : 2
+    for (let i = 0; i < vaporPuffs; i++) {
+      const mv = baseDir
+        .clone()
+        .multiplyScalar(0.85 + Math.random() * 0.8)
+        .add(new V((Math.random() - 0.5) * 0.7, 0.75 + Math.random() * 0.65, (Math.random() - 0.5) * 0.7))
+      this.spawnMist(pos, mv, {
+        color: i === 0 ? 0x3b2a22 : 0x1e1917,
+        size: 0.22,
+        grow: 0.78,
+        life: 0.9 + Math.random() * 0.35,
+        opacity: 0.44,
+        drag: 2.6,
+        rise: 0.52,
+      })
+    }
   }
 
   /**
@@ -664,29 +1066,56 @@ export class GoreSystem {
       return
     }
     this.spray(neckPos, dir, intensity * 1.55, true, electric, 1, style)
+    // Dramatic crimson aerosol halo hanging at cranial detonation point!
+    for (let i = 0; i < 4; i++) {
+      const mv = dir
+        .clone()
+        .normalize()
+        .multiplyScalar(1.2 + Math.random() * 1.4)
+        .add(new V((Math.random() - 0.5) * 1.5, 0.5 + Math.random() * 1.1, (Math.random() - 0.5) * 1.5))
+      this.spawnMist(neckPos, mv, {
+        color: i % 2 === 0 ? 0x9c1018 : 0x62080d,
+        size: 0.38,
+        grow: 1.25,
+        life: 0.95 + Math.random() * 0.35,
+        opacity: 0.58,
+        drag: 2.9,
+        rise: 0.14,
+      })
+    }
     // Vertical arterial fountain that quickly clots
-    const fCount = Math.min(24, Math.round(14 * intensity))
+    const fCount = Math.min(28, Math.round(16 * intensity))
     for (let i = 0; i < fCount; i++) {
-      const vel = new V((Math.random() - 0.5) * 1.6, 3.8 + Math.random() * 4.2, (Math.random() - 0.5) * 1.6)
+      const vel = new V((Math.random() - 0.5) * 1.8, 3.8 + Math.random() * 4.4, (Math.random() - 0.5) * 1.8)
       this.spawnDrop(
         neckPos,
         vel,
         style === 'railgun' && i % 4 === 0 ? ARC_CYAN : i % 3 ? BLOOD_FRESH : BLOOD_DARK,
-        0.48 + Math.random() * 0.35,
-        0.028,
+        0.5 + Math.random() * 0.35,
+        0.026,
         !(style === 'railgun' && i % 4 === 0),
         style === 'railgun' && i % 4 === 0,
       )
     }
-    // Helmet & skull fragments
-    for (let i = 0; i < Math.min(10, Math.round(6 * intensity)); i++) {
+    // Flat curved skull-plate bone shards + wet cranial tissue chunks + helmet fragments
+    for (let i = 0; i < Math.min(14, Math.round(8 * intensity)); i++) {
       const vel = dir
         .clone()
         .normalize()
-        .multiplyScalar(3.5 + Math.random() * 4)
-        .add(new V((Math.random() - 0.5) * 4, 2.5 + Math.random() * 3.5, (Math.random() - 0.5) * 4))
-      const col = i % 3 === 0 ? ARMOR_OLIVE : i % 2 === 0 ? ARMOR_TAN : BONE
-      this.spawnGib(neckPos, vel, col, 1.35, false)
+        .multiplyScalar(3.4 + Math.random() * 4.4)
+        .add(new V((Math.random() - 0.5) * 4.2, 2.4 + Math.random() * 3.6, (Math.random() - 0.5) * 4.2))
+      const isBoneShard = i % 3 === 0
+      const isMeatChunk = i % 3 === 1
+      const col = isBoneShard
+        ? BONE
+        : isMeatChunk
+          ? i % 2
+            ? BLOOD_DARK
+            : BLOOD_FRESH
+          : i % 2
+            ? ARMOR_OLIVE
+            : ARMOR_TAN
+      this.spawnGib(neckPos, vel, col, isBoneShard ? 1.15 : 1.28, isMeatChunk, isBoneShard)
     }
   }
 
@@ -860,9 +1289,17 @@ export class GoreSystem {
     tpl = new T.Group()
     const pal = soldierPalette(role, 0)
     const meatMat = this.lambert(thermal ? CHAR_DARK : BLOOD_DARK)
+    const meatBrightMat = this.lambert(thermal ? CHAR_DARK : BLOOD_FRESH)
+    const marrowMat = this.lambert(thermal ? CHAR_DARK : BLOOD_CLOT)
     const boneMat = this.lambert(thermal ? EMBER_HOT : BONE)
     const shirtMat = this.lambert(thermal ? CHAR_DARK : pal.shirt)
     const pantsMat = this.lambert(thermal ? CHAR_DARK : pal.pants)
+    const soakedShirtMat = this.lambert(
+      thermal ? CHAR_DARK : new T.Color(pal.shirt).lerp(new T.Color(BLOOD_DARK), 0.55).getHex(),
+    )
+    const soakedPantsMat = this.lambert(
+      thermal ? CHAR_DARK : new T.Color(pal.pants).lerp(new T.Color(BLOOD_DARK), 0.55).getHex(),
+    )
     const helmetMat = this.lambert(pal.helmet)
     const skinMat = this.lambert(thermal ? CHAR_DARK : role === 'heavy' ? 0x23282e : pal.skin)
     const bootMat = this.lambert(0x23201d)
@@ -873,19 +1310,30 @@ export class GoreSystem {
       if (headgearOn) {
         box(tpl, helmetMat, 0, 0.12, -0.01, 0.27, 0.14, 0.28, 0.045)
       }
-      cylinder(tpl, meatMat, 0, -0.1, 0, 0.085, 0.05, 8)
-      cylinder(tpl, boneMat, 0, -0.13, 0, 0.032, 0.06, 6)
+      // Layered severed neck musculature + trachea + exposed cervical spine
+      cylinder(tpl, meatBrightMat, 0, -0.095, 0, 0.088, 0.044, 10)
+      cylinder(tpl, meatMat, 0, -0.116, 0, 0.074, 0.028, 10)
+      cylinder(tpl, boneMat, 0, -0.138, -0.018, 0.026, 0.064, 7)
+      cylinder(tpl, marrowMat, 0, -0.144, -0.018, 0.012, 0.068, 6)
+      cylinder(tpl, meatMat, 0, -0.132, 0.024, 0.018, 0.036, 7)
     } else if (key === 'armR' || key === 'armL') {
-      // Exposed severed shoulder flesh + humerus bone + class-matched tactical sleeve & glove
-      cylinder(tpl, meatMat, 0, 0.14, 0, 0.075, 0.06, 8)
-      cylinder(tpl, boneMat, 0, 0.19, 0, 0.028, 0.07, 6)
-      box(tpl, shirtMat, 0, 0.04, 0, 0.15, 0.26, 0.155, 0.03)
+      // Shredded blood-soaked sleeve cuff + irregular torn deltoid flesh + jagged protruding humerus
+      box(tpl, soakedShirtMat, 0, 0.125, 0, 0.156, 0.075, 0.16, 0.02)
+      cylinder(tpl, meatBrightMat, 0, 0.162, 0, 0.074, 0.052, 10)
+      cylinder(tpl, meatMat, 0.012, 0.184, -0.008, 0.058, 0.032, 8)
+      cylinder(tpl, boneMat, 0, 0.214, 0, 0.025, 0.078, 7)
+      cylinder(tpl, marrowMat, 0, 0.222, 0, 0.011, 0.078, 6)
+      box(tpl, shirtMat, 0, 0.02, 0, 0.15, 0.24, 0.155, 0.03)
       box(tpl, role === 'recon' ? skinMat : shirtMat, 0, -0.16, 0.09, 0.125, 0.14, 0.26, 0.028)
       box(tpl, gloveMat, 0, -0.2, 0.24, 0.11, 0.11, 0.12, 0.024)
     } else {
-      cylinder(tpl, meatMat, 0, 0.32, 0, 0.095, 0.06, 8)
-      cylinder(tpl, boneMat, 0, 0.37, 0, 0.036, 0.08, 6)
-      box(tpl, pantsMat, 0, 0.06, 0, 0.175, 0.52, 0.185, 0.036)
+      // Shredded blood-soaked trouser cuff + layered quadriceps muscle + splintered protruding femur
+      box(tpl, soakedPantsMat, 0, 0.285, 0, 0.184, 0.09, 0.194, 0.024)
+      cylinder(tpl, meatBrightMat, 0, 0.335, 0, 0.094, 0.056, 10)
+      cylinder(tpl, meatMat, -0.014, 0.36, 0.01, 0.074, 0.032, 8)
+      cylinder(tpl, boneMat, 0, 0.396, 0, 0.034, 0.088, 7)
+      cylinder(tpl, marrowMat, 0, 0.404, 0, 0.016, 0.088, 6)
+      box(tpl, pantsMat, 0, 0.05, 0, 0.175, 0.49, 0.185, 0.036)
       box(tpl, this.lambert(pal.pad), 0, -0.16, 0.075, 0.13, 0.12, 0.055, 0.02)
       box(tpl, bootMat, 0, -0.34, 0.06, 0.16, 0.14, 0.29, 0.025)
     }
@@ -993,41 +1441,74 @@ export class GoreSystem {
   }
 
   /**
-   * Ground or wall blood splatter / expanding pool (or blackened thermal scorch mark / electric char when specified!).
+   * Ground expanding arterial pool, gravity-aligned directional wall exit splatter, or diagonal blade cast-off arc
+   * (or blackened thermal scorch / electric char when specified!).
    */
-  addPool(pos: Vec, targetScale = 1.15, normal?: Vec, thermal = false, electric = false) {
-    if (this.pools.length >= 52) {
+  addPool(
+    pos: Vec,
+    targetScale = 1.15,
+    normal?: Vec,
+    thermal = false,
+    electric = false,
+    opts?: { bladeTangent?: Vec | null; slowBleed?: boolean },
+  ) {
+    if (this.pools.length >= 72) {
       const old = this.pools.shift()!
       this.scene.remove(old.mesh)
       old.mat.dispose()
     }
+    const isWall = !!normal && Math.abs(normal.y) < 0.7
+    const isBlade = !thermal && !electric && !!opts?.bladeTangent && opts.bladeTangent.lengthSq() > 1e-6
+    const tex = isBlade
+      ? bladeSplatterTexture
+      : isWall && !thermal && !electric
+        ? wallSplatterTexture
+        : poolTexture
     const mat = new T.MeshStandardMaterial({
-      map: poolTexture,
+      map: tex,
       color: thermal ? EMBER_HOT : electric ? ARC_CYAN : BLOOD_FRESH,
       emissive: thermal ? EMBER_HOT : electric ? ARC_CYAN : 0x000000,
       emissiveIntensity: thermal ? 1.6 : electric ? 1.4 : 0,
-      roughness: thermal || electric ? 0.85 : 0.14,
+      roughness: thermal || electric ? 0.85 : 0.1,
       metalness: 0.05,
-      envMapIntensity: thermal || electric ? 0.5 : 1.35,
+      envMapIntensity: thermal || electric ? 0.5 : 1.55,
       transparent: true,
-      opacity: thermal ? 0.88 : 0.92,
+      opacity: thermal ? 0.88 : 0.94,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
     })
     const m = mesh(this.scene, this.poolGeo, mat, pos.x, pos.y, pos.z)
     m.castShadow = m.receiveShadow = false
-    if (normal && Math.abs(normal.y) < 0.7) {
-      m.position.addScaledVector(normal, 0.022)
-      m.lookAt(m.position.clone().add(normal))
-      m.rotateZ(Math.random() * Math.PI * 2)
+    const scaleX = isBlade ? targetScale * 1.85 : targetScale
+    const scaleY = isBlade ? targetScale * 0.62 : isWall ? targetScale * 1.25 : targetScale
+    if (isWall && normal) {
+      m.position.addScaledVector(normal, 0.022 + (this.pools.length % 12) * 0.0003)
+      // Orient with world +Y upward so vertical wall blood drips ALWAYS run straight downward!
+      buildWoundQuaternion(normal, m.quaternion, isBlade ? opts?.bladeTangent : null, thermal || electric)
+      m.scale.set(scaleX, scaleY, 1)
     } else {
       m.position.y = Math.max(0.019, pos.y) + this.pools.length * 0.0002
-      m.rotation.x = -Math.PI / 2
-      m.rotation.z = Math.random() * Math.PI * 2
+      if (isBlade && opts?.bladeTangent) {
+        buildWoundQuaternion(_upRef.set(0, 1, 0), m.quaternion, opts.bladeTangent, false)
+      } else {
+        m.rotation.x = -Math.PI / 2
+        m.rotation.z = Math.random() * Math.PI * 2
+      }
+      m.scale.set(0.18, 0.18, 1)
     }
-    m.scale.setScalar(0.18)
-    this.pools.push({ mesh: m, age: 0, targetScale, maxAge: 18, mat, thermal, electric })
+    this.pools.push({
+      mesh: m,
+      age: 0,
+      targetScaleX: scaleX,
+      targetScaleY: scaleY,
+      maxAge: opts?.slowBleed ? 28 : 22,
+      mat,
+      thermal,
+      electric,
+      isWall,
+      slowBleed: !!opts?.slowBleed,
+    })
   }
 
   /**
@@ -1335,23 +1816,24 @@ export class GoreSystem {
     }
   }
 
-  update(dt: number) {
+  update(dt: number, camQuat?: T.Quaternion) {
     if (dt <= 0) return
 
-    if (this.dropCount) {
+    const stepDropPool = (list: Drop[], count: number, meshInst: T.InstancedMesh): number => {
+      if (!count) return 0
       let matDirty = false
       let colDirty = false
-      const matArr = this.dropMesh.instanceMatrix.array as Float32Array
-      const colArr = this.dropMesh.instanceColor!.array as Float32Array
+      const matArr = meshInst.instanceMatrix.array as Float32Array
+      const colArr = meshInst.instanceColor!.array as Float32Array
       let i = 0
-      while (i < this.dropCount) {
-        const d = this.drops[i]
+      while (i < count) {
+        const d = list[i]
         d.ttl -= dt
         if (d.ttl <= 0) {
-          const last = --this.dropCount
+          const last = --count
           if (i !== last) {
-            this.drops[i] = this.drops[last]
-            this.drops[last] = d
+            list[i] = list[last]
+            list[last] = d
             matArr.copyWithin(i * 16, last * 16, last * 16 + 16)
             colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
             matDirty = colDirty = true
@@ -1377,15 +1859,66 @@ export class GoreSystem {
           _dummy.quaternion.copy(d.quat)
           _dummy.scale.copy(d.scale)
           _dummy.updateMatrix()
-          this.dropMesh.setMatrixAt(i, _dummy.matrix)
+          meshInst.setMatrixAt(i, _dummy.matrix)
           matDirty = true
         }
         i++
       }
-      this.dropMesh.count = this.dropCount
-      this.dropMesh.visible = this.dropCount > 0
-      if (matDirty) this.dropMesh.instanceMatrix.needsUpdate = true
-      if (colDirty) this.dropMesh.instanceColor!.needsUpdate = true
+      meshInst.count = count
+      meshInst.visible = count > 0
+      if (matDirty) meshInst.instanceMatrix.needsUpdate = true
+      if (colDirty) meshInst.instanceColor!.needsUpdate = true
+      return count
+    }
+
+    this.dropCount = stepDropPool(this.drops, this.dropCount, this.dropMesh)
+    this.sparkDropCount = stepDropPool(this.sparkDrops, this.sparkDropCount, this.sparkDropMesh)
+
+    // Update hanging volumetric blood aerosol mist & thermal char clouds
+    if (this.mistCount) {
+      let colDirty = false
+      const colArr = this.mistMesh.instanceColor!.array as Float32Array
+      let i = 0
+      while (i < this.mistCount) {
+        const m = this.mists[i]
+        m.age += dt
+        if (m.age >= m.maxAge) {
+          const last = --this.mistCount
+          if (i !== last) {
+            this.mists[i] = this.mists[last]
+            this.mists[last] = m
+            colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
+            this.mistAlphas[i] = this.mistAlphas[last]
+            colDirty = true
+          }
+          continue
+        }
+        const damp = Math.exp(-m.drag * dt)
+        m.vel.multiplyScalar(damp)
+        m.vel.y += m.rise * dt
+        m.pos.addScaledVector(m.vel, dt)
+        m.rot += m.rotSpd * dt
+        const t = m.age / m.maxAge
+        const curSize = m.size + m.grow * (1 - (1 - t) * (1 - t))
+        const fade = (t < 0.08 ? t / 0.08 : 1) * (1 - t) * (1 - t)
+        this.mistAlphas[i] = m.opacity * fade
+        _dummy.position.copy(m.pos)
+        if (camQuat) {
+          _mistQ.setFromAxisAngle(_zAxis, m.rot)
+          _dummy.quaternion.copy(camQuat).multiply(_mistQ)
+        } else {
+          _dummy.rotation.set(0, 0, m.rot)
+        }
+        _dummy.scale.setScalar(curSize)
+        _dummy.updateMatrix()
+        this.mistMesh.setMatrixAt(i, _dummy.matrix)
+        i++
+      }
+      this.mistMesh.count = this.mistCount
+      this.mistMesh.visible = this.mistCount > 0
+      this.mistMesh.instanceMatrix.needsUpdate = true
+      this.mistAlphaAttr.needsUpdate = true
+      if (colDirty) this.mistMesh.instanceColor!.needsUpdate = true
     }
 
     if (this.gibCount) {
@@ -1488,8 +2021,8 @@ export class GoreSystem {
           p.vel.z *= 0.52
           p.rot.multiplyScalar(0.45)
           p.bounces++
-          if (p.bleeds && p.bounces === 1) {
-            this.addPool(new V(p.root.position.x, 0.02, p.root.position.z), 0.75)
+          if (p.bleeds && (p.bounces === 1 || p.bounces === 2)) {
+            this.addPool(new V(p.root.position.x, 0.02, p.root.position.z), p.bounces === 1 ? 0.78 : 0.44)
           } else if (p.thermal && p.bounces === 1) {
             this.addPool(new V(p.root.position.x, 0.02, p.root.position.z), 0.52, undefined, true)
           }
@@ -1506,10 +2039,14 @@ export class GoreSystem {
         this.pools.splice(i, 1)
         continue
       }
-      // Expand rapidly on impact, then darken & dry from glossy wet crimson into matte clotted blood (or cool ember/arc to char!)
-      const grow = Math.min(1, p.age * 2.4)
-      p.mesh.scale.setScalar(0.18 + (p.targetScale - 0.18) * (1 - (1 - grow) ** 3))
-      const clotT = Math.min(1, p.age / (p.thermal ? 0.95 : p.electric ? 0.85 : 1.4))
+      // Wall splatters stamp at full size immediately; floor pools creep organically outward (slower on fresh bleeding corpses!)
+      if (!p.isWall) {
+        const rate = p.slowBleed ? 0.42 : 2.1
+        const grow = Math.min(1, p.age * rate)
+        const ease = 1 - (1 - grow) ** 3
+        p.mesh.scale.set(0.18 + (p.targetScaleX - 0.18) * ease, 0.18 + (p.targetScaleY - 0.18) * ease, 1)
+      }
+      const clotT = Math.min(1, p.age / (p.thermal ? 0.95 : p.electric ? 0.85 : p.slowBleed ? 3.2 : 1.7))
       if (p.thermal) {
         p.mat.color.copy(emberCol).lerp(charCol, clotT)
         p.mat.emissiveIntensity = Math.max(0, 1.6 * (1 - clotT) * (1 - clotT))
@@ -1518,9 +2055,9 @@ export class GoreSystem {
         p.mat.emissiveIntensity = Math.max(0, 1.4 * (1 - clotT) * (0.6 + 0.4 * Math.sin(p.age * 42)))
       } else {
         p.mat.color.copy(freshCol).lerp(clotCol, clotT)
-        p.mat.roughness = 0.14 + clotT * 0.64
+        p.mat.roughness = 0.1 + clotT * 0.62
       }
-      if (p.age > p.maxAge - 2) p.mat.opacity = 0.92 * ((p.maxAge - p.age) / 2)
+      if (p.age > p.maxAge - 2) p.mat.opacity = 0.94 * ((p.maxAge - p.age) / 2)
     }
 
     // Update weapon-specific on-body wound cooling: glossy blood clotting, molten thermal/railgun cooling, or flickering Lichtenberg arcs!
@@ -1613,8 +2150,15 @@ export class GoreSystem {
       }
       s.timer -= dt
       if (s.timer <= 0) {
-        s.timer = s.thermal || s.railgun ? 0.065 : s.electric ? 0.08 : 0.042
-        const pressure = Math.max(0.25, s.ttl / s.maxTtl)
+        s.timer = s.thermal || s.railgun ? 0.065 : s.electric ? 0.08 : 0.038
+        const basePressure = Math.max(0.25, s.ttl / s.maxTtl)
+        // Rhythmic cardiac systolic pulse modulation on live arterial bleeding!
+        const age = s.maxTtl - s.ttl
+        const systolic =
+          s.thermal || s.railgun || s.electric
+            ? 1
+            : 0.48 + 0.52 * Math.pow(Math.max(0, Math.sin(age * 16)), 2)
+        const pressure = basePressure * systolic
         s.target.updateWorldMatrix(true, false)
         s.target.getWorldPosition(_spurtPos)
         s.target.getWorldQuaternion(_spurtQuat)
@@ -1625,13 +2169,13 @@ export class GoreSystem {
             .clone()
             .add(
               new V(
-                (Math.random() - 0.5) * 0.45,
-                (s.thermal || s.railgun ? 0.75 : 0.28) + Math.random() * 0.4,
-                (Math.random() - 0.5) * 0.45,
+                (Math.random() - 0.5) * 0.42,
+                (s.thermal || s.railgun ? 0.75 : 0.34) + Math.random() * 0.42,
+                (Math.random() - 0.5) * 0.42,
               ),
             )
             .normalize()
-            .multiplyScalar((s.thermal || s.railgun ? 1.45 : 2.4 + Math.random() * 2.8) * pressure)
+            .multiplyScalar((s.thermal || s.railgun ? 1.45 : 2.6 + Math.random() * 3.1) * pressure)
           const isSpark = s.thermal || s.railgun || (s.electric && Math.random() < 0.75)
           const col = s.railgun
             ? k % 2 === 0
@@ -1643,7 +2187,7 @@ export class GoreSystem {
                 : CHAR_DARK
               : isSpark
                 ? ARC_CYAN
-                : pressure < 0.4
+                : basePressure < 0.4
                   ? BLOOD_CLOT
                   : k % 2
                     ? BLOOD_DARK
@@ -1652,8 +2196,8 @@ export class GoreSystem {
             _spurtPos,
             vel,
             col,
-            (s.thermal || s.railgun ? 0.42 : 0.28) + Math.random() * 0.2,
-            0.017 + pressure * 0.011,
+            (s.thermal || s.railgun ? 0.42 : 0.3) + Math.random() * 0.22,
+            0.017 + pressure * 0.012,
             !isSpark,
             isSpark,
           )
@@ -1666,6 +2210,12 @@ export class GoreSystem {
     this.dropCount = 0
     this.dropMesh.count = 0
     this.dropMesh.visible = false
+    this.sparkDropCount = 0
+    this.sparkDropMesh.count = 0
+    this.sparkDropMesh.visible = false
+    this.mistCount = 0
+    this.mistMesh.count = 0
+    this.mistMesh.visible = false
     this.gibCount = 0
     this.gibMesh.count = 0
     this.gibMesh.visible = false

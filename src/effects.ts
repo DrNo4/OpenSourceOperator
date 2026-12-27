@@ -7,6 +7,7 @@ import type { FirearmId } from './weapons'
 import {
   createInstancedDecalAtlasMaterial,
   getWorldDecalAtlas,
+  resolveStructureDamage,
   resolveSurfaceImpact,
   tileUvRect,
   type DecalGlowConfig,
@@ -20,10 +21,13 @@ export { AudioFX, type SurfaceType } from './audio'
 
 const MAX_PARTICLES = 1024
 const MAX_CASINGS = 64
-const MAX_SMOKE = 144
-const MAX_DECALS = 192
-const MAX_DEBRIS = 96
+const MAX_SMOKE = 176
+const MAX_DECALS = 224
+const MAX_DEBRIS = 128
+const MAX_SLABS = 96
+const MAX_GLASS_SHARDS = 96
 const MAX_PROP_DECALS = 96
+const MAX_CHEW_ZONES = 48
 
 const _dummy = new T.Object3D()
 const _color = new T.Color()
@@ -69,6 +73,14 @@ type DebrisChunk = {
   scale: Vec
   ttl: number
   bounces: number
+}
+
+type SurfaceChewZone = {
+  pos: Vec
+  surface: ImpactSurface
+  chew: number
+  heat: number
+  hits: number
 }
 
 type SmokePuff = {
@@ -226,6 +238,12 @@ export class Effects {
   private casingCount = 0
   private debris: DebrisChunk[] = []
   private debrisCount = 0
+  private slabs: DebrisChunk[] = []
+  private slabCount = 0
+  private glassShards: DebrisChunk[] = []
+  private glassShardCount = 0
+  private chewZones: SurfaceChewZone[] = []
+  private chewCursor = 0
   private smokes: SmokePuff[] = []
   private smokeCount = 0
   private smokeAlphas = new Float32Array(MAX_SMOKE)
@@ -242,11 +260,15 @@ export class Effects {
   private cube = new T.BoxGeometry(1, 1, 1)
   private casingGeo = new T.CylinderGeometry(0.011, 0.011, 0.048, 8)
   private debrisGeo = new T.DodecahedronGeometry(0.036, 0)
+  private slabGeo = new T.BoxGeometry(0.24, 0.036, 0.2)
+  private shardGeo = new T.ConeGeometry(0.055, 0.14, 3)
   private smokeGeo = new T.PlaneGeometry(1, 1)
   private decalGeo = new T.PlaneGeometry(1, 1)
   private particleMesh: T.InstancedMesh
   private casingMesh: T.InstancedMesh
   private debrisMesh: T.InstancedMesh
+  private slabMesh: T.InstancedMesh
+  private glassShardMesh: T.InstancedMesh
   private smokeMesh: T.InstancedMesh
   private decalMesh: T.InstancedMesh
   private flashLights: FlashLightSlot[] = []
@@ -311,6 +333,49 @@ export class Effects {
     this.debrisMesh.visible = false
     this.debrisMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_DEBRIS * 3), 3)
 
+    // Pooled heavy wreckage slabs (torn crate panels, curved drum steel, broken concrete blocks)
+    this.slabMesh = new T.InstancedMesh(
+      this.slabGeo,
+      new T.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.56,
+        metalness: 0.34,
+        envMapIntensity: 1.05,
+      }),
+      MAX_SLABS,
+    )
+    this.slabMesh.castShadow = true
+    this.slabMesh.receiveShadow = false
+    this.slabMesh.frustumCulled = false
+    this.slabMesh.count = 0
+    this.slabMesh.visible = false
+    this.slabMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_SLABS * 3), 3)
+
+    // Pooled sparkling translucent glass shards for shattered observation panes & lamps
+    this.glassShardMesh = new T.InstancedMesh(
+      this.shardGeo,
+      new T.MeshPhysicalMaterial({
+        color: 0xdaf4ff,
+        roughness: 0.08,
+        metalness: 0.14,
+        transparent: true,
+        opacity: 0.78,
+        reflectivity: 0.95,
+        clearcoat: 1,
+        envMapIntensity: 2.1,
+      }),
+      MAX_GLASS_SHARDS,
+    )
+    this.glassShardMesh.castShadow = false
+    this.glassShardMesh.receiveShadow = false
+    this.glassShardMesh.frustumCulled = false
+    this.glassShardMesh.count = 0
+    this.glassShardMesh.visible = false
+    this.glassShardMesh.instanceColor = new T.InstancedBufferAttribute(
+      new Float32Array(MAX_GLASS_SHARDS * 3),
+      3,
+    )
+
     // Pooled volumetric alpha-faded smoke & desert dust clouds (1 draw call, 0 scene.children growth!)
     this.smokeAlphaAttr = new T.InstancedBufferAttribute(this.smokeAlphas, 1)
     this.smokeGeo.setAttribute('aAlpha', this.smokeAlphaAttr)
@@ -349,7 +414,15 @@ export class Effects {
     this.decalMesh.visible = false
     this.decalMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_DECALS * 3), 3)
 
-    scene.add(this.particleMesh, this.casingMesh, this.debrisMesh, this.smokeMesh, this.decalMesh)
+    scene.add(
+      this.particleMesh,
+      this.casingMesh,
+      this.debrisMesh,
+      this.slabMesh,
+      this.glassShardMesh,
+      this.smokeMesh,
+      this.decalMesh,
+    )
 
     // Pre-allocate 2 pooled dynamic world PointLights for gun muzzle flashes & grenade blasts
     for (let i = 0; i < 2; i++) {
@@ -504,6 +577,354 @@ export class Effects {
       this.debrisMesh.count = this.debrisCount
       this.debrisMesh.visible = true
     }
+  }
+
+  /** Spawn tumbling flat wreckage slabs (crate panels, curved drum steel, concrete barrier blocks, molten cleaved halves) */
+  spawnSlabs(
+    pos: Vec,
+    dir: Vec,
+    colors: readonly number[],
+    count: number,
+    speed = 5.4,
+    scale = 1,
+    spread = 0.95,
+  ) {
+    for (let i = 0; i < count; i++) {
+      let idx: number
+      if (this.slabCount < MAX_SLABS) {
+        idx = this.slabCount++
+        if (idx === this.slabs.length) {
+          this.slabs.push({
+            pos: new V(),
+            vel: new V(),
+            rot: new V(),
+            euler: new T.Euler(),
+            scale: new V(1, 1, 1),
+            ttl: 0,
+            bounces: 0,
+          })
+        }
+      } else {
+        idx = 0
+        let minTtl = this.slabs[0].ttl
+        for (let k = 1; k < MAX_SLABS; k++) {
+          if (this.slabs[k].ttl < minTtl) {
+            minTtl = this.slabs[k].ttl
+            idx = k
+          }
+        }
+      }
+      const d = this.slabs[idx]
+      d.pos
+        .copy(pos)
+        .add(new V((Math.random() - 0.5) * 0.36, (Math.random() - 0.3) * 0.32, (Math.random() - 0.5) * 0.36))
+      d.vel
+        .copy(dir)
+        .addScaledVector(new V().randomDirection(), spread)
+        .normalize()
+        .multiplyScalar(speed * (0.45 + Math.random() * 0.9))
+      d.vel.y += 1.6 + Math.random() * 2.6
+      d.rot.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14)
+      d.euler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3)
+      d.ttl = 5.5 + Math.random() * 3.5
+      d.bounces = 0
+      const sc = scale * (0.65 + Math.random() * 0.75)
+      d.scale.set(
+        sc * (0.8 + Math.random() * 0.75),
+        sc * (0.7 + Math.random() * 0.65),
+        sc * (0.75 + Math.random() * 0.7),
+      )
+      _dummy.position.copy(d.pos)
+      _dummy.rotation.copy(d.euler)
+      _dummy.scale.copy(d.scale)
+      _dummy.updateMatrix()
+      this.slabMesh.setMatrixAt(idx, _dummy.matrix)
+      const colHex = colors[i % colors.length]
+      _color.setHex(colHex).multiplyScalar(0.88 + Math.random() * 0.24)
+      this.slabMesh.setColorAt(idx, _color)
+    }
+    if (count > 0) {
+      this.slabMesh.instanceMatrix.needsUpdate = true
+      this.slabMesh.instanceColor!.needsUpdate = true
+      this.slabMesh.count = this.slabCount
+      this.slabMesh.visible = true
+    }
+  }
+
+  /** Spawn glittering tumbling translucent glass shards (shattered bunker observation windows & popped lamps) */
+  spawnGlassShards(pos: Vec, dir: Vec, count: number, speed = 4.6, scale = 1) {
+    for (let i = 0; i < count; i++) {
+      let idx: number
+      if (this.glassShardCount < MAX_GLASS_SHARDS) {
+        idx = this.glassShardCount++
+        if (idx === this.glassShards.length) {
+          this.glassShards.push({
+            pos: new V(),
+            vel: new V(),
+            rot: new V(),
+            euler: new T.Euler(),
+            scale: new V(1, 1, 1),
+            ttl: 0,
+            bounces: 0,
+          })
+        }
+      } else {
+        idx = 0
+        let minTtl = this.glassShards[0].ttl
+        for (let k = 1; k < MAX_GLASS_SHARDS; k++) {
+          if (this.glassShards[k].ttl < minTtl) {
+            minTtl = this.glassShards[k].ttl
+            idx = k
+          }
+        }
+      }
+      const d = this.glassShards[idx]
+      d.pos
+        .copy(pos)
+        .add(new V((Math.random() - 0.5) * 0.52, (Math.random() - 0.5) * 0.52, (Math.random() - 0.5) * 0.22))
+      d.vel
+        .copy(dir)
+        .addScaledVector(new V().randomDirection(), 0.9)
+        .normalize()
+        .multiplyScalar(speed * (0.35 + Math.random() * 0.9))
+      d.vel.y += 0.6 + Math.random() * 1.9
+      d.rot.set((Math.random() - 0.5) * 22, (Math.random() - 0.5) * 22, (Math.random() - 0.5) * 22)
+      d.euler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3)
+      d.ttl = 4.2 + Math.random() * 2.5
+      d.bounces = 0
+      const sc = scale * (0.65 + Math.random() * 0.95)
+      d.scale.set(sc * 0.9, sc * (0.8 + Math.random() * 0.6), sc * 0.28)
+      _dummy.position.copy(d.pos)
+      _dummy.rotation.copy(d.euler)
+      _dummy.scale.copy(d.scale)
+      _dummy.updateMatrix()
+      this.glassShardMesh.setMatrixAt(idx, _dummy.matrix)
+      _color.setHex(i % 3 === 0 ? 0xeefaff : 0xaad8ec)
+      this.glassShardMesh.setColorAt(idx, _color)
+    }
+    if (count > 0) {
+      this.glassShardMesh.instanceMatrix.needsUpdate = true
+      this.glassShardMesh.instanceColor!.needsUpdate = true
+      this.glassShardMesh.count = this.glassShardCount
+      this.glassShardMesh.visible = true
+    }
+  }
+
+  /** Heavy rubble cascade & dust cloud when a concrete Jersey barrier degrades or collapses */
+  barrierCrumbleVfx(pos: Vec, normal: Vec, stage: number, thermal: boolean) {
+    const heavy = stage >= 2
+    const slabCols = thermal
+      ? [0x26201c, 0x8d867b, 0xff7c18]
+      : stage === 1
+        ? [0xcec3b0, 0xa8a093, 0xe65c19]
+        : [0xa8a093, 0x7b746b, 0xcec3b0, 0x5c3624]
+    this.spawnSlabs(pos, normal, slabCols, heavy ? 12 : 6, heavy ? 5.8 : 4.2, heavy ? 1.15 : 0.78, 1.15)
+    this.spawnDebris(pos, normal, 0xbab2a5, heavy ? 16 : 8, heavy ? 6.2 : 4.4, heavy ? 1.25 : 0.85)
+    if (heavy) {
+      this.burst(pos, thermal ? 0xff8c24 : 0xffd28a, thermal ? 18 : 10, 5.6)
+    }
+    const puffs = heavy ? 7 : 3
+    for (let i = 0; i < puffs; i++) {
+      this.smoke(
+        pos
+          .clone()
+          .add(new V((Math.random() - 0.5) * 0.7, 0.1 + Math.random() * 0.45, (Math.random() - 0.5) * 0.5)),
+        normal
+          .clone()
+          .multiplyScalar(0.8 + Math.random() * 1.4)
+          .add(new V((Math.random() - 0.5) * 1.8, 0.65 + Math.random() * 1.1, (Math.random() - 0.5) * 1.8)),
+        {
+          color: thermal && i < 2 ? 0x2a221d : i % 2 === 0 ? 0xd4ccbe : 0xb6aea0,
+          size: heavy ? 0.44 : 0.28,
+          grow: heavy ? 1.45 : 0.85,
+          life: heavy ? 1.35 + Math.random() * 0.45 : 0.85 + Math.random() * 0.3,
+          opacity: heavy ? 0.58 : 0.42,
+          rise: 0.35,
+        },
+      )
+    }
+    this.audio.concreteCrumble(heavy, pos)
+  }
+
+  /** Crystalline shard rain & sound when bunker observation glass cracks or shatters completely open */
+  glassShatterVfx(pos: Vec, normal: Vec, fullShatter: boolean) {
+    this.spawnGlassShards(
+      pos,
+      normal,
+      fullShatter ? 22 : 7,
+      fullShatter ? 4.8 : 3.2,
+      fullShatter ? 1.1 : 0.68,
+    )
+    this.burst(pos, 0xe8faff, fullShatter ? 14 : 6, 4.4)
+    this.audio.glassBreak(fullShatter, pos)
+  }
+
+  /** Electrical ballast spark waterfall & shattered bulb spray when a floodlight or aviation beacon is shot out */
+  fixturePopVfx(pos: Vec) {
+    this.flashLight(pos, 0x9cf4ff, 7.5, 10, 0.14)
+    this.burst(pos, 0x86f4ff, 22, 6.8)
+    this.burst(pos, 0xffe494, 16, 5.4)
+    this.spawnGlassShards(pos, new V(0, -0.5, 0.6).normalize(), 12, 3.8, 0.72)
+    for (let i = 0; i < 3; i++) {
+      this.smoke(
+        pos.clone().add(new V((Math.random() - 0.5) * 0.25, 0, (Math.random() - 0.5) * 0.25)),
+        new V((Math.random() - 0.5) * 0.9, 0.75 + Math.random() * 0.6, (Math.random() - 0.5) * 0.9),
+        { color: 0x26282c, size: 0.24, grow: 0.78, life: 1.05, opacity: 0.48, rise: 0.65 },
+      )
+    }
+    this.audio.lampPop(pos)
+  }
+
+  /** Dramatic weapon-differentiated supply crate destruction (shattered metal panels vs glowing molten cleave!) */
+  crateDestroyVfx(pos: Vec, dir: Vec, mode: 'kinetic' | 'thermal' | 'blade') {
+    const isTherm = mode === 'thermal'
+    const cols = isTherm
+      ? [0x241d1a, 0xff881e, 0x4d5963, 0x2f3c46]
+      : [0x4d5963, 0x2f3c46, 0x7c868d, 0xeb9f18, 0x4b533e]
+    this.spawnSlabs(pos, dir, cols, isTherm ? 12 : 16, isTherm ? 5.2 : 6.8, isTherm ? 1.2 : 1.12, 1.1)
+    this.spawnDebris(pos, dir, isTherm ? 0xff7c18 : 0x52606b, 14, 5.8, 1.05)
+    this.burst(pos, isTherm ? 0xff8c24 : 0xffd272, isTherm ? 28 : 20, 6.8)
+    if (isTherm) this.flashLight(pos, 0xff8a20, 7.2, 10, 0.16)
+    for (let i = 0; i < 6; i++) {
+      this.smoke(
+        pos
+          .clone()
+          .add(new V((Math.random() - 0.5) * 0.6, (Math.random() - 0.3) * 0.5, (Math.random() - 0.5) * 0.6)),
+        dir
+          .clone()
+          .multiplyScalar(1.2 + Math.random() * 1.6)
+          .add(new V((Math.random() - 0.5) * 2.2, 0.8 + Math.random() * 1.4, (Math.random() - 0.5) * 2.2)),
+        {
+          color: isTherm ? (i < 3 ? 0x221b18 : 0x3b2c24) : i % 2 === 0 ? 0xc2b8a8 : 0x626668,
+          size: 0.38,
+          grow: 1.25,
+          life: 1.15 + Math.random() * 0.4,
+          opacity: 0.52,
+          rise: isTherm ? 0.72 : 0.4,
+        },
+      )
+    }
+    this.audio.metalTear(pos)
+  }
+
+  /** Catastrophic secondary pressurized fuel drum fireball explosion! */
+  barrelExplosionVfx(pos: Vec) {
+    this.flashLight(pos, 0xff8c1c, 22, 22, 0.34)
+    this.burst(pos, 0xff7a18, 56, 15)
+    this.burst(pos, 0xffe484, 28, 9.5)
+    this.spawnSlabs(pos, _up, [0x261d19, 0xd95b1e, 0x2f3c46, 0xff7e1a], 16, 9.2, 1.18, 1.25)
+    this.spawnDebris(pos, _up, 0x28221e, 18, 8.8, 1.2)
+    // Bright rising fire core puffs
+    for (let i = 0; i < 9; i++) {
+      this.smoke(
+        pos
+          .clone()
+          .add(new V((Math.random() - 0.5) * 0.7, 0.25 + Math.random() * 0.5, (Math.random() - 0.5) * 0.7)),
+        new V((Math.random() - 0.5) * 4.8, 2.8 + Math.random() * 4.2, (Math.random() - 0.5) * 4.8),
+        {
+          color: i % 2 === 0 ? 0xff8a20 : 0xffdf68,
+          size: 0.82,
+          grow: 2.5,
+          life: 0.42 + Math.random() * 0.22,
+          opacity: 0.84,
+          drag: 3.1,
+          rise: 2.2,
+        },
+      )
+    }
+    // Towering thick black diesel smoke plume
+    for (let i = 0; i < 16; i++) {
+      this.smoke(
+        pos
+          .clone()
+          .add(new V((Math.random() - 0.5) * 1.1, 0.25 + Math.random() * 0.7, (Math.random() - 0.5) * 1.1)),
+        new V((Math.random() - 0.5) * 3.4, 2.0 + Math.random() * 3.6, (Math.random() - 0.5) * 3.4),
+        {
+          color: i % 4 === 0 ? 0x4a382c : 0x1c1917,
+          size: 0.72 + Math.random() * 0.35,
+          grow: 1.95,
+          life: 1.8 + Math.random() * 1.1,
+          opacity: 0.72,
+          drag: 1.7,
+          rise: 1.35,
+        },
+      )
+    }
+    this.addSurfaceDecal(new V(pos.x, 0.02, pos.z), _up, {
+      tile: 'blast_crater',
+      scaleX: 2.35,
+      scaleY: 2.35,
+      tint: 0xffffff,
+      glow: { startColor: 0xff7818, midColor: 0xb82406, intensity: 1.9, duration: 2.8 },
+    })
+    this.audio.explosion(pos)
+  }
+
+  /** Cold-steel or blunt kinetic barrel split / crush with glossy oil spill (no Hollywood fireball!) */
+  barrelRuptureVfx(pos: Vec, dir: Vec, crushed: boolean) {
+    this.spawnSlabs(pos, dir, [0xd95b1e, 0x2f3c46, 0x9aa6b0, 0x1a1e22], crushed ? 10 : 12, 5.4, 1.0, 1.1)
+    this.burst(pos, crushed ? 0xffe4a8 : 0x22262a, 14, 5.2)
+    this.addSurfaceDecal(new V(pos.x, 0.02, pos.z), _up, {
+      tile: 'oil_spill',
+      scaleX: 1.55,
+      scaleY: 1.55,
+      tint: 0xffffff,
+    })
+    this.audio.metalTear(pos)
+  }
+
+  /** Track clustered impacts on static walls/containers/sand to realistically chew surfaces open over repeated fire! */
+  private recordSurfaceChew(
+    pos: Vec,
+    surface: ImpactSurface,
+    weapon: WeaponImpactKind,
+  ): { escalatedTile?: WorldDecalTile; scaleMul: number; escalatedGlow?: DecalGlowConfig } {
+    if (surface === 'glass') return { scaleMul: 1 }
+    const mat = surface === 'concrete' ? 'concrete' : 'crate'
+    const spec = resolveStructureDamage(weapon, mat, 8)
+    let zone: SurfaceChewZone | undefined
+    for (let i = 0; i < this.chewZones.length; i++) {
+      const z = this.chewZones[i]
+      if (z.surface === surface && z.pos.distanceToSquared(pos) <= 0.58 * 0.58) {
+        zone = z
+        break
+      }
+    }
+    if (!zone) {
+      if (this.chewZones.length < MAX_CHEW_ZONES) {
+        zone = { pos: pos.clone(), surface, chew: 0, heat: 0, hits: 0 }
+        this.chewZones.push(zone)
+      } else {
+        zone = this.chewZones[this.chewCursor]
+        this.chewCursor = (this.chewCursor + 1) % MAX_CHEW_ZONES
+        zone.pos.copy(pos)
+        zone.surface = surface
+        zone.chew = 0
+        zone.heat = 0
+        zone.hits = 0
+      }
+    }
+    zone.hits++
+    zone.chew += spec.chew
+    zone.heat += spec.heat
+
+    if (zone.hits >= 2 && zone.heat >= 62 && (surface === 'concrete' || surface === 'metal')) {
+      return {
+        escalatedTile: 'thermal_slag',
+        scaleMul: 1.45,
+        escalatedGlow: { startColor: 0xff8a18, midColor: 0xd42c06, intensity: 3.1, duration: 4.2 },
+      }
+    }
+    if (zone.hits >= 2 && surface === 'concrete' && zone.chew >= 82) {
+      return { escalatedTile: 'concrete_rebar', scaleMul: 1.65 }
+    }
+    if (zone.hits >= 2 && surface === 'metal' && zone.chew >= 82) {
+      return { escalatedTile: 'metal_breach', scaleMul: 1.55 }
+    }
+    if (zone.hits >= 2 && surface === 'sand' && zone.chew >= 64) {
+      return { scaleMul: 1.52 }
+    }
+    return { scaleMul: 1 }
   }
 
   /** Spawn a soft volumetric smoke or desert dust puff */
@@ -789,14 +1210,32 @@ export class Effects {
     this.lastImpactWeapon = weapon
 
     if (placeDecal) {
+      const chew = this.recordSurfaceChew(pos, surface, weapon)
+      const tile = chew.escalatedTile ?? resolved.tile
       this.addSurfaceDecal(pos, normal, {
-        tile: resolved.tile,
-        scaleX: resolved.scaleX,
-        scaleY: resolved.scaleY,
+        tile,
+        scaleX: resolved.scaleX * chew.scaleMul,
+        scaleY: resolved.scaleY * chew.scaleMul,
         tint: resolved.tint,
-        tangent: resolved.alignToTangent ? opts.tangent : null,
-        glow: resolved.glow,
+        tangent: chew.escalatedTile ? null : resolved.alignToTangent ? opts.tangent : null,
+        glow: chew.escalatedGlow ?? resolved.glow,
       })
+      if (chew.escalatedTile === 'concrete_rebar') {
+        this.spawnSlabs(pos, normal, [0xc8c0b2, 0x8e867c, 0x5c3624], 4, 4.8, 0.72)
+        if (playAudio) this.audio.concreteCrumble(false, pos)
+      } else if (chew.escalatedTile === 'metal_breach') {
+        this.spawnSlabs(pos, normal, [0x4d5963, 0xa8b4be, 0x2f3c46], 4, 5.2, 0.72)
+        if (playAudio) this.audio.metalTear(pos)
+      } else if (chew.escalatedTile === 'thermal_slag') {
+        this.smoke(
+          pos.clone().addScaledVector(normal, 0.06),
+          normal
+            .clone()
+            .multiplyScalar(0.8)
+            .add(new V(0, 1.0, 0)),
+          { color: 0x221b18, size: 0.3, grow: 0.95, life: 1.25, opacity: 0.56, rise: 0.85 },
+        )
+      }
     }
 
     // --- EXOTIC & ENERGY WEAPON IMPACTS ---
@@ -996,16 +1435,15 @@ export class Effects {
     const electric = !!opts.electric
 
     if (surface === 'glass') {
-      this.spawnDebris(
+      this.spawnGlassShards(
         pos,
         normal,
-        0xc8eeff,
-        reduced ? 2 : isHeavy ? 16 : 8,
-        isHeavy ? 6.5 : 4.2,
-        isHeavy ? 1.15 : 0.78,
+        reduced ? 2 : isHeavy ? 14 : 6,
+        isHeavy ? 5.5 : 3.8,
+        isHeavy ? 0.95 : 0.65,
       )
       this.burst(pos, 0xe8f8ff, reduced ? 2 : isHeavy ? 14 : 7, 4.5)
-      if (playAudio) this.audio.impact('metal', pos, isHeavy ? 1.25 : 0.8)
+      if (playAudio) this.audio.glassBreak(isHeavy, pos)
     } else if (surface === 'metal') {
       if (reduced) {
         this.burst(pos, 0xffd272, 4, 4.2)
@@ -1790,62 +2228,83 @@ export class Effects {
       }
     }
 
-    // Update tumbling 3D surface debris chunks (concrete rubble, steel chips, glass shards, sand clods)
-    if (this.debrisCount && dt > 0) {
-      let matDirty = false
-      let colDirty = false
-      const matArr = this.debrisMesh.instanceMatrix.array as Float32Array
-      const colArr = this.debrisMesh.instanceColor!.array as Float32Array
-      let i = 0
-      while (i < this.debrisCount) {
-        const d = this.debris[i]
-        d.ttl -= dt
-        if (d.ttl <= 0) {
-          const last = --this.debrisCount
-          if (i !== last) {
-            this.debris[i] = this.debris[last]
-            this.debris[last] = d
-            matArr.copyWithin(i * 16, last * 16, last * 16 + 16)
-            colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
-            matDirty = colDirty = true
+    // Update tumbling 3D surface debris chunks, wreckage slabs & glittering glass shards
+    if (dt > 0) {
+      const stepDebrisPool = (
+        list: DebrisChunk[],
+        count: number,
+        meshInst: T.InstancedMesh,
+        floorY: number,
+        gravity: number,
+        restitution: number,
+      ): number => {
+        if (!count) return 0
+        let matDirty = false
+        let colDirty = false
+        const matArr = meshInst.instanceMatrix.array as Float32Array
+        const colArr = meshInst.instanceColor!.array as Float32Array
+        let i = 0
+        while (i < count) {
+          const d = list[i]
+          d.ttl -= dt
+          if (d.ttl <= 0) {
+            const last = --count
+            if (i !== last) {
+              list[i] = list[last]
+              list[last] = d
+              matArr.copyWithin(i * 16, last * 16, last * 16 + 16)
+              colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
+              matDirty = colDirty = true
+            }
+            continue
           }
-          continue
-        }
-        let moved = false
-        if (d.bounces < 3) {
-          d.pos.addScaledVector(d.vel, dt)
-          d.vel.y -= 17.5 * dt
-          d.euler.x += d.rot.x * dt
-          d.euler.y += d.rot.y * dt
-          d.euler.z += d.rot.z * dt
-          if (d.pos.y <= 0.03) {
-            d.pos.y = 0.03
-            d.vel.y = Math.abs(d.vel.y) * 0.32
-            d.vel.x *= 0.55
-            d.vel.z *= 0.55
-            d.rot.multiplyScalar(0.5)
-            d.bounces++
+          let moved = false
+          if (d.bounces < 4) {
+            d.pos.addScaledVector(d.vel, dt)
+            d.vel.y -= gravity * dt
+            d.euler.x += d.rot.x * dt
+            d.euler.y += d.rot.y * dt
+            d.euler.z += d.rot.z * dt
+            if (d.pos.y <= floorY) {
+              d.pos.y = floorY
+              d.vel.y = Math.abs(d.vel.y) * restitution
+              d.vel.x *= 0.56
+              d.vel.z *= 0.56
+              d.rot.multiplyScalar(0.52)
+              d.bounces++
+            }
+            moved = true
           }
-          moved = true
+          if (d.ttl < 0.65) {
+            d.scale.multiplyScalar(Math.max(0.01, 1 - dt * 1.65))
+            moved = true
+          }
+          if (moved) {
+            _dummy.position.copy(d.pos)
+            _dummy.rotation.copy(d.euler)
+            _dummy.scale.copy(d.scale)
+            _dummy.updateMatrix()
+            meshInst.setMatrixAt(i, _dummy.matrix)
+            matDirty = true
+          }
+          i++
         }
-        if (d.ttl < 0.55) {
-          d.scale.multiplyScalar(Math.max(0.01, 1 - dt * 1.9))
-          moved = true
-        }
-        if (moved) {
-          _dummy.position.copy(d.pos)
-          _dummy.rotation.copy(d.euler)
-          _dummy.scale.copy(d.scale)
-          _dummy.updateMatrix()
-          this.debrisMesh.setMatrixAt(i, _dummy.matrix)
-          matDirty = true
-        }
-        i++
+        meshInst.count = count
+        meshInst.visible = count > 0
+        if (matDirty) meshInst.instanceMatrix.needsUpdate = true
+        if (colDirty) meshInst.instanceColor!.needsUpdate = true
+        return count
       }
-      this.debrisMesh.count = this.debrisCount
-      this.debrisMesh.visible = this.debrisCount > 0
-      if (matDirty) this.debrisMesh.instanceMatrix.needsUpdate = true
-      if (colDirty) this.debrisMesh.instanceColor!.needsUpdate = true
+      this.debrisCount = stepDebrisPool(this.debris, this.debrisCount, this.debrisMesh, 0.03, 17.5, 0.32)
+      this.slabCount = stepDebrisPool(this.slabs, this.slabCount, this.slabMesh, 0.045, 18.5, 0.28)
+      this.glassShardCount = stepDebrisPool(
+        this.glassShards,
+        this.glassShardCount,
+        this.glassShardMesh,
+        0.025,
+        16.0,
+        0.38,
+      )
     }
 
     // Update volumetric billowing smoke & dust plumes
@@ -2011,6 +2470,14 @@ export class Effects {
     this.debrisCount = 0
     this.debrisMesh.count = 0
     this.debrisMesh.visible = false
+    this.slabCount = 0
+    this.slabMesh.count = 0
+    this.slabMesh.visible = false
+    this.glassShardCount = 0
+    this.glassShardMesh.count = 0
+    this.glassShardMesh.visible = false
+    this.chewZones = []
+    this.chewCursor = 0
     this.smokeCount = 0
     this.smokeMesh.count = 0
     this.smokeMesh.visible = false
