@@ -1,6 +1,90 @@
 import { V, type Vec } from './art'
 import { ROLES, type SoldierRole } from './soldier'
-import type { NavPoint, TacticalNav } from './nav'
+import type { NavHazard, NavPoint, TacticalNav } from './nav'
+
+export type AILevel = 'standard' | 'advanced' | 'apex'
+
+export type AIProfile = {
+  level: AILevel
+  label: string
+  summary: string
+  smart: boolean
+  leadFactor: number // 0..1 ballistic velocity lead multiplier
+  velSmoothRate: number // Hz exponential smoothing on observed player velocity
+  stealthWeight: number // A* sightline-exposure routing cost
+  acqMult: number // multiplier on initial target-acquisition delay
+  fireCadenceMult: number // multiplier on cooldown between bursts
+  peekFeintChance: number // probability of reacting when player hard-scopes peek corner
+  barrelOpportunism: boolean // intentionally shoot red barrels near player
+  crossfireWeight: number // angular spread weight in cover & flank scoring
+  peelBackDist: number // CQB kite/peel-back trigger distance (m)
+  reloadPunish: boolean // push when player is spotted reloading
+  guardAdapt: boolean // counter-tactics after player deflects rounds
+  shootAndScootShots: number // marksman shots before relocating vantage
+  medicRallyRate: number // suppression/s cleared by nearby Field Medic
+}
+
+export const AI_PROFILES: Record<AILevel, AIProfile> = {
+  standard: {
+    level: 'standard',
+    label: 'Standard (Classic)',
+    summary: 'Classic tactical fireteam AI with cover, flanking, suppression, and grenade telegraphs.',
+    smart: false,
+    leadFactor: 0,
+    velSmoothRate: 0,
+    stealthWeight: 0,
+    acqMult: 1,
+    fireCadenceMult: 1,
+    peekFeintChance: 0,
+    barrelOpportunism: false,
+    crossfireWeight: 0,
+    peelBackDist: 0,
+    reloadPunish: false,
+    guardAdapt: false,
+    shootAndScootShots: 99,
+    medicRallyRate: 0.25,
+  },
+  advanced: {
+    level: 'advanced',
+    label: 'Advanced (Smart Squad)',
+    summary:
+      'Stealth view-cone flanking, crossfire pincers, ballistic lead, destructible cover & barrel traps, peek feints, and counter-tactics.',
+    smart: true,
+    leadFactor: 0.68,
+    velSmoothRate: 5.5,
+    stealthWeight: 2.35,
+    acqMult: 0.85,
+    fireCadenceMult: 0.94,
+    peekFeintChance: 0.88,
+    barrelOpportunism: true,
+    crossfireWeight: 1.25,
+    peelBackDist: 5.0,
+    reloadPunish: true,
+    guardAdapt: true,
+    shootAndScootShots: 2,
+    medicRallyRate: 0.5,
+  },
+  apex: {
+    level: 'apex',
+    label: 'Apex (Spec-Ops)',
+    summary:
+      'Elite Spec-Ops tempo: tight ballistic lead, aggressive pincer crossfires, instant cover displacement, corner-swap feints, and relentless counter-play.',
+    smart: true,
+    leadFactor: 0.88,
+    velSmoothRate: 8.5,
+    stealthWeight: 3.4,
+    acqMult: 0.65,
+    fireCadenceMult: 0.84,
+    peekFeintChance: 1.0,
+    barrelOpportunism: true,
+    crossfireWeight: 1.85,
+    peelBackDist: 5.8,
+    reloadPunish: true,
+    guardAdapt: true,
+    shootAndScootShots: 1,
+    medicRallyRate: 0.68,
+  },
+}
 
 export type AIState =
   | 'engage'
@@ -17,7 +101,7 @@ export type AIState =
   | 'bound'
   | 'support'
 
-export type SquadOrder = 'none' | 'overwatch' | 'flank' | 'push' | 'support'
+export type SquadOrder = 'none' | 'overwatch' | 'flank' | 'push' | 'support' | 'coverAlly' | 'bound'
 
 export type CoverObstacle = {
   id: number
@@ -66,10 +150,19 @@ export type BotAI = {
   coverId: number // -1 if none
   coverPos: Vec
   peekPos: Vec
+  altCoverPos: Vec
+  altPeekPos: Vec
+  altPeekLean: number
+  hasAltCorner: boolean
+  cornerSwaps: number
+  peekFeints: number
+  excludeCoverId: number
   coverLow: boolean
   coverCrouch: number // 0..0.42m smooth crouch height behind low cover
   peekLean: number // -1 (lean left), 0 (none), +1 (lean right) around tall cover
   flankDir: number // -1 or +1
+  desiredAngle: number // crossfire azimuth around player (rad)
+  hasDesiredAngle: boolean
   grenadeCooldown: number
   grenadeWindup: number // >0 counting down to release
   grenadeFollow: number // >0 counting down after release
@@ -78,6 +171,7 @@ export type BotAI = {
   laserDuration: number
   laserTarget: Vec
   volleysFired: number
+  shotsFromCover: number
   lastHurtTime: number
   needsCover: boolean
   // Magazine & tactical reload state
@@ -100,10 +194,16 @@ export type BotAI = {
   pathTimer: number
   boundTarget: Vec
   evadePos: Vec
-  // Squad coordination & casualty awareness
+  // Squad coordination, medic triage & reactive counter-tactics
   squadOrder: SquadOrder
   casualtyGlanceTimer: number
   casualtyGlancePos: Vec
+  ralliedByMedic: number // 0..1 poise/stagger stabilization from nearby Field Medic
+  displacing: boolean
+  shiftingCorner: boolean
+  barrelShotTimer: number
+  peelBackTimer: number
+  pressTimer: number
   callTag: string
 }
 
@@ -115,10 +215,19 @@ export function createBotAI(role: SoldierRole, phase: number): BotAI {
     coverId: -1,
     coverPos: new V(),
     peekPos: new V(),
+    altCoverPos: new V(),
+    altPeekPos: new V(),
+    altPeekLean: 0,
+    hasAltCorner: false,
+    cornerSwaps: 0,
+    peekFeints: 0,
+    excludeCoverId: -1,
     coverLow: false,
     coverCrouch: 0,
     peekLean: 0,
     flankDir: phase % 8 < 4 ? 1 : -1,
+    desiredAngle: 0,
+    hasDesiredAngle: false,
     grenadeCooldown: role === 'grenadier' ? 2.6 + (phase % 3) * 0.8 : 99,
     grenadeWindup: 0,
     grenadeFollow: 0,
@@ -127,6 +236,7 @@ export function createBotAI(role: SoldierRole, phase: number): BotAI {
     laserDuration: 0.82,
     laserTarget: new V(),
     volleysFired: 0,
+    shotsFromCover: 0,
     lastHurtTime: -99,
     needsCover: false,
     ammo: spec.magSize,
@@ -148,6 +258,12 @@ export function createBotAI(role: SoldierRole, phase: number): BotAI {
     squadOrder: 'none',
     casualtyGlanceTimer: 0,
     casualtyGlancePos: new V(),
+    ralliedByMedic: 0,
+    displacing: false,
+    shiftingCorner: false,
+    barrelShotTimer: 0,
+    peelBackTimer: 0,
+    pressTimer: 0,
     callTag: '',
   }
 }
@@ -159,10 +275,19 @@ export function resetBotAI(ai: BotAI, role: SoldierRole, phase: number) {
   ai.coverId = -1
   ai.coverPos.setScalar(0)
   ai.peekPos.setScalar(0)
+  ai.altCoverPos.setScalar(0)
+  ai.altPeekPos.setScalar(0)
+  ai.altPeekLean = 0
+  ai.hasAltCorner = false
+  ai.cornerSwaps = 0
+  ai.peekFeints = 0
+  ai.excludeCoverId = -1
   ai.coverLow = false
   ai.coverCrouch = 0
   ai.peekLean = 0
   ai.flankDir = phase % 8 < 4 ? 1 : -1
+  ai.desiredAngle = 0
+  ai.hasDesiredAngle = false
   ai.grenadeCooldown = role === 'grenadier' ? 2.6 + (phase % 3) * 0.8 : 99
   ai.grenadeWindup = 0
   ai.grenadeFollow = 0
@@ -171,6 +296,7 @@ export function resetBotAI(ai: BotAI, role: SoldierRole, phase: number) {
   ai.laserDuration = 0.82
   ai.laserTarget.setScalar(0)
   ai.volleysFired = 0
+  ai.shotsFromCover = 0
   ai.lastHurtTime = -99
   ai.needsCover = false
   ai.ammo = spec.magSize
@@ -192,6 +318,12 @@ export function resetBotAI(ai: BotAI, role: SoldierRole, phase: number) {
   ai.squadOrder = 'none'
   ai.casualtyGlanceTimer = 0
   ai.casualtyGlancePos.setScalar(0)
+  ai.ralliedByMedic = 0
+  ai.displacing = false
+  ai.shiftingCorner = false
+  ai.barrelShotTimer = 0
+  ai.peelBackTimer = 0
+  ai.pressTimer = 0
   ai.callTag = ''
 }
 
@@ -201,6 +333,9 @@ export type CoverChoice = {
   peekPos: Vec
   low: boolean
   peekLean: number // -1 (lean left), 0 (pop up), +1 (lean right)
+  altHidePos?: Vec
+  altPeekPos?: Vec
+  altPeekLean?: number
 }
 
 export type CoverSearchOptions = {
@@ -208,16 +343,76 @@ export type CoverSearchOptions = {
   preferFlank?: boolean
   flankSign?: number
   preferHighGround?: boolean
+  preferTall?: boolean
   maxBotDist?: number
   nav?: TacticalNav
+  excludeCoverId?: number
+  isCoverIntact?: (coverId: number) => boolean
+  desiredAngle?: number
+  allyAngles?: readonly number[]
+  crossfireWeight?: number
+  hazards?: readonly NavHazard[]
+  hazardCount?: number
+  playerFwdX?: number
+  playerFwdZ?: number
+  wantAltCorner?: boolean
 }
 
 const _testHide = new V()
 const _testPeek = new V()
 
+function angleDiffAbs(a: number, b: number): number {
+  let d = (a - b + Math.PI) % (Math.PI * 2)
+  if (d < 0) d += Math.PI * 2
+  return Math.abs(d - Math.PI)
+}
+
+function scoreTacticalSpot(px: number, pz: number, playerPos: Vec, opts: CoverSearchOptions): number {
+  let bonus = 0
+  const cw = opts.crossfireWeight ?? 0
+  if (cw > 0) {
+    const spotAng = Math.atan2(px - playerPos.x, pz - playerPos.z)
+    if (opts.desiredAngle !== undefined) {
+      const err = angleDiffAbs(spotAng, opts.desiredAngle)
+      bonus += err * cw
+    }
+    if (opts.allyAngles && opts.allyAngles.length > 0) {
+      let minSep = Math.PI
+      for (let i = 0; i < opts.allyAngles.length; i++) {
+        const sep = angleDiffAbs(spotAng, opts.allyAngles[i])
+        if (sep < minSep) minSep = sep
+      }
+      // Strongly discourage clustering on the exact same firing line as a teammate
+      if (minSep < 0.65) bonus += (0.65 - minSep) * cw * 2.2
+    }
+  }
+  // Prefer cover angles outside the player's direct forward crosshair cone
+  if (opts.playerFwdX !== undefined && opts.playerFwdZ !== undefined) {
+    const dx = px - playerPos.x
+    const dz = pz - playerPos.z
+    const d = Math.hypot(dx, dz) || 1
+    const dot = (dx / d) * opts.playerFwdX + (dz / d) * opts.playerFwdZ
+    if (dot > 0.6) bonus += (dot - 0.6) * 2.6
+  }
+  // Penalize cover spots right beside active blast hazards (or mildly near intact red barrels)
+  const hCount = opts.hazardCount ?? opts.hazards?.length ?? 0
+  if (opts.hazards && hCount > 0) {
+    for (let i = 0; i < hCount; i++) {
+      const hz = opts.hazards[i]
+      const hd = Math.hypot(px - hz.x, pz - hz.z)
+      if (hd < hz.radius) {
+        const weight = hz.radius >= 4.5 ? 6.5 : 1.1
+        bonus += (1 - hd / hz.radius) * weight
+      }
+    }
+  }
+  return bonus
+}
+
 /**
- * Find the best tactical cover spot for a soldier relative to the player, avoiding claimed spots,
- * ensuring the hide position breaks LOS, and choosing tight corner-peek spots with lean directions on tall cover.
+ * Find the best tactical cover spot for a soldier relative to the player, avoiding claimed/destroyed
+ * spots and blast hazards, ensuring the hide position breaks LOS, optimizing crossfire sector spread,
+ * and computing primary + alternate corner-peek spots with lean directions on tall cover.
  */
 export function findBestCover(
   botPos: Vec,
@@ -232,8 +427,12 @@ export function findBestCover(
   const preferFlank = !!opts.preferFlank
   const flankSign = opts.flankSign ?? 1
   const preferHigh = !!opts.preferHighGround
+  const preferTall = !!opts.preferTall
   const maxBotDist = opts.maxBotDist ?? (preferFlank ? 18.5 : 14.5)
   const nav = opts.nav
+  const excludeId = opts.excludeCoverId ?? -1
+  const isCoverIntact = opts.isCoverIntact
+  const wantAlt = !!opts.wantAltCorner
 
   let bestScore = Infinity
   let bestId = -1
@@ -245,6 +444,14 @@ export function findBestCover(
   let bestPz = 0
   let bestLow = false
   let bestLean = 0
+  let hasBestAlt = false
+  let bestAltHx = 0
+  let bestAltHy = 0
+  let bestAltHz = 0
+  let bestAltPx = 0
+  let bestAltPy = 0
+  let bestAltPz = 0
+  let bestAltLean = 0
 
   // Unit vector from player toward bot (for scoring lateral flanking angle)
   const pbX = botPos.x - playerPos.x
@@ -256,7 +463,8 @@ export function findBestCover(
   const pSideZ = -pFwdX
 
   for (const cov of RANGE_COVER) {
-    if (claimedIds.has(cov.id)) continue
+    if (claimedIds.has(cov.id) || cov.id === excludeId) continue
+    if (isCoverIntact && !isCoverIntact(cov.id)) continue
     const baseY = cov.y ?? 0
     const dxB = cov.x - botPos.x
     const dzB = cov.z - botPos.z
@@ -276,7 +484,11 @@ export function findBestCover(
       const px = cov.x - 1.35
       const pz = cov.z
       if (nav && (!nav.isWalkable(hx, hz) || !nav.isWalkable(px, pz))) continue
-      const score = distBot * 0.72 + Math.abs(distPlayer - 15) * 0.3 - (preferHigh ? 4.2 : 1.0)
+      const score =
+        distBot * 0.72 +
+        Math.abs(distPlayer - 15) * 0.3 -
+        (preferHigh ? 4.2 : 1.0) +
+        scoreTacticalSpot(px, pz, playerPos, opts)
       if (!(score < bestScore)) continue
       _testPeek.set(px, baseY + 1.48, pz)
       if (!hasLos(_testPeek, playerPos)) continue
@@ -290,6 +502,7 @@ export function findBestCover(
       bestPz = pz
       bestLow = true
       bestLean = 0
+      hasBestAlt = false
       continue
     }
 
@@ -318,7 +531,12 @@ export function findBestCover(
       if (Math.abs(px) > 20.3 || Math.abs(pz) > 20.3) continue
 
       const idealPlayerDist = preferFar ? 14 : 9.5
-      let score = distBot + Math.abs(distPlayer - idealPlayerDist) * 0.45 - 0.8
+      let score =
+        distBot +
+        Math.abs(distPlayer - idealPlayerDist) * 0.45 -
+        0.8 +
+        (preferTall ? 2.6 : 0) +
+        scoreTacticalSpot(hx, hz, playerPos, opts)
       if (preferFlank) {
         const lateral = (hx - playerPos.x) * pSideX + (hz - playerPos.z) * pSideZ
         score -= lateral * flankSign * 0.35
@@ -342,19 +560,22 @@ export function findBestCover(
       bestPz = pz
       bestLow = true
       bestLean = 0
+      hasBestAlt = false
     } else {
       // Tall cover (crate stacks, shipping containers, bunker): tuck tightly near the closest clear corner
-      // and compute a realistic corner-lean peek instead of walking 4m into the open!
+      // and compute a realistic corner-lean peek (plus optional alternate corner for corner-swap feints!)
       const prefSide = (botPos.x - cov.x) * tx + (botPos.z - cov.z) * tz >= 0 ? 1 : -1
       const altSide = -prefSide
       const halfHide = Math.max(0, cov.halfW - 0.48)
-      const peekStep = cov.halfW + 0.62
+      const peekStep = cov.halfW + (cov.halfD >= 1.2 ? 0.72 : 0.62)
       const hideOffX = nx * sign * offset
       const hideOffZ = nz * sign * offset
-      const peekOffX = nx * sign * (cov.halfD + 0.35)
-      const peekOffZ = nz * sign * (cov.halfD + 0.35)
+      // Deep obstacles (containers/bunker, halfD >= 1.2): step up toward the front corner along the flank so LOS clears!
+      const peekDepth = cov.halfD >= 1.2 ? -cov.halfD * 0.5 : cov.halfD + 0.35
+      const peekOffX = nx * sign * peekDepth
+      const peekOffZ = nz * sign * peekDepth
       const idealPlayerDist = preferFar ? 14.5 : 9.8
-      const distPenalty = Math.abs(distPlayer - idealPlayerDist) * 0.45
+      const distPenalty = Math.abs(distPlayer - idealPlayerDist) * 0.45 - (preferTall ? 1.4 : 0)
 
       const hideAlong1 = prefSide * halfHide
       const hx1 = cov.x + tx * hideAlong1 + hideOffX
@@ -369,7 +590,10 @@ export function findBestCover(
         (!nav || (nav.isWalkable(hx1, hz1) && nav.isWalkable(px1, pz1)))
       let s1 = Infinity
       if (ok1) {
-        s1 = Math.hypot(hx1 - botPos.x, hz1 - botPos.z) + distPenalty
+        s1 =
+          Math.hypot(hx1 - botPos.x, hz1 - botPos.z) +
+          distPenalty +
+          scoreTacticalSpot(px1, pz1, playerPos, opts)
         if (preferFlank) {
           const lateral = (px1 - playerPos.x) * pSideX + (pz1 - playerPos.z) * pSideZ
           s1 -= lateral * flankSign * 0.42
@@ -389,7 +613,10 @@ export function findBestCover(
         (!nav || (nav.isWalkable(hx2, hz2) && nav.isWalkable(px2, pz2)))
       let s2 = Infinity
       if (ok2) {
-        s2 = Math.hypot(hx2 - botPos.x, hz2 - botPos.z) + distPenalty
+        s2 =
+          Math.hypot(hx2 - botPos.x, hz2 - botPos.z) +
+          distPenalty +
+          scoreTacticalSpot(px2, pz2, playerPos, opts)
         if (preferFlank) {
           const lateral = (px2 - playerPos.x) * pSideX + (pz2 - playerPos.z) * pSideZ
           s2 -= lateral * flankSign * 0.42
@@ -399,6 +626,15 @@ export function findBestCover(
       // Skip all raycasts when neither side can improve on the current best score
       if ((!ok1 || !(s1 < bestScore)) && (!ok2 || !(s2 < bestScore))) continue
 
+      const computeLean = (hx: number, hz: number, px: number, pz: number) => {
+        const toPlX = playerPos.x - px
+        const toPlZ = playerPos.z - pz
+        const plLen = Math.hypot(toPlX, toPlZ) || 1
+        const rightX = -toPlZ / plLen
+        const rightZ = toPlX / plLen
+        return (px - hx) * rightX + (pz - hz) * rightZ >= 0 ? 1 : -1
+      }
+
       // Check prefSide first whenever ok1 to preserve original `break` semantics even when
       // preferFlank yields s1 >= bestScore && s2 < bestScore.
       if (ok1) {
@@ -407,15 +643,6 @@ export function findBestCover(
           _testPeek.set(px1, 1.45, pz1)
           if (hasLos(_testPeek, playerPos)) {
             if (s1 < bestScore) {
-              // Determine soldier-local lean direction (+1 right, -1 left) when facing player from peekPos
-              const toPlX = playerPos.x - px1
-              const toPlZ = playerPos.z - pz1
-              const plLen = Math.hypot(toPlX, toPlZ) || 1
-              // Soldier's local right vector (-X in rig) points at (-toPlZ, toPlX) / plLen
-              const rightX = -toPlZ / plLen
-              const rightZ = toPlX / plLen
-              const stepDirX = px1 - hx1
-              const stepDirZ = pz1 - hz1
               bestScore = s1
               bestId = cov.id
               bestHx = hx1
@@ -425,7 +652,24 @@ export function findBestCover(
               bestPy = 0.99
               bestPz = pz1
               bestLow = false
-              bestLean = stepDirX * rightX + stepDirZ * rightZ >= 0 ? 1 : -1
+              bestLean = computeLean(hx1, hz1, px1, pz1)
+              hasBestAlt = false
+              if (wantAlt && ok2 && Math.hypot(px2 - px1, pz2 - pz1) > 1.2) {
+                _testHide.set(hx2, 1.38, hz2)
+                if (!hasLos(_testHide, playerPos)) {
+                  _testPeek.set(px2, 1.45, pz2)
+                  if (hasLos(_testPeek, playerPos)) {
+                    hasBestAlt = true
+                    bestAltHx = hx2
+                    bestAltHy = 0.99
+                    bestAltHz = hz2
+                    bestAltPx = px2
+                    bestAltPy = 0.99
+                    bestAltPz = pz2
+                    bestAltLean = computeLean(hx2, hz2, px2, pz2)
+                  }
+                }
+              }
             }
             continue
           }
@@ -437,15 +681,6 @@ export function findBestCover(
         if (!hasLos(_testHide, playerPos)) {
           _testPeek.set(px2, 1.45, pz2)
           if (hasLos(_testPeek, playerPos)) {
-            // Determine soldier-local lean direction (+1 right, -1 left) when facing player from peekPos
-            const toPlX = playerPos.x - px2
-            const toPlZ = playerPos.z - pz2
-            const plLen = Math.hypot(toPlX, toPlZ) || 1
-            // Soldier's local right vector (-X in rig) points at (-toPlZ, toPlX) / plLen
-            const rightX = -toPlZ / plLen
-            const rightZ = toPlX / plLen
-            const stepDirX = px2 - hx2
-            const stepDirZ = pz2 - hz2
             bestScore = s2
             bestId = cov.id
             bestHx = hx2
@@ -455,7 +690,24 @@ export function findBestCover(
             bestPy = 0.99
             bestPz = pz2
             bestLow = false
-            bestLean = stepDirX * rightX + stepDirZ * rightZ >= 0 ? 1 : -1
+            bestLean = computeLean(hx2, hz2, px2, pz2)
+            hasBestAlt = false
+            if (wantAlt && ok1 && Math.hypot(px2 - px1, pz2 - pz1) > 1.2) {
+              _testHide.set(hx1, 1.38, hz1)
+              if (!hasLos(_testHide, playerPos)) {
+                _testPeek.set(px1, 1.45, pz1)
+                if (hasLos(_testPeek, playerPos)) {
+                  hasBestAlt = true
+                  bestAltHx = hx1
+                  bestAltHy = 0.99
+                  bestAltHz = hz1
+                  bestAltPx = px1
+                  bestAltPy = 0.99
+                  bestAltPz = pz1
+                  bestAltLean = computeLean(hx1, hz1, px1, pz1)
+                }
+              }
+            }
           }
         }
       }
@@ -463,28 +715,35 @@ export function findBestCover(
   }
 
   if (bestId < 0) return null
-  return {
+  const result: CoverChoice = {
     id: bestId,
     hidePos: new V(bestHx, bestHy, bestHz),
     peekPos: new V(bestPx, bestPy, bestPz),
     low: bestLow,
     peekLean: bestLean,
   }
+  if (hasBestAlt) {
+    result.altHidePos = new V(bestAltHx, bestAltHy, bestAltHz)
+    result.altPeekPos = new V(bestAltPx, bestAltPy, bestAltPz)
+    result.altPeekLean = bestAltLean
+  }
+  return result
 }
 
 /**
  * Compute initial ballistic velocity for a lobbed grenade arcing from `start` to `target` with gravity `g`.
+ * Supports both ground-level flushes and high-arc throws onto elevated platforms/containers/rooftops.
  */
 export function computeGrenadeArc(start: Vec, target: Vec, gravity: number): Vec {
   const dx = target.x - start.x
   const dz = target.z - start.z
   const horiz = Math.hypot(dx, dz)
-  const flightTime = Math.min(1.55, Math.max(0.68, horiz / 11.2))
+  const dy = target.y - start.y
+  const flightTime = Math.min(1.65, Math.max(0.68, horiz / 11.2 + Math.max(0, dy) * 0.085))
   const vx = dx / flightTime
   const vz = dz / flightTime
-  const dy = target.y - start.y
   const vy = (dy + 0.5 * gravity * flightTime * flightTime) / flightTime
-  return new V(vx, Math.min(14.5, Math.max(4.8, vy)), vz)
+  return new V(vx, Math.min(18.5, Math.max(4.8, vy)), vz)
 }
 
 export type SquadMemberView = {
@@ -498,30 +757,73 @@ export type SquadMemberView = {
   ai: BotAI
 }
 
+export type SquadUpdateContext = {
+  aiLevel?: AILevel
+  playerReloading?: boolean
+  playerGrounded?: boolean
+  playerFwd?: Vec
+}
+
 export type RadioEvent = 'contact' | 'flank' | 'frag' | 'reload' | 'manDown' | 'suppress'
+
+const CANDIDATE_FLANK_OFFSETS = [1.52, -1.52, 2.25, -2.25, 1.05, -1.05] as const
 
 /**
  * Centralized fireteam blackboard coordinating shared Last Known Position (LKP),
- * fix-and-maneuver overwatch/flank roles, casualty reactions, and radio throttling.
+ * observed player velocity tracking, crossfire pincer geometry, bounding overwatch,
+ * cover-my-reload discipline, flush-and-ambush coordination, blade-guard adaptation,
+ * casualty reactions, and radio throttling.
  */
 export class SquadCoordinator {
   sharedLkp = new V(0, 1.4, 14.3)
+  estPlayerVel = new V()
+  private prevPlayerPos = new V(0, 1.68, 14.3)
+  private hasPrevPlayerPos = false
   lastSeenTime = -99
   playerOutOfSightTime = 0
   lastCasualtyPos = new V()
   lastCasualtyTime = -99
   lastGrenadeTime = -99
+  lastBarrelShotTime = -99
   lastRadioTime = -99
+  guardThreat = 0 // 0..1 raised when squad observes player deflecting rounds
+  playerReloadingSeen = false
+  playerElevated = false
+  playerAirborne = false
+  reloaderNeedsCover = false
+  reloaderPos = new V()
+  flushRequested = false
+  aliveCount = 0
+  allyAngles: number[] = []
+  private assignedAngles: number[] = []
+  private boundCycleTimer = 0
+  private boundSlot = 0
   private contactAnnounced = false
 
   reset() {
     this.sharedLkp.set(0, 1.4, 14.3)
+    this.estPlayerVel.setScalar(0)
+    this.prevPlayerPos.set(0, 1.68, 14.3)
+    this.hasPrevPlayerPos = false
     this.lastSeenTime = -99
     this.playerOutOfSightTime = 0
     this.lastCasualtyPos.setScalar(0)
     this.lastCasualtyTime = -99
     this.lastGrenadeTime = -99
+    this.lastBarrelShotTime = -99
     this.lastRadioTime = -99
+    this.guardThreat = 0
+    this.playerReloadingSeen = false
+    this.playerElevated = false
+    this.playerAirborne = false
+    this.reloaderNeedsCover = false
+    this.reloaderPos.setScalar(0)
+    this.flushRequested = false
+    this.aliveCount = 0
+    this.allyAngles.length = 0
+    this.assignedAngles.length = 0
+    this.boundCycleTimer = 0
+    this.boundSlot = 0
     this.contactAnnounced = false
   }
 
@@ -536,6 +838,13 @@ export class SquadCoordinator {
     this.sharedLkp.copy(playerPos)
     this.sharedLkp.y = Math.max(1.1, playerPos.y - 0.15)
     this.lastSeenTime = Math.max(this.lastSeenTime, worldTime - 0.2)
+  }
+
+  /** Called when the player visibly deflects a soldier's round with a Saber or Katana. */
+  recordPlayerDeflect(worldTime: number): RadioEvent | null {
+    this.guardThreat = 1
+    if (this.canRadio(worldTime, 1.4)) return 'flank'
+    return null
   }
 
   recordCasualty(pos: Vec, worldTime: number, members: readonly SquadMemberView[]): boolean {
@@ -557,23 +866,36 @@ export class SquadCoordinator {
   }
 
   /**
-   * Assign fireteam roles (Fix & Flank / Bounding Overwatch / Medic Support) across living soldiers.
-   * Returns an optional throttled RadioEvent when major tactical state changes happen.
+   * Assign fireteam roles (Fix & Flank / Crossfire Pincer / Bounding Overwatch / Cover-My-Reload / Medic Triage)
+   * across living soldiers. Returns an optional throttled RadioEvent when major tactical shifts occur.
    */
   update(
     worldTime: number,
     dt: number,
     playerPos: Vec,
     members: readonly SquadMemberView[],
+    ctx?: SquadUpdateContext,
   ): RadioEvent | null {
+    const level: AILevel = ctx?.aiLevel ?? 'standard'
+    const profile = AI_PROFILES[level]
+
     let anyLos = false
     let aliveCount = 0
     let injuredCount = 0
+    let reloaderIdx = -1
+
+    this.allyAngles.length = 0
+    this.assignedAngles.length = 0
 
     for (const m of members) {
       if (!m.alive) continue
       aliveCount++
       if (m.injured) injuredCount++
+      this.allyAngles.push(Math.atan2(m.pos.x - playerPos.x, m.pos.z - playerPos.z))
+      if (m.ai.reloadTimer > 0.18 && reloaderIdx < 0) {
+        reloaderIdx = m.index
+        this.reloaderPos.copy(m.pos)
+      }
       if (m.hasLos) {
         anyLos = true
         this.sharedLkp.copy(playerPos)
@@ -581,6 +903,7 @@ export class SquadCoordinator {
         this.lastSeenTime = worldTime
       }
     }
+    this.aliveCount = aliveCount
 
     if (anyLos) {
       this.playerOutOfSightTime = 0
@@ -588,8 +911,53 @@ export class SquadCoordinator {
       this.playerOutOfSightTime += dt
     }
 
-    // Reset orders before fresh assignment
-    for (const m of members) m.ai.squadOrder = 'none'
+    // Track observed player velocity smoothly (only when seen, decaying when hidden — zero wall-hacking!)
+    if (profile.smart && dt > 1e-4) {
+      if (anyLos && this.hasPrevPlayerPos) {
+        const dx = playerPos.x - this.prevPlayerPos.x
+        const dy = playerPos.y - this.prevPlayerPos.y
+        const dz = playerPos.z - this.prevPlayerPos.z
+        const stepDist = Math.hypot(dx, dy, dz)
+        if (stepDist < 4.5) {
+          const blend = Math.min(1, dt * profile.velSmoothRate)
+          const invDt = 1 / dt
+          const vx = Math.max(-24, Math.min(24, dx * invDt))
+          const vy = Math.max(-26, Math.min(26, dy * invDt))
+          const vz = Math.max(-24, Math.min(24, dz * invDt))
+          this.estPlayerVel.x += (vx - this.estPlayerVel.x) * blend
+          this.estPlayerVel.y += (vy - this.estPlayerVel.y) * blend
+          this.estPlayerVel.z += (vz - this.estPlayerVel.z) * blend
+        } else {
+          this.estPlayerVel.setScalar(0)
+        }
+      } else if (!anyLos) {
+        this.estPlayerVel.multiplyScalar(Math.max(0, 1 - dt * 2.5))
+      }
+      this.prevPlayerPos.copy(playerPos)
+      this.hasPrevPlayerPos = true
+    } else if (!profile.smart) {
+      this.estPlayerVel.setScalar(0)
+      this.hasPrevPlayerPos = false
+    }
+
+    // Decay reactive threat counters & update tactical posture flags
+    this.guardThreat = Math.max(0, this.guardThreat - dt * (level === 'apex' ? 0.1 : 0.125))
+    this.playerReloadingSeen = profile.reloadPunish && anyLos && !!ctx?.playerReloading
+    this.playerElevated = profile.smart && playerPos.y > 2.75
+    this.playerAirborne = profile.smart && anyLos && ctx?.playerGrounded === false && playerPos.y > 1.9
+    this.reloaderNeedsCover = profile.smart && reloaderIdx >= 0 && aliveCount >= 2
+    this.flushRequested =
+      profile.smart &&
+      ((this.playerOutOfSightTime > 0.55 && this.playerOutOfSightTime < 4.5) ||
+        (profile.guardAdapt && this.guardThreat > 0.35) ||
+        this.playerElevated)
+
+    // Reset orders & decay medic rally before fresh assignment
+    for (const m of members) {
+      m.ai.squadOrder = 'none'
+      m.ai.hasDesiredAngle = false
+      m.ai.ralliedByMedic = Math.max(0, m.ai.ralliedByMedic - dt * 1.4)
+    }
     if (aliveCount === 0) return null
 
     let radio: RadioEvent | null = null
@@ -601,6 +969,7 @@ export class SquadCoordinator {
     // 1. Pick base-of-fire / overwatch suppressor (Heavy > Marksman > Rifleman with LOS or clearest lane)
     let overwatchIdx = -1
     let bestOverScore = -Infinity
+    let anchorAngle = 0
     for (const m of members) {
       if (!m.alive) continue
       let s = m.hasLos ? 4 : 0
@@ -618,44 +987,158 @@ export class SquadCoordinator {
     }
     if (overwatchIdx >= 0) {
       const ov = members.find((m) => m.index === overwatchIdx)
-      if (ov) ov.ai.squadOrder = ov.role === 'heavy' ? 'push' : 'overwatch'
-    }
-
-    // 2. Assign flankers (Recon Scouts always flank; if >= 2 soldiers alive, nominate a mobile Rifleman too)
-    let flankCount = 0
-    let flankSide = 1
-    for (const m of members) {
-      if (!m.alive || m.index === overwatchIdx) continue
-      if (m.role === 'recon') {
-        m.ai.squadOrder = 'flank'
-        m.ai.flankDir = flankSide
-        flankSide = -flankSide
-        flankCount++
-      } else if (m.role === 'heavy') {
-        m.ai.squadOrder = 'push'
-      } else if (m.role === 'medic' && injuredCount > 0) {
-        m.ai.squadOrder = 'support'
-      } else if (
-        aliveCount >= 2 &&
-        flankCount < 2 &&
-        (m.role === 'rifleman' || this.playerOutOfSightTime > 1.2)
-      ) {
-        m.ai.squadOrder = 'flank'
-        m.ai.flankDir = flankSide
-        flankSide = -flankSide
-        flankCount++
-      } else {
-        m.ai.squadOrder = 'overwatch'
+      if (ov) {
+        ov.ai.squadOrder = ov.role === 'heavy' ? 'push' : 'overwatch'
+        anchorAngle = Math.atan2(ov.pos.x - playerPos.x, ov.pos.z - playerPos.z)
+        this.assignedAngles.push(anchorAngle)
       }
     }
 
-    // 3. Field Medic proximity rally: boosts suppression recovery of nearby squadmates!
+    // 2. Smart Cover-My-Reload: nominate closest combat-ready non-reloader with LOS to cover their buddy!
+    let coverAllyIdx = -1
+    if (this.reloaderNeedsCover) {
+      let bestCovD = Infinity
+      let fallbackIdx = -1
+      for (const m of members) {
+        if (!m.alive || m.index === reloaderIdx || m.ai.reloadTimer > 0) continue
+        if (!m.hasLos || m.suppressed > 0.65) continue
+        const d = m.pos.distanceTo(this.reloaderPos)
+        if (d >= 14) continue
+        if (m.index === overwatchIdx) {
+          fallbackIdx = m.index
+          continue
+        }
+        if (d < bestCovD) {
+          bestCovD = d
+          coverAllyIdx = m.index
+        }
+      }
+      if (coverAllyIdx < 0 && fallbackIdx >= 0) coverAllyIdx = fallbackIdx
+      if (coverAllyIdx >= 0) {
+        const covM = members.find((m) => m.index === coverAllyIdx)
+        if (covM) {
+          covM.ai.squadOrder = 'coverAlly'
+          this.assignedAngles.push(Math.atan2(covM.pos.x - playerPos.x, covM.pos.z - playerPos.z))
+        }
+      }
+    }
+
+    // 3. Bounding Overwatch phase timer for advancing elements in Advanced/Apex
+    if (profile.smart && aliveCount >= 2) {
+      this.boundCycleTimer += dt
+      if (this.boundCycleTimer > (level === 'apex' ? 1.9 : 2.5)) {
+        this.boundCycleTimer = 0
+        this.boundSlot = (this.boundSlot + 1) % aliveCount
+      }
+    }
+
+    const backOfPlayerAng =
+      ctx?.playerFwd && (ctx.playerFwd.x !== 0 || ctx.playerFwd.z !== 0)
+        ? Math.atan2(-ctx.playerFwd.x, -ctx.playerFwd.z)
+        : null
+
+    // Helper: pick the crossfire azimuth with the widest angular spread from already-assigned squadmates
+    const pickCrossfireAngle = (memberPos: Vec): { angle: number; sign: number } => {
+      const curAng = Math.atan2(memberPos.x - playerPos.x, memberPos.z - playerPos.z)
+      let bestAng = anchorAngle + 1.52
+      let bestScore = -Infinity
+      for (let c = 0; c < CANDIDATE_FLANK_OFFSETS.length; c++) {
+        const cand = anchorAngle + CANDIDATE_FLANK_OFFSETS[c]
+        let minSep = Math.PI
+        for (let a = 0; a < this.assignedAngles.length; a++) {
+          const sep = angleDiffAbs(cand, this.assignedAngles[a])
+          if (sep < minSep) minSep = sep
+        }
+        // Favor wide angular spread from squadmates + reachable travel from current azimuth
+        let sc = minSep * 2.4 - angleDiffAbs(cand, curAng) * 0.55
+        // When player has deflected rounds (guardThreat), strongly favor swinging BEHIND their guard arc!
+        if (this.guardThreat > 0.35 && backOfPlayerAng !== null) {
+          sc -= angleDiffAbs(cand, backOfPlayerAng) * 1.35
+        }
+        if (sc > bestScore) {
+          bestScore = sc
+          bestAng = cand
+        }
+      }
+      this.assignedAngles.push(bestAng)
+      // Determine flank rotation sign (+1 or -1) toward bestAng
+      let diff = (bestAng - curAng + Math.PI) % (Math.PI * 2)
+      if (diff < 0) diff += Math.PI * 2
+      diff -= Math.PI
+      return { angle: bestAng, sign: diff >= 0 ? 1 : -1 }
+    }
+
+    // 4. Assign flankers, pushers, bounding overwatch, and medic support
+    let flankCount = 0
+    let flankSide = 1
+    const maxFlankers = profile.smart && this.guardThreat > 0.35 ? 3 : 2
+    for (const m of members) {
+      if (!m.alive || m.index === overwatchIdx || m.index === coverAllyIdx) continue
+      const distToPlayer = m.pos.distanceTo(playerPos)
+      if (m.role === 'recon') {
+        m.ai.squadOrder = 'flank'
+        if (profile.smart) {
+          const pick = pickCrossfireAngle(m.pos)
+          m.ai.desiredAngle = pick.angle
+          m.ai.hasDesiredAngle = true
+          m.ai.flankDir = pick.sign
+        } else {
+          m.ai.flankDir = flankSide
+          flankSide = -flankSide
+        }
+        flankCount++
+      } else if (m.role === 'heavy') {
+        m.ai.squadOrder = 'push'
+        this.assignedAngles.push(Math.atan2(m.pos.x - playerPos.x, m.pos.z - playerPos.z))
+      } else if (
+        m.role === 'medic' &&
+        (injuredCount > 0 ||
+          (profile.smart && members.some((a) => a.alive && a !== m && a.suppressed > 0.45)))
+      ) {
+        m.ai.squadOrder = 'support'
+      } else if (
+        aliveCount >= 2 &&
+        flankCount < maxFlankers &&
+        (m.role === 'rifleman' ||
+          this.playerOutOfSightTime > (profile.smart ? 0.85 : 1.2) ||
+          (profile.smart && this.guardThreat > 0.35 && m.role !== 'marksman'))
+      ) {
+        m.ai.squadOrder = 'flank'
+        if (profile.smart) {
+          const pick = pickCrossfireAngle(m.pos)
+          m.ai.desiredAngle = pick.angle
+          m.ai.hasDesiredAngle = true
+          m.ai.flankDir = pick.sign
+        } else {
+          m.ai.flankDir = flankSide
+          flankSide = -flankSide
+        }
+        flankCount++
+      } else if (
+        profile.smart &&
+        aliveCount >= 2 &&
+        distToPlayer > 11.5 &&
+        m.role !== 'marksman' &&
+        m.index % aliveCount === this.boundSlot
+      ) {
+        m.ai.squadOrder = 'bound'
+      } else {
+        m.ai.squadOrder = 'overwatch'
+        this.assignedAngles.push(Math.atan2(m.pos.x - playerPos.x, m.pos.z - playerPos.z))
+      }
+    }
+
+    // 5. Field Medic proximity triage & rally: accelerates suppression & stagger recovery for nearby squadmates!
+    const rallyRadius = profile.smart ? 5.8 : 5.2
     for (const med of members) {
       if (!med.alive || med.role !== 'medic') continue
       for (const ally of members) {
         if (!ally.alive || ally === med) continue
-        if (med.pos.distanceTo(ally.pos) < 5.2) {
-          ally.ai.suppression = Math.max(0, ally.ai.suppression - dt * 0.25)
+        if (med.pos.distanceTo(ally.pos) < rallyRadius) {
+          ally.ai.suppression = Math.max(0, ally.ai.suppression - dt * profile.medicRallyRate)
+          if (profile.smart) {
+            ally.ai.ralliedByMedic = 1
+          }
         }
       }
     }

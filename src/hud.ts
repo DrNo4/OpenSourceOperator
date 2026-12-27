@@ -10,6 +10,7 @@ import {
   type VitalOverlayMode,
 } from './sandbox'
 import { stanceDrop, type HitZone } from './anatomy'
+import { AI_PROFILES, type AILevel } from './ai'
 import type { SquadPreset } from './soldier'
 
 export function el<T extends HTMLElement = HTMLElement>(id: string) {
@@ -31,14 +32,18 @@ const controls = [
   ['fov', 'Field of view', 50, 100, 1],
   ['speed', 'Move speed', 2, 11, 0.1],
   ['gravity', 'Gravity', 8, 34, 0.5],
-  ['jump', 'Jump speed', 4, 12, 0.1],
+  ['jumpHeight', 'Jump height', 0.5, 12, 0.1],
   ['dash', 'Dash distance', 3, 13, 0.5],
   ['recoil', 'Weapon recoil', 0, 2, 0.1],
   ['volume', 'Volume', 0, 1, 0.05],
 ] as const
 
 const formatControl = (id: (typeof controls)[number][0], val: number) =>
-  id === 'corpseDuration' ? formatCorpseDuration(val) : String(val)
+  id === 'corpseDuration'
+    ? formatCorpseDuration(val)
+    : id === 'jumpHeight'
+      ? `${val.toFixed(1)}m`
+      : String(val)
 
 const input = (id: string) => el<HTMLInputElement>(id)
 const selectEl = (id: string) => el<HTMLSelectElement>(id)
@@ -235,6 +240,10 @@ export class Hud {
       g.rebuildSquad(selectEl('squad').value as SquadPreset)
       text('add', 'Add soldier')
     }
+    selectEl('aiLevel').onchange = () => {
+      g.setAILevel(selectEl('aiLevel').value as AILevel)
+      text('aiSummary', AI_PROFILES[s.aiLevel].summary)
+    }
     selectEl('vitalOverlay').onchange = () => {
       s.vitalOverlay = selectEl('vitalOverlay').value as VitalOverlayMode
     }
@@ -256,6 +265,7 @@ export class Hud {
       const squadChanged = s.squad !== defaults.squad
       if (s.hostile !== defaults.hostile) g.toggleHostile(defaults.hostile)
       Object.assign(s, defaults)
+      g.setAILevel(defaults.aiLevel)
       if (squadChanged) g.rebuildSquad(defaults.squad)
       g.setArchetype(defaults.archetype, true)
       this.prepare()
@@ -273,7 +283,9 @@ export class Hud {
     const s = this.g.settings
     selectEl('archetype').value = s.archetype
     selectEl('squad').value = s.squad
+    selectEl('aiLevel').value = s.aiLevel
     text('archSummary', archetypes[s.archetype].summary)
+    text('aiSummary', AI_PROFILES[s.aiLevel].summary)
     selectEl('vitalOverlay').value = s.vitalOverlay
     selectEl('view').selectedIndex = +s.third
     for (const [id] of controls) {
