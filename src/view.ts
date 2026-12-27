@@ -16,7 +16,7 @@ import {
   disposeHumanoid,
   gauntlet,
 } from './models'
-import { isFirearmKit, SABER_KIT } from './weapons'
+import { isFirearmKit, WEAPON_ORDER, type WeaponId } from './weapons'
 import type { Sandbox } from './sandbox'
 import type { ArchetypeId } from './archetypes'
 
@@ -223,7 +223,6 @@ export class View {
   pistol = pistol()
   saber = lightsaber()
   magic = spell()
-  blade = sword(false)
   katana = sword(true)
   breacher = breacherFist()
   flashCarbine: T.Sprite
@@ -240,7 +239,7 @@ export class View {
   roll = 0
   sprintPose = 0
   weaponLight = new T.PointLight(0xff9a47, 0, 2.8)
-  thirdWeapons: T.Group[]
+  thirdWeapons: Record<WeaponId, T.Group>
   private thirdSaberBlade?: T.Object3D
   private saberTrail = new SaberTrail()
   private _saberWorldPos = new V()
@@ -269,19 +268,18 @@ export class View {
     this.scene.add(key, rim, fill)
 
     // Clone third-person weapon meshes BEFORE attaching first-person muzzle flashes and support hands.
-    this.thirdWeapons = [
-      this.rifle.p.clone(true),
-      this.heavy.p.clone(true),
-      this.shotgun.p.clone(true),
-      this.blade.clone(true),
-      this.breacher.clone(true),
-      this.magic.p.clone(true),
-      this.katana.clone(true),
-      this.railgun.p.clone(true),
-      this.phaser.p.clone(true),
-      this.saber.p.clone(true),
-      this.pistol.p.clone(true),
-    ]
+    this.thirdWeapons = {
+      vx07: this.rifle.p.clone(true),
+      k50: this.heavy.p.clone(true),
+      sg12: this.shotgun.p.clone(true),
+      p42: this.pistol.p.clone(true),
+      m90: this.railgun.p.clone(true),
+      x4: this.phaser.p.clone(true),
+      arc: this.magic.p.clone(true),
+      saber: this.saber.p.clone(true),
+      katana: this.katana.clone(true),
+      breacher: this.breacher.clone(true),
+    }
 
     this.flashCarbine = muzzleFlashSprite(this.rifle.p, 0xffbe42, 0, -0.11, -0.85, 0.52)
     this.flashHeavy = muzzleFlashSprite(this.heavy.p, 0xffa832, 0, -0.15, -1.25, 0.9)
@@ -299,14 +297,13 @@ export class View {
       this.pistol.p,
       this.saber.p,
       this.magic.p,
-      this.blade,
       this.katana,
       this.breacher,
     )
     this.root.add(this.weaponLight)
     this.weaponLight.position.set(0.15, -0.08, -0.78)
     this.scene.add(this.saberTrail.mesh)
-    this.thirdSaberBlade = this.thirdWeapons[9].getObjectByName('saberBlade') ?? undefined
+    this.thirdSaberBlade = this.thirdWeapons.saber.getObjectByName('saberBlade') ?? undefined
 
     // Left support hand on firearms
     for (const gun of [this.rifle.p, this.heavy.p, this.shotgun.p, this.railgun.p, this.phaser.p]) {
@@ -320,30 +317,29 @@ export class View {
       pistolHand.position.set(-0.048, -0.275, 0.04)
       pistolHand.rotation.set(0.34, -0.52, -0.58)
     }
-    for (const bl of [this.blade, this.katana, this.saber.p]) {
+    for (const bl of [this.katana, this.saber.p]) {
       const grip = gauntlet(bl, false, bl === this.saber.p ? 0x38e2ff : undefined)
       grip.position.set(-0.003, -0.155, 0.042)
       grip.rotation.set(0.99, 0.22, -1.26)
     }
 
     // Position third-person weapons on operator body/arm
-    this.thirdWeapons[0].rotation.y = Math.PI
-    this.thirdWeapons[0].position.set(-0.14, 0.23, 0.65)
-    this.thirdWeapons[1].rotation.y = Math.PI
-    this.thirdWeapons[1].position.set(-0.14, 0.24, 0.72)
-    this.thirdWeapons[2].rotation.y = Math.PI
-    this.thirdWeapons[2].position.set(-0.14, 0.22, 0.62)
-    this.thirdWeapons[3].position.set(0, -0.33, 0.42)
-    this.thirdWeapons[4].position.set(0, -0.45, 0.44)
-    this.thirdWeapons[5].position.set(0.37, 0.14, 0.6)
-    this.thirdWeapons[6].position.set(0, -0.33, 0.42)
-    this.thirdWeapons[7].rotation.y = Math.PI
-    this.thirdWeapons[7].position.set(-0.14, 0.24, 0.74)
-    this.thirdWeapons[8].rotation.y = Math.PI
-    this.thirdWeapons[8].position.set(-0.14, 0.22, 0.6)
-    this.thirdWeapons[9].position.set(0, -0.33, 0.42)
-    this.thirdWeapons[10].rotation.y = Math.PI
-    this.thirdWeapons[10].position.set(-0.14, 0.23, 0.56)
+    this.thirdWeapons.vx07.rotation.y = Math.PI
+    this.thirdWeapons.vx07.position.set(-0.14, 0.23, 0.65)
+    this.thirdWeapons.k50.rotation.y = Math.PI
+    this.thirdWeapons.k50.position.set(-0.14, 0.24, 0.72)
+    this.thirdWeapons.sg12.rotation.y = Math.PI
+    this.thirdWeapons.sg12.position.set(-0.14, 0.22, 0.62)
+    this.thirdWeapons.breacher.position.set(0, -0.45, 0.44)
+    this.thirdWeapons.arc.position.set(0.37, 0.14, 0.6)
+    this.thirdWeapons.katana.position.set(0, -0.33, 0.42)
+    this.thirdWeapons.m90.rotation.y = Math.PI
+    this.thirdWeapons.m90.position.set(-0.14, 0.24, 0.74)
+    this.thirdWeapons.x4.rotation.y = Math.PI
+    this.thirdWeapons.x4.position.set(-0.14, 0.22, 0.6)
+    this.thirdWeapons.saber.position.set(0, -0.33, 0.42)
+    this.thirdWeapons.p42.rotation.y = Math.PI
+    this.thirdWeapons.p42.position.set(-0.14, 0.23, 0.56)
 
     this.accent = parseInt(game.settings.tint.slice(1), 16)
     this.archetypeId = game.archetype.id
@@ -355,20 +351,15 @@ export class View {
 
   private attachThirdWeapons() {
     this.operator.body.add(
-      this.thirdWeapons[0],
-      this.thirdWeapons[1],
-      this.thirdWeapons[2],
-      this.thirdWeapons[5],
-      this.thirdWeapons[7],
-      this.thirdWeapons[8],
-      this.thirdWeapons[10],
+      this.thirdWeapons.vx07,
+      this.thirdWeapons.k50,
+      this.thirdWeapons.sg12,
+      this.thirdWeapons.arc,
+      this.thirdWeapons.m90,
+      this.thirdWeapons.x4,
+      this.thirdWeapons.p42,
     )
-    this.operator.arms[0].add(
-      this.thirdWeapons[3],
-      this.thirdWeapons[4],
-      this.thirdWeapons[6],
-      this.thirdWeapons[9],
-    )
+    this.operator.arms[0].add(this.thirdWeapons.breacher, this.thirdWeapons.katana, this.thirdWeapons.saber)
   }
 
   resize() {
@@ -384,7 +375,7 @@ export class View {
 
   private rebuildOperator(tint: number) {
     const old = this.operator
-    this.thirdWeapons.forEach((w) => w.removeFromParent())
+    for (const id of WEAPON_ORDER) this.thirdWeapons[id].removeFromParent()
     old.root.removeFromParent()
     disposeHumanoid(old)
     this.operator = humanoid(false, tint, this.game.archetype)
@@ -395,7 +386,7 @@ export class View {
   update(dt: number) {
     const g = this.game
     const { settings: s, kit, kick, motion, stride } = g
-    const sig = g.archetype.signature
+    const wId = g.weaponId
     const safeDt = Math.max(1e-4, dt)
 
     if (!this.yawInitialized) {
@@ -432,7 +423,18 @@ export class View {
     const moveBob = motion * (1 - ads * 0.88)
 
     // Dynamic FOV: ADS zoom (deeper on K-50 & M-90), subtle sprint surge, dash warp & Bullet Time focus cinch
-    const adsZoom = kit === 4 ? 32 : kit === 1 ? 29 : kit === 2 ? 14 : kit === 5 ? 18 : kit === 7 ? 15 : 21
+    const adsZoom =
+      wId === 'm90'
+        ? 32
+        : wId === 'k50'
+          ? 29
+          : wId === 'sg12'
+            ? 14
+            : wId === 'x4'
+              ? 18
+              : wId === 'p42'
+                ? 15
+                : 21
     const sprintFov = this.sprintPose * 3.8
     const targetFov = s.fov - ads * adsZoom + sprintFov + (g.dashTime > 0 ? 12 : 0) - g.bulletTimeBlend * 5.5
     g.camera.fov = damp(g.camera.fov, targetFov, 15, dt)
@@ -467,58 +469,38 @@ export class View {
       o.arms[0].rotation.set(-0.59 - swing, 0.32, -0.16 - swing)
       o.arms[1].rotation.set(-0.72, -0.36, 0.18)
 
-      const activeThird = g.held
-        ? -1
-        : kit < 3
-          ? kit
-          : kit === 4
-            ? 7
-            : kit === 5
-              ? 8
-              : kit === SABER_KIT
-                ? 9
-                : kit === 7
-                  ? 10
-                  : sig === 'blade'
-                    ? 3
-                    : sig === 'breacher'
-                      ? 4
-                      : sig === 'arc'
-                        ? 5
-                        : 6
-      this.thirdWeapons.forEach((w, i) => (w.visible = i === activeThird))
-      if (kit === SABER_KIT || (kit === 3 && (sig === 'blade' || sig === 'katana'))) {
-        const w = this.thirdWeapons[kit === SABER_KIT ? 9 : sig === 'katana' ? 6 : 3]
+      for (const id of WEAPON_ORDER) this.thirdWeapons[id].visible = !g.held && id === wId
+      if (wId === 'saber' || wId === 'katana') {
+        const w = this.thirdWeapons[wId]
         const thirdSlash =
-          kit === SABER_KIT && g.swing > 0
+          wId === 'saber' && g.swing > 0
             ? kineticSlashCurve(1 - g.swing / Math.max(0.08, g.saberSwingDur))
             : swing
         o.arms[0].rotation.set(-0.3 - thirdSlash * 0.44, 0.07 + thirdSlash * 0.68, -0.26)
         w.rotation.set(0.66 + thirdSlash * 1.42, 0, 0.26 - this.guard * 1.65)
-        if (kit === SABER_KIT && this.thirdSaberBlade) {
+        if (wId === 'saber' && this.thirdSaberBlade) {
           const d = Math.max(0.001, g.saberDeploy)
           this.thirdSaberBlade.visible = g.saberDeploy > 0.015
           this.thirdSaberBlade.scale.set(1, d, 1)
         }
-      } else if (kit === 3 && sig === 'breacher') {
+      } else if (wId === 'breacher') {
         o.arms[0].rotation.set(-0.45 - swing * 1.2, 0.18, -0.1)
       }
-      this.thirdWeapons[5].children[1].rotation.y = g.time * 2
+      this.thirdWeapons.arc.children[1].rotation.y = g.time * 2
     }
 
     // First-person viewmodels
     this.root.visible = !o.root.visible
-    this.rifle.p.visible = kit === 0
-    this.heavy.p.visible = kit === 1
-    this.shotgun.p.visible = kit === 2
-    this.railgun.p.visible = kit === 4
-    this.phaser.p.visible = kit === 5
-    this.pistol.p.visible = kit === 7
-    this.saber.p.visible = kit === SABER_KIT
-    this.blade.visible = kit === 3 && sig === 'blade'
-    this.breacher.visible = kit === 3 && sig === 'breacher'
-    this.magic.p.visible = kit === 3 && sig === 'arc'
-    this.katana.visible = kit === 3 && sig === 'katana'
+    this.rifle.p.visible = wId === 'vx07'
+    this.heavy.p.visible = wId === 'k50'
+    this.shotgun.p.visible = wId === 'sg12'
+    this.railgun.p.visible = wId === 'm90'
+    this.phaser.p.visible = wId === 'x4'
+    this.pistol.p.visible = wId === 'p42'
+    this.saber.p.visible = wId === 'saber'
+    this.breacher.visible = wId === 'breacher'
+    this.magic.p.visible = wId === 'arc'
+    this.katana.visible = wId === 'katana'
 
     // Organic idle breathing sway + figure-8 walking/sprinting bob + mouse-look lag + landing dip!
     const adsDamp = 1 - ads * 0.82
@@ -550,15 +532,15 @@ export class View {
     const recoilScale = s.recoil * g.archetype.recoilMult
     if (firearm) {
       const gun =
-        kit === 0
+        wId === 'vx07'
           ? this.rifle.p
-          : kit === 1
+          : wId === 'k50'
             ? this.heavy.p
-            : kit === 2
+            : wId === 'sg12'
               ? this.shotgun.p
-              : kit === 4
+              : wId === 'm90'
                 ? this.railgun.p
-                : kit === 5
+                : wId === 'x4'
                   ? this.phaser.p
                   : this.pistol.p
 
@@ -596,28 +578,29 @@ export class View {
 
       // Tactical sprint carry tilt (barrels dip slightly across chest in high-speed sprint)
       const sp = this.sprintPose * (1 - ads)
-      const isPistol = kit === 7
-      const zBase = kit === 4 ? -0.52 : kit === 1 ? -0.5 : kit === 5 ? -0.51 : isPistol ? -0.49 : -0.534
+      const isPistol = wId === 'p42'
+      const zBase =
+        wId === 'm90' ? -0.52 : wId === 'k50' ? -0.5 : wId === 'x4' ? -0.51 : isPistol ? -0.49 : -0.534
       const kickZ =
-        kit === 4
+        wId === 'm90'
           ? 0.115
-          : kit === 1
+          : wId === 'k50'
             ? 0.095
-            : kit === 2
+            : wId === 'sg12'
               ? 0.082
-              : kit === 5
+              : wId === 'x4'
                 ? 0.026
                 : isPistol
                   ? 0.042
                   : 0.054
       const kickPitch =
-        kit === 4
+        wId === 'm90'
           ? 0.105
-          : kit === 1
+          : wId === 'k50'
             ? 0.088
-            : kit === 2
+            : wId === 'sg12'
               ? 0.105
-              : kit === 5
+              : wId === 'x4'
                 ? 0.02
                 : isPistol
                   ? 0.072
@@ -636,12 +619,12 @@ export class View {
       )
 
       // Reciprocating bolts, pistol slide, sliding magazines, and shotgun pump-action forend animation!
-      this.rifle.bolt.position.z = -0.03 + (kit === 0 ? Math.min(1, kick * 1.15) * 0.11 : 0)
-      this.rifle.mag.position.y = -0.33 - (kit === 0 ? magDrop : 0)
-      this.heavy.bolt.position.z = 0.12 + (kit === 1 ? Math.min(1, kick * 0.9) * 0.14 : 0)
-      this.heavy.mag.position.y = -0.375 - (kit === 1 ? magDrop : 0)
-      this.railgun.mag.position.y = -0.34 - (kit === 4 ? magDrop : 0)
-      this.phaser.mag.position.y = -0.305 - (kit === 5 ? magDrop : 0)
+      this.rifle.bolt.position.z = -0.03 + (wId === 'vx07' ? Math.min(1, kick * 1.15) * 0.11 : 0)
+      this.rifle.mag.position.y = -0.33 - (wId === 'vx07' ? magDrop : 0)
+      this.heavy.bolt.position.z = 0.12 + (wId === 'k50' ? Math.min(1, kick * 0.9) * 0.14 : 0)
+      this.heavy.mag.position.y = -0.375 - (wId === 'k50' ? magDrop : 0)
+      this.railgun.mag.position.y = -0.34 - (wId === 'm90' ? magDrop : 0)
+      this.phaser.mag.position.y = -0.305 - (wId === 'x4' ? magDrop : 0)
       const pistolRack =
         isPistol && g.reload > 0 && reloadProg > 0.78 && reloadProg < 0.94
           ? Math.sin(((reloadProg - 0.78) / 0.16) * Math.PI) * 0.095
@@ -652,54 +635,54 @@ export class View {
 
       // SG-12 pump-action slide cycle (slides back smoothly after each blast!)
       let pumpSlide = 0
-      if (kit === 2 && g.pumpTimer > 0 && g.pumpTimer < 0.24) {
+      if (wId === 'sg12' && g.pumpTimer > 0 && g.pumpTimer < 0.24) {
         pumpSlide = Math.sin((g.pumpTimer / 0.24) * Math.PI) * 0.12
       }
       this.shotgun.pump.position.z = -0.39 + pumpSlide
     }
 
-    const firingFlash = kick > (kit === 5 ? 0.28 : kit === 7 ? 0.42 : 0.62) && firearm
+    const firingFlash = kick > (wId === 'x4' ? 0.28 : wId === 'p42' ? 0.42 : 0.62) && firearm
     if (firingFlash && !this.lastFlashOn) {
       this.flashSpin = Math.random() * Math.PI * 2
     }
     this.lastFlashOn = firingFlash
-    this.flashCarbine.visible = firingFlash && kit === 0
-    this.flashHeavy.visible = firingFlash && kit === 1
-    this.flashShotgun.visible = firingFlash && kit === 2
-    this.flashRail.visible = firingFlash && kit === 4
-    this.flashPhaser.visible = firingFlash && kit === 5
-    this.flashPistol.visible = firingFlash && kit === 7
+    this.flashCarbine.visible = firingFlash && wId === 'vx07'
+    this.flashHeavy.visible = firingFlash && wId === 'k50'
+    this.flashShotgun.visible = firingFlash && wId === 'sg12'
+    this.flashRail.visible = firingFlash && wId === 'm90'
+    this.flashPhaser.visible = firingFlash && wId === 'x4'
+    this.flashPistol.visible = firingFlash && wId === 'p42'
     if (firingFlash) {
       const f =
-        kit === 0
+        wId === 'vx07'
           ? this.flashCarbine
-          : kit === 1
+          : wId === 'k50'
             ? this.flashHeavy
-            : kit === 2
+            : wId === 'sg12'
               ? this.flashShotgun
-              : kit === 4
+              : wId === 'm90'
                 ? this.flashRail
-                : kit === 5
+                : wId === 'x4'
                   ? this.flashPhaser
                   : this.flashPistol
       f.material.rotation = this.flashSpin
     }
 
     this.weaponLight.intensity = firingFlash
-      ? kit === 4
+      ? wId === 'm90'
         ? 2.4
-        : kit === 7
+        : wId === 'p42'
           ? 0.95
-          : kit === 0
+          : wId === 'vx07'
             ? 1.05
             : 1.95
       : 0
     this.weaponLight.color.setHex(
-      kit === 4
+      wId === 'm90'
         ? 0x4ef6ff
-        : kit === 5
+        : wId === 'x4'
           ? 0xff8420
-          : kit === 7
+          : wId === 'p42'
             ? 0xb8ffe8
             : g.archetype.electricGore
               ? 0x6ef6ff
@@ -712,14 +695,13 @@ export class View {
     this.magic.orb.position.y = 0.238 + Math.sin(g.time * 2.6) * 0.018
     this.magic.orb.scale.setScalar(0.76 + g.mana * 0.0024)
 
-    // Rift Blade / Phantom Katana
-    const activeBlade = sig === 'katana' ? this.katana : this.blade
-    activeBlade.position.set(
+    // Phantom Katana
+    this.katana.position.set(
       0.406 - swing * 0.77 + this.guard * 0.01,
       -0.297 + swing * 0.18 + this.guard * 0.13,
       -0.701 - swing * 0.12,
     )
-    activeBlade.rotation.set(
+    this.katana.rotation.set(
       -0.82 - 0.41 * swing + 0.69 * this.guard,
       0.23 - swing * 0.74,
       -0.54 + swing * 1.71 + this.guard * 1.61,
@@ -727,7 +709,7 @@ export class View {
 
     // Solaris Plasma Lightsaber: physical ignition extension, Fresnel GLSL shimmer, 3-hit asymmetric combo,
     // driving Q rush lunge, R figure-8 flourish, reactive guard parry recoil, volumetric ribbon trail & world light!
-    const saberEquipped = kit === SABER_KIT && !g.held
+    const saberEquipped = wId === 'saber' && !g.held
     const deploy = g.saberDeploy
     const bladeActive = saberEquipped && deploy > 0.015
     const plasmaFlutter = 0.92 + 0.08 * Math.sin(g.time * 66) * Math.cos(g.time * 29 + 0.7)

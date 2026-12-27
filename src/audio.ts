@@ -1,7 +1,7 @@
 import type { Vec } from './art'
-import type { ArchetypeId, SignatureKit } from './archetypes'
+import type { ArchetypeId } from './archetypes'
 import type { RadioEvent } from './ai'
-import type { FirearmId } from './weapons'
+import type { FirearmId, WeaponId } from './weapons'
 import {
   type AudioSampleData,
   buildDesertAmbienceBuffer,
@@ -28,6 +28,8 @@ import {
   synthEquipmentDrop,
   synthExplosion,
   synthFootstep,
+  synthFuelHiss,
+  synthGlassBreak,
   synthGrenadeBounce,
   synthGrenadePin,
   synthImpactArmor,
@@ -38,7 +40,10 @@ import {
   synthImpactSand,
   synthImpactThermal,
   synthK50,
+  synthLampPop,
   synthM90,
+  synthMetalTear,
+  synthConcreteCrumble,
   synthP42,
   synthPlayerHurt,
   synthPropFoley,
@@ -1738,28 +1743,28 @@ export class AudioFX {
   }
 
   /** Weapon-specific draw/equip handling foley */
-  weaponDraw(kit: number, signature: SignatureKit = 'blade') {
+  weaponDraw(weapon: WeaponId) {
     if (!this.ready() || !this.bank || !this.ctx) return
-    if (kit === 6) {
+    if (weapon === 'saber') {
       this.saberIgnite()
       return
     }
     const sr = this.ctx.sampleRate
     const key =
-      kit === 0
+      weapon === 'vx07'
         ? 'rifle'
-        : kit === 1
+        : weapon === 'k50'
           ? 'heavy'
-          : kit === 2
+          : weapon === 'sg12'
             ? 'shotgun'
-            : kit === 4
+            : weapon === 'm90'
               ? 'railgun'
-              : kit === 5
+              : weapon === 'x4'
                 ? 'phaser'
-                : kit === 7
+                : weapon === 'p42'
                   ? 'pistol'
-                  : signature
-    const gain = key === 'katana' || key === 'blade' ? 0.42 : key === 'heavy' ? 0.4 : 0.34
+                  : weapon
+    const gain = key === 'katana' ? 0.42 : key === 'heavy' ? 0.4 : 0.34
     const buf = this.bank.get(`draw:${key}`, () => synthWeaponDraw(sr, key))
     this.playBuffer(buf, {
       gain,
@@ -2125,6 +2130,97 @@ export class AudioFX {
     }
   }
 
+  /** Spatialized tempered glass crack or cascading pane shatter */
+  glassBreak(shatter: boolean, pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const buf = this.pickVar(shatter ? 'dest:glassShatter' : 'dest:glassCrack', 2, (v) =>
+      synthGlassBreak(sr, shatter, v),
+    )
+    this.playBuffer(buf, {
+      gain: (shatter ? 0.68 : 0.46) * Math.max(0.28, sp.atten),
+      rate: 0.94 + Math.random() * 0.12,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: sp.reverb * 0.42,
+      bus: 'world',
+    })
+  }
+
+  /** Spatialized concrete barrier spalling & heavy masonry collapse */
+  concreteCrumble(heavy: boolean, pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const buf = this.pickVar(heavy ? 'dest:concHeavy' : 'dest:concChip', 2, (v) =>
+      synthConcreteCrumble(sr, heavy, v),
+    )
+    this.playBuffer(buf, {
+      gain: (heavy ? 0.78 : 0.54) * Math.max(0.28, sp.atten),
+      rate: 0.93 + Math.random() * 0.14,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: sp.reverb * 0.52,
+      bus: 'world',
+    })
+  }
+
+  /** Spatialized sheet-metal crate / drum buckle, tear & clatter */
+  metalTear(pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const buf = this.pickVar('dest:metalTear', 2, (v) => synthMetalTear(sr, v))
+    this.playBuffer(buf, {
+      gain: 0.64 * Math.max(0.28, sp.atten),
+      rate: 0.93 + Math.random() * 0.14,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: sp.reverb * 0.48,
+      bus: 'world',
+    })
+  }
+
+  /** Spatialized pressurized fuel drum leak hiss or pre-detonation torch ignition flare */
+  fuelHiss(igniting: boolean, pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const buf = this.bank.get(igniting ? 'dest:fuelIgnite' : 'dest:fuelHiss', () =>
+      synthFuelHiss(sr, igniting),
+    )
+    this.playBuffer(buf, {
+      gain: (igniting ? 0.66 : 0.44) * Math.max(0.28, sp.atten),
+      rate: 0.95 + Math.random() * 0.1,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: sp.reverb * 0.25,
+      bus: 'world',
+    })
+  }
+
+  /** Spatialized shootable floodlight / aviation beacon glass bulb pop + electrical zap */
+  lampPop(pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const buf = this.bank.get('dest:lampPop', () => synthLampPop(sr))
+    this.playBuffer(buf, {
+      gain: 0.58 * Math.max(0.32, sp.atten),
+      rate: 0.94 + Math.random() * 0.12,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: sp.reverb * 0.4,
+      bus: 'world',
+    })
+  }
+
   /** Metallic grenade safety-pin pull & spoon fly-off tick */
   grenadePin(pos?: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
@@ -2244,6 +2340,34 @@ export class AudioFX {
   bodyThud(speed: number, pos?: Vec, surface: SurfaceType = 'sand') {
     const intensity = Math.min(1.25, Math.max(0.22, (speed - 1.5) / 6.2))
     this.bodyImpact(surface, 'heavy', intensity, false, pos)
+  }
+
+  /** Grounded tactical crawl / drag scrape foley (surface grit + cloth/rig scuffle) */
+  crawlDrag(surface: SurfaceType, heavy: boolean, pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('crawl:bot', 0.14)) return
+    const sr = this.ctx.sampleRate
+    const sp = this.spatial(pos)
+    const scrape = this.pickVar(`bimp:${surface}:limb`, 2, (v) => synthBodyImpact(sr, surface, 'limb', v))
+    this.playBuffer(scrape, {
+      gain: (heavy ? 0.17 : 0.12) * sp.atten,
+      rate: (heavy ? 0.72 : 0.84) + (Math.random() - 0.5) * 0.14,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      hpHz: sp.hpHz,
+      reverb: sp.reverb * 0.2,
+      bus: 'world',
+    })
+    const rustle = this.bank.get('ads:0', () => synthAdsRustle(sr, false))
+    this.playBuffer(rustle, {
+      gain: (heavy ? 0.1 : 0.075) * sp.atten,
+      rate: 0.78 + Math.random() * 0.18,
+      delay: sp.delay + 0.02,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      bus: 'world',
+    })
   }
 
   /** Steel barrel / crate grab, drop, throw, and slam foley */

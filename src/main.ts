@@ -5,7 +5,7 @@ import { Hud, el } from './hud'
 import { desert } from './desert'
 import { PostFX } from './postfx'
 import { Sandbox, step } from './sandbox'
-import { SABER_KIT, TOTAL_KITS } from './weapons'
+import { TOTAL_KITS } from './weapons'
 import { View } from './view'
 
 async function start() {
@@ -396,7 +396,7 @@ async function start() {
       active: state === 'running',
       time: g.time,
       bulletTimeBlend: g.bulletTimeBlend,
-      saberActive: g.kit === SABER_KIT && !g.held,
+      saberActive: g.weaponId === 'saber' && !g.held,
       saberMotion: Math.min(
         1,
         (g.swing > 0 ? 0.92 : 0) +
@@ -404,7 +404,7 @@ async function start() {
           (g.dashTime > 0 ? 0.78 : 0) +
           g.motion * 0.38,
       ),
-      saberGuard: g.guarding && g.kit === SABER_KIT,
+      saberGuard: g.guarding && g.weaponId === 'saber',
       saberAngularVel: g.saberAngularVel,
       saberPanBias: g.saberPanBias,
       saberDeploy: g.saberDeploy,

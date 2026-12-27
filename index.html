@@ -144,7 +144,6 @@
           <div id="archBadge">
             <span id="archName">VANGUARD</span>
             <em id="archTag">TACTICAL SOLDIER</em>
-            <kbd>C</kbd>
           </div>
           <div class="focusRow">
             <svg><use href="#focus" /></svg><strong id="focusVal">100</strong>
@@ -159,31 +158,8 @@
             <div class="meter"><div id="hp"></div></div>
           </div>
         </div>
+        <div id="stackBar" hidden></div>
         <div id="kits">
-          <div class="slot chosen">
-            <span>1</span><svg><use href="#rifle" /></svg>
-          </div>
-          <div class="slot">
-            <span>2</span><svg class="wide"><use href="#heavy" /></svg>
-          </div>
-          <div class="slot">
-            <span>3</span><svg class="wide"><use href="#shotgun" /></svg>
-          </div>
-          <div class="slot" id="sigSlot">
-            <span>4</span><svg><use id="sigIcon" href="#blade" /></svg>
-          </div>
-          <div class="slot" id="railSlot">
-            <span>5</span><svg class="wide"><use href="#railgun" /></svg>
-          </div>
-          <div class="slot" id="phaserSlot">
-            <span>6</span><svg class="wide"><use href="#phaser" /></svg>
-          </div>
-          <div class="slot" id="saberSlot">
-            <span>7</span><svg><use href="#saber" /></svg>
-          </div>
-          <div class="slot" id="pistolSlot">
-            <span>8</span><svg class="wide"><use href="#pistol" /></svg>
-          </div>
           <div class="slot" id="rush">
             <span>Q</span><svg><use href="#dash" /></svg><i></i>
           </div>
@@ -194,7 +170,7 @@
         <div id="help">
           <div>Combat on / off <kbd>H</kbd></div>
           <div>Bullet time <kbd>E</kbd></div>
-          <div>Switch soldier <kbd>C</kbd></div>
+          <div>Weapons / stack <kbd>1–5</kbd></div>
           <div>Switch view <kbd>V</kbd></div>
           <div>Grab / drop <kbd>F</kbd></div>
           <div>Dash <kbd>Q</kbd></div>
@@ -268,6 +244,11 @@
               >
               <label>Hostile soldiers <input id="hostile" type="checkbox" /></label>
               <label>Auto-respawn soldiers <input id="respawn" type="checkbox" checked /></label>
+              <label class="sliderRow" id="respawnTimeRow">
+                <span>Respawn time</span>
+                <input id="respawnTime" type="range" min="0" max="10" step="1" />
+                <output id="respawnTimeOut"></output>
+              </label>
               <label>Invulnerable <input id="god" type="checkbox" /></label>
               <label>Show key hints <input id="hints" type="checkbox" checked /></label>
               <div class="actions">
@@ -290,10 +271,8 @@
                 <dd>Toggle Bullet Time</dd>
                 <dt>H</dt>
                 <dd>Toggle soldiers engaging on / off</dd>
-                <dt>1–8 · Wheel</dt>
-                <dd>Guns / Sig / Rail / Phaser / Saber / AP Pistol</dd>
-                <dt>C</dt>
-                <dd>Cycle Super Soldier class</dd>
+                <dt>1–5 · Wheel</dt>
+                <dd>Weapon groups (tap key to cycle stack)</dd>
                 <dt>Left / Right mouse</dt>
                 <dd>Fire or strike / ADS or alt</dd>
                 <dt>Q</dt>
@@ -301,7 +280,7 @@
                 <dt>F / Left mouse</dt>
                 <dd>Grab or drop / throw</dd>
                 <dt>R / V</dt>
-                <dd>Reload / change view</dd>
+                <dd>Reload or flourish / change view</dd>
               </dl>
             </div>
           </div>
