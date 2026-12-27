@@ -624,22 +624,39 @@ test('soldier archetypes, ballistic armor plates, helmet deflection, and equipme
     g.addBot()
     const roles = g.bots.map((b) => b.role)
 
-    // 2. Heavy Breacher ballistic helmet deflects 5.56mm & pops off; follow-up 5.56mm kills exposed head
+    // 2. Heavy Breacher ballistic helmet (85 HP) deflects 5.56mm across hits: dents -> cracks -> crumbles (NO ping-off!), then 4th shot kills!
     g.rebuildSquad('heavy')
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(5)
     g.select(0) // VX-07 5.56mm
     run(16)
-    shoot(new V(0, 1.78, 5.3))
+    const piecesBeforeHelm = (g.gore as unknown as { pieces: unknown[] }).pieces.length
+    shoot(new V(0, 1.78, 5.3)) // Shot 1: 85 -> 51 HP (intact helmet deflected & dented)
     const heavyHelmetDeflected = {
       alive: g.bots[0].anatomy.alive,
       helmetHp: g.bots[0].anatomy.helmetHp,
-      headgearOff: !g.bots[0].anatomy.headgearOn && !g.bots[0].model.headgear.visible,
-      callout: g.hitCallout,
+      headgearStillOn: g.bots[0].anatomy.headgearOn && g.bots[0].model.headgear.visible,
+      noIntactPingOff: (g.gore as unknown as { pieces: unknown[] }).pieces.length === piecesBeforeHelm,
       reportDeflect: g.lastHit?.helmetDeflected ?? false,
     }
-    shoot(new V(0, 1.78, 5.3))
-    const heavySecondHeadKill = !g.bots[0].anatomy.alive && !g.bots[0].anatomy.weaponHeld
+    shoot(new V(0, 1.78, 5.3)) // Shot 2: 51 -> 17 HP (visibly cracked headgearDamaged)
+    const heavyHelmetCracked =
+      g.bots[0].anatomy.alive &&
+      g.bots[0].anatomy.helmetHp === 17 &&
+      g.bots[0].anatomy.headgearOn &&
+      !g.bots[0].model.headgear.visible &&
+      g.bots[0].model.headgearDamaged.visible
+    shoot(new V(0, 1.78, 5.3)) // Shot 3: 17 -> 0 HP (crumbles into shards without pinging off intact!)
+    const heavyHelmetCrumbled =
+      g.bots[0].anatomy.alive &&
+      g.bots[0].anatomy.helmetHp === 0 &&
+      !g.bots[0].anatomy.headgearOn &&
+      !g.bots[0].model.headgear.visible &&
+      !g.bots[0].model.headgearDamaged.visible &&
+      (g.lastHit?.helmetCrumbled ?? false) &&
+      (g.gore as unknown as { pieces: unknown[] }).pieces.length === piecesBeforeHelm
+    shoot(new V(0, 1.78, 5.3)) // Shot 4: kills bare exposed head!
+    const heavyExposedHeadKill = !g.bots[0].anatomy.alive && !g.bots[0].anatomy.weaponHeld
 
     // 3. Heavy Breacher Level IV chest plate stops 5.56mm center-mass until shattered, then exposes heart core
     g.rebuildSquad('heavy')
@@ -763,7 +780,9 @@ test('soldier archetypes, ballistic armor plates, helmet deflection, and equipme
     return {
       roles,
       heavyHelmetDeflected,
-      heavySecondHeadKill,
+      heavyHelmetCracked,
+      heavyHelmetCrumbled,
+      heavyExposedHeadKill,
       heavyPlateShot1,
       heavyPlateShot2,
       heavyPlateShot3Kill,
@@ -787,11 +806,14 @@ test('soldier archetypes, ballistic armor plates, helmet deflection, and equipme
     roles: ['rifleman', 'recon', 'heavy', 'medic', 'marksman', 'grenadier'],
     heavyHelmetDeflected: {
       alive: true,
-      helmetHp: 0,
-      headgearOff: true,
+      helmetHp: 51,
+      headgearStillOn: true,
+      noIntactPingOff: true,
       reportDeflect: true,
     },
-    heavySecondHeadKill: true,
+    heavyHelmetCracked: true,
+    heavyHelmetCrumbled: true,
+    heavyExposedHeadKill: true,
     heavyPlateShot1: { alive: true, armorKind: 'armor' },
     heavyPlateShot2: { alive: true, plateHp: 0, damagedVisual: true },
     heavyPlateShot3Kill: true,
@@ -2347,8 +2369,9 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     shoot(new V(0, 1.37, 9.8), 10)
     const sgCqbChestRuptured = !g.bots[0].anatomy.alive && g.bots[0].anatomy.chestRuptured
 
-    // 2b. Long range (16m): 1 stray center pellet on Rifleman head kills cleanly with head INTACT!
-    g.rebuildSquad('rifleman')
+    // 2b. Long range (16m): 1 stray center pellet on unhelmeted Recon kills cleanly with head INTACT,
+    // while on helmeted Rifleman (NIJ IIIA FAST helmet) it is deflected and chips helmet health!
+    g.rebuildSquad('recon')
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, -1.7), true)
     run(5)
@@ -2356,6 +2379,18 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     run(16)
     shoot(new V(0, 1.78, -1.7), 10)
     const sgFarHeadshotIntact = !g.bots[0].anatomy.alive && g.bots[0].anatomy.headIntact
+
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, -1.7), true)
+    run(5)
+    g.select(2)
+    run(16)
+    shoot(new V(0, 1.78, -1.7), 10)
+    const sgFarRiflemanHelmetDeflected =
+      g.bots[0].anatomy.alive &&
+      g.bots[0].anatomy.helmetHp < g.bots[0].anatomy.helmetMax &&
+      (g.lastHit?.helmetDeflected ?? false)
 
     // 2c. Long range (15m): repeated arm blasts wound & clot WITHOUT severing the arm (and stray chest pellets are stopped by vest)!
     g.reset()
@@ -2470,6 +2505,7 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
       sgCqbHeadPopped,
       sgCqbChestRuptured,
       sgFarHeadshotIntact,
+      sgFarRiflemanHelmetDeflected,
       sgFarArmNotSevered,
       sgFarHeavyHelmetDeflected,
       phaserHeadshotIntact,
@@ -2490,6 +2526,7 @@ test('weapon-specific body destruction profiles: non-dismembering guns, CQB vs d
     sgCqbHeadPopped: true,
     sgCqbChestRuptured: true,
     sgFarHeadshotIntact: true,
+    sgFarRiflemanHelmetDeflected: true,
     sgFarArmNotSevered: true,
     sgFarHeavyHelmetDeflected: true,
     phaserHeadshotIntact: true,
@@ -4165,10 +4202,19 @@ test('hardening pass 2 invariants: NaN suppression guard, teleport collider sync
     const targetPt = new V(bp0.x, bp0.y + 0.35, bp0.z)
     const origin0 = new V(bp0.x, bp0.y + 0.35, bp0.z + 6)
     // Unit-ish vector with lengthSq = 1 + 4e-16 so lengthSq - proj^2 is strictly negative
-    const dirOver = targetPt.clone().sub(origin0).normalize().multiplyScalar(1 + 2e-16)
+    const dirOver = targetPt
+      .clone()
+      .sub(origin0)
+      .normalize()
+      .multiplyScalar(1 + 2e-16)
     ;(
       g as unknown as {
-        applyNearMissSuppression: (o: InstanceType<typeof V>, d: InstanceType<typeof V>, m: number, p: number) => void
+        applyNearMissSuppression: (
+          o: InstanceType<typeof V>,
+          d: InstanceType<typeof V>,
+          m: number,
+          p: number,
+        ) => void
       }
     ).applyNearMissSuppression(origin0, dirOver, 12, 1.0)
     run(2)
@@ -4372,9 +4418,12 @@ test('hardening pass 2 invariants: NaN suppression guard, teleport collider sync
     const audio2 = new AudioFX()
     audio2.start(fake2.ctx)
     fake2.setDeferSuspend(true)
-    ;(audio2 as unknown as { wantSuspended: boolean; suspendLiveContext: (c: BaseAudioContext) => void }).wantSuspended =
-      true
-    ;(audio2 as unknown as { suspendLiveContext: (c: BaseAudioContext) => void }).suspendLiveContext(fake2.ctx)
+    ;(
+      audio2 as unknown as { wantSuspended: boolean; suspendLiveContext: (c: BaseAudioContext) => void }
+    ).wantSuspended = true
+    ;(audio2 as unknown as { suspendLiveContext: (c: BaseAudioContext) => void }).suspendLiveContext(
+      fake2.ctx,
+    )
     audio2.start() // user clicks resume while suspend is in flight
     fake2.resolveSuspend()
     await flushMicrotasks()
@@ -4453,15 +4502,12 @@ test('hardening pass 2 invariants: NaN suppression guard, teleport collider sync
       allocateTargets: (w: number, h: number) => void
     }
     const postNoDepthResolve =
-      postAny.sceneTarget.resolveDepthBuffer === false &&
-      postAny.sceneTarget.resolveStencilBuffer === false
+      postAny.sceneTarget.resolveDepthBuffer === false && postAny.sceneTarget.resolveStencilBuffer === false
     postAny.maxTargetSize = 2048
     post.resize(3840, 2160, 1.5)
-    const postClampedSize =
-      postAny.sceneTarget.width === 2048 && postAny.sceneTarget.height === 1152
+    const postClampedSize = postAny.sceneTarget.width === 2048 && postAny.sceneTarget.height === 1152
     post.resize(1280, 720, Number.NaN)
-    const postNanDprSafe =
-      postAny.sceneTarget.width === 1280 && postAny.sceneTarget.height === 720
+    const postNanDprSafe = postAny.sceneTarget.width === 1280 && postAny.sceneTarget.height === 720
     const origCaps = testRenderer.capabilities.maxSamples
     testRenderer.capabilities.maxSamples = 0
     postAny.isSoftware = false
@@ -4590,5 +4636,267 @@ test('hardening pass 2 invariants: NaN suppression guard, teleport collider sync
     spurtPrunedOnHiddenAncestor: true,
     spurtClearedImmediately: true,
     ragdollWasmBatched: true,
+  })
+})
+
+test('realistic torso degradation (recessed non-protruding cavity, 3-stage wear) and ballistic helmet health, cracking, and crumbling without ping-off', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const soldierUrl = '/src/soldier.ts'
+    const anatomyUrl = '/src/anatomy.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { ROLE_ORDER }: typeof import('../src/soldier') = await import(soldierUrl)
+    const { raycastAnatomy }: typeof import('../src/anatomy') = await import(anatomyUrl)
+    const g = await createSandbox()
+
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+    }
+    const aim = (pt: InstanceType<typeof V>) => {
+      const v = pt.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    const shoot = (pt: InstanceType<typeof V>, kit: number, wait = 10) => {
+      g.select(kit)
+      g.attack = g.switchTime = 0
+      aim(pt)
+      g.key('Fire')
+      run(1)
+      g.release()
+      run(wait)
+    }
+    const moveToSeeZone = (bot: (typeof g.bots)[0], targetPt: InstanceType<typeof V>, wantZone: string) => {
+      bot.model.root.updateMatrixWorld(true)
+      for (const dist of [1.4, 2.0, 0.95]) {
+        for (let k = 0; k < 16; k++) {
+          const ang = (k / 16) * Math.PI * 2
+          g.player.setTranslation(
+            new V(targetPt.x + Math.cos(ang) * dist, 0.93, targetPt.z + Math.sin(ang) * dist),
+            true,
+          )
+          g.look()
+          aim(targetPt)
+          const d = targetPt.clone().sub(g.eye).normalize()
+          const h = raycastAnatomy(
+            g.eye,
+            d,
+            20,
+            bot.model,
+            bot.anatomy,
+            g.effectiveVitalGrace(),
+            g.effectiveHeadGrace(),
+            false,
+            true,
+          )
+          if (h?.zone === wantZone && !g.ray(g.eye, d, h.distance)) return true
+        }
+      }
+      return false
+    }
+
+    // 1. Mathematical geometry invariant across EVERY soldier role:
+    //    `openChest` cavity lining MUST sit strictly recessed INSIDE the torso front plane (ZERO outward cube protrusion!).
+    let allCavitiesStrictlyRecessed = true
+    for (const role of ROLE_ORDER) {
+      g.rebuildSquad(role)
+      const hs = role === 'heavy' ? 1.09 : role === 'recon' ? 0.96 : 1
+      const torsoFrontZ = 0.1525 * hs
+      const openChest = g.bots[0].model.openChest
+      openChest.visible = true
+      openChest.updateMatrixWorld(true)
+      let maxZ = -Infinity
+      openChest.traverse((o) => {
+        const meshObj = o as unknown as {
+          isMesh?: boolean
+          geometry?: { computeBoundingBox(): void; boundingBox?: { max: { z: number } } }
+        }
+        if (meshObj.isMesh && meshObj.geometry) {
+          meshObj.geometry.computeBoundingBox()
+          const z = meshObj.geometry.boundingBox?.max.z
+          if (typeof z === 'number' && z > maxZ) maxZ = z
+        }
+      })
+      if (!Number.isFinite(maxZ) || maxZ + openChest.position.z >= torsoFrontZ) {
+        allCavitiesStrictlyRecessed = false
+      }
+    }
+
+    // 2. Progressive torso degradation:
+    //    - VX-07 5.56mm degrades torso from Stage 0 -> Stage 1 (torn cloth) after sustained hits, NEVER blowing a Stage 2 .50-cal hollow!
+    g.rebuildSquad('recon')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(4)
+    shoot(new V(0.18, 1.32, 6.3), 0, 6) // 1st 5.56mm torso hit -> Stage 0 (76 integrity)
+    const vxHit1Stage0 = g.bots[0].anatomy.torsoStage === 0 && g.bots[0].model.torsoIntact.visible
+    shoot(new V(-0.18, 1.32, 6.3), 0, 6) // 2nd 5.56mm torso hit -> Stage 1 torn/damaged (52 integrity)
+    const vxHit2Stage1 =
+      g.bots[0].anatomy.torsoStage === 1 &&
+      !g.bots[0].model.torsoIntact.visible &&
+      g.bots[0].model.torsoDamaged.visible &&
+      !g.bots[0].model.torsoRuptured.visible
+    // Dumping 3 more 5.56mm hits keeps torso at Stage 1 without faking a .50 BMG chest cavity
+    for (let i = 0; i < 3; i++) shoot(new V(0.18, 1.3, 6.3), 0, 6)
+    const vxNeverFakeCavity = g.bots[0].anatomy.torsoStage === 1 && !g.bots[0].anatomy.chestRuptured
+
+    // 3. K-50 .50 BMG on Heavy Breacher: ruptures chest into Stage 2 recessed cavity + breached plate carrier framing the hole!
+    g.rebuildSquad('heavy')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(4)
+    shoot(new V(0, 1.37, 6.3), 1, 8)
+    const heavyK50RecessedAndBreached =
+      !g.bots[0].anatomy.alive &&
+      g.bots[0].anatomy.torsoStage === 2 &&
+      g.bots[0].anatomy.chestRuptured &&
+      !g.bots[0].model.torsoIntact.visible &&
+      g.bots[0].model.torsoRuptured.visible &&
+      g.bots[0].model.openChest.visible &&
+      !g.bots[0].model.plateIntact.visible &&
+      !g.bots[0].model.plateDamaged.visible &&
+      g.bots[0].model.plateBreached.visible
+
+    // 4. X-4 Phaser: first lethal hit kills cleanly at Stage 0; sustained post-mortem thermal pulses degrade Stage 1 -> Stage 2 charred cavity!
+    g.rebuildSquad('recon')
+    g.reset()
+    g.settings.corpseDuration = 30
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(4)
+    shoot(new V(0, 1.37, 6.3), 5, 6)
+    const phaserKillCleanStage0 = !g.bots[0].anatomy.alive && g.bots[0].anatomy.torsoStage === 0
+    run(85)
+    for (let i = 0; i < 4; i++) {
+      g.bots[0].model.root.updateMatrixWorld(true)
+      const corpseChest = new V(0, 0.28, 0.02).applyMatrix4(g.bots[0].model.body.matrixWorld)
+      g.select(5)
+      if (!moveToSeeZone(g.bots[0], corpseChest, 'vitals')) moveToSeeZone(g.bots[0], corpseChest, 'torso')
+      shoot(corpseChest, 5, 6)
+    }
+    const phaserSustainedBurnCavity =
+      g.bots[0].anatomy.torsoStage === 2 &&
+      g.bots[0].anatomy.chestRuptured &&
+      g.bots[0].model.torsoRuptured.visible
+
+    // 5. Realistic weapon-vs-helmet matrix & NO intact ping-off:
+    //    - Rifleman (NIJ IIIA, 45 HP, pen 0.85): 5.56mm (0.9) penetrates & kills cleanly, helmet stays strapped on (NO ping-off)!
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(4)
+    const piecesBeforeRifle = (g.gore as unknown as { pieces: unknown[] }).pieces.length
+    shoot(new V(0, 1.78, 6.3), 0, 8)
+    const riflemanPenetratedHelmetStaysOn =
+      !g.bots[0].anatomy.alive &&
+      g.bots[0].anatomy.headIntact &&
+      g.bots[0].anatomy.headgearOn &&
+      (g.bots[0].model.headgear.visible || g.bots[0].model.headgearDamaged.visible) &&
+      // Only the dropped rifle spawns as an equipment piece (never a flying helmet!)
+      (g.gore as unknown as { pieces: unknown[] }).pieces.length === piecesBeforeRifle + 1
+
+    //    - Grenadier (ECH rifle-rated, 55 HP, pen 1.15): VX-07 cracks on shot 1, crumbles into shards on shot 2, kills on shot 3!
+    g.rebuildSquad('grenadier')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(4)
+    const piecesBeforeGren = (g.gore as unknown as { pieces: unknown[] }).pieces.length
+    const gibsBeforeGren = (g.gore as unknown as { gibCount: number }).gibCount
+    shoot(new V(0, 1.78, 6.3), 0, 6)
+    const grenadierShot1Cracked =
+      g.bots[0].anatomy.alive &&
+      g.bots[0].anatomy.helmetHp === 21 &&
+      !g.bots[0].model.headgear.visible &&
+      g.bots[0].model.headgearDamaged.visible
+    shoot(new V(0, 1.78, 6.3), 0, 6)
+    const grenadierShot2Crumbled =
+      g.bots[0].anatomy.alive &&
+      g.bots[0].anatomy.helmetHp === 0 &&
+      !g.bots[0].anatomy.headgearOn &&
+      !g.bots[0].model.headgear.visible &&
+      !g.bots[0].model.headgearDamaged.visible &&
+      (g.gore as unknown as { pieces: unknown[] }).pieces.length === piecesBeforeGren &&
+      (g.gore as unknown as { gibCount: number }).gibCount > gibsBeforeGren
+    shoot(new V(0, 1.78, 6.3), 0, 6)
+    const grenadierShot3Killed = !g.bots[0].anatomy.alive
+
+    //    - Post-mortem helmet protection: killing a Heavy Breacher via heart shot leaves helmet intact,
+    //      and post-mortem 5.56mm headshots wear down & crumble the corpse's helmet instead of ignoring it!
+    g.rebuildSquad('heavy')
+    g.reset()
+    g.settings.corpseDuration = 30
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(4)
+    shoot(new V(0, 1.37, 6.3), 1, 95) // K-50 heart kill -> helmet still 85/85 on corpse
+    const corpseHelmetIntactStart = g.bots[0].anatomy.helmetHp === 85 && g.bots[0].anatomy.headgearOn
+    const shootCorpseHead = () => {
+      g.bots[0].model.root.updateMatrixWorld(true)
+      const pt = new V(0, 0.19, 0.03).applyMatrix4(g.bots[0].model.head.matrixWorld)
+      g.select(0)
+      moveToSeeZone(g.bots[0], pt, 'head')
+      shoot(pt, 0, 8)
+    }
+    shootCorpseHead()
+    const corpseHelmetWorn = g.bots[0].anatomy.helmetHp === 51 && g.bots[0].anatomy.headgearOn
+    shootCorpseHead()
+    shootCorpseHead()
+    const corpseHelmetCrumbled = g.bots[0].anatomy.helmetHp === 0 && !g.bots[0].anatomy.headgearOn
+
+    //    - Revive restores torsoStage=0, torsoIntact=true, headgear=true, headgearDamaged=false, plateBreached=false!
+    g.reset()
+    const cleanAfterReset =
+      g.bots[0].anatomy.torsoStage === 0 &&
+      g.bots[0].anatomy.torsoIntegrity === 100 &&
+      g.bots[0].model.torsoIntact.visible &&
+      !g.bots[0].model.torsoDamaged.visible &&
+      !g.bots[0].model.torsoRuptured.visible &&
+      !g.bots[0].model.openChest.visible &&
+      !g.bots[0].model.plateBreached.visible &&
+      g.bots[0].model.headgear.visible &&
+      !g.bots[0].model.headgearDamaged.visible
+
+    return {
+      allCavitiesStrictlyRecessed,
+      vxHit1Stage0,
+      vxHit2Stage1,
+      vxNeverFakeCavity,
+      heavyK50RecessedAndBreached,
+      phaserKillCleanStage0,
+      phaserSustainedBurnCavity,
+      riflemanPenetratedHelmetStaysOn,
+      grenadierShot1Cracked,
+      grenadierShot2Crumbled,
+      grenadierShot3Killed,
+      corpseHelmetIntactStart,
+      corpseHelmetWorn,
+      corpseHelmetCrumbled,
+      cleanAfterReset,
+    }
+  })
+
+  expect(results).toEqual({
+    allCavitiesStrictlyRecessed: true,
+    vxHit1Stage0: true,
+    vxHit2Stage1: true,
+    vxNeverFakeCavity: true,
+    heavyK50RecessedAndBreached: true,
+    phaserKillCleanStage0: true,
+    phaserSustainedBurnCavity: true,
+    riflemanPenetratedHelmetStaysOn: true,
+    grenadierShot1Cracked: true,
+    grenadierShot2Crumbled: true,
+    grenadierShot3Killed: true,
+    corpseHelmetIntactStart: true,
+    corpseHelmetWorn: true,
+    corpseHelmetCrumbled: true,
+    cleanAfterReset: true,
   })
 })

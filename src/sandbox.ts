@@ -68,6 +68,7 @@ import {
   type HitSubPart,
   type HitZone,
   type LimbZone,
+  type TorsoStage,
 } from './anatomy'
 
 export type VitalOverlayMode = 'bt' | 'always' | 'off'
@@ -190,10 +191,12 @@ export type HitReport = {
   armorHit: boolean
   armorBroken: boolean
   helmetDeflected: boolean
+  helmetCrumbled?: boolean
   severed: boolean
   fractured?: boolean
   headDestroyed?: boolean
   chestRuptured?: boolean
+  torsoStage?: TorsoStage
 }
 
 export type HitIndicator = {
@@ -789,10 +792,15 @@ export class Sandbox {
     resetSoldierPose(b.model)
     b.model.head.visible = true
     b.model.headgear.visible = true
+    b.model.headgearDamaged.visible = false
+    b.model.torsoIntact.visible = true
+    b.model.torsoDamaged.visible = false
+    b.model.torsoRuptured.visible = false
     b.model.weapon.visible = true
     b.model.muzzleFlash.visible = false
     b.model.plateIntact.visible = b.spec.plateMax > 0
     b.model.plateDamaged.visible = false
+    b.model.plateBreached.visible = false
     b.model.arms[0].visible = true
     b.model.arms[1].visible = true
     b.model.legs[0].visible = true
@@ -1148,19 +1156,182 @@ export class Sandbox {
     this.hitCalloutTimer = lethal ? 1.25 : 0.95
   }
 
-  private popHeadgear(b: AnatomicalTarget, dir: Vec) {
+  private syncHelmetVisuals(b: AnatomicalTarget) {
+    if (!b.anatomy.headgearOn) {
+      b.model.headgear.visible = false
+      b.model.headgearDamaged.visible = false
+      return
+    }
+    const cracked = b.spec.helmetMax > 0 && b.anatomy.helmetHp <= b.spec.helmetMax * 0.5
+    b.model.headgear.visible = !cracked
+    b.model.headgearDamaged.visible = cracked
+  }
+
+  private crumbleHelmet(b: AnatomicalTarget, point: Vec, dir: Vec, normal: Vec, thermal = false) {
     if (!b.anatomy.headgearOn) return
+    const hasBallisticHelmet = b.spec.helmetMax > 0
     b.anatomy.headgearOn = false
-    const vel = dir
-      .clone()
-      .normalize()
-      .multiplyScalar(3.4 + Math.random() * 1.6)
-      .add(new V((Math.random() - 0.5) * 1.6, 3.6 + Math.random() * 1.4, (Math.random() - 0.5) * 1.6))
-    const rot = new V(7 + Math.random() * 6, (Math.random() - 0.5) * 11, (Math.random() - 0.5) * 9)
-    this.gore.spawnEquipmentDebris(b.model.headgear, vel, rot, 0.12, 7.5)
+    b.anatomy.helmetHp = 0
     b.model.headgear.visible = false
-    const audioPos = 'body' in b && b.anatomy.alive ? vec(b.body.translation()) : b.corpsePos
-    this.fx.audio.equipmentDrop('helmet', audioPos)
+    b.model.headgearDamaged.visible = false
+    if (!hasBallisticHelmet) return
+
+    this.gore.crumbleHelmet(point, dir, normal, b.role, { full: true, thermal })
+    if (thermal) {
+      this.fx.burst(point, 0xff8c24, 24, 6.2)
+      this.fx.phaserMelt(point)
+    } else {
+      this.fx.armorSpall(point, normal, 24, true)
+      this.fx.smoke(
+        point.clone().addScaledVector(normal, 0.05),
+        normal
+          .clone()
+          .multiplyScalar(0.8)
+          .add(new V(0, 0.55, 0)),
+        { color: 0xa6a49d, size: 0.24, grow: 0.65, life: 0.65, opacity: 0.34, rise: 0.4 },
+      )
+      this.fx.audio.impact('armorBreak', point, 1.25)
+    }
+  }
+
+  private applyHelmetDeflection(
+    b: AnatomicalTarget,
+    point: Vec,
+    dir: Vec,
+    normal: Vec,
+    dmg: number,
+    weaponKind: WeaponImpactKind,
+    opts: { melt?: boolean; cqbShotgun?: boolean },
+  ): { crumbled: boolean; cracked: boolean } {
+    const melt = !!opts.melt
+    const prevHp = b.anatomy.helmetHp
+    b.anatomy.helmetHp = Math.max(0, b.anatomy.helmetHp - Math.max(1, dmg))
+    const crumbled = b.anatomy.helmetHp === 0
+    const cracked = !crumbled && b.anatomy.helmetHp <= b.anatomy.helmetMax * 0.5
+    const newlyCracked = cracked && prevHp > b.anatomy.helmetMax * 0.5
+
+    if (crumbled) {
+      this.crumbleHelmet(b, point, dir, normal, melt)
+    } else {
+      this.syncHelmetVisuals(b)
+      const activeHelm = cracked ? b.model.headgearDamaged : b.model.headgear
+      this.attachPartWound(b, activeHelm, 'head', point, normal, dir, weaponKind, {
+        scaleMul: 0.78,
+        cqbShotgun: opts.cqbShotgun,
+        armorSurface: true,
+        allowExit: false,
+      })
+      if (newlyCracked || dmg >= 28) {
+        this.gore.crumbleHelmet(point, dir, normal, b.role, { full: false, thermal: melt })
+      }
+      if (melt) {
+        this.fx.burst(point, 0xff8c24, 18, 5.2)
+        this.fx.phaserMelt(point)
+      } else {
+        this.fx.armorSpall(point, normal, cracked ? 20 : 14, cracked)
+        this.fx.audio.impact(cracked ? 'armorBreak' : 'armor', point, cracked ? 1.08 : 0.92)
+      }
+    }
+    return { crumbled, cracked }
+  }
+
+  private syncTorsoVisuals(target: AnatomicalTarget) {
+    const stage = target.anatomy.torsoStage
+    target.model.torsoIntact.visible = stage === 0
+    target.model.torsoDamaged.visible = stage === 1
+    target.model.torsoRuptured.visible = stage === 2
+    target.model.openChest.visible = stage === 2
+    target.anatomy.chestRuptured = stage === 2
+    if (target.spec.plateMax > 0) {
+      const plateAlive = target.anatomy.plateHp > 0 && stage < 2
+      target.model.plateIntact.visible = plateAlive
+      target.model.plateDamaged.visible = !plateAlive && stage < 2
+      target.model.plateBreached.visible = stage === 2
+    }
+  }
+
+  private degradeTorso(
+    target: AnatomicalTarget,
+    point: Vec,
+    normal: Vec,
+    dir: Vec,
+    weaponKind: WeaponImpactKind,
+    opts: {
+      torsoDamage: number
+      allowRupture: boolean
+      immediateRupture?: boolean
+      thermal?: boolean
+    },
+  ): { stage: TorsoStage; enteredRupture: boolean; degraded: boolean } {
+    const prevStage = target.anatomy.torsoStage
+    const isBluntOrArc = weaponKind === 'breacher' || weaponKind === 'blunt_prop' || weaponKind === 'arc'
+    if (isBluntOrArc || opts.torsoDamage <= 0) {
+      return { stage: prevStage, enteredRupture: false, degraded: false }
+    }
+
+    if (opts.immediateRupture && opts.allowRupture) {
+      target.anatomy.torsoIntegrity = 0
+    } else if (opts.allowRupture) {
+      target.anatomy.torsoIntegrity = Math.max(0, target.anatomy.torsoIntegrity - opts.torsoDamage)
+    } else {
+      // Rifles, blades & distant buckshot can tear/degrade the torso into Stage 1 without carving a .50-cal hollow crater
+      const floor = Math.min(target.anatomy.torsoIntegrity, 25)
+      target.anatomy.torsoIntegrity = Math.max(floor, target.anatomy.torsoIntegrity - opts.torsoDamage)
+    }
+
+    const nextStage: TorsoStage =
+      opts.allowRupture && target.anatomy.torsoIntegrity <= 0
+        ? 2
+        : target.anatomy.torsoIntegrity <= 55
+          ? (Math.max(prevStage, 1) as TorsoStage)
+          : prevStage
+
+    target.anatomy.torsoStage = nextStage
+    this.syncTorsoVisuals(target)
+
+    const enteredRupture = prevStage < 2 && nextStage === 2
+    if (enteredRupture) {
+      if (target.anatomy.plateHp > 0) {
+        target.anatomy.plateHp = 0
+        this.syncTorsoVisuals(target)
+        this.fx.armorSpall(point, normal, 22, true)
+      }
+      const isRail = weaponKind === 'm90'
+      const isThermal = !!opts.thermal && !isRail
+      if (isRail) this.gore.applyThermalStump(target.model.openChest, 'railgun')
+      else if (isThermal) this.gore.applyThermalStump(target.model.openChest, 'thermal')
+
+      // Stamp hollow-center wet blood/char perimeter rim flush around the recessed 3D cavity opening + blown-out rear exit!
+      const hs = target.role === 'heavy' ? 1.09 : target.role === 'recon' ? 0.96 : 1
+      const rimKind = isRail
+        ? 'chest_cavity_rim_railgun'
+        : isThermal
+          ? 'chest_cavity_rim_thermal'
+          : 'chest_cavity_rim'
+      const packBackZ =
+        target.role === 'heavy'
+          ? -0.362
+          : target.role === 'medic'
+            ? -0.335
+            : target.role === 'recon'
+              ? -0.272
+              : target.role === 'marksman'
+                ? -0.288
+                : -0.305
+      const exitKind = isRail ? 'railgun' : isThermal ? undefined : 'bullet_exit'
+      this.gore.attachDetailedWound(target.model.body, {
+        kind: rimKind,
+        localPos: new V(0, 0.295, 0.153 * hs),
+        localNormal: new V(0, 0, 1),
+        scale: 1.04 * hs,
+        exitKind,
+        exitPos: exitKind ? new V(0, 0.3, packBackZ) : null,
+        exitNormal: exitKind ? new V(0, 0, -1) : null,
+        exitScale: isRail ? 1.72 : 1.85,
+      })
+    }
+
+    return { stage: nextStage, enteredRupture, degraded: nextStage > prevStage }
   }
 
   private dropWeapon(b: Bot, dir: Vec, impulse = 2.4) {
@@ -1197,6 +1368,7 @@ export class Sandbox {
       armorHit?: boolean
       armorBroken?: boolean
       helmetDeflected?: boolean
+      helmetCrumbled?: boolean
       severed?: boolean
       fractured?: boolean
       headDestroyed?: boolean
@@ -1214,10 +1386,12 @@ export class Sandbox {
       armorHit: !!opts.armorHit,
       armorBroken: !!opts.armorBroken,
       helmetDeflected: !!opts.helmetDeflected,
+      helmetCrumbled: !!opts.helmetCrumbled,
       severed: !!opts.severed,
       fractured: !!opts.fractured,
       headDestroyed: !!opts.headDestroyed,
       chestRuptured: !!opts.chestRuptured,
+      torsoStage: b.anatomy.torsoStage,
     }
   }
 
@@ -1700,8 +1874,9 @@ export class Sandbox {
       }
     }
     if (opts.armorSurface && subPart === 'head') {
-      // Clear ballistic helmet shell outer bounds
-      snapped.entryPt.multiplyScalar(1.16)
+      // Seat ballistic helmet marks cleanly on the upper helmet shell rather than down over the face
+      snapped.entryPt.multiplyScalar(1.14)
+      snapped.entryPt.y = T.MathUtils.clamp(snapped.entryPt.y, 0.195, 0.305)
     }
 
     const resolved = resolveBodyWound(weapon, {
@@ -1901,6 +2076,8 @@ export class Sandbox {
       headTrauma: HeadTrauma
       chestRupture: boolean
       armorPen: number
+      helmetDamage?: number
+      torsoDamage?: number
       stagger: number
       impulse: number
       gorePower: number
@@ -1953,11 +2130,37 @@ export class Sandbox {
     const fallbackPart = this.defaultSubPart(target, zone)
     const woundPartObj = opts.hitPartObj ?? fallbackPart.partObj
     const woundSubPart = opts.hitSubPart ?? fallbackPart.subPart
+    const defaultTorsoDmg =
+      weaponKind === 'breacher' || weaponKind === 'blunt_prop' || weaponKind === 'arc'
+        ? 0
+        : opts.chestRupture
+          ? 70
+          : thermal
+            ? 30
+            : 24
+    const torsoDmg = opts.torsoDamage ?? defaultTorsoDmg
+    const helmetDmg = opts.armorMelt ?? opts.helmetDamage ?? (opts.armorPen >= 1.2 ? 90 : 34)
+    const canRuptureTorso = opts.chestRupture || (weaponKind === 'x4' && thermal)
 
     // Post-mortem gore & live ragdoll physics interaction when shooting or cleaving a fallen corpse!
     if (!target.anatomy.alive) {
       if (!opts.skipCorpseImpulse) {
         target.ragdoll?.applyHitImpulse(zone, point, dir, opts.impulse, impactStyle, opts.hitSubPart)
+      }
+
+      // Post-mortem ballistic helmet still deflects/absorbs sub-threshold rounds until it wears out and crumbles!
+      if (
+        zone === 'head' &&
+        target.anatomy.headIntact &&
+        target.anatomy.helmetHp > 0 &&
+        opts.headTrauma !== 'decapitate' &&
+        (opts.armorPen < target.spec.helmetPenThreshold || !!opts.armorMelt)
+      ) {
+        this.applyHelmetDeflection(target, point, dir, normal, helmetDmg, weaponKind, {
+          melt: !!opts.armorMelt,
+          cqbShotgun: opts.cqbShotgun,
+        })
+        return
       }
       if (thermal)
         this.gore.thermalSpray(point, dir, goreIntensity * 0.85, false, gibScale, opts.slashTangent)
@@ -1998,8 +2201,13 @@ export class Sandbox {
         }
       } else if (zone === 'head' && target.anatomy.headIntact) {
         if (opts.headTrauma !== 'intact') {
-          this.popHeadgear(target, dir)
-          target.anatomy.helmetHp = 0
+          const decap = opts.headTrauma === 'decapitate'
+          const hadHeadgear = target.anatomy.headgearOn
+          if (!decap) {
+            this.crumbleHelmet(target, point, dir, normal, thermal)
+          } else {
+            target.anatomy.helmetHp = 0
+          }
           target.anatomy.headIntact = false
           target.model.head.visible = false
           target.model.stumps.head.visible = true
@@ -2016,10 +2224,19 @@ export class Sandbox {
             thermal,
             weaponKind === 'm90',
           )
-          if (opts.headTrauma === 'decapitate') {
-            this.gore.spawnSeveredLimb('head', point, dir, opts.impulse, target.role, thermal)
+          if (decap) {
+            this.gore.spawnSeveredLimb('head', point, dir, opts.impulse, target.role, thermal, hadHeadgear)
           }
         } else {
+          // Penetrating intact headshot on corpse: helmet stays strapped on (cracking if worn) + entry/exit wound!
+          if (target.anatomy.helmetHp > 0) {
+            target.anatomy.helmetHp = Math.max(0, target.anatomy.helmetHp - helmetDmg)
+            if (target.anatomy.helmetHp === 0) {
+              this.crumbleHelmet(target, point, dir, normal, thermal)
+            } else {
+              this.syncHelmetVisuals(target)
+            }
+          }
           this.attachPartWound(target, target.model.head, 'head', point, normal, dir, weaponKind, {
             scaleMul: 0.82,
             cqbShotgun: opts.cqbShotgun,
@@ -2027,32 +2244,40 @@ export class Sandbox {
             extraPoints: opts.extraPoints,
           })
         }
-      } else if (zone === 'vitals' && !target.anatomy.chestRuptured && opts.chestRupture) {
-        target.anatomy.chestRuptured = true
-        target.model.openChest.visible = true
-        if (weaponKind === 'm90') this.gore.applyThermalStump(target.model.openChest, 'railgun')
-        if (thermal)
-          this.gore.thermalSpray(point, dir, goreIntensity * 1.25, true, gibScale, opts.slashTangent)
-        else
-          this.gore.spray(
-            point,
-            dir,
-            goreIntensity * 1.25,
-            true,
-            electric,
-            gibScale,
-            sprayStyle,
-            opts.slashTangent,
-          )
       } else if (zone === 'torso' || zone === 'vitals') {
         const torsoPart = woundSubPart === 'pelvis' ? target.model.pelvis : target.model.body
         const torsoSub: HitSubPart = woundSubPart === 'pelvis' ? 'pelvis' : 'body'
-        this.attachPartWound(target, torsoPart, torsoSub, point, normal, dir, weaponKind, {
-          scaleMul: 0.95,
-          cqbShotgun: opts.cqbShotgun,
-          slashTangent: opts.slashTangent,
-          extraPoints: opts.extraPoints,
-        })
+        const deg =
+          torsoSub === 'body'
+            ? this.degradeTorso(target, point, normal, dir, weaponKind, {
+                torsoDamage: torsoDmg,
+                allowRupture: canRuptureTorso,
+                immediateRupture: zone === 'vitals' && opts.chestRupture,
+                thermal,
+              })
+            : { stage: target.anatomy.torsoStage, enteredRupture: false, degraded: false }
+        if (deg.enteredRupture) {
+          if (thermal)
+            this.gore.thermalSpray(point, dir, goreIntensity * 1.25, true, gibScale, opts.slashTangent)
+          else
+            this.gore.spray(
+              point,
+              dir,
+              goreIntensity * 1.25,
+              true,
+              electric,
+              gibScale,
+              sprayStyle,
+              opts.slashTangent,
+            )
+        } else if (!(torsoSub === 'body' && zone === 'vitals' && target.anatomy.torsoStage === 2)) {
+          this.attachPartWound(target, torsoPart, torsoSub, point, normal, dir, weaponKind, {
+            scaleMul: 0.95,
+            cqbShotgun: opts.cqbShotgun,
+            slashTangent: opts.slashTangent,
+            extraPoints: opts.extraPoints,
+          })
+        }
       }
       if (opts.saber) {
         this.fx.saberCleave(
@@ -2075,46 +2300,47 @@ export class Sandbox {
       zone === 'head' &&
       b.anatomy.helmetHp > 0 &&
       opts.headTrauma !== 'decapitate' &&
-      (opts.armorPen < 1.2 || !!opts.armorMelt)
+      (opts.armorPen < b.spec.helmetPenThreshold || !!opts.armorMelt)
     ) {
-      // Ballistic helmet either deflects light/distant rounds OR melts rapidly under X-4 thermal plasma!
+      // Ballistic helmet deflects sub-threshold weapons or absorbs thermal plasma, wearing down, cracking, and crumbling at 0 HP!
       const melt = !!opts.armorMelt
-      b.anatomy.helmetHp = melt ? Math.max(0, b.anatomy.helmetHp - opts.armorMelt!) : 0
       b.burstLeft = 0
-      // Stamp visible metallic ricochet gouge / molten plasma burn onto the helmet BEFORE it pops off!
-      this.attachPartWound(b, b.model.headgear, 'head', point, normal, dir, weaponKind, {
-        scaleMul: 0.78,
+      const { crumbled, cracked } = this.applyHelmetDeflection(b, point, dir, normal, helmetDmg, weaponKind, {
+        melt,
         cqbShotgun: opts.cqbShotgun,
-        armorSurface: true,
-        allowExit: false,
       })
-      b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.58)
+      b.anatomy.stagger = Math.max(b.anatomy.stagger, crumbled ? 0.62 : 0.44)
       b.anatomy.staggerDir.copy(dir).setY(0).normalize()
-      b.anatomy.headSnap.set(-0.75, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.35)
-      b.velocity.addScaledVector(dir, Math.min(2.4, opts.impulse * 0.42))
-      b.fire = Math.max(b.fire, 0.6)
-      if (b.anatomy.helmetHp === 0) this.popHeadgear(b, dir)
-      if (melt) {
-        this.fx.burst(point, 0xff8c24, 22, 6)
-        this.fx.phaserMelt(point)
-      } else {
-        this.fx.armorSpall(point, normal, 20, true)
-        this.fx.audio.impact('armorBreak', point, 1.2)
-      }
-      this.triggerJuice(0.024, 0.34)
+      b.anatomy.headSnap.set(
+        crumbled ? -0.82 : -0.58,
+        (Math.random() - 0.5) * 0.45,
+        (Math.random() - 0.5) * 0.3,
+      )
+      b.velocity.addScaledVector(dir, Math.min(2.4, opts.impulse * (crumbled ? 0.45 : 0.34)))
+      b.fire = Math.max(b.fire, crumbled ? 0.62 : 0.44)
+      this.triggerJuice(crumbled ? 0.026 : 0.012, crumbled ? 0.36 : 0.18)
       b.ai.laserTime = 0
       b.ai.needsCover = true
       b.ai.lastHurtTime = this.time
       this.setHitFeedback(
-        melt ? 'HELMET MELTED · EXPOSED' : 'HELMET DEFLECTED · EXPOSED',
+        melt
+          ? crumbled
+            ? 'HELMET MELTED · CRUMBLED'
+            : 'HELMET MELTING'
+          : crumbled
+            ? 'HELMET CRUMBLED · EXPOSED'
+            : cracked
+              ? 'HELMET CRACKED · DEFLECTED'
+              : 'HELMET DEFLECTED',
         false,
         false,
         'armor',
       )
       this.recordHitReport(b, 'head', {
         armorHit: true,
-        armorBroken: b.anatomy.helmetHp === 0,
+        armorBroken: crumbled,
         helmetDeflected: !melt,
+        helmetCrumbled: crumbled,
       })
       return
     }
@@ -2223,16 +2449,20 @@ export class Sandbox {
 
       let plateBrokenOnKill = false
       let headDestroyed = false
+      let helmetCrumbledOnKill = false
       if (zone === 'head') {
         const destroyHead = opts.headTrauma !== 'intact'
         const decap = opts.headTrauma === 'decapitate'
+        const hadHeadgear = b.anatomy.headgearOn
         headDestroyed = destroyHead
-        if (destroyHead || (!thermal && opts.source !== 'arc' && opts.impulse >= 1.8)) {
-          this.popHeadgear(b, dir)
-        }
-        b.anatomy.helmetHp = 0
         b.anatomy.headSnap.set(-0.85, (Math.random() - 0.5) * 0.4, 0)
         if (destroyHead) {
+          if (!decap) {
+            if (b.anatomy.headgearOn && b.spec.helmetMax > 0) helmetCrumbledOnKill = true
+            this.crumbleHelmet(b, point, dir, normal, thermal)
+          } else {
+            b.anatomy.helmetHp = 0
+          }
           b.anatomy.headIntact = false
           b.model.head.visible = false
           b.model.stumps.head.visible = true
@@ -2250,9 +2480,23 @@ export class Sandbox {
             thermal,
             weaponKind === 'm90',
           )
-          if (decap) this.gore.spawnSeveredLimb('head', neckPos, dir, opts.impulse, b.role, thermal)
+          if (decap) {
+            this.gore.spawnSeveredLimb('head', neckPos, dir, opts.impulse, b.role, thermal, hadHeadgear)
+          }
         } else {
-          // Intact lethal headshot: head remains on the 11-bone ragdoll with weapon-specific entry (+ exit!) wound!
+          // Intact lethal headshot: helmet stays securely strapped on (no cartoon ping-off!), cracking visibly if punctured!
+          if (b.anatomy.helmetHp > 0) {
+            b.anatomy.helmetHp = Math.max(0, b.anatomy.helmetHp - Math.round(helmetDmg * 0.75))
+            this.syncHelmetVisuals(b)
+            const activeHelm = b.model.headgearDamaged.visible ? b.model.headgearDamaged : b.model.headgear
+            this.attachPartWound(b, activeHelm, 'head', point, normal, dir, weaponKind, {
+              scaleMul: 0.76,
+              cqbShotgun: opts.cqbShotgun,
+              armorSurface: true,
+              allowExit: false,
+            })
+          }
+          // Head remains on the 11-bone ragdoll with weapon-specific entry (+ exit!) wound!
           this.attachPartWound(b, b.model.head, 'head', point, normal, dir, weaponKind, {
             scaleMul: 0.82,
             cqbShotgun: opts.cqbShotgun,
@@ -2305,14 +2549,16 @@ export class Sandbox {
         if (b.anatomy.plateHp > 0) {
           b.anatomy.plateHp = 0
           plateBrokenOnKill = true
-          b.model.plateIntact.visible = false
-          b.model.plateDamaged.visible = true
+          this.syncTorsoVisuals(b)
           this.fx.armorSpall(point, normal, 22, true)
         }
-        if (opts.chestRupture) {
-          b.anatomy.chestRuptured = true
-          b.model.openChest.visible = true
-          if (weaponKind === 'm90') this.gore.applyThermalStump(b.model.openChest, 'railgun')
+        const deg = this.degradeTorso(b, point, normal, dir, weaponKind, {
+          torsoDamage: torsoDmg,
+          allowRupture: canRuptureTorso,
+          immediateRupture: opts.chestRupture,
+          thermal,
+        })
+        if (deg.stage === 2) {
           if (thermal)
             this.gore.thermalSpray(point, dir, goreIntensity * 1.5, true, gibScale, opts.slashTangent)
           else
@@ -2329,7 +2575,7 @@ export class Sandbox {
           if (exitSplatter)
             this.sprayExitSplatter(point, dir, 1.38, thermal, weaponKind === 'm90' || weaponKind === 'arc')
         } else {
-          // Intact lethal vitals kill: weapon-specific chest entry (+ exit!) wound, torso stays structurally whole!
+          // Intact or torn-cloth lethal vitals kill: weapon-specific chest entry (+ exit!) wound, no hollow rupture!
           this.attachPartWound(b, b.model.body, 'body', point, normal, dir, weaponKind, {
             scaleMul: 1.0,
             cqbShotgun: opts.cqbShotgun,
@@ -2354,7 +2600,7 @@ export class Sandbox {
         }
         if (opts.saber) this.fx.saberCleave(point, normal, plateBrokenOnKill ? 'armor' : 'flesh')
         else if (thermal) this.fx.phaserMelt(point)
-        else this.fx.audio.vitalKill(point, opts.chestRupture)
+        else this.fx.audio.vitalKill(point, b.anatomy.chestRuptured)
         this.setHitFeedback(
           opts.saber
             ? 'SABER CLEAVE · HEART CORE'
@@ -2403,16 +2649,17 @@ export class Sandbox {
         floorY: b.body.translation().y - 0.99,
       })
       b.ragdoll.getCenter(b.corpsePos)
-      const heavyKill = headDestroyed || opts.chestRupture || plateBrokenOnKill || opts.impulse >= 7
+      const heavyKill = headDestroyed || b.anatomy.chestRuptured || plateBrokenOnKill || opts.impulse >= 7
       this.triggerJuice(heavyKill ? 0.032 : 0.016, heavyKill ? 0.52 : 0.24)
 
       this.recordHitReport(b, zone, {
         lethal: true,
         grace: !!opts.graceKill,
-        armorHit: plateBrokenOnKill,
-        armorBroken: plateBrokenOnKill,
+        armorHit: plateBrokenOnKill || helmetCrumbledOnKill,
+        armorBroken: plateBrokenOnKill || helmetCrumbledOnKill,
+        helmetCrumbled: helmetCrumbledOnKill,
         headDestroyed,
-        chestRuptured: zone === 'vitals' && opts.chestRupture,
+        chestRuptured: b.anatomy.chestRuptured,
       })
 
       // Alert nearby squadmates that a teammate just dropped (head glance, cover shift, radio chirp)
@@ -2477,6 +2724,14 @@ export class Sandbox {
         0.9,
       )
       const hitFrontPlate = armorHit && Math.abs(localPoint.x) <= 0.185 && localPoint.z > 0
+      // Non-vital outer torso hits progressively degrade torso cloth/tissue up to Stage 1 (torn) while alive!
+      if (!hitFrontPlate) {
+        this.degradeTorso(b, point, normal, dir, weaponKind, {
+          torsoDamage: torsoDmg,
+          allowRupture: false,
+          thermal,
+        })
+      }
       this.attachPartWound(b, b.model.body, 'body', point, normal, dir, weaponKind, {
         scaleMul: 0.96,
         cqbShotgun: opts.cqbShotgun,
@@ -2783,6 +3038,8 @@ export class Sandbox {
           headTrauma: gun.headTrauma,
           chestRupture: gun.chestRupture,
           armorPen: gun.armorPen,
+          helmetDamage: gun.helmetDamage,
+          torsoDamage: gun.torsoDamage,
           stagger: gun.stagger,
           impulse: gun.impulse,
           gorePower: gun.gorePower,
@@ -2995,6 +3252,8 @@ export class Sandbox {
               headTrauma: gun.headTrauma,
               chestRupture: gun.chestRupture,
               armorPen: gun.armorPen,
+              helmetDamage: gun.helmetDamage,
+              torsoDamage: gun.torsoDamage,
               stagger: gun.stagger,
               impulse: gun.impulse,
               gorePower: gun.gorePower,
@@ -3090,6 +3349,7 @@ export class Sandbox {
           chestRupture: rupture,
           armorPen,
           plateDamage: Math.max(8, Math.min(72, Math.round(24 * chestCount * rangeMul))),
+          torsoDamage: Math.max(12, Math.min(80, Math.round(gun.torsoDamage * chestCount * rangeMul))),
           stagger: gun.stagger,
           impulse: gun.impulse * Math.min(1.08, 0.36 + chestCount * 0.16) * rangeMul,
           gorePower: gun.gorePower * (rupture ? 1.2 : 0.72),
@@ -3104,7 +3364,7 @@ export class Sandbox {
         })
       }
 
-      // 3. Head (concentrated CQB blast pops skull; single stray pellet or distant shot leaves intact headshot!).
+      // 3. Head (concentrated CQB blast pops skull; single stray pellet or distant shot is deflected by ballistic helmets!)
       const headRec = zones.get('head')
       if (headRec) {
         const headPop =
@@ -3117,6 +3377,10 @@ export class Sandbox {
           headTrauma: headPop ? 'pop' : 'intact',
           chestRupture: false,
           armorPen: headPop ? 1.35 : headRec.minDist <= dismemberRange ? 1.05 : gun.armorPen,
+          helmetDamage: Math.max(
+            12,
+            Math.min(64, Math.round(gun.helmetDamage * headRec.count * Math.max(0.7, rangeMul))),
+          ),
           stagger: gun.stagger,
           impulse: gun.impulse * Math.min(1.05, 0.35 + headRec.count * 0.2) * rangeMul,
           gorePower: gun.gorePower * (headPop ? 1.15 : 0.65),
@@ -3881,7 +4145,9 @@ export class Sandbox {
               : 'none',
           headTrauma: epicenter ? 'pop' : 'intact',
           chestRupture: epicenter,
-          armorPen: epicenter ? 1.6 : lethal ? 1.35 : 0.9,
+          armorPen: epicenter ? 1.6 : lethal ? 1.35 : 0.8,
+          helmetDamage: epicenter ? 120 : lethal ? 65 : 26,
+          torsoDamage: epicenter ? 100 : lethal ? 55 : 25,
           stagger: 0.75,
           impulse: (1 - dist / 5.5) * 11,
           gorePower: epicenter ? 1.75 : lethal ? 1.2 : 0.9,

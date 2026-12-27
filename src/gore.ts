@@ -359,7 +359,7 @@ export class GoreSystem {
     this.dropMesh.visible = true
   }
 
-  private spawnGib(pos: Vec, vel: Vec, color: number, scale: number, isMeat: boolean) {
+  private spawnGib(pos: Vec, vel: Vec, color: number, scale: number, isMeat: boolean, flatShard = false) {
     let idx: number
     if (this.gibCount < MAX_GIBS) {
       idx = this.gibCount++
@@ -395,7 +395,15 @@ export class GoreSystem {
     g.vel.copy(vel)
     g.rot.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14)
     g.euler.set(0, 0, 0)
-    g.scale.set(scale * (0.7 + Math.random() * 0.7), scale * (0.6 + Math.random() * 0.7), scale)
+    if (flatShard) {
+      g.scale.set(
+        scale * (1.05 + Math.random() * 0.65),
+        scale * (0.28 + Math.random() * 0.24),
+        scale * (0.85 + Math.random() * 0.55),
+      )
+    } else {
+      g.scale.set(scale * (0.7 + Math.random() * 0.7), scale * (0.6 + Math.random() * 0.7), scale)
+    }
     _dummy.position.copy(g.pos)
     _dummy.rotation.copy(g.euler)
     _dummy.scale.copy(g.scale)
@@ -743,13 +751,93 @@ export class GoreSystem {
     })
   }
 
+  /**
+   * Shatter or chip a ballistic helmet into tumbling composite/ceramic shell shards, Kevlar liner bits,
+   * and dust/slag — realistic armor wear and crumbling instead of popping an intact helmet into the sky!
+   */
+  crumbleHelmet(
+    pos: Vec,
+    dir: Vec,
+    normal: Vec,
+    role: SoldierRole,
+    opts: { full?: boolean; thermal?: boolean } = {},
+  ) {
+    const full = opts.full ?? true
+    const thermal = !!opts.thermal
+    const pal = soldierPalette(role, 0)
+    const kevlarHex = 0x222528
+    const lensHex = role === 'grenadier' ? 0x88561e : role === 'heavy' ? 0x224a5e : 0x1b2630
+    const count = full ? 13 : 4
+    const baseDir = dir.clone().normalize()
+    const baseNorm = normal.clone().normalize()
+
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45
+      const ring = full ? 0.08 + Math.random() * 0.06 : 0.03
+      const spawnPos = pos
+        .clone()
+        .add(new V(Math.cos(a) * ring, (full ? 0.02 : 0) + (Math.random() - 0.4) * 0.06, Math.sin(a) * ring))
+      const outDir = new V(Math.cos(a), 0.12 + Math.random() * 0.55, Math.sin(a))
+        .addScaledVector(baseDir, full ? 0.45 : 0.2)
+        .addScaledVector(baseNorm, full ? 0.35 : 0.75)
+        .normalize()
+      const speed = full ? 1.8 + Math.random() * 3.1 : 2.2 + Math.random() * 2.2
+      const vel = outDir.multiplyScalar(speed)
+      vel.y += full ? 0.45 + Math.random() * 1.1 : 0.8 + Math.random() * 0.8
+
+      const color = thermal
+        ? i % 3 === 0
+          ? EMBER_HOT
+          : CHAR_DARK
+        : i % 5 === 0
+          ? kevlarHex
+          : i % 5 === 1
+            ? pal.trim
+            : i % 7 === 0
+              ? lensHex
+              : pal.helmet
+      const scale = full ? 0.54 + Math.random() * 0.36 : 0.34 + Math.random() * 0.22
+      this.spawnGib(spawnPos, vel, color, scale, false, true)
+    }
+
+    // Pulverized ceramic/Kevlar dust or molten slag sparks radiating from the crumbling shell
+    const dustCount = full ? 14 : 6
+    for (let i = 0; i < dustCount; i++) {
+      const vel = baseNorm
+        .clone()
+        .add(new V((Math.random() - 0.5) * 1.6, 0.2 + Math.random() * 0.9, (Math.random() - 0.5) * 1.6))
+        .normalize()
+        .multiplyScalar(1.6 + Math.random() * 3.4)
+      const col = thermal
+        ? i % 2 === 0
+          ? EMBER_HOT
+          : CHAR_DARK
+        : i % 3 === 0
+          ? 0x9aa09c
+          : i % 2 === 0
+            ? kevlarHex
+            : pal.helmet
+      this.spawnDrop(
+        pos,
+        vel,
+        col,
+        0.22 + Math.random() * 0.24,
+        0.018 + Math.random() * 0.012,
+        false,
+        thermal,
+      )
+    }
+  }
+
   private getLimbTemplate(
     kind: 'armR' | 'armL' | 'legR' | 'legL' | 'head',
     role: SoldierRole = 'rifleman',
     thermal = false,
+    headgearOn = true,
   ) {
     const key: LimbTemplateKey = kind === 'legR' || kind === 'legL' ? 'leg' : kind
-    const cacheKey = thermal ? `${role}:${key}:char` : `${role}:${key}`
+    const hgTag = key === 'head' && !headgearOn ? ':bare' : ''
+    const cacheKey = thermal ? `${role}:${key}${hgTag}:char` : `${role}:${key}${hgTag}`
     let tpl = this.limbTemplates.get(cacheKey)
     if (tpl) return tpl
 
@@ -766,7 +854,9 @@ export class GoreSystem {
 
     if (key === 'head') {
       box(tpl, skinMat, 0, 0.04, 0, 0.23, 0.22, 0.24, 0.045)
-      box(tpl, helmetMat, 0, 0.12, -0.01, 0.27, 0.14, 0.28, 0.045)
+      if (headgearOn) {
+        box(tpl, helmetMat, 0, 0.12, -0.01, 0.27, 0.14, 0.28, 0.045)
+      }
       cylinder(tpl, meatMat, 0, -0.1, 0, 0.085, 0.05, 8)
       cylinder(tpl, boneMat, 0, -0.13, 0, 0.032, 0.06, 6)
     } else if (key === 'armR' || key === 'armL') {
@@ -799,9 +889,10 @@ export class GoreSystem {
     power: number,
     role: SoldierRole = 'rifleman',
     thermal = false,
+    headgearOn = true,
   ) {
     const radius = kind === 'head' ? 0.18 : kind === 'armR' || kind === 'armL' ? 0.13 : 0.15
-    const root = this.getLimbTemplate(kind, role, thermal).clone(true)
+    const root = this.getLimbTemplate(kind, role, thermal, headgearOn).clone(true)
     root.position.copy(worldPos)
     this.scene.add(root)
 
@@ -935,7 +1026,10 @@ export class GoreSystem {
       spec.kind !== 'bullet_small' &&
       spec.kind !== 'bullet_exit' &&
       spec.kind !== 'bullet_heavy' &&
-      spec.kind !== 'buckshot_cqb'
+      spec.kind !== 'buckshot_cqb' &&
+      spec.kind !== 'chest_cavity_rim' &&
+      spec.kind !== 'chest_cavity_rim_thermal' &&
+      spec.kind !== 'chest_cavity_rim_railgun'
 
     const woundGroup = new T.Group()
     woundGroup.position.copy(spec.localPos).addScaledVector(spec.localNormal, 0.009)
@@ -1095,16 +1189,24 @@ export class GoreSystem {
       spec.kind === 'saber_slash' ||
       spec.kind === 'armor_melt' ||
       spec.kind === 'railgun' ||
-      spec.kind === 'arc_burn'
+      spec.kind === 'arc_burn' ||
+      spec.kind === 'chest_cavity_rim_thermal' ||
+      spec.kind === 'chest_cavity_rim_railgun'
     ) {
+      const isRail = spec.kind === 'railgun' || spec.kind === 'chest_cavity_rim_railgun'
+      const isTherm =
+        spec.kind === 'phaser' ||
+        spec.kind === 'saber_slash' ||
+        spec.kind === 'armor_melt' ||
+        spec.kind === 'chest_cavity_rim_thermal'
       this.addArterialSpurt(
         woundGroup,
         new V(0, 0.45, 0.85),
         spec.kind === 'arc_burn' ? 1.15 : 1.35,
         0.55,
-        spec.kind === 'arc_burn' || spec.kind === 'railgun',
-        spec.kind === 'phaser' || spec.kind === 'saber_slash' || spec.kind === 'armor_melt',
-        spec.kind === 'railgun',
+        spec.kind === 'arc_burn' || isRail,
+        isTherm,
+        isRail,
       )
     }
 

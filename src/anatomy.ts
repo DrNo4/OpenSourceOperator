@@ -6,10 +6,14 @@ export type HitZone = 'head' | 'vitals' | 'torso' | LimbZone
 export type HitSubPart =
   'head' | 'body' | 'pelvis' | 'armR' | 'armL' | 'forearmR' | 'forearmL' | 'legR' | 'legL' | 'shinR' | 'shinL'
 
+export type TorsoStage = 0 | 1 | 2
+
 export type AnatomyState = {
   alive: boolean
   headIntact: boolean
   chestRuptured: boolean
+  torsoIntegrity: number // 0..100 structural torso integrity (degrades intact -> torn -> caved-in cavity)
+  torsoStage: TorsoStage // 0 = intact, 1 = torn/degraded, 2 = caved-in thoracic cavity
   limbs: Record<LimbZone, number> // 0..100 structural integrity; 0 = severed
   severed: Record<LimbZone, boolean>
   stagger: number
@@ -41,6 +45,8 @@ export function createAnatomy(plateMax = 0, helmetMax = 0): AnatomyState {
     alive: true,
     headIntact: true,
     chestRuptured: false,
+    torsoIntegrity: 100,
+    torsoStage: 0,
     limbs: { armR: 100, armL: 100, legR: 100, legL: 100 },
     severed: { armR: false, armL: false, legR: false, legL: false },
     stagger: 0,
@@ -70,6 +76,8 @@ export function resetAnatomy(a: AnatomyState) {
   a.alive = true
   a.headIntact = true
   a.chestRuptured = false
+  a.torsoIntegrity = 100
+  a.torsoStage = 0
   a.limbs.armR = a.limbs.armL = a.limbs.legR = a.limbs.legL = 100
   a.severed.armR = a.severed.armL = a.severed.legR = a.severed.legL = false
   a.stagger = 0
