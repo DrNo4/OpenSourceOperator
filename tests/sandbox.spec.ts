@@ -1304,14 +1304,15 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
     const heavyState = g.bots[0].ai.state
     const heavyAdvanced = g.bots[0].body.translation().z > heavyStartZ + 0.4
 
-    // 5. Corpse Duration KEEP mode (>= 30) retains ragdoll indefinitely AND still respawns living soldiers;
+    // 5. Corpse Duration Always mode (Infinity) retains ragdoll indefinitely AND still respawns living soldiers;
+    //    multi-minute durations (1 min, 3 min, 5 min, 15 min) expire cleanly at their configured time, and
     //    detached corpses stay interactive and clean up cleanly when lowering corpseDuration (zero Rapier leaks)
     g.toggleHostile(false)
     g.rebuildSquad('mixed')
     g.reset()
     let baseBodies = 0
     g.world.forEachRigidBody(() => baseBodies++)
-    g.settings.corpseDuration = 30
+    g.settings.corpseDuration = Infinity
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(5)
     g.select(1) // K-50
@@ -1323,7 +1324,7 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
     run(550) // > 9 seconds (past normal 7.5s respawn)
     const respawnedInKeepMode = g.bots[0].anatomy.alive && !g.bots[0].ragdoll
     const keptAsRagdoll = g.corpses.length === 1 && !!g.corpses[0].ragdoll && !g.corpses[0].anatomy.alive
-    // Kill the respawned soldier a second time in KEEP mode at an unobstructed lane offset
+    // Kill the respawned soldier a second time in Always mode at an unobstructed lane offset
     // so corpses[1] doesn't pile directly over corpses[0] before testing corpses[0] interactivity
     g.bots[0].body.setTranslation(new V(2.0, 0.99, 5.3), true)
     run(5)
@@ -1333,7 +1334,7 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
     g.release()
     run(550)
     const respawnedTwiceInKeep = g.bots[0].anatomy.alive && g.corpses.length === 2
-    // Detached corpse in KEEP mode remains shootable & physically interactive (live ragdoll hit impulse!)
+    // Detached corpse in Always mode remains shootable & physically interactive (live ragdoll hit impulse!)
     const detachedChest = g.corpses[0].ragdoll!.bones.get('chest')!.body
     const detachedPos = detachedChest.translation()
     g.player.setTranslation(new V(detachedPos.x, 1.35, detachedPos.z + 2.5), true)
@@ -1352,9 +1353,9 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
     g.world.forEachRigidBody(() => bodiesAfterCorpseCleanup++)
     const cleanedUpAfterLowering =
       g.bots[0].anatomy.alive && g.corpses.length === 0 && bodiesAfterCorpseCleanup === baseBodies
-    // Long finite corpseDuration (12s): soldier still respawns at 7.5s, detached corpse expires at 12s
+    // Multi-minute finite corpseDuration (60s = 1 min): soldier respawns at 7.5s, corpse persists at 59s and expires at 60s
     g.reset()
-    g.settings.corpseDuration = 12
+    g.settings.corpseDuration = 60
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(5)
     g.select(1)
@@ -1363,10 +1364,14 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
     g.key('Fire')
     run(1)
     g.release()
-    run(470) // ~7.8s: respawned while corpse still remains until 12s
+    run(470) // ~7.8s: respawned while detached corpse remains for multi-minute duration
     const finiteRespawnedWithCorpse = g.bots[0].anatomy.alive && g.corpses.length === 1
-    run(280) // ~12.5s total: detached corpse now expired
-    const finiteCorpseExpired = g.corpses.length === 0
+    // Fast-forward corpse age to verify finite multi-minute boundary (59.5s still present -> 60s expired)
+    g.corpses[0].age = 59.5
+    run(10)
+    const keptBeforeMinute = g.corpses.length === 1
+    run(35) // crosses 60s
+    const finiteCorpseExpired = keptBeforeMinute && g.corpses.length === 0
 
     // 6. Firing all 3 firearms ejects casings with zero leaked scene children
     g.reset()
@@ -2906,6 +2911,8 @@ test('realistic ragdoll physics: caliber momentum, off-center torque, sprint car
     const stackSep3D = Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z)
 
     // 8. Bone-targeted post-mortem downward shot on shin: jolts shin locally without artificial upward trampoline launch
+    const anatomyUrl = '/src/anatomy.ts'
+    const { raycastAnatomy }: typeof import('../src/anatomy') = await import(anatomyUrl)
     g.reset()
     g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
     run(5)
@@ -2916,11 +2923,39 @@ test('realistic ragdoll physics: caliber momentum, off-center torque, sprint car
     g.sync(1)
     g.bots[0].model.root.updateMatrixWorld(true)
     const ragPm = g.bots[0].ragdoll!
-    const shinPt = new V(0, -0.22, 0.03).applyMatrix4(g.bots[0].model.shins[0].matrixWorld)
-    g.player.setTranslation(new V(shinPt.x, 0.93, shinPt.z + 1.2), true)
+    // Pick an unobstructed downward vantage onto an exposed shin (crumpled ragdolls can fold one shin under the thigh/torso)
+    let shinTargetId: 'shinR' | 'shinL' = 'shinR'
+    let shinPt = new V(0, -0.22, 0.03).applyMatrix4(g.bots[0].model.shins[0].matrixWorld)
+    let foundShinLos = false
+    for (const [idx, id] of [
+      [0, 'shinR'],
+      [1, 'shinL'],
+    ] as const) {
+      const candPt = new V(0, -0.22, 0.03).applyMatrix4(g.bots[0].model.shins[idx].matrixWorld)
+      for (const dist of [1.15, 0.78, 1.7]) {
+        for (let k = 0; k < 16; k++) {
+          const ang = (k / 16) * Math.PI * 2
+          g.player.setTranslation(
+            new V(candPt.x + Math.sin(ang) * dist, 0.93, candPt.z + Math.cos(ang) * dist),
+            true,
+          )
+          g.look()
+          const d = candPt.clone().sub(g.eye).normalize()
+          const h = raycastAnatomy(g.eye, d, 10, g.bots[0].model, g.bots[0].anatomy, 0.015, 0.01, false, true)
+          if (h?.subPart === id) {
+            shinTargetId = id
+            shinPt = candPt
+            foundShinLos = true
+            break
+          }
+        }
+        if (foundShinLos) break
+      }
+      if (foundShinLos) break
+    }
     g.look()
     fireOnce(shinPt)
-    const sv = ragPm.bones.get('shinR')!.body.linvel()
+    const sv = ragPm.bones.get(shinTargetId)!.body.linvel()
     const cv = ragPm.bones.get('chest')!.body.linvel()
     const pmShinSpeed = Math.hypot(sv.x, sv.y, sv.z)
     const pmChestSpeed = Math.hypot(cv.x, cv.y, cv.z)
@@ -2947,6 +2982,66 @@ test('realistic ragdoll physics: caliber momentum, off-center torque, sprint car
     run(125)
     const arcSettled = !g.bots[0].anatomy.alive && !!g.bots[0].ragdoll?.settled
 
+    // 10. Grounded anti-flail realism: SG-12 CQB multi-zone kill stays grounded (no flying/double-impulse flail),
+    //     and 1-leg severed kill spawns with boot above floor and settles cleanly with bounded limb angular velocity!
+    g.rebuildSquad('recon')
+    g.reset()
+    g.setArchetype('vanguard', true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 10.8), true)
+    run(5)
+    g.select(2) // SG-12 Shotgun at 3.5m CQB
+    run(16)
+    fireOnce(new V(0, 1.52, 10.8))
+    const sgRag = g.bots[0].ragdoll!
+    const sgStart = sgRag.bones.get('chest')!.body.translation()
+    const sgStartX = sgStart.x
+    const sgStartY = sgStart.y
+    const sgStartZ = sgStart.z
+    let sgMaxAng = 0
+    let sgMaxLift = 0
+    for (let i = 0; i < 120; i++) {
+      g.tick()
+      for (const bone of sgRag.bones.values()) {
+        const w = bone.body.angvel()
+        const av = Math.hypot(w.x, w.y, w.z)
+        if (av > sgMaxAng) sgMaxAng = av
+      }
+      const cy = sgRag.bones.get('chest')!.body.translation().y
+      if (cy - sgStartY > sgMaxLift) sgMaxLift = cy - sgStartY
+    }
+    const sgEnd = sgRag.bones.get('chest')!.body.translation()
+    const sgKnockback = Math.hypot(sgEnd.x - sgStartX, sgEnd.z - sgStartZ)
+    const sgSettled = sgRag.settled
+
+    g.rebuildSquad('rifleman')
+    g.reset()
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.3), true)
+    run(5)
+    g.select(1) // K-50 sever 1 leg
+    run(16)
+    fireOnce(new V(0.16, 0.45, 6.3))
+    run(40)
+    g.select(0) // VX-07 headshot while kneeling on 1 leg
+    run(16)
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const oneLegHead = new V(0, 0.16, 0.02).applyMatrix4(g.bots[0].model.head.matrixWorld)
+    fireOnce(oneLegHead)
+    const oneLegRag = g.bots[0].ragdoll!
+    let oneLegMaxAng = 0
+    let oneLegMaxLin = 0
+    for (let i = 0; i < 130; i++) {
+      g.tick()
+      for (const bone of oneLegRag.bones.values()) {
+        const v = bone.body.linvel()
+        const w = bone.body.angvel()
+        const lv = Math.hypot(v.x, v.y, v.z)
+        const av = Math.hypot(w.x, w.y, w.z)
+        if (lv > oneLegMaxLin) oneLegMaxLin = lv
+        if (av > oneLegMaxAng) oneLegMaxAng = av
+      }
+    }
+    const oneLegSettled = oneLegRag.settled
+
     return {
       vxHeadSpeed0,
       vxChestSpeed0,
@@ -2972,6 +3067,13 @@ test('realistic ragdoll physics: caliber momentum, off-center torque, sprint car
       pmChestVy,
       thermalSpeed0,
       arcSettled,
+      sgKnockback,
+      sgMaxAng,
+      sgMaxLift,
+      sgSettled,
+      oneLegMaxAng,
+      oneLegMaxLin,
+      oneLegSettled,
     }
   })
 
@@ -3006,6 +3108,15 @@ test('realistic ragdoll physics: caliber momentum, off-center torque, sprint car
 
   expect(results.thermalSpeed0).toBeLessThan(1.0)
   expect(results.arcSettled).toBe(true)
+
+  expect(results.sgSettled).toBe(true)
+  expect(results.sgKnockback).toBeLessThan(1.35)
+  expect(results.sgMaxLift).toBeLessThan(0.08)
+  expect(results.sgMaxAng).toBeLessThanOrEqual(15)
+
+  expect(results.oneLegSettled).toBe(true)
+  expect(results.oneLegMaxAng).toBeLessThanOrEqual(15)
+  expect(results.oneLegMaxLin).toBeLessThan(10)
 })
 
 test('Solaris Lightsaber perfection: SmoothSwing physical DSP audio, ignition/retract kinematics, 3-beat combo, R flourish, molten scorching & Perfect Deflect', async ({
@@ -3755,7 +3866,7 @@ test('production hardening invariants: ragdoll sleep, cached rigs/surfaces, cool
 
     // 1. H2: Ragdoll unlocks Rapier sleep, sets sleepSynced, wakes on shot, and recovers from NaN quaternion
     g.toggleHostile(false)
-    g.settings.corpseDuration = 30
+    g.settings.corpseDuration = Infinity
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(4)
     g.select(1) // K-50
@@ -3863,7 +3974,7 @@ test('production hardening invariants: ragdoll sleep, cached rigs/surfaces, cool
 
     // Dynamic corpseDuration lowering respects elapsed corpseAge on un-detached dead bot
     g.reset()
-    g.settings.corpseDuration = 30
+    g.settings.corpseDuration = Infinity
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(4)
     g.select(1)
@@ -3915,7 +4026,7 @@ test('production hardening invariants: ragdoll sleep, cached rigs/surfaces, cool
 
     // 6. H9: Cooled wound, thermal stump & prop decal swap to shared cooled materials with emissiveIntensity === 0
     g.reset()
-    g.settings.corpseDuration = 30
+    g.settings.corpseDuration = Infinity
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(4)
     g.select(5) // X-4 Phaser
@@ -4450,7 +4561,7 @@ test('hardening pass 2 invariants: NaN suppression guard, teleport collider sync
     // 8. H10: Ragdoll.update() single-pass WASM snapshot + batched setAngvel flush
     g.reset()
     g.toggleHostile(false)
-    g.settings.corpseDuration = 30
+    g.settings.corpseDuration = Infinity
     g.bots[0].body.setTranslation(new V(0, 0.99, 5.3), true)
     run(4)
     g.select(1)
@@ -4664,11 +4775,13 @@ test('realistic torso degradation (recessed non-protruding cavity, 3-stage wear)
     shoot(new V(0, 1.37, 6.3), 5, 6)
     const phaserKillCleanStage0 = !g.bots[0].anatomy.alive && g.bots[0].anatomy.torsoStage === 0
     run(85)
-    g.bots[0].model.root.updateMatrixWorld(true)
-    const corpseChest = new V(0, 0.3, 0.05).applyMatrix4(g.bots[0].model.body.matrixWorld)
-    g.player.setTranslation(new V(corpseChest.x, 0.93, corpseChest.z + 1.4), true)
-    g.look()
-    for (let i = 0; i < 4; i++) shoot(corpseChest, 5, 4)
+    for (let i = 0; i < 4; i++) {
+      g.bots[0].model.root.updateMatrixWorld(true)
+      const corpseChest = new V(0, 0.28, 0.02).applyMatrix4(g.bots[0].model.body.matrixWorld)
+      g.select(5)
+      if (!moveToSeeZone(g.bots[0], corpseChest, 'vitals')) moveToSeeZone(g.bots[0], corpseChest, 'torso')
+      shoot(corpseChest, 5, 6)
+    }
     const phaserSustainedBurnCavity =
       g.bots[0].anatomy.torsoStage === 2 &&
       g.bots[0].anatomy.chestRuptured &&

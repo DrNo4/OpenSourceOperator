@@ -1,23 +1,28 @@
 import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
 import { V, type Vec } from './art'
-import type { AnatomyState, HitZone, LimbZone } from './anatomy'
+import type { AnatomyState, HitSubPart, HitZone, LimbZone } from './anatomy'
 import type { SoldierRig, SoldierRole } from './soldier'
 
 // Collision group layout (upper 16 bits = membership, lower 16 bits = filter):
 // - Environment & dynamic props keep Rapier default (0xFFFF_FFFF): collide with everything (including ragdolls!).
-// - Player & living bots: membership = bit 1 (0x0002), filter = ~(bit 2 | bit 3) (0xFFF3) -> never snag on ragdolls.
-// - Ragdoll core & legs: membership = bit 2 (0x0004), filter = bit 0 | bit 2 (0x0005) -> collide with world, props,
-//   other ragdolls (corpse piling/draping!), and non-adjacent own bones (adjacent joints disable contacts).
-// - Ragdoll arms: membership = bit 3 (0x0008), filter starts at bit 0 | bit 3 (0x0009) so rifle-holding/reloading
-//   forearms never spawn-pop against the chest plate, then promotes to 0x000D once clear so fallen arms rest ON TOP
-//   of chests, legs, and other corpses!
-export const PLAYER_BOT_GROUPS = ((0x0002 << 16) | 0xfff3) >>> 0
-export const RAGDOLL_CORE_GROUPS = ((0x0004 << 16) | 0x0005) >>> 0
-export const RAGDOLL_ARM_INIT_GROUPS = ((0x0008 << 16) | 0x0009) >>> 0
-export const RAGDOLL_ARM_ACTIVE_GROUPS = ((0x0008 << 16) | 0x000d) >>> 0
-export const RAGDOLL_GROUPS = RAGDOLL_CORE_GROUPS
-export const QUERY_NO_RAGDOLL = ((0xffff << 16) | 0xfff3) >>> 0
+// - Player & living bots: membership = bit 1 (0x0002), filter = bits 0..1 (0x0003) -> never snag on any ragdoll lane.
+// - Each Ragdoll instance gets one of 12 rotating lane bits (bits 2..13):
+//   membership = (1 << bit), filter = (0xFFFD & ~(1 << bit)) -> collides with world, props, and OTHER ragdolls
+//   (corpse piling/draping!), while disabling intra-ragdoll self-contacts (eliminating forearm/chest floor-pinch
+//   explosions, crouched thigh-vs-chest pops, and delayed arm-promotion jitter!).
+export const PLAYER_BOT_GROUPS = ((0x0002 << 16) | 0x0003) >>> 0
+export const RAGDOLL_GROUPS = ((0x0004 << 16) | 0xfff9) >>> 0
+export const QUERY_NO_RAGDOLL = ((0xffff << 16) | 0x0003) >>> 0
+
+const RAGDOLL_LANE_COUNT = 12
+let nextRagdollLane = 0
+
+function allocateRagdollGroups(): number {
+  const bit = 1 << (2 + (nextRagdollLane++ % RAGDOLL_LANE_COUNT))
+  const filter = (0xfffd & ~bit) >>> 0
+  return ((bit << 16) | filter) >>> 0
+}
 
 export type BoneId =
   | 'pelvis'
@@ -61,8 +66,7 @@ type BoneState = {
   mass: number
   baseLinearDamp: number
   baseAngularDamp: number
-  isArm: boolean
-  armPromoted: boolean
+  maxAngVel: number
 }
 
 const IMPACT_CHECK_ORDER: readonly [BoneId, 'heavy' | 'head' | 'limb', number][] = [
@@ -117,6 +121,7 @@ export type RagdollDeathImpulse = {
   stridePhase?: number
   moveSpeed?: number
   headgearOn?: boolean
+  floorY?: number
 }
 
 // Ragdoll gravity scale: Sandbox uses 21 m/s^2 for snappy Super Soldier jumps, while realistic
@@ -124,6 +129,7 @@ export type RagdollDeathImpulse = {
 // with the user's Gravity tuning slider!
 const RAGDOLL_GRAVITY_SCALE = 0.58
 const RAGDOLL_SOLVER_ITERS = 10
+const MAX_RAGDOLL_LIN_VEL = 16.0
 
 const ROLE_MASS_SCALE: Record<SoldierRole, number> = {
   recon: 0.86,
@@ -175,8 +181,10 @@ function setBodyState(
   linearDamp: number,
   angularDamp: number,
   ccd: boolean,
+  liftY = 0,
 ) {
   obj.matrixWorld.decompose(_pos, _quat, _scale)
+  _pos.y += liftY
   const desc = R.RigidBodyDesc.dynamic()
     .setTranslation(_pos.x, _pos.y, _pos.z)
     .setRotation({ x: _quat.x, y: _quat.y, z: _quat.z, w: _quat.w })
@@ -202,7 +210,7 @@ function configureColliderSurface(
   mass: number,
   friction: number,
   groups: number,
-  restitution = 0.01,
+  restitution = 0.0,
 ) {
   return desc
     .setMass(mass)
@@ -235,7 +243,6 @@ export class Ragdoll {
   private externalImpulseGuard = 0
   private lastLinExtra = NaN
   private lastAngExtra = NaN
-  private armsPendingPromote = 0
   age = 0
   settled = false
   poolSpawned = false
@@ -253,20 +260,43 @@ export class Ragdoll {
     this.massScale = ROLE_MASS_SCALE[this.role] ?? 1.0
     const hs = this.role === 'heavy' ? 1.07 : this.role === 'recon' ? 0.96 : 1.0
     const heavyArmorBonus = this.role === 'heavy' ? 1.15 : 1.0
+    const ragdollGroups = allocateRagdollGroups()
 
-    const v0 = death.baseVelocity.clone().clampLength(0, 10)
+    // Ensure no bone collider starts embedded below the local floor plane (prevents underground ejection pops
+    // when dying mid-kneel, missing a leg, or stepping over uneven terrain!)
+    let spawnLiftY = 0
+    if (death.floorY !== undefined && Number.isFinite(death.floorY)) {
+      let minColliderY = Infinity
+      _pos.set(0, -0.1, 0).applyMatrix4(rig.pelvis.matrixWorld)
+      if (_pos.y < minColliderY) minColliderY = _pos.y
+      for (const [zone, idx] of [
+        ['legR', 0],
+        ['legL', 1],
+      ] as const) {
+        if (anatomy.severed[zone]) continue
+        for (const zOff of [-0.064, 0.076, 0.216]) {
+          _pos.set(0, -0.462, zOff).applyMatrix4(rig.shins[idx].matrixWorld)
+          if (_pos.y < minColliderY) minColliderY = _pos.y
+        }
+      }
+      const targetMinY = death.floorY + 0.006
+      if (minColliderY < targetMinY) {
+        spawnLiftY = Math.min(0.45, targetMinY - minColliderY)
+      }
+    }
+
+    const v0 = death.baseVelocity.clone().clampLength(0, 8.5)
     const addBone = (
       id: BoneId,
       obj: T.Object3D,
       colliderDescs: { desc: R.ColliderDesc; mass: number; friction: number; restitution?: number }[],
       parent?: BoneId,
       linearDamp = 0.08,
-      angularDamp = 0.42,
+      angularDamp = 1.0,
       ccd = false,
-      isArm = false,
+      maxAngVel = 14.0,
     ) => {
-      const { body, pos, quat } = setBodyState(world, obj, v0, linearDamp, angularDamp, ccd)
-      const groups = isArm ? RAGDOLL_ARM_INIT_GROUPS : RAGDOLL_CORE_GROUPS
+      const { body, pos, quat } = setBodyState(world, obj, v0, linearDamp, angularDamp, ccd, spawnLiftY)
       const colliders: R.Collider[] = []
       let totalMass = 0
       for (const c of colliderDescs) {
@@ -274,7 +304,7 @@ export class Ragdoll {
         totalMass += m
         colliders.push(
           world.createCollider(
-            configureColliderSurface(c.desc, m, c.friction, groups, c.restitution ?? 0.01),
+            configureColliderSurface(c.desc, m, c.friction, ragdollGroups, c.restitution ?? 0.0),
             body,
           ),
         )
@@ -297,10 +327,8 @@ export class Ragdoll {
         mass: totalMass,
         baseLinearDamp: linearDamp,
         baseAngularDamp: angularDamp,
-        isArm,
-        armPromoted: !isArm,
+        maxAngVel,
       })
-      if (isArm) this.armsPendingPromote++
       return body
     }
 
@@ -368,19 +396,20 @@ export class Ragdoll {
         {
           desc: R.ColliderDesc.roundCuboid(0.172 * hs, 0.072, 0.106 * hs, 0.028),
           mass: 16.0 * heavyArmorBonus,
-          friction: 0.88,
+          friction: 0.92,
         },
       ],
       undefined,
-      0.09,
-      0.52,
+      0.08,
+      0.95,
       true,
+      10.5,
     )
     const chestColliders: { desc: R.ColliderDesc; mass: number; friction: number }[] = [
       {
         desc: R.ColliderDesc.roundCuboid(0.19 * hs, 0.174, 0.114 * hs, 0.036).setTranslation(0, 0.25, 0),
         mass: 26.8 * heavyArmorBonus,
-        friction: 0.86,
+        friction: 0.9,
       },
       // Tactical rear pack / plate carrier depth so supine bodies tilt naturally instead of lying flat like cardboard
       {
@@ -390,10 +419,10 @@ export class Ragdoll {
           -0.178 * hs,
         ),
         mass: 2.2,
-        friction: 0.84,
+        friction: 0.88,
       },
     ]
-    addBone('chest', rig.body, chestColliders, 'pelvis', 0.09, 0.52, true)
+    addBone('chest', rig.body, chestColliders, 'pelvis', 0.08, 0.95, true, 10.5)
     addSpherical(
       'spine',
       'pelvis',
@@ -408,8 +437,8 @@ export class Ragdoll {
         maxZ: 0.42,
         minTwist: -0.56,
         maxTwist: 0.56,
-        stiffness: 15,
-        damping: 8.5,
+        stiffness: 14,
+        damping: 11.5,
         toneTarget: makeTargetQuat(0.24, 0, 0), // Dying torso hunches subtly forward
         toneStrength: 7.5,
       },
@@ -425,14 +454,15 @@ export class Ragdoll {
           {
             desc: R.ColliderDesc.capsule(0.036, 0.104).setTranslation(0, 0.164, 0.024),
             mass: 5.0 * helmetMass,
-            friction: 0.78,
-            restitution: 0.02,
+            friction: 0.62,
+            restitution: 0.0,
           },
         ],
         'chest',
         0.07,
-        0.48,
+        1.25,
         true,
+        13.0,
       )
       addSpherical(
         'neck',
@@ -448,8 +478,8 @@ export class Ragdoll {
           maxZ: 0.5,
           minTwist: -0.92,
           maxTwist: 0.92,
-          stiffness: 13,
-          damping: 7.2,
+          stiffness: 12,
+          damping: 9.8,
           toneTarget: makeTargetQuat(0.28, 0, 0),
           toneStrength: 4.5,
         },
@@ -470,14 +500,14 @@ export class Ragdoll {
           {
             desc: R.ColliderDesc.capsule(0.085, 0.064 * hs).setTranslation(0, -0.145, 0),
             mass: 2.55,
-            friction: 0.78,
+            friction: 0.56,
           },
         ],
         'chest',
         0.07,
-        0.4,
+        1.65,
         false,
-        true,
+        13.0,
       )
       addSpherical(
         zone,
@@ -493,8 +523,8 @@ export class Ragdoll {
           maxZ: s < 0 ? 0.32 : 1.32,
           minTwist: -0.78,
           maxTwist: 0.78,
-          stiffness: 11,
-          damping: 5.5,
+          stiffness: 10.5,
+          damping: 9.2,
           // Subtle protective curl inward toward chest during dying chest-shot muscle tone
           toneTarget: makeTargetQuat(-0.52, -s * 0.22, s * 0.16),
           toneStrength: 4.2,
@@ -512,14 +542,14 @@ export class Ragdoll {
               .setTranslation(-s * 0.06, -0.065, 0.145)
               .setRotation({ x: _forearmQuat.x, y: _forearmQuat.y, z: _forearmQuat.z, w: _forearmQuat.w }),
             mass: 1.85,
-            friction: 0.82,
+            friction: 0.52,
           },
         ],
         uId,
         0.07,
-        0.38,
+        2.2,
         false,
-        true,
+        13.5,
       )
       // Elbow allows full curl (-1.28) AND limp relaxation flat onto the floor (+1.08), never hyperextending backward!
       addRevolute(
@@ -532,7 +562,7 @@ export class Ragdoll {
         -1.28,
         1.08,
         'elbow',
-        1.6,
+        3.8,
         -0.42,
       )
     }
@@ -551,12 +581,14 @@ export class Ragdoll {
           {
             desc: R.ColliderDesc.capsule(0.13, 0.084 * hs).setTranslation(0, -0.225, 0),
             mass: 8.2,
-            friction: 0.84,
+            friction: 0.72,
           },
         ],
         'pelvis',
         0.08,
-        0.46,
+        1.1,
+        false,
+        13.0,
       )
       addSpherical(
         zone,
@@ -572,8 +604,8 @@ export class Ragdoll {
           maxZ: s < 0 ? 0.18 : 0.72,
           minTwist: -0.48,
           maxTwist: 0.48,
-          stiffness: 13,
-          damping: 6.4,
+          stiffness: 12,
+          damping: 9.5,
           toneTarget: makeTargetQuat(-0.22, 0, s * 0.1),
           toneStrength: 3.0,
         },
@@ -586,7 +618,7 @@ export class Ragdoll {
           {
             desc: R.ColliderDesc.capsule(0.135, 0.072 * hs).setTranslation(0, -0.21, 0.015),
             mass: 4.5,
-            friction: 0.88,
+            friction: 0.64,
           },
           // Compound tactical boot collider: eliminates toe clipping and lets boots grip/drag realistically on ground!
           {
@@ -597,7 +629,9 @@ export class Ragdoll {
         ],
         uId,
         0.08,
-        0.44,
+        1.5,
+        false,
+        13.5,
       )
       // Realistic human knee hinge: bends ONLY backward (-0.02 -> +2.35 rad), never hyperextends forward!
       addRevolute(
@@ -610,7 +644,7 @@ export class Ragdoll {
         -0.02,
         2.35,
         'knee',
-        1.4,
+        2.9,
         0.55,
       )
     }
@@ -713,32 +747,32 @@ export class Ragdoll {
     }
 
     if (style === 'blast') {
-      // True radial blast wave across all bones with vertical ground-reflection lift & CoM tumbling torque
+      // True radial blast wave across all bones with realistic grounded overpressure heave & tumble
       const origin = death.blastOrigin ?? death.hitPoint
       const ct = chest?.body.translation()
       const dist = ct ? Math.hypot(ct.x - origin.x, ct.y - origin.y, ct.z - origin.z) : 0
       const blastRadius = Math.max(8, dist + 2.5)
-      const blastPower = Math.max(4.5, power * 1.05)
+      const blastPower = Math.max(4.0, power * 0.88)
       this.applyBlastImpulse(origin, blastRadius, blastPower)
       return
     }
 
     if (style === 'railgun') {
-      // Hypersonic EM sabot: massive concentrated core punch; limbs lag & whip behind in flight!
-      const coreScale = (16 + power * 17.5) * Math.pow(mScale, 0.65)
+      // Hypersonic EM sabot: violent horizontal kinetic wall-slam without flailing limbs
+      const coreScale = (15 + power * 15.5) * Math.pow(mScale, 0.65)
       if (head && death.zone === 'head') {
-        _imp.copy(_dir).multiplyScalar(18 + power * 2.2)
-        _imp.y += 2.2
-        this.applyLeveredImpulse(head, _imp, death.hitPoint, 0.5)
+        _imp.copy(_dir).multiplyScalar(14 + power * 1.6)
+        _imp.y += 1.4
+        this.applyLeveredImpulse(head, _imp, death.hitPoint, 0.45)
       }
       if (chest) {
-        _imp.copy(_dir).multiplyScalar(coreScale * 1.48)
-        _imp.y += Math.max(8, coreScale * 0.09)
-        this.applyLeveredImpulse(chest, _imp, death.hitPoint, 0.24)
+        _imp.copy(_dir).multiplyScalar(coreScale * 1.42)
+        _imp.y += Math.max(6, coreScale * 0.065)
+        this.applyLeveredImpulse(chest, _imp, death.hitPoint, 0.22)
       }
       if (pelvis) {
-        _imp.copy(_dir).multiplyScalar(coreScale * 0.74)
-        _imp.y += Math.max(4, coreScale * 0.05)
+        _imp.copy(_dir).multiplyScalar(coreScale * 0.7)
+        _imp.y += Math.max(3, coreScale * 0.035)
         pelvis.body.applyImpulse(_imp, true)
       }
       this.externalImpulseGuard = 2
@@ -746,49 +780,48 @@ export class Ragdoll {
     }
 
     if (style === 'blade') {
-      // Clean directional slash shear: decapitation drops nearly straight down; heart cleave twists cleanly with the arc!
+      // Clean surgical slash: decapitation drops dead-weight straight down; chest cleave follows the slice cleanly!
       const tangent = death.slashTangent?.clone()
       if (tangent && tangent.lengthSq() > 1e-6) tangent.normalize()
       const isHeavyRush = power > 9.5
       if (death.zone === 'head') {
         if (head) {
-          _imp.copy(tangent ?? _dir).multiplyScalar(8 + power * 1.4)
+          _imp.copy(tangent ?? _dir).multiplyScalar(4.5 + power * 0.7)
           head.body.applyImpulseAtPoint(_imp, death.hitPoint, true)
         }
         if (chest) {
-          _imp.copy(_dir).multiplyScalar(isHeavyRush ? 36 : 8)
-          if (tangent) _imp.addScaledVector(tangent, isHeavyRush ? 22 : 12)
+          _imp.copy(_dir).multiplyScalar(isHeavyRush ? 18 : 4)
+          if (tangent) _imp.addScaledVector(tangent, isHeavyRush ? 14 : 6)
           chest.body.applyImpulseAtPoint(_imp, death.hitPoint, true)
         }
       } else {
         if (chest) {
-          _imp.copy(_dir).multiplyScalar(isHeavyRush ? 68 : 22)
-          if (tangent) _imp.addScaledVector(tangent, isHeavyRush ? 34 : 18)
-          if (isHeavyRush) _imp.y += 12
+          _imp.copy(_dir).multiplyScalar(isHeavyRush ? 36 : 11)
+          if (tangent) _imp.addScaledVector(tangent, isHeavyRush ? 20 : 10)
           chest.body.applyImpulseAtPoint(_imp, death.hitPoint, true)
         }
         if (pelvis && isHeavyRush) {
-          _imp.copy(_dir).multiplyScalar(28)
+          _imp.copy(_dir).multiplyScalar(14)
           pelvis.body.applyImpulse(_imp, true)
         }
       }
-      this.applyKneeUnlockBuckle(chest, _dir, 1.0)
+      this.applyKneeUnlockBuckle(chest, _dir, 1.05)
       this.externalImpulseGuard = 2
       return
     }
 
     if (style === 'thermal') {
-      // Directed plasma beam: minimal kinetic knockback — authentic seared slump where they stand!
+      // Directed plasma beam: near-zero kinetic knockback — authentic seared slump where they stand!
       if (head && death.zone === 'head') {
-        _imp.copy(_dir).multiplyScalar(5.5)
+        _imp.copy(_dir).multiplyScalar(2.6)
         head.body.applyImpulseAtPoint(_imp, death.hitPoint, true)
       }
       if (chest) {
-        _imp.copy(_dir).multiplyScalar(death.zone === 'head' ? 6.5 : 14)
+        _imp.copy(_dir).multiplyScalar(death.zone === 'head' ? 3.0 : 6.8)
         chest.body.applyImpulseAtPoint(_imp, death.hitPoint, true)
       }
       if (pelvis) {
-        _imp.copy(_dir).multiplyScalar(3.5)
+        _imp.copy(_dir).multiplyScalar(1.2)
         pelvis.body.applyImpulse(_imp, true)
       }
       this.applyKneeUnlockBuckle(chest, _dir, 1.15)
@@ -797,100 +830,99 @@ export class Ragdoll {
     }
 
     if (style === 'electric') {
-      // Bio-electric kill: crisp shock jolt -> stiffened convulsive topple!
-      const jolt = Math.min(9, power)
+      // Bio-electric kill: brief tetanus lock & light shock jolt -> heavy limp drop!
+      const jolt = Math.min(8, power)
       if (head && death.zone === 'head') {
-        _imp.copy(_dir).multiplyScalar(8 + jolt * 1.8)
+        _imp.copy(_dir).multiplyScalar(4.5 + jolt * 1.1)
         head.body.applyImpulseAtPoint(_imp, death.hitPoint, true)
       }
       if (chest) {
-        _imp.copy(_dir).multiplyScalar(14 + jolt * 5.2)
+        _imp.copy(_dir).multiplyScalar(8 + jolt * 2.4)
         chest.body.applyImpulseAtPoint(_imp, death.hitPoint, true)
       }
       if (pelvis) {
-        _imp.copy(_dir).multiplyScalar(6 + jolt * 2.1)
+        _imp.copy(_dir).multiplyScalar(3 + jolt * 0.9)
         pelvis.body.applyImpulse(_imp, true)
       }
-      this.applyKneeUnlockBuckle(chest, _dir, 0.65)
+      this.applyKneeUnlockBuckle(chest, _dir, 0.72)
       this.externalImpulseGuard = 2
       return
     }
 
     if (style === 'blunt') {
-      // Titan Shock Fist / thrown crate or barrel: broad heavy body heave across chest + pelvis!
-      const bluntForce = (26 + power * 14.5) * Math.pow(mScale, 0.4)
+      // Titan Shock Fist / thrown crate or barrel: broad physical momentum transfer across torso!
+      const bluntForce = (18 + power * 8.5) * Math.pow(mScale, 0.4)
       if (chest) {
         _imp.copy(_dir).multiplyScalar(bluntForce)
-        _imp.y += Math.max(12, bluntForce * 0.2)
-        this.applyLeveredImpulse(chest, _imp, death.hitPoint, 0.26)
+        _imp.y += Math.max(4, bluntForce * 0.1)
+        this.applyLeveredImpulse(chest, _imp, death.hitPoint, 0.24)
       }
       if (pelvis) {
-        _imp.copy(_dir).multiplyScalar(bluntForce * 0.58)
-        _imp.y += Math.max(6, bluntForce * 0.12)
+        _imp.copy(_dir).multiplyScalar(bluntForce * 0.5)
+        _imp.y += Math.max(2, bluntForce * 0.05)
         pelvis.body.applyImpulse(_imp, true)
       }
-      this.applyKneeUnlockBuckle(chest, _dir, 0.7)
+      this.applyKneeUnlockBuckle(chest, _dir, 0.75)
       this.externalImpulseGuard = 2
       return
     }
 
-    // --- BALLISTIC FIREARMS (Caliber-faithful: 5.56mm dead-weight crumple -> 12ga/.50 BMG violent grounded knockdown!) ---
-    // Real firearms transfer momentum along the bullet trajectory (ZERO wire-fu vertical levitation!):
-    // - Below ~3.0 (5.56mm VX-07, deflected rifle, distant stray pellets): crisp localized hit-point whip + dead-weight collapse!
-    // - Above 3.0 (CQB 12ga SG-12, .50 BMG K-50): violent horizontal chest snap while boots grip/drag & trip them backward!
-    const heavyExcess = Math.max(0, power - 3.0)
+    // --- BALLISTIC FIREARMS (Physically grounded: 5.56mm drops in place -> 12ga CQB heavy knockdown -> .50 BMG violent snap!) ---
+    // Real firearms obey conservation of momentum — ZERO Hollywood wire-fu blow-back or vertical launch:
+    // - 5.56mm (power ~2.1): crisp localized head/chest impact + immediate dead-weight collapse right where they stand!
+    // - 12ga CQB (power ~3.8..5.0): visceral upper-torso shock that drops them hard onto their back without flying across the room!
+    // - .50 BMG (power ~7.4): violent anti-materiel chest punch & off-center shoulder twist while boots stay grounded!
+    const heavyExcess = Math.max(0, power - 3.2)
 
     if (death.zone === 'head') {
-      // Crisp cranial whip right at bullet entry point — skull snaps along trajectory, legs immediately give out!
+      // Instant CNS severance: localized cranial snap along trajectory, body crumples straight down!
       if (head) {
-        _imp.copy(_dir).multiplyScalar(7.2 + power * 2.8)
-        if (_dir.y > 0) _imp.y += _dir.y * (1.0 + heavyExcess * 0.4)
-        this.applyLeveredImpulse(head, _imp, death.hitPoint, 0.55)
+        _imp.copy(_dir).multiplyScalar(4.8 + power * 1.9)
+        if (_dir.y > 0) _imp.y += _dir.y * (0.5 + heavyExcess * 0.2)
+        this.applyLeveredImpulse(head, _imp, death.hitPoint, 0.5)
       }
       if (chest) {
-        const chestMag = 3.5 + power * 3.0 + heavyExcess * 11.5
+        const chestMag = 1.5 + power * 1.1 + heavyExcess * 4.5
         _imp.copy(_dir).multiplyScalar(chestMag)
-        this.applyLeveredImpulse(chest, _imp, death.hitPoint, 0.28)
+        this.applyLeveredImpulse(chest, _imp, death.hitPoint, 0.26)
       }
       if (pelvis) {
-        const pelMag = 1.2 + power * 1.0 + heavyExcess * 4.2
+        const pelMag = 0.5 + power * 0.4 + heavyExcess * 1.5
         _imp.copy(_dir).multiplyScalar(pelMag)
         pelvis.body.applyImpulse(_imp, true)
       }
-      this.applyKneeUnlockBuckle(chest, _dir, heavyExcess < 1.2 ? 1.45 : 0.85)
+      this.applyKneeUnlockBuckle(chest, _dir, heavyExcess < 1.2 ? 1.25 : 0.85)
     } else {
-      // Heart / sternum vital hit: localized off-center lever punch whips upper torso while pelvis lags & boots drag/fold!
+      // Heart / sternum vital hit: localized impact recoil & off-center lever twist without excessive backward flight!
       if (chest) {
-        const chestMag = 12 + power * 8.6 + heavyExcess * 24.0
+        const chestMag = 5.5 + power * 4.2 + heavyExcess * 12.5
         _imp.copy(_dir).multiplyScalar(chestMag)
-        this.applyLeveredImpulse(chest, _imp, death.hitPoint, 0.28)
+        this.applyLeveredImpulse(chest, _imp, death.hitPoint, 0.32)
       }
       if (pelvis) {
-        // Keep pelvis impulse modest relative to chest so heavy rifles whip the upper torso back over grounded boots
-        // instead of ripping the hips out from under the feet in a cartoon banana-peel flip!
-        const pelMag = 3.0 + power * 2.0 + heavyExcess * 4.8
+        // Modest pelvis transfer so heavy hits fold the upper torso back over planted boots rather than sliding them away!
+        const pelMag = 1.2 + power * 0.9 + heavyExcess * 2.1
         _imp.copy(_dir).multiplyScalar(pelMag)
         pelvis.body.applyImpulse(_imp, true)
       }
-      // Subtle organic upper-spine recoil asymmetry (without artificial spinning-top torque!)
       if (chest && heavyExcess < 1.5) {
         chest.body.applyTorqueImpulse(
-          { x: 0, y: (Math.random() - 0.5) * 0.4, z: (Math.random() - 0.5) * 0.3 },
+          { x: 0, y: (Math.random() - 0.5) * 0.3, z: (Math.random() - 0.5) * 0.22 },
           true,
         )
       }
-      this.applyKneeUnlockBuckle(chest, _dir, heavyExcess < 1.2 ? 1.2 : 0.28)
+      this.applyKneeUnlockBuckle(chest, _dir, heavyExcess < 1.2 ? 1.15 : 0.42)
     }
 
     this.externalImpulseGuard = 2
   }
 
   /**
-   * Immediately unlocks standing knees when CNS/postural support drops out so light-caliber kills
-   * collapse straight down into natural buckling folds instead of balancing stiffly on flat boots!
+   * Immediately unlocks standing knees when CNS/postural support drops out so kills crumple
+   * straight down under heavy body weight instead of vaulting backward or balancing stiffly on flat boots!
    */
   private applyKneeUnlockBuckle(chest: BoneState | undefined, shotDir: Vec, strength: number) {
-    // Compute soldier's local forward axis from pelvis/chest orientation so knees bend along anatomical front (+Z)
+    // Compute soldier's local forward axis from pelvis/chest orientation so knees flex along anatomical front (+Z)
     const ref = this.bones.get('pelvis') ?? chest
     if (!ref) return
     const pr = ref.body.rotation()
@@ -901,12 +933,12 @@ export class Ragdoll {
     else _armVec.copy(shotDir).setY(0).negate().normalize()
 
     const asym = Math.random() < 0.5 ? -1 : 1
-    // Instant postural sag in the pelvis breaks vertical dead-center column equilibrium immediately!
+    // Pure downward postural sag breaks vertical equilibrium without artificially shoving hips backward!
     const pelvis = this.bones.get('pelvis')
     if (pelvis) {
       _imp
-        .set(asym * 1.4 * strength, -14.5 * strength, 0)
-        .addScaledVector(_armVec, -2.6 * strength)
+        .set(asym * 1.35 * strength, -13.5 * strength, 0)
+        .addScaledVector(_armVec, -1.35 * strength)
         .multiplyScalar(this.massScale)
       pelvis.body.applyImpulse(_imp, true)
     }
@@ -918,22 +950,26 @@ export class Ragdoll {
       const shin = this.bones.get(shinId)
       if (!leg) continue
       const legBias = 1 + sideSign * asym * 0.28
-      // Apply forward-downward buckle right at the knee end of the thigh so knees flex immediately under body weight
+      // Gentle forward-downward knee unlock so thighs fold directly under hips
       const lt = leg.body.translation()
       _pos.set(lt.x, lt.y - 0.36, lt.z)
-      _imp.copy(_armVec).multiplyScalar(8.5 * strength * legBias * this.massScale)
-      _imp.x += sideSign * (1.2 + Math.random() * 0.8) * strength * this.massScale
-      _imp.y -= 3.2 * strength * this.massScale
+      _imp.copy(_armVec).multiplyScalar(5.8 * strength * legBias * this.massScale)
+      _imp.x += sideSign * (0.9 + Math.random() * 0.6) * strength * this.massScale
+      _imp.y -= 2.8 * strength * this.massScale
       leg.body.applyImpulseAtPoint(_imp, _pos, true)
       if (shin) {
-        // Counter-tuck upper shin slightly back while boots grip the sand
-        _imp.copy(_armVec).multiplyScalar(-4.6 * strength * legBias * this.massScale)
+        _imp.copy(_armVec).multiplyScalar(-1.4 * strength * legBias * this.massScale)
         shin.body.applyImpulse(_imp, true)
       }
     }
   }
 
-  private resolveStruckBone(zone: HitZone, worldPoint: Vec): BoneState | undefined {
+  private resolveStruckBone(zone: HitZone, worldPoint: Vec, subPart?: HitSubPart): BoneState | undefined {
+    if (subPart) {
+      const exactId: BoneId = subPart === 'body' ? 'chest' : subPart
+      const exact = this.bones.get(exactId)
+      if (exact) return exact
+    }
     const pickCloser = (aId: BoneId, bId: BoneId) => {
       const a = this.bones.get(aId)
       const b = this.bones.get(bId)
@@ -987,10 +1023,13 @@ export class Ragdoll {
     dir: Vec,
     impulse: number,
     impactStyle: ImpactStyle = 'ballistic',
+    hitSubPart?: HitSubPart,
   ) {
     if (this.destroyed) return
     const bone =
-      this.resolveStruckBone(zone, worldPoint) ?? this.bones.get('chest') ?? this.bones.get('pelvis')
+      this.resolveStruckBone(zone, worldPoint, hitSubPart) ??
+      this.bones.get('chest') ??
+      this.bones.get('pelvis')
     if (!bone) return
 
     this.wakeForImpact()
@@ -1001,49 +1040,67 @@ export class Ragdoll {
     const mag = T.MathUtils.clamp(impulse, 1.2, 18)
     const styleMul =
       impactStyle === 'thermal'
-        ? 0.36
+        ? 0.32
         : impactStyle === 'railgun'
-          ? 1.55
+          ? 1.4
           : impactStyle === 'blade'
-            ? 0.72
+            ? 0.58
             : 1.0
     const isCore = bone.id === 'chest' || bone.id === 'pelvis'
     const isExtremity =
       bone.id === 'forearmR' || bone.id === 'forearmL' || bone.id === 'shinR' || bone.id === 'shinL'
-    const baseScale = isCore ? 12.0 : isExtremity ? 5.6 : 6.4
+    // Mass-scaled limb impulse keeps small extremities (forearms/shins/head) twitching realistically
+    // instead of whipping wildly at 20+ m/s and yanking the corpse off the floor!
+    const limbMassRatio = Math.min(1.0, bone.mass / (6.0 * this.massScale))
+    const baseScale = isCore
+      ? mag >= 4.5
+        ? 13.0
+        : 9.4
+      : (isExtremity ? 5.6 : 4.8) * Math.max(0.45, limbMassRatio)
     const hitMag = mag * baseScale * styleMul
 
-    // Apply along true shot trajectory — NO artificial trampoline upward pop when shooting downward!
-    // Add only a subtle horizontal-friction release nudge if the struck bone is resting near the floor.
+    // Apply along shot trajectory without artificial trampoline launch; when striking a bone resting
+    // on the ground at a steep downward angle, bleed off floor-pinning normal force so static friction
+    // doesn't lock the struck limb/torso completely immovable!
     _imp.copy(_dir).multiplyScalar(hitMag)
     const bt = bone.body.translation()
     if (bt.y < 0.55) {
       const horiz = Math.hypot(_dir.x, _dir.z)
-      const frictionBreak = Math.min(hitMag * 0.24, hitMag * (0.1 + horiz * 0.16))
-      _imp.y += frictionBreak
+      if (isCore && mag >= 4.5) {
+        if (_imp.y < 0) _imp.y = 0
+        _imp.y += Math.min(hitMag * 0.16, hitMag * (0.09 + horiz * 0.08))
+      } else {
+        if (_imp.y < 0) _imp.y *= 0.1
+        if (_dir.y > -0.25) _imp.y += Math.min(hitMag * 0.08, hitMag * horiz * 0.08)
+      }
     }
-    this.applyLeveredImpulse(bone, _imp, worldPoint, isCore ? 0.32 : 0.45)
+    this.applyLeveredImpulse(bone, _imp, worldPoint, isCore ? 0.28 : 0.36)
 
-    // Transfer authentic kinetic shockwave into torso when a round strikes an attached limb/head:
-    // - Light calibers (5.56mm) keep shock highly localized to the struck extremity
-    // - Heavy calibers (.50 BMG / 12ga / Railgun) send a palpable recoil jolt through the shoulder/hip into the chest!
+    // Transfer authentic kinetic shockwave into torso when a round strikes an attached pelvis/limb/head:
+    // light 5.56mm extremity hits stay tightly localized, while heavy calibers & pelvis spine hits jolt the torso!
     const chest = this.bones.get('chest')
     if (chest && chest !== bone) {
-      const heavyTransfer = mag >= 4.5 ? 1.7 : 0.85
-      const transferScale = (isExtremity ? 2.1 : 3.2) * heavyTransfer
+      const heavyTransfer = mag >= 4.5 ? 1.7 : 0.16
+      const transferScale =
+        (bone.id === 'pelvis' ? 6.8 : isExtremity ? (mag >= 4.5 ? 2.8 : 1.0) : 3.2) * heavyTransfer
       const transferMag = mag * transferScale * styleMul
       _imp.copy(_dir).multiplyScalar(transferMag)
-      if (chest.body.translation().y < 0.6) {
+      if (chest.body.translation().y < 0.55) {
         const horiz = Math.hypot(_dir.x, _dir.z)
-        _imp.y += transferMag * (mag >= 4.5 ? 0.24 : 0.12) * (0.5 + horiz * 0.5)
+        if (mag >= 4.5) {
+          if (_imp.y < 0) _imp.y = 0
+          _imp.y += transferMag * 0.16 * (0.45 + horiz * 0.55)
+        } else if (_dir.y > -0.25) {
+          _imp.y += transferMag * 0.08 * horiz
+        }
       }
-      this.applyLeveredImpulse(chest, _imp, worldPoint, 0.25)
+      this.applyLeveredImpulse(chest, _imp, worldPoint, 0.22)
     }
   }
 
   /**
    * Launch an entire ragdoll from an AOE blast (Frag Grenade, Seismic Slam, Arc Nova) with
-   * radial per-bone pressure wave falloff, ground reflection lift, and physical tumbling torque!
+   * radial per-bone pressure wave falloff, grounded lift, and physical tumbling torque!
    */
   applyBlastImpulse(origin: Vec, radius: number, power: number) {
     if (this.destroyed) return
@@ -1065,32 +1122,30 @@ export class Ragdoll {
       const dy = bt.y - origin.y
       const dz = bt.z - origin.z
       const dist = Math.hypot(dx, dy, dz)
-      const falloff = Math.max(0.18, 1 - (Math.min(dist, radius) / radius) * 0.68)
+      const falloff = Math.max(0.18, 1 - (Math.min(dist, radius) / radius) * 0.7)
       const inv = dist > 1e-4 ? 1 / dist : 0
-      // Ground-reflected overpressure lifts bodies cleanly in an arc without vertical rocket spikes
+      // Ground-reflected overpressure lifts bodies cleanly without comical orbit spikes
       const lift = T.MathUtils.clamp(
-        0.32 + Math.max(0, dy * inv) * 0.25 + (1 - Math.min(1, bt.y)) * 0.16,
-        0.26,
-        0.68,
+        0.2 + Math.max(0, dy * inv) * 0.18 + (1 - Math.min(1, bt.y)) * 0.12,
+        0.16,
+        0.44,
       )
       _imp.set(dx * inv, lift, dz * inv).normalize()
-      // Core bones catch slightly more overpressure surface area; limbs trail naturally
-      const areaMul = bone.id === 'chest' || bone.id === 'pelvis' ? 0.92 : 0.78
+      const areaMul = bone.id === 'chest' || bone.id === 'pelvis' ? 0.62 : 0.5
       _imp.multiplyScalar(power * falloff * (bone.mass / this.massScale) * normMass * areaMul)
       bone.body.applyImpulse(_imp, true)
     }
 
-    // Physical tumbling torque derived from blast elevation vs torso height (ground blasts flip legs out!)
+    // Physical tumbling torque derived from blast elevation vs torso height
     const horizDist = Math.hypot(cdx, cdz)
     if (horizDist > 0.05) {
       const invH = 1 / horizDist
-      // Cross product of horizontal blast dir with +Y gives pitch-back tumble axis
       const ax = -cdz * invH
       const az = cdx * invH
-      const heightBias = T.MathUtils.clamp((cPos.y - origin.y) * 1.4, -0.6, 1.2)
-      const tumble = power * (1 - (centerDist / radius) * 0.6) * (0.35 + heightBias * 0.45)
+      const heightBias = T.MathUtils.clamp((cPos.y - origin.y) * 1.2, -0.5, 1.0)
+      const tumble = power * (1 - (centerDist / radius) * 0.6) * (0.22 + heightBias * 0.28)
       chest.body.applyTorqueImpulse(
-        { x: ax * tumble, y: (Math.random() - 0.5) * tumble * 0.4, z: az * tumble },
+        { x: ax * tumble, y: (Math.random() - 0.5) * tumble * 0.28, z: az * tumble },
         true,
       )
     }
@@ -1105,7 +1160,6 @@ export class Ragdoll {
     const removeBone = (id: BoneId) => {
       const b = this.bones.get(id)
       if (!b) return
-      if (!b.armPromoted) this.armsPendingPromote = Math.max(0, this.armsPendingPromote - 1)
       this.world.removeRigidBody(b.body)
       this.bones.delete(id)
     }
@@ -1182,6 +1236,31 @@ export class Ragdoll {
   }
 
   /**
+   * Clamp post-step solver velocity spikes right after `world.step()` so thin limb capsules and
+   * high-iteration joint limits never windmill, bounce off the floor, or explode on contact!
+   */
+  private stabilizePostStep() {
+    const groundScale = 1 - this.groundAbsorb * 0.35
+    const maxLinSq = MAX_RAGDOLL_LIN_VEL * MAX_RAGDOLL_LIN_VEL
+    for (const bone of this.bones.values()) {
+      if (bone.body.isSleeping()) continue
+      const av = bone.body.angvel()
+      const maxA = bone.maxAngVel * groundScale
+      const aSq = av.x * av.x + av.y * av.y + av.z * av.z
+      if (aSq > maxA * maxA) {
+        const s = maxA / Math.sqrt(aSq)
+        bone.body.setAngvel({ x: av.x * s, y: av.y * s, z: av.z * s }, false)
+      }
+      const lv = bone.body.linvel()
+      const lSq = lv.x * lv.x + lv.y * lv.y + lv.z * lv.z
+      if (lSq > maxLinSq) {
+        const s = MAX_RAGDOLL_LIN_VEL / Math.sqrt(lSq)
+        bone.body.setLinvel({ x: lv.x * s, y: lv.y * s, z: lv.z * s }, false)
+      }
+    }
+  }
+
+  /**
    * Detect real 3D physical collisions (floor drops, wall/container slams, barrier drapes, prop hits,
    * secondary head/limb knocks) right AFTER `world.step()` using pure velocity-change deltas!
    * Appends structured impact events to `out` and returns the strongest core impact speed (> 0).
@@ -1190,6 +1269,7 @@ export class Ragdoll {
     if (this.destroyed || worldDt <= 1e-5) return 0
     if (this.externalImpulseGuard > 0) {
       this.externalImpulseGuard--
+      this.stabilizePostStep()
       return 0
     }
 
@@ -1246,6 +1326,7 @@ export class Ragdoll {
       }
     }
 
+    this.stabilizePostStep()
     return maxCoreSpeed
   }
 
@@ -1370,29 +1451,6 @@ export class Ragdoll {
       if (pelvis && !pelvis.sleeping) {
         const pv = pelvis.curLinvel
         pLinSq = pv.x * pv.x + pv.y * pv.y + pv.z * pv.z
-      }
-    }
-
-    // Promote arm colliders to collide with chest/legs/other ragdolls ONLY once genuinely clear of the chest
-    // envelope (never force-promote while overlapping under a fallen torso, eliminating delayed self-collision pops!)
-    if (this.armsPendingPromote > 0 && this.age >= 0.14 && chest) {
-      if (!chest.snapped) this.snapBone(chest)
-      const ct = chest.curPos
-      for (const bone of this.bones.values()) {
-        if (bone.armPromoted) continue
-        if (!bone.snapped) this.snapBone(bone)
-        const bt = bone.curPos
-        const dx = bt.x - ct.x
-        const dy = bt.y - (ct.y + 0.25)
-        const dz = bt.z - ct.z
-        if (dx * dx + dy * dy + dz * dz > 0.34 * 0.34) {
-          bone.armPromoted = true
-          this.armsPendingPromote--
-          for (const col of bone.colliders) {
-            col.setCollisionGroups(RAGDOLL_ARM_ACTIVE_GROUPS)
-            col.setSolverGroups(RAGDOLL_ARM_ACTIVE_GROUPS)
-          }
-        }
       }
     }
 
@@ -1554,8 +1612,25 @@ export class Ragdoll {
       }
     }
     for (const bone of this.bones.values()) {
+      if (bone.sleeping) continue
+      const av = bone.curAngvel
+      const aSq = av.x * av.x + av.y * av.y + av.z * av.z
+      const maxA = bone.maxAngVel
+      if (aSq > maxA * maxA) {
+        const s = maxA / Math.sqrt(aSq)
+        av.x = Math.fround(av.x * s)
+        av.y = Math.fround(av.y * s)
+        av.z = Math.fround(av.z * s)
+        bone.angDirty = true
+      }
       if (bone.angDirty) {
-        bone.body.setAngvel(bone.curAngvel, false)
+        bone.body.setAngvel(av, false)
+      }
+      const lv = bone.curLinvel
+      const lSq = lv.x * lv.x + lv.y * lv.y + lv.z * lv.z
+      if (lSq > MAX_RAGDOLL_LIN_VEL * MAX_RAGDOLL_LIN_VEL) {
+        const s = MAX_RAGDOLL_LIN_VEL / Math.sqrt(lSq)
+        bone.body.setLinvel({ x: lv.x * s, y: lv.y * s, z: lv.z * s }, false)
       }
     }
 
@@ -1600,8 +1675,8 @@ export class Ragdoll {
       }
 
       if (this.groundAbsorb > 0.01 || this.sleepBlend > 0.01) {
-        const linExtra = this.groundAbsorb * 0.42 + this.sleepBlend * 2.5
-        const angExtra = this.groundAbsorb * 1.15 + this.sleepBlend * 4.2
+        const linExtra = this.groundAbsorb * 0.95 + this.sleepBlend * 2.8
+        const angExtra = this.groundAbsorb * 2.2 + this.sleepBlend * 4.5
         if (
           !(Math.abs(linExtra - this.lastLinExtra) <= 1e-4) ||
           !(Math.abs(angExtra - this.lastAngExtra) <= 1e-4)
@@ -1774,7 +1849,6 @@ export class Ragdoll {
     if (this.destroyed) return
     this.destroyed = true
     this.sleepSynced = false
-    this.armsPendingPromote = 0
     for (const j of this.joints.values()) {
       if (j.isValid()) this.world.removeImpulseJoint(j, false)
     }

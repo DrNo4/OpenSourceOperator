@@ -1,7 +1,14 @@
 import { V } from './art'
 import { archetypes, type ArchetypeId } from './archetypes'
 import { firearmForKit, SABER_KIT, saberMeta, signatureMeta, TOTAL_KITS } from './weapons'
-import { defaults, type Sandbox, type VitalOverlayMode } from './sandbox'
+import {
+  CORPSE_DURATION_STEPS,
+  corpseDurationStepIndex,
+  defaults,
+  formatCorpseDuration,
+  type Sandbox,
+  type VitalOverlayMode,
+} from './sandbox'
 import { stanceDrop, type HitZone } from './anatomy'
 import type { SquadPreset } from './soldier'
 
@@ -19,7 +26,7 @@ const controls = [
   ['bulletTimeScale', 'Bullet time scale', 0.1, 0.6, 0.02],
   ['vitalGrace', 'Vital grace mult', 0.5, 2, 0.05],
   ['gore', 'Gore intensity', 0.25, 2, 0.05],
-  ['corpseDuration', 'Corpse duration', 4, 30, 0.5],
+  ['corpseDuration', 'Corpse duration', 0, CORPSE_DURATION_STEPS.length - 1, 1],
   ['sensitivity', 'Mouse sensitivity', 0.2, 3, 0.05],
   ['fov', 'Field of view', 50, 100, 1],
   ['speed', 'Move speed', 2, 11, 0.1],
@@ -31,7 +38,7 @@ const controls = [
 ] as const
 
 const formatControl = (id: (typeof controls)[number][0], val: number) =>
-  id === 'corpseDuration' ? (val >= 30 ? 'KEEP' : `${val}s`) : String(val)
+  id === 'corpseDuration' ? formatCorpseDuration(val) : String(val)
 
 const input = (id: string) => el<HTMLInputElement>(id)
 const selectEl = (id: string) => el<HTMLSelectElement>(id)
@@ -200,7 +207,12 @@ export class Hud {
       row.innerHTML = `<span>${title}</span><input id="${id}" type="range" min="${min}" max="${max}" step="${step}"><output id="${id}Out"></output>`
       el('sliders').append(row)
       input(id).oninput = () => {
-        s[id] = +input(id).value
+        if (id === 'corpseDuration') {
+          const idx = Math.max(0, Math.min(CORPSE_DURATION_STEPS.length - 1, Math.round(+input(id).value)))
+          s.corpseDuration = CORPSE_DURATION_STEPS[idx]
+        } else {
+          s[id] = +input(id).value
+        }
         text(id + 'Out', formatControl(id, s[id]))
       }
     }
@@ -265,7 +277,8 @@ export class Hud {
     selectEl('vitalOverlay').value = s.vitalOverlay
     selectEl('view').selectedIndex = +s.third
     for (const [id] of controls) {
-      input(id).value = String(s[id])
+      input(id).value =
+        id === 'corpseDuration' ? String(corpseDurationStepIndex(s.corpseDuration)) : String(s[id])
       text(id + 'Out', formatControl(id, s[id]))
     }
     for (const id of checks) input(id).checked = s[id]
