@@ -721,8 +721,8 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
 
   // 5. Ground-Floor Research Facility (z in [-13.0, 2.0], y = 0)
   // Clean lab & atrium interior floor slabs
-  box(g, labTile, -12.25, 0.015, -5.5, 15.5, 0.03, 15.0).castShadow = false // Bio-Containment Lab epoxy floor
-  box(g, cement, 3.25, 0.012, -5.5, 15.5, 0.024, 15.0).castShadow = false // Central Atrium & East wing floor
+  box(g, labTile, -12.25, 0.015, -5.5, 15.5, 0.03, 15.0) // Bio-Containment Lab epoxy floor
+  box(g, cement, 3.25, 0.012, -5.5, 15.5, 0.024, 15.0) // Central Atrium & East wing floor
 
   // Front Facility Facade along z = 2.0
   // West Bio-Containment Lab south glass facade (x in [-20.0, -4.5]): low sill + upper lintel + 5 destructible glass panes!
@@ -881,7 +881,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   // Solid concrete substructure block (y = 0..3.6m) spanning West Escape Stairhead to East Catwalk!
   wall(concrete, -0.4, 1.8, -18.25, 46.4, 3.6, 10.5, false)
   // Top deck trim & subtle flooring
-  box(g, labTile, -1.0, 3.61, -18.0, 20.0, 0.02, 9.6).castShadow = false
+  box(g, labTile, -1.0, 3.61, -18.0, 20.0, 0.02, 9.6)
   label(g, 'CMD // DECK 02', '#e4dcc8', 2.8, 2.25, -12.98, 5.2, 0.68)
   decal(g, stripes, -1.0, 3.42, -12.98, 19.6, 0.24)
 

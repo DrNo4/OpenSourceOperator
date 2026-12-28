@@ -824,7 +824,7 @@ export function vault(
   // SAFE ELEVATED SOUTH OVERLOOK RIDGE (z in [45, 60.5], y = 4.2m — 62m from Base Center!)
   permWall(sandstone, 0, 2.1, 52.8, 52.0, 4.2, 15.6, false)
   // Smooth concrete staging pad atop overlook ridge
-  box(staticWorld, asphalt, 0, 4.21, 51.2, 18.0, 0.03, 10.4).castShadow = false
+  box(staticWorld, asphalt, 0, 4.21, 51.2, 18.0, 0.03, 10.4)
   for (const s of [-1, 1]) {
     box(staticWorld, yellow, s * 8.6, 4.23, 51.2, 0.12, 0.01, 10.2).castShadow = false
   }
@@ -871,7 +871,7 @@ export function vault(
 
   // Valley approach tarmac: permanent south stretch (z in [13.8, 31.0]) + removable north stretch (z in [8.0, 13.8])
   // so a colossal 23m-radius Nova crater cleanly swallows the north gate approach without floating asphalt!
-  box(staticWorld, asphalt, 0, 0.01, 22.4, 10.2, 0.02, 17.2).castShadow = false
+  box(staticWorld, asphalt, 0, 0.01, 22.4, 10.2, 0.02, 17.2)
   for (const s of [-1, 1]) {
     box(staticWorld, yellow, s * 4.6, 0.024, 22.4, 0.1, 0.008, 17.0).castShadow = false
   }
@@ -1031,8 +1031,8 @@ export function vault(
   // ============================================================================
   // Courtyard tarmac & facility interior slabs
   box(intactStatic, asphalt, 0, 0.01, 2.5, 12.5, 0.02, 11.5).castShadow = false
-  box(intactStatic, vaultTile, -12.25, 0.015, -10.5, 15.5, 0.03, 15.0).castShadow = false // Blueprint Vault floor
-  box(intactStatic, cement, 3.25, 0.012, -10.5, 15.5, 0.024, 15.0).castShadow = false // Atrium & East Wing floor
+  box(intactStatic, vaultTile, -12.25, 0.015, -10.5, 15.5, 0.03, 15.0) // Blueprint Vault floor
+  box(intactStatic, cement, 3.25, 0.012, -10.5, 15.5, 0.024, 15.0) // Atrium & East Wing floor
 
   // South Perimeter Wall (z = 8.0) with 9m Main Gate + 5m SE Evac Gate
   intactWall(concrete, -14.25, 1.7, 8.0, 19.5, 3.4, 0.6)
@@ -1226,7 +1226,7 @@ export function vault(
 
   // Elevated North Command Tower & Chief Architect Suite (y = 3.6m, z in [-28.5, -18.0])
   intactWall(concrete, -0.4, 1.8, -23.25, 46.4, 3.6, 10.5, false)
-  box(intactStatic, vaultTile, -1.0, 3.61, -23.0, 20.0, 0.02, 9.6).castShadow = false
+  box(intactStatic, vaultTile, -1.0, 3.61, -23.0, 20.0, 0.02, 9.6)
   label(intactStatic, 'IRONSPIRE // CMD', '#ffe29c', 2.8, 2.25, -17.98, 5.6, 0.68)
   decal(intactStatic, stripes, -1.0, 3.42, -17.98, 19.6, 0.24)
 

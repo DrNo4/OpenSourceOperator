@@ -2307,8 +2307,9 @@ export class Sandbox {
       if (!geo?.attributes?.position || geo.attributes.position.count < 3) return
       const mat = Array.isArray(o.material) ? o.material[0] : o.material
       if (!mat || mat.transparent || mat instanceof T.MeshBasicMaterial || mat.side === T.DoubleSide) return
-      const alphaTest = (mat as T.MeshStandardMaterial).alphaTest ?? 0
-      if (!o.castShadow || alphaTest > 0) {
+      const stdMat = mat as T.MeshStandardMaterial
+      const alphaTest = stdMat.alphaTest ?? 0
+      if (stdMat.polygonOffset || alphaTest > 0) {
         this.extractOverlayQuadsFromMesh(o, this.staticOverlayQuads)
         return
       }
@@ -2856,9 +2857,8 @@ export class Sandbox {
           pQuat.set(rot.x, rot.y, rot.z, rot.w)
           p.model.position.copy(pPos)
           p.model.quaternion.copy(pQuat)
-          p.model.updateMatrix()
-          p.model.updateMatrixWorld(false)
-          stageObj.updateMatrixWorld(true)
+          p.model.updateWorldMatrix(false, false)
+          stageObj.updateWorldMatrix(false, true)
         }
         const hits = rc.intersectObjects(stageMeshes, false)
         for (let k = 0; k < hits.length; k++) {
@@ -3087,9 +3087,8 @@ export class Sandbox {
           const rot = p.body.rotation()
           p.model.position.copy(pPos)
           p.model.quaternion.set(rot.x, rot.y, rot.z, rot.w)
-          p.model.updateMatrix()
-          p.model.updateMatrixWorld(false)
-          stageObj.updateMatrixWorld(true)
+          p.model.updateWorldMatrix(false, false)
+          stageObj.updateWorldMatrix(false, true)
         }
         out.push({ meshes: stageMeshes, parent: p.model, surface: 'metal' })
       }
@@ -6295,6 +6294,7 @@ export class Sandbox {
           if (op.distanceTo(point) < 4.5) {
             other.anatomy.stagger = Math.max(other.anatomy.stagger, 0.55)
             other.anatomy.electrified = 0.75
+            other.poseDirty = true
             this.fx.line(point, op.clone().add(new V(0, 0.3, 0)), 0x62f8ff, 0.025, 0.14)
           }
         }
@@ -7160,6 +7160,7 @@ export class Sandbox {
         } else if (bestTarget.anatomy.alive && 'body' in bestTarget) {
           directBot = bestTarget
           directBot.anatomy.stagger = Math.max(directBot.anatomy.stagger, 1.4)
+          directBot.poseDirty = true
           directBot.burstLeft = 0
           directBot.ai.laserTime = 0
           directBot.ai.rocketWindup = 0
@@ -10082,6 +10083,7 @@ export class Sandbox {
         else pushDir.set(0, 0, 1)
         b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.45 * (1 - dist / 2.2))
         b.anatomy.staggerDir.copy(pushDir)
+        b.poseDirty = true
       }
     }
 

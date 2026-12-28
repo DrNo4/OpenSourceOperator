@@ -9398,6 +9398,7 @@ test('hardening pass 6 invariants: forceSinglePass, PostFX MSAA/early-outs, Vaul
     const gAny = g as unknown as {
       decalTriCount: number
       decalGridCols: number
+      staticOverlayQuads: unknown[]
       barrierDecalCache: unknown[]
       glassDecalCache: unknown[]
       props: {
@@ -9536,12 +9537,21 @@ test('hardening pass 6 invariants: forceSinglePass, PostFX MSAA/early-outs, Vaul
     const h3MainframeTexReused = texBefore !== null && texBefore === texMid && texBefore === texLate
 
     // H4: 2D XZ spatial decal grid + pre-indexed barrier/glass/prop receivers + unshifted projectFloorPool 4 wall probes
+    // Plus verify non-shadow-casting floor slabs (range slab, compound asphalt) remain visual decal receivers & overlays aren't polluted by pebbles!
     g.setMode('mission')
-    const h4CompoundGlassCached = gAny.glassDecalCache.length > 0 && gAny.barrierDecalCache.length > 0
+    const compoundAsphaltHit = gAny.probeVisualRay(new V(0, 1.2, 8.0), new V(0, -1, 0), 2.5, false)
+    const h4CompoundGlassCached =
+      gAny.glassDecalCache.length > 0 &&
+      gAny.barrierDecalCache.length > 0 &&
+      gAny.staticOverlayQuads.length < 400 &&
+      !!compoundAsphaltHit?.isVisual
     g.setMode('sandbox')
+    const rangeSlabHit = gAny.probeVisualRay(new V(0, 1.2, 10), new V(0, -1, 0), 2.5, false)
     const h4SpatialGridReady =
       gAny.decalTriCount > 100 &&
       gAny.decalGridCols > 4 &&
+      gAny.staticOverlayQuads.length < 200 &&
+      !!rangeSlabHit?.isVisual &&
       gAny.barrierDecalCache.length > 0 &&
       gAny.props.every((p) => p.stageMeshes.length === 3)
     // Verify unshifted projectFloorPool only runs 4 visual wall probes (not 8)
