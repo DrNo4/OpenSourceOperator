@@ -1,14 +1,16 @@
 import * as T from 'three'
 import { V, type Vec } from './art'
-import { glow, jdamBomb, valkyrieJet } from './models'
+import { glow, jdamBomb, novaBomb, valkyrieJet } from './models'
 import type { Effects } from './effects'
 
 export type AirstrikeTargetMode = 'none' | 'tactical' | 'base' | 'danger'
+export type AirstrikeOrdnance = 'jdam' | 'nova'
 
 export type AirstrikeImpactEvent = {
   pos: Vec
   radius: number
   mega: boolean
+  ordnance: AirstrikeOrdnance
 }
 
 export type AirstrikeDesignatorPreview = {
@@ -81,6 +83,8 @@ export class AirstrikeController {
   strikesCalled = 0
   craterTriggered = false
   willCraterBase = false
+  activeOrdnance: AirstrikeOrdnance = 'jdam'
+  previewOrdnance: AirstrikeOrdnance = 'jdam'
   strikeCenter = new V()
   preview: AirstrikeDesignatorPreview = {
     valid: false,
@@ -110,6 +114,8 @@ export class AirstrikeController {
   private bracketMat: T.MeshBasicMaterial
   private previewShaft: T.Mesh
   private previewShaftMat: T.MeshBasicMaterial
+  private previewNovaSphere: T.Mesh
+  private previewNovaSphereMat: T.ShaderMaterial
 
   // Locked strike beacon visuals
   private beaconGroup = new T.Group()
@@ -124,6 +130,20 @@ export class AirstrikeController {
 
   // 6 pooled JDAM bombs
   private bombs: ActiveBomb[] = []
+
+  // Dedicated Nova Bomb ordnance for LD-9 Nova airstrike mode
+  private novaDrop: {
+    mesh: T.Group
+    active: boolean
+    detonated: boolean
+    whistled: boolean
+    releaseTime: number
+    impactTime: number
+    startPos: Vec
+    targetPos: Vec
+    radius: number
+    trailAccum: number
+  }
 
   // 8 pooled expanding shockwave domes + ground blast rings
   private shockwaves: ShockwaveSlot[] = []
@@ -208,6 +228,46 @@ export class AirstrikeController {
     this.previewShaft = new T.Mesh(new T.CylinderGeometry(0.14, 0.85, 22, 16, 1, true), this.previewShaftMat)
     this.previewShaft.position.y = 11
     this.previewGroup.add(this.previewShaft)
+
+    this.previewNovaSphereMat = new T.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new T.Color(0x5cf4ff).multiplyScalar(1.8) },
+        uOpacity: { value: 0.36 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vNormalV;
+        varying vec3 vViewDir;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vNormalV = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec3 vNormalV;
+        varying vec3 vViewDir;
+        void main() {
+          float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
+          float rim = pow(1.0 - ndv, 2.2);
+          float a = (rim * 0.88 + 0.06) * uOpacity;
+          if (a < 0.008) discard;
+          gl_FragColor = vec4(uColor, a);
+        }
+      `,
+      transparent: true,
+      side: T.DoubleSide,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    this.previewNovaSphere = new T.Mesh(new T.SphereGeometry(1, 24, 16), this.previewNovaSphereMat)
+    this.previewNovaSphere.castShadow = this.previewNovaSphere.receiveShadow = false
+    this.previewNovaSphere.visible = false
+    this.previewGroup.add(this.previewNovaSphere)
+
     this.previewGroup.visible = false
     this.root.add(this.previewGroup)
 
@@ -269,6 +329,23 @@ export class AirstrikeController {
         mega: i === 5,
         smokeAccum: 0,
       })
+    }
+
+    // 4b. Dedicated Forever War Nova Bomb drop model
+    const novaMesh = novaBomb()
+    novaMesh.visible = false
+    this.root.add(novaMesh)
+    this.novaDrop = {
+      mesh: novaMesh,
+      active: false,
+      detonated: false,
+      whistled: false,
+      releaseTime: 1.68,
+      impactTime: 2.65,
+      startPos: new V(),
+      targetPos: new V(),
+      radius: 14,
+      trailAccum: 0,
     }
 
     // 5. 8 Pooled Expanding 3D Mach Shockwave Domes (Fresnel rim shader!) & Ground Blast Waves
@@ -462,18 +539,26 @@ export class AirstrikeController {
   }
 
   get statusText(): string {
+    const isNova = (this.active ? this.activeOrdnance : this.previewOrdnance) === 'nova'
     if (this.active) {
+      if (isNova) {
+        if (this.elapsed < 1.65) return 'NOVA LOCKED · VALKYRIE INBOUND'
+        if (this.elapsed < 2.8) return 'NOVA BOMB RELEASED · CLEAR SPHERE'
+        return 'BDA · ZONE VAPORIZED'
+      }
       if (this.elapsed < 1.35) return 'STRIKE LOCKED · VALKYRIE INBOUND'
       if (this.elapsed < 3.45) return 'ORDNANCE IMPACTING TARGET'
       return 'BDA · TARGET SATURATED'
     }
     if (this.cooldown > 0) return `REARMING · ${Math.ceil(this.cooldown)}s`
-    if (this.preview.mode === 'base') return 'BASE LOCKED · FULL CRATER STRIKE'
+    if (this.preview.mode === 'base') {
+      return isNova ? 'BASE LOCKED · NOVA VAPORIZATION' : 'BASE LOCKED · FULL CRATER STRIKE'
+    }
     if (this.preview.mode === 'danger') return 'DANGER CLOSE · MOVE BACK'
-    return 'VALKYRIE-1 · READY'
+    return isNova ? 'VALKYRIE NOVA · READY' : 'VALKYRIE-1 · READY'
   }
 
-  /** Update live laser beam & ground target reticle while player equips the LD-9 Valkyrie */
+  /** Update live laser beam & ground target reticle while player equips the LD-9 Valkyrie / LD-9 Nova */
   updatePreview(
     equipped: boolean,
     eye: Vec,
@@ -484,15 +569,19 @@ export class AirstrikeController {
     baseCratered: boolean,
     time: number,
     aiming = false,
+    ordnance: AirstrikeOrdnance = 'jdam',
   ) {
+    this.previewOrdnance = ordnance
     if (!equipped || !aimPoint || !this.canCall) {
       this.preview.valid = false
       this.preview.mode = 'none'
       this.laserBeam.visible = false
       this.previewGroup.visible = false
+      this.previewNovaSphere.visible = false
       return
     }
 
+    const isNova = ordnance === 'nova'
     const dist = eye.distanceTo(aimPoint)
     const playerGroundDist = Math.hypot(aimPoint.x - playerPos.x, aimPoint.z - playerPos.z)
     const locksBase =
@@ -502,8 +591,8 @@ export class AirstrikeController {
 
     // Snap target preview cleanly onto the Ironspire Base center when painting anywhere on the compound!
     const displayPt = locksBase ? baseZone!.center : aimPoint
-    const mode: AirstrikeTargetMode =
-      playerGroundDist < AIRSTRIKE_DANGER_CLOSE_M ? 'danger' : locksBase ? 'base' : 'tactical'
+    const dangerR = isNova ? (locksBase ? 27.5 : 15.5) : AIRSTRIKE_DANGER_CLOSE_M
+    const mode: AirstrikeTargetMode = playerGroundDist < dangerR ? 'danger' : locksBase ? 'base' : 'tactical'
 
     this.preview.valid = true
     this.preview.point.copy(displayPt)
@@ -521,32 +610,39 @@ export class AirstrikeController {
     this.laserBeam.quaternion.setFromUnitVectors(_up, _dir)
     this.laserBeam.visible = !aiming || beamLen > 3.0
 
-    const colHex = mode === 'base' ? 0x4ef2a4 : mode === 'danger' ? 0xff2618 : 0xff5a28
+    const colHex = mode === 'danger' ? 0xff2618 : isNova ? 0x5cf4ff : mode === 'base' ? 0x4ef2a4 : 0xff5a28
     const pulse = 0.8 + 0.25 * Math.sin(time * (mode === 'danger' ? 14 : 6))
     this.laserMat.color.setHex(colHex).multiplyScalar(2.4 * pulse)
     this.outerRingMat.color.setHex(colHex).multiplyScalar(1.8)
     this.outerRingMat.opacity = (mode === 'base' ? 0.62 : 0.46) * pulse
     this.innerRingMat.color.setHex(colHex).multiplyScalar(2.2)
-    this.bracketMat.color.setHex(mode === 'base' ? 0xffe478 : colHex).multiplyScalar(2.2)
+    this.bracketMat.color.setHex(isNova ? 0xc2fbff : mode === 'base' ? 0xffe478 : colHex).multiplyScalar(2.2)
     this.previewShaftMat.color.setHex(colHex).multiplyScalar(1.9)
     this.previewShaftMat.opacity = (mode === 'base' ? 0.34 : 0.2) * pulse
 
     this.previewGroup.position.set(displayPt.x, Math.max(0.02, locksBase ? 0.04 : displayPt.y), displayPt.z)
-    const blastPreviewR = locksBase ? 26.5 : 15.0
+    const blastPreviewR = isNova ? (locksBase ? 26.0 : 14.0) : locksBase ? 26.5 : 15.0
     this.outerRing.scale.setScalar(blastPreviewR)
     this.innerRing.scale.setScalar(1 + 0.09 * Math.sin(time * 5.2))
     this.bracketGroup.rotation.y = time * (mode === 'base' ? 1.4 : 0.75)
     this.bracketGroup.scale.setScalar(locksBase ? 1.65 : 1.0)
+    this.previewNovaSphere.visible = isNova
+    if (isNova) {
+      this.previewNovaSphere.scale.setScalar(blastPreviewR)
+      this.previewNovaSphereMat.uniforms.uColor.value.setHex(colHex).multiplyScalar(1.7 * pulse)
+      this.previewNovaSphereMat.uniforms.uOpacity.value = mode === 'danger' ? 0.48 : 0.3
+    }
     this.previewGroup.visible = true
   }
 
-  /** Initiate a full cinematic twin-jet air strike sequence onto `target`! */
+  /** Initiate a full cinematic twin-jet JDAM OR Forever War Nova Bomb air strike onto `target`! */
   callStrike(
     target: Vec,
     playerYaw: number,
     baseZone: { center: Vec; radius: number } | undefined,
     baseCratered: boolean,
     fx: Effects,
+    ordnance: AirstrikeOrdnance = 'jdam',
   ): boolean {
     if (!this.canCall) return false
 
@@ -555,6 +651,7 @@ export class AirstrikeController {
       !baseCratered &&
       Math.hypot(target.x - baseZone.center.x, target.z - baseZone.center.z) <= baseZone.radius + 7.5
 
+    this.activeOrdnance = ordnance
     this.willCraterBase = locksBase
     this.craterTriggered = false
     this.strikeCenter.copy(locksBase ? baseZone!.center : target)
@@ -573,43 +670,70 @@ export class AirstrikeController {
     this.flightOrigin.copy(this.strikeCenter).addScaledVector(this.flightDir, -245)
     this.flightOrigin.y = 35
 
-    // Drop glowing crimson target marker beacon immediately
+    // Drop glowing target marker beacon (crimson for JDAM, blazing solar-cyan for Nova Bomb!)
+    const beaconCol = ordnance === 'nova' ? 0x5cf4ff : 0xff2c1a
+    this.beaconShaftMat.color.setHex(beaconCol).multiplyScalar(2.8)
+    this.beaconRingMat.color.setHex(beaconCol).multiplyScalar(2.4)
+    ;(this.beaconFlare.material as T.SpriteMaterial).color.setHex(beaconCol)
     this.beaconGroup.position.set(this.strikeCenter.x, this.strikeCenter.y, this.strikeCenter.z)
     this.beaconGroup.visible = true
     this.laserBeam.visible = false
     this.previewGroup.visible = false
+    this.previewNovaSphere.visible = false
 
-    // Schedule 6 staggered JDAM bombs (5 perimeter/wing carpet strikes + 1 massive centerpiece bunker-buster!)
-    const spread = locksBase ? 14.5 : 8.2
-    const offsets: readonly [number, number, number, number][] = [
-      // [alongFlight, lateral, releaseT, impactT]
-      [-spread * 0.95, -spread * 0.35, 1.38, 2.08],
-      [-spread * 0.42, spread * 0.65, 1.54, 2.26],
-      [spread * 0.18, -spread * 0.72, 1.72, 2.46],
-      [spread * 0.78, spread * 0.48, 1.9, 2.66],
-      [-spread * 0.15, -spread * 0.18, 2.08, 2.86],
-      // Centerpiece GBU-43 Massive Bunker-Buster hits dead-center!
-      [0, 0, 2.32, 3.18],
-    ]
-    _jetRight.crossVectors(this.flightDir, _up).normalize()
-    for (let i = 0; i < this.bombs.length; i++) {
-      const b = this.bombs[i]
-      const [along, lat, relT, impT] = offsets[i]
+    // Reset all bombs first
+    for (const b of this.bombs) {
       b.active = false
-      b.detonated = false
+      b.detonated = ordnance === 'nova'
       b.whistled = false
-      b.releaseTime = relT
-      b.impactTime = impT
-      b.mega = i === 5
-      b.smokeAccum = 0
-      b.targetPos
-        .copy(this.strikeCenter)
-        .addScaledVector(this.flightDir, along)
-        .addScaledVector(_jetRight, lat)
-      b.targetPos.y = this.strikeCenter.y
       b.mesh.visible = false
     }
-    this.craterTriggerTime = 3.24
+    this.novaDrop.active = false
+    this.novaDrop.detonated = ordnance !== 'nova'
+    this.novaDrop.whistled = false
+    this.novaDrop.trailAccum = 0
+    this.novaDrop.mesh.visible = false
+
+    if (ordnance === 'nova') {
+      // Single colossal Forever War Nova Bomb released directly over strikeCenter!
+      this.novaDrop.releaseTime = 1.65
+      this.novaDrop.impactTime = 2.62
+      this.novaDrop.targetPos.copy(this.strikeCenter)
+      this.novaDrop.radius = locksBase ? 26.0 : 14.0
+      this.craterTriggerTime = 2.66
+    } else {
+      // Schedule 6 staggered JDAM bombs (5 perimeter/wing carpet strikes + 1 massive centerpiece bunker-buster!)
+      const spread = locksBase ? 14.5 : 8.2
+      const offsets: readonly [number, number, number, number][] = [
+        // [alongFlight, lateral, releaseT, impactT]
+        [-spread * 0.95, -spread * 0.35, 1.38, 2.08],
+        [-spread * 0.42, spread * 0.65, 1.54, 2.26],
+        [spread * 0.18, -spread * 0.72, 1.72, 2.46],
+        [spread * 0.78, spread * 0.48, 1.9, 2.66],
+        [-spread * 0.15, -spread * 0.18, 2.08, 2.86],
+        // Centerpiece GBU-43 Massive Bunker-Buster hits dead-center!
+        [0, 0, 2.32, 3.18],
+      ]
+      _jetRight.crossVectors(this.flightDir, _up).normalize()
+      for (let i = 0; i < this.bombs.length; i++) {
+        const b = this.bombs[i]
+        const [along, lat, relT, impT] = offsets[i]
+        b.active = false
+        b.detonated = false
+        b.whistled = false
+        b.releaseTime = relT
+        b.impactTime = impT
+        b.mega = i === 5
+        b.smokeAccum = 0
+        b.targetPos
+          .copy(this.strikeCenter)
+          .addScaledVector(this.flightDir, along)
+          .addScaledVector(_jetRight, lat)
+        b.targetPos.y = this.strikeCenter.y
+        b.mesh.visible = false
+      }
+      this.craterTriggerTime = 3.24
+    }
 
     // Immediate tactile laser-lock audio!
     fx.audio.airstrikeLock()
@@ -894,8 +1018,9 @@ export class AirstrikeController {
       fx.audio.airstrikeJetPass()
     }
 
-    // Target beacon pulse + crimson marking smoke flare until centerpiece impact!
-    if (t < 3.18) {
+    // Target beacon pulse + marking smoke flare until centerpiece impact!
+    const beaconEnd = this.activeOrdnance === 'nova' ? this.novaDrop.impactTime : 3.18
+    if (t < beaconEnd) {
       const pulse = 0.65 + 0.45 * Math.sin(t * 16)
       this.beaconShaftMat.opacity = 0.34 * pulse
       this.beaconRingMat.opacity = 0.72 * pulse
@@ -906,7 +1031,15 @@ export class AirstrikeController {
         fx.smoke(
           new V(this.strikeCenter.x, this.strikeCenter.y + 0.4, this.strikeCenter.z),
           new V((Math.random() - 0.5) * 1.2 + 0.6, 3.8 + Math.random() * 1.8, (Math.random() - 0.5) * 1.2),
-          { color: 0xd83226, size: 0.45, grow: 1.9, life: 1.6, opacity: 0.54, drag: 1.1, rise: 1.4 },
+          {
+            color: this.activeOrdnance === 'nova' ? 0x5cf4ff : 0xd83226,
+            size: 0.45,
+            grow: 1.9,
+            life: 1.6,
+            opacity: 0.54,
+            drag: 1.1,
+            rise: 1.4,
+          },
         )
       }
     } else if (this.beaconGroup.visible) {
@@ -1030,7 +1163,72 @@ export class AirstrikeController {
           pos: b.targetPos.clone(),
           radius: b.mega ? 33.0 : 16.5,
           mega: b.mega,
+          ordnance: 'jdam',
         })
+      }
+    }
+
+    // Update falling Forever War Nova Bomb ordnance (when LD-9 Nova mode is active!)
+    if (this.activeOrdnance === 'nova' && !this.novaDrop.detonated) {
+      const nb = this.novaDrop
+      if (!nb.active && t >= nb.releaseTime) {
+        nb.active = true
+        const leadJet = this.jets[0]
+        if (leadJet.root.visible) {
+          nb.startPos.copy(leadJet.root.position)
+          nb.startPos.y -= 1.4
+        } else {
+          nb.startPos.copy(nb.targetPos).addScaledVector(this.flightDir, -34)
+          nb.startPos.y = 35
+        }
+        nb.mesh.position.copy(nb.startPos)
+        nb.mesh.scale.setScalar(1.65)
+        nb.mesh.visible = true
+      }
+      if (nb.active) {
+        const dur = Math.max(0.2, nb.impactTime - nb.releaseTime)
+        const u = Math.min(1, (t - nb.releaseTime) / dur)
+        if (!nb.whistled && nb.impactTime - t <= 0.72) {
+          nb.whistled = true
+          fx.audio.airstrikeBombWhistle(nb.targetPos)
+        }
+        const horizEase = 1 - Math.pow(1 - u, 1.45)
+        const vertDrop = u * u
+        const prevPos = nb.mesh.position.clone()
+        nb.mesh.position.set(
+          T.MathUtils.lerp(nb.startPos.x, nb.targetPos.x, horizEase),
+          T.MathUtils.lerp(nb.startPos.y, nb.targetPos.y + 0.4, vertDrop),
+          T.MathUtils.lerp(nb.startPos.z, nb.targetPos.z, horizEase),
+        )
+        _dir.copy(nb.mesh.position).sub(prevPos)
+        if (_dir.lengthSq() > 1e-6) {
+          _dir.normalize()
+          nb.mesh.quaternion.setFromUnitVectors(new V(0, -1, 0), _dir)
+        }
+        nb.trailAccum += worldDt
+        if (nb.trailAccum >= 0.025) {
+          nb.trailAccum = 0
+          fx.smoke(nb.mesh.position.clone(), new V(0, 0.5, 0), {
+            color: 0x7ef8ff,
+            size: 0.65,
+            grow: 1.3,
+            life: 0.65,
+            opacity: 0.58,
+            drag: 1.8,
+            rise: 0.35,
+          })
+        }
+        if (u >= 1) {
+          nb.detonated = true
+          nb.active = false
+          nb.mesh.visible = false
+          onImpact({
+            pos: nb.targetPos.clone(),
+            radius: nb.radius,
+            mega: true,
+            ordnance: 'nova',
+          })
+        }
       }
     }
 
@@ -1053,6 +1251,7 @@ export class AirstrikeController {
       this.beaconGroup.visible = false
       for (const jet of this.jets) jet.root.visible = false
       for (const b of this.bombs) b.mesh.visible = false
+      this.novaDrop.mesh.visible = false
     }
   }
 
@@ -1066,6 +1265,7 @@ export class AirstrikeController {
     this.preview.mode = 'none'
     this.laserBeam.visible = false
     this.previewGroup.visible = false
+    this.previewNovaSphere.visible = false
     this.beaconGroup.visible = false
     for (const jet of this.jets) jet.root.visible = false
     for (const b of this.bombs) {
@@ -1073,6 +1273,9 @@ export class AirstrikeController {
       b.detonated = false
       b.mesh.visible = false
     }
+    this.novaDrop.active = false
+    this.novaDrop.detonated = false
+    this.novaDrop.mesh.visible = false
     for (const sw of this.shockwaves) {
       sw.active = false
       sw.age = 0

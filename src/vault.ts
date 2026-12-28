@@ -25,6 +25,7 @@ import {
   type Vec,
 } from './art'
 import { DestructibleEnvironment, type DestructibleLayout, type GlassPaneSpec } from './destructibles'
+import type { CarvableBoxSpec } from './destruction'
 import { TacticalNav, type NavMapConfig, type StaticBox } from './nav'
 import type { CoverObstacle } from './ai'
 import type { SurfaceType } from './effects'
@@ -566,6 +567,7 @@ export function vault(
   const intactColliders: R.Collider[] = []
   const intactColliderHandles = new Set<number>()
   const ruinsColliders: R.Collider[] = []
+  const carvableBoxes: CarvableBoxSpec[] = []
   const navObstacles: StaticBox[] = []
   const ownedGeos: T.BufferGeometry[] = []
   const ownedMats: T.Material[] = []
@@ -592,14 +594,31 @@ export function vault(
     d: number,
     yaw = 0,
     startEnabled = true,
-  ) =>
-    addCollider(
+    flags?: { isFloor?: boolean; indestructible?: boolean },
+  ) => {
+    const col = addCollider(
       bucket,
       R.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
         .setTranslation(x, y, z)
         .setRotation(new T.Quaternion().setFromAxisAngle(new V(0, 1, 0), yaw)),
       startEnabled,
     )
+    if (bucket !== ruinsColliders) {
+      carvableBoxes.push({
+        collider: col,
+        x,
+        y,
+        z,
+        w,
+        h,
+        d,
+        yaw,
+        isBase: bucket === intactColliders,
+        ...flags,
+      })
+    }
+    return col
+  }
 
   function intactWall(
     c: Paint,
@@ -692,18 +711,18 @@ export function vault(
   //    Tactical Canyon Boundary Fence, Elevated Safe South Overlook Ridge, & Dual Extraction Pads!
   // ============================================================================
   // 4 permanent desert floor slabs leaving a clean 30m x 30m window around VAULT_BASE_CENTER (0, -10) -> x in [-15, 15], z in [-25, 5]
-  solidIn(permanentColliders, 0, -0.25, 42.5, 140, 0.5, 75, 0, true) // South half (z in [5, 80])
-  solidIn(permanentColliders, 0, -0.25, -52.5, 140, 0.5, 55, 0, true) // North half (z in [-80, -25])
-  solidIn(permanentColliders, -42.5, -0.25, -10, 55, 0.5, 30, 0, true) // West flank (x in [-70, -15], z in [-25, 5])
-  solidIn(permanentColliders, 42.5, -0.25, -10, 55, 0.5, 30, 0, true) // East flank (x in [15, 70], z in [-25, 5])
+  solidIn(permanentColliders, 0, -0.25, 42.5, 140, 0.5, 75, 0, true, { isFloor: true }) // South half (z in [5, 80])
+  solidIn(permanentColliders, 0, -0.25, -52.5, 140, 0.5, 55, 0, true, { isFloor: true }) // North half (z in [-80, -25])
+  solidIn(permanentColliders, -42.5, -0.25, -10, 55, 0.5, 30, 0, true, { isFloor: true }) // West flank (x in [-70, -15], z in [-25, 5])
+  solidIn(permanentColliders, 42.5, -0.25, -10, 55, 0.5, 30, 0, true, { isFloor: true }) // East flank (x in [15, 70], z in [-25, 5])
   // Removable center compound floor slab (disabled when craterBase() opens the deep 3D blast crater!)
-  solidIn(intactColliders, 0, -0.25, -10, 30.4, 0.5, 30.4, 0, true)
+  solidIn(intactColliders, 0, -0.25, -10, 30.4, 0.5, 30.4, 0, true, { isFloor: true })
 
   // Outer canyon tactical boundary fence (x = +/-42, z in [-40, 61])
-  solidIn(permanentColliders, 0, 3.0, -40.2, 85, 6.0, 0.6, 0, true)
-  solidIn(permanentColliders, 0, 5.5, 61.0, 85, 9.0, 0.6, 0, true)
-  solidIn(permanentColliders, -42.2, 3.5, 10.5, 0.6, 8.0, 102, 0, true)
-  solidIn(permanentColliders, 42.2, 3.5, 10.5, 0.6, 8.0, 102, 0, true)
+  solidIn(permanentColliders, 0, 3.0, -40.2, 85, 6.0, 0.6, 0, true, { indestructible: true })
+  solidIn(permanentColliders, 0, 5.5, 61.0, 85, 9.0, 0.6, 0, true, { indestructible: true })
+  solidIn(permanentColliders, -42.2, 3.5, 10.5, 0.6, 8.0, 102, 0, true, { indestructible: true })
+  solidIn(permanentColliders, 42.2, 3.5, 10.5, 0.6, 8.0, 102, 0, true, { indestructible: true })
   for (let i = -10; i <= 10; i++) {
     const px = i * 4
     box(staticWorld, steel, px, 1.25, -39.8, 0.1, 2.5, 0.1)
@@ -795,6 +814,7 @@ export function vault(
     0.72,
     -Math.PI * 0.72,
     true,
+    { indestructible: true },
   )
   navObstacles.push({
     x: VAULT_RETURN_POS.x,
@@ -1032,7 +1052,9 @@ export function vault(
 
   // PRIMARY OBJECTIVE A: Secret Blueprint Terminal with Rotating 3D Holographic Prototype Schematic!
   const bpGroup = group(intactRoot, VAULT_BLUEPRINT_POS.x, 0, VAULT_BLUEPRINT_POS.z)
-  solidIn(intactColliders, VAULT_BLUEPRINT_POS.x, 1.1, VAULT_BLUEPRINT_POS.z, 2.25, 2.2, 1.45, 0, true)
+  solidIn(intactColliders, VAULT_BLUEPRINT_POS.x, 1.1, VAULT_BLUEPRINT_POS.z, 2.25, 2.2, 1.45, 0, true, {
+    indestructible: true,
+  })
   navObstacles.push({
     x: VAULT_BLUEPRINT_POS.x,
     z: VAULT_BLUEPRINT_POS.z,
@@ -1666,6 +1688,7 @@ export function vault(
     navBoundsLimit: 55.5,
     flankBoundsLimit: 53.0,
     destructibles,
+    carvableBoxes,
     nav,
     cover: VAULT_COVER,
     crateCoverIds: [4, 5, 6],

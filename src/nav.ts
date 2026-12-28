@@ -123,6 +123,7 @@ export class TacticalNav {
   private readonly cellCount: number
   private readonly maxRayDist: number
   private readonly baseMaxExpansions: number
+  private baseBlocked: Uint8Array
   private blocked: Uint8Array
   private elev: Float32Array
   private baseOpaqueHeight: Float32Array
@@ -155,6 +156,7 @@ export class TacticalNav {
     this.maxRayDist = config.maxRayDist ?? Math.hypot(this.maxX - this.minX, this.maxZ - this.minZ)
     this.baseMaxExpansions = config.maxExpansions ?? 380
 
+    this.baseBlocked = new Uint8Array(this.cellCount)
     this.blocked = new Uint8Array(this.cellCount)
     this.elev = new Float32Array(this.cellCount)
     this.baseOpaqueHeight = new Float32Array(this.cellCount)
@@ -206,6 +208,7 @@ export class TacticalNav {
         }
         if (config.extraBlockedFn && config.extraBlockedFn(wx, wz)) hit = true
         this.blocked[idx] = hit ? 1 : 0
+        this.baseBlocked[idx] = hit ? 1 : 0
         this.baseOpaqueHeight[idx] = obsH
         this.opaqueHeight[idx] = obsH
       }
@@ -267,6 +270,32 @@ export class TacticalNav {
     }
   }
 
+  /** Open walkable & sightline cells inside a wall/cover breach carved by HE or Nova explosives. */
+  carveBlastOpening(center: Vec, radius: number) {
+    const rSq = radius * radius
+    const minIx = Math.max(1, this.toCellX(center.x - radius))
+    const maxIx = Math.min(this.dimX - 2, this.toCellX(center.x + radius))
+    const minIz = Math.max(1, this.toCellZ(center.z - radius))
+    const maxIz = Math.min(this.dimZ - 2, this.toCellZ(center.z + radius))
+    for (let iz = minIz; iz <= maxIz; iz++) {
+      const wz = this.cellCenterZ(iz)
+      const dz = wz - center.z
+      for (let ix = minIx; ix <= maxIx; ix++) {
+        const wx = this.cellCenterX(ix)
+        const dx = wx - center.x
+        const dSq = dx * dx + dz * dz
+        if (dSq > rSq) continue
+        const idx = iz * this.dimX + ix
+        const cellY = this.elev[idx]
+        // Clear opaque cover & walking blockage if the blast cavity breaches eye/standing elevation
+        if (center.y - radius <= cellY + 1.25 && center.y + radius >= cellY + 0.35) {
+          this.blocked[idx] = 0
+          this.opaqueHeight[idx] = Math.min(this.opaqueHeight[idx], Math.max(0, cellY))
+        }
+      }
+    }
+  }
+
   clearThreatMap() {
     this.exposure.fill(0)
     this.hazard.fill(0)
@@ -274,6 +303,7 @@ export class TacticalNav {
   }
 
   resetDynamicState() {
+    this.blocked.set(this.baseBlocked)
     this.opaqueHeight.set(this.baseOpaqueHeight)
     this.clearThreatMap()
   }

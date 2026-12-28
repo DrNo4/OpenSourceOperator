@@ -32,7 +32,9 @@ export type DestructibleBarrierSegment = {
   hp: number
   maxHp: number
   stage: BarrierStage
+  vaporized?: boolean
   stages: [T.Group, T.Group, T.Group, T.Group]
+  barrierShadow?: T.Mesh
 }
 
 export type DestructibleGlassPane = {
@@ -47,6 +49,8 @@ export type DestructibleGlassPane = {
   hp: number
   maxHp: number
   stage: GlassStage
+  vaporized?: boolean
+  frame: T.Group
   intact: T.Group
   cracked: T.Group
   shattered: T.Group
@@ -58,6 +62,7 @@ export type DestructibleFixture = {
   collider: R.Collider
   worldCenter: Vec
   broken: boolean
+  vaporized?: boolean
   intactMesh: T.Object3D
   brokenMesh: T.Object3D
   beaconMat?: T.MeshBasicMaterial
@@ -525,7 +530,7 @@ export class DestructibleEnvironment {
       // Shadow spans whole barrier
       const bGroup = group(this.root, bx, 0, bz)
       bGroup.rotation.y = rot
-      shadow(bGroup, 0, 0, 5.68, 1.71)
+      const barrierShadow = shadow(bGroup, 0, 0, 5.68, 1.71)
 
       const q = new T.Quaternion().setFromAxisAngle(new V(0, 1, 0), rot)
       for (const segIdx of [-1, 0, 1]) {
@@ -550,7 +555,9 @@ export class DestructibleEnvironment {
           hp: 100,
           maxHp: 100,
           stage: 0,
+          vaporized: false,
           stages,
+          barrierShadow,
         }
         this.barriers.push(seg)
         this.byCollider.set(collider.handle, seg)
@@ -643,6 +650,8 @@ export class DestructibleEnvironment {
       hp: 40,
       maxHp: 40,
       stage: 0,
+      vaporized: false,
+      frame,
       intact,
       cracked,
       shattered,
@@ -1094,28 +1103,100 @@ export class DestructibleEnvironment {
     const results: DestructibleHitResult[] = []
     if (!this.root.visible) return results
     for (const seg of this.barriers) {
-      if (seg.stage === 3 || !seg.collider.isEnabled()) continue
+      if (seg.vaporized || seg.stage === 3 || !seg.collider.isEnabled()) continue
       const d = seg.worldCenter.distanceTo(origin)
       if (d > radius) continue
-      const falloff = Math.max(0.35, 1 - d / radius)
+      const falloff = weapon === 'he_grenade' ? 1.65 : Math.max(0.35, 1 - d / radius)
       const res = this.applyHit(seg.collider, weapon, d, falloff)
       if (res) results.push(res)
     }
+    const glassRadius = weapon === 'he_grenade' ? radius * 1.75 : radius * 1.35
     for (const pane of this.glassPanes) {
-      if (pane.stage === 2 || !pane.collider.isEnabled()) continue
+      if (pane.vaporized || pane.stage === 2 || !pane.collider.isEnabled()) continue
       const d = pane.worldCenter.distanceTo(origin)
-      if (d > radius * 1.35) continue
+      if (d > glassRadius) continue
       const res = this.applyHit(pane.collider, weapon, d, 1.2)
       if (res) results.push(res)
     }
+    const fixRadius = weapon === 'he_grenade' ? radius * 1.35 : radius * 1.1
     for (const fix of this.fixtures) {
-      if (fix.broken || !fix.collider.isEnabled()) continue
+      if (fix.vaporized || fix.broken || !fix.collider.isEnabled()) continue
       const d = fix.worldCenter.distanceTo(origin)
-      if (d > radius * 1.1) continue
+      if (d > fixRadius) continue
       const res = this.applyHit(fix.collider, weapon, d, 1.2)
       if (res) results.push(res)
     }
     return results
+  }
+
+  /**
+   * Forever War Nova Vaporization: erase every barrier segment, glass pane (including frame!),
+   * and fixture inside `radius` completely out of existence — ZERO rubble stubs or frames left!
+   */
+  vaporizeSphere(center: Vec, radius: number): { vaporizedHandles: number[]; count: number } {
+    const vaporizedHandles: number[] = []
+    if (!this.root.visible) return { vaporizedHandles, count: 0 }
+
+    const touchedBarriers = new Set<number>()
+    for (const seg of this.barriers) {
+      if (seg.vaporized) continue
+      // Check against segment center (with generous half-extent contact so segments overlapping the sphere vanish cleanly)
+      if (seg.worldCenter.distanceTo(center) > radius + 0.45) continue
+      seg.vaporized = true
+      seg.hp = 0
+      seg.stage = 3
+      for (let i = 0; i < 4; i++) seg.stages[i].visible = false
+      seg.collider.setCollisionGroups(0)
+      seg.collider.setSolverGroups(0)
+      seg.collider.setEnabled(false)
+      vaporizedHandles.push(seg.collider.handle)
+      touchedBarriers.add(seg.barrierId)
+    }
+    // Hide barrier ground shadow once all 3 segments of a barrier are vaporized
+    for (const bId of touchedBarriers) {
+      let anyLeft = false
+      let sh: T.Mesh | undefined
+      for (const seg of this.barriers) {
+        if (seg.barrierId !== bId) continue
+        sh = seg.barrierShadow
+        if (!seg.vaporized) anyLeft = true
+      }
+      if (!anyLeft && sh) sh.visible = false
+    }
+
+    for (const pane of this.glassPanes) {
+      if (pane.vaporized) continue
+      if (pane.worldCenter.distanceTo(center) > radius + 0.35) continue
+      if (pane.seeThrough && pane.stage < 2) {
+        this.activeSeeThroughGlassCount = Math.max(0, this.activeSeeThroughGlassCount - 1)
+      }
+      pane.vaporized = true
+      pane.hp = 0
+      pane.stage = 2
+      pane.frame.visible = false
+      pane.intact.visible = false
+      pane.cracked.visible = false
+      pane.shattered.visible = false
+      pane.collider.setCollisionGroups(0)
+      pane.collider.setSolverGroups(0)
+      pane.collider.setEnabled(false)
+      vaporizedHandles.push(pane.collider.handle)
+    }
+
+    for (const fix of this.fixtures) {
+      if (fix.vaporized) continue
+      if (fix.worldCenter.distanceTo(center) > radius + 0.25) continue
+      fix.vaporized = true
+      fix.broken = true
+      fix.intactMesh.visible = false
+      fix.brokenMesh.visible = false
+      fix.collider.setCollisionGroups(0)
+      fix.collider.setSolverGroups(0)
+      fix.collider.setEnabled(false)
+      vaporizedHandles.push(fix.collider.handle)
+    }
+
+    return { vaporizedHandles, count: vaporizedHandles.length }
   }
 
   setAlarmMode(active: boolean) {
@@ -1162,8 +1243,10 @@ export class DestructibleEnvironment {
   reset() {
     this.alarmMode = false
     for (const seg of this.barriers) {
+      seg.vaporized = false
       seg.hp = seg.maxHp
       seg.stage = 0
+      if (seg.barrierShadow) seg.barrierShadow.visible = true
       seg.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
       seg.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
       seg.collider.setEnabled(true)
@@ -1171,12 +1254,15 @@ export class DestructibleEnvironment {
     }
     this.activeSeeThroughGlassCount = 0
     for (const pane of this.glassPanes) {
+      pane.vaporized = false
       pane.hp = pane.maxHp
       pane.stage = 0
+      pane.frame.visible = true
       if (pane.seeThrough) this.activeSeeThroughGlassCount++
       this.syncGlassPane(pane)
     }
     for (const fix of this.fixtures) {
+      fix.vaporized = false
       fix.broken = false
       fix.intactMesh.visible = true
       fix.brokenMesh.visible = false

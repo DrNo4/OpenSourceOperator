@@ -36,6 +36,7 @@ import {
   synthGlassBreak,
   synthGrenadeBounce,
   synthGrenadePin,
+  synthHeGrenadeBlast,
   synthImpactArmor,
   synthImpactConcrete,
   synthImpactFlesh,
@@ -49,6 +50,7 @@ import {
   synthLampPop,
   synthM90,
   synthMetalTear,
+  synthNovaDetonation,
   synthConcreteCrumble,
   synthP42,
   synthPlayerHurt,
@@ -1817,7 +1819,9 @@ export class AudioFX {
                 ? 'phaser'
                 : weapon === 'p42'
                   ? 'pistol'
-                  : weapon
+                  : weapon === 'novastrike'
+                    ? 'airstrike'
+                    : weapon
     const gain = key === 'katana' ? 0.42 : key === 'heavy' ? 0.4 : 0.34
     const buf = this.bank.get(`draw:${key}`, () => synthWeaponDraw(sr, key))
     this.playBuffer(buf, {
@@ -2352,6 +2356,74 @@ export class AudioFX {
     )
     if (sp.dist < 16) {
       this.triggerBlastDuck(Math.max(0.4, 1 - sp.dist / 16), sp.delay)
+    }
+  }
+
+  /** Heavy M-99 High Explosive concussive demolition wave detonation */
+  heGrenadeExplode(pos?: Vec, radius = 5.5) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('heExp', 0.04)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const radScale = Math.max(0.85, Math.min(1.35, radius / 5.5))
+    const g = Math.max(0.48, sp.atten) * Math.min(1.22, radScale)
+    this.playBuffer(
+      this.pickVar('heExp', 2, (v) => synthHeGrenadeBlast(sr, v)),
+      {
+        gain: 1.18 * g,
+        rate: Math.max(0.82, Math.min(1.08, 1.02 - (radScale - 1) * 0.16 + (Math.random() - 0.5) * 0.06)),
+        delay: sp.delay,
+        pan: sp.pan,
+        airHz: sp.airHz,
+        hpHz: Math.min(60, sp.hpHz * 0.35),
+        reverb: Math.min(1.0, 0.85 + sp.dist * 0.014),
+        bus: 'weapon',
+      },
+    )
+    if (sp.dist < radius * 3.4) {
+      this.triggerBlastDuck(Math.max(0.55, 1 - sp.dist / (radius * 3.4)), sp.delay)
+    }
+  }
+
+  /** Forever War Nova Sphere / Nova Bomb plasma vaporization + vacuum collapse */
+  novaExplode(pos?: Vec, radius = 4.5, mega = false) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay(mega ? 'novaMega' : 'novaExp', 0.04)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const g = mega ? Math.max(0.72, sp.atten * 1.18) : Math.max(0.46, sp.atten * 1.06)
+    const key = mega ? 'novaMega' : 'novaExp'
+    this.playBuffer(
+      this.pickVar(key, 2, (v) => synthNovaDetonation(sr, mega, v)),
+      {
+        gain: (mega ? 1.24 : 1.1) * g,
+        rate: 0.96 + Math.random() * 0.08,
+        delay: Math.min(mega ? 0.22 : 0.14, sp.delay),
+        pan: sp.pan,
+        airHz: Math.max(4200, sp.airHz),
+        hpHz: Math.min(48, sp.hpHz * 0.3),
+        reverb: Math.min(1.0, 0.82 + sp.dist * 0.012),
+        bus: 'weapon',
+      },
+    )
+    const duckDist = mega ? 95 : Math.max(18, radius * 3.2)
+    if (sp.dist < duckDist) {
+      this.triggerBlastDuck(Math.max(mega ? 0.88 : 0.58, 1 - sp.dist / duckDist), Math.min(0.18, sp.delay))
+    }
+  }
+
+  /** Crisp ordnance type switch tactile cue (Frag mechanical click / HE heavy thump / Nova harmonic chime) */
+  grenadeSelect(kind: 'frag' | 'he' | 'nova') {
+    if (!this.ready()) return
+    if (kind === 'nova') {
+      this.toneLayer({ type: 'sine', f0: 660, f1: 1180, dur: 0.075, gain: 0.085, raw: true })
+      this.toneLayer({ type: 'triangle', f0: 1320, f1: 1760, dur: 0.065, gain: 0.05, delay: 0.03, raw: true })
+    } else if (kind === 'he') {
+      this.toneLayer({ type: 'triangle', f0: 260, f1: 155, dur: 0.075, gain: 0.1, raw: true })
+      this.toneLayer({ type: 'sawtooth', f0: 520, f1: 420, dur: 0.045, gain: 0.055, delay: 0.02, raw: true })
+    } else {
+      this.toneLayer({ type: 'triangle', f0: 780, f1: 620, dur: 0.05, gain: 0.08, raw: true })
+      this.toneLayer({ type: 'sine', f0: 1180, f1: 960, dur: 0.035, gain: 0.045, delay: 0.025, raw: true })
     }
   }
 

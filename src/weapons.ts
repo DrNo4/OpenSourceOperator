@@ -1,5 +1,5 @@
 export type FirearmId = 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42'
-export type SpecialWeaponId = 'saber' | 'katana' | 'breacher' | 'arc' | 'airstrike'
+export type SpecialWeaponId = 'saber' | 'katana' | 'breacher' | 'arc' | 'airstrike' | 'novastrike'
 export type WeaponId = FirearmId | SpecialWeaponId
 export type WeaponCategoryId = 'rifles' | 'sidearms' | 'shotguns' | 'melee' | 'exotic' | 'ordnance'
 export type WeaponIconId =
@@ -14,6 +14,7 @@ export type WeaponIconId =
   | '#phaser'
   | '#fire'
   | '#airstrike'
+  | '#novastrike'
 
 export type HeadTrauma = 'intact' | 'pop' | 'decapitate'
 export type LimbDismember = 'none' | 'sustained' | 'instant'
@@ -36,7 +37,7 @@ export const WEAPON_GROUPS: readonly WeaponGroupSpec[] = [
   { id: 'shotguns', key: 3, label: 'SHOTGUNS', weapons: ['sg12'] },
   { id: 'melee', key: 4, label: 'MELEE', weapons: ['saber', 'katana', 'breacher'] },
   { id: 'exotic', key: 5, label: 'EXOTIC', weapons: ['m90', 'x4', 'arc'] },
-  { id: 'ordnance', key: 6, label: 'ORDNANCE', weapons: ['airstrike'] },
+  { id: 'ordnance', key: 6, label: 'ORDNANCE', weapons: ['airstrike', 'novastrike'] },
 ] as const
 
 export const WEAPON_ORDER: readonly WeaponId[] = WEAPON_GROUPS.flatMap((g) => g.weapons)
@@ -488,6 +489,16 @@ const specialWeaponMeta: Record<SpecialWeaponId, SpecialWeaponMetaDef> = {
     barColor: '#ff4c2e',
     accentColor: '#ff4c2e',
     icon: '#airstrike',
+    kind: 'designator',
+  },
+  novastrike: {
+    code: 'LD-9 NOVA',
+    shortName: 'NOVA BOMB',
+    role: 'VAPORIZE CAS',
+    tagline: 'NOVA BOMB DESIGNATOR · LMB VAPORIZE SPHERE · RMB OPTICS',
+    barColor: '#5cf4ff',
+    accentColor: '#5cf4ff',
+    icon: '#novastrike',
     kind: 'designator',
   },
 }

@@ -15,6 +15,7 @@ import {
 } from './art'
 import type { SurfaceType } from './effects'
 import type { DestructibleEnvironment } from './destructibles'
+import type { CarvableBoxSpec } from './destruction'
 import type { TacticalNav } from './nav'
 import type { CoverObstacle } from './ai'
 import type { SoldierRole } from './soldier'
@@ -173,6 +174,7 @@ export type SectorInstance = {
   navBoundsLimit: number
   flankBoundsLimit: number
   destructibles: DestructibleEnvironment
+  carvableBoxes?: readonly CarvableBoxSpec[]
   nav: TacticalNav
   cover: readonly CoverObstacle[]
   crateCoverIds: readonly number[]

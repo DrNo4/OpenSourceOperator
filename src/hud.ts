@@ -18,6 +18,7 @@ import { currentEyeDrop } from './locomotion'
 import type { SquadPreset } from './soldier'
 import { isMissionSector, SECTOR_CATALOG, type SectorId } from './sector'
 import { AIRSTRIKE_COOLDOWN_SEC } from './airstrike'
+import { formatGrenadeCount, grenadeSpec, type GrenadeKind, type GrenadeSupplyMode } from './grenades'
 
 export function el<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id) as T
@@ -37,6 +38,8 @@ const controls = [
   ['vitalGrace', 'Vital grace mult', 0.5, 2, 0.05],
   ['gore', 'Gore intensity', 0.25, 2, 0.05],
   ['corpseDuration', 'Corpse duration', 0, CORPSE_DURATION_STEPS.length - 1, 1],
+  ['heBlastRadius', 'HE blast radius', 2.5, 12, 0.5],
+  ['novaBlastRadius', 'Nova sphere radius', 2, 10, 0.5],
   ['sensitivity', 'Mouse sensitivity', 0.2, 3, 0.05],
   ['fov', 'Field of view', 50, 100, 1],
   ['speed', 'Move speed', 2, 11, 0.1],
@@ -58,7 +61,7 @@ const formatMult = (val: number) => `${Number(val.toFixed(2))}×`
 const formatControl = (id: (typeof controls)[number][0], val: number) =>
   id === 'corpseDuration'
     ? formatCorpseDuration(val)
-    : id === 'jumpHeight'
+    : id === 'jumpHeight' || id === 'heBlastRadius' || id === 'novaBlastRadius'
       ? `${val.toFixed(1)}m`
       : String(val)
 
@@ -166,10 +169,16 @@ export class Hud {
   private wpExfilEl = el('wpExfil')
   private wpExfilDistEl = el('wpExfilDist')
   private designatorHudEl = el('designatorHud')
+  private desHeaderEl = el('desHeader')
   private desFlightEl = el('desFlight')
   private desRangeEl = el('desRange')
   private desStatusEl = el('desStatus')
   private desGridEl = el('desGrid')
+  private grenadeSlotEl = el<HTMLButtonElement>('grenadeSlot')
+  private grenadeIconUseEl = document.getElementById('grenadeIconUse') as unknown as SVGUseElement
+  private grenadeTagEl = el('grenadeTag')
+  private grenadeCountEl = el('grenadeCount')
+  private grenadeFuseBarEl = el('grenadeFuseBar')
   private levelGridEl = el('levelGrid')
   private levelThreatBarEl = el('levelThreatBar')
   private levelCards = new Map<SectorId, HTMLElement>()
@@ -245,9 +254,15 @@ export class Hud {
   private lastSuppressionOp = ''
   private lastGrenadeHidden = true
   private lastGrenadeLabel = 'GRENADE'
-  private lastGrenadeIsRocket = false
+  private lastGrenadeWarnCls = ''
   private lastGrenadeDist = ''
   private lastGrenadeRot = ''
+  private lastGrenadeSlotKind: GrenadeKind | '' = ''
+  private lastGrenadeCountText = ''
+  private lastGrenadeEmpty: boolean | null = null
+  private lastGrenadeCooking: boolean | null = null
+  private lastGrenadeFuseTr = ''
+  private lastDesignatorNova: boolean | null = null
   private lastHitOpacity = ''
   private lastHitColor = ''
   private lastHitTransform = ''
@@ -467,6 +482,13 @@ export class Hud {
       this.prepare()
       this.prepareLevelMenu()
     }
+    this.grenadeSlotEl.onclick = () => {
+      g.cycleGrenade()
+      this.grenadeSlotEl.blur()
+    }
+    selectEl('grenadeSupply').onchange = () => {
+      g.setGrenadeSupply(selectEl('grenadeSupply').value as GrenadeSupplyMode)
+    }
     selectEl('vitalOverlay').onchange = () => {
       s.vitalOverlay = selectEl('vitalOverlay').value as VitalOverlayMode
     }
@@ -488,6 +510,7 @@ export class Hud {
       const squadChanged = s.squad !== defaults.squad
       if (s.hostile !== defaults.hostile) g.toggleHostile(defaults.hostile)
       Object.assign(s, defaults)
+      g.setGrenadeSupply(g.isMissionMode ? 'tactical' : defaults.grenadeSupply)
       g.setAILevel(defaults.aiLevel)
       g.setThreatTier(defaults.threatTier)
       if (squadChanged) g.rebuildSquad(defaults.squad)
@@ -597,6 +620,7 @@ export class Hud {
     text('aiSummary', AI_PROFILES[s.aiLevel].summary)
     text('threatSummary', THREAT_PROFILES[s.threatTier].summary)
     selectEl('vitalOverlay').value = s.vitalOverlay
+    selectEl('grenadeSupply').value = s.grenadeSupply
     selectEl('view').selectedIndex = +s.third
     for (const [id] of controls) {
       input(id).value =
@@ -801,7 +825,7 @@ export class Hud {
       this.ammoEl.innerHTML = '<strong></strong><span>/</span><b>∞</b>'
       this.magEl.style.setProperty('--pips', String(Math.min(gun.magSize, 20)))
       if (this.caliberTagEl.textContent !== gun.tagline) this.caliberTagEl.textContent = gun.tagline
-    } else if (meta.id === 'airstrike') {
+    } else if (meta.id === 'airstrike' || meta.id === 'novastrike') {
       this.gunNameEl.innerHTML = `${meta.code} <span>/</span> ${meta.role}`
       this.ammoEl.innerHTML = '<strong>RDY</strong>'
       this.magEl.style.setProperty('--pips', '1')
@@ -1270,13 +1294,22 @@ export class Hud {
 
   private updateDesignatorHud() {
     const g = this.g
-    const show = g.weaponId === 'airstrike' && g.aiming && !g.held && !g.settings.third
+    const isNova = g.weaponId === 'novastrike'
+    const show = (g.weaponId === 'airstrike' || isNova) && g.aiming && !g.held && !g.settings.third
     const hide = !show
     if (hide !== this.lastDesignatorHidden) {
       this.lastDesignatorHidden = hide
       this.designatorHudEl.hidden = hide
     }
     if (!show) return
+
+    if (this.lastDesignatorNova !== isNova) {
+      this.lastDesignatorNova = isNova
+      this.designatorHudEl.classList.toggle('nova', isNova)
+      this.desHeaderEl.textContent = isNova
+        ? 'LD-9 NOVA // VAPORIZATION ORDNANCE DESIGNATOR'
+        : 'LD-9 VALKYRIE // LASER TARGET DESIGNATOR'
+    }
 
     const as = g.airstrike
     const pv = as.preview
@@ -1287,10 +1320,14 @@ export class Hud {
     if (gridStr !== this.lastDesGrid) this.desGridEl.textContent = this.lastDesGrid = gridStr
 
     const flightStr = as.active
-      ? 'VALKYRIE FLIGHT · ATTACK RUN'
+      ? isNova
+        ? 'VALKYRIE NOVA · DROP RUN'
+        : 'VALKYRIE FLIGHT · ATTACK RUN'
       : as.cooldown > 0
         ? `VALKYRIE-1 · REARMING ${Math.ceil(as.cooldown)}s`
-        : 'VALKYRIE-1 · ON STATION'
+        : isNova
+          ? 'NOVA BOMB · ARMED ON STATION'
+          : 'VALKYRIE-1 · ON STATION'
     if (flightStr !== this.lastDesFlight) this.desFlightEl.textContent = this.lastDesFlight = flightStr
 
     const statusStr = as.statusText
@@ -1421,10 +1458,11 @@ export class Hud {
       }
     }
 
-    // Nearby armed frag grenade OR incoming hostile rocket warning badge & directional arrow
+    // Nearby armed grenade (Frag / HE / Nova) OR incoming hostile rocket warning badge & directional arrow
     let warnPos: Vec | undefined
     let warnDist = Infinity
-    let warnIsRocket = false
+    let warnLabel = 'GRENADE'
+    let warnCls = ''
     for (const rk of g.rockets) {
       if (rk.deflected) continue
       const dx = rk.pos.x - px
@@ -1437,18 +1475,27 @@ export class Hud {
       if ((headingToward > 0.35 || d < 16) && d < warnDist) {
         warnDist = d
         warnPos = rk.pos
-        warnIsRocket = true
+        warnLabel = 'ROCKET'
+        warnCls = 'rocket'
       }
     }
     if (!warnPos) {
-      let nearDist = 7.5
+      let bestDist = Infinity
       for (const gr of g.grenades) {
+        const gKind = gr.kind ?? 'frag'
+        const dangerR =
+          gKind === 'nova'
+            ? (gr.blastRadius ?? g.settings.novaBlastRadius) + 2.2
+            : gKind === 'he'
+              ? (gr.blastRadius ?? g.settings.heBlastRadius) + 2.8
+              : 7.5
         const d = Math.hypot(gr.pos.x - px, gr.pos.y - g.renderPosition.y, gr.pos.z - pz)
-        if (d < nearDist) {
-          nearDist = d
+        if (d < dangerR && d < bestDist) {
+          bestDist = d
           warnPos = gr.pos
           warnDist = d
-          warnIsRocket = false
+          warnLabel = gKind === 'nova' ? 'NOVA' : gKind === 'he' ? 'HE BLAST' : 'GRENADE'
+          warnCls = gKind === 'nova' ? 'nova' : gKind === 'he' ? 'he' : ''
         }
       }
     }
@@ -1458,13 +1505,12 @@ export class Hud {
       this.grenadeWarnEl.hidden = hideGrenade
     }
     if (warnPos) {
-      const labelStr = warnIsRocket ? 'ROCKET' : 'GRENADE'
-      if (labelStr !== this.lastGrenadeLabel) {
-        this.grenadeLabelEl.textContent = this.lastGrenadeLabel = labelStr
+      if (warnLabel !== this.lastGrenadeLabel) {
+        this.grenadeLabelEl.textContent = this.lastGrenadeLabel = warnLabel
       }
-      if (warnIsRocket !== this.lastGrenadeIsRocket) {
-        this.lastGrenadeIsRocket = warnIsRocket
-        this.grenadeWarnEl.classList.toggle('rocket', warnIsRocket)
+      if (warnCls !== this.lastGrenadeWarnCls) {
+        this.lastGrenadeWarnCls = warnCls
+        this.grenadeWarnEl.className = warnCls
       }
       const distStr = `${warnDist.toFixed(1)}m`
       if (distStr !== this.lastGrenadeDist) this.grenadeDistEl.textContent = this.lastGrenadeDist = distStr
@@ -1526,14 +1572,15 @@ export class Hud {
       this.reticleEl.style.setProperty('--spread', spread)
     }
 
-    const msg =
-      g.notice > 0
+    const msg = g.grenadePrime
+      ? `COOKING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.max(0, g.grenadePrime.fuse).toFixed(1)}s  ·  RELEASE [G] TO THROW`
+      : g.notice > 0
         ? g.message
         : g.held
           ? 'LMB  Throw   ·   F  Drop'
           : g.reload > 0
             ? 'Reloading'
-            : wId === 'airstrike' && !g.aiming
+            : (wId === 'airstrike' || wId === 'novastrike') && !g.aiming
               ? g.airstrike.statusText
               : g.guarding
                 ? wId === 'saber'
@@ -1559,15 +1606,19 @@ export class Hud {
       if (ammoStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = ammoStr
       magRatio = g.mags[g.kit] / gun.magSize
       magCol = gun.barColor
-    } else if (wId === 'airstrike') {
+    } else if (wId === 'airstrike' || wId === 'novastrike') {
       const as = g.airstrike
       const ammoStr = as.active ? 'INB' : as.cooldown > 0 ? `${Math.ceil(as.cooldown)}s` : 'RDY'
       if (ammoStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = ammoStr
       magRatio = as.active ? 1 : as.cooldown > 0 ? 1 - as.cooldown / AIRSTRIKE_COOLDOWN_SEC : 1
       magCol = as.active
-        ? '#ff3824'
+        ? wId === 'novastrike'
+          ? '#5cf4ff'
+          : '#ff3824'
         : as.preview.mode === 'base'
-          ? '#4ef2a4'
+          ? wId === 'novastrike'
+            ? '#7ef8ff'
+            : '#4ef2a4'
           : as.cooldown > 0
             ? '#ffb438'
             : meta.barColor
@@ -1595,6 +1646,46 @@ export class Hud {
     if (rushTr !== this.lastRushTr) {
       this.lastRushTr = rushTr
       this.rushBar.style.transform = rushTr
+    }
+
+    // Player Throwable Grenade HUD slot ([G] Throw / Cook · [T] Cycle Frag / HE / Nova)
+    const activeGKind = g.grenadePrime ? g.grenadePrime.kind : g.selectedGrenade
+    const gSpec = grenadeSpec(activeGKind)
+    if (this.lastGrenadeSlotKind !== activeGKind) {
+      this.lastGrenadeSlotKind = activeGKind
+      this.grenadeSlotEl.dataset.grenade = activeGKind
+      this.grenadeSlotEl.style.setProperty('--grenade-accent', gSpec.accentColor)
+      if (this.grenadeIconUseEl.getAttribute('href') !== gSpec.icon) {
+        this.grenadeIconUseEl.setAttribute('href', gSpec.icon)
+      }
+      this.grenadeTagEl.textContent = gSpec.hudTag
+    }
+    const gRem = g.remainingGrenades(activeGKind)
+    const gCountText = formatGrenadeCount(gRem)
+    if (gCountText !== this.lastGrenadeCountText) {
+      this.grenadeCountEl.textContent = this.lastGrenadeCountText = gCountText
+    }
+    const gEmpty = gRem <= 0
+    if (gEmpty !== this.lastGrenadeEmpty) {
+      this.lastGrenadeEmpty = gEmpty
+      this.grenadeSlotEl.classList.toggle('empty', gEmpty)
+    }
+    const gCooking = !!g.grenadePrime
+    if (gCooking !== this.lastGrenadeCooking) {
+      this.lastGrenadeCooking = gCooking
+      this.grenadeSlotEl.classList.toggle('cooking', gCooking)
+    }
+    const gBarRatio = g.grenadePrime
+      ? Math.max(0, g.grenadePrime.fuse / g.grenadePrime.maxFuse)
+      : g.grenadeCooldown > 0
+        ? Math.max(0, 1 - g.grenadeCooldown / 0.34)
+        : gEmpty
+          ? 0
+          : 1
+    const gFuseTr = clampScale(gBarRatio)
+    if (gFuseTr !== this.lastGrenadeFuseTr) {
+      this.lastGrenadeFuseTr = gFuseTr
+      this.grenadeFuseBarEl.style.transform = gFuseTr
     }
   }
 }

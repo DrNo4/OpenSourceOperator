@@ -18,6 +18,8 @@ export type WeaponImpactKind =
   | 'breacher'
   | 'arc'
   | 'grenade'
+  | 'he_grenade'
+  | 'frag_shrapnel'
   | 'enemy_rifle'
   | 'enemy_marksman'
   | 'blunt_prop'
@@ -3004,13 +3006,31 @@ export function resolveSurfaceImpact(
       }
 
     case 'grenade':
+    case 'he_grenade':
       return {
         tile: 'blast_crater',
-        scaleX: 1.55,
-        scaleY: 1.55,
+        scaleX: weapon === 'he_grenade' ? 2.15 : 1.55,
+        scaleY: weapon === 'he_grenade' ? 2.15 : 1.55,
         tint: 0xffffff,
         alignToTangent: false,
-        glow: { startColor: 0xff7818, intensity: 1.4, duration: 1.5 },
+        glow: { startColor: 0xff7818, intensity: weapon === 'he_grenade' ? 2.1 : 1.4, duration: 1.8 },
+        passThroughBarrel: false,
+      }
+
+    case 'frag_shrapnel':
+      return {
+        tile:
+          surface === 'metal'
+            ? 'metal_pellet'
+            : surface === 'sand'
+              ? 'sand_crater'
+              : surface === 'glass'
+                ? 'glass_shatter'
+                : 'concrete_pellet',
+        scaleX: surface === 'sand' ? 0.24 : 0.14,
+        scaleY: surface === 'sand' ? 0.24 : 0.14,
+        tint: 0xffffff,
+        alignToTangent: false,
         passThroughBarrel: false,
       }
 
@@ -3200,7 +3220,10 @@ export function resolveBodyWound(
     case 'blunt_prop':
       return { kind: 'blunt_bruise', scale: 1.48, alignToTangent: false }
     case 'grenade':
-      return { kind: 'shrapnel', scale: 1.52, alignToTangent: false }
+    case 'he_grenade':
+      return { kind: 'shrapnel', scale: weapon === 'he_grenade' ? 1.8 : 1.52, alignToTangent: false }
+    case 'frag_shrapnel':
+      return { kind: 'shrapnel', scale: 1.02, alignToTangent: false }
     case 'enemy_marksman':
       return {
         kind: 'bullet_small',
@@ -3427,16 +3450,44 @@ export function resolveStructureDamage(
         cleave: false,
         shatterGlassInstant: true,
       }
-    case 'grenade':
-      // Frag grenade detonation: massive structural demolition + instant barrel chain detonation!
+    case 'he_grenade':
+      // High Explosive concussive wave: instant structural demolition & fuel barrel chain-detonation!
       return {
-        damage: material === 'concrete' ? 92 : 120,
-        chew: 78,
-        heat: 30,
-        chipScale: 1.65,
+        damage: material === 'concrete' ? 160 : 180,
+        chew: 120,
+        heat: 48,
+        chipScale: 2.1,
         punctureLeak: false,
         ignite: true,
         instantExplode: true,
+        crush: true,
+        cleave: false,
+        shatterGlassInstant: true,
+      }
+    case 'frag_shrapnel':
+      // Individual ballistic shrapnel fragment: light surface wear, cracks glass, dents barrels
+      return {
+        damage: material === 'glass' ? 22 : material === 'fixture' ? 40 : material === 'concrete' ? 10 : 14,
+        chew: 8,
+        heat: 0,
+        chipScale: 0.65,
+        punctureLeak: material === 'barrel',
+        ignite: false,
+        instantExplode: false,
+        crush: false,
+        cleave: false,
+        shatterGlassInstant: false,
+      }
+    case 'grenade':
+      // Standard grenade detonation: structural damage + barrel chain detonation
+      return {
+        damage: material === 'concrete' ? 48 : 85,
+        chew: 44,
+        heat: 24,
+        chipScale: 1.35,
+        punctureLeak: false,
+        ignite: true,
+        instantExplode: material === 'barrel',
         crush: true,
         cleave: false,
         shatterGlassInstant: true,

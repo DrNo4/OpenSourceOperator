@@ -39,10 +39,13 @@ async function start() {
   const camera = new T.PerspectiveCamera(68, 1, 0.045, 280)
   const post = new PostFX(renderer)
   setSoftwareRenderMode(post.isSoftwareRenderer())
-  const { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole, syncShadowMap } = desert(scene, {
-    highQualityShadows: !post.isSoftwareRenderer(),
-    maxShadowSize: post.getMaxTargetSize(),
-  })
+  const { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole, syncShadowMap, groundMat } = desert(
+    scene,
+    {
+      highQualityShadows: !post.isSoftwareRenderer(),
+      maxShadowSize: post.getMaxTargetSize(),
+    },
+  )
   let openLevelMenuRef: (() => void) | undefined
   const g = new Sandbox(
     scene,
@@ -51,6 +54,7 @@ async function start() {
     (active, cx, cz, radius) => setCraterHole(active, cx, cz, radius),
     () => openLevelMenuRef?.(),
   )
+  g.attachWorldGroundMaterial(groundMat)
   const view = new View(g)
   bakeSky(renderer, view.scene)
 
@@ -667,6 +671,8 @@ async function start() {
     'ShiftRight',
     'KeyR',
     'KeyF',
+    'KeyG',
+    'KeyT',
     'KeyQ',
     'KeyE',
     'KeyV',

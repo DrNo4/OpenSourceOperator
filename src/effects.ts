@@ -4,6 +4,7 @@ import { glow } from './models'
 import { AudioFX, type SaberCleaveKind, type SaberSwingKind, type SurfaceType } from './audio'
 import type { RadioEvent } from './ai'
 import type { FirearmId } from './weapons'
+import type { GrenadeKind } from './grenades'
 import {
   OBJECT_IMPACT_CONFIG,
   createInstancedDecalAtlasMaterial,
@@ -154,7 +155,35 @@ export type GrenadeVisual = {
   halo: T.Sprite
   led: T.Mesh
   ledMat: T.MeshBasicMaterial
+  fragGroup: T.Group
+  heGroup: T.Group
+  novaGroup: T.Group
   inUse: boolean
+}
+
+type HeShockwaveSlot = {
+  dome: T.Mesh
+  domeMat: T.ShaderMaterial
+  ring: T.Mesh
+  ringMat: T.MeshBasicMaterial
+  active: boolean
+  age: number
+  maxAge: number
+  maxRadius: number
+}
+
+type NovaSphereSlot = {
+  core: T.Mesh
+  coreMat: T.ShaderMaterial
+  corona: T.Mesh
+  coronaMat: T.ShaderMaterial
+  ring: T.Mesh
+  ringMat: T.MeshBasicMaterial
+  active: boolean
+  age: number
+  holdEnd: number
+  maxAge: number
+  radius: number
 }
 
 export type RocketVisual = {
@@ -368,6 +397,17 @@ export class Effects {
   private laserUsed = 0
   private grenadePool: GrenadeVisual[] = []
   private rocketPool: RocketVisual[] = []
+  private heShockwaves: HeShockwaveSlot[] = []
+  private novaSpheres: NovaSphereSlot[] = []
+  private grenadePreviewRoot = new T.Group()
+  private previewBeads!: T.InstancedMesh
+  private previewBeadMat!: T.MeshBasicMaterial
+  private previewRing!: T.Mesh
+  private previewRingMat!: T.MeshBasicMaterial
+  private previewCoreDot!: T.Mesh
+  private previewCoreDotMat!: T.MeshBasicMaterial
+  private previewNovaSphere!: T.Mesh
+  private previewNovaSphereMat!: T.ShaderMaterial
 
   constructor(private scene: T.Scene) {
     this.atlas = getWorldDecalAtlas()
@@ -589,23 +629,333 @@ export class Effects {
     const bodyGeo = new T.CylinderGeometry(0.068, 0.062, 0.145, 10)
     const capGeo = new T.CylinderGeometry(0.036, 0.044, 0.045, 8)
     const ringGeo = new T.TorusGeometry(0.066, 0.014, 6, 12)
+    const heBodyGeo = new T.CylinderGeometry(0.076, 0.076, 0.175, 8)
+    const heBandGeo = new T.CylinderGeometry(0.081, 0.081, 0.038, 8)
+    const novaOrbGeo = new T.IcosahedronGeometry(0.078, 2)
+    const novaRingGeo = new T.TorusGeometry(0.084, 0.013, 6, 16)
     const bodyMat = new T.MeshStandardMaterial({ color: 0x3b4834, roughness: 0.56, metalness: 0.25 })
     const capMat = new T.MeshStandardMaterial({ color: 0x5c646b, roughness: 0.36, metalness: 0.72 })
-    for (let i = 0; i < 6; i++) {
+    const heMat = new T.MeshStandardMaterial({ color: 0x222830, roughness: 0.46, metalness: 0.42 })
+    const heBandMat = new T.MeshStandardMaterial({ color: 0xee6418, roughness: 0.38, metalness: 0.18 })
+    const novaMat = new T.MeshStandardMaterial({ color: 0x1e2c3a, roughness: 0.24, metalness: 0.85 })
+    for (let i = 0; i < 14; i++) {
       const root = new T.Group()
+      const ledMat = lit(0xff3b22, 2.2)
+
+      // 1. M-67 Frag visual
+      const fragGroup = new T.Group()
       const body = new T.Mesh(bodyGeo, bodyMat)
       const cap = new T.Mesh(capGeo, capMat)
       cap.position.y = 0.09
-      const ledMat = lit(0xff3b22, 2.2)
       const led = new T.Mesh(ringGeo, ledMat)
       led.rotation.x = Math.PI / 2
       led.position.y = 0.035
-      root.add(body, cap, led)
+      fragGroup.add(body, cap, led)
+
+      // 2. M-99 High Explosive canister visual
+      const heGroup = new T.Group()
+      const heBody = new T.Mesh(heBodyGeo, heMat)
+      const heBandTop = new T.Mesh(heBandGeo, heBandMat)
+      heBandTop.position.y = 0.036
+      const heBandBot = new T.Mesh(heBandGeo, heBandMat)
+      heBandBot.position.y = -0.042
+      const heCap = new T.Mesh(capGeo, capMat)
+      heCap.position.y = 0.105
+      const heLed = new T.Mesh(ringGeo, ledMat)
+      heLed.rotation.x = Math.PI / 2
+      heLed.position.y = 0.068
+      heLed.scale.setScalar(1.16)
+      heGroup.add(heBody, heBandTop, heBandBot, heCap, heLed)
+      heGroup.visible = false
+
+      // 3. M-1000 Forever War Nova orb visual
+      const novaGroup = new T.Group()
+      const novaOrb = new T.Mesh(novaOrbGeo, novaMat)
+      const nRingA = new T.Mesh(novaRingGeo, ledMat)
+      nRingA.rotation.x = Math.PI / 2
+      const nRingB = new T.Mesh(novaRingGeo, ledMat)
+      nRingB.rotation.y = Math.PI / 2
+      novaGroup.add(novaOrb, nRingA, nRingB)
+      novaGroup.visible = false
+
+      root.add(fragGroup, heGroup, novaGroup)
       const halo = glow(root, 0xff3b1c, 0, 0.03, 0, 0.65)
       root.visible = false
       scene.add(root)
-      this.grenadePool.push({ root, halo, led, ledMat, inUse: false })
+      this.grenadePool.push({ root, halo, led, ledMat, fragGroup, heGroup, novaGroup, inUse: false })
     }
+
+    // Pre-allocate pooled HE Concussive Shockwave Domes & Ground Blast Rings (6 slots)
+    const heDomeGeo = new T.SphereGeometry(1, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.56)
+    const heRingGeo = new T.RingGeometry(0.74, 1.0, 44)
+    for (let i = 0; i < 6; i++) {
+      const domeMat = new T.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new T.Color(0xffcc88).multiplyScalar(2.2) },
+          uOpacity: { value: 0 },
+        },
+        vertexShader: /* glsl */ `
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          varying float vHeight;
+          void main() {
+            vHeight = clamp(position.y, 0.0, 1.0);
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            vNormalV = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mv.xyz);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          varying float vHeight;
+          void main() {
+            float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
+            float rim = pow(1.0 - ndv, 2.2);
+            float a = (rim * 0.9 + 0.1) * smoothstep(0.0, 0.12, vHeight) * uOpacity;
+            if (a < 0.008) discard;
+            gl_FragColor = vec4(uColor, a);
+          }
+        `,
+        transparent: true,
+        side: T.DoubleSide,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      })
+      const dome = new T.Mesh(heDomeGeo, domeMat)
+      dome.visible = false
+      dome.castShadow = dome.receiveShadow = false
+      const ringMat = new T.MeshBasicMaterial({
+        color: new T.Color(0xffb454).multiplyScalar(2.4),
+        transparent: true,
+        opacity: 0,
+        side: T.DoubleSide,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      })
+      const ring = new T.Mesh(heRingGeo, ringMat)
+      ring.rotation.x = -Math.PI / 2
+      ring.visible = false
+      ring.castShadow = ring.receiveShadow = false
+      scene.add(dome, ring)
+      this.heShockwaves.push({
+        dome,
+        domeMat,
+        ring,
+        ringMat,
+        active: false,
+        age: 0,
+        maxAge: 0.7,
+        maxRadius: 8,
+      })
+    }
+
+    // Pre-allocate pooled Forever War Nova Incandescent Vaporization Spheres (6 slots)
+    const novaSphereGeo = new T.IcosahedronGeometry(1, 4)
+    const novaRingWaveGeo = new T.RingGeometry(0.86, 1.0, 48)
+    for (let i = 0; i < 6; i++) {
+      const coreMat = new T.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 },
+          uEnergy: { value: 1 },
+        },
+        vertexShader: /* glsl */ `
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          varying vec3 vPos;
+          void main() {
+            vPos = position;
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            vNormalV = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mv.xyz);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          uniform float uEnergy;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          varying vec3 vPos;
+          void main() {
+            float ndv = clamp(abs(dot(normalize(vNormalV), normalize(vViewDir))), 0.0, 1.0);
+            float turb = sin(vPos.x * 9.0 + uTime * 14.0) * cos(vPos.y * 11.0 - uTime * 12.0) * sin(vPos.z * 10.0 + uTime * 9.0);
+            float rim = pow(1.0 - ndv, 2.0);
+            // Blinding white-hot fusion core with razor-crisp electric-cyan plasma boundary!
+            vec3 whiteStar = vec3(3.8, 3.9, 4.2);
+            vec3 cyanEdge = vec3(0.45, 2.45, 3.6);
+            vec3 col = mix(whiteStar, cyanEdge, rim * 0.85 + 0.12 * turb);
+            float alpha = clamp((0.78 + 0.22 * ndv + rim * 0.45) * uEnergy, 0.0, 1.0);
+            if (alpha < 0.01) discard;
+            gl_FragColor = vec4(col * uEnergy, alpha);
+          }
+        `,
+        transparent: true,
+        side: T.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+      const core = new T.Mesh(novaSphereGeo, coreMat)
+      core.visible = false
+      core.castShadow = core.receiveShadow = false
+
+      const coronaMat = new T.ShaderMaterial({
+        uniforms: {
+          uEnergy: { value: 1 },
+        },
+        vertexShader: /* glsl */ `
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          void main() {
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            vNormalV = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mv.xyz);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uEnergy;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          void main() {
+            float ndv = clamp(abs(dot(normalize(vNormalV), normalize(vViewDir))), 0.0, 1.0);
+            float rim = pow(1.0 - ndv, 3.2);
+            float a = rim * 0.92 * uEnergy;
+            if (a < 0.01) discard;
+            gl_FragColor = vec4(vec3(0.55, 2.6, 3.8) * uEnergy, a);
+          }
+        `,
+        transparent: true,
+        side: T.DoubleSide,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      })
+      const corona = new T.Mesh(novaSphereGeo, coronaMat)
+      corona.visible = false
+      corona.castShadow = corona.receiveShadow = false
+
+      const ringMat = new T.MeshBasicMaterial({
+        color: new T.Color(0x6cf6ff).multiplyScalar(2.6),
+        transparent: true,
+        opacity: 0,
+        side: T.DoubleSide,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      })
+      const ring = new T.Mesh(novaRingWaveGeo, ringMat)
+      ring.rotation.x = -Math.PI / 2
+      ring.visible = false
+      ring.castShadow = ring.receiveShadow = false
+
+      scene.add(core, corona, ring)
+      this.novaSpheres.push({
+        core,
+        coreMat,
+        corona,
+        coronaMat,
+        ring,
+        ringMat,
+        active: false,
+        age: 0,
+        holdEnd: 0.72,
+        maxAge: 1.35,
+        radius: 4.5,
+      })
+    }
+
+    // Pre-allocate pooled 3D Grenade Throw Trajectory Arc + Landing Blast Preview Ring/Sphere
+    this.previewBeadMat = new T.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    this.previewBeads = new T.InstancedMesh(new T.SphereGeometry(0.036, 8, 6), this.previewBeadMat, 32)
+    this.previewBeads.castShadow = this.previewBeads.receiveShadow = false
+    this.previewBeads.frustumCulled = false
+    this.previewBeads.count = 0
+
+    this.previewRingMat = new T.MeshBasicMaterial({
+      color: 0xff7b24,
+      transparent: true,
+      opacity: 0.72,
+      side: T.DoubleSide,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    this.previewRing = new T.Mesh(new T.RingGeometry(0.92, 1.0, 44), this.previewRingMat)
+    this.previewRing.rotation.x = -Math.PI / 2
+    this.previewRing.castShadow = this.previewRing.receiveShadow = false
+
+    this.previewCoreDotMat = new T.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.88,
+      side: T.DoubleSide,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    this.previewCoreDot = new T.Mesh(new T.RingGeometry(0.08, 0.24, 24), this.previewCoreDotMat)
+    this.previewCoreDot.rotation.x = -Math.PI / 2
+    this.previewCoreDot.castShadow = this.previewCoreDot.receiveShadow = false
+
+    this.previewNovaSphereMat = new T.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new T.Color(0x5cf4ff).multiplyScalar(1.8) },
+        uOpacity: { value: 0.42 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vNormalV;
+        varying vec3 vViewDir;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vNormalV = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec3 vNormalV;
+        varying vec3 vViewDir;
+        void main() {
+          float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
+          float rim = pow(1.0 - ndv, 3.1);
+          float a = (rim * 0.92 + 0.025) * uOpacity;
+          if (a < 0.008) discard;
+          gl_FragColor = vec4(uColor, a);
+        }
+      `,
+      transparent: true,
+      side: T.DoubleSide,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    this.previewNovaSphere = new T.Mesh(new T.SphereGeometry(1, 24, 16), this.previewNovaSphereMat)
+    this.previewNovaSphere.castShadow = this.previewNovaSphere.receiveShadow = false
+    this.previewNovaSphere.visible = false
+
+    this.grenadePreviewRoot.add(
+      this.previewBeads,
+      this.previewRing,
+      this.previewCoreDot,
+      this.previewNovaSphere,
+    )
+    this.grenadePreviewRoot.visible = false
+    scene.add(this.grenadePreviewRoot)
 
     // Pre-allocate pooled high-velocity HE rockets (shared geometries, zero scene leaks!)
     const rkBodyGeo = new T.CylinderGeometry(0.044, 0.046, 0.42, 8)
@@ -1365,6 +1715,39 @@ export class Effects {
     for (let i = this.chewZones.length - 1; i >= 0; i--) {
       const z = this.chewZones[i]
       if (z.ownerId === ownerId && z.pos.y >= minY) this.chewZones.splice(i, 1)
+    }
+    return removed
+  }
+
+  /** Purge any world surface decals inside a spherical cavity (HE breach or Nova vaporization sphere). */
+  clearDecalsInSphere(center: Vec, radius: number): number {
+    if (!this.decalCount) return 0
+    const rSq = radius * radius
+    let removed = 0
+    let minIdx = this.decalCount
+    let maxIdx = -1
+    for (let i = 0; i < this.decalCount; i++) {
+      const st = this.decalStates[i]
+      if (st.hidden || st.worldPos.distanceToSquared(center) > rSq) continue
+      st.hidden = true
+      st.active = false
+      st.ownerId = 0
+      _dummy.position.set(0, -999, 0)
+      _dummy.quaternion.identity()
+      _dummy.scale.set(0, 0, 0)
+      _dummy.updateMatrix()
+      this.decalMesh.setMatrixAt(i, _dummy.matrix)
+      this.decalGlows[i * 4 + 3] = 0
+      if (i < minIdx) minIdx = i
+      if (i > maxIdx) maxIdx = i
+      removed++
+    }
+    if (removed > 0) {
+      markRangeDirty(this.decalMesh.instanceMatrix, minIdx, maxIdx, this.decalCount, 64)
+      markRangeDirty(this.decalGlowAttr, minIdx, maxIdx, this.decalCount, 64)
+    }
+    for (let i = this.chewZones.length - 1; i >= 0; i--) {
+      if (this.chewZones[i].pos.distanceToSquared(center) <= rSq) this.chewZones.splice(i, 1)
     }
     return removed
   }
@@ -2351,6 +2734,234 @@ export class Effects {
     }
   }
 
+  /** Heavy M-99 High Explosive concussive demolition VFX + expanding Mach shockwave dome & slab shower! */
+  heGrenadeExplode(pos: Vec, radius: number) {
+    this.audio.heGrenadeExplode(pos, radius)
+    const rScale = Math.max(0.65, radius / 5.5)
+    this.flashLight(
+      pos.clone().add(new V(0, 1.8, 0)),
+      0xffa638,
+      32 * rScale,
+      Math.max(26, radius * 5.2),
+      0.42,
+    )
+
+    // Expanding 3D Mach shockwave dome + ground blast pressure ring scaled to configured HE blast radius!
+    let slot = this.heShockwaves[0]
+    for (const s of this.heShockwaves) {
+      if (!s.active) {
+        slot = s
+        break
+      }
+      if (s.age / s.maxAge > slot.age / slot.maxAge) slot = s
+    }
+    slot.active = true
+    slot.age = 0
+    slot.maxAge = Math.min(1.05, 0.56 + rScale * 0.22)
+    slot.maxRadius = radius * 1.65
+    slot.dome.position.set(pos.x, Math.max(0.05, pos.y), pos.z)
+    slot.ring.position.set(pos.x, Math.max(0.14, pos.y + 0.12), pos.z)
+    slot.dome.scale.setScalar(0.5)
+    slot.ring.scale.setScalar(0.6)
+    slot.domeMat.uniforms.uColor.value.setHex(0xffd28c).multiplyScalar(2.4)
+    slot.domeMat.uniforms.uOpacity.value = 0.72
+    slot.ringMat.opacity = 0.82
+    slot.dome.visible = true
+    slot.ring.visible = true
+
+    // Heavy bursts, concrete slabs, rubble & towering dust/smoke plume
+    this.burst(
+      pos.clone().add(new V(0, 0.6, 0)),
+      0xff9224,
+      Math.min(96, Math.round(58 * rScale)),
+      18 * rScale,
+    )
+    this.burst(
+      pos.clone().add(new V(0, 0.9, 0)),
+      0xfff0a4,
+      Math.min(48, Math.round(28 * rScale)),
+      12 * rScale,
+    )
+    this.spawnSlabs(
+      pos.clone().add(new V(0, 0.5, 0)),
+      _up,
+      [0x2a2420, 0x8a8278, 0x525d66, 0xff7c20, 0xcac0b0],
+      Math.min(26, Math.round(16 * rScale)),
+      12.5 * Math.min(1.4, rScale),
+      1.35 * Math.min(1.3, rScale),
+      1.25,
+    )
+    this.spawnDebris(
+      pos.clone().add(new V(0, 0.4, 0)),
+      _up,
+      0x3b3530,
+      Math.min(32, Math.round(20 * rScale)),
+      12 * rScale,
+      1.5,
+    )
+    const firePuffs = Math.min(14, Math.round(9 * rScale))
+    for (let i = 0; i < firePuffs; i++) {
+      const a = (i / firePuffs) * Math.PI * 2 + Math.random() * 0.4
+      this.smoke(
+        pos
+          .clone()
+          .add(new V(Math.cos(a) * 0.6 * rScale, 0.3 + Math.random() * 0.7, Math.sin(a) * 0.6 * rScale)),
+        new V(Math.cos(a) * 5.2 * rScale, 3.2 + Math.random() * 4.4 * rScale, Math.sin(a) * 5.2 * rScale),
+        {
+          color: i % 2 === 0 ? 0xff9428 : 0xffe484,
+          size: 1.05 * rScale,
+          grow: 3.1 * rScale,
+          life: 0.48 + Math.random() * 0.25,
+          opacity: 0.85,
+          drag: 2.6,
+          rise: 2.2,
+        },
+      )
+    }
+    const smokePuffs = Math.min(22, Math.round(15 * rScale))
+    for (let i = 0; i < smokePuffs; i++) {
+      const a = Math.random() * Math.PI * 2
+      const skirt = i >= smokePuffs - 6
+      const rad = (skirt ? 1.8 : 0.7) * rScale * (0.6 + Math.random() * 0.9)
+      this.smoke(
+        pos.clone().add(new V(Math.cos(a) * rad, 0.25 + Math.random() * 0.9, Math.sin(a) * rad)),
+        skirt
+          ? new V(Math.cos(a) * 9.5 * rScale, 1.0 + Math.random() * 1.4, Math.sin(a) * 9.5 * rScale)
+          : new V(Math.cos(a) * 3.8 * rScale, 3.2 + Math.random() * 4.2 * rScale, Math.sin(a) * 3.8 * rScale),
+        {
+          color: skirt ? 0xcda478 : i % 3 === 0 ? 0x42362d : 0x1c1816,
+          size: (skirt ? 1.1 : 1.0) * rScale,
+          grow: (skirt ? 3.2 : 2.9) * rScale,
+          life: 2.0 + Math.random() * 1.3,
+          opacity: skirt ? 0.62 : 0.76,
+          drag: skirt ? 1.7 : 1.3,
+          rise: skirt ? 0.4 : 1.65,
+        },
+      )
+    }
+  }
+
+  /** Forever War Nova Sphere / Nova Bomb blazing exact-radius plasma annihilation VFX! */
+  novaExplode(pos: Vec, radius: number, mega = false) {
+    this.audio.novaExplode(pos, radius, mega)
+    this.flashLight(
+      pos.clone().add(new V(0, Math.min(6, radius * 0.45), 0)),
+      0x9af8ff,
+      mega ? 75 : 42,
+      Math.max(36, radius * 5.5),
+      mega ? 1.15 : 0.85,
+    )
+
+    let slot = this.novaSpheres[0]
+    for (const s of this.novaSpheres) {
+      if (!s.active) {
+        slot = s
+        break
+      }
+      if (s.age / s.maxAge > slot.age / slot.maxAge) slot = s
+    }
+    slot.active = true
+    slot.age = 0
+    slot.holdEnd = mega ? 1.05 : 0.72
+    slot.maxAge = mega ? 1.75 : 1.32
+    slot.radius = radius
+    slot.core.position.copy(pos)
+    slot.corona.position.copy(pos)
+    slot.ring.position.set(pos.x, Math.max(0.16, pos.y + 0.08), pos.z)
+    slot.core.scale.setScalar(radius * 0.2)
+    slot.corona.scale.setScalar(radius * 0.25)
+    slot.ring.scale.setScalar(radius * 0.3)
+    slot.coreMat.uniforms.uTime.value = 0
+    slot.coreMat.uniforms.uEnergy.value = 1
+    slot.coronaMat.uniforms.uEnergy.value = 1
+    slot.ringMat.opacity = 0.88
+    slot.core.visible = true
+    slot.corona.visible = true
+    slot.ring.visible = true
+
+    // Clean luminous cyan-white vapor plasma sparks right along the exact spherical shell (zero muddy rubble!)
+    this.burst(pos, 0x8efaff, mega ? 64 : 34, Math.min(22, radius * 2.1))
+    this.burst(pos, 0xffffff, mega ? 36 : 18, Math.min(16, radius * 1.4))
+  }
+
+  /** Brief rising white-cyan vapor shimmer when a soldier or prop is completely vaporized by Nova. */
+  vaporizeMotes(pos: Vec, count = 14) {
+    this.burst(pos, 0x9cf8ff, count, 3.8)
+    for (let i = 0; i < 4; i++) {
+      this.smoke(
+        pos
+          .clone()
+          .add(new V((Math.random() - 0.5) * 0.5, 0.3 + Math.random() * 0.9, (Math.random() - 0.5) * 0.5)),
+        new V((Math.random() - 0.5) * 0.8, 1.8 + Math.random() * 1.6, (Math.random() - 0.5) * 0.8),
+        {
+          color: i % 2 === 0 ? 0xb8fbff : 0xffffff,
+          size: 0.38,
+          grow: 0.95,
+          life: 0.55 + Math.random() * 0.25,
+          opacity: 0.62,
+          drag: 2.2,
+          rise: 1.4,
+        },
+      )
+    }
+  }
+
+  /** Render live 3D ballistic throw arc + exact blast radius preview while holding G to cook/aim. */
+  updateGrenadePreview(
+    points: readonly Vec[],
+    landingPos: Vec,
+    blastRadius: number,
+    kind: GrenadeKind,
+    dangerClose: boolean,
+    fuseFrac: number,
+    time: number,
+  ) {
+    const baseHex = dangerClose ? 0xff2818 : kind === 'nova' ? 0x5cf4ff : kind === 'he' ? 0xff8224 : 0xa6e85c
+    const pulse = 0.78 + 0.24 * Math.sin(time * (fuseFrac < 0.35 ? 24 : 8))
+    this.previewBeadMat.color.setHex(baseHex).multiplyScalar(1.6 * pulse)
+    this.previewRingMat.color.setHex(baseHex).multiplyScalar(1.7 * pulse)
+    this.previewRingMat.opacity = (dangerClose ? 0.84 : 0.62) * pulse
+    this.previewCoreDotMat.color.setHex(dangerClose ? 0xff4228 : 0xffffff).multiplyScalar(1.8)
+
+    const startIdx = points.length > 3 ? 2 : 0
+    const count = Math.min(32, Math.max(0, points.length - startIdx))
+    for (let i = 0; i < count; i++) {
+      const p = points[i + startIdx]
+      const t = count > 1 ? i / (count - 1) : 0
+      const sc = (0.72 + 0.42 * (1 - t)) * (fuseFrac < 0.35 ? 1.15 : 1.0)
+      _dummy.position.copy(p)
+      _dummy.quaternion.identity()
+      _dummy.scale.setScalar(sc)
+      _dummy.updateMatrix()
+      this.previewBeads.setMatrixAt(i, _dummy.matrix)
+    }
+    this.previewBeads.count = count
+    if (count > 0) this.previewBeads.instanceMatrix.needsUpdate = true
+
+    const ringY = Math.max(0.05, landingPos.y + 0.05)
+    this.previewRing.position.set(landingPos.x, ringY, landingPos.z)
+    this.previewRing.scale.setScalar(Math.max(0.6, blastRadius))
+    this.previewCoreDot.position.set(landingPos.x, ringY + 0.01, landingPos.z)
+    this.previewCoreDot.scale.setScalar(1 + 0.14 * Math.sin(time * 9))
+
+    // Show exact 3D spherical vaporization preview volume for Nova Grenade!
+    const showNovaPreview = kind === 'nova'
+    this.previewNovaSphere.visible = showNovaPreview
+    if (showNovaPreview) {
+      this.previewNovaSphere.position.copy(landingPos)
+      this.previewNovaSphere.scale.setScalar(Math.max(0.6, blastRadius))
+      this.previewNovaSphereMat.uniforms.uColor.value.setHex(baseHex).multiplyScalar(1.6 * pulse)
+      this.previewNovaSphereMat.uniforms.uOpacity.value = dangerClose ? 0.48 : 0.28
+    }
+
+    this.grenadePreviewRoot.visible = true
+  }
+
+  hideGrenadePreview() {
+    this.grenadePreviewRoot.visible = false
+    this.previewNovaSphere.visible = false
+  }
+
   casingClink(kind: CasingKind, pos?: Vec, surface: SurfaceType = 'concrete') {
     this.audio.casingClink(kind, pos, surface)
   }
@@ -2674,10 +3285,16 @@ export class Effects {
     l.glint.visible = true
   }
 
-  acquireGrenade(): GrenadeVisual | null {
+  acquireGrenade(kind: GrenadeKind = 'frag'): GrenadeVisual | null {
     const slot = this.grenadePool.find((g) => !g.inUse)
     if (!slot) return null
     slot.inUse = true
+    slot.fragGroup.visible = kind === 'frag'
+    slot.heGroup.visible = kind === 'he'
+    slot.novaGroup.visible = kind === 'nova'
+    const haloHex = kind === 'nova' ? 0x5cf4ff : kind === 'he' ? 0xff8a1c : 0xff3b1c
+    ;(slot.halo.material as T.SpriteMaterial).color.setHex(haloHex)
+    slot.ledMat.color.setHex(haloHex).multiplyScalar(2.2)
     slot.root.visible = true
     return slot
   }
@@ -2708,6 +3325,68 @@ export class Effects {
           fl.ttl = Math.max(0, fl.ttl - dt)
           const t = fl.ttl / fl.maxTtl
           fl.light.intensity = fl.peak * t * t
+        }
+      }
+
+      // Step expanding HE concussive shockwave domes & ground blast rings
+      for (const sw of this.heShockwaves) {
+        if (!sw.active) continue
+        sw.age += dt
+        const t = sw.age / sw.maxAge
+        if (t >= 1) {
+          sw.active = false
+          sw.dome.visible = false
+          sw.ring.visible = false
+        } else {
+          const ease = 1 - Math.pow(1 - t, 3)
+          const r = 0.5 + ease * sw.maxRadius
+          sw.dome.scale.set(r, r * (0.82 - t * 0.22), r)
+          sw.ring.scale.setScalar(r * 1.15)
+          const fade = Math.pow(1 - t, 1.65)
+          sw.domeMat.uniforms.uOpacity.value = 0.72 * fade
+          sw.ringMat.opacity = 0.82 * fade
+        }
+      }
+
+      // Step Forever War Nova incandescent spheres (rapid flash-out to EXACT radius -> sustained miniature sun -> vacuum implosion!)
+      for (const nv of this.novaSpheres) {
+        if (!nv.active) continue
+        nv.age += dt
+        if (nv.age >= nv.maxAge) {
+          nv.active = false
+          nv.core.visible = false
+          nv.corona.visible = false
+          nv.ring.visible = false
+        } else {
+          const expandDur = 0.12
+          let sc: number
+          let energy: number
+          if (nv.age < expandDur) {
+            const u = nv.age / expandDur
+            sc = nv.radius * (0.18 + 0.82 * (1 - Math.pow(1 - u, 3)))
+            energy = 1.15
+          } else if (nv.age < nv.holdEnd) {
+            const u = (nv.age - expandDur) / Math.max(0.01, nv.holdEnd - expandDur)
+            sc = nv.radius * (1.0 + 0.008 * Math.sin(nv.age * 46))
+            energy = 1.05 - u * 0.14
+          } else {
+            // Dramatic inward vacuum collapse!
+            const u = (nv.age - nv.holdEnd) / Math.max(0.01, nv.maxAge - nv.holdEnd)
+            sc = nv.radius * Math.max(0.02, Math.pow(1 - u, 2.2))
+            energy = Math.max(0, 0.92 * (1 - u))
+          }
+          nv.core.scale.setScalar(sc)
+          nv.corona.scale.setScalar(sc * 1.08)
+          nv.coreMat.uniforms.uTime.value = nv.age
+          nv.coreMat.uniforms.uEnergy.value = energy
+          nv.coronaMat.uniforms.uEnergy.value = energy
+          const ringT = nv.age / nv.maxAge
+          nv.ring.scale.setScalar(
+            nv.age < nv.holdEnd
+              ? nv.radius * (1.02 + 0.14 * (nv.age / nv.holdEnd))
+              : nv.radius * Math.max(0.1, 1.16 * (1 - (nv.age - nv.holdEnd) / (nv.maxAge - nv.holdEnd))),
+          )
+          nv.ringMat.opacity = Math.max(0, 0.85 * (1 - ringT * 0.85))
         }
       }
 
@@ -3090,5 +3769,19 @@ export class Effects {
       r.inUse = false
       r.root.visible = false
     }
+    for (const sw of this.heShockwaves) {
+      sw.active = false
+      sw.age = 0
+      sw.dome.visible = false
+      sw.ring.visible = false
+    }
+    for (const nv of this.novaSpheres) {
+      nv.active = false
+      nv.age = 0
+      nv.core.visible = false
+      nv.corona.visible = false
+      nv.ring.visible = false
+    }
+    this.hideGrenadePreview()
   }
 }

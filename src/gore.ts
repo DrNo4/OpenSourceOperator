@@ -4032,6 +4032,53 @@ export class GoreSystem {
     }
   }
 
+  /**
+   * Vaporize / clear all gore artifacts (blood pools, severed limb pieces, gibs, mist, droplets)
+   * inside a spherical radius (used by Forever War Nova vaporization & HE craters).
+   */
+  clearInSphere(center: Vec, radius: number): number {
+    const rSq = radius * radius
+    let removed = 0
+
+    for (let i = this.pools.length - 1; i >= 0; i--) {
+      const p = this.pools[i]
+      if (p.mesh.position.distanceToSquared(center) <= rSq) {
+        this.scene.remove(p.mesh)
+        p.mat.dispose()
+        this.pools.splice(i, 1)
+        removed++
+      }
+    }
+
+    for (let i = this.pieces.length - 1; i >= 0; i--) {
+      const p = this.pieces[i]
+      if (p.root.position.distanceToSquared(center) <= rSq) {
+        this.disposePiece(p)
+        this.pieces.splice(i, 1)
+        removed++
+      }
+    }
+
+    for (let i = this.gibs.length - 1; i >= 0; i--) {
+      if (i < this.gibCount && this.gibs[i].pos.distanceToSquared(center) <= rSq) {
+        this.gibs[i].ttl = 0
+        removed++
+      }
+    }
+    for (let i = 0; i < this.dropCount; i++) {
+      if (this.drops[i].pos.distanceToSquared(center) <= rSq) {
+        this.drops[i].ttl = 0
+      }
+    }
+    for (let i = 0; i < this.strandCount; i++) {
+      if (this.strands[i].pos.distanceToSquared(center) <= rSq) {
+        this.strands[i].ttl = 0
+      }
+    }
+
+    return removed
+  }
+
   clear() {
     this.dropCount = 0
     this.dropMesh.count = 0

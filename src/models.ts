@@ -1445,3 +1445,82 @@ export function jdamBomb() {
   glow(root, 0xfff0a8, 0, 0.82, 0, 0.72)
   return root
 }
+
+/** Forever War aerial Nova Bomb (high-yield plasma containment bomb dropped by Valkyrie bomber) */
+export function novaBomb() {
+  const root = new T.Group()
+  const titanium = metal(0x283440, 0.24, 0.86, 1.4)
+  const obsidian = polymer(0x111720, 0.36, 0.32)
+  // Sleek streamlined containment warhead oriented nose-down (-Y)
+  cylinder(root, obsidian, 0, 0.08, 0, 0.27, 1.15, 14)
+  cylinder(root, titanium, 0, -0.78, 0, 0.27, 0.58, 14, 0.06)
+  // Equatorial glowing containment rings
+  for (const ry of [-0.28, 0.02, 0.32]) {
+    cylinder(root, lit(0x66f4ff, 2.8), 0, ry, 0, 0.295, 0.055, 16)
+  }
+  // Swept quad stabilizers
+  box(root, titanium, 0, 0.62, 0, 1.02, 0.38, 0.045)
+  box(root, titanium, 0, 0.62, 0, 0.045, 0.38, 1.02)
+  bake(root)
+  glow(root, 0x5cf4ff, 0, -0.05, 0, 2.2)
+  glow(root, 0xe8ffff, 0, -0.05, 0, 1.05)
+  return root
+}
+
+/**
+ * First-person left-hand grenade throwing rig holding 3 pre-built switchable grenades
+ * (M-67 Frag, M-99 High Explosive demolition canister, and M-1000 Forever War Nova orb).
+ */
+export function handGrenadeRig() {
+  const root = new T.Group()
+  const hand = gauntlet(root, false, 0xff7824)
+  hand.position.set(0.015, -0.14, 0.09)
+  hand.rotation.set(0.45, 0.32, 0.12)
+
+  const mount = group(root, 0, 0, 0)
+  const olive = polymer(0x3f4e36, 0.56, 0.18)
+  const heBody = polymer(0x222830, 0.48, 0.34)
+  const heOrange = polymer(0xee6418, 0.4, 0.16)
+  const novaShell = metal(0x263240, 0.22, 0.88, 1.45)
+
+  // 1. M-67 Fragmentation Grenade
+  const frag = group(mount)
+  cylinder(frag, olive, 0, 0, 0, 0.056, 0.115, 12)
+  cylinder(frag, olive, 0, 0.062, 0, 0.036, 0.026, 10, 0.052)
+  cylinder(frag, olive, 0, -0.062, 0, 0.052, 0.026, 10, 0.034)
+  cylinder(frag, steel, 0, 0.082, 0, 0.022, 0.032, 10)
+  // Safety spoon & pull ring
+  box(frag, steel, 0.044, 0.028, 0, 0.014, 0.095, 0.022, 0.003).rotation.z = -0.18
+  box(frag, amber, 0, 0.034, 0, 0.118, 0.014, 0.118, 0.002)
+  bake(frag)
+  const fragLedMat = lit(0xff4222, 2.4)
+  mesh(frag, new T.TorusGeometry(0.057, 0.006, 6, 14), fragLedMat, 0, 0.042, 0).rotation.x = Math.PI / 2
+
+  // 2. M-99 High Explosive Demolition Canister
+  const he = group(mount)
+  cylinder(he, heBody, 0, 0, 0, 0.062, 0.145, 8)
+  cylinder(he, heOrange, 0, 0.028, 0, 0.066, 0.032, 8)
+  cylinder(he, heOrange, 0, -0.032, 0, 0.066, 0.024, 8)
+  cylinder(he, steel, 0, 0.088, 0, 0.032, 0.034, 8)
+  box(he, steel, 0.056, 0.025, 0, 0.018, 0.115, 0.026, 0.004)
+  bake(he)
+  const heLedMat = lit(0xff8e1c, 2.8)
+  mesh(he, new T.TorusGeometry(0.065, 0.008, 6, 14), heLedMat, 0, 0.056, 0).rotation.x = Math.PI / 2
+  he.visible = false
+
+  // 3. M-1000 Forever War Nova Containment Sphere
+  const nova = group(mount)
+  const orb = new T.Mesh(new T.IcosahedronGeometry(0.062, 2), novaShell)
+  nova.add(orb)
+  bake(nova)
+  const novaCoreMat = lit(0x66f4ff, 3.2)
+  const ring1 = mesh(nova, new T.TorusGeometry(0.064, 0.009, 8, 20), novaCoreMat, 0, 0, 0)
+  ring1.rotation.x = Math.PI / 2
+  const ring2 = mesh(nova, new T.TorusGeometry(0.064, 0.007, 8, 20), novaCoreMat, 0, 0, 0)
+  ring2.rotation.y = Math.PI / 2
+  const novaGlow = glow(nova, 0x62f4ff, 0, 0, 0, 0.24)
+  nova.visible = false
+
+  root.visible = false
+  return { root, mount, frag, he, nova, fragLedMat, heLedMat, novaCoreMat, novaGlow }
+}

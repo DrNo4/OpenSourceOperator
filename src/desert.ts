@@ -640,5 +640,5 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     sky.material.dispose()
   }
 
-  return { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole, syncShadowMap }
+  return { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole, syncShadowMap, groundMat }
 }
