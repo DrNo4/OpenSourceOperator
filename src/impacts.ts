@@ -324,7 +324,7 @@ function drawLichtenberg(
   }
 }
 
-/** Draw downward organic blood drip streaks anchored below (cx, cy). */
+/** Draw sinuous, gravity-tapered organic blood drip rivulets with plump tear-drop tips anchored below (cx, cy). */
 function drawBloodDrips(
   c: CanvasRenderingContext2D,
   cx: number,
@@ -335,20 +335,117 @@ function drawBloodDrips(
   rng: () => number,
   color: string,
 ) {
-  c.fillStyle = color
+  c.save()
   for (let i = 0; i < count; i++) {
-    const dx = (rng() - 0.5) * spreadX * 2
-    const len = maxLen * (0.45 + rng() * 0.55)
-    const w = 1.4 + rng() * 2.4
-    const startY = cy + rng() * 6
+    const lane = count > 1 ? (i / (count - 1) - 0.5) * 2 : 0
+    const dx = lane * spreadX * 0.72 + (rng() - 0.5) * spreadX * 0.65
+    const len = maxLen * (0.38 + rng() * 0.62)
+    const baseW = 1.2 + rng() * 2.1
+    const startY = cy + (rng() - 0.2) * 5.5
+    const segs = 5
+    const pts: [number, number][] = []
+    let x = cx + dx
+    let y = startY
+    const drift = (rng() - 0.5) * 2.8
+    pts.push([x, y])
+    for (let s = 1; s <= segs; s++) {
+      const t = s / segs
+      x += Math.sin(t * Math.PI * 1.8 + i * 2.3) * 1.15 + drift * 0.18
+      y = startY + len * t
+      pts.push([x, y])
+    }
+
+    // Outer arterial rivulet silhouette (thick anchor -> slender neck -> plump hanging tear bead)
+    c.fillStyle = color
     c.beginPath()
-    c.moveTo(cx + dx - w, startY)
-    c.quadraticCurveTo(cx + dx - w * 0.45, startY + len * 0.55, cx + dx - w * 0.28, startY + len)
-    c.arc(cx + dx, startY + len, w * 0.65, Math.PI, 0, true)
-    c.quadraticCurveTo(cx + dx + w * 0.45, startY + len * 0.55, cx + dx + w, startY)
+    c.moveTo(pts[0][0] - baseW, pts[0][1])
+    for (let s = 1; s < pts.length; s++) {
+      const t = s / segs
+      const w = baseW * (1 - t * 0.68) + (t > 0.8 ? baseW * 0.34 * ((t - 0.8) / 0.2) : 0)
+      c.lineTo(pts[s][0] - w, pts[s][1])
+    }
+    const tip = pts[pts.length - 1]
+    const beadR = baseW * (0.62 + rng() * 0.25)
+    c.arc(tip[0], tip[1], beadR, Math.PI, 0, true)
+    for (let s = pts.length - 1; s >= 0; s--) {
+      const t = s / segs
+      const w = baseW * (1 - t * 0.68) + (t > 0.8 ? baseW * 0.34 * ((t - 0.8) / 0.2) : 0)
+      c.lineTo(pts[s][0] + w, pts[s][1])
+    }
     c.closePath()
     c.fill()
+
+    // Deep venous inner core along the thickest part of the rivulet + bead (Beer-Lambert depth!)
+    c.strokeStyle = 'rgba(42, 3, 6, 0.56)'
+    c.lineWidth = Math.max(0.65, baseW * 0.48)
+    c.lineCap = 'round'
+    c.beginPath()
+    c.moveTo(pts[0][0], pts[0][1] + 1)
+    for (let s = 1; s < pts.length; s++) c.lineTo(pts[s][0], pts[s][1])
+    c.stroke()
+    c.fillStyle = 'rgba(38, 2, 5, 0.72)'
+    c.beginPath()
+    c.arc(tip[0], tip[1] + beadR * 0.12, beadR * 0.58, 0, Math.PI * 2)
+    c.fill()
   }
+  c.restore()
+}
+
+/**
+ * Paint an organic multi-lobe capillary cloth/skin blood soak stain (eliminates flat circular airbrush stickers!).
+ */
+function drawOrganicBloodSoak(
+  c: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  rng: () => number,
+  opts: { lobes?: number; alpha?: number; darkCore?: boolean } = {},
+) {
+  const lobes = opts.lobes ?? 7
+  const alpha = opts.alpha ?? 0.96
+  c.save()
+
+  // Irregular capillary outer wicking lobes (asymmetric cloth absorption)
+  for (let i = 0; i < lobes; i++) {
+    const a = (i / lobes) * Math.PI * 2 + (rng() - 0.5) * 0.65
+    const dist = (0.14 + rng() * 0.28) * Math.min(rx, ry)
+    const lx = cx + Math.cos(a) * dist
+    const ly = cy + Math.sin(a) * dist * (ry / Math.max(1, rx))
+    const lr = (0.58 + rng() * 0.42) * Math.max(rx, ry)
+    const g = c.createRadialGradient(lx, ly, lr * 0.08, lx, ly, lr)
+    g.addColorStop(0, `rgba(128, 7, 12, ${alpha * 0.74})`)
+    g.addColorStop(0.52, `rgba(154, 11, 16, ${alpha * 0.46})`)
+    g.addColorStop(0.84, `rgba(104, 8, 12, ${alpha * 0.16})`)
+    g.addColorStop(1, 'rgba(62, 5, 8, 0)')
+    c.fillStyle = g
+    c.beginPath()
+    c.ellipse(lx, ly, lr * (rx / Math.max(rx, ry)), lr * (ry / Math.max(rx, ry)), a * 0.4, 0, Math.PI * 2)
+    c.fill()
+  }
+
+  // Deep saturated arterial core with organic jagged perimeter (no smooth gradient dot!)
+  jaggedLoop(c, cx, cy, rx * 0.62, ry * 0.62, 18, 0.24, rng)
+  const coreG = c.createRadialGradient(cx, cy, rx * 0.05, cx, cy, Math.max(rx, ry) * 0.72)
+  coreG.addColorStop(0, opts.darkCore ? `rgba(74, 4, 8, ${alpha})` : `rgba(146, 9, 14, ${alpha})`)
+  coreG.addColorStop(0.58, `rgba(128, 8, 13, ${alpha * 0.82})`)
+  coreG.addColorStop(1, 'rgba(92, 6, 10, 0)')
+  c.fillStyle = coreG
+  c.fill()
+
+  // Fine capillary fabric-wicking micro-specks along the soaked perimeter
+  for (let i = 0; i < 18; i++) {
+    const a = rng() * Math.PI * 2
+    const d = 0.52 + rng() * 0.46
+    const sx = cx + Math.cos(a) * rx * d
+    const sy = cy + Math.sin(a) * ry * d
+    c.fillStyle = i % 2 === 0 ? 'rgba(138, 9, 14, 0.52)' : 'rgba(84, 6, 10, 0.42)'
+    c.beginPath()
+    c.ellipse(sx, sy, 1.1 + rng() * 2.2, 0.7 + rng() * 1.4, a, 0, Math.PI * 2)
+    c.fill()
+  }
+  c.restore()
 }
 
 /** Paint a radial depression/lip into height & roughness arrays inside a tile region. */
@@ -605,85 +702,72 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
   let aspect: [number, number] = [1, 1]
   let cooling: WoundCoolingSpec = {
     mode: 'blood',
-    duration: 1.05,
+    duration: 1.55,
     startColor: 0xffffff,
-    endColor: 0x58161a,
+    endColor: 0x8c4e52,
     emissiveStart: 0x000000,
     emissivePeak: 0,
-    roughStart: 0.16,
-    roughEnd: 0.78,
-    metalness: 0.04,
+    roughStart: 0.1,
+    roughEnd: 0.68,
+    metalness: 0.03,
   }
 
   switch (kind) {
     case 'bullet_pinhole': {
-      // Experimental 4.2mm HV-AP micro-caliber needle puncture: razor-tiny circular bore, minimal rim, delicate trickle
-      aspect = [0.76, 1.18]
-      const cy = mid * 0.8
-      const halo = c.createRadialGradient(mid, cy, 2, mid, cy, 20)
-      halo.addColorStop(0, 'rgba(155, 10, 14, 0.94)')
-      halo.addColorStop(0.45, 'rgba(116, 10, 14, 0.56)')
-      halo.addColorStop(0.8, 'rgba(72, 6, 10, 0.16)')
-      halo.addColorStop(1, 'rgba(38, 4, 6, 0)')
-      c.fillStyle = halo
-      c.fillRect(0, 0, S, S)
+      // Experimental 4.2mm HV-AP micro-caliber needle puncture: razor-tiny circular bore, organic capillary seep, delicate trickle
+      aspect = [0.76, 1.2]
+      const cy = mid * 0.78
+      drawOrganicBloodSoak(c, mid, cy, 19, 18, rng, { lobes: 5, alpha: 0.88 })
 
-      // Single delicate thin downward arterial trickle
-      drawBloodDrips(c, mid, cy + 4, 3.2, 34, 2, rng, 'rgba(150, 10, 14, 0.88)')
+      // Delicate thin downward arterial trickle
+      drawBloodDrips(c, mid, cy + 4, 3.6, 36, 2, rng, 'rgba(138, 8, 13, 0.9)')
 
       // Tight crisp dark abrasion collar
-      c.fillStyle = 'rgba(42, 6, 10, 0.96)'
-      c.beginPath()
-      c.arc(mid, cy, 7.6, 0, Math.PI * 2)
+      jaggedLoop(c, mid, cy, 7.8, 7.5, 14, 0.14, rng)
+      c.fillStyle = 'rgba(42, 5, 9, 0.97)'
       c.fill()
 
       // Ultra-clean needle bore hole
       const bore = c.createRadialGradient(mid, cy, 0.5, mid, cy, 5.1)
       bore.addColorStop(0, 'rgba(4, 1, 2, 1)')
       bore.addColorStop(0.7, 'rgba(14, 2, 4, 0.99)')
-      bore.addColorStop(1, 'rgba(68, 6, 10, 0.9)')
+      bore.addColorStop(1, 'rgba(72, 6, 10, 0.92)')
       c.fillStyle = bore
       c.beginPath()
       c.arc(mid, cy, 5.1, 0, Math.PI * 2)
       c.fill()
 
-      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.042, 0.15, 0.42, 0.1, 0.12, 0.78)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.042, 0.15, 0.44, 0.12, 0.08, 0.74)
       cooling = {
         mode: 'blood',
-        duration: 1.25,
+        duration: 1.5,
         startColor: 0xffffff,
-        endColor: 0x7c2024,
+        endColor: 0x925458,
         emissiveStart: 0x000000,
         emissivePeak: 0,
-        roughStart: 0.16,
-        roughEnd: 0.78,
-        metalness: 0.04,
+        roughStart: 0.1,
+        roughEnd: 0.68,
+        metalness: 0.03,
       }
       break
     }
 
     case 'bullet_small': {
-      // Crisp 5.56mm NATO entry wound: tight dark bore, abrasion collar, vivid wet crimson ring + clear downward blood drips
-      aspect = [0.95, 1.42]
-      const cy = mid * 0.78
-      const halo = c.createRadialGradient(mid, cy, 4, mid, cy, 38)
-      halo.addColorStop(0, 'rgba(175, 12, 16, 0.98)')
-      halo.addColorStop(0.42, 'rgba(142, 10, 14, 0.88)')
-      halo.addColorStop(0.75, 'rgba(90, 8, 12, 0.42)')
-      halo.addColorStop(1, 'rgba(46, 4, 6, 0)')
-      c.fillStyle = halo
-      c.fillRect(0, 0, S, S)
+      // Crisp 5.56mm NATO entry wound: organic capillary cloth soak, tight dark bore, abrasion collar + sinuous downward drips
+      aspect = [0.96, 1.44]
+      const cy = mid * 0.76
+      drawOrganicBloodSoak(c, mid, cy, 36, 33, rng, { lobes: 8, alpha: 0.95 })
 
-      // Clear downward wet arterial blood rivulets
-      drawBloodDrips(c, mid, cy + 7, 13, 52, 4, rng, 'rgba(158, 10, 14, 0.94)')
+      // Sinuous downward wet arterial blood rivulets
+      drawBloodDrips(c, mid, cy + 7, 13.5, 54, 4, rng, 'rgba(144, 8, 13, 0.94)')
 
       // Dark purplish-crimson abrasion collar & torn fabric rim
-      jaggedLoop(c, mid, cy, 15, 14.5, 18, 0.2, rng)
-      c.fillStyle = 'rgba(62, 8, 12, 0.96)'
+      jaggedLoop(c, mid, cy, 15.2, 14.5, 18, 0.22, rng)
+      c.fillStyle = 'rgba(54, 6, 10, 0.97)'
       c.fill()
 
-      c.strokeStyle = 'rgba(24, 3, 5, 0.88)'
-      c.lineWidth = 1.8
+      c.strokeStyle = 'rgba(22, 2, 4, 0.9)'
+      c.lineWidth = 1.7
       for (let i = 0; i < 7; i++) {
         const a = (i / 7) * Math.PI * 2 + rng() * 0.45
         c.beginPath()
@@ -692,16 +776,16 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         c.stroke()
       }
 
-      drawAnatomicalFleshDetail(c, mid, cy, 10.5, 16.5, rng, { arterialSpatter: 16, stipple: 22 })
+      drawAnatomicalFleshDetail(c, mid, cy, 10.5, 16.8, rng, { arterialSpatter: 18, stipple: 22 })
 
       // Deep crisp 5.56mm central entry puncture
-      const hole = c.createRadialGradient(mid, cy, 1, mid, cy, 10.5)
+      const hole = c.createRadialGradient(mid, cy, 1, mid, cy, 10.6)
       hole.addColorStop(0, 'rgba(5, 1, 2, 1)')
       hole.addColorStop(0.65, 'rgba(18, 2, 4, 0.99)')
-      hole.addColorStop(1, 'rgba(88, 6, 10, 0.94)')
+      hole.addColorStop(1, 'rgba(92, 6, 10, 0.95)')
       c.fillStyle = hole
       c.beginPath()
-      c.arc(mid, cy, 10.5, 0, Math.PI * 2)
+      c.arc(mid, cy, 10.6, 0, Math.PI * 2)
       c.fill()
 
       c.fillStyle = 'rgba(22, 12, 10, 0.5)'
@@ -711,92 +795,80 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         c.fillRect(mid + Math.cos(a) * r, cy + Math.sin(a) * r, 1.4, 1.4)
       }
 
-      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.085, 0.3, 0.46, 0.2, 0.1, 0.72)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.085, 0.3, 0.48, 0.24, 0.07, 0.68)
       cooling = {
         mode: 'blood',
-        duration: 1.4,
+        duration: 1.65,
         startColor: 0xffffff,
-        endColor: 0x862428,
+        endColor: 0x945458,
         emissiveStart: 0x000000,
         emissivePeak: 0,
-        roughStart: 0.16,
-        roughEnd: 0.76,
-        metalness: 0.04,
+        roughStart: 0.09,
+        roughEnd: 0.66,
+        metalness: 0.03,
       }
       break
     }
 
     case 'bullet_exit': {
-      // Stellate ragged blown-out exit wound: much larger, everted tissue tears, heavy splatter & pouring drips
-      aspect = [1.35, 1.62]
-      const cy = mid * 0.76
-      const halo = c.createRadialGradient(mid, cy, 8, mid, cy, 56)
-      halo.addColorStop(0, 'rgba(185, 12, 16, 0.99)')
-      halo.addColorStop(0.46, 'rgba(145, 10, 14, 0.9)')
-      halo.addColorStop(0.78, 'rgba(86, 8, 12, 0.45)')
-      halo.addColorStop(1, 'rgba(40, 4, 6, 0)')
-      c.fillStyle = halo
-      c.fillRect(0, 0, S, S)
+      // Stellate ragged blown-out exit wound: asymmetric arterial burst, everted tissue tears, heavy splatter & pouring drips
+      aspect = [1.36, 1.64]
+      const cy = mid * 0.74
+      drawOrganicBloodSoak(c, mid, cy, 52, 48, rng, { lobes: 9, alpha: 0.96, darkCore: true })
 
-      c.fillStyle = 'rgba(165, 12, 16, 0.86)'
-      for (let i = 0; i < 16; i++) {
-        const a = (i / 16) * Math.PI * 2 + (rng() - 0.5) * 0.28
-        const len = 26 + rng() * 30
+      c.fillStyle = 'rgba(148, 9, 14, 0.88)'
+      for (let i = 0; i < 18; i++) {
+        const a = (i / 18) * Math.PI * 2 + (rng() - 0.5) * 0.34
+        const len = 24 + rng() * 32
         c.beginPath()
-        c.moveTo(mid + Math.cos(a - 0.1) * 12, cy + Math.sin(a - 0.1) * 12)
+        c.moveTo(mid + Math.cos(a - 0.09) * 12, cy + Math.sin(a - 0.09) * 12)
         c.lineTo(mid + Math.cos(a) * len, cy + Math.sin(a) * len)
-        c.lineTo(mid + Math.cos(a + 0.1) * 12, cy + Math.sin(a + 0.1) * 12)
+        c.lineTo(mid + Math.cos(a + 0.09) * 12, cy + Math.sin(a + 0.09) * 12)
         c.closePath()
         c.fill()
       }
 
-      drawBloodDrips(c, mid, cy + 12, 22, 56, 6, rng, 'rgba(162, 10, 14, 0.94)')
+      drawBloodDrips(c, mid, cy + 12, 23, 58, 6, rng, 'rgba(148, 8, 13, 0.95)')
 
       jaggedLoop(c, mid, cy, 26, 24, 16, 0.34, rng)
-      c.fillStyle = 'rgba(135, 12, 16, 0.98)'
+      c.fillStyle = 'rgba(124, 9, 14, 0.98)'
       c.fill()
 
-      drawAnatomicalFleshDetail(c, mid, cy, 17, 26, rng, { boneShards: 4, arterialSpatter: 24 })
+      drawAnatomicalFleshDetail(c, mid, cy, 17, 26, rng, { boneShards: 4, arterialSpatter: 26 })
 
       jaggedLoop(c, mid, cy, 17.5, 16.5, 12, 0.38, rng)
       c.fillStyle = 'rgba(9, 1, 3, 1)'
       c.fill()
 
-      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.15, 0.44, 0.48, 0.3, 0.09, 0.64)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.15, 0.44, 0.5, 0.34, 0.07, 0.62)
       cooling = {
         mode: 'blood',
-        duration: 1.6,
+        duration: 1.85,
         startColor: 0xffffff,
-        endColor: 0x7c1f24,
+        endColor: 0x8e5054,
         emissiveStart: 0x000000,
         emissivePeak: 0,
-        roughStart: 0.13,
-        roughEnd: 0.74,
-        metalness: 0.04,
+        roughStart: 0.08,
+        roughEnd: 0.64,
+        metalness: 0.03,
       }
       break
     }
 
     case 'bullet_heavy': {
-      // Massive .50 BMG anti-materiel cavitation crater: gaping dark hole, exposed torn meat/bone rim, brutal splatter
+      // Massive .50 BMG anti-materiel cavitation crater: gaping dark hole, exposed torn meat/bone rim, brutal organic splatter
       aspect = [1.34, 1.56]
-      const cy = mid * 0.78
-      const halo = c.createRadialGradient(mid, cy, 14, mid, cy, 58)
-      halo.addColorStop(0, 'rgba(195, 14, 18, 0.99)')
-      halo.addColorStop(0.52, 'rgba(138, 10, 14, 0.92)')
-      halo.addColorStop(0.82, 'rgba(72, 6, 10, 0.5)')
-      halo.addColorStop(1, 'rgba(30, 2, 4, 0)')
-      c.fillStyle = halo
-      c.fillRect(0, 0, S, S)
+      const cy = mid * 0.76
+      drawOrganicBloodSoak(c, mid, cy, 55, 50, rng, { lobes: 10, alpha: 0.98, darkCore: true })
 
-      drawBloodDrips(c, mid, cy + 16, 26, 56, 7, rng, 'rgba(165, 10, 14, 0.95)')
+      drawBloodDrips(c, mid, cy + 16, 27, 58, 7, rng, 'rgba(150, 9, 14, 0.96)')
 
       jaggedLoop(c, mid, cy, 34, 32, 22, 0.24, rng)
-      c.fillStyle = 'rgba(88, 8, 12, 0.99)'
+      c.fillStyle = 'rgba(78, 6, 10, 0.99)'
       c.fill()
 
       jaggedLoop(c, mid, cy, 27, 25.5, 20, 0.2, rng)
-      c.fillStyle = 'rgba(182, 18, 22, 0.97)'
+      c.fillStyle = 'rgba(164, 14, 18, 0.97)'
       c.fill()
 
       drawAnatomicalFleshDetail(c, mid, cy, 20, 31, rng, { boneShards: 7, arterialSpatter: 28, stipple: 16 })
@@ -814,33 +886,27 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         c.fill()
       }
 
-      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.18, 0.46, 0.49, 0.34, 0.09, 0.58)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.18, 0.46, 0.52, 0.36, 0.07, 0.58)
       cooling = {
         mode: 'blood',
-        duration: 1.7,
+        duration: 1.95,
         startColor: 0xffffff,
-        endColor: 0x7a1e22,
+        endColor: 0x8a4c50,
         emissiveStart: 0x000000,
         emissivePeak: 0,
-        roughStart: 0.12,
-        roughEnd: 0.74,
-        metalness: 0.04,
+        roughStart: 0.08,
+        roughEnd: 0.64,
+        metalness: 0.03,
       }
       break
     }
 
     case 'buckshot_cqb': {
       // Concentrated close-range 12-gauge shred cluster: mangled honeycomb of 7 overlapping pellet cavities
-      aspect = [1.26, 1.32]
-      const halo = c.createRadialGradient(mid, mid, 10, mid, mid, 58)
-      halo.addColorStop(0, 'rgba(148, 12, 16, 0.98)')
-      halo.addColorStop(0.55, 'rgba(116, 10, 14, 0.84)')
-      halo.addColorStop(0.84, 'rgba(66, 8, 12, 0.36)')
-      halo.addColorStop(1, 'rgba(36, 4, 6, 0)')
-      c.fillStyle = halo
-      c.fillRect(0, 0, S, S)
+      aspect = [1.26, 1.36]
+      drawOrganicBloodSoak(c, mid, mid * 0.92, 54, 48, rng, { lobes: 9, alpha: 0.96, darkCore: true })
 
-      drawBloodDrips(c, mid, mid + 14, 26, 40, 5, rng, 'rgba(128, 10, 14, 0.88)')
+      drawBloodDrips(c, mid, mid + 12, 26, 44, 6, rng, 'rgba(140, 8, 13, 0.92)')
 
       const pellets: readonly [number, number, number][] = [
         [0, 0, 11],
@@ -853,7 +919,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       ]
       for (const [ox, oy, r] of pellets) {
         jaggedLoop(c, mid + ox, mid + oy, r * 1.45, r * 1.4, 12, 0.26, rng)
-        c.fillStyle = 'rgba(84, 8, 12, 0.94)'
+        c.fillStyle = 'rgba(78, 7, 11, 0.95)'
         c.fill()
         jaggedLoop(c, mid + ox, mid + oy, r * 0.9, r * 0.86, 10, 0.24, rng)
         c.fillStyle = 'rgba(9, 1, 2, 1)'
@@ -869,47 +935,41 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
           (mid + oy) / S,
           (r * 0.8) / S,
           (r * 1.9) / S,
-          0.44,
-          0.24,
-          0.1,
-          0.64,
+          0.46,
+          0.26,
+          0.08,
+          0.62,
         )
       }
       drawAnatomicalFleshDetail(c, mid, mid, 14, 34, rng, { boneShards: 5, arterialSpatter: 26 })
       cooling = {
         mode: 'blood',
-        duration: 1.25,
+        duration: 1.65,
         startColor: 0xffffff,
-        endColor: 0x4f1115,
+        endColor: 0x884c50,
         emissiveStart: 0x000000,
         emissivePeak: 0,
-        roughStart: 0.14,
-        roughEnd: 0.78,
-        metalness: 0.04,
+        roughStart: 0.09,
+        roughEnd: 0.66,
+        metalness: 0.03,
       }
       break
     }
 
     case 'buckshot_pellet': {
       // Compact single 00-buck pellet puncture (used in multi-pellet spread patterns!)
-      aspect = [0.85, 0.95]
-      const halo = c.createRadialGradient(mid, mid, 3, mid, mid, 30)
-      halo.addColorStop(0, 'rgba(135, 12, 16, 0.96)')
-      halo.addColorStop(0.45, 'rgba(96, 10, 14, 0.72)')
-      halo.addColorStop(0.8, 'rgba(54, 6, 10, 0.22)')
-      halo.addColorStop(1, 'rgba(30, 4, 6, 0)')
-      c.fillStyle = halo
-      c.fillRect(0, 0, S, S)
+      aspect = [0.85, 0.98]
+      drawOrganicBloodSoak(c, mid, mid, 28, 28, rng, { lobes: 5, alpha: 0.9 })
 
       jaggedLoop(c, mid, mid, 12, 12, 12, 0.2, rng)
-      c.fillStyle = 'rgba(42, 8, 10, 0.95)'
+      c.fillStyle = 'rgba(42, 8, 10, 0.96)'
       c.fill()
       c.fillStyle = 'rgba(8, 1, 2, 1)'
       c.beginPath()
       c.arc(mid, mid, 7.5, 0, Math.PI * 2)
       c.fill()
       drawFrayedTissueEdge(c, mid, mid, 8, 15, 10, rng, 'rgba(38, 8, 12, 0.72)', 0.65)
-      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, 0.5, 0.07, 0.22, 0.38, 0.15, 0.12, 0.76)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, 0.5, 0.07, 0.22, 0.4, 0.16, 0.1, 0.72)
       break
     }
 
@@ -1094,22 +1154,14 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
     }
 
     case 'katana_slash': {
-      // Reaper Phantom Katana: ultra-sleek razor-narrow surgical incision with glossy arterial crimson seep & drips
-      aspect = [2.45, 0.64]
-      const halo = c.createRadialGradient(mid, mid, 6, mid, mid, 52)
-      halo.addColorStop(0, 'rgba(148, 12, 16, 0.94)')
-      halo.addColorStop(0.55, 'rgba(110, 10, 14, 0.56)')
-      halo.addColorStop(1, 'rgba(50, 4, 8, 0)')
-      c.save()
-      c.scale(1, 0.48)
-      c.fillStyle = halo
-      c.fillRect(0, mid * 0.52, S, S * 1.4)
-      c.restore()
+      // Reaper Phantom Katana: ultra-sleek razor-narrow surgical incision with organic capillary seep & sinuous drips
+      aspect = [2.45, 0.68]
+      drawOrganicBloodSoak(c, mid, mid, 52, 22, rng, { lobes: 7, alpha: 0.92 })
 
-      drawBloodDrips(c, mid, mid + 4, 34, 38, 6, rng, 'rgba(142, 10, 14, 0.88)')
+      drawBloodDrips(c, mid, mid + 3, 34, 42, 6, rng, 'rgba(142, 8, 13, 0.92)')
 
       // Razor-narrow parted arterial cut
-      c.fillStyle = 'rgba(155, 16, 20, 0.96)'
+      c.fillStyle = 'rgba(155, 14, 18, 0.97)'
       c.beginPath()
       c.moveTo(8, mid)
       c.quadraticCurveTo(mid, mid - 7.5, S - 8, mid)
@@ -1126,45 +1178,37 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.fill()
 
       // Subtle parted pale-dermis edge + glossy arterial seam along razor incision
-      c.strokeStyle = 'rgba(210, 146, 134, 0.45)'
+      c.strokeStyle = 'rgba(210, 146, 134, 0.48)'
       c.lineWidth = 1.1
       c.beginPath()
       c.moveTo(10, mid)
       c.quadraticCurveTo(mid, mid - 8.2, S - 10, mid)
       c.quadraticCurveTo(mid, mid + 8.2, 10, mid)
       c.stroke()
-      stampSlashProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.44, 0.045, 0.44, 0.15, 0.1)
+      stampSlashProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.44, 0.045, 0.46, 0.18, 0.07)
       cooling = {
         mode: 'blood',
-        duration: 1.25,
+        duration: 1.6,
         startColor: 0xffffff,
-        endColor: 0x521216,
+        endColor: 0x8a4e52,
         emissiveStart: 0x000000,
         emissivePeak: 0,
-        roughStart: 0.14,
-        roughEnd: 0.78,
-        metalness: 0.04,
+        roughStart: 0.09,
+        roughEnd: 0.66,
+        metalness: 0.03,
       }
       break
     }
 
     case 'blade_slash': {
       // Vanguard Rift Monoblade: heavy ragged tactical gash with torn cloth lip & deep crimson cavity
-      aspect = [2.15, 0.82]
-      const halo = c.createRadialGradient(mid, mid, 8, mid, mid, 56)
-      halo.addColorStop(0, 'rgba(144, 12, 16, 0.96)')
-      halo.addColorStop(0.55, 'rgba(104, 10, 14, 0.68)')
-      halo.addColorStop(1, 'rgba(46, 4, 8, 0)')
-      c.save()
-      c.scale(1, 0.62)
-      c.fillStyle = halo
-      c.fillRect(0, mid * 0.25, S, S * 1.4)
-      c.restore()
+      aspect = [2.15, 0.84]
+      drawOrganicBloodSoak(c, mid, mid, 55, 32, rng, { lobes: 8, alpha: 0.95, darkCore: true })
 
-      drawBloodDrips(c, mid, mid + 6, 30, 44, 6, rng, 'rgba(134, 10, 14, 0.9)')
+      drawBloodDrips(c, mid, mid + 5, 32, 46, 7, rng, 'rgba(138, 8, 13, 0.93)')
 
       // Wider jagged gash lip
-      c.fillStyle = 'rgba(126, 12, 16, 0.98)'
+      c.fillStyle = 'rgba(126, 10, 14, 0.98)'
       c.beginPath()
       c.moveTo(10, mid)
       c.quadraticCurveTo(mid, mid - 14, S - 10, mid)
@@ -1182,18 +1226,18 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       c.fill()
 
       // Torn cloth fibers + ragged striated muscle edges framing the heavy monoblade gash
-      drawFrayedTissueEdge(c, mid, mid, 14, 24, 14, rng, 'rgba(32, 10, 12, 0.65)', 0.75)
-      stampSlashProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.41, 0.075, 0.47, 0.24, 0.1)
+      drawFrayedTissueEdge(c, mid, mid, 14, 24, 14, rng, 'rgba(32, 10, 12, 0.68)', 0.75)
+      stampSlashProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.41, 0.075, 0.49, 0.27, 0.07)
       cooling = {
         mode: 'blood',
-        duration: 1.25,
+        duration: 1.65,
         startColor: 0xffffff,
-        endColor: 0x4f1115,
+        endColor: 0x864c50,
         emissiveStart: 0x000000,
         emissivePeak: 0,
-        roughStart: 0.14,
-        roughEnd: 0.78,
-        metalness: 0.04,
+        roughStart: 0.09,
+        roughEnd: 0.66,
+        metalness: 0.03,
       }
       break
     }
@@ -1453,25 +1497,24 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
       aspect = [1.85, 1.92]
       const cy = mid * 0.84
 
-      const halo = c.createRadialGradient(mid, cy, 24, mid, cy, 58)
-      if (isThermal) {
-        halo.addColorStop(0, 'rgba(16, 11, 9, 0.96)')
-        halo.addColorStop(0.56, 'rgba(26, 18, 15, 0.84)')
-        halo.addColorStop(0.82, 'rgba(38, 26, 20, 0.38)')
-        halo.addColorStop(1, 'rgba(24, 16, 12, 0)')
-      } else if (isRail) {
-        halo.addColorStop(0, 'rgba(15, 12, 14, 0.98)')
-        halo.addColorStop(0.48, 'rgba(34, 14, 16, 0.88)')
-        halo.addColorStop(0.76, 'rgba(110, 12, 16, 0.64)')
-        halo.addColorStop(1, 'rgba(40, 4, 6, 0)')
+      if (isThermal || isRail) {
+        const halo = c.createRadialGradient(mid, cy, 24, mid, cy, 58)
+        if (isThermal) {
+          halo.addColorStop(0, 'rgba(16, 11, 9, 0.96)')
+          halo.addColorStop(0.56, 'rgba(26, 18, 15, 0.84)')
+          halo.addColorStop(0.82, 'rgba(38, 26, 20, 0.38)')
+          halo.addColorStop(1, 'rgba(24, 16, 12, 0)')
+        } else {
+          halo.addColorStop(0, 'rgba(15, 12, 14, 0.98)')
+          halo.addColorStop(0.48, 'rgba(34, 14, 16, 0.88)')
+          halo.addColorStop(0.76, 'rgba(110, 12, 16, 0.64)')
+          halo.addColorStop(1, 'rgba(40, 4, 6, 0)')
+        }
+        c.fillStyle = halo
+        c.fillRect(0, 0, S, S)
       } else {
-        halo.addColorStop(0, 'rgba(156, 12, 16, 0.96)')
-        halo.addColorStop(0.48, 'rgba(128, 10, 14, 0.88)')
-        halo.addColorStop(0.76, 'rgba(78, 7, 11, 0.44)')
-        halo.addColorStop(1, 'rgba(38, 4, 6, 0)')
+        drawOrganicBloodSoak(c, mid, cy, 56, 52, rng, { lobes: 10, alpha: 0.95, darkCore: true })
       }
-      c.fillStyle = halo
-      c.fillRect(0, 0, S, S)
 
       if (!isThermal) {
         // Organic arterial splatter & downward wet drips trailing off the lower cavity rim
@@ -1555,13 +1598,13 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
             }
           : {
               mode: 'blood',
-              duration: 1.65,
+              duration: 1.9,
               startColor: 0xffffff,
-              endColor: 0x6a181c,
+              endColor: 0x8e4e52,
               emissiveStart: 0x000000,
               emissivePeak: 0,
-              roughStart: 0.36,
-              roughEnd: 0.82,
+              roughStart: 0.18,
+              roughEnd: 0.68,
               metalness: 0.03,
             }
       break
@@ -1570,7 +1613,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
 
   const map = finalizeCanvasTexture(albCanvas, true)
   const emissiveMap = emCanvas ? finalizeCanvasTexture(emCanvas, true) : null
-  const { normalMap, roughnessMap } = buildDecalPbrMaps(height, rough, NR_PX, NR_PX, 2.35, 1, 1)
+  const { normalMap, roughnessMap } = buildDecalPbrMaps(height, rough, NR_PX, NR_PX, 2.75, 1, 1)
 
   return { map, normalMap, roughnessMap, emissiveMap, aspect, cooling }
 }

@@ -20,6 +20,7 @@ import {
   mesh,
   metal,
   polymer,
+  random,
   sphere,
   texture,
   type Paint,
@@ -829,6 +830,45 @@ export function breacherFist() {
   return p
 }
 
+let cachedBladeBloodTex: T.CanvasTexture | null = null
+function getBladeBloodTexture() {
+  if (cachedBladeBloodTex) return cachedBladeBloodTex
+  const r = random(5839)
+  cachedBladeBloodTex = texture(128, 512, (c) => {
+    c.clearRect(0, 0, 128, 512)
+    // Glossy sheared arterial blood film clinging along the steel cutting edge (left side x ~ 0..76)
+    const base = c.createLinearGradient(0, 0, 118, 0)
+    base.addColorStop(0, 'rgba(136, 7, 12, 0.94)')
+    base.addColorStop(0.32, 'rgba(156, 10, 15, 0.82)')
+    base.addColorStop(0.62, 'rgba(116, 7, 11, 0.34)')
+    base.addColorStop(1, 'rgba(72, 4, 8, 0)')
+    c.fillStyle = base
+    c.beginPath()
+    c.moveTo(0, 18)
+    for (let y = 18; y <= 496; y += 14) {
+      const u = (y - 18) / 478
+      const w = (30 + Math.sin(u * Math.PI) * 58) * (0.65 + r() * 0.52)
+      c.lineTo(w, y)
+    }
+    c.lineTo(0, 496)
+    c.closePath()
+    c.fill()
+    // Sheared diagonal velocity smear streaks & arterial micro-beads across the fuller
+    for (let i = 0; i < 36; i++) {
+      const y = 26 + r() * 452
+      const x = 10 + r() * 88
+      const rx = 4 + r() * 14
+      const ry = 1.8 + r() * 6.5
+      c.fillStyle = i % 3 === 0 ? 'rgba(84, 4, 8, 0.88)' : 'rgba(164, 11, 16, 0.78)'
+      c.beginPath()
+      c.ellipse(x, y, rx, ry, -0.35 + (r() - 0.5) * 0.3, 0, Math.PI * 2)
+      c.fill()
+    }
+  })
+  cachedBladeBloodTex.colorSpace = T.SRGBColorSpace
+  return cachedBladeBloodTex
+}
+
 export function sword(crimson = false) {
   const p = new T.Group()
   const edgeGlow = crimson ? crimsonLit : ice
@@ -853,6 +893,37 @@ export function sword(crimson = false) {
   beam(p, edgeGlow, new V(crimson ? -0.05 : -0.061, len - 0.01, 0.01), new V(0, len + 0.21, 0.001), 0.007)
   bake(p)
   glow(p, crimson ? 0xff2848 : 0x00d3ff, -0.04, 0.18, 0.034, 0.3)
+
+  // Dynamic glistening arterial blood coating hugging both brushed-steel flats along the blade (shown on flesh cleaves!)
+  const bloodMat = new T.MeshPhysicalMaterial({
+    map: getBladeBloodTexture(),
+    color: 0xffffff,
+    roughness: 0.055,
+    metalness: 0.01,
+    ior: 1.36,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.02,
+    envMapIntensity: 0.55,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    side: T.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  })
+  const bloodGroup = new T.Group()
+  bloodGroup.name = 'bladeBlood'
+  bloodGroup.visible = false
+  const bloodGeo = new T.PlaneGeometry(crimson ? 0.092 : 0.114, len * 0.86)
+  for (const sideZ of [0.023, -0.023]) {
+    const face = new T.Mesh(bloodGeo, bloodMat)
+    face.position.set(crimson ? 0.008 : 0.006, len * 0.56, sideZ)
+    face.castShadow = face.receiveShadow = false
+    face.renderOrder = 2
+    bloodGroup.add(face)
+  }
+  bloodGroup.userData.bloodMat = bloodMat
+  p.add(bloodGroup)
   return p
 }
 
