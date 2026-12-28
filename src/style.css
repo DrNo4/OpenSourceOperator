@@ -962,6 +962,11 @@ kbd {
   stroke: var(--ice);
   stroke-width: 1.7;
 }
+#bodyDiagram rect.frozen {
+  fill: #72f6ff88;
+  stroke: #d2feff;
+  stroke-width: 1.7;
+}
 #bodyDiagram rect.hurt {
   fill: #ff9a38;
 }
@@ -1266,6 +1271,52 @@ kbd {
   bottom: 2.65rem;
   right: var(--pad);
   text-align: right;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+#ammoModeBtn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  padding: 0.2rem 0.56rem;
+  margin-bottom: 0.34rem;
+  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--ammo-accent, var(--orange)) 58%, transparent);
+  background: rgba(12, 18, 28, 0.72);
+  backdrop-filter: blur(6px);
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.1rem;
+  color: rgba(255, 255, 255, 0.54);
+  transition:
+    border-color 0.16s,
+    background 0.16s;
+}
+#ammoModeBtn:hover {
+  background: rgba(18, 28, 42, 0.88);
+  color: rgba(255, 255, 255, 0.86);
+}
+#ammoModeBtn kbd {
+  font-size: 0.66rem;
+  padding: 0.05rem 0.32rem;
+  border-color: color-mix(in srgb, var(--ammo-accent, var(--orange)) 65%, transparent);
+  color: var(--ammo-accent, var(--orange));
+}
+#ammoModeList {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+}
+#ammoModeList span.active {
+  color: var(--ammo-accent, var(--orange));
+  text-shadow: 0 0 10px color-mix(in srgb, var(--ammo-accent, var(--orange)) 55%, transparent);
+}
+#ammoModeList em {
+  font-style: normal;
+  opacity: 0.4;
 }
 #caliberTag {
   font-size: 0.68rem;

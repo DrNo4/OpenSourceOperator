@@ -9033,3 +9033,325 @@ test('realistic clipped bullet impacts, barrier/glass/base decal purging, curved
     resetClean: true,
   })
 })
+
+test('alternate futuristic ammo modes: B toggle, VX-07 Bolter M-RPG, K-50 Cryo-Stasis freeze & smart shatter, and M-90 Singularity Generator', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const dspUrl = '/src/audioDsp.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const dsp: typeof import('../src/audioDsp') = await import(dspUrl)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function setupSingleBot(distance: number) {
+      g.reset()
+      g.bots[0].body.setTranslation(new V(0, 0.99, 14.3 - distance), true)
+      for (let i = 1; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(-22, 0.99, -22 + i), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      run(5)
+    }
+
+    const baseChildren = g.scene.children.length
+    const baseColliders = g.world.colliders.len()
+
+    // 1. Ammo mode switching with [B] + independent mag counts per mode + unsupported weapon safety
+    g.selectWeapon('vx07')
+    const vxStdMag0 = g.ammo
+    const vxStdMode = g.ammoModeId === 'standard'
+    g.key('KeyB')
+    g.release()
+    run(24)
+    const vxBolterMode = g.ammoModeId === 'bolter' && g.ammo === 12
+    // Fire one bolter shot downrange into empty space, then toggle back to standard -> standard still at 30!
+    aim(new V(0, 1.8, -40))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const bolterAirborne = g.bolters.length === 1 && g.ammo === 11
+    g.key('KeyB')
+    g.release()
+    run(24)
+    const vxBackToStdMagPreserved = g.ammoModeId === 'standard' && g.ammo === vxStdMag0
+    g.key('KeyB')
+    g.release()
+    run(24)
+    const vxBolterMagPreserved = g.ammoModeId === 'bolter' && g.ammo === 11
+
+    // Unsupported firearm (P-42) keeps standard mode cleanly when pressing B
+    g.selectWeapon('p42')
+    run(16)
+    g.key('KeyB')
+    g.release()
+    const p42StayedStd = g.ammoModeId === 'standard' && g.ammo === 60
+
+    // 2. VX-07 Bolter M-RPG: shooting a soldier in the ARM severs the arm AND kills them fatally!
+    setupSingleBot(10)
+    g.selectWeapon('vx07')
+    g.key('KeyB')
+    g.release()
+    run(24)
+    // Bot faces player (+Z) at z = 4.3; right arm (armR) sits around x = -0.35, y = 1.25
+    aim(new V(-0.35, 1.25, 4.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(18) // Allow high-speed gyrojet micro-RPG to impact & detonate
+    const bolterLimbKill = !g.bots[0].anatomy.alive
+    const bolterLimbSevered = g.bots[0].anatomy.severed.armR
+    const bolterLimbChestRupture = g.bots[0].anatomy.chestRuptured
+    const bolterLimbCallout = g.hitCallout.includes('BOLTER')
+
+    // Bolter destroys fuel barrel / chews barrier cleanly
+    g.reset()
+    const barrel = g.props.find((p) => p.isBarrel)!
+    barrel.body.setTranslation(new V(0, 0.62, 7.5), true)
+    barrel.body.setLinvel(new V(0, 0, 0), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.selectWeapon('vx07')
+    g.key('KeyB')
+    g.release()
+    run(24)
+    aim(new V(0, 0.62, 7.5))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(20)
+    const bolterDetonatedBarrel = barrel.destroyed && g.barrelExplosions >= 1
+
+    // 3. K-50 Cryo-Stasis: limb hit instant-kills & freezes soldier solid right where they stand (no ragdoll, solid collider!)
+    setupSingleBot(11)
+    g.selectWeapon('k50')
+    run(16)
+    g.key('KeyB')
+    g.release()
+    run(24)
+    const cryoModeActive = g.ammoModeId === 'cryo' && g.ammo === 4
+    // Shoot bot's left leg (non-vital for normal bullets, INSTA-FREEZE for Cryo!)
+    aim(new V(0.16, 0.48, 3.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(10)
+    const cryoFrozeBot =
+      !g.bots[0].anatomy.alive &&
+      g.bots[0].anatomy.frozen &&
+      !g.bots[0].anatomy.frozenShattered &&
+      !g.bots[0].ragdoll &&
+      !!g.bots[0].frozenCollider &&
+      g.bots[0].model.root.visible &&
+      g.bots[0].anatomy.iceHp === 100
+    const frozenPos = g.bots[0].corpsePos.clone()
+    run(30)
+    const cryoStayedLockedInPlace =
+      g.bots[0].corpsePos.distanceTo(frozenPos) < 0.01 && !g.bots[0].ragdoll && g.bots[0].anatomy.frozen
+
+    // Another Cryo hit on already-frozen statue rings harmlessly without shattering it
+    run(30)
+    aim(new V(0, 1.32, 3.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const cryoNoSelfShatter =
+      g.bots[0].anatomy.frozen && !g.bots[0].anatomy.frozenShattered && g.bots[0].anatomy.iceHp === 100
+
+    // Light 5.56mm VX-07 shot chips & cracks the frozen statue without immediately shattering it
+    g.selectWeapon('vx07')
+    run(18)
+    aim(new V(0, 1.32, 3.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const lightHitCrackedIce =
+      g.bots[0].anatomy.frozen &&
+      !g.bots[0].anatomy.frozenShattered &&
+      g.bots[0].anatomy.iceHp < 100 &&
+      g.bots[0].anatomy.iceHp > 0
+
+    // Two more 5.56mm shots deplete iceHp -> shatters the frozen statue cleanly!
+    for (let s = 0; s < 3; s++) {
+      run(10)
+      aim(new V(0, 1.32, 3.3))
+      g.key('Fire')
+      run(1)
+      g.release()
+    }
+    const lightFireShatteredIce =
+      g.bots[0].anatomy.frozenShattered && !g.bots[0].frozenCollider && !g.bots[0].model.root.visible
+
+    // Heavy hit (.50 BMG) shatters a frozen statue in 1 shot, AND detached frozen corpse persists across bot respawn!
+    setupSingleBot(11)
+    g.settings.respawn = true
+    g.settings.respawnTime = 1.0
+    g.settings.corpseDuration = 60
+    g.selectWeapon('k50')
+    run(16)
+    g.key('KeyB')
+    g.release()
+    run(24)
+    aim(new V(0, 1.32, 3.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    // Wait for respawn (1.0s = 60 ticks) -> original frozen statue detaches onto g.corpses while bot revives cleanly!
+    run(75)
+    const frozenDetachedOnRespawn =
+      g.bots[0].anatomy.alive &&
+      !g.bots[0].anatomy.frozen &&
+      g.corpses.length === 1 &&
+      g.corpses[0].anatomy.frozen &&
+      !!g.corpses[0].frozenCollider
+    // Move respawned bot aside and shatter the detached frozen statue with a single .50 BMG shot!
+    g.bots[0].body.setTranslation(new V(-22, 0.99, -22), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.key('KeyB') // K-50 back to .50 BMG standard
+    g.release()
+    run(24)
+    aim(new V(0, 1.32, 3.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const heavyShatteredDetachedStatue = g.corpses.length === 0
+
+    // 4. M-90 Railgun Singularity Generator: pulls props & soldiers inward, crushes bots in core, collapses cleanly!
+    g.settings.respawnTime = 7.5
+    setupSingleBot(12)
+    // Place two soldiers and a crate around z = 2.3 (12m downrange)
+    g.bots[0].body.setTranslation(new V(-2.4, 0.99, 2.3), true)
+    g.bots[1].body.setTranslation(new V(2.4, 0.99, 2.3), true)
+    const crate = g.props.find((p) => !p.isBarrel)!
+    crate.body.setTranslation(new V(3.0, 0.65, 2.3), true)
+    crate.body.setLinvel(new V(0, 0, 0), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    run(4)
+    const crateStartDist = Math.hypot(crate.body.translation().x - 0, crate.body.translation().z - 2.3)
+
+    g.selectWeapon('m90')
+    run(16)
+    g.key('KeyB')
+    g.release()
+    run(24)
+    const singularityModeActive = g.ammoModeId === 'singularity' && g.ammo === 2
+    aim(new V(0, 0.1, 2.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const singularitySpawned = g.singularities.length === 1
+    run(48) // Mid-vortex (~0.8s): crate & bots pulled violently inward!
+    const crateMidDist = Math.hypot(crate.body.translation().x - 0, crate.body.translation().z - 2.3)
+    const singularityPulledProp = crateMidDist < crateStartDist - 0.5
+    run(85) // Complete 1.85s lifespan -> Hawking collapse!
+    const singularityCollapsedClean = g.singularities.length === 0
+    const singularityCrushedSquad = !g.bots[0].anatomy.alive && !g.bots[1].anatomy.alive
+
+    // 5. DSP Audio verification: all new synths produce finite, audible, non-clipping buffers
+    const sr = 24000
+    const checkMono = (arr: Float32Array) => {
+      let peak = 0
+      for (let i = 0; i < arr.length; i++) {
+        if (!Number.isFinite(arr[i])) return false
+        const a = Math.abs(arr[i])
+        if (a > peak) peak = a
+      }
+      return arr.length > 0 && peak > 0.05 && peak <= 1.01
+    }
+    const checkStereo = ([L, R]: readonly [Float32Array, Float32Array]) => checkMono(L) && checkMono(R)
+    const newAudioDspClean =
+      checkMono(dsp.synthAmmoSwitch(sr, 'bolter')) &&
+      checkMono(dsp.synthAmmoSwitch(sr, 'cryo')) &&
+      checkMono(dsp.synthAmmoSwitch(sr, 'singularity')) &&
+      checkStereo(dsp.synthBolterShot(sr, 0)) &&
+      checkStereo(dsp.synthBolterExplode(sr, 0)) &&
+      checkStereo(dsp.synthCryoShot(sr, 0)) &&
+      checkMono(dsp.synthCryoFreeze(sr, 0)) &&
+      checkMono(dsp.synthCryoShatter(sr, true, 0)) &&
+      checkMono(dsp.synthCryoShatter(sr, false, 0)) &&
+      checkStereo(dsp.synthSingularityShot(sr, 0)) &&
+      checkMono(dsp.synthSingularityPulse(sr)) &&
+      checkStereo(dsp.synthSingularityCollapse(sr, 0))
+
+    // 6. Clean reset invariant: zero leaked scene.children, zero leaked Rapier colliders, ammo reset to standard!
+    g.reset()
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const resetClean =
+      g.ammoModeId === 'standard' &&
+      g.bolters.length === 0 &&
+      g.singularities.length === 0 &&
+      g.corpses.length === 0 &&
+      g.scene.children.length === baseChildren + pooledBolts &&
+      g.world.colliders.len() === baseColliders
+
+    return {
+      vxStdMode,
+      vxBolterMode,
+      bolterAirborne,
+      vxBackToStdMagPreserved,
+      vxBolterMagPreserved,
+      p42StayedStd,
+      bolterLimbKill,
+      bolterLimbSevered,
+      bolterLimbChestRupture,
+      bolterLimbCallout,
+      bolterDetonatedBarrel,
+      cryoModeActive,
+      cryoFrozeBot,
+      cryoStayedLockedInPlace,
+      cryoNoSelfShatter,
+      lightHitCrackedIce,
+      lightFireShatteredIce,
+      frozenDetachedOnRespawn,
+      heavyShatteredDetachedStatue,
+      singularityModeActive,
+      singularitySpawned,
+      singularityPulledProp,
+      singularityCollapsedClean,
+      singularityCrushedSquad,
+      newAudioDspClean,
+      resetClean,
+    }
+  })
+
+  expect(results).toEqual({
+    vxStdMode: true,
+    vxBolterMode: true,
+    bolterAirborne: true,
+    vxBackToStdMagPreserved: true,
+    vxBolterMagPreserved: true,
+    p42StayedStd: true,
+    bolterLimbKill: true,
+    bolterLimbSevered: true,
+    bolterLimbChestRupture: true,
+    bolterLimbCallout: true,
+    bolterDetonatedBarrel: true,
+    cryoModeActive: true,
+    cryoFrozeBot: true,
+    cryoStayedLockedInPlace: true,
+    cryoNoSelfShatter: true,
+    lightHitCrackedIce: true,
+    lightFireShatteredIce: true,
+    frozenDetachedOnRespawn: true,
+    heavyShatteredDetachedStatue: true,
+    singularityModeActive: true,
+    singularitySpawned: true,
+    singularityPulledProp: true,
+    singularityCollapsedClean: true,
+    singularityCrushedSquad: true,
+    newAudioDspClean: true,
+    resetClean: true,
+  })
+})

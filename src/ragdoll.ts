@@ -1204,6 +1204,56 @@ export class Ragdoll {
   }
 
   /**
+   * Pull and orbit every bone of a ragdoll into an active Singularity gravitational well!
+   */
+  applyGravityPull(origin: Vec, radius: number, strength: number, dt: number) {
+    if (this.destroyed || dt <= 0) return
+    if (!Number.isFinite(origin.x + origin.y + origin.z) || !(radius > 0) || !Number.isFinite(strength)) {
+      return
+    }
+    const chest = this.bones.get('chest') ?? this.bones.get('pelvis')
+    if (!chest) return
+    const cPos = chest.body.translation()
+    const centerDist = Math.hypot(cPos.x - origin.x, cPos.y - origin.y, cPos.z - origin.z)
+    if (!(centerDist <= radius)) return
+
+    this.wakeForImpact()
+    const dtStep = Math.min(0.05, dt)
+
+    for (const bone of this.bones.values()) {
+      const bt = bone.body.translation()
+      const dx = origin.x - bt.x
+      const dy = origin.y - bt.y
+      const dz = origin.z - bt.z
+      const dist = Math.hypot(dx, dy, dz)
+      if (!Number.isFinite(dist)) continue
+      const inv = dist > 0.08 ? 1 / dist : 0
+      const radialFactor = Math.max(0.22, 1 - (Math.min(dist, radius) / radius) * 0.65)
+      // Gentle tangential swirl around Y + inward pull toward the dark event horizon!
+      const hDist = Math.hypot(dx, dz)
+      const invH = hDist > 0.12 ? 1 / hDist : 0
+      const swirl = dist < 2.4 ? 0.52 : 0.26
+      const pullMag = strength * radialFactor * bone.mass * dtStep
+      const dampenPull = dist < 0.7 ? dist / 0.7 : 1
+      _imp.set(
+        (dx * inv * dampenPull - dz * invH * swirl) * pullMag,
+        (dy * inv * dampenPull + (bt.y < origin.y ? 0.35 : 0.06)) * pullMag,
+        (dz * inv * dampenPull + dx * invH * swirl) * pullMag,
+      )
+      if (Number.isFinite(_imp.x + _imp.y + _imp.z)) {
+        bone.body.applyImpulse(_imp, true)
+      }
+      // Dampen excessive velocity near the event horizon so ragdolls orbit cleanly inside the vortex
+      const lv = bone.body.linvel()
+      const spd = Math.hypot(lv.x, lv.y, lv.z)
+      if (dist < 1.35 && spd > 9.5) {
+        const s = 9.5 / spd
+        bone.body.setLinvel({ x: lv.x * s, y: lv.y * s, z: lv.z * s }, true)
+      }
+    }
+  }
+
+  /**
    * Dynamically sever a limb (or pop the head) directly off a live physics ragdoll!
    */
   detachPart(zone: LimbZone | 'head') {

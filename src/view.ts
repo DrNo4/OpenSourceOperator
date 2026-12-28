@@ -265,6 +265,15 @@ export class View {
   private airLag = 0
   private flashSpin = 0
   private lastFlashOn = false
+  private lastOpticKey = ''
+  private baseFlashScale: Record<'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42', number> = {
+    vx07: 0.52,
+    k50: 0.9,
+    sg12: 0.82,
+    m90: 1.08,
+    x4: 0.78,
+    p42: 0.34,
+  }
 
   constructor(private game: Sandbox) {
     // Balanced PBR three-point + sky-IBL viewmodel rig dynamically synced to the world desert sun direction!
@@ -496,8 +505,10 @@ export class View {
     const changeRaw = Math.max(0, g.switchTime / 0.22)
     // Weighted equip draw curve (ease-out back settle)
     const change = changeRaw * changeRaw
+    const ammoDip = g.ammoSwitchTime > 0 ? Math.sin(Math.min(1, g.ammoSwitchTime / 0.32) * Math.PI) : 0
     const firearm = isFirearmKit(kit)
-    const reloadDur = firearm ? g.currentFirearm().reloadTime : 1.25
+    const curGun = firearm ? g.currentFirearm() : undefined
+    const reloadDur = curGun ? curGun.reloadTime : 1.25
     const reloadProg = g.reload > 0 ? 1 - g.reload / reloadDur : 0
 
     if (o && o.root.visible) {
@@ -586,7 +597,43 @@ export class View {
 
     // Firearm & exotic energy gun hip / ADS / tactical sprint / 3-beat reload / mechanical animations!
     const recoilScale = s.recoil * g.archetype.recoilMult
-    if (firearm) {
+    if (firearm && curGun) {
+      const opticKey = `${curGun.id}:${curGun.modeId}`
+      if (opticKey !== this.lastOpticKey) {
+        this.lastOpticKey = opticKey
+        const dotMesh =
+          wId === 'vx07'
+            ? this.rifle.dot
+            : wId === 'k50'
+              ? this.heavy.dot
+              : wId === 'sg12'
+                ? this.shotgun.dot
+                : wId === 'm90'
+                  ? this.railgun.dot
+                  : wId === 'x4'
+                    ? this.phaser.dot
+                    : this.pistol.dot
+        const mat = dotMesh.material as T.ShaderMaterial
+        if (mat?.uniforms?.uReticleColor && mat?.uniforms?.uTintColor) {
+          mat.uniforms.uReticleColor.value.setHex(curGun.opticColor)
+          mat.uniforms.uTintColor.value.setHex(curGun.opticTint)
+        }
+        const fSprite =
+          wId === 'vx07'
+            ? this.flashCarbine
+            : wId === 'k50'
+              ? this.flashHeavy
+              : wId === 'sg12'
+                ? this.flashShotgun
+                : wId === 'm90'
+                  ? this.flashRail
+                  : wId === 'x4'
+                    ? this.flashPhaser
+                    : this.flashPistol
+        fSprite.material.color.setHex(curGun.flashColor).multiplyScalar(1.75)
+        fSprite.scale.setScalar(this.baseFlashScale[curGun.id] * curGun.flashScale)
+      }
+
       const gun =
         wId === 'vx07'
           ? this.rifle.p
@@ -600,12 +647,12 @@ export class View {
                   ? this.phaser.p
                   : this.pistol.p
 
-      // 3-beat tactical reload choreography: cant -> mag drop -> crisp seat bump -> bolt rack settle
-      let cantRoll = 0
-      let cantPitch = 0
-      let cantYaw = 0
-      let reloadY = 0
-      let reloadZ = 0
+      // 3-beat tactical reload choreography + crisp ammo-mode selector cant!
+      let cantRoll = -0.34 * ammoDip
+      let cantPitch = 0.14 * ammoDip
+      let cantYaw = 0.16 * ammoDip
+      let reloadY = -0.055 * ammoDip
+      let reloadZ = 0.032 * ammoDip
       let magDrop = 0
       if (g.reload > 0) {
         const env = Math.sin(Math.min(1, reloadProg) * Math.PI)
