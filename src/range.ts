@@ -23,6 +23,7 @@ import {
   type Paint,
 } from './art'
 import { DestructibleEnvironment } from './destructibles'
+import type { CarvableBoxSpec } from './destruction'
 import { RANGE_COVER } from './ai'
 import { TacticalNav } from './nav'
 import type { SurfaceType } from './effects'
@@ -126,21 +127,32 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
   const rng = random(541)
   const destructibles = new DestructibleEnvironment(scene, world)
   const colliders: R.Collider[] = []
+  const carvableBoxes: CarvableBoxSpec[] = []
 
-  const solid = (x: number, y: number, z: number, w: number, h: number, d: number, yaw = 0) => {
+  const solid = (
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    yaw = 0,
+    flags?: { isFloor?: boolean; indestructible?: boolean },
+  ) => {
     const col = world.createCollider(
       R.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
         .setTranslation(x, y, z)
         .setRotation(new T.Quaternion().setFromAxisAngle(new V(0, 1, 0), yaw)),
     )
     colliders.push(col)
+    carvableBoxes.push({ collider: col, x, y, z, w, h, d, yaw, ...flags })
     return col
   }
   function wall(c: Paint, x: number, y: number, z: number, w: number, h: number, d: number) {
     solid(x, y, z, w, h, d)
     return box(g, c, x, y, z, w, h, d)
   }
-  solid(0, -0.25, 0, 90, 0.5, 90)
+  solid(0, -0.25, 0, 90, 0.5, 90, 0, { isFloor: true })
   // Visual-only flush slab: the 90x90 ground solid above already supplies the y=0 floor collider.
   box(g, slab, 0, -0.1, 10, 11, 0.2, 18)
   for (const s of [-1, 1]) {
@@ -324,7 +336,7 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
     '#ff9330',
     0xff8c24,
   )
-  solid(dispatchPos.x, 0.75, dispatchPos.z, 0.92, 1.5, 0.72, Math.PI * 0.22)
+  solid(dispatchPos.x, 0.75, dispatchPos.z, 0.92, 1.5, 0.72, Math.PI * 0.22, { indestructible: true })
 
   const surfaceAt = (pos: T.Vector3, normal?: T.Vector3, dynamicBody = false): SurfaceType => {
     if (dynamicBody) return 'metal'
@@ -402,6 +414,7 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
     navBoundsLimit: 20.3,
     flankBoundsLimit: 19.2,
     destructibles,
+    carvableBoxes,
     nav: new TacticalNav(),
     cover: RANGE_COVER,
     crateCoverIds: [6, 7, 8, 9],

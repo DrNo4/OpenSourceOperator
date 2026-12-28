@@ -25,6 +25,7 @@ import {
   type Vec,
 } from './art'
 import { DestructibleEnvironment, type DestructibleLayout, type GlassPaneSpec } from './destructibles'
+import type { CarvableBoxSpec } from './destruction'
 import { TacticalNav, type NavMapConfig, type StaticBox } from './nav'
 import type { CoverObstacle } from './ai'
 import type { SurfaceType } from './effects'
@@ -449,15 +450,26 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   const g = group(root)
   const rng = random(7919)
   const colliders: R.Collider[] = []
+  const carvableBoxes: CarvableBoxSpec[] = []
   const navObstacles: StaticBox[] = []
 
-  const solid = (x: number, y: number, z: number, w: number, h: number, d: number, yaw = 0) => {
+  const solid = (
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    yaw = 0,
+    flags?: { isFloor?: boolean; indestructible?: boolean },
+  ) => {
     const col = world.createCollider(
       R.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
         .setTranslation(x, y, z)
         .setRotation(new T.Quaternion().setFromAxisAngle(new V(0, 1, 0), yaw)),
     )
     colliders.push(col)
+    carvableBoxes.push({ collider: col, x, y, z, w, h, d, yaw, ...flags })
     return col
   }
 
@@ -520,10 +532,10 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   }
 
   // 1. Wide desert ground collider + tactical map boundary fence (at +/-31.8m)
-  solid(0, -0.25, 0, 130, 0.5, 130)
+  solid(0, -0.25, 0, 130, 0.5, 130, 0, { isFloor: true })
   for (const s of [-1, 1]) {
-    solid(0, 2.2, s * 32.0, 64.5, 4.4, 0.5)
-    solid(s * 32.0, 2.2, 0, 0.5, 4.4, 64.5)
+    solid(0, 2.2, s * 32.0, 64.5, 4.4, 0.5, 0, { indestructible: true })
+    solid(s * 32.0, 2.2, 0, 0.5, 4.4, 64.5, 0, { indestructible: true })
     for (let i = -7; i <= 7; i++) {
       const p = i * 4
       box(g, steel, p, 1.25, s * 31.8, 0.1, 2.5, 0.1)
@@ -655,7 +667,9 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     '#66e2ff',
     0x4ee6ff,
   )
-  solid(COMPOUND_RETURN_POS.x, 0.75, COMPOUND_RETURN_POS.z, 0.92, 1.5, 0.72, -Math.PI * 0.72)
+  solid(COMPOUND_RETURN_POS.x, 0.75, COMPOUND_RETURN_POS.z, 0.92, 1.5, 0.72, -Math.PI * 0.72, {
+    indestructible: true,
+  })
 
   // 3. Compound Perimeter Wall (x in [-24, 24], z in [-24, 14], h = 3.2m)
   // South Perimeter with 9m Main Security Gate (x in [-4.5, 4.5]) + 5m SE Armored Evac Gate (x in [16.5, 21.5])
@@ -804,7 +818,9 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
 
   // PRIMARY OBJECTIVE A: Mainframe Uplink Terminal at (-11.5, 0, -4.8)
   const mfGroup = group(root, COMPOUND_MAINFRAME_POS.x, 0, COMPOUND_MAINFRAME_POS.z)
-  solid(COMPOUND_MAINFRAME_POS.x, 1.1, COMPOUND_MAINFRAME_POS.z, 2.25, 2.2, 1.45)
+  solid(COMPOUND_MAINFRAME_POS.x, 1.1, COMPOUND_MAINFRAME_POS.z, 2.25, 2.2, 1.45, 0, {
+    indestructible: true,
+  })
   navObstacles.push({
     x: COMPOUND_MAINFRAME_POS.x,
     z: COMPOUND_MAINFRAME_POS.z,
@@ -819,16 +835,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     box(mfStatic, darkWall, s * 0.84, 1.08, -0.1, 0.56, 2.16, 1.1, 0.03)
     box(mfStatic, steel, s * 0.84, 2.2, -0.1, 0.62, 0.08, 1.16)
     for (let r = 0; r < 6; r++) {
-      box(
-        mfStatic,
-        r % 2 === 0 ? mfLedCyan : mfLedAmber,
-        s * 0.84,
-        0.5 + r * 0.26,
-        0.46,
-        0.36,
-        0.04,
-        0.02,
-      )
+      box(mfStatic, r % 2 === 0 ? mfLedCyan : mfLedAmber, s * 0.84, 0.5 + r * 0.26, 0.46, 0.36, 0.04, 0.02)
     }
   }
   // Center desk & tilted main terminal monitor
@@ -1232,6 +1239,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     navBoundsLimit: 30.8,
     flankBoundsLimit: 29.6,
     destructibles,
+    carvableBoxes,
     nav,
     cover: COMPOUND_COVER,
     crateCoverIds: [4, 5, 6],

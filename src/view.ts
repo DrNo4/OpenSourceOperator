@@ -10,6 +10,7 @@ import {
   pistol,
   lightsaber,
   airstrikeDesignator,
+  handGrenadeRig,
   muzzleFlashSprite,
   spell,
   sword,
@@ -225,6 +226,7 @@ export class View {
   pistol = pistol()
   saber = lightsaber()
   designator = airstrikeDesignator()
+  handGrenade = handGrenadeRig()
   magic = spell()
   katana = sword(true)
   breacher = breacherFist()
@@ -300,6 +302,7 @@ export class View {
       katana: this.katana.clone(true),
       breacher: this.breacher.clone(true),
       airstrike: this.designator.p.clone(true),
+      novastrike: this.designator.p.clone(true),
     }
 
     this.flashCarbine = muzzleFlashSprite(this.rifle.p, 0xffbe42, 0, -0.11, -0.85, 0.52)
@@ -318,6 +321,7 @@ export class View {
       this.pistol.p,
       this.saber.p,
       this.designator.p,
+      this.handGrenade.root,
       this.magic.p,
       this.katana,
       this.breacher,
@@ -366,6 +370,8 @@ export class View {
     this.thirdWeapons.p42.position.set(-0.14, 0.23, 0.56)
     this.thirdWeapons.airstrike.rotation.y = Math.PI
     this.thirdWeapons.airstrike.position.set(-0.08, 0.34, 0.48)
+    this.thirdWeapons.novastrike.rotation.y = Math.PI
+    this.thirdWeapons.novastrike.position.set(-0.08, 0.34, 0.48)
 
     this.accent = parseInt(game.settings.tint.slice(1), 16)
     this.archetypeId = game.archetype.id
@@ -392,6 +398,7 @@ export class View {
       this.thirdWeapons.x4,
       this.thirdWeapons.p42,
       this.thirdWeapons.airstrike,
+      this.thirdWeapons.novastrike,
     )
     op.arms[0].add(this.thirdWeapons.breacher, this.thirdWeapons.katana, this.thirdWeapons.saber)
   }
@@ -468,9 +475,9 @@ export class View {
     const ads = this.aim
     const moveBob = motion * (1 - ads * 0.88)
 
-    // Dynamic FOV: ADS zoom (deeper on K-50, M-90 & LD-9 Valkyrie optics), subtle sprint surge, dash warp & Bullet Time focus cinch
+    // Dynamic FOV: ADS zoom (deeper on K-50, M-90 & LD-9 Valkyrie/Nova optics), subtle sprint surge, dash warp & Bullet Time focus cinch
     const adsZoom =
-      wId === 'airstrike'
+      wId === 'airstrike' || wId === 'novastrike'
         ? 34
         : wId === 'm90'
           ? 32
@@ -529,7 +536,9 @@ export class View {
         l.rotation.x = (i ? 1 : -1) * Math.sin(stride) * motion * (0.57 - cr * 0.2) + (i ? 0.42 : -0.52) * cr
       })
       o.arms[0].rotation.set(-0.59 - swing, 0.32, -0.16 - swing)
-      o.arms[1].rotation.set(-0.72, -0.36, 0.18)
+      const gThrow3p = g.grenadeThrowAnim > 0 ? Math.sin((1 - g.grenadeThrowAnim / 0.36) * Math.PI) : 0
+      const gCook3p = g.grenadePrime ? 0.85 : 0
+      o.arms[1].rotation.set(-0.72 - gCook3p - gThrow3p * 1.15, -0.36 + gThrow3p * 0.42, 0.18)
 
       for (const id of WEAPON_ORDER) this.thirdWeapons[id].visible = !g.held && id === wId
       if (wId === 'saber' || wId === 'katana') {
@@ -561,7 +570,8 @@ export class View {
     this.pistol.p.visible = wId === 'p42'
     this.saber.p.visible = wId === 'saber'
     // Hide handheld SOFLAM housing once raised all the way into full binocular optical HUD!
-    this.designator.p.visible = wId === 'airstrike' && ads < 0.72
+    const isDesignator = wId === 'airstrike' || wId === 'novastrike'
+    this.designator.p.visible = isDesignator && ads < 0.72
     this.breacher.visible = wId === 'breacher'
     this.magic.p.visible = wId === 'arc'
     this.katana.visible = wId === 'katana'
@@ -1001,8 +1011,9 @@ export class View {
       g.fx.updateSaberLight(false)
     }
 
-    // LD-9 Valkyrie Laser Target Designator (raises smoothly to eye for optical rangefinder binocular zoom!)
-    if (wId === 'airstrike') {
+    // LD-9 Valkyrie / LD-9 Nova Laser Target Designator (raises smoothly to eye for optical rangefinder binocular zoom!)
+    if (isDesignator) {
+      const isNovaDes = wId === 'novastrike'
       const sp = this.sprintPose * (1 - ads)
       this.designator.p.position.set(
         T.MathUtils.lerp(0.24 - sp * 0.06, 0.0, ads),
@@ -1017,17 +1028,68 @@ export class View {
       const locked = g.airstrike.preview.mode === 'base'
       const danger = g.airstrike.preview.mode === 'danger'
       const ledHex = g.airstrike.active
-        ? 0xff3422
+        ? isNovaDes
+          ? 0x5cf4ff
+          : 0xff3422
         : g.airstrike.cooldown > 0
           ? 0xffa824
           : danger
             ? 0xff2618
-            : locked
-              ? 0x4effa6
-              : 0xff7830
+            : isNovaDes
+              ? 0x5cf4ff
+              : locked
+                ? 0x4effa6
+                : 0xff7830
       const pulse = 1.4 + 0.9 * Math.sin(g.time * (g.airstrike.active || danger ? 14 : 5))
       this.designator.statusLedMat.color.setHex(ledHex).multiplyScalar(pulse)
-      this.designator.laserEmitGlow.visible = g.airstrike.canCall && !g.held
+      ;(this.designator.laserEmitGlow.material as T.SpriteMaterial).color.setHex(
+        isNovaDes ? 0x5cf4ff : 0xff2818,
+      )
+      this.designator.laserEmitGlow.visible = g.airstrike.canCall && !g.held && !g.grenadePrime
+    }
+
+    // Left-hand Grenade Cooking & Throwing Rig (M-67 Frag, M-99 HE, M-1000 Forever War Nova!)
+    const priming = g.grenadePrime
+    const throwing = g.grenadeThrowAnim > 0
+    this.handGrenade.root.visible = !g.held && (!!priming || throwing)
+    if (this.handGrenade.root.visible) {
+      const gKind = priming ? priming.kind : g.grenadeThrowKind
+      this.handGrenade.frag.visible = gKind === 'frag'
+      this.handGrenade.he.visible = gKind === 'he'
+      this.handGrenade.nova.visible = gKind === 'nova'
+      if (priming) {
+        const lift = Math.min(1, priming.holdTime * 7.5)
+        const urgent = priming.fuse < 0.8
+        const tremor = urgent ? Math.sin(g.time * 52) * 0.008 : 0
+        this.handGrenade.root.position.set(
+          T.MathUtils.lerp(-0.42, -0.22, lift) + tremor,
+          T.MathUtils.lerp(-0.46, -0.15, lift) + Math.sin(g.time * 4.5) * 0.005,
+          T.MathUtils.lerp(-0.28, -0.44, lift),
+        )
+        this.handGrenade.root.rotation.set(0.18 + (1 - lift) * 0.4, 0.25, -0.18)
+        const blink = Math.sin(g.time * (urgent ? 32 : 12)) > 0
+        this.handGrenade.fragLedMat.color
+          .setHex(blink ? 0xff4622 : 0x52100a)
+          .multiplyScalar(blink ? 2.4 : 0.8)
+        this.handGrenade.heLedMat.color.setHex(blink ? 0xff921c : 0x522208).multiplyScalar(blink ? 2.8 : 0.8)
+        this.handGrenade.novaCoreMat.color
+          .setHex(blink ? 0x8efaff : 0x249ab8)
+          .multiplyScalar(blink ? 3.4 : 1.5)
+        this.handGrenade.novaGlow.scale.setScalar(blink ? (urgent ? 0.34 : 0.25) : 0.16)
+      } else {
+        // Crisp overhand whip-release animation!
+        const u = 1 - g.grenadeThrowAnim / 0.36
+        const whip = Math.sin(Math.min(1, u * 1.45) * Math.PI)
+        this.handGrenade.root.position.set(
+          -0.22 + whip * 0.18,
+          -0.15 + whip * 0.14 - u * 0.28,
+          -0.44 - whip * 0.38,
+        )
+        this.handGrenade.root.rotation.set(0.18 - whip * 1.25, 0.25 - whip * 0.35, -0.18 + whip * 0.4)
+        // Hide the grenade mesh once released past peak of throw!
+        this.handGrenade.mount.visible = u < 0.35
+      }
+      if (priming) this.handGrenade.mount.visible = true
     }
 
     // Titan Shock Fist (Juggernaut)

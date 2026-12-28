@@ -12,8 +12,18 @@ import {
   type SectorInstance,
 } from './sector'
 import { MissionController, type MissionBotView } from './mission'
-import { AirstrikeController, type AirstrikeImpactEvent } from './airstrike'
+import { AirstrikeController, type AirstrikeImpactEvent, type AirstrikeOrdnance } from './airstrike'
 import { DestructibleEnvironment, type BarrierStage, type DestructibleHitResult } from './destructibles'
+import { WorldDestructionSystem } from './destruction'
+import {
+  buildGrenadeInventory,
+  formatGrenadeCount,
+  GRENADE_SPECS,
+  grenadeSpec,
+  nextGrenadeKind,
+  type GrenadeKind,
+  type GrenadeSupplyMode,
+} from './grenades'
 import {
   ROLES,
   ROLE_ORDER,
@@ -201,6 +211,9 @@ export const defaults = {
   hints: true,
   tint: '#ff7824',
   quality: 1,
+  grenadeSupply: 'unlimited' as GrenadeSupplyMode,
+  heBlastRadius: 5.5, // meters (configurable High Explosive concussive demolition radius)
+  novaBlastRadius: 4.5, // meters (configurable Forever War Nova exact vaporization sphere radius)
 }
 
 type WeaponBloodProfile = {
@@ -405,6 +418,35 @@ const WEAPON_BLOOD_PROFILES: Record<WeaponImpactKind, WeaponBloodProfile> = {
     wideCone: true,
     postMortemPoolScale: 0.98,
   },
+  he_grenade: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 6.4,
+    lethalWallRange: 8.2,
+    nonVitalWallScale: 1.12,
+    lethalWallScale: 1.68,
+    nonVitalFloorScale: 0.96,
+    corpsePoolScale: 2.28,
+    cranialPoolScale: 1.75,
+    bleedPerHit: 0.82,
+    lethalBleed: 1.65,
+    groundMicros: 11,
+    wideCone: true,
+    postMortemPoolScale: 1.08,
+  },
+  frag_shrapnel: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 3.4,
+    lethalWallRange: 4.6,
+    nonVitalWallScale: 0.62,
+    lethalWallScale: 1.02,
+    nonVitalFloorScale: 0.54,
+    corpsePoolScale: 1.52,
+    cranialPoolScale: 1.18,
+    bleedPerHit: 0.34,
+    lethalBleed: 0.95,
+    groundMicros: 5,
+    postMortemPoolScale: 0.62,
+  },
   x4: {
     corpsePoolMode: 'thermal',
     nonVitalWallRange: 0,
@@ -583,6 +625,17 @@ export type Grenade = {
   maxFuse: number
   beepTimer: number
   owner?: R.RigidBody
+  kind?: GrenadeKind
+  fromPlayer?: boolean
+  blastRadius?: number
+}
+
+export type GrenadePrimeState = {
+  kind: GrenadeKind
+  fuse: number
+  maxFuse: number
+  holdTime: number
+  beepTimer: number
 }
 
 export type Rocket = {
@@ -715,6 +768,7 @@ export class Sandbox {
   fx: Effects
   gore: GoreSystem
   airstrike: AirstrikeController
+  destruction: WorldDestructionSystem
   mode: SectorId = 'sandbox'
   sector!: SectorInstance
   mission = new MissionController()
@@ -726,6 +780,7 @@ export class Sandbox {
   private propModels: [T.Group, T.Group]
   private savedSandboxHostile = defaults.hostile
   private savedSandboxRespawn = defaults.respawn
+  private savedSandboxGrenadeSupply: GrenadeSupplyMode = defaults.grenadeSupply
   private _missionBotViews: MissionBotView[] = []
   private _patrolGoal = new V()
   private _visCheckDir = new V()
@@ -773,8 +828,17 @@ export class Sandbox {
   vitalKills = 0
   dismemberments = 0
   grenadesIntercepted = 0
+  grenadesThrown = 0
+  novaVaporizations = 0
+  heWallsBreached = 0
   rocketsIntercepted = 0
   rocketsDeflected = 0
+  selectedGrenade: GrenadeKind = 'frag'
+  grenadeInventory: Record<GrenadeKind, number> = buildGrenadeInventory(defaults.grenadeSupply)
+  grenadePrime: GrenadePrimeState | null = null
+  grenadeThrowAnim = 0
+  grenadeThrowKind: GrenadeKind = 'frag'
+  grenadeCooldown = 0
   damage = 0
   regen = 0
   clotTimer = 0
@@ -910,6 +974,11 @@ export class Sandbox {
   private _flankCand = new V()
   private _tickPlayerPos = new V()
   private _moveDest = new V()
+  private _arcPoints = Array.from({ length: 32 }, () => new V())
+  private _arcPos = new V()
+  private _arcVel = new V()
+  private _arcDir = new V()
+  private _arcLanding = new V()
   private _ammoScratchA = new V()
   private _ammoScratchB = new V()
   private _ammoScratchC = new V()
@@ -942,13 +1011,30 @@ export class Sandbox {
     this.gore.setPoolPersistence(this.settings.corpseDuration)
     this._lastPoolPersistence = this.settings.corpseDuration
     this.airstrike = new AirstrikeController(scene)
+    this.destruction = new WorldDestructionSystem(scene, this.world)
     this.propModels = [propModel(false), propModel(true)]
     this.controller.enableAutostep(0.285, 0.17, false)
     this.controller.enableSnapToGround(0.24)
+    this.controller.setMaxSlopeClimbAngle(Math.PI * 0.31)
     this.controller.setApplyImpulsesToDynamicBodies(true)
     this.controller.setCharacterMass(15)
     this.mountSector('sandbox', false)
     this.reset()
+  }
+
+  /** Attach an exterior persistent world mesh (desert sand, boulders, pebbles, bushes, shadows) for lazy carve shader swapping. */
+  attachWorldCarvableMesh(mesh: T.Mesh) {
+    this.destruction.attachWorldCarvableMesh(mesh)
+  }
+
+  /** Attach a shared terrain material (e.g. desert sand ground plane) so HE/Nova craters carve cleanly through it. */
+  attachWorldGroundMaterial(mat: T.Material) {
+    this.destruction.attachSharedWorldMaterial(mat)
+  }
+
+  /** Attach custom shadow-carving depth material to exterior shadow-casting world meshes (e.g. boulders). */
+  attachCarveShadowCaster(mesh: T.Mesh) {
+    this.destruction.attachCarveShadowCaster(mesh)
   }
 
   get isMissionMode(): boolean {
@@ -1015,6 +1101,7 @@ export class Sandbox {
       this.clearCorpses()
       for (const b of this.bots.splice(0)) this.removeBot(b)
       this.clearProps()
+      this.destruction.clearBeforeSectorDispose()
       this.sector.dispose()
     }
     this.mode = next
@@ -1026,6 +1113,7 @@ export class Sandbox {
           : range(this.scene, this.world)
     this.sector = built
     this.destructibles = built.destructibles
+    this.destruction.bindSector(built.root, built.carvableBoxes ?? [])
     this.nav = built.nav
     this.animateRange = built.animate
     this.nearbyTerminal = null
@@ -1053,13 +1141,16 @@ export class Sandbox {
     if (this.mode === 'sandbox') {
       this.savedSandboxHostile = this.settings.hostile
       this.savedSandboxRespawn = this.settings.respawn
+      this.savedSandboxGrenadeSupply = this.settings.grenadeSupply
     }
     if (isMissionSector(next)) {
       this.settings.hostile = true
       this.settings.respawn = false
+      this.settings.grenadeSupply = 'tactical'
     } else {
       this.settings.hostile = this.savedSandboxHostile
       this.settings.respawn = this.savedSandboxRespawn
+      this.settings.grenadeSupply = this.savedSandboxGrenadeSupply
     }
     this.mountSector(next, true)
     this.reset()
@@ -1668,6 +1759,9 @@ export class Sandbox {
       this.vitalKills =
       this.dismemberments =
       this.grenadesIntercepted =
+      this.grenadesThrown =
+      this.novaVaporizations =
+      this.heWallsBreached =
       this.rocketsIntercepted =
       this.rocketsDeflected =
       this.saberDeflections =
@@ -1675,10 +1769,15 @@ export class Sandbox {
       this.barrelExplosions =
         0
     this.airstrike.clear()
+    this.destruction.reset()
     this.sector.restoreBase?.()
     this.rebuildDecalIndex()
     this.destructibles.reset()
     this.nav.resetDynamicState()
+    this.grenadeInventory = buildGrenadeInventory(this.settings.grenadeSupply)
+    this.grenadePrime = null
+    this.grenadeThrowAnim = 0
+    this.grenadeCooldown = 0
     this.sector.setAlarmVisual?.(false)
     this.sector.setMainframeState?.('idle', 0)
     this.sector.setExfilActive?.(false)
@@ -1841,6 +1940,8 @@ export class Sandbox {
   release() {
     this.keys.clear()
     this.held = undefined
+    this.grenadePrime = null
+    this.fx.hideGrenadePreview()
     this.smokeClouds.length = 0
     this.lastSmokeTime = -99
     this.aiming = this.guarding = false
@@ -2969,6 +3070,8 @@ export class Sandbox {
     }
     if (code === 'KeyE' || code === 'BulletTime') this.toggleBulletTime()
     if (code === 'KeyB') this.cycleAmmoMode()
+    if (code === 'KeyT') this.cycleGrenade()
+    if (code === 'KeyG') this.startGrenadePrime()
     if (/^Digit[1-9]$/.test(code)) this.selectSlot(+code[5] - 1)
     if (code === 'KeyR') {
       if (
@@ -3140,6 +3243,10 @@ export class Sandbox {
     }
   }
 
+  private voidFloorY(): number {
+    return this.sector.getCraterStyle?.() === 'nova' ? -11.5 : -4
+  }
+
   private move(dt: number, playerPos?: Vec) {
     const cfg = this.settings
     const arch = this.archetype
@@ -3161,13 +3268,13 @@ export class Sandbox {
     this.grace = this.grounded ? 0.095 : this.grace - dt
     if (this.jumpBuffer > 0 && this.grace > 0) {
       this.jumpBuffer = this.grace = 0
-      const targetHeight = this.effectiveJumpHeight()
+      const pNow = playerPos ?? vec(this.player.translation())
+      let targetHeight = this.effectiveJumpHeight()
+      // Guarantee clean escape jump clearance from deep carved Nova craters even if player lowered jumpHeight
+      if (pNow.y < 0.72) targetHeight = Math.max(targetHeight, 2.85)
       // Exact discrete Euler half-step compensation so apex reaches targetHeight cleanly across any gravity or Bullet Time!
       v.y = Math.sqrt(2 * gEff * targetHeight) + 0.5 * gEff * dt
-      this.fx.audio.jump(
-        this.groundSurfaceAt(playerPos ?? vec(this.player.translation())),
-        arch.id === 'juggernaut',
-      )
+      this.fx.audio.jump(this.groundSurfaceAt(pNow), arch.id === 'juggernaut')
     }
     this.jumpBuffer -= dt
     v.y -= gEff * dt
@@ -3203,7 +3310,7 @@ export class Sandbox {
     if (v.y > 0 && actual.y < delta.y * 0.5) v.y = 0
     if (
       !Number.isFinite(dest.x + dest.y + dest.z) ||
-      dest.y < -4 ||
+      dest.y < this.voidFloorY() ||
       Math.max(Math.abs(dest.x), Math.abs(dest.z)) > this.sector.boundsRadius
     ) {
       this.effectsReset()
@@ -4576,6 +4683,8 @@ export class Sandbox {
       case 'arc':
         return 'arc'
       case 'grenade':
+      case 'he_grenade':
+      case 'frag_shrapnel':
       case 'bolter':
         return 'shrapnel'
       default:
@@ -7616,11 +7725,11 @@ export class Sandbox {
       return
     }
 
-    // LD-9 Valkyrie Tactical Air Strike Designator
-    if (weapon === 'airstrike') {
+    // LD-9 Valkyrie Tactical Air Strike / LD-9 Nova Bomb Designator
+    if (weapon === 'airstrike' || weapon === 'novastrike') {
       if (this.fireLatch) return
       this.fireLatch = true
-      this.callAirstrike()
+      this.callAirstrike(undefined, weapon === 'novastrike' ? 'nova' : 'jdam')
       return
     }
 
@@ -8114,6 +8223,247 @@ export class Sandbox {
         )
       }
     }
+  }
+
+  setGrenadeSupply(mode: GrenadeSupplyMode) {
+    this.settings.grenadeSupply = mode
+    if (this.mode === 'sandbox') this.savedSandboxGrenadeSupply = mode
+    this.grenadeInventory = buildGrenadeInventory(mode)
+  }
+
+  remainingGrenades(kind: GrenadeKind = this.selectedGrenade): number {
+    return this.grenadeInventory[kind] ?? 0
+  }
+
+  effectiveGrenadeRadius(kind: GrenadeKind): number {
+    if (kind === 'he') return Math.max(2.0, this.settings.heBlastRadius)
+    if (kind === 'nova') return Math.max(1.5, this.settings.novaBlastRadius)
+    return 5.2
+  }
+
+  selectGrenade(kind: GrenadeKind) {
+    if (this.grenadePrime) return
+    if (this.selectedGrenade === kind) return
+    this.selectedGrenade = kind
+    const spec = grenadeSpec(kind)
+    this.fx.audio.grenadeSelect(kind)
+    const radHint =
+      kind === 'he'
+        ? ` · ${this.effectiveGrenadeRadius('he').toFixed(1)}m BLAST`
+        : kind === 'nova'
+          ? ` · ${this.effectiveGrenadeRadius('nova').toFixed(1)}m SPHERE`
+          : ' · SHRAPNEL'
+    this.say(`ORDNANCE  /  ${spec.code}${radHint} (${formatGrenadeCount(this.remainingGrenades(kind))})`, 1.6)
+  }
+
+  cycleGrenade() {
+    if (this.grenadePrime) return
+    this.selectGrenade(nextGrenadeKind(this.selectedGrenade))
+  }
+
+  startGrenadePrime(): boolean {
+    if (this.grenadePrime || this.grenadeCooldown > 0) return false
+    if (this.held) {
+      this.say('Drop prop [F] before throwing grenade', 1.2)
+      return false
+    }
+    const kind = this.selectedGrenade
+    const count = this.remainingGrenades(kind)
+    if (count <= 0) {
+      const spec = grenadeSpec(kind)
+      this.fx.audio.dryFire('p42')
+      this.say(`NO ${spec.shortName} GRENADES REMAINING`, 1.2)
+      return false
+    }
+    const spec = grenadeSpec(kind)
+    this.grenadePrime = {
+      kind,
+      fuse: spec.fuse,
+      maxFuse: spec.fuse,
+      holdTime: 0,
+      beepTimer: 0.36,
+    }
+    this.aiming = false
+    this.guarding = false
+    this.notice = 0
+    this.fx.audio.grenadePin(this.eye)
+    return true
+  }
+
+  private computePlayerThrowState(kind: GrenadeKind, outOrigin: Vec, outVel: Vec) {
+    const spec = grenadeSpec(kind)
+    const rightX = Math.cos(this.yaw)
+    const rightZ = -Math.sin(this.yaw)
+    const dir = this.aimDirection()
+    outOrigin
+      .copy(this.eye)
+      .addScaledVector(dir, 0.56)
+      .add(new V(-rightX * 0.2, -0.1, -rightZ * 0.2))
+    outVel.copy(dir).multiplyScalar(spec.throwSpeed)
+    outVel.y += spec.throwLoft
+    // Natural momentum inheritance when dashing/running forward
+    outVel.addScaledVector(this.velocity, 0.32)
+  }
+
+  /** Throw the active (or specified) player grenade with remaining fuse. */
+  throwPlayerGrenade(explicitKind?: GrenadeKind, explicitFuse?: number): boolean {
+    const kind = explicitKind ?? this.selectedGrenade
+    const count = this.remainingGrenades(kind)
+    if (count <= 0) return false
+    const spec = grenadeSpec(kind)
+    const visual = this.fx.acquireGrenade(kind)
+    if (!visual) return false
+
+    if (Number.isFinite(count)) {
+      this.grenadeInventory[kind] = Math.max(0, count - 1)
+    }
+
+    const origin = new V()
+    const vel = new V()
+    this.computePlayerThrowState(kind, origin, vel)
+    // Prevent clipping into a wall immediately in front of the player
+    const wallHit = this.rayEnvironment(
+      this.eye,
+      origin.clone().sub(this.eye).normalize(),
+      this.eye.distanceTo(origin) + 0.14,
+    )
+    if (wallHit) {
+      const dirToHand = origin.clone().sub(this.eye).normalize()
+      origin.copy(this.eye).addScaledVector(dirToHand, Math.max(0.18, wallHit.timeOfImpact - 0.14))
+    }
+
+    const fuse = Math.max(0.05, explicitFuse ?? spec.fuse)
+    visual.root.position.copy(origin)
+    this.grenades.push({
+      visual,
+      pos: origin.clone(),
+      previous: origin.clone(),
+      vel,
+      rot: new V(10 + Math.random() * 5, (Math.random() - 0.5) * 8, 7 + Math.random() * 4),
+      fuse,
+      maxFuse: spec.fuse,
+      beepTimer: fuse < 0.8 ? 0.14 : 0.32,
+      owner: this.player,
+      kind,
+      fromPlayer: true,
+      blastRadius: this.effectiveGrenadeRadius(kind),
+    })
+
+    this.grenadesThrown++
+    this.grenadeThrowKind = kind
+    this.grenadeThrowAnim = 0.36
+    this.grenadeCooldown = 0.34
+    this.fx.audio.grenadeRelease(origin)
+    this.fx.grenadeBeep(fuse < 0.72, origin)
+    return true
+  }
+
+  private updateGrenadePrime(worldDt: number) {
+    const prime = this.grenadePrime
+    if (!prime) {
+      this.fx.hideGrenadePreview()
+      return
+    }
+
+    // Released G -> throw immediately with remaining cooked fuse!
+    if (!this.keys.has('KeyG')) {
+      this.grenadePrime = null
+      this.fx.hideGrenadePreview()
+      this.throwPlayerGrenade(prime.kind, prime.fuse)
+      return
+    }
+
+    // Step live cooking fuse (slows down smoothly in Bullet Time!)
+    prime.holdTime += worldDt
+    prime.fuse -= worldDt
+    const urgent = prime.fuse < 0.78
+    prime.beepTimer -= worldDt
+    if (prime.beepTimer <= 0) {
+      prime.beepTimer = urgent ? 0.15 : 0.42
+      this.fx.grenadeBeep(urgent, this.eye)
+    }
+
+    // Overcooked in hand -> detonates right at the player's left hand!
+    if (prime.fuse <= 0) {
+      const kind = prime.kind
+      const count = this.remainingGrenades(kind)
+      if (Number.isFinite(count)) {
+        this.grenadeInventory[kind] = Math.max(0, count - 1)
+      }
+      this.grenadePrime = null
+      this.fx.hideGrenadePreview()
+      this.grenadesThrown++
+      this.grenadeCooldown = 0.4
+      const handOrigin = new V()
+      const dummyVel = new V()
+      this.computePlayerThrowState(kind, handOrigin, dummyVel)
+      this.detonateAtPoint(handOrigin, kind, true, this.effectiveGrenadeRadius(kind), false)
+      return
+    }
+
+    // Simulate exact ballistic preview arc & landing blast ring/sphere while aiming!
+    this.computePlayerThrowState(prime.kind, this._arcPos, this._arcVel)
+    const spec = grenadeSpec(prime.kind)
+    const simDt = 0.065
+    let simTime = 0
+    let count = 0
+    let bounces = 0
+    this._arcPoints[count++].copy(this._arcPos)
+    const maxSteps = 28
+    for (let s = 0; s < maxSteps && count < 32 && simTime < prime.fuse; s++) {
+      const dtStep = Math.min(simDt, prime.fuse - simTime)
+      simTime += dtStep
+      this._arcVel.y -= this.settings.gravity * dtStep
+      const spd = this._arcVel.length()
+      const stepLen = spd * dtStep
+      if (stepLen > 1e-4) {
+        this._arcDir.copy(this._arcVel).divideScalar(spd)
+        const hit = this.rayEnvironment(this._arcPos, this._arcDir, stepLen + 0.08)
+        if (hit) {
+          const n = vec(hit.normal)
+          this._arcPos.addScaledVector(this._arcDir, Math.max(0, hit.timeOfImpact - 0.08))
+          const vn = this._arcVel.dot(n)
+          if (vn < 0) {
+            this._arcVel.addScaledVector(n, -(1 + spec.restitution) * vn)
+            this._arcVel.multiplyScalar(spec.friction)
+          }
+          bounces++
+        } else {
+          this._arcPos.addScaledVector(this._arcVel, dtStep)
+        }
+      }
+      if (this._arcPos.y < -9.5) {
+        this._arcPos.y = -9.5
+        if (this._arcVel.y < -1.1) {
+          this._arcVel.y = -this._arcVel.y * spec.restitution
+        } else {
+          this._arcVel.y = 0
+        }
+        this._arcVel.x *= spec.friction
+        this._arcVel.z *= spec.friction
+        bounces++
+      }
+      this._arcPoints[count++].copy(this._arcPos)
+      if (bounces >= 2 && this._arcVel.lengthSq() < 0.45) break
+    }
+    this._arcLanding.copy(this._arcPos)
+    const rad = this.effectiveGrenadeRadius(prime.kind)
+    const playerDist = this._arcLanding.distanceTo(this.eye)
+    const dangerClose =
+      prime.kind === 'nova'
+        ? playerDist <= rad + 0.5
+        : prime.kind === 'he'
+          ? playerDist <= rad * 1.15
+          : playerDist <= 4.5
+    this.fx.updateGrenadePreview(
+      this._arcPoints.slice(0, count),
+      this._arcLanding,
+      rad,
+      prime.kind,
+      dangerClose,
+      Math.max(0, prime.fuse / prime.maxFuse),
+      this.time,
+    )
   }
 
   private spawnBolter(muzzle: Vec, dir: Vec) {
@@ -8840,7 +9190,7 @@ export class Sandbox {
   }
 
   private spawnGrenade(b: Bot, targetPos: Vec) {
-    const visual = this.fx.acquireGrenade()
+    const visual = this.fx.acquireGrenade('frag')
     if (!visual) return
     b.model.root.updateMatrixWorld(true)
     const origin = new V()
@@ -8871,6 +9221,9 @@ export class Sandbox {
       maxFuse: 2.15,
       beepTimer: 0.25,
       owner: b.body,
+      kind: 'frag',
+      fromPlayer: false,
+      blastRadius: 5.2,
     })
     b.shootKick = 0.8
     this.squad.lastGrenadeTime = this.worldTime
@@ -8885,116 +9238,580 @@ export class Sandbox {
     this.fx.releaseGrenade(gr.visual)
 
     const blastPos = gr.pos.clone()
-    this.fx.burst(blastPos, 0xff7a22, 46, 13)
-    this.fx.burst(blastPos, 0xffe488, 22, 8)
+    const kind: GrenadeKind = gr.kind ?? 'frag'
+    const radius = gr.blastRadius ?? this.effectiveGrenadeRadius(kind)
+    this.detonateAtPoint(blastPos, kind, !!gr.fromPlayer, radius, intercepted, gr.owner)
+  }
+
+  private detonateAtPoint(
+    blastPos: Vec,
+    kind: GrenadeKind,
+    fromPlayer: boolean,
+    radius: number,
+    intercepted: boolean,
+    owner?: R.RigidBody,
+  ) {
+    if (kind === 'nova') {
+      this.triggerNovaVaporization(blastPos, radius, {
+        mega: false,
+        fromPlayer,
+        fromAirstrike: false,
+        craterBase: false,
+      })
+    } else if (kind === 'he') {
+      this.detonateHeGrenade(blastPos, radius, intercepted)
+    } else {
+      this.detonateFragGrenade(blastPos, fromPlayer, intercepted, owner)
+    }
+    this.notifyMissionVipOfBlast(blastPos, Math.max(10.5, radius + 4.5))
+  }
+
+  private notifyMissionVipOfBlast(blastPos: Vec, triggerRadius: number) {
+    if (!this.isMissionMode || this.mission.hvtEliminated || this.mission.failed) return
+    const hvt = this.getHvtBot()
+    if (hvt && vec(hvt.body.translation()).distanceTo(blastPos) < triggerRadius) {
+      const views = this.buildMissionBotViews()
+      if (this.mission.triggerVipBreakout('grenade', views, this.sector, blastPos)) {
+        this.deployBreakoutSmoke()
+        this.fx.audio.uiCue('vipBreakout')
+        this.fx.radioChirp('flank')
+        const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+        this.say(`BLAST NEAR SUITE  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+      }
+    }
+  }
+
+  /**
+   * M-67 Fragment Grenade:
+   * Fires 44 real 3D ballistic shrapnel rays blocked by walls/cover and evaluated against soldiers'
+   * true anatomical hitboxes — does NOT auto-kill enemies unless a fragment actually connects with
+   * their head or heart core (armored plates/helmets & cover can deflect or block shrapnel!).
+   */
+  private detonateFragGrenade(blastPos: Vec, fromPlayer: boolean, intercepted: boolean, owner?: R.RigidBody) {
+    this.fx.burst(blastPos, 0xff7a22, 42, 12.5)
+    this.fx.burst(blastPos, 0xffe488, 20, 8)
     this.fx.grenadeExplode(blastPos)
-    this.emitMissionNoise(blastPos, 36, true)
+    this.emitMissionNoise(blastPos, 34, true)
 
     const playerDist = blastPos.distanceTo(this.eye)
-    if (playerDist < 14) {
-      const closeness = 1 - playerDist / 14
-      this.blastFlash = Math.max(this.blastFlash, closeness * 0.92)
-      this.triggerJuice(intercepted ? 0.036 : 0, Math.max(0.25, closeness * 0.95))
+    if (playerDist < 12) {
+      const closeness = 1 - playerDist / 12
+      this.blastFlash = Math.max(this.blastFlash, closeness * 0.72)
+      this.triggerJuice(intercepted ? 0.036 : 0, Math.max(0.18, closeness * 0.78))
     }
-    if (playerDist < 5.5 && !this.settings.god) {
+
+    // Enemy-thrown frag preserves close-range overpressure splash on player (cover-aware via fragments + close blast)
+    if (!fromPlayer && playerDist < 5.5 && !this.settings.god) {
       const falloff = 1 - playerDist / 5.5
       this.hurtPlayer(Math.round((20 + falloff * 48) * this.settings.enemyDamage), blastPos, true)
     }
 
-    // Blast destructible concrete barriers, observation glass & light fixtures!
-    const dBlastHits = this.destructibles.applyBlast(blastPos, 5.8, 'grenade')
+    // Light environment wear: shatter nearby glass, lightly chip barriers, nudge close props
+    const dBlastHits = this.destructibles.applyBlast(
+      blastPos,
+      fromPlayer ? 3.8 : 5.4,
+      fromPlayer ? 'frag_shrapnel' : 'grenade',
+    )
     this.handleBlastDestructibles(dBlastHits, blastPos, false)
 
-    // Blast props, ragdolls, and nearby enemy soldiers!
     for (const p of this.props) {
       if (p.destroyed) continue
       const pPos = vec(p.body.translation())
       const d = pPos.clone().sub(blastPos)
       const dist = d.length()
-      if (dist > 6.5 || dist < 1e-4) continue
-      const falloff = 1 - dist / 6.5
+      if (dist > 4.8 || dist < 1e-4) continue
+      const falloff = 1 - dist / 4.8
       const dirToProp = d.clone().divideScalar(dist)
-      if (dist < 4.2) {
-        // Scorch & structurally damage/detonate blast-facing barrels & crates!
+      if (dist < (fromPlayer ? 2.4 : 4.0)) {
         const hitPt = pPos.clone().addScaledVector(dirToProp, -(p.isBarrel ? 0.37 : 0.6))
         this.applyEnvironmentImpact(
           hitPt,
           dirToProp.clone().negate(),
           dirToProp,
           p.body.collider(0),
-          'grenade',
+          fromPlayer ? 'frag_shrapnel' : 'grenade',
           { power: falloff, playAudio: false, reducedParticles: true },
         )
         if (p.destroyed) continue
       }
       d.divideScalar(dist)
-      d.y += 0.45
-      p.body.applyImpulse(d.normalize().multiplyScalar(14 * falloff * p.body.mass()), true)
+      d.y += 0.35
+      p.body.applyImpulse(d.normalize().multiplyScalar((fromPlayer ? 8 : 13) * falloff * p.body.mass()), true)
     }
+
     for (const c of this.corpses) {
-      c.ragdoll?.applyBlastImpulse(blastPos, 6.8, 13)
+      c.ragdoll?.applyBlastImpulse(blastPos, 5.2, 8)
     }
     this.blastFrozenStatues(blastPos, 4.6, 'grenade', intercepted)
+
+    // Sync poses of all nearby alive bots before running 3D ballistic fragment raycasts!
+    const spec = GRENADE_SPECS.frag
+    const fragCount = spec.fragmentCount ?? 44
+    const fragRange = spec.fragmentRange ?? 12.0
+    const fragOrigin = new V(blastPos.x, Math.max(0.22, blastPos.y + 0.14), blastPos.z)
+    const candidateBots: Bot[] = []
     for (const b of this.bots) {
       if (b.ai.extracted) continue
       if (!b.anatomy.alive) {
-        b.ragdoll?.applyBlastImpulse(blastPos, 6.8, 13)
+        b.ragdoll?.applyBlastImpulse(blastPos, 5.4, 9)
         continue
       }
       const bPos = vec(b.body.translation())
-      const d = bPos.clone().sub(blastPos)
-      const dist = d.length()
-      if (dist > 5.0) continue
-      const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
-      if (intercepted || b.body !== gr.owner) {
+      const dist = bPos.distanceTo(fragOrigin)
+      if (dist <= fragRange + 1.0) {
         this.syncBotPose(b, bPos, true)
-        const epicenter = dist < (intercepted ? 2.4 : 1.7)
-        const lethal = dist < (intercepted ? 3.2 : 2.2)
-        const innerBlast = dist < (intercepted ? 3.5 : 2.7)
-        const intactLimbs: LimbZone[] = (['armR', 'armL', 'legR', 'legL'] as LimbZone[]).filter(
-          (z) => !b.anatomy.severed[z],
+        candidateBots.push(b)
+      }
+      // Subtle close-range concussive stagger (<2.2m) WITHOUT killing — fragments do the killing!
+      if (dist < 2.2 && (fromPlayer || intercepted || b.body !== owner)) {
+        const pushDir = bPos.clone().sub(blastPos)
+        if (pushDir.lengthSq() > 1e-4) pushDir.normalize()
+        else pushDir.set(0, 0, 1)
+        b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.45 * (1 - dist / 2.2))
+        b.anatomy.staggerDir.copy(pushDir)
+      }
+    }
+
+    // Fire 44 physical Fibonacci-sphere ballistic shrapnel rays with deterministic-seeded angular twist!
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5))
+    const yawTwist = (blastPos.x * 13.7 + blastPos.z * 7.3 + this.worldTime * 5.1) % (Math.PI * 2)
+    let playerFragDamage = 0
+    let envSparks = 0
+
+    for (let i = 0; i < fragCount; i++) {
+      // Bias slightly upward (-0.22 .. +0.86) so fragments fan out across chest/head heights instead of burying in floor
+      const u = (i + 0.5) / fragCount
+      const sy = -0.22 + u * 1.08
+      const rHoriz = Math.sqrt(Math.max(0.01, 1 - sy * sy))
+      const theta = i * goldenAngle + yawTwist
+      const dir = new V(Math.cos(theta) * rHoriz, sy, Math.sin(theta) * rHoriz).normalize()
+
+      const envHit = this.rayEnvironment(fragOrigin, dir, fragRange)
+      const envDist = envHit ? envHit.timeOfImpact : fragRange
+
+      // Check player self-shrapnel hit (blocked by cover!)
+      if (fromPlayer && !this.settings.god && playerDist < envDist && playerDist > 0.2) {
+        const toPlayer = this.eye.clone().sub(fragOrigin)
+        const proj = toPlayer.dot(dir)
+        if (proj > 0 && proj < envDist) {
+          const perpSq = toPlayer.lengthSq() - proj * proj
+          if (perpSq < 0.42 * 0.42) playerFragDamage += 14
+        }
+      }
+
+      // Check closest anatomical hit on any living soldier BEFORE wall/cover distance!
+      let bestBot: Bot | undefined
+      let bestHit: ReturnType<typeof raycastAnatomy> | undefined
+      let bestDist = envDist
+      for (const b of candidateBots) {
+        if (!b.anatomy.alive) continue
+        if (!fromPlayer && !intercepted && b.body === owner) continue
+        // Fast bounding-sphere reject around bot torso
+        const bPos = vec(b.body.translation())
+        const toB = bPos.clone().sub(fragOrigin)
+        const proj = toB.dot(dir)
+        if (proj < -0.5 || proj > bestDist + 0.6) continue
+        const perpSq = toB.lengthSq() - proj * proj
+        if (perpSq > 1.25 * 1.25) continue
+        const hit = raycastAnatomy(fragOrigin, dir, bestDist, b.model, b.anatomy, 0, 0, false, true)
+        if (hit && hit.distance < bestDist) {
+          bestDist = hit.distance
+          bestBot = b
+          bestHit = hit
+        }
+      }
+
+      if (bestBot && bestHit) {
+        const endPt = bestHit.point
+        this.fx.line(fragOrigin, endPt, 0xffaa42, 0.009, 0.14)
+        this.applyAnatomicalHit(bestBot, bestHit.zone, endPt, dir, bestHit.normal, bestHit.localPoint, {
+          limbDamage: 30,
+          limbDismember: 'none',
+          headTrauma: 'intact',
+          chestRupture: false,
+          armorPen: 0.65,
+          helmetDamage: 24,
+          torsoDamage: 18,
+          stagger: 0.34,
+          impulse: Math.max(1.2, (1 - bestDist / fragRange) * 4.5),
+          gorePower: 0.85,
+          gibScale: 0.12,
+          exitSplatter: false,
+          impactStyle: 'ballistic',
+          hitPartObj: bestHit.partObj,
+          hitSubPart: bestHit.subPart,
+          blastOrigin: blastPos,
+          weaponKind: 'frag_shrapnel',
+        })
+      } else if (envHit) {
+        const endPt = fragOrigin.clone().addScaledVector(dir, envDist)
+        if (i % 2 === 0) this.fx.line(fragOrigin, endPt, 0xff8c36, 0.008, 0.11)
+        if (envSparks < 12) {
+          envSparks++
+          const n = vec(envHit.normal)
+          this.applyEnvironmentImpact(endPt, n, dir, envHit.collider, 'frag_shrapnel', {
+            power: Math.max(0.25, 1 - envDist / fragRange),
+            playAudio: false,
+            reducedParticles: true,
+          })
+        }
+      } else if (i % 3 === 0) {
+        this.fx.line(
+          fragOrigin,
+          fragOrigin.clone().addScaledVector(dir, fragRange * 0.72),
+          0xff8c36,
+          0.007,
+          0.09,
         )
-        const zone: HitZone = lethal
-          ? 'vitals'
-          : intactLimbs.length
-            ? intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
-            : 'torso'
-        this.applyAnatomicalHit(b, zone, bPos, unit, unit.clone().negate(), new V(0, 0.2, 0.14), {
-          limbDamage: epicenter ? 140 : innerBlast ? (intercepted ? 115 : 65) : 35,
-          limbDismember: epicenter
-            ? 'instant'
-            : innerBlast
-              ? intercepted
-                ? 'instant'
-                : 'sustained'
-              : 'none',
-          headTrauma: epicenter ? 'pop' : 'intact',
-          chestRupture: epicenter,
-          armorPen: epicenter ? 1.6 : lethal ? 1.35 : 0.8,
-          helmetDamage: epicenter ? 120 : lethal ? 65 : 26,
-          torsoDamage: epicenter ? 100 : lethal ? 55 : 25,
+      }
+    }
+
+    if (playerFragDamage > 0 && !this.settings.god) {
+      this.hurtPlayer(Math.min(72, playerFragDamage), blastPos, true)
+    }
+
+    // Legacy mid-air intercept heroism: shooting an enemy grenade right beside its thrower rewards with close blast kill!
+    if (intercepted && !fromPlayer) {
+      for (const b of candidateBots) {
+        if (!b.anatomy.alive) continue
+        const bPos = vec(b.body.translation())
+        const dist = bPos.distanceTo(blastPos)
+        if (dist > 3.2) continue
+        const unit = bPos.clone().sub(blastPos).normalize()
+        this.applyAnatomicalHit(b, 'vitals', bPos, unit, unit.clone().negate(), new V(0, 0.2, 0.14), {
+          limbDamage: 120,
+          limbDismember: 'instant',
+          headTrauma: 'pop',
+          chestRupture: dist < 2.2,
+          armorPen: 1.5,
+          helmetDamage: 100,
+          torsoDamage: 80,
           stagger: 0.75,
-          impulse: (1 - dist / 5.5) * 11,
-          gorePower: epicenter ? 1.75 : lethal ? 1.2 : 0.9,
-          gibScale: epicenter ? 1.15 : innerBlast ? 0.55 : 0.22,
-          exitSplatter: epicenter,
+          impulse: 11,
+          gorePower: 1.6,
+          gibScale: 0.9,
+          exitSplatter: true,
           impactStyle: 'blast',
           blastOrigin: blastPos,
           weaponKind: 'grenade',
         })
       }
     }
-    if (this.isMissionMode && !this.mission.hvtEliminated && !this.mission.failed) {
-      const hvt = this.getHvtBot()
-      if (hvt && vec(hvt.body.translation()).distanceTo(blastPos) < 10.5) {
-        const views = this.buildMissionBotViews()
-        if (this.mission.triggerVipBreakout('grenade', views, this.sector, blastPos)) {
-          this.deployBreakoutSmoke()
-          this.fx.audio.uiCue('vipBreakout')
-          this.fx.radioChirp('flank')
-          const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
-          this.say(`BLAST NEAR SUITE  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+  }
+
+  /**
+   * M-99 High Explosive Grenade (configurable blast radius):
+   * Catastrophic concussive shockwave that physically breaches static walls & shipping containers,
+   * craters the ground, demolishes barriers/glass/crates, chain-detonates fuel barrels,
+   * and violently obliterates soldiers & ragdolls inside the blast wave!
+   */
+  private detonateHeGrenade(blastPos: Vec, radius: number, intercepted: boolean) {
+    this.fx.heGrenadeExplode(blastPos, radius)
+    this.emitMissionNoise(blastPos, Math.max(44, radius * 7), true)
+
+    // 1. Real 3D Environment Demolition: carve jagged breaches into walls/containers & blast crater into ground!
+    const carveRes = this.destruction.applyCarve(blastPos, radius, 'he')
+    this.heWallsBreached += carveRes.wallsBreached
+    if (carveRes.wallsBreached > 0) {
+      this.nav.carveBlastOpening(blastPos, radius * 0.95)
+      this.fx.audio.concreteCrumble(true, blastPos)
+    }
+    this.fx.clearDecalsInSphere(blastPos, radius * 0.92)
+    this.gore.clearInSphere(blastPos, radius * 0.65)
+
+    // 2. Demolish destructible Jersey barriers, shatter wide glass, and pop light fixtures!
+    const dBlastHits = this.destructibles.applyBlast(blastPos, radius * 1.15, 'he_grenade')
+    this.handleBlastDestructibles(dBlastHits, blastPos, true)
+
+    // 3. Obliterate crates & instantaneously chain-detonate pressurized fuel barrels!
+    for (const p of this.props) {
+      if (p.destroyed) continue
+      const pPos = vec(p.body.translation())
+      const d = pPos.clone().sub(blastPos)
+      const dist = d.length()
+      if (dist > radius * 1.45) continue
+      const dirToProp = dist > 1e-4 ? d.clone().divideScalar(dist) : new V(0, 1, 0)
+      if (dist <= radius * 1.05) {
+        if (p.isBarrel) {
+          this.explodeBarrel(p)
+        } else {
+          p.destroyed = true
+          p.hp = 0
+          p.stage = 3
+          this.syncPropStageVisuals(p)
+          this.fx.crateDestroyVfx(pPos, dirToProp, 'thermal')
         }
+      } else {
+        const falloff = 1 - (dist - radius) / Math.max(0.5, radius * 0.45)
+        dirToProp.y += 0.55
+        p.body.applyImpulse(dirToProp.normalize().multiplyScalar(22 * falloff * p.body.mass()), true)
+      }
+    }
+
+    // 4. Camera concussion shake, visor dust, flash & danger-close player blast damage
+    const playerDist = blastPos.distanceTo(this.eye)
+    const feelDist = Math.max(20, radius * 3.6)
+    if (playerDist < feelDist) {
+      const closeness = 1 - playerDist / feelDist
+      this.blastFlash = Math.max(this.blastFlash, closeness * 1.0)
+      this.lensDust = Math.min(1, Math.max(this.lensDust, closeness * 0.85))
+      this.triggerJuice(intercepted ? 0.042 : 0.024, Math.min(1.0, Math.max(0.35, closeness * 1.15)))
+    }
+    if (playerDist <= radius * 1.12 && !this.settings.god) {
+      const falloff = 1 - playerDist / (radius * 1.12)
+      this.hurtPlayer(Math.round(35 + falloff * 115), blastPos, true)
+    }
+
+    // 5. Violently launch corpses, shatter cryo statues & devastate every living soldier caught in the concussive wave!
+    this.blastFrozenStatues(blastPos, radius * 1.2, 'he_grenade', true)
+    for (const c of this.corpses) {
+      c.ragdoll?.applyBlastImpulse(blastPos, radius * 1.45, 24)
+    }
+    for (const b of this.bots) {
+      if (b.ai.extracted) continue
+      if (!b.anatomy.alive) {
+        b.ragdoll?.applyBlastImpulse(blastPos, radius * 1.45, 24)
+        continue
+      }
+      const bPos = vec(b.body.translation())
+      const d = bPos.clone().sub(blastPos)
+      const dist = d.length()
+      if (dist > radius * 1.2) continue
+      const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
+      this.syncBotPose(b, bPos, true)
+      const coreHit = dist <= radius * 0.88
+      const falloff = Math.max(0.2, 1 - dist / (radius * 1.2))
+      this.applyAnatomicalHit(b, 'vitals', bPos, unit, unit.clone().negate(), new V(0, 0.2, 0.14), {
+        limbDamage: coreHit ? 220 : 120,
+        limbDismember: coreHit ? 'instant' : 'sustained',
+        headTrauma: coreHit ? 'pop' : 'intact',
+        chestRupture: coreHit,
+        armorPen: coreHit ? 2.8 : 1.75,
+        helmetDamage: coreHit ? 220 : 110,
+        torsoDamage: coreHit ? 140 : 75,
+        stagger: 1.0,
+        impulse: Math.max(9, falloff * 24),
+        gorePower: coreHit ? 2.1 : 1.5,
+        gibScale: coreHit ? 1.45 : 0.8,
+        exitSplatter: coreHit,
+        impactStyle: 'blast',
+        blastOrigin: blastPos,
+        weaponKind: 'he_grenade',
+      })
+    }
+  }
+
+  /**
+   * Forever War Nova Vaporization Engine (shared by BOTH M-1000 Nova Grenade AND LD-9 Nova Bomb Airstrike!):
+   * Burns an exact sphere of radius `radius`: literally NOTHING inside `dist <= radius` exists afterward
+   * (walls, floors, barriers, glass, props, corpses, gore, living soldiers, rockets — completely vaporized!).
+   * Entities strictly outside `dist > radius` suffer ZERO vaporization damage!
+   */
+  triggerNovaVaporization(
+    center: Vec,
+    radius: number,
+    opts: { mega: boolean; fromPlayer: boolean; fromAirstrike: boolean; craterBase?: boolean },
+  ) {
+    const R = Math.max(1.5, radius)
+    this.fx.novaExplode(center, R, opts.mega)
+    this.emitMissionNoise(center, opts.mega ? 68 : Math.max(40, R * 7), true)
+
+    // 1. Exact mathematical spherical carving of static walls, bunkers, containers & ground floor
+    //    (skipped when craterBase replaces the entire Ironspire compound with its sculpted crater ruins!)
+    if (!opts.craterBase) {
+      const carveRes = this.destruction.applyCarve(center, R, 'nova')
+      if (carveRes.wallsBreached > 0) {
+        this.nav.carveBlastOpening(center, R)
+      }
+    }
+
+    // 2. Completely erase all destructible barriers (no rubble stubs!), glass panes (+ frames!), and fixtures!
+    const dv = this.destructibles.vaporizeSphere(center, R)
+    for (const h of dv.vaporizedHandles) {
+      this.fx.clearDecalsForOwner(h)
+    }
+    this.fx.clearDecalsInSphere(center, R + 0.15)
+    this.gore.clearInSphere(center, R + 0.15)
+
+    // 3. Completely vaporize dynamic props inside the exact sphere (NO messy secondary barrel explosions!)
+    for (const prop of this.props) {
+      if (prop.destroyed) continue
+      const pPos = vec(prop.body.translation())
+      const pad = prop.isBarrel ? 0.36 : 0.56
+      if (pPos.distanceTo(center) > R + pad) continue
+      if (this.held === prop) this.held = undefined
+      prop.destroyed = true
+      prop.hp = 0
+      prop.stage = 3
+      prop.ignitedFuse = 0
+      prop.leaks.length = 0
+      this.syncPropStageVisuals(prop)
+      this.fx.vaporizeMotes(pPos, 8)
+    }
+
+    // 4. Vaporize any other in-flight grenades, rockets, bolter rounds, or singularities inside the sphere!
+    for (let i = this.grenades.length - 1; i >= 0; i--) {
+      const other = this.grenades[i]
+      if (other.pos.distanceTo(center) <= R) {
+        this.fx.releaseGrenade(other.visual)
+        this.grenades.splice(i, 1)
+      }
+    }
+    for (let i = this.rockets.length - 1; i >= 0; i--) {
+      const rk = this.rockets[i]
+      if (rk.pos.distanceTo(center) <= R) {
+        this.fx.releaseRocket(rk.visual)
+        this.rockets.splice(i, 1)
+      }
+    }
+    for (let i = this.bolters.length - 1; i >= 0; i--) {
+      const bl = this.bolters[i]
+      if (bl.pos.distanceTo(center) <= R) {
+        this.fx.releaseBolter(bl.visual)
+        this.bolters.splice(i, 1)
+      }
+    }
+    for (let i = this.singularities.length - 1; i >= 0; i--) {
+      const well = this.singularities[i]
+      if (well.pos.distanceTo(center) <= R) {
+        this.fx.releaseSingularity(well.visual)
+        this.singularities.splice(i, 1)
+      }
+    }
+
+    // 5. Vaporize detached corpses & frozen statues completely out of existence inside `dist <= R`!
+    for (let i = this.corpses.length - 1; i >= 0; i--) {
+      const c = this.corpses[i]
+      if (c.corpsePos.distanceTo(center) <= R + 0.35) {
+        this.fx.vaporizeMotes(c.corpsePos, 10)
+        this.destroyFrozenCollider(c)
+        c.ragdoll?.destroy()
+        c.ragdoll = undefined
+        this.gore.clearWoundsFor(c.model.root)
+        this.scene.remove(c.model.root, c.shade)
+        disposeSoldier(c.model)
+        c.shade.geometry.dispose()
+        this.corpses.splice(i, 1)
+      }
+    }
+
+    // 6. Vaporize living soldiers AND dead bot ragdolls strictly inside the exact sphere
+    //    (run BEFORE executeBaseCratering so Nova Bomb vaporizes garrison + HVT cleanly with zero corpses!)
+    let vaporizedLivingCount = 0
+    for (const b of this.bots) {
+      if (b.ai.extracted) continue
+      if (!b.anatomy.alive) {
+        if (!b.corpseCleared && b.corpsePos.distanceTo(center) <= R + 0.35) {
+          this.fx.vaporizeMotes(b.corpsePos, 10)
+          this.expireDeadBotCorpse(b)
+        }
+        continue
+      }
+      const bPos = vec(b.body.translation())
+      // Exact shortest distance from Nova center to the soldier's vertical body segment (feet..head)
+      const feetY = Math.max(0, bPos.y - 0.92)
+      const headY = bPos.y + 0.72
+      const clampedY = Math.max(feetY, Math.min(headY, center.y))
+      const bodyDist = Math.hypot(bPos.x - center.x, clampedY - center.y, bPos.z - center.z)
+      if (bodyDist <= R) {
+        this.vaporizeBot(b, bPos, opts.fromAirstrike)
+        vaporizedLivingCount++
+      }
+    }
+
+    // 7. Optional Ironspire base cratering swap (after garrison vaporization so no bloody ragdolls are left!)
+    if (opts.craterBase && !this.sector.isBaseCratered?.()) {
+      this.executeBaseCratering('nova')
+    }
+
+    if (vaporizedLivingCount > 0) {
+      this.hit = 0.28
+      this.hitKind = 'critical'
+      this.lethal = true
+      this.hitCallout = vaporizedLivingCount > 1 ? `VAPORIZED ×${vaporizedLivingCount}` : 'VAPORIZED'
+      this.hitCalloutTimer = 1.25
+    }
+
+    // 8. Retina glare flash + exact-boundary player vaporization check!
+    const playerPos = vec(this.player.translation())
+    const pFeetY = Math.max(0, playerPos.y - this.capsuleHalfH - CAPSULE_RADIUS)
+    const pHeadY = this.eye.y + 0.14
+    const pClampedY = Math.max(pFeetY, Math.min(pHeadY, center.y))
+    const playerCapsuleDist = Math.hypot(playerPos.x - center.x, pClampedY - center.y, playerPos.z - center.z)
+
+    const glareDist = opts.mega ? Math.max(75, R * 4.5) : Math.max(18, R * 3.8)
+    if (playerCapsuleDist < glareDist) {
+      const closeness = 1 - playerCapsuleDist / glareDist
+      this.blastFlash = Math.max(this.blastFlash, Math.min(1.0, (opts.mega ? 1.0 : 0.82) * closeness + 0.15))
+      this.triggerJuice(opts.mega ? 0.036 : 0.02, Math.min(0.85, closeness * (opts.mega ? 0.85 : 0.55)))
+    }
+    if (playerCapsuleDist <= R && !this.settings.god) {
+      // Standing inside the Nova sphere vaporizes the player too; standing outside R takes ZERO damage!
+      this.hurtPlayer(250, center, true)
+    }
+  }
+
+  /** Completely erase a living soldier from existence inside a Nova sphere (zero corpse, zero ragdoll, zero blood!). */
+  private vaporizeBot(b: Bot, pos: Vec, fromAirstrike: boolean) {
+    b.anatomy.alive = false
+    b.anatomy.headIntact = false
+    b.anatomy.clotFlash = 0
+    b.ai.coverId = -1
+    b.ai.coverCrouch = 0
+    b.ai.laserTime = 0
+    b.ai.rocketWindup = 0
+    b.ai.grenadeWindup = 0
+    b.model.muzzleFlash.visible = false
+    b.collider.setEnabled(false)
+    b.collider.setCollisionGroups(0)
+    b.collider.setSolverGroups(0)
+    b.body.setEnabled(false)
+    b.ragdoll?.destroy()
+    b.ragdoll = undefined
+    this.gore.clearWoundsFor(b.model.root)
+    b.model.root.visible = false
+    b.shade.visible = false
+    b.marker.hidden = true
+    b.corpsePos.copy(pos)
+    b.corpseAge = 0
+    b.corpseCleared = true
+    b.dead = Math.max(0, this.settings.respawnTime)
+
+    this.fx.vaporizeMotes(pos, 16)
+    this.kills++
+    this.vitalKills++
+    this.novaVaporizations++
+    this.focus = Math.min(this.archetype.btMaxFocus, this.focus + this.archetype.btKillRefund)
+
+    if (this.isMissionMode) {
+      const views = this.buildMissionBotViews()
+      const mKill = this.mission.onBotKilled(
+        { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
+        true,
+        views,
+        this.sector,
+        this.eye,
+        fromAirstrike,
+        { victimPos: pos, loudKill: true },
+      )
+      const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+      const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
+      if (mKill.hvtDone) {
+        this.fx.audio.uiCue('objectiveDone')
+        this.say(
+          mKill.exfilUnlocked
+            ? `${hvtRoleUpper} VAPORIZED  /  PROCEED TO EXTRACTION PAD`
+            : `HVT VAPORIZED  /  ${hvtUpper} ERASED`,
+          2.8,
+        )
+      } else if (mKill.vipBreakout) {
+        this.deployBreakoutSmoke()
+        this.fx.audio.uiCue('vipBreakout')
+        this.fx.radioChirp('flank')
+        this.say(`VIP BODYGUARD VAPORIZED  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+      } else if (mKill.exfilUnlocked) {
+        this.fx.audio.uiCue('objectiveDone')
+        this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
       }
     }
   }
@@ -9015,8 +9832,8 @@ export class Sandbox {
     return null
   }
 
-  /** Designate & call in a Twin-Valkyrie Air Strike on the aimed point (or explicit target coordinate). */
-  callAirstrike(explicitTarget?: Vec): boolean {
+  /** Designate & call in a Twin-Valkyrie JDAM OR Forever War Nova Bomb Air Strike on `target`. */
+  callAirstrike(explicitTarget?: Vec, ordnance: AirstrikeOrdnance = 'jdam'): boolean {
     if (!this.airstrike.canCall) {
       this.say(
         this.airstrike.active
@@ -9032,17 +9849,29 @@ export class Sandbox {
       return false
     }
     const baseCratered = !!this.sector.isBaseCratered?.()
-    const ok = this.airstrike.callStrike(target, this.yaw, this.sector.airstrikeZone, baseCratered, this.fx)
+    const ok = this.airstrike.callStrike(
+      target,
+      this.yaw,
+      this.sector.airstrikeZone,
+      baseCratered,
+      this.fx,
+      ordnance,
+    )
     if (!ok) return false
 
     this.kick = 0.55
     this.attack = 0.45
     // Incoming twin-jet roar immediately puts base security on full alert!
     this.emitMissionNoise(target, 64, true)
+    const isNova = ordnance === 'nova'
     this.say(
       this.airstrike.willCraterBase
-        ? 'AIR STRIKE DESIGNATED  /  VALKYRIE FLIGHT INBOUND — CRATERING BASE'
-        : 'AIR STRIKE DESIGNATED  /  VALKYRIE FLIGHT INBOUND — STAND CLEAR',
+        ? isNova
+          ? 'NOVA BOMB DESIGNATED  /  VALKYRIE INBOUND — VAPORIZING ENTIRE BASE'
+          : 'AIR STRIKE DESIGNATED  /  VALKYRIE FLIGHT INBOUND — CRATERING BASE'
+        : isNova
+          ? 'NOVA BOMB DESIGNATED  /  CLEAR VAPORIZATION SPHERE IMMEDIATELY'
+          : 'AIR STRIKE DESIGNATED  /  VALKYRIE FLIGHT INBOUND — STAND CLEAR',
       3.0,
     )
     return true
@@ -9050,6 +9879,15 @@ export class Sandbox {
 
   /** Apply physical shockwave, destruction, barrel chains, ragdoll blast & seismic shake for an airstrike bomb impact! */
   private applyAirstrikeImpact(ev: AirstrikeImpactEvent) {
+    if (ev.ordnance === 'nova') {
+      this.triggerNovaVaporization(ev.pos, ev.radius, {
+        mega: true,
+        fromPlayer: true,
+        fromAirstrike: true,
+        craterBase: this.airstrike.willCraterBase,
+      })
+      return
+    }
     const { pos, radius, mega } = ev
     const playerDist = pos.distanceTo(this.eye)
 
@@ -9129,17 +9967,18 @@ export class Sandbox {
     }
   }
 
-  /** Transform the entire target base into sculpted cratered ruins & resolve contract objectives! */
-  private executeBaseCratering() {
+  /** Transform the entire target base into sculpted cratered ruins (JDAM) or a colossal glassed Nova Crater! */
+  private executeBaseCratering(style: 'jdam' | 'nova' = 'jdam') {
     const zone = this.sector.airstrikeZone
     if (!zone || this.sector.isBaseCratered?.()) return
 
-    // 1. Swap intact fortress structures & colliders for the deep sculpted blast crater + ruins,
+    // 1. Swap intact fortress structures & colliders for the deep sculpted blast crater + ruins (or giant Nova void!),
     //    and purge all bullet/slash decals previously stamped onto demolished base walls, barriers & windows!
+    this.destruction.clearBaseCarvings()
     this.fx.clearDecalsForOwner(BASE_DECAL_OWNER)
     for (const seg of this.destructibles.barriers) this.fx.clearDecalsForOwner(seg.collider.handle)
     for (const pane of this.destructibles.glassPanes) this.fx.clearDecalsForOwner(pane.collider.handle)
-    this.sector.craterBase?.()
+    this.sector.craterBase?.(style)
     this.gore.removePoolsInRadius(zone.center.x, zone.center.z, zone.radius + 7.0)
     this.rebuildDecalIndex()
 
@@ -9162,28 +10001,32 @@ export class Sandbox {
       if (!b.anatomy.alive || b.ai.extracted) continue
       const bp = vec(b.body.translation())
       if (Math.hypot(bp.x - zone.center.x, bp.z - zone.center.z) <= sweepR + 2.0) {
-        const outDir = bp.clone().sub(zone.center)
-        if (outDir.lengthSq() < 1e-4) outDir.set(0, 1, 0)
-        else outDir.normalize()
-        this.syncBotPose(b, bp, true)
-        this.applyAnatomicalHit(b, 'vitals', bp, outDir, outDir.clone().negate(), new V(0, 0.2, 0.14), {
-          limbDamage: 240,
-          limbDismember: 'instant',
-          headTrauma: 'pop',
-          chestRupture: true,
-          armorPen: 3.0,
-          helmetDamage: 240,
-          torsoDamage: 160,
-          stagger: 1.0,
-          impulse: 20,
-          gorePower: 2.2,
-          gibScale: 1.4,
-          exitSplatter: true,
-          impactStyle: 'blast',
-          blastOrigin: zone.center,
-          weaponKind: 'grenade',
-          fromAirstrike: true,
-        })
+        if (style === 'nova') {
+          this.vaporizeBot(b, bp, true)
+        } else {
+          const outDir = bp.clone().sub(zone.center)
+          if (outDir.lengthSq() < 1e-4) outDir.set(0, 1, 0)
+          else outDir.normalize()
+          this.syncBotPose(b, bp, true)
+          this.applyAnatomicalHit(b, 'vitals', bp, outDir, outDir.clone().negate(), new V(0, 0.2, 0.14), {
+            limbDamage: 240,
+            limbDismember: 'instant',
+            headTrauma: 'pop',
+            chestRupture: true,
+            armorPen: 3.0,
+            helmetDamage: 240,
+            torsoDamage: 160,
+            stagger: 1.0,
+            impulse: 20,
+            gorePower: 2.2,
+            gibScale: 1.4,
+            exitSplatter: true,
+            impactStyle: 'blast',
+            blastOrigin: zone.center,
+            weaponKind: 'grenade',
+            fromAirstrike: true,
+          })
+        }
         if (b.ai.isHvt) hvtEliminatedInStrike = true
       }
     }
@@ -9192,12 +10035,13 @@ export class Sandbox {
     if (this.isMissionMode) {
       const mRes = this.mission.onBaseCratered(this.sector, hvtEliminatedInStrike)
       if (mRes.exfilUnlocked) this.fx.audio.uiCue('objectiveDone')
+      const verb = style === 'nova' ? 'IRONSPIRE VAPORIZED' : 'IRONSPIRE CRATERED'
       this.say(
         this.mission.blueprintStolen
-          ? 'IRONSPIRE CRATERED  /  BLUEPRINT BONUS SECURED — PROCEED TO EXTRACTION'
+          ? `${verb}  /  BLUEPRINT BONUS SECURED — PROCEED TO EXTRACTION`
           : mRes.exfilUnlocked
-            ? 'IRONSPIRE CRATERED  /  VIP KILLED · BLUEPRINT DESTROYED (NO BONUS) — EXTRACT AT HELIPAD'
-            : 'IRONSPIRE CRATERED  /  BLUEPRINT DESTROYED — INTERCEPT SURVIVING VIP',
+            ? `${verb}  /  VIP ${style === 'nova' ? 'ERASED' : 'KILLED'} · BLUEPRINT DESTROYED (NO BONUS) — EXTRACT AT HELIPAD`
+            : `${verb}  /  BLUEPRINT DESTROYED — INTERCEPT SURVIVING VIP`,
         3.6,
       )
     }
@@ -9215,6 +10059,8 @@ export class Sandbox {
       }
 
       // Gravity + swept bounce against range geometry & crates
+      const kind: GrenadeKind = gr.kind ?? 'frag'
+      const spec = grenadeSpec(kind)
       gr.vel.y -= this.settings.gravity * worldDt
       const speed = gr.vel.length()
       const stepLen = speed * worldDt
@@ -9226,8 +10072,8 @@ export class Sandbox {
           gr.pos.addScaledVector(stepDir, Math.max(0, hit.timeOfImpact - 0.08))
           const vn = gr.vel.dot(n)
           if (vn < 0) {
-            gr.vel.addScaledVector(n, -1.48 * vn)
-            gr.vel.multiplyScalar(0.68)
+            gr.vel.addScaledVector(n, -(1 + spec.restitution) * vn)
+            gr.vel.multiplyScalar(spec.friction * 0.9)
             if (Math.abs(vn) > 1.4) {
               const gSurf = this.surfaceAt(gr.pos, n, false)
               this.fx.grenadeBounce(Math.abs(vn), gr.pos, gSurf)
@@ -9238,32 +10084,32 @@ export class Sandbox {
           gr.pos.addScaledVector(gr.vel, worldDt)
         }
       }
-      if (gr.pos.y < 0.08) {
-        gr.pos.y = 0.08
+      if (gr.pos.y < -9.5) {
+        gr.pos.y = -9.5
         if (gr.vel.y < -1.2) {
-          const gSurf: SurfaceType =
-            Math.abs(gr.pos.x) <= 5.58 && gr.pos.z >= 0.9 && gr.pos.z <= 19.1 ? 'concrete' : 'sand'
+          const gSurf = this.surfaceAt(gr.pos, up, false)
           this.fx.grenadeBounce(Math.abs(gr.vel.y), gr.pos, gSurf)
-          gr.vel.y = -gr.vel.y * 0.42
+          gr.vel.y = -gr.vel.y * spec.restitution
         } else {
           gr.vel.y = 0
         }
-        gr.vel.x *= 0.76
-        gr.vel.z *= 0.76
+        gr.vel.x *= spec.friction
+        gr.vel.z *= spec.friction
         gr.rot.multiplyScalar(0.65)
       }
 
       // Fuse trail & urgent pulsing beacon
       if (speed > 1.2) {
-        this.fx.line(gr.previous, gr.pos, 0xff6228, 0.016, 0.16)
+        this.fx.line(gr.previous, gr.pos, spec.trailHex, kind === 'nova' ? 0.022 : 0.016, 0.16)
       }
       gr.visual.root.rotation.x += gr.rot.x * worldDt
       gr.visual.root.rotation.y += gr.rot.y * worldDt
       gr.visual.root.rotation.z += gr.rot.z * worldDt
       const urgent = gr.fuse < 0.72
       const blink = Math.sin(this.worldTime * (urgent ? 32 : 12)) > 0
-      gr.visual.ledMat.color.setHex(blink ? 0xff4622 : 0x5c0c08)
-      gr.visual.halo.scale.setScalar(blink ? (urgent ? 0.92 : 0.62) : 0.25)
+      const dimHex = kind === 'nova' ? 0x104458 : kind === 'he' ? 0x5c2408 : 0x5c0c08
+      gr.visual.ledMat.color.setHex(blink ? spec.ledHex : dimHex).multiplyScalar(blink ? 2.2 : 0.8)
+      gr.visual.halo.scale.setScalar(blink ? (urgent ? 0.96 : 0.64) : 0.26)
 
       gr.beepTimer -= worldDt
       if (gr.beepTimer <= 0) {
@@ -9317,8 +10163,9 @@ export class Sandbox {
     let covCount = 0
     for (let i = 0; i < this.grenades.length; i++) {
       const gr = this.grenades[i]
-      navCount = this.pushNavHazard(this._navHazards, navCount, gr.pos.x, gr.pos.z, 5.4)
-      covCount = this.pushNavHazard(this._coverHazards, covCount, gr.pos.x, gr.pos.z, 5.4)
+      const hr = Math.max(5.4, (gr.blastRadius ?? 5.2) + 1.0)
+      navCount = this.pushNavHazard(this._navHazards, navCount, gr.pos.x, gr.pos.z, hr)
+      covCount = this.pushNavHazard(this._coverHazards, covCount, gr.pos.x, gr.pos.z, hr)
     }
     for (let i = 0; i < this.rockets.length; i++) {
       const rk = this.rockets[i]
@@ -10598,11 +11445,12 @@ export class Sandbox {
 
         // --- LIVE GRENADE & IGNITED-BARREL EVASION REFLEX (even downed soldiers desperately crawl away!) ---
         if (ai.state !== 'evade' && (!downed || b.loc.downedBlend >= 0.72)) {
-          const evadeRadius = downed ? 4.2 : 4.6
+          const baseEvadeRadius = downed ? 4.2 : 4.6
           let hazardX = 0
           let hazardZ = 0
           let hasHazard = false
           for (const gr of this.grenades) {
+            const evadeRadius = Math.max(baseEvadeRadius, (gr.blastRadius ?? 4.6) + 0.8)
             const horizDist = Math.hypot(gr.pos.x - pos.x, gr.pos.z - pos.z)
             const grRelY = gr.pos.y - botFloorY
             if (
@@ -12060,7 +12908,7 @@ export class Sandbox {
     const dest = this._botDest.set(pos.x + mv.x, pos.y + mv.y, pos.z + mv.z)
     if (
       !Number.isFinite(dest.x + dest.y + dest.z) ||
-      dest.y < -4 ||
+      dest.y < this.voidFloorY() ||
       Math.max(Math.abs(dest.x), Math.abs(dest.z)) > this.sector.boundsRadius
     ) {
       b.body.setTranslation(b.home, true)
@@ -12497,6 +13345,8 @@ export class Sandbox {
     this.hit -= step
     this.hitCalloutTimer -= step
     this.swing -= playerDt
+    this.grenadeThrowAnim = Math.max(0, this.grenadeThrowAnim - playerDt)
+    this.grenadeCooldown = Math.max(0, this.grenadeCooldown - playerDt)
     this.damage -= step
     this.regen -= step
     this.clotTimer -= step
@@ -12509,10 +13359,11 @@ export class Sandbox {
 
     const curWeapon = this.weaponId
     this.aiming =
-      (isFirearmKit(this.kit) || curWeapon === 'airstrike') &&
+      (isFirearmKit(this.kit) || curWeapon === 'airstrike' || curWeapon === 'novastrike') &&
       this.keys.has('AltFire') &&
       this.reload <= 0 &&
-      !this.held
+      !this.held &&
+      !this.grenadePrime
     if (this.aiming !== this.prevAiming) {
       if (this.switchTime <= 0 && this.reload <= 0) this.fx.audio.adsToggle(this.aiming)
       this.prevAiming = this.aiming
@@ -12594,9 +13445,14 @@ export class Sandbox {
       this.combat(playerDt)
     }
 
+    // Update live player grenade cooking & 3D trajectory arc preview
+    this.updateGrenadePrime(worldDt)
+
     // Update nearby interactive terminal prompt & active Mission state machine
     this.nearbyTerminal = this.findNearbyTerminal(this._tickPlayerPos)
-    const designatorEquipped = curWeapon === 'airstrike' && !this.held
+    const isNovaDesignator = curWeapon === 'novastrike'
+    const designatorEquipped =
+      (curWeapon === 'airstrike' || isNovaDesignator) && !this.held && !this.grenadePrime
     const designatorAim = designatorEquipped && this.airstrike.canCall ? this.resolveDesignatorPoint() : null
     this.airstrike.updatePreview(
       designatorEquipped,
@@ -12608,15 +13464,18 @@ export class Sandbox {
       !!this.sector.isBaseCratered?.(),
       this.time,
       this.aiming,
+      isNovaDesignator ? 'nova' : 'jdam',
     )
     this.airstrike.update(
       worldDt,
       step,
       this.fx,
       (ev) => this.applyAirstrikeImpact(ev),
-      () => this.executeBaseCratering(),
+      () => this.executeBaseCratering(this.airstrike.activeOrdnance),
       this.sector.isBaseCratered?.() ? this.sector.ruinSmokePoints : undefined,
+      this.sector.getCraterStyle?.() ?? 'none',
     )
+    this.destruction.update(worldDt)
 
     this.refreshBotPositions(0)
     if (this.isMissionMode) {
@@ -12721,7 +13580,7 @@ export class Sandbox {
       const pp = p.body.translation()
       if (
         !Number.isFinite(pp.x + pp.y + pp.z) ||
-        pp.y < -4 ||
+        pp.y < this.voidFloorY() ||
         Math.max(Math.abs(pp.x), Math.abs(pp.z)) > this.sector.boundsRadius
       ) {
         if (this.held === p) this.held = undefined

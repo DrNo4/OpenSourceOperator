@@ -274,8 +274,11 @@ test('lifecycle & HUD hardening: composited markers across resize, paused qualit
   await expect(page.locator('#ammo strong')).toHaveText('40')
   await page.keyboard.press('5') // Arc Conduit
   await expect(page.locator('#gunName')).toContainText('CONDUIT')
-  await page.keyboard.press('6') // LD-9 Valkyrie Air Strike Designator (last weapon in WEAPON_ORDER)
+  await page.keyboard.press('6') // LD-9 Valkyrie Air Strike Designator
   await expect(page.locator('#gunName')).toContainText('VALKYRIE')
+  await expect(page.locator('#ammo strong')).toHaveText('RDY')
+  await page.keyboard.press('6') // LD-9 Nova Bomb Designator (last weapon in WEAPON_ORDER)
+  await expect(page.locator('#gunName')).toContainText('LD-9 NOVA')
   await expect(page.locator('#ammo strong')).toHaveText('RDY')
   await page.mouse.wheel(0, 120) // Wraps cleanly back to VX-07
   await expect(page.locator('#gunName')).toContainText('VX-07')

@@ -5435,7 +5435,7 @@ test('stacked weapon groups, freed C key, universal Melee & Arc Conduit, and con
       { key: 3, id: 'shotguns', weapons: ['sg12'] },
       { key: 4, id: 'melee', weapons: ['saber', 'katana', 'breacher'] },
       { key: 5, id: 'exotic', weapons: ['m90', 'x4', 'arc'] },
-      { key: 6, id: 'ordnance', weapons: ['airstrike'] },
+      { key: 6, id: 'ordnance', weapons: ['airstrike', 'novastrike'] },
     ],
     seq: [
       'vx07',
