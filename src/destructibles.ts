@@ -65,6 +65,7 @@ export type DestructibleFixture = {
 
 export type DestructibleHitResult = {
   kind: 'barrier' | 'glass' | 'fixture'
+  colliderHandle: number
   stageChanged: boolean
   destroyed: boolean
   stage: number
@@ -76,6 +77,20 @@ export type DestructibleHitResult = {
   isFixturePop?: boolean
   chipScale: number
   thermal: boolean
+}
+
+export type DestructibleSurfaceSupport = {
+  accept: boolean
+  hitRebar?: boolean
+  isHazardBand?: boolean
+  snappedPos: Vec
+  snappedNormal: Vec
+  faceU: Vec
+  faceV: Vec
+  left: number
+  right: number
+  down: number
+  up: number
 }
 
 export type GlassPaneSpec = readonly [
@@ -663,6 +678,271 @@ export class DestructibleEnvironment {
     return this.byCollider.get(collider.handle)?.kind === 'fixture'
   }
 
+  /** Minimum Y threshold above which old decals on a barrier segment must be purged when it degrades to `stage`. */
+  clearHeightForBarrierStage(stage: BarrierStage): number {
+    if (stage >= 3) return -Infinity
+    if (stage === 2) return 0.42
+    if (stage === 1) return 0.56
+    return Infinity
+  }
+
+  private neighborBarrierStage(seg: DestructibleBarrierSegment, deltaIdx: -1 | 1): BarrierStage | null {
+    const targetIdx = seg.segmentIndex + deltaIdx
+    if (targetIdx < 0 || targetIdx > 2) return null
+    for (let i = 0; i < this.barriers.length; i++) {
+      const other = this.barriers[i]
+      if (other.barrierId === seg.barrierId && other.segmentIndex === targetIdx) return other.stage
+    }
+    return null
+  }
+
+  /**
+   * Project a hit on a destructible Jersey barrier segment onto its TRUE stepped visual surface for the current
+   * stage, returning exact face clip bounds (so decals NEVER float 10cm off the upper hazard face, hang off top/ends,
+   * or hover over exposed rebar!).
+   */
+  resolveBarrierSurfaceHit(
+    seg: DestructibleBarrierSegment,
+    hitPt: Vec,
+    envNormal: Vec,
+  ): DestructibleSurfaceSupport {
+    const cos = Math.cos(seg.yaw)
+    const sin = Math.sin(seg.yaw)
+    const dx = hitPt.x - seg.worldCenter.x
+    const dz = hitPt.z - seg.worldCenter.z
+    // Inverse rotation by seg.yaw (Three.js rotation.y: wx = lx*cos + lz*sin, wz = -lx*sin + lz*cos)
+    const lx = dx * cos - dz * sin
+    const ly = hitPt.y
+    const lz = dx * sin + dz * cos
+
+    const lnx = envNormal.x * cos - envNormal.z * sin
+    const lny = envNormal.y
+    const lnz = envNormal.x * sin + envNormal.z * cos
+
+    const toWorldPos = (x: number, y: number, z: number) =>
+      new V(seg.worldCenter.x + x * cos + z * sin, y, seg.worldCenter.z - x * sin + z * cos)
+    const toWorldDir = (x: number, y: number, z: number) =>
+      new V(x * cos + z * sin, y, -x * sin + z * cos).normalize()
+
+    const reject = (hitRebar = false): DestructibleSurfaceSupport => ({
+      accept: false,
+      hitRebar,
+      isHazardBand: false,
+      snappedPos: hitPt.clone(),
+      snappedNormal: envNormal.clone(),
+      faceU: new V(1, 0, 0),
+      faceV: new V(0, 1, 0),
+      left: 0,
+      right: 0,
+      down: 0,
+      up: 0,
+    })
+
+    if (seg.stage >= 3) return reject(true)
+
+    // Stage 2: chewed down to ~0.72m with jagged teeth & exposed twisted steel rebar above y = 0.47m
+    if (seg.stage === 2) {
+      if (ly > 0.46) return reject(true)
+      const minX = -0.56
+      const maxX = 0.56
+      const minY = 0.02
+      const maxY = 0.45
+      const depthHalf = 0.382
+      if (Math.abs(lnz) >= Math.abs(lnx) && Math.abs(lnz) >= Math.abs(lny)) {
+        const s = lnz >= 0 ? 1 : -1
+        const cx = T.MathUtils.clamp(lx, minX, maxX)
+        const cy = T.MathUtils.clamp(ly, minY, maxY)
+        const leftNeighbor = this.neighborBarrierStage(seg, -1)
+        const rightNeighbor = this.neighborBarrierStage(seg, 1)
+        const extL = leftNeighbor !== null && leftNeighbor <= 2 ? 0.45 : 0
+        const extR = rightNeighbor !== null && rightNeighbor <= 2 ? 0.45 : 0
+        const faceU = toWorldDir(s, 0, 0)
+        const faceV = new V(0, 1, 0)
+        return {
+          accept: true,
+          isHazardBand: false,
+          snappedPos: toWorldPos(cx, cy, s * depthHalf),
+          snappedNormal: toWorldDir(0, 0, s),
+          faceU,
+          faceV,
+          left: s > 0 ? cx - minX + extL : maxX - cx + extR,
+          right: s > 0 ? maxX - cx + extR : cx - minX + extL,
+          down: cy - minY,
+          up: maxY - cy,
+        }
+      }
+      return reject(false)
+    }
+
+    // Stage 1: chipped right shoulder + intact left shoulder + intact lower plinth
+    if (seg.stage === 1) {
+      if (ly > 0.94 && lx > 0.02) return reject(true) // Exposed corner rebar tip!
+      if (ly > 1.05) return reject(false)
+      const isUpper = ly > 0.7
+      if (Math.abs(lnz) >= Math.abs(lnx) && Math.abs(lnz) >= Math.abs(lny)) {
+        const s = lnz >= 0 ? 1 : -1
+        let minX = -0.56
+        let maxX = 0.56
+        let minY = 0.02
+        let maxY = 0.69
+        let depthHalf = 0.386
+        let hazard = false
+        if (isUpper) {
+          if (lx <= 0.04) {
+            minX = -0.55
+            maxX = 0.03
+            minY = 0.7
+            maxY = 1.05
+            depthHalf = 0.262
+            hazard = ly >= 0.75 && ly <= 1.01
+          } else {
+            minX = 0.03
+            maxX = 0.53
+            minY = 0.7
+            maxY = 0.94
+            depthHalf = 0.242
+          }
+        }
+        const cx = T.MathUtils.clamp(lx, minX, maxX)
+        const cy = T.MathUtils.clamp(ly, minY, maxY)
+        const leftNeighbor = this.neighborBarrierStage(seg, -1)
+        const rightNeighbor = this.neighborBarrierStage(seg, 1)
+        const extL =
+          !isUpper && leftNeighbor !== null && leftNeighbor <= 1
+            ? 0.45
+            : isUpper && lx <= 0.04 && leftNeighbor === 0
+              ? 0.35
+              : 0
+        const extR = !isUpper && rightNeighbor !== null && rightNeighbor <= 1 ? 0.45 : 0
+        return {
+          accept: true,
+          isHazardBand: hazard,
+          snappedPos: toWorldPos(cx, cy, s * depthHalf),
+          snappedNormal: toWorldDir(0, 0, s),
+          faceU: toWorldDir(s, 0, 0),
+          faceV: new V(0, 1, 0),
+          left: s > 0 ? cx - minX + extL : maxX - cx + extR,
+          right: s > 0 ? maxX - cx + extR : cx - minX + extL,
+          down: cy - minY,
+          up: maxY - cy,
+        }
+      }
+      return reject(false)
+    }
+
+    // Stage 0: Clean Intact Jersey Barrier Segment (stepped lower plinth depth 0.78, upper hazard neck depth 0.52)
+    const leftNeighbor = this.neighborBarrierStage(seg, -1)
+    const rightNeighbor = this.neighborBarrierStage(seg, 1)
+    const leftIntact = leftNeighbor === 0
+    const rightIntact = rightNeighbor === 0
+
+    // Top cap hit
+    if (lny > 0.62) {
+      const minX = -0.56
+      const maxX = 0.56
+      const minZ = -0.24
+      const maxZ = 0.24
+      const cx = T.MathUtils.clamp(lx, minX, maxX)
+      const cz = T.MathUtils.clamp(lz, minZ, maxZ)
+      return {
+        accept: true,
+        isHazardBand: false,
+        snappedPos: toWorldPos(cx, 1.148, cz),
+        snappedNormal: new V(0, 1, 0),
+        faceU: toWorldDir(1, 0, 0),
+        faceV: toWorldDir(0, 0, -1),
+        left: cx - minX + (leftIntact ? 0.45 : 0),
+        right: maxX - cx + (rightIntact ? 0.45 : 0),
+        down: maxZ - cz,
+        up: cz - minZ,
+      }
+    }
+
+    // Side end-cap hit
+    if (Math.abs(lnx) > Math.abs(lnz) && Math.abs(lnx) > 0.55) {
+      const s = lnx >= 0 ? 1 : -1
+      const isUpper = ly > 0.72
+      const halfZ = isUpper ? 0.245 : 0.375
+      const minY = isUpper ? 0.72 : 0.02
+      const maxY = isUpper ? 1.12 : 0.72
+      const cz = T.MathUtils.clamp(lz, -halfZ, halfZ)
+      const cy = T.MathUtils.clamp(ly, minY, maxY)
+      return {
+        accept: true,
+        isHazardBand: isUpper && ly >= 0.75 && ly <= 1.01,
+        snappedPos: toWorldPos(s * (isUpper ? 0.58 : 0.588), cy, cz),
+        snappedNormal: toWorldDir(s, 0, 0),
+        faceU: toWorldDir(0, 0, -s),
+        faceV: new V(0, 1, 0),
+        left: s > 0 ? halfZ - cz : cz + halfZ,
+        right: s > 0 ? cz + halfZ : halfZ - cz,
+        down: cy - minY,
+        up: maxY - cy,
+      }
+    }
+
+    // Front/back concrete or hazard-stripe face!
+    const s = lnz >= 0 ? 1 : -1
+    const isUpper = ly > 0.72
+    const minX = isUpper ? -0.56 : -0.575
+    const maxX = isUpper ? 0.56 : 0.575
+    const minY = isUpper ? 0.72 : 0.02
+    const maxY = isUpper ? 1.125 : 0.72
+    const depthHalf = isUpper ? 0.273 : 0.391
+    const cx = T.MathUtils.clamp(lx, minX, maxX)
+    const cy = T.MathUtils.clamp(ly, minY, maxY)
+    const extL = isUpper ? (leftIntact ? 0.45 : 0) : leftNeighbor !== null && leftNeighbor <= 1 ? 0.45 : 0
+    const extR = isUpper ? (rightIntact ? 0.45 : 0) : rightNeighbor !== null && rightNeighbor <= 1 ? 0.45 : 0
+    return {
+      accept: true,
+      isHazardBand: isUpper && ly >= 0.75 && ly <= 1.01,
+      snappedPos: toWorldPos(cx, cy, s * depthHalf),
+      snappedNormal: toWorldDir(0, 0, s),
+      faceU: toWorldDir(s, 0, 0),
+      faceV: new V(0, 1, 0),
+      left: s > 0 ? cx - minX + extL : maxX - cx + extR,
+      right: s > 0 ? maxX - cx + extR : cx - minX + extL,
+      down: cy - minY,
+      up: maxY - cy,
+    }
+  }
+
+  /** Compute exact surface clip bounds for a cracked DestructibleGlassPane so fractures stay inside mullions. */
+  resolveGlassSurfaceHit(
+    pane: DestructibleGlassPane,
+    hitPt: Vec,
+    envNormal: Vec,
+  ): DestructibleSurfaceSupport {
+    const n = envNormal.clone()
+    if (n.lengthSq() < 1e-6) n.copy(pane.normal)
+    else n.normalize()
+    const faceV = new V(0, 1, 0)
+    const faceU = new V().crossVectors(faceV, n).normalize()
+    const rel = hitPt.clone().sub(pane.worldCenter)
+    const u = rel.dot(faceU)
+    const v = rel.dot(faceV)
+    const halfW = pane.width * 0.48
+    const halfH = pane.height * 0.48
+    const cu = T.MathUtils.clamp(u, -halfW, halfW)
+    const cv = T.MathUtils.clamp(v, -halfH, halfH)
+    const snappedPos = pane.worldCenter
+      .clone()
+      .addScaledVector(faceU, cu)
+      .addScaledVector(faceV, cv)
+      .addScaledVector(n, 0.022)
+    return {
+      accept: pane.stage < 2,
+      snappedPos,
+      snappedNormal: n,
+      faceU,
+      faceV,
+      left: cu + halfW,
+      right: halfW - cu,
+      down: cv + halfH,
+      up: halfH - cv,
+    }
+  }
+
   /** Fraction [0..1] of segments in a concrete barrier (0..5) still offering solid cover (stage < 2). */
   barrierCoverIntegrity(barrierId: number): number {
     let total = 0
@@ -741,6 +1021,7 @@ export class DestructibleEnvironment {
       }
       return {
         kind: 'barrier',
+        colliderHandle: entry.collider.handle,
         stageChanged,
         destroyed: entry.stage === 3,
         stage: entry.stage,
@@ -772,6 +1053,7 @@ export class DestructibleEnvironment {
       }
       return {
         kind: 'glass',
+        colliderHandle: entry.collider.handle,
         stageChanged,
         destroyed: entry.stage === 2,
         stage: entry.stage,
@@ -795,6 +1077,7 @@ export class DestructibleEnvironment {
     entry.collider.setEnabled(false)
     return {
       kind: 'fixture',
+      colliderHandle: entry.collider.handle,
       stageChanged: true,
       destroyed: true,
       stage: 1,

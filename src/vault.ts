@@ -564,6 +564,7 @@ export function vault(
   const rng = random(9371)
   const permanentColliders: R.Collider[] = []
   const intactColliders: R.Collider[] = []
+  const intactColliderHandles = new Set<number>()
   const ruinsColliders: R.Collider[] = []
   const navObstacles: StaticBox[] = []
   const ownedGeos: T.BufferGeometry[] = []
@@ -577,6 +578,7 @@ export function vault(
       col.setEnabled(false)
     }
     bucket.push(col)
+    if (bucket === intactColliders) intactColliderHandles.add(col.handle)
     return col
   }
 
@@ -1700,6 +1702,7 @@ export function vault(
     craterBase,
     restoreBase,
     isBaseCratered: () => baseCratered,
+    isBaseCollider: (c) => intactColliderHandles.has(c.handle),
     dispose,
   }
 }

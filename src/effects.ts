@@ -5,12 +5,15 @@ import { AudioFX, type SaberCleaveKind, type SaberSwingKind, type SurfaceType } 
 import type { RadioEvent } from './ai'
 import type { FirearmId } from './weapons'
 import {
+  OBJECT_IMPACT_CONFIG,
   createInstancedDecalAtlasMaterial,
   getWorldDecalAtlas,
+  pickBarrelDecalBucket,
   resolveStructureDamage,
   resolveSurfaceImpact,
   tileUvRect,
   type DecalGlowConfig,
+  type GrazingProfile,
   type ImpactSurface,
   type WeaponImpactKind,
   type WorldDecalAtlas,
@@ -22,12 +25,21 @@ export { AudioFX, type SurfaceType } from './audio'
 const MAX_PARTICLES = 1024
 const MAX_CASINGS = 64
 const MAX_SMOKE = 176
-const MAX_DECALS = 224
+const MAX_DECALS = 256
 const MAX_DEBRIS = 128
 const MAX_SLABS = 96
 const MAX_GLASS_SHARDS = 96
 const MAX_PROP_DECALS = 96
 const MAX_CHEW_ZONES = 48
+
+export type DecalClipSupport = {
+  faceU: Vec
+  faceV: Vec
+  left: number
+  right: number
+  down: number
+  up: number
+}
 
 const _dummy = new T.Object3D()
 const _color = new T.Color()
@@ -63,6 +75,7 @@ type Casing = {
   ttl: number
   bounces: number
   kind: CasingKind
+  floorY: number
 }
 
 type DebrisChunk = {
@@ -73,11 +86,13 @@ type DebrisChunk = {
   scale: Vec
   ttl: number
   bounces: number
+  floorY: number
 }
 
 type SurfaceChewZone = {
   pos: Vec
   surface: ImpactSurface
+  ownerId: number
   chew: number
   heat: number
   hits: number
@@ -99,6 +114,12 @@ type SmokePuff = {
 
 type WorldDecalState = {
   active: boolean
+  hidden: boolean
+  clipped: boolean
+  ownerId: number
+  worldY: number
+  worldPos: Vec
+  tile: WorldDecalTile
   age: number
   duration: number
   startColor: number
@@ -313,8 +334,12 @@ export class Effects {
   private decalCount = 0
   private decalTiles = new Float32Array(MAX_DECALS * 4)
   private decalGlows = new Float32Array(MAX_DECALS * 4)
+  private decalClips = new Float32Array(MAX_DECALS * 4)
+  private decalUvXforms = new Float32Array(MAX_DECALS * 4)
   private decalTileAttr: T.InstancedBufferAttribute
   private decalGlowAttr: T.InstancedBufferAttribute
+  private decalClipAttr: T.InstancedBufferAttribute
+  private decalUvXformAttr: T.InstancedBufferAttribute
   private decalStates: WorldDecalState[] = []
   private propDecals: PropDecalEntry[] = []
   private propCooledMat: T.MeshStandardMaterial | null = null
@@ -469,14 +494,33 @@ export class Effects {
     ).setUsage(T.DynamicDrawUsage)
     this.smokeMesh.renderOrder = 4
 
-    // Pooled 16-tile PBR + cooling HDR glow persistent world impact decals (1 draw call, 0 scene.children growth!)
+    // Pooled 20-tile PBR + surface-clipped + 3D-parallax + cooling HDR glow persistent world decals (1 draw call!)
     this.decalTileAttr = new T.InstancedBufferAttribute(this.decalTiles, 4).setUsage(T.DynamicDrawUsage)
     this.decalGlowAttr = new T.InstancedBufferAttribute(this.decalGlows, 4).setUsage(T.DynamicDrawUsage)
+    this.decalClipAttr = new T.InstancedBufferAttribute(this.decalClips, 4).setUsage(T.DynamicDrawUsage)
+    this.decalUvXformAttr = new T.InstancedBufferAttribute(this.decalUvXforms, 4).setUsage(T.DynamicDrawUsage)
     this.decalGeo.setAttribute('aTile', this.decalTileAttr)
     this.decalGeo.setAttribute('aGlow', this.decalGlowAttr)
+    this.decalGeo.setAttribute('aClip', this.decalClipAttr)
+    this.decalGeo.setAttribute('aUvXform', this.decalUvXformAttr)
     for (let i = 0; i < MAX_DECALS; i++) {
+      const off = i * 4
+      this.decalClips[off] = 0
+      this.decalClips[off + 1] = 1
+      this.decalClips[off + 2] = 0
+      this.decalClips[off + 3] = 1
+      this.decalUvXforms[off] = 1
+      this.decalUvXforms[off + 1] = 0
+      this.decalUvXforms[off + 2] = 0
+      this.decalUvXforms[off + 3] = 1
       this.decalStates.push({
         active: false,
+        hidden: true,
+        clipped: false,
+        ownerId: 0,
+        worldY: 0,
+        worldPos: new V(),
+        tile: 'concrete_small',
         age: 0,
         duration: 1,
         startColor: 0,
@@ -641,9 +685,10 @@ export class Effects {
   }
 
   /** Spawn tumbling 3D surface debris (concrete rubble, metal paint flakes, glass shards, sand pebbles) */
-  spawnDebris(pos: Vec, normal: Vec, color: number, count: number, speed = 4.5, scale = 1) {
+  spawnDebris(pos: Vec, normal: Vec, color: number, count: number, speed = 4.5, scale = 1, floorY = 0.03) {
     let minIdx = MAX_DEBRIS
     let maxIdx = -1
+    const baseFloor = Math.min(pos.y, floorY + 0.03)
     for (let i = 0; i < count; i++) {
       let idx: number
       if (this.debrisCount < MAX_DEBRIS) {
@@ -657,6 +702,7 @@ export class Effects {
             scale: new V(1, 1, 1),
             ttl: 0,
             bounces: 0,
+            floorY: 0.03,
           })
         }
       } else {
@@ -681,6 +727,7 @@ export class Effects {
       d.euler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3)
       d.ttl = 2.6 + Math.random() * 2.2
       d.bounces = 0
+      d.floorY = baseFloor
       const sc = scale * (0.55 + Math.random() * 0.85)
       d.scale.set(sc * (0.7 + Math.random() * 0.6), sc * (0.45 + Math.random() * 0.6), sc)
       _dummy.position.copy(d.pos)
@@ -710,9 +757,11 @@ export class Effects {
     speed = 5.4,
     scale = 1,
     spread = 0.95,
+    floorY = 0.045,
   ) {
     let minIdx = MAX_SLABS
     let maxIdx = -1
+    const baseFloor = Math.min(pos.y, floorY + 0.045)
     for (let i = 0; i < count; i++) {
       let idx: number
       if (this.slabCount < MAX_SLABS) {
@@ -726,6 +775,7 @@ export class Effects {
             scale: new V(1, 1, 1),
             ttl: 0,
             bounces: 0,
+            floorY: 0.045,
           })
         }
       } else {
@@ -752,6 +802,7 @@ export class Effects {
       d.euler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3)
       d.ttl = 5.5 + Math.random() * 3.5
       d.bounces = 0
+      d.floorY = baseFloor
       const sc = scale * (0.65 + Math.random() * 0.75)
       d.scale.set(
         sc * (0.8 + Math.random() * 0.75),
@@ -778,9 +829,10 @@ export class Effects {
   }
 
   /** Spawn glittering tumbling translucent glass shards (shattered bunker observation windows & popped lamps) */
-  spawnGlassShards(pos: Vec, dir: Vec, count: number, speed = 4.6, scale = 1) {
+  spawnGlassShards(pos: Vec, dir: Vec, count: number, speed = 4.6, scale = 1, floorY = 0.025) {
     let minIdx = MAX_GLASS_SHARDS
     let maxIdx = -1
+    const baseFloor = Math.min(pos.y, floorY + 0.025)
     for (let i = 0; i < count; i++) {
       let idx: number
       if (this.glassShardCount < MAX_GLASS_SHARDS) {
@@ -794,6 +846,7 @@ export class Effects {
             scale: new V(1, 1, 1),
             ttl: 0,
             bounces: 0,
+            floorY: 0.025,
           })
         }
       } else {
@@ -820,6 +873,7 @@ export class Effects {
       d.euler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3)
       d.ttl = 4.2 + Math.random() * 2.5
       d.bounces = 0
+      d.floorY = baseFloor
       const sc = scale * (0.65 + Math.random() * 0.95)
       d.scale.set(sc * 0.9, sc * (0.8 + Math.random() * 0.6), sc * 0.28)
       _dummy.position.copy(d.pos)
@@ -1008,27 +1062,31 @@ export class Effects {
     pos: Vec,
     surface: ImpactSurface,
     weapon: WeaponImpactKind,
+    ownerId = 0,
   ): { escalatedTile?: WorldDecalTile; scaleMul: number; escalatedGlow?: DecalGlowConfig } {
     if (surface === 'glass') return { scaleMul: 1 }
+    const cfg = OBJECT_IMPACT_CONFIG.chew
     const mat = surface === 'concrete' ? 'concrete' : 'crate'
     const spec = resolveStructureDamage(weapon, mat, 8)
     let zone: SurfaceChewZone | undefined
+    const radSq = cfg.mergeRadius * cfg.mergeRadius
     for (let i = 0; i < this.chewZones.length; i++) {
       const z = this.chewZones[i]
-      if (z.surface === surface && z.pos.distanceToSquared(pos) <= 0.58 * 0.58) {
+      if (z.surface === surface && z.ownerId === ownerId && z.pos.distanceToSquared(pos) <= radSq) {
         zone = z
         break
       }
     }
     if (!zone) {
       if (this.chewZones.length < MAX_CHEW_ZONES) {
-        zone = { pos: pos.clone(), surface, chew: 0, heat: 0, hits: 0 }
+        zone = { pos: pos.clone(), surface, ownerId, chew: 0, heat: 0, hits: 0 }
         this.chewZones.push(zone)
       } else {
         zone = this.chewZones[this.chewCursor]
         this.chewCursor = (this.chewCursor + 1) % MAX_CHEW_ZONES
         zone.pos.copy(pos)
         zone.surface = surface
+        zone.ownerId = ownerId
         zone.chew = 0
         zone.heat = 0
         zone.hits = 0
@@ -1038,21 +1096,25 @@ export class Effects {
     zone.chew += spec.chew
     zone.heat += spec.heat
 
-    if (zone.hits >= 2 && zone.heat >= 62 && (surface === 'concrete' || surface === 'metal')) {
+    if (
+      zone.hits >= 2 &&
+      zone.heat >= cfg.thermalSlagThreshold &&
+      (surface === 'concrete' || surface === 'metal')
+    ) {
       return {
         escalatedTile: 'thermal_slag',
-        scaleMul: 1.45,
+        scaleMul: cfg.slagScaleMul,
         escalatedGlow: { startColor: 0xff8a18, midColor: 0xd42c06, intensity: 3.1, duration: 4.2 },
       }
     }
-    if (zone.hits >= 2 && surface === 'concrete' && zone.chew >= 82) {
-      return { escalatedTile: 'concrete_rebar', scaleMul: 1.65 }
+    if (zone.hits >= 2 && surface === 'concrete' && zone.chew >= cfg.concreteRebarThreshold) {
+      return { escalatedTile: 'concrete_rebar', scaleMul: cfg.rebarScaleMul }
     }
-    if (zone.hits >= 2 && surface === 'metal' && zone.chew >= 82) {
-      return { escalatedTile: 'metal_breach', scaleMul: 1.55 }
+    if (zone.hits >= 2 && surface === 'metal' && zone.chew >= cfg.metalBreachThreshold) {
+      return { escalatedTile: 'metal_breach', scaleMul: cfg.breachScaleMul }
     }
-    if (zone.hits >= 2 && surface === 'sand' && zone.chew >= 64) {
-      return { scaleMul: 1.52 }
+    if (zone.hits >= 2 && surface === 'sand' && zone.chew >= cfg.sandCraterThreshold) {
+      return { scaleMul: cfg.sandScaleMul }
     }
     return { scaleMul: 1 }
   }
@@ -1129,8 +1191,9 @@ export class Effects {
   }
 
   /**
-   * Place a weapon- & surface-specific PBR decal from the 16-tile atlas onto static world geometry,
-   * supporting directional slash orientation and per-instance cooling HDR emissive glow!
+   * Place a weapon- & surface-specific PBR decal from the 20-tile atlas onto static/destructible geometry,
+   * supporting exact surface-face edge clipping (`clip`), directional slash/keyhole alignment (`tangent`),
+   * owner-tracked lifecycle invalidation (`ownerId`), and per-instance cooling HDR emissive glow!
    */
   addSurfaceDecal(
     pos: Vec,
@@ -1142,20 +1205,69 @@ export class Effects {
       tint?: number
       tangent?: Vec | null
       glow?: DecalGlowConfig
+      clip?: DecalClipSupport
+      ownerId?: number
     },
-  ) {
+  ): boolean {
+    const jitter = opts.tangent ? 1 : 0.9 + Math.random() * 0.22
+    const sx = Math.max(0.02, (opts.scaleX ?? 0.16) * jitter)
+    const sy = Math.max(0.02, (opts.scaleY ?? opts.scaleX ?? 0.16) * jitter)
+
+    const flipX = opts.tangent ? 1 : Math.random() < 0.5 ? 1 : -1
+    const flipY = opts.tangent ? 1 : Math.random() < 0.5 ? 1 : -1
+
+    let quadW = sx
+    let quadH = sy
+    let uMin = 0
+    let uMax = 1
+    let vMin = 0
+    let vMax = 1
+    let m00 = flipX
+    let m01 = 0
+    let m10 = 0
+    let m11 = flipY
+
+    if (opts.clip) {
+      const cl = opts.clip
+      let spin = Math.random() * Math.PI * 2
+      if (opts.tangent && opts.tangent.lengthSq() > 1e-6) {
+        const tU = opts.tangent.dot(cl.faceU)
+        const tV = opts.tangent.dot(cl.faceV)
+        if (tU * tU + tV * tV > 1e-6) spin = Math.atan2(tV, tU)
+      }
+      const c = Math.cos(spin)
+      const s = Math.sin(spin)
+      quadW = Math.max(0.02, Math.abs(c) * sx + Math.abs(s) * sy)
+      quadH = Math.max(0.02, Math.abs(s) * sx + Math.abs(c) * sy)
+      uMin = T.MathUtils.clamp(0.5 - cl.left / quadW, 0, 1)
+      uMax = T.MathUtils.clamp(0.5 + cl.right / quadW, 0, 1)
+      vMin = T.MathUtils.clamp(0.5 - cl.down / quadH, 0, 1)
+      vMax = T.MathUtils.clamp(0.5 + cl.up / quadH, 0, 1)
+      if (uMax - uMin < 0.045 || vMax - vMin < 0.045) return false
+
+      m00 = (quadW / sx) * c * flipX
+      m01 = (quadH / sx) * s * flipX
+      m10 = -(quadW / sy) * s * flipY
+      m11 = (quadH / sy) * c * flipY
+
+      _bX.copy(cl.faceU).normalize()
+      _bY.copy(cl.faceV).normalize()
+      _bZ.copy(normal)
+      if (_bZ.lengthSq() < 1e-6) _bZ.set(0, 1, 0)
+      else _bZ.normalize()
+      _bMat.makeBasis(_bX, _bY, _bZ)
+      _dummy.quaternion.setFromRotationMatrix(_bMat)
+    } else {
+      orientSurfaceQuat(normal, _dummy.quaternion, opts.tangent, !opts.tangent)
+    }
+
     const idx = this.decalCursor
     this.decalCursor = (this.decalCursor + 1) % MAX_DECALS
     if (this.decalCount < MAX_DECALS) this.decalCount++
 
-    const jitter = opts.tangent ? 1 : 0.88 + Math.random() * 0.26
-    const sx = (opts.scaleX ?? 0.2) * jitter
-    const sy = (opts.scaleY ?? opts.scaleX ?? 0.2) * jitter
-
-    // Tiny staggered offset along normal clears corrugated container ribs & prevents coplanar decal z-fighting
-    _dummy.position.copy(pos).addScaledVector(normal, 0.018 + (idx % 16) * 0.0003)
-    orientSurfaceQuat(normal, _dummy.quaternion, opts.tangent, !opts.tangent)
-    _dummy.scale.set(sx, sy, 1)
+    // Tight flush offset clears coplanar surfaces & corrugated steel ribs without visible air gap
+    _dummy.position.copy(pos).addScaledVector(normal, 0.011 + (idx % 16) * 0.00025)
+    _dummy.scale.set(quadW, quadH, 1)
     _dummy.updateMatrix()
     this.decalMesh.setMatrixAt(idx, _dummy.matrix)
 
@@ -1169,7 +1281,24 @@ export class Effects {
     this.decalTiles[tOff + 2] = tw
     this.decalTiles[tOff + 3] = th
 
+    this.decalClips[tOff] = uMin
+    this.decalClips[tOff + 1] = uMax
+    this.decalClips[tOff + 2] = vMin
+    this.decalClips[tOff + 3] = vMax
+
+    this.decalUvXforms[tOff] = m00
+    this.decalUvXforms[tOff + 1] = m01
+    this.decalUvXforms[tOff + 2] = m10
+    this.decalUvXforms[tOff + 3] = m11
+
     const st = this.decalStates[idx]
+    st.hidden = false
+    st.clipped = uMin > 0.001 || uMax < 0.999 || vMin > 0.001 || vMax < 0.999
+    st.ownerId = opts.ownerId ?? 0
+    st.worldY = pos.y
+    st.worldPos.copy(pos)
+    st.tile = opts.tile
+
     if (opts.glow) {
       st.active = true
       st.age = 0
@@ -1195,9 +1324,78 @@ export class Effects {
     markRangeDirty(this.decalMesh.instanceColor, idx, idx, this.decalCount, 64)
     markRangeDirty(this.decalTileAttr, idx, idx, this.decalCount, 64)
     markRangeDirty(this.decalGlowAttr, idx, idx, this.decalCount, 64)
+    markRangeDirty(this.decalClipAttr, idx, idx, this.decalCount, 64)
+    markRangeDirty(this.decalUvXformAttr, idx, idx, this.decalCount, 64)
     this.decalMesh.count = this.decalCount
     this.decalMesh.visible = true
     this.lastDecalTile = opts.tile
+    return true
+  }
+
+  /**
+   * Immediately purge world decals attached to a destroyed/degraded structure (barrier segment, shattered
+   * glass pane, or cratered fortress base) so bullet holes NEVER float in mid-air after geometry breaks!
+   */
+  clearDecalsForOwner(ownerId: number, minY = -Infinity): number {
+    if (!ownerId || !this.decalCount) return 0
+    let removed = 0
+    let minIdx = this.decalCount
+    let maxIdx = -1
+    for (let i = 0; i < this.decalCount; i++) {
+      const st = this.decalStates[i]
+      if (st.hidden || st.ownerId !== ownerId || st.worldY < minY) continue
+      st.hidden = true
+      st.active = false
+      st.ownerId = 0
+      _dummy.position.set(0, -999, 0)
+      _dummy.quaternion.identity()
+      _dummy.scale.set(0, 0, 0)
+      _dummy.updateMatrix()
+      this.decalMesh.setMatrixAt(i, _dummy.matrix)
+      const off = i * 4
+      this.decalGlows[off + 3] = 0
+      if (i < minIdx) minIdx = i
+      if (i > maxIdx) maxIdx = i
+      removed++
+    }
+    if (removed > 0) {
+      markRangeDirty(this.decalMesh.instanceMatrix, minIdx, maxIdx, this.decalCount, 64)
+      markRangeDirty(this.decalGlowAttr, minIdx, maxIdx, this.decalCount, 64)
+    }
+    for (let i = this.chewZones.length - 1; i >= 0; i--) {
+      const z = this.chewZones[i]
+      if (z.ownerId === ownerId && z.pos.y >= minY) this.chewZones.splice(i, 1)
+    }
+    return removed
+  }
+
+  /** Count visible non-purged decals currently attached to a given structure owner ID. */
+  activeDecalCountForOwner(ownerId: number, minY = -Infinity): number {
+    let count = 0
+    for (let i = 0; i < this.decalCount; i++) {
+      const st = this.decalStates[i]
+      if (!st.hidden && st.ownerId === ownerId && st.worldY >= minY) count++
+    }
+    return count
+  }
+
+  /** Inspect whether the most recently stamped surface decal was clipped against a surface edge. */
+  lastDecalClipped(): boolean {
+    if (this.decalCount === 0) return false
+    const idx = (this.decalCursor + MAX_DECALS - 1) % MAX_DECALS
+    return !!this.decalStates[idx]?.clipped
+  }
+
+  /** Remove and dispose any prop-attached decals belonging to a destroyed crate or barrel. */
+  removePropDecals(propModel: T.Object3D) {
+    for (let i = this.propDecals.length - 1; i >= 0; i--) {
+      const pd = this.propDecals[i]
+      if (pd.mesh.parent === propModel) {
+        pd.mesh.removeFromParent()
+        pd.ownedMat?.dispose()
+        this.propDecals.splice(i, 1)
+      }
+    }
   }
 
   /** Backward-compatible bullet-hole / scorch decal helper */
@@ -1237,6 +1435,7 @@ export class Effects {
    * Stamp a weapon-specific PBR impact decal directly onto a moving dynamic prop (`barrel` or `crate`)
    * so bullet holes, .50 BMG breaches, Railgun glowing bores, Phaser slag melts, and Lightsaber slashes
    * ride & tumble physically with the prop (and add ZERO children to `scene.children`)!
+   * When `curvedBarrel` is true, uses a shared cylindrical patch that wraps seamlessly around the round drum!
    */
   attachPropDecal(
     propModel: T.Object3D,
@@ -1248,6 +1447,7 @@ export class Effects {
       scaleY: number
       localTangent?: Vec | null
       glow?: DecalGlowConfig
+      curvedBarrel?: boolean
     },
   ) {
     let mat: T.MeshStandardMaterial
@@ -1256,14 +1456,14 @@ export class Effects {
       mat = new T.MeshStandardMaterial({
         map: this.atlas.map,
         normalMap: this.atlas.normalMap,
-        normalScale: new T.Vector2(1.15, 1.15),
+        normalScale: new T.Vector2(1.25, 1.25),
         roughnessMap: this.atlas.roughnessMap,
         roughness: 1,
         metalness: 0.25,
         emissive: opts.glow.startColor,
         emissiveMap: this.atlas.emissiveMap,
         emissiveIntensity: opts.glow.intensity,
-        envMapIntensity: 1.1,
+        envMapIntensity: 1.15,
         transparent: true,
         opacity: 0.97,
         depthWrite: false,
@@ -1275,13 +1475,26 @@ export class Effects {
       mat = this.atlas.propStaticMat
     }
 
-    const decalMesh = new T.Mesh(this.atlas.tileGeos[tile], mat)
-    decalMesh.position.copy(localPos).addScaledVector(localNormal, 0.011)
-    orientSurfaceQuat(localNormal, decalMesh.quaternion, opts.localTangent, !opts.localTangent)
-    decalMesh.scale.set(opts.scaleX, opts.scaleY, 1)
+    const useCurved = !!opts.curvedBarrel && Math.abs(localNormal.y) < 0.5
+    let decalMesh: T.Mesh
+    if (useCurved) {
+      const bucket = pickBarrelDecalBucket(opts.scaleX)
+      decalMesh = new T.Mesh(this.atlas.barrelTileGeos[tile][bucket], mat)
+      decalMesh.position.copy(localPos).addScaledVector(localNormal, 0.005)
+      // Align cylinder patch normal (+Z) directly with radial barrel normal around local +Y axis
+      const yaw = Math.atan2(localNormal.x, localNormal.z)
+      decalMesh.quaternion.setFromAxisAngle(_up, yaw)
+      decalMesh.scale.set(1, opts.scaleY, 1)
+    } else {
+      decalMesh = new T.Mesh(this.atlas.tileGeos[tile], mat)
+      decalMesh.position.copy(localPos).addScaledVector(localNormal, 0.009)
+      orientSurfaceQuat(localNormal, decalMesh.quaternion, opts.localTangent, !opts.localTangent)
+      decalMesh.scale.set(opts.scaleX, opts.scaleY, 1)
+    }
     decalMesh.castShadow = false
     decalMesh.receiveShadow = true
     decalMesh.userData.propDecalTile = tile
+    decalMesh.userData.curvedBarrel = useCurved
     propModel.add(decalMesh)
 
     this.propDecals.push({ mesh: decalMesh, ownedMat, glow: opts.glow, age: 0, seed: Math.random() * 100 })
@@ -1292,6 +1505,15 @@ export class Effects {
     }
     this.lastDecalTile = tile
     return decalMesh
+  }
+
+  /** Sparks & metallic ping when bullets strike exposed twisted steel rebar inside chewed concrete barriers! */
+  rebarSparkVfx(pos: Vec, normal: Vec, reflectDir?: Vec, playAudio = true) {
+    const dir = reflectDir && reflectDir.lengthSq() > 1e-4 ? reflectDir : normal
+    this.armorSpall(pos, dir, OBJECT_IMPACT_CONFIG.rebarSpark.sparkCount, false)
+    this.flashLight(pos, 0xffd278, 3.0, 5.2, 0.055)
+    this.spawnDebris(pos, normal, 0xa8a093, 3, 4.2, 0.55)
+    if (playAudio) this.audio.ricochet(true, pos, 1.0)
   }
 
   /** Gun-barrel translucent muzzle smoke wisp */
@@ -1316,7 +1538,8 @@ export class Effects {
 
   /**
    * Full weapon- and surface-differentiated world/object impact VFX:
-   * distinct decals, cooling glows, sparks, smoke plumes, dynamic flashes, 3D rubble/metal/glass debris, and spatial audio!
+   * surface-clipped 3D-parallax decals, oblique grazing keyholes/ricochets, cooling glows, sparks,
+   * surface-tinted smoke plumes, dynamic flashes, elevated 3D rubble/metal/glass debris, and spatial audio!
    */
   weaponSurfaceImpact(
     pos: Vec,
@@ -1330,31 +1553,51 @@ export class Effects {
       playAudio?: boolean
       electric?: boolean
       reducedParticles?: boolean
+      clip?: DecalClipSupport
+      ownerId?: number
+      surfaceTint?: number
+      grazing?: GrazingProfile
+      reflectDir?: Vec
+      floorY?: number
+      extraChipColor?: number
     } = {},
   ) {
     const power = opts.power ?? 1
     const placeDecal = opts.placeDecal ?? true
     const playAudio = opts.playAudio ?? true
     const reduced = !!opts.reducedParticles
+    const grazing = opts.grazing
+    const floorY = opts.floorY ?? 0
+    const sparkDir = grazing?.isRicochet && opts.reflectDir ? opts.reflectDir : normal
     const resolved = resolveSurfaceImpact(weapon, surface, power)
     this.lastImpactWeapon = weapon
 
     if (placeDecal) {
-      const chew = this.recordSurfaceChew(pos, surface, weapon)
+      const chew = this.recordSurfaceChew(pos, surface, weapon, opts.ownerId ?? 0)
       const tile = chew.escalatedTile ?? resolved.tile
+      const stretchX = !chew.escalatedTile && grazing?.isGrazing ? grazing.stretchX : 1
+      const squeezeY = !chew.escalatedTile && grazing?.isGrazing ? grazing.squeezeY : 1
+      const useTangent = chew.escalatedTile
+        ? null
+        : resolved.alignToTangent || grazing?.isGrazing
+          ? opts.tangent
+          : null
+      const tint = opts.surfaceTint ?? resolved.tint
       this.addSurfaceDecal(pos, normal, {
         tile,
-        scaleX: resolved.scaleX * chew.scaleMul,
-        scaleY: resolved.scaleY * chew.scaleMul,
-        tint: resolved.tint,
-        tangent: chew.escalatedTile ? null : resolved.alignToTangent ? opts.tangent : null,
+        scaleX: resolved.scaleX * chew.scaleMul * stretchX,
+        scaleY: resolved.scaleY * chew.scaleMul * squeezeY,
+        tint,
+        tangent: useTangent,
         glow: chew.escalatedGlow ?? resolved.glow,
+        clip: opts.clip,
+        ownerId: opts.ownerId,
       })
       if (chew.escalatedTile === 'concrete_rebar') {
-        this.spawnSlabs(pos, normal, [0xc8c0b2, 0x8e867c, 0x5c3624], 4, 4.8, 0.72)
+        this.spawnSlabs(pos, normal, [0xc8c0b2, 0x8e867c, 0x5c3624], 4, 4.8, 0.72, 0.95, floorY)
         if (playAudio) this.audio.concreteCrumble(false, pos)
       } else if (chew.escalatedTile === 'metal_breach') {
-        this.spawnSlabs(pos, normal, [0x4d5963, 0xa8b4be, 0x2f3c46], 4, 5.2, 0.72)
+        this.spawnSlabs(pos, normal, [0x4d5963, 0xa8b4be, 0x2f3c46], 4, 5.2, 0.72, 0.95, floorY)
         if (playAudio) this.audio.metalTear(pos)
       } else if (chew.escalatedTile === 'thermal_slag') {
         this.smoke(
@@ -1366,6 +1609,17 @@ export class Effects {
           { color: 0x221b18, size: 0.3, grow: 0.95, life: 1.25, opacity: 0.56, rise: 0.85 },
         )
       }
+    }
+
+    // Chipped paint flakes when hitting hazard stripes / painted steel trims!
+    if (opts.extraChipColor !== undefined && !reduced) {
+      this.spawnDebris(pos, sparkDir, opts.extraChipColor, weapon === 'k50' ? 5 : 3, 4.6, 0.62, floorY)
+    }
+
+    // Grazing ricochet directional spark jet + realistic tumbling lead whine!
+    if (grazing?.isRicochet && !reduced) {
+      this.armorSpall(pos, sparkDir, surface === 'metal' ? 18 : 10, weapon === 'k50')
+      if (playAudio) this.audio.ricochet(surface === 'metal', pos, power)
     }
 
     // --- EXOTIC & ENERGY WEAPON IMPACTS ---
@@ -1382,7 +1636,7 @@ export class Effects {
             : surface === 'glass'
               ? 0xbce8ff
               : 0xc8c0b2
-      this.spawnDebris(pos, normal, chunkCol, 12, 7.2, 1.25)
+      this.spawnDebris(pos, sparkDir, chunkCol, 12, 7.2, 1.25, floorY)
       for (let i = 0; i < 4; i++) {
         const v = normal
           .clone()
@@ -1567,10 +1821,11 @@ export class Effects {
     if (surface === 'glass') {
       this.spawnGlassShards(
         pos,
-        normal,
+        sparkDir,
         reduced ? 2 : isHeavy ? 14 : 6,
         isHeavy ? 5.5 : 3.8,
         isHeavy ? 0.95 : 0.65,
+        floorY,
       )
       this.burst(pos, 0xe8f8ff, reduced ? 2 : isHeavy ? 14 : 7, 4.5)
       if (playAudio) this.audio.impact('glass', pos, isHeavy ? 1.25 : 0.8)
@@ -1579,8 +1834,16 @@ export class Effects {
         this.burst(pos, 0xffd272, 4, 4.2)
       } else {
         const sparkCount = isHeavy ? 28 : isPellet ? 10 : 14
-        this.armorSpall(pos, normal, sparkCount, isHeavy)
-        this.spawnDebris(pos, normal, 0x8d98a2, isHeavy ? 9 : 3, isHeavy ? 6.2 : 3.8, isHeavy ? 0.95 : 0.58)
+        this.armorSpall(pos, sparkDir, sparkCount, isHeavy)
+        this.spawnDebris(
+          pos,
+          sparkDir,
+          0x8d98a2,
+          isHeavy ? 9 : 3,
+          isHeavy ? 6.2 : 3.8,
+          isHeavy ? 0.95 : 0.58,
+          floorY,
+        )
         this.flashLight(
           pos,
           isHeavy ? 0xffc864 : 0xffb24c,
@@ -1589,20 +1852,23 @@ export class Effects {
           isHeavy ? 0.08 : 0.05,
         )
       }
-      if (playAudio) this.audio.impact('metal', pos, isHeavy ? 1.45 : isPellet ? 0.8 : power)
+      if (playAudio && !grazing?.isRicochet)
+        this.audio.impact('metal', pos, isHeavy ? 1.45 : isPellet ? 0.8 : power)
     } else if (surface === 'concrete') {
+      const dustCol = opts.surfaceTint ?? 0xd2c8b8
       if (reduced) {
-        this.burst(pos, electric ? 0x62f6ff : 0xd9cbb8, 3, 3.6)
-        this.spawnDebris(pos, normal, 0xc6beb0, 1, 3.2, 0.5)
+        this.burst(pos, electric ? 0x62f6ff : dustCol, 3, 3.6)
+        this.spawnDebris(pos, sparkDir, dustCol, 1, 3.2, 0.5, floorY)
       } else {
-        this.burst(pos, electric ? 0x62f6ff : 0xd9cbb8, isHeavy ? 18 : isPellet ? 6 : 9, isHeavy ? 6.5 : 4.2)
+        this.burst(pos, electric ? 0x62f6ff : dustCol, isHeavy ? 18 : isPellet ? 6 : 9, isHeavy ? 6.5 : 4.2)
         this.spawnDebris(
           pos,
-          normal,
-          0xc4bcb0,
+          sparkDir,
+          dustCol,
           isHeavy ? 14 : isPellet ? 3 : 5,
           isHeavy ? 6.4 : 3.8,
-          isHeavy ? 1.3 : 0.65,
+          isHeavy ? 1.2 : 0.62,
+          floorY,
         )
         if (isHeavy) this.flashLight(pos, 0xffcc88, 3.2, 6, 0.065)
         const puffs = isHeavy ? 5 : isPellet ? 1 : 2
@@ -1618,15 +1884,16 @@ export class Effects {
               ),
             )
           this.smoke(pos.clone().addScaledVector(normal, 0.05), v, {
-            color: i % 2 === 0 ? 0xd2c8b8 : 0xb8afa2,
-            size: isHeavy ? 0.34 : isPellet ? 0.14 : 0.2,
-            grow: isHeavy ? 1.25 : 0.65,
-            life: (isHeavy ? 1.15 : 0.65) + Math.random() * 0.35,
-            opacity: isHeavy ? 0.56 : 0.4,
+            color: i % 2 === 0 ? dustCol : 0xb2aaa0,
+            size: isHeavy ? 0.3 : isPellet ? 0.13 : 0.18,
+            grow: isHeavy ? 1.15 : 0.6,
+            life: (isHeavy ? 1.1 : 0.62) + Math.random() * 0.35,
+            opacity: isHeavy ? 0.5 : 0.36,
           })
         }
       }
-      if (playAudio) this.audio.impact('concrete', pos, isHeavy ? 1.45 : isPellet ? 0.75 : power)
+      if (playAudio && !grazing?.isRicochet)
+        this.audio.impact('concrete', pos, isHeavy ? 1.45 : isPellet ? 0.75 : power)
     } else {
       // Desert sand: compact sand puff for 5.56mm vs tall volcanic desert sand geyser for .50 BMG!
       if (reduced) {
@@ -1635,11 +1902,12 @@ export class Effects {
         this.burst(pos, electric ? 0x62f6ff : 0xdbb07c, isHeavy ? 20 : isPellet ? 6 : 10, isHeavy ? 7.2 : 4.5)
         this.spawnDebris(
           pos,
-          normal,
+          sparkDir,
           0xc99662,
           isHeavy ? 12 : isPellet ? 3 : 4,
           isHeavy ? 6.6 : 3.8,
-          isHeavy ? 1.25 : 0.6,
+          isHeavy ? 1.2 : 0.58,
+          floorY,
         )
         const puffs = isHeavy ? 5 : isPellet ? 1 : 2
         for (let i = 0; i < puffs; i++) {
@@ -2327,7 +2595,7 @@ export class Effects {
     )
   }
 
-  spawnCasing(pos: Vec, vel: Vec, kind: CasingKind = 'rifle') {
+  spawnCasing(pos: Vec, vel: Vec, kind: CasingKind = 'rifle', floorY = 0) {
     let idx: number
     if (this.casingCount < MAX_CASINGS) {
       idx = this.casingCount++
@@ -2341,6 +2609,7 @@ export class Effects {
           ttl: 0,
           bounces: 0,
           kind: 'rifle',
+          floorY: 0.018,
         })
       }
     } else {
@@ -2361,6 +2630,7 @@ export class Effects {
     c.ttl = 4.6 + Math.random() * 1.4
     c.bounces = 0
     c.kind = kind
+    c.floorY = Math.min(pos.y, floorY + 0.018)
     if (kind === 'heavy') c.scale.set(1.55, 2.05, 1.55)
     else if (kind === 'shotgun') c.scale.set(1.75, 1.45, 1.75)
     else if (kind === 'pistol') c.scale.set(0.68, 0.72, 0.68)
@@ -2540,8 +2810,8 @@ export class Effects {
             d.euler.x += d.rot.x * dt
             d.euler.y += d.rot.y * dt
             d.euler.z += d.rot.z * dt
-            if (d.pos.y <= floorY) {
-              d.pos.y = floorY
+            if (d.pos.y <= d.floorY) {
+              d.pos.y = d.floorY
               d.vel.y = Math.abs(d.vel.y) * restitution
               d.vel.x *= 0.56
               d.vel.z *= 0.56
@@ -2657,8 +2927,8 @@ export class Effects {
           c.euler.x += c.rot.x * dt
           c.euler.y += c.rot.y * dt
           c.euler.z += c.rot.z * dt
-          if (c.pos.y <= 0.018) {
-            c.pos.y = 0.018
+          if (c.pos.y <= c.floorY) {
+            c.pos.y = c.floorY
             c.vel.y = Math.abs(c.vel.y) * 0.42
             c.vel.x *= 0.58
             c.vel.z *= 0.58
@@ -2666,7 +2936,9 @@ export class Effects {
             c.bounces++
             if (c.bounces === 1 || c.bounces === 2) {
               const surf: SurfaceType =
-                Math.abs(c.pos.x) <= 5.58 && c.pos.z >= 0.9 && c.pos.z <= 19.1 ? 'concrete' : 'sand'
+                c.floorY > 0.25 || (Math.abs(c.pos.x) <= 5.58 && c.pos.z >= 0.9 && c.pos.z <= 19.1)
+                  ? 'concrete'
+                  : 'sand'
               this.casingClink(c.kind, c.pos, surf)
             }
             if (c.bounces >= 4) {
@@ -2774,11 +3046,28 @@ export class Effects {
     this.decalMesh.count = 0
     this.decalMesh.visible = false
     this.decalGlows.fill(0)
+    for (let i = 0; i < MAX_DECALS; i++) {
+      const off = i * 4
+      this.decalClips[off] = 0
+      this.decalClips[off + 1] = 1
+      this.decalClips[off + 2] = 0
+      this.decalClips[off + 3] = 1
+      this.decalUvXforms[off] = 1
+      this.decalUvXforms[off + 1] = 0
+      this.decalUvXforms[off + 2] = 0
+      this.decalUvXforms[off + 3] = 1
+      const st = this.decalStates[i]
+      st.active = false
+      st.hidden = true
+      st.clipped = false
+      st.ownerId = 0
+    }
     this.decalMesh.instanceMatrix.clearUpdateRanges()
     this.decalMesh.instanceColor!.clearUpdateRanges()
     this.decalTileAttr.clearUpdateRanges()
     this.decalGlowAttr.clearUpdateRanges()
-    for (const st of this.decalStates) st.active = false
+    this.decalClipAttr.clearUpdateRanges()
+    this.decalUvXformAttr.clearUpdateRanges()
     for (const pd of this.propDecals) {
       pd.mesh.removeFromParent()
       pd.ownedMat?.dispose()

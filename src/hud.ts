@@ -177,6 +177,7 @@ export class Hud {
   private ticksEl = el('ticks')
   private archNameEl = el('archName')
   private archTagEl = el('archTag')
+  private stanceBadgeEl = el('stanceBadge')
   private healthEl = el('health')
   private armorEl = el('armor')
   private focusValEl = el('focusVal')
@@ -233,6 +234,7 @@ export class Hud {
   private lastFocus = ''
   private lastKills = ''
   private lastHostile: boolean | null = null
+  private lastCrouching: boolean | null = null
   private lastHpTr = ''
   private lastBlueTr = ''
   private lastFocusTr = ''
@@ -1359,6 +1361,12 @@ export class Hud {
       this.combatLabelEl.textContent = g.settings.hostile ? 'ENGAGING' : 'PASSIVE'
     }
 
+    const isCrouched = g.crouching || g.crouch > 0.35
+    if (this.lastCrouching !== isCrouched) {
+      this.lastCrouching = isCrouched
+      this.stanceBadgeEl.hidden = !isCrouched
+    }
+
     // Bullet Time screen vignette & E slot indicator
     const btOp = !(g.bulletTimeBlend > 0.01) ? '0' : Math.min(1, g.bulletTimeBlend).toFixed(2)
     if (btOp !== this.lastBtOpacity) this.btVigEl.style.opacity = this.lastBtOpacity = btOp
@@ -1503,14 +1511,15 @@ export class Hud {
       this.reticleEl.hidden = reticleHidden
     }
     const wId = g.weaponId
+    const crouchTighten = 1 - g.crouch * 0.32
     const rawSpread =
-      wId === 'sg12'
+      (wId === 'sg12'
         ? 12 + g.kick * 8
         : wId === 'm90'
           ? g.kick * 4 + g.motion * 1.5
           : wId === 'p42'
             ? g.kick * 4.5 + g.motion * 1.8
-            : g.kick * 7 + g.motion * 3
+            : g.kick * 7 + g.motion * 3) * crouchTighten
     const spread = `${Math.round(rawSpread * 20) / 20}px`
     if (spread !== this.lastSpread) {
       this.lastSpread = spread

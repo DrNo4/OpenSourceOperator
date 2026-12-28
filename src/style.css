@@ -1028,6 +1028,17 @@ kbd {
   border-left: 3px solid var(--arch);
   background: #0d1724b8;
 }
+#stanceBadge {
+  font:
+    700 0.72rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.1rem;
+  color: var(--ice);
+  padding: 0.18rem 0.42rem;
+  border: 1px solid #75e7ff70;
+  border-radius: 2px;
+  background: #0b1a28d4;
+}
 #archTag {
   font-style: normal;
   font-size: 0.68rem;
