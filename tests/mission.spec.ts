@@ -848,10 +848,17 @@ test('hardening pass 4 mission invariants: crater->reset barrier solidity, extra
     const gAny = g as unknown as {
       sector: {
         craterBase?: () => void
-        vipLayout?: { deckMinY: number; chokePoints: readonly { x: number; y: number; z: number; side: string }[] }
+        vipLayout?: {
+          deckMinY: number
+          chokePoints: readonly { x: number; y: number; z: number; side: string }[]
+        }
       }
       destructibles: {
-        barriers: { collider: { isEnabled: () => boolean; collisionGroups: () => number; solverGroups: () => number }; worldCenter: InstanceType<typeof V>; stage: number }[]
+        barriers: {
+          collider: { isEnabled: () => boolean; collisionGroups: () => number; solverGroups: () => number }
+          worldCenter: InstanceType<typeof V>
+          stage: number
+        }[]
         glassPanes: { collider: { isEnabled: () => boolean }; stage: number }[]
         applyBlast: (origin: InstanceType<typeof V>, radius: number) => unknown[]
         applyHit: (collider: unknown, weapon: string) => unknown
@@ -860,7 +867,14 @@ test('hardening pass 4 mission invariants: crater->reset barrier solidity, extra
         shockwaves: { active: boolean; age: number; maxAge: number }[]
         fireballs: { active: boolean; age: number; maxAge: number }[]
         spawnShockwave: (pos: InstanceType<typeof V>, r: number, maxAge: number, mega: boolean) => void
-        spawnFireball: (pos: InstanceType<typeof V>, vel: InstanceType<typeof V>, s0: number, s1: number, maxAge: number, core: boolean) => void
+        spawnFireball: (
+          pos: InstanceType<typeof V>,
+          vel: InstanceType<typeof V>,
+          s0: number,
+          s1: number,
+          maxAge: number,
+          core: boolean,
+        ) => void
         clear: () => void
       }
       smokeClouds: { pos: InstanceType<typeof V> }[]
@@ -878,7 +892,11 @@ test('hardening pass 4 mission invariants: crater->reset barrier solidity, extra
       extractHvtBot: () => void
       collectTargets: () => unknown[]
       deployBreakoutSmoke: () => void
-      ray: (origin: InstanceType<typeof V>, dir: InstanceType<typeof V>, len: number) => { collider: unknown } | null
+      ray: (
+        origin: InstanceType<typeof V>,
+        dir: InstanceType<typeof V>,
+        len: number,
+      ) => { collider: unknown } | null
     }
 
     // 1. H3: Sector 03 craterBase() disables destructibles cleanly (no phantom crater blast hits), and reset() restores solid enabled barrier colliders!
@@ -1075,4 +1093,149 @@ test('hardening pass 4 mission invariants: crater->reset barrier solidity, extra
     lastHurtUsesWorldTime: true,
     platformOverwatchHeld: true,
   })
+})
+
+test('browser E2E: Mission Debrief buttons (Replay, Free Roam, Sectors, Sandbox) are tappable via touchscreen while pointer-locked', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(180_000)
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+
+  await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
+  await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
+  await page.mouse.click(683, 384)
+  await expect(page.locator('#prompt')).toBeHidden()
+
+  const cdp = await context.newCDPSession(page)
+  const touchTapButton = async (selector: string, driftX = 0, driftY = 0, id = 1) => {
+    const pt = await page.locator(selector).evaluate((node) => {
+      const r = node.getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    })
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: pt.x, y: pt.y, id }],
+    })
+    if (driftX !== 0 || driftY !== 0) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: pt.x + driftX, y: pt.y + driftY, id }],
+      })
+    }
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    })
+  }
+
+  const completeIronspireByAirstrike = async () => {
+    await expect(page.locator('#alertBadge')).toHaveText('STEALTH', { timeout: 15000 })
+    await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+
+    // Equip LD-9 Valkyrie Designator [6], lock onto base, and call Air Strike from Overlook Ridge
+    await page.keyboard.press('6')
+    await expect(page.locator('#gunName')).toContainText('LD-9 VALKYRIE')
+    await page.mouse.down({ button: 'right' })
+    await expect(page.locator('#designatorHud')).toBeVisible()
+    await expect(page.locator('#desStatus')).toContainText('BASE LOCKED')
+    await page.waitForTimeout(150)
+    await page.mouse.down({ button: 'left' })
+    await page.waitForTimeout(120)
+    await page.mouse.up({ button: 'left' })
+    await page.mouse.up({ button: 'right' })
+    await expect(page.locator('#alertBadge')).toHaveText('CRATERED', { timeout: 30000 })
+    await expect(page.locator('#wpExfil')).toBeVisible()
+
+    // Sprint down the Overlook central ramp (north) to the valley floor, aim directly at the Extraction waypoint, and sprint onto the pad
+    await page.keyboard.down('ShiftLeft')
+    await page.keyboard.down('KeyW')
+    await expect
+      .poll(
+        async () => {
+          const txt = (await page.locator('#wpExfilDist').textContent()) ?? '999m'
+          return parseInt(txt, 10)
+        },
+        { timeout: 25000 },
+      )
+      .toBeLessThanOrEqual(24)
+    await page.keyboard.up('KeyW')
+
+    // Center the projected Extraction waypoint on the crosshair, then sprint straight onto the helipad
+    for (let step = 0; step < 12; step++) {
+      const dx = await page.evaluate(() => {
+        const r = document.getElementById('wpExfil')!.getBoundingClientRect()
+        return r.left + r.width / 2 - window.innerWidth / 2
+      })
+      if (Math.abs(dx) < 48) break
+      const moveX = Math.max(-260, Math.min(260, dx * 0.85))
+      await page.evaluate((mx) => {
+        window.dispatchEvent(new MouseEvent('mousemove', { movementX: mx, movementY: 0 }))
+      }, moveX)
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(undefined))))
+    }
+
+    await page.keyboard.down('KeyW')
+    await expect(page.locator('#missionDebrief')).toBeVisible({ timeout: 25000 })
+    await page.keyboard.up('KeyW')
+    await page.keyboard.up('ShiftLeft')
+    await expect(page.locator('#debriefTitle')).toHaveText('IRONSPIRE CRATERED')
+    await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+  }
+
+  // Lower render scale to 70% so software WebGL completes 3 full airstrike+exfil loops briskly
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#quality').selectOption('0.7')
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
+
+  // Deploy to Sector 03: Ironspire Vault
+  await page.keyboard.press('m')
+  await expect(page.locator('#levelMenu')).toBeVisible()
+  await page.locator('#levelMenu .levelCard[data-sector="airstrike"] .levelDeploy').click()
+  await expect(page.locator('#levelMenu')).toBeHidden()
+
+  // Complete Sector 03 and verify Sectors + Free Roam debrief buttons via touchscreen while pointer-locked
+  await completeIronspireByAirstrike()
+
+  // 1. Tap SECTORS [M] -> opens #levelMenu; close to return to debrief card
+  await touchTapButton('#debriefSectors', 0, 0, 10)
+  await expect(page.locator('#levelMenu')).toBeVisible()
+  await page.locator('#levelClose').click()
+  await expect(page.locator('#levelMenu')).toBeHidden()
+  await expect(page.locator('#missionDebrief')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+
+  // 2. Tap FREE ROAM (with 16px finger drift) -> dismisses debrief while staying in Ironspire Vault
+  await touchTapButton('#debriefRoam', 16, 5, 11)
+  await expect(page.locator('#missionDebrief')).toBeHidden()
+  await expect(page.locator('#location')).toContainText('IRONSPIRE VAULT')
+  await expect(page.locator('#menu')).toBeHidden()
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+
+  // 3. Restart Sector 03 via HUD [M] SECTORS button touch tap, complete again, and tap REPLAY [R] -> restarts mission cleanly
+  await touchTapButton('#modeToggle', 0, 0, 12)
+  await expect(page.locator('#levelMenu')).toBeVisible()
+  await page.locator('#levelMenu .levelCard[data-sector="airstrike"] .levelRestart').click()
+  await expect(page.locator('#levelMenu')).toBeHidden()
+  await completeIronspireByAirstrike()
+  await touchTapButton('#debriefReplay', 10, -4, 13)
+  await expect(page.locator('#missionDebrief')).toBeHidden()
+  await expect(page.locator('#alertBadge')).toHaveText('STEALTH', { timeout: 15000 })
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+
+  // 4. Complete once more and tap SANDBOX -> returns to Dustfall Sandbox cleanly
+  await completeIronspireByAirstrike()
+  await touchTapButton('#debriefSandbox', 0, 0, 14)
+  await expect(page.locator('#missionDebrief')).toBeHidden()
+  await expect(page.locator('#missionTracker')).toBeHidden()
+  await expect(page.locator('#location')).toContainText('DUSTFALL RANGE')
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+
+  expect(errors).toEqual([])
 })
