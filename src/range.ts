@@ -154,7 +154,7 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
   }
   solid(0, -0.25, 0, 90, 0.5, 90, 0, { isFloor: true })
   // Visual-only flush slab: the 90x90 ground solid above already supplies the y=0 floor collider.
-  box(g, slab, 0, -0.1, 10, 11, 0.2, 18)
+  box(g, slab, 0, -0.1, 10, 11, 0.2, 18).castShadow = false
   for (const s of [-1, 1]) {
     box(g, yellow, s * 4.96, 0.004, 10, 0.1, 0.008, 18)
     box(g, white, s * 2.34, 0.004, 10, 0.064, 0.008, 18)
@@ -318,7 +318,9 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
       z = (rng() - 0.5) * 41
     if (Math.abs(x) < 6 && z > 0) continue
     const r = 0.15 + rng() * 0.38
-    cylinder(g, fabric(0xb88154, 0.94), x, 0.005, z, r, 0.008, 7).scale.z = 0.23
+    const pebble = cylinder(g, fabric(0xb88154, 0.94), x, 0.005, z, r, 0.008, 7)
+    pebble.scale.z = 0.23
+    pebble.castShadow = false
   }
   bake(g)
   freezeStatic(g)

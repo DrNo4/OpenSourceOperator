@@ -132,6 +132,14 @@ export class TacticalNav {
   private exposure: Float32Array
   private hazard: Float32Array
   private threatReady = false
+  private terrainVer = 0
+  private lastExpTerrainVer = -1
+  private lastExpX = NaN
+  private lastExpY = NaN
+  private lastExpZ = NaN
+  private lastExpFx = NaN
+  private lastExpFz = NaN
+  private hadHazards = false
   // Pre-allocated generation-stamped A* scratch buffers (zero allocations or full-grid wipes during path queries!)
   private gScore: Float32Array
   private fScore: Float32Array
@@ -268,6 +276,7 @@ export class TacticalNav {
         this.opaqueHeight[i] = height
       }
     }
+    this.terrainVer++
   }
 
   /** Open walkable & sightline cells inside a wall/cover breach carved by HE or Nova explosives. */
@@ -294,17 +303,21 @@ export class TacticalNav {
         }
       }
     }
+    this.terrainVer++
   }
 
   clearThreatMap() {
     this.exposure.fill(0)
     this.hazard.fill(0)
     this.threatReady = false
+    this.lastExpTerrainVer = -1
+    this.hadHazards = false
   }
 
   resetDynamicState() {
     this.blocked.set(this.baseBlocked)
     this.opaqueHeight.set(this.baseOpaqueHeight)
+    this.terrainVer++
     this.clearThreatMap()
   }
 
@@ -323,62 +336,87 @@ export class TacticalNav {
     hazards?: readonly NavHazard[],
     hazardCount = hazards?.length ?? 0,
   ) {
-    this.exposure.fill(0)
-    this.hazard.fill(0)
-    this.threatReady = true
-
     const fwdLen = Math.hypot(playerFwdX, playerFwdZ)
     const fx = fwdLen > 1e-4 ? playerFwdX / fwdLen : 0
     const fz = fwdLen > 1e-4 ? playerFwdZ / fwdLen : -1
 
-    const STEP = 0.65
-    const MAX_DIST = this.maxRayDist
-    const soldierEyeH = 1.38
-    const minX = this.minX
-    const minZ = this.minZ
-    const invCellSize = this.invCellSize
-    const dimX = this.dimX
-    const rayMinX = minX + 0.1
-    const rayMaxX = this.maxX - 0.1
-    const rayMinZ = minZ + 0.1
-    const rayMaxZ = this.maxZ - 0.1
+    const exposureValid =
+      this.threatReady &&
+      this.lastExpTerrainVer === this.terrainVer &&
+      Math.abs(playerX - this.lastExpX) < 1e-5 &&
+      Math.abs(playerY - this.lastExpY) < 1e-5 &&
+      Math.abs(playerZ - this.lastExpZ) < 1e-5 &&
+      Math.abs(fx - this.lastExpFx) < 1e-5 &&
+      Math.abs(fz - this.lastExpFz) < 1e-5
 
-    for (let r = 0; r < THREAT_RAYS; r++) {
-      const dx = THREAT_RAY_DX[r]
-      const dz = THREAT_RAY_DZ[r]
-      // Constant view-cone factor along this ray: directly in crosshair = 1.0, peripheral = 0.48, behind back = 0.24
-      const dot = dx * fx + dz * fz
-      const viewWeight = dot > 0.5 ? 0.55 + (dot - 0.5) * 0.9 : 0.24 + Math.max(0, dot + 0.35) * 0.36
-      let maxBlockSlope = -Infinity
+    this.threatReady = true
 
-      for (let dist = 1.0; dist <= MAX_DIST; dist += STEP) {
-        const wx = playerX + dx * dist
-        const wz = playerZ + dz * dist
-        if (!(wx >= rayMinX && wx <= rayMaxX && wz >= rayMinZ && wz <= rayMaxZ)) break
-        const ix = ((wx - minX) * invCellSize) | 0
-        const iz = ((wz - minZ) * invCellSize) | 0
-        const idx = iz * dimX + ix
+    if (!exposureValid) {
+      this.exposure.fill(0)
+      this.lastExpTerrainVer = this.terrainVer
+      this.lastExpX = playerX
+      this.lastExpY = playerY
+      this.lastExpZ = playerZ
+      this.lastExpFx = fx
+      this.lastExpFz = fz
 
-        const obsH = this.opaqueHeight[idx]
-        if (obsH > 0.35) {
-          const slope = (obsH - playerY) / dist
-          if (slope > maxBlockSlope) maxBlockSlope = slope
-          // Full-height obstruction above player eye blocks everything behind along this ray
-          if (obsH >= playerY + 0.15) break
-          continue
-        }
+      const STEP = 0.65
+      const MAX_DIST = this.maxRayDist
+      const soldierEyeH = 1.38
+      const minX = this.minX
+      const minZ = this.minZ
+      const invCellSize = this.invCellSize
+      const dimX = this.dimX
+      const rayMinX = minX + 0.1
+      const rayMaxX = this.maxX - 0.1
+      const rayMinZ = minZ + 0.1
+      const rayMaxZ = this.maxZ - 0.1
+      const opaqueHeight = this.opaqueHeight
+      const elev = this.elev
+      const exposure = this.exposure
 
-        const cellStandH = this.elev[idx] + soldierEyeH
-        const targetSlope = (cellStandH - playerY) / dist
-        if (targetSlope > maxBlockSlope) {
-          const distFalloff = Math.max(0.35, 1 - dist / (MAX_DIST + 2))
-          const exp = viewWeight * distFalloff
-          if (exp > this.exposure[idx]) this.exposure[idx] = exp
+      for (let r = 0; r < THREAT_RAYS; r++) {
+        const dx = THREAT_RAY_DX[r]
+        const dz = THREAT_RAY_DZ[r]
+        // Constant view-cone factor along this ray: directly in crosshair = 1.0, peripheral = 0.48, behind back = 0.24
+        const dot = dx * fx + dz * fz
+        const viewWeight = dot > 0.5 ? 0.55 + (dot - 0.5) * 0.9 : 0.24 + Math.max(0, dot + 0.35) * 0.36
+        let maxBlockSlope = -Infinity
+
+        for (let dist = 1.0; dist <= MAX_DIST; dist += STEP) {
+          const wx = playerX + dx * dist
+          const wz = playerZ + dz * dist
+          if (!(wx >= rayMinX && wx <= rayMaxX && wz >= rayMinZ && wz <= rayMaxZ)) break
+          const ix = ((wx - minX) * invCellSize) | 0
+          const iz = ((wz - minZ) * invCellSize) | 0
+          const idx = iz * dimX + ix
+
+          const obsH = opaqueHeight[idx]
+          if (obsH > 0.35) {
+            const slope = (obsH - playerY) / dist
+            if (slope > maxBlockSlope) maxBlockSlope = slope
+            // Full-height obstruction above player eye blocks everything behind along this ray
+            if (obsH >= playerY + 0.15) break
+            continue
+          }
+
+          const cellStandH = elev[idx] + soldierEyeH
+          const targetSlope = (cellStandH - playerY) / dist
+          if (targetSlope > maxBlockSlope) {
+            const distFalloff = Math.max(0.35, 1 - dist / (MAX_DIST + 2))
+            const exp = viewWeight * distFalloff
+            if (exp > exposure[idx]) exposure[idx] = exp
+          }
         }
       }
     }
 
+    if (this.hadHazards) {
+      this.hazard.fill(0)
+    }
     if (hazards && hazardCount > 0) {
+      const hazard = this.hazard
+      const dimX = this.dimX
       for (let h = 0; h < hazardCount; h++) {
         const hz = hazards[h]
         const rad = Math.max(1, hz.radius)
@@ -393,12 +431,15 @@ export class TacticalNav {
             const d = Math.hypot(wx - hz.x, wz - hz.z)
             if (d < rad) {
               const weight = 1 - d / rad
-              const idx = iz * this.dimX + ix
-              if (weight > this.hazard[idx]) this.hazard[idx] = weight
+              const idx = iz * dimX + ix
+              if (weight > hazard[idx]) hazard[idx] = weight
             }
           }
         }
       }
+      this.hadHazards = true
+    } else {
+      this.hadHazards = false
     }
   }
 
@@ -430,28 +471,62 @@ export class TacticalNav {
     const dist = Math.hypot(dx, dz)
     if (dist < 0.25) return true
     const steps = Math.ceil(dist / 0.45)
-    let prevElev = this.elevationAt(ax, az)
-    const maxEndExp =
-      respectThreat && this.threatReady
-        ? Math.max(this.exposureAt(ax, az), this.exposureAt(bx, bz)) + 0.18
-        : 2
+    const invSteps = 1 / steps
+    const stepX = dx * invSteps
+    const stepZ = dz * invSteps
     const minX = this.minX + 0.4
     const maxX = this.maxX - 0.4
     const minZ = this.minZ + 0.4
     const maxZ = this.maxZ - 0.4
+    const p1x = ax + stepX
+    const p1z = az + stepZ
+    if (
+      !(
+        p1x >= minX &&
+        p1x <= maxX &&
+        p1z >= minZ &&
+        p1z <= maxZ &&
+        bx >= minX &&
+        bx <= maxX &&
+        bz >= minZ &&
+        bz <= maxZ
+      )
+    ) {
+      return false
+    }
+    const checkThreat = respectThreat && this.threatReady
+    let prevElev = this.elevationAt(ax, az)
+    const maxEndExp = checkThreat
+      ? Math.max(this.exposureAt(ax, az), this.exposureAt(bx, bz)) + 0.18
+      : 2
+    const gridMinX = this.minX
+    const gridMinZ = this.minZ
+    const invCellSize = this.invCellSize
+    const dimX = this.dimX
+    const maxIx = dimX - 1
+    const maxIz = this.dimZ - 1
+    const blocked = this.blocked
+    const elev = this.elev
+    const hazard = this.hazard
+    const exposure = this.exposure
+    let px = ax
+    let pz = az
+    let prevIdx = -1
     for (let i = 1; i <= steps; i++) {
-      const t = i / steps
-      const px = ax + dx * t
-      const pz = az + dz * t
-      if (px < minX || px > maxX || pz < minZ || pz > maxZ) return false
-      const ix = this.toCellX(px)
-      const iz = this.toCellZ(pz)
-      const idx = iz * this.dimX + ix
-      if (this.blocked[idx]) return false
-      if (respectThreat && this.threatReady && (this.hazard[idx] > 0.25 || this.exposure[idx] > maxEndExp)) {
+      px += stepX
+      pz += stepZ
+      const ux = (px - gridMinX) * invCellSize
+      const uz = (pz - gridMinZ) * invCellSize
+      const ix = !(ux > 0) ? 0 : ux >= maxIx ? maxIx : ux | 0
+      const iz = !(uz > 0) ? 0 : uz >= maxIz ? maxIz : uz | 0
+      const idx = iz * dimX + ix
+      if (idx === prevIdx) continue
+      prevIdx = idx
+      if (blocked[idx]) return false
+      if (checkThreat && (hazard[idx] > 0.25 || exposure[idx] > maxEndExp)) {
         return false
       }
-      const curElev = this.elev[idx]
+      const curElev = elev[idx]
       if (Math.abs(curElev - prevElev) > 0.65) return false
       prevElev = curElev
     }
@@ -459,43 +534,52 @@ export class TacticalNav {
   }
 
   private pushHeap(idx: number) {
-    if (this.heapSize >= this.openHeap.length) return
+    if (this.heapSize >= this.openHeap.length) {
+      const next = new Int32Array(Math.max(16, this.openHeap.length * 2))
+      next.set(this.openHeap)
+      this.openHeap = next
+    }
+    const heap = this.openHeap
+    const fScore = this.fScore
     let i = this.heapSize++
-    this.openHeap[i] = idx
-    const f = this.fScore[idx]
+    heap[i] = idx
+    const f = fScore[idx]
     while (i > 0) {
       const p = (i - 1) >> 1
-      const pIdx = this.openHeap[p]
-      if (this.fScore[pIdx] <= f) break
-      this.openHeap[i] = pIdx
+      const pIdx = heap[p]
+      if (fScore[pIdx] <= f) break
+      heap[i] = pIdx
       i = p
     }
-    this.openHeap[i] = idx
+    heap[i] = idx
   }
 
   private popHeap(): number {
-    const top = this.openHeap[0]
-    const last = this.openHeap[--this.heapSize]
-    if (this.heapSize > 0) {
+    const heap = this.openHeap
+    const fScore = this.fScore
+    const top = heap[0]
+    const size = --this.heapSize
+    const last = heap[size]
+    if (size > 0) {
       let i = 0
-      const f = this.fScore[last]
+      const f = fScore[last]
       while (true) {
         const l = (i << 1) + 1
         const r = l + 1
         let smallest = i
         let smallestF = f
-        if (l < this.heapSize && this.fScore[this.openHeap[l]] < smallestF) {
+        if (l < size && fScore[heap[l]] < smallestF) {
           smallest = l
-          smallestF = this.fScore[this.openHeap[l]]
+          smallestF = fScore[heap[l]]
         }
-        if (r < this.heapSize && this.fScore[this.openHeap[r]] < smallestF) {
+        if (r < size && fScore[heap[r]] < smallestF) {
           smallest = r
         }
         if (smallest === i) break
-        this.openHeap[i] = this.openHeap[smallest]
+        heap[i] = heap[smallest]
         i = smallest
       }
-      this.openHeap[i] = last
+      heap[i] = last
     }
     return top
   }
@@ -508,7 +592,8 @@ export class TacticalNav {
    */
   findPath(start: Vec, goal: Vec, avoidThreat?: Vec, out: NavPoint[] = [], stealthWeight = 0): NavPoint[] {
     out.length = 0
-    const useThreatMap = stealthWeight > 0 && this.threatReady
+    const threatReady = this.threatReady
+    const useThreatMap = stealthWeight > 0 && threatReady
 
     // Fast path when straight line is unobstructed and no threat-avoidance routing is requested
     if (!avoidThreat && !useThreatMap && this.hasClearSegment(start.x, start.z, goal.x, goal.z)) {
@@ -523,34 +608,53 @@ export class TacticalNav {
       return out
     }
 
-    const gx = gIdx % this.dimX
-    const gz = (gIdx / this.dimX) | 0
+    const dimX = this.dimX
+    const dimZ = this.dimZ
+    const minX = this.minX
+    const minZ = this.minZ
+    const cellSize = this.cellSize
+    const blocked = this.blocked
+    const elev = this.elev
+    const exposure = this.exposure
+    const hazard = this.hazard
+    const gScore = this.gScore
+    const fScore = this.fScore
+    const cameFrom = this.cameFrom
+    const visitedGen = this.visitedGen
+    const closedGen = this.closedGen
+
+    const gx = gIdx % dimX
+    const gz = (gIdx / dimX) | 0
 
     if (++this.searchGen >= 0xffffffff) {
-      this.visitedGen.fill(0)
-      this.closedGen.fill(0)
+      visitedGen.fill(0)
+      closedGen.fill(0)
       this.searchGen = 1
     }
     const gen = this.searchGen
     this.heapSize = 0
 
-    this.visitedGen[sIdx] = gen
-    this.gScore[sIdx] = 0
-    this.cameFrom[sIdx] = -1
-    const sdx = gx - (sIdx % this.dimX)
-    const sdz = gz - ((sIdx / this.dimX) | 0)
-    this.fScore[sIdx] = Math.sqrt(sdx * sdx + sdz * sdz)
+    visitedGen[sIdx] = gen
+    gScore[sIdx] = 0
+    cameFrom[sIdx] = -1
+    const sdx = gx - (sIdx % dimX)
+    const sdz = gz - ((sIdx / dimX) | 0)
+    const sHSq = sdx * sdx + sdz * sdz
+    fScore[sIdx] = Math.sqrt(sHSq)
     this.pushHeap(sIdx)
 
     let bestNode = sIdx
-    let bestH = this.fScore[sIdx]
+    let bestHSq = sHSq
     let expansions = 0
     const MAX_EXPANSIONS = useThreatMap ? Math.round(this.baseMaxExpansions * 1.28) : this.baseMaxExpansions
+    const hasAvoid = !!avoidThreat
+    const avoidX = avoidThreat ? avoidThreat.x : 0
+    const avoidZ = avoidThreat ? avoidThreat.z : 0
 
     while (this.heapSize > 0 && expansions < MAX_EXPANSIONS) {
       const cur = this.popHeap()
-      if (this.closedGen[cur] === gen) continue
-      this.closedGen[cur] = gen
+      if (closedGen[cur] === gen) continue
+      closedGen[cur] = gen
       expansions++
 
       if (cur === gIdx) {
@@ -558,75 +662,77 @@ export class TacticalNav {
         break
       }
 
-      const cx = cur % this.dimX
-      const cz = (cur / this.dimX) | 0
-      const curElev = this.elev[cur]
+      const cx = cur % dimX
+      const cz = (cur / dimX) | 0
+      const curElev = elev[cur]
       const hdx = gx - cx
       const hdz = gz - cz
-      const hCur = Math.sqrt(hdx * hdx + hdz * hdz)
-      if (hCur < bestH) {
-        bestH = hCur
+      const hCurSq = hdx * hdx + hdz * hdz
+      if (hCurSq < bestHSq) {
+        bestHSq = hCurSq
         bestNode = cur
       }
 
+      const curG = gScore[cur]
       for (let d = 0; d < 8; d++) {
         const nx = cx + NEIGHBOR_DX[d]
         const nz = cz + NEIGHBOR_DZ[d]
-        if (nx < 0 || nx >= this.dimX || nz < 0 || nz >= this.dimZ) continue
-        const nIdx = nz * this.dimX + nx
-        if (this.blocked[nIdx] || this.closedGen[nIdx] === gen) continue
+        if (nx < 0 || nx >= dimX || nz < 0 || nz >= dimZ) continue
+        const nIdx = nz * dimX + nx
+        if (blocked[nIdx] || closedGen[nIdx] === gen) continue
 
         // Prevent corner-cutting on diagonals through obstacle corners
         if (d >= 4) {
-          const adj1 = cz * this.dimX + nx
-          const adj2 = nz * this.dimX + cx
-          if (this.blocked[adj1] || this.blocked[adj2]) continue
+          const adj1 = cz * dimX + nx
+          const adj2 = nz * dimX + cx
+          if (blocked[adj1] || blocked[adj2]) continue
         }
 
         // Enforce walkable stair elevation delta (blocks stepping off raised ledges!)
-        const nElev = this.elev[nIdx]
+        const nElev = elev[nIdx]
         if (Math.abs(nElev - curElev) > 0.68) continue
 
         let stepCost = NEIGHBOR_COST[d]
         // Threat-avoidance preference: gently penalize cells close to open center right in front of threat
-        if (avoidThreat) {
-          const wx = this.cellCenterX(nx)
-          const wz = this.cellCenterZ(nz)
-          const tdx = wx - avoidThreat.x
-          const tdz = wz - avoidThreat.z
+        if (hasAvoid) {
+          const wx = minX + (nx + 0.5) * cellSize
+          const wz = minZ + (nz + 0.5) * cellSize
+          const tdx = wx - avoidX
+          const tdz = wz - avoidZ
           const dSq = tdx * tdx + tdz * tdz
           if (dSq < 30.25) stepCost += (5.5 - Math.sqrt(dSq)) * 0.48
         }
         // Sightline exposure & live hazard avoidance (routes flankers behind containers & out of player crosshair!)
         if (useThreatMap) {
-          stepCost += this.exposure[nIdx] * stealthWeight + this.hazard[nIdx] * 6.5
-        } else if (this.threatReady && this.hazard[nIdx] > 0.05) {
-          stepCost += this.hazard[nIdx] * 5.0
+          stepCost += exposure[nIdx] * stealthWeight + hazard[nIdx] * 6.5
+        } else if (threatReady && hazard[nIdx] > 0.05) {
+          stepCost += hazard[nIdx] * 5.0
         }
 
-        const tentativeG = this.gScore[cur] + stepCost
-        if (this.visitedGen[nIdx] !== gen || tentativeG < this.gScore[nIdx]) {
-          this.visitedGen[nIdx] = gen
-          this.cameFrom[nIdx] = cur
-          this.gScore[nIdx] = tentativeG
+        const tentativeG = curG + stepCost
+        if (visitedGen[nIdx] !== gen || tentativeG < gScore[nIdx]) {
+          visitedGen[nIdx] = gen
+          cameFrom[nIdx] = cur
+          gScore[nIdx] = tentativeG
           const ndx = gx - nx
           const ndz = gz - nz
-          this.fScore[nIdx] = tentativeG + Math.sqrt(ndx * ndx + ndz * ndz)
+          fScore[nIdx] = tentativeG + Math.sqrt(ndx * ndx + ndz * ndz)
           this.pushHeap(nIdx)
         }
       }
     }
 
     // Reconstruct raw cell chain
-    this.rawPath.length = 0
+    const rawPath = this.rawPath
+    rawPath.length = 0
     let node = bestNode
     while (node !== -1 && node !== sIdx) {
-      this.rawPath.push(node)
-      node = this.cameFrom[node]
+      rawPath.push(node)
+      node = cameFrom[node]
     }
-    this.rawPath.reverse()
+    rawPath.reverse()
 
-    if (this.rawPath.length === 0) {
+    if (rawPath.length === 0) {
       out.push({ x: goal.x, y: goal.y, z: goal.z })
       return out
     }
@@ -635,21 +741,21 @@ export class TacticalNav {
     let anchorX = start.x
     let anchorZ = start.z
     let i = 0
-    while (i < this.rawPath.length) {
+    while (i < rawPath.length) {
       let farthest = i
-      for (let j = this.rawPath.length - 1; j > i; j--) {
-        const cIdx = this.rawPath[j]
-        const wx = this.cellCenterX(cIdx % this.dimX)
-        const wz = this.cellCenterZ((cIdx / this.dimX) | 0)
+      for (let j = rawPath.length - 1; j > i; j--) {
+        const cIdx = rawPath[j]
+        const wx = minX + ((cIdx % dimX) + 0.5) * cellSize
+        const wz = minZ + (((cIdx / dimX) | 0) + 0.5) * cellSize
         if (this.hasClearSegment(anchorX, anchorZ, wx, wz, useThreatMap)) {
           farthest = j
           break
         }
       }
-      const chosen = this.rawPath[farthest]
-      const wx = this.cellCenterX(chosen % this.dimX)
-      const wz = this.cellCenterZ((chosen / this.dimX) | 0)
-      const wy = this.elev[chosen] + 0.99
+      const chosen = rawPath[farthest]
+      const wx = minX + ((chosen % dimX) + 0.5) * cellSize
+      const wz = minZ + (((chosen / dimX) | 0) + 0.5) * cellSize
+      const wy = elev[chosen] + 0.99
       out.push({ x: wx, y: wy, z: wz })
       anchorX = wx
       anchorZ = wz

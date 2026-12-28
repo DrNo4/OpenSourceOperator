@@ -35,6 +35,7 @@ import {
   resetSoldierPose,
   restoreStumpMaterials,
   setCryoCrackedRig,
+  setSoldierMatrixAutoUpdate,
   type RoleSpec,
   type SoldierRig,
   type SoldierRole,
@@ -57,6 +58,7 @@ import {
   type DecalRayHit,
   type DecalReceiver,
   type SprayStyle,
+  type StaticDecalTriQuery,
 } from './gore'
 import {
   OBJECT_IMPACT_CONFIG,
@@ -133,6 +135,7 @@ import {
   severedLegCount,
   snapWoundAndComputeExit,
   stanceDrop,
+  updateRigBoneMatrices,
   type AnatomyState,
   type DeathPoolMode,
   type HitSubPart,
@@ -564,6 +567,10 @@ type Prop = {
   shade: T.Mesh
   home: Vec
   previous: Vec
+  curPos: Vec
+  curQuat: T.Quaternion
+  sleepSynced: boolean
+  stageMeshes: T.Mesh[][]
   thrown: number
   isBarrel: boolean
   hp: number
@@ -734,6 +741,9 @@ export type Bot = {
   cryoMistTimer?: number
   meleeCooldown: number
   initialAlert: GuardAlertState
+  poseDirty: boolean
+  poseSyncedTick: number
+  poseHostile: boolean
 }
 
 type AnatomicalTarget = Bot | Corpse
@@ -984,9 +994,122 @@ export class Sandbox {
   private _ammoScratchC = new V()
   private _ammoVecObj = { x: 0, y: 0, z: 0 }
   private _lastPoolPersistence = -1
+  private _tickCount = 0
+  private _poseOpts = { hostile: false, shootKick: 0, time: 0, phase: 0, updateMatrices: false }
   private staticDecalMeshes: { mesh: T.Mesh; box: T.Box3 }[] = []
+  private staticAnimatedMeshes: { mesh: T.Mesh; box: T.Box3 }[] = []
   private staticOverlayQuads: DecalOverlayQuad[] = []
+  private decalGridMinX = 0
+  private decalGridMinZ = 0
+  private decalGridMaxX = 0
+  private decalGridMaxZ = 0
+  private decalGridCols = 0
+  private decalGridRows = 0
+  private decalGridInvCell = 0.5
+  private decalTriVerts = new Float32Array(0)
+  private decalTriNorms = new Float32Array(0)
+  private decalTriMinY = new Float32Array(0)
+  private decalTriMaxY = new Float32Array(0)
+  private decalTriMeshIdx = new Uint16Array(0)
+  private decalTriCount = 0
+  private decalCellOffsets = new Int32Array(0)
+  private decalCellTris = new Int32Array(0)
+  private decalTriStamp = new Uint32Array(0)
+  private decalTriGen = 0
+  private decalMeshVis = new Uint8Array(0)
+  private decalOvOffsets = new Int32Array(0)
+  private decalOvIndices = new Int32Array(0)
+  private decalOvStamp = new Uint32Array(0)
+  private decalOvGen = 0
+  private decalQueryOverlays: DecalOverlayQuad[] = []
+  private barrierDecalCache: { shadowMeshes: T.Mesh[]; overlays: DecalOverlayQuad[] }[][] = []
+  private glassDecalCache: { intactMeshes: T.Mesh[]; crackedMeshes: T.Mesh[] }[] = []
+  private decalScratchRayDir = new V()
+  private decalScratchHitNorm = new V()
+  private decalScratchClosest = new V()
+  private decalScratchPos = new V()
+  private decalScratchQuat = new T.Quaternion()
+  private decalScratchInvQuat = new T.Quaternion()
+  private decalScratchLocalN = new V()
+  private decalScratchLocalPt = new V()
+  private decalScratchExpBox = new T.Box3()
+  private decalStaticCands: T.Mesh[] = []
   private decalRaycaster = new T.Raycaster()
+  private readonly queryStaticDecalTriangles: StaticDecalTriQuery = (worldBox, visit) => {
+    const cols = this.decalGridCols
+    const rows = this.decalGridRows
+    if (cols <= 0 || rows <= 0 || this.decalTriCount <= 0) return
+    const invCell = this.decalGridInvCell
+    const minX = this.decalGridMinX
+    const minZ = this.decalGridMinZ
+    const bx0 = worldBox.min.x
+    const bx1 = worldBox.max.x
+    const by0 = worldBox.min.y
+    const by1 = worldBox.max.y
+    const bz0 = worldBox.min.z
+    const bz1 = worldBox.max.z
+    if (bx1 < minX || bx0 > this.decalGridMaxX || bz1 < minZ || bz0 > this.decalGridMaxZ) return
+    const cx0 = Math.max(0, Math.min(cols - 1, Math.floor((bx0 - minX) * invCell)))
+    const cx1 = Math.max(0, Math.min(cols - 1, Math.floor((bx1 - minX) * invCell)))
+    const cz0 = Math.max(0, Math.min(rows - 1, Math.floor((bz0 - minZ) * invCell)))
+    const cz1 = Math.max(0, Math.min(rows - 1, Math.floor((bz1 - minZ) * invCell)))
+    const meshVis = this.decalMeshVis
+    for (let i = 0; i < this.staticDecalMeshes.length; i++) {
+      meshVis[i] = this.isObjectVisible(this.staticDecalMeshes[i].mesh) ? 1 : 0
+    }
+    const gen = this.nextDecalTriGen()
+    const stamp = this.decalTriStamp
+    const offsets = this.decalCellOffsets
+    const cellTris = this.decalCellTris
+    const verts = this.decalTriVerts
+    const norms = this.decalTriNorms
+    const minYs = this.decalTriMinY
+    const maxYs = this.decalTriMaxY
+    const meshIdxs = this.decalTriMeshIdx
+    for (let cz = cz0; cz <= cz1; cz++) {
+      const rowOff = cz * cols
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const cellIdx = rowOff + cx
+        const start = offsets[cellIdx]
+        const end = offsets[cellIdx + 1]
+        for (let k = start; k < end; k++) {
+          const ti = cellTris[k]
+          if (stamp[ti] === gen) continue
+          stamp[ti] = gen
+          if (!meshVis[meshIdxs[ti]]) continue
+          if (maxYs[ti] < by0 || minYs[ti] > by1) continue
+          const vOff = ti * 9
+          const x0 = verts[vOff]
+          const x1 = verts[vOff + 3]
+          const x2 = verts[vOff + 6]
+          if ((x0 < bx0 && x1 < bx0 && x2 < bx0) || (x0 > bx1 && x1 > bx1 && x2 > bx1)) continue
+          const z0 = verts[vOff + 2]
+          const z1 = verts[vOff + 5]
+          const z2 = verts[vOff + 8]
+          if ((z0 < bz0 && z1 < bz0 && z2 < bz0) || (z0 > bz1 && z1 > bz1 && z2 > bz1)) continue
+          const nOff = ti * 3
+          if (
+            !visit(
+              x0,
+              verts[vOff + 1],
+              z0,
+              x1,
+              verts[vOff + 4],
+              z1,
+              x2,
+              verts[vOff + 7],
+              z2,
+              norms[nOff],
+              norms[nOff + 1],
+              norms[nOff + 2],
+            )
+          ) {
+            return
+          }
+        }
+      }
+    }
+  }
   private readonly skipSeeThroughGlassHandle = (h: number) => !this.destructibles.isSeeThroughGlassHandle(h)
 
   constructor(
@@ -1070,12 +1193,24 @@ export class Sandbox {
         body,
       )
       const model = this.propModels[barrel].clone(true)
+      const stageMeshes: T.Mesh[][] = []
+      for (let s = 0; s < 3 && s < model.children.length; s++) {
+        const meshes: T.Mesh[] = []
+        model.children[s].traverse((o) => {
+          if (o instanceof T.Mesh) meshes.push(o)
+        })
+        stageMeshes.push(meshes)
+      }
       this.scene.add(model)
       this.props.push({
         model,
         body,
         home,
         previous: home.clone(),
+        curPos: home.clone(),
+        curQuat: new T.Quaternion(),
+        sleepSynced: false,
+        stageMeshes,
         shade: shadow(this.scene, x, z, 2.46, 2.46),
         thrown: 0,
         isBarrel: !!barrel,
@@ -1118,6 +1253,7 @@ export class Sandbox {
     this.animateRange = built.animate
     this.nearbyTerminal = null
     this.onSectorChange?.(next)
+    this.rebuildDestructiblesDecalCache()
     this.rebuildDecalIndex()
     this.rebuildProps()
     if (isMissionSector(next) && built.botSpawns) {
@@ -1662,6 +1798,9 @@ export class Sandbox {
       crawlBleedDrops: 0,
       meleeCooldown: 0,
       initialAlert,
+      poseDirty: true,
+      poseSyncedTick: -1,
+      poseHostile: false,
     }
     this.bots.push(bot)
     this.revive(bot)
@@ -1713,6 +1852,9 @@ export class Sandbox {
     clearCryoFreezeRig(b.model)
     restoreStumpMaterials(b.model)
     b.model.root.visible = true
+    setSoldierMatrixAutoUpdate(b.model, true)
+    b.poseDirty = true
+    b.poseSyncedTick = -1
     b.shade.visible = true
     resetSoldierPose(b.model)
     b.model.head.visible = true
@@ -1830,6 +1972,9 @@ export class Sandbox {
       pCol.setEnabled(true)
       p.body.setTranslation(p.home, true)
       p.previous.copy(p.home)
+      p.curPos.copy(p.home)
+      p.curQuat.identity()
+      p.sleepSynced = false
       p.body.setRotation(new T.Quaternion(), true)
       p.body.setLinvel(new V(), true)
       p.body.setAngvel(new V(), true)
@@ -2088,9 +2233,70 @@ export class Sandbox {
     }
   }
 
+  private nextDecalTriGen(): number {
+    this.decalTriGen = (this.decalTriGen + 1) >>> 0
+    if (this.decalTriGen === 0) {
+      this.decalTriStamp.fill(0)
+      this.decalTriGen = 1
+    }
+    return this.decalTriGen
+  }
+
+  private nextDecalOvGen(): number {
+    this.decalOvGen = (this.decalOvGen + 1) >>> 0
+    if (this.decalOvGen === 0) {
+      this.decalOvStamp.fill(0)
+      this.decalOvGen = 1
+    }
+    return this.decalOvGen
+  }
+
+  private rebuildDestructiblesDecalCache() {
+    this.barrierDecalCache = []
+    this.glassDecalCache = []
+    if (!this.destructibles) return
+    if (this.destructibles.root) this.destructibles.root.updateMatrixWorld(true)
+    for (let i = 0; i < this.destructibles.barriers.length; i++) {
+      const seg = this.destructibles.barriers[i]
+      const stages: { shadowMeshes: T.Mesh[]; overlays: DecalOverlayQuad[] }[] = []
+      for (let s = 0; s < seg.stages.length; s++) {
+        const stageGrp = seg.stages[s]
+        const shadowMeshes: T.Mesh[] = []
+        const overlays: DecalOverlayQuad[] = []
+        if (stageGrp) {
+          stageGrp.traverse((o) => {
+            if (!(o instanceof T.Mesh)) return
+            const mat = Array.isArray(o.material) ? o.material[0] : o.material
+            if (!mat || mat.transparent) return
+            if (!o.castShadow) this.extractOverlayQuadsFromMesh(o, overlays)
+            else shadowMeshes.push(o)
+          })
+        }
+        stages.push({ shadowMeshes, overlays })
+      }
+      this.barrierDecalCache.push(stages)
+    }
+    for (let i = 0; i < this.destructibles.glassPanes.length; i++) {
+      const pane = this.destructibles.glassPanes[i]
+      const intactMeshes: T.Mesh[] = []
+      const crackedMeshes: T.Mesh[] = []
+      pane.intact.traverse((o) => {
+        if (o instanceof T.Mesh) intactMeshes.push(o)
+      })
+      pane.cracked.traverse((o) => {
+        if (o instanceof T.Mesh) crackedMeshes.push(o)
+      })
+      this.glassDecalCache.push({ intactMeshes, crackedMeshes })
+    }
+  }
+
   private rebuildDecalIndex() {
     this.staticDecalMeshes = []
+    this.staticAnimatedMeshes = []
     this.staticOverlayQuads = []
+    this.decalGridCols = 0
+    this.decalGridRows = 0
+    this.decalTriCount = 0
     if (this.destructibles?.root) this.destructibles.root.updateMatrixWorld(true)
     if (!this.sector?.root) return
     this.sector.root.updateMatrixWorld(true)
@@ -2109,12 +2315,219 @@ export class Sandbox {
       if (!geo.boundingBox) geo.computeBoundingBox()
       if (!geo.boundingBox) return
       const box = geo.boundingBox.clone().applyMatrix4(o.matrixWorld)
-      this.staticDecalMeshes.push({ mesh: o, box })
+      if (o.matrixAutoUpdate) {
+        this.staticAnimatedMeshes.push({ mesh: o, box })
+      } else {
+        this.staticDecalMeshes.push({ mesh: o, box })
+      }
     })
+
+    // Build 2D XZ uniform spatial grid (2.0m CSR cells) over frozen static sector triangles + overlays!
+    const nMeshes = this.staticDecalMeshes.length
+    this.decalMeshVis = new Uint8Array(nMeshes)
+    let rawTriCap = 0
+    let gMinX = Infinity
+    let gMinZ = Infinity
+    let gMaxX = -Infinity
+    let gMaxZ = -Infinity
+    for (let mi = 0; mi < nMeshes; mi++) {
+      const entry = this.staticDecalMeshes[mi]
+      const geo = entry.mesh.geometry
+      const idx = geo.index
+      rawTriCap += idx ? Math.floor(idx.count / 3) : Math.floor(geo.attributes.position.count / 3)
+      if (entry.box.min.x < gMinX) gMinX = entry.box.min.x
+      if (entry.box.min.z < gMinZ) gMinZ = entry.box.min.z
+      if (entry.box.max.x > gMaxX) gMaxX = entry.box.max.x
+      if (entry.box.max.z > gMaxZ) gMaxZ = entry.box.max.z
+    }
+    for (let oi = 0; oi < this.staticOverlayQuads.length; oi++) {
+      const ov = this.staticOverlayQuads[oi]
+      if (ov.minX < gMinX) gMinX = ov.minX
+      if (ov.minZ < gMinZ) gMinZ = ov.minZ
+      if (ov.maxX > gMaxX) gMaxX = ov.maxX
+      if (ov.maxZ > gMaxZ) gMaxZ = ov.maxZ
+    }
+    if (rawTriCap <= 0 || !Number.isFinite(gMinX)) return
+
+    const pad = 0.1
+    const cellSize = 2.0
+    const invCell = 1 / cellSize
+    gMinX -= pad
+    gMinZ -= pad
+    gMaxX += pad
+    gMaxZ += pad
+    const cols = Math.max(1, Math.ceil((gMaxX - gMinX) * invCell))
+    const rows = Math.max(1, Math.ceil((gMaxZ - gMinZ) * invCell))
+    const numCells = cols * rows
+
+    const verts = new Float32Array(rawTriCap * 9)
+    const norms = new Float32Array(rawTriCap * 3)
+    const minYs = new Float32Array(rawTriCap)
+    const maxYs = new Float32Array(rawTriCap)
+    const meshIdxs = new Uint16Array(rawTriCap)
+    const triCellBounds = new Int32Array(rawTriCap * 4)
+    const cellCounts = new Int32Array(numCells)
+
+    const a = new V()
+    const b = new V()
+    const c = new V()
+    const e1 = new V()
+    const e2 = new V()
+    const n = new V()
+    let triCount = 0
+
+    for (let mi = 0; mi < nMeshes; mi++) {
+      const mesh = this.staticDecalMeshes[mi].mesh
+      const geo = mesh.geometry
+      const pos = geo.attributes.position
+      const index = geo.index
+      const tc = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3)
+      const matW = mesh.matrixWorld
+      const flip = matW.determinant() < 0
+      for (let t = 0; t < tc; t++) {
+        const i0 = index ? index.getX(t * 3) : t * 3
+        const i1 = index ? index.getX(t * 3 + (flip ? 2 : 1)) : t * 3 + (flip ? 2 : 1)
+        const i2 = index ? index.getX(t * 3 + (flip ? 1 : 2)) : t * 3 + (flip ? 1 : 2)
+        a.fromBufferAttribute(pos, i0).applyMatrix4(matW)
+        b.fromBufferAttribute(pos, i1).applyMatrix4(matW)
+        c.fromBufferAttribute(pos, i2).applyMatrix4(matW)
+        e1.subVectors(b, a)
+        e2.subVectors(c, a)
+        n.crossVectors(e1, e2)
+        const nLen = n.length()
+        if (nLen < 1e-6) continue
+        n.divideScalar(nLen)
+
+        const ti = triCount++
+        const vOff = ti * 9
+        verts[vOff] = a.x
+        verts[vOff + 1] = a.y
+        verts[vOff + 2] = a.z
+        verts[vOff + 3] = b.x
+        verts[vOff + 4] = b.y
+        verts[vOff + 5] = b.z
+        verts[vOff + 6] = c.x
+        verts[vOff + 7] = c.y
+        verts[vOff + 8] = c.z
+        const nOff = ti * 3
+        norms[nOff] = n.x
+        norms[nOff + 1] = n.y
+        norms[nOff + 2] = n.z
+        minYs[ti] = Math.min(a.y, b.y, c.y)
+        maxYs[ti] = Math.max(a.y, b.y, c.y)
+        meshIdxs[ti] = mi
+
+        const tMinX = Math.min(a.x, b.x, c.x)
+        const tMaxX = Math.max(a.x, b.x, c.x)
+        const tMinZ = Math.min(a.z, b.z, c.z)
+        const tMaxZ = Math.max(a.z, b.z, c.z)
+        const cx0 = Math.max(0, Math.min(cols - 1, Math.floor((tMinX - gMinX) * invCell)))
+        const cx1 = Math.max(0, Math.min(cols - 1, Math.floor((tMaxX - gMinX) * invCell)))
+        const cz0 = Math.max(0, Math.min(rows - 1, Math.floor((tMinZ - gMinZ) * invCell)))
+        const cz1 = Math.max(0, Math.min(rows - 1, Math.floor((tMaxZ - gMinZ) * invCell)))
+        const bOff = ti * 4
+        triCellBounds[bOff] = cx0
+        triCellBounds[bOff + 1] = cx1
+        triCellBounds[bOff + 2] = cz0
+        triCellBounds[bOff + 3] = cz1
+        for (let cz = cz0; cz <= cz1; cz++) {
+          const rowOff = cz * cols
+          for (let cx = cx0; cx <= cx1; cx++) cellCounts[rowOff + cx]++
+        }
+      }
+    }
+
+    const offsets = new Int32Array(numCells + 1)
+    let totalRefs = 0
+    for (let i = 0; i < numCells; i++) {
+      offsets[i] = totalRefs
+      totalRefs += cellCounts[i]
+    }
+    offsets[numCells] = totalRefs
+    const cellTris = new Int32Array(totalRefs)
+    const cursor = offsets.slice(0, numCells)
+    for (let ti = 0; ti < triCount; ti++) {
+      const bOff = ti * 4
+      const cx0 = triCellBounds[bOff]
+      const cx1 = triCellBounds[bOff + 1]
+      const cz0 = triCellBounds[bOff + 2]
+      const cz1 = triCellBounds[bOff + 3]
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const rowOff = cz * cols
+        for (let cx = cx0; cx <= cx1; cx++) {
+          cellTris[cursor[rowOff + cx]++] = ti
+        }
+      }
+    }
+
+    // Matching 2D XZ spatial index for staticOverlayQuads
+    const ovCount = this.staticOverlayQuads.length
+    const ovCellCounts = new Int32Array(numCells)
+    const ovBounds = new Int32Array(ovCount * 4)
+    for (let oi = 0; oi < ovCount; oi++) {
+      const ov = this.staticOverlayQuads[oi]
+      const cx0 = Math.max(0, Math.min(cols - 1, Math.floor((ov.minX - gMinX) * invCell)))
+      const cx1 = Math.max(0, Math.min(cols - 1, Math.floor((ov.maxX - gMinX) * invCell)))
+      const cz0 = Math.max(0, Math.min(rows - 1, Math.floor((ov.minZ - gMinZ) * invCell)))
+      const cz1 = Math.max(0, Math.min(rows - 1, Math.floor((ov.maxZ - gMinZ) * invCell)))
+      const bOff = oi * 4
+      ovBounds[bOff] = cx0
+      ovBounds[bOff + 1] = cx1
+      ovBounds[bOff + 2] = cz0
+      ovBounds[bOff + 3] = cz1
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const rowOff = cz * cols
+        for (let cx = cx0; cx <= cx1; cx++) ovCellCounts[rowOff + cx]++
+      }
+    }
+    const ovOffsets = new Int32Array(numCells + 1)
+    let ovTotal = 0
+    for (let i = 0; i < numCells; i++) {
+      ovOffsets[i] = ovTotal
+      ovTotal += ovCellCounts[i]
+    }
+    ovOffsets[numCells] = ovTotal
+    const ovIndices = new Int32Array(ovTotal)
+    const ovCursor = ovOffsets.slice(0, numCells)
+    for (let oi = 0; oi < ovCount; oi++) {
+      const bOff = oi * 4
+      const cx0 = ovBounds[bOff]
+      const cx1 = ovBounds[bOff + 1]
+      const cz0 = ovBounds[bOff + 2]
+      const cz1 = ovBounds[bOff + 3]
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const rowOff = cz * cols
+        for (let cx = cx0; cx <= cx1; cx++) {
+          ovIndices[ovCursor[rowOff + cx]++] = oi
+        }
+      }
+    }
+
+    this.decalGridMinX = gMinX
+    this.decalGridMinZ = gMinZ
+    this.decalGridMaxX = gMaxX
+    this.decalGridMaxZ = gMaxZ
+    this.decalGridCols = cols
+    this.decalGridRows = rows
+    this.decalGridInvCell = invCell
+    this.decalTriVerts = verts
+    this.decalTriNorms = norms
+    this.decalTriMinY = minYs
+    this.decalTriMaxY = maxYs
+    this.decalTriMeshIdx = meshIdxs
+    this.decalTriCount = triCount
+    this.decalCellOffsets = offsets
+    this.decalCellTris = cellTris
+    this.decalTriStamp = new Uint32Array(triCount)
+    this.decalTriGen = 0
+    this.decalOvOffsets = ovOffsets
+    this.decalOvIndices = ovIndices
+    this.decalOvStamp = new Uint32Array(ovCount)
+    this.decalOvGen = 0
   }
 
   private probeVisualRay(origin: Vec, dir: Vec, maxDist: number, includeDynamic = true): DecalRayHit | null {
-    const rayDir = dir.clone()
+    const rayDir = this.decalScratchRayDir.copy(dir)
     const dLen = rayDir.length()
     if (dLen < 1e-6) return null
     rayDir.divideScalar(dLen)
@@ -2126,53 +2539,241 @@ export class Sandbox {
     rc.far = maxDist
 
     let bestDist = maxDist + 1
-    let bestPt: Vec | null = null
-    let bestNormal: Vec | null = null
+    let hasBest = false
+    let bestPx = 0
+    let bestPy = 0
+    let bestPz = 0
+    let bestNx = 0
+    let bestNy = 1
+    let bestNz = 0
     let bestSurf: SurfaceType = 'concrete'
     let bestParent: T.Object3D | undefined
     let bestIsStatic = false
 
-    const hitNorm = new V()
+    const hitNorm = this.decalScratchHitNorm
+    const ox = origin.x
+    const oy = origin.y
+    const oz = origin.z
+    const dx = rayDir.x
+    const dy = rayDir.y
+    const dz = rayDir.z
 
-    // 1. Cached static sector architecture (shipping container doors/locking rods/corrugations, pilasters, baseboards, walls!)
-    const staticCands: T.Mesh[] = []
-    for (let i = 0; i < this.staticDecalMeshes.length; i++) {
-      const entry = this.staticDecalMeshes[i]
-      if (!this.isObjectVisible(entry.mesh)) continue
-      if (rc.ray.intersectsBox(entry.box)) staticCands.push(entry.mesh)
-    }
-    if (staticCands.length > 0) {
-      const hits = rc.intersectObjects(staticCands, false)
-      for (let i = 0; i < hits.length; i++) {
-        const h = hits[i]
-        if (h.distance >= bestDist || !h.face) continue
-        hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
-        if (hitNorm.dot(rayDir) >= -0.02) continue
-        bestDist = h.distance
-        bestPt = h.point.clone()
-        bestNormal = hitNorm.clone()
-        bestSurf = this.surfaceAt(bestPt, bestNormal)
-        bestParent = undefined
-        bestIsStatic = true
-        break
+    // 1a. Spatially indexed frozen static sector architecture (2D Amanatides-Woo DDA + Möller-Trumbore!)
+    const cols = this.decalGridCols
+    const rows = this.decalGridRows
+    if (cols > 0 && rows > 0 && this.decalTriCount > 0) {
+      const gMinX = this.decalGridMinX
+      const gMinZ = this.decalGridMinZ
+      const gMaxX = this.decalGridMaxX
+      const gMaxZ = this.decalGridMaxZ
+      const invCell = this.decalGridInvCell
+      const cellSize = 1 / invCell
+
+      // Clip ray against grid XZ slab [0.001, maxDist]
+      let tEnter = 0.001
+      let tExit = maxDist
+      let slabOk = true
+      if (Math.abs(dx) < 1e-8) {
+        if (ox < gMinX || ox > gMaxX) slabOk = false
+      } else {
+        const invDx = 1 / dx
+        let tx0 = (gMinX - ox) * invDx
+        let tx1 = (gMaxX - ox) * invDx
+        if (tx0 > tx1) {
+          const tmp = tx0
+          tx0 = tx1
+          tx1 = tmp
+        }
+        if (tx0 > tEnter) tEnter = tx0
+        if (tx1 < tExit) tExit = tx1
+        if (tEnter > tExit) slabOk = false
+      }
+      if (slabOk) {
+        if (Math.abs(dz) < 1e-8) {
+          if (oz < gMinZ || oz > gMaxZ) slabOk = false
+        } else {
+          const invDz = 1 / dz
+          let tz0 = (gMinZ - oz) * invDz
+          let tz1 = (gMaxZ - oz) * invDz
+          if (tz0 > tz1) {
+            const tmp = tz0
+            tz0 = tz1
+            tz1 = tmp
+          }
+          if (tz0 > tEnter) tEnter = tz0
+          if (tz1 < tExit) tExit = tz1
+          if (tEnter > tExit) slabOk = false
+        }
+      }
+
+      if (slabOk) {
+        const meshVis = this.decalMeshVis
+        for (let i = 0; i < this.staticDecalMeshes.length; i++) {
+          meshVis[i] = this.isObjectVisible(this.staticDecalMeshes[i].mesh) ? 1 : 0
+        }
+        const gen = this.nextDecalTriGen()
+        const stamp = this.decalTriStamp
+        const offsets = this.decalCellOffsets
+        const cellTris = this.decalCellTris
+        const verts = this.decalTriVerts
+        const norms = this.decalTriNorms
+        const minYs = this.decalTriMinY
+        const maxYs = this.decalTriMaxY
+        const meshIdxs = this.decalTriMeshIdx
+
+        const yEnter = oy + dy * tEnter
+        const yExit = oy + dy * tExit
+        const rayMinY = Math.min(yEnter, yExit) - 0.01
+        const rayMaxY = Math.max(yEnter, yExit) + 0.01
+
+        const testCell = (cellIdx: number) => {
+          const start = offsets[cellIdx]
+          const end = offsets[cellIdx + 1]
+          for (let k = start; k < end; k++) {
+            const ti = cellTris[k]
+            if (stamp[ti] === gen) continue
+            stamp[ti] = gen
+            if (!meshVis[meshIdxs[ti]]) continue
+            if (maxYs[ti] < rayMinY || minYs[ti] > rayMaxY) continue
+            const nOff = ti * 3
+            const nx = norms[nOff]
+            const ny = norms[nOff + 1]
+            const nz = norms[nOff + 2]
+            if (nx * dx + ny * dy + nz * dz >= -0.02) continue
+
+            const vOff = ti * 9
+            const v0x = verts[vOff]
+            const v0y = verts[vOff + 1]
+            const v0z = verts[vOff + 2]
+            const e1x = verts[vOff + 3] - v0x
+            const e1y = verts[vOff + 4] - v0y
+            const e1z = verts[vOff + 5] - v0z
+            const e2x = verts[vOff + 6] - v0x
+            const e2y = verts[vOff + 7] - v0y
+            const e2z = verts[vOff + 8] - v0z
+
+            const px = dy * e2z - dz * e2y
+            const py = dz * e2x - dx * e2z
+            const pz = dx * e2y - dy * e2x
+            const det = e1x * px + e1y * py + e1z * pz
+            if (det <= 1e-10) continue
+            const invDet = 1 / det
+
+            const tx = ox - v0x
+            const ty = oy - v0y
+            const tz = oz - v0z
+            const u = (tx * px + ty * py + tz * pz) * invDet
+            if (u < -1e-6 || u > 1 + 1e-6) continue
+
+            const qx = ty * e1z - tz * e1y
+            const qy = tz * e1x - tx * e1z
+            const qz = tx * e1y - ty * e1x
+            const v = (dx * qx + dy * qy + dz * qz) * invDet
+            if (v < -1e-6 || u + v > 1 + 1e-6) continue
+
+            const t = (e2x * qx + e2y * qy + e2z * qz) * invDet
+            if (t < 0.001 || t >= bestDist) continue
+            bestDist = t
+            hasBest = true
+            bestPx = ox + dx * t
+            bestPy = oy + dy * t
+            bestPz = oz + dz * t
+            bestNx = nx
+            bestNy = ny
+            bestNz = nz
+            bestParent = undefined
+            bestIsStatic = true
+          }
+        }
+
+        const startX = ox + dx * tEnter
+        const startZ = oz + dz * tEnter
+        let cx = Math.max(0, Math.min(cols - 1, Math.floor((startX - gMinX) * invCell)))
+        let cz = Math.max(0, Math.min(rows - 1, Math.floor((startZ - gMinZ) * invCell)))
+
+        if (Math.abs(dx) < 1e-8 && Math.abs(dz) < 1e-8) {
+          testCell(cz * cols + cx)
+        } else {
+          const stepX = dx > 1e-8 ? 1 : dx < -1e-8 ? -1 : 0
+          const stepZ = dz > 1e-8 ? 1 : dz < -1e-8 ? -1 : 0
+          const tDeltaX = stepX !== 0 ? Math.abs(cellSize / dx) : Infinity
+          const tDeltaZ = stepZ !== 0 ? Math.abs(cellSize / dz) : Infinity
+          let tMaxX =
+            stepX > 0
+              ? tEnter + (gMinX + (cx + 1) * cellSize - startX) / dx
+              : stepX < 0
+                ? tEnter + (gMinX + cx * cellSize - startX) / dx
+                : Infinity
+          let tMaxZ =
+            stepZ > 0
+              ? tEnter + (gMinZ + (cz + 1) * cellSize - startZ) / dz
+              : stepZ < 0
+                ? tEnter + (gMinZ + cz * cellSize - startZ) / dz
+                : Infinity
+
+          let maxSteps = cols + rows + 2
+          while (maxSteps-- > 0) {
+            testCell(cz * cols + cx)
+            const tNext = tMaxX < tMaxZ ? tMaxX : tMaxZ
+            if (tNext > tExit || tNext >= bestDist) break
+            if (tMaxX < tMaxZ) {
+              cx += stepX
+              if (cx < 0 || cx >= cols) break
+              tMaxX += tDeltaX
+            } else {
+              cz += stepZ
+              if (cz < 0 || cz >= rows) break
+              tMaxZ += tDeltaZ
+            }
+          }
+        }
       }
     }
 
-    // 2. Destructible Jersey barriers & intact/cracked observation glass panes
-    if (this.destructibles) {
-      const closestPt = new V()
+    // 1b. Non-frozen animated static meshes (e.g., Vault rotating radar dishes — 0 to 2 meshes)
+    if (this.staticAnimatedMeshes.length > 0) {
+      const animCands = this.decalStaticCands
+      animCands.length = 0
+      for (let i = 0; i < this.staticAnimatedMeshes.length; i++) {
+        const entry = this.staticAnimatedMeshes[i]
+        if (!rc.ray.intersectsBox(entry.box)) continue
+        if (!this.isObjectVisible(entry.mesh)) continue
+        animCands.push(entry.mesh)
+      }
+      if (animCands.length > 0) {
+        const hits = rc.intersectObjects(animCands, false)
+        for (let i = 0; i < hits.length; i++) {
+          const h = hits[i]
+          if (h.distance >= bestDist || !h.face) continue
+          hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
+          if (hitNorm.dot(rayDir) >= -0.02) continue
+          bestDist = h.distance
+          hasBest = true
+          bestPx = h.point.x
+          bestPy = h.point.y
+          bestPz = h.point.z
+          bestNx = hitNorm.x
+          bestNy = hitNorm.y
+          bestNz = hitNorm.z
+          bestParent = undefined
+          bestIsStatic = true
+          break
+        }
+      }
+    }
+
+    // 2. Pre-indexed stationary destructible Jersey barriers & intact/cracked observation glass panes
+    if (this.destructibles && this.destructibles.root.visible) {
+      const closestPt = this.decalScratchClosest
       for (let i = 0; i < this.destructibles.barriers.length; i++) {
         const seg = this.destructibles.barriers[i]
         const stageGrp = seg.stages[seg.stage]
         if (!stageGrp || !stageGrp.visible) continue
         rc.ray.closestPointToPoint(seg.worldCenter, closestPt)
         if (closestPt.distanceToSquared(seg.worldCenter) > 1.75 * 1.75) continue
-        stageGrp.updateMatrixWorld(true)
-        const bMeshes: T.Mesh[] = []
-        stageGrp.traverse((o) => {
-          if (o instanceof T.Mesh && o.visible && o.castShadow) bMeshes.push(o)
-        })
-        if (bMeshes.length === 0) continue
+        const cached = this.barrierDecalCache[i]?.[seg.stage]
+        const bMeshes = cached?.shadowMeshes
+        if (!bMeshes || bMeshes.length === 0) continue
         const hits = rc.intersectObjects(bMeshes, false)
         for (let k = 0; k < hits.length; k++) {
           const h = hits[k]
@@ -2180,8 +2781,13 @@ export class Sandbox {
           hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
           if (hitNorm.dot(rayDir) >= -0.02) continue
           bestDist = h.distance
-          bestPt = h.point.clone()
-          bestNormal = hitNorm.clone()
+          hasBest = true
+          bestPx = h.point.x
+          bestPy = h.point.y
+          bestPz = h.point.z
+          bestNx = hitNorm.x
+          bestNy = hitNorm.y
+          bestNz = hitNorm.z
           bestSurf = 'concrete'
           bestParent = stageGrp
           bestIsStatic = false
@@ -2196,16 +2802,23 @@ export class Sandbox {
         const r = Math.max(pane.width, pane.height) * 0.78 + 0.35
         rc.ray.closestPointToPoint(pane.worldCenter, closestPt)
         if (closestPt.distanceToSquared(pane.worldCenter) > r * r) continue
-        grp.updateMatrixWorld(true)
-        const hits = rc.intersectObject(grp, true)
+        const cached = this.glassDecalCache[i]
+        const gMeshes = cached ? (pane.stage === 0 ? cached.intactMeshes : cached.crackedMeshes) : null
+        if (!gMeshes || gMeshes.length === 0) continue
+        const hits = rc.intersectObjects(gMeshes, false)
         for (let k = 0; k < hits.length; k++) {
           const h = hits[k]
           if (h.distance >= bestDist || !h.face) continue
           hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
           if (hitNorm.dot(rayDir) >= -0.02) continue
           bestDist = h.distance
-          bestPt = h.point.clone()
-          bestNormal = hitNorm.clone()
+          hasBest = true
+          bestPx = h.point.x
+          bestPy = h.point.y
+          bestPz = h.point.z
+          bestNx = hitNorm.x
+          bestNy = hitNorm.y
+          bestNz = hitNorm.z
           bestSurf = 'metal'
           bestParent = grp
           bestIsStatic = false
@@ -2214,27 +2827,40 @@ export class Sandbox {
       }
     }
 
-    // 3. Dynamic supply crates & pressurized fuel barrels!
+    // 3. Dynamic supply crates & pressurized fuel barrels (using pre-cached stageMeshes!)
     if (includeDynamic && this.props.length > 0) {
-      const closestPt = new V()
-      const pPos = new V()
-      const pQuat = new T.Quaternion()
-      const invQuat = new T.Quaternion()
+      const closestPt = this.decalScratchClosest
+      const pPos = this.decalScratchPos
+      const pQuat = this.decalScratchQuat
+      const invQuat = this.decalScratchInvQuat
+      const localN = this.decalScratchLocalN
+      const localPt = this.decalScratchLocalPt
       for (let i = 0; i < this.props.length; i++) {
         const p = this.props[i]
         if (p.destroyed) continue
-        const tr = p.body.translation()
-        pPos.set(tr.x, tr.y, tr.z)
+        if (p.sleepSynced && p.body.isSleeping()) {
+          pPos.copy(p.curPos)
+        } else {
+          const tr = p.body.translation()
+          pPos.set(tr.x, tr.y, tr.z)
+        }
         rc.ray.closestPointToPoint(pPos, closestPt)
         if (closestPt.distanceToSquared(pPos) > 1.3 * 1.3) continue
-        const rot = p.body.rotation()
-        pQuat.set(rot.x, rot.y, rot.z, rot.w)
-        p.model.position.copy(pPos)
-        p.model.quaternion.copy(pQuat)
-        p.model.updateMatrixWorld(true)
         const stageObj = p.model.children[p.stage]
-        if (!stageObj || !stageObj.visible) continue
-        const hits = rc.intersectObject(stageObj, true)
+        const stageMeshes = p.stageMeshes[p.stage]
+        if (!stageObj || !stageObj.visible || !stageMeshes || stageMeshes.length === 0) continue
+        if (p.sleepSynced && p.body.isSleeping()) {
+          pQuat.copy(p.curQuat)
+        } else {
+          const rot = p.body.rotation()
+          pQuat.set(rot.x, rot.y, rot.z, rot.w)
+          p.model.position.copy(pPos)
+          p.model.quaternion.copy(pQuat)
+          p.model.updateMatrix()
+          p.model.updateMatrixWorld(false)
+          stageObj.updateMatrixWorld(true)
+        }
+        const hits = rc.intersectObjects(stageMeshes, false)
         for (let k = 0; k < hits.length; k++) {
           const h = hits[k]
           if (h.distance >= bestDist || !h.face) continue
@@ -2242,7 +2868,7 @@ export class Sandbox {
           if (hitNorm.dot(rayDir) >= -0.02) continue
           // Snap supply crate bevel/slat hits to dominant cube face normal so decals project squarely across ribs & corner posts!
           invQuat.copy(pQuat).invert()
-          const localN = hitNorm.clone().applyQuaternion(invQuat)
+          localN.copy(hitNorm).applyQuaternion(invQuat)
           if (!p.isBarrel) {
             const ax = Math.abs(localN.x),
               ay = Math.abs(localN.y),
@@ -2253,7 +2879,7 @@ export class Sandbox {
             hitNorm.copy(localN).applyQuaternion(pQuat).normalize()
           } else if (Math.abs(localN.y) < 0.7) {
             // Smooth radial normal for cylindrical fuel drums
-            const localPt = h.point.clone().sub(pPos).applyQuaternion(invQuat)
+            localPt.copy(h.point).sub(pPos).applyQuaternion(invQuat)
             const rad = Math.hypot(localPt.x, localPt.z)
             if (rad > 1e-4) {
               localN.set(localPt.x / rad, 0, localPt.z / rad)
@@ -2261,8 +2887,13 @@ export class Sandbox {
             }
           }
           bestDist = h.distance
-          bestPt = h.point.clone()
-          bestNormal = hitNorm.clone()
+          hasBest = true
+          bestPx = h.point.x
+          bestPy = h.point.y
+          bestPz = h.point.z
+          bestNx = hitNorm.x
+          bestNy = hitNorm.y
+          bestNz = hitNorm.z
           bestSurf = 'metal'
           bestParent = p.model
           bestIsStatic = false
@@ -2271,13 +2902,16 @@ export class Sandbox {
       }
     }
 
-    if (bestPt && bestNormal) {
+    if (hasBest) {
+      const bestPt = new V(bestPx, bestPy, bestPz)
+      const bestNormal = new V(bestNx, bestNy, bestNz)
       let overlayLift = 0
       // Stabilize curved trim/locking-rod/corrugation-bevel hits against macro Rapier wall normal while keeping the visual outer hit point!
       if (bestIsStatic) {
+        bestSurf = this.surfaceAt(bestPt, bestNormal)
         const rapHit = this.rayStaticWorld(origin, rayDir, Math.min(maxDist, bestDist + 0.34))
         if (rapHit) {
-          const rapNorm = vec(rapHit.normal)
+          const rapNorm = hitNorm.set(rapHit.normal.x, rapHit.normal.y, rapHit.normal.z)
           if (
             Math.abs(rapHit.timeOfImpact - bestDist) <= 0.28 &&
             Math.abs(rapNorm.y) < 0.7 &&
@@ -2286,23 +2920,45 @@ export class Sandbox {
             bestNormal.copy(rapNorm)
           }
         }
-        // Check if a static stencil/label/stripe overlay sits right in front of this static hit (for micro-spatter clearance)
+        // Query ONLY the 1-4 2D overlay grid cells around bestPt (O(1) instead of scanning all sector overlays!)
         const pad = 0.03
-        for (let oi = 0; oi < this.staticOverlayQuads.length; oi++) {
-          const ov = this.staticOverlayQuads[oi]
-          if (
-            bestPt.x < ov.minX - pad ||
-            bestPt.x > ov.maxX + pad ||
-            bestPt.y < ov.minY - pad ||
-            bestPt.y > ov.maxY + pad ||
-            bestPt.z < ov.minZ - pad ||
-            bestPt.z > ov.maxZ + pad
-          ) {
-            continue
+        if (this.staticOverlayQuads.length > 0 && cols > 0 && rows > 0) {
+          const invCell = this.decalGridInvCell
+          const cx0 = Math.max(0, Math.min(cols - 1, Math.floor((bestPx - pad - this.decalGridMinX) * invCell)))
+          const cx1 = Math.max(0, Math.min(cols - 1, Math.floor((bestPx + pad - this.decalGridMinX) * invCell)))
+          const cz0 = Math.max(0, Math.min(rows - 1, Math.floor((bestPz - pad - this.decalGridMinZ) * invCell)))
+          const cz1 = Math.max(0, Math.min(rows - 1, Math.floor((bestPz + pad - this.decalGridMinZ) * invCell)))
+          const ovGen = this.nextDecalOvGen()
+          const ovStamp = this.decalOvStamp
+          const ovOffsets = this.decalOvOffsets
+          const ovIndices = this.decalOvIndices
+          for (let cz = cz0; cz <= cz1; cz++) {
+            const rowOff = cz * cols
+            for (let cx = cx0; cx <= cx1; cx++) {
+              const cellIdx = rowOff + cx
+              const start = ovOffsets[cellIdx]
+              const end = ovOffsets[cellIdx + 1]
+              for (let k = start; k < end; k++) {
+                const oi = ovIndices[k]
+                if (ovStamp[oi] === ovGen) continue
+                ovStamp[oi] = ovGen
+                const ov = this.staticOverlayQuads[oi]
+                if (
+                  bestPx < ov.minX - pad ||
+                  bestPx > ov.maxX + pad ||
+                  bestPy < ov.minY - pad ||
+                  bestPy > ov.maxY + pad ||
+                  bestPz < ov.minZ - pad ||
+                  bestPz > ov.maxZ + pad
+                ) {
+                  continue
+                }
+                if (bestNormal.x * ov.nx + bestNormal.y * ov.ny + bestNormal.z * ov.nz < 0.9) continue
+                const gap = ov.planeD - (bestPx * ov.nx + bestPy * ov.ny + bestPz * ov.nz)
+                if (gap > -0.002 && gap <= 0.03 && gap > overlayLift) overlayLift = gap
+              }
+            }
           }
-          if (bestNormal.x * ov.nx + bestNormal.y * ov.ny + bestNormal.z * ov.nz < 0.9) continue
-          const gap = ov.planeD - (bestPt.x * ov.nx + bestPt.y * ov.ny + bestPt.z * ov.nz)
-          if (gap > -0.002 && gap <= 0.03 && gap > overlayLift) overlayLift = gap
         }
       }
       return {
@@ -2323,38 +2979,75 @@ export class Sandbox {
   private collectDecalReceivers(worldBox: T.Box3, includeDynamic = true): DecalReceiver[] {
     const out: DecalReceiver[] = []
 
-    // 1. Static sector architecture meshes overlapping the decal box
-    const staticMeshes: T.Mesh[] = []
-    for (let i = 0; i < this.staticDecalMeshes.length; i++) {
-      const entry = this.staticDecalMeshes[i]
+    // 1. Spatially indexed static sector architecture + any overlapping animated static meshes
+    const animMeshes: T.Mesh[] = []
+    for (let i = 0; i < this.staticAnimatedMeshes.length; i++) {
+      const entry = this.staticAnimatedMeshes[i]
+      if (!entry.box.intersectsBox(worldBox)) continue
       if (!this.isObjectVisible(entry.mesh)) continue
-      if (entry.box.intersectsBox(worldBox)) staticMeshes.push(entry.mesh)
+      animMeshes.push(entry.mesh)
     }
-    if (staticMeshes.length > 0) {
-      out.push({ meshes: staticMeshes, overlays: this.staticOverlayQuads })
+    const hasFrozenOverlap =
+      this.decalTriCount > 0 &&
+      worldBox.max.x >= this.decalGridMinX &&
+      worldBox.min.x <= this.decalGridMaxX &&
+      worldBox.max.z >= this.decalGridMinZ &&
+      worldBox.min.z <= this.decalGridMaxZ
+    if (hasFrozenOverlap || animMeshes.length > 0) {
+      const qOverlays = this.decalQueryOverlays
+      qOverlays.length = 0
+      const cols = this.decalGridCols
+      const rows = this.decalGridRows
+      if (this.staticOverlayQuads.length > 0 && cols > 0 && rows > 0) {
+        const pad = 0.035
+        const invCell = this.decalGridInvCell
+        const cx0 = Math.max(0, Math.min(cols - 1, Math.floor((worldBox.min.x - pad - this.decalGridMinX) * invCell)))
+        const cx1 = Math.max(0, Math.min(cols - 1, Math.floor((worldBox.max.x + pad - this.decalGridMinX) * invCell)))
+        const cz0 = Math.max(0, Math.min(rows - 1, Math.floor((worldBox.min.z - pad - this.decalGridMinZ) * invCell)))
+        const cz1 = Math.max(0, Math.min(rows - 1, Math.floor((worldBox.max.z + pad - this.decalGridMinZ) * invCell)))
+        const ovGen = this.nextDecalOvGen()
+        const ovStamp = this.decalOvStamp
+        const ovOffsets = this.decalOvOffsets
+        const ovIndices = this.decalOvIndices
+        for (let cz = cz0; cz <= cz1; cz++) {
+          const rowOff = cz * cols
+          for (let cx = cx0; cx <= cx1; cx++) {
+            const cellIdx = rowOff + cx
+            const start = ovOffsets[cellIdx]
+            const end = ovOffsets[cellIdx + 1]
+            for (let k = start; k < end; k++) {
+              const oi = ovIndices[k]
+              if (ovStamp[oi] === ovGen) continue
+              ovStamp[oi] = ovGen
+              qOverlays.push(this.staticOverlayQuads[oi])
+            }
+          }
+        }
+      }
+      out.push({
+        meshes: animMeshes,
+        staticTriangles: hasFrozenOverlap ? this.queryStaticDecalTriangles : undefined,
+        overlays: qOverlays.length > 0 ? qOverlays : undefined,
+      })
     }
 
-    // 2. Destructible Jersey barriers & intact glass panes overlapping the decal box
-    if (this.destructibles) {
-      const exp = new T.Box3()
+    // 2. Pre-indexed stationary destructible Jersey barriers & intact glass panes overlapping the decal box
+    if (this.destructibles && this.destructibles.root.visible) {
+      const exp = this.decalScratchExpBox
       for (let i = 0; i < this.destructibles.barriers.length; i++) {
         const seg = this.destructibles.barriers[i]
         const stageGrp = seg.stages[seg.stage]
         if (!stageGrp || !stageGrp.visible) continue
         exp.copy(worldBox).expandByScalar(1.45)
         if (!exp.containsPoint(seg.worldCenter)) continue
-        stageGrp.updateMatrixWorld(true)
-        const meshes: T.Mesh[] = []
-        const overlays: DecalOverlayQuad[] = []
-        stageGrp.traverse((o) => {
-          if (!(o instanceof T.Mesh) || !o.visible) return
-          const mat = Array.isArray(o.material) ? o.material[0] : o.material
-          if (!mat || mat.transparent) return
-          if (!o.castShadow) this.extractOverlayQuadsFromMesh(o, overlays)
-          else meshes.push(o)
-        })
-        if (meshes.length > 0) {
-          out.push({ meshes, overlays, parent: stageGrp, surface: 'concrete' })
+        const cached = this.barrierDecalCache[i]?.[seg.stage]
+        if (cached && cached.shadowMeshes.length > 0) {
+          out.push({
+            meshes: cached.shadowMeshes,
+            overlays: cached.overlays.length > 0 ? cached.overlays : undefined,
+            parent: stageGrp,
+            surface: 'concrete',
+          })
         }
       }
       for (let i = 0; i < this.destructibles.glassPanes.length; i++) {
@@ -2364,40 +3057,41 @@ export class Sandbox {
         if (!grp.visible) continue
         exp.copy(worldBox).expandByScalar(Math.max(pane.width, pane.height) * 0.7 + 0.35)
         if (!exp.containsPoint(pane.worldCenter)) continue
-        grp.updateMatrixWorld(true)
-        const meshes: T.Mesh[] = []
-        grp.traverse((o) => {
-          if (o instanceof T.Mesh && o.visible) meshes.push(o)
-        })
-        if (meshes.length > 0) {
-          out.push({ meshes, parent: grp, surface: 'metal' })
+        const cached = this.glassDecalCache[i]
+        const gMeshes = cached ? (pane.stage === 0 ? cached.intactMeshes : cached.crackedMeshes) : null
+        if (gMeshes && gMeshes.length > 0) {
+          out.push({ meshes: gMeshes, parent: grp, surface: 'metal' })
         }
       }
     }
 
     // 3. Dynamic supply crates & pressurized fuel barrels overlapping the decal box (multi-crate stacks share seamless splatters!)
     if (includeDynamic && this.props.length > 0) {
-      const exp = new T.Box3().copy(worldBox).expandByScalar(0.95)
-      const pPos = new V()
+      const exp = this.decalScratchExpBox.copy(worldBox).expandByScalar(0.95)
+      const pPos = this.decalScratchPos
       for (let i = 0; i < this.props.length; i++) {
         const p = this.props[i]
         if (p.destroyed) continue
-        const tr = p.body.translation()
-        pPos.set(tr.x, tr.y, tr.z)
-        if (!exp.containsPoint(pPos)) continue
-        const rot = p.body.rotation()
-        p.model.position.copy(pPos)
-        p.model.quaternion.set(rot.x, rot.y, rot.z, rot.w)
-        p.model.updateMatrixWorld(true)
-        const stageObj = p.model.children[p.stage]
-        if (!stageObj || !stageObj.visible) continue
-        const meshes: T.Mesh[] = []
-        stageObj.traverse((o) => {
-          if (o instanceof T.Mesh && o.visible) meshes.push(o)
-        })
-        if (meshes.length > 0) {
-          out.push({ meshes, parent: p.model, surface: 'metal' })
+        const sleeping = p.sleepSynced && p.body.isSleeping()
+        if (sleeping) {
+          pPos.copy(p.curPos)
+        } else {
+          const tr = p.body.translation()
+          pPos.set(tr.x, tr.y, tr.z)
         }
+        if (!exp.containsPoint(pPos)) continue
+        const stageObj = p.model.children[p.stage]
+        const stageMeshes = p.stageMeshes[p.stage]
+        if (!stageObj || !stageObj.visible || !stageMeshes || stageMeshes.length === 0) continue
+        if (!sleeping) {
+          const rot = p.body.rotation()
+          p.model.position.copy(pPos)
+          p.model.quaternion.set(rot.x, rot.y, rot.z, rot.w)
+          p.model.updateMatrix()
+          p.model.updateMatrixWorld(false)
+          stageObj.updateMatrixWorld(true)
+        }
+        out.push({ meshes: stageMeshes, parent: p.model, surface: 'metal' })
       }
     }
 
@@ -2458,13 +3152,12 @@ export class Sandbox {
       this.syncBotPose(t, this._syncPos.copy(t.body.translation()), true)
     } else if (t.ragdoll) {
       if (!t.ragdoll.sleepSynced) {
-        t.ragdoll.syncToRig(t.model, 1, true, true)
+        t.ragdoll.syncToRig(t.model, 1, false, true)
+        updateRigBoneMatrices(t.model)
         t.ragdoll.getCenter(t.corpsePos, true)
-      } else {
-        t.model.root.updateMatrixWorld(true)
       }
-    } else {
-      t.model.root.updateMatrixWorld(true)
+    } else if (!t.anatomy.frozen) {
+      updateRigBoneMatrices(t.model)
     }
     this.matrixSynced.add(t)
   }
@@ -2926,6 +3619,7 @@ export class Sandbox {
   private dropWeapon(b: Bot, dir: Vec, impulse = 2.4) {
     if (!b.anatomy.weaponHeld) return
     b.anatomy.weaponHeld = false
+    b.poseDirty = true
     b.model.muzzleFlash.visible = false
     const heavy = T.MathUtils.clamp((impulse - 2.0) / 10, 0, 1)
     const kick = 0.65 + heavy * 2.4 + Math.random() * (0.45 + heavy * 0.9)
@@ -3132,6 +3826,7 @@ export class Sandbox {
       this.held = this.props.find((p) => !p.destroyed && p.body === hit?.collider.parent())
       if (this.held) {
         this.held.thrown = 0
+        this.held.sleepSynced = false
         this.fx.audio.propFoley('grab', vec(this.held.body.translation()))
         if (this.weaponId === 'saber' && this.saberDeploy > 0.1) {
           this.saberDeploy = 0
@@ -3141,6 +3836,7 @@ export class Sandbox {
       } else this.say('Aim at a nearby crate, barrel, or terminal')
     }
     if (code === 'Fire' && this.held) {
+      this.held.sleepSynced = false
       this.held.body.setLinvel(this.forward.clone().multiplyScalar(this.archetype.throwForce), true)
       this.held.thrown = 1.15
       this.held = undefined
@@ -3335,16 +4031,30 @@ export class Sandbox {
   private syncBotPose(b: Bot, pos: Vec, updateMatrices = false) {
     const a = b.anatomy
     if (a.alive) {
-      applySoldierPose(b.model, b.loc, a, pos, {
-        hostile: this.settings.hostile,
-        shootKick: b.shootKick,
-        time: this.time,
-        phase: b.phase,
-        updateMatrices,
-      })
+      if (
+        !b.poseDirty &&
+        b.poseSyncedTick === this._tickCount &&
+        b.poseHostile === this.settings.hostile
+      ) {
+        b.model.root.position.set(pos.x, pos.y - 0.99, pos.z)
+        if (updateMatrices) updateRigBoneMatrices(b.model)
+        return
+      }
+      const opts = this._poseOpts
+      opts.hostile = this.settings.hostile
+      opts.shootKick = b.shootKick
+      opts.time = this.time
+      opts.phase = b.phase
+      opts.updateMatrices = false
+      applySoldierPose(b.model, b.loc, a, pos, opts)
+      b.poseDirty = false
+      b.poseSyncedTick = this._tickCount
+      b.poseHostile = this.settings.hostile
+      if (updateMatrices) updateRigBoneMatrices(b.model)
       return
     } else if (b.ragdoll) {
-      b.ragdoll.syncToRig(b.model, 1, updateMatrices)
+      b.ragdoll.syncToRig(b.model, 1, false)
+      if (updateMatrices) updateRigBoneMatrices(b.model)
       b.ragdoll.getCenter(b.corpsePos)
       return
     } else {
@@ -3361,7 +4071,7 @@ export class Sandbox {
       b.model.body.rotation.set(0, 0, 0)
       b.model.head.rotation.set(a.headSnap.x * 0.5, a.headSnap.y * 0.5, 0)
     }
-    if (updateMatrices) b.model.root.updateMatrixWorld(true)
+    if (updateMatrices) updateRigBoneMatrices(b.model)
   }
 
   private impactSurfaceAt(pos: Vec, normal?: Vec, dynamicBody = false, collider?: R.Collider): ImpactSurface {
@@ -3371,6 +4081,7 @@ export class Sandbox {
   }
 
   private syncPropStageVisuals(p: Prop) {
+    p.sleepSynced = false
     p.model.visible = !p.destroyed
     for (let i = 0; i < 3 && i < p.model.children.length; i++) {
       p.model.children[i].visible = !p.destroyed && p.stage === i
@@ -4039,6 +4750,7 @@ export class Sandbox {
       .normalize()
 
     if (prop) {
+      prop.sleepSynced = false
       const pt = prop.body.translation()
       const pr = prop.body.rotation()
       prop.model.position.set(pt.x, pt.y, pt.z)
@@ -4704,6 +5416,7 @@ export class Sandbox {
     if (b.anatomy.severed[zone]) return
     b.anatomy.severed[zone] = true
     b.anatomy.limbs[zone] = 0
+    if ('poseDirty' in b) b.poseDirty = true
     this.dismemberments++
 
     const partObj =
@@ -4852,6 +5565,7 @@ export class Sandbox {
     },
   ) {
     const goreIntensity = opts.gorePower * this.archetype.goreScale * this.settings.gore
+    if ('poseDirty' in target) target.poseDirty = true
     const thermal = !!opts.thermal
     const electric = opts.electric ?? (!thermal && this.archetype.electricGore)
     const gibScale = opts.gibScale ?? 1
@@ -5948,7 +6662,7 @@ export class Sandbox {
     this.frozenByColliderHandle.set(fCol.handle, b)
 
     applyCryoFreezeRig(b.model)
-    b.model.root.updateMatrixWorld(true)
+    setSoldierMatrixAutoUpdate(b.model, false)
 
     this.kills++
     this.vitalKills++
@@ -7765,12 +8479,12 @@ export class Sandbox {
     const dmgScale = this.settings.enemyDamage
     const speedScale = this.settings.enemyShotSpeed
 
-    b.model.root.updateMatrixWorld(true)
     const eyeDrop = currentEyeDrop(b.loc, b.anatomy)
     const muzzle = new V()
     if (!oneHanded && b.anatomy.weaponHeld) {
       b.model.muzzle.getWorldPosition(muzzle)
     } else if (oneHanded && b.model.leftBlaster.visible) {
+      b.model.forearms[1].updateWorldMatrix(true, false)
       muzzle.set(-0.12, -0.06, 0.54).applyMatrix4(b.model.forearms[1].matrixWorld)
     } else {
       muzzle.copy(b.body.translation())
@@ -7944,7 +8658,6 @@ export class Sandbox {
   private spawnRocket(b: Bot, targetPos: Vec) {
     const visual = this.fx.acquireRocket()
     if (!visual) return
-    b.model.root.updateMatrixWorld(true)
     const origin = new V()
     if (b.model.rocketMuzzle) {
       b.model.rocketMuzzle.getWorldPosition(origin)
@@ -8286,7 +8999,7 @@ export class Sandbox {
     this.aiming = false
     this.guarding = false
     this.notice = 0
-    this.fx.audio.grenadePin(this.eye)
+    this.fx.audio.grenadePin(this.eye, kind)
     return true
   }
 
@@ -9137,6 +9850,7 @@ export class Sandbox {
           b.velocity.z += dz * stepMag
         }
         b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.32)
+        b.poseDirty = true
         b.burstLeft = 0
         b.ai.laserTime = 0
         b.ai.rocketWindup = 0
@@ -9192,7 +9906,6 @@ export class Sandbox {
   private spawnGrenade(b: Bot, targetPos: Vec) {
     const visual = this.fx.acquireGrenade('frag')
     if (!visual) return
-    b.model.root.updateMatrixWorld(true)
     const origin = new V()
     if (!b.anatomy.severed.armL) {
       b.model.forearms[1].getWorldPosition(origin)
@@ -10359,7 +11072,8 @@ export class Sandbox {
       ai.pathGoalX = goal.x
       ai.pathGoalZ = goal.z
       ai.pathIndex = 0
-      ai.pathTimer = profile.smart ? 0.34 : 0.42
+      const base = profile.smart ? 0.34 : 0.42
+      ai.pathTimer = base + ((botIndex * 0.023) % 0.14)
     }
 
     while (ai.pathIndex < ai.path.length - 1) {
@@ -10706,9 +11420,13 @@ export class Sandbox {
 
   private processRagdollImpacts(t: AnatomicalTarget, worldDt: number) {
     if (!t.ragdoll) return
+    if (t.ragdoll.sleepSynced && t.ragdoll.isIslandAsleep()) return
     const asleep = t.ragdoll.isAsleep()
     if (t.ragdoll.sleepSynced && asleep) return
-    if (!asleep) t.ragdoll.sleepSynced = false
+    if (!asleep) {
+      t.ragdoll.sleepSynced = false
+      if (!t.model.root.matrixAutoUpdate) setSoldierMatrixAutoUpdate(t.model, true)
+    }
     this._ragdollImpacts.length = 0
     t.ragdoll.detectImpacts(worldDt, -this.settings.gravity, this._ragdollImpacts)
     let tickBest: RagdollImpactEvent | undefined
@@ -10757,6 +11475,7 @@ export class Sandbox {
       t.ragdoll.capturePrevious(true)
       t.shade.position.set(t.corpsePos.x, t.corpseGroundY, t.corpsePos.z)
       t.shade.visible = t.corpsePos.y - t.corpseGroundY < 1.6
+      setSoldierMatrixAutoUpdate(t.model, false)
       t.ragdoll.sleepSynced = true
     }
   }
@@ -11418,7 +12137,6 @@ export class Sandbox {
           ai.callTag = 'ROCKET!'
           if (visible) ai.rocketTarget.lerp(playerCenter, Math.min(1, dt * 6.5))
           this._lookTarget.copy(ai.rocketTarget)
-          b.model.root.updateMatrixWorld(true)
           const rStart = this._laserStart
           if (b.model.rocketMuzzle) b.model.rocketMuzzle.getWorldPosition(rStart)
           else rStart.copy(muzzle)
@@ -11617,7 +12335,6 @@ export class Sandbox {
             const trackRate = this.settings.aiLevel === 'apex' ? 8.2 : profile.smart ? 7.2 : 6.5
             ai.laserTarget.lerp(playerCenter, Math.min(1, dt * trackRate))
             this._lookTarget.copy(ai.laserTarget)
-            b.model.root.updateMatrixWorld(true)
             const laserStart = this._laserStart
             if (b.anatomy.weaponHeld) b.model.muzzle.getWorldPosition(laserStart)
             else laserStart.copy(muzzle)
@@ -12976,6 +13693,7 @@ export class Sandbox {
       }
     }
 
+    b.poseDirty = true
     this.syncBotPose(b, dest, false)
     return false
   }
@@ -13323,9 +14041,15 @@ export class Sandbox {
     this.fx.audio.volume = this.settings.volume
     this.fx.audio.pitchScale = T.MathUtils.lerp(1, 0.56, this.bulletTimeBlend)
 
+    this._tickCount++
     this.previous.copy(this.player.translation())
     this._tickPlayerPos.copy(this.previous)
-    for (const p of this.props) p.previous.copy(p.body.translation())
+    for (const p of this.props) {
+      if (p.destroyed) continue
+      if (p.sleepSynced && p.body.isSleeping()) continue
+      p.sleepSynced = false
+      p.previous.copy(p.body.translation())
+    }
 
     // Keyboard look stays crisp in real time even during Bullet Time
     this.yaw += (+this.keys.has('ArrowLeft') - +this.keys.has('ArrowRight')) * step * 1.92
@@ -13577,6 +14301,8 @@ export class Sandbox {
     // Thrown heavy props slam into bots with massive kinetic trauma; recover props fallen off the floor or outside arena walls
     for (const p of this.props) {
       if (p.destroyed) continue
+      const sleeping = p.body.isSleeping()
+      if (p.sleepSynced && sleeping && p.thrown <= 0 && this.held !== p) continue
       const pp = p.body.translation()
       if (
         !Number.isFinite(pp.x + pp.y + pp.z) ||
@@ -13588,11 +14314,28 @@ export class Sandbox {
         p.body.setRotation(this._idQuat, true)
         this.world.propagateModifiedBodyPositionsToColliders()
         p.previous.copy(p.home)
+        p.curPos.copy(p.home)
+        p.curQuat.identity()
+        p.sleepSynced = false
         p.body.setLinvel(this._zeroVec, true)
         p.body.setAngvel(this._zeroVec, true)
         p.thrown = 0
         continue
       }
+      p.curPos.set(pp.x, pp.y, pp.z)
+      const pr = p.body.rotation()
+      p.curQuat.set(pr.x, pr.y, pr.z, pr.w)
+      if (sleeping && p.thrown <= 0 && this.held !== p && p.curPos.distanceToSquared(p.previous) < 1e-10) {
+        p.previous.copy(p.curPos)
+        p.model.position.copy(p.curPos)
+        p.model.quaternion.copy(p.curQuat)
+        p.shade.position.set(p.curPos.x, 0.014, p.curPos.z)
+        p.shade.visible = p.curPos.y < 1.12
+        p.model.updateMatrixWorld(true)
+        p.sleepSynced = true
+        continue
+      }
+      p.sleepSynced = false
       if (p.thrown <= 0 || this.held === p) continue
       p.thrown -= worldDt
       const hit = this.bots.find(
@@ -13673,6 +14416,8 @@ export class Sandbox {
         p.shade.visible = false
         continue
       }
+      if (p.sleepSynced && p.body.isSleeping()) continue
+      p.sleepSynced = false
       const pos = p.model.position.copy(p.body.translation()).lerp(p.previous, 1 - alpha)
       p.model.quaternion.copy(p.body.rotation())
       p.shade.position.set(pos.x, 0.014, pos.z)

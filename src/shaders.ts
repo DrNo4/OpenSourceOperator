@@ -524,6 +524,7 @@ export function createHolographicOpticMaterial(
     transparent: true,
     depthWrite: false,
     side: T.DoubleSide,
+    forceSinglePass: true,
     toneMapped: false,
   })
 }

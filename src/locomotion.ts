@@ -187,6 +187,8 @@ export function resetLocomotion(loc: SoldierLocomotion, phase: number, initialYa
   loc.initialized = true
 }
 
+const _ikOut = { thighRx: 0, shinRx: 0 }
+
 /**
  * Analytical 2-bone leg IK in sagittal (Z, Y) plane for SoldierRig.
  * Keeps boot soles planted at `footY` (>= 0) with strictly anatomical backward knee flexion (`shinRx >= 0`).
@@ -213,8 +215,9 @@ function solveLegIK(hipY: number, footZ: number, footY: number): { thighRx: numb
   const hipOffset = Math.acos(cosHip)
   const targetAngle = Math.atan2(dz, dy)
   // Negative X rotation swings thigh forward (+Z) in SoldierRig
-  const thighRx = T.MathUtils.clamp(-(targetAngle + hipOffset), -1.78, 0.95)
-  return { thighRx, shinRx: kneeBend }
+  _ikOut.thighRx = T.MathUtils.clamp(-(targetAngle + hipOffset), -1.78, 0.95)
+  _ikOut.shinRx = kneeBend
+  return _ikOut
 }
 
 /**

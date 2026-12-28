@@ -37,6 +37,7 @@ type TrackedBox = CarvableBoxSpec & {
 }
 
 export type CarveRecord = {
+  id: number
   center: Vec
   radius: number
   mode: CarveMode
@@ -68,6 +69,7 @@ type CavityCapSlot = {
 type UnifiedCraterPatch = {
   mesh: T.Mesh
   collider: R.Collider
+  key: string
 }
 
 export type CarveUniforms = {
@@ -99,11 +101,16 @@ function createCarveUniforms(): CarveUniforms {
   }
 }
 
+const _novaCapOut = { depth: 0, rCap: 0, yCap: 0 }
+
 /** Exact constant-curvature spherical cap parameters matching both TS geometry and GLSL per-pixel shading! */
 function novaCapParams(rCut: number): { depth: number; rCap: number; yCap: number } {
   const depth = rCut >= 10 ? Math.min(rCut * 0.46, 4.6) : Math.min(rCut * 0.5, 2.35)
   const rCap = (rCut * rCut + depth * depth) / (2 * Math.max(0.001, depth))
-  return { depth, rCap, yCap: rCap - depth }
+  _novaCapOut.depth = depth
+  _novaCapOut.rCap = rCap
+  _novaCapOut.yCap = rCap - depth
+  return _novaCapOut
 }
 
 const CRATER_RIM_Y = -0.016
@@ -868,6 +875,8 @@ export function createNovaMegaCraterMaterial(
   return { mat, heatUniform }
 }
 
+const _craterEvalOut = { y: 0.28, physY: CRATER_RIM_Y, nx: 0, ny: 1, nz: 0, inside: false }
+
 /**
  * Evaluate exact CSG-union depth & analytical upward-facing normal of a cluster of overlapping
  * ground craters at world `(x, z)`!
@@ -942,15 +951,13 @@ function evalCraterClusterSurface(
     }
   }
 
-  const inside = foundAny && bestY <= CRATER_RIM_Y + 0.002
-  return {
-    y: foundAny ? bestY : 0.28,
-    physY: foundAny ? Math.min(CRATER_RIM_Y, bestY) : CRATER_RIM_Y,
-    nx: bestNx,
-    ny: bestNy,
-    nz: bestNz,
-    inside,
-  }
+  _craterEvalOut.y = foundAny ? bestY : 0.28
+  _craterEvalOut.physY = foundAny ? Math.min(CRATER_RIM_Y, bestY) : CRATER_RIM_Y
+  _craterEvalOut.nx = bestNx
+  _craterEvalOut.ny = bestNy
+  _craterEvalOut.nz = bestNz
+  _craterEvalOut.inside = foundAny && bestY <= CRATER_RIM_Y + 0.002
+  return _craterEvalOut
 }
 
 /** Build a single unified CSG terrain mesh + flush Rapier trimesh for a connected cluster of ground craters. */
@@ -1226,6 +1233,7 @@ export class WorldDestructionSystem {
   private scorchedMat = polymer(0x1b1816, 0.92, 0.08)
   private rebarMat = metal(0x613926, 0.66, 0.74, 0.95)
   private seedCounter = 1
+  private nextRecordId = 1
 
   get craterPatchCount(): number {
     return this.craterPatches.length
@@ -1402,6 +1410,7 @@ export class WorldDestructionSystem {
       this.recycleOldestCaps()
     }
     const rec: CarveRecord = {
+      id: this.nextRecordId++,
       center: center.clone(),
       radius: safeR,
       mode,
@@ -1552,47 +1561,76 @@ export class WorldDestructionSystem {
    * CSG-union sculpted terrain mesh + Rapier trimesh per cluster (zero intersecting saucer edges!).
    */
   private rebuildUnifiedGroundCraters() {
-    this.clearUnifiedCraterPatches()
+    const existingByKey = new Map<string, UnifiedCraterPatch>()
+    for (let i = 0; i < this.craterPatches.length; i++) {
+      const p = this.craterPatches[i]
+      existingByKey.set(p.key, p)
+    }
 
+    const nextPatches: UnifiedCraterPatch[] = []
     const groundIndices: number[] = []
     for (let i = 0; i < this.records.length; i++) {
       if (this.records[i].groundRadius >= 0.45) groundIndices.push(i)
     }
-    if (groundIndices.length === 0) return
 
-    // Connected-component clustering so overlapping/nearby craters share one seamless CSG terrain patch
-    const visited = new Uint8Array(groundIndices.length)
-    for (let s = 0; s < groundIndices.length; s++) {
-      if (visited[s]) continue
-      const cluster: number[] = []
-      const stack = [s]
-      visited[s] = 1
-      while (stack.length > 0) {
-        const curPos = stack.pop()!
-        const curIdx = groundIndices[curPos]
-        cluster.push(curIdx)
-        const a = this.records[curIdx]
-        for (let j = 0; j < groundIndices.length; j++) {
-          if (visited[j]) continue
-          const b = this.records[groundIndices[j]]
-          const d = Math.hypot(a.center.x - b.center.x, a.center.z - b.center.z)
-          if (d <= a.groundRadius + b.groundRadius + 1.2) {
-            visited[j] = 1
-            stack.push(j)
+    if (groundIndices.length > 0) {
+      // Connected-component clustering so overlapping/nearby craters share one seamless CSG terrain patch
+      const visited = new Uint8Array(groundIndices.length)
+      const clusterIds: number[] = []
+      for (let s = 0; s < groundIndices.length; s++) {
+        if (visited[s]) continue
+        const cluster: number[] = []
+        const stack = [s]
+        visited[s] = 1
+        while (stack.length > 0) {
+          const curPos = stack.pop()!
+          const curIdx = groundIndices[curPos]
+          cluster.push(curIdx)
+          const a = this.records[curIdx]
+          for (let j = 0; j < groundIndices.length; j++) {
+            if (visited[j]) continue
+            const b = this.records[groundIndices[j]]
+            const d = Math.hypot(a.center.x - b.center.x, a.center.z - b.center.z)
+            if (d <= a.groundRadius + b.groundRadius + 1.2) {
+              visited[j] = 1
+              stack.push(j)
+            }
           }
         }
-      }
 
-      const built = buildUnifiedClusterGeometry(this.records, cluster)
-      if (!built) continue
-      const mesh = new T.Mesh(built.geo, this.unifiedCraterMat)
-      // Analytic desert-rim shadow handles rim self-occlusion without skirt artifacts; buildings still cast real shadows in!
-      mesh.castShadow = false
-      mesh.receiveShadow = true
-      this.root.add(mesh)
-      const collider = this.world.createCollider(R.ColliderDesc.trimesh(built.vertices, built.indices))
-      this.craterPatches.push({ mesh, collider })
+        clusterIds.length = 0
+        for (let i = 0; i < cluster.length; i++) {
+          clusterIds.push(this.records[cluster[i]].id)
+        }
+        clusterIds.sort((a, b) => a - b)
+        const key = clusterIds.join(',')
+
+        const reused = existingByKey.get(key)
+        if (reused) {
+          existingByKey.delete(key)
+          nextPatches.push(reused)
+          continue
+        }
+
+        const built = buildUnifiedClusterGeometry(this.records, cluster)
+        if (!built) continue
+        const mesh = new T.Mesh(built.geo, this.unifiedCraterMat)
+        // Analytic desert-rim shadow handles rim self-occlusion without skirt artifacts; buildings still cast real shadows in!
+        mesh.castShadow = false
+        mesh.receiveShadow = true
+        this.root.add(mesh)
+        const collider = this.world.createCollider(R.ColliderDesc.trimesh(built.vertices, built.indices))
+        nextPatches.push({ mesh, collider, key })
+      }
     }
+
+    for (const stale of existingByKey.values()) {
+      this.root.remove(stale.mesh)
+      stale.mesh.geometry.dispose()
+      this.world.removeCollider(stale.collider, true)
+    }
+
+    this.craterPatches = nextPatches
   }
 
   /** Spawn gnarled concrete chunks & bent twisted steel rebar jutting out of an HE-blasted breach! */
@@ -1792,6 +1830,10 @@ export class WorldDestructionSystem {
     this.unifiedCraterMat.dispose()
     this.carveDepthMat.dispose()
     this.capSphereGeo.dispose()
+    this.rubbleMat.map?.dispose()
+    this.rubbleMat.normalMap?.dispose()
+    this.rubbleMat.roughnessMap?.dispose()
+    this.rubbleMat.dispose()
     this.scene.remove(this.root)
   }
 }

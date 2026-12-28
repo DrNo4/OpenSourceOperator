@@ -908,6 +908,7 @@ export function sword(crimson = false) {
     opacity: 0,
     depthWrite: false,
     side: T.DoubleSide,
+    forceSinglePass: true,
     polygonOffset: true,
     polygonOffsetFactor: -2,
   })
@@ -1140,6 +1141,7 @@ export function humanoid(enemy: boolean, tint = 0xf27719, archetype?: ArchetypeS
     transparent: true,
     opacity: 0.55,
     side: T.DoubleSide,
+    forceSinglePass: true,
     depthTest: false,
     toneMapped: false,
   })

@@ -7,7 +7,6 @@ const SUN_POS = new V(-34, 30, 14)
 const SUN_DIR = SUN_DIRECTION.clone()
 
 const MOTE_COUNT = 180
-const _moteDummy = new T.Object3D()
 const STONE_COLORS = [0xc48658, 0x9c6040, 0xbd7448, 0xdca774] as const
 const BUSH_COLORS = [0x8c7f44, 0xa88a4c, 0x676335, 0xc49f5e] as const
 
@@ -213,12 +212,9 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       if (craterGround) craterGround.visible = false
       return null
     }
+    let newlyCreated = false
     const key = `${cx.toFixed(1)},${cz.toFixed(1)},${radius.toFixed(1)}`
     if (!craterGround || craterKey !== key) {
-      if (craterGround) {
-        scene.remove(craterGround)
-        craterGround.geometry.dispose()
-      }
       const half = groundSize * 0.5
       const shape = new T.Shape()
       shape.moveTo(-half, -half)
@@ -237,20 +233,24 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
         uv.setXY(i, (pos.getX(i) + half) / groundSize, (pos.getY(i) + half) / groundSize)
       }
       uv.needsUpdate = true
-      craterGround = new T.Mesh(geo, ground.material)
-      craterGround.position.set(0, -0.018, 0)
-      craterGround.rotation.x = -Math.PI / 2
-      craterGround.castShadow = false
-      craterGround.receiveShadow = true
-      scene.add(craterGround)
-      freezeStatic(craterGround)
+      if (!craterGround) {
+        craterGround = new T.Mesh(geo, groundMat)
+        craterGround.position.set(0, -0.018, 0)
+        craterGround.rotation.x = -Math.PI / 2
+        craterGround.castShadow = false
+        craterGround.receiveShadow = true
+        scene.add(craterGround)
+        freezeStatic(craterGround)
+        newlyCreated = true
+      } else {
+        craterGround.geometry.dispose()
+        craterGround.geometry = geo
+      }
       craterKey = key
-    } else if (craterGround.material !== ground.material) {
-      craterGround.material = ground.material
     }
     ground.visible = false
     craterGround.visible = true
-    return craterGround
+    return newlyCreated ? craterGround : null
   }
 
   // Eroded desert boulders, pebbles, dry sagebrush & wind-drifted grass tufts
@@ -375,9 +375,11 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     opacity: 0.25,
     depthWrite: false,
     side: T.DoubleSide,
+    forceSinglePass: true,
   })
   const moteGeo = new T.PlaneGeometry(1, 1)
   const moteMesh = new T.InstancedMesh(moteGeo, moteMat, MOTE_COUNT)
+  moteMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
   moteMesh.castShadow = moteMesh.receiveShadow = false
   moteMesh.frustumCulled = false
   const moteSeeds = new Float32Array(MOTE_COUNT * 5) // x0, y0, z0, speed, scale
@@ -435,6 +437,43 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
 
   function updateAtmosphere(windTime: number, camQuat?: T.Quaternion) {
     const span = moteHalfSpan * 2
+    let r00 = 1,
+      r10 = 0,
+      r20 = 0,
+      r01 = 0,
+      r11 = 1,
+      r21 = 0,
+      r02 = 0,
+      r12 = 0,
+      r22 = 1
+    if (camQuat) {
+      const qx = camQuat.x,
+        qy = camQuat.y,
+        qz = camQuat.z,
+        qw = camQuat.w
+      const x2 = qx + qx,
+        y2 = qy + qy,
+        z2 = qz + qz
+      const xx = qx * x2,
+        xy = qx * y2,
+        xz = qx * z2
+      const yy = qy * y2,
+        yz = qy * z2,
+        zz = qz * z2
+      const wx = qw * x2,
+        wy = qw * y2,
+        wz = qw * z2
+      r00 = 1 - (yy + zz)
+      r10 = xy + wz
+      r20 = xz - wy
+      r01 = xy - wz
+      r11 = 1 - (xx + zz)
+      r21 = yz + wx
+      r02 = xz + wy
+      r12 = yz - wx
+      r22 = 1 - (xx + yy)
+    }
+    const arr = moteMesh.instanceMatrix.array as Float32Array
     for (let i = 0; i < MOTE_COUNT; i++) {
       const base = i * 5
       const spd = moteSeeds[base + 3]
@@ -446,12 +485,25 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       const yBase = isWisp ? 0.11 + (moteSeeds[base + 1] % 0.24) : moteSeeds[base + 1]
       const y = yBase + Math.sin(windTime * (0.9 + spd * 0.4) + i * 1.7) * (isWisp ? 0.05 : 0.28)
       const sc = moteSeeds[base + 4]
-      _moteDummy.position.set(x, y, z)
-      if (camQuat) _moteDummy.quaternion.copy(camQuat)
-      else _moteDummy.rotation.set(0, 0, 0)
-      _moteDummy.scale.set(isWisp ? sc * 3.1 : sc, isWisp ? sc * 0.34 : sc, 1)
-      _moteDummy.updateMatrix()
-      moteMesh.setMatrixAt(i, _moteDummy.matrix)
+      const sx = isWisp ? sc * 3.1 : sc
+      const sy = isWisp ? sc * 0.34 : sc
+      const o = i * 16
+      arr[o] = r00 * sx
+      arr[o + 1] = r10 * sx
+      arr[o + 2] = r20 * sx
+      arr[o + 3] = 0
+      arr[o + 4] = r01 * sy
+      arr[o + 5] = r11 * sy
+      arr[o + 6] = r21 * sy
+      arr[o + 7] = 0
+      arr[o + 8] = r02
+      arr[o + 9] = r12
+      arr[o + 10] = r22
+      arr[o + 11] = 0
+      arr[o + 12] = x
+      arr[o + 13] = y
+      arr[o + 14] = z
+      arr[o + 15] = 1
     }
     moteMesh.instanceMatrix.needsUpdate = true
   }
