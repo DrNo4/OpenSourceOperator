@@ -18,6 +18,55 @@ export type WeaponIconId =
 
 export type HeadTrauma = 'intact' | 'pop' | 'decapitate'
 export type LimbDismember = 'none' | 'sustained' | 'instant'
+export type AmmoModeId = 'standard' | 'bolter' | 'cryo' | 'singularity'
+
+export type AmmoModeOverride = {
+  id: AmmoModeId
+  shortLabel: string
+  name: string
+  caliber: string
+  tagline: string
+  barColor: string
+  accentColor: string
+  opticColor: number
+  opticTint: number
+  flashColor: number
+  flashScale?: number
+  magSize: number
+  fireInterval: number
+  reloadTime: number
+  pellets?: number
+  spread: number
+  adsSpread: number
+  vitalGrace: number
+  headGrace: number
+  armorPen: number
+  helmetDamage: number
+  torsoDamage: number
+  limbDamage: number
+  limbDismember: LimbDismember
+  headTrauma: HeadTrauma
+  chestRupture: boolean
+  penetratesLimb: boolean
+  pierceTargets?: boolean
+  pierceBarriers?: number
+  maxBarrierPierces?: number
+  cleanArmorPierce?: boolean
+  thermal?: boolean
+  armorMelt?: number
+  casing: 'rifle' | 'heavy' | 'shotgun' | 'pistol' | 'none'
+  stagger: number
+  impulse: number
+  propImpulse: number
+  recoilPitch: number
+  kick: number
+  gorePower: number
+  gibScale: number
+  auto: boolean
+  tracerWidth: number
+  tracerLife: number
+  tracerColor?: number
+}
 
 export type WeaponGroupSpec = {
   id: WeaponCategoryId
@@ -127,9 +176,25 @@ type FirearmDef = {
   tracerColor?: number
   // Audio signature: [bodyStart, bodyEnd, bodyDur, bodyGain, crackStart, crackEnd, crackDur, crackGain]
   sfx: readonly [number, number, number, number, number, number, number, number]
+  // Default mode UI badge & optic/muzzle styling
+  standardLabel: string
+  opticColor: number
+  opticTint: number
+  flashColor: number
+  // Optional alternate futuristic ammo modes cycled with [B]
+  altModes?: readonly AmmoModeOverride[]
 }
 
 export type FirearmSpec = FirearmDef & { kit: number }
+
+export type ResolvedFirearmSpec = FirearmSpec & {
+  modeId: AmmoModeId
+  modeIndex: number
+  modeCount: number
+  modeShortLabel: string
+  modeName: string
+  flashScale: number
+}
 
 const firearmDefs: readonly FirearmDef[] = [
   {
@@ -171,6 +236,53 @@ const firearmDefs: readonly FirearmDef[] = [
     tracerWidth: 0.012,
     tracerLife: 0.065,
     sfx: [195, 38, 0.2, 0.32, 5700, 140, 0.24, 0.38],
+    standardLabel: '5.56 STD',
+    opticColor: 0xff4218,
+    opticTint: 0x3cb4c8,
+    flashColor: 0xffbe42,
+    altModes: [
+      {
+        id: 'bolter',
+        shortLabel: 'M-RPG',
+        name: '18mm BOLTER M-RPG',
+        caliber: '18mm Gyrojet M-RPG',
+        tagline: '18mm BOLTER M-RPG · EXPLOSIVE SECTION OBLITERATION',
+        barColor: '#ff3d24',
+        accentColor: '#ff4824',
+        opticColor: 0xff2810,
+        opticTint: 0xff7c24,
+        flashColor: 0xff6218,
+        flashScale: 1.38,
+        magSize: 12,
+        fireInterval: 0.24,
+        reloadTime: 1.45,
+        pellets: 1,
+        spread: 0.011,
+        adsSpread: 0.0022,
+        vitalGrace: 0.08,
+        headGrace: 0.04,
+        armorPen: 2.3,
+        helmetDamage: 150,
+        torsoDamage: 105,
+        limbDamage: 190,
+        limbDismember: 'instant',
+        headTrauma: 'pop',
+        chestRupture: true,
+        penetratesLimb: false,
+        casing: 'heavy',
+        stagger: 0.72,
+        impulse: 11.5,
+        propImpulse: 88,
+        recoilPitch: 0.016,
+        kick: 1.38,
+        gorePower: 2.05,
+        gibScale: 1.35,
+        auto: true,
+        tracerWidth: 0.028,
+        tracerLife: 0.14,
+        tracerColor: 0xff7c24,
+      },
+    ],
   },
   {
     id: 'k50',
@@ -211,6 +323,53 @@ const firearmDefs: readonly FirearmDef[] = [
     tracerWidth: 0.026,
     tracerLife: 0.13,
     sfx: [115, 22, 0.44, 0.55, 3600, 68, 0.46, 0.54],
+    standardLabel: '.50 BMG',
+    opticColor: 0xffae26,
+    opticTint: 0xffb84d,
+    flashColor: 0xffa832,
+    altModes: [
+      {
+        id: 'cryo',
+        shortLabel: 'CRYO',
+        name: 'ZERO-KELVIN CRYO-STASIS',
+        caliber: 'Cryo-Stasis Lance',
+        tagline: 'CRYO-STASIS · INSTA-KILL FLASH FREEZE SOLID',
+        barColor: '#6af4ff',
+        accentColor: '#72f6ff',
+        opticColor: 0x76f8ff,
+        opticTint: 0x2ec8ff,
+        flashColor: 0x86faff,
+        flashScale: 1.05,
+        magSize: 4,
+        fireInterval: 0.78,
+        reloadTime: 1.85,
+        pellets: 1,
+        spread: 0.0025,
+        adsSpread: 0.00015,
+        vitalGrace: 0.22,
+        headGrace: 0.1,
+        armorPen: 3.0,
+        helmetDamage: 0,
+        torsoDamage: 0,
+        limbDamage: 0,
+        limbDismember: 'none',
+        headTrauma: 'intact',
+        chestRupture: false,
+        penetratesLimb: false,
+        casing: 'none',
+        stagger: 0,
+        impulse: 0,
+        propImpulse: 22,
+        recoilPitch: 0.016,
+        kick: 1.25,
+        gorePower: 0,
+        gibScale: 0,
+        auto: false,
+        tracerWidth: 0.024,
+        tracerLife: 0.22,
+        tracerColor: 0x9cfaff,
+      },
+    ],
   },
   {
     id: 'sg12',
@@ -252,6 +411,10 @@ const firearmDefs: readonly FirearmDef[] = [
     tracerWidth: 0.011,
     tracerLife: 0.075,
     sfx: [135, 26, 0.34, 0.48, 4800, 82, 0.38, 0.52],
+    standardLabel: '12-GA BUCK',
+    opticColor: 0xff3e1a,
+    opticTint: 0xff7048,
+    flashColor: 0xff8228,
   },
   {
     id: 'm90',
@@ -294,6 +457,54 @@ const firearmDefs: readonly FirearmDef[] = [
     tracerLife: 0.36,
     tracerColor: 0x62f8ff,
     sfx: [860, 42, 0.54, 0.56, 6200, 95, 0.52, 0.48],
+    standardLabel: 'SABOT',
+    opticColor: 0x48f6ff,
+    opticTint: 0x3cf4ff,
+    flashColor: 0x52f6ff,
+    altModes: [
+      {
+        id: 'singularity',
+        shortLabel: 'SINGULARITY',
+        name: 'GRAV-WELL SINGULARITY',
+        caliber: 'Singularity Generator',
+        tagline: 'SINGULARITY SLUG · MICRO-BLACK-HOLE IMPLOSION',
+        barColor: '#c068ff',
+        accentColor: '#c068ff',
+        opticColor: 0xc864ff,
+        opticTint: 0x7a2eff,
+        flashColor: 0xb854ff,
+        flashScale: 1.25,
+        magSize: 2,
+        fireInterval: 1.15,
+        reloadTime: 2.1,
+        pellets: 1,
+        spread: 0.0012,
+        adsSpread: 0.0001,
+        vitalGrace: 0.16,
+        headGrace: 0.08,
+        armorPen: 3.0,
+        helmetDamage: 180,
+        torsoDamage: 120,
+        limbDamage: 200,
+        limbDismember: 'instant',
+        headTrauma: 'pop',
+        chestRupture: true,
+        penetratesLimb: false,
+        pierceTargets: false,
+        casing: 'none',
+        stagger: 0.85,
+        impulse: 4.5,
+        propImpulse: 18,
+        recoilPitch: 0.036,
+        kick: 1.85,
+        gorePower: 2.2,
+        gibScale: 1.25,
+        auto: false,
+        tracerWidth: 0.048,
+        tracerLife: 0.44,
+        tracerColor: 0xc678ff,
+      },
+    ],
   },
   {
     id: 'x4',
@@ -337,6 +548,10 @@ const firearmDefs: readonly FirearmDef[] = [
     tracerLife: 0.11,
     tracerColor: 0xff8424,
     sfx: [640, 920, 0.11, 0.24, 3400, 1400, 0.1, 0.18],
+    standardLabel: 'PLASMA',
+    opticColor: 0xff8c24,
+    opticTint: 0xff9a44,
+    flashColor: 0xff9228,
   },
   {
     id: 'p42',
@@ -382,6 +597,10 @@ const firearmDefs: readonly FirearmDef[] = [
     tracerLife: 0.095,
     tracerColor: 0xd8fff0,
     sfx: [420, 72, 0.14, 0.28, 7800, 260, 0.16, 0.42],
+    standardLabel: '4.2mm AP',
+    opticColor: 0x6df5b8,
+    opticTint: 0x4ae0a0,
+    flashColor: 0xb8ffe8,
   },
 ] as const
 
@@ -403,6 +622,100 @@ export function firearmForWeapon(id: WeaponId): FirearmSpec | undefined {
 
 export function isFirearmKit(kit: number): boolean {
   return firearmByKit.has(kit)
+}
+
+export function firearmModeCount(gun: FirearmSpec): number {
+  return 1 + (gun.altModes?.length ?? 0)
+}
+
+function buildResolvedFirearmSpec(gun: FirearmSpec, modeIndex: number): ResolvedFirearmSpec {
+  const count = firearmModeCount(gun)
+  const idx = ((modeIndex % count) + count) % count
+  if (idx === 0 || !gun.altModes?.length) {
+    return Object.freeze({
+      ...gun,
+      modeId: 'standard' as const,
+      modeIndex: 0,
+      modeCount: count,
+      modeShortLabel: gun.standardLabel,
+      modeName: gun.caliber,
+      flashScale: 1,
+    })
+  }
+  const alt = gun.altModes[idx - 1]
+  return Object.freeze({
+    ...gun,
+    caliber: alt.caliber,
+    tagline: alt.tagline,
+    barColor: alt.barColor,
+    accentColor: alt.accentColor,
+    opticColor: alt.opticColor,
+    opticTint: alt.opticTint,
+    flashColor: alt.flashColor,
+    magSize: alt.magSize,
+    fireInterval: alt.fireInterval,
+    reloadTime: alt.reloadTime,
+    pellets: alt.pellets ?? gun.pellets,
+    spread: alt.spread,
+    adsSpread: alt.adsSpread,
+    vitalGrace: alt.vitalGrace,
+    headGrace: alt.headGrace,
+    armorPen: alt.armorPen,
+    helmetDamage: alt.helmetDamage,
+    torsoDamage: alt.torsoDamage,
+    limbDamage: alt.limbDamage,
+    limbDismember: alt.limbDismember,
+    headTrauma: alt.headTrauma,
+    chestRupture: alt.chestRupture,
+    penetratesLimb: alt.penetratesLimb,
+    pierceTargets: alt.pierceTargets,
+    pierceBarriers: alt.pierceBarriers,
+    maxBarrierPierces: alt.maxBarrierPierces,
+    cleanArmorPierce: alt.cleanArmorPierce,
+    thermal: alt.thermal,
+    armorMelt: alt.armorMelt,
+    casing: alt.casing,
+    stagger: alt.stagger,
+    impulse: alt.impulse,
+    propImpulse: alt.propImpulse,
+    recoilPitch: alt.recoilPitch,
+    kick: alt.kick,
+    gorePower: alt.gorePower,
+    gibScale: alt.gibScale,
+    auto: alt.auto,
+    tracerWidth: alt.tracerWidth,
+    tracerLife: alt.tracerLife,
+    tracerColor: alt.tracerColor,
+    modeId: alt.id,
+    modeIndex: idx,
+    modeCount: count,
+    modeShortLabel: alt.shortLabel,
+    modeName: alt.name,
+    flashScale: alt.flashScale ?? 1,
+  })
+}
+
+// Precomputed O(1) zero-allocation lookup tables for every firearm × ammo mode
+const resolvedModesByKit: (readonly ResolvedFirearmSpec[] | undefined)[] = new Array(TOTAL_KITS)
+const modeLabelsByKit: (readonly string[] | undefined)[] = new Array(TOTAL_KITS)
+for (const gun of firearms) {
+  const count = firearmModeCount(gun)
+  resolvedModesByKit[gun.kit] = Array.from({ length: count }, (_, idx) => buildResolvedFirearmSpec(gun, idx))
+  modeLabelsByKit[gun.kit] = Object.freeze([
+    gun.standardLabel,
+    ...(gun.altModes?.map((m) => m.shortLabel) ?? []),
+  ])
+}
+
+export function firearmModeLabels(gun: FirearmSpec): readonly string[] {
+  return modeLabelsByKit[gun.kit] ?? [gun.standardLabel]
+}
+
+export function resolveFirearmSpec(gun: FirearmSpec, modeIndex = 0): ResolvedFirearmSpec {
+  const list = resolvedModesByKit[gun.kit]
+  if (!list) return buildResolvedFirearmSpec(gun, modeIndex)
+  const count = list.length
+  return list[((modeIndex % count) + count) % count]
 }
 
 export type WeaponMeta = {

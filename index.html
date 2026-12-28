@@ -298,6 +298,7 @@
           <div>Combat on / off <kbd>H</kbd></div>
           <div>Bullet time <kbd>E</kbd></div>
           <div>Weapons / Air Strike <kbd>1–6</kbd></div>
+          <div>Switch ammo mode <kbd>B</kbd></div>
           <div>Throw / cook grenade <kbd>G</kbd></div>
           <div>Switch grenade <kbd>T</kbd></div>
           <div>Switch view <kbd>V</kbd></div>
@@ -306,6 +307,9 @@
           <div>Crouch <kbd>CTRL</kbd></div>
         </div>
         <div id="readout">
+          <button id="ammoModeBtn" hidden aria-label="Switch ammo mode">
+            <kbd>B</kbd><span id="ammoModeList"></span>
+          </button>
           <div id="caliberTag">5.56mm NATO · PRECISION VITALS</div>
           <div id="gunName">VX-07 <span>/</span> 5.56 CARBINE</div>
           <div id="ammo"><strong>30</strong><span>/</span><b>∞</b></div>
@@ -454,6 +458,8 @@
                 <dd>Open Sector / Level Select Menu</dd>
                 <dt>1–6 · Wheel</dt>
                 <dd>Weapon groups &amp; Air / Nova Strike [6]</dd>
+                <dt>B</dt>
+                <dd>Switch ammo mode (VX-07 / K-50 / M-90)</dd>
                 <dt>G (hold to cook) · T</dt>
                 <dd>Throw grenade / cycle Frag · HE · Nova</dd>
                 <dt>Left / Right mouse</dt>

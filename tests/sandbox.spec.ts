@@ -8225,6 +8225,463 @@ test('blood effects overhaul: creeping fluid pools, animated wall drips, micro-s
   })
 })
 
+test('gore upgrades: weapon-matched blood, applicable corpse pools, surface & geometry projection, elevated deck blood, and battle persistence', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const harnessUrl = '/tests/harness.ts'
+    const shadersUrl = '/src/shaders.ts'
+    const goreUrl = '/src/gore.ts'
+    const T: typeof import('three') = await import(threeUrl)
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { setSoftwareRenderMode }: typeof import('../src/shaders') = await import(shadersUrl)
+    const { GoreSystem }: typeof import('../src/gore') = await import(goreUrl)
+
+    const g = await createSandbox()
+    g.rebuildSquad('recon')
+    g.reset()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+    }
+    const aim = (target: InstanceType<typeof V>) => {
+      g.look()
+      const d = target.clone().sub(g.eye)
+      g.yaw = Math.atan2(-d.x, -d.z)
+      g.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z))
+      g.look()
+    }
+
+    type PoolInspect = {
+      isWall?: boolean
+      thermal?: boolean
+      electric?: boolean
+      surface: string
+      priority: number
+      targetScaleX: number
+      mesh: { position: { x: number; y: number; z: number }; quaternion: InstanceType<typeof T.Quaternion> }
+      uniforms?: {
+        uSurface: { value: number }
+        uClipBounds: { value: { x: number; y: number; z: number; w: number } }
+        uFlow: { value: number }
+      }
+    }
+    const goreAny = g.gore as unknown as {
+      pools: PoolInspect[]
+      microSpatterCount: number
+      microSpatterMesh: {
+        getMatrixAt: (i: number, m: InstanceType<typeof T.Matrix4>) => void
+      }
+    }
+
+    // 1. Non-vital ballistic hit on living Super Soldier sprays floor/wall blood & accumulates bleedTrauma while staying alive!
+    g.selectWeapon('vx07')
+    const nvBot = g.bots[0]
+    nvBot.body.setTranslation(new V(-20.4, 0.99, 2.0), true) // near west concrete wall on desert sand
+    g.player.setTranslation(new V(-16.8, 1.0, 2.0), true)
+    run(8)
+    const nvP = nvBot.body.translation()
+    aim(new V(nvP.x, nvP.y + 0.16, nvP.z + 0.28)) // non-vital arm/flank shot
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(20)
+    const nonVitalBleedsAndClots =
+      nvBot.anatomy.alive &&
+      nvBot.anatomy.bleedTrauma > 0.1 &&
+      goreAny.microSpatterCount > 0 &&
+      goreAny.pools.some((p) => p.surface === 'sand' && !p.thermal && !p.electric)
+
+    // 2. Wall-adjacent floor pool clips uClipBounds against the wall AND stays horizontal (zero quaternion re-entrancy flip!)
+    const preWallPools = goreAny.pools.length
+    g.gore.addPool(new V(-21.35, 0.02, 4.0), 1.8, new V(0, 1, 0), false, false, { slowBleed: true })
+    const wallAdjPool = goreAny.pools[goreAny.pools.length - 1]
+    const upVec = new V(0, 0, 1).applyQuaternion(wallAdjPool.mesh.quaternion)
+    const cb = wallAdjPool.uniforms?.uClipBounds.value
+    const wallClipWorksAndFlat =
+      goreAny.pools.length > preWallPools &&
+      upVec.y > 0.92 &&
+      wallAdjPool.surface === 'sand' &&
+      wallAdjPool.uniforms?.uSurface.value === 1 &&
+      !!cb &&
+      (cb.x > -0.49 || cb.y < 0.49 || cb.z > -0.49 || cb.w < 0.49)
+
+    // 3. Weapon-matched applicable corpse blood pools (P-42 < VX-07 < K-50, Saber = thermal, Arc = electric, Breacher = blunt/none, Hybrid = both!)
+    const killWithWeapon = (
+      weapon: 'p42' | 'vx07' | 'k50' | 'saber' | 'arc' | 'breacher',
+      x: number,
+      z: number,
+      preBleed = false,
+    ) => {
+      g.reset()
+      g.toggleHostile(false)
+      g.settings.respawn = false
+      const bot = g.bots[0]
+      bot.body.setTranslation(new V(x, 0.99, z), true)
+      bot.home.set(x, 0.99, z)
+      g.player.setTranslation(
+        new V(x, 1.0, z + (weapon === 'saber' || weapon === 'breacher' ? 1.8 : 3.2)),
+        true,
+      )
+      run(8)
+      if (preBleed) {
+        g.selectWeapon('vx07')
+        run(16)
+        const bp0 = bot.body.translation()
+        aim(new V(bp0.x - 0.28, bp0.y + 0.16, bp0.z))
+        g.key('Fire')
+        run(2)
+        g.release()
+        run(10)
+        const bp1 = bot.body.translation()
+        aim(new V(bp1.x + 0.28, bp1.y + 0.16, bp1.z))
+        g.key('Fire')
+        run(2)
+        g.release()
+        run(10)
+      }
+      const before = goreAny.pools.length
+      g.selectWeapon(weapon)
+      run(16)
+      for (let shot = 0; shot < 4 && bot.anatomy.alive; shot++) {
+        const bp = bot.body.translation()
+        aim(new V(bp.x, bp.y + 0.34, bp.z))
+        g.key('Fire')
+        run(2)
+        g.release()
+        run(weapon === 'saber' || weapon === 'breacher' ? 28 : 14)
+      }
+      run(95)
+      const added = goreAny.pools.slice(before)
+      const fluidBlood = added.filter((p) => !p.thermal && !p.electric && !p.isWall)
+      const maxFluidScale = fluidBlood.reduce((m, p) => Math.max(m, p.targetScaleX), 0)
+      return {
+        killed: !bot.anatomy.alive,
+        deathPoolMode: bot.anatomy.deathPoolMode,
+        fluidCount: fluidBlood.length,
+        maxFluidScale,
+        hasThermal: added.some((p) => !!p.thermal),
+        hasElectric: added.some((p) => !!p.electric),
+        concreteTagged: fluidBlood.some((p) => p.surface === 'concrete' && p.uniforms?.uSurface.value === 0),
+      }
+    }
+
+    const p42Res = killWithWeapon('p42', 0, 6.2)
+    const vx07Res = killWithWeapon('vx07', 0, 6.2)
+    const k50Res = killWithWeapon('k50', 0, 6.2)
+    const saberRes = killWithWeapon('saber', 0, 6.2)
+    const arcRes = killWithWeapon('arc', 0, 6.2)
+    const breacherRes = killWithWeapon('breacher', 0, 6.2)
+    const hybridRes = killWithWeapon('saber', 0, 6.2, true)
+
+    const weaponScalingValid =
+      p42Res.killed &&
+      vx07Res.killed &&
+      k50Res.killed &&
+      p42Res.maxFluidScale > 0.7 &&
+      vx07Res.maxFluidScale > p42Res.maxFluidScale &&
+      k50Res.maxFluidScale > vx07Res.maxFluidScale &&
+      vx07Res.concreteTagged
+    const applicableCorpsePoolsValid =
+      saberRes.killed &&
+      saberRes.hasThermal &&
+      saberRes.fluidCount === 0 &&
+      arcRes.killed &&
+      arcRes.hasElectric &&
+      arcRes.fluidCount === 0 &&
+      breacherRes.killed &&
+      breacherRes.fluidCount === 0 &&
+      hybridRes.killed &&
+      hybridRes.hasThermal &&
+      hybridRes.fluidCount >= 1
+
+    // 4. Battlefield persistence (> 40s!) & priority eviction preserves corpse pools when flooded with low-priority smears
+    g.reset()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    g.settings.corpseDuration = 300
+    g.gore.addPool(new V(0, 0.02, 6.0), 1.8, new V(0, 1, 0), false, false, { slowBleed: true, priority: 2 })
+    const corpsePoolRef = goreAny.pools[goreAny.pools.length - 1]
+    run(42 * 60) // 42 full seconds (used to expire at 24-32s!)
+    const persistsPast40s = goreAny.pools.includes(corpsePoolRef)
+    for (let i = 0; i < 160; i++) {
+      g.gore.addPool(
+        new V((i % 10) - 5, 0.02, 4 + Math.floor(i / 10) * 0.4),
+        0.45,
+        new V(0, 1, 0),
+        false,
+        false,
+        {
+          style: 'smear',
+          priority: 0,
+          skipProject: true,
+          skipSecondary: true,
+        },
+      )
+    }
+    const priorityEvictionKeepsCorpse = goreAny.pools.includes(corpsePoolRef) && goreAny.pools.length <= 140
+
+    // 5. Ironspire Vault elevated Upper Command Deck (y = 3.6m): blood pools & falling micro-spatters land ON the deck, not at y = 0!
+    g.setMode('airstrike')
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const vance = g.bots.find((b) => b.role === 'director')!
+    const vp = vance.body.translation()
+    g.player.setTranslation(new V(vp.x, vp.y, vp.z + 2.6), true)
+    run(8)
+    g.selectWeapon('vx07')
+    run(16)
+    const vp2 = vance.body.translation()
+    aim(new V(vp2.x, vp2.y + 0.34, vp2.z))
+    g.key('Fire')
+    run(3)
+    g.release()
+    run(105)
+    const elevatedPools = goreAny.pools.filter((p) => !p.isWall && p.mesh.position.y > 3.2)
+    let elevatedMicros = 0
+    const m4 = new T.Matrix4()
+    for (let i = 0; i < goreAny.microSpatterCount; i++) {
+      goreAny.microSpatterMesh.getMatrixAt(i, m4)
+      if (m4.elements[13] > 3.2) elevatedMicros++
+    }
+    const elevatedDeckBloodValid = !vance.anatomy.alive && elevatedPools.length >= 1 && elevatedMicros >= 3
+
+    // 6. Hardware blood shader path compiles & renders cleanly across sand, concrete, metal, and wall splatters with zero WebGL errors
+    setSoftwareRenderMode(false)
+    const canvas = document.createElement('canvas')
+    canvas.width = 256
+    canvas.height = 144
+    const renderer = new T.WebGLRenderer({ canvas, antialias: false })
+    renderer.setSize(256, 144, false)
+    const sc = new T.Scene()
+    const cam = new T.PerspectiveCamera(60, 256 / 144, 0.1, 100)
+    cam.position.set(0, 2, 4)
+    cam.lookAt(0, 0, 0)
+    sc.add(new T.DirectionalLight(0xffe1b8, 3.5))
+    const gs = new GoreSystem(sc)
+    gs.addPool(new V(-1, 0, 0), 1.4, new V(0, 1, 0), false, false, { surface: 'sand', slowBleed: true })
+    gs.addPool(new V(0, 0, 0), 1.4, new V(0, 1, 0), false, false, { surface: 'concrete', slowBleed: true })
+    gs.addPool(new V(1, 0, 0), 1.4, new V(0, 1, 0), false, false, { surface: 'metal', slowBleed: true })
+    gs.addPool(new V(0, 1, -2), 1.3, new V(0, 0, 1), false, false, { surface: 'metal' })
+    gs.addMicroSpatter(new V(-0.5, 0, 0.5), new V(0, 1, 0), new V(2, 0, 0), 0.12, false, 'sand')
+    gs.update(1.5, cam.quaternion)
+    renderer.render(sc, cam)
+    const hardwareShaderGlClean = renderer.getContext().getError() === 0
+    gs.clear()
+    renderer.dispose()
+    setSoftwareRenderMode(true)
+
+    return {
+      nonVitalBleedsAndClots,
+      wallClipWorksAndFlat,
+      weaponScalingValid,
+      applicableCorpsePoolsValid,
+      persistsPast40s,
+      priorityEvictionKeepsCorpse,
+      elevatedDeckBloodValid,
+      hardwareShaderGlClean,
+    }
+  })
+
+  expect(results).toEqual({
+    nonVitalBleedsAndClots: true,
+    wallClipWorksAndFlat: true,
+    weaponScalingValid: true,
+    applicableCorpsePoolsValid: true,
+    persistsPast40s: true,
+    priorityEvictionKeepsCorpse: true,
+    elevatedDeckBloodValid: true,
+    hardwareShaderGlClean: true,
+  })
+})
+
+test('3D conforming blood decal projection: stacked dynamic crates, container double-doors, protruding pilasters/stencils, barriers, and clean prop lifecycle', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const harnessUrl = '/tests/harness.ts'
+    const T: typeof import('three') = await import(threeUrl)
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+
+    const g = await createSandbox()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const baseSceneChildren = g.scene.children.length
+
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+    }
+    const aim = (target: InstanceType<typeof V>) => {
+      g.look()
+      const d = target.clone().sub(g.eye)
+      g.yaw = Math.atan2(-d.x, -d.z)
+      g.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z))
+      g.look()
+    }
+
+    type PoolInspect = {
+      isWall?: boolean
+      ownedGeo?: boolean
+      parent: InstanceType<typeof T.Object3D>
+      mesh: InstanceType<typeof T.Mesh>
+    }
+    const goreAny = g.gore as unknown as { pools: PoolInspect[] }
+
+    const worldVertExtents = (m: InstanceType<typeof T.Mesh>) => {
+      m.updateMatrixWorld(true)
+      const pos = m.geometry.attributes.position
+      const v = new T.Vector3()
+      let minX = Infinity,
+        maxX = -Infinity,
+        minZ = Infinity,
+        maxZ = -Infinity
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld)
+        if (v.x < minX) minX = v.x
+        if (v.x > maxX) maxX = v.x
+        if (v.z < minZ) minZ = v.z
+        if (v.z > maxZ) maxZ = v.z
+      }
+      return { minX, maxX, minZ, maxZ, tris: pos.count / 3 }
+    }
+
+    // 1. Stacked dynamic supply crates receive multi-crate conforming blood decals that move & clean up with props!
+    g.reset()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const bot1 = g.bots[0]
+    bot1.body.setTranslation(new V(4.05, 0.99, -4.65), true)
+    bot1.home.set(4.05, 0.99, -4.65)
+    g.player.setTranslation(new V(4.05, 1.0, -1.9), true)
+    g.selectWeapon('k50')
+    run(18)
+    const bp1 = bot1.body.translation()
+    aim(new V(bp1.x, bp1.y + 0.62, bp1.z))
+    g.key('Fire')
+    run(2)
+    g.release()
+    run(40)
+    const cratePools = goreAny.pools.filter((p) => p.parent !== g.scene && p.ownedGeo)
+    const distinctCrateParents = new Set(cratePools.map((p) => p.parent))
+    const cratesProjectedAcrossStack = cratePools.length >= 2 && distinctCrateParents.size >= 2
+
+    // Destroying a bloodied prop cleanly detaches & disposes its blood decals via removePoolsForParent
+    const bloodyCrate = g.props.find((pr) => distinctCrateParents.has(pr.model))
+    let destroyedCrateCleanedUp = false
+    if (bloodyCrate) {
+      const beforeDestroy = goreAny.pools.filter((p) => p.parent === bloodyCrate.model).length
+      bloodyCrate.hp = 1
+      bloodyCrate.destroyed = true
+      ;(g as unknown as { syncPropStageVisuals: (p: typeof bloodyCrate) => void }).syncPropStageVisuals(
+        bloodyCrate,
+      )
+      const afterDestroy = goreAny.pools.filter((p) => p.parent === bloodyCrate.model).length
+      destroyedCrateCleanedUp =
+        beforeDestroy >= 1 && afterDestroy === 0 && bloodyCrate.model.children.length === 3
+    }
+
+    // 2. Shipping container double-doors (+9cm proud of collider at x=7.90, doors at x=7.81, rods at x=7.75): blood projects ONTO doors, never buried!
+    g.reset()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const bot2 = g.bots[0]
+    bot2.body.setTranslation(new V(6.65, 0.99, 1.05), true)
+    bot2.home.set(6.65, 0.99, 1.05)
+    g.player.setTranslation(new V(3.8, 1.0, 1.05), true)
+    g.selectWeapon('k50')
+    run(18)
+    const bp2 = bot2.body.translation()
+    aim(new V(bp2.x, bp2.y + 0.56, bp2.z))
+    g.key('Fire')
+    run(2)
+    g.release()
+    run(35)
+    const doorPools = goreAny.pools.filter((p) => p.isWall && p.ownedGeo)
+    const doorExt = doorPools.length > 0 ? worldVertExtents(doorPools[0].mesh) : null
+    // Outer door panel is x=7.81 (rods at x=7.75); decal vertices must sit proud of x=7.81 (i.e. minX <= 7.805), NOT buried at x=7.886!
+    const containerDoorsProjected = !!doorExt && doorExt.tris >= 20 && doorExt.minX <= 7.805
+
+    // 3. Range 01 concrete wall (z=0.900) + '01' stencil (z=0.919) + protruding orange pilaster (z=0.963): wraps cleanly over ALL layers!
+    g.reset()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const bot3 = g.bots[0]
+    bot3.body.setTranslation(new V(-6.18, 0.99, 2.05), true)
+    bot3.home.set(-6.18, 0.99, 2.05)
+    g.player.setTranslation(new V(-6.18, 1.0, 4.8), true)
+    g.selectWeapon('k50')
+    run(18)
+    const bp3 = bot3.body.translation()
+    aim(new V(bp3.x, bp3.y + 0.52, bp3.z))
+    g.key('Fire')
+    run(2)
+    g.release()
+    run(35)
+    const pilasterPools = goreAny.pools.filter((p) => p.isWall && p.ownedGeo && p.mesh.position.y > 0.8)
+    const pilExt = pilasterPools.length > 0 ? worldVertExtents(pilasterPools[0].mesh) : null
+    // Concrete+'01' stencil requires z >= 0.922, protruding orange pilaster requires z >= 0.968!
+    const pilasterAndStencilProjected = !!pilExt && pilExt.minZ >= 0.92 && pilExt.maxZ >= 0.968
+
+    // 4. Destructible Jersey barrier attaches conforming decals to active barrier stage, and reset leaves zero leaks!
+    g.reset()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const bot4 = g.bots[0]
+    bot4.body.setTranslation(new V(5.72, 0.99, 7.65), true)
+    g.player.setTranslation(new V(5.72, 1.0, 10.4), true)
+    g.selectWeapon('k50')
+    run(18)
+    const bp4 = bot4.body.translation()
+    aim(new V(bp4.x, bp4.y + 0.22, bp4.z))
+    g.key('Fire')
+    run(2)
+    g.release()
+    run(35)
+    const barrierProjected = goreAny.pools.some((p) => p.parent !== g.scene && p.ownedGeo)
+
+    g.reset()
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const cleanResetZeroLeaks =
+      goreAny.pools.length === 0 &&
+      g.scene.children.length === baseSceneChildren + pooledBolts &&
+      g.props.every((p) => p.model.children.length === 3)
+
+    return {
+      cratesProjectedAcrossStack,
+      destroyedCrateCleanedUp,
+      containerDoorsProjected,
+      pilasterAndStencilProjected,
+      barrierProjected,
+      cleanResetZeroLeaks,
+    }
+  })
+
+  expect(results).toEqual({
+    cratesProjectedAcrossStack: true,
+    destroyedCrateCleanedUp: true,
+    containerDoorsProjected: true,
+    pilasterAndStencilProjected: true,
+    barrierProjected: true,
+    cleanResetZeroLeaks: true,
+  })
+})
+
 test('realistic clipped bullet impacts, barrier/glass/base decal purging, curved barrel decals, oblique ricochets, and Left Ctrl crouch', async ({
   page,
 }) => {
@@ -8573,6 +9030,345 @@ test('realistic clipped bullet impacts, barrier/glass/base decal purging, curved
     hiddenBehindBarrierCrouched: true,
     stayedCrouchedUnderCeiling: true,
     stoodUpAfterClear: true,
+    resetClean: true,
+  })
+})
+
+test('alternate futuristic ammo modes: B toggle, VX-07 Bolter M-RPG, K-50 Cryo-Stasis freeze & smart shatter, and M-90 Singularity Generator', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const dspUrl = '/src/audioDsp.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const dsp: typeof import('../src/audioDsp') = await import(dspUrl)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function setupSingleBot(distance: number) {
+      g.reset()
+      g.bots[0].body.setTranslation(new V(0, 0.99, 14.3 - distance), true)
+      for (let i = 1; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(-22, 0.99, -22 + i), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      run(5)
+    }
+
+    const baseChildren = g.scene.children.length
+    const baseColliders = g.world.colliders.len()
+    const countWorldPointLights = () => {
+      let n = 0
+      g.scene.traverse((o) => {
+        if ((o as { isPointLight?: boolean }).isPointLight) n++
+      })
+      return n
+    }
+    const basePointLights = countWorldPointLights()
+
+    // 1. Ammo mode switching with [B] + independent mag counts per mode + unsupported weapon safety
+    g.selectWeapon('vx07')
+    const vxStdMag0 = g.ammo
+    const vxStdMode = g.ammoModeId === 'standard'
+    const zeroAllocSpecCache =
+      g.currentFirearm() === g.currentFirearm() && g.bots[0].model.swappableMeshes.length > 0
+    g.key('KeyB')
+    g.release()
+    run(24)
+    const vxBolterMode = g.ammoModeId === 'bolter' && g.ammo === 12
+    // Fire one bolter shot downrange into empty space, then toggle back to standard -> standard still at 30!
+    aim(new V(0, 1.8, -40))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const bolterAirborne = g.bolters.length === 1 && g.ammo === 11
+    g.key('KeyB')
+    g.release()
+    run(24)
+    const vxBackToStdMagPreserved = g.ammoModeId === 'standard' && g.ammo === vxStdMag0
+    g.key('KeyB')
+    g.release()
+    run(24)
+    const vxBolterMagPreserved = g.ammoModeId === 'bolter' && g.ammo === 11
+
+    // Unsupported firearm (P-42) keeps standard mode cleanly when pressing B
+    g.selectWeapon('p42')
+    run(16)
+    g.key('KeyB')
+    g.release()
+    const p42StayedStd = g.ammoModeId === 'standard' && g.ammo === 60
+
+    // 2. VX-07 Bolter M-RPG: shooting a soldier in the ARM severs the arm AND kills them fatally!
+    setupSingleBot(10)
+    g.selectWeapon('vx07')
+    g.key('KeyB')
+    g.release()
+    run(24)
+    // Bot faces player (+Z) at z = 4.3; right arm (armR) sits around x = -0.35, y = 1.25
+    aim(new V(-0.35, 1.25, 4.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(18) // Allow high-speed gyrojet micro-RPG to impact & detonate
+    const bolterLimbKill = !g.bots[0].anatomy.alive
+    const bolterLimbSevered = g.bots[0].anatomy.severed.armR
+    const bolterLimbChestRupture = g.bots[0].anatomy.chestRuptured
+    const bolterLimbCallout = g.hitCallout.includes('BOLTER')
+
+    // Bolter destroys fuel barrel / chews barrier cleanly
+    g.reset()
+    const barrel = g.props.find((p) => p.isBarrel)!
+    barrel.body.setTranslation(new V(0, 0.62, 7.5), true)
+    barrel.body.setLinvel(new V(0, 0, 0), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.selectWeapon('vx07')
+    g.key('KeyB')
+    g.release()
+    run(24)
+    aim(new V(0, 0.62, 7.5))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(20)
+    const bolterDetonatedBarrel = barrel.destroyed && g.barrelExplosions >= 1
+
+    // 3. K-50 Cryo-Stasis: limb hit instant-kills & freezes soldier solid right where they stand (no ragdoll, solid collider!)
+    setupSingleBot(11)
+    g.selectWeapon('k50')
+    run(16)
+    g.key('KeyB')
+    g.release()
+    run(24)
+    const cryoModeActive = g.ammoModeId === 'cryo' && g.ammo === 4
+    // Shoot bot's left leg (non-vital for normal bullets, INSTA-FREEZE for Cryo!)
+    aim(new V(0.16, 0.48, 3.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(10)
+    const cryoFrozeBot =
+      !g.bots[0].anatomy.alive &&
+      g.bots[0].anatomy.frozen &&
+      !g.bots[0].anatomy.frozenShattered &&
+      !g.bots[0].ragdoll &&
+      !!g.bots[0].frozenCollider &&
+      g.bots[0].model.root.visible &&
+      g.bots[0].anatomy.iceHp === 100
+    const frozenPos = g.bots[0].corpsePos.clone()
+    run(30)
+    const cryoStayedLockedInPlace =
+      g.bots[0].corpsePos.distanceTo(frozenPos) < 0.01 && !g.bots[0].ragdoll && g.bots[0].anatomy.frozen
+
+    // Another Cryo hit on already-frozen statue rings harmlessly without shattering it
+    run(30)
+    aim(new V(0, 1.32, 3.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const cryoNoSelfShatter =
+      g.bots[0].anatomy.frozen && !g.bots[0].anatomy.frozenShattered && g.bots[0].anatomy.iceHp === 100
+
+    // Light 5.56mm VX-07 shot chips & cracks the frozen statue without immediately shattering it
+    g.selectWeapon('vx07')
+    run(18)
+    aim(new V(0, 1.32, 3.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const lightHitCrackedIce =
+      g.bots[0].anatomy.frozen &&
+      !g.bots[0].anatomy.frozenShattered &&
+      g.bots[0].anatomy.iceHp < 100 &&
+      g.bots[0].anatomy.iceHp > 0
+
+    // Two more 5.56mm shots deplete iceHp -> shatters the frozen statue cleanly!
+    for (let s = 0; s < 3; s++) {
+      run(10)
+      aim(new V(0, 1.32, 3.3))
+      g.key('Fire')
+      run(1)
+      g.release()
+    }
+    const lightFireShatteredIce =
+      g.bots[0].anatomy.frozenShattered && !g.bots[0].frozenCollider && !g.bots[0].model.root.visible
+
+    // Heavy hit (.50 BMG) shatters a frozen statue in 1 shot, AND detached frozen corpse persists across bot respawn!
+    setupSingleBot(11)
+    g.settings.respawn = true
+    g.settings.respawnTime = 1.0
+    g.settings.corpseDuration = 60
+    g.selectWeapon('k50')
+    run(16)
+    g.key('KeyB')
+    g.release()
+    run(24)
+    aim(new V(0, 1.32, 3.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    // Wait for respawn (1.0s = 60 ticks) -> original frozen statue detaches onto g.corpses while bot revives cleanly!
+    run(75)
+    const frozenDetachedOnRespawn =
+      g.bots[0].anatomy.alive &&
+      !g.bots[0].anatomy.frozen &&
+      g.corpses.length === 1 &&
+      g.corpses[0].anatomy.frozen &&
+      !!g.corpses[0].frozenCollider
+    // Move respawned bot aside and shatter the detached frozen statue with a single .50 BMG shot!
+    g.bots[0].body.setTranslation(new V(-22, 0.99, -22), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.key('KeyB') // K-50 back to .50 BMG standard
+    g.release()
+    run(24)
+    aim(new V(0, 1.32, 3.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const heavyShatteredDetachedStatue = g.corpses.length === 0
+
+    // 4. M-90 Railgun Singularity Generator: pulls props & soldiers inward, crushes bots in core, collapses cleanly!
+    g.settings.respawnTime = 7.5
+    setupSingleBot(12)
+    // Place two soldiers and a crate around z = 2.3 (12m downrange)
+    g.bots[0].body.setTranslation(new V(-2.4, 0.99, 2.3), true)
+    g.bots[1].body.setTranslation(new V(2.4, 0.99, 2.3), true)
+    const crate = g.props.find((p) => !p.isBarrel)!
+    crate.body.setTranslation(new V(3.0, 0.65, 2.3), true)
+    crate.body.setLinvel(new V(0, 0, 0), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    run(4)
+    const crateStartDist = Math.hypot(crate.body.translation().x - 0, crate.body.translation().z - 2.3)
+
+    g.selectWeapon('m90')
+    run(16)
+    g.key('KeyB')
+    g.release()
+    run(24)
+    const singularityModeActive = g.ammoModeId === 'singularity' && g.ammo === 2
+    aim(new V(0, 0.1, 2.3))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const singularitySpawned = g.singularities.length === 1
+    const constantPointLights = basePointLights <= 3 && countWorldPointLights() === basePointLights
+    run(48) // Mid-vortex (~0.8s): crate & bots pulled violently inward!
+    const crateMidDist = Math.hypot(crate.body.translation().x - 0, crate.body.translation().z - 2.3)
+    const singularityPulledProp = crateMidDist < crateStartDist - 0.5
+    run(85) // Complete 1.85s lifespan -> Hawking collapse!
+    const singularityCollapsedClean = g.singularities.length === 0
+    const singularityCrushedSquad = !g.bots[0].anatomy.alive && !g.bots[1].anatomy.alive
+
+    // 5. DSP Audio verification: all new synths produce finite, audible, non-clipping buffers
+    const sr = 24000
+    const checkMono = (arr: Float32Array) => {
+      let peak = 0
+      for (let i = 0; i < arr.length; i++) {
+        if (!Number.isFinite(arr[i])) return false
+        const a = Math.abs(arr[i])
+        if (a > peak) peak = a
+      }
+      return arr.length > 0 && peak > 0.05 && peak <= 1.01
+    }
+    const checkStereo = ([L, R]: readonly [Float32Array, Float32Array]) => checkMono(L) && checkMono(R)
+    const newAudioDspClean =
+      checkMono(dsp.synthAmmoSwitch(sr, 'bolter')) &&
+      checkMono(dsp.synthAmmoSwitch(sr, 'cryo')) &&
+      checkMono(dsp.synthAmmoSwitch(sr, 'singularity')) &&
+      checkStereo(dsp.synthBolterShot(sr, 0)) &&
+      checkStereo(dsp.synthBolterExplode(sr, 0)) &&
+      checkStereo(dsp.synthCryoShot(sr, 0)) &&
+      checkMono(dsp.synthCryoFreeze(sr, 0)) &&
+      checkMono(dsp.synthCryoShatter(sr, true, 0)) &&
+      checkMono(dsp.synthCryoShatter(sr, false, 0)) &&
+      checkStereo(dsp.synthSingularityShot(sr, 0)) &&
+      checkMono(dsp.synthSingularityPulse(sr)) &&
+      checkStereo(dsp.synthSingularityCollapse(sr, 0))
+
+    // 6. Clean reset invariant: zero leaked scene.children, zero leaked Rapier colliders, ammo reset to standard!
+    g.reset()
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const resetClean =
+      g.ammoModeId === 'standard' &&
+      g.bolters.length === 0 &&
+      g.singularities.length === 0 &&
+      g.corpses.length === 0 &&
+      g.bots.every((b) => b.model.cryoState === 0) &&
+      countWorldPointLights() === basePointLights &&
+      g.scene.children.length === baseChildren + pooledBolts &&
+      g.world.colliders.len() === baseColliders
+
+    return {
+      vxStdMode,
+      zeroAllocSpecCache,
+      vxBolterMode,
+      bolterAirborne,
+      vxBackToStdMagPreserved,
+      vxBolterMagPreserved,
+      p42StayedStd,
+      bolterLimbKill,
+      bolterLimbSevered,
+      bolterLimbChestRupture,
+      bolterLimbCallout,
+      bolterDetonatedBarrel,
+      cryoModeActive,
+      cryoFrozeBot,
+      cryoStayedLockedInPlace,
+      cryoNoSelfShatter,
+      lightHitCrackedIce,
+      lightFireShatteredIce,
+      frozenDetachedOnRespawn,
+      heavyShatteredDetachedStatue,
+      singularityModeActive,
+      singularitySpawned,
+      constantPointLights,
+      singularityPulledProp,
+      singularityCollapsedClean,
+      singularityCrushedSquad,
+      newAudioDspClean,
+      resetClean,
+    }
+  })
+
+  expect(results).toEqual({
+    vxStdMode: true,
+    zeroAllocSpecCache: true,
+    vxBolterMode: true,
+    bolterAirborne: true,
+    vxBackToStdMagPreserved: true,
+    vxBolterMagPreserved: true,
+    p42StayedStd: true,
+    bolterLimbKill: true,
+    bolterLimbSevered: true,
+    bolterLimbChestRupture: true,
+    bolterLimbCallout: true,
+    bolterDetonatedBarrel: true,
+    cryoModeActive: true,
+    cryoFrozeBot: true,
+    cryoStayedLockedInPlace: true,
+    cryoNoSelfShatter: true,
+    lightHitCrackedIce: true,
+    lightFireShatteredIce: true,
+    frozenDetachedOnRespawn: true,
+    heavyShatteredDetachedStatue: true,
+    singularityModeActive: true,
+    singularitySpawned: true,
+    constantPointLights: true,
+    singularityPulledProp: true,
+    singularityCollapsedClean: true,
+    singularityCrushedSquad: true,
+    newAudioDspClean: true,
     resetClean: true,
   })
 })

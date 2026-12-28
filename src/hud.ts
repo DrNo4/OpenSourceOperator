@@ -1,6 +1,14 @@
 import { V, type Vec } from './art'
 import { archetypes, type ArchetypeId } from './archetypes'
-import { firearmForKit, saberMeta, WEAPON_GROUPS, weaponById, weaponForKit } from './weapons'
+import {
+  firearmForKit,
+  firearmModeCount,
+  firearmModeLabels,
+  saberMeta,
+  WEAPON_GROUPS,
+  weaponById,
+  weaponForKit,
+} from './weapons'
 import {
   CORPSE_DURATION_STEPS,
   corpseDurationStepIndex,
@@ -123,6 +131,7 @@ export class Hud {
   private ticks: { tick: HTMLDivElement; label: HTMLElement }[] = []
   private bucket = NaN
   private kit = -1
+  private lastAmmoMode = -1
   private lastSlotSelection = WEAPON_GROUPS.map(() => -1)
   private archId: ArchetypeId | '' = ''
   private weaponSlots: WeaponSlotDom[] = []
@@ -218,6 +227,8 @@ export class Hud {
   private kitsEl = el('kits')
   private stackBarEl = el('stackBar')
   private gunNameEl = el('gunName')
+  private ammoModeBtnEl = el<HTMLButtonElement>('ammoModeBtn')
+  private ammoModeListEl = el('ammoModeList')
   private ammoEl = el('ammo')
   private ammoValEl = el('ammo').firstElementChild as HTMLElement
   private caliberTagEl = el('caliberTag')
@@ -427,6 +438,10 @@ export class Hud {
       this.combatToggleEl.className = g.settings.hostile ? 'live' : 'passive'
       this.combatLabelEl.textContent = g.settings.hostile ? 'ENGAGING' : 'PASSIVE'
       this.combatToggleEl.blur()
+    }
+    this.ammoModeBtnEl.onclick = () => {
+      g.cycleAmmoMode()
+      this.ammoModeBtnEl.blur()
     }
     this.modeToggleEl.onclick = () => {
       if (this.hooks?.openLevelMenu) this.hooks.openLevelMenu()
@@ -786,6 +801,7 @@ export class Hud {
   private refreshWeaponReadout() {
     const g = this.g
     this.kit = g.kit
+    this.lastAmmoMode = g.ammoModeIndex
     const meta = weaponForKit(g.kit)
 
     for (let i = 0; i < WEAPON_GROUPS.length; i++) {
@@ -796,7 +812,8 @@ export class Hud {
       const slotMeta = weaponById(group.weapons[activeIdx] ?? group.weapons[0])
       const chosen = i === meta.slot
       dom.root.classList.toggle('chosen', chosen)
-      dom.root.style.setProperty('--slot-accent', slotMeta.accentColor)
+      const activeGun = chosen ? g.currentFirearmOrNull() : undefined
+      dom.root.style.setProperty('--slot-accent', activeGun ? activeGun.accentColor : slotMeta.accentColor)
       dom.svg.classList.toggle('wide', !!slotMeta.wideIcon)
       if (dom.use.getAttribute('href') !== slotMeta.icon) dom.use.setAttribute('href', slotMeta.icon)
       for (let k = 0; k < dom.pips.length; k++) {
@@ -805,9 +822,10 @@ export class Hud {
     }
 
     const activeGroup = WEAPON_GROUPS[meta.slot]
+    const gun = g.currentFirearmOrNull()
     if (activeGroup && activeGroup.weapons.length > 1) {
       this.stackBarEl.hidden = false
-      this.stackBarEl.style.setProperty('--slot-accent', meta.accentColor)
+      this.stackBarEl.style.setProperty('--slot-accent', gun ? gun.accentColor : meta.accentColor)
       const items = activeGroup.weapons
         .map((id) => {
           const item = weaponById(id)
@@ -819,24 +837,42 @@ export class Hud {
       this.stackBarEl.hidden = true
     }
 
-    const gun = firearmForKit(g.kit)
     if (gun) {
-      this.gunNameEl.innerHTML = `${gun.code} <span>/</span> ${gun.role}`
+      const baseGun = firearmForKit(g.kit)!
+      const modeCount = firearmModeCount(baseGun)
+      if (modeCount > 1) {
+        const labels = firearmModeLabels(baseGun)
+        this.ammoModeBtnEl.hidden = false
+        this.ammoModeBtnEl.style.setProperty('--ammo-accent', gun.accentColor)
+        this.ammoModeListEl.innerHTML = labels
+          .map((lbl, idx) => `<span${idx === gun.modeIndex ? ' class="active"' : ''}>${lbl}</span>`)
+          .join('<em>·</em>')
+      } else {
+        this.ammoModeBtnEl.hidden = true
+      }
+      this.caliberTagEl.style.color = gun.modeIndex > 0 ? gun.accentColor : ''
+      this.gunNameEl.innerHTML = `${gun.code} <span>/</span> ${gun.modeIndex > 0 ? gun.modeShortLabel : gun.role}`
       this.ammoEl.innerHTML = '<strong></strong><span>/</span><b>∞</b>'
       this.magEl.style.setProperty('--pips', String(Math.min(gun.magSize, 20)))
       if (this.caliberTagEl.textContent !== gun.tagline) this.caliberTagEl.textContent = gun.tagline
     } else if (meta.id === 'airstrike' || meta.id === 'novastrike') {
+      this.ammoModeBtnEl.hidden = true
+      this.caliberTagEl.style.color = ''
       this.gunNameEl.innerHTML = `${meta.code} <span>/</span> ${meta.role}`
       this.ammoEl.innerHTML = '<strong>RDY</strong>'
       this.magEl.style.setProperty('--pips', '1')
       if (this.caliberTagEl.textContent !== meta.tagline) this.caliberTagEl.textContent = meta.tagline
     } else if (meta.id === 'saber') {
+      this.ammoModeBtnEl.hidden = true
+      this.caliberTagEl.style.color = ''
       this.gunNameEl.innerHTML = `${saberMeta.code} <span>/</span> ${saberMeta.role}`
       this.ammoEl.innerHTML = '<strong>∞</strong>'
       this.magEl.style.setProperty('--pips', '1')
       if (this.caliberTagEl.textContent !== saberMeta.tagline)
         this.caliberTagEl.textContent = saberMeta.tagline
     } else {
+      this.ammoModeBtnEl.hidden = true
+      this.caliberTagEl.style.color = ''
       this.gunNameEl.innerHTML = `${meta.code} <span>/</span> ${meta.role}`
       this.ammoEl.innerHTML = meta.usesEnergy
         ? '<strong></strong><span>/</span><b>100</b>'
@@ -864,7 +900,16 @@ export class Hud {
     const fresh = g.time - rep.time < 0.45
     for (const [part, node] of this.diagramEls) {
       let cls = ''
-      if (part === 'head') {
+      if (a.frozen) {
+        if (a.frozenShattered) cls = 'gone'
+        else if (part === 'head' && !a.headIntact) cls = 'gone'
+        else if (
+          (part === 'armR' || part === 'armL' || part === 'legR' || part === 'legL') &&
+          a.severed[part]
+        ) {
+          cls = 'gone'
+        } else cls = 'frozen'
+      } else if (part === 'head') {
         if (!a.headIntact || (!a.alive && rep.zone === 'head')) cls = 'vital'
         else if (a.helmetHp > 0) cls = 'armored'
         else if (a.helmetMax > 0) cls = 'hurt'
@@ -887,7 +932,9 @@ export class Hud {
     }
 
     const tags: string[] = []
-    if (!a.alive) tags.push('DOWN')
+    if (a.frozen) {
+      tags.push(a.frozenShattered ? 'SHATTERED' : a.iceHp <= 65 ? 'ICE CRACKED' : 'FROZEN SOLID')
+    } else if (!a.alive) tags.push('DOWN')
     else {
       if (a.helmetMax > 0 && a.helmetHp === 0) tags.push('HELMET CRUMBLED')
       else if (a.helmetMax > 0 && a.helmetHp <= a.helmetMax * 0.5) tags.push('HELMET CRACKED')
@@ -898,35 +945,43 @@ export class Hud {
     const targetText = tags.length ? `${rep.label}  ·  ${tags.join(' · ')}` : rep.label
     if (targetText !== this.lastHitTarget) this.hitTargetEl.textContent = this.lastHitTarget = targetText
 
-    const suffix = rep.lethal
-      ? rep.barrierPierced
-        ? 'BARRIER PIERCED'
-        : rep.armorPierced
-          ? 'ARMOR PIERCED'
-          : rep.grace
-            ? 'CALIBER GRACE'
-            : rep.headDestroyed
-              ? 'HEAD DESTROYED'
-              : rep.chestRuptured
-                ? 'CHEST CAVED'
-                : 'VITAL KILL'
-      : rep.helmetCrumbled
-        ? 'HELMET CRUMBLED'
-        : rep.helmetDeflected
-          ? 'HELMET DEFLECT'
-          : rep.armorBroken
-            ? 'PLATE SHATTER'
-            : rep.barrierPierced
+    const suffix = rep.frozenShattered
+      ? 'ICE SHATTERED'
+      : rep.frozen && rep.lethal
+        ? 'CRYO FROZEN SOLID'
+        : rep.iceCracked
+          ? rep.headDestroyed
+            ? 'FROZEN HEAD SHATTERED'
+            : 'ICE CRACKED'
+          : rep.lethal
+            ? rep.barrierPierced
               ? 'BARRIER PIERCED'
               : rep.armorPierced
                 ? 'ARMOR PIERCED'
-                : rep.armorHit
-                  ? 'ARMOR HIT'
-                  : rep.severed
-                    ? 'SEVERED'
-                    : rep.fractured
-                      ? 'FRACTURED'
-                      : 'CLOTTED'
+                : rep.grace
+                  ? 'CALIBER GRACE'
+                  : rep.headDestroyed
+                    ? 'HEAD DESTROYED'
+                    : rep.chestRuptured
+                      ? 'CHEST CAVED'
+                      : 'VITAL KILL'
+            : rep.helmetCrumbled
+              ? 'HELMET CRUMBLED'
+              : rep.helmetDeflected
+                ? 'HELMET DEFLECT'
+                : rep.armorBroken
+                  ? 'PLATE SHATTER'
+                  : rep.barrierPierced
+                    ? 'BARRIER PIERCED'
+                    : rep.armorPierced
+                      ? 'ARMOR PIERCED'
+                      : rep.armorHit
+                        ? 'ARMOR HIT'
+                        : rep.severed
+                          ? 'SEVERED'
+                          : rep.fractured
+                            ? 'FRACTURED'
+                            : 'CLOTTED'
     const detailText = `${zoneName(rep.zone)}  ·  ${suffix}`
     if (detailText !== this.lastHitDetail) this.hitDetailEl.textContent = this.lastHitDetail = detailText
     const detailCls = rep.lethal ? 'lethal' : rep.armorHit || rep.helmetDeflected ? 'armor' : ''
@@ -943,7 +998,11 @@ export class Hud {
             ? `  ·  HELMET ${Math.ceil(a.helmetHp)} / ${a.helmetMax}`
             : '  ·  HELMET CRUMBLED'
         : ''
-    const statusText = `${plateStatus}${helmStatus}`
+    const statusText = a.frozen
+      ? a.frozenShattered
+        ? 'CRYO STATUE SHATTERED'
+        : `ICE INTEGRITY ${Math.ceil(a.iceHp)} / ${a.iceMaxHp}`
+      : `${plateStatus}${helmStatus}`
     if (statusText !== this.lastHitStatus) this.hitStatusEl.textContent = this.lastHitStatus = statusText
   }
 
@@ -1363,7 +1422,7 @@ export class Hud {
       this.btVigEl.style.background = `radial-gradient(ellipse 68% 72% at 50% 50%, transparent 46%, ${arch.btTint} 100%)`
       this.btVigEl.style.boxShadow = `inset 0 0 44px ${arch.btTint}`
     }
-    let slotSelectionChanged = this.kit !== g.kit
+    let slotSelectionChanged = this.kit !== g.kit || this.lastAmmoMode !== g.ammoModeIndex
     if (!slotSelectionChanged) {
       for (let i = 0; i < WEAPON_GROUPS.length; i++) {
         if ((g.slotSelection[i] ?? 0) !== this.lastSlotSelection[i]) {
@@ -1597,7 +1656,7 @@ export class Hud {
       this.helpEl.hidden = helpHidden
     }
 
-    const gun = firearmForKit(g.kit)
+    const gun = g.currentFirearmOrNull()
     const meta = weaponForKit(g.kit)
     let magRatio = 1
     let magCol = meta.barColor
