@@ -1271,6 +1271,7 @@ test('tactical super-soldier AI (cover/peek, marksman laser telegraph, shootable
     const grenadesClearedOnOff = g.grenades.length === 0
 
     // 3. Cover-seeking, crouching behind low concrete barrier, and peeking out
+    g.destructibles.reset()
     g.rebuildSquad('rifleman')
     g.toggleHostile(false)
     g.bots[0].body.setTranslation(new V(5.2, 0.99, 4.3), true)
@@ -8221,5 +8222,357 @@ test('blood effects overhaul: creeping fluid pools, animated wall drips, micro-s
     katanaBloodDecayed: true,
     resetClean: true,
     visorGlClean: true,
+  })
+})
+
+test('realistic clipped bullet impacts, barrier/glass/base decal purging, curved barrel decals, oblique ricochets, and Left Ctrl crouch', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const impactsUrl = '/src/impacts.ts'
+    const audioDspUrl = '/src/audioDsp.ts'
+    const { createSandbox, V, R }: typeof import('./harness') = await import(harnessUrl)
+    const {
+      OBJECT_IMPACT_CONFIG,
+      getWorldDecalAtlas,
+      resolveGrazingProfile,
+    }: typeof import('../src/impacts') = await import(impactsUrl)
+    const { synthImpactRicochet }: typeof import('../src/audioDsp') = await import(audioDspUrl)
+    const g = await createSandbox()
+    g.toggleHostile(false)
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function aim(target: InstanceType<typeof V>) {
+      g.look()
+      const v = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(Math.max(-0.999, Math.min(0.999, v.y)))
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+    function shoot(target: InstanceType<typeof V>, weapon: Parameters<typeof g.selectWeapon>[0]) {
+      g.selectWeapon(weapon)
+      g.attack = g.switchTime = g.reload = 0
+      g.mana = 100
+      aim(target)
+      g.key('Fire')
+      run(1)
+      g.release()
+      run(2)
+    }
+
+    const baseChildren = g.scene.children.length
+    const baseColliders = g.world.colliders.len()
+
+    // 1. Static pillar corner clipping & 90-degree corner-wrap edge chip (ZERO overhang!)
+    g.setMode('airstrike')
+    g.toggleHostile(false)
+    for (const b of g.bots) b.body.setTranslation(new V(-38, 0.99, -35), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.player.setTranslation(new V(-2.5, 0.93, 0.2), true)
+    run(4)
+    shoot(new V(-2.14, 1.62, -2.77), 'k50')
+    const fxAny = g.fx as unknown as {
+      decalStates: {
+        active: boolean
+        hidden: boolean
+        clipped: boolean
+        worldPos: InstanceType<typeof V>
+        ownerId: number
+      }[]
+      propDecals: {
+        mesh: { geometry: unknown; position: InstanceType<typeof V> }
+      }[]
+    }
+    const cornerDecals = fxAny.decalStates.filter((d) => !d.hidden)
+    const pillarClipped = cornerDecals.some((d) => d.clipped)
+    // Corner-wrap chip wraps past z = -2.77 onto the perpendicular return face of the doorway pillar
+    const pillarWrappedEdge = cornerDecals.length >= 2 && cornerDecals.some((d) => d.worldPos.z < -2.78)
+    const baseWallTracked = g.fx.activeDecalCountForOwner(-9001) >= 1
+
+    // 2. Ironspire Air Strike base cratering purges all demolished building decals
+    ;(g as unknown as { executeBaseCratering: () => void }).executeBaseCratering()
+    const baseDecalsPurgedOnCrater = g.fx.activeDecalCountForOwner(-9001) === 0
+
+    // 3. Concrete Jersey barrier stepped surface snapping & Stage 0 -> 2 -> 3 decal purging (zero floating decals!)
+    g.reset()
+    g.toggleHostile(false)
+    for (const b of g.bots) b.body.setTranslation(new V(-38, 0.99, -35), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    const seg = g.destructibles.barriers.find((b) => b.barrierId === 0 && b.segmentIndex === 1)!
+    const segHandle = seg.collider.handle
+    const fwdX = Math.sin(seg.yaw)
+    const fwdZ = Math.cos(seg.yaw)
+    g.player.setTranslation(new V(seg.worldCenter.x + fwdX * 2.6, 0.93, seg.worldCenter.z + fwdZ * 2.6), true)
+    run(4)
+    // Stage 0 upper hazard-stripe impact snaps flush to ±0.273 neck (not 0.36 collider face!)
+    shoot(new V(seg.worldCenter.x + fwdX * 0.3, 0.88, seg.worldCenter.z + fwdZ * 0.3), 'p42')
+    const upperDecals = fxAny.decalStates.filter((d) => !d.hidden && d.ownerId === segHandle)
+    const localNormalDist =
+      upperDecals.length >= 1
+        ? Math.abs(
+            (upperDecals[0].worldPos.x - seg.worldCenter.x) * fwdX +
+              (upperDecals[0].worldPos.z - seg.worldCenter.z) * fwdZ,
+          )
+        : 0
+    const snappedFlushToHazardNeck = upperDecals.length >= 1 && Math.abs(localNormalDist - 0.284) < 0.025
+
+    // Break barrier to Stage 2 with ~30 HP remaining (exposed rebar!) -> upper decals MUST be purged!
+    shoot(new V(seg.worldCenter.x + fwdX * 0.3, 0.9, seg.worldCenter.z + fwdZ * 0.3), 'k50')
+    shoot(new V(seg.worldCenter.x + fwdX * 0.3, 0.86, seg.worldCenter.z + fwdZ * 0.3), 'vx07')
+    shoot(new V(seg.worldCenter.x + fwdX * 0.3, 0.84, seg.worldCenter.z + fwdZ * 0.3), 'vx07')
+    const reachedStage2 = seg.stage === 2
+    const zeroFloatingAboveRebar = g.fx.activeDecalCountForOwner(segHandle, 0.48) === 0
+
+    // Shooting exposed Stage 2 rebar zone must NOT stamp floating decals
+    shoot(new V(seg.worldCenter.x + fwdX * 0.2, 0.78, seg.worldCenter.z + fwdZ * 0.2), 'p42')
+    const rebarShotNoFloatingDecal = g.fx.activeDecalCountForOwner(segHandle, 0.48) === 0
+
+    // Shooting remaining Stage 2 lower concrete plinth stamps a clean valid low decal
+    shoot(new V(seg.worldCenter.x + fwdX * 0.36, 0.24, seg.worldCenter.z + fwdZ * 0.36), 'p42')
+    const stage2LowPlinthDecalValid = g.fx.activeDecalCountForOwner(segHandle) >= 1
+
+    // Demolish to Stage 3 -> ALL barrier decals purged
+    shoot(new V(seg.worldCenter.x + fwdX * 0.36, 0.25, seg.worldCenter.z + fwdZ * 0.36), 'k50')
+    const demolishedPurgesAll = seg.stage === 3 && g.fx.activeDecalCountForOwner(segHandle) === 0
+
+    // 4. Destructible glass pane crack decal clips & purges cleanly upon shatter
+    const pane = g.destructibles.glassPanes.find((p) => p.stage === 0 && p.collider.isEnabled())!
+    const paneHandle = pane.collider.handle
+    const paneViewPos = pane.worldCenter.clone().addScaledVector(pane.normal, 2.2)
+    g.player.setTranslation(new V(paneViewPos.x, Math.max(0.93, paneViewPos.y - 0.7), paneViewPos.z), true)
+    run(4)
+    shoot(pane.worldCenter.clone(), 'p42')
+    const glassCrackedHasDecal = pane.stage === 1 && g.fx.activeDecalCountForOwner(paneHandle) >= 1
+    shoot(pane.worldCenter.clone(), 'k50')
+    const glassShatterPurgesDecal = pane.stage === 2 && g.fx.activeDecalCountForOwner(paneHandle) === 0
+
+    // 5. Curved barrel decals (shared cylindrical patch geo) + corner-clamped crate decals
+    g.setMode('sandbox')
+    g.toggleHostile(false)
+    for (const b of g.bots) b.body.setTranslation(new V(-18, 0.99, -18), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    const barrel = g.props.find((p) => p.isBarrel)!
+    const crate = g.props.find((p) => !p.isBarrel)!
+    barrel.body.setTranslation(new V(-0.9, 0.53, 8.2), true)
+    barrel.body.setLinvel(new V(), true)
+    barrel.body.setAngvel(new V(), true)
+    barrel.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true)
+    crate.body.setTranslation(new V(0.9, 0.61, 8.2), true)
+    crate.body.setLinvel(new V(), true)
+    crate.body.setAngvel(new V(), true)
+    crate.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true)
+    g.player.setTranslation(new V(0, 0.93, 10.6), true)
+    run(4)
+    shoot(new V(-0.9, 0.58, 8.58), 'vx07')
+    const atlas = getWorldDecalAtlas()
+    const curvedGeos = new Set<unknown>(Object.values(atlas.barrelTileGeos).flat())
+    const barrelUsesCurvedGeo = fxAny.propDecals.some((pd) => curvedGeos.has(pd.mesh.geometry))
+    const prevPropCount = fxAny.propDecals.length
+    shoot(new V(1.42, 1.06, 8.81), 'vx07')
+    const crateDecal = fxAny.propDecals[prevPropCount]
+    const crateDecalClamped =
+      !!crateDecal &&
+      Math.abs(crateDecal.mesh.position.x) <= 0.65 &&
+      Math.abs(crateDecal.mesh.position.y) <= 0.65 &&
+      Math.abs(crateDecal.mesh.position.z) <= 0.65
+
+    // 6. Oblique grazing keyhole profile & ricochet DSP audio synthesis
+    const graze = resolveGrazingProfile(0.26, 'vx07', 'metal')
+    const direct = resolveGrazingProfile(0.96, 'vx07', 'metal')
+    const grazingProfileValid =
+      graze.isGrazing &&
+      graze.isRicochet &&
+      graze.stretchX > 1.4 &&
+      graze.squeezeY < 0.85 &&
+      graze.damageMul < 1 &&
+      !direct.isGrazing &&
+      !direct.isRicochet &&
+      direct.stretchX === 1 &&
+      direct.damageMul === 1 &&
+      OBJECT_IMPACT_CONFIG.parallax.strength > 0
+    const ricMetal = synthImpactRicochet(48000, true, 0)
+    const ricStone = synthImpactRicochet(48000, false, 1)
+    let ricPeak = 0
+    let ricFinite = ricMetal.length > 4000 && ricStone.length > 4000
+    for (let i = 0; i < ricMetal.length; i++) {
+      const s = Math.abs(ricMetal[i])
+      if (!Number.isFinite(s)) ricFinite = false
+      if (s > ricPeak) ricPeak = s
+    }
+    const ricochetDspClean = ricFinite && ricPeak > 0.05 && ricPeak <= 1.01
+
+    // 7. Left Ctrl (ControlLeft) Player Crouch: physics capsule, grounded feet, cover LOS, speed, recoil, ceiling clearance!
+    g.reset()
+    g.toggleHostile(false)
+    for (const b of g.bots) b.body.setTranslation(new V(-18, 0.99, -18), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.player.setTranslation(new V(0, 0.93, 12.0), true)
+    run(12)
+    const standHalfH = g.capsuleHalfH
+    const standEyeY = g.eye.y
+    const standFootY = g.player.translation().y - g.capsuleHalfH - 0.345
+
+    g.key('ControlLeft')
+    run(32)
+    const crouchedState = g.crouching && g.crouch > 0.95
+    const crouchHalfH = g.capsuleHalfH
+    const crouchEyeY = g.eye.y
+    const crouchFootY = g.player.translation().y - g.capsuleHalfH - 0.345
+    const crouchPhysicsValid =
+      standHalfH > 0.54 &&
+      crouchHalfH < 0.22 &&
+      standEyeY - crouchEyeY > 0.6 &&
+      crouchEyeY < 1.05 &&
+      Math.abs(crouchFootY - standFootY) < 0.06
+
+    // Movement speed slowed & sprint disabled while crouching
+    const zCrouchStart = g.player.translation().z
+    g.key('KeyW')
+    g.key('ShiftLeft')
+    run(30)
+    const crouchWalkDist = zCrouchStart - g.player.translation().z
+    g.release()
+    run(24)
+    g.player.setTranslation(new V(0, 0.93, 12.0), true)
+    run(8)
+    const zStandStart = g.player.translation().z
+    g.key('KeyW')
+    g.key('ShiftLeft')
+    run(30)
+    const standSprintDist = zStandStart - g.player.translation().z
+    g.release()
+    const crouchSlowerNoSprint = crouchWalkDist > 0.5 && crouchWalkDist < standSprintDist * 0.48
+
+    // Recoil reduction while crouching
+    g.selectWeapon('vx07')
+    g.attack = g.switchTime = g.reload = 0
+    g.pitch = 0
+    g.yaw = 0
+    run(12)
+    const pBeforeStand = g.pitch
+    g.key('Fire')
+    run(1)
+    g.release()
+    const standKick = g.pitch - pBeforeStand
+    g.key('ControlLeft')
+    run(30)
+    g.attack = 0
+    g.pitch = 0
+    run(4)
+    const pBeforeCrouch = g.pitch
+    g.key('Fire')
+    run(1)
+    g.release()
+    const crouchKick = g.pitch - pBeforeCrouch
+    g.release()
+    const crouchTighterRecoil = standKick > 0.005 && crouchKick < standKick * 0.88
+
+    // Cover LOS test: intact 1.12m concrete Jersey barrier blocks enemy LOS when crouched, exposes when standing!
+    g.reset()
+    const coverSeg = g.destructibles.barriers.find((b) => b.barrierId === 0 && b.segmentIndex === 1)!
+    const enemy = g.bots[0]
+    for (let i = 1; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(-24, 0.99, -24), true)
+    enemy.body.setTranslation(new V(coverSeg.worldCenter.x, 0.99, coverSeg.worldCenter.z - 5.5), true)
+    g.player.setTranslation(new V(coverSeg.worldCenter.x, 0.93, coverSeg.worldCenter.z + 1.0), true)
+    g.toggleHostile(true)
+    g.settings.god = true
+    run(16)
+    const exposedWhenStanding = enemy.ai.hadLos
+    g.key('ControlLeft')
+    run(35)
+    const hiddenBehindBarrierCrouched = !enemy.ai.hadLos
+    g.release()
+    g.settings.god = false
+    g.toggleHostile(false)
+
+    // Ceiling clearance: cannot stand up into a low overhead obstacle until clear!
+    g.player.setTranslation(new V(0, 0.93, 12.0), true)
+    run(8)
+    g.key('ControlLeft')
+    run(30)
+    const ceilingCol = g.world.createCollider(
+      R.ColliderDesc.cuboid(1.5, 0.1, 1.5).setTranslation(0, 1.48, 12.0),
+    )
+    g.release()
+    run(24)
+    const stayedCrouchedUnderCeiling = g.crouching && g.capsuleHalfH < 0.25
+    g.world.removeCollider(ceilingCol, true)
+    run(28)
+    const stoodUpAfterClear = !g.crouching && g.crouch < 0.05 && g.capsuleHalfH > 0.54
+
+    // 8. Clean reset: zero leaked scene.children and zero leaked Rapier colliders!
+    g.reset()
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const resetClean =
+      !g.crouching &&
+      g.crouch === 0 &&
+      g.capsuleHalfH > 0.54 &&
+      g.scene.children.length === baseChildren + pooledBolts &&
+      g.world.colliders.len() === baseColliders
+
+    return {
+      pillarClipped,
+      pillarWrappedEdge,
+      baseWallTracked,
+      baseDecalsPurgedOnCrater,
+      snappedFlushToHazardNeck,
+      reachedStage2,
+      zeroFloatingAboveRebar,
+      rebarShotNoFloatingDecal,
+      stage2LowPlinthDecalValid,
+      demolishedPurgesAll,
+      glassCrackedHasDecal,
+      glassShatterPurgesDecal,
+      barrelUsesCurvedGeo,
+      crateDecalClamped,
+      grazingProfileValid,
+      ricochetDspClean,
+      crouchedState,
+      crouchPhysicsValid,
+      crouchSlowerNoSprint,
+      crouchTighterRecoil,
+      exposedWhenStanding,
+      hiddenBehindBarrierCrouched,
+      stayedCrouchedUnderCeiling,
+      stoodUpAfterClear,
+      resetClean,
+    }
+  })
+
+  expect(results).toEqual({
+    pillarClipped: true,
+    pillarWrappedEdge: true,
+    baseWallTracked: true,
+    baseDecalsPurgedOnCrater: true,
+    snappedFlushToHazardNeck: true,
+    reachedStage2: true,
+    zeroFloatingAboveRebar: true,
+    rebarShotNoFloatingDecal: true,
+    stage2LowPlinthDecalValid: true,
+    demolishedPurgesAll: true,
+    glassCrackedHasDecal: true,
+    glassShatterPurgesDecal: true,
+    barrelUsesCurvedGeo: true,
+    crateDecalClamped: true,
+    grazingProfileValid: true,
+    ricochetDspClean: true,
+    crouchedState: true,
+    crouchPhysicsValid: true,
+    crouchSlowerNoSprint: true,
+    crouchTighterRecoil: true,
+    exposedWhenStanding: true,
+    hiddenBehindBarrierCrouched: true,
+    stayedCrouchedUnderCeiling: true,
+    stoodUpAfterClear: true,
+    resetClean: true,
   })
 })

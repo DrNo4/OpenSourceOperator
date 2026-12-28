@@ -13,7 +13,7 @@ import {
 } from './sector'
 import { MissionController, type MissionBotView } from './mission'
 import { AirstrikeController, type AirstrikeImpactEvent } from './airstrike'
-import { DestructibleEnvironment } from './destructibles'
+import { DestructibleEnvironment, type BarrierStage, type DestructibleHitResult } from './destructibles'
 import {
   ROLES,
   ROLE_ORDER,
@@ -26,10 +26,19 @@ import {
   type SoldierRole,
   type SquadPreset,
 } from './soldier'
-import { Effects, type CasingKind, type GrenadeVisual, type RocketVisual, type SurfaceType } from './effects'
+import {
+  Effects,
+  type CasingKind,
+  type DecalClipSupport,
+  type GrenadeVisual,
+  type RocketVisual,
+  type SurfaceType,
+} from './effects'
 import { GoreSystem, type SprayStyle } from './gore'
 import {
+  OBJECT_IMPACT_CONFIG,
   resolveBodyWound,
+  resolveGrazingProfile,
   resolveStructureDamage,
   resolveSurfaceImpact,
   type ImpactSurface,
@@ -178,6 +187,12 @@ export const defaults = {
 
 export const step = 1 / 60
 const MAX_CORPSES = 32
+const BASE_DECAL_OWNER = -9001
+const STAND_HALF_H = 0.555
+const CROUCH_HALF_H = 0.205
+const CAPSULE_RADIUS = 0.345
+const STAND_EYE_OFFSET = 0.753
+const CROUCH_EYE_OFFSET = 0.41
 const up = new V(0, 1, 0)
 const spawn = new V(0, 0.93, 14.3)
 const vec = (p: R.Vector) => new V(p.x, p.y, p.z)
@@ -365,7 +380,7 @@ export class Sandbox {
     R.RigidBodyDesc.kinematicPositionBased().setTranslation(spawn.x, spawn.y, spawn.z),
   )
   capsule = this.world.createCollider(
-    R.ColliderDesc.capsule(0.555, 0.345)
+    R.ColliderDesc.capsule(STAND_HALF_H, CAPSULE_RADIUS)
       .setCollisionGroups(PLAYER_BOT_GROUPS)
       .setSolverGroups(PLAYER_BOT_GROUPS),
     this.player,
@@ -446,6 +461,9 @@ export class Sandbox {
   landingDip = 0
   landingVel = 0
   sprinting = false
+  crouching = false
+  crouch = 0
+  capsuleHalfH = STAND_HALF_H
   recoilTorque = 0
   pumpTimer = 0
   private reloadStage = 0
@@ -499,6 +517,7 @@ export class Sandbox {
   private jumpBuffer = 0
   private grace = 0
   private geometry = new R.Ball(0.18)
+  private standCheckBall = new R.Ball(CAPSULE_RADIUS - 0.03)
   private queryRay = new R.Ray(new V(), new V())
   private matrixSynced = new Set<AnatomicalTarget>()
   private _zeroVec = new V()
@@ -1262,6 +1281,10 @@ export class Sandbox {
 
   private effectsReset() {
     const startPos = this.sector?.spawn ?? spawn
+    this.crouching = false
+    this.crouch = 0
+    this.capsuleHalfH = STAND_HALF_H
+    this.capsule.setHalfHeight(STAND_HALF_H)
     this.player.setTranslation(startPos, true)
     this.world.propagateModifiedBodyPositionsToColliders()
     this.previous.copy(startPos)
@@ -1485,9 +1508,9 @@ export class Sandbox {
 
   look(p = vec(this.player.translation())) {
     const camera = this.camera
-    const bob = this.motion * Math.sin(this.stride * 2) * 0.026
+    const bob = this.motion * Math.sin(this.stride * 2) * 0.026 * (1 - this.crouch * 0.45)
     this.eye.copy(p)
-    this.eye.y += 0.753 + bob
+    this.eye.y += T.MathUtils.lerp(STAND_EYE_OFFSET, CROUCH_EYE_OFFSET, this.crouch) + bob
     camera.rotation.set(
       this.pitch + this.kick * 0.012 * this.settings.recoil * this.archetype.recoilMult,
       this.yaw,
@@ -1497,7 +1520,9 @@ export class Sandbox {
     camera.getWorldDirection(this.forward)
     camera.position.copy(this.eye)
     if (this.settings.third) {
-      const arm = new V(0.76, 0.48, this.aiming ? 1.44 : 3.32).applyQuaternion(camera.quaternion)
+      const arm = new V(0.76, 0.48 - this.crouch * 0.14, this.aiming ? 1.44 : 3.32).applyQuaternion(
+        camera.quaternion,
+      )
       const distance = arm.length()
       arm.normalize()
       const wall = this.world.castShape(
@@ -2169,14 +2194,88 @@ export class Sandbox {
       .applyAxisAngle(up, this.yaw)
   }
 
+  /** Verify vertical overhead clearance before standing up from a crouch underneath a low ledge/overhang. */
+  canStandUp(pos = vec(this.player.translation())): boolean {
+    if (this.capsuleHalfH >= STAND_HALF_H - 0.002) return true
+    const needed = (STAND_HALF_H - this.capsuleHalfH) * 2 + 0.04
+    const origin = new V(pos.x, pos.y + this.capsuleHalfH, pos.z)
+    const hit = this.world.castShape(
+      origin,
+      this._idQuat,
+      up,
+      this.standCheckBall,
+      0,
+      needed,
+      true,
+      undefined,
+      QUERY_NO_RAGDOLL,
+      undefined,
+      this.player,
+    )
+    return !hit
+  }
+
+  /** Smooth Left-Ctrl tactical crouch with ground-anchored capsule scaling, crouch-jump tuck, and ceiling clearance! */
+  private updateCrouch(dt: number, playerPos: Vec) {
+    const wantCrouch = this.keys.has('ControlLeft')
+    const blockedOverhead =
+      !wantCrouch && (this.crouching || this.crouch > 0.04) && !this.canStandUp(playerPos)
+    const target = wantCrouch || blockedOverhead ? 1 : 0
+    this.crouching = target > 0.5
+    const rate = target > this.crouch ? 15 : 12
+    this.crouch = T.MathUtils.damp(this.crouch, target, rate, dt)
+    if (Math.abs(this.crouch - target) < 0.002) this.crouch = target
+
+    const nextHalfH = T.MathUtils.lerp(STAND_HALF_H, CROUCH_HALF_H, this.crouch)
+    const deltaH = nextHalfH - this.capsuleHalfH
+    if (Math.abs(deltaH) > 1e-4) {
+      if (this.grounded || this.grace > 0) {
+        // Keep feet planted cleanly on the floor as capsule height changes
+        playerPos.y += deltaH
+        this.previous.y += deltaH
+      } else if (deltaH < 0) {
+        // Airborne crouch-jump: tuck legs up while keeping head elevation steady
+        playerPos.y -= deltaH
+        this.previous.y -= deltaH
+      } else {
+        // Standing back up in mid-air: extend legs downward when clear below, else upward (already verified clear)
+        const footOrigin = new V(playerPos.x, playerPos.y - this.capsuleHalfH, playerPos.z)
+        const floorHit = this.world.castShape(
+          footOrigin,
+          this._idQuat,
+          this._downVec,
+          this.standCheckBall,
+          0,
+          deltaH * 2 + 0.04,
+          true,
+          undefined,
+          QUERY_NO_RAGDOLL,
+          undefined,
+          this.player,
+        )
+        const shift = floorHit ? deltaH : -deltaH
+        playerPos.y += shift
+        this.previous.y += shift
+      }
+      this.capsule.setHalfHeight(nextHalfH)
+      this.player.setTranslation(playerPos, true)
+      this.world.propagateModifiedBodyPositionsToColliders()
+      this.capsuleHalfH = nextHalfH
+    }
+  }
+
   private move(dt: number, playerPos?: Vec) {
     const cfg = this.settings
     const arch = this.archetype
     const walkDir = this.walkDirection()
     const moving = walkDir.lengthSq() > 0.01
-    const sprintKey = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')
+    const sprintKey = !this.crouching && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'))
+    const crouchSpeedMul = T.MathUtils.lerp(1, 0.54, this.crouch)
     const desired = walkDir.multiplyScalar(
-      cfg.speed * arch.speedMult * (this.aiming || this.guarding ? 0.53 : sprintKey ? 1.62 : 1),
+      cfg.speed *
+        arch.speedMult *
+        (this.aiming || this.guarding ? 0.53 : sprintKey ? 1.62 : 1) *
+        crouchSpeedMul,
     )
     const v = this.velocity
     const accel = 1 - (this.grounded ? 0.68 : 0.918) ** (dt / step)
@@ -2209,7 +2308,12 @@ export class Sandbox {
     const wasGrounded = this.grounded
     this.grounded = c.computedGrounded()
     this.sprinting =
-      sprintKey && moving && !this.aiming && !this.guarding && (this.grounded || this.grace > 0)
+      sprintKey &&
+      moving &&
+      !this.aiming &&
+      !this.guarding &&
+      !this.crouching &&
+      (this.grounded || this.grace > 0)
     const dest = this._moveDest.copy(playerPos ?? this.player.translation()).add(actual)
     const groundSurf = this.groundSurfaceAt(dest)
     if (this.grounded && v.y < 0) {
@@ -2235,7 +2339,13 @@ export class Sandbox {
     this.motion += ((this.grounded ? Math.min(1, speed * 0.17) : 0) - this.motion) * 0.23
     this.stride += Math.min(9, speed) * dt * 1.76
     if (this.grounded && Math.floor(this.stride / Math.PI) !== last)
-      this.fx.audio.footstep(groundSurf, this.sprinting, arch.id === 'juggernaut')
+      this.fx.audio.footstep(
+        groundSurf,
+        this.sprinting,
+        arch.id === 'juggernaut',
+        undefined,
+        this.crouch > 0.45,
+      )
     return false
   }
 
@@ -2429,27 +2539,7 @@ export class Sandbox {
 
     // Blast destructible concrete barriers, observation glass & light fixtures
     const dHits = this.destructibles.applyBlast(blastPos, 6.2, 'grenade')
-    let barrierChanged = false
-    for (const dh of dHits) {
-      if (dh.kind === 'barrier' && dh.stageChanged) {
-        barrierChanged = true
-        this.fx.barrierCrumbleVfx(
-          dh.worldCenter,
-          dh.worldCenter.clone().sub(blastPos).normalize(),
-          dh.stage,
-          true,
-        )
-      } else if (dh.kind === 'glass' && dh.stageChanged) {
-        this.fx.glassShatterVfx(
-          dh.worldCenter,
-          dh.worldCenter.clone().sub(blastPos).normalize(),
-          !!dh.isGlassShatter,
-        )
-      } else if (dh.kind === 'fixture' && dh.isFixturePop) {
-        this.fx.fixturePopVfx(dh.worldCenter)
-      }
-    }
-    if (barrierChanged) this.syncNavBarriers()
+    this.handleBlastDestructibles(dHits, blastPos, true)
 
     // Knock & damage nearby crates, and chain-ignite adjacent pressurized fuel barrels!
     for (const other of this.props) {
@@ -2622,13 +2712,313 @@ export class Sandbox {
     }
   }
 
+  private handleBlastDestructibles(dHits: readonly DestructibleHitResult[], blastPos: Vec, thermal: boolean) {
+    let barrierChanged = false
+    for (const dh of dHits) {
+      if (dh.kind === 'barrier' && dh.stageChanged) {
+        barrierChanged = true
+        this.fx.clearDecalsForOwner(
+          dh.colliderHandle,
+          this.destructibles.clearHeightForBarrierStage(dh.stage as BarrierStage),
+        )
+        this.fx.barrierCrumbleVfx(
+          dh.worldCenter,
+          dh.worldCenter.clone().sub(blastPos).normalize(),
+          dh.stage,
+          thermal,
+        )
+      } else if (dh.kind === 'glass' && dh.stageChanged) {
+        if (dh.isGlassShatter) this.fx.clearDecalsForOwner(dh.colliderHandle)
+        this.fx.glassShatterVfx(
+          dh.worldCenter,
+          dh.worldCenter.clone().sub(blastPos).normalize(),
+          !!dh.isGlassShatter,
+        )
+      } else if (dh.kind === 'fixture' && dh.isFixturePop) {
+        this.fx.fixturePopVfx(dh.worldCenter)
+      }
+    }
+    if (barrierChanged) this.syncNavBarriers()
+  }
+
+  private surfaceDustTint(pos: Vec, normal: Vec, surf: ImpactSurface): number {
+    if (surf === 'metal') return OBJECT_IMPACT_CONFIG.surfaceTints.metal
+    if (surf === 'glass') return OBJECT_IMPACT_CONFIG.surfaceTints.glass
+    if (surf === 'sand') return OBJECT_IMPACT_CONFIG.surfaceTints.sand
+    // Dark asphalt road / tarmac slabs vs lighter concrete masonry
+    if (Math.abs(normal.y) > 0.72 && pos.y < 0.16) return OBJECT_IMPACT_CONFIG.surfaceTints.asphalt
+    if (this.mode === 'airstrike' && pos.y > 0.4 && pos.z < -2.2 && pos.z > -28.5 && pos.x < -4.2) {
+      return OBJECT_IMPACT_CONFIG.surfaceTints.darkConcrete
+    }
+    return OBJECT_IMPACT_CONFIG.surfaceTints.concrete
+  }
+
+  /**
+   * Probe slightly past a cuboid face edge to detect flush coplanar adjacent walls (e.g. tiled perimeter panels)
+   * without allowing decals to overhang past doorways, pillar corners, or exposed top edges!
+   */
+  private extendCoplanarMargin(
+    hitPt: Vec,
+    normal: Vec,
+    edgeDir: Vec,
+    edgeDist: number,
+    maxHalfExtent: number,
+  ): { margin: number; exposedCorner: boolean } {
+    if (edgeDist >= maxHalfExtent) return { margin: edgeDist, exposedCorner: false }
+    const probeOrigin = hitPt
+      .clone()
+      .addScaledVector(edgeDir, edgeDist + 0.024)
+      .addScaledVector(normal, 0.045)
+    const probeDir = normal.clone().negate()
+    const probe = this.rayEnvironment(probeOrigin, probeDir, 0.095)
+    if (!probe || !probe.collider.isEnabled()) return { margin: edgeDist, exposedCorner: true }
+    const pBody = probe.collider.parent()
+    if (pBody?.isDynamic()) return { margin: edgeDist, exposedCorner: true }
+    if (
+      this.destructibles.isGlassCollider(probe.collider) ||
+      this.destructibles.isFixtureCollider(probe.collider)
+    ) {
+      return { margin: edgeDist, exposedCorner: true }
+    }
+    const n2 = vec(probe.normal)
+    if (n2.dot(normal) < 0.94) return { margin: edgeDist, exposedCorner: true }
+    const hit2 = probeOrigin.clone().addScaledVector(probeDir, probe.timeOfImpact)
+    if (Math.abs(hit2.sub(hitPt).dot(normal)) > 0.038) return { margin: edgeDist, exposedCorner: true }
+
+    // Coplanar neighbor exists! Verify whether surface continues all the way to maxHalfExtent (otherwise stop halfway).
+    const farOrigin = hitPt.clone().addScaledVector(edgeDir, maxHalfExtent).addScaledVector(normal, 0.045)
+    const farProbe = this.rayEnvironment(farOrigin, probeDir, 0.095)
+    if (farProbe && vec(farProbe.normal).dot(normal) >= 0.94) {
+      const farHit = farOrigin.clone().addScaledVector(probeDir, farProbe.timeOfImpact)
+      if (Math.abs(farHit.sub(hitPt).dot(normal)) <= 0.042) {
+        return { margin: maxHalfExtent, exposedCorner: false }
+      }
+    }
+    const midDist = Math.min(maxHalfExtent, (edgeDist + maxHalfExtent) * 0.5)
+    const midOrigin = hitPt.clone().addScaledVector(edgeDir, midDist).addScaledVector(normal, 0.045)
+    const midProbe = this.rayEnvironment(midOrigin, probeDir, 0.095)
+    if (midProbe && vec(midProbe.normal).dot(normal) >= 0.94) {
+      return { margin: midDist, exposedCorner: false }
+    }
+    return { margin: Math.min(maxHalfExtent, edgeDist + 0.02), exposedCorner: false }
+  }
+
+  /**
+   * Compute exact surface support clip-bounds `[left, right, down, up]` in face-aligned `(faceU, faceV)` coordinates
+   * for ANY static collider, plus optional 90-degree exposed corner-wrap chip data for pillars/walls/doorways!
+   */
+  private computeStaticDecalSupport(
+    hitCollider: R.Collider,
+    hitPt: Vec,
+    envNormal: Vec,
+    maxHalfExtent: number,
+  ): {
+    clip: DecalClipSupport
+    cornerWrap?: { pos: Vec; normal: Vec; clip: DecalClipSupport; cornerDir: Vec }
+  } {
+    const worldN = envNormal.clone()
+    if (worldN.lengthSq() < 1e-6) worldN.set(0, 1, 0)
+    else worldN.normalize()
+
+    if (hitCollider.shapeType() === R.ShapeType.Cuboid) {
+      const he = hitCollider.halfExtents()
+      const tr = hitCollider.translation()
+      const rot = hitCollider.rotation()
+      const qCol = new T.Quaternion(rot.x, rot.y, rot.z, rot.w)
+      const qInv = qCol.clone().invert()
+      const localPt = new V(hitPt.x - tr.x, hitPt.y - tr.y, hitPt.z - tr.z).applyQuaternion(qInv)
+      const localN = worldN.clone().applyQuaternion(qInv)
+
+      const ax = Math.abs(localN.x)
+      const ay = Math.abs(localN.y)
+      const az = Math.abs(localN.z)
+      let lu: Vec
+      let lv: Vec
+      let ln: Vec
+      let u = 0
+      let v = 0
+      let uHalf = 0
+      let vHalf = 0
+      let depthHalf = 0
+
+      if (ax >= ay && ax >= az) {
+        const s = localN.x >= 0 ? 1 : -1
+        ln = new V(s, 0, 0)
+        lu = new V(0, 0, -s)
+        lv = new V(0, 1, 0)
+        u = -s * localPt.z
+        v = localPt.y
+        uHalf = he.z
+        vHalf = he.y
+        depthHalf = he.x
+      } else if (ay >= ax && ay >= az) {
+        const s = localN.y >= 0 ? 1 : -1
+        ln = new V(0, s, 0)
+        lu = new V(1, 0, 0)
+        lv = new V(0, 0, -s)
+        u = localPt.x
+        v = -s * localPt.z
+        uHalf = he.x
+        vHalf = he.z
+        depthHalf = he.y
+      } else {
+        const s = localN.z >= 0 ? 1 : -1
+        ln = new V(0, 0, s)
+        lu = new V(s, 0, 0)
+        lv = new V(0, 1, 0)
+        u = s * localPt.x
+        v = localPt.y
+        uHalf = he.x
+        vHalf = he.y
+        depthHalf = he.z
+      }
+
+      const faceU = lu.clone().applyQuaternion(qCol).normalize()
+      const faceV = lv.clone().applyQuaternion(qCol).normalize()
+      const faceN = ln.clone().applyQuaternion(qCol).normalize()
+      const BEVEL = 0.006
+
+      const rawL = Math.max(0, u + uHalf - BEVEL)
+      const rawR = Math.max(0, uHalf - u - BEVEL)
+      const rawD = Math.max(0, v + vHalf - BEVEL)
+      const rawU = Math.max(0, vHalf - v - BEVEL)
+
+      const resL = this.extendCoplanarMargin(hitPt, faceN, faceU.clone().negate(), rawL, maxHalfExtent)
+      const resR = this.extendCoplanarMargin(hitPt, faceN, faceU, rawR, maxHalfExtent)
+      const resD = this.extendCoplanarMargin(hitPt, faceN, faceV.clone().negate(), rawD, maxHalfExtent)
+      const resU = this.extendCoplanarMargin(hitPt, faceN, faceV, rawU, maxHalfExtent)
+
+      const clip: DecalClipSupport = {
+        faceU,
+        faceV,
+        left: resL.margin,
+        right: resR.margin,
+        down: resD.margin,
+        up: resU.margin,
+      }
+
+      // Detect closest exposed 90° corner to wrap a chipped bite cleanly onto the adjacent perpendicular face!
+      let cornerWrap: { pos: Vec; normal: Vec; clip: DecalClipSupport; cornerDir: Vec } | undefined
+      const cwCfg = OBJECT_IMPACT_CONFIG.cornerWrap
+      if (depthHalf * 2 >= cwCfg.minThickness) {
+        type Cand = {
+          dist: number
+          exposed: boolean
+          sideN: Vec
+          sideU: Vec
+          sideV: Vec
+          edgeAlong: number
+          sDown: number
+          sUp: number
+        }
+        const cands: Cand[] = [
+          {
+            dist: resL.margin,
+            exposed: resL.exposedCorner,
+            sideN: faceU.clone().negate(),
+            sideU: faceN.clone(),
+            sideV: faceV.clone(),
+            edgeAlong: resL.margin,
+            sDown: resD.margin,
+            sUp: resU.margin,
+          },
+          {
+            dist: resR.margin,
+            exposed: resR.exposedCorner,
+            sideN: faceU.clone(),
+            sideU: faceN.clone().negate(),
+            sideV: faceV.clone(),
+            edgeAlong: resR.margin,
+            sDown: resD.margin,
+            sUp: resU.margin,
+          },
+          {
+            dist: resU.margin,
+            exposed: resU.exposedCorner,
+            sideN: faceV.clone(),
+            sideU: faceU.clone(),
+            sideV: faceN.clone().negate(),
+            edgeAlong: resU.margin,
+            sDown: resL.margin,
+            sUp: resR.margin,
+          },
+        ]
+        let best: Cand | undefined
+        for (const c of cands) {
+          if (c.exposed && c.dist < maxHalfExtent * cwCfg.edgeRatio && (!best || c.dist < best.dist)) {
+            best = c
+          }
+        }
+        if (best) {
+          const insetDepth = Math.min(0.022, depthHalf * 0.5)
+          const sidePos = hitPt
+            .clone()
+            .addScaledVector(best.sideN, best.edgeAlong + BEVEL)
+            .addScaledVector(faceN, -insetDepth)
+          // Right-handed (sideU × sideV = sideN) verified for left (-faceU), right (+faceU), and top (+faceV) corners!
+          const sideU = best.sideU.clone().normalize()
+          const sideV = new V().crossVectors(best.sideN, sideU).normalize()
+          const uDot = best.sideN.dot(faceU)
+          const isHorizEdge = Math.abs(uDot) > 0.5
+          const sideLeft = isHorizEdge
+            ? uDot > 0
+              ? insetDepth
+              : depthHalf * 2 - insetDepth - BEVEL
+            : best.sDown
+          const sideRight = isHorizEdge
+            ? uDot > 0
+              ? depthHalf * 2 - insetDepth - BEVEL
+              : insetDepth
+            : best.sUp
+          const sideDown = isHorizEdge ? best.sDown : insetDepth
+          const sideUp = isHorizEdge ? best.sUp : depthHalf * 2 - insetDepth - BEVEL
+          cornerWrap = {
+            pos: sidePos,
+            normal: best.sideN,
+            clip: {
+              faceU: sideU,
+              faceV: sideV,
+              left: Math.max(0.01, sideLeft),
+              right: Math.max(0.01, sideRight),
+              down: Math.max(0.01, sideDown),
+              up: Math.max(0.01, sideUp),
+            },
+            cornerDir: best.sideN.clone().add(faceN).normalize(),
+          }
+        }
+      }
+      return { clip, cornerWrap }
+    }
+
+    // Fallback for non-cuboid surfaces (e.g. sculpted crater trimesh): probe 4 directions for safe edge bounds
+    const refUp = Math.abs(worldN.y) > 0.9 ? new V(0, 0, 1) : new V(0, 1, 0)
+    const faceU = new V().crossVectors(refUp, worldN).normalize()
+    const faceV = new V().crossVectors(worldN, faceU).normalize()
+    const probeSpan = (dir: Vec) => {
+      const origin = hitPt.clone().addScaledVector(dir, maxHalfExtent).addScaledVector(worldN, 0.08)
+      const hit = this.rayEnvironment(origin, worldN.clone().negate(), 0.24)
+      return hit ? maxHalfExtent : maxHalfExtent * 0.45
+    }
+    return {
+      clip: {
+        faceU,
+        faceV,
+        left: probeSpan(faceU.clone().negate()),
+        right: probeSpan(faceU),
+        down: probeSpan(faceV.clone().negate()),
+        up: probeSpan(faceV),
+      },
+    }
+  }
+
   /**
    * Apply weapon- and surface-specific environmental impact visuals & progressive structural destruction:
-   * - Static geometry (concrete walls, containers, sand) receives pooled 20-tile PBR decals with cumulative surface chewing.
-   * - Destructible Concrete Barriers degrade across 4 visual+physical stages (Intact -> Chipped -> Exposed Rebar -> Breached Rubble).
-   * - Destructible Bunker Glass Panes crack spiderweb-style then shatter open into raining translucent glass shards.
-   * - Destructible Floodlights & Aviation Beacons pop in electrical spark waterfalls.
-   * - Dynamic props (fuel barrels & supply crates) receive welded moving decals AND progressively dent, leak, shatter, cleave, or explode!
+   * - Static geometry (concrete walls, pillars, containers, sand) receives surface-clipped 3D-parallax PBR decals,
+   *   90° corner-wrap edge chipping, oblique grazing keyholes/ricochets, and cumulative surface chewing.
+   * - Destructible Concrete Barriers snap impacts onto their TRUE visual surface, purge stale decals when chunks break,
+   *   spark off exposed rebar, and degrade across 4 visual+physical stages.
+   * - Destructible Bunker Glass Panes clip crack decals inside mullions and purge them cleanly on full shatter.
+   * - Dynamic props (fuel barrels & supply crates) receive curved barrel / clipped crate decals that ride with physics!
    */
   private applyEnvironmentImpact(
     hitPt: Vec,
@@ -2650,6 +3040,18 @@ export class Sandbox {
     if (body?.isDynamic() && !prop) return
     const power = opts.power ?? 1
     const hitDist = hitPt.distanceTo(this.eye)
+    const floorY = this.nav.elevationAt(hitPt.x, hitPt.z)
+
+    // Compute physically grounded grazing incidence angle, surface projection & reflection vector!
+    const normUnit = envNormal.lengthSq() > 1e-6 ? envNormal.clone().normalize() : new V(0, 1, 0)
+    const dirUnit = rayDir.lengthSq() > 1e-6 ? rayDir.clone().normalize() : normUnit.clone().negate()
+    const cosTheta = T.MathUtils.clamp(-dirUnit.dot(normUnit), 0, 1)
+    const projDir = dirUnit.clone().addScaledVector(normUnit, -dirUnit.dot(normUnit))
+    const grazeTangent = projDir.lengthSq() > 1e-5 ? projDir.normalize() : null
+    const reflectDir = dirUnit
+      .clone()
+      .addScaledVector(normUnit, -2 * dirUnit.dot(normUnit))
+      .normalize()
 
     if (prop) {
       const pt = prop.body.translation()
@@ -2659,20 +3061,25 @@ export class Sandbox {
       prop.model.updateMatrixWorld(true)
       this._invMat.copy(prop.model.matrixWorld).invert()
       const localPt = hitPt.clone().applyMatrix4(this._invMat)
-      const localNorm = envNormal.clone().transformDirection(this._invMat)
+      const localNorm = normUnit.clone().transformDirection(this._invMat)
       if (localNorm.lengthSq() < 1e-6) localNorm.set(0, 0, 1)
       else localNorm.normalize()
-      const localDir = rayDir.clone().transformDirection(this._invMat).normalize()
+      const localDir = dirUnit.clone().transformDirection(this._invMat).normalize()
       const localTan =
         opts.tangent && opts.tangent.lengthSq() > 1e-6
           ? opts.tangent.clone().transformDirection(this._invMat).normalize()
           : null
 
       const resolved = resolveSurfaceImpact(weapon, 'metal', power)
+      const grazing = resolveGrazingProfile(cosTheta, weapon, 'metal')
 
       if (prop.isBarrel) {
         const R_BARREL = 0.384
-        if (Math.abs(localNorm.y) < 0.7) {
+        const isSide = Math.abs(localNorm.y) < 0.7
+        const sx = Math.min(0.38, resolved.scaleX)
+        const sy = Math.min(0.38, resolved.scaleY)
+        const maxLocalY = Math.max(0.08, 0.47 - sy * 0.5)
+        if (isSide) {
           const rad = Math.hypot(localPt.x, localPt.z)
           if (rad > 1e-4) {
             localNorm.set(localPt.x / rad, 0, localPt.z / rad)
@@ -2683,31 +3090,31 @@ export class Sandbox {
           }
           localPt.set(
             localNorm.x * R_BARREL,
-            T.MathUtils.clamp(localPt.y, -0.44, 0.44),
+            T.MathUtils.clamp(localPt.y, -maxLocalY, maxLocalY),
             localNorm.z * R_BARREL,
           )
         } else {
           const s = localNorm.y >= 0 ? 1 : -1
           localNorm.set(0, s, 0)
+          const maxLidR = Math.max(0.06, 0.34 - Math.max(sx, sy) * 0.5)
           const r = Math.hypot(localPt.x, localPt.z)
-          if (r > 0.28) {
-            localPt.x *= 0.28 / r
-            localPt.z *= 0.28 / r
+          if (r > maxLidR) {
+            localPt.x *= maxLidR / r
+            localPt.z *= maxLidR / r
           }
           localPt.y = s * 0.525
         }
 
-        const sx = Math.min(0.46, resolved.scaleX)
-        const sy = Math.min(0.46, resolved.scaleY)
         this.fx.attachPropDecal(prop.model, localPt, localNorm, resolved.tile, {
           scaleX: sx,
           scaleY: sy,
           localTangent: resolved.alignToTangent ? localTan : null,
           glow: resolved.glow,
+          curvedBarrel: isSide && !resolved.alignToTangent,
         })
 
-        // High-caliber .50 BMG and M-90 Railgun punch CLEAN THROUGH steel barrels with an opposite-side exit breach!
-        if (resolved.passThroughBarrel && Math.abs(localNorm.y) < 0.7 && resolved.exitTile) {
+        // High-caliber .50 BMG and M-90 Railgun punch CLEAN THROUGH steel barrels with a curved opposite-side exit breach!
+        if (resolved.passThroughBarrel && isSide && resolved.exitTile) {
           const a = localDir.x * localDir.x + localDir.z * localDir.z
           if (a > 0.04) {
             const b = 2 * (localPt.x * localDir.x + localPt.z * localDir.z)
@@ -2720,12 +3127,18 @@ export class Sandbox {
                 const eRad = Math.hypot(ex, ez)
                 if (eRad > 1e-4) {
                   const exitNorm = new V(ex / eRad, 0, ez / eRad)
-                  const exitPt = new V(exitNorm.x * R_BARREL, ey, exitNorm.z * R_BARREL)
-                  const es = Math.min(0.46, resolved.exitScale ?? sx * 1.18)
+                  const es = Math.min(0.38, resolved.exitScale ?? sx * 1.18)
+                  const exitMaxY = Math.max(0.08, 0.47 - es * 0.5)
+                  const exitPt = new V(
+                    exitNorm.x * R_BARREL,
+                    T.MathUtils.clamp(ey, -exitMaxY, exitMaxY),
+                    exitNorm.z * R_BARREL,
+                  )
                   this.fx.attachPropDecal(prop.model, exitPt, exitNorm, resolved.exitTile, {
                     scaleX: es,
                     scaleY: es,
                     glow: resolved.glow,
+                    curvedBarrel: true,
                   })
                   const worldExit = exitPt.clone().applyMatrix4(prop.model.matrixWorld)
                   this.fx.burst(worldExit, weapon === 'm90' ? 0x62f8ff : 0xffb848, 10, 6.5)
@@ -2735,7 +3148,11 @@ export class Sandbox {
           }
         }
       } else {
-        // Heavy supply crate: snap cleanly onto outer surface (clearing steel ribs & stencil plates at ±0.613)
+        // Heavy supply crate: snap cleanly onto outer face & strictly clamp inside steel corner posts (±0.56)!
+        const sx = Math.min(0.58, resolved.scaleX)
+        const sy = Math.min(0.58, resolved.scaleY)
+        const halfSpan = Math.max(sx, sy) * 0.5
+        const lim = Math.max(0.12, 0.55 - halfSpan)
         const ax = Math.abs(localNorm.x)
         const ay = Math.abs(localNorm.y)
         const az = Math.abs(localNorm.z)
@@ -2744,28 +3161,26 @@ export class Sandbox {
           localNorm.set(s, 0, 0)
           localPt.set(
             s * 0.618,
-            T.MathUtils.clamp(localPt.y, -0.45, 0.45),
-            T.MathUtils.clamp(localPt.z, -0.45, 0.45),
+            T.MathUtils.clamp(localPt.y, -lim, lim),
+            T.MathUtils.clamp(localPt.z, -lim, lim),
           )
         } else if (ay >= ax && ay >= az) {
           const s = localNorm.y >= 0 ? 1 : -1
           localNorm.set(0, s, 0)
           localPt.set(
-            T.MathUtils.clamp(localPt.x, -0.45, 0.45),
+            T.MathUtils.clamp(localPt.x, -lim, lim),
             s * 0.608,
-            T.MathUtils.clamp(localPt.z, -0.45, 0.45),
+            T.MathUtils.clamp(localPt.z, -lim, lim),
           )
         } else {
           const s = localNorm.z >= 0 ? 1 : -1
           localNorm.set(0, 0, s)
           localPt.set(
-            T.MathUtils.clamp(localPt.x, -0.45, 0.45),
-            T.MathUtils.clamp(localPt.y, -0.45, 0.45),
+            T.MathUtils.clamp(localPt.x, -lim, lim),
+            T.MathUtils.clamp(localPt.y, -lim, lim),
             s * 0.618,
           )
         }
-        const sx = Math.min(0.76, resolved.scaleX)
-        const sy = Math.min(0.76, resolved.scaleY)
         this.fx.attachPropDecal(prop.model, localPt, localNorm, resolved.tile, {
           scaleX: sx,
           scaleY: sy,
@@ -2775,18 +3190,21 @@ export class Sandbox {
       }
 
       // Emit surface sparks/smoke/debris/flash/audio without placing a floating world-space decal!
-      this.fx.weaponSurfaceImpact(hitPt, envNormal, 'metal', weapon, {
+      this.fx.weaponSurfaceImpact(hitPt, normUnit, 'metal', weapon, {
         power,
-        tangent: opts.tangent,
+        tangent: opts.tangent ?? grazeTangent,
         placeDecal: false,
         playAudio: opts.playAudio,
         electric: opts.electric,
         reducedParticles: opts.reducedParticles,
+        grazing,
+        reflectDir,
+        floorY,
       })
 
       // Apply weapon-differentiated structural prop damage (dents, leaks, shatter, cleave, or barrel ignition!)
       if (!opts.skipStructureDamage) {
-        this.damageProp(prop, hitPt, localPt, localNorm, rayDir, weapon, hitDist)
+        this.damageProp(prop, hitPt, localPt, localNorm, dirUnit, weapon, hitDist)
       }
       return
     }
@@ -2795,15 +3213,28 @@ export class Sandbox {
     const dEntry = this.destructibles.lookupCollider(hitCollider)
     if (dEntry) {
       if (opts.skipStructureDamage) {
-        if (dEntry.kind === 'barrier' && dEntry.stage < 3 && hitPt.y <= dEntry.worldCenter.y * 2) {
-          this.fx.weaponSurfaceImpact(hitPt, envNormal, 'concrete', weapon, {
-            power,
-            tangent: opts.tangent,
-            placeDecal: true,
-            playAudio: false,
-            electric: opts.electric,
-            reducedParticles: opts.reducedParticles,
-          })
+        if (dEntry.kind === 'barrier' && dEntry.stage < 3) {
+          const bSup = this.destructibles.resolveBarrierSurfaceHit(dEntry, hitPt, normUnit)
+          if (bSup.accept) {
+            const grazing = resolveGrazingProfile(cosTheta, weapon, 'concrete')
+            this.fx.weaponSurfaceImpact(bSup.snappedPos, bSup.snappedNormal, 'concrete', weapon, {
+              power,
+              tangent: opts.tangent ?? grazeTangent,
+              placeDecal: true,
+              playAudio: false,
+              electric: opts.electric,
+              reducedParticles: opts.reducedParticles,
+              clip: bSup,
+              ownerId: dEntry.collider.handle,
+              surfaceTint: OBJECT_IMPACT_CONFIG.surfaceTints.concrete,
+              grazing,
+              reflectDir,
+              floorY,
+              extraChipColor: bSup.isHazardBand ? 0xeb9218 : undefined,
+            })
+          } else if (bSup.hitRebar) {
+            this.fx.rebarSparkVfx(hitPt, normUnit, reflectDir, false)
+          }
         }
         return
       }
@@ -2813,55 +3244,138 @@ export class Sandbox {
         this.fx.fixturePopVfx(dHit.worldCenter)
         return
       }
-      if (dHit.kind === 'glass') {
+      if (dEntry.kind === 'glass') {
         if (dHit.isGlassShatter) {
+          // Purge any cracked decals previously stamped on this glass pane so ZERO decals float in the open window!
+          this.fx.clearDecalsForOwner(dEntry.collider.handle)
           this.fx.lastDecalTile = 'glass_shatter'
           this.fx.lastImpactWeapon = weapon
-          this.fx.glassShatterVfx(hitPt, envNormal, true)
+          this.fx.glassShatterVfx(hitPt, normUnit, true)
           this.emitMissionNoise(hitPt, 14, true)
           return
         }
-        // Cracked pane (Stage 1): stamp glass_shatter decal + crisp glass crack burst!
-        this.fx.weaponSurfaceImpact(hitPt, envNormal, 'glass', weapon, {
+        // Cracked pane (Stage 1): stamp surface-clipped glass_shatter decal inside window mullions!
+        const gSup = this.destructibles.resolveGlassSurfaceHit(dEntry, hitPt, normUnit)
+        this.fx.weaponSurfaceImpact(gSup.snappedPos, gSup.snappedNormal, 'glass', weapon, {
           power,
           tangent: opts.tangent,
-          placeDecal: true,
+          placeDecal: gSup.accept,
           playAudio: false,
           electric: opts.electric,
           reducedParticles: opts.reducedParticles,
+          clip: gSup,
+          ownerId: dEntry.collider.handle,
+          floorY,
         })
-        this.fx.glassShatterVfx(hitPt, envNormal, false)
+        this.fx.glassShatterVfx(hitPt, normUnit, false)
         return
       }
-      if (dHit.kind === 'barrier') {
-        // Place surface decal only if barrier remains above the hit point and has not crumbled to rubble stub
-        this.fx.weaponSurfaceImpact(hitPt, envNormal, 'concrete', weapon, {
-          power,
-          tangent: opts.tangent,
-          placeDecal: !dHit.destroyed && hitPt.y <= dEntry.worldCenter.y * 2,
-          playAudio: !dHit.stageChanged && (opts.playAudio ?? true),
-          electric: opts.electric,
-          reducedParticles: opts.reducedParticles,
-        })
+      if (dEntry.kind === 'barrier') {
+        // Immediately purge stale decals above the newly fractured concrete height so ZERO decals ever float over broken barriers!
+        if (dHit.stageChanged) {
+          this.fx.clearDecalsForOwner(
+            dEntry.collider.handle,
+            this.destructibles.clearHeightForBarrierStage(dEntry.stage),
+          )
+        }
+        const bSup = this.destructibles.resolveBarrierSurfaceHit(dEntry, hitPt, normUnit)
+        const grazing = resolveGrazingProfile(cosTheta, weapon, 'concrete')
+        if (bSup.hitRebar && !dHit.stageChanged) {
+          this.fx.rebarSparkVfx(hitPt, normUnit, reflectDir, opts.playAudio ?? true)
+        } else {
+          this.fx.weaponSurfaceImpact(
+            bSup.accept ? bSup.snappedPos : hitPt,
+            bSup.accept ? bSup.snappedNormal : normUnit,
+            'concrete',
+            weapon,
+            {
+              power,
+              tangent: opts.tangent ?? grazeTangent,
+              placeDecal: !dHit.destroyed && bSup.accept,
+              playAudio: !dHit.stageChanged && (opts.playAudio ?? true),
+              electric: opts.electric,
+              reducedParticles: opts.reducedParticles,
+              clip: bSup.accept ? bSup : undefined,
+              ownerId: dEntry.collider.handle,
+              surfaceTint: OBJECT_IMPACT_CONFIG.surfaceTints.concrete,
+              grazing,
+              reflectDir,
+              floorY,
+              extraChipColor: bSup.isHazardBand ? 0xeb9218 : undefined,
+            },
+          )
+        }
         if (dHit.stageChanged) {
           this.syncNavBarriers()
-          this.fx.barrierCrumbleVfx(dHit.worldCenter, envNormal, dHit.stage, dHit.thermal)
+          this.fx.barrierCrumbleVfx(dHit.worldCenter, normUnit, dHit.stage, dHit.thermal)
         } else if (dHit.chipScale >= 1.2 && !opts.reducedParticles) {
-          this.fx.spawnSlabs(hitPt, envNormal, [0xcec3b0, 0x9c9488], 3, 4.4, 0.58)
+          this.fx.spawnSlabs(
+            hitPt,
+            normUnit,
+            bSup.isHazardBand ? [0xe65c19, 0xefa218, 0xcec3b0] : [0xcec3b0, 0x9c9488],
+            3,
+            4.4,
+            0.58,
+            0.95,
+            floorY,
+          )
         }
       }
       return
     }
 
-    const surf = this.impactSurfaceAt(hitPt, envNormal, false, hitCollider)
-    this.fx.weaponSurfaceImpact(hitPt, envNormal, surf, weapon, {
+    // Static world architecture (concrete walls, pillars, doorways, containers, asphalt, desert sand)
+    const surf = this.impactSurfaceAt(hitPt, normUnit, false, hitCollider)
+    const grazing = resolveGrazingProfile(cosTheta, weapon, surf)
+    const resolved = resolveSurfaceImpact(weapon, surf, power)
+    const maxHalf = Math.max(resolved.scaleX * grazing.stretchX, resolved.scaleY) * 0.65
+    const support = this.computeStaticDecalSupport(hitCollider, hitPt, normUnit, maxHalf)
+    const ownerId = this.sector.isBaseCollider?.(hitCollider) ? BASE_DECAL_OWNER : 0
+    const surfTint = this.surfaceDustTint(hitPt, normUnit, surf)
+
+    this.fx.weaponSurfaceImpact(hitPt, normUnit, surf, weapon, {
       power,
-      tangent: opts.tangent,
+      tangent: opts.tangent ?? (grazing.isGrazing ? grazeTangent : null),
       placeDecal: true,
       playAudio: opts.playAudio,
       electric: opts.electric,
       reducedParticles: opts.reducedParticles,
+      clip: support.clip,
+      ownerId,
+      surfaceTint: surfTint,
+      grazing,
+      reflectDir,
+      floorY,
     })
+
+    // Exposed 90-degree corner-wrap chipping (pillars, doorways, wall corners!): chips cleanly around the edge!
+    if (
+      support.cornerWrap &&
+      (surf === 'concrete' || surf === 'metal') &&
+      cosTheta >= OBJECT_IMPACT_CONFIG.cornerWrap.minCos &&
+      !opts.reducedParticles
+    ) {
+      const cw = support.cornerWrap
+      const sideScale = OBJECT_IMPACT_CONFIG.cornerWrap.sideScaleMul
+      this.fx.addSurfaceDecal(cw.pos, cw.normal, {
+        tile: resolved.tile,
+        scaleX: resolved.scaleX * sideScale,
+        scaleY: resolved.scaleY * sideScale,
+        tint: surfTint,
+        glow: resolved.glow,
+        clip: cw.clip,
+        ownerId,
+      })
+      this.fx.spawnDebris(
+        cw.pos,
+        cw.cornerDir,
+        surf === 'metal' ? 0x9aa6b2 : surfTint,
+        weapon === 'k50' || weapon === 'm90' ? 6 : 3,
+        5.0,
+        0.72,
+        floorY,
+      )
+    }
   }
 
   private attachPartWound(
@@ -4229,11 +4743,18 @@ export class Sandbox {
         .addScaledVector(camUp, 1.55 + Math.random() * 0.75)
         .addScaledVector(this.forward, -0.45 + (Math.random() - 0.5) * 0.6)
         .add(this.velocity)
-      this.fx.spawnCasing(this._casingPos, this._casingVel, casingKind)
+      this.fx.spawnCasing(
+        this._casingPos,
+        this._casingVel,
+        casingKind,
+        this.nav.elevationAt(this._casingPos.x, this._casingPos.z),
+      )
     }
 
     const vitalGrace = this.effectiveVitalGrace()
     const headGrace = this.effectiveHeadGrace()
+    const crouchSpreadMul = T.MathUtils.lerp(1, 0.65, this.crouch)
+    const crouchRecoilMul = T.MathUtils.lerp(1, 0.78, this.crouch)
 
     // --- MULTI-TARGET & BARRIER OVER-PENETRATION (M-90 RAILGUN & P-42 LANCET HV-AP PISTOL) ---
     if (gun.pierceTargets || gun.pierceBarriers) {
@@ -4241,7 +4762,7 @@ export class Sandbox {
       if (gun.pierceBarriers) {
         const bloom = Math.max(0, this.kick - gun.kick - 0.05)
         if (bloom > 0) {
-          const sp = (this.aiming ? gun.adsSpread : gun.spread) * Math.min(1.5, bloom)
+          const sp = (this.aiming ? gun.adsSpread : gun.spread) * Math.min(1.5, bloom) * crouchSpreadMul
           dir.addScaledVector(right, (Math.random() - 0.5) * sp)
           dir.addScaledVector(camUp, (Math.random() - 0.5) * sp)
           dir.normalize()
@@ -4590,7 +5111,7 @@ export class Sandbox {
 
       this.pitch = Math.min(
         1.45,
-        this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult,
+        this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult * crouchRecoilMul,
       )
       this.matrixSynced.clear()
       return
@@ -4616,7 +5137,7 @@ export class Sandbox {
       const dir = baseDir.clone()
       if (gun.pellets > 1) {
         if (p > 0) {
-          const sp = this.aiming ? gun.adsSpread : gun.spread
+          const sp = (this.aiming ? gun.adsSpread : gun.spread) * crouchSpreadMul
           const angle = ((p - 1) / (gun.pellets - 1)) * Math.PI * 2 + 0.35
           const ring = (p % 2 === 0 ? 1 : 0.62) * sp
           dir.addScaledVector(right, Math.cos(angle) * ring)
@@ -4627,7 +5148,7 @@ export class Sandbox {
         // First shot is razor-accurate; rapid fire blooms slightly based on recoil kick.
         const bloom = Math.max(0, this.kick - gun.kick - 0.05)
         if (bloom > 0) {
-          const sp = (this.aiming ? gun.adsSpread : gun.spread) * Math.min(1.5, bloom)
+          const sp = (this.aiming ? gun.adsSpread : gun.spread) * Math.min(1.5, bloom) * crouchSpreadMul
           dir.addScaledVector(right, (Math.random() - 0.5) * sp)
           dir.addScaledVector(camUp, (Math.random() - 0.5) * sp)
           dir.normalize()
@@ -4936,7 +5457,7 @@ export class Sandbox {
 
     this.pitch = Math.min(
       1.45,
-      this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult,
+      this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult * crouchRecoilMul,
     )
     this.matrixSynced.clear()
   }
@@ -5788,27 +6309,7 @@ export class Sandbox {
 
     // Rockets demolish concrete barriers, shatter glass, pop fixtures, and reshape tactical cover!
     const dBlastHits = this.destructibles.applyBlast(blastPos, rk.blastRadius + 0.8, 'grenade')
-    let barrierChanged = false
-    for (const dh of dBlastHits) {
-      if (dh.kind === 'barrier' && dh.stageChanged) {
-        barrierChanged = true
-        this.fx.barrierCrumbleVfx(
-          dh.worldCenter,
-          dh.worldCenter.clone().sub(blastPos).normalize(),
-          dh.stage,
-          false,
-        )
-      } else if (dh.kind === 'glass' && dh.stageChanged) {
-        this.fx.glassShatterVfx(
-          dh.worldCenter,
-          dh.worldCenter.clone().sub(blastPos).normalize(),
-          !!dh.isGlassShatter,
-        )
-      } else if (dh.kind === 'fixture' && dh.isFixturePop) {
-        this.fx.fixturePopVfx(dh.worldCenter)
-      }
-    }
-    if (barrierChanged) this.syncNavBarriers()
+    this.handleBlastDestructibles(dBlastHits, blastPos, false)
 
     // Chain-detonate barrels & hurl crates / corpses!
     for (const p of this.props) {
@@ -6072,27 +6573,7 @@ export class Sandbox {
 
     // Blast destructible concrete barriers, observation glass & light fixtures!
     const dBlastHits = this.destructibles.applyBlast(blastPos, 5.8, 'grenade')
-    let barrierChanged = false
-    for (const dh of dBlastHits) {
-      if (dh.kind === 'barrier' && dh.stageChanged) {
-        barrierChanged = true
-        this.fx.barrierCrumbleVfx(
-          dh.worldCenter,
-          dh.worldCenter.clone().sub(blastPos).normalize(),
-          dh.stage,
-          false,
-        )
-      } else if (dh.kind === 'glass' && dh.stageChanged) {
-        this.fx.glassShatterVfx(
-          dh.worldCenter,
-          dh.worldCenter.clone().sub(blastPos).normalize(),
-          !!dh.isGlassShatter,
-        )
-      } else if (dh.kind === 'fixture' && dh.isFixturePop) {
-        this.fx.fixturePopVfx(dh.worldCenter)
-      }
-    }
-    if (barrierChanged) this.syncNavBarriers()
+    this.handleBlastDestructibles(dBlastHits, blastPos, false)
 
     // Blast props, ragdolls, and nearby enemy soldiers!
     for (const p of this.props) {
@@ -6256,22 +6737,7 @@ export class Sandbox {
 
     // Demolish destructible barriers, observation glass & light fixtures inside blast radius
     const dHits = this.destructibles.applyBlast(pos, radius * 1.05, 'grenade')
-    let barrierChanged = false
-    for (const dh of dHits) {
-      if (dh.kind === 'barrier' && dh.stageChanged) {
-        barrierChanged = true
-        this.fx.barrierCrumbleVfx(dh.worldCenter, dh.worldCenter.clone().sub(pos).normalize(), dh.stage, true)
-      } else if (dh.kind === 'glass' && dh.stageChanged) {
-        this.fx.glassShatterVfx(
-          dh.worldCenter,
-          dh.worldCenter.clone().sub(pos).normalize(),
-          !!dh.isGlassShatter,
-        )
-      } else if (dh.kind === 'fixture' && dh.isFixturePop) {
-        this.fx.fixturePopVfx(dh.worldCenter)
-      }
-    }
-    if (barrierChanged) this.syncNavBarriers()
+    this.handleBlastDestructibles(dHits, pos, true)
 
     // Chain-detonate barrels & shatter crates in the blast radius
     for (const prop of this.props) {
@@ -6336,7 +6802,11 @@ export class Sandbox {
     const zone = this.sector.airstrikeZone
     if (!zone || this.sector.isBaseCratered?.()) return
 
-    // 1. Swap intact fortress structures & colliders for the deep sculpted blast crater + ruins!
+    // 1. Swap intact fortress structures & colliders for the deep sculpted blast crater + ruins,
+    //    and purge all bullet/slash decals previously stamped onto demolished base walls, barriers & windows!
+    this.fx.clearDecalsForOwner(BASE_DECAL_OWNER)
+    for (const seg of this.destructibles.barriers) this.fx.clearDecalsForOwner(seg.collider.handle)
+    for (const pane of this.destructibles.glassPanes) this.fx.clearDecalsForOwner(pane.collider.handle)
     this.sector.craterBase?.()
 
     // 2. Sweep any remaining props inside the base footprint so nothing floats intact in the crater
@@ -6634,7 +7104,7 @@ export class Sandbox {
       if (computeLos && combatActive) {
         this._botMuzzle.set(bp.x, bp.y + 0.42 - currentEyeDrop(b.loc, b.anatomy), bp.z)
         this._botAim.copy(this.eye)
-        this._botAim.y -= 0.22
+        this._botAim.y -= T.MathUtils.lerp(0.22, 0.14, this.crouch)
         this._losDir.copy(this._botAim).sub(this._botMuzzle)
         const d = this._losDir.length()
         if (d > maxCombatLos) {
@@ -7526,7 +7996,7 @@ export class Sandbox {
         const muzzle = this._botMuzzle.copy(pos)
         muzzle.y += 0.42 - eyeDrop
         const playerCenter = this._botAim.copy(this.eye)
-        playerCenter.y -= 0.22
+        playerCenter.y -= T.MathUtils.lerp(0.22, 0.14, this.crouch)
         let visible: boolean
         if (preLos !== undefined) {
           visible = preLos
@@ -9556,6 +10026,7 @@ export class Sandbox {
           : signedTurn * 0.65
     this.saberPanBias += (targetPan - this.saberPanBias) * Math.min(1, step * 10)
 
+    this.updateCrouch(playerDt, this._tickPlayerPos)
     this.look(this._tickPlayerPos)
     const isMeleeKit = isMeleeWeapon(curWeapon)
     const finishingRush = isMeleeKit && !this.held && this.dashTime > 0 && this.dashTime <= playerDt + 1e-6

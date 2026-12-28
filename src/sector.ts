@@ -1,5 +1,18 @@
 import * as T from 'three'
-import { V, bake, box, cylinder, decal, freezeStatic, group, lit, metal, polymer, texture, type Vec } from './art'
+import {
+  V,
+  bake,
+  box,
+  cylinder,
+  decal,
+  freezeStatic,
+  group,
+  lit,
+  metal,
+  polymer,
+  texture,
+  type Vec,
+} from './art'
 import type { SurfaceType } from './effects'
 import type { DestructibleEnvironment } from './destructibles'
 import type { TacticalNav } from './nav'
@@ -183,6 +196,7 @@ export type SectorInstance = {
   craterBase?: () => void
   restoreBase?: () => void
   isBaseCratered?: () => boolean
+  isBaseCollider?: (collider: { handle: number }) => boolean
   dispose: () => void
 }
 

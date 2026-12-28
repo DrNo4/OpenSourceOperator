@@ -3743,6 +3743,35 @@ export function synthImpactConcrete(sr: number, variant: number): Float32Array {
   return finalizeMono(out, sr, 0.93, 16)
 }
 
+/** Dedicated crisp oblique glancing ricochet whine + surface scrape for shallow grazing hits! */
+export function synthImpactRicochet(sr: number, isMetal: boolean, variant: number): Float32Array {
+  const rng = makeRng((isMetal ? 0x71c0a0 : 0x71c0b0) + variant * 2713)
+  const len = Math.floor(sr * 0.36)
+  const out = new Float32Array(len)
+  const jit = 0.92 + rng() * 0.16
+  const svf = new SVF()
+  for (let i = 0; i < Math.floor(sr * 0.045); i++) {
+    const t = i / sr
+    const snap = friedlander(t, isMetal ? 0.0012 * jit : 0.0022 * jit, 2.2, 0.00005)
+    const scrape =
+      svf.process(crackle(rng, 2.0) * 1.65 + white(rng) * 0.4, (isMetal ? 5200 : 3200) * jit, 1.1, sr, 'bp') *
+      Math.exp(-t * 68)
+    out[i] += softClip(snap * 0.95 + scrape * 1.15, 1.4, 0.1)
+  }
+  addRealRicochet(
+    out,
+    sr,
+    0.004,
+    0.26 + rng() * 0.05,
+    (isMetal ? 4650 : 3450) * jit,
+    (isMetal ? 1180 : 880) * jit,
+    isMetal ? 0.56 : 0.44,
+    rng,
+  )
+  for (let i = 0; i < len; i++) out[i] = softClip(out[i], 1.25)
+  return finalizeMono(out, sr, 0.9, 16)
+}
+
 export function synthImpactSand(sr: number, variant: number): Float32Array {
   const rng = makeRng(0x5a9d00 + variant * 2411)
   const len = Math.floor(sr * 0.32)
