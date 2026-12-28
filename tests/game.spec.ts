@@ -583,3 +583,160 @@ test('HUD hardening pass 3: stacked hotbar resets cleanly from kit 0 & Dash bar 
   expect(rushCheck.ratio).toBeLessThan(0.5)
   expect(errors).toEqual([])
 })
+
+test('touchscreen taps activate HUD buttons reliably under active pointer lock without firing weapon or double-toggling', async ({
+  page,
+  context,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+
+  await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
+  await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
+
+  // Enter gameplay and confirm pointer lock is held on the viewport canvas
+  await page.mouse.click(683, 384)
+  await expect(page.locator('#prompt')).toBeHidden()
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+
+  const cdp = await context.newCDPSession(page)
+  const centerOf = async (selector: string) =>
+    page.locator(selector).evaluate((node) => {
+      const r = node.getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, bottom: r.bottom }
+    })
+  const touchTap = async (x: number, y: number, driftX = 0, driftY = 0, id = 1) => {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x, y, id }],
+    })
+    if (driftX !== 0 || driftY !== 0) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: x + driftX, y: y + driftY, id }],
+      })
+    }
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    })
+  }
+
+  // 1. Clean touchscreen tap on #combatToggle while pointer-locked toggles ONCE and never fires weapon
+  const combatPt = await centerOf('#combatToggle')
+  await touchTap(combatPt.x, combatPt.y, 0, 0, 1)
+  await expect(page.locator('#combatLabel')).toHaveText('ENGAGING')
+  await expect(page.locator('#ammo strong')).toHaveText('30')
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+
+  // 2. Tap with 20px finger drift (which previously triggered pointercancel and dropped click) still activates
+  await touchTap(combatPt.x, combatPt.y, 20, 6, 2)
+  await expect(page.locator('#combatLabel')).toHaveText('PASSIVE')
+  await expect(page.locator('#ammo strong')).toHaveText('30')
+
+  // 3. Touch started on button and dragged far off cancels cleanly without toggling
+  await touchTap(combatPt.x, combatPt.y, -220, 120, 3)
+  await page.waitForTimeout(60)
+  await expect(page.locator('#combatLabel')).toHaveText('PASSIVE')
+  await expect(page.locator('#ammo strong')).toHaveText('30')
+
+  // 4. Touch event whose target is retargeted to canvas under pointer lock still resolves button via real touch coords
+  await page.evaluate(({ x, y }) => {
+    const canvas = document.getElementById('viewport')!
+    const touch = new Touch({ identifier: 42, target: canvas, clientX: x, clientY: y })
+    canvas.dispatchEvent(
+      new TouchEvent('touchstart', {
+        touches: [touch],
+        targetTouches: [touch],
+        changedTouches: [touch],
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    canvas.dispatchEvent(
+      new TouchEvent('touchend', {
+        touches: [],
+        targetTouches: [],
+        changedTouches: [touch],
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  }, combatPt)
+  await expect(page.locator('#combatLabel')).toHaveText('ENGAGING')
+  await expect(page.locator('#ammo strong')).toHaveText('30')
+
+  // 5. If a browser drops pointer lock mid-tap on an in-game HUD button, it must NOT hijack into Esc #menu
+  await page.evaluate(({ x, y }) => {
+    const btn = document.getElementById('combatToggle')!
+    const touch = new Touch({ identifier: 43, target: btn, clientX: x, clientY: y })
+    btn.dispatchEvent(
+      new TouchEvent('touchstart', {
+        touches: [touch],
+        targetTouches: [touch],
+        changedTouches: [touch],
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    document.exitPointerLock()
+    btn.dispatchEvent(
+      new TouchEvent('touchend', {
+        touches: [],
+        targetTouches: [],
+        changedTouches: [touch],
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  }, combatPt)
+  await expect(page.locator('#menu')).toBeHidden()
+  await expect(page.locator('#combatLabel')).toHaveText('PASSIVE')
+  // Re-lock mouse cleanly
+  await page.mouse.click(683, 384)
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+
+  // 6. Pen/stylus PointerEvent-only tap (no TouchEvent) on #combatToggle while locked activates cleanly once
+  await page.evaluate(() => {
+    const btn = document.getElementById('combatToggle')!
+    btn.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 9,
+        pointerType: 'pen',
+        isPrimary: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    btn.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 9,
+        pointerType: 'pen',
+        isPrimary: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  })
+  await expect(page.locator('#combatLabel')).toHaveText('ENGAGING')
+
+  // 7. Tap #modeToggle (SECTORS) while pointer-locked opens Sector Select menu cleanly
+  const modePt = await centerOf('#modeToggle')
+  await touchTap(modePt.x, modePt.y, 0, 0, 4)
+  await expect(page.locator('#levelMenu')).toBeVisible()
+  await page.locator('#levelClose').click()
+  await expect(page.locator('#levelMenu')).toBeHidden()
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
+
+  // 8. Tap #pause (ESC MENU) even slightly below its compact 22px edge (within touch slop) opens #menu cleanly
+  const pausePt = await centerOf('#pause')
+  await touchTap(pausePt.x, pausePt.bottom + 5, 0, 0, 5)
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
+
+  expect(errors).toEqual([])
+})

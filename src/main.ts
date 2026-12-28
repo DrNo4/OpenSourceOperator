@@ -76,8 +76,100 @@ async function start() {
     elapsed = 0,
     wind = 0
 
+  const hudEl = el('hud')
   const promptEl = el('prompt')
   const promptTextEl = el('promptText')
+  const HUD_BUTTON_SELECTOR = '#hud button'
+  const TOUCH_START_PAD = 8
+  const TOUCH_END_PAD = 18
+  const TOUCH_MAX_DRIFT = 48
+  type ActiveHudTap = {
+    kind: 'touch' | 'pointer'
+    id: number
+    button: HTMLButtonElement
+    startX: number
+    startY: number
+    coordsValid: boolean
+  }
+  let activeHudTap: ActiveHudTap | null = null
+  let dispatchingTouchClick = false
+  let lastTouchActivatedBtn: HTMLButtonElement | null = null
+  let lastTouchActivatedAt = 0
+  let suppressCanvasMouseUntil = 0
+  let suppressUnlockPauseUntil = 0
+
+  const clearActiveHudTap = () => {
+    if (!activeHudTap) return
+    activeHudTap.button.classList.remove('touchActive')
+    activeHudTap = null
+  }
+  const setActiveHudTap = (tap: ActiveHudTap) => {
+    if (activeHudTap && activeHudTap.button !== tap.button) {
+      activeHudTap.button.classList.remove('touchActive')
+    }
+    activeHudTap = tap
+    tap.button.classList.add('touchActive')
+  }
+  const isHudButtonVisible = (btn: HTMLButtonElement) => {
+    if (hudEl.hidden || !btn.isConnected || btn.disabled) return false
+    const r = btn.getBoundingClientRect()
+    return r.width > 0 && r.height > 0
+  }
+  const pointInRect = (x: number, y: number, r: DOMRect, pad = 0) =>
+    x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad
+  const findHudButton = (
+    target: EventTarget | null,
+    x?: number,
+    y?: number,
+    pad = TOUCH_START_PAD,
+  ): HTMLButtonElement | null => {
+    if (hudEl.hidden) return null
+    const hasCoords = x !== undefined && y !== undefined && Number.isFinite(x) && Number.isFinite(y)
+    if (hasCoords) {
+      const hit = document.elementFromPoint(x, y)?.closest<HTMLButtonElement>(HUD_BUTTON_SELECTOR)
+      if (hit && isHudButtonVisible(hit)) return hit
+    }
+    if (target instanceof Element) {
+      const direct = target.closest<HTMLButtonElement>(HUD_BUTTON_SELECTOR)
+      if (direct && isHudButtonVisible(direct)) return direct
+    }
+    if (hasCoords && pad > 0) {
+      let best: HTMLButtonElement | null = null
+      let bestDistSq = Infinity
+      const buttons = hudEl.querySelectorAll<HTMLButtonElement>('button')
+      for (let i = 0; i < buttons.length; i++) {
+        const btn = buttons[i]
+        if (btn.disabled || !btn.isConnected) continue
+        const r = btn.getBoundingClientRect()
+        if (r.width <= 0 || r.height <= 0 || !pointInRect(x, y, r, pad)) continue
+        const dx = Math.max(r.left - x, 0, x - r.right)
+        const dy = Math.max(r.top - y, 0, y - r.bottom)
+        const distSq = dx * dx + dy * dy
+        if (distSq < bestDistSq) {
+          bestDistSq = distSq
+          best = btn
+        }
+      }
+      if (best) return best
+    }
+    return null
+  }
+  const activateHudButton = (button: HTMLButtonElement) => {
+    if (!isHudButtonVisible(button)) return
+    const now = performance.now()
+    lastTouchActivatedBtn = button
+    lastTouchActivatedAt = now
+    suppressCanvasMouseUntil = now + 450
+    const opensModal = button.id === 'pause' || button.id === 'modeToggle' || button.id === 'debriefSectors'
+    if (!opensModal) suppressUnlockPauseUntil = now + 180
+    dispatchingTouchClick = true
+    try {
+      button.click()
+    } finally {
+      dispatchingTouchClick = false
+    }
+    if (state === 'running') canvas.focus({ preventScroll: true })
+  }
   const setPrompt = (label: string, visible: boolean) => {
     if (promptTextEl.textContent !== label) promptTextEl.textContent = label
     promptEl.hidden = !visible
@@ -253,6 +345,7 @@ async function start() {
     }
   }
   const suspendForModal = (nextState: 'paused' | 'levels') => {
+    clearActiveHudTap()
     state = nextState
     locked = false
     lockAttemptId++
@@ -330,6 +423,12 @@ async function start() {
     }
     if (wasLocked && state === 'running') {
       lastUnlockAt = performance.now()
+      if (activeHudTap || lastUnlockAt < suppressUnlockPauseUntil) {
+        needsPointerLock = true
+        setPrompt('Click to lock mouse', true)
+        canvas.style.cursor = 'default'
+        return
+      }
       unlockedPauseAt = lastUnlockAt
       pause()
     }
@@ -353,8 +452,169 @@ async function start() {
     resize(true)
     if (state !== 'paused' && state !== 'levels') startLoop()
   })
+  window.addEventListener(
+    'touchstart',
+    (e) => {
+      if (hudEl.hidden || e.changedTouches.length === 0) return
+      let touch: Touch | undefined
+      let btn: HTMLButtonElement | null = null
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const candidate = e.changedTouches[i]
+        const hit = findHudButton(e.target, candidate.clientX, candidate.clientY, TOUCH_START_PAD)
+        if (hit) {
+          touch = candidate
+          btn = hit
+          break
+        }
+      }
+      if (!btn || !touch) {
+        if (activeHudTap?.kind === 'pointer') clearActiveHudTap()
+        return
+      }
+      const rect = btn.getBoundingClientRect()
+      const coordsValid = pointInRect(touch.clientX, touch.clientY, rect, TOUCH_START_PAD)
+      setActiveHudTap({
+        kind: 'touch',
+        id: touch.identifier,
+        button: btn,
+        startX: touch.clientX,
+        startY: touch.clientY,
+        coordsValid,
+      })
+      suppressCanvasMouseUntil = performance.now() + 600
+    },
+    { capture: true, passive: true },
+  )
+  window.addEventListener(
+    'touchend',
+    (e) => {
+      if (activeHudTap?.kind !== 'touch') return
+      let touch: Touch | undefined
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === activeHudTap.id) {
+          touch = e.changedTouches[i]
+          break
+        }
+      }
+      if (!touch) return
+      const tap = activeHudTap
+      clearActiveHudTap()
+      if (e.cancelable) e.preventDefault()
+      e.stopPropagation()
+      suppressCanvasMouseUntil = performance.now() + 450
+      if (!isHudButtonVisible(tap.button)) return
+      const rect = tap.button.getBoundingClientRect()
+      const drift = Math.hypot(touch.clientX - tap.startX, touch.clientY - tap.startY)
+      const directTarget =
+        e.target instanceof Element ? e.target.closest<HTMLButtonElement>(HUD_BUTTON_SELECTOR) : null
+      const stillOnButton = tap.coordsValid
+        ? pointInRect(touch.clientX, touch.clientY, rect, TOUCH_END_PAD) &&
+          drift <= Math.max(TOUCH_MAX_DRIFT, Math.max(rect.width, rect.height) + TOUCH_END_PAD)
+        : directTarget === tap.button && drift <= TOUCH_MAX_DRIFT
+      if (stillOnButton) {
+        activateHudButton(tap.button)
+      } else if (state === 'running' && !locked && !captureUnsupported && !document.pointerLockElement) {
+        needsPointerLock = true
+        setPrompt('Click to lock mouse', true)
+        canvas.style.cursor = 'default'
+      }
+    },
+    { capture: true, passive: false },
+  )
+  window.addEventListener(
+    'touchcancel',
+    (e) => {
+      if (activeHudTap?.kind !== 'touch') return
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === activeHudTap.id) {
+          clearActiveHudTap()
+          break
+        }
+      }
+    },
+    true,
+  )
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (hudEl.hidden || !e.isPrimary || activeHudTap?.kind === 'touch') return
+      if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return
+      // Under active pointer lock, Chromium overwrites PointerEvent.clientX/Y with the locked cursor position,
+      // so only use coordinates when unlocked; touchstart immediately follows with true screen coordinates for touch.
+      const coordsValid = !document.pointerLockElement
+      const btn = coordsValid
+        ? findHudButton(e.target, e.clientX, e.clientY, TOUCH_START_PAD)
+        : findHudButton(e.target)
+      if (!btn) return
+      setActiveHudTap({
+        kind: 'pointer',
+        id: e.pointerId,
+        button: btn,
+        startX: e.clientX,
+        startY: e.clientY,
+        coordsValid,
+      })
+      suppressCanvasMouseUntil = performance.now() + 600
+    },
+    true,
+  )
+  window.addEventListener(
+    'pointerup',
+    (e) => {
+      if (activeHudTap?.kind !== 'pointer' || e.pointerId !== activeHudTap.id) return
+      const tap = activeHudTap
+      clearActiveHudTap()
+      suppressCanvasMouseUntil = performance.now() + 450
+      if (!isHudButtonVisible(tap.button)) return
+      const rect = tap.button.getBoundingClientRect()
+      const directTarget =
+        e.target instanceof Element ? e.target.closest<HTMLButtonElement>(HUD_BUTTON_SELECTOR) : null
+      const stillOnButton = tap.coordsValid
+        ? pointInRect(e.clientX, e.clientY, rect, TOUCH_END_PAD)
+        : directTarget === tap.button
+      if (stillOnButton) {
+        activateHudButton(tap.button)
+      } else if (state === 'running' && !locked && !captureUnsupported && !document.pointerLockElement) {
+        needsPointerLock = true
+        setPrompt('Click to lock mouse', true)
+        canvas.style.cursor = 'default'
+      }
+    },
+    true,
+  )
+  window.addEventListener(
+    'pointercancel',
+    (e) => {
+      if (activeHudTap?.kind === 'pointer' && e.pointerId === activeHudTap.id) {
+        clearActiveHudTap()
+      }
+    },
+    true,
+  )
+  window.addEventListener(
+    'click',
+    (e) => {
+      if (dispatchingTouchClick) return
+      if (lastTouchActivatedBtn && performance.now() - lastTouchActivatedAt < 500) {
+        const hitBtn =
+          e.target instanceof Element ? e.target.closest<HTMLButtonElement>(HUD_BUTTON_SELECTOR) : null
+        if (hitBtn === lastTouchActivatedBtn || e.target === canvas) {
+          lastTouchActivatedBtn = null
+          e.preventDefault()
+          e.stopImmediatePropagation()
+        }
+      }
+    },
+    true,
+  )
   canvas.oncontextmenu = (e) => e.preventDefault()
   canvas.onmousedown = (e) => {
+    const now = performance.now()
+    if (activeHudTap || now < suppressCanvasMouseUntil) {
+      const fromTouch = (e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } })
+        .sourceCapabilities?.firesTouchEvents
+      if (activeHudTap || fromTouch || now - lastTouchActivatedAt < 350) return
+    }
     if (state === 'ready') {
       play('canvas')
       return

@@ -384,6 +384,9 @@ export class Hud {
     }
     this.combatToggleEl.onclick = () => {
       g.toggleHostile()
+      this.lastHostile = g.settings.hostile
+      this.combatToggleEl.className = g.settings.hostile ? 'live' : 'passive'
+      this.combatLabelEl.textContent = g.settings.hostile ? 'ENGAGING' : 'PASSIVE'
       this.combatToggleEl.blur()
     }
     this.modeToggleEl.onclick = () => {
@@ -402,10 +405,12 @@ export class Hud {
     el('debriefReplay').onclick = () => {
       g.reset()
       this.prepare()
+      this.updateMissionHud()
       el('debriefReplay').blur()
     }
     el('debriefRoam').onclick = () => {
       g.dismissMissionDebrief()
+      this.updateMissionHud()
       el('debriefRoam').blur()
     }
     el('debriefSectors').onclick = () => {
@@ -415,6 +420,7 @@ export class Hud {
     el('debriefSandbox').onclick = () => {
       g.setMode('sandbox')
       this.prepare()
+      this.updateMissionHud()
       el('debriefSandbox').blur()
     }
     this.buildLevelMenuCards()

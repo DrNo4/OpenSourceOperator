@@ -69,6 +69,9 @@ canvas,
   width: 100%;
   height: 100%;
 }
+canvas {
+  touch-action: none;
+}
 #damage {
   pointer-events: none;
   opacity: 0;
@@ -106,9 +109,14 @@ button {
   background: none;
   border: 0;
   padding: 0;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 button:hover {
   color: var(--orange);
+}
+#hud button {
+  touch-action: none;
 }
 #hud {
   pointer-events: none;
@@ -183,6 +191,12 @@ label,
   font-weight: 700;
   font-size: 0.9rem;
   letter-spacing: 0.05rem;
+  z-index: 6;
+}
+#stats button:active,
+#stats button.touchActive {
+  color: var(--orange);
+  transform: scale(0.96);
 }
 #stats svg {
   width: 1.05rem;
@@ -484,6 +498,7 @@ label,
   left: 50%;
   transform: translateX(-50%);
   pointer-events: auto;
+  touch-action: none;
   z-index: 6;
 }
 .debriefCard {
@@ -580,9 +595,15 @@ label,
   background: none;
   border-color: #0006;
 }
-.debriefActions button:hover {
+.debriefActions button:hover,
+.debriefActions button:active,
+.debriefActions button.touchActive {
   background: #ffffff;
   color: var(--ink);
+}
+.debriefActions button:active,
+.debriefActions button.touchActive {
+  transform: scale(0.97);
 }
 #combatToggle {
   padding: 0.14rem 0.56rem 0.14rem 0.24rem;
@@ -1353,6 +1374,8 @@ kbd {
   border-top: 3px solid var(--card-accent, var(--orange));
   border-radius: 0.28rem;
   text-align: left;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transition:
     transform 0.14s ease,
     border-color 0.14s ease,
