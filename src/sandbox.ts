@@ -34,7 +34,14 @@ import {
   type RocketVisual,
   type SurfaceType,
 } from './effects'
-import { GoreSystem, type SprayStyle } from './gore'
+import {
+  GoreSystem,
+  type BloodSurfaceInfo,
+  type DecalOverlayQuad,
+  type DecalRayHit,
+  type DecalReceiver,
+  type SprayStyle,
+} from './gore'
 import {
   OBJECT_IMPACT_CONFIG,
   resolveBodyWound,
@@ -107,6 +114,7 @@ import {
   snapWoundAndComputeExit,
   stanceDrop,
   type AnatomyState,
+  type DeathPoolMode,
   type HitSubPart,
   type HitZone,
   type LimbZone,
@@ -183,6 +191,237 @@ export const defaults = {
   hints: true,
   tint: '#ff7824',
   quality: 1,
+}
+
+type WeaponBloodProfile = {
+  corpsePoolMode: DeathPoolMode
+  nonVitalWallRange: number
+  lethalWallRange: number
+  nonVitalWallScale: number
+  lethalWallScale: number
+  nonVitalFloorScale: number
+  corpsePoolScale: number
+  cranialPoolScale: number
+  bleedPerHit: number
+  lethalBleed: number
+  groundMicros: number
+  wideCone?: boolean
+  postMortemPoolScale: number
+}
+
+const WEAPON_BLOOD_PROFILES: Record<WeaponImpactKind, WeaponBloodProfile> = {
+  p42: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 3.4,
+    lethalWallRange: 4.5,
+    nonVitalWallScale: 0.38,
+    lethalWallScale: 0.58,
+    nonVitalFloorScale: 0,
+    corpsePoolScale: 1.05,
+    cranialPoolScale: 0.85,
+    bleedPerHit: 0.16,
+    lethalBleed: 0.45,
+    groundMicros: 3,
+    postMortemPoolScale: 0.42,
+  },
+  vx07: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 4.8,
+    lethalWallRange: 6.4,
+    nonVitalWallScale: 0.7,
+    lethalWallScale: 1.12,
+    nonVitalFloorScale: 0.54,
+    corpsePoolScale: 1.72,
+    cranialPoolScale: 1.32,
+    bleedPerHit: 0.36,
+    lethalBleed: 0.95,
+    groundMicros: 6,
+    postMortemPoolScale: 0.68,
+  },
+  enemy_rifle: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 4.6,
+    lethalWallRange: 6.0,
+    nonVitalWallScale: 0.66,
+    lethalWallScale: 1.04,
+    nonVitalFloorScale: 0.5,
+    corpsePoolScale: 1.65,
+    cranialPoolScale: 1.25,
+    bleedPerHit: 0.34,
+    lethalBleed: 0.9,
+    groundMicros: 5,
+    postMortemPoolScale: 0.64,
+  },
+  enemy_marksman: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 5.8,
+    lethalWallRange: 7.4,
+    nonVitalWallScale: 0.86,
+    lethalWallScale: 1.28,
+    nonVitalFloorScale: 0.66,
+    corpsePoolScale: 1.88,
+    cranialPoolScale: 1.48,
+    bleedPerHit: 0.46,
+    lethalBleed: 1.1,
+    groundMicros: 7,
+    postMortemPoolScale: 0.78,
+  },
+  sg12: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 5.4,
+    lethalWallRange: 6.8,
+    nonVitalWallScale: 0.98,
+    lethalWallScale: 1.54,
+    nonVitalFloorScale: 0.8,
+    corpsePoolScale: 2.12,
+    cranialPoolScale: 1.68,
+    bleedPerHit: 0.6,
+    lethalBleed: 1.4,
+    groundMicros: 10,
+    wideCone: true,
+    postMortemPoolScale: 0.95,
+  },
+  k50: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 7.2,
+    lethalWallRange: 8.8,
+    nonVitalWallScale: 1.22,
+    lethalWallScale: 1.78,
+    nonVitalFloorScale: 0.94,
+    corpsePoolScale: 2.38,
+    cranialPoolScale: 1.85,
+    bleedPerHit: 0.82,
+    lethalBleed: 1.7,
+    groundMicros: 11,
+    postMortemPoolScale: 1.15,
+  },
+  m90: {
+    corpsePoolMode: 'railgun',
+    nonVitalWallRange: 7.6,
+    lethalWallRange: 9.6,
+    nonVitalWallScale: 1.14,
+    lethalWallScale: 1.68,
+    nonVitalFloorScale: 0.84,
+    corpsePoolScale: 2.02,
+    cranialPoolScale: 1.65,
+    bleedPerHit: 0.68,
+    lethalBleed: 1.4,
+    groundMicros: 9,
+    postMortemPoolScale: 1.05,
+  },
+  katana: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 4.5,
+    lethalWallRange: 5.4,
+    nonVitalWallScale: 0.96,
+    lethalWallScale: 1.45,
+    nonVitalFloorScale: 0.74,
+    corpsePoolScale: 2.04,
+    cranialPoolScale: 1.62,
+    bleedPerHit: 0.64,
+    lethalBleed: 1.48,
+    groundMicros: 8,
+    postMortemPoolScale: 0.92,
+  },
+  blade: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 4.5,
+    lethalWallRange: 5.4,
+    nonVitalWallScale: 0.96,
+    lethalWallScale: 1.45,
+    nonVitalFloorScale: 0.74,
+    corpsePoolScale: 2.04,
+    cranialPoolScale: 1.62,
+    bleedPerHit: 0.64,
+    lethalBleed: 1.48,
+    groundMicros: 8,
+    postMortemPoolScale: 0.92,
+  },
+  grenade: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 5.8,
+    lethalWallRange: 7.2,
+    nonVitalWallScale: 0.98,
+    lethalWallScale: 1.48,
+    nonVitalFloorScale: 0.84,
+    corpsePoolScale: 2.15,
+    cranialPoolScale: 1.65,
+    bleedPerHit: 0.7,
+    lethalBleed: 1.5,
+    groundMicros: 9,
+    wideCone: true,
+    postMortemPoolScale: 0.98,
+  },
+  x4: {
+    corpsePoolMode: 'thermal',
+    nonVitalWallRange: 0,
+    lethalWallRange: 3.6,
+    nonVitalWallScale: 0,
+    lethalWallScale: 0.7,
+    nonVitalFloorScale: 0,
+    corpsePoolScale: 0.95,
+    cranialPoolScale: 0.65,
+    bleedPerHit: 0,
+    lethalBleed: 0,
+    groundMicros: 0,
+    postMortemPoolScale: 0.55,
+  },
+  saber: {
+    corpsePoolMode: 'thermal',
+    nonVitalWallRange: 0,
+    lethalWallRange: 3.8,
+    nonVitalWallScale: 0,
+    lethalWallScale: 0.74,
+    nonVitalFloorScale: 0,
+    corpsePoolScale: 0.95,
+    cranialPoolScale: 0.65,
+    bleedPerHit: 0,
+    lethalBleed: 0,
+    groundMicros: 0,
+    postMortemPoolScale: 0.55,
+  },
+  arc: {
+    corpsePoolMode: 'electric',
+    nonVitalWallRange: 0,
+    lethalWallRange: 3.8,
+    nonVitalWallScale: 0,
+    lethalWallScale: 0.74,
+    nonVitalFloorScale: 0,
+    corpsePoolScale: 0.92,
+    cranialPoolScale: 0.6,
+    bleedPerHit: 0,
+    lethalBleed: 0,
+    groundMicros: 0,
+    postMortemPoolScale: 0.52,
+  },
+  breacher: {
+    corpsePoolMode: 'blunt',
+    nonVitalWallRange: 0,
+    lethalWallRange: 0,
+    nonVitalWallScale: 0,
+    lethalWallScale: 0,
+    nonVitalFloorScale: 0,
+    corpsePoolScale: 0,
+    cranialPoolScale: 0.44,
+    bleedPerHit: 0.04,
+    lethalBleed: 0.08,
+    groundMicros: 0,
+    postMortemPoolScale: 0,
+  },
+  blunt_prop: {
+    corpsePoolMode: 'blunt',
+    nonVitalWallRange: 0,
+    lethalWallRange: 0,
+    nonVitalWallScale: 0,
+    lethalWallScale: 0,
+    nonVitalFloorScale: 0,
+    corpsePoolScale: 0,
+    cranialPoolScale: 0.42,
+    bleedPerHit: 0.04,
+    lethalBleed: 0.08,
+    groundMicros: 0,
+    postMortemPoolScale: 0,
+  },
 }
 
 export const step = 1 / 60
@@ -577,6 +816,10 @@ export class Sandbox {
   private _flankCand = new V()
   private _tickPlayerPos = new V()
   private _moveDest = new V()
+  private _lastPoolPersistence = -1
+  private staticDecalMeshes: { mesh: T.Mesh; box: T.Box3 }[] = []
+  private staticOverlayQuads: DecalOverlayQuad[] = []
+  private decalRaycaster = new T.Raycaster()
   private readonly skipSeeThroughGlassHandle = (h: number) => !this.destructibles.isSeeThroughGlassHandle(h)
 
   constructor(
@@ -588,6 +831,17 @@ export class Sandbox {
   ) {
     this.fx = new Effects(scene)
     this.gore = new GoreSystem(scene)
+    this.gore.setEnvironmentProbe({
+      findFloor: (x, y, z, maxDist = 4.5) => this.probeStaticFloor(x, y, z, maxDist),
+      rayStatic: (origin, dir, maxDist) => this.probeStaticRay(origin, dir, maxDist),
+      surfaceAt: (pos, normal) => this.surfaceAt(pos, normal),
+      rayVisual: (origin, dir, maxDist, includeDynamic = true) =>
+        this.probeVisualRay(origin, dir, maxDist, includeDynamic),
+      collectDecalReceivers: (worldBox, includeDynamic = true) =>
+        this.collectDecalReceivers(worldBox, includeDynamic),
+    })
+    this.gore.setPoolPersistence(this.settings.corpseDuration)
+    this._lastPoolPersistence = this.settings.corpseDuration
     this.airstrike = new AirstrikeController(scene)
     this.propModels = [propModel(false), propModel(true)]
     this.controller.enableAutostep(0.285, 0.17, false)
@@ -677,6 +931,7 @@ export class Sandbox {
     this.animateRange = built.animate
     this.nearbyTerminal = null
     this.onSectorChange?.(next)
+    this.rebuildDecalIndex()
     this.rebuildProps()
     if (isMissionSector(next) && built.botSpawns) {
       built.botSpawns.forEach((sp, i) =>
@@ -1211,6 +1466,7 @@ export class Sandbox {
         0
     this.airstrike.clear()
     this.sector.restoreBase?.()
+    this.rebuildDecalIndex()
     this.destructibles.reset()
     this.nav.resetDynamicState()
     this.sector.setAlarmVisual?.(false)
@@ -1453,6 +1709,402 @@ export class Sandbox {
     // Player and bots are the only kinematic bodies; exclude ragdoll bones so anatomical OBBs handle corpse hits.
     if (!this.prepareRay(pos, dir, len)) return null
     return this.castRayNormalFast(len, true, R.QueryFilterFlags.EXCLUDE_KINEMATIC, QUERY_NO_RAGDOLL)
+  }
+
+  private rayStaticWorld(pos: Vec, dir: Vec, len: number) {
+    if (!this.prepareRay(pos, dir, len)) return null
+    return this.castRayNormalFast(
+      len,
+      true,
+      R.QueryFilterFlags.EXCLUDE_KINEMATIC | R.QueryFilterFlags.EXCLUDE_DYNAMIC,
+      QUERY_NO_RAGDOLL,
+    )
+  }
+
+  private isObjectVisible(obj: T.Object3D): boolean {
+    let cur: T.Object3D | null = obj
+    while (cur) {
+      if (!cur.visible) return false
+      cur = cur.parent
+    }
+    return true
+  }
+
+  private extractOverlayQuadsFromMesh(mesh: T.Mesh, out: DecalOverlayQuad[]) {
+    const geo = mesh.geometry
+    const pos = geo.attributes.position
+    if (!pos || pos.count < 3) return
+    const index = geo.index
+    const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3)
+    const matW = mesh.matrixWorld
+    const flip = matW.determinant() < 0
+    const a = new V(),
+      b = new V(),
+      c = new V(),
+      e1 = new V(),
+      e2 = new V(),
+      n = new V()
+    for (let t = 0; t < triCount; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3
+      const i1 = index ? index.getX(t * 3 + (flip ? 2 : 1)) : t * 3 + (flip ? 2 : 1)
+      const i2 = index ? index.getX(t * 3 + (flip ? 1 : 2)) : t * 3 + (flip ? 1 : 2)
+      a.fromBufferAttribute(pos, i0).applyMatrix4(matW)
+      b.fromBufferAttribute(pos, i1).applyMatrix4(matW)
+      c.fromBufferAttribute(pos, i2).applyMatrix4(matW)
+      e1.subVectors(b, a)
+      e2.subVectors(c, a)
+      n.crossVectors(e1, e2)
+      const len = n.length()
+      if (len < 1e-6) continue
+      n.divideScalar(len)
+      out.push({
+        minX: Math.min(a.x, b.x, c.x),
+        maxX: Math.max(a.x, b.x, c.x),
+        minY: Math.min(a.y, b.y, c.y),
+        maxY: Math.max(a.y, b.y, c.y),
+        minZ: Math.min(a.z, b.z, c.z),
+        maxZ: Math.max(a.z, b.z, c.z),
+        nx: n.x,
+        ny: n.y,
+        nz: n.z,
+        planeD: a.dot(n),
+      })
+    }
+  }
+
+  private rebuildDecalIndex() {
+    this.staticDecalMeshes = []
+    this.staticOverlayQuads = []
+    if (this.destructibles?.root) this.destructibles.root.updateMatrixWorld(true)
+    if (!this.sector?.root) return
+    this.sector.root.updateMatrixWorld(true)
+    this.sector.root.traverse((o) => {
+      if (!(o instanceof T.Mesh) || o instanceof T.InstancedMesh) return
+      if (!this.isObjectVisible(o)) return
+      const geo = o.geometry
+      if (!geo?.attributes?.position || geo.attributes.position.count < 3) return
+      const mat = Array.isArray(o.material) ? o.material[0] : o.material
+      if (!mat || mat.transparent || mat instanceof T.MeshBasicMaterial || mat.side === T.DoubleSide) return
+      const alphaTest = (mat as T.MeshStandardMaterial).alphaTest ?? 0
+      if (!o.castShadow || alphaTest > 0) {
+        this.extractOverlayQuadsFromMesh(o, this.staticOverlayQuads)
+        return
+      }
+      if (!geo.boundingBox) geo.computeBoundingBox()
+      if (!geo.boundingBox) return
+      const box = geo.boundingBox.clone().applyMatrix4(o.matrixWorld)
+      this.staticDecalMeshes.push({ mesh: o, box })
+    })
+  }
+
+  private probeVisualRay(origin: Vec, dir: Vec, maxDist: number, includeDynamic = true): DecalRayHit | null {
+    const rayDir = dir.clone()
+    const dLen = rayDir.length()
+    if (dLen < 1e-6) return null
+    rayDir.divideScalar(dLen)
+
+    const rc = this.decalRaycaster
+    rc.ray.origin.copy(origin)
+    rc.ray.direction.copy(rayDir)
+    rc.near = 0.001
+    rc.far = maxDist
+
+    let bestDist = maxDist + 1
+    let bestPt: Vec | null = null
+    let bestNormal: Vec | null = null
+    let bestSurf: SurfaceType = 'concrete'
+    let bestParent: T.Object3D | undefined
+    let bestIsStatic = false
+
+    const hitNorm = new V()
+
+    // 1. Cached static sector architecture (shipping container doors/locking rods/corrugations, pilasters, baseboards, walls!)
+    const staticCands: T.Mesh[] = []
+    for (let i = 0; i < this.staticDecalMeshes.length; i++) {
+      const entry = this.staticDecalMeshes[i]
+      if (!this.isObjectVisible(entry.mesh)) continue
+      if (rc.ray.intersectsBox(entry.box)) staticCands.push(entry.mesh)
+    }
+    if (staticCands.length > 0) {
+      const hits = rc.intersectObjects(staticCands, false)
+      for (let i = 0; i < hits.length; i++) {
+        const h = hits[i]
+        if (h.distance >= bestDist || !h.face) continue
+        hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
+        if (hitNorm.dot(rayDir) >= -0.02) continue
+        bestDist = h.distance
+        bestPt = h.point.clone()
+        bestNormal = hitNorm.clone()
+        bestSurf = this.surfaceAt(bestPt, bestNormal)
+        bestParent = undefined
+        bestIsStatic = true
+        break
+      }
+    }
+
+    // 2. Destructible Jersey barriers & intact/cracked observation glass panes
+    if (this.destructibles) {
+      const closestPt = new V()
+      for (let i = 0; i < this.destructibles.barriers.length; i++) {
+        const seg = this.destructibles.barriers[i]
+        const stageGrp = seg.stages[seg.stage]
+        if (!stageGrp || !stageGrp.visible) continue
+        rc.ray.closestPointToPoint(seg.worldCenter, closestPt)
+        if (closestPt.distanceToSquared(seg.worldCenter) > 1.75 * 1.75) continue
+        stageGrp.updateMatrixWorld(true)
+        const bMeshes: T.Mesh[] = []
+        stageGrp.traverse((o) => {
+          if (o instanceof T.Mesh && o.visible && o.castShadow) bMeshes.push(o)
+        })
+        if (bMeshes.length === 0) continue
+        const hits = rc.intersectObjects(bMeshes, false)
+        for (let k = 0; k < hits.length; k++) {
+          const h = hits[k]
+          if (h.distance >= bestDist || !h.face) continue
+          hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
+          if (hitNorm.dot(rayDir) >= -0.02) continue
+          bestDist = h.distance
+          bestPt = h.point.clone()
+          bestNormal = hitNorm.clone()
+          bestSurf = 'concrete'
+          bestParent = stageGrp
+          bestIsStatic = false
+          break
+        }
+      }
+      for (let i = 0; i < this.destructibles.glassPanes.length; i++) {
+        const pane = this.destructibles.glassPanes[i]
+        if (pane.stage >= 2) continue
+        const grp = pane.stage === 0 ? pane.intact : pane.cracked
+        if (!grp.visible) continue
+        const r = Math.max(pane.width, pane.height) * 0.78 + 0.35
+        rc.ray.closestPointToPoint(pane.worldCenter, closestPt)
+        if (closestPt.distanceToSquared(pane.worldCenter) > r * r) continue
+        grp.updateMatrixWorld(true)
+        const hits = rc.intersectObject(grp, true)
+        for (let k = 0; k < hits.length; k++) {
+          const h = hits[k]
+          if (h.distance >= bestDist || !h.face) continue
+          hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
+          if (hitNorm.dot(rayDir) >= -0.02) continue
+          bestDist = h.distance
+          bestPt = h.point.clone()
+          bestNormal = hitNorm.clone()
+          bestSurf = 'metal'
+          bestParent = grp
+          bestIsStatic = false
+          break
+        }
+      }
+    }
+
+    // 3. Dynamic supply crates & pressurized fuel barrels!
+    if (includeDynamic && this.props.length > 0) {
+      const closestPt = new V()
+      const pPos = new V()
+      const pQuat = new T.Quaternion()
+      const invQuat = new T.Quaternion()
+      for (let i = 0; i < this.props.length; i++) {
+        const p = this.props[i]
+        if (p.destroyed) continue
+        const tr = p.body.translation()
+        pPos.set(tr.x, tr.y, tr.z)
+        rc.ray.closestPointToPoint(pPos, closestPt)
+        if (closestPt.distanceToSquared(pPos) > 1.3 * 1.3) continue
+        const rot = p.body.rotation()
+        pQuat.set(rot.x, rot.y, rot.z, rot.w)
+        p.model.position.copy(pPos)
+        p.model.quaternion.copy(pQuat)
+        p.model.updateMatrixWorld(true)
+        const stageObj = p.model.children[p.stage]
+        if (!stageObj || !stageObj.visible) continue
+        const hits = rc.intersectObject(stageObj, true)
+        for (let k = 0; k < hits.length; k++) {
+          const h = hits[k]
+          if (h.distance >= bestDist || !h.face) continue
+          hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
+          if (hitNorm.dot(rayDir) >= -0.02) continue
+          // Snap supply crate bevel/slat hits to dominant cube face normal so decals project squarely across ribs & corner posts!
+          invQuat.copy(pQuat).invert()
+          const localN = hitNorm.clone().applyQuaternion(invQuat)
+          if (!p.isBarrel) {
+            const ax = Math.abs(localN.x),
+              ay = Math.abs(localN.y),
+              az = Math.abs(localN.z)
+            if (ax >= ay && ax >= az) localN.set(Math.sign(localN.x) || 1, 0, 0)
+            else if (ay >= ax && ay >= az) localN.set(0, Math.sign(localN.y) || 1, 0)
+            else localN.set(0, 0, Math.sign(localN.z) || 1)
+            hitNorm.copy(localN).applyQuaternion(pQuat).normalize()
+          } else if (Math.abs(localN.y) < 0.7) {
+            // Smooth radial normal for cylindrical fuel drums
+            const localPt = h.point.clone().sub(pPos).applyQuaternion(invQuat)
+            const rad = Math.hypot(localPt.x, localPt.z)
+            if (rad > 1e-4) {
+              localN.set(localPt.x / rad, 0, localPt.z / rad)
+              hitNorm.copy(localN).applyQuaternion(pQuat).normalize()
+            }
+          }
+          bestDist = h.distance
+          bestPt = h.point.clone()
+          bestNormal = hitNorm.clone()
+          bestSurf = 'metal'
+          bestParent = p.model
+          bestIsStatic = false
+          break
+        }
+      }
+    }
+
+    if (bestPt && bestNormal) {
+      let overlayLift = 0
+      // Stabilize curved trim/locking-rod/corrugation-bevel hits against macro Rapier wall normal while keeping the visual outer hit point!
+      if (bestIsStatic) {
+        const rapHit = this.rayStaticWorld(origin, rayDir, Math.min(maxDist, bestDist + 0.34))
+        if (rapHit) {
+          const rapNorm = vec(rapHit.normal)
+          if (
+            Math.abs(rapHit.timeOfImpact - bestDist) <= 0.28 &&
+            Math.abs(rapNorm.y) < 0.7 &&
+            rapNorm.dot(bestNormal) > 0.35
+          ) {
+            bestNormal.copy(rapNorm)
+          }
+        }
+        // Check if a static stencil/label/stripe overlay sits right in front of this static hit (for micro-spatter clearance)
+        const pad = 0.03
+        for (let oi = 0; oi < this.staticOverlayQuads.length; oi++) {
+          const ov = this.staticOverlayQuads[oi]
+          if (
+            bestPt.x < ov.minX - pad ||
+            bestPt.x > ov.maxX + pad ||
+            bestPt.y < ov.minY - pad ||
+            bestPt.y > ov.maxY + pad ||
+            bestPt.z < ov.minZ - pad ||
+            bestPt.z > ov.maxZ + pad
+          ) {
+            continue
+          }
+          if (bestNormal.x * ov.nx + bestNormal.y * ov.ny + bestNormal.z * ov.nz < 0.9) continue
+          const gap = ov.planeD - (bestPt.x * ov.nx + bestPt.y * ov.ny + bestPt.z * ov.nz)
+          if (gap > -0.002 && gap <= 0.03 && gap > overlayLift) overlayLift = gap
+        }
+      }
+      return {
+        point: bestPt,
+        normal: bestNormal,
+        surface: bestSurf,
+        dynamicParent: bestParent,
+        isVisual: true,
+        overlayLift,
+      }
+    }
+
+    // Fallback to Rapier static collider (e.g., desert ground plane outside sector.root or blast crater heightfield)
+    const fallback = this.probeStaticRay(origin, rayDir, maxDist)
+    return fallback ? { ...fallback, isVisual: false } : null
+  }
+
+  private collectDecalReceivers(worldBox: T.Box3, includeDynamic = true): DecalReceiver[] {
+    const out: DecalReceiver[] = []
+
+    // 1. Static sector architecture meshes overlapping the decal box
+    const staticMeshes: T.Mesh[] = []
+    for (let i = 0; i < this.staticDecalMeshes.length; i++) {
+      const entry = this.staticDecalMeshes[i]
+      if (!this.isObjectVisible(entry.mesh)) continue
+      if (entry.box.intersectsBox(worldBox)) staticMeshes.push(entry.mesh)
+    }
+    if (staticMeshes.length > 0) {
+      out.push({ meshes: staticMeshes, overlays: this.staticOverlayQuads })
+    }
+
+    // 2. Destructible Jersey barriers & intact glass panes overlapping the decal box
+    if (this.destructibles) {
+      const exp = new T.Box3()
+      for (let i = 0; i < this.destructibles.barriers.length; i++) {
+        const seg = this.destructibles.barriers[i]
+        const stageGrp = seg.stages[seg.stage]
+        if (!stageGrp || !stageGrp.visible) continue
+        exp.copy(worldBox).expandByScalar(1.45)
+        if (!exp.containsPoint(seg.worldCenter)) continue
+        stageGrp.updateMatrixWorld(true)
+        const meshes: T.Mesh[] = []
+        const overlays: DecalOverlayQuad[] = []
+        stageGrp.traverse((o) => {
+          if (!(o instanceof T.Mesh) || !o.visible) return
+          const mat = Array.isArray(o.material) ? o.material[0] : o.material
+          if (!mat || mat.transparent) return
+          if (!o.castShadow) this.extractOverlayQuadsFromMesh(o, overlays)
+          else meshes.push(o)
+        })
+        if (meshes.length > 0) {
+          out.push({ meshes, overlays, parent: stageGrp, surface: 'concrete' })
+        }
+      }
+      for (let i = 0; i < this.destructibles.glassPanes.length; i++) {
+        const pane = this.destructibles.glassPanes[i]
+        if (pane.stage >= 2) continue
+        const grp = pane.stage === 0 ? pane.intact : pane.cracked
+        if (!grp.visible) continue
+        exp.copy(worldBox).expandByScalar(Math.max(pane.width, pane.height) * 0.7 + 0.35)
+        if (!exp.containsPoint(pane.worldCenter)) continue
+        grp.updateMatrixWorld(true)
+        const meshes: T.Mesh[] = []
+        grp.traverse((o) => {
+          if (o instanceof T.Mesh && o.visible) meshes.push(o)
+        })
+        if (meshes.length > 0) {
+          out.push({ meshes, parent: grp, surface: 'metal' })
+        }
+      }
+    }
+
+    // 3. Dynamic supply crates & pressurized fuel barrels overlapping the decal box (multi-crate stacks share seamless splatters!)
+    if (includeDynamic && this.props.length > 0) {
+      const exp = new T.Box3().copy(worldBox).expandByScalar(0.95)
+      const pPos = new V()
+      for (let i = 0; i < this.props.length; i++) {
+        const p = this.props[i]
+        if (p.destroyed) continue
+        const tr = p.body.translation()
+        pPos.set(tr.x, tr.y, tr.z)
+        if (!exp.containsPoint(pPos)) continue
+        const rot = p.body.rotation()
+        p.model.position.copy(pPos)
+        p.model.quaternion.set(rot.x, rot.y, rot.z, rot.w)
+        p.model.updateMatrixWorld(true)
+        const stageObj = p.model.children[p.stage]
+        if (!stageObj || !stageObj.visible) continue
+        const meshes: T.Mesh[] = []
+        stageObj.traverse((o) => {
+          if (o instanceof T.Mesh && o.visible) meshes.push(o)
+        })
+        if (meshes.length > 0) {
+          out.push({ meshes, parent: p.model, surface: 'metal' })
+        }
+      }
+    }
+
+    return out
+  }
+
+  private probeStaticRay(origin: Vec, dir: Vec, maxDist: number): BloodSurfaceInfo | null {
+    const hit = this.rayStaticWorld(origin, dir, maxDist)
+    if (!hit) return null
+    const lenSq = dir.lengthSq()
+    const scale = lenSq > 1e-12 ? hit.timeOfImpact / Math.sqrt(lenSq) : hit.timeOfImpact
+    const pt = origin.clone().addScaledVector(dir, scale)
+    const n = vec(hit.normal)
+    return { point: pt, normal: n, surface: this.surfaceAt(pt, n) }
+  }
+
+  private probeStaticFloor(x: number, y: number, z: number, maxDist = 4.5): BloodSurfaceInfo | null {
+    this._poolProbe.set(x, y, z)
+    const hit = this.rayStaticWorld(this._poolProbe, this._downVec, maxDist)
+    if (!hit || hit.normal.y < 0.35) return null
+    const pt = new V(x, y - hit.timeOfImpact, z)
+    const n = vec(hit.normal)
+    return { point: pt, normal: n, surface: this.surfaceAt(pt, n) }
   }
 
   private rayEnvironmentFiltered(pos: Vec, dir: Vec, len: number, skipHandles: Set<number>) {
@@ -2395,6 +3047,7 @@ export class Sandbox {
     if (p.destroyed) {
       p.shade.visible = false
       if (this.held === p) this.held = undefined
+      this.gore.removePoolsForParent(p.model)
       // Zero interaction groups before disabling to avoid Rapier 0.19 character-controller ghost cache.
       const col = p.body.collider(0)
       col.setCollisionGroups(0)
@@ -3424,19 +4077,29 @@ export class Sandbox {
       }
       if (snapped.exitPt && snapped.exitNormal && snapped.exitNormal.z < -0.5) {
         const packHalfW =
-          b.role === 'heavy' ? 0.2 : b.role === 'medic' ? 0.175 : b.role === 'recon' ? 0.132 : 0.16
+          b.role === 'director'
+            ? 0.215
+            : b.role === 'heavy'
+              ? 0.2
+              : b.role === 'medic'
+                ? 0.175
+                : b.role === 'recon'
+                  ? 0.132
+                  : 0.16
         const inPackY = snapped.exitPt.y >= 0.08 && snapped.exitPt.y <= 0.44
         if (inPackY && Math.abs(snapped.exitPt.x) <= packHalfW - 0.03) {
           const packBackZ =
-            b.role === 'heavy'
-              ? -0.362
-              : b.role === 'medic'
-                ? -0.335
-                : b.role === 'recon'
-                  ? -0.272
-                  : b.role === 'marksman'
-                    ? -0.288
-                    : -0.305
+            b.role === 'director'
+              ? -0.215
+              : b.role === 'heavy'
+                ? -0.362
+                : b.role === 'medic'
+                  ? -0.335
+                  : b.role === 'recon'
+                    ? -0.272
+                    : b.role === 'marksman'
+                      ? -0.288
+                      : -0.305
           snapped.exitPt.z = packBackZ
         } else if (inPackY && Math.abs(snapped.exitPt.x) < packHalfW + 0.035) {
           // Avoid straddling the backpack side seam: seat cleanly onto the shirt back beside the pack!
@@ -3511,34 +4174,140 @@ export class Sandbox {
     thermal = false,
     electric = false,
     bladeTangent?: Vec | null,
+    weapon: WeaponImpactKind = 'vx07',
+    lethal = true,
   ) {
-    const behind = this.rayEnvironment(point.clone().addScaledVector(dir, 0.22), dir, 5.2)
-    if (behind) {
-      const wallPt = point.clone().addScaledVector(dir, 0.22 + behind.timeOfImpact)
-      this.gore.addPool(wallPt, scale, vec(behind.normal), thermal, electric, { bladeTangent })
+    const prof = WEAPON_BLOOD_PROFILES[weapon] ?? WEAPON_BLOOD_PROFILES.vx07
+    if (!thermal && !electric && prof.corpsePoolMode === 'blunt') return
+
+    const wallRange = lethal ? prof.lethalWallRange : prof.nonVitalWallRange
+    const isRailgun = weapon === 'm90' && !thermal
+    const wallElectric = electric && !isRailgun
+
+    if (wallRange > 0.1 && scale > 0.1) {
+      // Start slightly behind the impact point so targets pressed right up against crates, container doors, or walls still project cleanly!
+      const origin = point.clone().addScaledVector(dir, -0.06)
+      const rayMax = wallRange + 0.06
+      let behind = this.probeVisualRay(origin, dir, rayMax, true)
+      // On high-energy lethal hits that sail over waist-high crates or Jersey barriers, fan slightly downward to coat low cover behind the target!
+      if (!behind && lethal && wallRange >= 3.2) {
+        const lowDir = dir.clone()
+        lowDir.y -= 0.24
+        lowDir.normalize()
+        behind = this.probeVisualRay(origin, lowDir, rayMax * 0.74, true)
+      }
+      if (behind) {
+        const distFalloff = T.MathUtils.clamp(
+          1.12 - origin.distanceTo(behind.point) / (rayMax * 1.45),
+          0.58,
+          1.08,
+        )
+        const wallScale = scale * distFalloff
+        const isDyn = !!behind.dynamicParent
+        if (isRailgun) {
+          // Railgun hypersonic blowout: charred ionized core rim + blown-out arterial wall splatter!
+          this.gore.addPool(behind.point, wallScale * 0.55, behind.normal, false, true, {
+            surface: behind.surface,
+            priority: 1,
+            skipSecondary: true,
+            forceProject: isDyn,
+            preferParent: behind.dynamicParent,
+          })
+          this.gore.addPool(behind.point, wallScale, behind.normal, false, false, {
+            surface: behind.surface,
+            priority: lethal ? 2 : 1,
+            forceProject: isDyn,
+            preferParent: behind.dynamicParent,
+          })
+        } else {
+          this.gore.addPool(behind.point, wallScale, behind.normal, thermal, wallElectric, {
+            bladeTangent,
+            surface: behind.surface,
+            priority: lethal ? 2 : 1,
+            forceProject: isDyn,
+            preferParent: behind.dynamicParent,
+          })
+        }
+        // Wide-cone buckshot & blast impacts pepper flanking micro-spatters across static visual surfaces too!
+        if (!thermal && !wallElectric && prof.wideCone) {
+          for (let i = 0; i < 4; i++) {
+            const jitter = dir
+              .clone()
+              .add(
+                new V(
+                  (Math.random() - 0.5) * 0.34,
+                  (Math.random() - 0.5) * 0.28,
+                  (Math.random() - 0.5) * 0.34,
+                ),
+              )
+              .normalize()
+            const sideHit = this.probeVisualRay(origin, jitter, rayMax, false)
+            if (sideHit) {
+              const spPt = sideHit.overlayLift
+                ? sideHit.point.clone().addScaledVector(sideHit.normal, sideHit.overlayLift)
+                : sideHit.point
+              this.gore.addMicroSpatter(
+                spPt,
+                sideHit.normal,
+                jitter.multiplyScalar(4.5),
+                0.11 + Math.random() * 0.11,
+                Math.abs(sideHit.normal.y) < 0.7,
+                sideHit.surface,
+              )
+            }
+          }
+        }
+      }
     }
-    // Cast directional forensic arterial micro-spatters onto the ground along the ballistic exit cone!
-    if (!thermal && !electric) {
-      const count = scale >= 1.0 ? 5 : 3
-      const down = new V(0, -1, 0)
-      const up = new V(0, 1, 0)
+
+    // Cast directional forensic arterial micro-spatters & impact splash onto the true floor along the exit cone!
+    if (!thermal && !wallElectric) {
+      const baseMicros = prof.groundMicros
+      const count = Math.max(
+        2,
+        Math.round(baseMicros * (lethal ? 1.0 : 0.62) * Math.min(1.4, 0.75 + scale * 0.35)),
+      )
+      const coneSpread = prof.wideCone ? 1.15 : weapon === 'p42' ? 0.26 : 0.68
       for (let i = 0; i < count; i++) {
-        const dist = 0.55 + i * 0.48 + Math.random() * 0.35
-        const spread = (Math.random() - 0.5) * 0.55
-        const probe = point
-          .clone()
-          .addScaledVector(dir, dist)
-          .add(new V(-dir.z * spread, 0.35, dir.x * spread))
-        const hit = this.rayEnvironment(probe, down, 3.6)
-        if (hit) {
-          const flPt = probe.clone().addScaledVector(down, hit.timeOfImpact)
+        const dist = (lethal ? 0.32 : 0.18) + i * (prof.wideCone ? 0.34 : 0.42) + Math.random() * 0.35
+        const spread = (Math.random() - 0.5) * coneSpread * (0.65 + dist * 0.32)
+        const px = point.x + dir.x * dist - dir.z * spread
+        const pz = point.z + dir.z * dist + dir.x * spread
+        const fl = this.probeStaticFloor(px, point.y + 0.45, pz, 4.2)
+        if (fl) {
           this.gore.addMicroSpatter(
-            flPt,
-            up,
-            dir.clone().multiplyScalar(4.2),
-            0.08 + Math.random() * 0.1,
+            fl.point,
+            fl.normal,
+            dir.clone().multiplyScalar(4.4),
+            (lethal ? 0.1 : 0.075) + Math.random() * (prof.wideCone ? 0.14 : 0.1),
             false,
+            fl.surface,
           )
+        }
+      }
+
+      // Drop a surface-aware immediate arterial splash beneath & slightly behind the impact so even non-lethal
+      // firefight exchanges and close kills leave unmistakable blood trails on sand, concrete, and elevated decks!
+      const floorScale = lethal
+        ? Math.max(0.45, scale * (weapon === 'p42' ? 0.56 : 0.72))
+        : prof.nonVitalFloorScale * Math.min(1.25, 0.7 + scale * 0.4)
+      if (floorScale >= 0.38) {
+        const offset = lethal ? 0.42 + Math.random() * 0.38 : 0.22 + Math.random() * 0.28
+        const fl = this.probeStaticFloor(
+          point.x + dir.x * offset,
+          point.y + 0.45,
+          point.z + dir.z * offset,
+          4.2,
+        )
+        if (fl) {
+          const isBlade = weapon === 'katana' || weapon === 'blade'
+          this.gore.addPool(fl.point, floorScale, fl.normal, false, false, {
+            bladeTangent: isBlade ? bladeTangent : null,
+            style: isBlade && bladeTangent ? 'blade' : 'pool',
+            surface: fl.surface,
+            priority: lethal ? 1 : 0,
+            skipSecondary: !lethal,
+          })
         }
       }
     }
@@ -3659,29 +4428,38 @@ export class Sandbox {
     this.gore.addArterialSpurt(
       b.model.stumps[zone],
       spurtDir,
-      thermal || weapon === 'm90' ? 0.95 : 0.52,
+      thermal || weapon === 'm90' ? 0.95 : 0.72,
       goreIntensity,
       !thermal && (this.archetype.electricGore || weapon === 'm90'),
       thermal,
       weapon === 'm90',
     )
     this.gore.spawnSeveredLimb(zone, worldPos, dir, power, b.role, thermal)
+    const severFloor = this.probeStaticFloor(worldPos.x, worldPos.y + 0.35, worldPos.z, 4.2)
+    const severPt = severFloor ? severFloor.point : new V(worldPos.x, 0.02, worldPos.z)
+    const severN = severFloor ? severFloor.normal : up
     if (thermal) {
       this.gore.thermalSpray(worldPos, dir, goreIntensity * 1.45, false)
-      this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.56, undefined, true)
+      this.gore.addPool(severPt, 0.62, severN, true, false, { surface: severFloor?.surface, priority: 1 })
       if (weapon === 'saber') this.fx.saberCleave(worldPos, dir.clone().negate(), 'sever')
       else this.fx.phaserMelt(worldPos)
     } else {
+      b.anatomy.bleedTrauma += 1.15
       this.gore.spray(
         worldPos,
         dir,
-        goreIntensity * 1.45,
+        goreIntensity * 1.6,
         false,
         this.archetype.electricGore || weapon === 'm90',
         1,
         this.sprayStyleForWeapon(weapon),
       )
-      this.gore.addPool(new V(worldPos.x, 0.02, worldPos.z), 0.72)
+      this.gore.addPool(severPt, 1.05, severN, false, false, {
+        surface: severFloor?.surface,
+        slowBleed: true,
+        priority: 2,
+      })
+      this.sprayExitSplatter(worldPos, dir, 1.15, false, weapon === 'arc', null, weapon, true)
       this.triggerLensBlood(worldPos, goreIntensity * 1.25)
       this.fx.audio.dismember(worldPos)
     }
@@ -3801,21 +4579,51 @@ export class Sandbox {
         })
         return
       }
+      const pmProf = WEAPON_BLOOD_PROFILES[weaponKind] ?? WEAPON_BLOOD_PROFILES.vx07
       if (thermal)
         this.gore.thermalSpray(point, dir, goreIntensity * 0.85, false, gibScale, opts.slashTangent)
       else
         this.gore.spray(
           point,
           dir,
-          goreIntensity * 0.85,
+          goreIntensity * 0.95,
           false,
           electric,
           gibScale,
           sprayStyle,
           opts.slashTangent,
         )
-      if (exitSplatter && (opts.chestRupture || opts.headTrauma !== 'intact' || canSever)) {
-        this.sprayExitSplatter(point, dir, 0.85, thermal, weaponKind === 'm90' || weaponKind === 'arc')
+      if (
+        exitSplatter &&
+        (pmProf.postMortemPoolScale > 0 || opts.chestRupture || opts.headTrauma !== 'intact' || canSever)
+      ) {
+        this.sprayExitSplatter(
+          point,
+          dir,
+          Math.max(0.55, pmProf.nonVitalWallScale * 1.08),
+          thermal,
+          weaponKind === 'arc',
+          !thermal && (weaponKind === 'katana' || weaponKind === 'blade') ? opts.slashTangent : null,
+          weaponKind,
+          false,
+        )
+        if (!thermal && weaponKind !== 'arc' && pmProf.postMortemPoolScale > 0) {
+          const pmFloor = this.probeStaticFloor(point.x, point.y + 0.35, point.z, 2.4)
+          if (pmFloor) {
+            this.gore.addPool(
+              pmFloor.point,
+              pmProf.postMortemPoolScale * Math.min(1.3, 0.75 + goreIntensity * 0.25),
+              pmFloor.normal,
+              false,
+              false,
+              {
+                surface: pmFloor.surface,
+                priority: 1,
+                skipSecondary: true,
+              },
+            )
+          }
+        }
       }
       if (
         (zone === 'armR' || zone === 'armL' || zone === 'legR' || zone === 'legL') &&
@@ -4054,8 +4862,13 @@ export class Sandbox {
 
     // --- LETHAL VITAL HIT (HEAD OR HEART/STERNUM CORE) ---
     if (zone === 'head' || zone === 'vitals') {
+      const killProf = WEAPON_BLOOD_PROFILES[weaponKind] ?? WEAPON_BLOOD_PROFILES.vx07
       b.anatomy.alive = false
       b.thermalDeath = thermal
+      b.anatomy.deathWeapon = weaponKind
+      b.anatomy.deathZone = zone
+      b.anatomy.deathPoolMode = thermal ? 'thermal' : killProf.corpsePoolMode
+      b.anatomy.bleedTrauma += killProf.lethalBleed * (zone === 'head' ? 1.15 : 1.0)
       b.corpseAge = 0
       b.corpseCleared = false
       b.dead = Math.max(0, this.settings.respawnTime)
@@ -4215,10 +5028,14 @@ export class Sandbox {
           this.sprayExitSplatter(
             point,
             dir,
-            destroyHead ? 1.15 : opts.cleanArmorPierce ? 0.42 : 0.65,
+            destroyHead
+              ? Math.max(1.25, killProf.lethalWallScale * 1.12)
+              : Math.max(0.48, killProf.lethalWallScale * (opts.cleanArmorPierce ? 0.78 : 0.96)),
             thermal,
-            weaponKind === 'm90' || weaponKind === 'arc',
+            weaponKind === 'arc',
             !thermal && (weaponKind === 'katana' || weaponKind === 'blade') ? opts.slashTangent : null,
+            weaponKind,
+            true,
           )
         if (opts.saber) this.fx.saberCleave(point, normal, decap ? 'decap' : 'flesh')
         else if (thermal) this.fx.phaserMelt(point)
@@ -4281,7 +5098,16 @@ export class Sandbox {
             this.triggerLensBlood(point, goreIntensity * 1.35)
           }
           if (exitSplatter)
-            this.sprayExitSplatter(point, dir, 1.38, thermal, weaponKind === 'm90' || weaponKind === 'arc')
+            this.sprayExitSplatter(
+              point,
+              dir,
+              Math.max(1.42, killProf.lethalWallScale * 1.12),
+              thermal,
+              weaponKind === 'arc',
+              !thermal && (weaponKind === 'katana' || weaponKind === 'blade') ? opts.slashTangent : null,
+              weaponKind,
+              true,
+            )
         } else {
           // Intact or torn-cloth lethal vitals kill: weapon-specific chest entry (+ exit!) wound, no hollow rupture!
           this.attachPartWound(b, b.model.body, 'body', point, normal, dir, weaponKind, {
@@ -4296,7 +5122,7 @@ export class Sandbox {
             this.gore.spray(
               point,
               dir,
-              goreIntensity * 1.1,
+              goreIntensity * 1.2,
               true,
               electric,
               gibScale,
@@ -4304,17 +5130,19 @@ export class Sandbox {
               opts.slashTangent,
             )
             if (sprayStyle !== 'blunt' && sprayStyle !== 'arc' && sprayStyle !== 'pinhole') {
-              this.triggerLensBlood(point, goreIntensity * 0.8)
+              this.triggerLensBlood(point, goreIntensity * 0.85)
             }
           }
           if (exitSplatter)
             this.sprayExitSplatter(
               point,
               dir,
-              opts.cleanArmorPierce ? 0.44 : 0.72,
+              opts.cleanArmorPierce ? killProf.lethalWallScale : Math.max(0.88, killProf.lethalWallScale),
               thermal,
-              weaponKind === 'm90' || weaponKind === 'arc',
+              weaponKind === 'arc',
               !thermal && (weaponKind === 'katana' || weaponKind === 'blade') ? opts.slashTangent : null,
+              weaponKind,
+              true,
             )
         }
         if (opts.saber) this.fx.saberCleave(point, normal, plateBrokenOnKill ? 'armor' : 'flesh')
@@ -4490,16 +5318,31 @@ export class Sandbox {
         )
         this.fx.phaserMelt(point)
       } else {
+        const nvProf = WEAPON_BLOOD_PROFILES[weaponKind] ?? WEAPON_BLOOD_PROFILES.vx07
+        if (!hitFrontPlate) b.anatomy.bleedTrauma += nvProf.bleedPerHit
         this.gore.spray(
           point,
           dir,
-          goreIntensity * (armorHit ? 0.65 : 1),
+          goreIntensity * (armorHit ? 0.75 : 1.12),
           false,
           electric,
           gibScale,
           sprayStyle,
           opts.slashTangent,
         )
+        // Super Soldiers clot fast so they don't bleed out, but live flesh hits still spray blood across nearby walls & floors!
+        if (exitSplatter && !hitFrontPlate && nvProf.nonVitalWallScale > 0) {
+          this.sprayExitSplatter(
+            point,
+            dir,
+            nvProf.nonVitalWallScale * Math.min(1.25, 0.75 + goreIntensity * 0.25),
+            false,
+            weaponKind === 'arc',
+            weaponKind === 'katana' || weaponKind === 'blade' ? opts.slashTangent : null,
+            weaponKind,
+            false,
+          )
+        }
         this.fx.audio.impact(armorHit ? (armorBroken ? 'armorBreak' : 'armor') : 'flesh', point, 0.9)
       }
       this.setHitFeedback(
@@ -4588,16 +5431,30 @@ export class Sandbox {
         this.gore.thermalSpray(point, dir, goreIntensity * 0.9, false, gibScale, opts.slashTangent)
         this.fx.phaserMelt(point)
       } else {
+        const nvProf = WEAPON_BLOOD_PROFILES[weaponKind] ?? WEAPON_BLOOD_PROFILES.vx07
+        b.anatomy.bleedTrauma += nvProf.bleedPerHit * 0.9
         this.gore.spray(
           point,
           dir,
-          goreIntensity * 0.9,
+          goreIntensity * 1.05,
           false,
           electric,
           gibScale,
           sprayStyle,
           opts.slashTangent,
         )
+        if (exitSplatter && nvProf.nonVitalWallScale > 0) {
+          this.sprayExitSplatter(
+            point,
+            dir,
+            nvProf.nonVitalWallScale * 0.88 * Math.min(1.25, 0.75 + goreIntensity * 0.25),
+            false,
+            weaponKind === 'arc',
+            weaponKind === 'katana' || weaponKind === 'blade' ? opts.slashTangent : null,
+            weaponKind,
+            false,
+          )
+        }
         this.fx.audio.impact('flesh', point, 0.85)
       }
       const fractured = !canSever && b.anatomy.limbs[zone] <= 15
@@ -6808,6 +7665,8 @@ export class Sandbox {
     for (const seg of this.destructibles.barriers) this.fx.clearDecalsForOwner(seg.collider.handle)
     for (const pane of this.destructibles.glassPanes) this.fx.clearDecalsForOwner(pane.collider.handle)
     this.sector.craterBase?.()
+    this.gore.removePoolsInRadius(zone.center.x, zone.center.z, zone.radius + 7.0)
+    this.rebuildDecalIndex()
 
     // 2. Sweep any remaining props inside the base footprint so nothing floats intact in the crater
     const sweepR = zone.radius + 6.5
@@ -7292,6 +8151,180 @@ export class Sandbox {
     return false
   }
 
+  private spawnCorpsePools(t: AnatomicalTarget) {
+    const a = t.anatomy
+    const goreMul = T.MathUtils.clamp(this.settings.gore, 0.25, 2.0)
+    const weaponKey = (a.deathWeapon as WeaponImpactKind | undefined) ?? (t.thermalDeath ? 'x4' : 'vx07')
+    const prof = WEAPON_BLOOD_PROFILES[weaponKey] ?? WEAPON_BLOOD_PROFILES.vx07
+    const mode: DeathPoolMode = a.deathPoolMode ?? (t.thermalDeath ? 'thermal' : prof.corpsePoolMode)
+
+    if (t.ragdoll) t.ragdoll.syncToRig(t.model, 1, false, true)
+    t.model.root.updateMatrixWorld(true)
+
+    const chestPt = new V(0, 0.24, 0)
+    t.model.body.localToWorld(chestPt)
+    const chestFloor = this.probeStaticFloor(chestPt.x, chestPt.y + 0.35, chestPt.z, 3.6)
+    const fallbackPt = new V(t.corpsePos.x, Math.max(0.015, t.corpseGroundY), t.corpsePos.z)
+    const basePt = chestFloor ? chestFloor.point : fallbackPt
+    const baseNorm = chestFloor ? chestFloor.normal : up
+    const baseSurf = chestFloor ? chestFloor.surface : this.surfaceAt(basePt, baseNorm)
+
+    const hasPriorOpenBleed = a.bleedTrauma >= 0.45
+
+    // 1. Pure thermal (Solaris Lightsaber / X-4 Phaser): seared char scorch; only bleeds if prior open wounds exist!
+    if (mode === 'thermal') {
+      this.gore.addPool(basePt, 0.96, baseNorm, true, false, { surface: baseSurf, priority: 2 })
+      if (hasPriorOpenBleed) {
+        const bleedScale = T.MathUtils.clamp(0.82 + a.bleedTrauma * 0.28, 0.85, 1.55) * goreMul
+        this.gore.addPool(basePt, bleedScale, baseNorm, false, false, {
+          surface: baseSurf,
+          slowBleed: true,
+          priority: 2,
+        })
+      }
+      if (!a.headIntact) {
+        const neckPt = new V()
+        t.model.stumps.head.getWorldPosition(neckPt)
+        const neckFl = this.probeStaticFloor(neckPt.x, neckPt.y + 0.3, neckPt.z, 3.4)
+        this.gore.addPool(neckFl ? neckFl.point : neckPt, 0.68, neckFl?.normal ?? baseNorm, true, false, {
+          surface: neckFl?.surface ?? baseSurf,
+          priority: 1,
+        })
+      }
+      return
+    }
+
+    // 2. Pure electric (Arc Conduit): ionized electric char; only bleeds if prior open wounds exist!
+    if (mode === 'electric') {
+      this.gore.addPool(basePt, 0.92, baseNorm, false, true, { surface: baseSurf, priority: 2 })
+      if (hasPriorOpenBleed) {
+        const bleedScale = T.MathUtils.clamp(0.82 + a.bleedTrauma * 0.28, 0.85, 1.5) * goreMul
+        this.gore.addPool(basePt, bleedScale, baseNorm, false, false, {
+          surface: baseSurf,
+          slowBleed: true,
+          priority: 2,
+        })
+      }
+      return
+    }
+
+    // 3. Blunt trauma (Titan Shock Fist / Thrown Crate): NO large open arterial hemorrhage pool!
+    //    Only leaves a subtle compact cranial bleed stain on head-crush kills or blood from prior open wounds.
+    if (mode === 'blunt') {
+      if (hasPriorOpenBleed) {
+        const bleedScale = T.MathUtils.clamp(0.75 + a.bleedTrauma * 0.3, 0.8, 1.55) * goreMul
+        this.gore.addPool(basePt, bleedScale, baseNorm, false, false, {
+          surface: baseSurf,
+          slowBleed: true,
+          priority: 2,
+        })
+      } else if (a.deathZone === 'head' && a.headIntact && prof.cranialPoolScale > 0) {
+        const headPt = new V(0, 0.16, 0)
+        t.model.head.localToWorld(headPt)
+        const headFl = this.probeStaticFloor(headPt.x, headPt.y + 0.3, headPt.z, 3.4)
+        if (headFl) {
+          this.gore.addPool(headFl.point, prof.cranialPoolScale * goreMul, headFl.normal, false, false, {
+            surface: headFl.surface,
+            slowBleed: true,
+            priority: 1,
+            skipSecondary: true,
+          })
+        }
+      }
+      return
+    }
+
+    // 4. Bleeding ballistic / blade / shrapnel / railgun corpses — weapon-matched creeping arterial hemorrhage pools!
+    const traumaBoost =
+      1.0 +
+      Math.min(0.38, Math.max(0, a.bleedTrauma - 0.8) * 0.12) +
+      (a.chestRuptured ? 0.22 : 0) +
+      (a.torsoStage === 1 ? 0.08 : 0)
+    const isIntactHeadshot = a.deathZone === 'head' && a.headIntact
+
+    if (isIntactHeadshot) {
+      // Anchor primary cranial arterial pool directly beneath the resting head!
+      const headPt = new V(0, 0.16, 0)
+      t.model.head.localToWorld(headPt)
+      const headFl = this.probeStaticFloor(headPt.x, headPt.y + 0.3, headPt.z, 3.4)
+      const hPt = headFl ? headFl.point : basePt
+      const hNorm = headFl ? headFl.normal : baseNorm
+      const hSurf = headFl ? headFl.surface : baseSurf
+      const headScale = T.MathUtils.clamp(prof.cranialPoolScale * traumaBoost * goreMul, 0.72, 2.15)
+      this.gore.addPool(hPt, headScale, hNorm, false, false, {
+        surface: hSurf,
+        slowBleed: true,
+        priority: 2,
+      })
+      // If the soldier also took torso/limb rounds before the headshot, bleed under the chest too!
+      if (a.bleedTrauma >= 1.15) {
+        const torsoScale = T.MathUtils.clamp(prof.corpsePoolScale * 0.74 * goreMul, 0.85, 1.85)
+        this.gore.addPool(basePt, torsoScale, baseNorm, false, false, {
+          surface: baseSurf,
+          slowBleed: true,
+          priority: 2,
+        })
+      }
+    } else {
+      const mainScale = T.MathUtils.clamp(prof.corpsePoolScale * traumaBoost * goreMul, 0.88, 2.65)
+      if (mode === 'railgun') {
+        // Subtle seared/ionized rim beneath the railgun exit hemorrhage pool
+        this.gore.addPool(basePt, mainScale * 0.42, baseNorm, false, true, {
+          surface: baseSurf,
+          priority: 1,
+          skipSecondary: true,
+        })
+      }
+      this.gore.addPool(basePt, mainScale, baseNorm, false, false, {
+        surface: baseSurf,
+        slowBleed: true,
+        priority: 2,
+      })
+    }
+
+    // Decapitated / head-popped corpses bleed heavily right from the severed neck stump!
+    if (!a.headIntact) {
+      const neckPt = new V()
+      t.model.stumps.head.getWorldPosition(neckPt)
+      const neckFl = this.probeStaticFloor(neckPt.x, neckPt.y + 0.3, neckPt.z, 3.4)
+      const nPt = neckFl ? neckFl.point : basePt
+      const nNorm = neckFl ? neckFl.normal : baseNorm
+      const nSurf = neckFl ? neckFl.surface : baseSurf
+      this.gore.addPool(nPt, T.MathUtils.clamp(1.28 * goreMul, 0.85, 1.68), nNorm, false, false, {
+        surface: nSurf,
+        slowBleed: true,
+        priority: 2,
+      })
+    }
+
+    // Severed limb stumps on resting corpses form secondary arterial stump pools where the stump meets the floor!
+    const limbKeys: readonly LimbZone[] = ['armR', 'armL', 'legR', 'legL']
+    let stumpPools = 0
+    for (const lz of limbKeys) {
+      if (!a.severed[lz] || stumpPools >= 2) continue
+      const stumpPt = new V()
+      t.model.stumps[lz].getWorldPosition(stumpPt)
+      if (stumpPt.distanceToSquared(basePt) < 0.12) continue
+      const sFl = this.probeStaticFloor(stumpPt.x, stumpPt.y + 0.3, stumpPt.z, 3.2)
+      if (sFl) {
+        this.gore.addPool(
+          sFl.point,
+          T.MathUtils.clamp(0.84 * goreMul, 0.58, 1.12),
+          sFl.normal,
+          false,
+          false,
+          {
+            surface: sFl.surface,
+            slowBleed: true,
+            priority: 1,
+            skipSecondary: true,
+          },
+        )
+        stumpPools++
+      }
+    }
+  }
+
   private updateCorpsePhysics(t: AnatomicalTarget, dt: number) {
     const a = t.anatomy
     if (t.ragdoll) {
@@ -7305,30 +8338,7 @@ export class Sandbox {
         if (t.ragdoll.settled || t.ragdoll.age > 1.2) {
           t.ragdoll.poolSpawned = true
           a.corpsePoolSpawned = true
-          const poolY = shadowHit ? this._poolProbe.y - shadowHit.timeOfImpact + 0.015 : 0.02
-          this.gore.addPool(
-            new V(t.corpsePos.x, poolY, t.corpsePos.z),
-            t.thermalDeath ? 0.95 : 1.48,
-            shadowHit ? vec(shadowHit.normal) : undefined,
-            t.thermalDeath,
-            false,
-            { slowBleed: !t.thermalDeath },
-          )
-          if (!a.headIntact) {
-            t.ragdoll.syncToRig(t.model, 1, false, true)
-            const neckPt = new V()
-            t.model.stumps.head.updateWorldMatrix(true, false)
-            t.model.stumps.head.getWorldPosition(neckPt)
-            this._poolProbe.set(neckPt.x, neckPt.y + 0.15, neckPt.z)
-            const neckHit = this.rayEnvironment(this._poolProbe, this._downVec, 3.2)
-            const neckY = neckHit ? this._poolProbe.y - neckHit.timeOfImpact + 0.015 : 0.02
-            this.gore.addPool(
-              new V(neckPt.x, neckY, neckPt.z),
-              t.thermalDeath ? 0.65 : 0.92,
-              neckHit ? vec(neckHit.normal) : undefined,
-              t.thermalDeath,
-            )
-          }
+          this.spawnCorpsePools(t)
         }
       } else {
         const shadowHit = this.rayEnvironmentHit(this._poolProbe, this._downVec, 3.2)
@@ -7340,7 +8350,7 @@ export class Sandbox {
         a.corpseFall = Math.min(1, a.corpseFall + dt * 2.6)
         if (a.corpseFall >= 0.75 && !a.corpsePoolSpawned) {
           a.corpsePoolSpawned = true
-          this.gore.addPool(new V(t.corpsePos.x, 0.02, t.corpsePos.z), 1.35)
+          this.spawnCorpsePools(t)
         }
       }
       this.syncBotPose(t, t.corpsePos)
@@ -7379,18 +8389,28 @@ export class Sandbox {
         tickBest = ev
       }
       // Hard high-speed torso slams into walls, containers, barriers, or floors leave a directional blood/scorch smear!
-      if (ev.kind === 'heavy' && ev.speed >= 4.4) {
+      const slamMode = t.anatomy.deathPoolMode ?? (t.thermalDeath ? 'thermal' : 'bleed')
+      const slamBleeds = slamMode === 'bleed' || slamMode === 'railgun' || t.anatomy.bleedTrauma >= 0.45
+      if (
+        ev.kind === 'heavy' &&
+        ev.speed >= 4.2 &&
+        (slamBleeds || slamMode === 'thermal' || slamMode === 'electric')
+      ) {
         const probeDir = ev.normal.clone().negate()
-        const surfHit = this.rayEnvironment(ev.pos, probeDir, 0.72)
+        const surfHit = this.probeStaticRay(ev.pos, probeDir, 0.72)
         if (surfHit) {
-          const smearPt = ev.pos.clone().addScaledVector(probeDir, surfHit.timeOfImpact)
           this.gore.addPool(
-            smearPt,
-            Math.min(1.05, 0.45 + ev.speed * 0.06),
-            vec(surfHit.normal),
-            t.thermalDeath,
-            false,
-            { style: 'smear', dir: ev.horizontal ? new V(0, -1, 0) : null },
+            surfHit.point,
+            Math.min(1.18, 0.52 + ev.speed * 0.065),
+            surfHit.normal,
+            !slamBleeds && slamMode === 'thermal',
+            !slamBleeds && slamMode === 'electric',
+            {
+              style: 'smear',
+              dir: ev.horizontal ? new V(0, -1, 0) : null,
+              surface: surfHit.surface,
+              priority: 1,
+            },
           )
         }
       }
@@ -9572,7 +10592,11 @@ export class Sandbox {
       this._footPos.set(dest.x, floorY, dest.z)
       this.fx.bodyImpact(this._footPos, new V(0, 1, 0), 4.6, 'heavy', botSurf, b.role === 'heavy', false)
       if (legsLost >= 1 && !b.thermalLegSever) {
-        this.gore.addPool(new V(dest.x, floorY, dest.z), 0.62)
+        const kFl = this.probeStaticFloor(dest.x, dest.y, dest.z, 2.4)
+        this.gore.addPool(kFl ? kFl.point : new V(dest.x, floorY, dest.z), 0.78, kFl?.normal, false, false, {
+          surface: kFl?.surface ?? botSurf,
+          priority: 1,
+        })
       }
     }
 
@@ -9588,10 +10612,21 @@ export class Sandbox {
         const fwdZ = Math.cos(b.loc.legYaw)
         const backX = dest.x - fwdX * 0.28 + (Math.random() - 0.5) * 0.14
         const backZ = dest.z - fwdZ * 0.28 + (Math.random() - 0.5) * 0.14
-        this.gore.addPool(new V(backX, floorY, backZ), 0.32 + Math.random() * 0.18, undefined, false, false, {
-          style: 'smear',
-          dir: new V(fwdX, 0, fwdZ),
-        })
+        const cFl = this.probeStaticFloor(backX, dest.y, backZ, 2.4)
+        this.gore.addPool(
+          cFl ? cFl.point : new V(backX, floorY, backZ),
+          0.38 + Math.random() * 0.22,
+          cFl?.normal,
+          false,
+          false,
+          {
+            style: 'smear',
+            dir: new V(fwdX, 0, fwdZ),
+            surface: cFl?.surface ?? botSurf,
+            priority: 0,
+            skipSecondary: true,
+          },
+        )
       }
     }
 
@@ -10226,6 +11261,10 @@ export class Sandbox {
       }
     }
 
+    if (this._lastPoolPersistence !== this.settings.corpseDuration) {
+      this._lastPoolPersistence = this.settings.corpseDuration
+      this.gore.setPoolPersistence(this.settings.corpseDuration)
+    }
     this._listenerRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw))
     this.fx.audio.setListener(this.eye, this._listenerRight)
     this.fx.update(worldDt, this.camera.quaternion)

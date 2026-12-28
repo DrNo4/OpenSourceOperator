@@ -8,6 +8,8 @@ export type HitSubPart =
 
 export type TorsoStage = 0 | 1 | 2
 
+export type DeathPoolMode = 'bleed' | 'thermal' | 'electric' | 'blunt' | 'railgun'
+
 export type AnatomyState = {
   alive: boolean
   headIntact: boolean
@@ -32,6 +34,11 @@ export type AnatomyState = {
   helmetMax: number
   headgearOn: boolean
   weaponHeld: boolean
+  // Accumulated bleeding trauma & lethal weapon signature for realistic corpse pooling
+  bleedTrauma: number
+  deathWeapon?: string
+  deathZone?: HitZone
+  deathPoolMode?: DeathPoolMode
   // Corpse collapse state once killed by a vital hit
   corpseVel: Vec
   corpseFall: number // 0 -> 1 collapse progress
@@ -64,6 +71,10 @@ export function createAnatomy(plateMax = 0, helmetMax = 0): AnatomyState {
     helmetMax,
     headgearOn: true,
     weaponHeld: true,
+    bleedTrauma: 0,
+    deathWeapon: undefined,
+    deathZone: undefined,
+    deathPoolMode: undefined,
     corpseVel: new V(),
     corpseFall: 0,
     corpseDir: 1,
@@ -93,6 +104,10 @@ export function resetAnatomy(a: AnatomyState) {
   a.helmetHp = a.helmetMax
   a.headgearOn = true
   a.weaponHeld = true
+  a.bleedTrauma = 0
+  a.deathWeapon = undefined
+  a.deathZone = undefined
+  a.deathPoolMode = undefined
   a.corpseVel.setScalar(0)
   a.corpseFall = 0
   a.corpseDir = 1

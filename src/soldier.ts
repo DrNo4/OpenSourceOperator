@@ -1250,14 +1250,15 @@ function getClothParts(role: SoldierRole, variant: number): ClothParts {
   }
   bakeShared(torsoIntact)
 
-  // Stage 1: Degraded / Torn Upper Chest — battle-worn, blood-darkened upper torso with shredded vest rips!
+  // Stage 1: Degraded / Torn Upper Chest — battle-worn, blood-drenched upper torso with shredded vest rips!
   const torsoDamaged = new T.Group()
-  const wornShirtHex = new T.Color(pal.shirt).multiplyScalar(0.76).lerp(new T.Color(0x460e10), 0.24).getHex()
-  const wornShirtMat = fabric(wornShirtHex, 0.94)
+  const wornShirtHex = new T.Color(pal.shirt).multiplyScalar(0.72).lerp(new T.Color(0x5a0a0e), 0.36).getHex()
+  const wornShirtMat = fabric(wornShirtHex, 0.88)
   const soakedPatchMat = fabric(
-    new T.Color(pal.shirt).multiplyScalar(0.54).lerp(new T.Color(0x52090d), 0.5).getHex(),
-    0.66,
+    new T.Color(pal.shirt).multiplyScalar(0.42).lerp(new T.Color(0x6e060b), 0.68).getHex(),
+    0.42,
   )
+  const deepSoakMat = fabric(0x4b0509, 0.34)
   const ripMat = fabric(0x1f1918, 0.96)
   box(torsoDamaged, wornShirtMat, 0, 0.305, 0, 0.505 * heavyScale, 0.315, 0.298 * heavyScale, 0.072)
   box(
@@ -1265,22 +1266,44 @@ function getClothParts(role: SoldierRole, variant: number): ClothParts {
     soakedPatchMat,
     -0.045 * heavyScale,
     0.295,
-    0.142 * heavyScale,
-    0.22 * heavyScale,
-    0.17,
-    0.018,
+    0.143 * heavyScale,
+    0.26 * heavyScale,
+    0.21,
+    0.02,
     0.008,
+  )
+  box(
+    torsoDamaged,
+    deepSoakMat,
+    -0.03 * heavyScale,
+    0.28,
+    0.149 * heavyScale,
+    0.14 * heavyScale,
+    0.13,
+    0.012,
+    0.005,
   )
   box(
     torsoDamaged,
     soakedPatchMat,
     0.06 * heavyScale,
     0.31,
-    -0.142 * heavyScale,
-    0.19 * heavyScale,
-    0.15,
-    0.018,
+    -0.143 * heavyScale,
+    0.24 * heavyScale,
+    0.19,
+    0.02,
     0.008,
+  )
+  box(
+    torsoDamaged,
+    deepSoakMat,
+    0.045 * heavyScale,
+    0.295,
+    -0.149 * heavyScale,
+    0.13 * heavyScale,
+    0.12,
+    0.012,
+    0.005,
   )
   box(
     torsoDamaged,
@@ -1336,8 +1359,8 @@ function getClothParts(role: SoldierRole, variant: number): ClothParts {
   bakeShared(torsoRuptured)
   torsoRuptured.visible = false
 
-  const shirtCuffHex = new T.Color(pal.shirt).multiplyScalar(0.55).lerp(new T.Color(0x4b070b), 0.45).getHex()
-  const pantsCuffHex = new T.Color(pal.pants).multiplyScalar(0.55).lerp(new T.Color(0x4b070b), 0.45).getHex()
+  const shirtCuffHex = new T.Color(pal.shirt).multiplyScalar(0.45).lerp(new T.Color(0x62060b), 0.62).getHex()
+  const pantsCuffHex = new T.Color(pal.pants).multiplyScalar(0.45).lerp(new T.Color(0x62060b), 0.62).getHex()
   const stumps = {
     head: makeStumpTemplate(0, 0.5, 0, 0.102, 'up', 1, shirtCuffHex),
     armR: makeStumpTemplate(-0.28, 0.36, 0, 0.088, 'side', -1, shirtCuffHex),

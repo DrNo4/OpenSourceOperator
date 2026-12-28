@@ -481,14 +481,14 @@ function drawOrganicBloodSoak(
   // Irregular capillary outer wicking lobes (asymmetric cloth absorption)
   for (let i = 0; i < lobes; i++) {
     const a = (i / lobes) * Math.PI * 2 + (rng() - 0.5) * 0.65
-    const dist = (0.14 + rng() * 0.28) * Math.min(rx, ry)
+    const dist = (0.14 + rng() * 0.3) * Math.min(rx, ry)
     const lx = cx + Math.cos(a) * dist
     const ly = cy + Math.sin(a) * dist * (ry / Math.max(1, rx))
-    const lr = (0.58 + rng() * 0.42) * Math.max(rx, ry)
+    const lr = (0.62 + rng() * 0.44) * Math.max(rx, ry)
     const g = c.createRadialGradient(lx, ly, lr * 0.08, lx, ly, lr)
-    g.addColorStop(0, `rgba(128, 7, 12, ${alpha * 0.74})`)
-    g.addColorStop(0.52, `rgba(154, 11, 16, ${alpha * 0.46})`)
-    g.addColorStop(0.84, `rgba(104, 8, 12, ${alpha * 0.16})`)
+    g.addColorStop(0, `rgba(142, 6, 11, ${Math.min(1, alpha * 0.86)})`)
+    g.addColorStop(0.54, `rgba(164, 9, 14, ${Math.min(1, alpha * 0.58)})`)
+    g.addColorStop(0.84, `rgba(112, 7, 11, ${Math.min(1, alpha * 0.24)})`)
     g.addColorStop(1, 'rgba(62, 5, 8, 0)')
     c.fillStyle = g
     c.beginPath()
@@ -497,10 +497,10 @@ function drawOrganicBloodSoak(
   }
 
   // Deep saturated arterial core with organic jagged perimeter (no smooth gradient dot!)
-  jaggedLoop(c, cx, cy, rx * 0.62, ry * 0.62, 18, 0.24, rng)
-  const coreG = c.createRadialGradient(cx, cy, rx * 0.05, cx, cy, Math.max(rx, ry) * 0.72)
-  coreG.addColorStop(0, opts.darkCore ? `rgba(74, 4, 8, ${alpha})` : `rgba(146, 9, 14, ${alpha})`)
-  coreG.addColorStop(0.58, `rgba(128, 8, 13, ${alpha * 0.82})`)
+  jaggedLoop(c, cx, cy, rx * 0.68, ry * 0.68, 18, 0.24, rng)
+  const coreG = c.createRadialGradient(cx, cy, rx * 0.05, cx, cy, Math.max(rx, ry) * 0.78)
+  coreG.addColorStop(0, opts.darkCore ? `rgba(74, 4, 8, ${alpha})` : `rgba(156, 8, 13, ${alpha})`)
+  coreG.addColorStop(0.6, `rgba(136, 7, 12, ${Math.min(1, alpha * 0.88)})`)
   coreG.addColorStop(1, 'rgba(92, 6, 10, 0)')
   c.fillStyle = coreG
   c.fill()
@@ -775,23 +775,23 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
     mode: 'blood',
     duration: 1.55,
     startColor: 0xffffff,
-    endColor: 0x8c4e52,
+    endColor: 0x76262a,
     emissiveStart: 0x000000,
     emissivePeak: 0,
     roughStart: 0.1,
-    roughEnd: 0.68,
+    roughEnd: 0.62,
     metalness: 0.03,
   }
 
   switch (kind) {
     case 'bullet_pinhole': {
       // Experimental 4.2mm HV-AP micro-caliber needle puncture: razor-tiny circular bore, organic capillary seep, delicate trickle
-      aspect = [0.76, 1.2]
-      const cy = mid * 0.78
-      drawOrganicBloodSoak(c, mid, cy, 19, 18, rng, { lobes: 5, alpha: 0.88 })
+      aspect = [0.84, 1.28]
+      const cy = mid * 0.76
+      drawOrganicBloodSoak(c, mid, cy, 24, 22, rng, { lobes: 6, alpha: 0.92 })
 
       // Delicate thin downward arterial trickle
-      drawBloodDrips(c, mid, cy + 4, 3.6, 36, 2, rng, 'rgba(138, 8, 13, 0.9)')
+      drawBloodDrips(c, mid, cy + 4, 4.5, 42, 3, rng, 'rgba(148, 8, 13, 0.93)')
 
       // Tight crisp dark abrasion collar
       jaggedLoop(c, mid, cy, 7.8, 7.5, 14, 0.14, rng)
@@ -813,11 +813,11 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         mode: 'blood',
         duration: 1.5,
         startColor: 0xffffff,
-        endColor: 0x925458,
+        endColor: 0x7a2a2e,
         emissiveStart: 0x000000,
         emissivePeak: 0,
         roughStart: 0.1,
-        roughEnd: 0.68,
+        roughEnd: 0.62,
         metalness: 0.03,
       }
       break
@@ -825,12 +825,12 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
 
     case 'bullet_small': {
       // Crisp 5.56mm NATO entry wound: organic capillary cloth soak, tight dark bore, abrasion collar + sinuous downward drips
-      aspect = [0.96, 1.44]
-      const cy = mid * 0.76
-      drawOrganicBloodSoak(c, mid, cy, 36, 33, rng, { lobes: 8, alpha: 0.95 })
+      aspect = [1.08, 1.54]
+      const cy = mid * 0.74
+      drawOrganicBloodSoak(c, mid, cy, 42, 39, rng, { lobes: 9, alpha: 0.97 })
 
       // Sinuous downward wet arterial blood rivulets
-      drawBloodDrips(c, mid, cy + 7, 13.5, 54, 4, rng, 'rgba(144, 8, 13, 0.94)')
+      drawBloodDrips(c, mid, cy + 7, 16.5, 58, 5, rng, 'rgba(154, 8, 13, 0.96)')
 
       // Dark purplish-crimson abrasion collar & torn fabric rim
       jaggedLoop(c, mid, cy, 15.2, 14.5, 18, 0.22, rng)
@@ -871,11 +871,11 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         mode: 'blood',
         duration: 1.65,
         startColor: 0xffffff,
-        endColor: 0x945458,
+        endColor: 0x762428,
         emissiveStart: 0x000000,
         emissivePeak: 0,
         roughStart: 0.09,
-        roughEnd: 0.66,
+        roughEnd: 0.6,
         metalness: 0.03,
       }
       break
@@ -883,9 +883,9 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
 
     case 'bullet_exit': {
       // Stellate ragged blown-out exit wound: asymmetric arterial burst, everted tissue tears, heavy splatter & pouring drips
-      aspect = [1.36, 1.64]
-      const cy = mid * 0.74
-      drawOrganicBloodSoak(c, mid, cy, 52, 48, rng, { lobes: 9, alpha: 0.96, darkCore: true })
+      aspect = [1.44, 1.72]
+      const cy = mid * 0.72
+      drawOrganicBloodSoak(c, mid, cy, 56, 52, rng, { lobes: 10, alpha: 0.98, darkCore: true })
 
       c.fillStyle = 'rgba(148, 9, 14, 0.88)'
       for (let i = 0; i < 18; i++) {
@@ -916,11 +916,11 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         mode: 'blood',
         duration: 1.85,
         startColor: 0xffffff,
-        endColor: 0x8e5054,
+        endColor: 0x722226,
         emissiveStart: 0x000000,
         emissivePeak: 0,
         roughStart: 0.08,
-        roughEnd: 0.64,
+        roughEnd: 0.58,
         metalness: 0.03,
       }
       break
@@ -962,11 +962,11 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         mode: 'blood',
         duration: 1.95,
         startColor: 0xffffff,
-        endColor: 0x8a4c50,
+        endColor: 0x6e2024,
         emissiveStart: 0x000000,
         emissivePeak: 0,
         roughStart: 0.08,
-        roughEnd: 0.64,
+        roughEnd: 0.58,
         metalness: 0.03,
       }
       break
@@ -1017,11 +1017,11 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         mode: 'blood',
         duration: 1.65,
         startColor: 0xffffff,
-        endColor: 0x884c50,
+        endColor: 0x702226,
         emissiveStart: 0x000000,
         emissivePeak: 0,
         roughStart: 0.09,
-        roughEnd: 0.66,
+        roughEnd: 0.6,
         metalness: 0.03,
       }
       break
@@ -1261,11 +1261,11 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         mode: 'blood',
         duration: 1.6,
         startColor: 0xffffff,
-        endColor: 0x8a4e52,
+        endColor: 0x722428,
         emissiveStart: 0x000000,
         emissivePeak: 0,
         roughStart: 0.09,
-        roughEnd: 0.66,
+        roughEnd: 0.6,
         metalness: 0.03,
       }
       break
@@ -1303,11 +1303,11 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         mode: 'blood',
         duration: 1.65,
         startColor: 0xffffff,
-        endColor: 0x864c50,
+        endColor: 0x6e2226,
         emissiveStart: 0x000000,
         emissivePeak: 0,
         roughStart: 0.09,
-        roughEnd: 0.66,
+        roughEnd: 0.6,
         metalness: 0.03,
       }
       break
@@ -3151,39 +3151,39 @@ export function resolveBodyWound(
     case 'p42':
       return {
         kind: 'bullet_pinhole',
-        scale: 0.52,
+        scale: 0.62,
         exitKind: 'bullet_pinhole',
-        exitScale: 0.58,
+        exitScale: 0.72,
         alignToTangent: false,
       }
     case 'k50':
       return {
         kind: 'bullet_heavy',
-        scale: 1.52,
+        scale: 1.62,
         exitKind: 'bullet_exit',
-        exitScale: 1.78,
+        exitScale: 1.92,
         alignToTangent: false,
       }
     case 'm90':
       return {
         kind: 'railgun',
-        scale: 1.44,
+        scale: 1.52,
         exitKind: 'railgun',
-        exitScale: 1.68,
+        exitScale: 1.78,
         alignToTangent: false,
       }
     case 'sg12':
       return opts.cqbShotgun
         ? {
             kind: 'buckshot_cqb',
-            scale: 1.48,
+            scale: 1.58,
             exitKind: 'bullet_exit',
-            exitScale: 1.32,
+            exitScale: 1.48,
             alignToTangent: false,
           }
         : {
             kind: 'buckshot_pellet',
-            scale: 0.72,
+            scale: 0.84,
             alignToTangent: false,
           }
     case 'x4':
@@ -3191,22 +3191,22 @@ export function resolveBodyWound(
     case 'saber':
       return { kind: 'saber_slash', scale: 1.05, alignToTangent: true }
     case 'katana':
-      return { kind: 'katana_slash', scale: 1.02, alignToTangent: true }
+      return { kind: 'katana_slash', scale: 1.18, alignToTangent: true }
     case 'blade':
-      return { kind: 'blade_slash', scale: 1.04, alignToTangent: true }
+      return { kind: 'blade_slash', scale: 1.18, alignToTangent: true }
     case 'arc':
       return { kind: 'arc_burn', scale: 1.42, alignToTangent: false }
     case 'breacher':
     case 'blunt_prop':
       return { kind: 'blunt_bruise', scale: 1.48, alignToTangent: false }
     case 'grenade':
-      return { kind: 'shrapnel', scale: 1.52, alignToTangent: false }
+      return { kind: 'shrapnel', scale: 1.62, alignToTangent: false }
     case 'enemy_marksman':
       return {
         kind: 'bullet_small',
-        scale: 1.08,
+        scale: 1.24,
         exitKind: 'bullet_exit',
-        exitScale: 1.22,
+        exitScale: 1.42,
         alignToTangent: false,
       }
     case 'vx07':
@@ -3214,9 +3214,9 @@ export function resolveBodyWound(
     default:
       return {
         kind: 'bullet_small',
-        scale: 0.94,
+        scale: 1.16,
         exitKind: 'bullet_exit',
-        exitScale: 1.18,
+        exitScale: 1.44,
         alignToTangent: false,
       }
   }
