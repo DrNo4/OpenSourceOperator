@@ -18,10 +18,11 @@ import {
 import { isSoftwareRenderMode, SUN_DIRECTION } from './shaders'
 import { soldierPalette, type SoldierRole } from './soldier'
 import { getWoundTextureSet, type WoundCoolingSpec, type WoundKind } from './impacts'
+import type { SurfaceType } from './audio'
 
-const BLOOD_FRESH = 0xa40910
-const BLOOD_DARK = 0x560509
-const BLOOD_CLOT = 0x2e0508
+const BLOOD_FRESH = 0xb80810
+const BLOOD_DARK = 0x5c0408
+const BLOOD_CLOT = 0x2e0407
 const EMBER_HOT = 0xff8a24
 const EMBER_BRIGHT = 0xffe06e
 const CHAR_DARK = 0x1a1513
@@ -31,13 +32,14 @@ const ARMOR_TAN = 0x8f7c5e
 const ARC_CYAN = 0x4df4ff
 const ARC_WHITE = 0xdcfbff
 
-const MAX_DROPS = 480
-const MAX_STRANDS = 160
+const MAX_DROPS = 640
+const MAX_STRANDS = 220
 const MAX_SPARK_DROPS = 180
-const MAX_MIST = 112
-const MAX_GIBS = 88
-const MAX_WOUNDS = 96
-const MAX_MICRO_SPATTERS = 360
+const MAX_MIST = 128
+const MAX_GIBS = 96
+const MAX_WOUNDS = 160
+const MAX_MICRO_SPATTERS = 1024
+const MAX_POOLS = 140
 
 const _dummy = new T.Object3D()
 const _color = new T.Color()
@@ -59,6 +61,39 @@ const _localNorm = new V()
 const _localTan = new V()
 const _mistQ = new T.Quaternion()
 const _zAxis = new V(0, 0, 1)
+const _probeOrigin = new V()
+const _probeDir = new V()
+const _tanX = new V()
+const _tanY = new V()
+
+export type BloodSurfaceInfo = {
+  point: Vec
+  normal: Vec
+  surface: SurfaceType
+}
+
+export type GoreEnvironmentProbe = {
+  findFloor: (x: number, y: number, z: number, maxDist?: number) => BloodSurfaceInfo | null
+  rayStatic: (origin: Vec, dir: Vec, maxDist: number) => BloodSurfaceInfo | null
+  surfaceAt: (pos: Vec, normal?: Vec) => SurfaceType
+}
+
+export type PoolOptions = {
+  bladeTangent?: Vec | null
+  slowBleed?: boolean
+  style?: 'pool' | 'wall' | 'blade' | 'smear'
+  dir?: Vec | null
+  surface?: SurfaceType
+  priority?: 0 | 1 | 2
+  maxAge?: number
+  skipProject?: boolean
+  skipSecondary?: boolean
+  clipBounds?: readonly [number, number, number, number]
+}
+
+function surfaceToCode(surface: SurfaceType | undefined): number {
+  return surface === 'sand' ? 1 : surface === 'metal' ? 2 : 0
+}
 
 type LimbTemplateKey = 'head' | 'armR' | 'armL' | 'leg'
 
@@ -105,6 +140,11 @@ type Drop = {
   electric: boolean
   grounded: boolean
   canSpatter: boolean
+  floorY: number
+  floorNormal: Vec
+  floorSurface: SurfaceType
+  lastProbeX: number
+  lastProbeZ: number
 }
 
 type Gib = {
@@ -117,6 +157,11 @@ type Gib = {
   bounces: number
   color: number
   isMeat: boolean
+  floorY: number
+  floorNormal: Vec
+  floorSurface: SurfaceType
+  lastProbeX: number
+  lastProbeZ: number
 }
 
 type SeveredPiece = {
@@ -129,6 +174,11 @@ type SeveredPiece = {
   radius: number
   bleeds: boolean
   thermal?: boolean
+  floorY: number
+  floorNormal: Vec
+  floorSurface: SurfaceType
+  lastProbeX: number
+  lastProbeZ: number
   ownedMats?: T.Material[]
   ownedGeos?: T.BufferGeometry[]
 }
@@ -154,6 +204,8 @@ type BloodPoolUniforms = {
   uFade: { value: number }
   uSeed: { value: number }
   uIsWall: { value: number }
+  uSurface: { value: number }
+  uClipBounds: { value: T.Vector4 }
   uDataMap: { value: T.DataTexture }
 }
 
@@ -169,8 +221,11 @@ type BloodPool = {
   electric?: boolean
   isWall?: boolean
   slowBleed?: boolean
+  surface: SurfaceType
+  priority: 0 | 1 | 2
   flowRate: number
   dripRate: number
+  settled: boolean
 }
 
 type MicroSpatter = {
@@ -409,11 +464,15 @@ function buildFluidPoolVariant(seed: number): FluidDecalVariant {
         if (vLobe > bestVal) bestVal = vLobe
       }
       const signed = bestVal + fineFinger
+      // Keep organic puddle lobes strictly inside the decal quad so NO seed ever hits a flat square texture edge!
+      const edgeBox = Math.max(Math.abs(u), Math.abs(v))
+      const edgeFade = edgeBox > 0.74 ? Math.max(0, 1 - (edgeBox - 0.74) / 0.22) : 1
+      const maskedSigned = signed * edgeFade - (1 - edgeFade) * 0.22
       const idx = y * nSize + x
-      if (signed > -0.055) {
+      if (maskedSigned > -0.055) {
         // Crisp surface-tension meniscus ramp at puddle edge + porous capillary fringe
-        const a = Math.max(0, Math.min(1, (signed + 0.055) / 0.115))
-        const thick = Math.max(0, Math.min(1, Math.pow(Math.max(0, signed + 0.02) / 0.58, 0.58)))
+        const a = Math.max(0, Math.min(1, (maskedSigned + 0.055) / 0.115)) * edgeFade
+        const thick = Math.max(0, Math.min(1, Math.pow(Math.max(0, maskedSigned + 0.02) / 0.58, 0.58)))
         const distNorm = Math.min(1, Math.hypot(u, v) / 0.88)
         const channelNoise = fbm2D(u * 3.8 + ox2, v * 3.8 + oy1, seed + 73)
         // Flow arrival: center appears immediately (0.04), outer fingers creep organically along channels (up to 0.94)
@@ -1003,9 +1062,9 @@ function buildMicroSpatterAtlas() {
   return map
 }
 
-const POOL_SEEDS = [8813, 4177, 9203] as const
-const WALL_SEEDS = [5527, 2791, 7433] as const
-const BLADE_SEEDS = [3109, 6197] as const
+const POOL_SEEDS = [8813, 4177, 9203, 6359] as const
+const WALL_SEEDS = [5527, 2791, 7433, 3911] as const
+const BLADE_SEEDS = [3109, 6197, 8423] as const
 const poolVariants: (FluidDecalVariant | undefined)[] = []
 const wallVariants: (FluidDecalVariant | undefined)[] = []
 const bladeVariants: (FluidDecalVariant | undefined)[] = []
@@ -1032,16 +1091,24 @@ function getMicroSpatterAtlas(): T.CanvasTexture {
 }
 
 /**
- * Physically-based creeping blood pool & animated gravity wall-drip shader!
+ * Physically-based environment-aware creeping blood pool & animated gravity wall-drip shader!
  * - Organic FBM capillary expansion without sliding/zooming stickers
  * - Live gravity-driven wall rivulets with raised glossy advancing meniscus tear beads
- * - True Beer-Lambert hemoglobin absorption (deep venous cherry core -> bright ruby edge, NEVER pitch black!)
- * - Differential edge-first coagulation + calibrated blood IOR 1.36 clearcoat (NEVER milky pink sky haze!)
+ * - Surface-calibrated optical response:
+ *     * Sand (uSurface == 1): absorbs into silica grain & desert ripples as rich dark crimson-rust stain (ZERO beige/grey sky mirror!)
+ *     * Concrete (uSurface == 0): viscous glossy arterial pooling with porous capillary edge wicking & bounded specular Fresnel
+ *     * Metal (uSurface == 2): non-porous razor-crisp cohesive surface-tension beading & fast wall runs
+ * - Hardware boundary clipping (uClipBounds) so pools/splatters NEVER poke through walls or float off ledges/pillars!
  */
 function createBloodPoolMaterial(
   variant: FluidDecalVariant,
   isWall: boolean,
+  surface: SurfaceType = 'concrete',
+  clipBounds: readonly [number, number, number, number] = [-0.5, 0.5, -0.5, 0.5],
 ): { mat: T.MeshPhysicalMaterial; uniforms: BloodPoolUniforms } {
+  const surfCode = surfaceToCode(surface)
+  const isSand = surface === 'sand'
+  const isMetal = surface === 'metal'
   const uniforms: BloodPoolUniforms = {
     uFlow: { value: isWall ? 1.0 : 0.08 },
     uDrip: { value: isWall ? 0.0 : 1.0 },
@@ -1049,23 +1116,28 @@ function createBloodPoolMaterial(
     uFade: { value: 1.0 },
     uSeed: { value: Math.random() * 100 },
     uIsWall: { value: isWall ? 1.0 : 0.0 },
+    uSurface: { value: surfCode },
+    uClipBounds: { value: new T.Vector4(clipBounds[0], clipBounds[1], clipBounds[2], clipBounds[3]) },
     uDataMap: { value: variant.dataMap },
   }
 
   const mat = new T.MeshPhysicalMaterial({
     map: variant.map,
     normalMap: variant.normalMap,
-    normalScale: new T.Vector2(isWall ? 0.85 : 0.95, isWall ? 0.85 : 0.95),
+    normalScale: new T.Vector2(isSand ? 0.58 : isWall ? 0.85 : 0.95, isSand ? 0.58 : isWall ? 0.85 : 0.95),
     clearcoatNormalMap: variant.normalMap,
-    clearcoatNormalScale: new T.Vector2(isWall ? 0.75 : 0.85, isWall ? 0.75 : 0.85),
+    clearcoatNormalScale: new T.Vector2(
+      isSand ? 0.45 : isWall ? 0.75 : 0.85,
+      isSand ? 0.45 : isWall ? 0.75 : 0.85,
+    ),
     color: 0xffffff,
-    roughness: 0.08,
+    roughness: isSand ? 0.36 : isMetal ? 0.065 : 0.09,
     metalness: 0.0,
     ior: 1.35,
-    specularIntensity: isWall ? 0.58 : 0.52,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.045,
-    envMapIntensity: isWall ? 0.42 : 0.34,
+    specularIntensity: isSand ? 0.16 : isMetal ? 0.52 : 0.42,
+    clearcoat: isSand ? 0.28 : isMetal ? 0.9 : 0.82,
+    clearcoatRoughness: isSand ? 0.22 : isMetal ? 0.038 : 0.055,
+    envMapIntensity: isSand ? 0.12 : isWall ? 0.26 : 0.22,
     transparent: true,
     opacity: 0.98,
     depthWrite: false,
@@ -1073,7 +1145,7 @@ function createBloodPoolMaterial(
     polygonOffsetFactor: -2,
   })
 
-  mat.customProgramCacheKey = () => (isSoftwareRenderMode() ? '' : 'oso-blood-pool-v2')
+  mat.customProgramCacheKey = () => (isSoftwareRenderMode() ? '' : 'oso-blood-pool-v3')
   mat.onBeforeCompile = (shader) => {
     if (isSoftwareRenderMode()) return
     Object.assign(shader.uniforms, uniforms)
@@ -1081,12 +1153,14 @@ function createBloodPoolMaterial(
       .replace(
         '#include <common>',
         `#include <common>
-        varying vec3 vBloodWorldPos;`,
+        varying vec3 vBloodWorldPos;
+        varying vec2 vBloodLocalUv;`,
       )
       .replace(
         '#include <project_vertex>',
         `#include <project_vertex>
-        vBloodWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+        vBloodWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vBloodLocalUv = uv - 0.5;`,
       )
 
     shader.fragmentShader = shader.fragmentShader
@@ -1100,7 +1174,10 @@ function createBloodPoolMaterial(
         uniform float uFade;
         uniform float uSeed;
         uniform float uIsWall;
+        uniform float uSurface;
+        uniform vec4 uClipBounds;
         varying vec3 vBloodWorldPos;
+        varying vec2 vBloodLocalUv;
 
         float bloodHash21(vec2 p) {
           vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -1126,112 +1203,177 @@ function createBloodPoolMaterial(
           float bThird = bloodData.b;
           float bMask = bloodData.a;
 
-          // World-space surface micro-porosity (bonds blood edges organically into sand & concrete grain!)
+          float bIsSand = step(0.5, uSurface) * step(uSurface, 1.5);
+          float bIsMetal = step(1.5, uSurface);
+
+          // World-space surface micro-porosity & desert sand ripple/silica grain (bonds blood directly into the substrate!)
           vec2 surfCoord = uIsWall > 0.5 ? vec2(vBloodWorldPos.x + vBloodWorldPos.z, vBloodWorldPos.y) : vBloodWorldPos.xz;
           float pore = bloodNoise2(surfCoord * 24.0 + uSeed) * 0.65 + bloodNoise2(surfCoord * 62.0 - uSeed) * 0.35;
+          float sandGrain = bloodNoise2(surfCoord * 52.0 + uSeed * 0.37) * 0.58 + bloodNoise2(surfCoord * 138.0 - uSeed) * 0.42;
+          float sandMacro = bloodNoise2(vBloodWorldPos.xz * 0.32 + vec2(3.7, 9.1));
+          float sandRipple = sin(vBloodWorldPos.x * 4.2 + vBloodWorldPos.z * 2.1 + sandMacro * 5.2) * 0.5 + 0.5;
+
+          // Geometry-smart boundary clipping against walls, ledges, steps, pillar corners & floor baseboards!
+          float clipMask = 1.0;
+          float wallPin = 0.0;
+          float clipJitter = (pore - 0.5) * mix(0.032, 0.048, bIsSand) + (bloodNoise2(surfCoord * 7.5 + uSeed) - 0.5) * 0.026;
+          if (uClipBounds.x > -0.495) {
+            float m = vBloodLocalUv.x - uClipBounds.x + clipJitter;
+            if (m < 0.0) discard;
+            clipMask *= smoothstep(0.0, 0.034, m);
+            wallPin = max(wallPin, 1.0 - smoothstep(0.0, 0.085, m));
+          }
+          if (uClipBounds.y < 0.495) {
+            float m = uClipBounds.y - vBloodLocalUv.x + clipJitter;
+            if (m < 0.0) discard;
+            clipMask *= smoothstep(0.0, 0.034, m);
+            wallPin = max(wallPin, 1.0 - smoothstep(0.0, 0.085, m));
+          }
+          if (uClipBounds.z > -0.495) {
+            float m = vBloodLocalUv.y - uClipBounds.z + clipJitter;
+            if (m < 0.0) discard;
+            clipMask *= smoothstep(0.0, 0.034, m);
+            wallPin = max(wallPin, 1.0 - smoothstep(0.0, 0.085, m));
+          }
+          if (uClipBounds.w < 0.495) {
+            float m = uClipBounds.w - vBloodLocalUv.y + clipJitter;
+            if (m < 0.0) discard;
+            clipMask *= smoothstep(0.0, 0.034, m);
+            wallPin = max(wallPin, 1.0 - smoothstep(0.0, 0.085, m));
+          }
 
           float reveal = 1.0;
           float activeBead = 0.0;
           if (uIsWall > 0.5) {
             // Core burst + velocity streaks appear immediately (bThird < 0.04); gravity rivulets trickle down over time!
             if (bThird > 0.04) {
-              float dripFront = uDrip + (pore - 0.5) * 0.03;
+              float dripFront = uDrip + (pore - 0.5) * mix(0.03, 0.014, bIsMetal);
               reveal = smoothstep(bThird - 0.035, bThird + 0.015, dripFront);
-              // Plump glistening wet tear bead right at the descending rivulet tip!
               activeBead = exp(-pow((bThird - dripFront + 0.025) / 0.045, 2.0)) * reveal;
             }
           } else {
             // Floor pools: impact satellites (bFlowOrder < 0.02) hit immediately; central puddle creeps along channels!
             if (bFlowOrder > 0.02) {
-              float front = uFlow + (pore - 0.5) * 0.055;
+              float front = uFlow + (pore - 0.5) * mix(0.055, 0.09, bIsSand);
               reveal = smoothstep(bFlowOrder - 0.075, bFlowOrder + 0.035, front);
               activeBead = exp(-pow((bFlowOrder - front + 0.03) / 0.055, 2.0)) * reveal * (1.0 - smoothstep(0.88, 1.0, uFlow));
             }
           }
 
-          float effMask = clamp(bMask * reveal, 0.0, 1.0);
-          // Break up ultra-thin fringe slightly along concrete/sand micro-pores
-          float porousCut = smoothstep(0.06, 0.24, effMask + (pore - 0.5) * 0.14);
+          float effMask = clamp(bMask * reveal * clipMask, 0.0, 1.0);
+          float poreBias = mix((pore - 0.5) * 0.14, (sandGrain - 0.5) * 0.28 + (sandRipple - 0.5) * 0.10, bIsSand);
+          poreBias = mix(poreBias, (pore - 0.5) * 0.04, bIsMetal);
+          float porousCut = smoothstep(mix(0.06, 0.12, bIsMetal), mix(0.24, 0.30, bIsSand), effMask + poreBias);
           if (porousCut * uFade < 0.012) discard;
 
-          float effThick = clamp(bThick * reveal + activeBead * 0.38, 0.0, 1.0);
+          float effThick = clamp(bThick * reveal + activeBead * 0.38 + wallPin * 0.18 * effMask, 0.0, 1.0);
           float edgePriority = uIsWall > 0.5 ? (1.0 - effThick) : bThird;
-          // Differential edge-first coagulation: thin rims dry & darken first while deep core stays wet!
-          float localCoag = clamp(uCoag * mix(0.45, 1.35, edgePriority) - effThick * 0.25, 0.0, 1.0);
+          // Differential edge-first coagulation: thin rims dry & darken first while deep core stays rich wet crimson!
+          float localCoag = clamp(uCoag * mix(0.42, 1.32, edgePriority) - effThick * 0.24, 0.0, 1.0);
 
-          // Linear-space Beer-Lambert hemoglobin RGB: rich deep glossy arterial/venous crimson (NEVER bright paint-red or chocolate brown!)
-          vec3 freshRim = vec3(0.115, 0.0020, 0.0028);
-          vec3 freshMid = vec3(0.155, 0.0024, 0.0035);
-          vec3 freshCore = vec3(0.048, 0.0009, 0.0014);
+          // Calibrated linear-space Beer-Lambert hemoglobin RGB: unmistakably deep visceral crimson & venous oxblood
+          // (NEVER washes out to beige/lilac under desert sky, NEVER looks like flat paint-red!)
+          vec3 freshRim = vec3(0.195, 0.0032, 0.0042);
+          vec3 freshMid = vec3(0.132, 0.0018, 0.0026);
+          vec3 freshCore = vec3(0.045, 0.0006, 0.0010);
           vec3 freshRgb = effThick < 0.36
             ? mix(freshRim, freshMid, effThick / 0.36)
             : mix(freshMid, freshCore, (effThick - 0.36) / 0.64);
 
-          // Oxidized dried arterial oxblood (authentic dark dried crimson-maroon, ZERO muddy brown or black soot!)
-          vec3 dryEdge = vec3(0.068, 0.0022, 0.0028);
-          vec3 dryCore = vec3(0.034, 0.0010, 0.0015);
+          // Aged oxidized arterial oxblood (rich dark dried crimson-maroon that stays readable on sand & white/dark concrete!)
+          vec3 dryEdge = vec3(0.082, 0.0019, 0.0026);
+          vec3 dryCore = vec3(0.030, 0.0007, 0.0011);
           vec3 dryRgb = mix(dryEdge, dryCore, smoothstep(0.15, 0.85, effThick));
 
           vec3 bloodRgb = mix(freshRgb, dryRgb, localCoag);
-          // Subtle porous wet-soak darkening along outer capillary perimeter (blends seamlessly into sand & concrete!)
-          float soakRing = smoothstep(0.04, 0.28, effMask) * (1.0 - smoothstep(0.28, 0.65, effMask));
-          bloodRgb *= mix(1.0, 0.68, soakRing * (0.55 + 0.45 * pore));
 
-          // Alpha: glossy thick liquid is near-opaque; capillary soak fringe blends cleanly over sand/concrete!
-          float liquidAlpha = smoothstep(0.26, 0.66, effMask);
-          float finalAlpha = clamp(mix(porousCut * 0.58, 0.96, liquidAlpha) * uFade, 0.0, 0.97);
+          // Surface-specific substrate integration:
+          // - Sand: capillary wicking darkens & saturates silica sand grains along wind ripples; thick core pools dark crimson
+          // - Concrete: subtle damp porous rim darkening along stone pores
+          // - Metal: clean non-porous cohesive edge (no fuzzy soak ring)
+          float soakRing = smoothstep(0.04, 0.30, effMask) * (1.0 - smoothstep(0.30, 0.68, effMask));
+          vec3 sandSoakRgb = mix(vec3(0.115, 0.0075, 0.0050), vec3(0.056, 0.0024, 0.0020), smoothstep(0.18, 0.78, effThick));
+          sandSoakRgb *= (0.74 + 0.42 * sandGrain) * (0.90 + 0.20 * sandRipple);
+          float sandCoreWet = smoothstep(0.46, 0.88, effThick) * (1.0 - localCoag * 0.78);
+          vec3 sandFinalRgb = mix(sandSoakRgb, bloodRgb * (0.86 + 0.24 * sandGrain), sandCoreWet * 0.75 + 0.25);
+
+          vec3 concreteRgb = bloodRgb * mix(1.0, 0.72, soakRing * (0.55 + 0.45 * pore));
+          vec3 metalRgb = bloodRgb * mix(1.06, 0.96, localCoag);
+
+          bloodRgb = mix(concreteRgb, sandFinalRgb, bIsSand);
+          bloodRgb = mix(bloodRgb, metalRgb, bIsMetal);
+
+          // Alpha: thick pools are near-opaque; sand edges feather organically into grains; metal stays crisp!
+          float liquidAlpha = smoothstep(mix(0.24, 0.34, bIsSand), mix(0.64, 0.76, bIsSand), effMask);
+          float edgeAlpha = mix(porousCut * 0.68, porousCut * 0.88, bIsSand);
+          edgeAlpha = mix(edgeAlpha, smoothstep(0.14, 0.34, effMask), bIsMetal);
+          float finalAlpha = clamp(mix(edgeAlpha, 0.97, liquidAlpha) * uFade, 0.0, 0.97);
           diffuseColor = vec4(bloodRgb, finalAlpha);
-          float bloodWetness = clamp((1.0 - localCoag) * mix(0.22, 1.0, liquidAlpha) + activeBead * 0.38, 0.0, 1.0);
-          float bloodMeniscus = smoothstep(0.28, 0.62, effMask) * (1.0 - smoothstep(0.62, 0.9, effMask)) + activeBead * 0.55;
+
+          float bloodWetness = clamp((1.0 - localCoag) * mix(0.24, 1.0, liquidAlpha) + activeBead * 0.38, 0.0, 1.0);
+          float bloodMeniscus = smoothstep(0.26, 0.62, effMask) * (1.0 - smoothstep(0.62, 0.90, effMask)) + activeBead * 0.55 + wallPin * 0.35;
+          float bSandWetCore = sandCoreWet * liquidAlpha;
         #endif`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix(0.72, 0.075, bloodWetness) + (pore - 0.5) * 0.05 * (1.0 - bloodWetness);`,
+        float concRough = mix(0.74, 0.095, bloodWetness) + (pore - 0.5) * 0.05 * (1.0 - bloodWetness);
+        float sandRough = mix(0.92, 0.28, bSandWetCore) + (sandGrain - 0.5) * 0.14;
+        float metalRough = mix(0.56, 0.065, bloodWetness);
+        roughnessFactor = clamp(mix(mix(concRough, sandRough, bIsSand), metalRough, bIsMetal), 0.05, 0.98);`,
       )
       .replace(
         '#include <lights_physical_fragment>',
         `#include <lights_physical_fragment>
+        // Bound grazing-angle Fresnel specular on BOTH base layer & clearcoat so bright desert horizon sky NEVER bleaches blood beige/gray!
+        float bWetSurfaceMask = mix(1.0, 0.14 * bSandWetCore, bIsSand);
+        float bSpecDamp = mix(0.14, 0.58, bloodWetness) * bWetSurfaceMask;
+        material.specularColor = vec3(0.022, 0.009, 0.009) * bSpecDamp;
+        material.specularF90 = mix(0.03, mix(0.22, 0.32, bIsMetal), bloodWetness) * bWetSurfaceMask;
         #ifdef USE_CLEARCOAT
-          // Crisp mirror-sharp clearcoat ONLY on thick interior liquid (kills white edge halo & milky lilac sky fog!)
-          float interiorWet = smoothstep(0.38, 0.78, effMask);
-          material.clearcoat = mix(0.04, 0.86, bloodWetness) * interiorWet;
-          material.clearcoatRoughness = mix(0.24, 0.042, bloodWetness);
-          material.clearcoatF0 = vec3(0.022);
+          float interiorWet = smoothstep(0.34, 0.76, effMask);
+          float ccMax = mix(0.56, 0.74, bIsMetal);
+          material.clearcoat = mix(0.015, ccMax, bloodWetness) * interiorWet * bWetSurfaceMask;
+          material.clearcoatRoughness = mix(0.30, mix(0.052, 0.034, bIsMetal), bloodWetness);
+          material.clearcoatF0 = vec3(0.015);
+          material.clearcoatF90 = mix(0.04, mix(0.24, 0.34, bIsMetal), bloodWetness) * bWetSurfaceMask;
         #endif`,
       )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        // Subtle sunlit crimson rim gleam on raised wet liquid meniscus & advancing drip tips!
+        // Keep indirect sky IBL reflections deep & controlled so dried/sand/concrete blood stays rich dark crimson (NEVER hazy grey/beige!)
+        reflectedLight.indirectSpecular *= mix(1.0, 0.12, bIsSand) * mix(0.14, 0.58, bloodWetness);
+        // Crisp sunlit crimson meniscus rim gleam on fresh wet liquid borders & advancing wall drip tips!
         float bNdv = clamp(dot(normalize(geometryNormal), normalize(geometryViewDir)), 0.0, 1.0);
-        float rimSparkle = pow(1.0 - bNdv, 3.6) * bloodWetness * (0.18 + bloodMeniscus * 0.48) * smoothstep(0.35, 0.72, effMask);
-        reflectedLight.indirectSpecular += vec3(0.16, 0.015, 0.018) * rimSparkle;`,
+        float rimSparkle = pow(1.0 - bNdv, 3.2) * bloodWetness * (0.14 + bloodMeniscus * 0.42) * smoothstep(0.32, 0.72, effMask) * bWetSurfaceMask;
+        reflectedLight.indirectSpecular += vec3(0.22, 0.014, 0.018) * rimSparkle;`,
       )
   }
 
   return { mat, uniforms }
 }
 
-/** Instanced micro-spatter material with per-instance UV atlas tile + live wet-to-dried coagulation! */
+/** Instanced micro-spatter material with per-instance UV atlas tile, surface-aware optics, & live wet-to-dried coagulation! */
 function createMicroSpatterMaterial() {
   const mat = new T.MeshPhysicalMaterial({
     map: getMicroSpatterAtlas(),
     color: 0xffffff,
-    roughness: 0.08,
-    metalness: 0.01,
-    ior: 1.36,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.03,
-    envMapIntensity: 0.48,
+    roughness: 0.12,
+    metalness: 0.0,
+    ior: 1.35,
+    specularIntensity: 0.38,
+    clearcoat: 0.72,
+    clearcoatRoughness: 0.05,
+    envMapIntensity: 0.24,
     transparent: true,
-    opacity: 0.95,
+    opacity: 0.96,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -3,
   })
-  mat.customProgramCacheKey = () => 'oso-micro-spatter-v1'
+  mat.customProgramCacheKey = () => 'oso-micro-spatter-v2'
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -1239,30 +1381,35 @@ function createMicroSpatterMaterial() {
         `#include <common>
         attribute vec4 aTile;
         attribute float aWet;
+        attribute float aSurface;
         varying vec2 vSpatterUv;
-        varying float vSpatterWet;`,
+        varying float vSpatterWet;
+        varying float vSpatterSurface;`,
       )
       .replace(
         '#include <uv_vertex>',
         `#include <uv_vertex>
         vSpatterUv = aTile.xy + uv * aTile.zw;
-        vSpatterWet = aWet;`,
+        vSpatterWet = aWet;
+        vSpatterSurface = aSurface;`,
       )
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         varying vec2 vSpatterUv;
-        varying float vSpatterWet;`,
+        varying float vSpatterWet;
+        varying float vSpatterSurface;`,
       )
       .replace(
         '#include <map_fragment>',
         `#ifdef USE_MAP
           vec4 sp = texture2D(map, vSpatterUv);
           if (sp.a < 0.04) discard;
-          // Shift smoothly from fresh glossy crimson to oxidized dark oxblood as droplet dries
-          vec3 freshColS = sp.rgb * vec3(0.95, 0.72, 0.72);
-          vec3 dryColS = sp.rgb * vec3(0.48, 0.42, 0.42);
+          float spIsSand = step(0.5, vSpatterSurface) * step(vSpatterSurface, 1.5);
+          // Shift smoothly from fresh arterial crimson to deep dark oxidized oxblood (darker & earthier on sand!)
+          vec3 freshColS = sp.rgb * mix(vec3(1.0, 0.74, 0.74), vec3(0.76, 0.56, 0.52), spIsSand);
+          vec3 dryColS = sp.rgb * mix(vec3(0.54, 0.42, 0.42), vec3(0.46, 0.36, 0.34), spIsSand);
           diffuseColor.rgb *= mix(dryColS, freshColS, vSpatterWet);
           diffuseColor.a *= sp.a;
         #endif`,
@@ -1270,16 +1417,27 @@ function createMicroSpatterMaterial() {
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix(0.72, 0.06, vSpatterWet);`,
+        float spIsSandR = step(0.5, vSpatterSurface) * step(vSpatterSurface, 1.5);
+        roughnessFactor = mix(mix(0.72, 0.09, vSpatterWet), mix(0.92, 0.52, vSpatterWet), spIsSandR);`,
       )
       .replace(
         '#include <lights_physical_fragment>',
         `#include <lights_physical_fragment>
+        float spIsSandL = step(0.5, vSpatterSurface) * step(vSpatterSurface, 1.5);
+        float spWetMask = mix(1.0, 0.14, spIsSandL);
+        material.specularF90 = mix(0.06, 0.30, vSpatterWet) * spWetMask;
         #ifdef USE_CLEARCOAT
-          material.clearcoat = mix(0.05, 0.9, vSpatterWet);
-          material.clearcoatRoughness = mix(0.22, 0.03, vSpatterWet);
-          material.clearcoatF0 = vec3(0.025);
+          material.clearcoat = mix(0.04, 0.76, vSpatterWet) * spWetMask;
+          material.clearcoatRoughness = mix(0.24, 0.05, vSpatterWet);
+          material.clearcoatF0 = vec3(0.02);
+          material.clearcoatF90 = mix(0.06, 0.32, vSpatterWet) * spWetMask;
         #endif`,
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        float spIsSandE = step(0.5, vSpatterSurface) * step(vSpatterSurface, 1.5);
+        reflectedLight.indirectSpecular *= mix(1.0, 0.15, spIsSandE) * mix(0.32, 0.85, vSpatterWet);`,
       )
   }
   return mat
@@ -1705,8 +1863,12 @@ export class GoreSystem {
   private microSpatterCursor = 0
   private microSpatterTiles = new Float32Array(MAX_MICRO_SPATTERS * 4)
   private microSpatterWets = new Float32Array(MAX_MICRO_SPATTERS)
+  private microSpatterSurfaces = new Float32Array(MAX_MICRO_SPATTERS)
   private microSpatterTileAttr: T.InstancedBufferAttribute
   private microSpatterWetAttr: T.InstancedBufferAttribute
+  private microSpatterSurfaceAttr: T.InstancedBufferAttribute
+  private envProbe: GoreEnvironmentProbe | null = null
+  private poolMaxAge = 300
   private gibs: Gib[] = []
   private gibCount = 0
   private pieces: SeveredPiece[] = []
@@ -1814,8 +1976,12 @@ export class GoreSystem {
     this.microSpatterWetAttr = new T.InstancedBufferAttribute(this.microSpatterWets, 1).setUsage(
       T.DynamicDrawUsage,
     )
+    this.microSpatterSurfaceAttr = new T.InstancedBufferAttribute(this.microSpatterSurfaces, 1).setUsage(
+      T.DynamicDrawUsage,
+    )
     this.microSpatterGeo.setAttribute('aTile', this.microSpatterTileAttr)
     this.microSpatterGeo.setAttribute('aWet', this.microSpatterWetAttr)
+    this.microSpatterGeo.setAttribute('aSurface', this.microSpatterSurfaceAttr)
     this.microSpatterMesh = new T.InstancedMesh(
       this.microSpatterGeo,
       createMicroSpatterMaterial(),
@@ -1868,12 +2034,42 @@ export class GoreSystem {
     )
   }
 
-  /** Stamp a crisp pooled wet micro-spatter droplet onto a floor or wall surface (1 draw call!) */
-  addMicroSpatter(pos: Vec, normal: Vec, dir?: Vec | null, scale = 0.11, isWall = false) {
+  setEnvironmentProbe(probe: GoreEnvironmentProbe | null) {
+    this.envProbe = probe
+  }
+
+  /** Sync battlefield blood pool persistence with corpse lifetime (minimum 45s so battle aftermath stays visceral). */
+  setPoolPersistence(seconds: number) {
+    this.poolMaxAge = Number.isFinite(seconds) ? Math.max(45, seconds) : Infinity
+  }
+
+  private resolveFloor(x: number, y: number, z: number, maxDist = 4.5): BloodSurfaceInfo {
+    if (this.envProbe) {
+      const hit = this.envProbe.findFloor(x, y + 0.35, z, maxDist)
+      if (hit) return hit
+    }
+    return {
+      point: new V(x, 0, z),
+      normal: new V(0, 1, 0),
+      surface: this.envProbe ? this.envProbe.surfaceAt(new V(x, 0, z), _upRef.set(0, 1, 0)) : 'concrete',
+    }
+  }
+
+  /** Stamp a crisp pooled wet surface-aware micro-spatter droplet onto any floor, slope, crater, or wall (1 draw call!) */
+  addMicroSpatter(
+    pos: Vec,
+    normal: Vec,
+    dir?: Vec | null,
+    scale = 0.11,
+    isWall = false,
+    surface?: SurfaceType,
+  ) {
     const idx = this.microSpatterCursor
     this.microSpatterCursor = (this.microSpatterCursor + 1) % MAX_MICRO_SPATTERS
     if (this.microSpatterCount < MAX_MICRO_SPATTERS) this.microSpatterCount++
 
+    const resolvedSurf: SurfaceType =
+      surface ?? (this.envProbe ? this.envProbe.surfaceAt(pos, normal) : 'concrete')
     const speedH = dir ? Math.hypot(dir.x, dir.z) : 0
     const tileIdx =
       speedH > 2.2
@@ -1890,29 +2086,34 @@ export class GoreSystem {
     this.microSpatterTiles[tOff + 2] = 0.25 - pad * 2
     this.microSpatterTiles[tOff + 3] = 0.25 - pad * 2
     this.microSpatterWets[idx] = 1.0
+    this.microSpatterSurfaces[idx] = surfaceToCode(resolvedSurf)
 
     const s = this.microSpatters[idx]
     s.age = 0
-    s.maxAge = 18 + Math.random() * 8
-    s.wetDur = 2.6 + Math.random() * 2.4
+    s.maxAge = 45 + Math.random() * 15
+    s.wetDur = resolvedSurf === 'sand' ? 2.2 + Math.random() * 1.8 : 4.2 + Math.random() * 3.4
 
     _dummy.position.copy(pos)
-    if (isWall) {
-      _dummy.position.addScaledVector(normal, 0.02 + (idx % 16) * 0.0002)
-      buildWoundQuaternion(normal, _dummy.quaternion, null, true)
+    const normLen = normal.lengthSq()
+    const n = normLen > 1e-6 ? _localNorm.copy(normal).normalize() : _localNorm.set(0, 1, 0)
+    const lift = (isWall ? 0.02 : 0.017) + (idx % 24) * 0.00014
+    _dummy.position.addScaledVector(n, lift)
+    if (isWall || Math.abs(n.y) < 0.96) {
+      // Align cleanly to vertical walls, sloped ramps, stairs, and sculpted crater bowls!
+      const tan = !isWall && dir && speedH > 0.4 ? dir : null
+      buildWoundQuaternion(n, _dummy.quaternion, tan, !tan)
     } else {
-      _dummy.position.y = Math.max(0.017, pos.y) + (idx % 24) * 0.00012
       _dummy.rotation.set(
         -Math.PI / 2,
         0,
         dir && speedH > 0.4 ? Math.atan2(dir.x, dir.z) : Math.random() * Math.PI * 2,
       )
     }
-    const elong = speedH > 1.8 ? Math.min(2.15, 1.0 + speedH * 0.14) : 0.85 + Math.random() * 0.35
-    _dummy.scale.set(scale * (0.75 + Math.random() * 0.45), scale * elong, 1)
+    const elong = speedH > 1.8 ? Math.min(2.25, 1.0 + speedH * 0.14) : 0.85 + Math.random() * 0.35
+    _dummy.scale.set(scale * (0.78 + Math.random() * 0.48), scale * elong, 1)
     _dummy.updateMatrix()
     this.microSpatterMesh.setMatrixAt(idx, _dummy.matrix)
-    const shade = 0.82 + Math.random() * 0.3
+    const shade = 0.84 + Math.random() * 0.28
     _color.setRGB(shade, shade * 0.92, shade * 0.92)
     this.microSpatterMesh.setColorAt(idx, _color)
 
@@ -1920,12 +2121,21 @@ export class GoreSystem {
     markRangeDirty(this.microSpatterMesh.instanceColor, idx, idx, this.microSpatterCount)
     markRangeDirty(this.microSpatterTileAttr, idx, idx, this.microSpatterCount)
     markRangeDirty(this.microSpatterWetAttr, idx, idx, this.microSpatterCount)
+    markRangeDirty(this.microSpatterSurfaceAttr, idx, idx, this.microSpatterCount)
     this.microSpatterMesh.count = this.microSpatterCount
     this.microSpatterMesh.visible = true
   }
 
   /** Spawn a glistening cohesive sinuous Plateau-Rayleigh arterial liquid tendril streaking along velocity */
-  private spawnStrand(pos: Vec, vel: Vec, color: number, ttl: number, radius: number, length: number) {
+  private spawnStrand(
+    pos: Vec,
+    vel: Vec,
+    color: number,
+    ttl: number,
+    radius: number,
+    length: number,
+    floorHint?: BloodSurfaceInfo,
+  ) {
     let idx: number
     if (this.strandCount < MAX_STRANDS) {
       idx = this.strandCount++
@@ -1945,6 +2155,11 @@ export class GoreSystem {
           electric: false,
           grounded: false,
           canSpatter: true,
+          floorY: 0,
+          floorNormal: new V(0, 1, 0),
+          floorSurface: 'concrete',
+          lastProbeX: 0,
+          lastProbeZ: 0,
         })
       }
     } else {
@@ -1957,6 +2172,7 @@ export class GoreSystem {
         }
       }
     }
+    const fl = floorHint ?? this.resolveFloor(pos.x, pos.y, pos.z)
     const d = this.strands[idx]
     d.ttl = d.max = ttl
     d.pos.copy(pos)
@@ -1969,6 +2185,11 @@ export class GoreSystem {
     d.electric = false
     d.grounded = false
     d.canSpatter = true
+    d.floorY = fl.point.y
+    d.floorNormal.copy(fl.normal)
+    d.floorSurface = fl.surface
+    d.lastProbeX = pos.x
+    d.lastProbeZ = pos.z
     d.scale.set(radius, radius, length)
     _target.copy(pos).add(vel)
     _dummy.position.copy(pos)
@@ -2081,6 +2302,7 @@ export class GoreSystem {
     clot = true,
     electric = false,
     canSpatter = true,
+    floorHint?: BloodSurfaceInfo,
   ) {
     if (electric) {
       let idx: number
@@ -2102,6 +2324,11 @@ export class GoreSystem {
             electric: true,
             grounded: false,
             canSpatter: false,
+            floorY: 0,
+            floorNormal: new V(0, 1, 0),
+            floorSurface: 'concrete',
+            lastProbeX: 0,
+            lastProbeZ: 0,
           })
         }
       } else {
@@ -2114,6 +2341,7 @@ export class GoreSystem {
           }
         }
       }
+      const fl = floorHint ?? this.resolveFloor(pos.x, pos.y, pos.z)
       const d = this.sparkDrops[idx]
       d.ttl = d.max = ttl
       d.pos.copy(pos)
@@ -2126,6 +2354,11 @@ export class GoreSystem {
       d.electric = true
       d.grounded = false
       d.canSpatter = false
+      d.floorY = fl.point.y
+      d.floorNormal.copy(fl.normal)
+      d.floorSurface = fl.surface
+      d.lastProbeX = pos.x
+      d.lastProbeZ = pos.z
       d.scale.set(size * 0.72, size * 0.72, size * 2.4)
       _target.copy(pos).add(vel)
       _dummy.position.copy(pos)
@@ -2163,6 +2396,11 @@ export class GoreSystem {
           electric: false,
           grounded: false,
           canSpatter: true,
+          floorY: 0,
+          floorNormal: new V(0, 1, 0),
+          floorSurface: 'concrete',
+          lastProbeX: 0,
+          lastProbeZ: 0,
         })
       }
     } else {
@@ -2175,6 +2413,7 @@ export class GoreSystem {
         }
       }
     }
+    const fl = floorHint ?? this.resolveFloor(pos.x, pos.y, pos.z)
     const d = this.drops[idx]
     d.ttl = d.max = ttl
     d.pos.copy(pos)
@@ -2187,6 +2426,11 @@ export class GoreSystem {
     d.electric = false
     d.grounded = false
     d.canSpatter = canSpatter
+    d.floorY = fl.point.y
+    d.floorNormal.copy(fl.normal)
+    d.floorSurface = fl.surface
+    d.lastProbeX = pos.x
+    d.lastProbeZ = pos.z
     // Velocity-coupled fluid teardrop elongation (fast = sleek stretched drop, slow = cohesive liquid bead!)
     const spd = vel.length()
     const stretch = 1.0 + Math.min(2.65, spd * 0.22)
@@ -2209,7 +2453,15 @@ export class GoreSystem {
     this.dropMesh.visible = true
   }
 
-  private spawnGib(pos: Vec, vel: Vec, color: number, scale: number, isMeat: boolean, flatShard = false) {
+  private spawnGib(
+    pos: Vec,
+    vel: Vec,
+    color: number,
+    scale: number,
+    isMeat: boolean,
+    flatShard = false,
+    floorHint?: BloodSurfaceInfo,
+  ) {
     let idx: number
     if (this.gibCount < MAX_GIBS) {
       idx = this.gibCount++
@@ -2224,6 +2476,11 @@ export class GoreSystem {
           bounces: 0,
           color: 0,
           isMeat: false,
+          floorY: 0,
+          floorNormal: new V(0, 1, 0),
+          floorSurface: 'concrete',
+          lastProbeX: 0,
+          lastProbeZ: 0,
         })
       }
     } else {
@@ -2236,11 +2493,17 @@ export class GoreSystem {
         }
       }
     }
+    const fl = floorHint ?? this.resolveFloor(pos.x, pos.y, pos.z)
     const g = this.gibs[idx]
-    g.ttl = 7.5 + Math.random() * 4
+    g.ttl = 8.5 + Math.random() * 4.5
     g.bounces = 0
     g.color = color
     g.isMeat = isMeat
+    g.floorY = fl.point.y
+    g.floorNormal.copy(fl.normal)
+    g.floorSurface = fl.surface
+    g.lastProbeX = pos.x
+    g.lastProbeZ = pos.z
     g.pos.copy(pos)
     g.vel.copy(vel)
     g.rot.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14)
@@ -2281,6 +2544,7 @@ export class GoreSystem {
     slashTangent?: Vec,
   ) {
     const baseDir = dir.clone().normalize()
+    const floorHint = this.resolveFloor(pos.x, pos.y, pos.z)
 
     if (style === 'blunt') {
       // Blunt kinetic slam: compact bruised mist & cloth dust puff, almost zero blood splatter!
@@ -2292,7 +2556,7 @@ export class GoreSystem {
           .normalize()
           .multiplyScalar(1.8 + Math.random() * 2.4)
         const col = i % 3 === 0 ? BLOOD_DARK : 0x9c8e7c
-        this.spawnDrop(pos, vel, col, 0.24 + Math.random() * 0.2, 0.022, false, true)
+        this.spawnDrop(pos, vel, col, 0.24 + Math.random() * 0.2, 0.022, false, true, false, floorHint)
       }
       return
     }
@@ -2307,24 +2571,39 @@ export class GoreSystem {
           .normalize()
           .multiplyScalar(3.2 + Math.random() * 5.8)
         const col = i % 4 === 0 ? ARC_WHITE : i % 5 === 0 ? CHAR_DARK : ARC_CYAN
-        this.spawnDrop(pos, vel, col, 0.26 + Math.random() * 0.3, 0.02 + Math.random() * 0.016, false, true)
+        this.spawnDrop(
+          pos,
+          vel,
+          col,
+          0.26 + Math.random() * 0.3,
+          0.02 + Math.random() * 0.016,
+          false,
+          true,
+          false,
+          floorHint,
+        )
       }
       return
     }
 
     const mult =
       style === 'heavy' || style === 'railgun'
-        ? 1.35
+        ? 1.5
         : style === 'shotgun'
-          ? 1.18
-          : style === 'pinhole'
-            ? 0.62
-            : 1
+          ? 1.38
+          : style === 'blade'
+            ? 1.28
+            : style === 'pinhole'
+              ? 0.72
+              : 1.18
     const n = Math.min(
-      54,
-      Math.max(style === 'pinhole' ? 4 : 6, Math.round((lethal ? 26 : 13) * intensity * mult)),
+      68,
+      Math.max(style === 'pinhole' ? 5 : 10, Math.round((lethal ? 34 : 18) * intensity * mult)),
     )
     const tan = slashTangent && slashTangent.lengthSq() > 1e-6 ? slashTangent.clone().normalize() : null
+
+    const spatterChance =
+      style === 'pinhole' ? 0.55 : style === 'heavy' || style === 'shotgun' || style === 'blade' ? 0.82 : 0.72
 
     for (let i = 0; i < n; i++) {
       let vel: Vec
@@ -2333,24 +2612,24 @@ export class GoreSystem {
         const arc = (i / Math.max(1, n - 1) - 0.5) * 2
         vel = tan
           .clone()
-          .multiplyScalar(arc * 4.8)
-          .addScaledVector(baseDir, 2.2 + Math.random() * 2.4)
+          .multiplyScalar(arc * 5.0)
+          .addScaledVector(baseDir, 2.2 + Math.random() * 2.5)
           .add(new V((Math.random() - 0.5) * 0.5, 1.2 + Math.random() * 1.8, (Math.random() - 0.5) * 0.5))
       } else {
         const spread =
           style === 'shotgun'
-            ? 1.15
+            ? 1.18
             : style === 'heavy' || style === 'railgun'
               ? 0.96
               : style === 'pinhole'
                 ? 0.24
                 : style === 'ballistic'
-                  ? 0.46
+                  ? 0.48
                   : lethal
                     ? 0.85
                     : 0.62
         const speedBase =
-          style === 'railgun' ? 6.8 : style === 'pinhole' ? 5.2 : style === 'heavy' ? 5.6 : lethal ? 4.4 : 2.9
+          style === 'railgun' ? 6.8 : style === 'pinhole' ? 5.2 : style === 'heavy' ? 5.6 : lethal ? 4.2 : 2.8
         const speedSpan =
           style === 'railgun' ? 7.8 : style === 'pinhole' ? 4.6 : style === 'heavy' ? 6.8 : lethal ? 5.6 : 3.8
         vel = baseDir
@@ -2364,15 +2643,15 @@ export class GoreSystem {
           )
           .normalize()
           .multiplyScalar(speedBase + Math.random() * speedSpan)
-        vel.y += style === 'pinhole' ? 0.5 + Math.random() * 0.9 : 1.3 + Math.random() * 2.1
+        vel.y += style === 'pinhole' ? 0.5 + Math.random() * 0.9 : 1.1 + Math.random() * 2.0
       }
 
-      const isRailSpark = style === 'railgun' && (i % 3 === 0 || i % 7 === 0)
-      const isRailEmber = style === 'railgun' && i % 5 === 0
-      const isShrapSmoke = style === 'shrapnel' && i % 3 === 0
+      const isRailSpark = style === 'railgun' && (i % 4 === 0 || i % 9 === 0)
+      const isRailEmber = style === 'railgun' && i % 6 === 0
+      const isShrapSmoke = style === 'shrapnel' && i % 4 === 0
       const isSpark = isRailSpark || isRailEmber || (electric && i % 4 === 0)
       const col = isRailSpark
-        ? i % 6 === 0
+        ? i % 8 === 0
           ? ARC_WHITE
           : ARC_CYAN
         : isRailEmber
@@ -2384,36 +2663,39 @@ export class GoreSystem {
               : i % 3 === 0
                 ? BLOOD_DARK
                 : BLOOD_FRESH
-      // Realistic multi-scale liquid droplets: mix of fine 7-13mm beads & dramatic 15-26mm arterial globs (NEVER giant crayons!)
+      // Realistic multi-scale liquid droplets: mix of fine 8-14mm beads & dramatic 16-28mm arterial globs
       const size = isSpark
         ? 0.015
         : style === 'pinhole'
-          ? 0.008 + Math.random() * (lethal ? 0.008 : 0.005)
-          : (style === 'heavy' || style === 'railgun' ? 0.014 : 0.01) +
-            Math.pow(Math.random(), 1.35) * (lethal ? 0.018 : 0.012)
+          ? 0.009 + Math.random() * (lethal ? 0.009 : 0.006)
+          : (style === 'heavy' || style === 'railgun' ? 0.015 : 0.011) +
+            Math.pow(Math.random(), 1.28) * (lethal ? 0.02 : 0.014)
       this.spawnDrop(
         pos,
         vel,
         col,
-        (lethal ? 0.56 : 0.36) + Math.random() * 0.36,
+        (lethal ? 0.68 : 0.48) + Math.random() * 0.42,
         size,
         !isSpark,
         isSpark,
-        !isSpark && !isShrapSmoke && Math.random() < 0.48,
+        !isSpark && !isShrapSmoke && Math.random() < spatterChance,
+        floorHint,
       )
     }
 
     // Cohesive high-velocity Plateau-Rayleigh beaded arterial liquid tendrils whipping through air!
     const strandCount =
       style === 'pinhole'
-        ? 0
+        ? lethal
+          ? 2
+          : 0
         : style === 'heavy' || style === 'railgun' || style === 'shotgun'
-          ? Math.min(18, Math.max(5, Math.round((lethal ? 13 : 6) * intensity)))
+          ? Math.min(22, Math.max(6, Math.round((lethal ? 16 : 8) * intensity)))
           : style === 'blade'
-            ? Math.min(14, Math.max(5, Math.round((lethal ? 11 : 6) * intensity)))
+            ? Math.min(18, Math.max(6, Math.round((lethal ? 14 : 8) * intensity)))
             : lethal
-              ? Math.min(8, Math.max(3, Math.round(5 * intensity)))
-              : 3
+              ? Math.min(11, Math.max(4, Math.round(7 * intensity)))
+              : 4
     for (let i = 0; i < strandCount; i++) {
       let sVel: Vec
       if (style === 'blade' && tan) {
@@ -2434,15 +2716,16 @@ export class GoreSystem {
         sVel.y += 1.0 + Math.random() * 1.6
       }
       // Sleek beaded liquid filament proportions (graceful, dramatic in Bullet Time, never clunky straight sticks!)
-      const rad = 0.0105 + Math.random() * 0.011
-      const len = (style === 'blade' ? 0.32 : 0.23) + Math.random() * 0.22
+      const rad = 0.011 + Math.random() * 0.012
+      const len = (style === 'blade' ? 0.34 : 0.25) + Math.random() * 0.24
       this.spawnStrand(
         pos,
         sVel,
         i % 3 === 0 ? BLOOD_DARK : BLOOD_FRESH,
-        (lethal ? 0.54 : 0.36) + Math.random() * 0.26,
+        (lethal ? 0.66 : 0.48) + Math.random() * 0.3,
         rad,
         len,
+        floorHint,
       )
     }
 
@@ -2450,21 +2733,23 @@ export class GoreSystem {
     const mistPuffs =
       style === 'heavy' || style === 'railgun'
         ? lethal
-          ? 6
-          : 3
+          ? 7
+          : 4
         : style === 'shotgun'
           ? lethal
-            ? 5
-            : 3
+            ? 6
+            : 4
           : style === 'pinhole'
-            ? 1
+            ? lethal
+              ? 2
+              : 1
             : style === 'blade'
               ? lethal
-                ? 4
-                : 2
+                ? 5
+                : 3
               : lethal
-                ? 3
-                : 2
+                ? 4
+                : 3
     for (let i = 0; i < mistPuffs; i++) {
       const fastSheet = i === 0 && style !== 'pinhole'
       const mv = baseDir
@@ -2538,6 +2823,8 @@ export class GoreSystem {
         color,
         (lethal ? 0.92 : 0.68) * (0.62 + Math.random() * 0.52) * Math.min(1.18, 0.6 + gibScale * 0.45),
         pick >= 2,
+        false,
+        floorHint,
       )
     }
 
@@ -2550,7 +2837,7 @@ export class GoreSystem {
             0.9 + Math.random() * 1.1,
             (Math.random() - 0.5) * 1.2,
           )
-          this.spawnDrop(pos, vel, ARC_CYAN, 0.3 + Math.random() * 0.18, 0.015, false, true, false)
+          this.spawnDrop(pos, vel, ARC_CYAN, 0.3 + Math.random() * 0.18, 0.015, false, true, false, floorHint)
         }
       } else {
         for (let i = 0; i < 2; i++) {
@@ -2999,16 +3286,22 @@ export class GoreSystem {
       .multiplyScalar(3.2 + power * 1.15)
       .add(new V((Math.random() - 0.5) * 2.4, 2.8 + Math.random() * 2.2, (Math.random() - 0.5) * 2.4))
     const rot = new V((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12)
+    const fl = this.resolveFloor(worldPos.x, worldPos.y, worldPos.z)
     this.pieces.push({
       root,
       vel,
       rot,
-      ttl: 11,
+      ttl: 18,
       trailTimer: 0,
       bounces: 0,
       radius,
       bleeds: !thermal,
       thermal,
+      floorY: fl.point.y,
+      floorNormal: fl.normal.clone(),
+      floorSurface: fl.surface,
+      lastProbeX: worldPos.x,
+      lastProbeZ: worldPos.z,
     })
   }
 
@@ -3054,6 +3347,7 @@ export class GoreSystem {
       const oldest = this.pieces.shift()!
       this.disposePiece(oldest)
     }
+    const fl = this.resolveFloor(pos.x, pos.y, pos.z)
     this.pieces.push({
       root,
       vel: vel.clone(),
@@ -3063,33 +3357,269 @@ export class GoreSystem {
       bounces: 0,
       radius,
       bleeds: false,
+      floorY: fl.point.y,
+      floorNormal: fl.normal.clone(),
+      floorSurface: fl.surface,
+      lastProbeX: pos.x,
+      lastProbeZ: pos.z,
       ownedMats: ownedMats.length ? ownedMats : undefined,
       ownedGeos: ownedGeos.length ? ownedGeos : undefined,
     })
+  }
+
+  private evictPoolIfFull(incomingPriority: 0 | 1 | 2) {
+    if (this.pools.length < MAX_POOLS) return
+    // Evict oldest lowest-priority pool first so small splashes/smears NEVER evict major corpse pools or wall splatters!
+    let victimIdx = 0
+    for (let prio = 0; prio <= 2; prio++) {
+      let found = -1
+      for (let i = 0; i < this.pools.length; i++) {
+        if (this.pools[i].priority === prio) {
+          found = i
+          break
+        }
+      }
+      if (found >= 0) {
+        if (prio <= incomingPriority || prio < 2) {
+          victimIdx = found
+          break
+        }
+        victimIdx = found
+        break
+      }
+    }
+    const old = this.pools.splice(victimIdx, 1)[0]
+    this.scene.remove(old.mesh)
+    old.mat.dispose()
+  }
+
+  /**
+   * Project a floor blood pool against static world geometry:
+   * - Snaps cleanly to true floor elevation & slope normal (elevated decks, ramps, stairs, blast crater!)
+   * - Probes 4 tangent directions for nearby walls and drop-off ledges/steps
+   * - Shifts pool slightly away from walls and computes exact shader clipBounds so blood NEVER pokes through
+   *   walls or floats off edges, while returning wall contact data for optional baseboard wall-wicking!
+   */
+  private projectFloorPool(
+    pos: Vec,
+    scaleX: number,
+    scaleY: number,
+    normalHint: Vec | undefined,
+    quat: T.Quaternion,
+  ): {
+    pos: Vec
+    normal: Vec
+    surface: SurfaceType
+    clipBounds: [number, number, number, number]
+    wallContact?: { point: Vec; normal: Vec; surface: SurfaceType }
+  } {
+    const probe = this.envProbe
+    let floorPt = pos.clone()
+    let floorN = normalHint && normalHint.lengthSq() > 1e-6 ? normalHint.clone().normalize() : new V(0, 1, 0)
+    let surface: SurfaceType = probe ? probe.surfaceAt(floorPt, floorN) : 'concrete'
+
+    if (probe) {
+      const snapped = probe.findFloor(pos.x, pos.y + 0.42, pos.z, 2.8)
+      if (snapped && Math.abs(snapped.point.y - pos.y) < 1.8) {
+        floorPt.copy(snapped.point)
+        floorN.copy(snapped.normal)
+        surface = snapped.surface
+      }
+    }
+
+    // Re-align quaternion to the true floor/slope normal while preserving the chosen yaw/tangent spin
+    _tanX.set(1, 0, 0).applyQuaternion(quat)
+    _tanX.addScaledVector(floorN, -_tanX.dot(floorN))
+    if (_tanX.lengthSq() < 1e-5) {
+      _upRef.set(0, 0, 1)
+      _tanX.crossVectors(_upRef, floorN)
+    }
+    _tanX.normalize()
+    _tanY.crossVectors(floorN, _tanX).normalize()
+    _rotMat.makeBasis(_tanX, _tanY, floorN)
+    quat.setFromRotationMatrix(_rotMat)
+
+    const clip: [number, number, number, number] = [-0.5, 0.5, -0.5, 0.5]
+    let wallContact: { point: Vec; normal: Vec; surface: SurfaceType } | undefined
+    if (!probe) return { pos: floorPt, normal: floorN, surface, clipBounds: clip }
+
+    const halfX = scaleX * 0.48
+    const halfY = scaleY * 0.48
+    const probeWall = (dir: Vec, dist: number) => {
+      _probeOrigin.copy(floorPt).addScaledVector(floorN, 0.14)
+      const hit = probe.rayStatic(_probeOrigin, dir, dist)
+      if (hit && Math.abs(hit.normal.y) < 0.65) {
+        return { dist: _probeOrigin.distanceTo(hit.point), hit }
+      }
+      return null
+    }
+
+    // Check walls on +X/-X and +Y/-Y and gently nudge center away from single-sided walls
+    const wPosX = probeWall(_tanX, halfX)
+    const wNegX = probeWall(_probeDir.copy(_tanX).negate(), halfX)
+    if (wPosX && !wNegX) {
+      const shift = Math.min(halfX - wPosX.dist, scaleX * 0.22)
+      if (shift > 0.02) floorPt.addScaledVector(_tanX, -shift)
+    } else if (wNegX && !wPosX) {
+      const shift = Math.min(halfX - wNegX.dist, scaleX * 0.22)
+      if (shift > 0.02) floorPt.addScaledVector(_tanX, shift)
+    }
+    const wPosY = probeWall(_tanY, halfY)
+    const wNegY = probeWall(_probeDir.copy(_tanY).negate(), halfY)
+    if (wPosY && !wNegY) {
+      const shift = Math.min(halfY - wPosY.dist, scaleY * 0.22)
+      if (shift > 0.02) floorPt.addScaledVector(_tanY, -shift)
+    } else if (wNegY && !wPosY) {
+      const shift = Math.min(halfY - wNegY.dist, scaleY * 0.22)
+      if (shift > 0.02) floorPt.addScaledVector(_tanY, shift)
+    }
+
+    // Re-snap center after nudge so it stays flush on slopes
+    const resnap = probe.findFloor(floorPt.x, floorPt.y + 0.32, floorPt.z, 0.85)
+    if (resnap && Math.abs(resnap.point.y - floorPt.y) < 0.22) {
+      floorPt.copy(resnap.point)
+      floorN.copy(resnap.normal)
+      surface = resnap.surface
+    }
+
+    // Compute exact shader clip bounds along all 4 local axes (walls + drop-off ledges/steps!)
+    const checkSide = (dir: Vec, span: number, isMin: boolean, isYAxis: boolean) => {
+      const half = span * 0.5
+      let limit = half
+      const w = probeWall(dir, half)
+      if (w) {
+        limit = Math.min(limit, Math.max(0.06, w.dist - 0.015))
+        if (!wallContact || w.dist < half * 0.82) {
+          wallContact = {
+            point: new V(w.hit.point.x, floorPt.y + 0.09, w.hit.point.z),
+            normal: w.hit.normal.clone(),
+            surface: w.hit.surface,
+          }
+        }
+      }
+      // Check floor continuity at the edge (prevents pools from floating off stairs, platforms, catwalks, or ledges!)
+      const edgeDist = Math.min(limit, half * 0.92)
+      _probeOrigin.copy(floorPt).addScaledVector(dir, edgeDist)
+      const expectedY = _probeOrigin.y
+      const edgeFl = probe.findFloor(_probeOrigin.x, expectedY + 0.26, _probeOrigin.z, 0.52)
+      if (!edgeFl || Math.abs(edgeFl.point.y - expectedY) > 0.16) {
+        // Test midpoint to find tightest supported extent
+        const midDist = edgeDist * 0.5
+        _probeOrigin.copy(floorPt).addScaledVector(dir, midDist)
+        const midExpY = _probeOrigin.y
+        const midFl = probe.findFloor(_probeOrigin.x, midExpY + 0.26, _probeOrigin.z, 0.52)
+        limit =
+          midFl && Math.abs(midFl.point.y - midExpY) <= 0.16
+            ? Math.min(limit, midDist + 0.05)
+            : Math.min(limit, Math.max(0.08, midDist * 0.55))
+      }
+      const normLim = Math.min(0.5, Math.max(0.08, limit / Math.max(0.05, span)))
+      if (isYAxis) {
+        if (isMin) clip[2] = -normLim
+        else clip[3] = normLim
+      } else {
+        if (isMin) clip[0] = -normLim
+        else clip[1] = normLim
+      }
+    }
+
+    checkSide(_probeDir.copy(_tanX).negate(), scaleX, true, false)
+    checkSide(_tanX, scaleX, false, false)
+    checkSide(_probeDir.copy(_tanY).negate(), scaleY, true, true)
+    checkSide(_tanY, scaleY, false, true)
+
+    return { pos: floorPt, normal: floorN, surface, clipBounds: clip, wallContact }
+  }
+
+  /**
+   * Project a wall blood splatter against static wall bounds:
+   * - Clamps edges cleanly at pillar corners, doorways, container edges, wall tops & floor seams!
+   * - Detects floor contact beneath wall drips so dripping blood can pool on the floor baseboard!
+   */
+  private projectWallSplatter(
+    pos: Vec,
+    wallNormal: Vec,
+    scaleX: number,
+    scaleY: number,
+    quat: T.Quaternion,
+  ): {
+    surface: SurfaceType
+    clipBounds: [number, number, number, number]
+    baseboardFloor?: BloodSurfaceInfo
+  } {
+    const probe = this.envProbe
+    const surface: SurfaceType = probe ? probe.surfaceAt(pos, wallNormal) : 'concrete'
+    const clip: [number, number, number, number] = [-0.5, 0.5, -0.5, 0.5]
+    if (!probe) return { surface, clipBounds: clip }
+
+    _tanX.set(1, 0, 0).applyQuaternion(quat).normalize()
+    _tanY.set(0, 1, 0).applyQuaternion(quat).normalize()
+    const intoWall = _localNorm.copy(wallNormal).negate().normalize()
+
+    const hasWallAt = (dx: number, dy: number) => {
+      _probeOrigin
+        .copy(pos)
+        .addScaledVector(wallNormal, 0.14)
+        .addScaledVector(_tanX, dx)
+        .addScaledVector(_tanY, dy)
+      const hit = probe.rayStatic(_probeOrigin, intoWall, 0.32)
+      return !!hit && hit.normal.dot(wallNormal) > 0.72
+    }
+
+    const clampAxis = (dir: Vec, span: number, isMin: boolean, isYAxis: boolean) => {
+      const half = span * 0.5
+      let limit = half
+      // 1. Check perpendicular blocker along wall (inside corner, ceiling, or floor!)
+      _probeOrigin.copy(pos).addScaledVector(wallNormal, 0.1)
+      const blocker = probe.rayStatic(_probeOrigin, dir, half)
+      if (blocker) {
+        limit = Math.min(limit, Math.max(0.05, _probeOrigin.distanceTo(blocker.point) - 0.015))
+      }
+      // 2. Check wall face continuity at outer edge (outside corner, doorway, crate/container edge!)
+      const checkDist = Math.min(limit, half * 0.92)
+      const sign = isMin ? -1 : 1
+      const ok = isYAxis ? hasWallAt(0, sign * checkDist) : hasWallAt(sign * checkDist, 0)
+      if (!ok) {
+        const mid = checkDist * 0.5
+        const midOk = isYAxis ? hasWallAt(0, sign * mid) : hasWallAt(sign * mid, 0)
+        limit = midOk ? Math.min(limit, mid + 0.04) : Math.min(limit, Math.max(0.07, mid * 0.5))
+      }
+      const normLim = Math.min(0.5, Math.max(0.08, limit / Math.max(0.05, span)))
+      if (isYAxis) {
+        if (isMin) clip[2] = -normLim
+        else clip[3] = normLim
+      } else {
+        if (isMin) clip[0] = -normLim
+        else clip[1] = normLim
+      }
+    }
+
+    clampAxis(_probeDir.copy(_tanX).negate(), scaleX, true, false)
+    clampAxis(_tanX, scaleX, false, false)
+    clampAxis(_probeDir.copy(_tanY).negate(), scaleY, true, true)
+    clampAxis(_tanY, scaleY, false, true)
+
+    // Check if floor sits within wall drip reach below this splatter so drips pool on the floor baseboard!
+    let baseboardFloor: BloodSurfaceInfo | undefined
+    const floorProbeX = pos.x + wallNormal.x * 0.24
+    const floorProbeZ = pos.z + wallNormal.z * 0.24
+    const floorBelow = probe.findFloor(floorProbeX, pos.y + 0.05, floorProbeZ, scaleY * 0.72)
+    if (floorBelow) {
+      const dropDist = pos.y - floorBelow.point.y
+      if (dropDist >= 0.04 && dropDist <= scaleY * 0.52) {
+        clip[2] = Math.max(clip[2], -Math.max(0.05, dropDist / Math.max(0.05, scaleY)))
+        baseboardFloor = floorBelow
+      }
+    }
+
+    return { surface, clipBounds: clip, baseboardFloor }
   }
 
   /**
    * Ground organically-creeping arterial pool, animated gravity-dripping directional wall exit splatter,
    * diagonal blade cast-off arc, or directional blood drag smear (or thermal scorch / electric char!).
    */
-  addPool(
-    pos: Vec,
-    targetScale = 1.15,
-    normal?: Vec,
-    thermal = false,
-    electric = false,
-    opts?: {
-      bladeTangent?: Vec | null
-      slowBleed?: boolean
-      style?: 'pool' | 'wall' | 'blade' | 'smear'
-      dir?: Vec | null
-    },
-  ) {
-    if (this.pools.length >= 72) {
-      const old = this.pools.shift()!
-      this.scene.remove(old.mesh)
-      old.mat.dispose()
-    }
+  addPool(pos: Vec, targetScale = 1.15, normal?: Vec, thermal = false, electric = false, opts?: PoolOptions) {
     const isWall = !!normal && Math.abs(normal.y) < 0.7
     const isFluidBlood = !thermal && !electric
     const isBlade =
@@ -3097,6 +3627,85 @@ export class GoreSystem {
       (opts?.style === 'blade' || (!!opts?.bladeTangent && opts.bladeTangent.lengthSq() > 1e-6))
     const isSmear = isFluidBlood && opts?.style === 'smear'
     const isWallDrip = isFluidBlood && isWall && !isBlade && !isSmear
+    const priority: 0 | 1 | 2 =
+      opts?.priority ?? (opts?.slowBleed || (isWall && targetScale >= 0.85) ? 2 : isSmear ? 0 : 1)
+
+    const scaleX = isBlade ? targetScale * 1.9 : isSmear ? targetScale * 1.65 : targetScale
+    const scaleY = isBlade
+      ? targetScale * 0.58
+      : isSmear
+        ? targetScale * 0.68
+        : isWall
+          ? targetScale * 1.38
+          : targetScale
+
+    // Compute initial orientation in a local quaternion (addPool can recurse for secondary baseboard stains!)
+    const poolQuat = new T.Quaternion()
+    const surfNorm = normal && normal.lengthSq() > 1e-6 ? normal.clone().normalize() : new V(0, 1, 0)
+    const alignVec = isBlade ? opts?.bladeTangent : isSmear ? opts?.dir : null
+    if (isWall) {
+      buildWoundQuaternion(surfNorm, poolQuat, alignVec, thermal || electric)
+    } else if (alignVec && alignVec.lengthSq() > 1e-6) {
+      buildWoundQuaternion(surfNorm, poolQuat, alignVec, false)
+    } else {
+      buildWoundQuaternion(surfNorm, poolQuat, null, true)
+    }
+
+    let placePos = pos.clone()
+    let placeNorm = surfNorm
+    let resolvedSurf: SurfaceType =
+      opts?.surface ?? (this.envProbe ? this.envProbe.surfaceAt(placePos, placeNorm) : 'concrete')
+    let clipBounds: [number, number, number, number] = opts?.clipBounds
+      ? [opts.clipBounds[0], opts.clipBounds[1], opts.clipBounds[2], opts.clipBounds[3]]
+      : [-0.5, 0.5, -0.5, 0.5]
+
+    // Smart environment projection: snap to slopes/elevated floors, clip cleanly against walls/ledges/corners,
+    // and spawn subtle secondary baseboard contact stains BEFORE pushing the primary pool!
+    if (!opts?.skipProject && this.envProbe) {
+      if (isWall) {
+        const proj = this.projectWallSplatter(placePos, placeNorm, scaleX, scaleY, poolQuat)
+        resolvedSurf = opts?.surface ?? proj.surface
+        clipBounds = proj.clipBounds
+        if (isFluidBlood && !isSmear && !opts?.skipSecondary && proj.baseboardFloor && targetScale >= 0.65) {
+          this.addPool(
+            proj.baseboardFloor.point,
+            Math.min(1.05, targetScale * 0.56),
+            proj.baseboardFloor.normal,
+            false,
+            false,
+            {
+              surface: proj.baseboardFloor.surface,
+              priority: 1,
+              skipSecondary: true,
+              slowBleed: true,
+            },
+          )
+        }
+      } else {
+        const proj = this.projectFloorPool(placePos, scaleX, scaleY, normal, poolQuat)
+        placePos = proj.pos
+        placeNorm = proj.normal
+        resolvedSurf = opts?.surface ?? proj.surface
+        clipBounds = proj.clipBounds
+        if (isFluidBlood && !isSmear && !opts?.skipSecondary && proj.wallContact && targetScale >= 0.8) {
+          this.addPool(
+            proj.wallContact.point,
+            Math.min(0.65, targetScale * 0.36),
+            proj.wallContact.normal,
+            false,
+            false,
+            {
+              style: 'smear',
+              surface: proj.wallContact.surface,
+              priority: 1,
+              skipSecondary: true,
+            },
+          )
+        }
+      }
+    }
+
+    this.evictPoolIfFull(priority)
 
     const variant: FluidDecalVariant = isBlade
       ? getBladeVariant(this.bladeVariantIdx++)
@@ -3109,7 +3718,7 @@ export class GoreSystem {
     let mat: T.MeshPhysicalMaterial
     let uniforms: BloodPoolUniforms | undefined
     if (isFluidBlood) {
-      const made = createBloodPoolMaterial(variant, isWallDrip)
+      const made = createBloodPoolMaterial(variant, isWallDrip, resolvedSurf, clipBounds)
       mat = made.mat
       uniforms = made.uniforms
       if (isBlade || isSmear) {
@@ -3121,7 +3730,7 @@ export class GoreSystem {
         uniforms.uDrip.value = 0.04
       } else {
         // Floor pools start with immediate splash satellites + tight core, then creep organically outward!
-        uniforms.uFlow.value = opts?.slowBleed ? 0.1 : 0.22
+        uniforms.uFlow.value = opts?.slowBleed ? 0.12 : 0.26
         uniforms.uDrip.value = 1.0
       }
     } else {
@@ -3143,75 +3752,75 @@ export class GoreSystem {
       })
     }
 
-    const m = mesh(this.scene, this.poolGeo, mat, pos.x, pos.y, pos.z)
+    const m = mesh(this.scene, this.poolGeo, mat, placePos.x, placePos.y, placePos.z)
     m.castShadow = m.receiveShadow = false
-    const scaleX = isBlade ? targetScale * 1.9 : isSmear ? targetScale * 1.65 : targetScale
-    const scaleY = isBlade
-      ? targetScale * 0.58
-      : isSmear
-        ? targetScale * 0.68
-        : isWall
-          ? targetScale * 1.38
-          : targetScale
+    const zLift = (isWall ? 0.022 : 0.016) + (this.pools.length % 28) * 0.00022
+    m.position.addScaledVector(placeNorm, zLift)
+    m.quaternion.copy(poolQuat)
 
-    if (isWall && normal) {
-      m.position.addScaledVector(normal, 0.022 + (this.pools.length % 12) * 0.0003)
-      // Orient with world +Y upward so vertical wall blood drips ALWAYS run straight downward!
-      const tan = isBlade ? opts?.bladeTangent : isSmear ? opts?.dir : null
-      buildWoundQuaternion(normal, m.quaternion, tan, thermal || electric)
+    if (isWall || isFluidBlood) {
+      // Fluid blood pools stamp at FULL final scale so shader uFlow creeps organically without sliding droplets!
       m.scale.set(scaleX, scaleY, 1)
     } else {
-      m.position.y = Math.max(0.019, pos.y) + this.pools.length * 0.0002
-      const alignVec = isBlade ? opts?.bladeTangent : isSmear ? opts?.dir : null
-      if (alignVec && alignVec.lengthSq() > 1e-6) {
-        buildWoundQuaternion(_upRef.set(0, 1, 0), m.quaternion, alignVec, false)
-      } else {
-        m.rotation.x = -Math.PI / 2
-        m.rotation.z = Math.random() * Math.PI * 2
-      }
-      // Fluid blood pools stamp at FULL final scale so shader uFlow creeps organically without sliding droplets!
-      if (isFluidBlood) m.scale.set(scaleX, scaleY, 1)
-      else m.scale.set(0.22, 0.22, 1)
+      m.scale.set(0.22, 0.22, 1)
     }
+
+    const flowRate = opts?.slowBleed
+      ? resolvedSurf === 'sand'
+        ? 0.26
+        : 0.22
+      : resolvedSurf === 'sand'
+        ? 0.65
+        : 0.82
+    const dripRate =
+      (resolvedSurf === 'metal' ? 0.34 : resolvedSurf === 'sand' ? 0.18 : 0.25) + Math.random() * 0.14
+    const maxAge = opts?.maxAge ?? this.poolMaxAge
 
     this.pools.push({
       mesh: m,
       age: 0,
       targetScaleX: scaleX,
       targetScaleY: scaleY,
-      maxAge: opts?.slowBleed ? 32 : 24,
+      maxAge,
       mat,
       uniforms,
       thermal,
       electric,
       isWall,
       slowBleed: !!opts?.slowBleed,
-      flowRate: opts?.slowBleed ? 0.22 : 0.78,
-      dripRate: 0.24 + Math.random() * 0.14,
+      surface: resolvedSurf,
+      priority,
+      flowRate,
+      dripRate,
+      settled: false,
     })
 
-    // Scatter 3-5 crisp forensic micro-spatter droplets around wall splatters & heavy floor impacts!
-    if (isFluidBlood && targetScale >= 0.45 && !isSmear) {
-      const spCount = isWall ? 5 : 3
-      const surfN = isWall && normal ? normal : _upRef.set(0, 1, 0)
+    // Scatter crisp forensic micro-spatter droplets around wall splatters & heavy floor impacts (clipped to supported surface!)
+    if (isFluidBlood && targetScale >= 0.45 && !isSmear && !opts?.skipSecondary) {
+      const spCount = isWall ? 6 : targetScale >= 1.3 ? 5 : 3
       for (let i = 0; i < spCount; i++) {
         const a = Math.random() * Math.PI * 2
-        const dist = targetScale * (0.48 + Math.random() * 0.46)
-        _poolPos.copy(pos)
-        if (isWall && normal) {
-          buildWoundQuaternion(normal, _spurtQuat, null, false)
-          _localPos.set(Math.cos(a) * dist, Math.sin(a) * dist * 1.1, 0).applyQuaternion(_spurtQuat)
-          _poolPos.add(_localPos)
-        } else {
-          _poolPos.x += Math.cos(a) * dist
-          _poolPos.z += Math.sin(a) * dist
+        const dist = targetScale * (0.44 + Math.random() * 0.46)
+        const lx = Math.cos(a) * dist
+        const ly = Math.sin(a) * dist * (isWall ? 1.05 : 1.0)
+        // Stay inside clipped wall/floor bounds so scattered satellites never overhang ledges or corners!
+        if (
+          lx < clipBounds[0] * scaleX ||
+          lx > clipBounds[1] * scaleX ||
+          ly < clipBounds[2] * scaleY ||
+          ly > clipBounds[3] * scaleY
+        ) {
+          continue
         }
+        _localPos.set(lx, ly, 0).applyQuaternion(poolQuat)
+        _poolPos.copy(placePos).add(_localPos)
         this.addMicroSpatter(
           _poolPos,
-          surfN,
-          new V(Math.cos(a) * 3.0, 0, Math.sin(a) * 3.0),
-          0.075 + Math.random() * 0.085,
+          placeNorm,
+          _localPos.clone().normalize().multiplyScalar(3.2),
+          0.08 + Math.random() * 0.09,
           isWall,
+          resolvedSurf,
         )
       }
     }
@@ -3563,15 +4172,34 @@ export class GoreSystem {
             d.vel.x *= drag
             d.vel.z *= drag
           }
-          if (d.pos.y <= 0.025) {
-            // Paint crisp velocity-aligned wet micro-spatter where blood drops/strands hit the ground (ZERO frozen floor logs!)
+          // Refresh cached floor elevation when airborne droplets travel horizontally across steps/decks/ramps!
+          if (
+            this.envProbe &&
+            !d.electric &&
+            Math.hypot(d.pos.x - d.lastProbeX, d.pos.z - d.lastProbeZ) > 1.15
+          ) {
+            const fl = this.envProbe.findFloor(d.pos.x, d.pos.y + 0.35, d.pos.z, 5.5)
+            if (fl) {
+              d.floorY = fl.point.y
+              d.floorNormal.copy(fl.normal)
+              d.floorSurface = fl.surface
+            }
+            d.lastProbeX = d.pos.x
+            d.lastProbeZ = d.pos.z
+          }
+          if (d.pos.y <= d.floorY + 0.025) {
+            // Paint crisp velocity-aligned surface-aware wet micro-spatter on the ACTUAL floor elevation!
             if (d.canSpatter && !d.electric) {
-              _poolPos.set(d.pos.x, 0.017, d.pos.z)
+              const fl = this.envProbe ? this.envProbe.findFloor(d.pos.x, d.pos.y + 0.35, d.pos.z, 1.5) : null
+              const hitY = fl ? fl.point.y : d.floorY
+              const hitN = fl ? fl.normal : d.floorNormal
+              const hitS = fl ? fl.surface : d.floorSurface
+              _poolPos.set(d.pos.x, hitY, d.pos.z)
               const spScale =
                 kind === 'strand'
-                  ? 0.095 + Math.random() * 0.085
-                  : Math.max(0.045, d.baseSize * (4.8 + Math.random() * 2.8))
-              this.addMicroSpatter(_poolPos, _upRef.set(0, 1, 0), d.vel, spScale, false)
+                  ? 0.115 + Math.random() * 0.095
+                  : Math.max(0.055, d.baseSize * (5.2 + Math.random() * 3.0))
+              this.addMicroSpatter(_poolPos, hitN, d.vel, spScale, false, hitS)
             }
             const last = --count
             if (i !== last) {
@@ -3719,15 +4347,49 @@ export class GoreSystem {
           g.euler.x += g.rot.x * dt
           g.euler.y += g.rot.y * dt
           g.euler.z += g.rot.z * dt
-          if (g.pos.y <= 0.04) {
-            g.pos.y = 0.04
+          if (this.envProbe && Math.hypot(g.pos.x - g.lastProbeX, g.pos.z - g.lastProbeZ) > 0.9) {
+            const fl = this.envProbe.findFloor(g.pos.x, g.pos.y + 0.35, g.pos.z, 5.5)
+            if (fl) {
+              g.floorY = fl.point.y
+              g.floorNormal.copy(fl.normal)
+              g.floorSurface = fl.surface
+            }
+            g.lastProbeX = g.pos.x
+            g.lastProbeZ = g.pos.z
+          }
+          if (g.pos.y <= g.floorY + 0.04) {
+            g.pos.y = g.floorY + 0.04
             g.vel.y = Math.abs(g.vel.y) * 0.34
             g.vel.x *= 0.56
             g.vel.z *= 0.56
             g.rot.multiplyScalar(0.5)
             g.bounces++
-            if (g.bounces === 1 && g.isMeat) {
-              this.addPool(_poolPos.set(g.pos.x, 0.02, g.pos.z), 0.32 + Math.random() * 0.24)
+            if (g.isMeat && (g.bounces === 1 || g.bounces === 2)) {
+              // Paint clustered instanced micro-spatters on meat gib bounces (zero draw-call bloat, never evicts corpse pools!)
+              _poolPos.set(g.pos.x, g.floorY, g.pos.z)
+              this.addMicroSpatter(
+                _poolPos,
+                g.floorNormal,
+                g.vel,
+                g.bounces === 1 ? 0.18 + Math.random() * 0.1 : 0.11 + Math.random() * 0.07,
+                false,
+                g.floorSurface,
+              )
+              if (g.bounces === 1) {
+                for (let k = 0; k < 2; k++) {
+                  const a = Math.random() * Math.PI * 2
+                  const r = 0.08 + Math.random() * 0.14
+                  _poolPos.set(g.pos.x + Math.cos(a) * r, g.floorY, g.pos.z + Math.sin(a) * r)
+                  this.addMicroSpatter(
+                    _poolPos,
+                    g.floorNormal,
+                    g.vel,
+                    0.085 + Math.random() * 0.06,
+                    false,
+                    g.floorSurface,
+                  )
+                }
+              }
             }
           }
           moved = true
@@ -3786,17 +4448,58 @@ export class GoreSystem {
             )
           }
         }
-        if (p.root.position.y <= p.radius) {
-          p.root.position.y = p.radius
+        if (
+          this.envProbe &&
+          Math.hypot(p.root.position.x - p.lastProbeX, p.root.position.z - p.lastProbeZ) > 0.85
+        ) {
+          const fl = this.envProbe.findFloor(
+            p.root.position.x,
+            p.root.position.y + 0.4,
+            p.root.position.z,
+            6.0,
+          )
+          if (fl) {
+            p.floorY = fl.point.y
+            p.floorNormal.copy(fl.normal)
+            p.floorSurface = fl.surface
+          }
+          p.lastProbeX = p.root.position.x
+          p.lastProbeZ = p.root.position.z
+        }
+        if (p.root.position.y <= p.floorY + p.radius) {
+          p.root.position.y = p.floorY + p.radius
           p.vel.y = Math.abs(p.vel.y) * 0.32
           p.vel.x *= 0.52
           p.vel.z *= 0.52
           p.rot.multiplyScalar(0.45)
           p.bounces++
           if (p.bleeds && (p.bounces === 1 || p.bounces === 2)) {
-            this.addPool(new V(p.root.position.x, 0.02, p.root.position.z), p.bounces === 1 ? 0.78 : 0.44)
+            this.addPool(
+              new V(p.root.position.x, p.floorY, p.root.position.z),
+              p.bounces === 1 ? 0.92 : 0.62,
+              p.floorNormal,
+              false,
+              false,
+              {
+                surface: p.floorSurface,
+                slowBleed: p.bounces === 2,
+                priority: p.bounces === 1 ? 2 : 1,
+                style: p.bounces === 1 && p.vel.lengthSq() > 4 ? 'smear' : 'pool',
+                dir: p.vel,
+              },
+            )
           } else if (p.thermal && p.bounces === 1) {
-            this.addPool(new V(p.root.position.x, 0.02, p.root.position.z), 0.52, undefined, true)
+            this.addPool(
+              new V(p.root.position.x, p.floorY, p.root.position.z),
+              0.54,
+              p.floorNormal,
+              true,
+              false,
+              {
+                surface: p.floorSurface,
+                priority: 1,
+              },
+            )
           }
         }
       }
@@ -3805,34 +4508,43 @@ export class GoreSystem {
     for (let i = this.pools.length - 1; i >= 0; i--) {
       const p = this.pools[i]
       p.age += dt
-      if (p.age >= p.maxAge) {
+      if (Number.isFinite(p.maxAge) && p.age >= p.maxAge) {
         this.scene.remove(p.mesh)
         p.mat.dispose()
         this.pools.splice(i, 1)
         continue
       }
+      const fading = Number.isFinite(p.maxAge) && p.age > p.maxAge - 3.0
+      if (p.settled && !fading) continue
       if (p.uniforms) {
         // Fluid blood pool / wall splatter: organic FBM capillary creeping + animated downward gravity wall drips!
         if (!p.isWall && p.uniforms.uFlow.value < 1.0) {
           const grow = Math.min(1, p.age * p.flowRate)
           const ease = 1 - Math.pow(1 - grow, 2.4)
-          const startFlow = p.slowBleed ? 0.1 : 0.22
+          const startFlow = p.slowBleed ? 0.12 : 0.26
           p.uniforms.uFlow.value = Math.min(1, startFlow + (1 - startFlow) * ease)
         }
         if (p.isWall && p.uniforms.uDrip.value < 1.0) {
           const dripGrow = Math.min(1, p.age * p.dripRate)
           p.uniforms.uDrip.value = Math.min(1, 0.04 + 0.96 * (1 - Math.pow(1 - dripGrow, 1.85)))
         }
-        // Gradual differential coagulation: edges dry over ~6-14s while thick core stays rich glossy crimson!
-        const coagDur = p.slowBleed ? 14.0 : p.isWall ? 9.5 : 10.0
+        // Gradual differential coagulation: sand absorbs faster, concrete/metal hold wet arterial gloss longer!
+        const coagDur = p.surface === 'sand' ? 14.0 : p.slowBleed ? 24.0 : p.isWall ? 16.0 : 18.0
         const coagT = Math.min(1, p.age / coagDur)
         p.uniforms.uCoag.value = coagT
-        // Keep physical material properties aligned for reflections & tests (never milky fog, always >= 0.22 clearcoat!)
-        p.mat.roughness = 0.075 + coagT * 0.44
-        p.mat.clearcoat = Math.max(0.24, 0.92 - coagT * 0.68)
-        p.mat.clearcoatRoughness = 0.042 + coagT * 0.16
-        p.mat.envMapIntensity = (p.isWall ? 0.42 : 0.34) - coagT * 0.16
-        p.uniforms.uFade.value = p.age > p.maxAge - 2.5 ? Math.max(0, (p.maxAge - p.age) / 2.5) : 1.0
+        const isSand = p.surface === 'sand'
+        const isMetal = p.surface === 'metal'
+        // Keep physical material properties aligned for reflections & tests (never milky fog, always >= 0.20 clearcoat!)
+        p.mat.roughness = isSand ? 0.36 + coagT * 0.52 : (isMetal ? 0.065 : 0.09) + coagT * 0.44
+        p.mat.clearcoat = isSand
+          ? Math.max(0.2, 0.28 - coagT * 0.08)
+          : Math.max(0.24, (isMetal ? 0.9 : 0.82) - coagT * 0.56)
+        p.mat.clearcoatRoughness = (isSand ? 0.22 : 0.05) + coagT * 0.18
+        p.mat.envMapIntensity = (isSand ? 0.12 : p.isWall ? 0.26 : 0.22) - coagT * (isSand ? 0.06 : 0.1)
+        p.uniforms.uFade.value = fading ? Math.max(0, (p.maxAge - p.age) / 3.0) : 1.0
+        if (coagT >= 1.0 && p.uniforms.uFlow.value >= 1.0 && p.uniforms.uDrip.value >= 1.0 && !fading) {
+          p.settled = true
+        }
       } else {
         // Thermal scorch / electric char decal expansion & cooling
         if (!p.isWall) {
@@ -3848,7 +4560,8 @@ export class GoreSystem {
           p.mat.color.copy(arcCol).lerp(charCol, clotT)
           p.mat.emissiveIntensity = Math.max(0, 1.4 * (1 - clotT) * (0.6 + 0.4 * Math.sin(p.age * 42)))
         }
-        if (p.age > p.maxAge - 2) p.mat.opacity = 0.9 * ((p.maxAge - p.age) / 2)
+        if (fading) p.mat.opacity = 0.9 * Math.max(0, (p.maxAge - p.age) / 3.0)
+        if (clotT >= 1.0 && p.age >= 0.6 && !fading) p.settled = true
       }
     }
 
@@ -4062,9 +4775,11 @@ export class GoreSystem {
     this.microSpatterMesh.instanceColor!.clearUpdateRanges()
     this.microSpatterTileAttr.clearUpdateRanges()
     this.microSpatterWetAttr.clearUpdateRanges()
+    this.microSpatterSurfaceAttr.clearUpdateRanges()
     for (let i = 0; i < MAX_MICRO_SPATTERS; i++) {
       this.microSpatters[i].age = 99
       this.microSpatterWets[i] = 0
+      this.microSpatterSurfaces[i] = 0
     }
     this.gibCount = 0
     this.gibMesh.count = 0
