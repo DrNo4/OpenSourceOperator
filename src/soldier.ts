@@ -53,15 +53,15 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     helmetMax: 45,
     platePenThreshold: 0.85,
     helmetPenThreshold: 0.85,
-    speedMul: 1,
-    fireCooldown: [1.55, 1.15],
-    shotSpeed: 16,
-    shotDamage: 13,
-    burst: 2,
-    magSize: 18,
-    reloadTime: 1.65,
-    suppressResist: 0.85,
-    accuracySpread: 0.014,
+    speedMul: 1.04,
+    fireCooldown: [1.12, 0.78],
+    shotSpeed: 88,
+    shotDamage: 14,
+    burst: 3,
+    magSize: 24,
+    reloadTime: 1.55,
+    suppressResist: 0.78,
+    accuracySpread: 0.013,
   },
   recon: {
     role: 'recon',
@@ -70,15 +70,15 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     helmetMax: 0,
     platePenThreshold: 0,
     helmetPenThreshold: 0,
-    speedMul: 1.28,
-    fireCooldown: [1.2, 0.9],
-    shotSpeed: 16,
-    shotDamage: 10,
-    burst: 3,
-    magSize: 24,
-    reloadTime: 1.45,
-    suppressResist: 0.9,
-    accuracySpread: 0.02,
+    speedMul: 1.32,
+    fireCooldown: [0.95, 0.62],
+    shotSpeed: 78,
+    shotDamage: 11,
+    burst: 4,
+    magSize: 28,
+    reloadTime: 1.35,
+    suppressResist: 0.82,
+    accuracySpread: 0.018,
   },
   heavy: {
     role: 'heavy',
@@ -87,15 +87,15 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     helmetMax: 85,
     platePenThreshold: 1.2,
     helmetPenThreshold: 1.2,
-    speedMul: 0.85,
-    fireCooldown: [1.85, 1.15],
-    shotSpeed: 15,
+    speedMul: 0.88,
+    fireCooldown: [1.32, 0.82],
+    shotSpeed: 84,
     shotDamage: 15,
-    burst: 3,
-    magSize: 30,
-    reloadTime: 2.15,
-    suppressResist: 0.25,
-    accuracySpread: 0.022,
+    burst: 5,
+    magSize: 40,
+    reloadTime: 2.05,
+    suppressResist: 0.2,
+    accuracySpread: 0.02,
   },
   medic: {
     role: 'medic',
@@ -104,15 +104,15 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     helmetMax: 0,
     platePenThreshold: 0.85,
     helmetPenThreshold: 0,
-    speedMul: 1.06,
-    fireCooldown: [1.65, 1.1],
-    shotSpeed: 16,
-    shotDamage: 12,
-    burst: 2,
-    magSize: 16,
-    reloadTime: 1.65,
-    suppressResist: 1.0,
-    accuracySpread: 0.016,
+    speedMul: 1.08,
+    fireCooldown: [1.2, 0.75],
+    shotSpeed: 82,
+    shotDamage: 13,
+    burst: 3,
+    magSize: 24,
+    reloadTime: 1.55,
+    suppressResist: 0.92,
+    accuracySpread: 0.014,
   },
   marksman: {
     role: 'marksman',
@@ -121,15 +121,15 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     helmetMax: 40,
     platePenThreshold: 0.85,
     helmetPenThreshold: 0.85,
-    speedMul: 0.92,
-    fireCooldown: [2.25, 1.15],
-    shotSpeed: 34,
-    shotDamage: 22,
+    speedMul: 0.96,
+    fireCooldown: [1.6, 0.82],
+    shotSpeed: 142,
+    shotDamage: 38,
     burst: 1,
-    magSize: 5,
-    reloadTime: 1.95,
+    magSize: 6,
+    reloadTime: 1.85,
     suppressResist: 1.05,
-    accuracySpread: 0.004,
+    accuracySpread: 0.0028,
   },
   grenadier: {
     role: 'grenadier',
@@ -138,15 +138,15 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     helmetMax: 55,
     platePenThreshold: 1.15,
     helmetPenThreshold: 1.15,
-    speedMul: 0.96,
-    fireCooldown: [1.65, 1.05],
-    shotSpeed: 15,
+    speedMul: 1.0,
+    fireCooldown: [1.22, 0.78],
+    shotSpeed: 85,
     shotDamage: 14,
-    burst: 2,
-    magSize: 16,
-    reloadTime: 1.75,
-    suppressResist: 0.65,
-    accuracySpread: 0.018,
+    burst: 3,
+    magSize: 21,
+    reloadTime: 1.65,
+    suppressResist: 0.58,
+    accuracySpread: 0.016,
   },
   director: {
     role: 'director',
@@ -155,15 +155,15 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
     helmetMax: 0,
     platePenThreshold: 0.85,
     helmetPenThreshold: 0,
-    speedMul: 1.14,
-    fireCooldown: [1.3, 0.85],
-    shotSpeed: 18,
-    shotDamage: 13,
-    burst: 3,
-    magSize: 20,
-    reloadTime: 1.4,
-    suppressResist: 0.85,
-    accuracySpread: 0.013,
+    speedMul: 1.18,
+    fireCooldown: [1.0, 0.65],
+    shotSpeed: 86,
+    shotDamage: 14,
+    burst: 4,
+    magSize: 24,
+    reloadTime: 1.35,
+    suppressResist: 0.78,
+    accuracySpread: 0.012,
   },
 }
 
@@ -189,6 +189,7 @@ export type SoldierRig = HumanoidRig & {
   weapon: T.Group
   muzzle: T.Object3D
   muzzleFlash: T.Sprite
+  rocketMuzzle?: T.Object3D
 }
 
 const skinTones = [0xdba480, 0xc38963, 0x8a583b, 0xe4b694, 0xa66e4c]
@@ -532,6 +533,11 @@ function buildWeaponTemplate(role: SoldierRole) {
     box(w, gunDark, 0, -0.02, 0.33, 0.026, 0.085, 0.028, 0.006)
     box(w, role === 'director' ? brass : gunMetal, 0, -0.07, 0.14, 0.028, 0.15, 0.038, 0.006).rotation.x =
       -0.12
+    if (role === 'recon') {
+      // Underslung compact CQB auto-scattergun tube (Super Soldier PDW + Scattergun combo!)
+      tube(w, gunEdge, 0.36, 0.02, 0.24, 0, -0.004)
+      box(w, polymer(0xc84624, 0.44, 0.14), 0, -0.004, 0.26, 0.032, 0.028, 0.056, 0.005)
+    }
     if (role === 'director') {
       box(w, brass, 0, 0.082, 0.12, 0.038, 0.028, 0.09, 0.005)
     }
@@ -546,7 +552,18 @@ function buildWeaponTemplate(role: SoldierRole) {
     tube(w, lensMat, 0.278, 0.025, 0.008, 0, 0.114)
     box(w, gunMetal, 0, 0.082, 0.06, 0.022, 0.034, 0.022)
     box(w, gunMetal, 0, 0.082, 0.17, 0.022, 0.034, 0.022)
-    for (const s of [-1, 1]) tube(w, gunDark, 0.44, 0.009, 0.21, s * 0.034, 0.008)
+    // EM hyper-velocity rail accelerator rails along barrel shroud
+    for (const s of [-1, 1]) {
+      tube(w, gunDark, 0.44, 0.009, 0.21, s * 0.034, 0.008)
+      box(w, polymer(0x28c8e6, 0.32, 0.4), s * 0.028, 0.046, 0.56, 0.009, 0.014, 0.32, 0.002)
+    }
+  } else if (role === 'medic') {
+    // Thermal Plasma Carbine coils + heat-sink shroud
+    box(w, gunDark, 0, -0.068, 0.16, 0.034, 0.145, 0.062, 0.007).rotation.x = -0.16
+    box(w, gunEdge, 0, 0.084, 0.11, 0.042, 0.042, 0.088, 0.007)
+    for (let k = 0; k < 3; k++) {
+      box(w, polymer(0xff7824, 0.35, 0.3), 0, 0.042, 0.31 + k * 0.068, 0.056, 0.024, 0.022, 0.004)
+    }
   } else if (role === 'grenadier') {
     box(w, gunDark, 0, -0.068, 0.14, 0.036, 0.145, 0.064, 0.007).rotation.x = -0.15
     tube(w, gunDark, 0.36, 0.025, 0.28, 0, -0.004)
@@ -769,6 +786,7 @@ type SoldierTemplate = {
   headgear: T.Group
   headgearDamaged: T.Group
   openChest: T.Group
+  shoulderGear?: T.Group
   stumps: {
     head: T.Group
     armR: T.Group
@@ -794,6 +812,7 @@ type RoleParts = {
   headgear: T.Group
   headgearDamaged: T.Group
   openChest: T.Group
+  shoulderGear?: T.Group
   weapon: T.Group
 }
 
@@ -1035,6 +1054,30 @@ function getRoleParts(role: SoldierRole): RoleParts {
   const headgear = buildHeadgear(role, pal)
   const headgearDamaged = buildHeadgearDamaged(role, pal)
 
+  // Super Soldier exo shoulder-mounted rocket pods (Heavy dual micro-rocket pod / Grenadier AT rocket tube)
+  let shoulderGear: T.Group | undefined
+  if (role === 'heavy') {
+    shoulderGear = new T.Group()
+    // Articulated exo-mount strut on left shoulder + dual-tube rocket pod!
+    box(shoulderGear, gunMetal, 0.24, 0.47, -0.04, 0.056, 0.16, 0.08, 0.01)
+    box(shoulderGear, gunDark, 0.27, 0.56, 0.02, 0.15, 0.12, 0.38, 0.014)
+    for (const sx of [-0.034, 0.034]) {
+      tube(shoulderGear, gunEdge, 0.22, 0.028, 0.06, 0.27 + sx, 0.56)
+      tube(shoulderGear, polymer(0xaa281c, 0.42, 0.18), 0.23, 0.019, 0.035, 0.27 + sx, 0.56)
+    }
+    box(shoulderGear, polymer(0xf08c24, 0.4, 0.2), 0.348, 0.57, 0.1, 0.014, 0.036, 0.08, 0.003)
+    bakeShared(shoulderGear)
+  } else if (role === 'grenadier') {
+    shoulderGear = new T.Group()
+    // Compact shoulder-mounted HE rocket launcher tube over left shoulder
+    box(shoulderGear, gunMetal, 0.21, 0.46, -0.05, 0.048, 0.13, 0.072, 0.008)
+    tube(shoulderGear, polymer(0x4b563c, 0.56, 0.18), 0.02, 0.048, 0.48, 0.24, 0.55)
+    tube(shoulderGear, gunEdge, 0.25, 0.054, 0.055, 0.24, 0.55)
+    tube(shoulderGear, gunEdge, -0.21, 0.054, 0.05, 0.24, 0.55)
+    box(shoulderGear, polymer(0xe85a20, 0.42, 0.18), 0.29, 0.56, 0.11, 0.012, 0.026, 0.072, 0.003)
+    bakeShared(shoulderGear)
+  }
+
   // Hyper-Detailed Recessed Internal Thoracic Cavity (strictly recessed z <= 0.142*hs: ZERO outward protrusion!)
   const openChest = new T.Group()
   // Full-depth organic glistening visceral sleeve lining the carved cavity tunnel
@@ -1130,6 +1173,7 @@ function getRoleParts(role: SoldierRole): RoleParts {
     headgear,
     headgearDamaged,
     openChest,
+    shoulderGear,
     weapon,
   }
   rolePartCache.set(role, cached)
@@ -1714,6 +1758,7 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
     headgear: rp.headgear,
     headgearDamaged: rp.headgearDamaged,
     openChest: rp.openChest,
+    shoulderGear: rp.shoulderGear,
     stumps: cp.stumps,
     weapon: rp.weapon,
     legs: cp.legs,
@@ -1776,6 +1821,12 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
   const openChest = tpl.openChest.clone(true)
   bindDefaultMats(openChest)
   body.add(openChest)
+
+  let rocketMuzzle: T.Object3D | undefined
+  if (tpl.shoulderGear) {
+    body.add(tpl.shoulderGear.clone(true))
+    rocketMuzzle = group(body, role === 'heavy' ? 0.27 : 0.24, role === 'heavy' ? 0.56 : 0.55, 0.29)
+  }
 
   const stumpHead = tpl.stumps.head.clone(true)
   const stumpArmR = tpl.stumps.armR.clone(true)
@@ -1899,6 +1950,7 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
     weapon,
     muzzle,
     muzzleFlash,
+    rocketMuzzle,
     legs: [leg0, leg1],
     shins: [shin0, shin1],
     arms: [arm0, arm1],

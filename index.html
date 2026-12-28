@@ -184,7 +184,7 @@
         </div>
         <div id="hitArcs" aria-hidden="true"></div>
         <div id="grenadeWarn" hidden>
-          <span id="grenadeArrow">▲</span><b>GRENADE</b><span id="grenadeDist">3.2m</span>
+          <span id="grenadeArrow">▲</span><b id="grenadeLabel">GRENADE</b><span id="grenadeDist">3.2m</span>
         </div>
         <div id="reticle"><i></i><i></i><i></i><i></i></div>
         <div id="hit">✕</div>
@@ -353,6 +353,19 @@
                 </select></label
               >
               <p id="aiSummary"></p>
+              <label
+                >Outpost threat
+                <select id="threatTier">
+                  <option value="garrison">Tier 1 · Garrison (Easy)</option>
+                  <option value="hardened">Tier 2 · Hardened Outpost (Medium)</option>
+                  <option value="supersoldier" selected>Tier 3 · Super Soldier Force (Hard)</option>
+                  <option value="citadel">Tier 4 · Apex Citadel (Extreme)</option>
+                </select></label
+              >
+              <p id="threatSummary"></p>
+              <div id="enemySliders"></div>
+              <label>Enemy rockets <input id="enemyRockets" type="checkbox" checked /></label>
+              <label>Super Soldier weapon combos <input id="enemyCombos" type="checkbox" checked /></label>
               <label>Hostile soldiers <input id="hostile" type="checkbox" /></label>
               <label id="respawnRow"
                 >Auto-respawn soldiers <input id="respawn" type="checkbox" checked
@@ -414,6 +427,10 @@
             Choose a live sandbox or mission test sector. All Super Soldier tuning sliders, classes, and
             weapons — including the <b>[6] LD-9 Valkyrie Air Strike Designator</b> — carry across every level.
           </p>
+          <div class="levelThreatWrap">
+            <span class="levelThreatLabel">OUTPOST THREAT TIER</span>
+            <div id="levelThreatBar" class="levelThreatBar"></div>
+          </div>
           <div id="levelGrid" class="levelGrid"></div>
         </div>
       </section>

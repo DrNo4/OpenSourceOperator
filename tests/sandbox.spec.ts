@@ -718,8 +718,14 @@ test('soldier archetypes, ballistic armor plates, helmet deflection, and equipme
     // 7. rebuildSquad() while hostile tracers are mid-flight clears shots safely with zero Rapier errors
     g.reset()
     g.settings.hostile = true
-    run(95)
-    const shotsBeforeRebuild = g.shots.length
+    let shotsBeforeRebuild = 0
+    for (let i = 0; i < 140; i++) {
+      g.tick()
+      if (g.shots.length > 0) {
+        shotsBeforeRebuild = g.shots.length
+        break
+      }
+    }
     g.rebuildSquad('heavy')
     const shotsClearedOnRebuild = g.shots.length === 0
     run(12)
@@ -5990,12 +5996,12 @@ test('realistic crippled super-soldier floor combat: knockdown collapse, seated 
     // Now move within ideal range & let him brace and fire from propped prone!
     g.bots[0].body.setTranslation(new V(0, 0.99, 7.5), true)
     g.bots[0].fire = 0.05
-    const shotsBeforeProne = g.shots.length
+    const volleysBeforeProne = g.bots[0].ai.volleysFired
     let proneFired = false
     let proneMuzzleY = -1
     for (let i = 0; i < 65; i++) {
       g.tick()
-      if (g.shots.length > shotsBeforeProne) {
+      if (g.bots[0].ai.volleysFired > volleysBeforeProne) {
         g.bots[0].model.root.updateMatrixWorld(true)
         proneMuzzleY = new V().setFromMatrixPosition(g.bots[0].model.muzzle.matrixWorld).y
         proneFired = true

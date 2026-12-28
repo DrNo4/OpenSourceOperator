@@ -762,6 +762,11 @@ kbd {
   box-shadow: 0 0 14px #ff361c66;
   animation: combatPulse 0.55s ease-in-out infinite;
 }
+#grenadeWarn.rocket {
+  border-color: #ff9428;
+  background: #a82008eb;
+  box-shadow: 0 0 22px #ff5c1899;
+}
 #grenadeArrow {
   display: inline-block;
   color: #ffd046;
@@ -1358,6 +1363,49 @@ kbd {
 .levelIntro b {
   color: #ff9a68;
 }
+.levelThreatWrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding: 0.55rem 0.78rem;
+  background: #121c27e8;
+  border: 1px solid #ffffff1c;
+  border-radius: 0.25rem;
+}
+.levelThreatLabel {
+  font:
+    800 0.78rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.14rem;
+  color: #9ab3c6;
+  white-space: nowrap;
+}
+.levelThreatBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+}
+.levelThreatBtn {
+  padding: 0.34rem 0.68rem !important;
+  font:
+    800 0.78rem/1 'Barlow Condensed',
+    sans-serif !important;
+  letter-spacing: 0.08rem;
+  background: #202d3a !important;
+  color: #c2d1de !important;
+  border: 1px solid #ffffff1c !important;
+}
+.levelThreatBtn:hover {
+  border-color: #ff862b99 !important;
+  color: #fff !important;
+}
+.levelThreatBtn.active {
+  background: #ff7824 !important;
+  color: #141820 !important;
+  border-color: #ffb86c !important;
+}
 .levelGrid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -1677,7 +1725,8 @@ h2 {
   margin: 0.9rem 0 0.3rem;
 }
 #archSummary,
-#aiSummary {
+#aiSummary,
+#threatSummary {
   margin: 0.1rem 0 0.48rem;
   font-size: 0.82rem;
   line-height: 1.3;
@@ -1732,6 +1781,7 @@ output {
   font-variant-numeric: tabular-nums;
 }
 #sliders label span,
+#enemySliders label span,
 .sliderRow span {
   flex: 1;
 }

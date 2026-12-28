@@ -136,6 +136,14 @@ export type GrenadeVisual = {
   inUse: boolean
 }
 
+export type RocketVisual = {
+  root: T.Group
+  plume: T.Mesh
+  plumeMat: T.MeshBasicMaterial
+  halo: T.Sprite
+  inUse: boolean
+}
+
 // Soft organic multi-lobe cloud puff texture for muzzle smoke, dust plumes, and blast columns
 const smokeTexture = texture(128, 128, (c) => {
   c.clearRect(0, 0, 128, 128)
@@ -334,6 +342,7 @@ export class Effects {
   private lasers: LaserBeam[] = []
   private laserUsed = 0
   private grenadePool: GrenadeVisual[] = []
+  private rocketPool: RocketVisual[] = []
 
   constructor(private scene: T.Scene) {
     this.atlas = getWorldDecalAtlas()
@@ -415,10 +424,9 @@ export class Effects {
     this.slabMesh.count = 0
     this.slabMesh.visible = false
     this.slabMesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
-    this.slabMesh.instanceColor = new T.InstancedBufferAttribute(
-      new Float32Array(MAX_SLABS * 3),
-      3,
-    ).setUsage(T.DynamicDrawUsage)
+    this.slabMesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(MAX_SLABS * 3), 3).setUsage(
+      T.DynamicDrawUsage,
+    )
 
     // Pooled sparkling translucent glass shards for shattered observation panes & lamps
     this.glassShardMesh = new T.InstancedMesh(
@@ -516,7 +524,7 @@ export class Effects {
     scene.add(this.saberWorldLight)
 
     // Pre-allocate pooled sniper telegraph lasers & frag grenade visuals so scene.children stays strictly bounded
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 8; i++) {
       const mat = new T.MeshBasicMaterial({
         color: new T.Color(0xff2620).multiplyScalar(1.8),
         transparent: true,
@@ -553,6 +561,38 @@ export class Effects {
       root.visible = false
       scene.add(root)
       this.grenadePool.push({ root, halo, led, ledMat, inUse: false })
+    }
+
+    // Pre-allocate pooled high-velocity HE rockets (shared geometries, zero scene leaks!)
+    const rkBodyGeo = new T.CylinderGeometry(0.044, 0.046, 0.42, 8)
+    rkBodyGeo.rotateX(Math.PI / 2)
+    const rkNoseGeo = new T.ConeGeometry(0.044, 0.14, 8)
+    rkNoseGeo.rotateX(Math.PI / 2)
+    const rkFinGeo = new T.BoxGeometry(0.16, 0.012, 0.09)
+    const rkPlumeGeo = new T.ConeGeometry(0.068, 0.44, 8)
+    rkPlumeGeo.rotateX(-Math.PI / 2)
+    const rkBodyMat = new T.MeshStandardMaterial({ color: 0x3b4436, roughness: 0.48, metalness: 0.38 })
+    const rkNoseMat = new T.MeshStandardMaterial({ color: 0xc8341c, roughness: 0.42, metalness: 0.25 })
+    const rkFinMat = new T.MeshStandardMaterial({ color: 0x22272c, roughness: 0.5, metalness: 0.65 })
+    for (let i = 0; i < 10; i++) {
+      const root = new T.Group()
+      const body = new T.Mesh(rkBodyGeo, rkBodyMat)
+      const nose = new T.Mesh(rkNoseGeo, rkNoseMat)
+      nose.position.z = 0.28
+      const finH = new T.Mesh(rkFinGeo, rkFinMat)
+      finH.position.z = -0.17
+      const finV = new T.Mesh(rkFinGeo, rkFinMat)
+      finV.rotation.z = Math.PI / 2
+      finV.position.z = -0.17
+      const plumeMat = lit(0xffaa38, 2.8)
+      const plume = new T.Mesh(rkPlumeGeo, plumeMat)
+      plume.position.z = -0.4
+      plume.castShadow = false
+      root.add(body, nose, finH, finV, plume)
+      const halo = glow(root, 0xff7422, 0, 0, -0.24, 1.35)
+      root.visible = false
+      scene.add(root)
+      this.rocketPool.push({ root, plume, plumeMat, halo, inUse: false })
     }
   }
 
@@ -1751,11 +1791,103 @@ export class Effects {
     if (count > 0) markRangeDirty(this.particleMesh.instanceMatrix, minIdx, maxIdx, this.particleCount)
   }
 
-  soldierShot(role: string, pos?: Vec) {
-    this.audio.soldierShot(role, pos)
+  soldierShot(role: string, pos?: Vec, variant?: 'standard' | 'shotgun' | 'thermal' | 'sidearm') {
+    this.audio.soldierShot(role, pos, variant)
     if (pos) {
-      this.flashLight(pos, 0xffae42, role === 'recon' ? 1.8 : 4.2, 7.5, 0.055)
+      const col =
+        variant === 'thermal' ? 0xff741c : role === 'marksman' && variant !== 'sidearm' ? 0x68f4ff : 0xffae42
+      const intensity =
+        variant === 'shotgun'
+          ? 5.6
+          : role === 'marksman' && variant !== 'sidearm'
+            ? 5.2
+            : role === 'recon'
+              ? 2.2
+              : 4.2
+      this.flashLight(pos, col, intensity, 8.5, 0.06)
     }
+  }
+
+  rocketLock(progress: number, pos?: Vec) {
+    this.audio.rocketLock(progress, pos)
+  }
+
+  rocketLaunchVfx(pos: Vec, dir: Vec) {
+    this.audio.rocketLaunch(pos)
+    this.flashLight(pos, 0xff9228, 10, 12, 0.14)
+    this.burst(pos, 0xffb848, 16, 7.5)
+    // Backblast smoke plume + forward ignition flare
+    const backPos = pos.clone().addScaledVector(dir, -0.45)
+    for (let i = 0; i < 5; i++) {
+      this.smoke(
+        backPos
+          .clone()
+          .add(
+            new V((Math.random() - 0.5) * 0.22, (Math.random() - 0.5) * 0.22, (Math.random() - 0.5) * 0.22),
+          ),
+        dir
+          .clone()
+          .multiplyScalar(-(3.2 + Math.random() * 2.8))
+          .add(new V((Math.random() - 0.5) * 1.4, 0.6 + Math.random() * 1.0, (Math.random() - 0.5) * 1.4)),
+        {
+          color: i < 2 ? 0xffa642 : 0x625a52,
+          size: 0.42 + Math.random() * 0.2,
+          grow: 1.45,
+          life: 0.55 + Math.random() * 0.35,
+          opacity: 0.66,
+          drag: 2.6,
+          rise: 0.7,
+        },
+      )
+    }
+  }
+
+  rocketExplode(pos: Vec) {
+    this.audio.rocketExplode(pos)
+    this.flashLight(pos, 0xff8824, 22, 24, 0.34)
+    this.burst(pos, 0xff6e1c, 64, 16.5)
+    this.burst(pos, 0xffe896, 30, 11)
+    this.spawnDebris(pos, _up, 0x3b3531, 20, 10.5, 1.55)
+    for (let i = 0; i < 9; i++) {
+      this.smoke(
+        pos
+          .clone()
+          .add(new V((Math.random() - 0.5) * 0.9, 0.3 + Math.random() * 0.6, (Math.random() - 0.5) * 0.9)),
+        new V((Math.random() - 0.5) * 5.8, 2.8 + Math.random() * 4.2, (Math.random() - 0.5) * 5.8),
+        {
+          color: i % 2 === 0 ? 0xff8424 : 0xffe482,
+          size: 0.95,
+          grow: 2.75,
+          life: 0.44 + Math.random() * 0.22,
+          opacity: 0.84,
+          drag: 3.1,
+          rise: 1.9,
+        },
+      )
+    }
+    for (let i = 0; i < 16; i++) {
+      this.smoke(
+        pos
+          .clone()
+          .add(new V((Math.random() - 0.5) * 1.5, 0.25 + Math.random() * 0.8, (Math.random() - 0.5) * 1.5)),
+        new V((Math.random() - 0.5) * 4.6, 1.8 + Math.random() * 3.4, (Math.random() - 0.5) * 4.6),
+        {
+          color: i % 3 === 0 ? 0xb8946a : 0x2c2825,
+          size: 0.85 + Math.random() * 0.45,
+          grow: 2.0,
+          life: 1.8 + Math.random() * 1.1,
+          opacity: 0.68,
+          drag: 1.7,
+          rise: 1.05,
+        },
+      )
+    }
+    this.addSurfaceDecal(new V(pos.x, 0.02, pos.z), _up, {
+      tile: 'blast_crater',
+      scaleX: 2.6,
+      scaleY: 2.6,
+      tint: 0xffffff,
+    })
   }
 
   soldierFootstep(dist: number, sprint: boolean, heavy: boolean, pos?: Vec, surface: SurfaceType = 'sand') {
@@ -2285,6 +2417,19 @@ export class Effects {
     g.root.visible = false
   }
 
+  acquireRocket(): RocketVisual | null {
+    const slot = this.rocketPool.find((r) => !r.inUse)
+    if (!slot) return null
+    slot.inUse = true
+    slot.root.visible = true
+    return slot
+  }
+
+  releaseRocket(r: RocketVisual) {
+    r.inUse = false
+    r.root.visible = false
+  }
+
   update(dt: number, camQuat?: T.Quaternion) {
     // Decay dynamic flash lights smoothly
     if (dt > 0) {
@@ -2651,6 +2796,10 @@ export class Effects {
     for (const g of this.grenadePool) {
       g.inUse = false
       g.root.visible = false
+    }
+    for (const r of this.rocketPool) {
+      r.inUse = false
+      r.root.visible = false
     }
   }
 }

@@ -164,6 +164,11 @@ const VAULT_COVER: readonly CoverObstacle[] = [
   { id: 18, x: 4.5, z: -22.4, halfW: 0.65, halfD: 0.65, yaw: 0, low: false, y: 3.6 },
   { id: 19, x: -15.5, z: -19.2, halfW: 1.8, halfD: 0.42, yaw: 0, low: true, y: 3.6 },
   { id: 20, x: 14.5, z: -20.0, halfW: 1.4, halfD: 0.45, yaw: 0, low: true, y: 3.6 },
+  // Valley Approach Road & South Overlook Ridge cover (enables bounding counter-assaults up the ramp!)
+  { id: 21, x: -5.8, z: 17.5, halfW: 1.6, halfD: 0.36, yaw: 0.18, low: true },
+  { id: 22, x: 5.8, z: 17.2, halfW: 1.6, halfD: 0.36, yaw: -0.16, low: true },
+  { id: 23, x: -11.5, z: 45.4, halfW: 4.9, halfD: 0.34, yaw: 0, low: true, y: 4.2 },
+  { id: 24, x: 11.5, z: 45.4, halfW: 4.9, halfD: 0.34, yaw: 0, low: true, y: 4.2 },
 ]
 
 const VAULT_INITIAL_BOTS: readonly BotSpawnSpec[] = [
@@ -385,9 +390,9 @@ function vaultElevation(wx: number, wz: number): number {
     const t = Math.max(0, Math.min(1, (-0.5 - wz) / 9.5))
     return t * 3.6
   }
-  // South Overlook Staging Ridge plateau & ramp (z in [31, 60])
+  // South Overlook Staging Ridge plateau & full-width sloped approach ramp/bluff (z in [31, 60])
   if (wz >= 45.0 && Math.abs(wx) <= 24.0) return 4.2
-  if (wz >= 31.0 && wz < 45.0 && Math.abs(wx) <= 10.5) {
+  if (wz >= 31.0 && wz < 45.0 && Math.abs(wx) <= 24.0) {
     return ((wz - 31.0) / 14.0) * 4.2
   }
   return 0
@@ -714,8 +719,8 @@ export function vault(
     box(staticWorld, yellow, s * 8.6, 4.23, 51.2, 0.12, 0.01, 10.2)
   }
   // Low tactical observation sandbag/concrete parapet along the overlook cliff edge (open central rampway x in [-6, 6]!)
-  permWall(cement, -11.5, 4.74, 45.4, 9.8, 1.08, 0.68, false)
-  permWall(cement, 11.5, 4.74, 45.4, 9.8, 1.08, 0.68, false)
+  permWall(cement, -11.5, 4.74, 45.4, 9.8, 1.08, 0.68, true)
+  permWall(cement, 11.5, 4.74, 45.4, 9.8, 1.08, 0.68, true)
   decal(staticWorld, stripes, -11.5, 5.14, 45.76, 9.2, 0.18)
   decal(staticWorld, stripes, 11.5, 5.14, 45.76, 9.2, 0.18)
   label(staticWorld, 'OVERLOOK  03', '#ffd27a', -11.5, 4.78, 45.76, 4.4, 0.44)
@@ -789,6 +794,15 @@ export function vault(
     -Math.PI * 0.72,
     true,
   )
+  navObstacles.push({
+    x: VAULT_RETURN_POS.x,
+    z: VAULT_RETURN_POS.z,
+    halfW: 0.55,
+    halfD: 0.45,
+    yaw: -Math.PI * 0.72,
+    height: 1.5,
+    minY: VAULT_RETURN_POS.y,
+  })
 
   // SW Extraction Helipad at (-20.0, 0, 22.5) — safe outside blast crater so extraction works after both routes!
   const exfilGroup = group(root, VAULT_EXFIL_POS.x, 0, VAULT_EXFIL_POS.z)
@@ -1030,16 +1044,7 @@ export function vault(
     box(bpStatic, darkWall, s * 0.84, 1.08, -0.1, 0.56, 2.16, 1.1, 0.03)
     box(bpStatic, goldTrim, s * 0.84, 2.2, -0.1, 0.62, 0.09, 1.16)
     for (let r = 0; r < 6; r++) {
-      box(
-        bpStatic,
-        r % 2 === 0 ? bpLedGold : bpLedCyan,
-        s * 0.84,
-        0.5 + r * 0.26,
-        0.46,
-        0.36,
-        0.04,
-        0.02,
-      )
+      box(bpStatic, r % 2 === 0 ? bpLedGold : bpLedCyan, s * 0.84, 0.5 + r * 0.26, 0.46, 0.36, 0.04, 0.02)
     }
   }
   box(bpStatic, steel, 0, 0.48, 0.08, 1.16, 0.96, 1.18, 0.03)
@@ -1366,7 +1371,7 @@ export function vault(
     minX: -36,
     maxX: 36,
     minZ: -34,
-    maxZ: 34,
+    maxZ: 58,
     cellSize: 1.0,
     obstacles: navObstacles,
     elevationFn: vaultElevation,
@@ -1374,10 +1379,12 @@ export function vault(
       if (wx < -23.3 && wz < -10.2 && wz > -28.8) return true
       if (wx > 22.5 && wz < -0.5 && wz > -28.8) return true
       if (wx > 17.5 && wx < 19.7 && wz > -18.0 && wz < -8.0) return true
+      // Keep Overlook assault units on the walkable plateau/ramp (avoid outer sandstone drop-off beyond |x| > 22.5)
+      if (wz >= 31.0 && Math.abs(wx) > 22.5) return true
       return false
     },
-    maxRayDist: 66,
-    maxExpansions: 1150,
+    maxRayDist: 92,
+    maxExpansions: 1850,
   }
   const nav = new TacticalNav(navConfig)
 
@@ -1654,8 +1661,8 @@ export function vault(
     spawn: VAULT_SPAWN_POS.clone(),
     spawnYaw: 0,
     boundsRadius: 68,
-    navBoundsLimit: 34.5,
-    flankBoundsLimit: 32.5,
+    navBoundsLimit: 55.5,
+    flankBoundsLimit: 53.0,
     destructibles,
     nav,
     cover: VAULT_COVER,
