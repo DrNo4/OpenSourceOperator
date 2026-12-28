@@ -243,6 +243,31 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
       barrier2.stages.every((st) => !st.visible) &&
       !barrier2.collider.isEnabled()
 
+    // Verify 3 overlapping Nova craters fuse cleanly into ONE unified CSG ground crater patch (zero overlapping saucers!)
+    g.triggerNovaVaporization(new V(4.2, 0.35, 3.0), 4.5, {
+      mega: false,
+      fromPlayer: true,
+      fromAirstrike: false,
+    })
+    g.triggerNovaVaporization(new V(7.5, 0.35, 2.2), 4.5, {
+      mega: false,
+      fromPlayer: true,
+      fromAirstrike: false,
+    })
+    g.triggerNovaVaporization(new V(0.6, 0.35, 3.2), 4.5, {
+      mega: false,
+      fromPlayer: true,
+      fromAirstrike: false,
+    })
+    const overlappingNovasUnified = g.destruction.craterPatchCount === 1
+
+    // Verify player can drop smoothly into a carved Nova crater and jump right out without OOB respawn!
+    g.player.setTranslation(new V(4.2, 0.6, 3.0), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    run(55)
+    const droppedIntoCraterY = g.player.translation().y
+    const craterWalkableBelowGround = droppedIntoCraterY < -0.5 && droppedIntoCraterY > -2.5
+
     // Verify Nova carves exact clean hole straight through perimeter wall at x=4, z=-22!
     const nRayStart = new V(4, 1.4, -20.0)
     const beforeNovaWall = (
@@ -288,7 +313,26 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     const novaStrikeCalled = g.callAirstrike(baseCenter, 'nova')
     run(220) // ~3.66s: jet flies over, drops Nova Bomb at t=1.65s, impacts at t=2.62s & vaporizes Ironspire!
     const novaBombCrateredBase =
-      !!g.sector.isBaseCratered?.() && g.mission.hvtEliminated && g.novaVaporizations > 0
+      !!g.sector.isBaseCratered?.() &&
+      g.sector.getCraterStyle?.() === 'nova' &&
+      g.mission.hvtEliminated &&
+      g.novaVaporizations > 0
+    // Verify player can walk down to the bottom of the colossal 8.2m-deep Ironspire Nova Crater without OOB reset!
+    g.player.setTranslation(new V(baseCenter.x, -4.0, baseCenter.z), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    run(95)
+    const novaMegaFloorY = g.player.translation().y
+    const novaMegaCraterWalkable =
+      novaMegaFloorY < -6.2 &&
+      novaMegaFloorY > -8.2 &&
+      Math.hypot(g.player.translation().x - baseCenter.x, g.player.translation().z - baseCenter.z) < 2.0
+    // Verify JDAM airstrike still sets distinct 'jdam' crater style after reset!
+    g.reset()
+    g.settings.god = true
+    g.sector.craterBase?.('jdam')
+    const jdamCraterStyleDistinct = g.sector.getCraterStyle?.() === 'jdam'
+    g.sector.restoreBase?.()
+    const restoreClearsStyle = g.sector.getCraterStyle?.() === 'none' && !g.sector.isBaseCratered?.()
 
     // ------------------------------------------------------------------
     // 6. Audio DSP synthesis hygiene (zero NaN/Inf, finite peak amplitude)
@@ -329,6 +373,8 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
       novaSparedOutsideBot,
       novaVaporizedBarrelSilently,
       novaErasedBarrierCompletely,
+      overlappingNovasUnified,
+      craterWalkableBelowGround,
       novaCarvedCleanWallHole,
       restoredWallAfterReset,
       restoredBarrierAfterReset,
@@ -338,6 +384,9 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
       secondSlot6IsNova,
       novaStrikeCalled,
       novaBombCrateredBase,
+      novaMegaCraterWalkable,
+      jdamCraterStyleDistinct,
+      restoreClearsStyle,
       dspClean,
     }
   })
@@ -362,6 +411,8 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     novaSparedOutsideBot: true,
     novaVaporizedBarrelSilently: true,
     novaErasedBarrierCompletely: true,
+    overlappingNovasUnified: true,
+    craterWalkableBelowGround: true,
     novaCarvedCleanWallHole: true,
     restoredWallAfterReset: true,
     restoredBarrierAfterReset: true,
@@ -371,6 +422,9 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     secondSlot6IsNova: true,
     novaStrikeCalled: true,
     novaBombCrateredBase: true,
+    novaMegaCraterWalkable: true,
+    jdamCraterStyleDistinct: true,
+    restoreClearsStyle: true,
     dspClean: true,
   })
 })
@@ -378,7 +432,7 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
 test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw, Esc settings & LD-9 Nova optics', async ({
   page,
 }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(180_000)
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => {
@@ -405,7 +459,7 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await expect(page.locator('#grenadeTag')).toHaveText('NOVA')
   await snapshot('hud-nova-selected')
 
-  // 3. Hold G to cook Nova grenade (verify cooking class & banner), release G to throw & capture detonation + obsidian crater!
+  // 3. Hold G to cook Nova grenade (verify cooking class & banner), release G to throw & capture multi-angle overlapping craters + container cut!
   await page.keyboard.down('KeyG')
   await expect(page.locator('#grenadeSlot')).toHaveClass(/cooking/)
   await expect(page.locator('#message')).toContainText('COOKING M-1000 NOVA')
@@ -413,8 +467,52 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await snapshot('cooking-nova-arc')
   await page.keyboard.up('KeyG')
   await expect(page.locator('#grenadeSlot')).not.toHaveClass(/cooking/)
-  await page.waitForTimeout(2900)
-  await snapshot('nova-crater-aftermath')
+  // Walk right & turn directly toward the stacked grey/orange shipping containers to bite BOTH container & ground!
+  await page.waitForTimeout(300)
+  await page.keyboard.down('KeyD')
+  await page.waitForTimeout(1800)
+  await page.keyboard.up('KeyD')
+  await page.keyboard.down('ArrowRight')
+  await page.waitForTimeout(820)
+  await page.keyboard.up('ArrowRight')
+  await page.keyboard.down('KeyG')
+  await page.waitForTimeout(120)
+  await page.keyboard.up('KeyG')
+  // Turn slightly left for an overlapping crater right next to the container bite!
+  await page.waitForTimeout(450)
+  await page.keyboard.down('ArrowLeft')
+  await page.waitForTimeout(360)
+  await page.keyboard.up('ArrowLeft')
+  await page.keyboard.down('KeyG')
+  await page.waitForTimeout(120)
+  await page.keyboard.up('KeyG')
+  // Wait for all 3 Novas to detonate & cool into dark volcanic obsidian, then capture front + oblique multi-angle views!
+  await page.waitForTimeout(7000)
+  await page.keyboard.down('KeyA')
+  await page.waitForTimeout(1200)
+  await page.keyboard.up('KeyA')
+  await page.keyboard.down('ArrowRight')
+  await page.waitForTimeout(240)
+  await page.keyboard.up('ArrowRight')
+  await page.keyboard.down('ArrowDown')
+  await page.waitForTimeout(180)
+  await page.keyboard.up('ArrowDown')
+  await snapshot('multi-nova-front')
+
+  // Strafe further right & look back across the overlapping craters and straight into the carved container cavity!
+  await page.keyboard.down('KeyD')
+  await page.keyboard.down('KeyW')
+  await page.waitForTimeout(1500)
+  await page.keyboard.up('KeyD')
+  await page.keyboard.up('KeyW')
+  await page.keyboard.down('ArrowLeft')
+  await page.waitForTimeout(520)
+  await page.keyboard.up('ArrowLeft')
+  await snapshot('multi-nova-oblique')
+
+  await page.keyboard.down('ArrowUp')
+  await page.waitForTimeout(180)
+  await page.keyboard.up('ArrowUp')
 
   // 4. Crouch (Left Ctrl) + T cycle & G throw works seamlessly without browser shortcut hijack
   await page.keyboard.down('ControlLeft')
@@ -471,6 +569,46 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await page.waitForTimeout(160)
   await snapshot('nova-designator-optics')
   await page.mouse.up({ button: 'right' })
+
+  // 8. Deploy to Ironspire Vault & call an LD-9 Nova Bomb Airstrike -> verify colossal smooth Nova Crater from overlook & rim!
+  await page.keyboard.press('m')
+  await expect(page.locator('#levelMenu')).toBeVisible()
+  await page.locator('#levelMenu .levelCard[data-sector="airstrike"] .levelDeploy').click()
+  await page.keyboard.press('6')
+  await page.keyboard.press('6')
+  await expect(page.locator('#gunName')).toContainText('LD-9 NOVA')
+  // Open optical designator HUD & tap pitch down gently until #desStatus locks directly onto Ironspire Base!
+  // Fire with mouse.down/up in place (no cursor teleport -> no spurious mousemove pitch whip!).
+  await page.mouse.down({ button: 'right' })
+  await expect(page.locator('#designatorHud')).toBeVisible()
+  for (let step = 0; step < 12; step++) {
+    const statusText = (await page.locator('#desStatus').textContent()) ?? ''
+    if (statusText.includes('BASE LOCKED')) break
+    await page.keyboard.down('ArrowDown')
+    await page.waitForTimeout(55)
+    await page.keyboard.up('ArrowDown')
+    await page.waitForTimeout(80)
+  }
+  await expect(page.locator('#desStatus')).toContainText('BASE LOCKED', { timeout: 6000 })
+  await page.mouse.down({ button: 'left' })
+  await page.waitForTimeout(90)
+  await page.mouse.up({ button: 'left' })
+  await page.mouse.up({ button: 'right' })
+  await expect(page.locator('#message')).toContainText('NOVA BOMB DESIGNATED')
+  // Wait for twin Valkyrie flyover + Nova Bomb drop + blinding flash + cooling into giant 46m obsidian hemisphere!
+  await page.waitForTimeout(7800)
+  await snapshot('ironspire-nova-overlook')
+
+  // Sprint down the overlook ramp toward the south rim of the colossal 46m obsidian hemisphere!
+  await page.keyboard.down('ShiftLeft')
+  await page.keyboard.down('KeyW')
+  await page.waitForTimeout(4200)
+  await page.keyboard.up('KeyW')
+  await page.keyboard.up('ShiftLeft')
+  await page.keyboard.down('ArrowDown')
+  await page.waitForTimeout(320)
+  await page.keyboard.up('ArrowDown')
+  await snapshot('ironspire-nova-rim')
 
   expect(errors).toEqual([])
 })

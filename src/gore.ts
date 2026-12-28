@@ -174,6 +174,7 @@ type BloodPool = {
 }
 
 type MicroSpatter = {
+  pos: Vec
   age: number
   maxAge: number
   wetDur: number
@@ -1832,7 +1833,7 @@ export class GoreSystem {
       3,
     ).setUsage(T.DynamicDrawUsage)
     for (let i = 0; i < MAX_MICRO_SPATTERS; i++) {
-      this.microSpatters.push({ age: 99, maxAge: 22, wetDur: 3.5 })
+      this.microSpatters.push({ pos: new V(0, -999, 0), age: 99, maxAge: 22, wetDur: 3.5 })
     }
 
     this.gibMesh = new T.InstancedMesh(
@@ -1892,6 +1893,7 @@ export class GoreSystem {
     this.microSpatterWets[idx] = 1.0
 
     const s = this.microSpatters[idx]
+    s.pos.copy(pos)
     s.age = 0
     s.maxAge = 18 + Math.random() * 8
     s.wetDur = 2.6 + Math.random() * 2.4
@@ -4050,12 +4052,37 @@ export class GoreSystem {
       }
     }
 
+    const pieceRSq = (radius + 0.55) * (radius + 0.55)
     for (let i = this.pieces.length - 1; i >= 0; i--) {
       const p = this.pieces[i]
-      if (p.root.position.distanceToSquared(center) <= rSq) {
+      if (p.root.position.distanceToSquared(center) <= pieceRSq) {
         this.disposePiece(p)
         this.pieces.splice(i, 1)
         removed++
+      }
+    }
+
+    if (this.microSpatterCount > 0) {
+      let minIdx = this.microSpatterCount
+      let maxIdx = -1
+      for (let i = 0; i < this.microSpatterCount; i++) {
+        const ms = this.microSpatters[i]
+        if (ms.age >= ms.maxAge) continue
+        if (ms.pos.distanceToSquared(center) <= pieceRSq) {
+          ms.age = ms.maxAge
+          this.microSpatterWets[i] = 0
+          _dummy.position.set(0, -999, 0)
+          _dummy.scale.set(0, 0, 0)
+          _dummy.updateMatrix()
+          this.microSpatterMesh.setMatrixAt(i, _dummy.matrix)
+          if (i < minIdx) minIdx = i
+          if (i > maxIdx) maxIdx = i
+          removed++
+        }
+      }
+      if (maxIdx >= minIdx) {
+        markRangeDirty(this.microSpatterMesh.instanceMatrix, minIdx, maxIdx, this.microSpatterCount)
+        markRangeDirty(this.microSpatterWetAttr, minIdx, maxIdx, this.microSpatterCount)
       }
     }
 

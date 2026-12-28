@@ -25,13 +25,14 @@ import {
   type Vec,
 } from './art'
 import { DestructibleEnvironment, type DestructibleLayout, type GlassPaneSpec } from './destructibles'
-import type { CarvableBoxSpec } from './destruction'
+import { createNovaMegaCraterMaterial, type CarvableBoxSpec } from './destruction'
 import { TacticalNav, type NavMapConfig, type StaticBox } from './nav'
 import type { CoverObstacle } from './ai'
 import type { SurfaceType } from './effects'
 import {
   buildFieldConsole,
   disposeSectorObject,
+  type BaseCraterStyle,
   type BotSpawnSpec,
   type MainframeVisualState,
   type PropSpawnSpec,
@@ -547,6 +548,89 @@ function buildSculptedCrater(cx: number, cz: number, seed: number) {
   }
 }
 
+/**
+ * Build a monumental, razor-smooth Forever War Nova Mega-Crater hemisphere (`46m` wide, `6.0m` deep!)
+ * plus a matching watertight Rapier trimesh extending flat across the outer `46x46` floor cutout corners!
+ */
+function buildNovaMegaCrater(cx: number, cz: number, radius = 23.0, depth = 6.0) {
+  const angSegs = 64
+  const bowlRings = 28
+  const rCap = (radius * radius + depth * depth) / (2 * depth)
+  const yCap = rCap - depth
+  const rimY = -0.016
+
+  const buildPolar = (radii: number[], yFn: (rad: number) => number) => {
+    const ringCount = radii.length
+    const vertCount = ringCount * (angSegs + 1)
+    const positions = new Float32Array(vertCount * 3)
+    const normals = new Float32Array(vertCount * 3)
+    const indices: number[] = []
+    for (let r = 0; r < ringCount; r++) {
+      const rad = radii[r]
+      const wy = yFn(rad)
+      for (let aIdx = 0; aIdx <= angSegs; aIdx++) {
+        const a = (aIdx / angSegs) * Math.PI * 2
+        const dx = Math.cos(a) * rad
+        const dz = Math.sin(a) * rad
+        const vIdx = r * (angSegs + 1) + aIdx
+        positions[vIdx * 3] = cx + dx
+        positions[vIdx * 3 + 1] = wy
+        positions[vIdx * 3 + 2] = cz + dz
+        if (rad <= radius + 0.08) {
+          const nx = -dx
+          const ny = yCap + rimY - wy
+          const nz = -dz
+          const inv = 1 / Math.hypot(nx, ny, nz)
+          normals[vIdx * 3] = nx * inv
+          normals[vIdx * 3 + 1] = ny * inv
+          normals[vIdx * 3 + 2] = nz * inv
+        } else {
+          normals[vIdx * 3] = 0
+          normals[vIdx * 3 + 1] = 1
+          normals[vIdx * 3 + 2] = 0
+        }
+      }
+    }
+    for (let r = 0; r < ringCount - 1; r++) {
+      for (let aIdx = 0; aIdx < angSegs; aIdx++) {
+        const i0 = r * (angSegs + 1) + aIdx
+        const i1 = i0 + 1
+        const i2 = (r + 1) * (angSegs + 1) + aIdx
+        const i3 = i2 + 1
+        indices.push(i0, i1, i2, i1, i3, i2)
+      }
+    }
+    return { positions, normals, indices: new Uint32Array(indices) }
+  }
+
+  const visRadii: number[] = []
+  for (let i = 0; i <= bowlRings; i++) {
+    const frac = i / bowlRings
+    visRadii.push(radius * Math.pow(frac, 0.88))
+  }
+  visRadii.push(radius + 0.08)
+
+  const yBowl = (rad: number) =>
+    rad >= radius ? rimY : yCap - Math.sqrt(Math.max(0, rCap * rCap - rad * rad)) + rimY
+
+  const vis = buildPolar(visRadii, yBowl)
+  const geo = new T.BufferGeometry()
+  geo.setAttribute('position', new T.BufferAttribute(vis.positions, 3))
+  geo.setAttribute('normal', new T.BufferAttribute(vis.normals, 3))
+  geo.setIndex(new T.BufferAttribute(vis.indices, 1))
+  geo.computeBoundingSphere()
+
+  // Physics mesh adds a flat collar ring out to r = 34m so all 4 corners of the 46x46 floor cutout are solid!
+  const physRadii = [...visRadii.slice(0, -1), radius, 34.0]
+  const phys = buildPolar(physRadii, yBowl)
+
+  return {
+    geo,
+    vertices: phys.positions,
+    indices: phys.indices,
+  }
+}
+
 export function vault(
   scene: T.Scene,
   world: R.World,
@@ -559,14 +643,17 @@ export function vault(
   const staticWorld = group(root) // Overlook ridge, canyon pads, outer boundary fence (always intact)
   const intactRoot = group(root) // Fortified Ironspire Base (hidden & disabled once cratered!)
   const intactStatic = group(intactRoot)
-  const ruinsRoot = group(root) // Deep sculpted blast crater + shattered ruins (enabled on craterBase!)
+  const ruinsRoot = group(root) // Deep sculpted JDAM blast crater + shattered ruins (enabled on craterBase('jdam')!)
   ruinsRoot.visible = false
+  const novaRuinsRoot = group(root) // Colossal smooth Forever War obsidian hemisphere (enabled on craterBase('nova')!)
+  novaRuinsRoot.visible = false
 
   const rng = random(9371)
   const permanentColliders: R.Collider[] = []
   const intactColliders: R.Collider[] = []
   const intactColliderHandles = new Set<number>()
   const ruinsColliders: R.Collider[] = []
+  const novaRuinsColliders: R.Collider[] = []
   const carvableBoxes: CarvableBoxSpec[] = []
   const navObstacles: StaticBox[] = []
   const ownedGeos: T.BufferGeometry[] = []
@@ -603,7 +690,7 @@ export function vault(
         .setRotation(new T.Quaternion().setFromAxisAngle(new V(0, 1, 0), yaw)),
       startEnabled,
     )
-    if (bucket !== ruinsColliders) {
+    if (bucket !== ruinsColliders && bucket !== novaRuinsColliders) {
       carvableBoxes.push({
         collider: col,
         x,
@@ -710,13 +797,13 @@ export function vault(
   // 1. PERMANENT TERRAIN: Ground Colliders (4 outer aprons + 1 removable center slab under crater!),
   //    Tactical Canyon Boundary Fence, Elevated Safe South Overlook Ridge, & Dual Extraction Pads!
   // ============================================================================
-  // 4 permanent desert floor slabs leaving a clean 30m x 30m window around VAULT_BASE_CENTER (0, -10) -> x in [-15, 15], z in [-25, 5]
-  solidIn(permanentColliders, 0, -0.25, 42.5, 140, 0.5, 75, 0, true, { isFloor: true }) // South half (z in [5, 80])
-  solidIn(permanentColliders, 0, -0.25, -52.5, 140, 0.5, 55, 0, true, { isFloor: true }) // North half (z in [-80, -25])
-  solidIn(permanentColliders, -42.5, -0.25, -10, 55, 0.5, 30, 0, true, { isFloor: true }) // West flank (x in [-70, -15], z in [-25, 5])
-  solidIn(permanentColliders, 42.5, -0.25, -10, 55, 0.5, 30, 0, true, { isFloor: true }) // East flank (x in [15, 70], z in [-25, 5])
-  // Removable center compound floor slab (disabled when craterBase() opens the deep 3D blast crater!)
-  solidIn(intactColliders, 0, -0.25, -10, 30.4, 0.5, 30.4, 0, true, { isFloor: true })
+  // 4 permanent desert floor slabs leaving a clean 46m x 46m window around VAULT_BASE_CENTER (0, -10) -> x in [-23, 23], z in [-33, 13]
+  solidIn(permanentColliders, 0, -0.25, 46.5, 140, 0.5, 67, 0, true, { isFloor: true }) // South half (z in [13, 80])
+  solidIn(permanentColliders, 0, -0.25, -56.5, 140, 0.5, 47, 0, true, { isFloor: true }) // North half (z in [-80, -33])
+  solidIn(permanentColliders, -46.5, -0.25, -10, 47, 0.5, 46, 0, true, { isFloor: true }) // West flank (x in [-70, -23], z in [-33, 13])
+  solidIn(permanentColliders, 46.5, -0.25, -10, 47, 0.5, 46, 0, true, { isFloor: true }) // East flank (x in [23, 70], z in [-33, 13])
+  // Removable center compound floor slab (disabled when craterBase() opens JDAM or colossal 46m Nova crater!)
+  solidIn(intactColliders, 0, -0.25, -10, 46.4, 0.5, 46.4, 0, true, { isFloor: true })
 
   // Outer canyon tactical boundary fence (x = +/-42, z in [-40, 61])
   solidIn(permanentColliders, 0, 3.0, -40.2, 85, 6.0, 0.6, 0, true, { indestructible: true })
@@ -780,10 +867,15 @@ export function vault(
     box(staticWorld, sandstone, bluffX, 1.0, 42.5, bluffW, 2.0, 5.2)
   }
 
-  // Valley approach tarmac & natural approach cover between Overlook ramp (z=31) and Main Gate (z=8)
-  box(staticWorld, asphalt, 0, 0.01, 19.5, 10.2, 0.02, 23.0)
+  // Valley approach tarmac: permanent south stretch (z in [13.8, 31.0]) + removable north stretch (z in [8.0, 13.8])
+  // so a colossal 23m-radius Nova crater cleanly swallows the north gate approach without floating asphalt!
+  box(staticWorld, asphalt, 0, 0.01, 22.4, 10.2, 0.02, 17.2)
   for (const s of [-1, 1]) {
-    box(staticWorld, yellow, s * 4.6, 0.024, 19.5, 0.1, 0.008, 22.8)
+    box(staticWorld, yellow, s * 4.6, 0.024, 22.4, 0.1, 0.008, 17.0)
+  }
+  box(intactStatic, asphalt, 0, 0.01, 10.9, 10.2, 0.02, 5.8)
+  for (const s of [-1, 1]) {
+    box(intactStatic, yellow, s * 4.6, 0.024, 10.9, 0.1, 0.008, 5.6)
   }
   permWall(cement, -5.8, 0.58, 17.5, 3.2, 1.16, 0.72, true, 0.18)
   permWall(cement, 5.8, 0.58, 17.2, 3.2, 1.16, 0.72, true, -0.16)
@@ -1207,10 +1299,22 @@ export function vault(
   const craterGlow = new T.PointLight(0xff681a, 14.0, 24, 1.45)
   craterGlow.position.set(VAULT_BASE_CENTER.x, -0.35, VAULT_BASE_CENTER.z)
   ruinsRoot.add(craterGlow)
-  // Exact walkable Rapier trimesh collider for the sculpted crater bowl!
+  // Exact walkable Rapier trimesh collider for the sculpted JDAM crater bowl + 4 corner apron colliders!
   addCollider(ruinsColliders, R.ColliderDesc.trimesh(crater.vertices, crater.indices), false)
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      solidIn(ruinsColliders, sx * 19.5, -0.25, VAULT_BASE_CENTER.z + sz * 19.5, 9.2, 0.5, 9.2, 0, false, {
+        isFloor: true,
+      })
+    }
+  }
 
   const ruinsStatic = group(ruinsRoot)
+  // Keep north approach tarmac intact under the JDAM checkpoint ruins
+  box(ruinsStatic, asphalt, 0, 0.01, 10.9, 10.2, 0.02, 5.8)
+  for (const s of [-1, 1]) {
+    box(ruinsStatic, yellow, s * 4.6, 0.024, 10.9, 0.1, 0.008, 5.6)
+  }
   const addRubbleBlock = (
     c: Paint,
     x: number,
@@ -1337,6 +1441,121 @@ export function vault(
   freezeStatic(ruinsStatic)
 
   // ============================================================================
+  // 3B. COLOSSAL FOREVER WAR NOVA CRATER STATE (Enabled on LD-9 Nova Bomb Airstrike!)
+  //     Zero rubble, zero broken stubs, zero black oil smoke — just one monumental,
+  //     mirror-smooth 46m-wide, 6.0m-deep dark volcanic obsidian spherical void!
+  // ============================================================================
+  const NOVA_CRATER_RADIUS = 23.0
+  const NOVA_CRATER_DEPTH = 8.2
+  const novaMega = buildNovaMegaCrater(
+    VAULT_BASE_CENTER.x,
+    VAULT_BASE_CENTER.z,
+    NOVA_CRATER_RADIUS,
+    NOVA_CRATER_DEPTH,
+  )
+  ownedGeos.push(novaMega.geo)
+  const { mat: novaMegaMat, heatUniform: novaHeatUniform } = createNovaMegaCraterMaterial(
+    VAULT_BASE_CENTER.x,
+    VAULT_BASE_CENTER.z,
+    NOVA_CRATER_RADIUS,
+    NOVA_CRATER_DEPTH,
+  )
+  ownedMats.push(novaMegaMat)
+  const novaCraterMesh = new T.Mesh(novaMega.geo, novaMegaMat)
+  novaCraterMesh.castShadow = false
+  novaCraterMesh.receiveShadow = true
+  novaCraterMesh.userData.noCarve = true
+  novaRuinsRoot.add(novaCraterMesh)
+  freezeStatic(novaCraterMesh)
+
+  // Tight seared obsidian lip transition collar bridging the 64-gon hole rim seamlessly onto the desert sand
+  const novaRimGeo = new T.RingGeometry(NOVA_CRATER_RADIUS - 0.18, NOVA_CRATER_RADIUS + 1.15, 64)
+  ownedGeos.push(novaRimGeo)
+  const novaRimMat = new T.ShaderMaterial({
+    uniforms: {
+      uInner: { value: NOVA_CRATER_RADIUS - 0.18 },
+      uOuter: { value: NOVA_CRATER_RADIUS + 1.15 },
+      uHeat: novaHeatUniform,
+    },
+    vertexShader: /* glsl */ `
+      varying float vRad;
+      void main() {
+        vRad = length(position.xy);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uInner;
+      uniform float uOuter;
+      uniform float uHeat;
+      varying float vRad;
+      void main() {
+        float t = clamp((vRad - uInner) / max(0.01, uOuter - uInner), 0.0, 1.0);
+        float alpha = pow(1.0 - t, 1.9) * 0.96;
+        if (alpha < 0.01) discard;
+        vec3 col = mix(vec3(0.014, 0.014, 0.017), vec3(0.095, 0.068, 0.046), smoothstep(0.18, 0.85, t));
+        float edgeHot = (1.0 - smoothstep(0.0, 0.22, t)) * uHeat * uHeat;
+        vec3 therm = mix(vec3(1.5, 0.34, 0.04), vec3(1.1, 1.75, 2.2), clamp(uHeat * 1.6 - 0.85, 0.0, 1.0));
+        col += therm * edgeHot * 0.85;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  })
+  ownedMats.push(novaRimMat)
+  const novaRimMesh = new T.Mesh(novaRimGeo, novaRimMat)
+  novaRimMesh.rotation.x = -Math.PI / 2
+  novaRimMesh.position.set(VAULT_BASE_CENTER.x, -0.006, VAULT_BASE_CENTER.z)
+  novaRimMesh.castShadow = false
+  novaRimMesh.receiveShadow = false
+  novaRimMesh.userData.noCarve = true
+  novaRuinsRoot.add(novaRimMesh)
+  freezeStatic(novaRimMesh)
+
+  // Sheared approach highway apron: continues the valley asphalt road from z=13.8 right up to the exact
+  // circular Nova rim z = -10 + sqrt(23^2 - x^2), so the road looks cleanly vaporized off in a circular arc!
+  const roadShape = new T.Shape()
+  const roadHalfW = 5.1
+  const roadSouthZ = 13.85
+  roadShape.moveTo(-roadHalfW, -roadSouthZ)
+  roadShape.lineTo(roadHalfW, -roadSouthZ)
+  const arcSegs = 20
+  for (let i = 0; i <= arcSegs; i++) {
+    const x = roadHalfW - (i / arcSegs) * (roadHalfW * 2)
+    const rimZ = VAULT_BASE_CENTER.z + Math.sqrt(Math.max(0, NOVA_CRATER_RADIUS * NOVA_CRATER_RADIUS - x * x))
+    roadShape.lineTo(x, -rimZ)
+  }
+  roadShape.closePath()
+  const roadGeo = new T.ShapeGeometry(roadShape)
+  ownedGeos.push(roadGeo)
+  const novaRoadMesh = new T.Mesh(roadGeo, asphalt)
+  novaRoadMesh.rotation.x = -Math.PI / 2
+  novaRoadMesh.position.y = 0.02
+  novaRoadMesh.castShadow = false
+  novaRoadMesh.receiveShadow = true
+  novaRoadMesh.userData.noCarve = true
+  novaRuinsRoot.add(novaRoadMesh)
+  freezeStatic(novaRoadMesh)
+  for (const s of [-1, 1]) {
+    const sx = s * 4.6
+    const rimZ = VAULT_BASE_CENTER.z + Math.sqrt(NOVA_CRATER_RADIUS * NOVA_CRATER_RADIUS - sx * sx)
+    const len = Math.max(0.1, roadSouthZ - rimZ)
+    const stripe = box(novaRuinsRoot, yellow, sx, 0.024, rimZ + len * 0.5, 0.1, 0.008, len)
+    stripe.castShadow = false
+    stripe.userData.noCarve = true
+    freezeStatic(stripe)
+  }
+
+  const novaCraterLight = new T.PointLight(0x52e4ff, 0, 44, 1.35)
+  novaCraterLight.position.set(VAULT_BASE_CENTER.x, -1.2, VAULT_BASE_CENTER.z)
+  novaRuinsRoot.add(novaCraterLight)
+
+  addCollider(novaRuinsColliders, R.ColliderDesc.trimesh(novaMega.vertices, novaMega.indices), false)
+
+  // ============================================================================
   // 4. DESTRUCTIBLES & TACTICAL NAV
   // ============================================================================
   const glassPanes: GlassPaneSpec[] = [
@@ -1419,6 +1638,9 @@ export function vault(
   let mfState: MainframeVisualState = 'idle'
   let mfProgressBucket = -1
   let baseCratered = false
+  let craterStyle: BaseCraterStyle = 'none'
+  let novaHeat = 0
+  let lastAnimTime = 0
 
   const syncPadLights = () => {
     const swVip = vipEvacActive && vipEvacPadIdx === 0
@@ -1480,10 +1702,11 @@ export function vault(
     syncPadLights()
   }
 
-  /** Obliterate the entire intact Ironspire Base into the sculpted smoking crater & shattered ruins! */
-  const craterBase = () => {
+  /** Obliterate the entire intact Ironspire Base into either JDAM smoking ruins OR a colossal smooth Nova Crater! */
+  const craterBase = (style: 'jdam' | 'nova' = 'jdam') => {
     if (baseCratered) return
     baseCratered = true
+    craterStyle = style
     intactRoot.visible = false
     holoGroup.visible = false
     for (const c of intactColliders) {
@@ -1508,21 +1731,47 @@ export function vault(
       fix.collider.setSolverGroups(0)
       fix.collider.setEnabled(false)
     }
-    ruinsRoot.visible = true
-    for (const c of ruinsColliders) {
-      c.setCollisionGroups(DEFAULT_GROUPS)
-      c.setSolverGroups(DEFAULT_GROUPS)
-      c.setEnabled(true)
+    if (style === 'nova') {
+      ruinsRoot.visible = false
+      novaRuinsRoot.visible = true
+      novaHeat = 1.0
+      novaHeatUniform.value = 1.0
+      novaCraterLight.intensity = 14.0
+      for (const c of novaRuinsColliders) {
+        c.setCollisionGroups(DEFAULT_GROUPS)
+        c.setSolverGroups(DEFAULT_GROUPS)
+        c.setEnabled(true)
+      }
+      world.propagateModifiedBodyPositionsToColliders()
+      onCraterGround?.(true, VAULT_BASE_CENTER.x, VAULT_BASE_CENTER.z, NOVA_CRATER_RADIUS)
+    } else {
+      novaRuinsRoot.visible = false
+      ruinsRoot.visible = true
+      for (const c of ruinsColliders) {
+        c.setCollisionGroups(DEFAULT_GROUPS)
+        c.setSolverGroups(DEFAULT_GROUPS)
+        c.setEnabled(true)
+      }
+      world.propagateModifiedBodyPositionsToColliders()
+      onCraterGround?.(true, VAULT_BASE_CENTER.x, VAULT_BASE_CENTER.z, 14.5)
     }
-    world.propagateModifiedBodyPositionsToColliders()
-    onCraterGround?.(true, VAULT_BASE_CENTER.x, VAULT_BASE_CENTER.z, 14.5)
   }
 
   /** Cleanly restore the pristine intact Ironspire Base on restart with zero leaks! */
   const restoreBase = () => {
     baseCratered = false
+    craterStyle = 'none'
+    novaHeat = 0
+    novaHeatUniform.value = 0
+    novaCraterLight.intensity = 0
     ruinsRoot.visible = false
+    novaRuinsRoot.visible = false
     for (const c of ruinsColliders) {
+      c.setCollisionGroups(0)
+      c.setSolverGroups(0)
+      c.setEnabled(false)
+    }
+    for (const c of novaRuinsColliders) {
       c.setCollisionGroups(0)
       c.setSolverGroups(0)
       c.setEnabled(false)
@@ -1544,6 +1793,7 @@ export function vault(
     if (dynamicBody) return 'metal'
     if (baseCratered) {
       const d = Math.hypot(pos.x - VAULT_BASE_CENTER.x, pos.z - VAULT_BASE_CENTER.z)
+      if (craterStyle === 'nova' && d < NOVA_CRATER_RADIUS + 1.0) return 'concrete'
       if (d < 20) return pos.y > 0.25 ? 'concrete' : 'sand'
     }
     if (pos.y < 0.14 && (!normal || normal.y > 0.7)) {
@@ -1572,8 +1822,10 @@ export function vault(
   }
 
   const groundSurfaceAt = (pos: Vec): SurfaceType => {
-    if (baseCratered && Math.hypot(pos.x - VAULT_BASE_CENTER.x, pos.z - VAULT_BASE_CENTER.z) < 22) {
-      return 'sand'
+    if (baseCratered) {
+      const d = Math.hypot(pos.x - VAULT_BASE_CENTER.x, pos.z - VAULT_BASE_CENTER.z)
+      if (craterStyle === 'nova' && d < NOVA_CRATER_RADIUS + 0.8) return 'concrete'
+      if (d < 22) return 'sand'
     }
     if (pos.z >= 31 && pos.z <= 57 && Math.abs(pos.x) <= 9.5) return 'concrete'
     if (pos.z > 44) return 'sand'
@@ -1590,6 +1842,8 @@ export function vault(
   }
 
   const animate = (time: number) => {
+    const dt = lastAnimTime > 0 ? Math.max(0, Math.min(0.1, time - lastAnimTime)) : 0
+    lastAnimTime = time
     returnConsole.animate(time)
     if (!baseCratered) {
       destructibles.animateBeacons(time)
@@ -1618,6 +1872,13 @@ export function vault(
               : 0x58e8ff
       mfBeaconMat.color.setHex(mfCol).multiplyScalar(mfPulse)
       mfRingMat.opacity = 0.28 + 0.25 * Math.sin(time * mfSpeed)
+    } else if (craterStyle === 'nova') {
+      // Smoothly cool the monumental glassed obsidian hemisphere down from plasma flash to pure dark volcanic glass!
+      if (novaHeat > 0) {
+        novaHeat = Math.max(0, novaHeat - dt * 0.28)
+        novaHeatUniform.value = novaHeat
+        novaCraterLight.intensity = novaHeat * novaHeat * 14.0
+      }
     } else {
       // Flickering cooling molten slag fissures & crater pit glow inside the blasted epicenter!
       for (let i = 0; i < ruinGlowMats.length; i++) {
@@ -1655,7 +1916,8 @@ export function vault(
     for (const c of permanentColliders) world.removeCollider(c, true)
     for (const c of intactColliders) world.removeCollider(c, true)
     for (const c of ruinsColliders) world.removeCollider(c, true)
-    permanentColliders.length = intactColliders.length = ruinsColliders.length = 0
+    for (const c of novaRuinsColliders) world.removeCollider(c, true)
+    permanentColliders.length = intactColliders.length = ruinsColliders.length = novaRuinsColliders.length = 0
     returnConsole.dispose()
     destructibles.dispose()
     mfTex.dispose()
@@ -1725,6 +1987,7 @@ export function vault(
     craterBase,
     restoreBase,
     isBaseCratered: () => baseCratered,
+    getCraterStyle: () => craterStyle,
     isBaseCollider: (c) => intactColliderHandles.has(c.handle),
     dispose,
   }

@@ -207,11 +207,11 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   // Optional perforated desert plane used when a base is cratered below ground level (identical PBR sand UVs!)
   let craterGround: T.Mesh | null = null
   let craterKey = ''
-  function setCraterHole(active: boolean, cx = 0, cz = -10, radius = 14.5) {
+  function setCraterHole(active: boolean, cx = 0, cz = -10, radius = 14.5): T.Mesh | null {
     if (!active) {
       ground.visible = true
       if (craterGround) craterGround.visible = false
-      return
+      return null
     }
     const key = `${cx.toFixed(1)},${cz.toFixed(1)},${radius.toFixed(1)}`
     if (!craterGround || craterKey !== key) {
@@ -230,14 +230,14 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       // Plane rotated by -PI/2 around X maps local (x, y, 0) -> world (x, 0, -y), so world z = cz => local y = -cz!
       hole.absarc(cx, -cz, radius, 0, Math.PI * 2, true)
       shape.holes.push(hole)
-      const geo = new T.ShapeGeometry(shape, 36)
+      const geo = new T.ShapeGeometry(shape, 64)
       const pos = geo.attributes.position
       const uv = geo.attributes.uv
       for (let i = 0; i < pos.count; i++) {
         uv.setXY(i, (pos.getX(i) + half) / groundSize, (pos.getY(i) + half) / groundSize)
       }
       uv.needsUpdate = true
-      craterGround = new T.Mesh(geo, groundMat)
+      craterGround = new T.Mesh(geo, ground.material)
       craterGround.position.set(0, -0.018, 0)
       craterGround.rotation.x = -Math.PI / 2
       craterGround.castShadow = false
@@ -245,9 +245,12 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       scene.add(craterGround)
       freezeStatic(craterGround)
       craterKey = key
+    } else if (craterGround.material !== ground.material) {
+      craterGround.material = ground.material
     }
     ground.visible = false
     craterGround.visible = true
+    return craterGround
   }
 
   // Eroded desert boulders, pebbles, dry sagebrush & wind-drifted grass tufts
@@ -310,6 +313,15 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     }
   }
   bake(shadowsGroup)
+  const carvableMeshes: T.Mesh[] = [ground]
+  // Clone desert detail shadow material so carving desert boulder/bush shadows never clips soldier/prop shadows
+  shadowsGroup.traverse((o) => {
+    if (o instanceof T.Mesh && o.material instanceof T.Material) {
+      const cloned = o.material.clone()
+      o.material = cloned
+      carvableMeshes.push(o)
+    }
+  })
 
   const detailMat = new T.MeshStandardMaterial({
     color: 0xffffff,
@@ -345,6 +357,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   const pebbleMesh = buildInstancedDetail(stone, pebbleMatrices, pebbleColors, false)
   const bushMesh = buildInstancedDetail(bush, bushMatrices, bushColors, false)
   detail.add(boulderMesh, pebbleMesh, bushMesh)
+  carvableMeshes.push(boulderMesh, pebbleMesh, bushMesh)
   freezeStatic(detail)
 
   // Pooled sunlit desert dust motes & ground-hugging blowing sand spindrift (1 InstancedMesh; slows in Bullet Time!)
@@ -640,5 +653,13 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     sky.material.dispose()
   }
 
-  return { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole, syncShadowMap, groundMat }
+  return {
+    bakeSky,
+    updateAtmosphere,
+    setArenaProfile,
+    setCraterHole,
+    syncShadowMap,
+    groundMat,
+    carvableMeshes,
+  }
 }

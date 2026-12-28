@@ -1,6 +1,7 @@
 import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
 import { V, cylinder, box, group, metal, polymer, random, surface, type Vec } from './art'
+import { SUN_DIRECTION } from './shaders'
 
 export type CarveMode = 'he' | 'nova'
 
@@ -44,19 +45,29 @@ export type CarveRecord = {
   groundRadius: number
 }
 
+type CapUniformBag = {
+  uCenter: { value: Vec }
+  uRadius: { value: number }
+  uMode: { value: number }
+  uHeat: { value: number }
+  uSeed: { value: number }
+  uSelfIdx: { value: number }
+  uBoxCount: { value: number }
+  uBoxPosYaw: { value: T.Vector4[] }
+  uBoxHalf: { value: T.Vector4[] }
+}
+
 type CavityCapSlot = {
   mesh: T.Mesh
-  mat: T.ShaderMaterial
+  mat: T.MeshStandardMaterial
+  capUniforms: CapUniformBag
   active: boolean
   recordIdx: number
 }
 
-type CraterBowlSlot = {
+type UnifiedCraterPatch = {
   mesh: T.Mesh
-  mat: T.ShaderMaterial
-  collider: R.Collider | null
-  active: boolean
-  recordIdx: number
+  collider: R.Collider
 }
 
 export type CarveUniforms = {
@@ -71,7 +82,6 @@ const MAX_WALL_LEAVES = 64
 const MAX_FLOOR_LEAVES = 160
 const DEFAULT_COLLIDER_GROUPS = 0xffffffff >>> 0
 
-const _invQ = new T.Quaternion()
 const _tmpQuat = new T.Quaternion()
 const _up = new V(0, 1, 0)
 
@@ -89,13 +99,47 @@ function createCarveUniforms(): CarveUniforms {
   }
 }
 
+/** Exact constant-curvature spherical cap parameters matching both TS geometry and GLSL per-pixel shading! */
+function novaCapParams(rCut: number): { depth: number; rCap: number; yCap: number } {
+  const depth = rCut >= 10 ? Math.min(rCut * 0.46, 4.6) : Math.min(rCut * 0.5, 2.35)
+  const rCap = (rCut * rCut + depth * depth) / (2 * Math.max(0.001, depth))
+  return { depth, rCap, yCap: rCap - depth }
+}
+
+const CRATER_RIM_Y = -0.016
+
+const GLSL_CARVE_HELPERS = /* glsl */ `
+float osoCarveJag(vec3 p, float seed) {
+  vec3 q = p * 2.15 + vec3(seed * 1.7, seed * 0.9, -seed * 1.3);
+  float a = sin(q.x * 1.7 + cos(q.z * 2.1)) * cos(q.y * 1.9 + sin(q.x * 1.3));
+  float b = sin(q.z * 3.8 - q.x * 2.9 + seed) * cos(q.y * 3.4 + q.z * 2.2);
+  return a * 0.62 + b * 0.38;
+}
+float osoCarveHash31(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.yzx + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+float osoCarveNoise3(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(osoCarveHash31(i), osoCarveHash31(i + vec3(1,0,0)), f.x),
+        mix(osoCarveHash31(i + vec3(0,1,0)), osoCarveHash31(i + vec3(1,1,0)), f.x), f.y),
+    mix(mix(osoCarveHash31(i + vec3(0,0,1)), osoCarveHash31(i + vec3(1,0,1)), f.x),
+        mix(osoCarveHash31(i + vec3(0,1,1)), osoCarveHash31(i + vec3(1,1,1)), f.x), f.y),
+    f.z
+  );
+}
+`
+
 /**
- * Inject GPU world-space carving (exact Nova spheres + jagged HE breaches + glowing cooling rims)
- * directly into any Three.js MeshStandardMaterial / MeshPhysicalMaterial / MeshBasicMaterial.
+ * Inject GPU world-space carving (exact Nova spheres + jagged HE breaches + crisp seared obsidian rims)
+ * directly into any static Three.js world material.
  * Chains safely after any existing `onBeforeCompile` hook (e.g. `enhanceWorldSurfaceMaterial`).
- * Zero-iteration fast path when `uCarveCount == 0` so performance is untouched until a blast occurs.
  */
-export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, keySuffix = 'carve-v1') {
+export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, keySuffix = 'carve-v2') {
   if (mat.userData.__osoCarveInjected) return
   mat.userData.__osoCarveInjected = true
   const prevCompile = mat.onBeforeCompile
@@ -135,12 +179,7 @@ export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, ke
         uniform int uCarveCount;
         uniform vec4 uCarveSpheres[${MAX_CARVES}];
         uniform vec4 uCarveMeta[${MAX_CARVES}];
-        float osoCarveJag(vec3 p, float seed) {
-          vec3 q = p * 2.15 + vec3(seed * 1.7, seed * 0.9, -seed * 1.3);
-          float a = sin(q.x * 1.7 + cos(q.z * 2.1)) * cos(q.y * 1.9 + sin(q.x * 1.3));
-          float b = sin(q.z * 3.8 - q.x * 2.9 + seed) * cos(q.y * 3.4 + q.z * 2.2);
-          return a * 0.62 + b * 0.38;
-        }`,
+        ${GLSL_CARVE_HELPERS}`,
       )
       .replace(
         '#include <color_fragment>',
@@ -153,27 +192,31 @@ export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, ke
             vec4 cmt = uCarveMeta[ci];
             float cDist = length(vOsoCarveWp - csp.xyz);
             if (cmt.x > 1.5) {
-              // Nova sphere: razor-exact mathematical spherical void + vitrified obsidian rim
+              // Nova sphere: razor-exact mathematical spherical void + tight seared volcanic obsidian lip!
               if (cDist < csp.w) discard;
-              float rim = 1.0 - smoothstep(csp.w, csp.w + 0.36, cDist);
-              if (rim > 0.005) {
-                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.035, 0.042, 0.055), rim * 0.92);
-                vec3 hotCol = mix(vec3(1.85, 0.52, 0.08), vec3(1.15, 2.55, 3.2), clamp(cmt.y * 1.35 - 0.25, 0.0, 1.0));
-                osoCarveGlow += hotCol * (rim * rim * (0.28 + cmt.y * 2.8));
+              float rimChar = 1.0 - smoothstep(csp.w, csp.w + 0.24, cDist);
+              if (rimChar > 0.005) {
+                float coreLip = 1.0 - smoothstep(csp.w, csp.w + 0.09, cDist);
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.014, 0.015, 0.018), rimChar * 0.72 + coreLip * 0.26);
+                float edgeHeat = (1.0 - smoothstep(csp.w, csp.w + 0.065, cDist)) * cmt.y;
+                if (edgeHeat > 0.01) {
+                  vec3 hotCol = mix(vec3(1.5, 0.34, 0.04), vec3(1.1, 1.8, 2.2), clamp(cmt.y * 1.6 - 0.85, 0.0, 1.0));
+                  osoCarveGlow += hotCol * (edgeHeat * edgeHeat * 1.45);
+                }
               }
             } else if (cmt.x > 0.5) {
-              // High Explosive: jagged concussive demolition edge + charred blast halo
+              // High Explosive: jagged concussive demolition edge + charred blast soot halo
               float jag = osoCarveJag(vOsoCarveWp, cmt.z);
               float effR = csp.w * (0.88 + 0.14 * jag);
               if (vOsoCarveWp.y < 0.08 && csp.y < csp.w) {
                 effR = min(effR, cmt.w * (0.94 + 0.1 * jag));
               }
               if (cDist < effR) discard;
-              float scorch = 1.0 - smoothstep(effR, effR + 1.05, cDist);
+              float scorch = 1.0 - smoothstep(effR, effR + 0.95, cDist);
               if (scorch > 0.005) {
-                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.06, 0.052, 0.046), scorch * 0.78);
-                float edgeBand = 1.0 - smoothstep(effR, effR + 0.28, cDist);
-                osoCarveGlow += vec3(2.2, 0.62, 0.12) * edgeBand * cmt.y * 1.85;
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.035, 0.03), scorch * 0.82);
+                float edgeBand = (1.0 - smoothstep(effR, effR + 0.18, cDist)) * cmt.y;
+                osoCarveGlow += vec3(2.0, 0.48, 0.08) * (edgeBand * edgeBand * 1.7);
               }
             }
           }
@@ -197,283 +240,837 @@ export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, ke
   mat.needsUpdate = true
 }
 
-function buildInteriorCapMaterial(uniforms: CarveUniforms): T.ShaderMaterial {
-  const boxPosYaw = Array.from({ length: MAX_CAP_BOXES }, () => new T.Vector4(0, -9999, 0, 0))
-  const boxHalf = Array.from({ length: MAX_CAP_BOXES }, () => new T.Vector4(0, 0, 0, 0))
-  return new T.ShaderMaterial({
+/**
+ * Custom directional shadow-map depth material so sunlight pours accurately through carved
+ * Nova spheres & HE wall breaches and casts crisp curved shadows into crater basins!
+ */
+function createCarveDepthMaterial(uniforms: CarveUniforms): T.MeshDepthMaterial {
+  const mat = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking })
+  mat.customProgramCacheKey = () => 'oso-carve-depth-v1'
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCarveCount = uniforms.uCarveCount
+    shader.uniforms.uCarveSpheres = uniforms.uCarveSpheres
+    shader.uniforms.uCarveMeta = uniforms.uCarveMeta
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vOsoCarveDepthWp;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vec4 osoDepthP = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          osoDepthP = instanceMatrix * osoDepthP;
+        #endif
+        vOsoCarveDepthWp = (modelMatrix * osoDepthP).xyz;`,
+      )
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vOsoCarveDepthWp;
+        uniform int uCarveCount;
+        uniform vec4 uCarveSpheres[${MAX_CARVES}];
+        uniform vec4 uCarveMeta[${MAX_CARVES}];
+        ${GLSL_CARVE_HELPERS}`,
+      )
+      .replace(
+        '#include <clipping_planes_fragment>',
+        `#include <clipping_planes_fragment>
+        if (uCarveCount > 0) {
+          for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
+            if (ci >= uCarveCount) break;
+            vec4 csp = uCarveSpheres[ci];
+            vec4 cmt = uCarveMeta[ci];
+            float cDist = length(vOsoCarveDepthWp - csp.xyz);
+            if (cmt.x > 1.5) {
+              if (cDist < csp.w) discard;
+            } else if (cmt.x > 0.5) {
+              float jag = osoCarveJag(vOsoCarveDepthWp, cmt.z);
+              float effR = csp.w * (0.88 + 0.14 * jag);
+              if (cDist < effR) discard;
+            }
+          }
+        }`,
+      )
+  }
+  return mat
+}
+
+/**
+ * Real Three.js PBR material for solid concave wall/container interior cross-sections (`side: T.BackSide`):
+ * Receives real directional sun shadows, PMREM desert sky/canyon IBL reflections, and fog!
+ * - Nova: glossy dark volcanic obsidian / seared fused concrete-steel with subtle cooling veins.
+ * - HE: rugged shattered blast-charred concrete & aggregate with fading ember cracks.
+ */
+function createInteriorCapPbrMaterial(uniforms: CarveUniforms): {
+  mat: T.MeshStandardMaterial
+  capUniforms: CapUniformBag
+} {
+  const capUniforms: CapUniformBag = {
+    uCenter: { value: new V() },
+    uRadius: { value: 4.5 },
+    uMode: { value: 2 },
+    uHeat: { value: 1 },
+    uSeed: { value: 1 },
+    uSelfIdx: { value: -1 },
+    uBoxCount: { value: 0 },
+    uBoxPosYaw: { value: Array.from({ length: MAX_CAP_BOXES }, () => new T.Vector4(0, -9999, 0, 0)) },
+    uBoxHalf: { value: Array.from({ length: MAX_CAP_BOXES }, () => new T.Vector4(0, 0, 0, 0)) },
+  }
+
+  const mat = new T.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.5,
+    metalness: 0.06,
+    envMapIntensity: 0.36,
     side: T.BackSide,
-    uniforms: {
-      uCenter: { value: new V() },
-      uRadius: { value: 4.5 },
-      uMode: { value: 2 },
-      uHeat: { value: 1 },
-      uSeed: { value: 1 },
-      uSelfIdx: { value: -1 },
-      uBoxCount: { value: 0 },
-      uBoxPosYaw: { value: boxPosYaw },
-      uBoxHalf: { value: boxHalf },
-      uCarveCount: uniforms.uCarveCount,
-      uCarveSpheres: uniforms.uCarveSpheres,
-      uCarveMeta: uniforms.uCarveMeta,
-    },
-    vertexShader: /* glsl */ `
-      uniform vec3 uCenter;
-      uniform float uRadius;
-      uniform float uMode;
-      uniform float uSeed;
-      varying vec3 vWp;
-      varying vec3 vNorm;
-      varying vec3 vViewDir;
-      float jagNoise(vec3 p, float seed) {
-        vec3 q = p * 2.15 + vec3(seed * 1.7, seed * 0.9, -seed * 1.3);
-        float a = sin(q.x * 1.7 + cos(q.z * 2.1)) * cos(q.y * 1.9 + sin(q.x * 1.3));
-        float b = sin(q.z * 3.8 - q.x * 2.9 + seed) * cos(q.y * 3.4 + q.z * 2.2);
-        return a * 0.62 + b * 0.38;
-      }
-      void main() {
-        vec3 dir = normalize(position);
-        float r = uRadius;
-        vec3 wp = uCenter + dir * r;
+  })
+  mat.customProgramCacheKey = () => 'oso-carve-cap-pbr-v4'
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, capUniforms, uniforms, { uSunDir: { value: SUN_DIRECTION } })
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uCenter;
+        uniform float uRadius;
+        uniform float uMode;
+        uniform float uSeed;
+        varying vec3 vCapWp;
+        ${GLSL_CARVE_HELPERS}`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vec3 capUnit = normalize(position);
         if (uMode < 1.5) {
-          r = uRadius * (0.88 + 0.14 * jagNoise(wp, uSeed));
-          wp = uCenter + dir * r;
-        }
-        vWp = wp;
-        // Inward-facing concave normal points toward sphere center!
-        vNorm = -dir;
-        vec4 mv = viewMatrix * vec4(wp, 1.0);
-        vViewDir = normalize(-mv.xyz);
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform vec3 uCenter;
-      uniform float uRadius;
-      uniform float uMode;
-      uniform float uHeat;
-      uniform float uSeed;
-      uniform int uSelfIdx;
-      uniform int uBoxCount;
-      uniform vec4 uBoxPosYaw[${MAX_CAP_BOXES}];
-      uniform vec4 uBoxHalf[${MAX_CAP_BOXES}];
-      uniform int uCarveCount;
-      uniform vec4 uCarveSpheres[${MAX_CARVES}];
-      uniform vec4 uCarveMeta[${MAX_CARVES}];
-      varying vec3 vWp;
-      varying vec3 vNorm;
-      varying vec3 vViewDir;
+          vec3 rawWp = uCenter + capUnit * uRadius;
+          float jag = osoCarveJag(rawWp, uSeed);
+          transformed = capUnit * (0.88 + 0.14 * jag);
+        }`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vCapWp = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      )
 
-      float hash31(vec3 p) {
-        p = fract(p * 0.1031);
-        p += dot(p, p.yzx + 33.33);
-        return fract((p.x + p.y) * p.z);
-      }
-
-      void main() {
-        if (vWp.y < -0.02) discard;
-
-        // Only draw interior wall cross-section where solid wall/container geometry actually existed!
-        bool insideAny = false;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uCenter;
+        uniform float uRadius;
+        uniform float uMode;
+        uniform float uHeat;
+        uniform float uSeed;
+        uniform int uSelfIdx;
+        uniform int uBoxCount;
+        uniform vec4 uBoxPosYaw[${MAX_CAP_BOXES}];
+        uniform vec4 uBoxHalf[${MAX_CAP_BOXES}];
+        uniform int uCarveCount;
+        uniform vec4 uCarveSpheres[${MAX_CARVES}];
+        uniform vec4 uCarveMeta[${MAX_CARVES}];
+        uniform vec3 uSunDir;
+        varying vec3 vCapWp;
+        ${GLSL_CARVE_HELPERS}
+        bool osoPointInCapBoxes(vec3 pt) {
+          for (int bi = 0; bi < ${MAX_CAP_BOXES}; bi++) {
+            if (bi >= uBoxCount) break;
+            vec4 bp = uBoxPosYaw[bi];
+            vec4 bh = uBoxHalf[bi];
+            vec3 d = pt - bp.xyz;
+            float cc = cos(bp.w);
+            float ss = sin(bp.w);
+            float lx = d.x * cc - d.z * ss;
+            float lz = d.x * ss + d.z * cc;
+            if (abs(lx) <= bh.x + 0.02 && abs(d.y) <= bh.y + 0.02 && abs(lz) <= bh.z + 0.02) return true;
+          }
+          return false;
+        }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        if (vCapWp.y < -0.02) discard;
+        bool capInsideAny = false;
+        float capEdgeDist = 999.0;
         for (int bi = 0; bi < ${MAX_CAP_BOXES}; bi++) {
           if (bi >= uBoxCount) break;
           vec4 bp = uBoxPosYaw[bi];
           vec4 bh = uBoxHalf[bi];
-          vec3 d = vWp - bp.xyz;
-          float c = cos(bp.w);
-          float s = sin(bp.w);
-          float lx = d.x * c - d.z * s;
-          float lz = d.x * s + d.z * c;
+          vec3 d = vCapWp - bp.xyz;
+          float cc = cos(bp.w);
+          float ss = sin(bp.w);
+          float lx = d.x * cc - d.z * ss;
+          float lz = d.x * ss + d.z * cc;
           if (abs(lx) <= bh.x + 0.02 && abs(d.y) <= bh.y + 0.02 && abs(lz) <= bh.z + 0.02) {
-            insideAny = true;
-            break;
+            capInsideAny = true;
+            float mFace = min(bh.x + 0.02 - abs(lx), min(bh.y + 0.02 - abs(d.y), bh.z + 0.02 - abs(lz)));
+            capEdgeDist = min(capEdgeDist, mFace);
           }
         }
-        if (!insideAny) discard;
-
-        // Discard portions carved away by any OTHER overlapping blast sphere!
+        if (!capInsideAny) discard;
         for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
           if (ci >= uCarveCount) break;
           if (ci == uSelfIdx) continue;
           vec4 sp = uCarveSpheres[ci];
-          float od = length(vWp - sp.xyz);
+          float od = length(vCapWp - sp.xyz);
           float oRad = uCarveMeta[ci].x > 1.5 ? sp.w : sp.w * 0.88;
-          if (od < oRad - 0.02) discard;
+          if (od < oRad - 0.004) discard;
         }
 
-        vec3 n = normalize(vNorm);
-        vec3 sunDir = normalize(vec3(-0.72, 0.64, 0.29));
-        float ndl = max(dot(n, sunDir), 0.0);
-        float hemi = n.y * 0.5 + 0.5;
-        float ndv = clamp(abs(dot(n, normalize(vViewDir))), 0.0, 1.0);
-        float fresnel = pow(1.0 - ndv, 3.0);
+        // Analytic sun self-occlusion by the overhanging intact wall/container shell!
+        float capSunVis = 1.0;
+        for (int si = 1; si <= 4; si++) {
+          vec3 sp = vCapWp + uSunDir * (float(si) * 0.42);
+          if (length(sp - uCenter) > uRadius + 0.04 && osoPointInCapBoxes(sp)) {
+            capSunVis = 0.0;
+            break;
+          }
+        }
 
+        float capRough = 0.5;
+        float capMetal = 0.06;
+        float capAO = 1.0;
+        vec3 capGlow = vec3(0.0);
+        float capN1 = osoCarveNoise3(vCapWp * 1.9 + vec3(uSeed));
+        float capN2 = osoCarveNoise3(vCapWp * 7.8 + vec3(-uSeed));
         if (uMode > 1.5) {
-          // Nova vitrified obsidian cross-section: razor-smooth molten glass cooling to dark obsidian!
-          float sheen = pow(max(dot(reflect(-sunDir, n), normalize(vViewDir)), 0.0), 28.0);
-          vec3 obsidian = vec3(0.04, 0.055, 0.075) * (0.45 + 0.55 * hemi) + vec3(0.12, 0.16, 0.22) * ndl;
-          obsidian += vec3(0.32, 0.55, 0.72) * fresnel * 0.55 + vec3(0.95, 0.92, 0.86) * sheen * 0.75;
-          vec3 thermal = mix(vec3(1.6, 0.42, 0.05), vec3(1.1, 2.4, 3.2), clamp(uHeat * 1.4 - 0.3, 0.0, 1.0));
-          float band = 0.72 + 0.28 * sin(vWp.y * 5.2 + vWp.x * 3.1 - uHeat * 6.0);
-          vec3 col = obsidian + thermal * (uHeat * uHeat * 2.1 * band + 0.06 * fresnel);
-          gl_FragColor = vec4(col, 1.0);
+          // Satin dark volcanic obsidian / seared vitrified structural cross-section (never sky-mirror blue!)
+          float nFine = osoCarveNoise3(vCapWp * 16.0);
+          float strata = sin(vCapWp.y * 10.5 + capN1 * 3.8) * 0.5 + 0.5;
+          float vitrifyRipple = sin((vCapWp.y * 6.5 + capN1 * 4.2 + capN2 * 1.6) * 2.2) * 0.5 + 0.5;
+          vec3 obsDark = vec3(0.013, 0.014, 0.017);
+          vec3 obsGlaze = vec3(0.056, 0.052, 0.055);
+          vec3 edgeSear = vec3(0.095, 0.068, 0.046);
+          vec3 col = mix(obsDark, obsGlaze, capN1 * 0.42 + strata * 0.3 + vitrifyRipple * 0.28);
+          float rimBand = 1.0 - smoothstep(0.0, 0.24, capEdgeDist);
+          col = mix(col, edgeSear, rimBand * 0.48);
+          col *= 0.78 + 0.44 * nFine;
+          diffuseColor.rgb = col;
+          capRough = clamp(0.4 + nFine * 0.18 + (1.0 - vitrifyRipple) * 0.14 + rimBand * 0.2, 0.36, 0.78);
+          capMetal = mix(0.08, 0.03, rimBand);
+          // Deep recessed cavity AO + vertical gradient makes concave bites read unmistakably in 3D from every angle!
+          capAO = mix(0.38, 1.0, smoothstep(1.9, 0.0, capEdgeDist) * 0.65 + 0.35);
+          if (uHeat > 0.01) {
+            // Crisp cooling molten-magma veins only (never floods the entire cavity in flat cyan!)
+            float vein = smoothstep(0.62, 0.94, capN1 * 0.55 + vitrifyRipple * 0.45);
+            vec3 thermCol = mix(vec3(1.65, 0.36, 0.04), vec3(1.1, 1.85, 2.3), clamp(uHeat * 1.6 - 0.85, 0.0, 1.0));
+            capGlow = thermCol * (uHeat * uHeat * (0.08 + 1.35 * vein));
+          }
         } else {
-          // HE jagged shattered concrete & scorched steel cross-section
-          float g1 = hash31(floor(vWp * 8.0 + uSeed));
-          float g2 = hash31(floor(vWp * 22.0));
-          vec3 concrete = mix(vec3(0.16, 0.145, 0.135), vec3(0.42, 0.39, 0.35), g1 * 0.65 + g2 * 0.35);
-          vec3 litCol = concrete * (0.35 + 0.65 * ndl + 0.25 * hemi);
-          float crackEmber = smoothstep(0.76, 0.96, g1) * uHeat;
-          litCol += vec3(2.2, 0.58, 0.1) * crackEmber * 1.8;
-          gl_FragColor = vec4(litCol, 1.0);
-        }
-      }
-    `,
-  })
+          // Rugged HE shattered concrete / charred steel interior
+          float g2 = osoCarveNoise3(vCapWp * 16.0);
+          diffuseColor.rgb = mix(vec3(0.045, 0.04, 0.036), vec3(0.22, 0.195, 0.17), capN1 * 0.65 + g2 * 0.35);
+          capRough = 0.92;
+          capMetal = 0.04;
+          capAO = mix(0.48, 1.0, smoothstep(1.6, 0.0, capEdgeDist));
+          if (uHeat > 0.01) {
+            float ember = smoothstep(0.68, 0.94, capN1 * 0.6 + g2 * 0.4) * uHeat * uHeat;
+            capGlow = vec3(2.2, 0.52, 0.08) * ember * 1.8;
+          }
+        }`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          // Micro-normal vitrification ripples / fractured concrete relief for unmistakable 3D curvature!
+          float eps = 0.045;
+          float bumpScale = uMode > 1.5 ? 0.12 : 0.24;
+          float n0 = capN2;
+          float nx = osoCarveNoise3((vCapWp + vec3(eps, 0.0, 0.0)) * 7.8 + vec3(-uSeed));
+          float ny = osoCarveNoise3((vCapWp + vec3(0.0, eps, 0.0)) * 7.8 + vec3(-uSeed));
+          float nz = osoCarveNoise3((vCapWp + vec3(0.0, 0.0, eps)) * 7.8 + vec3(-uSeed));
+          vec3 wGrad = vec3(nx - n0, ny - n0, nz - n0) * (bumpScale / eps);
+          vec3 vGrad = (viewMatrix * vec4(wGrad, 0.0)).xyz;
+          normal = normalize(normal - vGrad * 0.2);
+        }`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = capRough;`,
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = capMetal;`,
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        reflectedLight.directDiffuse *= capSunVis;
+        reflectedLight.directSpecular *= capSunVis;
+        reflectedLight.indirectDiffuse *= capAO;
+        reflectedLight.indirectSpecular *= mix(0.5, 1.0, capAO);`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += capGlow;`,
+      )
+  }
+
+  return { mat, capUniforms }
 }
 
-function buildCraterBowlMaterial(): T.ShaderMaterial {
-  return new T.ShaderMaterial({
-    side: T.DoubleSide,
-    uniforms: {
-      uMode: { value: 2 },
-      uHeat: { value: 1 },
-      uRadius: { value: 4.5 },
-      uSeed: { value: 1 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec3 vLocal;
-      varying vec3 vWorldNorm;
-      varying vec3 vViewDir;
-      void main() {
-        vLocal = position;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vec4 mv = viewMatrix * wp;
-        vWorldNorm = normalize(mat3(modelMatrix) * normal);
-        vViewDir = normalize(-mv.xyz);
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uMode;
-      uniform float uHeat;
-      uniform float uRadius;
-      uniform float uSeed;
-      varying vec3 vLocal;
-      varying vec3 vWorldNorm;
-      varying vec3 vViewDir;
-      float hash21(vec2 p) {
-        p = fract(p * vec2(123.34, 456.21));
-        p += dot(p, p + 45.32);
-        return fract(p.x * p.y);
-      }
-      void main() {
-        vec3 n = normalize(vWorldNorm);
-        vec3 sunDir = normalize(vec3(-0.72, 0.64, 0.29));
-        float ndl = max(dot(n, sunDir), 0.0);
-        float ndv = clamp(abs(dot(n, normalize(vViewDir))), 0.0, 1.0);
-        float fresnel = pow(1.0 - ndv, 2.8);
-        float rNorm = clamp(length(vLocal.xz) / max(0.25, uRadius), 0.0, 1.2);
+const GLSL_CRATER_SURFACE_FN = /* glsl */ `
+float osoEvalCraterY(vec2 xz, vec4 csp, vec4 cmt, out vec3 outN) {
+  float rCut = cmt.w;
+  vec2 d = xz - csp.xz;
+  float rSq = dot(d, d);
+  float r = sqrt(rSq);
+  if (cmt.x > 1.5) {
+    float D = rCut >= 10.0 ? min(rCut * 0.46, 4.6) : min(rCut * 0.5, 2.35);
+    float rCap = (rCut * rCut + D * D) / max(0.001, 2.0 * D);
+    float yCap = rCap - D;
+    float under = rCap * rCap - rSq;
+    if (under <= 0.0001) {
+      outN = vec3(0.0, 1.0, 0.0);
+      return 1.0;
+    }
+    float root = sqrt(under);
+    float yVal = yCap - root + ${CRATER_RIM_Y.toFixed(4)};
+    vec3 spC = vec3(csp.x, yCap + ${CRATER_RIM_Y.toFixed(4)}, csp.z);
+    outN = normalize(spC - vec3(xz.x, yVal, xz.y));
+    return yVal;
+  } else {
+    float ang = atan(d.y, d.x);
+    float jag = sin(ang * 5.0 + cmt.z * 1.7) * 0.08 + cos(ang * 9.0 - cmt.z * 2.3) * 0.05;
+    float effR = rCut * (0.94 + 0.1 * osoCarveJag(vec3(xz.x, 0.0, xz.y), cmt.z));
+    float frac = r / max(0.1, effR);
+    float maxD = min(rCut * 0.44, 1.85);
+    float yVal = -(1.0 - frac * frac) * maxD * (1.0 + jag * 0.5) + ${CRATER_RIM_Y.toFixed(4)};
+    float dhdr = (2.0 * frac / max(0.1, effR)) * maxD * (1.0 + jag * 0.5);
+    vec2 dir2 = r > 0.001 ? (d / r) : vec2(0.0);
+    outN = normalize(vec3(-dhdr * dir2.x, 1.0, -dhdr * dir2.y));
+    return yVal;
+  }
+}
+`
 
-        if (uMode > 1.5) {
-          // Smooth vitrified obsidian hemispherical glass bowl melted into desert earth!
-          float spec = pow(max(dot(reflect(-sunDir, n), normalize(vViewDir)), 0.0), 36.0);
-          vec3 base = mix(vec3(0.032, 0.044, 0.062), vec3(0.085, 0.095, 0.115), smoothstep(0.6, 1.0, rNorm));
-          vec3 col = base * (0.45 + 0.85 * ndl) + vec3(0.28, 0.56, 0.78) * fresnel * 0.58 + vec3(1.0, 0.94, 0.88) * spec * 0.85;
-          vec3 heatCol = mix(vec3(1.65, 0.44, 0.06), vec3(0.95, 2.35, 3.2), clamp(uHeat * 1.4 - 0.25, 0.0, 1.0));
-          float coreGlow = (1.0 - rNorm * 0.55) * uHeat * uHeat * 2.15;
-          float rimRing = smoothstep(0.84, 0.99, rNorm) * (1.0 - smoothstep(0.99, 1.08, rNorm));
-          col += heatCol * (coreGlow + rimRing * (0.14 + uHeat * 1.6));
-          gl_FragColor = vec4(col, 1.0);
-        } else {
-          // Jagged HE blasted earth & charred rubble crater bowl
-          float grain = hash21(floor(vLocal.xz * 5.5 + uSeed));
-          float grit = hash21(floor(vLocal.xz * 16.0));
-          vec3 charSoil = mix(vec3(0.11, 0.09, 0.075), vec3(0.36, 0.27, 0.19), smoothstep(0.35, 1.05, rNorm));
-          charSoil *= 0.8 + 0.35 * (grain * 0.65 + grit * 0.35);
-          vec3 col = charSoil * (0.38 + 0.78 * ndl);
-          float ember = smoothstep(0.74, 0.96, grain) * (1.0 - rNorm * 0.6) * uHeat;
-          col += vec3(2.2, 0.64, 0.1) * ember * 1.9;
-          gl_FragColor = vec4(col, 1.0);
-        }
-      }
-    `,
+/**
+ * Real Three.js PBR material for the UNIFIED CSG ground crater mesh!
+ * - Exact per-pixel CSG union & analytical spherical normals (razor-sharp obsidian cusp ridges where craters overlap!)
+ * - Exact per-pixel analytical desert-rim crescent sun shadow casting across single & multi-lobe merged craters!
+ * - Satin dark volcanic obsidian / vitrified basalt response (zero mirror-puddle sky glare from grazing angles!)
+ */
+function createUnifiedCraterPbrMaterial(uniforms: CarveUniforms): T.MeshStandardMaterial {
+  const mat = new T.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.48,
+    metalness: 0.06,
+    envMapIntensity: 0.36,
+    side: T.FrontSide,
   })
+  mat.customProgramCacheKey = () => 'oso-unified-crater-pbr-v4'
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCarveCount = uniforms.uCarveCount
+    shader.uniforms.uCarveSpheres = uniforms.uCarveSpheres
+    shader.uniforms.uCarveMeta = uniforms.uCarveMeta
+    shader.uniforms.uSunDir = { value: SUN_DIRECTION }
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vCraterWp;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vCraterWp = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      )
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform int uCarveCount;
+        uniform vec4 uCarveSpheres[${MAX_CARVES}];
+        uniform vec4 uCarveMeta[${MAX_CARVES}];
+        uniform vec3 uSunDir;
+        varying vec3 vCraterWp;
+        ${GLSL_CARVE_HELPERS}
+        ${GLSL_CRATER_SURFACE_FN}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        // Exact per-pixel CSG union: find the winning crater with minimum depth y_k(x, z)!
+        float bestY = 10.0;
+        vec3 winWorldN = vec3(0.0, 1.0, 0.0);
+        float winMode = 2.0;
+        float winHeat = 0.0;
+        float winSeed = 1.0;
+        float winR = 4.5;
+        vec3 winCenter = vec3(0.0);
+        for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
+          if (ci >= uCarveCount) break;
+          vec4 cmt = uCarveMeta[ci];
+          if (cmt.w < 0.4) continue;
+          vec4 csp = uCarveSpheres[ci];
+          vec3 candN;
+          float candY = osoEvalCraterY(vCraterWp.xz, csp, cmt, candN);
+          if (candY < bestY) {
+            bestY = candY;
+            winWorldN = candN;
+            winMode = cmt.x;
+            winHeat = cmt.y;
+            winSeed = cmt.z;
+            winR = cmt.w;
+            winCenter = csp.xyz;
+          }
+        }
+        // Razor-clean exact union clip at ground plane y = CRATER_RIM_Y (ZERO sawtooth, ZERO gap, ZERO floating rims!)
+        if (bestY > ${(CRATER_RIM_Y + 0.002).toFixed(4)}) discard;
+
+        // Exact analytic desert-rim crescent sun shadow: trace ray from pixel toward uSunDir to y = CRATER_RIM_Y!
+        float crRimShadow = 1.0;
+        float depthBelow = max(0.0, ${CRATER_RIM_Y.toFixed(4)} - bestY);
+        if (depthBelow > 0.015 && uSunDir.y > 0.05) {
+          float tExit = depthBelow / uSunDir.y;
+          vec2 exitXZ = vCraterWp.xz + uSunDir.xz * tExit;
+          float exitMinY = 10.0;
+          for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
+            if (ci >= uCarveCount) break;
+            vec4 cmt = uCarveMeta[ci];
+            if (cmt.w < 0.4) continue;
+            vec3 dummyN;
+            exitMinY = min(exitMinY, osoEvalCraterY(exitXZ, uCarveSpheres[ci], cmt, dummyN));
+          }
+          crRimShadow = smoothstep(0.08, -0.14, exitMinY - ${CRATER_RIM_Y.toFixed(4)});
+        }
+
+        float crRough = 0.48;
+        float crMetal = 0.06;
+        float depthFrac = clamp(depthBelow / max(1.2, winR * 0.5), 0.0, 1.0);
+        // Deep pit ambient occlusion + subtle lip overhang crease shadow right under the cut desert/tarmac edge
+        float lipCrease = mix(0.55, 1.0, smoothstep(0.0, 0.16, depthBelow));
+        float crAO = mix(1.0, 0.34, depthFrac) * lipCrease;
+        vec3 crGlow = vec3(0.0);
+        float rNorm = clamp(length(vCraterWp.xz - winCenter.xz) / max(0.3, winR), 0.0, 1.05);
+        float crN1 = osoCarveNoise3(vCraterWp * 1.45 + vec3(winSeed));
+        float crN2 = osoCarveNoise3(vCraterWp * 5.8 + vec3(-winSeed));
+
+        if (winMode > 1.5) {
+          // Forever War Vitrified Dark Volcanic Obsidian / Seared Basalt Hemisphere!
+          float nFine = osoCarveNoise3(vCraterWp * 16.5);
+          float ringWave = sin(rNorm * 24.0 + crN1 * 3.6) * 0.5 + 0.5;
+          vec3 obsCore = vec3(0.012, 0.013, 0.017);
+          vec3 obsGlaze = vec3(0.056, 0.052, 0.054);
+          vec3 fusedRim = vec3(0.115, 0.078, 0.048);
+          vec3 col = mix(obsCore, obsGlaze, ringWave * 0.4 + crN2 * 0.36 + nFine * 0.24);
+          float rimCrust = smoothstep(0.84, 1.0, rNorm) * (1.0 - clamp(depthBelow / 0.42, 0.0, 1.0));
+          col = mix(col, fusedRim, rimCrust * 0.7);
+          col *= 0.78 + 0.44 * nFine;
+          diffuseColor.rgb = col;
+          crRough = clamp(0.38 + crN2 * 0.18 + rimCrust * 0.34 + (1.0 - ringWave) * 0.12, 0.34, 0.86);
+          crMetal = mix(0.07, 0.02, rimCrust);
+          if (winHeat > 0.01) {
+            // Subtle cooling magma/ember fissures in deep obsidian — NEVER washes the bowl into pale blue!
+            float vein = smoothstep(0.6, 0.94, crN1 * 0.52 + ringWave * 0.48);
+            vec3 thermCol = mix(vec3(1.65, 0.36, 0.04), vec3(1.1, 1.85, 2.3), clamp(winHeat * 1.6 - 0.85, 0.0, 1.0));
+            float centerHeat = (1.0 - rNorm * 0.4) * 0.75 + 0.25;
+            crGlow = thermCol * (winHeat * winHeat * centerHeat * (0.06 + 1.35 * vein));
+          }
+        } else {
+          // High Explosive jagged blasted desert soil & crushed concrete crater
+          float g2 = osoCarveNoise3(vCraterWp * 12.0);
+          vec3 charSoil = mix(vec3(0.032, 0.026, 0.022), vec3(0.18, 0.135, 0.095), smoothstep(0.22, 1.0, rNorm));
+          diffuseColor.rgb = charSoil * (0.72 + 0.5 * (crN1 * 0.6 + g2 * 0.4));
+          crRough = 0.94;
+          crMetal = 0.02;
+          if (winHeat > 0.01) {
+            float ember = smoothstep(0.62, 0.94, crN1 * 0.55 + g2 * 0.45) * (1.0 - rNorm * 0.55) * winHeat * winHeat;
+            crGlow = vec3(2.2, 0.55, 0.08) * ember * 1.9;
+          }
+        }`,
+      )
+      .replace(
+        '#include <normal_fragment_begin>',
+        `#include <normal_fragment_begin>
+        // Exact sub-pixel spherical normal + glassy vitrification ripples (crisp overlapping obsidian ridges!)
+        {
+          float eps = 0.05;
+          float bAmp = winMode > 1.5 ? 0.11 : 0.22;
+          float nx = osoCarveNoise3((vCraterWp + vec3(eps, 0.0, 0.0)) * 5.8 + vec3(-winSeed));
+          float nz = osoCarveNoise3((vCraterWp + vec3(0.0, 0.0, eps)) * 5.8 + vec3(-winSeed));
+          vec3 perturbed = normalize(winWorldN + vec3((crN2 - nx) * (bAmp / eps) * 0.22, 0.0, (crN2 - nz) * (bAmp / eps) * 0.22));
+          normal = normalize((viewMatrix * vec4(perturbed, 0.0)).xyz);
+        }`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = crRough;`,
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = crMetal;`,
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        reflectedLight.directDiffuse *= crRimShadow;
+        reflectedLight.directSpecular *= crRimShadow;
+        reflectedLight.indirectDiffuse *= crAO;
+        reflectedLight.indirectSpecular *= mix(0.45, 1.0, crAO);`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += crGlow;`,
+      )
+  }
+  return mat
 }
 
-function buildCraterBowlGeometry(
-  rGround: number,
+/**
+ * Dedicated PBR material for the colossal Ironspire Vault Nova Bomb Mega-Crater!
+ * Matches the exact Forever War satin dark volcanic obsidian vitrification, per-pixel analytic spherical normals,
+ * and razor-crisp analytic desert-rim crescent sun shadow of Nova grenade craters at monumental 46m scale.
+ */
+export function createNovaMegaCraterMaterial(
+  cx: number,
+  cz: number,
+  radius: number,
   depth: number,
-  mode: CarveMode,
-  seed: number,
-): { geo: T.BufferGeometry; vertices: Float32Array; indices: Uint32Array } {
-  const radialSegs = mode === 'nova' ? 12 : 10
-  const angularSegs = mode === 'nova' ? 28 : 24
-  const flange = 0.55
-  const totalRings = radialSegs + 1
+): { mat: T.MeshStandardMaterial; heatUniform: { value: number } } {
+  const rCap = (radius * radius + depth * depth) / Math.max(0.001, 2 * depth)
+  const yCap = rCap - depth
+  const heatUniform = { value: 1.0 }
+  const mat = new T.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.46,
+    metalness: 0.06,
+    envMapIntensity: 0.38,
+    side: T.FrontSide,
+  })
+  mat.customProgramCacheKey = () => 'oso-nova-mega-crater-pbr-v2'
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uMegaCenter = { value: new T.Vector3(cx, yCap + CRATER_RIM_Y, cz) }
+    shader.uniforms.uMegaParams = { value: new T.Vector4(radius, depth, rCap, yCap) }
+    shader.uniforms.uHeat = heatUniform
+    shader.uniforms.uSunDir = { value: SUN_DIRECTION }
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vMegaWp;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vMegaWp = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      )
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uMegaCenter;
+        uniform vec4 uMegaParams;
+        uniform float uHeat;
+        uniform vec3 uSunDir;
+        varying vec3 vMegaWp;
+        ${GLSL_CARVE_HELPERS}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float mRad = uMegaParams.x;
+        float mDepth = uMegaParams.y;
+        vec2 mD = vMegaWp.xz - uMegaCenter.xz;
+        float mHoriz = length(mD);
+        float rNorm = clamp(mHoriz / max(0.5, mRad), 0.0, 1.08);
+        float depthBelow = max(0.0, ${CRATER_RIM_Y.toFixed(4)} - vMegaWp.y);
+
+        // Exact analytic desert-rim crescent sun shadow sweeping across the 46m obsidian hemisphere!
+        float megaRimShadow = 1.0;
+        if (depthBelow > 0.03 && uSunDir.y > 0.05) {
+          float tExit = depthBelow / uSunDir.y;
+          vec2 exitXZ = vMegaWp.xz + uSunDir.xz * tExit;
+          float exitR = length(exitXZ - uMegaCenter.xz);
+          megaRimShadow = smoothstep(mRad + 0.65, mRad - 0.85, exitR);
+        }
+
+        float mN1 = osoCarveNoise3(vMegaWp * 0.36 + vec3(4.2));
+        float mN2 = osoCarveNoise3(vMegaWp * 1.85 + vec3(-2.7));
+        float mFine = osoCarveNoise3(vMegaWp * 6.5);
+        // Monumental concentric thermal shock vitrification terraces frozen in dark volcanic obsidian!
+        float shockRings = sin(rNorm * 42.0 + mN1 * 4.5) * 0.5 + 0.5;
+        float radialFlow = sin(atan(mD.y, mD.x) * 18.0 + mN1 * 6.0) * 0.5 + 0.5;
+        vec3 obsCore = vec3(0.011, 0.013, 0.017);
+        vec3 obsGlaze = vec3(0.054, 0.05, 0.053);
+        vec3 fusedSand = vec3(0.13, 0.088, 0.054);
+        vec3 col = mix(obsCore, obsGlaze, shockRings * 0.42 + mN2 * 0.36 + radialFlow * 0.22);
+        float rimBand = smoothstep(0.9, 1.01, rNorm);
+        col = mix(col, fusedSand, rimBand * 0.82);
+        col *= 0.8 + 0.42 * mFine;
+        diffuseColor.rgb = col;
+
+        float megaRough = clamp(0.36 + mN2 * 0.18 + rimBand * 0.44 + (1.0 - shockRings) * 0.12, 0.32, 0.88);
+        float megaMetal = mix(0.08, 0.02, rimBand);
+        float lipCrease = mix(0.55, 1.0, smoothstep(0.0, 0.25, depthBelow));
+        float megaAO = mix(1.0, 0.34, clamp(depthBelow / max(1.0, mDepth), 0.0, 1.0)) * lipCrease;
+        vec3 megaGlow = vec3(0.0);
+        if (uHeat > 0.01) {
+          float vein = smoothstep(0.58, 0.94, mN1 * 0.55 + shockRings * 0.45);
+          vec3 thermCol = mix(vec3(1.65, 0.36, 0.04), vec3(1.1, 1.85, 2.3), clamp(uHeat * 1.6 - 0.85, 0.0, 1.0));
+          float coreHeat = (1.0 - rNorm * 0.5) * 0.8 + 0.2;
+          megaGlow = thermCol * (uHeat * uHeat * coreHeat * (0.06 + 1.35 * vein));
+        }`,
+      )
+      .replace(
+        '#include <normal_fragment_begin>',
+        `#include <normal_fragment_begin>
+        {
+          vec3 spN = normalize(uMegaCenter - vMegaWp);
+          float eps = 0.14;
+          float nx = osoCarveNoise3((vMegaWp + vec3(eps, 0.0, 0.0)) * 1.85 + vec3(-2.7));
+          float nz = osoCarveNoise3((vMegaWp + vec3(0.0, 0.0, eps)) * 1.85 + vec3(-2.7));
+          vec3 perturbed = normalize(spN + vec3((mN2 - nx) * 0.18, 0.0, (mN2 - nz) * 0.18));
+          normal = normalize((viewMatrix * vec4(perturbed, 0.0)).xyz);
+        }`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = megaRough;`,
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = megaMetal;`,
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        reflectedLight.directDiffuse *= megaRimShadow;
+        reflectedLight.directSpecular *= megaRimShadow;
+        reflectedLight.indirectDiffuse *= megaAO;
+        reflectedLight.indirectSpecular *= mix(0.45, 1.0, megaAO);`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += megaGlow;`,
+      )
+  }
+  return { mat, heatUniform }
+}
+
+/**
+ * Evaluate exact CSG-union depth & analytical upward-facing normal of a cluster of overlapping
+ * ground craters at world `(x, z)`!
+ * - Inside the union: smooth exact spherical cap (`y <= CRATER_RIM_Y`)
+ * - Slightly outside the rim: smoothly continues upward along the sphere (`y > CRATER_RIM_Y`, clamped at +0.28)
+ *   so boundary triangles cross `y = CRATER_RIM_Y` at the EXACT mathematical circle `r = rCut` with ZERO gap!
+ */
+function evalCraterClusterSurface(
+  x: number,
+  z: number,
+  records: readonly CarveRecord[],
+  clusterIndices: readonly number[],
+): { y: number; physY: number; nx: number; ny: number; nz: number; inside: boolean } {
+  let bestY = 0.28
+  let bestNx = 0
+  let bestNy = 1
+  let bestNz = 0
+  let foundAny = false
+
+  for (let i = 0; i < clusterIndices.length; i++) {
+    const rec = records[clusterIndices[i]]
+    const rCut = rec.groundRadius
+    if (rCut < 0.4) continue
+    const dx = x - rec.center.x
+    const dz = z - rec.center.z
+    const rSq = dx * dx + dz * dz
+
+    let yk = 1.0
+    let nx = 0
+    let ny = 1
+    let nz = 0
+    if (rec.mode === 'nova') {
+      const { rCap, yCap } = novaCapParams(rCut)
+      const skirtLim = Math.min(rCap - 0.08, rCut + 0.72)
+      if (rSq >= skirtLim * skirtLim) continue
+      const root = Math.sqrt(Math.max(1e-4, rCap * rCap - rSq))
+      yk = Math.min(0.28, yCap - root + CRATER_RIM_Y)
+      const cy = yCap + CRATER_RIM_Y
+      const vx = -dx
+      const vy = cy - yk
+      const vz = -dz
+      const invL = 1 / Math.hypot(vx, vy, vz)
+      nx = vx * invL
+      ny = vy * invL
+      nz = vz * invL
+    } else {
+      const skirtLim = rCut + 0.72
+      if (rSq >= skirtLim * skirtLim) continue
+      const r = Math.sqrt(rSq)
+      const ang = Math.atan2(dz, dx)
+      const frac = r / Math.max(0.1, rCut)
+      const jag = Math.sin(ang * 5 + rec.seed * 1.7) * 0.08 + Math.cos(ang * 9 - rec.seed * 2.3) * 0.05
+      const maxDepth = Math.min(rCut * 0.44, 1.85)
+      yk = Math.min(0.28, -(1 - frac * frac) * maxDepth * (1 + jag * 0.5) + CRATER_RIM_Y)
+      const dhdr = ((2 * frac) / Math.max(0.1, rCut)) * maxDepth * (1 + jag * 0.5)
+      if (r > 1e-4) {
+        const tx = -dhdr * (dx / r)
+        const tz = -dhdr * (dz / r)
+        const invL = 1 / Math.hypot(tx, 1, tz)
+        nx = tx * invL
+        ny = invL
+        nz = tz * invL
+      }
+    }
+
+    if (!foundAny || yk < bestY) {
+      foundAny = true
+      bestY = yk
+      bestNx = nx
+      bestNy = ny
+      bestNz = nz
+    }
+  }
+
+  const inside = foundAny && bestY <= CRATER_RIM_Y + 0.002
+  return {
+    y: foundAny ? bestY : 0.28,
+    physY: foundAny ? Math.min(CRATER_RIM_Y, bestY) : CRATER_RIM_Y,
+    nx: bestNx,
+    ny: bestNy,
+    nz: bestNz,
+    inside,
+  }
+}
+
+/** Build a single unified CSG terrain mesh + flush Rapier trimesh for a connected cluster of ground craters. */
+function buildUnifiedClusterGeometry(
+  records: readonly CarveRecord[],
+  clusterIndices: readonly number[],
+): { geo: T.BufferGeometry; vertices: Float32Array; indices: Uint32Array } | null {
+  let minX = Infinity
+  let maxX = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  for (const idx of clusterIndices) {
+    const r = records[idx]
+    minX = Math.min(minX, r.center.x - r.groundRadius)
+    maxX = Math.max(maxX, r.center.x + r.groundRadius)
+    minZ = Math.min(minZ, r.center.z - r.groundRadius)
+    maxZ = Math.max(maxZ, r.center.z + r.groundRadius)
+  }
+  const pad = 0.65
+  minX -= pad
+  maxX += pad
+  minZ -= pad
+  maxZ += pad
+
+  const spanX = maxX - minX
+  const spanZ = maxZ - minZ
+  const cell = T.MathUtils.clamp(Math.max(spanX, spanZ) / 56, 0.18, 0.36)
+  const cols = Math.max(8, Math.min(84, Math.ceil(spanX / cell)))
+  const rows = Math.max(8, Math.min(84, Math.ceil(spanZ / cell)))
+  const stepX = spanX / cols
+  const stepZ = spanZ / rows
+
+  const vxCount = cols + 1
+  const vzCount = rows + 1
+  const gridY = new Float32Array(vxCount * vzCount)
+  const gridPhysY = new Float32Array(vxCount * vzCount)
+  const gridNx = new Float32Array(vxCount * vzCount)
+  const gridNy = new Float32Array(vxCount * vzCount)
+  const gridNz = new Float32Array(vxCount * vzCount)
+  const gridNear = new Uint8Array(vxCount * vzCount)
+
+  const nearMargin = Math.max(stepX, stepZ) * 1.5
+  for (let iz = 0; iz < vzCount; iz++) {
+    const wz = minZ + iz * stepZ
+    for (let ix = 0; ix < vxCount; ix++) {
+      const wx = minX + ix * stepX
+      const k = iz * vxCount + ix
+      const ev = evalCraterClusterSurface(wx, wz, records, clusterIndices)
+      gridY[k] = ev.y
+      gridPhysY[k] = ev.physY
+      gridNx[k] = ev.nx
+      gridNy[k] = ev.ny
+      gridNz[k] = ev.nz
+      if (ev.inside) {
+        gridNear[k] = 1
+      } else {
+        for (let ci = 0; ci < clusterIndices.length; ci++) {
+          const rec = records[clusterIndices[ci]]
+          const lim = rec.groundRadius + nearMargin
+          const dx = wx - rec.center.x
+          const dz = wz - rec.center.z
+          if (dx * dx + dz * dz <= lim * lim) {
+            gridNear[k] = 1
+            break
+          }
+        }
+      }
+    }
+  }
+
+  // Emit active quads: visual mesh rises smoothly across y = CRATER_RIM_Y (fragment-clipped razor-sharp!),
+  // while Rapier physics trimesh clamps flush at y <= CRATER_RIM_Y (zero invisible rim bump!).
+  const vertexRemap = new Int32Array(vxCount * vzCount).fill(-1)
   const positions: number[] = []
+  const physPositions: number[] = []
+  const normals: number[] = []
   const indices: number[] = []
 
-  // Center vertex (index 0)
-  const centerY = -depth
-  positions.push(0, centerY, 0)
+  const getVert = (ix: number, iz: number): number => {
+    const k = iz * vxCount + ix
+    let vIdx = vertexRemap[k]
+    if (vIdx === -1) {
+      vIdx = positions.length / 3
+      vertexRemap[k] = vIdx
+      const wx = minX + ix * stepX
+      const wz = minZ + iz * stepZ
+      positions.push(wx, gridY[k], wz)
+      physPositions.push(wx, gridPhysY[k], wz)
+      normals.push(gridNx[k], gridNy[k], gridNz[k])
+    }
+    return vIdx
+  }
 
-  const capR = (rGround * rGround + depth * depth) / Math.max(0.05, 2 * depth)
-
-  for (let ri = 1; ri <= totalRings; ri++) {
-    const isFlange = ri === totalRings
-    const frac = isFlange ? 1 : ri / radialSegs
-    const baseR = isFlange ? rGround + flange : frac * rGround
-    for (let ai = 0; ai < angularSegs; ai++) {
-      const ang = (ai / angularSegs) * Math.PI * 2
-      let rr = baseR
-      let y: number
-      if (isFlange) {
-        // Hidden safety flange tucked slightly below ground so capsule NEVER falls through rim seam!
-        y = -0.045
-      } else if (mode === 'nova') {
-        const under = Math.max(0, capR * capR - rr * rr)
-        y = Math.min(-0.015, -depth + capR - Math.sqrt(under))
-      } else {
-        const jag =
-          Math.sin(ang * 5 + seed * 1.7) * 0.08 +
-          Math.cos(ang * 9 - seed * 2.3) * 0.05 +
-          Math.sin(frac * 8 + ang * 3 + seed) * 0.06
-        rr = baseR * (0.94 + 0.1 * Math.sin(ang * 4 + seed))
-        const bowlProfile = (1 - frac * frac) * -depth
-        const rimLift = frac > 0.84 ? Math.sin(((frac - 0.84) / 0.16) * Math.PI) * 0.14 : 0
-        y = bowlProfile + rimLift + jag * depth * 0.35 * (1 - frac * 0.4)
-        if (ri === radialSegs) y = -0.02
-      }
-      positions.push(Math.cos(ang) * rr, y, Math.sin(ang) * rr)
+  for (let iz = 0; iz < rows; iz++) {
+    for (let ix = 0; ix < cols; ix++) {
+      const k00 = iz * vxCount + ix
+      const k10 = k00 + 1
+      const k01 = k00 + vxCount
+      const k11 = k01 + 1
+      if (!(gridNear[k00] || gridNear[k10] || gridNear[k01] || gridNear[k11])) continue
+      const a = getVert(ix, iz)
+      const b = getVert(ix + 1, iz)
+      const c = getVert(ix, iz + 1)
+      const d = getVert(ix + 1, iz + 1)
+      indices.push(a, c, b, b, c, d)
     }
   }
 
-  // Center fan triangles (CCW looking from +Y -> upward-pointing normals!)
-  for (let ai = 0; ai < angularSegs; ai++) {
-    const next = (ai + 1) % angularSegs
-    indices.push(0, 1 + next, 1 + ai)
-  }
-  // Concentric rings
-  for (let ri = 1; ri < totalRings; ri++) {
-    const ringA = 1 + (ri - 1) * angularSegs
-    const ringB = 1 + ri * angularSegs
-    for (let ai = 0; ai < angularSegs; ai++) {
-      const next = (ai + 1) % angularSegs
-      const a0 = ringA + ai
-      const a1 = ringA + next
-      const b0 = ringB + ai
-      const b1 = ringB + next
-      indices.push(a0, a1, b1, a0, b1, b0)
-    }
-  }
+  if (indices.length === 0) return null
 
   const vertices = new Float32Array(positions)
+  const physVertices = new Float32Array(physPositions)
+  const normArr = new Float32Array(normals)
   const idxArr = new Uint32Array(indices)
   const geo = new T.BufferGeometry()
   geo.setAttribute('position', new T.BufferAttribute(vertices, 3))
+  geo.setAttribute('normal', new T.BufferAttribute(normArr, 3))
   geo.setIndex(new T.BufferAttribute(idxArr, 1))
-  geo.computeVertexNormals()
-  return { geo, vertices, indices: idxArr }
+  geo.computeBoundingSphere()
+  return { geo, vertices: physVertices, indices: idxArr }
 }
 
 function boxDistSqToPoint(b: LocalBox, px: number, py: number, pz: number): number {
@@ -579,7 +1176,6 @@ function splitFloorBoxXZ(boxes: LocalBox[], lx: number, lz: number, rGround: num
     if (maxDim <= minCell || out.length + queue.length >= MAX_FLOOR_LEAVES) {
       const mx = (b.minX + b.maxX) * 0.5
       const mz = (b.minZ + b.maxZ) * 0.5
-      // Keep leaf if its center sits outside the ground hole (bowl flange seals the inner overlap!)
       if (Math.hypot(mx - lx, mz - lz) >= rGround * 0.92) out.push(b)
       continue
     }
@@ -597,11 +1193,18 @@ function splitFloorBoxXZ(boxes: LocalBox[], lx: number, lz: number, rGround: num
 /**
  * First-class Real-Time Environment Destruction & Spherical Vaporization Manager:
  * - High Explosive ('he'): jagged breaches through walls/containers + rubble/rebar rims + blasted ground craters
- * - Nova ('nova'): Forever War razor-clean exact-sphere voids with molten -> obsidian vitrified cross-sections
- *   & concave obsidian hemispherical crater bowls
+ * - Nova ('nova'): Forever War razor-clean exact-sphere voids with real PBR shadowed volcanic obsidian
+ *   cross-sections, unified CSG-merged hemispherical craters (zero overlapping saucer lips!), & sunlit shadow holes
  * - Physically carves Rapier3D static colliders so bullets, grenades, AI & players pass straight through breaches!
- * - Zero leaks: all cap meshes, bowls, sub-colliders, and rubble props reset cleanly on `reset()` / `dispose()`.
+ * - Zero leaks: all cap meshes, crater patches, sub-colliders, and rubble props reset cleanly on `reset()` / `dispose()`.
  */
+type CarveMeshBinding = {
+  mesh: T.Mesh
+  origMat: T.Material | T.Material[]
+  carveMat?: T.Material | T.Material[]
+  origDepth?: T.Material
+}
+
 export class WorldDestructionSystem {
   root = new T.Group()
   readonly uniforms: CarveUniforms = createCarveUniforms()
@@ -609,14 +1212,24 @@ export class WorldDestructionSystem {
 
   private boxes: TrackedBox[] = []
   private caps: CavityCapSlot[] = []
-  private bowls: CraterBowlSlot[] = []
+  private craterPatches: UnifiedCraterPatch[] = []
+  private sectorBindings: CarveMeshBinding[] = []
+  private worldBindings: CarveMeshBinding[] = []
+  private carveVisualsActive = false
+  private unifiedCraterMat: T.MeshStandardMaterial
+  private carveDepthMat: T.MeshDepthMaterial
   private heRubbleGroup = new T.Group()
   private ownedMaterials: T.Material[] = []
+  private ownedWorldMaterials: T.Material[] = []
   private capSphereGeo: T.SphereGeometry
   private rubbleMat = surface(0x58524b, 'stone', 1, 1)
   private scorchedMat = polymer(0x1b1816, 0.92, 0.08)
   private rebarMat = metal(0x613926, 0.66, 0.74, 0.95)
   private seedCounter = 1
+
+  get craterPatchCount(): number {
+    return this.craterPatches.length
+  }
 
   constructor(
     private scene: T.Scene,
@@ -625,24 +1238,27 @@ export class WorldDestructionSystem {
     this.root.add(this.heRubbleGroup)
     scene.add(this.root)
 
-    this.capSphereGeo = new T.SphereGeometry(1, 28, 20)
+    this.unifiedCraterMat = createUnifiedCraterPbrMaterial(this.uniforms)
+    this.carveDepthMat = createCarveDepthMaterial(this.uniforms)
+
+    this.capSphereGeo = new T.SphereGeometry(1, 44, 28)
     for (let i = 0; i < MAX_CARVES; i++) {
-      const mat = buildInteriorCapMaterial(this.uniforms)
+      const { mat, capUniforms } = createInteriorCapPbrMaterial(this.uniforms)
       const mesh = new T.Mesh(this.capSphereGeo, mat)
       mesh.visible = false
       mesh.frustumCulled = false
+      // Do NOT cast shadows from the uncut cap sphere (buildings already carve shadow holes via carveDepthMat!)
       mesh.castShadow = false
       mesh.receiveShadow = true
       this.root.add(mesh)
-      this.caps.push({ mesh, mat, active: false, recordIdx: -1 })
+      this.caps.push({ mesh, mat, capUniforms, active: false, recordIdx: -1 })
     }
   }
 
-  /** Attach sector static colliders & clone static world mesh materials for live shader carving. */
+  /** Register sector static colliders & static meshes; carving shaders activate lazily on first HE/Nova carve (zero overhead beforehand!). */
   bindSector(sectorRoot: T.Object3D, specs: readonly CarvableBoxSpec[]) {
-    this.unbindSector()
+    this.clearBeforeSectorDispose()
 
-    // Track static carvable boxes
     for (const sp of specs) {
       this.boxes.push({
         ...sp,
@@ -663,38 +1279,89 @@ export class WorldDestructionSystem {
       })
     }
 
-    // Clone ONLY static world materials inside `sectorRoot` so soldiers, props, and viewmodels are NEVER clipped!
-    const clonedBySrc = new Map<T.Material, T.Material>()
-    const cloneMat = (src: T.Material): T.Material => {
-      if (src.userData.__osoCarveInjected) return src
-      let cloned = clonedBySrc.get(src)
-      if (!cloned) {
-        cloned = src.clone()
-        // Carry over custom onBeforeCompile / customProgramCacheKey hooks from art.ts / shaders.ts
-        cloned.onBeforeCompile = src.onBeforeCompile
-        cloned.customProgramCacheKey = src.customProgramCacheKey
-        injectCarveUniforms(cloned, this.uniforms)
-        clonedBySrc.set(src, cloned)
-        this.ownedMaterials.push(cloned)
-      }
-      return cloned
-    }
-
     sectorRoot.traverse((obj) => {
       if (!(obj instanceof T.Mesh)) return
       if (obj.userData.noCarve) return
       const mat = obj.material
-      if (Array.isArray(mat)) {
-        obj.material = mat.map((m) => (m instanceof T.Material ? cloneMat(m) : m))
-      } else if (mat instanceof T.Material) {
-        obj.material = cloneMat(mat)
-      }
+      if (!mat) return
+      this.sectorBindings.push({
+        mesh: obj,
+        origMat: Array.isArray(mat) ? [...mat] : mat,
+        origDepth: obj.customDepthMaterial,
+      })
     })
   }
 
-  /** Inject carving uniforms into a shared exterior world material (such as desert ground sand). */
+  /** Register an exterior persistent world mesh (desert sand, boulders, pebbles, bushes, contact shadows) for lazy carve shader swapping. */
+  attachWorldCarvableMesh(mesh: T.Mesh) {
+    if (this.worldBindings.some((b) => b.mesh === mesh)) return
+    const mat = mesh.material
+    if (!mat) return
+    const binding: CarveMeshBinding = {
+      mesh,
+      origMat: Array.isArray(mat) ? [...mat] : mat,
+      origDepth: mesh.customDepthMaterial,
+    }
+    this.worldBindings.push(binding)
+    if (this.carveVisualsActive) {
+      this.applyBindings([binding], this.ownedWorldMaterials)
+    }
+  }
+
+  /** Legacy direct-material injection fallback (only used if caller passes a standalone material without a mesh). */
   attachSharedWorldMaterial(mat: T.Material) {
     injectCarveUniforms(mat, this.uniforms)
+  }
+
+  /** Attach custom shadow-carving depth material to an exterior shadow-casting world mesh (lazy via attachWorldCarvableMesh). */
+  attachCarveShadowCaster(mesh: T.Mesh) {
+    this.attachWorldCarvableMesh(mesh)
+  }
+
+  private applyBindings(bindings: CarveMeshBinding[], ownedBucket: T.Material[]) {
+    const clonedBySrc = new Map<T.Material, T.Material>()
+    const getCarved = (src: T.Material): T.Material => {
+      if (src.userData.__osoCarveInjected) return src
+      let cloned = clonedBySrc.get(src)
+      if (!cloned) {
+        cloned = src.clone()
+        cloned.onBeforeCompile = src.onBeforeCompile
+        cloned.customProgramCacheKey = src.customProgramCacheKey
+        injectCarveUniforms(cloned, this.uniforms)
+        clonedBySrc.set(src, cloned)
+        ownedBucket.push(cloned)
+      }
+      return cloned
+    }
+    for (const b of bindings) {
+      if (!b.carveMat) {
+        b.carveMat = Array.isArray(b.origMat) ? b.origMat.map((m) => getCarved(m)) : getCarved(b.origMat)
+      }
+      b.mesh.material = b.carveMat
+      if (b.mesh.castShadow && !b.origDepth) {
+        b.mesh.customDepthMaterial = this.carveDepthMat
+      }
+    }
+  }
+
+  private activateCarveVisuals() {
+    if (this.carveVisualsActive) return
+    this.carveVisualsActive = true
+    this.applyBindings(this.sectorBindings, this.ownedMaterials)
+    this.applyBindings(this.worldBindings, this.ownedWorldMaterials)
+  }
+
+  private deactivateCarveVisuals() {
+    if (!this.carveVisualsActive) return
+    this.carveVisualsActive = false
+    for (const b of this.sectorBindings) {
+      b.mesh.material = b.origMat
+      b.mesh.customDepthMaterial = b.origDepth
+    }
+    for (const b of this.worldBindings) {
+      b.mesh.material = b.origMat
+      b.mesh.customDepthMaterial = b.origDepth
+    }
   }
 
   /** Purge any carved sub-colliders tied to the Ironspire Base when `craterBase()` swaps intact -> ruins. */
@@ -714,7 +1381,7 @@ export class WorldDestructionSystem {
 
   /**
    * Carve a 3D blast breach ('he') or exact spherical void ('nova') into static geometry & physics!
-   * Returns count of walls/structures physically breached + whether ground was cratered.
+   * Overlapping ground craters automatically merge into ONE seamless CSG-union sculpted terrain mesh!
    */
   applyCarve(
     center: Vec,
@@ -728,13 +1395,11 @@ export class WorldDestructionSystem {
         ? Math.sqrt(Math.max(0, safeR * safeR - center.y * center.y)) * (mode === 'nova' ? 1.0 : 0.78)
         : 0
 
-    // Record slot (FIFO overwrite if exceeding MAX_CARVES so GPU arrays & scene stay strictly bounded!)
     let recIdx = this.records.length
     if (recIdx >= MAX_CARVES) {
       this.records.shift()
       recIdx = this.records.length
-      // Shift caps/bowls indices down and recycle slot 0 if needed
-      this.recycleOldestVisuals()
+      this.recycleOldestCaps()
     }
     const rec: CarveRecord = {
       center: center.clone(),
@@ -746,6 +1411,7 @@ export class WorldDestructionSystem {
     }
     this.records.push(rec)
     this.syncUniforms()
+    this.activateCarveVisuals()
 
     const affectedWallBoxes: TrackedBox[] = []
     let wallsBreached = 0
@@ -754,10 +1420,8 @@ export class WorldDestructionSystem {
 
     for (const tb of this.boxes) {
       if (tb.indestructible) continue
-      // Skip already-disabled uncarved boxes (e.g. swapped-out Ironspire intact base or inactive ruins)
       if (!tb.carved && !tb.collider.isEnabled()) continue
 
-      // Transform sphere center into box local frame
       const dx = center.x - tb.x
       const dy = center.y - tb.y
       const dz = center.z - tb.z
@@ -766,7 +1430,6 @@ export class WorldDestructionSystem {
 
       if (tb.isFloor) {
         if (groundRad < 0.45) continue
-        // Only carve floor slabs near y = 0 that the ground hole actually intersects
         if (Math.abs(tb.y + tb.h * 0.5) > 0.25) continue
         const fullBox: LocalBox = {
           minX: -tb.w * 0.5,
@@ -784,7 +1447,6 @@ export class WorldDestructionSystem {
         continue
       }
 
-      // Check full OBB intersection first
       const fullBox: LocalBox = {
         minX: -tb.w * 0.5,
         maxX: tb.w * 0.5,
@@ -802,7 +1464,6 @@ export class WorldDestructionSystem {
       if (affectedWallBoxes.length < MAX_CAP_BOXES) affectedWallBoxes.push(tb)
     }
 
-    // Spawn concave solid interior wall cross-section cap whenever any wall/container was bitten into!
     if (affectedWallBoxes.length > 0) {
       this.activateInteriorCap(recIdx, rec, affectedWallBoxes)
       if (mode === 'he') {
@@ -810,9 +1471,9 @@ export class WorldDestructionSystem {
       }
     }
 
-    // Spawn walkable 3D crater bowl (obsidian glass hemisphere for Nova; jagged earth crater for HE!)
-    if (groundCratered && groundRad >= 0.55) {
-      this.spawnCraterBowl(recIdx, rec)
+    // Rebuild unified CSG-merged ground crater clusters so overlapping craters fuse with ZERO floating rims!
+    if (groundCratered && groundRad >= 0.45) {
+      this.rebuildUnifiedGroundCraters()
       collidersModified = true
     }
 
@@ -843,7 +1504,6 @@ export class WorldDestructionSystem {
       const mx = (leaf.minX + leaf.maxX) * 0.5
       const my = (leaf.minY + leaf.maxY) * 0.5
       const mz = (leaf.minZ + leaf.maxZ) * 0.5
-      // Rotate local offset back to world space (Three.js rotation.y: wx = lx*cos + lz*sin, wz = -lx*sin + lz*cos)
       const wx = tb.x + mx * tb.cos + mz * tb.sin
       const wy = tb.y + my
       const wz = tb.z - mx * tb.sin + mz * tb.cos
@@ -859,54 +1519,84 @@ export class WorldDestructionSystem {
     if (!slot) slot = this.caps[0]
     slot.active = true
     slot.recordIdx = recIdx
-    const u = slot.mat.uniforms
-    ;(u.uCenter.value as Vec).copy(rec.center)
+    // Position & scale real mesh transform so Three.js PBR shadow reception & BackSide normals work natively!
+    slot.mesh.position.copy(rec.center)
+    slot.mesh.scale.setScalar(rec.radius)
+    const u = slot.capUniforms
+    u.uCenter.value.copy(rec.center)
     u.uRadius.value = rec.radius
     u.uMode.value = rec.mode === 'nova' ? 2 : 1
     u.uHeat.value = rec.heat
     u.uSeed.value = rec.seed
     u.uSelfIdx.value = recIdx
     u.uBoxCount.value = Math.min(MAX_CAP_BOXES, boxes.length)
-    const posYawArr = u.uBoxPosYaw.value as T.Vector4[]
-    const halfArr = u.uBoxHalf.value as T.Vector4[]
     for (let i = 0; i < Math.min(MAX_CAP_BOXES, boxes.length); i++) {
       const b = boxes[i]
-      posYawArr[i].set(b.x, b.y, b.z, b.yaw)
-      halfArr[i].set(b.w * 0.5, b.h * 0.5, b.d * 0.5, 1)
+      u.uBoxPosYaw.value[i].set(b.x, b.y, b.z, b.yaw)
+      u.uBoxHalf.value[i].set(b.w * 0.5, b.h * 0.5, b.d * 0.5, 1)
     }
     slot.mesh.visible = true
   }
 
-  private spawnCraterBowl(recIdx: number, rec: CarveRecord) {
-    const rG = rec.groundRadius
-    const depth = rec.mode === 'nova' ? Math.min(rG * 0.44, 2.25) : Math.min(rG * 0.32, 1.55)
-    const { geo, vertices, indices } = buildCraterBowlGeometry(rG, depth, rec.mode, rec.seed)
-    const mat = buildCraterBowlMaterial()
-    mat.uniforms.uMode.value = rec.mode === 'nova' ? 2 : 1
-    mat.uniforms.uHeat.value = rec.heat
-    mat.uniforms.uRadius.value = rG
-    mat.uniforms.uSeed.value = rec.seed
-    const mesh = new T.Mesh(geo, mat)
-    mesh.position.set(rec.center.x, 0, rec.center.z)
-    mesh.castShadow = false
-    mesh.receiveShadow = true
-    this.root.add(mesh)
-
-    const collider = this.world.createCollider(
-      R.ColliderDesc.trimesh(vertices, indices).setTranslation(rec.center.x, 0, rec.center.z),
-    )
-
-    // Keep total crater bowls bounded (matching MAX_CARVES)
-    if (this.bowls.length >= MAX_CARVES) {
-      const oldest = this.bowls.shift()!
-      this.disposeBowlSlot(oldest)
+  private clearUnifiedCraterPatches() {
+    for (const p of this.craterPatches) {
+      this.root.remove(p.mesh)
+      p.mesh.geometry.dispose()
+      this.world.removeCollider(p.collider, true)
     }
-    this.bowls.push({ mesh, mat, collider, active: true, recordIdx: recIdx })
+    this.craterPatches.length = 0
+  }
+
+  /**
+   * Group all ground-touching craters into connected overlapping clusters and synthesize ONE unified
+   * CSG-union sculpted terrain mesh + Rapier trimesh per cluster (zero intersecting saucer edges!).
+   */
+  private rebuildUnifiedGroundCraters() {
+    this.clearUnifiedCraterPatches()
+
+    const groundIndices: number[] = []
+    for (let i = 0; i < this.records.length; i++) {
+      if (this.records[i].groundRadius >= 0.45) groundIndices.push(i)
+    }
+    if (groundIndices.length === 0) return
+
+    // Connected-component clustering so overlapping/nearby craters share one seamless CSG terrain patch
+    const visited = new Uint8Array(groundIndices.length)
+    for (let s = 0; s < groundIndices.length; s++) {
+      if (visited[s]) continue
+      const cluster: number[] = []
+      const stack = [s]
+      visited[s] = 1
+      while (stack.length > 0) {
+        const curPos = stack.pop()!
+        const curIdx = groundIndices[curPos]
+        cluster.push(curIdx)
+        const a = this.records[curIdx]
+        for (let j = 0; j < groundIndices.length; j++) {
+          if (visited[j]) continue
+          const b = this.records[groundIndices[j]]
+          const d = Math.hypot(a.center.x - b.center.x, a.center.z - b.center.z)
+          if (d <= a.groundRadius + b.groundRadius + 1.2) {
+            visited[j] = 1
+            stack.push(j)
+          }
+        }
+      }
+
+      const built = buildUnifiedClusterGeometry(this.records, cluster)
+      if (!built) continue
+      const mesh = new T.Mesh(built.geo, this.unifiedCraterMat)
+      // Analytic desert-rim shadow handles rim self-occlusion without skirt artifacts; buildings still cast real shadows in!
+      mesh.castShadow = false
+      mesh.receiveShadow = true
+      this.root.add(mesh)
+      const collider = this.world.createCollider(R.ColliderDesc.trimesh(built.vertices, built.indices))
+      this.craterPatches.push({ mesh, collider })
+    }
   }
 
   /** Spawn gnarled concrete chunks & bent twisted steel rebar jutting out of an HE-blasted breach! */
   private spawnHeBreachRubble(center: Vec, radius: number, boxes: readonly TrackedBox[], seed: number) {
-    // Cap total HE rubble sub-groups so scene stays strictly bounded
     if (this.heRubbleGroup.children.length >= 16) {
       const old = this.heRubbleGroup.children[0]
       this.heRubbleGroup.remove(old)
@@ -928,7 +1618,6 @@ export class WorldDestructionSystem {
       const px = center.x + dirX * radius * 0.88
       const py = Math.max(0.14, center.y + dirY * radius * 0.72)
       const pz = center.z + dirZ * radius * 0.88
-      // Only place rebar/rubble near an actual wall surface
       const dx = px - primary.x
       const dy = py - primary.y
       const dz = pz - primary.z
@@ -942,7 +1631,6 @@ export class WorldDestructionSystem {
         const rod = cylinder(cluster, this.rebarMat, px, py, pz, 0.018, 0.55 + r() * 0.45, 5)
         rod.rotation.set((r() - 0.5) * 1.4, r() * 3.1, (r() - 0.5) * 1.4)
       }
-      // Fallen rubble chunks at the base of the breach
       const rx = center.x + Math.cos(theta) * (radius * (0.45 + r() * 0.65))
       const rz = center.z + Math.sin(theta) * (radius * (0.45 + r() * 0.65))
       const chunk = box(
@@ -960,7 +1648,7 @@ export class WorldDestructionSystem {
     }
   }
 
-  private recycleOldestVisuals() {
+  private recycleOldestCaps() {
     for (const c of this.caps) {
       if (!c.active) continue
       c.recordIdx--
@@ -968,28 +1656,9 @@ export class WorldDestructionSystem {
         c.active = false
         c.mesh.visible = false
       } else {
-        c.mat.uniforms.uSelfIdx.value = c.recordIdx
+        c.capUniforms.uSelfIdx.value = c.recordIdx
       }
     }
-    for (let i = this.bowls.length - 1; i >= 0; i--) {
-      const b = this.bowls[i]
-      b.recordIdx--
-      if (b.recordIdx < 0) {
-        this.disposeBowlSlot(b)
-        this.bowls.splice(i, 1)
-      }
-    }
-  }
-
-  private disposeBowlSlot(slot: CraterBowlSlot) {
-    this.root.remove(slot.mesh)
-    slot.mesh.geometry.dispose()
-    slot.mat.dispose()
-    if (slot.collider) {
-      this.world.removeCollider(slot.collider, true)
-      slot.collider = null
-    }
-    slot.active = false
   }
 
   private syncUniforms() {
@@ -1008,14 +1677,14 @@ export class WorldDestructionSystem {
     }
   }
 
-  /** Cool glowing molten obsidian rims & HE breach embers smoothly over time. */
+  /** Cool glowing molten obsidian rims & HE breach embers smoothly down to dark volcanic obsidian glass. */
   update(worldDt: number) {
     if (!this.records.length || worldDt <= 0) return
     let dirty = false
     for (let i = 0; i < this.records.length; i++) {
       const r = this.records[i]
       if (r.heat > 0) {
-        const rate = r.mode === 'nova' ? 0.135 : 0.24
+        const rate = r.mode === 'nova' ? 0.38 : 0.32
         r.heat = Math.max(0, r.heat - worldDt * rate)
         this.uniforms.uCarveMeta.value[i].y = r.heat
         dirty = true
@@ -1024,18 +1693,13 @@ export class WorldDestructionSystem {
     if (dirty) {
       for (const c of this.caps) {
         if (c.active && c.recordIdx >= 0 && c.recordIdx < this.records.length) {
-          c.mat.uniforms.uHeat.value = this.records[c.recordIdx].heat
-        }
-      }
-      for (const b of this.bowls) {
-        if (b.active && b.recordIdx >= 0 && b.recordIdx < this.records.length) {
-          b.mat.uniforms.uHeat.value = this.records[b.recordIdx].heat
+          c.capUniforms.uHeat.value = this.records[c.recordIdx].heat
         }
       }
     }
   }
 
-  /** Restore all carved walls, ground colliders, caps, bowls & rubble back to pristine state (zero leaks!). */
+  /** Restore all carved walls, ground colliders, caps, unified crater patches & rubble back to pristine state. */
   reset() {
     let dirty = false
     for (const tb of this.boxes) {
@@ -1061,16 +1725,16 @@ export class WorldDestructionSystem {
     }
     this.records.length = 0
     this.syncUniforms()
+    this.deactivateCarveVisuals()
     for (const c of this.caps) {
       c.active = false
       c.recordIdx = -1
       c.mesh.visible = false
     }
-    for (const b of this.bowls) {
-      this.disposeBowlSlot(b)
+    if (this.craterPatches.length > 0) {
+      this.clearUnifiedCraterPatches()
       dirty = true
     }
-    this.bowls.length = 0
     for (const ch of [...this.heRubbleGroup.children]) {
       this.heRubbleGroup.remove(ch)
       ch.traverse((o) => {
@@ -1080,10 +1744,7 @@ export class WorldDestructionSystem {
     if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
   }
 
-  /**
-   * Release all destruction-owned sub-colliders, crater bowls, rubble & cloned materials
-   * BEFORE the sector disposes its own original Rapier colliders (prevents touching freed colliders!).
-   */
+  /** Release destruction-owned sub-colliders, crater patches, rubble & cloned materials BEFORE sector dispose. */
   clearBeforeSectorDispose() {
     let dirty = false
     for (const tb of this.boxes) {
@@ -1096,42 +1757,41 @@ export class WorldDestructionSystem {
     this.boxes.length = 0
     this.records.length = 0
     this.syncUniforms()
+    this.deactivateCarveVisuals()
     for (const c of this.caps) {
       c.active = false
       c.recordIdx = -1
       c.mesh.visible = false
     }
-    for (const b of this.bowls) {
-      this.disposeBowlSlot(b)
+    if (this.craterPatches.length > 0) {
+      this.clearUnifiedCraterPatches()
       dirty = true
     }
-    this.bowls.length = 0
     for (const ch of [...this.heRubbleGroup.children]) {
       this.heRubbleGroup.remove(ch)
       ch.traverse((o) => {
         if (o instanceof T.Mesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose()
       })
     }
+    this.sectorBindings.length = 0
     for (const m of this.ownedMaterials) m.dispose()
     this.ownedMaterials.length = 0
     if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
   }
 
-  private unbindSector() {
-    this.clearBeforeSectorDispose()
-  }
-
   dispose() {
-    this.unbindSector()
+    this.clearBeforeSectorDispose()
+    this.worldBindings.length = 0
+    for (const m of this.ownedWorldMaterials) m.dispose()
+    this.ownedWorldMaterials.length = 0
     for (const c of this.caps) {
       this.root.remove(c.mesh)
       c.mat.dispose()
     }
     this.caps.length = 0
+    this.unifiedCraterMat.dispose()
+    this.carveDepthMat.dispose()
     this.capSphereGeo.dispose()
     this.scene.remove(this.root)
   }
 }
-
-// Keep unused scratch quaternion silenced cleanly
-void _invQ

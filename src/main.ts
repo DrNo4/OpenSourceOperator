@@ -39,7 +39,7 @@ async function start() {
   const camera = new T.PerspectiveCamera(68, 1, 0.045, 280)
   const post = new PostFX(renderer)
   setSoftwareRenderMode(post.isSoftwareRenderer())
-  const { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole, syncShadowMap, groundMat } = desert(
+  const { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole, syncShadowMap, carvableMeshes } = desert(
     scene,
     {
       highQualityShadows: !post.isSoftwareRenderer(),
@@ -51,10 +51,13 @@ async function start() {
     scene,
     camera,
     (mode) => setArenaProfile(mode),
-    (active, cx, cz, radius) => setCraterHole(active, cx, cz, radius),
+    (active, cx, cz, radius) => {
+      const cg = setCraterHole(active, cx, cz, radius)
+      if (cg) g.attachWorldCarvableMesh(cg)
+    },
     () => openLevelMenuRef?.(),
   )
-  g.attachWorldGroundMaterial(groundMat)
+  for (const m of carvableMeshes) g.attachWorldCarvableMesh(m)
   const view = new View(g)
   bakeSky(renderer, view.scene)
 

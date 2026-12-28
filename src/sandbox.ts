@@ -633,15 +633,26 @@ export class Sandbox {
     this.propModels = [propModel(false), propModel(true)]
     this.controller.enableAutostep(0.285, 0.17, false)
     this.controller.enableSnapToGround(0.24)
+    this.controller.setMaxSlopeClimbAngle(Math.PI * 0.31)
     this.controller.setApplyImpulsesToDynamicBodies(true)
     this.controller.setCharacterMass(15)
     this.mountSector('sandbox', false)
     this.reset()
   }
 
+  /** Attach an exterior persistent world mesh (desert sand, boulders, pebbles, bushes, shadows) for lazy carve shader swapping. */
+  attachWorldCarvableMesh(mesh: T.Mesh) {
+    this.destruction.attachWorldCarvableMesh(mesh)
+  }
+
   /** Attach a shared terrain material (e.g. desert sand ground plane) so HE/Nova craters carve cleanly through it. */
   attachWorldGroundMaterial(mat: T.Material) {
     this.destruction.attachSharedWorldMaterial(mat)
+  }
+
+  /** Attach custom shadow-carving depth material to exterior shadow-casting world meshes (e.g. boulders). */
+  attachCarveShadowCaster(mesh: T.Mesh) {
+    this.destruction.attachCarveShadowCaster(mesh)
   }
 
   get isMissionMode(): boolean {
@@ -2327,6 +2338,10 @@ export class Sandbox {
     }
   }
 
+  private voidFloorY(): number {
+    return this.sector.getCraterStyle?.() === 'nova' ? -11.5 : -4
+  }
+
   private move(dt: number, playerPos?: Vec) {
     const cfg = this.settings
     const arch = this.archetype
@@ -2348,13 +2363,13 @@ export class Sandbox {
     this.grace = this.grounded ? 0.095 : this.grace - dt
     if (this.jumpBuffer > 0 && this.grace > 0) {
       this.jumpBuffer = this.grace = 0
-      const targetHeight = this.effectiveJumpHeight()
+      const pNow = playerPos ?? vec(this.player.translation())
+      let targetHeight = this.effectiveJumpHeight()
+      // Guarantee clean escape jump clearance from deep carved Nova craters even if player lowered jumpHeight
+      if (pNow.y < 0.72) targetHeight = Math.max(targetHeight, 2.85)
       // Exact discrete Euler half-step compensation so apex reaches targetHeight cleanly across any gravity or Bullet Time!
       v.y = Math.sqrt(2 * gEff * targetHeight) + 0.5 * gEff * dt
-      this.fx.audio.jump(
-        this.groundSurfaceAt(playerPos ?? vec(this.player.translation())),
-        arch.id === 'juggernaut',
-      )
+      this.fx.audio.jump(this.groundSurfaceAt(pNow), arch.id === 'juggernaut')
     }
     this.jumpBuffer -= dt
     v.y -= gEff * dt
@@ -2390,7 +2405,7 @@ export class Sandbox {
     if (v.y > 0 && actual.y < delta.y * 0.5) v.y = 0
     if (
       !Number.isFinite(dest.x + dest.y + dest.z) ||
-      dest.y < -4 ||
+      dest.y < this.voidFloorY() ||
       Math.max(Math.abs(dest.x), Math.abs(dest.z)) > this.sector.boundsRadius
     ) {
       this.effectsReset()
@@ -6781,8 +6796,8 @@ export class Sandbox {
           this._arcPos.addScaledVector(this._arcVel, dtStep)
         }
       }
-      if (this._arcPos.y < 0.08) {
-        this._arcPos.y = 0.08
+      if (this._arcPos.y < -9.5) {
+        this._arcPos.y = -9.5
         if (this._arcVel.y < -1.1) {
           this._arcVel.y = -this._arcVel.y * spec.restitution
         } else {
@@ -7330,7 +7345,7 @@ export class Sandbox {
 
     // 7. Optional Ironspire base cratering swap (after garrison vaporization so no bloody ragdolls are left!)
     if (opts.craterBase && !this.sector.isBaseCratered?.()) {
-      this.executeBaseCratering()
+      this.executeBaseCratering('nova')
     }
 
     if (vaporizedLivingCount > 0) {
@@ -7575,18 +7590,18 @@ export class Sandbox {
     }
   }
 
-  /** Transform the entire target base into sculpted cratered ruins & resolve contract objectives! */
-  private executeBaseCratering() {
+  /** Transform the entire target base into sculpted cratered ruins (JDAM) or a colossal glassed Nova Crater! */
+  private executeBaseCratering(style: 'jdam' | 'nova' = 'jdam') {
     const zone = this.sector.airstrikeZone
     if (!zone || this.sector.isBaseCratered?.()) return
 
-    // 1. Swap intact fortress structures & colliders for the deep sculpted blast crater + ruins,
+    // 1. Swap intact fortress structures & colliders for the deep sculpted blast crater + ruins (or giant Nova void!),
     //    and purge all bullet/slash decals previously stamped onto demolished base walls, barriers & windows!
     this.destruction.clearBaseCarvings()
     this.fx.clearDecalsForOwner(BASE_DECAL_OWNER)
     for (const seg of this.destructibles.barriers) this.fx.clearDecalsForOwner(seg.collider.handle)
     for (const pane of this.destructibles.glassPanes) this.fx.clearDecalsForOwner(pane.collider.handle)
-    this.sector.craterBase?.()
+    this.sector.craterBase?.(style)
 
     // 2. Sweep any remaining props inside the base footprint so nothing floats intact in the crater
     const sweepR = zone.radius + 6.5
@@ -7607,28 +7622,32 @@ export class Sandbox {
       if (!b.anatomy.alive || b.ai.extracted) continue
       const bp = vec(b.body.translation())
       if (Math.hypot(bp.x - zone.center.x, bp.z - zone.center.z) <= sweepR + 2.0) {
-        const outDir = bp.clone().sub(zone.center)
-        if (outDir.lengthSq() < 1e-4) outDir.set(0, 1, 0)
-        else outDir.normalize()
-        this.syncBotPose(b, bp, true)
-        this.applyAnatomicalHit(b, 'vitals', bp, outDir, outDir.clone().negate(), new V(0, 0.2, 0.14), {
-          limbDamage: 240,
-          limbDismember: 'instant',
-          headTrauma: 'pop',
-          chestRupture: true,
-          armorPen: 3.0,
-          helmetDamage: 240,
-          torsoDamage: 160,
-          stagger: 1.0,
-          impulse: 20,
-          gorePower: 2.2,
-          gibScale: 1.4,
-          exitSplatter: true,
-          impactStyle: 'blast',
-          blastOrigin: zone.center,
-          weaponKind: 'grenade',
-          fromAirstrike: true,
-        })
+        if (style === 'nova') {
+          this.vaporizeBot(b, bp, true)
+        } else {
+          const outDir = bp.clone().sub(zone.center)
+          if (outDir.lengthSq() < 1e-4) outDir.set(0, 1, 0)
+          else outDir.normalize()
+          this.syncBotPose(b, bp, true)
+          this.applyAnatomicalHit(b, 'vitals', bp, outDir, outDir.clone().negate(), new V(0, 0.2, 0.14), {
+            limbDamage: 240,
+            limbDismember: 'instant',
+            headTrauma: 'pop',
+            chestRupture: true,
+            armorPen: 3.0,
+            helmetDamage: 240,
+            torsoDamage: 160,
+            stagger: 1.0,
+            impulse: 20,
+            gorePower: 2.2,
+            gibScale: 1.4,
+            exitSplatter: true,
+            impactStyle: 'blast',
+            blastOrigin: zone.center,
+            weaponKind: 'grenade',
+            fromAirstrike: true,
+          })
+        }
         if (b.ai.isHvt) hvtEliminatedInStrike = true
       }
     }
@@ -7637,12 +7656,13 @@ export class Sandbox {
     if (this.isMissionMode) {
       const mRes = this.mission.onBaseCratered(this.sector, hvtEliminatedInStrike)
       if (mRes.exfilUnlocked) this.fx.audio.uiCue('objectiveDone')
+      const verb = style === 'nova' ? 'IRONSPIRE VAPORIZED' : 'IRONSPIRE CRATERED'
       this.say(
         this.mission.blueprintStolen
-          ? 'IRONSPIRE CRATERED  /  BLUEPRINT BONUS SECURED — PROCEED TO EXTRACTION'
+          ? `${verb}  /  BLUEPRINT BONUS SECURED — PROCEED TO EXTRACTION`
           : mRes.exfilUnlocked
-            ? 'IRONSPIRE CRATERED  /  VIP KILLED · BLUEPRINT DESTROYED (NO BONUS) — EXTRACT AT HELIPAD'
-            : 'IRONSPIRE CRATERED  /  BLUEPRINT DESTROYED — INTERCEPT SURVIVING VIP',
+            ? `${verb}  /  VIP ${style === 'nova' ? 'ERASED' : 'KILLED'} · BLUEPRINT DESTROYED (NO BONUS) — EXTRACT AT HELIPAD`
+            : `${verb}  /  BLUEPRINT DESTROYED — INTERCEPT SURVIVING VIP`,
         3.6,
       )
     }
@@ -7685,8 +7705,8 @@ export class Sandbox {
           gr.pos.addScaledVector(gr.vel, worldDt)
         }
       }
-      if (gr.pos.y < 0.08) {
-        gr.pos.y = 0.08
+      if (gr.pos.y < -9.5) {
+        gr.pos.y = -9.5
         if (gr.vel.y < -1.2) {
           const gSurf = this.surfaceAt(gr.pos, up, false)
           this.fx.grenadeBounce(Math.abs(gr.vel.y), gr.pos, gSurf)
@@ -10335,7 +10355,7 @@ export class Sandbox {
     const dest = this._botDest.set(pos.x + mv.x, pos.y + mv.y, pos.z + mv.z)
     if (
       !Number.isFinite(dest.x + dest.y + dest.z) ||
-      dest.y < -4 ||
+      dest.y < this.voidFloorY() ||
       Math.max(Math.abs(dest.x), Math.abs(dest.z)) > this.sector.boundsRadius
     ) {
       b.body.setTranslation(b.home, true)
@@ -10851,8 +10871,9 @@ export class Sandbox {
       step,
       this.fx,
       (ev) => this.applyAirstrikeImpact(ev),
-      () => this.executeBaseCratering(),
+      () => this.executeBaseCratering(this.airstrike.activeOrdnance),
       this.sector.isBaseCratered?.() ? this.sector.ruinSmokePoints : undefined,
+      this.sector.getCraterStyle?.() ?? 'none',
     )
     this.destruction.update(worldDt)
 
@@ -10957,7 +10978,7 @@ export class Sandbox {
       const pp = p.body.translation()
       if (
         !Number.isFinite(pp.x + pp.y + pp.z) ||
-        pp.y < -4 ||
+        pp.y < this.voidFloorY() ||
         Math.max(Math.abs(pp.x), Math.abs(pp.z)) > this.sector.boundsRadius
       ) {
         if (this.held === p) this.held = undefined

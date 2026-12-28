@@ -1749,6 +1749,19 @@ export class Effects {
     for (let i = this.chewZones.length - 1; i >= 0; i--) {
       if (this.chewZones[i].pos.distanceToSquared(center) <= rSq) this.chewZones.splice(i, 1)
     }
+    // Also vanish any loose debris chunks, concrete slabs, glass shards & casings inside the carved sphere!
+    for (let i = 0; i < this.debrisCount; i++) {
+      if (this.debris[i].pos.distanceToSquared(center) <= rSq) this.debris[i].ttl = 0
+    }
+    for (let i = 0; i < this.slabCount; i++) {
+      if (this.slabs[i].pos.distanceToSquared(center) <= rSq) this.slabs[i].ttl = 0
+    }
+    for (let i = 0; i < this.glassShardCount; i++) {
+      if (this.glassShards[i].pos.distanceToSquared(center) <= rSq) this.glassShards[i].ttl = 0
+    }
+    for (let i = 0; i < this.casingCount; i++) {
+      if (this.casings[i].pos.distanceToSquared(center) <= rSq) this.casings[i].ttl = 0
+    }
     return removed
   }
 

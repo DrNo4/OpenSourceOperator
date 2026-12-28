@@ -926,6 +926,7 @@ export class AirstrikeController {
     onImpact: (ev: AirstrikeImpactEvent) => void,
     onCraterBase: () => void,
     ruinSmokePoints?: readonly Vec[],
+    craterStyle: 'none' | 'jdam' | 'nova' = 'jdam',
   ) {
     if (this.cooldown > 0 && !this.active) {
       this.cooldown = Math.max(0, this.cooldown - realDt)
@@ -976,10 +977,30 @@ export class AirstrikeController {
       }
     }
 
-    // 3. Persistent smoldering crater ruins smoke & embers after base has been leveled!
-    if (ruinSmokePoints && ruinSmokePoints.length > 0 && worldDt > 0) {
+    // 3. Persistent aftermath: black oil smoke & embers for JDAM ruins, OR eerie ionized heat-haze vapor for Nova!
+    if (ruinSmokePoints && ruinSmokePoints.length > 0 && worldDt > 0 && craterStyle !== 'none') {
       this.ruinSmokeAccum += worldDt
-      if (this.ruinSmokeAccum >= 0.24) {
+      if (craterStyle === 'nova') {
+        if (this.ruinSmokeAccum >= 0.55) {
+          this.ruinSmokeAccum = 0
+          const ang = Math.random() * Math.PI * 2
+          const rad = Math.random() * 14.5
+          const center = ruinSmokePoints[0]
+          fx.smoke(
+            new V(center.x + Math.cos(ang) * rad, -4.6 + (rad / 14.5) * 2.8, center.z + Math.sin(ang) * rad),
+            new V((Math.random() - 0.5) * 0.45, 1.35 + Math.random() * 0.9, (Math.random() - 0.5) * 0.45),
+            {
+              color: 0xaef4ff,
+              size: 1.6 + Math.random() * 1.1,
+              grow: 3.4,
+              life: 2.8 + Math.random() * 1.4,
+              opacity: 0.14,
+              drag: 0.75,
+              rise: 0.65,
+            },
+          )
+        }
+      } else if (this.ruinSmokeAccum >= 0.24) {
         this.ruinSmokeAccum = 0
         const pt = ruinSmokePoints[Math.floor(Math.random() * ruinSmokePoints.length)]
         fx.smoke(
