@@ -72,10 +72,38 @@ export type BloodSurfaceInfo = {
   surface: SurfaceType
 }
 
+export type DecalOverlayQuad = {
+  minX: number
+  maxX: number
+  minY: number
+  maxY: number
+  minZ: number
+  maxZ: number
+  nx: number
+  ny: number
+  nz: number
+  planeD: number
+}
+
+export type DecalReceiver = {
+  meshes: T.Mesh[]
+  overlays?: readonly DecalOverlayQuad[]
+  parent?: T.Object3D
+  surface?: SurfaceType
+}
+
+export type DecalRayHit = BloodSurfaceInfo & {
+  dynamicParent?: T.Object3D
+  isVisual?: boolean
+  overlayLift?: number
+}
+
 export type GoreEnvironmentProbe = {
   findFloor: (x: number, y: number, z: number, maxDist?: number) => BloodSurfaceInfo | null
   rayStatic: (origin: Vec, dir: Vec, maxDist: number) => BloodSurfaceInfo | null
   surfaceAt: (pos: Vec, normal?: Vec) => SurfaceType
+  rayVisual?: (origin: Vec, dir: Vec, maxDist: number, includeDynamic?: boolean) => DecalRayHit | null
+  collectDecalReceivers?: (worldBox: T.Box3, includeDynamic?: boolean) => DecalReceiver[]
 }
 
 export type PoolOptions = {
@@ -88,6 +116,8 @@ export type PoolOptions = {
   maxAge?: number
   skipProject?: boolean
   skipSecondary?: boolean
+  forceProject?: boolean
+  preferParent?: T.Object3D
   clipBounds?: readonly [number, number, number, number]
 }
 
@@ -211,6 +241,8 @@ type BloodPoolUniforms = {
 
 type BloodPool = {
   mesh: T.Mesh
+  parent: T.Object3D
+  ownedGeo?: boolean
   age: number
   targetScaleX: number
   targetScaleY: number
@@ -1105,6 +1137,7 @@ function createBloodPoolMaterial(
   isWall: boolean,
   surface: SurfaceType = 'concrete',
   clipBounds: readonly [number, number, number, number] = [-0.5, 0.5, -0.5, 0.5],
+  seed?: number,
 ): { mat: T.MeshPhysicalMaterial; uniforms: BloodPoolUniforms } {
   const surfCode = surfaceToCode(surface)
   const isSand = surface === 'sand'
@@ -1114,7 +1147,7 @@ function createBloodPoolMaterial(
     uDrip: { value: isWall ? 0.0 : 1.0 },
     uCoag: { value: 0.0 },
     uFade: { value: 1.0 },
-    uSeed: { value: Math.random() * 100 },
+    uSeed: { value: seed ?? Math.random() * 100 },
     uIsWall: { value: isWall ? 1.0 : 0.0 },
     uSurface: { value: surfCode },
     uClipBounds: { value: new T.Vector4(clipBounds[0], clipBounds[1], clipBounds[2], clipBounds[3]) },
@@ -1142,10 +1175,11 @@ function createBloodPoolMaterial(
     opacity: 0.98,
     depthWrite: false,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
   })
 
-  mat.customProgramCacheKey = () => (isSoftwareRenderMode() ? '' : 'oso-blood-pool-v3')
+  mat.customProgramCacheKey = () => (isSoftwareRenderMode() ? '' : 'oso-blood-pool-v4')
   mat.onBeforeCompile = (shader) => {
     if (isSoftwareRenderMode()) return
     Object.assign(shader.uniforms, uniforms)
@@ -1206,8 +1240,8 @@ function createBloodPoolMaterial(
           float bIsSand = step(0.5, uSurface) * step(uSurface, 1.5);
           float bIsMetal = step(1.5, uSurface);
 
-          // World-space surface micro-porosity & desert sand ripple/silica grain (bonds blood directly into the substrate!)
-          vec2 surfCoord = uIsWall > 0.5 ? vec2(vBloodWorldPos.x + vBloodWorldPos.z, vBloodWorldPos.y) : vBloodWorldPos.xz;
+          // Surface micro-porosity (UV-locked on walls/moving crates so blood never swims!) & world desert sand ripples!
+          vec2 surfCoord = uIsWall > 0.5 ? vBloodLocalUv * 2.4 : vBloodWorldPos.xz;
           float pore = bloodNoise2(surfCoord * 24.0 + uSeed) * 0.65 + bloodNoise2(surfCoord * 62.0 - uSeed) * 0.35;
           float sandGrain = bloodNoise2(surfCoord * 52.0 + uSeed * 0.37) * 0.58 + bloodNoise2(surfCoord * 138.0 - uSeed) * 0.42;
           float sandMacro = bloodNoise2(vBloodWorldPos.xz * 0.32 + vec2(3.7, 9.1));
@@ -3389,8 +3423,356 @@ export class GoreSystem {
       }
     }
     const old = this.pools.splice(victimIdx, 1)[0]
-    this.scene.remove(old.mesh)
+    old.parent.remove(old.mesh)
     old.mat.dispose()
+    if (old.ownedGeo) old.mesh.geometry.dispose()
+  }
+
+  /**
+   * Remove & dispose any blood decals parented to a destroyed prop, barrier stage, or shattered glass pane.
+   */
+  removePoolsForParent(parent: T.Object3D) {
+    for (let i = this.pools.length - 1; i >= 0; i--) {
+      const p = this.pools[i]
+      if (p.parent === parent) {
+        p.parent.remove(p.mesh)
+        p.mat.dispose()
+        if (p.ownedGeo) p.mesh.geometry.dispose()
+        this.pools.splice(i, 1)
+      }
+    }
+  }
+
+  /**
+   * Build a true 3D surface-conforming decal BufferGeometry in decal-local space by Sutherland-Hodgman clipping
+   * overlapping receiver triangles against the oriented decal projection box.
+   * Wraps seamlessly across protruding pilasters, shipping container doors/locking rods/corrugations,
+   * stencils/labels, baseboards, Jersey barriers, and dynamic supply crates/barrels with zero burial!
+   */
+  private buildProjectedDecalGeometry(
+    meshes: readonly T.Mesh[],
+    overlays: readonly DecalOverlayQuad[] | undefined,
+    worldCenter: Vec,
+    worldQuat: T.Quaternion,
+    sizeX: number,
+    sizeY: number,
+    depthFront: number,
+    depthBack: number,
+    minLocalY: number,
+    baseOffset: number,
+    layerIdx: number,
+  ): T.BufferGeometry | null {
+    const hx = sizeX * 0.5
+    const hy = sizeY * 0.5
+    const loY = Math.max(-hy, minLocalY)
+    if (loY >= hy - 0.02) return null
+
+    const worldDecalMat = new T.Matrix4().compose(worldCenter, worldQuat, new V(1, 1, 1))
+    const invWorldDecalMat = new T.Matrix4().copy(worldDecalMat).invert()
+
+    // Compute world-space AABB of the decal OBB to filter coplanar overlays (labels/stencils/stripes)
+    const worldBox = new T.Box3()
+    const corner = new V()
+    for (let cx = 0; cx < 2; cx++) {
+      for (let cy = 0; cy < 2; cy++) {
+        for (let cz = 0; cz < 2; cz++) {
+          corner.set(cx ? hx : -hx, cy ? hy : loY, cz ? depthFront : -depthBack).applyMatrix4(worldDecalMat)
+          worldBox.expandByPoint(corner)
+        }
+      }
+    }
+
+    const activeOverlays: DecalOverlayQuad[] = []
+    if (overlays && overlays.length > 0) {
+      const pad = 0.035
+      for (let i = 0; i < overlays.length; i++) {
+        const ov = overlays[i]
+        if (
+          ov.maxX + pad < worldBox.min.x ||
+          ov.minX - pad > worldBox.max.x ||
+          ov.maxY + pad < worldBox.min.y ||
+          ov.minY - pad > worldBox.max.y ||
+          ov.maxZ + pad < worldBox.min.z ||
+          ov.minZ - pad > worldBox.max.z
+        ) {
+          continue
+        }
+        activeOverlays.push(ov)
+      }
+    }
+
+    // Ping-pong polygon vertex buffers (max 12 vertices after 6 box-plane clips of a triangle)
+    let bufA = new Float32Array(36)
+    let bufB = new Float32Array(36)
+    const clipPlane = (
+      src: Float32Array,
+      count: number,
+      dst: Float32Array,
+      axis: 0 | 1 | 2,
+      limit: number,
+      keepGreater: boolean,
+    ): number => {
+      if (count < 3) return 0
+      let out = 0
+      let ax = src[(count - 1) * 3]
+      let ay = src[(count - 1) * 3 + 1]
+      let az = src[(count - 1) * 3 + 2]
+      let da = keepGreater ? src[(count - 1) * 3 + axis] - limit : limit - src[(count - 1) * 3 + axis]
+      for (let i = 0; i < count; i++) {
+        const bx = src[i * 3]
+        const by = src[i * 3 + 1]
+        const bz = src[i * 3 + 2]
+        const db = keepGreater ? src[i * 3 + axis] - limit : limit - src[i * 3 + axis]
+        const aIn = da >= 0
+        const bIn = db >= 0
+        if (aIn !== bIn && out < 12) {
+          const t = da / (da - db)
+          dst[out * 3] = ax + (bx - ax) * t
+          dst[out * 3 + 1] = ay + (by - ay) * t
+          dst[out * 3 + 2] = az + (bz - az) * t
+          out++
+        }
+        if (bIn && out < 12) {
+          dst[out * 3] = bx
+          dst[out * 3 + 1] = by
+          dst[out * 3 + 2] = bz
+          out++
+        }
+        ax = bx
+        ay = by
+        az = bz
+        da = db
+      }
+      return out
+    }
+
+    const outPos: number[] = []
+    const outNorm: number[] = []
+    const outUv: number[] = []
+    const MAX_TRIS = 640
+    let emittedTris = 0
+
+    const toDecal = new T.Matrix4()
+    const fromDecal = new T.Matrix4()
+    const localBox = new T.Box3()
+    const localProjZ = new V()
+    const tv0 = new V()
+    const tv1 = new V()
+    const tv2 = new V()
+    const e1 = new V()
+    const e2 = new V()
+    const fn = new V()
+    const wn = new V()
+    const wp = new V()
+
+    for (let mi = 0; mi < meshes.length && emittedTris < MAX_TRIS; mi++) {
+      const m = meshes[mi]
+      if (!m.visible) continue
+      const geo = m.geometry
+      const posAttr = geo.attributes.position
+      if (!posAttr || posAttr.count < 3) continue
+      if (!geo.boundingBox) geo.computeBoundingBox()
+
+      toDecal.multiplyMatrices(invWorldDecalMat, m.matrixWorld)
+      fromDecal.copy(toDecal).invert()
+
+      // Transform decal OBB into mesh-local space for ultra-fast mesh & per-triangle AABB rejection
+      localBox.makeEmpty()
+      for (let cx = 0; cx < 2; cx++) {
+        for (let cy = 0; cy < 2; cy++) {
+          for (let cz = 0; cz < 2; cz++) {
+            corner.set(cx ? hx : -hx, cy ? hy : loY, cz ? depthFront : -depthBack).applyMatrix4(fromDecal)
+            localBox.expandByPoint(corner)
+          }
+        }
+      }
+      if (geo.boundingBox && !geo.boundingBox.intersectsBox(localBox)) continue
+
+      const bMinX = localBox.min.x
+      const bMaxX = localBox.max.x
+      const bMinY = localBox.min.y
+      const bMaxY = localBox.max.y
+      const bMinZ = localBox.min.z
+      const bMaxZ = localBox.max.z
+
+      // Local projection direction for fast backface/grazing culling in mesh-local space
+      const fm = fromDecal.elements
+      localProjZ.set(fm[8], fm[9], fm[10])
+      const lpLen = localProjZ.length()
+      if (lpLen < 1e-6) continue
+      localProjZ.divideScalar(lpLen)
+
+      const flip = toDecal.determinant() < 0
+      const index = geo.index
+      const triCount = index ? Math.floor(index.count / 3) : Math.floor(posAttr.count / 3)
+      const pArr = posAttr.array
+      const stride = posAttr.itemSize
+
+      for (let t = 0; t < triCount && emittedTris < MAX_TRIS; t++) {
+        const i0 = index ? index.getX(t * 3) : t * 3
+        const i1 = index ? index.getX(t * 3 + (flip ? 2 : 1)) : t * 3 + (flip ? 2 : 1)
+        const i2 = index ? index.getX(t * 3 + (flip ? 1 : 2)) : t * 3 + (flip ? 1 : 2)
+
+        const x0 = pArr[i0 * stride]
+        const y0 = pArr[i0 * stride + 1]
+        const z0 = pArr[i0 * stride + 2]
+        const x1 = pArr[i1 * stride]
+        const y1 = pArr[i1 * stride + 1]
+        const z1 = pArr[i1 * stride + 2]
+        const x2 = pArr[i2 * stride]
+        const y2 = pArr[i2 * stride + 1]
+        const z2 = pArr[i2 * stride + 2]
+
+        // 6-compare mesh-local triangle AABB rejection
+        if (
+          (x0 < bMinX && x1 < bMinX && x2 < bMinX) ||
+          (x0 > bMaxX && x1 > bMaxX && x2 > bMaxX) ||
+          (y0 < bMinY && y1 < bMinY && y2 < bMinY) ||
+          (y0 > bMaxY && y1 > bMaxY && y2 > bMaxY) ||
+          (z0 < bMinZ && z1 < bMinZ && z2 < bMinZ) ||
+          (z0 > bMaxZ && z1 > bMaxZ && z2 > bMaxZ)
+        ) {
+          continue
+        }
+
+        // Fast backface & perpendicular-edge culling in mesh-local space
+        const ex1 = x1 - x0
+        const ey1 = y1 - y0
+        const ez1 = z1 - z0
+        const ex2 = x2 - x0
+        const ey2 = y2 - y0
+        const ez2 = z2 - z0
+        const fnx = ey1 * ez2 - ez1 * ey2
+        const fny = ez1 * ex2 - ex1 * ez2
+        const fnz = ex1 * ey2 - ey1 * ex2
+        const fnSq = fnx * fnx + fny * fny + fnz * fnz
+        if (fnSq < 1e-10) continue
+        const dotLocal = (fnx * localProjZ.x + fny * localProjZ.y + fnz * localProjZ.z) / Math.sqrt(fnSq)
+        if (dotLocal < 0.24) continue
+
+        // Transform surviving triangle into decal-local space
+        tv0.set(x0, y0, z0).applyMatrix4(toDecal)
+        tv1.set(x1, y1, z1).applyMatrix4(toDecal)
+        tv2.set(x2, y2, z2).applyMatrix4(toDecal)
+        e1.subVectors(tv1, tv0)
+        e2.subVectors(tv2, tv0)
+        fn.crossVectors(e1, e2)
+        const dLen = fn.length()
+        if (dLen < 1e-6) continue
+        fn.divideScalar(dLen)
+        if (fn.z < 0.24) continue
+
+        // Sutherland-Hodgman clip against all 6 decal OBB planes
+        bufA[0] = tv0.x
+        bufA[1] = tv0.y
+        bufA[2] = tv0.z
+        bufA[3] = tv1.x
+        bufA[4] = tv1.y
+        bufA[5] = tv1.z
+        bufA[6] = tv2.x
+        bufA[7] = tv2.y
+        bufA[8] = tv2.z
+        let nVerts = 3
+        nVerts = clipPlane(bufA, nVerts, bufB, 0, -hx, true)
+        if (nVerts < 3) continue
+        nVerts = clipPlane(bufB, nVerts, bufA, 0, hx, false)
+        if (nVerts < 3) continue
+        nVerts = clipPlane(bufA, nVerts, bufB, 1, loY, true)
+        if (nVerts < 3) continue
+        nVerts = clipPlane(bufB, nVerts, bufA, 1, hy, false)
+        if (nVerts < 3) continue
+        nVerts = clipPlane(bufA, nVerts, bufB, 2, -depthBack, true)
+        if (nVerts < 3) continue
+        nVerts = clipPlane(bufB, nVerts, bufA, 2, depthFront, false)
+        if (nVerts < 3) continue
+
+        // Check if any painted wall stencil/label/stripe overlay sits right in front of this clipped face!
+        let nOffset = baseOffset
+        if (activeOverlays.length > 0) {
+          wn.copy(fn).applyQuaternion(worldQuat).normalize()
+          let pMinX = Infinity,
+            pMaxX = -Infinity,
+            pMinY = Infinity,
+            pMaxY = -Infinity,
+            pMinZ = Infinity,
+            pMaxZ = -Infinity
+          let cSumX = 0,
+            cSumY = 0,
+            cSumZ = 0
+          for (let vi = 0; vi < nVerts; vi++) {
+            wp.set(bufA[vi * 3], bufA[vi * 3 + 1], bufA[vi * 3 + 2]).applyMatrix4(worldDecalMat)
+            if (wp.x < pMinX) pMinX = wp.x
+            if (wp.x > pMaxX) pMaxX = wp.x
+            if (wp.y < pMinY) pMinY = wp.y
+            if (wp.y > pMaxY) pMaxY = wp.y
+            if (wp.z < pMinZ) pMinZ = wp.z
+            if (wp.z > pMaxZ) pMaxZ = wp.z
+            cSumX += wp.x
+            cSumY += wp.y
+            cSumZ += wp.z
+          }
+          const invN = 1 / nVerts
+          const cx = cSumX * invN
+          const cy = cSumY * invN
+          const cz = cSumZ * invN
+          const pad = 0.03
+          for (let oi = 0; oi < activeOverlays.length; oi++) {
+            const ov = activeOverlays[oi]
+            if (
+              ov.maxX + pad < pMinX ||
+              ov.minX - pad > pMaxX ||
+              ov.maxY + pad < pMinY ||
+              ov.minY - pad > pMaxY ||
+              ov.maxZ + pad < pMinZ ||
+              ov.minZ - pad > pMaxZ
+            ) {
+              continue
+            }
+            const ndot = wn.x * ov.nx + wn.y * ov.ny + wn.z * ov.nz
+            if (ndot < 0.9) continue
+            const gap = ov.planeD - (cx * ov.nx + cy * ov.ny + cz * ov.nz)
+            if (gap > -0.002 && gap <= 0.03) {
+              const need = gap + 0.0055 + (layerIdx % 12) * 0.00025
+              if (need > nOffset) nOffset = need
+            }
+          }
+        }
+
+        const ox = fn.x * nOffset
+        const oy = fn.y * nOffset
+        const oz = fn.z * nOffset
+        const invSX = 1 / sizeX
+        const invSY = 1 / sizeY
+
+        const v0x = bufA[0]
+        const v0y = bufA[1]
+        const v0z = bufA[2]
+        const u0 = v0x * invSX + 0.5
+        const w0 = v0y * invSY + 0.5
+
+        for (let k = 1; k < nVerts - 1 && emittedTris < MAX_TRIS; k++) {
+          const ax = bufA[k * 3]
+          const ay = bufA[k * 3 + 1]
+          const az = bufA[k * 3 + 2]
+          const bx = bufA[(k + 1) * 3]
+          const by = bufA[(k + 1) * 3 + 1]
+          const bz = bufA[(k + 1) * 3 + 2]
+
+          outPos.push(v0x + ox, v0y + oy, v0z + oz, ax + ox, ay + oy, az + oz, bx + ox, by + oy, bz + oz)
+          outNorm.push(fn.x, fn.y, fn.z, fn.x, fn.y, fn.z, fn.x, fn.y, fn.z)
+          outUv.push(u0, w0, ax * invSX + 0.5, ay * invSY + 0.5, bx * invSX + 0.5, by * invSY + 0.5)
+          emittedTris++
+        }
+      }
+    }
+
+    if (outPos.length < 9) return null
+    const outGeo = new T.BufferGeometry()
+    outGeo.setAttribute('position', new T.Float32BufferAttribute(outPos, 3))
+    outGeo.setAttribute('normal', new T.Float32BufferAttribute(outNorm, 3))
+    outGeo.setAttribute('uv', new T.Float32BufferAttribute(outUv, 2))
+    outGeo.computeBoundingSphere()
+    return outGeo
   }
 
   /**
@@ -3447,7 +3829,9 @@ export class GoreSystem {
     const halfY = scaleY * 0.48
     const probeWall = (dir: Vec, dist: number) => {
       _probeOrigin.copy(floorPt).addScaledVector(floorN, 0.14)
-      const hit = probe.rayStatic(_probeOrigin, dir, dist)
+      const hit = probe.rayVisual
+        ? probe.rayVisual(_probeOrigin, dir, dist, false)
+        : probe.rayStatic(_probeOrigin, dir, dist)
       if (hit && Math.abs(hit.normal.y) < 0.65) {
         return { dist: _probeOrigin.distanceTo(hit.point), hit }
       }
@@ -3659,6 +4043,255 @@ export class GoreSystem {
       ? [opts.clipBounds[0], opts.clipBounds[1], opts.clipBounds[2], opts.clipBounds[3]]
       : [-0.5, 0.5, -0.5, 0.5]
 
+    const wantsMeshProjection =
+      !opts?.skipProject &&
+      !!this.envProbe?.collectDecalReceivers &&
+      (isWall || !!opts?.forceProject || !!opts?.preferParent)
+
+    const variant: FluidDecalVariant = isBlade
+      ? getBladeVariant(this.bladeVariantIdx++)
+      : isSmear
+        ? getSmearVariant()
+        : isWallDrip
+          ? getWallVariant(this.wallVariantIdx++)
+          : getPoolVariant(this.poolVariantIdx++)
+    const sharedSeed = Math.random() * 100
+
+    const makePoolMat = (
+      surf: SurfaceType,
+      bounds: readonly [number, number, number, number],
+    ): { mat: T.MeshPhysicalMaterial; uniforms?: BloodPoolUniforms } => {
+      if (isFluidBlood) {
+        const made = createBloodPoolMaterial(variant, isWallDrip, surf, bounds, sharedSeed)
+        if (isBlade || isSmear) {
+          made.uniforms.uFlow.value = 1.0
+          made.uniforms.uDrip.value = 1.0
+        } else if (isWallDrip) {
+          made.uniforms.uFlow.value = 1.0
+          made.uniforms.uDrip.value = 0.04
+        } else {
+          made.uniforms.uFlow.value = opts?.slowBleed ? 0.12 : 0.26
+          made.uniforms.uDrip.value = 1.0
+        }
+        return made
+      }
+      return {
+        mat: new T.MeshPhysicalMaterial({
+          map: variant.map,
+          normalMap: null,
+          color: thermal ? EMBER_HOT : ARC_CYAN,
+          emissive: thermal ? EMBER_HOT : ARC_CYAN,
+          emissiveIntensity: thermal ? 1.6 : 1.4,
+          roughness: 0.85,
+          metalness: 0.05,
+          clearcoat: 0.0,
+          envMapIntensity: 0.5,
+          transparent: true,
+          opacity: thermal ? 0.88 : 0.94,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -4,
+          polygonOffsetUnits: -4,
+        }),
+      }
+    }
+
+    // True 3D conforming mesh projection for walls, shipping containers, pilasters, stencils, barriers & dynamic props!
+    if (wantsMeshProjection && this.envProbe?.collectDecalReceivers) {
+      let minLocalY = -scaleY * 0.5
+      let baseboardFloor: BloodSurfaceInfo | undefined
+      if (isWall) {
+        const flX = placePos.x + placeNorm.x * 0.24
+        const flZ = placePos.z + placeNorm.z * 0.24
+        const floorBelow = this.envProbe.findFloor(flX, placePos.y + 0.05, flZ, scaleY * 0.72)
+        if (floorBelow) {
+          const dropDist = placePos.y - floorBelow.point.y
+          if (dropDist >= 0.04 && dropDist <= scaleY * 0.52) {
+            minLocalY = Math.max(minLocalY, -dropDist)
+            baseboardFloor = floorBelow
+          }
+        }
+      }
+
+      const depthFront = 0.24
+      const depthBack = 0.24
+      const worldDecalMat = new T.Matrix4().compose(placePos, poolQuat, new V(1, 1, 1))
+      const worldBox = new T.Box3()
+      const hx = scaleX * 0.5
+      const hy = scaleY * 0.5
+      const cPt = new V()
+      for (let cx = 0; cx < 2; cx++) {
+        for (let cy = 0; cy < 2; cy++) {
+          for (let cz = 0; cz < 2; cz++) {
+            cPt
+              .set(cx ? hx : -hx, cy ? hy : minLocalY, cz ? depthFront : -depthBack)
+              .applyMatrix4(worldDecalMat)
+            worldBox.expandByPoint(cPt)
+          }
+        }
+      }
+
+      const rawReceivers = this.envProbe.collectDecalReceivers(worldBox, true)
+      if (rawReceivers.length > 0) {
+        // Order receivers so the primary hit receiver (preferParent or static world) is pushed LAST
+        const preferParent = opts?.preferParent
+        const ordered = rawReceivers.slice().sort((a, b) => {
+          const aPrimary = preferParent ? a.parent === preferParent : !a.parent
+          const bPrimary = preferParent ? b.parent === preferParent : !b.parent
+          return aPrimary === bPrimary ? 0 : aPrimary ? 1 : -1
+        })
+
+        const builtMeshes: { receiver: DecalReceiver; geo: T.BufferGeometry }[] = []
+        const layerIdx = this.pools.length
+        const baseOffset = 0.0085 + (layerIdx % 28) * 0.00035
+        for (let ri = 0; ri < ordered.length; ri++) {
+          const rec = ordered[ri]
+          const geo = this.buildProjectedDecalGeometry(
+            rec.meshes,
+            rec.overlays,
+            placePos,
+            poolQuat,
+            scaleX,
+            scaleY,
+            depthFront,
+            depthBack,
+            minLocalY,
+            baseOffset,
+            layerIdx + ri,
+          )
+          if (geo) builtMeshes.push({ receiver: rec, geo })
+        }
+
+        if (builtMeshes.length > 0) {
+          // Spawn floor baseboard drip puddle BEFORE pushing primary wall decal so pools[pools.length - 1] stays primary!
+          if (
+            isWall &&
+            isFluidBlood &&
+            !isSmear &&
+            !opts?.skipSecondary &&
+            baseboardFloor &&
+            targetScale >= 0.65
+          ) {
+            this.addPool(
+              baseboardFloor.point,
+              Math.min(1.05, targetScale * 0.56),
+              baseboardFloor.normal,
+              false,
+              false,
+              {
+                surface: baseboardFloor.surface,
+                priority: 1,
+                skipSecondary: true,
+                slowBleed: true,
+              },
+            )
+          }
+
+          const maxAge = opts?.maxAge ?? this.poolMaxAge
+          const invParentMat = new T.Matrix4()
+          const localDecalMat = new T.Matrix4()
+          const localPos = new V()
+          const localQuat = new T.Quaternion()
+          const localScale = new V()
+
+          for (let bi = 0; bi < builtMeshes.length; bi++) {
+            const { receiver, geo } = builtMeshes[bi]
+            const recSurf = receiver.surface ?? resolvedSurf
+            const isPrimaryRec = bi === builtMeshes.length - 1
+            const recPriority: 0 | 1 | 2 = isPrimaryRec ? priority : (Math.min(priority, 1) as 0 | 1 | 2)
+            this.evictPoolIfFull(recPriority)
+
+            const { mat, uniforms } = makePoolMat(recSurf, [-0.5, 0.5, -0.5, 0.5])
+            const m = new T.Mesh(geo, mat)
+            m.castShadow = m.receiveShadow = false
+            const parent = receiver.parent ?? this.scene
+            if (receiver.parent) {
+              receiver.parent.updateMatrixWorld(true)
+              invParentMat.copy(receiver.parent.matrixWorld).invert()
+              localDecalMat.multiplyMatrices(invParentMat, worldDecalMat)
+              localDecalMat.decompose(localPos, localQuat, localScale)
+              m.position.copy(localPos)
+              m.quaternion.copy(localQuat)
+              m.scale.set(1, 1, 1)
+            } else {
+              m.position.copy(placePos)
+              m.quaternion.copy(poolQuat)
+              m.scale.set(1, 1, 1)
+            }
+            parent.add(m)
+
+            const flowRate = opts?.slowBleed
+              ? recSurf === 'sand'
+                ? 0.26
+                : 0.22
+              : recSurf === 'sand'
+                ? 0.65
+                : 0.82
+            const dripRate =
+              (recSurf === 'metal' ? 0.34 : recSurf === 'sand' ? 0.18 : 0.25) + Math.random() * 0.14
+
+            this.pools.push({
+              mesh: m,
+              parent,
+              ownedGeo: true,
+              age: 0,
+              targetScaleX: scaleX,
+              targetScaleY: scaleY,
+              maxAge,
+              mat,
+              uniforms,
+              thermal,
+              electric,
+              isWall,
+              slowBleed: !!opts?.slowBleed,
+              surface: recSurf,
+              priority: recPriority,
+              flowRate,
+              dripRate,
+              settled: false,
+            })
+          }
+
+          // Scatter surface-snapped satellite micro-spatters around static wall splatters (skip dynamic props so drops never float!)
+          if (
+            isWall &&
+            !opts?.preferParent &&
+            isFluidBlood &&
+            targetScale >= 0.45 &&
+            !isSmear &&
+            !opts?.skipSecondary &&
+            this.envProbe.rayVisual
+          ) {
+            const intoWall = _localNorm.copy(placeNorm).negate().normalize()
+            const spCount = 6
+            for (let i = 0; i < spCount; i++) {
+              const a = Math.random() * Math.PI * 2
+              const dist = targetScale * (0.42 + Math.random() * 0.46)
+              const lx = Math.cos(a) * dist
+              const ly = Math.sin(a) * dist * 1.05
+              if (ly < minLocalY) continue
+              _localPos.set(lx, ly, 0).applyQuaternion(poolQuat)
+              _probeOrigin.copy(placePos).add(_localPos).addScaledVector(placeNorm, 0.26)
+              const hit = this.envProbe.rayVisual(_probeOrigin, intoWall, 0.52, false)
+              if (!hit || hit.normal.dot(placeNorm) < 0.35) continue
+              const spPt = hit.overlayLift
+                ? hit.point.clone().addScaledVector(hit.normal, hit.overlayLift)
+                : hit.point
+              this.addMicroSpatter(
+                spPt,
+                hit.normal,
+                _localPos.clone().normalize().multiplyScalar(3.2),
+                0.08 + Math.random() * 0.09,
+                true,
+                hit.surface,
+              )
+            }
+          }
+          return
+        }
+      }
+    }
+
     // Smart environment projection: snap to slopes/elevated floors, clip cleanly against walls/ledges/corners,
     // and spawn subtle secondary baseboard contact stains BEFORE pushing the primary pool!
     if (!opts?.skipProject && this.envProbe) {
@@ -3707,50 +4340,7 @@ export class GoreSystem {
 
     this.evictPoolIfFull(priority)
 
-    const variant: FluidDecalVariant = isBlade
-      ? getBladeVariant(this.bladeVariantIdx++)
-      : isSmear
-        ? getSmearVariant()
-        : isWallDrip
-          ? getWallVariant(this.wallVariantIdx++)
-          : getPoolVariant(this.poolVariantIdx++)
-
-    let mat: T.MeshPhysicalMaterial
-    let uniforms: BloodPoolUniforms | undefined
-    if (isFluidBlood) {
-      const made = createBloodPoolMaterial(variant, isWallDrip, resolvedSurf, clipBounds)
-      mat = made.mat
-      uniforms = made.uniforms
-      if (isBlade || isSmear) {
-        // Blade cast-off & drag smears stamp fully on impact!
-        uniforms.uFlow.value = 1.0
-        uniforms.uDrip.value = 1.0
-      } else if (isWallDrip) {
-        uniforms.uFlow.value = 1.0
-        uniforms.uDrip.value = 0.04
-      } else {
-        // Floor pools start with immediate splash satellites + tight core, then creep organically outward!
-        uniforms.uFlow.value = opts?.slowBleed ? 0.12 : 0.26
-        uniforms.uDrip.value = 1.0
-      }
-    } else {
-      mat = new T.MeshPhysicalMaterial({
-        map: variant.map,
-        normalMap: null,
-        color: thermal ? EMBER_HOT : ARC_CYAN,
-        emissive: thermal ? EMBER_HOT : ARC_CYAN,
-        emissiveIntensity: thermal ? 1.6 : 1.4,
-        roughness: 0.85,
-        metalness: 0.05,
-        clearcoat: 0.0,
-        envMapIntensity: 0.5,
-        transparent: true,
-        opacity: thermal ? 0.88 : 0.94,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-      })
-    }
+    const { mat, uniforms } = makePoolMat(resolvedSurf, clipBounds)
 
     const m = mesh(this.scene, this.poolGeo, mat, placePos.x, placePos.y, placePos.z)
     m.castShadow = m.receiveShadow = false
@@ -3778,6 +4368,7 @@ export class GoreSystem {
 
     this.pools.push({
       mesh: m,
+      parent: this.scene,
       age: 0,
       targetScaleX: scaleX,
       targetScaleY: scaleY,
@@ -4509,8 +5100,9 @@ export class GoreSystem {
       const p = this.pools[i]
       p.age += dt
       if (Number.isFinite(p.maxAge) && p.age >= p.maxAge) {
-        this.scene.remove(p.mesh)
+        p.parent.remove(p.mesh)
         p.mat.dispose()
+        if (p.ownedGeo) p.mesh.geometry.dispose()
         this.pools.splice(i, 1)
         continue
       }
@@ -4546,8 +5138,8 @@ export class GoreSystem {
           p.settled = true
         }
       } else {
-        // Thermal scorch / electric char decal expansion & cooling
-        if (!p.isWall) {
+        // Thermal scorch / electric char decal expansion & cooling (skip scale animation on 3D projected meshes)
+        if (!p.isWall && !p.ownedGeo) {
           const grow = Math.min(1, p.age * 2.1)
           const ease = 1 - (1 - grow) ** 3
           p.mesh.scale.set(0.22 + (p.targetScaleX - 0.22) * ease, 0.22 + (p.targetScaleY - 0.22) * ease, 1)
@@ -4789,8 +5381,9 @@ export class GoreSystem {
     for (const p of this.pieces) this.disposePiece(p)
     this.pieces = []
     for (const p of this.pools) {
-      this.scene.remove(p.mesh)
+      p.parent.remove(p.mesh)
       p.mat.dispose()
+      if (p.ownedGeo) p.mesh.geometry.dispose()
     }
     this.pools = []
     for (const w of this.wounds) this.disposeWound(w)

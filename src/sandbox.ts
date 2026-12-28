@@ -27,7 +27,14 @@ import {
   type SquadPreset,
 } from './soldier'
 import { Effects, type CasingKind, type GrenadeVisual, type RocketVisual, type SurfaceType } from './effects'
-import { GoreSystem, type BloodSurfaceInfo, type SprayStyle } from './gore'
+import {
+  GoreSystem,
+  type BloodSurfaceInfo,
+  type DecalOverlayQuad,
+  type DecalRayHit,
+  type DecalReceiver,
+  type SprayStyle,
+} from './gore'
 import {
   resolveBodyWound,
   resolveStructureDamage,
@@ -791,6 +798,9 @@ export class Sandbox {
   private _tickPlayerPos = new V()
   private _moveDest = new V()
   private _lastPoolPersistence = -1
+  private staticDecalMeshes: { mesh: T.Mesh; box: T.Box3 }[] = []
+  private staticOverlayQuads: DecalOverlayQuad[] = []
+  private decalRaycaster = new T.Raycaster()
   private readonly skipSeeThroughGlassHandle = (h: number) => !this.destructibles.isSeeThroughGlassHandle(h)
 
   constructor(
@@ -806,6 +816,10 @@ export class Sandbox {
       findFloor: (x, y, z, maxDist = 4.5) => this.probeStaticFloor(x, y, z, maxDist),
       rayStatic: (origin, dir, maxDist) => this.probeStaticRay(origin, dir, maxDist),
       surfaceAt: (pos, normal) => this.surfaceAt(pos, normal),
+      rayVisual: (origin, dir, maxDist, includeDynamic = true) =>
+        this.probeVisualRay(origin, dir, maxDist, includeDynamic),
+      collectDecalReceivers: (worldBox, includeDynamic = true) =>
+        this.collectDecalReceivers(worldBox, includeDynamic),
     })
     this.gore.setPoolPersistence(this.settings.corpseDuration)
     this._lastPoolPersistence = this.settings.corpseDuration
@@ -898,6 +912,7 @@ export class Sandbox {
     this.animateRange = built.animate
     this.nearbyTerminal = null
     this.onSectorChange?.(next)
+    this.rebuildDecalIndex()
     this.rebuildProps()
     if (isMissionSector(next) && built.botSpawns) {
       built.botSpawns.forEach((sp, i) =>
@@ -1432,6 +1447,7 @@ export class Sandbox {
         0
     this.airstrike.clear()
     this.sector.restoreBase?.()
+    this.rebuildDecalIndex()
     this.destructibles.reset()
     this.nav.resetDynamicState()
     this.sector.setAlarmVisual?.(false)
@@ -1680,6 +1696,373 @@ export class Sandbox {
       R.QueryFilterFlags.EXCLUDE_KINEMATIC | R.QueryFilterFlags.EXCLUDE_DYNAMIC,
       QUERY_NO_RAGDOLL,
     )
+  }
+
+  private isObjectVisible(obj: T.Object3D): boolean {
+    let cur: T.Object3D | null = obj
+    while (cur) {
+      if (!cur.visible) return false
+      cur = cur.parent
+    }
+    return true
+  }
+
+  private extractOverlayQuadsFromMesh(mesh: T.Mesh, out: DecalOverlayQuad[]) {
+    const geo = mesh.geometry
+    const pos = geo.attributes.position
+    if (!pos || pos.count < 3) return
+    const index = geo.index
+    const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3)
+    const matW = mesh.matrixWorld
+    const flip = matW.determinant() < 0
+    const a = new V(),
+      b = new V(),
+      c = new V(),
+      e1 = new V(),
+      e2 = new V(),
+      n = new V()
+    for (let t = 0; t < triCount; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3
+      const i1 = index ? index.getX(t * 3 + (flip ? 2 : 1)) : t * 3 + (flip ? 2 : 1)
+      const i2 = index ? index.getX(t * 3 + (flip ? 1 : 2)) : t * 3 + (flip ? 1 : 2)
+      a.fromBufferAttribute(pos, i0).applyMatrix4(matW)
+      b.fromBufferAttribute(pos, i1).applyMatrix4(matW)
+      c.fromBufferAttribute(pos, i2).applyMatrix4(matW)
+      e1.subVectors(b, a)
+      e2.subVectors(c, a)
+      n.crossVectors(e1, e2)
+      const len = n.length()
+      if (len < 1e-6) continue
+      n.divideScalar(len)
+      out.push({
+        minX: Math.min(a.x, b.x, c.x),
+        maxX: Math.max(a.x, b.x, c.x),
+        minY: Math.min(a.y, b.y, c.y),
+        maxY: Math.max(a.y, b.y, c.y),
+        minZ: Math.min(a.z, b.z, c.z),
+        maxZ: Math.max(a.z, b.z, c.z),
+        nx: n.x,
+        ny: n.y,
+        nz: n.z,
+        planeD: a.dot(n),
+      })
+    }
+  }
+
+  private rebuildDecalIndex() {
+    this.staticDecalMeshes = []
+    this.staticOverlayQuads = []
+    if (this.destructibles?.root) this.destructibles.root.updateMatrixWorld(true)
+    if (!this.sector?.root) return
+    this.sector.root.updateMatrixWorld(true)
+    this.sector.root.traverse((o) => {
+      if (!(o instanceof T.Mesh) || o instanceof T.InstancedMesh) return
+      if (!this.isObjectVisible(o)) return
+      const geo = o.geometry
+      if (!geo?.attributes?.position || geo.attributes.position.count < 3) return
+      const mat = Array.isArray(o.material) ? o.material[0] : o.material
+      if (!mat || mat.transparent || mat instanceof T.MeshBasicMaterial || mat.side === T.DoubleSide) return
+      const alphaTest = (mat as T.MeshStandardMaterial).alphaTest ?? 0
+      if (!o.castShadow || alphaTest > 0) {
+        this.extractOverlayQuadsFromMesh(o, this.staticOverlayQuads)
+        return
+      }
+      if (!geo.boundingBox) geo.computeBoundingBox()
+      if (!geo.boundingBox) return
+      const box = geo.boundingBox.clone().applyMatrix4(o.matrixWorld)
+      this.staticDecalMeshes.push({ mesh: o, box })
+    })
+  }
+
+  private probeVisualRay(origin: Vec, dir: Vec, maxDist: number, includeDynamic = true): DecalRayHit | null {
+    const rayDir = dir.clone()
+    const dLen = rayDir.length()
+    if (dLen < 1e-6) return null
+    rayDir.divideScalar(dLen)
+
+    const rc = this.decalRaycaster
+    rc.ray.origin.copy(origin)
+    rc.ray.direction.copy(rayDir)
+    rc.near = 0.001
+    rc.far = maxDist
+
+    let bestDist = maxDist + 1
+    let bestPt: Vec | null = null
+    let bestNormal: Vec | null = null
+    let bestSurf: SurfaceType = 'concrete'
+    let bestParent: T.Object3D | undefined
+    let bestIsStatic = false
+
+    const hitNorm = new V()
+
+    // 1. Cached static sector architecture (shipping container doors/locking rods/corrugations, pilasters, baseboards, walls!)
+    const staticCands: T.Mesh[] = []
+    for (let i = 0; i < this.staticDecalMeshes.length; i++) {
+      const entry = this.staticDecalMeshes[i]
+      if (!this.isObjectVisible(entry.mesh)) continue
+      if (rc.ray.intersectsBox(entry.box)) staticCands.push(entry.mesh)
+    }
+    if (staticCands.length > 0) {
+      const hits = rc.intersectObjects(staticCands, false)
+      for (let i = 0; i < hits.length; i++) {
+        const h = hits[i]
+        if (h.distance >= bestDist || !h.face) continue
+        hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
+        if (hitNorm.dot(rayDir) >= -0.02) continue
+        bestDist = h.distance
+        bestPt = h.point.clone()
+        bestNormal = hitNorm.clone()
+        bestSurf = this.surfaceAt(bestPt, bestNormal)
+        bestParent = undefined
+        bestIsStatic = true
+        break
+      }
+    }
+
+    // 2. Destructible Jersey barriers & intact/cracked observation glass panes
+    if (this.destructibles) {
+      const closestPt = new V()
+      for (let i = 0; i < this.destructibles.barriers.length; i++) {
+        const seg = this.destructibles.barriers[i]
+        const stageGrp = seg.stages[seg.stage]
+        if (!stageGrp || !stageGrp.visible) continue
+        rc.ray.closestPointToPoint(seg.worldCenter, closestPt)
+        if (closestPt.distanceToSquared(seg.worldCenter) > 1.75 * 1.75) continue
+        stageGrp.updateMatrixWorld(true)
+        const bMeshes: T.Mesh[] = []
+        stageGrp.traverse((o) => {
+          if (o instanceof T.Mesh && o.visible && o.castShadow) bMeshes.push(o)
+        })
+        if (bMeshes.length === 0) continue
+        const hits = rc.intersectObjects(bMeshes, false)
+        for (let k = 0; k < hits.length; k++) {
+          const h = hits[k]
+          if (h.distance >= bestDist || !h.face) continue
+          hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
+          if (hitNorm.dot(rayDir) >= -0.02) continue
+          bestDist = h.distance
+          bestPt = h.point.clone()
+          bestNormal = hitNorm.clone()
+          bestSurf = 'concrete'
+          bestParent = stageGrp
+          bestIsStatic = false
+          break
+        }
+      }
+      for (let i = 0; i < this.destructibles.glassPanes.length; i++) {
+        const pane = this.destructibles.glassPanes[i]
+        if (pane.stage >= 2) continue
+        const grp = pane.stage === 0 ? pane.intact : pane.cracked
+        if (!grp.visible) continue
+        const r = Math.max(pane.width, pane.height) * 0.78 + 0.35
+        rc.ray.closestPointToPoint(pane.worldCenter, closestPt)
+        if (closestPt.distanceToSquared(pane.worldCenter) > r * r) continue
+        grp.updateMatrixWorld(true)
+        const hits = rc.intersectObject(grp, true)
+        for (let k = 0; k < hits.length; k++) {
+          const h = hits[k]
+          if (h.distance >= bestDist || !h.face) continue
+          hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
+          if (hitNorm.dot(rayDir) >= -0.02) continue
+          bestDist = h.distance
+          bestPt = h.point.clone()
+          bestNormal = hitNorm.clone()
+          bestSurf = 'metal'
+          bestParent = grp
+          bestIsStatic = false
+          break
+        }
+      }
+    }
+
+    // 3. Dynamic supply crates & pressurized fuel barrels!
+    if (includeDynamic && this.props.length > 0) {
+      const closestPt = new V()
+      const pPos = new V()
+      const pQuat = new T.Quaternion()
+      const invQuat = new T.Quaternion()
+      for (let i = 0; i < this.props.length; i++) {
+        const p = this.props[i]
+        if (p.destroyed) continue
+        const tr = p.body.translation()
+        pPos.set(tr.x, tr.y, tr.z)
+        rc.ray.closestPointToPoint(pPos, closestPt)
+        if (closestPt.distanceToSquared(pPos) > 1.3 * 1.3) continue
+        const rot = p.body.rotation()
+        pQuat.set(rot.x, rot.y, rot.z, rot.w)
+        p.model.position.copy(pPos)
+        p.model.quaternion.copy(pQuat)
+        p.model.updateMatrixWorld(true)
+        const stageObj = p.model.children[p.stage]
+        if (!stageObj || !stageObj.visible) continue
+        const hits = rc.intersectObject(stageObj, true)
+        for (let k = 0; k < hits.length; k++) {
+          const h = hits[k]
+          if (h.distance >= bestDist || !h.face) continue
+          hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
+          if (hitNorm.dot(rayDir) >= -0.02) continue
+          // Snap supply crate bevel/slat hits to dominant cube face normal so decals project squarely across ribs & corner posts!
+          invQuat.copy(pQuat).invert()
+          const localN = hitNorm.clone().applyQuaternion(invQuat)
+          if (!p.isBarrel) {
+            const ax = Math.abs(localN.x),
+              ay = Math.abs(localN.y),
+              az = Math.abs(localN.z)
+            if (ax >= ay && ax >= az) localN.set(Math.sign(localN.x) || 1, 0, 0)
+            else if (ay >= ax && ay >= az) localN.set(0, Math.sign(localN.y) || 1, 0)
+            else localN.set(0, 0, Math.sign(localN.z) || 1)
+            hitNorm.copy(localN).applyQuaternion(pQuat).normalize()
+          } else if (Math.abs(localN.y) < 0.7) {
+            // Smooth radial normal for cylindrical fuel drums
+            const localPt = h.point.clone().sub(pPos).applyQuaternion(invQuat)
+            const rad = Math.hypot(localPt.x, localPt.z)
+            if (rad > 1e-4) {
+              localN.set(localPt.x / rad, 0, localPt.z / rad)
+              hitNorm.copy(localN).applyQuaternion(pQuat).normalize()
+            }
+          }
+          bestDist = h.distance
+          bestPt = h.point.clone()
+          bestNormal = hitNorm.clone()
+          bestSurf = 'metal'
+          bestParent = p.model
+          bestIsStatic = false
+          break
+        }
+      }
+    }
+
+    if (bestPt && bestNormal) {
+      let overlayLift = 0
+      // Stabilize curved trim/locking-rod/corrugation-bevel hits against macro Rapier wall normal while keeping the visual outer hit point!
+      if (bestIsStatic) {
+        const rapHit = this.rayStaticWorld(origin, rayDir, Math.min(maxDist, bestDist + 0.34))
+        if (rapHit) {
+          const rapNorm = vec(rapHit.normal)
+          if (
+            Math.abs(rapHit.timeOfImpact - bestDist) <= 0.28 &&
+            Math.abs(rapNorm.y) < 0.7 &&
+            rapNorm.dot(bestNormal) > 0.35
+          ) {
+            bestNormal.copy(rapNorm)
+          }
+        }
+        // Check if a static stencil/label/stripe overlay sits right in front of this static hit (for micro-spatter clearance)
+        const pad = 0.03
+        for (let oi = 0; oi < this.staticOverlayQuads.length; oi++) {
+          const ov = this.staticOverlayQuads[oi]
+          if (
+            bestPt.x < ov.minX - pad ||
+            bestPt.x > ov.maxX + pad ||
+            bestPt.y < ov.minY - pad ||
+            bestPt.y > ov.maxY + pad ||
+            bestPt.z < ov.minZ - pad ||
+            bestPt.z > ov.maxZ + pad
+          ) {
+            continue
+          }
+          if (bestNormal.x * ov.nx + bestNormal.y * ov.ny + bestNormal.z * ov.nz < 0.9) continue
+          const gap = ov.planeD - (bestPt.x * ov.nx + bestPt.y * ov.ny + bestPt.z * ov.nz)
+          if (gap > -0.002 && gap <= 0.03 && gap > overlayLift) overlayLift = gap
+        }
+      }
+      return {
+        point: bestPt,
+        normal: bestNormal,
+        surface: bestSurf,
+        dynamicParent: bestParent,
+        isVisual: true,
+        overlayLift,
+      }
+    }
+
+    // Fallback to Rapier static collider (e.g., desert ground plane outside sector.root or blast crater heightfield)
+    const fallback = this.probeStaticRay(origin, rayDir, maxDist)
+    return fallback ? { ...fallback, isVisual: false } : null
+  }
+
+  private collectDecalReceivers(worldBox: T.Box3, includeDynamic = true): DecalReceiver[] {
+    const out: DecalReceiver[] = []
+
+    // 1. Static sector architecture meshes overlapping the decal box
+    const staticMeshes: T.Mesh[] = []
+    for (let i = 0; i < this.staticDecalMeshes.length; i++) {
+      const entry = this.staticDecalMeshes[i]
+      if (!this.isObjectVisible(entry.mesh)) continue
+      if (entry.box.intersectsBox(worldBox)) staticMeshes.push(entry.mesh)
+    }
+    if (staticMeshes.length > 0) {
+      out.push({ meshes: staticMeshes, overlays: this.staticOverlayQuads })
+    }
+
+    // 2. Destructible Jersey barriers & intact glass panes overlapping the decal box
+    if (this.destructibles) {
+      const exp = new T.Box3()
+      for (let i = 0; i < this.destructibles.barriers.length; i++) {
+        const seg = this.destructibles.barriers[i]
+        const stageGrp = seg.stages[seg.stage]
+        if (!stageGrp || !stageGrp.visible) continue
+        exp.copy(worldBox).expandByScalar(1.45)
+        if (!exp.containsPoint(seg.worldCenter)) continue
+        stageGrp.updateMatrixWorld(true)
+        const meshes: T.Mesh[] = []
+        const overlays: DecalOverlayQuad[] = []
+        stageGrp.traverse((o) => {
+          if (!(o instanceof T.Mesh) || !o.visible) return
+          const mat = Array.isArray(o.material) ? o.material[0] : o.material
+          if (!mat || mat.transparent) return
+          if (!o.castShadow) this.extractOverlayQuadsFromMesh(o, overlays)
+          else meshes.push(o)
+        })
+        if (meshes.length > 0) {
+          out.push({ meshes, overlays, parent: stageGrp, surface: 'concrete' })
+        }
+      }
+      for (let i = 0; i < this.destructibles.glassPanes.length; i++) {
+        const pane = this.destructibles.glassPanes[i]
+        if (pane.stage >= 2) continue
+        const grp = pane.stage === 0 ? pane.intact : pane.cracked
+        if (!grp.visible) continue
+        exp.copy(worldBox).expandByScalar(Math.max(pane.width, pane.height) * 0.7 + 0.35)
+        if (!exp.containsPoint(pane.worldCenter)) continue
+        grp.updateMatrixWorld(true)
+        const meshes: T.Mesh[] = []
+        grp.traverse((o) => {
+          if (o instanceof T.Mesh && o.visible) meshes.push(o)
+        })
+        if (meshes.length > 0) {
+          out.push({ meshes, parent: grp, surface: 'metal' })
+        }
+      }
+    }
+
+    // 3. Dynamic supply crates & pressurized fuel barrels overlapping the decal box (multi-crate stacks share seamless splatters!)
+    if (includeDynamic && this.props.length > 0) {
+      const exp = new T.Box3().copy(worldBox).expandByScalar(0.95)
+      const pPos = new V()
+      for (let i = 0; i < this.props.length; i++) {
+        const p = this.props[i]
+        if (p.destroyed) continue
+        const tr = p.body.translation()
+        pPos.set(tr.x, tr.y, tr.z)
+        if (!exp.containsPoint(pPos)) continue
+        const rot = p.body.rotation()
+        p.model.position.copy(pPos)
+        p.model.quaternion.set(rot.x, rot.y, rot.z, rot.w)
+        p.model.updateMatrixWorld(true)
+        const stageObj = p.model.children[p.stage]
+        if (!stageObj || !stageObj.visible) continue
+        const meshes: T.Mesh[] = []
+        stageObj.traverse((o) => {
+          if (o instanceof T.Mesh && o.visible) meshes.push(o)
+        })
+        if (meshes.length > 0) {
+          out.push({ meshes, parent: p.model, surface: 'metal' })
+        }
+      }
+    }
+
+    return out
   }
 
   private probeStaticRay(origin: Vec, dir: Vec, maxDist: number): BloodSurfaceInfo | null {
@@ -2554,6 +2937,7 @@ export class Sandbox {
     if (p.destroyed) {
       p.shade.visible = false
       if (this.held === p) this.held = undefined
+      this.gore.removePoolsForParent(p.model)
       // Zero interaction groups before disabling to avoid Rapier 0.19 character-controller ghost cache.
       const col = p.body.collider(0)
       col.setCollisionGroups(0)
@@ -3287,34 +3671,50 @@ export class Sandbox {
     const wallElectric = electric && !isRailgun
 
     if (wallRange > 0.1 && scale > 0.1) {
-      const origin = point.clone().addScaledVector(dir, 0.22)
-      const behind = this.probeStaticRay(origin, dir, wallRange)
+      // Start slightly behind the impact point so targets pressed right up against crates, container doors, or walls still project cleanly!
+      const origin = point.clone().addScaledVector(dir, -0.06)
+      const rayMax = wallRange + 0.06
+      let behind = this.probeVisualRay(origin, dir, rayMax, true)
+      // On high-energy lethal hits that sail over waist-high crates or Jersey barriers, fan slightly downward to coat low cover behind the target!
+      if (!behind && lethal && wallRange >= 3.2) {
+        const lowDir = dir.clone()
+        lowDir.y -= 0.24
+        lowDir.normalize()
+        behind = this.probeVisualRay(origin, lowDir, rayMax * 0.74, true)
+      }
       if (behind) {
         const distFalloff = T.MathUtils.clamp(
-          1.12 - origin.distanceTo(behind.point) / (wallRange * 1.45),
+          1.12 - origin.distanceTo(behind.point) / (rayMax * 1.45),
           0.58,
           1.08,
         )
         const wallScale = scale * distFalloff
+        const isDyn = !!behind.dynamicParent
         if (isRailgun) {
           // Railgun hypersonic blowout: charred ionized core rim + blown-out arterial wall splatter!
           this.gore.addPool(behind.point, wallScale * 0.55, behind.normal, false, true, {
             surface: behind.surface,
             priority: 1,
             skipSecondary: true,
+            forceProject: isDyn,
+            preferParent: behind.dynamicParent,
           })
           this.gore.addPool(behind.point, wallScale, behind.normal, false, false, {
             surface: behind.surface,
             priority: lethal ? 2 : 1,
+            forceProject: isDyn,
+            preferParent: behind.dynamicParent,
           })
         } else {
           this.gore.addPool(behind.point, wallScale, behind.normal, thermal, wallElectric, {
             bladeTangent,
             surface: behind.surface,
             priority: lethal ? 2 : 1,
+            forceProject: isDyn,
+            preferParent: behind.dynamicParent,
           })
         }
-        // Wide-cone buckshot & blast impacts pepper flanking micro-spatters across the wall too!
+        // Wide-cone buckshot & blast impacts pepper flanking micro-spatters across static visual surfaces too!
         if (!thermal && !wallElectric && prof.wideCone) {
           for (let i = 0; i < 4; i++) {
             const jitter = dir
@@ -3327,10 +3727,13 @@ export class Sandbox {
                 ),
               )
               .normalize()
-            const sideHit = this.probeStaticRay(origin, jitter, wallRange)
+            const sideHit = this.probeVisualRay(origin, jitter, rayMax, false)
             if (sideHit) {
+              const spPt = sideHit.overlayLift
+                ? sideHit.point.clone().addScaledVector(sideHit.normal, sideHit.overlayLift)
+                : sideHit.point
               this.gore.addMicroSpatter(
-                sideHit.point,
+                spPt,
                 sideHit.normal,
                 jitter.multiplyScalar(4.5),
                 0.11 + Math.random() * 0.11,
@@ -6792,6 +7195,7 @@ export class Sandbox {
 
     // 1. Swap intact fortress structures & colliders for the deep sculpted blast crater + ruins!
     this.sector.craterBase?.()
+    this.rebuildDecalIndex()
 
     // 2. Sweep any remaining props inside the base footprint so nothing floats intact in the crater
     const sweepR = zone.radius + 6.5

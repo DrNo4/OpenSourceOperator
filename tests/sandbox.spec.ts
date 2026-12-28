@@ -8502,3 +8502,181 @@ test('gore upgrades: weapon-matched blood, applicable corpse pools, surface & ge
     hardwareShaderGlClean: true,
   })
 })
+
+test('3D conforming blood decal projection: stacked dynamic crates, container double-doors, protruding pilasters/stencils, barriers, and clean prop lifecycle', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const harnessUrl = '/tests/harness.ts'
+    const T: typeof import('three') = await import(threeUrl)
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+
+    const g = await createSandbox()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const baseSceneChildren = g.scene.children.length
+
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+    }
+    const aim = (target: InstanceType<typeof V>) => {
+      g.look()
+      const d = target.clone().sub(g.eye)
+      g.yaw = Math.atan2(-d.x, -d.z)
+      g.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z))
+      g.look()
+    }
+
+    type PoolInspect = {
+      isWall?: boolean
+      ownedGeo?: boolean
+      parent: InstanceType<typeof T.Object3D>
+      mesh: InstanceType<typeof T.Mesh>
+    }
+    const goreAny = g.gore as unknown as { pools: PoolInspect[] }
+
+    const worldVertExtents = (m: InstanceType<typeof T.Mesh>) => {
+      m.updateMatrixWorld(true)
+      const pos = m.geometry.attributes.position
+      const v = new T.Vector3()
+      let minX = Infinity,
+        maxX = -Infinity,
+        minZ = Infinity,
+        maxZ = -Infinity
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld)
+        if (v.x < minX) minX = v.x
+        if (v.x > maxX) maxX = v.x
+        if (v.z < minZ) minZ = v.z
+        if (v.z > maxZ) maxZ = v.z
+      }
+      return { minX, maxX, minZ, maxZ, tris: pos.count / 3 }
+    }
+
+    // 1. Stacked dynamic supply crates receive multi-crate conforming blood decals that move & clean up with props!
+    g.reset()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const bot1 = g.bots[0]
+    bot1.body.setTranslation(new V(4.05, 0.99, -4.65), true)
+    bot1.home.set(4.05, 0.99, -4.65)
+    g.player.setTranslation(new V(4.05, 1.0, -1.9), true)
+    g.selectWeapon('k50')
+    run(18)
+    const bp1 = bot1.body.translation()
+    aim(new V(bp1.x, bp1.y + 0.62, bp1.z))
+    g.key('Fire')
+    run(2)
+    g.release()
+    run(40)
+    const cratePools = goreAny.pools.filter((p) => p.parent !== g.scene && p.ownedGeo)
+    const distinctCrateParents = new Set(cratePools.map((p) => p.parent))
+    const cratesProjectedAcrossStack = cratePools.length >= 2 && distinctCrateParents.size >= 2
+
+    // Destroying a bloodied prop cleanly detaches & disposes its blood decals via removePoolsForParent
+    const bloodyCrate = g.props.find((pr) => distinctCrateParents.has(pr.model))
+    let destroyedCrateCleanedUp = false
+    if (bloodyCrate) {
+      const beforeDestroy = goreAny.pools.filter((p) => p.parent === bloodyCrate.model).length
+      bloodyCrate.hp = 1
+      bloodyCrate.destroyed = true
+      ;(g as unknown as { syncPropStageVisuals: (p: typeof bloodyCrate) => void }).syncPropStageVisuals(
+        bloodyCrate,
+      )
+      const afterDestroy = goreAny.pools.filter((p) => p.parent === bloodyCrate.model).length
+      destroyedCrateCleanedUp =
+        beforeDestroy >= 1 && afterDestroy === 0 && bloodyCrate.model.children.length === 3
+    }
+
+    // 2. Shipping container double-doors (+9cm proud of collider at x=7.90, doors at x=7.81, rods at x=7.75): blood projects ONTO doors, never buried!
+    g.reset()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const bot2 = g.bots[0]
+    bot2.body.setTranslation(new V(6.65, 0.99, 1.05), true)
+    bot2.home.set(6.65, 0.99, 1.05)
+    g.player.setTranslation(new V(3.8, 1.0, 1.05), true)
+    g.selectWeapon('k50')
+    run(18)
+    const bp2 = bot2.body.translation()
+    aim(new V(bp2.x, bp2.y + 0.56, bp2.z))
+    g.key('Fire')
+    run(2)
+    g.release()
+    run(35)
+    const doorPools = goreAny.pools.filter((p) => p.isWall && p.ownedGeo)
+    const doorExt = doorPools.length > 0 ? worldVertExtents(doorPools[0].mesh) : null
+    // Outer door panel is x=7.81 (rods at x=7.75); decal vertices must sit proud of x=7.81 (i.e. minX <= 7.805), NOT buried at x=7.886!
+    const containerDoorsProjected = !!doorExt && doorExt.tris >= 20 && doorExt.minX <= 7.805
+
+    // 3. Range 01 concrete wall (z=0.900) + '01' stencil (z=0.919) + protruding orange pilaster (z=0.963): wraps cleanly over ALL layers!
+    g.reset()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const bot3 = g.bots[0]
+    bot3.body.setTranslation(new V(-6.18, 0.99, 2.05), true)
+    bot3.home.set(-6.18, 0.99, 2.05)
+    g.player.setTranslation(new V(-6.18, 1.0, 4.8), true)
+    g.selectWeapon('k50')
+    run(18)
+    const bp3 = bot3.body.translation()
+    aim(new V(bp3.x, bp3.y + 0.52, bp3.z))
+    g.key('Fire')
+    run(2)
+    g.release()
+    run(35)
+    const pilasterPools = goreAny.pools.filter((p) => p.isWall && p.ownedGeo && p.mesh.position.y > 0.8)
+    const pilExt = pilasterPools.length > 0 ? worldVertExtents(pilasterPools[0].mesh) : null
+    // Concrete+'01' stencil requires z >= 0.922, protruding orange pilaster requires z >= 0.968!
+    const pilasterAndStencilProjected = !!pilExt && pilExt.minZ >= 0.92 && pilExt.maxZ >= 0.968
+
+    // 4. Destructible Jersey barrier attaches conforming decals to active barrier stage, and reset leaves zero leaks!
+    g.reset()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const bot4 = g.bots[0]
+    bot4.body.setTranslation(new V(5.72, 0.99, 7.65), true)
+    g.player.setTranslation(new V(5.72, 1.0, 10.4), true)
+    g.selectWeapon('k50')
+    run(18)
+    const bp4 = bot4.body.translation()
+    aim(new V(bp4.x, bp4.y + 0.22, bp4.z))
+    g.key('Fire')
+    run(2)
+    g.release()
+    run(35)
+    const barrierProjected = goreAny.pools.some((p) => p.parent !== g.scene && p.ownedGeo)
+
+    g.reset()
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const cleanResetZeroLeaks =
+      goreAny.pools.length === 0 &&
+      g.scene.children.length === baseSceneChildren + pooledBolts &&
+      g.props.every((p) => p.model.children.length === 3)
+
+    return {
+      cratesProjectedAcrossStack,
+      destroyedCrateCleanedUp,
+      containerDoorsProjected,
+      pilasterAndStencilProjected,
+      barrierProjected,
+      cleanResetZeroLeaks,
+    }
+  })
+
+  expect(results).toEqual({
+    cratesProjectedAcrossStack: true,
+    destroyedCrateCleanedUp: true,
+    containerDoorsProjected: true,
+    pilasterAndStencilProjected: true,
+    barrierProjected: true,
+    cleanResetZeroLeaks: true,
+  })
+})
