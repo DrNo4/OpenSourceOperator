@@ -5,6 +5,107 @@ import type { VipBunkerSpot } from './sector'
 import type { VipPhase } from './mission'
 
 export type AILevel = 'standard' | 'advanced' | 'apex'
+export type ThreatTier = 'garrison' | 'hardened' | 'supersoldier' | 'citadel'
+
+export type ThreatProfile = {
+  id: ThreatTier
+  label: string
+  shortLabel: string
+  summary: string
+  damageMult: number
+  shotSpeedMult: number
+  fireRateMult: number
+  accuracyMult: number
+  rockets: boolean
+  heavyRockets: boolean
+  combos: boolean
+  rocketCooldownMult: number
+  burstBonus: number
+  clotDelayMult: number
+  combatLosRange: number
+  dashEnabled: boolean
+}
+
+export const THREAT_ORDER: readonly ThreatTier[] = ['garrison', 'hardened', 'supersoldier', 'citadel']
+
+export const THREAT_PROFILES: Record<ThreatTier, ThreatProfile> = {
+  garrison: {
+    id: 'garrison',
+    label: 'Tier 1 · Garrison (Easy)',
+    shortLabel: 'T1 GARRISON',
+    summary:
+      'Early-game outpost baseline: real high-velocity bullets with looser accuracy, lighter bursts, gentler damage, and no rockets or hybrid weapon combos.',
+    damageMult: 0.6,
+    shotSpeedMult: 1.0,
+    fireRateMult: 0.65,
+    accuracyMult: 1.5,
+    rockets: false,
+    heavyRockets: false,
+    combos: false,
+    rocketCooldownMult: 1.5,
+    burstBonus: -1,
+    clotDelayMult: 0.72,
+    combatLosRange: 72,
+    dashEnabled: false,
+  },
+  hardened: {
+    id: 'hardened',
+    label: 'Tier 2 · Hardened Outpost (Medium)',
+    shortLabel: 'T2 HARDENED',
+    summary:
+      'Mid-game fortified outpost: disciplined rifle fire, Super Soldier weapon combos (CQB shotgun, thermal medic, sidearms), smoke pushes, combat dashes, and Grenadier rockets.',
+    damageMult: 0.85,
+    shotSpeedMult: 1.0,
+    fireRateMult: 0.85,
+    accuracyMult: 1.15,
+    rockets: true,
+    heavyRockets: false,
+    combos: true,
+    rocketCooldownMult: 1.3,
+    burstBonus: 0,
+    clotDelayMult: 0.88,
+    combatLosRange: 88,
+    dashEnabled: true,
+  },
+  supersoldier: {
+    id: 'supersoldier',
+    label: 'Tier 3 · Super Soldier Force (Hard)',
+    shortLabel: 'T3 SUPER SOLDIER',
+    summary:
+      'Full Super Soldier opposition: lethal precision ballistics, full dual-weapon combos, Heavy shoulder rocket pods + Grenadier rockets, counter-sniper duels, and Overlook assaults.',
+    damageMult: 1.0,
+    shotSpeedMult: 1.0,
+    fireRateMult: 1.0,
+    accuracyMult: 1.0,
+    rockets: true,
+    heavyRockets: true,
+    combos: true,
+    rocketCooldownMult: 1.0,
+    burstBonus: 0,
+    clotDelayMult: 1.0,
+    combatLosRange: 98,
+    dashEnabled: true,
+  },
+  citadel: {
+    id: 'citadel',
+    label: 'Tier 4 · Apex Citadel (Extreme)',
+    shortLabel: 'T4 CITADEL',
+    summary:
+      'Endgame stronghold stress-test for late-game tech (Lightsaber, Railgun, Air Strike): razor-sharp marksmanship, heavy damage, rapid rocket & grenade salvos, and relentless pressure.',
+    damageMult: 1.35,
+    shotSpeedMult: 1.0,
+    fireRateMult: 1.25,
+    accuracyMult: 0.76,
+    rockets: true,
+    heavyRockets: true,
+    combos: true,
+    rocketCooldownMult: 0.72,
+    burstBonus: 1,
+    clotDelayMult: 1.18,
+    combatLosRange: 108,
+    dashEnabled: true,
+  },
+}
 
 export type AIProfile = {
   level: AILevel
@@ -162,6 +263,7 @@ export const RANGE_COVER: readonly CoverObstacle[] = [
 
 export const GRENADE_WINDUP_SEC = 0.26
 export const GRENADE_FOLLOW_SEC = 0.28
+export const ROCKET_WINDUP_SEC = 0.66
 
 export type BotAI = {
   state: AIState
@@ -186,6 +288,16 @@ export type BotAI = {
   grenadeWindup: number // >0 counting down to release
   grenadeFollow: number // >0 counting down after release
   grenadeTarget: Vec
+  rocketCooldown: number
+  rocketWindup: number // >0 counting down to rocket launch telegraph
+  rocketWindupDuration: number
+  rocketTarget: Vec
+  dashTimer: number
+  dashCooldown: number
+  dashDirX: number
+  dashDirZ: number
+  smokeCooldown: number
+  sniperContactTimer: number
   laserTime: number // >0 while marksman is painting target with red sniper laser
   laserDuration: number
   laserTarget: Vec
@@ -269,10 +381,22 @@ export function createBotAI(role: SoldierRole, phase: number): BotAI {
     flankDir: phase % 8 < 4 ? 1 : -1,
     desiredAngle: 0,
     hasDesiredAngle: false,
-    grenadeCooldown: role === 'grenadier' ? 2.6 + (phase % 3) * 0.8 : 99,
+    grenadeCooldown:
+      role === 'grenadier' ? 2.4 + (phase % 3) * 0.75 : role === 'rifleman' ? 6.8 + (phase % 4) * 1.1 : 99,
     grenadeWindup: 0,
     grenadeFollow: 0,
     grenadeTarget: new V(),
+    rocketCooldown:
+      role === 'grenadier' ? 3.2 + (phase % 3) * 0.9 : role === 'heavy' ? 4.4 + (phase % 3) * 1.0 : 99,
+    rocketWindup: 0,
+    rocketWindupDuration: ROCKET_WINDUP_SEC,
+    rocketTarget: new V(),
+    dashTimer: 0,
+    dashCooldown: 1.2 + (phase % 3) * 0.6,
+    dashDirX: 0,
+    dashDirZ: 0,
+    smokeCooldown: role === 'medic' || role === 'recon' ? 2.5 + (phase % 3) * 0.8 : 99,
+    sniperContactTimer: 0,
     laserTime: 0,
     laserDuration: 0.82,
     laserTarget: new V(),
@@ -349,10 +473,22 @@ export function resetBotAI(ai: BotAI, role: SoldierRole, phase: number) {
   ai.flankDir = phase % 8 < 4 ? 1 : -1
   ai.desiredAngle = 0
   ai.hasDesiredAngle = false
-  ai.grenadeCooldown = role === 'grenadier' ? 2.6 + (phase % 3) * 0.8 : 99
+  ai.grenadeCooldown =
+    role === 'grenadier' ? 2.4 + (phase % 3) * 0.75 : role === 'rifleman' ? 6.8 + (phase % 4) * 1.1 : 99
   ai.grenadeWindup = 0
   ai.grenadeFollow = 0
   ai.grenadeTarget.setScalar(0)
+  ai.rocketCooldown =
+    role === 'grenadier' ? 3.2 + (phase % 3) * 0.9 : role === 'heavy' ? 4.4 + (phase % 3) * 1.0 : 99
+  ai.rocketWindup = 0
+  ai.rocketWindupDuration = ROCKET_WINDUP_SEC
+  ai.rocketTarget.setScalar(0)
+  ai.dashTimer = 0
+  ai.dashCooldown = 1.2 + (phase % 3) * 0.6
+  ai.dashDirX = 0
+  ai.dashDirZ = 0
+  ai.smokeCooldown = role === 'medic' || role === 'recon' ? 2.5 + (phase % 3) * 0.8 : 99
+  ai.sniperContactTimer = 0
   ai.laserTime = 0
   ai.laserDuration = 0.82
   ai.laserTarget.setScalar(0)
@@ -507,7 +643,7 @@ export function findBestCover(
   const flankSign = opts.flankSign ?? 1
   const preferHigh = !!opts.preferHighGround
   const preferTall = !!opts.preferTall
-  const maxBotDist = opts.maxBotDist ?? (preferFlank ? 18.5 : 14.5)
+  const maxBotDist = opts.maxBotDist ?? (preferFlank ? 22.0 : 16.5)
   const nav = opts.nav
   const excludeId = opts.excludeCoverId ?? -1
   const isCoverIntact = opts.isCoverIntact
@@ -556,7 +692,7 @@ export function findBestCover(
     const dxP = cov.x - playerPos.x
     const dzP = cov.z - playerPos.z
     const distPlayer = Math.hypot(dxP, dzP)
-    if (distPlayer < 3.8 || distPlayer > 34) continue
+    if (distPlayer < 3.8 || distPlayer > 98) continue
 
     // Elevated platform overwatch: special open high-ground vantage (ideal for Marksmen & Riflemen on Dustfall Range!)
     if (cov.platformOverwatch) {
@@ -615,7 +751,7 @@ export function findBestCover(
       const idealPlayerDist = preferFar ? 14 : 9.5
       let score =
         distBot +
-        Math.abs(distPlayer - idealPlayerDist) * 0.45 -
+        Math.min(18, Math.abs(distPlayer - idealPlayerDist)) * 0.45 -
         0.8 -
         (preferHigh && baseY > 1 ? 3.2 : 0) +
         (preferTall ? 2.6 : 0) +
@@ -659,7 +795,7 @@ export function findBestCover(
       const peekOffZ = nz * sign * peekDepth
       const idealPlayerDist = preferFar ? 14.5 : 9.8
       const distPenalty =
-        Math.abs(distPlayer - idealPlayerDist) * 0.45 -
+        Math.min(18, Math.abs(distPlayer - idealPlayerDist)) * 0.45 -
         (preferTall ? 1.4 : 0) -
         (preferHigh && baseY > 1 ? 3.2 : 0)
 
@@ -950,12 +1086,14 @@ export class SquadCoordinator {
   lastCasualtyPos = new V()
   lastCasualtyTime = -99
   lastGrenadeTime = -99
+  lastRocketTime = -99
   lastBarrelShotTime = -99
   lastRadioTime = -99
   guardThreat = 0 // 0..1 raised when squad observes player deflecting rounds
   playerReloadingSeen = false
   playerElevated = false
   playerAirborne = false
+  longRangeThreat = false
   reloaderNeedsCover = false
   reloaderPos = new V()
   flushRequested = false
@@ -976,12 +1114,14 @@ export class SquadCoordinator {
     this.lastCasualtyPos.setScalar(0)
     this.lastCasualtyTime = -99
     this.lastGrenadeTime = -99
+    this.lastRocketTime = -99
     this.lastBarrelShotTime = -99
     this.lastRadioTime = -99
     this.guardThreat = 0
     this.playerReloadingSeen = false
     this.playerElevated = false
     this.playerAirborne = false
+    this.longRangeThreat = false
     this.reloaderNeedsCover = false
     this.reloaderPos.setScalar(0)
     this.flushRequested = false
@@ -1049,6 +1189,7 @@ export class SquadCoordinator {
     let aliveCount = 0
     let injuredCount = 0
     let reloaderIdx = -1
+    let minPlayerDist = Infinity
 
     this.allyAngles.length = 0
     this.assignedAngles.length = 0
@@ -1057,6 +1198,8 @@ export class SquadCoordinator {
       if (!m.alive) continue
       aliveCount++
       if (m.injured) injuredCount++
+      const dP = m.pos.distanceTo(playerPos)
+      if (dP < minPlayerDist) minPlayerDist = dP
       this.allyAngles.push(Math.atan2(m.pos.x - playerPos.x, m.pos.z - playerPos.z))
       if (m.ai.reloadTimer > 0.18 && reloaderIdx < 0) {
         reloaderIdx = m.index
@@ -1111,6 +1254,7 @@ export class SquadCoordinator {
     this.playerReloadingSeen = profile.reloadPunish && anyLos && !!ctx?.playerReloading
     this.playerElevated = profile.smart && playerPos.y > 2.75
     this.playerAirborne = profile.smart && anyLos && ctx?.playerGrounded === false && playerPos.y > 1.9
+    this.longRangeThreat = aliveCount > 0 && minPlayerDist > 26
     this.reloaderNeedsCover = profile.smart && reloaderIdx >= 0 && aliveCount >= 2
     this.flushRequested =
       profile.smart &&
@@ -1396,17 +1540,15 @@ export class SquadCoordinator {
       }
     }
 
-    // 5. Field Medic proximity triage & rally: accelerates suppression & stagger recovery for nearby squadmates!
-    const rallyRadius = profile.smart ? 5.8 : 5.2
+    // 5. Field Medic proximity triage & rally: accelerates suppression, stagger recovery & fire cadence for nearby squadmates!
+    const rallyRadius = profile.smart ? 6.2 : 5.4
     for (const med of members) {
       if (!med.alive || med.role !== 'medic') continue
       for (const ally of members) {
         if (!ally.alive || ally === med) continue
         if (med.pos.distanceTo(ally.pos) < rallyRadius) {
           ally.ai.suppression = Math.max(0, ally.ai.suppression - dt * profile.medicRallyRate)
-          if (profile.smart) {
-            ally.ai.ralliedByMedic = 1
-          }
+          ally.ai.ralliedByMedic = 1
         }
       }
     }

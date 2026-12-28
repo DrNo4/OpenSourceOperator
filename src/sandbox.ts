@@ -26,7 +26,7 @@ import {
   type SoldierRole,
   type SquadPreset,
 } from './soldier'
-import { Effects, type CasingKind, type GrenadeVisual, type SurfaceType } from './effects'
+import { Effects, type CasingKind, type GrenadeVisual, type RocketVisual, type SurfaceType } from './effects'
 import { GoreSystem, type SprayStyle } from './gore'
 import {
   resolveBodyWound,
@@ -46,7 +46,9 @@ import {
   AI_PROFILES,
   GRENADE_FOLLOW_SEC,
   GRENADE_WINDUP_SEC,
+  ROCKET_WINDUP_SEC,
   SquadCoordinator,
+  THREAT_PROFILES,
   computeGrenadeArc,
   createBotAI,
   findBestCover,
@@ -57,6 +59,7 @@ import {
   type GuardAlertState,
   type SquadHvtContext,
   type SquadMemberView,
+  type ThreatTier,
 } from './ai'
 import { TacticalNav, computeSquadSeparation, type NavHazard } from './nav'
 import {
@@ -144,6 +147,12 @@ export const defaults = {
   archetype: 'vanguard' as ArchetypeId,
   squad: 'mixed' as SquadPreset,
   aiLevel: 'advanced' as AILevel,
+  threatTier: 'supersoldier' as ThreatTier,
+  enemyDamage: 1.0,
+  enemyShotSpeed: 1.0,
+  enemyFireRate: 1.0,
+  enemyRockets: true,
+  enemyCombos: true,
   bulletTimeScale: 0.22,
   vitalGrace: 1,
   gore: 1.3,
@@ -266,6 +275,23 @@ export type Grenade = {
   owner?: R.RigidBody
 }
 
+export type Rocket = {
+  visual: RocketVisual
+  pos: Vec
+  previous: Vec
+  dir: Vec
+  speed: number
+  maxSpeed: number
+  accel: number
+  life: number
+  owner?: R.RigidBody
+  sourcePos: Vec
+  smokeAccum: number
+  deflected: boolean
+  damage: number
+  blastRadius: number
+}
+
 export type Corpse = {
   model: SoldierRig
   role: SoldierRole
@@ -327,6 +353,7 @@ type Shot = {
   deflected?: boolean
   damage?: number
   whizzed?: boolean
+  kind?: 'ballistic' | 'marksman' | 'thermal' | 'pellet'
 }
 
 export class Sandbox {
@@ -368,6 +395,7 @@ export class Sandbox {
   corpses: Corpse[] = []
   shots: Shot[] = []
   grenades: Grenade[] = []
+  rockets: Rocket[] = []
   smokeClouds: SmokeCloud[] = []
   private lastSmokeTime = -99
   hitIndicators: HitIndicator[] = []
@@ -400,6 +428,8 @@ export class Sandbox {
   vitalKills = 0
   dismemberments = 0
   grenadesIntercepted = 0
+  rocketsIntercepted = 0
+  rocketsDeflected = 0
   damage = 0
   regen = 0
   clotTimer = 0
@@ -742,6 +772,16 @@ export class Sandbox {
     if (!AI_PROFILES[level].smart) this.nav.clearThreatMap()
   }
 
+  setThreatTier(tier: ThreatTier) {
+    const tp = THREAT_PROFILES[tier]
+    this.settings.threatTier = tier
+    this.settings.enemyDamage = tp.damageMult
+    // Bullets are bullets: keep enemyShotSpeed unchanged at its calibrated velocity unless user explicitly moves the slider
+    this.settings.enemyFireRate = tp.fireRateMult
+    this.settings.enemyRockets = tp.rockets
+    this.settings.enemyCombos = tp.combos
+  }
+
   setArchetype(id: ArchetypeId, syncTint = true) {
     this.settings.archetype = id
     this.archetype = archetypes[id]
@@ -821,6 +861,7 @@ export class Sandbox {
       }
       this.shots.length = write
       this.clearGrenades()
+      this.clearRockets()
       this.nav.clearThreatMap()
       this.fx.resetLasers()
       this.fx.audio.uiCue('combatOff')
@@ -831,6 +872,11 @@ export class Sandbox {
   private clearGrenades() {
     for (const gr of this.grenades) this.fx.releaseGrenade(gr.visual)
     this.grenades.length = 0
+  }
+
+  private clearRockets() {
+    for (const rk of this.rockets) this.fx.releaseRocket(rk.visual)
+    this.rockets.length = 0
   }
 
   private triggerJuice(hitstopSec: number, shakeAmt: number) {
@@ -942,6 +988,7 @@ export class Sandbox {
     for (const s of this.shots) s.obj.visible = false
     this.shots.length = 0
     this.clearGrenades()
+    this.clearRockets()
     this.fx.resetLasers()
     this.gore.clear()
     this.clearCorpses()
@@ -1136,6 +1183,8 @@ export class Sandbox {
       this.vitalKills =
       this.dismemberments =
       this.grenadesIntercepted =
+      this.rocketsIntercepted =
+      this.rocketsDeflected =
       this.saberDeflections =
       this.saberPerfectDeflects =
       this.barrelExplosions =
@@ -1287,6 +1336,7 @@ export class Sandbox {
     this.grounded = true
     this.shots = []
     this.grenades = []
+    this.rockets = []
     this.hitIndicators = []
     this.fx.clear()
     this.gore.clear()
@@ -3366,6 +3416,7 @@ export class Sandbox {
       b.fire = Math.max(b.fire, crumbled ? 0.62 : 0.44)
       this.triggerJuice(crumbled ? 0.026 : 0.012, crumbled ? 0.36 : 0.18)
       b.ai.laserTime = 0
+      b.ai.rocketWindup = 0
       b.ai.needsCover = true
       b.ai.lastHurtTime = this.worldTime
       this.setHitFeedback(
@@ -3428,6 +3479,7 @@ export class Sandbox {
       b.velocity.addScaledVector(dir, Math.min(2.6, opts.impulse * 0.45))
       b.fire = Math.max(b.fire, 0.45)
       b.ai.laserTime = 0
+      b.ai.rocketWindup = 0
       b.ai.needsCover = true
       b.ai.lastHurtTime = this.worldTime
       if (melt) {
@@ -3482,6 +3534,9 @@ export class Sandbox {
         .normalize()
         .multiplyScalar(Math.min(7.5, 2.2 + opts.impulse * 0.65))
       b.anatomy.corpseFall = 0
+      b.ai.laserTime = 0
+      b.ai.rocketWindup = 0
+      b.ai.grenadeWindup = 0
       const facing = new V(Math.sin(b.corpseYaw), 0, Math.cos(b.corpseYaw))
       b.anatomy.corpseDir = dir.dot(facing) > 0 ? -1 : 1
       b.anatomy.corpseRoll = (Math.random() - 0.5) * 0.55
@@ -3493,6 +3548,12 @@ export class Sandbox {
       this.vitalKills++
       if (this.isMissionMode) {
         const views = this.buildMissionBotViews()
+        const loudKill =
+          opts.weaponKind === 'k50' ||
+          opts.weaponKind === 'm90' ||
+          opts.weaponKind === 'vx07' ||
+          opts.weaponKind === 'sg12' ||
+          opts.weaponKind === 'grenade'
         const mKill = this.mission.onBotKilled(
           { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
           true,
@@ -3500,6 +3561,7 @@ export class Sandbox {
           this.sector,
           this.eye,
           !!opts.fromAirstrike,
+          { victimPos: b.corpsePos, loudKill },
         )
         const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
         const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
@@ -3516,6 +3578,10 @@ export class Sandbox {
           this.fx.audio.uiCue('vipBreakout')
           this.fx.radioChirp('flank')
           this.say(`VIP BODYGUARD DOWN  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+        } else if (mKill.sniperAlarm) {
+          this.fx.audio.uiCue('alarm')
+          this.fx.radioChirp('contact')
+          this.say('SNIPER CONTACT  /  GARRISON DEPLOYING COUNTER-BATTERY & ASSAULT', 2.6)
         } else if (mKill.exfilUnlocked) {
           this.fx.audio.uiCue('objectiveDone')
           this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
@@ -3808,6 +3874,7 @@ export class Sandbox {
     // --- NON-VITAL HIT: SUPER SOLDIER RESILIENCE (NO BLEEDOUT, INSTANT CLOT / CAUTERIZE, STAGGER, WEAPON-GATED DISMEMBERMENT) ---
     b.burstLeft = 0
     b.ai.laserTime = 0
+    b.ai.rocketWindup = 0
     b.ai.needsCover = true
     b.ai.lastHurtTime = this.worldTime
     b.anatomy.stagger = Math.max(b.anatomy.stagger, opts.stagger * this.archetype.staggerMult)
@@ -4079,7 +4146,18 @@ export class Sandbox {
     this.fireLatch = !gun.auto
     if (this.settings.hostile) this.squad.notifyPlayerGunshot(this.eye, this.worldTime)
     if (this.isMissionMode) {
-      const noiseRadius = gun.id === 'p42' ? 13 : gun.id === 'x4' ? 14 : gun.id === 'vx07' ? 23 : 34
+      const noiseRadius =
+        gun.id === 'p42'
+          ? 13
+          : gun.id === 'x4'
+            ? 14
+            : gun.id === 'vx07'
+              ? 34
+              : gun.id === 'sg12'
+                ? 42
+                : gun.id === 'k50'
+                  ? 72
+                  : 76
       this.emitMissionNoise(this.eye, noiseRadius, true)
     }
 
@@ -4314,6 +4392,24 @@ export class Sandbox {
         this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 20)
         this.detonateGrenade(gr, true)
       }
+      // Intercept any incoming rockets along the piercing trajectory!
+      const piercedRockets: Rocket[] = []
+      for (const rk of this.rockets) {
+        if (rk.deflected) continue
+        this._fireToBot.copy(rk.pos).sub(this.eye)
+        const proj = this._fireToBot.dot(dir)
+        if (proj < 0.2 || proj > maxDist) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        const r = gun.id === 'm90' ? 0.44 : 0.36
+        if (perpSq <= r * r) piercedRockets.push(rk)
+      }
+      for (const rk of piercedRockets) {
+        this.rocketsIntercepted++
+        this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 24)
+        this.detonateRocket(rk, true)
+        this.setHitFeedback('ROCKET INTERCEPTED', true, true, 'critical')
+        this.triggerJuice(0.04, 0.72)
+      }
 
       // Collect EVERY soldier (living or ragdoll) pierced along the trajectory up to final backstop!
       const pierced: { target: AnatomicalTarget; hit: NonNullable<ReturnType<typeof raycastAnatomy>> }[] = []
@@ -4513,8 +4609,9 @@ export class Sandbox {
       let bestTarget: AnatomicalTarget | undefined
       let bestZoneHit: ReturnType<typeof raycastAnatomy> = null
       let hitGrenade: Grenade | undefined
+      let hitRocket: Rocket | undefined
 
-      // Check mid-air shootable grenades first (generous 0.28m radius for heroic Bullet Time intercepts!)
+      // Check mid-air shootable grenades & rockets first (generous hit radius for heroic Bullet Time intercepts!)
       for (const gr of this.grenades) {
         this._fireToBot.copy(gr.pos).sub(this.eye)
         const proj = this._fireToBot.dot(dir)
@@ -4523,6 +4620,19 @@ export class Sandbox {
         if (perpSq <= 0.28 * 0.28) {
           bestDist = Math.max(0.2, proj - Math.sqrt(Math.max(0, 0.28 * 0.28 - perpSq)))
           hitGrenade = gr
+          hitRocket = undefined
+        }
+      }
+      for (const rk of this.rockets) {
+        if (rk.deflected) continue
+        this._fireToBot.copy(rk.pos).sub(this.eye)
+        const proj = this._fireToBot.dot(dir)
+        if (proj < 0.2 || proj > bestDist) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq <= 0.38 * 0.38) {
+          bestDist = Math.max(0.2, proj - Math.sqrt(Math.max(0, 0.38 * 0.38 - perpSq)))
+          hitRocket = rk
+          hitGrenade = undefined
         }
       }
 
@@ -4557,6 +4667,7 @@ export class Sandbox {
           bestTarget = t
           bestZoneHit = hit
           hitGrenade = undefined
+          hitRocket = undefined
         }
       }
 
@@ -4581,7 +4692,19 @@ export class Sandbox {
           gun.tracerLife,
         )
 
-      if (hitGrenade) {
+      if (hitRocket) {
+        const killsBefore = this.kills
+        this.rocketsIntercepted++
+        this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 24)
+        this.detonateRocket(hitRocket, true)
+        this.setHitFeedback(
+          this.kills > killsBefore ? 'ROCKET INTERCEPTED · BLAST KILL' : 'ROCKET INTERCEPTED',
+          true,
+          true,
+          'critical',
+        )
+        this.triggerJuice(0.04, 0.72)
+      } else if (hitGrenade) {
         const killsBefore = this.kills
         this.grenadesIntercepted++
         this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 20)
@@ -5030,6 +5153,37 @@ export class Sandbox {
         }
       }
 
+      // Jedi Solaris Lightsaber slash redirects incoming rockets RIGHT BACK along your crosshair!
+      for (const rk of this.rockets) {
+        if (rk.deflected) continue
+        this._fireToBot.copy(rk.pos).sub(this.eye)
+        const proj = this._fireToBot.dot(dir)
+        if (proj < 0.2 || proj > maxDist + 0.8) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq <= 0.68 * 0.68) {
+          const reflectDir = this.aimDirection()
+          rk.owner = undefined
+          rk.deflected = true
+          rk.dir.copy(reflectDir)
+          rk.speed = Math.max(54, rk.speed * 1.45)
+          rk.maxSpeed = 66
+          rk.life = 4.5
+          this.rocketsDeflected++
+          this.saberDeflections++
+          this.saberPerfectDeflects++
+          this.saberFlare = 1.0
+          this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 24)
+          this.fx.saberDeflect(rk.pos, reflectDir, true, true)
+          this.setHitFeedback('JEDI ROCKET REDIRECT', true, true, 'critical')
+          this.say('JEDI ROCKET REDIRECT!', 1.0)
+          this.triggerJuice(0.038, 0.56)
+          if (AI_PROFILES[this.settings.aiLevel].guardAdapt) {
+            const rad = this.squad.recordPlayerDeflect(this.worldTime)
+            if (rad) this.fx.radioChirp(rad)
+          }
+        }
+      }
+
       // Directional anatomical raycast: cuts whichever exact limb, head, or heart core the crosshair sweeps!
       for (const t of targets) {
         if (hitTargets.has(t)) continue
@@ -5332,8 +5486,19 @@ export class Sandbox {
     }
   }
 
-  private fireSoldierShot(b: Bot, playerTarget: Vec, oneHanded: boolean, suppressive = false) {
+  private fireSoldierShot(
+    b: Bot,
+    playerTarget: Vec,
+    oneHanded: boolean,
+    suppressive = false,
+    weaponMode?: 'standard' | 'sidearm',
+  ) {
     const profile = AI_PROFILES[this.settings.aiLevel]
+    const threat = THREAT_PROFILES[this.settings.threatTier]
+    const combosOn = this.settings.enemyCombos
+    const dmgScale = this.settings.enemyDamage
+    const speedScale = this.settings.enemyShotSpeed
+
     b.model.root.updateMatrixWorld(true)
     const eyeDrop = currentEyeDrop(b.loc, b.anatomy)
     const muzzle = new V()
@@ -5347,6 +5512,16 @@ export class Sandbox {
     }
     const fallbackDir = this._botDir.lengthSq() > 1e-8 ? this._botDir.clone() : new V(0, 0, 1)
 
+    // Determine Super Soldier hybrid weapon combo mode for this shot!
+    const rawTargetDist = muzzle.distanceTo(playerTarget)
+    const isCqbShotgun = combosOn && b.role === 'recon' && !oneHanded && !suppressive && rawTargetDist < 11.5
+    const isThermal = combosOn && b.role === 'medic' && !oneHanded
+    const isSidearm = combosOn && b.role === 'marksman' && weaponMode === 'sidearm' && !oneHanded
+    const isMarksmanAmr = b.role === 'marksman' && !isSidearm && !oneHanded
+
+    const baseShotSpeed = isCqbShotgun ? 72 : isSidearm ? 76 : b.spec.shotSpeed
+    const effShotSpeed = Math.max(24, baseShotSpeed * speedScale)
+
     // Advanced/Apex AI: opportunistic barrel trap (shoot an intact red fuel barrel next to the player!)
     let aimTarget = playerTarget
     let barrelTrap = false
@@ -5354,6 +5529,7 @@ export class Sandbox {
       profile.barrelOpportunism &&
       !suppressive &&
       !oneHanded &&
+      !isCqbShotgun &&
       b.ai.suppression < 0.45 &&
       this.worldTime - this.squad.lastBarrelShotTime > 2.6
     ) {
@@ -5373,7 +5549,7 @@ export class Sandbox {
       const velSq = estVel.x * estVel.x + estVel.y * estVel.y + estVel.z * estVel.z
       if (velSq > 0.35) {
         const rawDist = muzzle.distanceTo(playerTarget)
-        const flightTime = Math.min(0.85, rawDist / Math.max(8, b.spec.shotSpeed))
+        const flightTime = Math.min(0.65, rawDist / Math.max(20, effShotSpeed))
         const effLead = profile.leadFactor * (1 - b.ai.suppression * 0.65)
         const leadT = flightTime * effLead
         const gEff = this.settings.gravity * this.archetype.gravityMult
@@ -5395,20 +5571,20 @@ export class Sandbox {
 
     const toTarget = aimTarget.clone().sub(muzzle)
     const dist = toTarget.length()
-    const shotDir = dist > 1e-6 ? toTarget.divideScalar(dist) : fallbackDir.clone()
+    const baseDir = dist > 1e-6 ? toTarget.divideScalar(dist) : fallbackDir.clone()
     // If muzzle itself is tucked behind a corner/barrel (ignoring the player capsule), step origin to torso center line
-    const obs = this.ray(muzzle, shotDir, Math.min(1.1, dist), b.body)
+    const obs = this.ray(muzzle, baseDir, Math.min(1.1, dist), b.body)
     if (obs && obs.collider !== this.capsule && !barrelTrap) {
       muzzle.copy(b.body.translation())
       muzzle.y += Math.max(-0.52, 0.4 - eyeDrop)
-      shotDir.copy(aimTarget).sub(muzzle)
-      if (shotDir.lengthSq() > 1e-8) shotDir.normalize()
-      else shotDir.copy(fallbackDir)
+      baseDir.copy(aimTarget).sub(muzzle)
+      if (baseDir.lengthSq() > 1e-8) baseDir.normalize()
+      else baseDir.copy(fallbackDir)
     }
 
     // Realistic soldier firing dispersion:
     // - Planted / kneeling / prone-braced shots are crisp; moving, suppressed, one-handed, or burst-climb shots spread wider!
-    // - Marksman locked shots & barrel trap shots stay razor-tight; Field Medic rally steadies suppression!
+    // - Threat tier scales marksmanship accuracy (bullets stay real fast bullets across every tier!).
     const speedFactor = Math.min(1, b.loc.speed / 3.2)
     const proneBraced =
       b.loc.downedBlend > 0.7 &&
@@ -5417,54 +5593,389 @@ export class Sandbox {
       !oneHanded &&
       !b.anatomy.severed.armL
     const kneelBonus = proneBraced ? 0.72 : b.loc.crouch > 0.45 && b.loc.speed < 0.4 ? 0.55 : 1
-    const suppSpreadMul = b.ai.ralliedByMedic > 0.1 ? 0.017 : 0.028
+    const suppSpreadMul = b.ai.ralliedByMedic > 0.1 ? 0.014 : 0.026
+    const rallyAccBonus = b.ai.ralliedByMedic > 0.1 ? 0.85 : 1
     let spread =
-      (b.role === 'marksman' && !oneHanded && !b.anatomy.severed.armL) || barrelTrap
-        ? 0.004
-        : (b.spec.accuracySpread * (0.45 + speedFactor * 0.95) +
-            b.ai.burstIndex * 0.007 +
+      (isMarksmanAmr && !b.anatomy.severed.armL) || barrelTrap
+        ? 0.003 * threat.accuracyMult
+        : (b.spec.accuracySpread * (0.45 + speedFactor * 0.92) +
+            b.ai.burstIndex * 0.006 +
             b.ai.suppression * suppSpreadMul +
             (suppressive ? 0.025 : 0)) *
-          kneelBonus
+          kneelBonus *
+          threat.accuracyMult *
+          rallyAccBonus
+    if (isCqbShotgun) spread = 0.068 * Math.min(1.25, threat.accuracyMult)
+    if (isSidearm) spread *= 1.1
     if (oneHanded) spread += 0.055
     else if (b.anatomy.severed.armL) spread += 0.032
     if (b.loc.downedBlend > 0.5 && b.loc.proneBlend < 0.35) spread += 0.012
-    if (spread > 0.001) {
-      shotDir.x += (Math.random() - 0.5) * spread
-      shotDir.y += (Math.random() - 0.5) * spread * 0.72 + b.ai.burstIndex * 0.004
-      shotDir.z += (Math.random() - 0.5) * spread
-      shotDir.normalize()
+
+    const pellets = isCqbShotgun ? 5 : 1
+    const baseDmg = isCqbShotgun ? 5.5 : isSidearm ? 13 : b.spec.shotDamage
+    const shotDmg = Math.max(2, Math.round(baseDmg * dmgScale))
+    const shotKind: Shot['kind'] = isCqbShotgun
+      ? 'pellet'
+      : isMarksmanAmr
+        ? 'marksman'
+        : isThermal
+          ? 'thermal'
+          : 'ballistic'
+    const shotLife = Math.max(2.0, 130 / Math.max(24, effShotSpeed))
+
+    for (let k = 0; k < pellets; k++) {
+      const shotDir = baseDir.clone()
+      if (spread > 0.001) {
+        shotDir.x += (Math.random() - 0.5) * spread
+        shotDir.y +=
+          (Math.random() - 0.5) * spread * (isCqbShotgun ? 0.85 : 0.72) +
+          (isCqbShotgun ? 0 : b.ai.burstIndex * 0.0035)
+        shotDir.z += (Math.random() - 0.5) * spread
+        shotDir.normalize()
+      }
+      const obj = this.fx.bolt(muzzle, true)
+      obj.scale.setScalar(isCqbShotgun ? 0.65 : isMarksmanAmr ? 1.35 : 1)
+      obj.lookAt(this._projTrail.copy(muzzle).add(shotDir))
+      this.shots.push({
+        obj,
+        vel: shotDir.multiplyScalar(effShotSpeed),
+        owner: b.body,
+        sourcePos: muzzle.clone(),
+        life: shotLife,
+        damage: shotDmg,
+        kind: shotKind,
+      })
     }
 
-    const obj = this.fx.bolt(muzzle, true)
-    obj.lookAt(this._projTrail.copy(muzzle).add(shotDir))
-    this.shots.push({
-      obj,
-      vel: shotDir.clone().multiplyScalar(b.spec.shotSpeed),
-      owner: b.body,
-      sourcePos: muzzle.clone(),
-      life: 3,
-      damage: b.spec.shotDamage,
-    })
-    // Eject brass shell from enemy rifle
-    const sideRight = new V(shotDir.z, 0, -shotDir.x).normalize()
-    this._casingPos.copy(muzzle).addScaledVector(shotDir, -0.35).addScaledVector(sideRight, -0.14)
+    // Eject brass shell / shotgun hull from enemy weapon
+    const sideRight = new V(baseDir.z, 0, -baseDir.x).normalize()
+    this._casingPos.copy(muzzle).addScaledVector(baseDir, -0.35).addScaledVector(sideRight, -0.14)
     this._casingVel
       .copy(sideRight)
       .multiplyScalar(-(1.8 + Math.random() * 0.8))
       .add(new V(0, 1.4 + Math.random() * 0.6, 0))
-    this.fx.spawnCasing(this._casingPos, this._casingVel, b.role === 'marksman' ? 'heavy' : 'rifle')
+    if (!isThermal) {
+      this.fx.spawnCasing(
+        this._casingPos,
+        this._casingVel,
+        isCqbShotgun ? 'shotgun' : isMarksmanAmr ? 'heavy' : isSidearm ? 'pistol' : 'rifle',
+      )
+    }
 
-    b.shootKick = 1
+    b.shootKick = isCqbShotgun ? 1.35 : 1
     b.ai.volleysFired++
     b.ai.burstIndex++
-    if (!oneHanded) b.ai.ammo = Math.max(0, b.ai.ammo - 1)
+    if (!oneHanded) b.ai.ammo = Math.max(0, b.ai.ammo - (isCqbShotgun ? 2 : 1))
     if (!oneHanded && b.anatomy.weaponHeld) {
       b.muzzleTimer = 0.055
       b.model.muzzleFlash.visible = true
     }
-    this.fx.soldierShot(b.role, muzzle)
-    this.fx.muzzleSmoke(muzzle, shotDir, b.role === 'marksman' || b.role === 'heavy')
+    const audioVar = isCqbShotgun ? 'shotgun' : isThermal ? 'thermal' : isSidearm ? 'sidearm' : 'standard'
+    this.fx.soldierShot(b.role, muzzle, audioVar)
+    this.fx.muzzleSmoke(muzzle, baseDir, isMarksmanAmr || b.role === 'heavy' || isCqbShotgun)
+  }
+
+  private spawnRocket(b: Bot, targetPos: Vec) {
+    const visual = this.fx.acquireRocket()
+    if (!visual) return
+    b.model.root.updateMatrixWorld(true)
+    const origin = new V()
+    if (b.model.rocketMuzzle) {
+      b.model.rocketMuzzle.getWorldPosition(origin)
+    } else {
+      origin.copy(b.body.translation())
+      origin.y += 0.56 - currentEyeDrop(b.loc, b.anatomy)
+    }
+
+    // Subtle velocity lead so moving players must dash, break LOS, shoot it down, or Saber-deflect!
+    const profile = AI_PROFILES[this.settings.aiLevel]
+    const aimAt = targetPos.clone()
+    aimAt.y = Math.max(0.35, targetPos.y - 0.16)
+    if (profile.smart) {
+      const dist = origin.distanceTo(aimAt)
+      const estT = Math.min(0.85, dist / 34) * profile.leadFactor * 0.42
+      aimAt.x += this.squad.estPlayerVel.x * estT
+      aimAt.z += this.squad.estPlayerVel.z * estT
+    }
+
+    const toT = aimAt.sub(origin)
+    const dist = toT.length()
+    const dir = dist > 1e-4 ? toT.divideScalar(dist) : this._botDir.clone()
+    // Ensure rocket spawns clear of cover corner right next to shoulder pod
+    const clearCheck = this.rayEnvironmentHit(origin, dir, 1.05)
+    if (clearCheck) {
+      origin.y += 0.25
+    }
+
+    visual.root.position.copy(origin)
+    visual.root.lookAt(this._projTrail.copy(origin).add(dir))
+    const speedScale = Math.max(0.65, Math.min(1.4, this.settings.enemyShotSpeed))
+    this.rockets.push({
+      visual,
+      pos: origin.clone(),
+      previous: origin.clone(),
+      dir: dir.clone(),
+      speed: 24 * speedScale,
+      maxSpeed: 44 * speedScale,
+      accel: 34 * speedScale,
+      life: 4.8,
+      owner: b.body,
+      sourcePos: origin.clone(),
+      smokeAccum: 0,
+      deflected: false,
+      damage: Math.round((b.role === 'grenadier' ? 82 : 74) * this.settings.enemyDamage),
+      blastRadius: 6.0,
+    })
+    b.shootKick = 1.25
+    this.squad.lastRocketTime = this.worldTime
+    this.fx.rocketLaunchVfx(origin, dir)
+    if (this.squad.canRadio(this.worldTime, 1.5)) this.fx.radioChirp('frag')
+  }
+
+  private detonateRocket(rk: Rocket, intercepted = false) {
+    const idx = this.rockets.indexOf(rk)
+    if (idx === -1) return
+    this.rockets.splice(idx, 1)
+    this.fx.releaseRocket(rk.visual)
+
+    const blastPos = rk.pos.clone()
+    this.fx.rocketExplode(blastPos)
+    this.emitMissionNoise(blastPos, 46, true)
+
+    const playerDist = blastPos.distanceTo(this.eye)
+    if (playerDist < 22) {
+      const closeness = 1 - playerDist / 22
+      this.blastFlash = Math.max(this.blastFlash, closeness * 1.0)
+      this.lensDust = Math.min(1, Math.max(this.lensDust, closeness * 0.68))
+      this.triggerJuice(intercepted ? 0.04 : 0.024, Math.max(0.35, closeness * 1.0))
+    }
+    if (playerDist < rk.blastRadius && !this.settings.god) {
+      const falloff = 1 - playerDist / rk.blastRadius
+      const interceptMercy = intercepted && playerDist < 2.2 ? 0.42 : 1
+      const raw = Math.round((rk.damage * 0.28 + falloff * rk.damage * 0.72) * interceptMercy)
+      this.hurtPlayer(raw, rk.sourcePos ?? blastPos, true, { rocket: true })
+    }
+
+    // Rockets demolish concrete barriers, shatter glass, pop fixtures, and reshape tactical cover!
+    const dBlastHits = this.destructibles.applyBlast(blastPos, rk.blastRadius + 0.8, 'grenade')
+    let barrierChanged = false
+    for (const dh of dBlastHits) {
+      if (dh.kind === 'barrier' && dh.stageChanged) {
+        barrierChanged = true
+        this.fx.barrierCrumbleVfx(
+          dh.worldCenter,
+          dh.worldCenter.clone().sub(blastPos).normalize(),
+          dh.stage,
+          false,
+        )
+      } else if (dh.kind === 'glass' && dh.stageChanged) {
+        this.fx.glassShatterVfx(
+          dh.worldCenter,
+          dh.worldCenter.clone().sub(blastPos).normalize(),
+          !!dh.isGlassShatter,
+        )
+      } else if (dh.kind === 'fixture' && dh.isFixturePop) {
+        this.fx.fixturePopVfx(dh.worldCenter)
+      }
+    }
+    if (barrierChanged) this.syncNavBarriers()
+
+    // Chain-detonate barrels & hurl crates / corpses!
+    for (const p of this.props) {
+      if (p.destroyed) continue
+      const pPos = vec(p.body.translation())
+      const d = pPos.clone().sub(blastPos)
+      const dist = d.length()
+      if (dist > 7.8 || dist < 1e-4) continue
+      const falloff = 1 - dist / 7.8
+      const dirToProp = d.clone().divideScalar(dist)
+      if (dist < 5.2) {
+        const hitPt = pPos.clone().addScaledVector(dirToProp, -(p.isBarrel ? 0.37 : 0.6))
+        this.applyEnvironmentImpact(
+          hitPt,
+          dirToProp.clone().negate(),
+          dirToProp,
+          p.body.collider(0),
+          'grenade',
+          { power: Math.max(0.55, falloff * 1.4), playAudio: false, reducedParticles: true },
+        )
+        if (p.destroyed) continue
+      }
+      d.divideScalar(dist)
+      d.y += 0.52
+      p.body.applyImpulse(d.normalize().multiplyScalar(19 * falloff * p.body.mass()), true)
+    }
+    for (const c of this.corpses) {
+      c.ragdoll?.applyBlastImpulse(blastPos, 8.2, 18)
+    }
+    const friendlyHostile = intercepted || rk.deflected
+    for (const b of this.bots) {
+      if (b.ai.extracted) continue
+      if (!b.anatomy.alive) {
+        b.ragdoll?.applyBlastImpulse(blastPos, 8.2, 18)
+        continue
+      }
+      const bPos = vec(b.body.translation())
+      const d = bPos.clone().sub(blastPos)
+      const dist = d.length()
+      if (dist > (friendlyHostile ? 6.4 : 5.2)) continue
+      const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
+      if (friendlyHostile || b.body !== rk.owner) {
+        this.syncBotPose(b, bPos, true)
+        const epicenter = dist < (friendlyHostile ? 3.2 : 2.1)
+        const lethal = dist < (friendlyHostile ? 4.6 : 2.8)
+        const innerBlast = dist < (friendlyHostile ? 5.2 : 3.4)
+        const intactLimbs: LimbZone[] = (['armR', 'armL', 'legR', 'legL'] as LimbZone[]).filter(
+          (z) => !b.anatomy.severed[z],
+        )
+        const zone: HitZone = lethal
+          ? 'vitals'
+          : intactLimbs.length
+            ? intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
+            : 'torso'
+        this.applyAnatomicalHit(b, zone, bPos, unit, unit.clone().negate(), new V(0, 0.2, 0.14), {
+          limbDamage: epicenter ? 185 : innerBlast ? 125 : 48,
+          limbDismember: epicenter ? 'instant' : innerBlast ? 'instant' : 'sustained',
+          headTrauma: epicenter ? 'pop' : 'intact',
+          chestRupture: epicenter,
+          armorPen: epicenter ? 2.4 : lethal ? 1.7 : 1.0,
+          helmetDamage: epicenter ? 160 : lethal ? 95 : 36,
+          torsoDamage: epicenter ? 120 : lethal ? 75 : 35,
+          stagger: 0.9,
+          impulse: (1 - dist / 6.8) * 15,
+          gorePower: epicenter ? 2.0 : lethal ? 1.45 : 1.0,
+          gibScale: epicenter ? 1.35 : innerBlast ? 0.7 : 0.3,
+          exitSplatter: epicenter,
+          impactStyle: 'blast',
+          blastOrigin: blastPos,
+          weaponKind: 'grenade',
+        })
+      }
+    }
+    if (this.isMissionMode && !this.mission.hvtEliminated && !this.mission.failed) {
+      const hvt = this.getHvtBot()
+      if (hvt && vec(hvt.body.translation()).distanceTo(blastPos) < 12.0) {
+        const views = this.buildMissionBotViews()
+        if (this.mission.triggerVipBreakout('grenade', views, this.sector, blastPos)) {
+          this.deployBreakoutSmoke()
+          this.fx.audio.uiCue('vipBreakout')
+          this.fx.radioChirp('flank')
+          const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+          this.say(`ROCKET BLAST NEAR SUITE  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+        }
+      }
+    }
+  }
+
+  private updateRockets(worldDt: number) {
+    if (!this.rockets.length || worldDt <= 0) return
+    for (let i = this.rockets.length - 1; i >= 0; i--) {
+      const rk = this.rockets[i]
+      rk.previous.copy(rk.pos)
+      rk.life -= worldDt
+      if (rk.life <= 0) {
+        this.detonateRocket(rk, false)
+        continue
+      }
+
+      rk.speed = Math.min(rk.maxSpeed, rk.speed + rk.accel * worldDt)
+      const stepLen = rk.speed * worldDt
+      const hit = this.rayNormal(rk.pos, rk.dir, stepLen + 0.14, rk.owner)
+      if (hit) {
+        if (!rk.deflected && hit.collider === this.capsule) {
+          const block = this.guarding && rk.dir.dot(this.forward) < -0.15
+          if (block && this.weaponId === 'saber') {
+            // Jedi Solaris Lightsaber Guard: REDIRECT the rocket straight back along your crosshair!
+            const reflectDir = this.aimDirection()
+            rk.pos.addScaledVector(rk.dir, Math.max(0, hit.timeOfImpact - 0.12))
+            rk.owner = undefined
+            rk.deflected = true
+            rk.dir.copy(reflectDir)
+            rk.speed = Math.max(54, rk.speed * 1.45)
+            rk.maxSpeed = 66
+            rk.life = 4.5
+            rk.visual.root.position.copy(rk.pos)
+            rk.visual.root.lookAt(this._projTrail.copy(rk.pos).add(reflectDir))
+            this.fx.saberDeflect(rk.pos, reflectDir, true, true)
+            this.saberDeflections++
+            this.saberPerfectDeflects++
+            this.rocketsDeflected++
+            this.saberParryKick = 1.2
+            this.saberParrySide = -this.saberParrySide
+            this.saberFlare = 1.0
+            this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 24)
+            this.triggerJuice(0.036, 0.54)
+            this.say('JEDI ROCKET DEFLECT!', 1.0)
+            if (AI_PROFILES[this.settings.aiLevel].guardAdapt) {
+              const rad = this.squad.recordPlayerDeflect(this.worldTime)
+              if (rad) this.fx.radioChirp(rad)
+            }
+            continue
+          }
+          if (block && this.weaponId === 'katana') {
+            // Phantom Katana guard deflects the rocket back downrange!
+            const reflectDir = this.aimDirection()
+            rk.pos.addScaledVector(rk.dir, Math.max(0, hit.timeOfImpact - 0.12))
+            rk.owner = undefined
+            rk.deflected = true
+            rk.dir.copy(reflectDir)
+            rk.speed = Math.max(44, rk.speed * 1.2)
+            rk.maxSpeed = 54
+            rk.life = 4.0
+            rk.visual.root.position.copy(rk.pos)
+            rk.visual.root.lookAt(this._projTrail.copy(rk.pos).add(reflectDir))
+            this.fx.audio.bladeDeflect(rk.pos, true)
+            this.rocketsDeflected++
+            this.triggerJuice(0.028, 0.42)
+            this.say('ROCKET DEFLECTED!', 0.85)
+            if (AI_PROFILES[this.settings.aiLevel].guardAdapt) {
+              const rad = this.squad.recordPlayerDeflect(this.worldTime)
+              if (rad) this.fx.radioChirp(rad)
+            }
+            continue
+          }
+        }
+        rk.pos.addScaledVector(rk.dir, Math.max(0, hit.timeOfImpact - 0.06))
+        this.detonateRocket(rk, rk.deflected)
+        continue
+      }
+
+      rk.pos.addScaledVector(rk.dir, stepLen)
+      rk.visual.root.position.copy(rk.pos)
+      rk.visual.root.lookAt(this._projTrail.copy(rk.pos).add(rk.dir))
+
+      // Flickering exhaust flame & continuous smoke trail!
+      const flick = 0.85 + Math.sin(this.worldTime * 48 + i * 2.1) * 0.25
+      rk.visual.plume.scale.set(flick, flick, 0.85 + flick * 0.45)
+      rk.visual.halo.scale.setScalar(1.1 + flick * 0.45)
+      this.fx.line(
+        rk.previous,
+        rk.pos,
+        rk.deflected ? 0x56f4ff : 0xff8a2b,
+        rk.deflected ? 0.044 : 0.036,
+        0.18,
+      )
+      rk.smokeAccum += worldDt
+      if (rk.smokeAccum >= 0.024) {
+        rk.smokeAccum = 0
+        this.fx.smoke(
+          rk.pos.clone().addScaledVector(rk.dir, -0.32),
+          rk.dir
+            .clone()
+            .multiplyScalar(-2.4)
+            .add(new V((Math.random() - 0.5) * 0.7, 0.45 + Math.random() * 0.4, (Math.random() - 0.5) * 0.7)),
+          {
+            color: rk.deflected ? 0xaef6ff : 0xcbc2b6,
+            size: 0.26 + Math.random() * 0.14,
+            grow: 1.15,
+            life: 0.65 + Math.random() * 0.3,
+            opacity: 0.48,
+            drag: 2.2,
+            rise: 0.45,
+          },
+        )
+      }
+    }
   }
 
   private spawnGrenade(b: Bot, targetPos: Vec) {
@@ -5524,9 +6035,9 @@ export class Sandbox {
       this.blastFlash = Math.max(this.blastFlash, closeness * 0.92)
       this.triggerJuice(intercepted ? 0.036 : 0, Math.max(0.25, closeness * 0.95))
     }
-    if (playerDist < 5.2 && !this.settings.god) {
-      const falloff = 1 - playerDist / 5.2
-      this.hurtPlayer(Math.round(14 + falloff * 32), blastPos, true)
+    if (playerDist < 5.5 && !this.settings.god) {
+      const falloff = 1 - playerDist / 5.5
+      this.hurtPlayer(Math.round((20 + falloff * 48) * this.settings.enemyDamage), blastPos, true)
     }
 
     // Blast destructible concrete barriers, observation glass & light fixtures!
@@ -5975,6 +6486,11 @@ export class Sandbox {
       navCount = this.pushNavHazard(this._navHazards, navCount, gr.pos.x, gr.pos.z, 5.4)
       covCount = this.pushNavHazard(this._coverHazards, covCount, gr.pos.x, gr.pos.z, 5.4)
     }
+    for (let i = 0; i < this.rockets.length; i++) {
+      const rk = this.rockets[i]
+      navCount = this.pushNavHazard(this._navHazards, navCount, rk.pos.x, rk.pos.z, 5.8)
+      covCount = this.pushNavHazard(this._coverHazards, covCount, rk.pos.x, rk.pos.z, 5.8)
+    }
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i]
       if (!p.isBarrel || p.destroyed) continue
@@ -6052,7 +6568,7 @@ export class Sandbox {
   private isPlayerWatchingPoint(pt: Vec): boolean {
     this._peekCheckDir.set(pt.x - this.eye.x, pt.y + 0.45 - this.eye.y, pt.z - this.eye.z)
     const dist = this._peekCheckDir.length()
-    if (dist < 1.5 || dist > 26) return false
+    if (dist < 1.5 || dist > 88) return false
     this._peekCheckDir.divideScalar(dist)
     if (this._peekCheckDir.dot(this.forward) < 0.965) return false
     return !this.rayEnvironmentHit(this.eye, this._peekCheckDir, dist - 0.35)
@@ -6084,13 +6600,14 @@ export class Sandbox {
       const combatActive =
         b.anatomy.alive && !b.ai.extracted && (!this.isMissionMode || b.ai.alertState === 'alert')
       let hasLos = b.ai.hadLos
+      const maxCombatLos = THREAT_PROFILES[this.settings.threatTier].combatLosRange
       if (computeLos && combatActive) {
         this._botMuzzle.set(bp.x, bp.y + 0.42 - currentEyeDrop(b.loc, b.anatomy), bp.z)
         this._botAim.copy(this.eye)
         this._botAim.y -= 0.22
         this._losDir.copy(this._botAim).sub(this._botMuzzle)
         const d = this._losDir.length()
-        if (d > 35) {
+        if (d > maxCombatLos) {
           hasLos = false
         } else if (d > 1e-4) {
           this._losDir.divideScalar(d)
@@ -6859,7 +7376,8 @@ export class Sandbox {
     }
 
     const profile = AI_PROFILES[this.settings.aiLevel]
-    const staggerRecovery = ai.ralliedByMedic > 0.1 ? 1.4 : 1
+    const threat = THREAT_PROFILES[this.settings.threatTier]
+    const staggerRecovery = ai.ralliedByMedic > 0.1 ? 1.45 : 1
     a.stagger = Math.max(0, a.stagger - dt * staggerRecovery)
     a.clotFlash = Math.max(0, a.clotFlash - dt)
     a.electrified = Math.max(0, a.electrified - dt)
@@ -6872,6 +7390,10 @@ export class Sandbox {
     ai.barrelShotTimer = Math.max(0, ai.barrelShotTimer - dt)
     ai.peelBackTimer = Math.max(0, ai.peelBackTimer - dt)
     ai.pressTimer = Math.max(0, ai.pressTimer - dt)
+    ai.dashTimer = Math.max(0, ai.dashTimer - dt)
+    ai.dashCooldown = Math.max(0, ai.dashCooldown - dt)
+    ai.smokeCooldown = Math.max(0, ai.smokeCooldown - dt)
+    ai.sniperContactTimer = Math.max(0, ai.sniperContactTimer - dt)
     ai.vipRelocateTimer = Math.max(0, ai.vipRelocateTimer - dt)
     ai.vipDashTimer = Math.max(0, ai.vipDashTimer - dt)
     ai.vipDashCooldown = Math.max(0, ai.vipDashCooldown - dt)
@@ -6979,7 +7501,7 @@ export class Sandbox {
         } else {
           this._losDir.copy(playerCenter).sub(muzzle)
           const d = this._losDir.length()
-          if (d > 35) {
+          if (d > threat.combatLosRange) {
             visible = false
           } else if (d > 1e-4) {
             this._losDir.divideScalar(d)
@@ -7028,6 +7550,39 @@ export class Sandbox {
             this.spawnGrenade(b, ai.grenadeTarget)
             ai.grenadeFollow = GRENADE_FOLLOW_SEC
             b.fire = Math.max(b.fire, 0.72)
+          }
+        }
+
+        // --- ROCKET LAUNCH TELEGRAPH WIND-UP COMPLETION ---
+        if (ai.rocketWindup > 0) {
+          const prevProg = 1 - ai.rocketWindup / Math.max(0.1, ai.rocketWindupDuration)
+          ai.rocketWindup -= dt
+          const prog = Math.min(1, 1 - ai.rocketWindup / Math.max(0.1, ai.rocketWindupDuration))
+          ai.callTag = 'ROCKET!'
+          if (visible) ai.rocketTarget.lerp(playerCenter, Math.min(1, dt * 6.5))
+          this._lookTarget.copy(ai.rocketTarget)
+          b.model.root.updateMatrixWorld(true)
+          const rStart = this._laserStart
+          if (b.model.rocketMuzzle) b.model.rocketMuzzle.getWorldPosition(rStart)
+          else rStart.copy(muzzle)
+          const rDir = this._losDir.copy(ai.rocketTarget).sub(rStart)
+          const rLen = rDir.length()
+          if (rLen > 1e-4) {
+            rDir.divideScalar(rLen)
+            const envBlock = this.rayEnvironmentHit(rStart, rDir, rLen)
+            this._laserEnd.copy(rStart).addScaledVector(rDir, envBlock ? envBlock.timeOfImpact : rLen)
+          } else {
+            this._laserEnd.copy(ai.rocketTarget)
+          }
+          this.fx.showLaser(rStart, this._laserEnd, prog)
+          if ((prevProg < 0.18 && prog >= 0.18) || (prevProg < 0.66 && prog >= 0.66)) {
+            this.fx.rocketLock(prog, rStart)
+          }
+          if (ai.rocketWindup <= 0) {
+            ai.rocketWindup = 0
+            if (visible) ai.rocketTarget.copy(playerCenter)
+            this.spawnRocket(b, ai.rocketTarget)
+            b.fire = Math.max(b.fire, 0.85)
           }
         }
 
@@ -7191,9 +7746,9 @@ export class Sandbox {
             ai.laserTime = 0
             ai.state = 'engage'
           } else {
-            // Marksman drops to a braced tactical knee while locking on (or props prone on elbows when downed!)
+            // Marksman drops to a braced tactical knee in the open, or braces cleanly OVER a low barrier / balcony parapet!
             if (!downed && !limping && (ai.coverId < 0 || ai.coverLow)) {
-              wantCrouch = ai.coverId >= 0 && ai.coverLow ? 0.12 : 0.9
+              wantCrouch = (ai.coverId >= 0 && ai.coverLow) || ai.squadOrder === 'highOverwatch' ? 0.1 : 0.9
             } else if (!downed && ai.coverId >= 0 && !ai.coverLow) {
               wantPeekLean = ai.peekLean
             }
@@ -7447,29 +8002,163 @@ export class Sandbox {
             }
           } else {
             // --- UPRIGHT / LIMPING TACTICAL MOVEMENT ---
-            // Grenadier readable wind-up frag grenade throw (flushes cover, rooftops, stairwells, or blade guard!)
-            if (b.role === 'grenadier' && !oneHanded && !a.severed.armL && ai.grenadeWindup <= 0) {
+            const airstrikePanic =
+              this.airstrike.active &&
+              this.airstrike.willCraterBase &&
+              !!this.sector.airstrikeZone &&
+              Math.hypot(
+                pos.x - this.sector.airstrikeZone.center.x,
+                pos.z - this.sector.airstrikeZone.center.z,
+              ) <=
+                this.sector.airstrikeZone.radius + 8
+
+            // Grenadier (and Rifleman micro-frag combo) readable wind-up frag grenade throw
+            if (
+              !airstrikePanic &&
+              (b.role === 'grenadier' || (b.role === 'rifleman' && this.settings.enemyCombos)) &&
+              !oneHanded &&
+              !a.severed.armL &&
+              ai.grenadeWindup <= 0 &&
+              ai.rocketWindup <= 0
+            ) {
               const escortDenial = ai.squadOrder === 'escort'
               const flushBoost = escortDenial ? 1.65 : profile.smart && this.squad.flushRequested ? 1.45 : 1
-              ai.grenadeCooldown -= dt * flushBoost
+              ai.grenadeCooldown -= dt * flushBoost * Math.max(0.6, this.settings.enemyFireRate)
               const targetForFrag = visible ? playerCenter : ai.lkp
               const fragDist = pos.distanceTo(targetForFrag)
               const minFragRange = escortDenial ? 3.8 : 4.6
-              const maxFragRange = escortDenial || (profile.smart && this.squad.playerElevated) ? 21 : 18.5
+              const maxFragRange = escortDenial || (profile.smart && this.squad.playerElevated) ? 22 : 19.5
+              const riflemanFlushReady =
+                b.role !== 'rifleman' ||
+                ((this.squad.flushRequested || this.squad.guardThreat > 0.35) &&
+                  this.worldTime - this.squad.lastGrenadeTime > 4.2)
               if (
                 ai.grenadeCooldown <= 0 &&
+                riflemanFlushReady &&
                 fragDist > minFragRange &&
                 fragDist < maxFragRange &&
                 this.grenades.length < 3 &&
                 (visible || ai.lkpAge < 4.5)
               ) {
                 ai.grenadeCooldown =
-                  (escortDenial ? 4.0 : this.settings.aiLevel === 'apex' ? 4.4 : 5.4) + Math.random() * 2.0
+                  (b.role === 'rifleman'
+                    ? 9.0
+                    : escortDenial
+                      ? 3.8
+                      : this.settings.aiLevel === 'apex'
+                        ? 4.2
+                        : 5.0) +
+                  Math.random() * 2.0
                 ai.grenadeWindup = GRENADE_WINDUP_SEC
                 ai.grenadeTarget.copy(targetForFrag)
                 b.burstLeft = 0
                 this.fx.grenadeThrow(distance, pos)
                 if (this.squad.canRadio(this.worldTime, 1.5)) this.fx.radioChirp('frag')
+              }
+            }
+
+            // Heavy Breacher shoulder rocket pod & Assault Grenadier long-range HE rocket attacks!
+            const canUseRockets =
+              this.settings.enemyRockets &&
+              !airstrikePanic &&
+              !oneHanded &&
+              ai.grenadeWindup <= 0 &&
+              ai.rocketWindup <= 0 &&
+              (b.role === 'grenadier' ||
+                (b.role === 'heavy' &&
+                  (threat.heavyRockets ||
+                    this.settings.threatTier === 'garrison' ||
+                    this.settings.squad === 'heavy')))
+            if (canUseRockets) {
+              const targetForRocket = visible ? playerCenter : ai.lkp
+              const rkDist = pos.distanceTo(targetForRocket)
+              const longRangeUrgency =
+                rkDist > 22 || this.squad.playerElevated || this.squad.guardThreat > 0.35
+              const rkRate = Math.max(0.55, this.settings.enemyFireRate) * (longRangeUrgency ? 1.35 : 1.0)
+              ai.rocketCooldown -= dt * rkRate
+              const minRkRange = b.role === 'heavy' ? 10.5 : 14.5
+              const maxRkRange = b.role === 'grenadier' ? 96 : 90
+              const squadGap = threat.id === 'citadel' ? 1.8 : 2.8
+              const hasClearLaunch = visible || (ai.lkpAge < 3.5 && this.hasEnvLos(muzzle, targetForRocket))
+              if (
+                ai.rocketCooldown <= 0 &&
+                rkDist >= minRkRange &&
+                rkDist <= maxRkRange &&
+                this.rockets.length < 3 &&
+                this.worldTime - this.squad.lastRocketTime >= squadGap &&
+                hasClearLaunch
+              ) {
+                const baseCd = b.role === 'grenadier' ? 6.4 : 7.4
+                ai.rocketCooldown = (baseCd + Math.random() * 2.2) * threat.rocketCooldownMult
+                ai.rocketWindupDuration = ROCKET_WINDUP_SEC
+                ai.rocketWindup = ROCKET_WINDUP_SEC
+                ai.rocketTarget.copy(targetForRocket)
+                b.burstLeft = 0
+                this.fx.rocketLock(0, pos)
+              }
+            }
+
+            // Recon & Field Medic tactical smoke screens (cover Overlook pushes against distant snipers & screen hurt allies!)
+            if (
+              !airstrikePanic &&
+              this.settings.enemyCombos &&
+              (b.role === 'recon' || b.role === 'medic') &&
+              ai.smokeCooldown <= 0 &&
+              this.worldTime - this.lastSmokeTime >= 6.8
+            ) {
+              const sniperScreen = (this.squad.longRangeThreat || ai.sniperContactTimer > 0) && distance > 22
+              const triageScreen =
+                b.role === 'medic' &&
+                visible &&
+                this.bots.some(
+                  (o) =>
+                    o !== b &&
+                    o.anatomy.alive &&
+                    !o.ai.extracted &&
+                    (o.anatomy.clotCount > 0 || o.ai.suppression > 0.55) &&
+                    o.body.translation().y < pos.y + 1.5,
+                )
+              if (sniperScreen || triageScreen) {
+                const smokePt = pos.clone().addScaledVector(dir, Math.min(8.5, distance * 0.35))
+                smokePt.y = this.nav.elevationAt(smokePt.x, smokePt.z)
+                if (this.deployTacticalSmoke(smokePt, 7.5)) {
+                  ai.smokeCooldown = 12.0 + Math.random() * 3.0
+                  ai.callTag = 'SMOKE!'
+                }
+              }
+            }
+
+            // Super Soldier lateral exo-boost combat dash (Recon, Rifleman, Director evade hard-scopes & flanking bursts!)
+            if (
+              !airstrikePanic &&
+              !limping &&
+              this.settings.enemyCombos &&
+              threat.dashEnabled &&
+              (b.role === 'recon' || b.role === 'rifleman' || b.role === 'director') &&
+              ai.dashTimer <= 0 &&
+              ai.dashCooldown <= 0 &&
+              ai.grenadeWindup <= 0 &&
+              ai.rocketWindup <= 0 &&
+              visible &&
+              distance > 5.0 &&
+              distance < 78 &&
+              (this.isPlayerWatchingPoint(pos) ||
+                ai.flinchDuck > 0.45 ||
+                this.worldTime - ai.lastHurtTime < 0.35)
+            ) {
+              const sideSign = ai.flankDir || (Math.random() < 0.5 ? 1 : -1)
+              const dashX = this._botStrafe.x * sideSign + dir.x * (distance > 26 ? 0.48 : 0.12)
+              const dashZ = this._botStrafe.z * sideSign + dir.z * (distance > 26 ? 0.48 : 0.12)
+              const dLen = Math.hypot(dashX, dashZ) || 1
+              const checkX = pos.x + (dashX / dLen) * 2.2
+              const checkZ = pos.z + (dashZ / dLen) * 2.2
+              if (this.nav.isWalkable(checkX, checkZ)) {
+                ai.dashDirX = dashX / dLen
+                ai.dashDirZ = dashZ / dLen
+                ai.dashTimer = 0.34
+                ai.dashCooldown = (b.role === 'recon' ? 4.2 : 5.6) + Math.random() * 1.8
+                ai.flankDir = -sideSign
+                this.fx.audio.enemyDash(pos)
               }
             }
 
@@ -7666,7 +8355,8 @@ export class Sandbox {
                 )
                 move.copy(this._sepForce)
                 if (!limping && b.role !== 'heavy' && (visible || distance > 7)) {
-                  wantCrouch = 0.76
+                  // On elevated Command Deck balconies/landings (y > 3.5), stay tall over the 1.12m parapet unless suppressed!
+                  wantCrouch = pos.y > 3.5 ? (ai.suppression > 0.45 ? 0.9 : 0.1) : 0.76
                 }
               }
             } else if (hvtActive && ai.squadOrder === 'highOverwatch') {
@@ -7708,7 +8398,8 @@ export class Sandbox {
                       move,
                     )
                   } else if (!limping) {
-                    wantCrouch = ai.suppression > 0.45 ? 0.94 : 0.82
+                    // Duck behind the 1.12m balcony parapet when suppressed; stand braced over it to counter-snipe!
+                    wantCrouch = ai.suppression > 0.45 ? 0.94 : 0.1
                   }
                 }
               }
@@ -8147,15 +8838,20 @@ export class Sandbox {
                   ai.stateTimer = 1.5
                 }
               } else if (distance > idealFar) {
+                const longRangePush =
+                  distance > 26 &&
+                  (b.role === 'rifleman' || b.role === 'grenadier' || this.squad.longRangeThreat)
+                sprinting = longRangePush && !limping && (!visible || b.fire > 0.25) && b.burstLeft === 0
                 this.steerAlongNav(
                   b,
                   botIndex,
                   pos,
                   this.eye,
-                  2.0 * legSpeedMult,
+                  (sprinting ? 3.65 : longRangePush ? 2.65 : 2.15) * legSpeedMult,
                   profile.smart && ai.squadOrder === 'flank' ? this.eye : undefined,
                   move,
                 )
+                if (longRangePush && !ai.callTag) ai.callTag = 'ASSAULT'
               } else if (distance < idealNear) {
                 // Controlled tactical backpedal to maintain spacing
                 move.copy(dir).multiplyScalar(-1.45 * legSpeedMult)
@@ -8186,7 +8882,26 @@ export class Sandbox {
             }
           }
 
+          if (ai.rocketWindup > 0 && !downed && !limping) {
+            // Stand tall & braced over low cover/parapets while aiming shoulder rocket pod!
+            wantCrouch = Math.min(wantCrouch, 0.08)
+          }
+          if (ai.dashTimer > 0 && !downed && !limping) {
+            move.set(ai.dashDirX * 5.8 * b.spec.speedMul, 0, ai.dashDirZ * 5.8 * b.spec.speedMul)
+            sprinting = false
+            ai.callTag = 'DASH!'
+          }
           if (ai.barrelShotTimer > 0) ai.callTag = 'BARREL!'
+          const airstrikeHold =
+            this.airstrike.active &&
+            this.airstrike.willCraterBase &&
+            !!this.sector.airstrikeZone &&
+            Math.hypot(
+              pos.x - this.sector.airstrikeZone.center.x,
+              pos.z - this.sector.airstrikeZone.center.z,
+            ) <=
+              this.sector.airstrikeZone.radius + 8
+          if (airstrikeHold) ai.callTag = 'INCOMING!'
 
           // --- WEAPON FIRING DISCIPLINE ---
           // Reactive Blade Guard discipline: once the squad has SEEN the player deflect rounds,
@@ -8200,20 +8915,28 @@ export class Sandbox {
             dir.dot(this.forward) < -0.25
           const suppressFire = ai.state === 'suppress' && !visible && ai.lkpAge < 2.4 && !oneHanded
           const downedFiringReady = !downed || (b.loc.downedBlend >= 0.72 && b.loc.crawlMoveBlend < 0.55)
+          const marksmanSidearm =
+            this.settings.enemyCombos && b.role === 'marksman' && !oneHanded && visible && distance < 8.5
           const canShoot =
+            !airstrikeHold &&
             (visible || suppressFire) &&
             ai.state !== 'inCover' &&
             ai.grenadeWindup <= 0 &&
+            ai.rocketWindup <= 0 &&
             !sprinting &&
             !frontalGuardBlocked &&
             downedFiringReady &&
             (oneHanded || ai.ammo > 0) &&
             (suppressFire || ai.acqTimer <= 0)
 
-          const fireRateBoost = ai.squadOrder === 'coverAlly' || ai.pressTimer > 0 ? 1.28 : 1
+          const medicCadenceBoost = ai.ralliedByMedic > 0.1 && this.settings.enemyCombos ? 1.18 : 1
+          const fireRateBoost =
+            (ai.squadOrder === 'coverAlly' || ai.pressTimer > 0 ? 1.28 : 1) *
+            medicCadenceBoost *
+            Math.max(0.4, this.settings.enemyFireRate)
           b.fire -= dt * fireRateBoost
           if (frontalGuardBlocked && b.fire <= 0) {
-            // Brief bait hold so Grenadier / flankers punish blade guard
+            // Brief bait hold so Grenadier / Heavy rockets / flankers punish blade guard
             b.fire = 0.38
             if (!ai.callTag) ai.callTag = 'HOLD'
           }
@@ -8224,24 +8947,53 @@ export class Sandbox {
             if (b.role !== 'recon' || downed) move.multiplyScalar(downed ? 0.08 : 0.55)
             b.burstTimer -= dt
             if (b.burstTimer <= 0) {
-              this.fireSoldierShot(b, suppressFire ? ai.lkp : playerCenter, oneHanded, suppressFire)
+              this.fireSoldierShot(
+                b,
+                suppressFire ? ai.lkp : playerCenter,
+                oneHanded,
+                suppressFire,
+                marksmanSidearm ? 'sidearm' : 'standard',
+              )
               b.burstLeft--
-              b.burstTimer = b.role === 'recon' ? 0.1 : b.role === 'heavy' ? 0.16 : 0.13
+              b.burstTimer = b.role === 'recon' ? 0.085 : b.role === 'heavy' ? 0.125 : 0.105
             }
           } else if (b.fire <= 0 && canShoot) {
-            if (b.role === 'marksman' && !oneHanded && visible) {
+            if (b.role === 'marksman' && !oneHanded && visible && !marksmanSidearm) {
               ai.state = 'telegraph'
-              ai.laserTime = ai.laserDuration
+              ai.laserTime = ai.laserDuration * (threat.id === 'citadel' ? 0.82 : 1)
               ai.laserTarget.copy(playerCenter)
               this.fx.laserWarning(0, pos)
             } else {
               const [minCd, randCd] = b.spec.fireCooldown
               b.fire = ((oneHanded ? minCd + 0.4 : minCd) + Math.random() * randCd) * profile.fireCadenceMult
               ai.burstIndex = 0
-              this.fireSoldierShot(b, suppressFire ? ai.lkp : playerCenter, oneHanded, suppressFire)
-              if (!oneHanded && b.spec.burst > 1 && ai.ammo > 0) {
-                b.burstLeft = Math.min(b.spec.burst - 1, ai.ammo)
-                b.burstTimer = b.role === 'recon' ? 0.1 : b.role === 'heavy' ? 0.16 : 0.13
+              const useShotgunBurst =
+                this.settings.enemyCombos &&
+                b.role === 'recon' &&
+                !oneHanded &&
+                !suppressFire &&
+                distance < 11.5
+              this.fireSoldierShot(
+                b,
+                suppressFire ? ai.lkp : playerCenter,
+                oneHanded,
+                suppressFire,
+                marksmanSidearm ? 'sidearm' : 'standard',
+              )
+              const baseBurst = marksmanSidearm
+                ? 3
+                : useShotgunBurst
+                  ? 2
+                  : Math.max(1, b.spec.burst + threat.burstBonus)
+              if (!oneHanded && baseBurst > 1 && ai.ammo > 0) {
+                b.burstLeft = Math.min(baseBurst - 1, ai.ammo)
+                b.burstTimer = useShotgunBurst
+                  ? 0.28
+                  : b.role === 'recon'
+                    ? 0.085
+                    : b.role === 'heavy'
+                      ? 0.125
+                      : 0.105
               }
             }
           }
@@ -8251,6 +9003,7 @@ export class Sandbox {
       b.burstLeft = 0
       ai.laserTime = 0
       ai.grenadeWindup = 0
+      ai.rocketWindup = 0
     }
 
     // Update biomechanical locomotion (velocity inertia, decoupled lower/upper yaw, grounded 2-bone leg IK, floor combat & crawl)
@@ -8356,18 +9109,28 @@ export class Sandbox {
     this.hitIndicators.push({ pos: sourcePos.clone(), ttl: max, max, heavy })
   }
 
-  private hurtPlayer(rawDmg: number, sourcePos?: Vec, heavy = false) {
+  private hurtPlayer(
+    rawDmg: number,
+    sourcePos?: Vec,
+    heavy = false,
+    opts?: { thermal?: boolean; rocket?: boolean },
+  ) {
     if (this.settings.god) return
+    const threat = THREAT_PROFILES[this.settings.threatTier]
     const dmg = Math.max(1, Math.round(rawDmg * this.archetype.damageTakenMult))
-    const taken = Math.min(dmg, this.armor)
-    this.armor -= taken
-    this.health = Math.max(0, this.health - (dmg - taken))
-    this.damage = heavy ? 0.48 : 0.36
-    this.regen = 3.5
-    this.clotTimer = 2.4
-    this.triggerJuice(0, heavy ? 0.62 : 0.26)
-    this.recordHitIndicator(sourcePos, heavy)
-    this.fx.audio.playerHurt(taken > 0, heavy, sourcePos)
+    // Thermal plasma rounds melt player ballistic armor 45% faster!
+    const armorMult = opts?.thermal ? 1.45 : 1
+    const armorDmg = Math.min(this.armor, Math.round(dmg * armorMult))
+    const absorbedEffective = Math.min(dmg, Math.floor(armorDmg / armorMult))
+    this.armor = Math.max(0, this.armor - armorDmg)
+    this.health = Math.max(0, this.health - (dmg - absorbedEffective))
+    this.damage = opts?.rocket ? 0.62 : heavy ? 0.48 : 0.36
+    const delayScale = threat.clotDelayMult
+    this.regen = Math.max(this.regen, (heavy || opts?.rocket || opts?.thermal ? 5.0 : 4.2) * delayScale)
+    this.clotTimer = Math.max(this.clotTimer, (heavy || opts?.rocket ? 4.3 : 3.5) * delayScale)
+    this.triggerJuice(0, opts?.rocket ? 0.78 : heavy ? 0.58 : 0.24)
+    this.recordHitIndicator(sourcePos, heavy || !!opts?.rocket)
+    this.fx.audio.playerHurt(armorDmg > 0, heavy || !!opts?.rocket, sourcePos)
   }
 
   private projectiles(worldDt: number) {
@@ -8382,9 +9145,16 @@ export class Sandbox {
       const pos = s.obj.position
       const hit = this.rayNormal(pos, dir, len, s.owner)
       if (!hit && s.life > 0) {
-        // Supersonic near-miss bullet crack & player suppression when hostile rounds zip close past your head!
+        // Continuous segment-to-eye supersonic near-miss bullet crack & player suppression (works at full 85–145 m/s!)
         if (s.owner && !s.whizzed) {
-          const dHead = pos.distanceTo(this.eye)
+          const ex = this.eye.x - pos.x
+          const ey = this.eye.y - pos.y
+          const ez = this.eye.z - pos.z
+          const tSeg = Math.max(0, Math.min(len, ex * dir.x + ey * dir.y + ez * dir.z))
+          const cx = ex - dir.x * tSeg
+          const cy = ey - dir.y * tSeg
+          const cz = ez - dir.z * tSeg
+          const dHead = Math.hypot(cx, cy, cz)
           if (dHead < 2.65) {
             s.whizzed = true
             const closeness = 1 - dHead / 2.65
@@ -8395,14 +9165,31 @@ export class Sandbox {
         }
         pos.addScaledVector(dir, len)
         if (s.obj.userData.hostile) s.obj.lookAt(this._projTrail.copy(pos).add(dir))
-        this._projTrail.copy(pos).addScaledVector(dir, s.owner ? -0.58 : -0.48)
-        this.fx.line(
-          pos,
-          this._projTrail,
-          s.deflected ? 0x56f4ff : s.owner ? 0xffae42 : 0x51faff,
-          s.deflected ? 0.028 : s.owner ? 0.018 : 0.03,
-          0.075,
-        )
+        const trailLen = s.owner ? Math.min(3.2, Math.max(0.65, speed * 0.028)) : 0.58
+        this._projTrail.copy(pos).addScaledVector(dir, -trailLen)
+        const tracerColor = s.deflected
+          ? 0x56f4ff
+          : !s.owner
+            ? 0x51faff
+            : s.kind === 'marksman'
+              ? 0x76f8ff
+              : s.kind === 'thermal'
+                ? 0xff761c
+                : s.kind === 'pellet'
+                  ? 0xff9a44
+                  : 0xffc456
+        const tracerWidth = s.deflected
+          ? 0.028
+          : !s.owner
+            ? 0.03
+            : s.kind === 'marksman'
+              ? 0.026
+              : s.kind === 'thermal'
+                ? 0.022
+                : s.kind === 'pellet'
+                  ? 0.013
+                  : 0.017
+        this.fx.line(pos, this._projTrail, tracerColor, tracerWidth, s.kind === 'marksman' ? 0.14 : 0.075)
         this.shots[write++] = s
         continue
       }
@@ -8492,14 +9279,14 @@ export class Sandbox {
           this.fx.burst(pos, 0xff4416, 18, 5)
           const block = this.guarding && dir.dot(this.forward) < -0.18
           if (block) {
-            // Solaris Lightsaber reflects ALL incoming rounds (including sniper bolts!) right back along your crosshair!
+            // Solaris Lightsaber reflects ALL incoming rounds (including hyper-velocity sniper bolts!) right back along your crosshair!
             if (this.weaponId === 'saber') {
               const reflectDir = this.aimDirection()
-              const heavyBolt = (s.damage ?? 14) >= 20
+              const heavyBolt = s.kind === 'marksman' || (s.damage ?? 14) >= 22
               const perfect = this.saberGuardTime <= 0.24 || this.bulletTime
               s.owner = undefined
               s.deflected = true
-              s.vel.copy(reflectDir).multiplyScalar(perfect ? 44 : 38)
+              s.vel.copy(reflectDir).multiplyScalar(perfect ? 84 : 68)
               s.life = 2.6
               s.obj.lookAt(this._projTrail.copy(pos).add(reflectDir))
               this.fx.saberDeflect(pos, reflectDir, heavyBolt, perfect)
@@ -8521,7 +9308,7 @@ export class Sandbox {
             // Phantom Katana reflects deflected bolts right back!
             this.fx.audio.bladeDeflect(pos, true)
             s.owner = undefined
-            s.vel.copy(this.forward).multiplyScalar(28)
+            s.vel.copy(this.forward).multiplyScalar(56)
             s.life = 2.2
             s.obj.lookAt(this._projTrail.copy(pos).add(this.forward))
             this.say('DEFLECTED', 0.45)
@@ -8532,7 +9319,10 @@ export class Sandbox {
             this.shots[write++] = s
             continue
           }
-          this.hurtPlayer(s.damage ?? 14, s.sourcePos ?? pos, (s.damage ?? 14) >= 20)
+          const isHeavyHit = s.kind === 'marksman' || (s.damage ?? 14) >= 24
+          this.hurtPlayer(s.damage ?? 14, s.sourcePos ?? pos, isHeavyHit, {
+            thermal: s.kind === 'thermal',
+          })
           s.obj.visible = false
           continue
         } else {
@@ -8841,6 +9631,7 @@ export class Sandbox {
     }
     this.projectiles(worldDt)
     this.updateGrenades(worldDt)
+    this.updateRockets(worldDt)
     this.updateSmokeClouds(worldDt)
     this.updatePropsAndLeaks(worldDt)
     for (const b of this.bots) b.ragdoll?.capturePrevious(true)
@@ -8944,6 +9735,9 @@ export class Sandbox {
     }
     for (const gr of this.grenades) {
       gr.visual.root.position.copy(gr.pos).lerp(gr.previous, 1 - alpha)
+    }
+    for (const rk of this.rockets) {
+      rk.visual.root.position.copy(rk.pos).lerp(rk.previous, 1 - alpha)
     }
 
     const showVitals =

@@ -319,11 +319,7 @@ export class AudioFX {
         this.suspendInFlight = false
         if (!this.wantSuspended && c.state !== 'running' && c.state !== 'closed') {
           this.resumeLiveContext(c, true)
-        } else if (
-          this.wantSuspended &&
-          c.state !== 'running' &&
-          (this.saberReady || this.saberMasterGain)
-        ) {
+        } else if (this.wantSuspended && c.state !== 'running' && (this.saberReady || this.saberMasterGain)) {
           this.stopSaberContinuous()
         }
       })
@@ -1849,37 +1845,181 @@ export class AudioFX {
   // ==========================================================================
 
   /** Spatialized enemy gunfire with 6 class-distinct acoustic signatures & realistic distance acoustics */
-  soldierShot(role: string, pos?: Vec) {
+  soldierShot(role: string, pos?: Vec, variant?: 'standard' | 'shotgun' | 'thermal' | 'sidearm') {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = synthSr(this.ctx)
-    const key: EnemyRoleAudio =
-      role === 'recon' || role === 'heavy' || role === 'medic' || role === 'marksman' || role === 'grenadier'
-        ? role
-        : role === 'director'
-          ? 'recon'
-          : 'rifleman'
     const sp = this.spatial(pos)
+    if (variant === 'shotgun') {
+      const buf = this.pickVar('enemy:sg', 3, (v) => synthEnemyShot(sr, 'heavy', v))
+      this.playBuffer(buf, {
+        gain: 0.92 * sp.atten,
+        rate: 0.78 + Math.random() * 0.08,
+        delay: sp.delay,
+        pan: sp.pan,
+        airHz: sp.airHz,
+        hpHz: Math.min(90, sp.hpHz),
+        reverb: Math.min(1.0, sp.reverb * 0.92),
+        bus: 'world',
+      })
+      return
+    }
+    if (variant === 'thermal') {
+      const g = 0.22 * Math.max(0.22, sp.atten)
+      this.toneLayer({
+        type: 'sawtooth',
+        f0: 760 + Math.random() * 90,
+        f1: 290,
+        dur: 0.085,
+        gain: g,
+        delay: sp.delay,
+        pan: sp.pan,
+        reverb: sp.reverb * 0.35,
+      })
+      this.toneLayer({
+        type: 'sine',
+        f0: 1620,
+        f1: 680,
+        dur: 0.055,
+        gain: g * 0.45,
+        delay: sp.delay,
+        pan: sp.pan,
+      })
+      return
+    }
+    const key: EnemyRoleAudio =
+      variant === 'sidearm'
+        ? 'recon'
+        : role === 'recon' ||
+            role === 'heavy' ||
+            role === 'medic' ||
+            role === 'marksman' ||
+            role === 'grenadier'
+          ? role
+          : role === 'director'
+            ? 'recon'
+            : 'rifleman'
     const buf = this.pickVar(`enemy:${key}`, 4, (v) => synthEnemyShot(sr, key, v))
     const baseGain =
       key === 'recon'
-        ? 0.48
+        ? 0.54
         : key === 'marksman'
-          ? 0.96
+          ? 0.98
           : key === 'heavy'
-            ? 0.86
+            ? 0.88
             : key === 'medic'
-              ? 0.68
-              : 0.78
-    const revScale = key === 'recon' ? 0.24 : key === 'marksman' ? 1.1 : key === 'heavy' ? 0.88 : 0.78
+              ? 0.7
+              : 0.8
+    const revScale = key === 'recon' ? 0.28 : key === 'marksman' ? 1.1 : key === 'heavy' ? 0.9 : 0.78
     this.playBuffer(buf, {
       gain: baseGain * sp.atten,
-      rate: 0.95 + Math.random() * 0.1,
+      rate: (variant === 'sidearm' ? 1.14 : 0.95) + Math.random() * 0.1,
       delay: sp.delay,
       pan: sp.pan,
       airHz: sp.airHz,
       hpHz: sp.hpHz,
       reverb: Math.min(1.0, sp.reverb * revScale),
       bus: 'world',
+    })
+  }
+
+  /** Urgent shoulder-pod / launcher arming tone before an enemy rocket launches */
+  rocketLock(progress: number, pos?: Vec) {
+    if (!this.ready()) return
+    const sp = this.spatial(pos)
+    const p = Math.max(0, Math.min(1, progress))
+    const f = 540 + p * 680
+    const g = (0.095 + p * 0.085) * Math.max(0.45, sp.atten)
+    this.toneLayer({
+      type: 'sawtooth',
+      f0: f,
+      f1: f * 1.18,
+      dur: 0.072,
+      gain: g,
+      pan: sp.pan * 0.75,
+      raw: true,
+    })
+    this.toneLayer({
+      type: 'triangle',
+      f0: f * 1.5,
+      f1: f * 1.62,
+      dur: 0.048,
+      gain: g * 0.45,
+      delay: 0.014,
+      pan: sp.pan * 0.75,
+      raw: true,
+    })
+  }
+
+  /** Shoulder-mounted rocket pod / AT launcher ignition WHOOSH + backblast thump */
+  rocketLaunch(pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const g = Math.max(0.42, sp.atten)
+    const expBuf = this.pickVar('exp', 2, (v) => synthExplosion(sr, v))
+    this.playBuffer(expBuf, {
+      gain: 0.46 * g,
+      rate: 1.48 + Math.random() * 0.12,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: Math.max(4600, sp.airHz),
+      hpHz: 110,
+      reverb: Math.min(0.85, 0.42 + sp.reverb * 0.45),
+      bus: 'world',
+    })
+    this.toneLayer({
+      type: 'sawtooth',
+      f0: 210,
+      f1: 68,
+      dur: 0.34,
+      gain: 0.24 * g,
+      delay: sp.delay,
+      pan: sp.pan,
+      reverb: sp.reverb * 0.4,
+    })
+  }
+
+  /** Heavy HE warhead detonation (deeper, wider shockwave than a frag grenade) */
+  rocketExplode(pos?: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('rkExp', 0.04)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const g = Math.max(0.46, sp.atten)
+    this.playBuffer(
+      this.pickVar('exp', 2, (v) => synthExplosion(sr, v)),
+      {
+        gain: 1.24 * g,
+        rate: 0.78 + Math.random() * 0.08,
+        delay: Math.min(0.2, sp.delay),
+        pan: sp.pan,
+        airHz: Math.max(5400, sp.airHz),
+        hpHz: 35,
+        reverb: Math.min(1.0, 0.88 + sp.dist * 0.014),
+        bus: 'weapon',
+      },
+    )
+    if (sp.dist < 22) {
+      this.triggerBlastDuck(Math.max(0.5, 1 - sp.dist / 22), Math.min(0.18, sp.delay))
+    }
+  }
+
+  /** Tight exo-boost burst when an enemy Super Soldier performs a combat dash */
+  enemyDash(pos?: Vec) {
+    if (!this.ready()) return
+    if (!this.canPlay('eDash', 0.14)) return
+    const sp = this.spatial(pos)
+    const g = 0.16 * sp.atten
+    if (g < 0.015) return
+    this.toneLayer({
+      type: 'triangle',
+      f0: 360,
+      f1: 115,
+      dur: 0.14,
+      gain: g,
+      delay: sp.delay,
+      pan: sp.pan,
+      reverb: sp.reverb * 0.25,
     })
   }
 

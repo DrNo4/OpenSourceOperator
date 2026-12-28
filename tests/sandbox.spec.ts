@@ -718,8 +718,14 @@ test('soldier archetypes, ballistic armor plates, helmet deflection, and equipme
     // 7. rebuildSquad() while hostile tracers are mid-flight clears shots safely with zero Rapier errors
     g.reset()
     g.settings.hostile = true
-    run(95)
-    const shotsBeforeRebuild = g.shots.length
+    let shotsBeforeRebuild = 0
+    for (let i = 0; i < 140; i++) {
+      g.tick()
+      if (g.shots.length > 0) {
+        shotsBeforeRebuild = g.shots.length
+        break
+      }
+    }
     g.rebuildSquad('heavy')
     const shotsClearedOnRebuild = g.shots.length === 0
     run(12)
@@ -5990,12 +5996,12 @@ test('realistic crippled super-soldier floor combat: knockdown collapse, seated 
     // Now move within ideal range & let him brace and fire from propped prone!
     g.bots[0].body.setTranslation(new V(0, 0.99, 7.5), true)
     g.bots[0].fire = 0.05
-    const shotsBeforeProne = g.shots.length
+    const volleysBeforeProne = g.bots[0].ai.volleysFired
     let proneFired = false
     let proneMuzzleY = -1
     for (let i = 0; i < 65; i++) {
       g.tick()
-      if (g.shots.length > shotsBeforeProne) {
+      if (g.bots[0].ai.volleysFired > volleysBeforeProne) {
         g.bots[0].model.root.updateMatrixWorld(true)
         proneMuzzleY = new V().setFromMatrixPosition(g.bots[0].model.muzzle.matrixWorld).y
         proneFired = true
@@ -7333,7 +7339,7 @@ test('hardening pass 4 invariants: limiter ceiling, single range slab & ragdoll 
     const { getWorldDecalAtlas }: typeof import('../src/impacts') = await import(impactsUrl)
     const { desert }: typeof import('../src/desert') = await import(desertUrl)
     const { isSoftwareRenderMode, setSoftwareRenderMode }: typeof import('../src/shaders') = await import(
-      shadersUrl,
+      shadersUrl
     )
     const { PostFX }: typeof import('../src/postfx') = await import(postfxUrl)
 
@@ -7505,8 +7511,7 @@ test('hardening pass 4 invariants: limiter ceiling, single range slab & ragdoll 
       testRenderer.capabilities.maxSamples >= 2 ? postAny.sceneTarget.samples === 2 : true
 
     // Mock WEBGL_multisampled_render_to_texture -> worldTarget must have samples=0 while sceneTarget keeps MSAA
-    extObj.has = (name: string) =>
-      name === 'WEBGL_multisampled_render_to_texture' ? true : origExtHas(name)
+    extObj.has = (name: string) => (name === 'WEBGL_multisampled_render_to_texture' ? true : origExtHas(name))
     post.refreshCapabilities()
     postAny.isSoftware = false
     postAny.useDepthFx = true
@@ -7711,9 +7716,7 @@ test('hardening pass 5 invariants: WebGL2 half-float/PMREM/shadow/SW guards, ins
 
     // Non-float-renderable GPU -> bakeSky skips PMREMGenerator cleanly (scene.environment === null)
     extObj.has = (name: string) =>
-      name === 'EXT_color_buffer_float' || name === 'EXT_color_buffer_half_float'
-        ? false
-        : origExtHas(name)
+      name === 'EXT_color_buffer_float' || name === 'EXT_color_buffer_half_float' ? false : origExtHas(name)
     const dScene = new T.Scene()
     const extraScene = new T.Scene()
     const dApi = desert(dScene, { highQualityShadows: true, maxShadowSize: 1024 })
@@ -7722,7 +7725,8 @@ test('hardening pass 5 invariants: WebGL2 half-float/PMREM/shadow/SW guards, ins
     const sunLight = dScene.children.find(
       (c) => (c as { isDirectionalLight?: boolean }).isDirectionalLight && c.castShadow,
     ) as InstanceType<typeof T.DirectionalLight> | undefined
-    const shadowClamped = !!sunLight && sunLight.shadow.mapSize.x === 1024 && sunLight.shadow.mapSize.y === 1024
+    const shadowClamped =
+      !!sunLight && sunLight.shadow.mapSize.x === 1024 && sunLight.shadow.mapSize.y === 1024
     extObj.has = origExtHas
 
     // H5: Shader dead-work guards present
@@ -7756,9 +7760,9 @@ test('hardening pass 5 invariants: WebGL2 half-float/PMREM/shadow/SW guards, ins
     const litMesh = box(bakeGrp, lit(0x38e4ff, 2.0), 0, 2, 0, 0.2, 0.2, 0.2)
     const litNoShadowBeforeBake = !litMesh.castShadow && !litMesh.receiveShadow
     bake(bakeGrp)
-    const bakedMeshes = bakeGrp.children.filter(
-      (c) => (c as { isMesh?: boolean }).isMesh,
-    ) as InstanceType<typeof T.Mesh>[]
+    const bakedMeshes = bakeGrp.children.filter((c) => (c as { isMesh?: boolean }).isMesh) as InstanceType<
+      typeof T.Mesh
+    >[]
     const indexedMixedBake = bakedMeshes.some(
       (m) =>
         m.castShadow &&
@@ -7834,7 +7838,8 @@ test('hardening pass 5 invariants: WebGL2 half-float/PMREM/shadow/SW guards, ins
       const to = pPos.clone().addScaledVector(nrm, -1.5)
       // Clear glass lets visual LOS pass through!
       const throughIntact = g.hasVisualLos(from, to)
-      glassLosAccurate = throughIntact && g.destructibles.isSeeThroughGlassHandle(firstSeeThrough.collider.handle)
+      glassLosAccurate =
+        throughIntact && g.destructibles.isSeeThroughGlassHandle(firstSeeThrough.collider.handle)
     }
     g.setMode('sandbox')
 
@@ -7898,8 +7903,7 @@ test('hardening pass 5 invariants: WebGL2 half-float/PMREM/shadow/SW guards, ins
       goreAny.dropMesh.instanceMatrix.updateRanges.length > 0
 
     const woundSet = getWoundTextureSet('bullet_small')
-    const woundAlbedo512 =
-      WOUND_PX === 512 && (woundSet.map.image as HTMLCanvasElement).width === 512
+    const woundAlbedo512 = WOUND_PX === 512 && (woundSet.map.image as HTMLCanvasElement).width === 512
     const woundNormalRough256 =
       (woundSet.normalMap.image as { width: number }).width === 256 &&
       (woundSet.roughnessMap.image as { width: number }).width === 256

@@ -287,12 +287,14 @@ export class MissionController {
     sector: SectorInstance,
     sourcePos?: Vec,
     fromAirstrike = false,
-  ): { hvtDone: boolean; exfilUnlocked: boolean; vipBreakout: boolean } {
-    if (!this.active) return { hvtDone: false, exfilUnlocked: false, vipBreakout: false }
+    opts?: { victimPos?: Vec; loudKill?: boolean },
+  ): { hvtDone: boolean; exfilUnlocked: boolean; vipBreakout: boolean; sniperAlarm: boolean } {
+    if (!this.active) return { hvtDone: false, exfilUnlocked: false, vipBreakout: false, sniperAlarm: false }
     this.guardsEliminated++
     if (isVital) this.vitalKills++
     let hvtDone = false
     let vipBreakout = false
+    let sniperAlarm = false
     if (killed.isHvt && !this.hvtEliminated && !this.failed) {
       this.hvtEliminated = true
       if (fromAirstrike) this.hvtKilledByAirstrike = true
@@ -314,8 +316,35 @@ export class MissionController {
         vipBreakout = this.triggerVipBreakout('bodyguard', allBots, sector, sourcePos)
       }
     }
+    // Long-range / loud sniper takedown alerts nearby comrades & triggers coordinated counter-sniper response!
+    if (opts?.loudKill && sourcePos && opts?.victimPos && !fromAirstrike && !this.failed) {
+      const killDist = opts.victimPos.distanceTo(sourcePos)
+      const spreadR = killDist > 26 ? 34 : LOCAL_ALERT_RADIUS
+      let alerted = false
+      for (const b of allBots) {
+        if (!b.alive) continue
+        if (b.pos.distanceTo(opts.victimPos) <= spreadR || b.ai.zone === 'command') {
+          if (b.ai.alertState !== 'alert') {
+            b.ai.alertState = 'alert'
+            b.ai.spotTimer = REFLEX_SPOT_SEC
+            alerted = true
+          }
+          b.ai.lkp.copy(sourcePos)
+          b.ai.lkp.y = Math.max(1.1, sourcePos.y - 0.15)
+          b.ai.lkpAge = 0
+          if (killDist > 26) b.ai.sniperContactTimer = 6.0
+        }
+      }
+      if ((alerted || killDist > 26) && this.alertLevel !== 'alarm') {
+        this.detectedByPatrol = true
+        this.alertLevel = 'alarm'
+        this.enterVipBunker()
+        sector.setAlarmVisual?.(true)
+        sniperAlarm = killDist > 26
+      }
+    }
     const exfilNow = this.checkExfilUnlock(sector)
-    return { hvtDone, exfilUnlocked: exfilNow, vipBreakout }
+    return { hvtDone, exfilUnlocked: exfilNow, vipBreakout, sniperAlarm }
   }
 
   emitNoise(

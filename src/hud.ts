@@ -13,7 +13,7 @@ import {
   type VitalOverlayMode,
 } from './sandbox'
 import type { HitZone } from './anatomy'
-import { AI_PROFILES, type AILevel } from './ai'
+import { AI_PROFILES, THREAT_ORDER, THREAT_PROFILES, type AILevel, type ThreatTier } from './ai'
 import { currentEyeDrop } from './locomotion'
 import type { SquadPreset } from './soldier'
 import { isMissionSector, SECTOR_CATALOG, type SectorId } from './sector'
@@ -47,6 +47,14 @@ const controls = [
   ['volume', 'Volume', 0, 1, 0.05],
 ] as const
 
+const enemyControls = [
+  ['enemyDamage', 'Enemy damage', 0.5, 2.5, 0.05],
+  ['enemyShotSpeed', 'Bullet velocity', 0.4, 2.0, 0.05],
+  ['enemyFireRate', 'Enemy fire rate', 0.5, 2.0, 0.05],
+] as const
+
+const formatMult = (val: number) => `${Number(val.toFixed(2))}×`
+
 const formatControl = (id: (typeof controls)[number][0], val: number) =>
   id === 'corpseDuration'
     ? formatCorpseDuration(val)
@@ -56,7 +64,7 @@ const formatControl = (id: (typeof controls)[number][0], val: number) =>
 
 const input = (id: string) => el<HTMLInputElement>(id)
 const selectEl = (id: string) => el<HTMLSelectElement>(id)
-const checks = ['hostile', 'respawn', 'god', 'hints'] as const
+const checks = ['hostile', 'respawn', 'god', 'hints', 'enemyRockets', 'enemyCombos'] as const
 const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 
 type WeaponSlotDom = {
@@ -163,7 +171,9 @@ export class Hud {
   private desStatusEl = el('desStatus')
   private desGridEl = el('desGrid')
   private levelGridEl = el('levelGrid')
+  private levelThreatBarEl = el('levelThreatBar')
   private levelCards = new Map<SectorId, HTMLElement>()
+  private levelThreatBtns = new Map<ThreatTier, HTMLButtonElement>()
   private ticksEl = el('ticks')
   private archNameEl = el('archName')
   private archTagEl = el('archTag')
@@ -188,6 +198,7 @@ export class Hud {
   private vh = Math.max(1, innerHeight)
   private grenadeWarnEl = el('grenadeWarn')
   private grenadeArrowEl = el('grenadeArrow')
+  private grenadeLabelEl = el('grenadeLabel')
   private grenadeDistEl = el('grenadeDist')
   private hitEl = el('hit')
   private calloutEl = el('callout')
@@ -231,6 +242,8 @@ export class Hud {
   private lastDamageOp = ''
   private lastSuppressionOp = ''
   private lastGrenadeHidden = true
+  private lastGrenadeLabel = 'GRENADE'
+  private lastGrenadeIsRocket = false
   private lastGrenadeDist = ''
   private lastGrenadeRot = ''
   private lastHitOpacity = ''
@@ -364,6 +377,15 @@ export class Hud {
         text(id + 'Out', formatControl(id, s[id]))
       }
     }
+    for (const [id, title, min, max, step] of enemyControls) {
+      const row = document.createElement('label')
+      row.innerHTML = `<span>${title}</span><input id="${id}" type="range" min="${min}" max="${max}" step="${step}"><output id="${id}Out"></output>`
+      el('enemySliders').append(row)
+      input(id).oninput = () => {
+        s[id] = +input(id).value
+        text(id + 'Out', formatMult(s[id]))
+      }
+    }
     const respawnTimeInput = input('respawnTime')
     respawnTimeInput.min = '0'
     respawnTimeInput.max = String(RESPAWN_TIME_STEPS.length - 1)
@@ -418,6 +440,7 @@ export class Hud {
       el('debriefSandbox').blur()
     }
     this.buildLevelMenuCards()
+    this.buildLevelThreatBar()
     input('tint').oninput = () => (s.tint = input('tint').value)
     selectEl('archetype').onchange = () => {
       g.setArchetype(selectEl('archetype').value as ArchetypeId, true)
@@ -430,6 +453,11 @@ export class Hud {
     selectEl('aiLevel').onchange = () => {
       g.setAILevel(selectEl('aiLevel').value as AILevel)
       text('aiSummary', AI_PROFILES[s.aiLevel].summary)
+    }
+    selectEl('threatTier').onchange = () => {
+      g.setThreatTier(selectEl('threatTier').value as ThreatTier)
+      this.prepare()
+      this.prepareLevelMenu()
     }
     selectEl('vitalOverlay').onchange = () => {
       s.vitalOverlay = selectEl('vitalOverlay').value as VitalOverlayMode
@@ -453,9 +481,11 @@ export class Hud {
       if (s.hostile !== defaults.hostile) g.toggleHostile(defaults.hostile)
       Object.assign(s, defaults)
       g.setAILevel(defaults.aiLevel)
+      g.setThreatTier(defaults.threatTier)
       if (squadChanged) g.rebuildSquad(defaults.squad)
       g.setArchetype(defaults.archetype, true)
       this.prepare()
+      this.prepareLevelMenu()
       resize()
     }
     this.prepare()
@@ -505,6 +535,28 @@ export class Hud {
     this.prepareLevelMenu()
   }
 
+  private buildLevelThreatBar() {
+    this.levelThreatBarEl.innerHTML = ''
+    this.levelThreatBtns.clear()
+    for (const tier of THREAT_ORDER) {
+      const prof = THREAT_PROFILES[tier]
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'levelThreatBtn'
+      btn.dataset.tier = tier
+      btn.textContent = prof.shortLabel
+      btn.title = prof.summary
+      btn.onclick = () => {
+        this.g.setThreatTier(tier)
+        this.prepare()
+        this.prepareLevelMenu()
+      }
+      this.levelThreatBarEl.append(btn)
+      this.levelThreatBtns.set(tier, btn)
+    }
+    this.prepareLevelMenu()
+  }
+
   prepareLevelMenu() {
     for (const meta of SECTOR_CATALOG) {
       const card = this.levelCards.get(meta.id)
@@ -514,6 +566,9 @@ export class Hud {
       card.querySelector<HTMLElement>('.levelActivePill')!.hidden = !isCur
       card.querySelector<HTMLButtonElement>('.levelDeploy')!.textContent = isCur ? 'Resume' : 'Deploy'
       card.querySelector<HTMLButtonElement>('.levelRestart')!.hidden = !isCur
+    }
+    for (const [tier, btn] of this.levelThreatBtns) {
+      btn.classList.toggle('active', this.g.settings.threatTier === tier)
     }
   }
 
@@ -529,14 +584,20 @@ export class Hud {
     selectEl('archetype').value = s.archetype
     selectEl('squad').value = s.squad
     selectEl('aiLevel').value = s.aiLevel
+    selectEl('threatTier').value = s.threatTier
     text('archSummary', archetypes[s.archetype].summary)
     text('aiSummary', AI_PROFILES[s.aiLevel].summary)
+    text('threatSummary', THREAT_PROFILES[s.threatTier].summary)
     selectEl('vitalOverlay').value = s.vitalOverlay
     selectEl('view').selectedIndex = +s.third
     for (const [id] of controls) {
       input(id).value =
         id === 'corpseDuration' ? String(corpseDurationStepIndex(s.corpseDuration)) : String(s[id])
       text(id + 'Out', formatControl(id, s[id]))
+    }
+    for (const [id] of enemyControls) {
+      input(id).value = String(s[id])
+      text(id + 'Out', formatMult(s[id]))
     }
     input('respawnTime').value = String(respawnTimeStepIndex(s.respawnTime))
     text('respawnTimeOut', formatRespawnTime(s.respawnTime))
@@ -1346,26 +1407,55 @@ export class Hud {
       }
     }
 
-    // Nearby armed frag grenade warning badge & directional arrow
-    let nearGrenade: (typeof g.grenades)[number] | undefined
-    let nearDist = 7.5
-    for (const gr of g.grenades) {
-      const d = Math.hypot(gr.pos.x - px, gr.pos.y - g.renderPosition.y, gr.pos.z - pz)
-      if (d < nearDist) {
-        nearDist = d
-        nearGrenade = gr
+    // Nearby armed frag grenade OR incoming hostile rocket warning badge & directional arrow
+    let warnPos: Vec | undefined
+    let warnDist = Infinity
+    let warnIsRocket = false
+    for (const rk of g.rockets) {
+      if (rk.deflected) continue
+      const dx = rk.pos.x - px
+      const dy = rk.pos.y - g.renderPosition.y
+      const dz = rk.pos.z - pz
+      const d = Math.hypot(dx, dy, dz)
+      if (d > 56) continue
+      // Warn if rocket is heading toward player OR close enough to splash!
+      const headingToward = d > 1e-3 ? (-dx * rk.dir.x - dy * rk.dir.y - dz * rk.dir.z) / d : 1
+      if ((headingToward > 0.35 || d < 16) && d < warnDist) {
+        warnDist = d
+        warnPos = rk.pos
+        warnIsRocket = true
       }
     }
-    const hideGrenade = !nearGrenade
+    if (!warnPos) {
+      let nearDist = 7.5
+      for (const gr of g.grenades) {
+        const d = Math.hypot(gr.pos.x - px, gr.pos.y - g.renderPosition.y, gr.pos.z - pz)
+        if (d < nearDist) {
+          nearDist = d
+          warnPos = gr.pos
+          warnDist = d
+          warnIsRocket = false
+        }
+      }
+    }
+    const hideGrenade = !warnPos
     if (hideGrenade !== this.lastGrenadeHidden) {
       this.lastGrenadeHidden = hideGrenade
       this.grenadeWarnEl.hidden = hideGrenade
     }
-    if (nearGrenade) {
-      const distStr = `${nearDist.toFixed(1)}m`
+    if (warnPos) {
+      const labelStr = warnIsRocket ? 'ROCKET' : 'GRENADE'
+      if (labelStr !== this.lastGrenadeLabel) {
+        this.grenadeLabelEl.textContent = this.lastGrenadeLabel = labelStr
+      }
+      if (warnIsRocket !== this.lastGrenadeIsRocket) {
+        this.lastGrenadeIsRocket = warnIsRocket
+        this.grenadeWarnEl.classList.toggle('rocket', warnIsRocket)
+      }
+      const distStr = `${warnDist.toFixed(1)}m`
       if (distStr !== this.lastGrenadeDist) this.grenadeDistEl.textContent = this.lastGrenadeDist = distStr
-      const dx = nearGrenade.pos.x - px
-      const dz = nearGrenade.pos.z - pz
+      const dx = warnPos.x - px
+      const dz = warnPos.z - pz
       const deg = Math.round((Math.atan2(dx * rightX + dz * rightZ, dx * fwdX + dz * fwdZ) * 180) / Math.PI)
       const rot = `rotate(${deg}deg)`
       if (rot !== this.lastGrenadeRot) this.grenadeArrowEl.style.transform = this.lastGrenadeRot = rot
