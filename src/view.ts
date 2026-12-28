@@ -502,10 +502,19 @@ export class View {
 
     if (o && o.root.visible) {
       const p = g.renderPosition
-      o.root.position.set(p.x, p.y - 0.92, p.z)
+      const cr = g.crouch
+      const footOffset = g.capsuleHalfH + 0.345 + 0.02
+      o.root.position.set(p.x, p.y - footOffset, p.z)
       o.root.rotation.y = g.yaw + Math.PI
-      o.body.rotation.set(-g.pitch * 0.54, -swing * 1.44, 0)
-      o.legs.forEach((l, i) => (l.rotation.x = (i ? 1 : -1) * Math.sin(stride) * motion * 0.57))
+      o.body.position.y = 1.09 - cr * 0.54
+      o.body.position.z = cr * 0.12
+      o.body.rotation.set(-g.pitch * 0.54 + cr * 0.34, -swing * 1.44, 0)
+      o.legs.forEach((l, i) => {
+        l.position.y = 0.922 - cr * 0.42
+        l.position.z = (i ? -0.12 : 0.14) * cr
+        l.scale.y = 1 - cr * 0.42
+        l.rotation.x = (i ? 1 : -1) * Math.sin(stride) * motion * (0.57 - cr * 0.2) + (i ? 0.42 : -0.52) * cr
+      })
       o.arms[0].rotation.set(-0.59 - swing, 0.32, -0.16 - swing)
       o.arms[1].rotation.set(-0.72, -0.36, 0.18)
 
@@ -548,26 +557,31 @@ export class View {
     const adsDamp = 1 - ads * 0.82
     const breathX = Math.sin(g.time * 1.45) * 0.0028 * adsDamp
     const breathY = Math.sin(g.time * 2.9) * 0.0022 * adsDamp
-    const bobScale = 1 + this.sprintPose * 0.72
+    const bobScale = (1 + this.sprintPose * 0.72) * (1 - g.crouch * 0.42)
     const bobX = Math.sin(stride) * 0.015 * moveBob * bobScale
     const bobY = Math.abs(Math.cos(stride)) * -0.016 * moveBob * bobScale
     const landDrop = g.landingDip * 0.052 * (1 - ads * 0.55)
+    const crouchPose = g.crouch * (1 - ads * 0.85)
 
     this.root.position.set(
-      bobX + breathX - this.swayX * 0.55 * adsDamp,
+      bobX + breathX - this.swayX * 0.55 * adsDamp - crouchPose * 0.014,
       bobY +
         breathY -
         this.swayY * 0.45 * adsDamp +
         this.airLag -
         landDrop -
+        crouchPose * 0.016 -
         0.39 * change -
         (g.held ? 0.36 : 0),
-      Math.sin(stride * 2) * 0.006 * this.sprintPose,
+      Math.sin(stride * 2) * 0.006 * this.sprintPose + crouchPose * 0.012,
     )
     this.root.rotation.set(
       -change * 0.54 + this.swayY * 1.35 * adsDamp - g.landingDip * 0.06,
       this.swayX * 1.55 * adsDamp,
-      this.roll * (1 - ads * 0.8) - this.swayX * 1.15 * adsDamp + Math.sin(stride) * 0.018 * this.sprintPose,
+      this.roll * (1 - ads * 0.8) -
+        this.swayX * 1.15 * adsDamp +
+        Math.sin(stride) * 0.018 * this.sprintPose +
+        crouchPose * 0.055,
     )
 
     // Firearm & exotic energy gun hip / ADS / tactical sprint / 3-beat reload / mechanical animations!

@@ -613,7 +613,8 @@ async function start() {
     if (activeHudTap || now < suppressCanvasMouseUntil) {
       const fromTouch = (e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } })
         .sourceCapabilities?.firesTouchEvents
-      if (activeHudTap || fromTouch || now - lastTouchActivatedAt < 350) return
+      if (activeHudTap || fromTouch === true || (fromTouch === undefined && now - lastTouchActivatedAt < 350))
+        return
     }
     if (state === 'ready') {
       play('canvas')
@@ -651,12 +652,51 @@ async function start() {
     g.pitch = T.MathUtils.clamp(g.pitch - e.movementY * speed, -1.47, 1.47)
   })
   canvas.onwheel = (e) => {
-    if (state === 'running' && !e.ctrlKey && e.deltaY !== 0) {
+    if (state === 'running' && (!e.ctrlKey || g.keys.has('ControlLeft')) && e.deltaY !== 0) {
+      if (e.ctrlKey) e.preventDefault()
       g.select((g.kit + (e.deltaY > 0 ? 1 : TOTAL_KITS - 1)) % TOTAL_KITS)
     }
   }
+  const CROUCH_GAME_KEYS = new Set([
+    'KeyW',
+    'KeyA',
+    'KeyS',
+    'KeyD',
+    'Space',
+    'ShiftLeft',
+    'ShiftRight',
+    'KeyR',
+    'KeyF',
+    'KeyQ',
+    'KeyE',
+    'KeyV',
+    'KeyH',
+    'KeyM',
+    'ArrowUp',
+    'ArrowDown',
+    'ArrowLeft',
+    'ArrowRight',
+    'Escape',
+  ])
   addEventListener('keydown', (e) => {
-    if (e.repeat || e.metaKey || e.altKey || e.ctrlKey) return
+    if (e.repeat || e.metaKey || e.altKey) return
+    if (e.code === 'ControlLeft') {
+      if (state === 'running') {
+        e.preventDefault()
+        if (!locked && !lockPending && !captureUnsupported) requestLock('key')
+        g.key('ControlLeft')
+      }
+      return
+    }
+    if (e.ctrlKey) {
+      const crouchedInGame =
+        state === 'running' &&
+        g.keys.has('ControlLeft') &&
+        !e.shiftKey &&
+        (CROUCH_GAME_KEYS.has(e.code) || /^Digit[1-9]$/.test(e.code))
+      if (!crouchedInGame) return
+      e.preventDefault()
+    }
     if (e.code === 'Escape') {
       if (state === 'paused' || state === 'levels') {
         if (performance.now() - unlockedPauseAt < 80) return

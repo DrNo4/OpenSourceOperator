@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { random } from './art'
+import { isSoftwareRenderMode } from './shaders'
 import type { SurfaceType } from './audio'
 
 export type ImpactSurface = SurfaceType | 'glass'
@@ -132,7 +133,76 @@ export type WorldDecalAtlas = {
   emissiveMap: T.CanvasTexture
   propStaticMat: T.MeshStandardMaterial
   tileGeos: Record<WorldDecalTile, T.PlaneGeometry>
+  barrelTileGeos: Record<WorldDecalTile, readonly [T.BufferGeometry, T.BufferGeometry, T.BufferGeometry]>
 }
+
+export const BARREL_DECAL_RADIUS = 0.388
+export const BARREL_DECAL_WIDTHS = [0.13, 0.25, 0.38] as const
+
+export function pickBarrelDecalBucket(width: number): 0 | 1 | 2 {
+  if (width <= 0.18) return 0
+  if (width <= 0.31) return 1
+  return 2
+}
+
+/**
+ * Centralized, tunable weapon-vs-object damage & visual impact parameters.
+ * Fine-tuning scales, grazing/ricochet physics, corner-wrap chipping, surface chewing,
+ * parallax crater depth, or material damage profiles happens right here.
+ */
+export const OBJECT_IMPACT_CONFIG = {
+  grazing: {
+    /** cos(incidence) below which bullet holes elongate into oblique keyholes / ricochet furrows. */
+    stretchStartCos: 0.64,
+    /** Maximum lengthwise elongation multiplier for grazing furrows. */
+    maxStretch: 2.15,
+    /** Width compression at extreme shallow grazing angles. */
+    minWidthScale: 0.68,
+    /** cos(incidence) below which heavy masonry/metal structural damage drops due to deflection. */
+    damageFalloffCos: 0.52,
+    /** Minimum structural damage fraction on extreme glancing hits. */
+    minDamageMul: 0.45,
+    /** cos(incidence) below which metal/concrete impacts trigger directional ricochet sparks & zing. */
+    ricochetCos: 0.44,
+  },
+  chew: {
+    mergeRadius: 0.54,
+    concreteRebarThreshold: 82,
+    metalBreachThreshold: 82,
+    thermalSlagThreshold: 62,
+    sandCraterThreshold: 64,
+    rebarScaleMul: 1.32,
+    breachScaleMul: 1.28,
+    slagScaleMul: 1.24,
+    sandScaleMul: 1.32,
+  },
+  cornerWrap: {
+    /** Trigger wrapped edge-chipping when impact lands closer than edgeRatio * decalRadius to an exposed corner. */
+    edgeRatio: 0.78,
+    /** Minimum perpendicular slab thickness (meters) required to wrap a chip onto the adjacent face. */
+    minThickness: 0.14,
+    /** Scale multiplier for the wrapped side-face edge chip. */
+    sideScaleMul: 0.68,
+    /** Skip corner-wrap on ultra-glancing parallel grazes. */
+    minCos: 0.3,
+  },
+  parallax: {
+    strength: 0.054,
+    cavityAoWeight: 0.84,
+  },
+  surfaceTints: {
+    concrete: 0xf4efe7,
+    darkConcrete: 0xaab0b6,
+    asphalt: 0x8f949c,
+    metal: 0xffffff,
+    sand: 0xe6c8a0,
+    glass: 0xffffff,
+  },
+  rebarSpark: {
+    sparkCount: 16,
+    sparkSpeed: 6.4,
+  },
+} as const
 
 export type DecalGlowConfig = {
   startColor: number
@@ -157,12 +227,7 @@ export type ResolvedSurfaceImpact = {
 
 const ATLAS_GRID_X = 4
 const ATLAS_GRID_Y = 5
-const ATLAS_TILE_PX = 256
-const ATLAS_WIDTH = ATLAS_GRID_X * ATLAS_TILE_PX // 1024
-const ATLAS_HEIGHT = ATLAS_GRID_Y * ATLAS_TILE_PX // 1280
-const ATLAS_NR_TILE_PX = 128
-const ATLAS_NR_WIDTH = ATLAS_GRID_X * ATLAS_NR_TILE_PX // 512
-const ATLAS_NR_HEIGHT = ATLAS_GRID_Y * ATLAS_NR_TILE_PX // 640
+const ATLAS_LOGICAL_TILE_PX = 256
 export const WOUND_PX = 512
 const WOUND_NR_PX = 256
 const _woundHeightScratch = new Float32Array(WOUND_NR_PX * WOUND_NR_PX)
@@ -234,11 +299,17 @@ function buildDecalPbrMaps(
       nData[off + 2] = Math.max(0, Math.min(255, (invLen * 0.5 + 0.5) * 255))
       nData[off + 3] = 255
 
+      const hVal = Math.max(0, Math.min(1, height[row + x]))
+      const hb = Math.round(hVal * 255)
       const rv = Math.max(0.06, Math.min(0.98, rough[row + x]))
       const rb = Math.round(rv * 255)
-      rData[off] = rb
+      // Cavity AO packed in .b (Three.js roughnessMap natively reads .g; .r stores height for 3D parallax!)
+      const cavDepth = Math.max(0, 0.5 - hVal)
+      const ao = Math.max(0.08, Math.min(1, 1 - cavDepth * 1.95))
+      const aob = Math.round(ao * 255)
+      rData[off] = hb
       rData[off + 1] = rb
-      rData[off + 2] = rb
+      rData[off + 2] = aob
       rData[off + 3] = 255
     }
   }
@@ -1649,16 +1720,217 @@ export function tileUvRect(tile: WorldDecalTile): [number, number, number, numbe
   ]
 }
 
+/**
+ * Paint an organic jagged tapered masonry stress fissure (never a uniform cartoon spoke line!).
+ */
+function drawTaperedFracture(
+  c: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  angle: number,
+  length: number,
+  startWidth: number,
+  rng: () => number,
+  color: string,
+  subBranch = true,
+) {
+  const segs = 5 + Math.floor(rng() * 3)
+  let px = x0
+  let py = y0
+  let ang = angle
+  c.save()
+  c.strokeStyle = color
+  c.lineCap = 'round'
+  for (let s = 0; s < segs; s++) {
+    const t = s / segs
+    ang += (rng() - 0.5) * 0.44
+    const stepLen = (length / segs) * (0.72 + rng() * 0.56)
+    const nx = px + Math.cos(ang) * stepLen
+    const ny = py + Math.sin(ang) * stepLen
+    c.lineWidth = Math.max(0.45, startWidth * (1 - t * 0.88))
+    c.beginPath()
+    c.moveTo(px, py)
+    c.lineTo(nx, ny)
+    c.stroke()
+    if (subBranch && s >= 1 && s <= segs - 2 && rng() < 0.48) {
+      const fork = ang + (rng() < 0.5 ? -1 : 1) * (0.38 + rng() * 0.52)
+      drawTaperedFracture(
+        c,
+        nx,
+        ny,
+        fork,
+        length * (0.32 + rng() * 0.22),
+        startWidth * 0.46,
+        rng,
+        color,
+        false,
+      )
+    }
+    px = nx
+    py = ny
+  }
+  c.restore()
+}
+
+/**
+ * Paint an irregular multi-lobe pulverized mortar/dust apron (eliminates smooth circular airbrush blobs!).
+ */
+function drawOrganicDustApron(
+  c: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  rng: () => number,
+  rgb: readonly [number, number, number],
+  maxAlpha: number,
+  lobes = 7,
+) {
+  const [cr, cg, cb] = rgb
+  c.save()
+  for (let i = 0; i < lobes; i++) {
+    const a = (i / lobes) * Math.PI * 2 + (rng() - 0.5) * 0.65
+    const dist = radius * (0.1 + rng() * 0.28)
+    const lx = cx + Math.cos(a) * dist
+    const ly = cy + Math.sin(a) * dist
+    const lr = radius * (0.48 + rng() * 0.42)
+    const g = c.createRadialGradient(lx, ly, lr * 0.08, lx, ly, lr)
+    g.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${maxAlpha * 0.72})`)
+    g.addColorStop(0.55, `rgba(${cr}, ${cg}, ${cb}, ${maxAlpha * 0.34})`)
+    g.addColorStop(1, `rgba(${cr}, ${cg}, ${cb}, 0)`)
+    c.fillStyle = g
+    c.beginPath()
+    c.ellipse(lx, ly, lr, lr * (0.72 + rng() * 0.36), a, 0, Math.PI * 2)
+    c.fill()
+  }
+  // Fine pulverized powder micro-specks scattered asymmetrically around impact rim
+  for (let i = 0; i < 28; i++) {
+    const a = rng() * Math.PI * 2
+    const d = radius * (0.28 + rng() * 0.68)
+    const sx = cx + Math.cos(a) * d
+    const sy = cy + Math.sin(a) * d
+    c.fillStyle = `rgba(${cr}, ${cg}, ${cb}, ${maxAlpha * (0.18 + rng() * 0.36)})`
+    c.beginPath()
+    c.arc(sx, sy, 0.9 + rng() * 2.2, 0, Math.PI * 2)
+    c.fill()
+  }
+  c.restore()
+}
+
+/**
+ * Paint realistic fractured aggregate grit & micro-chips inside a spalled masonry pocket.
+ */
+function drawConcreteAggregate(
+  c: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rInner: number,
+  rOuter: number,
+  count: number,
+  rng: () => number,
+) {
+  c.save()
+  for (let i = 0; i < count; i++) {
+    const a = rng() * Math.PI * 2
+    const d = rInner + rng() * Math.max(2, rOuter - rInner)
+    const gx = cx + Math.cos(a) * d
+    const gy = cy + Math.sin(a) * d
+    const rx = 1.4 + rng() * 3.4
+    const ry = 1.0 + rng() * 2.4
+    const tone =
+      i % 3 === 0
+        ? 'rgba(226, 220, 208, 0.88)'
+        : i % 3 === 1
+          ? 'rgba(138, 130, 120, 0.86)'
+          : 'rgba(64, 58, 52, 0.85)'
+    c.fillStyle = tone
+    c.beginPath()
+    c.ellipse(gx, gy, rx, ry, rng() * Math.PI, 0, Math.PI * 2)
+    c.fill()
+  }
+  c.restore()
+}
+
+/**
+ * Build a shared curved cylindrical patch geometry that wraps flush around dynamic steel fuel barrels
+ * (`R = BARREL_DECAL_RADIUS`) with exact atlas tile UVs — zero sticking-out flat quad corners!
+ */
+function buildBarrelCurvedPatchGeo(
+  tile: WorldDecalTile,
+  arcWidth: number,
+  radius = BARREL_DECAL_RADIUS,
+  segsX = 8,
+): T.BufferGeometry {
+  const [ox, oy, sx, sy] = tileUvRect(tile)
+  const cols = segsX + 1
+  const positions = new Float32Array(cols * 2 * 3)
+  const normals = new Float32Array(cols * 2 * 3)
+  const uvs = new Float32Array(cols * 2 * 2)
+  const indices: number[] = []
+  const maxTheta = arcWidth / radius
+
+  for (let i = 0; i < cols; i++) {
+    const u = i / segsX
+    const theta = (u - 0.5) * maxTheta
+    const sinT = Math.sin(theta)
+    const cosT = Math.cos(theta)
+    const px = sinT * radius
+    const pz = (cosT - 1) * radius
+    const nx = sinT
+    const nz = cosT
+
+    for (let row = 0; row < 2; row++) {
+      const v = row === 0 ? 1 : 0 // row 0 top (+0.5), row 1 bottom (-0.5)
+      const py = row === 0 ? 0.5 : -0.5
+      const vi = i * 2 + row
+      positions[vi * 3] = px
+      positions[vi * 3 + 1] = py
+      positions[vi * 3 + 2] = pz
+      normals[vi * 3] = nx
+      normals[vi * 3 + 1] = 0
+      normals[vi * 3 + 2] = nz
+      uvs[vi * 2] = ox + u * sx
+      uvs[vi * 2 + 1] = oy + v * sy
+    }
+    if (i < segsX) {
+      const a = i * 2
+      const b = a + 1
+      const c = a + 2
+      const d = a + 3
+      indices.push(a, b, c, b, d, c)
+    }
+  }
+
+  const geo = new T.BufferGeometry()
+  geo.setAttribute('position', new T.BufferAttribute(positions, 3))
+  geo.setAttribute('normal', new T.BufferAttribute(normals, 3))
+  geo.setAttribute('uv', new T.BufferAttribute(uvs, 2))
+  geo.setIndex(indices)
+  geo.computeBoundingSphere()
+  geo.userData.shared = true
+  return geo
+}
+
 export function getWorldDecalAtlas(): WorldDecalAtlas {
   if (cachedAtlas) return cachedAtlas
 
-  const { canvas: albCanvas, ctx: c } = makeCanvas(ATLAS_WIDTH, ATLAS_HEIGHT)
-  const { canvas: emCanvas, ctx: ec } = makeCanvas(ATLAS_WIDTH, ATLAS_HEIGHT)
-  ec.fillStyle = '#000000'
-  ec.fillRect(0, 0, ATLAS_WIDTH, ATLAS_HEIGHT)
+  const hiRes = !isSoftwareRenderMode()
+  const tilePx = hiRes ? 512 : 256
+  const tileScale = tilePx / ATLAS_LOGICAL_TILE_PX
+  const atlasW = ATLAS_GRID_X * tilePx
+  const atlasH = ATLAS_GRID_Y * tilePx
+  const nrTilePx = hiRes ? 256 : 128
+  const nrW = ATLAS_GRID_X * nrTilePx
+  const nrH = ATLAS_GRID_Y * nrTilePx
 
-  const height = new Float32Array(ATLAS_NR_WIDTH * ATLAS_NR_HEIGHT).fill(0.5)
-  const rough = new Float32Array(ATLAS_NR_WIDTH * ATLAS_NR_HEIGHT).fill(0.86)
+  const { canvas: albCanvas, ctx: c } = makeCanvas(atlasW, atlasH)
+  const { canvas: emCanvas, ctx: ec } = makeCanvas(atlasW, atlasH)
+  ec.fillStyle = '#000000'
+  ec.fillRect(0, 0, atlasW, atlasH)
+  c.scale(tileScale, tileScale)
+  ec.scale(tileScale, tileScale)
+
+  const height = new Float32Array(nrW * nrH).fill(0.5)
+  const rough = new Float32Array(nrW * nrH).fill(0.86)
   const rng = random(9041)
 
   const drawTile = (
@@ -1676,695 +1948,545 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     const idx = WORLD_TILE_INDEX[tile]
     const col = idx % ATLAS_GRID_X
     const row = Math.floor(idx / ATLAS_GRID_X)
-    const ox = col * ATLAS_TILE_PX
-    const oy = row * ATLAS_TILE_PX
-    const nrOx = col * ATLAS_NR_TILE_PX
-    const nrOy = row * ATLAS_NR_TILE_PX
-    const pad = 10
+    const ox = col * ATLAS_LOGICAL_TILE_PX
+    const oy = row * ATLAS_LOGICAL_TILE_PX
+    const nrOx = col * nrTilePx
+    const nrOy = row * nrTilePx
+    const pad = 12
     c.save()
     c.beginPath()
-    c.rect(ox + pad, oy + pad, ATLAS_TILE_PX - pad * 2, ATLAS_TILE_PX - pad * 2)
+    c.rect(ox + pad, oy + pad, ATLAS_LOGICAL_TILE_PX - pad * 2, ATLAS_LOGICAL_TILE_PX - pad * 2)
     c.clip()
     ec.save()
     ec.beginPath()
-    ec.rect(ox + pad, oy + pad, ATLAS_TILE_PX - pad * 2, ATLAS_TILE_PX - pad * 2)
+    ec.rect(ox + pad, oy + pad, ATLAS_LOGICAL_TILE_PX - pad * 2, ATLAS_LOGICAL_TILE_PX - pad * 2)
     ec.clip()
-    fn(ox + ATLAS_TILE_PX * 0.5, oy + ATLAS_TILE_PX * 0.5, ox, oy, nrOx, nrOy, random(7100 + idx * 337))
+    fn(
+      ox + ATLAS_LOGICAL_TILE_PX * 0.5,
+      oy + ATLAS_LOGICAL_TILE_PX * 0.5,
+      ox,
+      oy,
+      nrOx,
+      nrOy,
+      random(7100 + idx * 337),
+    )
     c.restore()
     ec.restore()
   }
 
-  // Tile 0: concrete_small (crisp 5.56mm spall pit with chalky pulverized concrete halo)
+  // Tile 0: concrete_small (photorealistic 5.56mm spall cone: pale fractured mortar collar, fine hairline cracks, crisp dark bore!)
   drawTile('concrete_small', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const dust = c.createRadialGradient(cx, cy, 12, cx, cy, 102)
-    dust.addColorStop(0, 'rgba(26, 23, 20, 0.96)')
-    dust.addColorStop(0.28, 'rgba(218, 212, 200, 0.92)')
-    dust.addColorStop(0.58, 'rgba(188, 180, 168, 0.54)')
-    dust.addColorStop(1, 'rgba(150, 142, 130, 0)')
-    c.fillStyle = dust
-    c.fillRect(cx - 115, cy - 115, 230, 230)
+    drawOrganicDustApron(c, cx, cy, 86, r, [204, 198, 188], 0.48, 7)
 
-    // Organic jagged hairline stress fractures (not uniform spokes)
-    c.strokeStyle = 'rgba(34, 30, 26, 0.72)'
-    c.lineWidth = 2.2
+    // Irregular stepped outer chipped concrete lip
+    jaggedLoop(c, cx + 1.5, cy - 1, 46, 42, 22, 0.22, r)
+    const lipG = c.createRadialGradient(cx + 5, cy + 7, 8, cx, cy, 52)
+    lipG.addColorStop(0, 'rgba(136, 128, 118, 0.96)')
+    lipG.addColorStop(0.55, 'rgba(210, 204, 192, 0.94)')
+    lipG.addColorStop(1, 'rgba(176, 168, 156, 0.72)')
+    c.fillStyle = lipG
+    c.fill()
+
+    // Fine tapered hairline stress fractures (organic, delicate, zero stick-figure lines!)
     for (let i = 0; i < 6; i++) {
-      const a = i * 1.04 + (r() - 0.5) * 0.55
-      const len = 36 + r() * 44
-      c.beginPath()
-      c.moveTo(cx + Math.cos(a) * 14, cy + Math.sin(a) * 14)
-      c.lineTo(
-        cx + Math.cos(a + (r() - 0.5) * 0.3) * (len * 0.55),
-        cy + Math.sin(a + (r() - 0.5) * 0.3) * (len * 0.55),
+      const a = (i / 6) * Math.PI * 2 + (r() - 0.5) * 0.65
+      drawTaperedFracture(
+        c,
+        cx + Math.cos(a) * 18,
+        cy + Math.sin(a) * 18,
+        a,
+        28 + r() * 34,
+        1.65,
+        r,
+        'rgba(46, 42, 38, 0.76)',
+        i % 2 === 0,
       )
-      c.lineTo(cx + Math.cos(a + (r() - 0.5) * 0.25) * len, cy + Math.sin(a + (r() - 0.5) * 0.25) * len)
-      c.stroke()
     }
-    jaggedLoop(c, cx, cy, 38, 35, 16, 0.24, r)
-    c.fillStyle = 'rgba(202, 194, 182, 0.94)'
+
+    // Inner recessed shadowed fracture shelf + subtle sunlit lower bevel
+    jaggedLoop(c, cx, cy, 29, 27, 18, 0.2, r)
+    const wallG = c.createLinearGradient(cx, cy - 28, cx, cy + 28)
+    wallG.addColorStop(0, 'rgba(42, 38, 34, 0.98)')
+    wallG.addColorStop(0.55, 'rgba(92, 86, 78, 0.96)')
+    wallG.addColorStop(1, 'rgba(186, 178, 166, 0.94)')
+    c.fillStyle = wallG
     c.fill()
-    jaggedLoop(c, cx, cy, 20, 19, 14, 0.2, r)
-    c.fillStyle = 'rgba(18, 16, 14, 1)'
+
+    drawConcreteAggregate(c, cx, cy, 16, 44, 24, r)
+
+    // Deep dark crisp 5.56mm bullet bore + faint propellant carbon smudge
+    const soot = c.createRadialGradient(cx, cy, 6, cx, cy, 24)
+    soot.addColorStop(0, 'rgba(12, 11, 10, 0.98)')
+    soot.addColorStop(0.55, 'rgba(26, 23, 20, 0.65)')
+    soot.addColorStop(1, 'rgba(26, 23, 20, 0)')
+    c.fillStyle = soot
+    c.beginPath()
+    c.arc(cx, cy, 24, 0, Math.PI * 2)
     c.fill()
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.1,
-      0.34,
-      0.44,
-      0.18,
-      0.92,
-      0.95,
-    )
+
+    jaggedLoop(c, cx - 0.5, cy + 0.5, 14, 13.5, 14, 0.16, r)
+    c.fillStyle = 'rgba(10, 9, 8, 1)'
+    c.fill()
+
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.08, 0.28, 0.45, 0.14, 0.94, 0.96)
   })
 
-  // Tile 1: concrete_heavy (photorealistic asymmetric .50 BMG blown-out rubble crater with pale chalk halo)
+  // Tile 1: concrete_heavy (visceral .50 BMG terraced masonry blowout: exposed aggregate shelves, deep shadowed cavity, delicate branching cracks!)
   drawTile('concrete_heavy', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const dust = c.createRadialGradient(cx, cy, 24, cx, cy, 114)
-    dust.addColorStop(0, 'rgba(18, 16, 14, 0.98)')
-    dust.addColorStop(0.45, 'rgba(206, 198, 186, 0.92)')
-    dust.addColorStop(0.74, 'rgba(182, 174, 162, 0.58)')
-    dust.addColorStop(1, 'rgba(155, 146, 134, 0)')
-    c.fillStyle = dust
-    c.fillRect(cx - 120, cy - 120, 240, 240)
+    drawOrganicDustApron(c, cx, cy, 106, r, [198, 192, 180], 0.56, 8)
 
-    // Jagged asymmetric stepped concrete spall shelf
-    jaggedLoop(c, cx + 3, cy - 2, 74, 68, 20, 0.24, r)
-    c.fillStyle = 'rgba(196, 188, 176, 0.95)'
+    // Outer stepped chipped limestone spall apron (asymmetric blown-out chunks!)
+    jaggedLoop(c, cx + 2, cy - 2, 72, 65, 26, 0.24, r)
+    const shelfG = c.createLinearGradient(cx - 20, cy - 68, cx + 20, cy + 68)
+    shelfG.addColorStop(0, 'rgba(122, 115, 106, 0.92)')
+    shelfG.addColorStop(0.45, 'rgba(196, 189, 178, 0.95)')
+    shelfG.addColorStop(1, 'rgba(218, 212, 200, 0.96)')
+    c.fillStyle = shelfG
     c.fill()
 
-    // Organic jagged branching fractures inside and around the pale spall ring
-    c.strokeStyle = 'rgba(26, 23, 20, 0.85)'
-    c.lineWidth = 3.0
-    for (let i = 0; i < 7; i++) {
-      const a = i * 0.9 + (r() - 0.5) * 0.5
-      const len = 58 + r() * 48
-      const midA = a + (r() - 0.5) * 0.35
-      const endA = midA + (r() - 0.5) * 0.3
-      c.beginPath()
-      c.moveTo(cx + Math.cos(a) * 26, cy + Math.sin(a) * 26)
-      c.lineTo(cx + Math.cos(midA) * (len * 0.55), cy + Math.sin(midA) * (len * 0.55))
-      c.lineTo(cx + Math.cos(endA) * len, cy + Math.sin(endA) * len)
-      c.stroke()
-    }
-
-    jaggedLoop(c, cx, cy, 48, 45, 18, 0.24, r)
-    c.fillStyle = 'rgba(72, 66, 60, 0.98)'
-    c.fill()
-    jaggedLoop(c, cx - 2, cy + 2, 30, 28, 14, 0.22, r)
-    c.fillStyle = 'rgba(12, 10, 9, 1)'
-    c.fill()
-    // Exposed pale aggregate gravel inside crater wall
-    for (let i = 0; i < 14; i++) {
-      const a = r() * Math.PI * 2
-      const d = 30 + r() * 28
-      c.fillStyle = i % 2 ? 'rgba(214, 206, 194, 0.88)' : 'rgba(116, 108, 98, 0.86)'
-      c.beginPath()
-      c.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 3.2 + r() * 4.2, 0, Math.PI * 2)
-      c.fill()
-    }
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.16,
-      0.45,
-      0.48,
-      0.3,
-      0.94,
-      0.96,
-    )
-  })
-
-  // Tile 2: concrete_pellet (crisp small shotgun buckshot pockmark)
-  drawTile('concrete_pellet', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const dust = c.createRadialGradient(cx, cy, 8, cx, cy, 78)
-    dust.addColorStop(0, 'rgba(32, 28, 24, 0.94)')
-    dust.addColorStop(0.32, 'rgba(176, 168, 156, 0.78)')
-    dust.addColorStop(0.68, 'rgba(148, 140, 128, 0.25)')
-    dust.addColorStop(1, 'rgba(140, 132, 120, 0)')
-    c.fillStyle = dust
-    c.fillRect(cx - 95, cy - 95, 190, 190)
-    jaggedLoop(c, cx, cy, 24, 22, 12, 0.22, r)
-    c.fillStyle = 'rgba(156, 148, 136, 0.9)'
-    c.fill()
-    jaggedLoop(c, cx, cy, 13, 12, 10, 0.2, r)
-    c.fillStyle = 'rgba(20, 18, 16, 1)'
-    c.fill()
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.08,
-      0.24,
-      0.36,
-      0.14,
-      0.92,
-      0.95,
-    )
-  })
-
-  // Tile 3: concrete_blunt (Titan Shock Fist / Seismic Slam crushed spiderweb concrete impact)
-  drawTile('concrete_blunt', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const dust = c.createRadialGradient(cx, cy, 10, cx, cy, 114)
-    dust.addColorStop(0, 'rgba(58, 52, 46, 0.88)')
-    dust.addColorStop(0.45, 'rgba(148, 140, 128, 0.56)')
-    dust.addColorStop(1, 'rgba(140, 132, 120, 0)')
-    c.fillStyle = dust
-    c.fillRect(cx - 120, cy - 120, 240, 240)
-    c.strokeStyle = 'rgba(26, 22, 19, 0.88)'
-    c.lineWidth = 3.2
-    for (let i = 0; i < 14; i++) {
-      const a = (i / 14) * Math.PI * 2 + (r() - 0.5) * 0.22
-      const len = 54 + r() * 54
-      c.beginPath()
-      c.moveTo(cx + Math.cos(a) * 6, cy + Math.sin(a) * 6)
-      c.lineTo(cx + Math.cos(a + 0.08) * (len * 0.5), cy + Math.sin(a + 0.08) * (len * 0.5))
-      c.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len)
-      c.stroke()
-    }
-    // Concentric crush rings
-    c.strokeStyle = 'rgba(34, 30, 26, 0.64)'
-    c.lineWidth = 2.2
-    for (const rad of [24, 48, 74]) {
-      jaggedLoop(c, cx, cy, rad, rad * 0.94, 18, 0.12, r)
-      c.stroke()
-    }
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.18,
-      0.44,
-      0.3,
-      0.16,
-      0.92,
-      0.95,
-    )
-  })
-
-  // Tile 4: metal_small (crisp 5.56mm metal puncture: dark hole + gleaming upturned bare-silver steel lip)
-  drawTile('metal_small', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const scorch = c.createRadialGradient(cx, cy, 10, cx, cy, 86)
-    scorch.addColorStop(0, 'rgba(18, 20, 22, 0.95)')
-    scorch.addColorStop(0.36, 'rgba(38, 40, 44, 0.62)')
-    scorch.addColorStop(0.68, 'rgba(56, 52, 48, 0.2)')
-    scorch.addColorStop(1, 'rgba(30, 30, 32, 0)')
-    c.fillStyle = scorch
-    c.fillRect(cx - 100, cy - 100, 200, 200)
-
-    // Bright exposed bare-silver upturned metallic lip
-    jaggedLoop(c, cx, cy, 34, 33, 18, 0.18, r)
-    const rimGrad = c.createRadialGradient(cx - 6, cy - 6, 8, cx, cy, 38)
-    rimGrad.addColorStop(0, 'rgba(242, 246, 250, 0.98)')
-    rimGrad.addColorStop(0.65, 'rgba(182, 190, 198, 0.92)')
-    rimGrad.addColorStop(1, 'rgba(92, 98, 106, 0.85)')
-    c.fillStyle = rimGrad
-    c.fill()
-
-    // Crisp bullet bore through metal
-    jaggedLoop(c, cx, cy, 18, 17, 14, 0.12, r)
-    c.fillStyle = 'rgba(8, 10, 12, 1)'
-    c.fill()
-
-    // Fine metallic scrape scratches radiating from impact
-    c.strokeStyle = 'rgba(225, 232, 240, 0.65)'
-    c.lineWidth = 2
-    for (let i = 0; i < 6; i++) {
-      const a = r() * Math.PI * 2
-      c.beginPath()
-      c.moveTo(cx + Math.cos(a) * 24, cy + Math.sin(a) * 24)
-      c.lineTo(cx + Math.cos(a) * (44 + r() * 24), cy + Math.sin(a) * (44 + r() * 24))
-      c.stroke()
-    }
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.09,
-      0.28,
-      0.44,
-      0.34,
-      0.18,
-      0.78,
-    )
-  })
-
-  // Tile 5: metal_heavy (massive .50 BMG torn-steel breach with jagged peeled silver petals & wide blast scorch)
-  drawTile('metal_heavy', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const scorch = c.createRadialGradient(cx, cy, 24, cx, cy, 114)
-    scorch.addColorStop(0, 'rgba(10, 11, 13, 0.98)')
-    scorch.addColorStop(0.42, 'rgba(28, 28, 30, 0.82)')
-    scorch.addColorStop(0.75, 'rgba(48, 42, 38, 0.34)')
-    scorch.addColorStop(1, 'rgba(24, 22, 20, 0)')
-    c.fillStyle = scorch
-    c.fillRect(cx - 120, cy - 120, 240, 240)
-
-    // Jagged peeled steel petals flaring outward
+    // Branching tapered structural cracks radiating naturally into intact wall
     for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + (r() - 0.5) * 0.25
-      const rTip = 62 + r() * 22
-      c.fillStyle = i % 2 ? 'rgba(232, 238, 244, 0.95)' : 'rgba(176, 184, 194, 0.92)'
+      const a = (i / 8) * Math.PI * 2 + (r() - 0.5) * 0.55
+      drawTaperedFracture(
+        c,
+        cx + Math.cos(a) * 28,
+        cy + Math.sin(a) * 28,
+        a,
+        42 + r() * 44,
+        2.15,
+        r,
+        'rgba(34, 30, 26, 0.84)',
+        true,
+      )
+    }
+
+    // Secondary recessed concrete fracture terrace
+    jaggedLoop(c, cx - 1, cy + 1, 47, 43, 22, 0.22, r)
+    const midG = c.createLinearGradient(cx, cy - 45, cx, cy + 45)
+    midG.addColorStop(0, 'rgba(36, 33, 30, 0.98)')
+    midG.addColorStop(0.55, 'rgba(78, 72, 66, 0.97)')
+    midG.addColorStop(1, 'rgba(154, 146, 136, 0.95)')
+    c.fillStyle = midG
+    c.fill()
+
+    drawConcreteAggregate(c, cx, cy, 24, 68, 42, r)
+
+    // Deep shadowed anti-materiel entry core
+    jaggedLoop(c, cx - 1.5, cy + 1.5, 25, 23, 16, 0.2, r)
+    const coreG = c.createRadialGradient(cx, cy, 3, cx, cy, 28)
+    coreG.addColorStop(0, 'rgba(7, 6, 5, 1)')
+    coreG.addColorStop(0.72, 'rgba(16, 14, 12, 0.99)')
+    coreG.addColorStop(1, 'rgba(48, 44, 39, 0.92)')
+    c.fillStyle = coreG
+    c.fill()
+
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.13, 0.39, 0.49, 0.22, 0.95, 0.97)
+  })
+
+  // Tile 2: concrete_pellet (crisp compact buckshot / 4.2mm concrete chip pockmark)
+  drawTile('concrete_pellet', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
+    drawOrganicDustApron(c, cx, cy, 62, r, [196, 190, 178], 0.42, 5)
+    jaggedLoop(c, cx, cy, 28, 25, 16, 0.22, r)
+    const g = c.createLinearGradient(cx, cy - 26, cx, cy + 26)
+    g.addColorStop(0, 'rgba(78, 72, 66, 0.94)')
+    g.addColorStop(0.6, 'rgba(176, 168, 156, 0.92)')
+    g.addColorStop(1, 'rgba(208, 202, 190, 0.9)')
+    c.fillStyle = g
+    c.fill()
+    drawConcreteAggregate(c, cx, cy, 10, 28, 12, r)
+    jaggedLoop(c, cx, cy, 12, 11.5, 12, 0.18, r)
+    c.fillStyle = 'rgba(14, 13, 12, 1)'
+    c.fill()
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.06, 0.2, 0.38, 0.1, 0.93, 0.96)
+  })
+
+  // Tile 3: concrete_blunt (Titan Shock Fist / heavy blunt impact: spiderweb crushed concrete fracture)
+  drawTile('concrete_blunt', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
+    drawOrganicDustApron(c, cx, cy, 104, r, [178, 170, 158], 0.44, 7)
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + (r() - 0.5) * 0.28
+      drawTaperedFracture(
+        c,
+        cx + Math.cos(a) * 6,
+        cy + Math.sin(a) * 6,
+        a,
+        44 + r() * 52,
+        2.3,
+        r,
+        'rgba(30, 26, 23, 0.84)',
+        i % 2 === 0,
+      )
+    }
+    c.strokeStyle = 'rgba(40, 36, 32, 0.58)'
+    c.lineWidth = 1.6
+    for (const rad of [22, 44, 68]) {
+      jaggedLoop(c, cx, cy, rad, rad * 0.93, 20, 0.14, r)
+      c.stroke()
+    }
+    drawConcreteAggregate(c, cx, cy, 8, 52, 22, r)
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.14, 0.4, 0.3, 0.14, 0.93, 0.96)
+  })
+
+  // Tile 4: metal_small (crisp 5.56mm steel perforation: dark bore, specular curled silver burr, chipped paint collar & carbon ring!)
+  drawTile('metal_small', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
+    // Subtle dark carbon-propellant & flaked paint collar
+    const scorch = c.createRadialGradient(cx, cy, 10, cx, cy, 74)
+    scorch.addColorStop(0, 'rgba(14, 16, 18, 0.94)')
+    scorch.addColorStop(0.38, 'rgba(30, 33, 38, 0.54)')
+    scorch.addColorStop(0.72, 'rgba(42, 44, 48, 0.14)')
+    scorch.addColorStop(1, 'rgba(24, 26, 28, 0)')
+    c.fillStyle = scorch
+    c.beginPath()
+    c.arc(cx, cy, 74, 0, Math.PI * 2)
+    c.fill()
+
+    // Irregular flaked-off paint border revealing brushed raw galvanized steel underneath
+    jaggedLoop(c, cx, cy, 35, 33, 22, 0.22, r)
+    const rimG = c.createLinearGradient(cx - 28, cy - 28, cx + 28, cy + 28)
+    rimG.addColorStop(0, 'rgba(244, 248, 252, 0.98)')
+    rimG.addColorStop(0.45, 'rgba(176, 184, 194, 0.94)')
+    rimG.addColorStop(0.8, 'rgba(94, 100, 108, 0.9)')
+    rimG.addColorStop(1, 'rgba(222, 230, 238, 0.94)')
+    c.fillStyle = rimG
+    c.fill()
+
+    // Fine metallic radial scratch streaks
+    c.strokeStyle = 'rgba(232, 238, 246, 0.58)'
+    for (let i = 0; i < 8; i++) {
+      const a = r() * Math.PI * 2
+      c.lineWidth = 0.8 + r() * 1.1
       c.beginPath()
-      c.moveTo(cx + Math.cos(a - 0.24) * 28, cy + Math.sin(a - 0.24) * 28)
-      c.lineTo(cx + Math.cos(a) * rTip, cy + Math.sin(a) * rTip)
-      c.lineTo(cx + Math.cos(a + 0.24) * 28, cy + Math.sin(a + 0.24) * 28)
+      c.moveTo(cx + Math.cos(a) * 18, cy + Math.sin(a) * 18)
+      c.lineTo(cx + Math.cos(a) * (36 + r() * 24), cy + Math.sin(a) * (36 + r() * 24))
+      c.stroke()
+    }
+
+    // Crisp dark metal bore + upturned silver inner burr highlight
+    jaggedLoop(c, cx, cy, 17, 16, 16, 0.14, r)
+    c.fillStyle = 'rgba(7, 8, 10, 1)'
+    c.fill()
+    c.strokeStyle = 'rgba(246, 250, 255, 0.85)'
+    c.lineWidth = 1.6
+    c.beginPath()
+    c.arc(cx - 1, cy - 1, 17.5, -Math.PI * 0.85, Math.PI * 0.2)
+    c.stroke()
+
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.08, 0.25, 0.44, 0.34, 0.16, 0.78)
+  })
+
+  // Tile 5: metal_heavy (.50 BMG torn-steel breach: peeled metallic burrs, heat-blued rim & crisp dark penetration!)
+  drawTile('metal_heavy', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
+    const scorch = c.createRadialGradient(cx, cy, 18, cx, cy, 98)
+    scorch.addColorStop(0, 'rgba(8, 9, 11, 0.98)')
+    scorch.addColorStop(0.42, 'rgba(24, 26, 30, 0.72)')
+    scorch.addColorStop(0.75, 'rgba(42, 38, 36, 0.24)')
+    scorch.addColorStop(1, 'rgba(20, 20, 22, 0)')
+    c.fillStyle = scorch
+    c.beginPath()
+    c.arc(cx, cy, 98, 0, Math.PI * 2)
+    c.fill()
+
+    // Irregular chipped-paint steel halo
+    jaggedLoop(c, cx, cy, 56, 53, 24, 0.2, r)
+    c.fillStyle = 'rgba(116, 124, 134, 0.88)'
+    c.fill()
+
+    // Asymmetric curled bare-steel tear flaps (organic widths & bevel shading, never uniform star points!)
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2 + (r() - 0.5) * 0.42
+      const spread = 0.2 + r() * 0.16
+      const rTip = 46 + r() * 24
+      const g = c.createLinearGradient(
+        cx + Math.cos(a) * 20,
+        cy + Math.sin(a) * 20,
+        cx + Math.cos(a) * rTip,
+        cy + Math.sin(a) * rTip,
+      )
+      g.addColorStop(0, 'rgba(72, 78, 86, 0.96)')
+      g.addColorStop(0.55, 'rgba(218, 226, 236, 0.96)')
+      g.addColorStop(1, 'rgba(248, 252, 255, 0.98)')
+      c.fillStyle = g
+      c.beginPath()
+      c.moveTo(cx + Math.cos(a - spread) * 22, cy + Math.sin(a - spread) * 22)
+      c.lineTo(cx + Math.cos(a - spread * 0.3) * rTip, cy + Math.sin(a - spread * 0.3) * rTip)
+      c.lineTo(
+        cx + Math.cos(a + spread * 0.4) * (rTip * 0.92),
+        cy + Math.sin(a + spread * 0.4) * (rTip * 0.92),
+      )
+      c.lineTo(cx + Math.cos(a + spread) * 22, cy + Math.sin(a + spread) * 22)
       c.closePath()
       c.fill()
+      c.strokeStyle = 'rgba(26, 30, 34, 0.72)'
+      c.lineWidth = 1.4
+      c.stroke()
     }
 
-    // Large ragged blown-in metal breach hole
-    jaggedLoop(c, cx, cy, 38, 36, 16, 0.22, r)
-    c.fillStyle = 'rgba(6, 7, 9, 1)'
+    // Deep ragged blown-in metal breach hole
+    jaggedLoop(c, cx, cy, 32, 30, 18, 0.22, r)
+    c.fillStyle = 'rgba(5, 6, 8, 1)'
     c.fill()
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.16,
-      0.42,
-      0.48,
-      0.4,
-      0.16,
-      0.74,
-    )
+
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.14, 0.38, 0.48, 0.4, 0.15, 0.74)
   })
 
-  // Tile 6: metal_pellet (hammered shotgun buckshot dent / dimple with gleaming metallic scuff)
+  // Tile 6: metal_pellet (hammered buckshot dimple with gleaming bare-steel scuff)
   drawTile('metal_pellet', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const dent = c.createRadialGradient(cx, cy, 4, cx, cy, 56)
-    dent.addColorStop(0, 'rgba(30, 34, 38, 0.95)')
-    dent.addColorStop(0.45, 'rgba(210, 218, 226, 0.88)')
-    dent.addColorStop(0.75, 'rgba(84, 88, 94, 0.35)')
-    dent.addColorStop(1, 'rgba(40, 42, 46, 0)')
+    const dent = c.createRadialGradient(cx, cy, 4, cx, cy, 48)
+    dent.addColorStop(0, 'rgba(26, 30, 34, 0.95)')
+    dent.addColorStop(0.42, 'rgba(206, 214, 224, 0.88)')
+    dent.addColorStop(0.74, 'rgba(72, 76, 82, 0.28)')
+    dent.addColorStop(1, 'rgba(34, 36, 40, 0)')
     c.fillStyle = dent
-    c.fillRect(cx - 70, cy - 70, 140, 140)
-    jaggedLoop(c, cx, cy, 16, 15, 10, 0.16, r)
-    c.fillStyle = 'rgba(26, 30, 34, 0.96)'
-    c.fill()
-    c.fillStyle = 'rgba(238, 244, 250, 0.85)'
     c.beginPath()
-    c.arc(cx - 4, cy - 4, 5.5, 0, Math.PI * 2)
+    c.arc(cx, cy, 48, 0, Math.PI * 2)
     c.fill()
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.08,
-      0.24,
-      0.32,
-      0.22,
-      0.18,
-      0.76,
-    )
+    jaggedLoop(c, cx, cy, 15, 14, 12, 0.16, r)
+    c.fillStyle = 'rgba(22, 26, 30, 0.96)'
+    c.fill()
+    c.fillStyle = 'rgba(242, 248, 255, 0.88)'
+    c.beginPath()
+    c.arc(cx - 4, cy - 4, 4.8, 0, Math.PI * 2)
+    c.fill()
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.07, 0.21, 0.32, 0.22, 0.16, 0.76)
   })
 
-  // Tile 7: metal_slash (Katana / Monoblade elongated gleaming silver steel scrape gouge)
+  // Tile 7: metal_slash (Katana / Monoblade razor silver steel gouge with chipped paint edge)
   drawTile('metal_slash', (cx, cy, ox, oy, nrOx, nrOy, _r) => {
-    // Dark scraped paint shadow border
-    c.fillStyle = 'rgba(26, 28, 32, 0.72)'
+    c.fillStyle = 'rgba(24, 26, 30, 0.68)'
     c.beginPath()
     c.moveTo(ox + 18, cy)
-    c.quadraticCurveTo(cx, cy - 26, ox + ATLAS_TILE_PX - 18, cy)
-    c.quadraticCurveTo(cx, cy + 26, ox + 18, cy)
+    c.quadraticCurveTo(cx, cy - 22, ox + ATLAS_LOGICAL_TILE_PX - 18, cy)
+    c.quadraticCurveTo(cx, cy + 22, ox + 18, cy)
     c.closePath()
     c.fill()
 
-    // Gleaming bare silver steel gouge!
-    const steelGrad = c.createLinearGradient(0, cy - 16, 0, cy + 16)
-    steelGrad.addColorStop(0, 'rgba(150, 160, 170, 0.9)')
-    steelGrad.addColorStop(0.35, 'rgba(248, 252, 255, 1)')
-    steelGrad.addColorStop(0.55, 'rgba(30, 34, 38, 1)')
-    steelGrad.addColorStop(0.75, 'rgba(232, 238, 245, 0.96)')
-    steelGrad.addColorStop(1, 'rgba(140, 148, 156, 0.85)')
+    const steelGrad = c.createLinearGradient(0, cy - 14, 0, cy + 14)
+    steelGrad.addColorStop(0, 'rgba(148, 158, 168, 0.9)')
+    steelGrad.addColorStop(0.32, 'rgba(250, 253, 255, 1)')
+    steelGrad.addColorStop(0.54, 'rgba(22, 25, 29, 1)')
+    steelGrad.addColorStop(0.76, 'rgba(232, 238, 246, 0.96)')
+    steelGrad.addColorStop(1, 'rgba(136, 144, 154, 0.84)')
     c.fillStyle = steelGrad
     c.beginPath()
     c.moveTo(ox + 22, cy)
-    c.quadraticCurveTo(cx, cy - 16, ox + ATLAS_TILE_PX - 22, cy)
-    c.quadraticCurveTo(cx, cy + 16, ox + 22, cy)
+    c.quadraticCurveTo(cx, cy - 13, ox + ATLAS_LOGICAL_TILE_PX - 22, cy)
+    c.quadraticCurveTo(cx, cy + 13, ox + 22, cy)
     c.closePath()
     c.fill()
-    stampSlashProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.42,
-      0.06,
-      0.38,
-      0.26,
-      0.16,
-    )
+    stampSlashProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.42, 0.055, 0.38, 0.26, 0.15)
   })
 
-  // Tile 8: sand_crater (disturbed desert sand impact pit + radial ejecta ridges)
+  // Tile 8: sand_crater (natural disturbed desert sand pit with organic asymmetric ejecta rim)
   drawTile('sand_crater', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    // Raised light sunlit ejected sand rim
-    const rim = c.createRadialGradient(cx, cy, 24, cx, cy, 110)
-    rim.addColorStop(0, 'rgba(92, 58, 34, 0.94)')
-    rim.addColorStop(0.35, 'rgba(128, 86, 52, 0.86)')
-    rim.addColorStop(0.62, 'rgba(226, 186, 134, 0.72)')
-    rim.addColorStop(0.84, 'rgba(208, 166, 114, 0.28)')
+    drawOrganicDustApron(c, cx, cy, 104, r, [218, 178, 128], 0.54, 8)
+    const rim = c.createRadialGradient(cx, cy, 18, cx, cy, 94)
+    rim.addColorStop(0, 'rgba(84, 52, 30, 0.94)')
+    rim.addColorStop(0.38, 'rgba(122, 82, 48, 0.82)')
+    rim.addColorStop(0.66, 'rgba(224, 184, 134, 0.64)')
     rim.addColorStop(1, 'rgba(196, 152, 102, 0)')
     c.fillStyle = rim
-    c.fillRect(cx - 115, cy - 115, 230, 230)
+    c.beginPath()
+    c.arc(cx, cy, 94, 0, Math.PI * 2)
+    c.fill()
 
-    // Radial ejected sand streaks
-    c.fillStyle = 'rgba(224, 184, 134, 0.42)'
-    for (let i = 0; i < 14; i++) {
-      const a = (i / 14) * Math.PI * 2 + (r() - 0.5) * 0.2
-      const len = 62 + r() * 42
+    // Organic sand splash streaks
+    c.fillStyle = 'rgba(226, 188, 138, 0.38)'
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + (r() - 0.5) * 0.35
+      const len = 54 + r() * 44
       c.beginPath()
-      c.moveTo(cx + Math.cos(a - 0.12) * 30, cy + Math.sin(a - 0.12) * 30)
+      c.moveTo(cx + Math.cos(a - 0.1) * 26, cy + Math.sin(a - 0.1) * 26)
       c.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len)
-      c.lineTo(cx + Math.cos(a + 0.12) * 30, cy + Math.sin(a + 0.12) * 30)
+      c.lineTo(cx + Math.cos(a + 0.1) * 26, cy + Math.sin(a + 0.1) * 26)
       c.closePath()
       c.fill()
     }
-    // Deep shadowed damp subsurface sand core
-    jaggedLoop(c, cx, cy, 34, 32, 16, 0.18, r)
-    c.fillStyle = 'rgba(72, 44, 24, 0.95)'
+    jaggedLoop(c, cx, cy, 30, 28, 18, 0.2, r)
+    c.fillStyle = 'rgba(68, 42, 22, 0.95)'
     c.fill()
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.16,
-      0.42,
-      0.42,
-      0.26,
-      0.94,
-      0.92,
-    )
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.14, 0.39, 0.42, 0.24, 0.94, 0.92)
   })
 
-  // Tile 9: glass_shatter (spiderweb bullet hole on tower observation glass)
+  // Tile 9: glass_shatter (razor-crisp tempered glass spiderweb + powdery frosted bullseye collar, zero muddy grey blob!)
   drawTile('glass_shatter', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const frost = c.createRadialGradient(cx, cy, 8, cx, cy, 106)
+    const frost = c.createRadialGradient(cx, cy, 6, cx, cy, 46)
     frost.addColorStop(0, 'rgba(12, 18, 24, 0.92)')
-    frost.addColorStop(0.24, 'rgba(225, 244, 255, 0.82)')
-    frost.addColorStop(0.58, 'rgba(200, 230, 248, 0.32)')
-    frost.addColorStop(1, 'rgba(190, 225, 245, 0)')
+    frost.addColorStop(0.32, 'rgba(232, 248, 255, 0.88)')
+    frost.addColorStop(0.68, 'rgba(210, 238, 252, 0.32)')
+    frost.addColorStop(1, 'rgba(200, 232, 248, 0)')
     c.fillStyle = frost
-    c.fillRect(cx - 115, cy - 115, 230, 230)
+    c.beginPath()
+    c.arc(cx, cy, 46, 0, Math.PI * 2)
+    c.fill()
 
-    // Crisp white radiating spiderweb cracks
-    c.strokeStyle = 'rgba(242, 250, 255, 0.92)'
-    c.lineWidth = 2.4
+    // Crisp tapered crystalline radial stress cracks
     for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2 + (r() - 0.5) * 0.2
-      const len = 52 + r() * 58
-      c.beginPath()
-      c.moveTo(cx + Math.cos(a) * 10, cy + Math.sin(a) * 10)
-      c.lineTo(cx + Math.cos(a + 0.05) * (len * 0.5), cy + Math.sin(a + 0.05) * (len * 0.5))
-      c.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len)
+      const a = (i / 16) * Math.PI * 2 + (r() - 0.5) * 0.24
+      drawTaperedFracture(
+        c,
+        cx + Math.cos(a) * 9,
+        cy + Math.sin(a) * 9,
+        a,
+        44 + r() * 58,
+        1.7,
+        r,
+        'rgba(244, 252, 255, 0.92)',
+        i % 3 === 0,
+      )
+    }
+    c.strokeStyle = 'rgba(234, 248, 255, 0.72)'
+    c.lineWidth = 1.25
+    for (const rad of [20, 38, 60]) {
+      jaggedLoop(c, cx, cy, rad, rad * 0.95, 18, 0.1, r)
       c.stroke()
     }
-    // Concentric spiderweb rings
-    c.strokeStyle = 'rgba(235, 248, 255, 0.8)'
-    c.lineWidth = 1.8
-    for (const rad of [24, 44, 68]) {
-      jaggedLoop(c, cx, cy, rad, rad * 0.96, 16, 0.09, r)
-      c.stroke()
-    }
-    // Dark punched glass hole
-    jaggedLoop(c, cx, cy, 14, 13, 10, 0.2, r)
+    jaggedLoop(c, cx, cy, 12, 11.5, 12, 0.18, r)
     c.fillStyle = 'rgba(6, 12, 18, 0.96)'
     c.fill()
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.08,
-      0.36,
-      0.34,
-      0.14,
-      0.14,
-      0.32,
-    )
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.07, 0.34, 0.34, 0.12, 0.12, 0.28)
   })
 
-  // Tile 10: concrete_slash (Katana / Monoblade diagonal stone chisel score mark)
+  // Tile 10: concrete_slash (cold-steel chisel score mark on concrete)
   drawTile('concrete_slash', (cx, cy, ox, oy, nrOx, nrOy, _r) => {
-    c.fillStyle = 'rgba(182, 174, 160, 0.72)'
+    c.fillStyle = 'rgba(186, 178, 166, 0.68)'
     c.beginPath()
-    c.moveTo(ox + 20, cy)
-    c.quadraticCurveTo(cx, cy - 22, ox + ATLAS_TILE_PX - 20, cy)
-    c.quadraticCurveTo(cx, cy + 22, ox + 20, cy)
+    c.moveTo(ox + 22, cy)
+    c.quadraticCurveTo(cx, cy - 18, ox + ATLAS_LOGICAL_TILE_PX - 22, cy)
+    c.quadraticCurveTo(cx, cy + 18, ox + 22, cy)
     c.closePath()
     c.fill()
-    c.fillStyle = 'rgba(26, 23, 20, 0.96)'
+    c.fillStyle = 'rgba(24, 21, 18, 0.96)'
     c.beginPath()
     c.moveTo(ox + 26, cy)
-    c.quadraticCurveTo(cx, cy - 8, ox + ATLAS_TILE_PX - 26, cy)
-    c.quadraticCurveTo(cx, cy + 8, ox + 26, cy)
+    c.quadraticCurveTo(cx, cy - 6.5, ox + ATLAS_LOGICAL_TILE_PX - 26, cy)
+    c.quadraticCurveTo(cx, cy + 6.5, ox + 26, cy)
     c.closePath()
     c.fill()
-    stampSlashProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.4,
-      0.05,
-      0.36,
-      0.16,
-      0.92,
-    )
+    stampSlashProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.4, 0.045, 0.34, 0.14, 0.92)
   })
 
-  // Tile 11: blast_crater (Grenade explosion wide radial blackened soot crater)
+  // Tile 11: blast_crater (Grenade / rocket detonation soot blast crater with shrapnel pockmarks)
   drawTile('blast_crater', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const soot = c.createRadialGradient(cx, cy, 12, cx, cy, 114)
-    soot.addColorStop(0, 'rgba(10, 9, 8, 0.98)')
-    soot.addColorStop(0.36, 'rgba(24, 21, 18, 0.9)')
-    soot.addColorStop(0.68, 'rgba(42, 36, 30, 0.48)')
-    soot.addColorStop(1, 'rgba(30, 26, 22, 0)')
+    drawOrganicDustApron(c, cx, cy, 112, r, [26, 22, 19], 0.88, 9)
+    const soot = c.createRadialGradient(cx, cy, 12, cx, cy, 98)
+    soot.addColorStop(0, 'rgba(9, 8, 7, 0.98)')
+    soot.addColorStop(0.4, 'rgba(22, 19, 16, 0.86)')
+    soot.addColorStop(0.72, 'rgba(38, 32, 28, 0.36)')
+    soot.addColorStop(1, 'rgba(26, 22, 18, 0)')
     c.fillStyle = soot
-    c.fillRect(cx - 120, cy - 120, 240, 240)
-    // Spiky supersonic blast rays
-    c.fillStyle = 'rgba(18, 15, 13, 0.62)'
-    for (let i = 0; i < 20; i++) {
-      const a = (i / 20) * Math.PI * 2 + (r() - 0.5) * 0.18
-      const len = 76 + r() * 40
+    c.beginPath()
+    c.arc(cx, cy, 98, 0, Math.PI * 2)
+    c.fill()
+    c.fillStyle = 'rgba(18, 15, 13, 0.52)'
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * Math.PI * 2 + (r() - 0.5) * 0.24
+      const len = 64 + r() * 44
       c.beginPath()
-      c.moveTo(cx + Math.cos(a - 0.08) * 28, cy + Math.sin(a - 0.08) * 28)
+      c.moveTo(cx + Math.cos(a - 0.07) * 24, cy + Math.sin(a - 0.07) * 24)
       c.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len)
-      c.lineTo(cx + Math.cos(a + 0.08) * 28, cy + Math.sin(a + 0.08) * 28)
+      c.lineTo(cx + Math.cos(a + 0.07) * 24, cy + Math.sin(a + 0.07) * 24)
       c.closePath()
       c.fill()
     }
-    // Scattered shrapnel pockmarks
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 14; i++) {
       const a = r() * Math.PI * 2
-      const d = 24 + r() * 54
+      const d = 22 + r() * 58
       c.fillStyle = 'rgba(8, 7, 6, 0.96)'
       c.beginPath()
-      c.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 3 + r() * 4, 0, Math.PI * 2)
+      c.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 2.2 + r() * 3.8, 0, Math.PI * 2)
       c.fill()
     }
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.18,
-      0.45,
-      0.42,
-      0.18,
-      0.96,
-      0.96,
-    )
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.16, 0.44, 0.42, 0.16, 0.96, 0.96)
   })
 
-  // Tile 12: railgun_bore (M-90 Railgun hypervelocity vitrified bore + organic shock fissures + electric cyan/molten glow!)
+  // Tile 12: railgun_bore (M-90 hypersonic vitrified bore + organic supersonic fissures + glowing heated collar!)
   drawTile('railgun_bore', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const halo = c.createRadialGradient(cx, cy, 18, cx, cy, 114)
-    halo.addColorStop(0, 'rgba(8, 10, 14, 1)')
-    halo.addColorStop(0.38, 'rgba(24, 28, 34, 0.94)')
-    halo.addColorStop(0.68, 'rgba(72, 76, 82, 0.46)')
-    halo.addColorStop(1, 'rgba(40, 42, 46, 0)')
-    c.fillStyle = halo
-    c.fillRect(cx - 120, cy - 120, 240, 240)
+    drawOrganicDustApron(c, cx, cy, 98, r, [44, 46, 52], 0.62, 7)
 
-    // Organic jagged supersonic shock fissures (varied angles & kinks)
-    c.strokeStyle = 'rgba(16, 18, 22, 0.88)'
-    c.lineWidth = 3.0
     for (let i = 0; i < 9; i++) {
-      const a = i * 0.7 + (r() - 0.5) * 0.42
-      const len = 56 + r() * 50
-      const ma = a + (r() - 0.5) * 0.32
-      c.beginPath()
-      c.moveTo(cx + Math.cos(a) * 28, cy + Math.sin(a) * 28)
-      c.lineTo(cx + Math.cos(ma) * (len * 0.55), cy + Math.sin(ma) * (len * 0.55))
-      c.lineTo(cx + Math.cos(ma + (r() - 0.5) * 0.25) * len, cy + Math.sin(ma + (r() - 0.5) * 0.25) * len)
-      c.stroke()
+      const a = (i / 9) * Math.PI * 2 + (r() - 0.5) * 0.42
+      drawTaperedFracture(
+        c,
+        cx + Math.cos(a) * 26,
+        cy + Math.sin(a) * 26,
+        a,
+        42 + r() * 44,
+        2.2,
+        r,
+        'rgba(18, 20, 24, 0.86)',
+        i % 2 === 0,
+      )
     }
 
-    // Vitrified glassed rim + clean hypervelocity bore
-    jaggedLoop(c, cx, cy, 48, 46, 20, 0.14, r)
+    jaggedLoop(c, cx, cy, 44, 42, 22, 0.13, r)
     c.fillStyle = 'rgba(22, 26, 32, 0.98)'
     c.fill()
     c.fillStyle = 'rgba(4, 6, 10, 1)'
     c.beginPath()
-    c.arc(cx, cy, 29, 0, Math.PI * 2)
+    c.arc(cx, cy, 26, 0, Math.PI * 2)
     c.fill()
 
-    // Ring-focused emissive glow (dark deep bore center + blazing molten vitrified rim so it reads as a glowing tunnel!)
-    const eg = ec.createRadialGradient(cx, cy, 14, cx, cy, 62)
-    eg.addColorStop(0, 'rgba(45, 45, 45, 1)')
-    eg.addColorStop(0.4, 'rgba(255, 255, 255, 1)')
-    eg.addColorStop(0.64, 'rgba(210, 210, 210, 0.9)')
+    const eg = ec.createRadialGradient(cx, cy, 12, cx, cy, 56)
+    eg.addColorStop(0, 'rgba(40, 40, 40, 1)')
+    eg.addColorStop(0.42, 'rgba(255, 255, 255, 1)')
+    eg.addColorStop(0.66, 'rgba(205, 205, 205, 0.88)')
     eg.addColorStop(1, 'rgba(0, 0, 0, 0)')
     ec.fillStyle = eg
-    ec.fillRect(cx - 75, cy - 75, 150, 150)
+    ec.fillRect(cx - 70, cy - 70, 140, 140)
 
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.14,
-      0.42,
-      0.48,
-      0.3,
-      0.24,
-      0.88,
-    )
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.12, 0.38, 0.49, 0.28, 0.22, 0.88)
   })
 
-  // Tile 13: phaser_melt (X-4 Phaser bubbling molten slag melt pit + heavy char halo)
+  // Tile 13: phaser_melt (X-4 Phaser bubbling molten slag melt pit + organic char soot halo)
   drawTile('phaser_melt', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const scorch = c.createRadialGradient(cx, cy, 16, cx, cy, 112)
-    scorch.addColorStop(0, 'rgba(14, 10, 8, 1)')
-    scorch.addColorStop(0.45, 'rgba(26, 19, 16, 0.94)')
-    scorch.addColorStop(0.76, 'rgba(42, 30, 24, 0.46)')
-    scorch.addColorStop(1, 'rgba(24, 18, 14, 0)')
-    c.fillStyle = scorch
-    c.fillRect(cx - 118, cy - 118, 236, 236)
-
-    jaggedLoop(c, cx, cy, 52, 48, 20, 0.2, r)
-    c.fillStyle = 'rgba(12, 9, 8, 1)'
+    drawOrganicDustApron(c, cx, cy, 98, r, [24, 18, 15], 0.78, 8)
+    jaggedLoop(c, cx, cy, 48, 44, 22, 0.2, r)
+    c.fillStyle = 'rgba(11, 8, 7, 1)'
     c.fill()
 
-    // Emissive molten slag puddle with cooled slag islands
-    const mg = ec.createRadialGradient(cx, cy, 6, cx, cy, 64)
+    const mg = ec.createRadialGradient(cx, cy, 5, cx, cy, 58)
     mg.addColorStop(0, 'rgba(255, 255, 255, 1)')
-    mg.addColorStop(0.54, 'rgba(230, 230, 230, 0.92)')
-    mg.addColorStop(0.8, 'rgba(105, 105, 105, 0.45)')
+    mg.addColorStop(0.54, 'rgba(228, 228, 228, 0.9)')
+    mg.addColorStop(0.8, 'rgba(98, 98, 98, 0.42)')
     mg.addColorStop(1, 'rgba(0, 0, 0, 0)')
     ec.fillStyle = mg
-    ec.fillRect(cx - 80, cy - 80, 160, 160)
-    ec.fillStyle = 'rgba(0, 0, 0, 0.7)'
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + r() * 0.4
-      const d = 16 + r() * 24
+    ec.fillRect(cx - 72, cy - 72, 144, 144)
+    ec.fillStyle = 'rgba(0, 0, 0, 0.72)'
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + r() * 0.45
+      const d = 14 + r() * 22
       ec.beginPath()
-      ec.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 7 + r() * 7, 0, Math.PI * 2)
+      ec.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 5.5 + r() * 6.5, 0, Math.PI * 2)
       ec.fill()
     }
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.17,
-      0.42,
-      0.42,
-      0.26,
-      0.34,
-      0.94,
-    )
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.15, 0.39, 0.44, 0.24, 0.3, 0.94)
   })
 
-  // Tile 14: saber_slash (Solaris Lightsaber dramatic glowing diagonal molten plasma cut trench!)
+  // Tile 14: saber_slash (Solaris Lightsaber glowing diagonal molten plasma cut trench + HAZ char border!)
   drawTile('saber_slash', (cx, cy, ox, oy, nrOx, nrOy, _r) => {
-    const band = c.createLinearGradient(0, cy - 64, 0, cy + 64)
+    const band = c.createLinearGradient(0, cy - 58, 0, cy + 58)
     band.addColorStop(0, 'rgba(16, 12, 10, 0)')
-    band.addColorStop(0.24, 'rgba(22, 16, 14, 0.84)')
-    band.addColorStop(0.5, 'rgba(8, 6, 5, 1)')
-    band.addColorStop(0.76, 'rgba(22, 16, 14, 0.84)')
+    band.addColorStop(0.24, 'rgba(24, 18, 15, 0.82)')
+    band.addColorStop(0.5, 'rgba(7, 5, 4, 1)')
+    band.addColorStop(0.76, 'rgba(24, 18, 15, 0.82)')
     band.addColorStop(1, 'rgba(16, 12, 10, 0)')
     c.save()
     c.beginPath()
-    c.ellipse(cx, cy, 114, 62, 0, 0, Math.PI * 2)
+    c.ellipse(cx, cy, 114, 56, 0, 0, Math.PI * 2)
     c.clip()
     c.fillStyle = band
-    c.fillRect(ox, oy, ATLAS_TILE_PX, ATLAS_TILE_PX)
+    c.fillRect(ox, oy, ATLAS_LOGICAL_TILE_PX, ATLAS_LOGICAL_TILE_PX)
     c.restore()
 
-    // Deep charred cut groove
     c.fillStyle = 'rgba(6, 4, 4, 1)'
     c.beginPath()
     c.moveTo(ox + 16, cy)
-    c.quadraticCurveTo(cx, cy - 22, ox + ATLAS_TILE_PX - 16, cy)
-    c.quadraticCurveTo(cx, cy + 22, ox + 16, cy)
+    c.quadraticCurveTo(cx, cy - 19, ox + ATLAS_LOGICAL_TILE_PX - 16, cy)
+    c.quadraticCurveTo(cx, cy + 19, ox + 16, cy)
     c.closePath()
     c.fill()
 
-    // Blazing HDR emissive molten trench!
-    const eg = ec.createLinearGradient(0, cy - 30, 0, cy + 30)
+    const eg = ec.createLinearGradient(0, cy - 26, 0, cy + 26)
     eg.addColorStop(0, 'rgba(0,0,0,0)')
     eg.addColorStop(0.28, 'rgba(180,180,180,0.85)')
     eg.addColorStop(0.5, 'rgba(255,255,255,1)')
@@ -2373,330 +2495,218 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     ec.save()
     ec.beginPath()
     ec.moveTo(ox + 16, cy)
-    ec.quadraticCurveTo(cx, cy - 28, ox + ATLAS_TILE_PX - 16, cy)
-    ec.quadraticCurveTo(cx, cy + 28, ox + 16, cy)
+    ec.quadraticCurveTo(cx, cy - 24, ox + ATLAS_LOGICAL_TILE_PX - 16, cy)
+    ec.quadraticCurveTo(cx, cy + 24, ox + 16, cy)
     ec.closePath()
     ec.clip()
     ec.fillStyle = eg
-    ec.fillRect(ox, oy, ATLAS_TILE_PX, ATLAS_TILE_PX)
+    ec.fillRect(ox, oy, ATLAS_LOGICAL_TILE_PX, ATLAS_LOGICAL_TILE_PX)
     ec.restore()
 
-    stampSlashProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.44,
-      0.08,
-      0.46,
-      0.28,
-      0.88,
-    )
+    stampSlashProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.44, 0.075, 0.46, 0.26, 0.88)
   })
 
-  // Tile 15: arc_web (Arc Conduit branching electric Lichtenberg scorch web!)
+  // Tile 15: arc_web (Arc Conduit fine high-voltage Lichtenberg carbonization tree!)
   drawTile('arc_web', (cx, cy, _ox, _oy, nrOx, nrOy, _r) => {
-    const core = c.createRadialGradient(cx, cy, 6, cx, cy, 88)
-    core.addColorStop(0, 'rgba(12, 16, 22, 0.96)')
-    core.addColorStop(0.4, 'rgba(24, 28, 34, 0.72)')
+    const core = c.createRadialGradient(cx, cy, 4, cx, cy, 78)
+    core.addColorStop(0, 'rgba(12, 16, 22, 0.94)')
+    core.addColorStop(0.4, 'rgba(24, 28, 34, 0.62)')
     core.addColorStop(1, 'rgba(20, 22, 26, 0)')
     c.fillStyle = core
-    c.fillRect(cx - 100, cy - 100, 200, 200)
+    c.beginPath()
+    c.arc(cx, cy, 78, 0, Math.PI * 2)
+    c.fill()
 
-    drawLichtenberg(c, cx, cy, 98, 9, random(6081), 'rgba(16, 18, 22, 0.94)', 5.6)
+    drawLichtenberg(c, cx, cy, 98, 9, random(6081), 'rgba(16, 18, 22, 0.94)', 4.2)
 
-    const eCore = ec.createRadialGradient(cx, cy, 4, cx, cy, 34)
+    const eCore = ec.createRadialGradient(cx, cy, 3, cx, cy, 30)
     eCore.addColorStop(0, 'rgba(255, 255, 255, 1)')
     eCore.addColorStop(1, 'rgba(0, 0, 0, 0)')
     ec.fillStyle = eCore
-    ec.fillRect(cx - 42, cy - 42, 84, 84)
-    drawLichtenberg(ec, cx, cy, 98, 9, random(6081), 'rgba(255, 255, 255, 0.98)', 4.0)
+    ec.fillRect(cx - 38, cy - 38, 76, 76)
+    drawLichtenberg(ec, cx, cy, 98, 9, random(6081), 'rgba(255, 255, 255, 0.98)', 3.0)
 
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.08,
-      0.34,
-      0.22,
-      0.1,
-      0.86,
-      0.94,
-    )
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.07, 0.32, 0.22, 0.1, 0.86, 0.94)
   })
 
-  // Tile 16: concrete_rebar (Deeply chewed concrete crater exposing rusted ribbed steel rebar & raw aggregate!)
+  // Tile 16: concrete_rebar (Deeply chewed concrete cavity exposing recessed corroded steel rebar & rough masonry aggregate!)
   drawTile('concrete_rebar', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const dust = c.createRadialGradient(cx, cy, 34, cx, cy, 118)
-    dust.addColorStop(0, 'rgba(18, 16, 14, 0.99)')
-    dust.addColorStop(0.52, 'rgba(196, 188, 174, 0.94)')
-    dust.addColorStop(0.8, 'rgba(170, 162, 150, 0.56)')
-    dust.addColorStop(1, 'rgba(148, 140, 128, 0)')
-    c.fillStyle = dust
-    c.fillRect(cx - 122, cy - 122, 244, 244)
+    drawOrganicDustApron(c, cx, cy, 112, r, [196, 189, 176], 0.62, 9)
 
-    // Wide stepped spalled limestone shelf
-    jaggedLoop(c, cx + 2, cy - 3, 94, 86, 22, 0.2, r)
-    c.fillStyle = 'rgba(194, 186, 174, 0.96)'
+    jaggedLoop(c, cx + 2, cy - 2, 84, 76, 26, 0.22, r)
+    const shelfG = c.createLinearGradient(cx, cy - 78, cx, cy + 78)
+    shelfG.addColorStop(0, 'rgba(128, 120, 110, 0.94)')
+    shelfG.addColorStop(0.55, 'rgba(196, 188, 176, 0.96)')
+    shelfG.addColorStop(1, 'rgba(216, 208, 196, 0.96)')
+    c.fillStyle = shelfG
     c.fill()
 
-    // Heavy structural fractures radiating outward
-    c.strokeStyle = 'rgba(24, 21, 18, 0.88)'
-    c.lineWidth = 3.4
     for (let i = 0; i < 9; i++) {
       const a = (i / 9) * Math.PI * 2 + (r() - 0.5) * 0.45
-      const len = 72 + r() * 44
-      const midA = a + (r() - 0.5) * 0.35
-      c.beginPath()
-      c.moveTo(cx + Math.cos(a) * 38, cy + Math.sin(a) * 38)
-      c.lineTo(cx + Math.cos(midA) * (len * 0.62), cy + Math.sin(midA) * (len * 0.62))
-      c.lineTo(cx + Math.cos(midA + (r() - 0.5) * 0.25) * len, cy + Math.sin(midA + (r() - 0.5) * 0.25) * len)
-      c.stroke()
+      drawTaperedFracture(
+        c,
+        cx + Math.cos(a) * 34,
+        cy + Math.sin(a) * 34,
+        a,
+        44 + r() * 44,
+        2.4,
+        r,
+        'rgba(28, 24, 21, 0.86)',
+        true,
+      )
     }
 
-    // Deep shadowed chewed masonry hollow
-    jaggedLoop(c, cx, cy, 66, 60, 20, 0.22, r)
-    c.fillStyle = 'rgba(54, 49, 44, 0.99)'
+    jaggedLoop(c, cx, cy, 58, 53, 22, 0.22, r)
+    c.fillStyle = 'rgba(48, 44, 39, 0.99)'
     c.fill()
-    jaggedLoop(c, cx - 2, cy + 2, 48, 44, 16, 0.22, r)
-    c.fillStyle = 'rgba(14, 12, 11, 1)'
+    jaggedLoop(c, cx - 2, cy + 2, 42, 38, 18, 0.22, r)
+    c.fillStyle = 'rgba(11, 10, 9, 1)'
     c.fill()
 
-    // Exposed crossed rusty ribbed steel rebar rods spanning the chewed hollow!
+    // Recessed crossed corroded ribbed steel rebar inside the blown masonry pocket
     c.save()
-    jaggedLoop(c, cx, cy, 64, 58, 20, 0.18, random(9912))
+    jaggedLoop(c, cx, cy, 56, 51, 20, 0.18, random(9912))
     c.clip()
     const bars: readonly [number, number, number, number][] = [
-      [cx - 66, cy - 16, cx + 66, cy - 12],
-      [cx - 66, cy + 20, cx + 66, cy + 16],
-      [cx - 18, cy - 64, cx - 12, cy + 64],
-      [cx + 22, cy - 64, cx + 18, cy + 64],
+      [cx - 60, cy - 14, cx + 60, cy - 10],
+      [cx - 60, cy + 18, cx + 60, cy + 14],
+      [cx - 16, cy - 58, cx - 10, cy + 58],
+      [cx + 20, cy - 58, cx + 16, cy + 58],
     ]
     for (const [x0, y0, x1, y1] of bars) {
-      c.strokeStyle = 'rgba(66, 44, 34, 0.98)'
-      c.lineWidth = 8.5
+      c.strokeStyle = 'rgba(58, 38, 28, 0.98)'
+      c.lineWidth = 7.2
       c.beginPath()
       c.moveTo(x0, y0)
       c.lineTo(x1, y1)
       c.stroke()
-      c.strokeStyle = 'rgba(138, 92, 62, 0.9)'
-      c.lineWidth = 3.2
+      c.strokeStyle = 'rgba(134, 88, 58, 0.88)'
+      c.lineWidth = 2.6
       c.beginPath()
-      c.moveTo(x0 - 1.5, y0 - 1.5)
-      c.lineTo(x1 - 1.5, y1 - 1.5)
+      c.moveTo(x0 - 1.2, y0 - 1.2)
+      c.lineTo(x1 - 1.2, y1 - 1.2)
       c.stroke()
     }
     c.restore()
 
-    // Chipped pale concrete aggregate chunks clinging to inner lip
-    for (let i = 0; i < 18; i++) {
-      const a = r() * Math.PI * 2
-      const d = 44 + r() * 34
-      c.fillStyle = i % 2 ? 'rgba(218, 210, 198, 0.9)' : 'rgba(104, 96, 86, 0.88)'
-      c.beginPath()
-      c.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 3.6 + r() * 5, 0, Math.PI * 2)
-      c.fill()
-    }
-
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.24,
-      0.47,
-      0.49,
-      0.34,
-      0.95,
-      0.96,
-    )
+    drawConcreteAggregate(c, cx, cy, 38, 76, 36, r)
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.2, 0.44, 0.49, 0.3, 0.95, 0.96)
   })
 
-  // Tile 17: metal_breach (Heavily torn sheet-metal breach with jagged outward-curled silver flaps & dark void!)
+  // Tile 17: metal_breach (Torn sheet-metal rupture with curled specular silver burrs & dark interior void!)
   drawTile('metal_breach', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const scorch = c.createRadialGradient(cx, cy, 34, cx, cy, 118)
-    scorch.addColorStop(0, 'rgba(6, 7, 9, 1)')
-    scorch.addColorStop(0.46, 'rgba(24, 26, 30, 0.9)')
-    scorch.addColorStop(0.76, 'rgba(46, 44, 42, 0.42)')
-    scorch.addColorStop(1, 'rgba(24, 24, 26, 0)')
-    c.fillStyle = scorch
-    c.fillRect(cx - 122, cy - 122, 244, 244)
+    drawOrganicDustApron(c, cx, cy, 108, r, [24, 26, 30], 0.72, 8)
 
-    // Wide peeled bare-silver sheet-metal petals tearing outward around breach
-    for (let i = 0; i < 11; i++) {
-      const a = (i / 11) * Math.PI * 2 + (r() - 0.5) * 0.25
-      const tip = 78 + r() * 32
-      c.fillStyle = i % 2 === 0 ? 'rgba(240, 245, 250, 0.96)' : 'rgba(164, 174, 186, 0.94)'
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + (r() - 0.5) * 0.32
+      const tip = 68 + r() * 28
+      const sp = 0.2 + r() * 0.14
+      c.fillStyle = i % 2 === 0 ? 'rgba(238, 244, 250, 0.96)' : 'rgba(162, 172, 184, 0.94)'
       c.beginPath()
-      c.moveTo(cx + Math.cos(a - 0.28) * 38, cy + Math.sin(a - 0.28) * 38)
+      c.moveTo(cx + Math.cos(a - sp) * 34, cy + Math.sin(a - sp) * 34)
       c.lineTo(cx + Math.cos(a) * tip, cy + Math.sin(a) * tip)
-      c.lineTo(cx + Math.cos(a + 0.28) * 38, cy + Math.sin(a + 0.28) * 38)
+      c.lineTo(cx + Math.cos(a + sp) * 34, cy + Math.sin(a + sp) * 34)
       c.closePath()
       c.fill()
-      c.strokeStyle = 'rgba(28, 32, 36, 0.85)'
-      c.lineWidth = 2.2
+      c.strokeStyle = 'rgba(26, 30, 34, 0.82)'
+      c.lineWidth = 1.8
       c.stroke()
     }
 
-    // Large dark interior container/barrel breach void
-    jaggedLoop(c, cx, cy, 56, 52, 18, 0.24, r)
+    jaggedLoop(c, cx, cy, 48, 45, 20, 0.24, r)
     c.fillStyle = 'rgba(4, 5, 7, 1)'
     c.fill()
 
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.24,
-      0.46,
-      0.49,
-      0.44,
-      0.15,
-      0.72,
-    )
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.21, 0.43, 0.49, 0.42, 0.14, 0.72)
   })
 
-  // Tile 18: thermal_slag (Sustained Phaser/Saber/Fire superheated dripping molten slag crater!)
+  // Tile 18: thermal_slag (Sustained superheated dripping molten slag crater!)
   drawTile('thermal_slag', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const charHalo = c.createRadialGradient(cx, cy, 24, cx, cy, 118)
-    charHalo.addColorStop(0, 'rgba(10, 7, 6, 1)')
-    charHalo.addColorStop(0.52, 'rgba(22, 16, 14, 0.96)')
-    charHalo.addColorStop(0.8, 'rgba(38, 26, 20, 0.56)')
-    charHalo.addColorStop(1, 'rgba(20, 14, 12, 0)')
-    c.fillStyle = charHalo
-    c.fillRect(cx - 122, cy - 122, 244, 244)
+    drawOrganicDustApron(c, cx, cy, 112, r, [20, 14, 12], 0.84, 9)
 
-    // Dripping downward molten slag streaks
     c.fillStyle = 'rgba(18, 12, 10, 0.96)'
     for (let i = 0; i < 6; i++) {
-      const dx = (r() - 0.5) * 62
-      const len = 36 + r() * 58
+      const dx = (r() - 0.5) * 56
+      const len = 32 + r() * 52
       c.beginPath()
-      c.ellipse(cx + dx, cy + 28 + len * 0.45, 5 + r() * 6, len * 0.52, 0, 0, Math.PI * 2)
+      c.ellipse(cx + dx, cy + 26 + len * 0.44, 4.5 + r() * 5.2, len * 0.5, 0, 0, Math.PI * 2)
       c.fill()
     }
 
-    jaggedLoop(c, cx, cy, 66, 62, 22, 0.2, r)
+    jaggedLoop(c, cx, cy, 58, 54, 22, 0.2, r)
     c.fillStyle = 'rgba(11, 8, 7, 1)'
     c.fill()
 
-    // Intense glowing slag pool + molten drip veins in emissiveMap
-    const mg = ec.createRadialGradient(cx, cy, 10, cx, cy, 78)
+    const mg = ec.createRadialGradient(cx, cy, 8, cx, cy, 70)
     mg.addColorStop(0, 'rgba(255, 255, 255, 1)')
-    mg.addColorStop(0.58, 'rgba(235, 235, 235, 0.94)')
-    mg.addColorStop(0.84, 'rgba(120, 120, 120, 0.48)')
+    mg.addColorStop(0.58, 'rgba(232, 232, 232, 0.92)')
+    mg.addColorStop(0.84, 'rgba(112, 112, 112, 0.46)')
     mg.addColorStop(1, 'rgba(0, 0, 0, 0)')
     ec.fillStyle = mg
-    ec.fillRect(cx - 90, cy - 90, 180, 180)
-    ec.fillStyle = 'rgba(240, 240, 240, 0.85)'
+    ec.fillRect(cx - 82, cy - 82, 164, 164)
+    ec.fillStyle = 'rgba(240, 240, 240, 0.84)'
     for (let i = 0; i < 4; i++) {
-      const dx = (i - 1.5) * 18
+      const dx = (i - 1.5) * 16
       ec.beginPath()
-      ec.ellipse(cx + dx, cy + 44 + (i % 2) * 16, 4.5, 24, 0, 0, Math.PI * 2)
+      ec.ellipse(cx + dx, cy + 40 + (i % 2) * 14, 4.0, 22, 0, 0, Math.PI * 2)
       ec.fill()
     }
     ec.fillStyle = 'rgba(0, 0, 0, 0.68)'
     for (let i = 0; i < 10; i++) {
       const a = (i / 10) * Math.PI * 2 + r() * 0.4
-      const d = 18 + r() * 34
+      const d = 16 + r() * 30
       ec.beginPath()
-      ec.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 8 + r() * 8, 0, Math.PI * 2)
+      ec.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 6.5 + r() * 7.5, 0, Math.PI * 2)
       ec.fill()
     }
 
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.22,
-      0.45,
-      0.46,
-      0.3,
-      0.24,
-      0.94,
-    )
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.2, 0.42, 0.46, 0.28, 0.24, 0.94)
   })
 
   // Tile 19: oil_spill (Glossy dark iridescent oil/fuel puddle & leak stain from punctured drums!)
   drawTile('oil_spill', (cx, cy, _ox, _oy, nrOx, nrOy, r) => {
-    const spill = c.createRadialGradient(cx, cy, 12, cx, cy, 112)
+    const spill = c.createRadialGradient(cx, cy, 12, cx, cy, 108)
     spill.addColorStop(0, 'rgba(10, 12, 15, 0.95)')
     spill.addColorStop(0.45, 'rgba(18, 22, 26, 0.88)')
-    spill.addColorStop(0.75, 'rgba(26, 28, 30, 0.52)')
+    spill.addColorStop(0.75, 'rgba(26, 28, 30, 0.5)')
     spill.addColorStop(1, 'rgba(16, 18, 20, 0)')
     c.fillStyle = spill
-    c.fillRect(cx - 118, cy - 118, 236, 236)
+    c.beginPath()
+    c.arc(cx, cy, 108, 0, Math.PI * 2)
+    c.fill()
 
-    // Organic lobed liquid oil fingers
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2 + r() * 0.45
-      const d = 32 + r() * 44
+      const d = 30 + r() * 42
       c.fillStyle = 'rgba(12, 14, 18, 0.82)'
       c.beginPath()
-      c.ellipse(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 18 + r() * 22, 11 + r() * 14, a, 0, Math.PI * 2)
+      c.ellipse(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 18 + r() * 20, 11 + r() * 14, a, 0, Math.PI * 2)
       c.fill()
     }
-    // Subtle iridescent petroleum sheen tint inside the slick
-    const sheen = c.createRadialGradient(cx - 16, cy - 12, 4, cx, cy, 58)
+    const sheen = c.createRadialGradient(cx - 16, cy - 12, 4, cx, cy, 56)
     sheen.addColorStop(0, 'rgba(42, 76, 86, 0.24)')
     sheen.addColorStop(0.55, 'rgba(72, 48, 86, 0.16)')
     sheen.addColorStop(1, 'rgba(12, 14, 18, 0)')
     c.fillStyle = sheen
     c.beginPath()
-    c.arc(cx, cy, 62, 0, Math.PI * 2)
+    c.arc(cx, cy, 60, 0, Math.PI * 2)
     c.fill()
 
-    stampRadialProfile(
-      height,
-      rough,
-      ATLAS_NR_WIDTH,
-      nrOx,
-      nrOy,
-      ATLAS_NR_TILE_PX,
-      0.5,
-      0.5,
-      0.34,
-      0.46,
-      0.04,
-      0.02,
-      0.08,
-      0.52,
-    )
+    stampRadialProfile(height, rough, nrW, nrOx, nrOy, nrTilePx, 0.5, 0.5, 0.34, 0.46, 0.04, 0.02, 0.08, 0.52)
   })
 
-  // Subtle surface grain across atlas heightfield
+  // Subtle surface grain across atlas heightfield for crisp grazing sun highlights
   for (let i = 0; i < height.length; i++)
-    height[i] = Math.max(0.02, Math.min(0.98, height[i] + (rng() - 0.5) * 0.025))
+    height[i] = Math.max(0.02, Math.min(0.98, height[i] + (rng() - 0.5) * 0.028))
 
   const map = finalizeCanvasTexture(albCanvas, true)
   const emissiveMap = finalizeCanvasTexture(emCanvas, true)
   const { normalMap, roughnessMap } = buildDecalPbrMaps(
     height,
     rough,
-    ATLAS_NR_WIDTH,
-    ATLAS_NR_HEIGHT,
-    2.3,
+    nrW,
+    nrH,
+    hiRes ? 2.85 : 2.35,
     ATLAS_GRID_X,
     ATLAS_GRID_Y,
   )
@@ -2705,13 +2715,13 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
   const propStaticMat = new T.MeshStandardMaterial({
     map,
     normalMap,
-    normalScale: new T.Vector2(1.15, 1.15),
+    normalScale: new T.Vector2(1.25, 1.25),
     roughnessMap,
     roughness: 1,
-    metalness: 0.22,
+    metalness: 0.24,
     emissive: 0x000000,
     emissiveIntensity: 0,
-    envMapIntensity: 1.1,
+    envMapIntensity: 1.15,
     transparent: true,
     opacity: 0.96,
     depthWrite: false,
@@ -2719,8 +2729,12 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     polygonOffsetFactor: -4,
   })
 
-  // Pre-build 16 lightweight 4-vertex PlaneGeometries with exact per-tile atlas UVs (shared across all props!)
+  // Pre-build 20 flat tile PlaneGeometries (crates/lids) + 20×3 curved cylindrical barrel patches (zero leaks!)
   const tileGeos = {} as Record<WorldDecalTile, T.PlaneGeometry>
+  const barrelTileGeos = {} as Record<
+    WorldDecalTile,
+    readonly [T.BufferGeometry, T.BufferGeometry, T.BufferGeometry]
+  >
   for (const key of Object.keys(WORLD_TILE_INDEX) as WorldDecalTile[]) {
     const geo = new T.PlaneGeometry(1, 1)
     geo.userData.shared = true
@@ -2731,35 +2745,46 @@ export function getWorldDecalAtlas(): WorldDecalAtlas {
     }
     uvAttr.needsUpdate = true
     tileGeos[key] = geo
+    barrelTileGeos[key] = [
+      buildBarrelCurvedPatchGeo(key, BARREL_DECAL_WIDTHS[0]),
+      buildBarrelCurvedPatchGeo(key, BARREL_DECAL_WIDTHS[1]),
+      buildBarrelCurvedPatchGeo(key, BARREL_DECAL_WIDTHS[2]),
+    ]
   }
 
-  cachedAtlas = { map, normalMap, roughnessMap, emissiveMap, propStaticMat, tileGeos }
+  cachedAtlas = { map, normalMap, roughnessMap, emissiveMap, propStaticMat, tileGeos, barrelTileGeos }
   return cachedAtlas
 }
 
 /**
- * Create the single-draw-call InstancedMesh PBR material supporting per-instance UV atlas tiles (`aTile`)
- * and per-instance cooling HDR emissive glow (`aGlow`).
+ * Create the single-draw-call InstancedMesh PBR material supporting:
+ * - per-instance UV atlas tiles (`aTile`)
+ * - per-instance cooling HDR emissive glow (`aGlow`)
+ * - exact per-instance geometric surface face clipping (`aClip`: [uMin, uMax, vMin, vMax]) — ZERO edge overhang!
+ * - per-instance UV spin/aspect/mirror transform (`aUvXform`: 2x2 matrix inside face-aligned clip quad)
+ * - view-dependent 3D parallax interior depth & cavity ambient occlusion from packed roughnessMap (.r/.b)!
  */
 export function createInstancedDecalAtlasMaterial(atlas: WorldDecalAtlas): T.MeshStandardMaterial {
   const mat = new T.MeshStandardMaterial({
     map: atlas.map,
     normalMap: atlas.normalMap,
-    normalScale: new T.Vector2(1.15, 1.15),
+    normalScale: new T.Vector2(1.3, 1.3),
     roughnessMap: atlas.roughnessMap,
     roughness: 1,
-    metalness: 0.18,
+    metalness: 0.2,
     emissive: 0xffffff,
     emissiveMap: atlas.emissiveMap,
     emissiveIntensity: 1,
-    envMapIntensity: 1.05,
+    envMapIntensity: 1.1,
     transparent: true,
     opacity: 0.96,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -2,
   })
-  mat.customProgramCacheKey = () => 'oso-impact-atlas-v1'
+  const parallaxStrength = OBJECT_IMPACT_CONFIG.parallax.strength.toFixed(4)
+  const cavityAoWeight = OBJECT_IMPACT_CONFIG.parallax.cavityAoWeight.toFixed(3)
+  mat.customProgramCacheKey = () => 'oso-impact-atlas-v2-clipped-parallax'
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -2767,12 +2792,28 @@ export function createInstancedDecalAtlasMaterial(atlas: WorldDecalAtlas): T.Mes
         `#include <common>
         attribute vec4 aTile;
         attribute vec4 aGlow;
-        varying vec4 vDecalGlow;`,
+        attribute vec4 aClip;
+        attribute vec4 aUvXform;
+        varying vec2 vQuadUv;
+        varying vec2 vTileLocalUv;
+        varying vec4 vDecalTile;
+        varying vec4 vDecalGlow;
+        varying vec4 vDecalClip;
+        varying vec4 vDecalUvXform;
+        varying vec3 vDecalViewTS;`,
       )
       .replace(
         '#include <uv_vertex>',
         `#include <uv_vertex>
-        vec2 atlasUv = uv * aTile.zw + aTile.xy;
+        vQuadUv = uv;
+        vec2 dq = uv - 0.5;
+        vec2 tileLocal = vec2(dq.x * aUvXform.x + dq.y * aUvXform.y, dq.x * aUvXform.z + dq.y * aUvXform.w) + 0.5;
+        vTileLocalUv = tileLocal;
+        vDecalTile = aTile;
+        vDecalGlow = aGlow;
+        vDecalClip = aClip;
+        vDecalUvXform = aUvXform;
+        vec2 atlasUv = tileLocal * aTile.zw + aTile.xy;
         #ifdef USE_MAP
           vMapUv = atlasUv;
         #endif
@@ -2784,20 +2825,88 @@ export function createInstancedDecalAtlasMaterial(atlas: WorldDecalAtlas): T.Mes
         #endif
         #ifdef USE_EMISSIVEMAP
           vEmissiveMapUv = atlasUv;
-        #endif
-        vDecalGlow = aGlow;`,
+        #endif`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        mat3 instMV3 = mat3(modelViewMatrix) * mat3(instanceMatrix);
+        vec3 tsX = normalize(instMV3[0] + vec3(1e-6, 0.0, 0.0));
+        vec3 tsY = normalize(instMV3[1] + vec3(0.0, 1e-6, 0.0));
+        vec3 tsZ = normalize(instMV3[2] + vec3(0.0, 0.0, 1e-6));
+        vec3 toCamVS = -mvPosition.xyz;
+        vDecalViewTS = vec3(dot(toCamVS, tsX), dot(toCamVS, tsY), dot(toCamVS, tsZ));`,
       )
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
-        varying vec4 vDecalGlow;`,
+        varying vec2 vQuadUv;
+        varying vec2 vTileLocalUv;
+        varying vec4 vDecalTile;
+        varying vec4 vDecalGlow;
+        varying vec4 vDecalClip;
+        varying vec4 vDecalUvXform;
+        varying vec3 vDecalViewTS;`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `if (
+          vQuadUv.x < vDecalClip.x || vQuadUv.x > vDecalClip.y ||
+          vQuadUv.y < vDecalClip.z || vQuadUv.y > vDecalClip.w ||
+          vTileLocalUv.x < 0.004 || vTileLocalUv.x > 0.996 ||
+          vTileLocalUv.y < 0.004 || vTileLocalUv.y > 0.996
+        ) discard;
+        vec2 baseTileClamped = clamp(vTileLocalUv, vec2(0.012), vec2(0.988));
+        vec2 baseAtlasUv = baseTileClamped * vDecalTile.zw + vDecalTile.xy;
+        vec4 basePbr = texture2D(roughnessMap, baseAtlasUv);
+        float craterDepth = max(0.0, 0.5 - basePbr.r);
+        vec3 viewTS = normalize(vDecalViewTS);
+        vec2 rawViewTile = vec2(
+          viewTS.x * vDecalUvXform.x + viewTS.y * vDecalUvXform.y,
+          viewTS.x * vDecalUvXform.z + viewTS.y * vDecalUvXform.w
+        );
+        float rvLen = length(rawViewTile);
+        vec2 viewTileXY = rvLen > 1e-4 ? rawViewTile * (length(viewTS.xy) / rvLen) : vec2(0.0);
+        vec2 parallaxOff = -(viewTileXY / max(abs(viewTS.z), 0.42)) * craterDepth * ${parallaxStrength};
+        vec2 parallaxTileUv = clamp(vTileLocalUv + parallaxOff, vec2(0.012), vec2(0.988));
+        vec2 decalSampleUv = parallaxTileUv * vDecalTile.zw + vDecalTile.xy;
+        vec4 decalPbr = texture2D(roughnessMap, decalSampleUv);
+        #ifdef USE_MAP
+          vec4 sampledDiffuseColor = texture2D(map, decalSampleUv);
+          #ifdef DECODE_VIDEO_TEXTURE
+            sampledDiffuseColor = sRGBTransferEOTF(sampledDiffuseColor);
+          #endif
+          diffuseColor *= sampledDiffuseColor;
+        #endif
+        diffuseColor.rgb *= mix(1.0, decalPbr.b, ${cavityAoWeight});
+        float clipAa = 1.0;
+        if (vDecalClip.x > 0.002) clipAa *= smoothstep(vDecalClip.x, vDecalClip.x + 0.012, vQuadUv.x);
+        if (vDecalClip.y < 0.998) clipAa *= smoothstep(vDecalClip.y, vDecalClip.y - 0.012, vQuadUv.x);
+        if (vDecalClip.z > 0.002) clipAa *= smoothstep(vDecalClip.z, vDecalClip.z + 0.012, vQuadUv.y);
+        if (vDecalClip.w < 0.998) clipAa *= smoothstep(vDecalClip.w, vDecalClip.w - 0.012, vQuadUv.y);
+        diffuseColor.a *= clipAa;
+        if (diffuseColor.a < 0.015) discard;`,
+      )
+      .replace('#include <roughnessmap_fragment>', `float roughnessFactor = roughness * decalPbr.g;`)
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#ifdef USE_NORMALMAP_TANGENTSPACE
+          vec3 mapN = texture2D(normalMap, decalSampleUv).xyz * 2.0 - 1.0;
+          mapN.xy *= normalScale;
+          normal = normalize(tbn * mapN);
+        #endif`,
       )
       .replace(
         '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        totalEmissiveRadiance *= vDecalGlow.rgb * vDecalGlow.a;`,
+        `#ifdef USE_EMISSIVEMAP
+          vec4 emissiveColor = texture2D(emissiveMap, decalSampleUv);
+          #ifdef DECODE_VIDEO_TEXTURE_EMISSIVE
+            emissiveColor = sRGBTransferEOTF(emissiveColor);
+          #endif
+          totalEmissiveRadiance *= emissiveColor.rgb * vDecalGlow.rgb * vDecalGlow.a;
+        #endif`,
       )
   }
   return mat
@@ -2816,22 +2925,22 @@ export function resolveSurfaceImpact(
     case 'm90':
       return {
         tile: 'railgun_bore',
-        scaleX: surface === 'sand' ? 0.58 : surface === 'metal' ? 0.38 : 0.46,
-        scaleY: surface === 'sand' ? 0.58 : surface === 'metal' ? 0.38 : 0.46,
+        scaleX: surface === 'sand' ? 0.46 : surface === 'metal' ? 0.28 : 0.34,
+        scaleY: surface === 'sand' ? 0.46 : surface === 'metal' ? 0.28 : 0.34,
         tint: surface === 'sand' ? 0xc2aa90 : 0xffffff,
         alignToTangent: false,
         glow: { startColor: 0x0cf2ff, midColor: 0xff6e14, intensity: 2.7, duration: 3.6 },
         passThroughBarrel: true,
         exitTile: 'railgun_bore',
-        exitScale: 0.44,
+        exitScale: 0.34,
         smokeWisp: { color: 0xbef6ff, hot: true, electric: true },
       }
 
     case 'x4':
       return {
         tile: 'phaser_melt',
-        scaleX: surface === 'sand' ? 0.44 : 0.36,
-        scaleY: surface === 'sand' ? 0.44 : 0.36,
+        scaleX: surface === 'sand' ? 0.34 : 0.27,
+        scaleY: surface === 'sand' ? 0.34 : 0.27,
         tint: 0xffffff,
         alignToTangent: false,
         glow: { startColor: 0xff8a18, midColor: 0xd42c06, intensity: 2.9, duration: 3.3 },
@@ -2842,8 +2951,8 @@ export function resolveSurfaceImpact(
     case 'saber':
       return {
         tile: 'saber_slash',
-        scaleX: 1.08,
-        scaleY: 0.28,
+        scaleX: 0.88,
+        scaleY: 0.22,
         tint: 0xffffff,
         alignToTangent: true,
         glow: { startColor: 0xffa828, midColor: 0xe23208, intensity: 3.2, duration: 3.8 },
@@ -2854,8 +2963,8 @@ export function resolveSurfaceImpact(
     case 'arc':
       return {
         tile: 'arc_web',
-        scaleX: 0.62,
-        scaleY: 0.62,
+        scaleX: 0.48,
+        scaleY: 0.48,
         tint: 0xffffff,
         alignToTangent: false,
         glow: { startColor: 0x10f0ff, midColor: 0x0e78ff, intensity: 2.8, duration: 2.4, flicker: true },
@@ -2866,8 +2975,8 @@ export function resolveSurfaceImpact(
     case 'katana':
       return {
         tile: surface === 'metal' ? 'metal_slash' : surface === 'glass' ? 'glass_shatter' : 'concrete_slash',
-        scaleX: surface === 'glass' ? 0.36 : 0.72,
-        scaleY: surface === 'glass' ? 0.36 : 0.14,
+        scaleX: surface === 'glass' ? 0.32 : 0.62,
+        scaleY: surface === 'glass' ? 0.32 : 0.12,
         tint: 0xffffff,
         alignToTangent: surface !== 'glass',
         passThroughBarrel: false,
@@ -2876,8 +2985,8 @@ export function resolveSurfaceImpact(
     case 'blade':
       return {
         tile: surface === 'metal' ? 'metal_slash' : surface === 'glass' ? 'glass_shatter' : 'concrete_slash',
-        scaleX: surface === 'glass' ? 0.34 : 0.58,
-        scaleY: surface === 'glass' ? 0.34 : 0.18,
+        scaleX: surface === 'glass' ? 0.3 : 0.52,
+        scaleY: surface === 'glass' ? 0.3 : 0.15,
         tint: 0xffffff,
         alignToTangent: surface !== 'glass',
         passThroughBarrel: false,
@@ -2887,8 +2996,8 @@ export function resolveSurfaceImpact(
     case 'blunt_prop':
       return {
         tile: surface === 'metal' ? 'metal_pellet' : surface === 'sand' ? 'sand_crater' : 'concrete_blunt',
-        scaleX: surface === 'sand' ? 0.58 : 0.48,
-        scaleY: surface === 'sand' ? 0.58 : 0.48,
+        scaleX: surface === 'sand' ? 0.48 : 0.38,
+        scaleY: surface === 'sand' ? 0.48 : 0.38,
         tint: surface === 'metal' ? 0xd4dae0 : 0xe4dcd0,
         alignToTangent: false,
         passThroughBarrel: false,
@@ -2897,8 +3006,8 @@ export function resolveSurfaceImpact(
     case 'grenade':
       return {
         tile: 'blast_crater',
-        scaleX: 1.75,
-        scaleY: 1.75,
+        scaleX: 1.55,
+        scaleY: 1.55,
         tint: 0xffffff,
         alignToTangent: false,
         glow: { startColor: 0xff7818, intensity: 1.4, duration: 1.5 },
@@ -2915,13 +3024,13 @@ export function resolveSurfaceImpact(
               : surface === 'glass'
                 ? 'glass_shatter'
                 : 'concrete_heavy',
-        scaleX: surface === 'sand' ? 0.48 : surface === 'glass' ? 0.56 : surface === 'metal' ? 0.32 : 0.38,
-        scaleY: surface === 'sand' ? 0.48 : surface === 'glass' ? 0.56 : surface === 'metal' ? 0.32 : 0.38,
+        scaleX: surface === 'sand' ? 0.36 : surface === 'glass' ? 0.44 : surface === 'metal' ? 0.22 : 0.25,
+        scaleY: surface === 'sand' ? 0.36 : surface === 'glass' ? 0.44 : surface === 'metal' ? 0.22 : 0.25,
         tint: 0xffffff,
         alignToTangent: false,
         passThroughBarrel: true,
         exitTile: 'metal_heavy',
-        exitScale: 0.4,
+        exitScale: 0.28,
       }
 
     case 'sg12':
@@ -2934,8 +3043,8 @@ export function resolveSurfaceImpact(
               : surface === 'glass'
                 ? 'glass_shatter'
                 : 'concrete_pellet',
-        scaleX: surface === 'sand' ? 0.16 : surface === 'glass' ? 0.2 : 0.11,
-        scaleY: surface === 'sand' ? 0.16 : surface === 'glass' ? 0.2 : 0.11,
+        scaleX: surface === 'sand' ? 0.13 : surface === 'glass' ? 0.17 : 0.088,
+        scaleY: surface === 'sand' ? 0.13 : surface === 'glass' ? 0.17 : 0.088,
         tint: 0xffffff,
         alignToTangent: false,
         passThroughBarrel: false,
@@ -2951,8 +3060,8 @@ export function resolveSurfaceImpact(
               : surface === 'glass'
                 ? 'glass_shatter'
                 : 'concrete_small',
-        scaleX: surface === 'sand' ? 0.28 : surface === 'glass' ? 0.36 : 0.22,
-        scaleY: surface === 'sand' ? 0.28 : surface === 'glass' ? 0.36 : 0.22,
+        scaleX: surface === 'sand' ? 0.23 : surface === 'glass' ? 0.3 : 0.17,
+        scaleY: surface === 'sand' ? 0.23 : surface === 'glass' ? 0.3 : 0.17,
         tint: 0xffffff,
         alignToTangent: false,
         passThroughBarrel: false,
@@ -2968,8 +3077,8 @@ export function resolveSurfaceImpact(
               : surface === 'glass'
                 ? 'glass_shatter'
                 : 'concrete_pellet',
-        scaleX: surface === 'sand' ? 0.095 : surface === 'glass' ? 0.12 : 0.068,
-        scaleY: surface === 'sand' ? 0.095 : surface === 'glass' ? 0.12 : 0.068,
+        scaleX: surface === 'sand' ? 0.085 : surface === 'glass' ? 0.11 : 0.062,
+        scaleY: surface === 'sand' ? 0.085 : surface === 'glass' ? 0.11 : 0.062,
         tint: 0xffffff,
         alignToTangent: false,
         passThroughBarrel: false,
@@ -2978,7 +3087,7 @@ export function resolveSurfaceImpact(
     case 'vx07':
     case 'enemy_rifle':
     default: {
-      const s = 0.85 + Math.min(0.4, (power - 0.8) * 0.25)
+      const s = 0.88 + Math.min(0.32, (power - 0.8) * 0.22)
       return {
         tile:
           surface === 'metal'
@@ -2988,8 +3097,8 @@ export function resolveSurfaceImpact(
               : surface === 'glass'
                 ? 'glass_shatter'
                 : 'concrete_small',
-        scaleX: (surface === 'sand' ? 0.2 : surface === 'glass' ? 0.28 : 0.15) * s,
-        scaleY: (surface === 'sand' ? 0.2 : surface === 'glass' ? 0.28 : 0.15) * s,
+        scaleX: (surface === 'sand' ? 0.18 : surface === 'glass' ? 0.24 : 0.132) * s,
+        scaleY: (surface === 'sand' ? 0.18 : surface === 'glass' ? 0.24 : 0.132) * s,
         tint: 0xffffff,
         alignToTangent: false,
         passThroughBarrel: false,
@@ -3378,4 +3487,52 @@ export function resolveStructureDamage(
       }
     }
   }
+}
+
+export type GrazingProfile = {
+  /** Whether the round grazed the surface obliquely enough to elongate into a keyhole/furrow. */
+  isGrazing: boolean
+  /** Whether the shallow deflection triggers a ricochet spark shower & zing on metal/concrete. */
+  isRicochet: boolean
+  /** Lengthwise stretch along surface-projected bullet trajectory (1..maxStretch). */
+  stretchX: number
+  /** Width compression perpendicular to trajectory (minWidthScale..1). */
+  squeezeY: number
+  /** Structural damage multiplier (1 for direct hits, reduced for extreme grazing deflections). */
+  damageMul: number
+}
+
+/**
+ * Compute physically grounded oblique-angle response for a projectile striking a surface at incidence `cosTheta` (`0..1`).
+ * Direct perpendicular hits (`cosTheta >= 0.64`) produce exact full-strength craters;
+ * shallow glancing hits stretch into realistic keyhole / ricochet gouges and deflect sparks along the reflection vector!
+ */
+export function resolveGrazingProfile(
+  cosTheta: number,
+  weapon: WeaponImpactKind,
+  surface: ImpactSurface,
+): GrazingProfile {
+  const c = Math.max(0, Math.min(1, cosTheta))
+  const ballistic =
+    weapon === 'vx07' ||
+    weapon === 'k50' ||
+    weapon === 'sg12' ||
+    weapon === 'p42' ||
+    weapon === 'm90' ||
+    weapon === 'enemy_rifle' ||
+    weapon === 'enemy_marksman'
+  if (!ballistic || surface === 'glass' || c >= OBJECT_IMPACT_CONFIG.grazing.stretchStartCos) {
+    return { isGrazing: false, isRicochet: false, stretchX: 1, squeezeY: 1, damageMul: 1 }
+  }
+  const cfg = OBJECT_IMPACT_CONFIG.grazing
+  const t = Math.max(0, Math.min(1, (cfg.stretchStartCos - c) / Math.max(0.05, cfg.stretchStartCos - 0.14)))
+  const stretchX = 1 + (cfg.maxStretch - 1) * t
+  const squeezeY = 1 - (1 - cfg.minWidthScale) * t
+  const damageMul =
+    c >= cfg.damageFalloffCos || weapon === 'm90'
+      ? 1
+      : cfg.minDamageMul + (1 - cfg.minDamageMul) * (c / Math.max(0.05, cfg.damageFalloffCos))
+  const isRicochet =
+    c <= cfg.ricochetCos && (surface === 'metal' || surface === 'concrete') && weapon !== 'm90'
+  return { isGrazing: true, isRicochet, stretchX, squeezeY, damageMul }
 }

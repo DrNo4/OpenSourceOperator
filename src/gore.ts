@@ -3444,6 +3444,26 @@ export class GoreSystem {
   }
 
   /**
+   * Remove & dispose blood pools inside a horizontal blast radius (e.g., when an Air Strike craters a base).
+   */
+  removePoolsInRadius(cx: number, cz: number, radius: number) {
+    const r2 = radius * radius
+    const wp = new V()
+    for (let i = this.pools.length - 1; i >= 0; i--) {
+      const p = this.pools[i]
+      p.mesh.getWorldPosition(wp)
+      const dx = wp.x - cx
+      const dz = wp.z - cz
+      if (dx * dx + dz * dz <= r2) {
+        p.parent.remove(p.mesh)
+        p.mat.dispose()
+        if (p.ownedGeo) p.mesh.geometry.dispose()
+        this.pools.splice(i, 1)
+      }
+    }
+  }
+
+  /**
    * Build a true 3D surface-conforming decal BufferGeometry in decal-local space by Sutherland-Hodgman clipping
    * overlapping receiver triangles against the oriented decal projection box.
    * Wraps seamlessly across protruding pilasters, shipping container doors/locking rods/corrugations,

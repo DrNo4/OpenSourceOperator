@@ -41,6 +41,7 @@ import {
   synthImpactFlesh,
   synthImpactGlass,
   synthImpactMetal,
+  synthImpactRicochet,
   synthImpactSand,
   synthImpactThermal,
   synthJetFlyover,
@@ -2096,6 +2097,26 @@ export class AudioFX {
     })
   }
 
+  /** Shallow oblique grazing ricochet zing + scrape on metal/concrete */
+  ricochet(isMetal: boolean, pos?: Vec, power = 1) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('imp:ric', 0.045)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const key = isMetal ? 'imp:ric:m' : 'imp:ric:c'
+    const buf = this.pickVar(key, 3, (v) => synthImpactRicochet(sr, isMetal, v))
+    this.playBuffer(buf, {
+      gain: (isMetal ? 0.6 : 0.5) * Math.min(1.3, 0.72 + power * 0.34) * sp.atten,
+      rate: 0.92 + Math.random() * 0.16,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      hpHz: sp.hpHz,
+      reverb: sp.reverb * 0.62,
+      bus: 'world',
+    })
+  }
+
   /** Realistic lethal headshot impact (cranium fracture + ballistic flesh thud; explosive rupture when popped) */
   headshot(pos?: Vec, destroyed = false) {
     if (!this.ready() || !this.bank || !this.ctx) return
@@ -2163,7 +2184,7 @@ export class AudioFX {
   // ==========================================================================
 
   /** Surface-aware realistic boot footsteps (concrete, sand, metal) + subtle tactical gear rustle */
-  footstep(surface: SurfaceType, sprint: boolean, heavy: boolean, pos?: Vec) {
+  footstep(surface: SurfaceType, sprint: boolean, heavy: boolean, pos?: Vec, crouch = false) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const tag = pos ? 'step:bot' : 'step:player'
     if (!this.canPlay(tag, pos ? 0.055 : 0.11)) return
@@ -2174,17 +2195,18 @@ export class AudioFX {
       synthFootstep(sr, surface, heavy, v),
     )
     const surfGain = surface === 'concrete' ? 1.15 : surface === 'metal' ? 1.12 : 0.96
-    const gain = (pos ? 0.44 : 0.38) * surfGain * (sprint ? 1.32 : 0.9) * (heavy ? 1.24 : 1) * sp.atten
+    const stanceMul = sprint ? 1.32 : crouch ? 0.48 : 0.9
+    const gain = (pos ? 0.44 : 0.38) * surfGain * stanceMul * (heavy ? 1.24 : 1) * sp.atten
     this.playBuffer(buf, {
       gain,
-      rate: (sprint ? 1.04 : 0.96) + (Math.random() - 0.5) * 0.1,
+      rate: (sprint ? 1.04 : crouch ? 0.88 : 0.96) + (Math.random() - 0.5) * 0.1,
       pan: sp.pan,
       airHz: sp.airHz,
       hpHz: sp.hpHz,
-      reverb: pos ? sp.reverb * 0.28 : 0.14,
+      reverb: pos ? sp.reverb * 0.28 : crouch ? 0.07 : 0.14,
       bus: 'world',
     })
-    if (!pos && (sprint || heavy)) {
+    if (!pos && (sprint || heavy) && !crouch) {
       const rustle = this.bank.get('ads:0', () => synthAdsRustle(sr, false))
       this.playBuffer(rustle, {
         gain: 0.08 * (heavy ? 1.45 : 1),

@@ -740,3 +740,38 @@ test('touchscreen taps activate HUD buttons reliably under active pointer lock w
 
   expect(errors).toEqual([])
 })
+
+test('Left Ctrl crouch updates HUD stance badge and supports crouched weapon/reload controls cleanly', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+
+  await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
+  await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
+  await expect(page.locator('#help')).toContainText('Crouch')
+  await expect(page.locator('#help')).toContainText('CTRL')
+  await expect(page.locator('#stanceBadge')).toBeHidden()
+
+  // Enter gameplay
+  await page.mouse.click(683, 384)
+  await expect(page.locator('#prompt')).toBeHidden()
+
+  // Hold Left Control -> CROUCH badge appears cleanly
+  await page.keyboard.down('ControlLeft')
+  await expect(page.locator('#stanceBadge')).toBeVisible()
+  await expect(page.locator('#stanceBadge')).toHaveText('CROUCH')
+
+  // Switching weapon slot while holding Left Ctrl works without browser shortcut hijacking
+  await page.keyboard.press('Digit2')
+  await expect(page.locator('#gunName')).toContainText('P-42')
+
+  // Releasing Left Control stands back up and hides CROUCH badge
+  await page.keyboard.up('ControlLeft')
+  await expect(page.locator('#stanceBadge')).toBeHidden()
+
+  expect(errors).toEqual([])
+})
