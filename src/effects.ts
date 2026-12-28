@@ -28,7 +28,7 @@ const MAX_SMOKE = 176
 const MAX_DECALS = 256
 const MAX_DEBRIS = 128
 const MAX_SLABS = 96
-const MAX_GLASS_SHARDS = 96
+const MAX_GLASS_SHARDS = 160
 const MAX_PROP_DECALS = 96
 const MAX_CHEW_ZONES = 48
 
@@ -54,6 +54,11 @@ const _bY = new V()
 const _bZ = new V()
 const _bUp = new V()
 const _bMat = new T.Matrix4()
+const _fxScratchA = new V()
+const _fxScratchB = new V()
+const _fxScratchC = new V()
+const _fxScratchD = new V()
+const _fxRandDir = new V()
 
 export type CasingKind = 'rifle' | 'heavy' | 'shotgun' | 'pistol'
 
@@ -161,6 +166,23 @@ export type RocketVisual = {
   root: T.Group
   plume: T.Mesh
   plumeMat: T.MeshBasicMaterial
+  halo: T.Sprite
+  inUse: boolean
+}
+
+export type BolterVisual = {
+  root: T.Group
+  plume: T.Mesh
+  halo: T.Sprite
+  inUse: boolean
+}
+
+export type SingularityVisual = {
+  root: T.Group
+  core: T.Mesh
+  corona: T.Mesh
+  ringA: T.Mesh
+  ringB: T.Mesh
   halo: T.Sprite
   inUse: boolean
 }
@@ -368,6 +390,8 @@ export class Effects {
   private laserUsed = 0
   private grenadePool: GrenadeVisual[] = []
   private rocketPool: RocketVisual[] = []
+  private bolterPool: BolterVisual[] = []
+  private singularityPool: SingularityVisual[] = []
 
   constructor(private scene: T.Scene) {
     this.atlas = getWorldDecalAtlas()
@@ -638,6 +662,84 @@ export class Effects {
       scene.add(root)
       this.rocketPool.push({ root, plume, plumeMat, halo, inUse: false })
     }
+
+    // Pre-allocate pooled 18mm Gyrojet Bolter micro-RPG slugs (sleek brass-and-steel shell + incandescent motor plume)
+    const blBodyGeo = new T.CylinderGeometry(0.022, 0.024, 0.16, 8)
+    blBodyGeo.rotateX(Math.PI / 2)
+    const blTipGeo = new T.ConeGeometry(0.022, 0.065, 8)
+    blTipGeo.rotateX(Math.PI / 2)
+    const blPlumeGeo = new T.ConeGeometry(0.036, 0.24, 7)
+    blPlumeGeo.rotateX(-Math.PI / 2)
+    const blBodyMat = new T.MeshStandardMaterial({ color: 0xc89a42, roughness: 0.28, metalness: 0.85 })
+    const blTipMat = new T.MeshStandardMaterial({ color: 0xd4381c, roughness: 0.36, metalness: 0.45 })
+    const blPlumeMat = new T.MeshBasicMaterial({
+      color: new T.Color(0xffb848).multiplyScalar(2.4),
+      transparent: true,
+      opacity: 0.92,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    for (let i = 0; i < 10; i++) {
+      const root = new T.Group()
+      const body = new T.Mesh(blBodyGeo, blBodyMat)
+      const tip = new T.Mesh(blTipGeo, blTipMat)
+      tip.position.z = 0.11
+      const plume = new T.Mesh(blPlumeGeo, blPlumeMat)
+      plume.position.z = -0.18
+      root.add(body, tip, plume)
+      const halo = glow(root, 0xff8424, 0, 0, -0.1, 0.42)
+      root.visible = false
+      scene.add(root)
+      this.bolterPool.push({ root, plume, halo, inUse: false })
+    }
+
+    // Pre-allocate pooled M-90 Singularity Micro-Black-Hole visuals (dark event horizon + dual spinning accretion rings;
+    // world lighting reuses permanent flashLights pool so NUM_POINT_LIGHTS stays strictly constant with zero shader recompiles!)
+    const sCoreGeo = new T.SphereGeometry(0.42, 16, 12)
+    const sCoronaGeo = new T.SphereGeometry(0.62, 16, 12)
+    const sRingAGeo = new T.TorusGeometry(1.12, 0.052, 8, 28)
+    const sRingBGeo = new T.TorusGeometry(0.86, 0.036, 8, 24)
+    const sCoreMat = new T.MeshBasicMaterial({ color: 0x04010a })
+    const sCoronaMat = new T.MeshBasicMaterial({
+      color: new T.Color(0x9a3cff).multiplyScalar(1.8),
+      transparent: true,
+      opacity: 0.55,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      side: T.BackSide,
+      toneMapped: false,
+    })
+    const sRingAMat = new T.MeshBasicMaterial({
+      color: new T.Color(0xd26eff).multiplyScalar(2.4),
+      transparent: true,
+      opacity: 0.85,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    const sRingBMat = new T.MeshBasicMaterial({
+      color: new T.Color(0x6af0ff).multiplyScalar(2.0),
+      transparent: true,
+      opacity: 0.72,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    for (let i = 0; i < 4; i++) {
+      const root = new T.Group()
+      const core = new T.Mesh(sCoreGeo, sCoreMat)
+      const corona = new T.Mesh(sCoronaGeo, sCoronaMat)
+      const ringA = new T.Mesh(sRingAGeo, sRingAMat)
+      const ringB = new T.Mesh(sRingBGeo, sRingBMat)
+      ringA.rotation.x = Math.PI * 0.36
+      ringB.rotation.set(Math.PI * 0.68, 0.5, 0.4)
+      const halo = glow(root, 0xa848ff, 0, 0, 0, 2.8)
+      root.add(core, corona, ringA, ringB)
+      root.visible = false
+      scene.add(root)
+      this.singularityPool.push({ root, core, corona, ringA, ringB, halo, inUse: false })
+    }
   }
 
   private paint(color: number) {
@@ -882,6 +984,83 @@ export class Effects {
       _dummy.updateMatrix()
       this.glassShardMesh.setMatrixAt(idx, _dummy.matrix)
       _color.setHex(i % 3 === 0 ? 0xeefaff : 0xaad8ec)
+      this.glassShardMesh.setColorAt(idx, _color)
+      if (idx < minIdx) minIdx = idx
+      if (idx > maxIdx) maxIdx = idx
+    }
+    if (count > 0) {
+      markRangeDirty(this.glassShardMesh.instanceMatrix, minIdx, maxIdx, this.glassShardCount)
+      markRangeDirty(this.glassShardMesh.instanceColor, minIdx, maxIdx, this.glassShardCount)
+      this.glassShardMesh.count = this.glassShardCount
+      this.glassShardMesh.visible = true
+    }
+  }
+
+  /** Spawn sparkling crystalline ice chunks & shards (Cryo-Stasis statue chip or full shatter!) */
+  spawnIceShards(
+    pos: Vec,
+    dir: Vec,
+    count: number,
+    speed = 6.2,
+    scale = 1.25,
+    spreadBox: readonly [number, number, number] = [0.46, 0.92, 0.42],
+    floorY = 0.025,
+  ) {
+    let minIdx = MAX_GLASS_SHARDS
+    let maxIdx = -1
+    const baseFloor = Math.min(pos.y, floorY + 0.025)
+    for (let i = 0; i < count; i++) {
+      let idx: number
+      if (this.glassShardCount < MAX_GLASS_SHARDS) {
+        idx = this.glassShardCount++
+        if (idx === this.glassShards.length) {
+          this.glassShards.push({
+            pos: new V(),
+            vel: new V(),
+            rot: new V(),
+            euler: new T.Euler(),
+            scale: new V(1, 1, 1),
+            ttl: 0,
+            bounces: 0,
+            floorY: 0.025,
+          })
+        }
+      } else {
+        idx = 0
+        let minTtl = this.glassShards[0].ttl
+        for (let k = 1; k < MAX_GLASS_SHARDS; k++) {
+          if (this.glassShards[k].ttl < minTtl) {
+            minTtl = this.glassShards[k].ttl
+            idx = k
+          }
+        }
+      }
+      const d = this.glassShards[idx]
+      d.pos.set(
+        pos.x + (Math.random() - 0.5) * spreadBox[0],
+        pos.y + (Math.random() - 0.5) * spreadBox[1],
+        pos.z + (Math.random() - 0.5) * spreadBox[2],
+      )
+      _fxRandDir.randomDirection()
+      d.vel
+        .copy(dir)
+        .addScaledVector(_fxRandDir, 1.15)
+        .normalize()
+        .multiplyScalar(speed * (0.38 + Math.random() * 0.95))
+      d.vel.y += 1.2 + Math.random() * 2.6
+      d.rot.set((Math.random() - 0.5) * 24, (Math.random() - 0.5) * 24, (Math.random() - 0.5) * 24)
+      d.euler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3)
+      d.ttl = 5.0 + Math.random() * 3.0
+      d.bounces = 0
+      d.floorY = baseFloor
+      const sc = scale * (0.65 + Math.random() * 1.1)
+      d.scale.set(sc * (0.75 + Math.random() * 0.5), sc * (0.85 + Math.random() * 0.75), sc * 0.58)
+      _dummy.position.copy(d.pos)
+      _dummy.rotation.copy(d.euler)
+      _dummy.scale.copy(d.scale)
+      _dummy.updateMatrix()
+      this.glassShardMesh.setMatrixAt(idx, _dummy.matrix)
+      _color.setHex(i % 3 === 0 ? 0xf2feff : i % 3 === 1 ? 0x90f2ff : 0x52d4ff)
       this.glassShardMesh.setColorAt(idx, _color)
       if (idx < minIdx) minIdx = idx
       if (idx > maxIdx) maxIdx = idx
@@ -1623,6 +1802,56 @@ export class Effects {
     }
 
     // --- EXOTIC & ENERGY WEAPON IMPACTS ---
+    if (weapon === 'cryo') {
+      // Cryo-Stasis Lance surface hit: sparkling ice frost burst + swirling cold sublimation mist!
+      this.flashLight(pos, 0x86faff, 6.2, 8.5, 0.14)
+      this.burst(pos, 0xc2fcff, reduced ? 8 : 20, 6.5)
+      this.spawnIceShards(pos, normal, reduced ? 3 : 8, 4.2, 0.65, [0.18, 0.18, 0.18], floorY)
+      for (let i = 0; i < (reduced ? 1 : 3); i++) {
+        this.smoke(
+          pos.clone().addScaledVector(normal, 0.08),
+          normal
+            .clone()
+            .multiplyScalar(0.8 + Math.random() * 0.9)
+            .add(new V((Math.random() - 0.5) * 1.1, 0.25 + Math.random() * 0.4, (Math.random() - 0.5) * 1.1)),
+          {
+            color: 0xd8faff,
+            size: 0.32,
+            grow: 1.05,
+            life: 1.2 + Math.random() * 0.5,
+            opacity: 0.46,
+            drag: 2.2,
+            rise: 0.12,
+          },
+        )
+      }
+      if (playAudio) this.audio.cryoShatter(pos, false)
+      return
+    }
+
+    if (weapon === 'bolter') {
+      this.flashLight(pos, 0xff8220, 9.5, 11, 0.14)
+      this.burst(pos, 0xff8a24, reduced ? 10 : 24, 9.2)
+      this.spawnDebris(
+        pos,
+        sparkDir,
+        surface === 'sand' ? 0xd2a470 : surface === 'metal' ? 0x56606a : 0xbcb4a6,
+        reduced ? 4 : 9,
+        6.8,
+        1.15,
+        floorY,
+      )
+      if (playAudio) this.audio.impact(surface, pos, 1.35)
+      return
+    }
+
+    if (weapon === 'singularity') {
+      this.flashLight(pos, 0xb652ff, 11, 14, 0.18)
+      this.burst(pos, 0xd078ff, reduced ? 10 : 26, 8.8)
+      if (playAudio) this.audio.impact(surface, pos, 1.4)
+      return
+    }
+
     if (weapon === 'm90') {
       // M-90 Railgun: blinding cyan-white flash + ionized spark storm + vitrified debris + rising superheated vapor!
       this.flashLight(pos, 0x5ef8ff, 8.5, 11, 0.14)
@@ -2537,6 +2766,318 @@ export class Effects {
     this.flashLight(a, 0xff8420, 3.2, 6, 0.05)
   }
 
+  /** K-50 Cryo-Stasis Lance beam: white-hot zero-kelvin core + cyan frost ribbon + sublimation vapor trail */
+  cryoBeam(a: Vec, b: Vec) {
+    this.line(a, b, 0xf6ffff, 0.018, 0.24)
+    this.line(a, b, 0x56eeff, 0.046, 0.34)
+    this.flashLight(a, 0x86faff, 6.2, 9.5, 0.11)
+    const dir = b.clone().sub(a)
+    const len = dir.length()
+    if (len < 0.8) return
+    dir.divideScalar(len)
+    const count = Math.min(8, Math.max(2, Math.floor(len / 3.8)))
+    for (let i = 1; i <= count; i++) {
+      const dist = (i / (count + 1)) * Math.min(len, 36)
+      const pt = a.clone().addScaledVector(dir, dist)
+      this.smoke(
+        pt,
+        new V((Math.random() - 0.5) * 0.45, -0.12 - Math.random() * 0.22, (Math.random() - 0.5) * 0.45),
+        {
+          color: 0xd8faff,
+          size: 0.18,
+          grow: 0.62,
+          life: 0.9 + Math.random() * 0.35,
+          opacity: 0.34,
+          drag: 2.0,
+          rise: -0.08,
+        },
+      )
+    }
+  }
+
+  /** Flash-freeze instant crystallization burst wrapping a newly frozen soldier */
+  cryoFreezeBurst(pos: Vec, floorY = 0.02) {
+    this.audio.cryoFreeze(pos)
+    this.flashLight(pos, 0x86faff, 12.5, 13, 0.24)
+    this.burst(pos, 0xe8ffff, 24, 7.6)
+    this.burst(pos, 0x52e4ff, 18, 5.4)
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2 + Math.random() * 0.4
+      const spd = 1.6 + Math.random() * 2.1
+      _fxScratchA.set(
+        pos.x + Math.cos(ang) * 0.22,
+        pos.y + (Math.random() - 0.3) * 0.8,
+        pos.z + Math.sin(ang) * 0.22,
+      )
+      _fxScratchB.set(Math.cos(ang) * spd, -0.25 + Math.random() * 0.85, Math.sin(ang) * spd)
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i % 2 === 0 ? 0xe4fcff : 0x9ef2ff,
+        size: 0.42 + Math.random() * 0.2,
+        grow: 1.2,
+        life: 1.25 + Math.random() * 0.55,
+        opacity: 0.5,
+        drag: 2.1,
+        rise: -0.12,
+      })
+    }
+    _fxScratchA.set(pos.x, floorY + 0.02, pos.z)
+    this.addSurfaceDecal(_fxScratchA, _up, {
+      tile: 'arc_web',
+      scaleX: 1.35,
+      scaleY: 1.35,
+      tint: 0xdafaff,
+      glow: { startColor: 0x96faff, midColor: 0x2ec8ff, intensity: 2.2, duration: 5.5 },
+    })
+  }
+
+  /** Subtle cold vapor drifting off a standing frozen ice statue */
+  cryoMistWisp(pos: Vec) {
+    _fxScratchA.set(
+      pos.x + (Math.random() - 0.5) * 0.45,
+      pos.y + 0.35 + Math.random() * 0.95,
+      pos.z + (Math.random() - 0.5) * 0.45,
+    )
+    _fxScratchB.set((Math.random() - 0.5) * 0.35, -0.18 - Math.random() * 0.16, (Math.random() - 0.5) * 0.35)
+    this.smoke(_fxScratchA, _fxScratchB, {
+      color: 0xd8faff,
+      size: 0.22 + Math.random() * 0.12,
+      grow: 0.58,
+      life: 0.95 + Math.random() * 0.45,
+      opacity: 0.24,
+      drag: 1.8,
+      rise: -0.1,
+    })
+  }
+
+  /** Crystalline ice chipping burst when light gunfire cracks a frozen statue */
+  cryoChipBurst(pos: Vec, dir: Vec, floorY = 0.025) {
+    this.audio.cryoShatter(pos, false)
+    this.flashLight(pos, 0xa8fcff, 4.5, 6.5, 0.08)
+    this.burst(pos, 0xdcfcff, 12, 6.2)
+    this.spawnIceShards(pos, dir, 8, 5.2, 0.78, [0.22, 0.24, 0.22], floorY)
+    _fxScratchB
+      .copy(dir)
+      .multiplyScalar(-0.8)
+      .add(_fxScratchC.set((Math.random() - 0.5) * 0.9, 0.2, (Math.random() - 0.5) * 0.9))
+    this.smoke(pos, _fxScratchB, {
+      color: 0xe0fcff,
+      size: 0.28,
+      grow: 0.85,
+      life: 0.85,
+      opacity: 0.44,
+      drag: 2.3,
+      rise: -0.08,
+    })
+  }
+
+  /** Catastrophic ice-statue shatter explosion into sparkling 3D ice chunks & cold mist! */
+  cryoShatterBurst(pos: Vec, dir: Vec, headOnly = false, floorY = 0.025) {
+    this.audio.cryoShatter(pos, !headOnly)
+    this.flashLight(pos, 0x9cfaff, headOnly ? 7.5 : 14, headOnly ? 9 : 14, headOnly ? 0.14 : 0.24)
+    this.burst(pos, 0xf2ffff, headOnly ? 16 : 32, headOnly ? 7.5 : 10.5)
+    this.burst(pos, 0x56e8ff, headOnly ? 10 : 22, headOnly ? 5.8 : 8.2)
+    this.spawnIceShards(
+      pos,
+      dir,
+      headOnly ? 14 : 34,
+      headOnly ? 5.8 : 7.4,
+      headOnly ? 0.92 : 1.38,
+      headOnly ? [0.24, 0.26, 0.24] : [0.56, 1.35, 0.52],
+      floorY,
+    )
+    const puffs = headOnly ? 3 : 6
+    for (let i = 0; i < puffs; i++) {
+      _fxScratchA.set(
+        pos.x + (Math.random() - 0.5) * (headOnly ? 0.3 : 0.65),
+        pos.y + (Math.random() - 0.4) * (headOnly ? 0.25 : 1.1),
+        pos.z + (Math.random() - 0.5) * (headOnly ? 0.3 : 0.65),
+      )
+      _fxScratchB.set((Math.random() - 0.5) * 3.2, 0.3 + Math.random() * 1.4, (Math.random() - 0.5) * 3.2)
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i % 2 === 0 ? 0xe8feff : 0xa0f2ff,
+        size: headOnly ? 0.34 : 0.58,
+        grow: headOnly ? 0.9 : 1.55,
+        life: 1.15 + Math.random() * 0.55,
+        opacity: 0.5,
+        drag: 2.0,
+        rise: -0.1,
+      })
+    }
+  }
+
+  /** VX-07 Mass-Reactive Bolter micro-RPG detonation VFX (tuned for crisp full-auto performance) */
+  bolterExplode(pos: Vec, normal?: Vec) {
+    this.audio.bolterExplode(pos)
+    this.flashLight(pos, 0xff7a1c, 16.5, 16, 0.2)
+    this.burst(pos, 0xff6e18, 26, 13.5)
+    this.burst(pos, 0xffe48c, 14, 9.2)
+    const n = normal && normal.lengthSq() > 0.1 ? normal : _up
+    this.spawnDebris(pos, n, 0x3a322d, 8, 8.6, 1.2)
+    for (let i = 0; i < 3; i++) {
+      _fxScratchA.set(
+        pos.x + (Math.random() - 0.5) * 0.42,
+        pos.y + (Math.random() - 0.2) * 0.42,
+        pos.z + (Math.random() - 0.5) * 0.42,
+      )
+      _fxScratchB.set((Math.random() - 0.5) * 4.2, 1.8 + Math.random() * 2.8, (Math.random() - 0.5) * 4.2)
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i % 2 === 0 ? 0xff8224 : 0xffe078,
+        size: 0.64,
+        grow: 1.9,
+        life: 0.3 + Math.random() * 0.14,
+        opacity: 0.84,
+        drag: 3.4,
+        rise: 1.5,
+      })
+    }
+    for (let i = 0; i < 4; i++) {
+      _fxScratchA.set(
+        pos.x + (Math.random() - 0.5) * 0.72,
+        pos.y + 0.1 + Math.random() * 0.4,
+        pos.z + (Math.random() - 0.5) * 0.72,
+      )
+      _fxScratchB.set((Math.random() - 0.5) * 3.0, 1.1 + Math.random() * 2.2, (Math.random() - 0.5) * 3.0)
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i % 3 === 0 ? 0xb4926c : 0x2e2824,
+        size: 0.56 + Math.random() * 0.22,
+        grow: 1.45,
+        life: 0.95 + Math.random() * 0.55,
+        opacity: 0.6,
+        drag: 1.9,
+        rise: 0.9,
+      })
+    }
+  }
+
+  /** M-90 Singularity Generator grav-lance beam: incandescent violet core + spiraling warp helix */
+  singularityBeam(a: Vec, b: Vec) {
+    this.line(a, b, 0xf6e6ff, 0.024, 0.38)
+    this.line(a, b, 0xb048ff, 0.064, 0.48)
+    this.flashLight(a, 0xb854ff, 8.2, 12, 0.14)
+    _fxScratchA.copy(b).sub(a)
+    const len = _fxScratchA.length()
+    if (len < 0.8) return
+    _fxScratchA.divideScalar(len)
+    if (Math.abs(_fxScratchA.y) < 0.9) _fxScratchB.set(0, 1, 0)
+    else _fxScratchB.set(1, 0, 0)
+    _fxScratchC.crossVectors(_fxScratchA, _fxScratchB).normalize()
+    _fxScratchD.crossVectors(_fxScratchA, _fxScratchC).normalize()
+    const steps = Math.min(20, Math.max(6, Math.floor(len * 1.15)))
+    const maxLen = Math.min(len, 42)
+    let prevX = a.x
+    let prevY = a.y
+    let prevZ = a.z
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps
+      const dist = t * maxLen
+      const ang = dist * 2.9
+      const rad = 0.1 + Math.sin(t * Math.PI) * 0.09
+      const ca = Math.cos(ang) * rad
+      const sa = Math.sin(ang) * rad
+      const cx = a.x + _fxScratchA.x * dist + _fxScratchC.x * ca + _fxScratchD.x * sa
+      const cy = a.y + _fxScratchA.y * dist + _fxScratchC.y * ca + _fxScratchD.y * sa
+      const cz = a.z + _fxScratchA.z * dist + _fxScratchC.z * ca + _fxScratchD.z * sa
+      if (i > 0) {
+        _fxScratchB.set(prevX, prevY, prevZ)
+        _fxRandDir.set(cx, cy, cz)
+        this.line(_fxScratchB, _fxRandDir, i % 2 ? 0xd27eff : 0x6ef2ff, 0.018, 0.46)
+      }
+      prevX = cx
+      prevY = cy
+      prevZ = cz
+    }
+  }
+
+  /** Emit inward-rushing matter & plasma streaks pulled straight into an active Singularity core (zero allocations)! */
+  singularityVortexStep(center: Vec, radius: number) {
+    let minIdx = MAX_PARTICLES
+    let maxIdx = -1
+    const span = Math.max(1.5, radius - 1.6)
+    for (let i = 0; i < 3; i++) {
+      _fxRandDir.randomDirection()
+      const r = 1.6 + Math.random() * span
+      _fxScratchA.copy(center).addScaledVector(_fxRandDir, r)
+      const idx = this.allocParticle(
+        i === 0 ? 0xf2d8ff : i === 1 ? 0xb452ff : 0x6af2ff,
+        0.22 + Math.random() * 0.14,
+        2.3,
+      )
+      const p = this.particles[idx]
+      p.pos.copy(_fxScratchA)
+      _fxScratchB.copy(center).sub(_fxScratchA).normalize()
+      _fxScratchC.set(-_fxScratchB.z, 0.15, _fxScratchB.x).normalize()
+      p.vel
+        .copy(_fxScratchB)
+        .multiplyScalar(r * 3.4)
+        .addScaledVector(_fxScratchC, 2.2)
+      p.moving = true
+      p.scale.set(0.022, 0.022, 0.28 + Math.random() * 0.2)
+      _target.copy(_fxScratchA).add(p.vel)
+      _dummy.position.copy(p.pos)
+      _dummy.scale.copy(p.scale)
+      _dummy.up.copy(_up)
+      _dummy.lookAt(_target)
+      _dummy.updateMatrix()
+      p.quat.copy(_dummy.quaternion)
+      this.particleMesh.setMatrixAt(idx, _dummy.matrix)
+      if (idx < minIdx) minIdx = idx
+      if (idx > maxIdx) maxIdx = idx
+    }
+    markRangeDirty(this.particleMesh.instanceMatrix, minIdx, maxIdx, this.particleCount)
+  }
+
+  /** Electric-violet Hawking collapse detonation when a Singularity pinches shut! */
+  singularityCollapse(pos: Vec, floorY = 0.02) {
+    this.audio.singularityCollapse(pos)
+    this.flashLight(pos, 0xc864ff, 26, 26, 0.36)
+    this.burst(pos, 0xd888ff, 44, 17.5)
+    this.burst(pos, 0x6af4ff, 22, 13.5)
+    this.spawnDebris(pos, _up, 0x2c2236, 14, 11.2, 1.45)
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2
+      _fxScratchA.set(
+        pos.x + Math.cos(ang) * 0.45,
+        pos.y + (Math.random() - 0.3) * 0.5,
+        pos.z + Math.sin(ang) * 0.45,
+      )
+      _fxScratchB.set(Math.cos(ang) * 6.5, 1.4 + Math.random() * 2.8, Math.sin(ang) * 6.5)
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i % 2 === 0 ? 0xb452ff : 0x5c26a8,
+        size: 0.92,
+        grow: 2.9,
+        life: 0.52 + Math.random() * 0.22,
+        opacity: 0.76,
+        drag: 2.6,
+        rise: 1.2,
+      })
+    }
+    for (let i = 0; i < 8; i++) {
+      _fxScratchA.set(
+        pos.x + (Math.random() - 0.5) * 1.2,
+        pos.y + (Math.random() - 0.2) * 0.8,
+        pos.z + (Math.random() - 0.5) * 1.2,
+      )
+      _fxScratchB.set((Math.random() - 0.5) * 4.4, 1.6 + Math.random() * 3.0, (Math.random() - 0.5) * 4.4)
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i % 3 === 0 ? 0xb896d6 : 0x221b2c,
+        size: 0.86 + Math.random() * 0.32,
+        grow: 2.1,
+        life: 1.45 + Math.random() * 0.75,
+        opacity: 0.6,
+        drag: 1.7,
+        rise: 0.9,
+      })
+    }
+    _fxScratchA.set(pos.x, floorY + 0.02, pos.z)
+    this.addSurfaceDecal(_fxScratchA, _up, {
+      tile: 'blast_crater',
+      scaleX: 2.75,
+      scaleY: 2.75,
+      tint: 0xd8c4ff,
+      glow: { startColor: 0xc864ff, midColor: 0x4e18b8, intensity: 3.1, duration: 4.8, flicker: true },
+    })
+  }
+
   /** Ultra-thin hyper-velocity AP tungsten needle tracer (razor-sharp white core + pale tungsten-mint shock wake) */
   apTracer(a: Vec, b: Vec) {
     this.line(a, b, 0xffffff, 0.0045, 0.085)
@@ -2698,6 +3239,32 @@ export class Effects {
   releaseRocket(r: RocketVisual) {
     r.inUse = false
     r.root.visible = false
+  }
+
+  acquireBolter(): BolterVisual | null {
+    const slot = this.bolterPool.find((b) => !b.inUse)
+    if (!slot) return null
+    slot.inUse = true
+    slot.root.visible = true
+    return slot
+  }
+
+  releaseBolter(b: BolterVisual) {
+    b.inUse = false
+    b.root.visible = false
+  }
+
+  acquireSingularity(): SingularityVisual | null {
+    const slot = this.singularityPool.find((s) => !s.inUse)
+    if (!slot) return null
+    slot.inUse = true
+    slot.root.visible = true
+    return slot
+  }
+
+  releaseSingularity(s: SingularityVisual) {
+    s.inUse = false
+    s.root.visible = false
   }
 
   update(dt: number, camQuat?: T.Quaternion) {
@@ -3089,6 +3656,14 @@ export class Effects {
     for (const r of this.rocketPool) {
       r.inUse = false
       r.root.visible = false
+    }
+    for (const b of this.bolterPool) {
+      b.inUse = false
+      b.root.visible = false
+    }
+    for (const s of this.singularityPool) {
+      s.inUse = false
+      s.root.visible = false
     }
   }
 }

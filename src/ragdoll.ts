@@ -175,6 +175,7 @@ const _forearmDir = new V()
 const _forearmQuat = new T.Quaternion()
 const _dv = new V()
 const _normal = new V()
+const _linvelScratch = { x: 0, y: 0, z: 0 }
 
 function setBodyState(
   world: R.World,
@@ -1200,6 +1201,81 @@ export class Ragdoll {
         { x: ax * tumble, y: (Math.random() - 0.5) * tumble * 0.28, z: az * tumble },
         true,
       )
+    }
+  }
+
+  /**
+   * Pull and orbit every bone of a ragdoll into an active Singularity gravitational well!
+   */
+  applyGravityPull(origin: Vec, radius: number, strength: number, dt: number) {
+    if (this.destroyed || dt <= 0) return
+    const ox = origin.x
+    const oy = origin.y
+    const oz = origin.z
+    if (
+      !Number.isFinite(ox + oy + oz) ||
+      !(radius > 0) ||
+      !Number.isFinite(radius) ||
+      !Number.isFinite(strength)
+    ) {
+      return
+    }
+    const chest = this.bones.get('chest') ?? this.bones.get('pelvis')
+    if (!chest) return
+    const cPos = chest.body.translation()
+    const cdx = cPos.x - ox
+    const cdy = cPos.y - oy
+    const cdz = cPos.z - oz
+    const radiusSq = radius * radius
+    if (!(cdx * cdx + cdy * cdy + cdz * cdz <= radiusSq)) return
+
+    // Only run full WASM damping/hinge reset when waking from sleep; otherwise just keep sleep timers fresh!
+    if (this.settled || this.sleepSynced || this.sleepBlend > 0.01) {
+      this.wakeForImpact()
+    } else {
+      this.settleAccum = 0
+      this.quietAccum = 0
+      this.externalImpulseGuard = 2
+    }
+    const dtStep = Math.min(0.05, dt)
+    const invRadius = 1 / radius
+
+    for (const bone of this.bones.values()) {
+      const bt = bone.body.translation()
+      const dx = ox - bt.x
+      const dy = oy - bt.y
+      const dz = oz - bt.z
+      const distSq = dx * dx + dy * dy + dz * dz
+      if (!Number.isFinite(distSq)) continue
+      const dist = Math.sqrt(distSq)
+      const inv = dist > 0.08 ? 1 / dist : 0
+      const radialFactor = Math.max(0.22, 1 - Math.min(1, dist * invRadius) * 0.65)
+      // Gentle tangential swirl around Y + inward pull toward the dark event horizon!
+      const hDistSq = dx * dx + dz * dz
+      const invH = hDistSq > 0.0144 ? 1 / Math.sqrt(hDistSq) : 0
+      const swirl = dist < 2.4 ? 0.52 : 0.26
+      const pullMag = strength * radialFactor * bone.mass * dtStep
+      const dampenPull = dist < 0.7 ? dist / 0.7 : 1
+      _imp.set(
+        (dx * inv * dampenPull - dz * invH * swirl) * pullMag,
+        (dy * inv * dampenPull + (bt.y < oy ? 0.35 : 0.06)) * pullMag,
+        (dz * inv * dampenPull + dx * invH * swirl) * pullMag,
+      )
+      if (Number.isFinite(_imp.x + _imp.y + _imp.z)) {
+        bone.body.applyImpulse(_imp, true)
+      }
+      // Dampen excessive velocity near the event horizon so ragdolls orbit cleanly inside the vortex
+      if (distSq < 1.8225) {
+        const lv = bone.body.linvel()
+        const spdSq = lv.x * lv.x + lv.y * lv.y + lv.z * lv.z
+        if (spdSq > 90.25) {
+          const s = 9.5 / Math.sqrt(spdSq)
+          _linvelScratch.x = lv.x * s
+          _linvelScratch.y = lv.y * s
+          _linvelScratch.z = lv.z * s
+          bone.body.setLinvel(_linvelScratch, true)
+        }
+      }
     }
   }
 

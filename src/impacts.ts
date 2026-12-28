@@ -12,6 +12,9 @@ export type WeaponImpactKind =
   | 'm90'
   | 'x4'
   | 'p42'
+  | 'bolter'
+  | 'cryo'
+  | 'singularity'
   | 'saber'
   | 'katana'
   | 'blade'
@@ -3014,6 +3017,42 @@ export function resolveSurfaceImpact(
         passThroughBarrel: false,
       }
 
+    case 'bolter':
+      return {
+        tile: 'blast_crater',
+        scaleX: surface === 'glass' ? 0.56 : 0.92,
+        scaleY: surface === 'glass' ? 0.56 : 0.92,
+        tint: 0xffffff,
+        alignToTangent: false,
+        glow: { startColor: 0xff8224, midColor: 0xd83208, intensity: 2.35, duration: 2.4 },
+        passThroughBarrel: false,
+        smokeWisp: { color: 0x3b312b, hot: true },
+      }
+
+    case 'cryo':
+      return {
+        tile: surface === 'glass' ? 'glass_shatter' : 'arc_web',
+        scaleX: surface === 'sand' ? 0.62 : 0.52,
+        scaleY: surface === 'sand' ? 0.62 : 0.52,
+        tint: 0xd8faff,
+        alignToTangent: false,
+        glow: { startColor: 0x98faff, midColor: 0x2ec8ff, intensity: 2.4, duration: 4.2 },
+        passThroughBarrel: false,
+        smokeWisp: { color: 0xd4f8ff, hot: false },
+      }
+
+    case 'singularity':
+      return {
+        tile: 'blast_crater',
+        scaleX: 1.65,
+        scaleY: 1.65,
+        tint: 0xd8c8ff,
+        alignToTangent: false,
+        glow: { startColor: 0xc864ff, midColor: 0x4e18b8, intensity: 3.1, duration: 4.5, flicker: true },
+        passThroughBarrel: false,
+        smokeWisp: { color: 0xb688ff, hot: false, electric: true },
+      }
+
     case 'k50':
       return {
         tile:
@@ -3165,11 +3204,20 @@ export function resolveBodyWound(
         alignToTangent: false,
       }
     case 'm90':
+    case 'singularity':
       return {
         kind: 'railgun',
         scale: 1.52,
         exitKind: 'railgun',
         exitScale: 1.78,
+        alignToTangent: false,
+      }
+    case 'bolter':
+      return {
+        kind: 'shrapnel',
+        scale: 1.68,
+        exitKind: 'bullet_exit',
+        exitScale: 1.85,
         alignToTangent: false,
       }
     case 'sg12':
@@ -3434,6 +3482,55 @@ export function resolveStructureDamage(
         chew: 78,
         heat: 30,
         chipScale: 1.65,
+        punctureLeak: false,
+        ignite: true,
+        instantExplode: true,
+        crush: true,
+        cleave: false,
+        shatterGlassInstant: true,
+      }
+    case 'bolter':
+      // 18mm Mass-Reactive Micro-RPG: rapidly chews cover, shatters crates & glass, ignites/blasts fuel barrels!
+      return {
+        damage:
+          material === 'glass' || material === 'fixture'
+            ? 100
+            : material === 'barrel'
+              ? 95
+              : material === 'crate'
+                ? 82
+                : 58,
+        chew: 58,
+        heat: 28,
+        chipScale: 1.5,
+        punctureLeak: false,
+        ignite: true,
+        instantExplode: material === 'barrel',
+        crush: true,
+        cleave: false,
+        shatterGlassInstant: true,
+      }
+    case 'cryo':
+      // Zero-Kelvin Cryo-Stasis dart: brittle-shatters glass & fixtures, frosts surfaces without exploding fuel barrels!
+      return {
+        damage: material === 'glass' || material === 'fixture' ? 100 : material === 'crate' ? 18 : 10,
+        chew: 10,
+        heat: 0,
+        chipScale: 0.8,
+        punctureLeak: false,
+        ignite: false,
+        instantExplode: false,
+        crush: false,
+        cleave: false,
+        shatterGlassInstant: true,
+      }
+    case 'singularity':
+      // Micro-Black-Hole implosion & Hawking collapse: tears cover apart, crushes crates & ruptures fuel barrels!
+      return {
+        damage: material === 'concrete' ? 98 : 130,
+        chew: 88,
+        heat: 22,
+        chipScale: 1.85,
         punctureLeak: false,
         ignite: true,
         instantExplode: true,

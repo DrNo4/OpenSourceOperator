@@ -17,10 +17,14 @@ import { DestructibleEnvironment, type BarrierStage, type DestructibleHitResult 
 import {
   ROLES,
   ROLE_ORDER,
+  applyCryoFreezeRig,
+  clearCryoFreezeRig,
   createSoldierTarget,
   disposeSoldier,
+  prewarmCryoAssets,
   resetSoldierPose,
   restoreStumpMaterials,
+  setCryoCrackedRig,
   type RoleSpec,
   type SoldierRig,
   type SoldierRole,
@@ -28,10 +32,12 @@ import {
 } from './soldier'
 import {
   Effects,
+  type BolterVisual,
   type CasingKind,
   type DecalClipSupport,
   type GrenadeVisual,
   type RocketVisual,
+  type SingularityVisual,
   type SurfaceType,
 } from './effects'
 import {
@@ -90,16 +96,20 @@ import { archetypes, type ArchetypeId, type ArchetypeSpec } from './archetypes'
 import {
   firearms,
   firearmForKit,
+  firearmModeCount,
   isFirearmKit,
   isMeleeWeapon,
   kitForWeapon,
+  resolveFirearmSpec,
   TOTAL_KITS,
   WEAPON_GROUPS,
   WEAPON_ORDER,
   weaponForKit,
+  type AmmoModeId,
   type FirearmSpec,
   type HeadTrauma,
   type LimbDismember,
+  type ResolvedFirearmSpec,
   type WeaponId,
 } from './weapons'
 import {
@@ -309,6 +319,49 @@ const WEAPON_BLOOD_PROFILES: Record<WeaponImpactKind, WeaponBloodProfile> = {
     groundMicros: 9,
     postMortemPoolScale: 1.05,
   },
+  bolter: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 7.4,
+    lethalWallRange: 9.2,
+    nonVitalWallScale: 1.32,
+    lethalWallScale: 1.88,
+    nonVitalFloorScale: 1.02,
+    corpsePoolScale: 2.42,
+    cranialPoolScale: 1.92,
+    bleedPerHit: 0.9,
+    lethalBleed: 1.8,
+    groundMicros: 12,
+    wideCone: true,
+    postMortemPoolScale: 1.2,
+  },
+  cryo: {
+    corpsePoolMode: 'cryo',
+    nonVitalWallRange: 0,
+    lethalWallRange: 0,
+    nonVitalWallScale: 0,
+    lethalWallScale: 0,
+    nonVitalFloorScale: 0,
+    corpsePoolScale: 0,
+    cranialPoolScale: 0,
+    bleedPerHit: 0,
+    lethalBleed: 0,
+    groundMicros: 0,
+    postMortemPoolScale: 0,
+  },
+  singularity: {
+    corpsePoolMode: 'railgun',
+    nonVitalWallRange: 6.4,
+    lethalWallRange: 8.2,
+    nonVitalWallScale: 1.1,
+    lethalWallScale: 1.62,
+    nonVitalFloorScale: 0.8,
+    corpsePoolScale: 1.95,
+    cranialPoolScale: 1.55,
+    bleedPerHit: 0.72,
+    lethalBleed: 1.45,
+    groundMicros: 8,
+    postMortemPoolScale: 1.0,
+  },
   katana: {
     corpsePoolMode: 'bleed',
     nonVitalWallRange: 4.5,
@@ -500,6 +553,9 @@ export type HitReport = {
   headDestroyed?: boolean
   chestRuptured?: boolean
   torsoStage?: TorsoStage
+  frozen?: boolean
+  frozenShattered?: boolean
+  iceCracked?: boolean
 }
 
 export type SmokeCloud = {
@@ -546,6 +602,32 @@ export type Rocket = {
   blastRadius: number
 }
 
+export type PlayerBolter = {
+  visual: BolterVisual
+  pos: Vec
+  previous: Vec
+  dir: Vec
+  speed: number
+  maxSpeed: number
+  accel: number
+  life: number
+  smokeAccum: number
+}
+
+export type SingularityWell = {
+  visual: SingularityVisual
+  pos: Vec
+  age: number
+  duration: number
+  pullRadius: number
+  crushRadius: number
+  pulseTimer: number
+  vortexAccum: number
+  lightAccum: number
+  directBot?: Bot
+  directCrushDelay: number
+}
+
 export type Corpse = {
   model: SoldierRig
   role: SoldierRole
@@ -557,6 +639,9 @@ export type Corpse = {
   corpseYaw: number
   thermalDeath: boolean
   ragdoll?: Ragdoll
+  frozenBody?: R.RigidBody
+  frozenCollider?: R.Collider
+  cryoMistTimer?: number
   age: number
 }
 
@@ -591,6 +676,9 @@ export type Bot = {
   thermalLegSever: boolean
   crawlBleedDrops: number
   ragdoll?: Ragdoll
+  frozenBody?: R.RigidBody
+  frozenCollider?: R.Collider
+  cryoMistTimer?: number
   meleeCooldown: number
   initialAlert: GuardAlertState
 }
@@ -650,6 +738,9 @@ export class Sandbox {
   shots: Shot[] = []
   grenades: Grenade[] = []
   rockets: Rocket[] = []
+  bolters: PlayerBolter[] = []
+  singularities: SingularityWell[] = []
+  private frozenByColliderHandle = new Map<number, AnatomicalTarget>()
   smokeClouds: SmokeCloud[] = []
   private lastSmokeTime = -99
   hitIndicators: HitIndicator[] = []
@@ -717,7 +808,10 @@ export class Sandbox {
   // Stacked Arsenal grouped by weapon type (1=Rifles, 2=Sidearms, 3=Shotguns, 4=Melee, 5=Exotic)
   kit = 0
   slotSelection = WEAPON_GROUPS.map(() => 0)
+  ammoModes = new Array<number>(TOTAL_KITS).fill(0)
+  modeMags = this.initModeMags()
   mags = this.initMags()
+  ammoSwitchTime = 0
   lastShotBarrierPierces = 0
   mana = 100
   reload = 0
@@ -816,6 +910,10 @@ export class Sandbox {
   private _flankCand = new V()
   private _tickPlayerPos = new V()
   private _moveDest = new V()
+  private _ammoScratchA = new V()
+  private _ammoScratchB = new V()
+  private _ammoScratchC = new V()
+  private _ammoVecObj = { x: 0, y: 0, z: 0 }
   private _lastPoolPersistence = -1
   private staticDecalMeshes: { mesh: T.Mesh; box: T.Box3 }[] = []
   private staticOverlayQuads: DecalOverlayQuad[] = []
@@ -831,6 +929,7 @@ export class Sandbox {
   ) {
     this.fx = new Effects(scene)
     this.gore = new GoreSystem(scene)
+    prewarmCryoAssets()
     this.gore.setEnvironmentProbe({
       findFloor: (x, y, z, maxDist = 4.5) => this.probeStaticFloor(x, y, z, maxDist),
       rayStatic: (origin, dir, maxDist) => this.probeStaticRay(origin, dir, maxDist),
@@ -1007,10 +1106,29 @@ export class Sandbox {
     this.say('SECURITY QRF BREACHING LAB WING', 2.2)
   }
 
+  private initModeMags(): number[][] {
+    const out: number[][] = Array.from({ length: TOTAL_KITS }, () => [0])
+    for (const f of firearms) {
+      const count = firearmModeCount(f)
+      out[f.kit] = Array.from({ length: count }, (_, idx) => resolveFirearmSpec(f, idx).magSize)
+    }
+    return out
+  }
+
   private initMags(): number[] {
     const mags = new Array<number>(TOTAL_KITS).fill(0)
-    for (const f of firearms) mags[f.kit] = f.magSize
+    for (const f of firearms) {
+      const modeIdx = this.ammoModes?.[f.kit] ?? 0
+      mags[f.kit] = this.modeMags?.[f.kit]?.[modeIdx] ?? resolveFirearmSpec(f, modeIdx).magSize
+    }
     return mags
+  }
+
+  private syncActiveMag(kit = this.kit) {
+    const modeIdx = this.ammoModes[kit] ?? 0
+    if (this.modeMags[kit] && this.modeMags[kit][modeIdx] !== undefined) {
+      this.modeMags[kit][modeIdx] = this.mags[kit]
+    }
   }
 
   get weaponId(): WeaponId {
@@ -1021,18 +1139,67 @@ export class Sandbox {
     return isFirearmKit(this.kit) ? this.mags[this.kit] : 0
   }
 
-  currentFirearm(): FirearmSpec {
-    return firearmForKit(this.kit) ?? firearms[0]
+  get ammoModeIndex(): number {
+    return this.ammoModes[this.kit] ?? 0
+  }
+
+  get ammoModeId(): AmmoModeId {
+    const base = firearmForKit(this.kit)
+    return base ? resolveFirearmSpec(base, this.ammoModes[this.kit] ?? 0).modeId : 'standard'
+  }
+
+  currentFirearm(): ResolvedFirearmSpec {
+    const base = firearmForKit(this.kit) ?? firearms[0]
+    return resolveFirearmSpec(base, this.ammoModes[base.kit] ?? 0)
+  }
+
+  currentFirearmOrNull(): ResolvedFirearmSpec | undefined {
+    const base = firearmForKit(this.kit)
+    return base ? resolveFirearmSpec(base, this.ammoModes[this.kit] ?? 0) : undefined
+  }
+
+  cycleAmmoMode(explicitMode?: AmmoModeId): boolean {
+    const base = firearmForKit(this.kit)
+    if (!base) return false
+    const count = firearmModeCount(base)
+    if (count <= 1) {
+      this.say(`${base.shortName}  /  STANDARD AMMO ONLY`, 1.1)
+      return false
+    }
+    const cur = this.ammoModes[this.kit] ?? 0
+    let next = (cur + 1) % count
+    if (explicitMode !== undefined) {
+      let found = -1
+      for (let i = 0; i < count; i++) {
+        if (resolveFirearmSpec(base, i).modeId === explicitMode) {
+          found = i
+          break
+        }
+      }
+      if (found < 0 || found === cur) return false
+      next = found
+    }
+    this.modeMags[this.kit][cur] = this.mags[this.kit]
+    this.ammoModes[this.kit] = next
+    this.mags[this.kit] = this.modeMags[this.kit][next]
+    this.reload = 0
+    this.reloadStage = 0
+    this.fireLatch = false
+    this.ammoSwitchTime = 0.32
+    const spec = resolveFirearmSpec(base, next)
+    this.fx.audio.ammoSwitch(spec.modeId)
+    this.say(`${spec.code}  /  ${spec.modeName}`, 1.65)
+    return true
   }
 
   effectiveVitalGrace(): number {
-    const gun = firearmForKit(this.kit)
+    const gun = this.currentFirearmOrNull()
     const base = gun ? gun.vitalGrace : 0.12
     return base * this.settings.vitalGrace * this.archetype.vitalGraceMult
   }
 
   effectiveHeadGrace(): number {
-    const gun = firearmForKit(this.kit)
+    const gun = this.currentFirearmOrNull()
     const base = gun ? gun.headGrace : 0.06
     return base * this.settings.vitalGrace * this.archetype.vitalGraceMult
   }
@@ -1154,6 +1321,29 @@ export class Sandbox {
     this.rockets.length = 0
   }
 
+  private clearBolters() {
+    for (const bl of this.bolters) this.fx.releaseBolter(bl.visual)
+    this.bolters.length = 0
+  }
+
+  private clearSingularities() {
+    for (const s of this.singularities) this.fx.releaseSingularity(s.visual)
+    this.singularities.length = 0
+  }
+
+  private destroyFrozenCollider(t: AnatomicalTarget) {
+    if (t.frozenCollider) {
+      this.frozenByColliderHandle.delete(t.frozenCollider.handle)
+      t.frozenCollider = undefined
+    }
+    if (t.frozenBody) {
+      try {
+        this.world.removeRigidBody(t.frozenBody)
+      } catch {}
+      t.frozenBody = undefined
+    }
+  }
+
   private triggerJuice(hitstopSec: number, shakeAmt: number) {
     if (hitstopSec > this.hitstop) this.hitstop = hitstopSec
     if (shakeAmt > this.shake) this.shake = Math.min(1, shakeAmt)
@@ -1179,9 +1369,11 @@ export class Sandbox {
   }
 
   private removeCorpse(c: Corpse) {
+    this.destroyFrozenCollider(c)
     c.ragdoll?.destroy()
     c.ragdoll = undefined
     this.gore.clearWoundsFor(c.model.root)
+    clearCryoFreezeRig(c.model)
     this.scene.remove(c.model.root, c.shade)
     disposeSoldier(c.model)
     c.shade.geometry.dispose()
@@ -1206,7 +1398,13 @@ export class Sandbox {
       corpseYaw: b.corpseYaw,
       thermalDeath: b.thermalDeath,
       ragdoll: b.ragdoll,
+      frozenBody: b.frozenBody,
+      frozenCollider: b.frozenCollider,
+      cryoMistTimer: b.cryoMistTimer,
       age: b.corpseAge,
+    }
+    if (corpse.frozenCollider) {
+      this.frozenByColliderHandle.set(corpse.frozenCollider.handle, corpse)
     }
     corpse.model.vitalOverlay.head.visible = false
     corpse.model.vitalOverlay.heart.visible = false
@@ -1222,6 +1420,9 @@ export class Sandbox {
     b.anatomy = createAnatomy(b.spec.plateMax, b.spec.helmetMax)
     b.shade = shadow(this.scene, b.home.x, b.home.z, 1.56, 1.04)
     b.ragdoll = undefined
+    b.frozenBody = undefined
+    b.frozenCollider = undefined
+    b.cryoMistTimer = 0
     b.corpseAge = 0
     b.corpseCleared = false
   }
@@ -1235,18 +1436,22 @@ export class Sandbox {
         clotFlash: 0,
       }
     }
+    this.destroyFrozenCollider(b)
     b.ragdoll?.destroy()
     b.ragdoll = undefined
     this.gore.clearWoundsFor(b.model.root)
+    clearCryoFreezeRig(b.model)
     b.model.root.visible = false
     b.shade.visible = false
     b.corpseCleared = true
   }
 
   private removeBot(b: Bot) {
+    this.destroyFrozenCollider(b)
     b.ragdoll?.destroy()
     b.ragdoll = undefined
     this.gore.clearWoundsFor(b.model.root)
+    clearCryoFreezeRig(b.model)
     this.world.removeRigidBody(b.body)
     this.scene.remove(b.model.root, b.shade)
     b.marker.remove()
@@ -1264,6 +1469,8 @@ export class Sandbox {
     this.shots.length = 0
     this.clearGrenades()
     this.clearRockets()
+    this.clearBolters()
+    this.clearSingularities()
     this.fx.resetLasers()
     this.gore.clear()
     this.clearCorpses()
@@ -1371,8 +1578,10 @@ export class Sandbox {
   }
 
   private revive(b: Bot) {
+    this.destroyFrozenCollider(b)
     b.ragdoll?.destroy()
     b.ragdoll = undefined
+    b.cryoMistTimer = 0
     b.body.setEnabled(true)
     b.collider.setEnabled(true)
     b.collider.setCollisionGroups(PLAYER_BOT_GROUPS)
@@ -1410,6 +1619,7 @@ export class Sandbox {
     b.muzzleTimer = 0
     b.meleeCooldown = 0
     this.gore.clearWoundsFor(b.model.root)
+    clearCryoFreezeRig(b.model)
     restoreStumpMaterials(b.model)
     b.model.root.visible = true
     b.shade.visible = true
@@ -1552,7 +1762,10 @@ export class Sandbox {
     this.aiming = this.guarding = false
     this.yaw = this.sector?.spawnYaw ?? 0
     this.pitch = -0.012
+    this.ammoModes.fill(0)
+    this.modeMags = this.initModeMags()
     this.mags = this.initMags()
+    this.ammoSwitchTime = 0
     this.lastShotBarrierPierces = 0
     this.health = this.mana = 100
     this.armor = this.archetype.maxArmor
@@ -1618,6 +1831,8 @@ export class Sandbox {
     this.shots = []
     this.grenades = []
     this.rockets = []
+    this.clearBolters()
+    this.clearSingularities()
     this.hitIndicators = []
     this.fx.clear()
     this.gore.clear()
@@ -2648,6 +2863,9 @@ export class Sandbox {
       fractured?: boolean
       headDestroyed?: boolean
       chestRuptured?: boolean
+      frozen?: boolean
+      frozenShattered?: boolean
+      iceCracked?: boolean
     } = {},
   ) {
     this.lastHit = {
@@ -2669,6 +2887,9 @@ export class Sandbox {
       headDestroyed: !!opts.headDestroyed,
       chestRuptured: !!opts.chestRuptured,
       torsoStage: b.anatomy.torsoStage,
+      frozen: !!opts.frozen,
+      frozenShattered: !!opts.frozenShattered,
+      iceCracked: !!opts.iceCracked,
     }
     if (this.isMissionMode && this.settings.hostile && b.anatomy.alive && !opts.lethal) {
       const views = this.buildMissionBotViews()
@@ -2712,6 +2933,8 @@ export class Sandbox {
     const nextId = nextMeta.id
     this.kit = next
     this.switchTime = 0.22
+    this.ammoSwitchTime = 0
+    this.attack = Math.min(this.attack, 0.12)
     this.reload = this.swing = this.saberFlourishTime = this.saberGuardTime = 0
     this.aiming = this.guarding = false
     this.prevAiming = false
@@ -2745,6 +2968,7 @@ export class Sandbox {
       else this.toggleMode()
     }
     if (code === 'KeyE' || code === 'BulletTime') this.toggleBulletTime()
+    if (code === 'KeyB') this.cycleAmmoMode()
     if (/^Digit[1-9]$/.test(code)) this.selectSlot(+code[5] - 1)
     if (code === 'KeyR') {
       if (
@@ -2828,7 +3052,7 @@ export class Sandbox {
   }
 
   private startReload() {
-    const gun = firearmForKit(this.kit)
+    const gun = this.currentFirearmOrNull()
     if (!gun || this.reload > 0) return
     if (this.mags[this.kit] >= gun.magSize) return
     this.reload = gun.reloadTime
@@ -3231,6 +3455,7 @@ export class Sandbox {
     }
 
     // Blast corpses & living soldiers with visceral shrapnel & thermal trauma!
+    this.blastFrozenStatues(blastPos, 5.4, 'grenade')
     for (const c of this.corpses) {
       c.ragdoll?.applyBlastImpulse(blastPos, 7.2, 15)
     }
@@ -4340,6 +4565,7 @@ export class Sandbox {
       case 'sg12':
         return 'shotgun'
       case 'm90':
+      case 'singularity':
         return 'railgun'
       case 'katana':
       case 'blade':
@@ -4350,6 +4576,7 @@ export class Sandbox {
       case 'arc':
         return 'arc'
       case 'grenade':
+      case 'bolter':
         return 'shrapnel'
       default:
         return 'ballistic'
@@ -4561,6 +4788,15 @@ export class Sandbox {
 
     // Post-mortem gore & live ragdoll physics interaction when shooting or cleaving a fallen corpse!
     if (!target.anatomy.alive) {
+      if (target.anatomy.frozen) {
+        if (!target.anatomy.frozenShattered) {
+          this.damageFrozenTarget(target, zone, point, dir, weaponKind, {
+            cqbShotgun: opts.cqbShotgun,
+            fromPlayer: weaponKind !== 'enemy_rifle' && weaponKind !== 'enemy_marksman',
+          })
+        }
+        return
+      }
       if (!opts.skipCorpseImpulse) {
         target.ragdoll?.applyHitImpulse(zone, point, dir, opts.impulse, impactStyle, opts.hitSubPart)
       }
@@ -5540,25 +5776,350 @@ export class Sandbox {
     }
   }
 
-  private fireWeapon(gun: FirearmSpec) {
+  /**
+   * Freeze a living Super Soldier solid right where they stand (K-50 Cryo-Stasis):
+   * instant kill anywhere on the body, zero blood, pose-locked crystalline ice statue with solid static collider!
+   */
+  private freezeBotSolid(b: Bot, zone: HitZone, point: Vec, dir: Vec) {
+    if (!b.anatomy.alive) return
+    b.anatomy.alive = false
+    b.anatomy.frozen = true
+    b.anatomy.frozenShattered = false
+    b.anatomy.iceMaxHp = 100
+    b.anatomy.iceHp = 100
+    b.anatomy.deathWeapon = 'cryo'
+    b.anatomy.deathZone = zone
+    b.anatomy.deathPoolMode = 'cryo'
+    b.anatomy.corpsePoolSpawned = true
+    b.thermalDeath = false
+    b.corpseAge = 0
+    b.corpseCleared = false
+    b.cryoMistTimer = 0.25
+    b.dead = Math.max(0, this.settings.respawnTime)
+    b.burstLeft = 0
+    b.muzzleTimer = 0
+    b.ai.laserTime = 0
+    b.ai.rocketWindup = 0
+    b.ai.grenadeWindup = 0
+    b.ai.coverId = -1
+    b.ai.coverCrouch = 0
+    b.model.muzzleFlash.visible = false
+    b.model.vitalOverlay.head.visible = false
+    b.model.vitalOverlay.heart.visible = false
+    b.model.vitalOverlay.graceRing.visible = false
+
+    const pos = vec(b.body.translation())
+    b.corpsePos.copy(pos)
+    b.corpseYaw = b.model.root.rotation.y
+    b.corpseGroundY = Math.max(0.016, pos.y - 0.974)
+    this.syncBotPose(b, pos, true)
+
+    // Disable active bot collider so the bot can cleanly respawn later, and spawn a dedicated solid frozen-statue collider!
+    b.collider.setEnabled(false)
+    b.collider.setCollisionGroups(0)
+    b.collider.setSolverGroups(0)
+    b.body.setEnabled(false)
+
+    this.destroyFrozenCollider(b)
+    const downed = isDowned(b.anatomy)
+    const halfH = downed ? 0.32 : Math.max(0.36, 0.58 - b.loc.crouch * 0.18)
+    const colY = b.corpseGroundY + halfH + 0.375
+    const fBody = this.world.createRigidBody(
+      R.RigidBodyDesc.kinematicPositionBased().setTranslation(pos.x, colY, pos.z),
+    )
+    const fCol = this.world.createCollider(
+      R.ColliderDesc.capsule(halfH, 0.38)
+        .setCollisionGroups(0xffffffff >>> 0)
+        .setSolverGroups(0xffffffff >>> 0),
+      fBody,
+    )
+    this.world.propagateModifiedBodyPositionsToColliders()
+    b.frozenBody = fBody
+    b.frozenCollider = fCol
+    this.frozenByColliderHandle.set(fCol.handle, b)
+
+    applyCryoFreezeRig(b.model)
+    b.model.root.updateMatrixWorld(true)
+
+    this.kills++
+    this.vitalKills++
+    if (this.isMissionMode) {
+      const views = this.buildMissionBotViews()
+      const mKill = this.mission.onBotKilled(
+        { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
+        true,
+        views,
+        this.sector,
+        this.eye,
+        false,
+        { victimPos: b.corpsePos, loudKill: false },
+      )
+      const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+      const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
+      if (mKill.hvtDone) {
+        this.fx.audio.uiCue('objectiveDone')
+        this.say(
+          mKill.exfilUnlocked
+            ? `${hvtRoleUpper} FROZEN SOLID  /  PROCEED TO EXTRACTION PAD`
+            : `HVT FROZEN SOLID  /  ${hvtUpper} NEUTRALIZED`,
+          2.8,
+        )
+      } else if (mKill.vipBreakout) {
+        this.deployBreakoutSmoke()
+        this.fx.audio.uiCue('vipBreakout')
+        this.fx.radioChirp('flank')
+        this.say(`VIP BODYGUARD FROZEN  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+      } else if (mKill.exfilUnlocked) {
+        this.fx.audio.uiCue('objectiveDone')
+        this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
+      }
+    }
+    this.focus = Math.min(this.archetype.btMaxFocus, this.focus + this.archetype.btKillRefund)
+
+    const chestWorld = new V(pos.x, b.corpseGroundY + (downed ? 0.55 : 1.15), pos.z)
+    this.fx.cryoFreezeBurst(chestWorld, b.corpseGroundY)
+    this.fx.burst(point, 0xdcfcff, 16, 5.2)
+    this.triggerJuice(0.024, 0.32)
+    this.setHitFeedback('CRYO-STASIS · FROZEN SOLID', true, false, 'armor')
+    this.recordHitReport(b, zone, { lethal: true, frozen: true })
+
+    if (this.settings.hostile) {
+      const members = this.buildSquadViews(false)
+      if (
+        this.squad.recordCasualty(b.corpsePos, this.worldTime, members) &&
+        this.squad.canRadio(this.worldTime, 1.8)
+      ) {
+        this.fx.radioChirp('manDown')
+      }
+    }
+    void dir
+  }
+
+  /** Catastrophically shatter a standing frozen ice statue into glittering 3D crystal chunks (zero blood!). */
+  private shatterFrozenTarget(target: AnatomicalTarget, point: Vec, dir: Vec, fromPlayer = true) {
+    if (!target.anatomy.frozen || target.anatomy.frozenShattered) return
+    target.anatomy.iceHp = 0
+    target.anatomy.frozenShattered = true
+    this.destroyFrozenCollider(target)
+
+    const floorY = target.corpseGroundY
+    const center = new V(target.corpsePos.x, floorY + 1.05, target.corpsePos.z)
+    this.fx.cryoShatterBurst(center, dir, false, floorY)
+
+    if ('body' in target) {
+      this.gore.clearWoundsFor(target.model.root)
+      clearCryoFreezeRig(target.model)
+      target.model.root.visible = false
+      target.shade.visible = false
+      target.corpseCleared = true
+      if (fromPlayer) {
+        this.recordHitReport(target, target.anatomy.deathZone ?? 'vitals', {
+          lethal: true,
+          frozen: true,
+          frozenShattered: true,
+        })
+      }
+    } else {
+      const idx = this.corpses.indexOf(target)
+      if (idx >= 0) this.corpses.splice(idx, 1)
+      this.removeCorpse(target)
+    }
+
+    if (fromPlayer) {
+      this.triggerJuice(0.026, 0.36)
+      this.setHitFeedback('ICE STATUE SHATTERED', true, false, 'armor')
+    }
+    void point
+  }
+
+  /**
+   * Smart weapon-matched damage against a standing frozen ice statue:
+   * - Cryo hits ping harmlessly with frosty sparks
+   * - Heavy / explosive / melee / anti-materiel / CQB shotgun hits shatter the entire statue immediately
+   * - Light gunfire chips & visibly fractures the ice (taking 2-3 hits to shatter; headshots pop the frozen head!)
+   */
+  private damageFrozenTarget(
+    target: AnatomicalTarget,
+    zone: HitZone,
+    point: Vec,
+    dir: Vec,
+    weaponKind: WeaponImpactKind,
+    opts: { cqbShotgun?: boolean; fromPlayer?: boolean } = {},
+  ) {
+    if (!target.anatomy.frozen || target.anatomy.frozenShattered) return
+    const fromPlayer = opts.fromPlayer ?? true
+    const floorY = target.corpseGroundY
+
+    // Firing another Cryo round at an already-frozen statue rings the ice harmlessly instead of breaking your trophy!
+    if (weaponKind === 'cryo') {
+      this.fx.burst(point, 0xc8fcff, 12, 4.5)
+      this.fx.audio.cryoShatter(point, false)
+      if (fromPlayer) this.setHitFeedback('CRYO · ALREADY FROZEN', false, false, 'armor')
+      return
+    }
+
+    const instantShatter =
+      weaponKind === 'k50' ||
+      weaponKind === 'bolter' ||
+      weaponKind === 'm90' ||
+      weaponKind === 'singularity' ||
+      weaponKind === 'grenade' ||
+      weaponKind === 'saber' ||
+      weaponKind === 'katana' ||
+      weaponKind === 'blade' ||
+      weaponKind === 'breacher' ||
+      weaponKind === 'blunt_prop' ||
+      (weaponKind === 'sg12' && !!opts.cqbShotgun)
+
+    if (instantShatter) {
+      this.shatterFrozenTarget(target, point, dir, fromPlayer)
+      return
+    }
+
+    const dmg =
+      weaponKind === 'x4'
+        ? 52
+        : weaponKind === 'arc'
+          ? 56
+          : weaponKind === 'enemy_marksman'
+            ? 46
+            : weaponKind === 'vx07'
+              ? zone === 'head'
+                ? 55
+                : 38
+              : weaponKind === 'sg12'
+                ? 34
+                : weaponKind === 'p42'
+                  ? zone === 'head'
+                    ? 42
+                    : 26
+                  : 20
+
+    const prevHp = target.anatomy.iceHp
+    target.anatomy.iceHp = Math.max(0, target.anatomy.iceHp - dmg)
+
+    if (target.anatomy.iceHp <= 0) {
+      this.shatterFrozenTarget(target, point, dir, fromPlayer)
+      return
+    }
+
+    // Precision headshot on a frozen statue shatters the frozen head right off!
+    if (zone === 'head' && target.anatomy.headIntact && target.anatomy.iceHp <= 65) {
+      target.anatomy.headIntact = false
+      target.model.head.visible = false
+      setCryoCrackedRig(target.model)
+      this.fx.cryoShatterBurst(point, dir, true, floorY)
+      if (fromPlayer) {
+        this.triggerJuice(0.016, 0.22)
+        this.setHitFeedback('FROZEN HEAD SHATTERED', false, false, 'armor')
+        if ('body' in target) {
+          this.recordHitReport(target, 'head', { frozen: true, iceCracked: true, headDestroyed: true })
+        }
+      }
+      return
+    }
+
+    // Chip & visibly crack the ice surface!
+    if (prevHp > 65 && target.anatomy.iceHp <= 65) {
+      setCryoCrackedRig(target.model)
+    }
+    this.fx.cryoChipBurst(point, dir, floorY)
+    if (weaponKind === 'x4') {
+      // Thermal plasma steams off the frozen surface
+      this.fx.smoke(point.clone(), new V(0, 0.9, 0), {
+        color: 0xe6fbff,
+        size: 0.3,
+        grow: 0.9,
+        life: 0.75,
+        opacity: 0.45,
+        rise: 0.6,
+      })
+    }
+    if (fromPlayer) {
+      this.setHitFeedback(
+        target.anatomy.iceHp <= 65 ? 'ICE STATUE CRACKED' : 'ICE CHIPPED',
+        false,
+        false,
+        'armor',
+      )
+      if ('body' in target) {
+        this.recordHitReport(target, zone, { frozen: true, iceCracked: target.anatomy.iceHp <= 65 })
+      }
+    }
+  }
+
+  /** Shatter any standing frozen ice statues caught inside an explosion, rocket, barrel, airstrike, or singularity! */
+  private blastFrozenStatues(blastPos: Vec, radius: number, weaponKind: WeaponImpactKind, fromPlayer = true) {
+    if (this.frozenByColliderHandle.size === 0) return
+    const radiusSq = radius * radius
+    const bx = blastPos.x
+    const by = blastPos.y
+    const bz = blastPos.z
+    for (const b of this.bots) {
+      if (b.ai.extracted || b.anatomy.alive || !b.anatomy.frozen || b.anatomy.frozenShattered) continue
+      const dx = b.corpsePos.x - bx
+      const dy = b.corpsePos.y - by
+      const dz = b.corpsePos.z - bz
+      const distSq = dx * dx + dy * dy + dz * dz
+      if (distSq > radiusSq) continue
+      if (distSq > 1e-8) {
+        const inv = 1 / Math.sqrt(distSq)
+        this._ammoScratchA.set(dx * inv, dy * inv, dz * inv)
+      } else {
+        this._ammoScratchA.set(0, 1, 0)
+      }
+      this.damageFrozenTarget(b, 'vitals', b.corpsePos, this._ammoScratchA, weaponKind, {
+        cqbShotgun: true,
+        fromPlayer,
+      })
+    }
+    for (let i = this.corpses.length - 1; i >= 0; i--) {
+      const c = this.corpses[i]
+      if (!c.anatomy.frozen || c.anatomy.frozenShattered) continue
+      const dx = c.corpsePos.x - bx
+      const dy = c.corpsePos.y - by
+      const dz = c.corpsePos.z - bz
+      const distSq = dx * dx + dy * dy + dz * dz
+      if (distSq > radiusSq) continue
+      if (distSq > 1e-8) {
+        const inv = 1 / Math.sqrt(distSq)
+        this._ammoScratchA.set(dx * inv, dy * inv, dz * inv)
+      } else {
+        this._ammoScratchA.set(0, 1, 0)
+      }
+      this.damageFrozenTarget(c, 'vitals', c.corpsePos, this._ammoScratchA, weaponKind, {
+        cqbShotgun: true,
+        fromPlayer,
+      })
+    }
+  }
+
+  private fireWeapon(gun: ResolvedFirearmSpec) {
     this.mags[this.kit]--
+    this.syncActiveMag(this.kit)
     this.attack = gun.fireInterval
     this.kick = Math.min(1.8, this.kick * 0.35 + gun.kick)
     this.fireLatch = !gun.auto
     if (this.settings.hostile) this.squad.notifyPlayerGunshot(this.eye, this.worldTime)
     if (this.isMissionMode) {
       const noiseRadius =
-        gun.id === 'p42'
-          ? 13
-          : gun.id === 'x4'
-            ? 14
-            : gun.id === 'vx07'
-              ? 34
-              : gun.id === 'sg12'
-                ? 42
-                : gun.id === 'k50'
-                  ? 72
-                  : 76
+        gun.modeId === 'bolter'
+          ? 56
+          : gun.modeId === 'cryo'
+            ? 24
+            : gun.modeId === 'singularity'
+              ? 68
+              : gun.id === 'p42'
+                ? 13
+                : gun.id === 'x4'
+                  ? 14
+                  : gun.id === 'vx07'
+                    ? 34
+                    : gun.id === 'sg12'
+                      ? 42
+                      : gun.id === 'k50'
+                        ? 72
+                        : 76
       this.emitMissionNoise(this.eye, noiseRadius, true)
     }
 
@@ -5571,22 +6132,49 @@ export class Sandbox {
     this.matrixSynced.clear()
 
     this.lastShotBarrierPierces = 0
-    this.fx.audio.gunshot(gun.id, { ammoLeft: this.mags[this.kit], magSize: gun.magSize })
+    this.fx.audio.gunshot(gun.id, {
+      ammoLeft: this.mags[this.kit],
+      magSize: gun.magSize,
+      mode: gun.modeId,
+    })
     this.recoilTorque = (Math.random() - 0.5) * 2
     if (gun.id === 'sg12') this.pumpTimer = 0.42
     if (gun.id === 'm90') this.blastFlash = Math.max(this.blastFlash, 0.42)
     this.fx.flashLight(
       muzzle,
-      gun.id === 'm90' ? 0x4ef6ff : gun.id === 'x4' ? 0xff8420 : gun.id === 'p42' ? 0xc8fff0 : 0xffaa44,
-      gun.id === 'p42' ? 2.6 : gun.id === 'vx07' ? 3.8 : gun.id === 'x4' ? 2.8 : 6.4,
-      gun.id === 'k50' || gun.id === 'm90' ? 11 : gun.id === 'p42' ? 6 : 7.5,
-      gun.id === 'p42' ? 0.048 : gun.id === 'vx07' ? 0.055 : 0.08,
+      gun.flashColor,
+      gun.modeId === 'bolter'
+        ? 7.2
+        : gun.modeId === 'cryo'
+          ? 5.8
+          : gun.modeId === 'singularity'
+            ? 8.4
+            : gun.id === 'p42'
+              ? 2.6
+              : gun.id === 'vx07'
+                ? 3.8
+                : gun.id === 'x4'
+                  ? 2.8
+                  : 6.4,
+      gun.id === 'k50' || gun.id === 'm90' || gun.modeId === 'bolter' ? 11 : gun.id === 'p42' ? 6 : 7.5,
+      gun.id === 'p42' ? 0.048 : gun.id === 'vx07' && gun.modeId === 'standard' ? 0.055 : 0.085,
     )
-    if (gun.id !== 'x4') {
-      this.fx.muzzleSmoke(muzzle, baseDir, gun.id === 'k50' || gun.id === 'sg12')
+    if (gun.id !== 'x4' && gun.modeId !== 'cryo' && gun.modeId !== 'singularity') {
+      this.fx.muzzleSmoke(muzzle, baseDir, gun.id === 'k50' || gun.id === 'sg12' || gun.modeId === 'bolter')
+    } else if (gun.modeId === 'cryo') {
+      // Cold frosty sublimation plume from muzzle!
+      this.fx.smoke(muzzle.clone().addScaledVector(baseDir, 0.14), baseDir.clone().multiplyScalar(2.4), {
+        color: 0xd8faff,
+        size: 0.24,
+        grow: 0.8,
+        life: 0.65,
+        opacity: 0.44,
+        drag: 2.8,
+        rise: -0.1,
+      })
     }
 
-    // Eject spinning brass casing or shotgun shell (skipped for caseless EM Railgun & X-4 Phaser)
+    // Eject spinning brass casing or shotgun shell (skipped for caseless EM Railgun, Cryo, Singularity & X-4 Phaser)
     if (gun.casing !== 'none') {
       const casingKind: CasingKind = gun.casing
       this._casingPos
@@ -5612,6 +6200,166 @@ export class Sandbox {
     const headGrace = this.effectiveHeadGrace()
     const crouchSpreadMul = T.MathUtils.lerp(1, 0.65, this.crouch)
     const crouchRecoilMul = T.MathUtils.lerp(1, 0.78, this.crouch)
+
+    // --- ALT AMMO MODE 1: VX-07 18mm MASS-REACTIVE BOLTER MICRO-RPG ---
+    if (gun.modeId === 'bolter') {
+      const dir = baseDir.clone()
+      const bloom = Math.max(0, this.kick - gun.kick - 0.04)
+      if (bloom > 0) {
+        const sp = (this.aiming ? gun.adsSpread : gun.spread) * Math.min(1.5, bloom) * crouchSpreadMul
+        dir.addScaledVector(right, (Math.random() - 0.5) * sp)
+        dir.addScaledVector(camUp, (Math.random() - 0.5) * sp)
+        dir.normalize()
+      }
+      this.spawnBolter(muzzle, dir)
+      this.pitch = Math.min(
+        1.45,
+        this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult * crouchRecoilMul,
+      )
+      this.matrixSynced.clear()
+      return
+    }
+
+    // --- ALT AMMO MODE 2: K-50 ZERO-KELVIN CRYO-STASIS LANCE ---
+    if (gun.modeId === 'cryo') {
+      const dir = baseDir.clone()
+      const envHit = this.rayEnvironment(this.eye, dir, 120)
+      let bestDist = envHit ? envHit.timeOfImpact : 120
+      let bestTarget: AnatomicalTarget | undefined
+      let bestZoneHit: ReturnType<typeof raycastAnatomy> = null
+      const targets = this.collectTargets()
+      for (const t of targets) {
+        const alive = t.anatomy.alive && 'body' in t
+        if (alive) this._fireToBot.copy(t.body.translation())
+        else this._fireToBot.copy(t.corpsePos)
+        this._fireToBot.sub(this.eye)
+        const proj = this._fireToBot.dot(dir)
+        const wideEnv = !alive || isDowned(t.anatomy)
+        const pad = wideEnv ? 2.2 : 1.2
+        if (proj < -pad || proj > bestDist + pad) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq > (wideEnv ? 4.4 : 1.85)) continue
+        this.syncTargetForRaycast(t)
+        const hit = raycastAnatomy(
+          this.eye,
+          dir,
+          bestDist,
+          t.model,
+          t.anatomy,
+          vitalGrace,
+          headGrace,
+          false,
+          true,
+        )
+        if (hit && hit.distance < bestDist) {
+          bestDist = hit.distance
+          bestTarget = t
+          bestZoneHit = hit
+        }
+      }
+      this._fireEnd.copy(this.eye).addScaledVector(dir, bestDist)
+      this.fx.cryoBeam(muzzle, this._fireEnd)
+      if (bestTarget && bestZoneHit) {
+        if (bestTarget.anatomy.alive && 'body' in bestTarget) {
+          this.freezeBotSolid(bestTarget, bestZoneHit.zone, bestZoneHit.point, dir)
+        } else if (bestTarget.anatomy.frozen) {
+          this.damageFrozenTarget(bestTarget, bestZoneHit.zone, bestZoneHit.point, dir, 'cryo', {
+            fromPlayer: true,
+          })
+        } else {
+          // Frosting an existing dead ragdoll coats it with ice sparks & frosty mist
+          this.fx.cryoChipBurst(bestZoneHit.point, dir, bestTarget.corpseGroundY)
+        }
+      } else if (envHit) {
+        const body = envHit.collider.parent()
+        if (body?.isDynamic()) {
+          body.applyImpulseAtPoint(
+            this._fireImpulse.copy(dir).multiplyScalar(gun.propImpulse),
+            this._fireEnd,
+            true,
+          )
+        }
+        this.applyEnvironmentImpact(this._fireEnd, vec(envHit.normal), dir, envHit.collider, 'cryo', {
+          power: 1.15,
+        })
+      }
+      this.pitch = Math.min(
+        1.45,
+        this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult * crouchRecoilMul,
+      )
+      this.matrixSynced.clear()
+      return
+    }
+
+    // --- ALT AMMO MODE 3: M-90 SINGULARITY GENERATOR SLUG ---
+    if (gun.modeId === 'singularity') {
+      const dir = baseDir.clone()
+      const envHit = this.rayEnvironment(this.eye, dir, 110)
+      let bestDist = envHit ? envHit.timeOfImpact : 110
+      let bestTarget: AnatomicalTarget | undefined
+      let bestZoneHit: ReturnType<typeof raycastAnatomy> = null
+      const targets = this.collectTargets()
+      for (const t of targets) {
+        const alive = t.anatomy.alive && 'body' in t
+        if (alive) this._fireToBot.copy(t.body.translation())
+        else this._fireToBot.copy(t.corpsePos)
+        this._fireToBot.sub(this.eye)
+        const proj = this._fireToBot.dot(dir)
+        const wideEnv = !alive || isDowned(t.anatomy)
+        const pad = wideEnv ? 2.2 : 1.2
+        if (proj < -pad || proj > bestDist + pad) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq > (wideEnv ? 4.4 : 1.85)) continue
+        this.syncTargetForRaycast(t)
+        const hit = raycastAnatomy(
+          this.eye,
+          dir,
+          bestDist,
+          t.model,
+          t.anatomy,
+          vitalGrace,
+          headGrace,
+          false,
+          true,
+        )
+        if (hit && hit.distance < bestDist) {
+          bestDist = hit.distance
+          bestTarget = t
+          bestZoneHit = hit
+        }
+      }
+      this._fireEnd.copy(this.eye).addScaledVector(dir, bestDist)
+      this.fx.singularityBeam(muzzle, this._fireEnd)
+      let directBot: Bot | undefined
+      if (bestTarget && bestZoneHit) {
+        if (bestTarget.anatomy.frozen) {
+          this.shatterFrozenTarget(bestTarget, bestZoneHit.point, dir, true)
+        } else if (bestTarget.anatomy.alive && 'body' in bestTarget) {
+          directBot = bestTarget
+          directBot.anatomy.stagger = Math.max(directBot.anatomy.stagger, 1.4)
+          directBot.burstLeft = 0
+          directBot.ai.laserTime = 0
+          directBot.ai.rocketWindup = 0
+          this.setHitFeedback('SINGULARITY LOCKED · IMPLODING', false, false, 'critical')
+        }
+      } else if (envHit) {
+        this.applyEnvironmentImpact(this._fireEnd, vec(envHit.normal), dir, envHit.collider, 'singularity', {
+          power: 1.5,
+          playAudio: false,
+        })
+      }
+      const spawnPt = this._fireEnd.clone()
+      if (envHit && !bestTarget) {
+        spawnPt.addScaledVector(vec(envHit.normal), 0.72)
+      }
+      this.spawnSingularity(spawnPt, directBot)
+      this.pitch = Math.min(
+        1.45,
+        this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult * crouchRecoilMul,
+      )
+      this.matrixSynced.clear()
+      return
+    }
 
     // --- MULTI-TARGET & BARRIER OVER-PENETRATION (M-90 RAILGUN & P-42 LANCET HV-AP PISTOL) ---
     if (gun.pierceTargets || gun.pierceBarriers) {
@@ -6774,7 +7522,7 @@ export class Sandbox {
     const fx = this.fx
     if (this.reload > 0) {
       this.reload -= playerDt
-      const gun = firearmForKit(this.kit)
+      const gun = this.currentFirearmOrNull()
       if (gun) {
         const prog = 1 - this.reload / gun.reloadTime
         if (this.reloadStage === 1 && prog >= 0.5) {
@@ -6787,6 +7535,7 @@ export class Sandbox {
       }
       if (this.reload <= 0 && gun) {
         this.mags[this.kit] = gun.magSize
+        this.syncActiveMag(this.kit)
         this.reloadStage = 0
       }
     }
@@ -6804,7 +7553,7 @@ export class Sandbox {
       return
     }
 
-    if (this.attack > 0 || this.reload > 0 || this.switchTime > 0.11) return
+    if (this.attack > 0 || this.reload > 0 || this.switchTime > 0.11 || this.ammoSwitchTime > 0.12) return
 
     const weapon = this.weaponId
 
@@ -6855,7 +7604,7 @@ export class Sandbox {
     if (!this.keys.has('Fire')) return
 
     // Ballistic & Exotic Firearms
-    const gun = firearmForKit(this.kit)
+    const gun = this.currentFirearmOrNull()
     if (gun) {
       if (!gun.auto && this.fireLatch) return
       if (this.mags[this.kit] <= 0) {
@@ -7196,6 +7945,7 @@ export class Sandbox {
     for (const c of this.corpses) {
       c.ragdoll?.applyBlastImpulse(blastPos, 8.2, 18)
     }
+    this.blastFrozenStatues(blastPos, 5.8, 'grenade', intercepted || rk.deflected)
     const friendlyHostile = intercepted || rk.deflected
     for (const b of this.bots) {
       if (b.ai.extracted) continue
@@ -7366,6 +8116,729 @@ export class Sandbox {
     }
   }
 
+  private spawnBolter(muzzle: Vec, dir: Vec) {
+    const visual = this.fx.acquireBolter()
+    if (!visual) {
+      // Fallback immediate trace if 16 micro-rockets are already airborne
+      const envHit = this.rayEnvironment(this.eye, dir, 110)
+      const pt = this.eye.clone().addScaledVector(dir, envHit ? envHit.timeOfImpact : 110)
+      this.detonateBolter(
+        null,
+        pt,
+        envHit ? vec(envHit.normal) : dir.clone().negate(),
+        dir,
+        undefined,
+        null,
+        envHit?.collider,
+      )
+      return
+    }
+    // Start aligned along camera eye ray slightly forward so hip/ADS shots hit dead-on crosshair!
+    const start = this.eye.clone().addScaledVector(dir, 0.55)
+    visual.root.position.copy(start)
+    visual.root.lookAt(this._projTrail.copy(start).add(dir))
+    this.fx.line(muzzle, start, 0xffaa38, 0.022, 0.08)
+    this.bolters.push({
+      visual,
+      pos: start.clone(),
+      previous: start.clone(),
+      dir: dir.clone(),
+      speed: 88,
+      maxSpeed: 124,
+      accel: 165,
+      life: 2.2,
+      smokeAccum: 0,
+    })
+  }
+
+  private detonateBolter(
+    bl: PlayerBolter | null,
+    impactPt: Vec,
+    impactNormal: Vec,
+    dir: Vec,
+    directTarget: AnatomicalTarget | undefined,
+    directHit: ReturnType<typeof raycastAnatomy>,
+    envCollider?: R.Collider,
+  ) {
+    if (bl) {
+      const idx = this.bolters.indexOf(bl)
+      if (idx !== -1) this.bolters.splice(idx, 1)
+      this.fx.releaseBolter(bl.visual)
+    }
+
+    this.fx.bolterExplode(impactPt, impactNormal)
+    this.emitMissionNoise(impactPt, 48, true)
+
+    const playerDist = impactPt.distanceTo(this.eye)
+    if (playerDist < 16) {
+      const closeness = 1 - playerDist / 16
+      this.blastFlash = Math.max(this.blastFlash, closeness * 0.68)
+      this.lensDust = Math.min(1, Math.max(this.lensDust, closeness * 0.48))
+      this.triggerJuice(0.022, Math.max(0.24, closeness * 0.72))
+    }
+    if (playerDist < 2.1 && !this.settings.god) {
+      const falloff = 1 - playerDist / 2.1
+      this.hurtPlayer(Math.round(10 + falloff * 24), impactPt, true)
+    }
+
+    const goreIntensity = 2.05 * this.archetype.goreScale * this.settings.gore
+
+    // Direct target localized mass-reactive detonation: blows apart whatever section it struck!
+    // Even limb hits blow off the limb AND tear fatally into the adjacent torso/vitals!
+    if (directTarget && directHit) {
+      if (directTarget.anatomy.frozen) {
+        this.shatterFrozenTarget(directTarget, impactPt, dir, true)
+      } else if (directTarget.anatomy.alive && 'body' in directTarget) {
+        const z = directHit.zone
+        const isLimb = z === 'armR' || z === 'armL' || z === 'legR' || z === 'legL'
+        if (isLimb) {
+          if (!directTarget.anatomy.severed[z]) {
+            this.severLimb(directTarget, z, dir, 13.0, goreIntensity, false, 'bolter')
+          }
+          // Localized explosive shockwave tears directly from the blown limb into vitals -> FATAL!
+          const torsoPt = new V(
+            directTarget.body.translation().x,
+            directTarget.body.translation().y + 0.16,
+            directTarget.body.translation().z,
+          )
+          this.applyAnatomicalHit(directTarget, 'vitals', torsoPt, dir, impactNormal, new V(0, 0.24, 0.14), {
+            limbDamage: 195,
+            limbDismember: 'instant',
+            headTrauma: 'intact',
+            chestRupture: true,
+            armorPen: 2.6,
+            helmetDamage: 150,
+            torsoDamage: 120,
+            stagger: 0.9,
+            impulse: 13.0,
+            gorePower: 2.15,
+            gibScale: 1.4,
+            exitSplatter: true,
+            impactStyle: 'blast',
+            blastOrigin: impactPt,
+            weaponKind: 'bolter',
+          })
+          this.setHitFeedback('BOLTER · LIMB BLAST FATAL', true, false, 'critical')
+        } else {
+          // Head, vitals, or outer torso direct hit: obliterates section fatally!
+          const lethalZone: HitZone = z === 'head' ? 'head' : 'vitals'
+          this.applyAnatomicalHit(
+            directTarget,
+            lethalZone,
+            impactPt,
+            dir,
+            impactNormal,
+            directHit.localPoint,
+            {
+              limbDamage: 195,
+              limbDismember: 'instant',
+              headTrauma: 'pop',
+              chestRupture: true,
+              armorPen: 2.6,
+              helmetDamage: 165,
+              torsoDamage: 125,
+              stagger: 0.9,
+              impulse: 13.5,
+              gorePower: 2.2,
+              gibScale: 1.45,
+              exitSplatter: true,
+              impactStyle: 'blast',
+              blastOrigin: impactPt,
+              weaponKind: 'bolter',
+              hitSubPart: directHit.subPart,
+              hitPartObj: directHit.partObj,
+            },
+          )
+          this.setHitFeedback(
+            lethalZone === 'head' ? 'BOLTER · HEAD OBLITERATED' : 'BOLTER · SECTION OBLITERATED',
+            true,
+            false,
+            'critical',
+          )
+        }
+      } else {
+        // Regular dead ragdoll: obliterate struck section & fling violently
+        this.applyAnatomicalHit(
+          directTarget,
+          directHit.zone,
+          impactPt,
+          dir,
+          impactNormal,
+          directHit.localPoint,
+          {
+            limbDamage: 195,
+            limbDismember: 'instant',
+            headTrauma: 'pop',
+            chestRupture: true,
+            armorPen: 2.6,
+            torsoDamage: 120,
+            stagger: 0.8,
+            impulse: 14.0,
+            gorePower: 2.0,
+            gibScale: 1.35,
+            impactStyle: 'blast',
+            blastOrigin: impactPt,
+            weaponKind: 'bolter',
+            hitSubPart: directHit.subPart,
+            hitPartObj: directHit.partObj,
+          },
+        )
+      }
+    } else if (envCollider && envCollider.isValid() && envCollider.isEnabled()) {
+      const body = envCollider.parent()
+      if (body?.isDynamic() && body.isEnabled()) {
+        body.applyImpulseAtPoint(dir.clone().multiplyScalar(88), impactPt, true)
+      }
+      this.applyEnvironmentImpact(impactPt, impactNormal, dir, envCollider, 'bolter', {
+        power: 1.85,
+        playAudio: false,
+      })
+    }
+
+    // Tight localized splash blast: demolish barriers/glass, blast crates & fuel barrels, shatter nearby ice statues!
+    this.blastFrozenStatues(impactPt, 2.35, 'bolter', true)
+    const dHits = this.destructibles.applyBlast(impactPt, 2.4, 'bolter')
+    this.handleBlastDestructibles(dHits, impactPt, false)
+
+    for (const p of this.props) {
+      if (p.destroyed) continue
+      const pPos = vec(p.body.translation())
+      const d = pPos.clone().sub(impactPt)
+      const dist = d.length()
+      if (dist > 3.6 || dist < 1e-4) continue
+      const falloff = 1 - dist / 3.6
+      const dirToProp = d.clone().divideScalar(dist)
+      if (dist < 2.45) {
+        const hitPt = pPos.clone().addScaledVector(dirToProp, -(p.isBarrel ? 0.37 : 0.6))
+        this.applyEnvironmentImpact(
+          hitPt,
+          dirToProp.clone().negate(),
+          dirToProp,
+          p.body.collider(0),
+          'bolter',
+          {
+            power: Math.max(0.7, falloff * 1.45),
+            playAudio: false,
+            reducedParticles: true,
+          },
+        )
+        if (p.destroyed) continue
+      }
+      d.divideScalar(dist)
+      d.y += 0.45
+      p.body.applyImpulse(d.normalize().multiplyScalar(14 * falloff * p.body.mass()), true)
+    }
+
+    for (const c of this.corpses) {
+      c.ragdoll?.applyBlastImpulse(impactPt, 4.2, 13)
+    }
+
+    // Secondary splash on adjacent living soldiers (tight 2.35m radius!)
+    for (const b of this.bots) {
+      if (b === directTarget || b.ai.extracted) continue
+      if (!b.anatomy.alive) {
+        b.ragdoll?.applyBlastImpulse(impactPt, 4.2, 13)
+        continue
+      }
+      const bPos = vec(b.body.translation())
+      const d = bPos.clone().sub(impactPt)
+      const dist = d.length()
+      if (dist > 2.35) continue
+      const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
+      this.syncBotPose(b, bPos, true)
+      const inner = dist < 1.2
+      const intactLimbs: LimbZone[] = (['armR', 'armL', 'legR', 'legL'] as LimbZone[]).filter(
+        (lz) => !b.anatomy.severed[lz],
+      )
+      const zone: HitZone = inner
+        ? 'vitals'
+        : intactLimbs.length
+          ? intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
+          : 'torso'
+      this.applyAnatomicalHit(b, zone, bPos, unit, unit.clone().negate(), new V(0, 0.2, 0.14), {
+        limbDamage: inner ? 155 : 62,
+        limbDismember: inner ? 'instant' : 'sustained',
+        headTrauma: inner ? 'pop' : 'intact',
+        chestRupture: inner,
+        armorPen: inner ? 2.1 : 1.0,
+        helmetDamage: inner ? 130 : 42,
+        torsoDamage: inner ? 95 : 42,
+        stagger: 0.78,
+        impulse: (1 - dist / 2.6) * 12,
+        gorePower: inner ? 1.8 : 1.05,
+        gibScale: inner ? 1.1 : 0.4,
+        exitSplatter: inner,
+        impactStyle: 'blast',
+        blastOrigin: impactPt,
+        weaponKind: 'bolter',
+      })
+    }
+  }
+
+  private updateBolters(worldDt: number) {
+    if (!this.bolters.length || worldDt <= 0) return
+    const targets = this.collectTargets()
+    this.matrixSynced.clear()
+
+    for (let i = this.bolters.length - 1; i >= 0; i--) {
+      const bl = this.bolters[i]
+      bl.previous.copy(bl.pos)
+      bl.life -= worldDt
+      if (bl.life <= 0) {
+        this.detonateBolter(bl, bl.pos.clone(), bl.dir.clone().negate(), bl.dir, undefined, null)
+        continue
+      }
+
+      bl.speed = Math.min(bl.maxSpeed, bl.speed + bl.accel * worldDt)
+      const stepLen = bl.speed * worldDt
+      const envHit = this.rayEnvironment(bl.pos, bl.dir, stepLen + 0.08)
+      let bestDist = envHit ? envHit.timeOfImpact : stepLen + 0.08
+      let hitTarget: AnatomicalTarget | undefined
+      let hitZone: ReturnType<typeof raycastAnatomy> = null
+
+      // Intercept mid-air enemy grenades & rockets!
+      let hitGrenade: Grenade | undefined
+      let hitRocket: Rocket | undefined
+      for (const gr of this.grenades) {
+        this._fireToBot.copy(gr.pos).sub(bl.pos)
+        const proj = this._fireToBot.dot(bl.dir)
+        if (proj < -0.1 || proj > bestDist) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq <= 0.34 * 0.34) {
+          bestDist = Math.max(0.02, proj)
+          hitGrenade = gr
+          hitRocket = undefined
+        }
+      }
+      for (const rk of this.rockets) {
+        if (rk.deflected) continue
+        this._fireToBot.copy(rk.pos).sub(bl.pos)
+        const proj = this._fireToBot.dot(bl.dir)
+        if (proj < -0.1 || proj > bestDist) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq <= 0.42 * 0.42) {
+          bestDist = Math.max(0.02, proj)
+          hitRocket = rk
+          hitGrenade = undefined
+        }
+      }
+
+      for (const t of targets) {
+        const alive = t.anatomy.alive && 'body' in t
+        if (alive) this._fireToBot.copy(t.body.translation())
+        else this._fireToBot.copy(t.corpsePos)
+        this._fireToBot.sub(bl.pos)
+        const proj = this._fireToBot.dot(bl.dir)
+        const wideEnv = !alive || isDowned(t.anatomy)
+        const pad = wideEnv ? 2.1 : 1.15
+        if (proj < -pad || proj > bestDist + pad) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq > (wideEnv ? 4.2 : 1.75)) continue
+        this.syncTargetForRaycast(t)
+        const hit = raycastAnatomy(bl.pos, bl.dir, bestDist, t.model, t.anatomy, 0.05, 0.03, false, true)
+        if (hit && hit.distance <= bestDist) {
+          bestDist = hit.distance
+          hitTarget = t
+          hitZone = hit
+          hitGrenade = undefined
+          hitRocket = undefined
+        }
+      }
+
+      if (hitRocket) {
+        const pt = hitRocket.pos.clone()
+        this.rocketsIntercepted++
+        this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 24)
+        this.detonateRocket(hitRocket, true)
+        this.detonateBolter(bl, pt, bl.dir.clone().negate(), bl.dir, undefined, null)
+        continue
+      }
+      if (hitGrenade) {
+        const pt = hitGrenade.pos.clone()
+        this.grenadesIntercepted++
+        this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 20)
+        this.detonateGrenade(hitGrenade, true)
+        this.detonateBolter(bl, pt, bl.dir.clone().negate(), bl.dir, undefined, null)
+        continue
+      }
+      if (hitTarget && hitZone) {
+        this.detonateBolter(bl, hitZone.point.clone(), hitZone.normal.clone(), bl.dir, hitTarget, hitZone)
+        continue
+      }
+      if (envHit) {
+        const pt = bl.pos.clone().addScaledVector(bl.dir, Math.max(0, envHit.timeOfImpact - 0.03))
+        this.detonateBolter(bl, pt, vec(envHit.normal), bl.dir, undefined, null, envHit.collider)
+        continue
+      }
+
+      bl.pos.addScaledVector(bl.dir, stepLen)
+      bl.visual.root.position.copy(bl.pos)
+      bl.visual.root.lookAt(this._projTrail.copy(bl.pos).add(bl.dir))
+      const flick = 0.85 + Math.sin(this.worldTime * 68 + i * 2.7) * 0.25
+      bl.visual.plume.scale.set(flick, flick, 0.85 + flick * 0.45)
+      bl.visual.halo.scale.setScalar(0.36 + flick * 0.16)
+      this.fx.line(bl.previous, bl.pos, 0xff8a24, 0.026, 0.16)
+
+      bl.smokeAccum += worldDt
+      if (bl.smokeAccum >= 0.022) {
+        bl.smokeAccum = 0
+        this._ammoScratchA.copy(bl.pos).addScaledVector(bl.dir, -0.18)
+        this._ammoScratchB.set(
+          -bl.dir.x * 1.8 + (Math.random() - 0.5) * 0.5,
+          -bl.dir.y * 1.8 + 0.25 + Math.random() * 0.35,
+          -bl.dir.z * 1.8 + (Math.random() - 0.5) * 0.5,
+        )
+        this.fx.smoke(this._ammoScratchA, this._ammoScratchB, {
+          color: 0xd6c8b6,
+          size: 0.18 + Math.random() * 0.08,
+          grow: 0.85,
+          life: 0.48 + Math.random() * 0.22,
+          opacity: 0.42,
+          drag: 2.5,
+          rise: 0.35,
+        })
+      }
+    }
+    this.matrixSynced.clear()
+  }
+
+  private spawnSingularity(pos: Vec, directBot?: Bot) {
+    const visual = this.fx.acquireSingularity()
+    if (!visual) {
+      // Collapse oldest singularity immediately if 4 are already active
+      if (this.singularities.length > 0) this.collapseSingularity(this.singularities[0])
+      const retry = this.fx.acquireSingularity()
+      if (!retry) return
+      return this.mountSingularity(retry, pos, directBot)
+    }
+    this.mountSingularity(visual, pos, directBot)
+  }
+
+  private mountSingularity(visual: SingularityVisual, pos: Vec, directBot?: Bot) {
+    const floorY = this.nav.elevationAt(pos.x, pos.z)
+    const center = pos.clone()
+    center.y = Math.max(floorY + 1.22, center.y)
+    visual.root.position.copy(center)
+    visual.root.scale.setScalar(0.15)
+    this.fx.audio.singularityPulse(center)
+    this.emitMissionNoise(center, 52, true)
+    this.singularities.push({
+      visual,
+      pos: center,
+      age: 0,
+      duration: 1.85,
+      pullRadius: 6.4,
+      crushRadius: 1.85,
+      pulseTimer: 0.42,
+      vortexAccum: 0,
+      lightAccum: 0,
+      directBot,
+      directCrushDelay: 0.22,
+    })
+  }
+
+  private collapseSingularity(well: SingularityWell) {
+    const idx = this.singularities.indexOf(well)
+    if (idx !== -1) this.singularities.splice(idx, 1)
+    this.fx.releaseSingularity(well.visual)
+
+    const blastPos = well.pos.clone()
+    const floorY = this.nav.elevationAt(blastPos.x, blastPos.z)
+    this.fx.singularityCollapse(blastPos, floorY)
+    this.emitMissionNoise(blastPos, 64, true)
+
+    const playerDist = blastPos.distanceTo(this.eye)
+    if (playerDist < 26) {
+      const closeness = 1 - playerDist / 26
+      this.blastFlash = Math.max(this.blastFlash, closeness * 0.95)
+      this.lensDust = Math.min(1, Math.max(this.lensDust, closeness * 0.62))
+      this.triggerJuice(0.036, Math.max(0.32, closeness * 0.95))
+    }
+
+    // Shatter frozen statues & demolish cover/glass inside the Hawking shockwave!
+    this.blastFrozenStatues(blastPos, 5.6, 'singularity', true)
+    const dHits = this.destructibles.applyBlast(blastPos, 5.2, 'singularity')
+    this.handleBlastDestructibles(dHits, blastPos, false)
+
+    // Fling captured crates & barrels explosively outward (detonating barrels trapped in the core!)
+    for (const p of this.props) {
+      if (p.destroyed) continue
+      const pPos = vec(p.body.translation())
+      const d = pPos.clone().sub(blastPos)
+      const dist = d.length()
+      if (dist > 7.6 || dist < 1e-4) continue
+      const falloff = 1 - dist / 7.6
+      if (p.isBarrel && dist < 3.8) {
+        this.explodeBarrel(p)
+        continue
+      }
+      if (!p.isBarrel && dist < 2.8) {
+        p.destroyed = true
+        p.hp = 0
+        p.stage = 3
+        this.syncPropStageVisuals(p)
+        this.fx.crateDestroyVfx(pPos, d.divideScalar(dist), 'kinetic')
+        continue
+      }
+      d.divideScalar(dist)
+      d.y += 0.55
+      p.body.applyImpulse(d.normalize().multiplyScalar(22 * falloff * p.body.mass()), true)
+    }
+
+    // Fling all captured ragdolls explosively outward!
+    for (const c of this.corpses) {
+      c.ragdoll?.applyBlastImpulse(blastPos, 7.8, 22)
+    }
+    for (const b of this.bots) {
+      if (b.ai.extracted) continue
+      if (!b.anatomy.alive) {
+        b.ragdoll?.applyBlastImpulse(blastPos, 7.8, 22)
+        continue
+      }
+      const bPos = vec(b.body.translation())
+      const d = bPos.clone().sub(blastPos)
+      const dist = d.length()
+      if (dist > 5.0) continue
+      const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
+      this.syncBotPose(b, bPos, true)
+      const lethal = dist < 2.8
+      this.applyAnatomicalHit(
+        b,
+        lethal ? 'vitals' : 'torso',
+        bPos,
+        unit,
+        unit.clone().negate(),
+        new V(0, 0.2, 0.14),
+        {
+          limbDamage: lethal ? 190 : 55,
+          limbDismember: lethal ? 'instant' : 'none',
+          headTrauma: dist < 1.8 ? 'pop' : 'intact',
+          chestRupture: lethal,
+          armorPen: lethal ? 2.6 : 1.3,
+          helmetDamage: lethal ? 160 : 55,
+          torsoDamage: lethal ? 115 : 48,
+          stagger: 0.95,
+          impulse: (1 - dist / 5.4) * 16,
+          gorePower: lethal ? 2.1 : 1.15,
+          gibScale: lethal ? 1.3 : 0.35,
+          exitSplatter: lethal,
+          impactStyle: 'blast',
+          blastOrigin: blastPos,
+          weaponKind: 'singularity',
+        },
+      )
+    }
+  }
+
+  private updateSingularities(worldDt: number) {
+    if (!this.singularities.length || worldDt <= 0) return
+    const pullStep = Math.min(0.05, worldDt)
+    const impVec = this._ammoVecObj
+
+    for (let i = this.singularities.length - 1; i >= 0; i--) {
+      const well = this.singularities[i]
+      well.age += worldDt
+      if (well.age >= well.duration) {
+        this.collapseSingularity(well)
+        continue
+      }
+
+      const wx = well.pos.x
+      const wy = well.pos.y
+      const wz = well.pos.z
+      const pullRadius = well.pullRadius
+      const pullRadiusSq = pullRadius * pullRadius
+      const invPullRadius = 1 / pullRadius
+      const crushRadiusSq = well.crushRadius * well.crushRadius
+
+      const progress = well.age / well.duration
+      // Smooth rapid bloom-in -> steady ominous pulse -> dramatic vacuum pinch right before collapse!
+      const growIn = Math.min(1, well.age / 0.18)
+      const pinch = progress > 0.88 ? Math.max(0.18, 1 - ((progress - 0.88) / 0.12) * 0.82) : 1
+      const pulse = 1 + Math.sin(well.age * 19) * 0.08
+      well.visual.root.scale.setScalar(growIn * pinch * pulse)
+      well.visual.ringA.rotation.z += worldDt * 7.8
+      well.visual.ringA.rotation.y += worldDt * 3.4
+      well.visual.ringB.rotation.x -= worldDt * 9.5
+      well.visual.ringB.rotation.z += worldDt * 4.2
+
+      // Drive pulsing purple world lighting via existing permanent flashLights pool (zero shader recompiles!)
+      well.lightAccum -= worldDt
+      if (well.lightAccum <= 0) {
+        well.lightAccum = 0.085
+        const lightInt = (9.5 + Math.sin(well.age * 24) * 2.5) * growIn * (progress > 0.88 ? 1.5 : 1)
+        this.fx.flashLight(well.pos, 0xa848ff, lightInt, 14, 0.15)
+      }
+
+      well.pulseTimer -= worldDt
+      if (well.pulseTimer <= 0) {
+        well.pulseTimer = 0.46
+        this.fx.audio.singularityPulse(well.pos)
+      }
+      well.vortexAccum += worldDt
+      if (well.vortexAccum >= 0.05) {
+        well.vortexAccum = 0
+        this.fx.singularityVortexStep(well.pos, pullRadius)
+      }
+
+      // Shatter frozen statues caught in tidal stress (O(1) no-op when none exist)!
+      if (this.frozenByColliderHandle.size > 0) {
+        this.blastFrozenStatues(well.pos, 3.8, 'singularity', true)
+      }
+
+      // Pull & swirl dynamic props (crates & barrels) into the orbiting event horizon (zero allocations)!
+      for (let pi = 0; pi < this.props.length; pi++) {
+        const p = this.props[pi]
+        if (p.destroyed || this.held === p) continue
+        const pt = p.body.translation()
+        const dx = wx - pt.x
+        const dy = wy - pt.y
+        const dz = wz - pt.z
+        const distSq = dx * dx + dy * dy + dz * dz
+        if (distSq > pullRadiusSq || distSq < 1e-8) continue
+        const dist = Math.sqrt(distSq)
+        const inv = 1 / dist
+        const radial = Math.max(0.25, 1 - dist * invPullRadius * 0.6)
+        const hDistSq = dx * dx + dz * dz
+        const invH = hDistSq > 0.0144 ? 1 / Math.sqrt(hDistSq) : 0
+        const swirl = dist < 2.2 ? 0.58 : 0.28
+        const damp = dist < 0.85 ? dist / 0.85 : 1
+        const mag = 32 * radial * p.body.mass() * pullStep
+        impVec.x = (dx * inv * damp - dz * invH * swirl) * mag
+        impVec.y = (dy * inv * damp + 0.42) * mag
+        impVec.z = (dz * inv * damp + dx * invH * swirl) * mag
+        p.body.applyImpulse(impVec, true)
+        if (distSq < 2.25) {
+          const lv = p.body.linvel()
+          const spdSq = lv.x * lv.x + lv.y * lv.y + lv.z * lv.z
+          if (spdSq > 110.25) {
+            const s = 10.5 / Math.sqrt(spdSq)
+            impVec.x = lv.x * s
+            impVec.y = lv.y * s
+            impVec.z = lv.z * s
+            p.body.setLinvel(impVec, true)
+          }
+        }
+      }
+
+      // Capture & pull enemy grenades and rockets straight into the black hole!
+      for (let gIdx = this.grenades.length - 1; gIdx >= 0; gIdx--) {
+        const gr = this.grenades[gIdx]
+        const dx = wx - gr.pos.x
+        const dy = wy - gr.pos.y
+        const dz = wz - gr.pos.z
+        const distSq = dx * dx + dy * dy + dz * dz
+        if (distSq > pullRadiusSq) continue
+        if (distSq < 0.7225) {
+          this.grenadesIntercepted++
+          this.detonateGrenade(gr, true)
+          continue
+        }
+        const inv = 1 / Math.sqrt(distSq)
+        const scale = 38 * pullStep * inv
+        gr.vel.x += dx * scale
+        gr.vel.y += dy * scale
+        gr.vel.z += dz * scale
+      }
+      for (let rIdx = this.rockets.length - 1; rIdx >= 0; rIdx--) {
+        const rk = this.rockets[rIdx]
+        const dx = wx - rk.pos.x
+        const dy = wy - rk.pos.y
+        const dz = wz - rk.pos.z
+        const distSq = dx * dx + dy * dy + dz * dz
+        if (distSq > pullRadiusSq) continue
+        if (distSq < 1.0) {
+          this.rocketsIntercepted++
+          this.detonateRocket(rk, true)
+          continue
+        }
+        const inv = 1 / Math.sqrt(distSq)
+        this._ammoScratchA.set(dx * inv, dy * inv, dz * inv)
+        rk.dir.lerp(this._ammoScratchA, Math.min(1, pullStep * 8.5)).normalize()
+      }
+
+      // Pull & orbit ragdolls (both detached corpses and dead bots)
+      for (let ci = 0; ci < this.corpses.length; ci++) {
+        this.corpses[ci].ragdoll?.applyGravityPull(well.pos, pullRadius, 28, worldDt)
+      }
+      for (let bi = 0; bi < this.bots.length; bi++) {
+        const b = this.bots[bi]
+        if (b.ai.extracted) continue
+        if (!b.anatomy.alive) {
+          b.ragdoll?.applyGravityPull(well.pos, pullRadius, 28, worldDt)
+          continue
+        }
+        const bt = b.body.translation()
+        const dx = wx - bt.x
+        const dy = wy - bt.y
+        const dz = wz - bt.z
+        const distSq = dx * dx + dy * dy + dz * dz
+        const isDirect = well.directBot === b && well.age >= well.directCrushDelay
+        if (!isDirect && distSq > pullRadiusSq) continue
+
+        // Drag living soldiers inexorably off cover toward the event horizon!
+        const hLenSq = dx * dx + dz * dz
+        const dist = Math.sqrt(distSq)
+        if (hLenSq > 0.0025) {
+          const invH = 1 / Math.sqrt(hLenSq)
+          const pullStrength = 34 + (1 - Math.min(1, dist * invPullRadius)) * 28
+          const stepMag = pullStrength * pullStep * invH
+          b.velocity.x += dx * stepMag
+          b.velocity.z += dz * stepMag
+        }
+        b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.32)
+        b.burstLeft = 0
+        b.ai.laserTime = 0
+        b.ai.rocketWindup = 0
+        b.ai.grenadeWindup = 0
+
+        // Inner tidal crush core -> instant cataclysmic gravitational implosion!
+        if (isDirect || distSq <= crushRadiusSq) {
+          const bPos = this._ammoScratchA.set(bt.x, bt.y, bt.z)
+          const crushDir =
+            dist > 1e-4
+              ? this._ammoScratchB.set(dx / dist, dy / dist, dz / dist)
+              : this._ammoScratchB.set(0, 1, 0)
+          const crushNorm = this._ammoScratchC.copy(crushDir).negate()
+          this.syncBotPose(b, bPos, true)
+          const intactLimbs: LimbZone[] = (['armR', 'armL', 'legR', 'legL'] as LimbZone[]).filter(
+            (lz) => !b.anatomy.severed[lz],
+          )
+          if (intactLimbs.length > 0) {
+            const severZone = intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
+            this.severLimb(
+              b,
+              severZone,
+              crushDir,
+              4.0,
+              1.9 * this.archetype.goreScale * this.settings.gore,
+              false,
+              'singularity',
+            )
+          }
+          this.applyAnatomicalHit(b, 'vitals', bPos, crushDir, crushNorm, new V(0, 0.24, 0.12), {
+            limbDamage: 200,
+            limbDismember: 'instant',
+            headTrauma: 'pop',
+            chestRupture: true,
+            armorPen: 3.0,
+            helmetDamage: 180,
+            torsoDamage: 130,
+            stagger: 1.0,
+            impulse: 1.6,
+            gorePower: 2.15,
+            gibScale: 1.35,
+            exitSplatter: true,
+            impactStyle: 'railgun',
+            weaponKind: 'singularity',
+          })
+          this.setHitFeedback('SINGULARITY · TIDAL IMPLOSION', true, false, 'critical')
+          if (well.directBot === b) well.directBot = undefined
+        }
+      }
+    }
+  }
+
   private spawnGrenade(b: Bot, targetPos: Vec) {
     const visual = this.fx.acquireGrenade()
     if (!visual) return
@@ -7461,6 +8934,7 @@ export class Sandbox {
     for (const c of this.corpses) {
       c.ragdoll?.applyBlastImpulse(blastPos, 6.8, 13)
     }
+    this.blastFrozenStatues(blastPos, 4.6, 'grenade', intercepted)
     for (const b of this.bots) {
       if (b.ai.extracted) continue
       if (!b.anatomy.alive) {
@@ -7617,6 +9091,7 @@ export class Sandbox {
     }
 
     // Violently launch corpses & obliterate living soldiers caught in the bomb blast!
+    this.blastFrozenStatues(pos, radius * 1.1, 'grenade', true)
     for (const c of this.corpses) {
       c.ragdoll?.applyBlastImpulse(pos, radius * 1.15, mega ? 26 : 18)
     }
@@ -8153,6 +9628,7 @@ export class Sandbox {
 
   private spawnCorpsePools(t: AnatomicalTarget) {
     const a = t.anatomy
+    if (a.frozen || a.deathPoolMode === 'cryo') return
     const goreMul = T.MathUtils.clamp(this.settings.gore, 0.25, 2.0)
     const weaponKey = (a.deathWeapon as WeaponImpactKind | undefined) ?? (t.thermalDeath ? 'x4' : 'vx07')
     const prof = WEAPON_BLOOD_PROFILES[weaponKey] ?? WEAPON_BLOOD_PROFILES.vx07
@@ -8327,6 +9803,18 @@ export class Sandbox {
 
   private updateCorpsePhysics(t: AnatomicalTarget, dt: number) {
     const a = t.anatomy
+    if (a.frozen) {
+      // Frozen ice statues stay locked solidly in their exact pose and shed gentle sub-zero mist wisps!
+      if (!a.frozenShattered && dt > 0) {
+        t.cryoMistTimer = (t.cryoMistTimer ?? 0.4) - dt
+        if (t.cryoMistTimer <= 0) {
+          t.cryoMistTimer = 0.72 + Math.random() * 0.55
+          this._ammoScratchA.set(t.corpsePos.x, t.corpseGroundY, t.corpsePos.z)
+          this.fx.cryoMistWisp(this._ammoScratchA)
+        }
+      }
+      return
+    }
     if (t.ragdoll) {
       t.ragdoll.update(dt, true)
       if (t.ragdoll.sleepSynced && t.ragdoll.poolSpawned) return
@@ -10740,6 +12228,20 @@ export class Sandbox {
         pos.addScaledVector(dir, Math.max(0, hit.timeOfImpact - 0.08))
         if (!s.owner) {
           const directBot = this.bots.find((b) => b.body === hit.collider.parent())
+          const frozenHit = this.frozenByColliderHandle.get(hit.collider.handle)
+          if (frozenHit) {
+            const relY = impactPt.y - frozenHit.corpseGroundY
+            const zone: HitZone = relY > 1.48 ? 'head' : relY > 0.9 ? 'vitals' : 'legR'
+            const wKind: WeaponImpactKind = s.electric
+              ? 'arc'
+              : (s.damage ?? 14) >= 20
+                ? 'enemy_marksman'
+                : 'enemy_rifle'
+            this.damageFrozenTarget(frozenHit, zone, impactPt, dir, wKind, { fromPlayer: true })
+            if (s.electric) this.fx.audio.arcImpact(pos)
+            s.obj.visible = false
+            continue
+          }
           if (s.electric) {
             this.fx.burst(pos, 0x26dcff, 20, 6)
             // Player Arc Bolt: direct impact fries vitals cleanly; splash convulses & staggers (zero dismemberment!)
@@ -10868,6 +12370,23 @@ export class Sandbox {
           s.obj.visible = false
           continue
         } else {
+          // Check if enemy round struck a frozen ice statue (frozen allies act as solid destructible cover!)
+          const frozenHit = this.frozenByColliderHandle.get(hit.collider.handle)
+          if (frozenHit) {
+            const isSniper = (s.damage ?? 14) >= 20
+            const relY = impactPt.y - frozenHit.corpseGroundY
+            const zone: HitZone = relY > 1.48 ? 'head' : relY > 0.9 ? 'vitals' : 'legR'
+            this.damageFrozenTarget(
+              frozenHit,
+              zone,
+              impactPt,
+              dir,
+              isSniper ? 'enemy_marksman' : 'enemy_rifle',
+              { fromPlayer: false },
+            )
+            s.obj.visible = false
+            continue
+          }
           // Hostile enemy rifle / marksman shot hitting range walls, containers, barrels, crates, glass, or sand!
           const hitBot = this.bots.find((b) => b.body === hit.collider.parent())
           if (!hitBot) {
@@ -10971,6 +12490,7 @@ export class Sandbox {
     this.attack -= playerDt
     this.pumpTimer = Math.max(0, this.pumpTimer - playerDt)
     this.switchTime -= step
+    this.ammoSwitchTime = Math.max(0, this.ammoSwitchTime - step)
     this.cooldown -= playerDt
     this.notice -= step
     this.kick *= 0.75 ** (playerDt / step)
@@ -11179,6 +12699,8 @@ export class Sandbox {
     this.projectiles(worldDt)
     this.updateGrenades(worldDt)
     this.updateRockets(worldDt)
+    this.updateBolters(worldDt)
+    this.updateSingularities(worldDt)
     this.updateSmokeClouds(worldDt)
     this.updatePropsAndLeaks(worldDt)
     for (const b of this.bots) b.ragdoll?.capturePrevious(true)
@@ -11217,6 +12739,19 @@ export class Sandbox {
       const hit = this.bots.find(
         (b) => b.anatomy.alive && !b.ai.extracted && p.body.collider(0).contactCollider(b.collider, 0.06),
       )
+      if (!hit && this.frozenByColliderHandle.size > 0) {
+        const pCol = p.body.collider(0)
+        for (const frozenT of this.frozenByColliderHandle.values()) {
+          if (frozenT.frozenCollider && pCol.contactCollider(frozenT.frozenCollider, 0.08)) {
+            const vel = vec(p.body.linvel())
+            const dir = vel.lengthSq() > 1e-4 ? vel.clone().normalize() : new V(0, 0, -1)
+            this.shatterFrozenTarget(frozenT, frozenT.corpsePos, dir, true)
+            p.body.setLinvel(vel.multiplyScalar(0.55), true)
+            p.thrown = 0
+            break
+          }
+        }
+      }
       if (hit) {
         const vel = vec(p.body.linvel())
         const pos = vec(hit.body.translation())
@@ -11290,6 +12825,9 @@ export class Sandbox {
     for (const rk of this.rockets) {
       rk.visual.root.position.copy(rk.pos).lerp(rk.previous, 1 - alpha)
     }
+    for (const bl of this.bolters) {
+      bl.visual.root.position.copy(bl.pos).lerp(bl.previous, 1 - alpha)
+    }
 
     const showVitals =
       this.settings.vitalOverlay === 'always' ||
@@ -11332,6 +12870,11 @@ export class Sandbox {
         }
       } else if (b.corpseCleared) {
         b.shade.visible = false
+      } else if (b.anatomy.frozen) {
+        b.shade.position.set(b.corpsePos.x, b.corpseGroundY, b.corpsePos.z)
+        b.shade.scale.set(1, 1, 1)
+        b.shade.rotation.z = 0
+        b.shade.visible = !b.anatomy.frozenShattered
       } else {
         this.syncBotPose(b, b.corpsePos, false)
         b.shade.position.set(b.corpsePos.x, 0.016, b.corpsePos.z)
@@ -11363,6 +12906,9 @@ export class Sandbox {
           c.shade.position.set(c.corpsePos.x, c.corpseGroundY, c.corpsePos.z)
           c.shade.visible = c.corpsePos.y - c.corpseGroundY < 1.6
         }
+      } else if (c.anatomy.frozen) {
+        c.shade.position.set(c.corpsePos.x, c.corpseGroundY, c.corpsePos.z)
+        c.shade.visible = !c.anatomy.frozenShattered
       } else {
         c.shade.position.set(c.corpsePos.x, 0.016, c.corpsePos.z)
         c.shade.visible = true

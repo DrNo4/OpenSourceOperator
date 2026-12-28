@@ -8,7 +8,7 @@ export type HitSubPart =
 
 export type TorsoStage = 0 | 1 | 2
 
-export type DeathPoolMode = 'bleed' | 'thermal' | 'electric' | 'blunt' | 'railgun'
+export type DeathPoolMode = 'bleed' | 'thermal' | 'electric' | 'blunt' | 'railgun' | 'cryo'
 
 export type AnatomyState = {
   alive: boolean
@@ -45,6 +45,11 @@ export type AnatomyState = {
   corpseDir: number // fall direction pitch/roll seed
   corpseRoll: number
   corpsePoolSpawned: boolean
+  // Cryo-Stasis solid freeze state
+  frozen: boolean
+  frozenShattered: boolean
+  iceHp: number
+  iceMaxHp: number
 }
 
 export function createAnatomy(plateMax = 0, helmetMax = 0): AnatomyState {
@@ -80,6 +85,10 @@ export function createAnatomy(plateMax = 0, helmetMax = 0): AnatomyState {
     corpseDir: 1,
     corpseRoll: 0,
     corpsePoolSpawned: false,
+    frozen: false,
+    frozenShattered: false,
+    iceHp: 0,
+    iceMaxHp: 100,
   }
 }
 
@@ -113,6 +122,10 @@ export function resetAnatomy(a: AnatomyState) {
   a.corpseDir = 1
   a.corpseRoll = 0
   a.corpsePoolSpawned = false
+  a.frozen = false
+  a.frozenShattered = false
+  a.iceHp = 0
+  a.iceMaxHp = 100
 }
 
 export type RigParts = {

@@ -8124,3 +8124,610 @@ export function synthAirstrikeBlast(sr: number, mega: boolean, variant = 0): Ste
   }
   return finalizeStereo(L, R, sr, 0.98, 80)
 }
+
+// ============================================================================
+// ALTERNATE FUTURISTIC AMMO MODES (BOLTER M-RPG, CRYO-STASIS, SINGULARITY)
+// ============================================================================
+
+/** Tactile mechanical ammo-selector & breech-lock switch with subtle mode signature */
+export function synthAmmoSwitch(
+  sr: number,
+  mode: 'standard' | 'bolter' | 'cryo' | 'singularity',
+): Float32Array {
+  const dur = 0.24
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const rng = makeRng(
+    mode === 'bolter' ? 91201 : mode === 'cryo' ? 91202 : mode === 'singularity' ? 91203 : 91200,
+  )
+
+  // Crisp metallic detent snap + slide lock
+  addNoiseBurst(
+    out,
+    sr,
+    { startSec: 0.004, durSec: 0.028, f0: 4200, f1: 1650, q: 1.8, mode: 'bp', amp: 0.52, crackleMix: 0.45 },
+    rng,
+  )
+  addNoiseBurst(
+    out,
+    sr,
+    { startSec: 0.068, durSec: 0.036, f0: 2900, f1: 1100, q: 1.5, mode: 'bp', amp: 0.62, crackleMix: 0.4 },
+    rng,
+  )
+
+  // Mode-distinctive subtle futuristic lock-in confirmation cue
+  const toneStart = Math.floor(0.055 * sr)
+  let ph1 = 0
+  let ph2 = 0
+  for (let i = toneStart; i < len; i++) {
+    const t = (i - toneStart) / sr
+    const u = t / (dur - 0.055)
+    const env = Math.min(1, t / 0.008) * Math.pow(1 - u, 1.9)
+    if (mode === 'bolter') {
+      const f = 190 * Math.pow(72 / 190, u)
+      ph1 += (2 * Math.PI * f) / sr
+      out[i] += Math.sin(ph1) * env * 0.42
+    } else if (mode === 'cryo') {
+      const f1 = 1950 + u * 620
+      const f2 = 2940 + u * 880
+      ph1 += (2 * Math.PI * f1) / sr
+      ph2 += (2 * Math.PI * f2) / sr
+      out[i] += (Math.sin(ph1) * 0.26 + Math.sin(ph2) * 0.16) * env
+    } else if (mode === 'singularity') {
+      const f1 = 240 * Math.pow(88 / 240, u)
+      const f2 = 480 * Math.pow(176 / 480, u)
+      ph1 += (2 * Math.PI * f1) / sr
+      ph2 += (2 * Math.PI * f2) / sr
+      out[i] += (Math.sin(ph1) * 0.36 + Math.sin(ph2) * 0.18) * env
+    } else {
+      const f = 820 * Math.pow(520 / 820, u)
+      ph1 += (2 * Math.PI * f) / sr
+      out[i] += Math.sin(ph1) * env * 0.22
+    }
+  }
+  if (mode === 'cryo') {
+    addNoiseBurst(
+      out,
+      sr,
+      { startSec: 0.05, durSec: 0.14, f0: 7600, f1: 3800, q: 1.4, mode: 'hp', amp: 0.28 },
+      rng,
+    )
+  }
+  return finalizeMono(out, sr, 0.86, 12)
+}
+
+/** VX-07 18mm Mass-Reactive Gyrojet Bolter launch: heavy propellant kick + ignited micro-rocket motor hiss */
+export function synthBolterShot(sr: number, variant: number): StereoData {
+  const dur = 0.62
+  const len = Math.floor(sr * dur)
+  const rng = makeRng(92101 + variant * 131)
+  const jit = 0.96 + rng() * 0.08
+  const dry = new Float32Array(len)
+  const latL = new Float32Array(len)
+  const latR = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+
+  // Stage 1: Heavy bolt-breech launch shockwave (deep chesty kick)
+  let subPh = 0
+  for (let i = 0; i < Math.floor(0.24 * sr); i++) {
+    const t = i / sr
+    const shock = friedlander(t, 0.0048, 2.2) * 0.96
+    const f = 165 * jit * Math.pow(34 / 165, Math.min(1, t / 0.18))
+    subPh += (2 * Math.PI * f) / sr
+    const thump = Math.sin(subPh) * Math.exp(-t * 17) * 0.72
+    dry[i] += shock + thump
+  }
+  addNoiseBurst(
+    dry,
+    sr,
+    {
+      startSec: 0.0002,
+      durSec: 0.14,
+      f0: 5400 * jit,
+      f1: 220,
+      q: 0.85,
+      mode: 'lp',
+      amp: 0.82,
+      attackSec: 0.0002,
+      decayPow: 1.9,
+      crackleMix: 0.55,
+      drive: 1.4,
+    },
+    rng,
+  )
+  // Stage 2: Secondary gyrojet rocket motor ignition whoosh (~24ms after muzzle clear)
+  addNoiseBurst(
+    dry,
+    sr,
+    {
+      startSec: 0.022,
+      durSec: 0.26,
+      f0: 3600 * jit,
+      f1: 680,
+      q: 1.1,
+      mode: 'bp',
+      amp: 0.56,
+      attackSec: 0.012,
+      decayPow: 1.5,
+      crackleMix: 0.62,
+    },
+    rng,
+  )
+  // Chunky mechanical bolt-carrier slam
+  addNoiseBurst(
+    latR,
+    sr,
+    { startSec: 0.036, durSec: 0.042, f0: 2400, f1: 780, q: 1.6, mode: 'bp', amp: 0.34, crackleMix: 0.35 },
+    rng,
+  )
+  addNoiseBurst(
+    tailL,
+    sr,
+    { startSec: 0.04, durSec: 0.48, f0: 1450 * jit, f1: 110, q: 0.7, mode: 'lp', amp: 0.42, decayPow: 2.0 },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    { startSec: 0.044, durSec: 0.48, f0: 1380 * jit, f1: 105, q: 0.7, mode: 'lp', amp: 0.42, decayPow: 2.0 },
+    rng,
+  )
+
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    { lateralL: latL, lateralR: latR, tailL, tailR, earlyGain: 0.22, groundGain: 0.2, wallGain: 0.26 },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.24)
+    R[i] = softClip(R[i], 1.24)
+  }
+  return finalizeStereo(L, R, sr, 0.96, 28)
+}
+
+/** Mass-reactive Micro-RPG impact detonation: razor-sharp shaped-charge crack + tight explosive thump */
+export function synthBolterExplode(sr: number, variant: number): StereoData {
+  const dur = 0.82
+  const len = Math.floor(sr * dur)
+  const rng = makeRng(92301 + variant * 179)
+  const jit = 0.95 + rng() * 0.1
+  const dry = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+
+  let subPh = 0
+  for (let i = 0; i < Math.floor(0.32 * sr); i++) {
+    const t = i / sr
+    const shock = friedlander(t, 0.0085, 2.0) * 1.15
+    const f = 148 * jit * Math.pow(28 / 148, Math.min(1, t / 0.24))
+    subPh += (2 * Math.PI * f) / sr
+    dry[i] += shock + Math.sin(subPh) * Math.exp(-t * 13.5) * 0.88
+  }
+  addNoiseBurst(
+    dry,
+    sr,
+    {
+      startSec: 0,
+      durSec: 0.28,
+      f0: 6800 * jit,
+      f1: 140,
+      q: 0.75,
+      mode: 'lp',
+      amp: 0.95,
+      attackSec: 0.0002,
+      decayPow: 1.75,
+      crackleMix: 0.65,
+      drive: 1.5,
+    },
+    rng,
+  )
+  // Shrapnel zing & scorching debris pop
+  addNoiseBurst(
+    tailL,
+    sr,
+    { startSec: 0.055, durSec: 0.65, f0: 1850 * jit, f1: 90, q: 0.7, mode: 'lp', amp: 0.48, crackleMix: 0.5 },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    { startSec: 0.06, durSec: 0.65, f0: 1760 * jit, f1: 86, q: 0.7, mode: 'lp', amp: 0.48, crackleMix: 0.5 },
+    rng,
+  )
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    { tailL, tailR, earlyGain: 0.24, groundGain: 0.22, wallGain: 0.28, width: 1.08 },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.28)
+    R[i] = softClip(R[i], 1.28)
+  }
+  return finalizeStereo(L, R, sr, 0.96, 40)
+}
+
+/** K-50 Cryo-Stasis Lance shot: pressurized sub-zero discharge + glacial crystalline resonance */
+export function synthCryoShot(sr: number, variant: number): StereoData {
+  const dur = 0.64
+  const len = Math.floor(sr * dur)
+  const rng = makeRng(93101 + variant * 149)
+  const jit = 0.97 + rng() * 0.06
+  const dry = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+
+  let phA = 0
+  let phB = 0
+  let phSub = 0
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    const u = t / dur
+    // Crisp electromagnetic cryo-dart launch snap + icy descending crystal shimmer
+    const snap = friedlander(t, 0.0024, 2.8) * 0.72
+    const fSub = 220 * jit * Math.pow(52 / 220, Math.min(1, t / 0.14))
+    const f1 = 2600 * jit * Math.pow(1180 / 2600, Math.min(1, t / 0.36))
+    const f2 = 4150 * jit * Math.pow(2100 / 4150, Math.min(1, t / 0.42))
+    phSub += (2 * Math.PI * fSub) / sr
+    phA += (2 * Math.PI * f1) / sr
+    phB += (2 * Math.PI * f2) / sr
+    const sub = Math.sin(phSub) * Math.exp(-t * 22) * 0.48
+    const chime = (Math.sin(phA) * 0.32 + Math.sin(phB) * 0.22) * Math.exp(-t * 8.5) * (1 - u)
+    dry[i] += snap + sub + chime
+  }
+  // Pressurized liquid-nitrogen venting hiss
+  addNoiseBurst(
+    dry,
+    sr,
+    {
+      startSec: 0.001,
+      durSec: 0.28,
+      f0: 9200 * jit,
+      f1: 2400,
+      q: 1.1,
+      mode: 'hp',
+      amp: 0.62,
+      attackSec: 0.001,
+      decayPow: 1.65,
+      crackleMix: 0.42,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailL,
+    sr,
+    {
+      startSec: 0.03,
+      durSec: 0.48,
+      f0: 5200 * jit,
+      f1: 1400,
+      q: 1.2,
+      mode: 'bp',
+      amp: 0.36,
+      crackleMix: 0.4,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    {
+      startSec: 0.034,
+      durSec: 0.48,
+      f0: 4950 * jit,
+      f1: 1320,
+      q: 1.2,
+      mode: 'bp',
+      amp: 0.36,
+      crackleMix: 0.4,
+    },
+    rng,
+  )
+  const [L, R] = stereoizeGunshot(dry, sr, { tailL, tailR, earlyGain: 0.2, wallGain: 0.22, width: 1.15 }, rng)
+  return finalizeStereo(L, R, sr, 0.94, 30)
+}
+
+/** Flash-freeze crystallization lock: rapid cascading ice crackles + shimmering glacial chord */
+export function synthCryoFreeze(sr: number, variant: number): Float32Array {
+  const dur = 0.72
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const rng = makeRng(93301 + variant * 97)
+  const jit = 0.96 + rng() * 0.08
+
+  // Shimmering crystalline harmonic lock-in (icy fifth + shimmer overtones)
+  const freqs = [1046.5 * jit, 1568 * jit, 2349 * jit, 3520 * jit]
+  const phases = [0, 0, 0, 0]
+  const amps = [0.24, 0.22, 0.18, 0.14]
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    const env = Math.min(1, t / 0.012) * Math.exp(-t * 5.2)
+    let sum = 0
+    for (let k = 0; k < freqs.length; k++) {
+      phases[k] += (2 * Math.PI * freqs[k] * (1 - t * 0.04)) / sr
+      sum += Math.sin(phases[k]) * amps[k]
+    }
+    // Deep solid sub-zero lock thump
+    const thump = Math.sin(2 * Math.PI * (96 - t * 38) * t) * Math.exp(-t * 16) * 0.35
+    out[i] += sum * env + thump
+  }
+  // Rapid cascading frost-crystallization crackle ticks as ice spreads head-to-toe!
+  for (let c = 0; c < 14; c++) {
+    const startSec = 0.008 + Math.pow(c / 14, 1.25) * 0.34
+    addNoiseBurst(
+      out,
+      sr,
+      {
+        startSec,
+        durSec: 0.014 + rng() * 0.018,
+        f0: 3600 + rng() * 5200,
+        f1: 1800 + rng() * 1400,
+        q: 2.6,
+        mode: 'bp',
+        amp: 0.28 + rng() * 0.22,
+        attackSec: 0.0004,
+        crackleMix: 0.85,
+      },
+      rng,
+    )
+  }
+  addNoiseBurst(
+    out,
+    sr,
+    { startSec: 0, durSec: 0.36, f0: 6800, f1: 2200, q: 1.0, mode: 'hp', amp: 0.34, decayPow: 1.8 },
+    rng,
+  )
+  return finalizeMono(out, sr, 0.92, 24)
+}
+
+/** Frozen ice statue chip or catastrophic crystalline shatter */
+export function synthCryoShatter(sr: number, fullShatter: boolean, variant: number): Float32Array {
+  const dur = fullShatter ? 0.92 : 0.34
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const rng = makeRng((fullShatter ? 93501 : 93701) + variant * 137)
+
+  // Sharp brittle crystalline fracture impact
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0,
+      durSec: fullShatter ? 0.14 : 0.075,
+      f0: 7800,
+      f1: 1800,
+      q: 1.4,
+      mode: 'hp',
+      amp: fullShatter ? 0.86 : 0.62,
+      attackSec: 0.0003,
+      crackleMix: 0.82,
+    },
+    rng,
+  )
+  // Deep ice-block fracture thud
+  let ph = 0
+  for (let i = 0; i < Math.floor(0.14 * sr); i++) {
+    const t = i / sr
+    ph += (2 * Math.PI * (fullShatter ? 185 : 260) * Math.exp(-t * 9)) / sr
+    out[i] += Math.sin(ph) * Math.exp(-t * 24) * (fullShatter ? 0.56 : 0.3)
+  }
+  // Sparkling cascading ice-shard chimes & raining crystalline fragments!
+  const shards = fullShatter ? 28 : 8
+  for (let s = 0; s < shards; s++) {
+    const startSec = 0.006 + Math.pow(rng(), 1.35) * (fullShatter ? 0.68 : 0.18)
+    const startIdx = Math.floor(startSec * sr)
+    const sDur = 0.025 + rng() * 0.055
+    const sLen = Math.min(len - startIdx, Math.floor(sDur * sr))
+    const f = 2200 + rng() * 5400
+    const amp = (fullShatter ? 0.18 : 0.15) * (0.5 + rng() * 0.6)
+    for (let k = 0; k < sLen; k++) {
+      const t = k / sr
+      out[startIdx + k] += Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 48) * amp
+    }
+    addNoiseBurst(
+      out,
+      sr,
+      {
+        startSec,
+        durSec: 0.012 + rng() * 0.016,
+        f0: f * 1.1,
+        f1: f * 0.6,
+        q: 2.8,
+        mode: 'bp',
+        amp: amp * 1.4,
+        crackleMix: 0.9,
+      },
+      rng,
+    )
+  }
+  return finalizeMono(out, sr, 0.94, 30)
+}
+
+/** M-90 Singularity Generator fire: heavy EM coil release + diving gravitational warp whoomp */
+export function synthSingularityShot(sr: number, variant: number): StereoData {
+  const dur = 0.86
+  const len = Math.floor(sr * dur)
+  const rng = makeRng(94101 + variant * 163)
+  const jit = 0.96 + rng() * 0.08
+  const dry = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+
+  let phBass = 0
+  let phMid = 0
+  let phHigh = 0
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    const u = t / dur
+    const snap = friedlander(t, 0.0055, 2.2) * 0.78
+    const fBass = 170 * jit * Math.pow(34 / 170, Math.min(1, t / 0.36))
+    const fMid = 520 * jit * Math.pow(92 / 520, Math.min(1, t / 0.42))
+    const fHigh = 1880 * jit * Math.pow(340 / 1880, Math.min(1, t / 0.3))
+    phBass += (2 * Math.PI * fBass) / sr
+    phMid += (2 * Math.PI * fMid) / sr
+    phHigh += (2 * Math.PI * fHigh) / sr
+    const wobble = 0.78 + 0.22 * Math.sin(2 * Math.PI * 19 * t)
+    const bass = Math.sin(phBass) * Math.exp(-t * 5.2) * 0.86 * wobble
+    const mid = Math.sin(phMid) * Math.exp(-t * 7.5) * 0.38
+    const high = Math.sin(phHigh) * Math.exp(-t * 11) * 0.26
+    dry[i] += snap + (bass + mid + high) * (1 - u * 0.4)
+  }
+  addNoiseBurst(
+    dry,
+    sr,
+    {
+      startSec: 0,
+      durSec: 0.26,
+      f0: 5200 * jit,
+      f1: 180,
+      q: 1.0,
+      mode: 'lp',
+      amp: 0.68,
+      attackSec: 0.0004,
+      crackleMix: 0.48,
+      drive: 1.35,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailL,
+    sr,
+    { startSec: 0.04, durSec: 0.68, f0: 980 * jit, f1: 72, q: 0.9, mode: 'lp', amp: 0.48 },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    { startSec: 0.045, durSec: 0.68, f0: 920 * jit, f1: 68, q: 0.9, mode: 'lp', amp: 0.48 },
+    rng,
+  )
+  const [L, R] = stereoizeGunshot(dry, sr, { tailL, tailR, earlyGain: 0.24, wallGain: 0.28, width: 1.2 }, rng)
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.24)
+    R[i] = softClip(R[i], 1.24)
+  }
+  return finalizeStereo(L, R, sr, 0.96, 40)
+}
+
+/** Active micro-black-hole gravitational hum pulse (played spatially while vortex pulls objects inward) */
+export function synthSingularityPulse(sr: number): Float32Array {
+  const dur = 0.62
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const rng = makeRng(94301)
+  let ph1 = 0
+  let ph2 = 0
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    const u = t / dur
+    const env = Math.sin(u * Math.PI)
+    const f1 = 56 + 18 * Math.sin(u * Math.PI * 2)
+    const f2 = 168 + 64 * u
+    ph1 += (2 * Math.PI * f1) / sr
+    ph2 += (2 * Math.PI * f2) / sr
+    out[i] = (Math.sin(ph1) * 0.68 + Math.sin(ph2) * 0.24) * env
+  }
+  addNoiseBurst(
+    out,
+    sr,
+    { startSec: 0.04, durSec: 0.52, f0: 420, f1: 1250, q: 1.8, mode: 'bp', amp: 0.22, attackSec: 0.16 },
+    rng,
+  )
+  return finalizeMono(out, sr, 0.88, 25)
+}
+
+/** Singularity Hawking collapse: rising inward vacuum pinch -> colossal sub-bass shockwave burst! */
+export function synthSingularityCollapse(sr: number, variant: number): StereoData {
+  const dur = 1.35
+  const len = Math.floor(sr * dur)
+  const rng = makeRng(94501 + variant * 193)
+  const jit = 0.96 + rng() * 0.08
+  const dry = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+
+  // Brief 85ms inward vacuum suction pinch right before detonation!
+  const pinchLen = Math.floor(0.085 * sr)
+  let pPh = 0
+  for (let i = 0; i < pinchLen; i++) {
+    const u = i / pinchLen
+    const f = 140 + u * u * 1120
+    pPh += (2 * Math.PI * f) / sr
+    dry[i] += Math.sin(pPh) * u * u * 0.42
+  }
+  // Colossal Hawking shockwave bass drop!
+  let subPh = 0
+  let ringPh = 0
+  for (let i = pinchLen; i < len; i++) {
+    const t = (i - pinchLen) / sr
+    const shock = friedlander(t, 0.015, 1.75) * 1.18
+    const fSub = 128 * jit * Math.pow(24 / 128, Math.min(1, t / 0.55))
+    const fRing = 960 * jit * Math.pow(180 / 960, Math.min(1, t / 0.62))
+    subPh += (2 * Math.PI * fSub) / sr
+    ringPh += (2 * Math.PI * fRing) / sr
+    dry[i] +=
+      shock + Math.sin(subPh) * Math.exp(-t * 4.2) * 0.95 + Math.sin(ringPh) * Math.exp(-t * 7.5) * 0.26
+  }
+  addNoiseBurst(
+    dry,
+    sr,
+    {
+      startSec: 0.085,
+      durSec: 0.52,
+      f0: 5400 * jit,
+      f1: 95,
+      q: 0.72,
+      mode: 'lp',
+      amp: 0.92,
+      attackSec: 0.0004,
+      decayPow: 1.65,
+      crackleMix: 0.56,
+      drive: 1.4,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailL,
+    sr,
+    {
+      startSec: 0.14,
+      durSec: 1.05,
+      f0: 1400 * jit,
+      f1: 58,
+      q: 0.68,
+      mode: 'lp',
+      amp: 0.58,
+      crackleMix: 0.48,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    {
+      startSec: 0.145,
+      durSec: 1.05,
+      f0: 1320 * jit,
+      f1: 54,
+      q: 0.68,
+      mode: 'lp',
+      amp: 0.58,
+      crackleMix: 0.48,
+    },
+    rng,
+  )
+
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    { tailL, tailR, earlyGain: 0.28, groundGain: 0.26, wallGain: 0.32, width: 1.24 },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.28)
+    R[i] = softClip(R[i], 1.28)
+  }
+  return finalizeStereo(L, R, sr, 0.98, 60)
+}
