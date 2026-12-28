@@ -411,6 +411,7 @@ export class Sandbox {
   lensBlood = 0
   lensBloodSeed = 1
   lensBloodSlide = 0
+  bladeBlood = 0
   lensDust = 0
   landingDip = 0
   landingVel = 0
@@ -1246,6 +1247,7 @@ export class Sandbox {
       this.blastFlash =
       this.lensBlood =
       this.lensBloodSlide =
+      this.bladeBlood =
       this.lensDust =
       this.landingDip =
       this.landingVel =
@@ -2951,6 +2953,31 @@ export class Sandbox {
       const wallPt = point.clone().addScaledVector(dir, 0.22 + behind.timeOfImpact)
       this.gore.addPool(wallPt, scale, vec(behind.normal), thermal, electric, { bladeTangent })
     }
+    // Cast directional forensic arterial micro-spatters onto the ground along the ballistic exit cone!
+    if (!thermal && !electric) {
+      const count = scale >= 1.0 ? 5 : 3
+      const down = new V(0, -1, 0)
+      const up = new V(0, 1, 0)
+      for (let i = 0; i < count; i++) {
+        const dist = 0.55 + i * 0.48 + Math.random() * 0.35
+        const spread = (Math.random() - 0.5) * 0.55
+        const probe = point
+          .clone()
+          .addScaledVector(dir, dist)
+          .add(new V(-dir.z * spread, 0.35, dir.x * spread))
+        const hit = this.rayEnvironment(probe, down, 3.6)
+        if (hit) {
+          const flPt = probe.clone().addScaledVector(down, hit.timeOfImpact)
+          this.gore.addMicroSpatter(
+            flPt,
+            up,
+            dir.clone().multiplyScalar(4.2),
+            0.08 + Math.random() * 0.1,
+            false,
+          )
+        }
+      }
+    }
   }
 
   private defaultSubPart(b: AnatomicalTarget, zone: HitZone): { partObj: T.Object3D; subPart: HitSubPart } {
@@ -3172,6 +3199,9 @@ export class Sandbox {
                     ? 'blade'
                     : 'vx07')
     const sprayStyle = this.sprayStyleForWeapon(weaponKind)
+    if (!thermal && (weaponKind === 'katana' || weaponKind === 'blade')) {
+      this.bladeBlood = Math.min(1, this.bladeBlood + 0.72)
+    }
     const fallbackPart = this.defaultSubPart(target, zone)
     const woundPartObj = opts.hitPartObj ?? fallbackPart.partObj
     const woundSubPart = opts.hitSubPart ?? fallbackPart.subPart
@@ -6361,7 +6391,7 @@ export class Sandbox {
       ) {
         tickBest = ev
       }
-      // Hard high-speed torso slams into walls, containers, barriers, or floors leave a blood/scorch smear!
+      // Hard high-speed torso slams into walls, containers, barriers, or floors leave a directional blood/scorch smear!
       if (ev.kind === 'heavy' && ev.speed >= 4.4) {
         const probeDir = ev.normal.clone().negate()
         const surfHit = this.rayEnvironment(ev.pos, probeDir, 0.72)
@@ -6372,6 +6402,8 @@ export class Sandbox {
             Math.min(1.05, 0.45 + ev.speed * 0.06),
             vec(surfHit.normal),
             t.thermalDeath,
+            false,
+            { style: 'smear', dir: ev.horizontal ? new V(0, -1, 0) : null },
           )
         }
       }
@@ -8329,9 +8361,14 @@ export class Sandbox {
       this.fx.crawlDrag(distance, this._footPos, botSurf, b.role === 'heavy')
       if (legsLost >= 1 && !b.thermalLegSever && b.crawlBleedDrops < 16 && b.loc.speed > 0.08) {
         b.crawlBleedDrops++
-        const backX = dest.x - Math.sin(b.loc.legYaw) * 0.28 + (Math.random() - 0.5) * 0.14
-        const backZ = dest.z - Math.cos(b.loc.legYaw) * 0.28 + (Math.random() - 0.5) * 0.14
-        this.gore.addPool(new V(backX, floorY, backZ), 0.3 + Math.random() * 0.18)
+        const fwdX = Math.sin(b.loc.legYaw)
+        const fwdZ = Math.cos(b.loc.legYaw)
+        const backX = dest.x - fwdX * 0.28 + (Math.random() - 0.5) * 0.14
+        const backZ = dest.z - fwdZ * 0.28 + (Math.random() - 0.5) * 0.14
+        this.gore.addPool(new V(backX, floorY, backZ), 0.32 + Math.random() * 0.18, undefined, false, false, {
+          style: 'smear',
+          dir: new V(fwdX, 0, fwdZ),
+        })
       }
     }
 
@@ -8594,6 +8631,10 @@ export class Sandbox {
       this.lensBlood = Math.max(0, this.lensBlood - step * 0.26)
       this.lensBloodSlide = Math.min(1.5, this.lensBloodSlide + step * 0.32)
       if (this.lensBlood === 0) this.lensBloodSlide = 0
+    }
+    if (this.bladeBlood > 0) {
+      const shedRate = this.swing > 0.25 ? 0.52 : 0.075
+      this.bladeBlood = Math.max(0, this.bladeBlood - step * shedRate)
     }
     this.lensDust = Math.max(0, this.lensDust - step * 0.34)
     // Critically damped landing compression spring (dip down -> crisp settle back to 0)

@@ -324,22 +324,24 @@ export function enhanceBatchMaterial(mat: T.MeshStandardMaterial, kind: BatchMat
         // Wet striated anatomical muscle fibers, deep venous oxblood crevices & pale fascia marbling!
         float stria = osoFbm3(vOsoLocalPos * vec3(24.0, 62.0, 24.0));
         float vein = osoVNoise3(vOsoLocalPos * 19.0 + vec3(3.1, 7.4, 1.9));
-        float fascia = smoothstep(0.74, 0.91, osoVNoise3(vOsoLocalPos * 38.0));
-        vec3 deepMeat = diffuseColor.rgb * vec3(0.42, 0.28, 0.30);
-        vec3 brightMeat = diffuseColor.rgb * vec3(1.38, 0.92, 0.88);
+        float fascia = smoothstep(0.75, 0.92, osoVNoise3(vOsoLocalPos * 40.0));
+        float wetPool = smoothstep(0.42, 0.78, osoVNoise3(vOsoLocalPos * 28.0 + vec3(8.2, 1.4, 5.6)));
+        vec3 deepMeat = diffuseColor.rgb * vec3(0.36, 0.16, 0.19);
+        vec3 brightMeat = diffuseColor.rgb * vec3(1.48, 0.72, 0.68);
         vec3 tissue = mix(deepMeat, brightMeat, smoothstep(0.22, 0.78, stria));
-        // Subtle pale connective fascia / fat marbling strands
-        tissue = mix(tissue, vec3(0.76, 0.44, 0.40), fascia * 0.22);
-        // Dark clotted blood pockets in deep crevices
-        tissue *= mix(0.68, 1.12, smoothstep(0.25, 0.75, vein));
+        // Subtle pale connective fascia / sinew marbling strands
+        tissue = mix(tissue, vec3(0.78, 0.42, 0.38), fascia * 0.2);
+        // Dark glistening pooled arterial blood in crevices
+        tissue *= mix(0.58, 1.15, smoothstep(0.25, 0.75, vein));
+        tissue = mix(tissue, vec3(0.14, 0.005, 0.008), wetPool * 0.34);
         diffuseColor.rgb = tissue;
-        osoBatchRough = mix(-0.1, 0.14, 1.0 - stria);
+        osoBatchRough = mix(-0.12, 0.14, 1.0 - stria) - wetPool * 0.08;
       `
       lightEndSnippet = /* glsl */ `
-        // Translucent wet arterial subsurface crimson glow at grazing angles
+        // Translucent wet arterial subsurface crimson glow at grazing & backlit angles
         float osoNdv = clamp(dot(normalize(geometryNormal), normalize(geometryViewDir)), 0.0, 1.0);
-        float wetSss = pow(1.0 - osoNdv, 2.2) * 0.34;
-        reflectedLight.indirectDiffuse += vec3(0.72, 0.04, 0.05) * wetSss;
+        float wetSss = pow(1.0 - osoNdv, 2.3) * 0.38;
+        reflectedLight.indirectDiffuse += vec3(0.82, 0.032, 0.042) * wetSss;
       `
     } else if (kind === 'bone') {
       colorSnippet = /* glsl */ `

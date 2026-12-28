@@ -244,6 +244,8 @@ export class View {
   weaponLight = new T.PointLight(0xff9a47, 0, 2.8)
   thirdWeapons: Record<WeaponId, T.Group>
   private thirdSaberBlade?: T.Object3D
+  private katanaBlood?: T.Object3D
+  private katanaBloodMat?: T.MeshPhysicalMaterial
   private saberTrail = new SaberTrail()
   private _saberWorldPos = new V()
   private _saberRight = new V()
@@ -315,6 +317,8 @@ export class View {
     this.weaponLight.position.set(0.15, -0.08, -0.78)
     this.scene.add(this.saberTrail.mesh)
     this.thirdSaberBlade = this.thirdWeapons.saber.getObjectByName('saberBlade') ?? undefined
+    this.katanaBlood = this.katana.getObjectByName('bladeBlood') ?? undefined
+    this.katanaBloodMat = this.katanaBlood?.userData.bloodMat as T.MeshPhysicalMaterial | undefined
 
     // Left support hand on firearms
     for (const gun of [this.rifle.p, this.heavy.p, this.shotgun.p, this.railgun.p, this.phaser.p]) {
@@ -723,6 +727,15 @@ export class View {
       0.23 - swing * 0.74,
       -0.54 + swing * 1.71 + this.guard * 1.61,
     )
+    if (this.katanaBlood && this.katanaBloodMat) {
+      const bb = g.bladeBlood
+      this.katanaBlood.visible = bb > 0.015
+      if (this.katanaBlood.visible) {
+        this.katanaBloodMat.opacity = Math.min(0.95, bb * 1.15)
+        this.katanaBloodMat.roughness = 0.05 + (1 - bb) * 0.45
+        this.katanaBloodMat.clearcoat = 0.35 + bb * 0.65
+      }
+    }
 
     // Solaris Plasma Lightsaber: physical ignition extension, Fresnel GLSL shimmer, 3-hit asymmetric combo,
     // driving Q rush lunge, R figure-8 flourish, reactive guard parry recoil, volumetric ribbon trail & world light!

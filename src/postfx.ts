@@ -375,72 +375,143 @@ vec2 hash21(float n) {
   return fract((p3.xx + p3.yz) * p3.zy);
 }
 
-// Procedural photorealistic refractive wet arterial blood splatter strictly framing peripheral visor edges!
-void evalLensBlood(vec2 uv, float intensity, float seed, float slide, out float mask, out vec2 refractOff, out float spec, out float rimDark) {
+// Photorealistic 3-tier refractive arterial visor splatter strictly framing peripheral helmet glass:
+// 1. Heavy gravity-sliding teardrop beads with glistening wet trails left behind on the visor
+// 2. Clustered directional high-velocity cast-off streaks radiating from impact zones
+// 3. Fine razor-crisp micro-spray droplets clinging via surface tension!
+void evalLensBlood(
+  vec2 uv,
+  float intensity,
+  float seed,
+  float slide,
+  out float mask,
+  out float depthOut,
+  out vec2 refractOff,
+  out float spec,
+  out float rimDark
+) {
   mask = 0.0;
+  depthOut = 0.0;
   refractOff = vec2(0.0);
   spec = 0.0;
   rimDark = 0.0;
   if (intensity <= 0.005) return;
 
   float aspect = uTexel.y / max(uTexel.x, 1e-5);
-  for (int i = 0; i < 20; i++) {
-    float fi = float(i) + seed * 23.0;
+  // 3 organic peripheral splash cluster anchor angles (never evenly spaced around a clock!)
+  vec2 clRnd0 = hash21(seed * 5.71 + 1.3);
+  vec2 clRnd1 = hash21(seed * 9.13 + 4.7);
+  float clusterAng[3];
+  clusterAng[0] = clRnd0.x * 6.2831853;
+  clusterAng[1] = clusterAng[0] + 1.65 + clRnd0.y * 1.15;
+  clusterAng[2] = clusterAng[1] + 1.55 + clRnd1.x * 1.25;
+
+  // Tier 1 (0..5): Heavy gravity-sliding teardrop beads + glistening vertical wet smear trails!
+  // Tier 2 (6..15): Directional high-velocity arterial cast-off whip streaks!
+  // Tier 3 (16..39): Crisp clustered micro-spray droplets clinging around impact zones!
+  for (int i = 0; i < 40; i++) {
+    float fi = float(i) + seed * 29.0;
     vec2 rnd = hash21(fi * 3.17 + 1.9);
     vec2 rnd2 = hash21(fi * 7.31 + 5.3);
     vec2 rnd3 = hash21(fi * 11.7 + 2.1);
 
-    // Strictly peripheral ring (0.43..0.68) so central sight picture & optics stay 100% razor-clear!
-    float ang = rnd.x * 6.2831853;
-    float rad = 0.43 + rnd.y * 0.25;
+    int cIdx = i - (i / 3) * 3;
+    float baseCluster = cIdx == 0 ? clusterAng[0] : (cIdx == 1 ? clusterAng[1] : clusterAng[2]);
+    bool isHeavy = (i < 6);
+    bool isStreak = (i >= 6 && i < 16);
+    float angSpread = isHeavy ? 0.55 : (isStreak ? 0.48 : 0.72);
+    float ang = baseCluster + (rnd.x - 0.5) * angSpread * 2.0 + (i > 32 ? rnd2.y * 6.2831853 : 0.0);
+    // Strictly peripheral ring (0.44..0.70) keeping central sight picture & weapon optics 100% razor-clear!
+    float rad = (isHeavy ? 0.45 : isStreak ? 0.44 : 0.41) + rnd.y * 0.25;
     vec2 radialDir = vec2(cos(ang), sin(ang));
-    vec2 center = vec2(0.5) + radialDir * vec2(rad, rad * 0.84);
+    vec2 anchor = vec2(0.5) + radialDir * vec2(rad, rad * 0.84);
 
-    bool isStreak = (i < 7);
-    float dropSize = isStreak
-      ? (0.011 + rnd2.x * 0.019) * (0.72 + intensity * 0.42)
-      : (0.0045 + rnd2.x * 0.012) * (0.7 + intensity * 0.45);
-    // Slow physical downward gravity trickle on glass
-    float dropSlide = slide * (0.014 + rnd2.y * 0.042) * (isStreak ? 1.35 : 0.7);
-    center.y -= dropSlide;
+    float dropSize = isHeavy
+      ? (0.012 + rnd2.x * 0.015) * (0.76 + intensity * 0.34)
+      : isStreak
+        ? (0.0065 + rnd2.x * 0.011) * (0.75 + intensity * 0.35)
+        : (0.0022 + rnd2.x * 0.0052) * (0.72 + intensity * 0.38);
 
+    // Heavy beads slide significantly under gravity; streaks creep slightly; tiny micro-beads cling via surface tension!
+    float slideSpeed = isHeavy ? (0.036 + rnd2.y * 0.055) : isStreak ? (0.01 + rnd2.y * 0.018) : (0.002 + rnd2.y * 0.005);
+    float dropSlide = slide * slideSpeed;
+    vec2 center = anchor - vec2(0.0, dropSlide);
+
+    // Fast AABB / bounding reject before trig
     vec2 d = uv - center;
     d.x *= aspect;
-    float stretch = isStreak ? (1.75 + rnd3.x * 1.35) : (1.05 + rnd3.x * 0.42);
-    float maxR = dropSize * stretch * (1.0 + dropSlide * 5.2) * 1.35;
+    float stretch = isStreak ? (1.65 + rnd3.x * 1.15) : isHeavy ? (1.06 + rnd3.x * 0.2) : (1.0 + rnd3.x * 0.28);
+    float maxR = dropSize * stretch * 1.55;
+
+    // 1a. Wet vertical gravity trail left above sliding heavy liquid beads!
+    if (isHeavy && dropSlide > 0.004) {
+      float relY = uv.y - center.y;
+      if (relY > 0.0 && relY < dropSlide + dropSize * 0.5) {
+        float trailT = clamp(relY / max(dropSlide, 1e-4), 0.0, 1.0);
+        // Subtle organic horizontal meander along visor glass
+        float trailX = (uv.x - center.x) * aspect - sin(relY * 85.0 + fi) * 0.0014;
+        float trailHalfW = dropSize * mix(0.42, 0.14, trailT);
+        float td = abs(trailX) / max(trailHalfW, 1e-4);
+        if (td < 1.1) {
+          float tm = smoothstep(1.05, 0.68, td) * (1.0 - trailT * 0.68) * smoothstep(0.0, 0.14, trailT);
+          float tDepth = tm * mix(0.44, 0.18, trailT);
+          mask = max(mask, tm * 0.74);
+          depthOut = max(depthOut, tDepth);
+          refractOff += vec2(sign(trailX) * 0.0022, 0.0) * tm;
+          float tGlint = pow(max(0.0, 1.0 - td * 0.9), 5.0) * tm * 0.26;
+          spec = max(spec, tGlint);
+        }
+      }
+    }
+
     if (dot(d, d) > maxR * maxR) continue;
 
-    // Directional radial impact streak + subtle downward drip tail
-    vec2 dir = normalize(vec2(radialDir.x * aspect, radialDir.y));
-    vec2 perp = vec2(-dir.y, dir.x);
-    float along = dot(d, dir);
-    float across = dot(d, perp);
-    // Taper tail behind impact bead for authentic ballistic velocity streak
-    float tailTaper = mix(1.0, 0.56, smoothstep(-dropSize * stretch, dropSize * stretch * 0.8, along));
-    vec2 sd = vec2(along / stretch, across / max(tailTaper, 0.35));
-    // Add slight subtle downward gravity tear below bead
-    if (d.y < 0.0) sd.y *= 1.0 / (1.0 + dropSlide * 5.2);
+    vec2 sd;
+    if (isStreak) {
+      // Directional ballistic cast-off splash: rounded glossy head + softly tapered trailing tail (never a pointed petal!)
+      vec2 dir = normalize(vec2(radialDir.x * aspect, radialDir.y));
+      vec2 perp = vec2(-dir.y, dir.x);
+      float along = dot(d, dir);
+      float across = dot(d, perp);
+      float tailTaper = mix(0.58, 1.05, smoothstep(-dropSize * stretch, dropSize * stretch * 0.6, along));
+      sd = vec2(along / stretch, across / max(tailTaper, 0.44));
+    } else if (isHeavy) {
+      // Smoothly rounded gravity-sagging fluid bead (plump lower meniscus belly, smoothly rounded crown — NO sharp point!)
+      float yNorm = clamp(d.y / max(dropSize * 1.25, 1e-4), -1.0, 1.0);
+      float belly = 1.0 - smoothstep(-0.3, 0.95, yNorm) * 0.22;
+      sd = vec2(d.x / belly, d.y / (1.08 + dropSlide * 0.85));
+    } else {
+      sd = vec2(d.x / stretch, d.y);
+    }
 
     float theta = atan(sd.y, sd.x);
-    float wobble = 1.0 + 0.09 * sin(theta * 2.0 + fi) + 0.07 * cos(theta * 5.0 - fi * 1.9) + 0.05 * sin(theta * 7.0 + fi * 2.3);
+    float wobble = isHeavy
+      ? 1.0 + 0.08 * sin(theta * 2.0 + fi) + 0.06 * cos(theta * 3.0 - fi * 1.7) + 0.04 * sin(theta * 5.0 + fi)
+      : 1.0 + 0.08 * sin(theta * 2.0 + fi) + 0.05 * cos(theta * 4.0 - fi * 1.9);
     float dist = length(sd) / max(dropSize * wobble, 1e-4);
 
-    if (dist < 1.08) {
-      // Crisp physical surface-tension liquid edge (not a mushy blurry blob!)
-      float m = smoothstep(1.03, 0.86, dist);
+    if (dist < 1.06) {
+      // Razor-crisp optical liquid contact angle edge (NOT a blurry dot!)
+      float m = smoothstep(1.03, 0.84, dist);
       float dome = sqrt(max(0.0, 1.0 - min(1.0, dist * dist)));
       vec2 normal2 = normalize(sd + vec2(1e-5)) * clamp(dist, 0.0, 1.0);
+      float localThick = (isHeavy ? 1.05 : isStreak ? 0.76 : 0.64) * (0.38 + 0.62 * dome);
       mask = max(mask, m);
-      refractOff += normal2 * dome * m * 0.0095;
-      // Dark optical meniscus rim where curved liquid border traps internal refraction
-      float meniscus = smoothstep(0.62, 0.94, dist) * m;
+      depthOut = max(depthOut, localThick * m);
+      refractOff += normal2 * dome * m * (isHeavy ? 0.013 : isStreak ? 0.0085 : 0.0048);
+      // Sharp dark refractive total-internal-reflection meniscus hairline at glass contact border
+      float meniscus = smoothstep(0.72, 0.96, dist) * m;
       rimDark = max(rimDark, meniscus);
-      // Tight razor-sharp sunlit specular crescent glint on wet blood meniscus!
-      float glint = pow(max(0.0, dot(normalize(vec3(normal2 * 0.85, dome + 0.42)), normalize(vec3(-0.55, 0.72, 0.42)))), 68.0);
-      spec = max(spec, glint * m * 0.72);
+      // Dual-lobe crisp wet specular crescent (blazing desert sun glint + subtle cool sky catchlight!)
+      vec3 surfN = normalize(vec3(normal2 * 0.92, dome + 0.36));
+      float sunGlint = pow(max(0.0, dot(surfN, normalize(vec3(-0.52, 0.74, 0.42)))), 84.0);
+      float skyGlint = pow(max(0.0, dot(surfN, normalize(vec3(0.38, 0.66, 0.64)))), 28.0) * 0.24;
+      spec = max(spec, (sunGlint * 0.95 + skyGlint) * m);
     }
   }
-  mask *= clamp(intensity * 1.25, 0.0, 0.92);
+  float iScale = clamp(intensity * 1.18, 0.0, 0.96);
+  mask *= iScale;
+  depthOut *= clamp(intensity * 1.1, 0.0, 1.0);
   refractOff *= clamp(intensity, 0.0, 1.0);
   spec *= clamp(intensity, 0.0, 1.0);
   rimDark *= clamp(intensity, 0.0, 1.0);
@@ -450,12 +521,13 @@ void main() {
   vec2 centered = vUv - 0.5;
   float dist2 = dot(centered, centered);
 
-  // Evaluate close-quarters camera visor blood droplets (refraction + crisp meniscus + wet specular absorption)
+  // Evaluate close-quarters camera visor blood droplets (refraction + crisp meniscus + exponential Beer-Lambert ruby absorption)
   float bloodMask;
+  float bloodDepth;
   vec2 bloodRefract;
   float bloodSpec;
   float bloodRimDark;
-  evalLensBlood(vUv, uLensBlood, uLensBloodSeed, uLensBloodSlide, bloodMask, bloodRefract, bloodSpec, bloodRimDark);
+  evalLensBlood(vUv, uLensBlood, uLensBloodSeed, uLensBloodSlide, bloodMask, bloodDepth, bloodRefract, bloodSpec, bloodRimDark);
 
   vec2 uvBase = clamp(vUv + bloodRefract, vec2(0.001), vec2(0.999));
 
@@ -468,6 +540,16 @@ void main() {
     hdr.b = texture2D(tDiffuse, clamp(uvBase - shift, vec2(0.0), vec2(1.0))).b;
   } else {
     hdr = texture2D(tDiffuse, uvBase).rgb;
+  }
+
+  // Subtle near-field out-of-focus optical blur inside thick visor blood beads (~4cm from eye!)
+  if (bloodDepth > 0.25) {
+    vec2 blurOff = uTexel * (1.8 + bloodDepth * 2.2);
+    vec3 blurS = (
+      texture2D(tDiffuse, clamp(uvBase + vec2(blurOff.x, blurOff.y), vec2(0.001), vec2(0.999))).rgb +
+      texture2D(tDiffuse, clamp(uvBase - vec2(blurOff.x, blurOff.y), vec2(0.001), vec2(0.999))).rgb
+    ) * 0.5;
+    hdr = mix(hdr, blurS, clamp(bloodDepth * 0.55, 0.0, 0.52));
   }
 
   // AMD FidelityFX-style Contrast Adaptive Sharpening (CAS) in HDR linear space before tonemapping
@@ -490,14 +572,19 @@ void main() {
   hdr += bloom * uBloomStrength;
   hdr *= uExposure;
 
-  // Apply realistic refractive crimson visor blood tint, dark meniscus border & sunlit wet specular crescent in linear HDR!
+  // True exponential Beer-Lambert hemoglobin optical absorption + backlit ruby translucency in linear HDR!
   if (bloodMask > 0.005) {
-    // Beer-Lambert hemoglobin absorption: deep venous oxblood center + dark refractive surface-tension edge
-    vec3 bloodTransmit = mix(vec3(0.36, 0.014, 0.018), vec3(0.032, 0.002, 0.003), clamp(bloodMask * 0.85 + bloodRimDark * 0.45, 0.0, 1.0));
-    vec3 refractedBlood = hdr * bloodTransmit + vec3(0.16, 0.006, 0.009) * (1.0 - bloodMask * 0.55);
-    refractedBlood *= 1.0 - bloodRimDark * 0.48;
-    hdr = mix(hdr, refractedBlood, bloodMask * 0.92);
-    hdr += vec3(1.65, 1.38, 1.25) * bloodSpec * 0.92;
+    float opticalDepth = clamp(bloodDepth * 1.55 + bloodRimDark * 0.65, 0.0, 2.35);
+    // Exponential Beer-Lambert absorption preserves crystal-rich arterial crimson even over bright tan canyon walls!
+    vec3 bloodTransmit = exp(-opticalDepth * vec3(1.55, 11.2, 13.0));
+    float bgLuma = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
+    // Translucent ruby internal scattering glowing softly through sunlit droplets
+    vec3 rubyScatter = vec3(0.26, 0.006, 0.009) * (0.28 + clamp(bgLuma * 0.58, 0.0, 0.92)) * (1.0 - bloodDepth * 0.42);
+    vec3 refractedBlood = hdr * bloodTransmit + rubyScatter;
+    // Dark optical meniscus contact ring where curved liquid border traps internal reflection
+    refractedBlood *= 1.0 - bloodRimDark * 0.56;
+    hdr = mix(hdr, refractedBlood, clamp(bloodMask * 0.95, 0.0, 1.0));
+    hdr += vec3(1.85, 1.52, 1.36) * bloodSpec;
   }
 
   // Blast dust grit film on lens during nearby explosions / airstrikes

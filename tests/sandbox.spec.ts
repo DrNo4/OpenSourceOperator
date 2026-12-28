@@ -7333,7 +7333,7 @@ test('hardening pass 4 invariants: limiter ceiling, single range slab & ragdoll 
     const { getWorldDecalAtlas }: typeof import('../src/impacts') = await import(impactsUrl)
     const { desert }: typeof import('../src/desert') = await import(desertUrl)
     const { isSoftwareRenderMode, setSoftwareRenderMode }: typeof import('../src/shaders') = await import(
-      shadersUrl,
+      shadersUrl
     )
     const { PostFX }: typeof import('../src/postfx') = await import(postfxUrl)
 
@@ -7505,8 +7505,7 @@ test('hardening pass 4 invariants: limiter ceiling, single range slab & ragdoll 
       testRenderer.capabilities.maxSamples >= 2 ? postAny.sceneTarget.samples === 2 : true
 
     // Mock WEBGL_multisampled_render_to_texture -> worldTarget must have samples=0 while sceneTarget keeps MSAA
-    extObj.has = (name: string) =>
-      name === 'WEBGL_multisampled_render_to_texture' ? true : origExtHas(name)
+    extObj.has = (name: string) => (name === 'WEBGL_multisampled_render_to_texture' ? true : origExtHas(name))
     post.refreshCapabilities()
     postAny.isSoftware = false
     postAny.useDepthFx = true
@@ -7711,9 +7710,7 @@ test('hardening pass 5 invariants: WebGL2 half-float/PMREM/shadow/SW guards, ins
 
     // Non-float-renderable GPU -> bakeSky skips PMREMGenerator cleanly (scene.environment === null)
     extObj.has = (name: string) =>
-      name === 'EXT_color_buffer_float' || name === 'EXT_color_buffer_half_float'
-        ? false
-        : origExtHas(name)
+      name === 'EXT_color_buffer_float' || name === 'EXT_color_buffer_half_float' ? false : origExtHas(name)
     const dScene = new T.Scene()
     const extraScene = new T.Scene()
     const dApi = desert(dScene, { highQualityShadows: true, maxShadowSize: 1024 })
@@ -7722,7 +7719,8 @@ test('hardening pass 5 invariants: WebGL2 half-float/PMREM/shadow/SW guards, ins
     const sunLight = dScene.children.find(
       (c) => (c as { isDirectionalLight?: boolean }).isDirectionalLight && c.castShadow,
     ) as InstanceType<typeof T.DirectionalLight> | undefined
-    const shadowClamped = !!sunLight && sunLight.shadow.mapSize.x === 1024 && sunLight.shadow.mapSize.y === 1024
+    const shadowClamped =
+      !!sunLight && sunLight.shadow.mapSize.x === 1024 && sunLight.shadow.mapSize.y === 1024
     extObj.has = origExtHas
 
     // H5: Shader dead-work guards present
@@ -7756,9 +7754,9 @@ test('hardening pass 5 invariants: WebGL2 half-float/PMREM/shadow/SW guards, ins
     const litMesh = box(bakeGrp, lit(0x38e4ff, 2.0), 0, 2, 0, 0.2, 0.2, 0.2)
     const litNoShadowBeforeBake = !litMesh.castShadow && !litMesh.receiveShadow
     bake(bakeGrp)
-    const bakedMeshes = bakeGrp.children.filter(
-      (c) => (c as { isMesh?: boolean }).isMesh,
-    ) as InstanceType<typeof T.Mesh>[]
+    const bakedMeshes = bakeGrp.children.filter((c) => (c as { isMesh?: boolean }).isMesh) as InstanceType<
+      typeof T.Mesh
+    >[]
     const indexedMixedBake = bakedMeshes.some(
       (m) =>
         m.castShadow &&
@@ -7834,7 +7832,8 @@ test('hardening pass 5 invariants: WebGL2 half-float/PMREM/shadow/SW guards, ins
       const to = pPos.clone().addScaledVector(nrm, -1.5)
       // Clear glass lets visual LOS pass through!
       const throughIntact = g.hasVisualLos(from, to)
-      glassLosAccurate = throughIntact && g.destructibles.isSeeThroughGlassHandle(firstSeeThrough.collider.handle)
+      glassLosAccurate =
+        throughIntact && g.destructibles.isSeeThroughGlassHandle(firstSeeThrough.collider.handle)
     }
     g.setMode('sandbox')
 
@@ -7898,8 +7897,7 @@ test('hardening pass 5 invariants: WebGL2 half-float/PMREM/shadow/SW guards, ins
       goreAny.dropMesh.instanceMatrix.updateRanges.length > 0
 
     const woundSet = getWoundTextureSet('bullet_small')
-    const woundAlbedo512 =
-      WOUND_PX === 512 && (woundSet.map.image as HTMLCanvasElement).width === 512
+    const woundAlbedo512 = WOUND_PX === 512 && (woundSet.map.image as HTMLCanvasElement).width === 512
     const woundNormalRough256 =
       (woundSet.normalMap.image as { width: number }).width === 256 &&
       (woundSet.roughnessMap.image as { width: number }).width === 256
@@ -8050,5 +8048,172 @@ test('hardening pass 5 invariants: WebGL2 half-float/PMREM/shadow/SW guards, ins
     hiResCappedConvolverNative: true,
     lowSrSafe: true,
     dspOptimizedValid: true,
+  })
+})
+
+test('blood effects overhaul: creeping fluid pools, animated wall drips, micro-spatters, no spark-box clots, blade coating, and 3-tier visor blood', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const harnessUrl = '/tests/harness.ts'
+    const postfxUrl = '/src/postfx.ts'
+    const T: typeof import('three') = await import(threeUrl)
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { PostFX }: typeof import('../src/postfx') = await import(postfxUrl)
+
+    const g = await createSandbox()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    const baseChildren = g.scene.children.length
+
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+    }
+    const aim = (target: InstanceType<typeof V>) => {
+      g.look()
+      const d = target.clone().sub(g.eye)
+      g.yaw = Math.atan2(-d.x, -d.z)
+      g.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z))
+      g.look()
+    }
+
+    const goreAny = g.gore as unknown as {
+      sparkDropCount: number
+      microSpatterCount: number
+      microSpatterMesh: { instanceMatrix: { usage: number } }
+      pools: {
+        isWall?: boolean
+        mesh: { scale: { x: number } }
+        mat: InstanceType<typeof T.MeshPhysicalMaterial>
+        uniforms?: { uFlow: { value: number }; uDrip: { value: number }; uCoag: { value: number } }
+      }[]
+    }
+
+    // 1. Non-lethal ballistic hit must NEVER emit clot boxes into sparkDropMesh
+    g.rebuildSquad('recon')
+    g.reset()
+    g.toggleHostile(false)
+    g.settings.respawn = false
+    g.selectWeapon('vx07')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 6.2), true)
+    g.player.setTranslation(new V(0, 1.0, 9.6), true)
+    run(8)
+    aim(new V(-0.34, 1.24, 6.2))
+    g.key('Fire')
+    run(1)
+    g.release()
+    const noClotBoxesOnBallistic = goreAny.sparkDropCount === 0
+
+    // 2. Floor blood pool creeps via shader uFlow without zooming mesh scale, and uses multiple organic variants
+    g.gore.addPool(new V(-1.2, 0.02, 5.4), 1.35)
+    g.gore.addPool(new V(1.2, 0.02, 5.4), 1.35)
+    const p0 = goreAny.pools[goreAny.pools.length - 2]
+    const p1 = goreAny.pools[goreAny.pools.length - 1]
+    const distinctPoolVariants = p0.mat.map !== p1.mat.map && p0.mat.normalMap !== p1.mat.normalMap
+    const startFlow = p0.uniforms?.uFlow.value ?? 1
+    const startScaleX = p0.mesh.scale.x
+    run(90)
+    const endFlow = p0.uniforms?.uFlow.value ?? 0
+    const endScaleX = p0.mesh.scale.x
+    const poolCreepsWithoutScaling =
+      startFlow < 0.35 && endFlow > startFlow + 0.3 && Math.abs(endScaleX - startScaleX) < 1e-4
+
+    // 3. Wall exit splatter animates gravity rivulets downward via uDrip
+    g.gore.addPool(new V(-21.2, 1.2, 3.0), 1.2, new V(1, 0, 0))
+    const wp = goreAny.pools[goreAny.pools.length - 1]
+    const startDrip = wp.uniforms?.uDrip.value ?? 1
+    run(120)
+    const endDrip = wp.uniforms?.uDrip.value ?? 0
+    const wallDripsAnimate = !!wp.isWall && startDrip < 0.15 && endDrip > startDrip + 0.35
+
+    // 4. Falling blood droplets & exit splatters paint instanced forensic micro-spatters (DynamicDrawUsage)
+    g.gore.spray(new V(0, 0.65, 5.0), new V(0, -0.3, -1), 1.6, true)
+    run(45)
+    const microSpattersPainted =
+      goreAny.microSpatterCount > 0 && goreAny.microSpatterMesh.instanceMatrix.usage === T.DynamicDrawUsage
+
+    // 5. Katana flesh cleave coats bladeBlood and decays cleanly
+    g.setArchetype('reaper', true)
+    g.selectWeapon('katana')
+    g.bots[0].body.setTranslation(new V(0, 0.99, 7.7), true)
+    g.player.setTranslation(new V(0, 1.0, 9.2), true)
+    run(8)
+    aim(new V(0, 1.32, 7.7))
+    g.key('Fire')
+    run(2)
+    g.release()
+    run(2)
+    const katanaBloodCoated = g.bladeBlood > 0.35
+    const peakBladeBlood = g.bladeBlood
+    run(60)
+    const katanaBloodDecayed = g.bladeBlood < peakBladeBlood
+
+    // 6. Clean reset clears bladeBlood, microSpatters, pools, and preserves exact baseline scene.children
+    g.reset()
+    const pooledBolts = (g.fx as unknown as { bolts: unknown[] }).bolts.length
+    const resetClean =
+      g.bladeBlood === 0 &&
+      goreAny.microSpatterCount === 0 &&
+      goreAny.pools.length === 0 &&
+      g.scene.children.length === baseChildren + pooledBolts
+
+    // 7. Upgraded 3-tier refractive PostFX visor blood renders cleanly with zero WebGL errors
+    const canvas = document.createElement('canvas')
+    canvas.width = 320
+    canvas.height = 180
+    const renderer = new T.WebGLRenderer({ canvas, antialias: false })
+    renderer.setSize(320, 180, false)
+    const post = new PostFX(renderer)
+    post.resize(320, 180, 1)
+    const testScene = new T.Scene()
+    const testCam = new T.PerspectiveCamera(68, 320 / 180, 0.1, 100)
+    post.render(testScene, testCam, null, null, {
+      time: 2.0,
+      bulletTime: 0.25,
+      damage: 0,
+      lowHealth: 0,
+      suppression: 0,
+      shake: 0,
+      flash: 0,
+      lensBlood: 0.9,
+      lensBloodSeed: 0.42,
+      lensBloodSlide: 0.45,
+      lensDust: 0,
+      outdoor: 1,
+    })
+    const visorGlClean = renderer.getContext().getError() === 0
+    post.dispose()
+    renderer.dispose()
+
+    return {
+      noClotBoxesOnBallistic,
+      distinctPoolVariants,
+      poolCreepsWithoutScaling,
+      wallDripsAnimate,
+      microSpattersPainted,
+      katanaBloodCoated,
+      katanaBloodDecayed,
+      resetClean,
+      visorGlClean,
+    }
+  })
+
+  expect(results).toEqual({
+    noClotBoxesOnBallistic: true,
+    distinctPoolVariants: true,
+    poolCreepsWithoutScaling: true,
+    wallDripsAnimate: true,
+    microSpattersPainted: true,
+    katanaBloodCoated: true,
+    katanaBloodDecayed: true,
+    resetClean: true,
+    visorGlClean: true,
   })
 })
