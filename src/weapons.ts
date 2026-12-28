@@ -627,26 +627,22 @@ export function firearmModeCount(gun: FirearmSpec): number {
   return 1 + (gun.altModes?.length ?? 0)
 }
 
-export function firearmModeLabels(gun: FirearmSpec): string[] {
-  return [gun.standardLabel, ...(gun.altModes?.map((m) => m.shortLabel) ?? [])]
-}
-
-export function resolveFirearmSpec(gun: FirearmSpec, modeIndex = 0): ResolvedFirearmSpec {
+function buildResolvedFirearmSpec(gun: FirearmSpec, modeIndex: number): ResolvedFirearmSpec {
   const count = firearmModeCount(gun)
   const idx = ((modeIndex % count) + count) % count
   if (idx === 0 || !gun.altModes?.length) {
-    return {
+    return Object.freeze({
       ...gun,
-      modeId: 'standard',
+      modeId: 'standard' as const,
       modeIndex: 0,
       modeCount: count,
       modeShortLabel: gun.standardLabel,
       modeName: gun.caliber,
       flashScale: 1,
-    }
+    })
   }
   const alt = gun.altModes[idx - 1]
-  return {
+  return Object.freeze({
     ...gun,
     caliber: alt.caliber,
     tagline: alt.tagline,
@@ -695,7 +691,30 @@ export function resolveFirearmSpec(gun: FirearmSpec, modeIndex = 0): ResolvedFir
     modeShortLabel: alt.shortLabel,
     modeName: alt.name,
     flashScale: alt.flashScale ?? 1,
-  }
+  })
+}
+
+// Precomputed O(1) zero-allocation lookup tables for every firearm × ammo mode
+const resolvedModesByKit: (readonly ResolvedFirearmSpec[] | undefined)[] = new Array(TOTAL_KITS)
+const modeLabelsByKit: (readonly string[] | undefined)[] = new Array(TOTAL_KITS)
+for (const gun of firearms) {
+  const count = firearmModeCount(gun)
+  resolvedModesByKit[gun.kit] = Array.from({ length: count }, (_, idx) => buildResolvedFirearmSpec(gun, idx))
+  modeLabelsByKit[gun.kit] = Object.freeze([
+    gun.standardLabel,
+    ...(gun.altModes?.map((m) => m.shortLabel) ?? []),
+  ])
+}
+
+export function firearmModeLabels(gun: FirearmSpec): readonly string[] {
+  return modeLabelsByKit[gun.kit] ?? [gun.standardLabel]
+}
+
+export function resolveFirearmSpec(gun: FirearmSpec, modeIndex = 0): ResolvedFirearmSpec {
+  const list = resolvedModesByKit[gun.kit]
+  if (!list) return buildResolvedFirearmSpec(gun, modeIndex)
+  const count = list.length
+  return list[((modeIndex % count) + count) % count]
 }
 
 export type WeaponMeta = {

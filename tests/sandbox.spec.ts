@@ -9069,11 +9069,21 @@ test('alternate futuristic ammo modes: B toggle, VX-07 Bolter M-RPG, K-50 Cryo-S
 
     const baseChildren = g.scene.children.length
     const baseColliders = g.world.colliders.len()
+    const countWorldPointLights = () => {
+      let n = 0
+      g.scene.traverse((o) => {
+        if ((o as { isPointLight?: boolean }).isPointLight) n++
+      })
+      return n
+    }
+    const basePointLights = countWorldPointLights()
 
     // 1. Ammo mode switching with [B] + independent mag counts per mode + unsupported weapon safety
     g.selectWeapon('vx07')
     const vxStdMag0 = g.ammo
     const vxStdMode = g.ammoModeId === 'standard'
+    const zeroAllocSpecCache =
+      g.currentFirearm() === g.currentFirearm() && g.bots[0].model.swappableMeshes.length > 0
     g.key('KeyB')
     g.release()
     run(24)
@@ -9252,6 +9262,7 @@ test('alternate futuristic ammo modes: B toggle, VX-07 Bolter M-RPG, K-50 Cryo-S
     run(1)
     g.release()
     const singularitySpawned = g.singularities.length === 1
+    const constantPointLights = basePointLights <= 3 && countWorldPointLights() === basePointLights
     run(48) // Mid-vortex (~0.8s): crate & bots pulled violently inward!
     const crateMidDist = Math.hypot(crate.body.translation().x - 0, crate.body.translation().z - 2.3)
     const singularityPulledProp = crateMidDist < crateStartDist - 0.5
@@ -9293,11 +9304,14 @@ test('alternate futuristic ammo modes: B toggle, VX-07 Bolter M-RPG, K-50 Cryo-S
       g.bolters.length === 0 &&
       g.singularities.length === 0 &&
       g.corpses.length === 0 &&
+      g.bots.every((b) => b.model.cryoState === 0) &&
+      countWorldPointLights() === basePointLights &&
       g.scene.children.length === baseChildren + pooledBolts &&
       g.world.colliders.len() === baseColliders
 
     return {
       vxStdMode,
+      zeroAllocSpecCache,
       vxBolterMode,
       bolterAirborne,
       vxBackToStdMagPreserved,
@@ -9318,6 +9332,7 @@ test('alternate futuristic ammo modes: B toggle, VX-07 Bolter M-RPG, K-50 Cryo-S
       heavyShatteredDetachedStatue,
       singularityModeActive,
       singularitySpawned,
+      constantPointLights,
       singularityPulledProp,
       singularityCollapsedClean,
       singularityCrushedSquad,
@@ -9328,6 +9343,7 @@ test('alternate futuristic ammo modes: B toggle, VX-07 Bolter M-RPG, K-50 Cryo-S
 
   expect(results).toEqual({
     vxStdMode: true,
+    zeroAllocSpecCache: true,
     vxBolterMode: true,
     bolterAirborne: true,
     vxBackToStdMagPreserved: true,
@@ -9348,6 +9364,7 @@ test('alternate futuristic ammo modes: B toggle, VX-07 Bolter M-RPG, K-50 Cryo-S
     heavyShatteredDetachedStatue: true,
     singularityModeActive: true,
     singularitySpawned: true,
+    constantPointLights: true,
     singularityPulledProp: true,
     singularityCollapsedClean: true,
     singularityCrushedSquad: true,

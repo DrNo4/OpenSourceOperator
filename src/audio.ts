@@ -1703,19 +1703,19 @@ export class AudioFX {
     const mode = opts?.mode ?? 'standard'
 
     if (mode === 'bolter') {
-      const buf = this.pickVar('gun:bolter', 4, (v) => synthBolterShot(sr, v))
+      const buf = this.pickVar('gun:bolter', 3, (v) => synthBolterShot(sr, v))
       this.playBuffer(buf, { gain: 1.04, rate: jit, reverb: 0.78, bus: 'weapon' })
       this.triggerBlastDuck(0.54)
       return
     }
     if (mode === 'cryo') {
-      const buf = this.pickVar('gun:cryo', 4, (v) => synthCryoShot(sr, v))
+      const buf = this.pickVar('gun:cryo', 3, (v) => synthCryoShot(sr, v))
       this.playBuffer(buf, { gain: 0.96, rate: jit, reverb: 0.72, bus: 'weapon' })
       this.triggerBlastDuck(0.36)
       return
     }
     if (mode === 'singularity') {
-      const buf = this.pickVar('gun:singularity', 3, (v) => synthSingularityShot(sr, v))
+      const buf = this.pickVar('gun:singularity', 2, (v) => synthSingularityShot(sr, v))
       this.playBuffer(buf, { gain: 1.06, rate: jit, reverb: 0.92, bus: 'weapon' })
       this.triggerBlastDuck(0.76)
       return
@@ -3112,13 +3112,35 @@ export class AudioFX {
       bus: 'ui',
       bulletTimePitch: false,
     })
+    // Stagger prewarm of variant 0 DSP buffers during the 0.32s mode-switch animation so first shot/blast never hitches!
+    if (!this.offline && typeof window !== 'undefined' && mode !== 'standard') {
+      const bank = this.bank
+      window.setTimeout(() => {
+        if (!this.bank || this.bank !== bank) return
+        if (mode === 'bolter') bank.getSlot('gun:bolter', 3, 0, (v) => synthBolterShot(sr, v))
+        else if (mode === 'cryo') bank.getSlot('gun:cryo', 3, 0, (v) => synthCryoShot(sr, v))
+        else if (mode === 'singularity')
+          bank.getSlot('gun:singularity', 2, 0, (v) => synthSingularityShot(sr, v))
+      }, 35)
+      window.setTimeout(() => {
+        if (!this.bank || this.bank !== bank) return
+        if (mode === 'bolter') bank.getSlot('bolter:exp', 3, 0, (v) => synthBolterExplode(sr, v))
+        else if (mode === 'cryo') {
+          bank.getSlot('cryo:freeze', 2, 0, (v) => synthCryoFreeze(sr, v))
+          bank.getSlot('cryo:shatter', 2, 0, (v) => synthCryoShatter(sr, true, v))
+        } else if (mode === 'singularity') {
+          bank.get('sing:pulse', () => synthSingularityPulse(sr))
+          bank.getSlot('sing:collapse', 2, 0, (v) => synthSingularityCollapse(sr, v))
+        }
+      }, 125)
+    }
   }
 
   bolterExplode(pos: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
-    const buf = this.pickVar('bolter:exp', 4, (v) => synthBolterExplode(sr, v))
+    const buf = this.pickVar('bolter:exp', 3, (v) => synthBolterExplode(sr, v))
     this.playBuffer(buf, {
       gain: Math.min(1.06, 0.98 * sp.atten),
       rate: 0.96 + Math.random() * 0.08,
@@ -3136,7 +3158,7 @@ export class AudioFX {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
-    const buf = this.pickVar('cryo:freeze', 3, (v) => synthCryoFreeze(sr, v))
+    const buf = this.pickVar('cryo:freeze', 2, (v) => synthCryoFreeze(sr, v))
     this.playBuffer(buf, {
       gain: Math.min(0.95, 0.84 * sp.atten),
       rate: 0.97 + Math.random() * 0.06,
@@ -3153,7 +3175,7 @@ export class AudioFX {
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const key = fullShatter ? 'cryo:shatter' : 'cryo:chip'
-    const buf = this.pickVar(key, 3, (v) => synthCryoShatter(sr, fullShatter, v))
+    const buf = this.pickVar(key, 2, (v) => synthCryoShatter(sr, fullShatter, v))
     this.playBuffer(buf, {
       gain: Math.min(1.0, (fullShatter ? 0.92 : 0.64) * sp.atten),
       rate: 0.96 + Math.random() * 0.08,
@@ -3185,7 +3207,7 @@ export class AudioFX {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
-    const buf = this.pickVar('sing:collapse', 3, (v) => synthSingularityCollapse(sr, v))
+    const buf = this.pickVar('sing:collapse', 2, (v) => synthSingularityCollapse(sr, v))
     this.playBuffer(buf, {
       gain: Math.min(1.12, 1.06 * sp.atten),
       rate: 0.96 + Math.random() * 0.08,

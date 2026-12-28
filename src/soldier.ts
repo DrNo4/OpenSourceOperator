@@ -193,6 +193,8 @@ export type SoldierRig = HumanoidRig & {
   rocketMuzzle?: T.Object3D
   cryoCrust?: T.Group
   cryoPlinth?: T.Group
+  swappableMeshes: T.Mesh[]
+  cryoState: 0 | 1 | 2
 }
 
 const skinTones = [0xdba480, 0xc38963, 0x8a583b, 0xe4b694, 0xa66e4c]
@@ -245,6 +247,22 @@ function bakeShared(root: T.Group) {
   return root
 }
 
+function collectSwappableMeshes(grp: T.Object3D): T.Mesh[] {
+  const out: T.Mesh[] = []
+  grp.traverse((o) => {
+    if (
+      o instanceof T.Mesh &&
+      !o.userData.isVitalOverlay &&
+      !o.userData.isCryoCrust &&
+      !o.userData.isWoundSubmesh
+    ) {
+      if (o.userData.defaultMat === undefined) o.userData.defaultMat = o.material
+      out.push(o)
+    }
+  })
+  return out
+}
+
 function bindDefaultMats(grp: T.Object3D) {
   grp.traverse((o) => {
     if (
@@ -259,10 +277,9 @@ function bindDefaultMats(grp: T.Object3D) {
 }
 
 let _cryoMats: {
-  ice: T.MeshPhysicalMaterial
-  cracked: T.MeshPhysicalMaterial
-  crystal: T.MeshPhysicalMaterial
-  plinth: T.MeshPhysicalMaterial
+  ice: T.MeshStandardMaterial
+  cracked: T.MeshStandardMaterial
+  crystal: T.MeshStandardMaterial
 } | null = null
 
 let _cryoCrustTemplate: T.Group | null = null
@@ -331,55 +348,33 @@ function getCryoMaterials() {
     }
   })
 
+  // Glossy opaque MeshStandardMaterial avoids expensive clearcoat & transparent overdraw while matching standard PBR shader variants!
   _cryoMats = {
-    ice: new T.MeshPhysicalMaterial({
+    ice: new T.MeshStandardMaterial({
       map: iceTex,
       color: 0xc2f6ff,
-      roughness: 0.15,
-      metalness: 0.06,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.08,
-      reflectivity: 0.96,
+      roughness: 0.14,
+      metalness: 0.16,
       emissive: new T.Color(0x1f8fb8),
-      emissiveIntensity: 0.36,
-      envMapIntensity: 2.0,
-    }),
-    cracked: new T.MeshPhysicalMaterial({
-      map: crackedTex,
-      color: 0xe2fbff,
-      roughness: 0.24,
-      metalness: 0.05,
-      clearcoat: 0.92,
-      clearcoatRoughness: 0.18,
-      reflectivity: 0.92,
-      emissive: new T.Color(0x4ad0f8),
-      emissiveIntensity: 0.52,
+      emissiveIntensity: 0.4,
       envMapIntensity: 2.1,
     }),
-    crystal: new T.MeshPhysicalMaterial({
-      color: 0xd4faff,
-      roughness: 0.08,
-      metalness: 0.08,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      transparent: true,
-      opacity: 0.84,
-      reflectivity: 1.0,
-      emissive: new T.Color(0x32b8e8),
-      emissiveIntensity: 0.45,
-      envMapIntensity: 2.35,
+    cracked: new T.MeshStandardMaterial({
+      map: crackedTex,
+      color: 0xe2fbff,
+      roughness: 0.22,
+      metalness: 0.12,
+      emissive: new T.Color(0x4ad0f8),
+      emissiveIntensity: 0.56,
+      envMapIntensity: 2.1,
     }),
-    plinth: new T.MeshPhysicalMaterial({
-      map: iceTex,
-      color: 0xb0f0ff,
-      roughness: 0.16,
-      metalness: 0.05,
-      clearcoat: 1.0,
-      transparent: true,
-      opacity: 0.88,
-      emissive: new T.Color(0x1c7fa8),
-      emissiveIntensity: 0.32,
-      envMapIntensity: 1.9,
+    crystal: new T.MeshStandardMaterial({
+      color: 0xd4faff,
+      roughness: 0.09,
+      metalness: 0.22,
+      emissive: new T.Color(0x32b8e8),
+      emissiveIntensity: 0.48,
+      envMapIntensity: 2.35,
     }),
   }
   return _cryoMats
@@ -417,7 +412,7 @@ function getCryoPlinthTemplate(): T.Group {
   const mats = getCryoMaterials()
   const g = new T.Group()
   // Frosted crystalline ice anchor rim freezing boots straight into the terrain!
-  cylinder(g, mats.plinth, 0, 0.04, 0, 0.36, 0.085, 8, 0.48)
+  cylinder(g, mats.ice, 0, 0.04, 0, 0.36, 0.085, 8, 0.48)
   const rimSpikes: readonly [number, number, number, number, number, number][] = [
     [-0.28, 0.16, 0.18, 0.055, 0.28, 0.36],
     [0.3, 0.14, 0.14, 0.05, 0.24, -0.4],
@@ -437,20 +432,21 @@ function getCryoPlinthTemplate(): T.Group {
   return g
 }
 
+/** Pre-bake shared Cryo-Stasis textures & crystal geometries at startup to avoid first-hit frame stalls. */
+export function prewarmCryoAssets() {
+  getCryoMaterials()
+  getCryoCrustTemplate()
+  getCryoPlinthTemplate()
+}
+
 /** Freeze an entire soldier rig solid in crystalline glacial ice (preserving exact pose & weapon in hand). */
 export function applyCryoFreezeRig(rig: SoldierRig) {
   const mats = getCryoMaterials()
-  bindDefaultMats(rig.root)
-  rig.root.traverse((o) => {
-    if (
-      o instanceof T.Mesh &&
-      !o.userData.isVitalOverlay &&
-      !o.userData.isCryoCrust &&
-      !o.userData.isWoundSubmesh
-    ) {
-      o.material = mats.ice
-    }
-  })
+  const meshes = rig.swappableMeshes
+  for (let i = 0; i < meshes.length; i++) {
+    meshes[i].material = mats.ice
+  }
+  rig.cryoState = 1
   if (!rig.cryoCrust) {
     rig.cryoCrust = getCryoCrustTemplate().clone(true)
     rig.cryoCrust.traverse((o) => {
@@ -471,32 +467,24 @@ export function applyCryoFreezeRig(rig: SoldierRig) {
 
 /** Swap frozen soldier's ice material to stress-fractured cracked ice when chipped by light gunfire. */
 export function setCryoCrackedRig(rig: SoldierRig) {
+  if (rig.cryoState === 2) return
   const mats = getCryoMaterials()
-  rig.root.traverse((o) => {
-    if (
-      o instanceof T.Mesh &&
-      !o.userData.isVitalOverlay &&
-      !o.userData.isCryoCrust &&
-      !o.userData.isWoundSubmesh
-    ) {
-      o.material = mats.cracked
-    }
-  })
+  const meshes = rig.swappableMeshes
+  for (let i = 0; i < meshes.length; i++) {
+    meshes[i].material = mats.cracked
+  }
+  rig.cryoState = 2
 }
 
-/** Restore every soldier mesh back to its original PBR material and hide ice crust meshes. */
+/** Restore every soldier mesh back to its original PBR material and hide ice crust meshes (O(1) fast-path when unfrozen). */
 export function clearCryoFreezeRig(rig: SoldierRig) {
-  rig.root.traverse((o) => {
-    if (
-      o instanceof T.Mesh &&
-      !o.userData.isVitalOverlay &&
-      !o.userData.isCryoCrust &&
-      !o.userData.isWoundSubmesh &&
-      o.userData.defaultMat
-    ) {
-      o.material = o.userData.defaultMat
-    }
-  })
+  if (rig.cryoState === 0) return
+  const meshes = rig.swappableMeshes
+  for (let i = 0; i < meshes.length; i++) {
+    const m = meshes[i]
+    if (m.userData.defaultMat) m.material = m.userData.defaultMat
+  }
+  rig.cryoState = 0
   if (rig.cryoCrust) rig.cryoCrust.visible = false
   if (rig.cryoPlinth) rig.cryoPlinth.visible = false
 }
@@ -2208,7 +2196,7 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
   const leftBlaster = tpl.leftBlaster.clone(true)
   forearm1.add(leftBlaster)
 
-  bindDefaultMats(root)
+  const swappableMeshes = collectSwappableMeshes(root)
 
   return {
     role,
@@ -2232,6 +2220,8 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
     muzzle,
     muzzleFlash,
     rocketMuzzle,
+    swappableMeshes,
+    cryoState: 0,
     legs: [leg0, leg1],
     shins: [shin0, shin1],
     arms: [arm0, arm1],

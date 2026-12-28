@@ -451,8 +451,10 @@ export class View {
 
     this.aim = damp(this.aim, +g.aiming, 22, dt)
     this.guard = damp(this.guard, +g.guarding, 22, dt)
-    const sway = g.velocity.clone().applyAxisAngle(new V(0, 1, 0), -g.yaw)
-    this.roll = damp(this.roll, sway.x * 0.0055, 11, dt)
+    const cosY = Math.cos(g.yaw)
+    const sinY = Math.sin(g.yaw)
+    const lateralVel = g.velocity.x * cosY - g.velocity.z * sinY
+    this.roll = damp(this.roll, lateralVel * 0.0055, 11, dt)
 
     // Smooth tactical sprint posture (blends out immediately when firing, ADSing, reloading, or holding a prop)
     const wantSprintPose =
@@ -917,11 +919,11 @@ export class View {
     )
 
     // Drive single permanent FP viewmodel PointLight across firearms, Solaris Lightsaber & Arc Conduit (NUM_POINT_LIGHTS === 1)
-    if (firearm) {
+    if (firearm && curGun) {
       this.weaponLight.position.set(0.15, -0.08, -0.78)
       this.weaponLight.distance = 2.8
       this.weaponLight.intensity = firingFlash
-        ? wId === 'm90'
+        ? wId === 'm90' || curGun.modeId === 'bolter'
           ? 2.4
           : wId === 'p42'
             ? 0.95
@@ -930,15 +932,17 @@ export class View {
               : 1.95
         : 0
       this.weaponLight.color.setHex(
-        wId === 'm90'
-          ? 0x4ef6ff
-          : wId === 'x4'
-            ? 0xff8420
-            : wId === 'p42'
-              ? 0xb8ffe8
-              : g.archetype.electricGore
-                ? 0x6ef6ff
-                : 0xffa648,
+        curGun.modeIndex > 0
+          ? curGun.flashColor
+          : wId === 'm90'
+            ? 0x4ef6ff
+            : wId === 'x4'
+              ? 0xff8420
+              : wId === 'p42'
+                ? 0xb8ffe8
+                : g.archetype.electricGore
+                  ? 0x6ef6ff
+                  : 0xffa648,
       )
     } else if (wId === 'saber') {
       this.saber.p.updateMatrix()

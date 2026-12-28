@@ -21,6 +21,7 @@ import {
   clearCryoFreezeRig,
   createSoldierTarget,
   disposeSoldier,
+  prewarmCryoAssets,
   resetSoldierPose,
   restoreStumpMaterials,
   setCryoCrackedRig,
@@ -622,6 +623,7 @@ export type SingularityWell = {
   crushRadius: number
   pulseTimer: number
   vortexAccum: number
+  lightAccum: number
   directBot?: Bot
   directCrushDelay: number
 }
@@ -908,6 +910,10 @@ export class Sandbox {
   private _flankCand = new V()
   private _tickPlayerPos = new V()
   private _moveDest = new V()
+  private _ammoScratchA = new V()
+  private _ammoScratchB = new V()
+  private _ammoScratchC = new V()
+  private _ammoVecObj = { x: 0, y: 0, z: 0 }
   private _lastPoolPersistence = -1
   private staticDecalMeshes: { mesh: T.Mesh; box: T.Box3 }[] = []
   private staticOverlayQuads: DecalOverlayQuad[] = []
@@ -923,6 +929,7 @@ export class Sandbox {
   ) {
     this.fx = new Effects(scene)
     this.gore = new GoreSystem(scene)
+    prewarmCryoAssets()
     this.gore.setEnvironmentProbe({
       findFloor: (x, y, z, maxDist = 4.5) => this.probeStaticFloor(x, y, z, maxDist),
       rayStatic: (origin, dir, maxDist) => this.probeStaticRay(origin, dir, maxDist),
@@ -6043,22 +6050,47 @@ export class Sandbox {
 
   /** Shatter any standing frozen ice statues caught inside an explosion, rocket, barrel, airstrike, or singularity! */
   private blastFrozenStatues(blastPos: Vec, radius: number, weaponKind: WeaponImpactKind, fromPlayer = true) {
+    if (this.frozenByColliderHandle.size === 0) return
+    const radiusSq = radius * radius
+    const bx = blastPos.x
+    const by = blastPos.y
+    const bz = blastPos.z
     for (const b of this.bots) {
       if (b.ai.extracted || b.anatomy.alive || !b.anatomy.frozen || b.anatomy.frozenShattered) continue
-      const d = b.corpsePos.clone().sub(blastPos)
-      const dist = d.length()
-      if (dist > radius) continue
-      const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
-      this.damageFrozenTarget(b, 'vitals', b.corpsePos, unit, weaponKind, { cqbShotgun: true, fromPlayer })
+      const dx = b.corpsePos.x - bx
+      const dy = b.corpsePos.y - by
+      const dz = b.corpsePos.z - bz
+      const distSq = dx * dx + dy * dy + dz * dz
+      if (distSq > radiusSq) continue
+      if (distSq > 1e-8) {
+        const inv = 1 / Math.sqrt(distSq)
+        this._ammoScratchA.set(dx * inv, dy * inv, dz * inv)
+      } else {
+        this._ammoScratchA.set(0, 1, 0)
+      }
+      this.damageFrozenTarget(b, 'vitals', b.corpsePos, this._ammoScratchA, weaponKind, {
+        cqbShotgun: true,
+        fromPlayer,
+      })
     }
     for (let i = this.corpses.length - 1; i >= 0; i--) {
       const c = this.corpses[i]
       if (!c.anatomy.frozen || c.anatomy.frozenShattered) continue
-      const d = c.corpsePos.clone().sub(blastPos)
-      const dist = d.length()
-      if (dist > radius) continue
-      const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
-      this.damageFrozenTarget(c, 'vitals', c.corpsePos, unit, weaponKind, { cqbShotgun: true, fromPlayer })
+      const dx = c.corpsePos.x - bx
+      const dy = c.corpsePos.y - by
+      const dz = c.corpsePos.z - bz
+      const distSq = dx * dx + dy * dy + dz * dz
+      if (distSq > radiusSq) continue
+      if (distSq > 1e-8) {
+        const inv = 1 / Math.sqrt(distSq)
+        this._ammoScratchA.set(dx * inv, dy * inv, dz * inv)
+      } else {
+        this._ammoScratchA.set(0, 1, 0)
+      }
+      this.damageFrozenTarget(c, 'vitals', c.corpsePos, this._ammoScratchA, weaponKind, {
+        cqbShotgun: true,
+        fromPlayer,
+      })
     }
   }
 
@@ -8448,26 +8480,23 @@ export class Sandbox {
       this.fx.line(bl.previous, bl.pos, 0xff8a24, 0.026, 0.16)
 
       bl.smokeAccum += worldDt
-      if (bl.smokeAccum >= 0.016) {
+      if (bl.smokeAccum >= 0.022) {
         bl.smokeAccum = 0
-        this.fx.smoke(
-          bl.pos.clone().addScaledVector(bl.dir, -0.18),
-          bl.dir
-            .clone()
-            .multiplyScalar(-1.8)
-            .add(
-              new V((Math.random() - 0.5) * 0.5, 0.25 + Math.random() * 0.35, (Math.random() - 0.5) * 0.5),
-            ),
-          {
-            color: 0xd6c8b6,
-            size: 0.18 + Math.random() * 0.08,
-            grow: 0.85,
-            life: 0.52 + Math.random() * 0.24,
-            opacity: 0.44,
-            drag: 2.5,
-            rise: 0.35,
-          },
+        this._ammoScratchA.copy(bl.pos).addScaledVector(bl.dir, -0.18)
+        this._ammoScratchB.set(
+          -bl.dir.x * 1.8 + (Math.random() - 0.5) * 0.5,
+          -bl.dir.y * 1.8 + 0.25 + Math.random() * 0.35,
+          -bl.dir.z * 1.8 + (Math.random() - 0.5) * 0.5,
         )
+        this.fx.smoke(this._ammoScratchA, this._ammoScratchB, {
+          color: 0xd6c8b6,
+          size: 0.18 + Math.random() * 0.08,
+          grow: 0.85,
+          life: 0.48 + Math.random() * 0.22,
+          opacity: 0.42,
+          drag: 2.5,
+          rise: 0.35,
+        })
       }
     }
     this.matrixSynced.clear()
@@ -8502,6 +8531,7 @@ export class Sandbox {
       crushRadius: 1.85,
       pulseTimer: 0.42,
       vortexAccum: 0,
+      lightAccum: 0,
       directBot,
       directCrushDelay: 0.22,
     })
@@ -8602,6 +8632,9 @@ export class Sandbox {
 
   private updateSingularities(worldDt: number) {
     if (!this.singularities.length || worldDt <= 0) return
+    const pullStep = Math.min(0.05, worldDt)
+    const impVec = this._ammoVecObj
+
     for (let i = this.singularities.length - 1; i >= 0; i--) {
       const well = this.singularities[i]
       well.age += worldDt
@@ -8609,6 +8642,14 @@ export class Sandbox {
         this.collapseSingularity(well)
         continue
       }
+
+      const wx = well.pos.x
+      const wy = well.pos.y
+      const wz = well.pos.z
+      const pullRadius = well.pullRadius
+      const pullRadiusSq = pullRadius * pullRadius
+      const invPullRadius = 1 / pullRadius
+      const crushRadiusSq = well.crushRadius * well.crushRadius
 
       const progress = well.age / well.duration
       // Smooth rapid bloom-in -> steady ominous pulse -> dramatic vacuum pinch right before collapse!
@@ -8620,7 +8661,14 @@ export class Sandbox {
       well.visual.ringA.rotation.y += worldDt * 3.4
       well.visual.ringB.rotation.x -= worldDt * 9.5
       well.visual.ringB.rotation.z += worldDt * 4.2
-      well.visual.light.intensity = (10 + Math.sin(well.age * 24) * 3) * growIn * (progress > 0.88 ? 1.6 : 1)
+
+      // Drive pulsing purple world lighting via existing permanent flashLights pool (zero shader recompiles!)
+      well.lightAccum -= worldDt
+      if (well.lightAccum <= 0) {
+        well.lightAccum = 0.085
+        const lightInt = (9.5 + Math.sin(well.age * 24) * 2.5) * growIn * (progress > 0.88 ? 1.5 : 1)
+        this.fx.flashLight(well.pos, 0xa848ff, lightInt, 14, 0.15)
+      }
 
       well.pulseTimer -= worldDt
       if (well.pulseTimer <= 0) {
@@ -8628,95 +8676,115 @@ export class Sandbox {
         this.fx.audio.singularityPulse(well.pos)
       }
       well.vortexAccum += worldDt
-      if (well.vortexAccum >= 0.042) {
+      if (well.vortexAccum >= 0.05) {
         well.vortexAccum = 0
-        this.fx.singularityVortexStep(well.pos, well.pullRadius)
+        this.fx.singularityVortexStep(well.pos, pullRadius)
       }
 
-      // Shatter frozen statues caught in tidal stress!
-      this.blastFrozenStatues(well.pos, 3.8, 'singularity', true)
+      // Shatter frozen statues caught in tidal stress (O(1) no-op when none exist)!
+      if (this.frozenByColliderHandle.size > 0) {
+        this.blastFrozenStatues(well.pos, 3.8, 'singularity', true)
+      }
 
-      // Pull & swirl dynamic props (crates & barrels) into the orbiting event horizon!
-      const pullStep = Math.min(0.05, worldDt)
-      for (const p of this.props) {
+      // Pull & swirl dynamic props (crates & barrels) into the orbiting event horizon (zero allocations)!
+      for (let pi = 0; pi < this.props.length; pi++) {
+        const p = this.props[pi]
         if (p.destroyed || this.held === p) continue
-        const pPos = vec(p.body.translation())
-        const toWell = well.pos.clone().sub(pPos)
-        const dist = toWell.length()
-        if (dist > well.pullRadius || dist < 1e-4) continue
-        const radial = Math.max(0.25, 1 - (dist / well.pullRadius) * 0.6)
+        const pt = p.body.translation()
+        const dx = wx - pt.x
+        const dy = wy - pt.y
+        const dz = wz - pt.z
+        const distSq = dx * dx + dy * dy + dz * dz
+        if (distSq > pullRadiusSq || distSq < 1e-8) continue
+        const dist = Math.sqrt(distSq)
         const inv = 1 / dist
-        const hDist = Math.hypot(toWell.x, toWell.z)
-        const invH = hDist > 0.12 ? 1 / hDist : 0
+        const radial = Math.max(0.25, 1 - dist * invPullRadius * 0.6)
+        const hDistSq = dx * dx + dz * dz
+        const invH = hDistSq > 0.0144 ? 1 / Math.sqrt(hDistSq) : 0
         const swirl = dist < 2.2 ? 0.58 : 0.28
         const damp = dist < 0.85 ? dist / 0.85 : 1
         const mag = 32 * radial * p.body.mass() * pullStep
-        p.body.applyImpulse(
-          new V(
-            (toWell.x * inv * damp - toWell.z * invH * swirl) * mag,
-            (toWell.y * inv * damp + 0.42) * mag,
-            (toWell.z * inv * damp + toWell.x * invH * swirl) * mag,
-          ),
-          true,
-        )
-        const lv = p.body.linvel()
-        const spd = Math.hypot(lv.x, lv.y, lv.z)
-        if (dist < 1.5 && spd > 10.5) {
-          const s = 10.5 / spd
-          p.body.setLinvel({ x: lv.x * s, y: lv.y * s, z: lv.z * s }, true)
+        impVec.x = (dx * inv * damp - dz * invH * swirl) * mag
+        impVec.y = (dy * inv * damp + 0.42) * mag
+        impVec.z = (dz * inv * damp + dx * invH * swirl) * mag
+        p.body.applyImpulse(impVec, true)
+        if (distSq < 2.25) {
+          const lv = p.body.linvel()
+          const spdSq = lv.x * lv.x + lv.y * lv.y + lv.z * lv.z
+          if (spdSq > 110.25) {
+            const s = 10.5 / Math.sqrt(spdSq)
+            impVec.x = lv.x * s
+            impVec.y = lv.y * s
+            impVec.z = lv.z * s
+            p.body.setLinvel(impVec, true)
+          }
         }
       }
 
       // Capture & pull enemy grenades and rockets straight into the black hole!
       for (let gIdx = this.grenades.length - 1; gIdx >= 0; gIdx--) {
         const gr = this.grenades[gIdx]
-        const toWell = well.pos.clone().sub(gr.pos)
-        const dist = toWell.length()
-        if (dist > well.pullRadius) continue
-        if (dist < 0.85) {
+        const dx = wx - gr.pos.x
+        const dy = wy - gr.pos.y
+        const dz = wz - gr.pos.z
+        const distSq = dx * dx + dy * dy + dz * dz
+        if (distSq > pullRadiusSq) continue
+        if (distSq < 0.7225) {
           this.grenadesIntercepted++
           this.detonateGrenade(gr, true)
           continue
         }
-        gr.vel.addScaledVector(toWell.divideScalar(dist), 38 * pullStep)
+        const inv = 1 / Math.sqrt(distSq)
+        const scale = 38 * pullStep * inv
+        gr.vel.x += dx * scale
+        gr.vel.y += dy * scale
+        gr.vel.z += dz * scale
       }
       for (let rIdx = this.rockets.length - 1; rIdx >= 0; rIdx--) {
         const rk = this.rockets[rIdx]
-        const toWell = well.pos.clone().sub(rk.pos)
-        const dist = toWell.length()
-        if (dist > well.pullRadius) continue
-        if (dist < 1.0) {
+        const dx = wx - rk.pos.x
+        const dy = wy - rk.pos.y
+        const dz = wz - rk.pos.z
+        const distSq = dx * dx + dy * dy + dz * dz
+        if (distSq > pullRadiusSq) continue
+        if (distSq < 1.0) {
           this.rocketsIntercepted++
           this.detonateRocket(rk, true)
           continue
         }
-        rk.dir.lerp(toWell.divideScalar(dist), Math.min(1, pullStep * 8.5)).normalize()
+        const inv = 1 / Math.sqrt(distSq)
+        this._ammoScratchA.set(dx * inv, dy * inv, dz * inv)
+        rk.dir.lerp(this._ammoScratchA, Math.min(1, pullStep * 8.5)).normalize()
       }
 
       // Pull & orbit ragdolls (both detached corpses and dead bots)
-      for (const c of this.corpses) {
-        c.ragdoll?.applyGravityPull(well.pos, well.pullRadius, 28, worldDt)
+      for (let ci = 0; ci < this.corpses.length; ci++) {
+        this.corpses[ci].ragdoll?.applyGravityPull(well.pos, pullRadius, 28, worldDt)
       }
-      for (const b of this.bots) {
+      for (let bi = 0; bi < this.bots.length; bi++) {
+        const b = this.bots[bi]
         if (b.ai.extracted) continue
         if (!b.anatomy.alive) {
-          b.ragdoll?.applyGravityPull(well.pos, well.pullRadius, 28, worldDt)
+          b.ragdoll?.applyGravityPull(well.pos, pullRadius, 28, worldDt)
           continue
         }
-        const bPos = vec(b.body.translation())
-        const toWell = well.pos.clone().sub(bPos)
-        const dist = toWell.length()
+        const bt = b.body.translation()
+        const dx = wx - bt.x
+        const dy = wy - bt.y
+        const dz = wz - bt.z
+        const distSq = dx * dx + dy * dy + dz * dz
         const isDirect = well.directBot === b && well.age >= well.directCrushDelay
-        if (!isDirect && dist > well.pullRadius) continue
+        if (!isDirect && distSq > pullRadiusSq) continue
 
         // Drag living soldiers inexorably off cover toward the event horizon!
-        const horiz = new V(toWell.x, 0, toWell.z)
-        const hLen = horiz.length()
-        if (hLen > 0.05) {
-          horiz.divideScalar(hLen)
-          const pullStrength = 34 + (1 - Math.min(1, dist / well.pullRadius)) * 28
-          b.velocity.x += horiz.x * pullStrength * pullStep
-          b.velocity.z += horiz.z * pullStrength * pullStep
+        const hLenSq = dx * dx + dz * dz
+        const dist = Math.sqrt(distSq)
+        if (hLenSq > 0.0025) {
+          const invH = 1 / Math.sqrt(hLenSq)
+          const pullStrength = 34 + (1 - Math.min(1, dist * invPullRadius)) * 28
+          const stepMag = pullStrength * pullStep * invH
+          b.velocity.x += dx * stepMag
+          b.velocity.z += dz * stepMag
         }
         b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.32)
         b.burstLeft = 0
@@ -8725,8 +8793,13 @@ export class Sandbox {
         b.ai.grenadeWindup = 0
 
         // Inner tidal crush core -> instant cataclysmic gravitational implosion!
-        if (isDirect || dist <= well.crushRadius) {
-          const crushDir = dist > 1e-4 ? toWell.clone().divideScalar(dist) : new V(0, 1, 0)
+        if (isDirect || distSq <= crushRadiusSq) {
+          const bPos = this._ammoScratchA.set(bt.x, bt.y, bt.z)
+          const crushDir =
+            dist > 1e-4
+              ? this._ammoScratchB.set(dx / dist, dy / dist, dz / dist)
+              : this._ammoScratchB.set(0, 1, 0)
+          const crushNorm = this._ammoScratchC.copy(crushDir).negate()
           this.syncBotPose(b, bPos, true)
           const intactLimbs: LimbZone[] = (['armR', 'armL', 'legR', 'legL'] as LimbZone[]).filter(
             (lz) => !b.anatomy.severed[lz],
@@ -8743,30 +8816,22 @@ export class Sandbox {
               'singularity',
             )
           }
-          this.applyAnatomicalHit(
-            b,
-            'vitals',
-            bPos,
-            crushDir,
-            crushDir.clone().negate(),
-            new V(0, 0.24, 0.12),
-            {
-              limbDamage: 200,
-              limbDismember: 'instant',
-              headTrauma: 'pop',
-              chestRupture: true,
-              armorPen: 3.0,
-              helmetDamage: 180,
-              torsoDamage: 130,
-              stagger: 1.0,
-              impulse: 1.6,
-              gorePower: 2.15,
-              gibScale: 1.35,
-              exitSplatter: true,
-              impactStyle: 'railgun',
-              weaponKind: 'singularity',
-            },
-          )
+          this.applyAnatomicalHit(b, 'vitals', bPos, crushDir, crushNorm, new V(0, 0.24, 0.12), {
+            limbDamage: 200,
+            limbDismember: 'instant',
+            headTrauma: 'pop',
+            chestRupture: true,
+            armorPen: 3.0,
+            helmetDamage: 180,
+            torsoDamage: 130,
+            stagger: 1.0,
+            impulse: 1.6,
+            gorePower: 2.15,
+            gibScale: 1.35,
+            exitSplatter: true,
+            impactStyle: 'railgun',
+            weaponKind: 'singularity',
+          })
           this.setHitFeedback('SINGULARITY · TIDAL IMPLOSION', true, false, 'critical')
           if (well.directBot === b) well.directBot = undefined
         }
@@ -9741,10 +9806,11 @@ export class Sandbox {
     if (a.frozen) {
       // Frozen ice statues stay locked solidly in their exact pose and shed gentle sub-zero mist wisps!
       if (!a.frozenShattered && dt > 0) {
-        t.cryoMistTimer = (t.cryoMistTimer ?? 0.3) - dt
+        t.cryoMistTimer = (t.cryoMistTimer ?? 0.4) - dt
         if (t.cryoMistTimer <= 0) {
-          t.cryoMistTimer = 0.55 + Math.random() * 0.45
-          this.fx.cryoMistWisp(new V(t.corpsePos.x, t.corpseGroundY, t.corpsePos.z))
+          t.cryoMistTimer = 0.72 + Math.random() * 0.55
+          this._ammoScratchA.set(t.corpsePos.x, t.corpseGroundY, t.corpsePos.z)
+          this.fx.cryoMistWisp(this._ammoScratchA)
         }
       }
       return

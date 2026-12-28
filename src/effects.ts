@@ -54,6 +54,11 @@ const _bY = new V()
 const _bZ = new V()
 const _bUp = new V()
 const _bMat = new T.Matrix4()
+const _fxScratchA = new V()
+const _fxScratchB = new V()
+const _fxScratchC = new V()
+const _fxScratchD = new V()
+const _fxRandDir = new V()
 
 export type CasingKind = 'rifle' | 'heavy' | 'shotgun' | 'pistol'
 
@@ -179,7 +184,6 @@ export type SingularityVisual = {
   ringA: T.Mesh
   ringB: T.Mesh
   halo: T.Sprite
-  light: T.PointLight
   inUse: boolean
 }
 
@@ -676,7 +680,7 @@ export class Effects {
       depthWrite: false,
       toneMapped: false,
     })
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 10; i++) {
       const root = new T.Group()
       const body = new T.Mesh(blBodyGeo, blBodyMat)
       const tip = new T.Mesh(blTipGeo, blTipMat)
@@ -690,11 +694,12 @@ export class Effects {
       this.bolterPool.push({ root, plume, halo, inUse: false })
     }
 
-    // Pre-allocate pooled M-90 Singularity Micro-Black-Hole visuals (dark event horizon + dual spinning accretion rings + violet light)
-    const sCoreGeo = new T.SphereGeometry(0.42, 18, 14)
-    const sCoronaGeo = new T.SphereGeometry(0.62, 18, 14)
-    const sRingAGeo = new T.TorusGeometry(1.12, 0.052, 8, 32)
-    const sRingBGeo = new T.TorusGeometry(0.86, 0.036, 8, 28)
+    // Pre-allocate pooled M-90 Singularity Micro-Black-Hole visuals (dark event horizon + dual spinning accretion rings;
+    // world lighting reuses permanent flashLights pool so NUM_POINT_LIGHTS stays strictly constant with zero shader recompiles!)
+    const sCoreGeo = new T.SphereGeometry(0.42, 16, 12)
+    const sCoronaGeo = new T.SphereGeometry(0.62, 16, 12)
+    const sRingAGeo = new T.TorusGeometry(1.12, 0.052, 8, 28)
+    const sRingBGeo = new T.TorusGeometry(0.86, 0.036, 8, 24)
     const sCoreMat = new T.MeshBasicMaterial({ color: 0x04010a })
     const sCoronaMat = new T.MeshBasicMaterial({
       color: new T.Color(0x9a3cff).multiplyScalar(1.8),
@@ -730,12 +735,10 @@ export class Effects {
       ringA.rotation.x = Math.PI * 0.36
       ringB.rotation.set(Math.PI * 0.68, 0.5, 0.4)
       const halo = glow(root, 0xa848ff, 0, 0, 0, 2.8)
-      const light = new T.PointLight(0xa848ff, 0, 14, 1.65)
-      light.castShadow = false
-      root.add(core, corona, ringA, ringB, light)
+      root.add(core, corona, ringA, ringB)
       root.visible = false
       scene.add(root)
-      this.singularityPool.push({ root, core, corona, ringA, ringB, halo, light, inUse: false })
+      this.singularityPool.push({ root, core, corona, ringA, ringB, halo, inUse: false })
     }
   }
 
@@ -1033,18 +1036,15 @@ export class Effects {
         }
       }
       const d = this.glassShards[idx]
-      d.pos
-        .copy(pos)
-        .add(
-          new V(
-            (Math.random() - 0.5) * spreadBox[0],
-            (Math.random() - 0.5) * spreadBox[1],
-            (Math.random() - 0.5) * spreadBox[2],
-          ),
-        )
+      d.pos.set(
+        pos.x + (Math.random() - 0.5) * spreadBox[0],
+        pos.y + (Math.random() - 0.5) * spreadBox[1],
+        pos.z + (Math.random() - 0.5) * spreadBox[2],
+      )
+      _fxRandDir.randomDirection()
       d.vel
         .copy(dir)
-        .addScaledVector(new V().randomDirection(), 1.15)
+        .addScaledVector(_fxRandDir, 1.15)
         .normalize()
         .multiplyScalar(speed * (0.38 + Math.random() * 0.95))
       d.vel.y += 1.2 + Math.random() * 2.6
@@ -2799,30 +2799,29 @@ export class Effects {
   cryoFreezeBurst(pos: Vec, floorY = 0.02) {
     this.audio.cryoFreeze(pos)
     this.flashLight(pos, 0x86faff, 12.5, 13, 0.24)
-    this.burst(pos, 0xe8ffff, 32, 7.6)
-    this.burst(pos, 0x52e4ff, 26, 5.4)
-    for (let i = 0; i < 8; i++) {
-      const ang = (i / 8) * Math.PI * 2 + Math.random() * 0.4
+    this.burst(pos, 0xe8ffff, 24, 7.6)
+    this.burst(pos, 0x52e4ff, 18, 5.4)
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2 + Math.random() * 0.4
       const spd = 1.6 + Math.random() * 2.1
-      this.smoke(
-        new V(
-          pos.x + Math.cos(ang) * 0.22,
-          pos.y + (Math.random() - 0.3) * 0.8,
-          pos.z + Math.sin(ang) * 0.22,
-        ),
-        new V(Math.cos(ang) * spd, -0.25 + Math.random() * 0.85, Math.sin(ang) * spd),
-        {
-          color: i % 2 === 0 ? 0xe4fcff : 0x9ef2ff,
-          size: 0.38 + Math.random() * 0.22,
-          grow: 1.25,
-          life: 1.35 + Math.random() * 0.65,
-          opacity: 0.52,
-          drag: 2.1,
-          rise: -0.12,
-        },
+      _fxScratchA.set(
+        pos.x + Math.cos(ang) * 0.22,
+        pos.y + (Math.random() - 0.3) * 0.8,
+        pos.z + Math.sin(ang) * 0.22,
       )
+      _fxScratchB.set(Math.cos(ang) * spd, -0.25 + Math.random() * 0.85, Math.sin(ang) * spd)
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i % 2 === 0 ? 0xe4fcff : 0x9ef2ff,
+        size: 0.42 + Math.random() * 0.2,
+        grow: 1.2,
+        life: 1.25 + Math.random() * 0.55,
+        opacity: 0.5,
+        drag: 2.1,
+        rise: -0.12,
+      })
     }
-    this.addSurfaceDecal(new V(pos.x, floorY + 0.02, pos.z), _up, {
+    _fxScratchA.set(pos.x, floorY + 0.02, pos.z)
+    this.addSurfaceDecal(_fxScratchA, _up, {
       tile: 'arc_web',
       scaleX: 1.35,
       scaleY: 1.35,
@@ -2833,121 +2832,120 @@ export class Effects {
 
   /** Subtle cold vapor drifting off a standing frozen ice statue */
   cryoMistWisp(pos: Vec) {
-    this.smoke(
-      new V(
-        pos.x + (Math.random() - 0.5) * 0.45,
-        pos.y + 0.35 + Math.random() * 0.95,
-        pos.z + (Math.random() - 0.5) * 0.45,
-      ),
-      new V((Math.random() - 0.5) * 0.35, -0.18 - Math.random() * 0.16, (Math.random() - 0.5) * 0.35),
-      {
-        color: 0xd8faff,
-        size: 0.22 + Math.random() * 0.12,
-        grow: 0.58,
-        life: 0.95 + Math.random() * 0.45,
-        opacity: 0.24,
-        drag: 1.8,
-        rise: -0.1,
-      },
+    _fxScratchA.set(
+      pos.x + (Math.random() - 0.5) * 0.45,
+      pos.y + 0.35 + Math.random() * 0.95,
+      pos.z + (Math.random() - 0.5) * 0.45,
     )
+    _fxScratchB.set((Math.random() - 0.5) * 0.35, -0.18 - Math.random() * 0.16, (Math.random() - 0.5) * 0.35)
+    this.smoke(_fxScratchA, _fxScratchB, {
+      color: 0xd8faff,
+      size: 0.22 + Math.random() * 0.12,
+      grow: 0.58,
+      life: 0.95 + Math.random() * 0.45,
+      opacity: 0.24,
+      drag: 1.8,
+      rise: -0.1,
+    })
   }
 
   /** Crystalline ice chipping burst when light gunfire cracks a frozen statue */
   cryoChipBurst(pos: Vec, dir: Vec, floorY = 0.025) {
     this.audio.cryoShatter(pos, false)
     this.flashLight(pos, 0xa8fcff, 4.5, 6.5, 0.08)
-    this.burst(pos, 0xdcfcff, 16, 6.2)
-    this.spawnIceShards(pos, dir, 10, 5.2, 0.78, [0.22, 0.24, 0.22], floorY)
-    this.smoke(
-      pos.clone(),
-      dir
-        .clone()
-        .multiplyScalar(-0.8)
-        .add(new V((Math.random() - 0.5) * 0.9, 0.2, (Math.random() - 0.5) * 0.9)),
-      { color: 0xe0fcff, size: 0.28, grow: 0.85, life: 0.85, opacity: 0.44, drag: 2.3, rise: -0.08 },
-    )
+    this.burst(pos, 0xdcfcff, 12, 6.2)
+    this.spawnIceShards(pos, dir, 8, 5.2, 0.78, [0.22, 0.24, 0.22], floorY)
+    _fxScratchB
+      .copy(dir)
+      .multiplyScalar(-0.8)
+      .add(_fxScratchC.set((Math.random() - 0.5) * 0.9, 0.2, (Math.random() - 0.5) * 0.9))
+    this.smoke(pos, _fxScratchB, {
+      color: 0xe0fcff,
+      size: 0.28,
+      grow: 0.85,
+      life: 0.85,
+      opacity: 0.44,
+      drag: 2.3,
+      rise: -0.08,
+    })
   }
 
-  /** Catastrophic ice-statue shatter explosion into dozens of sparkling 3D ice chunks & cold mist! */
+  /** Catastrophic ice-statue shatter explosion into sparkling 3D ice chunks & cold mist! */
   cryoShatterBurst(pos: Vec, dir: Vec, headOnly = false, floorY = 0.025) {
     this.audio.cryoShatter(pos, !headOnly)
     this.flashLight(pos, 0x9cfaff, headOnly ? 7.5 : 14, headOnly ? 9 : 14, headOnly ? 0.14 : 0.24)
-    this.burst(pos, 0xf2ffff, headOnly ? 22 : 44, headOnly ? 7.5 : 10.5)
-    this.burst(pos, 0x56e8ff, headOnly ? 14 : 32, headOnly ? 5.8 : 8.2)
+    this.burst(pos, 0xf2ffff, headOnly ? 16 : 32, headOnly ? 7.5 : 10.5)
+    this.burst(pos, 0x56e8ff, headOnly ? 10 : 22, headOnly ? 5.8 : 8.2)
     this.spawnIceShards(
       pos,
       dir,
-      headOnly ? 18 : 46,
+      headOnly ? 14 : 34,
       headOnly ? 5.8 : 7.4,
-      headOnly ? 0.9 : 1.32,
+      headOnly ? 0.92 : 1.38,
       headOnly ? [0.24, 0.26, 0.24] : [0.56, 1.35, 0.52],
       floorY,
     )
-    const puffs = headOnly ? 4 : 10
+    const puffs = headOnly ? 3 : 6
     for (let i = 0; i < puffs; i++) {
-      this.smoke(
-        new V(
-          pos.x + (Math.random() - 0.5) * (headOnly ? 0.3 : 0.65),
-          pos.y + (Math.random() - 0.4) * (headOnly ? 0.25 : 1.1),
-          pos.z + (Math.random() - 0.5) * (headOnly ? 0.3 : 0.65),
-        ),
-        new V((Math.random() - 0.5) * 3.2, 0.3 + Math.random() * 1.4, (Math.random() - 0.5) * 3.2),
-        {
-          color: i % 2 === 0 ? 0xe8feff : 0xa0f2ff,
-          size: headOnly ? 0.32 : 0.52,
-          grow: headOnly ? 0.9 : 1.5,
-          life: 1.2 + Math.random() * 0.65,
-          opacity: 0.52,
-          drag: 2.0,
-          rise: -0.1,
-        },
+      _fxScratchA.set(
+        pos.x + (Math.random() - 0.5) * (headOnly ? 0.3 : 0.65),
+        pos.y + (Math.random() - 0.4) * (headOnly ? 0.25 : 1.1),
+        pos.z + (Math.random() - 0.5) * (headOnly ? 0.3 : 0.65),
       )
+      _fxScratchB.set((Math.random() - 0.5) * 3.2, 0.3 + Math.random() * 1.4, (Math.random() - 0.5) * 3.2)
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i % 2 === 0 ? 0xe8feff : 0xa0f2ff,
+        size: headOnly ? 0.34 : 0.58,
+        grow: headOnly ? 0.9 : 1.55,
+        life: 1.15 + Math.random() * 0.55,
+        opacity: 0.5,
+        drag: 2.0,
+        rise: -0.1,
+      })
     }
   }
 
-  /** VX-07 Mass-Reactive Bolter micro-RPG detonation VFX */
+  /** VX-07 Mass-Reactive Bolter micro-RPG detonation VFX (tuned for crisp full-auto performance) */
   bolterExplode(pos: Vec, normal?: Vec) {
     this.audio.bolterExplode(pos)
-    this.flashLight(pos, 0xff7a1c, 16.5, 16, 0.22)
-    this.burst(pos, 0xff6e18, 42, 13.5)
-    this.burst(pos, 0xffe48c, 22, 9.2)
+    this.flashLight(pos, 0xff7a1c, 16.5, 16, 0.2)
+    this.burst(pos, 0xff6e18, 26, 13.5)
+    this.burst(pos, 0xffe48c, 14, 9.2)
     const n = normal && normal.lengthSq() > 0.1 ? normal : _up
-    this.spawnDebris(pos, n, 0x3a322d, 12, 8.6, 1.2)
-    for (let i = 0; i < 5; i++) {
-      this.smoke(
-        pos
-          .clone()
-          .add(
-            new V((Math.random() - 0.5) * 0.45, (Math.random() - 0.2) * 0.45, (Math.random() - 0.5) * 0.45),
-          ),
-        new V((Math.random() - 0.5) * 4.2, 1.8 + Math.random() * 2.8, (Math.random() - 0.5) * 4.2),
-        {
-          color: i % 2 === 0 ? 0xff8224 : 0xffe078,
-          size: 0.58,
-          grow: 1.85,
-          life: 0.32 + Math.random() * 0.15,
-          opacity: 0.84,
-          drag: 3.4,
-          rise: 1.5,
-        },
+    this.spawnDebris(pos, n, 0x3a322d, 8, 8.6, 1.2)
+    for (let i = 0; i < 3; i++) {
+      _fxScratchA.set(
+        pos.x + (Math.random() - 0.5) * 0.42,
+        pos.y + (Math.random() - 0.2) * 0.42,
+        pos.z + (Math.random() - 0.5) * 0.42,
       )
+      _fxScratchB.set((Math.random() - 0.5) * 4.2, 1.8 + Math.random() * 2.8, (Math.random() - 0.5) * 4.2)
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i % 2 === 0 ? 0xff8224 : 0xffe078,
+        size: 0.64,
+        grow: 1.9,
+        life: 0.3 + Math.random() * 0.14,
+        opacity: 0.84,
+        drag: 3.4,
+        rise: 1.5,
+      })
     }
-    for (let i = 0; i < 7; i++) {
-      this.smoke(
-        pos
-          .clone()
-          .add(new V((Math.random() - 0.5) * 0.75, 0.1 + Math.random() * 0.4, (Math.random() - 0.5) * 0.75)),
-        new V((Math.random() - 0.5) * 3.0, 1.1 + Math.random() * 2.2, (Math.random() - 0.5) * 3.0),
-        {
-          color: i % 3 === 0 ? 0xb4926c : 0x2e2824,
-          size: 0.52 + Math.random() * 0.25,
-          grow: 1.45,
-          life: 1.1 + Math.random() * 0.65,
-          opacity: 0.62,
-          drag: 1.9,
-          rise: 0.9,
-        },
+    for (let i = 0; i < 4; i++) {
+      _fxScratchA.set(
+        pos.x + (Math.random() - 0.5) * 0.72,
+        pos.y + 0.1 + Math.random() * 0.4,
+        pos.z + (Math.random() - 0.5) * 0.72,
       )
+      _fxScratchB.set((Math.random() - 0.5) * 3.0, 1.1 + Math.random() * 2.2, (Math.random() - 0.5) * 3.0)
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i % 3 === 0 ? 0xb4926c : 0x2e2824,
+        size: 0.56 + Math.random() * 0.22,
+        grow: 1.45,
+        life: 0.95 + Math.random() * 0.55,
+        opacity: 0.6,
+        drag: 1.9,
+        rise: 0.9,
+      })
     }
   }
 
@@ -2956,56 +2954,65 @@ export class Effects {
     this.line(a, b, 0xf6e6ff, 0.024, 0.38)
     this.line(a, b, 0xb048ff, 0.064, 0.48)
     this.flashLight(a, 0xb854ff, 8.2, 12, 0.14)
-    const dir = b.clone().sub(a)
-    const len = dir.length()
+    _fxScratchA.copy(b).sub(a)
+    const len = _fxScratchA.length()
     if (len < 0.8) return
-    dir.divideScalar(len)
-    const ref = Math.abs(dir.y) < 0.9 ? new V(0, 1, 0) : new V(1, 0, 0)
-    const u = new V().crossVectors(dir, ref).normalize()
-    const v = new V().crossVectors(dir, u).normalize()
-    const steps = Math.min(26, Math.max(6, Math.floor(len * 1.35)))
-    const pPrev = new V()
-    const pCurr = new V()
+    _fxScratchA.divideScalar(len)
+    if (Math.abs(_fxScratchA.y) < 0.9) _fxScratchB.set(0, 1, 0)
+    else _fxScratchB.set(1, 0, 0)
+    _fxScratchC.crossVectors(_fxScratchA, _fxScratchB).normalize()
+    _fxScratchD.crossVectors(_fxScratchA, _fxScratchC).normalize()
+    const steps = Math.min(20, Math.max(6, Math.floor(len * 1.15)))
+    const maxLen = Math.min(len, 42)
+    let prevX = a.x
+    let prevY = a.y
+    let prevZ = a.z
     for (let i = 0; i <= steps; i++) {
       const t = i / steps
-      const dist = t * Math.min(len, 42)
+      const dist = t * maxLen
       const ang = dist * 2.9
       const rad = 0.1 + Math.sin(t * Math.PI) * 0.09
-      pCurr
-        .copy(a)
-        .addScaledVector(dir, dist)
-        .addScaledVector(u, Math.cos(ang) * rad)
-        .addScaledVector(v, Math.sin(ang) * rad)
-      if (i > 0) this.line(pPrev, pCurr, i % 2 ? 0xd27eff : 0x6ef2ff, 0.018, 0.48)
-      pPrev.copy(pCurr)
+      const ca = Math.cos(ang) * rad
+      const sa = Math.sin(ang) * rad
+      const cx = a.x + _fxScratchA.x * dist + _fxScratchC.x * ca + _fxScratchD.x * sa
+      const cy = a.y + _fxScratchA.y * dist + _fxScratchC.y * ca + _fxScratchD.y * sa
+      const cz = a.z + _fxScratchA.z * dist + _fxScratchC.z * ca + _fxScratchD.z * sa
+      if (i > 0) {
+        _fxScratchB.set(prevX, prevY, prevZ)
+        _fxRandDir.set(cx, cy, cz)
+        this.line(_fxScratchB, _fxRandDir, i % 2 ? 0xd27eff : 0x6ef2ff, 0.018, 0.46)
+      }
+      prevX = cx
+      prevY = cy
+      prevZ = cz
     }
   }
 
-  /** Emit inward-rushing matter & plasma streaks pulled straight into an active Singularity core! */
+  /** Emit inward-rushing matter & plasma streaks pulled straight into an active Singularity core (zero allocations)! */
   singularityVortexStep(center: Vec, radius: number) {
     let minIdx = MAX_PARTICLES
     let maxIdx = -1
-    for (let i = 0; i < 4; i++) {
-      const dir = new V().randomDirection()
-      const r = 1.6 + Math.random() * Math.max(1.5, radius - 1.6)
-      const start = center.clone().addScaledVector(dir, r)
+    const span = Math.max(1.5, radius - 1.6)
+    for (let i = 0; i < 3; i++) {
+      _fxRandDir.randomDirection()
+      const r = 1.6 + Math.random() * span
+      _fxScratchA.copy(center).addScaledVector(_fxRandDir, r)
       const idx = this.allocParticle(
-        i === 0 ? 0xf2d8ff : i === 1 ? 0xb452ff : i === 2 ? 0x6af2ff : 0xd6b084,
-        0.22 + Math.random() * 0.16,
-        i === 3 ? 1.15 : 2.3,
+        i === 0 ? 0xf2d8ff : i === 1 ? 0xb452ff : 0x6af2ff,
+        0.22 + Math.random() * 0.14,
+        2.3,
       )
       const p = this.particles[idx]
-      p.pos.copy(start)
-      // Aim inward with a subtle orbital twist!
-      const toCenter = center.clone().sub(start).normalize()
-      const tangent = new V(-toCenter.z, 0.15, toCenter.x).normalize()
+      p.pos.copy(_fxScratchA)
+      _fxScratchB.copy(center).sub(_fxScratchA).normalize()
+      _fxScratchC.set(-_fxScratchB.z, 0.15, _fxScratchB.x).normalize()
       p.vel
-        .copy(toCenter)
+        .copy(_fxScratchB)
         .multiplyScalar(r * 3.4)
-        .addScaledVector(tangent, 2.2)
+        .addScaledVector(_fxScratchC, 2.2)
       p.moving = true
-      p.scale.set(0.022, 0.022, 0.28 + Math.random() * 0.22)
-      _target.copy(start).add(p.vel)
+      p.scale.set(0.022, 0.022, 0.28 + Math.random() * 0.2)
+      _target.copy(_fxScratchA).add(p.vel)
       _dummy.position.copy(p.pos)
       _dummy.scale.copy(p.scale)
       _dummy.up.copy(_up)
@@ -3023,43 +3030,46 @@ export class Effects {
   singularityCollapse(pos: Vec, floorY = 0.02) {
     this.audio.singularityCollapse(pos)
     this.flashLight(pos, 0xc864ff, 26, 26, 0.36)
-    this.burst(pos, 0xd888ff, 68, 17.5)
-    this.burst(pos, 0x6af4ff, 34, 13.5)
-    this.spawnDebris(pos, _up, 0x2c2236, 18, 11.2, 1.45)
-    for (let i = 0; i < 9; i++) {
-      const ang = (i / 9) * Math.PI * 2
-      this.smoke(
-        pos.clone().add(new V(Math.cos(ang) * 0.45, (Math.random() - 0.3) * 0.5, Math.sin(ang) * 0.45)),
-        new V(Math.cos(ang) * 6.5, 1.4 + Math.random() * 2.8, Math.sin(ang) * 6.5),
-        {
-          color: i % 2 === 0 ? 0xb452ff : 0x5c26a8,
-          size: 0.85,
-          grow: 2.8,
-          life: 0.55 + Math.random() * 0.25,
-          opacity: 0.78,
-          drag: 2.6,
-          rise: 1.2,
-        },
+    this.burst(pos, 0xd888ff, 44, 17.5)
+    this.burst(pos, 0x6af4ff, 22, 13.5)
+    this.spawnDebris(pos, _up, 0x2c2236, 14, 11.2, 1.45)
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2
+      _fxScratchA.set(
+        pos.x + Math.cos(ang) * 0.45,
+        pos.y + (Math.random() - 0.3) * 0.5,
+        pos.z + Math.sin(ang) * 0.45,
       )
+      _fxScratchB.set(Math.cos(ang) * 6.5, 1.4 + Math.random() * 2.8, Math.sin(ang) * 6.5)
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i % 2 === 0 ? 0xb452ff : 0x5c26a8,
+        size: 0.92,
+        grow: 2.9,
+        life: 0.52 + Math.random() * 0.22,
+        opacity: 0.76,
+        drag: 2.6,
+        rise: 1.2,
+      })
     }
-    for (let i = 0; i < 12; i++) {
-      this.smoke(
-        pos
-          .clone()
-          .add(new V((Math.random() - 0.5) * 1.2, (Math.random() - 0.2) * 0.8, (Math.random() - 0.5) * 1.2)),
-        new V((Math.random() - 0.5) * 4.4, 1.6 + Math.random() * 3.0, (Math.random() - 0.5) * 4.4),
-        {
-          color: i % 3 === 0 ? 0xb896d6 : 0x221b2c,
-          size: 0.8 + Math.random() * 0.35,
-          grow: 2.1,
-          life: 1.6 + Math.random() * 0.9,
-          opacity: 0.62,
-          drag: 1.7,
-          rise: 0.9,
-        },
+    for (let i = 0; i < 8; i++) {
+      _fxScratchA.set(
+        pos.x + (Math.random() - 0.5) * 1.2,
+        pos.y + (Math.random() - 0.2) * 0.8,
+        pos.z + (Math.random() - 0.5) * 1.2,
       )
+      _fxScratchB.set((Math.random() - 0.5) * 4.4, 1.6 + Math.random() * 3.0, (Math.random() - 0.5) * 4.4)
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i % 3 === 0 ? 0xb896d6 : 0x221b2c,
+        size: 0.86 + Math.random() * 0.32,
+        grow: 2.1,
+        life: 1.45 + Math.random() * 0.75,
+        opacity: 0.6,
+        drag: 1.7,
+        rise: 0.9,
+      })
     }
-    this.addSurfaceDecal(new V(pos.x, floorY + 0.02, pos.z), _up, {
+    _fxScratchA.set(pos.x, floorY + 0.02, pos.z)
+    this.addSurfaceDecal(_fxScratchA, _up, {
       tile: 'blast_crater',
       scaleX: 2.75,
       scaleY: 2.75,
@@ -3249,14 +3259,12 @@ export class Effects {
     if (!slot) return null
     slot.inUse = true
     slot.root.visible = true
-    slot.light.intensity = 10
     return slot
   }
 
   releaseSingularity(s: SingularityVisual) {
     s.inUse = false
     s.root.visible = false
-    s.light.intensity = 0
   }
 
   update(dt: number, camQuat?: T.Quaternion) {
@@ -3656,7 +3664,6 @@ export class Effects {
     for (const s of this.singularityPool) {
       s.inUse = false
       s.root.visible = false
-      s.light.intensity = 0
     }
   }
 }
