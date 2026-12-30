@@ -1456,30 +1456,114 @@ export function jdamBomb() {
   return root
 }
 
-/** Forever War aerial Nova Bomb (high-yield plasma containment bomb dropped by Valkyrie bomber) */
+/** Forever War aerial Nova Bomb (high-yield plasma containment warhead) */
 export function novaBomb() {
-  const root = new T.Group()
-  const titanium = metal(0x283440, 0.24, 0.86, 1.4)
-  const obsidian = polymer(0x111720, 0.36, 0.32)
-  // Sleek streamlined containment warhead oriented nose-down (-Y)
-  cylinder(root, obsidian, 0, 0.08, 0, 0.27, 1.15, 14)
-  cylinder(root, titanium, 0, -0.78, 0, 0.27, 0.58, 14, 0.06)
-  // Equatorial glowing containment rings
-  for (const ry of [-0.28, 0.02, 0.32]) {
-    cylinder(root, lit(0x66f4ff, 2.8), 0, ry, 0, 0.295, 0.055, 16)
-  }
-  // Swept quad stabilizers
-  box(root, titanium, 0, 0.62, 0, 1.02, 0.38, 0.045)
-  box(root, titanium, 0, 0.62, 0, 0.045, 0.38, 1.02)
-  bake(root)
-  glow(root, 0x5cf4ff, 0, -0.05, 0, 2.2)
-  glow(root, 0xe8ffff, 0, -0.05, 0, 1.05)
-  return root
+  return novaDrone(true).root
 }
 
 /**
- * First-person left-hand grenade throwing rig holding 3 pre-built switchable grenades
- * (M-67 Frag, M-99 High Explosive demolition canister, and M-1000 Forever War Nova orb).
+ * Fast rocket-propelled Nova Strike Drone (oriented forward along +Z for lookAt flight alignment).
+ * Used for both tactical [G] Nova drones (player-launched or orbital) and heavy [6] LD-9 Nova strikes.
+ */
+export function novaDrone(heavy = false) {
+  const root = new T.Group()
+  const s = heavy ? 1.85 : 1.0
+  const titanium = metal(0x283440, 0.24, 0.86, 1.4)
+  const obsidian = polymer(0x111720, 0.38, 0.32)
+  const slate = metal(0x3a4958, 0.32, 0.78, 1.2)
+
+  // Main angular stealth fuselage oriented along +Z (nose at +Z, rocket booster at -Z)
+  const body = group(root)
+  const hull = cylinder(body, obsidian, 0, 0, 0, 0.085 * s, 0.62 * s, 10)
+  hull.rotation.x = Math.PI / 2
+  // Streamlined payload nose cone (+Z)
+  const nose = cylinder(body, titanium, 0, 0, 0.42 * s, 0.022 * s, 0.24 * s, 10, 0.085 * s)
+  nose.rotation.x = Math.PI / 2
+  // Upper dorsal guidance spine & optical seeker sensor
+  box(body, slate, 0, 0.072 * s, 0.04 * s, 0.052 * s, 0.036 * s, 0.42 * s, 0.008 * s)
+  // Swept delta wings (left & right)
+  for (const side of [-1, 1]) {
+    const wing = box(
+      body,
+      titanium,
+      side * 0.21 * s,
+      -0.008 * s,
+      -0.05 * s,
+      0.36 * s,
+      0.016 * s,
+      0.16 * s,
+      0.004 * s,
+    )
+    wing.rotation.y = side * -0.38
+    // Canted V-tail control fins
+    const fin = box(
+      body,
+      slate,
+      side * 0.11 * s,
+      0.068 * s,
+      -0.25 * s,
+      0.14 * s,
+      0.014 * s,
+      0.11 * s,
+      0.003 * s,
+    )
+    fin.rotation.z = side * 0.68
+    fin.rotation.y = side * -0.2
+  }
+  // Rear rocket thruster nozzle collar (-Z)
+  const nozzle = cylinder(body, slate, 0, 0, -0.35 * s, 0.068 * s, 0.1 * s, 10, 0.054 * s)
+  nozzle.rotation.x = Math.PI / 2
+  // Forward Nova containment rings (signature cyan plasma core bands)
+  const coreMat = lit(0x66f4ff, 3.0)
+  for (const rz of [0.16 * s, 0.26 * s]) {
+    const band = cylinder(body, coreMat, 0, 0, rz, 0.091 * s, 0.024 * s, 12)
+    band.rotation.x = Math.PI / 2
+  }
+  bake(body)
+
+  // Blazing rocket-booster exhaust plume (-Z)
+  const plumeMat = new T.MeshBasicMaterial({
+    color: new T.Color(0x9cf8ff).multiplyScalar(2.6),
+    transparent: true,
+    opacity: 0.92,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const plumeGeo = new T.ConeGeometry(0.078 * s, 0.72 * s, 10)
+  plumeGeo.rotateX(-Math.PI / 2)
+  const plume = new T.Mesh(plumeGeo, plumeMat)
+  plume.position.z = -0.74 * s
+  plume.castShadow = plume.receiveShadow = false
+  root.add(plume)
+
+  // Inner white-hot thrust core cone
+  const corePlumeGeo = new T.ConeGeometry(0.042 * s, 0.44 * s, 8)
+  corePlumeGeo.rotateX(-Math.PI / 2)
+  const corePlume = new T.Mesh(
+    corePlumeGeo,
+    new T.MeshBasicMaterial({
+      color: new T.Color(0xffffff).multiplyScalar(3.0),
+      transparent: true,
+      opacity: 0.95,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  )
+  corePlume.position.z = -0.58 * s
+  corePlume.castShadow = corePlume.receiveShadow = false
+  plume.add(corePlume)
+
+  const halo = glow(root, 0x62f4ff, 0, 0, -0.38 * s, 1.45 * s)
+  const noseGlow = glow(root, 0xd8ffff, 0, 0, 0.22 * s, 0.55 * s)
+  return { root, plume, plumeMat, halo, noseGlow }
+}
+
+/**
+ * First-person left-hand tactical ordnance rig:
+ * - M-67 Frag & M-99 High Explosive throwable grenades
+ * - M-1000 Nova compact handheld Laser Designator & Drone Uplink (NEVER hand-thrown!)
  */
 export function handGrenadeRig() {
   const root = new T.Group()
@@ -1518,17 +1602,22 @@ export function handGrenadeRig() {
   mesh(he, new T.TorusGeometry(0.065, 0.008, 6, 14), heLedMat, 0, 0.056, 0).rotation.x = Math.PI / 2
   he.visible = false
 
-  // 3. M-1000 Forever War Nova Containment Sphere
+  // 3. M-1000 Nova Handheld Tactical Laser Target Designator / Drone Uplink
   const nova = group(mount)
-  const orb = new T.Mesh(new T.IcosahedronGeometry(0.062, 2), novaShell)
-  nova.add(orb)
+  box(nova, novaShell, 0, 0.01, -0.01, 0.072, 0.058, 0.165, 0.008)
+  box(nova, heBody, 0, -0.012, 0.01, 0.056, 0.048, 0.12, 0.006)
+  // Front laser aperture shroud pointing forward (-Z)
+  const lensShroud = cylinder(nova, steel, 0, 0.014, -0.1, 0.022, 0.046, 12)
+  lensShroud.rotation.x = Math.PI / 2
+  // Compact tactical drone-uplink antenna mast
+  cylinder(nova, steel, -0.028, 0.072, 0.04, 0.004, 0.095, 8)
   bake(nova)
-  const novaCoreMat = lit(0x66f4ff, 3.2)
-  const ring1 = mesh(nova, new T.TorusGeometry(0.064, 0.009, 8, 20), novaCoreMat, 0, 0, 0)
-  ring1.rotation.x = Math.PI / 2
-  const ring2 = mesh(nova, new T.TorusGeometry(0.064, 0.007, 8, 20), novaCoreMat, 0, 0, 0)
-  ring2.rotation.y = Math.PI / 2
-  const novaGlow = glow(nova, 0x62f4ff, 0, 0, 0, 0.24)
+  const novaCoreMat = lit(0x66f4ff, 3.0)
+  // Top uplink status bar + front laser emitter diode
+  box(nova, novaCoreMat, 0, 0.041, -0.005, 0.048, 0.007, 0.065)
+  const emitter = cylinder(nova, novaCoreMat, 0, 0.014, -0.124, 0.012, 0.006, 12)
+  emitter.rotation.x = Math.PI / 2
+  const novaGlow = glow(nova, 0x62f4ff, 0, 0.014, -0.132, 0.22)
   nova.visible = false
 
   root.visible = false

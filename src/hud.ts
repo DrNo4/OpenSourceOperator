@@ -26,7 +26,14 @@ import { currentEyeDrop } from './locomotion'
 import type { SquadPreset } from './soldier'
 import { isMissionSector, SECTOR_CATALOG, type SectorId } from './sector'
 import { AIRSTRIKE_COOLDOWN_SEC } from './airstrike'
-import { formatGrenadeCount, grenadeSpec, type GrenadeKind, type GrenadeSupplyMode } from './grenades'
+import {
+  formatGrenadeCount,
+  grenadeSpec,
+  type GrenadeKind,
+  type GrenadeSupplyMode,
+  type NovaDeliveryMode,
+  type ResolvedNovaDelivery,
+} from './grenades'
 
 export function el<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id) as T
@@ -274,6 +281,7 @@ export class Hud {
   private lastGrenadeCooking: boolean | null = null
   private lastGrenadeFuseTr = ''
   private lastDesignatorNova: boolean | null = null
+  private lastNovaDelivery: ResolvedNovaDelivery | '' = ''
   private lastHitOpacity = ''
   private lastHitColor = ''
   private lastHitTransform = ''
@@ -504,6 +512,9 @@ export class Hud {
     selectEl('grenadeSupply').onchange = () => {
       g.setGrenadeSupply(selectEl('grenadeSupply').value as GrenadeSupplyMode)
     }
+    selectEl('novaDelivery').onchange = () => {
+      g.setNovaDelivery(selectEl('novaDelivery').value as NovaDeliveryMode)
+    }
     selectEl('vitalOverlay').onchange = () => {
       s.vitalOverlay = selectEl('vitalOverlay').value as VitalOverlayMode
     }
@@ -527,6 +538,7 @@ export class Hud {
       Object.assign(s, defaults)
       if (g.isMissionMode) s.respawn = false
       g.setGrenadeSupply(g.isMissionMode ? 'tactical' : defaults.grenadeSupply)
+      g.setNovaDelivery(defaults.novaDelivery)
       g.setAILevel(defaults.aiLevel)
       g.setThreatTier(defaults.threatTier)
       if (squadChanged) g.rebuildSquad(defaults.squad)
@@ -637,6 +649,7 @@ export class Hud {
     text('threatSummary', THREAT_PROFILES[s.threatTier].summary)
     selectEl('vitalOverlay').value = s.vitalOverlay
     selectEl('grenadeSupply').value = s.grenadeSupply
+    selectEl('novaDelivery').value = s.novaDelivery
     selectEl('view').selectedIndex = +s.third
     for (const [id] of controls) {
       input(id).value =
@@ -794,6 +807,7 @@ export class Hud {
     this.kit = g.kit
     this.lastAmmoMode = g.ammoModeIndex
     const meta = weaponForKit(g.kit)
+    this.lastNovaDelivery = meta.id === 'novastrike' ? g.resolvedNovaDelivery(true) : ''
 
     for (let i = 0; i < WEAPON_GROUPS.length; i++) {
       const group = WEAPON_GROUPS[i]
@@ -847,8 +861,16 @@ export class Hud {
       this.magEl.style.setProperty('--pips', String(Math.min(gun.magSize, 20)))
       if (this.caliberTagEl.textContent !== gun.tagline) this.caliberTagEl.textContent = gun.tagline
     } else if (meta.id === 'airstrike' || meta.id === 'novastrike') {
-      this.ammoModeBtnEl.hidden = true
-      this.caliberTagEl.style.color = ''
+      if (meta.id === 'novastrike') {
+        const delivery = g.resolvedNovaDelivery(true)
+        this.ammoModeBtnEl.hidden = false
+        this.ammoModeBtnEl.style.setProperty('--ammo-accent', meta.accentColor)
+        this.ammoModeListEl.innerHTML = `<span${delivery === 'orbit' ? ' class="active"' : ''}>ORBITAL</span><em>·</em><span${delivery === 'player' ? ' class="active"' : ''}>PLAYER</span>`
+        this.caliberTagEl.style.color = meta.accentColor
+      } else {
+        this.ammoModeBtnEl.hidden = true
+        this.caliberTagEl.style.color = ''
+      }
       this.gunNameEl.innerHTML = `${meta.code} <span>/</span> ${meta.role}`
       this.ammoEl.innerHTML = '<strong>RDY</strong>'
       this.magEl.style.setProperty('--pips', '1')
@@ -1357,7 +1379,7 @@ export class Hud {
       this.lastDesignatorNova = isNova
       this.designatorHudEl.classList.toggle('nova', isNova)
       this.desHeaderEl.textContent = isNova
-        ? 'LD-9 NOVA // VAPORIZATION ORDNANCE DESIGNATOR'
+        ? 'LD-9 NOVA // DRONE VAPORIZATION DESIGNATOR'
         : 'LD-9 VALKYRIE // LASER TARGET DESIGNATOR'
     }
 
@@ -1369,14 +1391,21 @@ export class Hud {
     const gridStr = pv.valid ? `${pv.point.x.toFixed(1)} / ${pv.point.z.toFixed(1)}` : '--- / ---'
     if (gridStr !== this.lastDesGrid) this.desGridEl.textContent = this.lastDesGrid = gridStr
 
+    const novaDelivery = isNova ? g.resolvedNovaDelivery(true) : 'orbit'
     const flightStr = as.active
       ? isNova
-        ? 'VALKYRIE NOVA · DROP RUN'
+        ? as.activeNovaDelivery === 'player'
+          ? 'NOVA DRONE · PLAYER LAUNCHED'
+          : 'NOVA DRONE · ORBITAL DIVE'
         : 'VALKYRIE FLIGHT · ATTACK RUN'
       : as.cooldown > 0
-        ? `VALKYRIE-1 · REARMING ${Math.ceil(as.cooldown)}s`
+        ? isNova
+          ? `NOVA DRONE · REARMING ${Math.ceil(as.cooldown)}s`
+          : `VALKYRIE-1 · REARMING ${Math.ceil(as.cooldown)}s`
         : isNova
-          ? 'NOVA BOMB · ARMED ON STATION'
+          ? novaDelivery === 'player'
+            ? 'NOVA DRONE · PLAYER ROCKET READY'
+            : 'NOVA DRONE · ORBITAL READY'
           : 'VALKYRIE-1 · ON STATION'
     if (flightStr !== this.lastDesFlight) this.desFlightEl.textContent = this.lastDesFlight = flightStr
 
@@ -1420,6 +1449,13 @@ export class Hud {
           slotSelectionChanged = true
           break
         }
+      }
+      if (
+        !slotSelectionChanged &&
+        g.weaponId === 'novastrike' &&
+        g.resolvedNovaDelivery(true) !== this.lastNovaDelivery
+      ) {
+        slotSelectionChanged = true
       }
     }
     if (slotSelectionChanged) {
@@ -1548,6 +1584,17 @@ export class Hud {
           warnCls = gKind === 'nova' ? 'nova' : gKind === 'he' ? 'he' : ''
         }
       }
+      for (const dr of g.novaDrones) {
+        const dangerR = dr.radius + 2.2
+        const d = Math.hypot(dr.targetPos.x - px, dr.targetPos.y - g.renderPosition.y, dr.targetPos.z - pz)
+        if (d < dangerR && d < bestDist) {
+          bestDist = d
+          warnPos = dr.targetPos
+          warnDist = d
+          warnLabel = 'NOVA'
+          warnCls = 'nova'
+        }
+      }
     }
     const hideGrenade = !warnPos
     if (hideGrenade !== this.lastGrenadeHidden) {
@@ -1623,9 +1670,11 @@ export class Hud {
     }
 
     const msg = g.grenadePrime
-      ? g.grenadePrime.cooking
-        ? `COOKING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.max(0, g.grenadePrime.fuse).toFixed(1)}s  ·  RELEASE [G] TO THROW`
-        : `AIMING ${grenadeSpec(g.grenadePrime.kind).code}  ·  RELEASE [G] THROW  ·  [LMB / R] COOK  ·  [RMB] CANCEL`
+      ? g.grenadePrime.kind === 'nova'
+        ? `DESIGNATING ${grenadeSpec('nova').code} (${g.resolvedNovaDelivery(false) === 'orbit' ? 'ORBITAL DRONE' : 'ROCKET DRONE'})  ·  RELEASE [G] / [LMB] LAUNCH  ·  [R] MODE  ·  [RMB] CANCEL`
+        : g.grenadePrime.cooking
+          ? `COOKING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.max(0, g.grenadePrime.fuse).toFixed(1)}s  ·  RELEASE [G] TO THROW`
+          : `AIMING ${grenadeSpec(g.grenadePrime.kind).code}  ·  RELEASE [G] THROW  ·  [LMB / R] COOK  ·  [RMB] CANCEL`
       : g.notice > 0
         ? g.message
         : g.held

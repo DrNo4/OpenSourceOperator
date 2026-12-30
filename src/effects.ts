@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { V, type Vec, mesh, lit, texture } from './art'
-import { glow } from './models'
+import { glow, novaDrone } from './models'
 import { AudioFX, type SaberCleaveKind, type SaberSwingKind, type SurfaceType } from './audio'
 import type { RadioEvent } from './ai'
 import type { FirearmId } from './weapons'
@@ -203,6 +203,18 @@ export type BolterVisual = {
   root: T.Group
   plume: T.Mesh
   halo: T.Sprite
+  inUse: boolean
+}
+
+export type NovaDroneVisual = {
+  root: T.Group
+  plume: T.Mesh
+  plumeMat: T.MeshBasicMaterial
+  halo: T.Sprite
+  beaconGroup: T.Group
+  beaconShaft: T.Mesh
+  beaconRing: T.Mesh
+  beaconMat: T.MeshBasicMaterial
   inUse: boolean
 }
 
@@ -423,6 +435,7 @@ export class Effects {
   private grenadePool: GrenadeVisual[] = []
   private rocketPool: RocketVisual[] = []
   private bolterPool: BolterVisual[] = []
+  private novaDronePool: NovaDroneVisual[] = []
   private singularityPool: SingularityVisual[] = []
   private heShockwaves: HeShockwaveSlot[] = []
   private novaSpheres: NovaSphereSlot[] = []
@@ -435,6 +448,8 @@ export class Effects {
   private previewCoreDotMat!: T.MeshBasicMaterial
   private previewNovaSphere!: T.Mesh
   private previewNovaSphereMat!: T.ShaderMaterial
+  private previewLaserBeam!: T.Mesh
+  private previewLaserMat!: T.MeshBasicMaterial
 
   constructor(private scene: T.Scene) {
     this.atlas = getWorldDecalAtlas()
@@ -982,14 +997,70 @@ export class Effects {
     this.previewNovaSphere.castShadow = this.previewNovaSphere.receiveShadow = false
     this.previewNovaSphere.visible = false
 
+    this.previewLaserMat = new T.MeshBasicMaterial({
+      color: new T.Color(0x5cf4ff).multiplyScalar(2.4),
+      transparent: true,
+      opacity: 0.72,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    this.previewLaserBeam = new T.Mesh(
+      new T.CylinderGeometry(0.012, 0.012, 1, 6, 1, true),
+      this.previewLaserMat,
+    )
+    this.previewLaserBeam.castShadow = this.previewLaserBeam.receiveShadow = false
+    this.previewLaserBeam.visible = false
+
     this.grenadePreviewRoot.add(
       this.previewBeads,
       this.previewRing,
       this.previewCoreDot,
       this.previewNovaSphere,
+      this.previewLaserBeam,
     )
     this.grenadePreviewRoot.visible = false
     scene.add(this.grenadePreviewRoot)
+
+    // Pre-allocate pooled Fast Nova Strike Drones + target lock beacons (8 slots, zero scene.children leaks!)
+    const beaconShaftGeo = new T.CylinderGeometry(0.08, 0.42, 26, 12, 1, true)
+    const beaconRingGeo = new T.RingGeometry(0.84, 1.0, 36)
+    for (let i = 0; i < 8; i++) {
+      const built = novaDrone(false)
+      built.root.visible = false
+      const beaconGroup = new T.Group()
+      const beaconMat = new T.MeshBasicMaterial({
+        color: new T.Color(0x5cf4ff).multiplyScalar(2.4),
+        transparent: true,
+        opacity: 0.45,
+        side: T.DoubleSide,
+        forceSinglePass: true,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      })
+      const beaconShaft = new T.Mesh(beaconShaftGeo, beaconMat)
+      beaconShaft.position.y = 13
+      beaconShaft.castShadow = beaconShaft.receiveShadow = false
+      const beaconRing = new T.Mesh(beaconRingGeo, beaconMat)
+      beaconRing.rotation.x = -Math.PI / 2
+      beaconRing.position.y = 0.08
+      beaconRing.castShadow = beaconRing.receiveShadow = false
+      beaconGroup.add(beaconShaft, beaconRing)
+      beaconGroup.visible = false
+      scene.add(built.root, beaconGroup)
+      this.novaDronePool.push({
+        root: built.root,
+        plume: built.plume,
+        plumeMat: built.plumeMat,
+        halo: built.halo,
+        beaconGroup,
+        beaconShaft,
+        beaconRing,
+        beaconMat,
+        inUse: false,
+      })
+    }
 
     // Pre-allocate pooled high-velocity HE rockets (shared geometries, zero scene leaks!)
     const rkBodyGeo = new T.CylinderGeometry(0.044, 0.046, 0.42, 8)
@@ -3170,7 +3241,7 @@ export class Effects {
     }
   }
 
-  /** Render live 3D ballistic throw arc + exact blast radius preview while aiming or cooking a grenade. */
+  /** Render live 3D ballistic throw arc OR Nova drone designation beam + exact blast radius preview. */
   updateGrenadePreview(
     points: readonly Vec[],
     landingPos: Vec,
@@ -3180,6 +3251,7 @@ export class Effects {
     fuseFrac: number,
     time: number,
     cooking = true,
+    laserOrigin?: Vec | null,
   ) {
     const baseHex = dangerClose ? 0xff2818 : kind === 'nova' ? 0x5cf4ff : kind === 'he' ? 0xff8224 : 0xa6e85c
     const urgent = cooking && fuseFrac < 0.35
@@ -3194,7 +3266,7 @@ export class Effects {
       .setHex(dangerClose ? 0xff4228 : 0xffffff)
       .multiplyScalar(cooking ? 1.9 : 1.55)
 
-    const startIdx = points.length > 3 ? 2 : 0
+    const startIdx = kind === 'nova' ? 0 : points.length > 3 ? 2 : 0
     const count = Math.min(32, Math.max(0, points.length - startIdx))
     for (let i = 0; i < count; i++) {
       const p = points[i + startIdx]
@@ -3215,20 +3287,31 @@ export class Effects {
     this.previewCoreDot.position.set(landingPos.x, ringY + 0.01, landingPos.z)
     this.previewCoreDot.scale.setScalar(1 + (cooking ? 0.14 : 0.06) * Math.sin(time * (cooking ? 9 : 4.2)))
 
-    // Show exact 3D spherical vaporization preview volume for Nova Grenade!
+    // Show exact 3D spherical vaporization preview volume + designation laser beam for Nova Drone!
     const showNovaPreview = kind === 'nova'
     this.previewNovaSphere.visible = showNovaPreview
     if (showNovaPreview) {
       this.previewNovaSphere.position.copy(landingPos)
       this.previewNovaSphere.scale.setScalar(Math.max(0.6, blastRadius))
       this.previewNovaSphereMat.uniforms.uColor.value.setHex(baseHex).multiplyScalar(glowScale * pulse)
-      this.previewNovaSphereMat.uniforms.uOpacity.value = dangerClose
-        ? cooking
-          ? 0.52
-          : 0.44
-        : cooking
-          ? 0.32
-          : 0.24
+      this.previewNovaSphereMat.uniforms.uOpacity.value = dangerClose ? 0.44 : 0.28
+    }
+
+    if (showNovaPreview && laserOrigin) {
+      const len = laserOrigin.distanceTo(landingPos)
+      if (len > 0.35) {
+        this.previewLaserBeam.position.copy(laserOrigin).lerp(landingPos, 0.5)
+        this.previewLaserBeam.scale.set(0.65, len, 0.65)
+        _bZ.copy(landingPos).sub(laserOrigin).divideScalar(len)
+        this.previewLaserBeam.quaternion.setFromUnitVectors(_bUp.set(0, 1, 0), _bZ)
+        this.previewLaserMat.color.setHex(baseHex).multiplyScalar(2.2 * pulse)
+        this.previewLaserMat.opacity = dangerClose ? 0.85 : 0.64
+        this.previewLaserBeam.visible = true
+      } else {
+        this.previewLaserBeam.visible = false
+      }
+    } else {
+      this.previewLaserBeam.visible = false
     }
 
     this.grenadePreviewRoot.visible = true
@@ -3237,6 +3320,7 @@ export class Effects {
   hideGrenadePreview() {
     this.grenadePreviewRoot.visible = false
     this.previewNovaSphere.visible = false
+    this.previewLaserBeam.visible = false
   }
 
   casingClink(kind: CasingKind, pos?: Vec, surface: SurfaceType = 'concrete') {
@@ -3919,6 +4003,21 @@ export class Effects {
     b.root.visible = false
   }
 
+  acquireNovaDrone(): NovaDroneVisual | null {
+    const slot = this.novaDronePool.find((d) => !d.inUse)
+    if (!slot) return null
+    slot.inUse = true
+    slot.root.visible = true
+    slot.beaconGroup.visible = true
+    return slot
+  }
+
+  releaseNovaDrone(d: NovaDroneVisual) {
+    d.inUse = false
+    d.root.visible = false
+    d.beaconGroup.visible = false
+  }
+
   acquireSingularity(): SingularityVisual | null {
     const slot = this.singularityPool.find((s) => !s.inUse)
     if (!slot) return null
@@ -4393,6 +4492,11 @@ export class Effects {
     for (const b of this.bolterPool) {
       b.inUse = false
       b.root.visible = false
+    }
+    for (const d of this.novaDronePool) {
+      d.inUse = false
+      d.root.visible = false
+      d.beaconGroup.visible = false
     }
     for (const s of this.singularityPool) {
       s.inUse = false

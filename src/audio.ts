@@ -57,6 +57,7 @@ import {
   synthM90,
   synthMetalTear,
   synthNovaDetonation,
+  synthNovaDroneLaunch,
   synthConcreteCrumble,
   synthP42,
   synthPlayerHurt,
@@ -402,8 +403,11 @@ export class AudioFX {
   private prewarmGrenadeBlast(kind: 'frag' | 'he' | 'nova') {
     if (!this.ctx) return
     const sr = synthSr(this.ctx)
-    if (kind === 'nova') this.enqueueSlot0('novaExp', 2, (v) => synthNovaDetonation(sr, false, v))
-    else if (kind === 'he') this.enqueueSlot0('heExp', 2, (v) => synthHeGrenadeBlast(sr, v))
+    if (kind === 'nova') {
+      this.enqueueSlot0('novaExp', 2, (v) => synthNovaDetonation(sr, false, v))
+      this.enqueueSlot0('novaDrone:player:0', 2, (v) => synthNovaDroneLaunch(sr, 'player', false, v))
+      this.enqueueSlot0('novaDrone:orbit:0', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', false, v))
+    } else if (kind === 'he') this.enqueueSlot0('heExp', 2, (v) => synthHeGrenadeBlast(sr, v))
     else this.enqueueSlot0('exp', 2, (v) => synthExplosion(sr, v))
   }
 
@@ -2565,39 +2569,76 @@ export class AudioFX {
     }
   }
 
-  /** Forever War Nova Sphere / Nova Bomb plasma vaporization + vacuum collapse */
+  /** Forever War Nova Bomb cataclysmic close-range lightning thunderclap + atmospheric collapse */
   novaExplode(pos?: Vec, radius = 4.5, mega = false) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay(mega ? 'novaMega' : 'novaExp', 0.04)) return
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
-    const g = mega ? Math.max(0.72, sp.atten * 1.18) : Math.max(0.46, sp.atten * 1.06)
+    const g = mega ? Math.max(0.82, sp.atten * 1.24) : Math.max(0.56, sp.atten * 1.14)
     const key = mega ? 'novaMega' : 'novaExp'
     this.playBuffer(
       this.pickVar(key, 2, (v) => synthNovaDetonation(sr, mega, v)),
       {
-        gain: (mega ? 1.24 : 1.1) * g,
+        gain: (mega ? 1.32 : 1.18) * g,
         rate: 0.96 + Math.random() * 0.08,
-        delay: Math.min(mega ? 0.22 : 0.14, sp.delay),
+        delay: Math.min(mega ? 0.18 : 0.11, sp.delay),
         pan: sp.pan,
-        airHz: Math.max(4200, sp.airHz),
-        hpHz: Math.min(48, sp.hpHz * 0.3),
-        reverb: Math.min(1.0, 0.82 + sp.dist * 0.012),
+        airHz: Math.max(6800, sp.airHz),
+        hpHz: Math.min(36, sp.hpHz * 0.25),
+        reverb: Math.min(1.0, 0.88 + sp.dist * 0.012),
         bus: 'weapon',
       },
     )
-    const duckDist = mega ? 95 : Math.max(18, radius * 3.2)
+    const duckDist = mega ? 115 : Math.max(24, radius * 4.2)
     if (sp.dist < duckDist) {
-      this.triggerBlastDuck(Math.max(mega ? 0.88 : 0.58, 1 - sp.dist / duckDist), Math.min(0.18, sp.delay))
+      this.triggerBlastDuck(Math.max(mega ? 0.95 : 0.72, 1 - sp.dist / duckDist), Math.min(0.14, sp.delay))
     }
   }
 
-  /** Crisp ordnance type switch tactile cue (Frag mechanical click / HE heavy thump / Nova harmonic chime) */
+  /** Fast Nova Strike Drone rocket launch ('player') or supersonic orbital dive roar ('orbit') */
+  novaDroneLaunch(pos: Vec | undefined, delivery: 'player' | 'orbit', mega = false) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const key = `novaDrone:${delivery}:${mega ? 1 : 0}`
+    const buf = this.pickVar(key, 2, (v) => synthNovaDroneLaunch(sr, delivery, mega, v))
+    const g = delivery === 'player' ? (mega ? 0.96 : 0.78) : (mega ? 0.94 : 0.74) * Math.max(0.55, sp.atten)
+    this.playBuffer(buf, {
+      gain: g,
+      rate: 0.96 + Math.random() * 0.08,
+      delay: delivery === 'player' ? 0 : Math.min(0.12, sp.delay),
+      pan: delivery === 'player' ? sp.pan * 0.45 : sp.pan * 0.75,
+      airHz: Math.max(5400, sp.airHz),
+      reverb: delivery === 'orbit' ? 0.62 : 0.36,
+      bus: 'weapon',
+    })
+  }
+
+  /** Grounded tactical relay click when toggling Nova drone delivery mode (Player <-> Orbit) */
+  novaDeliveryToggle(delivery: 'player' | 'orbit') {
+    if (!this.ready()) return
+    const f0 = delivery === 'orbit' ? 480 : 340
+    const f1 = delivery === 'orbit' ? 620 : 270
+    this.toneLayer({ type: 'triangle', f0, f1, dur: 0.036, gain: 0.075, raw: true })
+    this.toneLayer({
+      type: 'triangle',
+      f0: f1 * 1.4,
+      f1: f1 * 1.25,
+      dur: 0.024,
+      gain: 0.04,
+      delay: 0.02,
+      raw: true,
+    })
+  }
+
+  /** Crisp ordnance type switch tactile cue (Frag mechanical click / HE heavy thump / Nova tactical designator click) */
   grenadeSelect(kind: 'frag' | 'he' | 'nova') {
     if (!this.ready()) return
     if (kind === 'nova') {
-      this.toneLayer({ type: 'sine', f0: 660, f1: 1180, dur: 0.075, gain: 0.085, raw: true })
-      this.toneLayer({ type: 'triangle', f0: 1320, f1: 1760, dur: 0.065, gain: 0.05, delay: 0.03, raw: true })
+      // Grounded tactical hardware relay click + crisp low-key targeter arm detent (zero cartoon chime!)
+      this.toneLayer({ type: 'triangle', f0: 420, f1: 280, dur: 0.032, gain: 0.08, raw: true })
+      this.toneLayer({ type: 'triangle', f0: 940, f1: 780, dur: 0.028, gain: 0.045, delay: 0.024, raw: true })
     } else if (kind === 'he') {
       this.toneLayer({ type: 'triangle', f0: 260, f1: 155, dur: 0.075, gain: 0.1, raw: true })
       this.toneLayer({ type: 'sawtooth', f0: 520, f1: 420, dur: 0.045, gain: 0.055, delay: 0.02, raw: true })
@@ -3250,9 +3291,7 @@ export class AudioFX {
     const sr = synthSr(this.ctx)
     const buf = this.bank.get('as:lock', () => synthDesignatorLock(sr))
     this.playBuffer(buf, { gain: 0.42, bus: 'ui', bulletTimePitch: false })
-    // Stagger slot-0 airstrike assets across the 1.5s-3.2s flight window (1 buffer per tick)
-    this.enqueueSingle('as:jet', () => synthJetFlyover(sr))
-    this.enqueueSlot0('as:whistle', 3, (v) => synthBombWhistle(sr, v))
+    // Stagger slot-0 airstrike / Nova drone assets across the flight window (1 buffer per tick)
     const isNova =
       nova !== undefined
         ? nova
@@ -3261,10 +3300,16 @@ export class AudioFX {
           : undefined
     if (isNova === true) {
       this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
+      this.enqueueSlot0('novaDrone:orbit:1', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', true, v))
+      this.enqueueSlot0('novaDrone:player:1', 2, (v) => synthNovaDroneLaunch(sr, 'player', true, v))
     } else if (isNova === false) {
+      this.enqueueSingle('as:jet', () => synthJetFlyover(sr))
+      this.enqueueSlot0('as:whistle', 3, (v) => synthBombWhistle(sr, v))
       this.enqueueSlot0('as:carpet', 3, (v) => synthAirstrikeBlast(sr, false, v))
       this.enqueueSlot0('as:mega', 2, (v) => synthAirstrikeBlast(sr, true, v))
     } else {
+      this.enqueueSingle('as:jet', () => synthJetFlyover(sr))
+      this.enqueueSlot0('as:whistle', 3, (v) => synthBombWhistle(sr, v))
       this.enqueueSlot0('as:carpet', 3, (v) => synthAirstrikeBlast(sr, false, v))
       this.enqueueSlot0('as:mega', 2, (v) => synthAirstrikeBlast(sr, true, v))
       this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
