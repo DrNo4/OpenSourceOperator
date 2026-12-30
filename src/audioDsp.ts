@@ -8,88 +8,124 @@
 
 export type Rng = () => number
 
+type FastRng = Rng & { _s?: number }
+
+const INV_U32 = 1 / 4294967296
+const MAX_U01 = 4294967295 * INV_U32
+
+function nextU01(rng: Rng): number {
+  const prev = (rng as FastRng)._s
+  if (prev === undefined) return rng()
+  const s = (prev + 0x6d2b79f5) | 0
+  ;(rng as FastRng)._s = s
+  let t = Math.imul(s ^ (s >>> 15), 1 | s)
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+  return ((t ^ (t >>> 14)) >>> 0) * INV_U32
+}
+
+function nextU01Unit(rng: Rng): number {
+  const prev = (rng as FastRng)._s
+  if (prev === undefined) {
+    const v = rng()
+    return !(v > 0) ? 0 : v >= 1 ? MAX_U01 : v
+  }
+  const s = (prev + 0x6d2b79f5) | 0
+  ;(rng as FastRng)._s = s
+  let t = Math.imul(s ^ (s >>> 15), 1 | s)
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+  return ((t ^ (t >>> 14)) >>> 0) * INV_U32
+}
+
 /** Fast deterministic PRNG (Mulberry32) for reproducible round-robin sound banks */
 export function makeRng(seed: number): Rng {
-  let s = seed >>> 0
-  return () => {
-    s = (s + 0x6d2b79f5) >>> 0
-    let t = Math.imul(s ^ (s >>> 15), 1 | s)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
+  const fn = (() => nextU01(fn)) as FastRng
+  fn._s = seed | 0
+  return fn
 }
 
 /** Smooth bipolar white sample in [-1, 1] */
-const white = (rng: Rng) => rng() * 2 - 1
+const white = (rng: Rng) => nextU01(rng) * 2 - 1
 
-const CRACKLE_LUT_SIZE = 256
+const CRACKLE_LUT_HALF = 256
+const CRACKLE_LUT_SPAN = CRACKLE_LUT_HALF * 2
 const crackleLuts = new Map<number, Float32Array>()
-let lastCrackleP1 = -1
-let lastCrackleL1: Float32Array | null = null
-let lastCrackleP2 = -1
-let lastCrackleL2: Float32Array | null = null
+const crackleFastLuts: (Float32Array | null)[] = new Array(501).fill(null)
+
+function buildCrackleLut(power: number): Float32Array {
+  const lut = new Float32Array(CRACKLE_LUT_SPAN + 1)
+  const inv = 1 / CRACKLE_LUT_HALF
+  lut[CRACKLE_LUT_HALF] = 0
+  for (let i = 1; i < CRACKLE_LUT_HALF; i++) {
+    const mag = Math.pow(i * inv, power)
+    lut[CRACKLE_LUT_HALF + i] = mag
+    lut[CRACKLE_LUT_HALF - i] = -mag
+  }
+  lut[0] = -1
+  lut[CRACKLE_LUT_SPAN] = 1
+  return lut
+}
 
 function getCrackleLut(power: number): Float32Array | null {
-  if (power === lastCrackleP1) return lastCrackleL1
-  if (power === lastCrackleP2) {
-    const lut = lastCrackleL2
-    lastCrackleP2 = lastCrackleP1
-    lastCrackleL2 = lastCrackleL1
-    lastCrackleP1 = power
-    lastCrackleL1 = lut
-    return lut
+  if (power > 0 && power <= 5) {
+    const key = Math.round(power * 100)
+    if (key / 100 === power) {
+      let fast = crackleFastLuts[key]
+      if (!fast) {
+        fast = buildCrackleLut(power)
+        crackleFastLuts[key] = fast
+      }
+      return fast
+    }
   }
   let lut = crackleLuts.get(power)
   if (!lut) {
     if (!Number.isFinite(power) || power <= 0 || crackleLuts.size >= 64) return null
-    lut = new Float32Array(CRACKLE_LUT_SIZE + 1)
-    const inv = 1 / CRACKLE_LUT_SIZE
-    for (let i = 0; i <= CRACKLE_LUT_SIZE; i++) {
-      lut[i] = Math.pow(i * inv, power)
-    }
-    lut[0] = 0
-    lut[CRACKLE_LUT_SIZE] = 1
+    lut = buildCrackleLut(power)
     crackleLuts.set(power, lut)
   }
-  lastCrackleP2 = lastCrackleP1
-  lastCrackleL2 = lastCrackleL1
-  lastCrackleP1 = power
-  lastCrackleL1 = lut
   return lut
 }
 
 function crackleFromLut(rng: Rng, lut: Float32Array | null, power: number): number {
-  const u = rng() * 2 - 1
-  const a = u < 0 ? -u : u
-  if (!lut) return (u < 0 ? -1 : u > 0 ? 1 : 0) * Math.pow(a, power)
-  const clamped = a > 1 ? 1 : a
-  const pos = clamped * CRACKLE_LUT_SIZE
+  if (!lut) {
+    const u = nextU01(rng) * 2 - 1
+    const a = u < 0 ? -u : u
+    return (u < 0 ? -1 : u > 0 ? 1 : 0) * Math.pow(a, power)
+  }
+  const pos = nextU01Unit(rng) * CRACKLE_LUT_SPAN
   const idx = pos | 0
-  const mag = idx >= CRACKLE_LUT_SIZE ? 1 : lut[idx] + (lut[idx + 1] - lut[idx]) * (pos - idx)
-  return u < 0 ? -mag : u > 0 ? mag : 0
+  return lut[idx] + (lut[idx + 1] - lut[idx]) * (pos - idx)
 }
 
 /** Spiky super-Gaussian crackle sample (models supersonic gas turbulence, gravel, ceramic shatter) */
 function crackle(rng: Rng, power = 3.2): number {
-  const u = rng() * 2 - 1
-  if (power === 2) return u < 0 ? -u * u : u * u
-  if (power === 3) return u * u * u
+  if (power === 2) {
+    const u = nextU01(rng) * 2 - 1
+    return u * Math.abs(u)
+  }
+  if (power === 3) {
+    const u = nextU01(rng) * 2 - 1
+    return u * u * u
+  }
   if (power === 2.5) {
+    const u = nextU01(rng) * 2 - 1
     const a = u < 0 ? -u : u
     return u * a * Math.sqrt(a)
   }
   if (power === 4) {
+    const u = nextU01(rng) * 2 - 1
     const u2 = u * u
-    return u < 0 ? -u2 * u2 : u2 * u2
+    return u * Math.abs(u) * u2
   }
-  const a = u < 0 ? -u : u
   const lut = getCrackleLut(power)
-  if (!lut) return (u < 0 ? -1 : u > 0 ? 1 : 0) * Math.pow(a, power)
-  const clamped = a > 1 ? 1 : a
-  const pos = clamped * CRACKLE_LUT_SIZE
+  if (!lut) {
+    const u = nextU01(rng) * 2 - 1
+    const a = u < 0 ? -u : u
+    return (u < 0 ? -1 : u > 0 ? 1 : 0) * Math.pow(a, power)
+  }
+  const pos = nextU01Unit(rng) * CRACKLE_LUT_SPAN
   const idx = pos | 0
-  const mag = idx >= CRACKLE_LUT_SIZE ? 1 : lut[idx] + (lut[idx + 1] - lut[idx]) * (pos - idx)
-  return u < 0 ? -mag : u > 0 ? mag : 0
+  return lut[idx] + (lut[idx + 1] - lut[idx]) * (pos - idx)
 }
 
 /** Accurate [5/4] Padé tanh(x) for |x| <= 2.5, exact Math.tanh beyond (monotonic, bounded in (-1, 1)) */

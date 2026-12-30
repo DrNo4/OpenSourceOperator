@@ -148,6 +148,7 @@ export class TacticalNav {
   private closedGen: Uint32Array
   private searchGen = 0
   private openHeap: Int32Array
+  private heapPos: Int32Array
   private heapSize = 0
   private rawPath: number[] = []
 
@@ -177,7 +178,8 @@ export class TacticalNav {
     this.cameFrom = new Int32Array(this.cellCount)
     this.visitedGen = new Uint32Array(this.cellCount)
     this.closedGen = new Uint32Array(this.cellCount)
-    this.openHeap = new Int32Array(this.cellCount * 2)
+    this.openHeap = new Int32Array(this.cellCount)
+    this.heapPos = new Int32Array(this.cellCount)
 
     this.cellBarrierId.fill(-1)
     const obstacles = config.obstacles
@@ -196,6 +198,7 @@ export class TacticalNav {
         // Perimeter boundary check
         if (wx < borderXMin || wx > borderXMax || wz < borderZMin || wz > borderZMax) {
           this.blocked[idx] = 1
+          this.baseBlocked[idx] = 1
           continue
         }
         let hit = false
@@ -244,6 +247,9 @@ export class TacticalNav {
   }
 
   isWalkable(x: number, z: number): boolean {
+    if (!(x >= this.minX + 0.4 && x <= this.maxX - 0.4 && z >= this.minZ + 0.4 && z <= this.maxZ - 0.4)) {
+      return false
+    }
     const ix = this.toCellX(x)
     const iz = this.toCellZ(z)
     return this.blocked[iz * this.dimX + ix] === 0
@@ -533,34 +539,41 @@ export class TacticalNav {
     return true
   }
 
-  private pushHeap(idx: number) {
-    if (this.heapSize >= this.openHeap.length) {
-      const next = new Int32Array(Math.max(16, this.openHeap.length * 2))
-      next.set(this.openHeap)
-      this.openHeap = next
-    }
+  private siftUp(pos: number) {
     const heap = this.openHeap
+    const heapPos = this.heapPos
     const fScore = this.fScore
-    let i = this.heapSize++
-    heap[i] = idx
+    let i = pos
+    const idx = heap[i]
     const f = fScore[idx]
     while (i > 0) {
       const p = (i - 1) >> 1
       const pIdx = heap[p]
       if (fScore[pIdx] <= f) break
       heap[i] = pIdx
+      heapPos[pIdx] = i
       i = p
     }
     heap[i] = idx
+    heapPos[idx] = i
+  }
+
+  private pushHeap(idx: number) {
+    const i = this.heapSize++
+    this.openHeap[i] = idx
+    this.heapPos[idx] = i
+    this.siftUp(i)
   }
 
   private popHeap(): number {
     const heap = this.openHeap
+    const heapPos = this.heapPos
     const fScore = this.fScore
     const top = heap[0]
+    heapPos[top] = -1
     const size = --this.heapSize
-    const last = heap[size]
     if (size > 0) {
+      const last = heap[size]
       let i = 0
       const f = fScore[last]
       while (true) {
@@ -576,10 +589,13 @@ export class TacticalNav {
           smallest = r
         }
         if (smallest === i) break
-        heap[i] = heap[smallest]
+        const sIdx = heap[smallest]
+        heap[i] = sIdx
+        heapPos[sIdx] = i
         i = smallest
       }
       heap[i] = last
+      heapPos[last] = i
     }
     return top
   }
@@ -710,14 +726,16 @@ export class TacticalNav {
         }
 
         const tentativeG = curG + stepCost
-        if (visitedGen[nIdx] !== gen || tentativeG < gScore[nIdx]) {
+        const alreadyOpen = visitedGen[nIdx] === gen
+        if (!alreadyOpen || tentativeG < gScore[nIdx]) {
           visitedGen[nIdx] = gen
           cameFrom[nIdx] = cur
           gScore[nIdx] = tentativeG
           const ndx = gx - nx
           const ndz = gz - nz
           fScore[nIdx] = tentativeG + Math.sqrt(ndx * ndx + ndz * ndz)
-          this.pushHeap(nIdx)
+          if (alreadyOpen) this.siftUp(this.heapPos[nIdx])
+          else this.pushHeap(nIdx)
         }
       }
     }

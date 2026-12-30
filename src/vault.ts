@@ -940,6 +940,7 @@ export function vault(
   const exfilRing = new T.Mesh(new T.RingGeometry(3.15, 3.55, 36), exfilRingMat)
   exfilRing.rotation.x = -Math.PI / 2
   exfilRing.position.y = 0.052
+  exfilRing.userData.noCarve = true
   exfilGroup.add(exfilRing)
   const exfilBeamMat = new T.MeshBasicMaterial({
     color: 0x3cf296,
@@ -952,6 +953,7 @@ export function vault(
   const exfilBeam = new T.Mesh(new T.CylinderGeometry(0.18, 1.35, 13, 18, 1, true), exfilBeamMat)
   exfilBeam.position.y = 6.5
   exfilBeam.visible = false
+  exfilBeam.userData.noCarve = true
   exfilGroup.add(exfilBeam)
   const exfilCornerLights: T.MeshBasicMaterial[] = []
   for (const sx of [-3.7, 3.7]) {
@@ -959,7 +961,7 @@ export function vault(
       box(exfilStatic, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
       const lm = lit(0x284038, 0.9)
       exfilCornerLights.push(lm)
-      box(exfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
+      box(exfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2).userData.noCarve = true
     }
   }
   bake(exfilStatic)
@@ -986,6 +988,7 @@ export function vault(
   const altRing = new T.Mesh(new T.RingGeometry(3.15, 3.55, 36), altRingMat)
   altRing.rotation.x = -Math.PI / 2
   altRing.position.y = 0.052
+  altRing.userData.noCarve = true
   altExfilGroup.add(altRing)
   const altBeamMat = new T.MeshBasicMaterial({
     color: 0xff5a28,
@@ -998,6 +1001,7 @@ export function vault(
   const altBeam = new T.Mesh(new T.CylinderGeometry(0.18, 1.35, 13, 18, 1, true), altBeamMat)
   altBeam.position.y = 6.5
   altBeam.visible = false
+  altBeam.userData.noCarve = true
   altExfilGroup.add(altBeam)
   const altCornerLights: T.MeshBasicMaterial[] = []
   for (const sx of [-3.7, 3.7]) {
@@ -1005,7 +1009,7 @@ export function vault(
       box(altExfilStatic, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
       const lm = lit(0x3a2822, 0.9)
       altCornerLights.push(lm)
-      box(altExfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
+      box(altExfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2).userData.noCarve = true
     }
   }
   bake(altExfilStatic)
@@ -1195,6 +1199,7 @@ export function vault(
     toneMapped: false,
   })
   const holoCore = new T.Mesh(new T.OctahedronGeometry(0.42, 1), holoCoreMat)
+  holoCore.userData.noCarve = true
   const holoRingMat = new T.MeshBasicMaterial({
     color: new T.Color(0xffd25a).multiplyScalar(2.2),
     transparent: true,
@@ -1202,14 +1207,17 @@ export function vault(
     toneMapped: false,
   })
   const holoRing1 = new T.Mesh(new T.TorusGeometry(0.62, 0.024, 8, 28), holoRingMat)
+  holoRing1.userData.noCarve = true
   const holoRing2 = new T.Mesh(new T.TorusGeometry(0.5, 0.018, 8, 24), holoRingMat)
   holoRing2.rotation.x = Math.PI * 0.45
+  holoRing2.userData.noCarve = true
   holoGroup.add(holoCore, holoRing1, holoRing2)
   ownedMats.push(holoCoreMat, holoRingMat)
 
   const mfBeaconMat = lit(0xffd25a, 2.4)
   const mfBeacon = cylinder(bpGroup, mfBeaconMat, 0, 2.15, -0.05, 0.09, 0.12, 12)
   mfBeacon.castShadow = false
+  mfBeacon.userData.noCarve = true
   const mfRingMat = new T.MeshBasicMaterial({
     color: 0xffd25a,
     transparent: true,
@@ -1222,6 +1230,7 @@ export function vault(
   const mfRing = new T.Mesh(new T.RingGeometry(1.55, 1.74, 32), mfRingMat)
   mfRing.rotation.x = -Math.PI / 2
   mfRing.position.y = 0.035
+  mfRing.userData.noCarve = true
   bpGroup.add(mfRing)
 
   // Elevated North Command Tower & Chief Architect Suite (y = 3.6m, z in [-28.5, -18.0])

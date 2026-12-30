@@ -755,7 +755,7 @@ export class Effects {
           varying vec3 vViewDir;
           varying float vHeight;
           void main() {
-            float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
+            float ndv = clamp(abs(dot(normalize(vNormalV), normalize(vViewDir))), 0.0, 1.0);
             float rim = pow(1.0 - ndv, 2.2);
             float a = (rim * 0.9 + 0.1) * smoothstep(0.0, 0.12, vHeight) * uOpacity;
             if (a < 0.008) discard;
@@ -979,7 +979,7 @@ export class Effects {
         varying vec3 vNormalV;
         varying vec3 vViewDir;
         void main() {
-          float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
+          float ndv = clamp(abs(dot(normalize(vNormalV), normalize(vViewDir))), 0.0, 1.0);
           float rim = pow(1.0 - ndv, 3.1);
           float a = (rim * 0.92 + 0.025) * uOpacity;
           if (a < 0.008) discard;

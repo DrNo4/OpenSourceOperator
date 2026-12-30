@@ -979,6 +979,7 @@ export class Sandbox {
   private _targets: AnatomicalTarget[] = []
   private _stepGrenades: Grenade[] = []
   private _stepBolters: PlayerBolter[] = []
+  private _stepNovaDrones: ActiveNovaDrone[] = []
   private _stepSingularities: SingularityWell[] = []
   private _rayDir = new V()
   private _coverCheckPos = new V()
@@ -1006,6 +1007,7 @@ export class Sandbox {
   private _lastThreatPos = new V(999, 999, 999)
   private _lastThreatYaw = 999
   private _lastHazardCount = -1
+  private decalIndexCratered = false
   private _leadAim = new V()
   private _barrelAim = new V()
   private _peekCheckDir = new V()
@@ -1285,21 +1287,8 @@ export class Sandbox {
     this.onSectorChange?.(next)
     this.rebuildDestructiblesDecalCache()
     this.rebuildDecalIndex()
+    this.decalIndexCratered = false
     this.rebuildProps()
-    if (isMissionSector(next) && built.botSpawns) {
-      built.botSpawns.forEach((sp, i) =>
-        this.addBot(sp.x, sp.z, sp.role, i, {
-          y: sp.y,
-          patrol: sp.patrol,
-          postYaw: sp.postYaw,
-          isHvt: sp.isHvt,
-          zone: sp.zone,
-          alertState: 'patrol',
-        }),
-      )
-    } else {
-      starts.forEach(([x, z], i) => this.addBot(x, z, undefined, i))
-    }
   }
 
   setMode(next: SectorId) {
@@ -1351,6 +1340,7 @@ export class Sandbox {
         y: sp.y,
         zone: sp.zone ?? 'lab',
         alertState: 'alert',
+        deferBroadphaseSync: true,
       })
       const spawned = this.bots[this.bots.length - 1]
       if (spawned) {
@@ -1359,6 +1349,7 @@ export class Sandbox {
         spawned.fire = 0.55 + i * 0.25
       }
     }
+    this.world.propagateModifiedBodyPositionsToColliders()
     this.fx.radioChirp('contact')
     this.say('SECURITY QRF BREACHING LAB WING', 2.2)
   }
@@ -1590,6 +1581,7 @@ export class Sandbox {
   private clearNovaDrones() {
     for (const dr of this.novaDrones) this.fx.releaseNovaDrone(dr.visual)
     this.novaDrones.length = 0
+    this._stepNovaDrones.length = 0
   }
 
   private clearSingularities() {
@@ -1751,8 +1743,9 @@ export class Sandbox {
     for (const b of this.bots.splice(0)) this.removeBot(b)
     for (let i = 0; i < count; i++) {
       const [x, z] = positions[i] ?? starts[i]
-      this.addBot(x, z, this.roleForIndex(i), i)
+      this.addBot(x, z, this.roleForIndex(i), i, { deferBroadphaseSync: true })
     }
+    this.world.propagateModifiedBodyPositionsToColliders()
     this.world.timestep = step
     this.world.step()
     this.look()
@@ -1771,6 +1764,8 @@ export class Sandbox {
       isHvt?: boolean
       zone?: BotSpawnSpec['zone']
       alertState?: GuardAlertState
+      skipRevive?: boolean
+      deferBroadphaseSync?: boolean
     },
   ) {
     if (x === undefined || z === undefined) {
@@ -1848,11 +1843,11 @@ export class Sandbox {
       poseHostile: false,
     }
     this.bots.push(bot)
-    this.revive(bot)
+    if (!opts?.skipRevive) this.revive(bot, !!opts?.deferBroadphaseSync)
     return true
   }
 
-  private revive(b: Bot) {
+  private revive(b: Bot, deferBroadphaseSync = false) {
     for (let i = 0; i < this.singularities.length; i++) {
       if (this.singularities[i].directBot === b) this.singularities[i].directBot = undefined
     }
@@ -1865,7 +1860,7 @@ export class Sandbox {
     b.collider.setCollisionGroups(PLAYER_BOT_GROUPS)
     b.collider.setSolverGroups(PLAYER_BOT_GROUPS)
     b.body.setTranslation(b.home, true)
-    this.world.propagateModifiedBodyPositionsToColliders()
+    if (!deferBroadphaseSync) this.world.propagateModifiedBodyPositionsToColliders()
     b.previous.copy(b.home)
     b.corpsePos.copy(b.home)
     b.corpseGroundY = Math.max(0.016, b.home.y - 0.974)
@@ -1962,8 +1957,12 @@ export class Sandbox {
         0
     this.airstrike.clear()
     this.destruction.reset()
-    this.sector.restoreBase?.()
-    this.rebuildDecalIndex()
+    const wasCratered = !!this.sector.isBaseCratered?.()
+    if (wasCratered) this.sector.restoreBase?.()
+    if (wasCratered || this.decalIndexCratered) {
+      this.rebuildDecalIndex()
+      this.decalIndexCratered = false
+    }
     this.destructibles.reset()
     this.nav.resetDynamicState()
     this.grenadeInventory = buildGrenadeInventory(this.settings.grenadeSupply)
@@ -1992,6 +1991,7 @@ export class Sandbox {
           isHvt: sp.isHvt,
           zone: sp.zone,
           alertState: 'patrol',
+          skipRevive: true,
         }),
       )
     } else {
@@ -2002,10 +2002,14 @@ export class Sandbox {
           const home = this.bots[i].home.clone()
           this.removeBot(this.bots[i])
           this.bots.splice(i, 1)
-          this.addBot(home.x, home.z, wantRole, i)
+          this.addBot(home.x, home.z, wantRole, i, { skipRevive: true })
           const added = this.bots.pop()!
           this.bots.splice(i, 0, added)
         }
+      }
+      for (let i = this.bots.length; i < starts.length; i++) {
+        const [x, z] = starts[i]
+        this.addBot(x, z, undefined, i, { skipRevive: true })
       }
     }
     for (const p of this.props) {
@@ -2032,7 +2036,8 @@ export class Sandbox {
       this.syncPropStageVisuals(p)
     }
     this.look()
-    for (const b of this.bots) this.revive(b)
+    for (const b of this.bots) this.revive(b, true)
+    this.world.propagateModifiedBodyPositionsToColliders()
     this.world.timestep = step
     this.world.step()
     this.look()
@@ -9371,86 +9376,96 @@ export class Sandbox {
   /** Step active tactical Nova Strike Drones (fast player rocket-drone OR orbital plunge -> Nova vaporization!) */
   private updateNovaDrones(worldDt: number) {
     if (!this.novaDrones.length || worldDt <= 0) return
-    for (let i = this.novaDrones.length - 1; i >= 0; i--) {
-      const dr = this.novaDrones[i]
-      dr.elapsed += worldDt
+    // Snapshot array because triggerNovaVaporization() may vaporize & splice sibling drones mid-tick
+    const snap = this._stepNovaDrones
+    snap.length = this.novaDrones.length
+    for (let k = 0; k < this.novaDrones.length; k++) snap[k] = this.novaDrones[k]
+    try {
+      for (let i = snap.length - 1; i >= 0; i--) {
+        const dr = snap[i]
+        if (!this.novaDrones.includes(dr)) continue
+        dr.elapsed += worldDt
 
-      // Pulse target designation lock beacon until impact
-      const pulse = 0.65 + 0.35 * Math.sin(this.worldTime * 22)
-      dr.visual.beaconMat.opacity = 0.48 * pulse
-      dr.visual.beaconRing.scale.setScalar(
-        Math.max(1.2, Math.min(dr.radius, 5.5)) * (0.94 + 0.08 * Math.sin(this.worldTime * 14)),
-      )
+        // Pulse target designation lock beacon until impact
+        const pulse = 0.65 + 0.35 * Math.sin(this.worldTime * 22)
+        dr.visual.beaconMat.opacity = 0.48 * pulse
+        dr.visual.beaconRing.scale.setScalar(
+          Math.max(1.2, Math.min(dr.radius, 5.5)) * (0.94 + 0.08 * Math.sin(this.worldTime * 14)),
+        )
 
-      if (!dr.launched) {
-        if (dr.elapsed < dr.releaseDelay) continue
-        dr.launched = true
-        dr.visual.root.visible = true
-        this.fx.audio.novaDroneLaunch(dr.targetPos, dr.delivery, false)
-      }
+        if (!dr.launched) {
+          if (dr.elapsed < dr.releaseDelay) continue
+          dr.launched = true
+          dr.visual.root.visible = true
+          this.fx.audio.novaDroneLaunch(dr.targetPos, dr.delivery, false)
+        }
 
-      const flightT = dr.elapsed - dr.releaseDelay
-      const u = Math.min(1, flightT / Math.max(0.08, dr.flightDur))
-      dr.previous.copy(dr.pos)
+        const flightT = dr.elapsed - dr.releaseDelay
+        const u = Math.min(1, flightT / Math.max(0.08, dr.flightDur))
+        dr.previous.copy(dr.pos)
 
-      // Accelerating rocket flight curve
-      const ease = dr.delivery === 'orbit' ? 0.2 * u + 0.8 * u * u : 0.36 * u + 0.64 * u * u
-      const loft = dr.loftHeight > 0 ? Math.sin(u * Math.PI) * dr.loftHeight * (1 - 0.45 * u) : 0
-      dr.pos.set(
-        T.MathUtils.lerp(dr.startPos.x, dr.targetPos.x, ease),
-        T.MathUtils.lerp(dr.startPos.y, dr.targetPos.y, ease) + loft,
-        T.MathUtils.lerp(dr.startPos.z, dr.targetPos.z, ease),
-      )
+        // Accelerating rocket flight curve
+        const ease = dr.delivery === 'orbit' ? 0.2 * u + 0.8 * u * u : 0.36 * u + 0.64 * u * u
+        const loft = dr.loftHeight > 0 ? Math.sin(u * Math.PI) * dr.loftHeight * (1 - 0.45 * u) : 0
+        dr.pos.set(
+          T.MathUtils.lerp(dr.startPos.x, dr.targetPos.x, ease),
+          T.MathUtils.lerp(dr.startPos.y, dr.targetPos.y, ease) + loft,
+          T.MathUtils.lerp(dr.startPos.z, dr.targetPos.z, ease),
+        )
 
-      // Check solid obstacle interception along the fast flight step (e.g. indoor ceiling for forced orbit, or wall in path)
-      let impactPoint: Vec | null = null
-      const stepVec = this._projDir.copy(dr.pos).sub(dr.previous)
-      const stepLen = stepVec.length()
-      if (stepLen > 1e-4 && u < 0.96 && (dr.delivery === 'orbit' || flightT > 0.045)) {
-        stepVec.divideScalar(stepLen)
-        const hit = this.rayEnvironment(dr.previous, stepVec, stepLen)
-        if (hit && hit.timeOfImpact <= stepLen) {
-          impactPoint = dr.previous.clone().addScaledVector(stepVec, hit.timeOfImpact)
+        // Check solid obstacle interception along the fast flight step (e.g. indoor ceiling for forced orbit, or wall in path)
+        let impactPoint: Vec | null = null
+        const stepVec = this._projDir.copy(dr.pos).sub(dr.previous)
+        const stepLen = stepVec.length()
+        if (stepLen > 1e-4 && u < 0.96 && (dr.delivery === 'orbit' || flightT > 0.045)) {
+          stepVec.divideScalar(stepLen)
+          const hit = this.rayEnvironment(dr.previous, stepVec, stepLen)
+          if (hit && hit.timeOfImpact <= stepLen) {
+            impactPoint = dr.previous.clone().addScaledVector(stepVec, hit.timeOfImpact)
+          }
+        }
+
+        if (!impactPoint && u >= 1) {
+          impactPoint = dr.targetPos.clone()
+        }
+
+        if (impactPoint) {
+          this.fx.releaseNovaDrone(dr.visual)
+          const curIdx = this.novaDrones.indexOf(dr)
+          if (curIdx !== -1) this.novaDrones.splice(curIdx, 1)
+          this.triggerNovaVaporization(impactPoint, dr.radius, {
+            mega: false,
+            fromPlayer: true,
+            fromAirstrike: false,
+            craterBase: false,
+          })
+          this.notifyMissionVipOfBlast(impactPoint, Math.max(10.5, dr.radius + 4.5))
+          continue
+        }
+
+        // Align drone nose along flight velocity & animate rocket thruster plume + ion contrail
+        dr.visual.root.position.copy(dr.pos)
+        if (stepLen > 1e-5) {
+          dr.visual.root.lookAt(this._projTrail.copy(dr.pos).add(stepVec))
+        }
+        dr.visual.plume.scale.set(1, 1, 0.8 + 0.42 * Math.sin(this.worldTime * 84 + i * 1.9))
+        dr.trailAccum += worldDt
+        if (dr.trailAccum >= 0.014) {
+          dr.trailAccum = 0
+          this.fx.line(dr.previous, dr.pos, 0x8efaff, dr.delivery === 'orbit' ? 0.055 : 0.036, 0.22)
+          this.fx.smoke(dr.pos.clone(), new V(0, 0.45, 0), {
+            color: dr.delivery === 'orbit' ? 0xc2f6ff : 0xdbe9f2,
+            size: dr.delivery === 'orbit' ? 0.42 : 0.28,
+            grow: 1.05,
+            life: 0.45,
+            opacity: 0.46,
+            drag: 1.8,
+            rise: 0.25,
+          })
         }
       }
-
-      if (!impactPoint && u >= 1) {
-        impactPoint = dr.targetPos.clone()
-      }
-
-      if (impactPoint) {
-        this.fx.releaseNovaDrone(dr.visual)
-        this.novaDrones.splice(i, 1)
-        this.triggerNovaVaporization(impactPoint, dr.radius, {
-          mega: false,
-          fromPlayer: true,
-          fromAirstrike: false,
-          craterBase: false,
-        })
-        this.notifyMissionVipOfBlast(impactPoint, Math.max(10.5, dr.radius + 4.5))
-        continue
-      }
-
-      // Align drone nose along flight velocity & animate rocket thruster plume + ion contrail
-      dr.visual.root.position.copy(dr.pos)
-      if (stepLen > 1e-5) {
-        dr.visual.root.lookAt(this._projTrail.copy(dr.pos).add(stepVec))
-      }
-      dr.visual.plume.scale.set(1, 1, 0.8 + 0.42 * Math.sin(this.worldTime * 84 + i * 1.9))
-      dr.trailAccum += worldDt
-      if (dr.trailAccum >= 0.014) {
-        dr.trailAccum = 0
-        this.fx.line(dr.previous, dr.pos, 0x8efaff, dr.delivery === 'orbit' ? 0.055 : 0.036, 0.22)
-        this.fx.smoke(dr.pos.clone(), new V(0, 0.45, 0), {
-          color: dr.delivery === 'orbit' ? 0xc2f6ff : 0xdbe9f2,
-          size: dr.delivery === 'orbit' ? 0.42 : 0.28,
-          grow: 1.05,
-          life: 0.45,
-          opacity: 0.46,
-          drag: 1.8,
-          rise: 0.25,
-        })
-      }
+    } finally {
+      snap.length = 0
     }
   }
 
@@ -11267,6 +11282,7 @@ export class Sandbox {
     this.sector.craterBase?.(style)
     this.gore.removePoolsInRadius(zone.center.x, zone.center.z, zone.radius + 7.0)
     this.rebuildDecalIndex()
+    this.decalIndexCratered = true
 
     // 2. Sweep any remaining props inside the base footprint so nothing floats intact in the crater
     const sweepR = zone.radius + 6.5

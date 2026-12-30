@@ -1518,6 +1518,10 @@ export class WorldDestructionSystem {
     const clonedBySrc = new Map<T.Material, T.Material>()
     const getCarved = (src: T.Material): T.Material => {
       if (src.userData.__osoCarveInjected) return src
+      if (src.userData.carveInPlace) {
+        injectCarveUniforms(src, this.uniforms)
+        return src
+      }
       let cloned = clonedBySrc.get(src)
       if (!cloned) {
         cloned = src.clone()

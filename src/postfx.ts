@@ -501,7 +501,7 @@ void evalLensBlood(
       sd = vec2(d.x / stretch, d.y);
     }
 
-    float theta = atan(sd.y, sd.x);
+    float theta = dot(sd, sd) > 1e-12 ? atan(sd.y, sd.x) : 0.0;
     float wobble = isHeavy
       ? 1.0 + 0.08 * sin(theta * 2.0 + fi) + 0.06 * cos(theta * 3.0 - fi * 1.7) + 0.04 * sin(theta * 5.0 + fi)
       : 1.0 + 0.08 * sin(theta * 2.0 + fi) + 0.05 * cos(theta * 4.0 - fi * 1.9);
@@ -534,6 +534,12 @@ void evalLensBlood(
   rimDark *= clamp(intensity, 0.0, 1.0);
 }
 
+vec3 sanitizeHdr(vec3 c) {
+  c = mix(c, vec3(0.0), isnan(c));
+  c = mix(c, sign(c) * 65504.0, isinf(c));
+  return clamp(c, vec3(0.0), vec3(65504.0));
+}
+
 void main() {
   vec2 centered = vUv - 0.5;
   float dist2 = dot(centered, centered);
@@ -558,23 +564,24 @@ void main() {
   } else {
     hdr = texture2D(tDiffuse, uvBase).rgb;
   }
+  hdr = sanitizeHdr(hdr);
 
   // Subtle near-field out-of-focus optical blur inside thick visor blood beads (~4cm from eye!)
   if (bloodDepth > 0.25) {
     vec2 blurOff = uTexel * (1.8 + bloodDepth * 2.2);
     vec3 blurS = (
-      texture2D(tDiffuse, clamp(uvBase + vec2(blurOff.x, blurOff.y), vec2(0.001), vec2(0.999))).rgb +
-      texture2D(tDiffuse, clamp(uvBase - vec2(blurOff.x, blurOff.y), vec2(0.001), vec2(0.999))).rgb
+      sanitizeHdr(texture2D(tDiffuse, clamp(uvBase + vec2(blurOff.x, blurOff.y), vec2(0.001), vec2(0.999))).rgb) +
+      sanitizeHdr(texture2D(tDiffuse, clamp(uvBase - vec2(blurOff.x, blurOff.y), vec2(0.001), vec2(0.999))).rgb)
     ) * 0.5;
     hdr = mix(hdr, blurS, clamp(bloodDepth * 0.55, 0.0, 0.52));
   }
 
   // AMD FidelityFX-style Contrast Adaptive Sharpening (CAS) in HDR linear space before tonemapping
   if (uSharpen > 0.01 && bloodMask < 0.15) {
-    vec3 nN = texture2D(tDiffuse, uvBase + vec2(0.0, uTexel.y)).rgb;
-    vec3 nS = texture2D(tDiffuse, uvBase - vec2(0.0, uTexel.y)).rgb;
-    vec3 nE = texture2D(tDiffuse, uvBase + vec2(uTexel.x, 0.0)).rgb;
-    vec3 nW = texture2D(tDiffuse, uvBase - vec2(uTexel.x, 0.0)).rgb;
+    vec3 nN = sanitizeHdr(texture2D(tDiffuse, uvBase + vec2(0.0, uTexel.y)).rgb);
+    vec3 nS = sanitizeHdr(texture2D(tDiffuse, uvBase - vec2(0.0, uTexel.y)).rgb);
+    vec3 nE = sanitizeHdr(texture2D(tDiffuse, uvBase + vec2(uTexel.x, 0.0)).rgb);
+    vec3 nW = sanitizeHdr(texture2D(tDiffuse, uvBase - vec2(uTexel.x, 0.0)).rgb);
     vec3 mn = min(hdr, min(min(nN, nS), min(nE, nW)));
     vec3 mx = max(hdr, max(max(nN, nS), max(nE, nW)));
     // Soft contrast-adaptive weight avoids amplifying high-contrast aliasing edges!
@@ -585,7 +592,7 @@ void main() {
     hdr = clamp(sharpened, mn * 0.92, mx * 1.08);
   }
 
-  vec3 bloom = texture2D(tBloom, uvBase).rgb;
+  vec3 bloom = sanitizeHdr(texture2D(tBloom, uvBase).rgb);
   hdr += bloom * uBloomStrength;
   hdr *= uExposure;
 
