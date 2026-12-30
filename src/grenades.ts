@@ -1,5 +1,14 @@
 export type GrenadeKind = 'frag' | 'he' | 'nova'
 
+export type NovaDeliveryMode = 'auto' | 'player' | 'orbit'
+export type ResolvedNovaDelivery = 'player' | 'orbit'
+
+export const NOVA_DELIVERY_MODES: readonly { value: NovaDeliveryMode; label: string }[] = [
+  { value: 'auto', label: 'Auto (By level)' },
+  { value: 'player', label: 'Player rocket-drone' },
+  { value: 'orbit', label: 'Orbital drone (Above)' },
+] as const
+
 export const GRENADE_ORDER: readonly GrenadeKind[] = ['frag', 'he', 'nova'] as const
 
 export type GrenadeSupplyMode = 'unlimited' | 'tactical' | '0' | '1' | '2' | '3' | '4' | '6' | '8' | '12'
@@ -89,7 +98,7 @@ export const GRENADE_SPECS: Record<GrenadeKind, GrenadeSpec> = {
     code: 'M-1000 NOVA',
     shortName: 'NOVA',
     hudTag: 'NOVA',
-    tagline: 'EXACT SPHERE · COMPLETE VAPORIZATION',
+    tagline: 'DRONE-DELIVERED · EXACT SPHERE VAPORIZATION',
     accentColor: '#5cf4ff',
     accentHex: 0x5cf4ff,
     ledHex: 0x72f8ff,

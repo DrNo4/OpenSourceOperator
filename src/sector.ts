@@ -19,6 +19,7 @@ import type { CarvableBoxSpec } from './destruction'
 import type { TacticalNav } from './nav'
 import type { CoverObstacle } from './ai'
 import type { SoldierRole } from './soldier'
+import type { ResolvedNovaDelivery } from './grenades'
 
 export type SectorId = 'sandbox' | 'mission' | 'airstrike'
 export type MissionKind = 'sabotage' | 'blueprint'
@@ -33,6 +34,10 @@ export type SectorMeta = {
   name: string
   kind: 'sandbox' | 'mission'
   missionKind?: MissionKind
+  /** Default tactical Nova drone launch source for this level ('player' rocket-drone vs 'orbit' high-altitude drone). */
+  novaDelivery: ResolvedNovaDelivery
+  /** Default LD-9 Nova Bomb [6] delivery source for this level ('orbit' on open-sky sectors, 'player' indoors). */
+  novaStrikeDelivery: ResolvedNovaDelivery
   subtitle: string
   description: string
   tags: readonly string[]
@@ -51,6 +56,8 @@ export const SECTOR_CATALOG: readonly SectorMeta[] = [
     code: 'SECTOR 01',
     name: 'Dustfall Range',
     kind: 'sandbox',
+    novaDelivery: 'player',
+    novaStrikeDelivery: 'orbit',
     subtitle: 'Combat Mechanics & Arsenal Lab',
     description:
       'Open-air Super Soldier proving ground for testing weapons, Bullet Time, locational ballistics, gore/ragdolls, destructibles, and Fireteam AI.',
@@ -64,6 +71,8 @@ export const SECTOR_CATALOG: readonly SectorMeta[] = [
     name: 'Blackglass Compound',
     kind: 'mission',
     missionKind: 'sabotage',
+    novaDelivery: 'player',
+    novaStrikeDelivery: 'player',
     subtitle: 'Sabotage & HVT Contract',
     description:
       'Infiltrate the fortified bio-research compound, deploy the mainframe wipe virus, and eliminate Lead Director Dr. Kestrel before he evacuates.',
@@ -77,6 +86,8 @@ export const SECTOR_CATALOG: readonly SectorMeta[] = [
     name: 'Ironspire Vault',
     kind: 'mission',
     missionKind: 'blueprint',
+    novaDelivery: 'orbit',
+    novaStrikeDelivery: 'orbit',
     subtitle: 'Secret Blueprint Heist · Air Strike Test',
     description:
       'Deploy on a safe canyon overlook facing a fortified vault base. Assault inside to steal the secret blueprint (+Bonus) & kill Dr. Vance — or equip [6] LD-9 Valkyrie to call an Air Strike and crater the entire base into ruins.',

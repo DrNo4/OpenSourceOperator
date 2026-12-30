@@ -1049,54 +1049,75 @@ export class View {
       this.designator.laserEmitGlow.visible = g.airstrike.canCall && !g.held && !g.grenadePrime
     }
 
-    // Left-hand Grenade Cooking & Throwing Rig (M-67 Frag, M-99 HE, M-1000 Forever War Nova!)
+    // Left-hand Ordnance Rig:
+    // - M-67 Frag / M-99 HE: grenade cooking & overhand whip throw
+    // - M-1000 Nova: steady handheld laser target designator & drone uplink (never hand-thrown!)
     const priming = g.grenadePrime
     const throwing = g.grenadeThrowAnim > 0
     this.handGrenade.root.visible = !g.held && (!!priming || throwing)
     if (this.handGrenade.root.visible) {
       const gKind = priming ? priming.kind : g.grenadeThrowKind
+      const isNovaDes = gKind === 'nova'
       this.handGrenade.frag.visible = gKind === 'frag'
       this.handGrenade.he.visible = gKind === 'he'
-      this.handGrenade.nova.visible = gKind === 'nova'
+      this.handGrenade.nova.visible = isNovaDes
       if (priming) {
         const lift = Math.min(1, priming.holdTime * 7.5)
-        const cooking = priming.cooking
-        const urgent = cooking && priming.fuse < 0.8
-        const pinSnap = cooking ? Math.exp(-priming.cookTime * 18) * 0.032 : 0
-        const tremor = urgent ? Math.sin(g.time * 52) * 0.008 : 0
-        this.handGrenade.root.position.set(
-          T.MathUtils.lerp(-0.42, -0.22, lift) + tremor - pinSnap * 0.45,
-          T.MathUtils.lerp(-0.46, -0.15, lift) +
-            Math.sin(g.time * (cooking ? 4.5 : 2.8)) * (cooking ? 0.005 : 0.0035) +
-            pinSnap,
-          T.MathUtils.lerp(-0.28, -0.44, lift) + pinSnap * 0.65,
-        )
-        this.handGrenade.root.rotation.set(
-          0.18 + (1 - lift) * 0.4 - pinSnap * 3.8,
-          0.25,
-          -0.18 + (cooking ? -0.06 : 0),
-        )
-        if (cooking) {
-          const blink = Math.sin(g.time * (urgent ? 32 : 12)) > 0
-          this.handGrenade.fragLedMat.color
-            .setHex(blink ? 0xff4622 : 0x52100a)
-            .multiplyScalar(blink ? 2.4 : 0.8)
-          this.handGrenade.heLedMat.color
-            .setHex(blink ? 0xff921c : 0x522208)
-            .multiplyScalar(blink ? 2.8 : 0.8)
-          this.handGrenade.novaCoreMat.color
-            .setHex(blink ? 0x8efaff : 0x249ab8)
-            .multiplyScalar(blink ? 3.4 : 1.5)
-          this.handGrenade.novaGlow.scale.setScalar(blink ? (urgent ? 0.34 : 0.25) : 0.16)
+        if (isNovaDes) {
+          // Steady handheld laser designator aiming pose (zero grenade pin-pull or overhand whip!)
+          this.handGrenade.root.position.set(
+            T.MathUtils.lerp(-0.42, -0.21, lift),
+            T.MathUtils.lerp(-0.42, -0.16, lift) + Math.sin(g.time * 2.6) * 0.0025,
+            T.MathUtils.lerp(-0.26, -0.46, lift),
+          )
+          this.handGrenade.root.rotation.set(0.04 + (1 - lift) * 0.25, 0.14, -0.05)
+          const pulse = 1.85 + 0.75 * Math.sin(g.time * 10)
+          this.handGrenade.novaCoreMat.color.setHex(0x66f4ff).multiplyScalar(pulse)
+          this.handGrenade.novaGlow.scale.setScalar(0.2 + 0.05 * Math.sin(g.time * 10))
         } else {
-          // Steady safe standby glow while aiming with safety spoon held
-          this.handGrenade.fragLedMat.color.setHex(0x82e854).multiplyScalar(1.15)
-          this.handGrenade.heLedMat.color.setHex(0xd88830).multiplyScalar(1.2)
-          this.handGrenade.novaCoreMat.color.setHex(0x46c4df).multiplyScalar(1.45)
-          this.handGrenade.novaGlow.scale.setScalar(0.17)
+          const cooking = priming.cooking
+          const urgent = cooking && priming.fuse < 0.8
+          const pinSnap = cooking ? Math.exp(-priming.cookTime * 18) * 0.032 : 0
+          const tremor = urgent ? Math.sin(g.time * 52) * 0.008 : 0
+          this.handGrenade.root.position.set(
+            T.MathUtils.lerp(-0.42, -0.22, lift) + tremor - pinSnap * 0.45,
+            T.MathUtils.lerp(-0.46, -0.15, lift) +
+              Math.sin(g.time * (cooking ? 4.5 : 2.8)) * (cooking ? 0.005 : 0.0035) +
+              pinSnap,
+            T.MathUtils.lerp(-0.28, -0.44, lift) + pinSnap * 0.65,
+          )
+          this.handGrenade.root.rotation.set(
+            0.18 + (1 - lift) * 0.4 - pinSnap * 3.8,
+            0.25,
+            -0.18 + (cooking ? -0.06 : 0),
+          )
+          if (cooking) {
+            const blink = Math.sin(g.time * (urgent ? 32 : 12)) > 0
+            this.handGrenade.fragLedMat.color
+              .setHex(blink ? 0xff4622 : 0x52100a)
+              .multiplyScalar(blink ? 2.4 : 0.8)
+            this.handGrenade.heLedMat.color
+              .setHex(blink ? 0xff921c : 0x522208)
+              .multiplyScalar(blink ? 2.8 : 0.8)
+          } else {
+            // Steady safe standby glow while aiming with safety spoon held
+            this.handGrenade.fragLedMat.color.setHex(0x82e854).multiplyScalar(1.15)
+            this.handGrenade.heLedMat.color.setHex(0xd88830).multiplyScalar(1.2)
+          }
         }
+        this.handGrenade.mount.visible = true
+      } else if (isNovaDes) {
+        // Crisp uplink launch-confirm kick & stow for Nova designator (NOT a grenade throw!)
+        const u = 1 - g.grenadeThrowAnim / 0.36
+        const kickBack = Math.exp(-u * 9) * 0.045
+        const drop = Math.max(0, (u - 0.25) / 0.75)
+        this.handGrenade.root.position.set(-0.21 - drop * 0.14, -0.16 - drop * 0.28, -0.46 + kickBack)
+        this.handGrenade.root.rotation.set(0.04 + kickBack * 3.2 - drop * 0.3, 0.14, -0.05)
+        this.handGrenade.novaCoreMat.color.setHex(0x9cfaff).multiplyScalar(2.8 * (1 - drop))
+        this.handGrenade.novaGlow.scale.setScalar(0.28 * (1 - drop))
+        this.handGrenade.mount.visible = true
       } else {
-        // Crisp overhand whip-release animation!
+        // Crisp overhand whip-release animation for Frag / HE grenades!
         const u = 1 - g.grenadeThrowAnim / 0.36
         const whip = Math.sin(Math.min(1, u * 1.45) * Math.PI)
         this.handGrenade.root.position.set(
@@ -1108,7 +1129,6 @@ export class View {
         // Hide the grenade mesh once released past peak of throw!
         this.handGrenade.mount.visible = u < 0.35
       }
-      if (priming) this.handGrenade.mount.visible = true
     }
 
     // Titan Shock Fist (Juggernaut)

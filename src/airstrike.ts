@@ -1,7 +1,8 @@
 import * as T from 'three'
 import { V, type Vec } from './art'
-import { glow, jdamBomb, novaBomb, valkyrieJet } from './models'
+import { glow, jdamBomb, novaDrone, valkyrieJet } from './models'
 import type { Effects } from './effects'
+import type { ResolvedNovaDelivery } from './grenades'
 
 export type AirstrikeTargetMode = 'none' | 'tactical' | 'base' | 'danger'
 export type AirstrikeOrdnance = 'jdam' | 'nova'
@@ -85,6 +86,8 @@ export class AirstrikeController {
   willCraterBase = false
   activeOrdnance: AirstrikeOrdnance = 'jdam'
   previewOrdnance: AirstrikeOrdnance = 'jdam'
+  activeNovaDelivery: ResolvedNovaDelivery = 'orbit'
+  previewNovaDelivery: ResolvedNovaDelivery = 'orbit'
   strikeCenter = new V()
   preview: AirstrikeDesignatorPreview = {
     valid: false,
@@ -131,16 +134,19 @@ export class AirstrikeController {
   // 6 pooled JDAM bombs
   private bombs: ActiveBomb[] = []
 
-  // Dedicated Nova Bomb ordnance for LD-9 Nova airstrike mode
+  // Dedicated Heavy Nova Strike Drone for LD-9 Nova mode (Orbital OR Player-launched!)
   private novaDrop: {
     mesh: T.Group
+    plume: T.Mesh
+    delivery: ResolvedNovaDelivery
     active: boolean
     detonated: boolean
-    whistled: boolean
+    soundPlayed: boolean
     releaseTime: number
     impactTime: number
     startPos: Vec
     targetPos: Vec
+    loftHeight: number
     radius: number
     trailAccum: number
   }
@@ -338,19 +344,22 @@ export class AirstrikeController {
       })
     }
 
-    // 4b. Dedicated Forever War Nova Bomb drop model
-    const novaMesh = novaBomb()
-    novaMesh.visible = false
-    this.root.add(novaMesh)
+    // 4b. Dedicated Forever War Heavy Nova Strike Drone (fast orbital plunge OR player rocket launch!)
+    const heavyDrone = novaDrone(true)
+    heavyDrone.root.visible = false
+    this.root.add(heavyDrone.root)
     this.novaDrop = {
-      mesh: novaMesh,
+      mesh: heavyDrone.root,
+      plume: heavyDrone.plume,
+      delivery: 'orbit',
       active: false,
       detonated: false,
-      whistled: false,
-      releaseTime: 1.68,
-      impactTime: 2.65,
+      soundPlayed: false,
+      releaseTime: 0.16,
+      impactTime: 1.42,
       startPos: new V(),
       targetPos: new V(),
+      loftHeight: 0,
       radius: 14,
       trailAccum: 0,
     }
@@ -551,8 +560,11 @@ export class AirstrikeController {
     const isNova = (this.active ? this.activeOrdnance : this.previewOrdnance) === 'nova'
     if (this.active) {
       if (isNova) {
-        if (this.elapsed < 1.65) return 'NOVA LOCKED · VALKYRIE INBOUND'
-        if (this.elapsed < 2.8) return 'NOVA BOMB RELEASED · CLEAR SPHERE'
+        if (this.elapsed < this.novaDrop.impactTime) {
+          return this.activeNovaDelivery === 'player'
+            ? 'NOVA DRONE LAUNCHED · CLEAR SPHERE'
+            : 'ORBITAL NOVA DRONE INBOUND · CLEAR SPHERE'
+        }
         return 'BDA · ZONE VAPORIZED'
       }
       if (this.elapsed < 1.35) return 'STRIKE LOCKED · VALKYRIE INBOUND'
@@ -564,7 +576,12 @@ export class AirstrikeController {
       return isNova ? 'BASE LOCKED · NOVA VAPORIZATION' : 'BASE LOCKED · FULL CRATER STRIKE'
     }
     if (this.preview.mode === 'danger') return 'DANGER CLOSE · MOVE BACK'
-    return isNova ? 'VALKYRIE NOVA · READY' : 'VALKYRIE-1 · READY'
+    if (isNova) {
+      return this.previewNovaDelivery === 'player'
+        ? 'NOVA DRONE (PLAYER) · READY'
+        : 'NOVA DRONE (ORBIT) · READY'
+    }
+    return 'VALKYRIE-1 · READY'
   }
 
   /** Update live laser beam & ground target reticle while player equips the LD-9 Valkyrie / LD-9 Nova */
@@ -579,8 +596,10 @@ export class AirstrikeController {
     time: number,
     aiming = false,
     ordnance: AirstrikeOrdnance = 'jdam',
+    novaDelivery: ResolvedNovaDelivery = 'orbit',
   ) {
     this.previewOrdnance = ordnance
+    this.previewNovaDelivery = novaDelivery
     if (!equipped || !aimPoint || !this.canCall) {
       this.preview.valid = false
       this.preview.mode = 'none'
@@ -644,7 +663,7 @@ export class AirstrikeController {
     this.previewGroup.visible = true
   }
 
-  /** Initiate a full cinematic twin-jet JDAM OR Forever War Nova Bomb air strike onto `target`! */
+  /** Initiate a twin-jet JDAM air strike OR fast drone-delivered Nova Bomb strike onto `target`! */
   callStrike(
     target: Vec,
     playerYaw: number,
@@ -652,6 +671,8 @@ export class AirstrikeController {
     baseCratered: boolean,
     fx: Effects,
     ordnance: AirstrikeOrdnance = 'jdam',
+    novaDelivery: ResolvedNovaDelivery = 'orbit',
+    launchOrigin?: Vec,
   ): boolean {
     if (!this.canCall) return false
 
@@ -661,6 +682,7 @@ export class AirstrikeController {
       Math.hypot(target.x - baseZone.center.x, target.z - baseZone.center.z) <= baseZone.radius + 7.5
 
     this.activeOrdnance = ordnance
+    this.activeNovaDelivery = novaDelivery
     this.willCraterBase = locksBase
     this.craterTriggered = false
     this.strikeCenter.copy(locksBase ? baseZone!.center : target)
@@ -699,17 +721,42 @@ export class AirstrikeController {
     }
     this.novaDrop.active = false
     this.novaDrop.detonated = ordnance !== 'nova'
-    this.novaDrop.whistled = false
+    this.novaDrop.soundPlayed = false
     this.novaDrop.trailAccum = 0
     this.novaDrop.mesh.visible = false
 
     if (ordnance === 'nova') {
-      // Single colossal Forever War Nova Bomb released directly over strikeCenter!
-      this.novaDrop.releaseTime = 1.65
-      this.novaDrop.impactTime = 2.62
+      // Fast drone-delivered Nova Bomb: either supersonic orbital plunge OR player-launched rocket-drone!
+      this.novaDrop.delivery = novaDelivery
       this.novaDrop.targetPos.copy(this.strikeCenter)
       this.novaDrop.radius = locksBase ? 26.0 : 14.0
-      this.craterTriggerTime = 2.66
+      if (novaDelivery === 'player') {
+        if (launchOrigin) {
+          this.novaDrop.startPos.copy(launchOrigin)
+        } else {
+          this.novaDrop.startPos
+            .copy(this.strikeCenter)
+            .add(new V(Math.sin(playerYaw) * 18, 2.2, Math.cos(playerYaw) * 18))
+        }
+        const dist = this.novaDrop.startPos.distanceTo(this.strikeCenter)
+        const travelDur = Math.max(0.32, Math.min(1.12, dist / 66))
+        this.novaDrop.releaseTime = 0.04
+        this.novaDrop.impactTime = 0.04 + travelDur
+        this.novaDrop.loftHeight = Math.min(4.2, dist * 0.08)
+        this.craterTriggerTime = this.novaDrop.impactTime + 0.03
+      } else {
+        // Steep high-altitude orbital / remote-base rocket dive directly onto the designated spot!
+        _jetRight.crossVectors(this.flightDir, _up).normalize()
+        this.novaDrop.startPos
+          .copy(this.strikeCenter)
+          .addScaledVector(this.flightDir, -24)
+          .addScaledVector(_jetRight, 10)
+        this.novaDrop.startPos.y = this.strikeCenter.y + 158
+        this.novaDrop.releaseTime = 0.16
+        this.novaDrop.impactTime = 1.42
+        this.novaDrop.loftHeight = 0
+        this.craterTriggerTime = 1.45
+      }
     } else {
       // Schedule 6 staggered JDAM bombs (5 perimeter/wing carpet strikes + 1 massive centerpiece bunker-buster!)
       const spread = locksBase ? 14.5 : 8.2
@@ -745,7 +792,7 @@ export class AirstrikeController {
     }
 
     // Immediate tactile laser-lock audio!
-    fx.audio.airstrikeLock()
+    fx.audio.airstrikeLock(ordnance === 'nova')
     return true
   }
 
@@ -1035,21 +1082,22 @@ export class AirstrikeController {
 
     this.elapsed += worldDt
     const t = this.elapsed
+    const isNovaStrike = this.activeOrdnance === 'nova'
 
-    // Radio confirmation right after laser lock
-    if (!this.radioInboundPlayed && t >= 0.38) {
-      this.radioInboundPlayed = true
-      fx.audio.airstrikeRadio('inbound')
-    }
-
-    // Twin supersonic jet flyover audio synced to overhead pass!
-    if (!this.jetAudioPlayed && t >= 0.55) {
-      this.jetAudioPlayed = true
-      fx.audio.airstrikeJetPass()
+    // Radio confirmation & twin supersonic jet flyover ONLY for JDAM Valkyrie strikes!
+    if (!isNovaStrike) {
+      if (!this.radioInboundPlayed && t >= 0.38) {
+        this.radioInboundPlayed = true
+        fx.audio.airstrikeRadio('inbound')
+      }
+      if (!this.jetAudioPlayed && t >= 0.55) {
+        this.jetAudioPlayed = true
+        fx.audio.airstrikeJetPass()
+      }
     }
 
     // Target beacon pulse + marking smoke flare until centerpiece impact!
-    const beaconEnd = this.activeOrdnance === 'nova' ? this.novaDrop.impactTime : 3.18
+    const beaconEnd = isNovaStrike ? this.novaDrop.impactTime : 3.18
     if (t < beaconEnd) {
       const pulse = 0.65 + 0.45 * Math.sin(t * 16)
       this.beaconShaftMat.opacity = 0.34 * pulse
@@ -1062,7 +1110,7 @@ export class AirstrikeController {
           new V(this.strikeCenter.x, this.strikeCenter.y + 0.4, this.strikeCenter.z),
           new V((Math.random() - 0.5) * 1.2 + 0.6, 3.8 + Math.random() * 1.8, (Math.random() - 0.5) * 1.2),
           {
-            color: this.activeOrdnance === 'nova' ? 0x5cf4ff : 0xd83226,
+            color: isNovaStrike ? 0x5cf4ff : 0xd83226,
             size: 0.45,
             grow: 1.9,
             life: 1.6,
@@ -1076,54 +1124,60 @@ export class AirstrikeController {
       this.beaconGroup.visible = false
     }
 
-    // Animate Twin Valkyrie Stealth Strike Fighters across the desert sky (t = 0.7s .. 4.3s)!
-    const jetSpeed = 148
-    _jetRight.crossVectors(this.flightDir, _up).normalize()
-    const jetYaw = Math.atan2(-this.flightDir.x, -this.flightDir.z)
-    for (let i = 0; i < this.jets.length; i++) {
-      const jet = this.jets[i]
-      const jetTime = t - 0.75 - i * 0.18
-      if (jetTime < 0 || jetTime > 3.65) {
-        jet.root.visible = false
-        continue
-      }
-      jet.root.visible = true
-      const distAlong = jetTime * jetSpeed
-      // Smooth slight dive toward target then crisp afterburner climb-out after weapon release!
-      const passU = distAlong - 245
-      const climb = passU > 24 ? Math.pow((passU - 24) * 0.015, 1.7) * 18 : 0
-      const pitch = passU > 24 ? Math.min(0.32, (passU - 24) * 0.0022) : -0.04
-      const bank =
-        passU > 10 ? Math.min(0.42, (passU - 10) * 0.0035) * (i === 0 ? 1 : -0.85) : 0.06 * (i === 0 ? 1 : -1)
+    // Animate Twin Valkyrie Stealth Strike Fighters across the desert sky (JDAM strikes only!)
+    if (!isNovaStrike) {
+      const jetSpeed = 148
+      _jetRight.crossVectors(this.flightDir, _up).normalize()
+      const jetYaw = Math.atan2(-this.flightDir.x, -this.flightDir.z)
+      for (let i = 0; i < this.jets.length; i++) {
+        const jet = this.jets[i]
+        const jetTime = t - 0.75 - i * 0.18
+        if (jetTime < 0 || jetTime > 3.65) {
+          jet.root.visible = false
+          continue
+        }
+        jet.root.visible = true
+        const distAlong = jetTime * jetSpeed
+        // Smooth slight dive toward target then crisp afterburner climb-out after weapon release!
+        const passU = distAlong - 245
+        const climb = passU > 24 ? Math.pow((passU - 24) * 0.015, 1.7) * 18 : 0
+        const pitch = passU > 24 ? Math.min(0.32, (passU - 24) * 0.0022) : -0.04
+        const bank =
+          passU > 10
+            ? Math.min(0.42, (passU - 10) * 0.0035) * (i === 0 ? 1 : -0.85)
+            : 0.06 * (i === 0 ? 1 : -1)
 
-      _jetPos
-        .copy(this.flightOrigin)
-        .addScaledVector(this.flightDir, distAlong)
-        .addScaledVector(_jetRight, i === 0 ? -5.5 : 10.5)
-      _jetPos.y = 33 + i * 3.2 + climb
-      jet.root.position.copy(_jetPos)
-      jet.root.rotation.set(pitch, jetYaw, bank, 'YXZ')
+        _jetPos
+          .copy(this.flightOrigin)
+          .addScaledVector(this.flightDir, distAlong)
+          .addScaledVector(_jetRight, i === 0 ? -5.5 : 10.5)
+        _jetPos.y = 33 + i * 3.2 + climb
+        jet.root.position.copy(_jetPos)
+        jet.root.rotation.set(pitch, jetYaw, bank, 'YXZ')
 
-      // Flickering HDR afterburner thrust cones!
-      const thrustScale = 0.85 + 0.3 * Math.sin(t * 72 + i * 2.1) + (passU > 20 ? 0.35 : 0)
-      jet.afterburnerGroup.scale.set(1, 1, thrustScale)
+        // Flickering HDR afterburner thrust cones!
+        const thrustScale = 0.85 + 0.3 * Math.sin(t * 72 + i * 2.1) + (passU > 20 ? 0.35 : 0)
+        jet.afterburnerGroup.scale.set(1, 1, thrustScale)
 
-      // High-altitude jet contrail & exhaust ribbons
-      jet.trailAccum += worldDt
-      if (jet.trailAccum >= 0.045) {
-        jet.trailAccum = 0
-        _jetFwd.copy(this.flightDir)
-        for (const ws of [-6.0, 6.0]) {
-          fx.smoke(
-            _jetPos.clone().addScaledVector(_jetRight, ws).addScaledVector(_jetFwd, -2.5),
-            _jetFwd
-              .clone()
-              .multiplyScalar(-4)
-              .add(new V(0, 0.3, 0)),
-            { color: 0xeaf0f6, size: 0.72, grow: 2.8, life: 1.85, opacity: 0.32, drag: 1.2, rise: 0.15 },
-          )
+        // High-altitude jet contrail & exhaust ribbons
+        jet.trailAccum += worldDt
+        if (jet.trailAccum >= 0.045) {
+          jet.trailAccum = 0
+          _jetFwd.copy(this.flightDir)
+          for (const ws of [-6.0, 6.0]) {
+            fx.smoke(
+              _jetPos.clone().addScaledVector(_jetRight, ws).addScaledVector(_jetFwd, -2.5),
+              _jetFwd
+                .clone()
+                .multiplyScalar(-4)
+                .add(new V(0, 0.3, 0)),
+              { color: 0xeaf0f6, size: 0.72, grow: 2.8, life: 1.85, opacity: 0.32, drag: 1.2, rise: 0.15 },
+            )
+          }
         }
       }
+    } else {
+      for (const jet of this.jets) jet.root.visible = false
     }
 
     // Update falling JDAM / Bunker-Buster Bombs & trigger detonations!
@@ -1198,53 +1252,54 @@ export class AirstrikeController {
       }
     }
 
-    // Update falling Forever War Nova Bomb ordnance (when LD-9 Nova mode is active!)
-    if (this.activeOrdnance === 'nova' && !this.novaDrop.detonated) {
+    // Update fast rocket-propelled Heavy Nova Strike Drone (Orbital dive OR Player-launched!)
+    if (isNovaStrike && !this.novaDrop.detonated) {
       const nb = this.novaDrop
       if (!nb.active && t >= nb.releaseTime) {
         nb.active = true
-        const leadJet = this.jets[0]
-        if (leadJet.root.visible) {
-          nb.startPos.copy(leadJet.root.position)
-          nb.startPos.y -= 1.4
-        } else {
-          nb.startPos.copy(nb.targetPos).addScaledVector(this.flightDir, -34)
-          nb.startPos.y = 35
-        }
         nb.mesh.position.copy(nb.startPos)
-        nb.mesh.scale.setScalar(1.65)
+        nb.mesh.lookAt(nb.targetPos)
         nb.mesh.visible = true
+        if (!nb.soundPlayed) {
+          nb.soundPlayed = true
+          fx.audio.novaDroneLaunch(nb.delivery === 'player' ? nb.startPos : nb.targetPos, nb.delivery, true)
+        }
+        if (nb.delivery === 'player') {
+          fx.flashLight(nb.startPos, 0x8efaff, 14, 14, 0.14)
+          fx.burst(nb.startPos, 0x9cf8ff, 14, 8)
+        }
       }
       if (nb.active) {
         const dur = Math.max(0.2, nb.impactTime - nb.releaseTime)
         const u = Math.min(1, (t - nb.releaseTime) / dur)
-        if (!nb.whistled && nb.impactTime - t <= 0.72) {
-          nb.whistled = true
-          fx.audio.airstrikeBombWhistle(nb.targetPos)
-        }
-        const horizEase = 1 - Math.pow(1 - u, 1.45)
-        const vertDrop = u * u
         const prevPos = nb.mesh.position.clone()
+        // Fast accelerating rocket profile (supersonic dive from orbit or guided rocket arc from player!)
+        const ease = nb.delivery === 'orbit' ? 0.22 * u + 0.78 * u * u : 0.34 * u + 0.66 * u * u
+        const loft = nb.loftHeight > 0 ? Math.sin(u * Math.PI) * nb.loftHeight * (1 - 0.45 * u) : 0
         nb.mesh.position.set(
-          T.MathUtils.lerp(nb.startPos.x, nb.targetPos.x, horizEase),
-          T.MathUtils.lerp(nb.startPos.y, nb.targetPos.y + 0.4, vertDrop),
-          T.MathUtils.lerp(nb.startPos.z, nb.targetPos.z, horizEase),
+          T.MathUtils.lerp(nb.startPos.x, nb.targetPos.x, ease),
+          T.MathUtils.lerp(nb.startPos.y, nb.targetPos.y + 0.35, ease) + loft,
+          T.MathUtils.lerp(nb.startPos.z, nb.targetPos.z, ease),
         )
         _dir.copy(nb.mesh.position).sub(prevPos)
         if (_dir.lengthSq() > 1e-6) {
-          _dir.normalize()
-          nb.mesh.quaternion.setFromUnitVectors(new V(0, -1, 0), _dir)
+          nb.mesh.lookAt(_jetPos.copy(nb.mesh.position).add(_dir))
         }
+        // Flickering high-thrust rocket exhaust plume
+        nb.plume.scale.set(1, 1, 0.85 + 0.4 * Math.sin(t * 78))
+
+        // Luminous rocket-drone contrail & plasma sparks
         nb.trailAccum += worldDt
-        if (nb.trailAccum >= 0.025) {
+        if (nb.trailAccum >= 0.018) {
           nb.trailAccum = 0
-          fx.smoke(nb.mesh.position.clone(), new V(0, 0.5, 0), {
-            color: 0x7ef8ff,
-            size: 0.65,
-            grow: 1.3,
-            life: 0.65,
-            opacity: 0.58,
-            drag: 1.8,
+          fx.line(prevPos, nb.mesh.position, 0x9cf8ff, 0.12, 0.26)
+          fx.smoke(nb.mesh.position.clone(), new V(0, 0.6, 0), {
+            color: nb.delivery === 'orbit' ? 0xc8f8ff : 0xdbe9f2,
+            size: 0.72,
+            grow: 1.85,
+            life: 0.75,
+            opacity: 0.56,
+            drag: 1.6,
             rise: 0.35,
           })
         }
@@ -1262,20 +1317,22 @@ export class AirstrikeController {
       }
     }
 
-    // Trigger full base cratering transformation right behind the blinding centerpiece fireball flash!
+    // Trigger full base cratering transformation right behind the blinding centerpiece flash!
     if (this.willCraterBase && !this.craterTriggered && t >= this.craterTriggerTime) {
       this.craterTriggered = true
       onCraterBase()
     }
 
     // Radio battle-damage confirmation
-    if (!this.radioSplashPlayed && t >= 4.45) {
+    const splashTime = isNovaStrike ? this.novaDrop.impactTime + 1.05 : 4.45
+    if (!this.radioSplashPlayed && t >= splashTime) {
       this.radioSplashPlayed = true
       fx.audio.airstrikeRadio('splash')
     }
 
     // Complete strike sequence cleanly & begin rearm cooldown
-    if (t >= 5.6) {
+    const endTime = isNovaStrike ? this.novaDrop.impactTime + 1.65 : 5.6
+    if (t >= endTime) {
       this.active = false
       this.cooldown = AIRSTRIKE_COOLDOWN_SEC
       this.beaconGroup.visible = false

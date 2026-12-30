@@ -907,8 +907,7 @@ function addNoiseBurst(
     if (hasCrackle) {
       s =
         s * dryMix +
-        (fastCrackle ? crackle(rng, cracklePow) : crackleFromLut(rng, crackleLut, cracklePow)) *
-          crackleGain
+        (fastCrackle ? crackle(rng, cracklePow) : crackleFromLut(rng, crackleLut, cracklePow)) * crackleGain
     }
     const v3 = s - ic2
     const v1 = a1 * ic1 + a2 * v3
@@ -7999,8 +7998,7 @@ export function synthJetFlyover(sr: number): StereoData {
       rot = sp2h * cw2h + cp2h * sw2h
       cp2h = cp2h * cw2h - sp2h * sw2h
       sp2h = rot
-      const whine =
-        (sp1 * 0.45 + sp1h * 0.22 + sp2 * 0.35 + sp2h * 0.14) * (dt < 0.25 ? 0.38 : 0.14)
+      const whine = (sp1 * 0.45 + sp1h * 0.22 + sp2 * 0.35 + sp2h * 0.14) * (dt < 0.25 ? 0.38 : 0.14)
 
       // Broadband roaring twin afterburner exhaust (strongest as jets pass and blast exhaust rearward!)
       const nL = white(rng) * 0.55 + crackleFromLut(rng, roarCrackleLut, 2.3) * 0.95
@@ -10006,14 +10004,16 @@ export function synthHeGrenadeBlast(sr: number, variant = 0): StereoData {
 }
 
 /**
- * Forever War Nova Sphere / Nova Bomb Vaporization Audio (TRUE STEREO!):
- * Phase 1: Blinding razor-sharp plasma ignition snap + crystalline white-hot solar ionization roar.
- * Phase 2: Sustained miniature-star magnetic hum & sizzling radiation shimmer.
- * Phase 3: Terrifying inward vacuum implosion THWUMP as surrounding air collapses into the empty sphere!
+ * Forever War Nova Bomb Detonation Audio (TRUE STEREO!):
+ * Realistic, cataclysmic close-range mega-lightning strike & atmospheric implosion (ZERO cartoon synth sweeps!):
+ * - Phase 1: Instantaneous microsecond dielectric arc SNAP + branching return-stroke cracks (ear-splitting whip-crack!)
+ * - Phase 2: Supersonic superheated sky-rip / violent plasma air-tear shockwave
+ * - Phase 3: Monumental chest-slamming seismic thunderclap + staggered rolling canyon thunder fractures
+ * - Phase 4: Dry turbulent inward air-collapse & heavy secondary atmospheric pressure clap
  */
 export function synthNovaDetonation(sr: number, mega = false, variant = 0): StereoData {
   const rng = makeRng((mega ? 0x00fa99 : 0x00fa11) + variant * 5233)
-  const dur = mega ? 3.4 : 2.35
+  const dur = mega ? 4.2 : 2.95
   const len = Math.floor(sr * dur)
   const dry = new Float32Array(len)
   const latL = new Float32Array(len)
@@ -10023,234 +10023,297 @@ export function synthNovaDetonation(sr: number, mega = false, variant = 0): Ster
   const invSr = 1 / sr
   const jit = 0.96 + rng() * 0.08
 
-  const implosionTime = mega ? 1.05 : 0.72
-  const invImplosionTime = 1 / implosionTime
-  const invBurnAtk = 1 / 0.018
-  const ionC = computeSvfCoeffs((mega ? 2600 : 3400) * jit, 1.35, sr)
-  const ionA1 = ionC.a1,
-    ionA2 = ionC.a2,
-    ionA3 = ionC.a3
-  const subC = computeSvfCoeffs((mega ? 54 : 72) * jit, 0.95, sr)
-  const subA1 = subC.a1,
-    subA2 = subC.a2,
-    subA3 = subC.a3
-  let i1 = 0,
-    i2 = 0,
-    s1 = 0,
-    s2 = 0
+  // Micro-staggered branching lightning return-stroke cracks (0..38ms)
+  const strokeTimes = mega ? [0, 0.0038, 0.0095, 0.0175, 0.028, 0.041] : [0, 0.0036, 0.0092, 0.017]
+  const strokeGains = mega ? [1.65, 1.15, 0.95, 0.78, 0.62, 0.45] : [1.48, 0.98, 0.76, 0.52]
 
-  const burnFadeRate = mega ? 5.2 : 8.5
-  const impFreqRate = mega ? 6.5 : 9.5
-  const impAmpRate = mega ? 2.4 : 3.8
-  const glassRate = mega ? 1.65 : 2.35
-  const snapFreqStep = Math.exp(-28 * invSr)
-  const snapAmpStep = Math.exp(-34 * invSr)
-  const burnFadeStep = Math.exp(-burnFadeRate * invSr)
-  const impFreqStep = Math.exp(-impFreqRate * invSr)
+  // Staggered rolling thunderbolt fractures across terrain/altitude (broadband — zero tonal hum!)
+  const clapSpec: readonly [t0: number, pan: number, decay: number, fc: number, amp: number][] = mega
+    ? [
+        [0.14, -0.35, 4.6, 1350, 1.05],
+        [0.31, 0.44, 3.8, 860, 0.92],
+        [0.54, -0.52, 3.1, 520, 0.85],
+        [0.88, 0.25, 2.5, 340, 0.95], // coincides with atmospheric collapse!
+        [1.24, 0.58, 2.1, 210, 0.72],
+        [1.68, -0.46, 1.75, 145, 0.58],
+        [2.22, 0.34, 1.4, 98, 0.44],
+      ]
+    : [
+        [0.12, -0.32, 5.4, 1480, 0.9],
+        [0.29, 0.42, 4.4, 820, 0.76],
+        [0.58, -0.22, 3.3, 380, 0.82], // coincides with atmospheric collapse!
+        [0.92, 0.48, 2.5, 210, 0.58],
+        [1.38, -0.38, 1.95, 125, 0.42],
+      ]
+
+  const implosionTime = mega ? 0.88 : 0.58
+
+  // SVF filter banks: razor-sharp dielectric crack (HP/BP), supersonic air-tear (sweeping LP),
+  // seismic thunder sub-body (deep LP), and rolling stereo thunder tails!
+  const crackC = computeSvfCoeffs((mega ? 3800 : 4400) * jit, 0.72, sr)
+  const subC = computeSvfCoeffs((mega ? 62 : 76) * jit, 0.84, sr)
+  const rumbleC = computeSvfCoeffs((mega ? 135 : 165) * jit, 0.75, sr)
+  const collapseC = computeSvfCoeffs((mega ? 95 : 120) * jit, 0.85, sr)
+  const rushC = computeSvfCoeffs(1650 * jit, 0.82, sr)
+  const latCrackC = computeSvfCoeffs((mega ? 2100 : 2500) * jit, 0.72, sr)
+  const tailRollC = computeSvfCoeffs((mega ? 175 : 220) * jit, 0.78, sr)
+
+  let ck1 = 0,
+    ck2 = 0
+  let tear1 = 0,
+    tear2 = 0
+  let sb1 = 0,
+    sb2 = 0
+  let rm1 = 0,
+    rm2 = 0
+  let col1 = 0,
+    col2 = 0
+  let rsh1 = 0,
+    rsh2 = 0
+  let lckL1 = 0,
+    lckL2 = 0,
+    lckR1 = 0,
+    lckR2 = 0
+  let trL1 = 0,
+    trL2 = 0,
+    trR1 = 0,
+    trR2 = 0
+
+  let lastTearFc = -1
+  let tearA1 = 0,
+    tearA2 = 0,
+    tearA3 = 0
+
+  const snapLut = getCrackleLut(1.65)
+  const tearLut = getCrackleLut(2.15)
+  const thunderLut = getCrackleLut(2.35)
+
+  const tearFcRate = mega ? 4.4 : 6.2
+  const tearAmpRate = mega ? 2.85 : 4.2
+  const subDecayRate = mega ? 1.55 : 2.25
+  const rumbleDecayRate = mega ? 1.15 : 1.7
+  const crackDecayRate = mega ? 13.5 : 17.5
+  const impAmpRate = mega ? 3.2 : 4.6
+
+  const tearFcStep = Math.exp(-tearFcRate * invSr)
+  const tearAmpStep = Math.exp(-tearAmpRate * invSr)
+  const subDecayStep = Math.exp(-subDecayRate * invSr)
+  const rumbleDecayStep = Math.exp(-rumbleDecayRate * invSr)
+  const crackDecayStep = Math.exp(-crackDecayRate * invSr)
   const impAmpStep = Math.exp(-impAmpRate * invSr)
-  const glassStep = Math.exp(-glassRate * invSr)
 
-  const twoPiInvSr = 2 * Math.PI * invSr
-  const wLfoA = 21 * invSr
-  const wLfoB = 37 * invSr
-  const wShim1 = twoPiInvSr * 1480
-  const cosShim1 = Math.cos(wShim1),
-    sinShim1 = Math.sin(wShim1)
-  const wShim2 = twoPiInvSr * 13
-  const cosShim2 = Math.cos(wShim2),
-    sinShim2 = Math.sin(wShim2)
-
-  const fABase = (mega ? 132 : 188) * jit
-  const sizzleGain = mega ? 0.92 : 0.78
-  const impBaseHz = mega ? 26 : 34
-  const impSweepHz = mega ? 62 : 76
-  const impSubGain = mega ? 1.55 : 1.22
-  const impCrackGain = mega ? 1.35 : 0.95
-  const humGain = mega ? 0.85 : 0.65
-  const subBodyGain = mega ? 1.15 : 0.8
-  const tailGain = mega ? 0.7 : 0.52
-
-  let eSnapFreq = 1,
-    eSnapAmp = 1,
-    eBurnFade = 1,
-    eImpFreq = 1,
-    eImpAmp = 1,
-    eGlass = 1
-  let burnFadeStarted = false
+  let eTearFc = 1
+  let eTearAmp = 1
+  let eSub = 1
+  let eRumble = 1
+  let eCrack = 1
+  let eImp = 1
   let impStarted = false
-  let glassStarted = false
-  let sShim1 = 0,
-    cShim1 = 1
-  let sShim2 = 0,
-    cShim2 = 1
 
-  let phaseA = 0
-  let phaseB = 0
-  let phaseSub = 0
-  const ionCrackleLut = getCrackleLut(2.4)
-  const coronaCrackleLut = getCrackleLut(2.2)
-  const BLOCK = 16
+  // Precompute brownian low-pressure drift for authentic seismic thunder displacement
+  let brown = 0
 
-  for (let i0 = 0; i0 < len; i0 += BLOCK) {
-    const iEnd = i0 + BLOCK < len ? i0 + BLOCK : len
-    const nBlk = iEnd - i0
-    const mid = i0 + 0.5 * (nBlk - 1)
-    const fA = fABase * (1.0 + 0.14 * Math.sin(wLfoA * mid))
-    const fB = fA * 1.503 + Math.sin(wLfoB * mid) * 12
-    const dA = twoPiInvSr * fA
-    const dB = twoPiInvSr * fB
-    const dA3 = dA * 3.01
-    const dB2L = dB * 2.02
-    const dB2R = dB * 1.98
-    const sdA = Math.sin(dA),
-      cdA = Math.cos(dA)
-    const sdB = Math.sin(dB),
-      cdB = Math.cos(dB)
-    const sdA3 = Math.sin(dA3),
-      cdA3 = Math.cos(dA3)
-    const sdB2L = Math.sin(dB2L),
-      cdB2L = Math.cos(dB2L)
-    const sdB2R = Math.sin(dB2R),
-      cdB2R = Math.cos(dB2R)
-    let spA = Math.sin(phaseA),
-      cpA = Math.cos(phaseA)
-    let spB = Math.sin(phaseB),
-      cpB = Math.cos(phaseB)
-    const phA3 = phaseA * 3.01
-    let spA3 = Math.sin(phA3),
-      cpA3 = Math.cos(phA3)
-    const phB2L = phaseB * 2.02
-    let spB2L = Math.sin(phB2L),
-      cpB2L = Math.cos(phB2L)
-    const phB2R = phaseB * 1.98
-    let spB2R = Math.sin(phB2R),
-      cpB2R = Math.cos(phB2R)
-    phaseA += dA * nBlk
-    phaseB += dB * nBlk
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const anchor = (i & 4095) === 0
+    if (anchor) {
+      eTearFc = Math.exp(-t * tearFcRate)
+      eTearAmp = Math.exp(-t * tearAmpRate)
+      eSub = Math.exp(-t * subDecayRate)
+      eRumble = Math.exp(-t * rumbleDecayRate)
+      eCrack = Math.exp(-t * crackDecayRate)
+    } else {
+      eTearFc *= tearFcStep
+      eTearAmp *= tearAmpStep
+      eSub *= subDecayStep
+      eRumble *= rumbleDecayStep
+      eCrack *= crackDecayStep
+    }
 
-    for (let i = i0; i < iEnd; i++) {
-      const t = i * invSr
-      const anchor = (i & 4095) === 0
+    const w0 = white(rng)
+    brown = brown * 0.992 + w0 * 0.14
 
-      // Phase 1: Instant blinding plasma arc crack (0..55ms)
-      let snap = 0
-      if (t < 0.06) {
-        if (anchor) {
-          eSnapFreq = Math.exp(-t * 28)
-          eSnapAmp = Math.exp(-t * 34)
-        } else {
-          eSnapFreq *= snapFreqStep
-          eSnapAmp *= snapAmpStep
+    // 1. Instantaneous hyper-sharp lightning dielectric arc SNAP + return-stroke cracks (ZERO sine sweep!)
+    let boltSnap = 0
+    if (t < 0.12) {
+      for (let s = 0; s < strokeTimes.length; s++) {
+        const dt = t - strokeTimes[s]
+        if (dt >= 0 && dt < 0.045) {
+          boltSnap += friedlander(dt, (s === 0 ? 0.0011 : 0.0019) * jit, 2.35, 0.00003) * strokeGains[s]
         }
-        snap =
-          friedlander(t, 0.0022 * jit, 2.2, 0.00006) * 1.45 +
-          Math.sin(2 * Math.PI * (2400 * eSnapFreq + 320) * t) * eSnapAmp * 0.85
       }
+      const cx = crackleFromLut(rng, snapLut, 1.65) * 2.4 + w0 * 0.65
+      const ckv3 = cx - ck2
+      const ckv1 = crackC.a1 * ck1 + crackC.a2 * ckv3
+      const ckv2 = ck2 + crackC.a2 * ck1 + crackC.a3 * ckv3
+      ck1 = 2 * ckv1 - ck1
+      ck2 = 2 * ckv2 - ck2
+      // High-energy broadband arc snap (BP + HP component)
+      const ckHp = cx - ckv2
+      boltSnap += (ckv1 * 0.72 + ckHp * 0.55) * eCrack * (mega ? 1.45 : 1.25)
+    }
 
-      // Phase 2: Sustained incandescent miniature-star plasma burn (0..implosionTime)
-      const burnAtk = t < 0.018 ? t * invBurnAtk : 1
-      let burnFade: number
-      if (t < implosionTime) {
-        burnFade = 1.0 - 0.25 * (t * invImplosionTime)
+    // 2. Violent supersonic sky-rip / superheated plasma tearing roar (decaying SVF 5400Hz -> 160Hz)
+    let skyTear = 0
+    if (t < 1.35) {
+      const tearFc = ((mega ? 4800 : 5600) * eTearFc + 165) * jit
+      if (lastTearFc < 0 || Math.abs(tearFc - lastTearFc) > tearFc * 0.008) {
+        const cT = computeSvfCoeffs(tearFc, 0.66, sr)
+        lastTearFc = tearFc
+        tearA1 = cT.a1
+        tearA2 = cT.a2
+        tearA3 = cT.a3
+      }
+      const tx = crackleFromLut(rng, tearLut, 2.15) * 1.95 + w0 * 0.55
+      const tv3 = tx - tear2
+      const tv1 = tearA1 * tear1 + tearA2 * tv3
+      const tv2 = tear2 + tearA2 * tear1 + tearA3 * tv3
+      tear1 = 2 * tv1 - tear1
+      tear2 = 2 * tv2 - tear2
+      const tearAtk = t < 0.0018 ? t / 0.0018 : 1
+      // Asymmetric saturation gives authentic ripping air-shock harmonic crunch
+      skyTear = softClip((tv1 * 0.65 + tv2 * 0.85) * 1.35, 1.4) * tearAtk * eTearAmp * (mega ? 1.48 : 1.22)
+    }
+
+    // 3. Chest-crushing seismic thunder overpressure wave (broadband N-wave + deep 22-80Hz pressure)
+    const nWave =
+      t >= 0.0015 && t < 0.9
+        ? friedlander(t - 0.0015, (mega ? 0.115 : 0.072) * jit, 1.65, 0.0012) * (mega ? 1.65 : 1.35)
+        : 0
+    const sx = w0 * 0.72 + crackleFromLut(rng, thunderLut, 2.35) * 1.15 + brown * 1.4
+    const sv3 = sx - sb2
+    const sv1 = subC.a1 * sb1 + subC.a2 * sv3
+    const sv2 = sb2 + subC.a2 * sb1 + subC.a3 * sv3
+    sb1 = 2 * sv1 - sb1
+    sb2 = 2 * sv2 - sb2
+    const subAtk = t < 0.004 ? t * 250 : 1
+    const subThunder = sv2 * subAtk * eSub * (mega ? 1.72 : 1.38)
+
+    // Mid-low rolling thunder body (80-220Hz broadband)
+    const rmx = w0 * 0.55 + crackleFromLut(rng, thunderLut, 2.35) * 0.95
+    const rmv3 = rmx - rm2
+    const rmv1 = rumbleC.a1 * rm1 + rumbleC.a2 * rmv3
+    const rmv2 = rm2 + rumbleC.a2 * rm1 + rumbleC.a3 * rmv3
+    rm1 = 2 * rmv1 - rm1
+    rm2 = 2 * rmv2 - rm2
+    const midRumble = rmv2 * subAtk * eRumble * (mega ? 0.92 : 0.72)
+
+    // 4. Dry atmospheric vacuum-collapse secondary thunderclap (NO sine drop, NO cartoon whoosh!)
+    let collapse = 0
+    const dtImp = t - implosionTime
+    if (dtImp > -0.11 && dtImp < 0) {
+      // Brief dry inward turbulent air-rush right before air slams shut
+      const pre = Math.pow((dtImp + 0.11) / 0.11, 2.4)
+      const rshv3 = w0 - rsh2
+      const rshv1 = rushC.a1 * rsh1 + rushC.a2 * rshv3
+      const rshv2 = rsh2 + rushC.a2 * rsh1 + rushC.a3 * rshv3
+      rsh1 = 2 * rshv1 - rsh1
+      rsh2 = 2 * rshv2 - rsh2
+      collapse += rshv1 * pre * (mega ? 0.52 : 0.42)
+    } else if (dtImp >= 0 && dtImp < 1.35) {
+      if (!impStarted || anchor) {
+        impStarted = true
+        eImp = Math.exp(-dtImp * impAmpRate)
       } else {
-        if (!burnFadeStarted || anchor) {
-          burnFadeStarted = true
-          eBurnFade = Math.exp(-(t - implosionTime) * burnFadeRate)
-        } else {
-          eBurnFade *= burnFadeStep
-        }
-        burnFade = eBurnFade
+        eImp *= impAmpStep
       }
-      const burnEnv = burnAtk * burnFade
+      const impPulse = dtImp < 0.09 ? friedlander(dtImp, (mega ? 0.024 : 0.016) * jit, 1.85, 0.0005) : 0
+      const clx = w0 * 0.75 + crackleFromLut(rng, thunderLut, 2.35) * 1.25
+      const clv3 = clx - col2
+      const clv1 = collapseC.a1 * col1 + collapseC.a2 * clv3
+      const clv2 = col2 + collapseC.a2 * col1 + collapseC.a3 * clv3
+      col1 = 2 * clv1 - col1
+      col2 = 2 * clv2 - col2
+      collapse += impPulse * (mega ? 1.35 : 1.05) + clv2 * eImp * (mega ? 1.28 : 0.96)
+    }
 
-      let rot = spA * cdA + cpA * sdA
-      cpA = cpA * cdA - spA * sdA
-      spA = rot
-      rot = spB * cdB + cpB * sdB
-      cpB = cpB * cdB - spB * sdB
-      spB = rot
-      rot = spA3 * cdA3 + cpA3 * sdA3
-      cpA3 = cpA3 * cdA3 - spA3 * sdA3
-      spA3 = rot
-      rot = spB2L * cdB2L + cpB2L * sdB2L
-      cpB2L = cpB2L * cdB2L - spB2L * sdB2L
-      spB2L = rot
-      rot = spB2R * cdB2R + cpB2R * sdB2R
-      cpB2R = cpB2R * cdB2R - spB2R * sdB2R
-      spB2R = rot
-      const solarHum = (spA * 0.58 + spB * 0.34 + spA3 * 0.18) * burnEnv
+    dry[i] = softClip(boltSnap + skyTear + nWave + subThunder + midRumble + collapse, 1.48)
 
-      // High-frequency sizzling ionization plasma corona (stereo decorrelated!)
-      const nX = white(rng) * 0.65 + crackleFromLut(rng, ionCrackleLut, 2.4) * 0.85
-      const iv3 = nX - i2
-      const iv1 = ionA1 * i1 + ionA2 * iv3
-      const iv2 = i2 + ionA2 * i1 + ionA3 * iv3
-      i1 = 2 * iv1 - i1
-      i2 = 2 * iv2 - i2
-      const sizzle = iv1 * burnEnv * sizzleGain
+    // 5. Wide stereo branching air-tear crackle (early shock)
+    if (t < 0.75) {
+      const envLat = Math.exp(-t * (mega ? 4.8 : 6.8))
+      const lxL = crackleFromLut(rng, snapLut, 1.65) * 1.45 + white(rng) * 0.35
+      const lv3L = lxL - lckL2
+      const lv1L = latCrackC.a1 * lckL1 + latCrackC.a2 * lv3L
+      const lv2L = lckL2 + latCrackC.a2 * lckL1 + latCrackC.a3 * lv3L
+      lckL1 = 2 * lv1L - lckL1
+      lckL2 = 2 * lv2L - lckL2
 
-      // Phase 3: Inward air-collapse vacuum implosion THWUMP!
-      let implosion = 0
-      const dtImp = t - implosionTime
-      if (dtImp > -0.18 && dtImp < 0) {
-        // Brief reverse-suction whoosh pulling air inward right before collapse!
-        const pre = Math.pow((dtImp + 0.18) / 0.18, 2.2)
-        implosion += iv1 * pre * 0.55
-      } else if (dtImp >= 0 && dtImp < 1.2) {
-        if (!impStarted || anchor) {
-          impStarted = true
-          eImpFreq = Math.exp(-dtImp * impFreqRate)
-          eImpAmp = Math.exp(-dtImp * impAmpRate)
-        } else {
-          eImpFreq *= impFreqStep
-          eImpAmp *= impAmpStep
-        }
-        const fSub = impBaseHz + impSweepHz * eImpFreq
-        phaseSub += twoPiInvSr * fSub
-        const impSub = Math.sin(phaseSub) * eImpAmp * impSubGain
-        const impCrack = dtImp < 0.045 ? friedlander(dtImp, 0.005, 1.7, 0.0004) * impCrackGain : 0
-        implosion += impSub + impCrack
-      }
+      const lxR = crackleFromLut(rng, snapLut, 1.65) * 1.45 + white(rng) * 0.35
+      const lv3R = lxR - lckR2
+      const lv1R = latCrackC.a1 * lckR1 + latCrackC.a2 * lv3R
+      const lv2R = lckR2 + latCrackC.a2 * lckR1 + latCrackC.a3 * lv3R
+      lckR1 = 2 * lv1R - lckR1
+      lckR2 = 2 * lv2R - lckR2
 
-      // Deep fusion seismic body
-      const subX = white(rng) * 0.55 + solarHum * 0.6
-      const sv3 = subX - s2
-      const sv1 = subA1 * s1 + subA2 * sv3
-      const sv2 = s2 + subA2 * s1 + subA3 * sv3
-      s1 = 2 * sv1 - s1
-      s2 = 2 * sv2 - s2
+      latL[i] = lv1L * envLat * (mega ? 0.85 : 0.68)
+      latR[i] = lv1R * envLat * (mega ? 0.85 : 0.68)
+    }
 
-      dry[i] = softClip(snap + solarHum * humGain + sizzle + sv2 * burnEnv * subBodyGain + implosion, 1.35)
+    // 6. Deep decorrelated stereo rolling thunder tail (canyon & sky reflections!)
+    if (t > 0.06) {
+      const tailEnv = Math.min(1, (t - 0.06) * 8) * Math.exp(-(t - 0.06) * (mega ? 0.92 : 1.38))
+      const txL = white(rng) * 0.65 + crackleFromLut(rng, thunderLut, 2.35) * 0.95
+      const tv3L = txL - trL2
+      const tv1L = tailRollC.a1 * trL1 + tailRollC.a2 * tv3L
+      const tv2L = trL2 + tailRollC.a2 * trL1 + tailRollC.a3 * tv3L
+      trL1 = 2 * tv1L - trL1
+      trL2 = 2 * tv2L - trL2
 
-      // Wide stereo plasma corona crackle + ghostly cooling glass resonance
-      const stereoCorona = burnEnv * 0.55
-      latL[i] = (crackleFromLut(rng, coronaCrackleLut, 2.2) * 0.5 + spB2L * 0.18) * stereoCorona
-      latR[i] = (crackleFromLut(rng, coronaCrackleLut, 2.2) * 0.5 + cpB2R * 0.18) * stereoCorona
+      const txR = white(rng) * 0.65 + crackleFromLut(rng, thunderLut, 2.35) * 0.95
+      const tv3R = txR - trR2
+      const tv1R = tailRollC.a1 * trR1 + tailRollC.a2 * tv3R
+      const tv2R = trR2 + tailRollC.a2 * trR1 + tailRollC.a3 * tv3R
+      trR1 = 2 * tv1R - trR1
+      trR2 = 2 * tv2R - trR2
 
-      if (t > implosionTime) {
-        if (!glassStarted || anchor) {
-          glassStarted = true
-          eGlass = Math.exp(-(t - implosionTime) * glassRate)
-          const pShim1 = wShim1 * i
-          sShim1 = Math.sin(pShim1)
-          cShim1 = Math.cos(pShim1)
-          const pShim2 = wShim2 * i
-          sShim2 = Math.sin(pShim2)
-          cShim2 = Math.cos(pShim2)
-        } else {
-          eGlass *= glassStep
-          let ns = sShim1 * cosShim1 + cShim1 * sinShim1
-          cShim1 = cShim1 * cosShim1 - sShim1 * sinShim1
-          sShim1 = ns
-          ns = sShim2 * cosShim2 + cShim2 * sinShim2
-          cShim2 = cShim2 * cosShim2 - sShim2 * sinShim2
-          sShim2 = ns
-        }
-        // Faint glassy cooling vitrification ping shimmer
-        const shimmer = sShim1 * sShim2 * 0.055 * eGlass
-        tailL[i] = (shimmer + sv2 * 0.25 * eGlass) * tailGain
-        tailR[i] = (-shimmer + sv2 * 0.25 * eGlass) * tailGain
-      }
+      tailL[i] = tv2L * tailEnv * (mega ? 0.92 : 0.68)
+      tailR[i] = tv2R * tailEnv * (mega ? 0.92 : 0.68)
+    }
+  }
+
+  // Stamp staggered secondary thunderbolt fractures directly into stereo tailL / tailR!
+  for (let c = 0; c < clapSpec.length; c++) {
+    const [t0, pan, decay, fc, amp] = clapSpec[c]
+    const startIdx = Math.floor(t0 * sr)
+    const clapDur = Math.min(dur - t0, 1.45)
+    if (startIdx >= len || clapDur <= 0.05) continue
+    const clapLen = Math.min(len - startIdx, Math.floor(clapDur * sr))
+    const cFilt = computeSvfCoeffs(fc * jit, 0.72, sr)
+    let fL1 = 0,
+      fL2 = 0,
+      fR1 = 0,
+      fR2 = 0
+    const gL = Math.sqrt(0.5 * (1 - pan)) * amp
+    const gR = Math.sqrt(0.5 * (1 + pan)) * amp
+    const lrDelay = Math.floor(Math.abs(pan) * 0.018 * sr)
+    const decayStep = Math.exp(-decay * invSr)
+    let env = 1
+    for (let k = 0; k < clapLen; k++) {
+      const tk = k * invSr
+      env *= decayStep
+      const atk = tk < 0.004 ? tk * 250 : 1
+      const burst = tk < 0.025 ? friedlander(tk, 0.0045 * jit, 1.9, 0.0002) * 0.65 : 0
+      const xL = white(rng) * 0.6 + crackleFromLut(rng, thunderLut, 2.35) * 1.15
+      const v3L = xL - fL2
+      const v1L = cFilt.a1 * fL1 + cFilt.a2 * v3L
+      const v2L = fL2 + cFilt.a2 * fL1 + cFilt.a3 * v3L
+      fL1 = 2 * v1L - fL1
+      fL2 = 2 * v2L - fL2
+
+      const xR = white(rng) * 0.6 + crackleFromLut(rng, thunderLut, 2.35) * 1.15
+      const v3R = xR - fR2
+      const v1R = cFilt.a1 * fR1 + cFilt.a2 * v3R
+      const v2R = fR2 + cFilt.a2 * fR1 + cFilt.a3 * v3R
+      fR1 = 2 * v1R - fR1
+      fR2 = 2 * v2R - fR2
+
+      const idxL = startIdx + k + (pan > 0 ? lrDelay : 0)
+      const idxR = startIdx + k + (pan < 0 ? lrDelay : 0)
+      const sigL = (v2L * 0.8 + v1L * 0.35 + burst) * atk * env * gL
+      const sigR = (v2R * 0.8 + v1R * 0.35 + burst) * atk * env * gR
+      if (idxL < len) tailL[idxL] += sigL
+      if (idxR < len) tailR[idxR] += sigR
     }
   }
 
@@ -10262,16 +10325,98 @@ export function synthNovaDetonation(sr: number, mega = false, variant = 0): Ster
       lateralR: latR,
       tailL,
       tailR,
-      earlyGain: 0.2,
-      groundGain: 0.16,
-      wallGain: 0.22,
-      width: 1.24,
+      earlyGain: 0.24,
+      groundGain: 0.22,
+      wallGain: 0.28,
+      width: 1.32,
     },
     rng,
   )
   for (let i = 0; i < len; i++) {
-    L[i] = softClip(L[i], 1.24)
-    R[i] = softClip(R[i], 1.24)
+    L[i] = softClip(L[i], 1.34)
+    R[i] = softClip(R[i], 1.34)
   }
-  return finalizeStereo(L, R, sr, 0.98, 64)
+  return finalizeStereo(L, R, sr, 0.99, 52)
+}
+
+/**
+ * Fast Nova Strike Drone Rocket Launch & Supersonic Descent Audio (TRUE STEREO!):
+ * - 'player': crisp launch-rail clamp release + violent high-thrust solid-rocket boost roar receding rapidly!
+ * - 'orbit': supersonic atmospheric entry & rocket-boosted steep dive tear approaching rapidly to impact!
+ * Realistic rocket acoustics — zero cartoon bomb whistle or synth sweep!
+ */
+export function synthNovaDroneLaunch(
+  sr: number,
+  delivery: 'player' | 'orbit',
+  mega = false,
+  variant = 0,
+): StereoData {
+  const rng = makeRng((delivery === 'orbit' ? 0xd0b17 : 0xd0a11) + (mega ? 911 : 0) + variant * 3571)
+  const dur = delivery === 'orbit' ? (mega ? 1.35 : 0.78) : mega ? 1.05 : 0.76
+  const len = Math.floor(sr * dur)
+  const L = new Float32Array(len)
+  const R = new Float32Array(len)
+  const invSr = 1 / sr
+  const jit = 0.96 + rng() * 0.08
+  const rocketLut = getCrackleLut(1.95)
+
+  const svfThroatL = new SVF()
+  const svfThroatR = new SVF()
+  const svfHissL = new SVF()
+  const svfHissR = new SVF()
+  const svfSub = new SVF()
+
+  if (delivery === 'player') {
+    for (let i = 0; i < len; i++) {
+      const t = i * invSr
+      const u = t / dur
+      // Crisp metallic launcher rail release + igniter pop (0..25ms)
+      const railPop = t < 0.025 ? friedlander(t, 0.0022 * jit, 2.2, 0.00008) * (mega ? 1.15 : 0.92) : 0
+      const igPop =
+        t > 0.012 && t < 0.065 ? friedlander(t - 0.012, 0.0075 * jit, 1.8, 0.0004) * (mega ? 1.25 : 0.95) : 0
+
+      // Violent solid-rocket motor roar receding rapidly (Doppler lowpass sweep down!)
+      const env = Math.min(1, t / 0.022) * Math.pow(1 - u, 1.65)
+      const throatFc = ((mega ? 1350 : 1650) * Math.exp(-t * 2.4) + 210) * jit
+      const hissFc = ((mega ? 4600 : 5400) * Math.exp(-t * 2.1) + 750) * jit
+
+      const srcL = white(rng) * 0.65 + crackleFromLut(rng, rocketLut, 1.95) * 1.15
+      const srcR = white(rng) * 0.65 + crackleFromLut(rng, rocketLut, 1.95) * 1.15
+      const thL = svfThroatL.process(srcL, throatFc, 0.78, sr, 'bp')
+      const thR = svfThroatR.process(srcR, throatFc * 1.03, 0.78, sr, 'bp')
+      const hsL = svfHissL.process(srcL, hissFc, 0.68, sr, 'bp')
+      const hsR = svfHissR.process(srcR, hissFc * 0.97, 0.68, sr, 'bp')
+      const sub = svfSub.process((srcL + srcR) * 0.5, (mega ? 125 : 155) * jit, 0.85, sr, 'lp')
+
+      const boostGain = mega ? 1.28 : 1.05
+      L[i] = softClip(railPop + igPop + (thL * 0.95 + hsL * 0.55 + sub * 0.72) * env * boostGain, 1.32)
+      R[i] = softClip(railPop + igPop + (thR * 0.95 + hsR * 0.55 + sub * 0.72) * env * boostGain, 1.32)
+    }
+  } else {
+    // High-altitude orbital supersonic rocket-drone plunge: intense approaching atmospheric tear + rocket roar!
+    for (let i = 0; i < len; i++) {
+      const t = i * invSr
+      const u = t / dur
+      const approach = Math.pow(u, 1.45)
+      const env = Math.min(1, u * 6.5) * (0.18 + 0.82 * approach) * Math.min(1, (1 - u) * 28)
+      // Approaching supersonic Doppler brightening (deep sky-roar tightening into sharp terminal air-rip!)
+      const throatFc = ((mega ? 260 : 320) + approach * (mega ? 1650 : 2100)) * jit
+      const hissFc = ((mega ? 1200 : 1500) + approach * (mega ? 4200 : 4800)) * jit
+      const subFc = ((mega ? 95 : 115) + approach * 110) * jit
+
+      const srcL = white(rng) * 0.68 + crackleFromLut(rng, rocketLut, 1.95) * 1.12
+      const srcR = white(rng) * 0.68 + crackleFromLut(rng, rocketLut, 1.95) * 1.12
+      const thL = svfThroatL.process(srcL, throatFc, 0.82, sr, 'bp')
+      const thR = svfThroatR.process(srcR, throatFc * 1.04, 0.82, sr, 'bp')
+      const hsL = svfHissL.process(srcL, hissFc, 0.72, sr, 'bp')
+      const hsR = svfHissR.process(srcR, hissFc * 0.96, 0.72, sr, 'bp')
+      const sub = svfSub.process((srcL + srcR) * 0.5, subFc, 0.86, sr, 'lp')
+
+      const gain = mega ? 1.24 : 1.02
+      L[i] = softClip((thL * 0.92 + hsL * 0.58 + sub * 0.78) * env * gain, 1.3)
+      R[i] = softClip((thR * 0.92 + hsR * 0.58 + sub * 0.78) * env * gain, 1.3)
+    }
+  }
+
+  return finalizeStereo(L, R, sr, 0.95, 24)
 }

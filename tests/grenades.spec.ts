@@ -12,9 +12,11 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     const harnessUrl = '/tests/harness.ts'
     const dspUrl = '/src/audioDsp.ts'
     const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
-    const { synthHeGrenadeBlast, synthNovaDetonation }: typeof import('../src/audioDsp') = await import(
-      dspUrl
-    )
+    const {
+      synthHeGrenadeBlast,
+      synthNovaDetonation,
+      synthNovaDroneLaunch,
+    }: typeof import('../src/audioDsp') = await import(dspUrl)
     const g = await createSandbox()
     g.settings.god = true
 
@@ -271,7 +273,9 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     const heDemolishedBarrier = barrier0.stage === 3
 
     // ------------------------------------------------------------------
-    // 4. Forever War Nova Grenade: exact spherical vaporization!
+    // 4. Forever War Nova Strike Drone (NEVER hand-thrown!):
+    //    - Designate spot via [G], toggle delivery mode (player rocket-drone vs orbital drone) via [R]/[B],
+    //      launch on release [G] or [LMB] -> fast drone delivery -> exact spherical vaporization!
     //    - Inside R (4.5m): soldier completely vaporized (NO corpse, NO ragdoll, hidden mesh!),
     //      barrier completely erased (NO rubble stub!), fuel barrel erased with ZERO secondary fireball,
     //      static wall cleanly bored through!
@@ -281,6 +285,31 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     g.settings.god = true
     g.settings.hostile = false
     g.settings.novaBlastRadius = 4.5
+    g.setNovaDelivery('auto')
+
+    // Verify level-dependent Nova delivery defaults & live toggling
+    const sandboxDefaultDelivery =
+      g.resolvedNovaDelivery(false) === 'player' && g.resolvedNovaDelivery(true) === 'orbit'
+    g.selectGrenade('nova')
+    g.key('KeyG')
+    run(10)
+    const novaDesignatingNotCooking =
+      g.grenadePrime !== null && g.grenadePrime.kind === 'nova' && g.grenadePrime.cooking === false
+    // Pressing KeyR while designating Nova toggles delivery mode (player -> orbit) instead of cooking!
+    g.key('KeyR')
+    g.keys.delete('KeyR')
+    run(2)
+    const novaModeToggledLive =
+      g.grenadePrime !== null && g.grenadePrime.cooking === false && g.resolvedNovaDelivery(false) === 'orbit'
+    // Cancel safely with RMB (no drone launched!)
+    g.key('AltFire')
+    g.keys.delete('AltFire')
+    g.keys.delete('KeyG')
+    run(2)
+    const novaCancelNoLaunch = g.grenadePrime === null && g.novaDrones.length === 0
+
+    // Launch a fast PLAYER rocket-drone directly onto novaCenter (barrel + inside bot + outside bot!)
+    g.setNovaDelivery('player')
     const novaCenter = new V(-3.34, 0.65, 6.88) // right on top of fuel barrel at (-3.34, 6.88)!
     // Place bot 0 strictly INSIDE sphere (dist = 2.8m)
     g.bots[0].body.setTranslation(new V(-0.54, 0.99, 6.88), true)
@@ -289,23 +318,16 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     run(3)
     const barrelBefore = g.barrelExplosions
     const nearBarrel = g.props.find((p) => p.isBarrel && p.home.distanceTo(novaCenter) < 1.2)!
-    const novaVis = g.fx.acquireGrenade('nova')!
-    g.grenades.push({
-      visual: novaVis,
-      pos: novaCenter.clone(),
-      previous: novaCenter.clone(),
-      vel: new V(),
-      rot: new V(),
-      fuse: 0.01,
-      maxFuse: 2.75,
-      beepTimer: 1,
-      owner: g.player,
-      kind: 'nova',
-      fromPlayer: true,
-      blastRadius: g.settings.novaBlastRadius,
-    })
-    run(4)
+    const launchedPlayerDrone = g.launchNovaDrone(novaCenter, 'player', g.settings.novaBlastRadius)
+    const playerDroneActiveNotGrenade =
+      launchedPlayerDrone &&
+      g.novaDrones.length === 1 &&
+      g.novaDrones[0].delivery === 'player' &&
+      g.grenades.length === 0
+    // Fast rocket-drone reaches target well within 1.1s (66 ticks)!
+    run(68)
     const novaVaporizedInsideBot =
+      g.novaDrones.length === 0 &&
       !g.bots[0].anatomy.alive &&
       g.bots[0].corpseCleared &&
       !g.bots[0].model.root.visible &&
@@ -318,17 +340,27 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
       g.bots[1].anatomy.clotCount === 0
     const novaVaporizedBarrelSilently = nearBarrel.destroyed && g.barrelExplosions === barrelBefore
 
-    // Verify Nova completely erases a Jersey barrier (ALL 4 stages hidden — ZERO rubble stub!) & carves static wall!
+    // Also verify fast ORBITAL tactical Nova drone delivery (from high above onto a barrier!)
     const barrier2 = g.destructibles.barriers.find((b) => b.barrierId === 2 && b.segmentIndex === 1)!
-    g.triggerNovaVaporization(barrier2.worldCenter.clone().add(new V(0, 0.4, 0)), 4.5, {
-      mega: false,
-      fromPlayer: true,
-      fromAirstrike: false,
-    })
+    const orbitTarget = barrier2.worldCenter.clone().add(new V(0, 0.4, 0))
+    const launchedOrbitDrone = g.launchNovaDrone(orbitTarget, 'orbit', 4.5)
+    const orbitDroneActive =
+      launchedOrbitDrone && g.novaDrones.length === 1 && g.novaDrones[0].delivery === 'orbit'
+    run(70) // ~1.16s: fast 0.14s uplink + 0.68s supersonic orbital dive!
     const novaErasedBarrierCompletely =
+      g.novaDrones.length === 0 &&
       barrier2.vaporized === true &&
       barrier2.stages.every((st) => !st.visible) &&
       !barrier2.collider.isEnabled()
+
+    // Verify Blackglass Compound defaults to 'player' for both tactical & LD-9 Nova (indoor-safe!)
+    g.setNovaDelivery('auto')
+    g.setMode('mission')
+    const missionDefaultPlayerDelivery =
+      g.resolvedNovaDelivery(false) === 'player' && g.resolvedNovaDelivery(true) === 'player'
+    g.setMode('sandbox')
+    g.settings.god = true
+    g.settings.hostile = false
 
     // Verify 3 overlapping Nova craters fuse cleanly into ONE unified CSG ground crater patch (zero overlapping saucers!)
     g.triggerNovaVaporization(new V(4.2, 0.35, 3.0), 4.5, {
@@ -375,6 +407,12 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     const novaCarvedCleanWallHole = !!beforeNovaWall && !afterNovaWall
 
     // Verify full reset restores all walls, barriers, and zero scene leaks!
+    const barrierResetRef = g.destructibles.barriers.find((b) => b.barrierId === 2 && b.segmentIndex === 1)!
+    g.triggerNovaVaporization(barrierResetRef.worldCenter.clone().add(new V(0, 0.4, 0)), 4.5, {
+      mega: false,
+      fromPlayer: true,
+      fromAirstrike: false,
+    })
     const sceneCountBeforeReset = g.scene.children.length
     g.reset()
     const restoredWallAfterReset = !!(
@@ -383,22 +421,31 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
       }
     ).rayEnvironment(nRayStart, wallRayDir, 4.0)
     const restoredBarrierAfterReset =
-      !barrier2.vaporized && barrier2.stages[0].visible && barrier2.collider.isEnabled()
+      !barrierResetRef.vaporized && barrierResetRef.stages[0].visible && barrierResetRef.collider.isEnabled()
     const zeroCarvesAfterReset = g.destruction.records.length === 0
     const sceneLeakFree = g.scene.children.length <= sceneCountBeforeReset
 
     // ------------------------------------------------------------------
-    // 5. LD-9 Nova Bomb Airstrike on Slot [6] (Ironspire Vault)
+    // 5. LD-9 Nova Bomb Drone Strike on Slot [6] (Ironspire Vault: Orbital default + Player toggle via [B]!)
     // ------------------------------------------------------------------
+    g.setNovaDelivery('auto')
     g.setMode('airstrike')
     g.settings.god = true
+    const ironspireDefaultOrbit =
+      g.resolvedNovaDelivery(false) === 'orbit' && g.resolvedNovaDelivery(true) === 'orbit'
     g.key('Digit6') // LD-9 Valkyrie
     const firstSlot6IsJdam = g.weaponId === 'airstrike'
     g.key('Digit6') // LD-9 Nova Bomb!
     const secondSlot6IsNova = g.weaponId === 'novastrike'
+    // Verify [B] toggles LD-9 Nova between Orbital and Player Rocket-Drone!
+    g.key('KeyB')
+    const slot6ToggledPlayer = g.resolvedNovaDelivery(true) === 'player'
+    g.key('KeyB')
+    const slot6ToggledBackOrbit = g.resolvedNovaDelivery(true) === 'orbit'
     const baseCenter = g.sector.airstrikeZone!.center.clone()
     const novaStrikeCalled = g.callAirstrike(baseCenter, 'nova')
-    run(220) // ~3.66s: jet flies over, drops Nova Bomb at t=1.65s, impacts at t=2.62s & vaporizes Ironspire!
+    const novaStrikeUsedOrbit = g.airstrike.activeNovaDelivery === 'orbit'
+    run(115) // ~1.9s: fast orbital Nova Drone plunges in ~1.42s & vaporizes Ironspire!
     const novaBombCrateredBase =
       !!g.sector.isBaseCratered?.() &&
       g.sector.getCraterStyle?.() === 'nova' &&
@@ -413,6 +460,20 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
       novaMegaFloorY < -6.2 &&
       novaMegaFloorY > -8.2 &&
       Math.hypot(g.player.translation().x - baseCenter.x, g.player.translation().z - baseCenter.z) < 2.0
+
+    // Also verify LD-9 Nova in PLAYER rocket-drone mode craters Ironspire cleanly too!
+    g.reset()
+    g.settings.god = true
+    g.setNovaDelivery('player')
+    const playerMegaStrikeCalled = g.callAirstrike(baseCenter, 'nova', 'player')
+    const playerMegaDeliveryActive = g.airstrike.activeNovaDelivery === 'player'
+    run(110) // ~1.8s: player rocket-drone flies across canyon & vaporizes Ironspire!
+    const playerMegaCrateredBase =
+      playerMegaStrikeCalled &&
+      playerMegaDeliveryActive &&
+      !!g.sector.isBaseCratered?.() &&
+      g.sector.getCraterStyle?.() === 'nova'
+
     // Verify JDAM airstrike still sets distinct 'jdam' crater style after reset!
     g.reset()
     g.settings.god = true
@@ -422,11 +483,15 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     const restoreClearsStyle = g.sector.getCraterStyle?.() === 'none' && !g.sector.isBaseCratered?.()
 
     // ------------------------------------------------------------------
-    // 6. Audio DSP synthesis hygiene (zero NaN/Inf, finite peak amplitude)
+    // 6. Audio DSP synthesis hygiene (lightning-strike Nova detonation + fast rocket/orbital drone audio!)
     // ------------------------------------------------------------------
     const heAudio = synthHeGrenadeBlast(22050, 0)
     const novaSmallAudio = synthNovaDetonation(22050, false, 0)
     const novaMegaAudio = synthNovaDetonation(22050, true, 0)
+    const dronePlayerSmall = synthNovaDroneLaunch(22050, 'player', false, 0)
+    const droneOrbitSmall = synthNovaDroneLaunch(22050, 'orbit', false, 0)
+    const dronePlayerMega = synthNovaDroneLaunch(22050, 'player', true, 0)
+    const droneOrbitMega = synthNovaDroneLaunch(22050, 'orbit', true, 0)
     const audioFinite = (s: readonly [Float32Array, Float32Array]) => {
       let peak = 0
       for (const ch of s) {
@@ -438,7 +503,14 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
       }
       return peak > 0.05 && peak <= 1.05
     }
-    const dspClean = audioFinite(heAudio) && audioFinite(novaSmallAudio) && audioFinite(novaMegaAudio)
+    const dspClean =
+      audioFinite(heAudio) &&
+      audioFinite(novaSmallAudio) &&
+      audioFinite(novaMegaAudio) &&
+      audioFinite(dronePlayerSmall) &&
+      audioFinite(droneOrbitSmall) &&
+      audioFinite(dronePlayerMega) &&
+      audioFinite(droneOrbitMega)
 
     return {
       sandboxDefaultUnlimited,
@@ -463,10 +535,17 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
       heKilledInside,
       heSparedOutside,
       heDemolishedBarrier,
+      sandboxDefaultDelivery,
+      novaDesignatingNotCooking,
+      novaModeToggledLive,
+      novaCancelNoLaunch,
+      playerDroneActiveNotGrenade,
       novaVaporizedInsideBot,
       novaSparedOutsideBot,
       novaVaporizedBarrelSilently,
+      orbitDroneActive,
       novaErasedBarrierCompletely,
+      missionDefaultPlayerDelivery,
       overlappingNovasUnified,
       craterWalkableBelowGround,
       novaCarvedCleanWallHole,
@@ -474,11 +553,16 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
       restoredBarrierAfterReset,
       zeroCarvesAfterReset,
       sceneLeakFree,
+      ironspireDefaultOrbit,
       firstSlot6IsJdam,
       secondSlot6IsNova,
+      slot6ToggledPlayer,
+      slot6ToggledBackOrbit,
       novaStrikeCalled,
+      novaStrikeUsedOrbit,
       novaBombCrateredBase,
       novaMegaCraterWalkable,
+      playerMegaCrateredBase,
       jdamCraterStyleDistinct,
       restoreClearsStyle,
       dspClean,
@@ -508,10 +592,17 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     heKilledInside: true,
     heSparedOutside: true,
     heDemolishedBarrier: true,
+    sandboxDefaultDelivery: true,
+    novaDesignatingNotCooking: true,
+    novaModeToggledLive: true,
+    novaCancelNoLaunch: true,
+    playerDroneActiveNotGrenade: true,
     novaVaporizedInsideBot: true,
     novaSparedOutsideBot: true,
     novaVaporizedBarrelSilently: true,
+    orbitDroneActive: true,
     novaErasedBarrierCompletely: true,
+    missionDefaultPlayerDelivery: true,
     overlappingNovasUnified: true,
     craterWalkableBelowGround: true,
     novaCarvedCleanWallHole: true,
@@ -519,11 +610,16 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     restoredBarrierAfterReset: true,
     zeroCarvesAfterReset: true,
     sceneLeakFree: true,
+    ironspireDefaultOrbit: true,
     firstSlot6IsJdam: true,
     secondSlot6IsNova: true,
+    slot6ToggledPlayer: true,
+    slot6ToggledBackOrbit: true,
     novaStrikeCalled: true,
+    novaStrikeUsedOrbit: true,
     novaBombCrateredBase: true,
     novaMegaCraterWalkable: true,
+    playerMegaCrateredBase: true,
     jdamCraterStyleDistinct: true,
     restoreClearsStyle: true,
     dspClean: true,
@@ -560,15 +656,19 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await expect(page.locator('#grenadeTag')).toHaveText('NOVA')
   await snapshot('hud-nova-selected')
 
-  // 3. Hold G to AIM Nova grenade WITHOUT cooking (verify aiming class & prompt, RMB cancel safe, then LMB cook & throw!)
+  // 3. Hold G to DESIGNATE Nova Strike Drone spot (NEVER hand-thrown or cooked! Toggle Player <-> Orbit via [R], cancel via RMB, launch via LMB/release G!)
   await page.keyboard.down('KeyG')
   await expect(page.locator('#grenadeSlot')).toHaveClass(/aiming/)
   await expect(page.locator('#grenadeSlot')).not.toHaveClass(/cooking/)
-  await expect(page.locator('#message')).toContainText('AIMING M-1000 NOVA')
-  await expect(page.locator('#message')).toContainText('[LMB / R] COOK')
-  await page.waitForTimeout(250)
+  await expect(page.locator('#message')).toContainText('DESIGNATING M-1000 NOVA')
+  await expect(page.locator('#message')).toContainText('ROCKET DRONE')
+  await page.waitForTimeout(200)
   await snapshot('aiming-nova-arc')
-  // Right-click while aiming cancels safely without throwing!
+  // Press R while designating Nova to toggle live to Orbital Drone mode!
+  await page.keyboard.press('KeyR')
+  await expect(page.locator('#message')).toContainText('ORBITAL DRONE')
+  await expect(page.locator('#grenadeSlot')).not.toHaveClass(/cooking/)
+  // Right-click while designating cancels safely without launching!
   await page.mouse.down({ button: 'right' })
   await page.waitForTimeout(60)
   await page.mouse.up({ button: 'right' })
@@ -577,19 +677,15 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await page.keyboard.up('KeyG')
   await page.waitForTimeout(80)
 
-  // Now hold G to aim, then click LMB to cook Nova grenade (verify aiming -> cooking transition), release G to throw!
+  // Now hold G to designate & click LMB to launch fast Orbital Nova Drone immediately (zero cooking!)
   await page.keyboard.down('KeyG')
   await expect(page.locator('#grenadeSlot')).toHaveClass(/aiming/)
   await page.mouse.down({ button: 'left' })
   await page.waitForTimeout(60)
   await page.mouse.up({ button: 'left' })
-  await expect(page.locator('#grenadeSlot')).toHaveClass(/cooking/)
   await expect(page.locator('#grenadeSlot')).not.toHaveClass(/aiming/)
-  await expect(page.locator('#message')).toContainText('COOKING M-1000 NOVA')
-  await page.waitForTimeout(300)
-  await snapshot('cooking-nova-arc')
-  await page.keyboard.up('KeyG')
   await expect(page.locator('#grenadeSlot')).not.toHaveClass(/cooking/)
+  await page.keyboard.up('KeyG')
   // Walk right & turn directly toward the stacked grey/orange shipping containers to bite BOTH container & ground!
   await page.waitForTimeout(300)
   await page.keyboard.down('KeyD')
@@ -599,6 +695,7 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await page.waitForTimeout(820)
   await page.keyboard.up('ArrowRight')
   await page.keyboard.down('KeyG')
+  await page.keyboard.press('KeyR') // toggle back to Player Rocket-Drone!
   await page.waitForTimeout(120)
   await page.keyboard.up('KeyG')
   // Turn slightly left for an overlapping crater right next to the container bite!
@@ -609,8 +706,8 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await page.keyboard.down('KeyG')
   await page.waitForTimeout(120)
   await page.keyboard.up('KeyG')
-  // Wait for all 3 Novas to detonate & cool into dark volcanic obsidian, then capture front + oblique multi-angle views!
-  await page.waitForTimeout(7000)
+  // Wait for all 3 Nova drones to impact & cool into dark volcanic obsidian, then capture front + oblique multi-angle views!
+  await page.waitForTimeout(4500)
   await page.keyboard.down('KeyA')
   await page.waitForTimeout(1200)
   await page.keyboard.up('KeyA')
@@ -649,11 +746,13 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await expect(page.locator('#grenadeSlot')).not.toHaveClass(/cooking/)
   await page.keyboard.up('ControlLeft')
 
-  // 5. Esc Settings Menu: tune Grenade supply to finite limit ('2'), tune HE & Nova blast radii!
+  // 5. Esc Settings Menu: tune Grenade supply to finite limit ('2'), tune Nova delivery, HE & Nova blast radii!
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
   await expect(page.locator('#grenadeSupply')).toHaveValue('unlimited')
   await page.locator('#grenadeSupply').selectOption('2')
+  await page.locator('#novaDelivery').selectOption('auto')
+  await expect(page.locator('#novaDelivery')).toHaveValue('auto')
   await page.locator('#heBlastRadius').fill('8')
   await page.locator('#heBlastRadius').dispatchEvent('input')
   await expect(page.locator('#heBlastRadiusOut')).toHaveText('8.0m')
@@ -700,6 +799,12 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await page.keyboard.press('6')
   await expect(page.locator('#gunName')).toContainText('LD-9 NOVA')
   await expect(page.locator('#stackBar .active')).toHaveText('NOVA BOMB')
+  await expect(page.locator('#ammoModeBtn')).toBeVisible()
+  await expect(page.locator('#ammoModeList .active')).toHaveText('PLAYER')
+  await page.keyboard.press('b')
+  await expect(page.locator('#ammoModeList .active')).toHaveText('ORBITAL')
+  await page.keyboard.press('b')
+  await expect(page.locator('#ammoModeList .active')).toHaveText('PLAYER')
   await page.mouse.down({ button: 'right' })
   await expect(page.locator('#designatorHud')).toBeVisible()
   await expect(page.locator('#designatorHud')).toHaveClass(/nova/)
@@ -715,6 +820,8 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await page.keyboard.press('6')
   await page.keyboard.press('6')
   await expect(page.locator('#gunName')).toContainText('LD-9 NOVA')
+  await page.keyboard.press('b')
+  await expect(page.locator('#ammoModeList .active')).toHaveText('ORBITAL')
   // Open optical designator HUD & tap pitch down gently until #desStatus locks directly onto Ironspire Base!
   // Fire with mouse.down/up in place (no cursor teleport -> no spurious mousemove pitch whip!).
   await page.mouse.down({ button: 'right' })

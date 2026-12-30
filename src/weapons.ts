@@ -807,8 +807,8 @@ const specialWeaponMeta: Record<SpecialWeaponId, SpecialWeaponMetaDef> = {
   novastrike: {
     code: 'LD-9 NOVA',
     shortName: 'NOVA BOMB',
-    role: 'VAPORIZE CAS',
-    tagline: 'NOVA BOMB DESIGNATOR · LMB VAPORIZE SPHERE · RMB OPTICS',
+    role: 'NOVA DRONE',
+    tagline: 'NOVA DRONE DESIGNATOR · LMB LAUNCH · B MODE · RMB OPTICS',
     barColor: '#5cf4ff',
     accentColor: '#5cf4ff',
     icon: '#novastrike',
