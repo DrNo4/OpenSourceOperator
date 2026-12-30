@@ -111,8 +111,16 @@ function cachedVisor(color: number) {
   return m
 }
 
-export function glow(p: T.Object3D, color: number, x: number, y: number, z: number, size: number) {
-  let mat = glowMats.get(color)
+export function glow(
+  p: T.Object3D,
+  color: number,
+  x: number,
+  y: number,
+  z: number,
+  size: number,
+  unique = false,
+) {
+  let mat = unique ? undefined : glowMats.get(color)
   if (!mat) {
     mat = new T.SpriteMaterial({
       map: halo,
@@ -122,7 +130,7 @@ export function glow(p: T.Object3D, color: number, x: number, y: number, z: numb
       transparent: true,
       toneMapped: false,
     })
-    glowMats.set(color, mat)
+    if (!unique) glowMats.set(color, mat)
   }
   const m = new T.Sprite(mat)
   m.position.set(x, y, z)
@@ -1356,7 +1364,7 @@ export function airstrikeDesignator() {
   const statusLed = mesh(p, new T.BoxGeometry(0.022, 0.011, 0.01), statusLedMat, 0.088, 0.022, 0.144)
   statusLed.castShadow = statusLed.receiveShadow = false
 
-  const laserEmitGlow = glow(p, 0xff2818, 0.064, -0.032, -0.205, 0.12)
+  const laserEmitGlow = glow(p, 0xff2818, 0.064, -0.032, -0.205, 0.12, true)
 
   return { p, screenMat, statusLedMat, laserEmitGlow }
 }

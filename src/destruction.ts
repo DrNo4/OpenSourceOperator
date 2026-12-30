@@ -86,6 +86,7 @@ const DEFAULT_COLLIDER_GROUPS = 0xffffffff >>> 0
 
 const _tmpQuat = new T.Quaternion()
 const _up = new V(0, 1, 0)
+const _tmpFullBox: LocalBox = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 }
 
 function createCarveUniforms(): CarveUniforms {
   const spheres: T.Vector4[] = []
@@ -1372,18 +1373,159 @@ export class WorldDestructionSystem {
     }
   }
 
-  /** Purge any carved sub-colliders tied to the Ironspire Base when `craterBase()` swaps intact -> ruins. */
+  private fullLocalBox(tb: TrackedBox): LocalBox {
+    return {
+      minX: -tb.w * 0.5,
+      maxX: tb.w * 0.5,
+      minY: -tb.h * 0.5,
+      maxY: tb.h * 0.5,
+      minZ: -tb.d * 0.5,
+      maxZ: tb.d * 0.5,
+    }
+  }
+
+  private recordHitsBox(rec: CarveRecord, tb: TrackedBox): boolean {
+    const dx = rec.center.x - tb.x
+    const dy = rec.center.y - tb.y
+    const dz = rec.center.z - tb.z
+    const lx = dx * tb.cos - dz * tb.sin
+    const lz = dx * tb.sin + dz * tb.cos
+
+    _tmpFullBox.minX = -tb.w * 0.5
+    _tmpFullBox.maxX = tb.w * 0.5
+    _tmpFullBox.minY = -tb.h * 0.5
+    _tmpFullBox.maxY = tb.h * 0.5
+    _tmpFullBox.minZ = -tb.d * 0.5
+    _tmpFullBox.maxZ = tb.d * 0.5
+
+    if (tb.isFloor) {
+      if (rec.groundRadius < 0.45) return false
+      if (Math.abs(tb.y + tb.h * 0.5) > 0.25) return false
+      return boxDistSqToPointXZ(_tmpFullBox, lx, lz) < rec.groundRadius * rec.groundRadius
+    }
+
+    return boxDistSqToPoint(_tmpFullBox, lx, dy, lz) < rec.radius * rec.radius
+  }
+
+  private carveBoxLeavesWithRecord(tb: TrackedBox, leaves: LocalBox[], rec: CarveRecord): LocalBox[] {
+    const dx = rec.center.x - tb.x
+    const dy = rec.center.y - tb.y
+    const dz = rec.center.z - tb.z
+    const lx = dx * tb.cos - dz * tb.sin
+    const lz = dx * tb.sin + dz * tb.cos
+
+    if (tb.isFloor) {
+      return splitFloorBoxXZ(leaves, lx, lz, rec.groundRadius)
+    }
+
+    return splitBox3D(leaves, lx, dy, lz, rec.radius, rec.mode, rec.seed)
+  }
+
+  private reconcileBoxLeaves(tb: TrackedBox) {
+    const fullBox = this.fullLocalBox(tb)
+    let leaves: LocalBox[] = [fullBox]
+    let hitAny = false
+    for (let i = 0; i < this.records.length; i++) {
+      const rec = this.records[i]
+      if (!this.recordHitsBox(rec, tb)) continue
+      leaves = this.carveBoxLeavesWithRecord(tb, leaves, rec)
+      hitAny = true
+    }
+    if (hitAny) {
+      this.commitBoxLeaves(tb, leaves)
+    } else {
+      for (const sc of tb.subColliders) this.world.removeCollider(sc, true)
+      tb.subColliders.length = 0
+      tb.leaves = [fullBox]
+      tb.carved = false
+      tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
+      tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
+      tb.collider.setEnabled(true)
+    }
+  }
+
+  /** Purge any carved sub-colliders, records, caps, craters & rubble tied to the Ironspire Base when `craterBase()` swaps intact -> ruins. */
   clearBaseCarvings() {
     let dirty = false
+    const baseBoxes: TrackedBox[] = []
     for (const tb of this.boxes) {
       if (!tb.isBase) continue
+      baseBoxes.push(tb)
       for (const sc of tb.subColliders) {
         this.world.removeCollider(sc, true)
         dirty = true
       }
       tb.subColliders.length = 0
       tb.carved = false
+      tb.leaves = [this.fullLocalBox(tb)]
     }
+
+    if (baseBoxes.length > 0 && this.records.length > 0) {
+      const oldToNewIdx: number[] = new Array(this.records.length)
+      const survivingRecords: CarveRecord[] = []
+      const purgedRecords: CarveRecord[] = []
+      const purgedIds = new Set<number>()
+      let purgedHadGround = false
+
+      for (let i = 0; i < this.records.length; i++) {
+        const rec = this.records[i]
+        let hitsBase = false
+        for (let j = 0; j < baseBoxes.length; j++) {
+          if (this.recordHitsBox(rec, baseBoxes[j])) {
+            hitsBase = true
+            break
+          }
+        }
+        if (hitsBase) {
+          oldToNewIdx[i] = -1
+          purgedRecords.push(rec)
+          purgedIds.add(rec.id)
+          if (rec.groundRadius >= 0.45) purgedHadGround = true
+        } else {
+          oldToNewIdx[i] = survivingRecords.length
+          survivingRecords.push(rec)
+        }
+      }
+
+      if (purgedRecords.length > 0) {
+        this.records = survivingRecords
+
+        for (const c of this.caps) {
+          if (!c.active) continue
+          const newIdx = c.recordIdx >= 0 && c.recordIdx < oldToNewIdx.length ? oldToNewIdx[c.recordIdx] : -1
+          if (newIdx === -1) {
+            c.active = false
+            c.recordIdx = -1
+            c.mesh.visible = false
+            c.capUniforms.uSelfIdx.value = -1
+          } else {
+            c.recordIdx = newIdx
+            c.capUniforms.uSelfIdx.value = newIdx
+          }
+        }
+
+        this.pruneHeRubbleForRecordIds(purgedIds)
+
+        for (const tb of this.boxes) {
+          if (tb.isBase || !tb.carved || tb.indestructible) continue
+          if (purgedRecords.some((r) => this.recordHitsBox(r, tb))) {
+            this.reconcileBoxLeaves(tb)
+            dirty = true
+          }
+        }
+
+        if (purgedHadGround) {
+          this.rebuildUnifiedGroundCraters()
+          dirty = true
+        }
+
+        this.syncUniforms()
+        if (this.records.length === 0) {
+          this.deactivateCarveVisuals()
+        }
+      }
+    }
+
     if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
   }
 
@@ -1403,11 +1545,19 @@ export class WorldDestructionSystem {
         ? Math.sqrt(Math.max(0, safeR * safeR - center.y * center.y)) * (mode === 'nova' ? 1.0 : 0.78)
         : 0
 
+    let collidersModified = false
     let recIdx = this.records.length
-    if (recIdx >= MAX_CARVES) {
-      this.records.shift()
+    const evicted = recIdx >= MAX_CARVES ? this.records.shift() : undefined
+    if (evicted) {
       recIdx = this.records.length
       this.recycleOldestCaps()
+      for (const tb of this.boxes) {
+        if (tb.carved && !tb.indestructible && this.recordHitsBox(evicted, tb)) {
+          this.reconcileBoxLeaves(tb)
+          collidersModified = true
+        }
+      }
+      this.pruneHeRubbleForRecordIds(evicted.id)
     }
     const rec: CarveRecord = {
       id: this.nextRecordId++,
@@ -1425,63 +1575,32 @@ export class WorldDestructionSystem {
     const affectedWallBoxes: TrackedBox[] = []
     let wallsBreached = 0
     let groundCratered = false
-    let collidersModified = false
 
     for (const tb of this.boxes) {
       if (tb.indestructible) continue
       if (!tb.carved && !tb.collider.isEnabled()) continue
+      if (!this.recordHitsBox(rec, tb)) continue
 
-      const dx = center.x - tb.x
-      const dy = center.y - tb.y
-      const dz = center.z - tb.z
-      const lx = dx * tb.cos - dz * tb.sin
-      const lz = dx * tb.sin + dz * tb.cos
-
-      if (tb.isFloor) {
-        if (groundRad < 0.45) continue
-        if (Math.abs(tb.y + tb.h * 0.5) > 0.25) continue
-        const fullBox: LocalBox = {
-          minX: -tb.w * 0.5,
-          maxX: tb.w * 0.5,
-          minY: -tb.h * 0.5,
-          maxY: tb.h * 0.5,
-          minZ: -tb.d * 0.5,
-          maxZ: tb.d * 0.5,
-        }
-        if (boxDistSqToPointXZ(fullBox, lx, lz) >= groundRad * groundRad) continue
-        const nextLeaves = splitFloorBoxXZ(tb.leaves, lx, lz, groundRad)
-        this.commitBoxLeaves(tb, nextLeaves)
-        groundCratered = true
-        collidersModified = true
-        continue
-      }
-
-      const fullBox: LocalBox = {
-        minX: -tb.w * 0.5,
-        maxX: tb.w * 0.5,
-        minY: -tb.h * 0.5,
-        maxY: tb.h * 0.5,
-        minZ: -tb.d * 0.5,
-        maxZ: tb.d * 0.5,
-      }
-      if (boxDistSqToPoint(fullBox, lx, dy, lz) >= safeR * safeR) continue
-
-      const nextLeaves = splitBox3D(tb.leaves, lx, dy, lz, safeR, mode, seed)
+      const nextLeaves = this.carveBoxLeavesWithRecord(tb, tb.leaves, rec)
       this.commitBoxLeaves(tb, nextLeaves)
-      wallsBreached++
       collidersModified = true
-      if (affectedWallBoxes.length < MAX_CAP_BOXES) affectedWallBoxes.push(tb)
+      if (tb.isFloor) {
+        groundCratered = true
+      } else {
+        wallsBreached++
+        if (affectedWallBoxes.length < MAX_CAP_BOXES) affectedWallBoxes.push(tb)
+      }
     }
 
     if (affectedWallBoxes.length > 0) {
       this.activateInteriorCap(recIdx, rec, affectedWallBoxes)
       if (mode === 'he') {
-        this.spawnHeBreachRubble(center, safeR, affectedWallBoxes, seed)
+        this.spawnHeBreachRubble(center, safeR, affectedWallBoxes, seed, rec.id)
       }
     }
 
     // Rebuild unified CSG-merged ground crater clusters so overlapping craters fuse with ZERO floating rims!
-    if (groundCratered && groundRad >= 0.45) {
+    if ((groundCratered && groundRad >= 0.45) || (!!evicted && evicted.groundRadius >= 0.45)) {
       this.rebuildUnifiedGroundCraters()
       collidersModified = true
     }
@@ -1634,7 +1753,13 @@ export class WorldDestructionSystem {
   }
 
   /** Spawn gnarled concrete chunks & bent twisted steel rebar jutting out of an HE-blasted breach! */
-  private spawnHeBreachRubble(center: Vec, radius: number, boxes: readonly TrackedBox[], seed: number) {
+  private spawnHeBreachRubble(
+    center: Vec,
+    radius: number,
+    boxes: readonly TrackedBox[],
+    seed: number,
+    recordId: number,
+  ) {
     if (this.heRubbleGroup.children.length >= 16) {
       const old = this.heRubbleGroup.children[0]
       this.heRubbleGroup.remove(old)
@@ -1643,9 +1768,10 @@ export class WorldDestructionSystem {
       })
     }
     const r = random(Math.floor(seed * 997) + 131)
-    const cluster = group(this.heRubbleGroup)
     const primary = boxes[0]
     if (!primary) return
+    const cluster = group(this.heRubbleGroup)
+    cluster.userData.recordId = recordId
     const rodCount = Math.min(8, Math.max(4, Math.round(radius * 1.1)))
     for (let i = 0; i < rodCount; i++) {
       const theta = (i / rodCount) * Math.PI * 2 + (r() - 0.5) * 0.45
@@ -1683,6 +1809,21 @@ export class WorldDestructionSystem {
         0.02,
       )
       chunk.rotation.set(r() * 1.3, r() * 3.1, r() * 1.3)
+    }
+  }
+
+  private pruneHeRubbleForRecordIds(ids: Set<number> | number) {
+    const children = this.heRubbleGroup.children
+    for (let i = children.length - 1; i >= 0; i--) {
+      const ch = children[i]
+      const recId = ch.userData.recordId as number | undefined
+      if (recId === undefined) continue
+      const match = typeof ids === 'number' ? recId === ids : ids.has(recId)
+      if (!match) continue
+      this.heRubbleGroup.remove(ch)
+      ch.traverse((o) => {
+        if (o instanceof T.Mesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose()
+      })
     }
   }
 
@@ -1745,20 +1886,13 @@ export class WorldDestructionSystem {
         for (const sc of tb.subColliders) this.world.removeCollider(sc, true)
         tb.subColliders.length = 0
         tb.carved = false
-        tb.leaves = [
-          {
-            minX: -tb.w * 0.5,
-            maxX: tb.w * 0.5,
-            minY: -tb.h * 0.5,
-            maxY: tb.h * 0.5,
-            minZ: -tb.d * 0.5,
-            maxZ: tb.d * 0.5,
-          },
-        ]
+        tb.leaves = [this.fullLocalBox(tb)]
         tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
         tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
         tb.collider.setEnabled(true)
         dirty = true
+      } else if (tb.leaves.length !== 1) {
+        tb.leaves = [this.fullLocalBox(tb)]
       }
     }
     this.records.length = 0

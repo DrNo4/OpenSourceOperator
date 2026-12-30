@@ -508,6 +508,7 @@ export class AudioFX {
    */
   public scheduleSuspend() {
     this.clearPrewarmQueue()
+    this.clearWindInitTimer()
     if (this.offline) return
     const c = this.ctx
     if (!c || c.state === 'closed' || typeof (c as AudioContext).suspend !== 'function') return
@@ -772,7 +773,7 @@ export class AudioFX {
           this.windInitTimer = window.setTimeout(() => {
             this.windInitTimer = 0
             if (this.ctx !== c || this.ambientDuck !== ambDest || this.windGain) return
-            if (c.state === 'closed') return
+            if (this.wantSuspended || c.state !== 'running') return
             if (!Number.isFinite(this.volume) || this.volume <= 0) return
             try {
               this.initContinuousBeds(c, ambDest)
@@ -1158,8 +1159,9 @@ export class AudioFX {
     const c = this.ctx
     if (!c || !this.master || !this.btFilter) return
     if (!this.offline && c.state !== 'running') {
-      if (!opts.active) this.muteMasterImmediate(c)
-      if ((!opts.active || !opts.saberActive) && (this.saberReady || this.saberMasterGain)) {
+      const muted = !Number.isFinite(this.volume) || this.volume <= 0
+      if (!opts.active || muted) this.muteMasterImmediate(c)
+      if ((!opts.active || !opts.saberActive || muted) && (this.saberReady || this.saberMasterGain)) {
         this.stopSaberContinuous()
       }
       if (opts.active && c.state === 'suspended' && this.ctxHasRun) {
@@ -1218,7 +1220,7 @@ export class AudioFX {
     }
 
     // True-stereo SmoothSwing Solaris Lightsaber plasma hum + organic irrational living drift + deadzoned angular Doppler
-    const wantSaber = opts.active && opts.saberActive
+    const wantSaber = opts.active && opts.saberActive && safeVol > 0
     if (wantSaber) {
       this.saberOffElapsed = 0
       if (
@@ -1349,7 +1351,7 @@ export class AudioFX {
     }
 
     // Subtle deep Bullet Time focus heartbeat pulse (realistic double lub-dub)
-    if (opts.active && bt > 0.45) {
+    if (opts.active && safeVol > 0 && bt > 0.45) {
       this.heartbeatTimer -= safeDt
       if (this.heartbeatTimer <= 0) {
         this.heartbeatTimer = 1.08
@@ -1362,6 +1364,7 @@ export class AudioFX {
   }
 
   private playRawPulse(f0: number, f1: number, dur: number, gain: number, delay: number) {
+    if (!Number.isFinite(this.volume) || this.volume <= 0) return
     const c = this.ctx
     if (!c || (!this.offline && c.state !== 'running') || !this.uiBus) return
     if (!this.hasVoiceHeadroom('ui')) return

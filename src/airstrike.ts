@@ -302,7 +302,7 @@ export class AirstrikeController {
     this.beaconRing = new T.Mesh(new T.RingGeometry(3.2, 3.85, 36), this.beaconRingMat)
     this.beaconRing.rotation.x = -Math.PI / 2
     this.beaconRing.position.y = 0.14
-    this.beaconFlare = glow(this.beaconGroup, 0xff2818, 0, 0.45, 0, 3.8)
+    this.beaconFlare = glow(this.beaconGroup, 0xff2818, 0, 0.45, 0, 3.8, true)
     this.beaconGroup.add(this.beaconShaft, this.beaconRing)
     this.beaconGroup.visible = false
     this.root.add(this.beaconGroup)

@@ -1451,6 +1451,9 @@ export function vault(
   }
   bake(ruinsStatic)
   freezeStatic(ruinsStatic)
+  ruinsRoot.traverse((o) => {
+    o.userData.noCarve = true
+  })
 
   // ============================================================================
   // 3B. COLOSSAL FOREVER WAR NOVA CRATER STATE (Enabled on LD-9 Nova Bomb Airstrike!)

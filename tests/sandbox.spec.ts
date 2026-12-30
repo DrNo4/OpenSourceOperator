@@ -9845,3 +9845,504 @@ test('hardening pass 6 invariants: forceSinglePass, PostFX MSAA/early-outs, Vaul
     h9GoreIdleDrain: true,
   })
 })
+
+test('hardens Nova re-entrancy, target liveness, mission squad guard, destruction eviction/base purge, ragdoll crater floor, glow isolation, gore floor hoisting, and audio DSP/mute hygiene', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+  const results = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const dspUrl = '/src/audioDsp.ts'
+    const audioUrl = '/src/audio.ts'
+    const modelsUrl = '/src/models.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const dsp: typeof import('../src/audioDsp') = await import(dspUrl)
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+    const { airstrikeDesignator }: typeof import('../src/models') = await import(modelsUrl)
+
+    const g = await createSandbox()
+    const gAny = g as unknown as {
+      player: unknown
+      grenades: {
+        visual: { root: import('three').Group; inUse: boolean }
+        pos: import('three').Vector3
+        previous: import('three').Vector3
+        vel: import('three').Vector3
+        rot: import('three').Vector3
+        fuse: number
+        maxFuse: number
+        beepTimer: number
+        owner: unknown
+        kind: 'frag' | 'he' | 'nova'
+        fromPlayer: boolean
+        blastRadius: number
+      }[]
+      bolters: {
+        visual: { root: import('three').Group; inUse: boolean }
+        pos: import('three').Vector3
+        previous: import('three').Vector3
+        vel: import('three').Vector3
+        dir: import('three').Vector3
+        life: number
+      }[]
+      singularities: {
+        visual: { root: import('three').Group; inUse: boolean }
+        pos: import('three').Vector3
+        age: number
+        duration: number
+      }[]
+      _targets: unknown[]
+      _stepGrenades: unknown[]
+      _stepBolters: unknown[]
+      _stepSingularities: unknown[]
+      airstrike: { beaconFlare: import('three').Sprite }
+      sector: {
+        root: import('three').Group
+        craterBase?: (ord?: 'jdam' | 'nova') => void
+        restoreBase?: () => void
+      }
+      destruction: {
+        records: { id: number; mode: 'he' | 'nova'; groundRadius: number }[]
+        boxes: {
+          isBase: boolean
+          isFloor: boolean
+          carved: boolean
+          leaves: unknown[]
+          subColliders: unknown[]
+        }[]
+        caps: {
+          active: boolean
+          recordIdx: number
+          capUniforms: { uSelfIdx: { value: number } }
+        }[]
+        craterPatches: { mesh: import('three').Mesh; collider: unknown; key: string }[]
+        applyCarve: (c: import('three').Vector3, r: number, m: 'he' | 'nova') => number
+        clearBaseCarvings: () => void
+      }
+      isTargetActive: (t: unknown) => boolean
+      voidFloorY: () => number
+      spawnBolter: (muzzle: import('three').Vector3, dir: import('three').Vector3) => void
+      detonateBolter: (
+        bl: unknown,
+        pt: import('three').Vector3,
+        norm: import('three').Vector3,
+        dir: import('three').Vector3,
+        target: unknown,
+        zone: unknown,
+      ) => void
+      spawnSingularity: (pos: import('three').Vector3) => void
+      collapseSingularity: (well: unknown) => void
+      updateGrenades: (dt: number) => void
+      updateBolters: (dt: number) => void
+      updateSingularities: (dt: number) => void
+      probeStaticFloor: (
+        x: number,
+        y: number,
+        z: number,
+        maxDist?: number,
+      ) => { point: import('three').Vector3; normal: import('three').Vector3; surface: string } | null
+      saberSlash: (rush: boolean) => void
+    }
+    const fxAny = g.fx as unknown as {
+      grenadePool: {
+        root: import('three').Group
+        halo: import('three').Sprite
+        inUse: boolean
+      }[]
+      acquireGrenade: (kind?: 'frag' | 'he' | 'nova') => {
+        root: import('three').Group
+        halo: import('three').Sprite
+        inUse: boolean
+      } | null
+      releaseGrenade: (v: unknown) => void
+      bolterExplode: (pos: import('three').Vector3, normal?: import('three').Vector3) => void
+    }
+
+    const pushTestGrenade = (pos: import('three').Vector3, kind: 'frag' | 'he' | 'nova', fuse: number) => {
+      const visual = fxAny.acquireGrenade(kind)
+      if (!visual) throw new Error('grenade pool exhausted')
+      visual.root.position.copy(pos)
+      const gr = {
+        visual,
+        pos: pos.clone(),
+        previous: pos.clone(),
+        vel: new V(0, 0, 0),
+        rot: new V(0, 0, 0),
+        fuse,
+        maxFuse: 2.5,
+        beepTimer: 1.0,
+        owner: gAny.player,
+        kind,
+        fromPlayer: true,
+        blastRadius: kind === 'nova' ? 4.8 : 5.2,
+      }
+      gAny.grenades.push(gr)
+      return gr
+    }
+
+    // H1: Re-entrant Nova vaporization inside updateGrenades, updateSingularities, and updateBolters + guards
+    g.reset()
+    pushTestGrenade(new V(0, 1.4, 4), 'frag', 2.0)
+    pushTestGrenade(new V(0.5, 1.4, 4), 'nova', 0.005)
+    gAny.updateGrenades(1 / 60)
+    const h1GrenadesClean = gAny.grenades.length === 0 && gAny._stepGrenades.length === 0
+
+    g.reset()
+    gAny.spawnSingularity(new V(0, 1.4, 4))
+    gAny.spawnSingularity(new V(0.9, 1.4, 4))
+    const savedWell = gAny.singularities[0]
+    pushTestGrenade(new V(0.2, 1.4, 4), 'frag', 2.0)
+    pushTestGrenade(new V(0.8, 1.4, 4), 'nova', 2.0)
+    gAny.updateSingularities(1 / 60)
+    const killsAfterNovaWell = g.kills
+    gAny.collapseSingularity(savedWell) // must be a no-op on already-vaporized well
+    const h1SingularitiesClean =
+      gAny.singularities.length === 0 &&
+      gAny.grenades.length === 0 &&
+      gAny._stepSingularities.length === 0 &&
+      gAny._stepGrenades.length === 0 &&
+      g.kills === killsAfterNovaWell
+
+    g.reset()
+    let bolterExplodeCalls = 0
+    const origBolterExplode = fxAny.bolterExplode.bind(g.fx)
+    fxAny.bolterExplode = (pos, normal) => {
+      bolterExplodeCalls++
+      origBolterExplode(pos, normal)
+    }
+    const bolterDir = new V(0, 0, -1)
+    const novaInterceptPos = g.eye.clone().addScaledVector(bolterDir, 1.35)
+    pushTestGrenade(novaInterceptPos, 'nova', 2.0)
+    gAny.spawnBolter(g.eye.clone(), bolterDir)
+    gAny.spawnBolter(g.eye.clone(), bolterDir)
+    const removedBolter = gAny.bolters[1]
+    gAny.updateBolters(1 / 60)
+    const explodesAfterNovaIntercept = bolterExplodeCalls
+    gAny.detonateBolter(removedBolter, novaInterceptPos, new V(0, 1, 0), bolterDir, undefined, null)
+    fxAny.bolterExplode = origBolterExplode
+    const h1BoltersClean =
+      !!removedBolter &&
+      gAny.bolters.length === 0 &&
+      gAny._stepBolters.length === 0 &&
+      explodesAfterNovaIntercept === 0 &&
+      bolterExplodeCalls === 0
+    const h1NovaReentrantSafe = h1GrenadesClean && h1SingularitiesClean && h1BoltersClean
+
+    // H2: Active target predicate & _targets cleared across fireWeapon/saberSlash/updateBolters/reset
+    g.reset()
+    const liveBot = g.bots[0]
+    const activeBefore = gAny.isTargetActive(liveBot)
+    g.selectWeapon('sg12') // SG-12 shotgun
+    for (let i = 0; i < 18; i++) g.tick()
+    g.key('Fire')
+    g.tick()
+    g.release()
+    const clearedAfterShotgun = gAny._targets.length === 0
+    g.selectWeapon('saber') // Solaris Lightsaber
+    gAny.saberSlash(false)
+    const clearedAfterSaber = gAny._targets.length === 0
+    const botAny = liveBot as unknown as {
+      corpseCleared: boolean
+      anatomy: { alive: boolean; frozenShattered: boolean }
+      ai: { extracted: boolean }
+    }
+    botAny.ai.extracted = true
+    const inactiveWhenExtracted = !gAny.isTargetActive(liveBot)
+    botAny.ai.extracted = false
+    botAny.anatomy.alive = false
+    botAny.corpseCleared = true
+    const inactiveWhenCleared = !gAny.isTargetActive(liveBot)
+    g.reset()
+    const h2TargetsAndMatrixSafe =
+      activeBefore &&
+      clearedAfterShotgun &&
+      clearedAfterSaber &&
+      inactiveWhenExtracted &&
+      inactiveWhenCleared &&
+      gAny._targets.length === 0
+
+    // H3: rebuildSquad() in Mission Mode preserves HVT, elevated guards, and bot count while updating settings.squad
+    g.setMode('sandbox')
+    g.rebuildSquad('heavy')
+    g.setMode('mission')
+    const hvtBefore = g.bots.find((b) => b.ai.isHvt)
+    const countBefore = g.bots.length
+    const elevatedBefore = g.bots.filter((b) => b.home.y > 1.0).length
+    g.rebuildSquad('mixed')
+    const h3MissionRebuildSquadGuard =
+      g.settings.squad === 'mixed' &&
+      !!hvtBefore &&
+      g.bots.includes(hvtBefore) &&
+      g.bots.length === countBefore &&
+      g.bots.filter((b) => b.home.y > 1.0).length === elevatedBefore
+
+    // H4: MAX_CARVES (25+ carves) ring-buffer eviction reconciles floor colliders & removes orphaned crater patch
+    g.setMode('sandbox')
+    g.reset()
+    gAny.destruction.applyCarve(new V(0, 0.2, 6), 2.5, 'nova')
+    const evictedId = gAny.destruction.records[0].id
+    for (let i = 1; i < 24; i++) {
+      const angle = (i / 24) * Math.PI * 2
+      gAny.destruction.applyCarve(new V(Math.cos(angle) * 14, 0.2, Math.sin(angle) * 14), 1.6, 'he')
+    }
+    // 25th carve is elevated (groundRadius < 0.45) so groundCratered === false while evicted record 0 had groundRadius >= 0.45
+    gAny.destruction.applyCarve(new V(0, 4.0, -8), 1.8, 'he')
+    g.world.step()
+    const evictedPatchStillExists = gAny.destruction.craterPatches.some((p) =>
+      p.key.split(',').includes(String(evictedId)),
+    )
+    const evictedFloorHit = gAny.probeStaticFloor(0, 2.0, 6, 4.0)
+    const h4MaxCarvesEvictionSync =
+      gAny.destruction.records.length === 24 &&
+      !gAny.destruction.records.some((r) => r.id === evictedId) &&
+      !evictedPatchStillExists &&
+      evictedFloorHit !== null &&
+      Math.abs(evictedFloorHit.point.y) < 0.2
+
+    // H5: clearBaseCarvings() resets base leaves, purges base records/caps/craters, reconciles straddling non-base slabs, & tags ruinsRoot noCarve
+    g.setMode('airstrike')
+    g.reset()
+    // Carve (a) base interior, (b) straddling perimeter boundary at z=13.5, and (c) far non-base South Overlook at z=48
+    gAny.destruction.applyCarve(new V(0, 0.4, -10), 3.0, 'he')
+    gAny.destruction.applyCarve(new V(0, 0.2, 13.5), 3.2, 'nova')
+    gAny.destruction.applyCarve(new V(0, 0.2, 48), 2.2, 'nova')
+    gAny.destruction.clearBaseCarvings()
+    gAny.sector.craterBase?.('nova')
+    g.world.step()
+    const baseBoxesClean = gAny.destruction.boxes
+      .filter((tb) => tb.isBase)
+      .every((tb) => !tb.carved && tb.subColliders.length === 0 && tb.leaves.length === 1)
+    const survivingRecordsAfterBasePurge = gAny.destruction.records.length
+    const capsValid = gAny.destruction.caps
+      .filter((c) => c.active)
+      .every(
+        (c) =>
+          c.recordIdx >= 0 &&
+          c.recordIdx < gAny.destruction.records.length &&
+          c.capUniforms.uSelfIdx.value === c.recordIdx,
+      )
+    const nonBaseOuterFloorHit = gAny.probeStaticFloor(0, 2.0, 15.0, 4.0)
+    // Verify ruinsRoot meshes are tagged noCarve (enable JDAM ruins briefly to check visible ruins subtree)
+    gAny.sector.craterBase?.('jdam')
+    let ruinsMeshesChecked = 0
+    let ruinsAllNoCarve = true
+    gAny.sector.root.traverse((o) => {
+      if (o.userData.noCarve) {
+        if ((o as { isMesh?: boolean }).isMesh && o.visible) ruinsMeshesChecked++
+        o.traverse((ch) => {
+          if ((ch as { isMesh?: boolean }).isMesh && !ch.userData.noCarve) ruinsAllNoCarve = false
+        })
+      }
+    })
+    g.reset()
+    const restoredBaseFloorHit = gAny.probeStaticFloor(0, 2.0, -10, 4.0)
+    const h5ClearBaseCarvingsClean =
+      baseBoxesClean &&
+      survivingRecordsAfterBasePurge === 1 &&
+      gAny.destruction.records.length === 0 &&
+      capsValid &&
+      nonBaseOuterFloorHit !== null &&
+      Math.abs(nonBaseOuterFloorHit.point.y) < 0.2 &&
+      ruinsMeshesChecked > 0 &&
+      ruinsAllNoCarve &&
+      restoredBaseFloorHit !== null &&
+      Math.abs(restoredBaseFloorHit.point.y) < 0.2
+
+    // H6: Ragdoll OOB floor honors sector/crater voidFloorY() while keeping default minFloorY = -3.5
+    g.setMode('airstrike')
+    g.reset()
+    const voidIntact = gAny.voidFloorY()
+    gAny.sector.craterBase?.('nova')
+    const voidNovaBase = gAny.voidFloorY()
+    // Spawn a real ragdoll by shooting a bot in range with M-90 railgun
+    const victim = g.bots[0]
+    g.selectWeapon('m90')
+    for (let i = 0; i < 20; i++) g.tick()
+    const px = g.eye.x
+    const py = g.eye.y
+    const pz = g.eye.z
+    victim.body.setTranslation(new V(px, py - 0.55, pz - 5.0), true)
+    g.yaw = 0
+    g.pitch = 0
+    g.tick()
+    g.key('Fire')
+    g.tick()
+    g.release()
+    const rag = victim.ragdoll
+    let ragStaysInNovaCrater = false
+    let ragDefaultStillRecovers = false
+    if (rag && rag.bones.size > 0) {
+      const chest = rag.bones.get('chest')!
+      const baseChestY = chest.body.translation().y
+      const shiftY = -5.5 - baseChestY
+      for (const b of rag.bones.values()) {
+        const p = b.body.translation()
+        b.body.setTranslation({ x: p.x, y: p.y + shiftY, z: p.z }, true)
+        b.body.setLinvel({ x: 0, y: 0, z: 0 }, true)
+      }
+      const ragYBefore = chest.body.translation().y
+      rag.update(1 / 60, false, gAny.voidFloorY() + 0.5)
+      ragStaysInNovaCrater = ragYBefore < -5.0 && chest.body.translation().y < -5.0
+      // Default 1-arg update keeps exact -3.5 floor recovery to >= 0.0
+      rag.update(1 / 60)
+      ragDefaultStillRecovers = chest.body.translation().y >= 0.0
+    }
+    g.setMode('sandbox')
+    g.reset()
+    const voidSandboxClean = gAny.voidFloorY()
+    gAny.destruction.applyCarve(new V(0, 0.2, 0), 14, 'nova')
+    const voidSandboxMegaNova = gAny.voidFloorY()
+    g.reset()
+    const h6NovaCraterRagdollSettle =
+      voidIntact === -4 &&
+      voidNovaBase === -11.5 &&
+      ragStaysInNovaCrater &&
+      ragDefaultStillRecovers &&
+      voidSandboxClean === -4 &&
+      voidSandboxMegaNova === -6.5 &&
+      gAny.voidFloorY() === -4
+
+    // H7: Shared SpriteMaterial isolation on laserEmitGlow, beaconFlare, and all 14 grenadePool halos
+    const des = airstrikeDesignator()
+    const haloMats = fxAny.grenadePool.map((s) => s.halo.material)
+    const uniqueHaloMatCount = new Set(haloMats).size
+    const gNova = fxAny.acquireGrenade('nova')
+    const gFrag = fxAny.acquireGrenade('frag')
+    const novaHexAfterFrag = gNova ? (gNova.halo.material as import('three').SpriteMaterial).color.getHex() : 0
+    const fragHex = gFrag ? (gFrag.halo.material as import('three').SpriteMaterial).color.getHex() : 0
+    if (gNova) fxAny.releaseGrenade(gNova)
+    if (gFrag) fxAny.releaseGrenade(gFrag)
+    const h7GlowMaterialIsolation =
+      des.laserEmitGlow.material !== gAny.airstrike.beaconFlare.material &&
+      uniqueHaloMatCount === fxAny.grenadePool.length &&
+      uniqueHaloMatCount === 14 &&
+      novaHexAfterFrag !== fragHex
+
+    // H8: GoreSystem floor probe hoisting (thermalSpray, headPop blood+thermal, crumbleHelmet -> 1 probe each)
+    let floorProbes = 0
+    const origProbeFloor = gAny.probeStaticFloor.bind(g)
+    gAny.probeStaticFloor = (x, y, z, maxDist) => {
+      floorProbes++
+      return origProbeFloor(x, y, z, maxDist)
+    }
+    floorProbes = 0
+    g.gore.thermalSpray(new V(0, 1.5, 2), new V(0, 0, 1), 1.5, true)
+    const probesThermal = floorProbes
+    floorProbes = 0
+    g.gore.headPop(new V(0, 1.65, 2), new V(0, 0, 1), 1.4, false, false)
+    const probesHeadBlood = floorProbes
+    floorProbes = 0
+    g.gore.headPop(new V(0, 1.65, 2), new V(0, 0, 1), 1.4, false, true)
+    const probesHeadThermal = floorProbes
+    floorProbes = 0
+    g.gore.crumbleHelmet(new V(0, 1.75, 2), new V(0, 0, 1), new V(0, 1, 0), 'rifleman', { full: true })
+    const probesHelmet = floorProbes
+    gAny.probeStaticFloor = origProbeFloor
+    const h8GoreFloorProbeHoisting =
+      probesThermal === 1 && probesHeadBlood === 1 && probesHeadThermal === 1 && probesHelmet === 1
+
+    // H9: Audio DSP optimized paths produce finite, audible, non-clipping buffers & seamless saber loops
+    const checkBuf = (a: Float32Array) => {
+      let peak = 0
+      for (let i = 0; i < a.length; i++) {
+        if (!Number.isFinite(a[i])) return false
+        const v = Math.abs(a[i])
+        if (v > peak) peak = v
+      }
+      return a.length > 0 && peak > 0.02 && peak <= 1.01
+    }
+    const checkIrBuf = (a: Float32Array) => {
+      let sq = 0
+      for (let i = 0; i < a.length; i++) {
+        if (!Number.isFinite(a[i])) return false
+        sq += a[i] * a[i]
+      }
+      const rms = Math.sqrt(sq / Math.max(1, a.length))
+      return a.length > 0 && rms > 0.05 && rms < 0.1
+    }
+    const sr = 48000
+    const off48 = new OfflineAudioContext(2, 4800, sr)
+    const ir = dsp.buildDesertRangeIR(off48)
+    const humIdle = dsp.buildSaberHumLayer(off48, 'idle')
+    const humSizzle = dsp.buildSaberHumLayer(off48, 'sizzle')
+    const jet = dsp.synthJetFlyover(sr)
+    const novaStd = dsp.synthNovaDetonation(sr, false, 0)
+    const novaMega = dsp.synthNovaDetonation(sr, true, 0)
+    const cryo = dsp.synthCryoShot(sr, 0)
+    const idleCh0 = humIdle.getChannelData(0)
+    const sizzleCh0 = humSizzle.getChannelData(0)
+    const seamOk =
+      Math.abs(idleCh0[0] - idleCh0[idleCh0.length - 1]) < 0.05 &&
+      Math.abs(sizzleCh0[0] - sizzleCh0[sizzleCh0.length - 1]) < 0.05
+    const h9AudioDspEquivalence =
+      checkIrBuf(ir.getChannelData(0)) &&
+      checkIrBuf(ir.getChannelData(1)) &&
+      checkBuf(idleCh0) &&
+      checkBuf(sizzleCh0) &&
+      checkBuf(jet[0]) &&
+      checkBuf(jet[1]) &&
+      checkBuf(novaStd[0]) &&
+      checkBuf(novaMega[0]) &&
+      checkBuf(cryo[0]) &&
+      seamOk
+
+    // H10: Muted continuous saber hum & Bullet Time heartbeat skipped + scheduleSuspend clears windInitTimer
+    const audioMuted = new AudioFX()
+    audioMuted.volume = 0
+    audioMuted.start(off48)
+    for (let i = 0; i < 6; i++) {
+      audioMuted.updateContinuous(0.25, {
+        active: true,
+        time: i * 0.25,
+        bulletTimeBlend: 0.9,
+        saberActive: true,
+        saberMotion: 0.6,
+        saberGuard: false,
+        saberAngularVel: 1.5,
+      })
+    }
+    const audioMutedAny = audioMuted as unknown as {
+      saberHumBank: Record<string, unknown>
+      saberReady: boolean
+      activeVoices: number
+      windInitTimer: number
+    }
+    audioMutedAny.windInitTimer = window.setTimeout(() => {}, 60000)
+    audioMuted.scheduleSuspend()
+    const h10MutedSaberAndSuspendHygiene =
+      Object.keys(audioMutedAny.saberHumBank).length === 0 &&
+      !audioMutedAny.saberReady &&
+      audioMutedAny.activeVoices === 0 &&
+      audioMutedAny.windInitTimer === 0
+
+    g.reset()
+    return {
+      h1NovaReentrantSafe,
+      h2TargetsAndMatrixSafe,
+      h3MissionRebuildSquadGuard,
+      h4MaxCarvesEvictionSync,
+      h5ClearBaseCarvingsClean,
+      h6NovaCraterRagdollSettle,
+      h7GlowMaterialIsolation,
+      h8GoreFloorProbeHoisting,
+      h9AudioDspEquivalence,
+      h10MutedSaberAndSuspendHygiene,
+    }
+  })
+
+  expect(results).toEqual({
+    h1NovaReentrantSafe: true,
+    h2TargetsAndMatrixSafe: true,
+    h3MissionRebuildSquadGuard: true,
+    h4MaxCarvesEvictionSync: true,
+    h5ClearBaseCarvingsClean: true,
+    h6NovaCraterRagdollSettle: true,
+    h7GlowMaterialIsolation: true,
+    h8GoreFloorProbeHoisting: true,
+    h9AudioDspEquivalence: true,
+    h10MutedSaberAndSuspendHygiene: true,
+  })
+})

@@ -954,6 +954,9 @@ export class Sandbox {
   private _squadViews: SquadMemberView[] = []
   private _squadViewPool: SquadMemberView[] = []
   private _targets: AnatomicalTarget[] = []
+  private _stepGrenades: Grenade[] = []
+  private _stepBolters: PlayerBolter[] = []
+  private _stepSingularities: SingularityWell[] = []
   private _rayDir = new V()
   private _coverCheckPos = new V()
   private _laserStart = new V()
@@ -1227,6 +1230,7 @@ export class Sandbox {
   }
 
   private mountSector(next: SectorId, disposePrev: boolean) {
+    this._targets.length = 0
     if (disposePrev) {
       this.release()
       for (const s of this.shots) s.obj.visible = false
@@ -1690,8 +1694,10 @@ export class Sandbox {
 
   rebuildSquad(preset: SquadPreset) {
     this.settings.squad = preset
+    if (this.isMissionMode) return
     this.lastHit = undefined
     this.matrixSynced.clear()
+    this._targets.length = 0
     this.squad.reset()
     // Clear in-flight shots, grenades, and debris before removing RigidBodies & disposing shared geometries.
     for (const s of this.shots) s.obj.visible = false
@@ -1895,6 +1901,7 @@ export class Sandbox {
     this.effectsReset()
     this.squad.reset()
     this.matrixSynced.clear()
+    this._targets.length = 0
     this.time =
       this.worldTime =
       this.stride =
@@ -3175,6 +3182,17 @@ export class Sandbox {
     return out
   }
 
+  private isTargetActive(t: AnatomicalTarget): boolean {
+    if (!t.model.root.parent) return false
+    if ('body' in t) {
+      return (
+        (t.anatomy.alive && !t.ai.extracted) ||
+        (!t.anatomy.alive && !t.corpseCleared && !t.anatomy.frozenShattered)
+      )
+    }
+    return !t.anatomy.frozenShattered
+  }
+
   private syncTargetForRaycast(t: AnatomicalTarget) {
     if (this.matrixSynced.has(t)) return
     if (t.anatomy.alive && 'body' in t) {
@@ -3988,7 +4006,13 @@ export class Sandbox {
   }
 
   private voidFloorY(): number {
-    return this.sector.getCraterStyle?.() === 'nova' ? -11.5 : -4
+    if (this.sector.getCraterStyle?.() === 'nova') return -11.5
+    const records = this.destruction.records
+    for (let i = 0; i < records.length; i++) {
+      const r = records[i]
+      if (r.mode === 'nova' && r.groundRadius >= 10) return -6.5
+    }
+    return -4
   }
 
   private move(dt: number, playerPos?: Vec) {
@@ -7125,6 +7149,7 @@ export class Sandbox {
           bestZoneHit = hit
         }
       }
+      this._targets.length = 0
       this._fireEnd.copy(this.eye).addScaledVector(dir, bestDist)
       this.fx.cryoBeam(muzzle, this._fireEnd)
       if (bestTarget && bestZoneHit) {
@@ -7196,6 +7221,7 @@ export class Sandbox {
           bestZoneHit = hit
         }
       }
+      this._targets.length = 0
       this._fireEnd.copy(this.eye).addScaledVector(dir, bestDist)
       this.fx.singularityBeam(muzzle, this._fireEnd)
       let directBot: Bot | undefined
@@ -7413,6 +7439,7 @@ export class Sandbox {
         if (perpSq <= r * r) piercedGrenades.push(gr)
       }
       for (const gr of piercedGrenades) {
+        if (!this.grenades.includes(gr)) continue
         this.grenadesIntercepted++
         this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 20)
         this.detonateGrenade(gr, true)
@@ -7465,6 +7492,7 @@ export class Sandbox {
         )
         if (hit) pierced.push({ target: t, hit })
       }
+      this._targets.length = 0
       pierced.sort((a, b) => a.hit.distance - b.hit.distance)
 
       let pierceKills = 0
@@ -7662,6 +7690,7 @@ export class Sandbox {
       }
 
       for (const t of targets) {
+        if (!this.isTargetActive(t)) continue
         const alive = t.anatomy.alive && 'body' in t
         if (alive) this._fireToBot.copy(t.body.translation())
         else this._fireToBot.copy(t.corpsePos)
@@ -7722,6 +7751,7 @@ export class Sandbox {
         this.rocketsIntercepted++
         this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 24)
         this.detonateRocket(hitRocket, true)
+        this.matrixSynced.clear()
         this.setHitFeedback(
           this.kills > killsBefore ? 'ROCKET INTERCEPTED · BLAST KILL' : 'ROCKET INTERCEPTED',
           true,
@@ -7734,6 +7764,7 @@ export class Sandbox {
         this.grenadesIntercepted++
         this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 20)
         this.detonateGrenade(hitGrenade, true)
+        this.matrixSynced.clear()
         this.setHitFeedback(
           this.kills > killsBefore ? 'GRENADE INTERCEPTED · BLAST KILL' : 'GRENADE INTERCEPTED',
           true,
@@ -7818,11 +7849,13 @@ export class Sandbox {
         })
       }
     }
+    this._targets.length = 0
 
     // Resolve aggregated shotgun blasts per bot with realistic distance & pellet-concentration falloff!
     const dismemberRange = gun.dismemberRange ?? 8.5
     const limbOrder: readonly LimbZone[] = ['armR', 'armL', 'legR', 'legL']
     for (const [bot, zones] of shotgunHits) {
+      if (!this.isTargetActive(bot)) continue
       const wasAliveAtShot = bot.anatomy.alive
       let botMinDist = Infinity
       for (const rec of zones.values()) if (rec.minDist < botMinDist) botMinDist = rec.minDist
@@ -8163,6 +8196,7 @@ export class Sandbox {
 
       // Slice incoming frag grenades out of mid-air!
       for (const gr of [...this.grenades]) {
+        if (!this.grenades.includes(gr)) continue
         this._fireToBot.copy(gr.pos).sub(this.eye)
         const proj = this._fireToBot.dot(dir)
         if (proj < 0.2 || proj > maxDist) continue
@@ -8173,6 +8207,7 @@ export class Sandbox {
           this.saberFlare = 1.0
           this.fx.saberClash(gr.pos)
           this.detonateGrenade(gr, true)
+          this.matrixSynced.clear()
           this.setHitFeedback('SABER INTERCEPTED GRENADE', true, true, 'critical')
           this.triggerJuice(0.036, 0.62)
         }
@@ -8211,7 +8246,7 @@ export class Sandbox {
 
       // Directional anatomical raycast: cuts whichever exact limb, head, or heart core the crosshair sweeps!
       for (const t of targets) {
-        if (hitTargets.has(t)) continue
+        if (hitTargets.has(t) || !this.isTargetActive(t)) continue
         const alive = t.anatomy.alive && 'body' in t
         if (alive) this._fireToBot.copy(t.body.translation())
         else this._fireToBot.copy(t.corpsePos)
@@ -8298,6 +8333,8 @@ export class Sandbox {
         }
       }
     }
+    this._targets.length = 0
+    this.matrixSynced.clear()
 
     if (envHits.length > 0) {
       // Sort paired static-world hit points & normals left-to-right so molten scar line traces smoothly across walls/containers!
@@ -8311,8 +8348,6 @@ export class Sandbox {
       )
       this.saberFlare = Math.max(this.saberFlare, 0.85)
     }
-
-    this.matrixSynced.clear()
   }
 
   private slash(rush: boolean) {
@@ -9329,7 +9364,8 @@ export class Sandbox {
   ) {
     if (bl) {
       const idx = this.bolters.indexOf(bl)
-      if (idx !== -1) this.bolters.splice(idx, 1)
+      if (idx === -1) return
+      this.bolters.splice(idx, 1)
       this.fx.releaseBolter(bl.visual)
     }
 
@@ -9545,14 +9581,19 @@ export class Sandbox {
   private updateBolters(worldDt: number) {
     if (!this.bolters.length || worldDt <= 0) return
     const targets = this.collectTargets()
+    const snap = this._stepBolters
+    snap.length = 0
+    for (let i = 0; i < this.bolters.length; i++) snap.push(this.bolters[i])
     this.matrixSynced.clear()
 
-    for (let i = this.bolters.length - 1; i >= 0; i--) {
-      const bl = this.bolters[i]
+    for (let i = snap.length - 1; i >= 0; i--) {
+      const bl = snap[i]
+      if (!this.bolters.includes(bl)) continue
       bl.previous.copy(bl.pos)
       bl.life -= worldDt
       if (bl.life <= 0) {
         this.detonateBolter(bl, bl.pos.clone(), bl.dir.clone().negate(), bl.dir, undefined, null)
+        this.matrixSynced.clear()
         continue
       }
 
@@ -9591,6 +9632,7 @@ export class Sandbox {
       }
 
       for (const t of targets) {
+        if (!this.isTargetActive(t)) continue
         const alive = t.anatomy.alive && 'body' in t
         if (alive) this._fireToBot.copy(t.body.translation())
         else this._fireToBot.copy(t.corpsePos)
@@ -9618,6 +9660,7 @@ export class Sandbox {
         this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 24)
         this.detonateRocket(hitRocket, true)
         this.detonateBolter(bl, pt, bl.dir.clone().negate(), bl.dir, undefined, null)
+        this.matrixSynced.clear()
         continue
       }
       if (hitGrenade) {
@@ -9626,15 +9669,18 @@ export class Sandbox {
         this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 20)
         this.detonateGrenade(hitGrenade, true)
         this.detonateBolter(bl, pt, bl.dir.clone().negate(), bl.dir, undefined, null)
+        this.matrixSynced.clear()
         continue
       }
       if (hitTarget && hitZone) {
         this.detonateBolter(bl, hitZone.point.clone(), hitZone.normal.clone(), bl.dir, hitTarget, hitZone)
+        this.matrixSynced.clear()
         continue
       }
       if (envHit) {
         const pt = bl.pos.clone().addScaledVector(bl.dir, Math.max(0, envHit.timeOfImpact - 0.03))
         this.detonateBolter(bl, pt, vec(envHit.normal), bl.dir, undefined, null, envHit.collider)
+        this.matrixSynced.clear()
         continue
       }
 
@@ -9666,6 +9712,8 @@ export class Sandbox {
         })
       }
     }
+    snap.length = 0
+    this._targets.length = 0
     this.matrixSynced.clear()
   }
 
@@ -9706,7 +9754,8 @@ export class Sandbox {
 
   private collapseSingularity(well: SingularityWell) {
     const idx = this.singularities.indexOf(well)
-    if (idx !== -1) this.singularities.splice(idx, 1)
+    if (idx === -1) return
+    this.singularities.splice(idx, 1)
     this.fx.releaseSingularity(well.visual)
 
     const blastPos = well.pos.clone()
@@ -9801,9 +9850,13 @@ export class Sandbox {
     if (!this.singularities.length || worldDt <= 0) return
     const pullStep = Math.min(0.05, worldDt)
     const impVec = this._ammoVecObj
+    const wellSnap = this._stepSingularities
+    wellSnap.length = 0
+    for (let i = 0; i < this.singularities.length; i++) wellSnap.push(this.singularities[i])
 
-    for (let i = this.singularities.length - 1; i >= 0; i--) {
-      const well = this.singularities[i]
+    for (let k = wellSnap.length - 1; k >= 0; k--) {
+      const well = wellSnap[k]
+      if (!this.singularities.includes(well)) continue
       well.age += worldDt
       if (well.age >= well.duration) {
         this.collapseSingularity(well)
@@ -9889,8 +9942,13 @@ export class Sandbox {
       }
 
       // Capture & pull enemy grenades and rockets straight into the black hole!
-      for (let gIdx = this.grenades.length - 1; gIdx >= 0; gIdx--) {
-        const gr = this.grenades[gIdx]
+      let wellVaporized = false
+      const grSnap = this._stepGrenades
+      grSnap.length = 0
+      for (let gIdx = 0; gIdx < this.grenades.length; gIdx++) grSnap.push(this.grenades[gIdx])
+      for (let gIdx = grSnap.length - 1; gIdx >= 0; gIdx--) {
+        const gr = grSnap[gIdx]
+        if (!this.grenades.includes(gr)) continue
         const dx = wx - gr.pos.x
         const dy = wy - gr.pos.y
         const dz = wz - gr.pos.z
@@ -9899,6 +9957,10 @@ export class Sandbox {
         if (distSq < 0.7225) {
           this.grenadesIntercepted++
           this.detonateGrenade(gr, true)
+          if (!this.singularities.includes(well)) {
+            wellVaporized = true
+            break
+          }
           continue
         }
         const inv = 1 / Math.sqrt(distSq)
@@ -9907,6 +9969,9 @@ export class Sandbox {
         gr.vel.y += dy * scale
         gr.vel.z += dz * scale
       }
+      grSnap.length = 0
+      if (wellVaporized) continue
+
       for (let rIdx = this.rockets.length - 1; rIdx >= 0; rIdx--) {
         const rk = this.rockets[rIdx]
         const dx = wx - rk.pos.x
@@ -10005,6 +10070,7 @@ export class Sandbox {
         }
       }
     }
+    wellSnap.length = 0
   }
 
   private spawnGrenade(b: Bot, targetPos: Vec) {
@@ -10867,8 +10933,12 @@ export class Sandbox {
 
   private updateGrenades(worldDt: number) {
     if (!this.grenades.length || worldDt <= 0) return
-    for (let i = this.grenades.length - 1; i >= 0; i--) {
-      const gr = this.grenades[i]
+    const snap = this._stepGrenades
+    snap.length = 0
+    for (let i = 0; i < this.grenades.length; i++) snap.push(this.grenades[i])
+    for (let k = snap.length - 1; k >= 0; k--) {
+      const gr = snap[k]
+      if (!this.grenades.includes(gr)) continue
       gr.previous.copy(gr.pos)
       gr.fuse -= worldDt
       if (gr.fuse <= 0) {
@@ -10935,6 +11005,7 @@ export class Sandbox {
         this.fx.grenadeBeep(urgent, gr.pos)
       }
     }
+    snap.length = 0
   }
 
   private syncNavBarriers() {
@@ -11482,7 +11553,7 @@ export class Sandbox {
       return
     }
     if (t.ragdoll) {
-      t.ragdoll.update(dt, true)
+      t.ragdoll.update(dt, true, this.voidFloorY() + 0.5)
       if (t.ragdoll.sleepSynced && t.ragdoll.poolSpawned) return
       t.ragdoll.getCenter(t.corpsePos, true)
       this._poolProbe.set(t.corpsePos.x, t.corpsePos.y + 0.18, t.corpsePos.z)
