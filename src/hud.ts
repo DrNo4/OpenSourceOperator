@@ -99,7 +99,6 @@ function formatMissionTime(sec: number): string {
 }
 
 type MarkerCache = {
-  hidden: boolean
   x: number
   y: number
   clotting: boolean
@@ -526,6 +525,7 @@ export class Hud {
       const squadChanged = s.squad !== defaults.squad
       if (s.hostile !== defaults.hostile) g.toggleHostile(defaults.hostile)
       Object.assign(s, defaults)
+      if (g.isMissionMode) s.respawn = false
       g.setGrenadeSupply(g.isMissionMode ? 'tactical' : defaults.grenadeSupply)
       g.setAILevel(defaults.aiLevel)
       g.setThreatTier(defaults.threatTier)
@@ -703,7 +703,6 @@ export class Hud {
         const limbsWrap = m.querySelector<HTMLElement>('.limbs')!
         const plateEl = m.querySelector<HTMLElement>('.plateBar')!
         cache = {
-          hidden: m.hidden,
           x: NaN,
           y: NaN,
           clotting: false,
@@ -718,10 +717,7 @@ export class Hud {
       }
 
       if (!b.anatomy.alive || b.ai.extracted) {
-        if (!cache.hidden) {
-          m.hidden = true
-          cache.hidden = true
-        }
+        if (!m.hidden) m.hidden = true
         continue
       }
 
@@ -746,17 +742,11 @@ export class Hud {
       }
 
       if (hidden) {
-        if (!cache.hidden) {
-          m.hidden = true
-          cache.hidden = true
-        }
+        if (!m.hidden) m.hidden = true
         continue
       }
 
-      if (cache.hidden) {
-        m.hidden = false
-        cache.hidden = false
-      }
+      if (m.hidden) m.hidden = false
 
       const px = Math.round((_mScreen.x + 1) * 0.5 * vw * 2) / 2
       const py = Math.round((1 - _mScreen.y) * 0.5 * vh * 2) / 2

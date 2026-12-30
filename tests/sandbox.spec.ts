@@ -10346,3 +10346,532 @@ test('hardens Nova re-entrancy, target liveness, mission squad guard, destructio
     h10MutedSaberAndSuspendHygiene: true,
   })
 })
+
+test('hardens saber-grenade WASM safety, destruction leaf peeling/merging & crater bounds, mission defaults, singularity directBot, downed-leg slerp, PostFX RTT depth, audio dedup, marker hidden sync & orphaned gore pools', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+  const results = await page.evaluate(async () => {
+    // Load real index.html HUD markup (without main.ts script) so Hud + Sandbox share the real DOM
+    const indexHtml = await (await fetch('/')).text()
+    const parsedDoc = new DOMParser().parseFromString(indexHtml, 'text/html')
+    parsedDoc.querySelectorAll('script').forEach((s) => s.remove())
+    document.body.innerHTML = parsedDoc.body.innerHTML
+
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const T: typeof import('three') = await import(threeUrl)
+    const harnessUrl = '/tests/harness.ts'
+    const hudUrl = '/src/hud.ts'
+    const locUrl = '/src/locomotion.ts'
+    const soldierUrl = '/src/soldier.ts'
+    const anatomyUrl = '/src/anatomy.ts'
+    const postUrl = '/src/postfx.ts'
+    const audioUrl = '/src/audio.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { Hud }: typeof import('../src/hud') = await import(hudUrl)
+    const { applySoldierPose, createLocomotion }: typeof import('../src/locomotion') = await import(locUrl)
+    const { createSoldierTarget, disposeSoldier }: typeof import('../src/soldier') = await import(soldierUrl)
+    const { createAnatomy }: typeof import('../src/anatomy') = await import(anatomyUrl)
+    const { PostFX }: typeof import('../src/postfx') = await import(postUrl)
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+
+    const g = await createSandbox()
+    const hud = new Hud(g, () => {})
+    const gAny = g as unknown as {
+      player: { setTranslation: (p: { x: number; y: number; z: number }, w: boolean) => void }
+      world: {
+        createCollider: (d: unknown) => import('@dimforge/rapier3d-compat').Collider
+        removeCollider: (c: import('@dimforge/rapier3d-compat').Collider, w: boolean) => void
+      }
+      grenades: {
+        visual: { root: import('three').Group; inUse: boolean }
+        pos: import('three').Vector3
+        previous: import('three').Vector3
+        vel: import('three').Vector3
+        rot: import('three').Vector3
+        fuse: number
+        maxFuse: number
+        beepTimer: number
+        owner: unknown
+        kind: 'frag' | 'he' | 'nova'
+        fromPlayer: boolean
+        blastRadius: number
+      }[]
+      singularities: {
+        pos: import('three').Vector3
+        age: number
+        duration: number
+        directBot?: unknown
+      }[]
+      spawnSingularity: (pos: import('three').Vector3, directBot?: unknown) => void
+      aimDirection: () => import('three').Vector3
+      saberSlash: (rush: boolean) => void
+      revive: (b: unknown) => void
+      applyEnvironmentImpact: (
+        hitPt: import('three').Vector3,
+        envNormal: import('three').Vector3,
+        rayDir: import('three').Vector3,
+        hitCollider: import('@dimforge/rapier3d-compat').Collider,
+        weapon: string,
+      ) => void
+      rayEnvironment: (
+        origin: import('three').Vector3,
+        dir: import('three').Vector3,
+        maxDist: number,
+      ) => {
+        timeOfImpact: number
+        normal: { x: number; y: number; z: number }
+        collider: import('@dimforge/rapier3d-compat').Collider
+      } | null
+      sector: {
+        craterBase?: (ord?: 'jdam' | 'nova') => void
+      }
+      destructibles: {
+        barriers: {
+          collider: import('@dimforge/rapier3d-compat').Collider
+          worldCenter: import('three').Vector3
+          yaw: number
+          stage: number
+          stages: [import('three').Group, import('three').Group, import('three').Group, import('three').Group]
+        }[]
+        applyBlast: (origin: import('three').Vector3, radius: number, weapon?: string) => unknown[]
+      }
+      destruction: {
+        applyCarve: (
+          center: import('three').Vector3,
+          radius: number,
+          mode: 'he' | 'nova',
+        ) => { wallsBreached: number; groundCratered: boolean; groundRadius: number }
+        clearBaseCarvings: () => void
+        records: { id: number; mode: 'he' | 'nova'; groundRadius: number }[]
+        craterPatches: unknown[]
+        boxes: {
+          isBase: boolean
+          isFloor: boolean
+          indestructible?: boolean
+          carved: boolean
+          w: number
+          h: number
+          d: number
+          x: number
+          y: number
+          z: number
+          collider: import('@dimforge/rapier3d-compat').Collider
+          leaves: unknown[]
+          subColliders: import('@dimforge/rapier3d-compat').Collider[]
+        }[]
+      }
+    }
+    const fxAny = g.fx as unknown as {
+      acquireGrenade: (kind: 'frag' | 'he' | 'nova') => { root: import('three').Group; inUse: boolean } | null
+    }
+    const goreAny = g.gore as unknown as {
+      pools: { parent: import('three').Object3D; mesh: import('three').Mesh }[]
+    }
+
+    // H1: Saber mid-air grenade interception carving an existing subCollider does NOT trigger Rapier WASM panic
+    g.setMode('sandbox')
+    g.reset()
+    g.selectWeapon('saber')
+    gAny.player.setTranslation({ x: 0, y: 1.0, z: 10 }, true)
+    g.tick()
+    // Pre-carve floor ahead of player so floor collider is subdivided into removable subColliders
+    gAny.destruction.applyCarve(new V(0, 0.2, 6.2), 2.2, 'nova')
+    const floorBoxH1 = gAny.destruction.boxes.find((b) => b.isFloor)!
+    let h1SaberNoThrow = false
+    let h1ColliderFreedMidSlash = false
+    let h1ApplyEnvSafeOnInvalidAndDisabled = false
+    const aimPt = new V(0, 0, 8.8)
+    const toAim = aimPt.clone().sub(g.eye)
+    const aimDist = toAim.length()
+    const aimDir = toAim.clone().divideScalar(aimDist)
+    g.yaw = Math.atan2(-aimDir.x, -aimDir.z)
+    g.pitch = Math.asin(Math.max(-0.99, Math.min(0.99, aimDir.y)))
+    g.tick()
+    const preHit = gAny.rayEnvironment(g.eye, gAny.aimDirection(), 3.6)
+    const preCol = preHit?.collider
+    const visH1 = fxAny.acquireGrenade('nova')
+    if (preHit && preCol && floorBoxH1.subColliders.includes(preCol) && visH1) {
+      const grPos = g.eye
+        .clone()
+        .addScaledVector(gAny.aimDirection(), Math.min(1.1, preHit.timeOfImpact * 0.5))
+      gAny.grenades.push({
+        visual: visH1,
+        pos: grPos.clone(),
+        previous: grPos.clone(),
+        vel: new V(0, 0, 0),
+        rot: new V(0, 0, 0),
+        fuse: 3.0,
+        maxFuse: 3.0,
+        beepTimer: 1.0,
+        owner: undefined,
+        kind: 'nova',
+        fromPlayer: true,
+        blastRadius: 4.5,
+      })
+      const beforeIntercept = g.grenadesIntercepted
+      let threw = false
+      try {
+        gAny.saberSlash(false)
+      } catch {
+        threw = true
+      }
+      h1SaberNoThrow = !threw && g.grenadesIntercepted === beforeIntercept + 1
+      h1ColliderFreedMidSlash = !preCol.isValid()
+      // Direct defense-in-depth checks on applyEnvironmentImpact with freed (!isValid) & disabled colliders
+      let directThrew = false
+      try {
+        gAny.applyEnvironmentImpact(new V(0, 0, 0), new V(0, 1, 0), new V(0, -1, 0), preCol, 'saber')
+        const disabledCol = floorBoxH1.collider
+        gAny.applyEnvironmentImpact(new V(0, 0, 0), new V(0, 1, 0), new V(0, -1, 0), disabledCol, 'saber')
+      } catch {
+        directThrew = true
+      }
+      h1ApplyEnvSafeOnInvalidAndDisabled = !directThrew && !floorBoxH1.collider.isEnabled()
+    }
+    const h1SaberGrenadeWasmSafe =
+      h1SaberNoThrow && h1ColliderFreedMidSlash && h1ApplyEnvSafeOnInvalidAndDisabled
+
+    // H2: Outer-slab peeling + coplanar merging eliminates Dustfall 4,050m² floor voids & sealed craters/wall breaches
+    g.setMode('sandbox')
+    g.reset()
+    // Open desert floor coordinates clear of Dustfall containers/walls, including (22.5, 0) (midpoint of right half-slab)
+    const craters: [number, number][] = [
+      [-8, 12],
+      [8, 12],
+      [0, 16],
+      [22.5, 0],
+      [28, -12],
+    ]
+    for (const [cx, cz] of craters) {
+      gAny.destruction.applyCarve(new V(cx, 0.2, cz), 4.5, 'nova')
+    }
+    g.tick()
+    const floorBoxH2 = gAny.destruction.boxes.find((b) => b.isFloor)!
+    const allCratersOpen = craters.every(([cx, cz]) => {
+      const hit = gAny.rayEnvironment(new V(cx, 2.0, cz), new V(0, -1, 0), 12)
+      return !hit || 2.0 - hit.timeOfImpact < -0.5
+    })
+    const intactFloorPoints: [number, number][] = [
+      [10, 28],
+      [35, 25],
+      [-32, 24],
+    ]
+    const distantFloorSolid = intactFloorPoints.every(([fx, fz]) => {
+      const hit = gAny.rayEnvironment(new V(fx, 2.0, fz), new V(0, -1, 0), 6)
+      return !!hit && Math.abs(2.0 - hit.timeOfImpact) < 0.15
+    })
+    const floorLeavesCompact = floorBoxH2.leaves.length > 0 && floorBoxH2.leaves.length < 280
+
+    // Blackglass Compound 48.5m north perimeter wall multi-breach check (ray from outside north wall inward, clear of terrace)
+    g.setMode('mission')
+    g.reset()
+    const northWall = gAny.destruction.boxes.find((b) => !b.isFloor && !b.indestructible && b.w >= 40)!
+    gAny.destruction.applyCarve(new V(northWall.x - 12, northWall.y, northWall.z), 4.5, 'nova')
+    gAny.destruction.applyCarve(new V(northWall.x + 12, northWall.y, northWall.z), 4.5, 'nova')
+    g.tick()
+    const wallHitLeft = gAny.rayEnvironment(
+      new V(northWall.x - 12, northWall.y, northWall.z - 1.5),
+      new V(0, 0, 1),
+      2.5,
+    )
+    const wallHitRight = gAny.rayEnvironment(
+      new V(northWall.x + 12, northWall.y, northWall.z - 1.5),
+      new V(0, 0, 1),
+      2.5,
+    )
+    const wallHitIntact = gAny.rayEnvironment(
+      new V(northWall.x, northWall.y, northWall.z - 1.5),
+      new V(0, 0, 1),
+      2.5,
+    )
+    const wallBreachesClean =
+      !wallHitLeft &&
+      !wallHitRight &&
+      !!wallHitIntact &&
+      Math.abs(northWall.z - 1.5 + wallHitIntact.timeOfImpact - northWall.z) < 0.6 &&
+      northWall.leaves.length < 256
+    const h2LeafPeelMergeNoVoidOrLid =
+      allCratersOpen && distantFloorSolid && floorLeavesCompact && wallBreachesClean
+
+    // H3: Non-floor carves inside already-cratered Ironspire Base zero rec.groundRadius & spawn zero phantom craters
+    g.setMode('airstrike')
+    g.reset()
+    gAny.sector.craterBase?.('nova')
+    gAny.destruction.clearBaseCarvings()
+    const inCraterRes = gAny.destruction.applyCarve(new V(0, -1.5, -10), 4.5, 'nova')
+    const outerFloor = gAny.destruction.boxes.find((b) => b.isFloor && !b.isBase && b.collider.isEnabled())!
+    const outerRes = gAny.destruction.applyCarve(new V(outerFloor.x, 0.2, outerFloor.z), 3.0, 'nova')
+    g.tick()
+    const pitRay = gAny.rayEnvironment(new V(0, 1.0, -10), new V(0, -1, 0), 12)
+    const pitHitY = pitRay ? 1.0 - pitRay.timeOfImpact : -99
+    const h3NoPhantomMidAirCrater =
+      !inCraterRes.groundCratered &&
+      inCraterRes.groundRadius === 0 &&
+      gAny.destruction.records[0].groundRadius === 0 &&
+      outerRes.groundCratered &&
+      gAny.destruction.craterPatches.length === 1 &&
+      pitHitY < -2.0
+
+    // H4: Clicking "Restore defaults" in Mission mode preserves respawn = false while Sandbox restores respawn = true
+    g.setMode('mission')
+    g.reset()
+    hud.prepare()
+    const missionRespawnBefore = g.settings.respawn
+    ;(document.getElementById('defaults') as HTMLButtonElement).click()
+    const missionRespawnAfterDefaults = g.settings.respawn
+    const respawnRowHiddenInMission = (document.getElementById('respawnRow') as HTMLElement).hidden
+    // Confirm a killed mission bot stays dead past default 7.5s respawn time
+    const missionBot = g.bots[0]
+    missionBot.anatomy.alive = false
+    missionBot.dead = 0
+    for (let i = 0; i < 480; i++) g.tick()
+    const missionBotStayedDead = !missionBot.anatomy.alive
+    g.setMode('sandbox')
+    g.reset()
+    g.settings.respawn = false
+    ;(document.getElementById('defaults') as HTMLButtonElement).click()
+    const sandboxRestoresRespawn = Boolean(g.settings.respawn)
+    const h4MissionDefaultsKeepNoRespawn =
+      missionRespawnBefore === false &&
+      missionRespawnAfterDefaults === false &&
+      respawnRowHiddenInMission &&
+      missionBotStayedDead &&
+      sandboxRestoresRespawn
+
+    // H5: Stale SingularityWell.directBot is cleared on death & revive, preventing cross-map ghost kills
+    g.setMode('sandbox')
+    g.reset()
+    g.settings.respawn = true
+    g.settings.respawnTime = 0.5
+    const sBot = g.bots[0]
+    const farPos = new V(sBot.home.x + 15, sBot.home.y, sBot.home.z)
+    sBot.body.setTranslation(farPos, true)
+    gAny.spawnSingularity(farPos, sBot)
+    const wellA = gAny.singularities[0]
+    const directLockedInitially = wellA.directBot === sBot
+    // Case A: direct same-tick revive clears directBot immediately
+    gAny.revive(sBot)
+    const clearedOnRevive = wellA.directBot === undefined
+    // Case B: kill before 0.22s crush delay, let bot respawn at 0.5s while well is still active (< 1.85s)
+    g.reset()
+    g.settings.respawn = true
+    g.settings.respawnTime = 0.5
+    const sBot2 = g.bots[0]
+    const farPos2 = new V(sBot2.home.x + 15, sBot2.home.y, sBot2.home.z)
+    sBot2.body.setTranslation(farPos2, true)
+    gAny.spawnSingularity(farPos2, sBot2)
+    const wellB = gAny.singularities[0]
+    sBot2.anatomy.alive = false
+    sBot2.dead = 0
+    g.tick()
+    const clearedOnDeadTick = wellB.directBot === undefined
+    for (let i = 0; i < 45; i++) g.tick()
+    const bt2 = sBot2.body.translation()
+    const respawnedBotSafe =
+      sBot2.anatomy.alive && Math.hypot(bt2.x - sBot2.home.x, bt2.z - sBot2.home.z) < 2.0
+    const h5SingularityDirectBotClear =
+      directLockedInitially && clearedOnRevive && clearedOnDeadTick && respawnedBotSafe
+
+    // H6: Downed-leg knockdown blend slerps smoothly without Three.js self-aliasing snap
+    const testRig = createSoldierTarget('rifleman', 0)
+    const testLoc = createLocomotion(0)
+    const testAnat = createAnatomy(100, 100)
+    testAnat.severed.legL = true
+    const sampleLegQuat = (downedBlend: number, proneBlend: number) => {
+      testLoc.downedBlend = downedBlend
+      testLoc.proneBlend = proneBlend
+      applySoldierPose(testRig, testLoc, testAnat, new V(0, 0.99, 0), {
+        hostile: true,
+        shootKick: 0,
+        time: 1,
+        phase: 0,
+        updateMatrices: false,
+      })
+      return testRig.legs[0].quaternion.clone()
+    }
+    const qSeat001 = sampleLegQuat(0.002, 0)
+    const qSeat050 = sampleLegQuat(0.5, 0)
+    const qSeat099 = sampleLegQuat(0.99, 0)
+    const qSeat100 = sampleLegQuat(1.0, 0)
+    const qProne001 = sampleLegQuat(0.002, 1)
+    const qProne050 = sampleLegQuat(0.5, 1)
+    const qProne099 = sampleLegQuat(0.99, 1)
+    const qProne100 = sampleLegQuat(1.0, 1)
+    disposeSoldier(testRig)
+    const h6DownedLegSlerpNoAlias =
+      qSeat050.angleTo(qSeat001) > 0.35 &&
+      qSeat050.angleTo(qSeat100) > 0.35 &&
+      qSeat099.angleTo(qSeat100) < 0.08 &&
+      qProne050.angleTo(qProne001) > 0.35 &&
+      qProne050.angleTo(qProne100) > 0.35 &&
+      qProne099.angleTo(qProne100) < 0.08
+
+    // H7: PostFX defers sceneTarget MSAA resolve/invalidation on WEBGL_multisampled_render_to_texture until after viewScene
+    const pCanvas = document.createElement('canvas')
+    pCanvas.width = 64
+    pCanvas.height = 64
+    const pRenderer = new T.WebGLRenderer({ canvas: pCanvas, antialias: false })
+    const pfx = new PostFX(pRenderer)
+    const pfxAny = pfx as unknown as {
+      hasMultisampledRtt: boolean
+      isSoftware: boolean
+      useDepthFx: boolean
+      sceneTarget: import('three').WebGLRenderTarget
+      quadScene: import('three').Scene
+    }
+    pfxAny.hasMultisampledRtt = true
+    pfxAny.isSoftware = false
+    pfxAny.useDepthFx = true
+    pfx.resize(64, 64, 1, true)
+    pfxAny.sceneTarget.samples = 2
+    const wScene = new T.Scene()
+    const vScene = new T.Scene()
+    const pCam = g.camera
+    let samplesDuringQuad = -1
+    let samplesDuringView = -1
+    const origRender = pRenderer.render.bind(pRenderer)
+    pRenderer.render = ((scene: import('three').Object3D, cam: import('three').Camera) => {
+      if (scene === pfxAny.quadScene && pRenderer.getRenderTarget() === pfxAny.sceneTarget) {
+        samplesDuringQuad = pfxAny.sceneTarget.samples
+      }
+      if (scene === vScene) {
+        samplesDuringView = pfxAny.sceneTarget.samples
+      }
+      origRender(scene, cam)
+    }) as typeof pRenderer.render
+    pfx.render(wScene, pCam, vScene, pCam, {
+      time: 1,
+      bulletTime: 0,
+      damage: 0,
+      lowHealth: 0,
+      suppression: 0,
+      shake: 0,
+      flash: 0,
+      lensBlood: 0,
+      lensBloodSeed: 0,
+      lensBloodSlide: 0,
+      lensDust: 0,
+      outdoor: 1,
+    })
+    const h7PostFxRttDepthDefer =
+      samplesDuringQuad === 0 && samplesDuringView === 2 && pfxAny.sceneTarget.samples === 2
+    pfx.dispose()
+    pRenderer.dispose()
+
+    // H8: Same-tick canPlay deduplication on cryoShatter, bolterExplode, singularityCollapse, and impact (0.014s < 1 frame)
+    const audio = new AudioFX()
+    const offCtx = new OfflineAudioContext(2, 24000, 48000)
+    audio.volume = 0.8
+    audio.start(offCtx)
+    const audioAny = audio as unknown as { playBuffer: (...a: unknown[]) => void }
+    let playCount = 0
+    const origPlay = audioAny.playBuffer.bind(audio)
+    audioAny.playBuffer = (...a: unknown[]) => {
+      playCount++
+      return origPlay(...a)
+    }
+    const aPos = new V(0, 1, 8)
+    audio.timeOffset = 0.1
+    for (let i = 0; i < 5; i++) audio.cryoShatter(aPos, true)
+    const afterFullShatter = playCount
+    audio.cryoShatter(aPos, false)
+    const afterChipShatter = playCount
+    for (let i = 0; i < 4; i++) audio.bolterExplode(aPos)
+    const afterBolter = playCount
+    for (let i = 0; i < 4; i++) audio.singularityCollapse(aPos)
+    const afterSing = playCount
+    for (let i = 0; i < 5; i++) audio.impact('flesh', aPos)
+    const afterFlesh = playCount
+    audio.impact('metal', aPos)
+    audio.impact('concrete', aPos)
+    const afterDistinctKinds = playCount
+    audio.timeOffset += 0.0167
+    audio.impact('concrete', aPos)
+    const afterNextFrameImpact = playCount
+    const h8AudioSameTickDedup =
+      afterFullShatter === 1 &&
+      afterChipShatter === 2 &&
+      afterBolter === 3 &&
+      afterSing === 4 &&
+      afterFlesh === 5 &&
+      afterDistinctKinds === 7 &&
+      afterNextFrameImpact === 8
+
+    // H9: Hud.markers() recovers immediately if b.marker.hidden was mutated externally before revive
+    g.setMode('sandbox')
+    g.reset()
+    g.yaw = 0
+    g.pitch = 0
+    gAny.player.setTranslation({ x: 0, y: 1.0, z: 10 }, true)
+    const mBot = g.bots[0]
+    mBot.home.set(0, 1.0, 4)
+    gAny.revive(mBot)
+    g.tick()
+    g.sync()
+    hud.resize(1280, 720)
+    hud.update()
+    const visibleBefore = mBot.marker.hidden === false
+    // Simulate vaporizeBot / extractHvtBot directly hiding DOM node + same-tick revive before next hud.update()
+    mBot.marker.hidden = true
+    gAny.revive(mBot)
+    g.tick()
+    g.sync()
+    hud.update()
+    const h9MarkerHiddenDesyncFixed = visibleBefore && !mBot.marker.hidden
+
+    // H10: Projected blood pools parented to degraded/hidden destructible barrier stages are reclaimed cleanly
+    g.setMode('sandbox')
+    g.reset()
+    const seg = gAny.destructibles.barriers[0]
+    const stage0 = seg.stages[0]
+    // Place wall splatter right on barrier front face so collectDecalReceivers parents it to stage0
+    const bNorm = new V(Math.sin(seg.yaw), 0, Math.cos(seg.yaw))
+    const bPt = seg.worldCenter.clone().addScaledVector(bNorm, 0.31)
+    g.gore.addPool(bPt, 0.9, bNorm, false, false, { surface: 'concrete', priority: 2 })
+    g.gore.addPool(new V(0, 0.02, 8), 1.0, new V(0, 1, 0), false, false, { surface: 'sand', priority: 1 })
+    const poolsOnStage0Before = goreAny.pools.filter((p) => p.parent === stage0).length
+    const scenePoolsBefore = goreAny.pools.filter((p) => p.parent === g.scene).length
+    // Degrade barrier stage 0 -> hidden
+    gAny.destructibles.applyBlast(seg.worldCenter, 2.5, 'he_grenade')
+    if (stage0.visible) stage0.visible = false
+    g.gore.update(1 / 60)
+    const poolsOnStage0After = goreAny.pools.filter((p) => p.parent === stage0).length
+    const scenePoolsAfter = goreAny.pools.filter((p) => p.parent === g.scene).length
+    const h10GoreOrphanedDestructiblePools =
+      poolsOnStage0Before >= 1 &&
+      poolsOnStage0After === 0 &&
+      scenePoolsBefore >= 1 &&
+      scenePoolsAfter === scenePoolsBefore
+
+    g.reset()
+    return {
+      h1SaberGrenadeWasmSafe,
+      h2LeafPeelMergeNoVoidOrLid,
+      h3NoPhantomMidAirCrater,
+      h4MissionDefaultsKeepNoRespawn,
+      h5SingularityDirectBotClear,
+      h6DownedLegSlerpNoAlias,
+      h7PostFxRttDepthDefer,
+      h8AudioSameTickDedup,
+      h9MarkerHiddenDesyncFixed,
+      h10GoreOrphanedDestructiblePools,
+    }
+  })
+
+  expect(results).toEqual({
+    h1SaberGrenadeWasmSafe: true,
+    h2LeafPeelMergeNoVoidOrLid: true,
+    h3NoPhantomMidAirCrater: true,
+    h4MissionDefaultsKeepNoRespawn: true,
+    h5SingularityDirectBotClear: true,
+    h6DownedLegSlerpNoAlias: true,
+    h7PostFxRttDepthDefer: true,
+    h8AudioSameTickDedup: true,
+    h9MarkerHiddenDesyncFixed: true,
+    h10GoreOrphanedDestructiblePools: true,
+  })
+})

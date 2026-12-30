@@ -2231,6 +2231,7 @@ export class AudioFX {
   /** Surface-aware spatialized bullet & melee impacts */
   impact(kind: ImpactSoundKind, pos?: Vec, power = 1) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay(`imp:${kind}`, 0.014)) return
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const scale = Math.min(1.35, 0.62 + power * 0.4)
@@ -3414,6 +3415,7 @@ export class AudioFX {
 
   bolterExplode(pos: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('bolterExp', 0.014)) return
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.pickVar('bolter:exp', 3, (v) => synthBolterExplode(sr, v))
@@ -3450,6 +3452,7 @@ export class AudioFX {
 
   cryoShatter(pos: Vec, fullShatter = true) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay(fullShatter ? 'cryo:shat:1' : 'cryo:shat:0', 0.04)) return
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const key = fullShatter ? 'cryo:shatter' : 'cryo:chip'
@@ -3487,6 +3490,7 @@ export class AudioFX {
 
   singularityCollapse(pos: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('singCollapse', 0.04)) return
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.pickVar('sing:collapse', 2, (v) => synthSingularityCollapse(sr, v))

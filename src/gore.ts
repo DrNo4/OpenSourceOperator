@@ -5285,7 +5285,10 @@ export class GoreSystem {
     for (let i = this.pools.length - 1; i >= 0; i--) {
       const p = this.pools[i]
       p.age += dt
-      if (Number.isFinite(p.maxAge) && p.age >= p.maxAge) {
+      if (
+        (p.parent !== this.scene && !this.isSpurtTargetLive(p.parent)) ||
+        (Number.isFinite(p.maxAge) && p.age >= p.maxAge)
+      ) {
         p.parent.remove(p.mesh)
         p.mat.dispose()
         if (p.ownedGeo) p.mesh.geometry.dispose()
