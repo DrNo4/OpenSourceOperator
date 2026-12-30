@@ -808,15 +808,7 @@ function addNoiseBurst(
   const logRatio = Math.log(fRatio)
   const invExp = 1 / 0.72
   const decayMode =
-    decayPow === 1
-      ? 1
-      : decayPow === 1.5
-        ? 2
-        : decayPow === 2
-          ? 3
-          : decayPow >= 1 && len >= 256
-            ? 4
-            : 0
+    decayPow === 1 ? 1 : decayPow === 1.5 ? 2 : decayPow === 2 ? 3 : decayPow >= 1 && len >= 256 ? 4 : 0
   let decayVal = 1
   let decayNext = 1
   let decayStep = 0
@@ -2894,9 +2886,11 @@ export function synthReloadFoley(
   sr: number,
   weapon: 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42',
   stage: 'magOut' | 'magIn' | 'boltRack',
+  mode: 'standard' | 'bolter' | 'cryo' | 'singularity' = 'standard',
 ): Float32Array {
+  const modeSalt = mode === 'cryo' ? 409 : mode === 'bolter' ? 211 : mode === 'singularity' ? 613 : 0
   const rng = makeRng(
-    (weapon.charCodeAt(0) * 997 + weapon.charCodeAt(1) * 313 + stage.charCodeAt(3) * 71) >>> 0,
+    (weapon.charCodeAt(0) * 997 + weapon.charCodeAt(1) * 313 + stage.charCodeAt(3) * 71 + modeSalt) >>> 0,
   )
 
   if (weapon === 'sg12') {
@@ -3242,10 +3236,13 @@ export function synthReloadFoley(
     return finalizeMono(out, sr, 0.9, 10)
   }
 
-  // Ballistic box-magazine rifles: VX-07 (crisp 5.56 AR-15) vs K-50 (massive heavy steel .50 BMG)
+  // Ballistic box-magazine rifles: VX-07 (crisp 5.56 AR-15) vs K-50 (massive heavy steel .50 BMG / Cryo-Stasis)
   const heavy = weapon === 'k50'
+  const cryo = heavy && mode === 'cryo'
   const pitch = heavy ? 0.66 : 1.0
-  const len = Math.floor(sr * (stage === 'boltRack' ? (heavy ? 0.36 : 0.25) : 0.23))
+  const len = Math.floor(
+    sr * (stage === 'boltRack' ? (cryo ? 0.44 : heavy ? 0.36 : 0.25) : cryo ? 0.28 : 0.23),
+  )
   const out = new Float32Array(len)
 
   if (stage === 'magOut') {
@@ -3272,6 +3269,41 @@ export function synthReloadFoley(
       { startSec: 0.022, durSec: 0.09, f0: 1350 * pitch, f1: 360, q: 1.0, mode: 'bp', amp: 0.26 },
       rng,
     )
+    if (cryo) {
+      // Pressurized cryo-cell depressurization vent hiss when unseating spent sub-zero magazine
+      addNoiseBurst(
+        out,
+        sr,
+        {
+          startSec: 0.012,
+          durSec: 0.21,
+          f0: 8400,
+          f1: 2350,
+          q: 1.1,
+          mode: 'bp',
+          amp: 0.46,
+          attackSec: 0.004,
+          decayPow: 1.7,
+          crackleMix: 0.24,
+        },
+        rng,
+      )
+      addNoiseBurst(
+        out,
+        sr,
+        {
+          startSec: 0.016,
+          durSec: 0.14,
+          f0: 7600,
+          f1: 4200,
+          q: 0.9,
+          mode: 'hp',
+          amp: 0.24,
+          decayPow: 1.9,
+        },
+        rng,
+      )
+    }
   } else if (stage === 'magIn') {
     addRailScrape(out, sr, 0.006, heavy ? 0.072 : 0.048, 900 * pitch, 2250 * pitch, 0.38, 145, rng)
     // Solid palm-seat THOCK + crisp steel mag-catch latch SNAP!
@@ -3306,6 +3338,41 @@ export function synthReloadFoley(
       },
       rng,
     )
+    if (cryo) {
+      // Crisp cold-seal engagement hiss + delicate frost-contact micro-ticks
+      addNoiseBurst(
+        out,
+        sr,
+        {
+          startSec: 0.088,
+          durSec: 0.15,
+          f0: 9200,
+          f1: 3100,
+          q: 1.25,
+          mode: 'bp',
+          amp: 0.36,
+          attackSec: 0.003,
+          decayPow: 1.9,
+          crackleMix: 0.3,
+        },
+        rng,
+      )
+      for (let k = 0; k < 4; k++) {
+        const tc = 0.098 + k * 0.024 + rng() * 0.012
+        const fIce = 3600 + rng() * 3800
+        addModes(
+          out,
+          sr,
+          tc,
+          [
+            [fIce, 0.008, 0.075],
+            [fIce * 1.49, 0.006, 0.05],
+          ],
+          rng,
+          0.03,
+        )
+      }
+    }
   } else {
     if (heavy) {
       // K-50: Heavy steel charging handle grind back -> rear stop -> thunderous .50 BMG bolt carrier slam home!
@@ -3358,6 +3425,41 @@ export function synthReloadFoley(
         },
         rng,
       )
+      if (cryo) {
+        // Cryo-chamber manifold prime purge & frosted check-valve seal right after heavy bolt lock!
+        addNoiseBurst(
+          out,
+          sr,
+          {
+            startSec: 0.242,
+            durSec: 0.155,
+            f0: 9600,
+            f1: 2800,
+            q: 1.2,
+            mode: 'bp',
+            amp: 0.42,
+            attackSec: 0.004,
+            decayPow: 1.85,
+            crackleMix: 0.28,
+          },
+          rng,
+        )
+        addMechClick(
+          out,
+          sr,
+          {
+            startSec: 0.355,
+            bodyHz: 560,
+            midHz: 2650,
+            hiHz: 6200,
+            durSec: 0.012,
+            amp: 0.36,
+            thud: 0.16,
+            metalness: 0.62,
+          },
+          rng,
+        )
+      }
     } else {
       // VX-07: Authentic palm bolt-catch ping-paddle slap + rapid steel carrier slide + crisp dry AR-15 chamber KLACK + buffer spring!
       addMechClick(
@@ -8253,12 +8355,128 @@ export function synthAmmoSwitch(
   sr: number,
   mode: 'standard' | 'bolter' | 'cryo' | 'singularity',
 ): Float32Array {
-  const dur = 0.24
-  const len = Math.floor(sr * dur)
-  const out = new Float32Array(len)
   const rng = makeRng(
     mode === 'bolter' ? 91201 : mode === 'cryo' ? 91202 : mode === 'singularity' ? 91203 : 91200,
   )
+
+  if (mode === 'cryo') {
+    // K-50 Cryo-Stasis breech engagement: heavy steel selector throw -> rail slide -> breech lock -> pressurized LN2 chill hiss & frost seal!
+    const dur = 0.34
+    const len = Math.floor(sr * dur)
+    const out = new Float32Array(len)
+
+    // 1. Heavy steel selector detent click + mechanical cryo-feed slide
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.004,
+        bodyHz: 380,
+        midHz: 1980,
+        hiHz: 4950,
+        durSec: 0.016,
+        amp: 0.68,
+        thud: 0.42,
+        metalness: 0.58,
+        reboundMs: 2.8,
+      },
+      rng,
+    )
+    addRailScrape(out, sr, 0.022, 0.064, 880, 2450, 0.44, 175, rng)
+
+    // 2. Solid K-50 cryogenic breech manifold seat & lock
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.084,
+        bodyHz: 255,
+        midHz: 1380,
+        hiHz: 3850,
+        durSec: 0.024,
+        amp: 0.86,
+        thud: 0.64,
+        metalness: 0.54,
+        reboundMs: 3.6,
+      },
+      rng,
+    )
+
+    // 3. Crisp pressurized liquid-nitrogen manifold chill purge hiss ("PSSSShh!")
+    addNoiseBurst(
+      out,
+      sr,
+      {
+        startSec: 0.092,
+        durSec: 0.21,
+        f0: 9400,
+        f1: 2550,
+        q: 1.18,
+        mode: 'bp',
+        amp: 0.54,
+        attackSec: 0.005,
+        decayPow: 1.65,
+        crackleMix: 0.26,
+      },
+      rng,
+    )
+    addNoiseBurst(
+      out,
+      sr,
+      {
+        startSec: 0.096,
+        durSec: 0.16,
+        f0: 7800,
+        f1: 4200,
+        q: 0.9,
+        mode: 'hp',
+        amp: 0.28,
+        attackSec: 0.006,
+        decayPow: 1.85,
+      },
+      rng,
+    )
+
+    // 4. Delicate flash-frost micro-crystallization ticks as sub-zero feed chills the breech
+    for (let c = 0; c < 6; c++) {
+      const tc = 0.108 + c * 0.026 + rng() * 0.012
+      const fIce = 3400 + rng() * 4400
+      addModes(
+        out,
+        sr,
+        tc,
+        [
+          [fIce, 0.007 + rng() * 0.005, 0.09],
+          [Math.min(sr * 0.42, fIce * 1.52), 0.005, 0.06],
+        ],
+        rng,
+        0.03,
+      )
+    }
+
+    // 5. Crisp high-pressure check-valve lock-in click
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.252,
+        bodyHz: 520,
+        midHz: 2650,
+        hiHz: 6150,
+        durSec: 0.013,
+        amp: 0.52,
+        thud: 0.24,
+        metalness: 0.62,
+      },
+      rng,
+    )
+
+    return finalizeMono(out, sr, 0.9, 14)
+  }
+
+  const dur = 0.24
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
 
   // Crisp metallic detent snap + slide lock
   addNoiseBurst(
@@ -8286,12 +8504,6 @@ export function synthAmmoSwitch(
       const f = 190 * Math.pow(72 / 190, u)
       ph1 += (2 * Math.PI * f) / sr
       out[i] += Math.sin(ph1) * env * 0.42
-    } else if (mode === 'cryo') {
-      const f1 = 1950 + u * 620
-      const f2 = 2940 + u * 880
-      ph1 += (2 * Math.PI * f1) / sr
-      ph2 += (2 * Math.PI * f2) / sr
-      out[i] += (Math.sin(ph1) * 0.26 + Math.sin(ph2) * 0.16) * env
     } else if (mode === 'singularity') {
       const f1 = 240 * Math.pow(88 / 240, u)
       const f2 = 480 * Math.pow(176 / 480, u)
@@ -8303,14 +8515,6 @@ export function synthAmmoSwitch(
       ph1 += (2 * Math.PI * f) / sr
       out[i] += Math.sin(ph1) * env * 0.22
     }
-  }
-  if (mode === 'cryo') {
-    addNoiseBurst(
-      out,
-      sr,
-      { startSec: 0.05, durSec: 0.14, f0: 7600, f1: 3800, q: 1.4, mode: 'hp', amp: 0.28 },
-      rng,
-    )
   }
   return finalizeMono(out, sr, 0.86, 12)
 }
@@ -8468,49 +8672,287 @@ export function synthBolterExplode(sr: number, variant: number): StereoData {
   return finalizeStereo(L, R, sr, 0.96, 40)
 }
 
-/** K-50 Cryo-Stasis Lance shot: pressurized sub-zero discharge + glacial crystalline resonance */
+/**
+ * K-50 Cryo-Stasis Lance shot:
+ * Heavy .50-class ballistic projectile launch (Friedlander muzzle shock + broadband breech concussion +
+ * razor supersonic crack + K-50 steel bolt recoil) fused with an unmistakable sub-zero cryogenic signature:
+ * icy-clean crystalline shock snap, muzzle-air flash-frost micro-fractures, glassy endothermic pressure bite,
+ * dual-baffle lateral LN2 brake vents, frosted supersonic downrange wake, and right-panned cryo-valve purge.
+ */
 export function synthCryoShot(sr: number, variant: number): StereoData {
-  const dur = 0.64
-  const len = Math.floor(sr * dur)
-  const rng = makeRng(93101 + variant * 149)
-  const jit = 0.97 + rng() * 0.06
+  const rng = makeRng(0x50c2000 + variant * 6271)
+  const len = Math.floor(sr * 1.38)
   const dry = new Float32Array(len)
+  const mech = new Float32Array(len)
+  const latL = new Float32Array(len)
+  const latR = new Float32Array(len)
   const tailL = new Float32Array(len)
   const tailR = new Float32Array(len)
+  const jit = 0.965 + rng() * 0.07
 
-  let phA = 0
-  let phB = 0
-  let phSub = 0
-  for (let i = 0; i < len; i++) {
+  const svfCrack = new SVF()
+  const svfAirWhip = new SVF()
+  const svfBark = new SVF()
+  const svfCryoJet = new SVF()
+  const svfSub = new SVF()
+  const dryLen = Math.floor(sr * 0.44)
+
+  // Clean glassy endothermic dispersion core (models sub-zero projectile freezing air on barrel exit — NOT a laser pew!)
+  let dispPh1 = rng() * Math.PI * 2
+  let dispPh2 = rng() * Math.PI * 2
+  let subLockPh = 0
+  for (let i = 0; i < dryLen; i++) {
     const t = i / sr
-    const u = t / dur
-    // Crisp electromagnetic cryo-dart launch snap + icy descending crystal shimmer
-    const snap = friedlander(t, 0.0024, 2.8) * 0.72
-    const fSub = 220 * jit * Math.pow(52 / 220, Math.min(1, t / 0.14))
-    const f1 = 2600 * jit * Math.pow(1180 / 2600, Math.min(1, t / 0.36))
-    const f2 = 4150 * jit * Math.pow(2100 / 4150, Math.min(1, t / 0.42))
-    phSub += (2 * Math.PI * fSub) / sr
-    phA += (2 * Math.PI * f1) / sr
-    phB += (2 * Math.PI * f2) / sr
-    const sub = Math.sin(phSub) * Math.exp(-t * 22) * 0.48
-    const chime = (Math.sin(phA) * 0.32 + Math.sin(phB) * 0.22) * Math.exp(-t * 8.5) * (1 - u)
-    dry[i] += snap + sub + chime
+
+    // 1. Heavy .50-class ballistic projectile muzzle shock + deep pneumatic/sabot chest concussion
+    const shockHi = friedlander(t, 0.0026 * jit, 1.95, 0.00004)
+    const shockSub = friedlander(t - 0.0006, 0.022 * jit, 2.02, 0.00035)
+    const subPunch =
+      svfSub.process(white(rng) * 0.78 + crackle(rng, 2.2) * 0.72, 128 * jit, 0.82, sr, 'lp') *
+      (t < 0.0014 ? t / 0.0014 : 1) *
+      Math.exp(-t * 10.2)
+
+    // 2. Razor-sharp, glassy supersonic sabot muzzle crack (cleaner & icier than hot powder!)
+    const snapEnv = (t < 0.00013 ? t / 0.00013 : 1) * Math.exp(-t * 50)
+    const snap = svfCrack.process(
+      white(rng) * 0.22 + crackle(rng, 1.92) * 1.9,
+      (7200 * Math.exp(-t * 14) + 1450) * jit,
+      0.75,
+      sr,
+      'bp',
+    )
+    const airWhip =
+      svfAirWhip.process(crackle(rng, 1.85) * 1.95 + white(rng) * 0.2, 8200 * jit, 0.85, sr, 'hp') *
+      Math.exp(-t * 70)
+
+    // 3. Tight, dry heavy rifle barrel report (leaves clean midrange pocket so the sub-zero coldness reads clearly!)
+    const barkEnv = (t < 0.00075 ? t / 0.00075 : 1) * Math.exp(-t * 23)
+    const bark = svfBark.process(
+      white(rng) * 0.42 + crackle(rng, 2.4) * 1.38,
+      (1780 * Math.exp(-t * 12) + 390) * jit,
+      0.86,
+      sr,
+      'bp',
+    )
+
+    // 4. High-pressure cryogenic sublimation muzzle jet (sharp icy rush right behind the crack)
+    const jetEnv = (t < 0.0025 ? t / 0.0025 : 1) * Math.exp(-t * 9.5)
+    const cryoJet = svfCryoJet.process(
+      white(rng) * 0.42 + crackle(rng, 2.1) * 1.35,
+      (9400 * Math.exp(-t * 7.2) + 2150) * jit,
+      1.05,
+      sr,
+      'bp',
+    )
+
+    const mix =
+      shockHi * 1.32 +
+      shockSub * 1.08 +
+      subPunch * 1.02 +
+      snap * snapEnv * 2.38 +
+      airWhip * 1.42 +
+      bark * barkEnv * 1.18 +
+      cryoJet * jetEnv * 0.96
+    dry[i] += softClip(mix, 1.54, 0.09)
+
+    // 5. Post-clip crystal-clean endothermic thermal-shock dispersion & glassy sub-zero barrel ping!
+    // Models rapid thermal contraction & black-ice acoustic dispersion on muzzle exit (zero muddy clipping!)
+    if (t < 0.24) {
+      // Fast glassy downward acoustic dispersion (like a bullet snapping through frozen steel/ice — dies cleanly in ~115ms)
+      const fDisp = (2450 * Math.exp(-t * 28) + 240) * jit
+      const fDisp2 = fDisp * 1.63
+      dispPh1 += (2 * Math.PI * fDisp) / sr
+      dispPh2 += (2 * Math.PI * fDisp2) / sr
+      const dispEnv = (t < 0.0018 ? t / 0.0018 : 1) * Math.exp(-t * 19.5)
+      // Brief clean sub-zero pressure drop core right behind the muzzle blast
+      const fSub = (135 * Math.exp(-t * 16) + 46) * jit
+      subLockPh += (2 * Math.PI * fSub) / sr
+      const subDrop = Math.sin(subLockPh) * (t < 0.004 ? t / 0.004 : 1) * Math.exp(-t * 18) * 0.22
+      dry[i] += (Math.sin(dispPh1) * 0.16 + Math.sin(dispPh2) * 0.1) * dispEnv + subDrop
+    }
   }
-  // Pressurized liquid-nitrogen venting hiss
-  addNoiseBurst(
+
+  // 6. Post-clip razor-clean muzzle-air flash-frost fractures & super-chilled crystalline sheen!
+  // Kept AFTER the ballistic softClip so every microscopic ice-snap sparkles vividly on top of the rifle boom!
+  addModes(
     dry,
+    sr,
+    0.0018,
+    [
+      [2180 * jit, 0.055, 0.12],
+      [3490 * jit, 0.042, 0.11],
+      [5380 * jit, 0.032, 0.095],
+      [7820 * jit, 0.022, 0.075],
+    ],
+    rng,
+    0.03,
+    0.14,
+  )
+  for (let c = 0; c < 18; c++) {
+    const u = c / 18
+    const tc = 0.004 + Math.pow(u, 1.32) * 0.22 + rng() * 0.008
+    const fIce = (3100 + rng() * 6200) * jit
+    const dec = 0.007 + rng() * 0.016
+    const amp = (0.14 + rng() * 0.14) * Math.max(0.24, 1 - u * 0.72)
+    addModes(
+      dry,
+      sr,
+      tc,
+      [
+        [fIce, dec, amp],
+        [Math.min(sr * 0.43, fIce * (1.43 + rng() * 0.24)), dec * 0.68, amp * 0.74],
+      ],
+      rng,
+      0.035,
+    )
+    addNoiseBurst(
+      dry,
+      sr,
+      {
+        startSec: tc,
+        durSec: 0.0045 + rng() * 0.006,
+        f0: Math.min(sr * 0.42, fIce * 1.15),
+        f1: fIce * 0.58,
+        q: 2.4,
+        mode: 'bp',
+        amp: amp * 1.3,
+        attackSec: 0.00016,
+        crackleMix: 0.88,
+      },
+      rng,
+    )
+  }
+
+  // 7. Wide stereo dual-baffle lateral muzzle brake: supersonic blast + pressurized liquid-nitrogen vent jets!
+  addSupersonicCrackle(
+    latL,
     sr,
     {
       startSec: 0.001,
+      durSec: 0.155,
+      rateHz: 720,
+      amp: 0.56,
+      widthMsMin: 0.06,
+      widthMsMax: 0.34,
+      decayPow: 1.9,
+      fHigh: 10200,
+      fLow: 1250,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    latR,
+    sr,
+    {
+      startSec: 0.0014,
+      durSec: 0.155,
+      rateHz: 720,
+      amp: 0.56,
+      widthMsMin: 0.06,
+      widthMsMax: 0.34,
+      decayPow: 1.9,
+      fHigh: 9900,
+      fLow: 1200,
+    },
+    rng,
+  )
+  // Sharp pressurized LN2 sublimation blast venting sideways out left & right brake baffles
+  addNoiseBurst(
+    latL,
+    sr,
+    {
+      startSec: 0.005,
+      durSec: 0.34,
+      f0: 11200 * jit,
+      f1: 2350,
+      q: 1.25,
+      mode: 'bp',
+      amp: 0.5,
+      attackSec: 0.0025,
+      decayPow: 1.75,
+      crackleMix: 0.34,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    latR,
+    sr,
+    {
+      startSec: 0.008,
+      durSec: 0.35,
+      f0: 10700 * jit,
+      f1: 2250,
+      q: 1.25,
+      mode: 'bp',
+      amp: 0.5,
+      attackSec: 0.0025,
+      decayPow: 1.75,
+      crackleMix: 0.34,
+    },
+    rng,
+  )
+  // High airy frost-sizzle sheen on lateral vents
+  addNoiseBurst(
+    latL,
+    sr,
+    {
+      startSec: 0.012,
       durSec: 0.28,
-      f0: 9200 * jit,
-      f1: 2400,
-      q: 1.1,
+      f0: 8800 * jit,
+      f1: 4600,
+      q: 0.9,
       mode: 'hp',
-      amp: 0.62,
-      attackSec: 0.001,
-      decayPow: 1.65,
-      crackleMix: 0.42,
+      amp: 0.26,
+      decayPow: 1.95,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    latR,
+    sr,
+    {
+      startSec: 0.015,
+      durSec: 0.29,
+      f0: 8500 * jit,
+      f1: 4400,
+      q: 0.9,
+      mode: 'hp',
+      amp: 0.26,
+      decayPow: 1.95,
+    },
+    rng,
+  )
+
+  // 8. Stereo supersonic frosted projectile downrange wake + desert canyon thunder reflection (22ms - 1.32s)
+  addSupersonicCrackle(
+    tailL,
+    sr,
+    {
+      startSec: 0.022,
+      durSec: 0.9,
+      rateHz: 450,
+      amp: 0.48,
+      widthMsMin: 0.1,
+      widthMsMax: 0.58,
+      decayPow: 1.85,
+      fHigh: 7200,
+      fLow: 310,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    tailR,
+    sr,
+    {
+      startSec: 0.028,
+      durSec: 0.92,
+      rateHz: 440,
+      amp: 0.48,
+      widthMsMin: 0.1,
+      widthMsMax: 0.6,
+      decayPow: 1.85,
+      fHigh: 6900,
+      fLow: 295,
     },
     rng,
   )
@@ -8518,14 +8960,17 @@ export function synthCryoShot(sr: number, variant: number): StereoData {
     tailL,
     sr,
     {
-      startSec: 0.03,
-      durSec: 0.48,
-      f0: 5200 * jit,
-      f1: 1400,
-      q: 1.2,
-      mode: 'bp',
-      amp: 0.36,
-      crackleMix: 0.4,
+      startSec: 0.036,
+      durSec: 1.12,
+      f0: 2350 * jit,
+      f1: 105,
+      q: 0.62,
+      mode: 'lp',
+      amp: 0.38,
+      attackSec: 0.01,
+      decayPow: 1.95,
+      crackleMix: 0.54,
+      drive: 1.2,
     },
     rng,
   )
@@ -8533,135 +8978,557 @@ export function synthCryoShot(sr: number, variant: number): StereoData {
     tailR,
     sr,
     {
-      startSec: 0.034,
-      durSec: 0.48,
-      f0: 4950 * jit,
-      f1: 1320,
-      q: 1.2,
-      mode: 'bp',
-      amp: 0.36,
-      crackleMix: 0.4,
+      startSec: 0.044,
+      durSec: 1.16,
+      f0: 2240 * jit,
+      f1: 98,
+      q: 0.62,
+      mode: 'lp',
+      amp: 0.38,
+      attackSec: 0.012,
+      decayPow: 1.95,
+      crackleMix: 0.54,
+      drive: 1.2,
     },
     rng,
   )
-  const [L, R] = stereoizeGunshot(dry, sr, { tailL, tailR, earlyGain: 0.2, wallGain: 0.22, width: 1.15 }, rng)
-  return finalizeStereo(L, R, sr, 0.94, 30)
+  // Frosty shimmering high-air ice vapor trail hanging in the canyon behind the lance
+  addNoiseBurst(
+    tailL,
+    sr,
+    {
+      startSec: 0.04,
+      durSec: 0.56,
+      f0: 7400 * jit,
+      f1: 2050,
+      q: 1.25,
+      mode: 'bp',
+      amp: 0.28,
+      attackSec: 0.012,
+      decayPow: 1.95,
+      crackleMix: 0.68,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    {
+      startSec: 0.046,
+      durSec: 0.58,
+      f0: 7100 * jit,
+      f1: 1950,
+      q: 1.25,
+      mode: 'bp',
+      amp: 0.28,
+      attackSec: 0.014,
+      decayPow: 1.95,
+      crackleMix: 0.68,
+    },
+    rng,
+  )
+  // Subtle left/right frosted air-crystal micro-ticks in the chilled muzzle wake (70ms - 420ms)
+  for (let w = 0; w < 8; w++) {
+    const tw = 0.075 + w * 0.042 + rng() * 0.02
+    const fw = (3800 + rng() * 4800) * jit
+    const dst = w % 2 === 0 ? tailL : tailR
+    const aw = 0.065 * Math.max(0.25, 1 - tw * 1.9)
+    addModes(
+      dst,
+      sr,
+      tw,
+      [
+        [fw, 0.008, aw],
+        [Math.min(sr * 0.43, fw * 1.51), 0.006, aw * 0.65],
+      ],
+      rng,
+      0.04,
+    )
+  }
+
+  // 9. Heavy K-50 recoiling steel bolt mass + crisp cryogenic breech purge & valve reseal (right-of-center)
+  addMechClick(
+    mech,
+    sr,
+    {
+      startSec: 0.056,
+      bodyHz: 300,
+      midHz: 1240,
+      hiHz: 3350,
+      durSec: 0.024,
+      amp: 0.36,
+      thud: 0.5,
+      metalness: 0.52,
+      reboundMs: 4.0,
+    },
+    rng,
+  )
+  addMechClick(
+    mech,
+    sr,
+    {
+      startSec: 0.142,
+      bodyHz: 350,
+      midHz: 1480,
+      hiHz: 3850,
+      durSec: 0.022,
+      amp: 0.32,
+      thud: 0.44,
+      metalness: 0.52,
+      reboundMs: 3.4,
+    },
+    rng,
+  )
+  // Tactile post-shot cryogenic breech relief hiss & check-valve snap ("psshh-tk!")
+  addNoiseBurst(
+    mech,
+    sr,
+    {
+      startSec: 0.16,
+      durSec: 0.165,
+      f0: 9400 * jit,
+      f1: 3100,
+      q: 1.25,
+      mode: 'bp',
+      amp: 0.3,
+      attackSec: 0.005,
+      decayPow: 1.85,
+      crackleMix: 0.28,
+    },
+    rng,
+  )
+  addMechClick(
+    mech,
+    sr,
+    {
+      startSec: 0.295,
+      bodyHz: 540,
+      midHz: 2550,
+      hiHz: 6050,
+      durSec: 0.012,
+      amp: 0.26,
+      thud: 0.16,
+      metalness: 0.62,
+    },
+    rng,
+  )
+
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    {
+      mechMono: mech,
+      mechPan: 0.17,
+      lateralL: latL,
+      lateralR: latR,
+      tailL,
+      tailR,
+      earlyGain: 0.3,
+      groundGain: 0.23,
+      wallGain: 0.28,
+      width: 1.2,
+    },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.16)
+    R[i] = softClip(R[i], 1.16)
+  }
+  return finalizeStereo(L, R, sr, 0.97, 45)
 }
 
-/** Flash-freeze crystallization lock: rapid cascading ice crackles + shimmering glacial chord */
+/**
+ * Flash-freeze instant crystallization lock:
+ * Kinetic cryo-capsule rupture impact -> crystal-clean black-ice acoustic dispersion wave ->
+ * violent cascading brittle ice-lattice fractures racing head-to-toe -> pressurized LN2 sublimation rush ->
+ * clean solid-ice lock thud & eerie settling thermal-contraction ticks (ZERO fairy chime, ZERO muddy rasp!).
+ */
 export function synthCryoFreeze(sr: number, variant: number): Float32Array {
-  const dur = 0.72
+  const dur = 1.08
   const len = Math.floor(sr * dur)
   const out = new Float32Array(len)
-  const rng = makeRng(93301 + variant * 97)
-  const jit = 0.96 + rng() * 0.08
+  const rng = makeRng(0x50cf000 + variant * 1997)
+  const jit = 0.955 + rng() * 0.09
 
-  // Shimmering crystalline harmonic lock-in (icy fifth + shimmer overtones)
-  const freqs = [1046.5 * jit, 1568 * jit, 2349 * jit, 3520 * jit]
-  const phases = [0, 0, 0, 0]
-  const amps = [0.24, 0.22, 0.18, 0.14]
-  for (let i = 0; i < len; i++) {
+  const svfImpact = new SVF()
+  const svfCrack = new SVF()
+  const svfLock = new SVF()
+
+  // 1. Kinetic cryo-round impact & capsule burst (0 - 65ms) + clean glassy black-ice acoustic dispersion + solid lock thud (240ms)
+  let iceDispPh1 = rng() * Math.PI * 2
+  let iceDispPh2 = rng() * Math.PI * 2
+  let lockPh = 0
+  const bodyLen = Math.floor(sr * 0.56)
+  for (let i = 0; i < bodyLen; i++) {
     const t = i / sr
-    const env = Math.min(1, t / 0.012) * Math.exp(-t * 5.2)
-    let sum = 0
-    for (let k = 0; k < freqs.length; k++) {
-      phases[k] += (2 * Math.PI * freqs[k] * (1 - t * 0.04)) / sr
-      sum += Math.sin(phases[k]) * amps[k]
+
+    // Ballistic cryo-capsule strike & brittle shell rupture
+    const strikeShock = friedlander(t, 0.0038 * jit, 2.3, 0.00007)
+    const strikeBody =
+      svfImpact.process(white(rng) * 0.72 + crackle(rng, 2.2) * 0.8, 260 * jit, 0.85, sr, 'lp') *
+      Math.exp(-t * 32)
+    const capsuleBurst =
+      svfCrack.process(
+        crackle(rng, 1.88) * 1.95 + white(rng) * 0.24,
+        (7200 * Math.exp(-t * 15) + 1750) * jit,
+        0.85,
+        sr,
+        'bp',
+      ) * Math.exp(-t * 50)
+
+    // Subtle glassy real black-ice flexural dispersion wave (kept delicate so it reads as resonant solid ice, NEVER a synth chirp!)
+    const td = t - 0.012
+    let iceDisp = 0
+    if (td > 0 && td < 0.24) {
+      const ud = td / 0.24
+      const f1 = (1480 * Math.exp(-td * 13.5) + 96) * jit
+      const f2 = (2560 * Math.exp(-td * 15.5) + 220) * jit
+      iceDispPh1 += (2 * Math.PI * f1) / sr
+      iceDispPh2 += (2 * Math.PI * f2) / sr
+      const env = Math.min(1, td / 0.016) * Math.pow(1 - ud, 2.35)
+      iceDisp = (Math.sin(iceDispPh1) * 0.14 + Math.sin(iceDispPh2) * 0.08) * env
     }
-    // Deep solid sub-zero lock thump
-    const thump = Math.sin(2 * Math.PI * (96 - t * 38) * t) * Math.exp(-t * 16) * 0.35
-    out[i] += sum * env + thump
+
+    // Decisive clean SOLID-ICE ENCASEMENT LOCK THUD at ~235ms (target freezes completely solid!)
+    const tl = t - 0.235
+    let lock = 0
+    if (tl > 0 && tl < 0.22) {
+      const lockShock = friedlander(tl, 0.015 * jit, 2.15, 0.00045)
+      const fLock = (108 * Math.exp(-tl * 12) + 44) * jit
+      lockPh += (2 * Math.PI * fLock) / sr
+      const lockNoise =
+        svfLock.process(white(rng) * 0.68 + crackle(rng, 2.25) * 0.85, 195 * jit, 0.85, sr, 'lp') *
+        Math.exp(-tl * 16.5)
+      lock = (lockShock * 0.86 + Math.sin(lockPh) * Math.exp(-tl * 19) * 0.34 + lockNoise * 0.68) * 0.92
+    }
+
+    const dryMix = strikeShock * 1.15 + strikeBody * 0.88 + capsuleBurst * 1.42 + lock
+    out[i] += softClip(dryMix, 1.38, 0.05) + iceDisp
   }
-  // Rapid cascading frost-crystallization crackle ticks as ice spreads head-to-toe!
-  for (let c = 0; c < 14; c++) {
-    const startSec = 0.008 + Math.pow(c / 14, 1.25) * 0.34
+
+  // 2. Violent rapid cascading brittle ice-lattice fractures racing head-to-toe across the target (38 razor snaps!)
+  // Rising crystalline density & crispness as frost climbs up the armor & locks the head solid!
+  for (let c = 0; c < 38; c++) {
+    const u = c / 38
+    const startSec = 0.006 + Math.pow(u, 1.12) * 0.34 + rng() * 0.01
+    const fBase = (1950 + u * 4200 + rng() * 3400) * jit
+    const dec = 0.007 + rng() * 0.016
+    const amp = (0.15 + rng() * 0.16) * (0.68 + 0.52 * Math.sin(u * Math.PI))
+    addModes(
+      out,
+      sr,
+      startSec,
+      [
+        [fBase, dec, amp],
+        [Math.min(sr * 0.43, fBase * (1.41 + rng() * 0.25)), dec * 0.68, amp * 0.74],
+        [Math.min(sr * 0.44, fBase * (2.11 + rng() * 0.22)), dec * 0.46, amp * 0.4],
+      ],
+      rng,
+      0.04,
+    )
     addNoiseBurst(
       out,
       sr,
       {
         startSec,
-        durSec: 0.014 + rng() * 0.018,
-        f0: 3600 + rng() * 5200,
-        f1: 1800 + rng() * 1400,
-        q: 2.6,
+        durSec: 0.005 + rng() * 0.01,
+        f0: Math.min(sr * 0.42, fBase * 1.16),
+        f1: fBase * 0.54,
+        q: 2.4,
         mode: 'bp',
-        amp: 0.28 + rng() * 0.22,
-        attackSec: 0.0004,
-        crackleMix: 0.85,
+        amp: amp * 1.55,
+        attackSec: 0.0002,
+        decayPow: 2.25,
+        crackleMix: 0.88,
+        cracklePow: 2.0,
       },
       rng,
     )
   }
-  addNoiseBurst(
+
+  // Crisp final jagged ice-shell encasement lock-crack right at the 0.235s freeze lock!
+  addBoneFracture(out, sr, 0.228, 10, 0.046, 0.62, rng)
+  addModes(
     out,
     sr,
-    { startSec: 0, durSec: 0.36, f0: 6800, f1: 2200, q: 1.0, mode: 'hp', amp: 0.34, decayPow: 1.8 },
+    0.236,
+    [
+      [2680 * jit, 0.085, 0.16],
+      [4120 * jit, 0.068, 0.14],
+      [6240 * jit, 0.05, 0.11],
+      [8950 * jit, 0.034, 0.08],
+    ],
     rng,
+    0.03,
+    0.04,
   )
-  return finalizeMono(out, sr, 0.92, 24)
-}
 
-/** Frozen ice statue chip or catastrophic crystalline shatter */
-export function synthCryoShatter(sr: number, fullShatter: boolean, variant: number): Float32Array {
-  const dur = fullShatter ? 0.92 : 0.34
-  const len = Math.floor(sr * dur)
-  const out = new Float32Array(len)
-  const rng = makeRng((fullShatter ? 93501 : 93701) + variant * 137)
-
-  // Sharp brittle crystalline fracture impact
+  // 3. Pressurized sub-zero sublimation cold-mist flash rush enveloping the body
   addNoiseBurst(
     out,
     sr,
     {
-      startSec: 0,
-      durSec: fullShatter ? 0.14 : 0.075,
-      f0: 7800,
-      f1: 1800,
-      q: 1.4,
-      mode: 'hp',
-      amp: fullShatter ? 0.86 : 0.62,
-      attackSec: 0.0003,
-      crackleMix: 0.82,
+      startSec: 0.003,
+      durSec: 0.54,
+      f0: 10200 * jit,
+      f1: 2100,
+      q: 1.1,
+      mode: 'bp',
+      amp: 0.48,
+      attackSec: 0.005,
+      decayPow: 1.75,
+      crackleMix: 0.36,
     },
     rng,
   )
-  // Deep ice-block fracture thud
-  let ph = 0
-  for (let i = 0; i < Math.floor(0.14 * sr); i++) {
-    const t = i / sr
-    ph += (2 * Math.PI * (fullShatter ? 185 : 260) * Math.exp(-t * 9)) / sr
-    out[i] += Math.sin(ph) * Math.exp(-t * 24) * (fullShatter ? 0.56 : 0.3)
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0.01,
+      durSec: 0.42,
+      f0: 8200 * jit,
+      f1: 3600,
+      q: 0.85,
+      mode: 'hp',
+      amp: 0.32,
+      attackSec: 0.007,
+      decayPow: 1.9,
+      crackleMix: 0.32,
+    },
+    rng,
+  )
+
+  // 4. Haunting post-freeze settling thermal-contraction ice ticks (370ms - 980ms)
+  for (let s = 0; s < 10; s++) {
+    const ts = 0.37 + Math.pow(rng(), 0.92) * 0.58
+    const fTick = (2800 + rng() * 5800) * jit
+    const dec = 0.005 + rng() * 0.011
+    const amp = (0.085 + rng() * 0.095) * Math.max(0.24, 1 - (ts - 0.35) * 1.05)
+    addModes(
+      out,
+      sr,
+      ts,
+      [
+        [fTick, dec, amp],
+        [Math.min(sr * 0.43, fTick * 1.54), dec * 0.65, amp * 0.66],
+      ],
+      rng,
+      0.04,
+    )
+    addNoiseBurst(
+      out,
+      sr,
+      {
+        startSec: ts,
+        durSec: 0.004 + rng() * 0.005,
+        f0: Math.min(sr * 0.42, fTick * 1.12),
+        f1: fTick * 0.6,
+        q: 2.5,
+        mode: 'bp',
+        amp: amp * 1.25,
+        attackSec: 0.00015,
+        crackleMix: 0.88,
+      },
+      rng,
+    )
   }
-  // Sparkling cascading ice-shard chimes & raining crystalline fragments!
-  const shards = fullShatter ? 28 : 8
-  for (let s = 0; s < shards; s++) {
-    const startSec = 0.006 + Math.pow(rng(), 1.35) * (fullShatter ? 0.68 : 0.18)
-    const startIdx = Math.floor(startSec * sr)
-    const sDur = 0.025 + rng() * 0.055
-    const sLen = Math.min(len - startIdx, Math.floor(sDur * sr))
-    const f = 2200 + rng() * 5400
-    const amp = (fullShatter ? 0.18 : 0.15) * (0.5 + rng() * 0.6)
-    for (let k = 0; k < sLen; k++) {
-      const t = k / sr
-      out[startIdx + k] += Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 48) * amp
+
+  for (let i = 0; i < len; i++) out[i] = softClip(out[i], 1.15)
+  return finalizeMono(out, sr, 0.95, 28)
+}
+
+/** Frozen ice statue chip / cryo surface impact vs catastrophic solid-ice statue shatter */
+export function synthCryoShatter(sr: number, fullShatter: boolean, variant: number): Float32Array {
+  const dur = fullShatter ? 1.16 : 0.44
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const rng = makeRng((fullShatter ? 0x50c5000 : 0x50c7000) + variant * 1747)
+  const jit = 0.95 + rng() * 0.1
+
+  const svfCore = new SVF()
+  const svfSnap = new SVF()
+  const svfAir = new SVF()
+  const impLen = Math.floor(sr * (fullShatter ? 0.2 : 0.09))
+
+  // 1. Explosive solid-ice core cleavage shock + brittle surface rupture (ZERO pure-sine boom!)
+  for (let i = 0; i < impLen; i++) {
+    const t = i / sr
+    const shockHi = friedlander(t, (fullShatter ? 0.0032 : 0.0018) * jit, 2.15, 0.00005)
+    const shockCore = friedlander(t - 0.0006, (fullShatter ? 0.014 : 0.0065) * jit, 2.1, 0.00025)
+    const iceMass =
+      svfCore.process(
+        white(rng) * 0.72 + crackle(rng, 2.2) * 0.9,
+        (fullShatter ? 220 : 340) * jit,
+        0.85,
+        sr,
+        'lp',
+      ) * Math.exp(-t * (fullShatter ? 14 : 28))
+    const cleave =
+      svfSnap.process(
+        crackle(rng, 1.9) * 1.98 + white(rng) * 0.24,
+        ((fullShatter ? 5200 : 6200) * Math.exp(-t * 14) + 1250) * jit,
+        0.82,
+        sr,
+        'bp',
+      ) * Math.exp(-t * (fullShatter ? 28 : 54))
+    const airCrack =
+      svfAir.process(crackle(rng, 1.85) * 1.95 + white(rng) * 0.2, 7400 * jit, 0.85, sr, 'hp') *
+      Math.exp(-t * (fullShatter ? 46 : 78))
+    const mix =
+      shockHi * (fullShatter ? 1.28 : 1.05) +
+      shockCore * (fullShatter ? 1.15 : 0.72) +
+      iceMass * (fullShatter ? 1.22 : 0.78) +
+      cleave * (fullShatter ? 1.75 : 1.38) +
+      airCrack * (fullShatter ? 1.25 : 1.05)
+    out[i] += softClip(mix, 1.65, 0.08)
+  }
+
+  // 2. Staggered brittle slab cleavage snaps + pressurized cold frost cloud burst
+  addBoneFracture(
+    out,
+    sr,
+    0.002,
+    fullShatter ? 14 : 5,
+    fullShatter ? 0.095 : 0.036,
+    fullShatter ? 0.72 : 0.52,
+    rng,
+  )
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0.002,
+      durSec: fullShatter ? 0.34 : 0.21,
+      f0: (fullShatter ? 8800 : 9200) * jit,
+      f1: fullShatter ? 1650 : 2400,
+      q: 1.05,
+      mode: 'bp',
+      amp: fullShatter ? 0.44 : 0.34,
+      attackSec: 0.002,
+      decayPow: 1.8,
+      crackleMix: 0.44,
+    },
+    rng,
+  )
+
+  if (fullShatter) {
+    // Violent outward spray of splintering ice dust & crystalline micro-shards
+    addSupersonicCrackle(
+      out,
+      sr,
+      {
+        startSec: 0.005,
+        durSec: 0.42,
+        rateHz: 540,
+        amp: 0.48,
+        widthMsMin: 0.06,
+        widthMsMax: 0.28,
+        decayPow: 1.75,
+        fHigh: 10200,
+        fLow: 1650,
+      },
+      rng,
+    )
+
+    // 3. Heavy solid ice chunks tumbling & clacking onto concrete/desert floor (with secondary bounces!)
+    for (let b = 0; b < 14; b++) {
+      const tHit = 0.09 + Math.pow(rng(), 1.25) * 0.68
+      const fChunk = (480 + rng() * 980) * jit
+      const amp = (0.24 + rng() * 0.22) * Math.max(0.28, 1 - tHit * 0.85)
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: tHit,
+          bodyHz: fChunk * 0.55,
+          midHz: fChunk * 1.45,
+          hiHz: Math.min(sr * 0.42, fChunk * 3.4),
+          durSec: 0.016 + rng() * 0.012,
+          amp,
+          thud: 0.46,
+          metalness: 0.36,
+          reboundMs: rng() < 0.65 ? 28 + rng() * 58 : 0,
+        },
+        rng,
+      )
+      addModes(
+        out,
+        sr,
+        tHit,
+        [
+          [fChunk * 1.85, 0.018 + rng() * 0.016, amp * 0.26],
+          [Math.min(sr * 0.43, fChunk * 2.82), 0.012 + rng() * 0.012, amp * 0.18],
+        ],
+        rng,
+        0.05,
+      )
     }
+  } else {
+    // Small clipped ice chips bouncing off target/surface
+    for (let b = 0; b < 4; b++) {
+      const tHit = 0.045 + rng() * 0.24
+      const fChunk = (820 + rng() * 1100) * jit
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: tHit,
+          bodyHz: fChunk * 0.5,
+          midHz: fChunk * 1.6,
+          hiHz: Math.min(sr * 0.42, fChunk * 3.6),
+          durSec: 0.012,
+          amp: 0.22 + rng() * 0.16,
+          thud: 0.28,
+          metalness: 0.42,
+        },
+        rng,
+      )
+    }
+  }
+
+  // 4. Sparkling cascading razor ice-splinters (inharmonic crystal modal pairs + Hertzian contact ticks — ZERO arcade sines!)
+  const shards = fullShatter ? 36 : 14
+  for (let s = 0; s < shards; s++) {
+    const startSec = 0.006 + Math.pow(rng(), 1.38) * (fullShatter ? 0.92 : 0.28)
+    const fBase = (2350 + rng() * 6200) * jit
+    const dec = (fullShatter ? 0.012 : 0.008) + rng() * (fullShatter ? 0.028 : 0.014)
+    const amp =
+      (fullShatter ? 0.11 : 0.1) *
+      (0.45 + rng() * 0.75) *
+      Math.max(0.22, 1 - startSec * (fullShatter ? 0.85 : 2.2))
+    addModes(
+      out,
+      sr,
+      startSec,
+      [
+        [fBase, dec, amp],
+        [Math.min(sr * 0.43, fBase * (1.42 + rng() * 0.28)), dec * 0.7, amp * 0.72],
+        [Math.min(sr * 0.44, fBase * (2.08 + rng() * 0.25)), dec * 0.48, amp * 0.36],
+      ],
+      rng,
+      0.045,
+    )
     addNoiseBurst(
       out,
       sr,
       {
         startSec,
-        durSec: 0.012 + rng() * 0.016,
-        f0: f * 1.1,
-        f1: f * 0.6,
-        q: 2.8,
+        durSec: 0.004 + rng() * 0.007,
+        f0: Math.min(sr * 0.42, fBase * 1.15),
+        f1: fBase * 0.62,
+        q: 2.5,
         mode: 'bp',
-        amp: amp * 1.4,
-        crackleMix: 0.9,
+        amp: amp * 1.45,
+        attackSec: 0.00018,
+        crackleMix: 0.88,
       },
       rng,
     )
   }
-  return finalizeMono(out, sr, 0.94, 30)
+
+  for (let i = 0; i < len; i++) out[i] = softClip(out[i], 1.24)
+  return finalizeMono(out, sr, 0.95, 32)
 }
 
 /** M-90 Singularity Generator fire: heavy EM coil release + diving gravitational warp whoomp */

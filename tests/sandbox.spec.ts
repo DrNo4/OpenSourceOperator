@@ -9282,16 +9282,36 @@ test('alternate futuristic ammo modes: B toggle, VX-07 Bolter M-RPG, K-50 Cryo-S
       return arr.length > 0 && peak > 0.05 && peak <= 1.01
     }
     const checkStereo = ([L, R]: readonly [Float32Array, Float32Array]) => checkMono(L) && checkMono(R)
+    const cryoShot0 = dsp.synthCryoShot(sr, 0)
+    const cryoPunchRms = (() => {
+      const n = Math.min(cryoShot0[0].length, Math.floor(0.25 * sr))
+      let s = 0
+      for (let i = 0; i < n; i++) {
+        const m = 0.5 * (cryoShot0[0][i] + cryoShot0[1][i])
+        s += m * m
+      }
+      return Math.sqrt(s / Math.max(1, n))
+    })()
     const newAudioDspClean =
       checkMono(dsp.synthAmmoSwitch(sr, 'bolter')) &&
       checkMono(dsp.synthAmmoSwitch(sr, 'cryo')) &&
       checkMono(dsp.synthAmmoSwitch(sr, 'singularity')) &&
       checkStereo(dsp.synthBolterShot(sr, 0)) &&
       checkStereo(dsp.synthBolterExplode(sr, 0)) &&
-      checkStereo(dsp.synthCryoShot(sr, 0)) &&
+      checkStereo(cryoShot0) &&
+      checkStereo(dsp.synthCryoShot(sr, 1)) &&
+      checkStereo(dsp.synthCryoShot(sr, 2)) &&
+      checkStereo(dsp.synthCryoShot(sr, 3)) &&
+      cryoShot0[0].length >= Math.floor(sr * 1.2) &&
+      cryoPunchRms > 0.18 &&
       checkMono(dsp.synthCryoFreeze(sr, 0)) &&
+      checkMono(dsp.synthCryoFreeze(sr, 1)) &&
       checkMono(dsp.synthCryoShatter(sr, true, 0)) &&
+      checkMono(dsp.synthCryoShatter(sr, true, 1)) &&
       checkMono(dsp.synthCryoShatter(sr, false, 0)) &&
+      checkMono(dsp.synthReloadFoley(sr, 'k50', 'magOut', 'cryo')) &&
+      checkMono(dsp.synthReloadFoley(sr, 'k50', 'magIn', 'cryo')) &&
+      checkMono(dsp.synthReloadFoley(sr, 'k50', 'boltRack', 'cryo')) &&
       checkStereo(dsp.synthSingularityShot(sr, 0)) &&
       checkMono(dsp.synthSingularityPulse(sr)) &&
       checkStereo(dsp.synthSingularityCollapse(sr, 0))
@@ -9484,7 +9504,8 @@ test('hardening pass 6 invariants: forceSinglePass, PostFX MSAA/early-outs, Vaul
     const h1ForceSinglePass =
       fxAny.heShockwaves[0].ringMat.forceSinglePass === true &&
       fxAny.novaSpheres[0].ringMat.forceSinglePass === true &&
-      (g.bots[0].model.vitalOverlay.graceRing.material as import('three').Material).forceSinglePass === true &&
+      (g.bots[0].model.vitalOverlay.graceRing.material as import('three').Material).forceSinglePass ===
+        true &&
       (fxAny.smokeMesh.material as import('three').Material).forceSinglePass === true &&
       (goreAny.mistMesh.material as import('three').Material).forceSinglePass === true
 
@@ -9523,17 +9544,22 @@ test('hardening pass 6 invariants: forceSinglePass, PostFX MSAA/early-outs, Vaul
     // Reusable mainframe CanvasTexture across upload progress buckets
     let mfMat: { map?: import('three').Texture | null } | null = null
     gAny.sector.root.traverse((o) => {
-      const m = (o as { isMesh?: boolean; material?: { isMeshBasicMaterial?: boolean; map?: import('three').Texture | null } }).material
+      const m = (
+        o as {
+          isMesh?: boolean
+          material?: { isMeshBasicMaterial?: boolean; map?: import('three').Texture | null }
+        }
+      ).material
       if ((o as { isMesh?: boolean }).isMesh && m?.isMeshBasicMaterial && m.map) {
         const img = m.map.image as { width?: number; height?: number } | undefined
         if (img?.width === 512 && img?.height === 320) mfMat = m
       }
     })
-    const texBefore = mfMat ? (mfMat as { map?: import('three').Texture | null }).map ?? null : null
+    const texBefore = mfMat ? ((mfMat as { map?: import('three').Texture | null }).map ?? null) : null
     gAny.sector.setMainframeState?.('uploading', 0.25)
-    const texMid = mfMat ? (mfMat as { map?: import('three').Texture | null }).map ?? null : null
+    const texMid = mfMat ? ((mfMat as { map?: import('three').Texture | null }).map ?? null) : null
     gAny.sector.setMainframeState?.('uploading', 0.75)
-    const texLate = mfMat ? (mfMat as { map?: import('three').Texture | null }).map ?? null : null
+    const texLate = mfMat ? ((mfMat as { map?: import('three').Texture | null }).map ?? null) : null
     const h3MainframeTexReused = texBefore !== null && texBefore === texMid && texBefore === texLate
 
     // H4: 2D XZ spatial decal grid + pre-indexed barrier/glass/prop receivers + unshifted projectFloorPool 4 wall probes
@@ -9620,7 +9646,10 @@ test('hardening pass 6 invariants: forceSinglePass, PostFX MSAA/early-outs, Vaul
     anatomyMod.updateRigBoneMatrices(rig0)
     let boneMatMaxDiff = 0
     for (let i = 0; i < 16; i++) {
-      boneMatMaxDiff = Math.max(boneMatMaxDiff, Math.abs(rig0.head.matrixWorld.elements[i] - expectedHeadMat.elements[i]))
+      boneMatMaxDiff = Math.max(
+        boneMatMaxDiff,
+        Math.abs(rig0.head.matrixWorld.elements[i] - expectedHeadMat.elements[i]),
+      )
     }
     const nonUnitHit = anatomyMod.raycastAnatomy(
       new V(1.2, 1.55, 1.0),
@@ -9700,7 +9729,8 @@ test('hardening pass 6 invariants: forceSinglePass, PostFX MSAA/early-outs, Vaul
       g.sync(1)
       h6PropSleepAndWake =
         !sleepingProp.sleepSynced &&
-        Math.hypot(sleepingProp.model.position.x - targetPos.x, sleepingProp.model.position.z - targetPos.z) < 0.05
+        Math.hypot(sleepingProp.model.position.x - targetPos.x, sleepingProp.model.position.z - targetPos.z) <
+          0.05
     }
 
     // H7: Nav exposure split (moving hazard still updates while player stationary!) & upward A* stagger >= base
