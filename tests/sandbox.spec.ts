@@ -9372,3 +9372,446 @@ test('alternate futuristic ammo modes: B toggle, VX-07 Bolter M-RPG, K-50 Cryo-S
     resetClean: true,
   })
 })
+
+test('hardening pass 6 invariants: forceSinglePass, PostFX MSAA/early-outs, Vault PointLights, 2D decal grid, soldier matrices/poseDirty, rayObb/sleep-gating, nav exposure split, DSP/prewarm & incremental craters', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const harnessUrl = '/tests/harness.ts'
+    const dspUrl = '/src/audioDsp.ts'
+    const anatomyUrl = '/src/anatomy.ts'
+    const soldierUrl = '/src/soldier.ts'
+    const desertUrl = '/src/desert.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const dsp: typeof import('../src/audioDsp') = await import(dspUrl)
+    const anatomyMod: typeof import('../src/anatomy') = await import(anatomyUrl)
+    const soldierMod: typeof import('../src/soldier') = await import(soldierUrl)
+    const desertMod: typeof import('../src/desert') = await import(desertUrl)
+    const T: typeof import('three') = await import(threeUrl)
+
+    const g = await createSandbox()
+    const gAny = g as unknown as {
+      decalTriCount: number
+      decalGridCols: number
+      staticOverlayQuads: unknown[]
+      barrierDecalCache: unknown[]
+      glassDecalCache: unknown[]
+      props: {
+        body: import('@dimforge/rapier3d-compat').RigidBody
+        model: import('three').Group
+        sleepSynced: boolean
+        stageMeshes: import('three').Mesh[][]
+        destroyed: boolean
+      }[]
+      sector: {
+        root: import('three').Group
+        craterBase?: (ord?: 'jdam' | 'nova') => void
+        restoreBase?: () => void
+        setMainframeState?: (s: 'idle' | 'uploading' | 'done' | 'destroyed', p?: number) => void
+      }
+      destruction: {
+        applyCarve: (c: import('three').Vector3, r: number, m: 'he' | 'nova') => number
+        craterPatches: { mesh: import('three').Mesh; collider: unknown; key: string }[]
+      }
+      nav: {
+        updateThreatMap: (
+          px: number,
+          py: number,
+          pz: number,
+          fx: number,
+          fz: number,
+          hazards: { x: number; y: number; z: number; radius: number }[],
+          count: number,
+        ) => void
+        hazardAt: (x: number, z: number) => number
+        hasClearSegment: (
+          ax: number,
+          az: number,
+          bx: number,
+          bz: number,
+          maxStep?: number,
+          avoidHazards?: boolean,
+          maxExposure?: number,
+        ) => boolean
+        terrainVer: number
+        lastExpTerrainVer: number
+      }
+      probeVisualRay: (
+        o: import('three').Vector3,
+        d: import('three').Vector3,
+        maxDist: number,
+        incDyn?: boolean,
+      ) => { point: import('three').Vector3; normal: import('three').Vector3; isVisual?: boolean } | null
+      steerAlongNav: (
+        b: (typeof g.bots)[number],
+        idx: number,
+        pos: import('three').Vector3,
+        goal: import('three').Vector3,
+        spd: number,
+        avoid: import('three').Vector3 | undefined,
+        out: import('three').Vector3,
+      ) => void
+    }
+
+    // H1: forceSinglePass on planar/additive transparent DoubleSide materials, excluded on NormalBlending novaSpheres.coreMat
+    const fxAny = g.fx as unknown as {
+      smokeMesh: import('three').InstancedMesh
+      heShockwaves: { domeMat: import('three').Material; ringMat: import('three').Material }[]
+      novaSpheres: {
+        coreMat: import('three').Material
+        coronaMat: import('three').Material
+        ringMat: import('three').Material
+      }[]
+    }
+    const goreAny = g.gore as unknown as {
+      mistMesh: import('three').InstancedMesh
+      wetMicroIndices: number[]
+      coolingWounds: unknown[]
+      microSpatterWetAttr: import('three').InstancedBufferAttribute
+      projectFloorPool: (
+        pos: import('three').Vector3,
+        sx: number,
+        sy: number,
+        n: import('three').Vector3 | undefined,
+        q: import('three').Quaternion,
+      ) => unknown
+    }
+    const h1ForceSinglePass =
+      fxAny.heShockwaves[0].ringMat.forceSinglePass === true &&
+      fxAny.novaSpheres[0].ringMat.forceSinglePass === true &&
+      (g.bots[0].model.vitalOverlay.graceRing.material as import('three').Material).forceSinglePass === true &&
+      (fxAny.smokeMesh.material as import('three').Material).forceSinglePass === true &&
+      (goreAny.mistMesh.material as import('three').Material).forceSinglePass === true
+
+    // H3: desert setCraterHole mesh reuse + Vault constant PointLight count + reusable mainframe CanvasTexture
+    const tmpScene = new T.Scene()
+    const dRes = desertMod.desert(tmpScene, { highQualityShadows: false })
+    const cg1 = dRes.setCraterHole(true, 0, -10, 14.5)
+    const cg2 = dRes.setCraterHole(true, 0, -10, 23.0)
+    const h3CraterGroundReused = cg1 !== null && cg2 === null
+
+    // Switch to Sector 03 (Vault) to check constant PointLight count across craterBase & reusable mainframe texture
+    const countVisiblePointLights = (root: import('three').Object3D) => {
+      let n = 0
+      const walk = (o: import('three').Object3D) => {
+        if (!o.visible) return
+        if ((o as { isPointLight?: boolean }).isPointLight) n++
+        for (const ch of o.children) walk(ch)
+      }
+      walk(root)
+      return n
+    }
+    g.setMode('airstrike')
+    const vaultLightsIntact = countVisiblePointLights(g.scene)
+    gAny.sector.craterBase?.('jdam')
+    const vaultLightsJdam = countVisiblePointLights(g.scene)
+    gAny.sector.craterBase?.('nova')
+    const vaultLightsNova = countVisiblePointLights(g.scene)
+    gAny.sector.restoreBase?.()
+    const vaultLightsRestored = countVisiblePointLights(g.scene)
+    const h3VaultConstantLights =
+      vaultLightsIntact >= 3 &&
+      vaultLightsIntact === vaultLightsJdam &&
+      vaultLightsIntact === vaultLightsNova &&
+      vaultLightsIntact === vaultLightsRestored
+
+    // Reusable mainframe CanvasTexture across upload progress buckets
+    let mfMat: { map?: import('three').Texture | null } | null = null
+    gAny.sector.root.traverse((o) => {
+      const m = (o as { isMesh?: boolean; material?: { isMeshBasicMaterial?: boolean; map?: import('three').Texture | null } }).material
+      if ((o as { isMesh?: boolean }).isMesh && m?.isMeshBasicMaterial && m.map) {
+        const img = m.map.image as { width?: number; height?: number } | undefined
+        if (img?.width === 512 && img?.height === 320) mfMat = m
+      }
+    })
+    const texBefore = mfMat ? (mfMat as { map?: import('three').Texture | null }).map ?? null : null
+    gAny.sector.setMainframeState?.('uploading', 0.25)
+    const texMid = mfMat ? (mfMat as { map?: import('three').Texture | null }).map ?? null : null
+    gAny.sector.setMainframeState?.('uploading', 0.75)
+    const texLate = mfMat ? (mfMat as { map?: import('three').Texture | null }).map ?? null : null
+    const h3MainframeTexReused = texBefore !== null && texBefore === texMid && texBefore === texLate
+
+    // H4: 2D XZ spatial decal grid + pre-indexed barrier/glass/prop receivers + unshifted projectFloorPool 4 wall probes
+    // Plus verify non-shadow-casting floor slabs (range slab, compound asphalt) remain visual decal receivers & overlays aren't polluted by pebbles!
+    g.setMode('mission')
+    const compoundAsphaltHit = gAny.probeVisualRay(new V(0, 1.2, 8.0), new V(0, -1, 0), 2.5, false)
+    const h4CompoundGlassCached =
+      gAny.glassDecalCache.length > 0 &&
+      gAny.barrierDecalCache.length > 0 &&
+      gAny.staticOverlayQuads.length < 400 &&
+      !!compoundAsphaltHit?.isVisual
+    g.setMode('sandbox')
+    const rangeSlabHit = gAny.probeVisualRay(new V(0, 1.2, 10), new V(0, -1, 0), 2.5, false)
+    const h4SpatialGridReady =
+      gAny.decalTriCount > 100 &&
+      gAny.decalGridCols > 4 &&
+      gAny.staticOverlayQuads.length < 200 &&
+      !!rangeSlabHit?.isVisual &&
+      gAny.barrierDecalCache.length > 0 &&
+      gAny.props.every((p) => p.stageMeshes.length === 3)
+    // Verify unshifted projectFloorPool only runs 4 visual wall probes (not 8)
+    let visualRayCalls = 0
+    const origProbeVisual = gAny.probeVisualRay.bind(g)
+    gAny.probeVisualRay = (o, d, m, inc) => {
+      visualRayCalls++
+      return origProbeVisual(o, d, m, inc)
+    }
+    goreAny.projectFloorPool(new V(0, 0.02, 0), 0.7, 0.7, new V(0, 1, 0), new T.Quaternion())
+    gAny.probeVisualRay = origProbeVisual
+    const h4FloorPoolFourProbes = visualRayCalls === 4
+
+    // H5: Soldier static children frozen, all 13 dynamic joints + 2 vital overlays active, shoulderGear merged, vitalOverlay distinct, poseDirty + cryo lock
+    const heavyRig = soldierMod.createSoldierTarget('heavy', 99)
+    const dynamicSet = new Set<import('three').Object3D>([
+      heavyRig.root,
+      heavyRig.pelvis,
+      heavyRig.body,
+      heavyRig.head,
+      heavyRig.weaponMount,
+      heavyRig.arms[0],
+      heavyRig.arms[1],
+      heavyRig.forearms[0],
+      heavyRig.forearms[1],
+      heavyRig.legs[0],
+      heavyRig.legs[1],
+      heavyRig.shins[0],
+      heavyRig.shins[1],
+      heavyRig.vitalOverlay.heart,
+      heavyRig.vitalOverlay.graceRing,
+    ])
+    let allDynTrue = true
+    let staticFrozenCount = 0
+    let staticUnfrozenCount = 0
+    heavyRig.root.traverse((o) => {
+      if (dynamicSet.has(o)) {
+        if (!o.matrixAutoUpdate) allDynTrue = false
+      } else {
+        if (!o.matrixAutoUpdate) staticFrozenCount++
+        else staticUnfrozenCount++
+      }
+    })
+    soldierMod.setSoldierMatrixAutoUpdate(heavyRig, false)
+    const lockedAllJoints = !heavyRig.root.matrixAutoUpdate && !heavyRig.weaponMount.matrixAutoUpdate
+    soldierMod.setSoldierMatrixAutoUpdate(heavyRig, true)
+    const unlockedAllJoints = heavyRig.root.matrixAutoUpdate && heavyRig.weaponMount.matrixAutoUpdate
+    soldierMod.disposeSoldier(heavyRig)
+    const h5SoldierMatrices =
+      allDynTrue &&
+      staticFrozenCount >= 30 &&
+      staticUnfrozenCount === 0 &&
+      lockedAllJoints &&
+      unlockedAllJoints &&
+      g.bots[0].model.vitalOverlay.head.material !== g.bots[1].model.vitalOverlay.head.material
+
+    // H6: rayObb orthonormal fast-path vs Matrix4.invert + updateRigBoneMatrices + sleeping prop wake on teleport
+    const rig0 = g.bots[0].model
+    rig0.root.position.set(1.2, 0.05, -2.3)
+    rig0.root.rotation.set(0.08, 0.7, -0.05)
+    rig0.body.rotation.set(0.15, -0.25, 0.1)
+    rig0.head.rotation.set(-0.2, 0.3, 0.05)
+    rig0.root.updateMatrixWorld(true)
+    const expectedHeadMat = rig0.head.matrixWorld.clone()
+    rig0.head.matrixWorld.identity()
+    anatomyMod.updateRigBoneMatrices(rig0)
+    let boneMatMaxDiff = 0
+    for (let i = 0; i < 16; i++) {
+      boneMatMaxDiff = Math.max(boneMatMaxDiff, Math.abs(rig0.head.matrixWorld.elements[i] - expectedHeadMat.elements[i]))
+    }
+    const nonUnitHit = anatomyMod.raycastAnatomy(
+      new V(1.2, 1.55, 1.0),
+      new V(0, 0, -5), // intentionally non-unit direction!
+      10,
+      rig0,
+      g.bots[0].anatomy,
+      0.06,
+      0.04,
+      false,
+    )
+    const unitHit = anatomyMod.raycastAnatomy(
+      new V(1.2, 1.55, 1.0),
+      new V(0, 0, -1),
+      10,
+      rig0,
+      g.bots[0].anatomy,
+      0.06,
+      0.04,
+      false,
+    )
+    const h6RayObbAndBones =
+      boneMatMaxDiff < 1e-6 &&
+      !!nonUnitHit &&
+      !!unitHit &&
+      nonUnitHit.zone === unitHit.zone &&
+      Math.abs(nonUnitHit.distance - unitHit.distance) < 1e-4
+
+    // H2: PostFX shader early-outs & FP MSAA resolve deferral preserve sceneTarget.samples cleanly
+    const postUrl = '/src/postfx.ts'
+    const postMod: typeof import('../src/postfx') = await import(postUrl)
+    const canvas = document.createElement('canvas')
+    canvas.width = 64
+    canvas.height = 64
+    const tmpRenderer = new T.WebGLRenderer({ canvas, antialias: false })
+    const pfx = new postMod.PostFX(tmpRenderer)
+    pfx.resize(64, 64, 1, true)
+    const pfxAny = pfx as unknown as {
+      sceneTarget: import('three').WebGLRenderTarget
+      gtaoMat: import('three').ShaderMaterial
+      aoBlurMat: import('three').ShaderMaterial
+      compMat: import('three').ShaderMaterial
+    }
+    const samplesBefore = pfxAny.sceneTarget.samples
+    const pCam = new T.PerspectiveCamera(68, 1, 0.05, 280)
+    const pScene = new T.Scene()
+    const vScene = new T.Scene()
+    pfx.render(pScene, pCam, vScene, pCam, {
+      time: 1,
+      bulletTime: 0,
+      damage: 0,
+      lowHealth: 0,
+      suppression: 0,
+      shake: 0,
+      flash: 0,
+      lensBlood: 0.6,
+      lensBloodSeed: 1,
+      lensBloodSlide: 0.5,
+      lensDust: 0,
+      outdoor: 1,
+    })
+    const h2PostFxClean =
+      pfxAny.sceneTarget.samples === samplesBefore &&
+      pfxAny.gtaoMat.fragmentShader.includes('zC >= 68.0') &&
+      pfxAny.aoBlurMat.fragmentShader.includes('z0 >= 0.999') &&
+      pfxAny.compMat.fragmentShader.includes('eClear')
+    pfx.dispose()
+    tmpRenderer.dispose()
+
+    // Prop sleep-gating & external teleport wake safety
+    for (let i = 0; i < 180; i++) g.tick()
+    const sleepingProp = gAny.props.find((p) => !p.destroyed && p.sleepSynced)
+    let h6PropSleepAndWake = false
+    if (sleepingProp) {
+      const targetPos = new V(4.25, 1.85, 5.15)
+      sleepingProp.body.setTranslation(targetPos, true)
+      g.sync(1)
+      h6PropSleepAndWake =
+        !sleepingProp.sleepSynced &&
+        Math.hypot(sleepingProp.model.position.x - targetPos.x, sleepingProp.model.position.z - targetPos.z) < 0.05
+    }
+
+    // H7: Nav exposure split (moving hazard still updates while player stationary!) & upward A* stagger >= base
+    gAny.nav.updateThreatMap(0, 1.7, 10, 0, -1, [{ x: 2, y: 0.2, z: 2, radius: 3 }], 1)
+    const hazBefore = gAny.nav.hazardAt(2, 2)
+    gAny.nav.updateThreatMap(0, 1.7, 10, 0, -1, [{ x: -6, y: 0.2, z: -6, radius: 3 }], 1)
+    const hazOldAfter = gAny.nav.hazardAt(2, 2)
+    const hazNewAfter = gAny.nav.hazardAt(-6, -6)
+    g.bots[0].ai.pathTimer = 0
+    g.bots[1].ai.pathTimer = 0
+    gAny.steerAlongNav(g.bots[0], 0, new V(-3, 1, 4), new V(4, 1, -4), 3, undefined, new V())
+    gAny.steerAlongNav(g.bots[1], 1, new V(2, 1, -4), new V(-4, 1, 4), 3, undefined, new V())
+    const h7NavAndStagger =
+      hazBefore > 0.5 &&
+      hazOldAfter === 0 &&
+      hazNewAfter > 0.5 &&
+      g.bots[0].ai.pathTimer >= 0.34 - 1e-6 &&
+      g.bots[1].ai.pathTimer > g.bots[0].ai.pathTimer
+
+    // H8: Audio DSP finite/audible/non-clipping buffers + pickVar slot-0 first-hit preference in live mode
+    const sr = 24000
+    const checkArr = (a: Float32Array) => {
+      let peak = 0
+      for (let i = 0; i < a.length; i++) {
+        if (!Number.isFinite(a[i])) return false
+        const v = Math.abs(a[i])
+        if (v > peak) peak = v
+      }
+      return a.length > 0 && peak > 0.02 && peak <= 1.01
+    }
+    const heB = dsp.synthHeGrenadeBlast(sr, 0)
+    const novaB = dsp.synthNovaDetonation(sr, false, 0)
+    const novaMegaB = dsp.synthNovaDetonation(sr, true, 0)
+    const jetB = dsp.synthJetFlyover(sr)
+    const airB = dsp.synthAirstrikeBlast(sr, true, 0)
+    const h8AudioDsp =
+      checkArr(heB[0]) &&
+      checkArr(heB[1]) &&
+      checkArr(novaB[0]) &&
+      checkArr(novaB[1]) &&
+      checkArr(novaMegaB[0]) &&
+      checkArr(novaMegaB[1]) &&
+      checkArr(jetB[0]) &&
+      checkArr(jetB[1]) &&
+      checkArr(airB[0]) &&
+      checkArr(airB[1])
+
+    // H9: Incremental disjoint-cluster crater rebuild preserves untouched cluster mesh & collider + idle-scan draining
+    g.reset()
+    gAny.destruction.applyCarve(new V(-8, 0.2, 6), 2.5, 'nova')
+    const firstPatch = gAny.destruction.craterPatches[0]
+    gAny.destruction.applyCarve(new V(8, 0.2, -6), 2.5, 'nova')
+    const preservedFirstPatch = gAny.destruction.craterPatches.find(
+      (p) => p.mesh === firstPatch.mesh && p.collider === firstPatch.collider,
+    )
+    const h9IncrementalCraters = gAny.destruction.craterPatches.length === 2 && !!preservedFirstPatch
+
+    // Micro-spatter drying drains wetMicroIndices to 0 & uses updateRanges
+    g.gore.addMicroSpatter(new V(0, 0.02, 2), new V(0, 1, 0), new V(1, 0, 0), 0.1, false, 'sand')
+    const wetBefore = goreAny.wetMicroIndices.length
+    g.gore.update(0.1)
+    const usedRangeUpdate = goreAny.microSpatterWetAttr.updateRanges.length > 0
+    for (let i = 0; i < 60; i++) g.gore.update(0.1)
+    const wetAfter = goreAny.wetMicroIndices.length
+    // Effects active glow counters drain cleanly to 0 after cooling
+    const fxGlowAny = g.fx as unknown as {
+      activeGlowDecalCount: number
+      activePropGlowCount: number
+    }
+    g.fx.addBulletDecal(new V(0, 1, -2), new V(0, 0, 1), 0.2, true)
+    const glowActiveBefore = fxGlowAny.activeGlowDecalCount
+    for (let i = 0; i < 40; i++) g.fx.update(0.1)
+    const glowActiveAfter = fxGlowAny.activeGlowDecalCount
+    const h9GoreIdleDrain =
+      wetBefore > 0 && usedRangeUpdate && wetAfter === 0 && glowActiveBefore === 1 && glowActiveAfter === 0
+
+    g.reset()
+    return {
+      h1ForceSinglePass,
+      h2PostFxClean,
+      h3CraterGroundReused,
+      h3VaultConstantLights,
+      h3MainframeTexReused,
+      h4CompoundGlassCached,
+      h4SpatialGridReady,
+      h4FloorPoolFourProbes,
+      h5SoldierMatrices,
+      h6RayObbAndBones,
+      h6PropSleepAndWake,
+      h7NavAndStagger,
+      h8AudioDsp,
+      h9IncrementalCraters,
+      h9GoreIdleDrain,
+    }
+  })
+
+  expect(results).toEqual({
+    h1ForceSinglePass: true,
+    h2PostFxClean: true,
+    h3CraterGroundReused: true,
+    h3VaultConstantLights: true,
+    h3MainframeTexReused: true,
+    h4CompoundGlassCached: true,
+    h4SpatialGridReady: true,
+    h4FloorPoolFourProbes: true,
+    h5SoldierMatrices: true,
+    h6RayObbAndBones: true,
+    h6PropSleepAndWake: true,
+    h7NavAndStagger: true,
+    h8AudioDsp: true,
+    h9IncrementalCraters: true,
+    h9GoreIdleDrain: true,
+  })
+})

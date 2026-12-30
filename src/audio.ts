@@ -152,6 +152,8 @@ type SoundBank = {
   get: (key: string, synth: () => AudioSampleData) => AudioBuffer
   getSlot: (key: string, count: number, index: number, synth: (v: number) => AudioSampleData) => AudioBuffer
   getVars: (key: string, count: number, synth: (v: number) => AudioSampleData) => AudioBuffer[]
+  has: (key: string) => boolean
+  hasSlot: (key: string, index: number) => boolean
 }
 
 function buildBank(ctx: BaseAudioContext, sampleRate = ctx.sampleRate): SoundBank {
@@ -199,6 +201,12 @@ function buildBank(ctx: BaseAudioContext, sampleRate = ctx.sampleRate): SoundBan
         out[i] = buf
       }
       return out
+    },
+    has(key) {
+      return single.has(key)
+    },
+    hasSlot(key, index) {
+      return multi.get(key)?.[index] !== undefined || (index === 0 && single.has(key))
     },
   }
 }
@@ -289,11 +297,115 @@ export class AudioFX {
   private rx = 1
   private rz = 0
 
+  // Managed, cancellable anticipation-window DSP prewarm queue (1 buffer per tick)
+  private prewarmQueue: Array<{ id: string; fn: () => void }> = []
+  private prewarmQueued = new Set<string>()
+  private prewarmTimer = 0
+  private lastStrikeOrdnance?: 'airstrike' | 'novastrike'
+
   // Polyphony & anti-spam state
   private activeVoices = 0
   private lastVariant = new Map<string, number>()
   private prevVariant = new Map<string, number>()
   private lastPlayed = new Map<string, number>()
+
+  private clearPrewarmQueue() {
+    if (this.prewarmTimer) {
+      if (typeof window !== 'undefined') window.clearTimeout(this.prewarmTimer)
+      this.prewarmTimer = 0
+    }
+    if (this.prewarmQueue.length > 0) this.prewarmQueue.length = 0
+    if (this.prewarmQueued.size > 0) this.prewarmQueued.clear()
+  }
+
+  private schedulePrewarmTick(expectedBank: SoundBank, expectedCtx: BaseAudioContext) {
+    if (typeof window === 'undefined' || this.prewarmTimer || this.prewarmQueue.length === 0) return
+    this.prewarmTimer = window.setTimeout(() => {
+      this.prewarmTimer = 0
+      if (
+        this.offline ||
+        !Number.isFinite(this.volume) ||
+        this.volume <= 0 ||
+        this.wantSuspended ||
+        this.bank !== expectedBank ||
+        this.ctx !== expectedCtx ||
+        this.ctx.state !== 'running'
+      ) {
+        this.clearPrewarmQueue()
+        return
+      }
+      const task = this.prewarmQueue.shift()
+      if (!task) return
+      this.prewarmQueued.delete(task.id)
+      try {
+        task.fn()
+      } catch {}
+      if (this.prewarmQueue.length > 0) {
+        if (
+          !this.offline &&
+          Number.isFinite(this.volume) &&
+          this.volume > 0 &&
+          !this.wantSuspended &&
+          this.bank === expectedBank &&
+          this.ctx === expectedCtx &&
+          this.ctx.state === 'running'
+        ) {
+          this.schedulePrewarmTick(expectedBank, expectedCtx)
+        } else {
+          this.clearPrewarmQueue()
+        }
+      }
+    }, 45)
+  }
+
+  private enqueuePrewarm(id: string, fn: () => void) {
+    if (
+      this.offline ||
+      !Number.isFinite(this.volume) ||
+      this.volume <= 0 ||
+      this.wantSuspended ||
+      !this.ctx ||
+      !this.bank ||
+      this.ctx.state !== 'running' ||
+      typeof window === 'undefined'
+    ) {
+      return
+    }
+    if (this.prewarmQueued.has(id)) return
+    this.prewarmQueued.add(id)
+    this.prewarmQueue.push({ id, fn })
+    if (!this.prewarmTimer) {
+      this.schedulePrewarmTick(this.bank, this.ctx)
+    }
+  }
+
+  private enqueueSlot0(bankKey: string, count: number, synth: (v: number) => AudioSampleData) {
+    const bank = this.bank
+    if (!bank || bank.hasSlot(bankKey, 0)) return
+    this.enqueuePrewarm(`slot0:${bankKey}`, () => {
+      if (this.bank === bank && !bank.hasSlot(bankKey, 0)) {
+        bank.getSlot(bankKey, count, 0, synth)
+      }
+    })
+  }
+
+  private enqueueSingle(bankKey: string, synth: () => AudioSampleData) {
+    const bank = this.bank
+    if (!bank || bank.has(bankKey)) return
+    this.enqueuePrewarm(`single:${bankKey}`, () => {
+      if (this.bank === bank && !bank.has(bankKey)) {
+        bank.get(bankKey, synth)
+      }
+    })
+  }
+
+  private prewarmGrenadeBlast(kind: 'frag' | 'he' | 'nova') {
+    if (!this.ctx) return
+    const sr = synthSr(this.ctx)
+    if (kind === 'nova') this.enqueueSlot0('novaExp', 2, (v) => synthNovaDetonation(sr, false, v))
+    else if (kind === 'he') this.enqueueSlot0('heExp', 2, (v) => synthHeGrenadeBlast(sr, v))
+    else this.enqueueSlot0('exp', 2, (v) => synthExplosion(sr, v))
+  }
 
   private clearWindInitTimer() {
     if (this.windInitTimer) {
@@ -395,6 +507,7 @@ export class AudioFX {
    * Safe no-op on OfflineAudioContext or when already closed.
    */
   public scheduleSuspend() {
+    this.clearPrewarmQueue()
     if (this.offline) return
     const c = this.ctx
     if (!c || c.state === 'closed' || typeof (c as AudioContext).suspend !== 'function') return
@@ -505,8 +618,10 @@ export class AudioFX {
     if (needsInit) {
       this.detachStateListener()
       this.clearWindInitTimer()
+      this.clearPrewarmQueue()
       this.stopContinuousWind()
       this.stopSaberContinuous()
+      this.lastStrikeOrdnance = undefined
       this.windBuffer = undefined
       this.saberHumBank = {}
       this.noise = undefined
@@ -751,8 +866,14 @@ export class AudioFX {
     synth: (v: number) => AudioSampleData,
     historyKey = bankKey,
   ): AudioBuffer {
+    const bank = this.bank!
+    if (!this.offline && (this.lastVariant.get(historyKey) ?? -1) === -1 && bank.hasSlot(bankKey, 0)) {
+      this.prevVariant.set(historyKey, -1)
+      this.lastVariant.set(historyKey, 0)
+      return bank.getSlot(bankKey, count, 0, synth)
+    }
     const idx = this.pickVariantIndex(historyKey, count)
-    return this.bank!.getSlot(bankKey, count, idx, synth)
+    return bank.getSlot(bankKey, count, idx, synth)
   }
 
   private getNoiseBuffer(c: BaseAudioContext, pink: boolean): AudioBuffer {
@@ -1859,6 +1980,18 @@ export class AudioFX {
       reverb: 0.1,
       bus: 'world',
     })
+    if (weapon === 'vx07') this.enqueueSlot0('gun:vx07', 6, (v) => synthVX07(sr, v))
+    else if (weapon === 'k50') this.enqueueSlot0('gun:k50', 4, (v) => synthK50(sr, v))
+    else if (weapon === 'sg12') {
+      this.enqueueSlot0('gun:sg12', 4, (v) => synthSG12Shot(sr, v))
+      this.enqueueSlot0('sg12:pump', 3, (v) => synthSG12Pump(sr, v))
+    } else if (weapon === 'm90') this.enqueueSlot0('gun:m90', 4, (v) => synthM90(sr, v))
+    else if (weapon === 'p42') this.enqueueSlot0('gun:p42', 6, (v) => synthP42(sr, v))
+    else if (weapon === 'x4') this.enqueueSlot0('gun:x4', 5, (v) => synthX4(sr, v))
+    else if (weapon === 'airstrike' || weapon === 'novastrike') {
+      this.lastStrikeOrdnance = weapon
+      this.enqueueSingle('as:jet', () => synthJetFlyover(sr))
+    }
   }
 
   /** Subtle tactile weapon raise/lower ADS cloth & sling handling rustle */
@@ -2454,6 +2587,7 @@ export class AudioFX {
       this.toneLayer({ type: 'triangle', f0: 780, f1: 620, dur: 0.05, gain: 0.08, raw: true })
       this.toneLayer({ type: 'sine', f0: 1180, f1: 960, dur: 0.035, gain: 0.045, delay: 0.025, raw: true })
     }
+    this.prewarmGrenadeBlast(kind)
   }
 
   /** Spatialized tempered glass crack or cascading pane shatter */
@@ -2553,7 +2687,7 @@ export class AudioFX {
   }
 
   /** Metallic grenade safety-pin pull & spoon fly-off tick */
-  grenadePin(pos?: Vec) {
+  grenadePin(pos?: Vec, kind?: 'frag' | 'he' | 'nova') {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
@@ -2567,6 +2701,7 @@ export class AudioFX {
       reverb: sp.reverb * 0.3,
       bus: 'world',
     })
+    if (kind) this.prewarmGrenadeBlast(kind)
   }
 
   /** Weighted arm-throw air whoosh on grenade release */
@@ -3051,11 +3186,30 @@ export class AudioFX {
   // ==========================================================================
 
   /** LD-9 Valkyrie SOFLAM target-designation lock confirm */
-  airstrikeLock() {
+  airstrikeLock(nova?: boolean) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = synthSr(this.ctx)
     const buf = this.bank.get('as:lock', () => synthDesignatorLock(sr))
     this.playBuffer(buf, { gain: 0.42, bus: 'ui', bulletTimePitch: false })
+    // Stagger slot-0 airstrike assets across the 1.5s-3.2s flight window (1 buffer per tick)
+    this.enqueueSingle('as:jet', () => synthJetFlyover(sr))
+    this.enqueueSlot0('as:whistle', 3, (v) => synthBombWhistle(sr, v))
+    const isNova =
+      nova !== undefined
+        ? nova
+        : this.lastStrikeOrdnance
+          ? this.lastStrikeOrdnance === 'novastrike'
+          : undefined
+    if (isNova === true) {
+      this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
+    } else if (isNova === false) {
+      this.enqueueSlot0('as:carpet', 3, (v) => synthAirstrikeBlast(sr, false, v))
+      this.enqueueSlot0('as:mega', 2, (v) => synthAirstrikeBlast(sr, true, v))
+    } else {
+      this.enqueueSlot0('as:carpet', 3, (v) => synthAirstrikeBlast(sr, false, v))
+      this.enqueueSlot0('as:mega', 2, (v) => synthAirstrikeBlast(sr, true, v))
+      this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
+    }
   }
 
   /** Encrypted VHF CAS flight radio confirm ('inbound' / 'splash') */
@@ -3184,27 +3338,18 @@ export class AudioFX {
       bus: 'ui',
       bulletTimePitch: false,
     })
-    // Stagger prewarm of variant 0 DSP buffers during the 0.32s mode-switch animation so first shot/blast never hitches!
-    if (!this.offline && typeof window !== 'undefined' && mode !== 'standard') {
-      const bank = this.bank
-      window.setTimeout(() => {
-        if (!this.bank || this.bank !== bank) return
-        if (mode === 'bolter') bank.getSlot('gun:bolter', 3, 0, (v) => synthBolterShot(sr, v))
-        else if (mode === 'cryo') bank.getSlot('gun:cryo', 3, 0, (v) => synthCryoShot(sr, v))
-        else if (mode === 'singularity')
-          bank.getSlot('gun:singularity', 2, 0, (v) => synthSingularityShot(sr, v))
-      }, 35)
-      window.setTimeout(() => {
-        if (!this.bank || this.bank !== bank) return
-        if (mode === 'bolter') bank.getSlot('bolter:exp', 3, 0, (v) => synthBolterExplode(sr, v))
-        else if (mode === 'cryo') {
-          bank.getSlot('cryo:freeze', 2, 0, (v) => synthCryoFreeze(sr, v))
-          bank.getSlot('cryo:shatter', 2, 0, (v) => synthCryoShatter(sr, true, v))
-        } else if (mode === 'singularity') {
-          bank.get('sing:pulse', () => synthSingularityPulse(sr))
-          bank.getSlot('sing:collapse', 2, 0, (v) => synthSingularityCollapse(sr, v))
-        }
-      }, 125)
+    // Stagger prewarm of variant 0 DSP buffers during the 0.32s mode-switch animation (1 buffer per tick)
+    if (mode === 'bolter') {
+      this.enqueueSlot0('gun:bolter', 3, (v) => synthBolterShot(sr, v))
+      this.enqueueSlot0('bolter:exp', 3, (v) => synthBolterExplode(sr, v))
+    } else if (mode === 'cryo') {
+      this.enqueueSlot0('gun:cryo', 3, (v) => synthCryoShot(sr, v))
+      this.enqueueSlot0('cryo:freeze', 2, (v) => synthCryoFreeze(sr, v))
+      this.enqueueSlot0('cryo:shatter', 2, (v) => synthCryoShatter(sr, true, v))
+    } else if (mode === 'singularity') {
+      this.enqueueSlot0('gun:singularity', 2, (v) => synthSingularityShot(sr, v))
+      this.enqueueSingle('sing:pulse', () => synthSingularityPulse(sr))
+      this.enqueueSlot0('sing:collapse', 2, (v) => synthSingularityCollapse(sr, v))
     }
   }
 

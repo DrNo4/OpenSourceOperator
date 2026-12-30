@@ -451,6 +451,8 @@ export function applyCryoFreezeRig(rig: SoldierRig) {
     rig.cryoCrust = getCryoCrustTemplate().clone(true)
     rig.cryoCrust.traverse((o) => {
       if (o instanceof T.Mesh) o.userData.isCryoCrust = true
+      o.updateMatrix()
+      o.matrixAutoUpdate = false
     })
     rig.body.add(rig.cryoCrust)
   }
@@ -459,6 +461,8 @@ export function applyCryoFreezeRig(rig: SoldierRig) {
     rig.cryoPlinth = getCryoPlinthTemplate().clone(true)
     rig.cryoPlinth.traverse((o) => {
       if (o instanceof T.Mesh) o.userData.isCryoCrust = true
+      o.updateMatrix()
+      o.matrixAutoUpdate = false
     })
     rig.root.add(rig.cryoPlinth)
   }
@@ -1027,7 +1031,6 @@ type SoldierTemplate = {
   headgear: T.Group
   headgearDamaged: T.Group
   openChest: T.Group
-  shoulderGear?: T.Group
   stumps: {
     head: T.Group
     armR: T.Group
@@ -1053,7 +1056,6 @@ type RoleParts = {
   headgear: T.Group
   headgearDamaged: T.Group
   openChest: T.Group
-  shoulderGear?: T.Group
   weapon: T.Group
 }
 
@@ -1295,30 +1297,6 @@ function getRoleParts(role: SoldierRole): RoleParts {
   const headgear = buildHeadgear(role, pal)
   const headgearDamaged = buildHeadgearDamaged(role, pal)
 
-  // Super Soldier exo shoulder-mounted rocket pods (Heavy dual micro-rocket pod / Grenadier AT rocket tube)
-  let shoulderGear: T.Group | undefined
-  if (role === 'heavy') {
-    shoulderGear = new T.Group()
-    // Articulated exo-mount strut on left shoulder + dual-tube rocket pod!
-    box(shoulderGear, gunMetal, 0.24, 0.47, -0.04, 0.056, 0.16, 0.08, 0.01)
-    box(shoulderGear, gunDark, 0.27, 0.56, 0.02, 0.15, 0.12, 0.38, 0.014)
-    for (const sx of [-0.034, 0.034]) {
-      tube(shoulderGear, gunEdge, 0.22, 0.028, 0.06, 0.27 + sx, 0.56)
-      tube(shoulderGear, polymer(0xaa281c, 0.42, 0.18), 0.23, 0.019, 0.035, 0.27 + sx, 0.56)
-    }
-    box(shoulderGear, polymer(0xf08c24, 0.4, 0.2), 0.348, 0.57, 0.1, 0.014, 0.036, 0.08, 0.003)
-    bakeShared(shoulderGear)
-  } else if (role === 'grenadier') {
-    shoulderGear = new T.Group()
-    // Compact shoulder-mounted HE rocket launcher tube over left shoulder
-    box(shoulderGear, gunMetal, 0.21, 0.46, -0.05, 0.048, 0.13, 0.072, 0.008)
-    tube(shoulderGear, polymer(0x4b563c, 0.56, 0.18), 0.02, 0.048, 0.48, 0.24, 0.55)
-    tube(shoulderGear, gunEdge, 0.25, 0.054, 0.055, 0.24, 0.55)
-    tube(shoulderGear, gunEdge, -0.21, 0.054, 0.05, 0.24, 0.55)
-    box(shoulderGear, polymer(0xe85a20, 0.42, 0.18), 0.29, 0.56, 0.11, 0.012, 0.026, 0.072, 0.003)
-    bakeShared(shoulderGear)
-  }
-
   // Hyper-Detailed Recessed Internal Thoracic Cavity (strictly recessed z <= 0.142*hs: ZERO outward protrusion!)
   const openChest = new T.Group()
   // Full-depth organic glistening visceral sleeve lining the carved cavity tunnel
@@ -1414,7 +1392,6 @@ function getRoleParts(role: SoldierRole): RoleParts {
     headgear,
     headgearDamaged,
     openChest,
-    shoulderGear,
     weapon,
   }
   rolePartCache.set(role, cached)
@@ -1444,8 +1421,8 @@ function getClothParts(role: SoldierRole, variant: number): ClothParts {
   box(pelvis, pantsMat, 0, 0, 0, 0.43 * heavyScale, 0.185, 0.282 * heavyScale, 0.068)
   box(pelvis, strapCol, 0, 0.074, 0, 0.448 * heavyScale, 0.052, 0.298 * heavyScale, 0.012)
   // Machined AustriAlpin Cobra quick-release duty belt buckle
-  box(pelvis, buckleMat, 0, 0.074, 0.154 * heavyScale, 0.072, 0.056, 0.022, 0.005)
-  box(pelvis, brass, 0, 0.074, 0.165 * heavyScale, 0.028, 0.028, 0.008, 0.002)
+  box(pelvis, buckleMat, 0, 0.074, 0.154 * heavyScale, 0.072, 0.056, 0.022, 0.005).castShadow = false
+  box(pelvis, brass, 0, 0.074, 0.165 * heavyScale, 0.028, 0.028, 0.008, 0.002).castShadow = false
   for (const s of [-1, 1]) {
     box(pelvis, vestMat, s * 0.224 * heavyScale, 0.055, 0.018, 0.056, 0.108, 0.112, 0.016)
     box(pelvis, strapCol, s * 0.246 * heavyScale, 0.065, 0.018, 0.016, 0.024, 0.095, 0.004)
@@ -1674,9 +1651,9 @@ function getClothParts(role: SoldierRole, variant: number): ClothParts {
       const cap = box(arm, trimMat, s * 0.028, 0.006, 0, 0.118, 0.056, 0.152, 0.02)
       cap.rotation.z = s * 0.22
     } else if (role === 'medic' && s === 1) {
-      cylinder(arm, whiteCloth, -0.012, -0.095, 0, 0.075, 0.088, 12)
-      box(arm, medRed, 0.064, -0.095, 0, 0.01, 0.054, 0.02)
-      box(arm, medRed, 0.064, -0.095, 0, 0.01, 0.02, 0.054)
+      cylinder(arm, whiteCloth, -0.012, -0.095, 0, 0.075, 0.088, 12).castShadow = false
+      box(arm, medRed, 0.064, -0.095, 0, 0.01, 0.054, 0.02).castShadow = false
+      box(arm, medRed, 0.064, -0.095, 0, 0.01, 0.02, 0.054).castShadow = false
     } else {
       box(arm, trimMat, s * 0.056 * heavyScale, -0.08, 0, 0.018, 0.058, 0.078, 0.006) // Sleeve Velcro flag patch
     }
@@ -1772,7 +1749,7 @@ function getForearmParts(role: SoldierRole, variant: number): [T.Group, T.Group]
     }
     // Sculpted Mechanix tactical glove with molded carbon-fiber knuckle guard & thumb!
     box(forearm, gloveCol, -s * 0.118, -0.124, 0.282, 0.098, 0.092, 0.114, 0.032)
-    box(forearm, knuckleCol, -s * 0.118, -0.084, 0.292, 0.092, 0.022, 0.044, 0.008)
+    box(forearm, knuckleCol, -s * 0.118, -0.084, 0.292, 0.092, 0.022, 0.044, 0.008).castShadow = false
     bakeShared(forearm)
     forearms.push(forearm)
   }
@@ -1875,6 +1852,25 @@ function getTorsoBase(role: SoldierRole, variant: number): T.Group {
     box(torsoBase, gunDark, -0.155, 0.38, 0.168, 0.048, 0.098, 0.038, 0.009)
     cylinder(torsoBase, gunDark, -0.168, 0.54, 0.165, 0.005, 0.24, 6)
   }
+
+  // Super Soldier exo shoulder-mounted rocket pods (Heavy dual micro-rocket pod / Grenadier AT rocket tube)
+  if (role === 'heavy') {
+    // Articulated exo-mount strut on left shoulder + dual-tube rocket pod!
+    box(torsoBase, gunMetal, 0.24, 0.47, -0.04, 0.056, 0.16, 0.08, 0.01)
+    box(torsoBase, gunDark, 0.27, 0.56, 0.02, 0.15, 0.12, 0.38, 0.014)
+    for (const sx of [-0.034, 0.034]) {
+      tube(torsoBase, gunEdge, 0.22, 0.028, 0.06, 0.27 + sx, 0.56)
+      tube(torsoBase, polymer(0xaa281c, 0.42, 0.18), 0.23, 0.019, 0.035, 0.27 + sx, 0.56)
+    }
+    box(torsoBase, polymer(0xf08c24, 0.4, 0.2), 0.348, 0.57, 0.1, 0.014, 0.036, 0.08, 0.003)
+  } else if (role === 'grenadier') {
+    // Compact shoulder-mounted HE rocket launcher tube over left shoulder
+    box(torsoBase, gunMetal, 0.21, 0.46, -0.05, 0.048, 0.13, 0.072, 0.008)
+    tube(torsoBase, polymer(0x4b563c, 0.56, 0.18), 0.02, 0.048, 0.48, 0.24, 0.55)
+    tube(torsoBase, gunEdge, 0.25, 0.054, 0.055, 0.24, 0.55)
+    tube(torsoBase, gunEdge, -0.21, 0.054, 0.05, 0.24, 0.55)
+    box(torsoBase, polymer(0xe85a20, 0.42, 0.18), 0.29, 0.56, 0.11, 0.012, 0.026, 0.072, 0.003)
+  }
   bakeShared(torsoBase)
 
   torsoBaseCache.set(key, torsoBase)
@@ -1967,8 +1963,10 @@ function getHeadMesh(role: SoldierRole, variant: number): T.Group {
   // Detailed recessed eyes (sclera + dark iris + arched eyebrows!)
   for (const s of [-1, 1]) {
     box(headMesh, hair, s * 0.044, 0.19, 0.129, 0.046, 0.012, 0.014, 0.004).rotation.z = -s * 0.08
-    sphere(headMesh, eyeWhite, s * 0.042, 0.166, 0.124, 0.016, 8, 6).scale.set(1.15, 0.72, 0.65)
-    sphere(headMesh, eyePupil, s * 0.042, 0.166, 0.133, 0.0085, 8, 6)
+    const ew = sphere(headMesh, eyeWhite, s * 0.042, 0.166, 0.124, 0.016, 8, 6)
+    ew.scale.set(1.15, 0.72, 0.65)
+    ew.castShadow = false
+    sphere(headMesh, eyePupil, s * 0.042, 0.166, 0.133, 0.0085, 8, 6).castShadow = false
   }
   // Curved tactical ballistic sunglasses / goggles / ComTac active-hearing headsets
   if (role === 'recon' || role === 'marksman' || (role === 'rifleman' && variant % 2 === 1)) {
@@ -2022,7 +2020,6 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
     headgear: rp.headgear,
     headgearDamaged: rp.headgearDamaged,
     openChest: rp.openChest,
-    shoulderGear: rp.shoulderGear,
     stumps: cp.stumps,
     weapon: rp.weapon,
     legs: cp.legs,
@@ -2087,8 +2084,7 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
   body.add(openChest)
 
   let rocketMuzzle: T.Object3D | undefined
-  if (tpl.shoulderGear) {
-    body.add(tpl.shoulderGear.clone(true))
+  if (role === 'heavy' || role === 'grenadier') {
     rocketMuzzle = group(body, role === 'heavy' ? 0.27 : 0.24, role === 'heavy' ? 0.56 : 0.55, 0.29)
   }
 
@@ -2132,6 +2128,7 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
     transparent: true,
     opacity: 0.55,
     side: T.DoubleSide,
+    forceSinglePass: true,
     depthTest: false,
     toneMapped: false,
   })
@@ -2198,6 +2195,31 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
 
   const swappableMeshes = collectSwappableMeshes(root)
 
+  // Freeze static child matrices (keep only the 13 animated joints + 2 animated vital overlays dynamic)
+  root.traverse((o) => {
+    if (
+      o === root ||
+      o === pelvis ||
+      o === body ||
+      o === head ||
+      o === arm0 ||
+      o === arm1 ||
+      o === forearm0 ||
+      o === forearm1 ||
+      o === leg0 ||
+      o === leg1 ||
+      o === shin0 ||
+      o === shin1 ||
+      o === weaponMount ||
+      o === vitalHeart ||
+      o === vitalGraceRing
+    ) {
+      return
+    }
+    o.updateMatrix()
+    o.matrixAutoUpdate = false
+  })
+
   return {
     role,
     variant,
@@ -2237,7 +2259,25 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
   }
 }
 
+export function setSoldierMatrixAutoUpdate(rig: SoldierRig, auto: boolean): void {
+  if (!auto) rig.root.updateMatrixWorld(true)
+  rig.root.matrixAutoUpdate = auto
+  rig.pelvis.matrixAutoUpdate = auto
+  rig.body.matrixAutoUpdate = auto
+  rig.head.matrixAutoUpdate = auto
+  rig.weaponMount.matrixAutoUpdate = auto
+  rig.arms[0].matrixAutoUpdate = auto
+  rig.arms[1].matrixAutoUpdate = auto
+  rig.forearms[0].matrixAutoUpdate = auto
+  rig.forearms[1].matrixAutoUpdate = auto
+  rig.legs[0].matrixAutoUpdate = auto
+  rig.legs[1].matrixAutoUpdate = auto
+  rig.shins[0].matrixAutoUpdate = auto
+  rig.shins[1].matrixAutoUpdate = auto
+}
+
 export function resetSoldierPose(rig: SoldierRig) {
+  if (!rig.root.matrixAutoUpdate) setSoldierMatrixAutoUpdate(rig, true)
   rig.root.rotation.set(0, 0, 0)
   rig.pelvis.position.set(0, 0.965, 0)
   rig.pelvis.rotation.set(0, 0, 0)

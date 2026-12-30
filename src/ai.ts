@@ -576,6 +576,22 @@ export type CoverSearchOptions = {
 const _testHide = new V()
 const _testPeek = new V()
 
+function computeCornerLean(
+  hx: number,
+  hz: number,
+  px: number,
+  pz: number,
+  playerX: number,
+  playerZ: number,
+): number {
+  const toPlX = playerX - px
+  const toPlZ = playerZ - pz
+  const plLen = Math.hypot(toPlX, toPlZ) || 1
+  const rightX = -toPlZ / plLen
+  const rightZ = toPlX / plLen
+  return (px - hx) * rightX + (pz - hz) * rightZ >= 0 ? 1 : -1
+}
+
 function angleDiffAbs(a: number, b: number): number {
   let d = (a - b + Math.PI) % (Math.PI * 2)
   if (d < 0) d += Math.PI * 2
@@ -848,15 +864,6 @@ export function findBestCover(
       // Skip all raycasts when neither side can improve on the current best score
       if ((!ok1 || !(s1 < bestScore)) && (!ok2 || !(s2 < bestScore))) continue
 
-      const computeLean = (hx: number, hz: number, px: number, pz: number) => {
-        const toPlX = playerPos.x - px
-        const toPlZ = playerPos.z - pz
-        const plLen = Math.hypot(toPlX, toPlZ) || 1
-        const rightX = -toPlZ / plLen
-        const rightZ = toPlX / plLen
-        return (px - hx) * rightX + (pz - hz) * rightZ >= 0 ? 1 : -1
-      }
-
       // Check prefSide first whenever ok1 to preserve original `break` semantics even when
       // preferFlank yields s1 >= bestScore && s2 < bestScore.
       if (ok1) {
@@ -874,7 +881,7 @@ export function findBestCover(
               bestPy = baseY + 0.99
               bestPz = pz1
               bestLow = false
-              bestLean = computeLean(hx1, hz1, px1, pz1)
+              bestLean = computeCornerLean(hx1, hz1, px1, pz1, playerPos.x, playerPos.z)
               hasBestAlt = false
               if (wantAlt && ok2 && Math.hypot(px2 - px1, pz2 - pz1) > 1.2) {
                 _testHide.set(hx2, baseY + 1.38, hz2)
@@ -888,7 +895,7 @@ export function findBestCover(
                     bestAltPx = px2
                     bestAltPy = baseY + 0.99
                     bestAltPz = pz2
-                    bestAltLean = computeLean(hx2, hz2, px2, pz2)
+                    bestAltLean = computeCornerLean(hx2, hz2, px2, pz2, playerPos.x, playerPos.z)
                   }
                 }
               }
@@ -912,24 +919,8 @@ export function findBestCover(
             bestPy = baseY + 0.99
             bestPz = pz2
             bestLow = false
-            bestLean = computeLean(hx2, hz2, px2, pz2)
+            bestLean = computeCornerLean(hx2, hz2, px2, pz2, playerPos.x, playerPos.z)
             hasBestAlt = false
-            if (wantAlt && ok1 && Math.hypot(px2 - px1, pz2 - pz1) > 1.2) {
-              _testHide.set(hx1, baseY + 1.38, hz1)
-              if (!hasLos(_testHide, playerPos)) {
-                _testPeek.set(px1, baseY + 1.45, pz1)
-                if (hasLos(_testPeek, playerPos)) {
-                  hasBestAlt = true
-                  bestAltHx = hx1
-                  bestAltHy = baseY + 0.99
-                  bestAltHz = hz1
-                  bestAltPx = px1
-                  bestAltPy = baseY + 0.99
-                  bestAltPz = pz1
-                  bestAltLean = computeLean(hx1, hz1, px1, pz1)
-                }
-              }
-            }
           }
         }
       }

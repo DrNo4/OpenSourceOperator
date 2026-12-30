@@ -2,7 +2,7 @@ import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
 import { V, type Vec } from './art'
 import type { AnatomyState, HitSubPart, HitZone, LimbZone } from './anatomy'
-import type { SoldierRig, SoldierRole } from './soldier'
+import { setSoldierMatrixAutoUpdate, type SoldierRig, type SoldierRole } from './soldier'
 
 // Collision group layout (upper 16 bits = membership, lower 16 bits = filter):
 // - Environment & dynamic props keep Rapier default (0xFFFF_FFFF): collide with everything (including ragdolls!).
@@ -82,6 +82,8 @@ const IMPACT_CHECK_ORDER: readonly [BoneId, 'heavy' | 'head' | 'limb', number][]
 type SwingTwistLimit = {
   parent: BoneId
   child: BoneId
+  parentBone: BoneState
+  childBone: BoneState
   // Longitudinal bone axis in parent & child local space: +1 for +Y (spine/neck), -1 for -Y (arms/legs)
   twistAxisY: 1 | -1
   minX: number
@@ -227,6 +229,8 @@ function configureColliderSurface(
 
 export class Ragdoll {
   readonly bones = new Map<BoneId, BoneState>()
+  private boneList: BoneState[] = []
+  private anchorBone: BoneState | undefined
   readonly role: SoldierRole
   readonly massScale: number
   private readonly oobLimit: number
@@ -342,7 +346,7 @@ export class Ragdoll {
           ),
         )
       }
-      this.bones.set(id, {
+      const boneState: BoneState = {
         id,
         body,
         colliders,
@@ -361,7 +365,12 @@ export class Ragdoll {
         baseLinearDamp: linearDamp,
         baseAngularDamp: angularDamp,
         maxAngVel,
-      })
+      }
+      this.bones.set(id, boneState)
+      this.boneList.push(boneState)
+      if (id === 'chest' || (id === 'pelvis' && !this.anchorBone)) {
+        this.anchorBone = boneState
+      }
       return body
     }
 
@@ -371,7 +380,7 @@ export class Ragdoll {
       cId: BoneId,
       a1: { x: number; y: number; z: number },
       a2: { x: number; y: number; z: number },
-      limit: Omit<SwingTwistLimit, 'parent' | 'child'>,
+      limit: Omit<SwingTwistLimit, 'parent' | 'child' | 'parentBone' | 'childBone'>,
     ) => {
       const p = this.bones.get(pId)
       const c = this.bones.get(cId)
@@ -379,7 +388,7 @@ export class Ragdoll {
       const j = world.createImpulseJoint(R.JointData.spherical(a1, a2), p.body, c.body, true)
       j.setContactsEnabled(false)
       this.joints.set(key, j)
-      this.limits.push({ parent: pId, child: cId, ...limit })
+      this.limits.push({ parent: pId, child: cId, parentBone: p, childBone: c, ...limit })
     }
 
     const addRevolute = (
@@ -1046,7 +1055,8 @@ export class Ragdoll {
       h.motorArg1 = NaN
       h.motorArg2 = NaN
     }
-    for (const bone of this.bones.values()) {
+    for (let i = 0; i < this.boneList.length; i++) {
+      const bone = this.boneList[i]
       bone.sleeping = false
       bone.snapped = false
       bone.body.setLinearDamping(bone.baseLinearDamp)
@@ -1154,7 +1164,7 @@ export class Ragdoll {
     ) {
       return
     }
-    const chest = this.bones.get('chest') ?? this.bones.get('pelvis')
+    const chest = this.anchorBone
     if (!chest) return
     const cPos = chest.body.translation()
     const cdx = cPos.x - origin.x
@@ -1166,7 +1176,8 @@ export class Ragdoll {
     this.wakeForImpact()
     const normMass = Math.pow(this.massScale, 0.72)
 
-    for (const bone of this.bones.values()) {
+    for (let i = 0; i < this.boneList.length; i++) {
+      const bone = this.boneList[i]
       const bt = bone.body.translation()
       const dx = bt.x - origin.x
       const dy = bt.y - origin.y
@@ -1220,7 +1231,7 @@ export class Ragdoll {
     ) {
       return
     }
-    const chest = this.bones.get('chest') ?? this.bones.get('pelvis')
+    const chest = this.anchorBone
     if (!chest) return
     const cPos = chest.body.translation()
     const cdx = cPos.x - ox
@@ -1240,7 +1251,8 @@ export class Ragdoll {
     const dtStep = Math.min(0.05, dt)
     const invRadius = 1 / radius
 
-    for (const bone of this.bones.values()) {
+    for (let i = 0; i < this.boneList.length; i++) {
+      const bone = this.boneList[i]
       const bt = bone.body.translation()
       const dx = ox - bt.x
       const dy = oy - bt.y
@@ -1290,6 +1302,11 @@ export class Ragdoll {
       if (!b) return
       if (b.body.isValid()) this.world.removeRigidBody(b.body)
       this.bones.delete(id)
+      const idx = this.boneList.indexOf(b)
+      if (idx >= 0) this.boneList.splice(idx, 1)
+      if (b === this.anchorBone) {
+        this.anchorBone = this.bones.get('chest') ?? this.bones.get('pelvis')
+      }
     }
     const removeJoint = (key: string) => {
       const j = this.joints.get(key)
@@ -1337,10 +1354,28 @@ export class Ragdoll {
     ) {
       return false
     }
-    for (const bone of this.bones.values()) {
-      if (!bone.body.isSleeping()) return false
+    for (let i = 0; i < this.boneList.length; i++) {
+      if (!this.boneList[i].body.isSleeping()) return false
     }
     return true
+  }
+
+  /**
+   * Fast O(1) island sleep check using the cached anchor bone (`chest ?? pelvis`),
+   * exploiting Rapier's atomic island sleep for connected impulse-joint hierarchies.
+   */
+  public isIslandAsleep(): boolean {
+    if (
+      this.destroyed ||
+      !this.settled ||
+      this.sleepBlend < 1 ||
+      this.groundAbsorb < 1 ||
+      this.muscleTone > 0 ||
+      this.spasmTimer > 0
+    ) {
+      return false
+    }
+    return this.anchorBone ? this.anchorBone.body.isSleeping() : true
   }
 
   /**
@@ -1353,8 +1388,10 @@ export class Ragdoll {
       if (useCache || this.isAsleep()) return
       this.sleepSynced = false
     }
+    const bones = this.boneList
     if (useCache && this.postStepCached) {
-      for (const bone of this.bones.values()) {
+      for (let i = 0; i < bones.length; i++) {
+        const bone = bones[i]
         if (!bone.snapped) this.snapBone(bone)
         const t = bone.curPos
         const r = bone.curQuat
@@ -1365,7 +1402,8 @@ export class Ragdoll {
       }
       return
     }
-    for (const bone of this.bones.values()) {
+    for (let i = 0; i < bones.length; i++) {
+      const bone = bones[i]
       const t = bone.body.translation()
       const r = bone.body.rotation()
       const v = bone.body.linvel()
@@ -1376,7 +1414,9 @@ export class Ragdoll {
   }
 
   private snapshotPostStep() {
-    for (const bone of this.bones.values()) {
+    const bones = this.boneList
+    for (let i = 0; i < bones.length; i++) {
+      const bone = bones[i]
       const sleeping = bone.body.isSleeping()
       if (sleeping && bone.sleeping && bone.snapped) continue
       bone.sleeping = sleeping
@@ -1392,7 +1432,9 @@ export class Ragdoll {
   private stabilizePostStep(useSnapshot = false) {
     const groundScale = 1 - this.groundAbsorb * 0.35
     const maxLinSq = MAX_RAGDOLL_LIN_VEL * MAX_RAGDOLL_LIN_VEL
-    for (const bone of this.bones.values()) {
+    const bones = this.boneList
+    for (let i = 0; i < bones.length; i++) {
+      const bone = bones[i]
       const sleeping = useSnapshot ? bone.sleeping : bone.body.isSleeping()
       if (sleeping) continue
       const av = useSnapshot ? bone.curAngvel : bone.body.angvel()
@@ -1599,8 +1641,10 @@ export class Ragdoll {
     let maxAngSq = 0
     const checkSleepVel = this.settled && this.age > 0.55
 
+    const bones = this.boneList
     const reuseSnapshot = useCache && this.postStepCached
-    for (const bone of this.bones.values()) {
+    for (let i = 0; i < bones.length; i++) {
+      const bone = bones[i]
       bone.angDirty = false
       if (reuseSnapshot) {
         if (bone.sleeping) continue
@@ -1646,10 +1690,11 @@ export class Ragdoll {
     // Gimbal-lock-free Swing-Twist Elliptical Cone & Twist Limits + Ligament Cushion + Dying Muscle Tone!
     const tone = this.muscleTone
     const settleExtraDamp = this.sleepBlend * 6.0
-    for (const lim of this.limits) {
-      const p = this.bones.get(lim.parent)
-      const c = this.bones.get(lim.child)
-      if (!p || !c) continue
+    const limits = this.limits
+    for (let i = 0; i < limits.length; i++) {
+      const lim = limits[i]
+      const p = lim.parentBone
+      const c = lim.childBone
       if (p.sleeping && c.sleeping) continue
       if (!p.snapped) this.snapBone(p)
       if (!c.snapped) this.snapBone(c)
@@ -1802,7 +1847,8 @@ export class Ragdoll {
         p.angDirty = true
       }
     }
-    for (const bone of this.bones.values()) {
+    for (let i = 0; i < bones.length; i++) {
+      const bone = bones[i]
       if (bone.sleeping) continue
       const av = bone.curAngvel
       const aSq = av.x * av.x + av.y * av.y + av.z * av.z
@@ -1862,7 +1908,8 @@ export class Ragdoll {
           if (this.lastLinExtra !== 0 || this.lastAngExtra !== 0) {
             this.lastLinExtra = 0
             this.lastAngExtra = 0
-            for (const b of this.bones.values()) {
+            for (let i = 0; i < bones.length; i++) {
+              const b = bones[i]
               b.body.setLinearDamping(b.baseLinearDamp)
               b.body.setAngularDamping(b.baseAngularDamp)
             }
@@ -1898,7 +1945,8 @@ export class Ragdoll {
         ) {
           this.lastLinExtra = linExtra
           this.lastAngExtra = angExtra
-          for (const bone of this.bones.values()) {
+          for (let i = 0; i < bones.length; i++) {
+            const bone = bones[i]
             bone.body.setLinearDamping(bone.baseLinearDamp + linExtra)
             bone.body.setAngularDamping(bone.baseAngularDamp + angExtra)
           }
@@ -1913,7 +1961,8 @@ export class Ragdoll {
     let hasBadPos = false
     let hasBadRotOrVel = false
     let hasOob = false
-    for (const bone of this.bones.values()) {
+    for (let i = 0; i < bones.length; i++) {
+      const bone = bones[i]
       if (bone.sleeping) continue
       const t = bone.curPos
       const r = bone.curQuat
@@ -1944,7 +1993,8 @@ export class Ragdoll {
       let maxY = -Infinity
       let minZ = Infinity
       let maxZ = -Infinity
-      for (const bone of this.bones.values()) {
+      for (let i = 0; i < bones.length; i++) {
+        const bone = bones[i]
         if (!bone.snapped) this.snapBone(bone)
         const t = bone.curPos
         if (!Number.isFinite(t.x + t.y + t.z)) {
@@ -1967,7 +2017,8 @@ export class Ragdoll {
         const dx = hasOob ? (maxX > clampLim ? clampLim - maxX : minX < -clampLim ? -clampLim - minX : 0) : 0
         const dy = hasOob && minY < 0.25 ? 0.25 - minY : 0
         const dz = hasOob ? (maxZ > clampLim ? clampLim - maxZ : minZ < -clampLim ? -clampLim - minZ : 0) : 0
-        for (const bone of this.bones.values()) {
+        for (let i = 0; i < bones.length; i++) {
+          const bone = bones[i]
           const t = bone.curPos
           const r = bone.curQuat
           const rLenSq = r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w
@@ -1994,14 +2045,14 @@ export class Ragdoll {
         let ax = 0
         let ay = 0.8
         let az = 0
-        const anchorBone = chest ?? pelvis
+        const anchorBone = this.anchorBone
         if (anchorBone && Number.isFinite(anchorBone.curPos.x + anchorBone.curPos.y + anchorBone.curPos.z)) {
           ax = T.MathUtils.clamp(anchorBone.curPos.x, -anchorLim, anchorLim)
           ay = T.MathUtils.clamp(anchorBone.curPos.y, 0.4, 8)
           az = T.MathUtils.clamp(anchorBone.curPos.z, -anchorLim, anchorLim)
         } else {
-          for (const bone of this.bones.values()) {
-            const t = bone.curPos
+          for (let i = 0; i < bones.length; i++) {
+            const t = bones[i].curPos
             if (Number.isFinite(t.x + t.y + t.z)) {
               ax = T.MathUtils.clamp(t.x, -anchorLim, anchorLim)
               ay = T.MathUtils.clamp(t.y, 0.4, 8)
@@ -2010,7 +2061,8 @@ export class Ragdoll {
             }
           }
         }
-        for (const bone of this.bones.values()) {
+        for (let i = 0; i < bones.length; i++) {
+          const bone = bones[i]
           bone.curPos.x = ax
           bone.curPos.y = ay
           bone.curPos.z = az
@@ -2037,7 +2089,8 @@ export class Ragdoll {
       this.muscleTone === 0 &&
       this.spasmTimer === 0
     ) {
-      for (const bone of this.bones.values()) {
+      for (let i = 0; i < bones.length; i++) {
+        const bone = bones[i]
         bone.curLinvel.x = bone.curLinvel.y = bone.curLinvel.z = 0
         bone.curAngvel.x = bone.curAngvel.y = bone.curAngvel.z = 0
         bone.preStepVel.set(0, 0, 0)
@@ -2079,7 +2132,7 @@ export class Ragdoll {
    * Read the live world center of the ragdoll torso (used for corpsePos, blood pools, and broadphase).
    */
   getCenter(out: Vec, useCache = false): Vec {
-    const chest = this.bones.get('chest') ?? this.bones.get('pelvis')
+    const chest = this.anchorBone
     if (!chest) return out
     if (useCache && this.postStepCached && chest.snapped) {
       const t = chest.curPos
@@ -2132,6 +2185,7 @@ export class Ragdoll {
    */
   syncToRig(rig: SoldierRig, alpha = 1, updateMatrices = false, useCache = false) {
     if (this.destroyed) return
+    if (!rig.root.matrixAutoUpdate) setSoldierMatrixAutoUpdate(rig, true)
     // Keep root at world origin identity so direct children (pelvis, body, legs) take world transforms directly!
     rig.root.position.set(0, 0, 0)
     rig.root.quaternion.identity()
@@ -2223,10 +2277,13 @@ export class Ragdoll {
       if (j.isValid()) this.world.removeImpulseJoint(j, false)
     }
     this.joints.clear()
-    for (const bone of this.bones.values()) {
+    for (let i = 0; i < this.boneList.length; i++) {
+      const bone = this.boneList[i]
       if (bone.body.isValid()) this.world.removeRigidBody(bone.body)
     }
     this.bones.clear()
+    this.boneList.length = 0
+    this.anchorBone = undefined
     this.limits.length = 0
     this.hinges.length = 0
   }

@@ -299,6 +299,7 @@ function createSmokeMaterial() {
     transparent: true,
     depthWrite: false,
     side: T.DoubleSide,
+    forceSinglePass: true,
   })
 }
 
@@ -392,7 +393,9 @@ export class Effects {
   private decalClipAttr: T.InstancedBufferAttribute
   private decalUvXformAttr: T.InstancedBufferAttribute
   private decalStates: WorldDecalState[] = []
+  private activeGlowDecalCount = 0
   private propDecals: PropDecalEntry[] = []
+  private activePropGlowCount = 0
   private propCooledMat: T.MeshStandardMaterial | null = null
   private cube = new T.BoxGeometry(1, 1, 1)
   private casingGeo = new T.CylinderGeometry(0.011, 0.011, 0.048, 8)
@@ -746,6 +749,7 @@ export class Effects {
         `,
         transparent: true,
         side: T.DoubleSide,
+        forceSinglePass: true,
         blending: T.AdditiveBlending,
         depthWrite: false,
         toneMapped: false,
@@ -758,6 +762,7 @@ export class Effects {
         transparent: true,
         opacity: 0,
         side: T.DoubleSide,
+        forceSinglePass: true,
         blending: T.AdditiveBlending,
         depthWrite: false,
         toneMapped: false,
@@ -856,6 +861,7 @@ export class Effects {
         `,
         transparent: true,
         side: T.DoubleSide,
+        forceSinglePass: true,
         blending: T.AdditiveBlending,
         depthWrite: false,
         toneMapped: false,
@@ -869,6 +875,7 @@ export class Effects {
         transparent: true,
         opacity: 0,
         side: T.DoubleSide,
+        forceSinglePass: true,
         blending: T.AdditiveBlending,
         depthWrite: false,
         toneMapped: false,
@@ -913,6 +920,7 @@ export class Effects {
       transparent: true,
       opacity: 0.72,
       side: T.DoubleSide,
+      forceSinglePass: true,
       blending: T.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -926,6 +934,7 @@ export class Effects {
       transparent: true,
       opacity: 0.88,
       side: T.DoubleSide,
+      forceSinglePass: true,
       blending: T.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -964,6 +973,7 @@ export class Effects {
       `,
       transparent: true,
       side: T.DoubleSide,
+      forceSinglePass: true,
       blending: T.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -1171,7 +1181,7 @@ export class Effects {
       d.pos.copy(pos).addScaledVector(normal, 0.03)
       d.vel
         .copy(normal)
-        .addScaledVector(new V().randomDirection(), 0.85)
+        .addScaledVector(_fxRandDir.randomDirection(), 0.85)
         .normalize()
         .multiplyScalar(speed * (0.4 + Math.random() * 0.85))
       d.vel.y += 1.4 + Math.random() * 1.8
@@ -1241,12 +1251,14 @@ export class Effects {
         }
       }
       const d = this.slabs[idx]
-      d.pos
-        .copy(pos)
-        .add(new V((Math.random() - 0.5) * 0.36, (Math.random() - 0.3) * 0.32, (Math.random() - 0.5) * 0.36))
+      d.pos.set(
+        pos.x + (Math.random() - 0.5) * 0.36,
+        pos.y + (Math.random() - 0.3) * 0.32,
+        pos.z + (Math.random() - 0.5) * 0.36,
+      )
       d.vel
         .copy(dir)
-        .addScaledVector(new V().randomDirection(), spread)
+        .addScaledVector(_fxRandDir.randomDirection(), spread)
         .normalize()
         .multiplyScalar(speed * (0.45 + Math.random() * 0.9))
       d.vel.y += 1.6 + Math.random() * 2.6
@@ -1312,12 +1324,14 @@ export class Effects {
         }
       }
       const d = this.glassShards[idx]
-      d.pos
-        .copy(pos)
-        .add(new V((Math.random() - 0.5) * 0.52, (Math.random() - 0.5) * 0.52, (Math.random() - 0.5) * 0.22))
+      d.pos.set(
+        pos.x + (Math.random() - 0.5) * 0.52,
+        pos.y + (Math.random() - 0.5) * 0.52,
+        pos.z + (Math.random() - 0.5) * 0.22,
+      )
       d.vel
         .copy(dir)
-        .addScaledVector(new V().randomDirection(), 0.9)
+        .addScaledVector(_fxRandDir.randomDirection(), 0.9)
         .normalize()
         .multiplyScalar(speed * (0.35 + Math.random() * 0.9))
       d.vel.y += 0.6 + Math.random() * 1.9
@@ -1821,6 +1835,7 @@ export class Effects {
     this.decalUvXforms[tOff + 3] = m11
 
     const st = this.decalStates[idx]
+    const wasActive = st.active
     st.hidden = false
     st.clipped = uMin > 0.001 || uMax < 0.999 || vMin > 0.001 || vMax < 0.999
     st.ownerId = opts.ownerId ?? 0
@@ -1830,6 +1845,7 @@ export class Effects {
 
     if (opts.glow) {
       st.active = true
+      if (!wasActive) this.activeGlowDecalCount++
       st.age = 0
       st.duration = opts.glow.duration
       st.startColor = opts.glow.startColor
@@ -1843,6 +1859,7 @@ export class Effects {
       this.decalGlows[tOff + 3] = st.intensity
     } else {
       st.active = false
+      if (wasActive) this.activeGlowDecalCount--
       this.decalGlows[tOff] = 0
       this.decalGlows[tOff + 1] = 0
       this.decalGlows[tOff + 2] = 0
@@ -1873,6 +1890,7 @@ export class Effects {
     for (let i = 0; i < this.decalCount; i++) {
       const st = this.decalStates[i]
       if (st.hidden || st.ownerId !== ownerId || st.worldY < minY) continue
+      if (st.active) this.activeGlowDecalCount--
       st.hidden = true
       st.active = false
       st.ownerId = 0
@@ -1908,6 +1926,7 @@ export class Effects {
     for (let i = 0; i < this.decalCount; i++) {
       const st = this.decalStates[i]
       if (st.hidden || st.worldPos.distanceToSquared(center) > rSq) continue
+      if (st.active) this.activeGlowDecalCount--
       st.hidden = true
       st.active = false
       st.ownerId = 0
@@ -1966,6 +1985,7 @@ export class Effects {
     for (let i = this.propDecals.length - 1; i >= 0; i--) {
       const pd = this.propDecals[i]
       if (pd.mesh.parent === propModel) {
+        if (pd.glow && pd.ownedMat) this.activePropGlowCount--
         pd.mesh.removeFromParent()
         pd.ownedMat?.dispose()
         this.propDecals.splice(i, 1)
@@ -2073,8 +2093,10 @@ export class Effects {
     propModel.add(decalMesh)
 
     this.propDecals.push({ mesh: decalMesh, ownedMat, glow: opts.glow, age: 0, seed: Math.random() * 100 })
+    if (opts.glow && ownedMat) this.activePropGlowCount++
     if (this.propDecals.length > MAX_PROP_DECALS) {
       const old = this.propDecals.shift()!
+      if (old.glow && old.ownedMat) this.activePropGlowCount--
       old.mesh.removeFromParent()
       old.ownedMat?.dispose()
     }
@@ -2663,7 +2685,7 @@ export class Effects {
       p.pos.copy(pos)
       p.vel
         .copy(normal)
-        .addScaledVector(new V().randomDirection(), shatter ? 0.95 : 0.65)
+        .addScaledVector(_fxRandDir.randomDirection(), shatter ? 0.95 : 0.65)
         .normalize()
         .multiplyScalar((shatter ? 5.6 : 4.5) * (0.4 + Math.random() * 0.85))
       p.vel.y += 1.2
@@ -3971,7 +3993,7 @@ export class Effects {
       }
 
       // Cool glowing world impact decals (Railgun bores, Phaser melt pits, Lightsaber slashes, Arc webs!)
-      if (this.decalCount) {
+      if (this.decalCount && this.activeGlowDecalCount > 0) {
         let minGlowIdx = this.decalCount
         let maxGlowIdx = -1
         for (let i = 0; i < this.decalCount; i++) {
@@ -3983,6 +4005,7 @@ export class Effects {
           const off = i * 4
           if (t >= 1) {
             st.active = false
+            this.activeGlowDecalCount--
             this.decalGlows[off + 3] = 0
           } else {
             _colorA.setHex(st.startColor)
@@ -4007,28 +4030,31 @@ export class Effects {
       }
 
       // Cool glowing decals attached directly to moving barrels & crates!
-      for (const pd of this.propDecals) {
-        if (!pd.glow || !pd.ownedMat) continue
-        pd.age = Math.min(pd.glow.duration, pd.age + dt)
-        if (pd.age >= pd.glow.duration) {
-          pd.mesh.material = this.getPropCooledMat()
-          pd.ownedMat.dispose()
-          pd.ownedMat = undefined
-          pd.glow = undefined
-          continue
+      if (this.activePropGlowCount > 0) {
+        for (const pd of this.propDecals) {
+          if (!pd.glow || !pd.ownedMat) continue
+          pd.age = Math.min(pd.glow.duration, pd.age + dt)
+          if (pd.age >= pd.glow.duration) {
+            pd.mesh.material = this.getPropCooledMat()
+            pd.ownedMat.dispose()
+            pd.ownedMat = undefined
+            pd.glow = undefined
+            this.activePropGlowCount--
+            continue
+          }
+          const t = pd.age / pd.glow.duration
+          const cool = (1 - t) * (1 - t)
+          _colorA.setHex(pd.glow.startColor)
+          if (pd.glow.midColor !== undefined) {
+            _colorB.setHex(pd.glow.midColor)
+            _colorA.lerp(_colorB, Math.min(1, t * 1.85))
+          }
+          const flick = pd.glow.flicker
+            ? 0.5 + 0.5 * Math.abs(Math.sin(pd.age * 48 + pd.seed) * Math.cos(pd.age * 81))
+            : 1
+          pd.ownedMat.emissive.copy(_colorA)
+          pd.ownedMat.emissiveIntensity = Math.max(0, pd.glow.intensity * cool * flick)
         }
-        const t = pd.age / pd.glow.duration
-        const cool = (1 - t) * (1 - t)
-        _colorA.setHex(pd.glow.startColor)
-        if (pd.glow.midColor !== undefined) {
-          _colorB.setHex(pd.glow.midColor)
-          _colorA.lerp(_colorB, Math.min(1, t * 1.85))
-        }
-        const flick = pd.glow.flicker
-          ? 0.5 + 0.5 * Math.abs(Math.sin(pd.age * 48 + pd.seed) * Math.cos(pd.age * 81))
-          : 1
-        pd.ownedMat.emissive.copy(_colorA)
-        pd.ownedMat.emissiveIntensity = Math.max(0, pd.glow.intensity * cool * flick)
       }
     }
 
@@ -4302,6 +4328,7 @@ export class Effects {
     this.smokeAlphaAttr.clearUpdateRanges()
     this.decalCount = 0
     this.decalCursor = 0
+    this.activeGlowDecalCount = 0
     this.decalMesh.count = 0
     this.decalMesh.visible = false
     this.decalGlows.fill(0)
@@ -4332,6 +4359,7 @@ export class Effects {
       pd.ownedMat?.dispose()
     }
     this.propDecals = []
+    this.activePropGlowCount = 0
     this.lastDecalTile = null
     this.lastImpactWeapon = null
     for (const fl of this.flashLights) {

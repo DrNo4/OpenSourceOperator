@@ -290,6 +290,7 @@ export function buildFieldConsole(
     transparent: true,
     opacity: 0.48,
     side: T.DoubleSide,
+    forceSinglePass: true,
     depthWrite: false,
     toneMapped: false,
   })

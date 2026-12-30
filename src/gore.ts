@@ -65,6 +65,30 @@ const _probeOrigin = new V()
 const _probeDir = new V()
 const _tanX = new V()
 const _tanY = new V()
+const _dripVel = new V()
+const _spurtVel = new V()
+const _mistVel = new V()
+const _projWorldDecalMat = new T.Matrix4()
+const _projInvWorldDecalMat = new T.Matrix4()
+const _projWorldBox = new T.Box3()
+const _projCorner = new V()
+const _projOne = new V(1, 1, 1)
+const _projBufA = new Float32Array(36)
+const _projBufB = new Float32Array(36)
+const _projToDecal = new T.Matrix4()
+const _projFromDecal = new T.Matrix4()
+const _projLocalBox = new T.Box3()
+const _projLocalProjZ = new V()
+const _projWorldProjZ = new V()
+const _projTv0 = new V()
+const _projTv1 = new V()
+const _projTv2 = new V()
+const _projE1 = new V()
+const _projE2 = new V()
+const _projFn = new V()
+const _projWn = new V()
+const _projWp = new V()
+const _projActiveOverlays: DecalOverlayQuad[] = []
 
 export type BloodSurfaceInfo = {
   point: Vec
@@ -85,8 +109,27 @@ export type DecalOverlayQuad = {
   planeD: number
 }
 
+export type StaticDecalTriQuery = (
+  worldBox: T.Box3,
+  visit: (
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number,
+    nx: number,
+    ny: number,
+    nz: number,
+  ) => boolean,
+) => void
+
 export type DecalReceiver = {
   meshes: T.Mesh[]
+  staticTriangles?: StaticDecalTriQuery
   overlays?: readonly DecalOverlayQuad[]
   parent?: T.Object3D
   surface?: SurfaceType
@@ -471,6 +514,15 @@ function buildFluidPoolVariant(seed: number): FluidDecalVariant {
   const oy1 = r() * 40
   const ox2 = r() * 40 + 17.3
   const oy2 = r() * 40 + 29.1
+  const lobePre = lobes.map((lb) => ({
+    x: lb.x,
+    y: lb.y,
+    ca: Math.cos(lb.ang),
+    sa: Math.sin(lb.ang),
+    invRx: 1 / lb.rx,
+    invRy: 1 / lb.ry,
+    w: lb.w,
+  }))
 
   for (let y = 0; y < nSize; y++) {
     const v = (y / (nSize - 1)) * 2 - 1
@@ -485,13 +537,12 @@ function buildFluidPoolVariant(seed: number): FluidDecalVariant {
 
       // Smooth-min union of asymmetric pooling lobes
       let bestVal = -9
-      for (const lb of lobes) {
+      for (let li = 0; li < lobePre.length; li++) {
+        const lb = lobePre[li]
         const dx = wu - lb.x
         const dy = wv - lb.y
-        const ca = Math.cos(lb.ang)
-        const sa = Math.sin(lb.ang)
-        const lx = (dx * ca + dy * sa) / lb.rx
-        const ly = (-dx * sa + dy * ca) / lb.ry
+        const lx = (dx * lb.ca + dy * lb.sa) * lb.invRx
+        const ly = (-dx * lb.sa + dy * lb.ca) * lb.invRy
         const d = 1 - Math.hypot(lx, ly)
         const vLobe = d * lb.w
         if (vLobe > bestVal) bestVal = vLobe
@@ -1706,6 +1757,7 @@ function createMistMaterial() {
     transparent: true,
     depthWrite: false,
     side: T.DoubleSide,
+    forceSinglePass: true,
   })
 }
 
@@ -1896,6 +1948,8 @@ export class GoreSystem {
   private microSpatters: MicroSpatter[] = []
   private microSpatterCount = 0
   private microSpatterCursor = 0
+  private wetMicroIndices: number[] = []
+  private wetMicroFlag = new Uint8Array(MAX_MICRO_SPATTERS)
   private microSpatterTiles = new Float32Array(MAX_MICRO_SPATTERS * 4)
   private microSpatterWets = new Float32Array(MAX_MICRO_SPATTERS)
   private microSpatterSurfaces = new Float32Array(MAX_MICRO_SPATTERS)
@@ -1912,6 +1966,7 @@ export class GoreSystem {
   private wallVariantIdx = 0
   private bladeVariantIdx = 0
   private wounds: BodyWound[] = []
+  private coolingWounds: BodyWound[] = []
   private spurts: ArterialSpurt[] = []
   private thermalStumps: ThermalStumpTrack[] = []
   private dropGeo = createFluidDropGeo()
@@ -2128,6 +2183,10 @@ export class GoreSystem {
     s.age = 0
     s.maxAge = 45 + Math.random() * 15
     s.wetDur = resolvedSurf === 'sand' ? 2.2 + Math.random() * 1.8 : 4.2 + Math.random() * 3.4
+    if (this.wetMicroFlag[idx] === 0) {
+      this.wetMicroFlag[idx] = 1
+      this.wetMicroIndices.push(idx)
+    }
 
     _dummy.position.copy(pos)
     const normLen = normal.lengthSq()
@@ -3376,6 +3435,7 @@ export class GoreSystem {
     clone.position.set(0, 0, 0)
     clone.quaternion.identity()
     clone.scale.set(1, 1, 1)
+    clone.updateMatrix()
     root.add(clone)
     this.scene.add(root)
 
@@ -3483,18 +3543,19 @@ export class GoreSystem {
     minLocalY: number,
     baseOffset: number,
     layerIdx: number,
+    staticTriangles?: StaticDecalTriQuery,
   ): T.BufferGeometry | null {
     const hx = sizeX * 0.5
     const hy = sizeY * 0.5
     const loY = Math.max(-hy, minLocalY)
     if (loY >= hy - 0.02) return null
 
-    const worldDecalMat = new T.Matrix4().compose(worldCenter, worldQuat, new V(1, 1, 1))
-    const invWorldDecalMat = new T.Matrix4().copy(worldDecalMat).invert()
+    const worldDecalMat = _projWorldDecalMat.compose(worldCenter, worldQuat, _projOne)
+    const invWorldDecalMat = _projInvWorldDecalMat.copy(worldDecalMat).invert()
 
-    // Compute world-space AABB of the decal OBB to filter coplanar overlays (labels/stencils/stripes)
-    const worldBox = new T.Box3()
-    const corner = new V()
+    // Compute world-space AABB of the decal OBB to filter coplanar overlays & spatial triangle cells
+    const worldBox = _projWorldBox.makeEmpty()
+    const corner = _projCorner
     for (let cx = 0; cx < 2; cx++) {
       for (let cy = 0; cy < 2; cy++) {
         for (let cz = 0; cz < 2; cz++) {
@@ -3504,7 +3565,8 @@ export class GoreSystem {
       }
     }
 
-    const activeOverlays: DecalOverlayQuad[] = []
+    const activeOverlays = _projActiveOverlays
+    activeOverlays.length = 0
     if (overlays && overlays.length > 0) {
       const pad = 0.035
       for (let i = 0; i < overlays.length; i++) {
@@ -3524,8 +3586,8 @@ export class GoreSystem {
     }
 
     // Ping-pong polygon vertex buffers (max 12 vertices after 6 box-plane clips of a triangle)
-    let bufA = new Float32Array(36)
-    let bufB = new Float32Array(36)
+    const bufA = _projBufA
+    const bufB = _projBufB
     const clipPlane = (
       src: Float32Array,
       count: number,
@@ -3574,19 +3636,153 @@ export class GoreSystem {
     const MAX_TRIS = 640
     let emittedTris = 0
 
-    const toDecal = new T.Matrix4()
-    const fromDecal = new T.Matrix4()
-    const localBox = new T.Box3()
-    const localProjZ = new V()
-    const tv0 = new V()
-    const tv1 = new V()
-    const tv2 = new V()
-    const e1 = new V()
-    const e2 = new V()
-    const fn = new V()
-    const wn = new V()
-    const wp = new V()
+    const toDecal = _projToDecal
+    const fromDecal = _projFromDecal
+    const localBox = _projLocalBox
+    const localProjZ = _projLocalProjZ
+    const tv0 = _projTv0
+    const tv1 = _projTv1
+    const tv2 = _projTv2
+    const e1 = _projE1
+    const e2 = _projE2
+    const fn = _projFn
+    const wn = _projWn
+    const wp = _projWp
+    const invSX = 1 / sizeX
+    const invSY = 1 / sizeY
 
+    const clipAndEmitDecalTri = () => {
+      e1.subVectors(tv1, tv0)
+      e2.subVectors(tv2, tv0)
+      fn.crossVectors(e1, e2)
+      const dLen = fn.length()
+      if (dLen < 1e-6) return
+      fn.divideScalar(dLen)
+      if (fn.z < 0.24) return
+
+      // Sutherland-Hodgman clip against all 6 decal OBB planes
+      bufA[0] = tv0.x
+      bufA[1] = tv0.y
+      bufA[2] = tv0.z
+      bufA[3] = tv1.x
+      bufA[4] = tv1.y
+      bufA[5] = tv1.z
+      bufA[6] = tv2.x
+      bufA[7] = tv2.y
+      bufA[8] = tv2.z
+      let nVerts = 3
+      nVerts = clipPlane(bufA, nVerts, bufB, 0, -hx, true)
+      if (nVerts < 3) return
+      nVerts = clipPlane(bufB, nVerts, bufA, 0, hx, false)
+      if (nVerts < 3) return
+      nVerts = clipPlane(bufA, nVerts, bufB, 1, loY, true)
+      if (nVerts < 3) return
+      nVerts = clipPlane(bufB, nVerts, bufA, 1, hy, false)
+      if (nVerts < 3) return
+      nVerts = clipPlane(bufA, nVerts, bufB, 2, -depthBack, true)
+      if (nVerts < 3) return
+      nVerts = clipPlane(bufB, nVerts, bufA, 2, depthFront, false)
+      if (nVerts < 3) return
+
+      // Check if any painted wall stencil/label/stripe overlay sits right in front of this clipped face!
+      let nOffset = baseOffset
+      if (activeOverlays.length > 0) {
+        wn.copy(fn).applyQuaternion(worldQuat).normalize()
+        let pMinX = Infinity,
+          pMaxX = -Infinity,
+          pMinY = Infinity,
+          pMaxY = -Infinity,
+          pMinZ = Infinity,
+          pMaxZ = -Infinity
+        let cSumX = 0,
+          cSumY = 0,
+          cSumZ = 0
+        for (let vi = 0; vi < nVerts; vi++) {
+          wp.set(bufA[vi * 3], bufA[vi * 3 + 1], bufA[vi * 3 + 2]).applyMatrix4(worldDecalMat)
+          if (wp.x < pMinX) pMinX = wp.x
+          if (wp.x > pMaxX) pMaxX = wp.x
+          if (wp.y < pMinY) pMinY = wp.y
+          if (wp.y > pMaxY) pMaxY = wp.y
+          if (wp.z < pMinZ) pMinZ = wp.z
+          if (wp.z > pMaxZ) pMaxZ = wp.z
+          cSumX += wp.x
+          cSumY += wp.y
+          cSumZ += wp.z
+        }
+        const invN = 1 / nVerts
+        const cx = cSumX * invN
+        const cy = cSumY * invN
+        const cz = cSumZ * invN
+        const pad = 0.03
+        for (let oi = 0; oi < activeOverlays.length; oi++) {
+          const ov = activeOverlays[oi]
+          if (
+            ov.maxX + pad < pMinX ||
+            ov.minX - pad > pMaxX ||
+            ov.maxY + pad < pMinY ||
+            ov.minY - pad > pMaxY ||
+            ov.maxZ + pad < pMinZ ||
+            ov.minZ - pad > pMaxZ
+          ) {
+            continue
+          }
+          const ndot = wn.x * ov.nx + wn.y * ov.ny + wn.z * ov.nz
+          if (ndot < 0.9) continue
+          const gap = ov.planeD - (cx * ov.nx + cy * ov.ny + cz * ov.nz)
+          if (gap > -0.002 && gap <= 0.03) {
+            const need = gap + 0.0055 + (layerIdx % 12) * 0.00025
+            if (need > nOffset) nOffset = need
+          }
+        }
+      }
+
+      const ox = fn.x * nOffset
+      const oy = fn.y * nOffset
+      const oz = fn.z * nOffset
+
+      const v0x = bufA[0]
+      const v0y = bufA[1]
+      const v0z = bufA[2]
+      const u0 = v0x * invSX + 0.5
+      const w0 = v0y * invSY + 0.5
+
+      for (let k = 1; k < nVerts - 1 && emittedTris < MAX_TRIS; k++) {
+        const ax = bufA[k * 3]
+        const ay = bufA[k * 3 + 1]
+        const az = bufA[k * 3 + 2]
+        const bx = bufA[(k + 1) * 3]
+        const by = bufA[(k + 1) * 3 + 1]
+        const bz = bufA[(k + 1) * 3 + 2]
+
+        outPos.push(v0x + ox, v0y + oy, v0z + oz, ax + ox, ay + oy, az + oz, bx + ox, by + oy, bz + oz)
+        outNorm.push(fn.x, fn.y, fn.z, fn.x, fn.y, fn.z, fn.x, fn.y, fn.z)
+        outUv.push(u0, w0, ax * invSX + 0.5, ay * invSY + 0.5, bx * invSX + 0.5, by * invSY + 0.5)
+        emittedTris++
+      }
+    }
+
+    // 1. Spatially indexed frozen static sector triangles (cell-bounded O(1) lookup instead of scanning full sector!)
+    if (staticTriangles && emittedTris < MAX_TRIS) {
+      const wm = worldDecalMat.elements
+      _projWorldProjZ.set(wm[8], wm[9], wm[10])
+      const wpLen = _projWorldProjZ.length()
+      if (wpLen >= 1e-6) {
+        _projWorldProjZ.divideScalar(wpLen)
+        const pzx = _projWorldProjZ.x
+        const pzy = _projWorldProjZ.y
+        const pzz = _projWorldProjZ.z
+        staticTriangles(worldBox, (x0, y0, z0, x1, y1, z1, x2, y2, z2, nx, ny, nz) => {
+          if (nx * pzx + ny * pzy + nz * pzz < 0.24) return true
+          tv0.set(x0, y0, z0).applyMatrix4(invWorldDecalMat)
+          tv1.set(x1, y1, z1).applyMatrix4(invWorldDecalMat)
+          tv2.set(x2, y2, z2).applyMatrix4(invWorldDecalMat)
+          clipAndEmitDecalTri()
+          return emittedTris < MAX_TRIS
+        })
+      }
+    }
+
+    // 2. Remaining dynamic, barrier, glass, or non-frozen receiver meshes
     for (let mi = 0; mi < meshes.length && emittedTris < MAX_TRIS; mi++) {
       const m = meshes[mi]
       if (!m.visible) continue
@@ -3676,115 +3872,7 @@ export class GoreSystem {
         tv0.set(x0, y0, z0).applyMatrix4(toDecal)
         tv1.set(x1, y1, z1).applyMatrix4(toDecal)
         tv2.set(x2, y2, z2).applyMatrix4(toDecal)
-        e1.subVectors(tv1, tv0)
-        e2.subVectors(tv2, tv0)
-        fn.crossVectors(e1, e2)
-        const dLen = fn.length()
-        if (dLen < 1e-6) continue
-        fn.divideScalar(dLen)
-        if (fn.z < 0.24) continue
-
-        // Sutherland-Hodgman clip against all 6 decal OBB planes
-        bufA[0] = tv0.x
-        bufA[1] = tv0.y
-        bufA[2] = tv0.z
-        bufA[3] = tv1.x
-        bufA[4] = tv1.y
-        bufA[5] = tv1.z
-        bufA[6] = tv2.x
-        bufA[7] = tv2.y
-        bufA[8] = tv2.z
-        let nVerts = 3
-        nVerts = clipPlane(bufA, nVerts, bufB, 0, -hx, true)
-        if (nVerts < 3) continue
-        nVerts = clipPlane(bufB, nVerts, bufA, 0, hx, false)
-        if (nVerts < 3) continue
-        nVerts = clipPlane(bufA, nVerts, bufB, 1, loY, true)
-        if (nVerts < 3) continue
-        nVerts = clipPlane(bufB, nVerts, bufA, 1, hy, false)
-        if (nVerts < 3) continue
-        nVerts = clipPlane(bufA, nVerts, bufB, 2, -depthBack, true)
-        if (nVerts < 3) continue
-        nVerts = clipPlane(bufB, nVerts, bufA, 2, depthFront, false)
-        if (nVerts < 3) continue
-
-        // Check if any painted wall stencil/label/stripe overlay sits right in front of this clipped face!
-        let nOffset = baseOffset
-        if (activeOverlays.length > 0) {
-          wn.copy(fn).applyQuaternion(worldQuat).normalize()
-          let pMinX = Infinity,
-            pMaxX = -Infinity,
-            pMinY = Infinity,
-            pMaxY = -Infinity,
-            pMinZ = Infinity,
-            pMaxZ = -Infinity
-          let cSumX = 0,
-            cSumY = 0,
-            cSumZ = 0
-          for (let vi = 0; vi < nVerts; vi++) {
-            wp.set(bufA[vi * 3], bufA[vi * 3 + 1], bufA[vi * 3 + 2]).applyMatrix4(worldDecalMat)
-            if (wp.x < pMinX) pMinX = wp.x
-            if (wp.x > pMaxX) pMaxX = wp.x
-            if (wp.y < pMinY) pMinY = wp.y
-            if (wp.y > pMaxY) pMaxY = wp.y
-            if (wp.z < pMinZ) pMinZ = wp.z
-            if (wp.z > pMaxZ) pMaxZ = wp.z
-            cSumX += wp.x
-            cSumY += wp.y
-            cSumZ += wp.z
-          }
-          const invN = 1 / nVerts
-          const cx = cSumX * invN
-          const cy = cSumY * invN
-          const cz = cSumZ * invN
-          const pad = 0.03
-          for (let oi = 0; oi < activeOverlays.length; oi++) {
-            const ov = activeOverlays[oi]
-            if (
-              ov.maxX + pad < pMinX ||
-              ov.minX - pad > pMaxX ||
-              ov.maxY + pad < pMinY ||
-              ov.minY - pad > pMaxY ||
-              ov.maxZ + pad < pMinZ ||
-              ov.minZ - pad > pMaxZ
-            ) {
-              continue
-            }
-            const ndot = wn.x * ov.nx + wn.y * ov.ny + wn.z * ov.nz
-            if (ndot < 0.9) continue
-            const gap = ov.planeD - (cx * ov.nx + cy * ov.ny + cz * ov.nz)
-            if (gap > -0.002 && gap <= 0.03) {
-              const need = gap + 0.0055 + (layerIdx % 12) * 0.00025
-              if (need > nOffset) nOffset = need
-            }
-          }
-        }
-
-        const ox = fn.x * nOffset
-        const oy = fn.y * nOffset
-        const oz = fn.z * nOffset
-        const invSX = 1 / sizeX
-        const invSY = 1 / sizeY
-
-        const v0x = bufA[0]
-        const v0y = bufA[1]
-        const v0z = bufA[2]
-        const u0 = v0x * invSX + 0.5
-        const w0 = v0y * invSY + 0.5
-
-        for (let k = 1; k < nVerts - 1 && emittedTris < MAX_TRIS; k++) {
-          const ax = bufA[k * 3]
-          const ay = bufA[k * 3 + 1]
-          const az = bufA[k * 3 + 2]
-          const bx = bufA[(k + 1) * 3]
-          const by = bufA[(k + 1) * 3 + 1]
-          const bz = bufA[(k + 1) * 3 + 2]
-
-          outPos.push(v0x + ox, v0y + oy, v0z + oz, ax + ox, ay + oy, az + oz, bx + ox, by + oy, bz + oz)
-          outNorm.push(fn.x, fn.y, fn.z, fn.x, fn.y, fn.z, fn.x, fn.y, fn.z)
-          outUv.push(u0, w0, ax * invSX + 0.5, ay * invSY + 0.5, bx * invSX + 0.5, by * invSY + 0.5)
-          emittedTris++
-        }
+        clipAndEmitDecalTri()
       }
     }
 
@@ -3849,6 +3937,8 @@ export class GoreSystem {
 
     const halfX = scaleX * 0.48
     const halfY = scaleY * 0.48
+    const halfXFull = scaleX * 0.5
+    const halfYFull = scaleY * 0.5
     const probeWall = (dir: Vec, dist: number) => {
       _probeOrigin.copy(floorPt).addScaledVector(floorN, 0.14)
       const hit = probe.rayVisual
@@ -3860,39 +3950,64 @@ export class GoreSystem {
       return null
     }
 
-    // Check walls on +X/-X and +Y/-Y and gently nudge center away from single-sided walls
-    const wPosX = probeWall(_tanX, halfX)
-    const wNegX = probeWall(_probeDir.copy(_tanX).negate(), halfX)
-    if (wPosX && !wNegX) {
-      const shift = Math.min(halfX - wPosX.dist, scaleX * 0.22)
-      if (shift > 0.02) floorPt.addScaledVector(_tanX, -shift)
-    } else if (wNegX && !wPosX) {
-      const shift = Math.min(halfX - wNegX.dist, scaleX * 0.22)
-      if (shift > 0.02) floorPt.addScaledVector(_tanX, shift)
+    // Probe at full 0.5*span once so unshifted pools reuse all 4 wall hits identically in checkSide!
+    const wPosX = probeWall(_tanX, halfXFull)
+    const wNegX = probeWall(_probeDir.copy(_tanX).negate(), halfXFull)
+    const wPosXIn = wPosX && wPosX.dist <= halfX ? wPosX : null
+    const wNegXIn = wNegX && wNegX.dist <= halfX ? wNegX : null
+    let shifted = false
+    if (wPosXIn && !wNegXIn) {
+      const shift = Math.min(halfX - wPosXIn.dist, scaleX * 0.22)
+      if (shift > 0.02) {
+        floorPt.addScaledVector(_tanX, -shift)
+        shifted = true
+      }
+    } else if (wNegXIn && !wPosXIn) {
+      const shift = Math.min(halfX - wNegXIn.dist, scaleX * 0.22)
+      if (shift > 0.02) {
+        floorPt.addScaledVector(_tanX, shift)
+        shifted = true
+      }
     }
-    const wPosY = probeWall(_tanY, halfY)
-    const wNegY = probeWall(_probeDir.copy(_tanY).negate(), halfY)
-    if (wPosY && !wNegY) {
-      const shift = Math.min(halfY - wPosY.dist, scaleY * 0.22)
-      if (shift > 0.02) floorPt.addScaledVector(_tanY, -shift)
-    } else if (wNegY && !wPosY) {
-      const shift = Math.min(halfY - wNegY.dist, scaleY * 0.22)
-      if (shift > 0.02) floorPt.addScaledVector(_tanY, shift)
+    const wPosY = probeWall(_tanY, halfYFull)
+    const wNegY = probeWall(_probeDir.copy(_tanY).negate(), halfYFull)
+    const wPosYIn = wPosY && wPosY.dist <= halfY ? wPosY : null
+    const wNegYIn = wNegY && wNegY.dist <= halfY ? wNegY : null
+    if (wPosYIn && !wNegYIn) {
+      const shift = Math.min(halfY - wPosYIn.dist, scaleY * 0.22)
+      if (shift > 0.02) {
+        floorPt.addScaledVector(_tanY, -shift)
+        shifted = true
+      }
+    } else if (wNegYIn && !wPosYIn) {
+      const shift = Math.min(halfY - wNegYIn.dist, scaleY * 0.22)
+      if (shift > 0.02) {
+        floorPt.addScaledVector(_tanY, shift)
+        shifted = true
+      }
     }
 
-    // Re-snap center after nudge so it stays flush on slopes
-    const resnap = probe.findFloor(floorPt.x, floorPt.y + 0.32, floorPt.z, 0.85)
-    if (resnap && Math.abs(resnap.point.y - floorPt.y) < 0.22) {
-      floorPt.copy(resnap.point)
-      floorN.copy(resnap.normal)
-      surface = resnap.surface
+    // Re-snap center only when nudged so it stays flush on slopes
+    if (shifted) {
+      const resnap = probe.findFloor(floorPt.x, floorPt.y + 0.32, floorPt.z, 0.85)
+      if (resnap && Math.abs(resnap.point.y - floorPt.y) < 0.22) {
+        floorPt.copy(resnap.point)
+        floorN.copy(resnap.normal)
+        surface = resnap.surface
+      }
     }
 
     // Compute exact shader clip bounds along all 4 local axes (walls + drop-off ledges/steps!)
-    const checkSide = (dir: Vec, span: number, isMin: boolean, isYAxis: boolean) => {
+    const checkSide = (
+      dir: Vec,
+      span: number,
+      isMin: boolean,
+      isYAxis: boolean,
+      cachedWall?: { dist: number; hit: BloodSurfaceInfo } | null,
+    ) => {
       const half = span * 0.5
       let limit = half
-      const w = probeWall(dir, half)
+      const w = cachedWall !== undefined ? cachedWall : probeWall(dir, half)
       if (w) {
         limit = Math.min(limit, Math.max(0.06, w.dist - 0.015))
         if (!wallContact || w.dist < half * 0.82) {
@@ -3929,10 +4044,10 @@ export class GoreSystem {
       }
     }
 
-    checkSide(_probeDir.copy(_tanX).negate(), scaleX, true, false)
-    checkSide(_tanX, scaleX, false, false)
-    checkSide(_probeDir.copy(_tanY).negate(), scaleY, true, true)
-    checkSide(_tanY, scaleY, false, true)
+    checkSide(_probeDir.copy(_tanX).negate(), scaleX, true, false, shifted ? undefined : wNegX)
+    checkSide(_tanX, scaleX, false, false, shifted ? undefined : wPosX)
+    checkSide(_probeDir.copy(_tanY).negate(), scaleY, true, true, shifted ? undefined : wNegY)
+    checkSide(_tanY, scaleY, false, true, shifted ? undefined : wPosY)
 
     return { pos: floorPt, normal: floorN, surface, clipBounds: clip, wallContact }
   }
@@ -4180,6 +4295,7 @@ export class GoreSystem {
             minLocalY,
             baseOffset,
             layerIdx + ri,
+            rec.staticTriangles,
           )
           if (geo) builtMeshes.push({ receiver: rec, geo })
         }
@@ -4610,7 +4726,9 @@ export class GoreSystem {
     woundGroup.userData.alignedToTangent = !!spec.localTangent
 
     parent.add(woundGroup)
-    this.wounds.push({ group: woundGroup, age: 0, seed: Math.random() * 100, tracks })
+    const woundEntry: BodyWound = { group: woundGroup, age: 0, seed: Math.random() * 100, tracks }
+    this.wounds.push(woundEntry)
+    if (tracks.length > 0) this.coolingWounds.push(woundEntry)
 
     // Rising smoke / ember / crackling arc wisp directly off superheated or electrified wounds!
     if (
@@ -4685,6 +4803,12 @@ export class GoreSystem {
   }
 
   private disposeWound(w: BodyWound) {
+    const ci = this.coolingWounds.indexOf(w)
+    if (ci !== -1) {
+      const last = this.coolingWounds.length - 1
+      if (ci !== last) this.coolingWounds[ci] = this.coolingWounds[last]
+      this.coolingWounds.pop()
+    }
     w.group.removeFromParent()
     for (const tr of w.tracks) {
       if (tr.owned) {
@@ -4872,18 +4996,29 @@ export class GoreSystem {
     this.sparkDropCount = stepDropPool(this.sparkDrops, this.sparkDropCount, this.sparkDropMesh, 'spark')
 
     // Smoothly dry instanced forensic micro-spatters from glossy crimson to dark matte oxblood
-    if (this.microSpatterCount > 0) {
-      let wetDirty = false
-      for (let i = 0; i < this.microSpatterCount; i++) {
+    if (this.wetMicroIndices.length > 0) {
+      let minIdx = this.microSpatterCount
+      let maxIdx = -1
+      for (let wi = this.wetMicroIndices.length - 1; wi >= 0; wi--) {
+        const i = this.wetMicroIndices[wi]
         const s = this.microSpatters[i]
         if (s.age < s.wetDur) {
           s.age += dt
           const w = Math.max(0, 1 - s.age / s.wetDur)
           this.microSpatterWets[i] = w * w
-          wetDirty = true
+          if (i < minIdx) minIdx = i
+          if (i > maxIdx) maxIdx = i
+        }
+        if (s.age >= s.wetDur) {
+          this.wetMicroFlag[i] = 0
+          const last = this.wetMicroIndices.length - 1
+          if (wi !== last) this.wetMicroIndices[wi] = this.wetMicroIndices[last]
+          this.wetMicroIndices.pop()
         }
       }
-      if (wetDirty) markPrefixDirty(this.microSpatterWetAttr, this.microSpatterCount)
+      if (maxIdx >= minIdx) {
+        markRangeDirty(this.microSpatterWetAttr, minIdx, maxIdx, this.microSpatterCount)
+      }
     }
 
     // Update hanging volumetric blood aerosol mist & thermal char clouds
@@ -5045,13 +5180,14 @@ export class GoreSystem {
           p.trailTimer -= dt
           if (p.trailTimer <= 0 && p.bounces < 2) {
             p.trailTimer = p.thermal ? 0.045 : 0.032
-            const drip = p.vel
-              .clone()
-              .multiplyScalar(0.25)
-              .add(new V((Math.random() - 0.5) * 1.4, p.thermal ? 0.9 : 0.5, (Math.random() - 0.5) * 1.4))
+            _dripVel.set(
+              p.vel.x * 0.25 + (Math.random() - 0.5) * 1.4,
+              p.vel.y * 0.25 + (p.thermal ? 0.9 : 0.5),
+              p.vel.z * 0.25 + (Math.random() - 0.5) * 1.4,
+            )
             this.spawnDrop(
               p.root.position,
-              drip,
+              _dripVel,
               p.thermal ? EMBER_HOT : BLOOD_FRESH,
               0.42,
               p.thermal ? 0.015 : 0.012,
@@ -5087,8 +5223,9 @@ export class GoreSystem {
           p.rot.multiplyScalar(0.45)
           p.bounces++
           if (p.bleeds && (p.bounces === 1 || p.bounces === 2)) {
+            _poolPos.set(p.root.position.x, p.floorY, p.root.position.z)
             this.addPool(
-              new V(p.root.position.x, p.floorY, p.root.position.z),
+              _poolPos,
               p.bounces === 1 ? 0.92 : 0.62,
               p.floorNormal,
               false,
@@ -5102,8 +5239,9 @@ export class GoreSystem {
               },
             )
           } else if (p.thermal && p.bounces === 1) {
+            _poolPos.set(p.root.position.x, p.floorY, p.root.position.z)
             this.addPool(
-              new V(p.root.position.x, p.floorY, p.root.position.z),
+              _poolPos,
               0.54,
               p.floorNormal,
               true,
@@ -5180,8 +5318,10 @@ export class GoreSystem {
     }
 
     // Update weapon-specific on-body wound cooling: animated downward blood rivulets + clotting, or thermal/arc cooling!
-    for (const w of this.wounds) {
+    for (let wi = this.coolingWounds.length - 1; wi >= 0; wi--) {
+      const w = this.coolingWounds[wi]
       w.age += dt
+      let allDone = true
       for (const tr of w.tracks) {
         if (tr.done) continue
         const c = tr.cooling
@@ -5203,6 +5343,7 @@ export class GoreSystem {
           tr.done = true
           continue
         }
+        allDone = false
         const t = w.age / c.duration
         if (c.mode === 'blood') {
           if (tr.ageUniform) tr.ageUniform.value = t
@@ -5235,6 +5376,11 @@ export class GoreSystem {
             tr.mat.emissiveIntensity = Math.max(0, c.emissivePeak * coolCurve * flick)
           }
         }
+      }
+      if (allDone) {
+        const last = this.coolingWounds.length - 1
+        if (wi !== last) this.coolingWounds[wi] = this.coolingWounds[last]
+        this.coolingWounds.pop()
       }
     }
 
@@ -5290,14 +5436,11 @@ export class GoreSystem {
         _spurtDir.copy(s.localDir).applyQuaternion(_spurtQuat).normalize()
         const count = Math.max(1, Math.round((s.thermal || s.railgun ? 2 : 3) * s.intensity * pressure))
         for (let k = 0; k < count; k++) {
-          const vel = _spurtDir
-            .clone()
-            .add(
-              new V(
-                (Math.random() - 0.5) * 0.42,
-                (s.thermal || s.railgun ? 0.75 : 0.34) + Math.random() * 0.42,
-                (Math.random() - 0.5) * 0.42,
-              ),
+          _spurtVel
+            .set(
+              _spurtDir.x + (Math.random() - 0.5) * 0.42,
+              _spurtDir.y + (s.thermal || s.railgun ? 0.75 : 0.34) + Math.random() * 0.42,
+              _spurtDir.z + (Math.random() - 0.5) * 0.42,
             )
             .normalize()
             .multiplyScalar((s.thermal || s.railgun ? 1.45 : 2.6 + Math.random() * 3.1) * pressure)
@@ -5319,7 +5462,7 @@ export class GoreSystem {
                     : BLOOD_FRESH
           this.spawnDrop(
             _spurtPos,
-            vel,
+            _spurtVel,
             col,
             (s.thermal || s.railgun ? 0.42 : 0.36) + Math.random() * 0.24,
             isSpark ? 0.014 : 0.009 + pressure * 0.009,
@@ -5331,7 +5474,7 @@ export class GoreSystem {
           if (!isSpark && k === 0 && pressure > 0.52) {
             this.spawnStrand(
               _spurtPos,
-              vel,
+              _spurtVel,
               BLOOD_FRESH,
               0.36,
               0.0075 + pressure * 0.006,
@@ -5341,9 +5484,10 @@ export class GoreSystem {
         }
         // Subtle warm visceral vapor or seared-tissue smoke curl rising off freshly opened stumps!
         if (Math.random() < (s.thermal || s.railgun ? 0.42 : 0.18)) {
+          _mistVel.set((Math.random() - 0.5) * 0.45, 0.55 + Math.random() * 0.5, (Math.random() - 0.5) * 0.45)
           this.spawnMist(
             _spurtPos,
-            new V((Math.random() - 0.5) * 0.45, 0.55 + Math.random() * 0.5, (Math.random() - 0.5) * 0.45),
+            _mistVel,
             {
               color: s.thermal ? 0x261e1a : s.railgun ? 0x70d8ec : 0x7e1418,
               size: s.thermal ? 0.15 : 0.13,
@@ -5457,6 +5601,8 @@ export class GoreSystem {
     this.mistAlphaAttr.clearUpdateRanges()
     this.microSpatterCount = 0
     this.microSpatterCursor = 0
+    this.wetMicroIndices.length = 0
+    this.wetMicroFlag.fill(0)
     this.microSpatterMesh.count = 0
     this.microSpatterMesh.visible = false
     this.microSpatterMesh.instanceMatrix.clearUpdateRanges()
@@ -5484,6 +5630,7 @@ export class GoreSystem {
     this.pools = []
     for (const w of this.wounds) this.disposeWound(w)
     this.wounds = []
+    this.coolingWounds.length = 0
     for (const ts of this.thermalStumps) {
       if (ts.mesh.userData.defaultMat) ts.mesh.material = ts.mesh.userData.defaultMat
       ts.mat.dispose()

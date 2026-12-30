@@ -382,66 +382,68 @@ function compoundElevation(wx: number, wz: number): number {
   return 0
 }
 
-function buildMainframeTexture(state: MainframeVisualState, progress: number) {
-  return texture(512, 320, (c) => {
-    const bg =
-      state === 'complete'
-        ? '#081e16'
-        : state === 'uploading'
-          ? '#1e1406'
-          : state === 'paused'
-            ? '#240b0a'
-            : '#081620'
-    const accent =
-      state === 'complete'
-        ? '#3cf296'
-        : state === 'uploading'
-          ? '#ffb438'
-          : state === 'paused'
-            ? '#ff4e38'
-            : '#4ee6ff'
-    c.fillStyle = bg
-    c.fillRect(0, 0, 512, 320)
-    c.strokeStyle = accent
-    c.lineWidth = 6
-    c.strokeRect(10, 10, 492, 300)
-    c.fillStyle = accent
-    c.fillRect(10, 10, 492, 52)
-    c.fillStyle = '#091118'
-    c.font = '900 30px "Barlow Condensed", sans-serif'
-    c.textAlign = 'left'
-    c.fillText('BLACKGLASS // BIO-RESEARCH MAINFRAME', 24, 46)
+function drawMainframeScreen(
+  c: CanvasRenderingContext2D,
+  state: MainframeVisualState,
+  progress: number,
+) {
+  const bg =
+    state === 'complete'
+      ? '#081e16'
+      : state === 'uploading'
+        ? '#1e1406'
+        : state === 'paused'
+          ? '#240b0a'
+          : '#081620'
+  const accent =
+    state === 'complete'
+      ? '#3cf296'
+      : state === 'uploading'
+        ? '#ffb438'
+        : state === 'paused'
+          ? '#ff4e38'
+          : '#4ee6ff'
+  c.fillStyle = bg
+  c.fillRect(0, 0, 512, 320)
+  c.strokeStyle = accent
+  c.lineWidth = 6
+  c.strokeRect(10, 10, 492, 300)
+  c.fillStyle = accent
+  c.fillRect(10, 10, 492, 52)
+  c.fillStyle = '#091118'
+  c.font = '900 30px "Barlow Condensed", sans-serif'
+  c.textAlign = 'left'
+  c.fillText('BLACKGLASS // BIO-RESEARCH MAINFRAME', 24, 46)
 
-    c.fillStyle = '#eef8ff'
-    c.font = '800 42px "Barlow Condensed", sans-serif'
-    const title =
-      state === 'complete'
-        ? 'PAYLOAD DELIVERED · ARCHIVE WIPED'
-        : state === 'uploading'
-          ? `UPLOADING VIRUS · ${Math.round(progress * 100)}%`
-          : state === 'paused'
-            ? `UPLINK PAUSED · ${Math.round(progress * 100)}%`
-            : 'CLASSIFIED ARCHIVE · READY'
-    c.fillText(title, 24, 128)
+  c.fillStyle = '#eef8ff'
+  c.font = '800 42px "Barlow Condensed", sans-serif'
+  const title =
+    state === 'complete'
+      ? 'PAYLOAD DELIVERED · ARCHIVE WIPED'
+      : state === 'uploading'
+        ? `UPLOADING VIRUS · ${Math.round(progress * 100)}%`
+        : state === 'paused'
+          ? `UPLINK PAUSED · ${Math.round(progress * 100)}%`
+          : 'CLASSIFIED ARCHIVE · READY'
+  c.fillText(title, 24, 128)
 
-    c.fillStyle = '#a4bccb'
-    c.font = '700 22px Barlow, sans-serif'
-    const sub =
-      state === 'complete'
-        ? 'TRADE SECRETS EXTRACTED & SERVERS PURGED'
-        : state === 'uploading'
-          ? 'HOLD LAB UPLINK RANGE · SECURITY ALERTED'
-          : state === 'paused'
-            ? 'RETURN INSIDE LAB RANGE TO RESUME'
-            : 'PRESS [F] TO JACK IN & DEPLOY VIRUS'
-    c.fillText(sub, 24, 174)
+  c.fillStyle = '#a4bccb'
+  c.font = '700 22px Barlow, sans-serif'
+  const sub =
+    state === 'complete'
+      ? 'TRADE SECRETS EXTRACTED & SERVERS PURGED'
+      : state === 'uploading'
+        ? 'HOLD LAB UPLINK RANGE · SECURITY ALERTED'
+        : state === 'paused'
+          ? 'RETURN INSIDE LAB RANGE TO RESUME'
+          : 'PRESS [F] TO JACK IN & DEPLOY VIRUS'
+  c.fillText(sub, 24, 174)
 
-    // Progress bar
-    c.fillStyle = '#18242e'
-    c.fillRect(24, 214, 464, 34)
-    c.fillStyle = accent
-    c.fillRect(28, 218, Math.round(456 * Math.max(0, Math.min(1, progress))), 26)
-  })
+  // Progress bar
+  c.fillStyle = '#18242e'
+  c.fillRect(24, 214, 464, 34)
+  c.fillStyle = accent
+  c.fillRect(28, 218, Math.round(456 * Math.max(0, Math.min(1, progress))), 26)
 }
 
 export function compound(scene: T.Scene, world: R.World): SectorInstance {
@@ -548,8 +550,8 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   }
 
   // 2. South Staging Ridge, Access Road & Extraction Helipad (z = 14..30)
-  box(g, asphalt, 0, 0.01, 22, 10, 0.02, 16) // Approach road into gate
-  box(g, asphalt, 0, 0.01, 8, 12, 0.02, 12) // Central courtyard tarmac
+  box(g, asphalt, 0, 0.01, 22, 10, 0.02, 16).castShadow = false // Approach road into gate
+  box(g, asphalt, 0, 0.01, 8, 12, 0.02, 12).castShadow = false // Central courtyard tarmac
   for (const s of [-1, 1]) {
     box(g, yellow, s * 4.6, 0.024, 22, 0.1, 0.008, 15.8)
   }
@@ -574,6 +576,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     transparent: true,
     opacity: 0.14,
     side: T.DoubleSide,
+    forceSinglePass: true,
     depthWrite: false,
     toneMapped: false,
   })
@@ -622,6 +625,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     transparent: true,
     opacity: 0.14,
     side: T.DoubleSide,
+    forceSinglePass: true,
     depthWrite: false,
     toneMapped: false,
   })
@@ -843,7 +847,14 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   box(mfStatic, darkWall, 0, 1.38, -0.05, 1.18, 0.78, 0.16, 0.03)
   bake(mfStatic)
   freezeStatic(mfStatic)
-  let mfTex = buildMainframeTexture('idle', 0)
+  const mfCanvas = document.createElement('canvas')
+  mfCanvas.width = 512
+  mfCanvas.height = 320
+  const mfCtx = mfCanvas.getContext('2d')!
+  drawMainframeScreen(mfCtx, 'idle', 0)
+  const mfTex = new T.CanvasTexture(mfCanvas)
+  mfTex.colorSpace = T.SRGBColorSpace
+  mfTex.anisotropy = 16
   const mfScreenMat = new T.MeshBasicMaterial({ map: mfTex, toneMapped: false })
   decal(mfGroup, mfScreenMat, 0, 1.38, 0.04, 1.06, 0.66)
   // Secondary back screen so terminal is readable from either side
@@ -856,6 +867,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     transparent: true,
     opacity: 0.46,
     side: T.DoubleSide,
+    forceSinglePass: true,
     depthWrite: false,
     toneMapped: false,
   })
@@ -942,7 +954,9 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     if (Math.abs(x) < 24.5 && z > -24.5 && z < 15.0) continue
     if (Math.abs(x) < 6 && z > 14) continue
     const r = 0.16 + rng() * 0.36
-    cylinder(g, fabric(0xb68156, 0.94), x, 0.005, z, r, 0.008, 7).scale.z = 0.24
+    const pebble = cylinder(g, fabric(0xb68156, 0.94), x, 0.005, z, r, 0.008, 7)
+    pebble.scale.z = 0.24
+    pebble.castShadow = false
   }
 
   bake(g)
@@ -1074,11 +1088,8 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     if (state === mfState && bucket === mfProgressBucket) return
     mfState = state
     mfProgressBucket = bucket
-    const prevTex = mfTex
-    mfTex = buildMainframeTexture(state, progress)
-    mfScreenMat.map = mfTex
-    mfScreenMat.needsUpdate = true
-    prevTex.dispose()
+    drawMainframeScreen(mfCtx, state, progress)
+    mfTex.needsUpdate = true
     const accent =
       state === 'complete'
         ? 0x3cf296

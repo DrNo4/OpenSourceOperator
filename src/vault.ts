@@ -400,65 +400,67 @@ function vaultElevation(wx: number, wz: number): number {
   return 0
 }
 
-function buildBlueprintScreenTexture(state: MainframeVisualState, progress: number) {
-  return texture(512, 320, (c) => {
-    const bg =
-      state === 'complete'
-        ? '#081e16'
-        : state === 'uploading'
-          ? '#1e1606'
-          : state === 'paused'
-            ? '#240b0a'
-            : '#0a1420'
-    const accent =
-      state === 'complete'
-        ? '#3cf296'
-        : state === 'uploading'
-          ? '#ffd25a'
-          : state === 'paused'
-            ? '#ff4e38'
-            : '#58e8ff'
-    c.fillStyle = bg
-    c.fillRect(0, 0, 512, 320)
-    c.strokeStyle = accent
-    c.lineWidth = 6
-    c.strokeRect(10, 10, 492, 300)
-    c.fillStyle = accent
-    c.fillRect(10, 10, 492, 52)
-    c.fillStyle = '#091118'
-    c.font = '900 29px "Barlow Condensed", sans-serif'
-    c.textAlign = 'left'
-    c.fillText('IRONSPIRE // SECRET BLUEPRINT VAULT', 24, 46)
+function drawBlueprintScreen(
+  c: CanvasRenderingContext2D,
+  state: MainframeVisualState,
+  progress: number,
+) {
+  const bg =
+    state === 'complete'
+      ? '#081e16'
+      : state === 'uploading'
+        ? '#1e1606'
+        : state === 'paused'
+          ? '#240b0a'
+          : '#0a1420'
+  const accent =
+    state === 'complete'
+      ? '#3cf296'
+      : state === 'uploading'
+        ? '#ffd25a'
+        : state === 'paused'
+          ? '#ff4e38'
+          : '#58e8ff'
+  c.fillStyle = bg
+  c.fillRect(0, 0, 512, 320)
+  c.strokeStyle = accent
+  c.lineWidth = 6
+  c.strokeRect(10, 10, 492, 300)
+  c.fillStyle = accent
+  c.fillRect(10, 10, 492, 52)
+  c.fillStyle = '#091118'
+  c.font = '900 29px "Barlow Condensed", sans-serif'
+  c.textAlign = 'left'
+  c.fillText('IRONSPIRE // SECRET BLUEPRINT VAULT', 24, 46)
 
-    c.fillStyle = '#eef8ff'
-    c.font = '800 40px "Barlow Condensed", sans-serif'
-    const title =
-      state === 'complete'
-        ? 'BLUEPRINT STOLEN · +BONUS SECURED'
-        : state === 'uploading'
-          ? `DOWNLOADING BLUEPRINT · ${Math.round(progress * 100)}%`
-          : state === 'paused'
-            ? `DOWNLOAD PAUSED · ${Math.round(progress * 100)}%`
-            : 'PROTOTYPE BLUEPRINT · ONLINE'
-    c.fillText(title, 24, 128)
+  c.fillStyle = '#eef8ff'
+  c.font = '800 40px "Barlow Condensed", sans-serif'
+  const title =
+    state === 'complete'
+      ? 'BLUEPRINT STOLEN · +BONUS SECURED'
+      : state === 'uploading'
+        ? `DOWNLOADING BLUEPRINT · ${Math.round(progress * 100)}%`
+        : state === 'paused'
+          ? `DOWNLOAD PAUSED · ${Math.round(progress * 100)}%`
+          : 'PROTOTYPE BLUEPRINT · ONLINE'
+  c.fillText(title, 24, 128)
 
-    c.fillStyle = '#a4bccb'
-    c.font = '700 22px Barlow, sans-serif'
-    const sub =
-      state === 'complete'
-        ? 'SCHEMATICS ENCRYPTED ON OPERATOR UPLINK'
-        : state === 'uploading'
-          ? 'HOLD VAULT TETHER · SECURITY ALERTED'
-          : state === 'paused'
-            ? 'RETURN INSIDE VAULT RANGE TO RESUME'
-            : 'PRESS [F] TO STEAL BLUEPRINT (+BONUS)'
-    c.fillText(sub, 24, 174)
+  c.fillStyle = '#a4bccb'
+  c.font = '700 22px Barlow, sans-serif'
+  const sub =
+    state === 'complete'
+      ? 'SCHEMATICS ENCRYPTED ON OPERATOR UPLINK'
+      : state === 'uploading'
+        ? 'HOLD VAULT TETHER · SECURITY ALERTED'
+        : state === 'paused'
+          ? 'RETURN INSIDE VAULT RANGE TO RESUME'
+          : 'PRESS [F] TO STEAL BLUEPRINT (+BONUS)'
+  c.fillText(sub, 24, 174)
 
-    c.fillStyle = '#18242e'
-    c.fillRect(24, 214, 464, 34)
-    c.fillStyle = accent
-    c.fillRect(28, 218, Math.round(456 * Math.max(0, Math.min(1, progress))), 26)
-  })
+  c.fillStyle = '#18242e'
+  c.fillRect(24, 214, 464, 34)
+  c.fillStyle = accent
+  c.fillRect(28, 218, Math.round(456 * Math.max(0, Math.min(1, progress))), 26)
 }
 
 /**
@@ -824,7 +826,7 @@ export function vault(
   // Smooth concrete staging pad atop overlook ridge
   box(staticWorld, asphalt, 0, 4.21, 51.2, 18.0, 0.03, 10.4)
   for (const s of [-1, 1]) {
-    box(staticWorld, yellow, s * 8.6, 4.23, 51.2, 0.12, 0.01, 10.2)
+    box(staticWorld, yellow, s * 8.6, 4.23, 51.2, 0.12, 0.01, 10.2).castShadow = false
   }
   // Low tactical observation sandbag/concrete parapet along the overlook cliff edge (open central rampway x in [-6, 6]!)
   permWall(cement, -11.5, 4.74, 45.4, 9.8, 1.08, 0.68, true)
@@ -871,9 +873,9 @@ export function vault(
   // so a colossal 23m-radius Nova crater cleanly swallows the north gate approach without floating asphalt!
   box(staticWorld, asphalt, 0, 0.01, 22.4, 10.2, 0.02, 17.2)
   for (const s of [-1, 1]) {
-    box(staticWorld, yellow, s * 4.6, 0.024, 22.4, 0.1, 0.008, 17.0)
+    box(staticWorld, yellow, s * 4.6, 0.024, 22.4, 0.1, 0.008, 17.0).castShadow = false
   }
-  box(intactStatic, asphalt, 0, 0.01, 10.9, 10.2, 0.02, 5.8)
+  box(intactStatic, asphalt, 0, 0.01, 10.9, 10.2, 0.02, 5.8).castShadow = false
   for (const s of [-1, 1]) {
     box(intactStatic, yellow, s * 4.6, 0.024, 10.9, 0.1, 0.008, 5.6)
   }
@@ -931,6 +933,7 @@ export function vault(
     transparent: true,
     opacity: 0.14,
     side: T.DoubleSide,
+    forceSinglePass: true,
     depthWrite: false,
     toneMapped: false,
   })
@@ -976,6 +979,7 @@ export function vault(
     transparent: true,
     opacity: 0.14,
     side: T.DoubleSide,
+    forceSinglePass: true,
     depthWrite: false,
     toneMapped: false,
   })
@@ -1015,7 +1019,9 @@ export function vault(
     if (Math.abs(x) < 6 && z > 8) continue
     if (z > 43) continue
     const r = 0.16 + rng() * 0.36
-    cylinder(staticWorld, fabric(0xb68156, 0.94), x, 0.005, z, r, 0.008, 7).scale.z = 0.24
+    const pebble = cylinder(staticWorld, fabric(0xb68156, 0.94), x, 0.005, z, r, 0.008, 7)
+    pebble.scale.z = 0.24
+    pebble.castShadow = false
   }
   bake(staticWorld)
   freezeStatic(staticWorld)
@@ -1024,7 +1030,7 @@ export function vault(
   // 2. INTACT IRONSPIRE FORTRESS BASE (x in [-24, 24], z in [-28, 8], centered at (0, 0, -10))
   // ============================================================================
   // Courtyard tarmac & facility interior slabs
-  box(intactStatic, asphalt, 0, 0.01, 2.5, 12.5, 0.02, 11.5)
+  box(intactStatic, asphalt, 0, 0.01, 2.5, 12.5, 0.02, 11.5).castShadow = false
   box(intactStatic, vaultTile, -12.25, 0.015, -10.5, 15.5, 0.03, 15.0) // Blueprint Vault floor
   box(intactStatic, cement, 3.25, 0.012, -10.5, 15.5, 0.024, 15.0) // Atrium & East Wing floor
 
@@ -1167,7 +1173,14 @@ export function vault(
   box(bpStatic, darkWall, 0, 1.38, -0.05, 1.18, 0.78, 0.16, 0.03)
   bake(bpStatic)
   freezeStatic(bpStatic)
-  let mfTex = buildBlueprintScreenTexture('idle', 0)
+  const mfCanvas = document.createElement('canvas')
+  mfCanvas.width = 512
+  mfCanvas.height = 320
+  const mfCtx = mfCanvas.getContext('2d')!
+  drawBlueprintScreen(mfCtx, 'idle', 0)
+  const mfTex = new T.CanvasTexture(mfCanvas)
+  mfTex.colorSpace = T.SRGBColorSpace
+  mfTex.anisotropy = 16
   const mfScreenMat = new T.MeshBasicMaterial({ map: mfTex, toneMapped: false })
   decal(bpGroup, mfScreenMat, 0, 1.38, 0.04, 1.06, 0.66)
   decal(bpGroup, mfScreenMat, 0, 1.38, -0.14, 1.06, 0.66).rotation.y = Math.PI
@@ -1202,6 +1215,7 @@ export function vault(
     transparent: true,
     opacity: 0.48,
     side: T.DoubleSide,
+    forceSinglePass: true,
     depthWrite: false,
     toneMapped: false,
   })
@@ -1276,13 +1290,15 @@ export function vault(
   bake(intactStatic)
   freezeStatic(intactStatic)
 
-  // Cool holographic vault accent light inside intact Blueprint Vault & warm tungsten inside Command Tower
+  // Permanent accent PointLights hosted directly on root so craterBase()/restoreBase() NEVER change NUM_POINT_LIGHTS!
+  let accentLightA: T.PointLight | null = null
+  let accentLightB: T.PointLight | null = null
   if (!isSoftwareRenderMode()) {
-    const vaultGlow = new T.PointLight(0x52d8ff, 6.4, 18, 1.55)
-    vaultGlow.position.set(-12.0, 2.75, -10.5)
-    const cmdGlow = new T.PointLight(0xffc982, 5.2, 17, 1.55)
-    cmdGlow.position.set(-1.5, 6.1, -22.5)
-    intactRoot.add(vaultGlow, cmdGlow)
+    accentLightA = new T.PointLight(0x52d8ff, 6.4, 18, 1.55)
+    accentLightA.position.set(-12.0, 2.75, -10.5)
+    accentLightB = new T.PointLight(0xffc982, 5.2, 17, 1.55)
+    accentLightB.position.set(-1.5, 6.1, -22.5)
+    root.add(accentLightA, accentLightB)
   }
 
   // ============================================================================
@@ -1295,10 +1311,6 @@ export function vault(
   craterMesh.receiveShadow = true
   ruinsRoot.add(craterMesh)
   freezeStatic(craterMesh)
-  // Incandescent magma/ember pit light illuminating crater walls & jagged rebar after Air Strike!
-  const craterGlow = new T.PointLight(0xff681a, 14.0, 24, 1.45)
-  craterGlow.position.set(VAULT_BASE_CENTER.x, -0.35, VAULT_BASE_CENTER.z)
-  ruinsRoot.add(craterGlow)
   // Exact walkable Rapier trimesh collider for the sculpted JDAM crater bowl + 4 corner apron colliders!
   addCollider(ruinsColliders, R.ColliderDesc.trimesh(crater.vertices, crater.indices), false)
   for (const sx of [-1, 1]) {
@@ -1311,9 +1323,9 @@ export function vault(
 
   const ruinsStatic = group(ruinsRoot)
   // Keep north approach tarmac intact under the JDAM checkpoint ruins
-  box(ruinsStatic, asphalt, 0, 0.01, 10.9, 10.2, 0.02, 5.8)
+  box(ruinsStatic, asphalt, 0, 0.01, 10.9, 10.2, 0.02, 5.8).castShadow = false
   for (const s of [-1, 1]) {
-    box(ruinsStatic, yellow, s * 4.6, 0.024, 10.9, 0.1, 0.008, 5.6)
+    box(ruinsStatic, yellow, s * 4.6, 0.024, 10.9, 0.1, 0.008, 5.6).castShadow = false
   }
   const addRubbleBlock = (
     c: Paint,
@@ -1549,10 +1561,6 @@ export function vault(
     freezeStatic(stripe)
   }
 
-  const novaCraterLight = new T.PointLight(0x52e4ff, 0, 44, 1.35)
-  novaCraterLight.position.set(VAULT_BASE_CENTER.x, -1.2, VAULT_BASE_CENTER.z)
-  novaRuinsRoot.add(novaCraterLight)
-
   addCollider(novaRuinsColliders, R.ColliderDesc.trimesh(novaMega.vertices, novaMega.indices), false)
 
   // ============================================================================
@@ -1672,11 +1680,8 @@ export function vault(
     if (state === mfState && bucket === mfProgressBucket) return
     mfState = state
     mfProgressBucket = bucket
-    const prevTex = mfTex
-    mfTex = buildBlueprintScreenTexture(state, progress)
-    mfScreenMat.map = mfTex
-    mfScreenMat.needsUpdate = true
-    prevTex.dispose()
+    drawBlueprintScreen(mfCtx, state, progress)
+    mfTex.needsUpdate = true
     const accent =
       state === 'complete'
         ? 0x3cf296
@@ -1736,7 +1741,14 @@ export function vault(
       novaRuinsRoot.visible = true
       novaHeat = 1.0
       novaHeatUniform.value = 1.0
-      novaCraterLight.intensity = 14.0
+      if (accentLightA) {
+        accentLightA.color.setHex(0x52e4ff)
+        accentLightA.intensity = 14.0
+        accentLightA.distance = 44
+        accentLightA.decay = 1.35
+        accentLightA.position.set(VAULT_BASE_CENTER.x, -1.2, VAULT_BASE_CENTER.z)
+      }
+      if (accentLightB) accentLightB.intensity = 0
       for (const c of novaRuinsColliders) {
         c.setCollisionGroups(DEFAULT_GROUPS)
         c.setSolverGroups(DEFAULT_GROUPS)
@@ -1747,6 +1759,14 @@ export function vault(
     } else {
       novaRuinsRoot.visible = false
       ruinsRoot.visible = true
+      if (accentLightA) {
+        accentLightA.color.setHex(0xff681a)
+        accentLightA.intensity = 14.0
+        accentLightA.distance = 24
+        accentLightA.decay = 1.45
+        accentLightA.position.set(VAULT_BASE_CENTER.x, -0.35, VAULT_BASE_CENTER.z)
+      }
+      if (accentLightB) accentLightB.intensity = 0
       for (const c of ruinsColliders) {
         c.setCollisionGroups(DEFAULT_GROUPS)
         c.setSolverGroups(DEFAULT_GROUPS)
@@ -1763,7 +1783,20 @@ export function vault(
     craterStyle = 'none'
     novaHeat = 0
     novaHeatUniform.value = 0
-    novaCraterLight.intensity = 0
+    if (accentLightA) {
+      accentLightA.color.setHex(0x52d8ff)
+      accentLightA.intensity = 6.4
+      accentLightA.distance = 18
+      accentLightA.decay = 1.55
+      accentLightA.position.set(-12.0, 2.75, -10.5)
+    }
+    if (accentLightB) {
+      accentLightB.color.setHex(0xffc982)
+      accentLightB.intensity = 5.2
+      accentLightB.distance = 17
+      accentLightB.decay = 1.55
+      accentLightB.position.set(-1.5, 6.1, -22.5)
+    }
     ruinsRoot.visible = false
     novaRuinsRoot.visible = false
     for (const c of ruinsColliders) {
@@ -1877,7 +1910,7 @@ export function vault(
       if (novaHeat > 0) {
         novaHeat = Math.max(0, novaHeat - dt * 0.28)
         novaHeatUniform.value = novaHeat
-        novaCraterLight.intensity = novaHeat * novaHeat * 14.0
+        if (accentLightA) accentLightA.intensity = novaHeat * novaHeat * 14.0
       }
     } else {
       // Flickering cooling molten slag fissures & crater pit glow inside the blasted epicenter!
@@ -1885,7 +1918,9 @@ export function vault(
         const flick = 1.25 + 0.75 * Math.sin(time * (3.2 + i * 0.9) + i * 1.7)
         ruinGlowMats[i].color.setHex(i % 2 === 0 ? 0xff5a16 : 0xff8c24).multiplyScalar(flick)
       }
-      craterGlow.intensity = 11.5 + 4.5 * Math.sin(time * 4.3) * Math.cos(time * 2.1 + 0.8)
+      if (accentLightA) {
+        accentLightA.intensity = 11.5 + 4.5 * Math.sin(time * 4.3) * Math.cos(time * 2.1 + 0.8)
+      }
     }
 
     if (exfilActive || (vipEvacActive && vipEvacPadIdx === 0)) {

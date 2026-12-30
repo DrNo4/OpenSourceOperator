@@ -57,6 +57,10 @@ void main() {
   }
 
   float zC = linearizeDepth(rawD);
+  if (zC >= 68.0) {
+    gl_FragColor = vec4(1.0, 1.0, clamp(zC / uFar, 0.0, 1.0), 1.0);
+    return;
+  }
   vec3 P = viewPosFromDepth(vUv, zC);
 
   // Edge-preserving view-space normal reconstruction (minimum depth-delta neighbor avoids silhouette halos!)
@@ -153,6 +157,10 @@ varying vec2 vUv;
 void main() {
   vec4 c0 = texture2D(tAo, vUv);
   float z0 = c0.z;
+  if (z0 >= 0.999) {
+    gl_FragColor = vec4(1.0, 1.0, z0, 1.0);
+    return;
+  }
   vec2 sum = c0.xy * 0.32;
   float wSum = 0.32;
 
@@ -202,7 +210,7 @@ void main() {
 
   // Subtle realistic desert heat-mirage shimmer over sun-baked terrain (> 24m)
   vec2 sampleUv = vUv;
-  if (uOutdoor > 0.1 && rawD < 0.9997 && linZ > 22.0) {
+  if (uOutdoor > 0.1 && rawD < 0.9997 && linZ > 22.0 && vUv.y < 0.75) {
     float hazeAmt = smoothstep(22.0, 72.0, linZ) * smoothstep(0.75, 0.22, vUv.y) * uOutdoor * (1.0 - uBulletTime * 0.65);
     float wave = sin(vUv.y * 85.0 - uTime * 7.5 + sin(vUv.x * 28.0) * 2.0);
     sampleUv.x += wave * 0.00055 * hazeAmt;
@@ -398,6 +406,15 @@ void evalLensBlood(
   if (intensity <= 0.005) return;
 
   float aspect = uTexel.y / max(uTexel.x, 1e-5);
+  float invAsp = 1.0 / max(aspect, 1e-4);
+  float sAbs = abs(slide);
+  float iPad = max(1.0, intensity);
+  float clearHeavy = 0.45 - length(vec2(0.059 * iPad * invAsp, (0.092 * sAbs + 0.059 * iPad) / 0.84));
+  float clearStreak = 0.44 - length(vec2(0.084 * iPad * invAsp, (0.029 * sAbs + 0.084 * iPad) / 0.84));
+  float clearMicro = 0.41 - length(vec2(0.017 * iPad * invAsp, (0.008 * sAbs + 0.017 * iPad) / 0.84));
+  float clearR = min(clearHeavy, min(clearStreak, clearMicro));
+  vec2 eClear = vec2(uv.x - 0.5, (uv.y - 0.5) / 0.84);
+  if (clearR > 0.0 && dot(eClear, eClear) < clearR * clearR) return;
   // 3 organic peripheral splash cluster anchor angles (never evenly spaced around a clock!)
   vec2 clRnd0 = hash21(seed * 5.71 + 1.3);
   vec2 clRnd1 = hash21(seed * 9.13 + 4.7);
@@ -1088,13 +1105,25 @@ export class PostFX {
 
       this.quad.material = this.worldEnhanceMat
       r.setRenderTarget(this.sceneTarget)
-      r.clear(true, false, false)
-      r.render(this.quadScene, this.quadCam)
-
-      // 5. Render depth-cleared First-Person ViewModel right on top into MSAA HDR sceneTarget!
       if (viewScene && viewCamera) {
-        r.clearDepth()
+        r.state.buffers.depth.setMask(true)
+        r.clear(true, true, false)
+        if (!this.hasMultisampledRtt && this.sceneTarget.samples > 0) {
+          const savedSamples = this.sceneTarget.samples
+          this.sceneTarget.samples = 0
+          try {
+            r.render(this.quadScene, this.quadCam)
+          } finally {
+            this.sceneTarget.samples = savedSamples
+          }
+        } else {
+          r.render(this.quadScene, this.quadCam)
+        }
+        // 5. Render First-Person ViewModel right on top into MSAA HDR sceneTarget!
         r.render(viewScene, viewCamera)
+      } else {
+        r.clear(true, false, false)
+        r.render(this.quadScene, this.quadCam)
       }
     } else {
       // Lightweight fast path for software rasterizers (SwiftShader): direct render into sceneTarget

@@ -161,6 +161,45 @@ const _rd = new V()
 const _nWorld = new V()
 const _pLocal = new V()
 
+function updateBoneMatrix(bone: T.Object3D, parent: T.Object3D) {
+  if (bone.matrixAutoUpdate) bone.updateMatrix()
+  bone.matrixWorld.multiplyMatrices(parent.matrixWorld, bone.matrix)
+  bone.matrixWorldNeedsUpdate = false
+}
+
+export function updateRigBoneMatrices(rig: RigParts): void {
+  const root = rig.root
+  if (root.matrixAutoUpdate) root.updateMatrix()
+  if (root.parent) {
+    root.parent.updateWorldMatrix(true, false)
+    root.matrixWorld.multiplyMatrices(root.parent.matrixWorld, root.matrix)
+  } else {
+    root.matrixWorld.copy(root.matrix)
+  }
+  root.matrixWorldNeedsUpdate = false
+
+  if (rig.pelvis) updateBoneMatrix(rig.pelvis, root)
+  const body = rig.body
+  updateBoneMatrix(body, root)
+  updateBoneMatrix(rig.head, body)
+  const arm0 = rig.arms[0]
+  const arm1 = rig.arms[1]
+  updateBoneMatrix(arm0, body)
+  updateBoneMatrix(arm1, body)
+  if (rig.forearms) {
+    updateBoneMatrix(rig.forearms[0], arm0)
+    updateBoneMatrix(rig.forearms[1], arm1)
+  }
+  const leg0 = rig.legs[0]
+  const leg1 = rig.legs[1]
+  updateBoneMatrix(leg0, root)
+  updateBoneMatrix(leg1, root)
+  if (rig.shins) {
+    updateBoneMatrix(rig.shins[0], leg0)
+    updateBoneMatrix(rig.shins[1], leg1)
+  }
+}
+
 function rayObb(
   origin: Vec,
   dir: Vec,
@@ -173,10 +212,41 @@ function rayObb(
   hy: number,
   hz: number,
 ): number {
-  _inv.copy(parent.matrixWorld).invert()
-  _ro.copy(origin).applyMatrix4(_inv)
-  // Transform direction vector without translation (humanoid parts are unit-scaled).
-  _rd.copy(dir).transformDirection(_inv)
+  const e = parent.matrixWorld.elements
+  const isRigid =
+    e[3] === 0 &&
+    e[7] === 0 &&
+    e[11] === 0 &&
+    e[15] === 1 &&
+    Math.abs(e[0] * e[0] + e[1] * e[1] + e[2] * e[2] - 1) < 1e-4 &&
+    Math.abs(e[4] * e[4] + e[5] * e[5] + e[6] * e[6] - 1) < 1e-4 &&
+    Math.abs(e[8] * e[8] + e[9] * e[9] + e[10] * e[10] - 1) < 1e-4 &&
+    Math.abs(e[0] * e[4] + e[1] * e[5] + e[2] * e[6]) < 1e-4 &&
+    Math.abs(e[0] * e[8] + e[1] * e[9] + e[2] * e[10]) < 1e-4 &&
+    Math.abs(e[4] * e[8] + e[5] * e[9] + e[6] * e[10]) < 1e-4
+
+  if (isRigid) {
+    const ox = origin.x - e[12]
+    const oy = origin.y - e[13]
+    const oz = origin.z - e[14]
+    _ro.set(
+      e[0] * ox + e[1] * oy + e[2] * oz,
+      e[4] * ox + e[5] * oy + e[6] * oz,
+      e[8] * ox + e[9] * oy + e[10] * oz,
+    )
+    _rd.set(
+      e[0] * dir.x + e[1] * dir.y + e[2] * dir.z,
+      e[4] * dir.x + e[5] * dir.y + e[6] * dir.z,
+      e[8] * dir.x + e[9] * dir.y + e[10] * dir.z,
+    )
+    const dLenSq = _rd.lengthSq()
+    if (Math.abs(dLenSq - 1) > 1e-6) _rd.normalize()
+  } else {
+    _inv.copy(parent.matrixWorld).invert()
+    _ro.copy(origin).applyMatrix4(_inv)
+    // Transform direction vector without translation (humanoid parts are unit-scaled).
+    _rd.copy(dir).transformDirection(_inv)
+  }
   let tmin = 0
   let tmax = maxDist
   let hitAxis = -1
@@ -250,9 +320,14 @@ function rayObb(
 
   if (tmin < 0 || tmin > maxDist) return -1
   _pLocal.copy(_ro).addScaledVector(_rd, tmin)
-  if (hitAxis === -1) _nWorld.copy(_rd).negate().normalize()
-  else _nWorld.set(hitAxis === 0 ? hitSign : 0, hitAxis === 1 ? hitSign : 0, hitAxis === 2 ? hitSign : 0)
-  _nWorld.transformDirection(parent.matrixWorld)
+  if (isRigid && hitAxis !== -1) {
+    const col = hitAxis * 4
+    _nWorld.set(e[col] * hitSign, e[col + 1] * hitSign, e[col + 2] * hitSign)
+  } else {
+    if (hitAxis === -1) _nWorld.copy(_rd).negate().normalize()
+    else _nWorld.set(hitAxis === 0 ? hitSign : 0, hitAxis === 1 ? hitSign : 0, hitAxis === 2 ? hitSign : 0)
+    _nWorld.transformDirection(parent.matrixWorld)
+  }
   return tmin
 }
 
@@ -291,7 +366,7 @@ export function raycastAnatomy(
   penetratesLimb: boolean,
   skipMatrixUpdate = false,
 ): ZoneHit | null {
-  if (!skipMatrixUpdate) rig.root.updateMatrixWorld(true)
+  if (!skipMatrixUpdate) updateRigBoneMatrices(rig)
 
   let bestZone: HitZone | null = null
   let bestSub: HitSubPart = 'body'
@@ -317,35 +392,6 @@ export function raycastAnatomy(
     vitalNy = 0,
     vitalNz = 0
 
-  const record = (zone: HitZone, sub: HitSubPart, part: T.Object3D, t: number, graceKill: boolean) => {
-    if (t < bestDist) {
-      bestZone = zone
-      bestSub = sub
-      bestPart = part
-      bestDist = t
-      bestGrace = graceKill
-      bestLx = _pLocal.x
-      bestLy = _pLocal.y
-      bestLz = _pLocal.z
-      bestNx = _nWorld.x
-      bestNy = _nWorld.y
-      bestNz = _nWorld.z
-    }
-    if ((zone === 'head' || zone === 'vitals') && t < vitalDist) {
-      vitalZone = zone
-      vitalSub = sub
-      vitalPart = part
-      vitalDist = t
-      vitalGraceHit = graceKill
-      vitalLx = _pLocal.x
-      vitalLy = _pLocal.y
-      vitalLz = _pLocal.z
-      vitalNx = _nWorld.x
-      vitalNy = _nWorld.y
-      vitalNz = _nWorld.z
-    }
-  }
-
   const downed = isDowned(anatomy)
   const useArticulatedParts = !anatomy.alive || downed
 
@@ -364,8 +410,34 @@ export function raycastAnatomy(
       0.2 + headGrace,
     )
     if (t >= 0) {
-      const coreHeadDist = distToBoxCoords(_pLocal.x, _pLocal.y, _pLocal.z, 0, 0.19, 0.03, 0.2, 0.21, 0.2)
-      record('head', 'head', rig.head, t, coreHeadDist > 0.005)
+      const graceKill =
+        distToBoxCoords(_pLocal.x, _pLocal.y, _pLocal.z, 0, 0.19, 0.03, 0.2, 0.21, 0.2) > 0.005
+      if (t < bestDist) {
+        bestZone = 'head'
+        bestSub = 'head'
+        bestPart = rig.head
+        bestDist = t
+        bestGrace = graceKill
+        bestLx = _pLocal.x
+        bestLy = _pLocal.y
+        bestLz = _pLocal.z
+        bestNx = _nWorld.x
+        bestNy = _nWorld.y
+        bestNz = _nWorld.z
+      }
+      if (t < vitalDist) {
+        vitalZone = 'head'
+        vitalSub = 'head'
+        vitalPart = rig.head
+        vitalDist = t
+        vitalGraceHit = graceKill
+        vitalLx = _pLocal.x
+        vitalLy = _pLocal.y
+        vitalLz = _pLocal.z
+        vitalNx = _nWorld.x
+        vitalNy = _nWorld.y
+        vitalNz = _nWorld.z
+      }
     }
   }
 
@@ -401,51 +473,208 @@ export function raycastAnatomy(
         zone = 'vitals'
         graceKill = true
       }
-      record(zone, 'body', rig.body, t, graceKill)
+      if (t < bestDist) {
+        bestZone = zone
+        bestSub = 'body'
+        bestPart = rig.body
+        bestDist = t
+        bestGrace = graceKill
+        bestLx = _pLocal.x
+        bestLy = _pLocal.y
+        bestLz = _pLocal.z
+        bestNx = _nWorld.x
+        bestNy = _nWorld.y
+        bestNz = _nWorld.z
+      }
+      if (zone === 'vitals' && t < vitalDist) {
+        vitalZone = zone
+        vitalSub = 'body'
+        vitalPart = rig.body
+        vitalDist = t
+        vitalGraceHit = graceKill
+        vitalLx = _pLocal.x
+        vitalLy = _pLocal.y
+        vitalLz = _pLocal.z
+        vitalNx = _nWorld.x
+        vitalNy = _nWorld.y
+        vitalNz = _nWorld.z
+      }
     }
   }
 
   if (!anatomy.severed.armR) {
     const t = rayObb(origin, dir, maxDist, rig.arms[0], 0, -0.22, 0.14, 0.145, 0.34, 0.28)
-    if (t >= 0) record('armR', 'armR', rig.arms[0], t, false)
+    if (t >= 0 && t < bestDist) {
+      bestZone = 'armR'
+      bestSub = 'armR'
+      bestPart = rig.arms[0]
+      bestDist = t
+      bestGrace = false
+      bestLx = _pLocal.x
+      bestLy = _pLocal.y
+      bestLz = _pLocal.z
+      bestNx = _nWorld.x
+      bestNy = _nWorld.y
+      bestNz = _nWorld.z
+    }
     if (useArticulatedParts && rig.forearms) {
       const tf = rayObb(origin, dir, maxDist, rig.forearms[0], 0.06, -0.09, 0.14, 0.11, 0.14, 0.2)
-      if (tf >= 0) record('armR', 'forearmR', rig.forearms[0], tf, false)
+      if (tf >= 0 && tf < bestDist) {
+        bestZone = 'armR'
+        bestSub = 'forearmR'
+        bestPart = rig.forearms[0]
+        bestDist = tf
+        bestGrace = false
+        bestLx = _pLocal.x
+        bestLy = _pLocal.y
+        bestLz = _pLocal.z
+        bestNx = _nWorld.x
+        bestNy = _nWorld.y
+        bestNz = _nWorld.z
+      }
     }
   }
   if (!anatomy.severed.armL) {
     const t = rayObb(origin, dir, maxDist, rig.arms[1], 0, -0.22, 0.12, 0.145, 0.34, 0.25)
-    if (t >= 0) record('armL', 'armL', rig.arms[1], t, false)
+    if (t >= 0 && t < bestDist) {
+      bestZone = 'armL'
+      bestSub = 'armL'
+      bestPart = rig.arms[1]
+      bestDist = t
+      bestGrace = false
+      bestLx = _pLocal.x
+      bestLy = _pLocal.y
+      bestLz = _pLocal.z
+      bestNx = _nWorld.x
+      bestNy = _nWorld.y
+      bestNz = _nWorld.z
+    }
     if (useArticulatedParts && rig.forearms) {
       const tf = rayObb(origin, dir, maxDist, rig.forearms[1], -0.06, -0.09, 0.14, 0.11, 0.14, 0.2)
-      if (tf >= 0) record('armL', 'forearmL', rig.forearms[1], tf, false)
+      if (tf >= 0 && tf < bestDist) {
+        bestZone = 'armL'
+        bestSub = 'forearmL'
+        bestPart = rig.forearms[1]
+        bestDist = tf
+        bestGrace = false
+        bestLx = _pLocal.x
+        bestLy = _pLocal.y
+        bestLz = _pLocal.z
+        bestNx = _nWorld.x
+        bestNy = _nWorld.y
+        bestNz = _nWorld.z
+      }
     }
   }
   if (!anatomy.severed.legR) {
     if (rig.shins) {
       const t = rayObb(origin, dir, maxDist, rig.legs[0], 0, -0.22, 0.01, 0.14, 0.25, 0.15)
-      if (t >= 0) record('legR', 'legR', rig.legs[0], t, false)
+      if (t >= 0 && t < bestDist) {
+        bestZone = 'legR'
+        bestSub = 'legR'
+        bestPart = rig.legs[0]
+        bestDist = t
+        bestGrace = false
+        bestLx = _pLocal.x
+        bestLy = _pLocal.y
+        bestLz = _pLocal.z
+        bestNx = _nWorld.x
+        bestNy = _nWorld.y
+        bestNz = _nWorld.z
+      }
       const ts = rayObb(origin, dir, maxDist, rig.shins[0], 0, -0.22, 0.03, 0.13, 0.26, 0.17)
-      if (ts >= 0) record('legR', 'shinR', rig.shins[0], ts, false)
+      if (ts >= 0 && ts < bestDist) {
+        bestZone = 'legR'
+        bestSub = 'shinR'
+        bestPart = rig.shins[0]
+        bestDist = ts
+        bestGrace = false
+        bestLx = _pLocal.x
+        bestLy = _pLocal.y
+        bestLz = _pLocal.z
+        bestNx = _nWorld.x
+        bestNy = _nWorld.y
+        bestNz = _nWorld.z
+      }
     } else {
       const t = rayObb(origin, dir, maxDist, rig.legs[0], 0, -0.45, 0.02, 0.14, 0.46, 0.17)
-      if (t >= 0) record('legR', 'legR', rig.legs[0], t, false)
+      if (t >= 0 && t < bestDist) {
+        bestZone = 'legR'
+        bestSub = 'legR'
+        bestPart = rig.legs[0]
+        bestDist = t
+        bestGrace = false
+        bestLx = _pLocal.x
+        bestLy = _pLocal.y
+        bestLz = _pLocal.z
+        bestNx = _nWorld.x
+        bestNy = _nWorld.y
+        bestNz = _nWorld.z
+      }
     }
   }
   if (!anatomy.severed.legL) {
     if (rig.shins) {
       const t = rayObb(origin, dir, maxDist, rig.legs[1], 0, -0.22, 0.01, 0.14, 0.25, 0.15)
-      if (t >= 0) record('legL', 'legL', rig.legs[1], t, false)
+      if (t >= 0 && t < bestDist) {
+        bestZone = 'legL'
+        bestSub = 'legL'
+        bestPart = rig.legs[1]
+        bestDist = t
+        bestGrace = false
+        bestLx = _pLocal.x
+        bestLy = _pLocal.y
+        bestLz = _pLocal.z
+        bestNx = _nWorld.x
+        bestNy = _nWorld.y
+        bestNz = _nWorld.z
+      }
       const ts = rayObb(origin, dir, maxDist, rig.shins[1], 0, -0.22, 0.03, 0.13, 0.26, 0.17)
-      if (ts >= 0) record('legL', 'shinL', rig.shins[1], ts, false)
+      if (ts >= 0 && ts < bestDist) {
+        bestZone = 'legL'
+        bestSub = 'shinL'
+        bestPart = rig.shins[1]
+        bestDist = ts
+        bestGrace = false
+        bestLx = _pLocal.x
+        bestLy = _pLocal.y
+        bestLz = _pLocal.z
+        bestNx = _nWorld.x
+        bestNy = _nWorld.y
+        bestNz = _nWorld.z
+      }
     } else {
       const t = rayObb(origin, dir, maxDist, rig.legs[1], 0, -0.45, 0.02, 0.14, 0.46, 0.17)
-      if (t >= 0) record('legL', 'legL', rig.legs[1], t, false)
+      if (t >= 0 && t < bestDist) {
+        bestZone = 'legL'
+        bestSub = 'legL'
+        bestPart = rig.legs[1]
+        bestDist = t
+        bestGrace = false
+        bestLx = _pLocal.x
+        bestLy = _pLocal.y
+        bestLz = _pLocal.z
+        bestNx = _nWorld.x
+        bestNy = _nWorld.y
+        bestNz = _nWorld.z
+      }
     }
   }
   if (useArticulatedParts && rig.pelvis) {
     const tp = rayObb(origin, dir, maxDist, rig.pelvis, 0, 0, 0, 0.24, 0.12, 0.17)
-    if (tp >= 0) record('torso', 'pelvis', rig.pelvis, tp, false)
+    if (tp >= 0 && tp < bestDist) {
+      bestZone = 'torso'
+      bestSub = 'pelvis'
+      bestPart = rig.pelvis
+      bestDist = tp
+      bestGrace = false
+      bestLx = _pLocal.x
+      bestLy = _pLocal.y
+      bestLz = _pLocal.z
+      bestNx = _nWorld.x
+      bestNy = _nWorld.y
+      bestNz = _nWorld.z
+    }
   }
 
   if (!bestZone) return null
