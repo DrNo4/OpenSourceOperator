@@ -706,7 +706,7 @@ export class Effects {
       novaGroup.visible = false
 
       root.add(fragGroup, heGroup, novaGroup)
-      const halo = glow(root, 0xff3b1c, 0, 0.03, 0, 0.65)
+      const halo = glow(root, 0xff3b1c, 0, 0.03, 0, 0.65, true)
       root.visible = false
       scene.add(root)
       this.grenadePool.push({ root, halo, led, ledMat, fragGroup, heGroup, novaGroup, inUse: false })

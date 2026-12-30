@@ -1555,7 +1555,7 @@ export class Ragdoll {
    * arm self-collision promotion, anti-twitch sleep damping, and OOB safety in `worldDt`.
    * Returns heavy impact speed (> 0) for callers not using `detectImpacts()`.
    */
-  update(worldDt: number, useCache = false): number {
+  update(worldDt: number, useCache = false, minFloorY = -3.5): number {
     if (this.destroyed || worldDt <= 0) return 0
     this.age += worldDt
     this.coreThudCd = Math.max(0, this.coreThudCd - worldDt)
@@ -1981,7 +1981,7 @@ export class Ragdoll {
       ) {
         hasBadRotOrVel = true
       }
-      if (t.y < -3.5 || Math.abs(t.x) > oobLim || Math.abs(t.z) > oobLim) {
+      if (t.y < minFloorY || Math.abs(t.x) > oobLim || Math.abs(t.z) > oobLim) {
         hasOob = true
       }
     }
@@ -2007,7 +2007,7 @@ export class Ragdoll {
         if (t.y > maxY) maxY = t.y
         if (t.z < minZ) minZ = t.z
         if (t.z > maxZ) maxZ = t.z
-        if (t.y < -3.5 || Math.abs(t.x) > oobLim || Math.abs(t.z) > oobLim) hasOob = true
+        if (t.y < minFloorY || Math.abs(t.x) > oobLim || Math.abs(t.z) > oobLim) hasOob = true
       }
 
       const coherentSpan =

@@ -2637,9 +2637,10 @@ export class GoreSystem {
     gibScale = 1,
     style: SprayStyle = 'ballistic',
     slashTangent?: Vec,
+    floorHint?: BloodSurfaceInfo,
   ) {
     const baseDir = dir.clone().normalize()
-    const floorHint = this.resolveFloor(pos.x, pos.y, pos.z)
+    floorHint = floorHint ?? this.resolveFloor(pos.x, pos.y, pos.z)
 
     if (style === 'blunt') {
       // Blunt kinetic slam: compact bruised mist & cloth dust puff, almost zero blood splatter!
@@ -2958,7 +2959,16 @@ export class GoreSystem {
   /**
    * High-energy thermal plasma/lightsaber cauterized burst — molten orange embers & dark vapor instead of blood!
    */
-  thermalSpray(pos: Vec, dir: Vec, intensity: number, lethal: boolean, slagScale = 1, slashTangent?: Vec) {
+  thermalSpray(
+    pos: Vec,
+    dir: Vec,
+    intensity: number,
+    lethal: boolean,
+    slagScale = 1,
+    slashTangent?: Vec,
+    floorHint?: BloodSurfaceInfo,
+  ) {
+    const fl = floorHint ?? this.resolveFloor(pos.x, pos.y, pos.z)
     const n = Math.min(48, Math.max(8, Math.round((lethal ? 26 : 13) * intensity)))
     const baseDir = dir.clone().normalize()
     const tan = slashTangent && slashTangent.lengthSq() > 1e-6 ? slashTangent.clone().normalize() : null
@@ -2990,7 +3000,17 @@ export class GoreSystem {
       const isSmoke = i % 4 === 0
       const col = isSmoke ? CHAR_DARK : i % 3 === 0 ? EMBER_BRIGHT : EMBER_HOT
       const size = isSmoke ? 0.032 : 0.017 + Math.random() * 0.016
-      this.spawnDrop(pos, vel, col, (lethal ? 0.45 : 0.28) + Math.random() * 0.3, size, false, true)
+      this.spawnDrop(
+        pos,
+        vel,
+        col,
+        (lethal ? 0.45 : 0.28) + Math.random() * 0.3,
+        size,
+        false,
+        true,
+        false,
+        fl,
+      )
     }
 
     const slagCount = slagScale <= 0 ? 0 : Math.min(10, Math.round((lethal ? 6 : 2) * intensity * slagScale))
@@ -3002,7 +3022,7 @@ export class GoreSystem {
         .multiplyScalar(2.4 + Math.random() * 4.5)
       vel.y += 2.0
       const color = i % 3 === 0 ? EMBER_HOT : CHAR_DARK
-      this.spawnGib(pos, vel, color, (lethal ? 0.95 : 0.68) * (0.7 + Math.random() * 0.5), false)
+      this.spawnGib(pos, vel, color, (lethal ? 0.95 : 0.68) * (0.7 + Math.random() * 0.5), false, false, fl)
     }
 
     // Acrid rising dark seared-tissue char vapor clouds
@@ -3035,19 +3055,20 @@ export class GoreSystem {
     thermal = false,
     style: SprayStyle = 'heavy',
   ) {
+    const fl = this.resolveFloor(neckPos.x, neckPos.y, neckPos.z)
     if (thermal) {
-      this.thermalSpray(neckPos, dir, intensity * 1.6, true)
+      this.thermalSpray(neckPos, dir, intensity * 1.6, true, 1, undefined, fl)
       for (let i = 0; i < Math.min(10, Math.round(6 * intensity)); i++) {
         const vel = dir
           .clone()
           .normalize()
           .multiplyScalar(3.2 + Math.random() * 3.8)
           .add(new V((Math.random() - 0.5) * 3.5, 2.2 + Math.random() * 3, (Math.random() - 0.5) * 3.5))
-        this.spawnGib(neckPos, vel, i % 2 === 0 ? EMBER_HOT : CHAR_DARK, 1.2, false)
+        this.spawnGib(neckPos, vel, i % 2 === 0 ? EMBER_HOT : CHAR_DARK, 1.2, false, false, fl)
       }
       return
     }
-    this.spray(neckPos, dir, intensity * 1.55, true, electric, 1, style)
+    this.spray(neckPos, dir, intensity * 1.55, true, electric, 1, style, undefined, fl)
     // Dramatic crimson aerosol halo hanging at cranial detonation point!
     for (let i = 0; i < 4; i++) {
       const mv = dir
@@ -3079,6 +3100,7 @@ export class GoreSystem {
         !isRail,
         isRail,
         !isRail && Math.random() < 0.5,
+        fl,
       )
     }
     for (let i = 0; i < Math.min(6, Math.round(4 * intensity)); i++) {
@@ -3090,6 +3112,7 @@ export class GoreSystem {
         0.45 + Math.random() * 0.2,
         0.01,
         0.22 + Math.random() * 0.14,
+        fl,
       )
     }
     // Flat curved skull-plate bone shards + wet cranial tissue chunks + helmet fragments
@@ -3110,7 +3133,7 @@ export class GoreSystem {
           : i % 2
             ? ARMOR_OLIVE
             : ARMOR_TAN
-      this.spawnGib(neckPos, vel, col, isBoneShard ? 1.15 : 1.28, isMeatChunk, isBoneShard)
+      this.spawnGib(neckPos, vel, col, isBoneShard ? 1.15 : 1.28, isMeatChunk, isBoneShard, fl)
     }
   }
 
@@ -3210,6 +3233,7 @@ export class GoreSystem {
     const count = full ? 13 : 4
     const baseDir = dir.clone().normalize()
     const baseNorm = normal.clone().normalize()
+    const fl = this.resolveFloor(pos.x, pos.y, pos.z)
 
     for (let i = 0; i < count; i++) {
       const a = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45
@@ -3237,7 +3261,7 @@ export class GoreSystem {
               ? lensHex
               : pal.helmet
       const scale = full ? 0.54 + Math.random() * 0.36 : 0.34 + Math.random() * 0.22
-      this.spawnGib(spawnPos, vel, color, scale, false, true)
+      this.spawnGib(spawnPos, vel, color, scale, false, true, fl)
     }
 
     // Pulverized ceramic/Kevlar dust or molten slag sparks radiating from the crumbling shell
@@ -3265,6 +3289,8 @@ export class GoreSystem {
         0.018 + Math.random() * 0.012,
         false,
         thermal,
+        true,
+        fl,
       )
     }
   }
@@ -5435,6 +5461,7 @@ export class GoreSystem {
         s.target.getWorldQuaternion(_spurtQuat)
         _spurtDir.copy(s.localDir).applyQuaternion(_spurtQuat).normalize()
         const count = Math.max(1, Math.round((s.thermal || s.railgun ? 2 : 3) * s.intensity * pressure))
+        const fl = this.resolveFloor(_spurtPos.x, _spurtPos.y, _spurtPos.z)
         for (let k = 0; k < count; k++) {
           _spurtVel
             .set(
@@ -5469,6 +5496,7 @@ export class GoreSystem {
             !isSpark,
             isSpark,
             !isSpark && Math.random() < 0.55,
+            fl,
           )
           // Rhythmic cohesive liquid arterial jet tendril on systolic peak!
           if (!isSpark && k === 0 && pressure > 0.52) {
@@ -5479,6 +5507,7 @@ export class GoreSystem {
               0.36,
               0.0075 + pressure * 0.006,
               0.14 + pressure * 0.14,
+              fl,
             )
           }
         }

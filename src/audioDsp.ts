@@ -24,20 +24,49 @@ const white = (rng: Rng) => rng() * 2 - 1
 
 const CRACKLE_LUT_SIZE = 256
 const crackleLuts = new Map<number, Float32Array>()
+let lastCrackleP1 = -1
+let lastCrackleL1: Float32Array | null = null
+let lastCrackleP2 = -1
+let lastCrackleL2: Float32Array | null = null
 
 function getCrackleLut(power: number): Float32Array | null {
-  let lut = crackleLuts.get(power)
-  if (lut) return lut
-  if (!Number.isFinite(power) || power <= 0 || crackleLuts.size >= 32) return null
-  lut = new Float32Array(CRACKLE_LUT_SIZE + 1)
-  const inv = 1 / CRACKLE_LUT_SIZE
-  for (let i = 0; i <= CRACKLE_LUT_SIZE; i++) {
-    lut[i] = Math.pow(i * inv, power)
+  if (power === lastCrackleP1) return lastCrackleL1
+  if (power === lastCrackleP2) {
+    const lut = lastCrackleL2
+    lastCrackleP2 = lastCrackleP1
+    lastCrackleL2 = lastCrackleL1
+    lastCrackleP1 = power
+    lastCrackleL1 = lut
+    return lut
   }
-  lut[0] = 0
-  lut[CRACKLE_LUT_SIZE] = 1
-  crackleLuts.set(power, lut)
+  let lut = crackleLuts.get(power)
+  if (!lut) {
+    if (!Number.isFinite(power) || power <= 0 || crackleLuts.size >= 64) return null
+    lut = new Float32Array(CRACKLE_LUT_SIZE + 1)
+    const inv = 1 / CRACKLE_LUT_SIZE
+    for (let i = 0; i <= CRACKLE_LUT_SIZE; i++) {
+      lut[i] = Math.pow(i * inv, power)
+    }
+    lut[0] = 0
+    lut[CRACKLE_LUT_SIZE] = 1
+    crackleLuts.set(power, lut)
+  }
+  lastCrackleP2 = lastCrackleP1
+  lastCrackleL2 = lastCrackleL1
+  lastCrackleP1 = power
+  lastCrackleL1 = lut
   return lut
+}
+
+function crackleFromLut(rng: Rng, lut: Float32Array | null, power: number): number {
+  const u = rng() * 2 - 1
+  const a = u < 0 ? -u : u
+  if (!lut) return (u < 0 ? -1 : u > 0 ? 1 : 0) * Math.pow(a, power)
+  const clamped = a > 1 ? 1 : a
+  const pos = clamped * CRACKLE_LUT_SIZE
+  const idx = pos | 0
+  const mag = idx >= CRACKLE_LUT_SIZE ? 1 : lut[idx] + (lut[idx + 1] - lut[idx]) * (pos - idx)
+  return u < 0 ? -mag : u > 0 ? mag : 0
 }
 
 /** Spiky super-Gaussian crackle sample (models supersonic gas turbulence, gravel, ceramic shatter) */
@@ -134,7 +163,7 @@ function nextSweepUpdateIndex(
   const ratioLog = Math.log(targetFc / f0) / logRatio
   if (!(ratioLog > 0)) return k + 1
   if (ratioLog >= 1) return span
-  return Math.max(k + 1, Math.floor(Math.pow(ratioLog, invExp) * span))
+  return Math.max(k + 1, Math.ceil(Math.pow(ratioLog, invExp) * span))
 }
 
 /** Stateful 2-pole Chamberlin / SVF filter with cached coefficients for fast click-free synthesis */
@@ -797,6 +826,8 @@ function addNoiseBurst(
   const dryMix = 1 - crackleMix
   const crackleGain = crackleMix * 2.8
   const cracklePow = opts.cracklePow ?? 3.0
+  const fastCrackle = cracklePow === 2 || cracklePow === 2.5 || cracklePow === 3 || cracklePow === 4
+  const crackleLut = hasCrackle && !fastCrackle ? getCrackleLut(cracklePow) : null
   const drive = opts.drive ?? 0
   const hasDrive = drive > 0
   const bias = opts.bias ?? 0
@@ -854,7 +885,12 @@ function addNoiseBurst(
     }
     const env = atk * dec
     if (k >= nextUpdateK) {
-      const rawFc = k === 0 ? f0 : f0 * Math.pow(fRatio, Math.pow(u, 0.72))
+      const rawFc =
+        k === 0
+          ? f0
+          : fRatio > 0
+            ? f0 * Math.exp(logRatio * Math.pow(u, 0.72))
+            : f0 * Math.pow(fRatio, Math.pow(u, 0.72))
       const fc = rawFc < 15 ? 15 : rawFc > maxFc ? maxFc : rawFc
       if (lastFc < 0 || Math.abs(fc - lastFc) > fc * 0.004) {
         lastFc = fc
@@ -869,7 +905,10 @@ function addNoiseBurst(
     }
     let s = white(rng)
     if (hasCrackle) {
-      s = s * dryMix + crackle(rng, cracklePow) * crackleGain
+      s =
+        s * dryMix +
+        (fastCrackle ? crackle(rng, cracklePow) : crackleFromLut(rng, crackleLut, cracklePow)) *
+          crackleGain
     }
     const v3 = s - ic2
     const v1 = a1 * ic1 + a2 * v3
@@ -1016,6 +1055,9 @@ export function buildDesertRangeIR(ctx: BaseAudioContext): AudioBuffer {
     slapHpA1 = slapHpC.a1,
     slapHpA2 = slapHpC.a2,
     slapHpA3 = slapHpC.a3
+  const diffuseCrackleLut = getCrackleLut(2.65)
+  const tapCrackleLut = getCrackleLut(2.3)
+  const slapCrackleLut = getCrackleLut(2.55)
 
   for (let ch = 0; ch < 2; ch++) {
     const d = buf.getChannelData(ch)
@@ -1053,7 +1095,7 @@ export function buildDesertRangeIR(ctx: BaseAudioContext): AudioBuffer {
         lpA2 = lpC.a2
         lpA3 = lpC.a3
       }
-      const raw = white(rng) * 0.62 + crackle(rng, 2.65) * 0.62
+      const raw = white(rng) * 0.62 + crackleFromLut(rng, diffuseCrackleLut, 2.65) * 0.62
       const lv3 = raw - lp2
       const lv1 = lpA1 * lp1 + lpA2 * lv3
       const lv2 = lp2 + lpA2 * lp1 + lpA3 * lv3
@@ -1092,7 +1134,7 @@ export function buildDesertRangeIR(ctx: BaseAudioContext): AudioBuffer {
         // Specular hard-surface leading impulse + short textured scatter
         const spec = k === 0 ? 1.8 : k === 1 ? -0.9 : 0
         const e = (k < 3 ? (k + 1) / 3 : 1) * eDecay
-        const raw = spec + (white(rng) * 0.65 + crackle(rng, 2.3) * 0.7) * e
+        const raw = spec + (white(rng) * 0.65 + crackleFromLut(rng, tapCrackleLut, 2.3) * 0.7) * e
         const v3 = raw - t2
         const v1 = tA1 * t1 + tA2 * v3
         const v2 = t2 + tA2 * t1 + tA3 * v3
@@ -1134,7 +1176,7 @@ export function buildDesertRangeIR(ctx: BaseAudioContext): AudioBuffer {
             : CANYON_SLAP_ENV_LUT[idx] +
               (CANYON_SLAP_ENV_LUT[idx + 1] - CANYON_SLAP_ENV_LUT[idx]) * (pos - idx)
         const e = envShape * eDecay
-        const raw = white(rng) * 0.5 + crackle(rng, 2.55) * 0.95
+        const raw = white(rng) * 0.5 + crackleFromLut(rng, slapCrackleLut, 2.55) * 0.95
         const lv3 = raw - l2
         const lv1 = lA1 * l1 + lA2 * lv3
         const lv2 = l2 + lA2 * l1 + lA3 * lv3
@@ -7108,6 +7150,7 @@ function makeSaberHarmonicLoop(
   const ionGain = 0.055 * bright
   const flutBase = 1 - flutterDepth
   const totalEnd = len + xfade
+  const airCrackleLut = getCrackleLut(2.7)
 
   for (let ch = 0; ch < 2; ch++) {
     const out = buf.getChannelData(ch)
@@ -7202,7 +7245,7 @@ function makeSaberHarmonicLoop(
       e1 = 2 * ev1 - e1
       e2 = 2 * ev2 - e2
 
-      const ax = white(rng) * 0.55 + crackle(rng, 2.7) * 0.72
+      const ax = white(rng) * 0.55 + crackleFromLut(rng, airCrackleLut, 2.7) * 0.72
       const av3 = ax - a2s
       const av1 = airA1 * a1s + airA2 * av3
       const av2 = a2s + airA2 * a1s + airA3 * av3
@@ -7330,6 +7373,8 @@ export function buildSaberHumLayer(
   const sizzle = ctx.createBuffer(2, sLen, sr)
   const sRng = makeRng(0x5ab104)
   const warmSizzle = makeWarmNoise(sRng)
+  const sizzleCrackleLut1 = getCrackleLut(2.7)
+  const sizzleCrackleLut2 = getCrackleLut(2.35)
   for (let ch = 0; ch < 2; ch++) {
     const out = sizzle.getChannelData(ch)
     const c1 = computeSvfCoeffs(ch === 0 ? 2750 : 3050, 0.88, sr)
@@ -7346,7 +7391,7 @@ export function buildSaberHumLayer(
       q2 = 0
     for (let i = -sPre; i < sTotal; i++) {
       const wn = warmSizzle(0.68)
-      const c = crackle(sRng, 2.7)
+      const c = crackleFromLut(sRng, sizzleCrackleLut1, 2.7)
       const hx = wn * 0.82 + c * 0.42
       const hv3 = hx - p2
       const hv1 = c1A1 * p1 + c1A2 * hv3
@@ -7354,7 +7399,7 @@ export function buildSaberHumLayer(
       p1 = 2 * hv1 - p1
       p2 = 2 * hv2 - p2
 
-      const sx = crackle(sRng, 2.35) * 1.15
+      const sx = crackleFromLut(sRng, sizzleCrackleLut2, 2.35) * 1.15
       const sv3 = sx - q2
       const sv1 = c2A1 * q1 + c2A2 * sv3
       const sv2 = q2 + c2A2 * q1 + c2A3 * sv3
@@ -7855,11 +7900,16 @@ export function synthJetFlyover(sr: number): StereoData {
     }
   }
 
+  const roarCrackleLut = getCrackleLut(2.3)
+  const subCrackleLut = getCrackleLut(2.6)
+  const airCrackleLut = getCrackleLut(2.1)
+
   let cur = evalKinematics(0)
   for (let i0 = 0; i0 < len; i0 += BLOCK) {
     const i1 = i0 + BLOCK < len ? i0 + BLOCK : len
+    const nBlk = i1 - i0
     const next = evalKinematics(i1 * invSr)
-    const invBlock = 1 / (i1 - i0)
+    const invBlock = 1 / nBlk
 
     const midDop = 0.5 * (cur.doppler + next.doppler)
     const midProx = 0.5 * (cur.prox + next.prox)
@@ -7895,35 +7945,66 @@ export function synthJetFlyover(sr: number): StereoData {
       aRA3 = cAR.a3
     }
 
-    let dop = cur.doppler
     let prox = cur.prox
     let env = cur.env
     let exBias = cur.exhaustBias
     let gL = cur.gL
     let gR = cur.gR
-    const dDop = (next.doppler - dop) * invBlock
+    const dDop = (next.doppler - cur.doppler) * invBlock
     const dProx = (next.prox - prox) * invBlock
     const dEnv = (next.env - env) * invBlock
     const dExBias = (next.exhaustBias - exBias) * invBlock
     const dgL = (next.gL - gL) * invBlock
     const dgR = (next.gR - gR) * invBlock
 
+    const avgDop = cur.doppler + dDop * 0.5 * (nBlk - 1)
+    const w1 = phaseScale1 * avgDop
+    const w1h = w1 * 2.02
+    const w2 = phaseScale2 * avgDop
+    const w2h = w2 * 2.98
+    const sw1 = Math.sin(w1),
+      cw1 = Math.cos(w1)
+    const sw1h = Math.sin(w1h),
+      cw1h = Math.cos(w1h)
+    const sw2 = Math.sin(w2),
+      cw2 = Math.cos(w2)
+    const sw2h = Math.sin(w2h),
+      cw2h = Math.cos(w2h)
+    let sp1 = Math.sin(phase1),
+      cp1 = Math.cos(phase1)
+    const ph1h = phase1 * 2.02
+    let sp1h = Math.sin(ph1h),
+      cp1h = Math.cos(ph1h)
+    let sp2 = Math.sin(phase2),
+      cp2 = Math.cos(phase2)
+    const ph2h = phase2 * 2.98
+    let sp2h = Math.sin(ph2h),
+      cp2h = Math.cos(ph2h)
+    phase1 += w1 * nBlk
+    phase2 += w2 * nBlk
+
     for (let i = i0; i < i1; i++) {
       const dt = i * invSr - passTime
 
       // Twin turbofan compressor whine (slightly detuned for twin-jet formation!)
-      phase1 += phaseScale1 * dop
-      phase2 += phaseScale2 * dop
+      let rot = sp1 * cw1 + cp1 * sw1
+      cp1 = cp1 * cw1 - sp1 * sw1
+      sp1 = rot
+      rot = sp1h * cw1h + cp1h * sw1h
+      cp1h = cp1h * cw1h - sp1h * sw1h
+      sp1h = rot
+      rot = sp2 * cw2 + cp2 * sw2
+      cp2 = cp2 * cw2 - sp2 * sw2
+      sp2 = rot
+      rot = sp2h * cw2h + cp2h * sw2h
+      cp2h = cp2h * cw2h - sp2h * sw2h
+      sp2h = rot
       const whine =
-        (Math.sin(phase1) * 0.45 +
-          Math.sin(phase1 * 2.02) * 0.22 +
-          Math.sin(phase2) * 0.35 +
-          Math.sin(phase2 * 2.98) * 0.14) *
-        (dt < 0.25 ? 0.38 : 0.14)
+        (sp1 * 0.45 + sp1h * 0.22 + sp2 * 0.35 + sp2h * 0.14) * (dt < 0.25 ? 0.38 : 0.14)
 
       // Broadband roaring twin afterburner exhaust (strongest as jets pass and blast exhaust rearward!)
-      const nL = white(rng) * 0.55 + crackle(rng, 2.3) * 0.95
-      const nR = white(rng) * 0.55 + crackle(rng, 2.3) * 0.95
+      const nL = white(rng) * 0.55 + crackleFromLut(rng, roarCrackleLut, 2.3) * 0.95
+      const nR = white(rng) * 0.55 + crackleFromLut(rng, roarCrackleLut, 2.3) * 0.95
       const jLv3 = nL - jL2
       const jLv1 = jLA1 * jL1 + jLA2 * jLv3
       const jLv2 = jL2 + jLA2 * jL1 + jLA3 * jLv3
@@ -7943,7 +8024,7 @@ export function synthJetFlyover(sr: number): StereoData {
       const roarR = jRv2 * exBias
 
       // Heavy jet-wash sub rumble
-      const snL = white(rng) + crackle(rng, 2.6) * 0.6
+      const snL = white(rng) + crackleFromLut(rng, subCrackleLut, 2.6) * 0.6
       const sLv3 = snL - sL2
       const sLv1 = sLA1 * sL1 + sLA2 * sLv3
       const sLv2 = sL2 + sLA2 * sL1 + sLA3 * sLv3
@@ -7952,7 +8033,7 @@ export function synthJetFlyover(sr: number): StereoData {
       if (Math.abs(sL1) < 1e-24) sL1 = 0
       if (Math.abs(sL2) < 1e-24) sL2 = 0
 
-      const snR = white(rng) + crackle(rng, 2.6) * 0.6
+      const snR = white(rng) + crackleFromLut(rng, subCrackleLut, 2.6) * 0.6
       const sRv3 = snR - sR2
       const sRv1 = sRA1 * sR1 + sRA2 * sRv3
       const sRv2 = sR2 + sRA2 * sR1 + sRA3 * sRv3
@@ -7962,7 +8043,7 @@ export function synthJetFlyover(sr: number): StereoData {
       if (Math.abs(sR2) < 1e-24) sR2 = 0
 
       // High-speed supersonic air-rip hiss right at closest approach
-      const anL = crackle(rng, 2.1)
+      const anL = crackleFromLut(rng, airCrackleLut, 2.1)
       const aLv3 = anL - aL2
       const aLv1 = aLA1 * aL1 + aLA2 * aLv3
       const aLv2 = aL2 + aLA2 * aL1 + aLA3 * aLv3
@@ -7972,7 +8053,7 @@ export function synthJetFlyover(sr: number): StereoData {
       if (Math.abs(aL2) < 1e-24) aL2 = 0
       const airRipL = aLv1 * prox * 0.42
 
-      const anR = crackle(rng, 2.1)
+      const anR = crackleFromLut(rng, airCrackleLut, 2.1)
       const aRv3 = anR - aR2
       const aRv1 = aRA1 * aR1 + aRA2 * aRv3
       const aRv2 = aR2 + aRA2 * aR1 + aRA3 * aRv3
@@ -7992,7 +8073,6 @@ export function synthJetFlyover(sr: number): StereoData {
       L[i] = softClip(sigL * (0.28 + 0.88 * gL) + sigR * 0.16, 1.35)
       R[i] = softClip(sigR * (0.28 + 0.88 * gR) + sigL * 0.16, 1.35)
 
-      dop += dDop
       prox += dProx
       env += dEnv
       exBias += dExBias
@@ -8099,6 +8179,9 @@ export function synthAirstrikeBlast(sr: number, mega: boolean, variant = 0): Ste
   let eShear = 1
   let shearStarted = false
 
+  const crkLut = getCrackleLut(1.85)
+  const shearLut = getCrackleLut(1.75)
+
   const coreLen = Math.floor(sr * (mega ? 1.75 : 1.15))
   for (let i = 0; i < coreLen; i++) {
     const t = i * invSr
@@ -8144,7 +8227,7 @@ export function synthAirstrikeBlast(sr: number, mega: boolean, variant = 0): Ste
       crkA2 = cCrk.a2
       crkA3 = cCrk.a3
     }
-    const crkX = crackle(rng, 1.85) * 2.1 + white(rng) * 0.35
+    const crkX = crackleFromLut(rng, crkLut, 1.85) * 2.1 + white(rng) * 0.35
     const crkV3 = crkX - crk2
     const crkV1 = crkA1 * crk1 + crkA2 * crkV3
     const crkV2 = crk2 + crkA2 * crk1 + crkA3 * crkV3
@@ -8187,7 +8270,7 @@ export function synthAirstrikeBlast(sr: number, mega: boolean, variant = 0): Ste
       const sAtk = dtShear * 8
       shearEnv = (sAtk < 1 ? sAtk : 1) * eShear
     }
-    const shX = crackle(rng, 1.75) * 1.8 + white(rng) * 0.4
+    const shX = crackleFromLut(rng, shearLut, 1.75) * 1.8 + white(rng) * 0.4
     const shV3 = shX - sh2
     const shV1 = shA1 * sh1 + shA2 * shV3
     const shV2 = sh2 + shA2 * sh1 + shA3 * shV3
@@ -9774,6 +9857,9 @@ export function synthHeGrenadeBlast(sr: number, variant = 0): StereoData {
   let shearStarted = false
   let tailStarted = false
 
+  const bodyCrackleLut = getCrackleLut(2.2)
+  const hiCrackleLut = getCrackleLut(1.8)
+
   const coreLen = Math.floor(sr * 1.45)
   for (let i = 0; i < coreLen; i++) {
     const t = i * invSr
@@ -9799,7 +9885,7 @@ export function synthHeGrenadeBlast(sr: number, variant = 0): StereoData {
     const midEnv = (t < 0.002 ? t * inv002 : 1) * eMid
     const hiEnv = eHi
 
-    const nx = white(rng) * 0.75 + crackle(rng, 2.2) * 1.15
+    const nx = white(rng) * 0.75 + crackleFromLut(rng, bodyCrackleLut, 2.2) * 1.15
     const sv3 = nx - s2
     const sv1 = subA1 * s1 + subA2 * sv3
     const sv2 = s2 + subA2 * s1 + subA3 * sv3
@@ -9812,7 +9898,7 @@ export function synthHeGrenadeBlast(sr: number, variant = 0): StereoData {
     m1 = 2 * mv1 - m1
     m2 = 2 * mv2 - m2
 
-    const hx = crackle(rng, 1.8) * 1.9 + white(rng) * 0.4
+    const hx = crackleFromLut(rng, hiCrackleLut, 1.8) * 1.9 + white(rng) * 0.4
     const hv3 = hx - h2
     const hv1 = hiA1 * h1 + hiA2 * hv3
     const hv2 = h2 + hiA2 * h1 + hiA3 * hv3
@@ -9966,11 +10052,7 @@ export function synthNovaDetonation(sr: number, mega = false, variant = 0): Ster
 
   const twoPiInvSr = 2 * Math.PI * invSr
   const wLfoA = 21 * invSr
-  const cosLfoA = Math.cos(wLfoA),
-    sinLfoA = Math.sin(wLfoA)
   const wLfoB = 37 * invSr
-  const cosLfoB = Math.cos(wLfoB),
-    sinLfoB = Math.sin(wLfoB)
   const wShim1 = twoPiInvSr * 1480
   const cosShim1 = Math.cos(wShim1),
     sinShim1 = Math.sin(wShim1)
@@ -9997,10 +10079,6 @@ export function synthNovaDetonation(sr: number, mega = false, variant = 0): Ster
   let burnFadeStarted = false
   let impStarted = false
   let glassStarted = false
-  let sLfoA = 0,
-    cLfoA = 1
-  let sLfoB = 0,
-    cLfoB = 1
   let sShim1 = 0,
     cShim1 = 1
   let sShim2 = 0,
@@ -10009,134 +10087,170 @@ export function synthNovaDetonation(sr: number, mega = false, variant = 0): Ster
   let phaseA = 0
   let phaseB = 0
   let phaseSub = 0
+  const ionCrackleLut = getCrackleLut(2.4)
+  const coronaCrackleLut = getCrackleLut(2.2)
+  const BLOCK = 16
 
-  for (let i = 0; i < len; i++) {
-    const t = i * invSr
-    const anchor = (i & 4095) === 0
-    if (anchor) {
-      const pLfoA = wLfoA * i
-      sLfoA = Math.sin(pLfoA)
-      cLfoA = Math.cos(pLfoA)
-      const pLfoB = wLfoB * i
-      sLfoB = Math.sin(pLfoB)
-      cLfoB = Math.cos(pLfoB)
-    } else {
-      let ns = sLfoA * cosLfoA + cLfoA * sinLfoA
-      cLfoA = cLfoA * cosLfoA - sLfoA * sinLfoA
-      sLfoA = ns
-      ns = sLfoB * cosLfoB + cLfoB * sinLfoB
-      cLfoB = cLfoB * cosLfoB - sLfoB * sinLfoB
-      sLfoB = ns
-    }
+  for (let i0 = 0; i0 < len; i0 += BLOCK) {
+    const iEnd = i0 + BLOCK < len ? i0 + BLOCK : len
+    const nBlk = iEnd - i0
+    const mid = i0 + 0.5 * (nBlk - 1)
+    const fA = fABase * (1.0 + 0.14 * Math.sin(wLfoA * mid))
+    const fB = fA * 1.503 + Math.sin(wLfoB * mid) * 12
+    const dA = twoPiInvSr * fA
+    const dB = twoPiInvSr * fB
+    const dA3 = dA * 3.01
+    const dB2L = dB * 2.02
+    const dB2R = dB * 1.98
+    const sdA = Math.sin(dA),
+      cdA = Math.cos(dA)
+    const sdB = Math.sin(dB),
+      cdB = Math.cos(dB)
+    const sdA3 = Math.sin(dA3),
+      cdA3 = Math.cos(dA3)
+    const sdB2L = Math.sin(dB2L),
+      cdB2L = Math.cos(dB2L)
+    const sdB2R = Math.sin(dB2R),
+      cdB2R = Math.cos(dB2R)
+    let spA = Math.sin(phaseA),
+      cpA = Math.cos(phaseA)
+    let spB = Math.sin(phaseB),
+      cpB = Math.cos(phaseB)
+    const phA3 = phaseA * 3.01
+    let spA3 = Math.sin(phA3),
+      cpA3 = Math.cos(phA3)
+    const phB2L = phaseB * 2.02
+    let spB2L = Math.sin(phB2L),
+      cpB2L = Math.cos(phB2L)
+    const phB2R = phaseB * 1.98
+    let spB2R = Math.sin(phB2R),
+      cpB2R = Math.cos(phB2R)
+    phaseA += dA * nBlk
+    phaseB += dB * nBlk
 
-    // Phase 1: Instant blinding plasma arc crack (0..55ms)
-    let snap = 0
-    if (t < 0.06) {
-      if (anchor) {
-        eSnapFreq = Math.exp(-t * 28)
-        eSnapAmp = Math.exp(-t * 34)
-      } else {
-        eSnapFreq *= snapFreqStep
-        eSnapAmp *= snapAmpStep
+    for (let i = i0; i < iEnd; i++) {
+      const t = i * invSr
+      const anchor = (i & 4095) === 0
+
+      // Phase 1: Instant blinding plasma arc crack (0..55ms)
+      let snap = 0
+      if (t < 0.06) {
+        if (anchor) {
+          eSnapFreq = Math.exp(-t * 28)
+          eSnapAmp = Math.exp(-t * 34)
+        } else {
+          eSnapFreq *= snapFreqStep
+          eSnapAmp *= snapAmpStep
+        }
+        snap =
+          friedlander(t, 0.0022 * jit, 2.2, 0.00006) * 1.45 +
+          Math.sin(2 * Math.PI * (2400 * eSnapFreq + 320) * t) * eSnapAmp * 0.85
       }
-      snap =
-        friedlander(t, 0.0022 * jit, 2.2, 0.00006) * 1.45 +
-        Math.sin(2 * Math.PI * (2400 * eSnapFreq + 320) * t) * eSnapAmp * 0.85
-    }
 
-    // Phase 2: Sustained incandescent miniature-star plasma burn (0..implosionTime)
-    const burnAtk = t < 0.018 ? t * invBurnAtk : 1
-    let burnFade: number
-    if (t < implosionTime) {
-      burnFade = 1.0 - 0.25 * (t * invImplosionTime)
-    } else {
-      if (!burnFadeStarted || anchor) {
-        burnFadeStarted = true
-        eBurnFade = Math.exp(-(t - implosionTime) * burnFadeRate)
+      // Phase 2: Sustained incandescent miniature-star plasma burn (0..implosionTime)
+      const burnAtk = t < 0.018 ? t * invBurnAtk : 1
+      let burnFade: number
+      if (t < implosionTime) {
+        burnFade = 1.0 - 0.25 * (t * invImplosionTime)
       } else {
-        eBurnFade *= burnFadeStep
+        if (!burnFadeStarted || anchor) {
+          burnFadeStarted = true
+          eBurnFade = Math.exp(-(t - implosionTime) * burnFadeRate)
+        } else {
+          eBurnFade *= burnFadeStep
+        }
+        burnFade = eBurnFade
       }
-      burnFade = eBurnFade
-    }
-    const burnEnv = burnAtk * burnFade
+      const burnEnv = burnAtk * burnFade
 
-    const fA = fABase * (1.0 + 0.14 * sLfoA)
-    const fB = fA * 1.503 + sLfoB * 12
-    phaseA += twoPiInvSr * fA
-    phaseB += twoPiInvSr * fB
-    const solarHum =
-      (Math.sin(phaseA) * 0.58 + Math.sin(phaseB) * 0.34 + Math.sin(phaseA * 3.01) * 0.18) * burnEnv
+      let rot = spA * cdA + cpA * sdA
+      cpA = cpA * cdA - spA * sdA
+      spA = rot
+      rot = spB * cdB + cpB * sdB
+      cpB = cpB * cdB - spB * sdB
+      spB = rot
+      rot = spA3 * cdA3 + cpA3 * sdA3
+      cpA3 = cpA3 * cdA3 - spA3 * sdA3
+      spA3 = rot
+      rot = spB2L * cdB2L + cpB2L * sdB2L
+      cpB2L = cpB2L * cdB2L - spB2L * sdB2L
+      spB2L = rot
+      rot = spB2R * cdB2R + cpB2R * sdB2R
+      cpB2R = cpB2R * cdB2R - spB2R * sdB2R
+      spB2R = rot
+      const solarHum = (spA * 0.58 + spB * 0.34 + spA3 * 0.18) * burnEnv
 
-    // High-frequency sizzling ionization plasma corona (stereo decorrelated!)
-    const nX = white(rng) * 0.65 + crackle(rng, 2.4) * 0.85
-    const iv3 = nX - i2
-    const iv1 = ionA1 * i1 + ionA2 * iv3
-    const iv2 = i2 + ionA2 * i1 + ionA3 * iv3
-    i1 = 2 * iv1 - i1
-    i2 = 2 * iv2 - i2
-    const sizzle = iv1 * burnEnv * sizzleGain
+      // High-frequency sizzling ionization plasma corona (stereo decorrelated!)
+      const nX = white(rng) * 0.65 + crackleFromLut(rng, ionCrackleLut, 2.4) * 0.85
+      const iv3 = nX - i2
+      const iv1 = ionA1 * i1 + ionA2 * iv3
+      const iv2 = i2 + ionA2 * i1 + ionA3 * iv3
+      i1 = 2 * iv1 - i1
+      i2 = 2 * iv2 - i2
+      const sizzle = iv1 * burnEnv * sizzleGain
 
-    // Phase 3: Inward air-collapse vacuum implosion THWUMP!
-    let implosion = 0
-    const dtImp = t - implosionTime
-    if (dtImp > -0.18 && dtImp < 0) {
-      // Brief reverse-suction whoosh pulling air inward right before collapse!
-      const pre = Math.pow((dtImp + 0.18) / 0.18, 2.2)
-      implosion += iv1 * pre * 0.55
-    } else if (dtImp >= 0 && dtImp < 1.2) {
-      if (!impStarted || anchor) {
-        impStarted = true
-        eImpFreq = Math.exp(-dtImp * impFreqRate)
-        eImpAmp = Math.exp(-dtImp * impAmpRate)
-      } else {
-        eImpFreq *= impFreqStep
-        eImpAmp *= impAmpStep
+      // Phase 3: Inward air-collapse vacuum implosion THWUMP!
+      let implosion = 0
+      const dtImp = t - implosionTime
+      if (dtImp > -0.18 && dtImp < 0) {
+        // Brief reverse-suction whoosh pulling air inward right before collapse!
+        const pre = Math.pow((dtImp + 0.18) / 0.18, 2.2)
+        implosion += iv1 * pre * 0.55
+      } else if (dtImp >= 0 && dtImp < 1.2) {
+        if (!impStarted || anchor) {
+          impStarted = true
+          eImpFreq = Math.exp(-dtImp * impFreqRate)
+          eImpAmp = Math.exp(-dtImp * impAmpRate)
+        } else {
+          eImpFreq *= impFreqStep
+          eImpAmp *= impAmpStep
+        }
+        const fSub = impBaseHz + impSweepHz * eImpFreq
+        phaseSub += twoPiInvSr * fSub
+        const impSub = Math.sin(phaseSub) * eImpAmp * impSubGain
+        const impCrack = dtImp < 0.045 ? friedlander(dtImp, 0.005, 1.7, 0.0004) * impCrackGain : 0
+        implosion += impSub + impCrack
       }
-      const fSub = impBaseHz + impSweepHz * eImpFreq
-      phaseSub += twoPiInvSr * fSub
-      const impSub = Math.sin(phaseSub) * eImpAmp * impSubGain
-      const impCrack = dtImp < 0.045 ? friedlander(dtImp, 0.005, 1.7, 0.0004) * impCrackGain : 0
-      implosion += impSub + impCrack
-    }
 
-    // Deep fusion seismic body
-    const subX = white(rng) * 0.55 + solarHum * 0.6
-    const sv3 = subX - s2
-    const sv1 = subA1 * s1 + subA2 * sv3
-    const sv2 = s2 + subA2 * s1 + subA3 * sv3
-    s1 = 2 * sv1 - s1
-    s2 = 2 * sv2 - s2
+      // Deep fusion seismic body
+      const subX = white(rng) * 0.55 + solarHum * 0.6
+      const sv3 = subX - s2
+      const sv1 = subA1 * s1 + subA2 * sv3
+      const sv2 = s2 + subA2 * s1 + subA3 * sv3
+      s1 = 2 * sv1 - s1
+      s2 = 2 * sv2 - s2
 
-    dry[i] = softClip(snap + solarHum * humGain + sizzle + sv2 * burnEnv * subBodyGain + implosion, 1.35)
+      dry[i] = softClip(snap + solarHum * humGain + sizzle + sv2 * burnEnv * subBodyGain + implosion, 1.35)
 
-    // Wide stereo plasma corona crackle + ghostly cooling glass resonance
-    const stereoCorona = burnEnv * 0.55
-    latL[i] = (crackle(rng, 2.2) * 0.5 + Math.sin(phaseB * 2.02) * 0.18) * stereoCorona
-    latR[i] = (crackle(rng, 2.2) * 0.5 + Math.cos(phaseB * 1.98) * 0.18) * stereoCorona
+      // Wide stereo plasma corona crackle + ghostly cooling glass resonance
+      const stereoCorona = burnEnv * 0.55
+      latL[i] = (crackleFromLut(rng, coronaCrackleLut, 2.2) * 0.5 + spB2L * 0.18) * stereoCorona
+      latR[i] = (crackleFromLut(rng, coronaCrackleLut, 2.2) * 0.5 + cpB2R * 0.18) * stereoCorona
 
-    if (t > implosionTime) {
-      if (!glassStarted || anchor) {
-        glassStarted = true
-        eGlass = Math.exp(-(t - implosionTime) * glassRate)
-        const pShim1 = wShim1 * i
-        sShim1 = Math.sin(pShim1)
-        cShim1 = Math.cos(pShim1)
-        const pShim2 = wShim2 * i
-        sShim2 = Math.sin(pShim2)
-        cShim2 = Math.cos(pShim2)
-      } else {
-        eGlass *= glassStep
-        let ns = sShim1 * cosShim1 + cShim1 * sinShim1
-        cShim1 = cShim1 * cosShim1 - sShim1 * sinShim1
-        sShim1 = ns
-        ns = sShim2 * cosShim2 + cShim2 * sinShim2
-        cShim2 = cShim2 * cosShim2 - sShim2 * sinShim2
-        sShim2 = ns
+      if (t > implosionTime) {
+        if (!glassStarted || anchor) {
+          glassStarted = true
+          eGlass = Math.exp(-(t - implosionTime) * glassRate)
+          const pShim1 = wShim1 * i
+          sShim1 = Math.sin(pShim1)
+          cShim1 = Math.cos(pShim1)
+          const pShim2 = wShim2 * i
+          sShim2 = Math.sin(pShim2)
+          cShim2 = Math.cos(pShim2)
+        } else {
+          eGlass *= glassStep
+          let ns = sShim1 * cosShim1 + cShim1 * sinShim1
+          cShim1 = cShim1 * cosShim1 - sShim1 * sinShim1
+          sShim1 = ns
+          ns = sShim2 * cosShim2 + cShim2 * sinShim2
+          cShim2 = cShim2 * cosShim2 - sShim2 * sinShim2
+          sShim2 = ns
+        }
+        // Faint glassy cooling vitrification ping shimmer
+        const shimmer = sShim1 * sShim2 * 0.055 * eGlass
+        tailL[i] = (shimmer + sv2 * 0.25 * eGlass) * tailGain
+        tailR[i] = (-shimmer + sv2 * 0.25 * eGlass) * tailGain
       }
-      // Faint glassy cooling vitrification ping shimmer
-      const shimmer = sShim1 * sShim2 * 0.055 * eGlass
-      tailL[i] = (shimmer + sv2 * 0.25 * eGlass) * tailGain
-      tailR[i] = (-shimmer + sv2 * 0.25 * eGlass) * tailGain
     }
   }
 
