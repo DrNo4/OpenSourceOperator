@@ -1288,6 +1288,16 @@ kbd {
 #grenadeSlot:hover {
   border-color: var(--grenade-accent, #a6e85c);
 }
+#grenadeSlot.aiming {
+  border: 1.5px solid var(--grenade-accent, #a6e85c);
+  background: linear-gradient(
+    color-mix(in srgb, var(--grenade-accent, #a6e85c) 14%, #14212cc8),
+    color-mix(in srgb, var(--grenade-accent, #a6e85c) 24%, #0a121ce6)
+  );
+  box-shadow:
+    inset 0 -0.12rem var(--grenade-accent, #a6e85c),
+    0 0 10px color-mix(in srgb, var(--grenade-accent, #a6e85c) 28%, transparent);
+}
 #grenadeSlot.cooking {
   border: 1.5px solid var(--grenade-accent, #ff7b24);
   background: linear-gradient(

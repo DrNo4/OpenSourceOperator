@@ -92,6 +92,7 @@ Then open the local URL Vite prints and click the range to capture the mouse.
 | E / Middle mouse | Toggle Bullet Time |
 | 1–6 or wheel | Weapon groups & LD-9 Valkyrie Air Strike (`6`) — tap key to cycle stack |
 | B | Switch alternate futuristic ammo mode (`VX-07 M-RPG` / `K-50 Cryo` / `M-90 Singularity`) |
+| G / T | Hold `G` to aim throw arc without cooking, release to throw (`LMB` or `R` while aiming to cook fuse, `RMB` to cancel); `T` cycles Frag / HE / Nova |
 | Left mouse | Fire / strike / cast |
 | Right mouse | Aim down sights / seismic slam or arc nova / katana or saber guard |
 | R | Reload firearm / lightsaber flourish / replay after mission debrief |

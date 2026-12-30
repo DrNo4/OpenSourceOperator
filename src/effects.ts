@@ -3170,7 +3170,7 @@ export class Effects {
     }
   }
 
-  /** Render live 3D ballistic throw arc + exact blast radius preview while holding G to cook/aim. */
+  /** Render live 3D ballistic throw arc + exact blast radius preview while aiming or cooking a grenade. */
   updateGrenadePreview(
     points: readonly Vec[],
     landingPos: Vec,
@@ -3179,20 +3179,27 @@ export class Effects {
     dangerClose: boolean,
     fuseFrac: number,
     time: number,
+    cooking = true,
   ) {
     const baseHex = dangerClose ? 0xff2818 : kind === 'nova' ? 0x5cf4ff : kind === 'he' ? 0xff8224 : 0xa6e85c
-    const pulse = 0.78 + 0.24 * Math.sin(time * (fuseFrac < 0.35 ? 24 : 8))
-    this.previewBeadMat.color.setHex(baseHex).multiplyScalar(1.6 * pulse)
-    this.previewRingMat.color.setHex(baseHex).multiplyScalar(1.7 * pulse)
-    this.previewRingMat.opacity = (dangerClose ? 0.84 : 0.62) * pulse
-    this.previewCoreDotMat.color.setHex(dangerClose ? 0xff4228 : 0xffffff).multiplyScalar(1.8)
+    const urgent = cooking && fuseFrac < 0.35
+    const pulse = cooking
+      ? 0.78 + 0.24 * Math.sin(time * (urgent ? 24 : 11))
+      : 0.9 + 0.1 * Math.sin(time * 4.2)
+    const glowScale = cooking ? 1.75 : 1.42
+    this.previewBeadMat.color.setHex(baseHex).multiplyScalar(glowScale * pulse)
+    this.previewRingMat.color.setHex(baseHex).multiplyScalar((cooking ? 1.85 : 1.52) * pulse)
+    this.previewRingMat.opacity = (dangerClose ? 0.84 : cooking ? 0.68 : 0.56) * pulse
+    this.previewCoreDotMat.color
+      .setHex(dangerClose ? 0xff4228 : 0xffffff)
+      .multiplyScalar(cooking ? 1.9 : 1.55)
 
     const startIdx = points.length > 3 ? 2 : 0
     const count = Math.min(32, Math.max(0, points.length - startIdx))
     for (let i = 0; i < count; i++) {
       const p = points[i + startIdx]
       const t = count > 1 ? i / (count - 1) : 0
-      const sc = (0.72 + 0.42 * (1 - t)) * (fuseFrac < 0.35 ? 1.15 : 1.0)
+      const sc = (0.72 + 0.42 * (1 - t)) * (urgent ? 1.15 : 1.0)
       _dummy.position.copy(p)
       _dummy.quaternion.identity()
       _dummy.scale.setScalar(sc)
@@ -3206,7 +3213,7 @@ export class Effects {
     this.previewRing.position.set(landingPos.x, ringY, landingPos.z)
     this.previewRing.scale.setScalar(Math.max(0.6, blastRadius))
     this.previewCoreDot.position.set(landingPos.x, ringY + 0.01, landingPos.z)
-    this.previewCoreDot.scale.setScalar(1 + 0.14 * Math.sin(time * 9))
+    this.previewCoreDot.scale.setScalar(1 + (cooking ? 0.14 : 0.06) * Math.sin(time * (cooking ? 9 : 4.2)))
 
     // Show exact 3D spherical vaporization preview volume for Nova Grenade!
     const showNovaPreview = kind === 'nova'
@@ -3214,8 +3221,14 @@ export class Effects {
     if (showNovaPreview) {
       this.previewNovaSphere.position.copy(landingPos)
       this.previewNovaSphere.scale.setScalar(Math.max(0.6, blastRadius))
-      this.previewNovaSphereMat.uniforms.uColor.value.setHex(baseHex).multiplyScalar(1.6 * pulse)
-      this.previewNovaSphereMat.uniforms.uOpacity.value = dangerClose ? 0.48 : 0.28
+      this.previewNovaSphereMat.uniforms.uColor.value.setHex(baseHex).multiplyScalar(glowScale * pulse)
+      this.previewNovaSphereMat.uniforms.uOpacity.value = dangerClose
+        ? cooking
+          ? 0.52
+          : 0.44
+        : cooking
+          ? 0.32
+          : 0.24
     }
 
     this.grenadePreviewRoot.visible = true

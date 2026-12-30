@@ -271,6 +271,7 @@ export class Hud {
   private lastGrenadeSlotKind: GrenadeKind | '' = ''
   private lastGrenadeCountText = ''
   private lastGrenadeEmpty: boolean | null = null
+  private lastGrenadeAiming: boolean | null = null
   private lastGrenadeCooking: boolean | null = null
   private lastGrenadeFuseTr = ''
   private lastDesignatorNova: boolean | null = null
@@ -1632,7 +1633,9 @@ export class Hud {
     }
 
     const msg = g.grenadePrime
-      ? `COOKING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.max(0, g.grenadePrime.fuse).toFixed(1)}s  ·  RELEASE [G] TO THROW`
+      ? g.grenadePrime.cooking
+        ? `COOKING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.max(0, g.grenadePrime.fuse).toFixed(1)}s  ·  RELEASE [G] TO THROW`
+        : `AIMING ${grenadeSpec(g.grenadePrime.kind).code}  ·  RELEASE [G] THROW  ·  [LMB / R] COOK  ·  [RMB] CANCEL`
       : g.notice > 0
         ? g.message
         : g.held
@@ -1729,7 +1732,12 @@ export class Hud {
       this.lastGrenadeEmpty = gEmpty
       this.grenadeSlotEl.classList.toggle('empty', gEmpty)
     }
-    const gCooking = !!g.grenadePrime
+    const gAiming = !!g.grenadePrime && !g.grenadePrime.cooking
+    if (gAiming !== this.lastGrenadeAiming) {
+      this.lastGrenadeAiming = gAiming
+      this.grenadeSlotEl.classList.toggle('aiming', gAiming)
+    }
+    const gCooking = !!g.grenadePrime && g.grenadePrime.cooking
     if (gCooking !== this.lastGrenadeCooking) {
       this.lastGrenadeCooking = gCooking
       this.grenadeSlotEl.classList.toggle('cooking', gCooking)
