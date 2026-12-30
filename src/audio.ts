@@ -1832,9 +1832,21 @@ export class AudioFX {
       return
     }
     if (mode === 'cryo') {
-      const buf = this.pickVar('gun:cryo', 3, (v) => synthCryoShot(sr, v))
-      this.playBuffer(buf, { gain: 0.96, rate: jit, reverb: 0.72, bus: 'weapon' })
-      this.triggerBlastDuck(0.36)
+      const buf = this.pickVar('gun:cryo', 4, (v) => synthCryoShot(sr, v))
+      this.playBuffer(buf, { gain: 1.02, rate: jit, reverb: 0.9, bus: 'weapon' })
+      this.triggerBlastDuck(0.56)
+      if (opts && opts.ammoLeft !== undefined && opts.magSize !== undefined && opts.ammoLeft <= 1) {
+        const urgency = 1 - opts.ammoLeft
+        const dryBuf = this.bank.get('dry:b', () => synthDryFire(sr, false))
+        this.playBuffer(dryBuf, {
+          gain: 0.09 + urgency * 0.08,
+          rate: 1.08 + urgency * 0.14,
+          delay: 0.024,
+          pan: 0.15,
+          airHz: 6800,
+          bus: 'world',
+        })
+      }
       return
     }
     if (mode === 'singularity') {
@@ -1930,11 +1942,13 @@ export class AudioFX {
   }
 
   /** Weapon-specific tactical reload choreography (supports both player and spatialized enemy soldiers) */
-  reloadStage(stage: ReloadStage, pos?: Vec, weaponId: FirearmId = 'vx07') {
+  reloadStage(stage: ReloadStage, pos?: Vec, weaponId: FirearmId = 'vx07', mode: AmmoModeId = 'standard') {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
-    const buf = this.bank.get(`rel:${weaponId}:${stage}`, () => synthReloadFoley(sr, weaponId, stage))
+    const effectiveMode: AmmoModeId = weaponId === 'k50' && mode === 'cryo' ? 'cryo' : 'standard'
+    const key = effectiveMode === 'cryo' ? `rel:${weaponId}:cryo:${stage}` : `rel:${weaponId}:${stage}`
+    const buf = this.bank.get(key, () => synthReloadFoley(sr, weaponId, stage, effectiveMode))
     const baseGain = stage === 'boltRack' ? 0.6 : stage === 'magIn' ? 0.52 : 0.46
     this.playBuffer(buf, {
       gain: baseGain * sp.atten,
@@ -3343,9 +3357,10 @@ export class AudioFX {
       this.enqueueSlot0('gun:bolter', 3, (v) => synthBolterShot(sr, v))
       this.enqueueSlot0('bolter:exp', 3, (v) => synthBolterExplode(sr, v))
     } else if (mode === 'cryo') {
-      this.enqueueSlot0('gun:cryo', 3, (v) => synthCryoShot(sr, v))
+      this.enqueueSlot0('gun:cryo', 4, (v) => synthCryoShot(sr, v))
       this.enqueueSlot0('cryo:freeze', 2, (v) => synthCryoFreeze(sr, v))
       this.enqueueSlot0('cryo:shatter', 2, (v) => synthCryoShatter(sr, true, v))
+      this.enqueueSlot0('cryo:chip', 2, (v) => synthCryoShatter(sr, false, v))
     } else if (mode === 'singularity') {
       this.enqueueSlot0('gun:singularity', 2, (v) => synthSingularityShot(sr, v))
       this.enqueueSingle('sing:pulse', () => synthSingularityPulse(sr))
@@ -3376,13 +3391,15 @@ export class AudioFX {
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
     const buf = this.pickVar('cryo:freeze', 2, (v) => synthCryoFreeze(sr, v))
+    // Distance floor keeps flash-freeze feedback visceral & unmistakable even from long K-50 sniper range
+    const atten = Math.max(0.46, sp.atten)
     this.playBuffer(buf, {
-      gain: Math.min(0.95, 0.84 * sp.atten),
+      gain: Math.min(0.98, 0.92 * atten),
       rate: 0.97 + Math.random() * 0.06,
-      delay: sp.delay,
+      delay: Math.max(0.022, sp.delay),
       pan: sp.pan,
-      airHz: Math.max(4800, sp.airHz),
-      reverb: Math.max(0.32, sp.reverb * 0.75),
+      airHz: Math.max(6200, sp.airHz),
+      reverb: Math.max(0.36, sp.reverb * 0.78),
       bus: 'world',
     })
   }
@@ -3393,15 +3410,19 @@ export class AudioFX {
     const sp = this.spatial(pos)
     const key = fullShatter ? 'cryo:shatter' : 'cryo:chip'
     const buf = this.pickVar(key, 2, (v) => synthCryoShatter(sr, fullShatter, v))
+    const atten = Math.max(fullShatter ? 0.44 : 0.28, sp.atten)
     this.playBuffer(buf, {
-      gain: Math.min(1.0, (fullShatter ? 0.92 : 0.64) * sp.atten),
+      gain: Math.min(1.02, (fullShatter ? 0.96 : 0.68) * atten),
       rate: 0.96 + Math.random() * 0.08,
       delay: sp.delay,
       pan: sp.pan,
-      airHz: Math.max(5400, sp.airHz),
-      reverb: Math.max(0.28, sp.reverb * 0.7),
+      airHz: Math.max(6400, sp.airHz),
+      reverb: Math.max(fullShatter ? 0.34 : 0.24, sp.reverb * 0.74),
       bus: 'world',
     })
+    if (fullShatter && sp.dist < 14) {
+      this.triggerBlastDuck(0.32 * Math.max(0.35, sp.atten), sp.delay)
+    }
   }
 
   singularityPulse(pos: Vec) {

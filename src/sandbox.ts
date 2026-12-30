@@ -2924,10 +2924,22 @@ export class Sandbox {
         const pad = 0.03
         if (this.staticOverlayQuads.length > 0 && cols > 0 && rows > 0) {
           const invCell = this.decalGridInvCell
-          const cx0 = Math.max(0, Math.min(cols - 1, Math.floor((bestPx - pad - this.decalGridMinX) * invCell)))
-          const cx1 = Math.max(0, Math.min(cols - 1, Math.floor((bestPx + pad - this.decalGridMinX) * invCell)))
-          const cz0 = Math.max(0, Math.min(rows - 1, Math.floor((bestPz - pad - this.decalGridMinZ) * invCell)))
-          const cz1 = Math.max(0, Math.min(rows - 1, Math.floor((bestPz + pad - this.decalGridMinZ) * invCell)))
+          const cx0 = Math.max(
+            0,
+            Math.min(cols - 1, Math.floor((bestPx - pad - this.decalGridMinX) * invCell)),
+          )
+          const cx1 = Math.max(
+            0,
+            Math.min(cols - 1, Math.floor((bestPx + pad - this.decalGridMinX) * invCell)),
+          )
+          const cz0 = Math.max(
+            0,
+            Math.min(rows - 1, Math.floor((bestPz - pad - this.decalGridMinZ) * invCell)),
+          )
+          const cz1 = Math.max(
+            0,
+            Math.min(rows - 1, Math.floor((bestPz + pad - this.decalGridMinZ) * invCell)),
+          )
           const ovGen = this.nextDecalOvGen()
           const ovStamp = this.decalOvStamp
           const ovOffsets = this.decalOvOffsets
@@ -3001,10 +3013,22 @@ export class Sandbox {
       if (this.staticOverlayQuads.length > 0 && cols > 0 && rows > 0) {
         const pad = 0.035
         const invCell = this.decalGridInvCell
-        const cx0 = Math.max(0, Math.min(cols - 1, Math.floor((worldBox.min.x - pad - this.decalGridMinX) * invCell)))
-        const cx1 = Math.max(0, Math.min(cols - 1, Math.floor((worldBox.max.x + pad - this.decalGridMinX) * invCell)))
-        const cz0 = Math.max(0, Math.min(rows - 1, Math.floor((worldBox.min.z - pad - this.decalGridMinZ) * invCell)))
-        const cz1 = Math.max(0, Math.min(rows - 1, Math.floor((worldBox.max.z + pad - this.decalGridMinZ) * invCell)))
+        const cx0 = Math.max(
+          0,
+          Math.min(cols - 1, Math.floor((worldBox.min.x - pad - this.decalGridMinX) * invCell)),
+        )
+        const cx1 = Math.max(
+          0,
+          Math.min(cols - 1, Math.floor((worldBox.max.x + pad - this.decalGridMinX) * invCell)),
+        )
+        const cz0 = Math.max(
+          0,
+          Math.min(rows - 1, Math.floor((worldBox.min.z - pad - this.decalGridMinZ) * invCell)),
+        )
+        const cz1 = Math.max(
+          0,
+          Math.min(rows - 1, Math.floor((worldBox.max.z + pad - this.decalGridMinZ) * invCell)),
+        )
         const ovGen = this.nextDecalOvGen()
         const ovStamp = this.decalOvStamp
         const ovOffsets = this.decalOvOffsets
@@ -3855,7 +3879,7 @@ export class Sandbox {
     if (this.mags[this.kit] >= gun.magSize) return
     this.reload = gun.reloadTime
     this.reloadStage = 1
-    this.fx.audio.reloadStage('magOut', undefined, gun.id)
+    this.fx.audio.reloadStage('magOut', undefined, gun.id, gun.modeId)
   }
 
   private walkDirection() {
@@ -4030,11 +4054,7 @@ export class Sandbox {
   private syncBotPose(b: Bot, pos: Vec, updateMatrices = false) {
     const a = b.anatomy
     if (a.alive) {
-      if (
-        !b.poseDirty &&
-        b.poseSyncedTick === this._tickCount &&
-        b.poseHostile === this.settings.hostile
-      ) {
+      if (!b.poseDirty && b.poseSyncedTick === this._tickCount && b.poseHostile === this.settings.hostile) {
         b.model.root.position.set(pos.x, pos.y - 0.99, pos.z)
         if (updateMatrices) updateRigBoneMatrices(b.model)
         return
@@ -8351,10 +8371,10 @@ export class Sandbox {
         const prog = 1 - this.reload / gun.reloadTime
         if (this.reloadStage === 1 && prog >= 0.5) {
           this.reloadStage = 2
-          this.fx.audio.reloadStage('magIn', undefined, gun.id)
+          this.fx.audio.reloadStage('magIn', undefined, gun.id, gun.modeId)
         } else if (this.reloadStage === 2 && prog >= 0.8) {
           this.reloadStage = 3
-          this.fx.audio.reloadStage('boltRack', undefined, gun.id)
+          this.fx.audio.reloadStage('boltRack', undefined, gun.id, gun.modeId)
         }
       }
       if (this.reload <= 0 && gun) {
