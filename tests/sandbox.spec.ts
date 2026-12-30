@@ -10875,3 +10875,542 @@ test('hardens saber-grenade WASM safety, destruction leaf peeling/merging & crat
     h10GoreOrphanedDestructiblePools: true,
   })
 })
+
+test('hardens Nova drone splice safety, carved sector indicators, indexed nav min-heap & walkability bounds, wall spatter probes, Fresnel/PostFX HDR NaN guards, single-pass mount/reset, and audio DSP/prewarm', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const T: typeof import('three') = await import(threeUrl)
+    const harnessUrl = '/tests/harness.ts'
+    const navUrl = '/src/nav.ts'
+    const postUrl = '/src/postfx.ts'
+    const audioUrl = '/src/audio.ts'
+    const dspUrl = '/src/audioDsp.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { TacticalNav }: typeof import('../src/nav') = await import(navUrl)
+    const { PostFX }: typeof import('../src/postfx') = await import(postUrl)
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+    const { makeRng, buildDesertRangeIR, synthNovaDetonation, synthJetFlyover }: typeof import('../src/audioDsp') =
+      await import(dspUrl)
+
+    const g = await createSandbox()
+    const gAny = g as unknown as {
+      novaDrones: {
+        visual: { inUse: boolean }
+        startPos: import('three').Vector3
+        targetPos: import('three').Vector3
+        pos: import('three').Vector3
+        previous: import('three').Vector3
+        elapsed: number
+        releaseDelay: number
+        flightDur: number
+        radius: number
+        launched: boolean
+      }[]
+      _stepNovaDrones: unknown[]
+      launchNovaDrone: (
+        target?: import('three').Vector3,
+        delivery?: 'player' | 'orbit',
+        radius?: number,
+      ) => boolean
+      updateNovaDrones: (dt: number) => void
+      destruction: {
+        applyCarve: (center: import('three').Vector3, radius: number, kind: 'he' | 'nova') => unknown
+        ownedMaterials: import('three').Material[]
+      }
+      sector: {
+        root: import('three').Group
+        setExfilActive?: (a: boolean) => void
+        setVipEvacVisual?: (a: boolean, evacIdx?: number) => void
+        setMainframeState?: (s: 'idle' | 'uploading' | 'complete', p: number) => void
+        setAlarmVisual?: (a: boolean) => void
+        animate?: (t: number, dt: number) => void
+        isBaseCratered?: () => boolean
+      }
+      nav: import('../src/nav').TacticalNav
+      airstrike: {
+        previewNovaSphereMat: import('three').ShaderMaterial
+        shockwaves: { domeMat: import('three').ShaderMaterial }[]
+      }
+      world: {
+        propagateModifiedBodyPositionsToColliders: () => void
+      }
+      rebuildDecalIndex: () => void
+      revive: (b: unknown, defer?: boolean) => void
+      executeBaseCratering: (style?: 'jdam' | 'nova') => void
+    }
+
+    // H1: updateNovaDrones survives sibling drone vaporization splice mid-iteration (2-drone & 3-drone cases)
+    g.settings.grenadeSupply = 'unlimited'
+    g.reset()
+    let h1NoThrow = true
+    let h1TwoClean = false
+    let h1ThreeClean = false
+    try {
+      gAny.launchNovaDrone(new V(0, 0.5, -14), 'player', 4.5)
+      gAny.launchNovaDrone(new V(0, 0.5, -4), 'player', 4.5)
+      const [dr0, dr1] = gAny.novaDrones
+      dr0.pos.set(0, 0.8, -4.2)
+      dr0.previous.copy(dr0.pos)
+      dr0.launched = true
+      dr0.elapsed = 0.05
+      dr0.flightDur = 0.85
+      dr1.launched = true
+      dr1.elapsed = dr1.flightDur
+      gAny.updateNovaDrones(1 / 60)
+      h1TwoClean =
+        gAny.novaDrones.length === 0 &&
+        gAny._stepNovaDrones.length === 0 &&
+        !dr0.visual.inUse &&
+        !dr1.visual.inUse
+
+      // 3-drone case: dr2 vaporizes dr0 while dr1 stays outside blast radius and continues flying
+      gAny.launchNovaDrone(new V(0, 0.5, -14), 'player', 4.5)
+      gAny.launchNovaDrone(new V(14, 0.5, -8), 'player', 4.5)
+      gAny.launchNovaDrone(new V(0, 0.5, -4), 'player', 4.5)
+      const [t0, t1, t2] = gAny.novaDrones
+      t0.pos.set(0, 0.8, -4.2)
+      t0.previous.copy(t0.pos)
+      t0.launched = true
+      t0.elapsed = 0.05
+      t0.flightDur = 0.85
+      t1.startPos.set(14, 2, -2)
+      t1.pos.set(14, 2, -4)
+      t1.previous.copy(t1.pos)
+      t1.launched = true
+      t1.elapsed = 0.1
+      t1.flightDur = 0.85
+      t2.launched = true
+      t2.elapsed = t2.flightDur
+      gAny.updateNovaDrones(1 / 60)
+      h1ThreeClean =
+        gAny.novaDrones.length === 1 &&
+        gAny.novaDrones[0] === t1 &&
+        t1.elapsed > 0.1 &&
+        !t0.visual.inUse &&
+        !t2.visual.inUse &&
+        t1.visual.inUse &&
+        gAny._stepNovaDrones.length === 0
+    } catch {
+      h1NoThrow = false
+    }
+    const h1NovaDroneMidTickSpliceSafe = h1NoThrow && h1TwoClean && h1ThreeClean
+
+    // H2: Sector indicator beams/rings/beacons and bio-pod cores remain live after HE/Nova carve
+    g.setMode('mission')
+    gAny.destruction.applyCarve(new V(-8, 0.5, 4), 2.8, 'he')
+    gAny.sector.setExfilActive?.(true)
+    gAny.sector.setVipEvacVisual?.(true, 1)
+    gAny.sector.setMainframeState?.('uploading', 0.5)
+    gAny.sector.setAlarmVisual?.(true)
+    gAny.sector.animate?.(1.23, 1 / 60)
+    let c2BeamsActive = 0
+    let c2PodCoresLiveAndCarved = 0
+    const ownedSet2 = new Set(gAny.destruction.ownedMaterials)
+    gAny.sector.root.traverse((obj) => {
+      if (!(obj as { isMesh?: boolean }).isMesh) return
+      const meshObj = obj as import('three').Mesh
+      const mat = meshObj.material as import('three').MeshBasicMaterial & { isMeshBasicMaterial?: boolean }
+      const geo = meshObj.geometry as import('three').CylinderGeometry
+      if (mat?.isMeshBasicMaterial && geo?.type === 'CylinderGeometry') {
+        const h = geo.parameters.height
+        if (Math.abs(h - 11) < 0.05) {
+          if (meshObj.visible && mat.opacity > 0.1 && meshObj.userData.noCarve === true) c2BeamsActive++
+        } else if (Math.abs(h - 2.1) < 0.05 && mat.userData.carveInPlace === true) {
+          if (
+            mat.userData.__osoCarveInjected === true &&
+            !ownedSet2.has(mat) &&
+            mat.color.r > mat.color.g
+          ) {
+            c2PodCoresLiveAndCarved++
+          }
+        }
+      }
+    })
+    g.setMode('airstrike')
+    gAny.destruction.applyCarve(new V(0, 0.5, 16), 2.8, 'he')
+    gAny.sector.setExfilActive?.(true)
+    gAny.sector.setVipEvacVisual?.(true, 1)
+    gAny.sector.animate?.(1.23, 1 / 60)
+    let c3BeamsActive = 0
+    let c3HoloProtected = 0
+    gAny.sector.root.traverse((obj) => {
+      if (!(obj as { isMesh?: boolean }).isMesh) return
+      const meshObj = obj as import('three').Mesh
+      const geo = meshObj.geometry as import('three').CylinderGeometry
+      if (geo?.type === 'CylinderGeometry' && Math.abs(geo.parameters.height - 13) < 0.05) {
+        const mat = meshObj.material as import('three').MeshBasicMaterial
+        if (meshObj.visible && mat.opacity > 0.1 && meshObj.userData.noCarve === true) c3BeamsActive++
+      }
+      if (meshObj.geometry?.type === 'OctahedronGeometry' && meshObj.userData.noCarve === true) {
+        c3HoloProtected++
+      }
+    })
+    const h2SectorIndicatorsLiveAfterCarve =
+      c2BeamsActive === 2 && c2PodCoresLiveAndCarved === 3 && c3BeamsActive === 2 && c3HoloProtected === 1
+
+    // H3: TacticalNav indexed binary min-heap preserves strict pop order under open-node relaxation
+    const testNav = new TacticalNav({
+      minX: -10,
+      maxX: 10,
+      minZ: -10,
+      maxZ: 10,
+      cellSize: 1.0,
+      elevationFn: () => 0,
+      obstacles: [],
+    })
+    const navAny = testNav as unknown as {
+      cellCount: number
+      openHeap: Int32Array
+      heapPos: Int32Array
+      heapSize: number
+      fScore: Float32Array
+      pushHeap: (idx: number) => void
+      siftUp: (pos: number) => void
+      popHeap: () => number
+    }
+    navAny.heapSize = 0
+    navAny.fScore[10] = 50
+    navAny.fScore[11] = 20
+    navAny.fScore[12] = 40
+    navAny.fScore[13] = 35
+    navAny.fScore[14] = 30
+    navAny.pushHeap(10)
+    navAny.pushHeap(11)
+    navAny.pushHeap(12)
+    navAny.pushHeap(13)
+    navAny.pushHeap(14)
+    // Relax node 10 from 50 -> 5 (must sift above parent 20) and push node 15 with f=12
+    navAny.fScore[10] = 5
+    navAny.siftUp(navAny.heapPos[10])
+    navAny.fScore[15] = 12
+    navAny.pushHeap(15)
+    const poppedF: number[] = []
+    while (navAny.heapSize > 0) poppedF.push(navAny.fScore[navAny.popHeap()])
+    const strictlyOrdered = poppedF.every((v, i) => i === 0 || poppedF[i - 1] <= v)
+    // Exercise live A* relaxation with a central hazard wall forcing detour relaxation
+    testNav.updateThreatMap(0, 1.5, -8, 0, 1, [{ x: 0, z: 0, radius: 3.5 }], 1)
+    const hazardPath = testNav.findPath(new V(0, 0, -7), new V(0, 0, 7), new V(0, 0, 0), [], 2.0)
+    const h3NavIndexedMinHeapOrder =
+      navAny.openHeap.length === navAny.cellCount &&
+      navAny.heapPos.length === navAny.cellCount &&
+      poppedF.length === 6 &&
+      poppedF[0] === 5 &&
+      poppedF[1] === 12 &&
+      strictlyOrdered &&
+      hazardPath.length >= 1
+
+    // H4: TacticalNav.isWalkable rejects out-of-grid and NaN/Infinity coordinates & keeps perimeter baseBlocked
+    const s3Nav = gAny.nav
+    const fineNav = new TacticalNav({
+      minX: -4,
+      maxX: 4,
+      minZ: -4,
+      maxZ: 4,
+      cellSize: 0.5,
+      elevationFn: () => 0,
+      obstacles: [],
+    })
+    fineNav.resetDynamicState()
+    const fineNavAny = fineNav as unknown as { blocked: Uint8Array; baseBlocked: Uint8Array }
+    const h4NavIsWalkableBoundsAndNaN =
+      s3Nav.isWalkable(45, 22) === false &&
+      s3Nav.isWalkable(-45, 22) === false &&
+      s3Nav.isWalkable(0, -45) === false &&
+      s3Nav.isWalkable(0, 62) === false &&
+      s3Nav.isWalkable(NaN, 0) === false &&
+      s3Nav.isWalkable(0, NaN) === false &&
+      s3Nav.isWalkable(Infinity, 0) === false &&
+      s3Nav.isWalkable(0, 52.5) === true &&
+      s3Nav.isWalkable(0, 14) === true &&
+      fineNavAny.blocked[0] === 1 &&
+      fineNavAny.baseBlocked[0] === 1
+
+    // H5: GoreSystem.addPool satellite wall-probe rays never flip 180deg after iteration 0
+    g.setMode('sandbox')
+    const goreAny = g.gore as unknown as {
+      envProbe: {
+        rayVisual?: (
+          origin: import('three').Vector3,
+          dir: import('three').Vector3,
+          maxDist: number,
+          includeDestructibles: boolean,
+        ) => { point: import('three').Vector3; normal: import('three').Vector3; surface?: string } | null
+      }
+      microSpatterCount: number
+    }
+    const wallNorm = new V(0, 0, 1)
+    const wallPt = new V(1.6, 1.5, -16.0)
+    const origRayVisual = goreAny.envProbe.rayVisual
+    const recordedDots: number[] = []
+    if (origRayVisual) {
+      goreAny.envProbe.rayVisual = (origin, dir, maxDist, inc) => {
+        recordedDots.push(dir.dot(wallNorm))
+        return origRayVisual(origin, dir, maxDist, inc)
+      }
+    }
+    try {
+      g.gore.clear()
+      g.gore.addPool(wallPt, 1.15, wallNorm, false, false, { surface: 'concrete', priority: 2 })
+    } finally {
+      goreAny.envProbe.rayVisual = origRayVisual
+    }
+    const h5GoreWallSatelliteProbeNoAlias =
+      recordedDots.length >= 2 && recordedDots.every((d) => d < -0.99) && goreAny.microSpatterCount >= 2
+
+    // H6: All 4 Fresnel additive HDR dome/sphere shaders clamp ndv to [0.0, 1.0]
+    const fxAny = g.fx as unknown as {
+      heShockwaves: { domeMat: import('three').ShaderMaterial }[]
+      previewNovaSphereMat: import('three').ShaderMaterial
+    }
+    const fresnelShaders = [
+      fxAny.heShockwaves[0].domeMat.fragmentShader,
+      fxAny.previewNovaSphereMat.fragmentShader,
+      gAny.airstrike.previewNovaSphereMat.fragmentShader,
+      gAny.airstrike.shockwaves[0].domeMat.fragmentShader,
+    ]
+    const h6FresnelShadersClamped = fresnelShaders.every(
+      (src) => src.includes('clamp(abs(dot(normalize(vNormalV), normalize(vViewDir))), 0.0, 1.0)') && !src.includes('= abs(dot('),
+    )
+
+    // H7: PostFX COMPOSITE_FRAG sanitizes NaN/+Inf RGBA16F taps and guards atan(0, 0), compiling & rendering cleanly
+    const pCanvas = document.createElement('canvas')
+    pCanvas.width = 160
+    pCanvas.height = 90
+    const pRenderer = new T.WebGLRenderer({ canvas: pCanvas, antialias: false })
+    const pfx = new PostFX(pRenderer)
+    const pfxAny = pfx as unknown as { compMat: import('three').ShaderMaterial }
+    const compFrag = pfxAny.compMat.fragmentShader
+    const pScene = new T.Scene()
+    const pCam = new T.PerspectiveCamera(60, 160 / 90, 0.1, 50)
+    const pViewScene = new T.Scene()
+    const pViewCam = new T.PerspectiveCamera(60, 160 / 90, 0.1, 50)
+    pfx.resize(160, 90, 1)
+    pfx.render(pScene, pCam, pViewScene, pViewCam, {
+      bulletTime: 0.4,
+      damage: 0.2,
+      lowHealth: 0,
+      suppression: 0.3,
+      shake: 0,
+      flash: 0.5,
+      lensBlood: 0.65,
+      lensBloodSeed: 0.42,
+      lensBloodSlide: 0.1,
+      time: 1.0,
+    })
+    const glErr = pRenderer.getContext().getError()
+    const h7PostFxSanitizeHdrAndAtanGuard =
+      compFrag.includes('vec3 sanitizeHdr(vec3 c)') &&
+      compFrag.includes('mix(c, sign(c) * 65504.0, isinf(c))') &&
+      compFrag.includes('hdr = sanitizeHdr(hdr);') &&
+      compFrag.includes('vec3 nN = sanitizeHdr(') &&
+      compFrag.includes('vec3 bloom = sanitizeHdr(') &&
+      compFrag.includes('dot(sd, sd) > 1e-12 ? atan(sd.y, sd.x) : 0.0') &&
+      glErr === 0
+    pfx.dispose()
+    pRenderer.dispose()
+
+    // H8: Single-pass mountSector()/reset() avoids duplicate bot spawn, 3x revive/broadphase syncs & redundant decal rebuilds
+    let decalRebuilds = 0
+    let broadphaseSyncs = 0
+    let reviveCalls = 0
+    const origRebuildDecal = gAny.rebuildDecalIndex.bind(g)
+    const origPropagate = gAny.world.propagateModifiedBodyPositionsToColliders.bind(gAny.world)
+    const origRevive = gAny.revive.bind(g)
+    gAny.rebuildDecalIndex = () => {
+      decalRebuilds++
+      return origRebuildDecal()
+    }
+    gAny.world.propagateModifiedBodyPositionsToColliders = () => {
+      broadphaseSyncs++
+      return origPropagate()
+    }
+    gAny.revive = (b: unknown, defer?: boolean) => {
+      reviveCalls++
+      return origRevive(b, defer)
+    }
+    let h8MountResetSinglePassEfficiency = false
+    try {
+      g.setMode('mission')
+      const mBots = g.bots.length
+      const mDecal = decalRebuilds
+      const mRevives = reviveCalls
+      const mSyncs = broadphaseSyncs
+
+      g.setMode('airstrike')
+      decalRebuilds = 0
+      broadphaseSyncs = 0
+      reviveCalls = 0
+      g.reset()
+      const aBots = g.bots.length
+      const aResetDecal = decalRebuilds
+      const aResetRevives = reviveCalls
+      const aResetSyncs = broadphaseSyncs
+
+      decalRebuilds = 0
+      gAny.executeBaseCratering('jdam')
+      const crateredDecal = decalRebuilds
+      decalRebuilds = 0
+      g.reset()
+      const restoredDecal = decalRebuilds
+      const restoredClean = !gAny.sector.isBaseCratered?.()
+
+      g.setMode('sandbox')
+      const sbBots = g.bots.length
+      h8MountResetSinglePassEfficiency =
+        mBots === 13 &&
+        mDecal === 1 &&
+        mRevives === mBots &&
+        mSyncs <= 3 &&
+        aBots === 13 &&
+        aResetDecal === 0 &&
+        aResetRevives === aBots &&
+        aResetSyncs <= 2 &&
+        crateredDecal === 1 &&
+        restoredDecal === 1 &&
+        restoredClean &&
+        sbBots === 5
+    } finally {
+      gAny.rebuildDecalIndex = origRebuildDecal
+      gAny.world.propagateModifiedBodyPositionsToColliders = origPropagate
+      gAny.revive = origRevive
+    }
+
+    // H9: makeRng bit-exact Mulberry32 match & finite deterministic DSP synthesis
+    const refMulberry = (seed: number) => {
+      let s = seed >>> 0
+      return () => {
+        s = (s + 0x6d2b79f5) >>> 0
+        let t = Math.imul(s ^ (s >>> 15), 1 | s)
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+      }
+    }
+    let rngExact = true
+    for (const seed of [0, 1, -1, 0x7fffffff, 0x80000000, 0xffffffff, -123456789, NaN]) {
+      const a = makeRng(seed)
+      const b = refMulberry(seed)
+      for (let i = 0; i < 64; i++) {
+        if (!Object.is(a(), b())) {
+          rngExact = false
+          break
+        }
+      }
+    }
+    const offCtx = new OfflineAudioContext(2, 48000, 48000)
+    const ir = buildDesertRangeIR(offCtx)
+    const nova = synthNovaDetonation(48000, true, 0)
+    const jet = synthJetFlyover(48000)
+    const checkFinitePeak = (arr: Float32Array) => {
+      let peak = 0
+      for (let i = 0; i < arr.length; i++) {
+        const v = arr[i]
+        if (!Number.isFinite(v)) return -1
+        const av = Math.abs(v)
+        if (av > peak) peak = av
+      }
+      return peak
+    }
+    const h9AudioDspBitExact =
+      rngExact &&
+      checkFinitePeak(ir.getChannelData(0)) > 0.05 &&
+      checkFinitePeak(nova[0]) > 0.1 &&
+      checkFinitePeak(jet[0]) > 0.05
+
+    // H10: Audio prewarm targeting (no wasted as:jet on novastrike), chronological Nova order, and all 3 JDAM carpet variants
+    const audio = new AudioFX()
+    audio.volume = 0.8
+    audio.start(offCtx)
+    const aAny = audio as unknown as {
+      offline: boolean
+      ctx: { state: string; sampleRate: number; currentTime: number }
+      prewarmQueue: { id: string; fn: () => void }[]
+      prewarmQueued: Set<string>
+      prewarmGrenadeBlast: (k: 'frag' | 'he' | 'nova') => void
+      clearPrewarmQueue: () => void
+    }
+    // Temporarily emulate a running live context solely to inspect enqueuePrewarm ids without spawning timers
+    const realCtx = aAny.ctx
+    aAny.offline = false
+    aAny.ctx = new Proxy(realCtx as unknown as Record<string, unknown>, {
+      get(target, prop) {
+        if (prop === 'state') return 'running'
+        const v = Reflect.get(target, prop, target)
+        return typeof v === 'function' ? v.bind(target) : v
+      },
+    }) as unknown as typeof aAny.ctx
+    const origSetTimeout = window.setTimeout
+    window.setTimeout = (() => 1) as unknown as typeof window.setTimeout
+    let h10AudioPrewarmTargetingAndOrder = false
+    try {
+      audio.weaponDraw('novastrike')
+      const drawNovaIds = aAny.prewarmQueue.map((q) => q.id)
+      const noJetOnNova = !drawNovaIds.includes('single:as:jet')
+      const novaDrawOrder =
+        drawNovaIds.indexOf('slot:novaDrone:orbit:1:0') !== -1 &&
+        drawNovaIds.indexOf('slot:novaDrone:player:1:0') !== -1 &&
+        drawNovaIds.indexOf('slot:novaMega:0') !== -1 &&
+        drawNovaIds.indexOf('slot:novaDrone:orbit:1:0') < drawNovaIds.indexOf('slot:novaMega:0') &&
+        drawNovaIds.indexOf('slot:novaDrone:player:1:0') < drawNovaIds.indexOf('slot:novaMega:0')
+
+      aAny.clearPrewarmQueue()
+      aAny.prewarmGrenadeBlast('nova')
+      const nadeNovaIds = aAny.prewarmQueue.map((q) => q.id)
+      const nadeOrder =
+        nadeNovaIds.indexOf('slot:novaDrone:player:0:0') !== -1 &&
+        nadeNovaIds.indexOf('slot:novaDrone:orbit:0:0') !== -1 &&
+        nadeNovaIds.indexOf('slot:novaExp:0') !== -1 &&
+        nadeNovaIds.indexOf('slot:novaDrone:player:0:0') < nadeNovaIds.indexOf('slot:novaExp:0') &&
+        nadeNovaIds.indexOf('slot:novaDrone:orbit:0:0') < nadeNovaIds.indexOf('slot:novaExp:0')
+
+      aAny.clearPrewarmQueue()
+      audio.airstrikeLock(false)
+      const jdamIds = aAny.prewarmQueue.map((q) => q.id)
+      const jdamCarpets =
+        jdamIds.includes('single:as:jet') &&
+        jdamIds.includes('slot:as:carpet:0') &&
+        jdamIds.includes('slot:as:carpet:1') &&
+        jdamIds.includes('slot:as:carpet:2') &&
+        jdamIds.indexOf('slot:as:carpet:2') < jdamIds.indexOf('slot:as:mega:0')
+
+      h10AudioPrewarmTargetingAndOrder = noJetOnNova && novaDrawOrder && nadeOrder && jdamCarpets
+    } finally {
+      aAny.clearPrewarmQueue()
+      window.setTimeout = origSetTimeout
+      aAny.offline = true
+      aAny.ctx = realCtx
+    }
+
+    g.reset()
+    return {
+      h1NovaDroneMidTickSpliceSafe,
+      h2SectorIndicatorsLiveAfterCarve,
+      h3NavIndexedMinHeapOrder,
+      h4NavIsWalkableBoundsAndNaN,
+      h5GoreWallSatelliteProbeNoAlias,
+      h6FresnelShadersClamped,
+      h7PostFxSanitizeHdrAndAtanGuard,
+      h8MountResetSinglePassEfficiency,
+      h9AudioDspBitExact,
+      h10AudioPrewarmTargetingAndOrder,
+    }
+  })
+
+  expect(results).toEqual({
+    h1NovaDroneMidTickSpliceSafe: true,
+    h2SectorIndicatorsLiveAfterCarve: true,
+    h3NavIndexedMinHeapOrder: true,
+    h4NavIsWalkableBoundsAndNaN: true,
+    h5GoreWallSatelliteProbeNoAlias: true,
+    h6FresnelShadersClamped: true,
+    h7PostFxSanitizeHdrAndAtanGuard: true,
+    h8MountResetSinglePassEfficiency: true,
+    h9AudioDspBitExact: true,
+    h10AudioPrewarmTargetingAndOrder: true,
+  })
+})

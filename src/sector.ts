@@ -294,6 +294,7 @@ export function buildFieldConsole(
   const beaconMat = lit(accentColor, 2.2)
   const beacon = cylinder(root, beaconMat, 0.34, 1.92, -0.18, 0.052, 0.11, 10)
   beacon.castShadow = false
+  beacon.userData.noCarve = true
 
   // Glowing floor footprint ring
   const ringMat = new T.MeshBasicMaterial({
@@ -309,6 +310,7 @@ export function buildFieldConsole(
   ring.rotation.x = -Math.PI / 2
   ring.position.set(0, 0.022, 0.12)
   ring.castShadow = false
+  ring.userData.noCarve = true
   root.add(ring)
 
   return {

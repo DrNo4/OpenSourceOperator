@@ -380,14 +380,18 @@ export class AudioFX {
     }
   }
 
-  private enqueueSlot0(bankKey: string, count: number, synth: (v: number) => AudioSampleData) {
+  private enqueueSlot(bankKey: string, count: number, index: number, synth: (v: number) => AudioSampleData) {
     const bank = this.bank
-    if (!bank || bank.hasSlot(bankKey, 0)) return
-    this.enqueuePrewarm(`slot0:${bankKey}`, () => {
-      if (this.bank === bank && !bank.hasSlot(bankKey, 0)) {
-        bank.getSlot(bankKey, count, 0, synth)
+    if (!bank || bank.hasSlot(bankKey, index)) return
+    this.enqueuePrewarm(`slot:${bankKey}:${index}`, () => {
+      if (this.bank === bank && !bank.hasSlot(bankKey, index)) {
+        bank.getSlot(bankKey, count, index, synth)
       }
     })
+  }
+
+  private enqueueSlot0(bankKey: string, count: number, synth: (v: number) => AudioSampleData) {
+    this.enqueueSlot(bankKey, count, 0, synth)
   }
 
   private enqueueSingle(bankKey: string, synth: () => AudioSampleData) {
@@ -404,9 +408,9 @@ export class AudioFX {
     if (!this.ctx) return
     const sr = synthSr(this.ctx)
     if (kind === 'nova') {
-      this.enqueueSlot0('novaExp', 2, (v) => synthNovaDetonation(sr, false, v))
       this.enqueueSlot0('novaDrone:player:0', 2, (v) => synthNovaDroneLaunch(sr, 'player', false, v))
       this.enqueueSlot0('novaDrone:orbit:0', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', false, v))
+      this.enqueueSlot0('novaExp', 2, (v) => synthNovaDetonation(sr, false, v))
     } else if (kind === 'he') this.enqueueSlot0('heExp', 2, (v) => synthHeGrenadeBlast(sr, v))
     else this.enqueueSlot0('exp', 2, (v) => synthExplosion(sr, v))
   }
@@ -2009,9 +2013,16 @@ export class AudioFX {
     } else if (weapon === 'm90') this.enqueueSlot0('gun:m90', 4, (v) => synthM90(sr, v))
     else if (weapon === 'p42') this.enqueueSlot0('gun:p42', 6, (v) => synthP42(sr, v))
     else if (weapon === 'x4') this.enqueueSlot0('gun:x4', 5, (v) => synthX4(sr, v))
-    else if (weapon === 'airstrike' || weapon === 'novastrike') {
+    else if (weapon === 'airstrike') {
       this.lastStrikeOrdnance = weapon
+      this.enqueueSingle('as:lock', () => synthDesignatorLock(sr))
       this.enqueueSingle('as:jet', () => synthJetFlyover(sr))
+    } else if (weapon === 'novastrike') {
+      this.lastStrikeOrdnance = weapon
+      this.enqueueSingle('as:lock', () => synthDesignatorLock(sr))
+      this.enqueueSlot0('novaDrone:orbit:1', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', true, v))
+      this.enqueueSlot0('novaDrone:player:1', 2, (v) => synthNovaDroneLaunch(sr, 'player', true, v))
+      this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
     }
   }
 
@@ -3299,19 +3310,25 @@ export class AudioFX {
           ? this.lastStrikeOrdnance === 'novastrike'
           : undefined
     if (isNova === true) {
-      this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
       this.enqueueSlot0('novaDrone:orbit:1', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', true, v))
       this.enqueueSlot0('novaDrone:player:1', 2, (v) => synthNovaDroneLaunch(sr, 'player', true, v))
+      this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
     } else if (isNova === false) {
       this.enqueueSingle('as:jet', () => synthJetFlyover(sr))
       this.enqueueSlot0('as:whistle', 3, (v) => synthBombWhistle(sr, v))
-      this.enqueueSlot0('as:carpet', 3, (v) => synthAirstrikeBlast(sr, false, v))
+      this.enqueueSlot('as:carpet', 3, 0, (v) => synthAirstrikeBlast(sr, false, v))
+      this.enqueueSlot('as:carpet', 3, 1, (v) => synthAirstrikeBlast(sr, false, v))
+      this.enqueueSlot('as:carpet', 3, 2, (v) => synthAirstrikeBlast(sr, false, v))
       this.enqueueSlot0('as:mega', 2, (v) => synthAirstrikeBlast(sr, true, v))
     } else {
       this.enqueueSingle('as:jet', () => synthJetFlyover(sr))
       this.enqueueSlot0('as:whistle', 3, (v) => synthBombWhistle(sr, v))
-      this.enqueueSlot0('as:carpet', 3, (v) => synthAirstrikeBlast(sr, false, v))
+      this.enqueueSlot('as:carpet', 3, 0, (v) => synthAirstrikeBlast(sr, false, v))
+      this.enqueueSlot('as:carpet', 3, 1, (v) => synthAirstrikeBlast(sr, false, v))
+      this.enqueueSlot('as:carpet', 3, 2, (v) => synthAirstrikeBlast(sr, false, v))
       this.enqueueSlot0('as:mega', 2, (v) => synthAirstrikeBlast(sr, true, v))
+      this.enqueueSlot0('novaDrone:orbit:1', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', true, v))
+      this.enqueueSlot0('novaDrone:player:1', 2, (v) => synthNovaDroneLaunch(sr, 'player', true, v))
       this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
     }
   }

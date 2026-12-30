@@ -584,6 +584,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   exfilRing.rotation.x = -Math.PI / 2
   exfilRing.position.y = 0.052
   exfilRing.castShadow = false
+  exfilRing.userData.noCarve = true
   exfilGroup.add(exfilRing)
   const exfilBeamMat = new T.MeshBasicMaterial({
     color: 0x3cf296,
@@ -597,6 +598,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   exfilBeam.position.y = 5.5
   exfilBeam.visible = false
   exfilBeam.castShadow = false
+  exfilBeam.userData.noCarve = true
   exfilGroup.add(exfilBeam)
   const exfilCornerLights: T.MeshBasicMaterial[] = []
   for (const sx of [-3.7, 3.7]) {
@@ -604,7 +606,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
       box(exfilStatic, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
       const lm = lit(0x284038, 0.9)
       exfilCornerLights.push(lm)
-      box(exfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
+      box(exfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2).userData.noCarve = true
     }
   }
   bake(exfilStatic)
@@ -633,6 +635,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   altRing.rotation.x = -Math.PI / 2
   altRing.position.y = 0.052
   altRing.castShadow = false
+  altRing.userData.noCarve = true
   altExfilGroup.add(altRing)
   const altBeamMat = new T.MeshBasicMaterial({
     color: 0xff5a28,
@@ -646,6 +649,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   altBeam.position.y = 5.5
   altBeam.visible = false
   altBeam.castShadow = false
+  altBeam.userData.noCarve = true
   altExfilGroup.add(altBeam)
   const altCornerLights: T.MeshBasicMaterial[] = []
   for (const sx of [-3.7, 3.7]) {
@@ -653,7 +657,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
       box(altExfilStatic, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
       const lm = lit(0x3a2822, 0.9)
       altCornerLights.push(lm)
-      box(altExfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
+      box(altExfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2).userData.noCarve = true
     }
   }
   bake(altExfilStatic)
@@ -805,6 +809,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     }
     const pod = group(root, px, 0, pz)
     const coreMat = lit(0x2cf298, 1.85)
+    coreMat.userData.carveInPlace = true
     podCores.push(coreMat)
     const core = cylinder(pod, coreMat, 0, 1.66, 0, 0.22, 2.1, 12)
     core.castShadow = false
@@ -862,6 +867,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   const mfBeaconMat = lit(0x4ee6ff, 2.4)
   const mfBeacon = cylinder(mfGroup, mfBeaconMat, 0, 2.42, -0.05, 0.08, 0.16, 12)
   mfBeacon.castShadow = false
+  mfBeacon.userData.noCarve = true
   const mfRingMat = new T.MeshBasicMaterial({
     color: 0x4ee6ff,
     transparent: true,
@@ -875,6 +881,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   mfRing.rotation.x = -Math.PI / 2
   mfRing.position.y = 0.035
   mfRing.castShadow = false
+  mfRing.userData.noCarve = true
   mfGroup.add(mfRing)
 
   // 6. Elevated North Command Terrace & Director's Suite (y = 3.6m, z in [-23.5, -13.0])

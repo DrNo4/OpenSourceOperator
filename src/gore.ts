@@ -63,6 +63,7 @@ const _mistQ = new T.Quaternion()
 const _zAxis = new V(0, 0, 1)
 const _probeOrigin = new V()
 const _probeDir = new V()
+const _wallProbeDir = new V()
 const _tanX = new V()
 const _tanY = new V()
 const _dripVel = new V()
@@ -4426,7 +4427,7 @@ export class GoreSystem {
             !opts?.skipSecondary &&
             this.envProbe.rayVisual
           ) {
-            const intoWall = _localNorm.copy(placeNorm).negate().normalize()
+            const intoWall = _wallProbeDir.copy(placeNorm).negate().normalize()
             const spCount = 6
             for (let i = 0; i < spCount; i++) {
               const a = Math.random() * Math.PI * 2
