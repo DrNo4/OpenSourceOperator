@@ -1680,6 +1680,9 @@ export class Sandbox {
   }
 
   private removeBot(b: Bot) {
+    for (let i = 0; i < this.singularities.length; i++) {
+      if (this.singularities[i].directBot === b) this.singularities[i].directBot = undefined
+    }
     this.destroyFrozenCollider(b)
     b.ragdoll?.destroy()
     b.ragdoll = undefined
@@ -1816,6 +1819,9 @@ export class Sandbox {
   }
 
   private revive(b: Bot) {
+    for (let i = 0; i < this.singularities.length; i++) {
+      if (this.singularities[i].directBot === b) this.singularities[i].directBot = undefined
+    }
     this.destroyFrozenCollider(b)
     b.ragdoll?.destroy()
     b.ragdoll = undefined
@@ -4799,6 +4805,7 @@ export class Sandbox {
       skipStructureDamage?: boolean
     } = {},
   ) {
+    if (!hitCollider.isValid() || !hitCollider.isEnabled()) return
     const body = hitCollider.parent()
     const prop = body?.isDynamic() ? this.props.find((p) => !p.destroyed && p.body === body) : undefined
     if (body?.isDynamic() && !prop) return
@@ -8301,7 +8308,7 @@ export class Sandbox {
         })
       }
 
-      if (envHit) {
+      if (envHit && envHit.collider.isValid() && envHit.collider.isEnabled()) {
         const hitPt = this.eye.clone().addScaledVector(dir, maxDist)
         const envNormal = vec(envHit.normal)
         const body = envHit.collider.parent()
@@ -9995,8 +10002,12 @@ export class Sandbox {
       }
       for (let bi = 0; bi < this.bots.length; bi++) {
         const b = this.bots[bi]
-        if (b.ai.extracted) continue
+        if (b.ai.extracted) {
+          if (well.directBot === b) well.directBot = undefined
+          continue
+        }
         if (!b.anatomy.alive) {
+          if (well.directBot === b) well.directBot = undefined
           b.ragdoll?.applyGravityPull(well.pos, pullRadius, 28, worldDt)
           continue
         }

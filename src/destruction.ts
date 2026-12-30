@@ -80,8 +80,10 @@ export type CarveUniforms = {
 
 const MAX_CARVES = 24
 const MAX_CAP_BOXES = 8
-const MAX_WALL_LEAVES = 64
-const MAX_FLOOR_LEAVES = 160
+const MAX_WALL_LEAVES = 256
+const MAX_FLOOR_LEAVES = 768
+const MIN_PEEL_THICKNESS = 0.08
+const MERGE_EPS = 1e-4
 const DEFAULT_COLLIDER_GROUPS = 0xffffffff >>> 0
 
 const _tmpQuat = new T.Quaternion()
@@ -217,7 +219,8 @@ export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, ke
               float jag = osoCarveJag(vOsoCarveWp, cmt.z);
               float effR = csp.w * (0.88 + 0.14 * jag);
               if (vOsoCarveWp.y < 0.08 && csp.y < csp.w) {
-                effR = min(effR, cmt.w * (0.94 + 0.1 * jag));
+                float gRad = cmt.w >= 0.45 ? cmt.w : sqrt(max(0.0, csp.w * csp.w - csp.y * csp.y)) * 0.78;
+                effR = min(effR, gRad * (0.94 + 0.1 * jag));
               }
               if (cDist < effR) discard;
               float scorch = 1.0 - smoothstep(effR, effR + 0.95, cDist);
@@ -1112,6 +1115,98 @@ function boxMaxCornerDistSqXZ(b: LocalBox, px: number, pz: number): number {
   return dx * dx + dz * dz
 }
 
+function quantKey(v: number): number {
+  return Math.round(v * 1e4)
+}
+
+function mergeLeavesAlongAxis(boxes: LocalBox[], axis: 0 | 1 | 2): LocalBox[] {
+  if (boxes.length <= 1) return boxes
+  const sorted = boxes.slice()
+  if (axis === 0) {
+    sorted.sort(
+      (a, b) =>
+        quantKey(a.minY) - quantKey(b.minY) ||
+        quantKey(a.maxY) - quantKey(b.maxY) ||
+        quantKey(a.minZ) - quantKey(b.minZ) ||
+        quantKey(a.maxZ) - quantKey(b.maxZ) ||
+        a.minX - b.minX,
+    )
+  } else if (axis === 2) {
+    sorted.sort(
+      (a, b) =>
+        quantKey(a.minX) - quantKey(b.minX) ||
+        quantKey(a.maxX) - quantKey(b.maxX) ||
+        quantKey(a.minY) - quantKey(b.minY) ||
+        quantKey(a.maxY) - quantKey(b.maxY) ||
+        a.minZ - b.minZ,
+    )
+  } else {
+    sorted.sort(
+      (a, b) =>
+        quantKey(a.minX) - quantKey(b.minX) ||
+        quantKey(a.maxX) - quantKey(b.maxX) ||
+        quantKey(a.minZ) - quantKey(b.minZ) ||
+        quantKey(a.maxZ) - quantKey(b.maxZ) ||
+        a.minY - b.minY,
+    )
+  }
+
+  const out: LocalBox[] = [sorted[0]]
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = out[out.length - 1]
+    const cur = sorted[i]
+    if (axis === 0) {
+      if (
+        Math.abs(prev.minY - cur.minY) < MERGE_EPS &&
+        Math.abs(prev.maxY - cur.maxY) < MERGE_EPS &&
+        Math.abs(prev.minZ - cur.minZ) < MERGE_EPS &&
+        Math.abs(prev.maxZ - cur.maxZ) < MERGE_EPS &&
+        Math.abs(prev.maxX - cur.minX) < MERGE_EPS
+      ) {
+        out[out.length - 1] = { ...prev, maxX: cur.maxX }
+        continue
+      }
+    } else if (axis === 2) {
+      if (
+        Math.abs(prev.minX - cur.minX) < MERGE_EPS &&
+        Math.abs(prev.maxX - cur.maxX) < MERGE_EPS &&
+        Math.abs(prev.minY - cur.minY) < MERGE_EPS &&
+        Math.abs(prev.maxY - cur.maxY) < MERGE_EPS &&
+        Math.abs(prev.maxZ - cur.minZ) < MERGE_EPS
+      ) {
+        out[out.length - 1] = { ...prev, maxZ: cur.maxZ }
+        continue
+      }
+    } else {
+      if (
+        Math.abs(prev.minX - cur.minX) < MERGE_EPS &&
+        Math.abs(prev.maxX - cur.maxX) < MERGE_EPS &&
+        Math.abs(prev.minZ - cur.minZ) < MERGE_EPS &&
+        Math.abs(prev.maxZ - cur.maxZ) < MERGE_EPS &&
+        Math.abs(prev.maxY - cur.minY) < MERGE_EPS
+      ) {
+        out[out.length - 1] = { ...prev, maxY: cur.maxY }
+        continue
+      }
+    }
+    out.push(cur)
+  }
+  return out
+}
+
+function mergeLeaves(boxes: LocalBox[], mergeY: boolean): LocalBox[] {
+  if (boxes.length <= 1) return boxes
+  let cur = boxes
+  for (let pass = 0; pass < 2; pass++) {
+    const before = cur.length
+    cur = mergeLeavesAlongAxis(cur, 0)
+    cur = mergeLeavesAlongAxis(cur, 2)
+    if (mergeY) cur = mergeLeavesAlongAxis(cur, 1)
+    if (cur.length === before) break
+  }
+  return cur
+}
+
 function splitBox3D(
   boxes: LocalBox[],
   lx: number,
@@ -1127,14 +1222,66 @@ function splitBox3D(
   const queue = [...boxes]
 
   while (queue.length > 0) {
-    const b = queue.pop()!
-    if (boxDistSqToPoint(b, lx, ly, lz) >= rSq) {
-      out.push(b)
+    const b0 = queue.pop()!
+    if (boxDistSqToPoint(b0, lx, ly, lz) >= rSq) {
+      out.push(b0)
       continue
     }
-    if (boxMaxCornerDistSq(b, lx, ly, lz) <= rSq) {
+    if (boxMaxCornerDistSq(b0, lx, ly, lz) <= rSq) {
       continue
     }
+
+    // Peel exact untouched outer slabs strictly outside the blast AABB so distant wall panels are never subdivided or dropped
+    let cMinX = b0.minX
+    let cMaxX = b0.maxX
+    let cMinY = b0.minY
+    let cMaxY = b0.maxY
+    let cMinZ = b0.minZ
+    let cMaxZ = b0.maxZ
+    let peeled = false
+
+    const cutMinX = lx - radius
+    if (cutMinX - cMinX >= MIN_PEEL_THICKNESS && cMaxX - cutMinX >= MIN_PEEL_THICKNESS) {
+      out.push({ minX: cMinX, maxX: cutMinX, minY: cMinY, maxY: cMaxY, minZ: cMinZ, maxZ: cMaxZ })
+      cMinX = cutMinX
+      peeled = true
+    }
+    const cutMaxX = lx + radius
+    if (cMaxX - cutMaxX >= MIN_PEEL_THICKNESS && cutMaxX - cMinX >= MIN_PEEL_THICKNESS) {
+      out.push({ minX: cutMaxX, maxX: cMaxX, minY: cMinY, maxY: cMaxY, minZ: cMinZ, maxZ: cMaxZ })
+      cMaxX = cutMaxX
+      peeled = true
+    }
+    const cutMinY = ly - radius
+    if (cutMinY - cMinY >= MIN_PEEL_THICKNESS && cMaxY - cutMinY >= MIN_PEEL_THICKNESS) {
+      out.push({ minX: cMinX, maxX: cMaxX, minY: cMinY, maxY: cutMinY, minZ: cMinZ, maxZ: cMaxZ })
+      cMinY = cutMinY
+      peeled = true
+    }
+    const cutMaxY = ly + radius
+    if (cMaxY - cutMaxY >= MIN_PEEL_THICKNESS && cutMaxY - cMinY >= MIN_PEEL_THICKNESS) {
+      out.push({ minX: cMinX, maxX: cMaxX, minY: cutMaxY, maxY: cMaxY, minZ: cMinZ, maxZ: cMaxZ })
+      cMaxY = cutMaxY
+      peeled = true
+    }
+    const cutMinZ = lz - radius
+    if (cutMinZ - cMinZ >= MIN_PEEL_THICKNESS && cMaxZ - cutMinZ >= MIN_PEEL_THICKNESS) {
+      out.push({ minX: cMinX, maxX: cMaxX, minY: cMinY, maxY: cMaxY, minZ: cMinZ, maxZ: cutMinZ })
+      cMinZ = cutMinZ
+      peeled = true
+    }
+    const cutMaxZ = lz + radius
+    if (cMaxZ - cutMaxZ >= MIN_PEEL_THICKNESS && cutMaxZ - cMinZ >= MIN_PEEL_THICKNESS) {
+      out.push({ minX: cMinX, maxX: cMaxX, minY: cMinY, maxY: cMaxY, minZ: cutMaxZ, maxZ: cMaxZ })
+      cMaxZ = cutMaxZ
+      peeled = true
+    }
+
+    const b = peeled ? { minX: cMinX, maxX: cMaxX, minY: cMinY, maxY: cMaxY, minZ: cMinZ, maxZ: cMaxZ } : b0
+    if (peeled && boxMaxCornerDistSq(b, lx, ly, lz) <= rSq) {
+      continue
+    }
+
     const sx = b.maxX - b.minX
     const sy = b.maxY - b.minY
     const sz = b.maxZ - b.minZ
@@ -1160,7 +1307,7 @@ function splitBox3D(
       queue.push({ ...b, maxZ: mid }, { ...b, minZ: mid })
     }
   }
-  return out
+  return mergeLeaves(out, true)
 }
 
 function splitFloorBoxXZ(boxes: LocalBox[], lx: number, lz: number, rGround: number): LocalBox[] {
@@ -1170,14 +1317,54 @@ function splitFloorBoxXZ(boxes: LocalBox[], lx: number, lz: number, rGround: num
   const queue = [...boxes]
 
   while (queue.length > 0) {
-    const b = queue.pop()!
-    if (boxDistSqToPointXZ(b, lx, lz) >= rSq) {
-      out.push(b)
+    const b0 = queue.pop()!
+    if (boxDistSqToPointXZ(b0, lx, lz) >= rSq) {
+      out.push(b0)
       continue
     }
-    if (boxMaxCornerDistSqXZ(b, lx, lz) <= rSq) {
+    if (boxMaxCornerDistSqXZ(b0, lx, lz) <= rSq) {
       continue
     }
+
+    // Peel exact untouched outer floor slabs outside the crater AABB before bisecting
+    let cMinX = b0.minX
+    let cMaxX = b0.maxX
+    let cMinZ = b0.minZ
+    let cMaxZ = b0.maxZ
+    let peeled = false
+
+    const cutMinX = lx - rGround
+    if (cutMinX - cMinX >= MIN_PEEL_THICKNESS && cMaxX - cutMinX >= MIN_PEEL_THICKNESS) {
+      out.push({ minX: cMinX, maxX: cutMinX, minY: b0.minY, maxY: b0.maxY, minZ: cMinZ, maxZ: cMaxZ })
+      cMinX = cutMinX
+      peeled = true
+    }
+    const cutMaxX = lx + rGround
+    if (cMaxX - cutMaxX >= MIN_PEEL_THICKNESS && cutMaxX - cMinX >= MIN_PEEL_THICKNESS) {
+      out.push({ minX: cutMaxX, maxX: cMaxX, minY: b0.minY, maxY: b0.maxY, minZ: cMinZ, maxZ: cMaxZ })
+      cMaxX = cutMaxX
+      peeled = true
+    }
+    const cutMinZ = lz - rGround
+    if (cutMinZ - cMinZ >= MIN_PEEL_THICKNESS && cMaxZ - cutMinZ >= MIN_PEEL_THICKNESS) {
+      out.push({ minX: cMinX, maxX: cMaxX, minY: b0.minY, maxY: b0.maxY, minZ: cMinZ, maxZ: cutMinZ })
+      cMinZ = cutMinZ
+      peeled = true
+    }
+    const cutMaxZ = lz + rGround
+    if (cMaxZ - cutMaxZ >= MIN_PEEL_THICKNESS && cutMaxZ - cMinZ >= MIN_PEEL_THICKNESS) {
+      out.push({ minX: cMinX, maxX: cMaxX, minY: b0.minY, maxY: b0.maxY, minZ: cutMaxZ, maxZ: cMaxZ })
+      cMaxZ = cutMaxZ
+      peeled = true
+    }
+
+    const b = peeled
+      ? { minX: cMinX, maxX: cMaxX, minY: b0.minY, maxY: b0.maxY, minZ: cMinZ, maxZ: cMaxZ }
+      : b0
+    if (peeled && boxMaxCornerDistSqXZ(b, lx, lz) <= rSq) {
+      continue
+    }
+
     const sx = b.maxX - b.minX
     const sz = b.maxZ - b.minZ
     const maxDim = Math.max(sx, sz)
@@ -1195,7 +1382,7 @@ function splitFloorBoxXZ(boxes: LocalBox[], lx: number, lz: number, rGround: num
       queue.push({ ...b, maxZ: mid }, { ...b, minZ: mid })
     }
   }
-  return out
+  return mergeLeaves(out, false)
 }
 
 /**
@@ -1569,7 +1756,6 @@ export class WorldDestructionSystem {
       groundRadius: groundRad,
     }
     this.records.push(rec)
-    this.syncUniforms()
     this.activateCarveVisuals()
 
     const affectedWallBoxes: TrackedBox[] = []
@@ -1592,6 +1778,9 @@ export class WorldDestructionSystem {
       }
     }
 
+    if (!groundCratered) rec.groundRadius = 0
+    this.syncUniforms()
+
     if (affectedWallBoxes.length > 0) {
       this.activateInteriorCap(recIdx, rec, affectedWallBoxes)
       if (mode === 'he') {
@@ -1600,7 +1789,7 @@ export class WorldDestructionSystem {
     }
 
     // Rebuild unified CSG-merged ground crater clusters so overlapping craters fuse with ZERO floating rims!
-    if ((groundCratered && groundRad >= 0.45) || (!!evicted && evicted.groundRadius >= 0.45)) {
+    if ((groundCratered && rec.groundRadius >= 0.45) || (!!evicted && evicted.groundRadius >= 0.45)) {
       this.rebuildUnifiedGroundCraters()
       collidersModified = true
     }
@@ -1609,7 +1798,7 @@ export class WorldDestructionSystem {
       this.world.propagateModifiedBodyPositionsToColliders()
     }
 
-    return { wallsBreached, groundCratered, groundRadius: groundRad }
+    return { wallsBreached, groundCratered, groundRadius: rec.groundRadius }
   }
 
   private commitBoxLeaves(tb: TrackedBox, nextLeaves: LocalBox[]) {

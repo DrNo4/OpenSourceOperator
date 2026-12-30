@@ -1108,7 +1108,7 @@ export class PostFX {
       if (viewScene && viewCamera) {
         r.state.buffers.depth.setMask(true)
         r.clear(true, true, false)
-        if (!this.hasMultisampledRtt && this.sceneTarget.samples > 0) {
+        if (this.sceneTarget.samples > 0) {
           const savedSamples = this.sceneTarget.samples
           this.sceneTarget.samples = 0
           try {

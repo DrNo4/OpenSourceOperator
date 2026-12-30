@@ -1073,7 +1073,8 @@ export function applySoldierPose(
     // Blend from standing buckle during knockdown collapse (`d < 1`)
     if (d < 0.999) {
       setQuatXYZ(_qTarget, -0.35 * fallArc, 0, s * 0.12)
-      qLegDown.slerpQuaternions(_qTarget, qLegDown, d)
+      _qTarget.slerp(qLegDown, d)
+      qLegDown.copy(_qTarget)
       downShinRx = T.MathUtils.lerp(0.65 * fallArc, downShinRx, d)
     }
 
