@@ -538,7 +538,7 @@ export class View {
       })
       o.arms[0].rotation.set(-0.59 - swing, 0.32, -0.16 - swing)
       const gThrow3p = g.grenadeThrowAnim > 0 ? Math.sin((1 - g.grenadeThrowAnim / 0.36) * Math.PI) : 0
-      const gCook3p = g.grenadePrime ? 0.85 : 0
+      const gCook3p = g.grenadePrime ? (g.grenadePrime.cooking ? 0.92 : 0.68) : 0
       o.arms[1].rotation.set(-0.72 - gCook3p - gThrow3p * 1.15, -0.36 + gThrow3p * 0.42, 0.18)
 
       for (const id of WEAPON_ORDER) this.thirdWeapons[id].visible = !g.held && id === wId
@@ -1060,23 +1060,41 @@ export class View {
       this.handGrenade.nova.visible = gKind === 'nova'
       if (priming) {
         const lift = Math.min(1, priming.holdTime * 7.5)
-        const urgent = priming.fuse < 0.8
+        const cooking = priming.cooking
+        const urgent = cooking && priming.fuse < 0.8
+        const pinSnap = cooking ? Math.exp(-priming.cookTime * 18) * 0.032 : 0
         const tremor = urgent ? Math.sin(g.time * 52) * 0.008 : 0
         this.handGrenade.root.position.set(
-          T.MathUtils.lerp(-0.42, -0.22, lift) + tremor,
-          T.MathUtils.lerp(-0.46, -0.15, lift) + Math.sin(g.time * 4.5) * 0.005,
-          T.MathUtils.lerp(-0.28, -0.44, lift),
+          T.MathUtils.lerp(-0.42, -0.22, lift) + tremor - pinSnap * 0.45,
+          T.MathUtils.lerp(-0.46, -0.15, lift) +
+            Math.sin(g.time * (cooking ? 4.5 : 2.8)) * (cooking ? 0.005 : 0.0035) +
+            pinSnap,
+          T.MathUtils.lerp(-0.28, -0.44, lift) + pinSnap * 0.65,
         )
-        this.handGrenade.root.rotation.set(0.18 + (1 - lift) * 0.4, 0.25, -0.18)
-        const blink = Math.sin(g.time * (urgent ? 32 : 12)) > 0
-        this.handGrenade.fragLedMat.color
-          .setHex(blink ? 0xff4622 : 0x52100a)
-          .multiplyScalar(blink ? 2.4 : 0.8)
-        this.handGrenade.heLedMat.color.setHex(blink ? 0xff921c : 0x522208).multiplyScalar(blink ? 2.8 : 0.8)
-        this.handGrenade.novaCoreMat.color
-          .setHex(blink ? 0x8efaff : 0x249ab8)
-          .multiplyScalar(blink ? 3.4 : 1.5)
-        this.handGrenade.novaGlow.scale.setScalar(blink ? (urgent ? 0.34 : 0.25) : 0.16)
+        this.handGrenade.root.rotation.set(
+          0.18 + (1 - lift) * 0.4 - pinSnap * 3.8,
+          0.25,
+          -0.18 + (cooking ? -0.06 : 0),
+        )
+        if (cooking) {
+          const blink = Math.sin(g.time * (urgent ? 32 : 12)) > 0
+          this.handGrenade.fragLedMat.color
+            .setHex(blink ? 0xff4622 : 0x52100a)
+            .multiplyScalar(blink ? 2.4 : 0.8)
+          this.handGrenade.heLedMat.color
+            .setHex(blink ? 0xff921c : 0x522208)
+            .multiplyScalar(blink ? 2.8 : 0.8)
+          this.handGrenade.novaCoreMat.color
+            .setHex(blink ? 0x8efaff : 0x249ab8)
+            .multiplyScalar(blink ? 3.4 : 1.5)
+          this.handGrenade.novaGlow.scale.setScalar(blink ? (urgent ? 0.34 : 0.25) : 0.16)
+        } else {
+          // Steady safe standby glow while aiming with safety spoon held
+          this.handGrenade.fragLedMat.color.setHex(0x82e854).multiplyScalar(1.15)
+          this.handGrenade.heLedMat.color.setHex(0xd88830).multiplyScalar(1.2)
+          this.handGrenade.novaCoreMat.color.setHex(0x46c4df).multiplyScalar(1.45)
+          this.handGrenade.novaGlow.scale.setScalar(0.17)
+        }
       } else {
         // Crisp overhand whip-release animation!
         const u = 1 - g.grenadeThrowAnim / 0.36

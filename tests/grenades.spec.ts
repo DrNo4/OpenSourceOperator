@@ -50,27 +50,114 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     g.keys.delete('KeyG')
     run(1)
     const afterOneThrow = g.remainingGrenades('frag') === 1 && g.grenades.length === 1
-    // Pause/release while cooking cancels safely WITHOUT consuming ammo or throwing!
+
+    // Hold G to AIM without cooking: fuse must NEVER burn down even after holding past full 2.35s fuse!
     run(25)
     g.key('KeyG')
+    run(180) // 3.0s held aiming — well past 2.35s frag fuse!
+    const aimNoCookActive =
+      g.grenadePrime !== null &&
+      g.grenadePrime.cooking === false &&
+      g.grenadePrime.fuse === g.grenadePrime.maxFuse &&
+      g.remainingGrenades('frag') === 1
+
+    // Live grenade type cycling (KeyT) while aiming uncooked updates active aimed ordnance cleanly
+    g.key('KeyT')
+    run(2)
+    const aimCycleLive =
+      g.grenadePrime !== null &&
+      g.grenadePrime.kind === 'he' &&
+      g.grenadePrime.cooking === false &&
+      g.grenadePrime.fuse === g.grenadePrime.maxFuse
+
+    // Right-click (AltFire) while aiming cancels safely WITHOUT throwing, consuming ammo, or entering ADS!
+    g.key('AltFire')
+    run(2)
+    g.keys.delete('AltFire')
+    g.keys.delete('KeyG')
+    run(2)
+    const rmbCancelSafe =
+      g.grenadePrime === null &&
+      g.remainingGrenades('he') === 2 &&
+      g.remainingGrenades('frag') === 1 &&
+      !g.aiming
+
+    // Weapon swap (Digit2) while aiming uncooked also cancels safely without consuming ammo
+    g.selectGrenade('frag')
+    g.key('KeyG')
+    run(8)
+    g.key('Digit2')
+    g.keys.delete('Digit2')
+    g.keys.delete('KeyG')
+    run(2)
+    const swapCancelSafe =
+      g.grenadePrime === null && g.remainingGrenades('frag') === 1 && g.weaponId === 'p42'
+
+    // Pause/release while actively cooking cancels safely WITHOUT consuming ammo or throwing!
+    g.key('Digit1')
+    g.keys.delete('Digit1')
+    run(25)
+    const magBeforeCook = g.mags[g.kit]
+    g.key('KeyG')
+    run(8)
+    g.key('Fire') // LMB starts cooking without firing a rifle round!
     run(12)
-    const cookingActive = g.grenadePrime !== null
+    const cookingActive =
+      g.grenadePrime !== null && g.grenadePrime.cooking === true && g.mags[g.kit] === magBeforeCook
+    // RMB must NOT cancel once live fuse is already cooking
+    g.key('AltFire')
+    run(2)
+    const rmbCannotCancelLiveCook = g.grenadePrime !== null && g.grenadePrime.cooking === true
     g.release()
     run(1)
     const cancelSafe = g.grenadePrime === null && g.remainingGrenades('frag') === 1
 
-    // Test cooking reduces thrown fuse compared to tap throw
+    // Test uncooked aimed throw keeps FULL fuse vs LMB/R cooked throw reduces fuse!
     g.setGrenadeSupply('unlimited')
     g.reset()
     g.settings.god = true
     g.selectGrenade('frag')
     g.key('KeyG')
+    run(160) // ~2.66s aimed without cooking -> still full 2.35s fuse!
+    g.keys.delete('KeyG')
+    run(1)
+    const aimedThrownFuse = g.grenades[0] ? g.grenades[0].fuse : 0
+    const aimThrowFullFuse = aimedThrownFuse > 2.25 && g.grenades[0]?.fromPlayer === true
+
+    // Now test intentional cooking via LMB (Fire) reduces thrown fuse without firing weapon
+    g.reset()
+    g.settings.god = true
+    g.selectGrenade('frag')
+    const fullMagLmb = g.mags[g.kit]
+    g.key('KeyG')
+    run(10) // brief aim
+    g.key('Fire') // start cooking via LMB
     run(50) // ~0.83s cook
     const cookedHoldFuse = g.grenadePrime ? g.grenadePrime.fuse : 99
     g.keys.delete('KeyG')
     run(1)
     const cookedThrownFuse = g.grenades[0] ? g.grenades[0].fuse : 99
-    const cookWorked = cookedHoldFuse < 1.8 && cookedThrownFuse < 1.8 && g.grenades[0]?.fromPlayer === true
+    const cookWorked =
+      cookedHoldFuse < 1.8 &&
+      cookedThrownFuse < 1.8 &&
+      g.grenades[0]?.fromPlayer === true &&
+      g.mags[g.kit] === fullMagLmb
+
+    // And test keyboard alias KeyR starts cooking without triggering reload!
+    g.reset()
+    g.settings.god = true
+    g.selectGrenade('frag')
+    g.mags[g.kit] = Math.max(1, g.mags[g.kit] - 5)
+    g.key('KeyG')
+    run(10)
+    g.key('KeyR')
+    g.keys.delete('KeyR')
+    run(50)
+    const keyRCookHoldFuse = g.grenadePrime ? g.grenadePrime.fuse : 99
+    const keyRDidNotReload = g.reload <= 0
+    g.keys.delete('KeyG')
+    run(1)
+    const keyRCookWorked = keyRCookHoldFuse < 1.8 && keyRDidNotReload && (g.grenades[0]?.fuse ?? 99) < 1.8
 
     // Test Mission default tactical supply (4 Frag / 2 HE / 1 Nova) and Sandbox restore
     g.setMode('mission')
@@ -358,9 +445,16 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
       cycleSeq,
       limitedStart,
       afterOneThrow,
+      aimNoCookActive,
+      aimCycleLive,
+      rmbCancelSafe,
+      swapCancelSafe,
       cookingActive,
+      rmbCannotCancelLiveCook,
       cancelSafe,
+      aimThrowFullFuse,
       cookWorked,
+      keyRCookWorked,
       missionTacticalSupply,
       sandboxRestoredUnlimited,
       fragBlockedByCover,
@@ -396,9 +490,16 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     cycleSeq: ['frag', 'he', 'nova', 'frag'],
     limitedStart: true,
     afterOneThrow: true,
+    aimNoCookActive: true,
+    aimCycleLive: true,
+    rmbCancelSafe: true,
+    swapCancelSafe: true,
     cookingActive: true,
+    rmbCannotCancelLiveCook: true,
     cancelSafe: true,
+    aimThrowFullFuse: true,
     cookWorked: true,
+    keyRCookWorked: true,
     missionTacticalSupply: true,
     sandboxRestoredUnlimited: true,
     fragBlockedByCover: true,
@@ -459,11 +560,33 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await expect(page.locator('#grenadeTag')).toHaveText('NOVA')
   await snapshot('hud-nova-selected')
 
-  // 3. Hold G to cook Nova grenade (verify cooking class & banner), release G to throw & capture multi-angle overlapping craters + container cut!
+  // 3. Hold G to AIM Nova grenade WITHOUT cooking (verify aiming class & prompt, RMB cancel safe, then LMB cook & throw!)
   await page.keyboard.down('KeyG')
+  await expect(page.locator('#grenadeSlot')).toHaveClass(/aiming/)
+  await expect(page.locator('#grenadeSlot')).not.toHaveClass(/cooking/)
+  await expect(page.locator('#message')).toContainText('AIMING M-1000 NOVA')
+  await expect(page.locator('#message')).toContainText('[LMB / R] COOK')
+  await page.waitForTimeout(250)
+  await snapshot('aiming-nova-arc')
+  // Right-click while aiming cancels safely without throwing!
+  await page.mouse.down({ button: 'right' })
+  await page.waitForTimeout(60)
+  await page.mouse.up({ button: 'right' })
+  await expect(page.locator('#grenadeSlot')).not.toHaveClass(/aiming/)
+  await expect(page.locator('#grenadeSlot')).not.toHaveClass(/cooking/)
+  await page.keyboard.up('KeyG')
+  await page.waitForTimeout(80)
+
+  // Now hold G to aim, then click LMB to cook Nova grenade (verify aiming -> cooking transition), release G to throw!
+  await page.keyboard.down('KeyG')
+  await expect(page.locator('#grenadeSlot')).toHaveClass(/aiming/)
+  await page.mouse.down({ button: 'left' })
+  await page.waitForTimeout(60)
+  await page.mouse.up({ button: 'left' })
   await expect(page.locator('#grenadeSlot')).toHaveClass(/cooking/)
+  await expect(page.locator('#grenadeSlot')).not.toHaveClass(/aiming/)
   await expect(page.locator('#message')).toContainText('COOKING M-1000 NOVA')
-  await page.waitForTimeout(350)
+  await page.waitForTimeout(300)
   await snapshot('cooking-nova-arc')
   await page.keyboard.up('KeyG')
   await expect(page.locator('#grenadeSlot')).not.toHaveClass(/cooking/)
@@ -514,10 +637,16 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await page.waitForTimeout(180)
   await page.keyboard.up('ArrowUp')
 
-  // 4. Crouch (Left Ctrl) + T cycle & G throw works seamlessly without browser shortcut hijack
+  // 4. Crouch (Left Ctrl) + T cycle, G aim & R cook works seamlessly without browser shortcut hijack
   await page.keyboard.down('ControlLeft')
   await page.keyboard.press('KeyT')
   await expect(page.locator('#grenadeTag')).toHaveText('FRAG')
+  await page.keyboard.down('KeyG')
+  await expect(page.locator('#grenadeSlot')).toHaveClass(/aiming/)
+  await page.keyboard.press('KeyR')
+  await expect(page.locator('#grenadeSlot')).toHaveClass(/cooking/)
+  await page.keyboard.up('KeyG')
+  await expect(page.locator('#grenadeSlot')).not.toHaveClass(/cooking/)
   await page.keyboard.up('ControlLeft')
 
   // 5. Esc Settings Menu: tune Grenade supply to finite limit ('2'), tune HE & Nova blast radii!
@@ -533,6 +662,15 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await expect(page.locator('#novaBlastRadiusOut')).toHaveText('6.0m')
   await page.locator('#resume').click()
   await expect(page.locator('#menu')).toBeHidden()
+  await expect(page.locator('#grenadeCount')).toHaveText('2')
+
+  // Aim Frag and cancel with RMB -> count stays at 2!
+  await page.keyboard.down('KeyG')
+  await expect(page.locator('#grenadeSlot')).toHaveClass(/aiming/)
+  await page.mouse.down({ button: 'right' })
+  await page.waitForTimeout(50)
+  await page.mouse.up({ button: 'right' })
+  await page.keyboard.up('KeyG')
   await expect(page.locator('#grenadeCount')).toHaveText('2')
 
   // Throw one frag -> count decrements cleanly from 2 to 1!

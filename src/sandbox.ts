@@ -639,9 +639,11 @@ export type Grenade = {
 
 export type GrenadePrimeState = {
   kind: GrenadeKind
+  cooking: boolean
   fuse: number
   maxFuse: number
   holdTime: number
+  cookTime: number
   beepTimer: number
 }
 
@@ -2001,6 +2003,10 @@ export class Sandbox {
     this.velocity.setScalar(0)
     this.rushing.setScalar(0)
     this.held = undefined
+    this.grenadePrime = null
+    this.grenadeThrowAnim = 0
+    this.grenadeCooldown = 0
+    this.fx.hideGrenadePreview()
     this.smokeClouds.length = 0
     this.lastSmokeTime = -99
     this.aiming = this.guarding = false
@@ -3743,6 +3749,9 @@ export class Sandbox {
   }
 
   select(i: number) {
+    if (this.grenadePrime && !this.grenadePrime.cooking) {
+      this.cancelGrenadePrime(true)
+    }
     const next = ((i % TOTAL_KITS) + TOTAL_KITS) % TOTAL_KITS
     const nextMeta = weaponForKit(next)
     this.slotSelection[nextMeta.slot] = nextMeta.stackIndex
@@ -3777,6 +3786,22 @@ export class Sandbox {
 
   key(code: string) {
     this.keys.add(code)
+    if (code === 'Fire' && this.grenadePrime) {
+      this.startGrenadeCook()
+      this.keys.delete('Fire')
+      this.fireLatch = true
+      return
+    }
+    if (code === 'AltFire' && this.grenadePrime) {
+      if (!this.grenadePrime.cooking) this.cancelGrenadePrime()
+      this.keys.delete('AltFire')
+      return
+    }
+    if (code === 'KeyR' && this.grenadePrime) {
+      this.startGrenadeCook()
+      return
+    }
+    if (code === 'KeyF' && this.grenadePrime) return
     if (code === 'Fire') this.fireLatch = false
     if (code === 'Space') this.jumpBuffer = 0.15
     if (code === 'KeyV') this.settings.third = !this.settings.third
@@ -8398,6 +8423,7 @@ export class Sandbox {
     }
 
     if (this.attack > 0 || this.reload > 0 || this.switchTime > 0.11 || this.ammoSwitchTime > 0.12) return
+    if (this.grenadePrime) return
 
     const weapon = this.weaponId
 
@@ -8976,8 +9002,18 @@ export class Sandbox {
   }
 
   selectGrenade(kind: GrenadeKind) {
-    if (this.grenadePrime) return
+    if (this.grenadePrime?.cooking) return
     if (this.selectedGrenade === kind) return
+    if (this.grenadePrime) {
+      if (this.remainingGrenades(kind) <= 0) return
+      this.selectedGrenade = kind
+      const spec = grenadeSpec(kind)
+      this.grenadePrime.kind = kind
+      this.grenadePrime.fuse = spec.fuse
+      this.grenadePrime.maxFuse = spec.fuse
+      this.fx.audio.grenadeSelect(kind)
+      return
+    }
     this.selectedGrenade = kind
     const spec = grenadeSpec(kind)
     this.fx.audio.grenadeSelect(kind)
@@ -8991,7 +9027,18 @@ export class Sandbox {
   }
 
   cycleGrenade() {
-    if (this.grenadePrime) return
+    if (this.grenadePrime?.cooking) return
+    if (this.grenadePrime) {
+      let candidate = nextGrenadeKind(this.selectedGrenade)
+      for (let i = 0; i < 2; i++) {
+        if (this.remainingGrenades(candidate) > 0) {
+          this.selectGrenade(candidate)
+          return
+        }
+        candidate = nextGrenadeKind(candidate)
+      }
+      return
+    }
     this.selectGrenade(nextGrenadeKind(this.selectedGrenade))
   }
 
@@ -9012,15 +9059,45 @@ export class Sandbox {
     const spec = grenadeSpec(kind)
     this.grenadePrime = {
       kind,
+      cooking: false,
       fuse: spec.fuse,
       maxFuse: spec.fuse,
       holdTime: 0,
+      cookTime: 0,
       beepTimer: 0.36,
     }
     this.aiming = false
     this.guarding = false
     this.notice = 0
-    this.fx.audio.grenadePin(this.eye, kind)
+    this.keys.delete('Fire')
+    this.keys.delete('AltFire')
+    this.fx.audio.grenadeReady(this.eye, kind)
+    return true
+  }
+
+  /** Pull the pin / release the safety spoon on a readied grenade to start cooking the live fuse. */
+  startGrenadeCook(): boolean {
+    const prime = this.grenadePrime
+    if (!prime || prime.cooking) return false
+    prime.cooking = true
+    prime.cookTime = 0
+    prime.beepTimer = 0.36
+    this.fx.audio.grenadePin(this.eye, prime.kind)
+    return true
+  }
+
+  /** Safely stow a readied (uncooked) grenade without throwing or consuming ordnance. */
+  cancelGrenadePrime(silent = false): boolean {
+    const prime = this.grenadePrime
+    if (!prime || prime.cooking) return false
+    this.grenadePrime = null
+    this.fx.hideGrenadePreview()
+    this.keys.delete('AltFire')
+    this.keys.delete('Fire')
+    if (!silent) {
+      this.fx.audio.grenadeStow(this.eye)
+      this.say('GRENADE STOWED', 0.9)
+    }
     return true
   }
 
@@ -9107,35 +9184,40 @@ export class Sandbox {
       return
     }
 
-    // Step live cooking fuse (slows down smoothly in Bullet Time!)
-    prime.holdTime += worldDt
-    prime.fuse -= worldDt
-    const urgent = prime.fuse < 0.78
-    prime.beepTimer -= worldDt
-    if (prime.beepTimer <= 0) {
-      prime.beepTimer = urgent ? 0.15 : 0.42
-      this.fx.grenadeBeep(urgent, this.eye)
-    }
-
-    // Overcooked in hand -> detonates right at the player's left hand!
-    if (prime.fuse <= 0) {
-      const kind = prime.kind
-      const count = this.remainingGrenades(kind)
-      if (Number.isFinite(count)) {
-        this.grenadeInventory[kind] = Math.max(0, count - 1)
+    // Step aim hold timer cleanly; only burn fuse & emit warning beeps while actively cooking!
+    prime.holdTime += step
+    if (prime.cooking) {
+      prime.cookTime += worldDt
+      prime.fuse -= worldDt
+      const urgent = prime.fuse < 0.78
+      prime.beepTimer -= worldDt
+      if (prime.beepTimer <= 0) {
+        prime.beepTimer = urgent ? 0.15 : 0.42
+        this.fx.grenadeBeep(urgent, this.eye)
       }
-      this.grenadePrime = null
-      this.fx.hideGrenadePreview()
-      this.grenadesThrown++
-      this.grenadeCooldown = 0.4
-      const handOrigin = new V()
-      const dummyVel = new V()
-      this.computePlayerThrowState(kind, handOrigin, dummyVel)
-      this.detonateAtPoint(handOrigin, kind, true, this.effectiveGrenadeRadius(kind), false)
-      return
+
+      // Overcooked in hand -> detonates right at the player's left hand!
+      if (prime.fuse <= 0) {
+        const kind = prime.kind
+        const count = this.remainingGrenades(kind)
+        if (Number.isFinite(count)) {
+          this.grenadeInventory[kind] = Math.max(0, count - 1)
+        }
+        this.grenadePrime = null
+        this.fx.hideGrenadePreview()
+        this.grenadesThrown++
+        this.grenadeCooldown = 0.4
+        const handOrigin = new V()
+        const dummyVel = new V()
+        this.computePlayerThrowState(kind, handOrigin, dummyVel)
+        this.detonateAtPoint(handOrigin, kind, true, this.effectiveGrenadeRadius(kind), false)
+        return
+      }
+    } else {
+      prime.fuse = prime.maxFuse
     }
 
-    // Simulate exact ballistic preview arc & landing blast ring/sphere while aiming!
+    // Simulate exact ballistic preview arc & landing blast ring/sphere while aiming or cooking!
     this.computePlayerThrowState(prime.kind, this._arcPos, this._arcVel)
     const spec = grenadeSpec(prime.kind)
     const simDt = 0.065
@@ -9143,7 +9225,7 @@ export class Sandbox {
     let count = 0
     let bounces = 0
     this._arcPoints[count++].copy(this._arcPos)
-    const maxSteps = 28
+    const maxSteps = 30
     for (let s = 0; s < maxSteps && count < 32 && simTime < prime.fuse; s++) {
       const dtStep = Math.min(simDt, prime.fuse - simTime)
       simTime += dtStep
@@ -9197,6 +9279,7 @@ export class Sandbox {
       dangerClose,
       Math.max(0, prime.fuse / prime.maxFuse),
       this.time,
+      prime.cooking,
     )
   }
 
@@ -14115,7 +14198,10 @@ export class Sandbox {
       this.prevAiming = this.aiming
     }
     this.guarding =
-      (curWeapon === 'saber' || curWeapon === 'katana') && this.keys.has('AltFire') && this.swing <= 0
+      (curWeapon === 'saber' || curWeapon === 'katana') &&
+      this.keys.has('AltFire') &&
+      this.swing <= 0 &&
+      !this.grenadePrime
 
     // Solaris Lightsaber SmoothSwing kinematics, blade deploy/retract, guard tension & combo decay
     const saberLive = curWeapon === 'saber' && !this.held

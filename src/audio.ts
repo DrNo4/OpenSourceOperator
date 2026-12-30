@@ -2700,6 +2700,47 @@ export class AudioFX {
     })
   }
 
+  /** Crisp tactical grip/unclip click when readying a grenade to aim (safety spoon still held) */
+  grenadeReady(pos?: Vec, kind?: 'frag' | 'he' | 'nova') {
+    if (!this.ready()) return
+    const sp = this.spatial(pos)
+    this.toneLayer({
+      type: 'triangle',
+      f0: 540,
+      f1: 310,
+      dur: 0.042,
+      gain: 0.085 * Math.max(0.4, sp.atten),
+      pan: sp.pan,
+      raw: true,
+    })
+    this.toneLayer({
+      type: 'sine',
+      f0: 1120,
+      f1: 860,
+      dur: 0.028,
+      gain: 0.04 * Math.max(0.4, sp.atten),
+      delay: 0.018,
+      pan: sp.pan,
+      raw: true,
+    })
+    if (kind) this.prewarmGrenadeBlast(kind)
+  }
+
+  /** Soft muted tactical clip-back sound when cancelling/stowing an uncooked grenade */
+  grenadeStow(pos?: Vec) {
+    if (!this.ready()) return
+    const sp = this.spatial(pos)
+    this.toneLayer({
+      type: 'triangle',
+      f0: 360,
+      f1: 195,
+      dur: 0.048,
+      gain: 0.08 * Math.max(0.4, sp.atten),
+      pan: sp.pan,
+      raw: true,
+    })
+  }
+
   /** Metallic grenade safety-pin pull & spoon fly-off tick */
   grenadePin(pos?: Vec, kind?: 'frag' | 'he' | 'nova') {
     if (!this.ready() || !this.bank || !this.ctx) return
