@@ -1,11 +1,14 @@
 import { V, type Vec } from './art'
-import type { MainframeVisualState, MissionKind, SectorInstance } from './sector'
+import type { CaptureVisualState, MainframeVisualState, MissionKind, SectorInstance } from './sector'
 import type { BotAI, ThreatTier } from './ai'
 import type { SoldierRole, SoldierTeam } from './soldier'
+import type { SubsystemKind } from './stronghold'
 import { QRF_CALL_DURATION_SEC } from './reinforcements'
 
 export type MissionAlertLevel = 'stealth' | 'suspicious' | 'alarm'
-export type MissionRating = 'GHOST' | 'SURGICAL' | 'ASSAULT' | 'SCORCHED EARTH'
+export type MissionRating = 'GHOST' | 'SURGICAL' | 'ASSAULT' | 'SCORCHED EARTH' | 'COMMANDER' | 'ASSET LOST'
+export type StrongholdState = 'hostile' | 'capturing' | 'captured' | 'core_destroyed' | 'scorched_earth'
+export type StrongholdOutcome = 'none' | 'captured' | 'cleared_no_prize' | 'scorched_earth'
 export type VipPhase = 'patrol' | 'bunker' | 'breakout' | 'evac_hold' | 'escaped' | 'eliminated'
 export type VipBreakoutReason =
   'none' | 'breach' | 'glass' | 'bodyguard' | 'wounded' | 'grenade' | 'mainframe' | 'casualties'
@@ -13,6 +16,8 @@ export type MissionFailReason = 'none' | 'hvt_escaped'
 
 export const UPLOAD_DURATION_SEC = 12.0
 export const UPLOAD_TETHER_RADIUS = 10.5
+export const CAPTURE_DURATION_SEC = 18.0
+export const CAPTURE_TETHER_RADIUS = 14.5
 export const VIP_EVAC_DURATION_SEC = 15.0
 export const VIP_EVAC_RADIUS = 4.6
 export const VIP_MAINFRAME_BREAKOUT_PROGRESS = 0.35
@@ -52,6 +57,10 @@ export type MissionTickResult = {
   vipEvacStarted: boolean
   vipEvacTick: boolean
   vipEscaped: boolean
+  spawnReserves?: boolean
+  spawnCounterAttackQrf?: boolean
+  baseCaptured?: boolean
+  strongholdCleared?: boolean
   banner?: string
 }
 
@@ -67,6 +76,17 @@ export class MissionController {
   airstrikeUsed = false
   hvtKilledByAirstrike = false
   hvtEliminated = false
+  // Open-World Stronghold Assault state (Sector 04 & future Multi-POI)
+  strongholdState: StrongholdState = 'hostile'
+  strongholdOutcome: StrongholdOutcome = 'none'
+  captureState: CaptureVisualState = 'idle'
+  captureProgress = 0
+  coreDestroyed = false
+  prototypeSecured = false
+  reservesActivated = false
+  counterAttackTriggered = false
+  subsystemsDestroyed = { aa: false, comms: false, power: false }
+  turretsDestroyed = 0
   vipPhase: VipPhase = 'patrol'
   vipBreakoutReason: VipBreakoutReason = 'none'
   vipEvacProgress = 0
@@ -106,6 +126,16 @@ export class MissionController {
     this.airstrikeUsed = false
     this.hvtKilledByAirstrike = false
     this.hvtEliminated = false
+    this.strongholdState = 'hostile'
+    this.strongholdOutcome = 'none'
+    this.captureState = 'idle'
+    this.captureProgress = 0
+    this.coreDestroyed = false
+    this.prototypeSecured = false
+    this.reservesActivated = false
+    this.counterAttackTriggered = false
+    this.subsystemsDestroyed = { aa: false, comms: false, power: false }
+    this.turretsDestroyed = 0
     this.vipPhase = 'patrol'
     this.vipBreakoutReason = 'none'
     this.vipEvacProgress = 0
@@ -135,6 +165,10 @@ export class MissionController {
 
   get uploadTimeRemaining(): number {
     return Math.max(0, (1 - this.uploadProgress) * UPLOAD_DURATION_SEC)
+  }
+
+  get captureTimeRemaining(): number {
+    return Math.max(0, (1 - this.captureProgress) * CAPTURE_DURATION_SEC)
   }
 
   get vipEvacTimeRemaining(): number {
@@ -271,6 +305,92 @@ export class MissionController {
     sector.setAlarmVisual?.(true)
     sector.setMainframeState?.('uploading', this.uploadProgress)
     return { started: true, alreadyDone: false }
+  }
+
+  startCapture(
+    bots: readonly MissionBotView[],
+    sector: SectorInstance,
+  ): { started: boolean; alreadyDone: boolean; blockedByDamage: boolean; activateReserves: boolean } {
+    if (!this.active || this.failed || this.kind !== 'stronghold') {
+      return { started: false, alreadyDone: false, blockedByDamage: false, activateReserves: false }
+    }
+    if (this.coreDestroyed || this.captureState === 'destroyed') {
+      return { started: false, alreadyDone: false, blockedByDamage: true, activateReserves: false }
+    }
+    if (this.captureState === 'captured') {
+      return { started: false, alreadyDone: true, blockedByDamage: false, activateReserves: false }
+    }
+    if (this.captureState === 'capturing') {
+      return { started: false, alreadyDone: false, blockedByDamage: false, activateReserves: false }
+    }
+    this.infiltrated = true
+    this.captureState = 'capturing'
+    this.strongholdState = 'capturing'
+    this.lockdownActive = true
+    this.alertLevel = 'alarm'
+    this.tickCueAccum = 0
+    const activateReserves = !this.reservesActivated && (sector.reserveSpawns?.length ?? 0) > 0
+    if (activateReserves) this.reservesActivated = true
+    const corePos = sector.terminals.find((t) => t.id === 'core')?.pos
+    for (const b of bots) {
+      if (!b.alive || b.team !== 'enemy') continue
+      if (corePos && b.pos.distanceTo(corePos) < 62) {
+        b.ai.alertState = 'alert'
+        b.ai.spotTimer = REFLEX_SPOT_SEC
+        b.ai.lkp.set(corePos.x, 1.4, corePos.z)
+        b.ai.lkpAge = 0
+      }
+    }
+    sector.setAlarmVisual?.(true)
+    sector.setCaptureVisual?.('capturing', this.captureProgress)
+    return { started: true, alreadyDone: false, blockedByDamage: false, activateReserves }
+  }
+
+  onSubsystemDestroyed(
+    kind: SubsystemKind,
+    sector: SectorInstance,
+    bots?: readonly MissionBotView[],
+  ): { coreLostNow: boolean; commsCutNow: boolean; operationResolved: boolean } {
+    let coreLostNow = false
+    let commsCutNow = false
+    let operationResolved = false
+    if (!this.active || this.kind !== 'stronghold') {
+      return { coreLostNow, commsCutNow, operationResolved }
+    }
+    if (kind === 'aa_radar') this.subsystemsDestroyed.aa = true
+    if (kind === 'power') this.subsystemsDestroyed.power = true
+    if (kind === 'comms') {
+      commsCutNow = !this.subsystemsDestroyed.comms
+      this.subsystemsDestroyed.comms = true
+      if (this.qrfCallerBotIdx >= 0 && bots) {
+        const caller = bots.find((b) => b.index === this.qrfCallerBotIdx)
+        if (caller) caller.ai.qrfCallTimer = 0
+        this.qrfCallerBotIdx = -1
+        this.qrfCallRemaining = 0
+      }
+    }
+    if (kind === 'core' && !this.prototypeSecured && !this.coreDestroyed) {
+      this.coreDestroyed = true
+      coreLostNow = true
+      this.captureState = 'destroyed'
+      this.captureProgress = 0
+      this.lockdownActive = false
+      if (this.strongholdState !== 'scorched_earth') {
+        this.strongholdState = 'core_destroyed'
+      }
+      sector.setCaptureVisual?.('destroyed', 0)
+      if (bots && this.reservesActivated) {
+        const aliveEnemies = bots.filter((b) => b.alive && b.team === 'enemy').length
+        if (aliveEnemies === 0 && !this.completed) {
+          this.completed = true
+          this.strongholdOutcome =
+            this.strongholdState === 'scorched_earth' ? 'scorched_earth' : 'cleared_no_prize'
+          this.rating = this.computeRating()
+          operationResolved = true
+        }
+      }
+    }
+    return { coreLostNow, commsCutNow, operationResolved }
   }
 
   onBotDamaged(
@@ -446,7 +566,7 @@ export class MissionController {
   onBaseCratered(
     sector: SectorInstance,
     hvtKilledByStrike: boolean,
-  ): { exfilUnlocked: boolean; blueprintDestroyedNow: boolean } {
+  ): { exfilUnlocked: boolean; blueprintDestroyedNow: boolean; strongholdLeveled?: boolean } {
     if (!this.active || this.failed) return { exfilUnlocked: false, blueprintDestroyedNow: false }
     this.airstrikeUsed = true
     this.infiltrated = true
@@ -454,6 +574,22 @@ export class MissionController {
     this.detectedByPatrol = true
     this.lockdownActive = false
     let blueprintDestroyedNow = false
+    let strongholdLeveled = false
+    if (this.kind === 'stronghold') {
+      if (!this.prototypeSecured) {
+        this.coreDestroyed = true
+        this.captureState = 'destroyed'
+        this.captureProgress = 0
+        this.strongholdState = 'scorched_earth'
+        this.strongholdOutcome = 'scorched_earth'
+        this.completed = true
+        this.rating = 'SCORCHED EARTH'
+        sector.setBaseOwnership?.('destroyed')
+        sector.setCaptureVisual?.('destroyed', 0)
+        strongholdLeveled = true
+      }
+      return { exfilUnlocked: false, blueprintDestroyedNow: false, strongholdLeveled }
+    }
     if (this.kind === 'blueprint' && this.uploadState !== 'complete' && !this.blueprintStolen) {
       this.blueprintDestroyed = true
       this.bonusEarned = false
@@ -473,6 +609,7 @@ export class MissionController {
   }
 
   private checkExfilUnlock(sector: SectorInstance): boolean {
+    if (this.kind === 'stronghold') return false
     const primaryDataResolved = this.uploadState === 'complete' || this.blueprintDestroyed
     if (!this.failed && !this.exfilUnlocked && primaryDataResolved && this.hvtEliminated) {
       this.exfilUnlocked = true
@@ -484,6 +621,12 @@ export class MissionController {
   }
 
   private computeRating(): MissionRating {
+    if (this.kind === 'stronghold') {
+      if (this.strongholdOutcome === 'captured') return 'COMMANDER'
+      if (this.strongholdOutcome === 'scorched_earth') return 'SCORCHED EARTH'
+      if (this.coreDestroyed) return 'ASSET LOST'
+      return 'ASSAULT'
+    }
     if (this.airstrikeUsed && this.kind === 'blueprint' && !this.blueprintStolen) {
       return 'SCORCHED EARTH'
     }
@@ -503,7 +646,7 @@ export class MissionController {
     bots: readonly MissionBotView[],
     sector: SectorInstance,
     hasLos: (from: Vec, to: Vec) => boolean,
-    qrfOpts?: { enabled?: boolean; threatTier?: ThreatTier; gunshipActive?: boolean },
+    qrfOpts?: { enabled?: boolean; threatTier?: ThreatTier; gunshipActive?: boolean; qrfBlocked?: boolean },
   ): MissionTickResult {
     const res: MissionTickResult = {
       spottedNew: false,
@@ -528,16 +671,94 @@ export class MissionController {
       this.elapsedSec += realDt
     }
 
-    // 1. Check compound perimeter infiltration
+    // 1. Check compound / stronghold perimeter infiltration
     const hvtName = (sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
     const isBlueprint = this.kind === 'blueprint'
+    const isStronghold = this.kind === 'stronghold'
     if (!this.infiltrated && sector.infiltrateBounds) {
       const b = sector.infiltrateBounds
       if (playerPos.x >= b.minX && playerPos.x <= b.maxX && playerPos.z >= b.minZ && playerPos.z <= b.maxZ) {
         this.infiltrated = true
-        res.banner = isBlueprint
-          ? `PERIMETER BREACHED  /  STEAL BLUEPRINT (+BONUS) & ELIMINATE ${hvtName}`
-          : 'PERIMETER BREACHED  /  LOCATE MAINFRAME & DIRECTOR'
+        if (isStronghold && !this.reservesActivated && (sector.reserveSpawns?.length ?? 0) > 0) {
+          this.reservesActivated = true
+          res.spawnReserves = true
+        }
+        res.banner = isStronghold
+          ? 'STRONGHOLD PERIMETER BREACHED  /  CAPTURE COMMAND CORE INTACT OR LEVEL BASE'
+          : isBlueprint
+            ? `PERIMETER BREACHED  /  STEAL BLUEPRINT (+BONUS) & ELIMINATE ${hvtName}`
+            : 'PERIMETER BREACHED  /  LOCATE MAINFRAME & DIRECTOR'
+      }
+    }
+
+    // 2b. Stronghold Command Core Capture Hold Progression (Sector 04 & Multi-POI)
+    if (
+      isStronghold &&
+      (this.captureState === 'capturing' || this.captureState === 'paused') &&
+      !this.coreDestroyed &&
+      !this.completed
+    ) {
+      const corePos = sector.terminals.find((t) => t.id === 'core')?.pos
+      const dist = corePos ? Math.hypot(playerPos.x - corePos.x, playerPos.z - corePos.z) : Infinity
+      const dy = corePos ? Math.abs(playerPos.y - corePos.y) : Infinity
+      const inRange = dist <= CAPTURE_TETHER_RADIUS && dy < 4.5
+      if (inRange) {
+        if (this.captureState === 'paused') {
+          this.captureState = 'capturing'
+          res.banner = 'CAPTURE RESUMED  /  HOLD COMMAND CITADEL'
+        }
+        this.captureProgress = Math.min(1, this.captureProgress + realDt / CAPTURE_DURATION_SEC)
+        this.tickCueAccum += realDt
+        if (this.tickCueAccum >= 1.35) {
+          this.tickCueAccum = 0
+          res.uplinkTick = true
+        }
+        if (!this.counterAttackTriggered && this.captureProgress >= 0.22) {
+          this.counterAttackTriggered = true
+          if (qrfOpts?.qrfBlocked || this.subsystemsDestroyed.comms) {
+            res.banner = 'COMMS OFFLINE  /  ENEMY QRF COUNTER-ATTACK BLOCKED!'
+          } else {
+            res.spawnCounterAttackQrf = true
+            res.banner = 'ENEMY QRF COUNTER-ATTACK INBOUND  /  HOLD COMMAND CITADEL!'
+          }
+        }
+        if (this.captureProgress >= 1) {
+          this.captureState = 'captured'
+          this.strongholdState = 'captured'
+          this.strongholdOutcome = 'captured'
+          this.prototypeSecured = true
+          this.bonusEarned = true
+          this.completed = true
+          this.rating = this.computeRating()
+          sector.setBaseOwnership?.('friendly')
+          sector.setCaptureVisual?.('captured', 1)
+          res.baseCaptured = true
+          res.missionCompleted = true
+          res.banner = 'STRONGHOLD CAPTURED  /  BASE FLIPPED TO AEGIS CONTROL (+PROTOTYPE SECURED)'
+        } else {
+          sector.setCaptureVisual?.('capturing', this.captureProgress)
+        }
+      } else if (this.captureState === 'capturing') {
+        this.captureState = 'paused'
+        sector.setCaptureVisual?.('paused', this.captureProgress)
+        res.banner = 'CAPTURE PAUSED  /  RETURN TO COMMAND CITADEL'
+      }
+    }
+
+    // 2c. Stronghold Alternative Resolution: if fragile Core was destroyed, clearing the garrison completes the assault with Consequence!
+    if (isStronghold && this.coreDestroyed && !this.completed && !this.failed) {
+      const aliveEnemies = bots.filter((b) => b.alive && b.team === 'enemy').length
+      if (aliveEnemies === 0 && (this.reservesActivated || this.guardsEliminated >= 10)) {
+        this.completed = true
+        this.strongholdOutcome =
+          this.strongholdState === 'scorched_earth' ? 'scorched_earth' : 'cleared_no_prize'
+        this.rating = this.computeRating()
+        res.strongholdCleared = true
+        res.missionCompleted = true
+        res.banner =
+          this.strongholdOutcome === 'scorched_earth'
+            ? 'REDROCK STRONGHOLD ANNIHILATED  /  SCORCHED EARTH'
+            : 'STRONGHOLD GARRISON CLEARED  /  CONSEQUENCE: PROTOTYPE CORE DESTROYED'
       }
     }
 
@@ -843,12 +1064,29 @@ export class MissionController {
     }
 
     // 4b. Dynamic Base-Defense Enemy QRF Waves (alarm-gated, with 3.2s interceptable signal-flare telegraph!)
-    if (hostileEnabled && !this.completed && !this.failed && qrfOpts?.enabled !== false && worldDt > 0) {
+    if (
+      hostileEnabled &&
+      !this.completed &&
+      !this.failed &&
+      qrfOpts?.enabled !== false &&
+      !qrfOpts?.qrfBlocked &&
+      worldDt > 0
+    ) {
       if (this.dynamicQrfCooldown > 0) {
         this.dynamicQrfCooldown = Math.max(0, this.dynamicQrfCooldown - worldDt)
       }
       const tier = qrfOpts?.threatTier ?? 'supersoldier'
-      const maxWaves = tier === 'citadel' ? 3 : tier === 'supersoldier' ? 2 : 1
+      const maxWaves = isStronghold
+        ? tier === 'citadel'
+          ? 5
+          : tier === 'supersoldier'
+            ? 4
+            : 3
+        : tier === 'citadel'
+          ? 3
+          : tier === 'supersoldier'
+            ? 2
+            : 1
       if (this.qrfCallerBotIdx >= 0) {
         const caller = bots.find((b) => b.index === this.qrfCallerBotIdx)
         if (!caller || !caller.alive || caller.team !== 'enemy') {

@@ -20,12 +20,39 @@ import type { TacticalNav } from './nav'
 import type { CoverObstacle } from './ai'
 import type { SoldierRole } from './soldier'
 import type { ResolvedNovaDelivery } from './grenades'
+import type { BaseOwnership, StrongholdSystem } from './stronghold'
 
-export type SectorId = 'sandbox' | 'mission' | 'airstrike'
-export type MissionKind = 'sabotage' | 'blueprint'
-export type TerminalId = 'dispatch' | 'return' | 'mainframe'
+export type SectorId = 'sandbox' | 'mission' | 'airstrike' | 'stronghold'
+export type MissionKind = 'sabotage' | 'blueprint' | 'stronghold'
+export type TerminalId = 'dispatch' | 'return' | 'mainframe' | 'core' | 'resupply'
 export type MainframeVisualState = 'idle' | 'uploading' | 'paused' | 'complete'
+export type CaptureVisualState = 'idle' | 'capturing' | 'paused' | 'captured' | 'destroyed'
 export type BaseCraterStyle = 'none' | 'jdam' | 'nova'
+
+export type TacticalMapRect = {
+  x: number
+  z: number
+  w: number
+  d: number
+  kind: 'road' | 'ridge' | 'building' | 'wall' | 'fob' | 'pad' | 'breach'
+  label?: string
+}
+
+export type TacticalMapPoi = {
+  x: number
+  z: number
+  label: string
+  kind: 'fob' | 'checkpoint' | 'stronghold' | 'depot' | 'ridge'
+}
+
+export type TacticalMapMeta = {
+  minX: number
+  maxX: number
+  minZ: number
+  maxZ: number
+  rects: readonly TacticalMapRect[]
+  pois: readonly TacticalMapPoi[]
+}
 
 export type SectorMeta = {
   id: SectorId
@@ -94,6 +121,21 @@ export const SECTOR_CATALOG: readonly SectorMeta[] = [
     tags: ['BLUEPRINT BONUS', 'AIR STRIKE [6]', 'BASE CRATERING'],
     accent: '#ff5236',
   },
+  {
+    id: 'stronghold',
+    key: 4,
+    code: 'SECTOR 04',
+    name: 'Redrock Basin',
+    kind: 'mission',
+    missionKind: 'stronghold',
+    novaDelivery: 'orbit',
+    novaStrikeDelivery: 'orbit',
+    subtitle: 'Open-World Staging · Large-Scale Base Assault',
+    description:
+      'Expansive 180m × 200m open-world canyon basin with a forward staging FOB, outer roadblock, flanking sabotage ridges, destructible AA/Comms/Power subsystems, automated turrets, and a fortified Citadel. Capture the fragile Command Core intact to flip the base to Aegis control — or disable AA and level it.',
+    tags: ['OPEN WORLD STAGE', 'CAPTURE / DESTROY', 'COMBINED ARMS'],
+    accent: '#34e8b4',
+  },
 ] as const
 
 export function isMissionSector(id: SectorId): boolean {
@@ -121,7 +163,7 @@ export type BotSpawnSpec = {
   patrol?: readonly [number, number][]
   postYaw?: number
   isHvt?: boolean
-  zone?: 'exterior' | 'courtyard' | 'lab' | 'command'
+  zone?: 'exterior' | 'courtyard' | 'lab' | 'command' | 'checkpoint' | 'west_ridge' | 'east_depot' | 'citadel'
 }
 
 export type VipBunkerSpot = {
@@ -193,11 +235,16 @@ export type SectorInstance = {
   barrierCount: number
   propsSpec: readonly PropSpawnSpec[]
   botSpawns?: readonly BotSpawnSpec[]
+  reserveSpawns?: readonly BotSpawnSpec[]
+  friendlyGarrisonSpawns?: readonly BotSpawnSpec[]
   qrfSpawns?: readonly BotSpawnSpec[]
   qrfLzPoints?: readonly Vec[]
   terminals: readonly InteractiveTerminal[]
   exfilPos?: Vec
+  fobPos?: Vec
   vipLayout?: VipTacticalLayout
+  stronghold?: StrongholdSystem
+  mapConfig?: TacticalMapMeta
   infiltrateBounds?: { minX: number; maxX: number; minZ: number; maxZ: number }
   airstrikeZone?: { center: Vec; radius: number }
   ruinSmokePoints?: readonly Vec[]
@@ -206,6 +253,10 @@ export type SectorInstance = {
   animate: (time: number) => void
   setAlarmVisual?: (active: boolean) => void
   setMainframeState?: (state: MainframeVisualState, progress: number) => void
+  setCaptureVisual?: (state: CaptureVisualState, progress: number) => void
+  setBaseOwnership?: (owner: BaseOwnership) => void
+  isAirspaceJammed?: (point: Vec) => boolean
+  isQrfBlocked?: () => boolean
   setExfilActive?: (active: boolean) => void
   setVipEvacVisual?: (active: boolean, evacIdx?: number) => void
   craterBase?: (style?: 'jdam' | 'nova') => void

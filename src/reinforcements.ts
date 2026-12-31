@@ -396,6 +396,26 @@ export class ReinforcementController {
     return n
   }
 
+  getActiveGunshipCoords(): readonly { x: number; z: number; phase: string }[] {
+    const out: { x: number; z: number; phase: string }[] = []
+    for (const g of this.gunships) {
+      if (g.phase !== 'idle') {
+        out.push({ x: g.mesh.root.position.x, z: g.mesh.root.position.z, phase: g.phase })
+      }
+    }
+    return out
+  }
+
+  getActiveDropPodCoords(): readonly { x: number; z: number; phase: string }[] {
+    const out: { x: number; z: number; phase: string }[] = []
+    for (const p of this.pods) {
+      if (p.phase !== 'idle' && p.phase !== 'hold' && p.phase !== 'retract') {
+        out.push({ x: p.targetPos.x, z: p.targetPos.z, phase: p.phase })
+      }
+    }
+    return out
+  }
+
   private removePodCollider(pod: DropPodSlot) {
     if (pod.collider) {
       try {
@@ -619,6 +639,7 @@ export class ReinforcementController {
     hasOpenSky: (x: number, y: number, z: number) => boolean,
     isSandbox: boolean,
     fx: Effects,
+    cooldownOverride?: number,
   ): { ok: boolean; snapped: boolean; center: Vec; count: number } {
     const layout = this.resolveDropLayout(centerTarget, roles.length, nav, boundsLimit, hasOpenSky)
     if (!layout.valid || layout.slots.length === 0) {
@@ -634,7 +655,12 @@ export class ReinforcementController {
       }
     }
 
-    this.friendlyCooldown = isSandbox ? FRIENDLY_SANDBOX_DEBOUNCE_SEC : FRIENDLY_MISSION_COOLDOWN_SEC
+    this.friendlyCooldown =
+      cooldownOverride !== undefined
+        ? cooldownOverride
+        : isSandbox
+          ? FRIENDLY_SANDBOX_DEBOUNCE_SEC
+          : FRIENDLY_MISSION_COOLDOWN_SEC
     this.friendlyDropsCalled++
     this.lzBeaconGroup.position.copy(layout.center)
     this.lzBeaconGroup.visible = true

@@ -346,7 +346,7 @@ export type BotAI = {
   patrolPause: number
   postYaw: number
   isHvt: boolean
-  zone: 'exterior' | 'courtyard' | 'lab' | 'command'
+  zone: 'exterior' | 'courtyard' | 'lab' | 'command' | 'checkpoint' | 'west_ridge' | 'east_depot' | 'citadel'
   // VIP protection, escort & dynamic evacuation state
   escortSlot: number // -1 = none, 0 = lead rear-guard, 1 = point-man/west guard, 2 = frag/flank denial, 3 = close medic shield
   vipGoal: Vec

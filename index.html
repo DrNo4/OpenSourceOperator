@@ -178,7 +178,35 @@
             </li>
             <li id="objExfil" hidden><i></i><span>Reach Extraction Helipad</span></li>
           </ul>
+          <div id="subsystemsRow" hidden>
+            <span id="subAa" class="subChip active">AA</span>
+            <span id="subComms" class="subChip active">COMMS</span>
+            <span id="subPower" class="subChip active">POWER</span>
+            <span id="subCore" class="subChip core">CORE</span>
+          </div>
           <div id="objAirstrikeHint" hidden>OPT: <kbd>6</kbd> CALL AIR STRIKE TO CRATER BASE</div>
+        </div>
+        <div id="miniRadarWrap" hidden>
+          <canvas id="miniRadarCanvas" width="166" height="166"></canvas>
+          <div class="miniRadarFoot"><span>REDROCK RADAR</span><kbd>TAB</kbd></div>
+        </div>
+        <div id="tacticalMapOverlay" hidden>
+          <div class="tmapCard">
+            <div class="tmapHeader">
+              <span id="tmapTitle">TACTICAL MAP // REDROCK BASIN</span>
+              <span id="tmapForces">AEGIS 0 · HOSTILE 0</span>
+              <button type="button" id="tmapClose">Close <kbd>TAB</kbd></button>
+            </div>
+            <canvas id="tacticalMapCanvas" width="520" height="520"></canvas>
+            <div class="tmapLegend">
+              <span><i class="lg-player"></i>YOU</span>
+              <span><i class="lg-ally"></i>AEGIS SQUAD</span>
+              <span><i class="lg-enemy"></i>HOSTILE</span>
+              <span><i class="lg-sub"></i>SUBSYSTEM / AA</span>
+              <span><i class="lg-core"></i>COMMAND CORE</span>
+              <span class="tmapKeys"><kbd>Z</kbd> PING ASSAULT · <kbd>C</kbd> ORDER · <kbd>X</kbd> DROP PODS</span>
+            </div>
+          </div>
         </div>
         <div id="compass"><div id="ticks"></div></div>
         <div id="stats">
@@ -318,17 +346,23 @@
             <strong id="reinforceCount">×4</strong>
             <i id="reinforceBar"></i>
           </button>
+          <button type="button" class="slot" id="squadOrderSlot" hidden aria-label="Cycle friendly squad order (C) or ping (Z)">
+            <span class="rKey">Z·C</span>
+            <b id="squadOrderTag">AUTO</b>
+            <strong id="squadOrderCount">AEGIS</strong>
+          </button>
         </div>
         <div id="help">
           <div>Level / Sector select <kbd>M</kbd></div>
+          <div>Tactical map <kbd>TAB</kbd></div>
           <div>Combat on / off <kbd>H</kbd></div>
           <div>Bullet time <kbd>E</kbd></div>
           <div>Weapons / Air Strike <kbd>1–6</kbd></div>
           <div>Switch ammo mode <kbd>B</kbd></div>
           <div>Aim / throw grenade <kbd>G</kbd></div>
-          <div>Cook / cancel grenade <kbd>LMB</kbd> <kbd>RMB</kbd></div>
           <div>Switch grenade <kbd>T</kbd></div>
-          <div>Call reinforcements <kbd>X</kbd></div>
+          <div>Call drop pods <kbd>X</kbd></div>
+          <div>Squad ping / order <kbd>Z</kbd> <kbd>C</kbd></div>
           <div>Switch view <kbd>V</kbd></div>
           <div>Interact / Grab <kbd>F</kbd></div>
           <div>Dash <kbd>Q</kbd></div>
@@ -421,6 +455,7 @@
                   <option value="sandbox" selected>Dustfall Range — Sandbox</option>
                   <option value="mission">Blackglass Compound — Sabotage &amp; HVT</option>
                   <option value="airstrike">Ironspire Vault — Blueprint &amp; Air Strike</option>
+                  <option value="stronghold">Redrock Basin — Open-World Stronghold Assault</option>
                 </select></label
               >
               <label id="squadRow"
@@ -527,6 +562,10 @@
                 <dd>Cycle ordnance (Frag · HE · HE Drones · Nova)</dd>
                 <dt>X (tap / hold aim)</dt>
                 <dd>Call orbital drop-pod reinforcements</dd>
+                <dt>Z · C</dt>
+                <dd>Ping squad assault target · Cycle squad order</dd>
+                <dt>Tab</dt>
+                <dd>Toggle Strategic Battle Map</dd>
                 <dt>Left / Right mouse</dt>
                 <dd>Fire or strike / ADS or alt</dd>
                 <dt>Q</dt>

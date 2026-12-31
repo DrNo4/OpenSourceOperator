@@ -4,7 +4,7 @@ import { glow, jdamBomb, novaDrone, valkyrieJet } from './models'
 import type { Effects } from './effects'
 import type { ResolvedNovaDelivery } from './grenades'
 
-export type AirstrikeTargetMode = 'none' | 'tactical' | 'base' | 'danger'
+export type AirstrikeTargetMode = 'none' | 'tactical' | 'base' | 'danger' | 'jammed'
 export type AirstrikeOrdnance = 'jdam' | 'nova'
 
 export type AirstrikeImpactEvent = {
@@ -582,6 +582,7 @@ export class AirstrikeController {
       return 'BDA · TARGET SATURATED'
     }
     if (this.cooldown > 0) return `REARMING · ${Math.ceil(this.cooldown)}s`
+    if (this.preview.mode === 'jammed') return 'AA RADAR JAMMED · DESTROY AA DISH FIRST'
     if (this.preview.mode === 'base') {
       return isNova ? 'BASE LOCKED · NOVA VAPORIZATION' : 'BASE LOCKED · FULL CRATER STRIKE'
     }
@@ -607,6 +608,7 @@ export class AirstrikeController {
     aiming = false,
     ordnance: AirstrikeOrdnance = 'jdam',
     novaDelivery: ResolvedNovaDelivery = 'orbit',
+    airspaceJammed = false,
   ) {
     this.previewOrdnance = ordnance
     this.previewNovaDelivery = novaDelivery
@@ -627,10 +629,16 @@ export class AirstrikeController {
       !baseCratered &&
       Math.hypot(aimPoint.x - baseZone.center.x, aimPoint.z - baseZone.center.z) <= baseZone.radius + 7.5
 
-    // Snap target preview cleanly onto the Ironspire Base center when painting anywhere on the compound!
+    // Snap target preview cleanly onto the base center when painting anywhere on the compound!
     const displayPt = locksBase ? baseZone!.center : aimPoint
     const dangerR = isNova ? (locksBase ? 27.5 : 15.5) : AIRSTRIKE_DANGER_CLOSE_M
-    const mode: AirstrikeTargetMode = playerGroundDist < dangerR ? 'danger' : locksBase ? 'base' : 'tactical'
+    const mode: AirstrikeTargetMode = airspaceJammed
+      ? 'jammed'
+      : playerGroundDist < dangerR
+        ? 'danger'
+        : locksBase
+          ? 'base'
+          : 'tactical'
 
     this.preview.valid = true
     this.preview.point.copy(displayPt)
@@ -648,8 +656,17 @@ export class AirstrikeController {
     this.laserBeam.quaternion.setFromUnitVectors(_up, _dir)
     this.laserBeam.visible = !aiming || beamLen > 3.0
 
-    const colHex = mode === 'danger' ? 0xff2618 : isNova ? 0x5cf4ff : mode === 'base' ? 0x4ef2a4 : 0xff5a28
-    const pulse = 0.8 + 0.25 * Math.sin(time * (mode === 'danger' ? 14 : 6))
+    const colHex =
+      mode === 'jammed'
+        ? 0xff9a26
+        : mode === 'danger'
+          ? 0xff2618
+          : isNova
+            ? 0x5cf4ff
+            : mode === 'base'
+              ? 0x4ef2a4
+              : 0xff5a28
+    const pulse = 0.8 + 0.25 * Math.sin(time * (mode === 'danger' || mode === 'jammed' ? 14 : 6))
     this.laserMat.color.setHex(colHex).multiplyScalar(2.4 * pulse)
     this.outerRingMat.color.setHex(colHex).multiplyScalar(1.8)
     this.outerRingMat.opacity = (mode === 'base' ? 0.62 : 0.46) * pulse

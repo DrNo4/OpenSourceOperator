@@ -64,7 +64,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   const rim = new T.DirectionalLight(0x96c4f5, 0.34)
   rim.position.set(26, 18, -22)
 
-  scene.add(sun, hemi, rim)
+  scene.add(sun, sun.target, hemi, rim)
   scene.fog = new T.FogExp2(0xe2be96, 0.0078)
   scene.environmentIntensity = 0.84
 
@@ -199,8 +199,9 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   const groundMat = surface(0xe2b17c, 'sand', 68, 68)
   // DoubleSide prevents seeing through the desert floor into sky/void from below y = -0.018 inside deep craters
   groundMat.side = T.DoubleSide
-  const groundSize = 260
-  const ground = mesh(scene, new T.PlaneGeometry(groundSize, groundSize), groundMat, 0, -0.018, 0)
+  const baseGroundSize = 260
+  let activeGroundSize = baseGroundSize
+  const ground = mesh(scene, new T.PlaneGeometry(baseGroundSize, baseGroundSize), groundMat, 0, -0.018, 0)
   ground.rotation.x = -Math.PI / 2
   ground.castShadow = false
   freezeStatic(ground)
@@ -215,9 +216,10 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       return null
     }
     let newlyCreated = false
-    const key = `${cx.toFixed(1)},${cz.toFixed(1)},${radius.toFixed(1)}`
+    const gSize = activeGroundSize
+    const key = `${gSize}:${cx.toFixed(1)},${cz.toFixed(1)},${radius.toFixed(1)}`
     if (!craterGround || craterKey !== key) {
-      const half = groundSize * 0.5
+      const half = gSize * 0.5
       const shape = new T.Shape()
       shape.moveTo(-half, -half)
       shape.lineTo(half, -half)
@@ -232,7 +234,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       const pos = geo.attributes.position
       const uv = geo.attributes.uv
       for (let i = 0; i < pos.count; i++) {
-        uv.setXY(i, (pos.getX(i) + half) / groundSize, (pos.getY(i) + half) / groundSize)
+        uv.setXY(i, (pos.getX(i) + half) / gSize, (pos.getY(i) + half) / gSize)
       }
       uv.needsUpdate = true
       if (!craterGround) {
@@ -397,18 +399,73 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   scene.add(moteMesh)
 
   let moteHalfSpan = 22
+  let dynamicSunTrack = false
+  let currentShadowHalf = 28
+  let moteCenterX = 0
+  let moteCenterZ = 0
+
+  function resetSunTarget() {
+    sun.position.copy(SUN_POS)
+    sun.target.position.set(0, 0, 0)
+    sun.target.updateMatrixWorld()
+    moteCenterX = 0
+    moteCenterZ = 0
+  }
+
+  function updateSunFocus(focusX: number, focusZ: number) {
+    if (!dynamicSunTrack) return
+    if (!Number.isFinite(focusX) || !Number.isFinite(focusZ)) return
+    // Snap shadow camera anchor to world-space texel increments so shadows stay razor-sharp with zero swimming!
+    const mapSize = Math.max(256, sun.shadow.mapSize.x || 2048)
+    const texel = (currentShadowHalf * 2) / mapSize
+    const snapX = Math.round(focusX / texel) * texel
+    const snapZ = Math.round(focusZ / texel) * texel
+    sun.target.position.set(snapX, 0, snapZ)
+    sun.position.set(snapX + SUN_POS.x, SUN_POS.y * 1.35, snapZ + SUN_POS.z)
+    sun.target.updateMatrixWorld()
+    moteCenterX = focusX
+    moteCenterZ = focusZ
+  }
 
   function setArenaProfile(mode: SectorId) {
     const isMission = mode !== 'sandbox'
     const isAirstrike = mode === 'airstrike'
+    const isStronghold = mode === 'stronghold'
     innerCliffs.visible = !isMission
     detail.visible = !isMission
     setCraterHole(false)
-    if (isAirstrike) {
+    dynamicSunTrack = isStronghold
+    activeGroundSize = isStronghold ? 480 : baseGroundSize
+    const gScale = activeGroundSize / baseGroundSize
+    ground.scale.set(gScale, gScale, 1)
+    ground.updateMatrix()
+    ground.updateMatrixWorld(true)
+    const sandRep = isStronghold ? 126 : 68
+    if (groundMat.map) groundMat.map.repeat.set(sandRep, sandRep)
+    if (groundMat.normalMap) groundMat.normalMap.repeat.set(sandRep, sandRep)
+    if (groundMat.roughnessMap) groundMat.roughnessMap.repeat.set(sandRep, sandRep)
+    if (isStronghold) {
+      cliffs.scale.set(2.75, 1.48, 2.75)
+      cliffs.updateMatrix()
+      cliffs.updateMatrixWorld(true)
+      moteHalfSpan = 56
+      currentShadowHalf = 64
+      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.0029
+      Object.assign(sun.shadow.camera, {
+        left: -64,
+        right: 64,
+        top: 64,
+        bottom: -64,
+        near: 4,
+        far: 195,
+      })
+      updateSunFocus(0, 48)
+    } else if (isAirstrike) {
       cliffs.scale.set(1.88, 1.28, 1.88)
       cliffs.updateMatrix()
       cliffs.updateMatrixWorld(true)
       moteHalfSpan = 48
+      currentShadowHalf = 58
       if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.0048
       Object.assign(sun.shadow.camera, {
         left: -58,
@@ -418,13 +475,15 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
         near: 4,
         far: 175,
       })
+      resetSunTarget()
     } else {
       cliffs.scale.set(1, 1, 1)
       cliffs.updateMatrix()
       cliffs.updateMatrixWorld(true)
       moteHalfSpan = isMission ? 32 : 22
+      currentShadowHalf = isMission ? 38 : 28
       if (scene.fog instanceof T.FogExp2) scene.fog.density = isMission ? 0.0074 : 0.0078
-      const shadowHalf = isMission ? 38 : 28
+      const shadowHalf = currentShadowHalf
       Object.assign(sun.shadow.camera, {
         left: -shadowHalf,
         right: shadowHalf,
@@ -433,6 +492,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
         near: 4,
         far: isMission ? 118 : 96,
       })
+      resetSunTarget()
     }
     sun.shadow.camera.updateProjectionMatrix()
   }
@@ -481,9 +541,9 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       const spd = moteSeeds[base + 3]
       const isWisp = i % 5 === 0
       const rawX = moteSeeds[base] + windTime * spd * (isWisp ? 2.4 : 0.52)
-      const x = ((((rawX + moteHalfSpan) % span) + span) % span) - moteHalfSpan
+      const x = moteCenterX + ((((rawX + moteHalfSpan) % span) + span) % span) - moteHalfSpan
       const rawZ = moteSeeds[base + 2] + windTime * spd * (isWisp ? 0.45 : 0.18)
-      const z = ((((rawZ + moteHalfSpan) % span) + span) % span) - moteHalfSpan
+      const z = moteCenterZ + ((((rawZ + moteHalfSpan) % span) + span) % span) - moteHalfSpan
       const yBase = isWisp ? 0.11 + (moteSeeds[base + 1] % 0.24) : moteSeeds[base + 1]
       const y = yBase + Math.sin(windTime * (0.9 + spd * 0.4) + i * 1.7) * (isWisp ? 0.05 : 0.28)
       const sc = moteSeeds[base + 4]
@@ -710,6 +770,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   return {
     bakeSky,
     updateAtmosphere,
+    updateSunFocus,
     setArenaProfile,
     setCraterHole,
     syncShadowMap,

@@ -40,7 +40,7 @@ async function start() {
   const camera = new T.PerspectiveCamera(68, 1, 0.045, 280)
   const post = new PostFX(renderer)
   setSoftwareRenderMode(post.isSoftwareRenderer())
-  const { bakeSky, updateAtmosphere, setArenaProfile, setCraterHole, syncShadowMap, carvableMeshes } = desert(
+  const { bakeSky, updateAtmosphere, updateSunFocus, setArenaProfile, setCraterHole, syncShadowMap, carvableMeshes } = desert(
     scene,
     {
       highQualityShadows: !post.isSoftwareRenderer(),
@@ -51,7 +51,14 @@ async function start() {
   const g = new Sandbox(
     scene,
     camera,
-    (mode) => setArenaProfile(mode),
+    (mode) => {
+      setArenaProfile(mode)
+      const nextFar = mode === 'stronghold' ? 520 : 280
+      if (camera.far !== nextFar) {
+        camera.far = nextFar
+        camera.updateProjectionMatrix()
+      }
+    },
     (active, cx, cz, radius) => {
       const cg = setCraterHole(active, cx, cz, radius)
       if (cg) g.attachWorldCarvableMesh(cg)
@@ -680,6 +687,9 @@ async function start() {
     'KeyG',
     'KeyT',
     'KeyX',
+    'KeyZ',
+    'KeyC',
+    'Tab',
     'KeyQ',
     'KeyE',
     'KeyB',
@@ -742,7 +752,7 @@ async function start() {
         play('key')
       }
     } else if (state === 'running') {
-      if (e.code === 'Space') e.preventDefault()
+      if (e.code === 'Space' || e.code === 'Tab') e.preventDefault()
       if (!locked && !lockPending && !captureUnsupported) requestLock('key')
       g.key(e.code)
     }
@@ -784,6 +794,7 @@ async function start() {
     g.animateRange(wind)
     g.sync(acc / step)
     g.look(g.renderPosition)
+    updateSunFocus(g.renderPosition.x, g.renderPosition.z)
     updateAtmosphere(wind, camera.quaternion)
     view.update(clampedDt)
     g.fx.audio.volume = g.settings.volume

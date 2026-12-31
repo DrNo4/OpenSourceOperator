@@ -4,6 +4,13 @@ import { V, type Vec, shadow } from './art'
 import { range, propModel } from './range'
 import { compound } from './compound'
 import { vault } from './vault'
+import { redrock } from './redrock'
+import {
+  resolveHardwareDamage,
+  type SubsystemHitResult,
+  type TurretHitResult,
+  type TurretTargetCandidate,
+} from './stronghold'
 import {
   getSectorMeta,
   isMissionSector,
@@ -827,6 +834,8 @@ type Shot = {
   kind?: 'ballistic' | 'marksman' | 'thermal' | 'pellet'
 }
 
+export type SquadOrderMode = 'auto' | 'assault' | 'hold' | 'follow'
+
 export class Sandbox {
   world = new R.World({ x: 0, y: -defaults.gravity, z: 0 })
   settings = { ...defaults }
@@ -861,6 +870,16 @@ export class Sandbox {
   nav!: TacticalNav
   squad = new SquadCoordinator()
   friendlySquad = new SquadCoordinator()
+  squadOrderMode: SquadOrderMode = 'auto'
+  squadOrderPoint = new V()
+  squadOrderActive = false
+  tacticalMapOpen = false
+  private squadOrderRoot = new T.Group()
+  private squadOrderRing!: T.Mesh
+  private squadOrderRingMat!: T.MeshBasicMaterial
+  private squadOrderShaft!: T.Mesh
+  private squadOrderShaftMat!: T.MeshBasicMaterial
+  private _turretCandidates: TurretTargetCandidate[] = []
   reinforcePrime: { holdTime: number } | null = null
   friendlyKills = 0
   friendlyCasualties = 0
@@ -1269,6 +1288,7 @@ export class Sandbox {
     this.reinforcements = new ReinforcementController(scene, this.world)
     this.destruction = new WorldDestructionSystem(scene, this.world)
     this.debugOverlay = new DebugOverlay(scene)
+    this.initSquadOrderBeacon()
     this.gore.setCarveUniforms(this.destruction.getCarveUniforms())
     this.fx.setCarveUniforms(this.destruction.getCarveUniforms())
     this.fx.setFloorHeightSampler((x, z) => this.destruction.sampleGroundSurface(x, z).y)
@@ -1466,12 +1486,18 @@ export class Sandbox {
       this.sector.dispose()
     }
     this.mode = next
+    this.squadOrderMode = 'auto'
+    this.squadOrderActive = false
+    this.squadOrderRoot.visible = false
+    this.tacticalMapOpen = false
     const built =
-      next === 'airstrike'
-        ? vault(this.scene, this.world, this.onCraterGround)
-        : next === 'mission'
-          ? compound(this.scene, this.world)
-          : range(this.scene, this.world)
+      next === 'stronghold'
+        ? redrock(this.scene, this.world, this.onCraterGround)
+        : next === 'airstrike'
+          ? vault(this.scene, this.world, this.onCraterGround)
+          : next === 'mission'
+            ? compound(this.scene, this.world)
+            : range(this.scene, this.world)
     this.sector = built
     this.destructibles = built.destructibles
     this.destruction.bindSector(built.root, built.carvableBoxes ?? [])
@@ -1502,11 +1528,13 @@ export class Sandbox {
     this.reset()
     this.fx.audio.uiCue('sectorSwap')
     this.say(
-      next === 'airstrike'
-        ? 'SECTOR 03  /  IRONSPIRE VAULT — STEAL BLUEPRINT (+BONUS) & KILL VIP, OR PRESS [6] FOR AIR STRIKE'
-        : next === 'mission'
-          ? 'SECTOR 02  /  BLACKGLASS COMPOUND — UPLOAD VIRUS & ELIMINATE DIRECTOR'
-          : 'SECTOR 01  /  DUSTFALL RANGE SANDBOX',
+      next === 'stronghold'
+        ? 'SECTOR 04  /  REDROCK BASIN — ASSAULT STRONGHOLD, CAPTURE CORE OR DISABLE AA & LEVEL BASE'
+        : next === 'airstrike'
+          ? 'SECTOR 03  /  IRONSPIRE VAULT — STEAL BLUEPRINT (+BONUS) & KILL VIP, OR PRESS [6] FOR AIR STRIKE'
+          : next === 'mission'
+            ? 'SECTOR 02  /  BLACKGLASS COMPOUND — UPLOAD VIRUS & ELIMINATE DIRECTOR'
+            : 'SECTOR 01  /  DUSTFALL RANGE SANDBOX',
       3.0,
     )
     return true
@@ -1576,11 +1604,16 @@ export class Sandbox {
     return n
   }
 
+  friendlyCap(): number {
+    const base = Math.max(1, Math.round(this.settings.reinforcementSize))
+    if (this.mode === 'stronghold') return Math.max(8, Math.min(10, base * 2))
+    return base
+  }
+
   canCallFriendlyReinforcements(): boolean {
     if (this.reinforcements.friendlyCooldown > 0) return false
     if (this.isMissionMode) {
-      const cap = Math.max(1, Math.round(this.settings.reinforcementSize))
-      if (this.activeFriendlyCount() >= cap) return false
+      if (this.activeFriendlyCount() >= this.friendlyCap()) return false
     }
     return true
   }
@@ -1592,9 +1625,127 @@ export class Sandbox {
     return !hit
   }
 
+  private hasDropClearSky(x: number, y: number, z: number): boolean {
+    if (!this.hasOpenSky(x, y, z)) return false
+    if (this.sector.isAirspaceJammed?.(this._ammoScratchC.set(x, y, z))) return false
+    return true
+  }
+
+  private initSquadOrderBeacon() {
+    this.squadOrderRingMat = new T.MeshBasicMaterial({
+      color: new T.Color(0x4cf4ff).multiplyScalar(2.4),
+      transparent: true,
+      opacity: 0.78,
+      side: T.DoubleSide,
+      forceSinglePass: true,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    this.squadOrderRing = new T.Mesh(new T.RingGeometry(1.15, 1.48, 32), this.squadOrderRingMat)
+    this.squadOrderRing.rotation.x = -Math.PI / 2
+    this.squadOrderRing.position.y = 0.09
+    this.squadOrderShaftMat = new T.MeshBasicMaterial({
+      color: new T.Color(0x4cf4ff).multiplyScalar(2.0),
+      transparent: true,
+      opacity: 0.28,
+      side: T.DoubleSide,
+      forceSinglePass: true,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    this.squadOrderShaft = new T.Mesh(
+      new T.CylinderGeometry(0.08, 0.42, 16, 12, 1, true),
+      this.squadOrderShaftMat,
+    )
+    this.squadOrderShaft.position.y = 8.0
+    this.squadOrderRoot.add(this.squadOrderRing, this.squadOrderShaft)
+    this.squadOrderRoot.visible = false
+    this.scene.add(this.squadOrderRoot)
+  }
+
+  issueSquadPing(explicitPoint?: Vec): boolean {
+    const pPos = this.player.translation()
+    let target: Vec | null = explicitPoint ? explicitPoint.clone() : null
+    if (!target) {
+      const aimDir = this.aimDirection()
+      const hit = this.rayEnvironmentHit(this.eye, aimDir, 180)
+      if (hit) {
+        target = this.eye.clone().addScaledVector(aimDir, hit.timeOfImpact)
+      } else if (aimDir.y < -0.02) {
+        const tG = -this.eye.y / aimDir.y
+        if (tG > 1 && tG < 185) target = this.eye.clone().addScaledVector(aimDir, tG)
+      }
+    }
+    if (!target || Math.hypot(target.x - pPos.x, target.z - pPos.z) < 4.5) {
+      this.squadOrderMode = 'follow'
+      this.squadOrderActive = true
+      this.squadOrderPoint.set(pPos.x, this.nav.elevationAt(pPos.x, pPos.z), pPos.z)
+      this.squadOrderRoot.visible = false
+      this.fx.radioChirp('contact')
+      this.say('AEGIS SQUAD ORDER  /  FOLLOW & ESCORT OPERATOR', 1.7)
+      return true
+    }
+    const lim = this.sector.navBoundsLimit - 1.5
+    const cx = T.MathUtils.clamp(target.x, -lim, lim)
+    const cz = T.MathUtils.clamp(target.z, -lim, lim)
+    const cy = this.nav.elevationAt(cx, cz)
+    this.squadOrderMode = 'assault'
+    this.squadOrderActive = true
+    this.squadOrderPoint.set(cx, cy, cz)
+    this.squadOrderRoot.position.set(cx, cy, cz)
+    this.squadOrderRoot.visible = true
+    const dist = Math.round(Math.hypot(cx - pPos.x, cz - pPos.z))
+    this.fx.radioChirp('flank')
+    this.say(`AEGIS SQUAD ORDER  /  ASSAULT PING (${dist}m)`, 1.9)
+    return true
+  }
+
+  cycleSquadOrder(): SquadOrderMode {
+    const pPos = this.player.translation()
+    const next: SquadOrderMode =
+      this.squadOrderMode === 'auto'
+        ? 'hold'
+        : this.squadOrderMode === 'assault'
+          ? 'hold'
+          : this.squadOrderMode === 'hold'
+            ? 'follow'
+            : 'auto'
+    this.squadOrderMode = next
+    if (next === 'auto') {
+      this.squadOrderActive = false
+      this.squadOrderRoot.visible = false
+      this.say('AEGIS SQUAD ORDER  /  AUTONOMOUS ENGAGE', 1.6)
+    } else if (next === 'follow') {
+      this.squadOrderActive = true
+      this.squadOrderPoint.set(pPos.x, this.nav.elevationAt(pPos.x, pPos.z), pPos.z)
+      this.squadOrderRoot.visible = false
+      this.fx.radioChirp('contact')
+      this.say('AEGIS SQUAD ORDER  /  FOLLOW OPERATOR', 1.6)
+    } else {
+      // 'hold' pins at existing ping if active, otherwise right at player's ground position!
+      if (!this.squadOrderActive || this.squadOrderPoint.lengthSq() < 0.01) {
+        this.squadOrderPoint.set(pPos.x, this.nav.elevationAt(pPos.x, pPos.z), pPos.z)
+      }
+      this.squadOrderActive = true
+      this.squadOrderRoot.position.copy(this.squadOrderPoint)
+      this.squadOrderRoot.visible = true
+      this.fx.radioChirp('contact')
+      this.say('AEGIS SQUAD ORDER  /  HOLD POSITION & OVERWATCH', 1.7)
+    }
+    return next
+  }
+
+  toggleTacticalMap(force?: boolean): boolean {
+    this.tacticalMapOpen = force !== undefined ? force : !this.tacticalMapOpen
+    return this.tacticalMapOpen
+  }
+
   private resolveReinforceAimPoint(): Vec {
     const aimDir = this.aimDirection()
-    const hit = this.rayEnvironmentHit(this.eye, aimDir, 76)
+    const maxAim = this.mode === 'stronghold' ? 150 : 76
+    const hit = this.rayEnvironmentHit(this.eye, aimDir, maxAim)
     if (hit) {
       const pt = this.eye.clone().addScaledVector(aimDir, hit.timeOfImpact)
       pt.y = this.nav.elevationAt(pt.x, pt.z)
@@ -1624,7 +1775,7 @@ export class Sandbox {
         this.say(`ORBITAL PODS REARMING  /  ${Math.ceil(this.reinforcements.friendlyCooldown)}s`, 1.3)
       } else {
         this.say(
-          `FIRETEAM AT FULL STRENGTH  /  ${this.activeFriendlyCount()} / ${this.settings.reinforcementSize} ACTIVE`,
+          `FIRETEAM AT FULL STRENGTH  /  ${this.activeFriendlyCount()} / ${this.friendlyCap()} ACTIVE`,
           1.4,
         )
       }
@@ -1643,7 +1794,7 @@ export class Sandbox {
       this.settings.reinforcementSize,
       this.nav,
       this.sector.navBoundsLimit,
-      (x, y, z) => this.hasOpenSky(x, y, z),
+      (x, y, z) => this.hasDropClearSky(x, y, z),
       this.time,
     )
     this.say('ORBITAL DROP CANCELLED', 0.9)
@@ -1661,7 +1812,7 @@ export class Sandbox {
       this.settings.reinforcementSize,
       this.nav,
       this.sector.navBoundsLimit,
-      (x, y, z) => this.hasOpenSky(x, y, z),
+      (x, y, z) => this.hasDropClearSky(x, y, z),
       this.time,
     )
     if (!this.keys.has('KeyX')) {
@@ -1676,7 +1827,7 @@ export class Sandbox {
         this.settings.reinforcementSize,
         this.nav,
         this.sector.navBoundsLimit,
-        (x, y, z) => this.hasOpenSky(x, y, z),
+        (x, y, z) => this.hasDropClearSky(x, y, z),
         this.time,
       )
       this.callFriendlyReinforcements(dropTarget)
@@ -1687,7 +1838,8 @@ export class Sandbox {
     if (!this.canCallFriendlyReinforcements()) return false
     const desired = Math.max(1, Math.min(8, Math.round(this.settings.reinforcementSize)))
     const activeAllies = this.activeFriendlyCount()
-    const dropCount = this.isMissionMode ? Math.min(desired, Math.max(1, desired - activeAllies)) : desired
+    const cap = this.friendlyCap()
+    const dropCount = this.isMissionMode ? Math.min(desired, Math.max(1, cap - activeAllies)) : desired
 
     // Sandbox unlimited drops: trim oldest friendly bots cleanly if total active allies would exceed 12
     const SANDBOX_MAX_ALLIES = 12
@@ -1735,26 +1887,36 @@ export class Sandbox {
       roles.push(friendlyRoleForSlot(i))
     }
 
+    const cooldownOverride =
+      this.mode === 'stronghold'
+        ? this.mission.strongholdState === 'captured'
+          ? 8.0
+          : 18.0
+        : undefined
     const res = this.reinforcements.callFriendlyDrop(
       rawCenter,
       roles,
       faceTarget,
       this.nav,
       this.sector.navBoundsLimit,
-      (x, y, z) => this.hasOpenSky(x, y, z),
+      (x, y, z) => this.hasDropClearSky(x, y, z),
       !this.isMissionMode,
       this.fx,
+      cooldownOverride,
     )
     if (!res.ok) {
-      this.say('NO CLEAR DROP ZONE  /  AIM AT OPEN SKY', 1.4)
+      this.say('NO CLEAR DROP ZONE  /  AIM AT OPEN SKY OUTSIDE AA', 1.5)
       return false
     }
     this.fx.radioChirp('contact')
+    const snappedByAa = res.snapped && !!this.sector.isAirspaceJammed?.(rawCenter)
     this.say(
-      res.snapped
-        ? `AEGIS DROP PODS (×${res.count})  /  SNAPPED TO NEAREST OUTDOOR LZ`
-        : `AEGIS ORBITAL DROP PODS (×${res.count}) INBOUND`,
-      2.2,
+      snappedByAa
+        ? `AA RADAR ACTIVE  /  DROP PODS (×${res.count}) SNAPPED OUTSIDE AA UMBRELLA`
+        : res.snapped
+          ? `AEGIS DROP PODS (×${res.count})  /  SNAPPED TO NEAREST OUTDOOR LZ`
+          : `AEGIS ORBITAL DROP PODS (×${res.count}) INBOUND`,
+      2.3,
     )
     return true
   }
@@ -2570,7 +2732,12 @@ export class Sandbox {
       this.decalIndexCratered = false
     }
     this.destructibles.reset()
+    this.sector.stronghold?.reset()
     this.nav.resetDynamicState()
+    this.squadOrderMode = 'auto'
+    this.squadOrderActive = false
+    this.squadOrderRoot.visible = false
+    this.tacticalMapOpen = false
     this.grenadeInventory = buildGrenadeInventory(this.settings.grenadeSupply)
     this.grenadePrime = null
     this.grenadeThrowAnim = 0
@@ -2579,6 +2746,8 @@ export class Sandbox {
     this.grenadePreviewLanding.setScalar(0)
     this.sector.setAlarmVisual?.(false)
     this.sector.setMainframeState?.('idle', 0)
+    this.sector.setCaptureVisual?.('idle', 0)
+    this.sector.setBaseOwnership?.('hostile')
     this.sector.setExfilActive?.(false)
     this.sector.setVipEvacVisual?.(false)
     this.mission.reset(this.isMissionMode, this.sector.missionKind ?? 'sabotage')
@@ -4107,6 +4276,15 @@ export class Sandbox {
       ) {
         continue
       }
+      if (
+        t.id === 'core' &&
+        (this.mission.captureState === 'capturing' ||
+          this.mission.captureState === 'captured' ||
+          this.mission.coreDestroyed ||
+          this.sector.isBaseCratered?.())
+      ) {
+        continue
+      }
       const dx = t.pos.x - p.x
       const dy = t.pos.y + 1.0 - p.y
       const dz = t.pos.z - p.z
@@ -4134,9 +4312,38 @@ export class Sandbox {
       return true
     }
     if (target.id === 'return') {
-      if (this.mode === 'airstrike' && this.onOpenLevelMenu) this.onOpenLevelMenu()
+      if ((this.mode === 'airstrike' || this.mode === 'stronghold') && this.onOpenLevelMenu)
+        this.onOpenLevelMenu()
       else this.setMode('sandbox')
       return true
+    }
+    if (target.id === 'resupply') {
+      this.health = 100
+      this.armor = this.archetype.maxArmor
+      this.focus = this.archetype.btMaxFocus
+      this.modeMags = this.initModeMags()
+      this.mags = this.initMags()
+      this.grenadeInventory = buildGrenadeInventory(this.settings.grenadeSupply)
+      this.reload = 0
+      this.fx.audio.uiCue('objectiveDone')
+      this.say('AEGIS ARMORY  /  AMMO, ARMOR & ORDNANCE RESUPPLIED', 2.2)
+      return true
+    }
+    if (target.id === 'core') {
+      const views = this.buildMissionBotViews()
+      const res = this.mission.startCapture(views, this.sector)
+      if (res.blockedByDamage) {
+        this.fx.audio.uiCue('spotted')
+        this.say('COMMAND CORE DESTROYED  /  UNABLE TO CAPTURE PROTOTYPE', 2.4)
+        return true
+      }
+      if (res.started) {
+        if (res.activateReserves) this.spawnStrongholdReserves()
+        this.fx.audio.uiCue('uplinkStart')
+        this.fx.audio.uiCue('alarm')
+        this.say('CORE OVERRIDE STARTED  /  HOLD COMMAND CITADEL (18s) AGAINST COUNTER-ATTACK', 3.0)
+        return true
+      }
     }
     if (target.id === 'mainframe') {
       const views = this.buildMissionBotViews()
@@ -4560,7 +4767,7 @@ export class Sandbox {
         this.settings.reinforcementSize,
         this.nav,
         this.sector.navBoundsLimit,
-        (x, y, z) => this.hasOpenSky(x, y, z),
+        (x, y, z) => this.hasDropClearSky(x, y, z),
         this.time,
       )
       this.callFriendlyReinforcements(target)
@@ -4581,6 +4788,9 @@ export class Sandbox {
     if (code === 'KeyT') this.cycleGrenade()
     if (code === 'KeyG') this.startGrenadePrime()
     if (code === 'KeyX') this.startReinforcePrime()
+    if (code === 'KeyZ') this.issueSquadPing()
+    if (code === 'KeyC') this.cycleSquadOrder()
+    if (code === 'Tab') this.toggleTacticalMap()
     if (/^Digit[1-9]$/.test(code)) this.selectSlot(+code[5] - 1)
     if (code === 'KeyR') {
       if (
@@ -5058,6 +5268,7 @@ export class Sandbox {
     // Blast destructible concrete barriers, observation glass & light fixtures
     const dHits = this.destructibles.applyBlast(blastPos, 6.2, 'grenade')
     this.handleBlastDestructibles(dHits, blastPos, true)
+    this.damageStrongholdBlast(blastPos, 6.5, 'grenade')
 
     // Knock & damage nearby crates, and chain-ignite adjacent pressurized fuel barrels!
     for (const other of this.props) {
@@ -5759,6 +5970,39 @@ export class Sandbox {
       // Apply weapon-differentiated structural prop damage (dents, leaks, shatter, cleave, or barrel ignition!)
       if (!opts.skipStructureDamage) {
         this.damageProp(prop, hitPt, localPt, localNorm, dirUnit, weapon, hitDist)
+      }
+      return
+    }
+
+    // Check Open-World Stronghold destructible subsystems & automated sentry turrets!
+    const shHit = this.sector.stronghold?.lookupCollider(hitCollider)
+    if (shHit) {
+      const shGrazing = resolveGrazingProfile(cosTheta, weapon, 'metal')
+      this.fx.weaponSurfaceImpact(hitPt, normUnit, 'metal', weapon, {
+        power,
+        tangent: opts.tangent ?? grazeTangent,
+        placeDecal: false,
+        playAudio: opts.playAudio,
+        electric: opts.electric || weapon === 'arc',
+        reducedParticles: opts.reducedParticles,
+        grazing: shGrazing,
+        reflectDir,
+        floorY,
+      })
+      if (!opts.skipStructureDamage && this.sector.stronghold) {
+        const dmg = resolveHardwareDamage(weapon, hitDist, false)
+        if (shHit.kind === 'subsystem') {
+          const res = this.sector.stronghold.damageSubsystem(shHit.node, dmg, this.fx)
+          if (res) this.handleSubsystemHit(res)
+        } else {
+          const res = this.sector.stronghold.damageTurret(
+            shHit.turret,
+            dmg,
+            { isEye: shHit.isEye, emp: weapon === 'arc', attackerTeam: 'friendly' },
+            this.fx,
+          )
+          if (res) this.handleTurretHit(res)
+        }
       }
       return
     }
@@ -7957,8 +8201,8 @@ export class Sandbox {
     // --- ALT AMMO MODE 2: K-50 ZERO-KELVIN CRYO-STASIS LANCE ---
     if (gun.modeId === 'cryo') {
       const dir = baseDir.clone()
-      const envHit = this.rayEnvironment(this.eye, dir, 120)
-      let bestDist = envHit ? envHit.timeOfImpact : 120
+      const envHit = this.rayEnvironment(this.eye, dir, 220)
+      let bestDist = envHit ? envHit.timeOfImpact : 220
       let bestTarget: AnatomicalTarget | undefined
       let bestZoneHit: ReturnType<typeof raycastAnatomy> = null
       const targets = this.collectTargets()
@@ -8029,8 +8273,8 @@ export class Sandbox {
     // --- ALT AMMO MODE 3: M-90 SINGULARITY GENERATOR SLUG ---
     if (gun.modeId === 'singularity') {
       const dir = baseDir.clone()
-      const envHit = this.rayEnvironment(this.eye, dir, 110)
-      let bestDist = envHit ? envHit.timeOfImpact : 110
+      const envHit = this.rayEnvironment(this.eye, dir, 220)
+      let bestDist = envHit ? envHit.timeOfImpact : 220
       let bestTarget: AnatomicalTarget | undefined
       let bestZoneHit: ReturnType<typeof raycastAnatomy> = null
       const targets = this.collectTargets()
@@ -8136,10 +8380,10 @@ export class Sandbox {
         const segOrigin = this.eye.clone()
         const insideRay = new R.Ray(new V(), dir)
 
-        for (let iter = 0; iter < maxPierces + 6 && totalDist < 100; iter++) {
-          const hit = this.rayEnvironmentFiltered(segOrigin, dir, 100 - totalDist, skipped)
+        for (let iter = 0; iter < maxPierces + 6 && totalDist < 220; iter++) {
+          const hit = this.rayEnvironmentFiltered(segOrigin, dir, 220 - totalDist, skipped)
           if (!hit) {
-            maxDist = 100
+            maxDist = 220
             break
           }
           const tEntry = hit.timeOfImpact
@@ -8248,7 +8492,7 @@ export class Sandbox {
 
           totalDist = exitDist + 0.008
           segOrigin.copy(this.eye).addScaledVector(dir, totalDist)
-          maxDist = 100
+          maxDist = 220
         }
 
         // Suppress decals on buried internal seams between touching/overlapping colliders
@@ -8262,8 +8506,8 @@ export class Sandbox {
         }
         this.lastShotBarrierPierces = pierces
       } else {
-        singleEnvHit = this.rayEnvironment(this.eye, dir, 100)
-        maxDist = singleEnvHit ? singleEnvHit.timeOfImpact : 100
+        singleEnvHit = this.rayEnvironment(this.eye, dir, 220)
+        maxDist = singleEnvHit ? singleEnvHit.timeOfImpact : 220
       }
 
       this._fireEnd.copy(this.eye).addScaledVector(dir, maxDist)
@@ -8499,8 +8743,8 @@ export class Sandbox {
         }
       }
 
-      const envHit = this.rayEnvironment(this.eye, dir, 100)
-      let bestDist = envHit ? envHit.timeOfImpact : 100
+      const envHit = this.rayEnvironment(this.eye, dir, 220)
+      let bestDist = envHit ? envHit.timeOfImpact : 220
       let bestTarget: AnatomicalTarget | undefined
       let bestZoneHit: ReturnType<typeof raycastAnatomy> = null
       let hitGrenade: Grenade | undefined
@@ -9345,6 +9589,12 @@ export class Sandbox {
         )
       }
       fx.burst(this.eye.clone().addScaledVector(this.forward, 0.75), isBreacher ? 0xffaa2c : 0x22ddff, 48, 16)
+      this.damageStrongholdBlast(
+        this.eye,
+        isBreacher ? 8.5 : 10.5,
+        isBreacher ? 'breacher' : 'arc',
+        isBreacher ? 95 : 65,
+      )
       if (isBreacher) fx.audio.seismicSlam()
       else fx.audio.arcNova()
       return
@@ -9894,6 +10144,7 @@ export class Sandbox {
     // Rockets demolish concrete barriers, shatter glass, pop fixtures, and reshape tactical cover!
     const dBlastHits = this.destructibles.applyBlast(blastPos, rk.blastRadius + 0.8, 'grenade')
     this.handleBlastDestructibles(dBlastHits, blastPos, false)
+    this.damageStrongholdBlast(blastPos, rk.blastRadius + 1.2, 'grenade')
 
     // Chain-detonate barrels & hurl crates / corpses!
     for (const p of this.props) {
@@ -11130,6 +11381,7 @@ export class Sandbox {
     this.blastFrozenStatues(impactPt, 2.35, 'bolter', true)
     const dHits = this.destructibles.applyBlast(impactPt, 2.4, 'bolter')
     this.handleBlastDestructibles(dHits, impactPt, false)
+    this.damageStrongholdBlast(impactPt, 2.8, 'bolter')
 
     for (const p of this.props) {
       if (p.destroyed) continue
@@ -11403,6 +11655,7 @@ export class Sandbox {
     this.blastFrozenStatues(blastPos, 5.6, 'singularity', true)
     const dHits = this.destructibles.applyBlast(blastPos, 5.2, 'singularity')
     this.handleBlastDestructibles(dHits, blastPos, false)
+    this.damageStrongholdBlast(blastPos, 5.8, 'singularity')
 
     // Fling captured crates & barrels explosively outward (detonating barrels trapped in the core!)
     for (const p of this.props) {
@@ -12078,6 +12331,7 @@ export class Sandbox {
       fromPlayer ? 'frag_shrapnel' : 'grenade',
     )
     this.handleBlastDestructibles(dBlastHits, blastPos, false)
+    this.damageStrongholdBlast(blastPos, fromPlayer ? 5.2 : 5.8, 'grenade')
 
     for (const p of this.props) {
       if (p.destroyed) continue
@@ -12300,6 +12554,7 @@ export class Sandbox {
     // 2. Demolish destructible Jersey barriers, shatter wide glass, and pop light fixtures!
     const dBlastHits = this.destructibles.applyBlast(blastPos, radius * 1.15, 'he_grenade')
     this.handleBlastDestructibles(dBlastHits, blastPos, true)
+    this.damageStrongholdBlast(blastPos, radius * 1.25, 'he_grenade')
 
     // 3. Obliterate crates & instantaneously chain-detonate pressurized fuel barrels!
     for (const p of this.props) {
@@ -12412,6 +12667,10 @@ export class Sandbox {
     }
     this.fx.clearDecalsInSphere(center, R + 0.15)
     this.gore.clearInSphere(center, R + 0.15)
+    if (this.sector.stronghold) {
+      const subDestroyed = this.sector.stronghold.destroyInZone(center, R + 0.8, this.fx)
+      for (const sh of subDestroyed) this.handleSubsystemHit(sh)
+    }
 
     // 3. Completely vaporize dynamic props inside the exact sphere (NO messy secondary barrel explosions!)
     for (const prop of this.props) {
@@ -12604,20 +12863,222 @@ export class Sandbox {
     }
   }
 
-  /** Raycast forward up to 160m for LD-9 Valkyrie laser target painting (falls back to y=0 ground plane!) */
+  /** Raycast forward up to 240m for LD-9 Valkyrie laser target painting (falls back to y=0 ground plane!) */
   private resolveDesignatorPoint(): Vec | null {
     const dir = this.aimDirection()
-    const hit = this.rayEnvironment(this.eye, dir, 160)
+    const maxDist = this.mode === 'stronghold' ? 240 : 160
+    const hit = this.rayEnvironment(this.eye, dir, maxDist)
     if (hit) {
       return this.eye.clone().addScaledVector(dir, hit.timeOfImpact)
     }
     if (dir.y < -0.02) {
       const tGround = -this.eye.y / dir.y
-      if (tGround > 1 && tGround < 165) {
+      if (tGround > 1 && tGround < maxDist + 5) {
         return this.eye.clone().addScaledVector(dir, tGround)
       }
     }
     return null
+  }
+
+  private handleSubsystemHit(res: SubsystemHitResult) {
+    const pct = Math.max(0, Math.round((res.hp / res.maxHp) * 100))
+    if (res.justDestroyed) {
+      this.setHitFeedback(
+        `${res.label} DESTROYED`,
+        res.kind !== 'core',
+        false,
+        res.kind === 'core' ? 'armor' : 'critical',
+      )
+      this.emitMissionNoise(res.worldCenter, 54, true)
+      const views = this.buildMissionBotViews()
+      const mSub = this.mission.onSubsystemDestroyed(res.kind, this.sector, views)
+      if (res.kind === 'aa_radar') {
+        this.fx.audio.uiCue('objectiveDone')
+        this.say('AA RADAR DESTROYED  /  AIRSPACE CLEARED FOR [6] AIR STRIKES & INNER DROP PODS', 3.2)
+      } else if (res.kind === 'comms') {
+        this.reinforcements.cancelQrfFlare()
+        this.fx.audio.uiCue('objectiveDone')
+        this.say('COMMS TOWER DESTROYED  /  ENEMY QRF GUNSHIP WAVES CUT OFF', 3.0)
+      } else if (res.kind === 'power') {
+        this.fx.audio.uiCue('objectiveDone')
+        this.say('POWER GENERATOR DESTROYED  /  ALL HOSTILE SENTRY TURRETS OFFLINE', 3.0)
+      } else if (res.kind === 'core' && mSub.coreLostNow) {
+        this.fx.audio.uiCue('missionFailed')
+        this.say(
+          mSub.operationResolved
+            ? 'STRONGHOLD CLEARED  /  CONSEQUENCE: PROTOTYPE CORE DESTROYED'
+            : 'CONSEQUENCE: COMMAND CORE DESTROYED  /  PROTOTYPE REWARD LOST (CLEAR GARRISON OR LEVEL BASE)',
+          3.8,
+        )
+      }
+    } else {
+      this.setHitFeedback(
+        res.kind === 'core' ? `! COMMAND CORE (${pct}%)` : `${res.label} · ${pct}%`,
+        false,
+        false,
+        'armor',
+      )
+      if (res.kind === 'core' && res.justDamaged) {
+        this.fx.audio.uiCue('spotted')
+        this.say('! WARNING: COMMAND CORE TAKING DAMAGE — AVOID EXPLOSIVES TO CAPTURE INTACT', 2.8)
+      }
+    }
+  }
+
+  private handleTurretHit(res: TurretHitResult) {
+    if (res.justDestroyed) {
+      this.mission.turretsDestroyed++
+      this.setHitFeedback(`${res.label} DESTROYED`, true, false, 'critical')
+      this.emitMissionNoise(res.worldCenter, 42, true)
+    } else if (res.empStunned) {
+      this.setHitFeedback('TURRET EMP STUNNED', false, false, 'critical')
+    } else if (res.critical) {
+      const pct = Math.max(0, Math.round((res.hp / res.maxHp) * 100))
+      this.setHitFeedback(`TURRET OPTIC CRIT · ${pct}%`, false, false, 'critical')
+    } else {
+      const pct = Math.max(0, Math.round((res.hp / res.maxHp) * 100))
+      this.setHitFeedback(`${res.label} · ${pct}%`, false, false, 'armor')
+    }
+  }
+
+  private damageStrongholdBlast(
+    center: Vec,
+    radius: number,
+    weapon: WeaponImpactKind,
+    damageOverride?: number,
+  ) {
+    const sh = this.sector.stronghold
+    if (!sh) return
+    const res = sh.applyBlast(center, radius, weapon, this.fx, {
+      damageOverride,
+      attackerTeam: 'friendly',
+    })
+    for (const s of res.subsystems) this.handleSubsystemHit(s)
+    for (const t of res.turrets) this.handleTurretHit(t)
+  }
+
+  private spawnStrongholdReserves() {
+    const reserves = this.sector.reserveSpawns
+    if (!reserves || !reserves.length) return
+    const preLen = this.bots.length
+    for (let i = 0; i < reserves.length; i++) {
+      const sp = reserves[i]
+      this.addBot(sp.x, sp.z, sp.role, preLen + i, {
+        y: sp.y,
+        postYaw: sp.postYaw,
+        zone: sp.zone ?? 'citadel',
+        alertState: 'alert',
+        isReinforcement: true,
+        skipRevive: false,
+      })
+    }
+    this.refreshBotPositions(preLen)
+    this.fx.radioChirp('contact')
+    this.say('CITADEL ELITE GARRISON DEPLOYING  /  HEAVY RESISTANCE INSIDE STRONGHOLD', 2.8)
+  }
+
+  private spawnFriendlyCaptureGarrison() {
+    const gar = this.sector.friendlyGarrisonSpawns
+    if (!gar || !gar.length) return
+    // Drop fresh Aegis capture garrison via Orbital Drop Pods right into the newly claimed Stronghold Courtyard!
+    const roles = gar.map((s) => s.role)
+    const center = this.sector.airstrikeZone?.center ?? new V(0, 0, -44)
+    const lz = new V(center.x, 0, center.z + 12)
+    this.reinforcements.callFriendlyDrop(
+      lz,
+      roles,
+      new V(center.x, 0, center.z + 40),
+      this.nav,
+      this.sector.navBoundsLimit,
+      (x, y, z) => this.hasOpenSky(x, y, z),
+      false,
+      this.fx,
+      8.0,
+    )
+  }
+
+  private updateStrongholdTurrets(worldDt: number) {
+    const sh = this.sector.stronghold
+    if (!sh) return
+    const cands = this._turretCandidates
+    cands.length = 0
+    if (this.health > 0) {
+      const aimPos = this.eye.clone()
+      aimPos.y -= T.MathUtils.lerp(0.22, 0.14, this.crouch)
+      cands.push({
+        isPlayer: true,
+        botIndex: -1,
+        team: 'friendly',
+        pos: this._tickPlayerPos,
+        aimPos,
+      })
+    }
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      if (!b.anatomy.alive || b.ai.extracted) continue
+      const bp = this._botPositions[i] ?? vec(b.body.translation())
+      cands.push({
+        isPlayer: false,
+        botIndex: i,
+        team: b.team,
+        pos: bp,
+        aimPos: new V(bp.x, bp.y + 0.35 - currentEyeDrop(b.loc, b.anatomy), bp.z),
+      })
+    }
+
+    const shots = sh.update(
+      worldDt,
+      this.worldTime,
+      this.settings.hostile,
+      cands,
+      (a, b) => this.hasVisualLos(a, b),
+      this.fx,
+    )
+    for (let i = 0; i < shots.length; i++) {
+      const s = shots[i]
+      const colHex = s.team === 'friendly' ? 0x52f4ff : 0xff462e
+      this.fx.line(s.origin, s.targetPos, colHex, 0.048, 0.09)
+      this.fx.flashLight(s.origin, colHex, 6.5, 8, 0.05)
+      this.fx.soldierShot('heavy', s.origin, 'standard')
+      if (s.targetIsPlayer) {
+        if (!this.settings.god && this.rand() < 0.72) {
+          this.hurtPlayer(Math.round(s.damage * this.settings.enemyDamage), s.origin, false)
+        }
+      } else if (s.targetBotIndex >= 0 && s.targetBotIndex < this.bots.length) {
+        const tgtBot = this.bots[s.targetBotIndex]
+        if (tgtBot && tgtBot.anatomy.alive && tgtBot.team !== s.team) {
+          const bPos = vec(tgtBot.body.translation())
+          const hitZone = this.rand() < 0.34 ? 'vitals' : 'torso'
+          this.syncBotPose(tgtBot, bPos, true)
+          this.applyAnatomicalHit(
+            tgtBot,
+            hitZone,
+            s.targetPos,
+            s.dir,
+            s.dir.clone().negate(),
+            new V(0, 0.2, 0.14),
+            {
+              limbDamage: 24,
+              limbDismember: 'none',
+              headTrauma: 'intact',
+              chestRupture: false,
+              armorPen: 0.75,
+              torsoDamage: 16,
+              stagger: 0.32,
+              impulse: 4.5,
+              gorePower: 0.65,
+              gibScale: 0,
+              exitSplatter: false,
+              impactStyle: 'ballistic',
+              weaponKind: 'vx07',
+              fromPlayer: false,
+              attackerTeam: s.team,
+              aiDamage: s.team === 'friendly' ? 28 : 18,
+            },
+          )
+        }
+      }
+    }
   }
 
   /** Designate & call in a Twin-Valkyrie JDAM Air Strike OR Fast Drone-Delivered Nova Bomb on `target`. */
@@ -12642,6 +13103,11 @@ export class Sandbox {
       this.say('AIM AT GROUND OR BASE STRUCTURE TO DESIGNATE STRIKE', 1.4)
       return false
     }
+    if (this.sector.isAirspaceJammed?.(target)) {
+      this.fx.audio.uiCue('spotted')
+      this.say('AIRSPACE JAMMED BY AA RADAR  /  DESTROY WEST RIDGE AA DISH FIRST', 2.6)
+      return false
+    }
     const baseCratered = !!this.sector.isBaseCratered?.()
     const novaDelivery = explicitDelivery ?? this.resolvedNovaDelivery(true)
     const launchOrigin =
@@ -12650,10 +13116,11 @@ export class Sandbox {
       const hit = this.rayEnvironment(new V(x, 24, z), new V(0, -1, 0), 28)
       if (!hit) return 0.25
       const hitY = 24 - hit.timeOfImpact
-      // On elevated canyon terrain (e.g., 4.2m South Overlook), detonate on the terrain surface;
+      // On elevated canyon terrain (e.g., South Overlook / FOB Ridge / West Ridge), detonate on terrain surface;
       // on building roofs/walls, delayed bunker-buster fuze penetrates cleanly into the structure
       // so every HE bomb breaches walls/ceilings AND carves a real ground crater below!
       if (this.mode === 'airstrike' && z >= 31 && hitY > 1.5) return Math.max(0.25, hitY)
+      if (this.mode === 'stronghold' && (z >= 40 || x <= -40) && hitY > 1.5) return Math.max(0.25, hitY)
       if (hitY > 1.8) return 1.15
       return Math.max(0.25, hitY)
     }
@@ -12731,9 +13198,10 @@ export class Sandbox {
       this.hurtPlayer(Math.round((mega ? 45 : 22) + falloff * (mega ? 95 : 52)), pos, true)
     }
 
-    // 2. Demolish destructible barriers, observation glass & light fixtures with full HE concussive power
+    // 2. Demolish destructible barriers, observation glass, fixtures & stronghold hardware with full HE concussive power
     const dHits = this.destructibles.applyBlast(pos, radius * 1.05, 'he_grenade')
     this.handleBlastDestructibles(dHits, pos, true)
+    this.damageStrongholdBlast(pos, radius * 1.15, 'he_grenade', mega ? 380 : 240)
 
     // 3. Chain-detonate barrels & shatter crates in the blast radius
     for (const prop of this.props) {
@@ -12891,19 +13359,29 @@ export class Sandbox {
       }
     }
 
-    // 4. Update mission controller (destroys un-downloaded blueprint, unlocks exfil if VIP eliminated!)
+    // 4. Update mission controller (destroys un-downloaded blueprint/core, unlocks exfil or resolves Scorched Earth!)
     if (this.isMissionMode) {
       const mRes = this.mission.onBaseCratered(this.sector, hvtEliminatedInStrike)
-      if (mRes.exfilUnlocked) this.fx.audio.uiCue('objectiveDone')
-      const verb = style === 'nova' ? 'IRONSPIRE VAPORIZED' : 'IRONSPIRE CRATERED'
-      this.say(
-        this.mission.blueprintStolen
-          ? `${verb}  /  BLUEPRINT BONUS SECURED — PROCEED TO EXTRACTION`
-          : mRes.exfilUnlocked
-            ? `${verb}  /  VIP ${style === 'nova' ? 'ERASED' : 'KILLED'} · BLUEPRINT DESTROYED (NO BONUS) — EXTRACT AT HELIPAD`
-            : `${verb}  /  BLUEPRINT DESTROYED — INTERCEPT SURVIVING VIP`,
-        3.6,
-      )
+      if (mRes.strongholdLeveled) {
+        this.fx.audio.uiCue('missionComplete')
+        this.say(
+          style === 'nova'
+            ? 'REDROCK STRONGHOLD VAPORIZED  /  SCORCHED EARTH (PROTOTYPE DESTROYED)'
+            : 'REDROCK STRONGHOLD ANNIHILATED  /  SCORCHED EARTH (PROTOTYPE DESTROYED)',
+          3.8,
+        )
+      } else {
+        if (mRes.exfilUnlocked) this.fx.audio.uiCue('objectiveDone')
+        const verb = style === 'nova' ? 'IRONSPIRE VAPORIZED' : 'IRONSPIRE CRATERED'
+        this.say(
+          this.mission.blueprintStolen
+            ? `${verb}  /  BLUEPRINT BONUS SECURED — PROCEED TO EXTRACTION`
+            : mRes.exfilUnlocked
+              ? `${verb}  /  VIP ${style === 'nova' ? 'ERASED' : 'KILLED'} · BLUEPRINT DESTROYED (NO BONUS) — EXTRACT AT HELIPAD`
+              : `${verb}  /  BLUEPRINT DESTROYED — INTERCEPT SURVIVING VIP`,
+          3.6,
+        )
+      }
     }
   }
 
@@ -14624,21 +15102,24 @@ export class Sandbox {
       ai.callTag = '! CALLING QRF'
       this._lookTarget.copy(threatEye)
     } else if (this.settings.hostile && b.team === 'friendly' && !tgt.hasTarget && !staggered) {
-      // All hostile forces neutralized -> friendly squad rallies loosely near Player Operator in ready overwatch!
+      // No active enemies -> friendly squad obeys Hold/Assault ping or rallies near Player Operator!
       b.burstLeft = 0
       ai.laserTime = 0
       ai.grenadeWindup = 0
       ai.rocketWindup = 0
-      ai.callTag = 'CLEAR'
-      const pPos = this.player.translation()
+      const useOrderPin =
+        this.squadOrderActive && (this.squadOrderMode === 'hold' || this.squadOrderMode === 'assault')
+      ai.callTag = useOrderPin ? (this.squadOrderMode === 'hold' ? 'HOLDING' : 'ASSAULT') : 'CLEAR'
+      const anchor = useOrderPin ? this.squadOrderPoint : this.player.translation()
       const rallyAng = b.slotIndex * 1.57 + 0.4
+      const rallyRad = useOrderPin ? 3.4 : 5.2
       const rx = T.MathUtils.clamp(
-        pPos.x + Math.cos(rallyAng) * 5.2,
+        anchor.x + Math.cos(rallyAng) * rallyRad,
         -this.sector.navBoundsLimit + 1.5,
         this.sector.navBoundsLimit - 1.5,
       )
       const rz = T.MathUtils.clamp(
-        pPos.z + Math.sin(rallyAng) * 5.2,
+        anchor.z + Math.sin(rallyAng) * rallyRad,
         -this.sector.navBoundsLimit + 1.5,
         this.sector.navBoundsLimit - 1.5,
       )
@@ -14657,7 +15138,7 @@ export class Sandbox {
         )
         this._lookTarget.set(rx, pos.y + 0.35, rz)
       } else {
-        wantCrouch = downed || limping ? 0 : 0.25
+        wantCrouch = downed || limping ? 0 : useOrderPin ? 0.45 : 0.25
         this._lookTarget.set(pos.x + Math.cos(rallyAng) * 10, pos.y + 0.35, pos.z + Math.sin(rallyAng) * 10)
       }
     } else if (this.settings.hostile && !staggered && missionUnalerted) {
@@ -15602,8 +16083,48 @@ export class Sandbox {
               (vipPhase === 'bunker' || vipPhase === 'breakout' || vipPhase === 'evac_hold')
             const hvtBot = hvtActive ? this.getHvtBot() : undefined
 
-            // Decide tactical movement by VIP doctrine, escort detail, overwatch, role & cover state
-            if (hvtActive && ai.isHvt) {
+            // Decide tactical movement by VIP doctrine, friendly squad orders, escort detail, overwatch, role & cover state
+            if (
+              b.team === 'friendly' &&
+              this.squadOrderActive &&
+              (this.squadOrderMode === 'follow' ||
+                this.squadOrderMode === 'hold' ||
+                (this.squadOrderMode === 'assault' &&
+                  Math.hypot(this.squadOrderPoint.x - pos.x, this.squadOrderPoint.z - pos.z) > 10.5 &&
+                  (!visible || distance > 22.0)))
+            ) {
+              const pPos = this.player.translation()
+              const anchor = this.squadOrderMode === 'follow' ? pPos : this.squadOrderPoint
+              const slotAng = b.slotIndex * 1.48 + 0.45
+              const slotRad = this.squadOrderMode === 'follow' ? 4.4 : 3.2
+              const ox = T.MathUtils.clamp(anchor.x + Math.cos(slotAng) * slotRad, -boundLim, boundLim)
+              const oz = T.MathUtils.clamp(anchor.z + Math.sin(slotAng) * slotRad, -boundLim, boundLim)
+              this._botRallyGoal.set(ox, this.nav.elevationAt(ox, oz) + 0.99, oz)
+              const oDist = Math.hypot(ox - pos.x, oz - pos.z)
+              const stopRad = this.squadOrderMode === 'follow' ? 4.8 : 2.8
+              if (oDist > stopRad) {
+                sprinting = !limping && oDist > 7.5 && (!visible || distance > 26)
+                this.steerAlongNav(
+                  b,
+                  botIndex,
+                  pos,
+                  this._botRallyGoal,
+                  (sprinting ? 3.55 : 2.55) * legSpeedMult,
+                  undefined,
+                  move,
+                )
+              } else {
+                wantCrouch = limping ? 0 : this.squadOrderMode === 'hold' ? 0.55 : 0.25
+                computeSquadSeparation(botIndex, pos, this._botPositions, this._botAlives, this._sepForce)
+                move.copy(this._sepForce).multiplyScalar(0.65)
+              }
+              ai.callTag =
+                this.squadOrderMode === 'follow'
+                  ? 'FOLLOW'
+                  : this.squadOrderMode === 'hold'
+                    ? 'HOLDING'
+                    : 'ASSAULT'
+            } else if (hvtActive && ai.isHvt) {
               const layout = this.sector.vipLayout
               if (vipPhase === 'bunker') {
                 ai.state = 'vipBunker'
@@ -17254,12 +17775,24 @@ export class Sandbox {
     this.updateGrenadePrime(worldDt)
     this.updateReinforcePrime(playerDt)
 
+    // Animate active [Z] Tactical Squad Order 3D beacon
+    if (this.squadOrderRoot.visible) {
+      this.squadOrderRing.rotation.z = this.time * 1.4
+      const pulse = 0.65 + 0.35 * Math.sin(this.time * 5.2)
+      const ordCol = this.squadOrderMode === 'hold' ? 0xffe066 : 0x4cf4ff
+      this.squadOrderRingMat.color.setHex(ordCol).multiplyScalar(2.2)
+      this.squadOrderRingMat.opacity = 0.55 + 0.32 * pulse
+      this.squadOrderShaftMat.color.setHex(ordCol).multiplyScalar(1.9)
+      this.squadOrderShaftMat.opacity = 0.16 + 0.14 * pulse
+    }
+
     // Update nearby interactive terminal prompt & active Mission state machine
     this.nearbyTerminal = this.findNearbyTerminal(this._tickPlayerPos)
     const isNovaDesignator = curWeapon === 'novastrike'
     const designatorEquipped =
       (curWeapon === 'airstrike' || isNovaDesignator) && !this.held && !this.grenadePrime
     const designatorAim = designatorEquipped && this.airstrike.canCall ? this.resolveDesignatorPoint() : null
+    const designatorJammed = !!designatorAim && !!this.sector.isAirspaceJammed?.(designatorAim)
     this.airstrike.updatePreview(
       designatorEquipped,
       this.eye,
@@ -17272,6 +17805,7 @@ export class Sandbox {
       this.aiming,
       isNovaDesignator ? 'nova' : 'jdam',
       this.resolvedNovaDelivery(true),
+      designatorJammed,
     )
     this.airstrike.update(
       worldDt,
@@ -17290,6 +17824,9 @@ export class Sandbox {
     this.destruction.update(worldDt)
 
     this.refreshBotPositions(0)
+    if (this.sector.stronghold) {
+      this.updateStrongholdTurrets(worldDt)
+    }
     if (this.isMissionMode) {
       const mRes = this.mission.update(
         step,
@@ -17304,15 +17841,22 @@ export class Sandbox {
           enabled: this.settings.enemyReinforcements !== 'off',
           threatTier: this.settings.threatTier,
           gunshipActive: this.reinforcements.hasActiveGunship,
+          qrfBlocked: !!this.sector.isQrfBlocked?.(),
         },
       )
       if (mRes.spottedNew) this.fx.audio.uiCue('spotted')
       if (mRes.alarmTriggered) this.fx.audio.uiCue('alarm')
       if (mRes.uplinkTick) this.fx.audio.uiCue('uplinkTick')
-      if (mRes.spawnQrf) {
+      if (mRes.spawnReserves) {
+        this.spawnStrongholdReserves()
+      }
+      if (mRes.spawnQrf || mRes.spawnCounterAttackQrf) {
         const preQrfLen = this.bots.length
         this.spawnMissionQrf()
         this.refreshBotPositions(preQrfLen)
+      }
+      if (mRes.baseCaptured) {
+        this.spawnFriendlyCaptureGarrison()
       }
       if (mRes.qrfCallStartedBotIdx >= 0) {
         const callerBot = this.bots[mRes.qrfCallStartedBotIdx]
