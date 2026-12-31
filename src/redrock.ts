@@ -1165,7 +1165,7 @@ export function redrock(
     obstacles: navObstacles,
     elevationFn: redrockElevation,
     maxRayDist: 105,
-    maxExpansions: 680,
+    maxExpansions: 1200,
   }
   const nav = new TacticalNav(navConfig)
 
@@ -1378,6 +1378,8 @@ export function redrock(
       new V(24.0, 0, -64.0),
       new V(-24.0, 0, -64.0),
       new V(0.0, 0, -34.0),
+      new V(18.0, 0, 4.0),
+      new V(-18.0, 0, 4.0),
     ],
     terminals: [
       {

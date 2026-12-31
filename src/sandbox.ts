@@ -1673,17 +1673,11 @@ export class Sandbox {
   }
 
   friendlyCap(): number {
-    const base = Math.max(1, Math.round(this.settings.reinforcementSize))
-    if (this.mode === 'stronghold') return Math.max(8, Math.min(10, base * 2))
-    return base
+    return 24
   }
 
   canCallFriendlyReinforcements(): boolean {
-    if (this.reinforcements.friendlyCooldown > 0) return false
-    if (this.isMissionMode) {
-      if (this.activeFriendlyCount() >= this.friendlyCap()) return false
-    }
-    return true
+    return this.reinforcements.friendlyCooldown <= 0
   }
 
   private hasOpenSky(x: number, y: number, z: number): boolean {
@@ -1906,33 +1900,32 @@ export class Sandbox {
     if (!this.canCallFriendlyReinforcements()) return false
     const desired = Math.max(1, Math.min(8, Math.round(this.settings.reinforcementSize)))
     const activeAllies = this.activeFriendlyCount()
+    const pendingAllies = this.reinforcements.pendingFriendlyDeployCount
     const cap = this.friendlyCap()
-    const dropCount = this.isMissionMode ? Math.min(desired, Math.max(1, cap - activeAllies)) : desired
+    const dropCount = desired
 
-    // Sandbox unlimited drops: trim oldest friendly bots cleanly if total active allies would exceed 12
-    const SANDBOX_MAX_ALLIES = 12
-    if (!this.isMissionMode) {
-      let currentAllies = activeAllies
-      for (let i = 0; i < this.bots.length && currentAllies + dropCount > SANDBOX_MAX_ALLIES; i++) {
-        const b = this.bots[i]
-        if (b.team === 'friendly') {
-          this.removeBot(b)
-          this.bots.splice(i, 1)
-          i--
-          if (b.anatomy.alive) currentAllies--
-        }
+    // Unlimited zero-cooldown drops across all sectors: trim oldest friendly bots cleanly only if
+    // live + in-flight drop pods would exceed the performance-safe cap (24), keeping zero leaks!
+    let currentAllies = activeAllies + pendingAllies
+    for (let i = 0; i < this.bots.length && currentAllies + dropCount > cap; i++) {
+      const b = this.bots[i]
+      if (b.team === 'friendly') {
+        this.removeBot(b)
+        this.bots.splice(i, 1)
+        i--
+        if (b.anatomy.alive) currentAllies--
       }
-      // Also clean up expired dead friendly reinforcements so bot array stays lean!
-      for (let i = this.bots.length - 1; i >= 0; i--) {
-        const b = this.bots[i]
-        if (b.isReinforcement && !b.anatomy.alive && b.corpseCleared) {
-          this.removeBot(b)
-          this.bots.splice(i, 1)
-        }
+    }
+    // Also clean up expired dead friendly reinforcements so bot array stays lean!
+    for (let i = this.bots.length - 1; i >= 0; i--) {
+      const b = this.bots[i]
+      if (b.isReinforcement && !b.anatomy.alive && b.corpseCleared) {
+        this.removeBot(b)
+        this.bots.splice(i, 1)
       }
-      if (!this.settings.hostile) {
-        this.toggleHostile(true)
-      }
+    }
+    if (!this.isMissionMode && !this.settings.hostile) {
+      this.toggleHostile(true)
     }
 
     const rawCenter = targetPoint ?? this.resolveReinforceAimPoint()
@@ -1955,12 +1948,6 @@ export class Sandbox {
       roles.push(friendlyRoleForSlot(i))
     }
 
-    const cooldownOverride =
-      this.mode === 'stronghold'
-        ? this.mission.strongholdState === 'captured'
-          ? 8.0
-          : 18.0
-        : undefined
     const res = this.reinforcements.callFriendlyDrop(
       rawCenter,
       roles,
@@ -1970,7 +1957,7 @@ export class Sandbox {
       (x, y, z) => this.hasDropClearSky(x, y, z),
       !this.isMissionMode,
       this.fx,
-      cooldownOverride,
+      0,
     )
     if (!res.ok) {
       this.say('NO CLEAR DROP ZONE  /  AIM AT OPEN SKY OUTSIDE AA', 1.5)
@@ -2002,11 +1989,20 @@ export class Sandbox {
       ? [...opts.roles]
       : Array.from({ length: qrfCount }, (_, i) => defaultRoles[i % defaultRoles.length])
 
-    // Cap total excess Sandbox QRF bots cleanly so unlimited battles stay silky smooth
-    if (!this.isMissionMode) {
-      const MAX_SANDBOX_ENEMIES = 16
+    // Prune expired dead enemy reinforcements so long multi-wave Stronghold battles stay lean!
+    for (let i = this.bots.length - 1; i >= 0; i--) {
+      const b = this.bots[i]
+      if (b.team === 'enemy' && b.isReinforcement && !b.anatomy.alive && b.corpseCleared) {
+        this.removeBot(b)
+        this.bots.splice(i, 1)
+      }
+    }
+
+    // Cap total excess Sandbox/Stronghold QRF bots cleanly so large battles stay silky smooth
+    if (!this.isMissionMode || this.mode === 'stronghold') {
+      const maxEnemies = this.mode === 'stronghold' ? 24 : 16
       let aliveEnemies = this.activeEnemyCount()
-      for (let i = 0; i < this.bots.length && aliveEnemies + roles.length > MAX_SANDBOX_ENEMIES; i++) {
+      for (let i = 0; i < this.bots.length && aliveEnemies + roles.length > maxEnemies; i++) {
         const b = this.bots[i]
         if (b.team === 'enemy' && b.isReinforcement) {
           this.removeBot(b)
@@ -2015,23 +2011,32 @@ export class Sandbox {
           if (b.anatomy.alive) aliveEnemies--
         }
       }
-      if (!this.settings.hostile) {
+      if (!this.isMissionMode && !this.settings.hostile) {
         this.toggleHostile(true)
       }
     }
 
     const baseCenter = this.sector.airstrikeZone?.center ?? new V(0, 0, -6)
     const craterZone = this.sector.isBaseCratered?.() ? this.sector.airstrikeZone : undefined
+    const pPos = vec(this.player.translation())
+    const corePos =
+      this.mode === 'stronghold' && this.mission.captureState === 'capturing'
+        ? this.sector.terminals.find((t) => t.id === 'core')?.pos
+        : undefined
+    const focusPos =
+      corePos ??
+      (this.mode === 'stronghold' && this.mission.hasAssaultContact ? this.mission.assaultContactPos : pPos)
     const lz =
       opts?.lz?.clone() ??
       this.reinforcements.resolveEnemyQrfLz(
         this.sector.qrfLzPoints,
         baseCenter,
-        vec(this.player.translation()),
+        pPos,
         this.nav,
         this.sector.navBoundsLimit,
         (x, y, z) => this.hasOpenSky(x, y, z),
         craterZone,
+        { focusPos, avoidLzs: this.reinforcements.getActiveGunshipLzs() },
       )
 
     const troopers = roles.map((role, i) => ({
@@ -2140,8 +2145,17 @@ export class Sandbox {
     const spawned = this.bots[this.bots.length - 1]
     if (spawned) {
       const mfPos = this.sector.terminals.find((t) => t.id === 'mainframe')?.pos
+      const corePos = this.sector.terminals.find((t) => t.id === 'core')?.pos
       const aimGoal =
-        this.isMissionMode && this.mission.uploadState === 'uploading' && mfPos ? mfPos : this.eye
+        this.isMissionMode && this.mission.kind === 'stronghold'
+          ? this.mission.captureState === 'capturing' && corePos
+            ? corePos
+            : this.mission.hasAssaultContact
+              ? this.mission.assaultContactPos
+              : this.eye
+          : this.isMissionMode && this.mission.uploadState === 'uploading' && mfPos
+            ? mfPos
+            : this.eye
       spawned.ai.lkp.set(aimGoal.x, 1.4, aimGoal.z)
       spawned.ai.lkpAge = 0
       spawned.fire = 0.72
@@ -4442,7 +4456,12 @@ export class Sandbox {
     )
     if (alarmed) {
       this.fx.audio.uiCue('alarm')
-      this.say('GUNFIRE DETECTED  /  COMPOUND ALERTED', 2.0)
+      this.say(
+        this.mission.kind === 'stronghold'
+          ? 'BASE UNDER ASSAULT  /  GARRISON MOBILIZING TO REPEL INVADERS'
+          : 'GUNFIRE DETECTED  /  COMPOUND ALERTED',
+        2.4,
+      )
     }
   }
 
@@ -6734,6 +6753,37 @@ export class Sandbox {
     if ('body' in target && target.anatomy.alive) {
       if (target.team === 'friendly' && fromPlayer && !this.settings.friendlyFire) return
       if (opts.attackerTeam && target.team === opts.attackerTeam) return
+      if (
+        this.isMissionMode &&
+        this.settings.hostile &&
+        !fromPlayer &&
+        opts.attackerTeam === 'friendly' &&
+        target.team === 'enemy'
+      ) {
+        const estAttacker = point.clone().addScaledVector(dir, -10)
+        if (
+          this.mission.alertLevel !== 'alarm' ||
+          target.ai.alertState !== 'alert' ||
+          target.ai.isHvt
+        ) {
+          const views = this.buildMissionBotViews()
+          const tIdx = this.bots.indexOf(target)
+          if (tIdx >= 0 && views[tIdx]) {
+            const dmgRes = this.mission.onBotDamaged(views[tIdx], estAttacker, views, this.sector)
+            if (dmgRes.alarmed) {
+              this.fx.audio.uiCue('alarm')
+              this.say(
+                this.mission.kind === 'stronghold'
+                  ? 'BASE UNDER ASSAULT  /  GARRISON MOBILIZING TO REPEL INVADERS'
+                  : 'HOSTILE CONTACT  /  COMPOUND ALERTED',
+                2.4,
+              )
+            }
+          }
+        } else if (this.mission.kind === 'stronghold') {
+          this.mission.reportStrongholdContact(estAttacker)
+        }
+      }
     }
     const goreIntensity = opts.gorePower * this.archetype.goreScale * this.settings.gore
     if ('poseDirty' in target) target.poseDirty = true
@@ -7179,7 +7229,7 @@ export class Sandbox {
             this.sector,
             fromPlayer ? this.eye : point,
             !!opts.fromAirstrike,
-            { victimPos: b.corpsePos, loudKill },
+            { victimPos: b.corpsePos, loudKill, fromFriendly: opts.attackerTeam === 'friendly' },
           )
           const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
           const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
@@ -9902,6 +9952,13 @@ export class Sandbox {
     const audioVar = isCqbShotgun ? 'shotgun' : isThermal ? 'thermal' : isSidearm ? 'sidearm' : 'standard'
     this.fx.soldierShot(b.role, muzzle, audioVar)
     this.fx.muzzleSmoke(muzzle, baseDir, isMarksmanAmr || b.role === 'heavy' || isCqbShotgun)
+    if (b.team === 'friendly' && this.isMissionMode && this.settings.hostile) {
+      if (this.mission.alertLevel !== 'alarm') {
+        this.emitMissionNoise(muzzle, 38, true)
+      } else if (this.mission.kind === 'stronghold') {
+        this.mission.reportStrongholdContact(muzzle)
+      }
+    }
   }
 
   private isLivingEnemyBotCollider(handle: number): boolean {
@@ -10212,7 +10269,7 @@ export class Sandbox {
     // Rockets demolish concrete barriers, shatter glass, pop fixtures, and reshape tactical cover!
     const dBlastHits = this.destructibles.applyBlast(blastPos, rk.blastRadius + 0.8, 'grenade')
     this.handleBlastDestructibles(dBlastHits, blastPos, false)
-    this.damageStrongholdBlast(blastPos, rk.blastRadius + 1.2, 'grenade')
+    this.damageStrongholdBlast(blastPos, rk.blastRadius + 1.2, 'grenade', undefined, rkTeam)
 
     // Chain-detonate barrels & hurl crates / corpses!
     for (const p of this.props) {
@@ -12399,7 +12456,7 @@ export class Sandbox {
       fromPlayer ? 'frag_shrapnel' : 'grenade',
     )
     this.handleBlastDestructibles(dBlastHits, blastPos, false)
-    this.damageStrongholdBlast(blastPos, fromPlayer ? 5.2 : 5.8, 'grenade')
+    this.damageStrongholdBlast(blastPos, fromPlayer ? 5.2 : 5.8, 'grenade', undefined, fragTeam)
 
     for (const p of this.props) {
       if (p.destroyed) continue
@@ -12959,6 +13016,8 @@ export class Sandbox {
       )
       this.emitMissionNoise(res.worldCenter, 54, true)
       const views = this.buildMissionBotViews()
+      const subAlarmed = this.mission.onSubsystemDamaged(res.worldCenter, views, this.sector)
+      if (subAlarmed) this.fx.audio.uiCue('alarm')
       const mSub = this.mission.onSubsystemDestroyed(res.kind, this.sector, views)
       if (res.kind === 'aa_radar') {
         this.fx.audio.uiCue('objectiveDone')
@@ -12980,6 +13039,16 @@ export class Sandbox {
         )
       }
     } else {
+      if (this.mission.alertLevel !== 'alarm') {
+        const views = this.buildMissionBotViews()
+        const subAlarmed = this.mission.onSubsystemDamaged(res.worldCenter, views, this.sector)
+        if (subAlarmed) {
+          this.fx.audio.uiCue('alarm')
+          this.say('SUBSYSTEM UNDER ATTACK  /  STRONGHOLD GARRISON MOBILIZING!', 2.6)
+        }
+      } else {
+        this.mission.reportStrongholdContact(res.worldCenter)
+      }
       this.setHitFeedback(
         res.kind === 'core' ? `! COMMAND CORE (${pct}%)` : `${res.label} · ${pct}%`,
         false,
@@ -13014,12 +13083,13 @@ export class Sandbox {
     radius: number,
     weapon: WeaponImpactKind,
     damageOverride?: number,
+    attackerTeam: SoldierTeam = 'friendly',
   ) {
     const sh = this.sector.stronghold
     if (!sh) return
     const res = sh.applyBlast(center, radius, weapon, this.fx, {
       damageOverride,
-      attackerTeam: 'friendly',
+      attackerTeam,
     })
     for (const s of res.subsystems) this.handleSubsystemHit(s)
     for (const t of res.turrets) this.handleTurretHit(t)
@@ -13029,6 +13099,7 @@ export class Sandbox {
     const reserves = this.sector.reserveSpawns
     if (!reserves || !reserves.length) return
     const preLen = this.bots.length
+    const contactGoal = this.mission.hasAssaultContact ? this.mission.assaultContactPos : this.eye
     for (let i = 0; i < reserves.length; i++) {
       const sp = reserves[i]
       this.addBot(sp.x, sp.z, sp.role, preLen + i, {
@@ -13039,6 +13110,11 @@ export class Sandbox {
         isReinforcement: true,
         skipRevive: false,
       })
+      const spawned = this.bots[this.bots.length - 1]
+      if (spawned) {
+        spawned.ai.lkp.set(contactGoal.x, 1.4, contactGoal.z)
+        spawned.ai.lkpAge = 0
+      }
     }
     this.refreshBotPositions(preLen)
     this.fx.radioChirp('contact')
@@ -13061,7 +13137,7 @@ export class Sandbox {
       (x, y, z) => this.hasOpenSky(x, y, z),
       false,
       this.fx,
-      8.0,
+      0,
     )
   }
 
@@ -13108,6 +13184,13 @@ export class Sandbox {
       this.fx.line(s.origin, s.targetPos, colHex, 0.048, 0.09)
       this.fx.flashLight(s.origin, colHex, 6.5, 8, 0.05)
       this.fx.soldierShot('heavy', s.origin, 'standard')
+      if (s.team === 'enemy' && this.isMissionMode && this.settings.hostile) {
+        if (this.mission.alertLevel !== 'alarm') {
+          this.emitMissionNoise(s.targetPos, 58, true)
+        } else if (this.mission.kind === 'stronghold') {
+          this.mission.reportStrongholdContact(s.targetPos)
+        }
+      }
       if (s.targetIsPlayer) {
         if (!this.settings.god && this.rand() < 0.72) {
           this.hurtPlayer(Math.round(s.damage * this.settings.enemyDamage), s.origin, false)
@@ -15311,6 +15394,11 @@ export class Sandbox {
         ai.stateTimer -= dt
 
         // --- PERCEPTION & LAST KNOWN POSITION (NO WALL-HACK STARING!) ---
+        const strongholdAlarmed =
+          b.team === 'enemy' &&
+          this.isMissionMode &&
+          this.mission.kind === 'stronghold' &&
+          this.mission.alertLevel === 'alarm'
         if (visible) {
           if (!ai.hadLos) {
             ai.hadLos = true
@@ -15320,12 +15408,32 @@ export class Sandbox {
           ai.lkpAge = 0
           ai.acqTimer = Math.max(0, ai.acqTimer - dt)
           this._lookTarget.copy(playerCenter)
+          if (b.team === 'enemy') {
+            this.squad.sharedLkp.copy(playerCenter)
+            this.squad.lastSeenTime = this.worldTime
+            if (strongholdAlarmed) this.mission.reportStrongholdContact(playerCenter)
+          }
         } else {
           ai.hadLos = false
           ai.lkpAge += dt
           if (b.team === 'friendly') {
             // Friendly assault troopers track active base targets so they relentlessly push & breach the compound!
             ai.lkp.lerp(playerCenter, Math.min(1, dt * 4.5))
+          } else if (strongholdAlarmed) {
+            // Alarmed Stronghold garrison shares active base-wide contact over radio so ALL zones converge!
+            const coreTerm =
+              this.mission.captureState === 'capturing'
+                ? this.sector.terminals.find((t) => t.id === 'core')?.pos
+                : undefined
+            const radioTarget =
+              coreTerm && distance > 14
+                ? coreTerm
+                : this.worldTime - teamSquad.lastSeenTime < 14.0
+                  ? teamSquad.sharedLkp
+                  : this.mission.hasAssaultContact
+                    ? this.mission.assaultContactPos
+                    : playerCenter
+            ai.lkp.lerp(radioTarget, Math.min(1, dt * 4.2))
           } else if (this.worldTime - teamSquad.lastSeenTime < 2.2) {
             ai.lkp.lerp(teamSquad.sharedLkp, Math.min(1, dt * (profile.smart ? 5.0 : 3.5)))
           }
@@ -16630,6 +16738,14 @@ export class Sandbox {
                       ? 'SUPPRESS'
                       : 'ADVANCE'
               const goalDist = pressingReload ? 4.4 : distance > 5.8 ? 5.2 : distance < 3.4 ? 6.2 : distance
+              const strongholdHeavyRally = strongholdAlarmed && !visible && distance > 18
+              if (strongholdHeavyRally) {
+                ai.callTag = this.mission.baseLost
+                  ? 'LAST STAND'
+                  : this.mission.captureState === 'capturing'
+                    ? 'DEFEND CORE'
+                    : 'RALLY'
+              }
               const advanceGoal = this._losDir
                 .copy(visible ? threatEye : ai.lkp)
                 .sub(pos)
@@ -16639,7 +16755,9 @@ export class Sandbox {
                 const targetPt = this._whiskerPos
                   .copy(visible ? threatEye : ai.lkp)
                   .addScaledVector(advanceGoal.divideScalar(aLen), -goalDist * 0.45)
-                const spd = (b.burstLeft > 0 ? 1.15 : pressingReload ? 2.25 : 1.95) * legSpeedMult
+                sprinting = strongholdHeavyRally && !limping
+                const spd =
+                  (sprinting ? 2.95 : b.burstLeft > 0 ? 1.15 : pressingReload ? 2.25 : 1.95) * legSpeedMult
                 this.steerAlongNav(b, botIndex, pos, targetPt, spd, undefined, move)
               } else {
                 computeSquadSeparation(
@@ -16654,6 +16772,7 @@ export class Sandbox {
               }
             } else if (
               coverRole &&
+              !(strongholdAlarmed && !visible && distance > 24) &&
               (ai.state === 'engage' || ai.state === 'bound' || ai.state === 'suppress') &&
               (ai.needsCover ||
                 ai.suppression > 0.55 ||
@@ -16830,8 +16949,15 @@ export class Sandbox {
               }
               if (!ai.coverLow) wantPeekLean = ai.peekLean
               else wantCrouch = limping ? 0 : 0.08
-              if (ai.stateTimer <= 0 || distance < 4.2) {
-                if (profile.smart && teamSquad.aliveCount === 1 && distance >= 4.2) {
+              const lostSightFromCover = !visible && ai.stateTimer < 0.95 && distance > 12
+              if (ai.stateTimer <= 0 || distance < 4.2 || lostSightFromCover) {
+                if (lostSightFromCover) {
+                  ai.excludeCoverId = ai.coverId
+                  ai.coverId = -1
+                  ai.hasAltCorner = false
+                  ai.state = 'engage'
+                  ai.stateTimer = 0.35
+                } else if (profile.smart && teamSquad.aliveCount === 1 && distance >= 4.2) {
                   // Last-survivor shoot-and-scoot: relocate cover after peeking!
                   ai.excludeCoverId = ai.coverId
                   ai.coverId = -1
@@ -16967,17 +17093,26 @@ export class Sandbox {
                 this.steerAlongNav(b, botIndex, pos, threatEye, 2.55 * legSpeedMult, undefined, move)
               } else if (!visible) {
                 // Advance tactically via nav toward Last Known Position / crossfire flanking angle to reacquire sight!
-                sprinting = (ai.lkpAge > 1.2 || b.team === 'friendly') && !limping && distance > 6
+                const rallySprint = strongholdAlarmed && distance > 10
+                sprinting =
+                  (ai.lkpAge > 1.2 || b.team === 'friendly' || rallySprint) && !limping && distance > 6
                 const pursueThreat = profile.smart && ai.squadOrder === 'flank' ? threatEye : undefined
                 this.steerAlongNav(
                   b,
                   botIndex,
                   pos,
                   ai.lkp,
-                  (sprinting ? 3.2 : 2.25) * legSpeedMult,
+                  (sprinting ? (rallySprint ? 3.55 : 3.2) : 2.25) * legSpeedMult,
                   pursueThreat,
                   move,
                 )
+                if (rallySprint) {
+                  ai.callTag = this.mission.baseLost
+                    ? 'LAST STAND'
+                    : this.mission.captureState === 'capturing'
+                      ? 'DEFEND CORE'
+                      : 'RALLY'
+                }
               } else if (ai.stateTimer <= 0 && !limping && distance > 5.5) {
                 // Purposeful tactical bound to a new crossfire firing lane!
                 if (
@@ -17056,6 +17191,7 @@ export class Sandbox {
             ai.callTag = 'DASH!'
           }
           if (ai.barrelShotTimer > 0) ai.callTag = 'BARREL!'
+          if (strongholdAlarmed && this.mission.baseLost && !ai.callTag) ai.callTag = 'LAST STAND'
           const airstrikeHold =
             this.airstrike.active &&
             this.airstrike.willCraterBase &&
@@ -17909,6 +18045,8 @@ export class Sandbox {
           enabled: this.settings.enemyReinforcements !== 'off',
           threatTier: this.settings.threatTier,
           gunshipActive: this.reinforcements.hasActiveGunship,
+          activeGunshipCount: this.reinforcements.activeGunshipCount,
+          inboundGunshipCount: this.reinforcements.inboundGunshipCount,
           qrfBlocked: !!this.sector.isQrfBlocked?.(),
         },
       )
@@ -17926,6 +18064,11 @@ export class Sandbox {
       if (mRes.baseCaptured) {
         this.spawnFriendlyCaptureGarrison()
       }
+      if (mRes.baseLostNow) {
+        this.reinforcements.cancelQrfFlare()
+        this.fx.audio.uiCue('objectiveDone')
+        this.fx.radioChirp('manDown')
+      }
       if (mRes.qrfCallStartedBotIdx >= 0) {
         const callerBot = this.bots[mRes.qrfCallStartedBotIdx]
         if (callerBot) {
@@ -17939,9 +18082,32 @@ export class Sandbox {
       }
       if (mRes.spawnDynamicQrf) {
         this.reinforcements.cancelQrfFlare()
-        this.callEnemyQrf({
-          reason: 'HOSTILE QRF GUNSHIP INBOUND  /  BASE REINFORCEMENTS',
-        })
+        const wavePool: SoldierRole[] = ['rifleman', 'heavy', 'grenadier', 'medic', 'recon', 'rifleman']
+        if (mRes.qrfDualWave) {
+          const perShip = mRes.qrfCount ?? 4
+          const rolesA = wavePool.slice(0, perShip)
+          const rolesB = ['recon', 'heavy', 'rifleman', 'medic', 'grenadier', 'rifleman'].slice(
+            0,
+            perShip,
+          ) as SoldierRole[]
+          this.callEnemyQrf({
+            roles: rolesA,
+            reason: 'HEAVY SYNDICATE QRF  /  TWIN GUNSHIPS INBOUND TO REPEL ASSAULT',
+          })
+          this.callEnemyQrf({
+            roles: rolesB,
+            reason: 'HEAVY SYNDICATE QRF  /  TWIN GUNSHIPS INBOUND TO REPEL ASSAULT',
+          })
+        } else if (mRes.qrfCount) {
+          this.callEnemyQrf({
+            roles: wavePool.slice(0, Math.max(2, Math.min(6, mRes.qrfCount))),
+            reason: 'HOSTILE QRF GUNSHIP INBOUND  /  STRONGHOLD REINFORCEMENTS',
+          })
+        } else {
+          this.callEnemyQrf({
+            reason: 'HOSTILE QRF GUNSHIP INBOUND  /  BASE REINFORCEMENTS',
+          })
+        }
       }
       if (mRes.vipBreakout) {
         this.deployBreakoutSmoke()

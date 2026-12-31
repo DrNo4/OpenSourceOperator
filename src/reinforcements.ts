@@ -7,10 +7,11 @@ import type { TacticalNav } from './nav'
 import type { BotSpawnSpec } from './sector'
 import type { SoldierRole } from './soldier'
 
-export const MAX_POD_POOL = 8
+export const MAX_DROP_SALVO = 8
+export const MAX_POD_POOL = 24
 export const MAX_GUNSHIP_POOL = 2
-export const FRIENDLY_MISSION_COOLDOWN_SEC = 30.0
-export const FRIENDLY_SANDBOX_DEBOUNCE_SEC = 1.5
+export const FRIENDLY_MISSION_COOLDOWN_SEC = 0
+export const FRIENDLY_SANDBOX_DEBOUNCE_SEC = 0
 export const POD_COVER_HOLD_SEC = 32.0
 export const QRF_CALL_DURATION_SEC = 3.2
 
@@ -153,7 +154,7 @@ export class ReinforcementController {
   private previewShaftMat: T.MeshBasicMaterial
   private previewPips: T.Mesh[] = []
   private previewPipMat: T.MeshBasicMaterial
-  private previewPodPositions: Vec[] = Array.from({ length: MAX_POD_POOL }, () => new V())
+  private previewPodPositions: Vec[] = Array.from({ length: MAX_DROP_SALVO }, () => new V())
 
   // Active LZ cyan drop beacon (stays lit while pods descend)
   private lzBeaconGroup = new T.Group()
@@ -236,7 +237,7 @@ export class ReinforcementController {
       toneMapped: false,
     })
     const pipGeo = new T.RingGeometry(0.55, 0.74, 18)
-    for (let i = 0; i < MAX_POD_POOL; i++) {
+    for (let i = 0; i < MAX_DROP_SALVO; i++) {
       const pip = new T.Mesh(pipGeo, this.previewPipMat)
       pip.rotation.x = -Math.PI / 2
       pip.visible = false
@@ -390,10 +391,34 @@ export class ReinforcementController {
     return n
   }
 
+  get pendingFriendlyDeployCount(): number {
+    let n = 0
+    for (const p of this.pods) {
+      if (p.phase !== 'idle' && p.phase !== 'hold' && p.phase !== 'retract' && !p.deployed) n++
+    }
+    return n
+  }
+
   get activeGunshipCount(): number {
     let n = 0
     for (const g of this.gunships) if (g.phase !== 'idle') n++
     return n
+  }
+
+  get inboundGunshipCount(): number {
+    let n = 0
+    for (const g of this.gunships) if (g.phase === 'approach' || g.phase === 'hover') n++
+    return n
+  }
+
+  getActiveGunshipLzs(): Vec[] {
+    const out: Vec[] = []
+    for (const g of this.gunships) {
+      if (g.phase !== 'idle' && g.phase !== 'egress') {
+        out.push(g.lz.clone())
+      }
+    }
+    return out
   }
 
   getActiveGunshipCoords(): readonly { x: number; z: number; phase: string }[] {
@@ -511,7 +536,7 @@ export class ReinforcementController {
 
     const centerY = nav.elevationAt(centerX, centerZ)
     const center = new V(centerX, centerY, centerZ)
-    const clampedCount = Math.max(1, Math.min(MAX_POD_POOL, Math.round(count)))
+    const clampedCount = Math.max(1, Math.min(MAX_DROP_SALVO, Math.round(count)))
     const slots: Vec[] = []
 
     const tryAddSlot = (sx: number, sz: number): boolean => {
@@ -582,7 +607,7 @@ export class ReinforcementController {
     time: number,
   ) {
     this.preview.active = active
-    this.preview.podCount = Math.max(1, Math.min(MAX_POD_POOL, Math.round(podCount)))
+    this.preview.podCount = Math.max(1, Math.min(MAX_DROP_SALVO, Math.round(podCount)))
     if (!active || !rawTarget) {
       this.previewGroup.visible = false
       this.preview.valid = false
@@ -613,7 +638,7 @@ export class ReinforcementController {
     this.previewInnerRing.scale.setScalar(pulse)
     this.previewShaftMat.opacity = 0.18 + 0.08 * Math.sin(time * 5.2)
 
-    for (let i = 0; i < MAX_POD_POOL; i++) {
+    for (let i = 0; i < MAX_DROP_SALVO; i++) {
       const pip = this.previewPips[i]
       if (i < layout.slots.length) {
         const sl = layout.slots[i]
@@ -646,18 +671,9 @@ export class ReinforcementController {
       return { ok: false, snapped: false, center: centerTarget.clone(), count: 0 }
     }
 
-    // Clear any lingering landed pods from an earlier drop so unlimited drops stay clean & leak-free!
-    for (const pod of this.pods) {
-      if (pod.phase === 'hold' || pod.phase === 'retract') {
-        this.removePodCollider(pod)
-        pod.phase = 'idle'
-        pod.mesh.root.visible = false
-      }
-    }
-
     this.friendlyCooldown =
       cooldownOverride !== undefined
-        ? cooldownOverride
+        ? Math.max(0, cooldownOverride)
         : isSandbox
           ? FRIENDLY_SANDBOX_DEBOUNCE_SEC
           : FRIENDLY_MISSION_COOLDOWN_SEC
@@ -671,11 +687,29 @@ export class ReinforcementController {
     const toFaceZ = faceTarget.z - layout.center.z
     const baseYaw = Math.hypot(toFaceX, toFaceZ) > 0.5 ? Math.atan2(toFaceX, toFaceZ) : 0
 
-    const deployed = Math.min(roles.length, layout.slots.length, MAX_POD_POOL)
+    const usedSlots = new Set<DropPodSlot>()
+    const pickPodSlot = (): DropPodSlot => {
+      const idle = this.pods.find((p) => p.phase === 'idle' && !usedSlots.has(p))
+      if (idle) return idle
+      let best: DropPodSlot | null = null
+      let bestRank = -1
+      for (const p of this.pods) {
+        if (usedSlots.has(p)) continue
+        const phaseScore = p.phase === 'retract' ? 3000 : p.phase === 'hold' ? 2000 : p.deployed ? 1000 : 0
+        const rank = phaseScore + p.age
+        if (rank > bestRank) {
+          bestRank = rank
+          best = p
+        }
+      }
+      return best ?? this.pods[0]
+    }
+
+    const deployed = Math.min(roles.length, layout.slots.length, MAX_DROP_SALVO)
     for (let i = 0; i < deployed; i++) {
-      // Pick first idle pod slot, or recycle oldest non-reentry pod
-      let slot = this.pods.find((p) => p.phase === 'idle')
-      if (!slot) slot = this.pods[i % MAX_POD_POOL]
+      // Preserve in-flight descending pods across rapid back-to-back drops; recycle idle -> retract -> oldest landed cover!
+      const slot = pickPodSlot()
+      usedSlots.add(slot)
       this.removePodCollider(slot)
 
       const lz = layout.slots[i]
@@ -747,8 +781,11 @@ export class ReinforcementController {
     boundsLimit: number,
     hasOpenSky: (x: number, y: number, z: number) => boolean,
     craterZone?: { center: Vec; radius: number },
+    opts?: { focusPos?: Vec; avoidLzs?: readonly Vec[] },
   ): Vec {
     const lim = Math.max(6, boundsLimit - 2.2)
+    const focus = opts?.focusPos ?? playerPos
+    const avoidLzs = opts?.avoidLzs
     const isClearLz = (p: Vec): boolean => {
       if (Math.abs(p.x) > lim || Math.abs(p.z) > lim) return false
       if (!nav.isWalkable(p.x, p.z)) return false
@@ -764,13 +801,22 @@ export class ReinforcementController {
     }
 
     if (hints && hints.length > 0) {
-      // Score hints: prefer uncratered open-sky pads that aren't right on top of the player (8m..44m ideal)
+      // Score hints: prefer uncratered open-sky pads near active battlefront (10m..46m from focus),
+      // not directly on top of the player, and spread apart from any concurrently hovering gunship!
       let best: Vec | null = null
       let bestScore = -Infinity
       for (const h of hints) {
         if (!isClearLz(h)) continue
         const dP = Math.hypot(h.x - playerPos.x, h.z - playerPos.z)
-        const score = dP < 7 ? -20 + dP : dP > 46 ? 46 - dP : 30 - Math.abs(dP - 22)
+        const dF = Math.hypot(h.x - focus.x, h.z - focus.z)
+        let score = dP < 7 ? -24 + dP : dF > 50 ? 50 - dF : 34 - Math.abs(dF - 22)
+        if (avoidLzs && avoidLzs.length > 0) {
+          for (const al of avoidLzs) {
+            const dAl = Math.hypot(h.x - al.x, h.z - al.z)
+            if (dAl < 14) score -= 55 - dAl * 2.5
+            else score += Math.min(12, dAl * 0.25)
+          }
+        }
         if (score > bestScore) {
           bestScore = score
           best = h
@@ -786,7 +832,11 @@ export class ReinforcementController {
         const tx = T.MathUtils.clamp(fallbackCenter.x + Math.cos(a) * r, -lim, lim)
         const tz = T.MathUtils.clamp(fallbackCenter.z + Math.sin(a) * r, -lim, lim)
         const cand = new V(tx, nav.elevationAt(tx, tz), tz)
-        if (isClearLz(cand) && Math.hypot(tx - playerPos.x, tz - playerPos.z) > 8) return cand
+        const tooCloseToOther =
+          !!avoidLzs && avoidLzs.some((al) => Math.hypot(tx - al.x, tz - al.z) < 12)
+        if (!tooCloseToOther && isClearLz(cand) && Math.hypot(tx - playerPos.x, tz - playerPos.z) > 8) {
+          return cand
+        }
       }
     }
     return new V(
@@ -809,7 +859,9 @@ export class ReinforcementController {
     if (!slot) slot = this.gunships.find((g) => g.phase === 'egress') ?? this.gunships[0]
 
     this.enemyQrfDispatched++
-    const approachAng = -Math.PI * 0.65 + (this.enemyQrfDispatched % 3) * 0.42
+    const activeOther = this.gunships.some((g) => g !== slot && g.phase !== 'idle')
+    const approachAng =
+      -Math.PI * 0.65 + (this.enemyQrfDispatched % 3) * 0.42 + (activeOther ? Math.PI * 0.55 : 0)
     const egressAng = approachAng + Math.PI * 0.78
 
     slot.phase = 'approach'
