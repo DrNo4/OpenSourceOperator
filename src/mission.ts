@@ -222,9 +222,13 @@ export class MissionController {
         b.ai.vipRouteId = -1
         b.ai.vipLowerRouteId = -1
         b.ai.vipWaypointIdx = 0
-        b.ai.vipDashTimer = 0.55
-        b.ai.vipDashCooldown = 4.2
+        // Do NOT solo-dash ahead of the protection detail at breakout start; keep evasive dash ready for threats!
+        b.ai.vipDashTimer = 0
+        b.ai.vipDashCooldown = 2.6
         b.ai.coverId = -1
+        b.ai.pathTimer = 0
+      } else if (b.ai.zone === 'command' || b.ai.squadOrder === 'escort') {
+        // Immediately replan escort paths on tick 0 so Point-Man & Shield surge out BEFORE the VIP!
         b.ai.pathTimer = 0
       }
     }
