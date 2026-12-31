@@ -1482,3 +1482,163 @@ test('VIP close-protection convoy tactics: dynamic route-aware point-man, forwar
   expect(res.vanceReachedPad).toBe(true)
   expect(res.escortsAtVaultPad).toBeGreaterThanOrEqual(2)
 })
+
+test('dynamic HE Air Strike upgrade: real wall breaches & craters on tactical targets, progressive Ironspire HE demolition, preserved multi-crater ruins, grounded rubble & zero leaks', async ({
+  page,
+}) => {
+  test.setTimeout(90_000)
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+    const gAny = g as unknown as {
+      destruction: {
+        boxes: { isBase?: boolean; isFloor?: boolean; carved: boolean; subColliders: unknown[] }[]
+        caps: { active: boolean }[]
+        records: { mode: string; groundRadius: number }[]
+        craterPatchCount: number
+        rubbleClusterCount: number
+        rubbleColliders: unknown[]
+        sampleGroundSurface: (x: number, z: number) => { y: number; inside: boolean }
+      }
+      airstrike: {
+        lastJdamImpactPoints: InstanceType<typeof V>[]
+      }
+    }
+
+    const run = (ticks: number) => {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+
+    // 1. Tactical JDAM Air Strike on Blackglass Compound: real HE wall breaches + unified ground craters + rubble!
+    g.setMode('mission')
+    g.settings.god = true
+    g.settings.hostile = false
+    run(4)
+    const compoundBaseColliders = g.world.colliders.len()
+    const compoundBaseBodies = g.world.bodies.len()
+    const tacticalCalled = g.callAirstrike(new V(-6.0, 0.2, -2.0), 'jdam')
+    run(240) // ~4.0s: all 6 bombs impact Bio-Lab / Containment / courtyard
+
+    const tacticalWallsBreached = g.heWallsBreached > 0
+    const tacticalCarvesCreated =
+      gAny.destruction.records.length === 6 && gAny.destruction.records.every((r) => r.mode === 'he')
+    const tacticalGroundCratered = gAny.destruction.craterPatchCount >= 1
+    const tacticalRubbleSpawned = gAny.destruction.rubbleClusterCount > 0
+    const tacticalCenterDipped = gAny.destruction.sampleGroundSurface(-6.0, -2.0).y < -1.0
+
+    // Reset Blackglass Compound -> zero collider/body/crater/rubble leaks!
+    g.reset()
+    const tacticalResetClean =
+      gAny.destruction.records.length === 0 &&
+      gAny.destruction.craterPatchCount === 0 &&
+      gAny.destruction.rubbleClusterCount === 0 &&
+      g.world.colliders.len() === compoundBaseColliders &&
+      g.world.bodies.len() === compoundBaseBodies
+
+    // 2. Ironspire Vault JDAM Air Strike: progressive live HE carving BEFORE collapse, then preserved multi-crater ruins + grounded rubble!
+    g.setMode('airstrike')
+    g.settings.god = true
+    run(6)
+    const vaultBaseColliders = g.world.colliders.len()
+    const vaultBaseBodies = g.world.bodies.len()
+
+    const baseCenter = g.sector.airstrikeZone!.center.clone()
+    const baseStrikeCalled = g.callAirstrike(baseCenter, 'jdam')
+
+    // Mid-barrage check (~2.60s = 156 ticks): Bombs 0..3 have hit, base NOT collapsed yet, real HE breaches already live!
+    run(156)
+    const midBarrageNotCollapsedYet = !g.sector.isBaseCratered?.()
+    const midBarrageProgressiveCarves =
+      g.heWallsBreached > 0 && gAny.destruction.records.length >= 4 && gAny.destruction.craterPatchCount >= 1
+
+    // Finish barrage + centerpiece bunker-buster & base collapse (~3.85s total)
+    run(75)
+    const postCollapseCratered = !!g.sector.isBaseCratered?.() && g.sector.getCraterStyle?.() === 'jdam'
+    const postCollapseSixHeCraters =
+      gAny.destruction.records.length === 6 &&
+      gAny.destruction.records.every((r) => r.mode === 'he' && r.groundRadius >= 0.45) &&
+      gAny.destruction.craterPatchCount >= 1 &&
+      gAny.airstrike.lastJdamImpactPoints.length === 6
+    const postCollapseWallSubCollidersCleared = gAny.destruction.boxes
+      .filter((b) => b.isBase && !b.isFloor)
+      .every((b) => !b.carved && b.subColliders.length === 0)
+    const postCollapseNoFloatingWallCaps = gAny.destruction.caps.every((c) => !c.active)
+    const postCollapseRubbleGrounded =
+      gAny.destruction.rubbleClusterCount > 0 && gAny.destruction.rubbleColliders.length >= 5
+    const epicenterPitDepth = gAny.destruction.sampleGroundSurface(baseCenter.x, baseCenter.z).y
+    const epicenterPitDeepEnough = epicenterPitDepth < -2.0 && epicenterPitDepth > -2.7
+
+    // Follow-up Nova strike right inside the smoking JDAM ruins carves cleanly into live terrain & vaporizes rubble!
+    const rubbleBeforeNova = gAny.destruction.rubbleColliders.length
+    g.triggerNovaVaporization(new V(baseCenter.x - 6.8, 0.2, baseCenter.z - 3.8), 6.0, {
+      mega: false,
+      fromPlayer: true,
+      fromAirstrike: false,
+      craterBase: false,
+    })
+    const followUpNovaCarvedRuins =
+      gAny.destruction.records.length === 7 &&
+      gAny.destruction.records[6].mode === 'nova' &&
+      gAny.destruction.records[6].groundRadius >= 4.0 &&
+      gAny.destruction.rubbleColliders.length < rubbleBeforeNova
+
+    // Reset Ironspire Vault -> restores pristine base with ZERO collider/body/rubble/crater leaks!
+    g.reset()
+    const vaultResetClean =
+      !g.sector.isBaseCratered?.() &&
+      gAny.destruction.records.length === 0 &&
+      gAny.destruction.craterPatchCount === 0 &&
+      gAny.destruction.rubbleClusterCount === 0 &&
+      gAny.destruction.rubbleColliders.length === 0 &&
+      g.world.colliders.len() === vaultBaseColliders &&
+      g.world.bodies.len() === vaultBaseBodies
+
+    return {
+      tacticalCalled,
+      tacticalWallsBreached,
+      tacticalCarvesCreated,
+      tacticalGroundCratered,
+      tacticalRubbleSpawned,
+      tacticalCenterDipped,
+      tacticalResetClean,
+      baseStrikeCalled,
+      midBarrageNotCollapsedYet,
+      midBarrageProgressiveCarves,
+      postCollapseCratered,
+      postCollapseSixHeCraters,
+      postCollapseWallSubCollidersCleared,
+      postCollapseNoFloatingWallCaps,
+      postCollapseRubbleGrounded,
+      epicenterPitDepth,
+      epicenterPitDeepEnough,
+      followUpNovaCarvedRuins,
+      vaultResetClean,
+    }
+  })
+
+  expect(res.tacticalCalled).toBe(true)
+  expect(res.tacticalWallsBreached).toBe(true)
+  expect(res.tacticalCarvesCreated).toBe(true)
+  expect(res.tacticalGroundCratered).toBe(true)
+  expect(res.tacticalRubbleSpawned).toBe(true)
+  expect(res.tacticalCenterDipped).toBe(true)
+  expect(res.tacticalResetClean).toBe(true)
+  expect(res.baseStrikeCalled).toBe(true)
+  expect(res.midBarrageNotCollapsedYet).toBe(true)
+  expect(res.midBarrageProgressiveCarves).toBe(true)
+  expect(res.postCollapseCratered).toBe(true)
+  expect(res.postCollapseSixHeCraters).toBe(true)
+  expect(res.postCollapseWallSubCollidersCleared).toBe(true)
+  expect(res.postCollapseNoFloatingWallCaps).toBe(true)
+  expect(res.postCollapseRubbleGrounded).toBe(true)
+  expect(res.epicenterPitDeepEnough).toBe(true)
+  expect(res.followUpNovaCarvedRuins).toBe(true)
+  expect(res.vaultResetClean).toBe(true)
+})

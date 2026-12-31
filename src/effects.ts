@@ -453,6 +453,12 @@ export class Effects {
   private previewNovaSphereMat!: T.ShaderMaterial
   private previewLaserBeam!: T.Mesh
   private previewLaserMat!: T.MeshBasicMaterial
+  private floorHeightAt: ((x: number, z: number) => number) | null = null
+
+  /** Optional dynamic crater floor sampler so explosion slabs/debris fall inside carved craters instead of hovering at y = 0! */
+  setFloorHeightSampler(fn: ((x: number, z: number) => number) | null) {
+    this.floorHeightAt = fn
+  }
 
   constructor(private scene: T.Scene) {
     this.atlas = getWorldDecalAtlas()
@@ -4275,14 +4281,23 @@ export class Effects {
             continue
           }
           let moved = false
+          const groundH =
+            d.floorY <= 0.14 && this.floorHeightAt
+              ? Math.min(d.floorY, this.floorHeightAt(d.pos.x, d.pos.z) + floorY)
+              : d.floorY
+          // Wake settled debris if a subsequent explosion carves a deeper crater directly beneath it!
+          if (d.bounces >= 4 && d.pos.y > groundH + 0.06) {
+            d.bounces = 2
+            d.vel.y = Math.min(d.vel.y, -0.5)
+          }
           if (d.bounces < 4) {
             d.pos.addScaledVector(d.vel, dt)
             d.vel.y -= gravity * dt
             d.euler.x += d.rot.x * dt
             d.euler.y += d.rot.y * dt
             d.euler.z += d.rot.z * dt
-            if (d.pos.y <= d.floorY) {
-              d.pos.y = d.floorY
+            if (d.pos.y <= groundH) {
+              d.pos.y = groundH
               d.vel.y = Math.abs(d.vel.y) * restitution
               d.vel.x *= 0.56
               d.vel.z *= 0.56

@@ -1,9 +1,14 @@
 import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
-import { V, cylinder, box, group, metal, polymer, random, surface, type Vec } from './art'
+import { V, group, metal, polymer, random, surface, type Vec } from './art'
 import { SUN_DIRECTION } from './shaders'
 
 export type CarveMode = 'he' | 'nova'
+
+export type CarveOptions = {
+  heavyRubble?: boolean
+  mega?: boolean
+}
 
 export type CarvableBoxSpec = {
   collider: R.Collider
@@ -64,6 +69,16 @@ type CavityCapSlot = {
   capUniforms: CapUniformBag
   active: boolean
   recordIdx: number
+  boxes: TrackedBox[]
+}
+
+type GroundConformMeta = {
+  x: number
+  z: number
+  sink: number
+  baseRot: T.Euler
+  collider?: R.Collider
+  halfExtents?: Vec
 }
 
 type UnifiedCraterPatch = {
@@ -79,7 +94,7 @@ export type CarveUniforms = {
 }
 
 const MAX_CARVES = 24
-const MAX_CAP_BOXES = 8
+const MAX_CAP_BOXES = 14
 const MAX_WALL_LEAVES = 256
 const MAX_FLOOR_LEAVES = 768
 const MIN_PEEL_THICKNESS = 0.08
@@ -87,6 +102,9 @@ const MERGE_EPS = 1e-4
 const DEFAULT_COLLIDER_GROUPS = 0xffffffff >>> 0
 
 const _tmpQuat = new T.Quaternion()
+const _slopeQuat = new T.Quaternion()
+const _rotQuat = new T.Quaternion()
+const _surfNorm = new V(0, 1, 0)
 const _up = new V(0, 1, 0)
 const _tmpFullBox: LocalBox = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 }
 
@@ -691,7 +709,7 @@ float osoEvalCraterY(vec2 xz, vec4 csp, vec4 cmt, out vec3 outN) {
     float rimF = osoHeRimFactor(d, cmt.z);
     float effR = max(0.1, rCut * rimF);
     float frac = r / effR;
-    float maxD = min(rCut * 0.44, 1.85);
+    float maxD = rCut > 6.2 ? min(1.85 + (rCut - 6.2) * 0.42, 2.55) : min(rCut * 0.44, 1.85);
     float depthFade = smoothstep(0.0, 0.35, frac);
     float jag = (sin(ang * 5.0 + cmt.z * 1.7) * 0.08 + cos(ang * 9.0 - cmt.z * 2.3) * 0.05) * depthFade;
     float depthScale = maxD * (1.0 + jag * 0.5);
@@ -1072,14 +1090,14 @@ function evalCraterClusterSurface(
       ny = vy * invL
       nz = vz * invL
     } else {
-      const skirtLim = rCut + 0.72
+      const skirtLim = rCut + 0.95
       if (rSq >= skirtLim * skirtLim) continue
       const r = Math.sqrt(rSq)
       const ang = Math.atan2(dz, dx)
       const rimF = evalHeRimFactor(dx, dz, rec.seed)
       const effR = Math.max(0.1, rCut * rimF)
       const frac = r / effR
-      const maxDepth = Math.min(rCut * 0.44, 1.85)
+      const maxDepth = rCut > 6.2 ? Math.min(1.85 + (rCut - 6.2) * 0.42, 2.55) : Math.min(rCut * 0.44, 1.85)
       const tFade = Math.max(0, Math.min(1, frac / 0.35))
       const depthFade = tFade * tFade * (3 - 2 * tFade)
       const jag =
@@ -1138,7 +1156,7 @@ function buildUnifiedClusterGeometry(
     minZ = Math.min(minZ, r.center.z - r.groundRadius)
     maxZ = Math.max(maxZ, r.center.z + r.groundRadius)
   }
-  const pad = 0.65
+  const pad = 0.85
   minX -= pad
   maxX += pad
   minZ -= pad
@@ -1146,9 +1164,9 @@ function buildUnifiedClusterGeometry(
 
   const spanX = maxX - minX
   const spanZ = maxZ - minZ
-  const cell = T.MathUtils.clamp(Math.max(spanX, spanZ) / 56, 0.18, 0.34)
-  const cols = Math.max(8, Math.min(96, Math.ceil(spanX / cell)))
-  const rows = Math.max(8, Math.min(96, Math.ceil(spanZ / cell)))
+  const cell = T.MathUtils.clamp(Math.max(spanX, spanZ) / 56, 0.18, 0.36)
+  const cols = Math.max(8, Math.min(104, Math.ceil(spanX / cell)))
+  const rows = Math.max(8, Math.min(104, Math.ceil(spanZ / cell)))
   const stepX = spanX / cols
   const stepZ = spanZ / rows
 
@@ -1572,17 +1590,29 @@ export class WorldDestructionSystem {
   private unifiedCraterMat: T.MeshStandardMaterial
   private carveDepthMat: T.MeshDepthMaterial
   private heRubbleGroup = new T.Group()
+  private rubbleColliders: R.Collider[] = []
   private ownedMaterials: T.Material[] = []
   private ownedWorldMaterials: T.Material[] = []
   private capSphereGeo: T.SphereGeometry
+  private rubbleBoxGeo: T.BoxGeometry
+  private rubbleRodGeo: T.CylinderGeometry
   private rubbleMat = surface(0x58524b, 'stone', 1, 1)
+  private slabMat = surface(0x7c756c, 'slab', 1, 1)
   private scorchedMat = polymer(0x1b1816, 0.92, 0.08)
   private rebarMat = metal(0x613926, 0.66, 0.74, 0.95)
+  private steelBeamMat = metal(0x3a4046, 0.52, 0.78, 1.0)
   private seedCounter = 1
   private nextRecordId = 1
+  private groundIdxBuf: number[] = []
+  private epicenterClearPos: Vec | null = null
+  private epicenterClearRadius = 0
 
   get craterPatchCount(): number {
     return this.craterPatches.length
+  }
+
+  get rubbleClusterCount(): number {
+    return this.heRubbleGroup.children.length
   }
 
   constructor(
@@ -1595,6 +1625,11 @@ export class WorldDestructionSystem {
     this.unifiedCraterMat = createUnifiedCraterPbrMaterial(this.uniforms)
     this.carveDepthMat = createCarveDepthMaterial(this.uniforms)
 
+    this.rubbleBoxGeo = new T.BoxGeometry(1, 1, 1)
+    this.rubbleBoxGeo.userData.shared = true
+    this.rubbleRodGeo = new T.CylinderGeometry(1, 1, 1, 5)
+    this.rubbleRodGeo.userData.shared = true
+
     this.capSphereGeo = new T.SphereGeometry(1, 44, 28)
     for (let i = 0; i < MAX_CARVES; i++) {
       const { mat, capUniforms } = createInteriorCapPbrMaterial(this.uniforms)
@@ -1605,7 +1640,7 @@ export class WorldDestructionSystem {
       mesh.castShadow = false
       mesh.receiveShadow = true
       this.root.add(mesh)
-      this.caps.push({ mesh, mat, capUniforms, active: false, recordIdx: -1 })
+      this.caps.push({ mesh, mat, capUniforms, active: false, recordIdx: -1, boxes: [] })
     }
   }
 
@@ -1793,9 +1828,15 @@ export class WorldDestructionSystem {
     }
   }
 
-  /** Purge any carved sub-colliders, records, caps, craters & rubble tied to the Ironspire Base when `craterBase()` swaps intact -> ruins. */
+  /** Purge any carved sub-colliders, records, caps, craters & rubble tied to the Ironspire Base when `craterBase('nova')` swaps intact -> obsidian mega-crater. */
   clearBaseCarvings() {
     let dirty = false
+    this.epicenterClearPos = null
+    this.epicenterClearRadius = 0
+    if (this.rubbleColliders.length > 0) {
+      this.clearCollapseRubble()
+      dirty = true
+    }
     const baseBoxes: TrackedBox[] = []
     for (const tb of this.boxes) {
       if (!tb.isBase) continue
@@ -1845,8 +1886,10 @@ export class WorldDestructionSystem {
           if (newIdx === -1) {
             c.active = false
             c.recordIdx = -1
+            c.boxes.length = 0
             c.mesh.visible = false
             c.capUniforms.uSelfIdx.value = -1
+            c.capUniforms.uBoxCount.value = 0
           } else {
             c.recordIdx = newIdx
             c.capUniforms.uSelfIdx.value = newIdx
@@ -1876,6 +1919,91 @@ export class WorldDestructionSystem {
     }
 
     if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
+  }
+
+  /**
+   * Purge ONLY carved building-wall sub-colliders, interior caps & wall-mounted rebar for collapsed Ironspire
+   * structures (`tb.isBase && !tb.isFloor`) while PRESERVING all live CSG-merged HE ground craters & crater rubble!
+   */
+  clearBaseWallCarvings() {
+    let dirty = false
+    for (const tb of this.boxes) {
+      if (!tb.isBase || tb.isFloor) continue
+      if (tb.subColliders.length > 0) {
+        for (const sc of tb.subColliders) {
+          this.world.removeCollider(sc, true)
+          dirty = true
+        }
+        tb.subColliders.length = 0
+      }
+      tb.carved = false
+      tb.leaves = [this.fullLocalBox(tb)]
+    }
+
+    for (const c of this.caps) {
+      if (!c.active) continue
+      const surviving = c.boxes.filter((b) => !(b.isBase && !b.isFloor))
+      if (surviving.length === 0) {
+        c.active = false
+        c.recordIdx = -1
+        c.boxes.length = 0
+        c.mesh.visible = false
+        c.capUniforms.uSelfIdx.value = -1
+        c.capUniforms.uBoxCount.value = 0
+      } else if (surviving.length !== c.boxes.length) {
+        c.boxes = surviving
+        const u = c.capUniforms
+        const n = Math.min(MAX_CAP_BOXES, surviving.length)
+        u.uBoxCount.value = n
+        for (let i = 0; i < n; i++) {
+          const b = surviving[i]
+          u.uBoxPosYaw.value[i].set(b.x, b.y, b.z, b.yaw)
+          u.uBoxHalf.value[i].set(b.w * 0.5, b.h * 0.5, b.d * 0.5, 1)
+        }
+      }
+    }
+
+    // Remove high wall-mounted rebar rods that belonged to vanished base walls (keep all ground-seated rubble!)
+    const children = this.heRubbleGroup.children
+    for (let i = children.length - 1; i >= 0; i--) {
+      const ch = children[i]
+      if (!ch.userData.onBaseWall) continue
+      this.removeRubbleNode(ch)
+    }
+
+    if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
+  }
+
+  /** Check whether at least one live ground-carving HE crater already exists inside `(center, radius)`. */
+  hasGroundCraterInZone(center: Vec, radius: number): boolean {
+    const rSq = radius * radius
+    for (let i = 0; i < this.records.length; i++) {
+      const rec = this.records[i]
+      if (rec.groundRadius < 0.45) continue
+      const dx = rec.center.x - center.x
+      const dz = rec.center.z - center.z
+      if (dx * dx + dz * dz <= rSq) return true
+    }
+    return false
+  }
+
+  /** Exact CSG-union ground height & upward surface normal at `(x, z)` across all active carved craters. */
+  sampleGroundSurface(
+    x: number,
+    z: number,
+  ): { y: number; nx: number; ny: number; nz: number; inside: boolean } {
+    this.groundIdxBuf.length = 0
+    for (let i = 0; i < this.records.length; i++) {
+      if (this.records[i].groundRadius >= 0.45) this.groundIdxBuf.push(i)
+    }
+    if (this.groundIdxBuf.length === 0) {
+      return { y: 0, nx: 0, ny: 1, nz: 0, inside: false }
+    }
+    const ev = evalCraterClusterSurface(x, z, this.records, this.groundIdxBuf)
+    if (!ev.inside) {
+      return { y: 0, nx: 0, ny: 1, nz: 0, inside: false }
+    }
+    return { y: ev.physY, nx: ev.nx, ny: ev.ny, nz: ev.nz, inside: true }
   }
 
   getCarveUniforms(): CarveUniforms {
@@ -1934,6 +2062,7 @@ export class WorldDestructionSystem {
     center: Vec,
     radius: number,
     mode: CarveMode,
+    opts?: CarveOptions,
   ): { wallsBreached: number; groundCratered: boolean; groundRadius: number } {
     const safeR = Math.max(0.5, radius)
     const seed = (this.seedCounter++ * 1.6180339) % 97.3
@@ -1985,7 +2114,7 @@ export class WorldDestructionSystem {
           groundCratered = true
         } else {
           wallsBreached++
-          if (affectedWallBoxes.length < MAX_CAP_BOXES) affectedWallBoxes.push(tb)
+          affectedWallBoxes.push(tb)
         }
       }
     }
@@ -1994,16 +2123,31 @@ export class WorldDestructionSystem {
     this.syncUniforms()
 
     if (affectedWallBoxes.length > 0) {
-      this.activateInteriorCap(recIdx, rec, affectedWallBoxes)
-      if (mode === 'he') {
-        this.spawnHeBreachRubble(center, safeR, affectedWallBoxes, seed, rec.id)
+      if (affectedWallBoxes.length > MAX_CAP_BOXES) {
+        affectedWallBoxes.sort((a, b) => b.w * b.h * b.d - a.w * a.h * a.d)
       }
+      const capBoxes = affectedWallBoxes.slice(0, MAX_CAP_BOXES)
+      this.activateInteriorCap(recIdx, rec, capBoxes)
     }
 
-    // Rebuild unified CSG-merged ground crater clusters so overlapping craters fuse with ZERO floating rims!
+    // Rebuild unified CSG-merged ground crater clusters BEFORE spawning new crater-conforming rubble
+    // so new rubble & any existing nearby rubble conform cleanly to the exact merged crater terrain!
     if ((groundCratered && rec.groundRadius >= 0.45) || (!!evicted && evicted.groundRadius >= 0.45)) {
       this.rebuildUnifiedGroundCraters()
       collidersModified = true
+    }
+
+    if (mode === 'nova') {
+      if (this.vaporizeRubbleInSphere(center, safeR + 0.35)) {
+        collidersModified = true
+      }
+    } else {
+      if (affectedWallBoxes.length > 0) {
+        this.spawnHeBreachRubble(center, safeR, affectedWallBoxes, seed, rec.id)
+      }
+      if (groundCratered && rec.groundRadius >= 0.45 && (opts?.heavyRubble || safeR >= 5.2)) {
+        this.spawnHeCraterRubble(center, rec.groundRadius, seed, rec.id, !!opts?.mega)
+      }
     }
 
     if (collidersModified) {
@@ -2048,6 +2192,8 @@ export class WorldDestructionSystem {
     if (!slot) slot = this.caps[0]
     slot.active = true
     slot.recordIdx = recIdx
+    const n = Math.min(MAX_CAP_BOXES, boxes.length)
+    slot.boxes = boxes.slice(0, n)
     // Position & scale real mesh transform so Three.js PBR shadow reception & BackSide normals work natively!
     slot.mesh.position.copy(rec.center)
     slot.mesh.scale.setScalar(rec.radius)
@@ -2058,8 +2204,8 @@ export class WorldDestructionSystem {
     u.uHeat.value = rec.heat
     u.uSeed.value = rec.seed
     u.uSelfIdx.value = recIdx
-    u.uBoxCount.value = Math.min(MAX_CAP_BOXES, boxes.length)
-    for (let i = 0; i < Math.min(MAX_CAP_BOXES, boxes.length); i++) {
+    u.uBoxCount.value = n
+    for (let i = 0; i < n; i++) {
       const b = boxes[i]
       u.uBoxPosYaw.value[i].set(b.x, b.y, b.z, b.yaw)
       u.uBoxHalf.value[i].set(b.w * 0.5, b.h * 0.5, b.d * 0.5, 1)
@@ -2151,9 +2297,165 @@ export class WorldDestructionSystem {
     }
 
     this.craterPatches = nextPatches
+    this.reconformGroundRubble()
   }
 
-  /** Spawn gnarled concrete chunks & bent twisted steel rebar jutting out of an HE-blasted breach! */
+  private removeRubbleNode(node: T.Object3D) {
+    node.traverse((o) => {
+      const meta = o.userData.groundConform as GroundConformMeta | undefined
+      if (meta?.collider) {
+        this.world.removeCollider(meta.collider, true)
+        const idx = this.rubbleColliders.indexOf(meta.collider)
+        if (idx >= 0) this.rubbleColliders.splice(idx, 1)
+        meta.collider = undefined
+      }
+      if (o instanceof T.Mesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose()
+    })
+    node.parent?.remove(node)
+  }
+
+  private clearCollapseRubble() {
+    for (let i = this.heRubbleGroup.children.length - 1; i >= 0; i--) {
+      const ch = this.heRubbleGroup.children[i]
+      if (ch.userData.collapseRubble) {
+        this.removeRubbleNode(ch)
+      }
+    }
+    for (const c of this.rubbleColliders) this.world.removeCollider(c, true)
+    this.rubbleColliders.length = 0
+  }
+
+  private makeRubbleBox(
+    parent: T.Object3D,
+    mat: T.Material,
+    w: number,
+    h: number,
+    d: number,
+    castShadow = false,
+  ): T.Mesh {
+    const m = new T.Mesh(this.rubbleBoxGeo, mat)
+    m.scale.set(w, h, d)
+    m.castShadow = castShadow
+    m.receiveShadow = true
+    parent.add(m)
+    return m
+  }
+
+  private makeRubbleRod(parent: T.Object3D, mat: T.Material, radius: number, length: number): T.Mesh {
+    const m = new T.Mesh(this.rubbleRodGeo, mat)
+    m.scale.set(radius, length, radius)
+    m.castShadow = false
+    m.receiveShadow = true
+    parent.add(m)
+    return m
+  }
+
+  private seatOnGround(
+    obj: T.Object3D,
+    x: number,
+    z: number,
+    sink: number,
+    baseRot: T.Euler,
+    collider?: R.Collider,
+    halfExtents?: Vec,
+  ) {
+    const s = this.sampleGroundSurface(x, z)
+    let seatY = s.y
+    const footR = halfExtents
+      ? Math.max(halfExtents.x, halfExtents.z) * 0.72
+      : Math.max(obj.scale.x, obj.scale.z) * 0.36
+    if (footR >= 0.4) {
+      // Sample 4 surrounding footprint points on curved crater slopes so wide slabs embed solidly with zero hovering corners!
+      const yA = this.sampleGroundSurface(x + footR, z).y
+      const yB = this.sampleGroundSurface(x - footR, z).y
+      const yC = this.sampleGroundSurface(x, z + footR).y
+      const yD = this.sampleGroundSurface(x, z - footR).y
+      const minCorner = Math.min(yA, yB, yC, yD)
+      seatY = halfExtents
+        ? Math.min(seatY, minCorner)
+        : Math.min(seatY, (yA + yB + yC + yD) * 0.125 + minCorner * 0.5)
+    }
+    obj.position.set(x, seatY - sink, z)
+    _surfNorm.set(s.nx, s.ny, s.nz).normalize()
+    _slopeQuat.setFromUnitVectors(_up, _surfNorm)
+    _rotQuat.setFromEuler(baseRot)
+    obj.quaternion.copy(_slopeQuat).multiply(_rotQuat)
+    const meta: GroundConformMeta = { x, z, sink, baseRot: baseRot.clone(), collider, halfExtents }
+    obj.userData.groundConform = meta
+    if (collider) {
+      collider.setTranslation({ x: obj.position.x, y: obj.position.y, z: obj.position.z })
+      collider.setRotation({
+        x: obj.quaternion.x,
+        y: obj.quaternion.y,
+        z: obj.quaternion.z,
+        w: obj.quaternion.w,
+      })
+    }
+  }
+
+  private isInsideEpicenterClear(x: number, z: number): boolean {
+    if (!this.epicenterClearPos || this.epicenterClearRadius <= 0) return false
+    const dx = x - this.epicenterClearPos.x
+    const dz = z - this.epicenterClearPos.z
+    return dx * dx + dz * dz < this.epicenterClearRadius * this.epicenterClearRadius
+  }
+
+  /** Re-project all ground-seated rubble chunks & collapsed slabs onto the current merged crater surface! */
+  private reconformGroundRubble() {
+    for (let i = this.heRubbleGroup.children.length - 1; i >= 0; i--) {
+      const cluster = this.heRubbleGroup.children[i]
+      for (let j = cluster.children.length - 1; j >= 0; j--) {
+        const piece = cluster.children[j]
+        const meta = piece.userData.groundConform as GroundConformMeta | undefined
+        if (!meta) continue
+        if (this.isInsideEpicenterClear(meta.x, meta.z)) {
+          this.removeRubbleNode(piece)
+          continue
+        }
+        this.seatOnGround(piece, meta.x, meta.z, meta.sink, meta.baseRot, meta.collider, meta.halfExtents)
+      }
+      if (cluster.children.length === 0) {
+        this.heRubbleGroup.remove(cluster)
+      }
+    }
+  }
+
+  /** Erase any HE rubble chunks, rebar, or collapsed slabs caught inside a Nova vaporization sphere! */
+  private vaporizeRubbleInSphere(center: Vec, radius: number): boolean {
+    let removedCollider = false
+    const rSq = radius * radius
+    for (let i = this.heRubbleGroup.children.length - 1; i >= 0; i--) {
+      const cluster = this.heRubbleGroup.children[i]
+      for (let j = cluster.children.length - 1; j >= 0; j--) {
+        const piece = cluster.children[j]
+        const dx = piece.position.x - center.x
+        const dy = piece.position.y - center.y
+        const dz = piece.position.z - center.z
+        if (dx * dx + dy * dy + dz * dz <= rSq) {
+          const meta = piece.userData.groundConform as GroundConformMeta | undefined
+          if (meta?.collider) removedCollider = true
+          this.removeRubbleNode(piece)
+        }
+      }
+      if (cluster.children.length === 0) {
+        this.heRubbleGroup.remove(cluster)
+      }
+    }
+    return removedCollider
+  }
+
+  private enforceRubbleBudget() {
+    while (this.heRubbleGroup.children.length >= 36) {
+      // Evict oldest non-collapse rubble cluster first so major base collapse slabs persist
+      const victim =
+        this.heRubbleGroup.children.find((ch) => !ch.userData.collapseRubble) ??
+        this.heRubbleGroup.children[0]
+      if (!victim) break
+      this.removeRubbleNode(victim)
+    }
+  }
+
+  /** Spawn gnarled concrete chunks & bent twisted steel rebar jutting out of an HE-blasted wall breach! */
   private spawnHeBreachRubble(
     center: Vec,
     radius: number,
@@ -2161,18 +2463,19 @@ export class WorldDestructionSystem {
     seed: number,
     recordId: number,
   ) {
-    if (this.heRubbleGroup.children.length >= 16) {
-      const old = this.heRubbleGroup.children[0]
-      this.heRubbleGroup.remove(old)
-      old.traverse((o) => {
-        if (o instanceof T.Mesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose()
-      })
-    }
+    this.enforceRubbleBudget()
     const r = random(Math.floor(seed * 997) + 131)
     const primary = boxes[0]
     if (!primary) return
-    const cluster = group(this.heRubbleGroup)
-    cluster.userData.recordId = recordId
+
+    const allBaseWalls = boxes.every((b) => b.isBase && !b.isFloor)
+    const wallCluster = group(this.heRubbleGroup)
+    wallCluster.userData.recordId = recordId
+    wallCluster.userData.onBaseWall = allBaseWalls
+
+    const groundCluster = group(this.heRubbleGroup)
+    groundCluster.userData.recordId = recordId
+
     const rodCount = Math.min(8, Math.max(4, Math.round(radius * 1.1)))
     for (let i = 0; i < rodCount; i++) {
       const theta = (i / rodCount) * Math.PI * 2 + (r() - 0.5) * 0.45
@@ -2193,24 +2496,227 @@ export class WorldDestructionSystem {
         Math.abs(dy) <= primary.h * 0.55 &&
         Math.abs(lz) <= primary.d * 0.55
       ) {
-        const rod = cylinder(cluster, this.rebarMat, px, py, pz, 0.018, 0.55 + r() * 0.45, 5)
+        const rod = this.makeRubbleRod(wallCluster, this.rebarMat, 0.018, 0.55 + r() * 0.45)
+        rod.position.set(px, py, pz)
         rod.rotation.set((r() - 0.5) * 1.4, r() * 3.1, (r() - 0.5) * 1.4)
       }
       const rx = center.x + Math.cos(theta) * (radius * (0.45 + r() * 0.65))
       const rz = center.z + Math.sin(theta) * (radius * (0.45 + r() * 0.65))
-      const chunk = box(
-        cluster,
-        i % 3 === 0 ? this.scorchedMat : this.rubbleMat,
-        rx,
-        0.1 + r() * 0.08,
-        rz,
-        0.24 + r() * 0.34,
-        0.14 + r() * 0.2,
-        0.22 + r() * 0.3,
-        0.02,
-      )
-      chunk.rotation.set(r() * 1.3, r() * 3.1, r() * 1.3)
+      if (!this.isInsideEpicenterClear(rx, rz)) {
+        const cw = 0.28 + r() * 0.42
+        const ch = 0.16 + r() * 0.24
+        const cd = 0.24 + r() * 0.36
+        const chunk = this.makeRubbleBox(
+          groundCluster,
+          i % 3 === 0 ? this.scorchedMat : i % 2 === 0 ? this.rubbleMat : this.slabMat,
+          cw,
+          ch,
+          cd,
+          false,
+        )
+        this.seatOnGround(
+          chunk,
+          rx,
+          rz,
+          ch * 0.22,
+          new T.Euler((r() - 0.5) * 0.55, r() * 3.14, (r() - 0.5) * 0.55),
+        )
+      }
     }
+    if (wallCluster.children.length === 0) this.heRubbleGroup.remove(wallCluster)
+    if (groundCluster.children.length === 0) this.heRubbleGroup.remove(groundCluster)
+  }
+
+  /**
+   * Spawn crater-conforming heavy HE/JDAM blast rubble (fractured concrete slabs, charred masonry boulders,
+   * twisted steel girder scraps & protruding bent rebar) seated flush along the exact jagged crater rim & slopes!
+   */
+  private spawnHeCraterRubble(
+    center: Vec,
+    groundRadius: number,
+    seed: number,
+    recordId: number,
+    mega: boolean,
+  ) {
+    this.enforceRubbleBudget()
+    const r = random(Math.floor(seed * 1301) + (mega ? 733 : 277))
+    const cluster = group(this.heRubbleGroup)
+    cluster.userData.recordId = recordId
+
+    // 1. Fractured angled concrete/asphalt slabs along the blasted crater lip & upper bench
+    const slabCount = mega ? 6 : 3
+    for (let i = 0; i < slabCount; i++) {
+      const a = (i / slabCount) * Math.PI * 2 + (r() - 0.5) * 0.48
+      const dist = groundRadius * (0.72 + r() * 0.34)
+      const sx = center.x + Math.cos(a) * dist
+      const sz = center.z + Math.sin(a) * dist
+      if (this.isInsideEpicenterClear(sx, sz)) continue
+      const sw = (mega ? 1.45 : 0.95) + r() * (mega ? 1.35 : 0.85)
+      const sh = 0.22 + r() * 0.16
+      const sd = (mega ? 1.15 : 0.78) + r() * (mega ? 1.05 : 0.72)
+      const slab = this.makeRubbleBox(
+        cluster,
+        i % 3 === 0 ? this.rubbleMat : i % 2 === 0 ? this.slabMat : this.scorchedMat,
+        sw,
+        sh,
+        sd,
+        mega,
+      )
+      this.seatOnGround(
+        slab,
+        sx,
+        sz,
+        sh * 0.45 + 0.06,
+        new T.Euler((r() - 0.5) * 0.18, a + (r() - 0.5) * 0.6, (r() - 0.5) * 0.18),
+      )
+    }
+
+    // 2. Scattered masonry rubble chunks & blast-ejecta rocks around the rim & inner slope
+    const boulderCount = mega ? 14 : 8
+    for (let i = 0; i < boulderCount; i++) {
+      const a = (i / boulderCount) * Math.PI * 2 + (r() - 0.5) * 0.36
+      const dist = groundRadius * (0.58 + r() * 0.56)
+      const bx = center.x + Math.cos(a) * dist
+      const bz = center.z + Math.sin(a) * dist
+      if (this.isInsideEpicenterClear(bx, bz)) continue
+      const bw = 0.32 + r() * (mega ? 0.64 : 0.45)
+      const bh = 0.2 + r() * (mega ? 0.38 : 0.28)
+      const bd = 0.28 + r() * (mega ? 0.58 : 0.4)
+      const mat = i % 3 === 0 ? this.scorchedMat : i % 2 === 0 ? this.rubbleMat : this.slabMat
+      const chunk = this.makeRubbleBox(cluster, mat, bw, bh, bd, false)
+      this.seatOnGround(
+        chunk,
+        bx,
+        bz,
+        bh * 0.28,
+        new T.Euler((r() - 0.5) * 0.65, r() * 3.14, (r() - 0.5) * 0.65),
+      )
+    }
+
+    // 3. Twisted structural steel girder fragments & bent rebar jutting from the rim rubble
+    const beamCount = mega ? 3 : 2
+    for (let i = 0; i < beamCount; i++) {
+      const a = (i / beamCount) * Math.PI * 2 + r() * 1.4
+      const dist = groundRadius * (0.76 + r() * 0.28)
+      const gx = center.x + Math.cos(a) * dist
+      const gz = center.z + Math.sin(a) * dist
+      if (this.isInsideEpicenterClear(gx, gz)) continue
+      const len = (mega ? 2.1 : 1.45) + r() * 1.25
+      const beam = this.makeRubbleBox(cluster, this.steelBeamMat, len, 0.16, 0.18, false)
+      this.seatOnGround(
+        beam,
+        gx,
+        gz,
+        0.04,
+        new T.Euler((r() - 0.5) * 0.4, a + 0.6 + (r() - 0.5) * 0.8, (r() - 0.5) * 0.35),
+      )
+      const rod = this.makeRubbleRod(cluster, this.rebarMat, 0.02, 0.7 + r() * 0.55)
+      this.seatOnGround(
+        rod,
+        gx + (r() - 0.5) * 0.5,
+        gz + (r() - 0.5) * 0.5,
+        -0.18,
+        new T.Euler((r() - 0.5) * 1.1, r() * 3.14, (r() - 0.5) * 1.1),
+      )
+    }
+
+    if (cluster.children.length === 0) this.heRubbleGroup.remove(cluster)
+  }
+
+  /**
+   * Populate the bombed-out Ironspire compound with major collapsed concrete roof/wall slabs (solid cover!),
+   * snapped steel girders, and rebar tufts seated flush onto the real CSG-merged HE craters while keeping
+   * the central bunker-buster crater pit (`r < 3.2m`) cleanly walkable!
+   */
+  spawnBaseCollapseRubble(center: Vec, impactPoints: readonly Vec[]) {
+    this.clearCollapseRubble()
+    this.epicenterClearPos = center.clone()
+    this.epicenterClearRadius = 3.2
+    this.reconformGroundRubble()
+
+    const r = random(7187 + impactPoints.length * 97)
+    const cluster = group(this.heRubbleGroup)
+    cluster.userData.collapseRubble = true
+
+    // 7 major collapsed concrete roof & wall slabs resting heavily embedded across crater rims & inter-crater ridges
+    const slabSpecs: readonly [number, number, number, number, number, number][] = [
+      // [dx, dz, w, h, d, yaw]
+      [-6.8, -3.8, 3.6, 0.58, 2.8, 0.32], // Collapsed Vault roof slab tilted into SW slope
+      [7.4, 2.8, 3.5, 0.56, 2.6, -0.44], // Collapsed East Wing roof slab
+      [-2.4, -10.8, 4.1, 0.64, 2.9, 0.14], // Collapsed Command Tower deck slab (north lip)
+      [5.8, -11.4, 3.8, 0.58, 2.7, -0.36], // Collapsed NE Command Suite wall slab
+      [-11.8, 0.6, 3.4, 0.54, 2.5, 0.52], // Shattered Vault facade slab
+      [11.2, -4.6, 3.3, 0.52, 2.4, -0.28], // Shattered East Power Wing slab
+      [-0.8, 7.6, 3.4, 0.52, 2.3, 0.18], // Collapsed Main Gate / Atrium overhang slab
+    ]
+
+    for (let i = 0; i < slabSpecs.length; i++) {
+      const [dx, dz, sw, sh, sd, yaw] = slabSpecs[i]
+      const sx = center.x + dx
+      const sz = center.z + dz
+      if (this.isInsideEpicenterClear(sx, sz)) continue
+      const mat = i % 3 === 0 ? this.rubbleMat : i % 2 === 0 ? this.slabMat : this.scorchedMat
+      const slab = this.makeRubbleBox(cluster, mat, sw, sh, sd, true)
+      const col = this.world.createCollider(R.ColliderDesc.cuboid(sw * 0.5, sh * 0.5, sd * 0.5))
+      this.rubbleColliders.push(col)
+      const rot = new T.Euler((r() - 0.5) * 0.14, yaw, (r() - 0.5) * 0.14)
+      this.seatOnGround(slab, sx, sz, sh * 0.48 + 0.08, rot, col, new V(sw * 0.5, sh * 0.5, sd * 0.5))
+
+      // Exposed twisted rebar rods & steel beam protruding from each collapsed structural slab
+      for (let k = 0; k < 3; k++) {
+        const ra = yaw + (k - 1) * 0.75 + (r() - 0.5) * 0.4
+        const rx = sx + Math.cos(ra) * (sw * 0.44)
+        const rz = sz + Math.sin(ra) * (sd * 0.44)
+        if (this.isInsideEpicenterClear(rx, rz)) continue
+        const rod = this.makeRubbleRod(cluster, this.rebarMat, 0.024, 0.95 + r() * 0.65)
+        this.seatOnGround(rod, rx, rz, -0.22, new T.Euler((r() - 0.5) * 1.0, ra, (r() - 0.5) * 1.0))
+      }
+    }
+
+    // Twisted structural steel roof girders tumbled around the bombed-out courtyard & crater flanks
+    const girderAngles = [0.25, 1.35, 2.45, 3.65, 4.8, 5.75]
+    for (let i = 0; i < girderAngles.length; i++) {
+      const a = girderAngles[i] + (r() - 0.5) * 0.22
+      const dist = 6.2 + r() * 6.8
+      const gx = center.x + Math.cos(a) * dist
+      const gz = center.z + Math.sin(a) * dist
+      if (this.isInsideEpicenterClear(gx, gz)) continue
+      const gl = 3.4 + r() * 2.2
+      const girder = this.makeRubbleBox(cluster, this.steelBeamMat, gl, 0.22, 0.24, true)
+      this.seatOnGround(girder, gx, gz, 0.04, new T.Euler((r() - 0.5) * 0.32, a + 0.9, (r() - 0.5) * 0.32))
+    }
+
+    // Extra crater-lip charred masonry piles scattered across the actual bomb impact perimeters
+    for (let p = 0; p < impactPoints.length; p++) {
+      const ip = impactPoints[p]
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2 + r() * 0.6
+        const dist = 3.6 + r() * 3.4
+        const rx = ip.x + Math.cos(a) * dist
+        const rz = ip.z + Math.sin(a) * dist
+        if (this.isInsideEpicenterClear(rx, rz)) continue
+        const bw = 0.45 + r() * 0.72
+        const bh = 0.24 + r() * 0.38
+        const bd = 0.38 + r() * 0.62
+        const chunk = this.makeRubbleBox(
+          cluster,
+          k % 3 === 0 ? this.scorchedMat : k % 2 === 0 ? this.rubbleMat : this.slabMat,
+          bw,
+          bh,
+          bd,
+          false,
+        )
+        this.seatOnGround(
+          chunk,
+          rx,
+          rz,
+          bh * 0.28,
+          new T.Euler((r() - 0.5) * 0.55, r() * 3.14, (r() - 0.5) * 0.55),
+        )
+      }
+    }
+
+    this.world.propagateModifiedBodyPositionsToColliders()
   }
 
   private pruneHeRubbleForRecordIds(ids: Set<number> | number) {
@@ -2221,10 +2727,7 @@ export class WorldDestructionSystem {
       if (recId === undefined) continue
       const match = typeof ids === 'number' ? recId === ids : ids.has(recId)
       if (!match) continue
-      this.heRubbleGroup.remove(ch)
-      ch.traverse((o) => {
-        if (o instanceof T.Mesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose()
-      })
+      this.removeRubbleNode(ch)
     }
   }
 
@@ -2234,7 +2737,9 @@ export class WorldDestructionSystem {
       c.recordIdx--
       if (c.recordIdx < 0) {
         c.active = false
+        c.boxes.length = 0
         c.mesh.visible = false
+        c.capUniforms.uBoxCount.value = 0
       } else {
         c.capUniforms.uSelfIdx.value = c.recordIdx
       }
@@ -2264,7 +2769,7 @@ export class WorldDestructionSystem {
     for (let i = 0; i < this.records.length; i++) {
       const r = this.records[i]
       if (r.heat > 0) {
-        const rate = r.mode === 'nova' ? 0.38 : 0.32
+        const rate = r.mode === 'nova' ? 0.38 : r.radius >= 6.0 ? 0.12 : 0.32
         r.heat = Math.max(0, r.heat - worldDt * rate)
         this.uniforms.uCarveMeta.value[i].y = r.heat
         dirty = true
@@ -2282,6 +2787,8 @@ export class WorldDestructionSystem {
   /** Restore all carved walls, ground colliders, caps, unified crater patches & rubble back to pristine state. */
   reset() {
     let dirty = false
+    this.epicenterClearPos = null
+    this.epicenterClearRadius = 0
     for (const tb of this.boxes) {
       if (tb.carved) {
         for (const sc of tb.subColliders) this.world.removeCollider(sc, true)
@@ -2302,24 +2809,28 @@ export class WorldDestructionSystem {
     for (const c of this.caps) {
       c.active = false
       c.recordIdx = -1
+      c.boxes.length = 0
       c.mesh.visible = false
+      c.capUniforms.uBoxCount.value = 0
     }
     if (this.craterPatches.length > 0) {
       this.clearUnifiedCraterPatches()
       dirty = true
     }
+    if (this.rubbleColliders.length > 0) dirty = true
     for (const ch of [...this.heRubbleGroup.children]) {
-      this.heRubbleGroup.remove(ch)
-      ch.traverse((o) => {
-        if (o instanceof T.Mesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose()
-      })
+      this.removeRubbleNode(ch)
     }
+    for (const c of this.rubbleColliders) this.world.removeCollider(c, true)
+    this.rubbleColliders.length = 0
     if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
   }
 
   /** Release destruction-owned sub-colliders, crater patches, rubble & cloned materials BEFORE sector dispose. */
   clearBeforeSectorDispose() {
     let dirty = false
+    this.epicenterClearPos = null
+    this.epicenterClearRadius = 0
     for (const tb of this.boxes) {
       if (tb.subColliders.length > 0) {
         for (const sc of tb.subColliders) this.world.removeCollider(sc, true)
@@ -2334,18 +2845,20 @@ export class WorldDestructionSystem {
     for (const c of this.caps) {
       c.active = false
       c.recordIdx = -1
+      c.boxes.length = 0
       c.mesh.visible = false
+      c.capUniforms.uBoxCount.value = 0
     }
     if (this.craterPatches.length > 0) {
       this.clearUnifiedCraterPatches()
       dirty = true
     }
+    if (this.rubbleColliders.length > 0) dirty = true
     for (const ch of [...this.heRubbleGroup.children]) {
-      this.heRubbleGroup.remove(ch)
-      ch.traverse((o) => {
-        if (o instanceof T.Mesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose()
-      })
+      this.removeRubbleNode(ch)
     }
+    for (const c of this.rubbleColliders) this.world.removeCollider(c, true)
+    this.rubbleColliders.length = 0
     this.sectorBindings.length = 0
     for (const m of this.ownedMaterials) m.dispose()
     this.ownedMaterials.length = 0
@@ -2365,10 +2878,16 @@ export class WorldDestructionSystem {
     this.unifiedCraterMat.dispose()
     this.carveDepthMat.dispose()
     this.capSphereGeo.dispose()
+    this.rubbleBoxGeo.dispose()
+    this.rubbleRodGeo.dispose()
     this.rubbleMat.map?.dispose()
     this.rubbleMat.normalMap?.dispose()
     this.rubbleMat.roughnessMap?.dispose()
     this.rubbleMat.dispose()
+    this.slabMat.map?.dispose()
+    this.slabMat.normalMap?.dispose()
+    this.slabMat.roughnessMap?.dispose()
+    this.slabMat.dispose()
     this.scene.remove(this.root)
   }
 }
