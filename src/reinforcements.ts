@@ -566,6 +566,13 @@ export class ReinforcementController {
     return n
   }
 
+  get hasAvailableGunshipSlot(): boolean {
+    for (const g of this.gunships) {
+      if (g.phase === 'idle' || g.phase === 'egress') return true
+    }
+    return false
+  }
+
   getActiveGunshipLzs(): Vec[] {
     const out: Vec[] = []
     for (const g of this.gunships) {
@@ -1210,8 +1217,10 @@ export class ReinforcementController {
     fx: Effects,
   ): boolean {
     if (troopers.length === 0) return false
-    let slot = this.gunships.find((g) => g.phase === 'idle')
-    if (!slot) slot = this.gunships.find((g) => g.phase === 'egress') ?? this.gunships[0]
+    const slot =
+      this.gunships.find((g) => g.phase === 'idle') ??
+      this.gunships.find((g) => g.phase === 'egress')
+    if (!slot) return false
 
     this.enemyQrfDispatched++
     const activeOther = this.gunships.some((g) => g !== slot && g.phase !== 'idle')

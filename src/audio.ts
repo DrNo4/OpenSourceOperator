@@ -349,7 +349,10 @@ export class AudioFX {
       if (typeof cancelRic === 'function') cancelRic(this.idlePrewarmRic)
       this.idlePrewarmRic = 0
     }
-    if (this.idlePrewarmQueue.length > 0) this.idlePrewarmQueue.length = 0
+    if (this.idlePrewarmQueue.length > 0) {
+      this.baselinePrewarmSeeded = false
+      this.idlePrewarmQueue.length = 0
+    }
     if (this.idlePrewarmQueued.size > 0) this.idlePrewarmQueued.clear()
   }
 
@@ -459,7 +462,10 @@ export class AudioFX {
         this.ctx !== expectedCtx ||
         this.ctx.state !== 'running'
       ) {
-        if (this.idlePrewarmQueue.length > 0) this.idlePrewarmQueue.length = 0
+        if (this.idlePrewarmQueue.length > 0) {
+          this.baselinePrewarmSeeded = false
+          this.idlePrewarmQueue.length = 0
+        }
         if (this.idlePrewarmQueued.size > 0) this.idlePrewarmQueued.clear()
         return
       }
@@ -653,6 +659,9 @@ export class AudioFX {
       this.ctxHasRun = true
       this.autoResumeAttempts = 0
       this.activeResumeToken = 0
+      if (!this.wantSuspended && !this.baselinePrewarmSeeded) {
+        this.seedBaselinePrewarm()
+      }
       return
     }
     if (explicit) {
@@ -1404,6 +1413,9 @@ export class AudioFX {
     const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0
     const safeTime = Number.isFinite(opts.time) ? opts.time : 0
     const safeVol = Number.isFinite(this.volume) ? Math.max(0, this.volume) : 0
+    if (opts.active && safeVol > 0 && !this.baselinePrewarmSeeded && !this.wantSuspended) {
+      this.seedBaselinePrewarm()
+    }
     const vol = opts.active ? safeVol : 0
     if (!(Math.abs(vol - this.lastMasterGain) <= 1e-4)) {
       this.lastMasterGain = vol

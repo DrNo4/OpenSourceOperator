@@ -99,6 +99,8 @@ const checks = [
   'debugOverlay',
 ] as const
 const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
+const DEFAULT_TMAP_HINT =
+  'CLICK HOSTILE BASE TO ORDER ASSAULT · CLICK CAPTURED BASE / FOB TO FAST-TRAVEL · RMB TO DEFEND'
 
 type WeaponSlotDom = {
   root: HTMLDivElement
@@ -124,6 +126,7 @@ type MarkerCache = {
   x: number
   y: number
   clotting: boolean
+  qrfCall: boolean
   tag: string
   tagEl: HTMLElement
   plateW: string
@@ -310,9 +313,22 @@ export class Hud {
   private lastTmapHidden = true
   private lastTmapForces = ''
   private lastTmapTerritoryStats = ''
+  private lastTmapCursor = 'default'
   private lastTmapHint = ''
+  private lastGarrisonsRallied: boolean | null = null
   private hoveredMapId: string | null = null
-  private lastFrontierHtml = ''
+  private ftBaseRows: {
+    li: HTMLLIElement
+    nameEl: HTMLSpanElement
+    statusEl: HTMLElement
+    cls: string
+    name: string
+    status: string
+  }[] = []
+  private lastPerkStaging: boolean | null = null
+  private lastPerkAirEw: boolean | null = null
+  private lastPerkLogistics: boolean | null = null
+  private lastPerkDomination: boolean | null = null
   private lastFtControlPct = ''
   private lastFtSupplies = ''
   private lastFtControlScale = ''
@@ -400,6 +416,7 @@ export class Hud {
   private lastDebriefKills = ''
   private lastDebriefArchive = ''
   private lastAirstrikeHintHidden = true
+  private lastAirstrikeHintHtml = ''
   private lastDesignatorHidden = true
   private lastDesRange = ''
   private lastDesGrid = ''
@@ -615,12 +632,15 @@ export class Hud {
     }
     this.tacticalMapCanvasEl.onmousemove = (e) => {
       if (!g.tacticalMapOpen) return
+      const prevHover = this.hoveredMapId
       const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY)
       const nextId = hit?.kind === 'base' ? hit.baseId : hit?.kind === 'fob' ? hit.id : null
       this.hoveredMapId = nextId
-      this.tacticalMapCanvasEl.style.cursor = hit ? 'pointer' : 'default'
-      let hint =
-        'CLICK HOSTILE BASE TO ORDER ASSAULT · CLICK CAPTURED BASE / FOB TO FAST-TRAVEL · RMB TO DEFEND'
+      const nextCursor = hit ? 'pointer' : 'default'
+      if (nextCursor !== this.lastTmapCursor) {
+        this.tacticalMapCanvasEl.style.cursor = this.lastTmapCursor = nextCursor
+      }
+      let hint = DEFAULT_TMAP_HINT
       if (hit?.kind === 'fob') {
         hint = `CLICK TO FAST-TRAVEL → ${hit.label}`
       } else if (hit?.kind === 'base') {
@@ -635,11 +655,16 @@ export class Hud {
       if (hint !== this.lastTmapHint) {
         this.tmapHintEl.textContent = this.lastTmapHint = hint
       }
-      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+      if (nextId !== prevHover) {
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+      }
     }
     this.tacticalMapCanvasEl.onmouseleave = () => {
-      this.hoveredMapId = null
-      this.tacticalMapCanvasEl.style.cursor = 'default'
+      const prevHover = this.hoveredMapId
+      this.resetTmapHover()
+      if (prevHover !== null && g.tacticalMapOpen) {
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+      }
     }
     this.tacticalMapCanvasEl.onclick = (e) => {
       if (!g.tacticalMapOpen) return
@@ -902,6 +927,7 @@ export class Hud {
           x: NaN,
           y: NaN,
           clotting: false,
+          qrfCall: false,
           tag: '',
           tagEl,
           plateW: '',
@@ -973,7 +999,11 @@ export class Hud {
         cache.tagEl.textContent = tag
         cache.tagEl.hidden = !tag
       }
-      m.classList.toggle('qrf-call', b.team === 'enemy' && b.ai.qrfCallTimer > 0)
+      const callingQrf = b.team === 'enemy' && b.ai.qrfCallTimer > 0
+      if (callingQrf !== cache.qrfCall) {
+        cache.qrfCall = callingQrf
+        m.classList.toggle('qrf-call', callingQrf)
+      }
 
       const plateW =
         b.team === 'friendly'
@@ -1265,6 +1295,16 @@ export class Hud {
     }
   }
 
+  private resetTmapHover() {
+    this.hoveredMapId = null
+    if (this.lastTmapCursor !== 'default') {
+      this.tacticalMapCanvasEl.style.cursor = this.lastTmapCursor = 'default'
+    }
+    if (this.lastTmapHint !== DEFAULT_TMAP_HINT) {
+      this.tmapHintEl.textContent = this.lastTmapHint = DEFAULT_TMAP_HINT
+    }
+  }
+
   private updateMissionHud() {
     const g = this.g
     const isMission = g.isMissionMode
@@ -1285,7 +1325,7 @@ export class Hud {
         this.mTitleEl.textContent = g.sector.contractTitle ?? 'CONTRACT // BLACKGLASS'
       }
       this.lastDebriefKey = ''
-      this.lastFrontierHtml = ''
+      this.resetTmapHover()
       this.prepareLevelMenu()
     }
 
@@ -1348,8 +1388,21 @@ export class Hud {
         this.ftControlFillEl.style.transform = this.lastFtControlScale = ctrlScale
       }
 
-      let rowsHtml = ''
-      for (const b of tr.bases) {
+      if (tr.bases.length !== this.ftBaseRows.length) {
+        this.ftBasesListEl.textContent = ''
+        this.ftBaseRows = []
+        for (let i = 0; i < tr.bases.length; i++) {
+          const li = document.createElement('li')
+          const nameEl = document.createElement('span')
+          const statusEl = document.createElement('em')
+          li.append(nameEl, statusEl)
+          this.ftBasesListEl.append(li)
+          this.ftBaseRows.push({ li, nameEl, statusEl, cls: '', name: '', status: '' })
+        }
+      }
+      for (let i = 0; i < tr.bases.length; i++) {
+        const b = tr.bases[i]
+        const row = this.ftBaseRows[i]
         const cls =
           b.underRaid || b.status === 'contested'
             ? 'contested'
@@ -1371,16 +1424,27 @@ export class Hud {
                 : b.status === 'core_destroyed'
                   ? 'CORE LOST'
                   : `T${b.spec.tier} · HOSTILE`
-        rowsHtml += `<li class="${cls}"><span>${b.spec.shortName}</span><em>${statusTag}</em></li>`
-      }
-      if (rowsHtml !== this.lastFrontierHtml) {
-        this.ftBasesListEl.innerHTML = this.lastFrontierHtml = rowsHtml
+        if (cls !== row.cls) row.li.className = row.cls = cls
+        if (b.spec.shortName !== row.name) row.nameEl.textContent = row.name = b.spec.shortName
+        if (statusTag !== row.status) row.statusEl.textContent = row.status = statusTag
       }
 
-      this.perkStagingEl.classList.toggle('on', perks.staging)
-      this.perkAirEwEl.classList.toggle('on', perks.airEw)
-      this.perkLogisticsEl.classList.toggle('on', perks.logistics)
-      this.perkDominationEl.classList.toggle('on', perks.domination)
+      if (perks.staging !== this.lastPerkStaging) {
+        this.lastPerkStaging = perks.staging
+        this.perkStagingEl.classList.toggle('on', perks.staging)
+      }
+      if (perks.airEw !== this.lastPerkAirEw) {
+        this.lastPerkAirEw = perks.airEw
+        this.perkAirEwEl.classList.toggle('on', perks.airEw)
+      }
+      if (perks.logistics !== this.lastPerkLogistics) {
+        this.lastPerkLogistics = perks.logistics
+        this.perkLogisticsEl.classList.toggle('on', perks.logistics)
+      }
+      if (perks.domination !== this.lastPerkDomination) {
+        this.lastPerkDomination = perks.domination
+        this.perkDominationEl.classList.toggle('on', perks.domination)
+      }
 
       const hideAirHint = tr.completed
       if (hideAirHint !== this.lastAirstrikeHintHidden) {
@@ -1389,8 +1453,8 @@ export class Hud {
       }
       if (!hideAirHint) {
         const hintHtml = '<kbd>TAB</kbd> CLICK BASES TO ASSAULT / FAST-TRAVEL · <kbd>X</kbd> ARMY'
-        if (this.objAirstrikeHintEl.innerHTML !== hintHtml) {
-          this.objAirstrikeHintEl.innerHTML = hintHtml
+        if (hintHtml !== this.lastAirstrikeHintHtml) {
+          this.objAirstrikeHintEl.innerHTML = this.lastAirstrikeHintHtml = hintHtml
         }
       }
 
@@ -1686,13 +1750,13 @@ export class Hud {
       const hintHtml = aaDown
         ? 'AA CLEARED: <kbd>6</kbd> AIR STRIKE READY · <kbd>TAB</kbd> MAP'
         : 'AA RADAR JAMMING <kbd>6</kbd> · DESTROY WEST RIDGE AA DISH'
-      if (this.objAirstrikeHintEl.innerHTML !== hintHtml) {
-        this.objAirstrikeHintEl.innerHTML = hintHtml
+      if (hintHtml !== this.lastAirstrikeHintHtml) {
+        this.objAirstrikeHintEl.innerHTML = this.lastAirstrikeHintHtml = hintHtml
       }
     } else if (!hideAirHint && isBlueprint) {
       const hintHtml = 'OPT: <kbd>6</kbd> CALL AIR STRIKE TO CRATER BASE'
-      if (this.objAirstrikeHintEl.innerHTML !== hintHtml) {
-        this.objAirstrikeHintEl.innerHTML = hintHtml
+      if (hintHtml !== this.lastAirstrikeHintHtml) {
+        this.objAirstrikeHintEl.innerHTML = this.lastAirstrikeHintHtml = hintHtml
       }
     }
 
@@ -2353,7 +2417,9 @@ export class Hud {
     if (hideTmap !== this.lastTmapHidden) {
       this.lastTmapHidden = hideTmap
       this.tacticalMapOverlayEl.hidden = hideTmap
-      if (!hideTmap) {
+      if (hideTmap) {
+        this.resetTmapHover()
+      } else {
         this.tmapTitleEl.textContent = `TACTICAL MAP // ${g.sector.title.toUpperCase()}`
         this.tmapFrontierBarEl.hidden = !g.territory.active
         this.tmapHintEl.hidden = !g.territory.active
@@ -2375,8 +2441,11 @@ export class Hud {
         if (tStat !== this.lastTmapTerritoryStats) {
           this.tmapTerritoryStatsEl.textContent = this.lastTmapTerritoryStats = tStat
         }
-        this.tmapRallyBtnEl.textContent = g.garrisonsRallied ? 'Hold Garrisons' : 'Rally Garrisons'
-        this.tmapRallyBtnEl.classList.toggle('active', g.garrisonsRallied)
+        if (g.garrisonsRallied !== this.lastGarrisonsRallied) {
+          this.lastGarrisonsRallied = g.garrisonsRallied
+          this.tmapRallyBtnEl.textContent = g.garrisonsRallied ? 'Hold Garrisons' : 'Rally Garrisons'
+          this.tmapRallyBtnEl.classList.toggle('active', g.garrisonsRallied)
+        }
       }
       if (this.mapFrameTick % 2 === 0) {
         renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)

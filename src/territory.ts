@@ -99,6 +99,7 @@ export type TerritoryTickResult = {
   raidLostBaseId: string | null
   qrfCallStartedBotIdx: number
   qrfCallIntercepted: boolean
+  qrfCallAborted?: boolean
   spawnDynamicQrfBaseId: string | null
   qrfCount: number
   qrfDualWave: boolean
@@ -143,6 +144,21 @@ export class TerritoryController {
 
   private tickCueAccum = 0
   private _toTarget = new V()
+  private _touchedBases = new Set<string>()
+  private _noiseAlerted: string[] = []
+  private _noiseReserves: string[] = []
+
+  private clearActiveQrfCaller(bots?: readonly MissionBotView[]): boolean {
+    if (this.qrfCallerBotIdx < 0) return false
+    if (bots) {
+      const caller = bots.find((m) => m.index === this.qrfCallerBotIdx)
+      if (caller) caller.ai.qrfCallTimer = 0
+    }
+    this.qrfCallerBotIdx = -1
+    this.qrfCallerBaseId = null
+    this.qrfCallRemaining = 0
+    return true
+  }
 
   reset(specs?: readonly TerritoryBaseSpec[]) {
     this.bases.length = 0
@@ -349,11 +365,14 @@ export class TerritoryController {
     sector: SectorInstance,
     escalate = true,
   ): { alertedBaseIds: string[]; spawnReservesBaseIds: string[] } {
-    const alertedBaseIds: string[] = []
-    const spawnReservesBaseIds: string[] = []
+    const alertedBaseIds = this._noiseAlerted
+    const spawnReservesBaseIds = this._noiseReserves
+    alertedBaseIds.length = 0
+    spawnReservesBaseIds.length = 0
     if (!this.active || radius <= 0) return { alertedBaseIds, spawnReservesBaseIds }
 
-    const touchedBases = new Set<string>()
+    const touchedBases = this._touchedBases
+    touchedBases.clear()
     for (let i = 0; i < bots.length; i++) {
       const bot = bots[i]
       if (!bot.alive || bot.team !== 'enemy') continue
@@ -439,6 +458,7 @@ export class TerritoryController {
   ): {
     coreLostNow: boolean
     commsCutNow: boolean
+    qrfCallCancelled: boolean
     baseDestroyedNow: boolean
     theaterCompletedNow: boolean
     base?: TerritoryBaseState
@@ -446,6 +466,7 @@ export class TerritoryController {
     const out = {
       coreLostNow: false,
       commsCutNow: false,
+      qrfCallCancelled: false,
       baseDestroyedNow: false,
       theaterCompletedNow: false,
       base: baseId ? this.baseMap.get(baseId) : undefined,
@@ -456,12 +477,8 @@ export class TerritoryController {
 
     if (kind === 'comms') {
       out.commsCutNow = true
-      if (this.qrfCallerBaseId === baseId && this.qrfCallerBotIdx >= 0 && bots) {
-        const caller = bots.find((m) => m.index === this.qrfCallerBotIdx)
-        if (caller) caller.ai.qrfCallTimer = 0
-        this.qrfCallerBotIdx = -1
-        this.qrfCallerBaseId = null
-        this.qrfCallRemaining = 0
+      if (this.qrfCallerBaseId === baseId && this.clearActiveQrfCaller(bots)) {
+        out.qrfCallCancelled = true
       }
     }
 
@@ -491,13 +508,15 @@ export class TerritoryController {
     baseId: string,
     style: 'jdam' | 'nova',
     sector: SectorInstance,
-  ): { newlyDestroyed: boolean; theaterCompletedNow: boolean; base?: TerritoryBaseState } {
+    bots?: readonly MissionBotView[],
+  ): { newlyDestroyed: boolean; theaterCompletedNow: boolean; qrfCallCancelled: boolean; base?: TerritoryBaseState } {
     const b = this.baseMap.get(baseId)
-    if (!this.active || !b) return { newlyDestroyed: false, theaterCompletedNow: false }
+    if (!this.active || !b) return { newlyDestroyed: false, theaterCompletedNow: false, qrfCallCancelled: false }
     const wasResolved = b.status === 'destroyed'
     b.cratered = true
     b.craterStyle = style
     b.coreDestroyed = true
+    const qrfCallCancelled = this.qrfCallerBaseId === baseId ? this.clearActiveQrfCaller(bots) : false
     if (b.underRaid && this.activeRaidBaseId === baseId) {
       b.underRaid = false
       b.raidProgress = 0
@@ -511,7 +530,7 @@ export class TerritoryController {
       sector.setBaseOwnershipAt?.(baseId, 'destroyed')
     }
     const theaterCompletedNow = this.checkTheaterComplete()
-    return { newlyDestroyed: !wasResolved, theaterCompletedNow, base: b }
+    return { newlyDestroyed: !wasResolved, theaterCompletedNow, qrfCallCancelled, base: b }
   }
 
   private finalizeBaseDestroyed(b: TerritoryBaseState, sector: SectorInstance, fromAirstrike: boolean) {
@@ -636,6 +655,7 @@ export class TerritoryController {
       raidLostBaseId: null,
       qrfCallStartedBotIdx: -1,
       qrfCallIntercepted: false,
+      qrfCallAborted: false,
       spawnDynamicQrfBaseId: null,
       qrfCount: 4,
       qrfDualWave: false,
@@ -646,6 +666,8 @@ export class TerritoryController {
 
     const perks = this.getActivePerks()
     const escalation = this.escalationLevel
+    let activeProjected = opts.activeGunshipCount
+    let inboundProjected = opts.inboundGunshipCount
 
     // 1. Per-Base Proximity Breach, Reserve Streaming, Capture Hold & Core-Destroyed Clearing
     for (let bi = 0; bi < this.bases.length; bi++) {
@@ -712,11 +734,14 @@ export class TerritoryController {
             res.uplinkTick = true
           }
           if (!b.counterAttackTriggered && b.captureProgress >= 0.24) {
-            b.counterAttackTriggered = true
             const commsBlocked = !!sector.stronghold?.isBaseQrfBlocked(sp.id)
             if (commsBlocked || b.baseLost || !opts.qrfEnabled) {
+              b.counterAttackTriggered = true
               res.banner = `${sp.shortName} COMMS CUT  /  COUNTER-ATTACK BLOCKED`
-            } else {
+            } else if (inboundProjected < 2) {
+              b.counterAttackTriggered = true
+              inboundProjected++
+              activeProjected++
               res.spawnCounterAttackBaseId = sp.id
               res.banner = `QRF COUNTER-ATTACK INBOUND TO ${sp.shortName}  /  HOLD CORE!`
             }
@@ -734,10 +759,8 @@ export class TerritoryController {
             sector.setBaseAlarmAt?.(sp.id, false)
             res.capturedBaseId = sp.id
             // Clear any active QRF flare caller from this newly captured base
-            if (this.qrfCallerBaseId === sp.id) {
-              this.qrfCallerBotIdx = -1
-              this.qrfCallerBaseId = null
-              this.qrfCallRemaining = 0
+            if (this.qrfCallerBaseId === sp.id && this.clearActiveQrfCaller(bots)) {
+              res.qrfCallAborted = true
             }
             if (sp.perkId === 'domination' && this.activeRaidBaseId) {
               // Capturing Citadel immediately terminates any active raid
@@ -750,7 +773,7 @@ export class TerritoryController {
               }
               this.activeRaidBaseId = null
             }
-            res.theaterCompletedNow = this.checkTheaterComplete()
+            if (this.checkTheaterComplete()) res.theaterCompletedNow = true
             res.banner = `${sp.name} CAPTURED  /  +${sp.perkLabel} ONLINE (+${sp.supplyValue} SUPPLIES)`
           } else {
             sector.setBaseCaptureVisualAt?.(sp.id, 'capturing', b.captureProgress)
@@ -769,8 +792,11 @@ export class TerritoryController {
         ).length
         if (aliveAtBase === 0 && (b.reservesActivated || b.guardsEliminated >= 2)) {
           this.finalizeBaseDestroyed(b, sector, false)
+          if (this.qrfCallerBaseId === sp.id && this.clearActiveQrfCaller(bots)) {
+            res.qrfCallAborted = true
+          }
           res.destroyedBaseId = sp.id
-          res.theaterCompletedNow = this.checkTheaterComplete()
+          if (this.checkTheaterComplete()) res.theaterCompletedNow = true
           res.banner = `${sp.name} NEUTRALIZED  /  CORE DESTROYED (NO PERK · SALVAGE ONLY)`
         }
       }
@@ -841,53 +867,61 @@ export class TerritoryController {
     }
 
     // 3. Per-Base Dynamic Enemy QRF (interceptable 3.2s flare caller; slowed by captured Valkyrie Relay EW perk!)
-    if (hostileEnabled && opts.qrfEnabled && worldDt > 0) {
+    if (!hostileEnabled || !opts.qrfEnabled) {
+      if (this.clearActiveQrfCaller(bots)) res.qrfCallAborted = true
+    } else if (worldDt > 0) {
       if (this.qrfCallerBotIdx >= 0) {
         const caller = bots.find((m) => m.index === this.qrfCallerBotIdx)
         const baseObj = this.qrfCallerBaseId ? this.baseMap.get(this.qrfCallerBaseId) : undefined
         const commsCut = !!baseObj && !!sector.stronghold?.isBaseQrfBlocked(baseObj.spec.id)
         if (!caller || !caller.alive || caller.team !== 'enemy' || !baseObj || baseObj.status === 'captured' || baseObj.status === 'destroyed' || commsCut) {
-          if (caller) caller.ai.qrfCallTimer = 0
-          this.qrfCallerBotIdx = -1
-          this.qrfCallerBaseId = null
-          this.qrfCallRemaining = 0
+          this.clearActiveQrfCaller(bots)
           if (!commsCut && baseObj && baseObj.status !== 'captured' && baseObj.status !== 'destroyed') {
             this.qrfIntercepts++
             baseObj.qrfCooldown = 14.0 * perks.qrfCooldownMult
             res.qrfCallIntercepted = true
             res.banner = 'QRF CALL INTERCEPTED  /  HOSTILE GUNSHIP ABORTED'
+          } else {
+            res.qrfCallAborted = true
           }
         } else {
           this.qrfCallRemaining = Math.max(0, this.qrfCallRemaining - worldDt)
           caller.ai.qrfCallTimer = this.qrfCallRemaining
           if (this.qrfCallRemaining <= 0) {
-            caller.ai.qrfCallTimer = 0
-            this.qrfCallerBotIdx = -1
-            this.qrfCallerBaseId = null
-            const tier = opts.threatTier
-            const maxWaves = baseObj.spec.tier === 3 ? 6 : baseObj.spec.tier === 2 ? 3 : 2
-            const dual =
-              baseObj.spec.tier === 3 &&
-              opts.activeGunshipCount === 0 &&
-              (escalation >= 2 || baseObj.captureState === 'capturing') &&
-              baseObj.qrfWavesSent + 2 <= maxWaves
-            baseObj.qrfWavesSent += dual ? 2 : 1
-            const baseCd =
-              baseObj.spec.tier === 3
-                ? tier === 'citadel'
-                  ? 13.0
-                  : 16.0
-                : 20.0
-            baseObj.qrfCooldown = baseCd * perks.qrfCooldownMult
-            res.spawnDynamicQrfBaseId = baseObj.spec.id
-            res.qrfCount = dual ? 4 : Math.min(6, (baseObj.spec.tier === 3 ? 5 : 4) + (escalation >= 3 ? 1 : 0))
-            res.qrfDualWave = dual
-            res.banner = dual
-              ? `HEAVY SYNDICATE QRF  /  TWIN GUNSHIPS INBOUND TO ${baseObj.spec.shortName}`
-              : `HOSTILE QRF GUNSHIP INBOUND  /  ${baseObj.spec.shortName}`
+            this.clearActiveQrfCaller(bots)
+            if (inboundProjected >= 2) {
+              baseObj.qrfCooldown = 4.0 * perks.qrfCooldownMult
+              res.qrfCallAborted = true
+            } else {
+              const tier = opts.threatTier
+              const maxWaves = baseObj.spec.tier === 3 ? 6 : baseObj.spec.tier === 2 ? 3 : 2
+              const slotsAvail = 2 - inboundProjected
+              const dual =
+                baseObj.spec.tier === 3 &&
+                activeProjected === 0 &&
+                slotsAvail >= 2 &&
+                (escalation >= 2 || baseObj.captureState === 'capturing') &&
+                baseObj.qrfWavesSent + 2 <= maxWaves
+              baseObj.qrfWavesSent += dual ? 2 : 1
+              inboundProjected += dual ? 2 : 1
+              activeProjected += dual ? 2 : 1
+              const baseCd =
+                baseObj.spec.tier === 3
+                  ? tier === 'citadel'
+                    ? 13.0
+                    : 16.0
+                  : 20.0
+              baseObj.qrfCooldown = baseCd * perks.qrfCooldownMult
+              res.spawnDynamicQrfBaseId = baseObj.spec.id
+              res.qrfCount = dual ? 4 : Math.min(6, (baseObj.spec.tier === 3 ? 5 : 4) + (escalation >= 3 ? 1 : 0))
+              res.qrfDualWave = dual
+              res.banner = dual
+                ? `HEAVY SYNDICATE QRF  /  TWIN GUNSHIPS INBOUND TO ${baseObj.spec.shortName}`
+                : `HOSTILE QRF GUNSHIP INBOUND  /  ${baseObj.spec.shortName}`
+            }
           }
         }
-      } else if (opts.activeGunshipCount < 2) {
+      } else if (activeProjected < 2) {
         // Pick the most threatened alerted hostile base that is eligible to call QRF
         let bestBase: TerritoryBaseState | undefined
         let bestCaller: MissionBotView | undefined
@@ -976,6 +1010,7 @@ export class TerritoryController {
             this.raidCooldown = Math.max(38, (58 - escalation * 6) * perks.qrfCooldownMult)
             sector.setBaseRaidVisualAt?.(rb.spec.id, false)
             res.raidRepelledBaseId = rb.spec.id
+            if (this.checkTheaterComplete()) res.theaterCompletedNow = true
             res.banner = `COUNTER-RAID REPELLED AT ${rb.spec.shortName}  /  +75 WAR SUPPLIES`
           } else if (raidersAtCore > defendersAtCore) {
             rb.raidProgress = Math.min(1, rb.raidProgress + worldDt / FRONTIER_RAID_DURATION_SEC)
@@ -1014,7 +1049,8 @@ export class TerritoryController {
         opts.qrfEnabled &&
         this.isCitadelStanding() &&
         this.capturedCount > 0 &&
-        opts.activeGunshipCount < 2
+        activeProjected < 2 &&
+        inboundProjected < 2
       ) {
         // Citadel Comms cut slows raids significantly!
         const citBase = this.bases.find((b) => b.spec.perkId === 'domination')
@@ -1024,6 +1060,8 @@ export class TerritoryController {
         if (this.raidCooldown <= 0) {
           const raided = this.triggerCounterRaid(sector)
           if (raided) {
+            inboundProjected++
+            activeProjected++
             res.raidDispatchBaseId = raided.spec.id
             res.banner = `SYNDICATE COUNTER-RAID INBOUND  /  DEFEND ${raided.spec.name} (FAST-TRAVEL VIA [TAB])`
           } else {

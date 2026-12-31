@@ -145,6 +145,7 @@ async function start() {
 
   type LockSource = 'canvas' | 'resume' | 'escape' | 'key' | 'timer'
   let state: 'ready' | 'running' | 'paused' | 'levels' = 'ready'
+  let booted = false
   let simPaused = false
   let contextLost = false
   let locked = false
@@ -315,7 +316,7 @@ async function start() {
     }
   }
   const startLoop = () => {
-    if (rafId || state === 'paused' || state === 'levels' || document.hidden || contextLost) return
+    if (!booted || rafId || state === 'paused' || state === 'levels' || document.hidden || contextLost) return
     last = performance.now()
     rafId = requestAnimationFrame(frame)
   }
@@ -357,7 +358,7 @@ async function start() {
     },
   })
   const onLockFailed = (attemptId: number, source: LockSource) => {
-    if (attemptId !== lockAttemptId || !lockPending || state !== 'running') return
+    if (attemptId !== lockAttemptId || !lockPending || state !== 'running' || g.tacticalMapOpen) return
     if (document.pointerLockElement === canvas) {
       syncLocked()
       return
@@ -388,14 +389,14 @@ async function start() {
       const delay = Math.max(150, Math.ceil(1350 - elapsedSinceUnlock))
       retryLockTimer = window.setTimeout(() => {
         retryLockTimer = 0
-        if (state === 'running' && !locked && !lockPending && needsPointerLock) {
+        if (state === 'running' && !locked && !lockPending && needsPointerLock && !g.tacticalMapOpen) {
           requestLock('timer')
         }
       }, delay)
     }
   }
   const requestLock = (source: LockSource) => {
-    if (state !== 'running' || contextLost) return
+    if (state !== 'running' || contextLost || g.tacticalMapOpen) return
     if (document.pointerLockElement === canvas) {
       syncLocked()
       return
@@ -419,7 +420,7 @@ async function start() {
         result.then(
           () => {
             if (attemptId !== lockAttemptId) return
-            if (state === 'running' && document.pointerLockElement === canvas) {
+            if (state === 'running' && !g.tacticalMapOpen && document.pointerLockElement === canvas) {
               syncLocked()
             } else {
               onLockFailed(attemptId, source)
@@ -469,16 +470,18 @@ async function start() {
     } catch {}
   }
   const pause = () => {
+    if (!booted) return
     hud.prepare()
     suspendForModal('paused')
   }
   openLevelMenu = () => {
+    if (!booted) return
     hud.prepareLevelMenu()
     suspendForModal('levels')
   }
   openLevelMenuRef = openLevelMenu
   play = (source: LockSource) => {
-    if (contextLost) return
+    if (!booted || contextLost) return
     if (document.activeElement instanceof HTMLElement && document.activeElement !== canvas) {
       document.activeElement.blur()
     }
@@ -489,7 +492,11 @@ async function start() {
     canvas.focus({ preventScroll: true })
     // Embedded browsers can deny mouse capture. Relative motion still works over the canvas.
     // Acquire pointer lock while transient user activation is freshest, before audio DSP init.
-    if (captureUnsupported) {
+    if (g.tacticalMapOpen) {
+      needsPointerLock = false
+      setPrompt('Click to play', false)
+      canvas.style.cursor = 'default'
+    } else if (captureUnsupported) {
       setPrompt('Click to play', false)
       canvas.style.cursor = 'none'
     } else {
@@ -504,8 +511,15 @@ async function start() {
   el('levelClose').onclick = () => play('resume')
   document.addEventListener('pointerlockchange', () => {
     const isLocked = document.pointerLockElement === canvas
-    if (isLocked && state !== 'running') {
+    if (isLocked && (state !== 'running' || g.tacticalMapOpen)) {
       locked = false
+      if (g.tacticalMapOpen) {
+        lockPending = false
+        needsPointerLock = false
+        clearLockTimers()
+        setPrompt('Click to lock mouse', false)
+        canvas.style.cursor = 'default'
+      }
       try {
         document.exitPointerLock?.()
       } catch {}
@@ -619,7 +633,13 @@ async function start() {
         : directTarget === tap.button && drift <= TOUCH_MAX_DRIFT
       if (stillOnButton) {
         activateHudButton(tap.button)
-      } else if (state === 'running' && !locked && !captureUnsupported && !document.pointerLockElement) {
+      } else if (
+        state === 'running' &&
+        !g.tacticalMapOpen &&
+        !locked &&
+        !captureUnsupported &&
+        !document.pointerLockElement
+      ) {
         needsPointerLock = true
         setPrompt('Click to lock mouse', true)
         canvas.style.cursor = 'default'
@@ -680,7 +700,13 @@ async function start() {
         : directTarget === tap.button
       if (stillOnButton) {
         activateHudButton(tap.button)
-      } else if (state === 'running' && !locked && !captureUnsupported && !document.pointerLockElement) {
+      } else if (
+        state === 'running' &&
+        !g.tacticalMapOpen &&
+        !locked &&
+        !captureUnsupported &&
+        !document.pointerLockElement
+      ) {
         needsPointerLock = true
         setPrompt('Click to lock mouse', true)
         canvas.style.cursor = 'default'
@@ -715,6 +741,7 @@ async function start() {
   )
   canvas.oncontextmenu = (e) => e.preventDefault()
   canvas.onmousedown = (e) => {
+    if (!booted) return
     const now = performance.now()
     if (activeHudTap || now < suppressCanvasMouseUntil) {
       const fromTouch = (e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } })
@@ -793,11 +820,11 @@ async function start() {
     'F3',
   ])
   addEventListener('keydown', (e) => {
-    if (e.repeat || e.metaKey || e.altKey) return
+    if (!booted || e.repeat || e.metaKey || e.altKey) return
     if (e.code === 'ControlLeft') {
       if (state === 'running') {
         e.preventDefault()
-        if (!locked && !lockPending && !captureUnsupported) requestLock('key')
+        if (!locked && !lockPending && !captureUnsupported && !g.tacticalMapOpen) requestLock('key')
         g.key('ControlLeft')
       }
       return
@@ -851,6 +878,10 @@ async function start() {
         const nowOpen = g.toggleTacticalMap()
         if (nowOpen) {
           suppressUnlockPauseUntil = performance.now() + 500
+          lockAttemptId++
+          lockPending = false
+          needsPointerLock = false
+          clearLockTimers()
           setPrompt('Click to lock mouse', false)
           canvas.style.cursor = 'default'
           try {
@@ -861,7 +892,7 @@ async function start() {
         }
         return
       }
-      if (!locked && !lockPending && !captureUnsupported) requestLock('key')
+      if (!locked && !lockPending && !captureUnsupported && !g.tacticalMapOpen) requestLock('key')
       g.key(e.code)
     }
   })
@@ -932,7 +963,7 @@ async function start() {
       el('fps').textContent = `${Math.round(frames / elapsed)} FPS`
       frames = elapsed = 0
     }
-    if (!document.hidden) {
+    if (!document.hidden && !rafId) {
       rafId = requestAnimationFrame(frame)
     }
   }
@@ -970,6 +1001,9 @@ async function start() {
   }
 
   await warmGpuAssets(true)
+  booted = true
+  stopLoop()
+  last = performance.now()
   frame(last)
   el('loading').hidden = true
   if (!post.isSoftwareRenderer()) {

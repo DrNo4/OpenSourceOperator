@@ -57,6 +57,7 @@ export type MissionTickResult = {
   spawnDynamicQrf: boolean
   qrfCallStartedBotIdx: number
   qrfCallIntercepted: boolean
+  qrfCallAborted?: boolean
   exfilUnlocked: boolean
   missionCompleted: boolean
   vipBunkered: boolean
@@ -642,10 +643,27 @@ export class MissionController {
     }
   }
 
+  private clearActiveQrfCaller(bots?: readonly MissionBotView[]): boolean {
+    if (this.qrfCallerBotIdx < 0) return false
+    if (bots) {
+      const caller = bots.find((b) => b.index === this.qrfCallerBotIdx)
+      if (caller) caller.ai.qrfCallTimer = 0
+    }
+    this.qrfCallerBotIdx = -1
+    this.qrfCallRemaining = 0
+    return true
+  }
+
   onBaseCratered(
     sector: SectorInstance,
     hvtKilledByStrike: boolean,
-  ): { exfilUnlocked: boolean; blueprintDestroyedNow: boolean; strongholdLeveled?: boolean } {
+    bots?: readonly MissionBotView[],
+  ): {
+    exfilUnlocked: boolean
+    blueprintDestroyedNow: boolean
+    strongholdLeveled?: boolean
+    qrfCallCancelled?: boolean
+  } {
     if (!this.active || this.failed) return { exfilUnlocked: false, blueprintDestroyedNow: false }
     this.airstrikeUsed = true
     this.infiltrated = true
@@ -655,6 +673,7 @@ export class MissionController {
     let blueprintDestroyedNow = false
     let strongholdLeveled = false
     if (this.kind === 'stronghold') {
+      let qrfCallCancelled = false
       if (!this.prototypeSecured) {
         this.coreDestroyed = true
         this.baseLost = true
@@ -665,11 +684,12 @@ export class MissionController {
         this.strongholdOutcome = 'scorched_earth'
         this.completed = true
         this.rating = 'SCORCHED EARTH'
+        qrfCallCancelled = this.clearActiveQrfCaller(bots)
         sector.setBaseOwnership?.('destroyed')
         sector.setCaptureVisual?.('destroyed', 0)
         strongholdLeveled = true
       }
-      return { exfilUnlocked: false, blueprintDestroyedNow: false, strongholdLeveled }
+      return { exfilUnlocked: false, blueprintDestroyedNow: false, strongholdLeveled, qrfCallCancelled }
     }
     if (this.kind === 'blueprint' && this.uploadState !== 'complete' && !this.blueprintStolen) {
       this.blueprintDestroyed = true
@@ -753,7 +773,11 @@ export class MissionController {
       vipEvacTick: false,
       vipEscaped: false,
     }
-    if (!this.active || this.failed) return res
+    if (!this.active) return res
+    if (this.failed) {
+      if (this.clearActiveQrfCaller(bots)) res.qrfCallAborted = true
+      return res
+    }
 
     if (!this.completed) {
       this.elapsedSec += realDt
@@ -862,6 +886,7 @@ export class MissionController {
           this.bonusEarned = true
           this.completed = true
           this.rating = this.computeRating()
+          if (this.clearActiveQrfCaller(bots)) res.qrfCallAborted = true
           sector.setBaseOwnership?.('friendly')
           sector.setCaptureVisual?.('captured', 1)
           res.baseCaptured = true
@@ -885,6 +910,7 @@ export class MissionController {
         this.strongholdOutcome =
           this.strongholdState === 'scorched_earth' ? 'scorched_earth' : 'cleared_no_prize'
         this.rating = this.computeRating()
+        if (this.clearActiveQrfCaller(bots)) res.qrfCallAborted = true
         res.strongholdCleared = true
         res.missionCompleted = true
         res.banner =
@@ -1208,6 +1234,7 @@ export class MissionController {
                 this.vipPhase = 'escaped'
                 this.failed = true
                 this.failReason = 'hvt_escaped'
+                if (this.clearActiveQrfCaller(bots)) res.qrfCallAborted = true
                 sector.setVipEvacVisual?.(false)
                 res.vipEscaped = true
                 res.banner = `CONTRACT FAILED  /  ${hvtName} ESCAPED VIA ${this.vipEvacLabel}`
@@ -1221,7 +1248,9 @@ export class MissionController {
     // 4b. Dynamic Base-Defense Enemy QRF Waves (alarm-gated, with 3.2s interceptable signal-flare telegraph!)
     // In Stronghold Base Assault, Syndicate Command continuously reinforces the threatened base — scaling to
     // match incoming Aegis squads — until Comms are destroyed OR Command decides the base is lost!
-    if (hostileEnabled && !this.completed && !this.failed && worldDt > 0) {
+    if (!hostileEnabled || this.completed || this.failed) {
+      if (this.clearActiveQrfCaller(bots)) res.qrfCallAborted = true
+    } else if (worldDt > 0) {
       const tier = qrfOpts?.threatTier ?? 'supersoldier'
       const activeGunships = qrfOpts?.activeGunshipCount ?? (qrfOpts?.gunshipActive ? 1 : 0)
       const inboundGunships = qrfOpts?.inboundGunshipCount ?? activeGunships
@@ -1278,19 +1307,16 @@ export class MissionController {
           if (lostReason !== 'none') {
             this.baseLost = true
             this.baseLostReason = lostReason
-            if (this.qrfCallerBotIdx >= 0) {
-              const caller = bots.find((b) => b.index === this.qrfCallerBotIdx)
-              if (caller) caller.ai.qrfCallTimer = 0
-              this.qrfCallerBotIdx = -1
-              this.qrfCallRemaining = 0
-            }
+            if (this.clearActiveQrfCaller(bots)) res.qrfCallAborted = true
             res.baseLostNow = true
             res.banner = 'SYNDICATE COMMAND DECLARES BASE LOST  /  ENEMY QRF ABORTED — MOP UP SURVIVORS'
           }
         }
 
         // Relentless Stronghold QRF until base is declared lost OR Comms Tower is destroyed
-        if (!this.baseLost && qrfOpts?.enabled !== false && !qrfOpts?.qrfBlocked) {
+        if (this.baseLost || qrfOpts?.enabled === false || qrfOpts?.qrfBlocked) {
+          if (this.clearActiveQrfCaller(bots)) res.qrfCallAborted = true
+        } else {
           if (this.dynamicQrfCooldown > 0) {
             this.dynamicQrfCooldown = Math.max(0, this.dynamicQrfCooldown - worldDt)
           }
@@ -1329,32 +1355,38 @@ export class MissionController {
               this.qrfCallRemaining = Math.max(0, this.qrfCallRemaining - worldDt)
               caller.ai.qrfCallTimer = this.qrfCallRemaining
               if (this.qrfCallRemaining <= 0) {
-                caller.ai.qrfCallTimer = 0
-                this.qrfCallerBotIdx = -1
-                const dualWave =
-                  activeGunships === 0 &&
-                  (aliveFriendlies >= aliveEnemies.length + 5 ||
-                    (this.captureState === 'capturing' && aliveEnemies.length <= 6)) &&
-                  this.dynamicQrfWavesSent + 2 <= maxStrongholdWaves
-                const baseWaveSize = tier === 'citadel' ? 6 : tier === 'supersoldier' ? 5 : 4
-                const qrfCount = dualWave
-                  ? 4
-                  : Math.min(6, baseWaveSize + (aliveFriendlies >= aliveEnemies.length + 4 ? 1 : 0))
-                this.dynamicQrfWavesSent += dualWave ? 2 : 1
-                this.dynamicQrfCooldown =
-                  this.captureState === 'capturing' || aliveFriendlies >= aliveEnemies.length + 4
-                    ? 8.5
-                    : tier === 'citadel'
-                      ? 10.5
-                      : tier === 'supersoldier'
-                        ? 12.0
-                        : 14.0
-                res.spawnDynamicQrf = true
-                res.qrfCount = qrfCount
-                res.qrfDualWave = dualWave
-                res.banner = dualWave
-                  ? 'HEAVY SYNDICATE QRF  /  TWIN GUNSHIPS INBOUND TO REPEL ASSAULT'
-                  : 'HOSTILE QRF GUNSHIP INBOUND  /  STRONGHOLD REINFORCEMENTS'
+                this.clearActiveQrfCaller(bots)
+                const inboundProjected = inboundGunships + (res.spawnCounterAttackQrf ? 1 : 0)
+                if (inboundProjected >= 2) {
+                  this.dynamicQrfCooldown = 4.0
+                  res.qrfCallAborted = true
+                } else {
+                  const dualWave =
+                    activeGunships === 0 &&
+                    inboundProjected === 0 &&
+                    (aliveFriendlies >= aliveEnemies.length + 5 ||
+                      (this.captureState === 'capturing' && aliveEnemies.length <= 6)) &&
+                    this.dynamicQrfWavesSent + 2 <= maxStrongholdWaves
+                  const baseWaveSize = tier === 'citadel' ? 6 : tier === 'supersoldier' ? 5 : 4
+                  const qrfCount = dualWave
+                    ? 4
+                    : Math.min(6, baseWaveSize + (aliveFriendlies >= aliveEnemies.length + 4 ? 1 : 0))
+                  this.dynamicQrfWavesSent += dualWave ? 2 : 1
+                  this.dynamicQrfCooldown =
+                    this.captureState === 'capturing' || aliveFriendlies >= aliveEnemies.length + 4
+                      ? 8.5
+                      : tier === 'citadel'
+                        ? 10.5
+                        : tier === 'supersoldier'
+                          ? 12.0
+                          : 14.0
+                  res.spawnDynamicQrf = true
+                  res.qrfCount = qrfCount
+                  res.qrfDualWave = dualWave
+                  res.banner = dualWave
+                    ? 'HEAVY SYNDICATE QRF  /  TWIN GUNSHIPS INBOUND TO REPEL ASSAULT'
+                    : 'HOSTILE QRF GUNSHIP INBOUND  /  STRONGHOLD REINFORCEMENTS'
+                }
               }
             }
           } else if (
@@ -1405,7 +1437,9 @@ export class MissionController {
             res.banner = 'STRONGHOLD CALLING QRF  /  ELIMINATE FLARE CALLER TO INTERCEPT'
           }
         }
-      } else if (qrfOpts?.enabled !== false && !qrfOpts?.qrfBlocked) {
+      } else if (qrfOpts?.enabled === false || qrfOpts?.qrfBlocked) {
+        if (this.clearActiveQrfCaller(bots)) res.qrfCallAborted = true
+      } else {
         if (this.dynamicQrfCooldown > 0) {
           this.dynamicQrfCooldown = Math.max(0, this.dynamicQrfCooldown - worldDt)
         }
@@ -1475,6 +1509,7 @@ export class MissionController {
       if (exDist <= EXFIL_RADIUS) {
         this.completed = true
         this.rating = this.computeRating()
+        if (this.clearActiveQrfCaller(bots)) res.qrfCallAborted = true
         res.missionCompleted = true
         res.banner = `CONTRACT COMPLETE  /  RATING: ${this.rating}`
       }

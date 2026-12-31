@@ -12528,7 +12528,7 @@ test('hardens negative-elevation Nova craters, base-crater & carved world decals
     g.reset()
     const decalMat = fxAny.decalMesh.material as import('three').Material
     const decalCarveTagged = decalMat.userData.__osoCarveDiscardInjected === true
-    const decalCacheKeyChained = decalMat.customProgramCacheKey().includes('#carve-discard-v1--0.0050')
+    const decalCacheKeyChained = decalMat.customProgramCacheKey().includes('#carve-discard-v2--0.0050')
     gAny.destruction.applyCarve(new V(1.6, 1.5, -16.0), 3.2, 'nova')
     const carveCountActive = gAny.destruction.getCarveUniforms().uCarveCount.value >= 1
     g.fx.addSurfaceDecal(new V(4.8, 1.5, -16.0), new V(0, 0, 1), {
@@ -13859,7 +13859,7 @@ test('hardening invariants (H1-H4, H7-H9): atomic bot splice, Redrock crater/col
         material?: { isMeshStandardMaterial?: boolean; customProgramCacheKey?: () => string }
       }
       if (m.isMesh && m.material?.isMeshStandardMaterial) {
-        if (m.material.customProgramCacheKey?.() === 'oso-nova-mega-crater-pbr-v2') {
+        if (m.material.customProgramCacheKey?.() === 'oso-nova-mega-crater-pbr-v3') {
           novaMeshFound = true
           novaMeshHasNoCarve = !!m.userData.noCarve
           if (gAny.destruction.sectorBindings.some((b) => (b.mesh as unknown) === m)) novaMeshNotBound = false
@@ -14464,5 +14464,587 @@ test('hardening WebGL2 invariants (H2, H5, H6): PostFX.prewarmAsync cancellation
     zeroGlErrors: true,
     cancelledResolved: true,
     noPostCancelPoll: true,
+  })
+})
+
+test('hardening invariants (H1-H5, H7-H9): Frontier splice/territory/reset/QRF/gunships, plateau craters, nav bounds, drone isolation, audio prewarm & PBR batching', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const artUrl = '/src/art.ts'
+    const modelsUrl = '/src/models.ts'
+    const audioUrl = '/src/audio.ts'
+    const { createSandbox, R, Scene, V }: typeof import('./harness') = await import(harnessUrl)
+    const { bake, box, group, lit, matte, metal, polymer }: typeof import('../src/art') = await import(artUrl)
+    const { handGrenadeRig, novaDrone }: typeof import('../src/models') = await import(modelsUrl)
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+
+    const g = await createSandbox()
+    const gAny = g as unknown as {
+      _botPositions: InstanceType<typeof V>[]
+      _botAlives: boolean[]
+      _pendingEnemyReinforcementPrune: boolean
+      pendingCraterBaseId: string | null
+      destruction: {
+        records: { floorY: number; cx: number; cz: number; groundRadius: number }[]
+        heRubbleGroup: import('three').Group
+        applyCarve: (
+          c: InstanceType<typeof V>,
+          r: number,
+          mode: 'he' | 'nova',
+          opts?: { heavyRubble?: boolean; mega?: boolean },
+        ) => { groundCratered: boolean; floorY: number; groundRadius: number; wallsBreached: number; collapsed: unknown[] }
+        resolveTerrainFloorY: (x: number, z: number, refY: number) => number
+        isPointCarved: (x: number, y: number, z: number, pad?: number) => boolean
+        clearZoneCarvings: (center: InstanceType<typeof V>, radius: number, includeFloors: boolean) => void
+        sampleGroundSurface: (x: number, z: number) => { y: number; inCrater: boolean }
+      }
+      destructibles: {
+        barriers: { barrierId: number; baseWorldX: number; baseWorldZ: number; vaporized?: boolean; stage: number; collider: { isEnabled(): boolean } }[]
+        glassPanes: { frameDestroyed?: boolean; paneGroup: { visible: boolean } }[]
+        fixtures: { broken: boolean; intactMesh: { visible: boolean }; brokenMesh: { visible: boolean }; collider: { isEnabled(): boolean } }[]
+        hasActiveSeeThroughGlass: () => boolean
+        syncAfterStructuralBlast: (
+          center: InstanceType<typeof V>,
+          radius: number,
+          mode: 'he' | 'nova',
+          hasSolid: (x: number, y: number, z: number, pad?: number, incVis?: boolean) => boolean,
+          sampleGround: (x: number, z: number) => { y: number; inCrater: boolean },
+        ) => { collapsedGlassFrames: unknown[] }
+      }
+      triggerNovaVaporization: (
+        center: InstanceType<typeof V>,
+        radius: number,
+        opts: { fromPlayer: boolean; fromAirstrike: boolean; mega: boolean; craterBase: boolean },
+      ) => void
+      freezeBotSolid: (
+        b: (typeof g.bots)[number],
+        zone: 'torso',
+        pt: InstanceType<typeof V>,
+        dir: InstanceType<typeof V>,
+      ) => void
+      handleSubsystemHit: (res: {
+        id: string
+        baseId?: string
+        kind: 'aa_radar' | 'comms' | 'power' | 'core'
+        label: string
+        hp: number
+        maxHp: number
+        prevState: 'intact'
+        state: 'destroyed'
+        justDamaged: boolean
+        justDestroyed: boolean
+        worldCenter: InstanceType<typeof V>
+      }) => void
+      executeBaseCratering: (style: 'jdam' | 'nova') => void
+      buildMissionBotViews: (useCachedPos?: boolean) => unknown[]
+    }
+
+    // ------------------------------------------------------------------
+    // H1: Re-entrant spawnTerritoryBaseReserves() never splices this.bots mid-loop
+    // ------------------------------------------------------------------
+    g.setMode('frontier')
+    g.reset()
+    g.settings.god = true
+    g.settings.hostile = true
+    g.settings.enemyReinforcements = 'missions'
+
+    // Mark bot 0 as a dead cleared enemy reinforcement so old splice would shift index 1->0 and skip bot 2
+    const b0 = g.bots[0]
+    b0.team = 'enemy'
+    b0.isReinforcement = true
+    b0.anatomy.alive = false
+    b0.corpseCleared = true
+    b0.body.setEnabled(false)
+    b0.collider.setEnabled(false)
+
+    // Place two alive Outpost defenders inside the same Nova blast sphere; outpost reserves not yet activated
+    const outpostBase = g.territory.getBase('outpost')!
+    const outpostEnemies = g.bots.filter(
+      (b) => b.team === 'enemy' && b.anatomy.alive && b.ai.baseId === 'outpost',
+    )
+    const victimA = outpostEnemies[0]
+    const victimB = outpostEnemies[1]
+    const blastCenter = new V(outpostBase.spec.center.x, 1.2, outpostBase.spec.center.z)
+    victimA.body.setTranslation(new V(blastCenter.x - 1.0, 1.0, blastCenter.z), true)
+    victimB.body.setTranslation(new V(blastCenter.x + 1.0, 1.0, blastCenter.z), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    const preLen = g.bots.length
+    gAny.triggerNovaVaporization(blastCenter, 5.5, {
+      fromPlayer: true,
+      fromAirstrike: false,
+      mega: false,
+      craterBase: false,
+    })
+    const h1NoMidLoopSplice = g.bots[0] === b0 && g.bots.length > preLen
+    const h1BothVictimsVaporized = !victimA.anatomy.alive && !victimB.anatomy.alive
+    const h1NewReservesSurvived = g.bots.slice(preLen).every((b) => b.anatomy.alive)
+    const h1CachesAligned =
+      gAny._botPositions.length === g.bots.length && gAny._botAlives.length === g.bots.length
+    // Next tick barrier prunes b0 cleanly
+    g.tick()
+    const h1PrunedOnTickBarrier = !g.bots.includes(b0) && gAny._botPositions.length === g.bots.length
+
+    // ------------------------------------------------------------------
+    // H2a: K-50 Cryo-Stasis kill updates TerritoryController.onBotKilled() in Sector 05
+    // H2b: Stale views on Command Core one-shot does NOT prematurely finalize base with live reserves
+    // H2c: Repelling final contested counter-raid after Citadel destruction completes theater
+    // ------------------------------------------------------------------
+    g.reset()
+    g.settings.god = true
+    const depotBase = g.territory.getBase('depot')!
+    const depotDefenders = g.bots.filter(
+      (b) => b.team === 'enemy' && b.anatomy.alive && b.ai.baseId === 'depot',
+    )
+    const cryoVictim = depotDefenders[0]
+    const guardsBeforeCryo = g.territory.guardsEliminated
+    const depotGuardsBefore = depotBase.guardsEliminated
+    cryoVictim.ai.qrfCallTimer = 2.5
+    gAny.freezeBotSolid(cryoVictim, 'torso', new V(0, 1, 0), new V(0, 0, -1))
+    const h2CryoCounted =
+      g.territory.guardsEliminated === guardsBeforeCryo + 1 &&
+      depotBase.guardsEliminated === depotGuardsBefore + 1 &&
+      cryoVictim.ai.qrfCallTimer === 0
+
+    // Eliminate remaining initial defenders of Valkyrie Relay silently WITHOUT activating reserves, then one-shot its Core
+    const valkBase = g.territory.getBase('relay')!
+    for (const b of g.bots) {
+      if (b.team === 'enemy' && b.ai.baseId === 'relay') {
+        b.anatomy.alive = false
+        b.corpseCleared = true
+        b.body.setEnabled(false)
+        b.collider.setEnabled(false)
+      }
+    }
+    const valkCore = g.sector.stronghold!.subsystems.find((s) => s.baseId === 'relay' && s.kind === 'core')!
+    gAny.handleSubsystemHit({
+      id: valkCore.id,
+      baseId: 'relay',
+      kind: 'core',
+      label: valkCore.label,
+      hp: 0,
+      maxHp: valkCore.maxHp,
+      prevState: 'intact',
+      state: 'destroyed',
+      justDamaged: false,
+      justDestroyed: true,
+      worldCenter: valkCore.pos.clone(),
+    })
+    const h2CoreOneShotNotPremature =
+      valkBase.reservesActivated &&
+      valkBase.status === 'core_destroyed' &&
+      g.bots.some((b) => b.team === 'enemy' && b.anatomy.alive && b.ai.baseId === 'relay')
+
+    // Raid-repel completion soft-lock test: capture Outpost, Relay, Depot; trigger raid on Outpost; crater Citadel; repel raid
+    g.reset()
+    g.settings.god = true
+    for (const id of ['outpost', 'relay', 'depot']) {
+      const b = g.territory.getBase(id)!
+      b.status = 'captured'
+      b.ownership = 'friendly'
+      b.captureState = 'captured'
+      b.captureProgress = 1
+      g.sector.setBaseOwnershipAt?.(id, 'friendly')
+    }
+    const raidStarted = g.territory.triggerCounterRaid(g.sector, 'outpost') !== null
+    const opBase = g.territory.getBase('outpost')!
+    opBase.raidGraceTimer = 0
+    g.territory.onBaseCratered('citadel', 'jdam', g.sector)
+    const notCompletedDuringRaid = !g.territory.completed && opBase.status === 'contested'
+    // No living raiders & no inbound gunship -> tick repels raid and MUST complete theater!
+    g.tick()
+    const h2RaidRepelCompletesTheater =
+      raidStarted && notCompletedDuringRaid && opBase.status === 'captured' && g.territory.completed
+
+    // ------------------------------------------------------------------
+    // H3: Elevated-plateau crater-in-crater + disabled Nova cutout guard + CPU isPointCarved parity
+    // ------------------------------------------------------------------
+    g.reset()
+    g.settings.god = true
+    const vp = new V(-74, 3.25, -4)
+    const carve1 = gAny.destruction.applyCarve(vp, 4.4, 'he')
+    const bowlAfter1 = gAny.destruction.sampleGroundSurface(vp.x, vp.z)
+    // Second blast lands deep inside crater bowl (y < 3.2 - 0.75)
+    const deepPt = new V(vp.x + 0.4, Math.min(2.1, bowlAfter1.y + 0.1), vp.z)
+    const carve2 = gAny.destruction.applyCarve(deepPt, 4.0, 'he')
+    const buriedZeroRecords = gAny.destruction.records.filter(
+      (r) => r.floorY < 0.15 && Math.hypot(r.cx - vp.x, r.cz - vp.z) < 8,
+    ).length
+    const rubbleFloorY = gAny.destruction.resolveTerrainFloorY(deepPt.x, deepPt.z, deepPt.y)
+    const bowlNotCarved = !gAny.destruction.isPointCarved(vp.x, bowlAfter1.y + 0.02, vp.z, 0.02)
+    const valleyNotCarved = !gAny.destruction.isPointCarved(vp.x, 0.02, vp.z, 0.02)
+    // Crater Valkyrie Relay via Nova (disabling plateau centerFloorCollider) and verify follow-up carve does not punch y=0 floor
+    gAny.pendingCraterBaseId = 'relay'
+    gAny.executeBaseCratering('nova')
+    const postMegaCarve = gAny.destruction.applyCarve(new V(-74, 0.6, -4), 3.6, 'he')
+    const h3ElevatedPlateauHardened =
+      carve1.groundCratered &&
+      Math.abs(carve1.floorY - 3.2) < 0.1 &&
+      carve2.groundCratered &&
+      Math.abs(carve2.floorY - 3.2) < 0.1 &&
+      buriedZeroRecords === 0 &&
+      Math.abs(rubbleFloorY - 3.2) < 0.1 &&
+      bowlNotCarved &&
+      valleyNotCarved &&
+      !postMegaCarve.groundCratered
+
+    // ------------------------------------------------------------------
+    // H4: Uncratered Sector 05 reset hygiene + Citadel fixtures/barriers/phantom glass + JDAM wall rebar
+    // ------------------------------------------------------------------
+    g.reset()
+    g.settings.god = true
+    // Capture & alarm Outpost WITHOUT cratering any base, then reset()
+    g.sector.setBaseOwnershipAt?.('outpost', 'friendly')
+    g.sector.setBaseAlarmAt?.('outpost', true)
+    g.sector.setBaseRaidVisualAt?.('outpost', true)
+    const armoryPos = g.territory.getBase('outpost')!.spec.resupplyPos
+    // Verify solid resupply collider exists when friendly, then vanishes on uncratered reset()
+    g.reset()
+    let armoryColliderStillHit = false
+    const rayHitAfterReset = g.world.castRay(
+      new R.Ray(
+        { x: armoryPos.x, y: armoryPos.y + 0.6, z: armoryPos.z + 2.5 },
+        { x: 0, y: 0, z: -1 },
+      ),
+      3.5,
+      true,
+    )
+    if (rayHitAfterReset && rayHitAfterReset.timeOfImpact < 2.6) armoryColliderStillHit = true
+    const h4ResetClearsUncratered = !armoryColliderStillHit
+
+    // Breach a Citadel wall to spawn wall-mounted rebar, then crater Citadel via JDAM
+    const citCenter = g.territory.getBase('citadel')!.spec.center
+    gAny.destruction.applyCarve(new V(-22, 2.2, -76), 3.0, 'he')
+    gAny.pendingCraterBaseId = 'citadel'
+    gAny.executeBaseCratering('jdam')
+    const h4FixturesCleared = gAny.destructibles.fixtures.every(
+      (f) => f.broken && !f.intactMesh.visible && !f.brokenMesh.visible && !f.collider.isEnabled(),
+    )
+    const h4GlassCleared =
+      !gAny.destructibles.hasActiveSeeThroughGlass() &&
+      gAny.destructibles.glassPanes.every((p) => p.frameDestroyed && !p.paneGroup.visible)
+    // Distant blast at Dustgate Outpost must emit ZERO phantom collapsedGlassFrames over Citadel
+    const distantSync = gAny.destructibles.syncAfterStructuralBlast(
+      new V(0, 1.5, 72),
+      4.0,
+      'he',
+      () => false,
+      (x, z) => gAny.destruction.sampleGroundSurface(x, z),
+    )
+    const h4NoPhantomGlassVfx = distantSync.collapsedGlassFrames.length === 0
+    // Citadel interior barriers (10..13) disabled; outside highway barriers (0,1,8,9) still intact
+    const h4BarriersScoped =
+      gAny.destructibles.barriers
+        .filter((s) => s.barrierId >= 10 && s.barrierId <= 13)
+        .every((s) => s.vaporized && !s.collider.isEnabled()) &&
+      gAny.destructibles.barriers
+        .filter((s) => s.barrierId === 0 || s.barrierId === 8)
+        .every((s) => !s.vaporized && s.collider.isEnabled())
+    // Zero floating wall-anchored rebar remaining inside Citadel's zone after JDAM clearZoneCarvings(..., false)
+    const remainingCitadelWallRebar = gAny.destruction.heRubbleGroup.children.filter((ch) => {
+      if (!ch.userData.onBaseWall && !ch.userData.hasWallAnchors) return false
+      return ch.children.some((piece) => {
+        const anchor = piece.userData.wallAnchor as { x: number; z: number } | undefined
+        if (!anchor) return false
+        return Math.hypot(anchor.x - citCenter.x, anchor.z - citCenter.z) <= 44 + 6
+      })
+    }).length
+    const h4WallRebarCleared = remainingCitadelWallRebar === 0
+
+    // ------------------------------------------------------------------
+    // H5: QRF caller paralysis fix, comms flare cancel & gunship pool hijack protection
+    // ------------------------------------------------------------------
+    g.reset()
+    g.settings.god = true
+    g.settings.hostile = true
+    g.settings.enemyReinforcements = 'missions'
+    const relayCallerIdx = g.bots.findIndex((b) => b.team === 'enemy' && b.anatomy.alive && b.ai.baseId === 'relay')
+    const relayCaller = g.bots[relayCallerIdx]
+    g.territory.qrfCallerBotIdx = relayCallerIdx
+    g.territory.qrfCallerBaseId = 'relay'
+    g.territory.qrfCallRemaining = 2.8
+    relayCaller.ai.qrfCallTimer = 2.8
+    g.reinforcements.launchQrfFlare(new V(-74, 3.2, -4), g.fx)
+    const reinfAny = g.reinforcements as unknown as {
+      flare: { active: boolean }
+      gunships: { lz: InstanceType<typeof V>; phase: string; troopers: unknown[] }[]
+    }
+    const valkComms = g.sector.stronghold!.subsystems.find(
+      (s) => s.baseId === 'relay' && s.kind === 'comms',
+    )!
+    gAny.handleSubsystemHit({
+      id: valkComms.id,
+      baseId: 'relay',
+      kind: 'comms',
+      label: valkComms.label,
+      hp: 0,
+      maxHp: valkComms.maxHp,
+      prevState: 'intact',
+      state: 'destroyed',
+      justDamaged: false,
+      justDestroyed: true,
+      worldCenter: valkComms.pos.clone(),
+    })
+    const h5CommsCancelledFlare =
+      relayCaller.ai.qrfCallTimer === 0 &&
+      g.territory.qrfCallerBotIdx === -1 &&
+      !reinfAny.flare.active
+
+    // Toggle QRF off mid-call -> caller released, flare cancelled, zero false intercept count
+    const outCallerIdx = g.bots.findIndex((b) => b.team === 'enemy' && b.anatomy.alive && b.ai.baseId === 'outpost')
+    const outCaller = g.bots[outCallerIdx]
+    g.territory.qrfCallerBotIdx = outCallerIdx
+    g.territory.qrfCallerBaseId = 'outpost'
+    g.territory.qrfCallRemaining = 2.5
+    outCaller.ai.qrfCallTimer = 2.5
+    g.reinforcements.launchQrfFlare(new V(0, 0, 72), g.fx)
+    const interceptsBefore = g.territory.qrfIntercepts
+    g.settings.enemyReinforcements = 'off'
+    g.tick()
+    const h5ToggleOffUnstuck =
+      outCaller.ai.qrfCallTimer === 0 &&
+      g.territory.qrfCallerBotIdx === -1 &&
+      !reinfAny.flare.active &&
+      g.territory.qrfIntercepts === interceptsBefore
+
+    // Gunship pool protection: fill both slots, verify 3rd dispatch & counter-raid reject cleanly
+    g.settings.enemyReinforcements = 'missions'
+    const opSt = g.territory.getBase('outpost')!
+    opSt.status = 'captured'
+    opSt.ownership = 'friendly'
+    const ship1Ok = g.callEnemyQrf({ roles: ['rifleman', 'heavy'], baseId: 'depot' })
+    const ship2Ok = g.callEnemyQrf({ roles: ['recon', 'medic'], baseId: 'citadel' })
+    const gunshipsArr = reinfAny.gunships
+    const ship0LzSnap = gunshipsArr[0].lz.clone()
+    const ship0TroopersSnap = gunshipsArr[0].troopers.length
+    const ship3Blocked = !g.callEnemyQrf({ roles: ['rifleman', 'heavy'], baseId: 'citadel' })
+    const raidBlocked = !g.triggerTerritoryCounterRaid('outpost')
+    const h5GunshipProtected =
+      ship1Ok &&
+      ship2Ok &&
+      ship3Blocked &&
+      raidBlocked &&
+      opSt.status === 'captured' &&
+      gunshipsArr[0].lz.distanceTo(ship0LzSnap) < 1e-6 &&
+      gunshipsArr[0].troopers.length === ship0TroopersSnap
+
+    // ------------------------------------------------------------------
+    // H7: Redrock threat-map OOB bounds + Vault permanent extraBlockedFn cliff preservation
+    // ------------------------------------------------------------------
+    g.setMode('stronghold')
+    g.reset()
+    const navAny = g.nav as unknown as {
+      dimX: number
+      dimZ: number
+      cellSize: number
+      minX: number
+      maxX: number
+      exposure: Float32Array
+      blocked: Uint8Array
+      opaqueHeight: Float32Array
+      toCellX: (x: number) => number
+      toCellZ: (z: number) => number
+    }
+    const h7RedrockGridCoversMaxX = navAny.minX + navAny.dimX * navAny.cellSize >= navAny.maxX - 1e-6
+    g.nav.updateThreatMap(62, 1.5, -10, 1, 0)
+    let h7ThreatMapFinite = true
+    for (let i = 0; i < navAny.exposure.length; i++) {
+      if (!Number.isFinite(navAny.exposure[i])) {
+        h7ThreatMapFinite = false
+        break
+      }
+    }
+
+    g.setMode('airstrike')
+    g.reset()
+    const vNav = g.nav as unknown as {
+      dimX: number
+      blocked: Uint8Array
+      toCellX: (x: number) => number
+      toCellZ: (z: number) => number
+    }
+    // Overlook sandstone cliff edge (|x| > 22.5, z >= 31) is permanently blocked by extraBlockedFn
+    const cliffX = 24.0
+    const cliffZ = 36.0
+    const cliffIdx = vNav.toCellZ(cliffZ) * vNav.dimX + vNav.toCellX(cliffX)
+    const cliffBlockedBefore = vNav.blocked[cliffIdx] === 1
+    g.nav.carveBlastOpening(new V(cliffX, 4.2, cliffZ), 5.0)
+    const h7CliffPermanentBlocked = cliffBlockedBefore && vNav.blocked[cliffIdx] === 1
+
+    // ------------------------------------------------------------------
+    // H8: Drone/designator SpriteMaterial isolation + pool geo sharing + audio baselinePrewarmSeeded reset
+    // ------------------------------------------------------------------
+    const fxAny = g.fx as unknown as {
+      novaDronePool: {
+        root: import('three').Group
+        halo: import('three').Sprite
+        noseGlow: import('three').Sprite
+      }[]
+      acquireNovaDrone: (payload: 'nova' | 'he') => {
+        halo: import('three').Sprite
+        noseGlow: import('three').Sprite
+      } | null
+      releaseNovaDrone: (slot: unknown) => void
+    }
+    const d0 = fxAny.novaDronePool[0]
+    const d1 = fxAny.novaDronePool[1]
+    const heavyDrone = novaDrone(true)
+    const handRig = handGrenadeRig()
+    const d0Meshes: import('three').Mesh[] = []
+    const d1Meshes: import('three').Mesh[] = []
+    d0.root.traverse((o) => {
+      if ((o as import('three').Mesh).isMesh) d0Meshes.push(o as import('three').Mesh)
+    })
+    d1.root.traverse((o) => {
+      if ((o as import('three').Mesh).isMesh) d1Meshes.push(o as import('three').Mesh)
+    })
+    const h8SharedGeos =
+      d0Meshes.length > 0 &&
+      d0Meshes.length === d1Meshes.length &&
+      d0Meshes.every((m, idx) => m.geometry === d1Meshes[idx].geometry && m.geometry.userData?.shared === true)
+    const h8DistinctGlowMats =
+      d0.halo.material !== d1.halo.material &&
+      d0.halo.material !== heavyDrone.halo.material &&
+      d0.halo.material !== handRig.novaGlow.material &&
+      d0.noseGlow.material !== d1.noseGlow.material
+    const novaSlot = fxAny.acquireNovaDrone('nova')!
+    const heSlot = fxAny.acquireNovaDrone('he')!
+    const novaHaloHex = (novaSlot.halo.material as import('three').SpriteMaterial).color.getHex()
+    const heHaloHex = (heSlot.halo.material as import('three').SpriteMaterial).color.getHex()
+    const h8NoCrossContamination = novaHaloHex === 0x62f4ff && heHaloHex === 0xff7818
+    fxAny.releaseNovaDrone(novaSlot)
+    fxAny.releaseNovaDrone(heSlot)
+
+    const audioTest = new AudioFX()
+    const audioAny = audioTest as unknown as {
+      baselinePrewarmSeeded: boolean
+      idlePrewarmQueue: (() => void)[]
+      clearPrewarmQueue: () => void
+    }
+    audioAny.baselinePrewarmSeeded = true
+    audioAny.idlePrewarmQueue.push(() => {})
+    audioAny.clearPrewarmQueue()
+    const h8AudioPrewarmReset =
+      !(audioAny.baselinePrewarmSeeded as boolean) && audioAny.idlePrewarmQueue.length === 0
+
+    // ------------------------------------------------------------------
+    // H9: bake() PBR vertex-color draw-call batching + turret sorted LOS raycast pruning
+    // ------------------------------------------------------------------
+    const bakeGrp = group(new Scene())
+    box(bakeGrp, matte(0x887766), 0, 0, 0, 1, 1, 1)
+    box(bakeGrp, matte(0x445566), 2, 0, 0, 1, 1, 1)
+    box(bakeGrp, metal(0xaaaaaa, 0.35), 4, 0, 0, 1, 1, 1)
+    box(bakeGrp, metal(0x333333, 0.35), 6, 0, 0, 1, 1, 1)
+    box(bakeGrp, polymer(0x222222, 0.45), 8, 0, 0, 1, 1, 1)
+    box(bakeGrp, polymer(0x777777, 0.45), 10, 0, 0, 1, 1, 1)
+    box(bakeGrp, lit(0x32b8e8, 0.8), 12, 0, 0, 1, 1, 1)
+    bake(bakeGrp)
+    let batchedCount = 0
+    let vertexColorMeshes = 0
+    bakeGrp.traverse((o: import('three').Object3D) => {
+      const m = o as import('three').Mesh
+      if (m.isMesh) {
+        batchedCount++
+        if ((m.material as import('three').MeshStandardMaterial).vertexColors) vertexColorMeshes++
+      }
+    })
+    // 6 PBR meshes (3 kinds × 2 colors) merge into 3 batched meshes + 1 unbatched emissive mesh = 4 total!
+    const h9BakePbrBatchingActive = batchedCount === 4 && vertexColorMeshes === 3
+
+    // Verify StrongholdSystem turret LOS pruning + exact distance-tie index ordering
+    g.setMode('stronghold')
+    g.reset()
+    const sh = g.sector.stronghold!
+    const t0 = sh.turrets[0]
+    t0.empTimer = 0
+    t0.destroyed = false
+    const tx = t0.pos.x
+    const ty = t0.pos.y + 1.24
+    const tz = t0.pos.z
+    // Candidate 0 is far (30m), Candidate 1 is close (10m), Candidate 2 ties Candidate 1 at exact 10m (must win tie!)
+    const mockCands = [
+      { isPlayer: false, botIndex: 10, team: 'friendly' as const, pos: new V(tx, ty, tz + 30), aimPos: new V(tx, ty, tz + 30) },
+      { isPlayer: false, botIndex: 11, team: 'friendly' as const, pos: new V(tx + 10, ty, tz), aimPos: new V(tx + 10, ty, tz) },
+      { isPlayer: false, botIndex: 12, team: 'friendly' as const, pos: new V(tx - 10, ty, tz), aimPos: new V(tx - 10, ty, tz) },
+    ]
+    let t0LosCalls = 0
+    sh.update(
+      0.016,
+      1.0,
+      true,
+      mockCands,
+      (from) => {
+        if (Math.hypot(from.x - tx, from.z - tz) < 0.1) t0LosCalls++
+        return true
+      },
+      g.fx,
+    )
+    const h9TurretPrunedAndTieExact = t0LosCalls === 1 && t0.targetKey === 'bot:12'
+
+    return {
+      h1NoMidLoopSplice,
+      h1BothVictimsVaporized,
+      h1NewReservesSurvived,
+      h1CachesAligned,
+      h1PrunedOnTickBarrier,
+      h2CryoCounted,
+      h2CoreOneShotNotPremature,
+      h2RaidRepelCompletesTheater,
+      h3ElevatedPlateauHardened,
+      h4ResetClearsUncratered,
+      h4FixturesCleared,
+      h4GlassCleared,
+      h4NoPhantomGlassVfx,
+      h4BarriersScoped,
+      h4WallRebarCleared,
+      h5CommsCancelledFlare,
+      h5ToggleOffUnstuck,
+      h5GunshipProtected,
+      h7RedrockGridCoversMaxX,
+      h7ThreatMapFinite,
+      h7CliffPermanentBlocked,
+      h8SharedGeos,
+      h8DistinctGlowMats,
+      h8NoCrossContamination,
+      h8AudioPrewarmReset,
+      h9BakePbrBatchingActive,
+      h9TurretPrunedAndTieExact,
+    }
+  })
+
+  expect(res).toEqual({
+    h1NoMidLoopSplice: true,
+    h1BothVictimsVaporized: true,
+    h1NewReservesSurvived: true,
+    h1CachesAligned: true,
+    h1PrunedOnTickBarrier: true,
+    h2CryoCounted: true,
+    h2CoreOneShotNotPremature: true,
+    h2RaidRepelCompletesTheater: true,
+    h3ElevatedPlateauHardened: true,
+    h4ResetClearsUncratered: true,
+    h4FixturesCleared: true,
+    h4GlassCleared: true,
+    h4NoPhantomGlassVfx: true,
+    h4BarriersScoped: true,
+    h4WallRebarCleared: true,
+    h5CommsCancelledFlare: true,
+    h5ToggleOffUnstuck: true,
+    h5GunshipProtected: true,
+    h7RedrockGridCoversMaxX: true,
+    h7ThreatMapFinite: true,
+    h7CliffPermanentBlocked: true,
+    h8SharedGeos: true,
+    h8DistinctGlowMats: true,
+    h8NoCrossContamination: true,
+    h8AudioPrewarmReset: true,
+    h9BakePbrBatchingActive: true,
+    h9TurretPrunedAndTieExact: true,
   })
 })

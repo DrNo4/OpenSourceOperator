@@ -1469,19 +1469,45 @@ export function novaBomb() {
   return novaDrone(true).root
 }
 
-/**
- * Fast rocket-propelled Nova Strike Drone (oriented forward along +Z for lookAt flight alignment).
- * Used for both tactical [G] Nova drones (player-launched or orbital) and heavy [6] LD-9 Nova strikes.
- */
-export function novaDrone(heavy = false) {
-  const root = new T.Group()
+type NovaDroneTemplate = {
+  bodyParts: BakedMeshTemplate[]
+  coreBandsGeo: T.BufferGeometry
+  plumeGeo: T.ConeGeometry
+  corePlumeGeo: T.ConeGeometry
+}
+
+const _novaDroneTemplates: { standard: NovaDroneTemplate | null; heavy: NovaDroneTemplate | null } = {
+  standard: null,
+  heavy: null,
+}
+
+let _novaDroneCorePlumeMat: T.MeshBasicMaterial | null = null
+function getNovaDroneCorePlumeMat() {
+  if (!_novaDroneCorePlumeMat) {
+    _novaDroneCorePlumeMat = new T.MeshBasicMaterial({
+      color: new T.Color(0xffffff).multiplyScalar(3.0),
+      transparent: true,
+      opacity: 0.95,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+  }
+  return _novaDroneCorePlumeMat
+}
+
+function getNovaDroneTemplate(heavy: boolean): NovaDroneTemplate {
+  const key = heavy ? 'heavy' : 'standard'
+  const existing = _novaDroneTemplates[key]
+  if (existing) return existing
+
   const s = heavy ? 1.85 : 1.0
   const titanium = metal(0x283440, 0.24, 0.86, 1.4)
   const obsidian = polymer(0x111720, 0.38, 0.32)
   const slate = metal(0x3a4958, 0.32, 0.78, 1.2)
 
   // Main angular stealth fuselage oriented along +Z (nose at +Z, rocket booster at -Z)
-  const body = group(root)
+  const body = new T.Group()
   const hull = cylinder(body, obsidian, 0, 0, 0, 0.085 * s, 0.62 * s, 10)
   hull.rotation.x = Math.PI / 2
   // Streamlined payload nose cone (+Z)
@@ -1521,13 +1547,43 @@ export function novaDrone(heavy = false) {
   // Rear rocket thruster nozzle collar (-Z)
   const nozzle = cylinder(body, slate, 0, 0, -0.35 * s, 0.068 * s, 0.1 * s, 10, 0.054 * s)
   nozzle.rotation.x = Math.PI / 2
-  // Forward Nova containment rings (signature cyan plasma core bands)
-  const coreMat = lit(0x66f4ff, 3.0)
+  const bodyParts = extractBakedTemplate(body)
+
+  // Forward Nova containment rings (shared baked geometry; per-instance mutable coreMat applied per drone)
+  const coreBandGroup = new T.Group()
   for (const rz of [0.16 * s, 0.26 * s]) {
-    const band = cylinder(body, coreMat, 0, 0, rz, 0.091 * s, 0.024 * s, 12)
+    const band = cylinder(coreBandGroup, ice, 0, 0, rz, 0.091 * s, 0.024 * s, 12)
     band.rotation.x = Math.PI / 2
   }
-  bake(body)
+  const coreBandsGeo = extractBakedTemplate(coreBandGroup)[0].geo
+
+  const plumeGeo = markSharedGeo(new T.ConeGeometry(0.078 * s, 0.72 * s, 10))
+  plumeGeo.rotateX(-Math.PI / 2)
+
+  const corePlumeGeo = markSharedGeo(new T.ConeGeometry(0.042 * s, 0.44 * s, 8))
+  corePlumeGeo.rotateX(-Math.PI / 2)
+
+  const tpl: NovaDroneTemplate = { bodyParts, coreBandsGeo, plumeGeo, corePlumeGeo }
+  _novaDroneTemplates[key] = tpl
+  return tpl
+}
+
+/**
+ * Fast rocket-propelled Nova Strike Drone (oriented forward along +Z for lookAt flight alignment).
+ * Used for both tactical [G] Nova drones (player-launched or orbital) and heavy [6] LD-9 Nova strikes.
+ */
+export function novaDrone(heavy = false) {
+  const root = new T.Group()
+  const s = heavy ? 1.85 : 1.0
+  const tpl = getNovaDroneTemplate(heavy)
+
+  // Shared baked stealth fuselage + per-instance mutable forward Nova containment rings
+  const body = group(root)
+  appendBakedTemplate(body, tpl.bodyParts)
+  const coreMat = lit(0x66f4ff, 3.0)
+  const coreBands = new T.Mesh(tpl.coreBandsGeo, coreMat)
+  coreBands.castShadow = coreBands.receiveShadow = false
+  body.add(coreBands)
 
   // Blazing rocket-booster exhaust plume (-Z)
   const plumeMat = new T.MeshBasicMaterial({
@@ -1538,33 +1594,19 @@ export function novaDrone(heavy = false) {
     depthWrite: false,
     toneMapped: false,
   })
-  const plumeGeo = new T.ConeGeometry(0.078 * s, 0.72 * s, 10)
-  plumeGeo.rotateX(-Math.PI / 2)
-  const plume = new T.Mesh(plumeGeo, plumeMat)
+  const plume = new T.Mesh(tpl.plumeGeo, plumeMat)
   plume.position.z = -0.74 * s
   plume.castShadow = plume.receiveShadow = false
   root.add(plume)
 
   // Inner white-hot thrust core cone
-  const corePlumeGeo = new T.ConeGeometry(0.042 * s, 0.44 * s, 8)
-  corePlumeGeo.rotateX(-Math.PI / 2)
-  const corePlume = new T.Mesh(
-    corePlumeGeo,
-    new T.MeshBasicMaterial({
-      color: new T.Color(0xffffff).multiplyScalar(3.0),
-      transparent: true,
-      opacity: 0.95,
-      blending: T.AdditiveBlending,
-      depthWrite: false,
-      toneMapped: false,
-    }),
-  )
+  const corePlume = new T.Mesh(tpl.corePlumeGeo, getNovaDroneCorePlumeMat())
   corePlume.position.z = -0.58 * s
   corePlume.castShadow = corePlume.receiveShadow = false
   plume.add(corePlume)
 
-  const halo = glow(root, 0x62f4ff, 0, 0, -0.38 * s, 1.45 * s)
-  const noseGlow = glow(root, 0xd8ffff, 0, 0, 0.22 * s, 0.55 * s)
+  const halo = glow(root, 0x62f4ff, 0, 0, -0.38 * s, 1.45 * s, true)
+  const noseGlow = glow(root, 0xd8ffff, 0, 0, 0.22 * s, 0.55 * s, true)
   return { root, coreMat, plume, plumeMat, halo, noseGlow }
 }
 
@@ -2452,7 +2494,7 @@ export function handGrenadeRig() {
   box(nova, novaCoreMat, 0, 0.041, -0.005, 0.048, 0.007, 0.065)
   const emitter = cylinder(nova, novaCoreMat, 0, 0.014, -0.124, 0.012, 0.006, 12)
   emitter.rotation.x = Math.PI / 2
-  const novaGlow = glow(nova, 0x62f4ff, 0, 0.014, -0.132, 0.22)
+  const novaGlow = glow(nova, 0x62f4ff, 0, 0.014, -0.132, 0.22, true)
   nova.visible = false
 
   root.visible = false

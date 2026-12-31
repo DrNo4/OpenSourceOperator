@@ -153,6 +153,7 @@ const _slopeQuat = new T.Quaternion()
 const _rotQuat = new T.Quaternion()
 const _surfNorm = new V(0, 1, 0)
 const _up = new V(0, 1, 0)
+const _tmpWorldPos = new V()
 const _tmpFullBox: LocalBox = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 }
 
 function createCarveUniforms(): CarveUniforms {
@@ -1987,6 +1988,11 @@ export class WorldDestructionSystem {
   private _groundCraterVersion = 0
   private epicenterClearPos: Vec | null = null
   private epicenterClearRadius = 0
+  private collapseGrid = new Map<number, number[]>()
+  private collapseBucketPool: number[][] = []
+  private collapseUsedBuckets: number[][] = []
+  private collapseSeenStamp = new Int32Array(0)
+  private collapseStampCounter = 0
 
   get groundCraterVersion(): number {
     return this._groundCraterVersion
@@ -2762,9 +2768,10 @@ export class WorldDestructionSystem {
       }
     }
 
-    // Remove rubble chunks inside the purged zone when vaporized by Nova
+    // Remove rubble chunks inside the purged zone when vaporized by Nova,
+    // or prune wall-mounted rebar belonging to vanished base walls during JDAM collapse
+    const rSq = (radius + 2.0) * (radius + 2.0)
     if (includeFloors) {
-      const rSq = (radius + 2.0) * (radius + 2.0)
       for (let i = this.heRubbleGroup.children.length - 1; i >= 0; i--) {
         const cluster = this.heRubbleGroup.children[i]
         for (let j = cluster.children.length - 1; j >= 0; j--) {
@@ -2777,6 +2784,42 @@ export class WorldDestructionSystem {
           }
         }
         if (cluster.children.length === 0) this.heRubbleGroup.remove(cluster)
+      }
+    } else {
+      for (let i = this.heRubbleGroup.children.length - 1; i >= 0; i--) {
+        const cluster = this.heRubbleGroup.children[i]
+        if (!cluster.userData.onBaseWall && !cluster.userData.hasWallAnchors) continue
+        if (cluster.children.length === 0) {
+          cluster.getWorldPosition(_tmpWorldPos)
+          const dx = _tmpWorldPos.x - center.x
+          const dz = _tmpWorldPos.z - center.z
+          if (dx * dx + dz * dz <= rSq) {
+            this.removeRubbleNode(cluster)
+            dirty = true
+          }
+          continue
+        }
+        for (let j = cluster.children.length - 1; j >= 0; j--) {
+          const piece = cluster.children[j]
+          const anchor = piece.userData.wallAnchor as Vec | undefined
+          let px: number
+          let pz: number
+          if (anchor) {
+            px = anchor.x
+            pz = anchor.z
+          } else {
+            piece.getWorldPosition(_tmpWorldPos)
+            px = _tmpWorldPos.x
+            pz = _tmpWorldPos.z
+          }
+          const dx = px - center.x
+          const dz = pz - center.z
+          if (dx * dx + dz * dz <= rSq) {
+            this.removeRubbleNode(piece)
+            dirty = true
+          }
+        }
+        if (cluster.children.length === 0) this.removeRubbleNode(cluster)
       }
     }
 
@@ -2823,7 +2866,7 @@ export class WorldDestructionSystem {
     this._groundCraterVersion++
   }
 
-  /** Resolve the highest active terrain floor (`isFloor`) top elevation at `(x, z)` at or below `refY + 0.75`. */
+  /** Resolve the highest active terrain floor (`isFloor`) top elevation at `(x, z)` at or below `refY + max(0.75, floorThickness)`. */
   resolveTerrainFloorY(x: number, z: number, refY: number): number {
     let bestY = 0
     for (let i = 0; i < this.boxes.length; i++) {
@@ -2831,7 +2874,8 @@ export class WorldDestructionSystem {
       if (!tb.isFloor || tb.indestructible || tb.collapsed) continue
       if (!tb.carved && tb.collider && !tb.collider.isEnabled()) continue
       const topY = tb.y + tb.h * 0.5
-      if (topY > refY + 0.75 || topY <= bestY) continue
+      const reachBelow = tb.carved ? Math.max(0.75, tb.floorThickness ?? 0) : 0.75
+      if (topY > refY + reachBelow || topY <= bestY) continue
       const dx = x - tb.x
       const dz = z - tb.z
       const lx = dx * tb.cos - dz * tb.sin
@@ -3020,9 +3064,14 @@ export class WorldDestructionSystem {
     if (count === 0) return false
     for (let i = 0; i < count; i++) {
       const rec = this.records[i]
+      if (y < 0.055 && rec.floorY >= 0.15) continue
       const dx = x - rec.center.x
-      const dy = y - rec.center.y
       const dz = z - rec.center.z
+      if (rec.floorY >= 0.15 && rec.groundRadius >= 0.45 && y < rec.floorY - 0.005) {
+        const cLim = rec.groundRadius + 0.15 + Math.max(0, pad)
+        if (dx * dx + dz * dz < cLim * cLim) continue
+      }
+      const dy = y - rec.center.y
       const distSq = dx * dx + dy * dy + dz * dz
       const onFloor =
         (rec.floorY < 0.15 && y < 0.055) || (rec.floorY >= 0.15 && Math.abs(y - rec.floorY) < 0.16)
@@ -3213,18 +3262,101 @@ export class WorldDestructionSystem {
       }
     }
 
-    let head = 0
-    while (head < queue.length) {
-      const curIdx = queue[head++]
-      const cur = nodes[curIdx]
-      for (let j = 0; j < n; j++) {
-        if (visited[j]) continue
-        if (leavesTouch(cur, nodes[j])) {
-          visited[j] = 1
-          queue.push(j)
+    let remainingUnvisited = n - queue.length
+    if (remainingUnvisited === 0) return []
+
+    if (n <= 64) {
+      let head = 0
+      while (head < queue.length && remainingUnvisited > 0) {
+        const curIdx = queue[head++]
+        const cur = nodes[curIdx]
+        for (let j = 0; j < n; j++) {
+          if (visited[j]) continue
+          if (leavesTouch(cur, nodes[j])) {
+            visited[j] = 1
+            queue.push(j)
+            if (--remainingUnvisited === 0) break
+          }
         }
       }
+    } else {
+      const INV_CELL = 0.2 // 5.0m spatial hash cells
+      const PAD = 0.1
+      const grid = this.collapseGrid
+      const pool = this.collapseBucketPool
+      const used = this.collapseUsedBuckets
+
+      for (let i = 0; i < n; i++) {
+        if (visited[i]) continue
+        const nd = nodes[i]
+        const minCx = Math.floor(nd.aMinX * INV_CELL)
+        const maxCx = Math.floor(nd.aMaxX * INV_CELL)
+        const minCz = Math.floor(nd.aMinZ * INV_CELL)
+        const maxCz = Math.floor(nd.aMaxZ * INV_CELL)
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const xBits = (cx + 4096) << 13
+          for (let cz = minCz; cz <= maxCz; cz++) {
+            const key = xBits | ((cz + 4096) & 0x1fff)
+            let bucket = grid.get(key)
+            if (!bucket) {
+              bucket = pool.length > 0 ? pool.pop()! : []
+              grid.set(key, bucket)
+              used.push(bucket)
+            }
+            bucket.push(i)
+          }
+        }
+      }
+
+      if (this.collapseSeenStamp.length < n) {
+        this.collapseSeenStamp = new Int32Array(Math.max(n, 256))
+        this.collapseStampCounter = 0
+      }
+      const seenStamp = this.collapseSeenStamp
+      let stamp = this.collapseStampCounter
+
+      let head = 0
+      while (head < queue.length && remainingUnvisited > 0) {
+        const curIdx = queue[head++]
+        const cur = nodes[curIdx]
+        stamp++
+        if (stamp >= 0x7ffffff0) {
+          seenStamp.fill(0)
+          stamp = 1
+        }
+        const minCx = Math.floor((cur.aMinX - PAD) * INV_CELL)
+        const maxCx = Math.floor((cur.aMaxX + PAD) * INV_CELL)
+        const minCz = Math.floor((cur.aMinZ - PAD) * INV_CELL)
+        const maxCz = Math.floor((cur.aMaxZ + PAD) * INV_CELL)
+        for (let cx = minCx; cx <= maxCx && remainingUnvisited > 0; cx++) {
+          const xBits = (cx + 4096) << 13
+          for (let cz = minCz; cz <= maxCz && remainingUnvisited > 0; cz++) {
+            const bucket = grid.get(xBits | ((cz + 4096) & 0x1fff))
+            if (!bucket) continue
+            for (let bi = 0; bi < bucket.length; bi++) {
+              const j = bucket[bi]
+              if (visited[j] || seenStamp[j] === stamp) continue
+              seenStamp[j] = stamp
+              if (leavesTouch(cur, nodes[j])) {
+                visited[j] = 1
+                queue.push(j)
+                if (--remainingUnvisited === 0) break
+              }
+            }
+          }
+        }
+      }
+      this.collapseStampCounter = stamp
+
+      for (let i = 0; i < used.length; i++) {
+        used[i].length = 0
+        pool.push(used[i])
+      }
+      used.length = 0
+      grid.clear()
     }
+
+    if (remainingUnvisited === 0) return []
 
     const collapsedByBox = new Map<TrackedBox, Set<number>>()
     for (let i = 0; i < n; i++) {
@@ -3333,12 +3465,27 @@ export class WorldDestructionSystem {
     // Resolve target terrain floor (supports both y = 0 valley floor and elevated sandstone plateaus/hills!)
     let targetFloor: TrackedBox | null = null
     let targetFloorY = 0
+    let disabledPlateauTopY = -Infinity
     for (let i = 0; i < this.boxes.length; i++) {
       const tb = this.boxes[i]
-      if (!tb.isFloor || tb.indestructible || tb.collapsed) continue
-      if (!tb.carved && tb.collider && !tb.collider.isEnabled()) continue
+      if (!tb.isFloor || tb.indestructible) continue
       const topY = tb.y + tb.h * 0.5
-      if (topY > center.y + 0.75) continue
+      const isDisabled = tb.collapsed || (!tb.carved && !!tb.collider && !tb.collider.isEnabled())
+      if (isDisabled) {
+        const thick = tb.floorThickness ?? 0
+        if (thick > 0.2 && center.y <= topY + 0.75 && center.y >= topY - thick) {
+          const dx = center.x - tb.x
+          const dz = center.z - tb.z
+          const lx = dx * tb.cos - dz * tb.sin
+          const lz = dx * tb.sin + dz * tb.cos
+          if (Math.abs(lx) <= tb.w * 0.5 && Math.abs(lz) <= tb.d * 0.5) {
+            if (topY > disabledPlateauTopY) disabledPlateauTopY = topY
+          }
+        }
+        continue
+      }
+      const reachBelow = tb.carved ? Math.max(0.75, tb.floorThickness ?? 0) : 0.75
+      if (topY > center.y + reachBelow) continue
       const dx = center.x - tb.x
       const dz = center.z - tb.z
       const lx = dx * tb.cos - dz * tb.sin
@@ -3351,15 +3498,17 @@ export class WorldDestructionSystem {
       }
     }
 
-    const floorY = targetFloor ? targetFloorY : 0
+    const inDisabledPlateauCutout =
+      disabledPlateauTopY > -Infinity && (!targetFloor || targetFloorY < disabledPlateauTopY - 0.15)
+    const floorY = inDisabledPlateauCutout ? disabledPlateauTopY : targetFloor ? targetFloorY : 0
     const dyFloor = Math.max(0, center.y - floorY)
     let groundRad =
-      dyFloor < safeR
+      !inDisabledPlateauCutout && dyFloor < safeR
         ? Math.sqrt(Math.max(0, safeR * safeR - dyFloor * dyFloor)) * (mode === 'nova' ? 1.0 : 0.78)
         : 0
     let maxCraterDepth = 0
 
-    if (targetFloor && (floorY > 0.15 || (targetFloor.cliffRimMargin ?? 0) > 0)) {
+    if (!inDisabledPlateauCutout && targetFloor && (floorY > 0.15 || (targetFloor.cliffRimMargin ?? 0) > 0)) {
       const margin = targetFloor.cliffRimMargin ?? 1.35
       let distToEdge: number
       if (targetFloor.floorBounds) {
@@ -4479,6 +4628,9 @@ export class WorldDestructionSystem {
 
   dispose() {
     this.clearBeforeSectorDispose()
+    this.collapseGrid.clear()
+    this.collapseBucketPool.length = 0
+    this.collapseUsedBuckets.length = 0
     this.worldBindings.length = 0
     this.worldClonedBySrc.clear()
     this.worldFloorClonedBySrc.clear()
