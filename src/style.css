@@ -1478,6 +1478,251 @@ kbd {
   transform-origin: left center;
   will-change: transform;
 }
+#squadOrderSlot {
+  pointer-events: auto;
+  width: 3.6rem;
+  border-color: rgba(76, 244, 255, 0.32);
+  background: rgba(10, 22, 32, 0.72);
+  color: #bceeff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1rem;
+  padding-top: 0.55rem;
+}
+#squadOrderSlot[hidden] {
+  display: none;
+}
+#squadOrderSlot .rKey {
+  position: absolute;
+  top: 0.18rem;
+  left: 0.28rem;
+  font-size: 0.62rem;
+  font-weight: 800;
+  color: #6ceeff;
+}
+#squadOrderSlot b {
+  font:
+    800 0.74rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.06rem;
+}
+#squadOrderSlot strong {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #88b8cc;
+}
+#squadOrderSlot.orderActive {
+  border-color: #4cf4ff;
+  background: rgba(16, 48, 66, 0.85);
+  color: #e8fcff;
+}
+#squadOrderSlot.orderHold {
+  border-color: #ffe066;
+  background: rgba(54, 42, 12, 0.84);
+  color: #fff2b2;
+}
+#squadOrderSlot.orderFollow {
+  border-color: #3cf296;
+  background: rgba(12, 46, 34, 0.84);
+  color: #c8ffe4;
+}
+#subsystemsRow {
+  display: flex;
+  gap: 0.32rem;
+  margin-top: 0.45rem;
+  padding-top: 0.38rem;
+  border-top: 1px solid #ffffff1c;
+}
+#subsystemsRow[hidden] {
+  display: none;
+}
+.subChip {
+  flex: 1;
+  text-align: center;
+  font:
+    800 0.66rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.08rem;
+  padding: 0.24rem 0.2rem;
+  border-radius: 0.18rem;
+  border: 1px solid #ffffff26;
+}
+.subChip.active {
+  background: #4e1912cc;
+  border-color: #ff623899;
+  color: #ffd5c6;
+}
+.subChip.damaged {
+  background: #5c330acc;
+  border-color: #ffae36;
+  color: #ffe6a8;
+  animation: combatPulse 0.85s ease-in-out infinite;
+}
+.subChip.cleared {
+  background: #103229aa;
+  border-color: #3cf29677;
+  color: #7dfbc0;
+  text-decoration: line-through;
+}
+.subChip.core {
+  background: #0e3044cc;
+  border-color: #52e8ffaa;
+  color: #c6f8ff;
+}
+.subChip.friendly {
+  background: #0f4638dd;
+  border-color: #3cf296;
+  color: #9effd2;
+}
+.subChip.lost {
+  background: #6b1111dd;
+  border-color: #ff3c32;
+  color: #ffd4d0;
+  text-decoration: line-through;
+}
+#miniRadarWrap {
+  position: absolute;
+  top: 5.2rem;
+  right: var(--pad);
+  width: 170px;
+  padding: 2px;
+  background: #08121cd9;
+  border: 1px solid #4cf4ff55;
+  border-radius: 0.26rem;
+  box-shadow: 0 8px 24px #00000066;
+  z-index: 5;
+}
+#miniRadarWrap[hidden] {
+  display: none;
+}
+#miniRadarCanvas {
+  display: block;
+  width: 164px;
+  height: 164px;
+  border-radius: 0.18rem;
+}
+.miniRadarFoot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.2rem 0.32rem 0.16rem;
+  font:
+    800 0.64rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.08rem;
+  color: #88d8f0;
+}
+.miniRadarFoot kbd {
+  font-size: 0.58rem;
+  padding: 0.05rem 0.26rem;
+}
+#tacticalMapOverlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(5, 10, 16, 0.52);
+  backdrop-filter: blur(4px);
+  z-index: 16;
+  pointer-events: auto;
+}
+#tacticalMapOverlay[hidden] {
+  display: none;
+}
+.tmapCard {
+  background: rgba(9, 17, 26, 0.94);
+  border: 1px solid rgba(82, 232, 255, 0.45);
+  border-radius: 0.38rem;
+  padding: 0.7rem 0.85rem 0.65rem;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.tmapHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  font:
+    800 0.92rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.12rem;
+  color: #d6f4ff;
+}
+#tmapForces {
+  color: #7ee8ff;
+  font-size: 0.82rem;
+}
+#tmapClose {
+  pointer-events: auto;
+  padding: 0.22rem 0.55rem;
+  border-radius: 0.2rem;
+  border: 1px solid #ffffff30;
+  background: #142230;
+  color: #e6f4ff;
+  font:
+    700 0.74rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.08rem;
+}
+#tacticalMapCanvas {
+  display: block;
+  width: min(520px, 72vh);
+  height: min(520px, 72vh);
+  border-radius: 0.24rem;
+  border: 1px solid rgba(116, 188, 224, 0.25);
+}
+.tmapLegend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  font:
+    700 0.72rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.07rem;
+  color: #a4c2d6;
+}
+.tmapLegend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.tmapLegend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.tmapLegend .lg-player {
+  background: #ffffff;
+}
+.tmapLegend .lg-ally {
+  background: #4cf4ff;
+}
+.tmapLegend .lg-enemy {
+  background: #ff4634;
+}
+.tmapLegend .lg-sub {
+  background: #ffaa32;
+}
+.tmapLegend .lg-core {
+  background: #58ecff;
+  box-shadow: 0 0 6px #58ecff;
+}
+.tmapKeys {
+  margin-left: auto;
+  color: #dceeff;
+}
+.desStatus.jammed {
+  color: #ffbc48;
+  border-color: #ff9a26;
+  background: rgba(96, 46, 8, 0.85);
+  animation: combatPulse 0.65s ease-in-out infinite;
+}
 #help {
   bottom: 11.4rem;
   right: var(--pad);
@@ -1692,7 +1937,7 @@ kbd {
 }
 .levelGrid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 1rem;
 }
 .levelCard {

@@ -26,6 +26,7 @@ import { AI_PROFILES, THREAT_ORDER, THREAT_PROFILES, type AILevel, type ThreatTi
 import { currentEyeDrop } from './locomotion'
 import type { FriendlyResilience, SquadPreset } from './soldier'
 import { isMissionSector, SECTOR_CATALOG, type SectorId } from './sector'
+import { renderTacticalMap } from './tacticalMap'
 import { AIRSTRIKE_COOLDOWN_SEC } from './airstrike'
 import { FRIENDLY_MISSION_COOLDOWN_SEC, FRIENDLY_SANDBOX_DEBOUNCE_SEC } from './reinforcements'
 import {
@@ -177,6 +178,21 @@ export class Hud {
   private vipEvacTimeEl = el('vipEvacTime')
   private objExfilEl = el('objExfil')
   private objAirstrikeHintEl = el('objAirstrikeHint')
+  private subsystemsRowEl = el('subsystemsRow')
+  private subAaEl = el('subAa')
+  private subCommsEl = el('subComms')
+  private subPowerEl = el('subPower')
+  private subCoreEl = el('subCore')
+  private miniRadarWrapEl = el('miniRadarWrap')
+  private miniRadarCanvasEl = el<HTMLCanvasElement>('miniRadarCanvas')
+  private tacticalMapOverlayEl = el('tacticalMapOverlay')
+  private tmapTitleEl = el('tmapTitle')
+  private tmapForcesEl = el('tmapForces')
+  private tmapCloseEl = el<HTMLButtonElement>('tmapClose')
+  private tacticalMapCanvasEl = el<HTMLCanvasElement>('tacticalMapCanvas')
+  private squadOrderSlotEl = el<HTMLButtonElement>('squadOrderSlot')
+  private squadOrderTagEl = el('squadOrderTag')
+  private squadOrderCountEl = el('squadOrderCount')
   private interactPromptEl = el('interactPrompt')
   private interactTextEl = el('interactText')
   private missionDebriefEl = el('missionDebrief')
@@ -268,6 +284,19 @@ export class Hud {
   // Dirty-check caches for per-frame DOM writes
   private lastDebugHudVisible = false
   private lastDebugHudHtml = ''
+  private lastSubsystemsHidden = true
+  private lastSubAaCls = ''
+  private lastSubCommsCls = ''
+  private lastSubPowerCls = ''
+  private lastSubCoreCls = ''
+  private lastMiniRadarHidden = true
+  private lastTmapHidden = true
+  private lastTmapForces = ''
+  private lastSquadOrderHidden = true
+  private lastSquadOrderTag = ''
+  private lastSquadOrderCount = ''
+  private lastSquadOrderCls = ''
+  private mapFrameTick = 0
   private lastBallisticsHidden = true
   private lastHitTarget = ''
   private lastHitDetail = ''
@@ -538,6 +567,14 @@ export class Hud {
     this.reinforceSlotEl.onclick = () => {
       g.callFriendlyReinforcements()
       this.reinforceSlotEl.blur()
+    }
+    this.squadOrderSlotEl.onclick = () => {
+      g.cycleSquadOrder()
+      this.squadOrderSlotEl.blur()
+    }
+    this.tmapCloseEl.onclick = () => {
+      g.toggleTacticalMap(false)
+      this.tmapCloseEl.blur()
     }
     const reinSizeInput = input('reinforcementSize')
     reinSizeInput.oninput = () => {
@@ -1140,6 +1177,7 @@ export class Hud {
     const g = this.g
     const isMission = g.isMissionMode
     const isBlueprint = g.sector.missionKind === 'blueprint'
+    const isStronghold = g.sector.missionKind === 'stronghold'
 
     if (this.lastMode !== g.mode) {
       this.lastMode = g.mode
@@ -1165,6 +1203,12 @@ export class Hud {
       this.interactTextEl.textContent = this.lastInteractText = term.label
     }
 
+    const hideSubsystems = !isStronghold
+    if (hideSubsystems !== this.lastSubsystemsHidden) {
+      this.lastSubsystemsHidden = hideSubsystems
+      this.subsystemsRowEl.hidden = hideSubsystems
+    }
+
     if (!isMission) {
       this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, null)
       this.projectWaypoint(this.wpHvtEl, this.wpHvtDistEl, null)
@@ -1187,23 +1231,31 @@ export class Hud {
     const vipUrgent = m.vipPhase === 'breakout' || m.vipPhase === 'evac_hold'
     const alertText = m.failed
       ? 'FAILED'
-      : baseCratered
-        ? 'CRATERED'
-        : vipUrgent
-          ? 'HVT EVAC'
-          : m.lockdownActive && m.uploadState === 'uploading'
-            ? 'LOCKDOWN'
-            : m.alertLevel === 'alarm'
-              ? 'ALARM'
-              : m.alertLevel === 'suspicious'
-                ? 'SPOTTED'
-                : 'STEALTH'
+      : isStronghold && m.strongholdState === 'captured'
+        ? 'CAPTURED'
+        : baseCratered
+          ? 'CRATERED'
+          : isStronghold && m.coreDestroyed
+            ? 'CORE LOST'
+            : isStronghold && m.captureState === 'capturing'
+              ? 'CAPTURING'
+              : vipUrgent
+                ? 'HVT EVAC'
+                : m.lockdownActive && m.uploadState === 'uploading'
+                  ? 'LOCKDOWN'
+                  : m.alertLevel === 'alarm'
+                    ? 'ALARM'
+                    : m.alertLevel === 'suspicious'
+                      ? 'SPOTTED'
+                      : 'STEALTH'
     const alertCls =
-      m.failed || baseCratered || vipUrgent || m.alertLevel === 'alarm'
-        ? 'alarm'
-        : m.alertLevel === 'suspicious'
-          ? 'suspicious'
-          : 'stealth'
+      isStronghold && m.strongholdState === 'captured'
+        ? 'stealth'
+        : m.failed || baseCratered || (isStronghold && m.coreDestroyed) || vipUrgent || m.alertLevel === 'alarm'
+          ? 'alarm'
+          : m.alertLevel === 'suspicious'
+            ? 'suspicious'
+            : 'stealth'
     if (alertText !== this.lastAlertBadgeText) {
       this.alertBadgeEl.textContent = this.lastAlertBadgeText = alertText
     }
@@ -1211,7 +1263,11 @@ export class Hud {
       this.alertBadgeEl.className = this.lastAlertBadgeClass = alertCls
     }
 
-    const infText = baseCratered ? `${g.sector.title} Leveled by Air Strike` : `Breach ${g.sector.title}`
+    const infText = baseCratered
+      ? `${g.sector.title} Leveled by Air Strike`
+      : isStronghold
+        ? 'Assault & Breach Redrock Stronghold'
+        : `Breach ${g.sector.title}`
     if (infText !== this.lastObjInfiltrateText) {
       this.objInfiltrateTextEl.textContent = this.lastObjInfiltrateText = infText
     }
@@ -1220,30 +1276,47 @@ export class Hud {
       this.objInfiltrateEl.classList.toggle('done', m.infiltrated)
     }
 
-    const uploadDone = m.uploadState === 'complete'
-    const uploadActive =
-      (m.uploadState === 'uploading' || m.uploadState === 'paused') && !m.blueprintDestroyed
-    const uploadCls = uploadDone ? 'done' : m.blueprintDestroyed ? 'danger' : uploadActive ? 'active' : ''
+    const uploadDone = isStronghold ? m.captureState === 'captured' : m.uploadState === 'complete'
+    const uploadActive = isStronghold
+      ? (m.captureState === 'capturing' || m.captureState === 'paused') && !m.coreDestroyed
+      : (m.uploadState === 'uploading' || m.uploadState === 'paused') && !m.blueprintDestroyed
+    const uploadCls = uploadDone
+      ? 'done'
+      : (isStronghold ? m.coreDestroyed : m.blueprintDestroyed)
+        ? 'danger'
+        : uploadActive
+          ? 'active'
+          : ''
     if (uploadCls !== this.lastObjUploadCls) {
       this.objUploadEl.className = this.lastObjUploadCls = uploadCls
     }
-    const uploadLabel = isBlueprint
-      ? m.blueprintDestroyed
-        ? 'Secret Blueprint Destroyed in Blast (No Bonus)'
+    const uploadLabel = isStronghold
+      ? m.coreDestroyed
+        ? 'Command Core Destroyed · Prototype Lost (Consequence)'
         : uploadDone
-          ? 'Secret Blueprint Stolen · +Bonus Secured'
+          ? 'Stronghold Captured · Base Converted to Aegis'
+          : m.captureState === 'paused'
+            ? 'Capture Paused — Return to Command Citadel'
+            : m.captureState === 'capturing'
+              ? `Capturing Command Core (${Math.ceil(m.captureTimeRemaining)}s)`
+              : 'Capture Fragile Command Core Intact (+Base Flip)'
+      : isBlueprint
+        ? m.blueprintDestroyed
+          ? 'Secret Blueprint Destroyed in Blast (No Bonus)'
+          : uploadDone
+            ? 'Secret Blueprint Stolen · +Bonus Secured'
+            : m.uploadState === 'paused'
+              ? 'Download Paused — Return to Vault'
+              : m.uploadState === 'uploading'
+                ? `Downloading Blueprint (${Math.ceil(m.uploadTimeRemaining)}s)`
+                : 'Download Secret Blueprint (+Bonus)'
+        : uploadDone
+          ? 'Mainframe Virus Uploaded · Data Wiped'
           : m.uploadState === 'paused'
-            ? 'Download Paused — Return to Vault'
+            ? 'Upload Paused — Return to Bio-Lab'
             : m.uploadState === 'uploading'
-              ? `Downloading Blueprint (${Math.ceil(m.uploadTimeRemaining)}s)`
-              : 'Download Secret Blueprint (+Bonus)'
-      : uploadDone
-        ? 'Mainframe Virus Uploaded · Data Wiped'
-        : m.uploadState === 'paused'
-          ? 'Upload Paused — Return to Bio-Lab'
-          : m.uploadState === 'uploading'
-            ? `Uploading Virus (${Math.ceil(m.uploadTimeRemaining)}s)`
-            : 'Connect to Mainframe & Upload Virus'
+              ? `Uploading Virus (${Math.ceil(m.uploadTimeRemaining)}s)`
+              : 'Connect to Mainframe & Upload Virus'
     if (uploadLabel !== this.lastObjUploadText) {
       this.objUploadTextEl.textContent = this.lastObjUploadText = uploadLabel
     }
@@ -1253,45 +1326,57 @@ export class Hud {
       this.uploadWrapEl.hidden = hideUploadBar
     }
     if (uploadActive) {
-      const pct = `${Math.round(m.uploadProgress * 100)}%`
+      const prog = isStronghold ? m.captureProgress : m.uploadProgress
+      const pct = `${Math.round(prog * 100)}%`
       if (pct !== this.lastUploadPct) {
         this.lastUploadPct = pct
         this.uploadPctEl.textContent = pct
       }
-      const uploadTr = clampScale(m.uploadProgress)
+      const uploadTr = clampScale(prog)
       if (uploadTr !== this.lastUploadScale) {
         this.lastUploadScale = uploadTr
         this.uploadFillEl.style.transform = uploadTr
       }
     }
 
-    const hvtCls = m.hvtEliminated
-      ? 'done'
-      : m.failed || vipUrgent
-        ? 'danger'
-        : m.vipPhase === 'bunker'
-          ? 'active'
-          : ''
+    const aliveEnemiesNow = g.activeEnemyCount()
+    const hvtCls = isStronghold
+      ? m.completed
+        ? 'done'
+        : m.subsystemsDestroyed.aa && m.subsystemsDestroyed.comms && m.subsystemsDestroyed.power
+          ? 'done'
+          : 'active'
+      : m.hvtEliminated
+        ? 'done'
+        : m.failed || vipUrgent
+          ? 'danger'
+          : m.vipPhase === 'bunker'
+            ? 'active'
+            : ''
     if (hvtCls !== this.lastObjHvtCls) {
       this.objHvtEl.className = this.lastObjHvtCls = hvtCls
     }
-    const hvtLabel = m.hvtEliminated
-      ? m.hvtKilledByAirstrike
-        ? `${hvtTitle} Eliminated (Air Strike)`
-        : `${hvtTitle} Eliminated (${hvtName})`
-      : m.vipPhase === 'escaped'
-        ? `FAILED — ${hvtName} Escaped (${m.vipEvacLabel})`
-        : m.vipPhase === 'evac_hold'
-          ? `HVT Extracting at ${m.vipEvacLabel} (${Math.ceil(m.vipEvacTimeRemaining)}s)`
-          : m.vipPhase === 'breakout'
-            ? `Intercept ${hvtName} — Breaking for ${m.vipEvacLabel}`
-            : m.vipPhase === 'bunker'
-              ? `${hvtName} Bunkered (Command Suite)`
-              : `Eliminate ${hvtTitle} (${hvtName})`
+    const hvtLabel = isStronghold
+      ? m.strongholdState === 'captured'
+        ? `Aegis Base Online · ${g.activeFriendlyCount()} Allies / ${aliveEnemiesNow} Hostiles`
+        : `Hostile Resistance · ${aliveEnemiesNow} Active (Sabotage Subsystems)`
+      : m.hvtEliminated
+        ? m.hvtKilledByAirstrike
+          ? `${hvtTitle} Eliminated (Air Strike)`
+          : `${hvtTitle} Eliminated (${hvtName})`
+        : m.vipPhase === 'escaped'
+          ? `FAILED — ${hvtName} Escaped (${m.vipEvacLabel})`
+          : m.vipPhase === 'evac_hold'
+            ? `HVT Extracting at ${m.vipEvacLabel} (${Math.ceil(m.vipEvacTimeRemaining)}s)`
+            : m.vipPhase === 'breakout'
+              ? `Intercept ${hvtName} — Breaking for ${m.vipEvacLabel}`
+              : m.vipPhase === 'bunker'
+                ? `${hvtName} Bunkered (Command Suite)`
+                : `Eliminate ${hvtTitle} (${hvtName})`
     if (hvtLabel !== this.lastObjHvtText) {
       this.objHvtTextEl.textContent = this.lastObjHvtText = hvtLabel
     }
-    const hideVipEvac = m.vipPhase !== 'evac_hold'
+    const hideVipEvac = isStronghold || m.vipPhase !== 'evac_hold'
     if (hideVipEvac !== this.lastVipEvacHidden) {
       this.lastVipEvacHidden = hideVipEvac
       this.vipEvacWrapEl.hidden = hideVipEvac
@@ -1309,6 +1394,27 @@ export class Hud {
       }
     }
 
+    // Live Stronghold Subsystem Chips (AA / COMMS / POWER / CORE)
+    if (isStronghold && g.sector.stronghold) {
+      const sh = g.sector.stronghold
+      const chipCls = (kind: 'aa_radar' | 'comms' | 'power' | 'core') => {
+        const node = sh.getSubsystem(kind)
+        if (!node) return 'subChip dead'
+        if (node.state === 'captured') return 'subChip friendly'
+        if (node.state === 'destroyed') return kind === 'core' ? 'subChip lost' : 'subChip cleared'
+        if (node.state === 'damaged') return 'subChip damaged'
+        return kind === 'core' ? 'subChip core' : 'subChip active'
+      }
+      const cAa = chipCls('aa_radar')
+      const cCm = chipCls('comms')
+      const cPw = chipCls('power')
+      const cCr = chipCls('core')
+      if (cAa !== this.lastSubAaCls) this.subAaEl.className = this.lastSubAaCls = cAa
+      if (cCm !== this.lastSubCommsCls) this.subCommsEl.className = this.lastSubCommsCls = cCm
+      if (cPw !== this.lastSubPowerCls) this.subPowerEl.className = this.lastSubPowerCls = cPw
+      if (cCr !== this.lastSubCoreCls) this.subCoreEl.className = this.lastSubCoreCls = cCr
+    }
+
     const hideExfil = !m.exfilUnlocked
     if (hideExfil !== this.lastObjExfilHidden) {
       this.lastObjExfilHidden = hideExfil
@@ -1319,27 +1425,44 @@ export class Hud {
       this.objExfilEl.classList.toggle('done', m.completed)
     }
 
-    const hideAirHint = !isBlueprint || baseCratered || m.completed || m.failed
+    const hideAirHint = (!isBlueprint && !isStronghold) || baseCratered || m.completed || m.failed
     if (hideAirHint !== this.lastAirstrikeHintHidden) {
       this.lastAirstrikeHintHidden = hideAirHint
       this.objAirstrikeHintEl.hidden = hideAirHint
     }
+    if (!hideAirHint && isStronghold) {
+      const aaDown = m.subsystemsDestroyed.aa
+      const hintHtml = aaDown
+        ? 'AA CLEARED: <kbd>6</kbd> AIR STRIKE READY · <kbd>TAB</kbd> MAP'
+        : 'AA RADAR JAMMING <kbd>6</kbd> · DESTROY WEST RIDGE AA DISH'
+      if (this.objAirstrikeHintEl.innerHTML !== hintHtml) {
+        this.objAirstrikeHintEl.innerHTML = hintHtml
+      }
+    } else if (!hideAirHint && isBlueprint) {
+      const hintHtml = 'OPT: <kbd>6</kbd> CALL AIR STRIKE TO CRATER BASE'
+      if (this.objAirstrikeHintEl.innerHTML !== hintHtml) {
+        this.objAirstrikeHintEl.innerHTML = hintHtml
+      }
+    }
 
     // 3D Projected Objective Waypoints
-    const mfLabel = isBlueprint ? 'BLUEPRINT VAULT' : 'MAINFRAME'
+    const mfLabel = isStronghold ? 'COMMAND CORE' : isBlueprint ? 'BLUEPRINT VAULT' : 'MAINFRAME'
     if (mfLabel !== this.lastWpMainframeLabel) {
       this.wpMainframeLabelEl.textContent = this.lastWpMainframeLabel = mfLabel
     }
-    const mfTerm = g.sector.terminals.find((t) => t.id === 'mainframe')
-    if (mfTerm && !uploadDone && !m.blueprintDestroyed && !baseCratered && !m.failed) {
-      _mPos.set(mfTerm.pos.x, mfTerm.pos.y + 2.35, mfTerm.pos.z)
+    const mfTerm = g.sector.terminals.find((t) => t.id === (isStronghold ? 'core' : 'mainframe'))
+    const hideCoreWp = isStronghold
+      ? uploadDone || m.coreDestroyed || baseCratered
+      : uploadDone || m.blueprintDestroyed || baseCratered || m.failed
+    if (mfTerm && !hideCoreWp) {
+      _mPos.set(mfTerm.pos.x, mfTerm.pos.y + 2.55, mfTerm.pos.z)
       this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, _mPos)
     } else {
       this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, null)
     }
 
     const hvtBot =
-      !m.hvtEliminated && !m.failed
+      !isStronghold && !m.hvtEliminated && !m.failed
         ? g.bots.find((b) => b.ai.isHvt && b.anatomy.alive && !b.ai.extracted)
         : undefined
     if (hvtBot) {
@@ -1381,22 +1504,34 @@ export class Hud {
       this.missionDebriefEl.hidden = hideDebrief
     }
     if (showDebrief) {
-      const sectorCode = isBlueprint ? 'SECTOR 03' : 'SECTOR 02'
-      const debriefKey = `${g.mode}:${m.failed}:${m.airstrikeUsed}`
+      const sectorCode = isStronghold ? 'SECTOR 04' : isBlueprint ? 'SECTOR 03' : 'SECTOR 02'
+      const debriefKey = `${g.mode}:${m.failed}:${m.airstrikeUsed}:${m.strongholdOutcome}`
       if (debriefKey !== this.lastDebriefKey) {
         this.lastDebriefKey = debriefKey
         this.debriefCardEl.classList.toggle('failed', m.failed)
         this.debriefEyebrowEl.textContent = m.failed
           ? `CONTRACT FAILED // ${sectorCode}`
-          : `CONTRACT COMPLETE // ${sectorCode}`
+          : isStronghold
+            ? `OPERATION COMPLETE // ${sectorCode}`
+            : `CONTRACT COMPLETE // ${sectorCode}`
         this.debriefTitleEl.textContent = m.failed
           ? `${hvtName.toUpperCase()} ESCAPED`
+          : isStronghold
+            ? m.strongholdOutcome === 'captured'
+              ? 'REDROCK STRONGHOLD CAPTURED'
+              : m.strongholdOutcome === 'scorched_earth'
+                ? 'REDROCK ANNIHILATED'
+                : 'STRONGHOLD CLEARED'
+            : isBlueprint
+              ? m.airstrikeUsed
+                ? 'IRONSPIRE CRATERED'
+                : 'IRONSPIRE NEUTRALIZED'
+              : 'BLACKGLASS NEUTRALIZED'
+        this.debriefArchiveLabelEl.textContent = isStronghold
+          ? 'PROTOTYPE CORE'
           : isBlueprint
-            ? m.airstrikeUsed
-              ? 'IRONSPIRE CRATERED'
-              : 'IRONSPIRE NEUTRALIZED'
-            : 'BLACKGLASS NEUTRALIZED'
-        this.debriefArchiveLabelEl.textContent = isBlueprint ? 'BLUEPRINT' : 'BIO ARCHIVE'
+            ? 'BLUEPRINT'
+            : 'BIO ARCHIVE'
       }
       const ratingStr = m.failed ? 'FAILED' : m.rating
       if (ratingStr !== this.lastDebriefRating) {
@@ -1410,25 +1545,33 @@ export class Hud {
       if (killsStr !== this.lastDebriefKills) {
         this.debriefKillsEl.textContent = this.lastDebriefKills = killsStr
       }
-      const archStr = isBlueprint
-        ? m.blueprintStolen
-          ? 'STOLEN (+BONUS)'
-          : m.blueprintDestroyed
-            ? 'DESTROYED (NO BONUS)'
+      const archStr = isStronghold
+        ? m.prototypeSecured
+          ? 'SECURED · AEGIS BASE'
+          : 'DESTROYED (LOST)'
+        : isBlueprint
+          ? m.blueprintStolen
+            ? 'STOLEN (+BONUS)'
+            : m.blueprintDestroyed
+              ? 'DESTROYED (NO BONUS)'
+              : 'INTACT'
+          : uploadDone
+            ? 'WIPED'
             : 'INTACT'
-        : uploadDone
-          ? 'WIPED'
-          : 'INTACT'
       if (archStr !== this.lastDebriefArchive) {
         this.lastDebriefArchive = archStr
         this.debriefArchiveEl.textContent = archStr
-        this.debriefArchiveEl.className = isBlueprint
-          ? m.blueprintStolen
+        this.debriefArchiveEl.className = isStronghold
+          ? m.prototypeSecured
             ? 'ok'
             : 'fail'
-          : uploadDone
-            ? 'ok'
-            : 'fail'
+          : isBlueprint
+            ? m.blueprintStolen
+              ? 'ok'
+              : 'fail'
+            : uploadDone
+              ? 'ok'
+              : 'fail'
       }
     }
   }
@@ -1483,11 +1626,13 @@ export class Hud {
 
     const statusCls = as.active
       ? 'desStatus inbound'
-      : pv.mode === 'danger'
-        ? 'desStatus danger'
-        : pv.mode === 'base'
-          ? 'desStatus base'
-          : 'desStatus'
+      : pv.mode === 'jammed'
+        ? 'desStatus jammed'
+        : pv.mode === 'danger'
+          ? 'desStatus danger'
+          : pv.mode === 'base'
+            ? 'desStatus base'
+            : 'desStatus'
     if (statusCls !== this.lastDesStatusCls) {
       this.desStatusEl.className = this.lastDesStatusCls = statusCls
     }
@@ -1875,7 +2020,14 @@ export class Hud {
     const rf = g.reinforcements
     const activeAllies = g.activeFriendlyCount()
     const podInbound = rf.hasActiveDropPods
-    const maxCd = g.isMissionMode ? FRIENDLY_MISSION_COOLDOWN_SEC : FRIENDLY_SANDBOX_DEBOUNCE_SEC
+    const maxCd =
+      g.mode === 'stronghold'
+        ? g.mission.strongholdState === 'captured'
+          ? 8
+          : 18
+        : g.isMissionMode
+          ? FRIENDLY_MISSION_COOLDOWN_SEC
+          : FRIENDLY_SANDBOX_DEBOUNCE_SEC
     const rTag = g.reinforcePrime
       ? 'AIM LZ'
       : podInbound
@@ -1888,7 +2040,7 @@ export class Hud {
     }
     const rCount = g.isMissionMode
       ? activeAllies > 0
-        ? `${activeAllies}/${g.settings.reinforcementSize}`
+        ? `${activeAllies}/${g.friendlyCap()}`
         : `×${g.settings.reinforcementSize}`
       : activeAllies > 0
         ? `${activeAllies}·∞`
@@ -1917,6 +2069,65 @@ export class Hud {
     if (rBarTr !== this.lastReinforceBarTr) {
       this.lastReinforceBarTr = rBarTr
       this.reinforceBarEl.style.transform = rBarTr
+    }
+
+    // Tactical Friendly Squad Command Slot ([Z] / [C])
+    const showSquadOrder = g.mode === 'stronghold' || activeAllies > 0 || g.squadOrderActive
+    const hideSquadOrder = !showSquadOrder
+    if (hideSquadOrder !== this.lastSquadOrderHidden) {
+      this.lastSquadOrderHidden = hideSquadOrder
+      this.squadOrderSlotEl.hidden = hideSquadOrder
+    }
+    if (showSquadOrder) {
+      const ordTag = g.squadOrderMode.toUpperCase()
+      if (ordTag !== this.lastSquadOrderTag) {
+        this.squadOrderTagEl.textContent = this.lastSquadOrderTag = ordTag
+      }
+      const ordCount = activeAllies > 0 ? `×${activeAllies}` : 'AEGIS'
+      if (ordCount !== this.lastSquadOrderCount) {
+        this.squadOrderCountEl.textContent = this.lastSquadOrderCount = ordCount
+      }
+      const ordCls =
+        g.squadOrderMode === 'assault'
+          ? 'slot orderActive'
+          : g.squadOrderMode === 'hold'
+            ? 'slot orderHold'
+            : g.squadOrderMode === 'follow'
+              ? 'slot orderFollow'
+              : 'slot'
+      if (ordCls !== this.lastSquadOrderCls) {
+        this.squadOrderSlotEl.className = this.lastSquadOrderCls = ordCls
+      }
+    }
+
+    // Compact Open-World Corner Radar (Sector 04) + Full [Tab] Strategic Battle Map Overlay (all sectors)
+    const showMiniRadar = g.mode === 'stronghold' && !g.tacticalMapOpen
+    const hideMiniRadar = !showMiniRadar
+    if (hideMiniRadar !== this.lastMiniRadarHidden) {
+      this.lastMiniRadarHidden = hideMiniRadar
+      this.miniRadarWrapEl.hidden = hideMiniRadar
+    }
+    const hideTmap = !g.tacticalMapOpen
+    if (hideTmap !== this.lastTmapHidden) {
+      this.lastTmapHidden = hideTmap
+      this.tacticalMapOverlayEl.hidden = hideTmap
+      if (!hideTmap) {
+        this.tmapTitleEl.textContent = `TACTICAL MAP // ${g.sector.title.toUpperCase()}`
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true)
+      }
+    }
+    this.mapFrameTick++
+    if (showMiniRadar && this.mapFrameTick % 3 === 0) {
+      renderTacticalMap(this.miniRadarCanvasEl, g, false)
+    }
+    if (!hideTmap) {
+      const fStr = `AEGIS ${activeAllies} · HOSTILE ${g.activeEnemyCount()}`
+      if (fStr !== this.lastTmapForces) {
+        this.tmapForcesEl.textContent = this.lastTmapForces = fStr
+      }
+      if (this.mapFrameTick % 2 === 0) {
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true)
+      }
     }
 
     const showDebug = !!g.settings.debugOverlay
