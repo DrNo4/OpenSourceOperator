@@ -528,3 +528,383 @@ export function createHolographicOpticMaterial(
     toneMapped: false,
   })
 }
+
+const GLSL_HEX_GRID = /* glsl */ `
+// Exact analytical hexagonal tiling: returns vec4(distToEdge, cellCenterX, cellCenterY, hexRadius)
+vec4 osoHexGrid(vec2 p) {
+  const vec2 s = vec2(1.0, 1.7320508);
+  vec4 hC = floor(vec4(p, p - vec2(0.5, 1.0)) / s.xyxy) + 0.5;
+  vec4 h = vec4(p - hC.xy * s, p - (hC.zw + 0.5) * s);
+  vec2 d = dot(h.xy, h.xy) < dot(h.zw, h.zw) ? h.xy : h.zw;
+  vec2 id = dot(h.xy, h.xy) < dot(h.zw, h.zw) ? hC.xy : hC.zw + 0.5;
+  vec2 a = abs(d);
+  float hexD = max(dot(a, s * 0.5), a.x);
+  return vec4(0.5 - hexD, id.x, id.y, hexD);
+}
+`
+
+/**
+ * Molten-amber atmospheric re-entry bow-shock plasma shader for Aegis Mk-IV Orbital Drop Pods.
+ * Smoothly blends incandescent white-gold stagnation heat -> molten amber shock sheath -> ionized cyan wake.
+ */
+export function createDropPodPlasmaMaterial(): T.ShaderMaterial {
+  return new T.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIntensity: { value: 1.0 },
+      uCyanShift: { value: 0.0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vLocalPos;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vLocalPos = position;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewNorm = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform float uCyanShift;
+      varying vec2 vUv;
+      varying vec3 vLocalPos;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+      ${GLSL_HASH_NOISE}
+
+      void main() {
+        // vUv.y = 0 at leading nose stagnation cap, 1 at upper trailing wake edge
+        float y = clamp(vUv.y, 0.0, 1.0);
+        float ndv = abs(dot(normalize(vViewNorm), normalize(vViewDir)));
+        float fresnel = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.55);
+
+        // Rapid upward-streaming supersonic plasma turbulence filaments
+        vec3 flowP = vec3(vLocalPos.x * 3.1, vLocalPos.y * 1.45 - uTime * 11.5, vLocalPos.z * 3.1);
+        float turbA = osoFbm3(flowP);
+        float turbB = osoVNoise3(vec3(vLocalPos.x * 6.8, vLocalPos.y * 3.4 - uTime * 21.0, vLocalPos.z * 6.8));
+        float streaks = smoothstep(0.24, 0.86, turbA * 0.65 + turbB * 0.35);
+
+        // Stagnation hot cap at leading nose tapering cleanly into shredded upper wake
+        float noseCap = 1.0 - smoothstep(0.0, 0.44, y);
+        float wakeFade = 1.0 - smoothstep(0.32, 0.98, y + (0.5 - streaks) * 0.24);
+        float shell = clamp(noseCap * 1.15 + (0.28 + fresnel * 0.92) * (0.45 + 0.75 * streaks) * wakeFade, 0.0, 1.5);
+
+        // Molten white-gold nose -> fiery orange-amber shock -> ionized electric-cyan upper slipstream!
+        vec3 whiteHot = vec3(1.0, 0.96, 0.84);
+        vec3 moltenAmber = vec3(1.0, 0.42, 0.09);
+        vec3 ionizedCyan = vec3(0.24, 0.92, 1.0);
+
+        float amberMix = smoothstep(0.06, 0.42, y - streaks * 0.12);
+        float cyanMix = clamp(smoothstep(0.58, 0.96, y) * 0.78 + uCyanShift * 0.65, 0.0, 1.0);
+        vec3 col = mix(whiteHot, moltenAmber, amberMix);
+        col = mix(col, ionizedCyan, cyanMix);
+        // Subtle incandescent flicker
+        float flicker = 0.9 + 0.14 * sin(uTime * 52.0 + vLocalPos.y * 8.0);
+        vec3 hdrCol = col * (2.6 + noseCap * 1.5 + fresnel * 1.1) * uIntensity * flicker;
+        float alpha = clamp(shell * uIntensity * (1.0 - smoothstep(0.84, 1.0, y)), 0.0, 0.95);
+        if (alpha <= 0.005) discard;
+        gl_FragColor = vec4(hdrCol, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    forceSinglePass: true,
+    blending: T.AdditiveBlending,
+    toneMapped: false,
+  })
+}
+
+/**
+ * Supersonic electric-cyan Mach-diamond plasma thruster plume shader (used for both retro-braking & orbital boost-back).
+ */
+export function createDropPodThrusterMaterial(): T.ShaderMaterial {
+  return new T.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uThrottle: { value: 1.0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewNorm = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uThrottle;
+      varying vec2 vUv;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+
+      void main() {
+        // Tapered LatheGeometry UV: vUv.y = 1.0 at nozzle throat, 0.0 at sharp exhaust tip
+        float d = clamp(1.0 - vUv.y, 0.0, 1.0);
+        float ndv = abs(dot(normalize(vViewNorm), normalize(vViewDir)));
+        float coreMask = pow(clamp(ndv, 0.0, 1.0), 1.55);
+
+        // Crisp supersonic Mach shock diamonds racing down the center axis
+        float diamondWave = 0.5 + 0.5 * cos(d * 28.0 - uTime * 56.0);
+        float diamonds = pow(diamondWave, 5.2) * (1.0 - d * 0.72) * coreMask;
+
+        // Hot throat collar + soft axial fade
+        float throat = exp(-d * 7.5);
+        float lenFade = pow(max(0.0, 1.0 - d), 1.55);
+        float flutter = 0.9 + 0.12 * sin(uTime * 74.0 + d * 19.0);
+
+        vec3 throatWhite = vec3(0.95, 0.99, 1.0);
+        vec3 plasmaCyan = vec3(0.14, 0.86, 1.0);
+        vec3 outerBlue = vec3(0.08, 0.36, 0.95);
+
+        vec3 col = mix(outerBlue, plasmaCyan, clamp(coreMask * 1.2 + lenFade * 0.25, 0.0, 1.0));
+        col = mix(col, throatWhite, clamp(throat * 0.75 + diamonds * 0.95, 0.0, 1.0));
+
+        float energy = (lenFade * (0.28 + 0.62 * coreMask) + diamonds * 1.35 + throat * 0.75) * uThrottle * flutter;
+        float alpha = clamp(energy * 0.88, 0.0, 0.96);
+        if (alpha <= 0.005) discard;
+        gl_FragColor = vec4(col * (1.55 + diamonds * 2.25 + throat * 1.25) * uThrottle, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    forceSinglePass: true,
+    blending: T.AdditiveBlending,
+    toneMapped: false,
+  })
+}
+
+/**
+ * Aegis Hard-Light Tactical Ballistic Shield shader:
+ * Crisp analytical hexagonal lattice, Fresnel edge brilliance, sweeping deployment laser line,
+ * and localized white-cyan ripple shockwave on ballistic impact!
+ */
+export function createHardLightShieldMaterial(): T.ShaderMaterial {
+  return new T.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uDeploy: { value: 0.0 },
+      uOpacity: { value: 1.0 },
+      uImpactFlash: { value: 0.0 },
+      uImpactUv: { value: new T.Vector2(0.5, 0.5) },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewNorm = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uDeploy;
+      uniform float uOpacity;
+      uniform float uImpactFlash;
+      uniform vec2 uImpactUv;
+      varying vec2 vUv;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+      ${GLSL_HEX_GRID}
+
+      void main() {
+        if (uDeploy <= 0.005 || uOpacity <= 0.005) discard;
+        if (vUv.y > uDeploy + 0.025) discard;
+
+        float ndv = abs(dot(normalize(vViewNorm), normalize(vViewDir)));
+        float fresnel = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.8);
+
+        // Analytical hex energy lattice
+        vec2 hexUv = vec2(vUv.x * 11.5, vUv.y * 5.8);
+        vec4 hx = osoHexGrid(hexUv);
+        float hexEdge = 1.0 - smoothstep(0.022, 0.068, hx.x);
+        float cellPhase = fract(sin(dot(hx.yz, vec2(127.1, 311.7))) * 43758.5453);
+        float cellShimmer = 0.72 + 0.28 * sin(uTime * 3.8 + cellPhase * 6.2831);
+
+        // Subtle corporate telemetry scanline sweeping vertically
+        float scan = exp(-abs(fract(vUv.y - uTime * 0.48) - 0.5) * 28.0) * 0.45;
+
+        // Crisp emitter base bar, armored top hard-light crest & side pylon rails
+        float botRail = 1.0 - smoothstep(0.0, 0.085, vUv.y);
+        float topRail = smoothstep(0.90, 0.99, vUv.y) * smoothstep(0.88, 1.0, uDeploy);
+        float sideRails = (1.0 - smoothstep(0.0, 0.055, vUv.x)) + smoothstep(0.945, 1.0, vUv.x);
+
+        // Blazing leading projection beam during deployment / collapse sweep
+        float deployBeam = exp(-abs(vUv.y - uDeploy) * 44.0) * (1.0 - smoothstep(0.96, 1.0, uDeploy));
+
+        // Reactive localized concentric ripple ring on ballistic impact!
+        float impDist = length((vUv - uImpactUv) * vec2(1.65, 1.0));
+        float rippleRad = (1.0 - clamp(uImpactFlash, 0.0, 1.0)) * 0.85;
+        float rippleRing = exp(-abs(impDist - rippleRad) * 26.0) * uImpactFlash;
+        float impCore = exp(-impDist * 7.5) * uImpactFlash;
+        float impHex = (rippleRing * 1.4 + impCore * 1.2) * (0.4 + 0.9 * hexEdge);
+
+        vec3 baseCyan = vec3(0.06, 0.72, 0.98);
+        vec3 brightCyan = vec3(0.28, 0.95, 1.0);
+        vec3 hotWhite = vec3(0.95, 1.0, 1.0);
+
+        float fieldFill = (0.12 + 0.22 * fresnel) * cellShimmer;
+        float gridGlow = hexEdge * (0.58 + 0.45 * fresnel + scan) * cellShimmer;
+        float borderGlow = (botRail * 1.15 + topRail * 1.38 + sideRails * 0.92);
+
+        vec3 col = baseCyan * fieldFill + brightCyan * (gridGlow + borderGlow * 0.85 + scan * 0.55);
+        col += hotWhite * (deployBeam * 2.4 + impHex * 2.8 + topRail * 0.42);
+
+        float alpha = clamp(
+          (fieldFill + gridGlow * 0.88 + borderGlow * 0.68 + deployBeam + impHex) * uOpacity,
+          0.0,
+          0.95
+        );
+        gl_FragColor = vec4(col * 1.65, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    forceSinglePass: true,
+    blending: T.AdditiveBlending,
+    toneMapped: false,
+  })
+}
+
+/**
+ * Touchdown Holographic Tactical Sonar Ring shader:
+ * Crisp double-edged cyan radar sweep with degree tick marks and hex wake trailing behind the front.
+ */
+export function createDropPodSonarMaterial(): T.ShaderMaterial {
+  return new T.ShaderMaterial({
+    uniforms: {
+      uProgress: { value: 0.0 },
+      uTime: { value: 0.0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uProgress;
+      uniform float uTime;
+      varying vec2 vUv;
+      ${GLSL_HEX_GRID}
+
+      void main() {
+        vec2 p = vUv * 2.0 - 1.0;
+        float r = length(p);
+        if (r > 1.0 || uProgress <= 0.001 || uProgress >= 0.999) discard;
+
+        float front = clamp(uProgress, 0.02, 0.98);
+        // Sharp primary wavefront + trailing echo ring
+        float primary = exp(-abs(r - front) * 46.0);
+        float echo = exp(-abs(r - max(0.0, front - 0.13)) * 34.0) * 0.45 * step(0.14, front);
+
+        // Corporate degree compass ticks along the sweeping wavefront
+        float ang = atan(p.y, p.x);
+        float ticks = smoothstep(0.72, 0.96, cos(ang * 36.0)) * exp(-abs(r - (front - 0.035)) * 42.0) * 0.72;
+
+        // Subtle holographic hex-grid sweep wake just behind the wavefront
+        float wakeBand = smoothstep(front - 0.24, front - 0.02, r) * (1.0 - smoothstep(front - 0.01, front + 0.015, r));
+        vec4 hx = osoHexGrid(p * 14.0);
+        float hexLine = (1.0 - smoothstep(0.03, 0.085, hx.x)) * wakeBand * 0.48;
+
+        float fade = (1.0 - smoothstep(0.52, 1.0, uProgress)) * smoothstep(0.0, 0.07, uProgress);
+        float intensity = (primary * 1.35 + echo + ticks + hexLine) * fade;
+        if (intensity <= 0.004) discard;
+
+        vec3 col = mix(vec3(0.18, 0.88, 1.0), vec3(0.92, 1.0, 1.0), clamp(primary * 0.85, 0.0, 1.0));
+        gl_FragColor = vec4(col * 2.25 * intensity, clamp(intensity, 0.0, 0.92));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    forceSinglePass: true,
+    blending: T.AdditiveBlending,
+    toneMapped: false,
+  })
+}
+
+export type NaniteDissolveUniforms = {
+  uDissolve: { value: number }
+  uTime: { value: number }
+  uBaseY: { value: number }
+}
+
+/**
+ * Inject Aegis IP-Denial Nanite Reclamation hex-grid dissolve shader into a plinth PBR MeshStandardMaterial.
+ * At uDissolve = 0: renders as normal PBR armor. As uDissolve sweeps 0 -> 1: peels away hex tiles top-down
+ * along a unified world-height white-cyan ionized reclamation scanline!
+ */
+export function applyNaniteDissolveShader(mat: T.MeshStandardMaterial, uniforms: NaniteDissolveUniforms) {
+  mat.customProgramCacheKey = () => 'oso-pod-nanite-dissolve-v1'
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uDissolve = uniforms.uDissolve
+    shader.uniforms.uTime = uniforms.uTime
+    shader.uniforms.uBaseY = uniforms.uBaseY
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vNaniteLocalPos;
+        varying float vNaniteWorldY;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vNaniteLocalPos = transformed;
+        vNaniteWorldY = (modelMatrix * vec4(transformed, 1.0)).y;`,
+      )
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uDissolve;
+        uniform float uTime;
+        uniform float uBaseY;
+        varying vec3 vNaniteLocalPos;
+        varying float vNaniteWorldY;
+        ${GLSL_HEX_GRID}`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        if (uDissolve > 0.001) {
+          float relY = vNaniteWorldY - uBaseY;
+          vec2 hexCoord = vec2(vNaniteLocalPos.x * 6.8 + vNaniteLocalPos.z * 5.2, relY * 9.2);
+          vec4 hx = osoHexGrid(hexCoord);
+          float cellRand = fract(sin(dot(hx.yz, vec2(127.1, 311.7))) * 43758.5453);
+          float hexBorder = 1.0 - smoothstep(0.03, 0.11, hx.x);
+          // Sweep top-down across plinth (relY in -0.04..0.98) with staggered per-hex-tile vaporization
+          float hNorm = clamp((relY + 0.04) / 1.02, 0.0, 1.0);
+          float mask = (1.0 - hNorm) + cellRand * 0.16;
+          float front = uDissolve * 1.24 - 0.04;
+          if (mask < front) discard;
+          float distToFront = mask - front;
+          float band = 1.0 - smoothstep(0.0, 0.16, distToFront);
+          float hotLip = 1.0 - smoothstep(0.0, 0.045, distToFront);
+          vec3 naniteCol = mix(vec3(0.18, 0.92, 1.0), vec3(0.95, 1.0, 1.0), hotLip);
+          totalEmissiveRadiance += naniteCol * (band * (1.35 + hexBorder * 2.5) + hotLip * 3.6);
+        }`,
+      )
+  }
+}

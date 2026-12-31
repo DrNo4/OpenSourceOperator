@@ -22,6 +22,7 @@ import {
 import { MissionController, type MissionBotView } from './mission'
 import { AirstrikeController, type AirstrikeImpactEvent, type AirstrikeOrdnance } from './airstrike'
 import {
+  POD_COVER_ID_BASE,
   QRF_CALL_DURATION_SEC,
   ReinforcementController,
   type PodDeployEvent,
@@ -131,6 +132,7 @@ import {
   resetBotAI,
   type AILevel,
   type BotAI,
+  type CoverObstacle,
   type GuardAlertState,
   type SquadHvtContext,
   type SquadMemberView,
@@ -894,6 +896,7 @@ export class Sandbox {
   private sandboxQrfCallRemaining = 0
   private _friendlySquadViews: SquadMemberView[] = []
   private _friendlySquadViewPool: SquadMemberView[] = []
+  private _mergedCover: CoverObstacle[] = []
   private _botTargetPos = new V()
   private _botTargetVel = new V()
   private _botRallyGoal = new V()
@@ -1868,6 +1871,39 @@ export class Sandbox {
     this.say('ORBITAL DROP CANCELLED', 0.9)
   }
 
+  private resolveDropFaceTarget(center: Vec): Vec {
+    let faceTarget = this.sector.airstrikeZone?.center ?? new V(0, 0, -8)
+    let bestEnemyDist = Infinity
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      if (b.team === 'enemy' && b.anatomy.alive && !b.ai.extracted) {
+        const bp = b.body.translation()
+        const d = Math.hypot(bp.x - center.x, bp.z - center.z)
+        if (d < bestEnemyDist) {
+          bestEnemyDist = d
+          faceTarget = new V(bp.x, bp.y, bp.z)
+        }
+      }
+    }
+    return faceTarget
+  }
+
+  private isDropCoverZoneOccupied(x: number, z: number, radius: number): boolean {
+    const rSq = radius * radius
+    const px = this._tickPlayerPos.x - x
+    const pz = this._tickPlayerPos.z - z
+    if (px * px + pz * pz <= rSq) return true
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      if (b.team !== 'friendly' || !b.anatomy.alive || b.ai.extracted) continue
+      const bp = this._botPositions[i] ?? b.body.translation()
+      const dx = bp.x - x
+      const dz = bp.z - z
+      if (dx * dx + dz * dz <= rSq) return true
+    }
+    return false
+  }
+
   private updateReinforcePrime(dt: number) {
     if (!this.reinforcePrime) return
     this.reinforcePrime.holdTime += dt
@@ -1882,6 +1918,7 @@ export class Sandbox {
       this.sector.navBoundsLimit,
       (x, y, z) => this.hasDropClearSky(x, y, z),
       this.time,
+      this.resolveDropFaceTarget(rawTarget),
     )
     if (!this.keys.has('KeyX')) {
       const dropTarget = this.reinforcements.preview.valid
@@ -1936,19 +1973,8 @@ export class Sandbox {
     }
 
     const rawCenter = targetPoint ?? this.resolveReinforceAimPoint()
-    // Orient pod hatches toward nearest living enemy or compound center
-    let faceTarget = this.sector.airstrikeZone?.center ?? new V(0, 0, -8)
-    let bestEnemyDist = Infinity
-    for (const b of this.bots) {
-      if (b.team === 'enemy' && b.anatomy.alive && !b.ai.extracted) {
-        const bp = b.body.translation()
-        const d = Math.hypot(bp.x - rawCenter.x, bp.z - rawCenter.z)
-        if (d < bestEnemyDist) {
-          bestEnemyDist = d
-          faceTarget = new V(bp.x, bp.y, bp.z)
-        }
-      }
-    }
+    // Orient pod doors & hard-light barricades toward nearest living enemy or compound center
+    const faceTarget = this.resolveDropFaceTarget(rawCenter)
 
     const roles: SoldierRole[] = []
     for (let i = 0; i < dropCount; i++) {
@@ -1956,11 +1982,7 @@ export class Sandbox {
     }
 
     const cooldownOverride =
-      this.mode === 'stronghold'
-        ? this.mission.strongholdState === 'captured'
-          ? 8.0
-          : 18.0
-        : undefined
+      this.mode === 'stronghold' ? (this.mission.strongholdState === 'captured' ? 8.0 : 18.0) : undefined
     const res = this.reinforcements.callFriendlyDrop(
       rawCenter,
       roles,
@@ -6038,6 +6060,31 @@ export class Sandbox {
       // Apply weapon-differentiated structural prop damage (dents, leaks, shatter, cleave, or barrel ignition!)
       if (!opts.skipStructureDamage) {
         this.damageProp(prop, hitPt, localPt, localNorm, dirUnit, weapon, hitDist)
+      }
+      return
+    }
+
+    // Check Aegis Mk-IV Orbital Drop Pod / Hard-Light Tactical Cover Plinth colliders!
+    const podHit = this.reinforcements.registerPodColliderImpact(
+      hitCollider,
+      hitPt,
+      this.fx,
+      opts.playAudio !== false,
+    )
+    if (podHit) {
+      if (podHit === 'capsule') {
+        const capGrazing = resolveGrazingProfile(cosTheta, weapon, 'metal')
+        this.fx.weaponSurfaceImpact(hitPt, normUnit, 'metal', weapon, {
+          power,
+          tangent: opts.tangent ?? grazeTangent,
+          placeDecal: false,
+          playAudio: opts.playAudio,
+          electric: opts.electric || weapon === 'arc',
+          reducedParticles: opts.reducedParticles,
+          grazing: capGrazing,
+          reflectDir,
+          floorY,
+        })
       }
       return
     }
@@ -13510,6 +13557,9 @@ export class Sandbox {
   }
 
   private isCoverIntact(coverId: number): boolean {
+    if (coverId >= POD_COVER_ID_BASE) {
+      return this.reinforcements.isPodCoverIntact(coverId)
+    }
     if (coverId >= 0 && coverId < this.sector.barrierCount) {
       return this.destructibles.barrierCoverIntegrity(coverId) >= 0.5
     }
@@ -16681,7 +16731,10 @@ export class Sandbox {
                     (profile.smart && b.role === 'rifleman' && distance > 12),
                   preferTall: (profile.smart && teamSquad.playerElevated) || b.role === 'director',
                   nav: this.nav,
-                  coverList: this.sector.cover,
+                  coverList:
+                    b.team === 'friendly'
+                      ? this.reinforcements.fillActiveCoverObstacles(this.sector.cover, this._mergedCover)
+                      : this.sector.cover,
                   boundsLimit: this.sector.navBoundsLimit,
                   excludeCoverId: profile.smart ? ai.excludeCoverId : -1,
                   isCoverIntact: profile.smart ? (id) => this.isCoverIntact(id) : undefined,
@@ -17888,6 +17941,7 @@ export class Sandbox {
       onPodImpact: (ev) => this.handlePodImpact(ev),
       onPodDeploy: (ev) => this.handlePodDeploy(ev),
       onQrfDeploy: (ev) => this.handleQrfDeploy(ev),
+      isCoverZoneOccupied: (x, z, r) => this.isDropCoverZoneOccupied(x, z, r),
     })
     this.destruction.update(worldDt)
 

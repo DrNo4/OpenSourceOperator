@@ -2,6 +2,8 @@ import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
 import { V, type Vec } from './art'
 import { glow, orbitalDropPod, qrfGunship } from './models'
+import { createDropPodSonarMaterial } from './shaders'
+import type { CoverObstacle } from './ai'
 import type { Effects } from './effects'
 import type { TacticalNav } from './nav'
 import type { BotSpawnSpec } from './sector'
@@ -11,7 +13,10 @@ export const MAX_POD_POOL = 8
 export const MAX_GUNSHIP_POOL = 2
 export const FRIENDLY_MISSION_COOLDOWN_SEC = 30.0
 export const FRIENDLY_SANDBOX_DEBOUNCE_SEC = 1.5
-export const POD_COVER_HOLD_SEC = 32.0
+export const POD_COVER_HOLD_SEC = 24.0
+export const POD_MIN_COVER_HOLD_SEC = 6.5
+export const POD_VACATE_RECLAIM_SEC = 2.0
+export const POD_COVER_ID_BASE = 10000
 export const QRF_CALL_DURATION_SEC = 3.2
 
 export type FriendlyDropPreview = {
@@ -45,7 +50,8 @@ export type QrfDeployEvent = {
   zone: NonNullable<BotSpawnSpec['zone']>
 }
 
-type PodPhase = 'idle' | 'beacon' | 'reentry' | 'retro' | 'hatch' | 'hold' | 'retract'
+export type PodPhase =
+  'idle' | 'beacon' | 'reentry' | 'retro' | 'hatch' | 'boost_prep' | 'boost_back' | 'plinth_hold' | 'reclaim'
 
 type DropPodSlot = {
   mesh: ReturnType<typeof orbitalDropPod>
@@ -60,14 +66,30 @@ type DropPodSlot = {
   role: SoldierRole
   slotIndex: number
   entrySoundPlayed: boolean
+  boostAudioPlayed: boolean
+  shieldAudioPlayed: boolean
+  reclaimAudioPlayed: boolean
   impacted: boolean
   deployed: boolean
   trailAccum: number
   dustAccum: number
+  cryoVentTimer: number
+  cryoAccum: number
+  naniteAccum: number
+  legDeploy: number
+  suspensionAge: number
+  heatLevel: number
+  pylonDeploy: number
+  shieldDeploy: number
+  shieldImpactFlash: number
+  vacantTimer: number
+  reclaimSpeed: number
+  capsuleOffsetY: number
   collider?: R.Collider
-  shockRing: T.Mesh
-  shockRingMat: T.MeshBasicMaterial
-  shockAge: number
+  coverEntry: CoverObstacle
+  sonarMesh: T.Mesh
+  sonarMat: T.ShaderMaterial
+  sonarAge: number
 }
 
 type GunshipPhase = 'idle' | 'approach' | 'hover' | 'egress'
@@ -119,14 +141,49 @@ const _tmpA = new V()
 const _tmpB = new V()
 const _tmpC = new V()
 const _up = new V(0, 1, 0)
+const _heatColorHot = new T.Color(0xffbd59)
+const _heatColorMid = new T.Color(0xff4a10)
+const _heatColorCool = new T.Color(0x6e1004)
+const _heatColorTmp = new T.Color()
 
 function smoothstep(t: number): number {
   const c = Math.max(0, Math.min(1, t))
   return c * c * (3 - 2 * c)
 }
 
+function setPodLegs(mesh: ReturnType<typeof orbitalDropPod>, deploy: number, compress = 0) {
+  // deploy 0: stowed flush (+0.04 rad), deploy 1: extended down (+0.56 rad), compress splays further (+0.18 rad)
+  const hipAng = 0.04 + deploy * 0.52 + compress * 0.18
+  for (let i = 0; i < mesh.legs.length; i++) {
+    const leg = mesh.legs[i]
+    leg.hipPivot.rotation.z = hipAng
+    leg.footPivot.rotation.z = -hipAng * deploy
+  }
+}
+
+function setPodPylons(mesh: ReturnType<typeof orbitalDropPod>, deploy: number) {
+  const d = Math.max(0, Math.min(1, deploy))
+  const visible = d > 0.01
+  mesh.pylonLeft.visible = visible
+  mesh.pylonRight.visible = visible
+  const sy = 0.12 + d * 0.88
+  const tilt = (1 - d) * 0.24
+  mesh.pylonLeft.scale.set(1, sy, 1)
+  mesh.pylonRight.scale.set(1, sy, 1)
+  mesh.pylonLeft.rotation.z = tilt
+  mesh.pylonRight.rotation.z = -tilt
+}
+
+function setPlinthShadowCasting(plinthGroup: T.Group, cast: boolean) {
+  plinthGroup.traverse((o) => {
+    if (o instanceof T.Mesh && o.material instanceof T.MeshStandardMaterial) {
+      o.castShadow = cast
+    }
+  })
+}
+
 /**
- * Pooled Friendly Orbital Drop Pod + Enemy Armored QRF Gunship Controller.
+ * Pooled Friendly Aegis Mk-IV Two-Stage Orbital Drop Pod + Enemy Armored QRF Gunship Controller.
  * Zero per-frame allocations & strict single-root scene ownership (zero scene.children leaks!).
  */
 export class ReinforcementController {
@@ -143,15 +200,20 @@ export class ReinforcementController {
     podCount: 4,
   }
 
+  private simTime = 0
+
   // Live cyan orbital LZ preview reticle (shown while holding [X])
   private previewGroup = new T.Group()
   private previewRing: T.Mesh
   private previewRingMat: T.MeshBasicMaterial
   private previewInnerRing: T.Mesh
   private previewInnerMat: T.MeshBasicMaterial
+  private previewBracketGroup = new T.Group()
+  private previewBracketMat: T.MeshBasicMaterial
   private previewShaft: T.Mesh
   private previewShaftMat: T.MeshBasicMaterial
-  private previewPips: T.Mesh[] = []
+  private previewScanRings: T.Mesh[] = []
+  private previewPips: T.Group[] = []
   private previewPipMat: T.MeshBasicMaterial
   private previewPodPositions: Vec[] = Array.from({ length: MAX_POD_POOL }, () => new V())
 
@@ -161,12 +223,14 @@ export class ReinforcementController {
   private lzBeaconShaftMat: T.MeshBasicMaterial
   private lzBeaconRing: T.Mesh
   private lzBeaconRingMat: T.MeshBasicMaterial
+  private lzBeaconScanRings: T.Mesh[] = []
   private lzBeaconFlare: T.Sprite
   private lzBeaconTimer = 0
   private lzBeaconSmokeAccum = 0
 
-  // Pooled Orbital Drop Pods (up to 8)
+  // Pooled Aegis Mk-IV Two-Stage Orbital Drop Pods (up to 8)
   private pods: DropPodSlot[] = []
+  private colliderToPod = new Map<number, DropPodSlot>()
 
   // Pooled Armored QRF Gunships (up to 2)
   private gunships: GunshipSlot[] = []
@@ -180,18 +244,18 @@ export class ReinforcementController {
   ) {
     scene.add(this.root)
 
-    // 1. Live Orbital Drop Zone Preview Reticle
+    // 1. Live Holographic Orbital Drop Zone Preview Reticle
     this.previewRingMat = new T.MeshBasicMaterial({
       color: new T.Color(0x4cf4ff).multiplyScalar(2.0),
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.68,
       side: T.DoubleSide,
       forceSinglePass: true,
       blending: T.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
     })
-    this.previewRing = new T.Mesh(new T.RingGeometry(3.45, 3.8, 40), this.previewRingMat)
+    this.previewRing = new T.Mesh(new T.RingGeometry(3.48, 3.82, 48), this.previewRingMat)
     this.previewRing.rotation.x = -Math.PI / 2
     this.previewRing.position.y = 0.08
     this.previewGroup.add(this.previewRing)
@@ -199,17 +263,39 @@ export class ReinforcementController {
     this.previewInnerMat = new T.MeshBasicMaterial({
       color: new T.Color(0x7af8ff).multiplyScalar(2.2),
       transparent: true,
-      opacity: 0.8,
+      opacity: 0.82,
       side: T.DoubleSide,
       forceSinglePass: true,
       blending: T.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
     })
-    this.previewInnerRing = new T.Mesh(new T.RingGeometry(0.95, 1.18, 28), this.previewInnerMat)
+    this.previewInnerRing = new T.Mesh(new T.RingGeometry(0.92, 1.16, 32), this.previewInnerMat)
     this.previewInnerRing.rotation.x = -Math.PI / 2
     this.previewInnerRing.position.y = 0.1
     this.previewGroup.add(this.previewInnerRing)
+
+    // 4 rotating corporate orbital lock brackets around LZ perimeter
+    this.previewBracketMat = new T.MeshBasicMaterial({
+      color: new T.Color(0x96fbff).multiplyScalar(2.3),
+      transparent: true,
+      opacity: 0.85,
+      side: T.DoubleSide,
+      forceSinglePass: true,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    const brkGeo = new T.PlaneGeometry(0.95, 0.16)
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2
+      const arm = new T.Mesh(brkGeo, this.previewBracketMat)
+      arm.rotation.x = -Math.PI / 2
+      arm.rotation.z = -a
+      arm.position.set(Math.cos(a) * 4.25, 0.11, Math.sin(a) * 4.25)
+      this.previewBracketGroup.add(arm)
+    }
+    this.previewGroup.add(this.previewBracketGroup)
 
     this.previewShaftMat = new T.MeshBasicMaterial({
       color: new T.Color(0x4cf4ff).multiplyScalar(1.8),
@@ -225,23 +311,41 @@ export class ReinforcementController {
     this.previewShaft.position.y = 12
     this.previewGroup.add(this.previewShaft)
 
+    // 3 descending telemetry scan-rings sliding down the orbital targeting beam
+    const scanRingGeo = new T.RingGeometry(0.55, 0.78, 24)
+    for (let i = 0; i < 3; i++) {
+      const sr = new T.Mesh(scanRingGeo, this.previewInnerMat)
+      sr.rotation.x = -Math.PI / 2
+      sr.position.y = 2 + i * 6
+      this.previewGroup.add(sr)
+      this.previewScanRings.push(sr)
+    }
+
+    // Per-pod pips with forward facing chevron arrow showing hard-light barricade / deploy orientation!
     this.previewPipMat = new T.MeshBasicMaterial({
       color: new T.Color(0x88fbff).multiplyScalar(2.4),
       transparent: true,
-      opacity: 0.84,
+      opacity: 0.86,
       side: T.DoubleSide,
       forceSinglePass: true,
       blending: T.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
     })
-    const pipGeo = new T.RingGeometry(0.55, 0.74, 18)
+    const pipRingGeo = new T.RingGeometry(0.56, 0.75, 20)
+    const pipArrowGeo = new T.ConeGeometry(0.24, 0.44, 3)
     for (let i = 0; i < MAX_POD_POOL; i++) {
-      const pip = new T.Mesh(pipGeo, this.previewPipMat)
-      pip.rotation.x = -Math.PI / 2
-      pip.visible = false
-      this.root.add(pip)
-      this.previewPips.push(pip)
+      const pipGrp = new T.Group()
+      const ring = new T.Mesh(pipRingGeo, this.previewPipMat)
+      ring.rotation.x = -Math.PI / 2
+      pipGrp.add(ring)
+      const arrow = new T.Mesh(pipArrowGeo, this.previewPipMat)
+      arrow.rotation.x = Math.PI / 2
+      arrow.position.set(0, 0.02, 0.96)
+      pipGrp.add(arrow)
+      pipGrp.visible = false
+      this.root.add(pipGrp)
+      this.previewPips.push(pipGrp)
     }
     this.previewGroup.visible = false
     this.root.add(this.previewGroup)
@@ -275,31 +379,34 @@ export class ReinforcementController {
     this.lzBeaconRing = new T.Mesh(new T.RingGeometry(2.6, 3.1, 36), this.lzBeaconRingMat)
     this.lzBeaconRing.rotation.x = -Math.PI / 2
     this.lzBeaconRing.position.y = 0.08
+    for (let i = 0; i < 2; i++) {
+      const bsr = new T.Mesh(scanRingGeo, this.lzBeaconRingMat)
+      bsr.rotation.x = -Math.PI / 2
+      bsr.scale.setScalar(1.6)
+      this.lzBeaconGroup.add(bsr)
+      this.lzBeaconScanRings.push(bsr)
+    }
     this.lzBeaconFlare = glow(this.lzBeaconGroup, 0x56f4ff, 0, 0.55, 0, 3.6)
     this.lzBeaconGroup.add(this.lzBeaconShaft, this.lzBeaconRing)
     this.lzBeaconGroup.visible = false
     this.root.add(this.lzBeaconGroup)
 
-    // 3. Pre-allocated Orbital Drop Pod Pool
-    const shockGeo = new T.RingGeometry(0.55, 1.0, 28)
+    // 3. Pre-allocated Aegis Mk-IV Two-Stage Orbital Drop Pod Pool
+    const sonarGeo = new T.PlaneGeometry(2, 2)
     for (let i = 0; i < MAX_POD_POOL; i++) {
-      const podMesh = orbitalDropPod()
+      const podMesh = orbitalDropPod(i)
       podMesh.root.visible = false
+      setPodLegs(podMesh, 0)
+      setPodPylons(podMesh, 0)
       this.root.add(podMesh.root)
-      const shockRingMat = new T.MeshBasicMaterial({
-        color: new T.Color(0x88f4ff).multiplyScalar(2.2),
-        transparent: true,
-        opacity: 0,
-        side: T.DoubleSide,
-        forceSinglePass: true,
-        blending: T.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      })
-      const shockRing = new T.Mesh(shockGeo, shockRingMat)
-      shockRing.rotation.x = -Math.PI / 2
-      shockRing.visible = false
-      this.root.add(shockRing)
+
+      const sonarMat = createDropPodSonarMaterial()
+      const sonarMesh = new T.Mesh(sonarGeo, sonarMat)
+      sonarMesh.rotation.x = -Math.PI / 2
+      sonarMesh.castShadow = sonarMesh.receiveShadow = false
+      sonarMesh.visible = false
+      this.root.add(sonarMesh)
+
       this.pods.push({
         mesh: podMesh,
         phase: 'idle',
@@ -313,13 +420,38 @@ export class ReinforcementController {
         role: 'rifleman',
         slotIndex: i,
         entrySoundPlayed: false,
+        boostAudioPlayed: false,
+        shieldAudioPlayed: false,
+        reclaimAudioPlayed: false,
         impacted: false,
         deployed: false,
         trailAccum: 0,
         dustAccum: 0,
-        shockRing,
-        shockRingMat,
-        shockAge: -1,
+        cryoVentTimer: 0,
+        cryoAccum: 0,
+        naniteAccum: 0,
+        legDeploy: 0,
+        suspensionAge: -1,
+        heatLevel: 0,
+        pylonDeploy: 0,
+        shieldDeploy: 0,
+        shieldImpactFlash: 0,
+        vacantTimer: 0,
+        reclaimSpeed: 1,
+        capsuleOffsetY: 0,
+        coverEntry: {
+          id: POD_COVER_ID_BASE + i,
+          x: 0,
+          z: 0,
+          halfW: 0.72,
+          halfD: 0.26,
+          yaw: 0,
+          low: true,
+          y: 0,
+        },
+        sonarMesh,
+        sonarMat,
+        sonarAge: -1,
       })
     }
 
@@ -372,7 +504,9 @@ export class ReinforcementController {
 
   get hasActiveDropPods(): boolean {
     for (const p of this.pods) {
-      if (p.phase !== 'idle' && p.phase !== 'hold' && p.phase !== 'retract') return true
+      if (p.phase === 'beacon' || p.phase === 'reentry' || p.phase === 'retro' || p.phase === 'hatch') {
+        return true
+      }
     }
     return false
   }
@@ -388,6 +522,20 @@ export class ReinforcementController {
     let n = 0
     for (const p of this.pods) if (p.phase !== 'idle') n++
     return n
+  }
+
+  get activeCoverPlinthCount(): number {
+    let n = 0
+    for (const p of this.pods) {
+      if (p.collider && (p.phase === 'plinth_hold' || (p.phase === 'boost_back' && p.shieldDeploy > 0.2))) {
+        n++
+      }
+    }
+    return n
+  }
+
+  getPodPhases(): PodPhase[] {
+    return this.pods.map((p) => p.phase)
   }
 
   get activeGunshipCount(): number {
@@ -409,8 +557,95 @@ export class ReinforcementController {
   getActiveDropPodCoords(): readonly { x: number; z: number; phase: string }[] {
     const out: { x: number; z: number; phase: string }[] = []
     for (const p of this.pods) {
-      if (p.phase !== 'idle' && p.phase !== 'hold' && p.phase !== 'retract') {
+      if (p.phase === 'beacon' || p.phase === 'reentry' || p.phase === 'retro' || p.phase === 'hatch') {
         out.push({ x: p.targetPos.x, z: p.targetPos.z, phase: p.phase })
+      }
+    }
+    return out
+  }
+
+  /**
+   * Look up whether a struck Rapier collider belongs to a landed Aegis drop pod / hard-light cover plinth.
+   * Returns `'shield'` if the hard-light energy barrier is active, `'capsule'` if docked armored hull, or `null`.
+   */
+  lookupPodCollider(collider: R.Collider): 'shield' | 'capsule' | null {
+    const pod = this.colliderToPod.get(collider.handle)
+    if (!pod) return null
+    return pod.shieldDeploy > 0.2 ? 'shield' : 'capsule'
+  }
+
+  /**
+   * Trigger reactive white-cyan hex-shield impact ripple, sparks, pooled light flash & electric ping
+   * when gunfire strikes an active Aegis Hard-Light Cover Plinth!
+   */
+  registerPodColliderImpact(
+    collider: R.Collider,
+    hitPt: Vec,
+    fx: Effects,
+    playAudio = true,
+  ): 'shield' | 'capsule' | null {
+    const pod = this.colliderToPod.get(collider.handle)
+    if (!pod) return null
+
+    if (pod.shieldDeploy > 0.2) {
+      // Transform hit point into plinth local space to center the expanding hex ripple right on impact!
+      const dx = hitPt.x - pod.targetPos.x
+      const dz = hitPt.z - pod.targetPos.z
+      const cos = Math.cos(pod.yaw)
+      const sin = Math.sin(pod.yaw)
+      const lx = dx * cos - dz * sin
+      const ly = hitPt.y - pod.groundY
+      const u = T.MathUtils.clamp(0.5 + lx / 1.36, 0.06, 0.94)
+      const v = T.MathUtils.clamp((ly - 0.22) / 0.84, 0.06, 0.94)
+      pod.shieldImpactFlash = 1.0
+      pod.mesh.shieldMat.uniforms.uImpactUv.value.set(u, v)
+      pod.mesh.shieldMat.uniforms.uImpactFlash.value = 1.0
+      fx.burst(hitPt, 0x72fbff, 12, 6.4)
+      fx.flashLight(hitPt, 0x52f6ff, 3.6, 4.8, 0.07)
+      if (playAudio) fx.audio.dropPodShieldHit(hitPt)
+      return 'shield'
+    }
+
+    fx.burst(hitPt, 0xd8eef8, 7, 5.2)
+    return 'capsule'
+  }
+
+  /**
+   * Check whether a dynamic pod plinth cover ID (>= POD_COVER_ID_BASE) is still intact & providing hard-light cover.
+   */
+  isPodCoverIntact(coverId: number): boolean {
+    const idx = coverId - POD_COVER_ID_BASE
+    if (idx < 0 || idx >= this.pods.length) return false
+    const pod = this.pods[idx]
+    return (
+      !!pod.collider &&
+      (pod.phase === 'plinth_hold' || (pod.phase === 'boost_back' && pod.shieldDeploy > 0.35))
+    )
+  }
+
+  /**
+   * Merge active Aegis Hard-Light Cover Plinths into a caller-owned scratch cover list with ZERO allocations.
+   * Returns `baseCover` directly when no plinth shields are active.
+   */
+  fillActiveCoverObstacles(
+    baseCover: readonly CoverObstacle[],
+    out: CoverObstacle[],
+  ): readonly CoverObstacle[] {
+    let anyActive = false
+    for (let i = 0; i < this.pods.length; i++) {
+      const p = this.pods[i]
+      if (p.collider && (p.phase === 'plinth_hold' || (p.phase === 'boost_back' && p.shieldDeploy > 0.35))) {
+        anyActive = true
+        break
+      }
+    }
+    if (!anyActive) return baseCover
+    out.length = 0
+    for (let i = 0; i < baseCover.length; i++) out.push(baseCover[i])
+    for (let i = 0; i < this.pods.length; i++) {
+      const p = this.pods[i]
+      if (p.collider && (p.phase === 'plinth_hold' || (p.phase === 'boost_back' && p.shieldDeploy > 0.35))) {
+        out.push(p.coverEntry)
       }
     }
     return out
@@ -418,11 +653,41 @@ export class ReinforcementController {
 
   private removePodCollider(pod: DropPodSlot) {
     if (pod.collider) {
+      this.colliderToPod.delete(pod.collider.handle)
       try {
         this.world.removeCollider(pod.collider, true)
       } catch {}
       pod.collider = undefined
     }
+  }
+
+  private resetPodVisuals(pod: DropPodSlot) {
+    pod.mesh.root.visible = false
+    pod.mesh.root.rotation.set(0, pod.yaw, 0)
+    pod.mesh.plinthGroup.visible = true
+    pod.mesh.plinthGroup.position.set(0, 0, 0)
+    setPlinthShadowCasting(pod.mesh.plinthGroup, true)
+    pod.mesh.capsuleGroup.visible = true
+    pod.mesh.capsuleGroup.position.set(0, 0, 0)
+    pod.mesh.capsuleGroup.rotation.set(0, 0, 0)
+    pod.mesh.doorLeftPivot.rotation.y = 0
+    pod.mesh.doorRightPivot.rotation.y = 0
+    pod.mesh.reentryShield.visible = false
+    pod.mesh.retroGroup.visible = false
+    pod.mesh.cabinGlow.visible = false
+    pod.mesh.shieldMesh.visible = false
+    pod.mesh.plinthGlow.visible = false
+    pod.mesh.shieldMat.uniforms.uDeploy.value = 0
+    pod.mesh.shieldMat.uniforms.uOpacity.value = 1
+    pod.mesh.shieldMat.uniforms.uImpactFlash.value = 0
+    pod.mesh.plinthEmitterMat.opacity = 0.95
+    pod.mesh.heatShieldMat.emissiveIntensity = 0
+    pod.mesh.naniteUniforms.uDissolve.value = 0
+    pod.mesh.naniteUniforms.uBaseY.value = pod.groundY
+    setPodLegs(pod.mesh, 0, 0)
+    setPodPylons(pod.mesh, 0)
+    pod.sonarAge = -1
+    pod.sonarMesh.visible = false
   }
 
   clear() {
@@ -437,13 +702,17 @@ export class ReinforcementController {
       this.removePodCollider(pod)
       pod.phase = 'idle'
       pod.age = 0
-      pod.shockAge = -1
-      pod.shockRing.visible = false
-      pod.mesh.root.visible = false
-      pod.mesh.reentryShield.visible = false
-      pod.mesh.retroGroup.visible = false
-      pod.mesh.hatchPivot.rotation.x = 0
+      pod.legDeploy = 0
+      pod.suspensionAge = -1
+      pod.heatLevel = 0
+      pod.pylonDeploy = 0
+      pod.shieldDeploy = 0
+      pod.shieldImpactFlash = 0
+      pod.vacantTimer = 0
+      pod.capsuleOffsetY = 0
+      this.resetPodVisuals(pod)
     }
+    this.colliderToPod.clear()
     for (const g of this.gunships) {
       g.phase = 'idle'
       g.age = 0
@@ -517,7 +786,7 @@ export class ReinforcementController {
     const tryAddSlot = (sx: number, sz: number): boolean => {
       if (!isGoodSpot(sx, sz)) return false
       for (const prev of slots) {
-        if (Math.hypot(prev.x - sx, prev.z - sz) < 1.75) return false
+        if (Math.hypot(prev.x - sx, prev.z - sz) < 1.95) return false
       }
       slots.push(new V(sx, nav.elevationAt(sx, sz), sz))
       return true
@@ -527,13 +796,13 @@ export class ReinforcementController {
       slots.push(center.clone())
     } else {
       const innerCount = Math.min(4, clampedCount)
-      const innerR = innerCount === 2 ? 2.1 : 2.55
+      const innerR = innerCount === 2 ? 2.25 : 2.75
       for (let i = 0; i < innerCount; i++) {
         const a = (i / innerCount) * Math.PI * 2 + Math.PI / 4
         if (!tryAddSlot(centerX + Math.cos(a) * innerR, centerZ + Math.sin(a) * innerR)) {
           // Spiral fallback for tight canyons/courtyards
           let placed = false
-          for (let r = 1.8; r <= 7.5 && !placed; r += 1.3) {
+          for (let r = 1.95; r <= 7.8 && !placed; r += 1.3) {
             for (let k = 0; k < 12; k++) {
               const aa = a + (k / 12) * Math.PI * 2
               if (tryAddSlot(centerX + Math.cos(aa) * r, centerZ + Math.sin(aa) * r)) {
@@ -548,10 +817,10 @@ export class ReinforcementController {
       const outerCount = clampedCount - innerCount
       for (let i = 0; i < outerCount; i++) {
         const a = (i / outerCount) * Math.PI * 2
-        const outerR = 4.35
+        const outerR = 4.6
         if (!tryAddSlot(centerX + Math.cos(a) * outerR, centerZ + Math.sin(a) * outerR)) {
           let placed = false
-          for (let r = 3.0; r <= 9.5 && !placed; r += 1.4) {
+          for (let r = 3.2; r <= 9.8 && !placed; r += 1.4) {
             for (let k = 0; k < 12; k++) {
               const aa = a + (k / 12) * Math.PI * 2
               if (tryAddSlot(centerX + Math.cos(aa) * r, centerZ + Math.sin(aa) * r)) {
@@ -580,6 +849,7 @@ export class ReinforcementController {
     boundsLimit: number,
     hasOpenSky: (x: number, y: number, z: number) => boolean,
     time: number,
+    faceTarget?: Vec,
   ) {
     this.preview.active = active
     this.preview.podCount = Math.max(1, Math.min(MAX_POD_POOL, Math.round(podCount)))
@@ -607,11 +877,26 @@ export class ReinforcementController {
     const hex = layout.snapped ? 0xffb838 : 0x4cf4ff
     this.previewRingMat.color.setHex(hex).multiplyScalar(1.9)
     this.previewInnerMat.color.setHex(hex).multiplyScalar(2.1)
+    this.previewBracketMat.color.setHex(hex).multiplyScalar(2.2)
     this.previewShaftMat.color.setHex(hex).multiplyScalar(1.6)
     this.previewPipMat.color.setHex(hex).multiplyScalar(2.2)
     this.previewRing.rotation.z = time * 0.65
+    this.previewBracketGroup.rotation.y = -time * 0.52
     this.previewInnerRing.scale.setScalar(pulse)
     this.previewShaftMat.opacity = 0.18 + 0.08 * Math.sin(time * 5.2)
+
+    // Animate descending orbital telemetry rings along the targeting shaft
+    for (let i = 0; i < this.previewScanRings.length; i++) {
+      const sr = this.previewScanRings[i]
+      const frac = 1 - ((time * 0.55 + i / this.previewScanRings.length) % 1)
+      sr.position.y = 0.35 + frac * 18.5
+      sr.scale.setScalar(0.55 + (1 - frac) * 0.95)
+    }
+
+    const baseYaw =
+      faceTarget && Math.hypot(faceTarget.x - layout.center.x, faceTarget.z - layout.center.z) > 0.5
+        ? Math.atan2(faceTarget.x - layout.center.x, faceTarget.z - layout.center.z)
+        : Math.atan2(layout.center.x - playerPos.x, layout.center.z - playerPos.z)
 
     for (let i = 0; i < MAX_POD_POOL; i++) {
       const pip = this.previewPips[i]
@@ -619,6 +904,7 @@ export class ReinforcementController {
         const sl = layout.slots[i]
         this.previewPodPositions[i].copy(sl)
         pip.position.set(sl.x, sl.y + 0.09, sl.z)
+        pip.rotation.y = baseYaw + (i % 2 === 0 ? 1 : -1) * 0.2
         pip.scale.setScalar(0.92 + 0.12 * Math.sin(time * 8 + i * 1.1))
         pip.visible = true
       } else {
@@ -628,7 +914,7 @@ export class ReinforcementController {
   }
 
   /**
-   * Launch an Orbital Drop Pod salvo for `roles.length` friendly reinforcements!
+   * Launch an Aegis Mk-IV Two-Stage Orbital Drop Pod salvo for `roles.length` friendly reinforcements!
    */
   callFriendlyDrop(
     centerTarget: Vec,
@@ -646,12 +932,15 @@ export class ReinforcementController {
       return { ok: false, snapped: false, center: centerTarget.clone(), count: 0 }
     }
 
-    // Clear any lingering landed pods from an earlier drop so unlimited drops stay clean & leak-free!
+    // Trigger accelerated IP-denial nanite reclamation on lingering plinths from an earlier drop
+    // (graceful dissolve instead of abrupt pop-out whenever free pool slots exist!)
     for (const pod of this.pods) {
-      if (pod.phase === 'hold' || pod.phase === 'retract') {
+      if (pod.phase === 'plinth_hold') {
+        pod.phase = 'reclaim'
+        pod.age = 0
+        pod.reclaimSpeed = 1.9
         this.removePodCollider(pod)
-        pod.phase = 'idle'
-        pod.mesh.root.visible = false
+        setPlinthShadowCasting(pod.mesh.plinthGroup, false)
       }
     }
 
@@ -672,24 +961,27 @@ export class ReinforcementController {
     const baseYaw = Math.hypot(toFaceX, toFaceZ) > 0.5 ? Math.atan2(toFaceX, toFaceZ) : 0
 
     const deployed = Math.min(roles.length, layout.slots.length, MAX_POD_POOL)
+    const claimedSlots = new Set<DropPodSlot>()
     for (let i = 0; i < deployed; i++) {
-      // Pick first idle pod slot, or recycle oldest non-reentry pod
-      let slot = this.pods.find((p) => p.phase === 'idle')
-      if (!slot) slot = this.pods[i % MAX_POD_POOL]
+      // Prefer idle slots first, then reclaiming/finished plinths, then fallback cleanly
+      let slot = this.pods.find((p) => p.phase === 'idle' && !claimedSlots.has(p))
+      if (!slot) slot = this.pods.find((p) => p.phase === 'reclaim' && !claimedSlots.has(p))
+      if (!slot) slot = this.pods.find((p) => p.phase === 'plinth_hold' && !claimedSlots.has(p))
+      if (!slot) slot = this.pods.find((p) => !claimedSlots.has(p)) ?? this.pods[i % MAX_POD_POOL]
+      claimedSlots.add(slot)
       this.removePodCollider(slot)
 
       const lz = layout.slots[i]
-      // Hatch faces outward toward target/base; verify spawn spot in front of hatch is walkable!
-      const yaw = baseYaw + (i % 2 === 0 ? 1 : -1) * 0.22
-      let spawnX = lz.x + Math.sin(yaw) * 1.18
-      let spawnZ = lz.z + Math.cos(yaw) * 1.18
+      // Doors & hard-light cover orient toward target/enemy; verify exit spot in front of doors is walkable!
+      const yaw = baseYaw + (i % 2 === 0 ? 1 : -1) * 0.2
+      let spawnX = lz.x + Math.sin(yaw) * 1.28
+      let spawnZ = lz.z + Math.cos(yaw) * 1.28
       if (!nav.isWalkable(spawnX, spawnZ)) {
-        // Check 8 angles around pod so friendly never spawns inside a wall!
         let foundExit = false
         for (let k = 0; k < 8; k++) {
           const a = yaw + (k / 8) * Math.PI * 2
-          const tx = lz.x + Math.sin(a) * 1.18
-          const tz = lz.z + Math.cos(a) * 1.18
+          const tx = lz.x + Math.sin(a) * 1.28
+          const tz = lz.z + Math.cos(a) * 1.28
           if (nav.isWalkable(tx, tz)) {
             spawnX = tx
             spawnZ = tz
@@ -704,9 +996,9 @@ export class ReinforcementController {
       }
       const spawnY = nav.elevationAt(spawnX, spawnZ)
 
-      // Steep orbital streak from high altitude (offset 16m back so streaks read dramatically against canyon sky!)
+      // Steep orbital streak from high altitude (offset 17m back so molten-amber trails blaze dramatically across the sky!)
       const entryAngle = baseYaw + Math.PI + (i - (deployed - 1) * 0.5) * 0.14
-      slot.startPos.set(lz.x + Math.sin(entryAngle) * 16, lz.y + 92, lz.z + Math.cos(entryAngle) * 16)
+      slot.startPos.set(lz.x + Math.sin(entryAngle) * 17, lz.y + 94, lz.z + Math.cos(entryAngle) * 17)
       slot.targetPos.set(lz.x, lz.y, lz.z)
       slot.spawnPos.set(spawnX, spawnY, spawnZ)
       slot.groundY = lz.y
@@ -717,18 +1009,33 @@ export class ReinforcementController {
       slot.age = 0
       slot.stagger = 0.14 * i
       slot.entrySoundPlayed = false
+      slot.boostAudioPlayed = false
+      slot.shieldAudioPlayed = false
+      slot.reclaimAudioPlayed = false
       slot.impacted = false
       slot.deployed = false
       slot.trailAccum = 0
       slot.dustAccum = 0
-      slot.shockAge = -1
-      slot.shockRing.visible = false
+      slot.cryoVentTimer = 0
+      slot.cryoAccum = 0
+      slot.naniteAccum = 0
+      slot.legDeploy = 0
+      slot.suspensionAge = -1
+      slot.heatLevel = 0
+      slot.pylonDeploy = 0
+      slot.shieldDeploy = 0
+      slot.shieldImpactFlash = 0
+      slot.vacantTimer = 0
+      slot.reclaimSpeed = 1
+      slot.capsuleOffsetY = 0
+      slot.coverEntry.x = lz.x + Math.sin(yaw) * 0.38
+      slot.coverEntry.z = lz.z + Math.cos(yaw) * 0.38
+      slot.coverEntry.yaw = yaw
+      slot.coverEntry.y = lz.y
+
+      this.resetPodVisuals(slot)
       slot.mesh.root.position.copy(slot.startPos)
       slot.mesh.root.rotation.set(0, yaw, 0)
-      slot.mesh.hatchPivot.rotation.x = 0
-      slot.mesh.reentryShield.visible = false
-      slot.mesh.retroGroup.visible = false
-      slot.mesh.root.visible = false
     }
 
     fx.audio.uiCue('reinforceCall')
@@ -764,7 +1071,6 @@ export class ReinforcementController {
     }
 
     if (hints && hints.length > 0) {
-      // Score hints: prefer uncratered open-sky pads that aren't right on top of the player (8m..44m ideal)
       let best: Vec | null = null
       let bestScore = -Infinity
       for (const h of hints) {
@@ -779,7 +1085,6 @@ export class ReinforcementController {
       if (best) return new V(best.x, nav.elevationAt(best.x, best.z), best.z)
     }
 
-    // Dynamic open-world radial search around fallbackCenter
     for (let r = 4; r <= 28; r += 3.5) {
       for (let k = 0; k < 12; k++) {
         const a = (k / 12) * Math.PI * 2
@@ -818,7 +1123,6 @@ export class ReinforcementController {
     slot.hoverPos.set(lz.x, lz.y + 7.4, lz.z)
     slot.approachStart.set(lz.x + Math.cos(approachAng) * 105, lz.y + 34, lz.z + Math.sin(approachAng) * 105)
     slot.egressEnd.set(lz.x + Math.cos(egressAng) * 118, lz.y + 40, lz.z + Math.sin(egressAng) * 118)
-    // Gunship model nose points along -Z, so atan2(-dx, -dz) aligns nose with velocity vector
     slot.approachYaw = Math.atan2(
       -(slot.hoverPos.x - slot.approachStart.x),
       -(slot.hoverPos.z - slot.approachStart.z),
@@ -864,7 +1168,8 @@ export class ReinforcementController {
   }
 
   /**
-   * Step all active Orbital Drop Pods, QRF Gunships, LZ beacons, and signal flares (scales cleanly in Bullet Time!).
+   * Step all active Orbital Drop Pods, Hard-Light Cover Plinths, Nanite Reclamations, QRF Gunships,
+   * LZ beacons, and signal flares (scales cleanly in Bullet Time!).
    */
   update(
     worldDt: number,
@@ -875,8 +1180,11 @@ export class ReinforcementController {
       onPodImpact: (ev: PodImpactEvent) => void
       onPodDeploy: (ev: PodDeployEvent) => void
       onQrfDeploy: (ev: QrfDeployEvent) => void
+      isCoverZoneOccupied?: (x: number, z: number, radius: number) => boolean
     },
   ) {
+    this.simTime += worldDt
+
     if (this.friendlyCooldown > 0) {
       this.friendlyCooldown = Math.max(0, this.friendlyCooldown - realDt)
     }
@@ -890,6 +1198,12 @@ export class ReinforcementController {
       this.lzBeaconRingMat.opacity = 0.72 * pulse * fade
       this.lzBeaconRing.scale.setScalar(0.95 + 0.1 * Math.sin(this.lzBeaconTimer * 9))
       this.lzBeaconFlare.scale.setScalar(3.2 * pulse * fade)
+      for (let i = 0; i < this.lzBeaconScanRings.length; i++) {
+        const bsr = this.lzBeaconScanRings[i]
+        const frac = 1 - ((this.simTime * 0.9 + i * 0.5) % 1)
+        bsr.position.y = 0.5 + frac * 34
+        bsr.scale.setScalar(1.1 + (1 - frac) * 1.4)
+      }
       this.lzBeaconSmokeAccum += worldDt
       if (this.lzBeaconSmokeAccum >= 0.14 && this.lzBeaconTimer > 0.5) {
         this.lzBeaconSmokeAccum = 0
@@ -910,64 +1224,142 @@ export class ReinforcementController {
       }
     }
 
-    // 2. Update Orbital Drop Pods
+    // 2. Update Aegis Mk-IV Two-Stage Orbital Drop Pods
     for (const pod of this.pods) {
-      // Expanding impact shockwave ring animation
-      if (pod.shockAge >= 0) {
-        pod.shockAge += worldDt
-        const u = pod.shockAge / 0.55
-        if (u >= 1) {
-          pod.shockAge = -1
-          pod.shockRing.visible = false
+      // Touchdown Holographic Tactical Sonar Pulse Sweep (1.05s, radius 13.5m!)
+      if (pod.sonarAge >= 0) {
+        pod.sonarAge += worldDt
+        const su = pod.sonarAge / 1.05
+        if (su >= 1) {
+          pod.sonarAge = -1
+          pod.sonarMesh.visible = false
         } else {
-          pod.shockRing.scale.setScalar(0.8 + u * 5.2)
-          pod.shockRingMat.opacity = (1 - u) * (1 - u) * 0.72
+          pod.sonarMat.uniforms.uProgress.value = su
+          pod.sonarMat.uniforms.uTime.value = this.simTime
         }
       }
 
       if (pod.phase === 'idle') continue
       pod.age += worldDt
 
+      // Shared per-pod live thermal heat-shield cooling, shield shader time/impact decay, & cryo steam vents
+      if (pod.heatLevel > 0) {
+        pod.heatLevel = Math.max(0, pod.heatLevel - worldDt * 0.18)
+        const h = pod.heatLevel
+        if (h > 0.5) {
+          _heatColorTmp.lerpColors(_heatColorMid, _heatColorHot, (h - 0.5) * 2)
+        } else {
+          _heatColorTmp.lerpColors(_heatColorCool, _heatColorMid, h * 2)
+        }
+        pod.mesh.heatShieldMat.emissive.copy(_heatColorTmp)
+        pod.mesh.heatShieldMat.emissiveIntensity = h * h * 4.4
+      }
+      if (pod.shieldImpactFlash > 0) {
+        pod.shieldImpactFlash = Math.max(0, pod.shieldImpactFlash - worldDt * 4.6)
+        pod.mesh.shieldMat.uniforms.uImpactFlash.value = pod.shieldImpactFlash
+      }
+      if (pod.mesh.shieldMesh.visible) {
+        pod.mesh.shieldMat.uniforms.uTime.value = this.simTime
+      }
+      if (pod.suspensionAge >= 0) {
+        pod.suspensionAge += worldDt
+        const su = pod.suspensionAge / 0.3
+        if (su >= 1) {
+          pod.suspensionAge = -1
+          if (pod.phase === 'hatch' || pod.phase === 'boost_prep') {
+            pod.mesh.capsuleGroup.position.y = 0
+            setPodLegs(pod.mesh, 1, 0)
+          }
+        } else if (pod.phase === 'hatch' || pod.phase === 'boost_prep') {
+          // Damped aerospace landing-gear compression & rebound
+          const comp = Math.sin(su * Math.PI) * Math.exp(-su * 1.8)
+          pod.mesh.capsuleGroup.position.y = -comp * 0.09
+          setPodLegs(pod.mesh, 1, comp)
+        }
+      }
+      if (pod.cryoVentTimer > 0 && (pod.phase === 'hatch' || pod.phase === 'boost_prep')) {
+        pod.cryoVentTimer = Math.max(0, pod.cryoVentTimer - worldDt)
+        pod.cryoAccum += worldDt
+        if (pod.cryoAccum >= 0.065) {
+          pod.cryoAccum = 0
+          const cosY = Math.cos(pod.yaw)
+          const sinY = Math.sin(pod.yaw)
+          for (const side of [-1, 1]) {
+            const lx = side * 0.62
+            const lz = -0.22
+            const wx = pod.targetPos.x + lx * cosY + lz * sinY
+            const wz = pod.targetPos.z - lx * sinY + lz * cosY
+            _tmpA.set(wx, pod.groundY + 1.05, wz)
+            const vx = (side * 2.2 * cosY - 0.8 * sinY) * (0.85 + Math.random() * 0.3)
+            const vz = (-side * 2.2 * sinY - 0.8 * cosY) * (0.85 + Math.random() * 0.3)
+            fx.smoke(_tmpA, new V(vx, 0.8 + Math.random() * 0.5, vz), {
+              color: 0xd8f8ff,
+              size: 0.42,
+              grow: 1.55,
+              life: 0.62,
+              opacity: 0.38,
+              drag: 3.1,
+              rise: 0.65,
+            })
+          }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // PHASE 1: BEACON STAGGER
+      // -----------------------------------------------------------------------
       if (pod.phase === 'beacon') {
         if (pod.age >= pod.stagger) {
           pod.phase = 'reentry'
           pod.age = 0
           pod.mesh.root.visible = true
+          pod.mesh.plinthGroup.visible = true
+          pod.mesh.capsuleGroup.visible = true
           pod.mesh.reentryShield.visible = true
           pod.mesh.retroGroup.visible = false
+          setPodLegs(pod.mesh, 0, 0)
+          setPodPylons(pod.mesh, 0)
           if (!pod.entrySoundPlayed) {
             pod.entrySoundPlayed = true
             fx.audio.dropPodEntry(pod.targetPos)
           }
         }
-      } else if (pod.phase === 'reentry') {
-        // Steep blazing atmospheric plunge from 92m -> 15m (1.15s)
-        const dur = 1.15
+      }
+      // -----------------------------------------------------------------------
+      // PHASE 2: MOLTEN-AMBER ATMOSPHERIC RE-ENTRY PLUNGE
+      // -----------------------------------------------------------------------
+      else if (pod.phase === 'reentry') {
+        const dur = 1.12
         const u = Math.min(1, pod.age / dur)
         const ease = u * u * 0.65 + u * 0.35
-        const retroY = pod.groundY + 15.5
+        const retroY = pod.groundY + 15.8
         _tmpA.set(
           T.MathUtils.lerp(pod.startPos.x, pod.targetPos.x, ease * 0.88),
           T.MathUtils.lerp(pod.startPos.y, retroY, ease),
           T.MathUtils.lerp(pod.startPos.z, pod.targetPos.z, ease * 0.88),
         )
         pod.mesh.root.position.copy(_tmpA)
-        // Tilt slightly along descent trajectory
         const dx = pod.targetPos.x - pod.startPos.x
         const dz = pod.targetPos.z - pod.startPos.z
         pod.mesh.root.rotation.set(-dz * 0.008, pod.yaw, dx * 0.008)
-        pod.mesh.reentryMat.opacity = 0.65 + 0.25 * Math.sin(pod.age * 38)
+
+        pod.mesh.reentryMat.uniforms.uTime.value = this.simTime
+        pod.mesh.reentryMat.uniforms.uIntensity.value = 0.92 + 0.35 * Math.sin(u * Math.PI)
+        pod.mesh.reentryMat.uniforms.uCyanShift.value = Math.max(0, (u - 0.72) / 0.28)
+        // Pre-heat ablative heat shield during atmospheric friction!
+        pod.heatLevel = Math.max(pod.heatLevel, 0.4 + u * 0.6)
 
         pod.trailAccum += worldDt
-        if (pod.trailAccum >= 0.032) {
+        if (pod.trailAccum >= 0.03) {
           pod.trailAccum = 0
-          fx.burst(_tmpA, 0x76f4ff, 3, 2.2)
-          fx.smoke(_tmpA, new V((Math.random() - 0.5) * 1.2, 2.8, (Math.random() - 0.5) * 1.2), {
-            color: 0xc8f4ff,
-            size: 0.95,
-            grow: 1.8,
-            life: 0.95,
-            opacity: 0.42,
+          // Molten-amber plasma sparks + superheated atmospheric smoke wake
+          fx.burst(_tmpA, u > 0.8 ? 0x76f4ff : 0xff9a38, 3, 2.8)
+          fx.smoke(_tmpA, new V((Math.random() - 0.5) * 1.4, 3.2, (Math.random() - 0.5) * 1.4), {
+            color: u > 0.82 ? 0xbef4ff : 0xffcfa0,
+            size: 1.05,
+            grow: 1.95,
+            life: 0.98,
+            opacity: 0.44,
             rise: 0.7,
           })
         }
@@ -976,39 +1368,50 @@ export class ReinforcementController {
           pod.age = 0
           pod.mesh.reentryShield.visible = false
           pod.mesh.retroGroup.visible = true
+          fx.flashLight(_tmpA, 0x6ef6ff, 7.5, 16, 0.22)
         }
-      } else if (pod.phase === 'retro') {
-        // Terminal retro-thruster braking burn: 15.5m -> ground (0.48s)
-        const dur = 0.48
+      }
+      // -----------------------------------------------------------------------
+      // PHASE 3: ELECTRIC-CYAN MACH-DIAMOND RETRO-THRUSTER BRAKING + LEG DEPLOY
+      // -----------------------------------------------------------------------
+      else if (pod.phase === 'retro') {
+        const dur = 0.46
         const u = Math.min(1, pod.age / dur)
         const decel = 1 - Math.pow(1 - u, 2.15)
         const startX = T.MathUtils.lerp(pod.startPos.x, pod.targetPos.x, 0.88)
         const startZ = T.MathUtils.lerp(pod.startPos.z, pod.targetPos.z, 0.88)
-        pod.mesh.root.position.set(
+        _tmpA.set(
           T.MathUtils.lerp(startX, pod.targetPos.x, decel),
-          T.MathUtils.lerp(pod.groundY + 15.5, pod.groundY, decel),
+          T.MathUtils.lerp(pod.groundY + 15.8, pod.groundY, decel),
           T.MathUtils.lerp(startZ, pod.targetPos.z, decel),
         )
-        // Right pod upright as retro-thrusters stabilize landing
-        pod.mesh.root.rotation.x *= Math.max(0, 1 - worldDt * 9)
-        pod.mesh.root.rotation.z *= Math.max(0, 1 - worldDt * 9)
-        pod.mesh.retroMat.opacity = 0.78 + 0.22 * Math.sin(pod.age * 54)
-        pod.mesh.retroGroup.scale.set(1, 0.85 + 0.3 * Math.sin(pod.age * 46), 1)
+        pod.mesh.root.position.copy(_tmpA)
+        pod.mesh.root.rotation.x *= Math.max(0, 1 - worldDt * 9.5)
+        pod.mesh.root.rotation.z *= Math.max(0, 1 - worldDt * 9.5)
+
+        // Snap 4 articulated hydraulic landing legs outward & lock down prior to impact!
+        pod.legDeploy = smoothstep(Math.min(1, u / 0.42))
+        setPodLegs(pod.mesh, pod.legDeploy, 0)
+
+        // Animate custom GLSL Mach-diamond cyan plumes + subtle pulse
+        pod.mesh.thrusterMat.uniforms.uTime.value = this.simTime
+        pod.mesh.thrusterMat.uniforms.uThrottle.value = 1.05 + 0.25 * (1 - u)
+        pod.mesh.retroGroup.scale.set(1, 0.9 + 0.24 * Math.sin(pod.age * 48), 1)
 
         pod.dustAccum += worldDt
-        if (pod.dustAccum >= 0.045) {
+        if (pod.dustAccum >= 0.042) {
           pod.dustAccum = 0
           _tmpB.set(
-            pod.targetPos.x + (Math.random() - 0.5) * 1.4,
-            pod.groundY + 0.2,
-            pod.targetPos.z + (Math.random() - 0.5) * 1.4,
+            pod.targetPos.x + (Math.random() - 0.5) * 1.5,
+            pod.groundY + 0.22,
+            pod.targetPos.z + (Math.random() - 0.5) * 1.5,
           )
-          fx.smoke(_tmpB, new V((Math.random() - 0.5) * 4.2, 1.2, (Math.random() - 0.5) * 4.2), {
+          fx.smoke(_tmpB, new V((Math.random() - 0.5) * 4.8, 1.35, (Math.random() - 0.5) * 4.8), {
             color: 0xd9b384,
-            size: 1.05,
-            grow: 1.8,
-            life: 0.9,
-            opacity: 0.44,
+            size: 1.15,
+            grow: 1.9,
+            life: 0.95,
+            opacity: 0.46,
             drag: 2.2,
           })
         }
@@ -1017,60 +1420,97 @@ export class ReinforcementController {
           pod.mesh.root.position.set(pod.targetPos.x, pod.groundY, pod.targetPos.z)
           pod.mesh.root.rotation.set(0, pod.yaw, 0)
           pod.mesh.retroGroup.visible = false
+          pod.legDeploy = 1
+          pod.suspensionAge = 0
+          pod.heatLevel = 1.0
+          pod.cryoVentTimer = 0.95
+          pod.mesh.naniteUniforms.uBaseY.value = pod.groundY
           pod.phase = 'hatch'
           pod.age = 0
+
           if (!pod.impacted) {
             pod.impacted = true
-            // Touchdown impact shockwave, dust burst, cover collider & crush check!
-            pod.shockRing.position.set(pod.targetPos.x, pod.groundY + 0.09, pod.targetPos.z)
-            pod.shockRing.scale.setScalar(0.8)
-            pod.shockRing.visible = true
-            pod.shockAge = 0
+            // 1. Touchdown Holographic Tactical Sonar Sweep
+            pod.sonarMesh.position.set(pod.targetPos.x, pod.groundY + 0.075, pod.targetPos.z)
+            pod.sonarMesh.scale.setScalar(13.5)
+            pod.sonarMesh.visible = true
+            pod.sonarAge = 0
+            pod.sonarMat.uniforms.uProgress.value = 0.01
+
+            // 2. Persistent smoldering circular impact scorch decal + pooled flash + debris + dust wall!
             fx.audio.dropPodSlam(pod.targetPos)
-            fx.burst(pod.targetPos, 0x8ef4ff, 16, 7.5)
-            fx.burst(pod.targetPos, 0xdcb482, 18, 6.2)
-            for (let k = 0; k < 5; k++) {
-              const a = (k / 5) * Math.PI * 2
+            fx.addSurfaceDecal(pod.targetPos, _up, {
+              tile: 'blast_crater',
+              scaleX: 2.35,
+              scaleY: 2.35,
+              tint: 0xd0c2b6,
+              glow: {
+                startColor: 0xff8c2e,
+                midColor: 0xa4280a,
+                intensity: 1.6,
+                duration: 4.8,
+                flicker: true,
+              },
+            })
+            _tmpC.set(pod.targetPos.x, pod.groundY + 0.85, pod.targetPos.z)
+            fx.flashLight(_tmpC, 0x76f4ff, 8.8, 15, 0.24)
+            fx.burst(pod.targetPos, 0xffa84c, 12, 7.2)
+            fx.burst(pod.targetPos, 0x8ef4ff, 14, 7.8)
+            fx.spawnDebris(pod.targetPos, _up, 0xb88e62, 10, 6.2, 0.95, pod.groundY + 0.03)
+            for (let k = 0; k < 6; k++) {
+              const a = (k / 6) * Math.PI * 2
               _tmpB.set(
-                pod.targetPos.x + Math.cos(a) * 1.15,
+                pod.targetPos.x + Math.cos(a) * 1.25,
                 pod.groundY + 0.35,
-                pod.targetPos.z + Math.sin(a) * 1.15,
+                pod.targetPos.z + Math.sin(a) * 1.25,
               )
-              fx.smoke(_tmpB, new V(Math.cos(a) * 4.8, 1.65, Math.sin(a) * 4.8), {
+              fx.smoke(_tmpB, new V(Math.cos(a) * 5.4, 1.7, Math.sin(a) * 5.4), {
                 color: 0xdcb686,
-                size: 1.3,
-                grow: 2.1,
-                life: 1.35,
-                opacity: 0.54,
+                size: 1.38,
+                grow: 2.2,
+                life: 1.4,
+                opacity: 0.56,
                 drag: 2.4,
                 rise: 0.5,
               })
             }
-            // Register temporary solid waist-high cover collider for the landed drop pod!
+
+            // 3. Register slim oriented crouch-height hard-light cover collider facing enemy threat (+Z)!
+            //    Thin 0.44m depth & 1.06m waist-high height eliminates pathing jams while delivering real cover.
             this.removePodCollider(pod)
+            const halfYaw = pod.yaw * 0.5
+            const colX = pod.targetPos.x + Math.sin(pod.yaw) * 0.38
+            const colZ = pod.targetPos.z + Math.cos(pod.yaw) * 0.38
             pod.collider = this.world.createCollider(
-              R.ColliderDesc.cylinder(0.74, 0.64).setTranslation(
-                pod.targetPos.x,
-                pod.groundY + 0.74,
-                pod.targetPos.z,
-              ),
+              R.ColliderDesc.cuboid(0.68, 0.53, 0.22)
+                .setTranslation(colX, pod.groundY + 0.53, colZ)
+                .setRotation({ x: 0, y: Math.sin(halfYaw), z: 0, w: Math.cos(halfYaw) }),
             )
+            this.colliderToPod.set(pod.collider.handle, pod)
             callbacks.onPodImpact({ pos: pod.targetPos.clone(), radius: 2.35 })
           }
         }
-      } else if (pod.phase === 'hatch') {
-        // Blow blast door open outward (~0.24s) and deploy friendly trooper!
+      }
+      // -----------------------------------------------------------------------
+      // PHASE 4: SPLIT-CLAMSHELL BLAST DOORS OPEN + FRIENDLY TROOPER DEPLOY
+      // -----------------------------------------------------------------------
+      else if (pod.phase === 'hatch') {
         const u = Math.min(1, pod.age / 0.24)
-        pod.mesh.hatchPivot.rotation.x = smoothstep(u) * (Math.PI * 0.48)
-        if (!pod.deployed && pod.age >= 0.14) {
+        const openAngle = smoothstep(u) * (Math.PI * 0.62) // ~112 deg clean side swing!
+        pod.mesh.doorLeftPivot.rotation.y = -openAngle
+        pod.mesh.doorRightPivot.rotation.y = openAngle
+        pod.mesh.cabinGlow.visible = u > 0.15
+        pod.mesh.cabinGlow.scale.setScalar(1.65 * Math.min(1, u * 1.4))
+
+        if (!pod.deployed && pod.age >= 0.12) {
           pod.deployed = true
           fx.audio.dropPodHatch(pod.targetPos)
-          fx.smoke(pod.spawnPos, new V(Math.sin(pod.yaw) * 1.8, 1.1, Math.cos(pod.yaw) * 1.8), {
+          fx.smoke(pod.spawnPos, new V(Math.sin(pod.yaw) * 2.0, 1.1, Math.cos(pod.yaw) * 2.0), {
             color: 0x9ceeff,
             size: 0.72,
-            grow: 1.3,
-            life: 0.7,
-            opacity: 0.35,
+            grow: 1.35,
+            life: 0.72,
+            opacity: 0.36,
           })
           callbacks.onPodDeploy({
             spawnPos: pod.spawnPos.clone(),
@@ -1081,25 +1521,221 @@ export class ReinforcementController {
           })
         }
         if (pod.age >= 0.3) {
-          pod.phase = 'hold'
+          pod.phase = 'boost_prep'
           pod.age = 0
         }
-      } else if (pod.phase === 'hold') {
-        // Pulse top cyan beacon while standing as temporary battlefield cover
-        const blink = 0.7 + 0.3 * Math.sin(pod.age * 4.2 + pod.slotIndex)
-        pod.mesh.beaconGlow.scale.setScalar(0.95 * blink)
-        if (pod.age >= POD_COVER_HOLD_SEC) {
-          pod.phase = 'retract'
-          pod.age = 0
-          this.removePodCollider(pod)
+      }
+      // -----------------------------------------------------------------------
+      // PHASE 5: BRIEF HOT-LZ CLEARANCE -> SPLIT DOORS SEAL & THRUSTERS SPOOL UP
+      // -----------------------------------------------------------------------
+      else if (pod.phase === 'boost_prep') {
+        // Hold open ~0.62s so trooper clears cleanly, then snap doors shut & spool boosters!
+        if (pod.age < 0.62) {
+          const blink = 0.75 + 0.25 * Math.sin(this.simTime * 8 + pod.slotIndex)
+          pod.mesh.beaconGlow.scale.setScalar(0.95 * blink)
+        } else {
+          const closeU = Math.min(1, (pod.age - 0.62) / 0.32)
+          const openAngle = (1 - smoothstep(closeU)) * (Math.PI * 0.62)
+          pod.mesh.doorLeftPivot.rotation.y = -openAngle
+          pod.mesh.doorRightPivot.rotation.y = openAngle
+          pod.mesh.cabinGlow.visible = closeU < 0.85
+          pod.mesh.cabinGlow.scale.setScalar(1.65 * (1 - closeU))
+
+          // Pre-ignite cyan thruster nozzles & play magnetic unlatch + turbine spool-up audio
+          if (!pod.boostAudioPlayed && pod.age >= 0.72) {
+            pod.boostAudioPlayed = true
+            fx.audio.dropPodBoostBack(pod.targetPos)
+          }
+          if (pod.age >= 0.82) {
+            const spU = Math.min(1, (pod.age - 0.82) / 0.28)
+            pod.mesh.retroGroup.visible = true
+            pod.mesh.thrusterMat.uniforms.uTime.value = this.simTime
+            pod.mesh.thrusterMat.uniforms.uThrottle.value = 0.25 + spU * 0.75
+            pod.mesh.retroGroup.scale.set(0.85, 0.35 + spU * 0.65, 0.85)
+          }
         }
-      } else if (pod.phase === 'retract') {
-        // Cleanly sink pod below sand so old pods vanish smoothly without popping
-        const u = Math.min(1, pod.age / 1.1)
-        pod.mesh.root.position.y = pod.groundY - smoothstep(u) * 2.65
+        if (pod.age >= 1.1) {
+          pod.phase = 'boost_back'
+          pod.age = 0
+          pod.mesh.doorLeftPivot.rotation.y = 0
+          pod.mesh.doorRightPivot.rotation.y = 0
+          pod.mesh.cabinGlow.visible = false
+          pod.mesh.capsuleGroup.position.y = 0
+          pod.mesh.retroGroup.visible = true
+          // Liftoff flash & tight desert dust ring!
+          _tmpC.set(pod.targetPos.x, pod.groundY + 1.1, pod.targetPos.z)
+          fx.flashLight(_tmpC, 0x5cf6ff, 7.2, 14, 0.26)
+          fx.burst(_tmpC, 0x76f6ff, 12, 6.2)
+          for (let k = 0; k < 5; k++) {
+            const a = (k / 5) * Math.PI * 2 + 0.3
+            _tmpB.set(
+              pod.targetPos.x + Math.cos(a) * 0.95,
+              pod.groundY + 0.28,
+              pod.targetPos.z + Math.sin(a) * 0.95,
+            )
+            fx.smoke(_tmpB, new V(Math.cos(a) * 4.4, 0.95, Math.sin(a) * 4.4), {
+              color: 0xd9b589,
+              size: 1.05,
+              grow: 1.85,
+              life: 1.05,
+              opacity: 0.44,
+              drag: 2.3,
+            })
+          }
+        }
+      }
+      // -----------------------------------------------------------------------
+      // PHASE 6: TWO-STAGE SEPARATION!
+      //   - Upper Reusable Stealth Capsule rockets skyward into orbital recovery!
+      //   - Lower Tactical Plinth raises emitter pylons & projects curved Hard-Light Cover!
+      // -----------------------------------------------------------------------
+      else if (pod.phase === 'boost_back') {
+        const dur = 1.48
+        const u = Math.min(1, pod.age / dur)
+        // Smooth aerospace climb acceleration (hover-clear -> blistering orbital climb to +118m!)
+        const climb = Math.pow(u, 2.35) * 118 + u * 5.2
+        pod.capsuleOffsetY = climb
+        pod.mesh.capsuleGroup.position.set(0, climb, -Math.pow(u, 2.6) * 18)
+        // Graceful slight orbital pitch-over as capsule clears atmosphere
+        pod.mesh.capsuleGroup.rotation.set(-smoothstep(Math.max(0, (u - 0.18) / 0.82)) * 0.24, 0, 0)
+
+        // Smoothly retract landing legs back into flight stowage right after liftoff!
+        pod.legDeploy = 1 - smoothstep(Math.min(1, u / 0.32))
+        setPodLegs(pod.mesh, pod.legDeploy, 0)
+
+        // Blazing cyan Mach-diamond boost-back plumes
+        pod.mesh.thrusterMat.uniforms.uTime.value = this.simTime
+        pod.mesh.thrusterMat.uniforms.uThrottle.value = 1.38 * (1 - Math.max(0, (u - 0.78) / 0.22))
+        pod.mesh.retroGroup.scale.set(1.08, 1.15 + 0.28 * Math.sin(pod.age * 54), 1.08)
+
+        pod.trailAccum += worldDt
+        if (pod.trailAccum >= 0.04 && u < 0.86) {
+          pod.trailAccum = 0
+          _tmpA.set(
+            pod.targetPos.x - Math.sin(pod.yaw) * Math.pow(u, 2.6) * 18,
+            pod.groundY + climb + 0.4,
+            pod.targetPos.z - Math.cos(pod.yaw) * Math.pow(u, 2.6) * 18,
+          )
+          fx.smoke(_tmpA, new V((Math.random() - 0.5) * 1.4, -2.4, (Math.random() - 0.5) * 1.4), {
+            color: 0xc2f6ff,
+            size: 0.92,
+            grow: 1.85,
+            life: 0.95,
+            opacity: 0.38,
+            rise: 0.4,
+          })
+        }
+
+        // Simultaneously deploy Lower Plinth's twin hard-light emitter pylons & curved ballistic shield once capsule clears!
+        if (pod.age >= 0.16) {
+          if (!pod.shieldAudioPlayed) {
+            pod.shieldAudioPlayed = true
+            fx.audio.dropPodShieldDeploy(pod.targetPos)
+          }
+          pod.pylonDeploy = smoothstep(Math.min(1, (pod.age - 0.16) / 0.32))
+          setPodPylons(pod.mesh, pod.pylonDeploy)
+
+          const sU = smoothstep(Math.min(1, Math.max(0, (pod.age - 0.26) / 0.42)))
+          pod.shieldDeploy = sU
+          pod.mesh.shieldMesh.visible = sU > 0.01
+          pod.mesh.shieldMat.uniforms.uDeploy.value = sU
+          pod.mesh.shieldMat.uniforms.uOpacity.value = 1
+          pod.mesh.plinthGlow.visible = sU > 0.1
+          pod.mesh.plinthGlow.scale.setScalar(1.35 * sU)
+        }
+
         if (u >= 1) {
+          pod.mesh.capsuleGroup.visible = false
+          pod.mesh.retroGroup.visible = false
+          pod.pylonDeploy = 1
+          pod.shieldDeploy = 1
+          setPodPylons(pod.mesh, 1)
+          pod.mesh.shieldMesh.visible = true
+          pod.mesh.shieldMat.uniforms.uDeploy.value = 1
+          pod.mesh.plinthGlow.visible = true
+          pod.phase = 'plinth_hold'
+          pod.age = 0
+          pod.vacantTimer = 0
+        }
+      }
+      // -----------------------------------------------------------------------
+      // PHASE 7: SMART LOW HARD-LIGHT COVER PLINTH HOLD (with Adaptive Early Reclamation!)
+      // -----------------------------------------------------------------------
+      else if (pod.phase === 'plinth_hold') {
+        const pulse = 0.84 + 0.16 * Math.sin(this.simTime * 4.4 + pod.slotIndex)
+        pod.mesh.plinthGlow.scale.setScalar(1.3 * pulse)
+
+        // Smart corporate LZ hygiene: once guaranteed min hold passes, if squad & player have pushed away, reclaim early!
+        if (pod.age >= POD_MIN_COVER_HOLD_SEC && callbacks.isCoverZoneOccupied) {
+          const occupied = callbacks.isCoverZoneOccupied(pod.targetPos.x, pod.targetPos.z, 7.0)
+          if (occupied) {
+            pod.vacantTimer = 0
+          } else {
+            pod.vacantTimer += worldDt
+          }
+        }
+
+        if (pod.age >= POD_COVER_HOLD_SEC || pod.vacantTimer >= POD_VACATE_RECLAIM_SEC) {
+          pod.phase = 'reclaim'
+          pod.age = 0
+          pod.reclaimSpeed = 1
+          this.removePodCollider(pod)
+          setPlinthShadowCasting(pod.mesh.plinthGroup, false)
+        }
+      }
+      // -----------------------------------------------------------------------
+      // PHASE 8: AEGIS IP-DENIAL NANITE RECLAMATION (GLSL hex-grid dissolve + rising nanite swarm!)
+      // -----------------------------------------------------------------------
+      else if (pod.phase === 'reclaim') {
+        if (!pod.reclaimAudioPlayed) {
+          pod.reclaimAudioPlayed = true
+          fx.audio.dropPodReclaim(pod.targetPos)
+        }
+        const scaledAge = pod.age * pod.reclaimSpeed
+        // 0..0.28s: collapse hard-light shield cleanly downward & dim emitters
+        const shieldDown = Math.min(1, scaledAge / 0.28)
+        pod.shieldDeploy = Math.max(0, 1 - smoothstep(shieldDown))
+        pod.mesh.shieldMat.uniforms.uDeploy.value = pod.shieldDeploy
+        pod.mesh.shieldMat.uniforms.uOpacity.value = pod.shieldDeploy
+        pod.mesh.shieldMesh.visible = pod.shieldDeploy > 0.01
+        pod.mesh.plinthGlow.visible = pod.shieldDeploy > 0.05
+        pod.mesh.plinthGlow.scale.setScalar(1.25 * pod.shieldDeploy)
+        pod.mesh.plinthEmitterMat.opacity = Math.max(0, 1 - scaledAge / 0.45)
+
+        // 0.14..1.34s: sweep unified-height glowing cyan hex-grid nanite dissolve down the armored plinth!
+        const disU = Math.max(0, Math.min(1, (scaledAge - 0.14) / 1.2))
+        pod.mesh.naniteUniforms.uDissolve.value = disU
+        pod.mesh.naniteUniforms.uTime.value = this.simTime
+        pod.mesh.naniteUniforms.uBaseY.value = pod.groundY
+
+        // Emit streams of shimmering cyan nanite motes & ionized vapor lifting skyward!
+        pod.naniteAccum += worldDt * pod.reclaimSpeed
+        if (pod.naniteAccum >= 0.055 && disU > 0.02 && disU < 0.96) {
+          pod.naniteAccum = 0
+          const scanY = pod.groundY + (1 - disU) * 0.92 + 0.06
+          const ang = Math.random() * Math.PI * 2
+          const rad = 0.25 + Math.random() * 0.52
+          _tmpA.set(pod.targetPos.x + Math.cos(ang) * rad, scanY, pod.targetPos.z + Math.sin(ang) * rad)
+          fx.burst(_tmpA, 0x62f8ff, 3, 2.2)
+          fx.smoke(
+            _tmpA,
+            new V((Math.random() - 0.5) * 0.55, 2.8 + Math.random() * 1.4, (Math.random() - 0.5) * 0.55),
+            {
+              color: 0x6cf6ff,
+              size: 0.34,
+              grow: 0.85,
+              life: 0.78,
+              opacity: 0.42,
+              drag: 1.2,
+              rise: 1.9,
+            },
+          )
+        }
+
+        if (disU >= 1) {
           pod.phase = 'idle'
-          pod.mesh.root.visible = false
+          pod.age = 0
+          this.resetPodVisuals(pod)
         }
       }
     }
@@ -1109,7 +1745,6 @@ export class ReinforcementController {
       if (ship.phase === 'idle') continue
       ship.age += worldDt
 
-      // Always spin twin rotors fast and flash crimson wingtip strobes!
       const rotorSpin = worldDt * 34
       ship.mesh.rotorHubs[0].rotation.y += rotorSpin
       ship.mesh.rotorHubs[1].rotation.y -= rotorSpin
@@ -1121,7 +1756,6 @@ export class ReinforcementController {
         const u = Math.min(1, ship.age / dur)
         const ease = 1 - Math.pow(1 - u, 2.35)
         ship.mesh.root.position.lerpVectors(ship.approachStart, ship.hoverPos, ease)
-        // Slight vertical swoop + dramatic nose-up flare brake in the final 40%
         ship.mesh.root.position.y += Math.sin(u * Math.PI) * 3.8
         const flarePitch = u < 0.55 ? -0.14 * (1 - u / 0.55) : Math.sin(((u - 0.55) / 0.45) * Math.PI) * 0.26
         const bankRoll = (1 - u) * 0.22
@@ -1142,7 +1776,6 @@ export class ReinforcementController {
           }
         }
       } else if (ship.phase === 'hover') {
-        // Low hover (~7.4m above LZ) with rotor wash sandstorm & staggered fast-rope troop drops!
         const hoverBob = Math.sin(ship.age * 3.4) * 0.16
         const swayX = Math.cos(ship.age * 1.9) * 0.22
         const swayZ = Math.sin(ship.age * 2.3) * 0.22
@@ -1158,7 +1791,6 @@ export class ReinforcementController {
         )
         ship.mesh.searchlightMat.opacity = 0.2 + 0.06 * Math.sin(ship.age * 11)
 
-        // Continuous radial desert rotor-wash sand plumes!
         ship.dustAccum += worldDt
         if (ship.dustAccum >= 0.085) {
           ship.dustAccum = 0
@@ -1176,7 +1808,6 @@ export class ReinforcementController {
           })
         }
 
-        // Release fast-roping QRF troopers down the ropes
         let allSpawned = true
         const cosY = Math.cos(ship.mesh.root.rotation.y)
         const sinY = Math.sin(ship.mesh.root.rotation.y)
@@ -1187,7 +1818,6 @@ export class ReinforcementController {
               const [rx, rz] = ROPE_OFFSETS[tr.ropeIdx]
               const wx = ship.mesh.root.position.x + rx * cosY + rz * sinY
               const wz = ship.mesh.root.position.z - rx * sinY + rz * cosY
-              // Ensure landing spot is walkable on TacticalNav
               let finalX = wx
               let finalZ = wz
               if (!nav.isWalkable(finalX, finalZ)) {
@@ -1224,7 +1854,6 @@ export class ReinforcementController {
         const u = Math.min(1, ship.age / dur)
         const accel = u * u
         ship.mesh.root.position.lerpVectors(ship.hoverPos, ship.egressEnd, accel)
-        // Smooth yaw turn toward egress heading + nose-down climb acceleration
         const dYaw = Math.atan2(
           Math.sin(ship.egressYaw - ship.approachYaw),
           Math.cos(ship.egressYaw - ship.approachYaw),

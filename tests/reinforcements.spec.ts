@@ -13,8 +13,12 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
     const dspUrl = '/src/audioDsp.ts'
     const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
     const {
+      synthDropPodBoostBack,
       synthDropPodEntry,
       synthDropPodHatch,
+      synthDropPodReclaim,
+      synthDropPodShieldDeploy,
+      synthDropPodShieldHit,
       synthDropPodSlam,
       synthQrfFlare,
       synthQrfGunshipPass,
@@ -79,12 +83,71 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
       g.reinforcements.hasActiveDropPods &&
       g.settings.hostile === true
 
-    // Step ~3.2s so all 4 pods complete re-entry, retro-burn, touchdown slam & hatch deploy!
+    // Step ~3.2s so all 4 pods complete re-entry, retro-burn, touchdown slam & split-door deploy!
     run(200)
     const fourFriendliesDeployed = g.activeFriendlyCount() === 4
     const friendlyBots = g.bots.filter((b) => b.team === 'friendly' && b.anatomy.alive)
     const allFriendlyMarkersCyan = friendlyBots.every((b) => b.marker.classList.contains('friendly'))
     const podCoverCollidersActive = g.reinforcements.activePodCount === 4
+
+    // Step another ~2.5s so all 4 upper stealth capsules finish orbital boost-back & lower hard-light cover plinths deploy!
+    run(150)
+    const phasesAfterBoost = g.reinforcements.getPodPhases().slice(0, 4)
+    const boostedToPlinthCover =
+      phasesAfterBoost.every((p) => p === 'plinth_hold') && g.reinforcements.activeCoverPlinthCount === 4
+
+    // Fire into an active Aegis Hard-Light Cover Plinth -> reactive hex-shield impact flash & zero concrete decals!
+    const coverBuf: import('../src/ai').CoverObstacle[] = []
+    const mergedCover = g.reinforcements.fillActiveCoverObstacles([], coverBuf)
+    const plinth0 = mergedCover[0]
+    let shieldImpactReactive = false
+    if (plinth0) {
+      const decalsBefore = g.fx.lastDecalTile
+      const cosY = Math.cos(plinth0.yaw)
+      const sinY = Math.sin(plinth0.yaw)
+      // Stand 2.4m in front of the hard-light shield & fire directly into its waist-high center
+      g.selectWeapon('vx07')
+      run(16)
+      const py = plinth0.y ?? 0
+      g.player.setTranslation(new V(plinth0.x + sinY * 2.4, py + 0.93, plinth0.z + cosY * 2.4), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      aimAt(new V(plinth0.x, py + 0.62, plinth0.z))
+      g.key('Fire')
+      run(2)
+      g.keys.delete('Fire')
+      // Verify collider belongs to hard-light shield & no stale concrete decal tile was stamped by shield hit
+      const shieldCoverStillIntact = g.reinforcements.isPodCoverIntact(plinth0.id)
+      shieldImpactReactive = shieldCoverStillIntact && g.fx.lastDecalTile === decalsBefore
+      void cosY
+    }
+
+    // Move player & friendlies away from LZ -> adaptive early IP-Denial Nanite Reclamation dissolves plinths cleanly!
+    g.player.setTranslation(new V(-18.5, 0.93, -10.5), true)
+    for (const fb of friendlyBots) {
+      fb.body.setTranslation(new V(-16.5, 0.99, -10.5), true)
+    }
+    g.world.propagateModifiedBodyPositionsToColliders()
+    // Advance past min cover hold (6.5s) + vacate (2.0s) + nanite dissolve (1.35s) (~10.5s total)
+    let sawReclaimPhase = false
+    for (let t = 0; t < 660; t++) {
+      g.tick()
+      if (!sawReclaimPhase && g.reinforcements.getPodPhases().some((p) => p === 'reclaim')) {
+        sawReclaimPhase = true
+      }
+    }
+    const naniteReclaimedCleanly =
+      sawReclaimPhase &&
+      g.reinforcements.activePodCount === 0 &&
+      g.reinforcements.activeCoverPlinthCount === 0
+
+    // Restore ally positions near center for FF & Bullet Time checks below
+    const savedPlayerPos = new V(0, 0.93, 6)
+    g.player.setTranslation(savedPlayerPos, true)
+    for (let i = 0; i < friendlyBots.length; i++) {
+      friendlyBots[i].body.setTranslation(new V(-2 + i * 1.4, 0.99, 2), true)
+    }
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.sync(1)
 
     // Bullet Time vital overlays MUST show on enemies, NEVER on friendlies!
     g.toggleBulletTime(true)
@@ -306,6 +369,10 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
     const podEntry = synthDropPodEntry(sr, 0)
     const podSlam = synthDropPodSlam(sr, 0)
     const podHatch = synthDropPodHatch(sr)
+    const podBoost = synthDropPodBoostBack(sr, 0)
+    const podShield = synthDropPodShieldDeploy(sr)
+    const podShieldHit = synthDropPodShieldHit(sr)
+    const podReclaim = synthDropPodReclaim(sr)
     const heloApp = synthQrfGunshipPass(sr, 'approach')
     const heloHov = synthQrfGunshipPass(sr, 'hover')
     const heloEgr = synthQrfGunshipPass(sr, 'egress')
@@ -316,6 +383,11 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
       checkPcm(podSlam[0]) &&
       checkPcm(podSlam[1]) &&
       checkPcm(podHatch) &&
+      checkPcm(podBoost[0]) &&
+      checkPcm(podBoost[1]) &&
+      checkPcm(podShield) &&
+      checkPcm(podShieldHit) &&
+      checkPcm(podReclaim) &&
       checkPcm(heloApp[0]) &&
       checkPcm(heloApp[1]) &&
       checkPcm(heloHov[0]) &&
@@ -356,6 +428,9 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
       fourFriendliesDeployed,
       allFriendlyMarkersCyan,
       podCoverCollidersActive,
+      boostedToPlinthCover,
+      shieldImpactReactive,
+      naniteReclaimedCleanly,
       enemiesHaveVitalOverlay,
       friendliesNoVitalOverlay,
       ffOffProtected,
@@ -392,6 +467,9 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
   expect(res.fourFriendliesDeployed).toBe(true)
   expect(res.allFriendlyMarkersCyan).toBe(true)
   expect(res.podCoverCollidersActive).toBe(true)
+  expect(res.boostedToPlinthCover).toBe(true)
+  expect(res.shieldImpactReactive).toBe(true)
+  expect(res.naniteReclaimedCleanly).toBe(true)
   expect(res.enemiesHaveVitalOverlay).toBe(true)
   expect(res.friendliesNoVitalOverlay).toBe(true)
   expect(res.ffOffProtected).toBe(true)

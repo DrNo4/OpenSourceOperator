@@ -61,8 +61,12 @@ import {
   synthNovaDetonation,
   synthNovaDroneLaunch,
   synthConcreteCrumble,
+  synthDropPodBoostBack,
   synthDropPodEntry,
   synthDropPodHatch,
+  synthDropPodReclaim,
+  synthDropPodShieldDeploy,
+  synthDropPodShieldHit,
   synthDropPodSlam,
   synthP42,
   synthPlayerHurt,
@@ -3658,7 +3662,7 @@ export class AudioFX {
     if (sp.atten > 0.35) this.triggerBlastDuck(0.42 * sp.atten)
   }
 
-  /** Explosive bolt pop + pneumatic drop-pod hatch blowout */
+  /** Explosive bolt pop + pressurized pneumatic drop-pod split-door opening & cryo-steam vent */
   dropPodHatch(pos: Vec) {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('pod:hatch', 0.06)) return
@@ -3666,12 +3670,84 @@ export class AudioFX {
     const sp = this.spatial(pos)
     const buf = this.bank.get('pod:hatch', () => synthDropPodHatch(sr))
     this.playBuffer(buf, {
-      gain: 0.62 * Math.max(0.32, sp.atten),
+      gain: 0.64 * Math.max(0.32, sp.atten),
       rate: 0.96 + Math.random() * 0.08,
       delay: Math.min(0.12, sp.delay),
       pan: sp.pan,
       airHz: sp.airHz,
       reverb: 0.34,
+      bus: 'world',
+    })
+  }
+
+  /** Upper stealth capsule magnetic unlatch + thruster spool-up + sub-orbital boost-back roar */
+  dropPodBoostBack(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('pod:boost', 0.09)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.pickVar('pod:boost', 2, (v) => synthDropPodBoostBack(sr, v))
+    this.playBuffer(buf, {
+      gain: 0.78 * Math.max(0.38, sp.atten),
+      rate: 0.95 + Math.random() * 0.1,
+      delay: Math.min(0.12, sp.delay),
+      pan: sp.pan * 0.8,
+      airHz: Math.max(5200, sp.airHz),
+      reverb: 0.64,
+      bus: 'weapon',
+    })
+  }
+
+  /** Lower tactical plinth emitter pylon rise + hard-light ballistic barrier activation hum */
+  dropPodShieldDeploy(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('pod:shield', 0.08)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.bank.get('pod:shield', () => synthDropPodShieldDeploy(sr))
+    this.playBuffer(buf, {
+      gain: 0.56 * Math.max(0.28, sp.atten),
+      rate: 0.96 + Math.random() * 0.08,
+      delay: Math.min(0.1, sp.delay),
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: 0.32,
+      bus: 'world',
+    })
+  }
+
+  /** Reactive Aegis Hard-Light Energy Shield ballistic deflection ping */
+  dropPodShieldHit(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('pod:shieldHit', 0.045)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.bank.get('pod:shieldHit', () => synthDropPodShieldHit(sr))
+    this.playBuffer(buf, {
+      gain: 0.52 * Math.max(0.22, sp.atten),
+      rate: 0.92 + Math.random() * 0.16,
+      delay: Math.min(0.08, sp.delay),
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: 0.24,
+      bus: 'world',
+    })
+  }
+
+  /** Aegis IP-Denial Nanite Reclamation dissolve shimmer */
+  dropPodReclaim(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('pod:reclaim', 0.12)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.bank.get('pod:reclaim', () => synthDropPodReclaim(sr))
+    this.playBuffer(buf, {
+      gain: 0.5 * Math.max(0.24, sp.atten),
+      rate: 0.96 + Math.random() * 0.08,
+      delay: Math.min(0.1, sp.delay),
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: 0.38,
       bus: 'world',
     })
   }
@@ -3967,6 +4043,10 @@ export class AudioFX {
       this.enqueueSlot0('pod:entry', 2, (v) => synthDropPodEntry(sr, v))
       this.enqueueSlot0('pod:slam', 2, (v) => synthDropPodSlam(sr, v))
       this.enqueueSingle('pod:hatch', () => synthDropPodHatch(sr))
+      this.enqueueSlot0('pod:boost', 2, (v) => synthDropPodBoostBack(sr, v))
+      this.enqueueSingle('pod:shield', () => synthDropPodShieldDeploy(sr))
+      this.enqueueSingle('pod:shieldHit', () => synthDropPodShieldHit(sr))
+      this.enqueueSingle('pod:reclaim', () => synthDropPodReclaim(sr))
     } else if (kind === 'qrfInbound') {
       this.toneLayer({ type: 'sawtooth', f0: 520, f1: 370, dur: 0.18, gain: 0.09, raw: true })
       this.toneLayer({ type: 'sawtooth', f0: 520, f1: 370, dur: 0.18, gain: 0.085, delay: 0.22, raw: true })
