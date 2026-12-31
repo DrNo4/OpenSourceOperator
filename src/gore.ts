@@ -2140,7 +2140,7 @@ export class GoreSystem {
     this.poolMaxAge = Number.isFinite(seconds) ? Math.max(45, seconds) : Infinity
   }
 
-  private resolveFloor(x: number, y: number, z: number, maxDist = 4.5): BloodSurfaceInfo {
+  private resolveFloor(x: number, y: number, z: number, maxDist = 16.0): BloodSurfaceInfo {
     if (this.envProbe) {
       const hit = this.envProbe.findFloor(x, y + 0.35, z, maxDist)
       if (hit) return hit
@@ -3583,6 +3583,53 @@ export class GoreSystem {
         markRangeDirty(this.microSpatterWetAttr, minIdx, maxIdx, this.microSpatterCount)
       }
     }
+    for (let i = this.pieces.length - 1; i >= 0; i--) {
+      const p = this.pieces[i]
+      const dx = p.root.position.x - cx
+      const dz = p.root.position.z - cz
+      if (dx * dx + dz * dz <= r2) {
+        this.disposePiece(p)
+        this.pieces.splice(i, 1)
+      }
+    }
+    const compactInRadius = <TItem extends { pos: Vec }>(
+      list: TItem[],
+      count: number,
+      meshInst: T.InstancedMesh,
+    ): number => {
+      if (!count) return 0
+      let dirty = false
+      const matArr = meshInst.instanceMatrix.array as Float32Array
+      const colArr = meshInst.instanceColor!.array as Float32Array
+      let i = 0
+      while (i < count) {
+        const item = list[i]
+        const dx = item.pos.x - cx
+        const dz = item.pos.z - cz
+        if (dx * dx + dz * dz <= r2) {
+          const last = --count
+          if (i !== last) {
+            list[i] = list[last]
+            list[last] = item
+            matArr.copyWithin(i * 16, last * 16, last * 16 + 16)
+            colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
+          }
+          dirty = true
+          continue
+        }
+        i++
+      }
+      if (dirty) {
+        meshInst.count = count
+        meshInst.visible = count > 0
+        markPrefixDirty(meshInst.instanceMatrix, count)
+        markPrefixDirty(meshInst.instanceColor, count)
+      }
+      return count
+    }
+    this.gibCount = compactInRadius(this.gibs, this.gibCount, this.gibMesh)
+    this.dropCount = compactInRadius(this.drops, this.dropCount, this.dropMesh)
+    this.strandCount = compactInRadius(this.strands, this.strandCount, this.strandMesh)
   }
 
   /**
@@ -5096,6 +5143,7 @@ export class GoreSystem {
           continue
         }
         if (!d.grounded) {
+          const prevY = d.pos.y
           d.pos.addScaledVector(d.vel, dt)
           d.vel.y -= d.gravity * dt
           // Gentle aerodynamic drag on airborne fluid droplets/strands for lifelike ballistic arcs!
@@ -5110,7 +5158,7 @@ export class GoreSystem {
             !d.electric &&
             Math.hypot(d.pos.x - d.lastProbeX, d.pos.z - d.lastProbeZ) > 1.15
           ) {
-            const fl = this.envProbe.findFloor(d.pos.x, d.pos.y + 0.35, d.pos.z, 5.5)
+            const fl = this.envProbe.findFloor(d.pos.x, d.pos.y + 0.35, d.pos.z, 16.0)
             if (fl) {
               d.floorY = fl.point.y
               d.floorNormal.copy(fl.normal)
@@ -5120,28 +5168,67 @@ export class GoreSystem {
             d.lastProbeZ = d.pos.z
           }
           if (d.pos.y <= d.floorY + 0.025) {
-            // Paint crisp velocity-aligned surface-aware wet micro-spatter on the ACTUAL floor elevation!
-            if (d.canSpatter && !d.electric) {
-              const fl = this.envProbe ? this.envProbe.findFloor(d.pos.x, d.pos.y + 0.35, d.pos.z, 1.5) : null
-              const hitY = fl ? fl.point.y : d.floorY
-              const hitN = fl ? fl.normal : d.floorNormal
-              const hitS = fl ? fl.surface : d.floorSurface
-              _poolPos.set(d.pos.x, hitY, d.pos.z)
-              const spScale =
-                kind === 'strand'
-                  ? 0.115 + Math.random() * 0.095
-                  : Math.max(0.055, d.baseSize * (5.2 + Math.random() * 3.0))
-              this.addMicroSpatter(_poolPos, hitN, d.vel, spScale, false, hitS)
+            let landed = true
+            let hitY = d.floorY
+            let hitN = d.floorNormal
+            let hitS = d.floorSurface
+            if (this.envProbe && !d.electric) {
+              const probeY = Math.max(d.pos.y + 0.22, Math.min(prevY + 0.15, d.floorY + 0.45))
+              const fl = this.envProbe.findFloor(d.pos.x, probeY, d.pos.z, 16.0)
+              if (!fl) {
+                if (d.pos.y < -25) {
+                  const last = --count
+                  if (i !== last) {
+                    list[i] = list[last]
+                    list[last] = d
+                    matArr.copyWithin(i * 16, last * 16, last * 16 + 16)
+                    colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
+                    matDirty = colDirty = true
+                  }
+                  continue
+                }
+                d.floorY = d.pos.y - 16.0
+                d.lastProbeX = d.pos.x
+                d.lastProbeZ = d.pos.z
+                landed = false
+              } else if (fl.point.y < d.pos.y - 0.025 - 0.03) {
+                d.floorY = fl.point.y
+                d.floorNormal.copy(fl.normal)
+                d.floorSurface = fl.surface
+                d.lastProbeX = d.pos.x
+                d.lastProbeZ = d.pos.z
+                landed = false
+              } else {
+                d.floorY = fl.point.y
+                d.floorNormal.copy(fl.normal)
+                d.floorSurface = fl.surface
+                d.lastProbeX = d.pos.x
+                d.lastProbeZ = d.pos.z
+                hitY = fl.point.y
+                hitN = fl.normal
+                hitS = fl.surface
+              }
             }
-            const last = --count
-            if (i !== last) {
-              list[i] = list[last]
-              list[last] = d
-              matArr.copyWithin(i * 16, last * 16, last * 16 + 16)
-              colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
-              matDirty = colDirty = true
+            if (landed) {
+              // Paint crisp velocity-aligned surface-aware wet micro-spatter on the ACTUAL floor elevation!
+              if (d.canSpatter && !d.electric) {
+                _poolPos.set(d.pos.x, hitY, d.pos.z)
+                const spScale =
+                  kind === 'strand'
+                    ? 0.115 + Math.random() * 0.095
+                    : Math.max(0.055, d.baseSize * (5.2 + Math.random() * 3.0))
+                this.addMicroSpatter(_poolPos, hitN, d.vel, spScale, false, hitS)
+              }
+              const last = --count
+              if (i !== last) {
+                list[i] = list[last]
+                list[last] = d
+                matArr.copyWithin(i * 16, last * 16, last * 16 + 16)
+                colArr.copyWithin(i * 3, last * 3, last * 3 + 3)
+                matDirty = colDirty = true
+              }
+              continue
             }
-            continue
           }
           const spd2 = d.vel.lengthSq()
           if (kind === 'drop') {
@@ -5285,13 +5372,14 @@ export class GoreSystem {
         }
         let moved = false
         if (g.bounces < 4) {
+          const prevY = g.pos.y
           g.pos.addScaledVector(g.vel, dt)
           g.vel.y -= 17 * dt
           g.euler.x += g.rot.x * dt
           g.euler.y += g.rot.y * dt
           g.euler.z += g.rot.z * dt
           if (this.envProbe && Math.hypot(g.pos.x - g.lastProbeX, g.pos.z - g.lastProbeZ) > 0.9) {
-            const fl = this.envProbe.findFloor(g.pos.x, g.pos.y + 0.35, g.pos.z, 5.5)
+            const fl = this.envProbe.findFloor(g.pos.x, g.pos.y + 0.35, g.pos.z, 16.0)
             if (fl) {
               g.floorY = fl.point.y
               g.floorNormal.copy(fl.normal)
@@ -5301,36 +5389,66 @@ export class GoreSystem {
             g.lastProbeZ = g.pos.z
           }
           if (g.pos.y <= g.floorY + 0.04) {
-            g.pos.y = g.floorY + 0.04
-            g.vel.y = Math.abs(g.vel.y) * 0.34
-            g.vel.x *= 0.56
-            g.vel.z *= 0.56
-            g.rot.multiplyScalar(0.5)
-            g.bounces++
-            if (g.isMeat && (g.bounces === 1 || g.bounces === 2)) {
-              // Paint clustered instanced micro-spatters on meat gib bounces (zero draw-call bloat, never evicts corpse pools!)
-              _poolPos.set(g.pos.x, g.floorY, g.pos.z)
-              this.addMicroSpatter(
-                _poolPos,
-                g.floorNormal,
-                g.vel,
-                g.bounces === 1 ? 0.18 + Math.random() * 0.1 : 0.11 + Math.random() * 0.07,
-                false,
-                g.floorSurface,
-              )
-              if (g.bounces === 1) {
-                for (let k = 0; k < 2; k++) {
-                  const a = Math.random() * Math.PI * 2
-                  const r = 0.08 + Math.random() * 0.14
-                  _poolPos.set(g.pos.x + Math.cos(a) * r, g.floorY, g.pos.z + Math.sin(a) * r)
-                  this.addMicroSpatter(
-                    _poolPos,
-                    g.floorNormal,
-                    g.vel,
-                    0.085 + Math.random() * 0.06,
-                    false,
-                    g.floorSurface,
-                  )
+            let landed = true
+            if (this.envProbe) {
+              const probeY = Math.max(g.pos.y + 0.22, Math.min(prevY + 0.15, g.floorY + 0.45))
+              const fl = this.envProbe.findFloor(g.pos.x, probeY, g.pos.z, 16.0)
+              if (!fl) {
+                if (g.pos.y < -25) {
+                  g.ttl = 0
+                } else {
+                  g.floorY = g.pos.y - 16.0
+                  g.lastProbeX = g.pos.x
+                  g.lastProbeZ = g.pos.z
+                }
+                landed = false
+              } else if (fl.point.y < g.pos.y - 0.04 - 0.03) {
+                g.floorY = fl.point.y
+                g.floorNormal.copy(fl.normal)
+                g.floorSurface = fl.surface
+                g.lastProbeX = g.pos.x
+                g.lastProbeZ = g.pos.z
+                landed = false
+              } else {
+                g.floorY = fl.point.y
+                g.floorNormal.copy(fl.normal)
+                g.floorSurface = fl.surface
+                g.lastProbeX = g.pos.x
+                g.lastProbeZ = g.pos.z
+              }
+            }
+            if (landed) {
+              g.pos.y = g.floorY + 0.04
+              g.vel.y = Math.abs(g.vel.y) * 0.34
+              g.vel.x *= 0.56
+              g.vel.z *= 0.56
+              g.rot.multiplyScalar(0.5)
+              g.bounces++
+              if (g.isMeat && (g.bounces === 1 || g.bounces === 2)) {
+                // Paint clustered instanced micro-spatters on meat gib bounces (zero draw-call bloat, never evicts corpse pools!)
+                _poolPos.set(g.pos.x, g.floorY, g.pos.z)
+                this.addMicroSpatter(
+                  _poolPos,
+                  g.floorNormal,
+                  g.vel,
+                  g.bounces === 1 ? 0.18 + Math.random() * 0.1 : 0.11 + Math.random() * 0.07,
+                  false,
+                  g.floorSurface,
+                )
+                if (g.bounces === 1) {
+                  for (let k = 0; k < 2; k++) {
+                    const a = Math.random() * Math.PI * 2
+                    const r = 0.08 + Math.random() * 0.14
+                    _poolPos.set(g.pos.x + Math.cos(a) * r, g.floorY, g.pos.z + Math.sin(a) * r)
+                    this.addMicroSpatter(
+                      _poolPos,
+                      g.floorNormal,
+                      g.vel,
+                      0.085 + Math.random() * 0.06,
+                      false,
+                      g.floorSurface,
+                    )
+                  }
                 }
               }
             }
@@ -5366,6 +5484,7 @@ export class GoreSystem {
         continue
       }
       if (p.bounces < 5) {
+        const prevY = p.root.position.y
         p.root.position.addScaledVector(p.vel, dt)
         p.vel.y -= 18 * dt
         p.root.rotation.x += p.rot.x * dt
@@ -5400,7 +5519,7 @@ export class GoreSystem {
             p.root.position.x,
             p.root.position.y + 0.4,
             p.root.position.z,
-            6.0,
+            16.0,
           )
           if (fl) {
             p.floorY = fl.point.y
@@ -5411,41 +5530,72 @@ export class GoreSystem {
           p.lastProbeZ = p.root.position.z
         }
         if (p.root.position.y <= p.floorY + p.radius) {
-          p.root.position.y = p.floorY + p.radius
-          p.vel.y = Math.abs(p.vel.y) * 0.32
-          p.vel.x *= 0.52
-          p.vel.z *= 0.52
-          p.rot.multiplyScalar(0.45)
-          p.bounces++
-          if (p.bleeds && (p.bounces === 1 || p.bounces === 2)) {
-            _poolPos.set(p.root.position.x, p.floorY, p.root.position.z)
-            this.addPool(
-              _poolPos,
-              p.bounces === 1 ? 0.92 : 0.62,
-              p.floorNormal,
-              false,
-              false,
-              {
-                surface: p.floorSurface,
-                slowBleed: p.bounces === 2,
-                priority: p.bounces === 1 ? 2 : 1,
-                style: p.bounces === 1 && p.vel.lengthSq() > 4 ? 'smear' : 'pool',
-                dir: p.vel,
-              },
-            )
-          } else if (p.thermal && p.bounces === 1) {
-            _poolPos.set(p.root.position.x, p.floorY, p.root.position.z)
-            this.addPool(
-              _poolPos,
-              0.54,
-              p.floorNormal,
-              true,
-              false,
-              {
-                surface: p.floorSurface,
-                priority: 1,
-              },
-            )
+          let landed = true
+          if (this.envProbe) {
+            const probeY = Math.max(p.root.position.y + 0.22, Math.min(prevY + 0.15, p.floorY + 0.45))
+            const fl = this.envProbe.findFloor(p.root.position.x, probeY, p.root.position.z, 16.0)
+            if (!fl) {
+              if (p.root.position.y < -25) {
+                this.disposePiece(p)
+                this.pieces.splice(i, 1)
+                continue
+              }
+              p.floorY = p.root.position.y - 16.0
+              p.lastProbeX = p.root.position.x
+              p.lastProbeZ = p.root.position.z
+              landed = false
+            } else if (fl.point.y < p.root.position.y - p.radius - 0.03) {
+              p.floorY = fl.point.y
+              p.floorNormal.copy(fl.normal)
+              p.floorSurface = fl.surface
+              p.lastProbeX = p.root.position.x
+              p.lastProbeZ = p.root.position.z
+              landed = false
+            } else {
+              p.floorY = fl.point.y
+              p.floorNormal.copy(fl.normal)
+              p.floorSurface = fl.surface
+              p.lastProbeX = p.root.position.x
+              p.lastProbeZ = p.root.position.z
+            }
+          }
+          if (landed) {
+            p.root.position.y = p.floorY + p.radius
+            p.vel.y = Math.abs(p.vel.y) * 0.32
+            p.vel.x *= 0.52
+            p.vel.z *= 0.52
+            p.rot.multiplyScalar(0.45)
+            p.bounces++
+            if (p.bleeds && (p.bounces === 1 || p.bounces === 2)) {
+              _poolPos.set(p.root.position.x, p.floorY, p.root.position.z)
+              this.addPool(
+                _poolPos,
+                p.bounces === 1 ? 0.92 : 0.62,
+                p.floorNormal,
+                false,
+                false,
+                {
+                  surface: p.floorSurface,
+                  slowBleed: p.bounces === 2,
+                  priority: p.bounces === 1 ? 2 : 1,
+                  style: p.bounces === 1 && p.vel.lengthSq() > 4 ? 'smear' : 'pool',
+                  dir: p.vel,
+                },
+              )
+            } else if (p.thermal && p.bounces === 1) {
+              _poolPos.set(p.root.position.x, p.floorY, p.root.position.z)
+              this.addPool(
+                _poolPos,
+                0.54,
+                p.floorNormal,
+                true,
+                false,
+                {
+                  surface: p.floorSurface,
+                  priority: 1,
+                },
+              )
+            }
           }
         }
       }

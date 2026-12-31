@@ -932,12 +932,14 @@ export class DestructibleEnvironment {
     hitPt: Vec,
     envNormal: Vec,
   ): DestructibleSurfaceSupport {
-    const n = envNormal.clone()
-    if (n.lengthSq() < 1e-6) n.copy(pane.normal)
+    const n = new V(pane.normal.x, 0, pane.normal.z)
+    if (n.lengthSq() < 1e-6) n.set(Math.sin(pane.yaw), 0, Math.cos(pane.yaw))
     else n.normalize()
+    const rel = hitPt.clone().sub(pane.worldCenter)
+    const sideDot = envNormal.dot(n)
+    if (sideDot < -1e-4 || (Math.abs(sideDot) <= 1e-4 && rel.dot(n) < -1e-4)) n.negate()
     const faceV = new V(0, 1, 0)
     const faceU = new V().crossVectors(faceV, n).normalize()
-    const rel = hitPt.clone().sub(pane.worldCenter)
     const u = rel.dot(faceU)
     const v = rel.dot(faceV)
     const halfW = pane.width * 0.48
@@ -1143,9 +1145,12 @@ export class DestructibleEnvironment {
    * Forever War Nova Vaporization: erase every barrier segment, glass pane (including frame!),
    * and fixture inside `radius` completely out of existence — ZERO rubble stubs or frames left!
    */
-  vaporizeSphere(center: Vec, radius: number): { vaporizedHandles: number[]; count: number } {
+  vaporizeSphere(
+    center: Vec,
+    radius: number,
+  ): { vaporizedHandles: number[]; count: number; barriersVaporized: number } {
     const vaporizedHandles: number[] = []
-    if (!this.root.visible) return { vaporizedHandles, count: 0 }
+    if (!this.root.visible) return { vaporizedHandles, count: 0, barriersVaporized: 0 }
 
     const touchedBarriers = new Set<number>()
     for (const seg of this.barriers) {
@@ -1206,7 +1211,11 @@ export class DestructibleEnvironment {
       vaporizedHandles.push(fix.collider.handle)
     }
 
-    return { vaporizedHandles, count: vaporizedHandles.length }
+    return {
+      vaporizedHandles,
+      count: vaporizedHandles.length,
+      barriersVaporized: touchedBarriers.size,
+    }
   }
 
   setAlarmMode(active: boolean) {

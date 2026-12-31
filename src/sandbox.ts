@@ -1054,6 +1054,7 @@ export class Sandbox {
   private _rkProbe = new V()
   private _rkRight = new V()
   private _rkChest = new V()
+  private _rkEnvHitToi = Infinity
   private _grPlanOrigin = new V()
   private _grPlanVel = new V()
   private _grPlanLanding = new V()
@@ -1393,6 +1394,8 @@ export class Sandbox {
       this.fx.clear()
       this.gore.clear()
       this.clearCorpses()
+      this._squadViews.length = 0
+      this._squadViewPool.length = 0
       for (const b of this.bots.splice(0)) this.removeBot(b)
       this.clearProps()
       this.destruction.clearBeforeSectorDispose()
@@ -1853,6 +1856,8 @@ export class Sandbox {
     this.lastHit = undefined
     this.matrixSynced.clear()
     this._targets.length = 0
+    this._squadViews.length = 0
+    this._squadViewPool.length = 0
     this.squad.reset()
     // Clear in-flight shots, grenades, and debris before removing RigidBodies & disposing shared geometries.
     for (const s of this.shots) s.obj.visible = false
@@ -2119,6 +2124,8 @@ export class Sandbox {
     this.slotSelection.fill(0)
     this.lastHit = undefined
     this.clearCorpses()
+    this._squadViews.length = 0
+    this._squadViewPool.length = 0
     if (this.isMissionMode && this.sector.botSpawns) {
       for (const b of this.bots.splice(0)) this.removeBot(b)
       this.sector.botSpawns.forEach((sp, i) =>
@@ -2497,6 +2504,8 @@ export class Sandbox {
     this.staticDecalMeshes = []
     this.staticAnimatedMeshes = []
     this.staticOverlayQuads = []
+    this.decalStaticCands.length = 0
+    this.decalQueryOverlays.length = 0
     this.decalGridCols = 0
     this.decalGridRows = 0
     this.decalTriCount = 0
@@ -2971,6 +2980,7 @@ export class Sandbox {
           break
         }
       }
+      animCands.length = 0
     }
 
     // 2. Pre-indexed stationary destructible Jersey barriers & intact/cracked observation glass panes
@@ -9036,7 +9046,6 @@ export class Sandbox {
     const downed = isDowned(b.anatomy)
     const limping = !downed && fracturedLegCount(b.anatomy) === 1
     if (b.model.rocketMuzzle) {
-      b.model.root.updateMatrixWorld(true)
       b.model.rocketMuzzle.getWorldPosition(outOrigin)
       if (assumeStanding && !downed && !limping) {
         outOrigin.y = Math.max(outOrigin.y, bp.y + 0.54)
@@ -9089,6 +9098,7 @@ export class Sandbox {
    * secondary fuel barrel explosions next to their own squadmates.
    */
   private isRocketShotSafe(b: Bot, origin: Vec, aimAt: Vec, dir: Vec, targetDist: number): boolean {
+    this._rkEnvHitToi = Infinity
     if (!Number.isFinite(targetDist) || targetDist < 7.2) {
       this.lastRocketRejectReason = 'range'
       return false
@@ -9109,6 +9119,7 @@ export class Sandbox {
 
     // 2. Centerline environment impact & self-standoff check
     const envHit = this.rayEnvironmentHit(origin, dir, Math.min(100, targetDist + 2.5))
+    this._rkEnvHitToi = envHit ? envHit.timeOfImpact : Infinity
     const impactDist = envHit ? envHit.timeOfImpact : targetDist
     if (impactDist < 7.2) {
       this.lastRocketRejectReason = 'close_wall'
@@ -9224,13 +9235,19 @@ export class Sandbox {
     return true
   }
 
-  private spawnRocket(b: Bot, targetPos: Vec) {
+  private spawnRocket(b: Bot, targetPos: Vec, preOrigin?: Vec, preAim?: Vec, preDir?: Vec) {
     const visual = this.fx.acquireRocket()
     if (!visual) return
     const origin = new V()
     const aimAt = new V()
     const dir = new V()
-    this.computeRocketLaunch(b, targetPos, origin, aimAt, dir, false)
+    if (preOrigin && preAim && preDir) {
+      origin.copy(preOrigin)
+      aimAt.copy(preAim)
+      dir.copy(preDir)
+    } else {
+      this.computeRocketLaunch(b, targetPos, origin, aimAt, dir, false)
+    }
 
     visual.root.position.copy(origin)
     visual.root.lookAt(this._projTrail.copy(origin).add(dir))
@@ -10998,7 +11015,6 @@ export class Sandbox {
     const eyeDrop = currentEyeDrop(b.loc, b.anatomy)
     this._grPlanChest.set(bp.x, bp.y + 0.44 - eyeDrop, bp.z)
     if (!b.anatomy.severed.armL) {
-      b.model.root.updateMatrixWorld(true)
       b.model.forearms[1].getWorldPosition(outOrigin)
       outOrigin.y += 0.14
     } else {
@@ -11192,7 +11208,6 @@ export class Sandbox {
     } else {
       origin = new V()
       if (!b.anatomy.severed.armL) {
-        b.model.root.updateMatrixWorld(true)
         b.model.forearms[1].getWorldPosition(origin)
         origin.y += 0.14
       } else {
@@ -11648,6 +11663,7 @@ export class Sandbox {
 
     // 2. Completely erase all destructible barriers (no rubble stubs!), glass panes (+ frames!), and fixtures!
     const dv = this.destructibles.vaporizeSphere(center, R)
+    if (dv.barriersVaporized > 0) this.syncNavBarriers()
     for (const h of dv.vaporizedHandles) {
       this.fx.clearDecalsForOwner(h)
       this.purgeGoreForDestructible(h)
@@ -13496,10 +13512,11 @@ export class Sandbox {
             ai.callTag = 'HOLD'
           } else {
             const rStart = this._laserStart.copy(this._rkOrigin)
-            const envBlock = this.rayEnvironmentHit(rStart, this._rkDir, rDistCheck)
-            this._laserEnd
-              .copy(rStart)
-              .addScaledVector(this._rkDir, envBlock ? envBlock.timeOfImpact : rDistCheck)
+            const laserDist =
+              rDistCheck <= 100
+                ? Math.min(this._rkEnvHitToi, rDistCheck)
+                : (this.rayEnvironmentHit(rStart, this._rkDir, rDistCheck)?.timeOfImpact ?? rDistCheck)
+            this._laserEnd.copy(rStart).addScaledVector(this._rkDir, laserDist)
             this.fx.showLaser(rStart, this._laserEnd, prog)
             if ((prevProg < 0.18 && prog >= 0.18) || (prevProg < 0.66 && prog >= 0.66)) {
               this.fx.rocketLock(prog, rStart)
@@ -13516,7 +13533,7 @@ export class Sandbox {
                 false,
               )
               if (this.isRocketShotSafe(b, this._rkOrigin, this._rkAim, this._rkDir, finalDist)) {
-                this.spawnRocket(b, ai.rocketTarget)
+                this.spawnRocket(b, ai.rocketTarget, this._rkOrigin, this._rkAim, this._rkDir)
                 b.fire = Math.max(b.fire, 0.85)
               } else {
                 ai.rocketCooldown = 1.0

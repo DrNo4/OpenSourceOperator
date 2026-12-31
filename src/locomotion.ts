@@ -237,11 +237,74 @@ export function currentEyeDrop(loc: SoldierLocomotion, anatomy: AnatomyState): n
  * distance-driven stride & crawl phases, knockdown collapse physics, and smooth posture blends).
  */
 export function updateLocomotion(loc: SoldierLocomotion, inp: LocomotionInput) {
-  const dt = Math.max(0, inp.dt)
   loc.footstep = null
   loc.crawlStep = null
   loc.downedImpact = false
-  if (dt <= 0) return
+  if (!Number.isFinite(inp.dt) || inp.dt <= 0) return
+  const dt = inp.dt
+  if (!Number.isFinite(inp.pos.x + inp.pos.y + inp.pos.z)) {
+    if (!Number.isFinite(loc.velX)) loc.velX = 0
+    if (!Number.isFinite(loc.velZ)) loc.velZ = 0
+    if (!Number.isFinite(loc.speed)) loc.speed = 0
+    return
+  }
+
+  const statePoisoned = !Number.isFinite(
+    loc.velX +
+      loc.velZ +
+      loc.speed +
+      loc.legYaw +
+      loc.aimYaw +
+      loc.aimPitch +
+      loc.headYawOffset +
+      loc.leanFwd +
+      loc.leanSide +
+      loc.lastPosX +
+      loc.lastPosZ +
+      loc.crouch +
+      loc.downedBlend +
+      loc.downedVel +
+      loc.downedBounce +
+      loc.proneBlend +
+      loc.crawlMoveBlend +
+      loc.sprintBlend +
+      loc.aimBlend +
+      loc.reloadBlend +
+      loc.peekLean +
+      loc.suppressDuck +
+      loc.stridePhase +
+      loc.crawlPhase +
+      loc.idleTime +
+      loc.scanAngle +
+      loc.scanTarget +
+      loc.scanTimer +
+      loc.pivotStep +
+      loc.lungePhase,
+  )
+  if (statePoisoned) {
+    loc.headYawOffset = 0
+    loc.crouch = 0
+    loc.downedBlend = 0
+    loc.downedVel = 0
+    loc.downedBounce = 0
+    loc.proneBlend = 0
+    loc.crawlMoveBlend = 0
+    loc.sprintBlend = 0
+    loc.aimBlend = 0
+    loc.reloadBlend = 0
+    loc.peekLean = 0
+    loc.suppressDuck = 0
+    loc.stridePhase = 0
+    loc.lastStepHalf = 0
+    loc.crawlPhase = 0
+    loc.lastCrawlHalf = 0
+    loc.idleTime = 0
+    loc.scanAngle = 0
+    loc.scanTarget = 0
+    loc.scanTimer = 0
+    loc.pivotStep = 0
+    loc.lungePhase = 0
+  }
 
   const a = inp.anatomy
   const legsLost = severedLegCount(a)
@@ -250,19 +313,23 @@ export function updateLocomotion(loc: SoldierLocomotion, inp: LocomotionInput) {
   const downed = isDowned(a)
   const limping = !downed && fracLegs === 1
 
-  const dxLook = inp.lookTarget.x - inp.pos.x
-  const dzLook = inp.lookTarget.z - inp.pos.z
+  const fallbackYaw = Number.isFinite(loc.aimYaw) ? loc.aimYaw : 0
+  const lookFinite = Number.isFinite(inp.lookTarget.x + inp.lookTarget.y + inp.lookTarget.z)
+  const dxLook = lookFinite ? inp.lookTarget.x - inp.pos.x : 0
+  const dzLook = lookFinite ? inp.lookTarget.z - inp.pos.z : 0
   const horizLook = Math.hypot(dxLook, dzLook)
-  const targetAimYaw = horizLook > 1e-4 ? Math.atan2(dxLook, dzLook) : loc.aimYaw
+  const targetAimYaw = horizLook > 1e-4 ? Math.atan2(dxLook, dzLook) : fallbackYaw
   const eyeY = inp.pos.y + 0.56 - currentEyeDrop(loc, a)
   const targetAimPitch =
-    horizLook > 0.35 ? T.MathUtils.clamp(Math.atan2(inp.lookTarget.y - eyeY, horizLook), -0.62, 1.12) : 0
+    lookFinite && horizLook > 0.35
+      ? T.MathUtils.clamp(Math.atan2(inp.lookTarget.y - eyeY, horizLook), -0.62, 1.12)
+      : 0
 
   // Detect instant setup teleport (e.g. test positioning or respawn) and snap orientation cleanly
   const teleportSq =
     (inp.pos.x - loc.lastPosX) * (inp.pos.x - loc.lastPosX) +
     (inp.pos.z - loc.lastPosZ) * (inp.pos.z - loc.lastPosZ)
-  if (!loc.initialized || teleportSq > 1.0) {
+  if (!loc.initialized || !(teleportSq <= 1.0) || statePoisoned) {
     loc.initialized = true
     loc.legYaw = targetAimYaw
     loc.aimYaw = targetAimYaw
@@ -309,7 +376,9 @@ export function updateLocomotion(loc: SoldierLocomotion, inp: LocomotionInput) {
   }
 
   // Smooth horizontal acceleration & deceleration (heavier floor drag while crawling!)
-  const desiredSpeed = Math.hypot(inp.desiredVelX, inp.desiredVelZ)
+  const desiredVelX = Number.isFinite(inp.desiredVelX) ? inp.desiredVelX : 0
+  const desiredVelZ = Number.isFinite(inp.desiredVelZ) ? inp.desiredVelZ : 0
+  const desiredSpeed = Math.hypot(desiredVelX, desiredVelZ)
   const roleAccelMul = inp.role === 'heavy' ? 0.78 : inp.role === 'recon' ? 1.18 : 1
   const baseAccel = downed ? (desiredSpeed > loc.speed ? 7.5 : 13.5) : desiredSpeed > loc.speed ? 11.5 : 14.0
   const accelRate = baseAccel * roleAccelMul
@@ -317,8 +386,8 @@ export function updateLocomotion(loc: SoldierLocomotion, inp: LocomotionInput) {
   const prevVz = loc.velZ
   // While mid-collapse (downedBlend < 0.85), dampen crawling drive so they actually fall first!
   const fallMoveScale = downed && loc.downedBlend < 0.85 ? 0.12 : 1
-  loc.velX = damp(loc.velX, inp.desiredVelX * fallMoveScale, accelRate, dt)
-  loc.velZ = damp(loc.velZ, inp.desiredVelZ * fallMoveScale, accelRate, dt)
+  loc.velX = damp(loc.velX, desiredVelX * fallMoveScale, accelRate, dt)
+  loc.velZ = damp(loc.velZ, desiredVelZ * fallMoveScale, accelRate, dt)
   loc.speed = Math.hypot(loc.velX, loc.velZ)
 
   // Compute acceleration lean in local lower-body coordinates
@@ -450,7 +519,8 @@ export function updateLocomotion(loc: SoldierLocomotion, inp: LocomotionInput) {
   }
 
   // Smooth posture & action blends
-  const targetCrouch = !downed && !limping ? T.MathUtils.clamp(inp.wantCrouch, 0, 1) : 0
+  const wantCrouch = Number.isFinite(inp.wantCrouch) ? inp.wantCrouch : 0
+  const targetCrouch = !downed && !limping ? T.MathUtils.clamp(wantCrouch, 0, 1) : 0
   loc.crouch = damp(loc.crouch, targetCrouch, 8.5, dt)
   loc.sprintBlend = damp(loc.sprintBlend, sprintingNow ? 1 : 0, 9.5, dt)
   const wantAim =
@@ -473,10 +543,13 @@ export function updateLocomotion(loc: SoldierLocomotion, inp: LocomotionInput) {
   } else {
     loc.grenadePhase = -1
   }
-  loc.peekLean = damp(loc.peekLean, downed ? 0 : T.MathUtils.clamp(inp.wantPeekLean, -1, 1), 9.5, dt)
+  const wantPeekLean = Number.isFinite(inp.wantPeekLean) ? inp.wantPeekLean : 0
+  const flinchDuck = Number.isFinite(inp.flinchDuck) ? inp.flinchDuck : 0
+  const suppressed = Number.isFinite(inp.suppressed) ? inp.suppressed : 0
+  loc.peekLean = damp(loc.peekLean, downed ? 0 : T.MathUtils.clamp(wantPeekLean, -1, 1), 9.5, dt)
   loc.suppressDuck = damp(
     loc.suppressDuck,
-    T.MathUtils.clamp(inp.flinchDuck + inp.suppressed * 0.38, 0, 1),
+    T.MathUtils.clamp(flinchDuck + suppressed * 0.38, 0, 1),
     12,
     dt,
   )
@@ -484,10 +557,11 @@ export function updateLocomotion(loc: SoldierLocomotion, inp: LocomotionInput) {
   // Subtle living idle breathing & head scan
   loc.idleTime += dt
   if (!inp.hostile && loc.speed < 0.15 && !downed) {
+    const phase = Number.isFinite(inp.phase) ? inp.phase : 0
     loc.scanTimer -= dt
     if (loc.scanTimer <= 0) {
-      loc.scanTimer = 2.4 + (Math.sin(loc.idleTime * 1.7 + inp.phase) + 1) * 0.5 * 2.2
-      loc.scanTarget = Math.sin(loc.idleTime * 2.3 + inp.phase) * 0.085
+      loc.scanTimer = 2.4 + (Math.sin(loc.idleTime * 1.7 + phase) + 1) * 0.5 * 2.2
+      loc.scanTarget = Math.sin(loc.idleTime * 2.3 + phase) * 0.085
     }
     loc.scanAngle = damp(loc.scanAngle, loc.scanTarget, 3.2, dt)
   } else {

@@ -247,6 +247,14 @@ function rayObb(
     // Transform direction vector without translation (humanoid parts are unit-scaled).
     _rd.copy(dir).transformDirection(_inv)
   }
+  if (
+    !Number.isFinite(_ro.x + _ro.y + _ro.z + _rd.x + _rd.y + _rd.z) ||
+    !Number.isFinite(cx + cy + cz + hx + hy + hz) ||
+    !(_rd.lengthSq() > 1e-12) ||
+    !(maxDist >= 0)
+  ) {
+    return -1
+  }
   let tmin = 0
   let tmax = maxDist
   let hitAxis = -1

@@ -233,8 +233,11 @@ void main() {
 
     // Depth-based Atmospheric Aerial Perspective (Rayleigh blue lift + warm Mie desert horizon dust)
     float distFactor = 1.0 - exp(-max(0.0, linZ - 14.0) * 0.0072);
-    vec2 toSun = vUv - uSunScreen;
-    float sunAlign = exp(-dot(toSun, toSun) * 2.8) * max(0.0, uSunVisible);
+    float sunAlign = 0.0;
+    if (uSunVisible > 0.0) {
+      vec2 toSun = vUv - uSunScreen;
+      sunAlign = exp(-dot(toSun, toSun) * 2.8) * uSunVisible;
+    }
     vec3 rayleighHaze = vec3(0.64, 0.72, 0.84) * 0.68;
     vec3 desertDust = vec3(0.95, 0.72, 0.48) * 0.72;
     vec3 aerialCol = mix(rayleighHaze, desertDust, clamp(0.55 + sunAlign * 0.45, 0.0, 1.0));
@@ -1069,10 +1072,20 @@ export class PostFX {
       _sunView.copy(SUN_DIRECTION).transformDirection(persp.matrixWorldInverse).normalize()
       persp.getWorldDirection(_camFwd)
       const sunDot = _camFwd.dot(SUN_DIRECTION)
-      const sunVis = T.MathUtils.smoothstep(sunDot, 0.15, 0.72)
-      _sunClip.copy(persp.position).addScaledVector(SUN_DIRECTION, 100).project(persp)
-      const sunU = _sunClip.x * 0.5 + 0.5
-      const sunV = _sunClip.y * 0.5 + 0.5
+      let sunVis = Number.isFinite(sunDot) ? T.MathUtils.smoothstep(sunDot, 0.15, 0.72) : 0
+      let sunU = 0.5
+      let sunV = 0.5
+      if (sunVis > 0) {
+        _sunClip.copy(persp.position).addScaledVector(SUN_DIRECTION, 100).project(persp)
+        const u = _sunClip.x * 0.5 + 0.5
+        const v = _sunClip.y * 0.5 + 0.5
+        if (Number.isFinite(u) && Number.isFinite(v)) {
+          sunU = u
+          sunV = v
+        } else {
+          sunVis = 0
+        }
+      }
 
       // 2. Half-res GTAO + Screen-Space Sun Contact Shadows
       this.gtaoMat.uniforms.tDepth.value = this.worldTarget.depthTexture
