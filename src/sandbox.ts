@@ -16,6 +16,15 @@ import { MissionController, type MissionBotView } from './mission'
 import { AirstrikeController, type AirstrikeImpactEvent, type AirstrikeOrdnance } from './airstrike'
 import { DestructibleEnvironment, type BarrierStage, type DestructibleHitResult } from './destructibles'
 import { WorldDestructionSystem } from './destruction'
+import { SeededRng } from './rng'
+import {
+  CombatTelemetry,
+  DebugOverlay,
+  type DebugBotSnapshot,
+  type DebugGrenadeSnapshot,
+  type GrenadeRejectReason,
+  type RocketRejectReason,
+} from './debug'
 import {
   buildGrenadeInventory,
   formatGrenadeCount,
@@ -23,6 +32,7 @@ import {
   grenadeSpec,
   nextGrenadeKind,
   type GrenadeKind,
+  type GrenadeSpec,
   type GrenadeSupplyMode,
   type NovaDeliveryMode,
   type ResolvedNovaDelivery,
@@ -216,6 +226,7 @@ export const defaults = {
   respawn: true,
   god: false,
   hints: true,
+  debugOverlay: false,
   tint: '#ff7824',
   quality: 1,
   grenadeSupply: 'unlimited' as GrenadeSupplyMode,
@@ -640,6 +651,9 @@ export type Grenade = {
   kind?: GrenadeKind
   fromPlayer?: boolean
   blastRadius?: number
+  predictedLanding?: Vec
+  throwOrigin?: Vec
+  predictedPath?: Vec[]
 }
 
 export type GrenadePrimeState = {
@@ -802,6 +816,13 @@ export class Sandbox {
   gore: GoreSystem
   airstrike: AirstrikeController
   destruction: WorldDestructionSystem
+  debugOverlay: DebugOverlay
+  telemetry = new CombatTelemetry()
+  private rng = new SeededRng()
+  private lastRocketRejectReason: RocketRejectReason = 'range'
+  private lastGrenadeRejectReason: GrenadeRejectReason = 'off_target'
+  private _debugBots: DebugBotSnapshot[] = []
+  private _debugGrenades: DebugGrenadeSnapshot[] = []
   mode: SectorId = 'sandbox'
   sector!: SectorInstance
   mission = new MissionController()
@@ -868,12 +889,16 @@ export class Sandbox {
   heWallsBreached = 0
   rocketsIntercepted = 0
   rocketsDeflected = 0
+  rocketsHeldForSafety = 0
+  grenadesHeldForSafety = 0
   selectedGrenade: GrenadeKind = 'frag'
   grenadeInventory: Record<GrenadeKind, number> = buildGrenadeInventory(defaults.grenadeSupply)
   grenadePrime: GrenadePrimeState | null = null
   grenadeThrowAnim = 0
   grenadeThrowKind: GrenadeKind = 'frag'
   grenadeCooldown = 0
+  grenadePreviewRange = 0
+  grenadePreviewLanding = new V()
   damage = 0
   regen = 0
   clotTimer = 0
@@ -1014,11 +1039,30 @@ export class Sandbox {
   private _flankCand = new V()
   private _tickPlayerPos = new V()
   private _moveDest = new V()
-  private _arcPoints = Array.from({ length: 32 }, () => new V())
+  private _arcPoints = Array.from({ length: 48 }, () => new V())
+  private _arcSimBuf = Array.from({ length: 170 }, () => new V())
   private _arcPos = new V()
   private _arcVel = new V()
   private _arcDir = new V()
   private _arcLanding = new V()
+  private _throwAimDir = new V()
+  private _throwConvPt = new V()
+  private _rkOrigin = new V()
+  private _rkAim = new V()
+  private _rkDir = new V()
+  private _rkImpact = new V()
+  private _rkProbe = new V()
+  private _rkRight = new V()
+  private _rkChest = new V()
+  private _grPlanOrigin = new V()
+  private _grPlanVel = new V()
+  private _grPlanLanding = new V()
+  private _grSimPos = new V()
+  private _grSimVel = new V()
+  private _grPlanAim = new V()
+  private _grPlanChest = new V()
+  private _grBounceNorm = new V()
+  private _grBounceTan = new V()
   private _ammoScratchA = new V()
   private _ammoScratchB = new V()
   private _ammoScratchC = new V()
@@ -1168,6 +1212,7 @@ export class Sandbox {
     this._lastPoolPersistence = this.settings.corpseDuration
     this.airstrike = new AirstrikeController(scene)
     this.destruction = new WorldDestructionSystem(scene, this.world)
+    this.debugOverlay = new DebugOverlay(scene)
     this.gore.setCarveUniforms(this.destruction.getCarveUniforms())
     this.fx.setCarveUniforms(this.destruction.getCarveUniforms())
     this.propModels = [propModel(false), propModel(true)]
@@ -1178,6 +1223,83 @@ export class Sandbox {
     this.controller.setCharacterMass(15)
     this.mountSector('sandbox', false)
     this.reset()
+  }
+
+  private rand(): number {
+    return this.rng.next()
+  }
+
+  setSeed(seed: number | null) {
+    this.rng.setSeed(seed)
+  }
+
+  getSeed(): number | null {
+    return this.rng.getSeed()
+  }
+
+  setDebugOverlay(enabled: boolean) {
+    this.settings.debugOverlay = enabled
+    this.debugOverlay.setEnabled(enabled)
+    if (enabled) this.updateDebugOverlay()
+  }
+
+  private updateDebugOverlay() {
+    if (!this.settings.debugOverlay) return
+    if (!this.debugOverlay.isEnabled()) this.debugOverlay.setEnabled(true)
+    const botSnaps = this._debugBots
+    botSnaps.length = this.bots.length
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      const bp = b.body.translation()
+      let entry = botSnaps[i]
+      if (!entry) {
+        entry = {
+          pos: new V(bp.x, bp.y, bp.z),
+          alive: b.anatomy.alive,
+          extracted: b.ai.extracted,
+          state: b.ai.state,
+          order: b.ai.squadOrder,
+          coverId: b.ai.coverId,
+          coverPos: b.ai.coverPos.clone(),
+          rocketWindup: b.ai.rocketWindup,
+          grenadeWindup: b.ai.grenadeWindup,
+          isHvt: b.ai.isHvt,
+        }
+        botSnaps[i] = entry
+      } else {
+        entry.pos.set(bp.x, bp.y, bp.z)
+        entry.alive = b.anatomy.alive
+        entry.extracted = b.ai.extracted
+        entry.state = b.ai.state
+        entry.order = b.ai.squadOrder
+        entry.coverId = b.ai.coverId
+        entry.coverPos.copy(b.ai.coverPos)
+        entry.rocketWindup = b.ai.rocketWindup
+        entry.grenadeWindup = b.ai.grenadeWindup
+        entry.isHvt = b.ai.isHvt
+      }
+    }
+    const grSnaps = this._debugGrenades
+    grSnaps.length = this.grenades.length
+    for (let i = 0; i < this.grenades.length; i++) {
+      const gr = this.grenades[i]
+      let entry = grSnaps[i]
+      if (!entry) {
+        entry = {
+          pos: gr.pos.clone(),
+          predictedLanding: gr.predictedLanding,
+          blastRadius: gr.blastRadius ?? 5.2,
+          fromPlayer: !!gr.fromPlayer,
+        }
+        grSnaps[i] = entry
+      } else {
+        entry.pos.copy(gr.pos)
+        entry.predictedLanding = gr.predictedLanding
+        entry.blastRadius = gr.blastRadius ?? 5.2
+        entry.fromPlayer = !!gr.fromPlayer
+      }
+    }
+    this.debugOverlay.update(this.worldTime, botSnaps, grSnaps, this.telemetry)
   }
 
   /** Attach an exterior persistent world mesh (desert sand, boulders, pebbles, bushes, shadows) for lazy carve shader swapping. */
@@ -1940,6 +2062,9 @@ export class Sandbox {
     this.release()
     this.effectsReset()
     this.squad.reset()
+    this.rng.reset()
+    this.telemetry.reset()
+    this.debugOverlay.reset()
     this.matrixSynced.clear()
     this._targets.length = 0
     this.time =
@@ -1956,6 +2081,8 @@ export class Sandbox {
       this.heWallsBreached =
       this.rocketsIntercepted =
       this.rocketsDeflected =
+      this.rocketsHeldForSafety =
+      this.grenadesHeldForSafety =
       this.saberDeflections =
       this.saberPerfectDeflects =
       this.barrelExplosions =
@@ -1974,14 +2101,20 @@ export class Sandbox {
     this.grenadePrime = null
     this.grenadeThrowAnim = 0
     this.grenadeCooldown = 0
+    this.grenadePreviewRange = 0
+    this.grenadePreviewLanding.setScalar(0)
     this.sector.setAlarmVisual?.(false)
     this.sector.setMainframeState?.('idle', 0)
     this.sector.setExfilActive?.(false)
     this.sector.setVipEvacVisual?.(false)
     this.mission.reset(this.isMissionMode, this.sector.missionKind ?? 'sabotage')
     this.nearbyTerminal = null
+    this._tickCount = 0
     this._threatMapTimer = 0
+    this._lastThreatPos.set(999, 999, 999)
+    this._lastThreatYaw = 999
     this._lastHazardCount = -1
+    this.lastSmokeTime = -99
     this.kit = 0
     this.slotSelection.fill(0)
     this.lastHit = undefined
@@ -2064,6 +2197,8 @@ export class Sandbox {
     this.grenadePrime = null
     this.grenadeThrowAnim = 0
     this.grenadeCooldown = 0
+    this.grenadePreviewRange = 0
+    this.grenadePreviewLanding.setScalar(0)
     this.fx.hideGrenadePreview()
     this.smokeClouds.length = 0
     this.lastSmokeTime = -99
@@ -3746,21 +3881,21 @@ export class Sandbox {
     b.poseDirty = true
     b.model.muzzleFlash.visible = false
     const heavy = T.MathUtils.clamp((impulse - 2.0) / 10, 0, 1)
-    const kick = 0.65 + heavy * 2.4 + Math.random() * (0.45 + heavy * 0.9)
-    const lift = 0.55 + heavy * 1.9 + Math.random() * (0.35 + heavy * 0.7)
+    const kick = 0.65 + heavy * 2.4 + this.rand() * (0.45 + heavy * 0.9)
+    const lift = 0.55 + heavy * 1.9 + this.rand() * (0.35 + heavy * 0.7)
     const vel = dir
       .clone()
       .normalize()
       .multiplyScalar(kick)
       .add(
         new V(
-          b.loc.velX * 0.85 + (Math.random() - 0.5) * (0.7 + heavy),
+          b.loc.velX * 0.85 + (this.rand() - 0.5) * (0.7 + heavy),
           lift,
-          b.loc.velZ * 0.85 + (Math.random() - 0.5) * (0.7 + heavy),
+          b.loc.velZ * 0.85 + (this.rand() - 0.5) * (0.7 + heavy),
         ),
       )
     const spin = 2.2 + heavy * 5.2
-    const rot = new V((Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin, 2.0 + Math.random() * spin)
+    const rot = new V((this.rand() - 0.5) * spin, (this.rand() - 0.5) * spin, 2.0 + this.rand() * spin)
     this.gore.spawnEquipmentDebris(b.model.weapon, vel, rot, 0.06, 7.5)
     b.model.weapon.visible = false
     this.fx.audio.equipmentDrop('weapon', vec(b.body.translation()))
@@ -4460,7 +4595,7 @@ export class Sandbox {
       const zone: HitZone = lethal
         ? 'vitals'
         : intactLimbs.length
-          ? intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
+          ? intactLimbs[Math.floor(this.rand() * intactLimbs.length)]
           : 'torso'
       this.applyAnatomicalHit(b, zone, bPos, unit, unit.clone().negate(), new V(0, 0.2, 0.14), {
         limbDamage: epicenter ? 150 : lethal ? 115 : 55,
@@ -4493,11 +4628,11 @@ export class Sandbox {
       if (p.ignitedFuse > 0) {
         p.ignitedFuse -= worldDt
         const bp = p.body.translation()
-        if (Math.random() < 0.75) {
+        if (this.rand() < 0.75) {
           this.fx.burst(new V(bp.x, bp.y + 0.35, bp.z), 0xff8a20, 4, 5.2)
           this.fx.smoke(
             new V(bp.x, bp.y + 0.45, bp.z),
-            new V((Math.random() - 0.5) * 1.4, 2.2 + Math.random() * 1.4, (Math.random() - 0.5) * 1.4),
+            new V((this.rand() - 0.5) * 1.4, 2.2 + this.rand() * 1.4, (this.rand() - 0.5) * 1.4),
             { color: 0x201916, size: 0.28, grow: 0.95, life: 0.65, opacity: 0.56, rise: 1.1 },
           )
         }
@@ -4524,8 +4659,8 @@ export class Sandbox {
               lk.spillTimer = -1
               this.fx.addSurfaceDecal(new V(pt.x, 0.02, pt.z), up, {
                 tile: 'oil_spill',
-                scaleX: 1.05 + Math.random() * 0.45,
-                scaleY: 1.05 + Math.random() * 0.45,
+                scaleX: 1.05 + this.rand() * 0.45,
+                scaleY: 1.05 + this.rand() * 0.45,
                 tint: 0xffffff,
               })
             }
@@ -4541,7 +4676,7 @@ export class Sandbox {
             if (lk.flaming) {
               this.fx.line(
                 worldPt,
-                worldPt.clone().addScaledVector(worldDir, 0.55 + Math.random() * 0.35),
+                worldPt.clone().addScaledVector(worldDir, 0.55 + this.rand() * 0.35),
                 0xff9c28,
                 0.042,
                 0.06,
@@ -4551,7 +4686,7 @@ export class Sandbox {
               // Pressurized dark fuel/oil stream spraying out of bullet puncture!
               this.fx.line(
                 worldPt,
-                worldPt.clone().addScaledVector(worldDir, 0.32 + Math.random() * 0.2),
+                worldPt.clone().addScaledVector(worldDir, 0.32 + this.rand() * 0.2),
                 0x282c32,
                 0.015,
                 0.055,
@@ -5474,13 +5609,7 @@ export class Sandbox {
           for (let i = 0; i < 4; i++) {
             const jitter = dir
               .clone()
-              .add(
-                new V(
-                  (Math.random() - 0.5) * 0.34,
-                  (Math.random() - 0.5) * 0.28,
-                  (Math.random() - 0.5) * 0.34,
-                ),
-              )
+              .add(new V((this.rand() - 0.5) * 0.34, (this.rand() - 0.5) * 0.28, (this.rand() - 0.5) * 0.34))
               .normalize()
             const sideHit = this.probeVisualRay(origin, jitter, rayMax, false)
             if (sideHit) {
@@ -5491,7 +5620,7 @@ export class Sandbox {
                 spPt,
                 sideHit.normal,
                 jitter.multiplyScalar(4.5),
-                0.11 + Math.random() * 0.11,
+                0.11 + this.rand() * 0.11,
                 Math.abs(sideHit.normal.y) < 0.7,
                 sideHit.surface,
               )
@@ -5510,8 +5639,8 @@ export class Sandbox {
       )
       const coneSpread = prof.wideCone ? 1.15 : weapon === 'p42' ? 0.26 : 0.68
       for (let i = 0; i < count; i++) {
-        const dist = (lethal ? 0.32 : 0.18) + i * (prof.wideCone ? 0.34 : 0.42) + Math.random() * 0.35
-        const spread = (Math.random() - 0.5) * coneSpread * (0.65 + dist * 0.32)
+        const dist = (lethal ? 0.32 : 0.18) + i * (prof.wideCone ? 0.34 : 0.42) + this.rand() * 0.35
+        const spread = (this.rand() - 0.5) * coneSpread * (0.65 + dist * 0.32)
         const px = point.x + dir.x * dist - dir.z * spread
         const pz = point.z + dir.z * dist + dir.x * spread
         const fl = this.probeStaticFloor(px, point.y + 0.45, pz, 4.2)
@@ -5520,7 +5649,7 @@ export class Sandbox {
             fl.point,
             fl.normal,
             dir.clone().multiplyScalar(4.4),
-            (lethal ? 0.1 : 0.075) + Math.random() * (prof.wideCone ? 0.14 : 0.1),
+            (lethal ? 0.1 : 0.075) + this.rand() * (prof.wideCone ? 0.14 : 0.1),
             false,
             fl.surface,
           )
@@ -5533,7 +5662,7 @@ export class Sandbox {
         ? Math.max(0.45, scale * (weapon === 'p42' ? 0.56 : 0.72))
         : prof.nonVitalFloorScale * Math.min(1.25, 0.7 + scale * 0.4)
       if (floorScale >= 0.38) {
-        const offset = lethal ? 0.42 + Math.random() * 0.38 : 0.22 + Math.random() * 0.28
+        const offset = lethal ? 0.42 + this.rand() * 0.38 : 0.22 + this.rand() * 0.28
         const fl = this.probeStaticFloor(
           point.x + dir.x * offset,
           point.y + 0.45,
@@ -6015,11 +6144,7 @@ export class Sandbox {
       })
       b.anatomy.stagger = Math.max(b.anatomy.stagger, crumbled ? 0.62 : 0.44)
       b.anatomy.staggerDir.copy(dir).setY(0).normalize()
-      b.anatomy.headSnap.set(
-        crumbled ? -0.82 : -0.58,
-        (Math.random() - 0.5) * 0.45,
-        (Math.random() - 0.5) * 0.3,
-      )
+      b.anatomy.headSnap.set(crumbled ? -0.82 : -0.58, (this.rand() - 0.5) * 0.45, (this.rand() - 0.5) * 0.3)
       b.velocity.addScaledVector(dir, Math.min(2.4, opts.impulse * (crumbled ? 0.45 : 0.34)))
       b.fire = Math.max(b.fire, crumbled ? 0.62 : 0.44)
       this.triggerJuice(crumbled ? 0.026 : 0.012, crumbled ? 0.36 : 0.18)
@@ -6152,13 +6277,14 @@ export class Sandbox {
       b.ai.grenadeWindup = 0
       const facing = new V(Math.sin(b.corpseYaw), 0, Math.cos(b.corpseYaw))
       b.anatomy.corpseDir = dir.dot(facing) > 0 ? -1 : 1
-      b.anatomy.corpseRoll = (Math.random() - 0.5) * 0.55
+      b.anatomy.corpseRoll = (this.rand() - 0.5) * 0.55
 
       // Ensure visual pose & world matrices reflect the exact instant of death before spawning the ragdoll!
       b.model.root.updateMatrixWorld(true)
       this.dropWeapon(b, dir, opts.impulse)
       this.kills++
       this.vitalKills++
+      this.telemetry.recordKill(this.worldTime, opts.weaponKind ?? 'weapon', zone, b.corpsePos)
       if (this.isMissionMode) {
         const views = this.buildMissionBotViews()
         const loudKill =
@@ -6217,7 +6343,7 @@ export class Sandbox {
         if (helmetPiercedOnKill) {
           this.fx.armorSpall(point, normal, 8, false)
         }
-        b.anatomy.headSnap.set(-0.85, (Math.random() - 0.5) * 0.4, 0)
+        b.anatomy.headSnap.set(-0.85, (this.rand() - 0.5) * 0.4, 0)
         if (destroyHead) {
           if (!decap) {
             if (b.anatomy.headgearOn && b.spec.helmetMax > 0) helmetCrumbledOnKill = true
@@ -6789,7 +6915,7 @@ export class Sandbox {
           b.ai.needsCover = true
         } else if (b.ai.state === 'peek') {
           b.ai.state = 'inCover'
-          b.ai.stateTimer = 0.72 + Math.random() * 0.45
+          b.ai.stateTimer = 0.72 + this.rand() * 0.45
         } else if (b.role !== 'heavy') {
           b.ai.needsCover = true
         }
@@ -7160,7 +7286,7 @@ export class Sandbox {
       magSize: gun.magSize,
       mode: gun.modeId,
     })
-    this.recoilTorque = (Math.random() - 0.5) * 2
+    this.recoilTorque = (this.rand() - 0.5) * 2
     if (gun.id === 'sg12') this.pumpTimer = 0.42
     if (gun.id === 'm90') this.blastFlash = Math.max(this.blastFlash, 0.42)
     this.fx.flashLight(
@@ -7213,9 +7339,9 @@ export class Sandbox {
         .addScaledVector(this.forward, 0.42)
       this._casingVel
         .copy(right)
-        .multiplyScalar(2.4 + Math.random() * 1.1)
-        .addScaledVector(camUp, 1.55 + Math.random() * 0.75)
-        .addScaledVector(this.forward, -0.45 + (Math.random() - 0.5) * 0.6)
+        .multiplyScalar(2.4 + this.rand() * 1.1)
+        .addScaledVector(camUp, 1.55 + this.rand() * 0.75)
+        .addScaledVector(this.forward, -0.45 + (this.rand() - 0.5) * 0.6)
         .add(this.velocity)
       this.fx.spawnCasing(
         this._casingPos,
@@ -7236,8 +7362,8 @@ export class Sandbox {
       const bloom = Math.max(0, this.kick - gun.kick - 0.04)
       if (bloom > 0) {
         const sp = (this.aiming ? gun.adsSpread : gun.spread) * Math.min(1.5, bloom) * crouchSpreadMul
-        dir.addScaledVector(right, (Math.random() - 0.5) * sp)
-        dir.addScaledVector(camUp, (Math.random() - 0.5) * sp)
+        dir.addScaledVector(right, (this.rand() - 0.5) * sp)
+        dir.addScaledVector(camUp, (this.rand() - 0.5) * sp)
         dir.normalize()
       }
       this.spawnBolter(muzzle, dir)
@@ -7400,8 +7526,8 @@ export class Sandbox {
         const bloom = Math.max(0, this.kick - gun.kick - 0.05)
         if (bloom > 0) {
           const sp = (this.aiming ? gun.adsSpread : gun.spread) * Math.min(1.5, bloom) * crouchSpreadMul
-          dir.addScaledVector(right, (Math.random() - 0.5) * sp)
-          dir.addScaledVector(camUp, (Math.random() - 0.5) * sp)
+          dir.addScaledVector(right, (this.rand() - 0.5) * sp)
+          dir.addScaledVector(camUp, (this.rand() - 0.5) * sp)
           dir.normalize()
         }
       }
@@ -7788,8 +7914,8 @@ export class Sandbox {
         const bloom = Math.max(0, this.kick - gun.kick - 0.05)
         if (bloom > 0) {
           const sp = (this.aiming ? gun.adsSpread : gun.spread) * Math.min(1.5, bloom) * crouchSpreadMul
-          dir.addScaledVector(right, (Math.random() - 0.5) * sp)
-          dir.addScaledVector(camUp, (Math.random() - 0.5) * sp)
+          dir.addScaledVector(right, (this.rand() - 0.5) * sp)
+          dir.addScaledVector(camUp, (this.rand() - 0.5) * sp)
           dir.normalize()
         }
       }
@@ -8226,7 +8352,7 @@ export class Sandbox {
           )
           const targetZone: HitZone =
             limbDismember !== 'none' && intactLimbs.length
-              ? intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
+              ? intactLimbs[Math.floor(this.rand() * intactLimbs.length)]
               : 'torso'
           this.applyAnatomicalHit(
             item,
@@ -8827,11 +8953,11 @@ export class Sandbox {
     for (let k = 0; k < pellets; k++) {
       const shotDir = baseDir.clone()
       if (spread > 0.001) {
-        shotDir.x += (Math.random() - 0.5) * spread
+        shotDir.x += (this.rand() - 0.5) * spread
         shotDir.y +=
-          (Math.random() - 0.5) * spread * (isCqbShotgun ? 0.85 : 0.72) +
+          (this.rand() - 0.5) * spread * (isCqbShotgun ? 0.85 : 0.72) +
           (isCqbShotgun ? 0 : b.ai.burstIndex * 0.0035)
-        shotDir.z += (Math.random() - 0.5) * spread
+        shotDir.z += (this.rand() - 0.5) * spread
         shotDir.normalize()
       }
       const obj = this.fx.bolt(muzzle, true)
@@ -8853,8 +8979,8 @@ export class Sandbox {
     this._casingPos.copy(muzzle).addScaledVector(baseDir, -0.35).addScaledVector(sideRight, -0.14)
     this._casingVel
       .copy(sideRight)
-      .multiplyScalar(-(1.8 + Math.random() * 0.8))
-      .add(new V(0, 1.4 + Math.random() * 0.6, 0))
+      .multiplyScalar(-(1.8 + this.rand() * 0.8))
+      .add(new V(0, 1.4 + this.rand() * 0.6, 0))
     if (!isThermal) {
       this.fx.spawnCasing(
         this._casingPos,
@@ -8876,36 +9002,235 @@ export class Sandbox {
     this.fx.muzzleSmoke(muzzle, baseDir, isMarksmanAmr || b.role === 'heavy' || isCqbShotgun)
   }
 
-  private spawnRocket(b: Bot, targetPos: Vec) {
-    const visual = this.fx.acquireRocket()
-    if (!visual) return
-    const origin = new V()
+  private isLivingEnemyBotCollider(handle: number): boolean {
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      if (b.anatomy.alive && !b.ai.extracted && b.collider.handle === handle) return true
+    }
+    return false
+  }
+
+  private rayRocket(pos: Vec, dir: Vec, len: number, rk: Rocket) {
+    if (rk.deflected) return this.rayNormal(pos, dir, len, rk.owner)
+    if (!this.prepareRay(pos, dir, len)) return null
+    return this.castRayNormalFast(
+      len,
+      true,
+      undefined,
+      QUERY_NO_RAGDOLL,
+      undefined,
+      rk.owner,
+      (handle) => !this.isLivingEnemyBotCollider(handle),
+    )
+  }
+
+  private computeRocketLaunch(
+    b: Bot,
+    targetPos: Vec,
+    outOrigin: Vec,
+    outAim: Vec,
+    outDir: Vec,
+    assumeStanding = false,
+  ): number {
+    const bp = b.body.translation()
+    const downed = isDowned(b.anatomy)
+    const limping = !downed && fracturedLegCount(b.anatomy) === 1
     if (b.model.rocketMuzzle) {
-      b.model.rocketMuzzle.getWorldPosition(origin)
+      b.model.root.updateMatrixWorld(true)
+      b.model.rocketMuzzle.getWorldPosition(outOrigin)
+      if (assumeStanding && !downed && !limping) {
+        outOrigin.y = Math.max(outOrigin.y, bp.y + 0.54)
+      }
     } else {
-      origin.copy(b.body.translation())
-      origin.y += 0.56 - currentEyeDrop(b.loc, b.anatomy)
+      const drop = assumeStanding && !downed && !limping ? 0 : currentEyeDrop(b.loc, b.anatomy)
+      outOrigin.set(bp.x, bp.y + 0.56 - drop, bp.z)
     }
 
     // Subtle velocity lead so moving players must dash, break LOS, shoot it down, or Saber-deflect!
     const profile = AI_PROFILES[this.settings.aiLevel]
-    const aimAt = targetPos.clone()
-    aimAt.y = Math.max(0.35, targetPos.y - 0.16)
+    outAim.copy(targetPos)
+    outAim.y = Math.max(0.35, targetPos.y - 0.16)
     if (profile.smart) {
-      const dist = origin.distanceTo(aimAt)
-      const estT = Math.min(0.85, dist / 34) * profile.leadFactor * 0.42
-      aimAt.x += this.squad.estPlayerVel.x * estT
-      aimAt.z += this.squad.estPlayerVel.z * estT
+      const dist0 = outOrigin.distanceTo(outAim)
+      const estT = Math.min(0.85, dist0 / 34) * profile.leadFactor * 0.42
+      const lx = this.squad.estPlayerVel.x * estT
+      const lz = this.squad.estPlayerVel.z * estT
+      const leadLen = Math.hypot(lx, lz)
+      if (leadLen > 0.15) {
+        this._rkProbe.set(lx / leadLen, 0, lz / leadLen)
+        const leadBlock = this.rayEnvironmentHit(outAim, this._rkProbe, leadLen + 0.25)
+        const scale = leadBlock ? Math.max(0, (leadBlock.timeOfImpact - 0.25) / leadLen) : 1
+        outAim.x += lx * scale
+        outAim.z += lz * scale
+      }
     }
 
-    const toT = aimAt.sub(origin)
-    const dist = toT.length()
-    const dir = dist > 1e-4 ? toT.divideScalar(dist) : this._botDir.clone()
-    // Ensure rocket spawns clear of cover corner right next to shoulder pod
-    const clearCheck = this.rayEnvironmentHit(origin, dir, 1.05)
+    outDir.copy(outAim).sub(outOrigin)
+    let dist = outDir.length()
+    if (dist > 1e-4) outDir.divideScalar(dist)
+    else outDir.copy(this._botDir)
+
+    // Ensure rocket spawns clear of cover lip right next to shoulder pod
+    const clearCheck = this.rayEnvironmentHit(outOrigin, outDir, 1.05)
     if (clearCheck) {
-      origin.y += 0.25
+      outOrigin.y += 0.25
+      outDir.copy(outAim).sub(outOrigin)
+      dist = outDir.length()
+      if (dist > 1e-4) outDir.divideScalar(dist)
+      else outDir.copy(this._botDir)
     }
+    return dist
+  }
+
+  /**
+   * Tactical rocket fire-discipline check:
+   * Prevents trained soldiers from firing rockets into nearby walls/cover, clipping doorway frames,
+   * shooting through teammates' firing corridors, firing danger-close to allies/HVT, or triggering
+   * secondary fuel barrel explosions next to their own squadmates.
+   */
+  private isRocketShotSafe(b: Bot, origin: Vec, aimAt: Vec, dir: Vec, targetDist: number): boolean {
+    if (!Number.isFinite(targetDist) || targetDist < 7.2) {
+      this.lastRocketRejectReason = 'range'
+      return false
+    }
+    const bp = b.body.translation()
+
+    // 1. Verify shoulder rocket tube itself isn't tucked behind a wall/corner relative to chest center
+    this._rkChest.set(bp.x, origin.y, bp.z)
+    this._rkProbe.copy(origin).sub(this._rkChest)
+    const shoulderDist = this._rkProbe.length()
+    if (shoulderDist > 0.08) {
+      this._rkProbe.divideScalar(shoulderDist)
+      if (this.rayEnvironmentHit(this._rkChest, this._rkProbe, shoulderDist + 0.14)) {
+        this.lastRocketRejectReason = 'shoulder_clip'
+        return false
+      }
+    }
+
+    // 2. Centerline environment impact & self-standoff check
+    const envHit = this.rayEnvironmentHit(origin, dir, Math.min(100, targetDist + 2.5))
+    const impactDist = envHit ? envHit.timeOfImpact : targetDist
+    if (impactDist < 7.2) {
+      this.lastRocketRejectReason = 'close_wall'
+      return false
+    }
+    this._rkImpact.copy(origin).addScaledVector(dir, impactDist)
+    if (envHit && envHit.timeOfImpact < targetDist - 2.4 && this._rkImpact.distanceTo(aimAt) > 4.4) {
+      this.lastRocketRejectReason = 'blocked_short'
+      return false
+    }
+
+    // 3. Tube-width lateral clearance probes so rocket warhead won't graze doorway/pillar corners
+    const horizLen = Math.hypot(dir.x, dir.z)
+    if (horizLen > 1e-4) {
+      this._rkRight.set(-dir.z / horizLen, 0, dir.x / horizLen)
+      const sideProbeLen = Math.min(6.0, targetDist - 0.5)
+      if (sideProbeLen > 1.2) {
+        for (const side of [-0.14, 0.14]) {
+          this._rkProbe.copy(origin).addScaledVector(this._rkRight, side)
+          const sideHit = this.rayEnvironmentHit(this._rkProbe, dir, sideProbeLen)
+          if (sideHit && sideHit.timeOfImpact < 5.8) {
+            this.lastRocketRejectReason = 'tube_margin'
+            return false
+          }
+        }
+      }
+    }
+
+    // 4. Ally flight corridor & danger-close blast zone clearance (including velocity prediction!)
+    for (let j = 0; j < this.bots.length; j++) {
+      const other = this.bots[j]
+      if (!other.anatomy.alive || other.ai.extracted) continue
+      const op = this._botPositions[j] ?? other.body.translation()
+      const safeRad = other.ai.isHvt ? 9.5 : 6.8
+      const safeRadSq = safeRad * safeRad
+
+      // Check shooter self-distance to aimAt as well
+      if (other === b) {
+        const dAimSq = (aimAt.x - op.x) ** 2 + (aimAt.y - op.y) ** 2 + (aimAt.z - op.z) ** 2
+        if (dAimSq < safeRadSq) {
+          this.lastRocketRejectReason = 'range'
+          return false
+        }
+        continue
+      }
+
+      // Predict teammate motion along their current velocity during rocket flight
+      const dFromOrigin = Math.hypot(op.x - origin.x, op.y - origin.y, op.z - origin.z)
+      const predT = Math.min(0.45, dFromOrigin / 26)
+      const px = op.x + other.loc.velX * predT
+      const pz = op.z + other.loc.velZ * predT
+
+      // 4a. Blast zone clearance around predicted impact point AND target point
+      const dImpCurSq =
+        (this._rkImpact.x - op.x) ** 2 + (this._rkImpact.y - op.y) ** 2 + (this._rkImpact.z - op.z) ** 2
+      const dImpPredSq =
+        (this._rkImpact.x - px) ** 2 + (this._rkImpact.y - op.y) ** 2 + (this._rkImpact.z - pz) ** 2
+      const dAimCurSq = (aimAt.x - op.x) ** 2 + (aimAt.y - op.y) ** 2 + (aimAt.z - op.z) ** 2
+      const dAimPredSq = (aimAt.x - px) ** 2 + (aimAt.y - op.y) ** 2 + (aimAt.z - pz) ** 2
+      if (
+        dImpCurSq < safeRadSq ||
+        dImpPredSq < safeRadSq ||
+        dAimCurSq < safeRadSq ||
+        dAimPredSq < safeRadSq
+      ) {
+        this.lastRocketRejectReason = 'ally_blast'
+        return false
+      }
+
+      // 4b. Forward flight corridor clearance along rocket trajectory (current & predicted ally positions)
+      // Allows shoulder-to-shoulder formation fire beside a buddy while blocking shots into anyone ahead in the lane!
+      for (let sample = 0; sample < 2; sample++) {
+        const sx = sample === 0 ? op.x : px
+        const sy = op.y
+        const sz = sample === 0 ? op.z : pz
+        const dx = sx - origin.x
+        const dy = sy - origin.y
+        const dz = sz - origin.z
+        const proj = dx * dir.x + dy * dir.y + dz * dir.z
+        if (proj <= 0.15 || proj >= impactDist + 0.5) continue
+        const clamped = Math.max(0, Math.min(impactDist, proj))
+        const rx = origin.x + dir.x * clamped
+        const ry = origin.y + dir.y * clamped
+        const rz = origin.z + dir.z * clamped
+        const laneHalfWidth = proj <= 0.75 ? 0.85 : 1.25
+        if (ry >= sy - 1.15 && ry <= sy + 1.05 && Math.hypot(rx - sx, rz - sz) < laneHalfWidth) {
+          this.lastRocketRejectReason = 'ally_corridor'
+          return false
+        }
+      }
+    }
+
+    // 5. Secondary fuel barrel chain-explosion check (don't blow up red drums right beside allies!)
+    for (let i = 0; i < this.props.length; i++) {
+      const p = this.props[i]
+      if (!p.isBarrel || p.destroyed) continue
+      const pp = p.body.translation()
+      const nearImpact =
+        Math.hypot(pp.x - this._rkImpact.x, pp.y - this._rkImpact.y, pp.z - this._rkImpact.z) < 5.6 ||
+        Math.hypot(pp.x - aimAt.x, pp.y - aimAt.y, pp.z - aimAt.z) < 5.6
+      if (!nearImpact) continue
+      for (let j = 0; j < this.bots.length; j++) {
+        const other = this.bots[j]
+        if (!other.anatomy.alive || other.ai.extracted) continue
+        const op = this._botPositions[j] ?? other.body.translation()
+        if (Math.hypot(pp.x - op.x, pp.z - op.z) < 6.5) {
+          this.lastRocketRejectReason = 'barrel_ally'
+          return false
+        }
+      }
+    }
+
+    return true
+  }
+
+  private spawnRocket(b: Bot, targetPos: Vec) {
+    const visual = this.fx.acquireRocket()
+    if (!visual) return
+    const origin = new V()
+    const aimAt = new V()
+    const dir = new V()
+    this.computeRocketLaunch(b, targetPos, origin, aimAt, dir, false)
 
     visual.root.position.copy(origin)
     visual.root.lookAt(this._projTrail.copy(origin).add(dir))
@@ -8928,6 +9253,7 @@ export class Sandbox {
     })
     b.shootKick = 1.25
     this.squad.lastRocketTime = this.worldTime
+    this.telemetry.recordRocketFire(this.worldTime, b.role, origin, aimAt)
     this.fx.rocketLaunchVfx(origin, dir)
     if (this.squad.canRadio(this.worldTime, 1.5)) this.fx.radioChirp('frag')
   }
@@ -9001,18 +9327,18 @@ export class Sandbox {
       const dist = d.length()
       if (dist > (friendlyHostile ? 6.4 : 5.2)) continue
       const unit = dist > 1e-4 ? d.divideScalar(dist) : new V(0, 1, 0)
-      if (friendlyHostile || b.body !== rk.owner) {
+      if (friendlyHostile) {
         this.syncBotPose(b, bPos, true)
-        const epicenter = dist < (friendlyHostile ? 3.2 : 2.1)
-        const lethal = dist < (friendlyHostile ? 4.6 : 2.8)
-        const innerBlast = dist < (friendlyHostile ? 5.2 : 3.4)
+        const epicenter = dist < 3.2
+        const lethal = dist < 4.6
+        const innerBlast = dist < 5.2
         const intactLimbs: LimbZone[] = (['armR', 'armL', 'legR', 'legL'] as LimbZone[]).filter(
           (z) => !b.anatomy.severed[z],
         )
         const zone: HitZone = lethal
           ? 'vitals'
           : intactLimbs.length
-            ? intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
+            ? intactLimbs[Math.floor(this.rand() * intactLimbs.length)]
             : 'torso'
         this.applyAnatomicalHit(b, zone, bPos, unit, unit.clone().negate(), new V(0, 0.2, 0.14), {
           limbDamage: epicenter ? 185 : innerBlast ? 125 : 48,
@@ -9031,6 +9357,16 @@ export class Sandbox {
           blastOrigin: blastPos,
           weaponKind: 'grenade',
         })
+      } else if (b.body !== rk.owner) {
+        // Trained squadmates caught at the edge of an undeflected friendly rocket brace/flinch instead of self-wiping
+        const closeness = 1 - dist / 5.2
+        b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.28 + closeness * 0.32)
+        b.anatomy.staggerDir.copy(unit)
+        b.ai.flinchDuck = Math.max(b.ai.flinchDuck, 0.55 + closeness * 0.45)
+        b.ai.suppression = Math.min(1, b.ai.suppression + 0.35 * closeness)
+        b.ai.needsCover = true
+        b.poseDirty = true
+        this.telemetry.recordEnemyFfBlock(this.worldTime, 'rocket', bPos)
       }
     }
     if (this.isMissionMode && !this.mission.hvtEliminated && !this.mission.failed) {
@@ -9061,7 +9397,7 @@ export class Sandbox {
 
       rk.speed = Math.min(rk.maxSpeed, rk.speed + rk.accel * worldDt)
       const stepLen = rk.speed * worldDt
-      const hit = this.rayNormal(rk.pos, rk.dir, stepLen + 0.14, rk.owner)
+      const hit = this.rayRocket(rk.pos, rk.dir, stepLen + 0.14, rk)
       if (hit) {
         if (!rk.deflected && hit.collider === this.capsule) {
           const block = this.guarding && rk.dir.dot(this.forward) < -0.15
@@ -9144,12 +9480,12 @@ export class Sandbox {
           rk.dir
             .clone()
             .multiplyScalar(-2.4)
-            .add(new V((Math.random() - 0.5) * 0.7, 0.45 + Math.random() * 0.4, (Math.random() - 0.5) * 0.7)),
+            .add(new V((this.rand() - 0.5) * 0.7, 0.45 + this.rand() * 0.4, (this.rand() - 0.5) * 0.7)),
           {
             color: rk.deflected ? 0xaef6ff : 0xcbc2b6,
-            size: 0.26 + Math.random() * 0.14,
+            size: 0.26 + this.rand() * 0.14,
             grow: 1.15,
-            life: 0.65 + Math.random() * 0.3,
+            life: 0.65 + this.rand() * 0.3,
             opacity: 0.48,
             drag: 2.2,
             rise: 0.45,
@@ -9548,19 +9884,122 @@ export class Sandbox {
     }
   }
 
+  /**
+   * Single-source-of-truth grenade ballistic & bounce step shared identically by:
+   * - Live thrown grenades (`updateGrenades`)
+   * - Player super-soldier trajectory preview (`updateGrenadePreview`) -> exact centimeter landing parity!
+   * - Enemy AI throw safety simulation (`planSafeGrenadeThrow`)
+   * Uses clean normal/tangential bounce decomposition: crisp wall bank-shots vs controlled floor settle.
+   */
+  private stepGrenadePhysics(
+    pos: Vec,
+    vel: Vec,
+    spec: GrenadeSpec,
+    dt: number,
+    onBounce?: (normal: Vec, impactSpeed: number) => void,
+  ): boolean {
+    if (dt <= 0) return false
+    vel.y -= this.settings.gravity * dt
+    const speed = vel.length()
+    const stepLen = speed * dt
+    let bounced = false
+    if (stepLen > 1e-5) {
+      const stepDir = this._arcDir.copy(vel).divideScalar(speed)
+      const hit = this.rayEnvironment(pos, stepDir, stepLen + 0.08)
+      if (hit) {
+        const n = this._grBounceNorm.set(hit.normal.x, hit.normal.y, hit.normal.z)
+        pos.addScaledVector(stepDir, Math.max(0, hit.timeOfImpact - 0.08))
+        const vn = vel.dot(n)
+        if (vn < 0) {
+          const isFloor = n.y >= 0.55
+          const rest = isFloor ? (spec.floorRestitution ?? spec.restitution) : spec.restitution
+          const fric = isFloor ? (spec.floorFriction ?? spec.friction) : spec.friction
+          const impactSpeed = -vn
+          const vnOut = impactSpeed > 0.85 ? impactSpeed * rest : 0
+          // Tangential component = vel - n * vn
+          this._grBounceTan.copy(vel).addScaledVector(n, impactSpeed).multiplyScalar(fric)
+          vel.copy(this._grBounceTan).addScaledVector(n, vnOut)
+          if (isFloor && vnOut === 0 && vel.lengthSq() < 0.09) {
+            vel.setScalar(0)
+          }
+          onBounce?.(n, impactSpeed)
+          bounced = true
+        }
+      } else {
+        pos.addScaledVector(vel, dt)
+      }
+    }
+    if (pos.y < -9.5) {
+      pos.y = -9.5
+      const rest = spec.floorRestitution ?? spec.restitution
+      const fric = spec.floorFriction ?? spec.friction
+      const impactSpeed = vel.y < 0 ? -vel.y : 0
+      if (impactSpeed > 0.85) {
+        vel.y = impactSpeed * rest
+      } else {
+        vel.y = 0
+      }
+      vel.x *= fric
+      vel.z *= fric
+      if (vel.y === 0 && vel.lengthSq() < 0.09) vel.setScalar(0)
+      if (impactSpeed > 0) onBounce?.(up, impactSpeed)
+      bounced = true
+    }
+    return bounced
+  }
+
   private computePlayerThrowState(kind: GrenadeKind, outOrigin: Vec, outVel: Vec) {
     const spec = grenadeSpec(kind)
     const rightX = Math.cos(this.yaw)
     const rightZ = -Math.sin(this.yaw)
-    const dir = this.aimDirection()
+    const aimDir = this._throwAimDir.copy(this.aimDirection())
+
+    // Compute hand release origin & wall-clamp identically for BOTH preview and live throw!
     outOrigin
       .copy(this.eye)
-      .addScaledVector(dir, 0.56)
-      .add(new V(-rightX * 0.2, -0.1, -rightZ * 0.2))
-    outVel.copy(dir).multiplyScalar(spec.throwSpeed)
-    outVel.y += spec.throwLoft
-    // Natural momentum inheritance when dashing/running forward
-    outVel.addScaledVector(this.velocity, 0.32)
+      .addScaledVector(aimDir, 0.56)
+      .add(new V(-rightX * 0.12, -0.08, -rightZ * 0.12))
+    const toHand = this._arcDir.copy(outOrigin).sub(this.eye)
+    const handDist = toHand.length()
+    if (handDist > 1e-4) {
+      toHand.divideScalar(handDist)
+      const wallHit = this.rayEnvironment(this.eye, toHand, handDist + 0.14)
+      if (wallHit) {
+        outOrigin.copy(this.eye).addScaledVector(toHand, Math.max(0.18, wallHit.timeOfImpact - 0.14))
+      }
+    }
+
+    // Super-soldier crosshair convergence: eliminate left-hand lateral/vertical parallax drift so throws
+    // thread straight through windows, doorways, and distant sightlines dead-center on crosshair!
+    const aimHit = this.rayEnvironment(this.eye, aimDir, 120)
+    const convDist = aimHit ? Math.max(3.5, aimHit.timeOfImpact) : 45
+    this._throwConvPt.copy(this.eye).addScaledVector(aimDir, convDist)
+    const launchDir = this._arcDir.copy(this._throwConvPt).sub(outOrigin)
+    const launchLen = launchDir.length()
+    if (launchLen > 1e-4) launchDir.divideScalar(launchLen)
+    else launchDir.copy(aimDir)
+
+    // Super-soldier throw power scaled cleanly by archetype strength (Vanguard 1.00x, Juggernaut 1.12x)
+    const archThrowMult = 1 + (this.archetype.throwForce - 28) * 0.01
+    outVel.copy(launchDir).multiplyScalar(spec.throwSpeed * archThrowMult)
+
+    // Pitch-responsive loft: full natural arc when throwing level/high; tapers smoothly when throwing steep downward or straight up
+    const downTaper = Math.max(0, Math.min(1, (launchDir.y + 0.55) / 0.65))
+    const upTaper = Math.max(0, 1 - Math.max(0, launchDir.y - 0.75) * 3)
+    outVel.y += spec.throwLoft * downTaper * upTaper
+
+    // Super-soldier strafe stabilization: inherit forward sprint/dash boost while cancelling sideways strafe drift!
+    const hLen = Math.hypot(launchDir.x, launchDir.z)
+    if (hLen > 1e-4) {
+      const fx = launchDir.x / hLen
+      const fz = launchDir.z / hLen
+      const fwdSpeed = Math.max(0, this.velocity.x * fx + this.velocity.z * fz)
+      outVel.x += fx * fwdSpeed * 0.25
+      outVel.z += fz * fwdSpeed * 0.25
+    }
+    if (this.velocity.y > 0) {
+      outVel.y += this.velocity.y * 0.15
+    }
   }
 
   /** Throw the active (or specified) player grenade with remaining fuse (Nova routes to fast drone launch!). */
@@ -9582,25 +10021,33 @@ export class Sandbox {
     const origin = new V()
     const vel = new V()
     this.computePlayerThrowState(kind, origin, vel)
-    // Prevent clipping into a wall immediately in front of the player
-    const wallHit = this.rayEnvironment(
-      this.eye,
-      origin.clone().sub(this.eye).normalize(),
-      this.eye.distanceTo(origin) + 0.14,
-    )
-    if (wallHit) {
-      const dirToHand = origin.clone().sub(this.eye).normalize()
-      origin.copy(this.eye).addScaledVector(dirToHand, Math.max(0.18, wallHit.timeOfImpact - 0.14))
-    }
 
     const fuse = Math.max(0.05, explicitFuse ?? spec.fuse)
+    // Snapshot exact predicted landing & arc path for telemetry & [F3] ballistics debug overlay
+    const simPos = this._arcPos.copy(origin)
+    const simVel = this._arcVel.copy(vel)
+    const predictedPath: Vec[] = [simPos.clone()]
+    let simTime = 0
+    let simTicks = 0
+    while (simTime < fuse && simTicks < 170) {
+      const dtStep = Math.min(step, fuse - simTime)
+      simTime += dtStep
+      simTicks++
+      this.stepGrenadePhysics(simPos, simVel, spec, dtStep)
+      if (simTicks % 3 === 0 || simTime >= fuse || simVel.lengthSq() < 1e-6) {
+        predictedPath.push(simPos.clone())
+      }
+      if (simVel.lengthSq() < 1e-6) break
+    }
+    const predictedLanding = simPos.clone()
+
     visual.root.position.copy(origin)
     this.grenades.push({
       visual,
       pos: origin.clone(),
       previous: origin.clone(),
       vel,
-      rot: new V(10 + Math.random() * 5, (Math.random() - 0.5) * 8, 7 + Math.random() * 4),
+      rot: new V(10 + this.rand() * 5, (this.rand() - 0.5) * 8, 7 + this.rand() * 4),
       fuse,
       maxFuse: spec.fuse,
       beepTimer: fuse < 0.8 ? 0.14 : 0.32,
@@ -9608,6 +10055,9 @@ export class Sandbox {
       kind,
       fromPlayer: true,
       blastRadius: this.effectiveGrenadeRadius(kind),
+      predictedLanding,
+      throwOrigin: this.eye.clone(),
+      predictedPath,
     })
 
     this.grenadesThrown++
@@ -9730,57 +10180,38 @@ export class Sandbox {
       prime.fuse = prime.maxFuse
     }
 
-    // Simulate exact ballistic preview arc & landing blast ring/sphere while aiming or cooking!
+    // Simulate EXACT 1/60s ballistic preview arc & landing blast ring across the full remaining fuse!
     this.computePlayerThrowState(prime.kind, this._arcPos, this._arcVel)
     const spec = grenadeSpec(prime.kind)
-    const simDt = 0.065
     let simTime = 0
-    let count = 0
-    let bounces = 0
-    this._arcPoints[count++].copy(this._arcPos)
-    const maxSteps = 30
-    for (let s = 0; s < maxSteps && count < 32 && simTime < prime.fuse; s++) {
-      const dtStep = Math.min(simDt, prime.fuse - simTime)
+    let simCount = 0
+    const maxSim = this._arcSimBuf.length
+    this._arcSimBuf[simCount++].copy(this._arcPos)
+    while (simTime < prime.fuse && simCount < maxSim) {
+      const dtStep = Math.min(step, prime.fuse - simTime)
       simTime += dtStep
-      this._arcVel.y -= this.settings.gravity * dtStep
-      const spd = this._arcVel.length()
-      const stepLen = spd * dtStep
-      if (stepLen > 1e-4) {
-        this._arcDir.copy(this._arcVel).divideScalar(spd)
-        const hit = this.rayEnvironment(this._arcPos, this._arcDir, stepLen + 0.08)
-        if (hit) {
-          const n = vec(hit.normal)
-          this._arcPos.addScaledVector(this._arcDir, Math.max(0, hit.timeOfImpact - 0.08))
-          const vn = this._arcVel.dot(n)
-          if (vn < 0) {
-            this._arcVel.addScaledVector(n, -(1 + spec.restitution) * vn)
-            this._arcVel.multiplyScalar(spec.friction)
-          }
-          bounces++
-        } else {
-          this._arcPos.addScaledVector(this._arcVel, dtStep)
-        }
-      }
-      if (this._arcPos.y < -9.5) {
-        this._arcPos.y = -9.5
-        if (this._arcVel.y < -1.1) {
-          this._arcVel.y = -this._arcVel.y * spec.restitution
-        } else {
-          this._arcVel.y = 0
-        }
-        this._arcVel.x *= spec.friction
-        this._arcVel.z *= spec.friction
-        bounces++
-      }
-      this._arcPoints[count++].copy(this._arcPos)
-      if (bounces >= 2 && this._arcVel.lengthSq() < 0.45) break
+      this.stepGrenadePhysics(this._arcPos, this._arcVel, spec, dtStep)
+      this._arcSimBuf[simCount++].copy(this._arcPos)
+      // Once completely settled at rest on a floor, detonation point stays exact for the remainder of the fuse
+      if (this._arcVel.lengthSq() < 1e-6) break
     }
     this._arcLanding.copy(this._arcPos)
+    this.grenadePreviewLanding.copy(this._arcLanding)
+    this.grenadePreviewRange = Math.hypot(this._arcLanding.x - this.eye.x, this._arcLanding.z - this.eye.z)
+
+    // Resample full simulated path smoothly into up to 48 visual arc beads spanning hand -> exact landing ring
+    const maxBeads = this._arcPoints.length
+    const beadCount = Math.min(maxBeads, simCount)
+    for (let i = 0; i < beadCount; i++) {
+      const srcIdx = beadCount > 1 ? Math.round((i * (simCount - 1)) / (beadCount - 1)) : 0
+      this._arcPoints[i].copy(this._arcSimBuf[srcIdx])
+    }
+
     const rad = this.effectiveGrenadeRadius(prime.kind)
     const playerDist = this._arcLanding.distanceTo(this.eye)
     const dangerClose = prime.kind === 'he' ? playerDist <= rad * 1.15 : playerDist <= 4.5
     this.fx.updateGrenadePreview(
-      this._arcPoints.slice(0, count),
+      this._arcPoints.slice(0, beadCount),
       this._arcLanding,
       rad,
       prime.kind,
@@ -10029,7 +10460,7 @@ export class Sandbox {
       const zone: HitZone = inner
         ? 'vitals'
         : intactLimbs.length
-          ? intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
+          ? intactLimbs[Math.floor(this.rand() * intactLimbs.length)]
           : 'torso'
       this.applyAnatomicalHit(b, zone, bPos, unit, unit.clone().negate(), new V(0, 0.2, 0.14), {
         limbDamage: inner ? 155 : 62,
@@ -10170,15 +10601,15 @@ export class Sandbox {
         bl.smokeAccum = 0
         this._ammoScratchA.copy(bl.pos).addScaledVector(bl.dir, -0.18)
         this._ammoScratchB.set(
-          -bl.dir.x * 1.8 + (Math.random() - 0.5) * 0.5,
-          -bl.dir.y * 1.8 + 0.25 + Math.random() * 0.35,
-          -bl.dir.z * 1.8 + (Math.random() - 0.5) * 0.5,
+          -bl.dir.x * 1.8 + (this.rand() - 0.5) * 0.5,
+          -bl.dir.y * 1.8 + 0.25 + this.rand() * 0.35,
+          -bl.dir.z * 1.8 + (this.rand() - 0.5) * 0.5,
         )
         this.fx.smoke(this._ammoScratchA, this._ammoScratchB, {
           color: 0xd6c8b6,
-          size: 0.18 + Math.random() * 0.08,
+          size: 0.18 + this.rand() * 0.08,
           grow: 0.85,
-          life: 0.48 + Math.random() * 0.22,
+          life: 0.48 + this.rand() * 0.22,
           opacity: 0.42,
           drag: 2.5,
           rise: 0.35,
@@ -10515,7 +10946,7 @@ export class Sandbox {
             (lz) => !b.anatomy.severed[lz],
           )
           if (intactLimbs.length > 0) {
-            const severZone = intactLimbs[Math.floor(Math.random() * intactLimbs.length)]
+            const severZone = intactLimbs[Math.floor(this.rand() * intactLimbs.length)]
             this.severLimb(
               b,
               severZone,
@@ -10550,33 +10981,241 @@ export class Sandbox {
     wellSnap.length = 0
   }
 
-  private spawnGrenade(b: Bot, targetPos: Vec) {
-    const visual = this.fx.acquireGrenade('frag')
-    if (!visual) return
-    const origin = new V()
+  /**
+   * Simulate candidate grenade arcs (standard, flat indoor/doorway, high over-cover) before throwing.
+   * Ensures trained enemy soldiers NEVER bounce grenades off walls/ceilings back onto themselves,
+   * never throw through teammates, never drop frags danger-close to allies/HVT or open shrapnel lanes,
+   * and never detonate fuel barrels beside their own squad.
+   */
+  private planSafeGrenadeThrow(
+    b: Bot,
+    targetPos: Vec,
+    outOrigin: Vec,
+    outVel: Vec,
+    outLanding: Vec,
+  ): boolean {
+    const bp = b.body.translation()
+    const eyeDrop = currentEyeDrop(b.loc, b.anatomy)
+    this._grPlanChest.set(bp.x, bp.y + 0.44 - eyeDrop, bp.z)
     if (!b.anatomy.severed.armL) {
-      b.model.forearms[1].getWorldPosition(origin)
-      origin.y += 0.14
+      b.model.root.updateMatrixWorld(true)
+      b.model.forearms[1].getWorldPosition(outOrigin)
+      outOrigin.y += 0.14
     } else {
-      origin.copy(b.body.translation())
-      origin.y += 0.52 - stanceDrop(b.anatomy)
+      outOrigin.set(bp.x, bp.y + 0.52 - stanceDrop(b.anatomy), bp.z)
     }
-    // Lead moving player (using observed squad velocity in Advanced/Apex) and preserve elevated rooftop landing heights!
+
+    // Wall-clamp release hand from chest so grenades never spawn inside cover/walls behind a corner!
+    this._grSimVel.copy(outOrigin).sub(this._grPlanChest)
+    const handDist = this._grSimVel.length()
+    if (handDist > 0.05) {
+      this._grSimVel.divideScalar(handDist)
+      const handWall = this.rayEnvironmentHit(this._grPlanChest, this._grSimVel, handDist + 0.16)
+      if (handWall) {
+        outOrigin
+          .copy(this._grPlanChest)
+          .addScaledVector(this._grSimVel, Math.max(0.12, handWall.timeOfImpact - 0.16))
+      }
+    }
+
+    // Lead moving player (clamped against intervening walls so we never aim through solid rock/concrete)
     const profile = AI_PROFILES[this.settings.aiLevel]
     const leadVel = profile.smart ? this.squad.estPlayerVel : this.velocity
     const leadSec = this.settings.aiLevel === 'apex' ? 0.48 : 0.35
-    const aimAt = targetPos.clone()
-    aimAt.x += leadVel.x * leadSec
-    aimAt.z += leadVel.z * leadSec
-    aimAt.y = Math.max(0.15, targetPos.y - 1.35)
-    const vel = computeGrenadeArc(origin, aimAt, this.settings.gravity)
+    this._grPlanAim.copy(targetPos)
+    const lx = leadVel.x * leadSec
+    const lz = leadVel.z * leadSec
+    const leadLen = Math.hypot(lx, lz)
+    if (leadLen > 0.15) {
+      this._grSimVel.set(lx / leadLen, 0, lz / leadLen)
+      const leadBlock = this.rayEnvironmentHit(targetPos, this._grSimVel, leadLen + 0.25)
+      const scale = leadBlock ? Math.max(0, (leadBlock.timeOfImpact - 0.25) / leadLen) : 1
+      this._grPlanAim.x += lx * scale
+      this._grPlanAim.z += lz * scale
+    }
+    this._grPlanAim.y = Math.max(0.15, targetPos.y - 1.35)
+
+    // Fast reject if target itself is already danger-close to an ally or HVT
+    for (let j = 0; j < this.bots.length; j++) {
+      const other = this.bots[j]
+      if (other === b || !other.anatomy.alive || other.ai.extracted) continue
+      const op = this._botPositions[j] ?? other.body.translation()
+      const minD = other.ai.isHvt ? 8.8 : 5.4
+      if (
+        Math.hypot(this._grPlanAim.x - op.x, this._grPlanAim.y - (op.y - 0.8), this._grPlanAim.z - op.z) <
+        minD
+      ) {
+        this.lastGrenadeRejectReason = 'target_ally'
+        return false
+      }
+    }
+
+    const fragSpec = GRENADE_SPECS.frag
+    const fuse = 2.15
+    const simDt = 1 / 30
+    const toTargetX = this._grPlanAim.x - outOrigin.x
+    const toTargetZ = this._grPlanAim.z - outOrigin.z
+    let failReason: GrenadeRejectReason = 'off_target'
+
+    for (const flightScale of [1.0, 0.76, 1.24]) {
+      const candVel = computeGrenadeArc(outOrigin, this._grPlanAim, this.settings.gravity, flightScale)
+      this._grSimPos.copy(outOrigin)
+      this._grSimVel.copy(candVel)
+      let t = 0
+      let badFlight = false
+
+      while (t < fuse) {
+        const dtStep = Math.min(simDt, fuse - t)
+        t += dtStep
+        const bounced = this.stepGrenadePhysics(this._grSimPos, this._grSimVel, fragSpec, dtStep)
+
+        // Reject immediate close-range ricochet off a ceiling, doorframe, or barrier back toward thrower!
+        if (bounced && t < 0.34) {
+          const dFromThrower = this._grSimPos.distanceTo(outOrigin)
+          const headingBack = this._grSimVel.x * toTargetX + this._grSimVel.z * toTargetZ < 0
+          if (dFromThrower < 2.8 && headingBack) {
+            failReason = 'wall_bounce'
+            badFlight = true
+            break
+          }
+        }
+
+        // Reject throwing directly into a teammate standing in front of the thrower
+        if (t < 1.1) {
+          for (let j = 0; j < this.bots.length; j++) {
+            const other = this.bots[j]
+            if (other === b || !other.anatomy.alive || other.ai.extracted) continue
+            const op = this._botPositions[j] ?? other.body.translation()
+            if (
+              this._grSimPos.y >= op.y - 0.95 &&
+              this._grSimPos.y <= op.y + 0.95 &&
+              Math.hypot(this._grSimPos.x - op.x, this._grSimPos.z - op.z) < 0.65
+            ) {
+              failReason = 'ally_flight'
+              badFlight = true
+              break
+            }
+          }
+          if (badFlight) break
+        }
+
+        if (this._grSimVel.lengthSq() < 1e-6) break
+      }
+
+      if (badFlight) continue
+
+      // Must actually land near the player target (didn't bounce off a wall/ceiling into nowhere)
+      if (this._grSimPos.distanceTo(this._grPlanAim) > 6.2) {
+        failReason = 'off_target'
+        continue
+      }
+
+      // Self-safety: never bounce back near the thrower!
+      if (
+        Math.hypot(this._grSimPos.x - bp.x, this._grSimPos.y - (bp.y - 0.6), this._grSimPos.z - bp.z) < 5.0
+      ) {
+        failReason = 'self_close'
+        continue
+      }
+
+      // Ally blast, shrapnel LOS & HVT safety check (current + predicted ally positions!)
+      let allyEndangered = false
+      for (let j = 0; j < this.bots.length; j++) {
+        const other = this.bots[j]
+        if (other === b || !other.anatomy.alive || other.ai.extracted) continue
+        const op = this._botPositions[j] ?? other.body.translation()
+        const px = op.x + other.loc.velX * 0.55
+        const pz = op.z + other.loc.velZ * 0.55
+        const hardMin = other.ai.isHvt ? 9.5 : 6.2
+        const dCur = Math.hypot(this._grSimPos.x - op.x, this._grSimPos.y - op.y, this._grSimPos.z - op.z)
+        const dPred = Math.hypot(this._grSimPos.x - px, this._grSimPos.y - op.y, this._grSimPos.z - pz)
+        if (dCur < hardMin || dPred < hardMin) {
+          failReason = 'ally_blast'
+          allyEndangered = true
+          break
+        }
+        // Within open shrapnel corridor (6.2m..8.6m), only throw if hard cover shields our teammate!
+        if (dCur < 8.6) {
+          this._rkProbe.set(this._grSimPos.x, this._grSimPos.y + 0.25, this._grSimPos.z)
+          this._rkChest.set(op.x, op.y + 0.25, op.z)
+          if (this.hasEnvLos(this._rkProbe, this._rkChest)) {
+            failReason = 'ally_shrapnel'
+            allyEndangered = true
+            break
+          }
+        }
+      }
+      if (allyEndangered) continue
+
+      // Secondary fuel barrel safety check
+      let barrelHazard = false
+      for (let i = 0; i < this.props.length; i++) {
+        const p = this.props[i]
+        if (!p.isBarrel || p.destroyed) continue
+        const pp = p.body.translation()
+        if (Math.hypot(pp.x - this._grSimPos.x, pp.y - this._grSimPos.y, pp.z - this._grSimPos.z) >= 4.0) {
+          continue
+        }
+        for (let j = 0; j < this.bots.length; j++) {
+          const other = this.bots[j]
+          if (!other.anatomy.alive || other.ai.extracted) continue
+          const op = this._botPositions[j] ?? other.body.translation()
+          if (Math.hypot(pp.x - op.x, pp.z - op.z) < 6.2) {
+            failReason = 'barrel_ally'
+            barrelHazard = true
+            break
+          }
+        }
+        if (barrelHazard) break
+      }
+      if (barrelHazard) continue
+
+      outVel.copy(candVel)
+      outLanding.copy(this._grSimPos)
+      return true
+    }
+
+    this.lastGrenadeRejectReason = failReason
+    return false
+  }
+
+  private spawnGrenade(b: Bot, targetPos: Vec, preOrigin?: Vec, preVel?: Vec, preLanding?: Vec) {
+    const visual = this.fx.acquireGrenade('frag')
+    if (!visual) return
+    let origin: Vec
+    let vel: Vec
+    let predictedLanding: Vec | undefined
+    if (preOrigin && preVel) {
+      origin = preOrigin.clone()
+      vel = preVel.clone()
+      predictedLanding = preLanding?.clone()
+    } else {
+      origin = new V()
+      if (!b.anatomy.severed.armL) {
+        b.model.root.updateMatrixWorld(true)
+        b.model.forearms[1].getWorldPosition(origin)
+        origin.y += 0.14
+      } else {
+        origin.copy(b.body.translation())
+        origin.y += 0.52 - stanceDrop(b.anatomy)
+      }
+      // Lead moving player (using observed squad velocity in Advanced/Apex) and preserve elevated rooftop landing heights!
+      const profile = AI_PROFILES[this.settings.aiLevel]
+      const leadVel = profile.smart ? this.squad.estPlayerVel : this.velocity
+      const leadSec = this.settings.aiLevel === 'apex' ? 0.48 : 0.35
+      const aimAt = targetPos.clone()
+      aimAt.x += leadVel.x * leadSec
+      aimAt.z += leadVel.z * leadSec
+      aimAt.y = Math.max(0.15, targetPos.y - 1.35)
+      vel = computeGrenadeArc(origin, aimAt, this.settings.gravity)
+    }
     visual.root.position.copy(origin)
     this.grenades.push({
       visual,
       pos: origin.clone(),
       previous: origin.clone(),
       vel,
-      rot: new V(9 + Math.random() * 5, (Math.random() - 0.5) * 8, 6 + Math.random() * 5),
+      rot: new V(9 + this.rand() * 5, (this.rand() - 0.5) * 8, 6 + this.rand() * 5),
       fuse: 2.15,
       maxFuse: 2.15,
       beepTimer: 0.25,
@@ -10584,9 +11223,11 @@ export class Sandbox {
       kind: 'frag',
       fromPlayer: false,
       blastRadius: 5.2,
+      predictedLanding,
     })
     b.shootKick = 0.8
     this.squad.lastGrenadeTime = this.worldTime
+    this.telemetry.recordGrenadeFire(this.worldTime, b.role, origin, predictedLanding ?? targetPos)
     this.fx.audio.grenadeRelease(origin)
     this.fx.grenadeBeep(false, origin)
   }
@@ -10599,6 +11240,16 @@ export class Sandbox {
 
     const blastPos = gr.pos.clone()
     const kind: GrenadeKind = gr.kind ?? 'frag'
+    if (gr.fromPlayer && !intercepted && gr.throwOrigin && gr.predictedLanding) {
+      this.telemetry.recordPlayerThrow(
+        this.worldTime,
+        kind,
+        gr.throwOrigin,
+        gr.predictedLanding,
+        blastPos,
+        gr.predictedPath ?? [],
+      )
+    }
     const radius = gr.blastRadius ?? this.effectiveGrenadeRadius(kind)
     this.detonateAtPoint(blastPos, kind, !!gr.fromPlayer, radius, intercepted, gr.owner)
   }
@@ -10722,13 +11373,20 @@ export class Sandbox {
         this.syncBotPose(b, bPos, true)
         candidateBots.push(b)
       }
-      // Subtle close-range concussive stagger (<2.2m) WITHOUT killing — fragments do the killing!
-      if (dist < 2.2 && (fromPlayer || intercepted || b.body !== owner)) {
+      // Close-range concussive stagger/flinch (<3.5m for friendly frag edge, <2.2m for player/intercepted frag)
+      const staggerRad = fromPlayer || intercepted ? 2.2 : 3.5
+      if (dist < staggerRad && (fromPlayer || intercepted || b.body !== owner)) {
         const pushDir = bPos.clone().sub(blastPos)
         if (pushDir.lengthSq() > 1e-4) pushDir.normalize()
         else pushDir.set(0, 0, 1)
-        b.anatomy.stagger = Math.max(b.anatomy.stagger, 0.45 * (1 - dist / 2.2))
+        const closeness = 1 - dist / staggerRad
+        b.anatomy.stagger = Math.max(b.anatomy.stagger, (fromPlayer || intercepted ? 0.45 : 0.36) * closeness)
         b.anatomy.staggerDir.copy(pushDir)
+        if (!fromPlayer && !intercepted) {
+          b.ai.flinchDuck = Math.max(b.ai.flinchDuck, 0.5 + closeness * 0.45)
+          b.ai.suppression = Math.min(1, b.ai.suppression + 0.3 * closeness)
+          this.telemetry.recordEnemyFfBlock(this.worldTime, 'frag', bPos)
+        }
         b.poseDirty = true
       }
     }
@@ -10761,24 +11419,26 @@ export class Sandbox {
       }
 
       // Check closest anatomical hit on any living soldier BEFORE wall/cover distance!
+      // (Un-intercepted enemy frags skip friendly squadmates; player frags & mid-air intercepts shred everyone!)
       let bestBot: Bot | undefined
       let bestHit: ReturnType<typeof raycastAnatomy> | undefined
       let bestDist = envDist
-      for (const b of candidateBots) {
-        if (!b.anatomy.alive) continue
-        if (!fromPlayer && !intercepted && b.body === owner) continue
-        // Fast bounding-sphere reject around bot torso
-        const bPos = vec(b.body.translation())
-        const toB = bPos.clone().sub(fragOrigin)
-        const proj = toB.dot(dir)
-        if (proj < -0.5 || proj > bestDist + 0.6) continue
-        const perpSq = toB.lengthSq() - proj * proj
-        if (perpSq > 1.25 * 1.25) continue
-        const hit = raycastAnatomy(fragOrigin, dir, bestDist, b.model, b.anatomy, 0, 0, false, true)
-        if (hit && hit.distance < bestDist) {
-          bestDist = hit.distance
-          bestBot = b
-          bestHit = hit
+      if (fromPlayer || intercepted) {
+        for (const b of candidateBots) {
+          if (!b.anatomy.alive) continue
+          // Fast bounding-sphere reject around bot torso
+          const bPos = vec(b.body.translation())
+          const toB = bPos.clone().sub(fragOrigin)
+          const proj = toB.dot(dir)
+          if (proj < -0.5 || proj > bestDist + 0.6) continue
+          const perpSq = toB.lengthSq() - proj * proj
+          if (perpSq > 1.25 * 1.25) continue
+          const hit = raycastAnatomy(fragOrigin, dir, bestDist, b.model, b.anatomy, 0, 0, false, true)
+          if (hit && hit.distance < bestDist) {
+            bestDist = hit.distance
+            bestBot = b
+            bestHit = hit
+          }
         }
       }
 
@@ -11446,45 +12106,17 @@ export class Sandbox {
         continue
       }
 
-      // Gravity + swept bounce against range geometry & crates
+      // Gravity + swept bounce using exact single-source-of-truth physics step (100% parity with player preview!)
       const kind: GrenadeKind = gr.kind ?? 'frag'
       const spec = grenadeSpec(kind)
-      gr.vel.y -= this.settings.gravity * worldDt
+      this.stepGrenadePhysics(gr.pos, gr.vel, spec, worldDt, (normal, impactSpeed) => {
+        if (impactSpeed > 1.4) {
+          const gSurf = this.surfaceAt(gr.pos, normal, false)
+          this.fx.grenadeBounce(impactSpeed, gr.pos, gSurf)
+        }
+        gr.rot.multiplyScalar(normal.y >= 0.55 ? 0.45 : 0.62)
+      })
       const speed = gr.vel.length()
-      const stepLen = speed * worldDt
-      if (stepLen > 1e-5) {
-        const stepDir = this._projDir.copy(gr.vel).divideScalar(speed)
-        const hit = this.rayEnvironment(gr.pos, stepDir, stepLen + 0.08)
-        if (hit) {
-          const n = vec(hit.normal)
-          gr.pos.addScaledVector(stepDir, Math.max(0, hit.timeOfImpact - 0.08))
-          const vn = gr.vel.dot(n)
-          if (vn < 0) {
-            gr.vel.addScaledVector(n, -(1 + spec.restitution) * vn)
-            gr.vel.multiplyScalar(spec.friction * 0.9)
-            if (Math.abs(vn) > 1.4) {
-              const gSurf = this.surfaceAt(gr.pos, n, false)
-              this.fx.grenadeBounce(Math.abs(vn), gr.pos, gSurf)
-            }
-            gr.rot.multiplyScalar(0.6)
-          }
-        } else {
-          gr.pos.addScaledVector(gr.vel, worldDt)
-        }
-      }
-      if (gr.pos.y < -9.5) {
-        gr.pos.y = -9.5
-        if (gr.vel.y < -1.2) {
-          const gSurf = this.surfaceAt(gr.pos, up, false)
-          this.fx.grenadeBounce(Math.abs(gr.vel.y), gr.pos, gSurf)
-          gr.vel.y = -gr.vel.y * spec.restitution
-        } else {
-          gr.vel.y = 0
-        }
-        gr.vel.x *= spec.friction
-        gr.vel.z *= spec.friction
-        gr.rot.multiplyScalar(0.65)
-      }
 
       // Fuse trail & urgent pulsing beacon
       if (speed > 1.2) {
@@ -11612,7 +12244,8 @@ export class Sandbox {
         const other = this.bots[j]
         if (!other.anatomy.alive || other.ai.extracted) continue
         const op = this._botPositions[j] ?? other.body.translation()
-        if (Math.hypot(pp.x - op.x, pp.z - op.z) < 5.0) {
+        const safeRad = other.ai.isHvt ? 9.0 : 6.4
+        if (Math.hypot(pp.x - op.x, pp.z - op.z) < safeRad) {
           allyNear = true
           break
         }
@@ -12045,7 +12678,7 @@ export class Sandbox {
       if (!a.frozenShattered && dt > 0) {
         t.cryoMistTimer = (t.cryoMistTimer ?? 0.4) - dt
         if (t.cryoMistTimer <= 0) {
-          t.cryoMistTimer = 0.72 + Math.random() * 0.55
+          t.cryoMistTimer = 0.72 + this.rand() * 0.55
           this._ammoScratchA.set(t.corpsePos.x, t.corpseGroundY, t.corpsePos.z)
           this.fx.cryoMistWisp(this._ammoScratchA)
         }
@@ -12180,20 +12813,20 @@ export class Sandbox {
       emitAccum: 0,
     })
     for (let i = 0; i < 14; i++) {
-      const ang = (i / 14) * Math.PI * 2 + Math.random() * 0.4
-      const rad = 0.25 + Math.random() * 1.45
+      const ang = (i / 14) * Math.PI * 2 + this.rand() * 0.4
+      const rad = 0.25 + this.rand() * 1.45
       this.fx.smoke(
-        new V(p.x + Math.cos(ang) * rad, p.y + 0.35 + Math.random() * 0.9, p.z + Math.sin(ang) * rad),
+        new V(p.x + Math.cos(ang) * rad, p.y + 0.35 + this.rand() * 0.9, p.z + Math.sin(ang) * rad),
         new V(
-          Math.cos(ang) * (1.2 + Math.random() * 1.4),
-          0.7 + Math.random() * 0.9,
-          Math.sin(ang) * (1.2 + Math.random() * 1.4),
+          Math.cos(ang) * (1.2 + this.rand() * 1.4),
+          0.7 + this.rand() * 0.9,
+          Math.sin(ang) * (1.2 + this.rand() * 1.4),
         ),
         {
           color: i % 3 === 0 ? 0xd4dde4 : 0xb2bec8,
-          size: 1.05 + Math.random() * 0.5,
+          size: 1.05 + this.rand() * 0.5,
           grow: 1.85,
-          life: 2.0 + Math.random() * 0.7,
+          life: 2.0 + this.rand() * 0.7,
           opacity: 0.88,
           rise: 0.28,
         },
@@ -12245,20 +12878,20 @@ export class Sandbox {
         sc.emitAccum += worldDt
         while (sc.emitAccum >= 0.14) {
           sc.emitAccum -= 0.14
-          const ang = Math.random() * Math.PI * 2
-          const r = Math.random() * 1.95
+          const ang = this.rand() * Math.PI * 2
+          const r = this.rand() * 1.95
           this.fx.smoke(
             new V(
               sc.pos.x + Math.cos(ang) * r,
-              sc.pos.y + 0.3 + Math.random() * 1.15,
+              sc.pos.y + 0.3 + this.rand() * 1.15,
               sc.pos.z + Math.sin(ang) * r,
             ),
-            new V((Math.random() - 0.5) * 0.75, 0.45 + Math.random() * 0.45, (Math.random() - 0.5) * 0.75),
+            new V((this.rand() - 0.5) * 0.75, 0.45 + this.rand() * 0.45, (this.rand() - 0.5) * 0.75),
             {
               color: 0xc2ccd4,
-              size: 1.1 + Math.random() * 0.55,
+              size: 1.1 + this.rand() * 0.55,
               grow: 1.65,
-              life: 1.7 + Math.random() * 0.55,
+              life: 1.7 + this.rand() * 0.55,
               opacity: 0.84,
               rise: 0.24,
             },
@@ -12794,20 +13427,43 @@ export class Sandbox {
           this._lookTarget.copy(ai.casualtyGlancePos)
         }
 
-        // --- GRENADE WIND-UP COMPLETION ---
+        // --- GRENADE WIND-UP COMPLETION (re-verify clear trajectory & ally safety at release!) ---
         if (ai.grenadeWindup > 0) {
           ai.grenadeWindup -= dt
           ai.callTag = profile.smart && this.squad.flushRequested ? 'FLUSH' : 'FRAG'
           if (ai.grenadeWindup <= 0) {
             ai.grenadeWindup = 0
             if (visible) ai.grenadeTarget.copy(playerCenter)
-            this.spawnGrenade(b, ai.grenadeTarget)
-            ai.grenadeFollow = GRENADE_FOLLOW_SEC
-            b.fire = Math.max(b.fire, 0.72)
+            if (
+              this.planSafeGrenadeThrow(
+                b,
+                ai.grenadeTarget,
+                this._grPlanOrigin,
+                this._grPlanVel,
+                this._grPlanLanding,
+              )
+            ) {
+              this.spawnGrenade(b, ai.grenadeTarget, this._grPlanOrigin, this._grPlanVel, this._grPlanLanding)
+              ai.grenadeFollow = GRENADE_FOLLOW_SEC
+              b.fire = Math.max(b.fire, 0.72)
+            } else {
+              // Ally crossed target zone or cover blocked release -> hold frag safely!
+              this.grenadesHeldForSafety++
+              this.telemetry.recordGrenadeHold(
+                this.worldTime,
+                b.role,
+                this.lastGrenadeRejectReason,
+                true,
+                this._grPlanOrigin,
+                this._grPlanAim,
+              )
+              ai.grenadeCooldown = 0.95
+              ai.callTag = 'HOLD'
+            }
           }
         }
 
-        // --- ROCKET LAUNCH TELEGRAPH WIND-UP COMPLETION ---
+        // --- ROCKET LAUNCH TELEGRAPH WIND-UP COMPLETION (continuous & release fire-safety abort!) ---
         if (ai.rocketWindup > 0) {
           const prevProg = 1 - ai.rocketWindup / Math.max(0.1, ai.rocketWindupDuration)
           ai.rocketWindup -= dt
@@ -12815,27 +13471,67 @@ export class Sandbox {
           ai.callTag = 'ROCKET!'
           if (visible) ai.rocketTarget.lerp(playerCenter, Math.min(1, dt * 6.5))
           this._lookTarget.copy(ai.rocketTarget)
-          const rStart = this._laserStart
-          if (b.model.rocketMuzzle) b.model.rocketMuzzle.getWorldPosition(rStart)
-          else rStart.copy(muzzle)
-          const rDir = this._losDir.copy(ai.rocketTarget).sub(rStart)
-          const rLen = rDir.length()
-          if (rLen > 1e-4) {
-            rDir.divideScalar(rLen)
-            const envBlock = this.rayEnvironmentHit(rStart, rDir, rLen)
-            this._laserEnd.copy(rStart).addScaledVector(rDir, envBlock ? envBlock.timeOfImpact : rLen)
-          } else {
-            this._laserEnd.copy(ai.rocketTarget)
-          }
-          this.fx.showLaser(rStart, this._laserEnd, prog)
-          if ((prevProg < 0.18 && prog >= 0.18) || (prevProg < 0.66 && prog >= 0.66)) {
-            this.fx.rocketLock(prog, rStart)
-          }
-          if (ai.rocketWindup <= 0) {
+          const rDistCheck = this.computeRocketLaunch(
+            b,
+            ai.rocketTarget,
+            this._rkOrigin,
+            this._rkAim,
+            this._rkDir,
+            ai.rocketWindup > 0.22,
+          )
+          const rSafeNow = this.isRocketShotSafe(b, this._rkOrigin, this._rkAim, this._rkDir, rDistCheck)
+          if (!rSafeNow) {
+            // Teammate entered corridor/blast zone or cover obstructed launch tube -> abort cleanly!
             ai.rocketWindup = 0
-            if (visible) ai.rocketTarget.copy(playerCenter)
-            this.spawnRocket(b, ai.rocketTarget)
-            b.fire = Math.max(b.fire, 0.85)
+            ai.rocketCooldown = 0.95
+            this.rocketsHeldForSafety++
+            this.telemetry.recordRocketHold(
+              this.worldTime,
+              b.role,
+              this.lastRocketRejectReason,
+              true,
+              this._rkOrigin,
+              this._rkAim,
+            )
+            ai.callTag = 'HOLD'
+          } else {
+            const rStart = this._laserStart.copy(this._rkOrigin)
+            const envBlock = this.rayEnvironmentHit(rStart, this._rkDir, rDistCheck)
+            this._laserEnd
+              .copy(rStart)
+              .addScaledVector(this._rkDir, envBlock ? envBlock.timeOfImpact : rDistCheck)
+            this.fx.showLaser(rStart, this._laserEnd, prog)
+            if ((prevProg < 0.18 && prog >= 0.18) || (prevProg < 0.66 && prog >= 0.66)) {
+              this.fx.rocketLock(prog, rStart)
+            }
+            if (ai.rocketWindup <= 0) {
+              ai.rocketWindup = 0
+              if (visible) ai.rocketTarget.copy(playerCenter)
+              const finalDist = this.computeRocketLaunch(
+                b,
+                ai.rocketTarget,
+                this._rkOrigin,
+                this._rkAim,
+                this._rkDir,
+                false,
+              )
+              if (this.isRocketShotSafe(b, this._rkOrigin, this._rkAim, this._rkDir, finalDist)) {
+                this.spawnRocket(b, ai.rocketTarget)
+                b.fire = Math.max(b.fire, 0.85)
+              } else {
+                ai.rocketCooldown = 1.0
+                this.rocketsHeldForSafety++
+                this.telemetry.recordRocketHold(
+                  this.worldTime,
+                  b.role,
+                  this.lastRocketRejectReason,
+                  true,
+                  this._rkOrigin,
+                  this._rkAim,
+                )
+                ai.callTag = 'HOLD'
+              }
+            }
           }
         }
 
@@ -12847,6 +13543,24 @@ export class Sandbox {
           let hasHazard = false
           for (const gr of this.grenades) {
             const evadeRadius = Math.max(baseEvadeRadius, (gr.blastRadius ?? 4.6) + 0.8)
+            const velSq = gr.vel.lengthSq()
+            // For fast airborne enemy grenades, check predicted landing spot so teammates near the target
+            // clear out early while teammates beside the thrower don't panic as it flies away from them!
+            if (velSq >= 16 && gr.predictedLanding) {
+              const landRelY = gr.predictedLanding.y - botFloorY
+              const landDist = Math.hypot(gr.predictedLanding.x - pos.x, gr.predictedLanding.z - pos.z)
+              if (landRelY > -1.4 && landRelY < 2.8 && landDist < evadeRadius) {
+                hazardX = gr.predictedLanding.x
+                hazardZ = gr.predictedLanding.z
+                hasHazard = true
+                break
+              }
+            }
+            const recedingFast =
+              velSq >= 16 &&
+              gr.fuse > 0.85 &&
+              (gr.pos.x - pos.x) * gr.vel.x + (gr.pos.z - pos.z) * gr.vel.z > 0
+            if (recedingFast) continue
             const horizDist = Math.hypot(gr.pos.x - pos.x, gr.pos.z - pos.z)
             const grRelY = gr.pos.y - botFloorY
             if (
@@ -12878,19 +13592,29 @@ export class Sandbox {
           if (hasHazard) {
             const awayX = pos.x - hazardX
             const awayZ = pos.z - hazardZ
-            const awayLen = Math.hypot(awayX, awayZ) || 1
+            const awayAng = Math.atan2(awayZ, awayX)
             const evadeLim = this.sector.flankBoundsLimit + 0.3
-            const ex = T.MathUtils.clamp(
-              pos.x + (awayX / awayLen) * (downed ? 3.8 : 6.2),
-              -evadeLim,
-              evadeLim,
-            )
-            const ez = T.MathUtils.clamp(
-              pos.z + (awayZ / awayLen) * (downed ? 3.8 : 6.2),
-              -evadeLim,
-              evadeLim,
-            )
-            ai.evadePos.set(ex, this.nav.elevationAt(ex, ez) + 0.99, ez)
+            const stepDist = downed ? 3.8 : 6.2
+            let bestEx = T.MathUtils.clamp(pos.x + Math.cos(awayAng) * stepDist, -evadeLim, evadeLim)
+            let bestEz = T.MathUtils.clamp(pos.z + Math.sin(awayAng) * stepDist, -evadeLim, evadeLim)
+            let bestDistSq = -1
+            // Probe walkable escape directions so evading soldiers never sprint face-first into a wall!
+            for (const angOff of [0, 0.78, -0.78, 1.57, -1.57, 2.35, -2.35]) {
+              const aTry = awayAng + angOff
+              for (const distTry of [stepDist, stepDist * 0.65]) {
+                const cx = T.MathUtils.clamp(pos.x + Math.cos(aTry) * distTry, -evadeLim, evadeLim)
+                const cz = T.MathUtils.clamp(pos.z + Math.sin(aTry) * distTry, -evadeLim, evadeLim)
+                if (!this.nav.isWalkable(cx, cz)) continue
+                const dSq = (cx - hazardX) ** 2 + (cz - hazardZ) ** 2
+                if (dSq > bestDistSq) {
+                  bestDistSq = dSq
+                  bestEx = cx
+                  bestEz = cz
+                }
+                break
+              }
+            }
+            ai.evadePos.set(bestEx, this.nav.elevationAt(bestEx, bestEz) + 0.99, bestEz)
             ai.state = 'evade'
             ai.stateTimer = downed ? 1.5 : 1.15
             ai.coverId = -1
@@ -12992,7 +13716,7 @@ export class Sandbox {
             ai.ammo = b.spec.magSize
             ai.burstIndex = 0
             ai.state = ai.coverId >= 0 ? 'inCover' : 'engage'
-            ai.stateTimer = 0.55 + Math.random() * 0.35
+            ai.stateTimer = 0.55 + this.rand() * 0.35
           }
         } else if (ai.state === 'telegraph') {
           ai.callTag = 'SNIPER'
@@ -13031,7 +13755,7 @@ export class Sandbox {
             }
             if (ai.laserTime <= 0) {
               const [minCd, randCd] = b.spec.fireCooldown
-              b.fire = (minCd + Math.random() * randCd) * profile.fireCadenceMult
+              b.fire = (minCd + this.rand() * randCd) * profile.fireCadenceMult
               ai.burstIndex = 0
               this.fireSoldierShot(b, ai.laserTarget, false)
               ai.shotsFromCover++
@@ -13047,31 +13771,52 @@ export class Sandbox {
                 ai.stateTimer = 0.5
               } else {
                 ai.state = ai.coverId >= 0 ? 'inCover' : 'engage'
-                ai.stateTimer = 0.85 + Math.random() * 0.45
+                ai.stateTimer = 0.85 + this.rand() * 0.45
               }
             }
           }
         } else {
           if (downed) {
             // --- GROUNDED FLOOR-COMBAT TACTICS (armed crippled soldier doing everything they can from the floor!) ---
-            // Grenadiers can still lob frag grenades from the floor if their throwing arm (armL) is intact!
+            // Grenadiers can still lob frag grenades from the floor if their throwing arm (armL) is intact & arc is clear!
             if (b.role === 'grenadier' && !oneHanded && !a.severed.armL && ai.grenadeWindup <= 0) {
               ai.grenadeCooldown -= dt
               const targetForFrag = visible ? playerCenter : ai.lkp
               const fragDist = pos.distanceTo(targetForFrag)
               if (
                 ai.grenadeCooldown <= 0 &&
-                fragDist > 4.6 &&
+                fragDist > 5.2 &&
                 fragDist < 16.5 &&
                 this.grenades.length < 3 &&
                 (visible || ai.lkpAge < 4.0)
               ) {
-                ai.grenadeCooldown = 6.0 + Math.random() * 2.5
-                ai.grenadeWindup = GRENADE_WINDUP_SEC
-                ai.grenadeTarget.copy(targetForFrag)
-                b.burstLeft = 0
-                this.fx.grenadeThrow(distance, pos)
-                if (this.squad.canRadio(this.worldTime, 1.5)) this.fx.radioChirp('frag')
+                if (
+                  this.planSafeGrenadeThrow(
+                    b,
+                    targetForFrag,
+                    this._grPlanOrigin,
+                    this._grPlanVel,
+                    this._grPlanLanding,
+                  )
+                ) {
+                  ai.grenadeCooldown = 6.0 + this.rand() * 2.5
+                  ai.grenadeWindup = GRENADE_WINDUP_SEC
+                  ai.grenadeTarget.copy(targetForFrag)
+                  b.burstLeft = 0
+                  this.fx.grenadeThrow(distance, pos)
+                  if (this.squad.canRadio(this.worldTime, 1.5)) this.fx.radioChirp('frag')
+                } else {
+                  this.grenadesHeldForSafety++
+                  this.telemetry.recordGrenadeHold(
+                    this.worldTime,
+                    b.role,
+                    this.lastGrenadeRejectReason,
+                    false,
+                    this._grPlanOrigin,
+                    this._grPlanAim,
+                  )
+                  ai.grenadeCooldown = 0.85
+                }
               }
             }
 
@@ -13120,7 +13865,7 @@ export class Sandbox {
                 const cDist = Math.hypot(ai.coverPos.x - pos.x, ai.coverPos.z - pos.z)
                 if (cDist < 0.75) {
                   ai.state = 'inCover'
-                  ai.stateTimer = 0.95 + Math.random() * 0.6
+                  ai.stateTimer = 0.95 + this.rand() * 0.6
                 } else if (ai.stateTimer <= 0 || distance < 3.8) {
                   ai.state = 'engage'
                   ai.coverId = -1
@@ -13150,14 +13895,14 @@ export class Sandbox {
                 }
                 if (ai.stateTimer <= 0 || distance < 3.8) {
                   ai.state = distance < 3.8 ? 'engage' : 'inCover'
-                  ai.stateTimer = 0.85 + Math.random() * 0.5
+                  ai.stateTimer = 0.85 + this.rand() * 0.5
                   if (distance < 3.8) ai.coverId = -1
                 }
               } else if (ai.state === 'bound') {
                 const bDist = Math.hypot(ai.boundTarget.x - pos.x, ai.boundTarget.z - pos.z)
                 if (bDist < 0.85 || ai.stateTimer <= 0) {
                   ai.state = 'engage'
-                  ai.stateTimer = 1.6 + Math.random() * 1.0
+                  ai.stateTimer = 1.6 + this.rand() * 1.0
                 } else {
                   this.steerAlongNav(b, botIndex, pos, ai.boundTarget, 3.15 * legSpeedMult, undefined, move)
                 }
@@ -13265,7 +14010,7 @@ export class Sandbox {
               ) <=
                 this.sector.airstrikeZone.radius + 8
 
-            // Grenadier (and Rifleman micro-frag combo) readable wind-up frag grenade throw
+            // Grenadier (and Rifleman micro-frag combo) readable wind-up frag grenade throw (with arc & ally safety!)
             if (
               !airstrikePanic &&
               (b.role === 'grenadier' || (b.role === 'rifleman' && this.settings.enemyCombos)) &&
@@ -13279,7 +14024,7 @@ export class Sandbox {
               ai.grenadeCooldown -= dt * flushBoost * Math.max(0.6, this.settings.enemyFireRate)
               const targetForFrag = visible ? playerCenter : ai.lkp
               const fragDist = pos.distanceTo(targetForFrag)
-              const minFragRange = escortDenial ? 3.8 : 4.6
+              const minFragRange = escortDenial ? 4.8 : 5.2
               const maxFragRange = escortDenial || (profile.smart && this.squad.playerElevated) ? 22 : 19.5
               const riflemanFlushReady =
                 b.role !== 'rifleman' ||
@@ -13293,24 +14038,45 @@ export class Sandbox {
                 this.grenades.length < 3 &&
                 (visible || ai.lkpAge < 4.5)
               ) {
-                ai.grenadeCooldown =
-                  (b.role === 'rifleman'
-                    ? 9.0
-                    : escortDenial
-                      ? 3.8
-                      : this.settings.aiLevel === 'apex'
-                        ? 4.2
-                        : 5.0) +
-                  Math.random() * 2.0
-                ai.grenadeWindup = GRENADE_WINDUP_SEC
-                ai.grenadeTarget.copy(targetForFrag)
-                b.burstLeft = 0
-                this.fx.grenadeThrow(distance, pos)
-                if (this.squad.canRadio(this.worldTime, 1.5)) this.fx.radioChirp('frag')
+                if (
+                  this.planSafeGrenadeThrow(
+                    b,
+                    targetForFrag,
+                    this._grPlanOrigin,
+                    this._grPlanVel,
+                    this._grPlanLanding,
+                  )
+                ) {
+                  ai.grenadeCooldown =
+                    (b.role === 'rifleman'
+                      ? 9.0
+                      : escortDenial
+                        ? 3.8
+                        : this.settings.aiLevel === 'apex'
+                          ? 4.2
+                          : 5.0) +
+                    this.rand() * 2.0
+                  ai.grenadeWindup = GRENADE_WINDUP_SEC
+                  ai.grenadeTarget.copy(targetForFrag)
+                  b.burstLeft = 0
+                  this.fx.grenadeThrow(distance, pos)
+                  if (this.squad.canRadio(this.worldTime, 1.5)) this.fx.radioChirp('frag')
+                } else {
+                  this.grenadesHeldForSafety++
+                  this.telemetry.recordGrenadeHold(
+                    this.worldTime,
+                    b.role,
+                    this.lastGrenadeRejectReason,
+                    false,
+                    this._grPlanOrigin,
+                    this._grPlanAim,
+                  )
+                  ai.grenadeCooldown = 0.75
+                }
               }
             }
 
-            // Heavy Breacher shoulder rocket pod & Assault Grenadier long-range HE rocket attacks!
+            // Heavy Breacher shoulder rocket pod & Assault Grenadier long-range HE rocket attacks (with FF safety!)
             const canUseRockets =
               this.settings.enemyRockets &&
               !airstrikePanic &&
@@ -13341,13 +14107,34 @@ export class Sandbox {
                 this.worldTime - this.squad.lastRocketTime >= squadGap &&
                 hasClearLaunch
               ) {
-                const baseCd = b.role === 'grenadier' ? 6.4 : 7.4
-                ai.rocketCooldown = (baseCd + Math.random() * 2.2) * threat.rocketCooldownMult
-                ai.rocketWindupDuration = ROCKET_WINDUP_SEC
-                ai.rocketWindup = ROCKET_WINDUP_SEC
-                ai.rocketTarget.copy(targetForRocket)
-                b.burstLeft = 0
-                this.fx.rocketLock(0, pos)
+                const planDist = this.computeRocketLaunch(
+                  b,
+                  targetForRocket,
+                  this._rkOrigin,
+                  this._rkAim,
+                  this._rkDir,
+                  true,
+                )
+                if (this.isRocketShotSafe(b, this._rkOrigin, this._rkAim, this._rkDir, planDist)) {
+                  const baseCd = b.role === 'grenadier' ? 6.4 : 7.4
+                  ai.rocketCooldown = (baseCd + this.rand() * 2.2) * threat.rocketCooldownMult
+                  ai.rocketWindupDuration = ROCKET_WINDUP_SEC
+                  ai.rocketWindup = ROCKET_WINDUP_SEC
+                  ai.rocketTarget.copy(targetForRocket)
+                  b.burstLeft = 0
+                  this.fx.rocketLock(0, pos)
+                } else {
+                  this.rocketsHeldForSafety++
+                  this.telemetry.recordRocketHold(
+                    this.worldTime,
+                    b.role,
+                    this.lastRocketRejectReason,
+                    false,
+                    this._rkOrigin,
+                    this._rkAim,
+                  )
+                  ai.rocketCooldown = 0.65
+                }
               }
             }
 
@@ -13375,7 +14162,7 @@ export class Sandbox {
                 const smokePt = pos.clone().addScaledVector(dir, Math.min(8.5, distance * 0.35))
                 smokePt.y = this.nav.elevationAt(smokePt.x, smokePt.z)
                 if (this.deployTacticalSmoke(smokePt, 7.5)) {
-                  ai.smokeCooldown = 12.0 + Math.random() * 3.0
+                  ai.smokeCooldown = 12.0 + this.rand() * 3.0
                   ai.callTag = 'SMOKE!'
                 }
               }
@@ -13399,7 +14186,7 @@ export class Sandbox {
                 ai.flinchDuck > 0.45 ||
                 this.worldTime - ai.lastHurtTime < 0.35)
             ) {
-              const sideSign = ai.flankDir || (Math.random() < 0.5 ? 1 : -1)
+              const sideSign = ai.flankDir || (this.rand() < 0.5 ? 1 : -1)
               const dashX = this._botStrafe.x * sideSign + dir.x * (distance > 26 ? 0.48 : 0.12)
               const dashZ = this._botStrafe.z * sideSign + dir.z * (distance > 26 ? 0.48 : 0.12)
               const dLen = Math.hypot(dashX, dashZ) || 1
@@ -13409,7 +14196,7 @@ export class Sandbox {
                 ai.dashDirX = dashX / dLen
                 ai.dashDirZ = dashZ / dLen
                 ai.dashTimer = 0.34
-                ai.dashCooldown = (b.role === 'recon' ? 4.2 : 5.6) + Math.random() * 1.8
+                ai.dashCooldown = (b.role === 'recon' ? 4.2 : 5.6) + this.rand() * 1.8
                 ai.flankDir = -sideSign
                 this.fx.audio.enemyDash(pos)
               }
@@ -13689,7 +14476,7 @@ export class Sandbox {
                   if (ai.stateTimer <= 0 || Math.abs(pos.x) > boundLim || Math.abs(pos.z) > boundLim) {
                     ai.flankDir = -ai.flankDir
                   }
-                  ai.stateTimer = (this.settings.aiLevel === 'apex' ? 1.7 : 2.1) + Math.random() * 1.3
+                  ai.stateTimer = (this.settings.aiLevel === 'apex' ? 1.7 : 2.1) + this.rand() * 1.3
                   if (
                     !this.pickFlankTarget(
                       pos,
@@ -13839,7 +14626,7 @@ export class Sandbox {
                 ai.shiftingCorner = false
                 ai.stateTimer =
                   (this.settings.aiLevel === 'apex' ? 0.5 : 0.72) +
-                  Math.random() * (profile.smart ? 0.45 : 0.55)
+                  this.rand() * (profile.smart ? 0.45 : 0.55)
               } else if (ai.stateTimer <= 0 || distance < 4.2) {
                 ai.state = 'engage'
                 ai.coverId = -1
@@ -13878,7 +14665,7 @@ export class Sandbox {
                   profile.smart &&
                   ai.peekFeints < 1 &&
                   this.isPlayerWatchingPoint(ai.peekPos) &&
-                  Math.random() < profile.peekFeintChance
+                  this.rand() < profile.peekFeintChance
                 ) {
                   // Aim-gaze awareness! Player is hard-scoping our exact peek corner:
                   // swap to opposite corner of tall cover, or feint/displace instead of popping straight into scope!
@@ -13910,7 +14697,7 @@ export class Sandbox {
                     ai.state = 'engage'
                   } else {
                     ai.peekFeints++
-                    ai.stateTimer = 0.42 + Math.random() * 0.35
+                    ai.stateTimer = 0.42 + this.rand() * 0.35
                   }
                 } else {
                   ai.peekFeints = 0
@@ -13937,7 +14724,7 @@ export class Sandbox {
                   ai.state = 'engage'
                 } else {
                   ai.state = distance < 4.2 ? 'engage' : 'inCover'
-                  ai.stateTimer = 0.75 + Math.random() * 0.5
+                  ai.stateTimer = 0.75 + this.rand() * 0.5
                   if (distance < 4.2) {
                     ai.coverId = -1
                     ai.hasAltCorner = false
@@ -13994,7 +14781,7 @@ export class Sandbox {
               const bDist = Math.hypot(ai.boundTarget.x - pos.x, ai.boundTarget.z - pos.z)
               if (bDist < 0.9 || ai.stateTimer <= 0) {
                 ai.state = 'engage'
-                ai.stateTimer = 1.4 + Math.random() * 0.9
+                ai.stateTimer = 1.4 + this.rand() * 0.9
               } else {
                 sprinting = bDist > 2.2 && !limping
                 this.steerAlongNav(
@@ -14136,8 +14923,9 @@ export class Sandbox {
           }
 
           if (ai.rocketWindup > 0 && !downed && !limping) {
-            // Stand tall & braced over low cover/parapets while aiming shoulder rocket pod!
+            // Stand tall & plant boots while aiming shoulder rocket pod so we don't drift behind cover or allies mid-lock!
             wantCrouch = Math.min(wantCrouch, 0.08)
+            move.multiplyScalar(0.12)
           }
           if (ai.dashTimer > 0 && !downed && !limping) {
             move.set(ai.dashDirX * 5.8 * b.spec.speedMul, 0, ai.dashDirZ * 5.8 * b.spec.speedMul)
@@ -14218,7 +15006,7 @@ export class Sandbox {
               this.fx.laserWarning(0, pos)
             } else {
               const [minCd, randCd] = b.spec.fireCooldown
-              b.fire = ((oneHanded ? minCd + 0.4 : minCd) + Math.random() * randCd) * profile.fireCadenceMult
+              b.fire = ((oneHanded ? minCd + 0.4 : minCd) + this.rand() * randCd) * profile.fireCadenceMult
               ai.burstIndex = 0
               const useShotgunBurst =
                 this.settings.enemyCombos &&
@@ -14341,12 +15129,12 @@ export class Sandbox {
         b.crawlBleedDrops++
         const fwdX = Math.sin(b.loc.legYaw)
         const fwdZ = Math.cos(b.loc.legYaw)
-        const backX = dest.x - fwdX * 0.28 + (Math.random() - 0.5) * 0.14
-        const backZ = dest.z - fwdZ * 0.28 + (Math.random() - 0.5) * 0.14
+        const backX = dest.x - fwdX * 0.28 + (this.rand() - 0.5) * 0.14
+        const backZ = dest.z - fwdZ * 0.28 + (this.rand() - 0.5) * 0.14
         const cFl = this.probeStaticFloor(backX, dest.y, backZ, 2.4)
         this.gore.addPool(
           cFl ? cFl.point : new V(backX, floorY, backZ),
-          0.38 + Math.random() * 0.22,
+          0.38 + this.rand() * 0.22,
           cFl?.normal,
           false,
           false,
@@ -15204,5 +15992,7 @@ export class Sandbox {
         c.shade.visible = true
       }
     }
+
+    this.updateDebugOverlay()
   }
 }

@@ -46,8 +46,14 @@ export type GrenadeSpec = {
   fuse: number
   throwSpeed: number
   throwLoft: number
+  /** Wall/obstacle bank-shot bounce retention */
   restitution: number
+  /** Wall/obstacle bank-shot tangential velocity retention */
   friction: number
+  /** Floor/ground impact bounce retention (controlled settle on target) */
+  floorRestitution?: number
+  /** Floor/ground impact tangential velocity retention (prevents wild overshoot skips) */
+  floorFriction?: number
   warnPad: number
   /** Number of 3D ballistic shrapnel rays for Fragment Grenades */
   fragmentCount?: number
@@ -67,10 +73,12 @@ export const GRENADE_SPECS: Record<GrenadeKind, GrenadeSpec> = {
     trailHex: 0xff6b2e,
     icon: '#grenade-frag',
     fuse: 2.35,
-    throwSpeed: 18.8,
-    throwLoft: 3.1,
-    restitution: 0.46,
-    friction: 0.76,
+    throwSpeed: 36.0,
+    throwLoft: 2.6,
+    restitution: 0.4,
+    friction: 0.78,
+    floorRestitution: 0.22,
+    floorFriction: 0.36,
     warnPad: 6.5,
     fragmentCount: 44,
     fragmentRange: 12.0,
@@ -87,10 +95,12 @@ export const GRENADE_SPECS: Record<GrenadeKind, GrenadeSpec> = {
     trailHex: 0xff9c34,
     icon: '#grenade-he',
     fuse: 2.55,
-    throwSpeed: 16.4,
-    throwLoft: 2.9,
+    throwSpeed: 33.5,
+    throwLoft: 2.5,
     restitution: 0.34,
-    friction: 0.72,
+    friction: 0.74,
+    floorRestitution: 0.16,
+    floorFriction: 0.3,
     warnPad: 2.6,
   },
   nova: {
