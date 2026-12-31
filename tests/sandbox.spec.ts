@@ -11414,3 +11414,453 @@ test('hardens Nova drone splice safety, carved sector indicators, indexed nav mi
     h10AudioPrewarmTargetingAndOrder: true,
   })
 })
+
+test('hardens floating blood on broken barriers/glass/props & carved voids, decal canvas readbacks, cryo-stump guard, MAX_CARVES commit, muted wind bed & HUD waypoint NaN', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+  const results = await page.evaluate(async () => {
+    const indexHtml = await (await fetch('/')).text()
+    const parsedDoc = new DOMParser().parseFromString(indexHtml, 'text/html')
+    parsedDoc.querySelectorAll('script').forEach((s) => s.remove())
+    document.body.innerHTML = parsedDoc.body.innerHTML
+
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const T: typeof import('three') = await import(threeUrl)
+    const harnessUrl = '/tests/harness.ts'
+    const hudUrl = '/src/hud.ts'
+    const soldierUrl = '/src/soldier.ts'
+    const audioUrl = '/src/audio.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { Hud }: typeof import('../src/hud') = await import(hudUrl)
+    const { applyCryoFreezeRig }: typeof import('../src/soldier') = await import(soldierUrl)
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+
+    const g = await createSandbox()
+    const hud = new Hud(g, () => {})
+    const gAny = g as unknown as {
+      probeStaticFloor: (
+        x: number,
+        y: number,
+        z: number,
+        maxDist?: number,
+      ) => { point: import('three').Vector3; normal: import('three').Vector3 } | null
+      probeVisualRay: (
+        origin: import('three').Vector3,
+        dir: import('three').Vector3,
+        maxDist: number,
+        includeDynamic?: boolean,
+      ) => { point: import('three').Vector3; normal: import('three').Vector3; isVisual?: boolean } | null
+      probeStaticRay: (
+        origin: import('three').Vector3,
+        dir: import('three').Vector3,
+        maxDist: number,
+      ) => { point: import('three').Vector3; normal: import('three').Vector3 } | null
+      destructibles: {
+        barriers: {
+          collider: { handle: number }
+          worldCenter: import('three').Vector3
+          yaw: number
+          stage: number
+          stages: import('three').Group[]
+        }[]
+        glassPanes: {
+          collider: { handle: number }
+          worldCenter: import('three').Vector3
+          normal: import('three').Vector3
+          stage: number
+        }[]
+        applyBlast: (
+          origin: import('three').Vector3,
+          radius: number,
+          weapon: string,
+        ) => {
+          kind: string
+          colliderHandle: number
+          stageChanged: boolean
+          stage: number
+          worldCenter: import('three').Vector3
+          isGlassShatter?: boolean
+        }[]
+        clearHeightForBarrierStage: (stage: number) => number
+      }
+      handleBlastDestructibles: (dHits: unknown[], blastPos: import('three').Vector3, thermal: boolean) => void
+      purgeGoreForDestructible: (handle: number, minY?: number) => void
+      syncPropStageVisuals: (p: unknown) => void
+      props: {
+        model: import('three').Group
+        body: { translation: () => { x: number; y: number; z: number } }
+        destroyed: boolean
+        hp: number
+        stage: number
+        isBarrel: boolean
+      }[]
+      destruction: {
+        applyCarve: (center: import('three').Vector3, radius: number, mode: 'he' | 'nova') => unknown
+        isPointCarved: (x: number, y: number, z: number, pad?: number) => boolean
+        commitBoxLeaves: (tb: unknown, leaves: unknown) => void
+        boxes: { isFloor?: boolean }[]
+      }
+    }
+    const goreAny = g.gore as unknown as {
+      pools: {
+        mesh: import('three').Mesh
+        parent: import('three').Object3D
+        mat: import('three').Material
+        ownedGeo?: boolean
+      }[]
+      microSpatters: { pos: import('three').Vector3; age: number; maxAge: number }[]
+      microSpatterCount: number
+      microSpatterMesh: import('three').InstancedMesh
+      thermalStumps: { mesh: import('three').Mesh; mat: import('three').Material }[]
+    }
+
+    // H1: probeStaticFloor & probeStaticRay skip destructible barrier proxy cuboids (Stage 0 and Stage 2 rebar) while keeping static elevated decks
+    const bar0 = gAny.destructibles.barriers[0]
+    const floorOverIntactBarrier = gAny.probeStaticFloor(bar0.worldCenter.x, 1.8, bar0.worldCenter.z, 3.0)
+    // Chew barrier to Stage 2/3 so proxy cuboid spans empty rebar air above broken concrete
+    for (let k = 0; k < 2; k++) {
+      const dh = gAny.destructibles.applyBlast(bar0.worldCenter, 1.0, 'grenade')
+      gAny.handleBlastDestructibles(dh, bar0.worldCenter, true)
+    }
+    const floorOverBrokenBarrier = gAny.probeStaticFloor(bar0.worldCenter.x, 1.8, bar0.worldCenter.z, 3.0)
+    const barPerp = new V(Math.sin(bar0.yaw), 0, Math.cos(bar0.yaw))
+    const gapOrigin = new V(bar0.worldCenter.x, 0.64, bar0.worldCenter.z).addScaledVector(barPerp, 1.2)
+    const gapDir = barPerp.clone().negate()
+    const staticThroughBarrierGap = gAny.probeStaticRay(gapOrigin, gapDir, 2.0)
+    const visualThroughBarrierGap = gAny.probeVisualRay(gapOrigin, gapDir, 2.0, false)
+    const noProxyFallbackHit =
+      !staticThroughBarrierGap && (!visualThroughBarrierGap || visualThroughBarrierGap.isVisual !== false)
+    g.setMode('mission')
+    const floorOnStaticDeck = gAny.probeStaticFloor(0, 4.4, -18, 2.0)
+    g.setMode('sandbox')
+    const h1FloorProbeSkipsDestructibleBarriers =
+      !!floorOverIntactBarrier &&
+      floorOverIntactBarrier.point.y < 0.05 &&
+      !!floorOverBrokenBarrier &&
+      floorOverBrokenBarrier.point.y < 0.05 &&
+      noProxyFallbackHit &&
+      !!floorOnStaticDeck &&
+      floorOnStaticDeck.point.y > 3.5
+
+    // H2: Destructible barrier break, glass shatter, prop destruction & base cratering purge floating pools & world-space micro-spatters
+    g.reset()
+    g.gore.clear()
+    const seg = gAny.destructibles.barriers[0]
+    const bNorm = new V(Math.sin(seg.yaw), 0, Math.cos(seg.yaw))
+    const bFacePt = seg.worldCenter.clone().setY(0.88).addScaledVector(bNorm, 0.3)
+    g.gore.addPool(bFacePt, 0.85, bNorm, false, false, { surface: 'concrete', priority: 2 })
+    // Stamp raised world-space micro-spatter on the barrier top + ground micro-spatter right beside it
+    g.gore.addMicroSpatter(
+      new V(seg.worldCenter.x, 0.88, seg.worldCenter.z),
+      new V(0, 1, 0),
+      new V(0, -1, 0),
+      0.12,
+      false,
+      'concrete',
+    )
+    g.gore.addMicroSpatter(
+      new V(seg.worldCenter.x, 0.015, seg.worldCenter.z + 0.72),
+      new V(0, 1, 0),
+      new V(0, -1, 0),
+      0.12,
+      false,
+      'concrete',
+    )
+    const activeMicros = () =>
+      goreAny.microSpatters.slice(0, goreAny.microSpatterCount).filter((m) => m.age < m.maxAge)
+    const hadRaisedBefore = activeMicros().some((m) => m.pos.y > 0.5)
+    const barrierHits = gAny.destructibles.applyBlast(seg.worldCenter, 1.5, 'he_grenade')
+    gAny.handleBlastDestructibles(barrierHits, seg.worldCenter, true)
+    const afterBarrierMicros = activeMicros()
+    const barrierPurged =
+      hadRaisedBefore &&
+      goreAny.pools.every((p) => p.parent !== seg.stages[0]) &&
+      !afterBarrierMicros.some((m) => m.pos.y > 0.5) &&
+      afterBarrierMicros.some((m) => m.pos.y < 0.05)
+
+    // Shattering a glass pane purges its world-space micro-spatters
+    g.gore.clear()
+    const pane = gAny.destructibles.glassPanes[0]
+    g.gore.addMicroSpatter(pane.worldCenter.clone(), pane.normal.clone(), new V(0, 0, 1), 0.11, true, 'concrete')
+    const glassHits = gAny.destructibles.applyBlast(pane.worldCenter, 1.2, 'he_grenade')
+    gAny.handleBlastDestructibles(glassHits, pane.worldCenter, true)
+    const glassPurged = activeMicros().length === 0
+
+    // Destroying a dynamic crate purges raised micro-spatters on it while preserving floor spatters
+    g.gore.clear()
+    const crate = gAny.props.find((p) => !p.isBarrel && !p.destroyed)!
+    const cp = crate.body.translation()
+    g.gore.addMicroSpatter(new V(cp.x, cp.y + 0.4, cp.z), new V(0, 1, 0), new V(0, -1, 0), 0.12, false, 'metal')
+    g.gore.addMicroSpatter(new V(cp.x, 0.015, cp.z), new V(0, 1, 0), new V(0, -1, 0), 0.12, false, 'sand')
+    crate.destroyed = true
+    crate.hp = 0
+    crate.stage = 3
+    gAny.syncPropStageVisuals(crate)
+    const propMicros = activeMicros()
+    const propPurged = !propMicros.some((m) => m.pos.y > 0.2) && propMicros.some((m) => m.pos.y < 0.05)
+
+    // removePoolsInRadius (base cratering) also hides world-space micro-spatters inside crater footprint
+    g.gore.clear()
+    g.gore.addMicroSpatter(new V(0, 1.2, -10), new V(0, 0, 1), new V(0, 0, 1), 0.12, true, 'concrete')
+    g.gore.addMicroSpatter(new V(0, 0.015, 35), new V(0, 1, 0), new V(0, -1, 0), 0.12, false, 'sand')
+    g.gore.removePoolsInRadius(0, -10, 15)
+    const craterMicros = activeMicros()
+    const craterPurged = craterMicros.length === 1 && craterMicros[0].pos.z > 30
+    const h2DestructibleBreakPurgesPoolsAndMicroSpatters =
+      barrierPurged && glassPurged && propPurged && craterPurged
+
+    // H3: Carved HE/Nova voids reject post-carve visual rays, suppress carved wall pools, and inject GPU discard only on static gore
+    g.reset()
+    g.gore.clear()
+    const holeCenter = new V(1.6, 1.5, -16.0)
+    gAny.destruction.applyCarve(holeCenter, 3.2, 'nova')
+    const carvedCheck =
+      gAny.destruction.isPointCarved(1.6, 1.5, -16.0) === true &&
+      gAny.destruction.isPointCarved(8.0, 1.5, -16.0) === false
+    const rayThroughHole = gAny.probeVisualRay(new V(1.6, 1.5, -12.0), new V(0, 0, -1), 7.5, false)
+    const raySkippedCarvedWall = !rayThroughHole || rayThroughHole.point.z < -18.5
+    const poolsBeforeCarvedAdd = goreAny.pools.length
+    g.gore.addPool(holeCenter, 1.1, new V(0, 0, 1), false, false, { surface: 'concrete', priority: 2 })
+    const noPoolInCarvedVoid = goreAny.pools.length === poolsBeforeCarvedAdd
+    // Static pool on intact wall & microSpatterMesh get __osoCarveDiscardInjected; dynamic prop pool does NOT
+    g.gore.addPool(new V(7.5, 1.5, -16.0), 0.9, new V(0, 0, 1), false, false, { surface: 'concrete', priority: 2 })
+    const staticPoolInjected = goreAny.pools.some(
+      (p) => p.parent === g.scene && p.mat.userData.__osoCarveDiscardInjected === true,
+    )
+    const prop2 = gAny.props.find((p) => !p.destroyed)!
+    const p2 = prop2.body.translation()
+    g.gore.addPool(new V(p2.x, p2.y, p2.z + 0.61), 0.6, new V(0, 0, 1), false, false, {
+      surface: 'metal',
+      forceProject: true,
+      preferParent: prop2.model,
+    })
+    const dynamicPoolNotInjected = goreAny.pools.some(
+      (p) => p.parent === prop2.model && !p.mat.userData.__osoCarveDiscardInjected,
+    )
+    const microSpatterInjected =
+      (goreAny.microSpatterMesh.material as import('three').Material).userData.__osoCarveDiscardInjected === true
+    // Verify blood pool + microSpatter shaders with carve discard compile & render cleanly on WebGL2
+    const cCanvas = document.createElement('canvas')
+    cCanvas.width = 64
+    cCanvas.height = 64
+    const cRenderer = new T.WebGLRenderer({ canvas: cCanvas, antialias: false })
+    const cCam = new T.PerspectiveCamera(60, 1, 0.1, 40)
+    cCam.position.set(7.5, 1.5, -13.0)
+    cCam.lookAt(7.5, 1.5, -16.0)
+    cRenderer.render(g.scene, cCam)
+    const carveGlErr = cRenderer.getContext().getError()
+    cRenderer.dispose()
+    const h3CarvedVoidBloodClipAndRaySkip =
+      carvedCheck &&
+      raySkippedCarvedWall &&
+      noPoolInCarvedVoid &&
+      staticPoolInjected &&
+      dynamicPoolNotInjected &&
+      microSpatterInjected &&
+      carveGlErr === 0
+
+    // H4 (Q1): Procedural fluid decal canvases pass willReadFrequently:true and avoid redundant 512x512 getImageData readbacks
+    g.reset()
+    g.gore.clear()
+    let wrfMissing = 0
+    let bigReadbacks = 0
+    const origGetCtx = HTMLCanvasElement.prototype.getContext
+    const origGetImg = CanvasRenderingContext2D.prototype.getImageData
+    HTMLCanvasElement.prototype.getContext = function (
+      this: HTMLCanvasElement,
+      type: string,
+      attrs?: CanvasRenderingContext2DSettings,
+    ) {
+      if (type === '2d' && this.width >= 256 && this.height >= 256 && !attrs?.willReadFrequently) {
+        wrfMissing++
+      }
+      return origGetCtx.call(this, type as '2d', attrs) as never
+    } as typeof HTMLCanvasElement.prototype.getContext
+    CanvasRenderingContext2D.prototype.getImageData = function (
+      this: CanvasRenderingContext2D,
+      sx: number,
+      sy: number,
+      sw: number,
+      sh: number,
+    ) {
+      if (sw === 512 && sh === 512) bigReadbacks++
+      return origGetImg.call(this, sx, sy, sw, sh)
+    } as typeof CanvasRenderingContext2D.prototype.getImageData
+    try {
+      // Trigger first uncached blade splatter (1x 512 readback) and first uncached smear (1x 512 readback)
+      g.gore.addPool(new V(0, 0.02, 4), 0.9, new V(0, 1, 0), false, false, {
+        style: 'blade',
+        bladeTangent: new V(1, 0, 0),
+        surface: 'concrete',
+      })
+      g.gore.addPool(new V(2, 0.02, 4), 0.9, new V(0, 1, 0), false, false, {
+        style: 'smear',
+        dir: new V(1, 0, 0),
+        surface: 'concrete',
+      })
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetCtx
+      CanvasRenderingContext2D.prototype.getImageData = origGetImg
+    }
+    const h4GoreCanvasWillReadFrequentlyAndNoRedundantReadback = wrfMissing === 0 && bigReadbacks === 2
+
+    // H5 (Q2): GoreSystem.update thermal stump cooling does not overwrite superseded Cryo-Stasis ice material
+    g.reset()
+    const cryoBot = g.bots[0]
+    g.gore.applyThermalStump(cryoBot.model.stumps.armR, 'thermal')
+    const hadTrack = goreAny.thermalStumps.length >= 1
+    const stumpMesh = goreAny.thermalStumps[0]?.mesh
+    applyCryoFreezeRig(cryoBot.model)
+    const iceMat = stumpMesh?.material
+    g.gore.update(3.5)
+    const h5ThermalStumpCryoGuard =
+      hadTrack && !!stumpMesh && stumpMesh.material === iceMat && goreAny.thermalStumps.length === 0
+
+    // H6 (Q3): WorldDestructionSystem.applyCarve commits floor Rapier sub-colliders once (not twice) when evicting at MAX_CARVES
+    g.reset()
+    for (let i = 0; i < 24; i++) {
+      gAny.destruction.applyCarve(new V(-14 + (i % 6) * 5, 0.4, -10 + Math.floor(i / 6) * 5), 1.4, 'he')
+    }
+    let floorCommits = 0
+    const origCommit = gAny.destruction.commitBoxLeaves.bind(gAny.destruction)
+    gAny.destruction.commitBoxLeaves = (tb: unknown, leaves: unknown) => {
+      if ((tb as { isFloor?: boolean }).isFloor) floorCommits++
+      return origCommit(tb, leaves)
+    }
+    try {
+      gAny.destruction.applyCarve(new V(0, 0.4, 2), 1.4, 'he')
+    } finally {
+      gAny.destruction.commitBoxLeaves = origCommit
+    }
+    const h6ApplyCarveSingleCommitAtCapacity = floorCommits === 1
+
+    // H7 (Q4): Continuous desert-breeze audio bed stops/disconnects when muted or suspended while preserving cached windBuffer
+    const offCtx = new OfflineAudioContext(2, 48000, 48000)
+    const audio = new AudioFX()
+    audio.volume = 0.8
+    audio.start(offCtx)
+    const aAny = audio as unknown as {
+      offline: boolean
+      ctx: { state: string }
+      windSrc?: unknown
+      windGain?: unknown
+      windBuffer?: unknown
+      ambientDuck?: AudioNode
+      initContinuousBeds: (c: BaseAudioContext, dst: AudioNode) => void
+    }
+    const realCtx = aAny.ctx
+    let mockState = 'running'
+    aAny.offline = false
+    aAny.ctx = new Proxy(realCtx as unknown as Record<string, unknown>, {
+      get(target, prop) {
+        if (prop === 'state') return mockState
+        const v = Reflect.get(target, prop, target)
+        return typeof v === 'function' ? v.bind(target) : v
+      },
+    }) as unknown as typeof aAny.ctx
+    let h7AudioWindBedStopsWhenMutedOrSuspended = false
+    try {
+      audio.updateContinuous(0.016, {
+        active: true,
+        time: 1.0,
+        bulletTimeBlend: 0,
+        saberActive: false,
+        saberMotion: 0,
+        saberGuard: false,
+      })
+      const startedWind = !!aAny.windSrc && !!aAny.windGain && !!aAny.windBuffer
+      const cachedBuf = aAny.windBuffer
+      audio.volume = 0
+      audio.updateContinuous(0.2, {
+        active: true,
+        time: 1.2,
+        bulletTimeBlend: 0,
+        saberActive: false,
+        saberGuard: false,
+        saberMotion: 0,
+      })
+      audio.updateContinuous(0.2, {
+        active: true,
+        time: 1.4,
+        bulletTimeBlend: 0,
+        saberActive: false,
+        saberGuard: false,
+        saberMotion: 0,
+      })
+      const stoppedOnMute = !aAny.windSrc && !aAny.windGain && aAny.windBuffer === cachedBuf
+      audio.volume = 0.8
+      audio.updateContinuous(0.016, {
+        active: true,
+        time: 1.5,
+        bulletTimeBlend: 0,
+        saberActive: false,
+        saberGuard: false,
+        saberMotion: 0,
+      })
+      const restartedOnUnmute = !!aAny.windSrc && !!aAny.windGain && aAny.windBuffer === cachedBuf
+      mockState = 'suspended'
+      audio.updateContinuous(0.016, {
+        active: false,
+        time: 1.6,
+        bulletTimeBlend: 0,
+        saberActive: false,
+        saberGuard: false,
+        saberMotion: 0,
+      })
+      const stoppedOnSuspend = !aAny.windSrc && !aAny.windGain
+      h7AudioWindBedStopsWhenMutedOrSuspended =
+        startedWind && stoppedOnMute && restartedOnUnmute && stoppedOnSuspend
+    } finally {
+      aAny.offline = true
+      aAny.ctx = realCtx
+    }
+
+    // H8 (Q5): Hud.projectWaypoint guards post-clamp NaN without breaking ±Infinity edge clamping
+    hud.resize(1280, 720)
+    g.camera.position.set(0, 1.7, 0)
+    g.camera.rotation.set(0, 0, 0)
+    g.camera.updateMatrixWorld(true)
+    const hudAny = hud as unknown as {
+      projectWaypoint: (node: HTMLElement, distEl: HTMLElement, worldPos: import('three').Vector3 | null) => void
+    }
+    const wpNode = document.createElement('div')
+    const wpDist = document.createElement('span')
+    // Exact camera position -> 0/0 = NaN in project()
+    hudAny.projectWaypoint(wpNode, wpDist, new V(0, 1.7, 0))
+    const trNaN = wpNode.style.transform
+    // Point directly to camera right on z_view = 0 plane -> +Infinity X must stay clamped to right edge (1280 - 56 = 1224)
+    hudAny.projectWaypoint(wpNode, wpDist, new V(10, 1.7, 0))
+    const trInf = wpNode.style.transform
+    const h8HudWaypointNaNGuardKeepsInfClamping =
+      trNaN.includes('translate3d(') &&
+      !trNaN.includes('NaN') &&
+      trInf.includes('translate3d(1224px,')
+
+    g.reset()
+    return {
+      h1FloorProbeSkipsDestructibleBarriers,
+      h2DestructibleBreakPurgesPoolsAndMicroSpatters,
+      h3CarvedVoidBloodClipAndRaySkip,
+      h4GoreCanvasWillReadFrequentlyAndNoRedundantReadback,
+      h5ThermalStumpCryoGuard,
+      h6ApplyCarveSingleCommitAtCapacity,
+      h7AudioWindBedStopsWhenMutedOrSuspended,
+      h8HudWaypointNaNGuardKeepsInfClamping,
+    }
+  })
+
+  expect(results).toEqual({
+    h1FloorProbeSkipsDestructibleBarriers: true,
+    h2DestructibleBreakPurgesPoolsAndMicroSpatters: true,
+    h3CarvedVoidBloodClipAndRaySkip: true,
+    h4GoreCanvasWillReadFrequentlyAndNoRedundantReadback: true,
+    h5ThermalStumpCryoGuard: true,
+    h6ApplyCarveSingleCommitAtCapacity: true,
+    h7AudioWindBedStopsWhenMutedOrSuspended: true,
+    h8HudWaypointNaNGuardKeepsInfClamping: true,
+  })
+})

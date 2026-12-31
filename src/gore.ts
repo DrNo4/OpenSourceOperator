@@ -19,6 +19,7 @@ import { isSoftwareRenderMode, SUN_DIRECTION } from './shaders'
 import { soldierPalette, type SoldierRole } from './soldier'
 import { getWoundTextureSet, type WoundCoolingSpec, type WoundKind } from './impacts'
 import type { SurfaceType } from './audio'
+import { injectCarveDiscardOnly, type CarveUniforms } from './destruction'
 
 const BLOOD_FRESH = 0xb80810
 const BLOOD_DARK = 0x5c0408
@@ -148,6 +149,7 @@ export type GoreEnvironmentProbe = {
   surfaceAt: (pos: Vec, normal?: Vec) => SurfaceType
   rayVisual?: (origin: Vec, dir: Vec, maxDist: number, includeDynamic?: boolean) => DecalRayHit | null
   collectDecalReceivers?: (worldBox: T.Box3, includeDynamic?: boolean) => DecalReceiver[]
+  isPointCarved?: (x: number, y: number, z: number, pad?: number) => boolean
 }
 
 export type PoolOptions = {
@@ -447,8 +449,8 @@ function finalizeFluidDataTex(data: Uint8Array, nSize: number) {
  * Colorize a fluid thickness/alpha canvas with calibrated Beer-Lambert sRGB hemoglobin tones
  * (bright enough to NEVER double-darken when used with mat.color = 0xffffff!).
  */
-function shadeBeerLambertCanvas(canvas: HTMLCanvasElement, thicknessScale = 1) {
-  const ctx = canvas.getContext('2d')!
+function shadeBeerLambertCanvas(canvas: HTMLCanvasElement, thicknessScale = 1): Uint8ClampedArray {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
   const img = ctx.getImageData(0, 0, canvas.width, canvas.height)
   const d = img.data
   for (let i = 0; i < d.length; i += 4) {
@@ -468,6 +470,7 @@ function shadeBeerLambertCanvas(canvas: HTMLCanvasElement, thicknessScale = 1) {
     d[i + 3] = Math.round(Math.min(255, Math.pow(a, 0.78) * 255))
   }
   ctx.putImageData(img, 0, 0)
+  return d
 }
 
 /**
@@ -575,7 +578,7 @@ function buildFluidPoolVariant(seed: number): FluidDecalVariant {
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
-  const ctx = canvas.getContext('2d')!
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
   const img = ctx.createImageData(size, size)
   const pd = img.data
   for (let y = 0; y < size; y++) {
@@ -613,7 +616,7 @@ function buildFluidPoolVariant(seed: number): FluidDecalVariant {
   const satCanvas = document.createElement('canvas')
   satCanvas.width = nSize
   satCanvas.height = nSize
-  const sCtx = satCanvas.getContext('2d')!
+  const sCtx = satCanvas.getContext('2d', { willReadFrequently: true })!
   const mid = size * 0.5
   const nMid = nSize * 0.5
   const clusterCount = 4
@@ -707,13 +710,13 @@ function buildWallSplatterVariant(seed: number): FluidDecalVariant {
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
-  const ctx = canvas.getContext('2d')!
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
 
   // Dedicated 256px drip-progress buffer: 0 = instant burst/streaks, 16..250 = gravity rivulet progress!
   const dripCanvas = document.createElement('canvas')
   dripCanvas.width = nSize
   dripCanvas.height = nSize
-  const dCtx = dripCanvas.getContext('2d')!
+  const dCtx = dripCanvas.getContext('2d', { willReadFrequently: true })!
   dCtx.clearRect(0, 0, nSize, nSize)
 
   const cx = size * (0.46 + r() * 0.08)
@@ -863,9 +866,7 @@ function buildWallSplatterVariant(seed: number): FluidDecalVariant {
     dCtx.fill()
   }
 
-  shadeBeerLambertCanvas(canvas, 1.04)
-
-  const fullImg = ctx.getImageData(0, 0, size, size).data
+  const fullImg = shadeBeerLambertCanvas(canvas, 1.04)
   const dripImg = dCtx.getImageData(0, 0, nSize, nSize).data
   const height = new Float32Array(nSize * nSize)
   const pack = new Uint8Array(nSize * nSize * 4)
@@ -909,7 +910,7 @@ function buildBladeSplatterVariant(seed: number): FluidDecalVariant {
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
-  const ctx = canvas.getContext('2d')!
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
   const cy = size * 0.5
   const arcSign = r() < 0.5 ? 1 : -1
 
@@ -935,9 +936,7 @@ function buildBladeSplatterVariant(seed: number): FluidDecalVariant {
     }
   }
 
-  shadeBeerLambertCanvas(canvas, 0.96)
-
-  const img = ctx.getImageData(0, 0, size, size).data
+  const img = shadeBeerLambertCanvas(canvas, 0.96)
   const height = new Float32Array(nSize * nSize)
   const pack = new Uint8Array(nSize * nSize * 4)
   for (let y = 0; y < nSize; y++) {
@@ -974,7 +973,7 @@ function buildSmearVariant(seed: number): FluidDecalVariant {
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
-  const ctx = canvas.getContext('2d')!
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
   const cy = size * 0.5
 
   // Fibrous parallel smeared drag bands (thicker at leading contact end, feathering along drag direction)
@@ -1008,9 +1007,7 @@ function buildSmearVariant(seed: number): FluidDecalVariant {
     ctx.fill()
   }
 
-  shadeBeerLambertCanvas(canvas, 0.88)
-
-  const img = ctx.getImageData(0, 0, size, size).data
+  const img = shadeBeerLambertCanvas(canvas, 0.88)
   const height = new Float32Array(nSize * nSize)
   const pack = new Uint8Array(nSize * nSize * 4)
   for (let y = 0; y < nSize; y++) {
@@ -1047,7 +1044,7 @@ function buildMicroSpatterAtlas() {
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
-  const ctx = canvas.getContext('2d')!
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
   const r = random(6421)
 
   for (let idx = 0; idx < 16; idx++) {
@@ -1958,6 +1955,7 @@ export class GoreSystem {
   private microSpatterWetAttr: T.InstancedBufferAttribute
   private microSpatterSurfaceAttr: T.InstancedBufferAttribute
   private envProbe: GoreEnvironmentProbe | null = null
+  private carveUniforms: CarveUniforms | null = null
   private poolMaxAge = 300
   private gibs: Gib[] = []
   private gibCount = 0
@@ -2127,6 +2125,14 @@ export class GoreSystem {
 
   setEnvironmentProbe(probe: GoreEnvironmentProbe | null) {
     this.envProbe = probe
+  }
+
+  /** Bind shared WorldDestructionSystem carve uniforms so static blood pools & micro-spatters clip cleanly at HE/Nova rims. */
+  setCarveUniforms(uniforms: CarveUniforms | null) {
+    this.carveUniforms = uniforms
+    if (uniforms) {
+      injectCarveDiscardOnly(this.microSpatterMesh.material as T.Material, uniforms, -0.005)
+    }
   }
 
   /** Sync battlefield blood pool persistence with corpse lifetime (minimum 45s so battle aftermath stays visceral). */
@@ -3533,7 +3539,8 @@ export class GoreSystem {
   }
 
   /**
-   * Remove & dispose blood pools inside a horizontal blast radius (e.g., when an Air Strike craters a base).
+   * Remove & dispose blood pools and hide micro-spatters inside a horizontal blast radius
+   * (e.g., when an Air Strike craters a base).
    */
   removePoolsInRadius(cx: number, cz: number, radius: number) {
     const r2 = radius * radius
@@ -3550,6 +3557,133 @@ export class GoreSystem {
         this.pools.splice(i, 1)
       }
     }
+    if (this.microSpatterCount > 0) {
+      let minIdx = this.microSpatterCount
+      let maxIdx = -1
+      for (let i = 0; i < this.microSpatterCount; i++) {
+        const ms = this.microSpatters[i]
+        if (ms.age >= ms.maxAge) continue
+        const dx = ms.pos.x - cx
+        const dz = ms.pos.z - cz
+        if (dx * dx + dz * dz <= r2) {
+          ms.age = ms.maxAge
+          ms.pos.set(0, -999, 0)
+          this.microSpatterWets[i] = 0
+          _dummy.position.set(0, -999, 0)
+          _dummy.quaternion.identity()
+          _dummy.scale.set(0, 0, 0)
+          _dummy.updateMatrix()
+          this.microSpatterMesh.setMatrixAt(i, _dummy.matrix)
+          if (i < minIdx) minIdx = i
+          if (i > maxIdx) maxIdx = i
+        }
+      }
+      if (maxIdx >= minIdx) {
+        markRangeDirty(this.microSpatterMesh.instanceMatrix, minIdx, maxIdx, this.microSpatterCount)
+        markRangeDirty(this.microSpatterWetAttr, minIdx, maxIdx, this.microSpatterCount)
+      }
+    }
+  }
+
+  /**
+   * Purge blood pools and instanced micro-spatters inside a vertical-axis oriented bounding box
+   * (used when destructible Jersey barriers degrade/break or glass panes shatter so zero blood floats in mid-air).
+   */
+  clearInOrientedBox(
+    cx: number,
+    cz: number,
+    halfW: number,
+    halfD: number,
+    yaw: number,
+    minY: number,
+    maxY: number,
+  ): number {
+    const cos = Math.cos(yaw)
+    const sin = Math.sin(yaw)
+    let removed = 0
+
+    for (let i = this.pools.length - 1; i >= 0; i--) {
+      const p = this.pools[i]
+      p.mesh.getWorldPosition(_spurtPos)
+      const y = _spurtPos.y
+      if (y < minY || y > maxY) continue
+      const dx = _spurtPos.x - cx
+      const dz = _spurtPos.z - cz
+      const lx = dx * cos - dz * sin
+      const lz = dx * sin + dz * cos
+      if (Math.abs(lx) <= halfW && Math.abs(lz) <= halfD) {
+        p.parent.remove(p.mesh)
+        p.mat.dispose()
+        if (p.ownedGeo) p.mesh.geometry.dispose()
+        this.pools.splice(i, 1)
+        removed++
+      }
+    }
+
+    if (this.microSpatterCount > 0) {
+      let minIdx = this.microSpatterCount
+      let maxIdx = -1
+      for (let i = 0; i < this.microSpatterCount; i++) {
+        const ms = this.microSpatters[i]
+        if (ms.age >= ms.maxAge) continue
+        const y = ms.pos.y
+        if (y < minY || y > maxY) continue
+        const dx = ms.pos.x - cx
+        const dz = ms.pos.z - cz
+        const lx = dx * cos - dz * sin
+        const lz = dx * sin + dz * cos
+        if (Math.abs(lx) <= halfW && Math.abs(lz) <= halfD) {
+          ms.age = ms.maxAge
+          ms.pos.set(0, -999, 0)
+          this.microSpatterWets[i] = 0
+          _dummy.position.set(0, -999, 0)
+          _dummy.quaternion.identity()
+          _dummy.scale.set(0, 0, 0)
+          _dummy.updateMatrix()
+          this.microSpatterMesh.setMatrixAt(i, _dummy.matrix)
+          if (i < minIdx) minIdx = i
+          if (i > maxIdx) maxIdx = i
+          removed++
+        }
+      }
+      if (maxIdx >= minIdx) {
+        markRangeDirty(this.microSpatterMesh.instanceMatrix, minIdx, maxIdx, this.microSpatterCount)
+        markRangeDirty(this.microSpatterWetAttr, minIdx, maxIdx, this.microSpatterCount)
+      }
+    }
+
+    return removed
+  }
+
+  /** Hide instanced micro-spatters inside a 3D sphere above `minY` (used when dynamic crates/barrels shatter). */
+  clearMicroSpattersInSphere(center: Vec, radius: number, minY = -Infinity): number {
+    if (this.microSpatterCount <= 0) return 0
+    const rSq = radius * radius
+    let minIdx = this.microSpatterCount
+    let maxIdx = -1
+    let removed = 0
+    for (let i = 0; i < this.microSpatterCount; i++) {
+      const ms = this.microSpatters[i]
+      if (ms.age >= ms.maxAge || ms.pos.y < minY) continue
+      if (ms.pos.distanceToSquared(center) <= rSq) {
+        ms.age = ms.maxAge
+        ms.pos.set(0, -999, 0)
+        this.microSpatterWets[i] = 0
+        _dummy.position.set(0, -999, 0)
+        _dummy.quaternion.identity()
+        _dummy.scale.set(0, 0, 0)
+        _dummy.updateMatrix()
+        this.microSpatterMesh.setMatrixAt(i, _dummy.matrix)
+        if (i < minIdx) minIdx = i
+        if (i > maxIdx) maxIdx = i
+        removed++
+      }
+    }
+    if (maxIdx >= minIdx) {
+      markRangeDirty(this.microSpatterMesh.instanceMatrix, minIdx, maxIdx, this.microSpatterCount)
+      markRangeDirty(this.microSpatterWetAttr, minIdx, maxIdx, this.microSpatterCount)
+    }
+    return removed
   }
 
   /**
@@ -3571,6 +3705,7 @@ export class GoreSystem {
     baseOffset: number,
     layerIdx: number,
     staticTriangles?: StaticDecalTriQuery,
+    isStaticReceiver = false,
   ): T.BufferGeometry | null {
     const hx = sizeX * 0.5
     const hy = sizeY * 0.5
@@ -3773,6 +3908,7 @@ export class GoreSystem {
       const u0 = v0x * invSX + 0.5
       const w0 = v0y * invSY + 0.5
 
+      const isCarved = isStaticReceiver ? this.envProbe?.isPointCarved : undefined
       for (let k = 1; k < nVerts - 1 && emittedTris < MAX_TRIS; k++) {
         const ax = bufA[k * 3]
         const ay = bufA[k * 3 + 1]
@@ -3780,6 +3916,21 @@ export class GoreSystem {
         const bx = bufA[(k + 1) * 3]
         const by = bufA[(k + 1) * 3 + 1]
         const bz = bufA[(k + 1) * 3 + 2]
+
+        // Cull static decal triangles lying strictly inside an active HE/Nova carved void (software + CPU hygiene)
+        if (isCarved) {
+          wp.set((v0x + ax + bx) / 3, (v0y + ay + by) / 3, (v0z + az + bz) / 3).applyMatrix4(worldDecalMat)
+          if (wp.y > -0.005 && isCarved(wp.x, wp.y, wp.z, -0.01)) {
+            wp.set(v0x, v0y, v0z).applyMatrix4(worldDecalMat)
+            if (wp.y > -0.005 && isCarved(wp.x, wp.y, wp.z, -0.01)) {
+              wp.set(ax, ay, az).applyMatrix4(worldDecalMat)
+              if (wp.y > -0.005 && isCarved(wp.x, wp.y, wp.z, -0.01)) {
+                wp.set(bx, by, bz).applyMatrix4(worldDecalMat)
+                if (wp.y > -0.005 && isCarved(wp.x, wp.y, wp.z, -0.01)) continue
+              }
+            }
+          }
+        }
 
         outPos.push(v0x + ox, v0y + oy, v0z + oz, ax + ox, ay + oy, az + oz, bx + ox, by + oy, bz + oz)
         outNorm.push(fn.x, fn.y, fn.z, fn.x, fn.y, fn.z, fn.x, fn.y, fn.z)
@@ -4111,7 +4262,11 @@ export class GoreSystem {
         .addScaledVector(_tanX, dx)
         .addScaledVector(_tanY, dy)
       const hit = probe.rayStatic(_probeOrigin, intoWall, 0.32)
-      return !!hit && hit.normal.dot(wallNormal) > 0.72
+      if (!hit || hit.normal.dot(wallNormal) <= 0.72) return false
+      if (hit.point.y > -0.005 && probe.isPointCarved?.(hit.point.x, hit.point.y, hit.point.z, 0.02)) {
+        return false
+      }
+      return true
     }
 
     const clampAxis = (dir: Vec, span: number, isMin: boolean, isYAxis: boolean) => {
@@ -4224,6 +4379,7 @@ export class GoreSystem {
     const makePoolMat = (
       surf: SurfaceType,
       bounds: readonly [number, number, number, number],
+      staticWorld: boolean,
     ): { mat: T.MeshPhysicalMaterial; uniforms?: BloodPoolUniforms } => {
       if (isFluidBlood) {
         const made = createBloodPoolMaterial(variant, isWallDrip, surf, bounds, sharedSeed)
@@ -4237,27 +4393,32 @@ export class GoreSystem {
           made.uniforms.uFlow.value = opts?.slowBleed ? 0.12 : 0.26
           made.uniforms.uDrip.value = 1.0
         }
+        if (staticWorld && this.carveUniforms) {
+          injectCarveDiscardOnly(made.mat, this.carveUniforms, -0.005)
+        }
         return made
       }
-      return {
-        mat: new T.MeshPhysicalMaterial({
-          map: variant.map,
-          normalMap: null,
-          color: thermal ? EMBER_HOT : ARC_CYAN,
-          emissive: thermal ? EMBER_HOT : ARC_CYAN,
-          emissiveIntensity: thermal ? 1.6 : 1.4,
-          roughness: 0.85,
-          metalness: 0.05,
-          clearcoat: 0.0,
-          envMapIntensity: 0.5,
-          transparent: true,
-          opacity: thermal ? 0.88 : 0.94,
-          depthWrite: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -4,
-          polygonOffsetUnits: -4,
-        }),
+      const mat = new T.MeshPhysicalMaterial({
+        map: variant.map,
+        normalMap: null,
+        color: thermal ? EMBER_HOT : ARC_CYAN,
+        emissive: thermal ? EMBER_HOT : ARC_CYAN,
+        emissiveIntensity: thermal ? 1.6 : 1.4,
+        roughness: 0.85,
+        metalness: 0.05,
+        clearcoat: 0.0,
+        envMapIntensity: 0.5,
+        transparent: true,
+        opacity: thermal ? 0.88 : 0.94,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      })
+      if (staticWorld && this.carveUniforms) {
+        injectCarveDiscardOnly(mat, this.carveUniforms, -0.005)
       }
+      return { mat }
     }
 
     // True 3D conforming mesh projection for walls, shipping containers, pilasters, stencils, barriers & dynamic props!
@@ -4323,6 +4484,7 @@ export class GoreSystem {
             baseOffset,
             layerIdx + ri,
             rec.staticTriangles,
+            !rec.parent,
           )
           if (geo) builtMeshes.push({ receiver: rec, geo })
         }
@@ -4366,7 +4528,7 @@ export class GoreSystem {
             const recPriority: 0 | 1 | 2 = isPrimaryRec ? priority : (Math.min(priority, 1) as 0 | 1 | 2)
             this.evictPoolIfFull(recPriority)
 
-            const { mat, uniforms } = makePoolMat(recSurf, [-0.5, 0.5, -0.5, 0.5])
+            const { mat, uniforms } = makePoolMat(recSurf, [-0.5, 0.5, -0.5, 0.5], !receiver.parent)
             const m = new T.Mesh(geo, mat)
             m.castShadow = m.receiveShadow = false
             const parent = receiver.parent ?? this.scene
@@ -4455,6 +4617,12 @@ export class GoreSystem {
           return
         }
       }
+      if (
+        opts?.preferParent ||
+        (isWall && placePos.y > -0.005 && this.envProbe.isPointCarved?.(placePos.x, placePos.y, placePos.z, 0.02))
+      ) {
+        return
+      }
     }
 
     // Smart environment projection: snap to slopes/elevated floors, clip cleanly against walls/ledges/corners,
@@ -4505,7 +4673,7 @@ export class GoreSystem {
 
     this.evictPoolIfFull(priority)
 
-    const { mat, uniforms } = makePoolMat(resolvedSurf, clipBounds)
+    const { mat, uniforms } = makePoolMat(resolvedSurf, clipBounds, true)
 
     const m = mesh(this.scene, this.poolGeo, mat, placePos.x, placePos.y, placePos.z)
     m.castShadow = m.receiveShadow = false
@@ -5417,6 +5585,11 @@ export class GoreSystem {
     // Cool molten cauterized stumps & railgun blown-open chest interiors smoothly into blackened char!
     for (let i = this.thermalStumps.length - 1; i >= 0; i--) {
       const ts = this.thermalStumps[i]
+      if (ts.mesh.material !== ts.mat) {
+        ts.mat.dispose()
+        this.thermalStumps.splice(i, 1)
+        continue
+      }
       ts.age = Math.min(ts.duration, ts.age + dt)
       if (ts.age >= ts.duration) {
         ts.mesh.material = this.getCooledStumpMat(ts.mode)
@@ -5574,8 +5747,10 @@ export class GoreSystem {
         if (ms.age >= ms.maxAge) continue
         if (ms.pos.distanceToSquared(center) <= pieceRSq) {
           ms.age = ms.maxAge
+          ms.pos.set(0, -999, 0)
           this.microSpatterWets[i] = 0
           _dummy.position.set(0, -999, 0)
+          _dummy.quaternion.identity()
           _dummy.scale.set(0, 0, 0)
           _dummy.updateMatrix()
           this.microSpatterMesh.setMatrixAt(i, _dummy.matrix)

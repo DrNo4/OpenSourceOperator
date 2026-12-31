@@ -255,6 +255,7 @@ export class AudioFX {
   private saberHumBank: Partial<SaberHumBank> = {}
   private saberReady = false
   private saberOffElapsed = 0
+  private windOffElapsed = 0
   private saberIdleSrc?: AudioBufferSourceNode
   private saberSwLowSrc?: AudioBufferSourceNode
   private saberSwHighSrc?: AudioBufferSourceNode
@@ -451,8 +452,9 @@ export class AudioFX {
         this.suspendInFlight = false
         if (!this.wantSuspended && c.state !== 'running' && c.state !== 'closed') {
           this.resumeLiveContext(c, true)
-        } else if (this.wantSuspended && c.state !== 'running' && (this.saberReady || this.saberMasterGain)) {
-          this.stopSaberContinuous()
+        } else if (this.wantSuspended && c.state !== 'running') {
+          if (this.saberReady || this.saberMasterGain) this.stopSaberContinuous()
+          if (this.windSrc || this.windGain) this.stopContinuousWind()
         }
       })
   }
@@ -574,6 +576,7 @@ export class AudioFX {
     this.windGain = undefined
     this.lastWindGain = NaN
     this.lastWindFilterHz = NaN
+    this.windOffElapsed = 0
   }
 
   private stopSaberContinuous() {
@@ -1169,8 +1172,12 @@ export class AudioFX {
     if (!this.offline && c.state !== 'running') {
       const muted = !Number.isFinite(this.volume) || this.volume <= 0
       if (!opts.active || muted) this.muteMasterImmediate(c)
+      if (muted) this.clearWindInitTimer()
       if ((!opts.active || !opts.saberActive || muted) && (this.saberReady || this.saberMasterGain)) {
         this.stopSaberContinuous()
+      }
+      if ((!opts.active || muted) && (this.windSrc || this.windGain)) {
+        this.stopContinuousWind()
       }
       if (opts.active && c.state === 'suspended' && this.ctxHasRun) {
         this.resumeLiveContext(c, false)
@@ -1198,24 +1205,24 @@ export class AudioFX {
       this.btFilter.frequency.setTargetAtTime(targetCutoff, now, 0.05)
     }
 
-    // Lazily initialize continuous desert breeze when starting muted and unmuting later
-    if (
-      opts.active &&
-      safeVol > 0 &&
-      !this.windGain &&
-      !this.windInitTimer &&
-      !this.offline &&
-      this.ambientDuck
-    ) {
-      try {
-        this.initContinuousBeds(c, this.ambientDuck)
-      } catch {}
+    // Lazily initialize continuous desert breeze when starting muted and unmuting later,
+    // and stop/disconnect the live wind bed cleanly after fade-out when muted or inactive.
+    const wantWind = opts.active && safeVol > 0
+    if (wantWind) {
+      this.windOffElapsed = 0
+      if (!this.windGain && !this.windInitTimer && !this.offline && this.ambientDuck) {
+        try {
+          this.initContinuousBeds(c, this.ambientDuck)
+        } catch {}
+      }
+    } else if (!this.offline && safeVol <= 0) {
+      this.clearWindInitTimer()
     }
 
     // Arid desert breeze modulated organically with wind gusts (ducks gently during Bullet Time)
     if (this.windGain && this.windFilter && (safeVol > 0 || this.lastWindGain !== 0)) {
       const gust = 0.5 + 0.5 * Math.sin(safeTime * 0.34) * Math.cos(safeTime * 0.17 + 0.9)
-      const windLevel = opts.active && safeVol > 0 ? (0.022 + gust * 0.024) * (1 - bt * 0.6) : 0
+      const windLevel = wantWind ? (0.022 + gust * 0.024) * (1 - bt * 0.6) : 0
       const windHz = Math.max(20, Math.min(hiHz, 420 + gust * 520))
       if (!(Math.abs(windLevel - this.lastWindGain) <= 1e-4)) {
         this.lastWindGain = windLevel
@@ -1224,6 +1231,12 @@ export class AudioFX {
       if (safeVol > 0 && !(Math.abs(windHz - this.lastWindFilterHz) <= 0.5)) {
         this.lastWindFilterHz = windHz
         this.windFilter.frequency.setTargetAtTime(windHz, now, 0.24)
+      }
+    }
+    if (!wantWind && !this.offline && (this.windSrc || this.windGain)) {
+      this.windOffElapsed += safeDt
+      if (this.windOffElapsed >= 0.35) {
+        this.stopContinuousWind()
       }
     }
 
