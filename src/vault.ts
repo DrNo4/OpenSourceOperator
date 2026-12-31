@@ -937,10 +937,10 @@ export function vault(
     depthWrite: false,
     toneMapped: false,
   })
+  exfilRingMat.userData.carveInPlace = true
   const exfilRing = new T.Mesh(new T.RingGeometry(3.15, 3.55, 36), exfilRingMat)
   exfilRing.rotation.x = -Math.PI / 2
   exfilRing.position.y = 0.052
-  exfilRing.userData.noCarve = true
   exfilGroup.add(exfilRing)
   const exfilBeamMat = new T.MeshBasicMaterial({
     color: 0x3cf296,
@@ -960,8 +960,9 @@ export function vault(
     for (const sz of [-3.7, 3.7]) {
       box(exfilStatic, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
       const lm = lit(0x284038, 0.9)
+      lm.userData.carveInPlace = true
       exfilCornerLights.push(lm)
-      box(exfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2).userData.noCarve = true
+      box(exfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
     }
   }
   bake(exfilStatic)
@@ -985,10 +986,10 @@ export function vault(
     depthWrite: false,
     toneMapped: false,
   })
+  altRingMat.userData.carveInPlace = true
   const altRing = new T.Mesh(new T.RingGeometry(3.15, 3.55, 36), altRingMat)
   altRing.rotation.x = -Math.PI / 2
   altRing.position.y = 0.052
-  altRing.userData.noCarve = true
   altExfilGroup.add(altRing)
   const altBeamMat = new T.MeshBasicMaterial({
     color: 0xff5a28,
@@ -1008,8 +1009,9 @@ export function vault(
     for (const sz of [-3.7, 3.7]) {
       box(altExfilStatic, steel, sx, 0.12, sz, 0.34, 0.24, 0.34)
       const lm = lit(0x3a2822, 0.9)
+      lm.userData.carveInPlace = true
       altCornerLights.push(lm)
-      box(altExfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2).userData.noCarve = true
+      box(altExfilGroup, lm, sx, 0.27, sz, 0.2, 0.08, 0.2)
     }
   }
   bake(altExfilStatic)

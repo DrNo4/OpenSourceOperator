@@ -939,7 +939,9 @@ export class View {
           : wId === 'p42'
             ? 0.95
             : wId === 'vx07'
-              ? 1.05
+              ? curGun.modeId === 'ap'
+                ? 1.22
+                : 1.05
               : 1.95
         : 0
       this.weaponLight.color.setHex(

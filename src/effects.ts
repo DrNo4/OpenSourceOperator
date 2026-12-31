@@ -3872,10 +3872,10 @@ export class Effects {
     })
   }
 
-  /** Ultra-thin hyper-velocity AP tungsten needle tracer (razor-sharp white core + pale tungsten-mint shock wake) */
-  apTracer(a: Vec, b: Vec) {
+  /** Ultra-thin hyper-velocity AP tungsten needle tracer (razor-sharp white core + tungsten shock wake) */
+  apTracer(a: Vec, b: Vec, wakeColor = 0x86ffd0) {
     this.line(a, b, 0xffffff, 0.0045, 0.085)
-    this.line(a, b, 0x86ffd0, 0.011, 0.115)
+    this.line(a, b, wakeColor, 0.011, 0.115)
   }
 
   /** Focused supersonic exit spray jet shooting out the far side of a penetrated barrier, crate, barrel, or container */
