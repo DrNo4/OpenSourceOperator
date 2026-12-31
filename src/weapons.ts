@@ -18,7 +18,7 @@ export type WeaponIconId =
 
 export type HeadTrauma = 'intact' | 'pop' | 'decapitate'
 export type LimbDismember = 'none' | 'sustained' | 'instant'
-export type AmmoModeId = 'standard' | 'bolter' | 'cryo' | 'singularity'
+export type AmmoModeId = 'standard' | 'ap' | 'bolter' | 'cryo' | 'singularity'
 
 export type AmmoModeOverride = {
   id: AmmoModeId
@@ -208,7 +208,8 @@ const firearmDefs: readonly FirearmDef[] = [
     accentColor: '#ff862b',
     icon: '#rifle',
     wideIcon: true,
-    magSize: 30,
+    // Nanobot-assembled on-the-fly magazine feed: 40x 5.56 STD, 30x dense 5.56 AP, or 12x 18mm Bolter M-RPG.
+    magSize: 40,
     fireInterval: 0.1,
     reloadTime: 1.25,
     pellets: 1,
@@ -241,6 +242,48 @@ const firearmDefs: readonly FirearmDef[] = [
     opticTint: 0x3cb4c8,
     flashColor: 0xffbe42,
     altModes: [
+      {
+        id: 'ap',
+        shortLabel: '5.56 AP',
+        name: '5.56mm ARMOR PIERCING',
+        caliber: '5.56mm Tungsten AP',
+        tagline: '5.56mm AP · DEFEATS LEVEL IV ARMOR & HELMETS',
+        barColor: '#4cb8ff',
+        accentColor: '#58c4ff',
+        opticColor: 0x58d0ff,
+        opticTint: 0x3298e8,
+        flashColor: 0xb8e6ff,
+        flashScale: 1.08,
+        magSize: 30,
+        fireInterval: 0.105,
+        reloadTime: 1.25,
+        pellets: 1,
+        spread: 0.0065,
+        adsSpread: 0.0008,
+        vitalGrace: 0.015,
+        headGrace: 0.01,
+        armorPen: 2.4,
+        helmetDamage: 20,
+        torsoDamage: 22,
+        limbDamage: 30,
+        limbDismember: 'none',
+        headTrauma: 'intact',
+        chestRupture: false,
+        penetratesLimb: true,
+        cleanArmorPierce: true,
+        casing: 'rifle',
+        stagger: 0.26,
+        impulse: 2.45,
+        propImpulse: 34,
+        recoilPitch: 0.0062,
+        kick: 0.94,
+        gorePower: 0.82,
+        gibScale: 0.15,
+        auto: true,
+        tracerWidth: 0.011,
+        tracerLife: 0.095,
+        tracerColor: 0x68ccff,
+      },
       {
         id: 'bolter',
         shortLabel: 'M-RPG',

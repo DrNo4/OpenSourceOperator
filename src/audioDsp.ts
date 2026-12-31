@@ -2963,9 +2963,10 @@ export function synthReloadFoley(
   sr: number,
   weapon: 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42',
   stage: 'magOut' | 'magIn' | 'boltRack',
-  mode: 'standard' | 'bolter' | 'cryo' | 'singularity' = 'standard',
+  mode: 'standard' | 'ap' | 'bolter' | 'cryo' | 'singularity' = 'standard',
 ): Float32Array {
-  const modeSalt = mode === 'cryo' ? 409 : mode === 'bolter' ? 211 : mode === 'singularity' ? 613 : 0
+  const modeSalt =
+    mode === 'cryo' ? 409 : mode === 'bolter' ? 211 : mode === 'singularity' ? 613 : mode === 'ap' ? 307 : 0
   const rng = makeRng(
     (weapon.charCodeAt(0) * 997 + weapon.charCodeAt(1) * 313 + stage.charCodeAt(3) * 71 + modeSalt) >>> 0,
   )
@@ -8464,16 +8465,24 @@ export function synthAirstrikeBlast(sr: number, mega: boolean, variant = 0): Ste
 }
 
 // ============================================================================
-// ALTERNATE FUTURISTIC AMMO MODES (BOLTER M-RPG, CRYO-STASIS, SINGULARITY)
+// ALTERNATE FUTURISTIC AMMO MODES (5.56 AP, BOLTER M-RPG, CRYO-STASIS, SINGULARITY)
 // ============================================================================
 
 /** Tactile mechanical ammo-selector & breech-lock switch with subtle mode signature */
 export function synthAmmoSwitch(
   sr: number,
-  mode: 'standard' | 'bolter' | 'cryo' | 'singularity',
+  mode: 'standard' | 'ap' | 'bolter' | 'cryo' | 'singularity',
 ): Float32Array {
   const rng = makeRng(
-    mode === 'bolter' ? 91201 : mode === 'cryo' ? 91202 : mode === 'singularity' ? 91203 : 91200,
+    mode === 'bolter'
+      ? 91201
+      : mode === 'cryo'
+        ? 91202
+        : mode === 'singularity'
+          ? 91203
+          : mode === 'ap'
+            ? 91204
+            : 91200,
   )
 
   if (mode === 'cryo') {
@@ -8591,6 +8600,74 @@ export function synthAmmoSwitch(
     return finalizeMono(out, sr, 0.9, 14)
   }
 
+  if (mode === 'ap') {
+    // VX-07 5.56mm Tungsten AP: crisp selector detent -> rapid nanobot tungsten-core assembly clicks -> hardened steel breech lock
+    const dur = 0.25
+    const len = Math.floor(sr * dur)
+    const out = new Float32Array(len)
+
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.004,
+        bodyHz: 520,
+        midHz: 2680,
+        hiHz: 6200,
+        durSec: 0.014,
+        amp: 0.62,
+        thud: 0.28,
+        metalness: 0.64,
+        reboundMs: 2.2,
+      },
+      rng,
+    )
+    // Rapid micro-mechanical nanobot assembly ticks stepping upward into hardened tungsten lock
+    for (let c = 0; c < 4; c++) {
+      const tc = 0.024 + c * 0.013
+      const fCore = 2400 + c * 620 + rng() * 180
+      addModes(
+        out,
+        sr,
+        tc,
+        [
+          [fCore, 0.008, 0.14],
+          [Math.min(sr * 0.42, fCore * 1.48), 0.005, 0.08],
+        ],
+        rng,
+        0.02,
+      )
+    }
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.082,
+        bodyHz: 410,
+        midHz: 2240,
+        hiHz: 5850,
+        durSec: 0.018,
+        amp: 0.78,
+        thud: 0.42,
+        metalness: 0.68,
+        reboundMs: 2.8,
+      },
+      rng,
+    )
+    // Crisp hardened-tungsten confirmation shimmer
+    const toneStart = Math.floor(0.08 * sr)
+    let ph = 0
+    for (let i = toneStart; i < len; i++) {
+      const t = (i - toneStart) / sr
+      const u = t / (dur - 0.08)
+      const env = Math.min(1, t / 0.005) * Math.pow(1 - u, 2.2)
+      const f = 1320 * Math.pow(940 / 1320, u)
+      ph += (2 * Math.PI * f) / sr
+      out[i] += Math.sin(ph) * env * 0.18
+    }
+    return finalizeMono(out, sr, 0.86, 12)
+  }
+
   const dur = 0.24
   const len = Math.floor(sr * dur)
   const out = new Float32Array(len)
@@ -8634,6 +8711,227 @@ export function synthAmmoSwitch(
     }
   }
   return finalizeMono(out, sr, 0.86, 12)
+}
+
+/** VX-07 5.56mm Tungsten Armor-Piercing shot: hotter supersonic whip-crack + tighter high-pressure bark + crisp steel bolt cycle */
+export function synthVX07AP(sr: number, variant: number): StereoData {
+  const rng = makeRng(0x10556a0 + variant * 8231)
+  const len = Math.floor(sr * 0.58)
+  const dry = new Float32Array(len)
+  const mech = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+  const jit = 0.968 + rng() * 0.064
+
+  const svfCrack = new SVF()
+  const svfAirSnap = new SVF()
+  const svfBark = new SVF()
+  const svfBody = new SVF()
+  const svfChest = new SVF()
+  const dryLen = Math.floor(sr * 0.16)
+  for (let i = 0; i < dryLen; i++) {
+    const t = i / sr
+    // 1. Faster, sharper hot-loaded AP Friedlander N-wave shock front
+    const shock = friedlander(t, 0.0018 * jit, 2.15, 0.00004)
+    const punch = friedlander(t - 0.0004, 0.0088 * jit, 2.55, 0.00018)
+    // 2. Tighter high-pressure sternum punch
+    const subNoise =
+      svfChest.process(white(rng) * 0.72 + crackle(rng, 2.2) * 0.72, 235 * jit, 0.78, sr, 'lp') *
+      (t < 0.0006 ? t / 0.0006 : 1) *
+      Math.exp(-t * 31)
+    // 3. Blistering hyper-velocity tungsten air-splitting crack (2.6 - 13 kHz!)
+    const snapEnv = (t < 0.00011 ? t / 0.00011 : 1) * Math.exp(-t * 112)
+    const snap = svfCrack.process(
+      white(rng) * 0.3 + crackle(rng, 1.95) * 1.92,
+      (6400 - 3100 * Math.min(1, t * 44)) * jit,
+      0.72,
+      sr,
+      'bp',
+    )
+    const airWhip =
+      svfAirSnap.process(crackle(rng, 1.88) * 2.15 + white(rng) * 0.26, 8200 * jit, 0.85, sr, 'hp') *
+      Math.exp(-t * 135)
+    // 4. Sharper high-pressure tungsten chamber bark (740 - 2350 Hz)
+    const barkEnv = (t < 0.00055 ? t / 0.00055 : 1) * Math.exp(-t * 38)
+    const bark = svfBark.process(
+      white(rng) * 0.44 + crackle(rng, 2.3) * 1.62,
+      (2150 * Math.exp(-t * 16) + 720) * jit,
+      0.88,
+      sr,
+      'bp',
+    )
+    // 5. Focused supersonic propellant jet
+    const bodyEnv = (t < 0.0008 ? t / 0.0008 : 1) * Math.exp(-t * 24)
+    const body = svfBody.process(
+      white(rng) * 0.48 + crackle(rng, 2.6) * 1.38,
+      (3600 * Math.exp(-t * 14) + 340) * jit,
+      0.68,
+      sr,
+      'lp',
+    )
+
+    const mix =
+      shock * 1.42 +
+      punch * 1.06 +
+      subNoise * 0.82 +
+      snap * snapEnv * 2.65 +
+      airWhip * 1.56 +
+      bark * barkEnv * 1.62 +
+      body * bodyEnv * 1.08
+    dry[i] += softClip(mix, 1.95, 0.14)
+  }
+
+  // Intense micro-N-wave high-velocity muzzle crackle
+  addSupersonicCrackle(
+    dry,
+    sr,
+    {
+      startSec: 0.0014,
+      durSec: 0.088,
+      rateHz: 920,
+      amp: 0.64,
+      widthMsMin: 0.055,
+      widthMsMax: 0.24,
+      decayPow: 2.15,
+      fHigh: 8800,
+      fLow: 1350,
+    },
+    rng,
+  )
+
+  // True stereo downrange hyper-velocity tungsten flight crackle & arid slapback
+  addSupersonicCrackle(
+    tailL,
+    sr,
+    {
+      startSec: 0.014,
+      durSec: 0.39,
+      rateHz: 480,
+      amp: 0.4,
+      widthMsMin: 0.1,
+      widthMsMax: 0.44,
+      decayPow: 1.95,
+      fHigh: 6100,
+      fLow: 680,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    tailR,
+    sr,
+    {
+      startSec: 0.017,
+      durSec: 0.41,
+      rateHz: 460,
+      amp: 0.4,
+      widthMsMin: 0.1,
+      widthMsMax: 0.46,
+      decayPow: 1.95,
+      fHigh: 5900,
+      fLow: 640,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailL,
+    sr,
+    {
+      startSec: 0.018,
+      durSec: 0.36,
+      f0: 3600 * jit,
+      f1: 360,
+      q: 0.64,
+      mode: 'lp',
+      amp: 0.26,
+      attackSec: 0.004,
+      decayPow: 2.25,
+      crackleMix: 0.58,
+    },
+    rng,
+  )
+  addNoiseBurst(
+    tailR,
+    sr,
+    {
+      startSec: 0.022,
+      durSec: 0.38,
+      f0: 3450 * jit,
+      f1: 340,
+      q: 0.64,
+      mode: 'lp',
+      amp: 0.26,
+      attackSec: 0.005,
+      decayPow: 2.25,
+      crackleMix: 0.58,
+    },
+    rng,
+  )
+
+  // Crisp high-pressure steel bolt carrier reciprocation + subtle metallic tungsten ping
+  addMechClick(
+    mech,
+    sr,
+    {
+      startSec: 0.009,
+      bodyHz: 510,
+      midHz: 2620,
+      hiHz: 6350,
+      durSec: 0.014,
+      amp: 0.4,
+      thud: 0.24,
+      metalness: 0.64,
+      reboundMs: 2.5,
+    },
+    rng,
+  )
+  addMechClick(
+    mech,
+    sr,
+    {
+      startSec: 0.041,
+      bodyHz: 560,
+      midHz: 2880,
+      hiHz: 6800,
+      durSec: 0.015,
+      amp: 0.36,
+      thud: 0.26,
+      metalness: 0.64,
+      reboundMs: 3.0,
+    },
+    rng,
+  )
+  addModes(
+    mech,
+    sr,
+    0.012,
+    [
+      [520 * jit, 0.032, 0.036],
+      [1120 * jit, 0.022, 0.026],
+    ],
+    rng,
+    0.025,
+  )
+
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    {
+      mechMono: mech,
+      mechPan: 0.18,
+      tailL,
+      tailR,
+      earlyGain: 0.28,
+      groundGain: 0.21,
+      wallGain: 0.25,
+      width: 1.0,
+    },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.54)
+    R[i] = softClip(R[i], 1.54)
+  }
+  return finalizeStereo(L, R, sr, 0.97, 22)
 }
 
 /** VX-07 18mm Mass-Reactive Gyrojet Bolter launch: heavy propellant kick + ignited micro-rocket motor hiss */

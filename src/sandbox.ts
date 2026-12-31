@@ -7125,21 +7125,23 @@ export class Sandbox {
       const noiseRadius =
         gun.modeId === 'bolter'
           ? 56
-          : gun.modeId === 'cryo'
-            ? 24
-            : gun.modeId === 'singularity'
-              ? 68
-              : gun.id === 'p42'
-                ? 13
-                : gun.id === 'x4'
-                  ? 14
-                  : gun.id === 'vx07'
-                    ? 34
-                    : gun.id === 'sg12'
-                      ? 42
-                      : gun.id === 'k50'
-                        ? 72
-                        : 76
+          : gun.modeId === 'ap'
+            ? 38
+            : gun.modeId === 'cryo'
+              ? 24
+              : gun.modeId === 'singularity'
+                ? 68
+                : gun.id === 'p42'
+                  ? 13
+                  : gun.id === 'x4'
+                    ? 14
+                    : gun.id === 'vx07'
+                      ? 34
+                      : gun.id === 'sg12'
+                        ? 42
+                        : gun.id === 'k50'
+                          ? 72
+                          : 76
       this.emitMissionNoise(this.eye, noiseRadius, true)
     }
 
@@ -7165,19 +7167,25 @@ export class Sandbox {
       gun.flashColor,
       gun.modeId === 'bolter'
         ? 7.2
-        : gun.modeId === 'cryo'
-          ? 5.8
-          : gun.modeId === 'singularity'
-            ? 8.4
-            : gun.id === 'p42'
-              ? 2.6
-              : gun.id === 'vx07'
-                ? 3.8
-                : gun.id === 'x4'
-                  ? 2.8
-                  : 6.4,
+        : gun.modeId === 'ap'
+          ? 4.4
+          : gun.modeId === 'cryo'
+            ? 5.8
+            : gun.modeId === 'singularity'
+              ? 8.4
+              : gun.id === 'p42'
+                ? 2.6
+                : gun.id === 'vx07'
+                  ? 3.8
+                  : gun.id === 'x4'
+                    ? 2.8
+                    : 6.4,
       gun.id === 'k50' || gun.id === 'm90' || gun.modeId === 'bolter' ? 11 : gun.id === 'p42' ? 6 : 7.5,
-      gun.id === 'p42' ? 0.048 : gun.id === 'vx07' && gun.modeId === 'standard' ? 0.055 : 0.085,
+      gun.id === 'p42'
+        ? 0.048
+        : gun.id === 'vx07' && (gun.modeId === 'standard' || gun.modeId === 'ap')
+          ? 0.055
+          : 0.085,
     )
     if (gun.id !== 'x4' && gun.modeId !== 'cryo' && gun.modeId !== 'singularity') {
       this.fx.muzzleSmoke(muzzle, baseDir, gun.id === 'k50' || gun.id === 'sg12' || gun.modeId === 'bolter')
@@ -7865,6 +7873,7 @@ export class Sandbox {
 
       this._fireEnd.copy(this.eye).addScaledVector(dir, bestDist)
       if (gun.thermal) this.fx.phaserBeam(muzzle, this._fireEnd)
+      else if (gun.modeId === 'ap') this.fx.apTracer(muzzle, this._fireEnd, gun.tracerColor ?? 0x68ccff)
       else
         this.fx.line(
           muzzle,
@@ -7950,6 +7959,7 @@ export class Sandbox {
               gorePower: gun.gorePower,
               gibScale: gun.gibScale,
               graceKill: bestZoneHit.graceKill,
+              cleanArmorPierce: gun.cleanArmorPierce,
               thermal: gun.thermal,
               armorMelt: gun.armorMelt,
               weaponKind: gun.id,
