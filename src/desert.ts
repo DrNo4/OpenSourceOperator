@@ -206,18 +206,20 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   ground.castShadow = false
   freezeStatic(ground)
 
-  // Optional perforated desert plane used when a base is cratered below ground level (identical PBR sand UVs!)
+  // Optional perforated desert plane used when one or more bases are cratered below ground level (identical PBR sand UVs!)
   let craterGround: T.Mesh | null = null
   let craterKey = ''
-  function setCraterHole(active: boolean, cx = 0, cz = -10, radius = 14.5): T.Mesh | null {
-    if (!active) {
+  function setCraterHoles(holes: readonly { cx: number; cz: number; radius: number }[]): T.Mesh | null {
+    if (!holes.length) {
       ground.visible = true
       if (craterGround) craterGround.visible = false
       return null
     }
     let newlyCreated = false
     const gSize = activeGroundSize
-    const key = `${gSize}:${cx.toFixed(1)},${cz.toFixed(1)},${radius.toFixed(1)}`
+    const key =
+      `${gSize}:` +
+      holes.map((h) => `${h.cx.toFixed(1)},${h.cz.toFixed(1)},${h.radius.toFixed(1)}`).join('|')
     if (!craterGround || craterKey !== key) {
       const half = gSize * 0.5
       const shape = new T.Shape()
@@ -226,11 +228,13 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       shape.lineTo(half, half)
       shape.lineTo(-half, half)
       shape.closePath()
-      const hole = new T.Path()
-      // Plane rotated by -PI/2 around X maps local (x, y, 0) -> world (x, 0, -y), so world z = cz => local y = -cz!
-      hole.absarc(cx, -cz, radius, 0, Math.PI * 2, true)
-      shape.holes.push(hole)
-      const geo = new T.ShapeGeometry(shape, 64)
+      for (const h of holes) {
+        const hole = new T.Path()
+        // Plane rotated by -PI/2 around X maps local (x, y, 0) -> world (x, 0, -y), so world z = cz => local y = -cz!
+        hole.absarc(h.cx, -h.cz, h.radius, 0, Math.PI * 2, true)
+        shape.holes.push(hole)
+      }
+      const geo = new T.ShapeGeometry(shape, 56)
       const pos = geo.attributes.position
       const uv = geo.attributes.uv
       for (let i = 0; i < pos.count; i++) {
@@ -255,6 +259,9 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     ground.visible = false
     craterGround.visible = true
     return newlyCreated ? craterGround : null
+  }
+  function setCraterHole(active: boolean, cx = 0, cz = -10, radius = 14.5): T.Mesh | null {
+    return setCraterHoles(active ? [{ cx, cz, radius }] : [])
   }
 
   // Eroded desert boulders, pebbles, dry sagebrush & wind-drifted grass tufts
@@ -431,20 +438,38 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     const isMission = mode !== 'sandbox'
     const isAirstrike = mode === 'airstrike'
     const isStronghold = mode === 'stronghold'
+    const isFrontier = mode === 'frontier'
+    const isOpenWorld = isStronghold || isFrontier
     innerCliffs.visible = !isMission
     detail.visible = !isMission
     setCraterHole(false)
-    dynamicSunTrack = isStronghold
-    activeGroundSize = isStronghold ? 480 : baseGroundSize
+    dynamicSunTrack = isOpenWorld
+    activeGroundSize = isFrontier ? 760 : isStronghold ? 480 : baseGroundSize
     const gScale = activeGroundSize / baseGroundSize
     ground.scale.set(gScale, gScale, 1)
     ground.updateMatrix()
     ground.updateMatrixWorld(true)
-    const sandRep = isStronghold ? 126 : 68
+    const sandRep = isFrontier ? 198 : isStronghold ? 126 : 68
     if (groundMat.map) groundMat.map.repeat.set(sandRep, sandRep)
     if (groundMat.normalMap) groundMat.normalMap.repeat.set(sandRep, sandRep)
     if (groundMat.roughnessMap) groundMat.roughnessMap.repeat.set(sandRep, sandRep)
-    if (isStronghold) {
+    if (isFrontier) {
+      cliffs.scale.set(4.15, 1.72, 4.15)
+      cliffs.updateMatrix()
+      cliffs.updateMatrixWorld(true)
+      moteHalfSpan = 64
+      currentShadowHalf = 70
+      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.0021
+      Object.assign(sun.shadow.camera, {
+        left: -70,
+        right: 70,
+        top: 70,
+        bottom: -70,
+        near: 4,
+        far: 220,
+      })
+      updateSunFocus(0, 140)
+    } else if (isStronghold) {
       cliffs.scale.set(2.75, 1.48, 2.75)
       cliffs.updateMatrix()
       cliffs.updateMatrixWorld(true)
@@ -773,6 +798,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     updateSunFocus,
     setArenaProfile,
     setCraterHole,
+    setCraterHoles,
     syncShadowMap,
     groundMat,
     carvableMeshes,

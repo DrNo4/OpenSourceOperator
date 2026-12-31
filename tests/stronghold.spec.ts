@@ -343,7 +343,7 @@ test('Sector 04 browser HUD: Sector Select menu 4th card, subsystem chips, corne
   await page.waitForSelector('#levelMenu:not([hidden])')
 
   const cards = page.locator('#levelGrid .levelCard')
-  await expect(cards).toHaveCount(4)
+  await expect(cards).toHaveCount(5)
   const sector4Card = page.locator('#levelGrid .levelCard[data-sector="stronghold"]')
   await expect(sector4Card).toContainText('Redrock Basin')
 

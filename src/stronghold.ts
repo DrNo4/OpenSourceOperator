@@ -29,6 +29,7 @@ export type BaseOwnership = 'hostile' | 'friendly' | 'destroyed'
 
 export type SubsystemSpec = {
   id: string
+  baseId?: string
   kind: SubsystemKind
   label: string
   shortLabel: string
@@ -45,6 +46,7 @@ export type SubsystemSpec = {
 
 export type TurretSpec = {
   id: string
+  baseId?: string
   label: string
   pos: Vec
   yaw: number
@@ -56,6 +58,7 @@ export type TurretSpec = {
 
 export type SubsystemHitResult = {
   id: string
+  baseId?: string
   kind: SubsystemKind
   label: string
   hp: number
@@ -69,6 +72,7 @@ export type SubsystemHitResult = {
 
 export type TurretHitResult = {
   id: string
+  baseId?: string
   label: string
   hp: number
   maxHp: number
@@ -99,6 +103,7 @@ export type TurretShotEvent = {
 
 export type SubsystemNode = {
   id: string
+  baseId?: string
   kind: SubsystemKind
   label: string
   shortLabel: string
@@ -136,6 +141,7 @@ export type SubsystemNode = {
 
 export type SentryTurret = {
   id: string
+  baseId?: string
   label: string
   pos: Vec
   worldCenter: Vec
@@ -553,6 +559,7 @@ export class StrongholdSystem {
 
     const node: SubsystemNode = {
       id: spec.id,
+      baseId: spec.baseId,
       kind: spec.kind,
       label: spec.label,
       shortLabel: spec.shortLabel,
@@ -676,6 +683,7 @@ export class StrongholdSystem {
     const maxHp = spec.maxHp ?? 160
     const turret: SentryTurret = {
       id: spec.id,
+      baseId: spec.baseId,
       label: spec.label,
       pos: spec.pos.clone(),
       worldCenter: spec.pos.clone().add(new V(0, 1.18, 0)),
@@ -788,10 +796,18 @@ export class StrongholdSystem {
     return this.subsystems.find((s) => s.kind === kind)
   }
 
+  getSubsystemById(id: string): SubsystemNode | undefined {
+    return this.subsystems.find((s) => s.id === id)
+  }
+
+  getBaseSubsystem(baseId: string, kind: SubsystemKind): SubsystemNode | undefined {
+    return this.subsystems.find((s) => s.baseId === baseId && s.kind === kind)
+  }
+
   isAirspaceJammed(point: Vec): boolean {
-    if (this.ownership === 'friendly') return false
     for (const s of this.subsystems) {
       if (s.kind !== 'aa_radar' || s.state === 'destroyed' || s.state === 'captured') continue
+      if (!s.baseId && this.ownership === 'friendly') continue
       const d = Math.hypot(point.x - s.aaCenter.x, point.z - s.aaCenter.z)
       if (d <= s.aaRadius) return true
     }
@@ -805,8 +821,14 @@ export class StrongholdSystem {
     return commsNodes.every((s) => s.state === 'destroyed' || s.state === 'captured')
   }
 
-  isCoreDestroyed(): boolean {
-    const core = this.getSubsystem('core')
+  isBaseQrfBlocked(baseId: string): boolean {
+    const commsNodes = this.subsystems.filter((s) => s.kind === 'comms' && s.baseId === baseId)
+    if (commsNodes.length === 0) return false
+    return commsNodes.every((s) => s.state === 'destroyed' || s.state === 'captured')
+  }
+
+  isCoreDestroyed(baseId?: string): boolean {
+    const core = baseId ? this.getBaseSubsystem(baseId, 'core') : this.getSubsystem('core')
     return !!core && core.state === 'destroyed'
   }
 
@@ -875,6 +897,7 @@ export class StrongholdSystem {
     }
     return {
       id: node.id,
+      baseId: node.baseId,
       kind: node.kind,
       label: node.label,
       hp: node.hp,
@@ -925,6 +948,7 @@ export class StrongholdSystem {
     }
     return {
       id: turret.id,
+      baseId: turret.baseId,
       label: turret.label,
       hp: turret.hp,
       maxHp: turret.maxHp,
@@ -981,10 +1005,11 @@ export class StrongholdSystem {
   }
 
   /** Vaporize/obliterate subsystems & turrets caught inside a Base Cratering / Nova Strike zone. */
-  destroyInZone(center: Vec, radius: number, fx?: Effects): SubsystemHitResult[] {
+  destroyInZone(center: Vec, radius: number, fx?: Effects, baseId?: string): SubsystemHitResult[] {
     const destroyed: SubsystemHitResult[] = []
     for (const s of this.subsystems) {
       if (s.state === 'destroyed') continue
+      if (baseId && s.baseId !== baseId) continue
       const d = Math.max(0, Math.hypot(s.pos.x - center.x, s.pos.z - center.z) - s.hitRadius)
       if (d <= radius) {
         const res = this.damageSubsystem(s, s.maxHp * 4, fx)
@@ -993,6 +1018,7 @@ export class StrongholdSystem {
     }
     for (const t of this.turrets) {
       if (t.destroyed) continue
+      if (baseId && t.baseId !== baseId) continue
       const d = Math.max(0, Math.hypot(t.pos.x - center.x, t.pos.z - center.z) - 0.85)
       if (d <= radius) {
         this.damageTurret(t, t.maxHp * 4, {}, fx)
@@ -1004,8 +1030,9 @@ export class StrongholdSystem {
   setCaptureVisual(
     state: 'idle' | 'capturing' | 'paused' | 'captured' | 'destroyed',
     progress: number,
+    baseId?: string,
   ) {
-    const core = this.getSubsystem('core')
+    const core = baseId ? this.getBaseSubsystem(baseId, 'core') : this.getSubsystem('core')
     if (!core || core.state === 'destroyed') return
     core.captureState = state
     core.captureProgress = progress
@@ -1013,6 +1040,44 @@ export class StrongholdSystem {
     if (pct !== core.lastDrawnPct || state !== 'capturing') {
       core.lastDrawnPct = pct
       this.redrawCoreScreen(core)
+    }
+  }
+
+  /** Flip ownership for a single base (multi-base sectors) OR entire stronghold (when baseId omitted). */
+  setBaseOwnership(baseId: string, owner: BaseOwnership) {
+    for (const s of this.subsystems) {
+      if (s.baseId !== baseId || s.state === 'destroyed') continue
+      if (owner === 'friendly') {
+        s.state = 'captured'
+        if (s.kind === 'core') {
+          s.captureState = 'captured'
+          s.captureProgress = 1
+          this.redrawCoreScreen(s)
+        }
+      } else if (owner === 'hostile') {
+        s.state = s.hp < s.maxHp * 0.65 ? 'damaged' : 'intact'
+        if (s.kind === 'core') {
+          s.captureState = 'idle'
+          s.captureProgress = 0
+          this.redrawCoreScreen(s)
+        }
+      }
+    }
+    for (const t of this.turrets) {
+      if (t.baseId !== baseId || t.destroyed) continue
+      if (owner === 'friendly') {
+        t.team = 'friendly'
+        t.powered = this.isPowerOnline(t.powerGroup)
+        t.lockTimer = 0
+        t.burstLeft = 0
+        t.targetKey = ''
+      } else if (owner === 'hostile') {
+        t.team = 'enemy'
+        t.powered = this.isPowerOnline(t.powerGroup)
+        t.lockTimer = 0
+        t.burstLeft = 0
+        t.targetKey = ''
+      }
     }
   }
 
@@ -1060,7 +1125,7 @@ export class StrongholdSystem {
         for (let i = 0; i < s.spinParts.length; i++) {
           s.spinParts[i].rotation.y = time * 0.72 + i
         }
-        const isFriendly = s.state === 'captured' || this.ownership === 'friendly'
+        const isFriendly = s.state === 'captured' || (!s.baseId && this.ownership === 'friendly')
         if (s.kind === 'core') {
           if (s.holoGroup) {
             s.holoGroup.position.y = 2.22 + Math.sin(time * 2.5) * 0.1

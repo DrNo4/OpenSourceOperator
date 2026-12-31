@@ -5,6 +5,7 @@ import { range, propModel } from './range'
 import { compound } from './compound'
 import { vault } from './vault'
 import { redrock } from './redrock'
+import { frontier } from './frontier'
 import {
   resolveHardwareDamage,
   type SubsystemHitResult,
@@ -14,13 +15,20 @@ import {
 import {
   getSectorMeta,
   isMissionSector,
+  type BaseAirstrikeZone,
   type BotSpawnSpec,
   type InteractiveTerminal,
   type SectorId,
   type SectorInstance,
 } from './sector'
 import { MissionController, type MissionBotView } from './mission'
-import { AirstrikeController, type AirstrikeImpactEvent, type AirstrikeOrdnance } from './airstrike'
+import { TerritoryController } from './territory'
+import {
+  AIRSTRIKE_COOLDOWN_SEC,
+  AirstrikeController,
+  type AirstrikeImpactEvent,
+  type AirstrikeOrdnance,
+} from './airstrike'
 import {
   POD_COVER_ID_BASE,
   QRF_CALL_DURATION_SEC,
@@ -267,6 +275,7 @@ export const defaults = {
   friendlyResilience: 'standard' as FriendlyResilience, // 'standard' (mortal fireteam) | 'hardened' (2x) | 'supersoldier' (vitals-only)
   friendlyFire: false, // player -> friendly damage disabled by default for crisp Bullet Time flow
   enemyReinforcements: 'missions' as EnemyReinforcementMode, // 'missions' (Blackglass/Ironspire) | 'all' (+Sandbox auto-waves) | 'off'
+  counterRaids: true, // Syndicate QRF counter-raids against captured bases in Sector 05 Iron Mesa Frontier
 }
 
 type WeaponBloodProfile = {
@@ -874,6 +883,9 @@ export class Sandbox {
   mode: SectorId = 'sandbox'
   sector!: SectorInstance
   mission = new MissionController()
+  territory = new TerritoryController()
+  garrisonsRallied = false
+  private pendingCraterBaseId: string | null = null
   nearbyTerminal: InteractiveTerminal | null = null
   destructibles!: DestructibleEnvironment
   nav!: TacticalNav
@@ -1277,6 +1289,7 @@ export class Sandbox {
     private onSectorChange?: (mode: SectorId) => void,
     private onCraterGround?: (active: boolean, cx?: number, cz?: number, radius?: number) => void,
     private onOpenLevelMenu?: () => void,
+    private onCraterGroundHoles?: (holes: readonly { cx: number; cz: number; radius: number }[]) => void,
   ) {
     this.fx = new Effects(scene)
     this.gore = new GoreSystem(scene)
@@ -1566,15 +1579,19 @@ export class Sandbox {
     this.squadOrderActive = false
     this.squadOrderRoot.visible = false
     this.tacticalMapOpen = false
+    this.garrisonsRallied = false
+    this.pendingCraterBaseId = null
     this.fx.resetSectorAccentLights()
     const built =
-      next === 'stronghold'
-        ? redrock(this.scene, this.world, this.onCraterGround, this.fx.sectorAccentLights)
-        : next === 'airstrike'
-          ? vault(this.scene, this.world, this.onCraterGround, this.fx.sectorAccentLights)
-          : next === 'mission'
-            ? compound(this.scene, this.world, this.fx.sectorAccentLights)
-            : range(this.scene, this.world)
+      next === 'frontier'
+        ? frontier(this.scene, this.world, this.onCraterGroundHoles, this.fx.sectorAccentLights)
+        : next === 'stronghold'
+          ? redrock(this.scene, this.world, this.onCraterGround, this.fx.sectorAccentLights)
+          : next === 'airstrike'
+            ? vault(this.scene, this.world, this.onCraterGround, this.fx.sectorAccentLights)
+            : next === 'mission'
+              ? compound(this.scene, this.world, this.fx.sectorAccentLights)
+              : range(this.scene, this.world)
     this.sector = built
     this.destructibles = built.destructibles
     this.destruction.bindSector(built.root, built.carvableBoxes ?? [])
@@ -1610,13 +1627,15 @@ export class Sandbox {
     this.onSectorChange?.(next)
     this.fx.audio.uiCue('sectorSwap')
     this.say(
-      next === 'stronghold'
-        ? 'SECTOR 04  /  REDROCK BASIN — ASSAULT STRONGHOLD, CAPTURE CORE OR DISABLE AA & LEVEL BASE'
-        : next === 'airstrike'
-          ? 'SECTOR 03  /  IRONSPIRE VAULT — STEAL BLUEPRINT (+BONUS) & KILL VIP, OR PRESS [6] FOR AIR STRIKE'
-          : next === 'mission'
-            ? 'SECTOR 02  /  BLACKGLASS COMPOUND — UPLOAD VIRUS & ELIMINATE DIRECTOR'
-            : 'SECTOR 01  /  DUSTFALL RANGE SANDBOX',
+      next === 'frontier'
+        ? 'SECTOR 05  /  IRON MESA FRONTIER — CAPTURE BASES FOR LIVE PERKS OR LEVEL THEM · [TAB] COMMAND MAP'
+        : next === 'stronghold'
+          ? 'SECTOR 04  /  REDROCK BASIN — ASSAULT STRONGHOLD, CAPTURE CORE OR DISABLE AA & LEVEL BASE'
+          : next === 'airstrike'
+            ? 'SECTOR 03  /  IRONSPIRE VAULT — STEAL BLUEPRINT (+BONUS) & KILL VIP, OR PRESS [6] FOR AIR STRIKE'
+            : next === 'mission'
+              ? 'SECTOR 02  /  BLACKGLASS COMPOUND — UPLOAD VIRUS & ELIMINATE DIRECTOR'
+              : 'SECTOR 01  /  DUSTFALL RANGE SANDBOX',
       3.0,
     )
     return true
@@ -1626,8 +1645,17 @@ export class Sandbox {
     return this.setMode(this.mode === 'sandbox' ? 'mission' : 'sandbox')
   }
 
+  get isFrontierMode(): boolean {
+    return this.mode === 'frontier'
+  }
+
+  get isOpenWorldMode(): boolean {
+    return this.mode === 'stronghold' || this.mode === 'frontier'
+  }
+
   dismissMissionDebrief() {
     this.mission.dismissedDebrief = true
+    this.territory.dismissedDebrief = true
   }
 
   private spawnMissionQrf() {
@@ -1687,7 +1715,74 @@ export class Sandbox {
   }
 
   friendlyCap(): number {
-    return 24
+    return 24 + (this.territory.active ? this.territory.getActivePerks().friendlyCapBonus : 0)
+  }
+
+  activeGarrisonCount(): number {
+    let n = 0
+    for (const b of this.bots) {
+      if (b.team === 'friendly' && b.anatomy.alive && !b.ai.extracted && b.ai.isGarrison) n++
+    }
+    return n
+  }
+
+  toggleRallyGarrisons(force?: boolean): boolean {
+    this.garrisonsRallied = force !== undefined ? force : !this.garrisonsRallied
+    this.fx.radioChirp(this.garrisonsRallied ? 'flank' : 'contact')
+    this.say(
+      this.garrisonsRallied
+        ? 'ALL BASE GARRISONS RALLIED  /  JOINING MOBILE ASSAULT ARMY'
+        : 'BASE GARRISONS STANDING DOWN  /  RETURNING TO DEFEND CAPTURED BASES',
+      2.2,
+    )
+    return this.garrisonsRallied
+  }
+
+  orderArmyToBase(baseId: string, mode: 'assault' | 'defend' = 'assault'): boolean {
+    const base = this.territory.getBase(baseId)
+    if (!base) return false
+    const pt = mode === 'defend' ? base.spec.corePos : base.spec.center
+    const mapCfg = this.sector.mapConfig
+    const cx = mapCfg ? T.MathUtils.clamp(pt.x, mapCfg.minX + 3, mapCfg.maxX - 3) : pt.x
+    const cz = mapCfg ? T.MathUtils.clamp(pt.z, mapCfg.minZ + 3, mapCfg.maxZ - 3) : pt.z
+    const cy = this.nav.elevationAt(cx, cz)
+    this.squadOrderMode = mode === 'defend' ? 'hold' : 'assault'
+    this.squadOrderActive = true
+    this.squadOrderPoint.set(cx, cy, cz)
+    this.squadOrderRoot.position.set(cx, cy, cz)
+    this.squadOrderRoot.visible = true
+    this.fx.radioChirp(mode === 'defend' ? 'contact' : 'flank')
+    this.say(
+      mode === 'defend'
+        ? `AEGIS ARMY ORDERED  /  DEFEND ${base.spec.name}`
+        : `AEGIS ARMY ORDERED  /  ASSAULT ${base.spec.name}`,
+      2.2,
+    )
+    return true
+  }
+
+  fastTravelTo(idOrBaseId: string): boolean {
+    const pts = this.sector.fastTravelPoints
+    if (!pts || !pts.length) return false
+    const pt = pts.find((p) => p.id === idOrBaseId || p.baseId === idOrBaseId)
+    if (!pt) return false
+    if (!pt.alwaysUnlocked && !this.territory.isBaseFastTravelUnlocked(pt.baseId)) {
+      this.fx.audio.uiCue('spotted')
+      this.say(`FAST TRAVEL LOCKED  /  CAPTURE ${pt.label} INTACT FIRST`, 2.0)
+      return false
+    }
+    this.player.setTranslation(pt.pos, true)
+    this.world.propagateModifiedBodyPositionsToColliders()
+    this.velocity.setScalar(0)
+    this.dashTime = 0
+    this.yaw = pt.yaw
+    this.pitch = 0
+    this.renderPosition.copy(pt.pos)
+    this.look(pt.pos)
+    this.tacticalMapOpen = false
+    this.fx.audio.uiCue('sectorSwap')
+    this.say(`REDEPLOYED  /  ${pt.label}`, 1.8)
+    return true
   }
 
   canCallFriendlyReinforcements(): boolean {
@@ -1764,8 +1859,13 @@ export class Sandbox {
       return true
     }
     const lim = this.sector.navBoundsLimit - 1.5
-    const cx = T.MathUtils.clamp(target.x, -lim, lim)
-    const cz = T.MathUtils.clamp(target.z, -lim, lim)
+    const mapCfg = this.sector.mapConfig
+    const cx = mapCfg
+      ? T.MathUtils.clamp(target.x, mapCfg.minX + 2, mapCfg.maxX - 2)
+      : T.MathUtils.clamp(target.x, -lim, lim)
+    const cz = mapCfg
+      ? T.MathUtils.clamp(target.z, mapCfg.minZ + 2, mapCfg.maxZ - 2)
+      : T.MathUtils.clamp(target.z, -lim, lim)
     const cy = this.nav.elevationAt(cx, cz)
     this.squadOrderMode = 'assault'
     this.squadOrderActive = true
@@ -1820,7 +1920,7 @@ export class Sandbox {
 
   private resolveReinforceAimPoint(): Vec {
     const aimDir = this.aimDirection()
-    const maxAim = this.mode === 'stronghold' ? 150 : 76
+    const maxAim = this.isOpenWorldMode ? 175 : 76
     const hit = this.rayEnvironmentHit(this.eye, aimDir, maxAim)
     if (hit) {
       const pt = this.eye.clone().addScaledVector(aimDir, hit.timeOfImpact)
@@ -1952,16 +2052,18 @@ export class Sandbox {
     const cap = this.friendlyCap()
     const dropCount = desired
 
-    // Unlimited zero-cooldown drops across all sectors: trim oldest friendly bots cleanly only if
-    // live + in-flight drop pods would exceed the performance-safe cap (24), keeping zero leaks!
+    // Unlimited zero-cooldown drops across all sectors: trim oldest non-garrison friendly bots first if
+    // live + in-flight drop pods would exceed the active cap (24 default, 32 with Ironworks Depot perk!).
     let currentAllies = activeAllies + pendingAllies
-    for (let i = 0; i < this.bots.length && currentAllies + dropCount > cap; i++) {
-      const b = this.bots[i]
-      if (b.team === 'friendly') {
-        const wasAlive = b.anatomy.alive
-        this.removeBotAt(i)
-        i--
-        if (wasAlive) currentAllies--
+    for (let pass = 0; pass < 2 && currentAllies + dropCount > cap; pass++) {
+      for (let i = 0; i < this.bots.length && currentAllies + dropCount > cap; i++) {
+        const b = this.bots[i]
+        if (b.team === 'friendly' && (pass === 1 || !b.ai.isGarrison)) {
+          const wasAlive = b.anatomy.alive
+          this.removeBotAt(i)
+          i--
+          if (wasAlive) currentAllies--
+        }
       }
     }
     // Also clean up expired dead friendly reinforcements so bot array stays lean!
@@ -1979,9 +2081,20 @@ export class Sandbox {
     // Orient pod doors & hard-light barricades toward nearest living enemy or compound center
     const faceTarget = this.resolveDropFaceTarget(rawCenter)
 
+    const heavyDrop = this.territory.active && this.territory.getActivePerks().heavyDropSquad
+    const heavyRoles: readonly SoldierRole[] = [
+      'heavy',
+      'rifleman',
+      'medic',
+      'grenadier',
+      'heavy',
+      'marksman',
+      'medic',
+      'heavy',
+    ]
     const roles: SoldierRole[] = []
     for (let i = 0; i < dropCount; i++) {
-      roles.push(friendlyRoleForSlot(i))
+      roles.push(heavyDrop ? heavyRoles[i % heavyRoles.length] : friendlyRoleForSlot(i))
     }
 
     const res = this.reinforcements.callFriendlyDrop(
@@ -2017,6 +2130,10 @@ export class Sandbox {
     zones?: readonly (BotSpawnSpec['zone'] | undefined)[]
     lz?: Vec
     reason?: string
+    baseId?: string
+    raidTargetBaseId?: string
+    lzPool?: readonly Vec[]
+    focusPos?: Vec
   }): boolean {
     const qrfCount =
       opts?.roles?.length ?? Math.max(2, Math.min(4, Math.round(this.settings.reinforcementSize)))
@@ -2025,7 +2142,7 @@ export class Sandbox {
       ? [...opts.roles]
       : Array.from({ length: qrfCount }, (_, i) => defaultRoles[i % defaultRoles.length])
 
-    // Prune expired dead enemy reinforcements so long multi-wave Stronghold battles stay lean!
+    // Prune expired dead enemy reinforcements so long multi-wave Stronghold/Frontier battles stay lean!
     for (let i = this.bots.length - 1; i >= 0; i--) {
       const b = this.bots[i]
       if (b.team === 'enemy' && b.isReinforcement && !b.anatomy.alive && b.corpseCleared) {
@@ -2033,13 +2150,13 @@ export class Sandbox {
       }
     }
 
-    // Cap total excess Sandbox/Stronghold QRF bots cleanly so large battles stay silky smooth
-    if (!this.isMissionMode || this.mode === 'stronghold') {
-      const maxEnemies = this.mode === 'stronghold' ? 24 : 16
+    // Cap total excess Sandbox/Stronghold/Frontier QRF bots cleanly so large battles stay silky smooth
+    if (!this.isMissionMode || this.isOpenWorldMode) {
+      const maxEnemies = this.mode === 'frontier' ? 32 : this.mode === 'stronghold' ? 24 : 16
       let aliveEnemies = this.activeEnemyCount()
       for (let i = 0; i < this.bots.length && aliveEnemies + roles.length > maxEnemies; i++) {
         const b = this.bots[i]
-        if (b.team === 'enemy' && b.isReinforcement && b.ai.qrfCallTimer <= 0) {
+        if (b.team === 'enemy' && b.isReinforcement && b.ai.qrfCallTimer <= 0 && !b.ai.raidTargetBaseId) {
           const wasAlive = b.anatomy.alive
           this.removeBotAt(i)
           i--
@@ -2051,7 +2168,7 @@ export class Sandbox {
       }
     }
 
-    const baseCenter = this.sector.airstrikeZone?.center ?? new V(0, 0, -6)
+    const baseCenter = opts?.focusPos ?? this.sector.airstrikeZone?.center ?? new V(0, 0, -6)
     const craterZone = this.sector.isBaseCratered?.() ? this.sector.airstrikeZone : undefined
     const pPos = vec(this.player.translation())
     const corePos =
@@ -2059,12 +2176,13 @@ export class Sandbox {
         ? this.sector.terminals.find((t) => t.id === 'core')?.pos
         : undefined
     const focusPos =
+      opts?.focusPos ??
       corePos ??
       (this.mode === 'stronghold' && this.mission.hasAssaultContact ? this.mission.assaultContactPos : pPos)
     const lz =
       opts?.lz?.clone() ??
       this.reinforcements.resolveEnemyQrfLz(
-        this.sector.qrfLzPoints,
+        opts?.lzPool ?? this.sector.qrfLzPoints,
         baseCenter,
         pPos,
         this.nav,
@@ -2077,6 +2195,8 @@ export class Sandbox {
     const troopers = roles.map((role, i) => ({
       role,
       zone: (opts?.zones?.[i] ?? 'courtyard') as NonNullable<BotSpawnSpec['zone']>,
+      baseId: opts?.baseId,
+      raidTargetBaseId: opts?.raidTargetBaseId,
     }))
     const ok = this.reinforcements.dispatchEnemyQrf(lz, troopers, this.fx)
     if (ok) {
@@ -2134,6 +2254,7 @@ export class Sandbox {
 
   private handlePodDeploy(ev: PodDeployEvent) {
     const idx = this.bots.length
+    const gBase = ev.garrisonBaseId ? this.territory.getBase(ev.garrisonBaseId) : undefined
     this.addBot(ev.spawnPos.x, ev.spawnPos.z, ev.role, idx, {
       y: ev.groundY,
       postYaw: ev.yaw,
@@ -2141,6 +2262,9 @@ export class Sandbox {
       alertState: 'alert',
       team: 'friendly',
       isReinforcement: true,
+      baseId: ev.garrisonBaseId,
+      isGarrison: !!ev.garrisonBaseId,
+      garrisonHome: gBase ? gBase.spec.corePos.clone() : undefined,
     })
     const spawned = this.bots[this.bots.length - 1]
     if (spawned) {
@@ -2149,7 +2273,8 @@ export class Sandbox {
       spawned.loc.legYaw = ev.yaw
       spawned.loc.crouch = 0.65
       // Acquire initial LKP toward nearest living enemy or base center
-      const fallbackGoal = this.sector.airstrikeZone?.center ?? new V(0, 1.4, -8)
+      const fallbackGoal =
+        gBase?.spec.corePos ?? this.sector.airstrikeZone?.center ?? new V(0, 1.4, -8)
       spawned.ai.lkp.set(fallbackGoal.x, 1.4, fallbackGoal.z)
       let bestD = Infinity
       for (const other of this.bots) {
@@ -2176,21 +2301,32 @@ export class Sandbox {
       alertState: 'alert',
       team: 'enemy',
       isReinforcement: true,
+      baseId: ev.baseId,
+      raidTargetBaseId: ev.raidTargetBaseId,
     })
     const spawned = this.bots[this.bots.length - 1]
     if (spawned) {
+      const raidBase = ev.raidTargetBaseId ? this.territory.getBase(ev.raidTargetBaseId) : undefined
+      const terrBase = ev.baseId ? this.territory.getBase(ev.baseId) : undefined
       const mfPos = this.sector.terminals.find((t) => t.id === 'mainframe')?.pos
       const corePos = this.sector.terminals.find((t) => t.id === 'core')?.pos
-      const aimGoal =
-        this.isMissionMode && this.mission.kind === 'stronghold'
-          ? this.mission.captureState === 'capturing' && corePos
-            ? corePos
-            : this.mission.hasAssaultContact
-              ? this.mission.assaultContactPos
+      const aimGoal = raidBase
+        ? raidBase.spec.corePos
+        : terrBase
+          ? terrBase.captureState === 'capturing'
+            ? terrBase.spec.corePos
+            : terrBase.hasContact
+              ? terrBase.contactPos
               : this.eye
-          : this.isMissionMode && this.mission.uploadState === 'uploading' && mfPos
-            ? mfPos
-            : this.eye
+          : this.isMissionMode && this.mission.kind === 'stronghold'
+            ? this.mission.captureState === 'capturing' && corePos
+              ? corePos
+              : this.mission.hasAssaultContact
+                ? this.mission.assaultContactPos
+                : this.eye
+            : this.isMissionMode && this.mission.uploadState === 'uploading' && mfPos
+              ? mfPos
+              : this.eye
       spawned.ai.lkp.set(aimGoal.x, 1.4, aimGoal.z)
       spawned.ai.lkpAge = 0
       spawned.fire = 0.72
@@ -2594,6 +2730,15 @@ export class Sandbox {
       this.mission.qrfCallerBotIdx--
     }
 
+    if (this.territory.qrfCallerBotIdx === index) {
+      this.territory.qrfCallerBotIdx = -1
+      this.territory.qrfCallerBaseId = null
+      this.territory.qrfCallRemaining = 0
+      this.reinforcements.cancelQrfFlare()
+    } else if (this.territory.qrfCallerBotIdx > index) {
+      this.territory.qrfCallerBotIdx--
+    }
+
     if (this.sandboxQrfCallerIdx === index) {
       this.sandboxQrfCallerIdx = -1
       this.sandboxQrfCallRemaining = 0
@@ -2685,6 +2830,10 @@ export class Sandbox {
       isReinforcement?: boolean
       skipRevive?: boolean
       deferBroadphaseSync?: boolean
+      baseId?: string
+      isGarrison?: boolean
+      garrisonHome?: Vec
+      raidTargetBaseId?: string
     },
   ) {
     if (x === undefined || z === undefined) {
@@ -2728,6 +2877,10 @@ export class Sandbox {
     ai.postYaw = opts?.postYaw ?? 0
     ai.isHvt = team === 'enemy' && !!opts?.isHvt
     ai.zone = opts?.zone ?? 'courtyard'
+    ai.baseId = opts?.baseId
+    ai.isGarrison = !!opts?.isGarrison
+    ai.garrisonHome = opts?.garrisonHome?.clone()
+    ai.raidTargetBaseId = opts?.raidTargetBaseId
     const plateMax = team === 'friendly' ? this.friendlyPlateForRole(chosenRole) : spec.plateMax
     const maxHp = team === 'friendly' ? this.friendlyMaxHpForRole(chosenRole) : 100
     const bot: Bot = {
@@ -2915,6 +3068,8 @@ export class Sandbox {
     this.squadOrderActive = false
     this.squadOrderRoot.visible = false
     this.tacticalMapOpen = false
+    this.garrisonsRallied = false
+    this.pendingCraterBaseId = null
     this.grenadeInventory = buildGrenadeInventory(this.settings.grenadeSupply)
     this.grenadePrime = null
     this.grenadeThrowAnim = 0
@@ -2927,7 +3082,8 @@ export class Sandbox {
     this.sector.setBaseOwnership?.('hostile')
     this.sector.setExfilActive?.(false)
     this.sector.setVipEvacVisual?.(false)
-    this.mission.reset(this.isMissionMode, this.sector.missionKind ?? 'sabotage')
+    this.mission.reset(this.isMissionMode && !this.isFrontierMode, this.sector.missionKind ?? 'sabotage')
+    this.territory.reset(this.sector.territoryBases)
     this.nearbyTerminal = null
     this._tickCount = 0
     this._threatMapTimer = 0
@@ -2952,6 +3108,7 @@ export class Sandbox {
           postYaw: sp.postYaw,
           isHvt: sp.isHvt,
           zone: sp.zone,
+          baseId: sp.baseId,
           alertState: 'patrol',
           skipRevive: true,
         }),
@@ -4453,14 +4610,30 @@ export class Sandbox {
       ) {
         continue
       }
-      if (
-        t.id === 'core' &&
-        (this.mission.captureState === 'capturing' ||
+      if (t.id === 'core') {
+        if (this.territory.active && t.baseId) {
+          const tb = this.territory.getBase(t.baseId)
+          if (
+            !tb ||
+            tb.captureState === 'capturing' ||
+            tb.status === 'captured' ||
+            tb.status === 'contested' ||
+            tb.coreDestroyed ||
+            tb.cratered
+          ) {
+            continue
+          }
+        } else if (
+          this.mission.captureState === 'capturing' ||
           this.mission.captureState === 'captured' ||
           this.mission.coreDestroyed ||
-          this.sector.isBaseCratered?.())
-      ) {
-        continue
+          this.sector.isBaseCratered?.()
+        ) {
+          continue
+        }
+      }
+      if (t.id === 'resupply' && t.baseId && this.territory.active) {
+        if (!this.territory.isBaseResupplyUnlocked(t.baseId)) continue
       }
       const dx = t.pos.x - p.x
       const dy = t.pos.y + 1.0 - p.y
@@ -4489,12 +4662,15 @@ export class Sandbox {
       return true
     }
     if (target.id === 'return') {
-      if ((this.mode === 'airstrike' || this.mode === 'stronghold') && this.onOpenLevelMenu)
+      if ((this.mode === 'airstrike' || this.isOpenWorldMode) && this.onOpenLevelMenu)
         this.onOpenLevelMenu()
       else this.setMode('sandbox')
       return true
     }
     if (target.id === 'resupply') {
+      if (target.baseId && this.territory.active && !this.territory.isBaseResupplyUnlocked(target.baseId)) {
+        return false
+      }
       this.health = 100
       this.armor = this.archetype.maxArmor
       this.focus = this.archetype.btMaxFocus
@@ -4508,6 +4684,25 @@ export class Sandbox {
     }
     if (target.id === 'core') {
       const views = this.buildMissionBotViews()
+      if (this.territory.active && target.baseId) {
+        const res = this.territory.startCapture(target.baseId, views, this.sector)
+        if (res.blockedByDamage) {
+          this.fx.audio.uiCue('spotted')
+          this.say(`${res.base?.spec.name ?? 'BASE'} CORE DESTROYED  /  UNABLE TO CAPTURE`, 2.4)
+          return true
+        }
+        if (res.started && res.base) {
+          if (res.activateReserves) this.spawnTerritoryBaseReserves(res.base.spec.id)
+          this.fx.audio.uiCue('uplinkStart')
+          this.fx.audio.uiCue('alarm')
+          this.say(
+            `CAPTURING ${res.base.spec.name}  /  HOLD CORE (${Math.round(res.base.spec.captureDuration)}s) FOR +${res.base.spec.perkLabel}`,
+            3.0,
+          )
+          return true
+        }
+        return false
+      }
       const res = this.mission.startCapture(views, this.sector)
       if (res.blockedByDamage) {
         this.fx.audio.uiCue('spotted')
@@ -4542,6 +4737,16 @@ export class Sandbox {
 
   private emitMissionNoise(origin: Vec, radius: number, escalateAlarm = true) {
     if (!this.isMissionMode || !this.settings.hostile) return
+    if (this.territory.active) {
+      const tRes = this.territory.emitNoise(origin, radius, this.buildMissionBotViews(), this.sector, escalateAlarm)
+      for (const bid of tRes.spawnReservesBaseIds) this.spawnTerritoryBaseReserves(bid)
+      if (tRes.alertedBaseIds.length > 0) {
+        this.fx.audio.uiCue('alarm')
+        const b = this.territory.getBase(tRes.alertedBaseIds[0])
+        this.say(`${b?.spec.name ?? 'BASE'} UNDER ASSAULT  /  GARRISON MOBILIZING`, 2.4)
+      }
+      return
+    }
     const alarmed = this.mission.emitNoise(
       origin,
       radius,
@@ -4831,16 +5036,28 @@ export class Sandbox {
       const views = this.buildMissionBotViews()
       const idx = this.bots.indexOf(b)
       if (idx >= 0 && views[idx]) {
-        const dmgRes = this.mission.onBotDamaged(views[idx], this.eye, views, this.sector)
-        const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
-        if (dmgRes.vipBreakout) {
-          this.deployBreakoutSmoke()
-          this.fx.audio.uiCue('vipBreakout')
-          this.fx.radioChirp('flank')
-          this.say(`HVT UNDER FIRE  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
-        } else if (dmgRes.alarmed) {
-          this.fx.audio.uiCue('alarm')
-          this.say('HOSTILE CONTACT  /  VIP LOCKDOWN INITIATED', 2.2)
+        if (this.territory.active) {
+          if (b.ai.baseId) {
+            const aRes = this.territory.alertBase(b.ai.baseId, this.eye, views, this.sector)
+            if (aRes.spawnReserves) this.spawnTerritoryBaseReserves(b.ai.baseId)
+            if (aRes.newlyAlerted) {
+              this.fx.audio.uiCue('alarm')
+              const tb = this.territory.getBase(b.ai.baseId)
+              this.say(`${tb?.spec.name ?? 'BASE'} ALERTED  /  GARRISON RESPONDING`, 2.2)
+            }
+          }
+        } else {
+          const dmgRes = this.mission.onBotDamaged(views[idx], this.eye, views, this.sector)
+          const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+          if (dmgRes.vipBreakout) {
+            this.deployBreakoutSmoke()
+            this.fx.audio.uiCue('vipBreakout')
+            this.fx.radioChirp('flank')
+            this.say(`HVT UNDER FIRE  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+          } else if (dmgRes.alarmed) {
+            this.fx.audio.uiCue('alarm')
+            this.say('HOSTILE CONTACT  /  VIP LOCKDOWN INITIATED', 2.2)
+          }
         }
       }
     }
@@ -6208,7 +6425,11 @@ export class Sandbox {
         const attackerTeam: SoldierTeam = opts.attackerTeam ?? 'friendly'
         const dmg = resolveHardwareDamage(weapon, hitDist, false)
         if (shHit.kind === 'subsystem') {
-          if (attackerTeam !== 'enemy' || this.sector.stronghold.ownership !== 'hostile') {
+          const nodeHostile = shHit.node.state !== 'captured'
+          const allowHit =
+            (attackerTeam === 'friendly' && nodeHostile) ||
+            (attackerTeam === 'enemy' && !nodeHostile && shHit.node.kind !== 'core')
+          if (allowHit) {
             const res = this.sector.stronghold.damageSubsystem(shHit.node, dmg, this.fx)
             if (res) this.handleSubsystemHit(res)
           }
@@ -6892,7 +7113,18 @@ export class Sandbox {
         target.team === 'enemy'
       ) {
         const estAttacker = point.clone().addScaledVector(dir, -10)
-        if (this.mission.alertLevel !== 'alarm' || target.ai.alertState !== 'alert' || target.ai.isHvt) {
+        if (this.territory.active) {
+          if (target.ai.baseId) {
+            const views = this.buildMissionBotViews()
+            const aRes = this.territory.alertBase(target.ai.baseId, estAttacker, views, this.sector)
+            if (aRes.spawnReserves) this.spawnTerritoryBaseReserves(target.ai.baseId)
+            if (aRes.newlyAlerted) {
+              this.fx.audio.uiCue('alarm')
+              const tb = this.territory.getBase(target.ai.baseId)
+              this.say(`${tb?.spec.name ?? 'BASE'} UNDER ASSAULT  /  GARRISON MOBILIZING`, 2.4)
+            }
+          }
+        } else if (this.mission.alertLevel !== 'alarm' || target.ai.alertState !== 'alert' || target.ai.isHvt) {
           const views = this.buildMissionBotViews()
           const tIdx = this.bots.indexOf(target)
           if (tIdx >= 0 && views[tIdx]) {
@@ -7349,37 +7581,50 @@ export class Sandbox {
             opts.weaponKind === 'vx07' ||
             opts.weaponKind === 'sg12' ||
             opts.weaponKind === 'grenade'
-          const mKill = this.mission.onBotKilled(
-            { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
-            true,
-            views,
-            this.sector,
-            fromPlayer ? this.eye : point,
-            !!opts.fromAirstrike,
-            { victimPos: b.corpsePos, loudKill, fromFriendly: opts.attackerTeam === 'friendly' },
-          )
-          const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
-          const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
-          if (mKill.hvtDone) {
-            this.fx.audio.uiCue('objectiveDone')
-            this.say(
-              mKill.exfilUnlocked
-                ? `${hvtRoleUpper} ELIMINATED  /  PROCEED TO EXTRACTION PAD`
-                : `HVT ELIMINATED  /  ${hvtUpper} NEUTRALIZED`,
-              2.8,
+          if (this.territory.active) {
+            const tk = this.territory.onBotKilled(
+              b.ai.baseId,
+              fromPlayer ? this.eye : point,
+              b.corpsePos,
+              loudKill,
+              opts.attackerTeam === 'friendly',
+              views,
+              this.sector,
             )
-          } else if (mKill.vipBreakout) {
-            this.deployBreakoutSmoke()
-            this.fx.audio.uiCue('vipBreakout')
-            this.fx.radioChirp('flank')
-            this.say(`VIP BODYGUARD DOWN  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
-          } else if (mKill.sniperAlarm) {
-            this.fx.audio.uiCue('alarm')
-            this.fx.radioChirp('contact')
-            this.say('SNIPER CONTACT  /  GARRISON DEPLOYING COUNTER-BATTERY & ASSAULT', 2.6)
-          } else if (mKill.exfilUnlocked) {
-            this.fx.audio.uiCue('objectiveDone')
-            this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
+            if (tk.spawnReservesBaseId) this.spawnTerritoryBaseReserves(tk.spawnReservesBaseId)
+          } else {
+            const mKill = this.mission.onBotKilled(
+              { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
+              true,
+              views,
+              this.sector,
+              fromPlayer ? this.eye : point,
+              !!opts.fromAirstrike,
+              { victimPos: b.corpsePos, loudKill, fromFriendly: opts.attackerTeam === 'friendly' },
+            )
+            const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+            const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
+            if (mKill.hvtDone) {
+              this.fx.audio.uiCue('objectiveDone')
+              this.say(
+                mKill.exfilUnlocked
+                  ? `${hvtRoleUpper} ELIMINATED  /  PROCEED TO EXTRACTION PAD`
+                  : `HVT ELIMINATED  /  ${hvtUpper} NEUTRALIZED`,
+                2.8,
+              )
+            } else if (mKill.vipBreakout) {
+              this.deployBreakoutSmoke()
+              this.fx.audio.uiCue('vipBreakout')
+              this.fx.radioChirp('flank')
+              this.say(`VIP BODYGUARD DOWN  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+            } else if (mKill.sniperAlarm) {
+              this.fx.audio.uiCue('alarm')
+              this.fx.radioChirp('contact')
+              this.say('SNIPER CONTACT  /  GARRISON DEPLOYING COUNTER-BATTERY & ASSAULT', 2.6)
+            } else if (mKill.exfilUnlocked) {
+              this.fx.audio.uiCue('objectiveDone')
+              this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
+            }
           }
         }
       }
@@ -13139,8 +13384,11 @@ export class Sandbox {
       }
     }
 
-    // 7. Optional Ironspire base cratering swap (after garrison vaporization so no bloody ragdolls are left!)
-    if (opts.craterBase && !this.sector.isBaseCratered?.()) {
+    // 7. Optional base cratering swap (after garrison vaporization so no bloody ragdolls are left!)
+    const alreadyCratered = this.territory.active
+      ? !!this.pendingCraterBaseId && !!this.sector.isBaseCrateredAt?.(this.pendingCraterBaseId)
+      : !!this.sector.isBaseCratered?.()
+    if (opts.craterBase && !alreadyCratered) {
       this.executeBaseCratering('nova')
     }
 
@@ -13205,41 +13453,46 @@ export class Sandbox {
 
     if (this.isMissionMode) {
       const views = this.buildMissionBotViews()
-      const mKill = this.mission.onBotKilled(
-        { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
-        true,
-        views,
-        this.sector,
-        this.eye,
-        fromAirstrike,
-        { victimPos: pos, loudKill: true },
-      )
-      const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
-      const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
-      if (mKill.hvtDone) {
-        this.fx.audio.uiCue('objectiveDone')
-        this.say(
-          mKill.exfilUnlocked
-            ? `${hvtRoleUpper} VAPORIZED  /  PROCEED TO EXTRACTION PAD`
-            : `HVT VAPORIZED  /  ${hvtUpper} ERASED`,
-          2.8,
+      if (this.territory.active) {
+        const tk = this.territory.onBotKilled(b.ai.baseId, this.eye, pos, true, false, views, this.sector)
+        if (tk.spawnReservesBaseId) this.spawnTerritoryBaseReserves(tk.spawnReservesBaseId)
+      } else {
+        const mKill = this.mission.onBotKilled(
+          { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
+          true,
+          views,
+          this.sector,
+          this.eye,
+          fromAirstrike,
+          { victimPos: pos, loudKill: true },
         )
-      } else if (mKill.vipBreakout) {
-        this.deployBreakoutSmoke()
-        this.fx.audio.uiCue('vipBreakout')
-        this.fx.radioChirp('flank')
-        this.say(`VIP BODYGUARD VAPORIZED  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
-      } else if (mKill.exfilUnlocked) {
-        this.fx.audio.uiCue('objectiveDone')
-        this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
+        const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+        const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
+        if (mKill.hvtDone) {
+          this.fx.audio.uiCue('objectiveDone')
+          this.say(
+            mKill.exfilUnlocked
+              ? `${hvtRoleUpper} VAPORIZED  /  PROCEED TO EXTRACTION PAD`
+              : `HVT VAPORIZED  /  ${hvtUpper} ERASED`,
+            2.8,
+          )
+        } else if (mKill.vipBreakout) {
+          this.deployBreakoutSmoke()
+          this.fx.audio.uiCue('vipBreakout')
+          this.fx.radioChirp('flank')
+          this.say(`VIP BODYGUARD VAPORIZED  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+        } else if (mKill.exfilUnlocked) {
+          this.fx.audio.uiCue('objectiveDone')
+          this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
+        }
       }
     }
   }
 
-  /** Raycast forward up to 240m for LD-9 Valkyrie laser target painting (falls back to y=0 ground plane!) */
+  /** Raycast forward up to 320m for LD-9 Valkyrie laser target painting (falls back to y=0 ground plane!) */
   private resolveDesignatorPoint(): Vec | null {
     const dir = this.aimDirection()
-    const maxDist = this.mode === 'stronghold' ? 240 : 160
+    const maxDist = this.mode === 'frontier' ? 320 : this.mode === 'stronghold' ? 240 : 160
     const hit = this.rayEnvironment(this.eye, dir, maxDist)
     if (hit) {
       return this.eye.clone().addScaledVector(dir, hit.timeOfImpact)
@@ -13253,8 +13506,81 @@ export class Sandbox {
     return null
   }
 
+  private resolveAirstrikeBaseZone(
+    aimPoint?: Vec | null,
+  ): { zone?: BaseAirstrikeZone | { center: Vec; radius: number }; baseId: string | null; cratered: boolean } {
+    if (this.sector.airstrikeZones && this.sector.airstrikeZones.length > 0) {
+      if (!aimPoint) return { zone: undefined, baseId: null, cratered: false }
+      let best: BaseAirstrikeZone | undefined
+      let bestDist = Infinity
+      for (const z of this.sector.airstrikeZones) {
+        const d = Math.hypot(aimPoint.x - z.center.x, aimPoint.z - z.center.z)
+        if (d <= z.radius + 7.5 && d < bestDist) {
+          bestDist = d
+          best = z
+        }
+      }
+      if (!best) return { zone: undefined, baseId: null, cratered: false }
+      return { zone: best, baseId: best.id, cratered: !!this.sector.isBaseCrateredAt?.(best.id) }
+    }
+    return {
+      zone: this.sector.airstrikeZone,
+      baseId: null,
+      cratered: !!this.sector.isBaseCratered?.(),
+    }
+  }
+
   private handleSubsystemHit(res: SubsystemHitResult) {
     const pct = Math.max(0, Math.round((res.hp / res.maxHp) * 100))
+    if (this.territory.active) {
+      const views = this.buildMissionBotViews()
+      if (res.justDestroyed) {
+        this.setHitFeedback(
+          `${res.label} DESTROYED`,
+          res.kind !== 'core',
+          false,
+          res.kind === 'core' ? 'armor' : 'critical',
+        )
+        this.emitMissionNoise(res.worldCenter, 54, true)
+        const dmgAlert = this.territory.onSubsystemDamaged(res.baseId, res.worldCenter, views, this.sector)
+        if (dmgAlert.spawnReserves && res.baseId) this.spawnTerritoryBaseReserves(res.baseId)
+        const tSub = this.territory.onSubsystemDestroyed(res.baseId, res.kind, this.sector, views)
+        if (res.kind === 'aa_radar') {
+          this.fx.audio.uiCue('objectiveDone')
+          this.say(`${res.label} DESTROYED  /  REGIONAL AIRSPACE CLEARED FOR [6] STRIKES & PODS`, 3.2)
+        } else if (res.kind === 'comms') {
+          if (this.territory.qrfCallerBaseId === res.baseId) this.reinforcements.cancelQrfFlare()
+          this.fx.audio.uiCue('objectiveDone')
+          this.say(`${res.label} DESTROYED  /  BASE QRF LINK SEVERED`, 3.0)
+        } else if (res.kind === 'power') {
+          this.fx.audio.uiCue('objectiveDone')
+          this.say(`${res.label} DESTROYED  /  LINKED SENTRY TURRETS OFFLINE`, 3.0)
+        } else if (res.kind === 'core' && tSub.coreLostNow) {
+          this.fx.audio.uiCue(tSub.theaterCompletedNow ? 'missionComplete' : 'missionFailed')
+          this.say(
+            tSub.baseDestroyedNow
+              ? `${tSub.base?.spec.name ?? 'BASE'} NEUTRALIZED  /  CORE DESTROYED (NO PERK · SALVAGE ONLY)`
+              : `CONSEQUENCE: ${tSub.base?.spec.name ?? 'BASE'} CORE DESTROYED  /  PERK LOST (CLEAR DEFENDERS OR LEVEL BASE)`,
+            3.6,
+          )
+        }
+      } else {
+        const dmgAlert = this.territory.onSubsystemDamaged(res.baseId, res.worldCenter, views, this.sector)
+        if (dmgAlert.spawnReserves && res.baseId) this.spawnTerritoryBaseReserves(res.baseId)
+        if (dmgAlert.alerted) this.fx.audio.uiCue('alarm')
+        this.setHitFeedback(
+          res.kind === 'core' ? `! ${res.label} (${pct}%)` : `${res.label} · ${pct}%`,
+          false,
+          false,
+          'armor',
+        )
+        if (res.kind === 'core' && res.justDamaged) {
+          this.fx.audio.uiCue('spotted')
+          this.say(`! WARNING: ${res.label} TAKING DAMAGE — AVOID EXPLOSIVES TO CAPTURE INTACT`, 2.8)
+        }
+      }
+      return
+    }
     if (res.justDestroyed) {
       this.setHitFeedback(
         `${res.label} DESTROYED`,
@@ -13311,6 +13637,11 @@ export class Sandbox {
   }
 
   private handleTurretHit(res: TurretHitResult) {
+    if (this.territory.active && res.baseId) {
+      const aRes = this.territory.alertBase(res.baseId, res.worldCenter, this.buildMissionBotViews(), this.sector)
+      if (aRes.spawnReserves) this.spawnTerritoryBaseReserves(res.baseId)
+      if (aRes.newlyAlerted) this.fx.audio.uiCue('alarm')
+    }
     if (res.justDestroyed) {
       this.mission.turretsDestroyed++
       this.setHitFeedback(`${res.label} DESTROYED`, true, false, 'critical')
@@ -13367,6 +13698,134 @@ export class Sandbox {
     this.refreshBotPositions(preLen)
     this.fx.radioChirp('contact')
     this.say('CITADEL ELITE GARRISON DEPLOYING  /  HEAVY RESISTANCE INSIDE STRONGHOLD', 2.8)
+  }
+
+  private spawnTerritoryBaseReserves(baseId: string) {
+    const base = this.territory.getBase(baseId)
+    if (!base || !base.spec.reserveBots.length) return
+    // Prune expired dead enemy reinforcements first
+    for (let i = this.bots.length - 1; i >= 0; i--) {
+      const b = this.bots[i]
+      if (b.team === 'enemy' && b.isReinforcement && !b.anatomy.alive && b.corpseCleared) {
+        this.removeBotAt(i)
+      }
+    }
+    const maxEnemies = 34
+    const preLen = this.bots.length
+    const contactGoal = base.hasContact ? base.contactPos : this.eye
+    for (let i = 0; i < base.spec.reserveBots.length; i++) {
+      if (this.activeEnemyCount() >= maxEnemies) break
+      const sp = base.spec.reserveBots[i]
+      this.addBot(sp.x, sp.z, sp.role, preLen + i, {
+        y: sp.y,
+        postYaw: sp.postYaw,
+        zone: sp.zone ?? 'courtyard',
+        baseId,
+        alertState: 'alert',
+        isReinforcement: true,
+        skipRevive: false,
+      })
+      const spawned = this.bots[this.bots.length - 1]
+      if (spawned) {
+        spawned.ai.lkp.set(contactGoal.x, Math.max(1.4, contactGoal.y), contactGoal.z)
+        spawned.ai.lkpAge = 0
+      }
+    }
+    this.refreshBotPositions(preLen)
+    this.fx.radioChirp('contact')
+    this.say(`${base.spec.name} RESERVES DEPLOYING  /  HEAVY RESISTANCE`, 2.6)
+  }
+
+  private spawnTerritoryBaseGarrison(baseId: string) {
+    const base = this.territory.getBase(baseId)
+    if (!base || !base.spec.friendlyGarrison.length) return
+    const roles = base.spec.friendlyGarrison.map((s) => s.role)
+    const cap = this.friendlyCap()
+    let curAllies = this.activeFriendlyCount() + this.reinforcements.pendingFriendlyDeployCount
+    // Make room cleanly if near cap, prioritizing oldest non-garrison mobile troops first
+    for (let pass = 0; pass < 2 && curAllies + roles.length > cap; pass++) {
+      for (let i = 0; i < this.bots.length && curAllies + roles.length > cap; i++) {
+        const b = this.bots[i]
+        if (b.team === 'friendly' && (pass === 1 || !b.ai.isGarrison)) {
+          const wasAlive = b.anatomy.alive
+          this.removeBotAt(i)
+          i--
+          if (wasAlive) curAllies--
+        }
+      }
+    }
+    const lz = base.spec.fastTravelPos.clone().setY(base.spec.center.y)
+    const faceOut = base.spec.center.clone().add(new V(0, 0, -24))
+    this.reinforcements.callFriendlyDrop(
+      lz,
+      roles,
+      faceOut,
+      this.nav,
+      this.sector.navBoundsLimit,
+      (x, y, z) => this.hasOpenSky(x, y, z),
+      false,
+      this.fx,
+      0,
+      baseId,
+    )
+  }
+
+  private dispatchTerritoryQrf(baseId: string, count: number, dualWave: boolean) {
+    const base = this.territory.getBase(baseId)
+    if (!base) return
+    const wavePool: SoldierRole[] = ['rifleman', 'heavy', 'grenadier', 'medic', 'recon', 'rifleman']
+    const focus = base.captureState === 'capturing' ? base.spec.corePos : base.contactPos
+    if (dualWave) {
+      const perShip = Math.max(2, Math.min(4, count))
+      this.callEnemyQrf({
+        roles: wavePool.slice(0, perShip),
+        baseId,
+        lzPool: base.spec.qrfLzPoints,
+        focusPos: focus,
+        reason: `HEAVY SYNDICATE QRF  /  TWIN GUNSHIPS INBOUND TO ${base.spec.shortName}`,
+      })
+      this.callEnemyQrf({
+        roles: ['recon', 'heavy', 'rifleman', 'medic'].slice(0, perShip) as SoldierRole[],
+        baseId,
+        lzPool: base.spec.qrfLzPoints,
+        focusPos: focus,
+        reason: `HEAVY SYNDICATE QRF  /  TWIN GUNSHIPS INBOUND TO ${base.spec.shortName}`,
+      })
+    } else {
+      this.callEnemyQrf({
+        roles: wavePool.slice(0, Math.max(2, Math.min(6, count))),
+        baseId,
+        lzPool: base.spec.qrfLzPoints,
+        focusPos: focus,
+        reason: `HOSTILE QRF GUNSHIP INBOUND  /  ${base.spec.name}`,
+      })
+    }
+  }
+
+  /** Launch a Syndicate Counter-Raid QRF gunship against a captured base in Sector 05! */
+  triggerTerritoryCounterRaid(preferredBaseId?: string): boolean {
+    if (!this.territory.active) return false
+    const raided = this.territory.triggerCounterRaid(this.sector, preferredBaseId)
+    if (!raided) return false
+    this.dispatchTerritoryRaid(raided.spec.id)
+    return true
+  }
+
+  private dispatchTerritoryRaid(baseId: string) {
+    const base = this.territory.getBase(baseId)
+    if (!base) return
+    const roles: SoldierRole[] =
+      base.spec.tier >= 2
+        ? ['heavy', 'rifleman', 'grenadier', 'recon', 'medic']
+        : ['rifleman', 'heavy', 'recon', 'grenadier']
+    this.callEnemyQrf({
+      roles,
+      raidTargetBaseId: baseId,
+      lzPool: base.spec.qrfLzPoints,
+      focusPos: base.spec.corePos,
+      reason: `SYNDICATE COUNTER-RAID INBOUND  /  DEFEND ${base.spec.name} ([TAB] TO FAST-TRAVEL)`,
+    })
+    this.fx.audio.uiCue('alarm')
   }
 
   private spawnFriendlyCaptureGarrison() {
@@ -13507,7 +13966,7 @@ export class Sandbox {
       this.say('AIRSPACE JAMMED BY AA RADAR  /  DESTROY WEST RIDGE AA DISH FIRST', 2.6)
       return false
     }
-    const baseCratered = !!this.sector.isBaseCratered?.()
+    const zoneMatch = this.resolveAirstrikeBaseZone(target)
     const novaDelivery = explicitDelivery ?? this.resolvedNovaDelivery(true)
     const launchOrigin =
       ordnance === 'nova' && novaDelivery === 'player' ? this.computeNovaShoulderOrigin(new V()) : undefined
@@ -13515,26 +13974,33 @@ export class Sandbox {
       const hit = this.rayEnvironment(new V(x, 24, z), new V(0, -1, 0), 28)
       if (!hit) return 0.25
       const hitY = 24 - hit.timeOfImpact
-      // On elevated canyon terrain (e.g., South Overlook in Sector 03 / West Ridge in Sector 04), detonate on terrain surface;
+      // On elevated canyon terrain (Sector 03 Overlook / Sector 04 West Ridge / Sector 05 Valkyrie Plateau), detonate on terrain surface;
       // on building roofs/walls, delayed bunker-buster fuze penetrates cleanly into the structure
       // so every HE bomb breaches walls/ceilings AND carves a real ground crater below!
       if (this.mode === 'airstrike' && z >= 31 && hitY > 1.5) return Math.max(0.25, hitY)
       if (this.mode === 'stronghold' && x <= -40 && hitY > 1.5) return Math.max(0.25, hitY)
+      if (this.mode === 'frontier' && x <= -44 && z >= -36 && z <= 28 && hitY > 2.5)
+        return Math.max(3.25, Math.min(3.8, hitY))
       if (hitY > 1.8) return 1.15
       return Math.max(0.25, hitY)
     }
+    const strikeCooldown = this.territory.active
+      ? this.territory.getActivePerks().airstrikeCooldownSec
+      : AIRSTRIKE_COOLDOWN_SEC
     const ok = this.airstrike.callStrike(
       target,
       this.yaw,
-      this.sector.airstrikeZone,
-      baseCratered,
+      zoneMatch.zone,
+      zoneMatch.cratered,
       this.fx,
       ordnance,
       novaDelivery,
       launchOrigin,
       sampleStrikeSurfaceY,
+      strikeCooldown,
     )
     if (!ok) return false
+    this.pendingCraterBaseId = this.airstrike.willCraterBase ? zoneMatch.baseId : null
 
     this.kick = 0.55
     this.attack = 0.45
@@ -13657,6 +14123,98 @@ export class Sandbox {
 
   /** Transform the entire target base into dynamic HE multi-crater rubble ruins (JDAM) or a colossal glassed Nova Crater! */
   private executeBaseCratering(style: 'jdam' | 'nova' = 'jdam') {
+    if (this.territory.active && this.pendingCraterBaseId) {
+      const baseId = this.pendingCraterBaseId
+      this.pendingCraterBaseId = null
+      const zone = this.sector.airstrikeZones?.find((z) => z.id === baseId)
+      if (!zone || this.sector.isBaseCrateredAt?.(baseId)) return
+
+      const decalClearR = Math.max(0, Math.min(zone.radius - 1.0, 27.0))
+      this.fx.clearDecalsInRadius(zone.center.x, zone.center.z, decalClearR)
+      this.sector.craterBaseAt?.(baseId, style)
+
+      if (style === 'jdam') {
+        const fallbackPts: Vec[] = []
+        if (!this.destruction.hasGroundCraterInZone(zone.center, zone.radius)) {
+          const defaultSalvo: readonly [number, number, number, boolean][] = [
+            [-9.5, 6.5, 6.2, false],
+            [-6.5, -7.2, 6.2, false],
+            [8.5, 4.5, 6.2, false],
+            [0, 0, 8.6, true],
+          ]
+          for (const [dx, dz, rad, mega] of defaultSalvo) {
+            const pt = new V(zone.center.x + dx, Math.max(0.25, zone.center.y + 0.25), zone.center.z + dz)
+            fallbackPts.push(pt)
+            this.destruction.applyCarve(pt, rad, 'he', { heavyRubble: true, mega })
+          }
+        }
+        const impactPts =
+          this.airstrike.lastJdamImpactPoints.length > 0 ? this.airstrike.lastJdamImpactPoints : fallbackPts
+        this.destruction.spawnBaseCollapseRubble(zone.center, impactPts)
+      }
+
+      this.gore.removePoolsInRadius(zone.center.x, zone.center.z, zone.radius + 7.0)
+      this.rebuildDecalIndex()
+      this.decalIndexCratered = true
+
+      const sweepR = zone.radius + 6.5
+      for (const prop of this.props) {
+        if (prop.destroyed) continue
+        const pp = vec(prop.body.translation())
+        if (Math.hypot(pp.x - zone.center.x, pp.z - zone.center.z) <= sweepR) {
+          prop.destroyed = true
+          prop.hp = 0
+          prop.stage = 3
+          this.syncPropStageVisuals(prop)
+        }
+      }
+      for (const b of this.bots) {
+        if (!b.anatomy.alive || b.ai.extracted) continue
+        const bp = vec(b.body.translation())
+        if (Math.hypot(bp.x - zone.center.x, bp.z - zone.center.z) <= sweepR + 2.0) {
+          if (style === 'nova') {
+            this.vaporizeBot(b, bp, true)
+          } else {
+            const outDir = bp.clone().sub(zone.center)
+            if (outDir.lengthSq() < 1e-4) outDir.set(0, 1, 0)
+            else outDir.normalize()
+            this.syncBotPose(b, bp, true)
+            this.applyAnatomicalHit(b, 'vitals', bp, outDir, outDir.clone().negate(), new V(0, 0.2, 0.14), {
+              limbDamage: 240,
+              limbDismember: 'instant',
+              headTrauma: 'pop',
+              chestRupture: true,
+              armorPen: 3.0,
+              helmetDamage: 240,
+              torsoDamage: 160,
+              stagger: 1.0,
+              impulse: 20,
+              gorePower: 2.2,
+              gibScale: 1.4,
+              exitSplatter: true,
+              impactStyle: 'blast',
+              blastOrigin: zone.center,
+              weaponKind: 'grenade',
+              fromAirstrike: true,
+            })
+          }
+        }
+      }
+
+      const tRes = this.territory.onBaseCratered(baseId, style, this.sector)
+      if (tRes.theaterCompletedNow) {
+        this.fx.audio.uiCue('missionComplete')
+      } else {
+        this.fx.audio.uiCue('objectiveDone')
+      }
+      const bName = tRes.base?.spec.name ?? baseId.toUpperCase()
+      this.say(
+        `${bName} ${style === 'nova' ? 'VAPORIZED' : 'CRATERED'}  /  NEUTRALIZED (NO PERK · SALVAGE ONLY)`,
+        3.6,
+      )
+      return
+    }
+
     const zone = this.sector.airstrikeZone
     if (!zone || this.sector.isBaseCratered?.()) return
 
@@ -14120,6 +14678,10 @@ export class Sandbox {
       const other = this.bots[j]
       if (!other.anatomy.alive || other.ai.extracted || other.team === b.team) continue
       const op = this._botPositions[j] ?? other.body.translation()
+      // Captured-base friendly garrisons stay focused on threats within 44m of their assigned base unless rallied!
+      if (b.team === 'friendly' && b.ai.isGarrison && b.ai.garrisonHome && !this.garrisonsRallied) {
+        if (Math.hypot(op.x - b.ai.garrisonHome.x, op.z - b.ai.garrisonHome.z) > 44) continue
+      }
       this._botLosAim.set(op.x, op.y + 0.34 - currentEyeDrop(other.loc, other.anatomy), op.z)
       const d = pos.distanceTo(this._botLosAim)
       const sticky = j === stickyIdx ? -4.2 : 0
@@ -15502,27 +16064,45 @@ export class Sandbox {
       ai.callTag = '! CALLING QRF'
       this._lookTarget.copy(threatEye)
     } else if (this.settings.hostile && b.team === 'friendly' && !tgt.hasTarget && !staggered) {
-      // No active enemies -> friendly squad obeys Hold/Assault ping or rallies near Player Operator!
+      // No active enemies -> captured-base garrisons guard their home base (unless rallied); mobile squads obey [Z]/[C] or rally near Player!
       b.burstLeft = 0
       ai.laserTime = 0
       ai.grenadeWindup = 0
       ai.rocketWindup = 0
+      const holdGarrison = !!ai.isGarrison && !!ai.garrisonHome && !this.garrisonsRallied
       const useOrderPin =
-        this.squadOrderActive && (this.squadOrderMode === 'hold' || this.squadOrderMode === 'assault')
-      ai.callTag = useOrderPin ? (this.squadOrderMode === 'hold' ? 'HOLDING' : 'ASSAULT') : 'CLEAR'
-      const anchor = useOrderPin ? this.squadOrderPoint : this.player.translation()
+        !holdGarrison &&
+        this.squadOrderActive &&
+        (this.squadOrderMode === 'hold' || this.squadOrderMode === 'assault')
+      ai.callTag = holdGarrison
+        ? 'GARRISON'
+        : useOrderPin
+          ? this.squadOrderMode === 'hold'
+            ? 'HOLDING'
+            : 'ASSAULT'
+          : 'CLEAR'
+      const anchor = holdGarrison
+        ? ai.garrisonHome!
+        : useOrderPin
+          ? this.squadOrderPoint
+          : this.player.translation()
       const rallyAng = b.slotIndex * 1.57 + 0.4
-      const rallyRad = useOrderPin ? 3.4 : 5.2
-      const rx = T.MathUtils.clamp(
-        anchor.x + Math.cos(rallyAng) * rallyRad,
-        -this.sector.navBoundsLimit + 1.5,
-        this.sector.navBoundsLimit - 1.5,
-      )
-      const rz = T.MathUtils.clamp(
-        anchor.z + Math.sin(rallyAng) * rallyRad,
-        -this.sector.navBoundsLimit + 1.5,
-        this.sector.navBoundsLimit - 1.5,
-      )
+      const rallyRad = holdGarrison ? 6.2 : useOrderPin ? 3.4 : 5.2
+      const mapCfg = this.sector.mapConfig
+      const rx = mapCfg
+        ? T.MathUtils.clamp(anchor.x + Math.cos(rallyAng) * rallyRad, mapCfg.minX + 2, mapCfg.maxX - 2)
+        : T.MathUtils.clamp(
+            anchor.x + Math.cos(rallyAng) * rallyRad,
+            -this.sector.navBoundsLimit + 1.5,
+            this.sector.navBoundsLimit - 1.5,
+          )
+      const rz = mapCfg
+        ? T.MathUtils.clamp(anchor.z + Math.sin(rallyAng) * rallyRad, mapCfg.minZ + 2, mapCfg.maxZ - 2)
+        : T.MathUtils.clamp(
+            anchor.z + Math.sin(rallyAng) * rallyRad,
+            -this.sector.navBoundsLimit + 1.5,
+            this.sector.navBoundsLimit - 1.5,
+          )
       this._botRallyGoal.set(rx, this.nav.elevationAt(rx, rz) + 0.99, rz)
       const dRally = Math.hypot(rx - pos.x, rz - pos.z)
       if (dRally > 2.2) {
@@ -16508,9 +17088,34 @@ export class Sandbox {
               (vipPhase === 'bunker' || vipPhase === 'breakout' || vipPhase === 'evac_hold')
             const hvtBot = hvtActive ? this.getHvtBot() : undefined
 
-            // Decide tactical movement by VIP doctrine, friendly squad orders, escort detail, overwatch, role & cover state
+            // Decide tactical movement by VIP doctrine, Syndicate raider assault, friendly squad orders, escort detail, overwatch, role & cover state
+            const raidBase =
+              b.team === 'enemy' && ai.raidTargetBaseId
+                ? this.territory.getBase(ai.raidTargetBaseId)
+                : undefined
+            const garrisonLeash =
+              b.team === 'friendly' && !!ai.isGarrison && !!ai.garrisonHome && !this.garrisonsRallied
             if (
+              raidBase &&
+              Math.hypot(raidBase.spec.corePos.x - pos.x, raidBase.spec.corePos.z - pos.z) > 10.0 &&
+              (!visible || distance > 18.0)
+            ) {
+              const rc = raidBase.spec.corePos
+              this._botRallyGoal.set(rc.x, this.nav.elevationAt(rc.x, rc.z) + 0.99, rc.z)
+              sprinting = !limping && (!visible || distance > 22.0)
+              this.steerAlongNav(
+                b,
+                botIndex,
+                pos,
+                this._botRallyGoal,
+                (sprinting ? 3.45 : 2.55) * legSpeedMult,
+                undefined,
+                move,
+              )
+              ai.callTag = 'RAIDER'
+            } else if (
               b.team === 'friendly' &&
+              !garrisonLeash &&
               this.squadOrderActive &&
               (this.squadOrderMode === 'follow' ||
                 this.squadOrderMode === 'hold' ||
@@ -18249,27 +18854,33 @@ export class Sandbox {
       (curWeapon === 'airstrike' || isNovaDesignator) && !this.held && !this.grenadePrime
     const designatorAim = designatorEquipped && this.airstrike.canCall ? this.resolveDesignatorPoint() : null
     const designatorJammed = !!designatorAim && !!this.sector.isAirspaceJammed?.(designatorAim)
+    const previewZoneMatch = this.resolveAirstrikeBaseZone(designatorAim)
     this.airstrike.updatePreview(
       designatorEquipped,
       this.eye,
       this.camera.quaternion,
       designatorAim,
       this._tickPlayerPos,
-      this.sector.airstrikeZone,
-      !!this.sector.isBaseCratered?.(),
+      previewZoneMatch.zone,
+      previewZoneMatch.cratered,
       this.time,
       this.aiming,
       isNovaDesignator ? 'nova' : 'jdam',
       this.resolvedNovaDelivery(true),
       designatorJammed,
     )
+    const activeSmokePts = this.sector.getRuinSmokePoints
+      ? this.sector.getRuinSmokePoints()
+      : this.sector.isBaseCratered?.()
+        ? this.sector.ruinSmokePoints
+        : undefined
     this.airstrike.update(
       worldDt,
       step,
       this.fx,
       (ev) => this.applyAirstrikeImpact(ev),
       () => this.executeBaseCratering(this.airstrike.activeOrdnance),
-      this.sector.isBaseCratered?.() ? this.sector.ruinSmokePoints : undefined,
+      activeSmokePts && activeSmokePts.length > 0 ? activeSmokePts : undefined,
       this.sector.getCraterStyle?.() ?? 'none',
     )
     this.reinforcements.update(worldDt, step, this.fx, this.nav, {
@@ -18284,7 +18895,69 @@ export class Sandbox {
     if (this.sector.stronghold) {
       this.updateStrongholdTurrets(worldDt)
     }
-    if (this.isMissionMode) {
+    if (this.territory.active) {
+      const tRes = this.territory.update(
+        step,
+        worldDt,
+        this._tickPlayerPos,
+        this.eye,
+        this.settings.hostile,
+        this.buildMissionBotViews(true),
+        this.sector,
+        (f, t) => this.hasVisualLos(f, t),
+        {
+          qrfEnabled: this.settings.enemyReinforcements !== 'off',
+          counterRaidsEnabled: this.settings.counterRaids,
+          threatTier: this.settings.threatTier,
+          activeGunshipCount: this.reinforcements.activeGunshipCount,
+          inboundGunshipCount: this.reinforcements.inboundGunshipCount,
+        },
+      )
+      if (tRes.spottedNew) this.fx.audio.uiCue('spotted')
+      if (tRes.alarmTriggered) this.fx.audio.uiCue('alarm')
+      if (tRes.uplinkTick) this.fx.audio.uiCue('uplinkTick')
+      for (const bid of tRes.spawnReservesBaseIds) this.spawnTerritoryBaseReserves(bid)
+      if (tRes.spawnCounterAttackBaseId) {
+        this.dispatchTerritoryQrf(tRes.spawnCounterAttackBaseId, 4, false)
+      }
+      if (tRes.capturedBaseId) {
+        this.spawnTerritoryBaseGarrison(tRes.capturedBaseId)
+        this.fx.audio.uiCue('objectiveDone')
+      }
+      if (tRes.destroyedBaseId) {
+        this.fx.audio.uiCue('objectiveDone')
+      }
+      if (tRes.raidDispatchBaseId) {
+        this.dispatchTerritoryRaid(tRes.raidDispatchBaseId)
+      }
+      if (tRes.raidRepelledBaseId) {
+        this.fx.audio.uiCue('objectiveDone')
+        this.fx.radioChirp('contact')
+      }
+      if (tRes.raidLostBaseId) {
+        this.fx.audio.uiCue('missionFailed')
+        this.fx.radioChirp('manDown')
+      }
+      if (tRes.qrfCallStartedBotIdx >= 0) {
+        const callerBot = this.bots[this.territory.qrfCallerBotIdx]
+        if (callerBot) {
+          this.reinforcements.launchQrfFlare(vec(callerBot.body.translation()), this.fx)
+          this.fx.radioChirp('contact')
+        }
+      }
+      if (tRes.qrfCallIntercepted) {
+        this.reinforcements.cancelQrfFlare()
+        this.fx.audio.uiCue('qrfIntercepted')
+      }
+      if (tRes.spawnDynamicQrfBaseId) {
+        this.reinforcements.cancelQrfFlare()
+        this.dispatchTerritoryQrf(tRes.spawnDynamicQrfBaseId, tRes.qrfCount, tRes.qrfDualWave)
+      }
+      if (tRes.theaterCompletedNow) {
+        this.fx.audio.uiCue('missionComplete')
+      }
+      if (tRes.banner) this.say(tRes.banner, 3.0)
+    } else if (this.isMissionMode) {
       const mRes = this.mission.update(
         step,
         worldDt,

@@ -346,7 +346,23 @@ export type BotAI = {
   patrolPause: number
   postYaw: number
   isHvt: boolean
-  zone: 'exterior' | 'courtyard' | 'lab' | 'command' | 'checkpoint' | 'west_ridge' | 'east_depot' | 'citadel'
+  zone:
+    | 'exterior'
+    | 'courtyard'
+    | 'lab'
+    | 'command'
+    | 'checkpoint'
+    | 'west_ridge'
+    | 'east_depot'
+    | 'citadel'
+    | 'outpost'
+    | 'relay'
+    | 'depot'
+  // Multi-base open-world territory ownership, garrison home anchor & counter-raid target
+  baseId?: string
+  isGarrison?: boolean
+  garrisonHome?: Vec
+  raidTargetBaseId?: string
   // VIP protection, escort & dynamic evacuation state
   escortSlot: number // -1 = none, 0 = lead rear-guard, 1 = point-man/west guard, 2 = frag/flank denial, 3 = close medic shield
   vipGoal: Vec
@@ -450,6 +466,10 @@ export function createBotAI(role: SoldierRole, phase: number, team: SoldierTeam 
     postYaw: 0,
     isHvt: false,
     zone: 'courtyard',
+    baseId: undefined,
+    isGarrison: false,
+    garrisonHome: undefined,
+    raidTargetBaseId: undefined,
     escortSlot: -1,
     vipGoal: new V(),
     vipGoalLow: true,

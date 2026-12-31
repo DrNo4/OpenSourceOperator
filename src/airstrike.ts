@@ -86,6 +86,7 @@ export class AirstrikeController {
   root = new T.Group()
   active = false
   cooldown = 0
+  cooldownDuration = AIRSTRIKE_COOLDOWN_SEC
   elapsed = 0
   strikesCalled = 0
   craterTriggered = false
@@ -675,7 +676,11 @@ export class AirstrikeController {
     this.previewShaftMat.color.setHex(colHex).multiplyScalar(1.9)
     this.previewShaftMat.opacity = (mode === 'base' ? 0.34 : 0.2) * pulse
 
-    this.previewGroup.position.set(displayPt.x, Math.max(0.02, locksBase ? 0.04 : displayPt.y), displayPt.z)
+    this.previewGroup.position.set(
+      displayPt.x,
+      Math.max(0.02, locksBase ? baseZone!.center.y + 0.04 : displayPt.y),
+      displayPt.z,
+    )
     const blastPreviewR = isNova ? (locksBase ? 26.0 : 14.0) : locksBase ? 26.5 : 15.0
     this.outerRing.scale.setScalar(blastPreviewR)
     this.innerRing.scale.setScalar(1 + 0.09 * Math.sin(time * 5.2))
@@ -701,6 +706,7 @@ export class AirstrikeController {
     novaDelivery: ResolvedNovaDelivery = 'orbit',
     launchOrigin?: Vec,
     sampleSurfaceY?: (x: number, z: number) => number,
+    cooldownSec = AIRSTRIKE_COOLDOWN_SEC,
   ): boolean {
     if (!this.canCall) return false
 
@@ -711,10 +717,11 @@ export class AirstrikeController {
 
     this.activeOrdnance = ordnance
     this.activeNovaDelivery = novaDelivery
+    this.cooldownDuration = Math.max(2.0, cooldownSec)
     this.willCraterBase = locksBase
     this.craterTriggered = false
     this.strikeCenter.copy(locksBase ? baseZone!.center : target)
-    this.strikeCenter.y = locksBase ? 0 : Math.max(0, target.y)
+    this.strikeCenter.y = locksBase ? Math.max(0, baseZone!.center.y) : Math.max(0, target.y)
     this.active = true
     this.elapsed = 0
     this.strikesCalled++
@@ -827,7 +834,7 @@ export class AirstrikeController {
           .addScaledVector(this.flightDir, along)
           .addScaledVector(_jetRight, lat)
         if (locksBase && i === 5) {
-          b.targetPos.y = 0.25
+          b.targetPos.y = Math.max(0, baseZone!.center.y) + 0.25
         } else if (sampleSurfaceY) {
           b.targetPos.y = sampleSurfaceY(b.targetPos.x, b.targetPos.z)
         } else {
@@ -1443,7 +1450,7 @@ export class AirstrikeController {
     const endTime = isNovaStrike ? this.novaDrop.impactTime + 1.65 : 5.6
     if (t >= endTime) {
       this.active = false
-      this.cooldown = AIRSTRIKE_COOLDOWN_SEC
+      this.cooldown = this.cooldownDuration
       this.beaconGroup.visible = false
       for (const jet of this.jets) jet.root.visible = false
       for (const b of this.bombs) b.mesh.visible = false
