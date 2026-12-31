@@ -1189,22 +1189,28 @@ export class Effects {
     return this.colors.get(color)!
   }
 
-  bolt(pos: Vec, hostile: boolean) {
-    const obj = this.bolts.find((b) => !b.visible && b.userData.hostile === hostile) ?? this.newBolt(hostile)
+  bolt(pos: Vec, hostile: boolean, friendly = false) {
+    const kindKey = friendly ? 'friendly' : hostile ? 'hostile' : 'arc'
+    const obj =
+      this.bolts.find((b) => !b.visible && b.userData.boltKind === kindKey) ?? this.newBolt(hostile, friendly)
     obj.position.copy(pos)
     obj.visible = true
     return obj
   }
 
-  private newBolt(hostile: boolean) {
+  private newBolt(hostile: boolean, friendly = false) {
+    const isTracer = hostile || friendly
     const b = mesh(
       this.scene,
-      hostile ? this.tracerGeo : this.ball,
-      this.paint(hostile ? 0xffe49c : 0xb1ffff),
+      isTracer ? this.tracerGeo : this.ball,
+      this.paint(friendly ? 0x8ef8ff : hostile ? 0xffe49c : 0xb1ffff),
     )
     b.castShadow = false
-    b.userData.hostile = hostile
-    if (hostile) {
+    b.userData.hostile = isTracer
+    b.userData.boltKind = friendly ? 'friendly' : hostile ? 'hostile' : 'arc'
+    if (friendly) {
+      glow(b, 0x3ef2ff, 0, 0, 0, 0.54)
+    } else if (hostile) {
       glow(b, 0xff8c28, 0, 0, 0, 0.56)
     } else {
       glow(b, 0x00bfff, 0, 0, 0, 1.52)

@@ -194,6 +194,7 @@ export type SectorInstance = {
   propsSpec: readonly PropSpawnSpec[]
   botSpawns?: readonly BotSpawnSpec[]
   qrfSpawns?: readonly BotSpawnSpec[]
+  qrfLzPoints?: readonly Vec[]
   terminals: readonly InteractiveTerminal[]
   exfilPos?: Vec
   vipLayout?: VipTacticalLayout

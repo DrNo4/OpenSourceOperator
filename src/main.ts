@@ -679,6 +679,7 @@ async function start() {
     'KeyF',
     'KeyG',
     'KeyT',
+    'KeyX',
     'KeyQ',
     'KeyE',
     'KeyB',

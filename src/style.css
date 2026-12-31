@@ -921,6 +921,40 @@ kbd {
 .marker.clotting b {
   background: #ffb938;
 }
+.marker.friendly {
+  filter: drop-shadow(0 1px 3px #042c3bcc);
+}
+.marker.friendly b {
+  background: #4cf4ff;
+}
+.marker.friendly .tag {
+  color: #cffaff;
+  background: #0a1f2ed6;
+  border-color: #4cf4ff99;
+}
+.marker.friendly .plateBar {
+  background: #4cf4ff;
+}
+.marker.friendly .limbs span {
+  background: #6cf4ffaa;
+}
+.marker.qrf-call .tag {
+  color: #fff2ef;
+  background: #6c100ce6;
+  border-color: #ff422e;
+  box-shadow: 0 0 8px #ff342299;
+  animation: qrfPulse 0.45s ease-in-out infinite alternate;
+}
+@keyframes qrfPulse {
+  from {
+    opacity: 0.78;
+    transform: translateX(-50%) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) scale(1.06);
+  }
+}
 #message {
   top: 60.5%;
   font-weight: 700;
@@ -1366,6 +1400,81 @@ kbd {
   height: 3px;
   width: 100%;
   background: var(--grenade-accent, #a6e85c);
+  transform-origin: left center;
+  will-change: transform;
+}
+#reinforceSlot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 4.55rem;
+  padding: 0;
+  color: #ffffff;
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+  border: 1px solid #4cf4ff94;
+  transition:
+    border-color 0.14s ease,
+    box-shadow 0.14s ease,
+    opacity 0.14s ease;
+}
+#reinforceSlot:hover {
+  border-color: #5cf8ff;
+}
+#reinforceSlot.aiming,
+#reinforceSlot.inbound {
+  border: 1.5px solid #5cf8ff;
+  background: linear-gradient(#123042d4, #091826ec);
+  box-shadow:
+    inset 0 -0.14rem #5cf8ff,
+    0 0 14px #4cf4ff66;
+}
+#reinforceSlot.cooldown {
+  opacity: 0.62;
+  border-color: #ffffff38;
+}
+#reinforceSlot .rKey {
+  position: absolute;
+  top: 0.14rem;
+  left: 0.28rem;
+  font: bold 0.72rem Barlow;
+  color: #5cf8ff;
+}
+#reinforceSlot svg {
+  width: 1.44rem;
+  height: 1.44rem;
+  margin-top: -0.14rem;
+  color: #5cf8ff;
+}
+#reinforceTag {
+  position: absolute;
+  bottom: 0.28rem;
+  left: 0.28rem;
+  font:
+    800 0.62rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.05rem;
+  white-space: nowrap;
+  color: #cfefff;
+}
+#reinforceCount {
+  position: absolute;
+  bottom: 0.22rem;
+  right: 0.28rem;
+  font:
+    800 0.84rem/1 'Barlow Condensed',
+    sans-serif;
+  color: #ffffff;
+}
+#reinforceBar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  width: 100%;
+  background: #4cf4ff;
   transform-origin: left center;
   will-change: transform;
 }

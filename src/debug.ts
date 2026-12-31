@@ -4,7 +4,7 @@ import type { AIState, SquadOrder, ThreatTier } from './ai'
 import type { ArchetypeId } from './archetypes'
 import type { GrenadeKind } from './grenades'
 import type { SectorId } from './sector'
-import type { SoldierRole } from './soldier'
+import type { SoldierRole, SoldierTeam } from './soldier'
 import type { WeaponId } from './weapons'
 
 export type RocketRejectReason =
@@ -708,6 +708,10 @@ export type DevBridgeSandbox = {
   scene: { children: readonly unknown[] }
   bots: readonly {
     role: SoldierRole
+    team: SoldierTeam
+    hp: number
+    maxHp: number
+    isReinforcement: boolean
     fire: number
     anatomy: { alive: boolean }
     body: {
@@ -728,7 +732,22 @@ export type DevBridgeSandbox = {
   }[]
   rockets: readonly unknown[]
   grenades: readonly unknown[]
+  friendlyKills: number
+  friendlyCasualties: number
+  reinforcements: {
+    friendlyDropsCalled: number
+    enemyQrfDispatched: number
+    activePodCount: number
+    activeGunshipCount: number
+  }
+  mission: {
+    qrfIntercepts: number
+  }
   telemetry: CombatTelemetry
+  activeFriendlyCount(): number
+  activeEnemyCount(): number
+  callFriendlyReinforcements(target?: Vec): boolean
+  callEnemyQrf(): boolean
   setSeed(seed: number | null): void
   getSeed(): number | null
   setDebugOverlay(enabled: boolean): void
@@ -764,6 +783,8 @@ export type OsoDevBridge = {
   setGrenade: (kind: GrenadeKind) => void
   setGod: (enabled: boolean) => void
   setHostile: (enabled: boolean) => void
+  callFriendlyReinforcements: (x?: number, z?: number) => boolean
+  callEnemyQrf: () => boolean
   getTelemetry: () => Record<string, unknown>
   clearTelemetry: () => void
   spawnScenario: (scenario: DevScenarioId) => string
@@ -869,6 +890,16 @@ export function installDevBridge(
       g.toggleHostile(enabled)
       hooks.onSyncHud()
     },
+    callFriendlyReinforcements: (x, z) => {
+      const ok = g.callFriendlyReinforcements(x !== undefined && z !== undefined ? new V(x, 0, z) : undefined)
+      hooks.onSyncHud()
+      return ok
+    },
+    callEnemyQrf: () => {
+      const ok = g.callEnemyQrf()
+      hooks.onSyncHud()
+      return ok
+    },
     getTelemetry: () => {
       const p = g.player.translation()
       const stateCounts: Record<string, number> = {}
@@ -880,6 +911,10 @@ export function installDevBridge(
         return {
           index,
           role: b.role,
+          team: b.team,
+          hp: b.hp,
+          maxHp: b.maxHp,
+          isReinforcement: b.isReinforcement,
           alive: b.anatomy.alive,
           state: b.ai.state,
           order: b.ai.squadOrder,
@@ -895,7 +930,11 @@ export function installDevBridge(
         debugOverlay: g.settings.debugOverlay,
         playerPos: [round2(p.x), round2(p.y), round2(p.z)],
         aliveBots: g.bots.filter((b) => b.anatomy.alive && !b.ai.extracted).length,
+        aliveEnemies: g.activeEnemyCount(),
+        aliveFriendlies: g.activeFriendlyCount(),
         totalBots: g.bots.length,
+        activePods: g.reinforcements.activePodCount,
+        activeGunships: g.reinforcements.activeGunshipCount,
         activeRockets: g.rockets.length,
         activeGrenades: g.grenades.length,
         resources: {
@@ -906,6 +945,11 @@ export function installDevBridge(
         counters: {
           kills: g.kills,
           vitalKills: g.vitalKills,
+          friendlyKills: g.friendlyKills,
+          friendlyCasualties: g.friendlyCasualties,
+          friendlyDropsCalled: g.reinforcements.friendlyDropsCalled,
+          enemyQrfDispatched: g.reinforcements.enemyQrfDispatched,
+          qrfIntercepts: g.mission.qrfIntercepts,
           dismemberments: g.dismemberments,
           rocketsFired: g.telemetry.rocketsFired,
           rocketsHeld: g.telemetry.rocketsHeld,

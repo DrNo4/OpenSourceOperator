@@ -1263,6 +1263,12 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
     propsSpec: COMPOUND_PROPS,
     botSpawns: COMPOUND_INITIAL_BOTS,
     qrfSpawns: COMPOUND_QRF_BOTS,
+    qrfLzPoints: [
+      COMPOUND_ALT_EXFIL_POS.clone(),
+      COMPOUND_EXFIL_POS.clone(),
+      new V(8.5, 0, 7.5),
+      new V(-12.5, 0, 7.0),
+    ],
     terminals: [
       {
         id: 'mainframe',

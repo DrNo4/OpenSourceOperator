@@ -60,9 +60,14 @@ import {
   synthNovaDetonation,
   synthNovaDroneLaunch,
   synthConcreteCrumble,
+  synthDropPodEntry,
+  synthDropPodHatch,
+  synthDropPodSlam,
   synthP42,
   synthPlayerHurt,
   synthPropFoley,
+  synthQrfFlare,
+  synthQrfGunshipPass,
   synthRadioChirp,
   synthReloadFoley,
   synthSaberClash,
@@ -3411,6 +3416,92 @@ export class AudioFX {
     this.playBuffer(buf, { gain: 0.34, bus: 'ui', bulletTimePitch: false })
   }
 
+  /** Aegis Orbital Drop Pod atmospheric re-entry & retro-thruster burn (spatialized, Bullet Time scaled!) */
+  dropPodEntry(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('pod:entry', 0.08)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.pickVar('pod:entry', 2, (v) => synthDropPodEntry(sr, v))
+    this.playBuffer(buf, {
+      gain: 0.72 * Math.max(0.42, sp.atten),
+      rate: 0.95 + Math.random() * 0.1,
+      pan: sp.pan * 0.78,
+      airHz: Math.max(5200, sp.airHz),
+      reverb: 0.62,
+      bus: 'weapon',
+    })
+  }
+
+  /** Armored Orbital Drop Pod touchdown slam into sand/concrete */
+  dropPodSlam(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('pod:slam', 0.055)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.pickVar('pod:slam', 2, (v) => synthDropPodSlam(sr, v))
+    this.playBuffer(buf, {
+      gain: 0.94 * Math.max(0.48, sp.atten),
+      rate: 0.94 + Math.random() * 0.12,
+      delay: Math.min(0.14, sp.delay),
+      pan: sp.pan * 0.8,
+      airHz: Math.max(5600, sp.airHz),
+      reverb: Math.min(0.86, Math.max(0.48, sp.reverb * 0.9)),
+      bus: 'weapon',
+    })
+    if (sp.atten > 0.35) this.triggerBlastDuck(0.42 * sp.atten)
+  }
+
+  /** Explosive bolt pop + pneumatic drop-pod hatch blowout */
+  dropPodHatch(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('pod:hatch', 0.06)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.bank.get('pod:hatch', () => synthDropPodHatch(sr))
+    this.playBuffer(buf, {
+      gain: 0.62 * Math.max(0.32, sp.atten),
+      rate: 0.96 + Math.random() * 0.08,
+      delay: Math.min(0.12, sp.delay),
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: 0.34,
+      bus: 'world',
+    })
+  }
+
+  /** Heavy Armored QRF Gunship twin-rotor pass / hover / egress audio */
+  qrfGunshipAudio(stage: 'approach' | 'hover' | 'egress', pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.bank.get(`qrf:helo:${stage}`, () => synthQrfGunshipPass(sr, stage))
+    this.playBuffer(buf, {
+      gain: (stage === 'hover' ? 0.78 : 0.72) * Math.max(0.44, sp.atten),
+      rate: 0.97 + Math.random() * 0.06,
+      pan: sp.pan * 0.75,
+      airHz: Math.max(4800, sp.airHz),
+      reverb: 0.66,
+      bus: 'world',
+    })
+  }
+
+  /** Crimson QRF signal flare launch pop & burn hiss */
+  qrfFlarePop(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.bank.get('qrf:flare', () => synthQrfFlare(sr))
+    this.playBuffer(buf, {
+      gain: 0.68 * Math.max(0.42, sp.atten),
+      rate: 0.96 + Math.random() * 0.08,
+      pan: sp.pan,
+      airHz: Math.max(5400, sp.airHz),
+      reverb: 0.42,
+      bus: 'world',
+    })
+  }
+
   /** True-stereo supersonic low-altitude twin-jet flyover (scales dramatically in Bullet Time!) */
   airstrikeJetPass() {
     if (!this.ready() || !this.bank || !this.ctx) return
@@ -3656,11 +3747,30 @@ export class AudioFX {
       | 'vipBreakout'
       | 'vipEvacTick'
       | 'missionFailed'
-      | 'smokePop',
+      | 'smokePop'
+      | 'reinforceCall'
+      | 'qrfInbound'
+      | 'qrfIntercepted',
   ) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = synthSr(this.ctx)
-    if (kind === 'smokePop') {
+    if (kind === 'reinforceCall') {
+      // Crisp encrypted orbital uplink confirm + prewarm drop-pod buffers
+      this.toneLayer({ type: 'triangle', f0: 540, f1: 810, dur: 0.09, gain: 0.085, raw: true })
+      this.toneLayer({ type: 'sine', f0: 810, f1: 1215, dur: 0.14, gain: 0.085, delay: 0.08, raw: true })
+      this.enqueueSlot0('pod:entry', 2, (v) => synthDropPodEntry(sr, v))
+      this.enqueueSlot0('pod:slam', 2, (v) => synthDropPodSlam(sr, v))
+      this.enqueueSingle('pod:hatch', () => synthDropPodHatch(sr))
+    } else if (kind === 'qrfInbound') {
+      this.toneLayer({ type: 'sawtooth', f0: 520, f1: 370, dur: 0.18, gain: 0.09, raw: true })
+      this.toneLayer({ type: 'sawtooth', f0: 520, f1: 370, dur: 0.18, gain: 0.085, delay: 0.22, raw: true })
+      this.enqueueSingle('qrf:helo:approach', () => synthQrfGunshipPass(sr, 'approach'))
+      this.enqueueSingle('qrf:helo:hover', () => synthQrfGunshipPass(sr, 'hover'))
+      this.enqueueSingle('qrf:helo:egress', () => synthQrfGunshipPass(sr, 'egress'))
+    } else if (kind === 'qrfIntercepted') {
+      this.toneLayer({ type: 'triangle', f0: 740, f1: 1110, dur: 0.11, gain: 0.085, raw: true })
+      this.toneLayer({ type: 'sine', f0: 1110, f1: 1480, dur: 0.18, gain: 0.08, delay: 0.09, raw: true })
+    } else if (kind === 'smokePop') {
       if (!this.canPlay('smokePop', 0.45)) return
       // Pressurized tactical smoke canister pop + hiss
       this.toneLayer({ type: 'triangle', f0: 210, f1: 72, dur: 0.085, gain: 0.11, raw: true })
