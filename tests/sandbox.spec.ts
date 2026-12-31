@@ -14064,6 +14064,33 @@ test('hardening invariants (H1-H4, H7-H9): atomic bot splice, Redrock crater/col
     // ------------------------------------------------------------------
     // H8: sampleGroundHeight 0-ULP parity & versioned settled-debris skip + wake on new crater
     // ------------------------------------------------------------------
+    // Verify sampleGroundSurface stays shift-safe when clearBaseCarvings() purges a base wall-only carve
+    // ahead of a surviving exterior ground crater, AND when MAX_CARVES evicts a wall-only carve ahead of a ground crater!
+    g.setMode('stronghold')
+    g.reset()
+    // Record 0: high wall-only base carve (groundRadius === 0); Record 1: exterior ground crater (z = 48)
+    gAny.destruction.applyCarve(new V(0, 4.0, -88.0), 1.4, 'he')
+    gAny.destruction.applyCarve(new V(0, 0.4, 48.0), 4.0, 'he')
+    gAny.destruction.clearBaseCarvings()
+    const clearShiftSurf = gAny.destruction.sampleGroundSurface(0, 48.0)
+    const clearShiftH = gAny.destruction.sampleGroundHeight(0, 48.0)
+    const groundCacheSafeAfterWallPurge =
+      clearShiftSurf.inside && clearShiftSurf.y < -0.5 && Object.is(clearShiftH, clearShiftSurf.y)
+
+    // Eviction shift test: record 0 = wall-only carve (groundRadius === 0), record 1 = ground crater, then 95 wall-only carves
+    // so record 0 is shifted out via records.shift() while record 1 shifts from index 1 -> 0!
+    g.setMode('sandbox')
+    g.reset()
+    gAny.destruction.applyCarve(new V(-10.5, 3.0, -2.7), 1.2, 'he')
+    gAny.destruction.applyCarve(new V(6.0, 0.4, 12.0), 4.0, 'he')
+    for (let i = 0; i < 95; i++) {
+      gAny.destruction.applyCarve(new V(-14 + (i % 10) * 0.8, 3.2, -2.7), 0.7, 'he')
+    }
+    const evictShiftSurf = gAny.destruction.sampleGroundSurface(6.0, 12.0)
+    const evictShiftH = gAny.destruction.sampleGroundHeight(6.0, 12.0)
+    const groundCacheSafeAfterWallEvict =
+      evictShiftSurf.inside && evictShiftSurf.y < -0.5 && Object.is(evictShiftH, evictShiftSurf.y)
+
     g.reset()
     gAny.destruction.applyCarve(new V(0, 0.4, 6.0), 4.2, 'he')
     gAny.destruction.applyCarve(new V(3.0, 0.4, 6.5), 3.8, 'nova')
@@ -14217,6 +14244,8 @@ test('hardening invariants (H1-H4, H7-H9): atomic bot splice, Redrock crater/col
       aaShortCircuitZeroRays,
       selectBotTargetPrunedRays,
       exactHeightParity,
+      groundCacheSafeAfterWallPurge,
+      groundCacheSafeAfterWallEvict,
       debrisSettled,
       settledFloorCallsZero: settledFloorCalls === 0,
       verAdvanced,
@@ -14250,6 +14279,8 @@ test('hardening invariants (H1-H4, H7-H9): atomic bot splice, Redrock crater/col
     aaShortCircuitZeroRays: true,
     selectBotTargetPrunedRays: true,
     exactHeightParity: true,
+    groundCacheSafeAfterWallPurge: true,
+    groundCacheSafeAfterWallEvict: true,
     debrisSettled: true,
     settledFloorCallsZero: true,
     verAdvanced: true,

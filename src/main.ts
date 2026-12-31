@@ -105,6 +105,8 @@ async function start() {
         warmQueuedFull = false
       }
     } finally {
+      warmQueued = false
+      warmQueuedFull = false
       warmInFlight = null
     }
   }

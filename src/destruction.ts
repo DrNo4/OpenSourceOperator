@@ -239,7 +239,7 @@ float osoCarveJag(vec3 p, float seed) {
   return a * 0.62 + b * 0.38;
 }
 float osoHeRimFactor(vec2 d, float seed) {
-  float ang = atan(d.y, d.x);
+  float ang = dot(d, d) > 1e-12 ? atan(d.y, d.x) : 0.0;
   float j = sin(ang * 3.0 + seed * 0.8) * 0.032
           + sin(ang * 5.0 + seed * 1.7) * 0.036
           + cos(ang * 9.0 - seed * 2.3) * 0.022;
@@ -891,7 +891,7 @@ float osoEvalCraterY(vec2 xz, vec4 csp, vec4 cmt, out vec3 outN) {
     outN = normalize(spC - vec3(xz.x, yVal, xz.y));
     return yVal;
   } else {
-    float ang = atan(d.y, d.x);
+    float ang = dot(d, d) > 1e-12 ? atan(d.y, d.x) : 0.0;
     float rimF = osoHeRimFactor(d, cmt.z);
     float effR = max(0.1, rCut * rimF);
     float frac = r / effR;
@@ -2497,7 +2497,7 @@ export class WorldDestructionSystem {
     for (let i = 0; i < this.records.length; i++) {
       const rec = this.records[i]
       if (rec.groundRadius < 0.45) continue
-      this.groundIdxBuf.push(i)
+      this.groundIdxBuf.push(this.groundRecords.length)
       this.groundRecords.push(rec)
       const lim = rec.groundRadius + 0.95
       const cx = rec.center.x
@@ -2574,7 +2574,7 @@ export class WorldDestructionSystem {
     z: number,
   ): { y: number; nx: number; ny: number; nz: number; inside: boolean } {
     if (
-      this.groundIdxBuf.length === 0 ||
+      this.groundRecords.length === 0 ||
       x < this.groundMinX ||
       x > this.groundMaxX ||
       z < this.groundMinZ ||
@@ -2582,7 +2582,7 @@ export class WorldDestructionSystem {
     ) {
       return { y: 0, nx: 0, ny: 1, nz: 0, inside: false }
     }
-    const ev = evalCraterClusterSurface(x, z, this.records, this.groundIdxBuf)
+    const ev = evalCraterClusterSurface(x, z, this.groundRecords, this.groundIdxBuf)
     if (!ev.inside) {
       return { y: 0, nx: 0, ny: 1, nz: 0, inside: false }
     }
@@ -3917,6 +3917,7 @@ export class WorldDestructionSystem {
       c.recordIdx = -1
       c.boxes.length = 0
       c.mesh.visible = false
+      c.capUniforms.uSelfIdx.value = -1
       c.capUniforms.uBoxCount.value = 0
     }
     if (this.craterPatches.length > 0) {
@@ -3955,6 +3956,7 @@ export class WorldDestructionSystem {
       c.recordIdx = -1
       c.boxes.length = 0
       c.mesh.visible = false
+      c.capUniforms.uSelfIdx.value = -1
       c.capUniforms.uBoxCount.value = 0
     }
     if (this.craterPatches.length > 0) {
