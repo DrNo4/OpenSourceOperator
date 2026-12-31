@@ -1239,17 +1239,19 @@ export class Hud {
             ? 'CORE LOST'
             : isStronghold && m.captureState === 'capturing'
               ? 'CAPTURING'
-              : vipUrgent
-                ? 'HVT EVAC'
-                : m.lockdownActive && m.uploadState === 'uploading'
-                  ? 'LOCKDOWN'
-                  : m.alertLevel === 'alarm'
-                    ? 'ALARM'
-                    : m.alertLevel === 'suspicious'
-                      ? 'SPOTTED'
-                      : 'STEALTH'
+              : isStronghold && m.baseLost
+                ? 'OVERRUN'
+                : vipUrgent
+                  ? 'HVT EVAC'
+                  : m.lockdownActive && m.uploadState === 'uploading'
+                    ? 'LOCKDOWN'
+                    : m.alertLevel === 'alarm'
+                      ? 'ALARM'
+                      : m.alertLevel === 'suspicious'
+                        ? 'SPOTTED'
+                        : 'STEALTH'
     const alertCls =
-      isStronghold && m.strongholdState === 'captured'
+      isStronghold && (m.strongholdState === 'captured' || (m.baseLost && !m.coreDestroyed))
         ? 'stealth'
         : m.failed || baseCratered || (isStronghold && m.coreDestroyed) || vipUrgent || m.alertLevel === 'alarm'
           ? 'alarm'
@@ -1359,7 +1361,11 @@ export class Hud {
     const hvtLabel = isStronghold
       ? m.strongholdState === 'captured'
         ? `Aegis Base Online · ${g.activeFriendlyCount()} Allies / ${aliveEnemiesNow} Hostiles`
-        : `Hostile Resistance · ${aliveEnemiesNow} Active (Sabotage Subsystems)`
+        : m.baseLost
+          ? `Base Abandoned · ${aliveEnemiesNow} Survivors (QRF Aborted)`
+          : m.alertLevel === 'alarm'
+            ? `Garrison Alarmed · ${aliveEnemiesNow} Active${m.subsystemsDestroyed.comms ? ' (QRF Cut Off)' : ' (QRF Active)'}`
+            : `Hostile Resistance · ${aliveEnemiesNow} Active (Sabotage Subsystems)`
       : m.hvtEliminated
         ? m.hvtKilledByAirstrike
           ? `${hvtTitle} Eliminated (Air Strike)`
@@ -2020,14 +2026,7 @@ export class Hud {
     const rf = g.reinforcements
     const activeAllies = g.activeFriendlyCount()
     const podInbound = rf.hasActiveDropPods
-    const maxCd =
-      g.mode === 'stronghold'
-        ? g.mission.strongholdState === 'captured'
-          ? 8
-          : 18
-        : g.isMissionMode
-          ? FRIENDLY_MISSION_COOLDOWN_SEC
-          : FRIENDLY_SANDBOX_DEBOUNCE_SEC
+    const maxCd = g.isMissionMode ? FRIENDLY_MISSION_COOLDOWN_SEC : FRIENDLY_SANDBOX_DEBOUNCE_SEC
     const rTag = g.reinforcePrime
       ? 'AIM LZ'
       : podInbound
@@ -2038,13 +2037,7 @@ export class Hud {
     if (rTag !== this.lastReinforceTag) {
       this.reinforceTagEl.textContent = this.lastReinforceTag = rTag
     }
-    const rCount = g.isMissionMode
-      ? activeAllies > 0
-        ? `${activeAllies}/${g.friendlyCap()}`
-        : `×${g.settings.reinforcementSize}`
-      : activeAllies > 0
-        ? `${activeAllies}·∞`
-        : `×${g.settings.reinforcementSize}`
+    const rCount = activeAllies > 0 ? `${activeAllies}·∞` : `×${g.settings.reinforcementSize}`
     if (rCount !== this.lastReinforceCount) {
       this.reinforceCountEl.textContent = this.lastReinforceCount = rCount
     }
@@ -2060,7 +2053,7 @@ export class Hud {
     }
     const rRatio = podInbound
       ? 1
-      : rf.friendlyCooldown > 0
+      : rf.friendlyCooldown > 0 && maxCd > 0
         ? Math.max(0, 1 - rf.friendlyCooldown / maxCd)
         : g.canCallFriendlyReinforcements()
           ? 1

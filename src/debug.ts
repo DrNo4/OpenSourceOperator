@@ -744,6 +744,9 @@ export type DevBridgeSandbox = {
   }
   mission: {
     qrfIntercepts: number
+    dynamicQrfWavesSent: number
+    baseLost: boolean
+    baseLostReason: string
   }
   telemetry: CombatTelemetry
   activeFriendlyCount(): number
@@ -954,6 +957,9 @@ export function installDevBridge(
           friendlyDropsCalled: g.reinforcements.friendlyDropsCalled,
           enemyQrfDispatched: g.reinforcements.enemyQrfDispatched,
           qrfIntercepts: g.mission.qrfIntercepts,
+          dynamicQrfWavesSent: g.mission.dynamicQrfWavesSent,
+          baseLost: g.mission.baseLost,
+          baseLostReason: g.mission.baseLostReason,
           dismemberments: g.dismemberments,
           rocketsFired: g.telemetry.rocketsFired,
           rocketsHeld: g.telemetry.rocketsHeld,

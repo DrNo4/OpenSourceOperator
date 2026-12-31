@@ -1768,6 +1768,49 @@ function getPlinthBadgeTexture(): T.CanvasTexture {
   return _plinthBadgeTex
 }
 
+let _sharedPodShieldGeo: T.CylinderGeometry | null = null
+let _sharedPodBowGeo: T.LatheGeometry | null = null
+let _sharedPodPlumeGeo: T.LatheGeometry | null = null
+
+function getSharedPodGeos() {
+  if (!_sharedPodShieldGeo) {
+    _sharedPodShieldGeo = new T.CylinderGeometry(0.87, 0.87, 0.84, 24, 1, true, -0.82, 1.64)
+    _sharedPodShieldGeo.userData.shared = true
+  }
+  if (!_sharedPodBowGeo) {
+    const bowPts: T.Vector2[] = [
+      new T.Vector2(0.01, -0.24),
+      new T.Vector2(0.46, -0.17),
+      new T.Vector2(0.84, 0.06),
+      new T.Vector2(1.04, 0.46),
+      new T.Vector2(1.13, 1.05),
+      new T.Vector2(1.19, 1.68),
+      new T.Vector2(1.24, 2.28),
+    ]
+    _sharedPodBowGeo = new T.LatheGeometry(bowPts, 24)
+    _sharedPodBowGeo.computeVertexNormals()
+    _sharedPodBowGeo.userData.shared = true
+  }
+  if (!_sharedPodPlumeGeo) {
+    const plumePts: T.Vector2[] = [
+      new T.Vector2(0.012, -2.15),
+      new T.Vector2(0.055, -1.68),
+      new T.Vector2(0.098, -1.12),
+      new T.Vector2(0.125, -0.58),
+      new T.Vector2(0.118, -0.18),
+      new T.Vector2(0.082, 0.0),
+    ]
+    _sharedPodPlumeGeo = new T.LatheGeometry(plumePts, 14)
+    _sharedPodPlumeGeo.computeVertexNormals()
+    _sharedPodPlumeGeo.userData.shared = true
+  }
+  return {
+    shieldGeo: _sharedPodShieldGeo,
+    bowGeo: _sharedPodBowGeo,
+    plumeGeo: _sharedPodPlumeGeo,
+  }
+}
+
 export type OrbitalDropPodLeg = {
   hipPivot: T.Group
   footPivot: T.Group
@@ -1912,8 +1955,8 @@ export function orbitalDropPod(podIndex = 0) {
   const pylonRight = makePylon(1)
 
   // Curved Aegis Hard-Light Tactical Ballistic Shield Arc (waist-high crouch cover, y = 0.22..1.06m!)
+  const { shieldGeo, bowGeo, plumeGeo } = getSharedPodGeos()
   const shieldMat = createHardLightShieldMaterial()
-  const shieldGeo = new T.CylinderGeometry(0.87, 0.87, 0.84, 24, 1, true, -0.82, 1.64)
   const shieldMesh = new T.Mesh(shieldGeo, shieldMat)
   shieldMesh.position.set(0, 0.64, -0.36)
   shieldMesh.castShadow = shieldMesh.receiveShadow = false
@@ -2084,17 +2127,6 @@ export function orbitalDropPod(podIndex = 0) {
 
   // Custom GLSL Molten-Amber Atmospheric Re-Entry Bow-Shock Envelope (parabolic Lathe shell wrapping nose & lower hull!)
   const reentryMat = createDropPodPlasmaMaterial()
-  const bowPts: T.Vector2[] = [
-    new T.Vector2(0.01, -0.24),
-    new T.Vector2(0.46, -0.17),
-    new T.Vector2(0.84, 0.06),
-    new T.Vector2(1.04, 0.46),
-    new T.Vector2(1.13, 1.05),
-    new T.Vector2(1.19, 1.68),
-    new T.Vector2(1.24, 2.28),
-  ]
-  const bowGeo = new T.LatheGeometry(bowPts, 24)
-  bowGeo.computeVertexNormals()
   const reentryShield = new T.Mesh(bowGeo, reentryMat)
   reentryShield.castShadow = reentryShield.receiveShadow = false
   reentryShield.visible = false
@@ -2104,17 +2136,6 @@ export function orbitalDropPod(podIndex = 0) {
   const retroGroup = new T.Group()
   retroGroup.position.y = 1.34
   const thrusterMat = createDropPodThrusterMaterial()
-  // Aerodynamic tapered supersonic exhaust spindle starting at nozzle exit (y = 0, vUv.y = 1) down to sharp tip (y = -2.15, vUv.y = 0)
-  const plumePts: T.Vector2[] = [
-    new T.Vector2(0.012, -2.15),
-    new T.Vector2(0.055, -1.68),
-    new T.Vector2(0.098, -1.12),
-    new T.Vector2(0.125, -0.58),
-    new T.Vector2(0.118, -0.18),
-    new T.Vector2(0.082, 0.0),
-  ]
-  const plumeGeo = new T.LatheGeometry(plumePts, 14)
-  plumeGeo.computeVertexNormals()
   for (let i = 0; i < 4; i++) {
     const a = (i * Math.PI) / 2 + Math.PI / 4
     const ca = Math.cos(a)

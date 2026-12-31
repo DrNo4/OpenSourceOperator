@@ -945,6 +945,9 @@ export class StrongholdSystem {
   ): { subsystems: SubsystemHitResult[]; turrets: TurretHitResult[] } {
     const subHits: SubsystemHitResult[] = []
     const turHits: TurretHitResult[] = []
+    if (opts?.attackerTeam === 'enemy' && this.ownership === 'hostile') {
+      return { subsystems: subHits, turrets: turHits }
+    }
     const baseDmg = opts?.damageOverride ?? resolveHardwareDamage(weapon, 2, true)
     const isEmp = weapon === 'arc'
     for (const s of this.subsystems) {
