@@ -31,10 +31,10 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await snapshot('aim-vx07')
   await page.mouse.up({ button: 'right' })
   await page.mouse.down()
-  await expect(page.locator('#ammo strong')).not.toHaveText('30')
+  await expect(page.locator('#ammo strong')).not.toHaveText('40')
   await page.mouse.up()
   await page.keyboard.press('r')
-  await expect(page.locator('#ammo strong')).toHaveText('30', { timeout: 15000 })
+  await expect(page.locator('#ammo strong')).toHaveText('40', { timeout: 15000 })
 
   // Live combat toggle hotkey (H) updates top-right pill & Esc checkbox without pausing
   await expect(page.locator('#combatToggle')).toHaveClass(/passive/)
@@ -282,7 +282,7 @@ test('lifecycle & HUD hardening: composited markers across resize, paused qualit
   await expect(page.locator('#ammo strong')).toHaveText('RDY')
   await page.mouse.wheel(0, 120) // Wraps cleanly back to VX-07
   await expect(page.locator('#gunName')).toContainText('VX-07')
-  await expect(page.locator('#ammo strong')).toHaveText('30')
+  await expect(page.locator('#ammo strong')).toHaveText('40')
 
   // Pause, change render scale & restore defaults while paused, then verify canvas dimensions & clean resume
   await page.keyboard.press('Escape')
@@ -355,7 +355,7 @@ test('pointer lock recovers cleanly after using menu and allows full 360+ degree
   await page.mouse.click(683, 384)
   await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
   await expect(page.locator('#prompt')).toBeHidden()
-  await expect(page.locator('#ammo strong')).toHaveText('30')
+  await expect(page.locator('#ammo strong')).toHaveText('40')
   await expect.poll(() => page.evaluate(() => document.getElementById('viewport')!.style.cursor)).toBe('none')
 
   // Verify full >360 degree continuous turning works after menu recovery (compass passes through all cardinals)
@@ -395,7 +395,7 @@ test('pointer lock recovers cleanly after using menu and allows full 360+ degree
 
   // Subsequent firing works normally once pointer lock is re-acquired
   await page.mouse.down()
-  await expect(page.locator('#ammo strong')).not.toHaveText('30')
+  await expect(page.locator('#ammo strong')).not.toHaveText('40')
   await page.mouse.up()
   expect(errors).toEqual([])
 })
@@ -632,19 +632,19 @@ test('touchscreen taps activate HUD buttons reliably under active pointer lock w
   const combatPt = await centerOf('#combatToggle')
   await touchTap(combatPt.x, combatPt.y, 0, 0, 1)
   await expect(page.locator('#combatLabel')).toHaveText('ENGAGING')
-  await expect(page.locator('#ammo strong')).toHaveText('30')
+  await expect(page.locator('#ammo strong')).toHaveText('40')
   await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
 
   // 2. Tap with 20px finger drift (which previously triggered pointercancel and dropped click) still activates
   await touchTap(combatPt.x, combatPt.y, 20, 6, 2)
   await expect(page.locator('#combatLabel')).toHaveText('PASSIVE')
-  await expect(page.locator('#ammo strong')).toHaveText('30')
+  await expect(page.locator('#ammo strong')).toHaveText('40')
 
   // 3. Touch started on button and dragged far off cancels cleanly without toggling
   await touchTap(combatPt.x, combatPt.y, -220, 120, 3)
   await page.waitForTimeout(60)
   await expect(page.locator('#combatLabel')).toHaveText('PASSIVE')
-  await expect(page.locator('#ammo strong')).toHaveText('30')
+  await expect(page.locator('#ammo strong')).toHaveText('40')
 
   // 4. Touch event whose target is retargeted to canvas under pointer lock still resolves button via real touch coords
   await page.evaluate(({ x, y }) => {
@@ -670,7 +670,7 @@ test('touchscreen taps activate HUD buttons reliably under active pointer lock w
     )
   }, combatPt)
   await expect(page.locator('#combatLabel')).toHaveText('ENGAGING')
-  await expect(page.locator('#ammo strong')).toHaveText('30')
+  await expect(page.locator('#ammo strong')).toHaveText('40')
 
   // 5. If a browser drops pointer lock mid-tap on an in-game HUD button, it must NOT hijack into Esc #menu
   await page.evaluate(({ x, y }) => {
@@ -779,7 +779,7 @@ test('Left Ctrl crouch updates HUD stance badge and supports crouched weapon/rel
   expect(errors).toEqual([])
 })
 
-test('B key and HUD ammo pill toggle VX-07 Bolter, K-50 Cryo, and M-90 Singularity cleanly', async ({
+test('B key and HUD ammo pill toggle VX-07 5.56 AP & Bolter, K-50 Cryo, and M-90 Singularity cleanly', async ({
   page,
 }) => {
   const errors: string[] = []
@@ -793,9 +793,24 @@ test('B key and HUD ammo pill toggle VX-07 Bolter, K-50 Cryo, and M-90 Singulari
   await expect(page.locator('#help')).toContainText('Switch ammo mode')
   await expect(page.locator('#ammoModeBtn')).toBeVisible()
   await expect(page.locator('#ammoModeList .active')).toHaveText('5.56 STD')
+  await expect(page.locator('#ammo strong')).toHaveText('40')
 
   await page.mouse.click(683, 384)
   await expect(page.locator('#prompt')).toBeHidden()
+
+  // VX-07 -> [B] -> 5.56mm Armor Piercing (30 rds)
+  await page.keyboard.press('KeyB')
+  await expect(page.locator('#ammoModeList .active')).toHaveText('5.56 AP')
+  await expect(page.locator('#gunName')).toContainText('5.56 AP')
+  await expect(page.locator('#caliberTag')).toContainText('5.56mm AP')
+  await expect(page.locator('#ammo strong')).toHaveText('30')
+
+  // Fire an AP round after mode-switch settle
+  await page.waitForTimeout(360)
+  await page.mouse.down()
+  await expect(page.locator('#ammo strong')).not.toHaveText('30')
+  await page.mouse.up()
+  const apAmmoAfterFire = await page.locator('#ammo strong').textContent()
 
   // VX-07 -> [B] -> 18mm Bolter M-RPG (12 rds)
   await page.keyboard.press('KeyB')
@@ -804,14 +819,21 @@ test('B key and HUD ammo pill toggle VX-07 Bolter, K-50 Cryo, and M-90 Singulari
   await expect(page.locator('#caliberTag')).toContainText('BOLTER')
   await expect(page.locator('#ammo strong')).toHaveText('12')
 
-  // Fire a Bolter round after mode-switch settle, then switch back to 5.56 STD -> 30 rds preserved!
+  // Fire a Bolter round after mode-switch settle, then wrap back to 5.56 STD -> 40 rds preserved!
   await page.waitForTimeout(360)
   await page.mouse.down()
   await expect(page.locator('#ammo strong')).toHaveText('11')
   await page.mouse.up()
   await page.keyboard.press('KeyB')
   await expect(page.locator('#ammoModeList .active')).toHaveText('5.56 STD')
-  await expect(page.locator('#ammo strong')).toHaveText('30')
+  await expect(page.locator('#ammo strong')).toHaveText('40')
+
+  // Cycle back into 5.56 AP -> partial AP mag count preserved, and reload refills back to 30
+  await page.keyboard.press('KeyB')
+  await expect(page.locator('#ammoModeList .active')).toHaveText('5.56 AP')
+  await expect(page.locator('#ammo strong')).toHaveText(apAmmoAfterFire!)
+  await page.keyboard.press('r')
+  await expect(page.locator('#ammo strong')).toHaveText('30', { timeout: 15000 })
 
   // K-50 Kodiak -> [B] -> Cryo-Stasis (4 rds)
   await page.keyboard.press('Digit1')
