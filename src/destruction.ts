@@ -252,6 +252,82 @@ export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, ke
 }
 
 /**
+ * Inject discard-only GPU world-space carving onto static blood pools and instanced micro-spatters
+ * so fragments overhanging HE/Nova breaches are clipped cleanly at the cut rim without altering color
+ * or hiding blood that lands inside walkable sculpted ground craters (y <= minDiscardY).
+ */
+export function injectCarveDiscardOnly(mat: T.Material, uniforms: CarveUniforms, minDiscardY = -0.005) {
+  if (mat.userData.__osoCarveDiscardInjected) return
+  mat.userData.__osoCarveDiscardInjected = true
+  const prevCompile = mat.onBeforeCompile
+  const prevKey = mat.customProgramCacheKey
+  const keySuffix = `carve-discard-v1-${minDiscardY.toFixed(4)}`
+  const minYStr = minDiscardY.toFixed(4)
+  mat.customProgramCacheKey = function () {
+    const base =
+      prevKey && prevKey !== T.Material.prototype.customProgramCacheKey ? prevKey.call(this) : ''
+    return base ? `${base}#${keySuffix}` : keySuffix
+  }
+  mat.onBeforeCompile = function (shader, renderer) {
+    if (prevCompile) prevCompile.call(this, shader, renderer)
+    shader.uniforms.uCarveCount = uniforms.uCarveCount
+    shader.uniforms.uCarveSpheres = uniforms.uCarveSpheres
+    shader.uniforms.uCarveMeta = uniforms.uCarveMeta
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vOsoCarveWp;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vec4 osoCarveP = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          osoCarveP = instanceMatrix * osoCarveP;
+        #endif
+        vOsoCarveWp = (modelMatrix * osoCarveP).xyz;`,
+      )
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vOsoCarveWp;
+        uniform int uCarveCount;
+        uniform vec4 uCarveSpheres[${MAX_CARVES}];
+        uniform vec4 uCarveMeta[${MAX_CARVES}];
+        ${GLSL_CARVE_HELPERS}`,
+      )
+      .replace(
+        '#include <clipping_planes_fragment>',
+        `#include <clipping_planes_fragment>
+        if (uCarveCount > 0 && vOsoCarveWp.y > ${minYStr}) {
+          for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
+            if (ci >= uCarveCount) break;
+            vec4 csp = uCarveSpheres[ci];
+            vec4 cmt = uCarveMeta[ci];
+            float cDist = length(vOsoCarveWp - csp.xyz);
+            if (cmt.x > 1.5) {
+              if (cDist < csp.w + 0.012) discard;
+            } else if (cmt.x > 0.5) {
+              float jag = osoCarveJag(vOsoCarveWp, cmt.z);
+              float effR = csp.w * (0.88 + 0.14 * jag);
+              if (vOsoCarveWp.y < 0.08 && csp.y < csp.w) {
+                float gRad = cmt.w >= 0.45 ? cmt.w : sqrt(max(0.0, csp.w * csp.w - csp.y * csp.y)) * 0.78;
+                effR = min(effR, gRad * (0.94 + 0.1 * jag));
+              }
+              if (cDist < effR + 0.012) discard;
+            }
+          }
+        }`,
+      )
+  }
+  mat.needsUpdate = true
+}
+
+/**
  * Custom directional shadow-map depth material so sunlight pours accurately through carved
  * Nova spheres & HE wall breaches and casts crisp curved shadows into crater basins!
  */
@@ -1720,6 +1796,47 @@ export class WorldDestructionSystem {
     if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
   }
 
+  getCarveUniforms(): CarveUniforms {
+    return this.uniforms
+  }
+
+  /** Exact CPU parity test for whether world point (x, y, z) falls inside any active HE/Nova carved void. */
+  isPointCarved(x: number, y: number, z: number, pad = 0): boolean {
+    const count = this.records.length
+    if (count === 0) return false
+    for (let i = 0; i < count; i++) {
+      const rec = this.records[i]
+      const dx = x - rec.center.x
+      const dy = y - rec.center.y
+      const dz = z - rec.center.z
+      const distSq = dx * dx + dy * dy + dz * dz
+      if (rec.mode === 'nova') {
+        const r = rec.radius + pad
+        if (r > 0 && distSq < r * r) return true
+      } else {
+        const maxR = rec.radius * 1.02 + Math.max(0, pad)
+        if (distSq >= maxR * maxR) continue
+        const qx = x * 2.15 + rec.seed * 1.7
+        const qy = y * 2.15 + rec.seed * 0.9
+        const qz = z * 2.15 - rec.seed * 1.3
+        const a = Math.sin(qx * 1.7 + Math.cos(qz * 2.1)) * Math.cos(qy * 1.9 + Math.sin(qx * 1.3))
+        const b = Math.sin(qz * 3.8 - qx * 2.9 + rec.seed) * Math.cos(qy * 3.4 + qz * 2.2)
+        const jag = a * 0.62 + b * 0.38
+        let effR = rec.radius * (0.88 + 0.14 * jag)
+        if (y < 0.08 && rec.center.y < rec.radius) {
+          const gRad =
+            rec.groundRadius >= 0.45
+              ? rec.groundRadius
+              : Math.sqrt(Math.max(0, rec.radius * rec.radius - rec.center.y * rec.center.y)) * 0.78
+          effR = Math.min(effR, gRad * (0.94 + 0.1 * jag))
+        }
+        const r = effR + pad
+        if (r > 0 && distSq < r * r) return true
+      }
+    }
+    return false
+  }
+
   /**
    * Carve a 3D blast breach ('he') or exact spherical void ('nova') into static geometry & physics!
    * Overlapping ground craters automatically merge into ONE seamless CSG-union sculpted terrain mesh!
@@ -1742,12 +1859,6 @@ export class WorldDestructionSystem {
     if (evicted) {
       recIdx = this.records.length
       this.recycleOldestCaps()
-      for (const tb of this.boxes) {
-        if (tb.carved && !tb.indestructible && this.recordHitsBox(evicted, tb)) {
-          this.reconcileBoxLeaves(tb)
-          collidersModified = true
-        }
-      }
       this.pruneHeRubbleForRecordIds(evicted.id)
     }
     const rec: CarveRecord = {
@@ -1768,17 +1879,25 @@ export class WorldDestructionSystem {
 
     for (const tb of this.boxes) {
       if (tb.indestructible) continue
-      if (!tb.carved && !tb.collider.isEnabled()) continue
-      if (!this.recordHitsBox(rec, tb)) continue
+      const hitEvicted = !!evicted && tb.carved && this.recordHitsBox(evicted, tb)
+      if (!hitEvicted && !tb.carved && !tb.collider.isEnabled()) continue
+      const hitRec = this.recordHitsBox(rec, tb)
+      if (!hitEvicted && !hitRec) continue
 
-      const nextLeaves = this.carveBoxLeavesWithRecord(tb, tb.leaves, rec)
-      this.commitBoxLeaves(tb, nextLeaves)
-      collidersModified = true
-      if (tb.isFloor) {
-        groundCratered = true
+      if (hitEvicted) {
+        this.reconcileBoxLeaves(tb)
       } else {
-        wallsBreached++
-        if (affectedWallBoxes.length < MAX_CAP_BOXES) affectedWallBoxes.push(tb)
+        const nextLeaves = this.carveBoxLeavesWithRecord(tb, tb.leaves, rec)
+        this.commitBoxLeaves(tb, nextLeaves)
+      }
+      collidersModified = true
+      if (hitRec) {
+        if (tb.isFloor) {
+          groundCratered = true
+        } else {
+          wallsBreached++
+          if (affectedWallBoxes.length < MAX_CAP_BOXES) affectedWallBoxes.push(tb)
+        }
       }
     }
 

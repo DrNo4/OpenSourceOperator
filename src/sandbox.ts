@@ -1141,6 +1141,7 @@ export class Sandbox {
     }
   }
   private readonly skipSeeThroughGlassHandle = (h: number) => !this.destructibles.isSeeThroughGlassHandle(h)
+  private readonly skipDestructibleHandle = (h: number) => !this.destructibles.isDestructibleHandle(h)
 
   constructor(
     public scene: T.Scene,
@@ -1160,11 +1161,14 @@ export class Sandbox {
         this.probeVisualRay(origin, dir, maxDist, includeDynamic),
       collectDecalReceivers: (worldBox, includeDynamic = true) =>
         this.collectDecalReceivers(worldBox, includeDynamic),
+      isPointCarved: (x, y, z, pad = 0) =>
+        this.destruction ? this.destruction.isPointCarved(x, y, z, pad) : false,
     })
     this.gore.setPoolPersistence(this.settings.corpseDuration)
     this._lastPoolPersistence = this.settings.corpseDuration
     this.airstrike = new AirstrikeController(scene)
     this.destruction = new WorldDestructionSystem(scene, this.world)
+    this.gore.setCarveUniforms(this.destruction.getCarveUniforms())
     this.propModels = [propModel(false), propModel(true)]
     this.controller.enableAutostep(0.285, 0.17, false)
     this.controller.enableSnapToGround(0.24)
@@ -2232,13 +2236,16 @@ export class Sandbox {
     return this.castRayNormalFast(len, true, R.QueryFilterFlags.EXCLUDE_KINEMATIC, QUERY_NO_RAGDOLL)
   }
 
-  private rayStaticWorld(pos: Vec, dir: Vec, len: number) {
+  private rayStaticWorld(pos: Vec, dir: Vec, len: number, filterPredicate?: (handle: number) => boolean) {
     if (!this.prepareRay(pos, dir, len)) return null
     return this.castRayNormalFast(
       len,
       true,
       R.QueryFilterFlags.EXCLUDE_KINEMATIC | R.QueryFilterFlags.EXCLUDE_DYNAMIC,
       QUERY_NO_RAGDOLL,
+      undefined,
+      undefined,
+      filterPredicate,
     )
   }
 
@@ -2734,11 +2741,15 @@ export class Sandbox {
 
             const t = (e2x * qx + e2y * qy + e2z * qz) * invDet
             if (t < 0.001 || t >= bestDist) continue
+            const hx = ox + dx * t
+            const hy = oy + dy * t
+            const hz = oz + dz * t
+            if (hy > -0.005 && this.destruction.isPointCarved(hx, hy, hz, 0.02)) continue
             bestDist = t
             hasBest = true
-            bestPx = ox + dx * t
-            bestPy = oy + dy * t
-            bestPz = oz + dz * t
+            bestPx = hx
+            bestPy = hy
+            bestPz = hz
             bestNx = nx
             bestNy = ny
             bestNz = nz
@@ -2806,6 +2817,9 @@ export class Sandbox {
         for (let i = 0; i < hits.length; i++) {
           const h = hits[i]
           if (h.distance >= bestDist || !h.face) continue
+          if (h.point.y > -0.005 && this.destruction.isPointCarved(h.point.x, h.point.y, h.point.z, 0.02)) {
+            continue
+          }
           hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).normalize()
           if (hitNorm.dot(rayDir) >= -0.02) continue
           bestDist = h.distance
@@ -3045,6 +3059,13 @@ export class Sandbox {
 
     // Fallback to Rapier static collider (e.g., desert ground plane outside sector.root or blast crater heightfield)
     const fallback = this.probeStaticRay(origin, rayDir, maxDist)
+    if (
+      fallback &&
+      fallback.point.y > -0.005 &&
+      this.destruction.isPointCarved(fallback.point.x, fallback.point.y, fallback.point.z, 0.02)
+    ) {
+      return null
+    }
     return fallback ? { ...fallback, isVisual: false } : null
   }
 
@@ -3193,7 +3214,11 @@ export class Sandbox {
 
   private probeStaticFloor(x: number, y: number, z: number, maxDist = 4.5): BloodSurfaceInfo | null {
     this._poolProbe.set(x, y, z)
-    const hit = this.rayStaticWorld(this._poolProbe, this._downVec, maxDist)
+    let hit = this.rayStaticWorld(this._poolProbe, this._downVec, maxDist)
+    // Skip destructible barrier/glass/fixture proxy cuboids so flat floor pools & micro-spatters never float on broken rebar tips.
+    if (hit && this.destructibles?.isDestructibleHandle(hit.collider.handle)) {
+      hit = this.rayStaticWorld(this._poolProbe, this._downVec, maxDist, this.skipDestructibleHandle)
+    }
     if (!hit || hit.normal.y < 0.35) return null
     const pt = new V(x, y - hit.timeOfImpact, z)
     const n = vec(hit.normal)
@@ -4216,7 +4241,13 @@ export class Sandbox {
     if (p.destroyed) {
       p.shade.visible = false
       if (this.held === p) this.held = undefined
+      const pPos = vec(p.body.translation())
       this.gore.removePoolsForParent(p.model)
+      this.gore.clearMicroSpattersInSphere(
+        pPos,
+        p.isBarrel ? 0.74 : 1.08,
+        Math.max(0.06, pPos.y - (p.isBarrel ? 0.47 : 0.55)),
+      )
       // Zero interaction groups before disabling to avoid Rapier 0.19 character-controller ghost cache.
       const col = p.body.collider(0)
       col.setCollisionGroups(0)
@@ -4535,15 +4566,45 @@ export class Sandbox {
     }
   }
 
+  private purgeGoreForDestructible(handle: number, minY?: number) {
+    const entry = this.destructibles?.lookupColliderHandle(handle)
+    if (!entry) return
+    if (entry.kind === 'barrier') {
+      for (const st of entry.stages) {
+        if (!st.visible) this.gore.removePoolsForParent(st)
+      }
+      this.gore.clearInOrientedBox(
+        entry.worldCenter.x,
+        entry.worldCenter.z,
+        0.62,
+        0.52,
+        entry.yaw,
+        Math.max(0.05, minY ?? 0.05),
+        1.45,
+      )
+    } else if (entry.kind === 'glass' && entry.stage >= 2) {
+      if (!entry.intact.visible) this.gore.removePoolsForParent(entry.intact)
+      if (!entry.cracked.visible) this.gore.removePoolsForParent(entry.cracked)
+      this.gore.clearInOrientedBox(
+        entry.worldCenter.x,
+        entry.worldCenter.z,
+        entry.width * 0.5 + 0.04,
+        0.18,
+        entry.yaw,
+        entry.worldCenter.y - entry.height * 0.5 - 0.04,
+        entry.worldCenter.y + entry.height * 0.5 + 0.04,
+      )
+    }
+  }
+
   private handleBlastDestructibles(dHits: readonly DestructibleHitResult[], blastPos: Vec, thermal: boolean) {
     let barrierChanged = false
     for (const dh of dHits) {
       if (dh.kind === 'barrier' && dh.stageChanged) {
         barrierChanged = true
-        this.fx.clearDecalsForOwner(
-          dh.colliderHandle,
-          this.destructibles.clearHeightForBarrierStage(dh.stage as BarrierStage),
-        )
+        const clearY = this.destructibles.clearHeightForBarrierStage(dh.stage as BarrierStage)
+        this.fx.clearDecalsForOwner(dh.colliderHandle, clearY)
+        this.purgeGoreForDestructible(dh.colliderHandle, clearY)
         this.fx.barrierCrumbleVfx(
           dh.worldCenter,
           dh.worldCenter.clone().sub(blastPos).normalize(),
@@ -4551,7 +4612,10 @@ export class Sandbox {
           thermal,
         )
       } else if (dh.kind === 'glass' && dh.stageChanged) {
-        if (dh.isGlassShatter) this.fx.clearDecalsForOwner(dh.colliderHandle)
+        if (dh.isGlassShatter) {
+          this.fx.clearDecalsForOwner(dh.colliderHandle)
+          this.purgeGoreForDestructible(dh.colliderHandle)
+        }
         this.fx.glassShatterVfx(
           dh.worldCenter,
           dh.worldCenter.clone().sub(blastPos).normalize(),
@@ -5071,8 +5135,9 @@ export class Sandbox {
       }
       if (dEntry.kind === 'glass') {
         if (dHit.isGlassShatter) {
-          // Purge any cracked decals previously stamped on this glass pane so ZERO decals float in the open window!
+          // Purge any cracked decals & blood previously stamped on this glass pane so ZERO decals float in the open window!
           this.fx.clearDecalsForOwner(dEntry.collider.handle)
+          this.purgeGoreForDestructible(dEntry.collider.handle)
           this.fx.lastDecalTile = 'glass_shatter'
           this.fx.lastImpactWeapon = weapon
           this.fx.glassShatterVfx(hitPt, normUnit, true)
@@ -5096,12 +5161,11 @@ export class Sandbox {
         return
       }
       if (dEntry.kind === 'barrier') {
-        // Immediately purge stale decals above the newly fractured concrete height so ZERO decals ever float over broken barriers!
+        // Immediately purge stale decals & blood above the newly fractured concrete height so ZERO decals ever float over broken barriers!
         if (dHit.stageChanged) {
-          this.fx.clearDecalsForOwner(
-            dEntry.collider.handle,
-            this.destructibles.clearHeightForBarrierStage(dEntry.stage),
-          )
+          const clearY = this.destructibles.clearHeightForBarrierStage(dEntry.stage)
+          this.fx.clearDecalsForOwner(dEntry.collider.handle, clearY)
+          this.purgeGoreForDestructible(dEntry.collider.handle, clearY)
         }
         const bSup = this.destructibles.resolveBarrierSurfaceHit(dEntry, hitPt, normUnit)
         const grazing = resolveGrazingProfile(cosTheta, weapon, 'concrete')
@@ -10799,7 +10863,7 @@ export class Sandbox {
       this.fx.audio.concreteCrumble(true, blastPos)
     }
     this.fx.clearDecalsInSphere(blastPos, radius * 0.92)
-    this.gore.clearInSphere(blastPos, radius * 0.65)
+    this.gore.clearInSphere(blastPos, radius * 0.92)
 
     // 2. Demolish destructible Jersey barriers, shatter wide glass, and pop light fixtures!
     const dBlastHits = this.destructibles.applyBlast(blastPos, radius * 1.15, 'he_grenade')
@@ -10911,6 +10975,7 @@ export class Sandbox {
     const dv = this.destructibles.vaporizeSphere(center, R)
     for (const h of dv.vaporizedHandles) {
       this.fx.clearDecalsForOwner(h)
+      this.purgeGoreForDestructible(h)
     }
     this.fx.clearDecalsInSphere(center, R + 0.15)
     this.gore.clearInSphere(center, R + 0.15)
@@ -12044,7 +12109,7 @@ export class Sandbox {
         (slamBleeds || slamMode === 'thermal' || slamMode === 'electric')
       ) {
         const probeDir = ev.normal.clone().negate()
-        const surfHit = this.probeStaticRay(ev.pos, probeDir, 0.72)
+        const surfHit = this.probeVisualRay(ev.pos, probeDir, 0.72, false)
         if (surfHit) {
           this.gore.addPool(
             surfHit.point,
@@ -12057,6 +12122,8 @@ export class Sandbox {
               dir: ev.horizontal ? new V(0, -1, 0) : null,
               surface: surfHit.surface,
               priority: 1,
+              forceProject: !!surfHit.dynamicParent,
+              preferParent: surfHit.dynamicParent,
             },
           )
         }

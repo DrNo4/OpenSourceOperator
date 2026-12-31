@@ -1049,6 +1049,8 @@ export class Hud {
     const padY = 64
     sx = Math.max(padX, Math.min(this.vw - padX, sx))
     sy = Math.max(padY, Math.min(this.vh - padY, sy))
+    if (!Number.isFinite(sx)) sx = Math.max(padX, Math.min(this.vw - padX, this.vw * 0.5))
+    if (!Number.isFinite(sy)) sy = Math.max(padY, Math.min(this.vh - padY, behind ? this.vh - 48 : this.vh * 0.5))
     const px = Math.round(sx * 2) / 2
     const py = Math.round(sy * 2) / 2
     const tr = `translate3d(${px}px,${py}px,0) translate(-50%,-50%)`

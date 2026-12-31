@@ -42,6 +42,7 @@ export type DestructibleGlassPane = {
   paneId: number
   collider: R.Collider
   worldCenter: Vec
+  yaw: number
   normal: Vec
   width: number
   height: number
@@ -643,6 +644,7 @@ export class DestructibleEnvironment {
       paneId,
       collider,
       worldCenter: new V(x, y, z),
+      yaw: rotY,
       normal: normal.clone(),
       width,
       height,
@@ -663,6 +665,14 @@ export class DestructibleEnvironment {
 
   lookupCollider(collider: R.Collider) {
     return this.byCollider.get(collider.handle)
+  }
+
+  lookupColliderHandle(handle: number) {
+    return this.byCollider.get(handle)
+  }
+
+  isDestructibleHandle(handle: number): boolean {
+    return this.byCollider.has(handle)
   }
 
   isGlassCollider(collider: R.Collider): boolean {
