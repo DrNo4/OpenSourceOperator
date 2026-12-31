@@ -154,15 +154,18 @@ test('mission level test simulation: sector switching, stealth/reflex/alarm, mai
     const hp = hvt.body.translation()
     g.selectWeapon('vx07')
     teleportPlayer(hp.x, hp.y, hp.z + 2.4, 0)
-    run(6)
+    run(10)
     const hpNow = hvt.body.translation()
-    aim(new V(hpNow.x, hpNow.y + 0.72, hpNow.z))
+    const headPos = new V()
+    hvt.model.head.getWorldPosition(headPos)
+    aim(new V(headPos.x, headPos.y, headPos.z))
     g.key('Fire')
     run(2)
     g.release()
     if (hvt.anatomy.alive) {
-      const hpRetry = hvt.body.translation()
-      aim(new V(hpRetry.x, hpRetry.y + 0.45, hpRetry.z))
+      run(6)
+      hvt.model.head.getWorldPosition(headPos)
+      aim(new V(headPos.x, headPos.y, headPos.z))
       g.key('Fire')
       run(2)
       g.release()
@@ -1238,4 +1241,244 @@ test('browser E2E: Mission Debrief buttons (Replay, Free Roam, Sectors, Sandbox)
   await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id ?? '')).toBe('viewport')
 
   expect(errors).toEqual([])
+})
+
+test('VIP close-protection convoy tactics: dynamic route-aware point-man, forward shield interposition, anti-cavalier fallback, upper-deck cohesion & Ironspire parity', async ({
+  page,
+}) => {
+  test.setTimeout(90_000)
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function teleportPlayer(x: number, y: number, z: number, yaw = 0) {
+      g.player.setTranslation(new V(x, y, z), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.velocity.setScalar(0)
+      g.yaw = yaw
+      g.pitch = 0
+      g.look()
+    }
+
+    // --- SCENARIO 1: Blackglass Compound East Breakout -> Player intercepts AHEAD of convoy! ---
+    g.setMode('mission')
+    g.settings.god = true
+
+    // Start upload in Bio-Lab (West) so VIP breaks EAST toward SE Evac Pad
+    teleportPlayer(-11.5, 0.93, -3.1, 0)
+    run(2)
+    g.key('KeyF')
+    g.release()
+    run(270) // 4.5s -> passes 35% mainframe threshold -> triggers East breakout!
+
+    const hvt = g.bots.find((b) => b.ai.isHvt)!
+    const breakoutEast = g.mission.vipPhase === 'breakout' && g.mission.vipEvacZoneIdx === 1
+
+    // Check dynamic route-aware Point-Man assignment: on East breakout, slot 1 must be EAST of HVT!
+    const hvtInitPos = hvt.body.translation()
+    const pointManEast = g.bots.find(
+      (b) => b.anatomy.alive && b.ai.squadOrder === 'escort' && b.ai.escortSlot === 1,
+    )
+    const pointManWasAheadOnEast = !!pointManEast && pointManEast.body.translation().x > hvtInitPos.x
+
+    // Let convoy descend to the ground floor (player stays back at West Bio-Lab until they reach ground)
+    for (let i = 0; i < 18; i++) {
+      run(60)
+      if (hvt.body.translation().y < 1.6) break
+    }
+    const hvtGroundY = hvt.body.translation().y
+    const reachedGroundEast = hvtGroundY < 1.6
+
+    // Check upper-deck cohesion: give trailing escorts 4s to finish descending — ZERO escorts should stay stuck upstairs!
+    run(240)
+    const allCommandEscortsDescended = g.bots
+      .filter((b) => b.anatomy.alive && b.ai.squadOrder === 'escort' && b.ai.zone === 'command')
+      .every((b) => b.body.translation().y < 2.2)
+
+    // --- SCENARIO 2: Direct Forward Intercept Crowd Fight (exact user bug!) ---
+    // Reset to fresh mission, raise alarm & breach East stairs -> triggers West breakout to SW Helipad,
+    // wait until convoy reaches ground west lane, then stand directly AHEAD of the convoy and verify
+    // escorts screen/engage IN FRONT OF the VIP!
+    g.reset()
+    g.settings.god = true
+    g.mission.triggerFullAlarm(
+      new V(15.5, 2.2, -7.5),
+      g.bots.map((b) => ({
+        pos: b.body.translation() as unknown as InstanceType<typeof V>,
+        eye: b.body.translation() as unknown as InstanceType<typeof V>,
+        aimYaw: b.loc.aimYaw,
+        alive: b.anatomy.alive,
+        role: b.role,
+        ai: b.ai,
+        corpsePos: b.corpsePos,
+      })),
+      g.sector,
+    )
+    teleportPlayer(15.5, 2.2, -7.5, 0) // Climb East stairs -> triggers West breakout to SW Helipad!
+    run(24)
+    const hvt2 = g.bots.find((b) => b.ai.isHvt)!
+    const pointManWest = g.bots.find(
+      (b) => b.anatomy.alive && b.ai.squadOrder === 'escort' && b.ai.escortSlot === 1,
+    )
+    const pointManWasAheadOnWest =
+      !!pointManWest && pointManWest.body.translation().x < hvt2.body.translation().x
+
+    // Let convoy descend West Escape Stairs onto ground level while player waits far East
+    teleportPlayer(18.0, 0.93, 18.0, 0)
+    for (let i = 0; i < 20; i++) {
+      run(60)
+      if (hvt2.body.translation().y < 1.6 && hvt2.body.translation().z > -2.0) break
+    }
+
+    // Now place player directly AHEAD of the evacuating VIP on the SW approach lane (~11m in front!)
+    const hp2 = hvt2.body.translation()
+    const swPad = g.sector.vipLayout!.evacZones[0].pos
+    const toPadX = swPad.x - hp2.x
+    const toPadZ = swPad.z - hp2.z
+    const toPadLen = Math.hypot(toPadX, toPadZ) || 1
+    const interceptX = Math.max(-28, Math.min(28, hp2.x + (toPadX / toPadLen) * 11.5))
+    const interceptZ = Math.max(-20, Math.min(26, hp2.z + (toPadZ / toPadLen) * 11.5))
+    teleportPlayer(interceptX, 0.93, interceptZ, Math.atan2(-(hp2.x - interceptX), -(hp2.z - interceptZ)))
+
+    let samplesTotal = 0
+    let samplesEscortCloserThanVip = 0
+    let vipEverChargedPointBlankAlone = false
+    let vipFiredDefensiveShots = false
+    let escortEngagedOrScreened = false
+    const startVipAmmo = hvt2.ai.ammo
+    const startVipVolleys = hvt2.ai.volleysFired
+
+    for (let s = 0; s < 36; s++) {
+      run(10) // 6.0 seconds of active forward intercept firefight!
+      if (!hvt2.anatomy.alive || hvt2.ai.extracted) break
+      const vp = hvt2.body.translation()
+      const vipPlDist = Math.hypot(g.eye.x - vp.x, g.eye.z - vp.z)
+      const aliveEscorts = g.bots.filter(
+        (b) => b.anatomy.alive && !b.ai.extracted && b.ai.squadOrder === 'escort',
+      )
+      if (aliveEscorts.length === 0) break
+
+      const minEscortPlDist = Math.min(
+        ...aliveEscorts.map((e) => {
+          const ep = e.body.translation()
+          return Math.hypot(g.eye.x - ep.x, g.eye.z - ep.z)
+        }),
+      )
+      // Give escorts 1.0s (first 6 samples) to collapse forward wedge, then assert sustained forward screening!
+      if (s >= 6) {
+        samplesTotal++
+        if (minEscortPlDist < vipPlDist - 0.25) samplesEscortCloserThanVip++
+        if (vipPlDist < 4.0 && minEscortPlDist > vipPlDist + 1.5) {
+          vipEverChargedPointBlankAlone = true
+        }
+      }
+      if (hvt2.ai.ammo < startVipAmmo || hvt2.ai.volleysFired > startVipVolleys) {
+        vipFiredDefensiveShots = true
+      }
+      if (
+        aliveEscorts.some(
+          (e) =>
+            e.ai.callTag === 'PROTECT!' ||
+            e.ai.callTag === 'SHIELD' ||
+            e.ai.callTag === 'VANGUARD' ||
+            e.ai.callTag === 'SCREEN' ||
+            e.ai.callTag === 'SMOKE!' ||
+            e.ai.ammo < e.spec.magSize,
+        )
+      ) {
+        escortEngagedOrScreened = true
+      }
+    }
+
+    // --- SCENARIO 3: Ironspire Vault (Sector 03) VIP Breakout Convoy Parity ---
+    g.setMode('airstrike')
+    g.settings.god = true
+    g.mission.triggerFullAlarm(
+      new V(15.5, 2.2, -12.5),
+      g.bots.map((b) => ({
+        pos: b.body.translation() as unknown as InstanceType<typeof V>,
+        eye: b.body.translation() as unknown as InstanceType<typeof V>,
+        aimYaw: b.loc.aimYaw,
+        alive: b.anatomy.alive,
+        role: b.role,
+        ai: b.ai,
+        corpsePos: b.corpsePos,
+      })),
+      g.sector,
+    )
+    // Climb East Interior Stairs on Ironspire Vault to trigger Dr. Vance West breakout!
+    teleportPlayer(15.5, 2.2, -12.5, 0)
+    run(24)
+    const vance = g.bots.find((b) => b.ai.isHvt)!
+    const vanceBreakout = g.mission.vipPhase === 'breakout'
+    const vanceEscorts = g.bots.filter((b) => b.anatomy.alive && b.ai.squadOrder === 'escort').length
+    const vancePointMan = g.bots.find(
+      (b) => b.anatomy.alive && b.ai.squadOrder === 'escort' && b.ai.escortSlot === 1,
+    )
+    const vancePointAhead = !!vancePointMan && vancePointMan.body.translation().x < vance.body.translation().x
+
+    // Let Dr. Vance + escorts reach SW Helipad while player stays back on Overlook Ridge -> verify convoy arrives TOGETHER!
+    teleportPlayer(0, 5.13, 50.0, 0)
+    for (let i = 0; i < 45; i++) {
+      run(60)
+      if (g.mission.vipPhase === 'evac_hold' || g.mission.vipPhase === 'escaped') break
+    }
+    const vanceReachedPad = g.mission.vipPhase === 'evac_hold'
+    const vaultPad = g.sector.vipLayout!.evacZones[0].pos
+    const escortsAtVaultPad = g.bots.filter(
+      (b) =>
+        b.anatomy.alive &&
+        !b.ai.isHvt &&
+        b.ai.squadOrder === 'escort' &&
+        Math.hypot(b.body.translation().x - vaultPad.x, b.body.translation().z - vaultPad.z) < 13.5,
+    ).length
+
+    return {
+      breakoutEast,
+      pointManWasAheadOnEast,
+      reachedGroundEast,
+      allCommandEscortsDescended,
+      pointManWasAheadOnWest,
+      samplesTotal,
+      samplesEscortCloserThanVip,
+      escortScreenRatio: samplesTotal > 0 ? samplesEscortCloserThanVip / samplesTotal : 0,
+      vipEverChargedPointBlankAlone,
+      vipFiredDefensiveShots,
+      escortEngagedOrScreened,
+      vanceBreakout,
+      vanceEscorts,
+      vancePointAhead,
+      vanceReachedPad,
+      escortsAtVaultPad,
+    }
+  })
+
+  expect(res.breakoutEast).toBe(true)
+  expect(res.pointManWasAheadOnEast).toBe(true)
+  expect(res.reachedGroundEast).toBe(true)
+  expect(res.allCommandEscortsDescended).toBe(true)
+  expect(res.pointManWasAheadOnWest).toBe(true)
+  expect(res.samplesTotal).toBeGreaterThanOrEqual(15)
+  // Escorts must stay closer to the player than the VIP for the clear majority of the forward-intercept firefight!
+  expect(res.escortScreenRatio).toBeGreaterThanOrEqual(0.75)
+  expect(res.vipEverChargedPointBlankAlone).toBe(false)
+  expect(res.escortEngagedOrScreened).toBe(true)
+  // VIP still fights back defensively instead of becoming passive!
+  expect(res.vipFiredDefensiveShots).toBe(true)
+  // Ironspire Vault parity: cohesive multi-escort convoy arrives together at evac pad
+  expect(res.vanceBreakout).toBe(true)
+  expect(res.vanceEscorts).toBeGreaterThanOrEqual(4)
+  expect(res.vancePointAhead).toBe(true)
+  expect(res.vanceReachedPad).toBe(true)
+  expect(res.escortsAtVaultPad).toBeGreaterThanOrEqual(2)
 })

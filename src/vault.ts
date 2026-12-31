@@ -400,11 +400,7 @@ function vaultElevation(wx: number, wz: number): number {
   return 0
 }
 
-function drawBlueprintScreen(
-  c: CanvasRenderingContext2D,
-  state: MainframeVisualState,
-  progress: number,
-) {
+function drawBlueprintScreen(c: CanvasRenderingContext2D, state: MainframeVisualState, progress: number) {
   const bg =
     state === 'complete'
       ? '#081e16'
@@ -870,12 +866,12 @@ export function vault(
   }
 
   // Valley approach tarmac: permanent south stretch (z in [13.8, 31.0]) + removable north stretch (z in [8.0, 13.8])
-  // so a colossal 23m-radius Nova crater cleanly swallows the north gate approach without floating asphalt!
-  box(staticWorld, asphalt, 0, 0.01, 22.4, 10.2, 0.02, 17.2)
+  // Embedded down to y = -0.024 (below desert -0.018 & crater rim -0.016) so craters never expose floating underside slits!
+  box(staticWorld, asphalt, 0, -0.002, 22.4, 10.2, 0.044, 17.2)
   for (const s of [-1, 1]) {
     box(staticWorld, yellow, s * 4.6, 0.024, 22.4, 0.1, 0.008, 17.0).castShadow = false
   }
-  box(intactStatic, asphalt, 0, 0.01, 10.9, 10.2, 0.02, 5.8).castShadow = false
+  box(intactStatic, asphalt, 0, -0.002, 10.9, 10.2, 0.044, 5.8).castShadow = false
   for (const s of [-1, 1]) {
     box(intactStatic, yellow, s * 4.6, 0.024, 10.9, 0.1, 0.008, 5.6)
   }
@@ -923,7 +919,7 @@ export function vault(
   // SW Extraction Helipad at (-20.0, 0, 22.5) — safe outside blast crater so extraction works after both routes!
   const exfilGroup = group(root, VAULT_EXFIL_POS.x, 0, VAULT_EXFIL_POS.z)
   const exfilStatic = group(exfilGroup)
-  box(exfilStatic, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2).castShadow = false
+  box(exfilStatic, asphalt, 0, 0.008, 0, 8.2, 0.064, 8.2).castShadow = false
   box(exfilStatic, steel, 0, 0.03, 0, 8.4, 0.03, 0.16).castShadow = false
   box(exfilStatic, exfilYellow, -1.35, 0.046, 0, 0.42, 0.012, 3.4).castShadow = false
   box(exfilStatic, exfilYellow, 1.35, 0.046, 0, 0.42, 0.012, 3.4).castShadow = false
@@ -971,7 +967,7 @@ export function vault(
   // Secondary SE Armored VIP Evac Pad at (21.0, 0, 22.5)
   const altExfilGroup = group(root, VAULT_ALT_EXFIL_POS.x, 0, VAULT_ALT_EXFIL_POS.z)
   const altExfilStatic = group(altExfilGroup)
-  box(altExfilStatic, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2).castShadow = false
+  box(altExfilStatic, asphalt, 0, 0.008, 0, 8.2, 0.064, 8.2).castShadow = false
   box(altExfilStatic, steel, 0, 0.03, 0, 8.4, 0.03, 0.16).castShadow = false
   box(altExfilStatic, orange, -1.2, 0.046, 0, 0.42, 0.012, 3.2).castShadow = false
   box(altExfilStatic, orange, 0.15, 0.046, -1.4, 2.7, 0.012, 0.4).castShadow = false
@@ -1035,10 +1031,10 @@ export function vault(
   // ============================================================================
   // 2. INTACT IRONSPIRE FORTRESS BASE (x in [-24, 24], z in [-28, 8], centered at (0, 0, -10))
   // ============================================================================
-  // Courtyard tarmac & facility interior slabs
-  box(intactStatic, asphalt, 0, 0.01, 2.5, 12.5, 0.02, 11.5).castShadow = false
-  box(intactStatic, vaultTile, -12.25, 0.015, -10.5, 15.5, 0.03, 15.0) // Blueprint Vault floor
-  box(intactStatic, cement, 3.25, 0.012, -10.5, 15.5, 0.024, 15.0) // Atrium & East Wing floor
+  // Courtyard tarmac & facility interior slabs (embedded to y = -0.024 so craters never expose floating underside slits!)
+  box(intactStatic, asphalt, 0, -0.002, 2.5, 12.5, 0.044, 11.5).castShadow = false
+  box(intactStatic, vaultTile, -12.25, 0.003, -10.5, 15.5, 0.054, 15.0) // Blueprint Vault floor
+  box(intactStatic, cement, 3.25, 0.0, -10.5, 15.5, 0.048, 15.0) // Atrium & East Wing floor
 
   // South Perimeter Wall (z = 8.0) with 9m Main Gate + 5m SE Evac Gate
   intactWall(concrete, -14.25, 1.7, 8.0, 19.5, 3.4, 0.6)
@@ -1334,7 +1330,7 @@ export function vault(
 
   const ruinsStatic = group(ruinsRoot)
   // Keep north approach tarmac intact under the JDAM checkpoint ruins
-  box(ruinsStatic, asphalt, 0, 0.01, 10.9, 10.2, 0.02, 5.8).castShadow = false
+  box(ruinsStatic, asphalt, 0, -0.002, 10.9, 10.2, 0.044, 5.8).castShadow = false
   for (const s of [-1, 1]) {
     box(ruinsStatic, yellow, s * 4.6, 0.024, 10.9, 0.1, 0.008, 5.6).castShadow = false
   }

@@ -1308,3 +1308,144 @@ test('super-soldier Frag & HE throw range, exact preview-to-detonation precision
   expect(res.fragLongRoll).toBeLessThan(8.5)
   expect(res.heLongRoll).toBeLessThan(6.0)
 })
+
+test('HE crater seam integrity: watertight 360° rim parity, overlapping craters, DoubleSide desert ground & zero world see-through from inside crater', async ({
+  page,
+}) => {
+  test.setTimeout(90_000)
+
+  // 1. Deterministic geometry, physics & CPU/GLSL parity checks on HE craters (single + overlapping + non-floor)
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const sim = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const desertUrl = '/src/desert.ts'
+    const { desert }: typeof import('../src/desert') = await import(desertUrl)
+    const g = await createSandbox()
+    const dEnv = desert(g.scene, { highQualityShadows: false })
+    for (const m of dEnv.carvableMeshes) g.attachWorldCarvableMesh(m)
+
+    g.setMode('airstrike')
+    g.settings.hostile = false
+    g.settings.god = true
+
+    // Verify desert ground plane uses Three.js DoubleSide (2) so rays from inside craters below y = -0.018 never see through!
+    const desertGroundMesh = dEnv.carvableMeshes[0]
+    const desertGroundDoubleSide =
+      !Array.isArray(desertGroundMesh.material) && desertGroundMesh.material.side === 2
+
+    // Carve an HE Strike crater on open Ironspire desert sand (-32, 0.1, 20) completely clear of walls/barriers/ramps,
+    // plus a disjoint overlapping pair of HE craters across the approach tarmac & East desert (2, 0.1, 22.5) + (6.5, 0.1, 23.5)!
+    const rSingle = g.destruction.applyCarve(new V(-32, 0.1, 20), 7.5, 'he')
+    const rOvl1 = g.destruction.applyCarve(new V(2, 0.1, 22.5), 7.5, 'he')
+    const rOvl2 = g.destruction.applyCarve(new V(6.5, 0.1, 23.5), 6.2, 'he')
+    g.tick()
+
+    const records = g.destruction.records
+    const rec0 = records[0]
+    const gAny = g as unknown as {
+      destruction: {
+        craterPatches: {
+          mesh: { geometry: { attributes: { position: { count: number; getY: (i: number) => number } } } }
+          collider: unknown
+        }[]
+      }
+      rayEnvironment: (
+        o: InstanceType<typeof V>,
+        d: InstanceType<typeof V>,
+        max: number,
+      ) => { timeOfImpact: number } | null
+    }
+    const patchCount = gAny.destruction.craterPatches.length // 1 single + 1 merged overlapping cluster = 2
+
+    // Sample 36 angles around the HE crater rim:
+    // - Inside the rim (92% of effR): isPointCarved(x, 0, z) MUST be true AND physics floor dips cleanly below y = -0.05!
+    // - Outside the rim (108% of effR): isPointCarved(x, 0, z) MUST be false AND floor stays flush near y = 0!
+    // - Right at the rim boundary: crater visual mesh vertices MUST rise all the way above CRATER_RIM_Y (-0.016)
+    //   so no wavy discard gap ever opens below ground level!
+    const evalHeRimFactor = (dx: number, dz: number, seed: number) => {
+      const ang = Math.atan2(dz, dx)
+      return (
+        0.91 +
+        Math.sin(ang * 3 + seed * 0.8) * 0.032 +
+        Math.sin(ang * 5 + seed * 1.7) * 0.036 +
+        Math.cos(ang * 9 - seed * 2.3) * 0.022
+      )
+    }
+    let rimCarveParityOk = true
+    let rimFloorContinuous = true
+    for (let k = 0; k < 36; k++) {
+      const a = (k / 36) * Math.PI * 2
+      const dx = Math.cos(a)
+      const dz = Math.sin(a)
+      const effR = rec0.groundRadius * evalHeRimFactor(dx, dz, rec0.seed)
+      const ix = rec0.center.x + dx * (effR * 0.9)
+      const iz = rec0.center.z + dz * (effR * 0.9)
+      const ox = rec0.center.x + dx * (effR * 1.08)
+      const oz = rec0.center.z + dz * (effR * 1.08)
+      if (!g.destruction.isPointCarved(ix, 0.0, iz) || g.destruction.isPointCarved(ox, 0.0, oz)) {
+        rimCarveParityOk = false
+      }
+      const hitIn = gAny.rayEnvironment(new V(ix, 2.0, iz), new V(0, -1, 0), 8)
+      const hitOut = gAny.rayEnvironment(new V(ox, 2.0, oz), new V(0, -1, 0), 8)
+      if (!hitIn || !hitOut) {
+        rimFloorContinuous = false
+      } else {
+        const yIn = 2.0 - hitIn.timeOfImpact
+        const yOut = 2.0 - hitOut.timeOfImpact
+        if (yIn < -2.1 || yIn > 0.08 || Math.abs(yOut) > 0.08) rimFloorContinuous = false
+      }
+    }
+
+    // Verify visual crater patch geometry has solid rim skirt vertices reaching >= -0.016 (CRATER_RIM_Y)
+    const patch0Pos = gAny.destruction.craterPatches[0].mesh.geometry.attributes.position
+    let minY = Infinity
+    let maxY = -Infinity
+    for (let i = 0; i < patch0Pos.count; i++) {
+      const y = patch0Pos.getY(i)
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+    }
+    const visualBowlCoversRim = minY < -1.4 && maxY >= -0.01
+
+    // Drop player inside the tarmac/sand overlapping HE crater and crouch so eye.y < 0 (exact repro of seeing-under-world camera height!)
+    g.crouching = true
+    g.crouch = 1
+    g.player.setTranslation(new V(2, -0.5, 22.5), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.velocity.setScalar(0)
+    for (let i = 0; i < 45; i++) g.tick()
+    g.look()
+    const crouchedInCraterGrounded = g.grounded && g.player.translation().y < -0.5 && g.eye.y < -0.05
+
+    // Verify non-floor HE carve inside already-cratered Ironspire Base sets groundRadius = 0 and never punches phantom ground holes
+    g.sector.craterBase?.('nova')
+    g.destruction.clearBaseCarvings()
+    const airCarve = g.destruction.applyCarve(new V(0, 0.2, -10), 6.0, 'he')
+    const noPhantomGroundHole = airCarve.groundRadius === 0 && !g.destruction.isPointCarved(0, -0.01, -10)
+
+    return {
+      desertGroundDoubleSide,
+      groundCrateredAll: rSingle.groundCratered && rOvl1.groundCratered && rOvl2.groundCratered,
+      patchCount,
+      rimCarveParityOk,
+      rimFloorContinuous,
+      visualBowlCoversRim,
+      crouchedInCraterGrounded,
+      noPhantomGroundHole,
+    }
+  })
+
+  expect(sim.desertGroundDoubleSide).toBe(true)
+  expect(sim.groundCrateredAll).toBe(true)
+  expect(sim.patchCount).toBe(2)
+  expect(sim.rimCarveParityOk).toBe(true)
+  expect(sim.rimFloorContinuous).toBe(true)
+  expect(sim.visualBowlCoversRim).toBe(true)
+  expect(sim.crouchedInCraterGrounded).toBe(true)
+  expect(sim.noPhantomGroundHole).toBe(true)
+})

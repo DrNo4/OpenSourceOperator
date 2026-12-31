@@ -197,6 +197,8 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   freezeStatic(innerCliffs)
 
   const groundMat = surface(0xe2b17c, 'sand', 68, 68)
+  // DoubleSide prevents seeing through the desert floor into sky/void from below y = -0.018 inside deep craters
+  groundMat.side = T.DoubleSide
   const groundSize = 260
   const ground = mesh(scene, new T.PlaneGeometry(groundSize, groundSize), groundMat, 0, -0.018, 0)
   ground.rotation.x = -Math.PI / 2

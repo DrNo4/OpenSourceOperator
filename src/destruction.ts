@@ -117,6 +117,21 @@ function novaCapParams(rCut: number): { depth: number; rCap: number; yCap: numbe
 }
 
 const CRATER_RIM_Y = -0.016
+const CRATER_CLIP_Y = CRATER_RIM_Y + 0.005
+
+/**
+ * Exact smooth multi-harmonic HE ground crater perimeter factor (`[0.82, 1.00]`), shared 1:1 across
+ * TypeScript mesh/physics generation, CPU `isPointCarved`, and all GLSL carve/crater shaders so
+ * crater walls ALWAYS seal flush against the ground & floor slabs with zero gaps from any camera angle!
+ */
+function evalHeRimFactor(dx: number, dz: number, seed: number): number {
+  const ang = Math.atan2(dz, dx)
+  const j =
+    Math.sin(ang * 3 + seed * 0.8) * 0.032 +
+    Math.sin(ang * 5 + seed * 1.7) * 0.036 +
+    Math.cos(ang * 9 - seed * 2.3) * 0.022
+  return 0.91 + j
+}
 
 const GLSL_CARVE_HELPERS = /* glsl */ `
 float osoCarveJag(vec3 p, float seed) {
@@ -124,6 +139,13 @@ float osoCarveJag(vec3 p, float seed) {
   float a = sin(q.x * 1.7 + cos(q.z * 2.1)) * cos(q.y * 1.9 + sin(q.x * 1.3));
   float b = sin(q.z * 3.8 - q.x * 2.9 + seed) * cos(q.y * 3.4 + q.z * 2.2);
   return a * 0.62 + b * 0.38;
+}
+float osoHeRimFactor(vec2 d, float seed) {
+  float ang = atan(d.y, d.x);
+  float j = sin(ang * 3.0 + seed * 0.8) * 0.032
+          + sin(ang * 5.0 + seed * 1.7) * 0.036
+          + cos(ang * 9.0 - seed * 2.3) * 0.022;
+  return 0.91 + j;
 }
 float osoCarveHash31(vec3 p) {
   p = fract(p * 0.1031);
@@ -196,6 +218,11 @@ export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, ke
         `#include <color_fragment>
         vec3 osoCarveGlow = vec3(0.0);
         if (uCarveCount > 0) {
+          vec3 osoFCross = cross(dFdx(vOsoCarveWp), dFdy(vOsoCarveWp));
+          float osoFLen = length(osoFCross);
+          bool osoIsGroundSurf =
+            vOsoCarveWp.y < -0.005 ||
+            (vOsoCarveWp.y < 0.055 && osoFLen > 1e-8 && abs(osoFCross.y) > 0.72 * osoFLen);
           for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
             if (ci >= uCarveCount) break;
             vec4 csp = uCarveSpheres[ci];
@@ -203,12 +230,15 @@ export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, ke
             float cDist = length(vOsoCarveWp - csp.xyz);
             if (cmt.x > 1.5) {
               // Nova sphere: razor-exact mathematical spherical void + tight seared volcanic obsidian lip!
-              if (cDist < csp.w) discard;
-              float rimChar = 1.0 - smoothstep(csp.w, csp.w + 0.24, cDist);
+              if (osoIsGroundSurf && cmt.w < 0.45) continue;
+              float effDist = osoIsGroundSurf ? length(vOsoCarveWp.xz - csp.xz) : cDist;
+              float cutR = osoIsGroundSurf ? cmt.w : csp.w;
+              if (effDist < cutR) discard;
+              float rimChar = 1.0 - smoothstep(cutR, cutR + 0.24, effDist);
               if (rimChar > 0.005) {
-                float coreLip = 1.0 - smoothstep(csp.w, csp.w + 0.09, cDist);
+                float coreLip = 1.0 - smoothstep(cutR, cutR + 0.09, effDist);
                 diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.014, 0.015, 0.018), rimChar * 0.72 + coreLip * 0.26);
-                float edgeHeat = (1.0 - smoothstep(csp.w, csp.w + 0.065, cDist)) * cmt.y;
+                float edgeHeat = (1.0 - smoothstep(cutR, cutR + 0.065, effDist)) * cmt.y;
                 if (edgeHeat > 0.01) {
                   vec3 hotCol = mix(vec3(1.5, 0.34, 0.04), vec3(1.1, 1.8, 2.2), clamp(cmt.y * 1.6 - 0.85, 0.0, 1.0));
                   osoCarveGlow += hotCol * (edgeHeat * edgeHeat * 1.45);
@@ -217,16 +247,20 @@ export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, ke
             } else if (cmt.x > 0.5) {
               // High Explosive: jagged concussive demolition edge + charred blast soot halo
               float jag = osoCarveJag(vOsoCarveWp, cmt.z);
+              float effDist = cDist;
               float effR = csp.w * (0.88 + 0.14 * jag);
-              if (vOsoCarveWp.y < 0.08 && csp.y < csp.w) {
-                float gRad = cmt.w >= 0.45 ? cmt.w : sqrt(max(0.0, csp.w * csp.w - csp.y * csp.y)) * 0.78;
-                effR = min(effR, gRad * (0.94 + 0.1 * jag));
+              if (osoIsGroundSurf) {
+                if (cmt.w < 0.45) continue;
+                vec2 gD = vOsoCarveWp.xz - csp.xz;
+                effDist = length(gD);
+                effR = cmt.w * osoHeRimFactor(gD, cmt.z);
               }
-              if (cDist < effR) discard;
-              float scorch = 1.0 - smoothstep(effR, effR + 0.95, cDist);
+              if (effDist < effR) discard;
+              float scorchPad = osoIsGroundSurf ? (0.95 + 0.24 * jag) : 0.95;
+              float scorch = 1.0 - smoothstep(effR, effR + max(0.35, scorchPad), effDist);
               if (scorch > 0.005) {
                 diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.035, 0.03), scorch * 0.82);
-                float edgeBand = (1.0 - smoothstep(effR, effR + 0.18, cDist)) * cmt.y;
+                float edgeBand = (1.0 - smoothstep(effR, effR + 0.18, effDist)) * cmt.y;
                 osoCarveGlow += vec3(2.0, 0.48, 0.08) * (edgeBand * edgeBand * 1.7);
               }
             }
@@ -264,8 +298,7 @@ export function injectCarveDiscardOnly(mat: T.Material, uniforms: CarveUniforms,
   const keySuffix = `carve-discard-v1-${minDiscardY.toFixed(4)}`
   const minYStr = minDiscardY.toFixed(4)
   mat.customProgramCacheKey = function () {
-    const base =
-      prevKey && prevKey !== T.Material.prototype.customProgramCacheKey ? prevKey.call(this) : ''
+    const base = prevKey && prevKey !== T.Material.prototype.customProgramCacheKey ? prevKey.call(this) : ''
     return base ? `${base}#${keySuffix}` : keySuffix
   }
   mat.onBeforeCompile = function (shader, renderer) {
@@ -304,21 +337,32 @@ export function injectCarveDiscardOnly(mat: T.Material, uniforms: CarveUniforms,
         '#include <clipping_planes_fragment>',
         `#include <clipping_planes_fragment>
         if (uCarveCount > 0 && vOsoCarveWp.y > ${minYStr}) {
+          vec3 osoFCross = cross(dFdx(vOsoCarveWp), dFdy(vOsoCarveWp));
+          float osoFLen = length(osoFCross);
+          bool osoIsGroundSurf =
+            vOsoCarveWp.y < 0.055 && osoFLen > 1e-8 && abs(osoFCross.y) > 0.72 * osoFLen;
           for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
             if (ci >= uCarveCount) break;
             vec4 csp = uCarveSpheres[ci];
             vec4 cmt = uCarveMeta[ci];
             float cDist = length(vOsoCarveWp - csp.xyz);
             if (cmt.x > 1.5) {
-              if (cDist < csp.w + 0.012) discard;
-            } else if (cmt.x > 0.5) {
-              float jag = osoCarveJag(vOsoCarveWp, cmt.z);
-              float effR = csp.w * (0.88 + 0.14 * jag);
-              if (vOsoCarveWp.y < 0.08 && csp.y < csp.w) {
-                float gRad = cmt.w >= 0.45 ? cmt.w : sqrt(max(0.0, csp.w * csp.w - csp.y * csp.y)) * 0.78;
-                effR = min(effR, gRad * (0.94 + 0.1 * jag));
+              if (osoIsGroundSurf) {
+                if (cmt.w >= 0.45 && length(vOsoCarveWp.xz - csp.xz) < cmt.w + 0.012) discard;
+              } else if (cDist < csp.w + 0.012) {
+                discard;
               }
-              if (cDist < effR + 0.012) discard;
+            } else if (cmt.x > 0.5) {
+              if (osoIsGroundSurf) {
+                if (cmt.w >= 0.45) {
+                  vec2 gD = vOsoCarveWp.xz - csp.xz;
+                  if (length(gD) < cmt.w * osoHeRimFactor(gD, cmt.z) + 0.012) discard;
+                }
+              } else {
+                float jag = osoCarveJag(vOsoCarveWp, cmt.z);
+                float effR = csp.w * (0.88 + 0.14 * jag);
+                if (cDist < effR + 0.012) discard;
+              }
             }
           }
         }`,
@@ -367,17 +411,33 @@ function createCarveDepthMaterial(uniforms: CarveUniforms): T.MeshDepthMaterial 
         '#include <clipping_planes_fragment>',
         `#include <clipping_planes_fragment>
         if (uCarveCount > 0) {
+          vec3 osoFCross = cross(dFdx(vOsoCarveDepthWp), dFdy(vOsoCarveDepthWp));
+          float osoFLen = length(osoFCross);
+          bool osoIsGroundSurf =
+            vOsoCarveDepthWp.y < -0.005 ||
+            (vOsoCarveDepthWp.y < 0.055 && osoFLen > 1e-8 && abs(osoFCross.y) > 0.72 * osoFLen);
           for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
             if (ci >= uCarveCount) break;
             vec4 csp = uCarveSpheres[ci];
             vec4 cmt = uCarveMeta[ci];
             float cDist = length(vOsoCarveDepthWp - csp.xyz);
             if (cmt.x > 1.5) {
-              if (cDist < csp.w) discard;
+              if (osoIsGroundSurf) {
+                if (cmt.w >= 0.45 && length(vOsoCarveDepthWp.xz - csp.xz) < cmt.w) discard;
+              } else if (cDist < csp.w) {
+                discard;
+              }
             } else if (cmt.x > 0.5) {
-              float jag = osoCarveJag(vOsoCarveDepthWp, cmt.z);
-              float effR = csp.w * (0.88 + 0.14 * jag);
-              if (cDist < effR) discard;
+              if (osoIsGroundSurf) {
+                if (cmt.w >= 0.45) {
+                  vec2 gD = vOsoCarveDepthWp.xz - csp.xz;
+                  if (length(gD) < cmt.w * osoHeRimFactor(gD, cmt.z)) discard;
+                }
+              } else {
+                float jag = osoCarveJag(vOsoCarveDepthWp, cmt.z);
+                float effR = csp.w * (0.88 + 0.14 * jag);
+                if (cDist < effR) discard;
+              }
             }
           }
         }`,
@@ -628,14 +688,23 @@ float osoEvalCraterY(vec2 xz, vec4 csp, vec4 cmt, out vec3 outN) {
     return yVal;
   } else {
     float ang = atan(d.y, d.x);
-    float jag = sin(ang * 5.0 + cmt.z * 1.7) * 0.08 + cos(ang * 9.0 - cmt.z * 2.3) * 0.05;
-    float effR = rCut * (0.94 + 0.1 * osoCarveJag(vec3(xz.x, 0.0, xz.y), cmt.z));
-    float frac = r / max(0.1, effR);
+    float rimF = osoHeRimFactor(d, cmt.z);
+    float effR = max(0.1, rCut * rimF);
+    float frac = r / effR;
     float maxD = min(rCut * 0.44, 1.85);
-    float yVal = -(1.0 - frac * frac) * maxD * (1.0 + jag * 0.5) + ${CRATER_RIM_Y.toFixed(4)};
-    float dhdr = (2.0 * frac / max(0.1, effR)) * maxD * (1.0 + jag * 0.5);
+    float depthFade = smoothstep(0.0, 0.35, frac);
+    float jag = (sin(ang * 5.0 + cmt.z * 1.7) * 0.08 + cos(ang * 9.0 - cmt.z * 2.3) * 0.05) * depthFade;
+    float depthScale = maxD * (1.0 + jag * 0.5);
+    float yVal = -(1.0 - frac * frac) * depthScale + ${CRATER_RIM_Y.toFixed(4)};
+    float dhdr = (2.0 * frac / effR) * depthScale;
     vec2 dir2 = r > 0.001 ? (d / r) : vec2(0.0);
-    outN = normalize(vec3(-dhdr * dir2.x, 1.0, -dhdr * dir2.y));
+    vec2 tan2 = vec2(-dir2.y, dir2.x);
+    float dRimDa = (cos(ang * 3.0 + cmt.z * 0.8) * 0.096
+                  + cos(ang * 5.0 + cmt.z * 1.7) * 0.18
+                  - sin(ang * 9.0 - cmt.z * 2.3) * 0.198);
+    float dhdT = r > 0.02 ? (-2.0 * frac * frac * depthScale * (dRimDa / max(0.25, rimF)) / r) : 0.0;
+    vec2 gradXZ = dir2 * dhdr + tan2 * dhdT;
+    outN = normalize(vec3(-gradXZ.x, 1.0, -gradXZ.y));
     return yVal;
   }
 }
@@ -655,7 +724,7 @@ function createUnifiedCraterPbrMaterial(uniforms: CarveUniforms): T.MeshStandard
     envMapIntensity: 0.36,
     side: T.FrontSide,
   })
-  mat.customProgramCacheKey = () => 'oso-unified-crater-pbr-v4'
+  mat.customProgramCacheKey = () => 'oso-unified-crater-pbr-v5'
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uCarveCount = uniforms.uCarveCount
     shader.uniforms.uCarveSpheres = uniforms.uCarveSpheres
@@ -714,12 +783,12 @@ function createUnifiedCraterPbrMaterial(uniforms: CarveUniforms): T.MeshStandard
             winCenter = csp.xyz;
           }
         }
-        // Razor-clean exact union clip at ground plane y = CRATER_RIM_Y (ZERO sawtooth, ZERO gap, ZERO floating rims!)
-        if (bestY > ${(CRATER_RIM_Y + 0.002).toFixed(4)}) discard;
+        // Razor-clean exact union clip slightly above ground plane y = CRATER_RIM_Y (overlaps desert edge by ~5mm — ZERO gap!)
+        if (bestY > ${CRATER_CLIP_Y.toFixed(4)}) discard;
 
         // Exact analytic desert-rim crescent sun shadow: trace ray from pixel toward uSunDir to y = CRATER_RIM_Y!
         float crRimShadow = 1.0;
-        float depthBelow = max(0.0, ${CRATER_RIM_Y.toFixed(4)} - bestY);
+        float depthBelow = max(0.0, ${CRATER_CLIP_Y.toFixed(4)} - bestY);
         if (depthBelow > 0.015 && uSunDir.y > 0.05) {
           float tExit = depthBelow / uSunDir.y;
           vec2 exitXZ = vCraterWp.xz + uSunDir.xz * tExit;
@@ -1007,18 +1076,31 @@ function evalCraterClusterSurface(
       if (rSq >= skirtLim * skirtLim) continue
       const r = Math.sqrt(rSq)
       const ang = Math.atan2(dz, dx)
-      const frac = r / Math.max(0.1, rCut)
-      const jag = Math.sin(ang * 5 + rec.seed * 1.7) * 0.08 + Math.cos(ang * 9 - rec.seed * 2.3) * 0.05
+      const rimF = evalHeRimFactor(dx, dz, rec.seed)
+      const effR = Math.max(0.1, rCut * rimF)
+      const frac = r / effR
       const maxDepth = Math.min(rCut * 0.44, 1.85)
-      yk = Math.min(0.28, -(1 - frac * frac) * maxDepth * (1 + jag * 0.5) + CRATER_RIM_Y)
-      const dhdr = ((2 * frac) / Math.max(0.1, rCut)) * maxDepth * (1 + jag * 0.5)
+      const tFade = Math.max(0, Math.min(1, frac / 0.35))
+      const depthFade = tFade * tFade * (3 - 2 * tFade)
+      const jag =
+        (Math.sin(ang * 5 + rec.seed * 1.7) * 0.08 + Math.cos(ang * 9 - rec.seed * 2.3) * 0.05) * depthFade
+      const depthScale = maxDepth * (1 + jag * 0.5)
+      yk = Math.min(0.28, -(1 - frac * frac) * depthScale + CRATER_RIM_Y)
+      const dhdr = ((2 * frac) / effR) * depthScale
       if (r > 1e-4) {
-        const tx = -dhdr * (dx / r)
-        const tz = -dhdr * (dz / r)
-        const invL = 1 / Math.hypot(tx, 1, tz)
-        nx = tx * invL
+        const dirX = dx / r
+        const dirZ = dz / r
+        const dRimDa =
+          Math.cos(ang * 3 + rec.seed * 0.8) * 0.096 +
+          Math.cos(ang * 5 + rec.seed * 1.7) * 0.18 -
+          Math.sin(ang * 9 - rec.seed * 2.3) * 0.198
+        const dhdT = r > 0.02 ? (-2 * frac * frac * depthScale * (dRimDa / Math.max(0.25, rimF))) / r : 0
+        const gx = dirX * dhdr - dirZ * dhdT
+        const gz = dirZ * dhdr + dirX * dhdT
+        const invL = 1 / Math.hypot(gx, 1, gz)
+        nx = -gx * invL
         ny = invL
-        nz = tz * invL
+        nz = -gz * invL
       }
     }
 
@@ -1036,7 +1118,7 @@ function evalCraterClusterSurface(
   _craterEvalOut.nx = bestNx
   _craterEvalOut.ny = bestNy
   _craterEvalOut.nz = bestNz
-  _craterEvalOut.inside = foundAny && bestY <= CRATER_RIM_Y + 0.002
+  _craterEvalOut.inside = foundAny && bestY <= CRATER_CLIP_Y
   return _craterEvalOut
 }
 
@@ -1064,9 +1146,9 @@ function buildUnifiedClusterGeometry(
 
   const spanX = maxX - minX
   const spanZ = maxZ - minZ
-  const cell = T.MathUtils.clamp(Math.max(spanX, spanZ) / 56, 0.18, 0.36)
-  const cols = Math.max(8, Math.min(84, Math.ceil(spanX / cell)))
-  const rows = Math.max(8, Math.min(84, Math.ceil(spanZ / cell)))
+  const cell = T.MathUtils.clamp(Math.max(spanX, spanZ) / 56, 0.18, 0.34)
+  const cols = Math.max(8, Math.min(96, Math.ceil(spanX / cell)))
+  const rows = Math.max(8, Math.min(96, Math.ceil(spanZ / cell)))
   const stepX = spanX / cols
   const stepZ = spanZ / rows
 
@@ -1811,9 +1893,23 @@ export class WorldDestructionSystem {
       const dz = z - rec.center.z
       const distSq = dx * dx + dy * dy + dz * dz
       if (rec.mode === 'nova') {
+        if (y < 0.055) {
+          if (rec.groundRadius >= 0.45) {
+            const r = rec.groundRadius + pad
+            if (r > 0 && dx * dx + dz * dz < r * r) return true
+          }
+          continue
+        }
         const r = rec.radius + pad
         if (r > 0 && distSq < r * r) return true
       } else {
+        if (y < 0.055) {
+          if (rec.groundRadius >= 0.45) {
+            const gEffR = rec.groundRadius * evalHeRimFactor(dx, dz, rec.seed) + pad
+            if (gEffR > 0 && dx * dx + dz * dz < gEffR * gEffR) return true
+          }
+          continue
+        }
         const maxR = rec.radius * 1.02 + Math.max(0, pad)
         if (distSq >= maxR * maxR) continue
         const qx = x * 2.15 + rec.seed * 1.7
@@ -1822,14 +1918,7 @@ export class WorldDestructionSystem {
         const a = Math.sin(qx * 1.7 + Math.cos(qz * 2.1)) * Math.cos(qy * 1.9 + Math.sin(qx * 1.3))
         const b = Math.sin(qz * 3.8 - qx * 2.9 + rec.seed) * Math.cos(qy * 3.4 + qz * 2.2)
         const jag = a * 0.62 + b * 0.38
-        let effR = rec.radius * (0.88 + 0.14 * jag)
-        if (y < 0.08 && rec.center.y < rec.radius) {
-          const gRad =
-            rec.groundRadius >= 0.45
-              ? rec.groundRadius
-              : Math.sqrt(Math.max(0, rec.radius * rec.radius - rec.center.y * rec.center.y)) * 0.78
-          effR = Math.min(effR, gRad * (0.94 + 0.1 * jag))
-        }
+        const effR = rec.radius * (0.88 + 0.14 * jag)
         const r = effR + pad
         if (r > 0 && distSq < r * r) return true
       }
