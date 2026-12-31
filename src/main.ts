@@ -48,10 +48,14 @@ async function start() {
     },
   )
   let openLevelMenuRef: (() => void) | undefined
+  let warmSectorGpuRef: (() => void) | undefined
   const g = new Sandbox(
     scene,
     camera,
-    (mode) => setArenaProfile(mode),
+    (mode) => {
+      setArenaProfile(mode)
+      warmSectorGpuRef?.()
+    },
     (active, cx, cz, radius) => {
       const cg = setCraterHole(active, cx, cz, radius)
       if (cg) g.attachWorldCarvableMesh(cg)
@@ -61,6 +65,27 @@ async function start() {
   for (const m of carvableMeshes) g.attachWorldCarvableMesh(m)
   const view = new View(g)
   bakeSky(renderer, view.scene)
+
+  const warmGpuAssets = async (full: boolean) => {
+    // Software rasterizers (SwiftShader/llvmpipe) JIT-compile shaders on CPU; speculative bulk prewarm
+    // saturates CPU workers without real GPU driver pipeline benefit.
+    if (contextLost || post.isSoftwareRenderer() || renderer.getContext().isContextLost()) return
+    const pre = g.buildGpuPrewarmObjects(full)
+    try {
+      await post.prewarmAsync(scene, camera, full ? view.scene : null, full ? view.camera : null, {
+        worldExtras: pre.worldExtras,
+        depthExtras: pre.depthExtras,
+        textures: pre.textures,
+        includeWorldScene: true,
+        includeViewScene: full,
+      })
+    } finally {
+      pre.dispose()
+    }
+  }
+  warmSectorGpuRef = () => {
+    void warmGpuAssets(false)
+  }
 
   type LockSource = 'canvas' | 'resume' | 'escape' | 'key' | 'timer'
   let state: 'ready' | 'running' | 'paused' | 'levels' = 'ready'
@@ -460,6 +485,7 @@ async function start() {
     syncShadowMap(renderer, !post.isSoftwareRenderer())
     bakeSky(renderer, view.scene)
     resize(true)
+    void warmGpuAssets(true)
     if (state !== 'paused' && state !== 'levels') startLoop()
   })
   window.addEventListener(
@@ -850,8 +876,14 @@ async function start() {
     })
   }
 
+  await warmGpuAssets(true)
   frame(last)
   el('loading').hidden = true
+  if (!post.isSoftwareRenderer()) {
+    g.gore.startIdleTexturePrewarm((textures) => {
+      if (!contextLost) post.initTextures(textures)
+    })
+  }
 }
 start().catch((error) => {
   console.error(error)

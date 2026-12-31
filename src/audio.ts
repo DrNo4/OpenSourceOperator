@@ -3,6 +3,7 @@ import type { ArchetypeId } from './archetypes'
 import type { RadioEvent } from './ai'
 import type { AmmoModeId, FirearmId, WeaponId } from './weapons'
 import type { GrenadeKind } from './grenades'
+import { isSoftwareRenderMode } from './shaders'
 import {
   type AudioSampleData,
   buildDesertAmbienceBuffer,
@@ -310,6 +311,13 @@ export class AudioFX {
   private prewarmQueue: Array<{ id: string; fn: () => void }> = []
   private prewarmQueued = new Set<string>()
   private prewarmTimer = 0
+  // Low-priority background DSP prewarm queue (yields to high-priority anticipation prewarms)
+  private idlePrewarmQueue: Array<{ id: string; fn: () => void }> = []
+  private idlePrewarmQueued = new Set<string>()
+  private idlePrewarmTimer = 0
+  private idlePrewarmRic = 0
+  private isInjectedCtx = false
+  private baselinePrewarmSeeded = false
   private lastStrikeOrdnance?: 'airstrike' | 'novastrike'
 
   // Polyphony & anti-spam state
@@ -325,6 +333,20 @@ export class AudioFX {
     }
     if (this.prewarmQueue.length > 0) this.prewarmQueue.length = 0
     if (this.prewarmQueued.size > 0) this.prewarmQueued.clear()
+    if (this.idlePrewarmTimer) {
+      if (typeof window !== 'undefined') window.clearTimeout(this.idlePrewarmTimer)
+      this.idlePrewarmTimer = 0
+    }
+    if (this.idlePrewarmRic) {
+      const cancelRic =
+        typeof window !== 'undefined'
+          ? (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback
+          : undefined
+      if (typeof cancelRic === 'function') cancelRic(this.idlePrewarmRic)
+      this.idlePrewarmRic = 0
+    }
+    if (this.idlePrewarmQueue.length > 0) this.idlePrewarmQueue.length = 0
+    if (this.idlePrewarmQueued.size > 0) this.idlePrewarmQueued.clear()
   }
 
   private schedulePrewarmTick(expectedBank: SoundBank, expectedCtx: BaseAudioContext) {
@@ -410,6 +432,151 @@ export class AudioFX {
         bank.get(bankKey, synth)
       }
     })
+  }
+
+  private scheduleIdlePrewarmTick(expectedBank: SoundBank, expectedCtx: BaseAudioContext) {
+    if (
+      typeof window === 'undefined' ||
+      this.idlePrewarmTimer ||
+      this.idlePrewarmRic ||
+      this.idlePrewarmQueue.length === 0
+    ) {
+      return
+    }
+    const runTask = () => {
+      this.idlePrewarmTimer = 0
+      this.idlePrewarmRic = 0
+      if (
+        this.offline ||
+        !Number.isFinite(this.volume) ||
+        this.volume <= 0 ||
+        this.wantSuspended ||
+        this.bank !== expectedBank ||
+        this.ctx !== expectedCtx ||
+        this.ctx.state !== 'running'
+      ) {
+        if (this.idlePrewarmQueue.length > 0) this.idlePrewarmQueue.length = 0
+        if (this.idlePrewarmQueued.size > 0) this.idlePrewarmQueued.clear()
+        return
+      }
+      // Yield to urgent anticipation-window prewarms AND active combat audio so background DSP never stalls a shot!
+      if (this.prewarmQueue.length > 0 || this.prewarmTimer || this.activeVoices > 0) {
+        this.scheduleIdlePrewarmTick(expectedBank, expectedCtx)
+        return
+      }
+      const task = this.idlePrewarmQueue.shift()
+      if (!task) return
+      this.idlePrewarmQueued.delete(task.id)
+      try {
+        task.fn()
+      } catch {}
+      if (this.idlePrewarmQueue.length > 0) {
+        this.scheduleIdlePrewarmTick(expectedBank, expectedCtx)
+      }
+    }
+    const ric = (
+      window as unknown as {
+        requestIdleCallback?: (
+          cb: (d: { timeRemaining: () => number; didTimeout: boolean }) => void,
+          opts?: { timeout: number },
+        ) => number
+      }
+    ).requestIdleCallback
+    this.idlePrewarmTimer = window.setTimeout(() => {
+      this.idlePrewarmTimer = 0
+      if (typeof ric === 'function') {
+        this.idlePrewarmRic = ric(
+          (deadline) => {
+            this.idlePrewarmRic = 0
+            if (deadline.timeRemaining() >= 8 || deadline.didTimeout) {
+              runTask()
+            } else {
+              this.scheduleIdlePrewarmTick(expectedBank, expectedCtx)
+            }
+          },
+          { timeout: 650 },
+        )
+      } else {
+        runTask()
+      }
+    }, 120)
+  }
+
+  private enqueueIdlePrewarm(id: string, fn: () => void) {
+    if (
+      this.offline ||
+      !Number.isFinite(this.volume) ||
+      this.volume <= 0 ||
+      this.wantSuspended ||
+      !this.ctx ||
+      !this.bank ||
+      this.ctx.state !== 'running' ||
+      typeof window === 'undefined'
+    ) {
+      return
+    }
+    if (this.idlePrewarmQueued.has(id) || this.prewarmQueued.has(id)) return
+    this.idlePrewarmQueued.add(id)
+    this.idlePrewarmQueue.push({ id, fn })
+    if (!this.idlePrewarmTimer && !this.idlePrewarmRic) {
+      this.scheduleIdlePrewarmTick(this.bank, this.ctx)
+    }
+  }
+
+  private enqueueIdleSlot(
+    bankKey: string,
+    count: number,
+    index: number,
+    synth: (v: number) => AudioSampleData,
+  ) {
+    const bank = this.bank
+    if (!bank || bank.hasSlot(bankKey, index)) return
+    this.enqueueIdlePrewarm(`slot:${bankKey}:${index}`, () => {
+      if (this.bank === bank && !bank.hasSlot(bankKey, index)) {
+        bank.getSlot(bankKey, count, index, synth)
+      }
+    })
+  }
+
+  private enqueueIdleSingle(bankKey: string, synth: () => AudioSampleData) {
+    const bank = this.bank
+    if (!bank || bank.has(bankKey)) return
+    this.enqueueIdlePrewarm(`single:${bankKey}`, () => {
+      if (this.bank === bank && !bank.has(bankKey)) {
+        bank.get(bankKey, synth)
+      }
+    })
+  }
+
+  /**
+   * Warm core starter weapon, impact, explosion & ordnance variant-0 DSP buffers in the background once
+   * a live browser AudioContext starts running (never runs for OfflineAudioContext or injected test contexts).
+   */
+  private seedBaselinePrewarm() {
+    if (this.baselinePrewarmSeeded || this.offline || this.isInjectedCtx || isSoftwareRenderMode()) return
+    const c = this.ctx
+    if (!c || !this.bank || c.state !== 'running') return
+    if (!Number.isFinite(this.volume) || this.volume <= 0 || this.wantSuspended) return
+    this.baselinePrewarmSeeded = true
+    const sr = synthSr(c)
+    // Immediate starter weapon & shared combat impacts (all <= 13ms; eliminates first-shot & first-kill audio stalls!)
+    this.enqueueIdleSlot('gun:vx07', 6, 0, (v) => synthVX07(sr, v))
+    this.enqueueIdleSlot('imp:flesh', 3, 0, (v) => synthImpactFlesh(sr, 'hit', v))
+    this.enqueueIdleSlot('imp:headshot', 2, 0, (v) => synthImpactFlesh(sr, 'headshot', v))
+    this.enqueueIdleSlot('imp:concrete', 3, 0, (v) => synthImpactConcrete(sr, v))
+    this.enqueueIdleSlot('imp:metal', 3, 0, (v) => synthImpactMetal(sr, v))
+    this.enqueueIdleSlot('imp:sand', 3, 0, (v) => synthImpactSand(sr, v))
+    this.enqueueIdleSingle('thud:concrete', () => synthBodyThud(sr, 'concrete', 0))
+    this.enqueueIdleSingle('thud:sand', () => synthBodyThud(sr, 'sand', 0))
+    // High-frequency firearms & enemy gunfire (heavy airstrike/saber/nova buffers prewarm on weaponDraw / lock!)
+    this.enqueueIdleSlot('gun:p42', 6, 0, (v) => synthP42(sr, v))
+    this.enqueueIdleSlot('gun:x4', 5, 0, (v) => synthX4(sr, v))
+    this.enqueueIdleSlot('gun:sg12', 4, 0, (v) => synthSG12Shot(sr, v))
+    this.enqueueIdleSlot('gun:k50', 4, 0, (v) => synthK50(sr, v))
+    this.enqueueIdleSlot('gun:m90', 4, 0, (v) => synthM90(sr, v))
+    this.enqueueIdleSlot('enemy:rifleman', 4, 0, (v) => synthEnemyShot(sr, 'rifleman', v))
+    this.enqueueIdleSlot('enemy:marksman', 4, 0, (v) => synthEnemyShot(sr, 'marksman', v))
+    this.enqueueIdleSingle('as:lock', () => synthDesignatorLock(sr))
   }
 
   private prewarmGrenadeBlast(kind: GrenadeKind) {
@@ -515,6 +682,8 @@ export class AudioFX {
             this.muteMasterImmediate(c)
             if (this.activeVoices > 0) this.scheduleSuspend()
             else this.suspendLiveContext(c)
+          } else {
+            this.seedBaselinePrewarm()
           }
         }
       })
@@ -650,6 +819,8 @@ export class AudioFX {
       this.stopContinuousWind()
       this.stopSaberContinuous()
       this.lastStrikeOrdnance = undefined
+      this.isInjectedCtx = !!injectedCtx
+      this.baselinePrewarmSeeded = false
       this.windBuffer = undefined
       this.saberHumBank = {}
       this.noise = undefined
@@ -786,6 +957,8 @@ export class AudioFX {
                 this.muteMasterImmediate(c)
                 if (this.activeVoices > 0) this.scheduleSuspend()
                 else this.suspendLiveContext(c)
+              } else {
+                this.seedBaselinePrewarm()
               }
             } else if (c.state === 'suspended' && this.ctxHasRun && !this.wantSuspended) {
               this.resumeLiveContext(c, false)
@@ -793,6 +966,9 @@ export class AudioFX {
           }
           c.addEventListener('statechange', onStateChange)
           this.stateChangeCleanup = () => c.removeEventListener('statechange', onStateChange)
+        }
+        if (this.ctxHasRun && !this.wantSuspended) {
+          this.seedBaselinePrewarm()
         }
 
         if (!this.offline && typeof window !== 'undefined' && safeVol > 0) {
@@ -898,9 +1074,29 @@ export class AudioFX {
     if (!this.offline && (this.lastVariant.get(historyKey) ?? -1) === -1 && bank.hasSlot(bankKey, 0)) {
       this.prevVariant.set(historyKey, -1)
       this.lastVariant.set(historyKey, 0)
+      if (count > 1 && !bank.hasSlot(bankKey, 1)) {
+        this.enqueueIdleSlot(bankKey, count, 1, synth)
+      }
       return bank.getSlot(bankKey, count, 0, synth)
     }
     const idx = this.pickVariantIndex(historyKey, count)
+    if (!this.offline && count > 1 && !bank.hasSlot(bankKey, idx)) {
+      // Avoid mid-combat DSP synthesis stalls on shot #2/#3 by playing an already-warmed variant
+      // and synthesizing the missing variant asynchronously on a background idle tick!
+      const last = this.prevVariant.get(historyKey) ?? -1
+      let fallbackIdx = -1
+      for (let i = 0; i < count; i++) {
+        if (bank.hasSlot(bankKey, i)) {
+          fallbackIdx = i
+          if (i !== last) break
+        }
+      }
+      if (fallbackIdx !== -1) {
+        this.enqueueIdleSlot(bankKey, count, idx, synth)
+        this.lastVariant.set(historyKey, fallbackIdx)
+        return bank.getSlot(bankKey, count, fallbackIdx, synth)
+      }
+    }
     return bank.getSlot(bankKey, count, idx, synth)
   }
 
@@ -2025,6 +2221,8 @@ export class AudioFX {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (weapon === 'saber') {
       this.saberIgnite()
+      const sr = synthSr(this.ctx)
+      this.enqueueSlot0('saber:sw:forehand', 6, (v) => synthSaberSwing(sr, 'forehand', v))
       return
     }
     const sr = synthSr(this.ctx)
@@ -2060,7 +2258,15 @@ export class AudioFX {
     } else if (weapon === 'm90') this.enqueueSlot0('gun:m90', 4, (v) => synthM90(sr, v))
     else if (weapon === 'p42') this.enqueueSlot0('gun:p42', 6, (v) => synthP42(sr, v))
     else if (weapon === 'x4') this.enqueueSlot0('gun:x4', 5, (v) => synthX4(sr, v))
-    else if (weapon === 'airstrike') {
+    else if (weapon === 'katana') {
+      this.enqueueSlot0('kat:sw', 2, (v) => synthBladeSlash(sr, true, v))
+    } else if (weapon === 'breacher') {
+      this.enqueueSingle('br:punch', () => synthBreacher(sr, false))
+      this.enqueueSingle('br:slam', () => synthBreacher(sr, true))
+    } else if (weapon === 'arc') {
+      this.enqueueSingle('arc:cast', () => synthArc(sr, 'cast'))
+      this.enqueueSingle('arc:imp', () => synthArc(sr, 'impact'))
+    } else if (weapon === 'airstrike') {
       this.lastStrikeOrdnance = weapon
       this.enqueueSingle('as:lock', () => synthDesignatorLock(sr))
       this.enqueueSingle('as:jet', () => synthJetFlyover(sr))

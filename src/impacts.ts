@@ -1694,6 +1694,39 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
   return { map, normalMap, roughnessMap, emissiveMap, aspect, cooling }
 }
 
+export const CORE_WOUND_KINDS: readonly WoundKind[] = [
+  'bullet_pinhole',
+  'bullet_small',
+  'bullet_heavy',
+  'bullet_exit',
+  'railgun',
+  'shrapnel',
+  'chest_cavity_rim',
+  'chest_cavity_rim_railgun',
+]
+
+export const ALL_WOUND_KINDS: readonly WoundKind[] = [
+  'bullet_pinhole',
+  'bullet_small',
+  'bullet_exit',
+  'bullet_heavy',
+  'buckshot_cqb',
+  'buckshot_pellet',
+  'railgun',
+  'phaser',
+  'saber_slash',
+  'katana_slash',
+  'blade_slash',
+  'arc_burn',
+  'blunt_bruise',
+  'shrapnel',
+  'armor_ballistic',
+  'armor_melt',
+  'chest_cavity_rim',
+  'chest_cavity_rim_thermal',
+  'chest_cavity_rim_railgun',
+]
+
 export function getWoundTextureSet(kind: WoundKind): WoundTextureSet {
   let set = woundCache.get(kind)
   if (!set) {
@@ -1701,6 +1734,21 @@ export function getWoundTextureSet(kind: WoundKind): WoundTextureSet {
     woundCache.set(kind, set)
   }
   return set
+}
+
+export function hasWoundTextureSet(kind: WoundKind): boolean {
+  return woundCache.has(kind)
+}
+
+/** Pre-build requested wound texture sets and return all generated GPU textures for eager upload. */
+export function prewarmWoundTextures(kinds: readonly WoundKind[] = CORE_WOUND_KINDS): T.Texture[] {
+  const out: T.Texture[] = []
+  for (let i = 0; i < kinds.length; i++) {
+    const set = getWoundTextureSet(kinds[i])
+    out.push(set.map, set.normalMap, set.roughnessMap)
+    if (set.emissiveMap) out.push(set.emissiveMap)
+  }
+  return out
 }
 
 // ============================================================================

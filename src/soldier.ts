@@ -459,6 +459,12 @@ export function prewarmCryoAssets() {
   getCryoPlinthTemplate()
 }
 
+/** Expose shared Cryo-Stasis materials for startup GPU shader precompilation. */
+export function getCryoPrewarmMaterials(): T.Material[] {
+  const m = getCryoMaterials()
+  return [m.ice, m.cracked, m.crystal]
+}
+
 /** Freeze an entire soldier rig solid in crystalline glacial ice (preserving exact pose & weapon in hand). */
 export function applyCryoFreezeRig(rig: SoldierRig) {
   const mats = getCryoMaterials()
