@@ -625,6 +625,9 @@ export function redrock(
   const factionBannerMat = lit(0xe63b28, 1.8)
   const factionBeaconMat = lit(0xff3824, 2.5)
   const factionFloodMat = lit(0xffe2b0, 1.9)
+  factionBannerMat.userData.carveInPlace = true
+  factionBeaconMat.userData.carveInPlace = true
+  factionFloodMat.userData.carveInPlace = true
   ownedMats.push(factionBannerMat, factionBeaconMat, factionFloodMat)
 
   const permWall = (
@@ -1223,6 +1226,7 @@ export function redrock(
   const novaMesh = new T.Mesh(novaGeo, novaBowlMat)
   novaMesh.position.set(REDROCK_BASE_CENTER.x, 0, REDROCK_BASE_CENTER.z)
   novaMesh.receiveShadow = true
+  novaMesh.userData.noCarve = true
   novaRuinsRoot.add(novaMesh)
   // Build trimesh collider for walkable Nova obsidian crater!
   const nVerts = new Float32Array(nPos.count * 3)
@@ -1233,6 +1237,16 @@ export function redrock(
   }
   const nIdx = new Uint32Array(novaGeo.index!.array)
   addCollider(novaRuinsColliders, R.ColliderDesc.trimesh(nVerts, nIdx), false)
+  // Flat border collar cuboids seal the 7.4m perimeter between novaGeo (±28.6m) and the 72×72m
+  // centerFloorCollider cutout (±36m) so walking across sand/highway toward the crater rim never hits a void.
+  for (const [cx, cz, hx, hz] of [
+    [0, -23.7, 36.1, 3.8], // South highway/sand bridge (z in [-27.5, -19.9])
+    [0, -88.3, 36.1, 3.8], // North back collar (z in [-92.1, -84.5])
+    [-32.3, -56.0, 3.8, 28.6], // West collar (x in [-36.1, -28.5])
+    [32.3, -56.0, 3.8, 28.6], // East collar (x in [28.5, 36.1])
+  ] as const) {
+    addCollider(novaRuinsColliders, R.ColliderDesc.cuboid(hx, 0.5, hz).setTranslation(cx, -0.5, cz), false)
+  }
 
   // Reuse permanent scene-level accent PointLight so switching sectors NEVER changes NUM_POINT_LIGHTS!
   let citadelLight: T.PointLight | null = null
@@ -1321,6 +1335,21 @@ export function redrock(
       c.setEnabled(false)
     }
     destructibles.root.visible = false
+    for (const seg of destructibles.barriers) {
+      seg.collider.setCollisionGroups(0)
+      seg.collider.setSolverGroups(0)
+      seg.collider.setEnabled(false)
+    }
+    for (const pane of destructibles.glassPanes) {
+      pane.collider.setCollisionGroups(0)
+      pane.collider.setSolverGroups(0)
+      pane.collider.setEnabled(false)
+    }
+    for (const fix of destructibles.fixtures) {
+      fix.collider.setCollisionGroups(0)
+      fix.collider.setSolverGroups(0)
+      fix.collider.setEnabled(false)
+    }
     // Destroy any stronghold subsystems & turrets caught inside the Stronghold blast zone!
     stronghold.destroyInZone(REDROCK_BASE_CENTER, 35.0)
     setBaseOwnership('destroyed')

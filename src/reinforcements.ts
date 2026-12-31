@@ -243,6 +243,7 @@ export class ReinforcementController {
   constructor(
     private scene: T.Scene,
     private world: R.World,
+    private rand: () => number = Math.random,
   ) {
     scene.add(this.root)
 
@@ -1909,8 +1910,8 @@ export class ReinforcementController {
               let finalX = wx
               let finalZ = wz
               if (!nav.isWalkable(finalX, finalZ)) {
-                finalX = ship.lz.x + (Math.random() - 0.5) * 1.5
-                finalZ = ship.lz.z + (Math.random() - 0.5) * 1.5
+                finalX = ship.lz.x + (this.rand() - 0.5) * 1.5
+                finalZ = ship.lz.z + (this.rand() - 0.5) * 1.5
               }
               const groundY = nav.elevationAt(finalX, finalZ)
               callbacks.onQrfDeploy({
@@ -2003,6 +2004,28 @@ export class ReinforcementController {
         o.geometry.dispose()
       }
     })
+    const disposedMats = new Set<T.Material>()
+    const disposeOwnedMat = (mat: T.Material | null | undefined) => {
+      if (mat && !disposedMats.has(mat)) {
+        disposedMats.add(mat)
+        mat.dispose()
+      }
+    }
+    disposeOwnedMat(this.previewRingMat)
+    disposeOwnedMat(this.previewInnerMat)
+    disposeOwnedMat(this.previewBracketMat)
+    disposeOwnedMat(this.previewShaftMat)
+    disposeOwnedMat(this.previewPipMat)
+    disposeOwnedMat(this.lzBeaconShaftMat)
+    disposeOwnedMat(this.lzBeaconRingMat)
+    disposeOwnedMat(this.flare.core.material as T.Material)
+    for (const p of this.pods) {
+      for (const m of p.mesh.ownedMaterials) disposeOwnedMat(m)
+      disposeOwnedMat(p.sonarMat)
+    }
+    for (const g of this.gunships) {
+      for (const m of g.mesh.ownedMaterials) disposeOwnedMat(m)
+    }
   }
 }
 

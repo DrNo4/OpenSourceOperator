@@ -87,8 +87,8 @@ class SaberTrail {
         varying vec2 vUv;
         varying float vAlpha;
         void main() {
-          float trailFade = pow(max(0.0, 1.0 - vUv.x), 3.1) * smoothstep(0.96, 0.28, vUv.x);
-          float edgeFeather = smoothstep(0.0, 0.24, vUv.y) * smoothstep(1.0, 0.7, vUv.y);
+          float trailFade = pow(max(0.0, 1.0 - vUv.x), 3.1) * (1.0 - smoothstep(0.28, 0.96, vUv.x));
+          float edgeFeather = smoothstep(0.0, 0.24, vUv.y) * (1.0 - smoothstep(0.7, 1.0, vUv.y));
           float a = trailFade * edgeFeather * vAlpha;
           if (a < 0.014) discard;
           vec3 lead = vec3(0.92, 0.99, 1.0) * (1.75 + uFlare * 0.55);

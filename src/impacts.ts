@@ -2936,9 +2936,9 @@ export function createInstancedDecalAtlasMaterial(atlas: WorldDecalAtlas): T.Mes
         diffuseColor.rgb *= mix(1.0, decalPbr.b, ${cavityAoWeight});
         float clipAa = 1.0;
         if (vDecalClip.x > 0.002) clipAa *= smoothstep(vDecalClip.x, vDecalClip.x + 0.012, vQuadUv.x);
-        if (vDecalClip.y < 0.998) clipAa *= smoothstep(vDecalClip.y, vDecalClip.y - 0.012, vQuadUv.x);
+        if (vDecalClip.y < 0.998) clipAa *= 1.0 - smoothstep(vDecalClip.y - 0.012, vDecalClip.y, vQuadUv.x);
         if (vDecalClip.z > 0.002) clipAa *= smoothstep(vDecalClip.z, vDecalClip.z + 0.012, vQuadUv.y);
-        if (vDecalClip.w < 0.998) clipAa *= smoothstep(vDecalClip.w, vDecalClip.w - 0.012, vQuadUv.y);
+        if (vDecalClip.w < 0.998) clipAa *= 1.0 - smoothstep(vDecalClip.w - 0.012, vDecalClip.w, vQuadUv.y);
         diffuseColor.a *= clipAa;
         if (diffuseColor.a < 0.015) discard;`,
       )

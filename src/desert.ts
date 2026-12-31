@@ -655,8 +655,8 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
 
             // Accurate lower-hemisphere desert terrain bounce for physically grounded PMREM IBL!
             if (d.y < 0.0) {
-              vec3 desertBounce = mix(vec3(0.66, 0.46, 0.30), vec3(0.42, 0.27, 0.17), smoothstep(0.0, -0.55, d.y));
-              col = mix(desertHorizon * 0.92, desertBounce, smoothstep(0.0, -0.22, d.y));
+              vec3 desertBounce = mix(vec3(0.66, 0.46, 0.30), vec3(0.42, 0.27, 0.17), 1.0 - smoothstep(-0.55, 0.0, d.y));
+              col = mix(desertHorizon * 0.92, desertBounce, 1.0 - smoothstep(-0.22, 0.0, d.y));
             }
 
             // Henyey-Greenstein Mie forward-scattering golden aureole around the desert sun
