@@ -10857,29 +10857,203 @@ export function synthDropPodSlam(sr: number, variant = 0): StereoData {
 }
 
 /**
- * Explosive bolt pop + pressurized pneumatic drop-pod blast hatch opening hiss.
+ * Explosive bolt pop + pressurized split-door pneumatic hiss + cryo-coolant heat-vent jet.
  */
 export function synthDropPodHatch(sr: number): Float32Array {
   const rng = makeRng(0xae615aa)
-  const dur = 0.52
+  const dur = 0.62
   const len = Math.floor(sr * dur)
   const out = new Float32Array(len)
   const invSr = 1 / sr
   const svfHiss = new SVF()
+  const svfVent = new SVF()
   const svfClang = new SVF()
   for (let i = 0; i < len; i++) {
     const t = i * invSr
     // Explosive separation bolts pop
     const bolt = t < 0.025 ? friedlander(t, 0.0024, 2.4, 0.0001) * 0.95 : 0
-    // Pressurized nitrogen vent hiss (0.015..0.38s)
-    const hissEnv = t > 0.015 ? Math.min(1, (t - 0.015) / 0.02) * Math.exp(-(t - 0.015) * 6.8) : 0
-    const hiss = svfHiss.process(white(rng), 3600 * Math.exp(-t * 2.2) + 900, 0.85, sr, 'bp') * hissEnv * 0.65
-    // Hatch slamming onto sand at 0.28s
-    const slam =
-      t > 0.26 ? svfClang.process(white(rng), 340, 0.9, sr, 'lp') * Math.exp(-(t - 0.26) * 14) * 0.72 : 0
-    out[i] = softClip(bolt + hiss + slam, 1.2)
+    // Pressurized nitrogen door-actuation hiss (0.015..0.42s)
+    const hissEnv = t > 0.015 ? Math.min(1, (t - 0.015) / 0.02) * Math.exp(-(t - 0.015) * 6.2) : 0
+    const hiss = svfHiss.process(white(rng), 3800 * Math.exp(-t * 2.1) + 950, 0.85, sr, 'bp') * hissEnv * 0.68
+    // Pressurized cryo-coolant radiator steam vent tail (0.06..0.62s)
+    const ventEnv = t > 0.06 ? Math.min(1, (t - 0.06) / 0.04) * Math.exp(-(t - 0.06) * 4.4) : 0
+    const vent =
+      svfVent.process(white(rng), 5200 * Math.exp(-t * 1.4) + 1400, 1.15, sr, 'bp') * ventEnv * 0.42
+    // Split clamshell doors latching fully open at 0.21s
+    const latch =
+      t > 0.2 ? svfClang.process(white(rng), 580, 1.35, sr, 'bp') * Math.exp(-(t - 0.2) * 18) * 0.62 : 0
+    out[i] = softClip(bolt + hiss + vent + latch, 1.2)
   }
   return finalizeMono(out, sr, 0.88, 35)
+}
+
+/**
+ * Aegis Mk-IV upper stealth capsule magnetic unlatch + vectored thruster spool-up + sub-orbital boost-back roar (TRUE STEREO).
+ */
+export function synthDropPodBoostBack(sr: number, variant = 0): StereoData {
+  const rng = makeRng(0xae615b0 + variant * 6131)
+  const dur = 1.72
+  const len = Math.floor(sr * dur)
+  const L = new Float32Array(len)
+  const R = new Float32Array(len)
+  const invSr = 1 / sr
+  const jit = 0.96 + rng() * 0.08
+  const lut = getCrackleLut(1.85)
+
+  const svfJetL = new SVF()
+  const svfJetR = new SVF()
+  const svfSub = new SVF()
+  const svfClank = new SVF()
+
+  let phaseSpool = 0
+  let phaseHarm = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    // Stage 1 (0..0.38s): Magnetic clamp release clank + rising plasma thruster turbine whine
+    const clank =
+      t < 0.08 ? svfClank.process(white(rng), 920 * jit, 2.2, sr, 'bp') * Math.exp(-t * 36) * 0.65 : 0
+    const spoolU = Math.min(1, t / 0.44)
+    const spoolFreq = (290 + spoolU * spoolU * 1240) * jit
+    phaseSpool += spoolFreq * invSr * Math.PI * 2
+    phaseHarm += spoolFreq * 1.5 * invSr * Math.PI * 2
+    const spoolEnv = Math.min(1, t / 0.04) * (t < 0.36 ? 1 : Math.exp(-(t - 0.36) * 4.5))
+    const spool = (Math.sin(phaseSpool) * 0.65 + Math.sin(phaseHarm) * 0.35) * spoolEnv * 0.34
+
+    // Stage 2 (0.28..1.72s): Crisp plasma ignition pop + soaring boost-back ascent roar fading with altitude!
+    let jetL = 0
+    let jetR = 0
+    let sub = 0
+    if (t >= 0.28) {
+      const tj = t - 0.28
+      const ju = tj / (dur - 0.28)
+      const ign = tj < 0.045 ? friedlander(tj, 0.007 * jit, 2.0, 0.00025) * 1.2 : 0
+      const jEnv = Math.min(1, tj / 0.04) * Math.pow(Math.max(0, 1 - ju), 1.35)
+      // Rising air-tear filter shift as capsule climbs away into sky
+      const jFc = (680 + ju * 1650) * jit
+      const srcL = white(rng) * 0.62 + crackleFromLut(rng, lut, 1.85) * 1.15
+      const srcR = white(rng) * 0.62 + crackleFromLut(rng, lut, 1.85) * 1.15
+      jetL = ign + svfJetL.process(srcL, jFc, 0.72, sr, 'bp') * jEnv * 1.18
+      jetR = ign + svfJetR.process(srcR, jFc * 1.04, 0.72, sr, 'bp') * jEnv * 1.18
+      sub = svfSub.process((srcL + srcR) * 0.5, (145 - ju * 55) * jit, 0.85, sr, 'lp') * jEnv * 0.96
+    }
+
+    L[i] = softClip(clank + spool + jetL + sub, 1.3)
+    R[i] = softClip(clank + spool + jetR + sub, 1.3)
+  }
+  return finalizeStereo(L, R, sr, 0.94, 24)
+}
+
+/**
+ * Aegis Tactical Plinth emitter pylon rise + hard-light ballistic energy shield projection hum.
+ */
+export function synthDropPodShieldDeploy(sr: number): Float32Array {
+  const rng = makeRng(0xae615c2)
+  const dur = 0.68
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svfServo = new SVF()
+  let phA = 0
+  let phB = 0
+  let phC = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const u = t / dur
+    // Precision telescopic servo whirr (0..0.22s)
+    const servoEnv = t < 0.24 ? Math.min(1, t / 0.02) * Math.exp(-t * 9.5) : 0
+    const servo = svfServo.process(white(rng), 1450 + t * 2800, 2.2, sr, 'bp') * servoEnv * 0.45
+    // Clean futuristic hard-light projection harmonic sweep (0.06..0.68s)
+    const fBase = 230 + 390 * (1 - Math.exp(-Math.max(0, t - 0.06) * 6.5))
+    phA += fBase * invSr * Math.PI * 2
+    phB += fBase * 1.5 * invSr * Math.PI * 2
+    phC += fBase * 2.0 * invSr * Math.PI * 2
+    const fieldEnv = t > 0.06 ? Math.min(1, (t - 0.06) / 0.05) * Math.pow(Math.max(0, 1 - u), 0.72) : 0
+    const shimmer = 0.85 + 0.15 * Math.sin(t * 72)
+    const field = (Math.sin(phA) * 0.52 + Math.sin(phB) * 0.34 + Math.sin(phC) * 0.22) * fieldEnv * shimmer
+    // Crisp crystalline lock snap at 0.32s
+    const lock =
+      t > 0.31 && t < 0.4 ? Math.sin((t - 0.31) * 1480 * Math.PI * 2) * Math.exp(-(t - 0.31) * 42) * 0.34 : 0
+    out[i] = softClip(servo + field * 0.78 + lock, 1.18)
+  }
+  return finalizeMono(out, sr, 0.84, 30)
+}
+
+/**
+ * Reactive Aegis Hard-Light Energy Shield ballistic impact deflection ping.
+ */
+export function synthDropPodShieldHit(sr: number): Float32Array {
+  const rng = makeRng(0xae615d4)
+  const dur = 0.26
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svfSpark = new SVF()
+  let ph1 = 0
+  let ph2 = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const f1 = 1040 * Math.exp(-t * 6.5) + 460
+    const f2 = 1780 * Math.exp(-t * 8.2) + 890
+    ph1 += f1 * invSr * Math.PI * 2
+    ph2 += f2 * invSr * Math.PI * 2
+    const ring = (Math.sin(ph1) * 0.58 + Math.sin(ph2) * 0.42) * Math.exp(-t * 15.5)
+    const snap = t < 0.018 ? friedlander(t, 0.0018, 2.2, 0.0001) * 0.72 : 0
+    const fizz =
+      svfSpark.process(white(rng), 4200 * Math.exp(-t * 5) + 1200, 1.4, sr, 'bp') * Math.exp(-t * 22) * 0.55
+    out[i] = softClip(snap + ring * 0.82 + fizz, 1.15)
+  }
+  return finalizeMono(out, sr, 0.82, 40)
+}
+
+/**
+ * Aegis IP-Denial Nanite Reclamation: shield power-down + rising shimmering crystalline nanite swarm dissolve!
+ */
+export function synthDropPodReclaim(sr: number): Float32Array {
+  const rng = makeRng(0xae615e8)
+  const dur = 1.38
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svfMist = new SVF()
+  let phDown = 0
+  let phSwarm1 = 0
+  let phSwarm2 = 0
+  let phGlint = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const u = t / dur
+    // Shield power-down pitch drop (0..0.32s)
+    const fDown = 640 * Math.exp(-t * 6.2) + 140
+    phDown += fDown * invSr * Math.PI * 2
+    const downEnv = Math.min(1, t / 0.015) * Math.exp(-t * 7.8)
+    const powerDown = Math.sin(phDown) * downEnv * 0.56
+
+    // Ascending crystalline nanite swarm sweep (0.12..1.38s)
+    let nanite = 0
+    if (t >= 0.12) {
+      const tn = t - 0.12
+      const nu = tn / (dur - 0.12)
+      const nEnv = Math.min(1, tn / 0.12) * Math.pow(Math.max(0, 1 - nu), 0.85)
+      const fRise = 360 + nu * nu * 1480
+      phSwarm1 += fRise * invSr * Math.PI * 2
+      phSwarm2 += fRise * 1.498 * invSr * Math.PI * 2
+      // Micro-granular arpeggiated glint shimmer
+      const stepIdx = Math.floor(tn * 18) % 4
+      const glintMult = stepIdx === 0 ? 1.0 : stepIdx === 1 ? 1.25 : stepIdx === 2 ? 1.5 : 2.0
+      phGlint += (680 + nu * 720) * glintMult * invSr * Math.PI * 2
+      const glintPulse = 0.5 + 0.5 * Math.sin(tn * 18 * Math.PI * 2)
+      const mist = svfMist.process(white(rng), 2200 + nu * 4200, 1.8, sr, 'bp') * 0.48
+      nanite =
+        (Math.sin(phSwarm1) * 0.36 +
+          Math.sin(phSwarm2) * 0.28 +
+          Math.sin(phGlint) * 0.22 * glintPulse +
+          mist) *
+        nEnv *
+        0.78
+    }
+    out[i] = softClip(powerDown + nanite, 1.2)
+  }
+  return finalizeMono(out, sr, 0.82, 30)
 }
 
 /**

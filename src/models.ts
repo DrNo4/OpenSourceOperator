@@ -25,7 +25,14 @@ import {
   texture,
   type Paint,
 } from './art'
-import { createHolographicOpticMaterial } from './shaders'
+import {
+  applyNaniteDissolveShader,
+  createDropPodPlasmaMaterial,
+  createDropPodThrusterMaterial,
+  createHardLightShieldMaterial,
+  createHolographicOpticMaterial,
+  type NaniteDissolveUniforms,
+} from './shaders'
 import type { ArchetypeSpec } from './archetypes'
 import { VITAL_CORE_CENTER } from './anatomy'
 
@@ -1560,96 +1567,615 @@ export function novaDrone(heavy = false) {
   return { root, coreMat, plume, plumeMat, halo, noseGlow }
 }
 
-/**
- * Aegis Orbital Insertion Drop Pod (friendly reinforcements).
- * Seated cleanly at y = 0 (height ~2.35m, radius ~0.72m), with animated retro-thrusters,
- * atmospheric re-entry plasma cone, and bottom-hinged blast hatch door that blows outward on landing.
- */
-export function orbitalDropPod() {
-  const root = new T.Group()
-  const hullMat = metal(0x283440, 0.34, 0.82, 1.35)
-  const armorDark = polymer(0x161d26, 0.48, 0.24)
-  const trimMat = metal(0x526576, 0.28, 0.86, 1.45)
-  const heatShieldMat = polymer(0x1d1a18, 0.72, 0.16)
-  const cyanBandMat = lit(0x4cf4ff, 2.6)
-  const interiorGlowMat = lit(0x3ce0ff, 1.8)
+let _podHeatShieldTex: { map: T.CanvasTexture; emissiveMap: T.CanvasTexture } | null = null
+function getPodHeatShieldTextures() {
+  if (_podHeatShieldTex) return _podHeatShieldTex
+  const size = 256
+  const drawHex = (
+    c: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    r: number,
+    fill: string,
+    stroke: string,
+    lw: number,
+  ) => {
+    c.beginPath()
+    for (let k = 0; k < 6; k++) {
+      const a = (k * Math.PI) / 3 + Math.PI / 6
+      const px = cx + Math.cos(a) * r
+      const py = cy + Math.sin(a) * r
+      if (k === 0) c.moveTo(px, py)
+      else c.lineTo(px, py)
+    }
+    c.closePath()
+    c.fillStyle = fill
+    c.fill()
+    c.strokeStyle = stroke
+    c.lineWidth = lw
+    c.stroke()
+  }
 
-  const body = group(root)
-  // Heavy ablative heat-shield crash base (y = 0..0.34m)
-  cylinder(body, heatShieldMat, 0, 0.14, 0, 0.68, 0.28, 8, 0.76)
-  cylinder(body, armorDark, 0, 0.34, 0, 0.66, 0.14, 8, 0.7)
-  // Faceted octagonal armored main shell (rear & side walls + roof so hatch blows open cleanly!)
-  cylinder(body, hullMat, 0, 1.2, 0, 0.54, 1.58, 8, 0.66)
-  // Structural armored reinforcement ribs & shock-absorbing landing fins
+  const map = texture(size, size, (c) => {
+    c.fillStyle = '#0e1013'
+    c.fillRect(0, 0, size, size)
+    const r = 18
+    const dx = r * Math.sqrt(3)
+    const dy = r * 1.5
+    let row = 0
+    for (let y = -r; y < size + r * 2; y += dy, row++) {
+      const ox = (row & 1) * (dx * 0.5)
+      for (let x = -r; x < size + r * 2; x += dx) {
+        const shade = 26 + ((Math.round(x * 7 + y * 13) & 15) - 7)
+        drawHex(c, x + ox, y, r - 1.4, `rgb(${shade}, ${shade + 2}, ${shade + 5})`, '#090a0c', 2.6)
+      }
+    }
+    // Scorched re-entry charring sheen
+    const gr = c.createRadialGradient(size * 0.5, size * 0.5, 16, size * 0.5, size * 0.5, size * 0.55)
+    gr.addColorStop(0, 'rgba(30, 14, 8, 0.35)')
+    gr.addColorStop(1, 'rgba(8, 10, 12, 0.25)')
+    c.fillStyle = gr
+    c.fillRect(0, 0, size, size)
+  })
+  map.wrapS = map.wrapT = T.RepeatWrapping
+  map.repeat.set(2, 1)
+
+  const emissiveMap = texture(size, size, (c) => {
+    // Glowing hot seams + warm tile interiors when heated after orbital re-entry!
+    c.fillStyle = '#ffffff'
+    c.fillRect(0, 0, size, size)
+    const r = 18
+    const dx = r * Math.sqrt(3)
+    const dy = r * 1.5
+    let row = 0
+    for (let y = -r; y < size + r * 2; y += dy, row++) {
+      const ox = (row & 1) * (dx * 0.5)
+      for (let x = -r; x < size + r * 2; x += dx) {
+        const core = 128 + (Math.round(x * 11 + y * 5) & 31) * 2
+        drawHex(
+          c,
+          x + ox,
+          y,
+          r - 2.6,
+          `rgb(${core}, ${Math.round(core * 0.72)}, ${Math.round(core * 0.42)})`,
+          '#ffffff',
+          3.4,
+        )
+      }
+    }
+  })
+  emissiveMap.wrapS = emissiveMap.wrapT = T.RepeatWrapping
+  emissiveMap.repeat.set(2, 1)
+
+  _podHeatShieldTex = { map, emissiveMap }
+  return _podHeatShieldTex
+}
+
+const _podPanelMats = new Map<number, T.MeshStandardMaterial>()
+function getAegisPodPanelMaterial(slotIdx: number): T.MeshStandardMaterial {
+  const num = (slotIdx % 8) + 1
+  let mat = _podPanelMats.get(num)
+  if (!mat) {
+    const code = `0${num}`
+    const map = texture(256, 512, (c) => {
+      // Aerospace Ceramic-White matte composite base
+      c.fillStyle = '#dfe5ea'
+      c.fillRect(0, 0, 256, 512)
+
+      // Subtle composite panel seams & inspection plate recess
+      c.strokeStyle = '#9aa8b4'
+      c.lineWidth = 3
+      c.strokeRect(10, 14, 236, 484)
+      c.fillStyle = '#cfd7df'
+      c.fillRect(22, 198, 212, 152)
+      c.strokeStyle = '#7e8e9d'
+      c.lineWidth = 2
+      c.strokeRect(22, 198, 212, 152)
+
+      // Dark carbon top stealth collar band
+      c.fillStyle = '#1a222b'
+      c.fillRect(0, 0, 256, 94)
+      // Electric cyan corporate identity bar
+      c.fillStyle = '#38eeff'
+      c.fillRect(16, 78, 224, 10)
+
+      // Crisp corporate AEGIS DYNAMICS header + unit stencil
+      c.fillStyle = '#e8f4fa'
+      c.font = '800 30px "Barlow Condensed", sans-serif'
+      c.textAlign = 'left'
+      c.fillText('AEGIS', 22, 46)
+      c.fillStyle = '#4cf4ff'
+      c.font = '700 18px "Barlow Condensed", sans-serif'
+      c.fillText('ORBITAL MK-IV', 22, 68)
+      c.textAlign = 'right'
+      c.fillStyle = '#dfe8f0'
+      c.font = '900 44px "Barlow Condensed", sans-serif'
+      c.fillText(code, 234, 58)
+
+      // Large crisp unit number on ceramic fuselage
+      c.textAlign = 'center'
+      c.fillStyle = '#1a232d'
+      c.font = '900 104px "Barlow Condensed", sans-serif'
+      c.fillText(code, 128, 308)
+
+      // Micro aerospace telemetry lines & caution stamp
+      c.fillStyle = '#3a4957'
+      c.font = '700 16px "Barlow Condensed", sans-serif'
+      c.fillText('AUTONOMOUS RECOVERY', 128, 336)
+      c.fillStyle = '#25313d'
+      for (let i = 0; i < 6; i++) {
+        c.fillRect(28 + i * 16, 124, 10, 5)
+      }
+      c.fillStyle = '#32d9ef'
+      c.fillRect(28, 138, 92, 6)
+
+      // Diagonal carbon/cyan corporate hazard chevron stripe along lower skirt
+      c.save()
+      c.beginPath()
+      c.rect(14, 416, 228, 42)
+      c.clip()
+      c.fillStyle = '#182029'
+      c.fillRect(14, 416, 228, 42)
+      c.fillStyle = '#38eeff'
+      for (let x = -40; x < 300; x += 38) {
+        c.beginPath()
+        c.moveTo(x, 458)
+        c.lineTo(x + 18, 458)
+        c.lineTo(x + 36, 416)
+        c.lineTo(x + 18, 416)
+        c.closePath()
+        c.fill()
+      }
+      c.restore()
+
+      // Corner fastener rivets
+      c.fillStyle = '#687684'
+      for (const rx of [20, 236]) {
+        for (const ry of [112, 184, 366, 482]) {
+          c.beginPath()
+          c.arc(rx, ry, 3.2, 0, Math.PI * 2)
+          c.fill()
+        }
+      }
+    })
+    mat = new T.MeshStandardMaterial({
+      map,
+      roughness: 0.4,
+      metalness: 0.16,
+      envMapIntensity: 1.12,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    })
+    _podPanelMats.set(num, mat)
+  }
+  return mat
+}
+
+let _plinthBadgeTex: T.CanvasTexture | null = null
+function getPlinthBadgeTexture(): T.CanvasTexture {
+  if (_plinthBadgeTex) return _plinthBadgeTex
+  _plinthBadgeTex = texture(256, 64, (c) => {
+    c.fillStyle = '#19212a'
+    c.fillRect(0, 0, 256, 64)
+    c.fillStyle = '#38eeff'
+    c.fillRect(8, 8, 240, 4)
+    c.fillRect(8, 52, 240, 4)
+    c.fillStyle = '#e4edf4'
+    c.font = '800 26px "Barlow Condensed", sans-serif'
+    c.textAlign = 'center'
+    c.fillText('AEGIS // HARD-LIGHT COVER', 128, 41)
+  })
+  return _plinthBadgeTex
+}
+
+let _sharedPodShieldGeo: T.CylinderGeometry | null = null
+let _sharedPodBowGeo: T.LatheGeometry | null = null
+let _sharedPodPlumeGeo: T.LatheGeometry | null = null
+
+function getSharedPodGeos() {
+  if (!_sharedPodShieldGeo) {
+    _sharedPodShieldGeo = new T.CylinderGeometry(0.87, 0.87, 0.84, 24, 1, true, -0.82, 1.64)
+    _sharedPodShieldGeo.userData.shared = true
+  }
+  if (!_sharedPodBowGeo) {
+    const bowPts: T.Vector2[] = [
+      new T.Vector2(0.01, -0.24),
+      new T.Vector2(0.46, -0.17),
+      new T.Vector2(0.84, 0.06),
+      new T.Vector2(1.04, 0.46),
+      new T.Vector2(1.13, 1.05),
+      new T.Vector2(1.19, 1.68),
+      new T.Vector2(1.24, 2.28),
+    ]
+    _sharedPodBowGeo = new T.LatheGeometry(bowPts, 24)
+    _sharedPodBowGeo.computeVertexNormals()
+    _sharedPodBowGeo.userData.shared = true
+  }
+  if (!_sharedPodPlumeGeo) {
+    const plumePts: T.Vector2[] = [
+      new T.Vector2(0.012, -2.15),
+      new T.Vector2(0.055, -1.68),
+      new T.Vector2(0.098, -1.12),
+      new T.Vector2(0.125, -0.58),
+      new T.Vector2(0.118, -0.18),
+      new T.Vector2(0.082, 0.0),
+    ]
+    _sharedPodPlumeGeo = new T.LatheGeometry(plumePts, 14)
+    _sharedPodPlumeGeo.computeVertexNormals()
+    _sharedPodPlumeGeo.userData.shared = true
+  }
+  return {
+    shieldGeo: _sharedPodShieldGeo,
+    bowGeo: _sharedPodBowGeo,
+    plumeGeo: _sharedPodPlumeGeo,
+  }
+}
+
+export type OrbitalDropPodLeg = {
+  hipPivot: T.Group
+  footPivot: T.Group
+}
+
+/**
+ * Aegis Mk-IV Two-Stage Reusable Orbital Insertion Drop Pod (friendly reinforcements).
+ * Seated cleanly at y = 0 (height ~2.52m), facing +Z toward the threat vector:
+ * - `plinthGroup`: Lower armored crash-anchor plinth with hex carbon-ceramic heat shield,
+ *   twin folding emitter pylons, curved GLSL hard-light ballistic barricade, and IP-denial nanite-dissolve shader.
+ * - `capsuleGroup`: Upper reusable aerospace ceramic-white & dark carbon stealth flight capsule with
+ *   4 articulated hydraulic landing legs, split-clamshell armored blast doors, illuminated troop bay interior,
+ *   molten-amber GLSL re-entry bow-shock, and 4 electric-cyan Mach-diamond vectored thrusters for retro & boost-back!
+ */
+export function orbitalDropPod(podIndex = 0) {
+  const root = new T.Group()
+
+  // Corporate Aerospace Prototype Palette: Ceramic-White & Dark Carbon + Brushed Titanium + Electric Cyan
+  const ceramicWhite = polymer(0xe3e8ed, 0.36, 0.12)
+  const ceramicTrim = polymer(0xc8d2dc, 0.42, 0.16)
+  const carbonDark = polymer(0x182029, 0.48, 0.3)
+  const carbonDeep = polymer(0x11171f, 0.56, 0.24)
+  const titanium = metal(0x6d7d8c, 0.26, 0.86, 1.45)
+  const darkAlloy = metal(0x2d3844, 0.34, 0.82, 1.3)
+  const viewportGlass = glass(0x163c4c, 0.84, 0.05, 1.9)
+  const cyanLit = lit(0x4cf4ff, 2.8)
+  const cabinLit = lit(0x70f8ff, 2.4)
+  const radiatorWarm = lit(0xff7c34, 1.4)
+
+  // =========================================================================
+  // 1. LOWER STAGE — TACTICAL HARD-LIGHT COVER PLINTH (stays anchored on LZ, then nanite-dissolves!)
+  // =========================================================================
+  const plinthGroup = group(root)
+  const naniteUniforms: NaniteDissolveUniforms = {
+    uDissolve: { value: 0 },
+    uTime: { value: 0 },
+    uBaseY: { value: 0 },
+  }
+
+  const heatTex = getPodHeatShieldTextures()
+  const heatShieldMat = new T.MeshStandardMaterial({
+    color: 0xffffff,
+    map: heatTex.map,
+    emissive: new T.Color(0xff7a24),
+    emissiveMap: heatTex.emissiveMap,
+    emissiveIntensity: 0,
+    roughness: 0.72,
+    metalness: 0.18,
+    envMapIntensity: 0.9,
+  })
+  applyNaniteDissolveShader(heatShieldMat, naniteUniforms)
+
+  const plinthCarbonMat = new T.MeshStandardMaterial({
+    color: 0x19212a,
+    roughness: 0.48,
+    metalness: 0.34,
+    envMapIntensity: 1.05,
+  })
+  applyNaniteDissolveShader(plinthCarbonMat, naniteUniforms)
+
+  const plinthCeramicMat = new T.MeshStandardMaterial({
+    color: 0xdfe6ec,
+    roughness: 0.36,
+    metalness: 0.14,
+    envMapIntensity: 1.15,
+  })
+  applyNaniteDissolveShader(plinthCeramicMat, naniteUniforms)
+
+  const plinthTitaniumMat = new T.MeshStandardMaterial({
+    color: 0x708190,
+    roughness: 0.28,
+    metalness: 0.86,
+    envMapIntensity: 1.4,
+  })
+  applyNaniteDissolveShader(plinthTitaniumMat, naniteUniforms)
+
+  const plinthBadgeMat = new T.MeshStandardMaterial({
+    map: getPlinthBadgeTexture(),
+    roughness: 0.42,
+    metalness: 0.2,
+    envMapIntensity: 1.0,
+  })
+  applyNaniteDissolveShader(plinthBadgeMat, naniteUniforms)
+
+  // Charred hex-tiled carbon-ceramic ablative heat-shield collar (glows orange-hot after touchdown!)
+  cylinder(plinthGroup, heatShieldMat, 0, 0.075, 0, 0.76, 0.15, 8, 0.68)
+  // Heavy carbon crash-anchor plinth ring + titanium magnetic docking collar
+  cylinder(plinthGroup, plinthCarbonMat, 0, 0.2, 0, 0.69, 0.14, 8, 0.63)
+  cylinder(plinthGroup, plinthTitaniumMat, 0, 0.28, 0, 0.48, 0.05, 8, 0.45)
+
+  // 4 ground-biting titanium anchor claws locking the plinth into the desert sand
   for (let i = 0; i < 4; i++) {
     const a = (i * Math.PI) / 2 + Math.PI / 4
-    const fin = box(body, trimMat, Math.cos(a) * 0.68, 0.62, Math.sin(a) * 0.68, 0.12, 1.05, 0.26, 0.02)
-    fin.rotation.y = -a
-    // Retro-thruster side pods angled slightly outward near the upper collar
-    const pod = cylinder(body, armorDark, Math.cos(a) * 0.62, 1.72, Math.sin(a) * 0.62, 0.1, 0.36, 8, 0.12)
-    pod.rotation.z = Math.cos(a) * 0.16
-    pod.rotation.x = -Math.sin(a) * 0.16
+    const claw = box(
+      plinthGroup,
+      plinthTitaniumMat,
+      Math.cos(a) * 0.74,
+      0.09,
+      Math.sin(a) * 0.74,
+      0.16,
+      0.14,
+      0.24,
+      0.02,
+    )
+    claw.rotation.y = -a
+    claw.rotation.z = -0.34
   }
-  // Upper braking crown & telemetry mast
-  cylinder(body, armorDark, 0, 2.1, 0, 0.34, 0.32, 8, 0.54)
-  cylinder(body, trimMat, 0, 2.3, 0, 0.16, 0.14, 8, 0.28)
-  // Glowing cyan Task Force Aegis identification bands
-  cylinder(body, cyanBandMat, 0, 1.88, 0, 0.56, 0.06, 8)
-  box(body, interiorGlowMat, 0, 1.15, 0.54, 0.52, 1.22, 0.06)
-  bake(body)
 
-  // Bottom-hinged armored blast hatch door (+Z face) that blasts open upon touchdown
-  const hatchPivot = group(root, 0, 0.38, 0.62)
-  const hatchStatic = group(hatchPivot)
-  box(hatchStatic, armorDark, 0, 0.68, 0.04, 0.68, 1.32, 0.12, 0.02)
-  box(hatchStatic, trimMat, 0, 0.68, 0.11, 0.52, 1.08, 0.05, 0.015)
-  box(hatchStatic, cyanBandMat, 0, 1.04, 0.14, 0.42, 0.07, 0.02)
-  bake(hatchStatic)
-
-  // Top IFF cyan beacon glow
-  const beaconGlow = glow(root, 0x4cf4ff, 0, 2.42, 0, 0.95)
-
-  // Re-entry superheated plasma bow-shock cone (visible during orbital plunge!)
-  const reentryMat = new T.MeshBasicMaterial({
-    color: new T.Color(0x9ef8ff).multiplyScalar(2.8),
+  // Front angled ceramic-white armored ballistic kick-plate facing enemy threat (+Z)
+  const glacis = box(plinthGroup, plinthCeramicMat, 0, 0.2, 0.56, 1.18, 0.34, 0.14, 0.025)
+  glacis.rotation.x = -0.24
+  const glacisCap = box(plinthGroup, plinthCarbonMat, 0, 0.35, 0.51, 1.24, 0.08, 0.12, 0.015)
+  glacisCap.rotation.x = -0.15
+  // Front Aegis Barricade corporate nameplate
+  const badge = decal(plinthGroup, plinthBadgeMat, 0, 0.19, 0.64, 0.72, 0.18)
+  badge.rotation.x = -0.24
+  // Horizontal glowing cyan emitter bar along top of kick-plate
+  const plinthEmitterMat = new T.MeshBasicMaterial({
+    color: new T.Color(0x4cf4ff).multiplyScalar(2.6),
     transparent: true,
-    opacity: 0.78,
-    side: T.DoubleSide,
-    forceSinglePass: true,
-    blending: T.AdditiveBlending,
-    depthWrite: false,
+    opacity: 0.95,
     toneMapped: false,
   })
-  const reentryShield = new T.Mesh(new T.ConeGeometry(1.05, 2.8, 12, 1, true), reentryMat)
-  reentryShield.rotation.x = Math.PI
-  reentryShield.position.y = 0.88
+  const emitterBar = box(plinthGroup, plinthEmitterMat, 0, 0.34, 0.54, 1.06, 0.036, 0.05)
+  emitterBar.castShadow = emitterBar.receiveShadow = false
+
+  // Twin articulated Hard-Light Projector Pylons (folded tucked during drop, swing upright on capsule liftoff!)
+  const makePylon = (side: -1 | 1) => {
+    const pivot = group(plinthGroup, side * 0.64, 0.24, 0.24)
+    // Main ceramic-white & titanium housing arm (length ~0.82m along +Y when upright)
+    box(pivot, plinthCarbonMat, 0, 0.12, 0, 0.14, 0.24, 0.16, 0.02)
+    box(pivot, plinthCeramicMat, side * 0.02, 0.44, 0, 0.11, 0.58, 0.14, 0.02)
+    box(pivot, plinthTitaniumMat, side * -0.03, 0.48, 0.02, 0.05, 0.64, 0.08, 0.01)
+    // Emitter tip cap
+    box(pivot, plinthCarbonMat, 0, 0.78, 0, 0.13, 0.1, 0.15, 0.015)
+    // Inner glowing cyan hard-light projector lens bar
+    const lens = box(pivot, plinthEmitterMat, -side * 0.058, 0.44, 0.02, 0.026, 0.62, 0.05)
+    lens.castShadow = lens.receiveShadow = false
+    return pivot
+  }
+  const pylonLeft = makePylon(-1)
+  const pylonRight = makePylon(1)
+
+  // Curved Aegis Hard-Light Tactical Ballistic Shield Arc (waist-high crouch cover, y = 0.22..1.06m!)
+  const { shieldGeo, bowGeo, plumeGeo } = getSharedPodGeos()
+  const shieldMat = createHardLightShieldMaterial()
+  const shieldMesh = new T.Mesh(shieldGeo, shieldMat)
+  shieldMesh.position.set(0, 0.64, -0.36)
+  shieldMesh.castShadow = shieldMesh.receiveShadow = false
+  shieldMesh.visible = false
+  plinthGroup.add(shieldMesh)
+
+  // Subtle top emitter glow sprite on plinth center when shield is active
+  const plinthGlow = glow(plinthGroup, 0x4cf4ff, 0, 0.58, 0.46, 1.35)
+  plinthGlow.visible = false
+
+  // =========================================================================
+  // 2. UPPER STAGE — REUSABLE AEROSPACE STEALTH CAPSULE (detaches & boosts back to orbit!)
+  // =========================================================================
+  const capsuleGroup = group(root)
+
+  const capsuleBody = group(capsuleGroup)
+  // Lower carbon docking skirt & thruster ring (y = 0.28..0.60m, sitting cleanly on plinth deck)
+  cylinder(capsuleBody, carbonDark, 0, 0.36, 0, 0.62, 0.16, 8, 0.64)
+  cylinder(capsuleBody, darkAlloy, 0, 0.48, 0, 0.6, 0.12, 8, 0.58)
+  // Cabin deck grating floor inside the bay (y = 0.36..0.44m)
+  box(capsuleBody, darkAlloy, 0, 0.42, 0.06, 0.72, 0.08, 0.82, 0.01)
+
+  // Sculpted faceted stealth hull wrapping Left, Rear-Left, Rear, Rear-Right, Right — leaving front +Z cabin hollow!
+  // Rear curved-faceted armor spine (z = -0.44)
+  const rearWall = box(capsuleBody, ceramicWhite, 0, 1.24, -0.48, 0.68, 1.48, 0.18, 0.03)
+  rearWall.rotation.x = 0.08
+  // Rear-left & rear-right chamfered ceramic stealth panels (angled 42 deg)
+  for (const s of [-1, 1]) {
+    const rearDiag = box(capsuleBody, ceramicWhite, s * 0.44, 1.22, -0.28, 0.44, 1.46, 0.16, 0.025)
+    rearDiag.rotation.y = s * -0.74
+    rearDiag.rotation.x = 0.06
+
+    // Left & right armored side flank bulkheads framing the troop bay
+    const sideWall = box(capsuleBody, ceramicWhite, s * 0.5, 1.2, 0.14, 0.16, 1.44, 0.62, 0.025)
+    sideWall.rotation.z = s * 0.075
+    // Dark carbon inner bulkhead liner + recessed titanium frame posts along doorframe
+    box(capsuleBody, carbonDeep, s * 0.4, 1.16, 0.12, 0.06, 1.42, 0.66)
+    box(capsuleBody, titanium, s * 0.39, 1.16, 0.48, 0.08, 1.48, 0.1, 0.015)
+
+    // Exterior brushed titanium aerodynamic corner ribs
+    const ribRear = box(capsuleBody, titanium, s * 0.54, 1.22, -0.42, 0.09, 1.46, 0.14, 0.015)
+    ribRear.rotation.y = s * -0.68
+    ribRear.rotation.z = s * 0.06
+
+    // Recessed cryo-radiator cooling louver pods on rear flanks (where steam vents on landing!)
+    const louver = box(capsuleBody, carbonDark, s * 0.56, 1.02, -0.22, 0.12, 0.56, 0.24, 0.015)
+    louver.rotation.y = s * -0.6
+    for (let lv = 0; lv < 4; lv++) {
+      const fin = box(capsuleBody, titanium, s * 0.6, 0.84 + lv * 0.12, -0.23, 0.08, 0.028, 0.2)
+      fin.rotation.y = s * -0.6
+      fin.rotation.z = s * 0.32
+    }
+    const ventGlow = box(capsuleBody, radiatorWarm, s * 0.58, 1.02, -0.22, 0.04, 0.44, 0.12)
+    ventGlow.rotation.y = s * -0.6
+
+    // Interior brushed-titanium exit grab rails & harness shoulder straps
+    cylinder(capsuleBody, titanium, s * 0.33, 1.16, 0.39, 0.018, 0.88, 8)
+    box(capsuleBody, ceramicTrim, s * 0.15, 1.32, -0.24, 0.1, 0.42, 0.06, 0.015)
+  }
+
+  // Interior recessed troop cabin: ergonomic crash-harness backrest, headrest, rear telemetry strip & overhead bay light!
+  box(capsuleBody, carbonDeep, 0, 1.16, -0.34, 0.68, 1.42, 0.08)
+  box(capsuleBody, carbonDark, 0, 1.12, -0.27, 0.44, 0.96, 0.1, 0.03)
+  box(capsuleBody, ceramicTrim, 0, 1.56, -0.24, 0.28, 0.2, 0.1, 0.025)
+  box(capsuleBody, titanium, 0, 0.92, -0.21, 0.34, 0.08, 0.05, 0.01)
+  box(capsuleBody, cabinLit, 0, 1.84, 0.14, 0.52, 0.04, 0.28)
+  box(capsuleBody, cyanLit, 0, 1.72, -0.29, 0.38, 0.045, 0.03)
+
+  // Upper structural collar, chamfered carbon aerospace crown & 4 aero-brake stabilizer vanes
+  cylinder(capsuleBody, carbonDark, 0, 1.98, 0, 0.44, 0.24, 8, 0.56)
+  cylinder(capsuleBody, ceramicWhite, 0, 2.16, 0, 0.32, 0.18, 8, 0.44)
+  cylinder(capsuleBody, carbonDark, 0, 2.32, 0, 0.22, 0.16, 8, 0.31)
+  cylinder(capsuleBody, titanium, 0, 2.44, 0, 0.11, 0.1, 8, 0.19)
+  // Glowing cyan Task Force Aegis orbital collar band
+  cylinder(capsuleBody, cyanLit, 0, 1.9, 0, 0.56, 0.055, 8, 0.57)
+
+  // 4 vectored upper thruster nacelles + canted upper aero-brake fins at 45° corners
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + Math.PI / 4
+    const ca = Math.cos(a)
+    const sa = Math.sin(a)
+    // Gimbaled thruster housing & exhaust nozzle bell
+    const nacelle = box(capsuleBody, carbonDark, ca * 0.62, 1.66, sa * 0.62, 0.22, 0.44, 0.24, 0.03)
+    nacelle.rotation.y = -a
+    const nozzle = cylinder(capsuleBody, titanium, ca * 0.65, 1.38, sa * 0.65, 0.125, 0.2, 10, 0.085)
+    nozzle.rotation.z = ca * 0.22
+    nozzle.rotation.x = -sa * 0.22
+    // Thruster nozzle accent cyan ring
+    const nRing = cylinder(capsuleBody, cyanLit, ca * 0.64, 1.46, sa * 0.64, 0.1, 0.035, 8)
+    nRing.rotation.z = ca * 0.22
+    nRing.rotation.x = -sa * 0.22
+    // Canted upper aero-brake drag vane
+    const vane = box(capsuleBody, ceramicTrim, ca * 0.46, 2.18, sa * 0.46, 0.24, 0.34, 0.055, 0.01)
+    vane.rotation.y = -a
+    vane.rotation.z = -ca * 0.34
+    vane.rotation.x = sa * 0.34
+  }
+  // Twin swept dorsal comms antennae
+  for (const s of [-1, 1]) {
+    const ant = cylinder(capsuleBody, titanium, s * 0.15, 2.58, -0.14, 0.012, 0.44, 6, 0.006)
+    ant.rotation.x = -0.22
+    ant.rotation.z = s * -0.1
+  }
+  bake(capsuleBody)
+
+  // Procedural Aegis corporate livery stencil panels (`AEGIS // 01..08`) on Left & Right ceramic flanks
+  const panelMat = getAegisPodPanelMaterial(podIndex)
+  for (const s of [-1, 1]) {
+    const sideDecal = decal(capsuleGroup, panelMat, s * 0.59, 1.2, 0.14, 0.54, 1.18)
+    sideDecal.rotation.order = 'ZYX'
+    sideDecal.rotation.y = s * (Math.PI / 2)
+    sideDecal.rotation.x = 0
+    sideDecal.rotation.z = s * 0.075
+  }
+
+  // Twin Split-Clamshell Armored Blast Doors (hinged on left/right vertical frames so front exit stays 100% clear!)
+  const makeDoor = (side: -1 | 1) => {
+    const pivot = group(capsuleGroup, side * 0.38, 0.4, 0.5)
+    const doorBody = group(pivot)
+    const innerX = -side * 0.19
+    // Outer ceramic-white beveled armored door leaf
+    box(doorBody, ceramicWhite, innerX, 0.72, 0.04, 0.37, 1.44, 0.09, 0.02)
+    // Inner dark carbon structural reinforcement backing
+    box(doorBody, carbonDark, innerX, 0.72, -0.01, 0.34, 1.38, 0.04)
+    // Top & bottom beveled carbon armor brow / kick strip
+    box(doorBody, carbonDark, innerX, 1.34, 0.08, 0.34, 0.16, 0.04, 0.01)
+    box(doorBody, carbonDark, innerX, 0.14, 0.08, 0.34, 0.22, 0.04, 0.01)
+    // Tinted ballistic armored viewport slit near eye height
+    box(doorBody, viewportGlass, innerX - side * 0.02, 1.1, 0.085, 0.26, 0.14, 0.03, 0.01)
+    // Brushed titanium hinge knuckles + center cyan magnetic seam lock bar
+    box(doorBody, titanium, -side * 0.03, 1.2, 0.06, 0.06, 0.18, 0.08, 0.01)
+    box(doorBody, titanium, -side * 0.03, 0.3, 0.06, 0.06, 0.18, 0.08, 0.01)
+    box(doorBody, cyanLit, -side * 0.365, 0.72, 0.085, 0.028, 0.88, 0.03)
+    box(doorBody, cyanLit, innerX, 0.32, 0.092, 0.28, 0.04, 0.02)
+    bake(doorBody)
+    return pivot
+  }
+  const doorLeftPivot = makeDoor(-1)
+  const doorRightPivot = makeDoor(1)
+
+  // 4 Articulated Hydraulic Shock-Absorbing Landing Legs (stowed flush during plunge, snap out during retro, retract on boost-back!)
+  const legs: OrbitalDropPodLeg[] = []
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + Math.PI / 4
+    const legMount = group(capsuleGroup)
+    legMount.rotation.y = -a
+    const hipPivot = group(legMount, 0.57, 0.78, 0)
+    const legUpper = group(hipPivot)
+    // Upper carbon A-arm fairing + chrome hydraulic shock piston rod
+    box(legUpper, carbonDark, 0.02, -0.26, 0, 0.12, 0.48, 0.15, 0.02)
+    box(legUpper, ceramicTrim, 0.06, -0.22, 0, 0.06, 0.36, 0.11, 0.01)
+    cylinder(legUpper, titanium, 0, -0.58, 0, 0.042, 0.48, 8, 0.048)
+    cylinder(legUpper, cyanLit, 0, -0.44, 0, 0.049, 0.03, 8)
+    bake(legUpper)
+
+    const footPivot = group(hipPivot, 0, -0.82, 0)
+    const footBody = group(footPivot)
+    box(footBody, darkAlloy, 0.04, -0.02, 0, 0.26, 0.07, 0.2, 0.015)
+    box(footBody, carbonDark, 0.04, -0.06, 0, 0.22, 0.03, 0.18)
+    bake(footBody)
+    legs.push({ hipPivot, footPivot })
+  }
+
+  // Top IFF cyan orbital transponder beacon + subtle interior bay spill glow
+  const beaconGlow = glow(capsuleGroup, 0x4cf4ff, 0, 2.58, 0, 0.95)
+  const cabinGlow = glow(capsuleGroup, 0x52f6ff, 0, 1.25, 0.38, 1.65)
+  cabinGlow.visible = false
+
+  // Custom GLSL Molten-Amber Atmospheric Re-Entry Bow-Shock Envelope (parabolic Lathe shell wrapping nose & lower hull!)
+  const reentryMat = createDropPodPlasmaMaterial()
+  const reentryShield = new T.Mesh(bowGeo, reentryMat)
   reentryShield.castShadow = reentryShield.receiveShadow = false
   reentryShield.visible = false
-  root.add(reentryShield)
+  capsuleGroup.add(reentryShield)
 
-  // Retro-thruster braking plumes (4 downward blue-white rocket cones ignited during terminal deceleration!)
+  // Custom GLSL Electric-Cyan Mach-Diamond Vectored Thruster Plumes (pivoted cleanly at nozzle exit y = 1.34!)
   const retroGroup = new T.Group()
-  const retroMat = new T.MeshBasicMaterial({
-    color: new T.Color(0x88f4ff).multiplyScalar(3.0),
-    transparent: true,
-    opacity: 0.92,
-    blending: T.AdditiveBlending,
-    depthWrite: false,
-    toneMapped: false,
-  })
-  const retroGeo = new T.ConeGeometry(0.18, 2.35, 8, 1, true)
+  retroGroup.position.y = 1.34
+  const thrusterMat = createDropPodThrusterMaterial()
   for (let i = 0; i < 4; i++) {
     const a = (i * Math.PI) / 2 + Math.PI / 4
-    const cone = new T.Mesh(retroGeo, retroMat)
-    cone.position.set(Math.cos(a) * 0.64, 0.35, Math.sin(a) * 0.64)
-    cone.castShadow = cone.receiveShadow = false
-    retroGroup.add(cone)
+    const ca = Math.cos(a)
+    const sa = Math.sin(a)
+    const plume = new T.Mesh(plumeGeo, thrusterMat)
+    // Pivot pinned directly at nozzle exit (ca * 0.65, 0, sa * 0.65), flaring cleanly OUTWARD away from hull!
+    plume.position.set(ca * 0.65, 0, sa * 0.65)
+    plume.rotation.z = ca * 0.22
+    plume.rotation.x = -sa * 0.22
+    plume.castShadow = plume.receiveShadow = false
+    retroGroup.add(plume)
+    glow(retroGroup, 0x8ef8ff, ca * 0.66, -0.06, sa * 0.66, 0.58)
   }
-  glow(retroGroup, 0x70f4ff, 0, 0.1, 0, 2.6)
+  const retroGlow = glow(retroGroup, 0x4ef2ff, 0, -1.25, 0, 2.0)
   retroGroup.visible = false
-  root.add(retroGroup)
+  capsuleGroup.add(retroGroup)
 
-  return { root, hatchPivot, beaconGlow, reentryShield, reentryMat, retroGroup, retroMat }
+  return {
+    root,
+    plinthGroup,
+    capsuleGroup,
+    pylonLeft,
+    pylonRight,
+    shieldMesh,
+    shieldMat,
+    plinthGlow,
+    plinthEmitterMat,
+    heatShieldMat,
+    naniteUniforms,
+    doorLeftPivot,
+    doorRightPivot,
+    legs,
+    beaconGlow,
+    cabinGlow,
+    reentryShield,
+    reentryMat,
+    retroGroup,
+    thrusterMat,
+    retroGlow,
+  }
 }
 
 /**

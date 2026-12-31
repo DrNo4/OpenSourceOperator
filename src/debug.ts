@@ -738,6 +738,8 @@ export type DevBridgeSandbox = {
     friendlyDropsCalled: number
     enemyQrfDispatched: number
     activePodCount: number
+    activeCoverPlinthCount: number
+    getPodPhases(): readonly string[]
     activeGunshipCount: number
   }
   mission: {
@@ -937,6 +939,8 @@ export function installDevBridge(
         aliveFriendlies: g.activeFriendlyCount(),
         totalBots: g.bots.length,
         activePods: g.reinforcements.activePodCount,
+        activeCoverPlinths: g.reinforcements.activeCoverPlinthCount,
+        podPhases: g.reinforcements.getPodPhases(),
         activeGunships: g.reinforcements.activeGunshipCount,
         activeRockets: g.rockets.length,
         activeGrenades: g.grenades.length,
