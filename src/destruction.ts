@@ -1589,10 +1589,16 @@ export class WorldDestructionSystem {
   private carveVisualsActive = false
   private unifiedCraterMat: T.MeshStandardMaterial
   private carveDepthMat: T.MeshDepthMaterial
+  private carveDepthDoubleMat: T.MeshDepthMaterial
+  private carveDepthMapMat: T.MeshDepthMaterial
+  private carveDepthDoubleMapMat: T.MeshDepthMaterial
+  private depthDummyTex: T.DataTexture
   private heRubbleGroup = new T.Group()
   private rubbleColliders: R.Collider[] = []
   private ownedMaterials: T.Material[] = []
   private ownedWorldMaterials: T.Material[] = []
+  private sectorClonedBySrc = new Map<T.Material, T.Material>()
+  private worldClonedBySrc = new Map<T.Material, T.Material>()
   private capSphereGeo: T.SphereGeometry
   private rubbleBoxGeo: T.BoxGeometry
   private rubbleRodGeo: T.CylinderGeometry
@@ -1623,7 +1629,19 @@ export class WorldDestructionSystem {
     scene.add(this.root)
 
     this.unifiedCraterMat = createUnifiedCraterPbrMaterial(this.uniforms)
+    this.depthDummyTex = new T.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, T.RGBAFormat)
+    this.depthDummyTex.needsUpdate = true
     this.carveDepthMat = createCarveDepthMaterial(this.uniforms)
+    this.carveDepthMat.side = T.BackSide
+    this.carveDepthDoubleMat = createCarveDepthMaterial(this.uniforms)
+    this.carveDepthDoubleMat.side = T.DoubleSide
+    // WebGLShadowMap sets `depthMat.map = meshMat.map` unconditionally, turning on USE_MAP for textured walls/boulders!
+    this.carveDepthMapMat = createCarveDepthMaterial(this.uniforms)
+    this.carveDepthMapMat.side = T.BackSide
+    this.carveDepthMapMat.map = this.depthDummyTex
+    this.carveDepthDoubleMapMat = createCarveDepthMaterial(this.uniforms)
+    this.carveDepthDoubleMapMat.side = T.DoubleSide
+    this.carveDepthDoubleMapMat.map = this.depthDummyTex
 
     this.rubbleBoxGeo = new T.BoxGeometry(1, 1, 1)
     this.rubbleBoxGeo.userData.shared = true
@@ -1693,7 +1711,7 @@ export class WorldDestructionSystem {
     }
     this.worldBindings.push(binding)
     if (this.carveVisualsActive) {
-      this.applyBindings([binding], this.ownedWorldMaterials)
+      this.applyBindings([binding], this.ownedWorldMaterials, this.worldClonedBySrc)
     }
   }
 
@@ -1707,8 +1725,11 @@ export class WorldDestructionSystem {
     this.attachWorldCarvableMesh(mesh)
   }
 
-  private applyBindings(bindings: CarveMeshBinding[], ownedBucket: T.Material[]) {
-    const clonedBySrc = new Map<T.Material, T.Material>()
+  private prepareBindings(
+    bindings: CarveMeshBinding[],
+    ownedBucket: T.Material[],
+    clonedBySrc: Map<T.Material, T.Material>,
+  ) {
     const getCarved = (src: T.Material): T.Material => {
       if (src.userData.__osoCarveInjected) return src
       if (src.userData.carveInPlace) {
@@ -1730,18 +1751,133 @@ export class WorldDestructionSystem {
       if (!b.carveMat) {
         b.carveMat = Array.isArray(b.origMat) ? b.origMat.map((m) => getCarved(m)) : getCarved(b.origMat)
       }
-      b.mesh.material = b.carveMat
+    }
+  }
+
+  private applyBindings(
+    bindings: CarveMeshBinding[],
+    ownedBucket: T.Material[],
+    clonedBySrc: Map<T.Material, T.Material>,
+  ) {
+    this.prepareBindings(bindings, ownedBucket, clonedBySrc)
+    for (const b of bindings) {
+      if (b.carveMat) b.mesh.material = b.carveMat
       if (b.mesh.castShadow && !b.origDepth) {
         b.mesh.customDepthMaterial = this.carveDepthMat
       }
     }
   }
 
+  /**
+   * Pre-create carved material clones & return lightweight proxy groups for startup / sector-switch GPU shader
+   * precompilation without activating carve visuals before the first blast (zero steady-state overhead!).
+   */
+  buildPrewarmObjects(includeWorld = true): {
+    worldGroup: T.Group
+    depthGroup: T.Group
+    dispose: () => void
+  } {
+    this.prepareBindings(this.sectorBindings, this.ownedMaterials, this.sectorClonedBySrc)
+    if (includeWorld) {
+      this.prepareBindings(this.worldBindings, this.ownedWorldMaterials, this.worldClonedBySrc)
+    }
+
+    const worldGroup = new T.Group()
+    const depthGroup = new T.Group()
+    const tempGeos: T.BufferGeometry[] = []
+    const seen = new Set<string>()
+    let sawShadowStatic = false
+    let sawShadowInstanced = false
+
+    const addBindingProxies = (bindings: CarveMeshBinding[]) => {
+      for (let i = 0; i < bindings.length; i++) {
+        const b = bindings[i]
+        const srcMesh = b.mesh
+        const geo = srcMesh.geometry
+        if (!geo) continue
+        const isInst = (srcMesh as T.InstancedMesh).isInstancedMesh === true
+        const hasInstColor = isInst && !!(srcMesh as T.InstancedMesh).instanceColor
+        if (srcMesh.castShadow && !b.origDepth) {
+          if (isInst) sawShadowInstanced = true
+          else sawShadowStatic = true
+        }
+        const carveMats = !b.carveMat ? [] : Array.isArray(b.carveMat) ? b.carveMat : [b.carveMat]
+        const hasCol = !!geo.attributes.color
+        const hasUv = !!geo.attributes.uv
+        const hasNorm = !!geo.attributes.normal
+        const hasTan = !!geo.attributes.tangent
+        for (let mi = 0; mi < carveMats.length; mi++) {
+          const mat = carveMats[mi]
+          const key = `${mat.uuid}|${isInst ? 1 : 0}|${hasInstColor ? 1 : 0}|${srcMesh.receiveShadow ? 1 : 0}|${hasCol ? 1 : 0}|${hasUv ? 1 : 0}|${hasNorm ? 1 : 0}|${hasTan ? 1 : 0}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          let proxy: T.Mesh
+          if (isInst) {
+            const im = new T.InstancedMesh(geo, mat, 1)
+            if (hasInstColor) {
+              im.instanceColor = new T.InstancedBufferAttribute(new Float32Array(3), 3)
+            }
+            proxy = im
+          } else {
+            proxy = new T.Mesh(geo, mat)
+          }
+          proxy.receiveShadow = srcMesh.receiveShadow
+          proxy.castShadow = false
+          worldGroup.add(proxy)
+        }
+      }
+    }
+
+    addBindingProxies(this.sectorBindings)
+    if (includeWorld) addBindingProxies(this.worldBindings)
+
+    const craterGeo = new T.PlaneGeometry(1, 1)
+    tempGeos.push(craterGeo)
+    const craterProxy = new T.Mesh(craterGeo, this.unifiedCraterMat)
+    craterProxy.receiveShadow = true
+    worldGroup.add(craterProxy)
+
+    for (const mat of [this.rubbleMat, this.slabMat, this.scorchedMat, this.rebarMat, this.steelBeamMat]) {
+      const m = new T.Mesh(this.rubbleBoxGeo, mat)
+      m.receiveShadow = true
+      worldGroup.add(m)
+    }
+
+    if (sawShadowStatic || includeWorld) {
+      depthGroup.add(
+        new T.Mesh(this.rubbleBoxGeo, this.carveDepthMat),
+        new T.Mesh(this.rubbleBoxGeo, this.carveDepthDoubleMat),
+        new T.Mesh(this.rubbleBoxGeo, this.carveDepthMapMat),
+        new T.Mesh(this.rubbleBoxGeo, this.carveDepthDoubleMapMat),
+      )
+    }
+    if (sawShadowInstanced || includeWorld) {
+      for (const dm of [
+        this.carveDepthMat,
+        this.carveDepthDoubleMat,
+        this.carveDepthMapMat,
+        this.carveDepthDoubleMapMat,
+      ]) {
+        const im = new T.InstancedMesh(this.rubbleBoxGeo, dm, 1)
+        im.instanceColor = new T.InstancedBufferAttribute(new Float32Array(3), 3)
+        depthGroup.add(im)
+      }
+    }
+
+    return {
+      worldGroup,
+      depthGroup,
+      dispose: () => {
+        for (const g of tempGeos) g.dispose()
+      },
+    }
+  }
+
   private activateCarveVisuals() {
     if (this.carveVisualsActive) return
     this.carveVisualsActive = true
-    this.applyBindings(this.sectorBindings, this.ownedMaterials)
-    this.applyBindings(this.worldBindings, this.ownedWorldMaterials)
+    this.applyBindings(this.sectorBindings, this.ownedMaterials, this.sectorClonedBySrc)
+    this.applyBindings(this.worldBindings, this.ownedWorldMaterials, this.worldClonedBySrc)
   }
 
   private deactivateCarveVisuals() {
@@ -2860,6 +2996,7 @@ export class WorldDestructionSystem {
     for (const c of this.rubbleColliders) this.world.removeCollider(c, true)
     this.rubbleColliders.length = 0
     this.sectorBindings.length = 0
+    this.sectorClonedBySrc.clear()
     for (const m of this.ownedMaterials) m.dispose()
     this.ownedMaterials.length = 0
     if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
@@ -2868,6 +3005,7 @@ export class WorldDestructionSystem {
   dispose() {
     this.clearBeforeSectorDispose()
     this.worldBindings.length = 0
+    this.worldClonedBySrc.clear()
     for (const m of this.ownedWorldMaterials) m.dispose()
     this.ownedWorldMaterials.length = 0
     for (const c of this.caps) {
@@ -2877,6 +3015,10 @@ export class WorldDestructionSystem {
     this.caps.length = 0
     this.unifiedCraterMat.dispose()
     this.carveDepthMat.dispose()
+    this.carveDepthDoubleMat.dispose()
+    this.carveDepthMapMat.dispose()
+    this.carveDepthDoubleMapMat.dispose()
+    this.depthDummyTex.dispose()
     this.capSphereGeo.dispose()
     this.rubbleBoxGeo.dispose()
     this.rubbleRodGeo.dispose()

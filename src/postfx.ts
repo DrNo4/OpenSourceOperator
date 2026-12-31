@@ -16,6 +16,56 @@ export type PostFXParams = {
   outdoor?: number
 }
 
+export type PostFXPrewarmOptions = {
+  worldExtras?: T.Object3D | null
+  depthExtras?: T.Object3D | null
+  textures?: readonly T.Texture[]
+  includeWorldScene?: boolean
+  includeViewScene?: boolean
+  timeoutMs?: number
+}
+
+type InternalProgram = {
+  isReady?: () => boolean
+  getUniforms?: () => unknown
+}
+
+function collectObjectTextures(root: T.Object3D | null | undefined, out: Set<T.Texture>) {
+  if (!root) return
+  const addFromMat = (mat: T.Material) => {
+    const m = mat as unknown as Record<string, unknown>
+    for (const k of [
+      'map',
+      'normalMap',
+      'roughnessMap',
+      'metalnessMap',
+      'emissiveMap',
+      'alphaMap',
+      'aoMap',
+      'bumpMap',
+      'clearcoatNormalMap',
+    ]) {
+      const v = m[k]
+      if (v instanceof T.Texture) out.add(v)
+    }
+    if (mat instanceof T.ShaderMaterial && mat.uniforms) {
+      for (const k of Object.keys(mat.uniforms)) {
+        const u = mat.uniforms[k]?.value
+        if (u instanceof T.Texture) out.add(u)
+      }
+    }
+  }
+  root.traverse((obj) => {
+    const mat = (obj as { material?: T.Material | T.Material[] }).material
+    if (!mat) return
+    if (Array.isArray(mat)) {
+      for (let i = 0; i < mat.length; i++) addFromMat(mat[i])
+    } else {
+      addFromMat(mat)
+    }
+  })
+}
+
 const VERT = /* glsl */ `
 varying vec2 vUv;
 void main() {
@@ -711,6 +761,8 @@ export class PostFX {
   private maxTargetSize = 4096
   private maxFormatSamples = 4
   private supportedSamples: number[] | null = null
+  private shadowCompileCam = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
+  private finalizedPrograms = new WeakSet<object>()
 
   constructor(private renderer: T.WebGLRenderer) {
     this.refreshCapabilities()
@@ -1043,6 +1095,139 @@ export class PostFX {
     this.width = Math.min(limit, Math.max(2, Math.round(curW * scale)))
     this.height = Math.min(limit, Math.max(2, Math.round(curH * scale)))
     this.allocateTargets(this.width, this.height)
+  }
+
+  /** Eagerly upload procedural textures & generate mipmaps to VRAM off the combat frame. */
+  initTextures(textures: Iterable<T.Texture>) {
+    const gl = this.renderer.getContext()
+    if (gl.isContextLost()) return
+    for (const tex of textures) {
+      if (!tex) continue
+      try {
+        this.renderer.initTexture(tex)
+      } catch {}
+    }
+  }
+
+  /**
+   * Batch-compile all visible AND hidden scene shaders, dynamic proxy materials, viewmodel weapons,
+   * and shadow-depth materials against the EXACT HDR PostFX render targets (so program cache keys match 100%),
+   * then asynchronously await parallel shader link completion (`KHR_parallel_shader_compile`) and finalize
+   * `onFirstUse()` uniform/attribute caches so first-action frames never stall inside `gl.getProgramInfoLog`.
+   */
+  async prewarmAsync(
+    worldScene: T.Scene,
+    worldCamera: T.Camera,
+    viewScene: T.Scene | null,
+    viewCamera: T.Camera | null,
+    opts: PostFXPrewarmOptions = {},
+  ): Promise<void> {
+    const r = this.renderer
+    const gl = r.getContext()
+    if (gl.isContextLost()) return
+
+    const worldTarget = this.worldTarget ?? this.sceneTarget
+    const prevTarget = r.getRenderTarget()
+
+    // 1. Eagerly upload all hidden-mesh & extra procedural textures to VRAM (eliminates first-hit texSubImage2D stalls)
+    const texSet = new Set<T.Texture>()
+    if (opts.textures) {
+      for (let i = 0; i < opts.textures.length; i++) texSet.add(opts.textures[i])
+    }
+    if (opts.includeWorldScene !== false) collectObjectTextures(worldScene, texSet)
+    if (opts.worldExtras) collectObjectTextures(opts.worldExtras, texSet)
+    if (opts.includeViewScene !== false) collectObjectTextures(viewScene, texSet)
+    this.initTextures(texSet)
+
+    // 2. Submit ALL shader compiles & links in one parallel batch BEFORE any readiness check!
+    try {
+      r.setRenderTarget(worldTarget)
+      if (opts.includeWorldScene !== false) {
+        r.compile(worldScene, worldCamera)
+      }
+      if (opts.worldExtras) {
+        r.compile(opts.worldExtras, worldCamera, worldScene)
+      }
+      if (opts.includeViewScene !== false && viewScene && viewCamera) {
+        r.setRenderTarget(this.sceneTarget)
+        r.compile(viewScene, viewCamera)
+      }
+      if (opts.depthExtras) {
+        // WebGLShadowMap invokes renderBufferDirect(shadowCamera, null, ...) while worldScene's renderState
+        // (lights + shadowMap) is active, so fog is null while lights/shadow flags come from worldScene!
+        opts.depthExtras.traverse((obj) => {
+          if ((obj as T.Mesh).isMesh) obj.receiveShadow = true
+        })
+        r.setRenderTarget(this.sceneTarget)
+        const savedFog = worldScene.fog
+        worldScene.fog = null
+        try {
+          r.compile(opts.depthExtras, this.shadowCompileCam, worldScene)
+        } finally {
+          worldScene.fog = savedFog
+        }
+      }
+    } finally {
+      r.setRenderTarget(prevTarget)
+    }
+
+    // 3. Collect all unfinalized WebGLPrograms & poll KHR_parallel_shader_compile without blocking main thread
+    const allPrograms = (r.info.programs ?? []) as unknown as InternalProgram[]
+    const pending: InternalProgram[] = []
+    for (let i = 0; i < allPrograms.length; i++) {
+      const p = allPrograms[i]
+      if (p && !this.finalizedPrograms.has(p)) pending.push(p)
+    }
+    if (pending.length === 0) return
+
+    const finalize = (p: InternalProgram) => {
+      if (this.finalizedPrograms.has(p)) return
+      this.finalizedPrograms.add(p)
+      try {
+        p.getUniforms?.()
+      } catch {}
+    }
+
+    const hasParallel = r.extensions.get('KHR_parallel_shader_compile') !== null
+    const deadline = performance.now() + (opts.timeoutMs ?? 4500)
+
+    await new Promise<void>((resolve) => {
+      const poll = () => {
+        if (gl.isContextLost()) {
+          resolve()
+          return
+        }
+        for (let i = pending.length - 1; i >= 0; i--) {
+          const p = pending[i]
+          let ready = true
+          if (hasParallel && typeof p.isReady === 'function') {
+            try {
+              ready = p.isReady()
+            } catch {
+              ready = true
+            }
+          }
+          if (ready) {
+            finalize(p)
+            pending.splice(i, 1)
+          }
+        }
+        if (pending.length === 0) {
+          resolve()
+          return
+        }
+        if (performance.now() >= deadline) {
+          for (let i = 0; i < pending.length; i++) finalize(pending[i])
+          pending.length = 0
+          resolve()
+          return
+        }
+        window.setTimeout(poll, 8)
+      }
+
+      if (hasParallel) poll()
+      else window.setTimeout(poll, 8)
+    })
   }
 
   render(

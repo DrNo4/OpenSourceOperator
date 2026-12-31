@@ -6,6 +6,7 @@ import type { RadioEvent } from './ai'
 import type { FirearmId } from './weapons'
 import { isDroneGrenade, isHeGrenade, type GrenadeKind } from './grenades'
 import { injectCarveDiscardOnly, type CarveUniforms } from './destruction'
+import { isSoftwareRenderMode } from './shaders'
 import {
   OBJECT_IMPACT_CONFIG,
   createInstancedDecalAtlasMaterial,
@@ -428,6 +429,7 @@ export class Effects {
   private decalMesh: T.InstancedMesh
   private flashLights: FlashLightSlot[] = []
   private saberWorldLight: T.PointLight
+  readonly sectorAccentLights: T.PointLight[] = []
   private ball = new T.IcosahedronGeometry(0.112, 1)
   private tracerGeo = new T.BoxGeometry(0.036, 0.036, 0.56)
   private laserGeo = new T.BoxGeometry(1, 1, 1)
@@ -454,6 +456,15 @@ export class Effects {
   private previewLaserBeam!: T.Mesh
   private previewLaserMat!: T.MeshBasicMaterial
   private floorHeightAt: ((x: number, z: number) => number) | null = null
+  // Pinned prototype materials keep compiled dynamic VFX WebGLPrograms alive (`usedTimes >= 1`)!
+  private pinnedPrewarmMats: T.Material[] | null = null
+
+  /** Reset pooled sector architectural accent PointLights to off (intensity = 0) without removing them from scene. */
+  resetSectorAccentLights() {
+    for (let i = 0; i < this.sectorAccentLights.length; i++) {
+      this.sectorAccentLights[i].intensity = 0
+    }
+  }
 
   /** Optional dynamic crater floor sampler so explosion slabs/debris fall inside carved craters instead of hovering at y = 0! */
   setFloorHeightSampler(fn: ((x: number, z: number) => number) | null) {
@@ -657,6 +668,17 @@ export class Effects {
     this.saberWorldLight = new T.PointLight(0x3ce8ff, 0, 6.4, 1.65)
     this.saberWorldLight.castShadow = false
     scene.add(this.saberWorldLight)
+
+    // Pre-allocate 2 permanent pooled sector architectural accent PointLights on the world scene
+    // so switching between Sandbox, Compound & Ironspire Vault NEVER changes NUM_POINT_LIGHTS!
+    if (!isSoftwareRenderMode()) {
+      for (let i = 0; i < 2; i++) {
+        const light = new T.PointLight(0xffffff, 0, 18, 1.55)
+        light.castShadow = false
+        scene.add(light)
+        this.sectorAccentLights.push(light)
+      }
+    }
 
     // Pre-allocate pooled sniper telegraph lasers & frag grenade visuals so scene.children stays strictly bounded
     for (let i = 0; i < 8; i++) {
@@ -4611,5 +4633,90 @@ export class Effects {
       nv.ring.visible = false
     }
     this.hideGrenadePreview()
+  }
+
+  /**
+   * Return lightweight temporary proxy meshes & core VFX textures for startup GPU shader precompilation
+   * (bolts, dynamic glowing/static/cooled prop decals, instanced slab shadow depth, decal atlas & smoke).
+   */
+  buildPrewarmObjects(): {
+    worldGroup: T.Group
+    depthGroup: T.Group
+    textures: T.Texture[]
+    dispose: () => void
+  } {
+    const worldGroup = new T.Group()
+    const depthGroup = new T.Group()
+
+    if (!this.pinnedPrewarmMats) {
+      const boltMat = new T.MeshBasicMaterial({ color: 0xffcc44, toneMapped: false })
+      const propGlowMat = new T.MeshStandardMaterial({
+        map: this.atlas.map,
+        normalMap: this.atlas.normalMap,
+        normalScale: new T.Vector2(1.25, 1.25),
+        roughnessMap: this.atlas.roughnessMap,
+        roughness: 1,
+        metalness: 0.25,
+        emissive: 0xff9a24,
+        emissiveMap: this.atlas.emissiveMap,
+        emissiveIntensity: 2.2,
+        envMapIntensity: 1.15,
+        transparent: true,
+        opacity: 0.97,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+      })
+      const instDepthMat = new T.MeshDepthMaterial({
+        depthPacking: T.RGBADepthPacking,
+        side: T.BackSide,
+      })
+      const instDepthDoubleMat = new T.MeshDepthMaterial({
+        depthPacking: T.RGBADepthPacking,
+        side: T.DoubleSide,
+      })
+      const instDepthMapMat = new T.MeshDepthMaterial({
+        depthPacking: T.RGBADepthPacking,
+        side: T.BackSide,
+        map: this.atlas.map,
+      })
+      this.pinnedPrewarmMats = [boltMat, propGlowMat, instDepthMat, instDepthDoubleMat, instDepthMapMat]
+    }
+
+    const [boltMat, propGlowMat, instDepthMat, instDepthDoubleMat, instDepthMapMat] = this.pinnedPrewarmMats
+
+    const boltProxy = new T.Mesh(this.ball, boltMat)
+    boltProxy.castShadow = boltProxy.receiveShadow = false
+    worldGroup.add(boltProxy)
+
+    const tileGeo = this.atlas.tileGeos.concrete_small
+    const mGlow = new T.Mesh(tileGeo, propGlowMat)
+    const mCool = new T.Mesh(tileGeo, this.getPropCooledMat())
+    const mStatic = new T.Mesh(tileGeo, this.atlas.propStaticMat)
+    mGlow.castShadow = mCool.castShadow = mStatic.castShadow = false
+    mGlow.receiveShadow = mCool.receiveShadow = mStatic.receiveShadow = false
+    worldGroup.add(mGlow, mCool, mStatic)
+
+    for (const dm of [instDepthMat, instDepthDoubleMat, instDepthMapMat]) {
+      const p = new T.InstancedMesh(this.slabGeo, dm, 1)
+      p.instanceColor = new T.InstancedBufferAttribute(new Float32Array(3), 3)
+      depthGroup.add(p)
+    }
+    depthGroup.add(new T.Mesh(this.slabGeo, instDepthMat), new T.Mesh(this.slabGeo, instDepthMapMat))
+
+    const textures: T.Texture[] = [
+      smokeTexture,
+      this.atlas.map,
+      this.atlas.normalMap,
+      this.atlas.roughnessMap,
+      this.atlas.emissiveMap,
+    ]
+
+    return {
+      worldGroup,
+      depthGroup,
+      textures,
+      dispose: () => {},
+    }
   }
 }

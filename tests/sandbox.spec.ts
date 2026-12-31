@@ -9412,7 +9412,8 @@ test('alternate futuristic ammo modes: B toggle, VX-07 5.56 AP & Bolter M-RPG, K
     run(1)
     g.release()
     const singularitySpawned = g.singularities.length === 1
-    const constantPointLights = basePointLights <= 3 && countWorldPointLights() === basePointLights
+    // 2 flashLights + 1 saberWorldLight + 2 permanent pooled sector accent lights (constant across all sectors!)
+    const constantPointLights = basePointLights <= 5 && countWorldPointLights() === basePointLights
     run(48) // Mid-vortex (~0.8s): crate & bots pulled violently inward!
     const crateMidDist = Math.hypot(crate.body.translation().x - 0, crate.body.translation().z - 2.3)
     const singularityPulledProp = crateMidDist < crateStartDist - 0.5
@@ -12819,10 +12820,7 @@ test('hardens PostFX sun projection, sector/squad retention, ragdoll/rayObb/loco
       wCam.near = 0.1
       wCam.far = 120
       wCam.updateProjectionMatrix()
-      const box = new T.Mesh(
-        new T.BoxGeometry(6, 6, 6),
-        new T.MeshBasicMaterial({ color: 0xe8b070 }),
-      )
+      const box = new T.Mesh(new T.BoxGeometry(6, 6, 6), new T.MeshBasicMaterial({ color: 0xe8b070 }))
       // Pick exact orientation perpendicular to SUN_DIRECTION in the vertical sun plane (x_view = 0, z_view = 0 -> 0/0 NaN previously)
       const sunHoriz = new V(SUN_DIRECTION.x, 0, SUN_DIRECTION.z).normalize()
       const perpFwd = new V(
@@ -12971,7 +12969,8 @@ test('hardens PostFX sun projection, sector/squad retention, ragdoll/rayObb/loco
     chestBone.body.setLinvel({ x: 0, y: 0, z: 0 }, true)
     const goodEvents: { speed: number }[] = []
     const goodSpeed = rag.detectImpacts(1 / 60, -20, goodEvents as never)
-    const validImpactStillFires = goodSpeed > 4 && goodEvents.length > 0 && Number.isFinite(goodEvents[0].speed)
+    const validImpactStillFires =
+      goodSpeed > 4 && goodEvents.length > 0 && Number.isFinite(goodEvents[0].speed)
     const h3RagdollDetectImpactsRejectsNonFinite = noPoisonEvents && validImpactStillFires
 
     // H4: rayObb rejects singular/NaN bone matrices & negative/NaN maxDist while preserving valid maxDist = Infinity
@@ -13163,11 +13162,7 @@ test('hardens PostFX sun projection, sector/squad retention, ragdoll/rayObb/loco
     const voidExpiredCleanly = tgAny.dropCount === 0 && tgAny.gibCount === 0 && tgAny.pieces.length === 0
     testGore.clear()
     const h6GoreDropsGibsPiecesFallOffLedgesAndCraters =
-      zeroMidAirMicros &&
-      zeroMidAirPools &&
-      gibLandedInCrater &&
-      limbLandedInCrater &&
-      voidExpiredCleanly
+      zeroMidAirMicros && zeroMidAirPools && gibLandedInCrater && limbLandedInCrater && voidExpiredCleanly
 
     // H7: GoreSystem.removePoolsInRadius purges pieces, gibs, drops & strands inside crater while keeping outside ones
     g.reset()
@@ -13253,11 +13248,17 @@ test('hardens PostFX sun projection, sector/squad retention, ragdoll/rayObb/loco
     const paneTangent = new V().crossVectors(new V(0, 1, 0), pane.normal).normalize()
     const edgeCases = [
       {
-        pt: pane.worldCenter.clone().add(new V(0, pane.height * 0.5, 0)).addScaledVector(pane.normal, 0.02),
+        pt: pane.worldCenter
+          .clone()
+          .add(new V(0, pane.height * 0.5, 0))
+          .addScaledVector(pane.normal, 0.02),
         norm: new V(0, 1, 0),
       },
       {
-        pt: pane.worldCenter.clone().add(new V(0, -pane.height * 0.5, 0)).addScaledVector(pane.normal, -0.02),
+        pt: pane.worldCenter
+          .clone()
+          .add(new V(0, -pane.height * 0.5, 0))
+          .addScaledVector(pane.normal, -0.02),
         norm: new V(0, -1, 0),
       },
       {
@@ -13398,5 +13399,294 @@ test('hardens PostFX sun projection, sector/squad retention, ragdoll/rayObb/loco
     h8NovaVaporizeBarriersSyncsTacticalNav: true,
     h9GlassEdgeHitsYieldOrthonormalInPaneBasis: true,
     h10RocketAndGrenadeAvoidFullRigTraversalAndDuplicateRaycast: true,
+  })
+})
+
+test('first-action stutter prevention: constant sector PointLights, prewarmed GPU/carve/shadow shaders, tier-1 gore/wound textures & non-blocking audio prewarm', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const T: typeof import('three') = await import(threeUrl)
+    const harnessUrl = '/tests/harness.ts'
+    const { R }: typeof import('./harness') = await import(harnessUrl)
+    await R.init()
+
+    const desertUrl = '/src/desert.ts'
+    const sandboxUrl = '/src/sandbox.ts'
+    const viewUrl = '/src/view.ts'
+    const postfxUrl = '/src/postfx.ts'
+    const shadersUrl = '/src/shaders.ts'
+    const impactsUrl = '/src/impacts.ts'
+    const audioUrl = '/src/audio.ts'
+    const { desert }: typeof import('../src/desert') = await import(desertUrl)
+    const { Sandbox }: typeof import('../src/sandbox') = await import(sandboxUrl)
+    const { View }: typeof import('../src/view') = await import(viewUrl)
+    const { PostFX }: typeof import('../src/postfx') = await import(postfxUrl)
+    const { setSoftwareRenderMode }: typeof import('../src/shaders') = await import(shadersUrl)
+    const { CORE_WOUND_KINDS, hasWoundTextureSet }: typeof import('../src/impacts') = await import(impactsUrl)
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+
+    // Keep full hardware shader mode enabled during this dedicated prewarm verification
+    setSoftwareRenderMode(false)
+
+    const canvas = document.createElement('canvas')
+    canvas.width = 128
+    canvas.height = 128
+    const renderer = new T.WebGLRenderer({ canvas, antialias: false })
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.type = T.PCFSoftShadowMap
+    renderer.toneMapping = T.NoToneMapping
+    renderer.outputColorSpace = T.SRGBColorSpace
+    renderer.autoClear = false
+    renderer.setSize(128, 128, false)
+
+    const scene = new T.Scene()
+    const camera = new T.PerspectiveCamera(68, 1, 0.045, 280)
+    const post = new PostFX(renderer)
+    post.resize(128, 128, 1, true)
+    const { bakeSky, setArenaProfile, setCraterHole, carvableMeshes } = desert(scene, {
+      highQualityShadows: false,
+      maxShadowSize: 512,
+    })
+    const g = new Sandbox(
+      scene,
+      camera,
+      (mode) => setArenaProfile(mode),
+      (active, cx, cz, radius) => {
+        const cg = setCraterHole(active, cx, cz, radius)
+        if (cg) g.attachWorldCarvableMesh(cg)
+      },
+    )
+    for (const m of carvableMeshes) g.attachWorldCarvableMesh(m)
+    const view = new View(g)
+    bakeSky(renderer, view.scene)
+
+    const countVisiblePointLights = (root: import('three').Object3D) => {
+      let n = 0
+      const walk = (o: import('three').Object3D) => {
+        if (!o.visible) return
+        if ((o as { isPointLight?: boolean }).isPointLight) n++
+        for (const ch of o.children) walk(ch)
+      }
+      walk(root)
+      return n
+    }
+
+    // 1. Strictly constant NUM_POINT_LIGHTS across ALL sectors & Vault crater states!
+    const lightsSandbox = countVisiblePointLights(scene)
+    g.setMode('mission')
+    const lightsMission = countVisiblePointLights(scene)
+    g.setMode('airstrike')
+    const lightsVaultIntact = countVisiblePointLights(scene)
+    const gAny = g as unknown as {
+      sector: { craterBase?: (style?: 'jdam' | 'nova') => void; restoreBase?: () => void }
+      destruction: {
+        carveVisualsActive: boolean
+        sectorBindings: { mesh: import('three').Mesh; origMat: unknown; carveMat?: unknown }[]
+        applyCarve: (
+          pos: import('three').Vector3,
+          r: number,
+          mode: 'he' | 'nova',
+          opts?: { skipRubble?: boolean },
+        ) => void
+      }
+    }
+    gAny.sector.craterBase?.('jdam')
+    const lightsVaultJdam = countVisiblePointLights(scene)
+    gAny.sector.craterBase?.('nova')
+    const lightsVaultNova = countVisiblePointLights(scene)
+    gAny.sector.restoreBase?.()
+    g.setMode('sandbox')
+    const lightsBackSandbox = countVisiblePointLights(scene)
+    const constantPointLightsAcrossSectors =
+      lightsSandbox === 5 &&
+      lightsMission === 5 &&
+      lightsVaultIntact === 5 &&
+      lightsVaultJdam === 5 &&
+      lightsVaultNova === 5 &&
+      lightsBackSandbox === 5
+
+    // 2. Prewarm GPU shaders, carve clones, shadow-depth shaders & core gore/wound textures cleanly
+    const childrenBeforePrewarm = scene.children.length
+    const pre = g.buildGpuPrewarmObjects(true)
+    const carveMaterialsPreparedWithoutActivating =
+      !gAny.destruction.carveVisualsActive &&
+      gAny.destruction.sectorBindings.length > 0 &&
+      gAny.destruction.sectorBindings.every((b) => !!b.carveMat && b.mesh.material === b.origMat)
+    try {
+      await post.prewarmAsync(scene, camera, view.scene, view.camera, {
+        worldExtras: pre.worldExtras,
+        depthExtras: pre.depthExtras,
+        textures: pre.textures,
+        includeWorldScene: true,
+        includeViewScene: true,
+      })
+    } finally {
+      pre.dispose()
+    }
+    const zeroSceneChildLeakFromPrewarm = scene.children.length === childrenBeforePrewarm
+    const coreWoundsPrewarmed = CORE_WOUND_KINDS.every((k) => hasWoundTextureSet(k))
+
+    // Render one baseline frame before arming gl.linkProgram counter (compiles PostFX fullscreen quads)
+    const renderFrame = () => {
+      g.sync(1)
+      g.look(g.renderPosition)
+      view.update(1 / 60)
+      post.render(
+        scene,
+        camera,
+        view.root.visible ? view.scene : null,
+        view.root.visible ? view.camera : null,
+        {
+          time: g.time,
+          bulletTime: g.bulletTimeBlend,
+          damage: 0,
+          lowHealth: 0,
+          suppression: 0,
+          shake: 0,
+          flash: g.blastFlash,
+          outdoor: 1,
+        },
+      )
+    }
+    renderFrame()
+
+    // 3. Instrument gl.linkProgram: first M-90 sniper kill + first HE blast/carve must compile ZERO new WebGL programs!
+    const gl = renderer.getContext()
+    while (gl.getError() !== 0) {}
+    let runtimeLinks = 0
+    const origLink = gl.linkProgram.bind(gl)
+    gl.linkProgram = ((prog: WebGLProgram) => {
+      runtimeLinks++
+      return origLink(prog)
+    }) as typeof gl.linkProgram
+
+    let firstSnipeLinks = -1
+    let firstHeBlastLinks = -1
+    try {
+      // First action A: Equip M-90 Railgun & snipe a living bot
+      g.selectWeapon('m90')
+      const target = g.bots.find((b) => b.anatomy.alive && b.team === 'enemy')!
+      const bp = target.body.translation()
+      const p = g.player.translation()
+      const dx = bp.x - p.x
+      const dy = bp.y + 0.35 - (p.y + 0.72)
+      const dz = bp.z - p.z
+      g.yaw = Math.atan2(-dx, -dz)
+      g.pitch = Math.atan2(dy, Math.hypot(dx, dz))
+      g.look()
+      g.key('Fire')
+      for (let i = 0; i < 4; i++) g.tick()
+      g.release()
+      for (let i = 0; i < 8; i++) g.tick()
+      renderFrame()
+      firstSnipeLinks = runtimeLinks
+
+      // First action B: Trigger HE environment carve + explosion VFX + shadow pass
+      runtimeLinks = 0
+      gAny.destruction.applyCarve(new T.Vector3(0, 0.5, 2.0), 4.5, 'he')
+      g.fx.grenadeExplode(new T.Vector3(0, 0.5, 2.0))
+      for (let i = 0; i < 4; i++) g.tick()
+      renderFrame()
+      firstHeBlastLinks = runtimeLinks
+    } finally {
+      gl.linkProgram = origLink
+    }
+    const zeroWebGlErrors = gl.getError() === 0
+
+    // 4. Audio weaponDraw prewarm for melee/arc & non-blocking pickVar variant fallback + clean suspend cancel
+    const offCtx = new OfflineAudioContext(2, 48000, 48000)
+    const audio = new AudioFX()
+    audio.volume = 0.8
+    audio.start(offCtx)
+    const aAny = audio as unknown as {
+      offline: boolean
+      ctx: { state: string; sampleRate: number; currentTime: number }
+      bank: { hasSlot: (k: string, idx: number) => boolean }
+      prewarmQueue: { id: string; fn: () => void }[]
+      idlePrewarmQueue: { id: string; fn: () => void }[]
+      clearPrewarmQueue: () => void
+    }
+    const realCtx = aAny.ctx
+    aAny.offline = false
+    aAny.ctx = new Proxy(realCtx as unknown as Record<string, unknown>, {
+      get(target, prop) {
+        if (prop === 'state') return 'running'
+        const v = Reflect.get(target, prop, target)
+        return typeof v === 'function' ? v.bind(target) : v
+      },
+    }) as unknown as typeof aAny.ctx
+    const origSetTimeout = window.setTimeout
+    window.setTimeout = (() => 1) as unknown as typeof window.setTimeout
+    let audioWeaponDrawPrewarmOk = false
+    let audioPickVarNonBlockingFallbackOk = false
+    let audioSuspendClearsBothQueues = false
+    try {
+      aAny.clearPrewarmQueue()
+      audio.weaponDraw('katana')
+      audio.weaponDraw('breacher')
+      audio.weaponDraw('arc')
+      const drawIds = aAny.prewarmQueue.map((q) => q.id)
+      audioWeaponDrawPrewarmOk =
+        drawIds.includes('slot:kat:sw:0') &&
+        drawIds.includes('single:br:punch') &&
+        drawIds.includes('single:arc:cast')
+
+      // Pre-populate slot 0 of gun:m90; firing 5 shots must never synchronously build slots 1..3 (enqueues idle instead)
+      aAny.clearPrewarmQueue()
+      audio.weaponDraw('m90')
+      for (const task of aAny.prewarmQueue.splice(0)) task.fn()
+      const hadSlot0 = aAny.bank.hasSlot('gun:m90', 0)
+      for (let i = 0; i < 5; i++) audio.gunshot('m90')
+      const noSyncBuildOfUnwarmedSlots =
+        hadSlot0 &&
+        !aAny.bank.hasSlot('gun:m90', 1) &&
+        !aAny.bank.hasSlot('gun:m90', 2) &&
+        !aAny.bank.hasSlot('gun:m90', 3) &&
+        aAny.idlePrewarmQueue.some((q) => q.id.startsWith('slot:gun:m90:'))
+      audioPickVarNonBlockingFallbackOk = noSyncBuildOfUnwarmedSlots
+
+      audio.scheduleSuspend()
+      audioSuspendClearsBothQueues = aAny.prewarmQueue.length === 0 && aAny.idlePrewarmQueue.length === 0
+    } finally {
+      aAny.clearPrewarmQueue()
+      window.setTimeout = origSetTimeout
+      aAny.offline = true
+      aAny.ctx = realCtx
+    }
+
+    post.dispose()
+    renderer.dispose()
+
+    return {
+      constantPointLightsAcrossSectors,
+      carveMaterialsPreparedWithoutActivating,
+      zeroSceneChildLeakFromPrewarm,
+      coreWoundsPrewarmed,
+      firstSnipeLinks,
+      firstHeBlastLinks,
+      zeroWebGlErrors,
+      audioWeaponDrawPrewarmOk,
+      audioPickVarNonBlockingFallbackOk,
+      audioSuspendClearsBothQueues,
+    }
+  })
+
+  expect(results).toEqual({
+    constantPointLightsAcrossSectors: true,
+    carveMaterialsPreparedWithoutActivating: true,
+    zeroSceneChildLeakFromPrewarm: true,
+    coreWoundsPrewarmed: true,
+    firstSnipeLinks: 0,
+    firstHeBlastLinks: 0,
+    zeroWebGlErrors: true,
+    audioWeaponDrawPrewarmOk: true,
+    audioPickVarNonBlockingFallbackOk: true,
+    audioSuspendClearsBothQueues: true,
   })
 })

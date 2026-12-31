@@ -509,6 +509,7 @@ export function redrock(
   scene: T.Scene,
   world: R.World,
   onCraterGround?: (active: boolean, cx?: number, cz?: number, radius?: number) => void,
+  accentLights?: readonly T.PointLight[],
 ): SectorInstance {
   const {
     concrete,
@@ -1150,11 +1151,21 @@ export function redrock(
   const nIdx = new Uint32Array(novaGeo.index!.array)
   addCollider(novaRuinsColliders, R.ColliderDesc.trimesh(nVerts, nIdx), false)
 
-  // Dynamic accent point light inside Command Citadel
-  const citadelLight = isSoftwareRenderMode() ? null : new T.PointLight(0x52d8ff, 6.2, 22, 1.5)
-  if (citadelLight) {
-    citadelLight.position.set(0, 3.2, -68.0)
-    root.add(citadelLight)
+  // Reuse permanent scene-level accent PointLight so switching sectors NEVER changes NUM_POINT_LIGHTS!
+  let citadelLight: T.PointLight | null = null
+  if (!isSoftwareRenderMode()) {
+    if (accentLights && accentLights.length >= 1) {
+      citadelLight = accentLights[0]
+      citadelLight.color.setHex(0x52d8ff)
+      citadelLight.intensity = 6.2
+      citadelLight.distance = 22
+      citadelLight.decay = 1.5
+      citadelLight.position.set(0, 3.2, -68.0)
+    } else {
+      citadelLight = new T.PointLight(0x52d8ff, 6.2, 22, 1.5)
+      citadelLight.position.set(0, 3.2, -68.0)
+      root.add(citadelLight)
+    }
   }
 
   // ============================================================================
