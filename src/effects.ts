@@ -5,6 +5,7 @@ import { AudioFX, type SaberCleaveKind, type SaberSwingKind, type SurfaceType } 
 import type { RadioEvent } from './ai'
 import type { FirearmId } from './weapons'
 import type { GrenadeKind } from './grenades'
+import { injectCarveDiscardOnly, type CarveUniforms } from './destruction'
 import {
   OBJECT_IMPACT_CONFIG,
   createInstancedDecalAtlasMaterial,
@@ -1949,6 +1950,13 @@ export class Effects {
     return true
   }
 
+  /** Bind shared WorldDestructionSystem carve uniforms so world decals clip cleanly at HE/Nova breach rims. */
+  setCarveUniforms(uniforms: CarveUniforms | null) {
+    if (uniforms) {
+      injectCarveDiscardOnly(this.decalMesh.material as T.Material, uniforms, -0.005)
+    }
+  }
+
   /**
    * Immediately purge world decals attached to a destroyed/degraded structure (barrier segment, shattered
    * glass pane, or cratered fortress base) so bullet holes NEVER float in mid-air after geometry breaks!
@@ -2030,6 +2038,49 @@ export class Effects {
     }
     for (let i = 0; i < this.casingCount; i++) {
       if (this.casings[i].pos.distanceToSquared(center) <= rSq) this.casings[i].ttl = 0
+    }
+    return removed
+  }
+
+  /**
+   * Purge world surface decals & chew zones inside a horizontal XZ radius (e.g., when a base craters),
+   * without touching airborne debris, slabs, glass shards, or shell casings.
+   */
+  clearDecalsInRadius(cx: number, cz: number, radius: number): number {
+    if (!this.decalCount && !this.chewZones.length) return 0
+    const rSq = radius * radius
+    let removed = 0
+    let minIdx = this.decalCount
+    let maxIdx = -1
+    for (let i = 0; i < this.decalCount; i++) {
+      const st = this.decalStates[i]
+      if (st.hidden) continue
+      const dx = st.worldPos.x - cx
+      const dz = st.worldPos.z - cz
+      if (dx * dx + dz * dz > rSq) continue
+      if (st.active) this.activeGlowDecalCount--
+      st.hidden = true
+      st.active = false
+      st.ownerId = 0
+      _dummy.position.set(0, -999, 0)
+      _dummy.quaternion.identity()
+      _dummy.scale.set(0, 0, 0)
+      _dummy.updateMatrix()
+      this.decalMesh.setMatrixAt(i, _dummy.matrix)
+      this.decalGlows[i * 4 + 3] = 0
+      if (i < minIdx) minIdx = i
+      if (i > maxIdx) maxIdx = i
+      removed++
+    }
+    if (removed > 0) {
+      markRangeDirty(this.decalMesh.instanceMatrix, minIdx, maxIdx, this.decalCount, 64)
+      markRangeDirty(this.decalGlowAttr, minIdx, maxIdx, this.decalCount, 64)
+    }
+    for (let i = this.chewZones.length - 1; i >= 0; i--) {
+      const p = this.chewZones[i].pos
+      const dx = p.x - cx
+      const dz = p.z - cz
+      if (dx * dx + dz * dz <= rSq) this.chewZones.splice(i, 1)
     }
     return removed
   }
@@ -3823,10 +3874,10 @@ export class Effects {
     })
   }
 
-  /** Ultra-thin hyper-velocity AP tungsten needle tracer (razor-sharp white core + pale tungsten-mint shock wake) */
-  apTracer(a: Vec, b: Vec) {
+  /** Ultra-thin hyper-velocity AP tungsten needle tracer (razor-sharp white core + tungsten shock wake) */
+  apTracer(a: Vec, b: Vec, wakeColor = 0x86ffd0) {
     this.line(a, b, 0xffffff, 0.0045, 0.085)
-    this.line(a, b, 0x86ffd0, 0.011, 0.115)
+    this.line(a, b, wakeColor, 0.011, 0.115)
   }
 
   /** Focused supersonic exit spray jet shooting out the far side of a penetrated barrier, crate, barrel, or container */

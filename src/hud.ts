@@ -412,6 +412,7 @@ export class Hud {
           s.corpseDuration = CORPSE_DURATION_STEPS[idx]
         } else {
           s[id] = +input(id).value
+          if (id === 'volume') g.fx.audio.volume = s.volume
         }
         text(id + 'Out', formatControl(id, s[id]))
       }
@@ -540,6 +541,7 @@ export class Hud {
       const squadChanged = s.squad !== defaults.squad
       if (s.hostile !== defaults.hostile) g.toggleHostile(defaults.hostile)
       Object.assign(s, defaults)
+      g.fx.audio.volume = s.volume
       if (g.isMissionMode) s.respawn = false
       g.setGrenadeSupply(g.isMissionMode ? 'tactical' : defaults.grenadeSupply)
       g.setNovaDelivery(defaults.novaDelivery)
@@ -1372,10 +1374,10 @@ export class Hud {
     }
   }
 
-  private updateDesignatorHud() {
+  private updateDesignatorHud(inFirstPerson: boolean) {
     const g = this.g
     const isNova = g.weaponId === 'novastrike'
-    const show = (g.weaponId === 'airstrike' || isNova) && g.aiming && !g.held && !g.settings.third
+    const show = (g.weaponId === 'airstrike' || isNova) && g.aiming && !g.held && inFirstPerson
     const hide = !show
     if (hide !== this.lastDesignatorHidden) {
       this.lastDesignatorHidden = hide
@@ -1435,10 +1437,11 @@ export class Hud {
   update() {
     const g = this.g
     const arch = g.archetype
+    const inFirstPerson = !g.settings.third || g.camera.position.distanceTo(g.eye) <= 0.73
     this.compass()
     this.markers()
     this.updateMissionHud()
-    this.updateDesignatorHud()
+    this.updateDesignatorHud(inFirstPerson)
     this.ballistics()
 
     // Archetype badge & CSS accent
@@ -1656,7 +1659,7 @@ export class Hud {
       this.calloutEl.style.opacity = this.lastCalloutOpacity = '0'
     }
 
-    const reticleHidden = g.aiming && g.camera.position.distanceTo(g.eye) < 0.73
+    const reticleHidden = g.aiming && inFirstPerson
     if (reticleHidden !== this.lastReticleHidden) {
       this.lastReticleHidden = reticleHidden
       this.reticleEl.hidden = reticleHidden

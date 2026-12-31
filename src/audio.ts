@@ -78,6 +78,7 @@ import {
   synthSingularityPulse,
   synthSingularityShot,
   synthVX07,
+  synthVX07AP,
   synthWeaponDraw,
   synthX4,
   toAudioBuffer,
@@ -1855,6 +1856,24 @@ export class AudioFX {
       this.triggerBlastDuck(0.54)
       return
     }
+    if (mode === 'ap') {
+      const buf = this.pickVar('gun:vx07_ap', 4, (v) => synthVX07AP(sr, v))
+      this.playBuffer(buf, { gain: 0.98, rate: jit, formantHz, formantGainDb, reverb: 0.64, bus: 'weapon' })
+      this.triggerBlastDuck(0.36)
+      if (opts && opts.ammoLeft !== undefined && opts.magSize !== undefined && opts.ammoLeft <= 5) {
+        const urgency = 1 - opts.ammoLeft / 5
+        const dryBuf = this.bank.get('dry:b', () => synthDryFire(sr, false))
+        this.playBuffer(dryBuf, {
+          gain: 0.08 + urgency * 0.1,
+          rate: 1.08 + urgency * 0.16,
+          delay: 0.022,
+          pan: 0.14,
+          airHz: 6600,
+          bus: 'world',
+        })
+      }
+      return
+    }
     if (mode === 'cryo') {
       const buf = this.pickVar('gun:cryo', 4, (v) => synthCryoShot(sr, v))
       this.playBuffer(buf, { gain: 1.02, rate: jit, reverb: 0.9, bus: 'weapon' })
@@ -3310,7 +3329,7 @@ export class AudioFX {
   // ==========================================================================
 
   /** LD-9 Valkyrie SOFLAM target-designation lock confirm */
-  airstrikeLock(nova?: boolean) {
+  airstrikeLock(nova?: boolean, mega = true) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = synthSr(this.ctx)
     const buf = this.bank.get('as:lock', () => synthDesignatorLock(sr))
@@ -3323,9 +3342,14 @@ export class AudioFX {
           ? this.lastStrikeOrdnance === 'novastrike'
           : undefined
     if (isNova === true) {
-      this.enqueueSlot0('novaDrone:orbit:1', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', true, v))
-      this.enqueueSlot0('novaDrone:player:1', 2, (v) => synthNovaDroneLaunch(sr, 'player', true, v))
-      this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
+      if (mega) {
+        this.enqueueSlot0('novaDrone:orbit:1', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', true, v))
+        this.enqueueSlot0('novaDrone:player:1', 2, (v) => synthNovaDroneLaunch(sr, 'player', true, v))
+        this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
+      } else {
+        this.enqueueSlot0('novaDrone:orbit:0', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', false, v))
+        this.enqueueSlot0('novaExp', 2, (v) => synthNovaDetonation(sr, false, v))
+      }
     } else if (isNova === false) {
       this.enqueueSingle('as:jet', () => synthJetFlyover(sr))
       this.enqueueSlot0('as:whistle', 3, (v) => synthBombWhistle(sr, v))
@@ -3473,7 +3497,9 @@ export class AudioFX {
       bulletTimePitch: false,
     })
     // Stagger prewarm of variant 0 DSP buffers during the 0.32s mode-switch animation (1 buffer per tick)
-    if (mode === 'bolter') {
+    if (mode === 'ap') {
+      this.enqueueSlot0('gun:vx07_ap', 4, (v) => synthVX07AP(sr, v))
+    } else if (mode === 'bolter') {
       this.enqueueSlot0('gun:bolter', 3, (v) => synthBolterShot(sr, v))
       this.enqueueSlot0('bolter:exp', 3, (v) => synthBolterExplode(sr, v))
     } else if (mode === 'cryo') {
