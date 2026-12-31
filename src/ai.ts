@@ -1,5 +1,5 @@
 import { V, type Vec } from './art'
-import { ROLES, type SoldierRole } from './soldier'
+import { ROLES, type SoldierRole, type SoldierTeam } from './soldier'
 import type { NavHazard, NavPoint, TacticalNav } from './nav'
 import type { VipBunkerSpot } from './sector'
 import type { VipPhase } from './mission'
@@ -358,9 +358,19 @@ export type BotAI = {
   vipDashTimer: number
   vipDashCooldown: number
   extracted: boolean
+  // Faction AI targeting, enemy QRF radio telegraph & gunship fast-rope insertion
+  team: SoldierTeam
+  targetBotIndex: number // -1 = player, >= 0 = opposing bot index
+  targetSwitchTimer: number
+  qrfCallTimer: number
+  qrfCallDuration: number
+  fastRopeTimer: number
+  fastRopeDuration: number
+  fastRopeStartY: number
+  fastRopeEndY: number
 }
 
-export function createBotAI(role: SoldierRole, phase: number): BotAI {
+export function createBotAI(role: SoldierRole, phase: number, team: SoldierTeam = 'enemy'): BotAI {
   const spec = ROLES[role]
   return {
     state: 'engage',
@@ -450,6 +460,15 @@ export function createBotAI(role: SoldierRole, phase: number): BotAI {
     vipDashTimer: 0,
     vipDashCooldown: 0,
     extracted: false,
+    team,
+    targetBotIndex: -1,
+    targetSwitchTimer: 0,
+    qrfCallTimer: 0,
+    qrfCallDuration: 3.2,
+    fastRopeTimer: 0,
+    fastRopeDuration: 0.72,
+    fastRopeStartY: 0,
+    fastRopeEndY: 0,
   }
 }
 
@@ -538,6 +557,10 @@ export function resetBotAI(ai: BotAI, role: SoldierRole, phase: number) {
   ai.vipDashTimer = 0
   ai.vipDashCooldown = 0
   ai.extracted = false
+  ai.targetBotIndex = -1
+  ai.targetSwitchTimer = 0
+  ai.qrfCallTimer = 0
+  ai.fastRopeTimer = 0
 }
 
 export type CoverChoice = {

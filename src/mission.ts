@@ -1,7 +1,8 @@
 import { V, type Vec } from './art'
 import type { MainframeVisualState, MissionKind, SectorInstance } from './sector'
-import type { BotAI } from './ai'
-import type { SoldierRole } from './soldier'
+import type { BotAI, ThreatTier } from './ai'
+import type { SoldierRole, SoldierTeam } from './soldier'
+import { QRF_CALL_DURATION_SEC } from './reinforcements'
 
 export type MissionAlertLevel = 'stealth' | 'suspicious' | 'alarm'
 export type MissionRating = 'GHOST' | 'SURGICAL' | 'ASSAULT' | 'SCORCHED EARTH'
@@ -24,6 +25,8 @@ export const CORPSE_SPOT_RANGE = 12.0
 export const LOCAL_ALERT_RADIUS = 16.5
 
 export type MissionBotView = {
+  index: number
+  team: SoldierTeam
   pos: Vec
   eye: Vec
   aimYaw: number
@@ -39,6 +42,9 @@ export type MissionTickResult = {
   uplinkTick: boolean
   uploadCompleted: boolean
   spawnQrf: boolean
+  spawnDynamicQrf: boolean
+  qrfCallStartedBotIdx: number
+  qrfCallIntercepted: boolean
   exfilUnlocked: boolean
   missionCompleted: boolean
   vipBunkered: boolean
@@ -75,6 +81,11 @@ export class MissionController {
   detectedByPatrol = false
   lockdownActive = false
   qrfSpawned = false
+  dynamicQrfWavesSent = 0
+  dynamicQrfCooldown = 0
+  qrfCallerBotIdx = -1
+  qrfCallRemaining = 0
+  qrfIntercepts = 0
   elapsedSec = 0
   guardsEliminated = 0
   vitalKills = 0
@@ -109,6 +120,11 @@ export class MissionController {
     this.detectedByPatrol = false
     this.lockdownActive = false
     this.qrfSpawned = false
+    this.dynamicQrfWavesSent = 0
+    this.dynamicQrfCooldown = 0
+    this.qrfCallerBotIdx = -1
+    this.qrfCallRemaining = 0
+    this.qrfIntercepts = 0
     this.elapsedSec = 0
     this.guardsEliminated = 0
     this.vitalKills = 0
@@ -195,7 +211,7 @@ export class MissionController {
     sector.setAlarmVisual?.(true)
     sector.setVipEvacVisual?.(true, chosenPad)
     for (const b of bots) {
-      if (!b.alive) continue
+      if (!b.alive || b.team !== 'enemy') continue
       b.ai.alertState = 'alert'
       b.ai.spotTimer = REFLEX_SPOT_SEC
       if (threatPos) {
@@ -230,7 +246,7 @@ export class MissionController {
     // Lab lockdown puts lab/courtyard guards onto Mainframe response and locks Command Deck into VIP Bunker!
     const mf = sector.terminals.find((t) => t.id === 'mainframe')?.pos
     for (const b of bots) {
-      if (!b.alive) continue
+      if (!b.alive || b.team !== 'enemy') continue
       if (b.ai.zone === 'command') {
         b.ai.alertState = 'alert'
         b.ai.spotTimer = REFLEX_SPOT_SEC
@@ -305,13 +321,13 @@ export class MissionController {
     } else if (!this.hvtEliminated && !this.failed && killed.zone === 'command') {
       // Losing his Command Heavy Bodyguard (or all upper-deck protectors while alert) triggers immediate breakout!
       const commandBodyguardsLeft = allBots.filter(
-        (b) => b.alive && !b.ai.isHvt && b.ai.zone === 'command',
+        (b) => b.alive && b.team === 'enemy' && !b.ai.isHvt && b.ai.zone === 'command',
       ).length
       const leadBodyguardDown = killed.role === 'heavy'
       const hvtAware =
         this.alertLevel === 'alarm' ||
         this.vipPhase === 'bunker' ||
-        allBots.some((b) => b.alive && b.ai.isHvt && b.ai.alertState !== 'patrol')
+        allBots.some((b) => b.alive && b.team === 'enemy' && b.ai.isHvt && b.ai.alertState !== 'patrol')
       if (hvtAware && (leadBodyguardDown || commandBodyguardsLeft === 0)) {
         vipBreakout = this.triggerVipBreakout('bodyguard', allBots, sector, sourcePos)
       }
@@ -322,7 +338,7 @@ export class MissionController {
       const spreadR = killDist > 26 ? 34 : LOCAL_ALERT_RADIUS
       let alerted = false
       for (const b of allBots) {
-        if (!b.alive) continue
+        if (!b.alive || b.team !== 'enemy') continue
         if (b.pos.distanceTo(opts.victimPos) <= spreadR || b.ai.zone === 'command') {
           if (b.ai.alertState !== 'alert') {
             b.ai.alertState = 'alert'
@@ -357,7 +373,7 @@ export class MissionController {
     if (!this.active || radius <= 0 || this.failed) return false
     let anyAlerted = false
     for (const b of allBots) {
-      if (!b.alive) continue
+      if (!b.alive || b.team !== 'enemy') continue
       const d = b.pos.distanceTo(origin)
       if (d <= radius) {
         if (b.ai.alertState !== 'alert') {
@@ -382,7 +398,7 @@ export class MissionController {
       sector.setAlarmVisual?.(true)
       // Ensure Command Deck detail enters bunker readiness on compound alarm
       for (const b of allBots) {
-        if (b.alive && b.ai.zone === 'command') {
+        if (b.alive && b.team === 'enemy' && b.ai.zone === 'command') {
           b.ai.alertState = 'alert'
           b.ai.spotTimer = REFLEX_SPOT_SEC
         }
@@ -402,7 +418,7 @@ export class MissionController {
     this.enterVipBunker()
     sector.setAlarmVisual?.(true)
     for (const b of allBots) {
-      if (!b.alive) continue
+      if (!b.alive || b.team !== 'enemy') continue
       b.ai.alertState = 'alert'
       b.ai.spotTimer = REFLEX_SPOT_SEC
       b.ai.lkp.copy(sourcePos)
@@ -413,7 +429,7 @@ export class MissionController {
 
   private spreadAlert(origin: Vec, threatPos: Vec, radius: number, allBots: readonly MissionBotView[]) {
     for (const b of allBots) {
-      if (!b.alive || b.ai.alertState === 'alert') continue
+      if (!b.alive || b.team !== 'enemy' || b.ai.alertState === 'alert') continue
       if (b.pos.distanceTo(origin) <= radius) {
         b.ai.alertState = 'alert'
         b.ai.spotTimer = REFLEX_SPOT_SEC
@@ -483,6 +499,7 @@ export class MissionController {
     bots: readonly MissionBotView[],
     sector: SectorInstance,
     hasLos: (from: Vec, to: Vec) => boolean,
+    qrfOpts?: { enabled?: boolean; threatTier?: ThreatTier; gunshipActive?: boolean },
   ): MissionTickResult {
     const res: MissionTickResult = {
       spottedNew: false,
@@ -490,6 +507,9 @@ export class MissionController {
       uplinkTick: false,
       uploadCompleted: false,
       spawnQrf: false,
+      spawnDynamicQrf: false,
+      qrfCallStartedBotIdx: -1,
+      qrfCallIntercepted: false,
       exfilUnlocked: false,
       missionCompleted: false,
       vipBunkered: false,
@@ -578,7 +598,7 @@ export class MissionController {
 
       for (let i = 0; i < bots.length; i++) {
         const b = bots[i]
-        if (!b.alive) continue
+        if (!b.alive || b.team !== 'enemy') continue
         if (b.ai.alertState === 'alert') {
           anyAlert = true
           continue
@@ -635,7 +655,7 @@ export class MissionController {
           const fwdX = Math.sin(b.aimYaw)
           const fwdZ = Math.cos(b.aimYaw)
           for (let j = 0; j < bots.length; j++) {
-            if (i === j || bots[j].alive) continue
+            if (i === j || bots[j].alive || bots[j].team !== 'enemy') continue
             const cdx = bots[j].corpsePos.x - b.pos.x
             const cdz = bots[j].corpsePos.z - b.pos.z
             const cDist = Math.hypot(cdx, cdz)
@@ -669,7 +689,7 @@ export class MissionController {
 
     // 4. Adaptive 2-Stage VIP Survival & Escorted Evacuation State Machine
     if (hostileEnabled && !this.hvtEliminated && !this.completed) {
-      const hvt = bots.find((b) => b.alive && b.ai.isHvt)
+      const hvt = bots.find((b) => b.alive && b.team === 'enemy' && b.ai.isHvt)
       const layout = sector.vipLayout
       if (hvt) {
         if (this.vipPhase === 'patrol' && (this.alertLevel === 'alarm' || hvt.ai.alertState === 'alert')) {
@@ -723,7 +743,12 @@ export class MissionController {
           // E) Command protection detail broken
           if (breakoutReason === 'none') {
             const cmdBodyguardsLeft = bots.filter(
-              (b) => b.alive && !b.ai.isHvt && b.ai.zone === 'command' && b.role !== 'marksman',
+              (b) =>
+                b.alive &&
+                b.team === 'enemy' &&
+                !b.ai.isHvt &&
+                b.ai.zone === 'command' &&
+                b.role !== 'marksman',
             ).length
             if (cmdBodyguardsLeft <= 1) {
               breakoutReason = 'bodyguard'
@@ -809,6 +834,71 @@ export class MissionController {
               }
             }
           }
+        }
+      }
+    }
+
+    // 4b. Dynamic Base-Defense Enemy QRF Waves (alarm-gated, with 3.2s interceptable signal-flare telegraph!)
+    if (hostileEnabled && !this.completed && !this.failed && qrfOpts?.enabled !== false && worldDt > 0) {
+      if (this.dynamicQrfCooldown > 0) {
+        this.dynamicQrfCooldown = Math.max(0, this.dynamicQrfCooldown - worldDt)
+      }
+      const tier = qrfOpts?.threatTier ?? 'supersoldier'
+      const maxWaves = tier === 'citadel' ? 3 : tier === 'supersoldier' ? 2 : 1
+      if (this.qrfCallerBotIdx >= 0) {
+        const caller = bots.find((b) => b.index === this.qrfCallerBotIdx)
+        if (!caller || !caller.alive || caller.team !== 'enemy') {
+          // Operator killed the radio caller during the flare window -> QRF intercepted!
+          this.qrfCallerBotIdx = -1
+          this.qrfCallRemaining = 0
+          this.qrfIntercepts++
+          this.dynamicQrfCooldown = 18.0
+          res.qrfCallIntercepted = true
+          res.banner = 'QRF CALL INTERCEPTED  /  HOSTILE GUNSHIP ABORTED'
+        } else {
+          this.qrfCallRemaining = Math.max(0, this.qrfCallRemaining - worldDt)
+          caller.ai.qrfCallTimer = this.qrfCallRemaining
+          if (this.qrfCallRemaining <= 0) {
+            caller.ai.qrfCallTimer = 0
+            this.qrfCallerBotIdx = -1
+            this.dynamicQrfWavesSent++
+            this.dynamicQrfCooldown = 28.0
+            res.spawnDynamicQrf = true
+            res.banner = 'HOSTILE QRF GUNSHIP INBOUND  /  BRACE FOR REINFORCEMENTS'
+          }
+        }
+      } else if (
+        this.alertLevel === 'alarm' &&
+        !qrfOpts?.gunshipActive &&
+        this.dynamicQrfCooldown <= 0 &&
+        this.dynamicQrfWavesSent < maxWaves &&
+        this.guardsEliminated >= 4
+      ) {
+        const aliveEnemies = bots.filter((b) => b.alive && b.team === 'enemy')
+        const aliveNonHvt = aliveEnemies.filter((b) => !b.ai.isHvt)
+        const baseGarrison = sector.botSpawns?.length ?? 12
+        const threshold = Math.max(2, Math.ceil(baseGarrison * 0.55))
+        if (aliveNonHvt.length > 0 && aliveEnemies.length <= threshold) {
+          // Pick best surviving non-HVT defender (prefer rifleman/recon/medic in exterior or courtyard)
+          let bestCaller = aliveNonHvt[0]
+          let bestScore = -Infinity
+          for (const cand of aliveNonHvt) {
+            let s = 0
+            if (cand.role === 'rifleman' || cand.role === 'recon' || cand.role === 'medic') s += 3
+            if (cand.ai.zone === 'exterior' || cand.ai.zone === 'courtyard') s += 2.5
+            const dP = cand.pos.distanceTo(playerPos)
+            if (dP >= 8 && dP <= 38) s += 2
+            if (s > bestScore) {
+              bestScore = s
+              bestCaller = cand
+            }
+          }
+          this.qrfCallerBotIdx = bestCaller.index
+          this.qrfCallRemaining = QRF_CALL_DURATION_SEC
+          bestCaller.ai.qrfCallTimer = QRF_CALL_DURATION_SEC
+          bestCaller.ai.qrfCallDuration = QRF_CALL_DURATION_SEC
+          res.qrfCallStartedBotIdx = bestCaller.index
+          res.banner = 'ENEMY CALLING QRF  /  ELIMINATE FLARE CALLER TO INTERCEPT'
         }
       }
     }

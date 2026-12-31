@@ -1561,6 +1561,219 @@ export function novaDrone(heavy = false) {
 }
 
 /**
+ * Aegis Orbital Insertion Drop Pod (friendly reinforcements).
+ * Seated cleanly at y = 0 (height ~2.35m, radius ~0.72m), with animated retro-thrusters,
+ * atmospheric re-entry plasma cone, and bottom-hinged blast hatch door that blows outward on landing.
+ */
+export function orbitalDropPod() {
+  const root = new T.Group()
+  const hullMat = metal(0x283440, 0.34, 0.82, 1.35)
+  const armorDark = polymer(0x161d26, 0.48, 0.24)
+  const trimMat = metal(0x526576, 0.28, 0.86, 1.45)
+  const heatShieldMat = polymer(0x1d1a18, 0.72, 0.16)
+  const cyanBandMat = lit(0x4cf4ff, 2.6)
+  const interiorGlowMat = lit(0x3ce0ff, 1.8)
+
+  const body = group(root)
+  // Heavy ablative heat-shield crash base (y = 0..0.34m)
+  cylinder(body, heatShieldMat, 0, 0.14, 0, 0.68, 0.28, 8, 0.76)
+  cylinder(body, armorDark, 0, 0.34, 0, 0.66, 0.14, 8, 0.7)
+  // Faceted octagonal armored main shell (rear & side walls + roof so hatch blows open cleanly!)
+  cylinder(body, hullMat, 0, 1.2, 0, 0.54, 1.58, 8, 0.66)
+  // Structural armored reinforcement ribs & shock-absorbing landing fins
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + Math.PI / 4
+    const fin = box(body, trimMat, Math.cos(a) * 0.68, 0.62, Math.sin(a) * 0.68, 0.12, 1.05, 0.26, 0.02)
+    fin.rotation.y = -a
+    // Retro-thruster side pods angled slightly outward near the upper collar
+    const pod = cylinder(body, armorDark, Math.cos(a) * 0.62, 1.72, Math.sin(a) * 0.62, 0.1, 0.36, 8, 0.12)
+    pod.rotation.z = Math.cos(a) * 0.16
+    pod.rotation.x = -Math.sin(a) * 0.16
+  }
+  // Upper braking crown & telemetry mast
+  cylinder(body, armorDark, 0, 2.1, 0, 0.34, 0.32, 8, 0.54)
+  cylinder(body, trimMat, 0, 2.3, 0, 0.16, 0.14, 8, 0.28)
+  // Glowing cyan Task Force Aegis identification bands
+  cylinder(body, cyanBandMat, 0, 1.88, 0, 0.56, 0.06, 8)
+  box(body, interiorGlowMat, 0, 1.15, 0.54, 0.52, 1.22, 0.06)
+  bake(body)
+
+  // Bottom-hinged armored blast hatch door (+Z face) that blasts open upon touchdown
+  const hatchPivot = group(root, 0, 0.38, 0.62)
+  const hatchStatic = group(hatchPivot)
+  box(hatchStatic, armorDark, 0, 0.68, 0.04, 0.68, 1.32, 0.12, 0.02)
+  box(hatchStatic, trimMat, 0, 0.68, 0.11, 0.52, 1.08, 0.05, 0.015)
+  box(hatchStatic, cyanBandMat, 0, 1.04, 0.14, 0.42, 0.07, 0.02)
+  bake(hatchStatic)
+
+  // Top IFF cyan beacon glow
+  const beaconGlow = glow(root, 0x4cf4ff, 0, 2.42, 0, 0.95)
+
+  // Re-entry superheated plasma bow-shock cone (visible during orbital plunge!)
+  const reentryMat = new T.MeshBasicMaterial({
+    color: new T.Color(0x9ef8ff).multiplyScalar(2.8),
+    transparent: true,
+    opacity: 0.78,
+    side: T.DoubleSide,
+    forceSinglePass: true,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const reentryShield = new T.Mesh(new T.ConeGeometry(1.05, 2.8, 12, 1, true), reentryMat)
+  reentryShield.rotation.x = Math.PI
+  reentryShield.position.y = 0.88
+  reentryShield.castShadow = reentryShield.receiveShadow = false
+  reentryShield.visible = false
+  root.add(reentryShield)
+
+  // Retro-thruster braking plumes (4 downward blue-white rocket cones ignited during terminal deceleration!)
+  const retroGroup = new T.Group()
+  const retroMat = new T.MeshBasicMaterial({
+    color: new T.Color(0x88f4ff).multiplyScalar(3.0),
+    transparent: true,
+    opacity: 0.92,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const retroGeo = new T.ConeGeometry(0.18, 2.35, 8, 1, true)
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + Math.PI / 4
+    const cone = new T.Mesh(retroGeo, retroMat)
+    cone.position.set(Math.cos(a) * 0.64, 0.35, Math.sin(a) * 0.64)
+    cone.castShadow = cone.receiveShadow = false
+    retroGroup.add(cone)
+  }
+  glow(retroGroup, 0x70f4ff, 0, 0.1, 0, 2.6)
+  retroGroup.visible = false
+  root.add(retroGroup)
+
+  return { root, hatchPivot, beaconGlow, reentryShield, reentryMat, retroGroup, retroMat }
+}
+
+/**
+ * Heavy Armored Syndicate QRF Transport Gunship / Tiltrotor (enemy reinforcements).
+ * Oriented nose-forward along -Z (matching valkyrieJet). Features twin shrouded tilt-rotors,
+ * animated spinning blades + blur discs, crimson wingtip strobes, red cabin glow, ventral searchlight,
+ * and deployable fast-ropes for hover insertion!
+ */
+export function qrfGunship() {
+  const root = new T.Group()
+  const hullDark = polymer(0x1b2026, 0.5, 0.3)
+  const armorPlate = metal(0x2d343d, 0.4, 0.72, 1.2)
+  const trimSteel = metal(0x4b5561, 0.34, 0.8, 1.3)
+  const cockpitGlass = glass(0x3a1818, 0.88, 0.05, 2.0)
+  const crimsonLit = lit(0xff2e20, 2.8)
+  const cabinLit = lit(0xff381c, 2.2)
+
+  const chassis = group(root)
+  // Heavy angular armored fuselage (-Z forward, +Z tail)
+  box(chassis, hullDark, 0, 0.1, -0.35, 2.3, 1.85, 6.2, 0.16)
+  // Sloped armored nose & cockpit brow
+  box(chassis, armorPlate, 0, -0.18, -3.7, 1.9, 1.05, 1.75, 0.12).rotation.x = 0.2
+  box(chassis, cockpitGlass, 0, 0.52, -3.15, 1.65, 0.72, 1.85, 0.14).rotation.x = 0.34
+  // Chin EO/IR targeting pod & stub nose cannon
+  cylinder(chassis, trimSteel, 0, -0.82, -3.75, 0.28, 0.38, 10)
+  const gun = cylinder(chassis, trimSteel, 0, -0.88, -4.45, 0.065, 1.1, 8)
+  gun.rotation.x = Math.PI / 2
+  // Dorsal twin turbine cowlings & exhaust ports
+  for (const s of [-1, 1]) {
+    box(chassis, armorPlate, s * 0.72, 1.18, 0.25, 0.72, 0.62, 3.1, 0.08)
+    const exh = cylinder(chassis, trimSteel, s * 0.72, 1.15, 1.95, 0.24, 0.5, 10, 0.2)
+    exh.rotation.x = Math.PI / 2
+    // Stub rotor wings & armored nacelles
+    box(chassis, armorPlate, s * 2.55, 0.62, -0.4, 3.15, 0.34, 1.55, 0.05).rotation.z = s * -0.06
+    box(chassis, hullDark, s * 4.15, 0.68, -0.4, 1.15, 1.05, 1.95, 0.1)
+    // Open side troop-bay red interior lighting strips & landing skids
+    box(chassis, cabinLit, s * 1.14, 0.02, 0.1, 0.06, 0.85, 2.2)
+    box(chassis, trimSteel, s * 1.25, -1.08, -0.3, 0.12, 0.12, 4.2)
+    box(chassis, trimSteel, s * 1.1, -0.82, -1.5, 0.1, 0.55, 0.12)
+    box(chassis, trimSteel, s * 1.1, -0.82, 0.9, 0.1, 0.55, 0.12)
+  }
+  // Swept twin-boom armored tail & canted H-tail stabilizers
+  box(chassis, hullDark, 0, 0.32, 4.25, 1.15, 0.92, 3.8, 0.08)
+  box(chassis, armorPlate, 0, 0.72, 6.0, 3.9, 0.22, 1.05, 0.04)
+  for (const s of [-1, 1]) {
+    const vfin = box(chassis, armorPlate, s * 1.92, 1.12, 6.05, 0.18, 1.65, 1.25, 0.03)
+    vfin.rotation.z = s * -0.18
+    box(chassis, crimsonLit, s * 4.74, 0.68, -0.4, 0.14, 0.14, 0.28)
+  }
+  bake(chassis)
+
+  // Twin animated spinning rotor assemblies on left & right nacelles
+  const rotorBlurMat = new T.MeshBasicMaterial({
+    color: 0x3b444e,
+    transparent: true,
+    opacity: 0.28,
+    side: T.DoubleSide,
+    forceSinglePass: true,
+    depthWrite: false,
+  })
+  const rotorHubs: T.Group[] = []
+  const bladeGeo = new T.BoxGeometry(5.6, 0.04, 0.28)
+  const blurGeo = new T.RingGeometry(0.45, 2.85, 24)
+  for (const s of [-1, 1]) {
+    const hub = group(root, s * 4.15, 1.38, -0.4)
+    const mast = cylinder(hub, trimSteel, 0, -0.14, 0, 0.16, 0.38, 10)
+    mast.castShadow = false
+    for (let b = 0; b < 3; b++) {
+      const blade = new T.Mesh(bladeGeo, hullDark)
+      blade.rotation.y = (b * Math.PI) / 3
+      blade.castShadow = false
+      hub.add(blade)
+    }
+    const disc = new T.Mesh(blurGeo, rotorBlurMat)
+    disc.rotation.x = -Math.PI / 2
+    disc.position.y = 0.02
+    disc.castShadow = false
+    hub.add(disc)
+    rotorHubs.push(hub)
+  }
+
+  // Crimson wingtip strobes + ventral red searchlight cone
+  const strobes = [
+    glow(root, 0xff281c, -4.82, 0.68, -0.4, 2.2),
+    glow(root, 0xff281c, 4.82, 0.68, -0.4, 2.2),
+    glow(root, 0xff3c24, 0, 1.95, 6.05, 1.4),
+  ]
+  const searchlightMat = new T.MeshBasicMaterial({
+    color: new T.Color(0xff2c1a).multiplyScalar(1.9),
+    transparent: true,
+    opacity: 0.18,
+    side: T.DoubleSide,
+    forceSinglePass: true,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const searchlight = new T.Mesh(new T.ConeGeometry(3.2, 10.5, 18, 1, true), searchlightMat)
+  searchlight.position.set(0, -5.8, -1.1)
+  searchlight.castShadow = searchlight.receiveShadow = false
+  root.add(searchlight)
+
+  // Deployable fast-ropes hanging from left & right troop bays during hover insertion
+  const fastRopes = new T.Group()
+  const ropeMat = polymer(0x282420, 0.88, 0.05)
+  const ropeGeo = new T.CylinderGeometry(0.036, 0.036, 8.2, 6)
+  for (const [rx, rz] of [
+    [-1.22, -0.35],
+    [1.22, -0.35],
+    [-1.22, 0.55],
+    [1.22, 0.55],
+  ] as const) {
+    const rope = new T.Mesh(ropeGeo, ropeMat)
+    rope.position.set(rx, -4.2, rz)
+    rope.castShadow = false
+    fastRopes.add(rope)
+  }
+  fastRopes.visible = false
+  root.add(fastRopes)
+
+  return { root, rotorHubs, rotorBlurMat, strobes, searchlight, searchlightMat, fastRopes }
+}
+
+/**
  * First-person left-hand tactical ordnance rig:
  * - M-67 Frag & M-99 High Explosive throwable grenades
  * - M-1000 Nova compact handheld Laser Designator & Drone Uplink (NEVER hand-thrown!)

@@ -10754,3 +10754,207 @@ export function synthNovaDroneLaunch(
 
   return finalizeStereo(L, R, sr, 0.95, 24)
 }
+
+/**
+ * Aegis Orbital Drop Pod atmospheric plunge & retro-thruster braking roar (TRUE STEREO).
+ * Starts with high-altitude supersonic plasma tear, transitions into heavy inverted rocket braking burn!
+ */
+export function synthDropPodEntry(sr: number, variant = 0): StereoData {
+  const rng = makeRng(0xae61501 + variant * 4099)
+  const dur = 1.65
+  const len = Math.floor(sr * dur)
+  const L = new Float32Array(len)
+  const R = new Float32Array(len)
+  const invSr = 1 / sr
+  const jit = 0.96 + rng() * 0.08
+  const lut = getCrackleLut(1.9)
+
+  const svfL = new SVF()
+  const svfR = new SVF()
+  const svfRetroL = new SVF()
+  const svfRetroR = new SVF()
+  const svfSub = new SVF()
+
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const u = t / dur
+    // Stage 1 (0..1.15s): Supersonic plasma atmospheric tear approaching rapidly
+    const plungeEnv =
+      Math.min(1, u * 5.2) *
+      Math.pow(Math.min(1, u / 0.72), 1.35) *
+      (u < 0.78 ? 1 : Math.max(0, 1 - (u - 0.78) / 0.22))
+    const tearFc = (340 + u * 2250) * jit
+    const nL = white(rng) * 0.7 + crackleFromLut(rng, lut, 1.9) * 0.95
+    const nR = white(rng) * 0.7 + crackleFromLut(rng, lut, 1.9) * 0.95
+    const tearL = svfL.process(nL, tearFc, 0.76, sr, 'bp')
+    const tearR = svfR.process(nR, tearFc * 1.04, 0.76, sr, 'bp')
+
+    // Stage 2 (0.98..1.65s): Retro-thruster ignition pop + sustained roaring braking burn
+    let retroL = 0
+    let retroR = 0
+    let sub = 0
+    if (t >= 0.98) {
+      const tr = t - 0.98
+      const ru = tr / (dur - 0.98)
+      const pop = tr < 0.04 ? friedlander(tr, 0.006 * jit, 1.9, 0.00025) * 1.15 : 0
+      const rEnv = Math.min(1, tr / 0.03) * Math.pow(Math.max(0, 1 - ru), 0.55)
+      const rFc = (1120 - ru * 420) * jit
+      const rSrcL = white(rng) * 0.65 + crackleFromLut(rng, lut, 1.9) * 1.25
+      const rSrcR = white(rng) * 0.65 + crackleFromLut(rng, lut, 1.9) * 1.25
+      retroL = pop + svfRetroL.process(rSrcL, rFc, 0.72, sr, 'bp') * rEnv * 1.18
+      retroR = pop + svfRetroR.process(rSrcR, rFc * 0.97, 0.72, sr, 'bp') * rEnv * 1.18
+      sub = svfSub.process((rSrcL + rSrcR) * 0.5, 130 * jit, 0.85, sr, 'lp') * rEnv * 0.92
+    }
+
+    L[i] = softClip(tearL * plungeEnv * 0.88 + retroL + sub, 1.32)
+    R[i] = softClip(tearR * plungeEnv * 0.88 + retroR + sub, 1.32)
+  }
+  return finalizeStereo(L, R, sr, 0.94, 24)
+}
+
+/**
+ * Heavy armored Orbital Drop Pod touchdown slam into desert rock/sand + metallic landing-gear crunch.
+ */
+export function synthDropPodSlam(sr: number, variant = 0): StereoData {
+  const rng = makeRng(0xae61599 + variant * 5113)
+  const dur = 1.15
+  const len = Math.floor(sr * dur)
+  const L = new Float32Array(len)
+  const R = new Float32Array(len)
+  const invSr = 1 / sr
+  const jit = 0.95 + rng() * 0.1
+
+  const svfDirtL = new SVF()
+  const svfDirtR = new SVF()
+  const svfClang = new SVF()
+
+  let phaseSub = 0
+  let phaseRing1 = 0
+  let phaseRing2 = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    // Kinetic shock-wave punch
+    const shock = t < 0.045 ? friedlander(t, 0.0085 * jit, 2.2, 0.00025) * 1.35 : 0
+    // Ground-shaking seismic sub thump (115Hz -> 36Hz pitch drop)
+    const subF = (36 + 82 * Math.exp(-t * 14)) * jit
+    phaseSub += subF * invSr * Math.PI * 2
+    const sub = Math.sin(phaseSub) * Math.exp(-t * 5.4) * 1.1
+    // Metallic armored hull ring + hydraulic leg lock
+    phaseRing1 += 412 * jit * invSr * Math.PI * 2
+    phaseRing2 += 698 * jit * invSr * Math.PI * 2
+    const clang =
+      (Math.sin(phaseRing1) * 0.55 + Math.sin(phaseRing2) * 0.45) * Math.exp(-t * 11.5) * 0.34 +
+      svfClang.process(white(rng), 1650 * jit, 2.4, sr, 'bp') * Math.exp(-t * 18) * 0.42
+    // Spraying desert sand & gravel blast ring
+    const dirtEnv = Math.min(1, t / 0.014) * Math.exp(-t * 3.1)
+    const dL = svfDirtL.process(white(rng), (920 * Math.exp(-t * 1.6) + 240) * jit, 0.72, sr, 'bp') * dirtEnv
+    const dR = svfDirtR.process(white(rng), (960 * Math.exp(-t * 1.6) + 250) * jit, 0.72, sr, 'bp') * dirtEnv
+
+    L[i] = softClip(shock + sub + clang + dL * 0.85, 1.35)
+    R[i] = softClip(shock + sub + clang + dR * 0.85, 1.35)
+  }
+  return finalizeStereo(L, R, sr, 0.96, 22)
+}
+
+/**
+ * Explosive bolt pop + pressurized pneumatic drop-pod blast hatch opening hiss.
+ */
+export function synthDropPodHatch(sr: number): Float32Array {
+  const rng = makeRng(0xae615aa)
+  const dur = 0.52
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svfHiss = new SVF()
+  const svfClang = new SVF()
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    // Explosive separation bolts pop
+    const bolt = t < 0.025 ? friedlander(t, 0.0024, 2.4, 0.0001) * 0.95 : 0
+    // Pressurized nitrogen vent hiss (0.015..0.38s)
+    const hissEnv = t > 0.015 ? Math.min(1, (t - 0.015) / 0.02) * Math.exp(-(t - 0.015) * 6.8) : 0
+    const hiss = svfHiss.process(white(rng), 3600 * Math.exp(-t * 2.2) + 900, 0.85, sr, 'bp') * hissEnv * 0.65
+    // Hatch slamming onto sand at 0.28s
+    const slam =
+      t > 0.26 ? svfClang.process(white(rng), 340, 0.9, sr, 'lp') * Math.exp(-(t - 0.26) * 14) * 0.72 : 0
+    out[i] = softClip(bolt + hiss + slam, 1.2)
+  }
+  return finalizeMono(out, sr, 0.88, 35)
+}
+
+/**
+ * Heavy Armored Syndicate QRF Transport Gunship twin-rotor blade slap + turboshaft turbine + desert wash (TRUE STEREO).
+ */
+export function synthQrfGunshipPass(sr: number, stage: 'approach' | 'hover' | 'egress'): StereoData {
+  const rng = makeRng(stage === 'approach' ? 0x91f001 : stage === 'hover' ? 0x91f002 : 0x91f003)
+  const dur = stage === 'hover' ? 2.5 : 2.85
+  const len = Math.floor(sr * dur)
+  const L = new Float32Array(len)
+  const R = new Float32Array(len)
+  const invSr = 1 / sr
+  const svfWashL = new SVF()
+  const svfWashR = new SVF()
+  const svfSlap = new SVF()
+
+  let rotorPhaseA = 0
+  let rotorPhaseB = 1.7
+  let turbPhase = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const u = t / dur
+    const env =
+      stage === 'approach'
+        ? Math.min(1, u * 2.2) * (0.32 + 0.68 * Math.pow(u, 0.9)) * Math.min(1, (1 - u) * 14)
+        : stage === 'hover'
+          ? Math.min(1, u * 9) * Math.min(1, (1 - u) * 9)
+          : Math.min(1, u * 12) * Math.pow(Math.max(0, 1 - u), 1.35)
+
+    // Twin slightly-detuned heavy rotor blade-passage rates (~15.5 Hz & 16.2 Hz)
+    const rateScale = stage === 'approach' ? 1.08 - u * 0.12 : stage === 'egress' ? 0.96 + u * 0.18 : 1.0
+    rotorPhaseA += 15.6 * rateScale * invSr * Math.PI * 2
+    rotorPhaseB += 16.15 * rateScale * invSr * Math.PI * 2
+    const bladePulseA = Math.pow(0.5 + 0.5 * Math.sin(rotorPhaseA), 3.4)
+    const bladePulseB = Math.pow(0.5 + 0.5 * Math.sin(rotorPhaseB), 3.4)
+    const slapMod = 0.28 + 0.72 * Math.max(bladePulseA, bladePulseB)
+
+    // Heavy low-frequency rotor thump & air-chop
+    const thump =
+      (Math.sin(rotorPhaseA * 2) * bladePulseA * 0.55 + Math.sin(rotorPhaseB * 2) * bladePulseB * 0.45) * 0.68
+    const chop = svfSlap.process(white(rng), 145 + slapMod * 120, 0.9, sr, 'lp') * slapMod * 0.92
+
+    // Twin turboshaft high compressor whine (subtle menacing mechanical signature)
+    const turbHz = stage === 'egress' ? 920 + u * 240 : stage === 'approach' ? 1080 - u * 150 : 940
+    turbPhase += turbHz * invSr * Math.PI * 2
+    const turbine = (Math.sin(turbPhase) * 0.5 + Math.sin(turbPhase * 1.49) * 0.25) * 0.085
+
+    // Swirling desert sand & rotor downwash
+    const washFc = stage === 'hover' ? 560 : 440 + u * 180
+    const washL = svfWashL.process(white(rng), washFc, 0.68, sr, 'bp') * (0.45 + 0.55 * bladePulseA) * 0.62
+    const washR =
+      svfWashR.process(white(rng), washFc * 1.05, 0.68, sr, 'bp') * (0.45 + 0.55 * bladePulseB) * 0.62
+
+    L[i] = softClip((thump + chop + turbine + washL) * env, 1.3)
+    R[i] = softClip((thump + chop + turbine + washR) * env, 1.3)
+  }
+  return finalizeStereo(L, R, sr, 0.92, 22)
+}
+
+/**
+ * Enemy QRF red signal flare launch pop + burning chemical hiss.
+ */
+export function synthQrfFlare(sr: number): Float32Array {
+  const rng = makeRng(0x91f1a4e)
+  const dur = 0.95
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svfBurn = new SVF()
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const pop = t < 0.03 ? friedlander(t, 0.0032, 2.1, 0.00015) * 0.95 : 0
+    const burnEnv = t > 0.02 ? Math.min(1, (t - 0.02) / 0.05) * Math.exp(-(t - 0.02) * 2.2) : 0
+    const burn = svfBurn.process(white(rng), 2850 + Math.sin(t * 42) * 320, 0.95, sr, 'bp') * burnEnv * 0.58
+    out[i] = softClip(pop + burn, 1.2)
+  }
+  return finalizeMono(out, sr, 0.86, 40)
+}

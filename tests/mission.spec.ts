@@ -133,8 +133,10 @@ test('mission level test simulation: sector switching, stealth/reflex/alarm, mai
     g.key('KeyF')
     g.release()
     const uploadStarted = g.mission.uploadState === 'uploading' && g.mission.lockdownActive
-    run(180) // 3.0s -> crosses 18% QRF spawn threshold
-    const qrfSpawned = g.mission.qrfSpawned && g.bots.length === 16
+    run(180) // 3.0s -> crosses 18% QRF dispatch threshold (Armored QRF Gunship inbound!)
+    const qrfGunshipDispatched = g.mission.qrfSpawned && g.reinforcements.enemyQrfDispatched >= 1
+    run(190) // 3.16s -> QRF Gunship arrives & fast-ropes all 3 QRF security troopers onto the deck!
+    const qrfSpawned = qrfGunshipDispatched && g.bots.length === 16
     const progressBeforePause = g.mission.uploadProgress
 
     // Step outside 10.5m lab tether -> pauses cleanly without losing progress
@@ -321,7 +323,9 @@ test('VIP 2-stage protection protocol: 4-man detail, opposite-exit West escape s
     run(4)
     g.mission.triggerFullAlarm(
       g.eye,
-      g.bots.map((b) => ({
+      g.bots.map((b, index) => ({
+        index,
+        team: b.team,
         pos: b.body.translation() as unknown as InstanceType<typeof V>,
         eye: b.body.translation() as unknown as InstanceType<typeof V>,
         aimYaw: b.loc.aimYaw,

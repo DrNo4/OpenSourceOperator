@@ -17,15 +17,17 @@ import {
   formatRespawnTime,
   RESPAWN_TIME_STEPS,
   respawnTimeStepIndex,
+  type EnemyReinforcementMode,
   type Sandbox,
   type VitalOverlayMode,
 } from './sandbox'
 import type { HitZone } from './anatomy'
 import { AI_PROFILES, THREAT_ORDER, THREAT_PROFILES, type AILevel, type ThreatTier } from './ai'
 import { currentEyeDrop } from './locomotion'
-import type { SquadPreset } from './soldier'
+import type { FriendlyResilience, SquadPreset } from './soldier'
 import { isMissionSector, SECTOR_CATALOG, type SectorId } from './sector'
 import { AIRSTRIKE_COOLDOWN_SEC } from './airstrike'
+import { FRIENDLY_MISSION_COOLDOWN_SEC, FRIENDLY_SANDBOX_DEBOUNCE_SEC } from './reinforcements'
 import {
   formatGrenadeCount,
   grenadeSpec,
@@ -84,7 +86,16 @@ const formatControl = (id: (typeof controls)[number][0], val: number) =>
 
 const input = (id: string) => el<HTMLInputElement>(id)
 const selectEl = (id: string) => el<HTMLSelectElement>(id)
-const checks = ['hostile', 'respawn', 'god', 'hints', 'enemyRockets', 'enemyCombos', 'debugOverlay'] as const
+const checks = [
+  'hostile',
+  'respawn',
+  'god',
+  'hints',
+  'enemyRockets',
+  'enemyCombos',
+  'friendlyFire',
+  'debugOverlay',
+] as const
 const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 
 type WeaponSlotDom = {
@@ -196,6 +207,10 @@ export class Hud {
   private grenadeTagEl = el('grenadeTag')
   private grenadeCountEl = el('grenadeCount')
   private grenadeFuseBarEl = el('grenadeFuseBar')
+  private reinforceSlotEl = el<HTMLButtonElement>('reinforceSlot')
+  private reinforceTagEl = el('reinforceTag')
+  private reinforceCountEl = el('reinforceCount')
+  private reinforceBarEl = el('reinforceBar')
   private levelGridEl = el('levelGrid')
   private levelThreatBarEl = el('levelThreatBar')
   private levelCards = new Map<SectorId, HTMLElement>()
@@ -285,6 +300,10 @@ export class Hud {
   private lastGrenadeAiming: boolean | null = null
   private lastGrenadeCooking: boolean | null = null
   private lastGrenadeFuseTr = ''
+  private lastReinforceTag = ''
+  private lastReinforceCount = ''
+  private lastReinforceBarTr = ''
+  private lastReinforceCls = ''
   private lastDesignatorNova: boolean | null = null
   private lastNovaDelivery: ResolvedNovaDelivery | '' = ''
   private lastHitOpacity = ''
@@ -516,6 +535,25 @@ export class Hud {
       g.cycleGrenade()
       this.grenadeSlotEl.blur()
     }
+    this.reinforceSlotEl.onclick = () => {
+      g.callFriendlyReinforcements()
+      this.reinforceSlotEl.blur()
+    }
+    const reinSizeInput = input('reinforcementSize')
+    reinSizeInput.oninput = () => {
+      g.setReinforcementSize(+reinSizeInput.value)
+      text('reinforcementSizeOut', s.reinforcementSize)
+    }
+    selectEl('friendlyResilience').onchange = () => {
+      g.setFriendlyResilience(selectEl('friendlyResilience').value as FriendlyResilience)
+    }
+    selectEl('enemyReinforcements').onchange = () => {
+      s.enemyReinforcements = selectEl('enemyReinforcements').value as EnemyReinforcementMode
+    }
+    el('callQrf').onclick = () => {
+      const ok = g.callEnemyQrf()
+      text('callQrf', ok ? 'QRF Inbound ✓' : 'Call Enemy QRF')
+    }
     selectEl('grenadeSupply').onchange = () => {
       g.setGrenadeSupply(selectEl('grenadeSupply').value as GrenadeSupplyMode)
     }
@@ -547,6 +585,8 @@ export class Hud {
       if (g.isMissionMode) s.respawn = false
       g.setGrenadeSupply(defaults.grenadeSupply)
       g.setNovaDelivery(defaults.novaDelivery)
+      g.setReinforcementSize(defaults.reinforcementSize)
+      g.setFriendlyResilience(defaults.friendlyResilience)
       g.setAILevel(defaults.aiLevel)
       g.setThreatTier(defaults.threatTier)
       g.setDebugOverlay(defaults.debugOverlay)
@@ -659,6 +699,11 @@ export class Hud {
     selectEl('vitalOverlay').value = s.vitalOverlay
     selectEl('grenadeSupply').value = s.grenadeSupply
     selectEl('novaDelivery').value = s.novaDelivery
+    input('reinforcementSize').value = String(s.reinforcementSize)
+    text('reinforcementSizeOut', s.reinforcementSize)
+    selectEl('friendlyResilience').value = s.friendlyResilience
+    selectEl('enemyReinforcements').value = s.enemyReinforcements
+    text('callQrf', 'Call Enemy QRF')
     selectEl('view').selectedIndex = +s.third
     for (const [id] of controls) {
       input(id).value =
@@ -784,17 +829,29 @@ export class Hud {
         m.classList.toggle('clotting', clotting)
       }
 
-      const tag = g.settings.hostile ? b.ai.callTag : b.ai.isHvt ? 'DIRECTOR' : ''
+      const tag =
+        b.team === 'friendly'
+          ? b.ai.callTag
+            ? `ALLY · ${b.ai.callTag}`
+            : `ALLY · ${b.role.toUpperCase()}`
+          : g.settings.hostile
+            ? b.ai.callTag
+            : b.ai.isHvt
+              ? 'DIRECTOR'
+              : ''
       if (tag !== cache.tag) {
         cache.tag = tag
         cache.tagEl.textContent = tag
         cache.tagEl.hidden = !tag
       }
+      m.classList.toggle('qrf-call', b.team === 'enemy' && b.ai.qrfCallTimer > 0)
 
       const plateW =
-        b.anatomy.plateMax > 0 && (b.anatomy.plateHp < b.anatomy.plateMax || b.anatomy.clotCount > 0)
-          ? `${Math.round((b.anatomy.plateHp / b.anatomy.plateMax) * 100)}%`
-          : '0'
+        b.team === 'friendly'
+          ? `${Math.max(0, Math.min(100, Math.round((b.hp / Math.max(1, b.maxHp)) * 100)))}%`
+          : b.anatomy.plateMax > 0 && (b.anatomy.plateHp < b.anatomy.plateMax || b.anatomy.clotCount > 0)
+            ? `${Math.round((b.anatomy.plateHp / b.anatomy.plateMax) * 100)}%`
+            : '0'
       if (cache.plateW !== plateW) {
         cache.plateW = plateW
         cache.plateEl.style.width = plateW
@@ -1563,7 +1620,7 @@ export class Hud {
     let warnLabel = 'GRENADE'
     let warnCls = ''
     for (const rk of g.rockets) {
-      if (rk.deflected) continue
+      if (rk.deflected || rk.team === 'friendly') continue
       const dx = rk.pos.x - px
       const dy = rk.pos.y - g.renderPosition.y
       const dz = rk.pos.z - pz
@@ -1581,6 +1638,7 @@ export class Hud {
     if (!warnPos) {
       let bestDist = Infinity
       for (const gr of g.grenades) {
+        if (!gr.fromPlayer && gr.team === 'friendly') continue
         const gKind = gr.kind ?? 'frag'
         const isHe = isHeGrenade(gKind)
         const dangerR =
@@ -1684,29 +1742,31 @@ export class Hud {
       this.reticleEl.style.setProperty('--spread', spread)
     }
 
-    const msg = g.grenadePrime
-      ? g.grenadePrime.kind === 'nova'
-        ? `DESIGNATING ${grenadeSpec('nova').code} (${g.resolvedNovaDelivery(false) === 'orbit' ? 'ORBITAL DRONE' : 'ROCKET DRONE'})  ·  RELEASE [G] / [LMB] LAUNCH  ·  [R] MODE  ·  [RMB] CANCEL`
-        : isDroneGrenade(g.grenadePrime.kind)
-          ? `DESIGNATING ${grenadeSpec(g.grenadePrime.kind).code} (${g.grenadePrime.kind === 'he_strike' ? 'ORBITAL DRONE' : 'ROCKET DRONE'})  ·  ${Math.round(g.grenadePreviewRange)}m  ·  RELEASE [G] / [LMB] LAUNCH  ·  [R] MODE  ·  [RMB] CANCEL`
-          : g.grenadePrime.cooking
-            ? `COOKING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.round(g.grenadePreviewRange)}m  ·  ${Math.max(0, g.grenadePrime.fuse).toFixed(1)}s  ·  RELEASE [G] TO THROW`
-            : `AIMING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.round(g.grenadePreviewRange)}m  ·  RELEASE [G] THROW  ·  [LMB / R] COOK  ·  [RMB] CANCEL`
-      : g.notice > 0
-        ? g.message
-        : g.held
-          ? 'LMB  Throw   ·   F  Drop'
-          : g.reload > 0
-            ? 'Reloading'
-            : (wId === 'airstrike' || wId === 'novastrike') && !g.aiming
-              ? g.airstrike.statusText
-              : g.guarding
-                ? wId === 'saber'
-                  ? 'Saber Guard · Deflect'
-                  : 'Guarding'
-                : g.bulletTime
-                  ? `BULLET TIME  ·  ${Math.round(g.worldScale * 100)}%`
-                  : ''
+    const msg = g.reinforcePrime
+      ? `DESIGNATING ORBITAL DROP ZONE (×${g.settings.reinforcementSize})  ·  ${Math.round(g.reinforcements.preview.distance)}m${g.reinforcements.preview.snapped ? ' · OUTDOOR LZ' : ''}  ·  RELEASE [X] / [LMB] DROP  ·  [RMB] CANCEL`
+      : g.grenadePrime
+        ? g.grenadePrime.kind === 'nova'
+          ? `DESIGNATING ${grenadeSpec('nova').code} (${g.resolvedNovaDelivery(false) === 'orbit' ? 'ORBITAL DRONE' : 'ROCKET DRONE'})  ·  RELEASE [G] / [LMB] LAUNCH  ·  [R] MODE  ·  [RMB] CANCEL`
+          : isDroneGrenade(g.grenadePrime.kind)
+            ? `DESIGNATING ${grenadeSpec(g.grenadePrime.kind).code} (${g.grenadePrime.kind === 'he_strike' ? 'ORBITAL DRONE' : 'ROCKET DRONE'})  ·  ${Math.round(g.grenadePreviewRange)}m  ·  RELEASE [G] / [LMB] LAUNCH  ·  [R] MODE  ·  [RMB] CANCEL`
+            : g.grenadePrime.cooking
+              ? `COOKING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.round(g.grenadePreviewRange)}m  ·  ${Math.max(0, g.grenadePrime.fuse).toFixed(1)}s  ·  RELEASE [G] TO THROW`
+              : `AIMING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.round(g.grenadePreviewRange)}m  ·  RELEASE [G] THROW  ·  [LMB / R] COOK  ·  [RMB] CANCEL`
+        : g.notice > 0
+          ? g.message
+          : g.held
+            ? 'LMB  Throw   ·   F  Drop'
+            : g.reload > 0
+              ? 'Reloading'
+              : (wId === 'airstrike' || wId === 'novastrike') && !g.aiming
+                ? g.airstrike.statusText
+                : g.guarding
+                  ? wId === 'saber'
+                    ? 'Saber Guard · Deflect'
+                    : 'Guarding'
+                  : g.bulletTime
+                    ? `BULLET TIME  ·  ${Math.round(g.worldScale * 100)}%`
+                    : ''
     if (msg !== this.lastMessage) this.messageEl.textContent = this.lastMessage = msg
 
     const helpHidden = !g.settings.hints
@@ -1811,6 +1871,54 @@ export class Hud {
       this.grenadeFuseBarEl.style.transform = gFuseTr
     }
 
+    // Friendly Orbital Reinforcements HUD slot ([X] Tap / Hold to Designate Drop Pods)
+    const rf = g.reinforcements
+    const activeAllies = g.activeFriendlyCount()
+    const podInbound = rf.hasActiveDropPods
+    const maxCd = g.isMissionMode ? FRIENDLY_MISSION_COOLDOWN_SEC : FRIENDLY_SANDBOX_DEBOUNCE_SEC
+    const rTag = g.reinforcePrime
+      ? 'AIM LZ'
+      : podInbound
+        ? 'INBOUND'
+        : rf.friendlyCooldown > 0
+          ? `${Math.ceil(rf.friendlyCooldown)}s`
+          : 'PODS'
+    if (rTag !== this.lastReinforceTag) {
+      this.reinforceTagEl.textContent = this.lastReinforceTag = rTag
+    }
+    const rCount = g.isMissionMode
+      ? activeAllies > 0
+        ? `${activeAllies}/${g.settings.reinforcementSize}`
+        : `×${g.settings.reinforcementSize}`
+      : activeAllies > 0
+        ? `${activeAllies}·∞`
+        : `×${g.settings.reinforcementSize}`
+    if (rCount !== this.lastReinforceCount) {
+      this.reinforceCountEl.textContent = this.lastReinforceCount = rCount
+    }
+    const rCls = g.reinforcePrime
+      ? 'slot aiming'
+      : podInbound
+        ? 'slot inbound'
+        : !g.canCallFriendlyReinforcements()
+          ? 'slot cooldown'
+          : 'slot'
+    if (rCls !== this.lastReinforceCls) {
+      this.reinforceSlotEl.className = this.lastReinforceCls = rCls
+    }
+    const rRatio = podInbound
+      ? 1
+      : rf.friendlyCooldown > 0
+        ? Math.max(0, 1 - rf.friendlyCooldown / maxCd)
+        : g.canCallFriendlyReinforcements()
+          ? 1
+          : 0.25
+    const rBarTr = clampScale(rRatio)
+    if (rBarTr !== this.lastReinforceBarTr) {
+      this.lastReinforceBarTr = rBarTr
+      this.reinforceBarEl.style.transform = rBarTr
+    }
+
     const showDebug = !!g.settings.debugOverlay
     if (showDebug !== this.lastDebugHudVisible) {
       this.lastDebugHudVisible = showDebug
@@ -1818,7 +1926,8 @@ export class Hud {
     }
     if (showDebug) {
       const t = g.telemetry
-      const alive = g.bots.filter((b) => b.anatomy.alive && !b.ai.extracted).length
+      const aliveEnemies = g.activeEnemyCount()
+      const aliveFriendlies = g.activeFriendlyCount()
       const seed = g.getSeed()
       const lastThrow = t.lastPlayerThrow()
       const throwLine = lastThrow
@@ -1830,8 +1939,8 @@ export class Hud {
         .join('\n')
       const html =
         `<b>TACTICAL DEBUG [F3]</b> · ${g.mode.toUpperCase()} · SEED ${seed === null ? 'RAND' : seed}\n` +
-        `BOTS ${alive}/${g.bots.length} · RK ${t.rocketsFired} fired / <em>${t.rocketsHeld + t.rocketsAborted} held</em>\n` +
-        `FRAGS ${t.grenadesFired} fired / <em>${t.grenadesHeld + t.grenadesAborted} held</em> · FF BRACE ${t.enemyFfBlocks}\n` +
+        `ENEMIES ${aliveEnemies} · ALLIES ${aliveFriendlies} · PODS ${g.reinforcements.activePodCount} · QRF ${g.reinforcements.activeGunshipCount}\n` +
+        `RK ${t.rocketsFired} fired / <em>${t.rocketsHeld + t.rocketsAborted} held</em> · FRAGS ${t.grenadesFired} fired / <em>${t.grenadesHeld + t.grenadesAborted} held</em>\n` +
         `${throwLine}` +
         (recent ? `\n${recent}` : '')
       if (html !== this.lastDebugHudHtml) {
