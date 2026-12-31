@@ -545,6 +545,7 @@ export function vault(
   scene: T.Scene,
   world: R.World,
   onCraterGround?: (active: boolean, cx?: number, cz?: number, radius?: number) => void,
+  accentLights?: readonly T.PointLight[],
 ): SectorInstance {
   const { concrete, darkConcrete, cement, sandstone, asphalt, rust, grey, stripes, rubbleDark, vaultFloor } =
     getVaultMaterials()
@@ -1227,15 +1228,30 @@ export function vault(
   bake(intactStatic)
   freezeStatic(intactStatic)
 
-  // Permanent accent PointLights hosted directly on root so craterBase()/restoreBase() NEVER change NUM_POINT_LIGHTS!
+  // Reuse permanent scene-level accent PointLights so switching sectors or craterBase()/restoreBase() NEVER changes NUM_POINT_LIGHTS!
   let accentLightA: T.PointLight | null = null
   let accentLightB: T.PointLight | null = null
   if (!isSoftwareRenderMode()) {
-    accentLightA = new T.PointLight(0x52d8ff, 6.4, 18, 1.55)
-    accentLightA.position.set(-12.0, 2.75, -10.5)
-    accentLightB = new T.PointLight(0xffc982, 5.2, 17, 1.55)
-    accentLightB.position.set(-1.5, 6.1, -22.5)
-    root.add(accentLightA, accentLightB)
+    if (accentLights && accentLights.length >= 2) {
+      accentLightA = accentLights[0]
+      accentLightA.color.setHex(0x52d8ff)
+      accentLightA.intensity = 6.4
+      accentLightA.distance = 18
+      accentLightA.decay = 1.55
+      accentLightA.position.set(-12.0, 2.75, -10.5)
+      accentLightB = accentLights[1]
+      accentLightB.color.setHex(0xffc982)
+      accentLightB.intensity = 5.2
+      accentLightB.distance = 17
+      accentLightB.decay = 1.55
+      accentLightB.position.set(-1.5, 6.1, -22.5)
+    } else {
+      accentLightA = new T.PointLight(0x52d8ff, 6.4, 18, 1.55)
+      accentLightA.position.set(-12.0, 2.75, -10.5)
+      accentLightB = new T.PointLight(0xffc982, 5.2, 17, 1.55)
+      accentLightB.position.set(-1.5, 6.1, -22.5)
+      root.add(accentLightA, accentLightB)
+    }
   }
 
   // ============================================================================

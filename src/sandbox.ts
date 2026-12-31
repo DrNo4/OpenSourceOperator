@@ -21,7 +21,12 @@ import {
   type PodImpactEvent,
   type QrfDeployEvent,
 } from './reinforcements'
-import { DestructibleEnvironment, type BarrierStage, type DestructibleHitResult } from './destructibles'
+import {
+  DestructibleEnvironment,
+  getDestructiblePrewarmMaterials,
+  type BarrierStage,
+  type DestructibleHitResult,
+} from './destructibles'
 import { WorldDestructionSystem } from './destruction'
 import { SeededRng } from './rng'
 import {
@@ -56,6 +61,7 @@ import {
   createSoldierTarget,
   disposeSoldier,
   friendlyRoleForSlot,
+  getCryoPrewarmMaterials,
   prewarmCryoAssets,
   resetSoldierPose,
   restoreStumpMaterials,
@@ -1364,6 +1370,66 @@ export class Sandbox {
     this.destruction.attachWorldCarvableMesh(mesh)
   }
 
+  /**
+   * Assemble lightweight temporary proxy objects & core procedural textures for startup / sector-switch
+   * GPU shader & texture precompilation (`PostFX.prewarmAsync`). Never mutates `scene.children`!
+   */
+  buildGpuPrewarmObjects(full = true): {
+    worldExtras: T.Group
+    depthExtras: T.Group
+    textures: T.Texture[]
+    dispose: () => void
+  } {
+    const worldExtras = new T.Group()
+    const depthExtras = new T.Group()
+    const textures: T.Texture[] = []
+    const disposers: Array<() => void> = []
+
+    const dest = this.destruction.buildPrewarmObjects(full)
+    worldExtras.add(dest.worldGroup)
+    depthExtras.add(dest.depthGroup)
+    disposers.push(dest.dispose)
+
+    if (full) {
+      const fxPre = this.fx.buildPrewarmObjects()
+      worldExtras.add(fxPre.worldGroup)
+      depthExtras.add(fxPre.depthGroup)
+      textures.push(...fxPre.textures)
+      disposers.push(fxPre.dispose)
+
+      const gorePre = this.gore.buildPrewarmObjects()
+      worldExtras.add(gorePre.worldGroup)
+      depthExtras.add(gorePre.depthGroup)
+      textures.push(...gorePre.textures)
+      disposers.push(gorePre.dispose)
+
+      const unitGeo = new T.BoxGeometry(0.1, 0.1, 0.1)
+      disposers.push(() => unitGeo.dispose())
+
+      for (const mat of getDestructiblePrewarmMaterials()) {
+        const m = new T.Mesh(unitGeo, mat)
+        m.castShadow = false
+        m.receiveShadow = true
+        worldExtras.add(m)
+      }
+      for (const mat of getCryoPrewarmMaterials()) {
+        const m = new T.Mesh(unitGeo, mat)
+        m.castShadow = false
+        m.receiveShadow = true
+        worldExtras.add(m)
+      }
+    }
+
+    return {
+      worldExtras,
+      depthExtras,
+      textures,
+      dispose: () => {
+        for (let i = 0; i < disposers.length; i++) disposers[i]()
+      },
+    }
+  }
+
   /** Attach a shared terrain material (e.g. desert sand ground plane) so HE/Nova craters carve cleanly through it. */
   attachWorldGroundMaterial(mat: T.Material) {
     this.destruction.attachSharedWorldMaterial(mat)
@@ -1466,11 +1532,12 @@ export class Sandbox {
       this.sector.dispose()
     }
     this.mode = next
+    this.fx.resetSectorAccentLights()
     const built =
       next === 'airstrike'
-        ? vault(this.scene, this.world, this.onCraterGround)
+        ? vault(this.scene, this.world, this.onCraterGround, this.fx.sectorAccentLights)
         : next === 'mission'
-          ? compound(this.scene, this.world)
+          ? compound(this.scene, this.world, this.fx.sectorAccentLights)
           : range(this.scene, this.world)
     this.sector = built
     this.destructibles = built.destructibles
@@ -1478,11 +1545,11 @@ export class Sandbox {
     this.nav = built.nav
     this.animateRange = built.animate
     this.nearbyTerminal = null
-    this.onSectorChange?.(next)
     this.rebuildDestructiblesDecalCache()
     this.rebuildDecalIndex()
     this.decalIndexCratered = false
     this.rebuildProps()
+    if (!disposePrev) this.onSectorChange?.(next)
   }
 
   setMode(next: SectorId) {
@@ -1500,6 +1567,7 @@ export class Sandbox {
     }
     this.mountSector(next, true)
     this.reset()
+    this.onSectorChange?.(next)
     this.fx.audio.uiCue('sectorSwap')
     this.say(
       next === 'airstrike'

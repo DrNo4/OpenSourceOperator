@@ -305,6 +305,12 @@ function getDestructibleMats(): DestructibleMats {
   return mats
 }
 
+/** Expose lazy crack/shard/interior destructible materials for startup GPU shader precompilation. */
+export function getDestructiblePrewarmMaterials(): T.Material[] {
+  const m = getDestructibleMats()
+  return [m.crackedGlass, m.crackedSeeThroughGlass, m.shardGlass, m.darkInterior]
+}
+
 function buildBarrierSegmentStages(
   segIdx: number, // -1 left, 0 center, +1 right
   seed: number,

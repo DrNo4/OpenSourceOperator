@@ -442,7 +442,11 @@ function drawMainframeScreen(c: CanvasRenderingContext2D, state: MainframeVisual
   c.fillRect(28, 218, Math.round(456 * Math.max(0, Math.min(1, progress))), 26)
 }
 
-export function compound(scene: T.Scene, world: R.World): SectorInstance {
+export function compound(
+  scene: T.Scene,
+  world: R.World,
+  accentLights?: readonly T.PointLight[],
+): SectorInstance {
   const { concrete, darkConcrete, cement, asphalt, rust, grey, stripes } = getCompoundMaterials()
   const root = group(scene)
   const g = group(root)
@@ -967,13 +971,29 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   bake(g)
   freezeStatic(g)
 
-  // Atmospheric interior architectural accent lighting (cool emerald bio-lab vs warm tungsten Director's Command Suite!)
+  // Atmospheric interior architectural accent lighting (reuses permanent scene-level PointLights so NUM_POINT_LIGHTS stays constant!)
   if (!isSoftwareRenderMode()) {
-    const labGlow = new T.PointLight(0x46f4b8, 6.2, 18, 1.55)
-    labGlow.position.set(-13.2, 2.8, -6.5)
-    const suiteGlow = new T.PointLight(0xffcb84, 5.4, 17, 1.55)
-    suiteGlow.position.set(-1.5, 6.1, -17.6)
-    root.add(labGlow, suiteGlow)
+    if (accentLights && accentLights.length >= 2) {
+      const labGlow = accentLights[0]
+      labGlow.color.setHex(0x46f4b8)
+      labGlow.intensity = 6.2
+      labGlow.distance = 18
+      labGlow.decay = 1.55
+      labGlow.position.set(-13.2, 2.8, -6.5)
+
+      const suiteGlow = accentLights[1]
+      suiteGlow.color.setHex(0xffcb84)
+      suiteGlow.intensity = 5.4
+      suiteGlow.distance = 17
+      suiteGlow.decay = 1.55
+      suiteGlow.position.set(-1.5, 6.1, -17.6)
+    } else {
+      const labGlow = new T.PointLight(0x46f4b8, 6.2, 18, 1.55)
+      labGlow.position.set(-13.2, 2.8, -6.5)
+      const suiteGlow = new T.PointLight(0xffcb84, 5.4, 17, 1.55)
+      suiteGlow.position.set(-1.5, 6.1, -17.6)
+      root.add(labGlow, suiteGlow)
+    }
   }
 
   // 7. First-class Destructibles: 4 Concrete Jersey Barriers, 14 See-Through Glass Panes, Floodlights & Security Beacons!

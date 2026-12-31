@@ -17,7 +17,15 @@ import {
 } from './art'
 import { isSoftwareRenderMode, SUN_DIRECTION } from './shaders'
 import { soldierPalette, type SoldierRole } from './soldier'
-import { getWoundTextureSet, type WoundCoolingSpec, type WoundKind } from './impacts'
+import {
+  ALL_WOUND_KINDS,
+  CORE_WOUND_KINDS,
+  getWoundTextureSet,
+  hasWoundTextureSet,
+  prewarmWoundTextures,
+  type WoundCoolingSpec,
+  type WoundKind,
+} from './impacts'
 import type { SurfaceType } from './audio'
 import { injectCarveDiscardOnly, type CarveUniforms } from './destruction'
 
@@ -1153,16 +1161,136 @@ const bladeVariants: (FluidDecalVariant | undefined)[] = []
 let smearVariantCache: FluidDecalVariant | null = null
 let microSpatterAtlasCache: T.CanvasTexture | null = null
 
+// Non-blocking background texture prewarm queue for secondary blood/wound variants (zero combat stalls!)
+const idleGoreQueue: Array<{ id: string; fn: () => T.Texture[] }> = []
+const idleGoreQueued = new Set<string>()
+let idleGoreTimer = 0
+let idleGoreRic = 0
+let idleGoreEnabled = false
+let idleGoreTextureUpload: ((textures: T.Texture[]) => void) | null = null
+
+function scheduleIdleGoreTick() {
+  if (typeof window === 'undefined' || idleGoreTimer || idleGoreRic || idleGoreQueue.length === 0) return
+  const runNext = () => {
+    idleGoreTimer = 0
+    idleGoreRic = 0
+    const task = idleGoreQueue.shift()
+    if (!task) return
+    idleGoreQueued.delete(task.id)
+    try {
+      const textures = task.fn()
+      if (textures.length > 0 && idleGoreTextureUpload) {
+        idleGoreTextureUpload(textures)
+      }
+    } catch {}
+    if (idleGoreQueue.length > 0) scheduleIdleGoreTick()
+  }
+  const ric = (
+    window as unknown as {
+      requestIdleCallback?: (
+        cb: (d: { timeRemaining: () => number; didTimeout: boolean }) => void,
+        opts?: { timeout: number },
+      ) => number
+    }
+  ).requestIdleCallback
+  idleGoreTimer = window.setTimeout(() => {
+    idleGoreTimer = 0
+    if (typeof ric === 'function') {
+      idleGoreRic = ric(
+        (deadline) => {
+          idleGoreRic = 0
+          if (deadline.timeRemaining() >= 8 || deadline.didTimeout) {
+            runNext()
+          } else {
+            scheduleIdleGoreTick()
+          }
+        },
+        { timeout: 650 },
+      )
+    } else {
+      runNext()
+    }
+  }, 110)
+}
+
+function enqueueIdleGoreTask(id: string, fn: () => T.Texture[]) {
+  if (typeof window === 'undefined' || idleGoreQueued.has(id)) return
+  idleGoreQueued.add(id)
+  idleGoreQueue.push({ id, fn })
+  if (!idleGoreTimer && !idleGoreRic) scheduleIdleGoreTick()
+}
+
+function pickBuiltVariant(
+  list: (FluidDecalVariant | undefined)[],
+  requestedIdx: number,
+): FluidDecalVariant | null {
+  let builtCount = 0
+  for (let i = 0; i < list.length; i++) {
+    if (list[i]) builtCount++
+  }
+  if (builtCount === 0) return null
+  let pick = requestedIdx % builtCount
+  for (let i = 0; i < list.length; i++) {
+    const v = list[i]
+    if (!v) continue
+    if (pick === 0) return v
+    pick--
+  }
+  return list[0] ?? null
+}
+
 function getPoolVariant(idx: number): FluidDecalVariant {
   const i = idx % POOL_SEEDS.length
+  const existing = poolVariants[i]
+  if (existing) return existing
+  if (idleGoreEnabled) {
+    const fallback = pickBuiltVariant(poolVariants, idx)
+    if (fallback) {
+      enqueueIdleGoreTask(`pool:${i}`, () => {
+        if (poolVariants[i]) return []
+        const built = buildFluidPoolVariant(POOL_SEEDS[i])
+        poolVariants[i] = built
+        return [built.map, built.normalMap, built.dataMap]
+      })
+      return fallback
+    }
+  }
   return (poolVariants[i] ??= buildFluidPoolVariant(POOL_SEEDS[i]))
 }
 function getWallVariant(idx: number): FluidDecalVariant {
   const i = idx % WALL_SEEDS.length
+  const existing = wallVariants[i]
+  if (existing) return existing
+  if (idleGoreEnabled) {
+    const fallback = pickBuiltVariant(wallVariants, idx)
+    if (fallback) {
+      enqueueIdleGoreTask(`wall:${i}`, () => {
+        if (wallVariants[i]) return []
+        const built = buildWallSplatterVariant(WALL_SEEDS[i])
+        wallVariants[i] = built
+        return [built.map, built.normalMap, built.dataMap]
+      })
+      return fallback
+    }
+  }
   return (wallVariants[i] ??= buildWallSplatterVariant(WALL_SEEDS[i]))
 }
 function getBladeVariant(idx: number): FluidDecalVariant {
   const i = idx % BLADE_SEEDS.length
+  const existing = bladeVariants[i]
+  if (existing) return existing
+  if (idleGoreEnabled) {
+    const fallback = pickBuiltVariant(bladeVariants, idx)
+    if (fallback) {
+      enqueueIdleGoreTask(`blade:${i}`, () => {
+        if (bladeVariants[i]) return []
+        const built = buildBladeSplatterVariant(BLADE_SEEDS[i])
+        bladeVariants[i] = built
+        return [built.map, built.normalMap, built.dataMap]
+      })
+      return fallback
+    }
+  }
   return (bladeVariants[i] ??= buildBladeSplatterVariant(BLADE_SEEDS[i]))
 }
 function getSmearVariant(): FluidDecalVariant {
@@ -1987,6 +2115,8 @@ export class GoreSystem {
   private cooledWoundMats = new Map<WoundKind, T.MeshStandardMaterial>()
   private cooledStumpMats: Partial<Record<'thermal' | 'railgun', T.MeshStandardMaterial>> = {}
   private cooledStumpMeshes = new Set<T.Mesh>()
+  // Pinned prototype materials keep compiled dynamic gore WebGLPrograms alive (`usedTimes >= 1`) even between fights!
+  private pinnedPrewarmMats: T.Material[] | null = null
 
   constructor(private scene: T.Scene) {
     this.woundGeo.userData.shared = true
@@ -4666,7 +4796,9 @@ export class GoreSystem {
       }
       if (
         opts?.preferParent ||
-        (isWall && placePos.y > -0.005 && this.envProbe.isPointCarved?.(placePos.x, placePos.y, placePos.z, 0.02))
+        (isWall &&
+          placePos.y > -0.005 &&
+          this.envProbe.isPointCarved?.(placePos.x, placePos.y, placePos.z, 0.02))
       ) {
         return
       }
@@ -5568,33 +5700,19 @@ export class GoreSystem {
             p.bounces++
             if (p.bleeds && (p.bounces === 1 || p.bounces === 2)) {
               _poolPos.set(p.root.position.x, p.floorY, p.root.position.z)
-              this.addPool(
-                _poolPos,
-                p.bounces === 1 ? 0.92 : 0.62,
-                p.floorNormal,
-                false,
-                false,
-                {
-                  surface: p.floorSurface,
-                  slowBleed: p.bounces === 2,
-                  priority: p.bounces === 1 ? 2 : 1,
-                  style: p.bounces === 1 && p.vel.lengthSq() > 4 ? 'smear' : 'pool',
-                  dir: p.vel,
-                },
-              )
+              this.addPool(_poolPos, p.bounces === 1 ? 0.92 : 0.62, p.floorNormal, false, false, {
+                surface: p.floorSurface,
+                slowBleed: p.bounces === 2,
+                priority: p.bounces === 1 ? 2 : 1,
+                style: p.bounces === 1 && p.vel.lengthSq() > 4 ? 'smear' : 'pool',
+                dir: p.vel,
+              })
             } else if (p.thermal && p.bounces === 1) {
               _poolPos.set(p.root.position.x, p.floorY, p.root.position.z)
-              this.addPool(
-                _poolPos,
-                0.54,
-                p.floorNormal,
-                true,
-                false,
-                {
-                  surface: p.floorSurface,
-                  priority: 1,
-                },
-              )
+              this.addPool(_poolPos, 0.54, p.floorNormal, true, false, {
+                surface: p.floorSurface,
+                priority: 1,
+              })
             }
           }
         }
@@ -5841,19 +5959,15 @@ export class GoreSystem {
         // Subtle warm visceral vapor or seared-tissue smoke curl rising off freshly opened stumps!
         if (Math.random() < (s.thermal || s.railgun ? 0.42 : 0.18)) {
           _mistVel.set((Math.random() - 0.5) * 0.45, 0.55 + Math.random() * 0.5, (Math.random() - 0.5) * 0.45)
-          this.spawnMist(
-            _spurtPos,
-            _mistVel,
-            {
-              color: s.thermal ? 0x261e1a : s.railgun ? 0x70d8ec : 0x7e1418,
-              size: s.thermal ? 0.15 : 0.13,
-              grow: 0.42,
-              life: 0.65,
-              opacity: s.thermal ? 0.34 : 0.18,
-              drag: 2.2,
-              rise: 0.48,
-            },
-          )
+          this.spawnMist(_spurtPos, _mistVel, {
+            color: s.thermal ? 0x261e1a : s.railgun ? 0x70d8ec : 0x7e1418,
+            size: s.thermal ? 0.15 : 0.13,
+            grow: 0.42,
+            life: 0.65,
+            opacity: s.thermal ? 0.34 : 0.18,
+            drag: 2.2,
+            rise: 0.48,
+          })
         }
       }
     }
@@ -5999,5 +6113,179 @@ export class GoreSystem {
     }
     this.cooledStumpMeshes.clear()
     this.spurts = []
+  }
+
+  /**
+   * Pre-build tier-1 gore & wound procedural textures and return lightweight temporary proxy meshes
+   * for all dynamic gore materials (`oso-blood-pool-v4`, `oso-blood-wound-v1`, thermal wounds/stumps,
+   * gib instanced shadow depth) so the first hit/kill triggers zero texture-gen or shader compile stalls!
+   */
+  buildPrewarmObjects(): {
+    worldGroup: T.Group
+    depthGroup: T.Group
+    textures: T.Texture[]
+    dispose: () => void
+  } {
+    const textures: T.Texture[] = [mistTexture, getMicroSpatterAtlas()]
+    const p0 = (poolVariants[0] ??= buildFluidPoolVariant(POOL_SEEDS[0]))
+    const p1 = (poolVariants[1] ??= buildFluidPoolVariant(POOL_SEEDS[1]))
+    const w0 = (wallVariants[0] ??= buildWallSplatterVariant(WALL_SEEDS[0]))
+    const b0 = (bladeVariants[0] ??= buildBladeSplatterVariant(BLADE_SEEDS[0]))
+    const sm = getSmearVariant()
+    for (const v of [p0, p1, w0, b0, sm]) {
+      textures.push(v.map, v.normalMap, v.dataMap)
+    }
+    textures.push(...prewarmWoundTextures(CORE_WOUND_KINDS))
+
+    const worldGroup = new T.Group()
+    const depthGroup = new T.Group()
+
+    if (!this.pinnedPrewarmMats) {
+      // 1. Static world fluid blood pool (oso-blood-pool-v4 + carve discard)
+      const staticPool = createBloodPoolMaterial(p0, false, 'concrete')
+      if (this.carveUniforms) injectCarveDiscardOnly(staticPool.mat, this.carveUniforms, -0.005)
+
+      // 2. Dynamic-prop fluid blood pool (oso-blood-pool-v4 without carve discard)
+      const dynPool = createBloodPoolMaterial(p0, true, 'concrete')
+
+      // 3. Static thermal/arc scorch pool (MeshPhysicalMaterial + carve discard)
+      const thermalPoolMat = new T.MeshPhysicalMaterial({
+        map: p0.map,
+        normalMap: null,
+        color: EMBER_HOT,
+        emissive: EMBER_HOT,
+        emissiveIntensity: 1.6,
+        roughness: 0.85,
+        metalness: 0.05,
+        clearcoat: 0.0,
+        envMapIntensity: 0.5,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      })
+      if (this.carveUniforms) injectCarveDiscardOnly(thermalPoolMat, this.carveUniforms, -0.005)
+
+      // 4. Active blood wound (MeshPhysicalMaterial + oso-blood-wound-v1)
+      const bloodWound = makeWoundMaterial('bullet_small')
+
+      // 5. Active energy/thermal wound (MeshStandardMaterial + emissiveMap + normalMap + roughnessMap)
+      const energyWound = makeWoundMaterial('railgun')
+
+      // 6. Active glowing thermal stump
+      const glowingStumpMat = new T.MeshStandardMaterial({
+        color: 0x201815,
+        emissive: 0xff8c1c,
+        emissiveIntensity: 2.8,
+        roughness: 0.72,
+        metalness: 0.08,
+        envMapIntensity: 0.65,
+      })
+
+      // 7. Instanced shadow depth material for gibMesh (WebGLShadowMap flips FrontSide -> BackSide!)
+      const instDepthMat = new T.MeshDepthMaterial({
+        depthPacking: T.RGBADepthPacking,
+        side: T.BackSide,
+      })
+
+      this.pinnedPrewarmMats = [
+        staticPool.mat,
+        dynPool.mat,
+        thermalPoolMat,
+        bloodWound.mat,
+        energyWound.mat,
+        glowingStumpMat,
+        instDepthMat,
+      ]
+    }
+
+    const [
+      staticPoolMat,
+      dynPoolMat,
+      thermalPoolMat,
+      bloodWoundMat,
+      energyWoundMat,
+      glowingStumpMat,
+      instDepthMat,
+    ] = this.pinnedPrewarmMats
+
+    for (const mat of [staticPoolMat, dynPoolMat, thermalPoolMat]) {
+      const m = new T.Mesh(this.poolGeo, mat)
+      m.castShadow = m.receiveShadow = false
+      worldGroup.add(m)
+    }
+    for (const mat of [bloodWoundMat, energyWoundMat, this.getCooledWoundMat('bullet_small')]) {
+      const m = new T.Mesh(this.woundGeo, mat)
+      m.castShadow = m.receiveShadow = false
+      worldGroup.add(m)
+    }
+    worldGroup.add(
+      new T.Mesh(this.chunkGeo, glowingStumpMat),
+      new T.Mesh(this.chunkGeo, this.getCooledStumpMat('thermal')),
+      new T.Mesh(this.chunkGeo, this.lambert(BLOOD_DARK)),
+    )
+
+    const instDepthProxy = new T.InstancedMesh(this.chunkGeo, instDepthMat, 1)
+    instDepthProxy.instanceColor = new T.InstancedBufferAttribute(new Float32Array(3), 3)
+    depthGroup.add(instDepthProxy)
+
+    return {
+      worldGroup,
+      depthGroup,
+      textures,
+      dispose: () => {},
+    }
+  }
+
+  /**
+   * Stagger remaining secondary gore variants (pool[2..3], wall[1..3], blade[1..2]) and remaining wound texture
+   * sets across background idle ticks so subsequent kills & weapon switches never stall a combat frame.
+   */
+  startIdleTexturePrewarm(onTextures?: (textures: T.Texture[]) => void) {
+    idleGoreEnabled = true
+    idleGoreTextureUpload = onTextures ?? null
+    for (let i = 2; i < POOL_SEEDS.length; i++) {
+      if (!poolVariants[i]) {
+        const idx = i
+        enqueueIdleGoreTask(`pool:${idx}`, () => {
+          if (poolVariants[idx]) return []
+          const built = buildFluidPoolVariant(POOL_SEEDS[idx])
+          poolVariants[idx] = built
+          return [built.map, built.normalMap, built.dataMap]
+        })
+      }
+    }
+    for (let i = 1; i < WALL_SEEDS.length; i++) {
+      if (!wallVariants[i]) {
+        const idx = i
+        enqueueIdleGoreTask(`wall:${idx}`, () => {
+          if (wallVariants[idx]) return []
+          const built = buildWallSplatterVariant(WALL_SEEDS[idx])
+          wallVariants[idx] = built
+          return [built.map, built.normalMap, built.dataMap]
+        })
+      }
+    }
+    for (let i = 1; i < BLADE_SEEDS.length; i++) {
+      if (!bladeVariants[i]) {
+        const idx = i
+        enqueueIdleGoreTask(`blade:${idx}`, () => {
+          if (bladeVariants[idx]) return []
+          const built = buildBladeSplatterVariant(BLADE_SEEDS[idx])
+          bladeVariants[idx] = built
+          return [built.map, built.normalMap, built.dataMap]
+        })
+      }
+    }
+    for (let i = 0; i < ALL_WOUND_KINDS.length; i++) {
+      const kind = ALL_WOUND_KINDS[i]
+      if (!hasWoundTextureSet(kind)) {
+        enqueueIdleGoreTask(`wound:${kind}`, () =>
+          hasWoundTextureSet(kind) ? [] : prewarmWoundTextures([kind]),
+        )
+      }
+    }
   }
 }
