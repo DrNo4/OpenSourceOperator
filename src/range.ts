@@ -422,6 +422,7 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
     crateCoverIds: [6, 7, 8, 9],
     barrierCount: 6,
     propsSpec: RANGE_SUPPLIES,
+    qrfLzPoints: [new V(-11.5, 0, -16.5), new V(12.5, 0, -14.5), new V(0, 0, -15.5)],
     terminals: [
       {
         id: 'dispatch',

@@ -2003,6 +2003,12 @@ export function vault(
     propsSpec: VAULT_PROPS,
     botSpawns: VAULT_INITIAL_BOTS,
     qrfSpawns: VAULT_QRF_BOTS,
+    qrfLzPoints: [
+      VAULT_ALT_EXFIL_POS.clone(),
+      VAULT_EXFIL_POS.clone(),
+      new V(10.5, 0, 12.0),
+      new V(-12.0, 0, 12.5),
+    ],
     terminals: [
       {
         id: 'mainframe',

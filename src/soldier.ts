@@ -11,6 +11,7 @@ import {
   glass,
   group,
   lathe,
+  lit,
   mesh,
   metal,
   polymer,
@@ -24,6 +25,8 @@ import { VITAL_CORE_CENTER, type LimbZone } from './anatomy'
 import { muzzleFlashSprite, type HumanoidRig } from './models'
 
 export type SoldierRole = 'rifleman' | 'recon' | 'heavy' | 'medic' | 'marksman' | 'grenadier' | 'director'
+export type SoldierTeam = 'enemy' | 'friendly'
+export type FriendlyResilience = 'standard' | 'hardened' | 'supersoldier'
 export type SquadPreset = 'mixed' | SoldierRole
 
 export type RoleSpec = {
@@ -169,9 +172,26 @@ export const ROLES: Record<SoldierRole, RoleSpec> = {
 }
 
 export const ROLE_ORDER: SoldierRole[] = ['rifleman', 'recon', 'heavy', 'medic', 'marksman', 'grenadier']
+export const FRIENDLY_ROLE_ORDER: readonly SoldierRole[] = [
+  'rifleman',
+  'recon',
+  'heavy',
+  'medic',
+  'marksman',
+  'grenadier',
+  'rifleman',
+  'heavy',
+]
+
+export function friendlyRoleForSlot(slot: number): SoldierRole {
+  return FRIENDLY_ROLE_ORDER[
+    ((slot % FRIENDLY_ROLE_ORDER.length) + FRIENDLY_ROLE_ORDER.length) % FRIENDLY_ROLE_ORDER.length
+  ]
+}
 
 export type SoldierRig = HumanoidRig & {
   role: SoldierRole
+  team: SoldierTeam
   variant: number
   armX: number
   pelvis: T.Group
@@ -615,8 +635,104 @@ export function restoreStumpMaterials(rig: SoldierRig) {
   restore(rig.openChest)
 }
 
-export function soldierPalette(role: SoldierRole, variant = 0) {
+export function soldierPalette(role: SoldierRole, variant = 0, team: SoldierTeam = 'enemy') {
   const skin = skinTones[variant % skinTones.length]
+  if (team === 'friendly') {
+    // Task Force Aegis: sleek dark navy-graphite / tactical slate uniforms with titanium plates
+    // for instant high-contrast visual IFF against desert olive/tan Syndicate troops!
+    switch (role) {
+      case 'recon':
+        return {
+          skin,
+          shirt: 0x2d3f50,
+          shirtCamoA: 0x21303f,
+          shirtCamoB: 0x41586c,
+          pants: 0x1f2a36,
+          pantsCamoA: 0x161f29,
+          pantsCamoB: 0x2c3b4a,
+          vest: 0x243444,
+          plate: 0x354e64,
+          helmet: 0x2a3b4c,
+          trim: 0x3a6a84,
+          pad: 0x19212a,
+        }
+      case 'heavy':
+        return {
+          skin,
+          shirt: 0x1e2834,
+          shirtCamoA: 0x161e28,
+          shirtCamoB: 0x2a3746,
+          pants: 0x19222c,
+          pantsCamoA: 0x121922,
+          pantsCamoB: 0x24303d,
+          vest: 0x182430,
+          plate: 0x365068,
+          helmet: 0x213140,
+          trim: 0x447c99,
+          pad: 0x141b24,
+        }
+      case 'medic':
+        return {
+          skin,
+          shirt: 0x324658,
+          shirtCamoA: 0x253646,
+          shirtCamoB: 0x486278,
+          pants: 0x22303e,
+          pantsCamoA: 0x19242f,
+          pantsCamoB: 0x304252,
+          vest: 0x26394a,
+          plate: 0x3b5870,
+          helmet: 0x293d4f,
+          trim: 0x44809e,
+          pad: 0x1a222b,
+        }
+      case 'marksman':
+        return {
+          skin,
+          shirt: 0x283847,
+          shirtCamoA: 0x1e2c39,
+          shirtCamoB: 0x3b5064,
+          pants: 0x202d3a,
+          pantsCamoA: 0x17222c,
+          pantsCamoB: 0x2d3e4e,
+          vest: 0x243444,
+          plate: 0x344e65,
+          helmet: 0x283a4a,
+          trim: 0x3f7894,
+          pad: 0x182028,
+        }
+      case 'grenadier':
+        return {
+          skin,
+          shirt: 0x243240,
+          shirtCamoA: 0x1a2632,
+          shirtCamoB: 0x35495c,
+          pants: 0x1c2733,
+          pantsCamoA: 0x151e28,
+          pantsCamoB: 0x293746,
+          vest: 0x283a4d,
+          plate: 0x3a5670,
+          helmet: 0x243647,
+          trim: 0x427c9a,
+          pad: 0x171f28,
+        }
+      default:
+        return {
+          skin,
+          shirt: variant % 2 ? 0x263646 : 0x2c3e50,
+          shirtCamoA: 0x1c2936,
+          shirtCamoB: 0x3b5268,
+          pants: 0x1f2b38,
+          pantsCamoA: 0x17212c,
+          pantsCamoB: 0x2d3d4e,
+          vest: 0x233343,
+          plate: 0x365068,
+          helmet: 0x243546,
+          trim: 0x3c7692,
+          pad: 0x182028,
+        }
+    }
+  }
   switch (role) {
     case 'rifleman':
       return {
@@ -1078,7 +1194,7 @@ type ClothParts = {
 }
 
 let sharedLeftBlaster: T.Group | null = null
-const rolePartCache = new Map<SoldierRole, RoleParts>()
+const rolePartCache = new Map<string, RoleParts>()
 const clothPartCache = new Map<string, ClothParts>()
 const forearmPartCache = new Map<string, [T.Group, T.Group]>()
 const torsoBaseCache = new Map<string, T.Group>()
@@ -1188,11 +1304,12 @@ function getSharedLeftBlaster(): T.Group {
   return sharedLeftBlaster
 }
 
-function getRoleParts(role: SoldierRole): RoleParts {
-  let cached = rolePartCache.get(role)
+function getRoleParts(role: SoldierRole, team: SoldierTeam = 'enemy'): RoleParts {
+  const roleKey = `${role}:${team}`
+  let cached = rolePartCache.get(roleKey)
   if (cached) return cached
 
-  const pal = soldierPalette(role, 0)
+  const pal = soldierPalette(role, 0, team)
   const vestMat = fabric(pal.vest, 0.84)
   const plateMat = polymer(pal.plate, 0.42, 0.18)
   const heavyScale = role === 'heavy' ? 1.09 : role === 'recon' ? 0.96 : 1
@@ -1394,16 +1511,16 @@ function getRoleParts(role: SoldierRole): RoleParts {
     openChest,
     weapon,
   }
-  rolePartCache.set(role, cached)
+  rolePartCache.set(roleKey, cached)
   return cached
 }
 
-function getClothParts(role: SoldierRole, variant: number): ClothParts {
-  const clothKey = role === 'rifleman' ? `rifleman:${variant % 2}` : role
+function getClothParts(role: SoldierRole, variant: number, team: SoldierTeam = 'enemy'): ClothParts {
+  const clothKey = `${team}:${role === 'rifleman' ? `rifleman:${variant % 2}` : role}`
   let cached = clothPartCache.get(clothKey)
   if (cached) return cached
 
-  const pal = soldierPalette(role, variant)
+  const pal = soldierPalette(role, variant, team)
   const shirtMat =
     role === 'director' ? tacticalCloth(pal.shirt) : tacticalCloth(pal.shirt, pal.shirtCamoA, pal.shirtCamoB)
   const pantsMat =
@@ -1705,13 +1822,16 @@ function getClothParts(role: SoldierRole, variant: number): ClothParts {
   return cached
 }
 
-function getForearmParts(role: SoldierRole, variant: number): [T.Group, T.Group] {
-  const key =
-    role === 'recon' ? `recon:${variant % 5}` : role === 'rifleman' ? `rifleman:${variant % 2}` : role
+function getForearmParts(
+  role: SoldierRole,
+  variant: number,
+  team: SoldierTeam = 'enemy',
+): [T.Group, T.Group] {
+  const key = `${team}:${role === 'recon' ? `recon:${variant % 5}` : role === 'rifleman' ? `rifleman:${variant % 2}` : role}`
   let cached = forearmPartCache.get(key)
   if (cached) return cached
 
-  const pal = soldierPalette(role, variant)
+  const pal = soldierPalette(role, variant, team)
   const skin = skinMat(pal.skin)
   const shirtMat =
     role === 'director' ? tacticalCloth(pal.shirt) : tacticalCloth(pal.shirt, pal.shirtCamoA, pal.shirtCamoB)
@@ -1759,17 +1879,17 @@ function getForearmParts(role: SoldierRole, variant: number): [T.Group, T.Group]
   return cached
 }
 
-function getTorsoBase(role: SoldierRole, variant: number): T.Group {
+function getTorsoBase(role: SoldierRole, variant: number, team: SoldierTeam = 'enemy'): T.Group {
   const key =
     role === 'director'
-      ? 'director'
+      ? `${team}:director`
       : role === 'rifleman'
-        ? `rifleman:${variant % 2}:${variant % 5}`
-        : `${role}:${variant % 5}`
+        ? `${team}:rifleman:${variant % 2}:${variant % 5}`
+        : `${team}:${role}:${variant % 5}`
   let cached = torsoBaseCache.get(key)
   if (cached) return cached
 
-  const pal = soldierPalette(role, variant)
+  const pal = soldierPalette(role, variant, team)
   const skin = skinMat(pal.skin)
   const shirtMat =
     role === 'director' ? tacticalCloth(pal.shirt) : tacticalCloth(pal.shirt, pal.shirtCamoA, pal.shirtCamoB)
@@ -1871,25 +1991,33 @@ function getTorsoBase(role: SoldierRole, variant: number): T.Group {
     tube(torsoBase, gunEdge, -0.21, 0.054, 0.05, 0.24, 0.55)
     box(torsoBase, polymer(0xe85a20, 0.42, 0.18), 0.29, 0.56, 0.11, 0.012, 0.026, 0.072, 0.003)
   }
+  if (team === 'friendly') {
+    // High-visibility cyan Task Force Aegis shoulder & dorsal IFF strobes (unmistakable in combat & Bullet Time!)
+    const iffCyan = lit(0x4cf4ff, 2.3)
+    for (const s of [-1, 1]) {
+      box(torsoBase, iffCyan, s * (0.245 * heavyScale), 0.435, 0.055, 0.048, 0.022, 0.092)
+    }
+    box(torsoBase, iffCyan, 0, 0.425, -0.215, 0.16, 0.028, 0.028)
+  }
   bakeShared(torsoBase)
 
   torsoBaseCache.set(key, torsoBase)
   return torsoBase
 }
 
-function getHeadMesh(role: SoldierRole, variant: number): T.Group {
+function getHeadMesh(role: SoldierRole, variant: number, team: SoldierTeam = 'enemy'): T.Group {
   const key =
     role === 'director'
-      ? 'director'
+      ? `${team}:director`
       : role === 'heavy' || role === 'recon'
-        ? `${role}:${variant % 5}`
+        ? `${team}:${role}:${variant % 5}`
         : role === 'rifleman'
-          ? `rifleman:${variant % 5}:${variant % 3 === 1 ? 1 : 0}:${variant % 2}`
-          : `${role}:${variant % 5}:${variant % 3 === 1 ? 1 : 0}`
+          ? `${team}:rifleman:${variant % 5}:${variant % 3 === 1 ? 1 : 0}:${variant % 2}`
+          : `${team}:${role}:${variant % 5}:${variant % 3 === 1 ? 1 : 0}`
   let cached = headMeshCache.get(key)
   if (cached) return cached
 
-  const pal = soldierPalette(role, variant)
+  const pal = soldierPalette(role, variant, team)
   const skin = skinMat(pal.skin)
   const hair =
     role === 'director'
@@ -1991,18 +2119,27 @@ function getHeadMesh(role: SoldierRole, variant: number): T.Group {
     }
     cylinder(headMesh, gunDark, 0.088, 0.11, 0.102, 0.006, 0.132, 6).rotation.set(Math.PI / 2, 0, 0.52)
   }
+  if (team === 'friendly') {
+    // Glowing cyan Operator tactical HUD visor strip across eyewear/brow for unmistakable friendly face IFF!
+    const friendlyVisor = lit(0x52f6ff, 2.1)
+    box(headMesh, friendlyVisor, 0, 0.168, 0.152, 0.172, 0.026, 0.016)
+  }
   bakeShared(headMesh)
 
   headMeshCache.set(key, headMesh)
   return headMesh
 }
 
-function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTemplate {
-  const rp = getRoleParts(role)
-  const cp = getClothParts(role, variant)
-  const forearms = getForearmParts(role, variant)
-  const torsoBase = getTorsoBase(role, variant)
-  const headMesh = getHeadMesh(role, variant)
+function buildSoldierTemplate(
+  role: SoldierRole,
+  variant: number,
+  team: SoldierTeam = 'enemy',
+): SoldierTemplate {
+  const rp = getRoleParts(role, team)
+  const cp = getClothParts(role, variant, team)
+  const forearms = getForearmParts(role, variant, team)
+  const torsoBase = getTorsoBase(role, variant, team)
+  const headMesh = getHeadMesh(role, variant, team)
   const leftBlaster = getSharedLeftBlaster()
 
   return {
@@ -2031,12 +2168,16 @@ function buildSoldierTemplate(role: SoldierRole, variant: number): SoldierTempla
   }
 }
 
-function getSoldierTemplate(role: SoldierRole, variant: number): SoldierTemplate {
+function getSoldierTemplate(
+  role: SoldierRole,
+  variant: number,
+  team: SoldierTeam = 'enemy',
+): SoldierTemplate {
   const v = ((variant % 30) + 30) % 30
-  const key = `${role}:${v}`
+  const key = `${team}:${role}:${v}`
   let tpl = soldierTemplates.get(key)
   if (!tpl) {
-    tpl = buildSoldierTemplate(role, v)
+    tpl = buildSoldierTemplate(role, v, team)
     soldierTemplates.set(key, tpl)
   }
   return tpl
@@ -2048,8 +2189,8 @@ function getSoldierTemplate(role: SoldierRole, variant: number): SoldierTemplate
  * `legs` at root+(±0.154,0.922)) so Bullet Time vital overlays, OBB hitboxes, dismemberment stumps,
  * and GoreSystem decals line up to the millimeter!
  */
-export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig {
-  const tpl = getSoldierTemplate(role, variant)
+export function createSoldierTarget(role: SoldierRole, variant = 0, team: SoldierTeam = 'enemy'): SoldierRig {
+  const tpl = getSoldierTemplate(role, variant, team)
 
   const root = new T.Group()
 
@@ -2158,7 +2299,7 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
   const weapon = tpl.weapon.clone(true)
   weaponMount.add(weapon)
   const muzzle = group(weapon, 0, 0.042, tpl.zMuzzle)
-  const muzzleFlash = muzzleFlashSprite(muzzle, 0xffbe52, 0, 0, 0.04, 0.56)
+  const muzzleFlash = muzzleFlashSprite(muzzle, team === 'friendly' ? 0x62f4ff : 0xffbe52, 0, 0, 0.04, 0.56)
   muzzleFlash.visible = false
 
   const leg0 = tpl.legs[0].clone(true)
@@ -2222,6 +2363,7 @@ export function createSoldierTarget(role: SoldierRole, variant = 0): SoldierRig 
 
   return {
     role,
+    team,
     variant,
     armX: tpl.armX,
     root,
