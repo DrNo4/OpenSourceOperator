@@ -1482,7 +1482,7 @@ export class Ragdoll {
    */
   detectImpacts(worldDt: number, gravityY: number, out?: RagdollImpactEvent[]): number {
     if (this.destroyed) return 0
-    if (worldDt <= 1e-5) {
+    if (!Number.isFinite(worldDt) || worldDt <= 1e-5 || !Number.isFinite(gravityY)) {
       this.postStepCached = false
       return 0
     }
@@ -1505,24 +1505,27 @@ export class Ragdoll {
       const bone = this.bones.get(id)
       if (!bone || bone.sleeping) continue
 
+      const t = bone.curPos
+      if (!Number.isFinite(t.x + t.y + t.z)) continue
+
       const v = bone.curLinvel
       // Subtract expected freefall velocity delta so pure gravity acceleration never triggers false impacts
       _dv.set(v.x - bone.preStepVel.x, v.y - (bone.preStepVel.y + effGy * worldDt), v.z - bone.preStepVel.z)
       const dvMag = _dv.length()
-      if (dvMag < threshold) continue
+      if (!Number.isFinite(dvMag) || !(dvMag >= threshold)) continue
 
       // Must actually be a decelerating collision (velocity change opposes pre-step motion along contact normal)
       _normal.copy(_dv).divideScalar(dvMag)
+      if (!Number.isFinite(_normal.x + _normal.y + _normal.z)) continue
       const approach = -(
         bone.preStepVel.x * _normal.x +
         bone.preStepVel.y * _normal.y +
         bone.preStepVel.z * _normal.z
       )
-      if (approach < threshold * 0.55) continue
+      if (!Number.isFinite(approach) || !(approach >= threshold * 0.55)) continue
 
       const impactSpeed = Math.min(14, Math.max(approach, dvMag * 0.85))
       const horizontal = Math.abs(_normal.y) < 0.55
-      const t = bone.curPos
 
       if (kind === 'heavy') {
         this.coreThudCd = 0.24

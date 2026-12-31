@@ -12707,3 +12707,696 @@ test('hardens negative-elevation Nova craters, base-crater & carved world decals
     h7NovaDroneSyncInterpolation: true,
   })
 })
+
+test('hardens PostFX sun projection, sector/squad retention, ragdoll/rayObb/locomotion NaN guards, ledge/crater gore, Nova nav sync, glass edges & rocket/grenade matrices', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const T: typeof import('three') = await import(threeUrl)
+    const harnessUrl = '/tests/harness.ts'
+    const postfxUrl = '/src/postfx.ts'
+    const shadersUrl = '/src/shaders.ts'
+    const anatomyUrl = '/src/anatomy.ts'
+    const locomotionUrl = '/src/locomotion.ts'
+    const goreUrl = '/src/gore.ts'
+    const weaponsUrl = '/src/weapons.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { PostFX }: typeof import('../src/postfx') = await import(postfxUrl)
+    const { SUN_DIRECTION }: typeof import('../src/shaders') = await import(shadersUrl)
+    const { createAnatomy, raycastAnatomy }: typeof import('../src/anatomy') = await import(anatomyUrl)
+    const { createLocomotion, updateLocomotion }: typeof import('../src/locomotion') = await import(
+      locomotionUrl
+    )
+    const { GoreSystem }: typeof import('../src/gore') = await import(goreUrl)
+    const { kitForWeapon }: typeof import('../src/weapons') = await import(weaponsUrl)
+
+    const g = await createSandbox()
+    const gAny = g as unknown as {
+      staticAnimatedMeshes: { mesh: import('three').Mesh; box: import('three').Box3 }[]
+      decalStaticCands: import('three').Mesh[]
+      decalQueryOverlays: unknown[]
+      _squadViews: unknown[]
+      _squadViewPool: unknown[]
+      _rkEnvHitToi: number
+      probeVisualRay: (
+        origin: import('three').Vector3,
+        dir: import('three').Vector3,
+        maxDist: number,
+        includeProps?: boolean,
+      ) => unknown
+      triggerNovaVaporization: (
+        center: import('three').Vector3,
+        radius: number,
+        opts: { mega: boolean; fromAirstrike: boolean; craterBase?: boolean },
+      ) => void
+      computeRocketLaunch: (
+        b: (typeof g.bots)[number],
+        targetPos: import('three').Vector3,
+        outOrigin: import('three').Vector3,
+        outAim: import('three').Vector3,
+        outDir: import('three').Vector3,
+        assumeStanding?: boolean,
+      ) => number
+      isRocketShotSafe: (
+        b: (typeof g.bots)[number],
+        origin: import('three').Vector3,
+        aimAt: import('three').Vector3,
+        dir: import('three').Vector3,
+        targetDist: number,
+      ) => boolean
+      rayEnvironmentHit: (
+        origin: import('three').Vector3,
+        dir: import('three').Vector3,
+        maxDist: number,
+      ) => { timeOfImpact: number } | null
+      spawnRocket: (
+        b: (typeof g.bots)[number],
+        targetPos: import('three').Vector3,
+        preOrigin?: import('three').Vector3,
+        preAim?: import('three').Vector3,
+        preDir?: import('three').Vector3,
+      ) => void
+      planSafeGrenadeThrow: (
+        b: (typeof g.bots)[number],
+        targetPos: import('three').Vector3,
+        outOrigin: import('three').Vector3,
+        outVel: import('three').Vector3,
+        outLanding: import('three').Vector3,
+      ) => boolean
+      spawnGrenade: (b: (typeof g.bots)[number], targetPos: import('three').Vector3) => void
+      rockets: { pos: import('three').Vector3; dir: import('three').Vector3 }[]
+      clearRockets: () => void
+      clearGrenades: () => void
+    }
+
+    // H1: PostFX sun screen-space projection guards z_view = 0 NaN singularity & WORLD_ENHANCE_FRAG compiles/renders non-black
+    let h1PostFxSunProjectionSafe = false
+    const pCanvas = document.createElement('canvas')
+    pCanvas.width = 32
+    pCanvas.height = 32
+    const pRenderer = new T.WebGLRenderer({ canvas: pCanvas, antialias: false, preserveDrawingBuffer: true })
+    pRenderer.setSize(32, 32, false)
+    const pfx = new PostFX(pRenderer)
+    try {
+      const pfxAny = pfx as unknown as {
+        useDepthFx: boolean
+        worldEnhanceMat: import('three').ShaderMaterial
+      }
+      pfxAny.useDepthFx = true
+      pfx.resize(32, 32, 1, true)
+      const gl = pRenderer.getContext()
+      while (gl.getError() !== 0) {}
+      const wScene = new T.Scene()
+      // Clone g.camera so it shares the exact Vite Three.js PerspectiveCamera prototype used by PostFX
+      const wCam = g.camera.clone()
+      wCam.fov = 60
+      wCam.aspect = 1
+      wCam.near = 0.1
+      wCam.far = 120
+      wCam.updateProjectionMatrix()
+      const box = new T.Mesh(
+        new T.BoxGeometry(6, 6, 6),
+        new T.MeshBasicMaterial({ color: 0xe8b070 }),
+      )
+      // Pick exact orientation perpendicular to SUN_DIRECTION in the vertical sun plane (x_view = 0, z_view = 0 -> 0/0 NaN previously)
+      const sunHoriz = new V(SUN_DIRECTION.x, 0, SUN_DIRECTION.z).normalize()
+      const perpFwd = new V(
+        sunHoriz.x * SUN_DIRECTION.y,
+        -Math.hypot(SUN_DIRECTION.x, SUN_DIRECTION.z),
+        sunHoriz.z * SUN_DIRECTION.y,
+      ).normalize()
+      wCam.position.set(0, 10, 0)
+      wCam.lookAt(wCam.position.clone().add(perpFwd))
+      wCam.updateMatrixWorld(true)
+      box.position.copy(wCam.position).addScaledVector(perpFwd, 8)
+      wScene.add(box)
+
+      pfx.render(wScene, wCam, null, null, {
+        time: 1.0,
+        bulletTime: 0,
+        damage: 0,
+        lowHealth: 0,
+        suppression: 0,
+        shake: 0,
+        flash: 0,
+        outdoor: 1,
+      })
+      const wu = pfxAny.worldEnhanceMat.uniforms
+      const perpUniformsFinite =
+        Number.isFinite(wu.uSunScreen.value.x) &&
+        Number.isFinite(wu.uSunScreen.value.y) &&
+        wu.uSunVisible.value === 0
+      const px = new Uint8Array(4)
+      gl.readPixels(16, 16, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px)
+      const perpPixelNonBlack = px[0] > 20 || px[1] > 20 || px[2] > 20
+      const zeroGlErr = gl.getError() === 0
+
+      // Looking directly toward SUN_DIRECTION preserves sunVis > 0.99 & finite screen UV near center
+      wCam.lookAt(wCam.position.clone().add(SUN_DIRECTION))
+      wCam.updateMatrixWorld(true)
+      pfx.render(wScene, wCam, null, null, {
+        time: 1.1,
+        bulletTime: 0,
+        damage: 0,
+        lowHealth: 0,
+        suppression: 0,
+        shake: 0,
+        flash: 0,
+        outdoor: 1,
+      })
+      const towardSunOk =
+        wu.uSunVisible.value > 0.99 &&
+        Math.abs(wu.uSunScreen.value.x - 0.5) < 0.05 &&
+        Math.abs(wu.uSunScreen.value.y - 0.5) < 0.05
+      box.geometry.dispose()
+      ;(box.material as import('three').Material).dispose()
+      h1PostFxSunProjectionSafe = perpUniformsFinite && perpPixelNonBlack && zeroGlErr && towardSunOk
+    } finally {
+      pfx.dispose()
+      pRenderer.dispose()
+    }
+
+    // H2: No disposed Vault scene-graph leak in decalStaticCands / decalQueryOverlays or dead BotAI retention in _squadViewPool
+    g.setMode('airstrike')
+    const hadVaultAnim = gAny.staticAnimatedMeshes.length > 0
+    if (hadVaultAnim) {
+      const boxCenter = gAny.staticAnimatedMeshes[0].box.getCenter(new V())
+      const rayOrigin = boxCenter.clone().add(new V(0, 0, 5))
+      const rayDir = boxCenter.clone().sub(rayOrigin).normalize()
+      gAny.probeVisualRay(rayOrigin, rayDir, 15, false)
+    }
+    const clearedAfterProbe = gAny.decalStaticCands.length === 0
+    g.tick()
+    const vaultPoolCount = gAny._squadViewPool.length
+    g.setMode('sandbox')
+    const clearedAfterSectorSwap =
+      gAny.decalStaticCands.length === 0 &&
+      gAny.decalQueryOverlays.length === 0 &&
+      gAny._squadViewPool.length === 0 &&
+      gAny._squadViews.length === 0
+    g.tick()
+    const rangePoolBounded = gAny._squadViewPool.length <= g.bots.length && vaultPoolCount > g.bots.length
+    g.rebuildSquad('heavy')
+    const clearedAfterRebuild = gAny._squadViewPool.length === 0 && gAny._squadViews.length === 0
+    g.tick()
+    g.reset()
+    const clearedAfterReset = gAny._squadViewPool.length === 0 && gAny._squadViews.length === 0
+    const h2NoDisposedSectorOrSquadPoolRetention =
+      hadVaultAnim &&
+      clearedAfterProbe &&
+      clearedAfterSectorSwap &&
+      rangePoolBounded &&
+      clearedAfterRebuild &&
+      clearedAfterReset
+
+    // H3: Ragdoll.detectImpacts rejects NaN/Infinity velocity, position & worldDt without burning thud cooldowns
+    g.reset()
+    g.settings.hostile = false
+    for (let i = 1; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(18 - i * 2, 0.99, -18), true)
+    g.player.setTranslation(new V(0, 0.93, 10), true)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 4), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.tick()
+    g.look()
+    g.bots[0].model.root.updateMatrixWorld(true)
+    const targetHead = g.bots[0].model.head.getWorldPosition(new V())
+    const dirToHead = targetHead.clone().sub(g.eye).normalize()
+    g.yaw = Math.atan2(-dirToHead.x, -dirToHead.z)
+    g.pitch = Math.asin(Math.max(-1, Math.min(1, dirToHead.y)))
+    g.look()
+    g.select(kitForWeapon('k50'))
+    g.attack = g.switchTime = g.reload = 0
+    g.key('Fire')
+    g.tick()
+    g.release()
+    g.tick()
+    const rag = g.bots[0].ragdoll!
+    const ragAny = rag as unknown as {
+      coreThudCd: number
+      headThudCd: number
+      limbThudCd: number
+      externalImpulseGuard: number
+    }
+    ragAny.coreThudCd = 0
+    ragAny.headThudCd = 0
+    ragAny.limbThudCd = 0
+    ragAny.externalImpulseGuard = 0
+    const chestBone = rag.bones.get('chest')!
+    const pelvisBone = rag.bones.get('pelvis')!
+    rag.capturePrevious(true)
+    const savedChestPos = chestBone.body.translation()
+    const savedPelvisPos = pelvisBone.body.translation()
+    chestBone.body.setLinvel({ x: Number.POSITIVE_INFINITY, y: 0, z: 0 }, true)
+    pelvisBone.body.setTranslation({ x: Number.NaN, y: 1, z: 0 }, true)
+    const badEvents: unknown[] = []
+    const badCoreSpeed = rag.detectImpacts(1 / 60, -20, badEvents as never)
+    const nanDtSpeed = rag.detectImpacts(Number.NaN, -20, badEvents as never)
+    const noPoisonEvents =
+      badCoreSpeed === 0 &&
+      nanDtSpeed === 0 &&
+      badEvents.length === 0 &&
+      ragAny.coreThudCd === 0 &&
+      ragAny.headThudCd === 0 &&
+      ragAny.limbThudCd === 0
+    // Restore finite state & confirm valid deceleration impact still fires cleanly
+    chestBone.body.setTranslation(savedChestPos, true)
+    pelvisBone.body.setTranslation(savedPelvisPos, true)
+    chestBone.body.setLinvel({ x: 0, y: -8, z: 0 }, true)
+    rag.capturePrevious(true)
+    chestBone.body.setLinvel({ x: 0, y: 0, z: 0 }, true)
+    const goodEvents: { speed: number }[] = []
+    const goodSpeed = rag.detectImpacts(1 / 60, -20, goodEvents as never)
+    const validImpactStillFires = goodSpeed > 4 && goodEvents.length > 0 && Number.isFinite(goodEvents[0].speed)
+    const h3RagdollDetectImpactsRejectsNonFinite = noPoisonEvents && validImpactStillFires
+
+    // H4: rayObb rejects singular/NaN bone matrices & negative/NaN maxDist while preserving valid maxDist = Infinity
+    g.reset()
+    g.settings.hostile = false
+    const liveBot = g.bots[0]
+    liveBot.body.setTranslation(new V(0, 0.99, 0), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.tick()
+    liveBot.model.root.updateMatrixWorld(true)
+    const headWorld = liveBot.model.head.getWorldPosition(new V())
+    const rayOrig = headWorld.clone().add(new V(0, 0, 5))
+    const rayDir = headWorld.clone().sub(rayOrig).normalize()
+    const finiteHit = raycastAnatomy(rayOrig, rayDir, 20, liveBot.model, liveBot.anatomy, 0.1, 0.04, false)
+    const infMaxHit = raycastAnatomy(
+      rayOrig,
+      rayDir,
+      Number.POSITIVE_INFINITY,
+      liveBot.model,
+      liveBot.anatomy,
+      0.1,
+      0.04,
+      false,
+    )
+    const infMatchesFinite =
+      !!finiteHit &&
+      !!infMaxHit &&
+      finiteHit.zone === 'head' &&
+      infMaxHit.zone === 'head' &&
+      Math.abs(finiteHit.distance - infMaxHit.distance) < 1e-6
+    const nanDistMiss =
+      raycastAnatomy(rayOrig, rayDir, Number.NaN, liveBot.model, liveBot.anatomy, 0.1, 0.04, false) === null
+    const negDistMiss =
+      raycastAnatomy(rayOrig, rayDir, -1, liveBot.model, liveBot.anatomy, 0.1, 0.04, false) === null
+    const savedHeadMat = liveBot.model.head.matrixWorld.clone()
+    const awayDir = new V(0, 0, 1)
+    liveBot.model.head.matrixWorld.elements.fill(0)
+    const singularMiss =
+      raycastAnatomy(rayOrig, awayDir, 20, liveBot.model, liveBot.anatomy, 0.1, 0.04, false, true) === null
+    liveBot.model.head.matrixWorld.copy(savedHeadMat)
+    liveBot.model.head.matrixWorld.elements[12] = Number.NaN
+    const nanMatrixMiss =
+      raycastAnatomy(rayOrig, awayDir, 20, liveBot.model, liveBot.anatomy, 0.1, 0.04, false, true) === null
+    liveBot.model.head.matrixWorld.copy(savedHeadMat)
+    const h4RayObbRejectsSingularAndNonFiniteAllowsInfinity =
+      infMatchesFinite && nanDistMiss && negDistMiss && singularMiss && nanMatrixMiss
+
+    // H5: updateLocomotion recovers cleanly from NaN inputs and self-latching poisoned state
+    const loc = createLocomotion(0.25)
+    const anat = createAnatomy()
+    const makeInp = (overrides: Record<string, unknown> = {}) => ({
+      dt: 1 / 60,
+      worldTime: 1,
+      pos: new V(2, 0.99, 2),
+      desiredVelX: 2.5,
+      desiredVelZ: -1.5,
+      lookTarget: new V(2, 1.5, -8),
+      hostile: true,
+      sprinting: false,
+      wantCrouch: 0,
+      wantPeekLean: 0,
+      reloading: false,
+      reloadProgress: 0,
+      grenadeWindup: -1,
+      grenadeFollow: -1,
+      suppressed: 0,
+      flinchDuck: 0,
+      shootKick: 0,
+      role: 'rifleman' as const,
+      phase: 0.25,
+      anatomy: anat,
+      ...overrides,
+    })
+    updateLocomotion(loc, makeInp())
+    updateLocomotion(loc, makeInp({ dt: Number.NaN }))
+    updateLocomotion(loc, makeInp({ pos: new V(Number.NaN, 1, 0) }))
+    const finiteAfterBadInputs = Number.isFinite(loc.velX + loc.velZ + loc.speed + loc.aimYaw + loc.legYaw)
+    // Manually poison self-latching fields (simulating pre-recovery solver NaN)
+    loc.velX = Number.NaN
+    loc.velZ = Number.NaN
+    loc.aimYaw = Number.NaN
+    loc.legYaw = Number.NaN
+    loc.aimPitch = Number.NaN
+    loc.lastPosX = Number.NaN
+    loc.crouch = Number.NaN
+    loc.leanFwd = Number.NaN
+    loc.stridePhase = Number.NaN
+    loc.headYawOffset = Number.NaN
+    updateLocomotion(
+      loc,
+      makeInp({
+        desiredVelX: Number.NaN,
+        lookTarget: new V(2, Number.NaN, -8),
+        wantCrouch: Number.NaN,
+      }),
+    )
+    updateLocomotion(loc, makeInp())
+    const allLocFinite = Number.isFinite(
+      loc.velX +
+        loc.velZ +
+        loc.speed +
+        loc.legYaw +
+        loc.aimYaw +
+        loc.aimPitch +
+        loc.headYawOffset +
+        loc.leanFwd +
+        loc.leanSide +
+        loc.crouch +
+        loc.stridePhase +
+        loc.lastPosX +
+        loc.lastPosZ +
+        loc.peekLean +
+        loc.suppressDuck +
+        loc.scanAngle,
+    )
+    const h5LocomotionRecoversFromPoisonedNanState = finiteAfterBadInputs && allLocFinite && loc.speed > 0.05
+
+    // H6: Gore drops, gibs & severed limbs fall off elevated 3.6m ledges into deep -8.2m craters (and expire in open void)
+    const testScene = new T.Scene()
+    const testGore = new GoreSystem(testScene)
+    testGore.setEnvironmentProbe({
+      findFloor: (x, y, z, maxDist = 16) => {
+        if (x > 5) return null // open void
+        const floorY = x < 0 ? 3.6 : -8.2
+        if (y >= floorY && y - floorY <= maxDist) {
+          return { point: new V(x, floorY, z), normal: new V(0, 1, 0), surface: 'concrete' as const }
+        }
+        return null
+      },
+      rayStatic: () => null,
+      surfaceAt: () => 'concrete' as const,
+    })
+    const tgAny = testGore as unknown as {
+      spawnDrop: (
+        pos: import('three').Vector3,
+        vel: import('three').Vector3,
+        color: number,
+        ttl: number,
+        size: number,
+        clot?: boolean,
+        electric?: boolean,
+        canSpatter?: boolean,
+      ) => void
+      spawnGib: (
+        pos: import('three').Vector3,
+        vel: import('three').Vector3,
+        color: number,
+        scale: number,
+        isMeat: boolean,
+      ) => void
+      pieces: { root: import('three').Group; vel: import('three').Vector3; bounces: number; floorY: number }[]
+      gibs: { pos: import('three').Vector3; bounces: number; floorY: number }[]
+      gibCount: number
+      dropCount: number
+      microSpatters: { pos: import('three').Vector3; age: number; maxAge: number }[]
+      microSpatterCount: number
+      pools: { mesh: import('three').Mesh }[]
+    }
+    // Spawn on 3.6m deck right next to drop-off (x = -0.1, crossing x = 0 in <0.85m where mid-flight re-probe won't fire!)
+    tgAny.spawnDrop(new V(-0.1, 3.8, 0), new V(0.8, 0.2, 0), 0x8b0000, 5.0, 0.014, true, false, true)
+    tgAny.spawnGib(new V(-0.1, 3.8, 0), new V(0.8, 0.2, 0), 0x8b0000, 0.06, true)
+    testGore.spawnSeveredLimb('armR', new V(-0.1, 3.8, 0), new V(1, 0, 0), 0.1, 'rifleman', false, false)
+    tgAny.pieces[0].vel.set(0.8, 0.2, 0)
+    for (let f = 0; f < 240; f++) testGore.update(1 / 60)
+    const activeTestMicros = tgAny.microSpatters
+      .slice(0, tgAny.microSpatterCount)
+      .filter((m) => m.age < m.maxAge && m.pos.x >= 0)
+    const zeroMidAirMicros = activeTestMicros.length > 0 && activeTestMicros.every((m) => m.pos.y < -7.5)
+    const poolPos = new V()
+    const zeroMidAirPools =
+      tgAny.pools.length > 0 &&
+      tgAny.pools.every((p) => {
+        p.mesh.getWorldPosition(poolPos)
+        return poolPos.x < 0 || poolPos.y < -7.5
+      })
+    const gibLandedInCrater =
+      tgAny.gibCount > 0 && tgAny.gibs[0].bounces >= 1 && Math.abs(tgAny.gibs[0].pos.y - (-8.2 + 0.04)) < 0.35
+    const limbLandedInCrater =
+      tgAny.pieces.length === 1 &&
+      tgAny.pieces[0].bounces >= 1 &&
+      Math.abs(tgAny.pieces[0].root.position.y - (-8.2 + 0.13)) < 0.35
+    // Open void freefall must expire cleanly instead of bouncing in mid-air or falling forever
+    testGore.clear()
+    tgAny.spawnDrop(new V(10, 1.0, 0), new V(0, -1, 0), 0x8b0000, 10.0, 0.014, true, false, true)
+    tgAny.spawnGib(new V(10, 1.0, 0), new V(0, -1, 0), 0x8b0000, 0.06, true)
+    testGore.spawnSeveredLimb('armL', new V(10, 1.0, 0), new V(0, -1, 0), 0.1, 'rifleman', false, false)
+    tgAny.pieces[0].vel.set(0, -1, 0)
+    for (let f = 0; f < 180; f++) testGore.update(1 / 60)
+    const voidExpiredCleanly = tgAny.dropCount === 0 && tgAny.gibCount === 0 && tgAny.pieces.length === 0
+    testGore.clear()
+    const h6GoreDropsGibsPiecesFallOffLedgesAndCraters =
+      zeroMidAirMicros &&
+      zeroMidAirPools &&
+      gibLandedInCrater &&
+      limbLandedInCrater &&
+      voidExpiredCleanly
+
+    // H7: GoreSystem.removePoolsInRadius purges pieces, gibs, drops & strands inside crater while keeping outside ones
+    g.reset()
+    g.gore.clear()
+    const goreAny = g.gore as unknown as {
+      spawnDrop: (
+        pos: import('three').Vector3,
+        vel: import('three').Vector3,
+        color: number,
+        ttl: number,
+        size: number,
+      ) => void
+      spawnStrand: (
+        pos: import('three').Vector3,
+        vel: import('three').Vector3,
+        color: number,
+        ttl: number,
+        radius: number,
+        length: number,
+      ) => void
+      spawnGib: (
+        pos: import('three').Vector3,
+        vel: import('three').Vector3,
+        color: number,
+        scale: number,
+        isMeat: boolean,
+      ) => void
+      pieces: { root: import('three').Group }[]
+      gibs: { pos: import('three').Vector3 }[]
+      drops: { pos: import('three').Vector3 }[]
+      strands: { pos: import('three').Vector3 }[]
+      gibCount: number
+      dropCount: number
+      strandCount: number
+      gibMesh: import('three').InstancedMesh
+      dropMesh: import('three').InstancedMesh
+      strandMesh: import('three').InstancedMesh
+    }
+    g.gore.spawnSeveredLimb('head', new V(0, 3.6, -10), new V(0, 1, 0), 0.1, 'rifleman', false, false)
+    g.gore.spawnSeveredLimb('armR', new V(0, 0.2, 35), new V(0, 1, 0), 0.1, 'rifleman', false, false)
+    goreAny.spawnGib(new V(1, 3.6, -9), new V(0, 0, 0), 0x8b0000, 0.06, true)
+    goreAny.spawnGib(new V(1, 0.2, 35), new V(0, 0, 0), 0x8b0000, 0.06, true)
+    goreAny.spawnDrop(new V(-1, 3.6, -10), new V(0, 0, 0), 0x8b0000, 4.0, 0.012)
+    goreAny.spawnDrop(new V(-1, 0.2, 35), new V(0, 0, 0), 0x8b0000, 4.0, 0.012)
+    goreAny.spawnStrand(new V(0, 3.6, -11), new V(0, 0, 0), 0x8b0000, 4.0, 0.01, 0.18)
+    goreAny.spawnStrand(new V(0, 0.2, 35), new V(0, 0, 0), 0x8b0000, 4.0, 0.01, 0.18)
+    g.gore.removePoolsInRadius(0, -10, 15)
+    const h7RemovePoolsInRadiusPurgesPiecesGibsDropsStrands =
+      goreAny.pieces.length === 1 &&
+      goreAny.pieces[0].root.position.z > 30 &&
+      goreAny.gibCount === 1 &&
+      goreAny.gibMesh.count === 1 &&
+      goreAny.gibs[0].pos.z > 30 &&
+      goreAny.dropCount === 1 &&
+      goreAny.dropMesh.count === 1 &&
+      goreAny.drops[0].pos.z > 30 &&
+      goreAny.strandCount === 1 &&
+      goreAny.strandMesh.count === 1 &&
+      goreAny.strands[0].pos.z > 30
+
+    // H8: triggerNovaVaporization syncs TacticalNav barrier cover heights when barriers are vaporized
+    g.reset()
+    const navAny = g.nav as unknown as {
+      terrainVer: number
+      cellBarrierId: Int8Array
+      opaqueHeight: Float32Array
+    }
+    const bar0Seg = g.destructibles.barriers.find((s) => s.barrierId === 0)!
+    const bar0Cells: number[] = []
+    for (let idx = 0; idx < navAny.cellBarrierId.length; idx++) {
+      if (navAny.cellBarrierId[idx] === 0) bar0Cells.push(idx)
+    }
+    const verBefore = navAny.terrainVer
+    const opaqueBeforeOk = bar0Cells.length > 0 && bar0Cells.every((c) => navAny.opaqueHeight[c] >= 1.0)
+    gAny.triggerNovaVaporization(bar0Seg.worldCenter.clone(), 4.5, { mega: false, fromAirstrike: false })
+    const opaqueAfterOk = bar0Cells.every((c) => navAny.opaqueHeight[c] <= 0.3)
+    const h8NovaVaporizeBarriersSyncsTacticalNav =
+      opaqueBeforeOk && opaqueAfterOk && navAny.terrainVer > verBefore
+
+    // H9: resolveGlassSurfaceHit snaps top/bottom/side edge hits to orthonormal right-handed vertical plane basis
+    g.reset()
+    const pane = g.destructibles.glassPanes[0]
+    const paneTangent = new V().crossVectors(new V(0, 1, 0), pane.normal).normalize()
+    const edgeCases = [
+      {
+        pt: pane.worldCenter.clone().add(new V(0, pane.height * 0.5, 0)).addScaledVector(pane.normal, 0.02),
+        norm: new V(0, 1, 0),
+      },
+      {
+        pt: pane.worldCenter.clone().add(new V(0, -pane.height * 0.5, 0)).addScaledVector(pane.normal, -0.02),
+        norm: new V(0, -1, 0),
+      },
+      {
+        pt: pane.worldCenter
+          .clone()
+          .addScaledVector(paneTangent, pane.width * 0.5)
+          .addScaledVector(pane.normal, 0.02),
+        norm: paneTangent.clone(),
+      },
+    ]
+    const basisMat = new T.Matrix4()
+    const basisQuat = new T.Quaternion()
+    let h9GlassEdgeHitsYieldOrthonormalInPaneBasis = true
+    for (const ec of edgeCases) {
+      const sup = g.destructibles.resolveGlassSurfaceHit(pane, ec.pt, ec.norm)
+      basisMat.makeBasis(sup.faceU, sup.faceV, sup.snappedNormal)
+      basisQuat.setFromRotationMatrix(basisMat)
+      const rightHanded = new V().crossVectors(sup.faceU, sup.faceV).dot(sup.snappedNormal) > 0.9999
+      const unitLen =
+        Math.abs(sup.faceU.length() - 1) < 1e-5 &&
+        Math.abs(sup.faceV.length() - 1) < 1e-5 &&
+        Math.abs(sup.snappedNormal.length() - 1) < 1e-5 &&
+        Math.abs(basisQuat.length() - 1) < 1e-5
+      const ortho =
+        Math.abs(sup.faceU.dot(sup.faceV)) < 1e-5 &&
+        Math.abs(sup.faceU.dot(sup.snappedNormal)) < 1e-5 &&
+        Math.abs(sup.faceV.dot(sup.snappedNormal)) < 1e-5
+      const relSnap = sup.snappedPos.clone().sub(pane.worldCenter)
+      const onPane =
+        Math.abs(relSnap.dot(sup.faceU)) <= pane.width * 0.48 + 1e-4 &&
+        Math.abs(relSnap.dot(sup.faceV)) <= pane.height * 0.48 + 1e-4 &&
+        Math.abs(Math.abs(relSnap.dot(sup.snappedNormal)) - 0.022) < 1e-4
+      if (!rightHanded || !unitLen || !ortho || !onPane) {
+        h9GlassEdgeHitsYieldOrthonormalInPaneBasis = false
+      }
+    }
+
+    // H10: Rocket & grenade launch paths avoid full-rig updateMatrixWorld(true), cache _rkEnvHitToi & reuse precomputed rocket vectors
+    g.reset()
+    g.rebuildSquad('mixed')
+    const heavy = g.bots.find((b) => !!b.model.rocketMuzzle)!
+    heavy.body.setTranslation(new V(-6, 0.99, -8), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    heavy.model.root.position.set(-6, 0.06, -8)
+    heavy.model.root.rotation.set(0, 0.45, 0)
+    heavy.model.body.rotation.set(0.1, 0.2, 0)
+    let fullRigUpdates = 0
+    const origUpdateMw = heavy.model.root.updateMatrixWorld.bind(heavy.model.root)
+    heavy.model.root.updateMatrixWorld = ((force?: boolean) => {
+      fullRigUpdates++
+      origUpdateMw(force)
+    }) as typeof heavy.model.root.updateMatrixWorld
+    const rkOrig = new V()
+    const rkAim = new V()
+    const rkDir = new V()
+    const grOrig = new V()
+    const grVel = new V()
+    const grLand = new V()
+    const tgt = new V(4, 1.5, 10)
+    let zeroFullRigUpdates = false
+    let rkMuzzleExact = false
+    let grHandExact = false
+    try {
+      const rkDist = gAny.computeRocketLaunch(heavy, tgt, rkOrig, rkAim, rkDir, false)
+      gAny.planSafeGrenadeThrow(heavy, tgt, grOrig, grVel, grLand)
+      gAny.spawnGrenade(heavy, tgt)
+      zeroFullRigUpdates = fullRigUpdates === 0
+      gAny.clearGrenades()
+      origUpdateMw(true)
+      const truthRkOrig = new V()
+      gAny.computeRocketLaunch(heavy, tgt, truthRkOrig, new V(), new V(), false)
+      rkMuzzleExact = rkOrig.distanceTo(truthRkOrig) < 1e-5
+      const truthGrOrig = new V()
+      gAny.planSafeGrenadeThrow(heavy, tgt, truthGrOrig, new V(), new V())
+      grHandExact = grOrig.distanceTo(truthGrOrig) < 1e-5
+      // Verify isRocketShotSafe caches _rkEnvHitToi matching rayEnvironmentHit
+      const safe = gAny.isRocketShotSafe(heavy, rkOrig, rkAim, rkDir, rkDist)
+      const directHit = gAny.rayEnvironmentHit(rkOrig, rkDir, Math.min(100, rkDist + 2.5))
+      const expectedToi = directHit ? directHit.timeOfImpact : Number.POSITIVE_INFINITY
+      const cachedToiMatches =
+        !safe ||
+        (Number.isFinite(expectedToi)
+          ? Math.abs(gAny._rkEnvHitToi - expectedToi) < 1e-5
+          : gAny._rkEnvHitToi === Number.POSITIVE_INFINITY)
+      // Verify spawnRocket reuses precomputed vectors without calling computeRocketLaunch
+      let computeCalls = 0
+      const origCompute = gAny.computeRocketLaunch.bind(g)
+      gAny.computeRocketLaunch = ((...args: Parameters<typeof gAny.computeRocketLaunch>) => {
+        computeCalls++
+        return origCompute(...args)
+      }) as typeof gAny.computeRocketLaunch
+      try {
+        gAny.clearRockets()
+        const preO = new V(-5, 1.5, -7)
+        const preA = new V(5, 1.5, 9)
+        const preD = preA.clone().sub(preO).normalize()
+        gAny.spawnRocket(heavy, tgt, preO, preA, preD)
+        const spawned = gAny.rockets[gAny.rockets.length - 1]
+        const precomputedReused =
+          computeCalls === 0 &&
+          !!spawned &&
+          spawned.pos.distanceTo(preO) < 1e-6 &&
+          spawned.dir.distanceTo(preD) < 1e-6
+        gAny.clearRockets()
+        rkMuzzleExact = rkMuzzleExact && cachedToiMatches && precomputedReused
+      } finally {
+        gAny.computeRocketLaunch = origCompute
+      }
+    } finally {
+      heavy.model.root.updateMatrixWorld = origUpdateMw
+    }
+    const h10RocketAndGrenadeAvoidFullRigTraversalAndDuplicateRaycast =
+      zeroFullRigUpdates && rkMuzzleExact && grHandExact
+
+    g.reset()
+    return {
+      h1PostFxSunProjectionSafe,
+      h2NoDisposedSectorOrSquadPoolRetention,
+      h3RagdollDetectImpactsRejectsNonFinite,
+      h4RayObbRejectsSingularAndNonFiniteAllowsInfinity,
+      h5LocomotionRecoversFromPoisonedNanState,
+      h6GoreDropsGibsPiecesFallOffLedgesAndCraters,
+      h7RemovePoolsInRadiusPurgesPiecesGibsDropsStrands,
+      h8NovaVaporizeBarriersSyncsTacticalNav,
+      h9GlassEdgeHitsYieldOrthonormalInPaneBasis,
+      h10RocketAndGrenadeAvoidFullRigTraversalAndDuplicateRaycast,
+    }
+  })
+
+  expect(results).toEqual({
+    h1PostFxSunProjectionSafe: true,
+    h2NoDisposedSectorOrSquadPoolRetention: true,
+    h3RagdollDetectImpactsRejectsNonFinite: true,
+    h4RayObbRejectsSingularAndNonFiniteAllowsInfinity: true,
+    h5LocomotionRecoversFromPoisonedNanState: true,
+    h6GoreDropsGibsPiecesFallOffLedgesAndCraters: true,
+    h7RemovePoolsInRadiusPurgesPiecesGibsDropsStrands: true,
+    h8NovaVaporizeBarriersSyncsTacticalNav: true,
+    h9GlassEdgeHitsYieldOrthonormalInPaneBasis: true,
+    h10RocketAndGrenadeAvoidFullRigTraversalAndDuplicateRaycast: true,
+  })
+})
