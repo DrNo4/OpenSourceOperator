@@ -845,7 +845,18 @@ export class Sandbox {
   private _patrolGoal = new V()
   private _visCheckDir = new V()
   private _vipGoalTmp = new V()
+  private _vipLookahead = new V()
+  private _vipFallbackTmp = new V()
   private _escortGoal = new V()
+  private _vipScreenRes = {
+    escortsAlive: 0,
+    escortsNearby: 0,
+    escortLeading: false,
+    escortScreening: false,
+    nearestEscortDist: Infinity,
+    anchorX: 0,
+    anchorZ: 0,
+  }
   props: Prop[] = []
   barrelExplosions = 0
   bots: Bot[] = []
@@ -13111,9 +13122,168 @@ export class Sandbox {
   }
 
   /**
-   * Compute Dr. Kestrel's active breakout waypoint across BOTH opposite Command Deck exits
+   * Sample a point `lookahead` meters AHEAD of the VIP along his active route polyline
+   * (stairways, doorways, cargo lanes, evac pad approach) so the Point-Man sweeps real
+   * corners & corridors ahead of the VIP instead of overshooting straight into walls!
+   */
+  private sampleVipRouteAhead(hvt: Bot, hvtPos: Vec, lookahead: number, out: Vec): Vec {
+    const layout = this.sector.vipLayout
+    const activePad = this.mission.getActiveVipEvacPos(this.sector) ?? this.sector.exfilPos
+    if (!layout || !activePad) {
+      return this.pickWalkableNear(hvtPos.x, hvtPos.z, hvtPos, out)
+    }
+
+    const ai = hvt.ai
+    const onUpperDeck = hvtPos.y > 2.2
+    let rem = Math.max(1.0, lookahead)
+    let curX = hvtPos.x
+    let curY = hvtPos.y - 0.99
+    let curZ = hvtPos.z
+
+    const walkWaypoints = (
+      wps: readonly (readonly [number, number, number])[],
+      startIdx: number,
+    ): boolean => {
+      for (let i = Math.max(0, startIdx); i < wps.length; i++) {
+        const wx = wps[i][0]
+        const wy = wps[i][1]
+        const wz = wps[i][2]
+        const dx = wx - curX
+        const dz = wz - curZ
+        const seg = Math.hypot(dx, dz)
+        if (seg < 0.05) {
+          curX = wx
+          curY = wy
+          curZ = wz
+          continue
+        }
+        if (rem <= seg) {
+          const t = rem / seg
+          const tx = curX + dx * t
+          const tz = curZ + dz * t
+          this.pickWalkableNear(tx, tz, out.set(wx, wy + 0.99, wz), out)
+          return true
+        }
+        rem -= seg
+        curX = wx
+        curY = wy
+        curZ = wz
+      }
+      return false
+    }
+
+    if (onUpperDeck && layout.upperRoutes.length > 0) {
+      const upperIdx = ai.vipRouteId >= 0 ? ai.vipRouteId : 0
+      const upper = layout.upperRoutes[upperIdx] ?? layout.upperRoutes[0]
+      if (walkWaypoints(upper.waypoints, ai.vipWaypointIdx)) return out
+      // Continue smoothly from stair landing toward matching lower route / evac pad
+      const padDx = activePad.x - curX
+      const padDz = activePad.z - curZ
+      const padLen = Math.hypot(padDx, padDz)
+      if (padLen > 0.2) {
+        const t = Math.min(1, rem / padLen)
+        return this.pickWalkableNear(curX + padDx * t, curZ + padDz * t, activePad, out)
+      }
+      return this.pickWalkableNear(curX, curZ, out.set(curX, curY + 0.99, curZ), out)
+    }
+
+    if (layout.lowerRoutes.length > 0 && ai.vipLowerRouteId >= 0) {
+      const lower = layout.lowerRoutes[ai.vipLowerRouteId] ?? layout.lowerRoutes[0]
+      if (walkWaypoints(lower.waypoints, ai.vipWaypointIdx)) return out
+    }
+
+    const padDx = activePad.x - curX
+    const padDz = activePad.z - curZ
+    const padLen = Math.hypot(padDx, padDz)
+    if (padLen > 0.2) {
+      const t = Math.min(1, rem / padLen)
+      return this.pickWalkableNear(curX + padDx * t, curZ + padDz * t, activePad, out)
+    }
+    return this.pickWalkableNear(activePad.x, activePad.z, activePad, out)
+  }
+
+  /**
+   * Measure the live close-protection detail's screening & vanguard geometry relative to the VIP,
+   * his escape route direction, and the player's threat vector (zero per-tick allocations).
+   */
+  private analyzeVipEscortScreen(
+    hvt: Bot,
+    hvtPos: Vec,
+    routeDirX: number,
+    routeDirZ: number,
+    toPlX: number,
+    toPlZ: number,
+    toPlDist: number,
+  ) {
+    const res = this._vipScreenRes
+    res.escortsAlive = 0
+    res.escortsNearby = 0
+    res.escortLeading = false
+    res.escortScreening = false
+    res.nearestEscortDist = Infinity
+    res.anchorX = hvtPos.x
+    res.anchorZ = hvtPos.z
+
+    const plUx = toPlDist > 0.1 ? toPlX / toPlDist : 0
+    const plUz = toPlDist > 0.1 ? toPlZ / toPlDist : 1
+    let sumX = 0
+    let sumZ = 0
+    let wSum = 0
+
+    for (let i = 0; i < this.bots.length; i++) {
+      const m = this.bots[i]
+      if (m === hvt || !m.anatomy.alive || m.ai.extracted) continue
+      if (m.ai.squadOrder !== 'escort') continue
+      if (isDowned(m.anatomy)) continue
+      const mp = this._botPositions[i] ?? vec(m.body.translation())
+      const dx = mp.x - hvtPos.x
+      const dz = mp.z - hvtPos.z
+      const dHvt = Math.hypot(dx, dz)
+      if (dHvt > 32) continue
+
+      res.escortsAlive++
+      if (dHvt < 15.0) res.escortsNearby++
+      if (dHvt < res.nearestEscortDist) res.nearestEscortDist = dHvt
+
+      const w = 1 / (1 + dHvt * 0.22)
+      sumX += mp.x * w
+      sumZ += mp.z * w
+      wSum += w
+
+      // Vanguard check: escort is genuinely ahead of VIP along escape lane (and not far off-axis)
+      const projRoute = dx * routeDirX + dz * routeDirZ
+      const latRoute = Math.abs(dx * -routeDirZ + dz * routeDirX)
+      if (projRoute > 0.85 && latRoute < 7.5 && Math.abs(mp.y - hvtPos.y) < 3.0) {
+        res.escortLeading = true
+      }
+
+      // Threat screen check: escort is closer to player than VIP & positioned inside the forward threat arc!
+      if (toPlDist > 0.5 && dHvt < 13.5) {
+        const escortPlDist = Math.hypot(this.eye.x - mp.x, this.eye.z - mp.z)
+        const projThreat = dx * plUx + dz * plUz
+        const latThreat = Math.abs(dx * -plUz + dz * plUx)
+        const angularAlign = dHvt > 0.2 ? projThreat / dHvt : 0
+        if (
+          (projThreat > 0.7 && escortPlDist < toPlDist - 0.35 && latThreat < 5.5) ||
+          (dHvt < 6.5 && angularAlign > 0.48 && escortPlDist <= toPlDist + 0.5)
+        ) {
+          res.escortScreening = true
+        }
+      }
+    }
+
+    if (wSum > 1e-4) {
+      res.anchorX = sumX / wSum
+      res.anchorZ = sumZ / wSum
+    }
+    return res
+  }
+
+  /**
+   * Compute HVT's active breakout waypoint across BOTH opposite Command Deck exits
    * (West Emergency Stairs vs. East Exterior/Interior Stairs) and BOTH Evacuation Pads
-   * (SW Helipad vs. SE Armored Evac Pad), dynamically pivoting away from the player's intercept vector!
+   * (SW Helipad vs. SE Armored Evac Pad), dynamically pivoting away from the player's intercept vector
+   * and signaling `doorwayBlocked` when the player physically seals his exit lane!
    */
   private updateVipBreakoutRoute(b: Bot, pos: Vec, outGoal: Vec): { goal: Vec; doorwayBlocked: boolean } {
     const ai = b.ai
@@ -13127,7 +13297,14 @@ export class Sandbox {
     if (onUpperDeck) {
       // Dynamically pick the OPPOSITE Command Deck exit from where the player is breaching!
       // Route 0 = West Escape Stairs, Route 1 = East Exterior Maintenance Stairs, Route 2 = East Interior Stairs
-      const canSwitchUpper = ai.vipRouteId < 0 || (pos.x > -12.5 && pos.x < 10.5 && ai.vipRelocateTimer <= 0)
+      const curUpper = ai.vipRouteId >= 0 ? layout.upperRoutes[ai.vipRouteId] : undefined
+      const curDoorWp = curUpper?.waypoints[Math.min(ai.vipWaypointIdx, curUpper.waypoints.length - 1)]
+      const curDoorContested =
+        !!curDoorWp &&
+        this.eye.y > 1.7 &&
+        Math.hypot(this.eye.x - curDoorWp[0], this.eye.z - curDoorWp[2]) < 7.5
+      const canSwitchUpper =
+        ai.vipRouteId < 0 || (pos.x > -13.5 && pos.x < 11.5 && (ai.vipRelocateTimer <= 0 || curDoorContested))
       if (canSwitchUpper) {
         let bestId = 0
         let bestScore = Infinity
@@ -13173,6 +13350,35 @@ export class Sandbox {
         else break
       }
       const wp = wps[Math.min(ai.vipWaypointIdx, wps.length - 1)]
+
+      // Detect if the player is physically sealing our chosen upper doorway / stairwell right ahead of us!
+      const toWpX = wp[0] - pos.x
+      const toWpZ = wp[2] - pos.z
+      const toWpLen = Math.hypot(toWpX, toWpZ) || 1
+      const toPlX = this.eye.x - pos.x
+      const toPlZ = this.eye.z - pos.z
+      const toPlDist = Math.hypot(toPlX, toPlZ)
+      const plOnUpper = this.eye.y > 1.7
+      const plAheadDot = toPlDist > 0.1 ? (toWpX * toPlX + toWpZ * toPlZ) / (toWpLen * toPlDist) : 0
+      const doorwaySealed =
+        plOnUpper &&
+        ((toPlDist < 8.5 && plAheadDot > 0.45) ||
+          (Math.hypot(this.eye.x - wp[0], this.eye.z - wp[2]) < 5.0 && toPlDist < 11.5))
+      if (doorwaySealed) {
+        const safe = findSafeVipCover(
+          pos,
+          this.eye,
+          layout.bunkerSpots,
+          (f, t) => this.hasEnvLos(f, t),
+          this.nav,
+          this._coverHazards,
+          this._coverHazardCount,
+        )
+        if (safe) {
+          return { goal: outGoal.copy(safe.pos), doorwayBlocked: true }
+        }
+      }
+
       return { goal: outGoal.set(wp[0], wp[1] + 0.99, wp[2]), doorwayBlocked: false }
     }
 
@@ -13211,7 +13417,7 @@ export class Sandbox {
       ai.pathTimer = 0
       const targetEvac = layout.lowerRoutes[chosen]?.evacIdx ?? 0
       this.mission.setVipEvacZone(targetEvac, this.sector)
-    } else if (ai.vipRelocateTimer <= 0 && pos.z < 12.5 && layout.lowerRoutes.length > 1) {
+    } else if (ai.vipRelocateTimer <= 0 && pos.z < 18.0 && layout.lowerRoutes.length > 1) {
       // Mid-route dynamic pivot: if player blocks our lane or camps our target pad, reroute (even to the OTHER pad)!
       const curRoute = layout.lowerRoutes[ai.vipLowerRouteId]
       const nextWp = curRoute.waypoints[Math.min(ai.vipWaypointIdx, curRoute.waypoints.length - 1)]
@@ -13222,9 +13428,9 @@ export class Sandbox {
       const toPlZ = this.eye.z - pos.z
       const toPlDist = Math.hypot(toPlX, toPlZ)
       const curPad = layout.evacZones[curRoute.evacIdx]?.pos ?? activePad
-      const playerCampingPad = Math.hypot(this.eye.x - curPad.x, this.eye.z - curPad.z) < 11.5
+      const playerCampingPad = Math.hypot(this.eye.x - curPad.x, this.eye.z - curPad.z) < 13.0
       const playerBlockingLane =
-        toPlDist < 9.5 && (toWpX * toPlX + toWpZ * toPlZ) / (toWpLen * (toPlDist || 1)) > 0.56
+        toPlDist < 12.0 && (toWpX * toPlX + toWpZ * toPlZ) / (toWpLen * (toPlDist || 1)) > 0.5
       if (playerBlockingLane || playerCampingPad) {
         const altId = pickBestLowerRoute(ai.vipLowerRouteId)
         if (altId !== ai.vipLowerRouteId) {
@@ -13232,7 +13438,7 @@ export class Sandbox {
           ai.vipLowerRouteId = altId
           ai.vipWaypointIdx = 0
           ai.pathTimer = 0
-          ai.vipRelocateTimer = 2.6
+          ai.vipRelocateTimer = 2.4
           const newEvac = layout.lowerRoutes[altId]?.evacIdx ?? 0
           this.mission.setVipEvacZone(newEvac, this.sector)
           if (newEvac !== prevEvac) {
@@ -13254,11 +13460,13 @@ export class Sandbox {
   }
 
   /**
-   * Compute tactical 4-man Close-Protection Detail goal for an escort bodyguard:
+   * Compute tactical Close-Protection Detail goal for an escort bodyguard:
    * - bunker: 4 spread defensive posts (East Door, West Door, East Landing Grenadier, Suite Medic)
-   * - breakout: slot 0 Rear-Guard Anchor fighting forward, slot 1 Point-Man clearing ahead,
-   *             slot 2 Flank Frag-Denial, slot 3 Close Medic Shield
-   * - evac_hold: wide 4-point perimeter arc defending the active evac pad
+   * - breakout: route-polyline Point-Man (slot 1) sweeping ahead of the VIP, Threat Shield / Rear-Guard
+   *             (slot 0) physically interposing between the player and VIP, Flank Denial (slot 2) opening
+   *             off-axis crossfire + frags, Close Medic Shield (slot 3) on VIP's threat flank, plus
+   *             optional 5th Interdictor (slot 4) pushing out to fix an intercepting player!
+   * - evac_hold: tight forward-weighted defensive arc ALWAYS between the player and the VIP on the pad!
    */
   private computeEscortGoal(b: Bot, hvt: Bot, hvtPos: Vec, pos: Vec, out: Vec): { goal: Vec; tag: string } {
     const slot = Math.max(0, b.ai.escortSlot)
@@ -13269,9 +13477,9 @@ export class Sandbox {
     if (phase === 'bunker' && layout) {
       const playerOnDeck = this.eye.y >= layout.deckMinY - 0.3 && this.eye.z <= layout.deckMaxZ + 1.5
       if (playerOnDeck && this.eye.x > -11.5 && this.eye.x < 10.2) {
-        // Player breached inside the Command Suite -> spread crossfire interposition between player & Kestrel!
-        const frac = slot === 0 ? 0.52 : slot === 1 ? 0.44 : slot === 2 ? 0.58 : 0.28
-        const lat = slot === 0 ? 1.8 : slot === 1 ? -1.8 : slot === 2 ? 3.2 : -0.6
+        // Player breached inside the Command Suite -> spread crossfire interposition strictly between player & VIP!
+        const frac = slot === 0 ? 0.52 : slot === 1 ? 0.44 : slot === 2 ? 0.58 : 0.32
+        const lat = slot === 0 ? 1.8 : slot === 1 ? -1.8 : slot === 2 ? 3.2 : -0.7
         const tx = T.MathUtils.lerp(hvtPos.x, this.eye.x, frac) + lat
         const tz = T.MathUtils.lerp(hvtPos.z, this.eye.z, frac)
         return { goal: this.pickWalkableNear(tx, tz, hvtPos, out), tag: 'SCREEN' }
@@ -13294,16 +13502,35 @@ export class Sandbox {
         // Stair-Denial Grenadier: holds East Landing parapet dominating both East staircases!
         return { goal: out.set(chokeLanding.x, chokeLanding.y + 0.99, chokeLanding.z), tag: 'STAIR DENIAL' }
       }
-      // Slot 3: Personal Combat Medic anchoring near Kestrel inside the Suite
+      // Slot 3: Personal Combat Medic anchoring near VIP inside the Suite
       return { goal: out.set(chokeCenter.x, chokeCenter.y + 0.99, chokeCenter.z), tag: 'VIP MEDIC' }
     }
 
     if (phase === 'evac_hold' && activePad) {
-      // Wide 4-point defensive cordon around the active evac pad facing the player's approach angle
+      const hvtThreatDx = this.eye.x - hvtPos.x
+      const hvtThreatDz = this.eye.z - hvtPos.z
+      const hvtThreatDist = Math.hypot(hvtThreatDx, hvtThreatDz) || 1
+      // When player pushes close to the pad, Slots 0 & 1 collapse straight between player & VIP to body-block!
+      if (hvtThreatDist < 13.5 && (slot === 0 || slot === 1)) {
+        const tx = hvtThreatDx / hvtThreatDist
+        const tz = hvtThreatDz / hvtThreatDist
+        const side = slot === 0 ? 1.35 : -1.35
+        const fwd = Math.min(5.2, Math.max(2.6, hvtThreatDist * 0.45))
+        return {
+          goal: this.pickWalkableNear(
+            hvtPos.x + tx * fwd - tz * side,
+            hvtPos.z + tz * fwd + tx * side,
+            activePad,
+            out,
+          ),
+          tag: 'SHIELD',
+        }
+      }
+      // Forward-weighted defensive cordon centered on the player's approach angle (NEVER behind VIP!)
       const baseAng = Math.atan2(this.eye.x - activePad.x, this.eye.z - activePad.z)
-      const spread = slot === 0 ? 0 : slot === 1 ? 0.58 : slot === 2 ? -0.58 : 1.12
+      const spread = slot === 0 ? 0 : slot === 1 ? 0.56 : slot === 2 ? -0.56 : slot === 3 ? 1.1 : -1.1
       const ang = baseAng + spread
-      const rad = slot === 3 ? 4.8 : slot === 0 ? 6.0 : 7.2
+      const rad = slot === 3 ? 4.4 : slot === 0 ? 5.6 : 6.8
       return {
         goal: this.pickWalkableNear(
           activePad.x + Math.sin(ang) * rad,
@@ -13315,43 +13542,99 @@ export class Sandbox {
       }
     }
 
-    // Active 4-Man Spec-Ops Breakout Convoy (spread wide so one burst can't wipe the detail!)
+    // Active Spec-Ops Breakout Convoy: if this escort is still on the upper Command Deck while the VIP
+    // has already descended to ground level, guide them cleanly down the VIP's chosen upper stairwell first
+    // so they never snag on the upper-deck railing ledge trying to cut diagonally across the 3.6m drop!
+    if (pos.y > 2.2 && hvtPos.y <= 2.2 && layout && layout.upperRoutes.length > 0) {
+      const upperRoute =
+        layout.upperRoutes[hvt.ai.vipRouteId >= 0 ? hvt.ai.vipRouteId : 0] ?? layout.upperRoutes[0]
+      const wps = upperRoute.waypoints
+      // Find the furthest waypoint along the upper exit route that is still ahead of this escort
+      let chosenWp = wps[wps.length - 1]
+      for (let i = 0; i < wps.length; i++) {
+        const wp = wps[i]
+        if (Math.hypot(wp[0] - pos.x, wp[2] - pos.z) > 2.4) {
+          chosenWp = wp
+          break
+        }
+      }
+      return { goal: out.set(chosenWp[0], chosenWp[1] + 0.99, chosenWp[2]), tag: 'ESCORT' }
+    }
+
+    // Active Spec-Ops Breakout Convoy: forward-weighted protective wedge + route-polyline vanguard!
     const threatDx = this.eye.x - hvtPos.x
     const threatDz = this.eye.z - hvtPos.z
     const threatLen = Math.hypot(threatDx, threatDz) || 1
     const txDir = threatDx / threatLen
     const tzDir = threatDz / threatLen
 
-    const evacTarget = hvt.ai.vipGoal.lengthSq() > 0.5 ? hvt.ai.vipGoal : (activePad ?? hvtPos)
-    const evacDx = evacTarget.x - hvtPos.x
-    const evacDz = evacTarget.z - hvtPos.z
+    const lookPt = this.sampleVipRouteAhead(hvt, hvtPos, 5.8, this._vipLookahead)
+    const evacDx = lookPt.x - hvtPos.x
+    const evacDz = lookPt.z - hvtPos.z
     const evacLen = Math.hypot(evacDx, evacDz) || 1
     const exDir = evacDx / evacLen
     const ezDir = evacDz / evacLen
 
+    // > -0.15 means player is ahead or flanking the convoy (intercept scenario — form forward wedge!)
+    const threatAhead = txDir * exDir + tzDir * ezDir
+    const interceptMode = threatAhead > -0.15 && threatLen < 28
+
+    if (slot === 1) {
+      // Point-Man / Vanguard: leads 5.5-6.2m AHEAD along the ACTUAL route polyline clearing doorways, stairs & corners!
+      if (interceptMode && threatLen < 20) {
+        // Angle slightly toward the player's intercept vector so Vanguard meets the player FIRST!
+        const blendX = lookPt.x + txDir * 1.15
+        const blendZ = lookPt.z + tzDir * 1.15
+        return { goal: this.pickWalkableNear(blendX, blendZ, lookPt, out), tag: 'VANGUARD' }
+      }
+      return { goal: out.copy(lookPt), tag: 'POINTMAN' }
+    }
     if (slot === 0) {
-      // Rear-Guard Anchor (Heavy): fights FORWARD 5.5-7m toward the player to stall pursuit!
-      const distOut = Math.min(6.8, Math.max(3.4, threatLen * 0.52))
+      // Primary Threat Shield / Rear-Guard: physically interposes DIRECTLY between player and VIP!
+      const distOut = interceptMode
+        ? Math.min(6.4, Math.max(2.9, threatLen * 0.48))
+        : Math.min(6.6, Math.max(3.4, threatLen * 0.5))
       const gx = hvtPos.x + txDir * distOut
       const gz = hvtPos.z + tzDir * distOut
-      return { goal: this.pickWalkableNear(gx, gz, hvtPos, out), tag: 'REARGUARD' }
-    }
-    if (slot === 1) {
-      // Point-Man (2nd Heavy / Rifleman): sprints 5.2m AHEAD of Kestrel clearing corners & gates
-      const gx = hvtPos.x + exDir * 5.2 + ezDir * 1.4
-      const gz = hvtPos.z + ezDir * 5.2 - exDir * 1.4
-      return { goal: this.pickWalkableNear(gx, gz, evacTarget, out), tag: 'POINTMAN' }
+      return {
+        goal: this.pickWalkableNear(gx, gz, hvtPos, out),
+        tag: interceptMode ? 'SHIELD' : 'REARGUARD',
+      }
     }
     if (slot === 2) {
-      // Flank / Stair Denial (Grenadier): off-axis 5.8m screen tossing frags along pursuit vector!
-      const gx = hvtPos.x + txDir * 5.4 - tzDir * 3.0
-      const gz = hvtPos.z + tzDir * 5.4 + txDir * 3.0
-      return { goal: this.pickWalkableNear(gx, gz, pos, out), tag: 'DENIAL' }
+      // Flank / Pursuit Denial (Grenadier): off-axis crossfire screen tossing frags along pursuit/intercept vector!
+      const fwdDist = Math.min(5.8, Math.max(3.4, threatLen * 0.44))
+      const gxA = hvtPos.x + txDir * fwdDist - tzDir * 3.0
+      const gzA = hvtPos.z + tzDir * fwdDist + txDir * 3.0
+      const gxB = hvtPos.x + txDir * fwdDist + tzDir * 3.0
+      const gzB = hvtPos.z + tzDir * fwdDist - txDir * 3.0
+      const aWalk = this.nav.isWalkable(gxA, gzA)
+      const bWalk = this.nav.isWalkable(gxB, gzB)
+      const useA =
+        aWalk && (!bWalk || Math.hypot(gxA - pos.x, gzA - pos.z) <= Math.hypot(gxB - pos.x, gzB - pos.z))
+      return {
+        goal: this.pickWalkableNear(useA ? gxA : gxB, useA ? gzA : gzB, pos, out),
+        tag: interceptMode ? 'SCREEN' : 'DENIAL',
+      }
     }
-    // Slot 3: Close Medic Shield shadowing 3.0m behind/beside Kestrel keeping him rallied & smoke-screened
-    const gx = hvtPos.x - exDir * 2.8 - ezDir * 1.3
-    const gz = hvtPos.z - ezDir * 2.8 + exDir * 1.3
-    return { goal: this.pickWalkableNear(gx, gz, hvtPos, out), tag: 'ESCORT' }
+    if (slot === 3) {
+      // Close Medic Shield: NEVER trails behind VIP into the rear when player is in front!
+      // On intercept, steps onto the VIP's threat-facing diagonal to rally & smoke-screen!
+      if (interceptMode && threatLen < 22) {
+        const gx = hvtPos.x + txDir * 1.9 + tzDir * 1.7
+        const gz = hvtPos.z + tzDir * 1.9 - txDir * 1.7
+        return { goal: this.pickWalkableNear(gx, gz, hvtPos, out), tag: 'VIP MEDIC' }
+      }
+      // On pursuit or clear transit, shadows tightly on VIP's shoulder toward route/threat flank
+      const gx = hvtPos.x + exDir * 1.0 - ezDir * 2.1
+      const gz = hvtPos.z + ezDir * 1.0 + exDir * 2.1
+      return { goal: this.pickWalkableNear(gx, gz, hvtPos, out), tag: 'ESCORT' }
+    }
+    // Slot 4 (optional 5th reinforcing escort): aggressive forward interdictor fixing the player on the flank!
+    const intDist = Math.min(7.8, Math.max(4.0, threatLen * 0.56))
+    const gx = hvtPos.x + txDir * intDist + tzDir * 2.6
+    const gz = hvtPos.z + tzDir * intDist - txDir * 2.6
+    return { goal: this.pickWalkableNear(gx, gz, pos, out), tag: 'INTERCEPT' }
   }
 
   private botTick(b: Bot, botIndex: number, dt: number, prePos: Vec, preLos?: boolean): boolean {
@@ -14305,10 +14588,18 @@ export class Sandbox {
               }
             }
 
-            // Super Soldier lateral exo-boost combat dash (Recon, Rifleman, Director evade hard-scopes & flanking bursts!)
+            // Super Soldier lateral exo-boost combat dash (Recon, Rifleman, and non-evac Director evade hard-scopes!)
+            // During active VIP mission evacuation, the VIP uses protective evade-behind-escorts logic instead of forward dashes.
+            const isActiveMissionVip =
+              this.isMissionMode &&
+              ai.isHvt &&
+              (this.mission.vipPhase === 'bunker' ||
+                this.mission.vipPhase === 'breakout' ||
+                this.mission.vipPhase === 'evac_hold')
             if (
               !airstrikePanic &&
               !limping &&
+              !isActiveMissionVip &&
               this.settings.enemyCombos &&
               threat.dashEnabled &&
               (b.role === 'recon' || b.role === 'rifleman' || b.role === 'director') &&
@@ -14422,7 +14713,33 @@ export class Sandbox {
                 ai.state = 'vipBreakout'
                 const routeStep = this.updateVipBreakoutRoute(b, pos, this._vipGoalTmp)
                 ai.vipGoal.copy(routeStep.goal)
-                const wpDist = Math.hypot(routeStep.goal.x - pos.x, routeStep.goal.z - pos.z)
+                const wpDx = routeStep.goal.x - pos.x
+                const wpDz = routeStep.goal.z - pos.z
+                const wpDist = Math.hypot(wpDx, wpDz)
+                const routeDirX = wpDist > 0.1 ? wpDx / wpDist : 0
+                const routeDirZ = wpDist > 0.1 ? wpDz / wpDist : 1
+                const toPlX = this.eye.x - pos.x
+                const toPlZ = this.eye.z - pos.z
+                const toPlDist = Math.hypot(toPlX, toPlZ)
+                const screen = this.analyzeVipEscortScreen(
+                  b,
+                  pos,
+                  routeDirX,
+                  routeDirZ,
+                  toPlX,
+                  toPlZ,
+                  toPlDist,
+                )
+                const playerAheadDot = toPlDist > 0.1 ? (routeDirX * toPlX + routeDirZ * toPlZ) / toPlDist : 0
+                const playerBlockingFront =
+                  toPlDist < 22 && (visible || ai.lkpAge < 2.2) && (playerAheadDot > 0.22 || toPlDist < 12.0)
+                // Caught unscreened out front with nearby bodyguards ready to interpose -> tuck behind escorts / cover instead of leading the charge!
+                const unscreenedInFront =
+                  !routeStep.doorwayBlocked &&
+                  playerBlockingFront &&
+                  screen.escortsNearby > 0 &&
+                  !screen.escortScreening
+
                 if (routeStep.doorwayBlocked) {
                   // Player is physically blocking the Suite doorway: fall back to cover & defend while escorts clear them!
                   if (wpDist > 0.75) {
@@ -14432,7 +14749,7 @@ export class Sandbox {
                       botIndex,
                       pos,
                       routeStep.goal,
-                      (sprinting ? 3.3 : 2.35) * legSpeedMult,
+                      (sprinting ? 3.25 : 2.35) * legSpeedMult,
                       this.eye,
                       move,
                     )
@@ -14441,29 +14758,120 @@ export class Sandbox {
                     wantCrouch = limping ? 0 : visible ? 0.16 : 0.9
                     ai.callTag = visible ? 'HVT · DEFEND' : 'HVT · HOLD'
                   }
-                } else {
-                  // Super-Soldier tactical evade surge when shot at / suppressed / cornered in the open!
+                } else if (unscreenedInFront) {
+                  // Tactical VIP Fallback: step back behind converging bodyguards or hard cover while firing defensive bursts!
+                  const awayX = toPlDist > 0.1 ? -toPlX / toPlDist : -routeDirX
+                  const awayZ = toPlDist > 0.1 ? -toPlZ / toPlDist : -routeDirZ
+                  // Blend away from player + toward escort anchor so VIP tucks directly behind his detail!
+                  const toAncX = screen.anchorX - pos.x
+                  const toAncZ = screen.anchorZ - pos.z
+                  const ancLen = Math.hypot(toAncX, toAncZ)
+                  let pullX = awayX * 4.2
+                  let pullZ = awayZ * 4.2
+                  if (ancLen > 0.5 && toAncX * awayX + toAncZ * awayZ > -0.25) {
+                    pullX = awayX * 2.4 + (toAncX / ancLen) * 2.8
+                    pullZ = awayZ * 2.4 + (toAncZ / ancLen) * 2.8
+                  }
+                  const fallbackTarget = this.pickWalkableNear(
+                    pos.x + pullX,
+                    pos.z + pullZ,
+                    pos,
+                    this._vipFallbackTmp,
+                  )
+                  // Also check if an intact nearby cover spot shields us away from the player
+                  const cov = findBestCover(
+                    pos,
+                    this.eye,
+                    this._claimedCover,
+                    (f, t) => this.hasEnvLos(f, t),
+                    {
+                      preferFar: true,
+                      maxBotDist: 8.5,
+                      nav: this.nav,
+                      isCoverIntact: (cid) => this.isCoverIntact(cid),
+                      coverList: this.sector.cover,
+                      boundsLimit: this.sector.navBoundsLimit,
+                      hazards: this._coverHazards,
+                      hazardCount: this._coverHazardCount,
+                    },
+                  )
+                  if (cov && Math.abs(cov.hidePos.y - pos.y) < 1.5) {
+                    const covPlDist = Math.hypot(cov.hidePos.x - this.eye.x, cov.hidePos.z - this.eye.z)
+                    if (covPlDist >= toPlDist - 0.5) fallbackTarget.copy(cov.hidePos)
+                  }
+
+                  // Trigger defensive evade-back dash ONLY away from player / into cover when hit or cornered!
                   if (
                     !limping &&
                     ai.vipDashCooldown <= 0 &&
-                    (ai.suppression > 0.35 ||
-                      this.worldTime - ai.lastHurtTime < 0.45 ||
-                      (visible && distance < 10.5))
+                    (this.worldTime - ai.lastHurtTime < 0.45 || ai.suppression > 0.4 || toPlDist < 8.5)
                   ) {
-                    ai.vipDashTimer = 0.5
-                    ai.vipDashCooldown = 4.4
+                    ai.vipDashTimer = 0.42
+                    ai.vipDashCooldown = 4.5
                   }
-                  const dashingNow = ai.vipDashTimer > 0 && !limping
-                  // Tactical fire-and-maneuver breakout to chosen Evacuation Pad!
+                  const evadingNow = ai.vipDashTimer > 0 && !limping
+                  const fbDist = Math.hypot(fallbackTarget.x - pos.x, fallbackTarget.z - pos.z)
+                  if (fbDist > 0.75) {
+                    const defendWhileBacking =
+                      !evadingNow && visible && toPlDist < 16 && (b.burstLeft > 0 || b.fire <= 0.16)
+                    sprinting = !limping && (evadingNow || !defendWhileBacking)
+                    const spd = (evadingNow ? 4.4 : sprinting ? 3.2 : 2.3) * legSpeedMult
+                    this.steerAlongNav(b, botIndex, pos, fallbackTarget, spd, this.eye, move)
+                    ai.callTag = evadingNow
+                      ? 'HVT · EVADE'
+                      : defendWhileBacking
+                        ? 'HVT · DEFEND'
+                        : 'HVT · FALLBACK'
+                  } else {
+                    wantCrouch = limping ? 0 : visible ? 0.18 : 0.88
+                    ai.callTag = visible ? 'HVT · DEFEND' : 'HVT · TAKE COVER'
+                  }
+                } else {
+                  // Convoy-paced breakout: match pace with close-protection detail so Point-Man leads and VIP stays inside the shell!
+                  const soloDesperate = screen.escortsAlive === 0
+                  const waitForVanguard =
+                    !soloDesperate && !screen.escortLeading && screen.nearestEscortDist < 14.5
+                  // Only trigger evasive surge when actually solo OR under active hit/suppression while already screened
+                  if (
+                    !limping &&
+                    ai.vipDashCooldown <= 0 &&
+                    !waitForVanguard &&
+                    (soloDesperate
+                      ? ai.suppression > 0.35 ||
+                        this.worldTime - ai.lastHurtTime < 0.45 ||
+                        (visible && distance < 10.5)
+                      : this.worldTime - ai.lastHurtTime < 0.35 && screen.escortLeading)
+                  ) {
+                    ai.vipDashTimer = 0.42
+                    ai.vipDashCooldown = 4.6
+                  }
+                  const dashingNow = ai.vipDashTimer > 0 && !limping && !waitForVanguard
+                  // Fire crisp defensive bursts from behind his screen or when caught in close sightlines
                   const engageWhileMoving =
                     !dashingNow &&
                     visible &&
-                    distance < 14.5 &&
-                    (distance < 6.2 || b.burstLeft > 0 || b.fire <= 0.14)
-                  sprinting = !limping && (dashingNow || !engageWhileMoving)
-                  const spd = (dashingNow ? 5.1 : sprinting ? 3.65 : 2.45) * legSpeedMult
+                    distance < (screen.escortScreening ? 18.0 : 14.5) &&
+                    (distance < 7.0 || b.burstLeft > 0 || b.fire <= 0.14)
+                  sprinting = !limping && !waitForVanguard && (dashingNow || !engageWhileMoving)
+                  // Cap convoy cruising speed (~3.28 * 1.18 = 3.87 m/s) below escort overtake sprint (~4.37 m/s) so he never outruns his detail!
+                  const cruiseBase = soloDesperate
+                    ? 3.55
+                    : waitForVanguard
+                      ? playerBlockingFront
+                        ? 1.85
+                        : 2.45
+                      : 3.28
+                  const spd =
+                    (dashingNow ? (soloDesperate ? 4.85 : 3.95) : engageWhileMoving ? 2.25 : cruiseBase) *
+                    legSpeedMult
                   this.steerAlongNav(b, botIndex, pos, routeStep.goal, spd, this.eye, move)
-                  ai.callTag = dashingNow ? 'HVT · DASH' : engageWhileMoving ? 'HVT · DEFEND' : 'HVT · EVAC'
+                  ai.callTag = dashingNow
+                    ? 'HVT · DASH'
+                    : engageWhileMoving
+                      ? 'HVT · DEFEND'
+                      : waitForVanguard
+                        ? 'HVT · FORM UP'
+                        : 'HVT · EVAC'
                 }
               } else {
                 // vipPhase === 'evac_hold': defend inside the active Extraction Pad until liftoff!
@@ -14471,46 +14879,79 @@ export class Sandbox {
                 const activePad = this.mission.getActiveVipEvacPos(this.sector) ?? this.sector.exfilPos
                 if (activePad) {
                   // Shift to the far side of the pad opposite the player while staying inside evac circle
-                  const awayX = activePad.x - dir.x * 2.2
-                  const awayZ = activePad.z - dir.z * 2.2
+                  const awayX = activePad.x - dir.x * 2.4
+                  const awayZ = activePad.z - dir.z * 2.4
                   this.pickWalkableNear(awayX, awayZ, activePad, ai.vipGoal)
                   const padGoalDist = Math.hypot(ai.vipGoal.x - pos.x, ai.vipGoal.z - pos.z)
                   if (padGoalDist > 0.75) {
-                    const spd = (visible && distance < 12 ? 2.35 : 3.2) * legSpeedMult
+                    const spd = (visible && distance < 12 ? 2.35 : 3.15) * legSpeedMult
                     this.steerAlongNav(b, botIndex, pos, ai.vipGoal, spd, this.eye, move)
                   } else {
-                    wantCrouch = limping ? 0 : 0.82
+                    wantCrouch = limping ? 0 : 0.84
                   }
                 }
                 ai.callTag = 'HVT · EVACUATING'
               }
             } else if (hvtActive && ai.squadOrder === 'escort' && hvtBot) {
               ai.state = 'escort'
-              const hvtPos = this._botPositions[this.bots.indexOf(hvtBot)] ?? vec(hvtBot.body.translation())
-              // Escort Rear-Guard / Medic pops tactical smoke between player & Kestrel during chase or pad defense!
+              const hvtIdx = this.bots.indexOf(hvtBot)
+              const hvtPos = this._botPositions[hvtIdx] ?? vec(hvtBot.body.translation())
+              const hvtUrgent = this.squad.hvtExposed || this.squad.hvtUnderFire
+              // Escort Shield / Denial / Medic pops tactical smoke directly on the player->VIP sightline!
+              // Shorter emergency cooldown (5.5s) when the VIP himself is spotted or taking fire!
+              const smokeGap = hvtUrgent ? 5.5 : 8.0
               if (
                 (vipPhase === 'breakout' || vipPhase === 'evac_hold') &&
-                (ai.escortSlot === 0 || ai.escortSlot === 3) &&
-                visible &&
-                distance < 17.5 &&
-                this.worldTime - this.lastSmokeTime >= 8.0
+                (ai.escortSlot === 0 || ai.escortSlot === 2 || ai.escortSlot === 3) &&
+                (visible || hvtUrgent) &&
+                distance < 21.0 &&
+                pos.distanceTo(hvtPos) < 16.0 &&
+                this.worldTime - this.lastSmokeTime >= smokeGap
               ) {
-                const smokePt = hvtPos.clone().lerp(this.eye, 0.42)
+                const smokePt = hvtPos.clone().lerp(this.eye, 0.38)
                 smokePt.y = this.nav.elevationAt(smokePt.x, smokePt.z)
                 if (this.deployTacticalSmoke(smokePt, 7.5)) {
                   ai.callTag = 'SMOKE!'
                 }
               }
               const escort = this.computeEscortGoal(b, hvtBot, hvtPos, pos, this._escortGoal)
-              if (!ai.callTag) ai.callTag = escort.tag
+              if (!ai.callTag) ai.callTag = hvtUrgent && ai.escortSlot <= 1 ? 'PROTECT!' : escort.tag
               const eDist = Math.hypot(escort.goal.x - pos.x, escort.goal.z - pos.z)
-              if (eDist > 1.05) {
-                const urgentCatchup = (vipPhase === 'breakout' || vipPhase === 'evac_hold') && eDist > 4.6
+              if (eDist > 1.0) {
+                // Determine if this escort is STILL behind the VIP when they should be out front taking point/shield!
+                let mustOvertakeVip = false
+                if (vipPhase === 'breakout' || vipPhase === 'evac_hold') {
+                  const hvtPlDist = Math.hypot(this.eye.x - hvtPos.x, this.eye.z - hvtPos.z)
+                  const myPlDist = Math.hypot(this.eye.x - pos.x, this.eye.z - pos.z)
+                  if (ai.escortSlot === 1) {
+                    const routeDx = escort.goal.x - hvtPos.x
+                    const routeDz = escort.goal.z - hvtPos.z
+                    const rLen = Math.hypot(routeDx, routeDz) || 1
+                    const aheadProj = ((pos.x - hvtPos.x) * routeDx + (pos.z - hvtPos.z) * routeDz) / rLen
+                    if (aheadProj < 2.2) mustOvertakeVip = true
+                  } else if (ai.escortSlot === 0 && hvtPlDist < 24 && myPlDist > hvtPlDist - 0.5) {
+                    mustOvertakeVip = true
+                  } else if (eDist > 3.2) {
+                    mustOvertakeVip = true
+                  }
+                }
+                const urgentCatchup =
+                  (vipPhase === 'breakout' || vipPhase === 'evac_hold') &&
+                  (mustOvertakeVip || eDist > 3.0 || (hvtUrgent && eDist > 1.8))
+                // Stay sprinting to physically get IN FRONT of the VIP instead of slowing down behind him!
                 sprinting =
                   !limping &&
-                  (urgentCatchup || (!visible && eDist > 2.4) || (eDist > 3.2 && b.fire > 0.25)) &&
-                  b.burstLeft === 0
-                const spd = (sprinting ? 3.55 : b.role === 'heavy' ? 2.2 : 2.55) * legSpeedMult
+                  (urgentCatchup ||
+                    (((!visible && eDist > 2.0) || (eDist > 2.6 && b.fire > 0.2)) && b.burstLeft === 0))
+                if (urgentCatchup && eDist > 4.2) b.burstLeft = 0
+                // Armored exo-assisted PSD convoy speed floor so Heavies keep up with AND overtake the VIP!
+                const convoySpeedMul =
+                  (vipPhase === 'breakout' || vipPhase === 'evac_hold') && sprinting
+                    ? mobilityMult * Math.max(b.spec.speedMul, 1.08)
+                    : legSpeedMult
+                const spd =
+                  (sprinting ? (mustOvertakeVip ? 4.05 : 3.8) : b.role === 'heavy' ? 2.45 : 2.65) *
+                  convoySpeedMul
                 this.steerAlongNav(
                   b,
                   botIndex,
@@ -14521,7 +14962,7 @@ export class Sandbox {
                   move,
                 )
               } else {
-                // Planted on choke point / screen / helipad perimeter!
+                // Planted on choke point / protective screen / helipad perimeter!
                 computeSquadSeparation(
                   botIndex,
                   pos,
@@ -15108,8 +15549,10 @@ export class Sandbox {
             (suppressFire || ai.acqTimer <= 0)
 
           const medicCadenceBoost = ai.ralliedByMedic > 0.1 && this.settings.enemyCombos ? 1.18 : 1
+          const escortProtectBoost =
+            ai.squadOrder === 'escort' && (this.squad.hvtExposed || this.squad.hvtUnderFire)
           const fireRateBoost =
-            (ai.squadOrder === 'coverAlly' || ai.pressTimer > 0 ? 1.28 : 1) *
+            (ai.squadOrder === 'coverAlly' || ai.pressTimer > 0 || escortProtectBoost ? 1.28 : 1) *
             medicCadenceBoost *
             Math.max(0.4, this.settings.enemyFireRate)
           b.fire -= dt * fireRateBoost
@@ -15860,11 +16303,17 @@ export class Sandbox {
         for (let i = 0; i < this.bots.length; i++) {
           const b = this.bots[i]
           if (b.ai.isHvt && b.anatomy.alive && !b.ai.extracted) {
+            const hvtPos = this._botPositions[i]
+            const hvtHasLos = !!squadViews[i]?.hasLos
+            const hvtUnderFire = this.worldTime - b.ai.lastHurtTime < 2.2 || b.ai.suppression > 0.35
             hvtCtx = {
               index: i,
-              pos: this._botPositions[i],
+              pos: hvtPos,
               phase: this.mission.vipPhase,
               evacPos: this.mission.getActiveVipEvacPos(this.sector) ?? this.sector.exfilPos,
+              routeGoal: b.ai.vipGoal.lengthSq() > 0.5 ? b.ai.vipGoal : undefined,
+              exposed: hvtHasLos,
+              underFire: hvtUnderFire,
             }
             break
           }

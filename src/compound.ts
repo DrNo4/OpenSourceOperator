@@ -382,11 +382,7 @@ function compoundElevation(wx: number, wz: number): number {
   return 0
 }
 
-function drawMainframeScreen(
-  c: CanvasRenderingContext2D,
-  state: MainframeVisualState,
-  progress: number,
-) {
+function drawMainframeScreen(c: CanvasRenderingContext2D, state: MainframeVisualState, progress: number) {
   const bg =
     state === 'complete'
       ? '#081e16'
@@ -550,8 +546,8 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   }
 
   // 2. South Staging Ridge, Access Road & Extraction Helipad (z = 14..30)
-  box(g, asphalt, 0, 0.01, 22, 10, 0.02, 16).castShadow = false // Approach road into gate
-  box(g, asphalt, 0, 0.01, 8, 12, 0.02, 12).castShadow = false // Central courtyard tarmac
+  box(g, asphalt, 0, -0.002, 22, 10, 0.044, 16).castShadow = false // Approach road into gate
+  box(g, asphalt, 0, -0.002, 8, 12, 0.044, 12).castShadow = false // Central courtyard tarmac
   for (const s of [-1, 1]) {
     box(g, yellow, s * 4.6, 0.024, 22, 0.1, 0.008, 15.8)
   }
@@ -565,7 +561,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   // Extraction Helipad at (-17, 0, 24.5)
   const exfilGroup = group(root, COMPOUND_EXFIL_POS.x, 0, COMPOUND_EXFIL_POS.z)
   const exfilStatic = group(exfilGroup)
-  box(exfilStatic, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2).castShadow = false
+  box(exfilStatic, asphalt, 0, 0.008, 0, 8.2, 0.064, 8.2).castShadow = false
   box(exfilStatic, steel, 0, 0.03, 0, 8.4, 0.03, 0.16).castShadow = false
   // Crisp yellow 'H' helipad stencil
   box(exfilStatic, exfilYellow, -1.35, 0.046, 0, 0.42, 0.012, 3.4).castShadow = false
@@ -616,7 +612,7 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   // Secondary SE Armored VIP Evac Pad at (18.5, 0, 24.5)
   const altExfilGroup = group(root, COMPOUND_ALT_EXFIL_POS.x, 0, COMPOUND_ALT_EXFIL_POS.z)
   const altExfilStatic = group(altExfilGroup)
-  box(altExfilStatic, asphalt, 0, 0.02, 0, 8.2, 0.04, 8.2).castShadow = false
+  box(altExfilStatic, asphalt, 0, 0.008, 0, 8.2, 0.064, 8.2).castShadow = false
   box(altExfilStatic, steel, 0, 0.03, 0, 8.4, 0.03, 0.16).castShadow = false
   // Crisp tactical chevron / 'E' evac stencil
   box(altExfilStatic, orange, -1.2, 0.046, 0, 0.42, 0.012, 3.2).castShadow = false
@@ -726,9 +722,9 @@ export function compound(scene: T.Scene, world: R.World): SectorInstance {
   }
 
   // 5. Ground-Floor Research Facility (z in [-13.0, 2.0], y = 0)
-  // Clean lab & atrium interior floor slabs
-  box(g, labTile, -12.25, 0.015, -5.5, 15.5, 0.03, 15.0) // Bio-Containment Lab epoxy floor
-  box(g, cement, 3.25, 0.012, -5.5, 15.5, 0.024, 15.0) // Central Atrium & East wing floor
+  // Clean lab & atrium interior floor slabs (embedded to y = -0.024 so craters never expose floating underside slits!)
+  box(g, labTile, -12.25, 0.003, -5.5, 15.5, 0.054, 15.0) // Bio-Containment Lab epoxy floor
+  box(g, cement, 3.25, 0.0, -5.5, 15.5, 0.048, 15.0) // Central Atrium & East wing floor
 
   // Front Facility Facade along z = 2.0
   // West Bio-Containment Lab south glass facade (x in [-20.0, -4.5]): low sill + upper lintel + 5 destructible glass panes!

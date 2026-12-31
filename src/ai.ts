@@ -1051,6 +1051,9 @@ export type SquadHvtContext = {
   pos: Vec
   phase: VipPhase
   evacPos?: Vec
+  routeGoal?: Vec
+  exposed?: boolean
+  underFire?: boolean
 }
 
 export type SquadUpdateContext = {
@@ -1092,6 +1095,8 @@ export class SquadCoordinator {
   reloaderNeedsCover = false
   reloaderPos = new V()
   flushRequested = false
+  hvtExposed = false
+  hvtUnderFire = false
   aliveCount = 0
   allyAngles: number[] = []
   private assignedAngles: number[] = []
@@ -1120,6 +1125,8 @@ export class SquadCoordinator {
     this.reloaderNeedsCover = false
     this.reloaderPos.setScalar(0)
     this.flushRequested = false
+    this.hvtExposed = false
+    this.hvtUnderFire = false
     this.aliveCount = 0
     this.allyAngles.length = 0
     this.assignedAngles.length = 0
@@ -1272,10 +1279,12 @@ export class SquadCoordinator {
       if (this.canRadio(worldTime, 1.2)) radio = 'contact'
     }
 
-    // 0. VIP Protection & Close-Protection Detail assignment (Sector 02 HVT Doctrine)
+    // 0. VIP Protection & Close-Protection Detail assignment (Sector 02 / 03 HVT Doctrine)
     const hvtCtx = ctx?.hvt
     const hvtProtected =
       !!hvtCtx && (hvtCtx.phase === 'bunker' || hvtCtx.phase === 'breakout' || hvtCtx.phase === 'evac_hold')
+    this.hvtExposed = hvtProtected && !!hvtCtx?.exposed
+    this.hvtUnderFire = hvtProtected && !!hvtCtx?.underFire
     const hvtMember = hvtProtected ? members.find((m) => m.alive && m.index === hvtCtx.index) : undefined
     if (hvtMember && hvtCtx) {
       hvtMember.ai.squadOrder = 'vipProtect'
@@ -1290,13 +1299,13 @@ export class SquadCoordinator {
         }
       }
 
-      // Dynamically pick 4-man Close-Protection Detail (all 4 Command protectors + backfill during breakout/evac)
-      const desiredEscorts = 4
-      const maxPullDist = hvtCtx.phase === 'bunker' ? 20 : hvtCtx.phase === 'evac_hold' ? 46 : 32
-      const escortCandidates: { member: SquadMemberView; score: number }[] = []
+      // Dynamically pick 4-man Close-Protection Detail (expanding to 5 only if a 5th guard is close enough to reinforce!)
+      const activeConvoy = hvtCtx.phase === 'breakout' || hvtCtx.phase === 'evac_hold'
+      const maxPullDist = hvtCtx.phase === 'bunker' ? 20 : hvtCtx.phase === 'evac_hold' ? 46 : 26
+      const escortCandidates: { member: SquadMemberView; score: number; dist: number }[] = []
       for (const m of members) {
         if (!m.alive || m === hvtMember || m.ai.squadOrder !== 'none') continue
-        // Marksmen stay on ranged overwatch unless everyone else is gone during evac holdout
+        // Marksmen stay on ranged overwatch unless detail is critically depleted during evac holdout
         if (m.role === 'marksman' && hvtCtx.phase !== 'evac_hold') continue
         const dHvt = m.pos.distanceTo(hvtCtx.pos)
         const inCmd = m.ai.zone === 'command'
@@ -1306,67 +1315,124 @@ export class SquadCoordinator {
         // Role suitability: Command Deck detail first, then Heavy > Grenadier > Medic > Rifleman > Recon
         const roleBonus =
           m.role === 'heavy'
-            ? -12
+            ? -11
             : m.role === 'grenadier'
-              ? -9.5
+              ? -8.5
               : m.role === 'medic'
-                ? -8.5
+                ? -7.5
                 : m.role === 'rifleman'
-                  ? -5
-                  : -1.5
-        const zoneBonus = inCmd ? -22 : m.ai.zone === 'lab' ? -4 : 0
-        escortCandidates.push({ member: m, score: dHvt + roleBonus + zoneBonus })
+                  ? -5.0
+                  : -2.0
+        const sameFloorBonus = Math.abs(m.pos.y - hvtCtx.pos.y) < 2.0 ? -3.5 : 0
+        const zoneBonus = inCmd ? -18 : m.ai.zone === 'lab' ? -2.5 : 0
+        escortCandidates.push({ member: m, score: dHvt + roleBonus + zoneBonus + sameFloorBonus, dist: dHvt })
       }
       escortCandidates.sort((a, b) => a.score - b.score)
+      const wantFifth =
+        activeConvoy &&
+        (this.hvtExposed || this.hvtUnderFire) &&
+        escortCandidates.length >= 5 &&
+        escortCandidates[4].dist < 17
+      const desiredEscorts = wantFifth ? 5 : 4
       const selected = escortCandidates
         .slice(0, Math.min(desiredEscorts, escortCandidates.length))
         .map((c) => c.member)
 
-      // Assign specialist escort slots cleanly so each class plays to its strengths:
-      // slot 0 = Rear-Guard Anchor (Heavy), slot 1 = Point-Man / West Guard (2nd Heavy/Rifleman),
-      // slot 2 = Stair/Choke Frag Denial (Grenadier), slot 3 = Close Medic Shield (Medic)
+      // Assign specialist escort slots dynamically:
+      // - bunker: slot 0 = East Guard, slot 1 = West Guard, slot 2 = Stair Denial Grenadier, slot 3 = Suite Medic
+      // - breakout / evac_hold:
+      //     slot 1 = Point-Man / Vanguard (escort furthest AHEAD along VIP escape route so he ALWAYS leads!)
+      //     slot 0 = Threat Shield / Rear-Guard (toughest bodyguard closest to player->VIP axis!)
+      //     slot 2 = Flank / Pursuit Denial (Grenadier)
+      //     slot 3 = Close Medic Shield (Medic)
+      //     slot 4 = Forward Interdictor (optional 5th close escort reinforcing exposed convoy)
       const slotTaken = new Set<number>()
       const memberAssigned = new Set<SquadMemberView>()
+      const bindEscort = (m: SquadMemberView, slot: number) => {
+        m.ai.squadOrder = 'escort'
+        m.ai.escortSlot = slot
+        slotTaken.add(slot)
+        memberAssigned.add(m)
+        this.assignedAngles.push(Math.atan2(m.pos.x - playerPos.x, m.pos.z - playerPos.z))
+      }
       const assignRoleSlot = (role: SoldierRole, slot: number) => {
         if (slotTaken.has(slot)) return
         const pick = selected.find((m) => !memberAssigned.has(m) && m.role === role)
-        if (pick) {
-          pick.ai.squadOrder = 'escort'
-          pick.ai.escortSlot = slot
-          slotTaken.add(slot)
-          memberAssigned.add(pick)
-          this.assignedAngles.push(Math.atan2(pick.pos.x - playerPos.x, pick.pos.z - playerPos.z))
-        }
+        if (pick) bindEscort(pick, slot)
       }
+
       assignRoleSlot('grenadier', 2)
       assignRoleSlot('medic', 3)
-      // Prefer east-most Heavy for slot 0 (East/Rear-Guard) and west-most Heavy for slot 1 (West/Point-Man)
-      const heavies = selected.filter((m) => !memberAssigned.has(m) && m.role === 'heavy')
-      if (heavies.length >= 2) {
-        heavies.sort((a, b) => b.pos.x - a.pos.x)
-        heavies[0].ai.squadOrder = 'escort'
-        heavies[0].ai.escortSlot = 0
-        slotTaken.add(0)
-        memberAssigned.add(heavies[0])
-        this.assignedAngles.push(Math.atan2(heavies[0].pos.x - playerPos.x, heavies[0].pos.z - playerPos.z))
-        heavies[1].ai.squadOrder = 'escort'
-        heavies[1].ai.escortSlot = 1
-        slotTaken.add(1)
-        memberAssigned.add(heavies[1])
-        this.assignedAngles.push(Math.atan2(heavies[1].pos.x - playerPos.x, heavies[1].pos.z - playerPos.z))
-      } else if (heavies.length === 1) {
-        assignRoleSlot('heavy', 0)
+
+      if (activeConvoy) {
+        const routeTarget = hvtCtx.routeGoal ?? hvtCtx.evacPos
+        const eDx = routeTarget ? routeTarget.x - hvtCtx.pos.x : 0
+        const eDz = routeTarget ? routeTarget.z - hvtCtx.pos.z : 1
+        const eLen = Math.hypot(eDx, eDz) || 1
+        const ex = eDx / eLen
+        const ez = eDz / eLen
+
+        const tDx = playerPos.x - hvtCtx.pos.x
+        const tDz = playerPos.z - hvtCtx.pos.z
+        const tLen = Math.hypot(tDx, tDz) || 1
+        const tx = tDx / tLen
+        const tz = tDz / tLen
+
+        // Pick Point-Man (slot 1): favor whoever is ALREADY on the VIP's escape lane AHEAD of him + sturdy role!
+        let bestPoint: SquadMemberView | undefined
+        let bestPointScore = -Infinity
+        for (const m of selected) {
+          if (memberAssigned.has(m)) continue
+          const rx = m.pos.x - hvtCtx.pos.x
+          const rz = m.pos.z - hvtCtx.pos.z
+          const alongRoute = rx * ex + rz * ez
+          const latRoute = Math.abs(rx * -ez + rz * ex)
+          const dHvt = m.pos.distanceTo(hvtCtx.pos)
+          const roleFit =
+            m.role === 'heavy' ? 3.8 : m.role === 'rifleman' ? 2.8 : m.role === 'recon' ? 1.8 : 0.6
+          const sc = alongRoute * 1.4 - latRoute * 0.9 - dHvt * 0.5 + roleFit
+          if (sc > bestPointScore) {
+            bestPointScore = sc
+            bestPoint = m
+          }
+        }
+        if (bestPoint) bindEscort(bestPoint, 1)
+
+        // Pick Threat Shield / Rear-Guard (slot 0): favor Heavy/toughest protector closest to the player threat axis!
+        let bestShield: SquadMemberView | undefined
+        let bestShieldScore = -Infinity
+        for (const m of selected) {
+          if (memberAssigned.has(m)) continue
+          const alongThreat = (m.pos.x - hvtCtx.pos.x) * tx + (m.pos.z - hvtCtx.pos.z) * tz
+          const dPlayer = m.pos.distanceTo(playerPos)
+          const dHvt = m.pos.distanceTo(hvtCtx.pos)
+          const roleFit =
+            m.role === 'heavy' ? 4.8 : m.role === 'grenadier' ? 2.4 : m.role === 'rifleman' ? 1.6 : 0.5
+          const sc = alongThreat * 1.35 - dPlayer * 0.25 - dHvt * 0.3 + roleFit
+          if (sc > bestShieldScore) {
+            bestShieldScore = sc
+            bestShield = m
+          }
+        }
+        if (bestShield) bindEscort(bestShield, 0)
+      } else {
+        // Bunker phase: prefer east-most Heavy for slot 0 (East Door) and west-most Heavy for slot 1 (West Door)
+        const heavies = selected.filter((m) => !memberAssigned.has(m) && m.role === 'heavy')
+        if (heavies.length >= 2) {
+          heavies.sort((a, b) => b.pos.x - a.pos.x)
+          bindEscort(heavies[0], 0)
+          bindEscort(heavies[1], 1)
+        } else if (heavies.length === 1) {
+          bindEscort(heavies[0], heavies[0].pos.x >= hvtCtx.pos.x ? 0 : 1)
+        }
       }
-      // Fill remaining unassigned escorts into open slots 0..3
+
+      // Fill remaining unassigned escorts into open slots 0..4
       for (const em of selected) {
         if (memberAssigned.has(em)) continue
         let openSlot = 0
         while (slotTaken.has(openSlot)) openSlot++
-        em.ai.squadOrder = 'escort'
-        em.ai.escortSlot = openSlot
-        slotTaken.add(openSlot)
-        memberAssigned.add(em)
-        this.assignedAngles.push(Math.atan2(em.pos.x - playerPos.x, em.pos.z - playerPos.z))
+        bindEscort(em, openSlot)
       }
     }
 
@@ -1474,9 +1540,11 @@ export class SquadCoordinator {
     }
 
     // 4. Assign flankers, pushers, bounding overwatch, and medic support
+    const activeVipConvoy =
+      hvtProtected && !!hvtCtx && (hvtCtx.phase === 'breakout' || hvtCtx.phase === 'evac_hold')
     let flankCount = 0
     let flankSide = 1
-    const maxFlankers = profile.smart && this.guardThreat > 0.35 ? 3 : 2
+    const maxFlankers = profile.smart && (this.guardThreat > 0.35 || activeVipConvoy) ? 3 : 2
     for (const m of members) {
       if (!m.alive || m.index === overwatchIdx || m.index === coverAllyIdx || m.ai.squadOrder !== 'none') {
         continue
@@ -1498,6 +1566,16 @@ export class SquadCoordinator {
         m.ai.squadOrder = 'push'
         this.assignedAngles.push(Math.atan2(m.pos.x - playerPos.x, m.pos.z - playerPos.z))
       } else if (
+        activeVipConvoy &&
+        distToPlayer < 26 &&
+        m.role !== 'marksman' &&
+        m.role !== 'medic' &&
+        flankCount >= maxFlankers
+      ) {
+        // Non-escort garrison troops aggressively intercept & fix the player to buy the VIP convoy time!
+        m.ai.squadOrder = 'push'
+        this.assignedAngles.push(Math.atan2(m.pos.x - playerPos.x, m.pos.z - playerPos.z))
+      } else if (
         m.role === 'medic' &&
         (injuredCount > 0 ||
           (profile.smart && members.some((a) => a.alive && a !== m && a.suppressed > 0.45)))
@@ -1507,6 +1585,7 @@ export class SquadCoordinator {
         aliveCount >= 2 &&
         flankCount < maxFlankers &&
         (m.role === 'rifleman' ||
+          activeVipConvoy ||
           this.playerOutOfSightTime > (profile.smart ? 0.85 : 1.2) ||
           (profile.smart && this.guardThreat > 0.35 && m.role !== 'marksman'))
       ) {
@@ -1536,13 +1615,16 @@ export class SquadCoordinator {
     }
 
     // 5. Field Medic proximity triage & rally: accelerates suppression, stagger recovery & fire cadence for nearby squadmates!
-    const rallyRadius = profile.smart ? 6.2 : 5.4
+    const rallyRadius = profile.smart ? 6.6 : 5.6
     for (const med of members) {
       if (!med.alive || med.role !== 'medic') continue
+      const isEscortMed = med.ai.squadOrder === 'escort'
+      const effRadius = isEscortMed ? rallyRadius + 1.0 : rallyRadius
       for (const ally of members) {
         if (!ally.alive || ally === med) continue
-        if (med.pos.distanceTo(ally.pos) < rallyRadius) {
-          ally.ai.suppression = Math.max(0, ally.ai.suppression - dt * profile.medicRallyRate)
+        if (med.pos.distanceTo(ally.pos) < effRadius) {
+          const boost = isEscortMed && (ally.ai.isHvt || ally.ai.squadOrder === 'escort') ? 1.35 : 1.0
+          ally.ai.suppression = Math.max(0, ally.ai.suppression - dt * profile.medicRallyRate * boost)
           ally.ai.ralliedByMedic = 1
         }
       }
