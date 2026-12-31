@@ -397,11 +397,35 @@ test('Sector 05 Iron Mesa Frontier live HUD, Sector Select card, and interactive
   await expect(page.locator('#miniRadarWrap')).toBeVisible()
   await expect(page.locator('#miniRadarTitle')).toContainText('FRONTIER RADAR')
 
+  // Verify #miniRadarCanvas sits cleanly INSIDE #miniRadarWrap at top-right (never pinned to (0,0) over .brand!)
+  const wrapBox = await page.locator('#miniRadarWrap').boundingBox()
+  const radarCanvasBox = await page.locator('#miniRadarCanvas').boundingBox()
+  const brandBox = await page.locator('#hud > .brand').boundingBox()
+  const helpBox = await page.locator('#help').boundingBox()
+  expect(wrapBox).not.toBeNull()
+  expect(radarCanvasBox).not.toBeNull()
+  expect(brandBox).not.toBeNull()
+  expect(helpBox).not.toBeNull()
+  expect(radarCanvasBox!.x).toBeGreaterThanOrEqual(wrapBox!.x - 2)
+  expect(radarCanvasBox!.y).toBeGreaterThanOrEqual(wrapBox!.y - 2)
+  expect(radarCanvasBox!.x + radarCanvasBox!.width).toBeLessThanOrEqual(wrapBox!.x + wrapBox!.width + 2)
+  expect(radarCanvasBox!.x).toBeGreaterThan(brandBox!.x + brandBox!.width + 50)
+  expect(helpBox!.y).toBeGreaterThanOrEqual(wrapBox!.y + wrapBox!.height - 4)
+
   // Open [Tab] Interactive Strategic Battle Map & test Rally Garrisons button + canvas click Assault Order + Escape close
   await page.keyboard.press('Tab')
   await expect(page.locator('#tacticalMapOverlay')).toBeVisible()
   await expect(page.locator('#tmapFrontierBar')).toBeVisible()
   await expect(page.locator('#tmapHint')).toBeVisible()
+
+  // Verify #tacticalMapCanvas sits cleanly INSIDE .tmapCard (not pinned at (0,0))
+  const cardBox = await page.locator('.tmapCard').boundingBox()
+  const tmapCanvasBox = await page.locator('#tacticalMapCanvas').boundingBox()
+  expect(cardBox).not.toBeNull()
+  expect(tmapCanvasBox).not.toBeNull()
+  expect(tmapCanvasBox!.x).toBeGreaterThanOrEqual(cardBox!.x - 2)
+  expect(tmapCanvasBox!.y).toBeGreaterThanOrEqual(cardBox!.y - 2)
+  expect(tmapCanvasBox!.x + tmapCanvasBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width + 2)
 
   await page.click('#tmapRallyBtn')
   await expect(page.locator('#tmapRallyBtn')).toContainText('Hold Garrisons')
@@ -409,7 +433,7 @@ test('Sector 05 Iron Mesa Frontier live HUD, Sector Select card, and interactive
   await expect(page.locator('#tmapRallyBtn')).toContainText('Rally Garrisons')
 
   // Click near Dustgate Outpost on the Strategic Battle Map canvas -> issues Assault Order!
-  const canvasBox = await page.locator('#tacticalMapCanvas').boundingBox()
+  const canvasBox = tmapCanvasBox
   expect(canvasBox).not.toBeNull()
   await page.mouse.click(canvasBox!.x + canvasBox!.width * 0.5, canvasBox!.y + canvasBox!.height * 0.68)
   await expect(page.locator('#squadOrderTag')).toContainText('ASSAULT')
@@ -420,4 +444,168 @@ test('Sector 05 Iron Mesa Frontier live HUD, Sector Select card, and interactive
   await expect(page.locator('#menu')).toBeHidden()
 
   expect(errors).toEqual([])
+})
+
+test('Desert cliff clearance & raised-plateau HE/Nova terrain cratering across Sectors 03, 04 & 05', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const desertUrl = '/src/desert.ts'
+    const { createSandbox, Mesh, R, Scene, V }: typeof import('./harness') = await import(harnessUrl)
+    const { desert }: typeof import('../src/desert') = await import(desertUrl)
+
+    // 1. Verify desert cliff meshes have ZERO vertices intruding inside Sectors 03, 04, or 05 playable bounds!
+    const envScene = new Scene()
+    const env = desert(envScene)
+    const cliffsObj = envScene.getObjectByName('desertCliffs')!
+    const countCliffIntrusions = (
+      mode: 'airstrike' | 'stronghold' | 'frontier',
+      minX: number,
+      maxX: number,
+      minZ: number,
+      maxZ: number,
+    ) => {
+      env.setArenaProfile(mode)
+      cliffsObj.updateMatrixWorld(true)
+      const pt = new V()
+      let hits = 0
+      let minR = Infinity
+      cliffsObj.traverse((o) => {
+        if (!(o instanceof Mesh)) return
+        const pos = o.geometry.attributes.position
+        for (let i = 0; i < pos.count; i++) {
+          pt.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld)
+          const r = Math.hypot(pt.x, pt.z)
+          if (r < minR) minR = r
+          if (pt.x >= minX && pt.x <= maxX && pt.z >= minZ && pt.z <= maxZ) hits++
+        }
+      })
+      return { hits, minR }
+    }
+    const vaultCliffs = countCliffIntrusions('airstrike', -42, 42, -40, 61)
+    const redrockCliffs = countCliffIntrusions('stronghold', -88, 88, -110, 86)
+    const frontierCliffs = countCliffIntrusions('frontier', -138, 138, -172, 172)
+
+    // 2. Verify raised-plateau HE & Nova cratering on Sector 05 Valkyrie Ridge (y = 3.2m)
+    const g = await createSandbox()
+    g.setMode('frontier')
+    g.settings.god = true
+    g.settings.counterRaids = false
+
+    const rayDown = (x: number, yStart: number, z: number) => {
+      g.world.step()
+      const hit = g.world.castRay(
+        new R.Ray({ x, y: yStart, z }, { x: 0, y: -1, z: 0 }),
+        12,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        (c) => !c.parent() && c.isEnabled(),
+      )
+      return hit ? yStart - hit.timeOfImpact : -999
+    }
+
+    const beforeHitY = rayDown(-62, 6.0, 6)
+    // HE blast on Valkyrie Ridge open courtyard (y = 3.2m)
+    const heCarve = g.destruction.applyCarve(new V(-62, 3.25, 6), 4.6, 'he', { heavyRubble: true })
+    const heSamplePlateau = g.destruction.sampleGroundHeight(-62, 6, 3.2)
+    const heSampleValley = g.destruction.sampleGroundHeight(-62, 6, 0)
+    const heRayHitY = rayDown(-62, 6.0, 6)
+
+    // HE blast right on the Valkyrie cliff rim (0.5m from east cliff edge x = -44) -> must NOT carve overhanging cliff hole!
+    const rimCarve = g.destruction.applyCarve(new V(-44.5, 3.25, -4), 4.2, 'he')
+
+    // Nova blast on Valkyrie Ridge (offset from HE crater) -> vitrified obsidian crater right at y = 3.2m!
+    const novaCarve = g.destruction.applyCarve(new V(-62, 3.25, -18), 3.6, 'nova')
+    const novaSamplePlateau = g.destruction.sampleGroundHeight(-62, -18, 3.2)
+    const novaRayHitY = rayDown(-62, 6.0, -18)
+
+    // Full Orbital Nova Bomb on Valkyrie Relay -> opens y = 3.2m elevated mega-crater bowl down to y ~ 0.45m!
+    g.destruction.clearZoneCarvings(new V(-76, 3.2, -4), 38, true)
+    g.sector.craterBaseAt?.('relay', 'nova')
+    const megaRayHitY = rayDown(-76, 6.0, -4)
+    g.sector.restoreBase?.()
+    const restoredRayHitY = rayDown(-62, 6.0, 6)
+
+    // 3. Verify Sector 04 West Sabotage Ridge (y = 3.2m) & Sector 03 Overlook Ridge (y = 4.2m) elevated cratering!
+    g.setMode('stronghold')
+    const rrCarve = g.destruction.applyCarve(new V(-56, 3.25, -36), 4.0, 'he')
+    const rrRayHitY = rayDown(-56, 6.0, -36)
+
+    g.setMode('airstrike')
+    const vtCarve = g.destruction.applyCarve(new V(0, 4.25, 52.8), 3.8, 'he')
+    const vtRayHitY = rayDown(0, 7.0, 52.8)
+
+    return {
+      vaultCliffs,
+      redrockCliffs,
+      frontierCliffs,
+      beforeHitY,
+      heCarve: { groundCratered: heCarve.groundCratered, groundRadius: heCarve.groundRadius, floorY: heCarve.floorY },
+      heSamplePlateau,
+      heSampleValley,
+      heRayHitY,
+      rimCarve: { groundCratered: rimCarve.groundCratered, groundRadius: rimCarve.groundRadius },
+      novaCarve: { groundCratered: novaCarve.groundCratered, groundRadius: novaCarve.groundRadius, floorY: novaCarve.floorY },
+      novaSamplePlateau,
+      novaRayHitY,
+      megaRayHitY,
+      restoredRayHitY,
+      rrCarve: { groundCratered: rrCarve.groundCratered, floorY: rrCarve.floorY },
+      rrRayHitY,
+      vtCarve: { groundCratered: vtCarve.groundCratered, floorY: vtCarve.floorY },
+      vtRayHitY,
+    }
+  })
+
+  // Zero desert cliff vertices inside any sector's playable footprint!
+  expect(res.vaultCliffs.hits).toBe(0)
+  expect(res.redrockCliffs.hits).toBe(0)
+  expect(res.frontierCliffs.hits).toBe(0)
+  expect(res.frontierCliffs.minR).toBeGreaterThan(225)
+
+  // Valkyrie Ridge HE crater sits cleanly inside the 3.2m plateau (above y=0, matching raycast!)
+  expect(res.beforeHitY).toBeCloseTo(3.2, 1)
+  expect(res.heCarve.groundCratered).toBe(true)
+  expect(res.heCarve.floorY).toBeCloseTo(3.2, 2)
+  expect(res.heCarve.groundRadius).toBeGreaterThan(2.8)
+  expect(res.heSamplePlateau).toBeGreaterThan(0.5)
+  expect(res.heSamplePlateau).toBeLessThan(2.4)
+  expect(res.heSampleValley).toBe(0)
+  expect(Math.abs(res.heRayHitY - res.heSamplePlateau)).toBeLessThan(0.25)
+
+  // Cliff-rim blast does NOT carve an overhanging hole!
+  expect(res.rimCarve.groundCratered).toBe(false)
+  expect(res.rimCarve.groundRadius).toBe(0)
+
+  // Valkyrie Ridge Nova crater sits cleanly inside the 3.2m plateau!
+  expect(res.novaCarve.groundCratered).toBe(true)
+  expect(res.novaCarve.floorY).toBeCloseTo(3.2, 2)
+  expect(res.novaSamplePlateau).toBeGreaterThan(0.8)
+  expect(res.novaSamplePlateau).toBeLessThan(2.5)
+  expect(Math.abs(res.novaRayHitY - res.novaSamplePlateau)).toBeLessThan(0.25)
+
+  // Full Orbital Nova Bomb on Valkyrie Ridge opens the elevated obsidian mega-crater & restores cleanly!
+  expect(res.megaRayHitY).toBeGreaterThan(0.2)
+  expect(res.megaRayHitY).toBeLessThan(0.8)
+  expect(res.restoredRayHitY).toBeCloseTo(3.2, 1)
+
+  // Sector 04 West Ridge & Sector 03 Overlook Ridge elevated cratering work seamlessly too!
+  expect(res.rrCarve.groundCratered).toBe(true)
+  expect(res.rrCarve.floorY).toBeCloseTo(3.2, 2)
+  expect(res.rrRayHitY).toBeGreaterThan(0.8)
+  expect(res.rrRayHitY).toBeLessThan(2.5)
+
+  expect(res.vtCarve.groundCratered).toBe(true)
+  expect(res.vtCarve.floorY).toBeCloseTo(4.2, 2)
+  expect(res.vtRayHitY).toBeGreaterThan(1.5)
+  expect(res.vtRayHitY).toBeLessThan(3.5)
 })

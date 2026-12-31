@@ -1,4 +1,5 @@
 import * as T from 'three'
+import R from '@dimforge/rapier3d-compat'
 import {
   V,
   bake,
@@ -11,6 +12,7 @@ import {
   metal,
   polymer,
   texture,
+  type Paint,
   type Vec,
 } from './art'
 import type { SurfaceType } from './effects'
@@ -441,6 +443,195 @@ export function buildFieldConsole(
       screenMat.dispose()
       beaconMat.dispose()
       ringMat.dispose()
+    },
+  }
+}
+
+export type RaisedPlateauOptions = {
+  parent: T.Group
+  world: R.World
+  material: Paint
+  cx: number
+  cz: number
+  w: number
+  d: number
+  h: number
+  skirtThickness?: number
+  skirtUnderground?: number
+  cliffRimMargin?: number
+  centerCutout?: { halfX: number; halfZ: number; holeRadius: number }
+  permanentColliders: R.Collider[]
+  carvableBoxes: CarvableBoxSpec[]
+  ownedGeos: T.BufferGeometry[]
+}
+
+export type RaisedPlateauResult = {
+  centerFloorCollider?: R.Collider
+  setNovaCutout: (active: boolean) => void
+}
+
+/**
+ * Reusable solid raised terrain plateau / mesa builder:
+ * - 4 solid `noCarve` perimeter cliff skirt walls (extending underground below y = 0 so adjacent ground craters never expose floating bottoms!)
+ * - Seamless horizontal `carveFloorOnly` top terrain deck (`y = h - 0.018`, matching desert floor crater-rim offset 1:1!)
+ * - Carvable `isFloor: true` top-deck Rapier colliders with `floorThickness` & `cliffRimMargin` so HE & Nova explosions
+ *   carve real walkable 3D PBR craters into the hill top without EVER punching hollow holes through cliffs or exposing y = 0 sand!
+ */
+export function buildRaisedPlateau(opts: RaisedPlateauOptions): RaisedPlateauResult {
+  const {
+    parent,
+    world,
+    material,
+    cx,
+    cz,
+    w,
+    d,
+    h,
+    permanentColliders,
+    carvableBoxes,
+    ownedGeos,
+  } = opts
+  const t = Math.min(opts.skirtThickness ?? 1.2, w * 0.22, d * 0.22)
+  const underground = opts.skirtUnderground ?? 2.6
+  const cliffRimMargin = opts.cliffRimMargin ?? 1.45
+  const topY = h - 0.018
+  const floorBounds = {
+    minX: cx - w * 0.5,
+    maxX: cx + w * 0.5,
+    minZ: cz - d * 0.5,
+    maxZ: cz + d * 0.5,
+  }
+
+  // 1. Solid noCarve 4-wall vertical cliff skirt (tucked 6mm below topY, extending underground below y = 0!)
+  const skirtGroup = group(parent)
+  const visTop = topY - 0.006
+  const visH = visTop + underground
+  const visY = (visTop - underground) * 0.5
+  const innerD = Math.max(0.2, d - 2 * t)
+  box(skirtGroup, material, cx, visY, cz - d * 0.5 + t * 0.5, w, visH, t)
+  box(skirtGroup, material, cx, visY, cz + d * 0.5 - t * 0.5, w, visH, t)
+  box(skirtGroup, material, cx - w * 0.5 + t * 0.5, visY, cz, t, visH, innerD)
+  box(skirtGroup, material, cx + w * 0.5 - t * 0.5, visY, cz, t, visH, innerD)
+  bake(skirtGroup)
+  skirtGroup.traverse((o) => {
+    if (o instanceof T.Mesh) o.userData.noCarve = true
+  })
+  freezeStatic(skirtGroup)
+
+  // Indestructible vertical cliff wall colliders (y in [0, h - 0.5]) sealing all 4 sides cleanly below the top floor deck
+  const floorColH = Math.min(0.5, h * 0.35)
+  const skirtColH = Math.max(0.2, h - floorColH)
+  const skirtColY = skirtColH * 0.5
+  const addSkirtCol = (sx: number, sz: number, sw: number, sd: number) => {
+    const col = world.createCollider(
+      R.ColliderDesc.cuboid(sw * 0.5, skirtColH * 0.5, sd * 0.5).setTranslation(sx, skirtColY, sz),
+    )
+    permanentColliders.push(col)
+  }
+  addSkirtCol(cx, cz - d * 0.5 + t * 0.5, w, t)
+  addSkirtCol(cx, cz + d * 0.5 - t * 0.5, w, t)
+  addSkirtCol(cx - w * 0.5 + t * 0.5, cz, t, innerD)
+  addSkirtCol(cx + w * 0.5 - t * 0.5, cz, t, innerD)
+
+  // 2. Seamless horizontal carveFloorOnly sandstone top deck at y = h - 0.018
+  const topGeo = new T.PlaneGeometry(w, d)
+  ownedGeos.push(topGeo)
+  const topMat = material instanceof T.Material ? material : polymer(material, 0.88, 0.04)
+  const topDeckMesh = new T.Mesh(topGeo, topMat)
+  topDeckMesh.rotation.x = -Math.PI / 2
+  topDeckMesh.position.set(cx, topY, cz)
+  topDeckMesh.castShadow = false
+  topDeckMesh.receiveShadow = true
+  topDeckMesh.userData.carveFloorOnly = true
+  parent.add(topDeckMesh)
+  freezeStatic(topDeckMesh)
+
+  let perforatedTopMesh: T.Mesh | null = null
+  let centerFloorCollider: R.Collider | undefined
+  const floorColY = h - floorColH * 0.5
+
+  const addTopFloorCol = (
+    fx: number,
+    fz: number,
+    fw: number,
+    fd: number,
+    isBase: boolean,
+    pushPermanent: boolean,
+  ) => {
+    const col = world.createCollider(
+      R.ColliderDesc.cuboid(fw * 0.5, floorColH * 0.5, fd * 0.5).setTranslation(fx, floorColY, fz),
+    )
+    if (pushPermanent) permanentColliders.push(col)
+    carvableBoxes.push({
+      collider: col,
+      x: fx,
+      y: floorColY,
+      z: fz,
+      w: fw,
+      h: floorColH,
+      d: fd,
+      yaw: 0,
+      isFloor: true,
+      isBase,
+      floorThickness: h,
+      cliffRimMargin,
+      floorBounds,
+    })
+    return col
+  }
+
+  if (opts.centerCutout) {
+    const { halfX, halfZ, holeRadius } = opts.centerCutout
+    // Perforated top deck for Nova orbital mega-crater cutout on this plateau
+    const hw = w * 0.5
+    const hd = d * 0.5
+    const shape = new T.Shape()
+    shape.moveTo(-hw, -hd)
+    shape.lineTo(hw, -hd)
+    shape.lineTo(hw, hd)
+    shape.lineTo(-hw, hd)
+    shape.closePath()
+    const hole = new T.Path()
+    hole.absarc(0, 0, holeRadius, 0, Math.PI * 2, true)
+    shape.holes.push(hole)
+    const perfGeo = new T.ShapeGeometry(shape, 56)
+    const pos = perfGeo.attributes.position
+    const uv = perfGeo.attributes.uv
+    for (let i = 0; i < pos.count; i++) {
+      uv.setXY(i, (pos.getX(i) + hw) / w, (pos.getY(i) + hd) / d)
+    }
+    uv.needsUpdate = true
+    ownedGeos.push(perfGeo)
+    perforatedTopMesh = new T.Mesh(perfGeo, topMat)
+    perforatedTopMesh.rotation.x = -Math.PI / 2
+    perforatedTopMesh.position.set(cx, topY, cz)
+    perforatedTopMesh.castShadow = false
+    perforatedTopMesh.receiveShadow = true
+    perforatedTopMesh.visible = false
+    perforatedTopMesh.userData.carveFloorOnly = true
+    parent.add(perforatedTopMesh)
+    freezeStatic(perforatedTopMesh)
+
+    // Removable center top floor slab + 4 permanent perimeter apron floor slabs
+    centerFloorCollider = addTopFloorCol(cx, cz, halfX * 2, halfZ * 2, true, false)
+    const southD = hd - halfZ
+    const northD = hd - halfZ
+    const westW = hw - halfX
+    const eastW = hw - halfX
+    if (southD > 0.1) addTopFloorCol(cx, cz + halfZ + southD * 0.5, w, southD, false, true)
+    if (northD > 0.1) addTopFloorCol(cx, cz - halfZ - northD * 0.5, w, northD, false, true)
+    if (westW > 0.1) addTopFloorCol(cx - halfX - westW * 0.5, cz, westW, halfZ * 2, false, true)
+    if (eastW > 0.1) addTopFloorCol(cx + halfX + eastW * 0.5, cz, eastW, halfZ * 2, false, true)
+  } else {
+    addTopFloorCol(cx, cz, w, d, false, true)
+  }
+
+  return {
+    centerFloorCollider,
+    setNovaCutout(active: boolean) {
+      if (!perforatedTopMesh) return
+      topDeckMesh.visible = !active
+      perforatedTopMesh.visible = active
     },
   }
 }

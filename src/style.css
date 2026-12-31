@@ -55,7 +55,7 @@ body {
   overflow: hidden;
 }
 #game,
-canvas,
+#viewport,
 #hud,
 #menu,
 #levelMenu,
@@ -1761,9 +1761,9 @@ kbd {
 }
 #miniRadarWrap {
   position: absolute;
-  top: 5.2rem;
+  top: 4.55rem;
   right: var(--pad);
-  width: 170px;
+  width: 158px;
   padding: 2px;
   background: #08121cd9;
   border: 1px solid #4cf4ff55;
@@ -1776,8 +1776,8 @@ kbd {
 }
 #miniRadarCanvas {
   display: block;
-  width: 164px;
-  height: 164px;
+  width: 152px;
+  height: 152px;
   border-radius: 0.18rem;
 }
 .miniRadarFoot {
@@ -1847,6 +1847,7 @@ kbd {
 }
 #tacticalMapCanvas {
   display: block;
+  align-self: center;
   width: min(520px, 72vh);
   height: min(520px, 72vh);
   border-radius: 0.24rem;
@@ -1905,6 +1906,13 @@ kbd {
   right: var(--pad);
   font-weight: 600;
   font-size: 0.88rem;
+}
+#miniRadarWrap:not([hidden]) ~ #help {
+  bottom: 10.6rem;
+  font-size: 0.72rem;
+}
+#miniRadarWrap:not([hidden]) ~ #help > div {
+  margin-top: 0.14rem;
 }
 #help > div {
   gap: 0.72rem;

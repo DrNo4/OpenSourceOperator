@@ -30,6 +30,7 @@ import type { SurfaceType } from './effects'
 import { StrongholdSystem, type BaseOwnership, type SubsystemSpec, type TurretSpec } from './stronghold'
 import {
   buildFieldConsole,
+  buildRaisedPlateau,
   disposeSectorObject,
   type BaseCraterStyle,
   type BotSpawnSpec,
@@ -846,14 +847,39 @@ export function redrock(
   freight(staticWorld, permanentColliders, -16.5, 0, 15.0, true, rust)
 
   // 1C. West Sabotage Ridge Plateau (y = 3.2m: x in [-72, -40], z in [-66, -6])
-  permWall(sandstone, -56.0, 1.6, -36.0, 32.0, 3.2, 60.0, false, 0, undefined, true)
+  buildRaisedPlateau({
+    parent: root,
+    world,
+    material: sandstone,
+    cx: -56.0,
+    cz: -36.0,
+    w: 32.0,
+    d: 60.0,
+    h: 3.2,
+    permanentColliders,
+    carvableBoxes,
+    ownedGeos,
+  })
+  // Solid noCarve sandstone access ramps ascending West Ridge
+  const noCarveTerrain = group(root)
   // South Ridge Ramp (z in [-6, 8], x in [-66, -44])
-  addRamp(staticWorld, permanentColliders, sandstone, -55.0, 1.0, 22.0, 14.0, 3.2, 'z-')
+  addRamp(noCarveTerrain, permanentColliders, sandstone, -55.0, 1.0, 22.0, 14.0, 3.2, 'z-')
   // East Spur Ramp down toward Stronghold West Service Gate (x in [-40, -28], z in [-50, -38])
-  addRamp(staticWorld, permanentColliders, sandstone, -34.0, -44.0, 12.0, 12.0, 3.2, 'x-')
-  // Concrete pads & tactical low cover walls atop West Ridge
-  box(staticWorld, asphalt, -56.0, 3.22, -18.0, 12.0, 0.04, 12.0).castShadow = false
-  box(staticWorld, asphalt, -52.0, 3.22, -54.0, 14.0, 0.04, 14.0).castShadow = false
+  addRamp(noCarveTerrain, permanentColliders, sandstone, -34.0, -44.0, 12.0, 12.0, 3.2, 'x-')
+  bake(noCarveTerrain)
+  noCarveTerrain.traverse((o) => {
+    if (o instanceof T.Mesh) o.userData.noCarve = true
+  })
+  freezeStatic(noCarveTerrain)
+  // Concrete pads (carveFloorOnly matching y = 3.2m plateau) & tactical low cover walls atop West Ridge
+  const elevatedFloors = group(root)
+  box(elevatedFloors, asphalt, -56.0, 3.2 - 0.002, -18.0, 12.0, 0.044, 12.0).castShadow = false
+  box(elevatedFloors, asphalt, -52.0, 3.2 - 0.002, -54.0, 14.0, 0.044, 14.0).castShadow = false
+  bake(elevatedFloors)
+  elevatedFloors.traverse((o) => {
+    if (o instanceof T.Mesh) o.userData.carveFloorOnly = true
+  })
+  freezeStatic(elevatedFloors)
   permWall(cement, -46.0, 3.76, -15.0, 4.4, 1.12, 0.72, true, 0.2, 3.2)
   permWall(cement, -45.5, 3.76, -44.0, 4.4, 1.12, 0.72, true, -0.15, 3.2)
   permWall(darkConcrete, -63.0, 4.3, -54.0, 1.0, 2.2, 12.0, true, 0, 3.2)

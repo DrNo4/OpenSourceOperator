@@ -74,6 +74,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   rock.roughness = 1
   rock.metalness = 0.02
   const cliffs = group(scene)
+  cliffs.name = 'desertCliffs'
   const innerCliffs = group(scene)
 
   function mesa(parent: T.Group, x: number, z: number, r: number, height: number, distant = false) {
@@ -166,17 +167,23 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     mesh(parent, geo, rock)
   }
 
-  // Midground desert canyon buttes framing all 3 sectors
+  // Midground desert canyon buttes framing all 5 sectors (radial clearance >= 47m at scale 1.0 so talus skirts NEVER intrude!)
   for (let i = 0; i < 68; i++) {
-    const a = i * 2.4,
-      d = 49 + rand() * 43
-    mesa(cliffs, Math.cos(a) * d, Math.sin(a) * d, 6 + rand() * 16, 6 + rand() * 23)
+    const a = i * 2.4
+    const rawD = 49 + rand() * 43
+    const r = 6 + rand() * 16
+    const h = 6 + rand() * 23
+    const d = Math.max(44 + r * 2.15, rawD)
+    mesa(cliffs, Math.cos(a) * d, Math.sin(a) * d, r, h)
   }
   // Towering distant horizon mesa range (blends beautifully into Rayleigh/Mie aerial perspective!)
   for (let i = 0; i < 28; i++) {
-    const a = i * 2.399 + 0.4,
-      d = 104 + rand() * 44
-    mesa(cliffs, Math.cos(a) * d, Math.sin(a) * d, 16 + rand() * 24, 18 + rand() * 32, true)
+    const a = i * 2.399 + 0.4
+    const rawD = 104 + rand() * 44
+    const r = 16 + rand() * 24
+    const h = 18 + rand() * 32
+    const d = Math.max(88 + r * 2.15, rawD)
+    mesa(cliffs, Math.cos(a) * d, Math.sin(a) * d, r, h, true)
   }
   for (let i = 0; i < 40; i++) {
     const a = i * 2.4,
@@ -204,6 +211,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   const ground = mesh(scene, new T.PlaneGeometry(baseGroundSize, baseGroundSize), groundMat, 0, -0.018, 0)
   ground.rotation.x = -Math.PI / 2
   ground.castShadow = false
+  ground.userData.carveFloorOnly = true
   freezeStatic(ground)
 
   // Optional perforated desert plane used when one or more bases are cratered below ground level (identical PBR sand UVs!)
@@ -247,6 +255,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
         craterGround.rotation.x = -Math.PI / 2
         craterGround.castShadow = false
         craterGround.receiveShadow = true
+        craterGround.userData.carveFloorOnly = true
         scene.add(craterGround)
         freezeStatic(craterGround)
         newlyCreated = true
@@ -444,22 +453,22 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     detail.visible = !isMission
     setCraterHole(false)
     dynamicSunTrack = isOpenWorld
-    activeGroundSize = isFrontier ? 760 : isStronghold ? 480 : baseGroundSize
+    activeGroundSize = isFrontier ? 2460 : isStronghold ? 1640 : isAirstrike ? 520 : baseGroundSize
     const gScale = activeGroundSize / baseGroundSize
     ground.scale.set(gScale, gScale, 1)
     ground.updateMatrix()
     ground.updateMatrixWorld(true)
-    const sandRep = isFrontier ? 198 : isStronghold ? 126 : 68
+    const sandRep = isFrontier ? 644 : isStronghold ? 429 : isAirstrike ? 136 : 68
     if (groundMat.map) groundMat.map.repeat.set(sandRep, sandRep)
     if (groundMat.normalMap) groundMat.normalMap.repeat.set(sandRep, sandRep)
     if (groundMat.roughnessMap) groundMat.roughnessMap.repeat.set(sandRep, sandRep)
     if (isFrontier) {
-      cliffs.scale.set(4.15, 1.72, 4.15)
+      cliffs.scale.set(4.95, 2.15, 4.95)
       cliffs.updateMatrix()
       cliffs.updateMatrixWorld(true)
       moteHalfSpan = 64
       currentShadowHalf = 70
-      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.0021
+      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.00145
       Object.assign(sun.shadow.camera, {
         left: -70,
         right: 70,
@@ -470,12 +479,12 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       })
       updateSunFocus(0, 140)
     } else if (isStronghold) {
-      cliffs.scale.set(2.75, 1.48, 2.75)
+      cliffs.scale.set(3.25, 1.72, 3.25)
       cliffs.updateMatrix()
       cliffs.updateMatrixWorld(true)
       moteHalfSpan = 56
       currentShadowHalf = 64
-      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.0029
+      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.0021
       Object.assign(sun.shadow.camera, {
         left: -64,
         right: 64,

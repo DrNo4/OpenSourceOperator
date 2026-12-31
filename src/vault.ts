@@ -31,6 +31,7 @@ import type { CoverObstacle } from './ai'
 import type { SurfaceType } from './effects'
 import {
   buildFieldConsole,
+  buildRaisedPlateau,
   disposeSectorObject,
   type BaseCraterStyle,
   type BotSpawnSpec,
@@ -777,12 +778,30 @@ export function vault(
   }
 
   // SAFE ELEVATED SOUTH OVERLOOK RIDGE (z in [45, 60.5], y = 4.2m — 62m from Base Center!)
-  permWall(sandstone, 0, 2.1, 52.8, 52.0, 4.2, 15.6, false)
-  // Smooth concrete staging pad atop overlook ridge
-  box(staticWorld, asphalt, 0, 4.21, 51.2, 18.0, 0.03, 10.4)
+  buildRaisedPlateau({
+    parent: root,
+    world,
+    material: sandstone,
+    cx: 0,
+    cz: 52.8,
+    w: 52.0,
+    d: 15.6,
+    h: 4.2,
+    permanentColliders,
+    carvableBoxes,
+    ownedGeos,
+  })
+  // Smooth concrete staging pad atop overlook ridge (carveFloorOnly matching y = 4.2m plateau)
+  const overlookFloors = group(root)
+  box(overlookFloors, asphalt, 0, 4.2 - 0.002, 51.2, 18.0, 0.044, 10.4).castShadow = false
   for (const s of [-1, 1]) {
-    box(staticWorld, yellow, s * 8.6, 4.23, 51.2, 0.12, 0.01, 10.2).castShadow = false
+    box(overlookFloors, yellow, s * 8.6, 4.222, 51.2, 0.12, 0.01, 10.2).castShadow = false
   }
+  bake(overlookFloors)
+  overlookFloors.traverse((o) => {
+    if (o instanceof T.Mesh) o.userData.carveFloorOnly = true
+  })
+  freezeStatic(overlookFloors)
   // Low tactical observation sandbag/concrete parapet along the overlook cliff edge (open central rampway x in [-6, 6]!)
   permWall(cement, -11.5, 4.74, 45.4, 9.8, 1.08, 0.68, true)
   permWall(cement, 11.5, 4.74, 45.4, 9.8, 1.08, 0.68, true)
@@ -792,6 +811,8 @@ export function vault(
   label(staticWorld, 'STRIKE  SAFE', '#7ef8c2', 11.5, 4.78, 45.76, 4.4, 0.44)
 
   // Silky-smooth walkable sloped canyon road descending from Overlook Ridge (z=45, y=4.2) -> Valley Floor (z=31, y=0)
+  // Built in dedicated noCarve group so explosions on the sloped road/bluffs leave scorch decals without hollow box holes!
+  const noCarveTerrain = group(root)
   const rampLen = Math.hypot(14.0, 4.2)
   const rampTheta = Math.atan2(4.2, 14.0)
   const rampThick = 0.9
@@ -805,7 +826,7 @@ export function vault(
       .setRotation(rampQuat),
     true,
   )
-  const rampMesh = box(staticWorld, asphalt, 0, rampCy, rampCz, 10.2, rampThick, rampLen)
+  const rampMesh = box(noCarveTerrain, asphalt, 0, rampCy, rampCz, 10.2, rampThick, rampLen)
   rampMesh.rotation.x = -rampTheta
   // Flanking sloped sandstone cliff aprons beside the ramp so the bluff merges organically into the valley
   for (const s of [-1, 1]) {
@@ -818,11 +839,16 @@ export function vault(
         .setRotation(rampQuat),
       true,
     )
-    const bluff = box(staticWorld, sandstone, bluffX, rampCy - 0.06, rampCz, bluffW, rampThick, rampLen)
+    const bluff = box(noCarveTerrain, sandstone, bluffX, rampCy - 0.06, rampCz, bluffW, rampThick, rampLen)
     bluff.rotation.x = -rampTheta
     // Solid fill skirt beneath sloped bluff
-    box(staticWorld, sandstone, bluffX, 1.0, 42.5, bluffW, 2.0, 5.2)
+    box(noCarveTerrain, sandstone, bluffX, 1.0, 42.5, bluffW, 2.0, 5.2)
   }
+  bake(noCarveTerrain)
+  noCarveTerrain.traverse((o) => {
+    if (o instanceof T.Mesh) o.userData.noCarve = true
+  })
+  freezeStatic(noCarveTerrain)
 
   // Valley approach tarmac: permanent south stretch (z in [13.8, 31.0]) + carvable compound slabs (z in [-28.5, 13.8])
   // Embedded down to y = -0.024 (below desert -0.018 & crater rim -0.016) so craters never expose floating underside slits!

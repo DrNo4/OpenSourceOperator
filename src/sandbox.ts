@@ -1315,7 +1315,7 @@ export class Sandbox {
     this.gore.setCarveUniforms(this.destruction.getCarveUniforms())
     this.fx.setCarveUniforms(this.destruction.getCarveUniforms())
     this.fx.setFloorHeightSampler(
-      (x, z) => this.destruction.sampleGroundHeight(x, z),
+      (x, z, baseY) => this.destruction.sampleGroundHeight(x, z, baseY),
       () => this.destruction.groundCraterVersion,
     )
     this.propModels = [propModel(false), propModel(true)]
@@ -14129,6 +14129,7 @@ export class Sandbox {
       const zone = this.sector.airstrikeZones?.find((z) => z.id === baseId)
       if (!zone || this.sector.isBaseCrateredAt?.(baseId)) return
 
+      this.destruction.clearZoneCarvings(zone.center, zone.radius + 4.0, style === 'nova')
       const decalClearR = Math.max(0, Math.min(zone.radius - 1.0, 27.0))
       this.fx.clearDecalsInRadius(zone.center.x, zone.center.z, decalClearR)
       this.sector.craterBaseAt?.(baseId, style)
@@ -14150,7 +14151,7 @@ export class Sandbox {
         }
         const impactPts =
           this.airstrike.lastJdamImpactPoints.length > 0 ? this.airstrike.lastJdamImpactPoints : fallbackPts
-        this.destruction.spawnBaseCollapseRubble(zone.center, impactPts)
+        this.destruction.spawnBaseCollapseRubble(zone.center, impactPts, true)
       }
 
       this.gore.removePoolsInRadius(zone.center.x, zone.center.z, zone.radius + 7.0)

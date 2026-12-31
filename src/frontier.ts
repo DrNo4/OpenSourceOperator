@@ -30,6 +30,7 @@ import { StrongholdSystem, type BaseOwnership, type SubsystemSpec, type TurretSp
 import type { TerritoryBaseSpec } from './territory'
 import {
   buildFieldConsole,
+  buildRaisedPlateau,
   disposeSectorObject,
   type BaseAirstrikeZone,
   type BaseCraterStyle,
@@ -889,6 +890,7 @@ type BaseRuntimeVisuals = {
   ruinsColliders: R.Collider[]
   novaRuinsColliders: R.Collider[]
   floorCollider?: R.Collider
+  onNovaCutout?: (active: boolean) => void
   novaHoleRadius: number
   novaHeatUniform: { value: number }
   novaHeat: number
@@ -1243,9 +1245,28 @@ export function frontier(
   }
 
   // 1C. West Valkyrie Ridge Sandstone Plateau (y = 3.2m: x in [-108, -44], z in [-36, 28]) + Twin Ramps
-  permWall(sandstone, -76.0, 1.6, -4.0, 64.0, 3.2, 64.0, false, 0, undefined, true)
-  addRamp(staticWorld, permanentColliders, sandstone, -36.0, 14.0, 16.0, 16.0, 3.2, 'x-')
-  addRamp(staticWorld, permanentColliders, sandstone, -36.0, -22.0, 16.0, 16.0, 3.2, 'x-')
+  const valkyriePlateau = buildRaisedPlateau({
+    parent: root,
+    world,
+    material: sandstone,
+    cx: -76.0,
+    cz: -4.0,
+    w: 64.0,
+    d: 64.0,
+    h: 3.2,
+    centerCutout: { halfX: 26.0, halfZ: 26.0, holeRadius: 21.0 },
+    permanentColliders,
+    carvableBoxes,
+    ownedGeos,
+  })
+  const noCarveTerrain = group(root)
+  addRamp(noCarveTerrain, permanentColliders, sandstone, -36.0, 14.0, 16.0, 16.0, 3.2, 'x-')
+  addRamp(noCarveTerrain, permanentColliders, sandstone, -36.0, -22.0, 16.0, 16.0, 3.2, 'x-')
+  bake(noCarveTerrain)
+  noCarveTerrain.traverse((o) => {
+    if (o instanceof T.Mesh) o.userData.noCarve = true
+  })
+  freezeStatic(noCarveTerrain)
 
   // Natural canyon rock outcrops framing roads & flank lanes across the 280m × 360m valley
   const outcrops: readonly [number, number, number, number, number][] = [
@@ -1294,6 +1315,7 @@ export function frontier(
       cutoutHalfX: number
       cutoutHalfZ: number
       collarY?: number
+      onNovaCutout?: (active: boolean) => void
     },
   ): BaseRuntimeVisuals => {
     const slabGroup = group(root)
@@ -1344,6 +1366,7 @@ export function frontier(
       spec.center.z,
       opts.novaRadius,
       opts.novaDepth,
+      baseY,
     )
     ownedMats.push(novaBowlMat)
     const novaGeo = new T.PlaneGeometry(opts.novaRadius * 2.2, opts.novaRadius * 2.2, 32, 32)
@@ -1442,7 +1465,8 @@ export function frontier(
       ruinsColliders: [],
       novaRuinsColliders,
       floorCollider: opts.floorCollider,
-      novaHoleRadius: opts.floorCollider ? opts.novaRadius : 0,
+      onNovaCutout: opts.onNovaCutout,
+      novaHoleRadius: opts.floorCollider && baseY < 0.25 ? opts.novaRadius : 0,
       novaHeatUniform,
       novaHeat: 0,
       cratered: false,
@@ -1590,22 +1614,30 @@ export function frontier(
   {
     const spec = FRONTIER_BASES[1]
     const bv = createBaseShell(spec, {
+      floorCollider: valkyriePlateau.centerFloorCollider,
       novaRadius: 21.0,
-      novaDepth: 3.1,
-      cutoutHalfX: 28,
-      cutoutHalfZ: 28,
+      novaDepth: 2.75,
+      cutoutHalfX: 26,
+      cutoutHalfZ: 26,
+      collarY: 3.2,
+      onNovaCutout: valkyriePlateau.setNovaCutout,
     })
     const y0 = 3.2
-    box(bv.slabGroup, asphalt, -76.0, y0 + 0.02, -4.0, 52.0, 0.04, 52.0).castShadow = false
+    box(bv.slabGroup, asphalt, -76.0, y0 - 0.002, -4.0, 52.0, 0.044, 52.0).castShadow = false
     bake(bv.slabGroup)
+    bv.slabGroup.traverse((o) => {
+      if (o instanceof T.Mesh) o.userData.carveFloorOnly = true
+    })
     freezeStatic(bv.slabGroup)
 
     const st = group(bv.intactRoot)
     // Perimeter walls on the 3.2m plateau (x in [-102, -50], z in [-30, 22])
-    // East front wall (x = -50) with wide SE Gate (z in [6, 20]) and NE Gate (z in [-28, -14])
+    // East front wall (x = -50) with wide SE Gate (z in [6, 22]) and NE Gate (z in [-28, -14])
     addBaseWall(bv, st, concrete, -50.0, y0 + 1.8, -4.0, 0.85, 3.6, 20.0, true, 0, y0)
-    addBaseWall(bv, st, darkConcrete, -50.0, y0 + 4.4, 13.0, 1.1, 1.2, 15.0, false, 0, y0)
-    const rLbl = label(st, 'VALKYRIE  RELAY', '#7ef4ff', -49.4, y0 + 4.45, 13.0, 9.2, 0.78)
+    addBaseWall(bv, st, steel, -50.0, y0 + 2.2, 6.0, 0.9, 4.4, 0.9, true, 0, y0)
+    addBaseWall(bv, st, steel, -50.0, y0 + 2.2, 21.6, 0.9, 4.4, 0.9, true, 0, y0)
+    addBaseWall(bv, st, darkConcrete, -50.0, y0 + 4.4, 13.8, 1.1, 1.2, 16.8, false, 0, y0)
+    const rLbl = label(st, 'VALKYRIE  RELAY', '#7ef4ff', -49.4, y0 + 4.45, 13.8, 9.2, 0.78)
     rLbl.rotation.y = Math.PI * 0.5
     // North, South & West perimeter walls
     addBaseWall(bv, st, concrete, -76.0, y0 + 1.8, 22.0, 52.0, 3.6, 0.85, true, 0, y0)
@@ -2022,6 +2054,7 @@ export function frontier(
 
     if (style === 'nova') {
       bv.slabGroup.visible = false
+      bv.onNovaCutout?.(true)
       if (bv.floorCollider) {
         bv.floorCollider.setCollisionGroups(0)
         bv.floorCollider.setSolverGroups(0)
@@ -2070,6 +2103,7 @@ export function frontier(
         c.setEnabled(false)
       }
       bv.slabGroup.visible = true
+      bv.onNovaCutout?.(false)
       if (bv.floorCollider) {
         bv.floorCollider.setCollisionGroups(DEFAULT_GROUPS)
         bv.floorCollider.setSolverGroups(DEFAULT_GROUPS)
@@ -2141,6 +2175,7 @@ export function frontier(
   const dispose = () => {
     onCraterGroundHoles?.([])
     world.removeCollider(outpostFloorCol, true)
+    if (valkyriePlateau.centerFloorCollider) world.removeCollider(valkyriePlateau.centerFloorCollider, true)
     world.removeCollider(depotFloorCol, true)
     world.removeCollider(citadelFloorCol, true)
     for (const c of permanentColliders) world.removeCollider(c, true)
