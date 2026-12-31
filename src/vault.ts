@@ -71,18 +71,17 @@ type VaultMaterials = {
   rust: T.MeshStandardMaterial
   grey: T.MeshStandardMaterial
   stripes: T.MeshStandardMaterial
-  craterSoil: T.MeshStandardMaterial
   rubbleDark: T.MeshStandardMaterial
+  vaultFloor: T.MeshStandardMaterial
 }
 
 let _vaultMats: VaultMaterials | null = null
 
 function getVaultMaterials(): VaultMaterials {
   if (!_vaultMats) {
-    const craterSoil = surface(0xffffff, 'sand', 10, 10)
-    craterSoil.vertexColors = true
-    craterSoil.roughness = 0.96
-    craterSoil.metalness = 0.04
+    const vaultFloor = surface(0x888f96, 'slab', 5, 5)
+    vaultFloor.roughness = 0.9
+    vaultFloor.metalness = 0.04
     _vaultMats = {
       concrete: surface(0xc4bdb0, 'stone', 4, 2),
       darkConcrete: surface(0x6e757d, 'stone', 3, 2),
@@ -92,7 +91,7 @@ function getVaultMaterials(): VaultMaterials {
       rust: surface(0xc64e1c, 'paint', 1, 1),
       grey: surface(0x3f4a54, 'paint', 1, 1),
       rubbleDark: surface(0x4a4540, 'stone', 2, 2),
-      craterSoil,
+      vaultFloor,
       stripes: new T.MeshStandardMaterial({
         map: texture(512, 64, (c) => {
           c.fillStyle = '#1d1f22'
@@ -460,93 +459,6 @@ function drawBlueprintScreen(c: CanvasRenderingContext2D, state: MainframeVisual
 }
 
 /**
- * Build a sculpted 3D walkable multi-ring Blast Crater Bowl mesh + exact matching Rapier trimesh data!
- * Center dips cleanly to y = -2.35m, rises smoothly across walkable crater slopes to a jagged +1.75m
- * blast-ejecta berm at r = 15.8m (covering the r = 14.5m ground cutout), then blends seamlessly to y = -0.02m at r = 25m.
- */
-function buildSculptedCrater(cx: number, cz: number, seed: number) {
-  const rng = random(seed)
-  const angSegs = 36
-  const radii = [0, 2.2, 4.8, 7.6, 10.4, 13.0, 14.8, 16.2, 18.2, 21.0, 25.0]
-  const baseHeights = [-2.35, -2.28, -1.96, -1.24, -0.32, 0.72, 1.52, 1.72, 1.04, 0.34, -0.025]
-  const ringColors = [
-    0x181312, 0x1e1715, 0x2a211c, 0x3a2e26, 0x4d3c30, 0x664e3b, 0x7e5f45, 0x9b7451, 0xba8d62, 0xd4a474,
-    0xe2b17c,
-  ]
-  const radialNoise = [0.05, 0.12, 0.18, 0.22, 0.26, 0.3, 0.34, 0.36, 0.22, 0.08, 0]
-
-  // Deterministic angular lobes so crater rim looks organically blasted rather than a smooth donut
-  const lobePhase1 = rng() * 6.28
-  const lobePhase2 = rng() * 6.28
-  const lobePhase3 = rng() * 6.28
-
-  const ringCount = radii.length
-  const vertCount = ringCount * (angSegs + 1)
-  const positions = new Float32Array(vertCount * 3)
-  const colors = new Float32Array(vertCount * 3)
-  const uvs = new Float32Array(vertCount * 2)
-  const indices: number[] = []
-  const colTmp = new T.Color()
-
-  for (let r = 0; r < ringCount; r++) {
-    const radBase = radii[r]
-    const hBase = baseHeights[r]
-    const nAmp = radialNoise[r]
-    const baseCol = new T.Color(ringColors[r])
-
-    for (let aIdx = 0; aIdx <= angSegs; aIdx++) {
-      const a = (aIdx / angSegs) * Math.PI * 2
-      const organic =
-        Math.sin(a * 3 + lobePhase1) * 0.45 +
-        Math.sin(a * 7 + lobePhase2 + r * 0.6) * 0.32 +
-        Math.cos(a * 11 + lobePhase3) * 0.23
-      const rad = radBase === 0 ? 0 : radBase * (1 + (r < ringCount - 1 ? organic * 0.065 : 0))
-      const wx = cx + Math.cos(a) * rad
-      const wz = cz + Math.sin(a) * rad
-      const wy = hBase + organic * nAmp
-
-      const vIdx = r * (angSegs + 1) + aIdx
-      positions[vIdx * 3] = wx
-      positions[vIdx * 3 + 1] = wy
-      positions[vIdx * 3 + 2] = wz
-
-      const shade = 0.9 + 0.16 * (organic * 0.5 + 0.5)
-      colTmp.copy(baseCol).multiplyScalar(r === ringCount - 1 ? 1 : shade)
-      colors[vIdx * 3] = colTmp.r
-      colors[vIdx * 3 + 1] = colTmp.g
-      colors[vIdx * 3 + 2] = colTmp.b
-
-      uvs[vIdx * 2] = (wx - cx) / 25
-      uvs[vIdx * 2 + 1] = (wz - cz) / 25
-    }
-  }
-
-  for (let r = 0; r < ringCount - 1; r++) {
-    for (let aIdx = 0; aIdx < angSegs; aIdx++) {
-      const i0 = r * (angSegs + 1) + aIdx
-      const i1 = i0 + 1
-      const i2 = (r + 1) * (angSegs + 1) + aIdx
-      const i3 = i2 + 1
-      // Upward-facing (+Y) winding for polar ring (x = cos(a), z = sin(a)):
-      indices.push(i0, i1, i2, i1, i3, i2)
-    }
-  }
-
-  const geo = new T.BufferGeometry()
-  geo.setAttribute('position', new T.BufferAttribute(positions, 3))
-  geo.setAttribute('color', new T.BufferAttribute(colors, 3))
-  geo.setAttribute('uv', new T.BufferAttribute(uvs, 2))
-  geo.setIndex(indices)
-  geo.computeVertexNormals()
-
-  return {
-    geo,
-    vertices: positions,
-    indices: new Uint32Array(indices),
-  }
-}
-
-/**
  * Build a monumental, razor-smooth Forever War Nova Mega-Crater hemisphere (`46m` wide, `6.0m` deep!)
  * plus a matching watertight Rapier trimesh extending flat across the outer `46x46` floor cutout corners!
  */
@@ -634,14 +546,15 @@ export function vault(
   world: R.World,
   onCraterGround?: (active: boolean, cx?: number, cz?: number, radius?: number) => void,
 ): SectorInstance {
-  const { concrete, darkConcrete, cement, sandstone, asphalt, rust, grey, stripes, craterSoil, rubbleDark } =
+  const { concrete, darkConcrete, cement, sandstone, asphalt, rust, grey, stripes, rubbleDark, vaultFloor } =
     getVaultMaterials()
 
   const root = group(scene)
   const staticWorld = group(root) // Overlook ridge, canyon pads, outer boundary fence (always intact)
-  const intactRoot = group(root) // Fortified Ironspire Base (hidden & disabled once cratered!)
+  const compoundSlabsGroup = group(root) // Carvable ground tarmac & concrete foundation slabs (visible in intact & JDAM ruins!)
+  const intactRoot = group(root) // Fortified Ironspire Base superstructure (hidden & disabled once cratered!)
   const intactStatic = group(intactRoot)
-  const ruinsRoot = group(root) // Deep sculpted JDAM blast crater + shattered ruins (enabled on craterBase('jdam')!)
+  const ruinsRoot = group(root) // Outer shattered structural perimeter ruins framing dynamic HE blast craters!
   ruinsRoot.visible = false
   const novaRuinsRoot = group(root) // Colossal smooth Forever War obsidian hemisphere (enabled on craterBase('nova')!)
   novaRuinsRoot.visible = false
@@ -800,8 +713,23 @@ export function vault(
   solidIn(permanentColliders, 0, -0.25, -56.5, 140, 0.5, 47, 0, true, { isFloor: true }) // North half (z in [-80, -33])
   solidIn(permanentColliders, -46.5, -0.25, -10, 47, 0.5, 46, 0, true, { isFloor: true }) // West flank (x in [-70, -23], z in [-33, 13])
   solidIn(permanentColliders, 46.5, -0.25, -10, 47, 0.5, 46, 0, true, { isFloor: true }) // East flank (x in [23, 70], z in [-33, 13])
-  // Removable center compound floor slab (disabled when craterBase() opens JDAM or colossal 46m Nova crater!)
-  solidIn(intactColliders, 0, -0.25, -10, 46.4, 0.5, 46.4, 0, true, { isFloor: true })
+  // Center compound floor slab: stays LIVE & carvable by WorldDestructionSystem during JDAM HE cratering
+  // (only disabled when craterBase('nova') opens the colossal 46m obsidian hemisphere!)
+  const centerFloorCollider = world.createCollider(
+    R.ColliderDesc.cuboid(46.4 / 2, 0.5 / 2, 46.4 / 2).setTranslation(0, -0.25, -10),
+  )
+  carvableBoxes.push({
+    collider: centerFloorCollider,
+    x: 0,
+    y: -0.25,
+    z: -10,
+    w: 46.4,
+    h: 0.5,
+    d: 46.4,
+    yaw: 0,
+    isBase: true,
+    isFloor: true,
+  })
 
   // Outer canyon tactical boundary fence (x = +/-42, z in [-40, 61])
   solidIn(permanentColliders, 0, 3.0, -40.2, 85, 6.0, 0.6, 0, true, { indestructible: true })
@@ -865,16 +793,23 @@ export function vault(
     box(staticWorld, sandstone, bluffX, 1.0, 42.5, bluffW, 2.0, 5.2)
   }
 
-  // Valley approach tarmac: permanent south stretch (z in [13.8, 31.0]) + removable north stretch (z in [8.0, 13.8])
+  // Valley approach tarmac: permanent south stretch (z in [13.8, 31.0]) + carvable compound slabs (z in [-28.5, 13.8])
   // Embedded down to y = -0.024 (below desert -0.018 & crater rim -0.016) so craters never expose floating underside slits!
   box(staticWorld, asphalt, 0, -0.002, 22.4, 10.2, 0.044, 17.2)
   for (const s of [-1, 1]) {
     box(staticWorld, yellow, s * 4.6, 0.024, 22.4, 0.1, 0.008, 17.0).castShadow = false
   }
-  box(intactStatic, asphalt, 0, -0.002, 10.9, 10.2, 0.044, 5.8).castShadow = false
+  // Compound floor slabs live in `compoundSlabsGroup` (carved live by HE craters in BOTH intact & JDAM ruins!)
+  box(compoundSlabsGroup, asphalt, 0, -0.002, 10.9, 10.2, 0.044, 5.8).castShadow = false
   for (const s of [-1, 1]) {
-    box(intactStatic, yellow, s * 4.6, 0.024, 10.9, 0.1, 0.008, 5.6)
+    box(compoundSlabsGroup, yellow, s * 4.6, 0.024, 10.9, 0.1, 0.008, 5.6).castShadow = false
   }
+  box(compoundSlabsGroup, asphalt, 0, -0.002, 2.5, 12.5, 0.044, 11.0).castShadow = false
+  box(compoundSlabsGroup, vaultFloor, -12.25, 0.003, -10.5, 15.5, 0.054, 15.0).castShadow = false // Blueprint Vault concrete slab
+  box(compoundSlabsGroup, cement, 3.25, 0.0, -10.5, 15.5, 0.048, 15.0).castShadow = false // Atrium & East Wing floor
+  box(compoundSlabsGroup, darkConcrete, -0.4, -0.004, -23.25, 45.6, 0.044, 10.4).castShadow = false // Command Tower foundation slab
+  bake(compoundSlabsGroup)
+  freezeStatic(compoundSlabsGroup)
   permWall(cement, -5.8, 0.58, 17.5, 3.2, 1.16, 0.72, true, 0.18)
   permWall(cement, 5.8, 0.58, 17.2, 3.2, 1.16, 0.72, true, -0.16)
   // Checkpoint blast wall is part of the intact base perimeter so the Air Strike levels it cleanly too!
@@ -1031,11 +966,6 @@ export function vault(
   // ============================================================================
   // 2. INTACT IRONSPIRE FORTRESS BASE (x in [-24, 24], z in [-28, 8], centered at (0, 0, -10))
   // ============================================================================
-  // Courtyard tarmac & facility interior slabs (embedded to y = -0.024 so craters never expose floating underside slits!)
-  box(intactStatic, asphalt, 0, -0.002, 2.5, 12.5, 0.044, 11.5).castShadow = false
-  box(intactStatic, vaultTile, -12.25, 0.003, -10.5, 15.5, 0.054, 15.0) // Blueprint Vault floor
-  box(intactStatic, cement, 3.25, 0.0, -10.5, 15.5, 0.048, 15.0) // Atrium & East Wing floor
-
   // South Perimeter Wall (z = 8.0) with 9m Main Gate + 5m SE Evac Gate
   intactWall(concrete, -14.25, 1.7, 8.0, 19.5, 3.4, 0.6)
   intactWall(concrete, 10.5, 1.7, 8.0, 12.0, 3.4, 0.6)
@@ -1309,31 +1239,11 @@ export function vault(
   }
 
   // ============================================================================
-  // 3. CRATERED RUINS STATE (Hidden until Air Strike obliterates Ironspire Base!)
+  // 3. CRATERED RUINS STATE (Outer Structural Perimeter Ruins framing live HE Multi-Crater Field!)
+  //    The central blast zone is carved dynamically by WorldDestructionSystem HE craters & crater-conforming
+  //    collapsed slabs, while ruinsRoot supplies the recognizable blasted Ironspire perimeter & wreckage.
   // ============================================================================
-  const crater = buildSculptedCrater(VAULT_BASE_CENTER.x, VAULT_BASE_CENTER.z, 6142)
-  ownedGeos.push(crater.geo)
-  const craterMesh = new T.Mesh(crater.geo, craterSoil)
-  craterMesh.castShadow = false
-  craterMesh.receiveShadow = true
-  ruinsRoot.add(craterMesh)
-  freezeStatic(craterMesh)
-  // Exact walkable Rapier trimesh collider for the sculpted JDAM crater bowl + 4 corner apron colliders!
-  addCollider(ruinsColliders, R.ColliderDesc.trimesh(crater.vertices, crater.indices), false)
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      solidIn(ruinsColliders, sx * 19.5, -0.25, VAULT_BASE_CENTER.z + sz * 19.5, 9.2, 0.5, 9.2, 0, false, {
-        isFloor: true,
-      })
-    }
-  }
-
   const ruinsStatic = group(ruinsRoot)
-  // Keep north approach tarmac intact under the JDAM checkpoint ruins
-  box(ruinsStatic, asphalt, 0, -0.002, 10.9, 10.2, 0.044, 5.8).castShadow = false
-  for (const s of [-1, 1]) {
-    box(ruinsStatic, yellow, s * 4.6, 0.024, 10.9, 0.1, 0.008, 5.6).castShadow = false
-  }
   const addRubbleBlock = (
     c: Paint,
     x: number,
@@ -1362,90 +1272,126 @@ export function vault(
     return m
   }
 
-  // Glowing molten crater slag fissures & cooling embers deep in the blast epicenter!
-  const ruinGlowMats: T.MeshBasicMaterial[] = []
-  const fissureSpecs: readonly [number, number, number, number, number, number][] = [
-    [0, -2.28, -10.0, 4.4, 0.08, 0.55],
-    [-1.4, -2.24, -11.2, 3.6, 0.08, 0.42],
-    [1.8, -2.22, -8.8, 3.2, 0.08, 0.38],
-    [-0.5, -2.25, -8.4, 2.8, 0.08, 0.35],
-    [2.6, -2.05, -12.0, 2.4, 0.08, 0.32],
-  ]
-  for (let i = 0; i < fissureSpecs.length; i++) {
-    const [fx, fy, fz, fw, fh, fd] = fissureSpecs[i]
-    const gm = lit(i % 2 === 0 ? 0xff6218 : 0xff9228, 2.2)
-    ruinGlowMats.push(gm)
-    ownedMats.push(gm)
-    const m = box(ruinsRoot, gm, fx, fy, fz, fw, fh, fd)
-    m.rotation.y = i * 0.95 + 0.3
-    m.castShadow = false
-  }
-
-  // Collapsed huge concrete roof/wall slabs resting tilted into the crater slopes!
-  addRubbleBlock(rubbleDark, -6.4, -0.55, -13.6, 5.2, 0.55, 4.4, 0.34, 0.25, -0.22, true)
-  addRubbleBlock(concrete, 7.6, -0.2, -7.2, 4.8, 0.52, 3.8, -0.28, -0.4, 0.26, true)
-  addRubbleBlock(darkConcrete, -1.8, 0.65, -21.8, 7.8, 0.65, 4.6, 0.24, 0.1, -0.14, true)
-  addRubbleBlock(rubbleDark, 5.8, 0.85, -23.5, 5.4, 0.6, 4.2, 0.18, -0.35, 0.22, true)
-  addRubbleBlock(concrete, -11.6, 0.42, -9.8, 4.2, 0.5, 3.4, -0.18, 0.48, -0.24, true) // Smashed Vault roof slab
-
-  // Jagged blasted perimeter wall stubs + exposed bent rebar spikes (zero intact walls!)
+  // Jagged stepped blasted perimeter wall ruins + exposed bent rebar + base scree (zero uniform rectangular blocks!)
   const stubSpecs: readonly [number, number, number, number, number, number][] = [
-    [-16.5, 0.55, 8.0, 8.2, 1.1, 0.65],
-    [-8.2, 0.35, 8.0, 3.8, 0.7, 0.65],
-    [9.4, 0.5, 8.0, 6.4, 1.0, 0.65],
-    [16.2, 0.35, 8.0, 3.2, 0.7, 0.65],
-    [-24.0, 0.65, -3.5, 0.65, 1.3, 9.2],
-    [-24.0, 0.75, -18.5, 0.65, 1.5, 10.4],
-    [24.0, 0.6, -4.5, 0.65, 1.2, 8.8],
-    [24.0, 0.75, -19.2, 0.65, 1.5, 10.6],
-    [-12.0, 0.85, -29.0, 14.5, 1.7, 0.7],
-    [11.5, 0.9, -29.0, 15.0, 1.8, 0.7],
+    [-16.8, 0.52, 8.0, 8.4, 1.04, 0.66],
+    [-8.6, 0.34, 8.0, 3.8, 0.68, 0.66],
+    [9.8, 0.48, 8.0, 6.2, 0.96, 0.66],
+    [16.8, 0.36, 8.0, 3.4, 0.72, 0.66],
+    [-24.0, 0.64, -3.5, 0.66, 1.28, 9.4],
+    [-24.0, 0.78, -18.8, 0.66, 1.56, 10.8],
+    [24.0, 0.58, -4.5, 0.66, 1.16, 8.8],
+    [24.0, 0.74, -19.4, 0.66, 1.48, 10.6],
+    [-12.2, 0.86, -29.0, 14.8, 1.72, 0.72],
+    [11.6, 0.92, -29.0, 15.2, 1.84, 0.72],
     [0.0, 0.34, 11.4, 4.6, 0.68, 0.68], // Blasted checkpoint wall stump!
   ]
   for (const [sx, sy, sz, sw, sh, sd] of stubSpecs) {
     addRubbleBlock(rubbleDark, sx, sy, sz, sw, sh, sd, 0, 0, 0, true)
+    // Stepped jagged fractured upper concrete teeth so every wall silhouette reads as blasted concrete
+    const alongX = sw > sd
+    const teeth = Math.max(2, Math.floor(Math.max(sw, sd) / 3.2))
+    for (let t = 0; t < teeth; t++) {
+      const frac = (t + 0.5) / teeth - 0.5 + (rng() - 0.5) * 0.14
+      const tw = alongX ? 1.0 + rng() * 1.35 : 0.62
+      const td = alongX ? 0.62 : 1.0 + rng() * 1.35
+      const th = 0.28 + rng() * 0.68
+      const tx = alongX ? sx + frac * sw * 0.78 : sx
+      const tz = alongX ? sz : sz + frac * sd * 0.78
+      addRubbleBlock(
+        t % 2 === 0 ? concrete : rubbleDark,
+        tx,
+        sy + sh * 0.5 + th * 0.42,
+        tz,
+        tw,
+        th,
+        td,
+        0,
+        0,
+        0,
+        false,
+      )
+    }
+    // Tumbled rubble scree hugging the foot of each blasted perimeter wall
+    const screeCount = Math.max(2, Math.floor(Math.max(sw, sd) * 0.45))
+    for (let s = 0; s < screeCount; s++) {
+      const frac = (s + 0.5) / screeCount - 0.5
+      const sideOff = (rng() > 0.5 ? 1 : -1) * (0.55 + rng() * 0.85)
+      const cx = alongX ? sx + frac * sw * 0.88 : sx + sideOff
+      const cz = alongX ? sz + sideOff : sz + frac * sd * 0.88
+      addRubbleBlock(
+        s % 3 === 0 ? charredMat : rubbleDark,
+        cx,
+        0.16 + rng() * 0.14,
+        cz,
+        0.45 + rng() * 0.65,
+        0.26 + rng() * 0.28,
+        0.42 + rng() * 0.58,
+        (rng() - 0.5) * 0.6,
+        rng() * 3.14,
+        (rng() - 0.5) * 0.6,
+        false,
+      )
+    }
     // Bristling jagged rebar rods protruding from every blasted wall stump
-    const rods = Math.max(3, Math.floor(Math.max(sw, sd) * 0.7))
+    const rods = Math.max(3, Math.floor(Math.max(sw, sd) * 0.75))
     for (let k = 0; k < rods; k++) {
       const frac = (k + 0.5) / rods - 0.5
-      const rx = sw > sd ? sx + frac * sw * 0.85 : sx + (rng() - 0.5) * 0.25
-      const rz = sd > sw ? sz + frac * sd * 0.85 : sz + (rng() - 0.5) * 0.25
-      const rod = cylinder(ruinsStatic, rebarMat, rx, sy + sh * 0.5 + 0.35, rz, 0.024, 0.85 + rng() * 0.55, 6)
-      rod.rotation.set((rng() - 0.5) * 0.95, 0, (rng() - 0.5) * 0.95)
+      const rx = alongX ? sx + frac * sw * 0.85 : sx + (rng() - 0.5) * 0.25
+      const rz = alongX ? sz + (rng() - 0.5) * 0.25 : sz + frac * sd * 0.85
+      const rod = cylinder(ruinsStatic, rebarMat, rx, sy + sh * 0.5 + 0.38, rz, 0.024, 0.88 + rng() * 0.6, 6)
+      rod.rotation.set((rng() - 0.5) * 1.0, 0, (rng() - 0.5) * 1.0)
     }
   }
 
-  // Collapsed Watchtower Footings + Toppled Twisted Steel Lattice Girders!
+  // Snapped Main Gate steel columns + fallen tilted gantry beam on the South entrance apron
   for (const s of [-1, 1]) {
-    addRubbleBlock(darkConcrete, s * 22.4, 0.65, 6.8, 3.3, 1.3, 3.3, 0, 0.08 * s, 0, true)
-    addRubbleBlock(steel, s * 18.8, 0.45, 5.4, 6.2, 0.38, 0.42, 0.14, 0.42 * s, -0.18 * s, false)
-    addRubbleBlock(charredMat, s * 19.6, 0.38, 3.6, 2.8, 0.65, 2.6, 0.2, 0.5 * s, 0.18, true)
+    addRubbleBlock(steel, s * 4.85, 0.85, 8.0, 0.66, 1.7, 0.92, 0.08, 0, s * -0.14, true)
+  }
+  addRubbleBlock(darkConcrete, -4.6, 0.42, 9.2, 5.4, 0.76, 0.88, 0.18, 0.32, -0.22, true)
+
+  // Collapsed Watchtower Footings + Toppled Twisted Steel Lattice Girders & Smashed Cab Wreckage!
+  for (const s of [-1, 1]) {
+    addRubbleBlock(darkConcrete, s * 22.4, 0.68, 6.8, 3.3, 1.36, 3.3, 0, 0.08 * s, 0, true)
+    addRubbleBlock(steel, s * 19.2, 0.44, 5.8, 6.4, 0.36, 0.42, 0.14, 0.42 * s, -0.18 * s, false)
+    addRubbleBlock(steel, s * 20.8, 0.72, 4.4, 4.6, 0.26, 0.3, -0.22, -0.35 * s, 0.26 * s, false)
+    addRubbleBlock(charredMat, s * 20.2, 0.42, 3.9, 2.8, 0.72, 2.6, 0.2, 0.5 * s, 0.18, true)
   }
 
-  // Crushed blackened shipping container husks tilted into the sand
-  addRubbleBlock(charredMat, -18.2, 0.72, 2.2, 2.8, 1.45, 6.4, 0.12, 0.28, -0.32, true)
-  addRubbleBlock(charredMat, 14.8, 0.7, 3.4, 6.2, 1.4, 2.7, -0.22, -0.24, 0.18, true)
+  // Crushed blackened shipping container husks tilted into the outer courtyard wings (safely outside inner crater zone)
+  addRubbleBlock(charredMat, -19.0, 0.74, 2.6, 2.8, 1.48, 6.4, 0.12, 0.28, -0.32, true)
+  addRubbleBlock(charredMat, 16.4, 0.72, 3.8, 6.2, 1.42, 2.7, -0.22, -0.24, 0.18, true)
 
-  // Snapped radar dish half-buried in northern rubble pile
-  const brokenDish = box(ruinsStatic, matte(0x7c7870), -5.4, 1.2, -25.2, 3.5, 1.3, 0.18)
+  // Shattered Blueprint Vault west retaining wall & blackened archive rack wreckage along outer West flank
+  addRubbleBlock(rubbleDark, -20.2, 0.62, -13.6, 0.58, 1.24, 6.2, 0, 0.04, 0.12, true)
+  addRubbleBlock(charredMat, -18.4, 0.55, -15.8, 3.2, 1.05, 1.45, 0.26, 0.18, -0.34, true)
+
+  // Collapsed North Command Tower concrete roof slabs, buckled trusses, snapped radar dish & bent comms spire
+  // Seated cleanly against the blasted north retaining wall (z <= -25.4) so zero slabs overhang the north HE craters!
+  addRubbleBlock(darkConcrete, -2.0, 0.44, -26.8, 6.2, 0.54, 3.2, 0.16, 0.08, -0.1, true)
+  addRubbleBlock(rubbleDark, 7.6, 0.48, -26.9, 5.2, 0.54, 3.1, 0.14, -0.26, 0.16, true)
+  addRubbleBlock(concrete, -11.4, 0.42, -26.6, 4.6, 0.48, 2.9, -0.12, 0.24, -0.14, true)
+  const brokenDish = box(ruinsStatic, matte(0x7c7870), -5.6, 1.04, -27.2, 3.5, 1.3, 0.18)
   brokenDish.rotation.set(0.68, 0.42, -0.55)
-  addRubbleBlock(steel, 4.2, 0.9, -24.4, 4.8, 0.24, 0.24, 0.25, -0.6, 0.35, false)
+  addRubbleBlock(steel, 4.2, 0.72, -26.8, 5.0, 0.24, 0.24, 0.2, -0.52, 0.28, false)
+  addRubbleBlock(galv, -0.8, 0.46, -27.2, 0.16, 0.16, 5.8, 0.14, 0.36, -0.18, false) // Bent snapped comms spire!
 
-  // Shattered twisted I-beams & scattered concrete masonry boulders around the crater lip
+  // Scattered outer blast-ejecta masonry boulders around the compound perimeter (r >= 16.8m: zero floating over central craters!)
   const rRng = random(4409)
-  for (let i = 0; i < 42; i++) {
-    const a = (i / 42) * Math.PI * 2 + rRng() * 0.25
-    const dist = 12.5 + rRng() * 14.5
+  for (let i = 0; i < 38; i++) {
+    const a = (i / 38) * Math.PI * 2 + rRng() * 0.22
+    const dist = 16.8 + rRng() * 9.5
     const bx = VAULT_BASE_CENTER.x + Math.cos(a) * dist
     const bz = VAULT_BASE_CENTER.z + Math.sin(a) * dist
-    const bw = 0.6 + rRng() * 1.6
-    const bh = 0.35 + rRng() * 0.85
-    const bd = 0.55 + rRng() * 1.4
-    const by = dist < 17.5 ? 0.95 + rRng() * 0.5 : bh * 0.42
+    // Keep the South approach road center lane clean enough for dramatic sightlines
+    if (bz > 12.2 && Math.abs(bx) < 4.5) continue
+    const bw = 0.55 + rRng() * 1.45
+    const bh = 0.32 + rRng() * 0.72
+    const bd = 0.5 + rRng() * 1.25
     addRubbleBlock(
       i % 4 === 0 ? charredMat : i % 2 === 0 ? rubbleDark : concrete,
       bx,
-      by,
+      bh * 0.36,
       bz,
       bw,
       bh,
@@ -1453,7 +1399,7 @@ export function vault(
       (rRng() - 0.5) * 0.7,
       rRng() * 3.14,
       (rRng() - 0.5) * 0.7,
-      i % 3 === 0,
+      i % 4 === 0,
     )
   }
   bake(ruinsStatic)
@@ -1747,6 +1693,10 @@ export function vault(
       fix.collider.setEnabled(false)
     }
     if (style === 'nova') {
+      compoundSlabsGroup.visible = false
+      centerFloorCollider.setCollisionGroups(0)
+      centerFloorCollider.setSolverGroups(0)
+      centerFloorCollider.setEnabled(false)
       ruinsRoot.visible = false
       novaRuinsRoot.visible = true
       novaHeat = 1.0
@@ -1767,12 +1717,15 @@ export function vault(
       world.propagateModifiedBodyPositionsToColliders()
       onCraterGround?.(true, VAULT_BASE_CENTER.x, VAULT_BASE_CENTER.z, NOVA_CRATER_RADIUS)
     } else {
+      // JDAM ruins: keep compound floor slabs & centerFloorCollider live so real WorldDestructionSystem
+      // CSG-merged HE craters carve right through tarmac, Vault tile & desert sand with zero static donut!
+      compoundSlabsGroup.visible = true
       novaRuinsRoot.visible = false
       ruinsRoot.visible = true
       if (accentLightA) {
         accentLightA.color.setHex(0xff681a)
-        accentLightA.intensity = 14.0
-        accentLightA.distance = 24
+        accentLightA.intensity = 12.0
+        accentLightA.distance = 26
         accentLightA.decay = 1.45
         accentLightA.position.set(VAULT_BASE_CENTER.x, -0.35, VAULT_BASE_CENTER.z)
       }
@@ -1783,7 +1736,7 @@ export function vault(
         c.setEnabled(true)
       }
       world.propagateModifiedBodyPositionsToColliders()
-      onCraterGround?.(true, VAULT_BASE_CENTER.x, VAULT_BASE_CENTER.z, 14.5)
+      onCraterGround?.(false)
     }
   }
 
@@ -1819,6 +1772,10 @@ export function vault(
       c.setSolverGroups(0)
       c.setEnabled(false)
     }
+    compoundSlabsGroup.visible = true
+    centerFloorCollider.setCollisionGroups(DEFAULT_GROUPS)
+    centerFloorCollider.setSolverGroups(DEFAULT_GROUPS)
+    centerFloorCollider.setEnabled(true)
     intactRoot.visible = true
     holoGroup.visible = mfState !== 'complete'
     for (const c of intactColliders) {
@@ -1923,13 +1880,9 @@ export function vault(
         if (accentLightA) accentLightA.intensity = novaHeat * novaHeat * 14.0
       }
     } else {
-      // Flickering cooling molten slag fissures & crater pit glow inside the blasted epicenter!
-      for (let i = 0; i < ruinGlowMats.length; i++) {
-        const flick = 1.25 + 0.75 * Math.sin(time * (3.2 + i * 0.9) + i * 1.7)
-        ruinGlowMats[i].color.setHex(i % 2 === 0 ? 0xff5a16 : 0xff8c24).multiplyScalar(flick)
-      }
+      // Subtle flickering warm crater-ember illumination deep in the bombed-out JDAM epicenter
       if (accentLightA) {
-        accentLightA.intensity = 11.5 + 4.5 * Math.sin(time * 4.3) * Math.cos(time * 2.1 + 0.8)
+        accentLightA.intensity = 9.5 + 3.5 * Math.sin(time * 4.3) * Math.cos(time * 2.1 + 0.8)
       }
     }
 
@@ -1958,6 +1911,7 @@ export function vault(
 
   const dispose = () => {
     onCraterGround?.(false)
+    world.removeCollider(centerFloorCollider, true)
     for (const c of permanentColliders) world.removeCollider(c, true)
     for (const c of intactColliders) world.removeCollider(c, true)
     for (const c of ruinsColliders) world.removeCollider(c, true)

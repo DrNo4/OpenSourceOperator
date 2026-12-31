@@ -1271,6 +1271,7 @@ export class Sandbox {
     this.debugOverlay = new DebugOverlay(scene)
     this.gore.setCarveUniforms(this.destruction.getCarveUniforms())
     this.fx.setCarveUniforms(this.destruction.getCarveUniforms())
+    this.fx.setFloorHeightSampler((x, z) => this.destruction.sampleGroundSurface(x, z).y)
     this.propModels = [propModel(false), propModel(true)]
     this.controller.enableAutostep(0.285, 0.17, false)
     this.controller.enableSnapToGround(0.24)
@@ -12645,6 +12646,17 @@ export class Sandbox {
     const novaDelivery = explicitDelivery ?? this.resolvedNovaDelivery(true)
     const launchOrigin =
       ordnance === 'nova' && novaDelivery === 'player' ? this.computeNovaShoulderOrigin(new V()) : undefined
+    const sampleStrikeSurfaceY = (x: number, z: number): number => {
+      const hit = this.rayEnvironment(new V(x, 24, z), new V(0, -1, 0), 28)
+      if (!hit) return 0.25
+      const hitY = 24 - hit.timeOfImpact
+      // On elevated canyon terrain (e.g., 4.2m South Overlook), detonate on the terrain surface;
+      // on building roofs/walls, delayed bunker-buster fuze penetrates cleanly into the structure
+      // so every HE bomb breaches walls/ceilings AND carves a real ground crater below!
+      if (this.mode === 'airstrike' && z >= 31 && hitY > 1.5) return Math.max(0.25, hitY)
+      if (hitY > 1.8) return 1.15
+      return Math.max(0.25, hitY)
+    }
     const ok = this.airstrike.callStrike(
       target,
       this.yaw,
@@ -12654,6 +12666,7 @@ export class Sandbox {
       ordnance,
       novaDelivery,
       launchOrigin,
+      sampleStrikeSurfaceY,
     )
     if (!ok) return false
 
@@ -12676,8 +12689,8 @@ export class Sandbox {
     return true
   }
 
-  /** Apply physical shockwave, destruction, barrel chains, ragdoll blast & seismic shake for an airstrike bomb impact! */
-  private applyAirstrikeImpact(ev: AirstrikeImpactEvent) {
+  /** Apply physical shockwave, real 3D HE demolition, rubble, barrel chains, ragdoll blast & seismic shake for an airstrike bomb impact! */
+  private applyAirstrikeImpact(ev: AirstrikeImpactEvent): { groundCratered?: boolean } | void {
     if (ev.ordnance === 'nova') {
       this.triggerNovaVaporization(ev.pos, ev.radius, {
         mega: true,
@@ -12688,6 +12701,21 @@ export class Sandbox {
       return
     }
     const { pos, radius, mega } = ev
+    const carveR = ev.carveRadius > 0 ? ev.carveRadius : mega ? 7.2 : 5.4
+    const carvePos = new V(pos.x, Math.max(0.2, pos.y), pos.z)
+
+    // 1. Real 3D HE Environment Demolition: carve jagged breaches into walls/containers, sculpt unified
+    //    CSG-merged walkable PBR ground craters, and scatter crater-conforming concrete/steel rubble!
+    const carveRes = this.destruction.applyCarve(carvePos, carveR, 'he', { heavyRubble: true, mega })
+    this.heWallsBreached += carveRes.wallsBreached
+    if (carveRes.wallsBreached > 0) {
+      this.nav.carveBlastOpening(carvePos, carveR * 0.95)
+      this.fx.audio.concreteCrumble(true, carvePos)
+    }
+    this.fx.clearDecalsInSphere(carvePos, carveR * 0.92)
+    this.gore.clearInSphere(carvePos, carveR * 0.92)
+    this.emitMissionNoise(pos, mega ? 68 : 54, true)
+
     const playerDist = pos.distanceTo(this.eye)
 
     // Feel the seismic blast shockwave even from the safe 62m Overlook Ridge!
@@ -12703,11 +12731,11 @@ export class Sandbox {
       this.hurtPlayer(Math.round((mega ? 45 : 22) + falloff * (mega ? 95 : 52)), pos, true)
     }
 
-    // Demolish destructible barriers, observation glass & light fixtures inside blast radius
-    const dHits = this.destructibles.applyBlast(pos, radius * 1.05, 'grenade')
+    // 2. Demolish destructible barriers, observation glass & light fixtures with full HE concussive power
+    const dHits = this.destructibles.applyBlast(pos, radius * 1.05, 'he_grenade')
     this.handleBlastDestructibles(dHits, pos, true)
 
-    // Chain-detonate barrels & shatter crates in the blast radius
+    // 3. Chain-detonate barrels & shatter crates in the blast radius
     for (const prop of this.props) {
       if (prop.destroyed) continue
       const pPos = vec(prop.body.translation())
@@ -12727,8 +12755,8 @@ export class Sandbox {
       }
     }
 
-    // Violently launch corpses & obliterate living soldiers caught in the bomb blast!
-    this.blastFrozenStatues(pos, radius * 1.1, 'grenade', true)
+    // 4. Violently launch corpses, shatter cryo statues & obliterate living soldiers caught in the bomb blast!
+    this.blastFrozenStatues(pos, radius * 1.1, 'he_grenade', true)
     for (const c of this.corpses) {
       c.ragdoll?.applyBlastImpulse(pos, radius * 1.15, mega ? 26 : 18)
     }
@@ -12760,26 +12788,56 @@ export class Sandbox {
         exitSplatter: true,
         impactStyle: 'blast',
         blastOrigin: pos,
-        weaponKind: 'grenade',
+        weaponKind: 'he_grenade',
         fromAirstrike: true,
       })
     }
+    return { groundCratered: carveRes.groundCratered }
   }
 
-  /** Transform the entire target base into sculpted cratered ruins (JDAM) or a colossal glassed Nova Crater! */
+  /** Transform the entire target base into dynamic HE multi-crater rubble ruins (JDAM) or a colossal glassed Nova Crater! */
   private executeBaseCratering(style: 'jdam' | 'nova' = 'jdam') {
     const zone = this.sector.airstrikeZone
     if (!zone || this.sector.isBaseCratered?.()) return
 
-    // 1. Swap intact fortress structures & colliders for the deep sculpted blast crater + ruins (or giant Nova void!),
-    //    and purge all bullet/slash decals previously stamped onto demolished base walls, barriers & windows!
-    this.destruction.clearBaseCarvings()
+    // 1. Collapse intact fortress structures & colliders while keeping real HE ground craters (JDAM)
+    //    or purging everything for the colossal glassed obsidian hemisphere (Nova)!
+    if (style === 'nova') {
+      this.destruction.clearBaseCarvings()
+    } else {
+      this.destruction.clearBaseWallCarvings()
+    }
     this.fx.clearDecalsForOwner(BASE_DECAL_OWNER)
     for (const seg of this.destructibles.barriers) this.fx.clearDecalsForOwner(seg.collider.handle)
     for (const pane of this.destructibles.glassPanes) this.fx.clearDecalsForOwner(pane.collider.handle)
     const decalClearR = Math.max(0, Math.min(zone.radius - 1.0, 27.0))
     this.fx.clearDecalsInRadius(zone.center.x, zone.center.z, decalClearR)
     this.sector.craterBase?.(style)
+
+    if (style === 'jdam') {
+      // Ensure a direct executeBaseCratering('jdam') call (without a preceding salvo) still carves
+      // the full 6-bomb CSG-merged HE crater field across the compound floor!
+      const fallbackPts: Vec[] = []
+      if (!this.destruction.hasGroundCraterInZone(zone.center, zone.radius)) {
+        const defaultSalvo: readonly [number, number, number, boolean][] = [
+          [-11.0, 7.6, 6.6, false],
+          [-7.0, -8.2, 6.6, false],
+          [1.6, 10.6, 6.6, false],
+          [9.6, 4.0, 6.6, false],
+          [6.4, -8.8, 6.8, false],
+          [0, 0, 9.4, true],
+        ]
+        for (const [dx, dz, rad, mega] of defaultSalvo) {
+          const pt = new V(zone.center.x + dx, 0.25, zone.center.z + dz)
+          fallbackPts.push(pt)
+          this.destruction.applyCarve(pt, rad, 'he', { heavyRubble: true, mega })
+        }
+      }
+      const impactPts =
+        this.airstrike.lastJdamImpactPoints.length > 0 ? this.airstrike.lastJdamImpactPoints : fallbackPts
+      this.destruction.spawnBaseCollapseRubble(zone.center, impactPts)
+    }
+
     this.gore.removePoolsInRadius(zone.center.x, zone.center.z, zone.radius + 7.0)
     this.rebuildDecalIndex()
     this.decalIndexCratered = true

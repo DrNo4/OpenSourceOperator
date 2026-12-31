@@ -10,9 +10,14 @@ export type AirstrikeOrdnance = 'jdam' | 'nova'
 export type AirstrikeImpactEvent = {
   pos: Vec
   radius: number
+  carveRadius: number
   mega: boolean
   ordnance: AirstrikeOrdnance
 }
+
+export type AirstrikeImpactResult = {
+  groundCratered?: boolean
+} | void
 
 export type AirstrikeDesignatorPreview = {
   valid: boolean
@@ -30,6 +35,7 @@ type ActiveBomb = {
   impactTime: number
   startPos: Vec
   targetPos: Vec
+  carveRadius: number
   mega: boolean
   smokeAccum: number
 }
@@ -103,7 +109,10 @@ export class AirstrikeController {
   private flightOrigin = new V()
   private markerSmokeAccum = 0
   private ruinSmokeAccum = 0
-  private craterTriggerTime = 3.24
+  private tacticalSmolderAccum = 0
+  private craterTriggerTime = 3.2
+  readonly lastJdamImpactPoints: Vec[] = []
+  private tacticalSmolderPoints: { pos: Vec; ttl: number }[] = []
 
   // Live targeting preview visuals
   private previewGroup = new T.Group()
@@ -339,6 +348,7 @@ export class AirstrikeController {
         impactTime: 0,
         startPos: new V(),
         targetPos: new V(),
+        carveRadius: i === 5 ? 9.4 : 6.6,
         mega: i === 5,
         smokeAccum: 0,
       })
@@ -393,9 +403,9 @@ export class AirstrikeController {
           varying float vHeight;
           void main() {
             float ndv = clamp(abs(dot(normalize(vNormalV), normalize(vViewDir))), 0.0, 1.0);
-            float rim = pow(1.0 - ndv, 2.35);
-            float groundFade = smoothstep(0.0, 0.12, vHeight);
-            float a = (rim * 0.92 + 0.08) * groundFade * uOpacity;
+            float rim = pow(1.0 - ndv, 3.1);
+            float groundFade = smoothstep(0.0, 0.14, vHeight);
+            float a = (rim * 0.94 + 0.04) * groundFade * uOpacity;
             if (a < 0.008) discard;
             gl_FragColor = vec4(uColor, a);
           }
@@ -673,6 +683,7 @@ export class AirstrikeController {
     ordnance: AirstrikeOrdnance = 'jdam',
     novaDelivery: ResolvedNovaDelivery = 'orbit',
     launchOrigin?: Vec,
+    sampleSurfaceY?: (x: number, z: number) => number,
   ): boolean {
     if (!this.canCall) return false
 
@@ -758,37 +769,56 @@ export class AirstrikeController {
         this.craterTriggerTime = 1.45
       }
     } else {
-      // Schedule 6 staggered JDAM bombs (5 perimeter/wing carpet strikes + 1 massive centerpiece bunker-buster!)
-      const spread = locksBase ? 14.5 : 8.2
-      const offsets: readonly [number, number, number, number][] = [
-        // [alongFlight, lateral, releaseT, impactT]
-        [-spread * 0.95, -spread * 0.35, 1.38, 2.08],
-        [-spread * 0.42, spread * 0.65, 1.54, 2.26],
-        [spread * 0.18, -spread * 0.72, 1.72, 2.46],
-        [spread * 0.78, spread * 0.48, 1.9, 2.66],
-        [-spread * 0.15, -spread * 0.18, 2.08, 2.86],
-        // Centerpiece GBU-43 Massive Bunker-Buster hits dead-center!
-        [0, 0, 2.32, 3.18],
-      ]
+      // Schedule 6 staggered precision JDAM / HE bunker-buster impacts along the Valkyrie flight corridor!
+      // When targeting Ironspire Base, the 5 wing bombs systematically walk across the compound wings
+      // (carving real HE breaches & overlapping craters progressively!) before the 6th GBU centerpiece levels the core!
+      const offsets: readonly [number, number, number, number, number][] = locksBase
+        ? [
+            // [alongFlight, lateral, releaseT, impactT, carveRadius]
+            [-11.0, 7.6, 1.34, 2.0, 6.6],
+            [-7.0, -8.2, 1.5, 2.18, 6.6],
+            [1.6, 10.6, 1.66, 2.36, 6.6],
+            [9.6, 4.0, 1.82, 2.54, 6.6],
+            [6.4, -8.8, 1.98, 2.74, 6.8],
+            // Centerpiece GBU-43 Massive Bunker-Buster hits dead-center!
+            [0, 0, 2.26, 3.12, 9.4],
+          ]
+        : [
+            [-7.4, -2.6, 1.36, 2.04, 5.4],
+            [-3.2, 5.0, 1.52, 2.22, 5.4],
+            [1.4, -5.4, 1.68, 2.4, 5.4],
+            [6.2, 3.6, 1.84, 2.58, 5.4],
+            [-1.2, -1.4, 2.0, 2.78, 5.6],
+            // Centerpiece Heavy HE JDAM!
+            [0, 0, 2.26, 3.14, 7.2],
+          ]
+      if (locksBase) this.lastJdamImpactPoints.length = 0
       _jetRight.crossVectors(this.flightDir, _up).normalize()
       for (let i = 0; i < this.bombs.length; i++) {
         const b = this.bombs[i]
-        const [along, lat, relT, impT] = offsets[i]
+        const [along, lat, relT, impT, carveR] = offsets[i]
         b.active = false
         b.detonated = false
         b.whistled = false
         b.releaseTime = relT
         b.impactTime = impT
+        b.carveRadius = carveR
         b.mega = i === 5
         b.smokeAccum = 0
         b.targetPos
           .copy(this.strikeCenter)
           .addScaledVector(this.flightDir, along)
           .addScaledVector(_jetRight, lat)
-        b.targetPos.y = this.strikeCenter.y
+        if (locksBase && i === 5) {
+          b.targetPos.y = 0.25
+        } else if (sampleSurfaceY) {
+          b.targetPos.y = sampleSurfaceY(b.targetPos.x, b.targetPos.z)
+        } else {
+          b.targetPos.y = this.strikeCenter.y
+        }
         b.mesh.visible = false
       }
-      this.craterTriggerTime = 3.24
+      this.craterTriggerTime = 3.2
     }
 
     // Immediate tactile laser-lock audio!
@@ -814,10 +844,10 @@ export class AirstrikeController {
     slot.dome.scale.setScalar(0.8)
     slot.ring.scale.setScalar(1.0)
     const dm = slot.domeMat as unknown as T.ShaderMaterial
-    dm.uniforms.uColor.value.setHex(mega ? 0xfff0cc : 0xffbe74).multiplyScalar(mega ? 2.4 : 1.7)
-    dm.uniforms.uOpacity.value = mega ? 0.72 : 0.48
-    slot.ringMat.color.setHex(mega ? 0xffe49c : 0xffaa4c).multiplyScalar(mega ? 2.6 : 1.9)
-    slot.ringMat.opacity = mega ? 0.78 : 0.6
+    dm.uniforms.uColor.value.setHex(mega ? 0xfff4dc : 0xffd296).multiplyScalar(mega ? 2.1 : 1.55)
+    dm.uniforms.uOpacity.value = mega ? 0.56 : 0.42
+    slot.ringMat.color.setHex(mega ? 0xffe49c : 0xffaa4c).multiplyScalar(mega ? 2.5 : 1.85)
+    slot.ringMat.opacity = mega ? 0.72 : 0.54
     slot.dome.visible = true
     slot.ring.visible = true
   }
@@ -856,119 +886,124 @@ export class AirstrikeController {
     slot.mesh.visible = true
   }
 
-  /** Rich multi-layered explosion visuals for each bomb impact (and colossal mushroom cloud on centerpiece!) */
-  private triggerDetonationVfx(pos: Vec, mega: boolean, fx: Effects) {
+  /**
+   * High-energy HE-grade concussive explosion VFX for each JDAM impact (upgraded to match our modern HE & Nova
+   * visual fidelity: sharper Mach shockwaves, tighter incandescent-to-soot cores, dense slab/rubble ejection,
+   * and zero flat 2D blast stickers pasted over real 3D carved craters!).
+   */
+  private triggerDetonationVfx(pos: Vec, mega: boolean, fx: Effects, groundCratered = false) {
     // 1. Dynamic world flash light illuminating the entire canyon!
     fx.flashLight(
-      pos.clone().add(new V(0, 4.5, 0)),
-      mega ? 0xffd284 : 0xff9228,
-      mega ? 58 : 34,
-      mega ? 85 : 46,
-      mega ? 0.62 : 0.36,
+      pos.clone().add(new V(0, mega ? 4.2 : 2.6, 0)),
+      mega ? 0xffd284 : 0xffa034,
+      mega ? 62 : 38,
+      mega ? 86 : 48,
+      mega ? 0.56 : 0.38,
     )
 
-    // 2. Expanding 3D Mach shockwave dome + ground blast ring!
-    this.spawnShockwave(pos, mega ? 39 : 19, mega ? 1.18 : 0.72, mega)
+    // 2. Crisp supersonic 3D Mach shockwave dome + ground blast pressure wave!
+    this.spawnShockwave(pos, mega ? 36 : 18.5, mega ? 1.05 : 0.64, mega)
     if (mega) {
-      // Secondary high-altitude thermal ring!
-      this.spawnShockwave(new V(pos.x, pos.y + 4.5, pos.z), 28, 0.92, true)
+      this.spawnShockwave(new V(pos.x, pos.y + 3.6, pos.z), 25, 0.84, true)
     }
 
-    // 3. Incandescent rising fireballs forming a towering mushroom column!
+    // 3. Punchy incandescent-to-soot turbulent fireballs (tight concussive energy, zero oversized balloons!)
     if (mega) {
-      this.spawnFireball(new V(pos.x, pos.y + 1.5, pos.z), new V(0, 12.5, 0), 2.8, 12.8, 2.6, true)
-      this.spawnFireball(new V(pos.x, pos.y + 2.8, pos.z), new V(0, 18.0, 0), 2.2, 11.2, 2.9, true)
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2 + Math.random() * 0.4
-        const r = 3.2 + Math.random() * 3.8
+      this.spawnFireball(new V(pos.x, pos.y + 1.2, pos.z), new V(0, 11.8, 0), 2.1, 8.8, 2.25, true)
+      this.spawnFireball(new V(pos.x, pos.y + 2.4, pos.z), new V(0, 16.5, 0), 1.7, 7.6, 2.55, true)
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2 + Math.random() * 0.45
+        const r = 2.6 + Math.random() * 3.0
         this.spawnFireball(
-          new V(pos.x + Math.cos(a) * r, pos.y + 1.2, pos.z + Math.sin(a) * r),
-          new V(Math.cos(a) * 5.2, 7.5 + Math.random() * 5.5, Math.sin(a) * 5.2),
-          1.8,
-          7.4 + Math.random() * 2.4,
-          1.9 + Math.random() * 0.7,
+          new V(pos.x + Math.cos(a) * r, pos.y + 1.0, pos.z + Math.sin(a) * r),
+          new V(Math.cos(a) * 5.8, 6.8 + Math.random() * 4.8, Math.sin(a) * 5.8),
+          1.4,
+          5.6 + Math.random() * 1.8,
+          1.65 + Math.random() * 0.55,
           i % 2 === 0,
         )
       }
     } else {
-      this.spawnFireball(new V(pos.x, pos.y + 1.0, pos.z), new V(0, 9.5, 0), 1.6, 7.2, 1.55, true)
+      this.spawnFireball(new V(pos.x, pos.y + 0.85, pos.z), new V(0, 8.4, 0), 1.25, 5.2, 1.32, true)
       for (let i = 0; i < 2; i++) {
         const a = Math.random() * Math.PI * 2
         this.spawnFireball(
-          new V(pos.x + Math.cos(a) * 1.8, pos.y + 0.8, pos.z + Math.sin(a) * 1.8),
-          new V(Math.cos(a) * 3.2, 5.5 + Math.random() * 3.2, Math.sin(a) * 3.2),
-          1.2,
-          5.0,
-          1.35,
+          new V(pos.x + Math.cos(a) * 1.5, pos.y + 0.65, pos.z + Math.sin(a) * 1.5),
+          new V(Math.cos(a) * 3.8, 4.8 + Math.random() * 2.8, Math.sin(a) * 3.8),
+          0.95,
+          3.8,
+          1.15,
           false,
         )
       }
     }
 
-    // 4. Incandescent sparks, flying concrete slabs, torn steel wreckage & massive smoke columns!
-    fx.burst(pos.clone().add(new V(0, 1.2, 0)), 0xffaa2c, mega ? 110 : 52, mega ? 26 : 17)
-    fx.burst(pos.clone().add(new V(0, 1.8, 0)), 0xfff0a4, mega ? 54 : 24, mega ? 18 : 11)
+    // 4. High-velocity sparks, flying concrete slabs, torn dark rubble chunks & concussive smoke/dust!
+    fx.burst(pos.clone().add(new V(0, 1.0, 0)), 0xffa62c, mega ? 120 : 62, mega ? 27 : 19)
+    fx.burst(pos.clone().add(new V(0, 1.5, 0)), 0xfff0a4, mega ? 58 : 28, mega ? 19 : 13)
     fx.spawnSlabs(
-      pos.clone().add(new V(0, 1.0, 0)),
+      pos.clone().add(new V(0, 0.85, 0)),
       _up,
-      [0x241d1a, 0x8e867c, 0x4d5963, 0xff7818, 0xc8c0b2],
-      mega ? 28 : 14,
-      mega ? 16.5 : 11.5,
-      mega ? 1.85 : 1.35,
+      [0x241d1a, 0x8e867c, 0x4d5963, 0x5a3422, 0x362f2b],
+      mega ? 32 : 18,
+      mega ? 17.5 : 13.0,
+      mega ? 1.85 : 1.4,
       1.35,
     )
     fx.spawnDebris(
-      pos.clone().add(new V(0, 0.8, 0)),
+      pos.clone().add(new V(0, 0.7, 0)),
       _up,
       0x3b3530,
-      mega ? 34 : 18,
-      mega ? 15 : 10,
-      mega ? 1.7 : 1.25,
+      mega ? 38 : 22,
+      mega ? 16 : 11.5,
+      mega ? 1.75 : 1.35,
     )
 
-    // Billowing black/amber mushroom stem + desert dust skirt!
-    const smokeCount = mega ? 28 : 12
+    // Billowing concussive smoke column + fast radial desert dust shock-skirt!
+    const smokeCount = mega ? 28 : 15
     for (let i = 0; i < smokeCount; i++) {
       const a = Math.random() * Math.PI * 2
-      const isAnvil = mega && i < 12
-      const isSkirt = i >= smokeCount - (mega ? 8 : 4)
-      const rad = isSkirt ? 4.5 + Math.random() * 8.5 : Math.random() * (mega ? 5.5 : 3.2)
+      const isAnvil = mega && i < 11
+      const isSkirt = i >= smokeCount - (mega ? 9 : 5)
+      const rad = isSkirt ? 3.8 + Math.random() * (mega ? 8.0 : 4.2) : Math.random() * (mega ? 4.8 : 2.6)
       const p = new V(
         pos.x + Math.cos(a) * rad,
-        pos.y + (isAnvil ? 4.5 + Math.random() * 4 : 0.8 + Math.random() * 2),
+        pos.y + (isAnvil ? 4.2 + Math.random() * 3.6 : 0.65 + Math.random() * 1.6),
         pos.z + Math.sin(a) * rad,
       )
       const v = isSkirt
-        ? new V(Math.cos(a) * (mega ? 14 : 8.5), 1.4 + Math.random() * 2.2, Math.sin(a) * (mega ? 14 : 8.5))
+        ? new V(Math.cos(a) * (mega ? 15 : 10.5), 1.2 + Math.random() * 2.0, Math.sin(a) * (mega ? 15 : 10.5))
         : new V(
-            Math.cos(a) * (isAnvil ? 5.5 : 2.8),
-            (isAnvil ? 11.5 : 6.2) + Math.random() * (mega ? 6.5 : 3.5),
-            Math.sin(a) * (isAnvil ? 5.5 : 2.8),
+            Math.cos(a) * (isAnvil ? 5.2 : 3.0),
+            (isAnvil ? 11.0 : 5.8) + Math.random() * (mega ? 6.0 : 3.6),
+            Math.sin(a) * (isAnvil ? 5.2 : 3.0),
           )
       fx.smoke(p, v, {
         color: isSkirt ? 0xcfa576 : i % 4 === 0 ? 0xff7b20 : i % 3 === 0 ? 0x3a2e26 : 0x1a1715,
-        size: mega ? (isAnvil ? 3.2 : 2.4) : 1.45,
-        grow: mega ? (isAnvil ? 7.8 : 5.4) : 3.6,
-        life: mega ? 3.8 + Math.random() * 2.2 : 2.2 + Math.random() * 1.1,
-        opacity: isSkirt ? 0.62 : 0.78,
-        drag: isSkirt ? 1.5 : 0.95,
-        rise: isSkirt ? 0.55 : isAnvil ? 2.8 : 1.6,
+        size: mega ? (isAnvil ? 2.8 : 2.1) : 1.35,
+        grow: mega ? (isAnvil ? 6.8 : 4.8) : 3.4,
+        life: mega ? 3.6 + Math.random() * 2.0 : 2.2 + Math.random() * 1.2,
+        opacity: isSkirt ? 0.64 : 0.78,
+        drag: isSkirt ? 1.55 : 1.05,
+        rise: isSkirt ? 0.45 : isAnvil ? 2.6 : 1.55,
       })
     }
 
-    // Scorched persistent ground blast crater decal
-    fx.addSurfaceDecal(new V(pos.x, 0.03, pos.z), _up, {
-      tile: 'blast_crater',
-      scaleX: mega ? 12.5 : 5.4,
-      scaleY: mega ? 12.5 : 5.4,
-      tint: 0xffffff,
-      glow: {
-        startColor: 0xff881c,
-        midColor: 0xb02206,
-        intensity: mega ? 2.6 : 2.0,
-        duration: mega ? 6.5 : 3.4,
-      },
-    })
+    // Only stamp a flat 2D ground scorch decal if this surface did NOT carve a real 3D HE ground crater!
+    if (!groundCratered) {
+      fx.addSurfaceDecal(new V(pos.x, Math.max(0.03, pos.y + 0.03), pos.z), _up, {
+        tile: 'blast_crater',
+        scaleX: mega ? 8.2 : 4.8,
+        scaleY: mega ? 8.2 : 4.8,
+        tint: 0xffffff,
+        glow: {
+          startColor: 0xff881c,
+          midColor: 0xb02206,
+          intensity: mega ? 2.4 : 1.8,
+          duration: mega ? 5.2 : 3.0,
+        },
+      })
+    }
 
     // Colossal spatialized bunker-buster audio!
     fx.audio.airstrikeBlast(pos, mega)
@@ -979,7 +1014,7 @@ export class AirstrikeController {
     worldDt: number,
     realDt: number,
     fx: Effects,
-    onImpact: (ev: AirstrikeImpactEvent) => void,
+    onImpact: (ev: AirstrikeImpactEvent) => AirstrikeImpactResult,
     onCraterBase: () => void,
     ruinSmokePoints?: readonly Vec[],
     craterStyle: 'none' | 'jdam' | 'nova' = 'jdam',
@@ -1006,8 +1041,8 @@ export class AirstrikeController {
         sw.ring.scale.setScalar(curR * 1.12)
         const fade = Math.pow(1 - u, 1.75)
         const dm = sw.domeMat as unknown as T.ShaderMaterial
-        dm.uniforms.uOpacity.value = 0.68 * fade
-        sw.ringMat.opacity = 0.76 * fade
+        dm.uniforms.uOpacity.value = 0.52 * fade
+        sw.ringMat.opacity = 0.68 * fade
       }
 
       // 2. Update rising multi-layer volumetric turbulent fireballs!
@@ -1033,15 +1068,19 @@ export class AirstrikeController {
       }
     }
 
-    // 3. Persistent aftermath: black oil smoke & embers for JDAM ruins, OR eerie ionized heat-haze vapor for Nova!
-    if (ruinSmokePoints && ruinSmokePoints.length > 0 && worldDt > 0 && craterStyle !== 'none') {
+    // 3. Persistent aftermath: black oil smoke & embers rising from ACTUAL JDAM bomb craters (or Nova ionized vapor!)
+    const jdamPts =
+      craterStyle === 'jdam' && this.lastJdamImpactPoints.length > 0
+        ? this.lastJdamImpactPoints
+        : ruinSmokePoints
+    if (jdamPts && jdamPts.length > 0 && worldDt > 0 && craterStyle !== 'none') {
       this.ruinSmokeAccum += worldDt
       if (craterStyle === 'nova') {
         if (this.ruinSmokeAccum >= 0.55) {
           this.ruinSmokeAccum = 0
           const ang = Math.random() * Math.PI * 2
           const rad = Math.random() * 14.5
-          const center = ruinSmokePoints[0]
+          const center = jdamPts[0]
           fx.smoke(
             new V(center.x + Math.cos(ang) * rad, -4.6 + (rad / 14.5) * 2.8, center.z + Math.sin(ang) * rad),
             new V((Math.random() - 0.5) * 0.45, 1.35 + Math.random() * 0.9, (Math.random() - 0.5) * 0.45),
@@ -1058,22 +1097,64 @@ export class AirstrikeController {
         }
       } else if (this.ruinSmokeAccum >= 0.24) {
         this.ruinSmokeAccum = 0
-        const pt = ruinSmokePoints[Math.floor(Math.random() * ruinSmokePoints.length)]
+        const pt = jdamPts[Math.floor(Math.random() * jdamPts.length)]
         fx.smoke(
-          new V(pt.x + (Math.random() - 0.5) * 1.4, pt.y + 0.35, pt.z + (Math.random() - 0.5) * 1.4),
-          new V((Math.random() - 0.5) * 1.1 + 0.7, 2.2 + Math.random() * 1.8, (Math.random() - 0.5) * 1.1),
+          new V(
+            pt.x + (Math.random() - 0.5) * 1.8,
+            Math.max(-1.6, pt.y - 0.4),
+            pt.z + (Math.random() - 0.5) * 1.8,
+          ),
+          new V((Math.random() - 0.5) * 1.1 + 0.65, 2.1 + Math.random() * 1.8, (Math.random() - 0.5) * 1.1),
           {
             color: Math.random() < 0.22 ? 0x3b261c : 0x1b1918,
             size: 1.05 + Math.random() * 0.65,
             grow: 3.1,
             life: 2.8 + Math.random() * 1.4,
-            opacity: 0.5,
+            opacity: 0.48,
             drag: 0.65,
             rise: 1.05,
           },
         )
         if (Math.random() < 0.45) {
-          fx.burst(new V(pt.x, pt.y + 0.3, pt.z), 0xff8224, 3, 3.6)
+          fx.burst(new V(pt.x, Math.max(-1.5, pt.y - 0.25), pt.z), 0xff8224, 3, 3.6)
+        }
+      }
+    }
+
+    // 3b. Lingering tactical crater smolder smoke & embers after non-base JDAM strikes (Dustfall / Blackglass / desert!)
+    if (this.tacticalSmolderPoints.length > 0 && worldDt > 0) {
+      for (let i = this.tacticalSmolderPoints.length - 1; i >= 0; i--) {
+        this.tacticalSmolderPoints[i].ttl -= worldDt
+        if (this.tacticalSmolderPoints[i].ttl <= 0) {
+          this.tacticalSmolderPoints.splice(i, 1)
+        }
+      }
+      if (this.tacticalSmolderPoints.length > 0) {
+        this.tacticalSmolderAccum += worldDt
+        if (this.tacticalSmolderAccum >= 0.34) {
+          this.tacticalSmolderAccum = 0
+          const sp = this.tacticalSmolderPoints[Math.floor(Math.random() * this.tacticalSmolderPoints.length)]
+          const fade = Math.min(1, sp.ttl / 6.0)
+          fx.smoke(
+            new V(
+              sp.pos.x + (Math.random() - 0.5) * 1.4,
+              sp.pos.y + 0.15,
+              sp.pos.z + (Math.random() - 0.5) * 1.4,
+            ),
+            new V((Math.random() - 0.5) * 0.8 + 0.4, 1.8 + Math.random() * 1.4, (Math.random() - 0.5) * 0.8),
+            {
+              color: Math.random() < 0.25 ? 0x3a281d : 0x1e1b19,
+              size: 0.85 + Math.random() * 0.5,
+              grow: 2.5,
+              life: 2.2 + Math.random() * 1.1,
+              opacity: 0.42 * fade,
+              drag: 0.72,
+              rise: 0.9,
+            },
+          )
+          if (fade > 0.35 && Math.random() < 0.35) {
+            fx.burst(new V(sp.pos.x, sp.pos.y + 0.1, sp.pos.z), 0xff8224, 2, 2.8)
+          }
         }
       }
     }
@@ -1209,9 +1290,9 @@ export class AirstrikeController {
         fx.audio.airstrikeBombWhistle(b.targetPos)
       }
 
-      // Parabolic forward momentum + accelerating gravity drop onto target!
-      const horizEase = 1 - Math.pow(1 - u, 1.45)
-      const vertDrop = u * u
+      // Guided precision terminal dive with crisp acceleration onto target!
+      const horizEase = 1 - Math.pow(1 - u, 1.55)
+      const vertDrop = 0.14 * u + 0.86 * u * u
       const bx = T.MathUtils.lerp(b.startPos.x, b.targetPos.x, horizEase)
       const bz = T.MathUtils.lerp(b.startPos.z, b.targetPos.z, horizEase)
       const by = T.MathUtils.lerp(b.startPos.y, b.targetPos.y + 0.3, vertDrop)
@@ -1225,14 +1306,15 @@ export class AirstrikeController {
       }
 
       b.smokeAccum += worldDt
-      if (b.smokeAccum >= 0.03) {
+      if (b.smokeAccum >= 0.022) {
         b.smokeAccum = 0
+        fx.line(prevPos, b.mesh.position, b.mega ? 0xffb850 : 0xff8c38, b.mega ? 0.085 : 0.055, 0.2)
         fx.smoke(b.mesh.position.clone(), new V(0, 0.8, 0), {
-          color: b.mega ? 0xffb868 : 0xd8d0c4,
-          size: b.mega ? 0.55 : 0.34,
-          grow: 1.2,
-          life: 0.75,
-          opacity: 0.48,
+          color: b.mega ? 0xffc070 : 0xdad2c6,
+          size: b.mega ? 0.56 : 0.36,
+          grow: 1.25,
+          life: 0.78,
+          opacity: 0.52,
           drag: 1.5,
           rise: 0.4,
         })
@@ -1242,13 +1324,22 @@ export class AirstrikeController {
         b.detonated = true
         b.active = false
         b.mesh.visible = false
-        this.triggerDetonationVfx(b.targetPos, b.mega, fx)
-        onImpact({
+        const blastR = b.mega ? (this.willCraterBase ? 33.0 : 22.0) : this.willCraterBase ? 16.5 : 14.5
+        const impactRes = onImpact({
           pos: b.targetPos.clone(),
-          radius: b.mega ? 33.0 : 16.5,
+          radius: blastR,
+          carveRadius: b.carveRadius,
           mega: b.mega,
           ordnance: 'jdam',
         })
+        const groundCratered = !!(impactRes && impactRes.groundCratered)
+        this.triggerDetonationVfx(b.targetPos, b.mega, fx, groundCratered)
+        if (this.willCraterBase) {
+          this.lastJdamImpactPoints.push(b.targetPos.clone())
+        } else {
+          if (this.tacticalSmolderPoints.length >= 12) this.tacticalSmolderPoints.shift()
+          this.tacticalSmolderPoints.push({ pos: b.targetPos.clone(), ttl: 22.0 })
+        }
       }
     }
 
@@ -1310,6 +1401,7 @@ export class AirstrikeController {
           onImpact({
             pos: nb.targetPos.clone(),
             radius: nb.radius,
+            carveRadius: nb.radius,
             mega: true,
             ordnance: 'nova',
           })
@@ -1348,6 +1440,9 @@ export class AirstrikeController {
     this.elapsed = 0
     this.craterTriggered = false
     this.willCraterBase = false
+    this.lastJdamImpactPoints.length = 0
+    this.tacticalSmolderPoints.length = 0
+    this.tacticalSmolderAccum = 0
     this.preview.valid = false
     this.preview.mode = 'none'
     this.laserBeam.visible = false
