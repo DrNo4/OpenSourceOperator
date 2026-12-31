@@ -11864,3 +11864,328 @@ test('hardens floating blood on broken barriers/glass/props & carved voids, deca
     h8HudWaypointNaNGuardKeepsInfClamping: true,
   })
 })
+
+test('hardens negative-elevation Nova craters, base-crater & carved world decals, audio volume sync, tactical Nova prewarm, 3P designator collapse & drone sync', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+  const results = await page.evaluate(async () => {
+    const indexHtml = await (await fetch('/')).text()
+    const parsedDoc = new DOMParser().parseFromString(indexHtml, 'text/html')
+    parsedDoc.querySelectorAll('script').forEach((s) => s.remove())
+    document.body.innerHTML = parsedDoc.body.innerHTML
+
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const T: typeof import('three') = await import(threeUrl)
+    const harnessUrl = '/tests/harness.ts'
+    const hudUrl = '/src/hud.ts'
+    const audioUrl = '/src/audio.ts'
+    const weaponsUrl = '/src/weapons.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { Hud }: typeof import('../src/hud') = await import(hudUrl)
+    const { AudioFX }: typeof import('../src/audio') = await import(audioUrl)
+    const { kitForWeapon }: typeof import('../src/weapons') = await import(weaponsUrl)
+
+    const g = await createSandbox()
+    const hud = new Hud(g, () => {})
+    const gAny = g as unknown as {
+      triggerNovaVaporization: (
+        center: import('three').Vector3,
+        radius: number,
+        opts: { mega: boolean; fromAirstrike: boolean; craterBase?: boolean },
+      ) => void
+      executeBaseCratering: (style?: 'jdam' | 'nova') => void
+      launchNovaDrone: (
+        explicitTarget?: import('three').Vector3,
+        explicitDelivery?: 'player' | 'orbit',
+        explicitRadius?: number,
+      ) => boolean
+      player: {
+        setTranslation: (p: { x: number; y: number; z: number }, wake: boolean) => void
+      }
+      destruction: {
+        applyCarve: (center: import('three').Vector3, radius: number, mode: 'he' | 'nova') => unknown
+        getCarveUniforms: () => { uCarveCount: { value: number } }
+      }
+    }
+    const fxAny = g.fx as unknown as {
+      decalMesh: import('three').InstancedMesh
+      decalStates: { hidden: boolean; worldPos: import('three').Vector3; ownerId: number }[]
+      decalCount: number
+      slabs: { pos: import('three').Vector3; ttl: number }[]
+      slabCount: number
+    }
+
+    // H1: triggerNovaVaporization handles negative-elevation craters (no inverted Math.max(0, feetY) clamp)
+    g.reset()
+    g.settings.god = false
+    const botCrater = g.bots[0]
+    botCrater.body.setTranslation({ x: 0, y: -7.2, z: 0 }, true)
+    // Surface Nova 6.98m above bot's head (-6.48) must NOT vaporize it
+    gAny.triggerNovaVaporization(new V(0, 0.5, 0), 4.5, { mega: false, fromAirstrike: false })
+    const botSparedOutsideDeepCrater = botCrater.anatomy.alive === true
+    // Direct hit inside deep crater (-8.2) MUST vaporize it
+    gAny.triggerNovaVaporization(new V(0, -8.2, 0), 4.5, { mega: false, fromAirstrike: false })
+    const botVaporizedInsideDeepCrater = botCrater.anatomy.alive === false
+
+    // Same exact-sphere check for the player inside a deep crater
+    g.health = 100
+    g.armor = 100
+    gAny.player.setTranslation({ x: 12, y: -7.3, z: 0 }, true)
+    g.eye.set(12, -6.55, 0)
+    gAny.triggerNovaVaporization(new V(12, 0.5, 0), 4.5, { mega: false, fromAirstrike: false })
+    const playerSparedOutsideDeepCrater = g.health === 100 && g.armor === 100
+    gAny.triggerNovaVaporization(new V(12, -8.2, 0), 4.5, { mega: false, fromAirstrike: false })
+    const playerVaporizedInsideDeepCrater = g.health === 0
+
+    // Standard y >= 0 ground parity check
+    g.reset()
+    const botSurface = g.bots[0]
+    botSurface.body.setTranslation({ x: 4, y: 0.99, z: 0 }, true)
+    gAny.triggerNovaVaporization(new V(4, 4.5, 0), 2.0, { mega: false, fromAirstrike: false })
+    const surfaceOutsideSpared = botSurface.anatomy.alive === true
+    gAny.triggerNovaVaporization(new V(4, 0.5, 0), 2.0, { mega: false, fromAirstrike: false })
+    const surfaceInsideVaporized = botSurface.anatomy.alive === false
+    const h1NovaVaporizationNegativeElevationCraters =
+      botSparedOutsideDeepCrater &&
+      botVaporizedInsideDeepCrater &&
+      playerSparedOutsideDeepCrater &&
+      playerVaporizedInsideDeepCrater &&
+      surfaceOutsideSpared &&
+      surfaceInsideVaporized
+
+    // H2: executeBaseCratering clears ownerId:0 JDAM blast_crater decals inside crater while preserving permanent perimeter decals & airborne slabs
+    g.setMode('airstrike')
+    g.fx.clear()
+    g.fx.addSurfaceDecal(new V(0, 0.03, -10), new V(0, 1, 0), {
+      tile: 'blast_crater',
+      scaleX: 12.5,
+      scaleY: 12.5,
+    })
+    g.fx.addSurfaceDecal(new V(10, 0.03, -18), new V(0, 1, 0), {
+      tile: 'blast_crater',
+      scaleX: 5.4,
+      scaleY: 5.4,
+    })
+    // Permanent south cover wall (dist = 27.81m > 27m) and SW exfil pad corner (dist = 32.68m > 27m)
+    g.fx.addSurfaceDecal(new V(5.8, 0.6, 17.2), new V(0, 0, 1), {
+      tile: 'concrete_small',
+      scaleX: 0.4,
+      scaleY: 0.4,
+    })
+    g.fx.addSurfaceDecal(new V(-16.0, 0.03, 18.5), new V(0, 1, 0), {
+      tile: 'blast_crater',
+      scaleX: 2.0,
+      scaleY: 2.0,
+    })
+    // Spawn airborne concrete slabs inside the crater right before cratering swap
+    g.fx.spawnSlabs(new V(0, 1.5, -10), new V(0, 1, 0), [0x6e685f], 6)
+    const activeSlabsBefore = fxAny.slabs
+      .slice(0, fxAny.slabCount)
+      .filter((s) => s.ttl > 0 && Math.hypot(s.pos.x, s.pos.z + 10) < 25).length
+    gAny.executeBaseCratering('jdam')
+    const craterDecal0Hidden = fxAny.decalStates[0].hidden === true
+    const craterDecal1Hidden = fxAny.decalStates[1].hidden === true
+    const southCoverDecalPreserved = fxAny.decalStates[2].hidden === false
+    const exfilPadDecalPreserved = fxAny.decalStates[3].hidden === false
+    const activeSlabsAfter = fxAny.slabs
+      .slice(0, fxAny.slabCount)
+      .filter((s) => s.ttl > 0 && Math.hypot(s.pos.x, s.pos.z + 10) < 25).length
+    const h2ExecuteBaseCrateringPurgesOwnerZeroDecalsKeepsPerimeterAndSlabs =
+      craterDecal0Hidden &&
+      craterDecal1Hidden &&
+      southCoverDecalPreserved &&
+      exfilPadDecalPreserved &&
+      activeSlabsBefore > 0 &&
+      activeSlabsAfter === activeSlabsBefore
+
+    // H3: Effects.decalMesh is wired to injectCarveDiscardOnly and compiles cleanly on WebGL2
+    g.setMode('sandbox')
+    g.reset()
+    const decalMat = fxAny.decalMesh.material as import('three').Material
+    const decalCarveTagged = decalMat.userData.__osoCarveDiscardInjected === true
+    const decalCacheKeyChained = decalMat.customProgramCacheKey().includes('#carve-discard-v1--0.0050')
+    gAny.destruction.applyCarve(new V(1.6, 1.5, -16.0), 3.2, 'nova')
+    const carveCountActive = gAny.destruction.getCarveUniforms().uCarveCount.value >= 1
+    g.fx.addSurfaceDecal(new V(4.8, 1.5, -16.0), new V(0, 0, 1), {
+      tile: 'concrete_small',
+      scaleX: 0.6,
+      scaleY: 0.6,
+    })
+    const cCanvas = document.createElement('canvas')
+    cCanvas.width = 64
+    cCanvas.height = 64
+    const cRenderer = new T.WebGLRenderer({ canvas: cCanvas, antialias: false })
+    const cCam = new T.PerspectiveCamera(60, 1, 0.1, 40)
+    cCam.position.set(4.8, 1.5, -13.0)
+    cCam.lookAt(4.8, 1.5, -16.0)
+    cRenderer.render(g.scene, cCam)
+    const decalGlErr = cRenderer.getContext().getError()
+    cRenderer.dispose()
+    g.reset()
+    const carveCountClearedOnReset = gAny.destruction.getCarveUniforms().uCarveCount.value === 0
+    const h3EffectsDecalMeshCarveDiscardWiredAndCompiles =
+      decalCarveTagged &&
+      decalCacheKeyChained &&
+      carveCountActive &&
+      decalGlErr === 0 &&
+      carveCountClearedOnReset
+
+    // H4: AudioFX.volume syncs immediately from Pause-menu #volume slider and #defaults without waiting for g.tick()
+    g.settings.volume = 0.65
+    g.fx.audio.volume = 0.65
+    const volInput = document.getElementById('volume') as HTMLInputElement
+    volInput.value = '0'
+    volInput.dispatchEvent(new Event('input'))
+    const mutedImmediatelyOnSlider = g.settings.volume === 0 && g.fx.audio.volume === 0
+    const defaultsBtn = document.getElementById('defaults') as HTMLButtonElement
+    defaultsBtn.click()
+    const restoredImmediatelyOnDefaults = g.settings.volume > 0 && g.fx.audio.volume === g.settings.volume
+    const h4AudioVolumeSyncImmediateOnSliderAndDefaults =
+      mutedImmediatelyOnSlider && restoredImmediatelyOnDefaults
+
+    // H5: Tactical orbital Nova drone launch calls airstrikeLock(true, false) and prewarms tactical (not Mega) buffers
+    const offCtx = new OfflineAudioContext(2, 48000, 48000)
+    const audio = new AudioFX()
+    audio.volume = 0.8
+    audio.start(offCtx)
+    const aAny = audio as unknown as {
+      offline: boolean
+      ctx: { state: string; sampleRate: number; currentTime: number }
+      prewarmQueue: { id: string; fn: () => void }[]
+      clearPrewarmQueue: () => void
+    }
+    const realCtx = aAny.ctx
+    aAny.offline = false
+    aAny.ctx = new Proxy(realCtx as unknown as Record<string, unknown>, {
+      get(target, prop) {
+        if (prop === 'state') return 'running'
+        const v = Reflect.get(target, prop, target)
+        return typeof v === 'function' ? v.bind(target) : v
+      },
+    }) as unknown as typeof aAny.ctx
+    const origSetTimeout = window.setTimeout
+    window.setTimeout = (() => 1) as unknown as typeof window.setTimeout
+    let tacticalQueueClean = false
+    let megaQueuePreserved = false
+    try {
+      aAny.clearPrewarmQueue()
+      audio.airstrikeLock(true, false)
+      const tacIds = aAny.prewarmQueue.map((q) => q.id)
+      tacticalQueueClean =
+        tacIds.includes('slot:novaDrone:orbit:0:0') &&
+        tacIds.includes('slot:novaExp:0') &&
+        tacIds.indexOf('slot:novaDrone:orbit:0:0') < tacIds.indexOf('slot:novaExp:0') &&
+        !tacIds.includes('slot:novaDrone:orbit:1:0') &&
+        !tacIds.includes('slot:novaDrone:player:1:0') &&
+        !tacIds.includes('slot:novaMega:0')
+
+      aAny.clearPrewarmQueue()
+      audio.airstrikeLock(true)
+      const megaIds = aAny.prewarmQueue.map((q) => q.id)
+      megaQueuePreserved =
+        megaIds.includes('slot:novaDrone:orbit:1:0') &&
+        megaIds.includes('slot:novaDrone:player:1:0') &&
+        megaIds.includes('slot:novaMega:0')
+    } finally {
+      aAny.clearPrewarmQueue()
+      window.setTimeout = origSetTimeout
+      aAny.offline = true
+      aAny.ctx = realCtx
+    }
+    // Verify Sandbox.launchNovaDrone('orbit') passes mega = false to airstrikeLock
+    const lockArgs: unknown[][] = []
+    const origLock = g.fx.audio.airstrikeLock.bind(g.fx.audio)
+    g.fx.audio.airstrikeLock = ((...args: [boolean?, boolean?]) => {
+      lockArgs.push(args)
+      return origLock(...args)
+    }) as typeof g.fx.audio.airstrikeLock
+    try {
+      g.reset()
+      gAny.launchNovaDrone(new V(0, 0, -14), 'orbit')
+    } finally {
+      g.fx.audio.airstrikeLock = origLock
+    }
+    const sandboxPassesTacticalFlag =
+      lockArgs.length === 1 && lockArgs[0][0] === true && lockArgs[0][1] === false
+    const h5TacticalNovaDroneLockPrewarmsTacticalNotMega =
+      tacticalQueueClean && megaQueuePreserved && sandboxPassesTacticalFlag
+
+    // H6: Unified 1P/wall-collapsed-3P predicate across #designatorHud and #reticle (no blackout, no boundary overlap)
+    g.reset()
+    g.select(kitForWeapon('novastrike'))
+    g.aiming = true
+    g.held = undefined
+    g.eye.set(0, 1.7, 0)
+    const desEl = document.getElementById('designatorHud')!
+    const retEl = document.getElementById('reticle')!
+
+    g.settings.third = false
+    g.camera.position.set(0, 1.7, 0)
+    hud.update()
+    const case1p = !desEl.hidden && retEl.hidden
+
+    g.settings.third = true
+    g.camera.position.set(0, 1.7, 1.5)
+    hud.update()
+    const caseNormal3p = desEl.hidden && !retEl.hidden
+
+    g.camera.position.set(0, 1.7, 0.73)
+    hud.update()
+    const caseExactBoundary = !desEl.hidden && retEl.hidden
+
+    g.camera.position.set(0, 1.7, 0.4)
+    hud.update()
+    const caseWallCollapsed3p = !desEl.hidden && retEl.hidden
+    const h6DesignatorHudAndReticleUnifiedWallCollapse =
+      case1p && caseNormal3p && caseExactBoundary && caseWallCollapsed3p
+
+    // H7: Sandbox.sync(alpha) interpolates launched Nova drones smoothly and skips unlaunched orbital drones
+    g.reset()
+    gAny.launchNovaDrone(new V(0, 0.5, -24), 'player')
+    g.tick()
+    const launchedDrone = g.novaDrones[0]
+    const movedEnough = launchedDrone.pos.distanceTo(launchedDrone.previous) > 0.2
+    const expectedMid = launchedDrone.pos.clone().lerp(launchedDrone.previous, 0.5)
+    g.sync(0.5)
+    const midMatches = launchedDrone.visual.root.position.distanceTo(expectedMid) < 1e-4
+    const midDiffersFromPos = launchedDrone.visual.root.position.distanceTo(launchedDrone.pos) > 0.05
+    g.sync(1)
+    const fullMatches = launchedDrone.visual.root.position.distanceTo(launchedDrone.pos) < 1e-6
+
+    g.reset()
+    gAny.launchNovaDrone(new V(0, 0.5, -24), 'orbit')
+    const orbitDrone = g.novaDrones[0]
+    const origVisPos = orbitDrone.visual.root.position.clone()
+    orbitDrone.previous.set(99, 99, 99)
+    g.sync(0.5)
+    const unlaunchedUntouched =
+      !orbitDrone.launched && orbitDrone.visual.root.position.distanceTo(origVisPos) < 1e-6
+    const h7NovaDroneSyncInterpolation =
+      movedEnough && midMatches && midDiffersFromPos && fullMatches && unlaunchedUntouched
+
+    g.reset()
+    return {
+      h1NovaVaporizationNegativeElevationCraters,
+      h2ExecuteBaseCrateringPurgesOwnerZeroDecalsKeepsPerimeterAndSlabs,
+      h3EffectsDecalMeshCarveDiscardWiredAndCompiles,
+      h4AudioVolumeSyncImmediateOnSliderAndDefaults,
+      h5TacticalNovaDroneLockPrewarmsTacticalNotMega,
+      h6DesignatorHudAndReticleUnifiedWallCollapse,
+      h7NovaDroneSyncInterpolation,
+    }
+  })
+
+  expect(results).toEqual({
+    h1NovaVaporizationNegativeElevationCraters: true,
+    h2ExecuteBaseCrateringPurgesOwnerZeroDecalsKeepsPerimeterAndSlabs: true,
+    h3EffectsDecalMeshCarveDiscardWiredAndCompiles: true,
+    h4AudioVolumeSyncImmediateOnSliderAndDefaults: true,
+    h5TacticalNovaDroneLockPrewarmsTacticalNotMega: true,
+    h6DesignatorHudAndReticleUnifiedWallCollapse: true,
+    h7NovaDroneSyncInterpolation: true,
+  })
+})
