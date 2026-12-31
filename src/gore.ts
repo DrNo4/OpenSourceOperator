@@ -1461,14 +1461,16 @@ function createBloodPoolMaterial(
             if (bThird > 0.04) {
               float dripFront = uDrip + (pore - 0.5) * mix(0.03, 0.014, bIsMetal);
               reveal = smoothstep(bThird - 0.035, bThird + 0.015, dripFront);
-              activeBead = exp(-pow((bThird - dripFront + 0.025) / 0.045, 2.0)) * reveal;
+              float beadD = (bThird - dripFront + 0.025) / 0.045;
+              activeBead = exp(-(beadD * beadD)) * reveal;
             }
           } else {
             // Floor pools: impact satellites (bFlowOrder < 0.02) hit immediately; central puddle creeps along channels!
             if (bFlowOrder > 0.02) {
               float front = uFlow + (pore - 0.5) * mix(0.055, 0.09, bIsSand);
               reveal = smoothstep(bFlowOrder - 0.075, bFlowOrder + 0.035, front);
-              activeBead = exp(-pow((bFlowOrder - front + 0.03) / 0.055, 2.0)) * reveal * (1.0 - smoothstep(0.88, 1.0, uFlow));
+              float beadD = (bFlowOrder - front + 0.03) / 0.055;
+              activeBead = exp(-(beadD * beadD)) * reveal * (1.0 - smoothstep(0.88, 1.0, uFlow));
             }
           }
 

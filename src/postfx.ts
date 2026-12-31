@@ -187,7 +187,7 @@ void main() {
       float sZ = linearizeDepth(sRaw);
       float delta = rayZ - sZ;
       if (delta > 0.022 && delta < thickness) {
-        hit = max(hit, smoothstep(thickness, 0.02, delta) * (1.0 - t * 0.45));
+        hit = max(hit, (1.0 - smoothstep(0.02, thickness, delta)) * (1.0 - t * 0.45));
       }
     }
     float cFade = 1.0 - smoothstep(26.0, 44.0, zC);
@@ -261,7 +261,7 @@ void main() {
   // Subtle realistic desert heat-mirage shimmer over sun-baked terrain (> 24m)
   vec2 sampleUv = vUv;
   if (uOutdoor > 0.1 && rawD < 0.9997 && linZ > 22.0 && vUv.y < 0.75) {
-    float hazeAmt = smoothstep(22.0, 72.0, linZ) * smoothstep(0.75, 0.22, vUv.y) * uOutdoor * (1.0 - uBulletTime * 0.65);
+    float hazeAmt = smoothstep(22.0, 72.0, linZ) * (1.0 - smoothstep(0.22, 0.75, vUv.y)) * uOutdoor * (1.0 - uBulletTime * 0.65);
     float wave = sin(vUv.y * 85.0 - uTime * 7.5 + sin(vUv.x * 28.0) * 2.0);
     sampleUv.x += wave * 0.00055 * hazeAmt;
     sampleUv.y += cos(vUv.x * 70.0 + uTime * 6.2) * 0.00032 * hazeAmt;
@@ -523,7 +523,7 @@ void evalLensBlood(
         float trailHalfW = dropSize * mix(0.42, 0.14, trailT);
         float td = abs(trailX) / max(trailHalfW, 1e-4);
         if (td < 1.1) {
-          float tm = smoothstep(1.05, 0.68, td) * (1.0 - trailT * 0.68) * smoothstep(0.0, 0.14, trailT);
+          float tm = (1.0 - smoothstep(0.68, 1.05, td)) * (1.0 - trailT * 0.68) * smoothstep(0.0, 0.14, trailT);
           float tDepth = tm * mix(0.44, 0.18, trailT);
           mask = max(mask, tm * 0.74);
           depthOut = max(depthOut, tDepth);
@@ -562,9 +562,10 @@ void evalLensBlood(
 
     if (dist < 1.06) {
       // Razor-crisp optical liquid contact angle edge (NOT a blurry dot!)
-      float m = smoothstep(1.03, 0.84, dist);
+      float m = 1.0 - smoothstep(0.84, 1.03, dist);
       float dome = sqrt(max(0.0, 1.0 - min(1.0, dist * dist)));
-      vec2 normal2 = normalize(sd + vec2(1e-5)) * clamp(dist, 0.0, 1.0);
+      float sdLen2 = dot(sd, sd);
+      vec2 normal2 = (sdLen2 > 1e-12 ? sd * inversesqrt(sdLen2) : vec2(0.0)) * clamp(dist, 0.0, 1.0);
       float localThick = (isHeavy ? 1.05 : isStreak ? 0.76 : 0.64) * (0.38 + 0.62 * dome);
       mask = max(mask, m);
       depthOut = max(depthOut, localThick * m);
@@ -763,6 +764,10 @@ export class PostFX {
   private supportedSamples: number[] | null = null
   private shadowCompileCam = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
   private finalizedPrograms = new WeakSet<object>()
+  private disposed = false
+  private prewarmEpoch = 0
+  private prewarmTimer = 0
+  private prewarmResolve: (() => void) | null = null
 
   constructor(private renderer: T.WebGLRenderer) {
     this.refreshCapabilities()
@@ -883,7 +888,21 @@ export class PostFX {
     return this.isSoftware
   }
 
+  cancelPrewarm() {
+    this.prewarmEpoch++
+    if (this.prewarmTimer) {
+      window.clearTimeout(this.prewarmTimer)
+      this.prewarmTimer = 0
+    }
+    const resolve = this.prewarmResolve
+    if (resolve) {
+      this.prewarmResolve = null
+      resolve()
+    }
+  }
+
   refreshCapabilities() {
+    this.cancelPrewarm()
     const gl = this.renderer.getContext()
     if (gl.isContextLost()) return
     this.isSoftware = detectSoftwareRenderer(this.renderer)
@@ -1124,7 +1143,9 @@ export class PostFX {
   ): Promise<void> {
     const r = this.renderer
     const gl = r.getContext()
-    if (gl.isContextLost()) return
+    if (this.disposed || gl.isContextLost()) return
+    this.cancelPrewarm()
+    const epoch = this.prewarmEpoch
 
     const worldTarget = this.worldTarget ?? this.sceneTarget
     const prevTarget = r.getRenderTarget()
@@ -1192,9 +1213,23 @@ export class PostFX {
     const deadline = performance.now() + (opts.timeoutMs ?? 4500)
 
     await new Promise<void>((resolve) => {
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        if (this.prewarmTimer) {
+          window.clearTimeout(this.prewarmTimer)
+          this.prewarmTimer = 0
+        }
+        if (this.prewarmResolve === finish) this.prewarmResolve = null
+        resolve()
+      }
+      this.prewarmResolve = finish
+
       const poll = () => {
-        if (gl.isContextLost()) {
-          resolve()
+        this.prewarmTimer = 0
+        if (this.disposed || epoch !== this.prewarmEpoch || gl.isContextLost()) {
+          finish()
           return
         }
         for (let i = pending.length - 1; i >= 0; i--) {
@@ -1213,20 +1248,20 @@ export class PostFX {
           }
         }
         if (pending.length === 0) {
-          resolve()
+          finish()
           return
         }
         if (performance.now() >= deadline) {
           for (let i = 0; i < pending.length; i++) finalize(pending[i])
           pending.length = 0
-          resolve()
+          finish()
           return
         }
-        window.setTimeout(poll, 8)
+        this.prewarmTimer = window.setTimeout(poll, 8)
       }
 
       if (hasParallel) poll()
-      else window.setTimeout(poll, 8)
+      else this.prewarmTimer = window.setTimeout(poll, 8)
     })
   }
 
@@ -1408,6 +1443,8 @@ export class PostFX {
   }
 
   dispose() {
+    this.disposed = true
+    this.cancelPrewarm()
     this.worldTarget?.depthTexture?.dispose()
     this.worldTarget?.dispose()
     this.sceneTarget?.dispose()

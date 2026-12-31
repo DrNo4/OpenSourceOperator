@@ -95,6 +95,7 @@ type DebrisChunk = {
   ttl: number
   bounces: number
   floorY: number
+  groundVer: number
 }
 
 type SurfaceChewZone = {
@@ -456,6 +457,8 @@ export class Effects {
   private previewLaserBeam!: T.Mesh
   private previewLaserMat!: T.MeshBasicMaterial
   private floorHeightAt: ((x: number, z: number) => number) | null = null
+  private floorHeightVersion: (() => number) | null = null
+  private floorSamplerEpoch = 0
   // Pinned prototype materials keep compiled dynamic VFX WebGLPrograms alive (`usedTimes >= 1`)!
   private pinnedPrewarmMats: T.Material[] | null = null
 
@@ -467,8 +470,10 @@ export class Effects {
   }
 
   /** Optional dynamic crater floor sampler so explosion slabs/debris fall inside carved craters instead of hovering at y = 0! */
-  setFloorHeightSampler(fn: ((x: number, z: number) => number) | null) {
+  setFloorHeightSampler(fn: ((x: number, z: number) => number) | null, getVersion?: () => number) {
     this.floorHeightAt = fn
+    this.floorHeightVersion = getVersion ?? null
+    this.floorSamplerEpoch++
   }
 
   constructor(private scene: T.Scene) {
@@ -1275,6 +1280,7 @@ export class Effects {
             ttl: 0,
             bounces: 0,
             floorY: 0.03,
+            groundVer: -1,
           })
         }
       } else {
@@ -1300,6 +1306,7 @@ export class Effects {
       d.ttl = 2.6 + Math.random() * 2.2
       d.bounces = 0
       d.floorY = baseFloor
+      d.groundVer = -1
       const sc = scale * (0.55 + Math.random() * 0.85)
       d.scale.set(sc * (0.7 + Math.random() * 0.6), sc * (0.45 + Math.random() * 0.6), sc)
       _dummy.position.copy(d.pos)
@@ -1348,6 +1355,7 @@ export class Effects {
             ttl: 0,
             bounces: 0,
             floorY: 0.045,
+            groundVer: -1,
           })
         }
       } else {
@@ -1377,6 +1385,7 @@ export class Effects {
       d.ttl = 5.5 + Math.random() * 3.5
       d.bounces = 0
       d.floorY = baseFloor
+      d.groundVer = -1
       const sc = scale * (0.65 + Math.random() * 0.75)
       d.scale.set(
         sc * (0.8 + Math.random() * 0.75),
@@ -1421,6 +1430,7 @@ export class Effects {
             ttl: 0,
             bounces: 0,
             floorY: 0.025,
+            groundVer: -1,
           })
         }
       } else {
@@ -1450,6 +1460,7 @@ export class Effects {
       d.ttl = 4.2 + Math.random() * 2.5
       d.bounces = 0
       d.floorY = baseFloor
+      d.groundVer = -1
       const sc = scale * (0.65 + Math.random() * 0.95)
       d.scale.set(sc * 0.9, sc * (0.8 + Math.random() * 0.6), sc * 0.28)
       _dummy.position.copy(d.pos)
@@ -1497,6 +1508,7 @@ export class Effects {
             ttl: 0,
             bounces: 0,
             floorY: 0.025,
+            groundVer: -1,
           })
         }
       } else {
@@ -1527,6 +1539,7 @@ export class Effects {
       d.ttl = 5.0 + Math.random() * 3.0
       d.bounces = 0
       d.floorY = baseFloor
+      d.groundVer = -1
       const sc = scale * (0.65 + Math.random() * 1.1)
       d.scale.set(sc * (0.75 + Math.random() * 0.5), sc * (0.85 + Math.random() * 0.75), sc * 0.58)
       _dummy.position.copy(d.pos)
@@ -4347,6 +4360,8 @@ export class Effects {
 
     // Update tumbling 3D surface debris chunks, wreckage slabs & glittering glass shards
     if (dt > 0) {
+      const hasGroundVer = this.floorHeightVersion !== null
+      const curGroundVer = hasGroundVer ? this.floorSamplerEpoch * 1048576 + this.floorHeightVersion!() : -1
       const stepDebrisPool = (
         list: DebrisChunk[],
         count: number,
@@ -4376,16 +4391,26 @@ export class Effects {
             continue
           }
           let moved = false
-          const groundH =
-            d.floorY <= 0.14 && this.floorHeightAt
-              ? Math.min(d.floorY, this.floorHeightAt(d.pos.x, d.pos.z) + floorY)
-              : d.floorY
+          let groundH = d.floorY
+          let sampled = false
           // Wake settled debris if a subsequent explosion carves a deeper crater directly beneath it!
-          if (d.bounces >= 4 && d.pos.y > groundH + 0.06) {
-            d.bounces = 2
-            d.vel.y = Math.min(d.vel.y, -0.5)
+          if (d.bounces >= 4) {
+            if (d.floorY <= 0.14 && this.floorHeightAt && (!hasGroundVer || d.groundVer !== curGroundVer)) {
+              groundH = Math.min(d.floorY, this.floorHeightAt(d.pos.x, d.pos.z) + floorY)
+              sampled = true
+              if (d.pos.y > groundH + 0.06) {
+                d.bounces = 2
+                d.vel.y = Math.min(d.vel.y, -0.5)
+                d.groundVer = -1
+              } else if (hasGroundVer) {
+                d.groundVer = curGroundVer
+              }
+            }
           }
           if (d.bounces < 4) {
+            if (!sampled && d.floorY <= 0.14 && this.floorHeightAt) {
+              groundH = Math.min(d.floorY, this.floorHeightAt(d.pos.x, d.pos.z) + floorY)
+            }
             d.pos.addScaledVector(d.vel, dt)
             d.vel.y -= gravity * dt
             d.euler.x += d.rot.x * dt
@@ -4398,6 +4423,7 @@ export class Effects {
               d.vel.z *= 0.56
               d.rot.multiplyScalar(0.52)
               d.bounces++
+              if (d.bounces >= 4 && hasGroundVer) d.groundVer = curGroundVer
             }
             moved = true
           }

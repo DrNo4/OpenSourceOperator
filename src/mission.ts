@@ -1366,17 +1366,32 @@ export class MissionController {
             aliveEnemies.length > 0 &&
             aliveEnemies.length < desiredDefenders
           ) {
-            const contactRef = this.hasAssaultContact ? this.assaultContactPos : playerPos
             let bestCaller = aliveEnemies[0]
             let bestScore = -Infinity
             for (const cand of aliveEnemies) {
               let s = 0
-              if (cand.role === 'rifleman' || cand.role === 'recon' || cand.role === 'medic') s += 3
-              if (cand.ai.zone === 'courtyard' || cand.ai.zone === 'citadel' || cand.ai.zone === 'checkpoint') {
-                s += 2.2
+              if (cand.role === 'rifleman' || cand.role === 'recon' || cand.role === 'medic') s += 3.0
+              else s += 0.8
+              if (cand.ai.zone === 'courtyard') s += 2.8
+              else if (cand.ai.zone === 'citadel') s += 2.2
+              else if (cand.ai.zone === 'west_ridge' || cand.ai.zone === 'east_depot') s += 1.2
+              else if (cand.ai.zone === 'checkpoint') s += 0.4
+
+              let nearestThreat = cand.pos.distanceTo(playerPos)
+              for (let f = 0; f < bots.length; f++) {
+                const fb = bots[f]
+                if (!fb.alive || fb.team !== 'friendly') continue
+                const df = cand.pos.distanceTo(fb.pos)
+                if (df < nearestThreat) nearestThreat = df
               }
-              const dC = cand.pos.distanceTo(contactRef)
-              if (dC >= 8 && dC <= 58) s += 2.4
+              if (nearestThreat < 14) s -= 6.0
+              else if (nearestThreat < 22) s -= 2.5
+              else if (nearestThreat <= 85) s += 3.0 - Math.abs(nearestThreat - 48) * 0.03
+              else s += 1.0
+
+              if (cand.ai.suppression < 0.35) s += 1.2
+              if (cand.ai.state === 'inCover') s += 0.8
+
               if (s > bestScore) {
                 bestScore = s
                 bestCaller = cand

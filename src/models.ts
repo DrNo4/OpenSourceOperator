@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
 import {
   V,
   bake,
@@ -1772,6 +1773,208 @@ let _sharedPodShieldGeo: T.CylinderGeometry | null = null
 let _sharedPodBowGeo: T.LatheGeometry | null = null
 let _sharedPodPlumeGeo: T.LatheGeometry | null = null
 
+const podCyanLit = lit(0x4cf4ff, 2.8)
+const podCabinLit = lit(0x70f8ff, 2.4)
+const podRadiatorWarm = lit(0xff7c34, 1.4)
+const gunshipCrimsonLit = lit(0xff2e20, 2.8)
+const gunshipCabinLit = lit(0xff381c, 2.2)
+
+type BakedMeshTemplate = {
+  geo: T.BufferGeometry
+  mat: T.Material
+  castShadow: boolean
+  receiveShadow: boolean
+}
+
+type PodGeometryTemplate = {
+  heatCollarGeo: T.CylinderGeometry
+  plinthRingGeo: T.CylinderGeometry
+  dockCollarGeo: T.CylinderGeometry
+  clawGeo: RoundedBoxGeometry
+  glacisGeo: RoundedBoxGeometry
+  glacisCapGeo: RoundedBoxGeometry
+  badgeGeo: T.PlaneGeometry
+  pylonBaseGeo: RoundedBoxGeometry
+  pylonArmGeo: RoundedBoxGeometry
+  pylonRailGeo: RoundedBoxGeometry
+  pylonCapGeo: RoundedBoxGeometry
+  sideDecalGeo: T.PlaneGeometry
+  capsuleParts: BakedMeshTemplate[]
+  doorLeftParts: BakedMeshTemplate[]
+  doorRightParts: BakedMeshTemplate[]
+  legUpperParts: BakedMeshTemplate[]
+  footBodyParts: BakedMeshTemplate[]
+}
+
+let _podGeoTemplate: PodGeometryTemplate | null = null
+
+function markSharedGeo<G extends T.BufferGeometry>(geo: G): G {
+  geo.userData.shared = true
+  return geo
+}
+
+function extractBakedTemplate(grp: T.Group): BakedMeshTemplate[] {
+  bake(grp)
+  const parts: BakedMeshTemplate[] = []
+  for (const child of grp.children) {
+    if (child instanceof T.Mesh) {
+      markSharedGeo(child.geometry)
+      parts.push({
+        geo: child.geometry,
+        mat: child.material as T.Material,
+        castShadow: child.castShadow,
+        receiveShadow: child.receiveShadow,
+      })
+    }
+  }
+  return parts
+}
+
+function appendBakedTemplate(parent: T.Object3D, parts: readonly BakedMeshTemplate[]) {
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]
+    const m = new T.Mesh(p.geo, p.mat)
+    m.castShadow = p.castShadow
+    m.receiveShadow = p.receiveShadow
+    parent.add(m)
+  }
+}
+
+function getPodGeometryTemplate(): PodGeometryTemplate {
+  if (_podGeoTemplate) return _podGeoTemplate
+
+  const ceramicWhite = polymer(0xe3e8ed, 0.36, 0.12)
+  const ceramicTrim = polymer(0xc8d2dc, 0.42, 0.16)
+  const carbonDark = polymer(0x182029, 0.48, 0.3)
+  const carbonDeep = polymer(0x11171f, 0.56, 0.24)
+  const titanium = metal(0x6d7d8c, 0.26, 0.86, 1.45)
+  const darkAlloy = metal(0x2d3844, 0.34, 0.82, 1.3)
+  const viewportGlass = glass(0x163c4c, 0.84, 0.05, 1.9)
+
+  // Baked upper capsule hull template (shared across all 24 pooled drop pods)
+  const capsuleBody = new T.Group()
+  cylinder(capsuleBody, carbonDark, 0, 0.36, 0, 0.62, 0.16, 8, 0.64)
+  cylinder(capsuleBody, darkAlloy, 0, 0.48, 0, 0.6, 0.12, 8, 0.58)
+  box(capsuleBody, darkAlloy, 0, 0.42, 0.06, 0.72, 0.08, 0.82, 0.01)
+
+  const rearWall = box(capsuleBody, ceramicWhite, 0, 1.24, -0.48, 0.68, 1.48, 0.18, 0.03)
+  rearWall.rotation.x = 0.08
+  for (const s of [-1, 1]) {
+    const rearDiag = box(capsuleBody, ceramicWhite, s * 0.44, 1.22, -0.28, 0.44, 1.46, 0.16, 0.025)
+    rearDiag.rotation.y = s * -0.74
+    rearDiag.rotation.x = 0.06
+
+    const sideWall = box(capsuleBody, ceramicWhite, s * 0.5, 1.2, 0.14, 0.16, 1.44, 0.62, 0.025)
+    sideWall.rotation.z = s * 0.075
+    box(capsuleBody, carbonDeep, s * 0.4, 1.16, 0.12, 0.06, 1.42, 0.66)
+    box(capsuleBody, titanium, s * 0.39, 1.16, 0.48, 0.08, 1.48, 0.1, 0.015)
+
+    const ribRear = box(capsuleBody, titanium, s * 0.54, 1.22, -0.42, 0.09, 1.46, 0.14, 0.015)
+    ribRear.rotation.y = s * -0.68
+    ribRear.rotation.z = s * 0.06
+
+    const louver = box(capsuleBody, carbonDark, s * 0.56, 1.02, -0.22, 0.12, 0.56, 0.24, 0.015)
+    louver.rotation.y = s * -0.6
+    for (let lv = 0; lv < 4; lv++) {
+      const fin = box(capsuleBody, titanium, s * 0.6, 0.84 + lv * 0.12, -0.23, 0.08, 0.028, 0.2)
+      fin.rotation.y = s * -0.6
+      fin.rotation.z = s * 0.32
+    }
+    const ventGlow = box(capsuleBody, podRadiatorWarm, s * 0.58, 1.02, -0.22, 0.04, 0.44, 0.12)
+    ventGlow.rotation.y = s * -0.6
+
+    cylinder(capsuleBody, titanium, s * 0.33, 1.16, 0.39, 0.018, 0.88, 8)
+    box(capsuleBody, ceramicTrim, s * 0.15, 1.32, -0.24, 0.1, 0.42, 0.06, 0.015)
+  }
+
+  box(capsuleBody, carbonDeep, 0, 1.16, -0.34, 0.68, 1.42, 0.08)
+  box(capsuleBody, carbonDark, 0, 1.12, -0.27, 0.44, 0.96, 0.1, 0.03)
+  box(capsuleBody, ceramicTrim, 0, 1.56, -0.24, 0.28, 0.2, 0.1, 0.025)
+  box(capsuleBody, titanium, 0, 0.92, -0.21, 0.34, 0.08, 0.05, 0.01)
+  box(capsuleBody, podCabinLit, 0, 1.84, 0.14, 0.52, 0.04, 0.28)
+  box(capsuleBody, podCyanLit, 0, 1.72, -0.29, 0.38, 0.045, 0.03)
+
+  cylinder(capsuleBody, carbonDark, 0, 1.98, 0, 0.44, 0.24, 8, 0.56)
+  cylinder(capsuleBody, ceramicWhite, 0, 2.16, 0, 0.32, 0.18, 8, 0.44)
+  cylinder(capsuleBody, carbonDark, 0, 2.32, 0, 0.22, 0.16, 8, 0.31)
+  cylinder(capsuleBody, titanium, 0, 2.44, 0, 0.11, 0.1, 8, 0.19)
+  cylinder(capsuleBody, podCyanLit, 0, 1.9, 0, 0.56, 0.055, 8, 0.57)
+
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + Math.PI / 4
+    const ca = Math.cos(a)
+    const sa = Math.sin(a)
+    const nacelle = box(capsuleBody, carbonDark, ca * 0.62, 1.66, sa * 0.62, 0.22, 0.44, 0.24, 0.03)
+    nacelle.rotation.y = -a
+    const nozzle = cylinder(capsuleBody, titanium, ca * 0.65, 1.38, sa * 0.65, 0.125, 0.2, 10, 0.085)
+    nozzle.rotation.z = ca * 0.22
+    nozzle.rotation.x = -sa * 0.22
+    const nRing = cylinder(capsuleBody, podCyanLit, ca * 0.64, 1.46, sa * 0.64, 0.1, 0.035, 8)
+    nRing.rotation.z = ca * 0.22
+    nRing.rotation.x = -sa * 0.22
+    const vane = box(capsuleBody, ceramicTrim, ca * 0.46, 2.18, sa * 0.46, 0.24, 0.34, 0.055, 0.01)
+    vane.rotation.y = -a
+    vane.rotation.z = -ca * 0.34
+    vane.rotation.x = sa * 0.34
+  }
+  for (const s of [-1, 1]) {
+    const ant = cylinder(capsuleBody, titanium, s * 0.15, 2.58, -0.14, 0.012, 0.44, 6, 0.006)
+    ant.rotation.x = -0.22
+    ant.rotation.z = s * -0.1
+  }
+  const capsuleParts = extractBakedTemplate(capsuleBody)
+
+  const buildDoorTemplate = (side: -1 | 1) => {
+    const doorBody = new T.Group()
+    const innerX = -side * 0.19
+    box(doorBody, ceramicWhite, innerX, 0.72, 0.04, 0.37, 1.44, 0.09, 0.02)
+    box(doorBody, carbonDark, innerX, 0.72, -0.01, 0.34, 1.38, 0.04)
+    box(doorBody, carbonDark, innerX, 1.34, 0.08, 0.34, 0.16, 0.04, 0.01)
+    box(doorBody, carbonDark, innerX, 0.14, 0.08, 0.34, 0.22, 0.04, 0.01)
+    box(doorBody, viewportGlass, innerX - side * 0.02, 1.1, 0.085, 0.26, 0.14, 0.03, 0.01)
+    box(doorBody, titanium, -side * 0.03, 1.2, 0.06, 0.06, 0.18, 0.08, 0.01)
+    box(doorBody, titanium, -side * 0.03, 0.3, 0.06, 0.06, 0.18, 0.08, 0.01)
+    box(doorBody, podCyanLit, -side * 0.365, 0.72, 0.085, 0.028, 0.88, 0.03)
+    box(doorBody, podCyanLit, innerX, 0.32, 0.092, 0.28, 0.04, 0.02)
+    return extractBakedTemplate(doorBody)
+  }
+  const doorLeftParts = buildDoorTemplate(-1)
+  const doorRightParts = buildDoorTemplate(1)
+
+  const legUpper = new T.Group()
+  box(legUpper, carbonDark, 0.02, -0.26, 0, 0.12, 0.48, 0.15, 0.02)
+  box(legUpper, ceramicTrim, 0.06, -0.22, 0, 0.06, 0.36, 0.11, 0.01)
+  cylinder(legUpper, titanium, 0, -0.58, 0, 0.042, 0.48, 8, 0.048)
+  cylinder(legUpper, podCyanLit, 0, -0.44, 0, 0.049, 0.03, 8)
+  const legUpperParts = extractBakedTemplate(legUpper)
+
+  const footBody = new T.Group()
+  box(footBody, darkAlloy, 0.04, -0.02, 0, 0.26, 0.07, 0.2, 0.015)
+  box(footBody, carbonDark, 0.04, -0.06, 0, 0.22, 0.03, 0.18)
+  const footBodyParts = extractBakedTemplate(footBody)
+
+  _podGeoTemplate = {
+    heatCollarGeo: markSharedGeo(new T.CylinderGeometry(0.68, 0.76, 0.15, 8)),
+    plinthRingGeo: markSharedGeo(new T.CylinderGeometry(0.63, 0.69, 0.14, 8)),
+    dockCollarGeo: markSharedGeo(new T.CylinderGeometry(0.45, 0.48, 0.05, 8)),
+    clawGeo: markSharedGeo(new RoundedBoxGeometry(0.16, 0.14, 0.24, 2, 0.02)),
+    glacisGeo: markSharedGeo(new RoundedBoxGeometry(1.18, 0.34, 0.14, 2, 0.025)),
+    glacisCapGeo: markSharedGeo(new RoundedBoxGeometry(1.24, 0.08, 0.12, 2, 0.015)),
+    badgeGeo: markSharedGeo(new T.PlaneGeometry(0.72, 0.18)),
+    pylonBaseGeo: markSharedGeo(new RoundedBoxGeometry(0.14, 0.24, 0.16, 2, 0.02)),
+    pylonArmGeo: markSharedGeo(new RoundedBoxGeometry(0.11, 0.58, 0.14, 2, 0.02)),
+    pylonRailGeo: markSharedGeo(new RoundedBoxGeometry(0.05, 0.64, 0.08, 2, 0.01)),
+    pylonCapGeo: markSharedGeo(new RoundedBoxGeometry(0.13, 0.1, 0.15, 2, 0.015)),
+    sideDecalGeo: markSharedGeo(new T.PlaneGeometry(0.54, 1.18)),
+    capsuleParts,
+    doorLeftParts,
+    doorRightParts,
+    legUpperParts,
+    footBodyParts,
+  }
+  return _podGeoTemplate
+}
+
 function getSharedPodGeos() {
   if (!_sharedPodShieldGeo) {
     _sharedPodShieldGeo = new T.CylinderGeometry(0.87, 0.87, 0.84, 24, 1, true, -0.82, 1.64)
@@ -1827,18 +2030,7 @@ export type OrbitalDropPodLeg = {
  */
 export function orbitalDropPod(podIndex = 0) {
   const root = new T.Group()
-
-  // Corporate Aerospace Prototype Palette: Ceramic-White & Dark Carbon + Brushed Titanium + Electric Cyan
-  const ceramicWhite = polymer(0xe3e8ed, 0.36, 0.12)
-  const ceramicTrim = polymer(0xc8d2dc, 0.42, 0.16)
-  const carbonDark = polymer(0x182029, 0.48, 0.3)
-  const carbonDeep = polymer(0x11171f, 0.56, 0.24)
-  const titanium = metal(0x6d7d8c, 0.26, 0.86, 1.45)
-  const darkAlloy = metal(0x2d3844, 0.34, 0.82, 1.3)
-  const viewportGlass = glass(0x163c4c, 0.84, 0.05, 1.9)
-  const cyanLit = lit(0x4cf4ff, 2.8)
-  const cabinLit = lit(0x70f8ff, 2.4)
-  const radiatorWarm = lit(0xff7c34, 1.4)
+  const tpl = getPodGeometryTemplate()
 
   // =========================================================================
   // 1. LOWER STAGE — TACTICAL HARD-LIGHT COVER PLINTH (stays anchored on LZ, then nanite-dissolves!)
@@ -1896,36 +2088,27 @@ export function orbitalDropPod(podIndex = 0) {
   applyNaniteDissolveShader(plinthBadgeMat, naniteUniforms)
 
   // Charred hex-tiled carbon-ceramic ablative heat-shield collar (glows orange-hot after touchdown!)
-  cylinder(plinthGroup, heatShieldMat, 0, 0.075, 0, 0.76, 0.15, 8, 0.68)
+  mesh(plinthGroup, tpl.heatCollarGeo, heatShieldMat, 0, 0.075, 0)
   // Heavy carbon crash-anchor plinth ring + titanium magnetic docking collar
-  cylinder(plinthGroup, plinthCarbonMat, 0, 0.2, 0, 0.69, 0.14, 8, 0.63)
-  cylinder(plinthGroup, plinthTitaniumMat, 0, 0.28, 0, 0.48, 0.05, 8, 0.45)
+  mesh(plinthGroup, tpl.plinthRingGeo, plinthCarbonMat, 0, 0.2, 0)
+  mesh(plinthGroup, tpl.dockCollarGeo, plinthTitaniumMat, 0, 0.28, 0)
 
   // 4 ground-biting titanium anchor claws locking the plinth into the desert sand
   for (let i = 0; i < 4; i++) {
     const a = (i * Math.PI) / 2 + Math.PI / 4
-    const claw = box(
-      plinthGroup,
-      plinthTitaniumMat,
-      Math.cos(a) * 0.74,
-      0.09,
-      Math.sin(a) * 0.74,
-      0.16,
-      0.14,
-      0.24,
-      0.02,
-    )
+    const claw = mesh(plinthGroup, tpl.clawGeo, plinthTitaniumMat, Math.cos(a) * 0.74, 0.09, Math.sin(a) * 0.74)
     claw.rotation.y = -a
     claw.rotation.z = -0.34
   }
 
   // Front angled ceramic-white armored ballistic kick-plate facing enemy threat (+Z)
-  const glacis = box(plinthGroup, plinthCeramicMat, 0, 0.2, 0.56, 1.18, 0.34, 0.14, 0.025)
+  const glacis = mesh(plinthGroup, tpl.glacisGeo, plinthCeramicMat, 0, 0.2, 0.56)
   glacis.rotation.x = -0.24
-  const glacisCap = box(plinthGroup, plinthCarbonMat, 0, 0.35, 0.51, 1.24, 0.08, 0.12, 0.015)
+  const glacisCap = mesh(plinthGroup, tpl.glacisCapGeo, plinthCarbonMat, 0, 0.35, 0.51)
   glacisCap.rotation.x = -0.15
   // Front Aegis Barricade corporate nameplate
-  const badge = decal(plinthGroup, plinthBadgeMat, 0, 0.19, 0.64, 0.72, 0.18)
+  const badge = mesh(plinthGroup, tpl.badgeGeo, plinthBadgeMat, 0, 0.19, 0.64)
+  badge.castShadow = false
   badge.rotation.x = -0.24
   // Horizontal glowing cyan emitter bar along top of kick-plate
   const plinthEmitterMat = new T.MeshBasicMaterial({
@@ -1941,11 +2124,11 @@ export function orbitalDropPod(podIndex = 0) {
   const makePylon = (side: -1 | 1) => {
     const pivot = group(plinthGroup, side * 0.64, 0.24, 0.24)
     // Main ceramic-white & titanium housing arm (length ~0.82m along +Y when upright)
-    box(pivot, plinthCarbonMat, 0, 0.12, 0, 0.14, 0.24, 0.16, 0.02)
-    box(pivot, plinthCeramicMat, side * 0.02, 0.44, 0, 0.11, 0.58, 0.14, 0.02)
-    box(pivot, plinthTitaniumMat, side * -0.03, 0.48, 0.02, 0.05, 0.64, 0.08, 0.01)
+    mesh(pivot, tpl.pylonBaseGeo, plinthCarbonMat, 0, 0.12, 0)
+    mesh(pivot, tpl.pylonArmGeo, plinthCeramicMat, side * 0.02, 0.44, 0)
+    mesh(pivot, tpl.pylonRailGeo, plinthTitaniumMat, side * -0.03, 0.48, 0.02)
     // Emitter tip cap
-    box(pivot, plinthCarbonMat, 0, 0.78, 0, 0.13, 0.1, 0.15, 0.015)
+    mesh(pivot, tpl.pylonCapGeo, plinthCarbonMat, 0, 0.78, 0)
     // Inner glowing cyan hard-light projector lens bar
     const lens = box(pivot, plinthEmitterMat, -side * 0.058, 0.44, 0.02, 0.026, 0.62, 0.05)
     lens.castShadow = lens.receiveShadow = false
@@ -1973,99 +2156,13 @@ export function orbitalDropPod(podIndex = 0) {
   const capsuleGroup = group(root)
 
   const capsuleBody = group(capsuleGroup)
-  // Lower carbon docking skirt & thruster ring (y = 0.28..0.60m, sitting cleanly on plinth deck)
-  cylinder(capsuleBody, carbonDark, 0, 0.36, 0, 0.62, 0.16, 8, 0.64)
-  cylinder(capsuleBody, darkAlloy, 0, 0.48, 0, 0.6, 0.12, 8, 0.58)
-  // Cabin deck grating floor inside the bay (y = 0.36..0.44m)
-  box(capsuleBody, darkAlloy, 0, 0.42, 0.06, 0.72, 0.08, 0.82, 0.01)
-
-  // Sculpted faceted stealth hull wrapping Left, Rear-Left, Rear, Rear-Right, Right — leaving front +Z cabin hollow!
-  // Rear curved-faceted armor spine (z = -0.44)
-  const rearWall = box(capsuleBody, ceramicWhite, 0, 1.24, -0.48, 0.68, 1.48, 0.18, 0.03)
-  rearWall.rotation.x = 0.08
-  // Rear-left & rear-right chamfered ceramic stealth panels (angled 42 deg)
-  for (const s of [-1, 1]) {
-    const rearDiag = box(capsuleBody, ceramicWhite, s * 0.44, 1.22, -0.28, 0.44, 1.46, 0.16, 0.025)
-    rearDiag.rotation.y = s * -0.74
-    rearDiag.rotation.x = 0.06
-
-    // Left & right armored side flank bulkheads framing the troop bay
-    const sideWall = box(capsuleBody, ceramicWhite, s * 0.5, 1.2, 0.14, 0.16, 1.44, 0.62, 0.025)
-    sideWall.rotation.z = s * 0.075
-    // Dark carbon inner bulkhead liner + recessed titanium frame posts along doorframe
-    box(capsuleBody, carbonDeep, s * 0.4, 1.16, 0.12, 0.06, 1.42, 0.66)
-    box(capsuleBody, titanium, s * 0.39, 1.16, 0.48, 0.08, 1.48, 0.1, 0.015)
-
-    // Exterior brushed titanium aerodynamic corner ribs
-    const ribRear = box(capsuleBody, titanium, s * 0.54, 1.22, -0.42, 0.09, 1.46, 0.14, 0.015)
-    ribRear.rotation.y = s * -0.68
-    ribRear.rotation.z = s * 0.06
-
-    // Recessed cryo-radiator cooling louver pods on rear flanks (where steam vents on landing!)
-    const louver = box(capsuleBody, carbonDark, s * 0.56, 1.02, -0.22, 0.12, 0.56, 0.24, 0.015)
-    louver.rotation.y = s * -0.6
-    for (let lv = 0; lv < 4; lv++) {
-      const fin = box(capsuleBody, titanium, s * 0.6, 0.84 + lv * 0.12, -0.23, 0.08, 0.028, 0.2)
-      fin.rotation.y = s * -0.6
-      fin.rotation.z = s * 0.32
-    }
-    const ventGlow = box(capsuleBody, radiatorWarm, s * 0.58, 1.02, -0.22, 0.04, 0.44, 0.12)
-    ventGlow.rotation.y = s * -0.6
-
-    // Interior brushed-titanium exit grab rails & harness shoulder straps
-    cylinder(capsuleBody, titanium, s * 0.33, 1.16, 0.39, 0.018, 0.88, 8)
-    box(capsuleBody, ceramicTrim, s * 0.15, 1.32, -0.24, 0.1, 0.42, 0.06, 0.015)
-  }
-
-  // Interior recessed troop cabin: ergonomic crash-harness backrest, headrest, rear telemetry strip & overhead bay light!
-  box(capsuleBody, carbonDeep, 0, 1.16, -0.34, 0.68, 1.42, 0.08)
-  box(capsuleBody, carbonDark, 0, 1.12, -0.27, 0.44, 0.96, 0.1, 0.03)
-  box(capsuleBody, ceramicTrim, 0, 1.56, -0.24, 0.28, 0.2, 0.1, 0.025)
-  box(capsuleBody, titanium, 0, 0.92, -0.21, 0.34, 0.08, 0.05, 0.01)
-  box(capsuleBody, cabinLit, 0, 1.84, 0.14, 0.52, 0.04, 0.28)
-  box(capsuleBody, cyanLit, 0, 1.72, -0.29, 0.38, 0.045, 0.03)
-
-  // Upper structural collar, chamfered carbon aerospace crown & 4 aero-brake stabilizer vanes
-  cylinder(capsuleBody, carbonDark, 0, 1.98, 0, 0.44, 0.24, 8, 0.56)
-  cylinder(capsuleBody, ceramicWhite, 0, 2.16, 0, 0.32, 0.18, 8, 0.44)
-  cylinder(capsuleBody, carbonDark, 0, 2.32, 0, 0.22, 0.16, 8, 0.31)
-  cylinder(capsuleBody, titanium, 0, 2.44, 0, 0.11, 0.1, 8, 0.19)
-  // Glowing cyan Task Force Aegis orbital collar band
-  cylinder(capsuleBody, cyanLit, 0, 1.9, 0, 0.56, 0.055, 8, 0.57)
-
-  // 4 vectored upper thruster nacelles + canted upper aero-brake fins at 45° corners
-  for (let i = 0; i < 4; i++) {
-    const a = (i * Math.PI) / 2 + Math.PI / 4
-    const ca = Math.cos(a)
-    const sa = Math.sin(a)
-    // Gimbaled thruster housing & exhaust nozzle bell
-    const nacelle = box(capsuleBody, carbonDark, ca * 0.62, 1.66, sa * 0.62, 0.22, 0.44, 0.24, 0.03)
-    nacelle.rotation.y = -a
-    const nozzle = cylinder(capsuleBody, titanium, ca * 0.65, 1.38, sa * 0.65, 0.125, 0.2, 10, 0.085)
-    nozzle.rotation.z = ca * 0.22
-    nozzle.rotation.x = -sa * 0.22
-    // Thruster nozzle accent cyan ring
-    const nRing = cylinder(capsuleBody, cyanLit, ca * 0.64, 1.46, sa * 0.64, 0.1, 0.035, 8)
-    nRing.rotation.z = ca * 0.22
-    nRing.rotation.x = -sa * 0.22
-    // Canted upper aero-brake drag vane
-    const vane = box(capsuleBody, ceramicTrim, ca * 0.46, 2.18, sa * 0.46, 0.24, 0.34, 0.055, 0.01)
-    vane.rotation.y = -a
-    vane.rotation.z = -ca * 0.34
-    vane.rotation.x = sa * 0.34
-  }
-  // Twin swept dorsal comms antennae
-  for (const s of [-1, 1]) {
-    const ant = cylinder(capsuleBody, titanium, s * 0.15, 2.58, -0.14, 0.012, 0.44, 6, 0.006)
-    ant.rotation.x = -0.22
-    ant.rotation.z = s * -0.1
-  }
-  bake(capsuleBody)
+  appendBakedTemplate(capsuleBody, tpl.capsuleParts)
 
   // Procedural Aegis corporate livery stencil panels (`AEGIS // 01..08`) on Left & Right ceramic flanks
   const panelMat = getAegisPodPanelMaterial(podIndex)
   for (const s of [-1, 1]) {
-    const sideDecal = decal(capsuleGroup, panelMat, s * 0.59, 1.2, 0.14, 0.54, 1.18)
+    const sideDecal = mesh(capsuleGroup, tpl.sideDecalGeo, panelMat, s * 0.59, 1.2, 0.14)
+    sideDecal.castShadow = false
     sideDecal.rotation.order = 'ZYX'
     sideDecal.rotation.y = s * (Math.PI / 2)
     sideDecal.rotation.x = 0
@@ -2073,29 +2170,13 @@ export function orbitalDropPod(podIndex = 0) {
   }
 
   // Twin Split-Clamshell Armored Blast Doors (hinged on left/right vertical frames so front exit stays 100% clear!)
-  const makeDoor = (side: -1 | 1) => {
-    const pivot = group(capsuleGroup, side * 0.38, 0.4, 0.5)
-    const doorBody = group(pivot)
-    const innerX = -side * 0.19
-    // Outer ceramic-white beveled armored door leaf
-    box(doorBody, ceramicWhite, innerX, 0.72, 0.04, 0.37, 1.44, 0.09, 0.02)
-    // Inner dark carbon structural reinforcement backing
-    box(doorBody, carbonDark, innerX, 0.72, -0.01, 0.34, 1.38, 0.04)
-    // Top & bottom beveled carbon armor brow / kick strip
-    box(doorBody, carbonDark, innerX, 1.34, 0.08, 0.34, 0.16, 0.04, 0.01)
-    box(doorBody, carbonDark, innerX, 0.14, 0.08, 0.34, 0.22, 0.04, 0.01)
-    // Tinted ballistic armored viewport slit near eye height
-    box(doorBody, viewportGlass, innerX - side * 0.02, 1.1, 0.085, 0.26, 0.14, 0.03, 0.01)
-    // Brushed titanium hinge knuckles + center cyan magnetic seam lock bar
-    box(doorBody, titanium, -side * 0.03, 1.2, 0.06, 0.06, 0.18, 0.08, 0.01)
-    box(doorBody, titanium, -side * 0.03, 0.3, 0.06, 0.06, 0.18, 0.08, 0.01)
-    box(doorBody, cyanLit, -side * 0.365, 0.72, 0.085, 0.028, 0.88, 0.03)
-    box(doorBody, cyanLit, innerX, 0.32, 0.092, 0.28, 0.04, 0.02)
-    bake(doorBody)
-    return pivot
-  }
-  const doorLeftPivot = makeDoor(-1)
-  const doorRightPivot = makeDoor(1)
+  const doorLeftPivot = group(capsuleGroup, -0.38, 0.4, 0.5)
+  const doorLeftBody = group(doorLeftPivot)
+  appendBakedTemplate(doorLeftBody, tpl.doorLeftParts)
+
+  const doorRightPivot = group(capsuleGroup, 0.38, 0.4, 0.5)
+  const doorRightBody = group(doorRightPivot)
+  appendBakedTemplate(doorRightBody, tpl.doorRightParts)
 
   // 4 Articulated Hydraulic Shock-Absorbing Landing Legs (stowed flush during plunge, snap out during retro, retract on boost-back!)
   const legs: OrbitalDropPodLeg[] = []
@@ -2105,18 +2186,11 @@ export function orbitalDropPod(podIndex = 0) {
     legMount.rotation.y = -a
     const hipPivot = group(legMount, 0.57, 0.78, 0)
     const legUpper = group(hipPivot)
-    // Upper carbon A-arm fairing + chrome hydraulic shock piston rod
-    box(legUpper, carbonDark, 0.02, -0.26, 0, 0.12, 0.48, 0.15, 0.02)
-    box(legUpper, ceramicTrim, 0.06, -0.22, 0, 0.06, 0.36, 0.11, 0.01)
-    cylinder(legUpper, titanium, 0, -0.58, 0, 0.042, 0.48, 8, 0.048)
-    cylinder(legUpper, cyanLit, 0, -0.44, 0, 0.049, 0.03, 8)
-    bake(legUpper)
+    appendBakedTemplate(legUpper, tpl.legUpperParts)
 
     const footPivot = group(hipPivot, 0, -0.82, 0)
     const footBody = group(footPivot)
-    box(footBody, darkAlloy, 0.04, -0.02, 0, 0.26, 0.07, 0.2, 0.015)
-    box(footBody, carbonDark, 0.04, -0.06, 0, 0.22, 0.03, 0.18)
-    bake(footBody)
+    appendBakedTemplate(footBody, tpl.footBodyParts)
     legs.push({ hipPivot, footPivot })
   }
 
@@ -2153,6 +2227,18 @@ export function orbitalDropPod(podIndex = 0) {
   retroGroup.visible = false
   capsuleGroup.add(retroGroup)
 
+  const ownedMaterials: T.Material[] = [
+    heatShieldMat,
+    plinthCarbonMat,
+    plinthCeramicMat,
+    plinthTitaniumMat,
+    plinthBadgeMat,
+    plinthEmitterMat,
+    shieldMat,
+    reentryMat,
+    thrusterMat,
+  ]
+
   return {
     root,
     plinthGroup,
@@ -2175,6 +2261,7 @@ export function orbitalDropPod(podIndex = 0) {
     retroGroup,
     thrusterMat,
     retroGlow,
+    ownedMaterials,
   }
 }
 
@@ -2190,8 +2277,8 @@ export function qrfGunship() {
   const armorPlate = metal(0x2d343d, 0.4, 0.72, 1.2)
   const trimSteel = metal(0x4b5561, 0.34, 0.8, 1.3)
   const cockpitGlass = glass(0x3a1818, 0.88, 0.05, 2.0)
-  const crimsonLit = lit(0xff2e20, 2.8)
-  const cabinLit = lit(0xff381c, 2.2)
+  const crimsonLit = gunshipCrimsonLit
+  const cabinLit = gunshipCabinLit
 
   const chassis = group(root)
   // Heavy angular armored fuselage (-Z forward, +Z tail)
@@ -2296,7 +2383,16 @@ export function qrfGunship() {
   fastRopes.visible = false
   root.add(fastRopes)
 
-  return { root, rotorHubs, rotorBlurMat, strobes, searchlight, searchlightMat, fastRopes }
+  return {
+    root,
+    rotorHubs,
+    rotorBlurMat,
+    strobes,
+    searchlight,
+    searchlightMat,
+    fastRopes,
+    ownedMaterials: [rotorBlurMat, searchlightMat] as T.Material[],
+  }
 }
 
 /**

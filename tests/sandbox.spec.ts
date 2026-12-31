@@ -13692,3 +13692,777 @@ test('first-action stutter prevention: constant sector PointLights, prewarmed GP
     audioSuspendClearsBothQueues: true,
   })
 })
+
+test('hardening invariants (H1-H4, H7-H9): atomic bot splice, Redrock crater/collider/faction parity, own-Core shrapnel guard, FIFO caps, raycast pruning, ground-height cache & drop-pod pool sharing', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const reinfUrl = '/src/reinforcements.ts'
+    const redrockUrl = '/src/redrock.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { ReinforcementController }: typeof import('../src/reinforcements') = await import(reinfUrl)
+    const { REDROCK_CORE_POS }: typeof import('../src/redrock') = await import(redrockUrl)
+
+    const g = await createSandbox()
+    g.setSeed(7101)
+    g.settings.god = true
+
+    const gAny = g as unknown as {
+      destruction: {
+        sectorBindings: { mesh: import('three').Mesh; origMat: import('three').Material; carveMat: import('three').Material | null }[]
+        caps: { active: boolean; recordIdx: number }[]
+        boxes: {
+          isBase?: boolean
+          isFloor?: boolean
+          indestructible?: boolean
+          attachedObjects?: import('three').Object3D[]
+          x: number
+          y: number
+          z: number
+          w: number
+          h: number
+          d: number
+        }[]
+        records: { groundRadius: number }[]
+        groundCraterVersion: number
+        applyCarve: (c: import('three').Vector3, r: number, m: 'he' | 'nova') => unknown
+        clearBaseWallCarvings: () => void
+        clearBaseCarvings: () => void
+        sampleGroundHeight: (x: number, z: number) => number
+        sampleGroundSurface: (x: number, z: number) => { y: number; inside: boolean }
+      }
+      fx: {
+        debris: { pos: import('three').Vector3; bounces: number; ttl: number; floorY: number }[]
+        debrisCount: number
+        slabCount: number
+        glassShardCount: number
+        spawnDebris: (p: import('three').Vector3, n: import('three').Vector3, c: number, cnt: number, spd?: number, sc?: number, floorY?: number) => void
+        setFloorHeightSampler: (fn: ((x: number, z: number) => number) | null, getVer?: () => number) => void
+      }
+      removeBotAt: (idx: number) => void
+      expireDeadBotCorpse: (b: (typeof g.bots)[number]) => void
+      blastFrozenStatues: (pos: import('three').Vector3, r: number, w: string, fp?: boolean) => void
+      freezeBotSolid: (b: (typeof g.bots)[number], pt: import('three').Vector3, dir: import('three').Vector3, w: string) => void
+      applyEnvironmentImpact: (
+        pt: import('three').Vector3,
+        n: import('three').Vector3,
+        d: import('three').Vector3,
+        col: unknown,
+        w: string,
+        opts?: { attackerTeam?: 'enemy' | 'friendly'; power?: number; playAudio?: boolean },
+      ) => void
+      hasDropClearSky: (x: number, y: number, z: number) => boolean
+      rayEnvironmentHit: (o: import('three').Vector3, d: import('three').Vector3, maxD: number) => unknown
+      selectBotTarget: (
+        b: (typeof g.bots)[number],
+        pos: import('three').Vector3,
+        muzzle: import('three').Vector3,
+        maxRange: number,
+        prePlayerLos?: boolean,
+      ) => { isPlayer: boolean; targetBot: (typeof g.bots)[number] | null; dist: number; visible: boolean }
+      ray: (o: import('three').Vector3, d: import('three').Vector3, maxD: number, ignore?: unknown) => unknown
+      _botPositions: import('three').Vector3[]
+      refreshBotPositions: (start?: number) => void
+      matrixSynced: Set<unknown>
+      lastHit: { bot?: unknown } | undefined
+      frozenByColliderHandle: Map<number, unknown>
+    }
+
+    // ------------------------------------------------------------------
+    // H1: Atomic removeBotAt() index/cache sync & blastFrozenStatues() cleared-corpse guard
+    // ------------------------------------------------------------------
+    g.setMode('stronghold')
+    g.settings.god = true
+    for (let i = 0; i < 4; i++) g.tick()
+    gAny.refreshBotPositions(0)
+
+    const victimBot = g.bots[1]
+    const callerBot = g.bots[5]
+    const watcherBot = g.bots[6]
+    const turretTargetBot = g.bots[7]
+    const prePositions = g.bots.map((b) => {
+      const t = b.body.translation()
+      return new V(t.x, t.y, t.z)
+    })
+
+    g.mission.qrfCallerBotIdx = 5
+    g.mission.qrfCallRemaining = 2.5
+    callerBot.ai.qrfCallTimer = 2.5
+    watcherBot.ai.targetBotIndex = 7
+    watcherBot.ai.targetSwitchTimer = 1.2
+    const sh = g.sector.stronghold!
+    sh.turrets[0].targetKey = 'bot:7'
+    sh.turrets[0].lockTimer = 0.6
+    gAny.matrixSynced.add(victimBot)
+    gAny.lastHit = { bot: victimBot }
+
+    gAny.removeBotAt(1)
+
+    const h1CallerReindexed = g.mission.qrfCallerBotIdx === 4 && g.bots[g.mission.qrfCallerBotIdx] === callerBot
+    const h1TargetReindexed = watcherBot.ai.targetBotIndex === 6 && g.bots[watcherBot.ai.targetBotIndex] === turretTargetBot
+    const h1TurretReindexed = sh.turrets[0].targetKey === 'bot:6'
+    const h1LastHitAndSyncCleared = gAny.lastHit === undefined && !gAny.matrixSynced.has(victimBot)
+    const h1PositionsSynced =
+      gAny._botPositions.length === g.bots.length &&
+      g.bots.every((b, idx) => {
+        const origIdx = idx >= 1 ? idx + 1 : idx
+        return gAny._botPositions[idx].distanceTo(prePositions[origIdx]) < 0.01
+      })
+    // Advance 1 tick and confirm no surviving bot teleported onto a neighbor's coordinates
+    const callerBeforeTick = new V(
+      callerBot.body.translation().x,
+      callerBot.body.translation().y,
+      callerBot.body.translation().z,
+    )
+    g.tick()
+    const callerAfterTick = callerBot.body.translation()
+    const h1NoTeleportOnTick =
+      Math.hypot(callerAfterTick.x - callerBeforeTick.x, callerAfterTick.z - callerBeforeTick.z) < 0.6
+
+    // H1b: Cleared dead frozen bot must NEVER phantom-shatter when another frozen statue exists
+    g.setMode('sandbox')
+    g.reset()
+    g.settings.god = true
+    const fbA = g.bots[0]
+    const fbB = g.bots[1]
+    const pA = fbA.body.translation()
+    const pB = fbB.body.translation()
+    gAny.freezeBotSolid(fbA, new V(pA.x, pA.y + 0.5, pA.z), new V(0, 0, -1), 'cryo')
+    gAny.freezeBotSolid(fbB, new V(pB.x, pB.y + 0.5, pB.z), new V(0, 0, -1), 'cryo')
+    const ghostPos = fbA.corpsePos.clone()
+    gAny.expireDeadBotCorpse(fbA)
+    const frozenRemainingBeforeBlast = gAny.frozenByColliderHandle.size
+    gAny.blastFrozenStatues(ghostPos, 4.0, 'grenade', true)
+    const h1ClearedFrozenNoPhantomShatter =
+      frozenRemainingBeforeBlast === 1 && fbA.corpseCleared && !fbA.anatomy.frozenShattered && !fbB.anatomy.frozenShattered
+
+    // ------------------------------------------------------------------
+    // H2: Sector 04 Redrock novaMesh noCarve, Nova moat collar, craterBase colliders & carveInPlace faction mats
+    // ------------------------------------------------------------------
+    g.setMode('stronghold')
+    g.reset()
+    g.settings.god = true
+    const redSh = g.sector.stronghold!
+    let novaMeshFound = false
+    let novaMeshHasNoCarve = false
+    let novaMeshNotBound = true
+    g.sector.root.traverse((o) => {
+      const m = o as unknown as {
+        isMesh?: boolean
+        userData: { noCarve?: boolean }
+        material?: { isMeshStandardMaterial?: boolean; customProgramCacheKey?: () => string }
+      }
+      if (m.isMesh && m.material?.isMeshStandardMaterial) {
+        if (m.material.customProgramCacheKey?.() === 'oso-nova-mega-crater-pbr-v2') {
+          novaMeshFound = true
+          novaMeshHasNoCarve = !!m.userData.noCarve
+          if (gAny.destruction.sectorBindings.some((b) => (b.mesh as unknown) === m)) novaMeshNotBound = false
+        }
+      }
+    })
+    // Trigger an HE carve on Redrock (activating carve visuals) and verify faction banner/beacon mats still flip cyan!
+    gAny.destruction.applyCarve(new V(20, 0.8, 12), 3.6, 'he')
+    g.sector.setBaseOwnership?.('friendly')
+    let friendlyCyanBannerMeshFound = false
+    g.sector.root.traverse((o) => {
+      const m = o as unknown as {
+        isMesh?: boolean
+        material?: {
+          isMeshBasicMaterial?: boolean
+          userData?: { carveInPlace?: boolean }
+          color?: { r: number; g: number; b: number }
+        }
+      }
+      if (m.isMesh && m.material?.isMeshBasicMaterial && m.material.userData?.carveInPlace && m.material.color) {
+        // friendly factionBannerMat uses 0x3cf4ff * 2.1 -> b > r * 2
+        if (m.material.color.b > m.material.color.r * 2.0 && m.material.color.b > 1.0) {
+          friendlyCyanBannerMeshFound = true
+        }
+      }
+    })
+
+    // Crater Redrock with Nova -> step 1 tick to update Rapier broadphase, then verify 4 outer perimeter collar zones
+    // hit solid ground at y = 0 & all destructibles are disabled
+    g.sector.craterBase?.('nova')
+    g.tick()
+    const collarProbes: [number, number][] = [
+      [0, -23.5], // South highway bridge
+      [0, -88.5], // North back collar
+      [-32.5, -56.0], // West collar
+      [32.5, -56.0], // East collar
+    ]
+    const collarHitsSolidGround = collarProbes.every(([px, pz]) => {
+      const hit = gAny.ray(new V(px, 2.0, pz), new V(0, -1, 0), 4.0) as { timeOfImpact?: number } | null
+      return !!hit && hit.timeOfImpact !== undefined && Math.abs(2.0 - hit.timeOfImpact) < 0.25
+    })
+    const allDestructiblesDisabledOnCrater =
+      g.sector.destructibles.barriers.every((b) => !b.collider.isEnabled()) &&
+      g.sector.destructibles.glassPanes.every((p) => !p.collider.isEnabled()) &&
+      g.sector.destructibles.fixtures.every((f) => !f.collider.isEnabled())
+
+    g.reset()
+    const allDestructiblesRestoredOnReset =
+      g.sector.destructibles.barriers.every((b) => b.collider.isEnabled()) &&
+      g.sector.destructibles.glassPanes.every((p) => p.collider.isEnabled()) &&
+      g.sector.destructibles.fixtures.every((f) => f.collider.isEnabled())
+
+    // ------------------------------------------------------------------
+    // H3: Hostile own-Core shrapnel/bullet protection & seeded physicsRng determinism
+    // ------------------------------------------------------------------
+    const coreNode = redSh.getSubsystem('core')!
+    const coreHp0 = coreNode.hp
+    gAny.applyEnvironmentImpact(
+      REDROCK_CORE_POS.clone().add(new V(0, 1.2, 0.5)),
+      new V(0, 0, 1),
+      new V(0, 0, -1),
+      coreNode.colliders[0],
+      'frag_shrapnel',
+      { attackerTeam: 'enemy', playAudio: false },
+    )
+    gAny.applyEnvironmentImpact(
+      REDROCK_CORE_POS.clone().add(new V(0, 1.2, 0.5)),
+      new V(0, 0, 1),
+      new V(0, 0, -1),
+      coreNode.colliders[0],
+      'enemy_rifle',
+      { attackerTeam: 'enemy', playAudio: false },
+    )
+    const enemyBlockedOwnCore = coreNode.hp === coreHp0
+    gAny.applyEnvironmentImpact(
+      REDROCK_CORE_POS.clone().add(new V(0, 1.2, 0.5)),
+      new V(0, 0, 1),
+      new V(0, 0, -1),
+      coreNode.colliders[0],
+      'frag_shrapnel',
+      { attackerTeam: 'friendly', playAudio: false },
+    )
+    const friendlyDamagedHostileCore = coreNode.hp < coreHp0
+
+    // Seeded ragdoll determinism across two independent fresh Sandbox instances
+    const runSeededRagdoll = async () => {
+      const sb = await createSandbox()
+      sb.setSeed(8844)
+      sb.reset()
+      sb.settings.god = true
+      sb.settings.hostile = false
+      sb.selectWeapon('m90')
+      for (let i = 0; i < 20; i++) sb.tick()
+      const b0 = sb.bots[0]
+      const bp = b0.body.translation()
+      sb.player.setTranslation(new V(bp.x, bp.y, bp.z + 2.4), true)
+      sb.world.propagateModifiedBodyPositionsToColliders()
+      sb.sync(1)
+      sb.look()
+      const headPt = new V()
+      b0.model.head.getWorldPosition(headPt)
+      const d = headPt.sub(sb.eye).normalize()
+      sb.pitch = Math.asin(Math.max(-0.99, Math.min(0.99, d.y)))
+      sb.yaw = Math.atan2(-d.x, -d.z)
+      sb.look()
+      sb.key('Fire')
+      for (let i = 0; i < 2; i++) sb.tick()
+      sb.keys.delete('Fire')
+      for (let i = 0; i < 40; i++) sb.tick()
+      const chest = b0.ragdoll?.bones.get('chest')?.body.translation()
+      return chest ? [chest.x, chest.y, chest.z] : null
+    }
+    const ragA = await runSeededRagdoll()
+    const ragB = await runSeededRagdoll()
+    const ragdollSeedDeterministic = ragA !== null && JSON.stringify(ragA) === JSON.stringify(ragB)
+
+    // ------------------------------------------------------------------
+    // H4: attachedObjects restoration after collapse+crater+reset & FIFO oldest-cap eviction (>64 wall carves)
+    // ------------------------------------------------------------------
+    g.setMode('stronghold')
+    g.reset()
+    const boxWithAttach = gAny.destruction.boxes.find(
+      (b) => b.isBase && !b.isFloor && b.attachedObjects && b.attachedObjects.length > 0,
+    )!
+    gAny.destruction.applyCarve(new V(boxWithAttach.x, boxWithAttach.y, boxWithAttach.z), 8.0, 'nova')
+    const hiddenAfterCollapse = boxWithAttach.attachedObjects!.every((o) => !o.visible)
+    gAny.destruction.clearBaseWallCarvings()
+    g.sector.craterBase?.('jdam')
+    gAny.destruction.clearBaseCarvings()
+    g.reset()
+    const attachRestoredAfterReset = boxWithAttach.attachedObjects!.every((o) => o.visible)
+
+    // Carve 70 wall blasts across large Redrock walls -> active cap slots must keep newest 64 (min recordIdx >= 6), never pinning 1!
+    g.reset()
+    const largeWallBoxes = gAny.destruction.boxes.filter(
+      (b) => !b.isFloor && !b.indestructible && Math.max(b.w, b.d) >= 12 && b.h >= 2.5,
+    )
+    for (let i = 0; i < 70; i++) {
+      const wb = largeWallBoxes[i % largeWallBoxes.length]
+      const along = ((Math.floor(i / largeWallBoxes.length) % 10) / 9 - 0.5) * (Math.max(wb.w, wb.d) * 0.72)
+      const wx = wb.w >= wb.d ? wb.x + along : wb.x
+      const wz = wb.d > wb.w ? wb.z + along : wb.z
+      gAny.destruction.applyCarve(new V(wx, Math.max(1.2, wb.y), wz), 0.75, 'he')
+    }
+    const activeCapIdxs = gAny.destruction.caps.filter((c) => c.active).map((c) => c.recordIdx)
+    const minActiveCapIdx = activeCapIdxs.length > 0 ? Math.min(...activeCapIdxs) : -1
+    const fifoCapEvictionOk = activeCapIdxs.length === 64 && minActiveCapIdx >= 6
+
+    // ------------------------------------------------------------------
+    // H7: hasDropClearSky AA short-circuit & selectBotTarget exact pruning parity
+    // ------------------------------------------------------------------
+    g.reset()
+    let envRayCount = 0
+    const origEnvRay = gAny.rayEnvironmentHit.bind(g)
+    gAny.rayEnvironmentHit = ((o: import('three').Vector3, d: import('three').Vector3, m: number) => {
+      envRayCount++
+      return origEnvRay(o, d, m)
+    }) as typeof gAny.rayEnvironmentHit
+    let allAaJammedFalse = true
+    try {
+      for (let i = 0; i < 20; i++) {
+        const ok = gAny.hasDropClearSky(-52 + (i % 5) * 3, 0, -54 + Math.floor(i / 5) * 3)
+        if (ok) allAaJammedFalse = false
+      }
+    } finally {
+      gAny.rayEnvironmentHit = origEnvRay
+    }
+    const aaShortCircuitZeroRays = allAaJammedFalse && envRayCount === 0
+
+    // selectBotTarget: player close + 2 distant friendlies -> enemy bot prunes distant friendlies (0 extra bot rays!)
+    g.setMode('sandbox')
+    g.reset()
+    g.settings.god = true
+    g.callFriendlyReinforcements(new V(0, 0, 14))
+    for (let i = 0; i < 210; i++) g.tick()
+    const enemyBot = g.bots.find((b) => b.team === 'enemy' && b.anatomy.alive)!
+    const ePos = new V(enemyBot.body.translation().x, enemyBot.body.translation().y, enemyBot.body.translation().z)
+    // Place player 3m directly in front of enemyBot; place all friendlies 35m away
+    g.player.setTranslation(new V(ePos.x, ePos.y, ePos.z + 3.0), true)
+    for (const b of g.bots) {
+      if (b.team === 'friendly' && b.anatomy.alive) {
+        b.body.setTranslation(new V(ePos.x + 28, ePos.y, ePos.z - 22), true)
+      }
+    }
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.look()
+    gAny.refreshBotPositions(0)
+    let botSelectRays = 0
+    const origRay = gAny.ray.bind(g)
+    gAny.ray = ((o: import('three').Vector3, d: import('three').Vector3, m: number, ig?: unknown) => {
+      botSelectRays++
+      return origRay(o, d, m, ig)
+    }) as typeof gAny.ray
+    let targetRes: { isPlayer: boolean } = { isPlayer: false }
+    try {
+      targetRes = gAny.selectBotTarget(enemyBot, ePos, ePos.clone().add(new V(0, 0.5, 0)), 60, true)
+    } finally {
+      gAny.ray = origRay
+    }
+    const selectBotTargetPrunedRays = targetRes.isPlayer && botSelectRays === 0
+
+    // ------------------------------------------------------------------
+    // H8: sampleGroundHeight 0-ULP parity & versioned settled-debris skip + wake on new crater
+    // ------------------------------------------------------------------
+    // Verify sampleGroundSurface stays shift-safe when clearBaseCarvings() purges a base wall-only carve
+    // ahead of a surviving exterior ground crater, AND when MAX_CARVES evicts a wall-only carve ahead of a ground crater!
+    g.setMode('stronghold')
+    g.reset()
+    // Record 0: high wall-only base carve (groundRadius === 0); Record 1: exterior ground crater (z = 48)
+    gAny.destruction.applyCarve(new V(0, 4.0, -88.0), 1.4, 'he')
+    gAny.destruction.applyCarve(new V(0, 0.4, 48.0), 4.0, 'he')
+    gAny.destruction.clearBaseCarvings()
+    const clearShiftSurf = gAny.destruction.sampleGroundSurface(0, 48.0)
+    const clearShiftH = gAny.destruction.sampleGroundHeight(0, 48.0)
+    const groundCacheSafeAfterWallPurge =
+      clearShiftSurf.inside && clearShiftSurf.y < -0.5 && Object.is(clearShiftH, clearShiftSurf.y)
+
+    // Eviction shift test: record 0 = wall-only carve (groundRadius === 0), record 1 = ground crater, then 95 wall-only carves
+    // so record 0 is shifted out via records.shift() while record 1 shifts from index 1 -> 0!
+    g.setMode('sandbox')
+    g.reset()
+    gAny.destruction.applyCarve(new V(-10.5, 3.0, -2.7), 1.2, 'he')
+    gAny.destruction.applyCarve(new V(6.0, 0.4, 12.0), 4.0, 'he')
+    for (let i = 0; i < 95; i++) {
+      gAny.destruction.applyCarve(new V(-14 + (i % 10) * 0.8, 3.2, -2.7), 0.7, 'he')
+    }
+    const evictShiftSurf = gAny.destruction.sampleGroundSurface(6.0, 12.0)
+    const evictShiftH = gAny.destruction.sampleGroundHeight(6.0, 12.0)
+    const groundCacheSafeAfterWallEvict =
+      evictShiftSurf.inside && evictShiftSurf.y < -0.5 && Object.is(evictShiftH, evictShiftSurf.y)
+
+    g.reset()
+    gAny.destruction.applyCarve(new V(0, 0.4, 6.0), 4.2, 'he')
+    gAny.destruction.applyCarve(new V(3.0, 0.4, 6.5), 3.8, 'nova')
+    let exactHeightParity = true
+    for (let ix = -10; ix <= 10; ix++) {
+      for (let iz = -4; iz <= 15; iz++) {
+        const px = ix * 0.9
+        const pz = iz * 0.9
+        const hFast = gAny.destruction.sampleGroundHeight(px, pz)
+        const hRef = gAny.destruction.sampleGroundSurface(px, pz).y
+        if (!Object.is(hFast, hRef)) exactHeightParity = false
+      }
+    }
+    // Spawn debris on flat ground at (12, 0.25, 12), settle it (with combat passive so bots don't spawn extra debris),
+    // confirm 0 floor queries while settled, then carve crater underneath!
+    g.settings.hostile = false
+    gAny.fx.debrisCount = 0
+    gAny.fx.slabCount = 0
+    gAny.fx.glassShardCount = 0
+    gAny.fx.spawnDebris(new V(12, 0.25, 12), new V(0, 1, 0), 0x888888, 4, 0.4, 1, 0.03)
+    for (let i = 0; i < gAny.fx.debrisCount; i++) gAny.fx.debris[i].ttl = 12
+    for (let i = 0; i < 180; i++) g.tick()
+    const debrisSettled =
+      gAny.fx.debrisCount > 0 && gAny.fx.debris.slice(0, gAny.fx.debrisCount).every((d) => d.bounces >= 4)
+    let settledFloorCalls = 0
+    const origSampleH = gAny.destruction.sampleGroundHeight.bind(gAny.destruction)
+    gAny.destruction.sampleGroundHeight = (x: number, z: number) => {
+      settledFloorCalls++
+      return origSampleH(x, z)
+    }
+    try {
+      for (let i = 0; i < 20; i++) g.tick()
+    } finally {
+      gAny.destruction.sampleGroundHeight = origSampleH
+    }
+    const verBefore = gAny.destruction.groundCraterVersion
+    const settledPos = gAny.fx.debris[0].pos.clone()
+    gAny.destruction.applyCarve(new V(settledPos.x, 0.3, settledPos.z), 4.2, 'he')
+    const verAdvanced = gAny.destruction.groundCraterVersion > verBefore
+    for (let i = 0; i < 3; i++) g.tick()
+    const debrisWokeOnNewCrater = gAny.fx.debris[0].bounces < 4 || gAny.fx.debris[0].pos.y < -0.05
+
+    // ------------------------------------------------------------------
+    // H9: Drop pod shared geometry deduplication & ReinforcementController.dispose() owned material cleanup
+    // ------------------------------------------------------------------
+    const uniquePodGeos = new Set<unknown>()
+    const nonSharedPodGeos: string[] = []
+    const reinfAny = g.reinforcements as unknown as {
+      pods: {
+        mesh: { root: import('three').Group; ownedMaterials: import('three').Material[] }
+        sonarMat: import('three').Material
+      }[]
+      gunships: { mesh: { ownedMaterials: import('three').Material[] } }[]
+    }
+    for (const p of reinfAny.pods) {
+      p.mesh.root.traverse((o) => {
+        const m = o as unknown as { isMesh?: boolean; geometry?: { userData?: { shared?: boolean }; type: string } }
+        if (m.isMesh && m.geometry) {
+          uniquePodGeos.add(m.geometry)
+          if (!m.geometry.userData?.shared) nonSharedPodGeos.push(m.geometry.type)
+        }
+      })
+    }
+    const dropPodsShareGeometries =
+      reinfAny.pods.length === 24 && uniquePodGeos.size <= 48 && nonSharedPodGeos.length === 0
+
+    // Test ReinforcementController.dispose() releases all per-instance owned materials without disposing shared geos
+    const tmpScene = new (g.scene.constructor as new () => import('three').Scene)()
+    const rc = new ReinforcementController(tmpScene, g.world)
+    const rcAny = rc as unknown as {
+      pods: { mesh: { ownedMaterials: import('three').Material[]; root: import('three').Group }; sonarMat: import('three').Material }[]
+      gunships: { mesh: { ownedMaterials: import('three').Material[] } }[]
+      previewRingMat: import('three').Material
+      previewInnerMat: import('three').Material
+      previewBracketMat: import('three').Material
+      previewShaftMat: import('three').Material
+      previewPipMat: import('three').Material
+      lzBeaconShaftMat: import('three').Material
+      lzBeaconRingMat: import('three').Material
+      flare: { core: { material: import('three').Material } }
+    }
+    const trackedOwnedMats: import('three').Material[] = [
+      rcAny.previewRingMat,
+      rcAny.previewInnerMat,
+      rcAny.previewBracketMat,
+      rcAny.previewShaftMat,
+      rcAny.previewPipMat,
+      rcAny.lzBeaconShaftMat,
+      rcAny.lzBeaconRingMat,
+      rcAny.flare.core.material,
+    ]
+    for (const p of rcAny.pods) {
+      trackedOwnedMats.push(...p.mesh.ownedMaterials, p.sonarMat)
+    }
+    for (const gs of rcAny.gunships) {
+      trackedOwnedMats.push(...gs.mesh.ownedMaterials)
+    }
+    let disposedMatCount = 0
+    for (const mat of trackedOwnedMats) {
+      const orig = mat.dispose.bind(mat)
+      mat.dispose = () => {
+        disposedMatCount++
+        orig()
+      }
+    }
+    let disposedSharedGeoCount = 0
+    const seenSharedGeos = new Set<{ dispose: () => void }>()
+    const origGeoDisposes = new Map<{ dispose: () => void }, () => void>()
+    rc.root.traverse((o) => {
+      const m = o as unknown as { isMesh?: boolean; geometry?: { userData?: { shared?: boolean }; dispose: () => void } }
+      if (m.isMesh && m.geometry?.userData?.shared && !seenSharedGeos.has(m.geometry)) {
+        seenSharedGeos.add(m.geometry)
+        const geo = m.geometry
+        const orig = geo.dispose.bind(geo)
+        origGeoDisposes.set(geo, orig)
+        geo.dispose = () => {
+          disposedSharedGeoCount++
+          orig()
+        }
+      }
+    })
+    try {
+      rc.dispose()
+    } finally {
+      for (const [geo, orig] of origGeoDisposes) geo.dispose = orig
+    }
+    const rcDisposedOwnedMatsSafely =
+      disposedMatCount === trackedOwnedMats.length && disposedMatCount >= 248 && disposedSharedGeoCount === 0
+
+    return {
+      h1CallerReindexed,
+      h1TargetReindexed,
+      h1TurretReindexed,
+      h1LastHitAndSyncCleared,
+      h1PositionsSynced,
+      h1NoTeleportOnTick,
+      h1ClearedFrozenNoPhantomShatter,
+      novaMeshFound,
+      novaMeshHasNoCarve,
+      novaMeshNotBound,
+      friendlyCyanBannerMeshFound,
+      collarHitsSolidGround,
+      allDestructiblesDisabledOnCrater,
+      allDestructiblesRestoredOnReset,
+      enemyBlockedOwnCore,
+      friendlyDamagedHostileCore,
+      ragdollSeedDeterministic,
+      hiddenAfterCollapse,
+      attachRestoredAfterReset,
+      fifoCapEvictionOk,
+      aaShortCircuitZeroRays,
+      selectBotTargetPrunedRays,
+      exactHeightParity,
+      groundCacheSafeAfterWallPurge,
+      groundCacheSafeAfterWallEvict,
+      debrisSettled,
+      settledFloorCallsZero: settledFloorCalls === 0,
+      verAdvanced,
+      debrisWokeOnNewCrater,
+      dropPodsShareGeometries,
+      rcDisposedOwnedMatsSafely,
+    }
+  })
+
+  expect(res).toEqual({
+    h1CallerReindexed: true,
+    h1TargetReindexed: true,
+    h1TurretReindexed: true,
+    h1LastHitAndSyncCleared: true,
+    h1PositionsSynced: true,
+    h1NoTeleportOnTick: true,
+    h1ClearedFrozenNoPhantomShatter: true,
+    novaMeshFound: true,
+    novaMeshHasNoCarve: true,
+    novaMeshNotBound: true,
+    friendlyCyanBannerMeshFound: true,
+    collarHitsSolidGround: true,
+    allDestructiblesDisabledOnCrater: true,
+    allDestructiblesRestoredOnReset: true,
+    enemyBlockedOwnCore: true,
+    friendlyDamagedHostileCore: true,
+    ragdollSeedDeterministic: true,
+    hiddenAfterCollapse: true,
+    attachRestoredAfterReset: true,
+    fifoCapEvictionOk: true,
+    aaShortCircuitZeroRays: true,
+    selectBotTargetPrunedRays: true,
+    exactHeightParity: true,
+    groundCacheSafeAfterWallPurge: true,
+    groundCacheSafeAfterWallEvict: true,
+    debrisSettled: true,
+    settledFloorCallsZero: true,
+    verAdvanced: true,
+    debrisWokeOnNewCrater: true,
+    dropPodsShareGeometries: true,
+    rcDisposedOwnedMatsSafely: true,
+  })
+})
+
+test('hardening WebGL2 invariants (H2, H5, H6): PostFX.prewarmAsync cancellation/dispose hygiene & zero shader errors across Redrock Nova, drop-pod, optic & PostFX shaders', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const harnessUrl = '/tests/harness.ts'
+    const postUrl = '/src/postfx.ts'
+    const sandboxUrl = '/src/sandbox.ts'
+    const shadersUrl = '/src/shaders.ts'
+    const desertUrl = '/src/desert.ts'
+    const viewUrl = '/src/view.ts'
+
+    const T: typeof import('three') = await import(threeUrl)
+    const { R }: typeof import('./harness') = await import(harnessUrl)
+    const { PostFX }: typeof import('../src/postfx') = await import(postUrl)
+    const { Sandbox }: typeof import('../src/sandbox') = await import(sandboxUrl)
+    const {
+      createDropPodSonarMaterial,
+      createDropPodThrusterMaterial,
+      createHolographicOpticMaterial,
+    }: typeof import('../src/shaders') = await import(shadersUrl)
+    const { desert }: typeof import('../src/desert') = await import(desertUrl)
+    const { View }: typeof import('../src/view') = await import(viewUrl)
+
+    await R.init()
+    const canvas = document.createElement('canvas')
+    canvas.width = 256
+    canvas.height = 144
+    const renderer = new T.WebGLRenderer({ canvas, antialias: false })
+    renderer.toneMapping = T.NoToneMapping
+    renderer.outputColorSpace = T.SRGBColorSpace
+    renderer.autoClear = false
+
+    const scene = new T.Scene()
+    const camera = new T.PerspectiveCamera(68, 256 / 144, 0.045, 520)
+    const post = new PostFX(renderer)
+    post.resize(256, 144, 1, true)
+    const dEnv = desert(scene, { highQualityShadows: false, maxShadowSize: 512 })
+    const g = new Sandbox(scene, camera)
+    const view = new View(g)
+    dEnv.bakeSky(renderer, view.scene)
+
+    // H2 + H6: Mount Sector 04 Redrock, prewarm (including novaMesh!), activate carves, render Nova crater + all 6 optic reticles + thruster + sonar!
+    g.setMode('stronghold')
+    const pre = g.buildGpuPrewarmObjects(true)
+    await post.prewarmAsync(scene, camera, view.scene, view.camera, {
+      worldExtras: pre.worldExtras,
+      depthExtras: pre.depthExtras,
+      textures: pre.textures,
+      includeWorldScene: true,
+      includeViewScene: true,
+    })
+    pre.dispose()
+
+    // Also render explicit test quads for drop-pod sonar (center UV = 0.5, 0.5), thruster, and all 6 optic reticles
+    const shaderTestScene = new T.Scene()
+    const shaderTestCam = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
+    shaderTestCam.position.set(0, 0, 2)
+    const qGeo = new T.PlaneGeometry(2, 2)
+    const sonarMat = createDropPodSonarMaterial()
+    sonarMat.uniforms.uProgress.value = 0.4
+    const thrusterMat = createDropPodThrusterMaterial()
+    thrusterMat.uniforms.uThrottle.value = 1.0
+    const testMats: InstanceType<typeof T.ShaderMaterial>[] = [sonarMat, thrusterMat]
+    for (const kind of ['eotech', 'milDot', 'shotgunRing', 'railCross', 'phaserHex', 'pistolDot'] as const) {
+      testMats.push(createHolographicOpticMaterial(kind, 0x4cf4ff, 0x183848))
+    }
+    const testMesh = new T.Mesh(qGeo, sonarMat)
+    shaderTestScene.add(testMesh)
+
+    const gl = renderer.getContext()
+    while (gl.getError() !== 0) {}
+    for (const mat of testMats) {
+      testMesh.material = mat
+      renderer.setRenderTarget(null)
+      renderer.render(shaderTestScene, shaderTestCam)
+    }
+
+    // Activate carves on Redrock & render Nova crater through full PostFX pipeline (lens blood + heat haze + contact shadow)
+    const gAny = g as unknown as {
+      destruction: { applyCarve: (c: InstanceType<typeof T.Vector3>, r: number, m: 'he' | 'nova') => void }
+    }
+    gAny.destruction.applyCarve(new T.Vector3(20, 0.5, 10), 3.6, 'he')
+    g.sector.craterBase?.('nova')
+    g.sync(1)
+    g.look(g.renderPosition)
+    post.render(scene, camera, view.scene, view.camera, {
+      time: 2.5,
+      bulletTime: 0.2,
+      damage: 0.2,
+      lowHealth: 0.1,
+      suppression: 0.1,
+      shake: 0.1,
+      flash: 0.05,
+      lensBlood: 0.85,
+      lensBloodSeed: 3.1,
+      lensBloodSlide: 0.35,
+      lensDust: 0.2,
+      outdoor: 1,
+    })
+    const zeroGlErrors = gl.getError() === 0
+
+    // H5: PostFX.prewarmAsync cancellation & dispose() hygiene (no leaked timer or stale-program calls!)
+    const fakeProg = {
+      isReadyCalls: 0,
+      getUniformsCalls: 0,
+      isReady() {
+        this.isReadyCalls++
+        return false
+      },
+      getUniforms() {
+        this.getUniformsCalls++
+      },
+    }
+    const rInfo = renderer.info as unknown as { programs: unknown[] }
+    const origPrograms = rInfo.programs
+    const origExtGet = renderer.extensions.get.bind(renderer.extensions)
+    let cancelledResolved = false
+    let noPostCancelPoll = false
+    try {
+      rInfo.programs = [fakeProg]
+      renderer.extensions.get = ((name: string) =>
+        name === 'KHR_parallel_shader_compile' ? {} : origExtGet(name)) as typeof renderer.extensions.get
+
+      const p1 = post.prewarmAsync(scene, camera, null, null, {
+        includeWorldScene: false,
+        includeViewScene: false,
+        timeoutMs: 4000,
+      })
+      const callsBeforeCancel = fakeProg.isReadyCalls
+      post.cancelPrewarm()
+      await p1
+      cancelledResolved = true
+
+      // Start a second prewarm and immediately dispose() -> timer must be cleared and fakeProg never polled again
+      const p2 = post.prewarmAsync(scene, camera, null, null, {
+        includeWorldScene: false,
+        includeViewScene: false,
+        timeoutMs: 4000,
+      })
+      post.dispose()
+      await p2
+      const callsAtDispose = fakeProg.isReadyCalls
+      const uniformsAtDispose = fakeProg.getUniformsCalls
+      await new Promise((r) => setTimeout(r, 35))
+      noPostCancelPoll =
+        callsBeforeCancel >= 1 &&
+        fakeProg.isReadyCalls === callsAtDispose &&
+        fakeProg.getUniformsCalls === uniformsAtDispose
+    } finally {
+      rInfo.programs = origPrograms
+      renderer.extensions.get = origExtGet
+    }
+
+    qGeo.dispose()
+    for (const m of testMats) m.dispose()
+    renderer.dispose()
+
+    return {
+      zeroGlErrors,
+      cancelledResolved,
+      noPostCancelPoll,
+    }
+  })
+
+  expect(res).toEqual({
+    zeroGlErrors: true,
+    cancelledResolved: true,
+    noPostCancelPoll: true,
+  })
+})

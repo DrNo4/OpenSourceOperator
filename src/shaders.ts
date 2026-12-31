@@ -452,6 +452,10 @@ export function createHolographicOpticMaterial(
       varying vec3 vLocalViewDir;
       varying float vNdotV;
 
+      float invSmoothstep(float lo, float hi, float x) {
+        return 1.0 - smoothstep(lo, hi, x);
+      }
+
       void main() {
         vec2 centered = vUv * 2.0 - 1.0;
         // True optical parallax shift: reticle stays projected at optical infinity along -Z bore axis!
@@ -464,48 +468,48 @@ export function createHolographicOpticMaterial(
         float ret = 0.0;
         if (uReticleId == 0) {
           // VX-07 EOTech-style 65-MOA holographic circle + crisp 1-MOA center dot + 4 cardinal ticks
-          float dotC = smoothstep(0.055, 0.022, r);
-          float ring = smoothstep(0.032, 0.008, abs(r - 0.34));
-          float ticksH = smoothstep(0.026, 0.008, ay) * smoothstep(0.24, 0.28, ax) * smoothstep(0.46, 0.42, ax);
-          float ticksV = smoothstep(0.026, 0.008, ax) * smoothstep(0.24, 0.28, ay) * smoothstep(0.46, 0.42, ay);
+          float dotC = invSmoothstep(0.022, 0.055, r);
+          float ring = invSmoothstep(0.008, 0.032, abs(r - 0.34));
+          float ticksH = invSmoothstep(0.008, 0.026, ay) * smoothstep(0.24, 0.28, ax) * invSmoothstep(0.42, 0.46, ax);
+          float ticksV = invSmoothstep(0.008, 0.026, ax) * smoothstep(0.24, 0.28, ay) * invSmoothstep(0.42, 0.46, ay);
           ret = max(max(dotC * 1.35, ring * 0.85), max(ticksH, ticksV) * 0.95);
         } else if (uReticleId == 1) {
           // K-50 .50 BMG tactical mil-dot chevron reticle with BDC drop stadia
-          float dotC = smoothstep(0.05, 0.018, r);
-          float hLine = smoothstep(0.016, 0.005, ay) * smoothstep(0.14, 0.18, ax) * smoothstep(0.78, 0.72, ax);
-          float vLine = smoothstep(0.016, 0.005, ax) * smoothstep(0.14, 0.18, ay) * smoothstep(0.78, 0.72, ay);
-          float outerR = smoothstep(0.028, 0.008, abs(r - 0.56)) * step(0.14, min(ax, ay));
-          float bdc = smoothstep(0.015, 0.004, abs(p.y + 0.28)) * smoothstep(0.14, 0.11, ax)
-                    + smoothstep(0.015, 0.004, abs(p.y + 0.42)) * smoothstep(0.09, 0.06, ax);
+          float dotC = invSmoothstep(0.018, 0.05, r);
+          float hLine = invSmoothstep(0.005, 0.016, ay) * smoothstep(0.14, 0.18, ax) * invSmoothstep(0.72, 0.78, ax);
+          float vLine = invSmoothstep(0.005, 0.016, ax) * smoothstep(0.14, 0.18, ay) * invSmoothstep(0.72, 0.78, ay);
+          float outerR = invSmoothstep(0.008, 0.028, abs(r - 0.56)) * step(0.14, min(ax, ay));
+          float bdc = invSmoothstep(0.004, 0.015, abs(p.y + 0.28)) * invSmoothstep(0.11, 0.14, ax)
+                    + invSmoothstep(0.004, 0.015, abs(p.y + 0.42)) * invSmoothstep(0.06, 0.09, ax);
           ret = max(max(dotC * 1.35, outerR * 0.65), max(max(hLine, vLine) * 0.8, bdc * 0.9));
         } else if (uReticleId == 2) {
           // SG-12 wide CQB buckshot spread ring + center bead
-          float dotC = smoothstep(0.065, 0.024, r);
-          float ring = smoothstep(0.044, 0.012, abs(r - 0.52));
+          float dotC = invSmoothstep(0.024, 0.065, r);
+          float ring = invSmoothstep(0.012, 0.044, abs(r - 0.52));
           float gap = smoothstep(0.08, 0.15, min(ax, ay));
           ret = max(dotC * 1.2, ring * (0.45 + 0.55 * gap));
         } else if (uReticleId == 3) {
           // M-90 Railgun electromagnetic rangefinder brackets + pinpoint diamond
-          float diamond = smoothstep(0.085, 0.032, ax + ay);
+          float diamond = invSmoothstep(0.032, 0.085, ax + ay);
           float innerHole = smoothstep(0.02, 0.045, ax + ay);
-          float hBars = smoothstep(0.018, 0.005, ay) * smoothstep(0.18, 0.22, ax) * smoothstep(0.72, 0.66, ax);
-          float bracket = smoothstep(0.022, 0.006, abs(ax - 0.48)) * smoothstep(0.32, 0.28, ay);
+          float hBars = invSmoothstep(0.005, 0.018, ay) * smoothstep(0.18, 0.22, ax) * invSmoothstep(0.66, 0.72, ax);
+          float bracket = invSmoothstep(0.006, 0.022, abs(ax - 0.48)) * invSmoothstep(0.28, 0.32, ay);
           ret = max(max(diamond * (0.35 + 0.85 * innerHole), hBars * 0.85), bracket * 0.85);
         } else if (uReticleId == 4) {
           // X-4 Phaser thermal emitter aperture ring + inner core
-          float dotC = smoothstep(0.07, 0.025, r);
-          float ring = smoothstep(0.036, 0.01, abs(r - 0.42));
-          float diag = smoothstep(0.022, 0.006, abs(ax - ay)) * smoothstep(0.2, 0.24, r) * smoothstep(0.56, 0.52, r);
+          float dotC = invSmoothstep(0.025, 0.07, r);
+          float ring = invSmoothstep(0.01, 0.036, abs(r - 0.42));
+          float diag = invSmoothstep(0.006, 0.022, abs(ax - ay)) * smoothstep(0.2, 0.24, r) * invSmoothstep(0.52, 0.56, r);
           ret = max(max(dotC * 1.25, ring * 0.85), diag * 0.8);
         } else {
           // P-42 Micro-RMR precision surgical emitter dot + delicate micro-halo
-          float dotC = smoothstep(0.068, 0.024, r);
-          float microRing = smoothstep(0.026, 0.008, abs(r - 0.24)) * 0.52;
+          float dotC = invSmoothstep(0.024, 0.068, r);
+          float microRing = invSmoothstep(0.008, 0.026, abs(r - 0.24)) * 0.52;
           ret = max(dotC * 1.4, microRing);
         }
 
         // Clip reticle cleanly inside lens window aperture
-        float windowMask = smoothstep(0.96, 0.84, max(abs(centered.x), abs(centered.y)));
+        float windowMask = invSmoothstep(0.84, 0.96, max(abs(centered.x), abs(centered.y)));
         ret *= windowMask;
 
         // Anti-reflective multi-coated optical glass Fresnel sheen + subtle corner vignette
@@ -656,7 +660,7 @@ export function createDropPodThrusterMaterial(): T.ShaderMaterial {
         float coreMask = pow(clamp(ndv, 0.0, 1.0), 1.55);
 
         // Crisp supersonic Mach shock diamonds racing down the center axis
-        float diamondWave = 0.5 + 0.5 * cos(d * 28.0 - uTime * 56.0);
+        float diamondWave = max(0.0, 0.5 + 0.5 * cos(d * 28.0 - uTime * 56.0));
         float diamonds = pow(diamondWave, 5.2) * (1.0 - d * 0.72) * coreMask;
 
         // Hot throat collar + soft axial fade
@@ -817,7 +821,7 @@ export function createDropPodSonarMaterial(): T.ShaderMaterial {
         float echo = exp(-abs(r - max(0.0, front - 0.13)) * 34.0) * 0.45 * step(0.14, front);
 
         // Corporate degree compass ticks along the sweeping wavefront
-        float ang = atan(p.y, p.x);
+        float ang = dot(p, p) > 1e-12 ? atan(p.y, p.x) : 0.0;
         float ticks = smoothstep(0.72, 0.96, cos(ang * 36.0)) * exp(-abs(r - (front - 0.035)) * 42.0) * 0.72;
 
         // Subtle holographic hex-grid sweep wake just behind the wavefront

@@ -866,6 +866,7 @@ export class Sandbox {
   debugOverlay: DebugOverlay
   telemetry = new CombatTelemetry()
   private rng = new SeededRng()
+  private physicsRng = new SeededRng()
   private lastRocketRejectReason: RocketRejectReason = 'range'
   private lastGrenadeRejectReason: GrenadeRejectReason = 'off_target'
   private _debugBots: DebugBotSnapshot[] = []
@@ -1294,13 +1295,16 @@ export class Sandbox {
     this.gore.setPoolPersistence(this.settings.corpseDuration)
     this._lastPoolPersistence = this.settings.corpseDuration
     this.airstrike = new AirstrikeController(scene)
-    this.reinforcements = new ReinforcementController(scene, this.world)
+    this.reinforcements = new ReinforcementController(scene, this.world, () => this.physicsRng.next())
     this.destruction = new WorldDestructionSystem(scene, this.world)
     this.debugOverlay = new DebugOverlay(scene)
     this.initSquadOrderBeacon()
     this.gore.setCarveUniforms(this.destruction.getCarveUniforms())
     this.fx.setCarveUniforms(this.destruction.getCarveUniforms())
-    this.fx.setFloorHeightSampler((x, z) => this.destruction.sampleGroundSurface(x, z).y)
+    this.fx.setFloorHeightSampler(
+      (x, z) => this.destruction.sampleGroundHeight(x, z),
+      () => this.destruction.groundCraterVersion,
+    )
     this.propModels = [propModel(false), propModel(true)]
     this.controller.enableAutostep(0.285, 0.17, false)
     this.controller.enableSnapToGround(0.24)
@@ -1317,6 +1321,9 @@ export class Sandbox {
 
   setSeed(seed: number | null) {
     this.rng.setSeed(seed)
+    this.physicsRng.setSeed(
+      seed === null || !Number.isFinite(seed) ? null : ((Math.trunc(seed) ^ 0x9e3779b9) >>> 0),
+    )
   }
 
   getSeed(): number | null {
@@ -1695,8 +1702,8 @@ export class Sandbox {
   }
 
   private hasDropClearSky(x: number, y: number, z: number): boolean {
-    if (!this.hasOpenSky(x, y, z)) return false
     if (this.sector.isAirspaceJammed?.(this._ammoScratchC.set(x, y, z))) return false
+    if (!this.hasOpenSky(x, y, z)) return false
     return true
   }
 
@@ -1951,18 +1958,17 @@ export class Sandbox {
     for (let i = 0; i < this.bots.length && currentAllies + dropCount > cap; i++) {
       const b = this.bots[i]
       if (b.team === 'friendly') {
-        this.removeBot(b)
-        this.bots.splice(i, 1)
+        const wasAlive = b.anatomy.alive
+        this.removeBotAt(i)
         i--
-        if (b.anatomy.alive) currentAllies--
+        if (wasAlive) currentAllies--
       }
     }
     // Also clean up expired dead friendly reinforcements so bot array stays lean!
     for (let i = this.bots.length - 1; i >= 0; i--) {
       const b = this.bots[i]
       if (b.isReinforcement && !b.anatomy.alive && b.corpseCleared) {
-        this.removeBot(b)
-        this.bots.splice(i, 1)
+        this.removeBotAt(i)
       }
     }
     if (!this.isMissionMode && !this.settings.hostile) {
@@ -2023,8 +2029,7 @@ export class Sandbox {
     for (let i = this.bots.length - 1; i >= 0; i--) {
       const b = this.bots[i]
       if (b.team === 'enemy' && b.isReinforcement && !b.anatomy.alive && b.corpseCleared) {
-        this.removeBot(b)
-        this.bots.splice(i, 1)
+        this.removeBotAt(i)
       }
     }
 
@@ -2034,11 +2039,11 @@ export class Sandbox {
       let aliveEnemies = this.activeEnemyCount()
       for (let i = 0; i < this.bots.length && aliveEnemies + roles.length > maxEnemies; i++) {
         const b = this.bots[i]
-        if (b.team === 'enemy' && b.isReinforcement) {
-          this.removeBot(b)
-          this.bots.splice(i, 1)
+        if (b.team === 'enemy' && b.isReinforcement && b.ai.qrfCallTimer <= 0) {
+          const wasAlive = b.anatomy.alive
+          this.removeBotAt(i)
           i--
-          if (b.anatomy.alive) aliveEnemies--
+          if (wasAlive) aliveEnemies--
         }
       }
       if (!this.isMissionMode && !this.settings.hostile) {
@@ -2549,6 +2554,8 @@ export class Sandbox {
   }
 
   private removeBot(b: Bot) {
+    if (this.lastHit?.bot === b) this.lastHit = undefined
+    this.matrixSynced.delete(b)
     for (let i = 0; i < this.singularities.length; i++) {
       if (this.singularities[i].directBot === b) this.singularities[i].directBot = undefined
     }
@@ -2562,6 +2569,63 @@ export class Sandbox {
     b.marker.remove()
     disposeSoldier(b.model)
     b.shade.geometry.dispose()
+  }
+
+  /**
+   * Atomically remove `this.bots[index]` while keeping all parallel index-keyed caches,
+   * active QRF flare caller indices, bot target locks, and Stronghold turret lock keys in sync.
+   */
+  private removeBotAt(index: number) {
+    const b = this.bots[index]
+    if (!b) return
+    this.removeBot(b)
+    this.bots.splice(index, 1)
+    if (index < this._botPositions.length) this._botPositions.splice(index, 1)
+    if (index < this._botAlives.length) this._botAlives.splice(index, 1)
+    if (index < this._squadViewPool.length) this._squadViewPool.splice(index, 1)
+    if (index < this._friendlySquadViewPool.length) this._friendlySquadViewPool.splice(index, 1)
+    if (index < this._missionBotViews.length) this._missionBotViews.splice(index, 1)
+
+    if (this.mission.qrfCallerBotIdx === index) {
+      this.mission.qrfCallerBotIdx = -1
+      this.mission.qrfCallRemaining = 0
+      this.reinforcements.cancelQrfFlare()
+    } else if (this.mission.qrfCallerBotIdx > index) {
+      this.mission.qrfCallerBotIdx--
+    }
+
+    if (this.sandboxQrfCallerIdx === index) {
+      this.sandboxQrfCallerIdx = -1
+      this.sandboxQrfCallRemaining = 0
+      this.reinforcements.cancelQrfFlare()
+    } else if (this.sandboxQrfCallerIdx > index) {
+      this.sandboxQrfCallerIdx--
+    }
+
+    for (let i = 0; i < this.bots.length; i++) {
+      const ai = this.bots[i].ai
+      if (ai.targetBotIndex === index) {
+        ai.targetBotIndex = -1
+        ai.targetSwitchTimer = 0
+      } else if (ai.targetBotIndex > index) {
+        ai.targetBotIndex--
+      }
+    }
+
+    const turrets = this.sector.stronghold?.turrets
+    if (turrets) {
+      for (let i = 0; i < turrets.length; i++) {
+        const t = turrets[i]
+        if (!t.targetKey.startsWith('bot:')) continue
+        const k = Number(t.targetKey.slice(4))
+        if (k === index) {
+          t.targetKey = ''
+          t.lockTimer = 0
+        } else if (k > index) {
+          t.targetKey = `bot:${k - 1}`
+        }
+      }
+    }
   }
 
   rebuildSquad(preset: SquadPreset) {
@@ -2810,6 +2874,7 @@ export class Sandbox {
     this.sandboxQrfCallerIdx = -1
     this.sandboxQrfCallRemaining = 0
     this.rng.reset()
+    this.physicsRng.reset()
     this.telemetry.reset()
     this.debugOverlay.reset()
     this.matrixSynced.clear()
@@ -5920,6 +5985,7 @@ export class Sandbox {
       electric?: boolean
       reducedParticles?: boolean
       skipStructureDamage?: boolean
+      attackerTeam?: SoldierTeam
     } = {},
   ) {
     if (!hitCollider.isValid() || !hitCollider.isEnabled()) return
@@ -6139,15 +6205,18 @@ export class Sandbox {
         floorY,
       })
       if (!opts.skipStructureDamage && this.sector.stronghold) {
+        const attackerTeam: SoldierTeam = opts.attackerTeam ?? 'friendly'
         const dmg = resolveHardwareDamage(weapon, hitDist, false)
         if (shHit.kind === 'subsystem') {
-          const res = this.sector.stronghold.damageSubsystem(shHit.node, dmg, this.fx)
-          if (res) this.handleSubsystemHit(res)
+          if (attackerTeam !== 'enemy' || this.sector.stronghold.ownership !== 'hostile') {
+            const res = this.sector.stronghold.damageSubsystem(shHit.node, dmg, this.fx)
+            if (res) this.handleSubsystemHit(res)
+          }
         } else {
           const res = this.sector.stronghold.damageTurret(
             shHit.turret,
             dmg,
-            { isEye: shHit.isEye, emp: weapon === 'arc', attackerTeam: 'friendly' },
+            { isEye: shHit.isEye, emp: weapon === 'arc', attackerTeam },
             this.fx,
           )
           if (res) this.handleTurretHit(res)
@@ -7571,6 +7640,7 @@ export class Sandbox {
         headgearOn: b.anatomy.headgearOn,
         floorY: b.body.translation().y - 0.99,
         boundsLimit: this.sector.boundsRadius - 0.5,
+        rand: () => this.physicsRng.next(),
       })
       b.ragdoll.getCenter(b.corpsePos)
       const heavyKill = headDestroyed || b.anatomy.chestRuptured || plateBrokenOnKill || opts.impulse >= 7
@@ -8202,7 +8272,7 @@ export class Sandbox {
     const by = blastPos.y
     const bz = blastPos.z
     for (const b of this.bots) {
-      if (b.ai.extracted || b.anatomy.alive || !b.anatomy.frozen || b.anatomy.frozenShattered) continue
+      if (b.ai.extracted || b.anatomy.alive || b.corpseCleared || !b.anatomy.frozen || b.anatomy.frozenShattered) continue
       const dx = b.corpsePos.x - bx
       const dy = b.corpsePos.y - by
       const dz = b.corpsePos.z - bz
@@ -12669,6 +12739,7 @@ export class Sandbox {
             power: Math.max(0.25, 1 - envDist / fragRange),
             playAudio: false,
             reducedParticles: true,
+            attackerTeam: fromPlayer || intercepted ? 'friendly' : fragTeam,
           })
         }
       } else if (i % 3 === 0) {
@@ -14039,20 +14110,25 @@ export class Sandbox {
       bestDist = d
     }
 
-    // 2. Evaluate all living opposing-team bots
-    for (let j = 0; j < this.bots.length; j++) {
+    // 2. Evaluate all living opposing-team bots (seed active sticky target first via step -1 to prune
+    //    earlier without closure allocation, while preserving exact lower-index tie-breaking via canTieBreakWin).
+    const stickyIdx = b.ai.targetSwitchTimer > 0 ? b.ai.targetBotIndex : -1
+    const hasSticky = stickyIdx >= 0 && stickyIdx < this.bots.length
+    for (let step = hasSticky ? -1 : 0; step < this.bots.length; step++) {
+      const j = step < 0 ? stickyIdx : step
+      if (step >= 0 && j === stickyIdx) continue
       const other = this.bots[j]
       if (!other.anatomy.alive || other.ai.extracted || other.team === b.team) continue
       const op = this._botPositions[j] ?? other.body.translation()
       this._botLosAim.set(op.x, op.y + 0.34 - currentEyeDrop(other.loc, other.anatomy), op.z)
       const d = pos.distanceTo(this._botLosAim)
-      // Only run expensive LOS raycast for candidates that could beat current bestScore
-      const optimistic = d - 18 - (b.ai.targetBotIndex === j ? 4.2 : 0)
-      if (optimistic >= bestScore && bestBot !== null) continue
+      const sticky = j === stickyIdx ? -4.2 : 0
+      const canTieBreakWin = bestBot !== null && j < bestBotIdx
+      const optimistic = d - 18 + sticky
+      if (canTieBreakWin ? optimistic > bestScore : optimistic >= bestScore) continue
       const vis = canSeePoint(this._botLosAim, other.body)
-      const sticky = b.ai.targetBotIndex === j && b.ai.targetSwitchTimer > 0 ? -4.2 : 0
       const score = d - (vis ? 18 : 0) + sticky
-      if (score < bestScore) {
+      if (score < bestScore || (score === bestScore && canTieBreakWin)) {
         bestScore = score
         bestIsPlayer = false
         bestBot = other
@@ -17938,7 +18014,7 @@ export class Sandbox {
               dir,
               hit.collider,
               isSniper ? 'enemy_marksman' : 'enemy_rifle',
-              { power: isSniper ? 1.05 : 0.75 },
+              { power: isSniper ? 1.05 : 0.75, attackerTeam: shotTeam },
             )
             this.applyNearMissSuppression(
               pos,
@@ -18247,7 +18323,8 @@ export class Sandbox {
         this.fx.radioChirp('manDown')
       }
       if (mRes.qrfCallStartedBotIdx >= 0) {
-        const callerBot = this.bots[mRes.qrfCallStartedBotIdx]
+        const callerIdx = this.mission.qrfCallerBotIdx
+        const callerBot = callerIdx >= 0 ? this.bots[callerIdx] : undefined
         if (callerBot) {
           this.reinforcements.launchQrfFlare(vec(callerBot.body.translation()), this.fx)
           this.fx.radioChirp('contact')

@@ -71,22 +71,59 @@ async function start() {
   const view = new View(g)
   bakeSky(renderer, view.scene)
 
-  const warmGpuAssets = async (full: boolean) => {
+  let warmInFlight: Promise<void> | null = null
+  let warmQueued = false
+  let warmQueuedFull = false
+  const runWarmGpuAssets = async (initialFull: boolean) => {
+    let full = initialFull
+    try {
+      for (;;) {
+        if (contextLost || post.isSoftwareRenderer() || renderer.getContext().isContextLost()) return
+        const pre = g.buildGpuPrewarmObjects(full)
+        try {
+          await post.prewarmAsync(scene, camera, full ? view.scene : null, full ? view.camera : null, {
+            worldExtras: pre.worldExtras,
+            depthExtras: pre.depthExtras,
+            textures: pre.textures,
+            includeWorldScene: true,
+            includeViewScene: full,
+          })
+        } catch (err) {
+          if (!contextLost && !renderer.getContext().isContextLost()) {
+            console.warn('GPU prewarm skipped:', err)
+          }
+        } finally {
+          pre.dispose()
+        }
+        if (!warmQueued || contextLost || renderer.getContext().isContextLost()) {
+          warmQueued = false
+          warmQueuedFull = false
+          return
+        }
+        full = warmQueuedFull
+        warmQueued = false
+        warmQueuedFull = false
+      }
+    } finally {
+      warmQueued = false
+      warmQueuedFull = false
+      warmInFlight = null
+    }
+  }
+  const warmGpuAssets = (full: boolean): Promise<void> => {
     // Software rasterizers (SwiftShader/llvmpipe) JIT-compile shaders on CPU; speculative bulk prewarm
     // saturates CPU workers without real GPU driver pipeline benefit.
-    if (contextLost || post.isSoftwareRenderer() || renderer.getContext().isContextLost()) return
-    const pre = g.buildGpuPrewarmObjects(full)
-    try {
-      await post.prewarmAsync(scene, camera, full ? view.scene : null, full ? view.camera : null, {
-        worldExtras: pre.worldExtras,
-        depthExtras: pre.depthExtras,
-        textures: pre.textures,
-        includeWorldScene: true,
-        includeViewScene: full,
-      })
-    } finally {
-      pre.dispose()
+    if (contextLost || post.isSoftwareRenderer() || renderer.getContext().isContextLost()) {
+      return Promise.resolve()
     }
+    if (warmInFlight) {
+      warmQueued = true
+      warmQueuedFull = warmQueuedFull || full
+      post.cancelPrewarm()
+      return warmInFlight
+    }
+    warmInFlight = runWarmGpuAssets(full)
+    return warmInFlight
   }
   warmSectorGpuRef = () => {
     void warmGpuAssets(false)
@@ -479,6 +516,9 @@ async function start() {
   canvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault()
     contextLost = true
+    warmQueued = false
+    warmQueuedFull = false
+    post.cancelPrewarm()
     stopLoop()
     if (state === 'running') pause()
   })

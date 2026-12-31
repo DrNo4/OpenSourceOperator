@@ -125,6 +125,7 @@ export type RagdollDeathImpulse = {
   headgearOn?: boolean
   floorY?: number
   boundsLimit?: number
+  rand?: () => number
 }
 
 // Ragdoll gravity scale: Sandbox uses 21 m/s^2 for snappy Super Soldier jumps, while realistic
@@ -248,7 +249,8 @@ export class Ragdoll {
   private muscleTone = 0
   private toneDecay = 0.28
   private spasmTimer = 0
-  private spasmPhase = Math.random() * Math.PI * 2
+  private spasmPhase: number
+  private readonly rand: () => number
   private externalImpulseGuard = 0
   private lastLinExtra = NaN
   private lastAngExtra = NaN
@@ -264,6 +266,8 @@ export class Ragdoll {
     anatomy: AnatomyState,
     death: RagdollDeathImpulse,
   ) {
+    this.rand = death.rand ?? Math.random
+    this.spasmPhase = this.rand() * Math.PI * 2
     rig.root.updateMatrixWorld(true)
 
     this.role = death.role ?? rig.role
@@ -953,7 +957,7 @@ export class Ragdoll {
       }
       if (chest && heavyExcess < 1.5) {
         chest.body.applyTorqueImpulse(
-          { x: 0, y: (Math.random() - 0.5) * 0.3, z: (Math.random() - 0.5) * 0.22 },
+          { x: 0, y: (this.rand() - 0.5) * 0.3, z: (this.rand() - 0.5) * 0.22 },
           true,
         )
       }
@@ -978,7 +982,7 @@ export class Ragdoll {
     if (_armVec.lengthSq() > 1e-6) _armVec.normalize()
     else _armVec.copy(shotDir).setY(0).negate().normalize()
 
-    const asym = Math.random() < 0.5 ? -1 : 1
+    const asym = this.rand() < 0.5 ? -1 : 1
     // Pure downward postural sag breaks vertical equilibrium without artificially shoving hips backward!
     const pelvis = this.bones.get('pelvis')
     if (pelvis) {
@@ -1000,7 +1004,7 @@ export class Ragdoll {
       const lt = leg.body.translation()
       _pos.set(lt.x, lt.y - 0.36, lt.z)
       _imp.copy(_armVec).multiplyScalar(5.8 * strength * legBias * this.massScale)
-      _imp.x += sideSign * (0.9 + Math.random() * 0.6) * strength * this.massScale
+      _imp.x += sideSign * (0.9 + this.rand() * 0.6) * strength * this.massScale
       _imp.y -= 2.8 * strength * this.massScale
       leg.body.applyImpulseAtPoint(_imp, _pos, true)
       if (shin) {
@@ -1209,7 +1213,7 @@ export class Ragdoll {
       const heightBias = T.MathUtils.clamp((cPos.y - origin.y) * 1.2, -0.5, 1.0)
       const tumble = power * (1 - (centerDist / radius) * 0.6) * (0.22 + heightBias * 0.28)
       chest.body.applyTorqueImpulse(
-        { x: ax * tumble, y: (Math.random() - 0.5) * tumble * 0.28, z: az * tumble },
+        { x: ax * tumble, y: (this.rand() - 0.5) * tumble * 0.28, z: az * tumble },
         true,
       )
     }

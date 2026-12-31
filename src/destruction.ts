@@ -239,7 +239,7 @@ float osoCarveJag(vec3 p, float seed) {
   return a * 0.62 + b * 0.38;
 }
 float osoHeRimFactor(vec2 d, float seed) {
-  float ang = atan(d.y, d.x);
+  float ang = dot(d, d) > 1e-12 ? atan(d.y, d.x) : 0.0;
   float j = sin(ang * 3.0 + seed * 0.8) * 0.032
           + sin(ang * 5.0 + seed * 1.7) * 0.036
           + cos(ang * 9.0 - seed * 2.3) * 0.022;
@@ -806,7 +806,7 @@ function createInteriorCapPbrMaterial(uniforms: CarveUniforms): {
           capRough = clamp(0.4 + nFine * 0.18 + (1.0 - vitrifyRipple) * 0.14 + rimBand * 0.2, 0.36, 0.78);
           capMetal = mix(0.08, 0.03, rimBand);
           // Deep recessed cavity AO + vertical gradient makes concave bites read unmistakably in 3D from every angle!
-          capAO = mix(0.38, 1.0, smoothstep(1.9, 0.0, capEdgeDist) * 0.65 + 0.35);
+          capAO = mix(0.38, 1.0, (1.0 - smoothstep(0.0, 1.9, capEdgeDist)) * 0.65 + 0.35);
           if (uHeat > 0.01) {
             // Crisp cooling molten-magma veins only (never floods the entire cavity in flat cyan!)
             float vein = smoothstep(0.62, 0.94, capN1 * 0.55 + vitrifyRipple * 0.45);
@@ -819,7 +819,7 @@ function createInteriorCapPbrMaterial(uniforms: CarveUniforms): {
           diffuseColor.rgb = mix(vec3(0.045, 0.04, 0.036), vec3(0.22, 0.195, 0.17), capN1 * 0.65 + g2 * 0.35);
           capRough = 0.92;
           capMetal = 0.04;
-          capAO = mix(0.48, 1.0, smoothstep(1.6, 0.0, capEdgeDist));
+          capAO = mix(0.48, 1.0, 1.0 - smoothstep(0.0, 1.6, capEdgeDist));
           if (uHeat > 0.01) {
             float ember = smoothstep(0.68, 0.94, capN1 * 0.6 + g2 * 0.4) * uHeat * uHeat;
             capGlow = vec3(2.2, 0.52, 0.08) * ember * 1.8;
@@ -891,7 +891,7 @@ float osoEvalCraterY(vec2 xz, vec4 csp, vec4 cmt, out vec3 outN) {
     outN = normalize(spC - vec3(xz.x, yVal, xz.y));
     return yVal;
   } else {
-    float ang = atan(d.y, d.x);
+    float ang = dot(d, d) > 1e-12 ? atan(d.y, d.x) : 0.0;
     float rimF = osoHeRimFactor(d, cmt.z);
     float effR = max(0.1, rCut * rimF);
     float frac = r / effR;
@@ -1009,7 +1009,7 @@ function createUnifiedCraterPbrMaterial(uniforms: CarveUniforms): T.MeshStandard
             vec3 dummyN;
             exitMinY = min(exitMinY, osoEvalCraterY(exitXZ, csp, cmt, dummyN));
           }
-          crRimShadow = smoothstep(0.08, -0.14, exitMinY - ${CRATER_RIM_Y.toFixed(4)});
+          crRimShadow = 1.0 - smoothstep(-0.14, 0.08, exitMinY - ${CRATER_RIM_Y.toFixed(4)});
         }
 
         float crRough = 0.48;
@@ -1164,7 +1164,7 @@ export function createNovaMegaCraterMaterial(
           float tExit = depthBelow / uSunDir.y;
           vec2 exitXZ = vMegaWp.xz + uSunDir.xz * tExit;
           float exitR = length(exitXZ - uMegaCenter.xz);
-          megaRimShadow = smoothstep(mRad + 0.65, mRad - 0.85, exitR);
+          megaRimShadow = 1.0 - smoothstep(mRad - 0.85, mRad + 0.65, exitR);
         }
 
         float mN1 = osoCarveNoise3(vMegaWp * 0.36 + vec3(4.2));
@@ -1172,7 +1172,8 @@ export function createNovaMegaCraterMaterial(
         float mFine = osoCarveNoise3(vMegaWp * 6.5);
         // Monumental concentric thermal shock vitrification terraces frozen in dark volcanic obsidian!
         float shockRings = sin(rNorm * 42.0 + mN1 * 4.5) * 0.5 + 0.5;
-        float radialFlow = sin(atan(mD.y, mD.x) * 18.0 + mN1 * 6.0) * 0.5 + 0.5;
+        float mAng = dot(mD, mD) > 1e-12 ? atan(mD.y, mD.x) : 0.0;
+        float radialFlow = sin(mAng * 18.0 + mN1 * 6.0) * 0.5 + 0.5;
         vec3 obsCore = vec3(0.011, 0.013, 0.017);
         vec3 obsGlaze = vec3(0.054, 0.05, 0.053);
         vec3 fusedSand = vec3(0.13, 0.088, 0.054);
@@ -1874,8 +1875,18 @@ export class WorldDestructionSystem {
   private seedCounter = 1
   private nextRecordId = 1
   private groundIdxBuf: number[] = []
+  private groundRecords: CarveRecord[] = []
+  private groundMinX = Infinity
+  private groundMaxX = -Infinity
+  private groundMinZ = Infinity
+  private groundMaxZ = -Infinity
+  private _groundCraterVersion = 0
   private epicenterClearPos: Vec | null = null
   private epicenterClearRadius = 0
+
+  get groundCraterVersion(): number {
+    return this._groundCraterVersion
+  }
 
   get craterPatchCount(): number {
     return this.craterPatches.length
@@ -2305,6 +2316,9 @@ export class WorldDestructionSystem {
       tb.carved = false
       tb.collapsed = false
       tb.leaves = [this.fullLocalBox(tb)]
+      if (tb.attachedObjects) {
+        for (const obj of tb.attachedObjects) obj.visible = true
+      }
     }
 
     let purgedCollapse = false
@@ -2372,6 +2386,7 @@ export class WorldDestructionSystem {
         }
 
         if (purgedHadGround) {
+          this.refreshGroundCache()
           this.rebuildUnifiedGroundCraters()
           dirty = true
         }
@@ -2411,6 +2426,9 @@ export class WorldDestructionSystem {
       tb.carved = false
       tb.collapsed = false
       tb.leaves = [this.fullLocalBox(tb)]
+      if (tb.attachedObjects) {
+        for (const obj of tb.attachedObjects) obj.visible = true
+      }
     }
 
     let purgedCollapse = false
@@ -2469,19 +2487,102 @@ export class WorldDestructionSystem {
     return false
   }
 
+  private refreshGroundCache() {
+    this.groundIdxBuf.length = 0
+    this.groundRecords.length = 0
+    let minX = Infinity
+    let maxX = -Infinity
+    let minZ = Infinity
+    let maxZ = -Infinity
+    for (let i = 0; i < this.records.length; i++) {
+      const rec = this.records[i]
+      if (rec.groundRadius < 0.45) continue
+      this.groundIdxBuf.push(this.groundRecords.length)
+      this.groundRecords.push(rec)
+      const lim = rec.groundRadius + 0.95
+      const cx = rec.center.x
+      const cz = rec.center.z
+      if (cx - lim < minX) minX = cx - lim
+      if (cx + lim > maxX) maxX = cx + lim
+      if (cz - lim < minZ) minZ = cz - lim
+      if (cz + lim > maxZ) maxZ = cz + lim
+    }
+    this.groundMinX = minX
+    this.groundMaxX = maxX
+    this.groundMinZ = minZ
+    this.groundMaxZ = maxZ
+    this._groundCraterVersion++
+  }
+
+  /** Zero-allocation exact CSG-union ground height at `(x, z)` (bit-identical to `sampleGroundSurface(x, z).y`). */
+  sampleGroundHeight(x: number, z: number): number {
+    const n = this.groundRecords.length
+    if (
+      n === 0 ||
+      x < this.groundMinX ||
+      x > this.groundMaxX ||
+      z < this.groundMinZ ||
+      z > this.groundMaxZ
+    ) {
+      return 0
+    }
+    let bestY = 0.28
+    let foundAny = false
+    for (let i = 0; i < n; i++) {
+      const rec = this.groundRecords[i]
+      const rCut = rec.groundRadius
+      const dx = x - rec.center.x
+      const dz = z - rec.center.z
+      const rSq = dx * dx + dz * dz
+      let yk: number
+      if (rec.mode === 'nova') {
+        const { rCap, yCap } = novaCapParams(rCut)
+        const skirtLim = Math.min(rCap - 0.08, rCut + 0.72)
+        if (rSq >= skirtLim * skirtLim) continue
+        const root = Math.sqrt(Math.max(1e-4, rCap * rCap - rSq))
+        yk = Math.min(0.28, yCap - root + CRATER_RIM_Y)
+      } else {
+        const skirtLim = rCut + 0.95
+        if (rSq >= skirtLim * skirtLim) continue
+        const r = Math.sqrt(rSq)
+        const ang = Math.atan2(dz, dx)
+        const s5 = Math.sin(ang * 5 + rec.seed * 1.7)
+        const c9 = Math.cos(ang * 9 - rec.seed * 2.3)
+        const rimF = 0.91 + (Math.sin(ang * 3 + rec.seed * 0.8) * 0.032 + s5 * 0.036 + c9 * 0.022)
+        const effR = Math.max(0.1, rCut * rimF)
+        const frac = r / effR
+        const maxDepth =
+          rCut > 6.2 ? Math.min(1.85 + (rCut - 6.2) * 0.42, 2.55) : Math.min(rCut * 0.44, 1.85)
+        const tFade = Math.max(0, Math.min(1, frac / 0.35))
+        const depthFade = tFade * tFade * (3 - 2 * tFade)
+        const jag = (s5 * 0.08 + c9 * 0.05) * depthFade
+        const depthScale = maxDepth * (1 + jag * 0.5)
+        yk = Math.min(0.28, -(1 - frac * frac) * depthScale + CRATER_RIM_Y)
+      }
+      if (!foundAny || yk < bestY) {
+        foundAny = true
+        bestY = yk
+      }
+    }
+    if (!foundAny || bestY > CRATER_CLIP_Y) return 0
+    return Math.min(CRATER_RIM_Y, bestY)
+  }
+
   /** Exact CSG-union ground height & upward surface normal at `(x, z)` across all active carved craters. */
   sampleGroundSurface(
     x: number,
     z: number,
   ): { y: number; nx: number; ny: number; nz: number; inside: boolean } {
-    this.groundIdxBuf.length = 0
-    for (let i = 0; i < this.records.length; i++) {
-      if (this.records[i].groundRadius >= 0.45) this.groundIdxBuf.push(i)
-    }
-    if (this.groundIdxBuf.length === 0) {
+    if (
+      this.groundRecords.length === 0 ||
+      x < this.groundMinX ||
+      x > this.groundMaxX ||
+      z < this.groundMinZ ||
+      z > this.groundMaxZ
+    ) {
       return { y: 0, nx: 0, ny: 1, nz: 0, inside: false }
     }
-    const ev = evalCraterClusterSurface(x, z, this.records, this.groundIdxBuf)
+    const ev = evalCraterClusterSurface(x, z, this.groundRecords, this.groundIdxBuf)
     if (!ev.inside) {
       return { y: 0, nx: 0, ny: 1, nz: 0, inside: false }
     }
@@ -2530,8 +2631,7 @@ export class WorldDestructionSystem {
     if (this.isPointCarved(x, y, z, -0.02)) return false
     if (this.isPointCollapsed(x, y, z, 0)) return false
     if (y <= 0.08) {
-      const gs = this.sampleGroundSurface(x, z)
-      if (!gs.inside || gs.y >= y - 0.14) return true
+      if (this.sampleGroundHeight(x, z) >= y - 0.14) return true
     }
     for (let i = 0; i < this.boxes.length; i++) {
       const tb = this.boxes[i]
@@ -2651,12 +2751,9 @@ export class WorldDestructionSystem {
   private isLeafGrounded(n: LeafNode, checkCraters: boolean): boolean {
     if (n.tb.indestructible || n.tb.noCollapse) return true
     if (n.aMinY > 0.22) return false
-    if (!checkCraters || this.records.length === 0) return true
+    if (!checkCraters || this.groundRecords.length === 0) return true
     const maxDrop = 0.42
-    const checkPt = (sx: number, sz: number): boolean => {
-      const gs = this.sampleGroundSurface(sx, sz)
-      return !gs.inside || gs.y >= n.aMinY - maxDrop
-    }
+    const checkPt = (sx: number, sz: number): boolean => this.sampleGroundHeight(sx, sz) >= n.aMinY - maxDrop
     if (checkPt(n.wx, n.wz)) return true
     const sx = n.hx * 0.82
     const sz = n.hz * 0.82
@@ -2899,29 +2996,29 @@ export class WorldDestructionSystem {
       } else {
         const nextLeaves = this.carveBoxLeavesWithRecord(tb, tb.leaves, rec)
         this.commitBoxLeaves(tb, nextLeaves)
-        // If carving obliterated 100% of a non-floor box's physics leaves, also visually collapse the box so
-        // zero protruding ribs, latches, labels, or jagged skin slivers ever hover in mid-air!
-        if (!tb.isFloor && nextLeaves.length === 0 && !tb.collapsed) {
-          tb.collapsed = true
-          if (tb.attachedObjects) {
-            for (const obj of tb.attachedObjects) obj.visible = false
-          }
-          const extraPad = tb.collapsePad ?? 0
-          if (this.collapses.length >= MAX_COLLAPSES) {
-            this.collapses.shift()
-          }
-          this.collapses.push({
-            cx: tb.x,
-            cy: tb.y,
-            cz: tb.z,
-            yaw: tb.yaw,
-            hx: tb.w * 0.5 + extraPad,
-            hy: tb.h * 0.5 + (extraPad > 0 ? Math.min(0.08, extraPad) : 0),
-            hz: tb.d * 0.5 + extraPad,
-            mode,
-            isBase: !!tb.isBase,
-          })
+      }
+      // If carving obliterated 100% of a non-floor box's physics leaves, also visually collapse the box so
+      // zero protruding ribs, latches, labels, or jagged skin slivers ever hover in mid-air!
+      if (!tb.isFloor && tb.leaves.length === 0 && !tb.collapsed) {
+        tb.collapsed = true
+        if (tb.attachedObjects) {
+          for (const obj of tb.attachedObjects) obj.visible = false
         }
+        const extraPad = tb.collapsePad ?? 0
+        if (this.collapses.length >= MAX_COLLAPSES) {
+          this.collapses.shift()
+        }
+        this.collapses.push({
+          cx: tb.x,
+          cy: tb.y,
+          cz: tb.z,
+          yaw: tb.yaw,
+          hx: tb.w * 0.5 + extraPad,
+          hy: tb.h * 0.5 + (extraPad > 0 ? Math.min(0.08, extraPad) : 0),
+          hz: tb.d * 0.5 + extraPad,
+          mode,
+          isBase: !!tb.isBase,
+        })
       }
       if (!tb.visualOnly) collidersModified = true
       if (hitRec) {
@@ -2939,6 +3036,7 @@ export class WorldDestructionSystem {
     // Rebuild unified CSG-merged ground crater clusters BEFORE structural collapse & rubble placement
     // so crater-undermining checks & rubble seating read the exact new crater surface!
     if ((groundCratered && rec.groundRadius >= 0.45) || (!!evicted && evicted.groundRadius >= 0.45)) {
+      this.refreshGroundCache()
       this.rebuildUnifiedGroundCraters()
       collidersModified = true
     }
@@ -3052,7 +3150,12 @@ export class WorldDestructionSystem {
 
   private activateInteriorCap(recIdx: number, rec: CarveRecord, boxes: readonly TrackedBox[]) {
     let slot = this.caps.find((c) => !c.active)
-    if (!slot) slot = this.caps[0]
+    if (!slot) {
+      slot = this.caps[0]
+      for (let i = 1; i < this.caps.length; i++) {
+        if (this.caps[i].recordIdx < slot.recordIdx) slot = this.caps[i]
+      }
+    }
     slot.active = true
     slot.recordIdx = recIdx
     const n = Math.min(MAX_CAP_BOXES, boxes.length)
@@ -3229,10 +3332,10 @@ export class WorldDestructionSystem {
       : Math.max(obj.scale.x, obj.scale.z) * 0.36
     if (footR >= 0.4) {
       // Sample 4 surrounding footprint points on curved crater slopes so wide slabs embed solidly with zero hovering corners!
-      const yA = this.sampleGroundSurface(x + footR, z).y
-      const yB = this.sampleGroundSurface(x - footR, z).y
-      const yC = this.sampleGroundSurface(x, z + footR).y
-      const yD = this.sampleGroundSurface(x, z - footR).y
+      const yA = this.sampleGroundHeight(x + footR, z)
+      const yB = this.sampleGroundHeight(x - footR, z)
+      const yC = this.sampleGroundHeight(x, z + footR)
+      const yD = this.sampleGroundHeight(x, z - footR)
       const minCorner = Math.min(yA, yB, yC, yD)
       seatY = halfExtents
         ? Math.min(seatY, minCorner)
@@ -3678,8 +3781,10 @@ export class WorldDestructionSystem {
       c.recordIdx--
       if (c.recordIdx < 0) {
         c.active = false
+        c.recordIdx = -1
         c.boxes.length = 0
         c.mesh.visible = false
+        c.capUniforms.uSelfIdx.value = -1
         c.capUniforms.uBoxCount.value = 0
       } else {
         c.capUniforms.uSelfIdx.value = c.recordIdx
@@ -3789,20 +3894,21 @@ export class WorldDestructionSystem {
         tb.carved = false
         tb.collapsed = false
         tb.leaves = [this.fullLocalBox(tb)]
-        if (tb.collider) {
-          tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
-          tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
-          tb.collider.setEnabled(true)
-          dirty = true
-        }
-        if (tb.attachedObjects) {
-          for (const obj of tb.attachedObjects) obj.visible = true
-        }
       } else if (tb.leaves.length !== 1) {
         tb.leaves = [this.fullLocalBox(tb)]
       }
+      if (tb.collider && !tb.collider.isEnabled()) {
+        tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
+        tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
+        tb.collider.setEnabled(true)
+        dirty = true
+      }
+      if (tb.attachedObjects) {
+        for (const obj of tb.attachedObjects) obj.visible = true
+      }
     }
     this.records.length = 0
+    this.refreshGroundCache()
     this.collapses.length = 0
     this.syncUniforms()
     this.deactivateCarveVisuals()
@@ -3811,6 +3917,7 @@ export class WorldDestructionSystem {
       c.recordIdx = -1
       c.boxes.length = 0
       c.mesh.visible = false
+      c.capUniforms.uSelfIdx.value = -1
       c.capUniforms.uBoxCount.value = 0
     }
     if (this.craterPatches.length > 0) {
@@ -3840,6 +3947,7 @@ export class WorldDestructionSystem {
     }
     this.boxes.length = 0
     this.records.length = 0
+    this.refreshGroundCache()
     this.collapses.length = 0
     this.syncUniforms()
     this.deactivateCarveVisuals()
@@ -3848,6 +3956,7 @@ export class WorldDestructionSystem {
       c.recordIdx = -1
       c.boxes.length = 0
       c.mesh.visible = false
+      c.capUniforms.uSelfIdx.value = -1
       c.capUniforms.uBoxCount.value = 0
     }
     if (this.craterPatches.length > 0) {
