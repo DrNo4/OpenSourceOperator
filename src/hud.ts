@@ -29,6 +29,8 @@ import { AIRSTRIKE_COOLDOWN_SEC } from './airstrike'
 import {
   formatGrenadeCount,
   grenadeSpec,
+  isDroneGrenade,
+  isHeGrenade,
   type GrenadeKind,
   type GrenadeSupplyMode,
   type NovaDeliveryMode,
@@ -543,7 +545,7 @@ export class Hud {
       Object.assign(s, defaults)
       g.fx.audio.volume = s.volume
       if (g.isMissionMode) s.respawn = false
-      g.setGrenadeSupply(g.isMissionMode ? 'tactical' : defaults.grenadeSupply)
+      g.setGrenadeSupply(defaults.grenadeSupply)
       g.setNovaDelivery(defaults.novaDelivery)
       g.setAILevel(defaults.aiLevel)
       g.setThreatTier(defaults.threatTier)
@@ -1580,10 +1582,11 @@ export class Hud {
       let bestDist = Infinity
       for (const gr of g.grenades) {
         const gKind = gr.kind ?? 'frag'
+        const isHe = isHeGrenade(gKind)
         const dangerR =
           gKind === 'nova'
             ? (gr.blastRadius ?? g.settings.novaBlastRadius) + 2.2
-            : gKind === 'he'
+            : isHe
               ? (gr.blastRadius ?? g.settings.heBlastRadius) + 2.8
               : 7.5
         const d = Math.hypot(gr.pos.x - px, gr.pos.y - g.renderPosition.y, gr.pos.z - pz)
@@ -1591,19 +1594,20 @@ export class Hud {
           bestDist = d
           warnPos = gr.pos
           warnDist = d
-          warnLabel = gKind === 'nova' ? 'NOVA' : gKind === 'he' ? 'HE BLAST' : 'GRENADE'
-          warnCls = gKind === 'nova' ? 'nova' : gKind === 'he' ? 'he' : ''
+          warnLabel = gKind === 'nova' ? 'NOVA' : isHe ? 'HE BLAST' : 'GRENADE'
+          warnCls = gKind === 'nova' ? 'nova' : isHe ? 'he' : ''
         }
       }
       for (const dr of g.novaDrones) {
-        const dangerR = dr.radius + 2.2
+        const isHe = dr.payload === 'he'
+        const dangerR = dr.radius + (isHe ? 2.8 : 2.2)
         const d = Math.hypot(dr.targetPos.x - px, dr.targetPos.y - g.renderPosition.y, dr.targetPos.z - pz)
         if (d < dangerR && d < bestDist) {
           bestDist = d
           warnPos = dr.targetPos
           warnDist = d
-          warnLabel = 'NOVA'
-          warnCls = 'nova'
+          warnLabel = isHe ? 'HE DRONE' : 'NOVA'
+          warnCls = isHe ? 'he' : 'nova'
         }
       }
     }
@@ -1683,9 +1687,11 @@ export class Hud {
     const msg = g.grenadePrime
       ? g.grenadePrime.kind === 'nova'
         ? `DESIGNATING ${grenadeSpec('nova').code} (${g.resolvedNovaDelivery(false) === 'orbit' ? 'ORBITAL DRONE' : 'ROCKET DRONE'})  ·  RELEASE [G] / [LMB] LAUNCH  ·  [R] MODE  ·  [RMB] CANCEL`
-        : g.grenadePrime.cooking
-          ? `COOKING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.round(g.grenadePreviewRange)}m  ·  ${Math.max(0, g.grenadePrime.fuse).toFixed(1)}s  ·  RELEASE [G] TO THROW`
-          : `AIMING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.round(g.grenadePreviewRange)}m  ·  RELEASE [G] THROW  ·  [LMB / R] COOK  ·  [RMB] CANCEL`
+        : isDroneGrenade(g.grenadePrime.kind)
+          ? `DESIGNATING ${grenadeSpec(g.grenadePrime.kind).code} (${g.grenadePrime.kind === 'he_strike' ? 'ORBITAL DRONE' : 'ROCKET DRONE'})  ·  ${Math.round(g.grenadePreviewRange)}m  ·  RELEASE [G] / [LMB] LAUNCH  ·  [R] MODE  ·  [RMB] CANCEL`
+          : g.grenadePrime.cooking
+            ? `COOKING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.round(g.grenadePreviewRange)}m  ·  ${Math.max(0, g.grenadePrime.fuse).toFixed(1)}s  ·  RELEASE [G] TO THROW`
+            : `AIMING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.round(g.grenadePreviewRange)}m  ·  RELEASE [G] THROW  ·  [LMB / R] COOK  ·  [RMB] CANCEL`
       : g.notice > 0
         ? g.message
         : g.held
