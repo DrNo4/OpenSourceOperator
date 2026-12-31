@@ -13184,11 +13184,11 @@ export class Sandbox {
       const hit = this.rayEnvironment(new V(x, 24, z), new V(0, -1, 0), 28)
       if (!hit) return 0.25
       const hitY = 24 - hit.timeOfImpact
-      // On elevated canyon terrain (e.g., South Overlook / FOB Ridge / West Ridge), detonate on terrain surface;
+      // On elevated canyon terrain (e.g., South Overlook in Sector 03 / West Ridge in Sector 04), detonate on terrain surface;
       // on building roofs/walls, delayed bunker-buster fuze penetrates cleanly into the structure
       // so every HE bomb breaches walls/ceilings AND carves a real ground crater below!
       if (this.mode === 'airstrike' && z >= 31 && hitY > 1.5) return Math.max(0.25, hitY)
-      if (this.mode === 'stronghold' && (z >= 40 || x <= -40) && hitY > 1.5) return Math.max(0.25, hitY)
+      if (this.mode === 'stronghold' && x <= -40 && hitY > 1.5) return Math.max(0.25, hitY)
       if (hitY > 1.8) return 1.15
       return Math.max(0.25, hitY)
     }

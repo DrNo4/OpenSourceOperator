@@ -47,10 +47,10 @@ import {
 const DEFAULT_GROUPS = 0xffffffff >>> 0
 
 // Key Sector 04 (Redrock Basin) landmarks across the 180m x 200m canyon valley
-export const REDROCK_FOB_POS = new V(0, 5.0, 74.5)
-export const REDROCK_SPAWN_POS = new V(0, 5.0 + 0.93, 75.5)
-export const REDROCK_RETURN_POS = new V(10.5, 5.0, 71.5)
-export const REDROCK_RESUPPLY_POS = new V(-10.5, 5.0, 71.5)
+export const REDROCK_FOB_POS = new V(0, 0, 74.5)
+export const REDROCK_SPAWN_POS = new V(0, 0.93, 75.5)
+export const REDROCK_RETURN_POS = new V(10.5, 0, 71.5)
+export const REDROCK_RESUPPLY_POS = new V(-10.5, 0, 71.5)
 export const REDROCK_BASE_CENTER = new V(0, 0, -56.0)
 export const REDROCK_CORE_POS = new V(0, 0, -70.0)
 export const REDROCK_AA_POS = new V(-52.0, 3.2, -54.0)
@@ -193,9 +193,9 @@ const REDROCK_COVER: readonly CoverObstacle[] = [
   { id: 23, x: -6.5, z: -64.0, halfW: 0.65, halfD: 0.65, yaw: 0, low: false },
   { id: 24, x: 6.5, z: -64.0, halfW: 0.65, halfD: 0.65, yaw: 0, low: false },
   { id: 25, x: 0, z: -61.5, halfW: 2.2, halfD: 0.55, yaw: 0, low: true },
-  // FOB Overlook parapets (y = 5.0m)
-  { id: 26, x: -17.5, z: 58.6, halfW: 7.5, halfD: 0.36, yaw: 0, low: true, y: 5.0 },
-  { id: 27, x: 17.5, z: 58.6, halfW: 7.5, halfD: 0.36, yaw: 0, low: true, y: 5.0 },
+  // Ground-level FOB perimeter parapets
+  { id: 26, x: -17.5, z: 58.6, halfW: 7.5, halfD: 0.36, yaw: 0, low: true },
+  { id: 27, x: 17.5, z: 58.6, halfW: 7.5, halfD: 0.36, yaw: 0, low: true },
 ]
 
 // 16 Initial defenders across 4 open-world zones (Outer Checkpoint, West Ridge, East Depot, Stronghold)
@@ -443,10 +443,10 @@ const REDROCK_MAP_META: TacticalMapMeta = {
   minZ: -110,
   maxZ: 86,
   rects: [
-    // South FOB Staging Plateau
-    { x: 0, z: 71, w: 68, d: 26, kind: 'fob', label: 'AEGIS FOB' },
+    // South Ground-Level FOB Staging Camp
+    { x: 0, z: 71, w: 60, d: 24, kind: 'fob', label: 'AEGIS FOB' },
     // Main Canyon Highway
-    { x: 0, z: 16, w: 14, d: 84, kind: 'road' },
+    { x: 0, z: 18, w: 14, d: 88, kind: 'road' },
     // West Sabotage Ridge
     { x: -56, z: -36, w: 32, d: 60, kind: 'ridge', label: 'WEST RIDGE' },
     // East Supply Road & Fuel Depot
@@ -469,13 +469,7 @@ const REDROCK_MAP_META: TacticalMapMeta = {
 
 /** Exact continuous terrain/deck elevation across the 180m x 200m Redrock Basin (slope <= 0.28m/m everywhere!). */
 function redrockElevation(wx: number, wz: number): number {
-  // 1. South Aegis FOB Ridge plateau (y = 5.0m: z in [58, 86], x in [-34, 34])
-  if (wz >= 58.0 && Math.abs(wx) <= 34.0) return 5.0
-  // Gentle 18m FOB Approach Ramp (z in [40, 58], x in [-34, 34])
-  if (wz >= 40.0 && wz < 58.0 && Math.abs(wx) <= 34.0) {
-    return ((wz - 40.0) / 18.0) * 5.0
-  }
-  // 2. West Sabotage Ridge plateau (y = 3.2m: x in [-72, -40], z in [-66, -6])
+  // 1. West Sabotage Ridge plateau (y = 3.2m: x in [-72, -40], z in [-66, -6])
   if (wx >= -72.0 && wx <= -40.0 && wz >= -66.0 && wz <= -6.0) return 3.2
   // West Ridge South Ramp (z in [-6, 8], x in [-66, -44])
   if (wx >= -66.0 && wx <= -44.0 && wz > -6.0 && wz <= 8.0) {
@@ -485,7 +479,7 @@ function redrockElevation(wx: number, wz: number): number {
   if (wx > -40.0 && wx <= -28.0 && wz >= -50.0 && wz <= -38.0) {
     return Math.max(0, Math.min(1, (-28.0 - wx) / 12.0)) * 3.2
   }
-  // 3. Command Citadel Upper Overlook Deck + Twin Exterior Ramp Landings (y = 3.6m)
+  // 2. Command Citadel Upper Overlook Deck + Twin Exterior Ramp Landings (y = 3.6m)
   if (wx >= -16.0 && wx <= 16.0 && wz >= -84.0 && wz <= -74.0) return 3.6
   if (((wx >= -20.0 && wx < -16.0) || (wx > 16.0 && wx <= 20.0)) && wz >= -79.2 && wz <= -74.0) return 3.6
   // West Citadel Exterior Ramp (x in [-20, -16], z in [-74, -60])
@@ -501,7 +495,7 @@ function redrockElevation(wx: number, wz: number): number {
 
 /**
  * Sector 04 — Redrock Basin (Open-World Staging Level · Large-Scale Stronghold Assault & Capture).
- * Features a 180m x 200m canyon valley, elevated Aegis FOB, Outer Checkpoint, West Sabotage Ridge
+ * Features a 180m x 200m canyon valley, ground-level Aegis FOB, Outer Checkpoint, West Sabotage Ridge
  * (Comms Tower + AA Radar), East Fuel/Cargo Depot (Power Substation), Automated Sentry Turrets,
  * and the fortified Redrock Stronghold with a fragile Prototype Command Core & full Air Strike cratering.
  */
@@ -741,38 +735,29 @@ export function redrock(
   }
 
   // ============================================================================
-  // 1. PERMANENT OPEN-WORLD VALLEY TERRAIN (FOB Ridge, Highway, West Ridge, East Depot)
+  // 1. PERMANENT OPEN-WORLD VALLEY TERRAIN (Ground FOB, Highway, West Ridge, East Depot)
   // ============================================================================
 
-  // 1A. South Aegis FOB Staging Ridge (y = 5.0m plateau, z in [58, 86], x in [-34, 34])
-  permWall(sandstone, 0, 2.5, 72.0, 68.0, 5.0, 28.0, false, 0, undefined, true)
-  // Concrete FOB tarmac & glowing Aegis staging lanes
-  box(staticWorld, asphalt, 0, 5.02, 71.0, 30.0, 0.05, 18.0)
+  // 1A. South Aegis FOB Ground-Level Staging Camp (y = 0, z in [58, 82], x in [-30, 30])
+  box(staticWorld, asphalt, 0, -0.002, 71.0, 30.0, 0.044, 18.0).castShadow = false
   for (const s of [-1, 1]) {
-    box(staticWorld, cyanArmor, s * 14.2, 5.05, 71.0, 0.24, 0.015, 17.6).castShadow = false
+    box(staticWorld, cyanArmor, s * 14.2, 0.024, 71.0, 0.24, 0.012, 17.6).castShadow = false
     // Twin cyan Aegis FOB lighting masts
-    cylinder(staticWorld, galv, s * 13.5, 8.2, 62.5, 0.1, 6.4, 8)
-    box(staticWorld, cyanGlow, s * 13.5, 11.45, 62.5, 0.36, 0.3, 0.36).castShadow = false
+    cylinder(staticWorld, galv, s * 13.5, 3.2, 62.5, 0.1, 6.4, 8)
+    box(staticWorld, cyanGlow, s * 13.5, 6.45, 62.5, 0.36, 0.3, 0.36).castShadow = false
   }
-  // Low tactical observation parapet along north rim of FOB (open center roadway x in [-9, 9])
-  permWall(cement, -17.5, 5.56, 58.6, 15.0, 1.12, 0.72, true, 0, 5.0)
-  permWall(cement, 17.5, 5.56, 58.6, 15.0, 1.12, 0.72, true, 0, 5.0)
-  decal(staticWorld, stripes, -17.5, 5.96, 58.98, 14.4, 0.2)
-  decal(staticWorld, stripes, 17.5, 5.96, 58.98, 14.4, 0.2)
-  label(staticWorld, 'AEGIS  FOB  04', '#74f4ff', -17.5, 5.58, 58.98, 5.6, 0.48)
-  label(staticWorld, 'DROP  POD  STAGING', '#74f4ff', 17.5, 5.58, 58.98, 6.2, 0.48)
-  // FOB side tactical shelter awning
-  permWall(darkConcrete, -22.5, 6.5, 72.5, 6.0, 3.0, 9.0, true, 0, 5.0)
-  box(staticWorld, steel, -22.5, 8.1, 72.5, 6.6, 0.2, 9.6)
-  // Gentle 18m FOB Approach Ramp (z = 40..58, y = 0..5.0)
-  addRamp(staticWorld, permanentColliders, asphalt, 0, 49.0, 18.0, 18.0, 5.0, 'z+')
-  addRamp(staticWorld, permanentColliders, sandstone, -21.5, 49.0, 25.0, 18.0, 5.0, 'z+')
-  addRamp(staticWorld, permanentColliders, sandstone, 21.5, 49.0, 25.0, 18.0, 5.0, 'z+')
-  // Solid skirt fill beneath FOB bluff sides
-  box(staticWorld, sandstone, -21.5, 1.25, 55.2, 25.0, 2.5, 6.0)
-  box(staticWorld, sandstone, 21.5, 1.25, 55.2, 25.0, 2.5, 6.0)
+  // Low tactical concrete perimeter wall along north front of FOB (open center roadway x in [-9, 9])
+  permWall(cement, -17.5, 0.56, 58.6, 15.0, 1.12, 0.72, true)
+  permWall(cement, 17.5, 0.56, 58.6, 15.0, 1.12, 0.72, true)
+  decal(staticWorld, stripes, -17.5, 0.96, 58.98, 14.4, 0.2)
+  decal(staticWorld, stripes, 17.5, 0.96, 58.98, 14.4, 0.2)
+  label(staticWorld, 'AEGIS  FOB  04', '#74f4ff', -17.5, 0.58, 58.98, 5.6, 0.48)
+  label(staticWorld, 'DROP  POD  STAGING', '#74f4ff', 17.5, 0.58, 58.98, 6.2, 0.48)
+  // FOB side tactical shelter
+  permWall(darkConcrete, -22.5, 1.5, 72.5, 6.0, 3.0, 9.0, true)
+  box(staticWorld, steel, -22.5, 3.1, 72.5, 6.6, 0.2, 9.6)
 
-  // Field Dispatch Console & Tactical Resupply Console right on the Aegis FOB!
+  // Field Dispatch Console & Tactical Resupply Console right on the ground-level Aegis FOB!
   const returnConsole = buildFieldConsole(
     root,
     REDROCK_RETURN_POS.x,
@@ -785,7 +770,7 @@ export function redrock(
     0x4ee6ff,
   )
   solidIn(permanentColliders, REDROCK_RETURN_POS.x, REDROCK_RETURN_POS.y + 0.75, REDROCK_RETURN_POS.z, 0.92, 1.5, 0.72, -Math.PI * 0.72, true, { indestructible: true })
-  navObstacles.push({ x: REDROCK_RETURN_POS.x, z: REDROCK_RETURN_POS.z, halfW: 0.55, halfD: 0.45, yaw: -Math.PI * 0.72, height: 1.5, minY: 5.0 })
+  navObstacles.push({ x: REDROCK_RETURN_POS.x, z: REDROCK_RETURN_POS.z, halfW: 0.55, halfD: 0.45, yaw: -Math.PI * 0.72, height: 1.5 })
 
   const resupplyConsole = buildFieldConsole(
     root,
@@ -799,12 +784,12 @@ export function redrock(
     0x3cf296,
   )
   solidIn(permanentColliders, REDROCK_RESUPPLY_POS.x, REDROCK_RESUPPLY_POS.y + 0.75, REDROCK_RESUPPLY_POS.z, 0.92, 1.5, 0.72, Math.PI * 0.72, true, { indestructible: true })
-  navObstacles.push({ x: REDROCK_RESUPPLY_POS.x, z: REDROCK_RESUPPLY_POS.z, halfW: 0.55, halfD: 0.45, yaw: Math.PI * 0.72, height: 1.5, minY: 5.0 })
+  navObstacles.push({ x: REDROCK_RESUPPLY_POS.x, z: REDROCK_RESUPPLY_POS.z, halfW: 0.55, halfD: 0.45, yaw: Math.PI * 0.72, height: 1.5 })
 
-  // 1B. Center Canyon Highway & Outer Roadblock Checkpoint (z in [-26, 40])
-  box(staticWorld, asphalt, 0, -0.002, 7.0, 14.0, 0.044, 66.0).castShadow = false
+  // 1B. Center Canyon Highway & Outer Roadblock Checkpoint (z in [-26, 62] connecting FOB directly into valley!)
+  box(staticWorld, asphalt, 0, -0.002, 18.0, 14.0, 0.044, 88.0).castShadow = false
   for (const s of [-1, 1]) {
-    box(staticWorld, yellow, s * 6.4, 0.024, 7.0, 0.14, 0.008, 65.0).castShadow = false
+    box(staticWorld, yellow, s * 6.4, 0.024, 18.0, 0.14, 0.008, 86.0).castShadow = false
   }
   // Outer Checkpoint Guardhouse & Overhead Gantry (z = 18.0)
   permWall(darkConcrete, 10.2, 1.5, 18.0, 3.2, 3.0, 3.0, true)

@@ -60,11 +60,13 @@ test('Sector 04 Redrock Basin simulation: open-world nav, AA jamming, Comms/Powe
       (g.sector.reserveSpawns ?? []).every((s) => g.nav.isWalkable(s.x, s.z)) &&
       (g.sector.friendlyGarrisonSpawns ?? []).every((s) => g.nav.isWalkable(s.x, s.z))
 
-    // Multi-elevation A* routing: FOB Ridge (5.0m) -> Valley (0m) -> West Ridge (3.2m) & Citadel Deck (3.6m)
-    const fobToHighway = g.nav.findPath(new V(0, 5.99, 72), new V(0, 0.99, 26))
+    // Verify ground-level player spawn & multi-elevation A* routing (Ground FOB -> Valley -> West Ridge 3.2m & Citadel Deck 3.6m)
+    const groundLevelSpawn = g.sector.spawn.y < 1.5 && g.nav.elevationAt(0, 74.5) === 0
+    const fobToHighway = g.nav.findPath(new V(0, 0.99, 72), new V(0, 0.99, 26))
     const highwayToWestRidge = g.nav.findPath(new V(-52, 0.99, 12), new V(-54, 4.19, -24))
     const courtyardToCitadelDeck = g.nav.findPath(new V(-18, 0.99, -56), new V(-10, 4.59, -78))
     const navPathsValid =
+      groundLevelSpawn &&
       fobToHighway.length > 0 &&
       fobToHighway[fobToHighway.length - 1].y < 1.5 &&
       highwayToWestRidge.length > 0 &&
@@ -209,7 +211,7 @@ test('Sector 04 Redrock Basin simulation: open-world nav, AA jamming, Comms/Powe
     const aaNode = sh.getSubsystem('aa_radar')!
     sh.damageSubsystem(aaNode, 500, g.fx)
     g.mission.onSubsystemDestroyed('aa_radar', g.sector)
-    teleport(0, 5.93, 72, 0) // Safe on FOB Ridge
+    teleport(0, 0.93, 72, 0) // Safe on ground-level FOB staging camp
     run(2)
     const strikeLaunchedAfterAa = g.callAirstrike(REDROCK_BASE_CENTER, 'jdam')
     run(320)
