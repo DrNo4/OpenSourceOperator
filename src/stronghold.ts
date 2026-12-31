@@ -116,6 +116,7 @@ export type SubsystemNode = {
   ruinGroup: T.Group
   colliders: R.Collider[]
   hitRadius: number
+  height: number
   spinParts: T.Object3D[]
   statusMat: T.MeshBasicMaterial
   accentMat?: T.MeshBasicMaterial
@@ -207,38 +208,38 @@ function getStrongholdSharedMats() {
 export function resolveHardwareDamage(weapon: WeaponImpactKind, dist: number, isBlast = false): number {
   switch (weapon) {
     case 'm90':
-      return 95
+      return 125
     case 'singularity':
-      return 220
+      return 260
     case 'k50':
-      return 52
+      return 68
     case 'bolter':
-      return isBlast ? 56 : 42
+      return isBlast ? 78 : 56
     case 'p42':
-      return 24
+      return 28
     case 'sg12':
-      return dist < 10 ? 22 : 10
+      return dist < 10 ? 24 : 10
     case 'vx07':
-      return 15
+      return 16
     case 'x4':
-      return 14
+      return 16
     case 'arc':
-      return 38
+      return 44
     case 'saber':
     case 'katana':
-      return 46
+      return 52
     case 'breacher':
-      return 64
+      return 74
     case 'he_grenade':
-      return 195
+      return 280
     case 'grenade':
-      return 125
+      return 165
     case 'frag_shrapnel':
-      return 18
+      return 22
     case 'blunt_prop':
-      return 28
+      return 32
     default:
-      return 18
+      return 20
   }
 }
 
@@ -277,6 +278,11 @@ export class StrongholdSystem {
     for (let i = 0; i < turretSpecs.length; i++) {
       this.buildTurret(turretSpecs[i], i)
     }
+    // Stronghold subsystems & turrets manage their own intact -> grounded-wreckage collapse models;
+    // mark every mesh noCarve so HE/Nova CSG spheres NEVER leave floating midair radar/tower scraps!
+    this.root.traverse((obj) => {
+      obj.userData.noCarve = true
+    })
   }
 
   private trackGeo<G extends T.BufferGeometry>(g: G): G {
@@ -320,6 +326,7 @@ export class StrongholdSystem {
     const spinParts: T.Object3D[] = []
     const colliders: R.Collider[] = []
     let hitRadius = 2.6
+    let height = 3.2
     let centerY = 1.8
 
     let screenTex: T.CanvasTexture | undefined
@@ -331,7 +338,8 @@ export class StrongholdSystem {
     let ringMat: T.MeshBasicMaterial | undefined
 
     if (spec.kind === 'aa_radar') {
-      hitRadius = 3.2
+      hitRadius = 3.4
+      height = 6.2
       centerY = 2.9
       const stat = group(intactGroup)
       // Armored octagonal plinth + electronics bunker base
@@ -364,13 +372,13 @@ export class StrongholdSystem {
       strobe.castShadow = false
       spinParts.push(rotor)
 
-      // Ruined radar wreckage
+      // Ruined radar wreckage (cleanly grounded on concrete plinth, zero floating pieces!)
       const ruin = group(ruinGroup)
       box(ruin, concrete, 0, 0.35, 0, 4.3, 0.7, 4.3)
-      box(ruin, sCharred, 0, 1.0, 0, 2.7, 0.75, 2.7)
-      const fallenDish = box(ruin, sCharred, 1.1, 0.85, 0.8, 3.6, 0.22, 1.6)
-      fallenDish.rotation.set(0.45, 0.6, -0.52)
-      box(ruin, sTrim, -0.7, 1.45, -0.3, 0.22, 1.4, 0.22).rotation.z = 0.4
+      box(ruin, sCharred, 0, 0.95, 0, 2.7, 0.65, 2.7)
+      const fallenDish = box(ruin, sCharred, 0.85, 0.86, 0.55, 3.4, 0.22, 1.5)
+      fallenDish.rotation.set(0.28, 0.55, -0.34)
+      box(ruin, sTrim, -0.7, 1.15, -0.3, 0.22, 0.9, 0.22).rotation.z = 0.42
       bake(ruin)
       freezeStatic(ruin)
 
@@ -380,6 +388,7 @@ export class StrongholdSystem {
       )
     } else if (spec.kind === 'comms') {
       hitRadius = 2.8
+      height = 11.2
       centerY = 3.2
       const stat = group(intactGroup)
       // Radio relay cabin + lattice mast (10.5m tall landmark!)
@@ -429,6 +438,7 @@ export class StrongholdSystem {
       )
     } else if (spec.kind === 'power') {
       hitRadius = 3.0
+      height = 3.6
       centerY = 1.65
       accentMat = this.trackMat(lit(0xffaa34, 2.4))
       const stat = group(intactGroup)
@@ -465,6 +475,7 @@ export class StrongholdSystem {
     } else {
       // 'core' — High-Value Prototype Command Core (THE PRIZE — physically destructible!)
       hitRadius = 2.4
+      height = 3.1
       centerY = 1.65
       accentMat = this.trackMat(lit(0xffd25a, 2.1))
       const stat = group(intactGroup)
@@ -559,6 +570,7 @@ export class StrongholdSystem {
       ruinGroup,
       colliders,
       hitRadius,
+      height,
       spinParts,
       statusMat,
       accentMat,
@@ -937,17 +949,23 @@ export class StrongholdSystem {
     const isEmp = weapon === 'arc'
     for (const s of this.subsystems) {
       if (s.state === 'destroyed') continue
-      const d = s.worldCenter.distanceTo(center) - s.hitRadius * 0.6
+      // Shortest 3D distance from blast center to the subsystem's full vertical bounding cylinder
+      // (so hitting the radar dish, comms mast, or concrete base ALL register as full 100% direct hits!)
+      const clampedY = Math.max(s.pos.y, Math.min(s.pos.y + s.height, center.y))
+      const horizDist = Math.max(0, Math.hypot(center.x - s.pos.x, center.z - s.pos.z) - s.hitRadius)
+      const d = Math.hypot(horizDist, center.y - clampedY)
       if (d > radius) continue
-      const falloff = Math.max(0.28, 1 - Math.max(0, d) / Math.max(1, radius))
+      const falloff = d <= 0.35 ? 1.0 : Math.max(0.35, 1 - d / Math.max(1, radius))
       const res = this.damageSubsystem(s, baseDmg * falloff, fx)
       if (res) subHits.push(res)
     }
     for (const t of this.turrets) {
       if (t.destroyed) continue
-      const d = t.worldCenter.distanceTo(center)
+      const clampedY = Math.max(t.pos.y, Math.min(t.pos.y + 1.65, center.y))
+      const horizDist = Math.max(0, Math.hypot(center.x - t.pos.x, center.z - t.pos.z) - 0.85)
+      const d = Math.hypot(horizDist, center.y - clampedY)
       if (d > radius + 0.8) continue
-      const falloff = Math.max(0.32, 1 - Math.max(0, d) / Math.max(1, radius + 0.8))
+      const falloff = d <= 0.35 ? 1.0 : Math.max(0.38, 1 - d / Math.max(1, radius + 0.8))
       const res = this.damageTurret(
         t,
         baseDmg * falloff,
@@ -964,7 +982,7 @@ export class StrongholdSystem {
     const destroyed: SubsystemHitResult[] = []
     for (const s of this.subsystems) {
       if (s.state === 'destroyed') continue
-      const d = Math.hypot(s.pos.x - center.x, s.pos.z - center.z)
+      const d = Math.max(0, Math.hypot(s.pos.x - center.x, s.pos.z - center.z) - s.hitRadius)
       if (d <= radius) {
         const res = this.damageSubsystem(s, s.maxHp * 4, fx)
         if (res) destroyed.push(res)
@@ -972,7 +990,7 @@ export class StrongholdSystem {
     }
     for (const t of this.turrets) {
       if (t.destroyed) continue
-      const d = Math.hypot(t.pos.x - center.x, t.pos.z - center.z)
+      const d = Math.max(0, Math.hypot(t.pos.x - center.x, t.pos.z - center.z) - 0.85)
       if (d <= radius) {
         this.damageTurret(t, t.maxHp * 4, {}, fx)
       }

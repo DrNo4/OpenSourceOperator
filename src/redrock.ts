@@ -339,7 +339,7 @@ const REDROCK_SUBSYSTEMS: readonly SubsystemSpec[] = [
     shortLabel: 'AA RADAR',
     pos: REDROCK_AA_POS.clone(),
     yaw: 0.45,
-    maxHp: 240,
+    maxHp: 180,
     aaRadius: 56,
     aaCenter: REDROCK_BASE_CENTER.clone(),
   },
@@ -350,7 +350,7 @@ const REDROCK_SUBSYSTEMS: readonly SubsystemSpec[] = [
     shortLabel: 'COMMS',
     pos: REDROCK_COMMS_POS.clone(),
     yaw: 0.9,
-    maxHp: 220,
+    maxHp: 170,
   },
   {
     id: 'power_gen',
@@ -359,7 +359,7 @@ const REDROCK_SUBSYSTEMS: readonly SubsystemSpec[] = [
     shortLabel: 'POWER',
     pos: REDROCK_POWER_POS.clone(),
     yaw: -Math.PI * 0.5,
-    maxHp: 230,
+    maxHp: 190,
     powerGroup: 'main',
   },
   {
@@ -369,7 +369,7 @@ const REDROCK_SUBSYSTEMS: readonly SubsystemSpec[] = [
     shortLabel: 'CORE',
     pos: REDROCK_CORE_POS.clone(),
     yaw: 0,
-    maxHp: 280,
+    maxHp: 260,
   },
 ]
 

@@ -85,27 +85,31 @@ test('Sector 04 Redrock Basin simulation: open-world nav, AA jamming, Comms/Powe
     run(2)
     const resuppliedOk = g.health === 100 && g.armor === g.archetype.maxArmor
 
-    // 3. AA Radar Jamming blocks [6] Air Strikes & snaps inner Drop Pods outside AA umbrella!
+    // 3. AA Radar Jamming blocks [6] Air Strikes & a single direct HE Rocket destroys AA cleanly with zero floating carved pieces!
     const sh = g.sector.stronghold!
+    let allHardwareNoCarve = true
+    sh.root.traverse((o) => {
+      if (!o.userData.noCarve) allHardwareNoCarve = false
+    })
     const aaInitiallyJammed = !!g.sector.isAirspaceJammed?.(REDROCK_BASE_CENTER)
     const blockedAirstrike = !g.callAirstrike(REDROCK_BASE_CENTER, 'jdam')
 
-    // Snipe / blast AA Radar with M-90 Railgun from West Ridge overlook -> clears airspace!
-    g.selectWeapon('m90')
-    teleport(REDROCK_AA_POS.x + 10, REDROCK_AA_POS.y + 0.93, REDROCK_AA_POS.z + 8)
-    for (let k = 0; k < 4 && sh.getSubsystem('aa_radar')?.state !== 'destroyed'; k++) {
-      aimAt(new V(REDROCK_AA_POS.x, REDROCK_AA_POS.y + 1.6, REDROCK_AA_POS.z))
-      g.key('Fire')
-      run(2)
-      g.keys.delete('Fire')
-      run(70)
-    }
+    // Launch a single Player HE Rocket-Drone directly onto the AA Radar dish -> instant collapse & airspace cleared!
+    teleport(REDROCK_AA_POS.x + 14, REDROCK_AA_POS.y + 0.93, REDROCK_AA_POS.z + 12)
+    aimAt(new V(REDROCK_AA_POS.x, REDROCK_AA_POS.y + 4.4, REDROCK_AA_POS.z))
+    g.launchHeDrone(new V(REDROCK_AA_POS.x, REDROCK_AA_POS.y + 4.4, REDROCK_AA_POS.z), 'player')
+    run(90)
     const aaDestroyedClearedAirspace =
+      allHardwareNoCarve &&
       sh.getSubsystem('aa_radar')?.state === 'destroyed' &&
+      !sh.getSubsystem('aa_radar')?.intactGroup.visible &&
+      !!sh.getSubsystem('aa_radar')?.ruinGroup.visible &&
       g.mission.subsystemsDestroyed.aa &&
       !g.sector.isAirspaceJammed?.(REDROCK_BASE_CENTER)
 
     // 4. Comms Tower destruction cuts off hostile QRF waves!
+    g.selectWeapon('m90')
+    run(24)
     const qrfInitiallyOpen = !g.sector.isQrfBlocked?.()
     teleport(REDROCK_COMMS_POS.x + 8, REDROCK_COMMS_POS.y + 0.93, REDROCK_COMMS_POS.z + 6)
     for (let k = 0; k < 4 && sh.getSubsystem('comms')?.state !== 'destroyed'; k++) {
