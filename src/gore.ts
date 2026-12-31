@@ -4616,12 +4616,12 @@ export class GoreSystem {
           }
           return
         }
-        if (
-          opts?.preferParent ||
-          (isWall && placePos.y > -0.005 && this.envProbe.isPointCarved?.(placePos.x, placePos.y, placePos.z, 0.02))
-        ) {
-          return
-        }
+      }
+      if (
+        opts?.preferParent ||
+        (isWall && placePos.y > -0.005 && this.envProbe.isPointCarved?.(placePos.x, placePos.y, placePos.z, 0.02))
+      ) {
+        return
       }
     }
 

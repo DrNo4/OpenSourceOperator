@@ -11453,6 +11453,11 @@ test('hardens floating blood on broken barriers/glass/props & carved voids, deca
         dir: import('three').Vector3,
         maxDist: number,
         includeDynamic?: boolean,
+      ) => { point: import('three').Vector3; normal: import('three').Vector3; isVisual?: boolean } | null
+      probeStaticRay: (
+        origin: import('three').Vector3,
+        dir: import('three').Vector3,
+        maxDist: number,
       ) => { point: import('three').Vector3; normal: import('three').Vector3 } | null
       destructibles: {
         barriers: {
@@ -11513,12 +11518,22 @@ test('hardens floating blood on broken barriers/glass/props & carved voids, deca
       thermalStumps: { mesh: import('three').Mesh; mat: import('three').Material }[]
     }
 
-    // H1: probeStaticFloor skips destructible barrier proxy cuboids (Stage 0 and Stage 2 rebar) while keeping static elevated decks
+    // H1: probeStaticFloor & probeStaticRay skip destructible barrier proxy cuboids (Stage 0 and Stage 2 rebar) while keeping static elevated decks
     const bar0 = gAny.destructibles.barriers[0]
     const floorOverIntactBarrier = gAny.probeStaticFloor(bar0.worldCenter.x, 1.8, bar0.worldCenter.z, 3.0)
-    const dHits1 = gAny.destructibles.applyBlast(bar0.worldCenter, 1.0, 'grenade')
-    gAny.handleBlastDestructibles(dHits1, bar0.worldCenter, true)
+    // Chew barrier to Stage 2/3 so proxy cuboid spans empty rebar air above broken concrete
+    for (let k = 0; k < 2; k++) {
+      const dh = gAny.destructibles.applyBlast(bar0.worldCenter, 1.0, 'grenade')
+      gAny.handleBlastDestructibles(dh, bar0.worldCenter, true)
+    }
     const floorOverBrokenBarrier = gAny.probeStaticFloor(bar0.worldCenter.x, 1.8, bar0.worldCenter.z, 3.0)
+    const barPerp = new V(Math.sin(bar0.yaw), 0, Math.cos(bar0.yaw))
+    const gapOrigin = new V(bar0.worldCenter.x, 0.64, bar0.worldCenter.z).addScaledVector(barPerp, 1.2)
+    const gapDir = barPerp.clone().negate()
+    const staticThroughBarrierGap = gAny.probeStaticRay(gapOrigin, gapDir, 2.0)
+    const visualThroughBarrierGap = gAny.probeVisualRay(gapOrigin, gapDir, 2.0, false)
+    const noProxyFallbackHit =
+      !staticThroughBarrierGap && (!visualThroughBarrierGap || visualThroughBarrierGap.isVisual !== false)
     g.setMode('mission')
     const floorOnStaticDeck = gAny.probeStaticFloor(0, 4.4, -18, 2.0)
     g.setMode('sandbox')
@@ -11527,6 +11542,7 @@ test('hardens floating blood on broken barriers/glass/props & carved voids, deca
       floorOverIntactBarrier.point.y < 0.05 &&
       !!floorOverBrokenBarrier &&
       floorOverBrokenBarrier.point.y < 0.05 &&
+      noProxyFallbackHit &&
       !!floorOnStaticDeck &&
       floorOnStaticDeck.point.y > 3.5
 

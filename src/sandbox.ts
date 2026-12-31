@@ -3203,7 +3203,11 @@ export class Sandbox {
   }
 
   private probeStaticRay(origin: Vec, dir: Vec, maxDist: number): BloodSurfaceInfo | null {
-    const hit = this.rayStaticWorld(origin, dir, maxDist)
+    let hit = this.rayStaticWorld(origin, dir, maxDist)
+    // Skip destructible barrier/glass/fixture proxy cuboids; probeVisualRay Step 2 handles their exact visual meshes.
+    if (hit && this.destructibles?.isDestructibleHandle(hit.collider.handle)) {
+      hit = this.rayStaticWorld(origin, dir, maxDist, this.skipDestructibleHandle)
+    }
     if (!hit) return null
     const lenSq = dir.lengthSq()
     const scale = lenSq > 1e-12 ? hit.timeOfImpact / Math.sqrt(lenSq) : hit.timeOfImpact
