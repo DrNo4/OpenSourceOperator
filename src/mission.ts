@@ -1458,12 +1458,16 @@ export class MissionController {
             this.qrfCallRemaining = Math.max(0, this.qrfCallRemaining - worldDt)
             caller.ai.qrfCallTimer = this.qrfCallRemaining
             if (this.qrfCallRemaining <= 0) {
-              caller.ai.qrfCallTimer = 0
-              this.qrfCallerBotIdx = -1
-              this.dynamicQrfWavesSent++
-              this.dynamicQrfCooldown = 28.0
-              res.spawnDynamicQrf = true
-              res.banner = 'HOSTILE QRF GUNSHIP INBOUND  /  BASE REINFORCEMENTS'
+              this.clearActiveQrfCaller(bots)
+              if (inboundGunships >= 2) {
+                this.dynamicQrfCooldown = 4.0
+                res.qrfCallAborted = true
+              } else {
+                this.dynamicQrfWavesSent++
+                this.dynamicQrfCooldown = 28.0
+                res.spawnDynamicQrf = true
+                res.banner = 'HOSTILE QRF GUNSHIP INBOUND  /  BASE REINFORCEMENTS'
+              }
             }
           }
         } else if (

@@ -421,7 +421,7 @@ test('Sector 05 Iron Mesa Frontier live HUD, Sector Select card, and interactive
   // H6 & H10 invariants: gameplay keys while Tactical Map is open NEVER engage pointer lock or leak #prompt,
   // stationary mousemove events over unchanged hover state do NOT storm-redraw the 520x520 canvas,
   // and #ftBasesList li nodes stay pooled in place without innerHTML teardown!
-  const mapHardening = await page.evaluate(() => {
+  const mapHardening = await page.evaluate(async () => {
     let lockRequests = 0
     const origReq = HTMLCanvasElement.prototype.requestPointerLock
     HTMLCanvasElement.prototype.requestPointerLock = function (...args: unknown[]) {
@@ -466,11 +466,18 @@ test('Sector 05 Iron Mesa Frontier live HUD, Sector Select card, and interactive
     }
 
     const rowNodesBefore = Array.from(document.querySelectorAll('#ftBasesList li'))
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    const rowNodesAfter = Array.from(document.querySelectorAll('#ftBasesList li'))
+    const rowNodesPreserved =
+      rowNodesBefore.length === 4 &&
+      rowNodesAfter.length === 4 &&
+      rowNodesBefore.every((node, i) => node === rowNodesAfter[i])
     return {
       lockRequests,
       promptHidden,
       idleMousemoveFillCalls: fillCalls,
       rowCount: rowNodesBefore.length,
+      rowNodesPreserved,
     }
   })
   expect(mapHardening).toEqual({
@@ -478,6 +485,7 @@ test('Sector 05 Iron Mesa Frontier live HUD, Sector Select card, and interactive
     promptHidden: true,
     idleMousemoveFillCalls: 0,
     rowCount: 4,
+    rowNodesPreserved: true,
   })
 
   // Verify #tacticalMapCanvas sits cleanly INSIDE .tmapCard (not pinned at (0,0))

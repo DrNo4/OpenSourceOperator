@@ -14813,6 +14813,45 @@ test('hardening invariants (H1-H5, H7-H9): Frontier splice/territory/reset/QRF/g
       !reinfAny.flare.active &&
       g.territory.qrfIntercepts === interceptsBefore
 
+    // Same-tick capture-abort on Base A + new QRF start on Base B must NOT extinguish Base B's fresh flare!
+    g.settings.enemyReinforcements = 'missions'
+    const outCapBase = g.territory.getBase('outpost')!
+    const depBase = g.territory.getBase('depot')!
+    outCapBase.captureState = 'capturing'
+    outCapBase.status = 'capturing'
+    outCapBase.captureProgress = 0.999
+    outCapBase.counterAttackTriggered = true
+    g.player.setTranslation(new V(outCapBase.spec.corePos.x, outCapBase.spec.corePos.y + 1.0, outCapBase.spec.corePos.z), true)
+    g.territory.qrfCallerBotIdx = outCallerIdx
+    g.territory.qrfCallerBaseId = 'outpost'
+    g.territory.qrfCallRemaining = 2.5
+    outCaller.ai.qrfCallTimer = 2.5
+    g.reinforcements.launchQrfFlare(new V(0, 0, 72), g.fx)
+    // Make Depot alerted & eligible with a nearby friendly so Section 3 starts Depot's QRF on the exact same tick
+    depBase.alerted = true
+    depBase.qrfCooldown = 0
+    depBase.baseLost = false
+    const depEnemies = g.bots.filter((b) => b.team === 'enemy' && b.anatomy.alive && b.ai.baseId === 'depot')
+    for (let i = 1; i < depEnemies.length; i++) {
+      depEnemies[i].anatomy.alive = false
+      depEnemies[i].body.setEnabled(false)
+      depEnemies[i].collider.setEnabled(false)
+    }
+    g.addBot(depBase.spec.center.x + 2, depBase.spec.center.z, 'rifleman', g.bots.length, {
+      team: 'friendly',
+      isReinforcement: true,
+    })
+    g.tick()
+    const h5SameTickAbortThenStartKeepsFlare =
+      outCaller.ai.qrfCallTimer === 0 &&
+      g.territory.qrfCallerBaseId === 'depot' &&
+      reinfAny.flare.active
+    // Clear Depot QRF caller cleanly before gunship pool test
+    g.reinforcements.cancelQrfFlare()
+    g.territory.qrfCallerBotIdx = -1
+    g.territory.qrfCallerBaseId = null
+    g.territory.qrfCallRemaining = 0
+
     // Gunship pool protection: fill both slots, verify 3rd dispatch & counter-raid reject cleanly
     g.settings.enemyReinforcements = 'missions'
     const opSt = g.territory.getBase('outpost')!
@@ -15005,6 +15044,7 @@ test('hardening invariants (H1-H5, H7-H9): Frontier splice/territory/reset/QRF/g
       h4WallRebarCleared,
       h5CommsCancelledFlare,
       h5ToggleOffUnstuck,
+      h5SameTickAbortThenStartKeepsFlare,
       h5GunshipProtected,
       h7RedrockGridCoversMaxX,
       h7ThreatMapFinite,
@@ -15036,6 +15076,7 @@ test('hardening invariants (H1-H5, H7-H9): Frontier splice/territory/reset/QRF/g
     h4WallRebarCleared: true,
     h5CommsCancelledFlare: true,
     h5ToggleOffUnstuck: true,
+    h5SameTickAbortThenStartKeepsFlare: true,
     h5GunshipProtected: true,
     h7RedrockGridCoversMaxX: true,
     h7ThreatMapFinite: true,

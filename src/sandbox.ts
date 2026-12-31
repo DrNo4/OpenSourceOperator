@@ -19005,18 +19005,18 @@ export class Sandbox {
         this.fx.audio.uiCue('missionFailed')
         this.fx.radioChirp('manDown')
       }
+      if (tRes.qrfCallIntercepted) {
+        this.reinforcements.cancelQrfFlare()
+        this.fx.audio.uiCue('qrfIntercepted')
+      } else if (tRes.qrfCallAborted) {
+        this.reinforcements.cancelQrfFlare()
+      }
       if (tRes.qrfCallStartedBotIdx >= 0) {
         const callerBot = this.bots[this.territory.qrfCallerBotIdx]
         if (callerBot) {
           this.reinforcements.launchQrfFlare(vec(callerBot.body.translation()), this.fx)
           this.fx.radioChirp('contact')
         }
-      }
-      if (tRes.qrfCallIntercepted) {
-        this.reinforcements.cancelQrfFlare()
-        this.fx.audio.uiCue('qrfIntercepted')
-      } else if (tRes.qrfCallAborted) {
-        this.reinforcements.cancelQrfFlare()
       }
       if (tRes.spawnDynamicQrfBaseId) {
         this.reinforcements.cancelQrfFlare()
@@ -19064,6 +19064,12 @@ export class Sandbox {
         this.fx.audio.uiCue('objectiveDone')
         this.fx.radioChirp('manDown')
       }
+      if (mRes.qrfCallIntercepted) {
+        this.reinforcements.cancelQrfFlare()
+        this.fx.audio.uiCue('qrfIntercepted')
+      } else if (mRes.qrfCallAborted) {
+        this.reinforcements.cancelQrfFlare()
+      }
       if (mRes.qrfCallStartedBotIdx >= 0) {
         const callerIdx = this.mission.qrfCallerBotIdx
         const callerBot = callerIdx >= 0 ? this.bots[callerIdx] : undefined
@@ -19071,12 +19077,6 @@ export class Sandbox {
           this.reinforcements.launchQrfFlare(vec(callerBot.body.translation()), this.fx)
           this.fx.radioChirp('contact')
         }
-      }
-      if (mRes.qrfCallIntercepted) {
-        this.reinforcements.cancelQrfFlare()
-        this.fx.audio.uiCue('qrfIntercepted')
-      } else if (mRes.qrfCallAborted) {
-        this.reinforcements.cancelQrfFlare()
       }
       if (mRes.spawnDynamicQrf) {
         this.reinforcements.cancelQrfFlare()
