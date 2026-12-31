@@ -41,6 +41,7 @@ export type PodDeployEvent = {
   yaw: number
   role: SoldierRole
   slotIndex: number
+  garrisonBaseId?: string
 }
 
 export type QrfDeployEvent = {
@@ -50,6 +51,8 @@ export type QrfDeployEvent = {
   yaw: number
   role: SoldierRole
   zone: NonNullable<BotSpawnSpec['zone']>
+  baseId?: string
+  raidTargetBaseId?: string
 }
 
 export type PodPhase =
@@ -67,6 +70,7 @@ type DropPodSlot = {
   yaw: number
   role: SoldierRole
   slotIndex: number
+  garrisonBaseId?: string
   entrySoundPlayed: boolean
   boostAudioPlayed: boolean
   shieldAudioPlayed: boolean
@@ -99,6 +103,8 @@ type GunshipPhase = 'idle' | 'approach' | 'hover' | 'egress'
 type QrfTrooperOrder = {
   role: SoldierRole
   zone: NonNullable<BotSpawnSpec['zone']>
+  baseId?: string
+  raidTargetBaseId?: string
   ropeIdx: number
   spawned: boolean
   releaseAt: number
@@ -952,6 +958,7 @@ export class ReinforcementController {
     isSandbox: boolean,
     fx: Effects,
     cooldownOverride?: number,
+    garrisonBaseId?: string,
   ): { ok: boolean; snapped: boolean; center: Vec; count: number } {
     const layout = this.resolveDropLayout(centerTarget, roles.length, nav, boundsLimit, hasOpenSky)
     if (!layout.valid || layout.slots.length === 0) {
@@ -1075,6 +1082,7 @@ export class ReinforcementController {
       slot.groundY = lz.y
       slot.yaw = yaw
       slot.role = roles[i]
+      slot.garrisonBaseId = garrisonBaseId
       slot.slotIndex = i
       slot.phase = 'beacon'
       slot.age = 0
@@ -1193,7 +1201,12 @@ export class ReinforcementController {
    */
   dispatchEnemyQrf(
     lz: Vec,
-    troopers: readonly { role: SoldierRole; zone?: BotSpawnSpec['zone'] }[],
+    troopers: readonly {
+      role: SoldierRole
+      zone?: BotSpawnSpec['zone']
+      baseId?: string
+      raidTargetBaseId?: string
+    }[],
     fx: Effects,
   ): boolean {
     if (troopers.length === 0) return false
@@ -1224,6 +1237,8 @@ export class ReinforcementController {
     slot.troopers = troopers.map((tr, i) => ({
       role: tr.role,
       zone: tr.zone ?? 'courtyard',
+      baseId: tr.baseId,
+      raidTargetBaseId: tr.raidTargetBaseId,
       ropeIdx: i % ROPE_OFFSETS.length,
       spawned: false,
       releaseAt: 0.14 + i * 0.24,
@@ -1607,6 +1622,7 @@ export class ReinforcementController {
             yaw: pod.yaw,
             role: pod.role,
             slotIndex: pod.slotIndex,
+            garrisonBaseId: pod.garrisonBaseId,
           })
         }
         if (pod.age >= 0.3) {
@@ -1921,6 +1937,8 @@ export class ReinforcementController {
                 yaw: ship.approachYaw + Math.PI,
                 role: tr.role,
                 zone: tr.zone,
+                baseId: tr.baseId,
+                raidTargetBaseId: tr.raidTargetBaseId,
               })
             } else {
               allSpawned = false

@@ -26,7 +26,7 @@ import { AI_PROFILES, THREAT_ORDER, THREAT_PROFILES, type AILevel, type ThreatTi
 import { currentEyeDrop } from './locomotion'
 import type { FriendlyResilience, SquadPreset } from './soldier'
 import { isMissionSector, SECTOR_CATALOG, type SectorId } from './sector'
-import { renderTacticalMap } from './tacticalMap'
+import { hitTestTacticalMap, renderTacticalMap } from './tacticalMap'
 import { AIRSTRIKE_COOLDOWN_SEC } from './airstrike'
 import { FRIENDLY_MISSION_COOLDOWN_SEC, FRIENDLY_SANDBOX_DEBOUNCE_SEC } from './reinforcements'
 import {
@@ -95,6 +95,7 @@ const checks = [
   'enemyRockets',
   'enemyCombos',
   'friendlyFire',
+  'counterRaids',
   'debugOverlay',
 ] as const
 const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
@@ -163,7 +164,17 @@ export class Hud {
   private modeLabelEl = el('modeLabel')
   private missionTrackerEl = el('missionTracker')
   private mTitleEl = el('mTitle')
+  private mObjectivesEl = el('mObjectives')
   private alertBadgeEl = el('alertBadge')
+  private frontierTrackerEl = el('frontierTracker')
+  private ftControlPctEl = el('ftControlPct')
+  private ftSuppliesEl = el('ftSupplies')
+  private ftControlFillEl = el('ftControlFill')
+  private ftBasesListEl = el('ftBasesList')
+  private perkStagingEl = el('perkStaging')
+  private perkAirEwEl = el('perkAirEw')
+  private perkLogisticsEl = el('perkLogistics')
+  private perkDominationEl = el('perkDomination')
   private objInfiltrateEl = el('objInfiltrate')
   private objInfiltrateTextEl = el('objInfiltrateText')
   private objUploadEl = el('objUpload')
@@ -185,10 +196,16 @@ export class Hud {
   private subCoreEl = el('subCore')
   private miniRadarWrapEl = el('miniRadarWrap')
   private miniRadarCanvasEl = el<HTMLCanvasElement>('miniRadarCanvas')
+  private miniRadarTitleEl = el('miniRadarTitle')
   private tacticalMapOverlayEl = el('tacticalMapOverlay')
   private tmapTitleEl = el('tmapTitle')
   private tmapForcesEl = el('tmapForces')
   private tmapCloseEl = el<HTMLButtonElement>('tmapClose')
+  private tmapFrontierBarEl = el('tmapFrontierBar')
+  private tmapTerritoryStatsEl = el('tmapTerritoryStats')
+  private tmapRallyBtnEl = el<HTMLButtonElement>('tmapRallyBtn')
+  private tmapRaidBtnEl = el<HTMLButtonElement>('tmapRaidBtn')
+  private tmapHintEl = el('tmapHint')
   private tacticalMapCanvasEl = el<HTMLCanvasElement>('tacticalMapCanvas')
   private squadOrderSlotEl = el<HTMLButtonElement>('squadOrderSlot')
   private squadOrderTagEl = el('squadOrderTag')
@@ -292,6 +309,13 @@ export class Hud {
   private lastMiniRadarHidden = true
   private lastTmapHidden = true
   private lastTmapForces = ''
+  private lastTmapTerritoryStats = ''
+  private lastTmapHint = ''
+  private hoveredMapId: string | null = null
+  private lastFrontierHtml = ''
+  private lastFtControlPct = ''
+  private lastFtSupplies = ''
+  private lastFtControlScale = ''
   private lastSquadOrderHidden = true
   private lastSquadOrderTag = ''
   private lastSquadOrderCount = ''
@@ -392,6 +416,7 @@ export class Hud {
     private hooks?: {
       openLevelMenu?: () => void
       selectLevel?: (id: SectorId, restart?: boolean) => void
+      onTacticalMapClosed?: () => void
     },
   ) {
     const s = g.settings
@@ -575,6 +600,73 @@ export class Hud {
     this.tmapCloseEl.onclick = () => {
       g.toggleTacticalMap(false)
       this.tmapCloseEl.blur()
+      this.hooks?.onTacticalMapClosed?.()
+    }
+    this.tmapRallyBtnEl.onclick = () => {
+      g.toggleRallyGarrisons()
+      this.tmapRallyBtnEl.blur()
+      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+    }
+    this.tmapRaidBtnEl.onclick = () => {
+      const ok = g.triggerTerritoryCounterRaid()
+      if (!ok) g.say('CAPTURE A BASE WHILE CITADEL STANDS TO TRIGGER A COUNTER-RAID', 2.2)
+      this.tmapRaidBtnEl.blur()
+      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+    }
+    this.tacticalMapCanvasEl.onmousemove = (e) => {
+      if (!g.tacticalMapOpen) return
+      const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY)
+      const nextId = hit?.kind === 'base' ? hit.baseId : hit?.kind === 'fob' ? hit.id : null
+      this.hoveredMapId = nextId
+      this.tacticalMapCanvasEl.style.cursor = hit ? 'pointer' : 'default'
+      let hint =
+        'CLICK HOSTILE BASE TO ORDER ASSAULT · CLICK CAPTURED BASE / FOB TO FAST-TRAVEL · RMB TO DEFEND'
+      if (hit?.kind === 'fob') {
+        hint = `CLICK TO FAST-TRAVEL → ${hit.label}`
+      } else if (hit?.kind === 'base') {
+        if (hit.status === 'captured' || hit.status === 'contested') {
+          hint = `LMB: FAST-TRAVEL → ${hit.label}  ·  RMB: SEND ARMY TO DEFEND`
+        } else if (hit.status === 'destroyed') {
+          hint = `${hit.label} DESTROYED  ·  CLICK TO PING SQUAD MOVE`
+        } else {
+          hint = `CLICK TO ORDER ARMY ASSAULT → ${hit.label}`
+        }
+      }
+      if (hint !== this.lastTmapHint) {
+        this.tmapHintEl.textContent = this.lastTmapHint = hint
+      }
+      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+    }
+    this.tacticalMapCanvasEl.onmouseleave = () => {
+      this.hoveredMapId = null
+      this.tacticalMapCanvasEl.style.cursor = 'default'
+    }
+    this.tacticalMapCanvasEl.onclick = (e) => {
+      if (!g.tacticalMapOpen) return
+      const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY)
+      if (!hit) return
+      if (hit.kind === 'fob') {
+        if (g.fastTravelTo(hit.id)) this.hooks?.onTacticalMapClosed?.()
+      } else if (hit.kind === 'base') {
+        if (hit.status === 'captured' || hit.status === 'contested') {
+          if (g.fastTravelTo(hit.baseId)) this.hooks?.onTacticalMapClosed?.()
+        } else {
+          g.orderArmyToBase(hit.baseId, 'assault')
+          renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+        }
+      } else {
+        g.issueSquadPing(new V(hit.worldX, g.nav.elevationAt(hit.worldX, hit.worldZ), hit.worldZ))
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+      }
+    }
+    this.tacticalMapCanvasEl.oncontextmenu = (e) => {
+      e.preventDefault()
+      if (!g.tacticalMapOpen) return
+      const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY)
+      if (hit?.kind === 'base') {
+        g.orderArmyToBase(hit.baseId, 'defend')
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+      }
     }
     const reinSizeInput = input('reinforcementSize')
     reinSizeInput.oninput = () => {
@@ -1178,6 +1270,7 @@ export class Hud {
     const isMission = g.isMissionMode
     const isBlueprint = g.sector.missionKind === 'blueprint'
     const isStronghold = g.sector.missionKind === 'stronghold'
+    const isFrontier = g.sector.missionKind === 'frontier'
 
     if (this.lastMode !== g.mode) {
       this.lastMode = g.mode
@@ -1185,10 +1278,14 @@ export class Hud {
       this.modeToggleEl.classList.toggle('mission', isMission)
       this.modeLabelEl.textContent = 'SECTORS'
       this.missionTrackerEl.hidden = !isMission
+      this.mObjectivesEl.hidden = isFrontier
+      this.frontierTrackerEl.hidden = !isFrontier
+      this.miniRadarTitleEl.textContent = isFrontier ? 'FRONTIER RADAR' : 'REDROCK RADAR'
       if (isMission) {
         this.mTitleEl.textContent = g.sector.contractTitle ?? 'CONTRACT // BLACKGLASS'
       }
       this.lastDebriefKey = ''
+      this.lastFrontierHtml = ''
       this.prepareLevelMenu()
     }
 
@@ -1207,6 +1304,154 @@ export class Hud {
     if (hideSubsystems !== this.lastSubsystemsHidden) {
       this.lastSubsystemsHidden = hideSubsystems
       this.subsystemsRowEl.hidden = hideSubsystems
+    }
+
+    if (isFrontier && g.territory.active) {
+      const tr = g.territory
+      const perks = tr.getActivePerks()
+      const raidBase = tr.activeRaidBaseId ? tr.getBase(tr.activeRaidBaseId) : undefined
+      const capBase = tr.bases.find((b) => b.status === 'capturing')
+
+      const alertText = tr.completed
+        ? 'SECURED'
+        : raidBase
+          ? 'RAID ALERT'
+          : capBase
+            ? 'CAPTURING'
+            : tr.bases.some((b) => b.alerted)
+              ? 'COMBAT'
+              : 'OPEN WORLD'
+      const alertCls = tr.completed
+        ? 'stealth'
+        : raidBase
+          ? 'alarm'
+          : capBase || tr.bases.some((b) => b.alerted)
+            ? 'suspicious'
+            : 'stealth'
+      if (alertText !== this.lastAlertBadgeText) {
+        this.alertBadgeEl.textContent = this.lastAlertBadgeText = alertText
+      }
+      if (alertCls !== this.lastAlertBadgeClass) {
+        this.alertBadgeEl.className = this.lastAlertBadgeClass = alertCls
+      }
+
+      const pctStr = `TERRITORY ${tr.controlPct}%`
+      if (pctStr !== this.lastFtControlPct) {
+        this.ftControlPctEl.textContent = this.lastFtControlPct = pctStr
+      }
+      const supStr = `SUPPLIES ${tr.warSupplies}`
+      if (supStr !== this.lastFtSupplies) {
+        this.ftSuppliesEl.textContent = this.lastFtSupplies = supStr
+      }
+      const ctrlScale = clampScale(tr.controlPct / 100)
+      if (ctrlScale !== this.lastFtControlScale) {
+        this.ftControlFillEl.style.transform = this.lastFtControlScale = ctrlScale
+      }
+
+      let rowsHtml = ''
+      for (const b of tr.bases) {
+        const cls =
+          b.underRaid || b.status === 'contested'
+            ? 'contested'
+            : b.status === 'captured'
+              ? 'captured'
+              : b.status === 'capturing'
+                ? 'capturing'
+                : b.status === 'destroyed'
+                  ? 'destroyed'
+                  : ''
+        const statusTag = b.underRaid
+          ? `RAID ${Math.round(b.raidProgress * 100)}%`
+          : b.status === 'capturing'
+            ? `CAP ${Math.round(b.captureProgress * 100)}%`
+            : b.status === 'captured'
+              ? `AEGIS · +${b.spec.perkLabel}`
+              : b.status === 'destroyed'
+                ? 'DESTROYED'
+                : b.status === 'core_destroyed'
+                  ? 'CORE LOST'
+                  : `T${b.spec.tier} · HOSTILE`
+        rowsHtml += `<li class="${cls}"><span>${b.spec.shortName}</span><em>${statusTag}</em></li>`
+      }
+      if (rowsHtml !== this.lastFrontierHtml) {
+        this.ftBasesListEl.innerHTML = this.lastFrontierHtml = rowsHtml
+      }
+
+      this.perkStagingEl.classList.toggle('on', perks.staging)
+      this.perkAirEwEl.classList.toggle('on', perks.airEw)
+      this.perkLogisticsEl.classList.toggle('on', perks.logistics)
+      this.perkDominationEl.classList.toggle('on', perks.domination)
+
+      const hideAirHint = tr.completed
+      if (hideAirHint !== this.lastAirstrikeHintHidden) {
+        this.lastAirstrikeHintHidden = hideAirHint
+        this.objAirstrikeHintEl.hidden = hideAirHint
+      }
+      if (!hideAirHint) {
+        const hintHtml = '<kbd>TAB</kbd> CLICK BASES TO ASSAULT / FAST-TRAVEL · <kbd>X</kbd> ARMY'
+        if (this.objAirstrikeHintEl.innerHTML !== hintHtml) {
+          this.objAirstrikeHintEl.innerHTML = hintHtml
+        }
+      }
+
+      // 3D World Waypoint: prioritize Under-Raid base -> Actively Capturing Core -> Nearest Hostile Core!
+      const wpBase = raidBase ?? capBase ?? tr.findNearestHostileBase(g.renderPosition)
+      if (wpBase && !tr.completed) {
+        const wpLbl = wpBase.underRaid
+          ? `! DEFEND ${wpBase.spec.shortName}`
+          : wpBase.status === 'capturing'
+            ? `HOLD ${wpBase.spec.shortName} ${Math.round(wpBase.captureProgress * 100)}%`
+            : `${wpBase.spec.shortName} CORE`
+        if (wpLbl !== this.lastWpMainframeLabel) {
+          this.wpMainframeLabelEl.textContent = this.lastWpMainframeLabel = wpLbl
+        }
+        _mPos.set(wpBase.spec.corePos.x, wpBase.spec.corePos.y + 2.65, wpBase.spec.corePos.z)
+        this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, _mPos)
+      } else {
+        this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, null)
+      }
+      this.projectWaypoint(this.wpHvtEl, this.wpHvtDistEl, null)
+      this.projectWaypoint(this.wpExfilEl, this.wpExfilDistEl, null)
+
+      // Theater Complete Debrief Card (with Free Roam to keep experimenting in Sandbox!)
+      const showDebrief = tr.completed && !tr.dismissedDebrief
+      const hideDebrief = !showDebrief
+      if (hideDebrief !== this.lastDebriefHidden) {
+        this.lastDebriefHidden = hideDebrief
+        this.missionDebriefEl.hidden = hideDebrief
+      }
+      if (showDebrief) {
+        const dKey = `frontier:${tr.capturedCount}:${tr.destroyedCount}:${tr.warSupplies}`
+        if (dKey !== this.lastDebriefKey) {
+          this.lastDebriefKey = dKey
+          this.debriefCardEl.classList.toggle('failed', false)
+          this.debriefEyebrowEl.textContent = 'THEATER COMPLETE // SECTOR 05'
+          this.debriefTitleEl.textContent =
+            tr.capturedCount === tr.bases.length
+              ? 'IRON MESA FRONTIER LIBERATED'
+              : tr.capturedCount === 0
+                ? 'IRON MESA FRONTIER ANNIHILATED'
+                : 'IRON MESA FRONTIER SECURED'
+          this.debriefArchiveLabelEl.textContent = 'TERRITORY OUTCOME'
+        }
+        if (tr.rating !== this.lastDebriefRating) {
+          this.debriefRatingEl.textContent = this.lastDebriefRating = tr.rating
+        }
+        const tStr = formatMissionTime(tr.elapsedSec)
+        if (tStr !== this.lastDebriefTime) {
+          this.debriefTimeEl.textContent = this.lastDebriefTime = tStr
+        }
+        const kStr = String(tr.guardsEliminated).padStart(2, '0')
+        if (kStr !== this.lastDebriefKills) {
+          this.debriefKillsEl.textContent = this.lastDebriefKills = kStr
+        }
+        const aStr = `${tr.capturedCount} CAP · ${tr.destroyedCount} DEST · ${tr.warSupplies} SUP`
+        if (aStr !== this.lastDebriefArchive) {
+          this.debriefArchiveEl.textContent = this.lastDebriefArchive = aStr
+          this.debriefArchiveEl.className = tr.capturedCount > 0 ? 'ok' : 'fail'
+        }
+      }
+      return
     }
 
     if (!isMission) {
@@ -1939,7 +2184,11 @@ export class Hud {
       const as = g.airstrike
       const ammoStr = as.active ? 'INB' : as.cooldown > 0 ? `${Math.ceil(as.cooldown)}s` : 'RDY'
       if (ammoStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = ammoStr
-      magRatio = as.active ? 1 : as.cooldown > 0 ? 1 - as.cooldown / AIRSTRIKE_COOLDOWN_SEC : 1
+      magRatio = as.active
+        ? 1
+        : as.cooldown > 0
+          ? 1 - as.cooldown / Math.max(1, as.cooldownDuration || AIRSTRIKE_COOLDOWN_SEC)
+          : 1
       magCol = as.active
         ? wId === 'novastrike'
           ? '#5cf4ff'
@@ -2065,7 +2314,7 @@ export class Hud {
     }
 
     // Tactical Friendly Squad Command Slot ([Z] / [C])
-    const showSquadOrder = g.mode === 'stronghold' || activeAllies > 0 || g.squadOrderActive
+    const showSquadOrder = g.isOpenWorldMode || activeAllies > 0 || g.squadOrderActive
     const hideSquadOrder = !showSquadOrder
     if (hideSquadOrder !== this.lastSquadOrderHidden) {
       this.lastSquadOrderHidden = hideSquadOrder
@@ -2076,7 +2325,7 @@ export class Hud {
       if (ordTag !== this.lastSquadOrderTag) {
         this.squadOrderTagEl.textContent = this.lastSquadOrderTag = ordTag
       }
-      const ordCount = activeAllies > 0 ? `×${activeAllies}` : 'AEGIS'
+      const ordCount = activeAllies > 0 ? `×${activeAllies}/${g.friendlyCap()}` : 'AEGIS'
       if (ordCount !== this.lastSquadOrderCount) {
         this.squadOrderCountEl.textContent = this.lastSquadOrderCount = ordCount
       }
@@ -2093,8 +2342,8 @@ export class Hud {
       }
     }
 
-    // Compact Open-World Corner Radar (Sector 04) + Full [Tab] Strategic Battle Map Overlay (all sectors)
-    const showMiniRadar = g.mode === 'stronghold' && !g.tacticalMapOpen
+    // Compact Open-World Corner Radar (Sectors 04 & 05) + Full [Tab] Strategic Battle Map Overlay (all sectors)
+    const showMiniRadar = g.isOpenWorldMode && !g.tacticalMapOpen
     const hideMiniRadar = !showMiniRadar
     if (hideMiniRadar !== this.lastMiniRadarHidden) {
       this.lastMiniRadarHidden = hideMiniRadar
@@ -2106,7 +2355,9 @@ export class Hud {
       this.tacticalMapOverlayEl.hidden = hideTmap
       if (!hideTmap) {
         this.tmapTitleEl.textContent = `TACTICAL MAP // ${g.sector.title.toUpperCase()}`
-        renderTacticalMap(this.tacticalMapCanvasEl, g, true)
+        this.tmapFrontierBarEl.hidden = !g.territory.active
+        this.tmapHintEl.hidden = !g.territory.active
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
       }
     }
     this.mapFrameTick++
@@ -2114,12 +2365,21 @@ export class Hud {
       renderTacticalMap(this.miniRadarCanvasEl, g, false)
     }
     if (!hideTmap) {
-      const fStr = `AEGIS ${activeAllies} · HOSTILE ${g.activeEnemyCount()}`
+      const fStr = `AEGIS ${activeAllies}/${g.friendlyCap()} · HOSTILE ${g.activeEnemyCount()}`
       if (fStr !== this.lastTmapForces) {
         this.tmapForcesEl.textContent = this.lastTmapForces = fStr
       }
+      if (g.territory.active) {
+        const tr = g.territory
+        const tStat = `CONTROL ${tr.controlPct}% · SUPPLIES ${tr.warSupplies} · CAPTURED ${tr.capturedCount}/${tr.bases.length}`
+        if (tStat !== this.lastTmapTerritoryStats) {
+          this.tmapTerritoryStatsEl.textContent = this.lastTmapTerritoryStats = tStat
+        }
+        this.tmapRallyBtnEl.textContent = g.garrisonsRallied ? 'Hold Garrisons' : 'Rally Garrisons'
+        this.tmapRallyBtnEl.classList.toggle('active', g.garrisonsRallied)
+      }
       if (this.mapFrameTick % 2 === 0) {
-        renderTacticalMap(this.tacticalMapCanvasEl, g, true)
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
       }
     }
 

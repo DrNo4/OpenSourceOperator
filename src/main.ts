@@ -40,7 +40,16 @@ async function start() {
   const camera = new T.PerspectiveCamera(68, 1, 0.045, 280)
   const post = new PostFX(renderer)
   setSoftwareRenderMode(post.isSoftwareRenderer())
-  const { bakeSky, updateAtmosphere, updateSunFocus, setArenaProfile, setCraterHole, syncShadowMap, carvableMeshes } = desert(
+  const {
+    bakeSky,
+    updateAtmosphere,
+    updateSunFocus,
+    setArenaProfile,
+    setCraterHole,
+    setCraterHoles,
+    syncShadowMap,
+    carvableMeshes,
+  } = desert(
     scene,
     {
       highQualityShadows: !post.isSoftwareRenderer(),
@@ -54,7 +63,8 @@ async function start() {
     camera,
     (mode) => {
       setArenaProfile(mode)
-      const nextFar = mode === 'stronghold' ? 520 : 280
+      const nextFar =
+        mode === 'frontier' ? 1320 : mode === 'stronghold' ? 880 : mode === 'airstrike' ? 520 : 280
       if (camera.far !== nextFar) {
         camera.far = nextFar
         camera.updateProjectionMatrix()
@@ -66,6 +76,10 @@ async function start() {
       if (cg) g.attachWorldCarvableMesh(cg)
     },
     () => openLevelMenuRef?.(),
+    (holes) => {
+      const cg = setCraterHoles(holes)
+      if (cg) g.attachWorldCarvableMesh(cg)
+    },
   )
   for (const m of carvableMeshes) g.attachWorldCarvableMesh(m)
   const view = new View(g)
@@ -336,6 +350,11 @@ async function start() {
       hud.prepareLevelMenu()
       play('resume')
     },
+    onTacticalMapClosed: () => {
+      if (state === 'running' && !locked && !captureUnsupported) {
+        requestLock('key')
+      }
+    },
   })
   const onLockFailed = (attemptId: number, source: LockSource) => {
     if (attemptId !== lockAttemptId || !lockPending || state !== 'running') return
@@ -500,6 +519,12 @@ async function start() {
     }
     if (wasLocked && state === 'running') {
       lastUnlockAt = performance.now()
+      if (g.tacticalMapOpen) {
+        needsPointerLock = false
+        setPrompt('Click to lock mouse', false)
+        canvas.style.cursor = 'default'
+        return
+      }
       if (activeHudTap || lastUnlockAt < suppressUnlockPauseUntil) {
         needsPointerLock = true
         setPrompt('Click to lock mouse', true)
@@ -701,7 +726,7 @@ async function start() {
       play('canvas')
       return
     }
-    if (state !== 'running') return
+    if (state !== 'running' || g.tacticalMapOpen) return
     if (!locked && !captureUnsupported) {
       const recapturing = needsPointerLock
       requestLock('canvas')
@@ -725,7 +750,7 @@ async function start() {
     if (e.button === 2) g.keys.delete('AltFire')
   })
   addEventListener('mousemove', (e) => {
-    if (state !== 'running') return
+    if (state !== 'running' || g.tacticalMapOpen) return
     if (!locked && !captureUnsupported) return
     if (!Number.isFinite(e.movementX) || !Number.isFinite(e.movementY)) return
     const speed = 0.002 * g.settings.sensitivity * (g.aiming ? 0.62 : 1)
@@ -794,6 +819,11 @@ async function start() {
       return
     }
     if (e.code === 'Escape') {
+      if (state === 'running' && g.tacticalMapOpen) {
+        g.toggleTacticalMap(false)
+        if (!locked && !captureUnsupported) requestLock('key')
+        return
+      }
       if (state === 'paused' || state === 'levels') {
         if (performance.now() - unlockedPauseAt < 80) return
         play('escape')
@@ -817,6 +847,20 @@ async function start() {
       }
     } else if (state === 'running') {
       if (e.code === 'Space' || e.code === 'Tab') e.preventDefault()
+      if (e.code === 'Tab') {
+        const nowOpen = g.toggleTacticalMap()
+        if (nowOpen) {
+          suppressUnlockPauseUntil = performance.now() + 500
+          setPrompt('Click to lock mouse', false)
+          canvas.style.cursor = 'default'
+          try {
+            if (document.pointerLockElement) document.exitPointerLock()
+          } catch {}
+        } else if (!locked && !lockPending && !captureUnsupported) {
+          requestLock('key')
+        }
+        return
+      }
       if (!locked && !lockPending && !captureUnsupported) requestLock('key')
       g.key(e.code)
     }

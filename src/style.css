@@ -55,7 +55,7 @@ body {
   overflow: hidden;
 }
 #game,
-canvas,
+#viewport,
 #hud,
 #menu,
 #levelMenu,
@@ -1582,11 +1582,188 @@ kbd {
   color: #ffd4d0;
   text-decoration: line-through;
 }
+#frontierTracker {
+  display: flex;
+  flex-direction: column;
+  gap: 0.36rem;
+  margin-top: 0.16rem;
+}
+#frontierTracker[hidden] {
+  display: none;
+}
+.ftControlRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font:
+    800 0.76rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.1rem;
+  color: #a8e4ff;
+}
+.ftControlRow strong {
+  color: #ffd65e;
+  font-size: 0.8rem;
+}
+.ftControlBar {
+  height: 5px;
+  border-radius: 3px;
+  background: #142230;
+  overflow: hidden;
+  border: 1px solid #4cf4ff33;
+}
+#ftControlFill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, #3cf296, #4cf4ff);
+  transition: transform 0.2s ease;
+}
+.ftBasesList {
+  list-style: none;
+  margin: 0.12rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.26rem;
+}
+.ftBasesList li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  font:
+    700 0.76rem/1.1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.06rem;
+  color: #d6e4f0;
+  padding: 0.2rem 0.34rem;
+  border-radius: 0.18rem;
+  background: rgba(16, 26, 38, 0.72);
+  border-left: 3px solid #ff563a;
+}
+.ftBasesList li.captured {
+  border-left-color: #3cf296;
+  color: #b4ffe0;
+}
+.ftBasesList li.capturing {
+  border-left-color: #4cf4ff;
+  background: rgba(16, 46, 62, 0.82);
+  color: #d6fcff;
+}
+.ftBasesList li.contested {
+  border-left-color: #ffae24;
+  background: rgba(74, 38, 8, 0.86);
+  color: #ffe094;
+  animation: combatPulse 0.7s ease-in-out infinite;
+}
+.ftBasesList li.destroyed {
+  border-left-color: #7d6d66;
+  color: #9ba8b4;
+  opacity: 0.78;
+}
+.ftBasesList li em {
+  font-style: normal;
+  font-size: 0.68rem;
+  letter-spacing: 0.08rem;
+  opacity: 0.9;
+}
+.ftPerksRow {
+  display: flex;
+  gap: 0.26rem;
+  margin-top: 0.12rem;
+  padding-top: 0.32rem;
+  border-top: 1px solid #ffffff1a;
+}
+.perkChip {
+  flex: 1;
+  text-align: center;
+  font:
+    800 0.62rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.06rem;
+  padding: 0.22rem 0.16rem;
+  border-radius: 0.16rem;
+  background: #101924cc;
+  border: 1px solid #ffffff20;
+  color: #7d92a4;
+}
+.perkChip.on {
+  background: #0d3e34dd;
+  border-color: #3cf296;
+  color: #9effd2;
+  box-shadow: 0 0 8px #3cf29633;
+}
+.tmapFrontierBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.32rem 0.55rem;
+  border-radius: 0.22rem;
+  background: rgba(14, 28, 42, 0.88);
+  border: 1px solid rgba(82, 232, 255, 0.28);
+  font:
+    800 0.76rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.09rem;
+  color: #ffd866;
+}
+.tmapFrontierBar[hidden] {
+  display: none;
+}
+.tmapActions {
+  display: flex;
+  gap: 0.42rem;
+}
+.tmapActions button {
+  pointer-events: auto;
+  padding: 0.24rem 0.58rem;
+  border-radius: 0.18rem;
+  border: 1px solid #52e8ff66;
+  background: #122c3c;
+  color: #cff8ff;
+  font:
+    800 0.72rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.08rem;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.tmapActions button:hover {
+  background: #4cf4ff;
+  color: #09131c;
+}
+.tmapActions button.active {
+  background: #3cf296;
+  border-color: #3cf296;
+  color: #081512;
+}
+.tmapHint {
+  font:
+    700 0.72rem/1.15 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.09rem;
+  color: #8ceeff;
+  text-align: center;
+  padding: 0.22rem 0.4rem;
+  border-radius: 0.18rem;
+  background: rgba(12, 34, 48, 0.72);
+  border: 1px solid rgba(82, 232, 255, 0.24);
+}
+.tmapHint[hidden] {
+  display: none;
+}
+.tmapLegend .lg-garrison {
+  background: #3cf296;
+  border-radius: 2px;
+}
 #miniRadarWrap {
   position: absolute;
-  top: 5.2rem;
+  top: 4.55rem;
   right: var(--pad);
-  width: 170px;
+  width: 158px;
   padding: 2px;
   background: #08121cd9;
   border: 1px solid #4cf4ff55;
@@ -1599,8 +1776,8 @@ kbd {
 }
 #miniRadarCanvas {
   display: block;
-  width: 164px;
-  height: 164px;
+  width: 152px;
+  height: 152px;
   border-radius: 0.18rem;
 }
 .miniRadarFoot {
@@ -1670,6 +1847,7 @@ kbd {
 }
 #tacticalMapCanvas {
   display: block;
+  align-self: center;
   width: min(520px, 72vh);
   height: min(520px, 72vh);
   border-radius: 0.24rem;
@@ -1728,6 +1906,13 @@ kbd {
   right: var(--pad);
   font-weight: 600;
   font-size: 0.88rem;
+}
+#miniRadarWrap:not([hidden]) ~ #help {
+  bottom: 10.6rem;
+  font-size: 0.72rem;
+}
+#miniRadarWrap:not([hidden]) ~ #help > div {
+  margin-top: 0.14rem;
 }
 #help > div {
   gap: 0.72rem;

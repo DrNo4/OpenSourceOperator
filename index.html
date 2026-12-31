@@ -154,7 +154,7 @@
             <span id="mTitle" class="mTitle">CONTRACT // BLACKGLASS</span>
             <span id="alertBadge" class="stealth">STEALTH</span>
           </div>
-          <ul class="mObjectives">
+          <ul id="mObjectives" class="mObjectives">
             <li id="objInfiltrate"><i></i><span id="objInfiltrateText">Breach Blackglass Compound</span></li>
             <li id="objUpload">
               <i></i>
@@ -178,6 +178,20 @@
             </li>
             <li id="objExfil" hidden><i></i><span>Reach Extraction Helipad</span></li>
           </ul>
+          <div id="frontierTracker" hidden>
+            <div class="ftControlRow">
+              <span id="ftControlPct">TERRITORY 0%</span>
+              <strong id="ftSupplies">SUPPLIES 0</strong>
+            </div>
+            <div class="ftControlBar"><div id="ftControlFill"></div></div>
+            <ul id="ftBasesList" class="ftBasesList"></ul>
+            <div id="ftPerksRow" class="ftPerksRow">
+              <span id="perkStaging" class="perkChip">STAGING</span>
+              <span id="perkAirEw" class="perkChip">AIR 5s · EW</span>
+              <span id="perkLogistics" class="perkChip">ARMY 32</span>
+              <span id="perkDomination" class="perkChip">NO RAIDS</span>
+            </div>
+          </div>
           <div id="subsystemsRow" hidden>
             <span id="subAa" class="subChip active">AA</span>
             <span id="subComms" class="subChip active">COMMS</span>
@@ -188,7 +202,7 @@
         </div>
         <div id="miniRadarWrap" hidden>
           <canvas id="miniRadarCanvas" width="166" height="166"></canvas>
-          <div class="miniRadarFoot"><span>REDROCK RADAR</span><kbd>TAB</kbd></div>
+          <div class="miniRadarFoot"><span id="miniRadarTitle">REDROCK RADAR</span><kbd>TAB</kbd></div>
         </div>
         <div id="tacticalMapOverlay" hidden>
           <div class="tmapCard">
@@ -197,14 +211,25 @@
               <span id="tmapForces">AEGIS 0 · HOSTILE 0</span>
               <button type="button" id="tmapClose">Close <kbd>TAB</kbd></button>
             </div>
+            <div id="tmapFrontierBar" class="tmapFrontierBar" hidden>
+              <span id="tmapTerritoryStats">CONTROL 0% · SUPPLIES 0 · CAPTURED 0/4</span>
+              <div class="tmapActions">
+                <button type="button" id="tmapRallyBtn">Rally Garrisons</button>
+                <button type="button" id="tmapRaidBtn">Test Raid</button>
+              </div>
+            </div>
             <canvas id="tacticalMapCanvas" width="520" height="520"></canvas>
+            <div id="tmapHint" class="tmapHint" hidden>
+              CLICK HOSTILE BASE TO ORDER ASSAULT · CLICK CAPTURED BASE / FOB TO FAST-TRAVEL · RMB TO DEFEND
+            </div>
             <div class="tmapLegend">
               <span><i class="lg-player"></i>YOU</span>
-              <span><i class="lg-ally"></i>AEGIS SQUAD</span>
+              <span><i class="lg-ally"></i>AEGIS ARMY</span>
+              <span><i class="lg-garrison"></i>GARRISON</span>
               <span><i class="lg-enemy"></i>HOSTILE</span>
               <span><i class="lg-sub"></i>SUBSYSTEM / AA</span>
               <span><i class="lg-core"></i>COMMAND CORE</span>
-              <span class="tmapKeys"><kbd>Z</kbd> PING ASSAULT · <kbd>C</kbd> ORDER · <kbd>X</kbd> DROP PODS</span>
+              <span class="tmapKeys"><kbd>Z</kbd> PING · <kbd>C</kbd> ORDER · <kbd>X</kbd> DROP PODS</span>
             </div>
           </div>
         </div>
@@ -456,6 +481,7 @@
                   <option value="mission">Blackglass Compound — Sabotage &amp; HVT</option>
                   <option value="airstrike">Ironspire Vault — Blueprint &amp; Air Strike</option>
                   <option value="stronghold">Redrock Basin — Open-World Stronghold Assault</option>
+                  <option value="frontier">Iron Mesa Frontier — 4-Base Open-World Territory</option>
                 </select></label
               >
               <label id="squadRow"
@@ -513,6 +539,7 @@
                   <option value="off">Off</option>
                 </select></label
               >
+              <label>Syndicate counter-raids <input id="counterRaids" type="checkbox" checked /></label>
               <label>Friendly fire <input id="friendlyFire" type="checkbox" /></label>
               <label>Hostile soldiers <input id="hostile" type="checkbox" /></label>
               <label id="respawnRow"

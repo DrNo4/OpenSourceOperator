@@ -456,7 +456,7 @@ export class Effects {
   private previewNovaSphereMat!: T.ShaderMaterial
   private previewLaserBeam!: T.Mesh
   private previewLaserMat!: T.MeshBasicMaterial
-  private floorHeightAt: ((x: number, z: number) => number) | null = null
+  private floorHeightAt: ((x: number, z: number, baseY?: number) => number) | null = null
   private floorHeightVersion: (() => number) | null = null
   private floorSamplerEpoch = 0
   // Pinned prototype materials keep compiled dynamic VFX WebGLPrograms alive (`usedTimes >= 1`)!
@@ -470,7 +470,7 @@ export class Effects {
   }
 
   /** Optional dynamic crater floor sampler so explosion slabs/debris fall inside carved craters instead of hovering at y = 0! */
-  setFloorHeightSampler(fn: ((x: number, z: number) => number) | null, getVersion?: () => number) {
+  setFloorHeightSampler(fn: ((x: number, z: number, baseY?: number) => number) | null, getVersion?: () => number) {
     this.floorHeightAt = fn
     this.floorHeightVersion = getVersion ?? null
     this.floorSamplerEpoch++
@@ -4395,8 +4395,9 @@ export class Effects {
           let sampled = false
           // Wake settled debris if a subsequent explosion carves a deeper crater directly beneath it!
           if (d.bounces >= 4) {
-            if (d.floorY <= 0.14 && this.floorHeightAt && (!hasGroundVer || d.groundVer !== curGroundVer)) {
-              groundH = Math.min(d.floorY, this.floorHeightAt(d.pos.x, d.pos.z) + floorY)
+            if (this.floorHeightAt && (!hasGroundVer || d.groundVer !== curGroundVer)) {
+              const baseY = d.floorY <= 0.14 ? 0 : Math.max(0, d.floorY - floorY)
+              groundH = Math.min(d.floorY, this.floorHeightAt(d.pos.x, d.pos.z, baseY) + floorY)
               sampled = true
               if (d.pos.y > groundH + 0.06) {
                 d.bounces = 2
@@ -4408,8 +4409,9 @@ export class Effects {
             }
           }
           if (d.bounces < 4) {
-            if (!sampled && d.floorY <= 0.14 && this.floorHeightAt) {
-              groundH = Math.min(d.floorY, this.floorHeightAt(d.pos.x, d.pos.z) + floorY)
+            if (!sampled && this.floorHeightAt) {
+              const baseY = d.floorY <= 0.14 ? 0 : Math.max(0, d.floorY - floorY)
+              groundH = Math.min(d.floorY, this.floorHeightAt(d.pos.x, d.pos.z, baseY) + floorY)
             }
             d.pos.addScaledVector(d.vel, dt)
             d.vel.y -= gravity * dt

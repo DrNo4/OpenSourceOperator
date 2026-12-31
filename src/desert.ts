@@ -74,6 +74,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   rock.roughness = 1
   rock.metalness = 0.02
   const cliffs = group(scene)
+  cliffs.name = 'desertCliffs'
   const innerCliffs = group(scene)
 
   function mesa(parent: T.Group, x: number, z: number, r: number, height: number, distant = false) {
@@ -166,17 +167,23 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     mesh(parent, geo, rock)
   }
 
-  // Midground desert canyon buttes framing all 3 sectors
+  // Midground desert canyon buttes framing all 5 sectors (radial clearance >= 47m at scale 1.0 so talus skirts NEVER intrude!)
   for (let i = 0; i < 68; i++) {
-    const a = i * 2.4,
-      d = 49 + rand() * 43
-    mesa(cliffs, Math.cos(a) * d, Math.sin(a) * d, 6 + rand() * 16, 6 + rand() * 23)
+    const a = i * 2.4
+    const rawD = 49 + rand() * 43
+    const r = 6 + rand() * 16
+    const h = 6 + rand() * 23
+    const d = Math.max(44 + r * 2.15, rawD)
+    mesa(cliffs, Math.cos(a) * d, Math.sin(a) * d, r, h)
   }
   // Towering distant horizon mesa range (blends beautifully into Rayleigh/Mie aerial perspective!)
   for (let i = 0; i < 28; i++) {
-    const a = i * 2.399 + 0.4,
-      d = 104 + rand() * 44
-    mesa(cliffs, Math.cos(a) * d, Math.sin(a) * d, 16 + rand() * 24, 18 + rand() * 32, true)
+    const a = i * 2.399 + 0.4
+    const rawD = 104 + rand() * 44
+    const r = 16 + rand() * 24
+    const h = 18 + rand() * 32
+    const d = Math.max(88 + r * 2.15, rawD)
+    mesa(cliffs, Math.cos(a) * d, Math.sin(a) * d, r, h, true)
   }
   for (let i = 0; i < 40; i++) {
     const a = i * 2.4,
@@ -204,20 +211,23 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
   const ground = mesh(scene, new T.PlaneGeometry(baseGroundSize, baseGroundSize), groundMat, 0, -0.018, 0)
   ground.rotation.x = -Math.PI / 2
   ground.castShadow = false
+  ground.userData.carveFloorOnly = true
   freezeStatic(ground)
 
-  // Optional perforated desert plane used when a base is cratered below ground level (identical PBR sand UVs!)
+  // Optional perforated desert plane used when one or more bases are cratered below ground level (identical PBR sand UVs!)
   let craterGround: T.Mesh | null = null
   let craterKey = ''
-  function setCraterHole(active: boolean, cx = 0, cz = -10, radius = 14.5): T.Mesh | null {
-    if (!active) {
+  function setCraterHoles(holes: readonly { cx: number; cz: number; radius: number }[]): T.Mesh | null {
+    if (!holes.length) {
       ground.visible = true
       if (craterGround) craterGround.visible = false
       return null
     }
     let newlyCreated = false
     const gSize = activeGroundSize
-    const key = `${gSize}:${cx.toFixed(1)},${cz.toFixed(1)},${radius.toFixed(1)}`
+    const key =
+      `${gSize}:` +
+      holes.map((h) => `${h.cx.toFixed(1)},${h.cz.toFixed(1)},${h.radius.toFixed(1)}`).join('|')
     if (!craterGround || craterKey !== key) {
       const half = gSize * 0.5
       const shape = new T.Shape()
@@ -226,11 +236,13 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
       shape.lineTo(half, half)
       shape.lineTo(-half, half)
       shape.closePath()
-      const hole = new T.Path()
-      // Plane rotated by -PI/2 around X maps local (x, y, 0) -> world (x, 0, -y), so world z = cz => local y = -cz!
-      hole.absarc(cx, -cz, radius, 0, Math.PI * 2, true)
-      shape.holes.push(hole)
-      const geo = new T.ShapeGeometry(shape, 64)
+      for (const h of holes) {
+        const hole = new T.Path()
+        // Plane rotated by -PI/2 around X maps local (x, y, 0) -> world (x, 0, -y), so world z = cz => local y = -cz!
+        hole.absarc(h.cx, -h.cz, h.radius, 0, Math.PI * 2, true)
+        shape.holes.push(hole)
+      }
+      const geo = new T.ShapeGeometry(shape, 56)
       const pos = geo.attributes.position
       const uv = geo.attributes.uv
       for (let i = 0; i < pos.count; i++) {
@@ -243,6 +255,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
         craterGround.rotation.x = -Math.PI / 2
         craterGround.castShadow = false
         craterGround.receiveShadow = true
+        craterGround.userData.carveFloorOnly = true
         scene.add(craterGround)
         freezeStatic(craterGround)
         newlyCreated = true
@@ -255,6 +268,9 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     ground.visible = false
     craterGround.visible = true
     return newlyCreated ? craterGround : null
+  }
+  function setCraterHole(active: boolean, cx = 0, cz = -10, radius = 14.5): T.Mesh | null {
+    return setCraterHoles(active ? [{ cx, cz, radius }] : [])
   }
 
   // Eroded desert boulders, pebbles, dry sagebrush & wind-drifted grass tufts
@@ -431,26 +447,44 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     const isMission = mode !== 'sandbox'
     const isAirstrike = mode === 'airstrike'
     const isStronghold = mode === 'stronghold'
+    const isFrontier = mode === 'frontier'
+    const isOpenWorld = isStronghold || isFrontier
     innerCliffs.visible = !isMission
     detail.visible = !isMission
     setCraterHole(false)
-    dynamicSunTrack = isStronghold
-    activeGroundSize = isStronghold ? 480 : baseGroundSize
+    dynamicSunTrack = isOpenWorld
+    activeGroundSize = isFrontier ? 2460 : isStronghold ? 1640 : isAirstrike ? 520 : baseGroundSize
     const gScale = activeGroundSize / baseGroundSize
     ground.scale.set(gScale, gScale, 1)
     ground.updateMatrix()
     ground.updateMatrixWorld(true)
-    const sandRep = isStronghold ? 126 : 68
+    const sandRep = isFrontier ? 644 : isStronghold ? 429 : isAirstrike ? 136 : 68
     if (groundMat.map) groundMat.map.repeat.set(sandRep, sandRep)
     if (groundMat.normalMap) groundMat.normalMap.repeat.set(sandRep, sandRep)
     if (groundMat.roughnessMap) groundMat.roughnessMap.repeat.set(sandRep, sandRep)
-    if (isStronghold) {
-      cliffs.scale.set(2.75, 1.48, 2.75)
+    if (isFrontier) {
+      cliffs.scale.set(4.95, 2.15, 4.95)
+      cliffs.updateMatrix()
+      cliffs.updateMatrixWorld(true)
+      moteHalfSpan = 64
+      currentShadowHalf = 70
+      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.00145
+      Object.assign(sun.shadow.camera, {
+        left: -70,
+        right: 70,
+        top: 70,
+        bottom: -70,
+        near: 4,
+        far: 220,
+      })
+      updateSunFocus(0, 140)
+    } else if (isStronghold) {
+      cliffs.scale.set(3.25, 1.72, 3.25)
       cliffs.updateMatrix()
       cliffs.updateMatrixWorld(true)
       moteHalfSpan = 56
       currentShadowHalf = 64
-      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.0029
+      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.0021
       Object.assign(sun.shadow.camera, {
         left: -64,
         right: 64,
@@ -773,6 +807,7 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     updateSunFocus,
     setArenaProfile,
     setCraterHole,
+    setCraterHoles,
     syncShadowMap,
     groundMat,
     carvableMeshes,
