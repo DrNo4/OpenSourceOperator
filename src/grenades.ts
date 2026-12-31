@@ -1,4 +1,4 @@
-export type GrenadeKind = 'frag' | 'he' | 'nova'
+export type GrenadeKind = 'frag' | 'he' | 'he_rocket' | 'he_strike' | 'nova'
 
 export type NovaDeliveryMode = 'auto' | 'player' | 'orbit'
 export type ResolvedNovaDelivery = 'player' | 'orbit'
@@ -9,13 +9,27 @@ export const NOVA_DELIVERY_MODES: readonly { value: NovaDeliveryMode; label: str
   { value: 'orbit', label: 'Orbital drone (Above)' },
 ] as const
 
-export const GRENADE_ORDER: readonly GrenadeKind[] = ['frag', 'he', 'nova'] as const
+export const GRENADE_ORDER: readonly GrenadeKind[] = ['frag', 'he', 'he_rocket', 'he_strike', 'nova'] as const
+
+export function isDroneGrenade(kind: GrenadeKind): boolean {
+  return kind === 'nova' || kind === 'he_rocket' || kind === 'he_strike'
+}
+
+export function isHeGrenade(kind: GrenadeKind): boolean {
+  return kind === 'he' || kind === 'he_rocket' || kind === 'he_strike'
+}
+
+export function fixedDroneDelivery(kind: GrenadeKind): ResolvedNovaDelivery | null {
+  if (kind === 'he_rocket') return 'player'
+  if (kind === 'he_strike') return 'orbit'
+  return null
+}
 
 export type GrenadeSupplyMode = 'unlimited' | 'tactical' | '0' | '1' | '2' | '3' | '4' | '6' | '8' | '12'
 
 export const GRENADE_SUPPLY_MODES: readonly { value: GrenadeSupplyMode; label: string }[] = [
   { value: 'unlimited', label: 'Unlimited (∞)' },
-  { value: 'tactical', label: 'Tactical (4 Frag · 2 HE · 1 Nova)' },
+  { value: 'tactical', label: 'Tactical (4 Frag · 2 HE ea · 1 Nova)' },
   { value: '1', label: '1 per type' },
   { value: '2', label: '2 per type' },
   { value: '3', label: '3 per type' },
@@ -29,6 +43,8 @@ export const GRENADE_SUPPLY_MODES: readonly { value: GrenadeSupplyMode; label: s
 export const TACTICAL_GRENADE_COUNTS: Record<GrenadeKind, number> = {
   frag: 4,
   he: 2,
+  he_rocket: 2,
+  he_strike: 2,
   nova: 1,
 }
 
@@ -42,7 +58,7 @@ export type GrenadeSpec = {
   accentHex: number
   ledHex: number
   trailHex: number
-  icon: '#grenade-frag' | '#grenade-he' | '#grenade-nova'
+  icon: '#grenade-frag' | '#grenade-he' | '#grenade-he-rocket' | '#grenade-he-strike' | '#grenade-nova'
   fuse: number
   throwSpeed: number
   throwLoft: number
@@ -103,6 +119,42 @@ export const GRENADE_SPECS: Record<GrenadeKind, GrenadeSpec> = {
     floorFriction: 0.3,
     warnPad: 2.6,
   },
+  he_rocket: {
+    id: 'he_rocket',
+    code: 'M-99R HE ROCKET',
+    shortName: 'HE ROCKET',
+    hudTag: 'HE ROCKET',
+    tagline: 'PLAYER ROCKET-DRONE · CONCUSSIVE HE DEMOLITION',
+    accentColor: '#ff9c2a',
+    accentHex: 0xff9c2a,
+    ledHex: 0xffa634,
+    trailHex: 0xffa238,
+    icon: '#grenade-he-rocket',
+    fuse: 2.55,
+    throwSpeed: 33.5,
+    throwLoft: 2.5,
+    restitution: 0.34,
+    friction: 0.74,
+    warnPad: 2.8,
+  },
+  he_strike: {
+    id: 'he_strike',
+    code: 'M-99S HE STRIKE',
+    shortName: 'HE STRIKE',
+    hudTag: 'HE STRIKE',
+    tagline: 'ORBITAL STRIKE DRONE · CONCUSSIVE HE DEMOLITION',
+    accentColor: '#ff5228',
+    accentHex: 0xff5228,
+    ledHex: 0xff6230,
+    trailHex: 0xff6c2c,
+    icon: '#grenade-he-strike',
+    fuse: 2.55,
+    throwSpeed: 33.5,
+    throwLoft: 2.5,
+    restitution: 0.34,
+    friction: 0.74,
+    warnPad: 2.8,
+  },
   nova: {
     id: 'nova',
     code: 'M-1000 NOVA',
@@ -134,13 +186,19 @@ export function nextGrenadeKind(cur: GrenadeKind): GrenadeKind {
 
 export function buildGrenadeInventory(mode: GrenadeSupplyMode): Record<GrenadeKind, number> {
   if (mode === 'unlimited') {
-    return { frag: Infinity, he: Infinity, nova: Infinity }
+    return {
+      frag: Infinity,
+      he: Infinity,
+      he_rocket: Infinity,
+      he_strike: Infinity,
+      nova: Infinity,
+    }
   }
   if (mode === 'tactical') {
     return { ...TACTICAL_GRENADE_COUNTS }
   }
   const n = Math.max(0, Math.floor(Number(mode) || 0))
-  return { frag: n, he: n, nova: n }
+  return { frag: n, he: n, he_rocket: n, he_strike: n, nova: n }
 }
 
 export function formatGrenadeCount(count: number): string {

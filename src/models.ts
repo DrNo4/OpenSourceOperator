@@ -1557,7 +1557,7 @@ export function novaDrone(heavy = false) {
 
   const halo = glow(root, 0x62f4ff, 0, 0, -0.38 * s, 1.45 * s)
   const noseGlow = glow(root, 0xd8ffff, 0, 0, 0.22 * s, 0.55 * s)
-  return { root, plume, plumeMat, halo, noseGlow }
+  return { root, coreMat, plume, plumeMat, halo, noseGlow }
 }
 
 /**

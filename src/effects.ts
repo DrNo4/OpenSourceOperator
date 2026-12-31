@@ -4,7 +4,7 @@ import { glow, novaDrone } from './models'
 import { AudioFX, type SaberCleaveKind, type SaberSwingKind, type SurfaceType } from './audio'
 import type { RadioEvent } from './ai'
 import type { FirearmId } from './weapons'
-import type { GrenadeKind } from './grenades'
+import { isDroneGrenade, isHeGrenade, type GrenadeKind } from './grenades'
 import { injectCarveDiscardOnly, type CarveUniforms } from './destruction'
 import {
   OBJECT_IMPACT_CONFIG,
@@ -209,9 +209,11 @@ export type BolterVisual = {
 
 export type NovaDroneVisual = {
   root: T.Group
+  coreMat: T.MeshBasicMaterial
   plume: T.Mesh
   plumeMat: T.MeshBasicMaterial
   halo: T.Sprite
+  noseGlow: T.Sprite
   beaconGroup: T.Group
   beaconShaft: T.Mesh
   beaconRing: T.Mesh
@@ -1023,10 +1025,10 @@ export class Effects {
     this.grenadePreviewRoot.visible = false
     scene.add(this.grenadePreviewRoot)
 
-    // Pre-allocate pooled Fast Nova Strike Drones + target lock beacons (8 slots, zero scene.children leaks!)
+    // Pre-allocate pooled Fast Tactical Strike Drones (Nova & HE) + target lock beacons (12 slots, zero scene.children leaks!)
     const beaconShaftGeo = new T.CylinderGeometry(0.08, 0.42, 26, 12, 1, true)
     const beaconRingGeo = new T.RingGeometry(0.84, 1.0, 36)
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 12; i++) {
       const built = novaDrone(false)
       built.root.visible = false
       const beaconGroup = new T.Group()
@@ -1052,9 +1054,11 @@ export class Effects {
       scene.add(built.root, beaconGroup)
       this.novaDronePool.push({
         root: built.root,
+        coreMat: built.coreMat,
         plume: built.plume,
         plumeMat: built.plumeMat,
         halo: built.halo,
+        noseGlow: built.noseGlow,
         beaconGroup,
         beaconShaft,
         beaconRing,
@@ -3292,7 +3296,7 @@ export class Effects {
     }
   }
 
-  /** Render live 3D ballistic throw arc OR Nova drone designation beam + exact blast radius preview. */
+  /** Render live 3D ballistic throw arc OR Strike Drone designation beam + exact blast radius preview. */
   updateGrenadePreview(
     points: readonly Vec[],
     landingPos: Vec,
@@ -3304,7 +3308,18 @@ export class Effects {
     cooking = true,
     laserOrigin?: Vec | null,
   ) {
-    const baseHex = dangerClose ? 0xff2818 : kind === 'nova' ? 0x5cf4ff : kind === 'he' ? 0xff8224 : 0xa6e85c
+    const isDrone = isDroneGrenade(kind)
+    const baseHex = dangerClose
+      ? 0xff2818
+      : kind === 'nova'
+        ? 0x5cf4ff
+        : kind === 'he_strike'
+          ? 0xff5228
+          : kind === 'he_rocket'
+            ? 0xff9c2a
+            : kind === 'he'
+              ? 0xff8224
+              : 0xa6e85c
     const urgent = cooking && fuseFrac < 0.35
     const pulse = cooking
       ? 0.78 + 0.24 * Math.sin(time * (urgent ? 24 : 11))
@@ -3317,7 +3332,7 @@ export class Effects {
       .setHex(dangerClose ? 0xff4228 : 0xffffff)
       .multiplyScalar(cooking ? 1.9 : 1.55)
 
-    const startIdx = kind === 'nova' ? 0 : points.length > 3 ? 2 : 0
+    const startIdx = isDrone ? 0 : points.length > 3 ? 2 : 0
     const count = Math.min(48, Math.max(0, points.length - startIdx))
     const totalSpan = points.length > 1 ? points[0].distanceTo(landingPos) : 0
     const farBoost = Math.min(1.65, 1 + Math.max(0, totalSpan - 18) * 0.015)
@@ -3340,17 +3355,16 @@ export class Effects {
     this.previewCoreDot.position.set(landingPos.x, ringY + 0.01, landingPos.z)
     this.previewCoreDot.scale.setScalar(1 + (cooking ? 0.14 : 0.06) * Math.sin(time * (cooking ? 9 : 4.2)))
 
-    // Show exact 3D spherical vaporization preview volume + designation laser beam for Nova Drone!
-    const showNovaPreview = kind === 'nova'
-    this.previewNovaSphere.visible = showNovaPreview
-    if (showNovaPreview) {
+    // Show 3D blast sphere volume + laser designation beam for drone-delivered ordnance (Nova & HE Drones)!
+    this.previewNovaSphere.visible = isDrone
+    if (isDrone) {
       this.previewNovaSphere.position.copy(landingPos)
       this.previewNovaSphere.scale.setScalar(Math.max(0.6, blastRadius))
       this.previewNovaSphereMat.uniforms.uColor.value.setHex(baseHex).multiplyScalar(glowScale * pulse)
-      this.previewNovaSphereMat.uniforms.uOpacity.value = dangerClose ? 0.44 : 0.28
+      this.previewNovaSphereMat.uniforms.uOpacity.value = dangerClose ? 0.44 : kind === 'nova' ? 0.28 : 0.24
     }
 
-    if (showNovaPreview && laserOrigin) {
+    if (isDrone && laserOrigin) {
       const len = laserOrigin.distanceTo(landingPos)
       if (len > 0.35) {
         this.previewLaserBeam.position.copy(laserOrigin).lerp(landingPos, 0.5)
@@ -4015,10 +4029,11 @@ export class Effects {
     const slot = this.grenadePool.find((g) => !g.inUse)
     if (!slot) return null
     slot.inUse = true
+    const heLike = isHeGrenade(kind)
     slot.fragGroup.visible = kind === 'frag'
-    slot.heGroup.visible = kind === 'he'
+    slot.heGroup.visible = heLike
     slot.novaGroup.visible = kind === 'nova'
-    const haloHex = kind === 'nova' ? 0x5cf4ff : kind === 'he' ? 0xff8a1c : 0xff3b1c
+    const haloHex = kind === 'nova' ? 0x5cf4ff : heLike ? 0xff8a1c : 0xff3b1c
     ;(slot.halo.material as T.SpriteMaterial).color.setHex(haloHex)
     slot.ledMat.color.setHex(haloHex).multiplyScalar(2.2)
     slot.root.visible = true
@@ -4056,10 +4071,16 @@ export class Effects {
     b.root.visible = false
   }
 
-  acquireNovaDrone(): NovaDroneVisual | null {
+  acquireNovaDrone(payload: 'nova' | 'he' = 'nova'): NovaDroneVisual | null {
     const slot = this.novaDronePool.find((d) => !d.inUse)
     if (!slot) return null
     slot.inUse = true
+    const isHe = payload === 'he'
+    slot.coreMat.color.setHex(isHe ? 0xff8620 : 0x66f4ff).multiplyScalar(3.0)
+    slot.plumeMat.color.setHex(isHe ? 0xffa638 : 0x9cf8ff).multiplyScalar(2.6)
+    ;(slot.halo.material as T.SpriteMaterial).color.setHex(isHe ? 0xff7818 : 0x62f4ff)
+    ;(slot.noseGlow.material as T.SpriteMaterial).color.setHex(isHe ? 0xffe09a : 0xd8ffff)
+    slot.beaconMat.color.setHex(isHe ? 0xff7b24 : 0x5cf4ff).multiplyScalar(2.4)
     slot.root.visible = true
     slot.beaconGroup.visible = true
     return slot
