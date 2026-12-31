@@ -206,6 +206,17 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
       box(g, cement, x + s * 0.57, y + h * 0.72, z, 0.23, 1.48, 0.22)
       beam(g, galv, new V(x, y + h * 0.65, z), new V(x + s * 1.6, y, z), 0.021)
     }
+    carvableBoxes.push({
+      x,
+      y: y + h * 0.5,
+      z,
+      w: 1.6,
+      h: h + 0.1,
+      d: 1.6,
+      yaw: 0,
+      visualOnly: true,
+      structureMaterial: 'metal',
+    })
   }
   const flags: T.PlaneGeometry[] = []
   function flag(x: number, y: number, z: number) {
@@ -213,7 +224,19 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
     const geo = new T.PlaneGeometry(2.4, 1.05, 18, 4)
     geo.translate(1.2, 0, 0)
     flags.push(geo)
-    mesh(root, geo, cloth, x, y + 2.94, z)
+    const clothMesh = mesh(root, geo, cloth, x, y + 2.94, z)
+    carvableBoxes.push({
+      x,
+      y: y + 1.85,
+      z,
+      w: 0.4,
+      h: 3.75,
+      d: 0.4,
+      yaw: 0,
+      visualOnly: true,
+      structureMaterial: 'metal',
+      attachedObjects: [clothMesh],
+    })
   }
   // Range control bunker, with an upper observation gallery (glass panes are first-class destructibles!).
   wall(concrete, -10.5, 2.1, -2.7, 10.6, 4.2, 7.2)
@@ -265,6 +288,10 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
     cylinder(g, galv, x, 4.85, z, 0.11, 9.7)
     cylinder(g, steel, x, 0.8, z, 0.25, 1.6)
     box(g, steel, x, 9.5, z, 2.52, 1.25, 0.33)
+    carvableBoxes.push(
+      { x, y: 4.85, z, w: 0.52, h: 9.7, d: 0.52, yaw: 0, visualOnly: true, structureMaterial: 'metal' },
+      { x, y: 9.5, z, w: 2.6, h: 1.32, d: 0.5, yaw: 0, visualOnly: true, structureMaterial: 'metal' },
+    )
   }
   for (const [a, b] of [
     [new V(-15, 6.35, -3), new V(-16, 9.2, 7)],
@@ -283,6 +310,8 @@ export function range(scene: T.Scene, world: R.World): SectorInstance {
     const p = group(g, x, y, z)
     if (turn) p.rotation.y = Math.PI / 2
     solid(x, y + 1.45, z, turn ? 3 : 7, 2.9, turn ? 7 : 3)
+    carvableBoxes[carvableBoxes.length - 1].structureMaterial = 'metal'
+    carvableBoxes[carvableBoxes.length - 1].collapsePad = 0.24
     box(p, c, 0, 1.45, 0, 6.98, 2.84, 2.87)
     for (const s of [-1, 1]) {
       for (let i = 0; i < 24; i++) box(p, c, -3.28 + i * 0.284, 1.43, s * 1.45, 0.155, 2.61, 0.102)

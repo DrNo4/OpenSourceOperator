@@ -10263,16 +10263,17 @@ test('hardens Nova re-entrancy, target liveness, mission squad guard, destructio
       g.bots.length === countBefore &&
       g.bots.filter((b) => b.home.y > 1.0).length === elevatedBefore
 
-    // H4: MAX_CARVES (25+ carves) ring-buffer eviction reconciles floor colliders & removes orphaned crater patch
+    // H4: MAX_CARVES (open-world 96+ carves) ring-buffer eviction reconciles floor colliders & removes orphaned crater patch
     g.setMode('sandbox')
     g.reset()
+    const maxCarves = (gAny.destruction as unknown as { maxCarves: number }).maxCarves
     gAny.destruction.applyCarve(new V(0, 0.2, 6), 2.5, 'nova')
     const evictedId = gAny.destruction.records[0].id
-    for (let i = 1; i < 24; i++) {
-      const angle = (i / 24) * Math.PI * 2
-      gAny.destruction.applyCarve(new V(Math.cos(angle) * 14, 0.2, Math.sin(angle) * 14), 1.6, 'he')
+    for (let i = 1; i < maxCarves; i++) {
+      const angle = (i / maxCarves) * Math.PI * 2
+      gAny.destruction.applyCarve(new V(Math.cos(angle) * 18, 0.2, Math.sin(angle) * 18), 1.4, 'he')
     }
-    // 25th carve is elevated (groundRadius < 0.45) so groundCratered === false while evicted record 0 had groundRadius >= 0.45
+    // (MAX_CARVES + 1)th carve is elevated (groundRadius < 0.45) so groundCratered === false while evicted record 0 had groundRadius >= 0.45
     gAny.destruction.applyCarve(new V(0, 4.0, -8), 1.8, 'he')
     g.world.step()
     const evictedPatchStillExists = gAny.destruction.craterPatches.some((p) =>
@@ -10280,7 +10281,8 @@ test('hardens Nova re-entrancy, target liveness, mission squad guard, destructio
     )
     const evictedFloorHit = gAny.probeStaticFloor(0, 2.0, 6, 4.0)
     const h4MaxCarvesEvictionSync =
-      gAny.destruction.records.length === 24 &&
+      maxCarves >= 64 &&
+      gAny.destruction.records.length === maxCarves &&
       !gAny.destruction.records.some((r) => r.id === evictedId) &&
       !evictedPatchStillExists &&
       evictedFloorHit !== null &&

@@ -619,6 +619,34 @@ export function vault(
     return col
   }
 
+  const visualStruct = (
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    opts?: {
+      isBase?: boolean
+      structureMaterial?: 'concrete' | 'metal'
+      attachedObjects?: readonly T.Object3D[]
+    },
+  ) => {
+    carvableBoxes.push({
+      x,
+      y,
+      z,
+      w,
+      h,
+      d,
+      yaw: 0,
+      isBase: opts?.isBase ?? true,
+      visualOnly: true,
+      structureMaterial: opts?.structureMaterial ?? 'metal',
+      attachedObjects: opts?.attachedObjects,
+    })
+  }
+
   function intactWall(
     c: Paint,
     x: number,
@@ -689,6 +717,8 @@ export function vault(
     const w = turn ? 3 : 7
     const d = turn ? 7 : 3
     solidIn(intactColliders, x, y + 1.45, z, w, 2.9, d, 0, true)
+    carvableBoxes[carvableBoxes.length - 1].structureMaterial = 'metal'
+    carvableBoxes[carvableBoxes.length - 1].collapsePad = 0.24
     navObstacles.push({ x, z, halfW: w / 2, halfD: d / 2, yaw: 0, height: 2.9, minY: y })
     box(p, c, 0, 1.45, 0, 6.98, 2.84, 2.87)
     for (const s of [-1, 1]) {
@@ -998,6 +1028,8 @@ export function vault(
     box(intactStatic, vaultGlass, tx, 7.75, tz + 1.62, 2.4, 0.95, 0.06)
     box(intactStatic, steel, tx, 8.8, tz, 3.9, 0.24, 3.9)
     cylinder(intactStatic, galv, tx, 10.1, tz, 0.07, 2.4, 8)
+    // Track elevated cab + antenna + floodlight rack in structural collapse graph so blasting the base collapses the tower top!
+    visualStruct(tx, 8.85, tz, 4.1, 5.0, 4.1, { structureMaterial: 'metal' })
   }
 
   // West, East & North Perimeter Walls
@@ -1016,6 +1048,7 @@ export function vault(
     [22.5, 6.8],
   ]) {
     box(intactStatic, steel, fx, 9.1, fz + 1.5, 2.2, 0.9, 0.32)
+    visualStruct(fx, 9.1, fz + 1.5, 2.4, 1.0, 1.0, { structureMaterial: 'metal' })
   }
 
   // Ground-Floor Blueprint Vault & Atrium Facades (z = -3.0)
@@ -1023,6 +1056,7 @@ export function vault(
   intactWall(darkConcrete, -12.25, 3.28, -3.0, 15.5, 0.76, 0.46, false)
   for (const px of [-20.0, -16.8, -14.0, -11.2, -8.4, -5.6, -4.5]) {
     box(intactStatic, steel, px, 2.0, -3.0, 0.24, 2.0, 0.46)
+    visualStruct(px, 2.0, -3.0, 0.28, 2.06, 0.5, { structureMaterial: 'metal' })
   }
   label(intactStatic, 'VAULT  //  BLUEPRINT', '#ffd668', -12.25, 3.3, -2.75, 5.4, 0.48)
 
@@ -1060,6 +1094,9 @@ export function vault(
     box(intactStatic, steel, -4.5, 3.62, bz, 31.0, 0.18, 0.24)
     box(intactStatic, vaultLamp, -12.0, 3.5, bz, 4.8, 0.06, 0.16)
     box(intactStatic, vaultLamp, 3.0, 3.5, bz, 4.8, 0.06, 0.16)
+    // Register Vault & Atrium beam spans so losing wall support collapses overhead beams & light bars cleanly!
+    visualStruct(-12.25, 3.59, bz, 15.7, 0.34, 0.32, { structureMaterial: 'metal' })
+    visualStruct(3.25, 3.59, bz, 15.7, 0.34, 0.32, { structureMaterial: 'metal' })
   }
 
   // Interior Atrium Desk, Pillars & Vault Workbench
@@ -1106,6 +1143,10 @@ export function vault(
   box(bpStatic, darkWall, 0, 1.38, -0.05, 1.18, 0.78, 0.16, 0.03)
   bake(bpStatic)
   freezeStatic(bpStatic)
+  // Protect indestructible Blueprint objective pedestal from partial visual carving (base cratering still hides intactRoot cleanly!)
+  bpStatic.traverse((o) => {
+    o.userData.noCarve = true
+  })
   const mfCanvas = document.createElement('canvas')
   mfCanvas.width = 512
   mfCanvas.height = 320
@@ -1115,8 +1156,10 @@ export function vault(
   mfTex.colorSpace = T.SRGBColorSpace
   mfTex.anisotropy = 16
   const mfScreenMat = new T.MeshBasicMaterial({ map: mfTex, toneMapped: false })
-  decal(bpGroup, mfScreenMat, 0, 1.38, 0.04, 1.06, 0.66)
-  decal(bpGroup, mfScreenMat, 0, 1.38, -0.14, 1.06, 0.66).rotation.y = Math.PI
+  decal(bpGroup, mfScreenMat, 0, 1.38, 0.04, 1.06, 0.66).userData.noCarve = true
+  const backScreen = decal(bpGroup, mfScreenMat, 0, 1.38, -0.14, 1.06, 0.66)
+  backScreen.rotation.y = Math.PI
+  backScreen.userData.noCarve = true
 
   // Hovering Animated 3D Holographic Secret Blueprint Projection above the pedestal!
   const holoGroup = group(bpGroup, 0, 2.55, -0.05)
@@ -1196,6 +1239,7 @@ export function vault(
   intactWall(darkConcrete, -1.0, 6.62, -18.2, 20.0, 0.78, 0.42, false)
   for (const px of [-10.6, -7.4, -4.2, -1.0, 2.2, 5.4, 8.6]) {
     box(intactStatic, steel, px, 5.42, -18.2, 0.22, 1.84, 0.42)
+    visualStruct(px, 5.42, -18.2, 0.26, 1.92, 0.46, { structureMaterial: 'metal' })
   }
 
   // Suite Interior Cover
@@ -1221,9 +1265,14 @@ export function vault(
     box(dish, crimson, 0, 0.4, 0.11, 2.8, 0.18, 0.05)
     cylinder(dish, galv, 0, 0.4, 0.65, 0.05, 1.1, 8).rotation.x = Math.PI / 2
     radarDishes.push(dish)
+    visualStruct(rx, 8.2, -23.5, 1.2, 2.1, 1.2, {
+      structureMaterial: 'metal',
+      attachedObjects: [dish],
+    })
   }
   cylinder(intactStatic, galv, -1.0, 10.8, -24.5, 0.12, 7.2, 8)
   box(intactStatic, crimson, -1.0, 13.8, -24.5, 1.8, 0.14, 0.14)
+  visualStruct(-1.0, 10.75, -24.5, 1.9, 7.3, 0.4, { structureMaterial: 'metal' })
 
   bake(intactStatic)
   freezeStatic(intactStatic)

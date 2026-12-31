@@ -342,6 +342,10 @@ export function buildFieldConsole(
   cylinder(chassis, consoleTrim, 0.34, 1.56, -0.18, 0.022, 0.66, 8)
   bake(chassis)
   freezeStatic(chassis)
+  // Field dispatch consoles are mission-critical indestructible terminals — match visual noCarve to indestructible collider!
+  chassis.traverse((o) => {
+    o.userData.noCarve = true
+  })
 
   const beaconMat = lit(accentColor, 2.2)
   const beacon = cylinder(root, beaconMat, 0.34, 1.92, -0.18, 0.052, 0.11, 10)

@@ -1596,6 +1596,73 @@ export class Effects {
     this.audio.glassBreak(fullShatter, pos)
   }
 
+  /** Whole-frame structural blowout: flying dark metal mullion bars, glass rain & sparks when a window frame loses support or takes HE blast! */
+  windowFrameCollapseVfx(
+    pos: Vec,
+    normal: Vec,
+    width: number,
+    height: number,
+    hadGlass: boolean,
+    blastDir?: Vec,
+  ) {
+    const outDir = blastDir && blastDir.lengthSq() > 1e-4 ? blastDir : normal
+    const frameCount = Math.min(10, Math.max(6, Math.round((width + height) * 2.1)))
+    this.spawnSlabs(pos, outDir, [0x161d25, 0x26303a, 0x45525e], frameCount, 5.4, 0.86, 1.05)
+    this.spawnDebris(pos, outDir, 0x2a3138, 10, 4.8, 0.78)
+    this.burst(pos, 0xffd28a, 10, 4.6)
+    if (hadGlass) {
+      this.spawnGlassShards(pos, outDir, 22, 5.6, 1.15)
+      this.audio.glassBreak(true, pos)
+    }
+    this.audio.metalTear(pos)
+  }
+
+  /** Structural collapse cascade: tumbling masonry/steel slabs, dust plume & rumble when unsupported roofs, walls, beams or towers give way! */
+  structureCollapseVfx(center: Vec, size: Vec, material: 'concrete' | 'metal') {
+    const vol = size.x * size.y * size.z
+    const scale = Math.min(1.65, Math.max(0.75, Math.cbrt(Math.max(0.5, vol)) * 0.45))
+    const slabCount = Math.min(14, Math.max(5, Math.round(scale * 9)))
+    const cols =
+      material === 'metal'
+        ? [0x3a4046, 0x52606b, 0x1b1f24, 0xc64e1c]
+        : [0x7c756c, 0x58524b, 0x2a2420, 0x5c3624]
+    const downOut = new V((Math.random() - 0.5) * 0.6, -0.35, (Math.random() - 0.5) * 0.6).normalize()
+    this.spawnSlabs(center, downOut, cols, slabCount, 5.2, scale, 1.25)
+    this.spawnDebris(
+      center,
+      downOut,
+      material === 'metal' ? 0x3a4046 : 0xb2aaa0,
+      Math.round(slabCount * 1.1),
+      5.6,
+      scale,
+    )
+    const puffs = Math.min(7, Math.max(3, Math.round(scale * 4)))
+    for (let i = 0; i < puffs; i++) {
+      this.smoke(
+        center
+          .clone()
+          .add(
+            new V(
+              (Math.random() - 0.5) * Math.min(4.0, size.x * 0.65),
+              (Math.random() - 0.5) * Math.min(2.0, size.y * 0.45),
+              (Math.random() - 0.5) * Math.min(4.0, size.z * 0.65),
+            ),
+          ),
+        new V((Math.random() - 0.5) * 2.2, 0.7 + Math.random() * 1.3, (Math.random() - 0.5) * 2.2),
+        {
+          color: material === 'metal' && i === 0 ? 0x2d3136 : i % 2 === 0 ? 0xc8bfb2 : 0x9c9386,
+          size: 0.42 * scale,
+          grow: 1.55 * scale,
+          life: 1.3 + Math.random() * 0.55,
+          opacity: 0.56,
+          rise: 0.42,
+        },
+      )
+    }
+    if (material === 'metal') this.audio.metalTear(center)
+    this.audio.concreteCrumble(true, center)
+  }
+
   /** Electrical ballast spark waterfall & shattered bulb spray when a floodlight or aviation beacon is shot out */
   fixturePopVfx(pos: Vec) {
     this.flashLight(pos, 0x9cf4ff, 7.5, 10, 0.14)

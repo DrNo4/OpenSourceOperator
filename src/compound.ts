@@ -475,6 +475,29 @@ export function compound(
     return col
   }
 
+  const visualStruct = (
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    opts?: { structureMaterial?: 'concrete' | 'metal'; attachedObjects?: readonly T.Object3D[] },
+  ) => {
+    carvableBoxes.push({
+      x,
+      y,
+      z,
+      w,
+      h,
+      d,
+      yaw: 0,
+      visualOnly: true,
+      structureMaterial: opts?.structureMaterial ?? 'metal',
+      attachedObjects: opts?.attachedObjects,
+    })
+  }
+
   function wall(
     c: Paint,
     x: number,
@@ -736,6 +759,7 @@ export function compound(
   wall(darkConcrete, -12.25, 3.28, 2.0, 15.5, 0.76, 0.46, false) // Upper header beam
   for (const px of [-20.0, -16.8, -14.0, -11.2, -8.4, -5.6, -4.5]) {
     box(g, steel, px, 2.0, 2.0, 0.24, 2.0, 0.46)
+    visualStruct(px, 2.0, 2.0, 0.28, 2.06, 0.5, { structureMaterial: 'metal' })
   }
   label(g, 'BIO-LAB  01', '#7ef4c2', -12.25, 3.3, 2.25, 3.6, 0.48)
 
@@ -777,6 +801,8 @@ export function compound(
     box(g, steel, -4.5, 3.62, bz, 31.0, 0.18, 0.24)
     box(g, labLamp, -12.0, 3.5, bz, 4.8, 0.06, 0.16)
     box(g, labLamp, 3.0, 3.5, bz, 4.8, 0.06, 0.16)
+    visualStruct(-12.25, 3.59, bz, 15.7, 0.34, 0.32, { structureMaterial: 'metal' })
+    visualStruct(3.25, 3.59, bz, 15.7, 0.34, 0.32, { structureMaterial: 'metal' })
   }
 
   // Interior Atrium Reception Desk & Structural Pillars
@@ -854,6 +880,9 @@ export function compound(
   box(mfStatic, darkWall, 0, 1.38, -0.05, 1.18, 0.78, 0.16, 0.03)
   bake(mfStatic)
   freezeStatic(mfStatic)
+  mfStatic.traverse((o) => {
+    o.userData.noCarve = true
+  })
   const mfCanvas = document.createElement('canvas')
   mfCanvas.width = 512
   mfCanvas.height = 320
@@ -863,9 +892,11 @@ export function compound(
   mfTex.colorSpace = T.SRGBColorSpace
   mfTex.anisotropy = 16
   const mfScreenMat = new T.MeshBasicMaterial({ map: mfTex, toneMapped: false })
-  decal(mfGroup, mfScreenMat, 0, 1.38, 0.04, 1.06, 0.66)
+  decal(mfGroup, mfScreenMat, 0, 1.38, 0.04, 1.06, 0.66).userData.noCarve = true
   // Secondary back screen so terminal is readable from either side
-  decal(mfGroup, mfScreenMat, 0, 1.38, -0.14, 1.06, 0.66).rotation.y = Math.PI
+  const mfBackScreen = decal(mfGroup, mfScreenMat, 0, 1.38, -0.14, 1.06, 0.66)
+  mfBackScreen.rotation.y = Math.PI
+  mfBackScreen.userData.noCarve = true
   const mfBeaconMat = lit(0x4ee6ff, 2.4)
   const mfBeacon = cylinder(mfGroup, mfBeaconMat, 0, 2.42, -0.05, 0.08, 0.16, 12)
   mfBeacon.castShadow = false
@@ -940,6 +971,7 @@ export function compound(
   wall(darkConcrete, -1.0, 6.62, -13.2, 20.0, 0.78, 0.42, false)
   for (const px of [-10.6, -7.4, -4.2, -1.0, 2.2, 5.4, 8.6]) {
     box(g, steel, px, 5.42, -13.2, 0.22, 1.84, 0.42)
+    visualStruct(px, 5.42, -13.2, 0.26, 1.92, 0.46, { structureMaterial: 'metal' })
   }
 
   // Director's Suite Interior Cover: Executive Desk + Twin Server Pillars + Holo Map Wall
