@@ -27,12 +27,7 @@ import { createNovaMegaCraterMaterial, type CarvableBoxSpec } from './destructio
 import { TacticalNav, type NavMapConfig, type StaticBox } from './nav'
 import type { CoverObstacle } from './ai'
 import type { SurfaceType } from './effects'
-import {
-  StrongholdSystem,
-  type BaseOwnership,
-  type SubsystemSpec,
-  type TurretSpec,
-} from './stronghold'
+import { StrongholdSystem, type BaseOwnership, type SubsystemSpec, type TurretSpec } from './stronghold'
 import {
   buildFieldConsole,
   disposeSectorObject,
@@ -718,14 +713,24 @@ export function redrock(
     meshBox.quaternion.copy(q)
     addCollider(
       list,
-      R.ColliderDesc.cuboid(bw / 2, thick / 2, bd / 2).setTranslation(ox, cy, oz).setRotation(q),
+      R.ColliderDesc.cuboid(bw / 2, thick / 2, bd / 2)
+        .setTranslation(ox, cy, oz)
+        .setRotation(q),
       true,
       indestructible ? undefined : undefined,
     )
     return meshBox
   }
 
-  const freight = (parent: T.Group, list: R.Collider[], x: number, y: number, z: number, rotate90: boolean, mat: Paint) => {
+  const freight = (
+    parent: T.Group,
+    list: R.Collider[],
+    x: number,
+    y: number,
+    z: number,
+    rotate90: boolean,
+    mat: Paint,
+  ) => {
     const w = rotate90 ? 2.8 : 6.6
     const d = rotate90 ? 6.6 : 2.8
     box(parent, mat, x, y + 1.4, z, w, 2.8, d)
@@ -769,8 +774,26 @@ export function redrock(
     '#66e2ff',
     0x4ee6ff,
   )
-  solidIn(permanentColliders, REDROCK_RETURN_POS.x, REDROCK_RETURN_POS.y + 0.75, REDROCK_RETURN_POS.z, 0.92, 1.5, 0.72, -Math.PI * 0.72, true, { indestructible: true })
-  navObstacles.push({ x: REDROCK_RETURN_POS.x, z: REDROCK_RETURN_POS.z, halfW: 0.55, halfD: 0.45, yaw: -Math.PI * 0.72, height: 1.5 })
+  solidIn(
+    permanentColliders,
+    REDROCK_RETURN_POS.x,
+    REDROCK_RETURN_POS.y + 0.75,
+    REDROCK_RETURN_POS.z,
+    0.92,
+    1.5,
+    0.72,
+    -Math.PI * 0.72,
+    true,
+    { indestructible: true },
+  )
+  navObstacles.push({
+    x: REDROCK_RETURN_POS.x,
+    z: REDROCK_RETURN_POS.z,
+    halfW: 0.55,
+    halfD: 0.45,
+    yaw: -Math.PI * 0.72,
+    height: 1.5,
+  })
 
   const resupplyConsole = buildFieldConsole(
     root,
@@ -783,8 +806,26 @@ export function redrock(
     '#3cf296',
     0x3cf296,
   )
-  solidIn(permanentColliders, REDROCK_RESUPPLY_POS.x, REDROCK_RESUPPLY_POS.y + 0.75, REDROCK_RESUPPLY_POS.z, 0.92, 1.5, 0.72, Math.PI * 0.72, true, { indestructible: true })
-  navObstacles.push({ x: REDROCK_RESUPPLY_POS.x, z: REDROCK_RESUPPLY_POS.z, halfW: 0.55, halfD: 0.45, yaw: Math.PI * 0.72, height: 1.5 })
+  solidIn(
+    permanentColliders,
+    REDROCK_RESUPPLY_POS.x,
+    REDROCK_RESUPPLY_POS.y + 0.75,
+    REDROCK_RESUPPLY_POS.z,
+    0.92,
+    1.5,
+    0.72,
+    Math.PI * 0.72,
+    true,
+    { indestructible: true },
+  )
+  navObstacles.push({
+    x: REDROCK_RESUPPLY_POS.x,
+    z: REDROCK_RESUPPLY_POS.z,
+    halfW: 0.55,
+    halfD: 0.45,
+    yaw: Math.PI * 0.72,
+    height: 1.5,
+  })
 
   // 1B. Center Canyon Highway & Outer Roadblock Checkpoint (z in [-26, 62] connecting FOB directly into valley!)
   box(staticWorld, asphalt, 0, -0.002, 18.0, 14.0, 0.044, 88.0).castShadow = false
@@ -900,9 +941,25 @@ export function redrock(
     box(intactStatic, steel, tx, 9.92, tz, 4.5, 0.26, 4.5)
     cylinder(intactStatic, galv, tx, 11.4, tz, 0.08, 2.8, 8)
     // Dynamic faction status beacon & banner on watchtowers (flip crimson -> cyan!)
-    box(intactRoot, factionBeaconMat, tx, 12.9, tz, 0.42, 0.36, 0.42).castShadow = false
-    box(intactRoot, factionBannerMat, tx, 7.62, tz + 1.94, 3.6, 0.44, 0.08).castShadow = false
-    box(intactRoot, factionFloodMat, tx, 9.5, tz + 2.02, 2.2, 0.24, 0.14).castShadow = false
+    const twBeacon = box(intactRoot, factionBeaconMat, tx, 12.9, tz, 0.42, 0.36, 0.42)
+    twBeacon.castShadow = false
+    const twBanner = box(intactRoot, factionBannerMat, tx, 7.62, tz + 1.94, 3.6, 0.44, 0.08)
+    twBanner.castShadow = false
+    const twFlood = box(intactRoot, factionFloodMat, tx, 9.5, tz + 2.02, 2.2, 0.24, 0.14)
+    twFlood.castShadow = false
+    carvableBoxes.push({
+      x: tx,
+      y: 10.1,
+      z: tz,
+      w: 4.6,
+      h: 5.9,
+      d: 4.6,
+      yaw: 0,
+      isBase: true,
+      visualOnly: true,
+      structureMaterial: 'metal',
+      attachedObjects: [twBeacon, twBanner, twFlood],
+    })
   }
 
   // West Perimeter Wall (x = -32.0, 8m Service Gate at z in [-48, -40] from West Ridge Spur!)
@@ -937,6 +994,19 @@ export function redrock(
   flagBanner.castShadow = false
   const flagBeacon = box(intactRoot, factionBeaconMat, 0, 13.15, -39.0, 0.48, 0.48, 0.48)
   flagBeacon.castShadow = false
+  carvableBoxes.push({
+    x: 0,
+    y: 7.6,
+    z: -39.0,
+    w: 1.4,
+    h: 11.2,
+    d: 1.4,
+    yaw: 0,
+    isBase: true,
+    visualOnly: true,
+    structureMaterial: 'metal',
+    attachedObjects: [flagBanner, flagBeacon],
+  })
 
   // ============================================================================
   // 3. CENTRAL COMMAND CITADEL (x in [-16, 16], z in [-84, -56])
@@ -950,6 +1020,18 @@ export function redrock(
   label(intactStatic, 'COMMAND  CITADEL', '#7ef4ff', 0, 3.36, -55.66, 6.2, 0.5)
   for (const px of [-16.0, -12.0, -8.0, -4.5, 4.5, 8.0, 12.0, 16.0]) {
     box(intactStatic, steel, px, 1.9, -56.0, 0.28, 3.8, 0.56)
+    carvableBoxes.push({
+      x: px,
+      y: 1.9,
+      z: -56.0,
+      w: 0.32,
+      h: 3.86,
+      d: 0.6,
+      yaw: 0,
+      isBase: true,
+      visualOnly: true,
+      structureMaterial: 'metal',
+    })
   }
 
   // West & East Citadel Walls (with 6m wide side breach doors at z in [-69, -63], flush at y=3.6m under upper deck!)
@@ -972,6 +1054,18 @@ export function redrock(
   for (const bz of [-72.0, -65.0, -58.5]) {
     box(intactStatic, steel, 0, 3.74, bz, 32.0, 0.2, 0.28)
     box(intactStatic, lampGlow, 0, 3.6, bz, 6.0, 0.07, 0.18)
+    carvableBoxes.push({
+      x: 0,
+      y: 3.68,
+      z: bz,
+      w: 32.1,
+      h: 0.36,
+      d: 0.34,
+      yaw: 0,
+      isBase: true,
+      visualOnly: true,
+      structureMaterial: 'metal',
+    })
   }
 
   // Upper Command Overlook Deck (y = 3.6m, x in [-16, 16], z in [-84, -74])
@@ -981,8 +1075,12 @@ export function redrock(
   intactWall(darkConcrete, 9.5, 4.15, -74.2, 12.6, 1.1, 0.42, true, 0, 3.6)
   // Upper Command Roof Canopy & Faction Citadel Beacon
   intactWall(steel, 0, 7.25, -79.0, 33.0, 0.35, 10.8, false)
-  box(intactRoot, factionBannerMat, 0, 7.05, -73.55, 16.0, 0.42, 0.12).castShadow = false
-  box(intactRoot, factionBeaconMat, 0, 8.2, -79.0, 0.6, 0.52, 0.6).castShadow = false
+  const citadelBanner = box(intactRoot, factionBannerMat, 0, 7.05, -73.55, 16.0, 0.42, 0.12)
+  citadelBanner.castShadow = false
+  const citadelBeacon = box(intactRoot, factionBeaconMat, 0, 8.2, -79.0, 0.6, 0.52, 0.6)
+  citadelBeacon.castShadow = false
+  carvableBoxes[carvableBoxes.length - 1].structureMaterial = 'metal'
+  carvableBoxes[carvableBoxes.length - 1].attachedObjects = [citadelBanner, citadelBeacon]
   // Twin gentle exterior ramps ascending to Upper Command Deck (z in [-74, -60], x in [-20, -16] & [16, 20])
   addRamp(intactStatic, intactColliders, steel, -18.0, -67.0, 4.0, 14.0, 3.6, 'z-', false)
   addRamp(intactStatic, intactColliders, steel, 18.0, -67.0, 4.0, 14.0, 3.6, 'z-', false)
@@ -1295,7 +1393,7 @@ export function redrock(
     if (pos.z >= 57 && Math.abs(pos.x) <= 16) return 'concrete'
     if (Math.abs(pos.x) <= 7.2 && pos.z >= -26 && pos.z <= 58) return 'concrete'
     if (pos.x >= -33 && pos.x <= 33 && pos.z >= -89 && pos.z <= -25) {
-      return pos.y > 0.12 || (!normal || normal.y > 0.7) ? 'concrete' : 'concrete'
+      return pos.y > 0.12 || !normal || normal.y > 0.7 ? 'concrete' : 'concrete'
     }
     if (pos.x >= 40 && pos.x <= 68 && pos.z >= -35 && pos.z <= 14) return 'concrete'
     return 'sand'

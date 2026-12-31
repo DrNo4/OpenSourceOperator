@@ -1571,6 +1571,10 @@ export class Sandbox {
     this.sector = built
     this.destructibles = built.destructibles
     this.destruction.bindSector(built.root, built.carvableBoxes ?? [])
+    this.destruction.bindDestructibleGlassRoot(this.destructibles.getGlassRootObjects())
+    this.destructibles.initStructuralSupports((x, y, z, pad, incVis) =>
+      this.destruction.hasSolidSupportAt(x, y, z, pad, incVis),
+    )
     this.nav = built.nav
     this.animateRange = built.animate
     this.nearbyTerminal = null
@@ -5352,8 +5356,8 @@ export class Sandbox {
     }
   }
 
-  /** Catastrophic secondary fuel barrel explosion: fireball, chain-igniting nearby barrels, blasting soldiers & cover! */
-  private explodeBarrel(prop: Prop) {
+  /** Catastrophic secondary fuel barrel explosion: fireball, small structural breach, chain-igniting nearby barrels, blasting soldiers & cover! */
+  private explodeBarrel(prop: Prop, opts?: { skipCarve?: boolean }) {
     if (prop.destroyed) return
     prop.destroyed = true
     prop.hp = 0
@@ -5366,6 +5370,13 @@ export class Sandbox {
 
     this.fx.barrelExplosionVfx(blastPos)
     this.emitMissionNoise(blastPos, 36, true)
+
+    // Pressurized fuel barrel detonation carves a localized 1.95m breach & knocks out adjacent window frames
+    // (skipped when already swallowed inside a larger HE/JDAM/Nova blast cavity so carve slots aren't wasted!)
+    const barrelCarveR = 1.95
+    if (!opts?.skipCarve && !this.destruction.isSwallowedByExistingCarve(blastPos, barrelCarveR)) {
+      this.applyStructuralDestruction(blastPos, barrelCarveR, 'he', { playCrumbleAudio: false })
+    }
 
     const playerDist = blastPos.distanceTo(this.eye)
     if (playerDist < 16) {
@@ -10313,7 +10324,8 @@ export class Sandbox {
       this.hurtPlayer(raw, rk.sourcePos ?? blastPos, true, { rocket: true })
     }
 
-    // Rockets demolish concrete barriers, shatter glass, pop fixtures, and reshape tactical cover!
+    // Rockets carve real 2.45m jagged wall breaches, knock out window frames, crater ground, & reshape tactical cover!
+    this.applyStructuralDestruction(blastPos, 2.45, 'he')
     const dBlastHits = this.destructibles.applyBlast(blastPos, rk.blastRadius + 0.8, 'grenade')
     this.handleBlastDestructibles(dBlastHits, blastPos, false)
     this.damageStrongholdBlast(blastPos, rk.blastRadius + 1.2, 'grenade', undefined, rkTeam)
@@ -12703,25 +12715,144 @@ export class Sandbox {
     }
   }
 
+  /** Wake sleeping dynamic crates/barrels & resting ragdolls when ground or upper decks are carved/collapsed beneath them! */
+  private wakeDynamicBodiesNear(center: Vec, radius: number) {
+    const rSq = radius * radius
+    for (let i = 0; i < this.props.length; i++) {
+      const p = this.props[i]
+      if (p.destroyed) continue
+      const pos = p.body.translation()
+      const dx = pos.x - center.x
+      const dy = pos.y - center.y
+      const dz = pos.z - center.z
+      if (dx * dx + dy * dy + dz * dz <= rSq) {
+        p.body.wakeUp()
+        p.sleepSynced = false
+      }
+    }
+  }
+
+  /**
+   * Unified structural carving, connectivity collapse, window-frame/fixture/barrier support synchronization,
+   * nav carving, decal/gore pruning, collapse VFX, and dynamic prop wakeup!
+   */
+  private applyStructuralDestruction(
+    center: Vec,
+    radius: number,
+    mode: 'he' | 'nova',
+    opts?: {
+      heavyRubble?: boolean
+      mega?: boolean
+      skipCarve?: boolean
+      playCrumbleAudio?: boolean
+    },
+  ): { wallsBreached: number; groundCratered: boolean; groundRadius: number; collapsedCount: number } {
+    let wallsBreached = 0
+    let groundCratered = false
+    let groundRadius = 0
+    let collapsedCount = 0
+
+    if (!opts?.skipCarve) {
+      const carveRes = this.destruction.applyCarve(center, radius, mode, {
+        heavyRubble: opts?.heavyRubble,
+        mega: opts?.mega,
+      })
+      wallsBreached = carveRes.wallsBreached
+      groundCratered = carveRes.groundCratered
+      groundRadius = carveRes.groundRadius
+      collapsedCount = carveRes.collapsed.length
+
+      if (mode === 'he') {
+        this.heWallsBreached += wallsBreached
+      }
+      if (wallsBreached > 0) {
+        this.nav.carveBlastOpening(center, mode === 'nova' ? radius : radius * 0.95)
+      }
+      const clearR = mode === 'nova' ? radius + 0.15 : radius * 0.92
+      this.fx.clearDecalsInSphere(center, clearR)
+      this.gore.clearInSphere(center, clearR)
+
+      let collapseVfxBudget = 5
+      for (let i = 0; i < carveRes.collapsed.length; i++) {
+        const piece = carveRes.collapsed[i]
+        const span = Math.max(piece.size.x, piece.size.y, piece.size.z)
+        this.nav.carveBlastOpening(piece.center, Math.max(1.2, Math.max(piece.size.x, piece.size.z) * 0.55))
+        this.fx.clearDecalsInSphere(piece.center, span * 0.65)
+        this.gore.clearInSphere(piece.center, span * 0.65)
+        this.wakeDynamicBodiesNear(piece.center, span * 0.8 + 2.2)
+        if (piece.wasVaporized) {
+          this.fx.vaporizeMotes(piece.center, 14)
+        } else if (collapseVfxBudget > 0) {
+          collapseVfxBudget--
+          this.fx.structureCollapseVfx(piece.center, piece.size, piece.material)
+        }
+      }
+
+      if (mode === 'he' && (wallsBreached > 0 || collapsedCount > 0) && opts?.playCrumbleAudio !== false) {
+        this.fx.audio.concreteCrumble(true, center)
+      }
+    }
+
+    // Sync window frames (whole-frame collapse on HE/lost support, razor edge-shear on supported Nova graze),
+    // mounted lamps/beacons, and crater-conforming Jersey barriers!
+    const dSync = this.destructibles.syncAfterStructuralBlast(
+      center,
+      radius,
+      mode,
+      (x, y, z, pad, incVis) => this.destruction.hasSolidSupportAt(x, y, z, pad, incVis),
+      (x, z) => this.destruction.sampleGroundSurface(x, z),
+    )
+
+    for (let i = 0; i < dSync.collapsedGlassFrames.length; i++) {
+      const gf = dSync.collapsedGlassFrames[i]
+      this.fx.clearDecalsForOwner(gf.colliderHandle)
+      this.purgeGoreForDestructible(gf.colliderHandle)
+      if (gf.vaporized) {
+        this.fx.vaporizeMotes(gf.center, 10)
+      } else {
+        const blastDir = gf.center.clone().sub(center)
+        if (blastDir.lengthSq() > 1e-4) blastDir.normalize()
+        this.fx.windowFrameCollapseVfx(gf.center, gf.normal, gf.width, gf.height, gf.hadGlass, blastDir)
+      }
+    }
+    for (let i = 0; i < dSync.shearedGlassPanes.length; i++) {
+      const sp = dSync.shearedGlassPanes[i]
+      this.fx.clearDecalsForOwner(sp.colliderHandle)
+      this.purgeGoreForDestructible(sp.colliderHandle)
+      this.fx.vaporizeMotes(sp.center, 6)
+    }
+    for (let i = 0; i < dSync.collapsedFixtures.length; i++) {
+      const fxItem = dSync.collapsedFixtures[i]
+      this.fx.clearDecalsForOwner(fxItem.colliderHandle)
+      if (fxItem.vaporized) {
+        this.fx.vaporizeMotes(fxItem.center, 6)
+      } else {
+        this.fx.fixturePopVfx(fxItem.center)
+      }
+    }
+    if (dSync.barriersChanged) {
+      this.syncNavBarriers()
+    }
+
+    if (groundCratered || wallsBreached > 0 || collapsedCount > 0) {
+      this.wakeDynamicBodiesNear(center, radius + 4.5)
+    }
+
+    return { wallsBreached, groundCratered, groundRadius, collapsedCount }
+  }
+
   /**
    * M-99 High Explosive Grenade (configurable blast radius):
    * Catastrophic concussive shockwave that physically breaches static walls & shipping containers,
-   * craters the ground, demolishes barriers/glass/crates, chain-detonates fuel barrels,
-   * and violently obliterates soldiers & ragdolls inside the blast wave!
+   * collapses unsupported superstructures & window frames, craters the ground, demolishes barriers/crates,
+   * chain-detonates fuel barrels, and violently obliterates soldiers & ragdolls inside the blast wave!
    */
   private detonateHeGrenade(blastPos: Vec, radius: number, intercepted: boolean) {
     this.fx.heGrenadeExplode(blastPos, radius)
     this.emitMissionNoise(blastPos, Math.max(44, radius * 7), true)
 
-    // 1. Real 3D Environment Demolition: carve jagged breaches into walls/containers & blast crater into ground!
-    const carveRes = this.destruction.applyCarve(blastPos, radius, 'he')
-    this.heWallsBreached += carveRes.wallsBreached
-    if (carveRes.wallsBreached > 0) {
-      this.nav.carveBlastOpening(blastPos, radius * 0.95)
-      this.fx.audio.concreteCrumble(true, blastPos)
-    }
-    this.fx.clearDecalsInSphere(blastPos, radius * 0.92)
-    this.gore.clearInSphere(blastPos, radius * 0.92)
+    // 1. Real 3D Environment Demolition + Structural Collapse + Window Frame / Barrier / Fixture Support Sync!
+    this.applyStructuralDestruction(blastPos, radius, 'he')
 
     // 2. Demolish destructible Jersey barriers, shatter wide glass, and pop light fixtures!
     const dBlastHits = this.destructibles.applyBlast(blastPos, radius * 1.15, 'he_grenade')
@@ -12738,7 +12869,7 @@ export class Sandbox {
       const dirToProp = dist > 1e-4 ? d.clone().divideScalar(dist) : new V(0, 1, 0)
       if (dist <= radius * 1.05) {
         if (p.isBarrel) {
-          this.explodeBarrel(p)
+          this.explodeBarrel(p, { skipCarve: true })
         } else {
           p.destroyed = true
           p.hp = 0
@@ -12821,24 +12952,23 @@ export class Sandbox {
     this.fx.novaExplode(center, R, opts.mega)
     this.emitMissionNoise(center, opts.mega ? 68 : Math.max(40, R * 7), true)
 
-    // 1. Exact mathematical spherical carving of static walls, bunkers, containers & ground floor
-    //    (skipped when craterBase replaces the entire Ironspire compound with its sculpted crater ruins!)
-    if (!opts.craterBase) {
-      const carveRes = this.destruction.applyCarve(center, R, 'nova')
-      if (carveRes.wallsBreached > 0) {
-        this.nav.carveBlastOpening(center, R)
-      }
-    }
-
-    // 2. Completely erase all destructible barriers (no rubble stubs!), glass panes (+ frames!), and fixtures!
+    // 1. Completely erase barrier segments & center-engulfed destructibles inside `R`
     const dv = this.destructibles.vaporizeSphere(center, R)
     if (dv.barriersVaporized > 0) this.syncNavBarriers()
     for (const h of dv.vaporizedHandles) {
       this.fx.clearDecalsForOwner(h)
       this.purgeGoreForDestructible(h)
     }
-    this.fx.clearDecalsInSphere(center, R + 0.15)
-    this.gore.clearInSphere(center, R + 0.15)
+
+    // 2. Exact mathematical spherical carving, structural collapse, Nova edge-shearing on supported windows,
+    //    unsupported frame/fixture cleanup & crater-conforming barrier grounding!
+    //    (carve skipped when craterBase replaces the entire compound with its colossal sculpted obsidian crater!)
+    if (!opts.craterBase) {
+      this.applyStructuralDestruction(center, R, 'nova')
+    } else {
+      this.fx.clearDecalsInSphere(center, R + 0.15)
+      this.gore.clearInSphere(center, R + 0.15)
+    }
     if (this.sector.stronghold) {
       const subDestroyed = this.sector.stronghold.destroyInZone(center, R + 0.8, this.fx)
       for (const sh of subDestroyed) this.handleSubsystemHit(sh)
@@ -13369,16 +13499,9 @@ export class Sandbox {
     const carveR = ev.carveRadius > 0 ? ev.carveRadius : mega ? 7.2 : 5.4
     const carvePos = new V(pos.x, Math.max(0.2, pos.y), pos.z)
 
-    // 1. Real 3D HE Environment Demolition: carve jagged breaches into walls/containers, sculpt unified
-    //    CSG-merged walkable PBR ground craters, and scatter crater-conforming concrete/steel rubble!
-    const carveRes = this.destruction.applyCarve(carvePos, carveR, 'he', { heavyRubble: true, mega })
-    this.heWallsBreached += carveRes.wallsBreached
-    if (carveRes.wallsBreached > 0) {
-      this.nav.carveBlastOpening(carvePos, carveR * 0.95)
-      this.fx.audio.concreteCrumble(true, carvePos)
-    }
-    this.fx.clearDecalsInSphere(carvePos, carveR * 0.92)
-    this.gore.clearInSphere(carvePos, carveR * 0.92)
+    // 1. Real 3D HE Environment Demolition: carve jagged breaches into walls/containers, collapse unsupported
+    //    structures & window frames, sculpt unified CSG-merged walkable PBR ground craters, and scatter rubble!
+    const carveRes = this.applyStructuralDestruction(carvePos, carveR, 'he', { heavyRubble: true, mega })
     this.emitMissionNoise(pos, mega ? 68 : 54, true)
 
     const playerDist = pos.distanceTo(this.eye)
@@ -13408,7 +13531,7 @@ export class Sandbox {
       const dist = pPos.distanceTo(pos)
       if (dist > radius * 1.1) continue
       if (prop.isBarrel) {
-        this.explodeBarrel(prop)
+        this.explodeBarrel(prop, { skipCarve: true })
       } else {
         prop.destroyed = true
         prop.hp = 0

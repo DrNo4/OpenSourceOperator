@@ -28,11 +28,16 @@ export type DestructibleBarrierSegment = {
   segmentIndex: number
   collider: R.Collider
   worldCenter: Vec
+  baseWorldX: number
+  baseWorldZ: number
+  baseLocalX: number
   yaw: number
   hp: number
   maxHp: number
   stage: BarrierStage
   vaporized?: boolean
+  craterConformed?: boolean
+  segGroup: T.Group
   stages: [T.Group, T.Group, T.Group, T.Group]
   barrierShadow?: T.Mesh
 }
@@ -51,10 +56,19 @@ export type DestructibleGlassPane = {
   maxHp: number
   stage: GlassStage
   vaporized?: boolean
+  frameDestroyed?: boolean
+  novaGrazed?: boolean
+  paneGroup: T.Group
   frame: T.Group
   intact: T.Group
   cracked: T.Group
   shattered: T.Group
+  supportAnchors: {
+    bottom: Vec[]
+    top: Vec[]
+    sides: Vec[]
+    back: Vec[]
+  }
 }
 
 export type DestructibleFixture = {
@@ -64,9 +78,36 @@ export type DestructibleFixture = {
   worldCenter: Vec
   broken: boolean
   vaporized?: boolean
+  removedByStructure?: boolean
+  fixtureGroup: T.Group
   intactMesh: T.Object3D
   brokenMesh: T.Object3D
   beaconMat?: T.MeshBasicMaterial
+  supportAnchors: Vec[]
+}
+
+export type StructuralDestructibleSyncResult = {
+  collapsedGlassFrames: {
+    colliderHandle: number
+    center: Vec
+    width: number
+    height: number
+    normal: Vec
+    hadGlass: boolean
+    vaporized: boolean
+  }[]
+  shearedGlassPanes: {
+    colliderHandle: number
+    center: Vec
+    normal: Vec
+  }[]
+  collapsedFixtures: {
+    colliderHandle: number
+    center: Vec
+    vaporized: boolean
+  }[]
+  barriersConformed: number
+  barriersChanged: boolean
 }
 
 export type DestructibleHitResult = {
@@ -558,11 +599,16 @@ export class DestructibleEnvironment {
           segmentIndex: segIdx + 1,
           collider,
           worldCenter: new V(wx, halfH, wz),
+          baseWorldX: wx,
+          baseWorldZ: wz,
+          baseLocalX: localX,
           yaw: rot,
           hp: 100,
           maxHp: 100,
           stage: 0,
           vaporized: false,
+          craterConformed: false,
+          segGroup,
           stages,
           barrierShadow,
         }
@@ -590,8 +636,12 @@ export class DestructibleEnvironment {
         collider,
         worldCenter: new V(lx, h, lz),
         broken: false,
+        vaporized: false,
+        removedByStructure: false,
+        fixtureGroup: fGroup,
         intactMesh,
         brokenMesh,
+        supportAnchors: [],
       }
       this.fixtures.push(fix)
       this.byCollider.set(collider.handle, fix)
@@ -613,9 +663,13 @@ export class DestructibleEnvironment {
         collider,
         worldCenter: new V(mx, my, mz),
         broken: false,
+        vaporized: false,
+        removedByStructure: false,
+        fixtureGroup: fGroup,
         intactMesh,
         brokenMesh,
         beaconMat,
+        supportAnchors: [],
       }
       this.fixtures.push(fix)
       this.byCollider.set(collider.handle, fix)
@@ -659,14 +713,113 @@ export class DestructibleEnvironment {
       maxHp: 40,
       stage: 0,
       vaporized: false,
+      frameDestroyed: false,
+      novaGrazed: false,
+      paneGroup: pGroup,
       frame,
       intact,
       cracked,
       shattered,
+      supportAnchors: { bottom: [], top: [], sides: [], back: [] },
     }
     this.glassPanes.push(pane)
     this.byCollider.set(collider.handle, pane)
     if (pane.seeThrough) this.activeSeeThroughGlassCount++
+  }
+
+  /** Return all glass pane visual groups for Nova-only GPU edge-shearing. */
+  getGlassRootObjects(): T.Object3D[] {
+    return this.glassPanes.map((p) => p.paneGroup)
+  }
+
+  /**
+   * Automatically calibrate wall/sill/lintel/backing structural support anchors for every glass window
+   * and mounted lamp/beacon in the sector (zero hardcoded sector layouts — works on any open-world building!).
+   */
+  initStructuralSupports(
+    hasSolidSupportAt: (
+      x: number,
+      y: number,
+      z: number,
+      pad?: number,
+      includeVisualOnly?: boolean,
+    ) => boolean,
+  ) {
+    for (const pane of this.glassPanes) {
+      const a = pane.supportAnchors
+      a.bottom.length = 0
+      a.top.length = 0
+      a.sides.length = 0
+      a.back.length = 0
+
+      const cos = Math.cos(pane.yaw)
+      const sin = Math.sin(pane.yaw)
+      const ux = cos
+      const uz = -sin
+      let nx = pane.normal.x
+      let nz = pane.normal.z
+      const nLen = Math.hypot(nx, nz)
+      if (nLen > 1e-4) {
+        nx /= nLen
+        nz /= nLen
+      } else {
+        nx = sin
+        nz = cos
+      }
+
+      const cx = pane.worldCenter.x
+      const cy = pane.worldCenter.y
+      const cz = pane.worldCenter.z
+      const halfW = pane.width * 0.5
+      const halfH = pane.height * 0.5
+
+      for (const uFrac of [-0.38, 0, 0.38]) {
+        const bx = cx + ux * (uFrac * pane.width)
+        const bz = cz + uz * (uFrac * pane.width)
+        const by = cy - halfH - 0.16
+        if (hasSolidSupportAt(bx, by, bz, 0.12, true)) a.bottom.push(new V(bx, by, bz))
+        const ty = cy + halfH + 0.16
+        if (hasSolidSupportAt(bx, ty, bz, 0.12, true)) a.top.push(new V(bx, ty, bz))
+      }
+
+      for (const uSign of [-1, 1]) {
+        const sx = cx + ux * (uSign * (halfW + 0.16))
+        const sz = cz + uz * (uSign * (halfW + 0.16))
+        if (hasSolidSupportAt(sx, cy, sz, 0.12, true)) a.sides.push(new V(sx, cy, sz))
+      }
+
+      if (!pane.seeThrough) {
+        for (const uFrac of [-0.32, 0.32]) {
+          for (const vFrac of [-0.32, 0.32]) {
+            const px = cx + ux * (uFrac * pane.width) - nx * 0.24
+            const py = cy + vFrac * pane.height
+            const pz = cz + uz * (uFrac * pane.width) - nz * 0.24
+            if (hasSolidSupportAt(px, py, pz, 0.12, true)) a.back.push(new V(px, py, pz))
+          }
+        }
+      }
+    }
+
+    const fixOffsets: readonly [number, number, number][] = [
+      [0, -0.28, 0],
+      [0, -0.56, 0],
+      [0, 0.28, 0],
+      [0, 0, -0.3],
+      [0, 0, 0.3],
+      [-0.3, 0, 0],
+      [0.3, 0, 0],
+    ]
+    for (const fix of this.fixtures) {
+      fix.supportAnchors.length = 0
+      for (const [ox, oy, oz] of fixOffsets) {
+        const px = fix.worldCenter.x + ox
+        const py = fix.worldCenter.y + oy
+        const pz = fix.worldCenter.z + oz
+        if (hasSolidSupportAt(px, py, pz, 0.14, true)) {
+          fix.supportAnchors.push(new V(px, py, pz))
+        }
+      }
+    }
   }
 
   lookupCollider(collider: R.Collider) {
@@ -1002,19 +1155,31 @@ export class DestructibleEnvironment {
   }
 
   private syncBarrierSegment(seg: DestructibleBarrierSegment) {
-    for (let i = 0; i < 4; i++) seg.stages[i].visible = seg.stage === i
+    for (let i = 0; i < 4; i++) seg.stages[i].visible = !seg.vaporized && seg.stage === i
     const h = BARRIER_HEIGHTS[seg.stage]
     const halfH = h * 0.5
     seg.collider.setHalfExtents({ x: SEG_HALF_W, y: halfH, z: SEG_HALF_D })
-    seg.collider.setTranslation({ x: seg.worldCenter.x, y: halfH, z: seg.worldCenter.z })
-    seg.worldCenter.y = halfH
+    if (!seg.craterConformed) {
+      seg.collider.setTranslation({ x: seg.baseWorldX, y: halfH, z: seg.baseWorldZ })
+      seg.worldCenter.set(seg.baseWorldX, halfH, seg.baseWorldZ)
+    } else {
+      const yBase = seg.segGroup.position.y
+      const up = new V(0, 1, 0).applyQuaternion(seg.segGroup.getWorldQuaternion(new T.Quaternion()))
+      const cx = seg.baseWorldX + up.x * halfH
+      const cy = yBase + up.y * halfH
+      const cz = seg.baseWorldZ + up.z * halfH
+      seg.collider.setTranslation({ x: cx, y: cy, z: cz })
+      seg.worldCenter.set(cx, cy, cz)
+    }
   }
 
   private syncGlassPane(pane: DestructibleGlassPane) {
-    pane.intact.visible = pane.stage === 0
-    pane.cracked.visible = pane.stage === 1
-    pane.shattered.visible = pane.stage === 2
-    if (pane.stage < 2) {
+    const gone = !!pane.vaporized || !!pane.frameDestroyed
+    pane.frame.visible = !gone
+    pane.intact.visible = !gone && pane.stage === 0
+    pane.cracked.visible = !gone && pane.stage === 1
+    pane.shattered.visible = !gone && pane.stage === 2
+    if (!gone && pane.stage < 2) {
       pane.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
       pane.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
       pane.collider.setEnabled(true)
@@ -1024,6 +1189,303 @@ export class DestructibleEnvironment {
       pane.collider.setSolverGroups(0)
       pane.collider.setEnabled(false)
     }
+  }
+
+  private distanceToGlassPaneObb(pane: DestructibleGlassPane, pt: Vec): number {
+    const cos = Math.cos(pane.yaw)
+    const sin = Math.sin(pane.yaw)
+    const dx = pt.x - pane.worldCenter.x
+    const dy = pt.y - pane.worldCenter.y
+    const dz = pt.z - pane.worldCenter.z
+    const lx = dx * cos - dz * sin
+    const lz = dx * sin + dz * cos
+    const halfW = pane.width * 0.5 + 0.06
+    const halfH = pane.height * 0.5 + 0.06
+    const halfD = 0.08
+    const ox = Math.max(0, Math.abs(lx) - halfW)
+    const oy = Math.max(0, Math.abs(dy) - halfH)
+    const oz = Math.max(0, Math.abs(lz) - halfD)
+    return Math.hypot(ox, oy, oz)
+  }
+
+  private isGlassPaneSupported(
+    pane: DestructibleGlassPane,
+    hasSolidSupportAt: (
+      x: number,
+      y: number,
+      z: number,
+      pad?: number,
+      includeVisualOnly?: boolean,
+    ) => boolean,
+  ): boolean {
+    const a = pane.supportAnchors
+    if (!pane.seeThrough && a.back.length >= 2) {
+      let aliveBack = 0
+      for (let i = 0; i < a.back.length; i++) {
+        const p = a.back[i]
+        if (hasSolidSupportAt(p.x, p.y, p.z, 0.1, true)) aliveBack++
+      }
+      return aliveBack >= Math.ceil(a.back.length * 0.75)
+    }
+
+    let aliveBottom = 0
+    for (let i = 0; i < a.bottom.length; i++) {
+      const p = a.bottom[i]
+      if (hasSolidSupportAt(p.x, p.y, p.z, 0.1, true)) aliveBottom++
+    }
+    let aliveTop = 0
+    for (let i = 0; i < a.top.length; i++) {
+      const p = a.top[i]
+      if (hasSolidSupportAt(p.x, p.y, p.z, 0.1, true)) aliveTop++
+    }
+    let aliveSides = 0
+    for (let i = 0; i < a.sides.length; i++) {
+      const p = a.sides[i]
+      if (hasSolidSupportAt(p.x, p.y, p.z, 0.1, true)) aliveSides++
+    }
+
+    if (a.bottom.length >= 2 && aliveBottom < 2) return false
+    if (a.top.length >= 2 && aliveTop < 2) return false
+    const totalOrig = a.bottom.length + a.top.length + a.sides.length
+    if (totalOrig >= 2 && (aliveBottom + aliveTop + aliveSides) / totalOrig < 0.65) return false
+    return true
+  }
+
+  private destroyGlassPaneFrame(pane: DestructibleGlassPane, vaporized: boolean): boolean {
+    const hadGlass = pane.stage < 2
+    if (pane.seeThrough && hadGlass) {
+      this.activeSeeThroughGlassCount = Math.max(0, this.activeSeeThroughGlassCount - 1)
+    }
+    pane.frameDestroyed = true
+    if (vaporized) pane.vaporized = true
+    pane.hp = 0
+    pane.stage = 2
+    this.syncGlassPane(pane)
+    return hadGlass
+  }
+
+  /**
+   * Synchronize window frames, shootable fixtures, and Jersey barriers after ANY structural HE/Nova carve
+   * or architectural collapse:
+   * - HE blasts touching a window OR removing its supporting sill/lintel/posts collapse the ENTIRE frame cleanly!
+   * - Nova blasts vaporize engulfed/unsupported frames, while grazing a supported edge cleanly shears it via GPU shader!
+   * - Lamps & beacons inside a blast or losing wall/tower support vanish completely (zero hovering dead stubs!).
+   * - Jersey barrier segments sitting over newly carved craters slump & tilt smoothly onto the crater terrain!
+   */
+  syncAfterStructuralBlast(
+    center: Vec,
+    radius: number,
+    mode: 'he' | 'nova',
+    hasSolidSupportAt: (
+      x: number,
+      y: number,
+      z: number,
+      pad?: number,
+      includeVisualOnly?: boolean,
+    ) => boolean,
+    sampleGroundSurface: (
+      x: number,
+      z: number,
+    ) => { y: number; nx: number; ny: number; nz: number; inside: boolean },
+  ): StructuralDestructibleSyncResult {
+    const result: StructuralDestructibleSyncResult = {
+      collapsedGlassFrames: [],
+      shearedGlassPanes: [],
+      collapsedFixtures: [],
+      barriersConformed: 0,
+      barriersChanged: false,
+    }
+    if (!this.root.visible) return result
+
+    const up = new V(0, 1, 0)
+    const surfNorm = new V()
+    const baseYawQ = new T.Quaternion()
+    const invBaseYawQ = new T.Quaternion()
+    const slopeQ = new T.Quaternion()
+    const worldQ = new T.Quaternion()
+    const localQ = new T.Quaternion()
+    let colliderDirty = false
+
+    // 1. Glass window frames: direct structural blast + wall-support verification
+    for (const pane of this.glassPanes) {
+      if (pane.vaporized || pane.frameDestroyed) continue
+      const obbDist = this.distanceToGlassPaneObb(pane, center)
+      const supported = this.isGlassPaneSupported(pane, hasSolidSupportAt)
+
+      if (mode === 'he') {
+        if (obbDist <= radius * 0.98 || !supported) {
+          const hadGlass = this.destroyGlassPaneFrame(pane, false)
+          colliderDirty = true
+          result.collapsedGlassFrames.push({
+            colliderHandle: pane.collider.handle,
+            center: pane.worldCenter.clone(),
+            width: pane.width,
+            height: pane.height,
+            normal: pane.normal.clone(),
+            hadGlass,
+            vaporized: false,
+          })
+        }
+      } else {
+        // Nova mode: full vaporization when engulfed/unsupported, razor-clean GPU edge-shear when only grazing a supported edge!
+        if (!supported) {
+          const vap = obbDist <= radius + 0.35
+          const hadGlass = this.destroyGlassPaneFrame(pane, vap)
+          colliderDirty = true
+          result.collapsedGlassFrames.push({
+            colliderHandle: pane.collider.handle,
+            center: pane.worldCenter.clone(),
+            width: pane.width,
+            height: pane.height,
+            normal: pane.normal.clone(),
+            hadGlass,
+            vaporized: vap,
+          })
+        } else if (obbDist <= radius + 0.06) {
+          const cos = Math.cos(pane.yaw)
+          const sin = Math.sin(pane.yaw)
+          let insideSamples = 0
+          for (const uf of [-0.42, 0, 0.42]) {
+            for (const vf of [-0.42, 0, 0.42]) {
+              const sx = pane.worldCenter.x + cos * (uf * pane.width)
+              const sy = pane.worldCenter.y + vf * pane.height
+              const sz = pane.worldCenter.z - sin * (uf * pane.width)
+              if (Math.hypot(sx - center.x, sy - center.y, sz - center.z) <= radius) {
+                insideSamples++
+              }
+            }
+          }
+          if (pane.worldCenter.distanceTo(center) <= radius + 0.25 || insideSamples >= 5) {
+            const hadGlass = this.destroyGlassPaneFrame(pane, true)
+            colliderDirty = true
+            result.collapsedGlassFrames.push({
+              colliderHandle: pane.collider.handle,
+              center: pane.worldCenter.clone(),
+              width: pane.width,
+              height: pane.height,
+              normal: pane.normal.clone(),
+              hadGlass,
+              vaporized: true,
+            })
+          } else {
+            // Supported corner/edge graze: shatter glass & disable collider so bullets/players pass through the sheared Nova arc!
+            pane.novaGrazed = true
+            if (pane.stage < 2) {
+              if (pane.seeThrough) {
+                this.activeSeeThroughGlassCount = Math.max(0, this.activeSeeThroughGlassCount - 1)
+              }
+              pane.hp = 0
+              pane.stage = 2
+              this.syncGlassPane(pane)
+              colliderDirty = true
+              result.shearedGlassPanes.push({
+                colliderHandle: pane.collider.handle,
+                center: pane.worldCenter.clone(),
+                normal: pane.normal.clone(),
+              })
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Lamps & security beacons: never leave floating broken stubs when wall/tower is blasted or collapses!
+    for (const fix of this.fixtures) {
+      if (fix.vaporized || fix.removedByStructure) continue
+      const d = fix.worldCenter.distanceTo(center)
+      let supported = true
+      if (fix.supportAnchors.length > 0) {
+        supported = false
+        for (let i = 0; i < fix.supportAnchors.length; i++) {
+          const p = fix.supportAnchors[i]
+          if (hasSolidSupportAt(p.x, p.y, p.z, 0.12, true)) {
+            supported = true
+            break
+          }
+        }
+      }
+      if (d <= radius + 0.32 || !supported) {
+        const vap = mode === 'nova' && d <= radius + 0.35
+        fix.removedByStructure = true
+        if (vap) fix.vaporized = true
+        fix.broken = true
+        fix.intactMesh.visible = false
+        fix.brokenMesh.visible = false
+        fix.collider.setCollisionGroups(0)
+        fix.collider.setSolverGroups(0)
+        fix.collider.setEnabled(false)
+        colliderDirty = true
+        result.collapsedFixtures.push({
+          colliderHandle: fix.collider.handle,
+          center: fix.worldCenter.clone(),
+          vaporized: vap,
+        })
+      }
+    }
+
+    // 3. Jersey barriers: conform rubble/damaged segments smoothly onto sculpted crater bowls (zero mid-air hovering!)
+    const crateredBarriers = new Set<number>()
+    for (const seg of this.barriers) {
+      if (seg.vaporized) continue
+      const cos = Math.cos(seg.yaw)
+      const sin = Math.sin(seg.yaw)
+      const gs = sampleGroundSurface(seg.baseWorldX, seg.baseWorldZ)
+      const gL = sampleGroundSurface(seg.baseWorldX - cos * 0.44, seg.baseWorldZ + sin * 0.44)
+      const gR = sampleGroundSurface(seg.baseWorldX + cos * 0.44, seg.baseWorldZ - sin * 0.44)
+      const minY = Math.min(gs.y, gL.y, gR.y)
+      const overCrater = (gs.inside || gL.inside || gR.inside) && minY < -0.04
+
+      if (overCrater) {
+        crateredBarriers.add(seg.barrierId)
+        const seatY = minY - 0.04
+        surfNorm.set(gs.nx, gs.ny, gs.nz).normalize()
+        baseYawQ.setFromAxisAngle(up, seg.yaw)
+        invBaseYawQ.copy(baseYawQ).invert()
+        slopeQ.setFromUnitVectors(up, surfNorm)
+        worldQ.copy(slopeQ).multiply(baseYawQ)
+        localQ.copy(invBaseYawQ).multiply(worldQ)
+
+        seg.segGroup.position.set(seg.baseLocalX, seatY, 0)
+        seg.segGroup.quaternion.copy(localQ)
+        seg.craterConformed = true
+        const halfH = BARRIER_HEIGHTS[seg.stage] * 0.5
+        const cx = seg.baseWorldX + surfNorm.x * halfH
+        const cy = seatY + surfNorm.y * halfH
+        const cz = seg.baseWorldZ + surfNorm.z * halfH
+        seg.collider.setTranslation({ x: cx, y: cy, z: cz })
+        seg.collider.setRotation({ x: worldQ.x, y: worldQ.y, z: worldQ.z, w: worldQ.w })
+        seg.worldCenter.set(cx, cy, cz)
+        colliderDirty = true
+        result.barriersConformed++
+        result.barriersChanged = true
+      } else if (seg.craterConformed) {
+        seg.craterConformed = false
+        seg.segGroup.position.set(seg.baseLocalX, 0, 0)
+        seg.segGroup.quaternion.identity()
+        baseYawQ.setFromAxisAngle(up, seg.yaw)
+        const halfH = BARRIER_HEIGHTS[seg.stage] * 0.5
+        seg.collider.setTranslation({ x: seg.baseWorldX, y: halfH, z: seg.baseWorldZ })
+        seg.collider.setRotation({ x: baseYawQ.x, y: baseYawQ.y, z: baseYawQ.z, w: baseYawQ.w })
+        seg.worldCenter.set(seg.baseWorldX, halfH, seg.baseWorldZ)
+        colliderDirty = true
+        result.barriersChanged = true
+      }
+    }
+
+    // Hide flat y=0 barrier contact shadows whenever any segment of a barrier sits inside a crater
+    for (const bId of crateredBarriers) {
+      for (const seg of this.barriers) {
+        if (seg.barrierId === bId && seg.barrierShadow) {
+          seg.barrierShadow.visible = false
+          break
+        }
+      }
+    }
+
+    if (colliderDirty) {
+      this.world.propagateModifiedBodyPositionsToColliders()
+    }
+    return result
   }
 
   applyHit(
@@ -1130,7 +1592,7 @@ export class DestructibleEnvironment {
     }
     const glassRadius = weapon === 'he_grenade' ? radius * 1.75 : radius * 1.35
     for (const pane of this.glassPanes) {
-      if (pane.vaporized || pane.stage === 2 || !pane.collider.isEnabled()) continue
+      if (pane.vaporized || pane.frameDestroyed || pane.stage === 2 || !pane.collider.isEnabled()) continue
       const d = pane.worldCenter.distanceTo(origin)
       if (d > glassRadius) continue
       const res = this.applyHit(pane.collider, weapon, d, 1.2)
@@ -1138,7 +1600,7 @@ export class DestructibleEnvironment {
     }
     const fixRadius = weapon === 'he_grenade' ? radius * 1.35 : radius * 1.1
     for (const fix of this.fixtures) {
-      if (fix.vaporized || fix.broken || !fix.collider.isEnabled()) continue
+      if (fix.vaporized || fix.removedByStructure || fix.broken || !fix.collider.isEnabled()) continue
       const d = fix.worldCenter.distanceTo(origin)
       if (d > fixRadius) continue
       const res = this.applyHit(fix.collider, weapon, d, 1.2)
@@ -1148,8 +1610,9 @@ export class DestructibleEnvironment {
   }
 
   /**
-   * Forever War Nova Vaporization: erase every barrier segment, glass pane (including frame!),
-   * and fixture inside `radius` completely out of existence — ZERO rubble stubs or frames left!
+   * Forever War Nova Vaporization: erase barrier segments, fully engulfed glass panes, and fixtures
+   * inside `radius` completely out of existence — ZERO rubble stubs left!
+   * (Partial edge-grazed glass panes & wall-support cascades are finalized by `syncAfterStructuralBlast`.)
    */
   vaporizeSphere(
     center: Vec,
@@ -1186,28 +1649,17 @@ export class DestructibleEnvironment {
     }
 
     for (const pane of this.glassPanes) {
-      if (pane.vaporized) continue
-      if (pane.worldCenter.distanceTo(center) > radius + 0.35) continue
-      if (pane.seeThrough && pane.stage < 2) {
-        this.activeSeeThroughGlassCount = Math.max(0, this.activeSeeThroughGlassCount - 1)
-      }
-      pane.vaporized = true
-      pane.hp = 0
-      pane.stage = 2
-      pane.frame.visible = false
-      pane.intact.visible = false
-      pane.cracked.visible = false
-      pane.shattered.visible = false
-      pane.collider.setCollisionGroups(0)
-      pane.collider.setSolverGroups(0)
-      pane.collider.setEnabled(false)
+      if (pane.vaporized || pane.frameDestroyed) continue
+      if (pane.worldCenter.distanceTo(center) > radius + 0.25) continue
+      this.destroyGlassPaneFrame(pane, true)
       vaporizedHandles.push(pane.collider.handle)
     }
 
     for (const fix of this.fixtures) {
-      if (fix.vaporized) continue
+      if (fix.vaporized || fix.removedByStructure) continue
       if (fix.worldCenter.distanceTo(center) > radius + 0.25) continue
       fix.vaporized = true
+      fix.removedByStructure = true
       fix.broken = true
       fix.intactMesh.visible = false
       fix.brokenMesh.visible = false
@@ -1267,10 +1719,17 @@ export class DestructibleEnvironment {
 
   reset() {
     this.alarmMode = false
+    const up = new V(0, 1, 0)
+    const baseQ = new T.Quaternion()
     for (const seg of this.barriers) {
       seg.vaporized = false
+      seg.craterConformed = false
       seg.hp = seg.maxHp
       seg.stage = 0
+      seg.segGroup.position.set(seg.baseLocalX, 0, 0)
+      seg.segGroup.quaternion.identity()
+      baseQ.setFromAxisAngle(up, seg.yaw)
+      seg.collider.setRotation({ x: baseQ.x, y: baseQ.y, z: baseQ.z, w: baseQ.w })
       if (seg.barrierShadow) seg.barrierShadow.visible = true
       seg.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
       seg.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
@@ -1280,6 +1739,8 @@ export class DestructibleEnvironment {
     this.activeSeeThroughGlassCount = 0
     for (const pane of this.glassPanes) {
       pane.vaporized = false
+      pane.frameDestroyed = false
+      pane.novaGrazed = false
       pane.hp = pane.maxHp
       pane.stage = 0
       pane.frame.visible = true
@@ -1288,6 +1749,7 @@ export class DestructibleEnvironment {
     }
     for (const fix of this.fixtures) {
       fix.vaporized = false
+      fix.removedByStructure = false
       fix.broken = false
       fix.intactMesh.visible = true
       fix.brokenMesh.visible = false

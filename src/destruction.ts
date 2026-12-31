@@ -11,7 +11,7 @@ export type CarveOptions = {
 }
 
 export type CarvableBoxSpec = {
-  collider: R.Collider
+  collider?: R.Collider
   x: number
   y: number
   z: number
@@ -22,6 +22,37 @@ export type CarvableBoxSpec = {
   isFloor?: boolean
   isBase?: boolean
   indestructible?: boolean
+  /** Visual-only elevated structure (watchtower cab, skylight beam, mullion, radar pedestal) tracked for structural support & collapse. */
+  visualOnly?: boolean
+  /** Opt out of structural collapse (e.g. permanent terrain bluffs or perimeter boundary cliffs). */
+  noCollapse?: boolean
+  /** Material flavor for collapse rubble & debris VFX. */
+  structureMaterial?: 'concrete' | 'metal'
+  /** Extra visual exclusion padding (meters) when this whole box collapses (e.g. shipping container door latches & exterior labels). */
+  collapsePad?: number
+  /** Optional animated/dynamic child meshes (radar dishes, flags, beacons) hidden when this box collapses and restored on reset(). */
+  attachedObjects?: readonly T.Object3D[]
+}
+
+export type CollapseBoxRecord = {
+  cx: number
+  cy: number
+  cz: number
+  yaw: number
+  hx: number
+  hy: number
+  hz: number
+  mode: CarveMode
+  isBase: boolean
+}
+
+export type CollapsedPieceEvent = {
+  center: Vec
+  size: Vec
+  volume: number
+  mode: CarveMode
+  material: 'concrete' | 'metal'
+  wasVaporized: boolean
 }
 
 type LocalBox = {
@@ -37,6 +68,8 @@ type TrackedBox = CarvableBoxSpec & {
   cos: number
   sin: number
   carved: boolean
+  collapsed: boolean
+  initiallyGrounded: boolean
   leaves: LocalBox[]
   subColliders: R.Collider[]
 }
@@ -89,11 +122,16 @@ type UnifiedCraterPatch = {
 
 export type CarveUniforms = {
   uCarveCount: { value: number }
-  uCarveSpheres: { value: T.Vector4[] }
-  uCarveMeta: { value: T.Vector4[] }
+  uCollapseCount: { value: number }
+  uDestructTex: { value: T.DataTexture }
+  dataBuf: Float32Array
 }
 
-const MAX_CARVES = 24
+export const MAX_CARVES = 96
+export const MAX_COLLAPSES = 64
+const DATA_TEX_W = 128
+const DATA_TEX_H = 4
+const MAX_CAP_SLOTS = 64
 const MAX_CAP_BOXES = 14
 const MAX_WALL_LEAVES = 256
 const MAX_FLOOR_LEAVES = 768
@@ -109,16 +147,23 @@ const _up = new V(0, 1, 0)
 const _tmpFullBox: LocalBox = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 }
 
 function createCarveUniforms(): CarveUniforms {
-  const spheres: T.Vector4[] = []
-  const meta: T.Vector4[] = []
+  const dataBuf = new Float32Array(DATA_TEX_W * DATA_TEX_H * 4)
   for (let i = 0; i < MAX_CARVES; i++) {
-    spheres.push(new T.Vector4(0, -9999, 0, 0))
-    meta.push(new T.Vector4(0, 0, 0, 0))
+    dataBuf[i * 4 + 1] = -9999
   }
+  const tex = new T.DataTexture(dataBuf, DATA_TEX_W, DATA_TEX_H, T.RGBAFormat, T.FloatType)
+  tex.minFilter = T.NearestFilter
+  tex.magFilter = T.NearestFilter
+  tex.wrapS = T.ClampToEdgeWrapping
+  tex.wrapT = T.ClampToEdgeWrapping
+  tex.generateMipmaps = false
+  tex.flipY = false
+  tex.needsUpdate = true
   return {
     uCarveCount: { value: 0 },
-    uCarveSpheres: { value: spheres },
-    uCarveMeta: { value: meta },
+    uCollapseCount: { value: 0 },
+    uDestructTex: { value: tex },
+    dataBuf,
   }
 }
 
@@ -152,6 +197,41 @@ function evalHeRimFactor(dx: number, dz: number, seed: number): number {
 }
 
 const GLSL_CARVE_HELPERS = /* glsl */ `
+vec4 osoCarveSphere(sampler2D tex, int i) {
+  return texture2D(tex, vec2((float(i) + 0.5) / ${DATA_TEX_W.toFixed(1)}, 0.125));
+}
+vec4 osoCarveMeta(sampler2D tex, int i) {
+  return texture2D(tex, vec2((float(i) + 0.5) / ${DATA_TEX_W.toFixed(1)}, 0.375));
+}
+vec4 osoCollapsePosYaw(sampler2D tex, int i) {
+  return texture2D(tex, vec2((float(i) + 0.5) / ${DATA_TEX_W.toFixed(1)}, 0.625));
+}
+vec4 osoCollapseHalf(sampler2D tex, int i) {
+  return texture2D(tex, vec2((float(i) + 0.5) / ${DATA_TEX_W.toFixed(1)}, 0.875));
+}
+bool osoPointInCollapsed(sampler2D tex, int count, vec3 wp, float pad) {
+  for (int bi = 0; bi < ${MAX_COLLAPSES}; bi++) {
+    if (bi >= count) break;
+    vec4 bp = osoCollapsePosYaw(tex, bi);
+    vec4 bh = osoCollapseHalf(tex, bi);
+    vec3 d = wp - bp.xyz;
+    if (abs(d.y) > bh.y + pad) continue;
+    float maxH = max(bh.x, bh.z) * 1.45 + pad;
+    if (abs(d.x) > maxH || abs(d.z) > maxH) continue;
+    float cc = cos(bp.w);
+    float ss = sin(bp.w);
+    float lx = d.x * cc - d.z * ss;
+    float lz = d.x * ss + d.z * cc;
+    if (abs(lx) <= bh.x + pad && abs(lz) <= bh.z + pad) return true;
+  }
+  return false;
+}
+float osoCarveDirJag(vec3 dir, float seed) {
+  vec3 q = dir * 3.1 + vec3(seed * 1.7, seed * 0.9, -seed * 1.3);
+  float a = sin(q.x * 1.7 + cos(q.z * 2.1)) * cos(q.y * 1.9 + sin(q.x * 1.3));
+  float b = sin(q.z * 3.8 - q.x * 2.9 + seed) * cos(q.y * 3.4 + q.z * 2.2);
+  return a * 0.62 + b * 0.38;
+}
 float osoCarveJag(vec3 p, float seed) {
   vec3 q = p * 2.15 + vec3(seed * 1.7, seed * 0.9, -seed * 1.3);
   float a = sin(q.x * 1.7 + cos(q.z * 2.1)) * cos(q.y * 1.9 + sin(q.x * 1.3));
@@ -185,24 +265,30 @@ float osoCarveNoise3(vec3 p) {
 `
 
 /**
- * Inject GPU world-space carving (exact Nova spheres + jagged HE breaches + crisp seared obsidian rims)
- * directly into any static Three.js world material.
+ * Inject GPU world-space carving (exact Nova spheres + jagged HE breaches + crisp seared obsidian rims
+ * + collapsed structural OBB pruning) directly into any static Three.js world material.
  * Chains safely after any existing `onBeforeCompile` hook (e.g. `enhanceWorldSurfaceMaterial`).
  */
-export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, keySuffix = 'carve-v2') {
+export function injectCarveUniforms(
+  mat: T.Material,
+  uniforms: CarveUniforms,
+  keySuffix = 'carve-v3',
+  novaOnly = false,
+) {
   if (mat.userData.__osoCarveInjected) return
   mat.userData.__osoCarveInjected = true
   const prevCompile = mat.onBeforeCompile
   const prevKey = mat.customProgramCacheKey
+  const fullKey = novaOnly ? `${keySuffix}-nova` : keySuffix
   mat.customProgramCacheKey = function () {
     const base = prevKey ? prevKey.call(this) : ''
-    return `${base}#${keySuffix}`
+    return `${base}#${fullKey}`
   }
   mat.onBeforeCompile = function (shader, renderer) {
     if (prevCompile) prevCompile.call(this, shader, renderer)
     shader.uniforms.uCarveCount = uniforms.uCarveCount
-    shader.uniforms.uCarveSpheres = uniforms.uCarveSpheres
-    shader.uniforms.uCarveMeta = uniforms.uCarveMeta
+    shader.uniforms.uCollapseCount = uniforms.uCollapseCount
+    shader.uniforms.uDestructTex = uniforms.uDestructTex
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -221,67 +307,118 @@ export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, ke
       )
 
     const hasEmissive = shader.fragmentShader.includes('#include <emissivemap_fragment>')
+    const heBranch = novaOnly
+      ? ''
+      : ` else if (cmt.x > 0.5) {
+              // High Explosive: jagged concussive demolition edge + charred blast soot halo
+              if (osoIsGroundSurf) {
+                if (cmt.w < 0.45) continue;
+                vec2 gD = vOsoCarveWp.xz - csp.xz;
+                float gSq = dot(gD, gD);
+                float gMax = cmt.w * 1.05 + 1.35;
+                if (gSq > gMax * gMax) continue;
+                float effDist = sqrt(gSq);
+                float effR = cmt.w * osoHeRimFactor(gD, cmt.z);
+                if (effDist < effR) discard;
+                float jag = osoCarveJag(vOsoCarveWp, cmt.z);
+                float scorchPad = 0.95 + 0.24 * jag;
+                float scorch = 1.0 - smoothstep(effR, effR + max(0.35, scorchPad), effDist);
+                if (scorch > 0.005) {
+                  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.035, 0.03), scorch * 0.82);
+                  float edgeBand = (1.0 - smoothstep(effR, effR + 0.18, effDist)) * cmt.y;
+                  osoCarveGlow += vec3(2.0, 0.48, 0.08) * (edgeBand * edgeBand * 1.7);
+                }
+              } else {
+                vec3 cDiff = vOsoCarveWp - csp.xyz;
+                float cSq = dot(cDiff, cDiff);
+                float cMax = csp.w * 1.04 + 1.15;
+                if (cSq > cMax * cMax) continue;
+                float cDist = sqrt(cSq);
+                vec3 cDir = cDist > 1e-5 ? (cDiff / cDist) : vec3(0.0, 1.0, 0.0);
+                float jag = osoCarveDirJag(cDir, cmt.z);
+                float effR = csp.w * (0.88 + 0.14 * jag);
+                if (cDist < effR) discard;
+                float scorch = 1.0 - smoothstep(effR, effR + 0.95, cDist);
+                if (scorch > 0.005) {
+                  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.035, 0.03), scorch * 0.82);
+                  float edgeBand = (1.0 - smoothstep(effR, effR + 0.18, cDist)) * cmt.y;
+                  osoCarveGlow += vec3(2.0, 0.48, 0.08) * (edgeBand * edgeBand * 1.7);
+                }
+              }
+            }`
+
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         varying vec3 vOsoCarveWp;
         uniform int uCarveCount;
-        uniform vec4 uCarveSpheres[${MAX_CARVES}];
-        uniform vec4 uCarveMeta[${MAX_CARVES}];
+        uniform int uCollapseCount;
+        uniform sampler2D uDestructTex;
         ${GLSL_CARVE_HELPERS}`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         vec3 osoCarveGlow = vec3(0.0);
-        if (uCarveCount > 0) {
+        if (uCarveCount > 0 || uCollapseCount > 0) {
           vec3 osoFCross = cross(dFdx(vOsoCarveWp), dFdy(vOsoCarveWp));
           float osoFLen = length(osoFCross);
           bool osoIsGroundSurf =
             vOsoCarveWp.y < -0.005 ||
             (vOsoCarveWp.y < 0.055 && osoFLen > 1e-8 && abs(osoFCross.y) > 0.72 * osoFLen);
+          ${
+            novaOnly
+              ? ''
+              : `if (uCollapseCount > 0 && !osoIsGroundSurf && vOsoCarveWp.y > 0.045) {
+            if (osoPointInCollapsed(uDestructTex, uCollapseCount, vOsoCarveWp, 0.045)) discard;
+          }`
+          }
           for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
             if (ci >= uCarveCount) break;
-            vec4 csp = uCarveSpheres[ci];
-            vec4 cmt = uCarveMeta[ci];
-            float cDist = length(vOsoCarveWp - csp.xyz);
+            vec4 csp = osoCarveSphere(uDestructTex, ci);
+            vec4 cmt = osoCarveMeta(uDestructTex, ci);
             if (cmt.x > 1.5) {
               // Nova sphere: razor-exact mathematical spherical void + tight seared volcanic obsidian lip!
-              if (osoIsGroundSurf && cmt.w < 0.45) continue;
-              float effDist = osoIsGroundSurf ? length(vOsoCarveWp.xz - csp.xz) : cDist;
-              float cutR = osoIsGroundSurf ? cmt.w : csp.w;
-              if (effDist < cutR) discard;
-              float rimChar = 1.0 - smoothstep(cutR, cutR + 0.24, effDist);
-              if (rimChar > 0.005) {
-                float coreLip = 1.0 - smoothstep(cutR, cutR + 0.09, effDist);
-                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.014, 0.015, 0.018), rimChar * 0.72 + coreLip * 0.26);
-                float edgeHeat = (1.0 - smoothstep(cutR, cutR + 0.065, effDist)) * cmt.y;
-                if (edgeHeat > 0.01) {
-                  vec3 hotCol = mix(vec3(1.5, 0.34, 0.04), vec3(1.1, 1.8, 2.2), clamp(cmt.y * 1.6 - 0.85, 0.0, 1.0));
-                  osoCarveGlow += hotCol * (edgeHeat * edgeHeat * 1.45);
-                }
-              }
-            } else if (cmt.x > 0.5) {
-              // High Explosive: jagged concussive demolition edge + charred blast soot halo
-              float jag = osoCarveJag(vOsoCarveWp, cmt.z);
-              float effDist = cDist;
-              float effR = csp.w * (0.88 + 0.14 * jag);
               if (osoIsGroundSurf) {
                 if (cmt.w < 0.45) continue;
                 vec2 gD = vOsoCarveWp.xz - csp.xz;
-                effDist = length(gD);
-                effR = cmt.w * osoHeRimFactor(gD, cmt.z);
+                float gSq = dot(gD, gD);
+                float gMax = cmt.w + 0.3;
+                if (gSq > gMax * gMax) continue;
+                float effDist = sqrt(gSq);
+                float cutR = cmt.w;
+                if (effDist < cutR) discard;
+                float rimChar = 1.0 - smoothstep(cutR, cutR + 0.24, effDist);
+                if (rimChar > 0.005) {
+                  float coreLip = 1.0 - smoothstep(cutR, cutR + 0.09, effDist);
+                  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.014, 0.015, 0.018), rimChar * 0.72 + coreLip * 0.26);
+                  float edgeHeat = (1.0 - smoothstep(cutR, cutR + 0.065, effDist)) * cmt.y;
+                  if (edgeHeat > 0.01) {
+                    vec3 hotCol = mix(vec3(1.5, 0.34, 0.04), vec3(1.1, 1.8, 2.2), clamp(cmt.y * 1.6 - 0.85, 0.0, 1.0));
+                    osoCarveGlow += hotCol * (edgeHeat * edgeHeat * 1.45);
+                  }
+                }
+              } else {
+                vec3 cDiff = vOsoCarveWp - csp.xyz;
+                float cSq = dot(cDiff, cDiff);
+                float cMax = csp.w + 0.3;
+                if (cSq > cMax * cMax) continue;
+                float effDist = sqrt(cSq);
+                float cutR = csp.w;
+                if (effDist < cutR) discard;
+                float rimChar = 1.0 - smoothstep(cutR, cutR + 0.24, effDist);
+                if (rimChar > 0.005) {
+                  float coreLip = 1.0 - smoothstep(cutR, cutR + 0.09, effDist);
+                  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.014, 0.015, 0.018), rimChar * 0.72 + coreLip * 0.26);
+                  float edgeHeat = (1.0 - smoothstep(cutR, cutR + 0.065, effDist)) * cmt.y;
+                  if (edgeHeat > 0.01) {
+                    vec3 hotCol = mix(vec3(1.5, 0.34, 0.04), vec3(1.1, 1.8, 2.2), clamp(cmt.y * 1.6 - 0.85, 0.0, 1.0));
+                    osoCarveGlow += hotCol * (edgeHeat * edgeHeat * 1.45);
+                  }
+                }
               }
-              if (effDist < effR) discard;
-              float scorchPad = osoIsGroundSurf ? (0.95 + 0.24 * jag) : 0.95;
-              float scorch = 1.0 - smoothstep(effR, effR + max(0.35, scorchPad), effDist);
-              if (scorch > 0.005) {
-                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.035, 0.03), scorch * 0.82);
-                float edgeBand = (1.0 - smoothstep(effR, effR + 0.18, effDist)) * cmt.y;
-                osoCarveGlow += vec3(2.0, 0.48, 0.08) * (edgeBand * edgeBand * 1.7);
-              }
-            }
+            }${heBranch}
           }
         }`,
       )
@@ -305,7 +442,7 @@ export function injectCarveUniforms(mat: T.Material, uniforms: CarveUniforms, ke
 
 /**
  * Inject discard-only GPU world-space carving onto static blood pools and instanced micro-spatters
- * so fragments overhanging HE/Nova breaches are clipped cleanly at the cut rim without altering color
+ * so fragments overhanging HE/Nova breaches or collapsed structures are clipped cleanly without altering color
  * or hiding blood that lands inside walkable sculpted ground craters (y <= minDiscardY).
  */
 export function injectCarveDiscardOnly(mat: T.Material, uniforms: CarveUniforms, minDiscardY = -0.005) {
@@ -322,8 +459,8 @@ export function injectCarveDiscardOnly(mat: T.Material, uniforms: CarveUniforms,
   mat.onBeforeCompile = function (shader, renderer) {
     if (prevCompile) prevCompile.call(this, shader, renderer)
     shader.uniforms.uCarveCount = uniforms.uCarveCount
-    shader.uniforms.uCarveSpheres = uniforms.uCarveSpheres
-    shader.uniforms.uCarveMeta = uniforms.uCarveMeta
+    shader.uniforms.uCollapseCount = uniforms.uCollapseCount
+    shader.uniforms.uDestructTex = uniforms.uDestructTex
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -347,39 +484,56 @@ export function injectCarveDiscardOnly(mat: T.Material, uniforms: CarveUniforms,
         `#include <common>
         varying vec3 vOsoCarveWp;
         uniform int uCarveCount;
-        uniform vec4 uCarveSpheres[${MAX_CARVES}];
-        uniform vec4 uCarveMeta[${MAX_CARVES}];
+        uniform int uCollapseCount;
+        uniform sampler2D uDestructTex;
         ${GLSL_CARVE_HELPERS}`,
       )
       .replace(
         '#include <clipping_planes_fragment>',
         `#include <clipping_planes_fragment>
-        if (uCarveCount > 0 && vOsoCarveWp.y > ${minYStr}) {
+        if ((uCarveCount > 0 || uCollapseCount > 0) && vOsoCarveWp.y > ${minYStr}) {
           vec3 osoFCross = cross(dFdx(vOsoCarveWp), dFdy(vOsoCarveWp));
           float osoFLen = length(osoFCross);
           bool osoIsGroundSurf =
             vOsoCarveWp.y < 0.055 && osoFLen > 1e-8 && abs(osoFCross.y) > 0.72 * osoFLen;
+          if (uCollapseCount > 0 && !osoIsGroundSurf && vOsoCarveWp.y > 0.045) {
+            if (osoPointInCollapsed(uDestructTex, uCollapseCount, vOsoCarveWp, 0.045)) discard;
+          }
           for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
             if (ci >= uCarveCount) break;
-            vec4 csp = uCarveSpheres[ci];
-            vec4 cmt = uCarveMeta[ci];
-            float cDist = length(vOsoCarveWp - csp.xyz);
+            vec4 csp = osoCarveSphere(uDestructTex, ci);
+            vec4 cmt = osoCarveMeta(uDestructTex, ci);
             if (cmt.x > 1.5) {
               if (osoIsGroundSurf) {
-                if (cmt.w >= 0.45 && length(vOsoCarveWp.xz - csp.xz) < cmt.w + 0.012) discard;
-              } else if (cDist < csp.w + 0.012) {
-                discard;
+                if (cmt.w >= 0.45) {
+                  vec2 gD = vOsoCarveWp.xz - csp.xz;
+                  float lim = cmt.w + 0.012;
+                  if (dot(gD, gD) < lim * lim) discard;
+                }
+              } else {
+                vec3 cDiff = vOsoCarveWp - csp.xyz;
+                float lim = csp.w + 0.012;
+                if (dot(cDiff, cDiff) < lim * lim) discard;
               }
             } else if (cmt.x > 0.5) {
               if (osoIsGroundSurf) {
                 if (cmt.w >= 0.45) {
                   vec2 gD = vOsoCarveWp.xz - csp.xz;
-                  if (length(gD) < cmt.w * osoHeRimFactor(gD, cmt.z) + 0.012) discard;
+                  float gSq = dot(gD, gD);
+                  float gMax = cmt.w * 1.04 + 0.04;
+                  if (gSq < gMax * gMax && sqrt(gSq) < cmt.w * osoHeRimFactor(gD, cmt.z) + 0.012) discard;
                 }
               } else {
-                float jag = osoCarveJag(vOsoCarveWp, cmt.z);
-                float effR = csp.w * (0.88 + 0.14 * jag);
-                if (cDist < effR + 0.012) discard;
+                vec3 cDiff = vOsoCarveWp - csp.xyz;
+                float cSq = dot(cDiff, cDiff);
+                float cMax = csp.w * 1.04 + 0.04;
+                if (cSq < cMax * cMax) {
+                  float cDist = sqrt(cSq);
+                  vec3 cDir = cDist > 1e-5 ? (cDiff / cDist) : vec3(0.0, 1.0, 0.0);
+                  float jag = osoCarveDirJag(cDir, cmt.z);
+                  float effR = csp.w * (0.88 + 0.14 * jag);
+                  if (cDist < effR + 0.012) discard;
+                }
               }
             }
           }
@@ -391,15 +545,16 @@ export function injectCarveDiscardOnly(mat: T.Material, uniforms: CarveUniforms,
 
 /**
  * Custom directional shadow-map depth material so sunlight pours accurately through carved
- * Nova spheres & HE wall breaches and casts crisp curved shadows into crater basins!
+ * Nova spheres, HE wall breaches, and collapsed structures!
  */
-function createCarveDepthMaterial(uniforms: CarveUniforms): T.MeshDepthMaterial {
+function createCarveDepthMaterial(uniforms: CarveUniforms, novaOnly = false): T.MeshDepthMaterial {
   const mat = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking })
-  mat.customProgramCacheKey = () => 'oso-carve-depth-v1'
+  const key = novaOnly ? 'oso-carve-depth-v2-nova' : 'oso-carve-depth-v2'
+  mat.customProgramCacheKey = () => key
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uCarveCount = uniforms.uCarveCount
-    shader.uniforms.uCarveSpheres = uniforms.uCarveSpheres
-    shader.uniforms.uCarveMeta = uniforms.uCarveMeta
+    shader.uniforms.uCollapseCount = uniforms.uCollapseCount
+    shader.uniforms.uDestructTex = uniforms.uDestructTex
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -421,41 +576,64 @@ function createCarveDepthMaterial(uniforms: CarveUniforms): T.MeshDepthMaterial 
         `#include <common>
         varying vec3 vOsoCarveDepthWp;
         uniform int uCarveCount;
-        uniform vec4 uCarveSpheres[${MAX_CARVES}];
-        uniform vec4 uCarveMeta[${MAX_CARVES}];
+        uniform int uCollapseCount;
+        uniform sampler2D uDestructTex;
         ${GLSL_CARVE_HELPERS}`,
       )
       .replace(
         '#include <clipping_planes_fragment>',
         `#include <clipping_planes_fragment>
-        if (uCarveCount > 0) {
+        if (uCarveCount > 0 || uCollapseCount > 0) {
           vec3 osoFCross = cross(dFdx(vOsoCarveDepthWp), dFdy(vOsoCarveDepthWp));
           float osoFLen = length(osoFCross);
           bool osoIsGroundSurf =
             vOsoCarveDepthWp.y < -0.005 ||
             (vOsoCarveDepthWp.y < 0.055 && osoFLen > 1e-8 && abs(osoFCross.y) > 0.72 * osoFLen);
+          ${
+            novaOnly
+              ? ''
+              : `if (uCollapseCount > 0 && !osoIsGroundSurf && vOsoCarveDepthWp.y > 0.045) {
+            if (osoPointInCollapsed(uDestructTex, uCollapseCount, vOsoCarveDepthWp, 0.045)) discard;
+          }`
+          }
           for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
             if (ci >= uCarveCount) break;
-            vec4 csp = uCarveSpheres[ci];
-            vec4 cmt = uCarveMeta[ci];
-            float cDist = length(vOsoCarveDepthWp - csp.xyz);
+            vec4 csp = osoCarveSphere(uDestructTex, ci);
+            vec4 cmt = osoCarveMeta(uDestructTex, ci);
             if (cmt.x > 1.5) {
-              if (osoIsGroundSurf) {
-                if (cmt.w >= 0.45 && length(vOsoCarveDepthWp.xz - csp.xz) < cmt.w) discard;
-              } else if (cDist < csp.w) {
-                discard;
-              }
-            } else if (cmt.x > 0.5) {
               if (osoIsGroundSurf) {
                 if (cmt.w >= 0.45) {
                   vec2 gD = vOsoCarveDepthWp.xz - csp.xz;
-                  if (length(gD) < cmt.w * osoHeRimFactor(gD, cmt.z)) discard;
+                  if (dot(gD, gD) < cmt.w * cmt.w) discard;
                 }
               } else {
-                float jag = osoCarveJag(vOsoCarveDepthWp, cmt.z);
-                float effR = csp.w * (0.88 + 0.14 * jag);
-                if (cDist < effR) discard;
+                vec3 cDiff = vOsoCarveDepthWp - csp.xyz;
+                if (dot(cDiff, cDiff) < csp.w * csp.w) discard;
               }
+            }${
+              novaOnly
+                ? ''
+                : ` else if (cmt.x > 0.5) {
+              if (osoIsGroundSurf) {
+                if (cmt.w >= 0.45) {
+                  vec2 gD = vOsoCarveDepthWp.xz - csp.xz;
+                  float gSq = dot(gD, gD);
+                  float gMax = cmt.w * 1.04;
+                  if (gSq < gMax * gMax && sqrt(gSq) < cmt.w * osoHeRimFactor(gD, cmt.z)) discard;
+                }
+              } else {
+                vec3 cDiff = vOsoCarveDepthWp - csp.xyz;
+                float cSq = dot(cDiff, cDiff);
+                float cMax = csp.w * 1.04;
+                if (cSq < cMax * cMax) {
+                  float cDist = sqrt(cSq);
+                  vec3 cDir = cDist > 1e-5 ? (cDiff / cDist) : vec3(0.0, 1.0, 0.0);
+                  float jag = osoCarveDirJag(cDir, cmt.z);
+                  float effR = csp.w * (0.88 + 0.14 * jag);
+                  if (cDist < effR) discard;
+                }
+              }
+            }`
             }
           }
         }`,
@@ -493,9 +671,14 @@ function createInteriorCapPbrMaterial(uniforms: CarveUniforms): {
     envMapIntensity: 0.36,
     side: T.BackSide,
   })
-  mat.customProgramCacheKey = () => 'oso-carve-cap-pbr-v4'
+  mat.customProgramCacheKey = () => 'oso-carve-cap-pbr-v5'
   mat.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, capUniforms, uniforms, { uSunDir: { value: SUN_DIRECTION } })
+    Object.assign(shader.uniforms, capUniforms, {
+      uCarveCount: uniforms.uCarveCount,
+      uCollapseCount: uniforms.uCollapseCount,
+      uDestructTex: uniforms.uDestructTex,
+      uSunDir: { value: SUN_DIRECTION },
+    })
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -512,8 +695,7 @@ function createInteriorCapPbrMaterial(uniforms: CarveUniforms): {
         `#include <begin_vertex>
         vec3 capUnit = normalize(position);
         if (uMode < 1.5) {
-          vec3 rawWp = uCenter + capUnit * uRadius;
-          float jag = osoCarveJag(rawWp, uSeed);
+          float jag = osoCarveDirJag(capUnit, uSeed);
           transformed = capUnit * (0.88 + 0.14 * jag);
         }`,
       )
@@ -537,8 +719,8 @@ function createInteriorCapPbrMaterial(uniforms: CarveUniforms): {
         uniform vec4 uBoxPosYaw[${MAX_CAP_BOXES}];
         uniform vec4 uBoxHalf[${MAX_CAP_BOXES}];
         uniform int uCarveCount;
-        uniform vec4 uCarveSpheres[${MAX_CARVES}];
-        uniform vec4 uCarveMeta[${MAX_CARVES}];
+        uniform int uCollapseCount;
+        uniform sampler2D uDestructTex;
         uniform vec3 uSunDir;
         varying vec3 vCapWp;
         ${GLSL_CARVE_HELPERS}
@@ -561,6 +743,9 @@ function createInteriorCapPbrMaterial(uniforms: CarveUniforms): {
         '#include <color_fragment>',
         `#include <color_fragment>
         if (vCapWp.y < -0.02) discard;
+        if (uCollapseCount > 0 && vCapWp.y > 0.045) {
+          if (osoPointInCollapsed(uDestructTex, uCollapseCount, vCapWp, 0.025)) discard;
+        }
         bool capInsideAny = false;
         float capEdgeDist = 999.0;
         for (int bi = 0; bi < ${MAX_CAP_BOXES}; bi++) {
@@ -582,10 +767,11 @@ function createInteriorCapPbrMaterial(uniforms: CarveUniforms): {
         for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
           if (ci >= uCarveCount) break;
           if (ci == uSelfIdx) continue;
-          vec4 sp = uCarveSpheres[ci];
-          float od = length(vCapWp - sp.xyz);
-          float oRad = uCarveMeta[ci].x > 1.5 ? sp.w : sp.w * 0.88;
-          if (od < oRad - 0.004) discard;
+          vec4 sp = osoCarveSphere(uDestructTex, ci);
+          vec4 mt = osoCarveMeta(uDestructTex, ci);
+          vec3 odV = vCapWp - sp.xyz;
+          float oRad = mt.x > 1.5 ? sp.w : sp.w * 0.88;
+          if (dot(odV, odV) < (oRad - 0.004) * (oRad - 0.004)) discard;
         }
 
         // Analytic sun self-occlusion by the overhanging intact wall/container shell!
@@ -742,11 +928,10 @@ function createUnifiedCraterPbrMaterial(uniforms: CarveUniforms): T.MeshStandard
     envMapIntensity: 0.36,
     side: T.FrontSide,
   })
-  mat.customProgramCacheKey = () => 'oso-unified-crater-pbr-v5'
+  mat.customProgramCacheKey = () => 'oso-unified-crater-pbr-v6'
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uCarveCount = uniforms.uCarveCount
-    shader.uniforms.uCarveSpheres = uniforms.uCarveSpheres
-    shader.uniforms.uCarveMeta = uniforms.uCarveMeta
+    shader.uniforms.uDestructTex = uniforms.uDestructTex
     shader.uniforms.uSunDir = { value: SUN_DIRECTION }
 
     shader.vertexShader = shader.vertexShader
@@ -766,8 +951,7 @@ function createUnifiedCraterPbrMaterial(uniforms: CarveUniforms): T.MeshStandard
         '#include <common>',
         `#include <common>
         uniform int uCarveCount;
-        uniform vec4 uCarveSpheres[${MAX_CARVES}];
-        uniform vec4 uCarveMeta[${MAX_CARVES}];
+        uniform sampler2D uDestructTex;
         uniform vec3 uSunDir;
         varying vec3 vCraterWp;
         ${GLSL_CARVE_HELPERS}
@@ -786,9 +970,12 @@ function createUnifiedCraterPbrMaterial(uniforms: CarveUniforms): T.MeshStandard
         vec3 winCenter = vec3(0.0);
         for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
           if (ci >= uCarveCount) break;
-          vec4 cmt = uCarveMeta[ci];
+          vec4 cmt = osoCarveMeta(uDestructTex, ci);
           if (cmt.w < 0.4) continue;
-          vec4 csp = uCarveSpheres[ci];
+          vec4 csp = osoCarveSphere(uDestructTex, ci);
+          vec2 cd = vCraterWp.xz - csp.xz;
+          float cLim = cmt.w + 1.05;
+          if (dot(cd, cd) > cLim * cLim) continue;
           vec3 candN;
           float candY = osoEvalCraterY(vCraterWp.xz, csp, cmt, candN);
           if (candY < bestY) {
@@ -813,10 +1000,14 @@ function createUnifiedCraterPbrMaterial(uniforms: CarveUniforms): T.MeshStandard
           float exitMinY = 10.0;
           for (int ci = 0; ci < ${MAX_CARVES}; ci++) {
             if (ci >= uCarveCount) break;
-            vec4 cmt = uCarveMeta[ci];
+            vec4 cmt = osoCarveMeta(uDestructTex, ci);
             if (cmt.w < 0.4) continue;
+            vec4 csp = osoCarveSphere(uDestructTex, ci);
+            vec2 ed = exitXZ - csp.xz;
+            float eLim = cmt.w + 1.05;
+            if (dot(ed, ed) > eLim * eLim) continue;
             vec3 dummyN;
-            exitMinY = min(exitMinY, osoEvalCraterY(exitXZ, uCarveSpheres[ci], cmt, dummyN));
+            exitMinY = min(exitMinY, osoEvalCraterY(exitXZ, csp, cmt, dummyN));
           }
           crRimShadow = smoothstep(0.08, -0.14, exitMinY - ${CRATER_RIM_Y.toFixed(4)});
         }
@@ -1574,17 +1765,88 @@ type CarveMeshBinding = {
   origMat: T.Material | T.Material[]
   carveMat?: T.Material | T.Material[]
   origDepth?: T.Material
+  novaOnly?: boolean
+}
+
+type LeafNode = {
+  tb: TrackedBox
+  leafIdx: number
+  leaf: LocalBox
+  wx: number
+  wy: number
+  wz: number
+  hx: number
+  hy: number
+  hz: number
+  cos: number
+  sin: number
+  aMinX: number
+  aMaxX: number
+  aMinY: number
+  aMaxY: number
+  aMinZ: number
+  aMaxZ: number
+}
+
+function leavesTouch(a: LeafNode, b: LeafNode): boolean {
+  if (a.tb === b.tb) {
+    const ox = Math.min(a.leaf.maxX, b.leaf.maxX) - Math.max(a.leaf.minX, b.leaf.minX)
+    if (ox < -0.06) return false
+    const oy = Math.min(a.leaf.maxY, b.leaf.maxY) - Math.max(a.leaf.minY, b.leaf.minY)
+    if (oy < -0.06) return false
+    const oz = Math.min(a.leaf.maxZ, b.leaf.maxZ) - Math.max(a.leaf.minZ, b.leaf.minZ)
+    if (oz < -0.06) return false
+    return (ox >= 0.04 ? 1 : 0) + (oy >= 0.04 ? 1 : 0) + (oz >= 0.04 ? 1 : 0) >= 2
+  }
+
+  const PAD = 0.09
+  if (
+    a.aMaxX + PAD < b.aMinX ||
+    b.aMaxX + PAD < a.aMinX ||
+    a.aMaxY + PAD < b.aMinY ||
+    b.aMaxY + PAD < a.aMinY ||
+    a.aMaxZ + PAD < b.aMinZ ||
+    b.aMaxZ + PAD < a.aMinZ
+  ) {
+    return false
+  }
+  const oy = Math.min(a.aMaxY, b.aMaxY) - Math.max(a.aMinY, b.aMinY)
+  if (oy < -PAD) return false
+
+  const dx = b.wx - a.wx
+  const dz = b.wz - a.wz
+  const satOverlap = (ax: number, az: number): number => {
+    const dist = Math.abs(dx * ax + dz * az)
+    const rA = a.hx * Math.abs(a.cos * ax - a.sin * az) + a.hz * Math.abs(a.sin * ax + a.cos * az)
+    const rB = b.hx * Math.abs(b.cos * ax - b.sin * az) + b.hz * Math.abs(b.sin * ax + b.cos * az)
+    return rA + rB - dist
+  }
+
+  const ovAX = satOverlap(a.cos, -a.sin)
+  if (ovAX < -PAD) return false
+  const ovAZ = satOverlap(a.sin, a.cos)
+  if (ovAZ < -PAD) return false
+
+  if (Math.abs(a.tb.yaw - b.tb.yaw) > 1e-4) {
+    if (satOverlap(b.cos, -b.sin) < -PAD) return false
+    if (satOverlap(b.sin, b.cos) < -PAD) return false
+  }
+
+  return (ovAX >= 0.03 ? 1 : 0) + (ovAZ >= 0.03 ? 1 : 0) + (oy >= 0.03 ? 1 : 0) >= 2
 }
 
 export class WorldDestructionSystem {
   root = new T.Group()
   readonly uniforms: CarveUniforms = createCarveUniforms()
+  readonly maxCarves = MAX_CARVES
   records: CarveRecord[] = []
+  collapses: CollapseBoxRecord[] = []
 
   private boxes: TrackedBox[] = []
   private caps: CavityCapSlot[] = []
   private craterPatches: UnifiedCraterPatch[] = []
   private sectorBindings: CarveMeshBinding[] = []
+  private destructibleBindings: CarveMeshBinding[] = []
   private worldBindings: CarveMeshBinding[] = []
   private carveVisualsActive = false
   private unifiedCraterMat: T.MeshStandardMaterial
@@ -1592,12 +1854,14 @@ export class WorldDestructionSystem {
   private carveDepthDoubleMat: T.MeshDepthMaterial
   private carveDepthMapMat: T.MeshDepthMaterial
   private carveDepthDoubleMapMat: T.MeshDepthMaterial
+  private carveDepthNovaMat: T.MeshDepthMaterial
   private depthDummyTex: T.DataTexture
   private heRubbleGroup = new T.Group()
   private rubbleColliders: R.Collider[] = []
   private ownedMaterials: T.Material[] = []
   private ownedWorldMaterials: T.Material[] = []
   private sectorClonedBySrc = new Map<T.Material, T.Material>()
+  private destructibleClonedBySrc = new Map<T.Material, T.Material>()
   private worldClonedBySrc = new Map<T.Material, T.Material>()
   private capSphereGeo: T.SphereGeometry
   private rubbleBoxGeo: T.BoxGeometry
@@ -1615,6 +1879,10 @@ export class WorldDestructionSystem {
 
   get craterPatchCount(): number {
     return this.craterPatches.length
+  }
+
+  get collapseCount(): number {
+    return this.collapses.length
   }
 
   get rubbleClusterCount(): number {
@@ -1642,6 +1910,8 @@ export class WorldDestructionSystem {
     this.carveDepthDoubleMapMat = createCarveDepthMaterial(this.uniforms)
     this.carveDepthDoubleMapMat.side = T.DoubleSide
     this.carveDepthDoubleMapMat.map = this.depthDummyTex
+    this.carveDepthNovaMat = createCarveDepthMaterial(this.uniforms, true)
+    this.carveDepthNovaMat.side = T.BackSide
 
     this.rubbleBoxGeo = new T.BoxGeometry(1, 1, 1)
     this.rubbleBoxGeo.userData.shared = true
@@ -1649,7 +1919,7 @@ export class WorldDestructionSystem {
     this.rubbleRodGeo.userData.shared = true
 
     this.capSphereGeo = new T.SphereGeometry(1, 44, 28)
-    for (let i = 0; i < MAX_CARVES; i++) {
+    for (let i = 0; i < MAX_CAP_SLOTS; i++) {
       const { mat, capUniforms } = createInteriorCapPbrMaterial(this.uniforms)
       const mesh = new T.Mesh(this.capSphereGeo, mat)
       mesh.visible = false
@@ -1672,6 +1942,8 @@ export class WorldDestructionSystem {
         cos: Math.cos(sp.yaw),
         sin: Math.sin(sp.yaw),
         carved: false,
+        collapsed: false,
+        initiallyGrounded: false,
         leaves: [
           {
             minX: -sp.w * 0.5,
@@ -1686,6 +1958,8 @@ export class WorldDestructionSystem {
       })
     }
 
+    this.computeInitialGroundedness()
+
     sectorRoot.traverse((obj) => {
       if (!(obj instanceof T.Mesh)) return
       if (obj.userData.noCarve) return
@@ -1697,6 +1971,31 @@ export class WorldDestructionSystem {
         origDepth: obj.customDepthMaterial,
       })
     })
+  }
+
+  /**
+   * Bind glass window frame/pane meshes for Nova-only razor-edge shearing
+   * (HE blasts cleanly collapse whole frames instead of leaving half-sheared black boxes).
+   */
+  bindDestructibleGlassRoot(glassRootObjects: readonly T.Object3D[]) {
+    this.destructibleBindings.length = 0
+    for (let i = 0; i < glassRootObjects.length; i++) {
+      glassRootObjects[i].traverse((obj) => {
+        if (!(obj instanceof T.Mesh)) return
+        if (obj.userData.noCarve) return
+        const mat = obj.material
+        if (!mat) return
+        this.destructibleBindings.push({
+          mesh: obj,
+          origMat: Array.isArray(mat) ? [...mat] : mat,
+          origDepth: obj.customDepthMaterial,
+          novaOnly: true,
+        })
+      })
+    }
+    if (this.carveVisualsActive && this.destructibleBindings.length > 0) {
+      this.applyBindings(this.destructibleBindings, this.ownedMaterials, this.destructibleClonedBySrc, true)
+    }
   }
 
   /** Register an exterior persistent world mesh (desert sand, boulders, pebbles, bushes, contact shadows) for lazy carve shader swapping. */
@@ -1729,11 +2028,12 @@ export class WorldDestructionSystem {
     bindings: CarveMeshBinding[],
     ownedBucket: T.Material[],
     clonedBySrc: Map<T.Material, T.Material>,
+    novaOnly = false,
   ) {
     const getCarved = (src: T.Material): T.Material => {
       if (src.userData.__osoCarveInjected) return src
       if (src.userData.carveInPlace) {
-        injectCarveUniforms(src, this.uniforms)
+        injectCarveUniforms(src, this.uniforms, 'carve-v3', novaOnly)
         return src
       }
       let cloned = clonedBySrc.get(src)
@@ -1741,7 +2041,7 @@ export class WorldDestructionSystem {
         cloned = src.clone()
         cloned.onBeforeCompile = src.onBeforeCompile
         cloned.customProgramCacheKey = src.customProgramCacheKey
-        injectCarveUniforms(cloned, this.uniforms)
+        injectCarveUniforms(cloned, this.uniforms, 'carve-v3', novaOnly)
         clonedBySrc.set(src, cloned)
         ownedBucket.push(cloned)
       }
@@ -1758,12 +2058,14 @@ export class WorldDestructionSystem {
     bindings: CarveMeshBinding[],
     ownedBucket: T.Material[],
     clonedBySrc: Map<T.Material, T.Material>,
+    novaOnly = false,
   ) {
-    this.prepareBindings(bindings, ownedBucket, clonedBySrc)
+    this.prepareBindings(bindings, ownedBucket, clonedBySrc, novaOnly)
+    const depthMat = novaOnly ? this.carveDepthNovaMat : this.carveDepthMat
     for (const b of bindings) {
       if (b.carveMat) b.mesh.material = b.carveMat
       if (b.mesh.castShadow && !b.origDepth) {
-        b.mesh.customDepthMaterial = this.carveDepthMat
+        b.mesh.customDepthMaterial = depthMat
       }
     }
   }
@@ -1777,9 +2079,12 @@ export class WorldDestructionSystem {
     depthGroup: T.Group
     dispose: () => void
   } {
-    this.prepareBindings(this.sectorBindings, this.ownedMaterials, this.sectorClonedBySrc)
+    this.prepareBindings(this.sectorBindings, this.ownedMaterials, this.sectorClonedBySrc, false)
+    if (this.destructibleBindings.length > 0) {
+      this.prepareBindings(this.destructibleBindings, this.ownedMaterials, this.destructibleClonedBySrc, true)
+    }
     if (includeWorld) {
-      this.prepareBindings(this.worldBindings, this.ownedWorldMaterials, this.worldClonedBySrc)
+      this.prepareBindings(this.worldBindings, this.ownedWorldMaterials, this.worldClonedBySrc, false)
     }
 
     const worldGroup = new T.Group()
@@ -1829,6 +2134,7 @@ export class WorldDestructionSystem {
     }
 
     addBindingProxies(this.sectorBindings)
+    addBindingProxies(this.destructibleBindings)
     if (includeWorld) addBindingProxies(this.worldBindings)
 
     const craterGeo = new T.PlaneGeometry(1, 1)
@@ -1849,6 +2155,7 @@ export class WorldDestructionSystem {
         new T.Mesh(this.rubbleBoxGeo, this.carveDepthDoubleMat),
         new T.Mesh(this.rubbleBoxGeo, this.carveDepthMapMat),
         new T.Mesh(this.rubbleBoxGeo, this.carveDepthDoubleMapMat),
+        new T.Mesh(this.rubbleBoxGeo, this.carveDepthNovaMat),
       )
     }
     if (sawShadowInstanced || includeWorld) {
@@ -1876,14 +2183,21 @@ export class WorldDestructionSystem {
   private activateCarveVisuals() {
     if (this.carveVisualsActive) return
     this.carveVisualsActive = true
-    this.applyBindings(this.sectorBindings, this.ownedMaterials, this.sectorClonedBySrc)
-    this.applyBindings(this.worldBindings, this.ownedWorldMaterials, this.worldClonedBySrc)
+    this.applyBindings(this.sectorBindings, this.ownedMaterials, this.sectorClonedBySrc, false)
+    if (this.destructibleBindings.length > 0) {
+      this.applyBindings(this.destructibleBindings, this.ownedMaterials, this.destructibleClonedBySrc, true)
+    }
+    this.applyBindings(this.worldBindings, this.ownedWorldMaterials, this.worldClonedBySrc, false)
   }
 
   private deactivateCarveVisuals() {
     if (!this.carveVisualsActive) return
     this.carveVisualsActive = false
     for (const b of this.sectorBindings) {
+      b.mesh.material = b.origMat
+      b.mesh.customDepthMaterial = b.origDepth
+    }
+    for (const b of this.destructibleBindings) {
       b.mesh.material = b.origMat
       b.mesh.customDepthMaterial = b.origDepth
     }
@@ -1942,6 +2256,7 @@ export class WorldDestructionSystem {
   }
 
   private reconcileBoxLeaves(tb: TrackedBox) {
+    if (tb.collapsed) return
     const fullBox = this.fullLocalBox(tb)
     let leaves: LocalBox[] = [fullBox]
     let hitAny = false
@@ -1958,13 +2273,18 @@ export class WorldDestructionSystem {
       tb.subColliders.length = 0
       tb.leaves = [fullBox]
       tb.carved = false
-      tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
-      tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
-      tb.collider.setEnabled(true)
+      if (tb.collider) {
+        tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
+        tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
+        tb.collider.setEnabled(true)
+      }
+      if (tb.attachedObjects) {
+        for (const obj of tb.attachedObjects) obj.visible = true
+      }
     }
   }
 
-  /** Purge any carved sub-colliders, records, caps, craters & rubble tied to the Ironspire Base when `craterBase('nova')` swaps intact -> obsidian mega-crater. */
+  /** Purge any carved sub-colliders, records, collapses, caps, craters & rubble tied to the Ironspire Base when `craterBase('nova')` swaps intact -> obsidian mega-crater. */
   clearBaseCarvings() {
     let dirty = false
     this.epicenterClearPos = null
@@ -1983,7 +2303,16 @@ export class WorldDestructionSystem {
       }
       tb.subColliders.length = 0
       tb.carved = false
+      tb.collapsed = false
       tb.leaves = [this.fullLocalBox(tb)]
+    }
+
+    let purgedCollapse = false
+    for (let i = this.collapses.length - 1; i >= 0; i--) {
+      if (this.collapses[i].isBase) {
+        this.collapses.splice(i, 1)
+        purgedCollapse = true
+      }
     }
 
     if (baseBoxes.length > 0 && this.records.length > 0) {
@@ -2048,9 +2377,16 @@ export class WorldDestructionSystem {
         }
 
         this.syncUniforms()
-        if (this.records.length === 0) {
+        if (this.records.length === 0 && this.collapses.length === 0) {
           this.deactivateCarveVisuals()
         }
+      } else if (purgedCollapse) {
+        this.syncUniforms()
+      }
+    } else if (purgedCollapse) {
+      this.syncUniforms()
+      if (this.records.length === 0 && this.collapses.length === 0) {
+        this.deactivateCarveVisuals()
       }
     }
 
@@ -2058,7 +2394,7 @@ export class WorldDestructionSystem {
   }
 
   /**
-   * Purge ONLY carved building-wall sub-colliders, interior caps & wall-mounted rebar for collapsed Ironspire
+   * Purge ONLY carved building-wall sub-colliders, collapses, interior caps & wall-mounted rebar for collapsed Ironspire
    * structures (`tb.isBase && !tb.isFloor`) while PRESERVING all live CSG-merged HE ground craters & crater rubble!
    */
   clearBaseWallCarvings() {
@@ -2073,8 +2409,18 @@ export class WorldDestructionSystem {
         tb.subColliders.length = 0
       }
       tb.carved = false
+      tb.collapsed = false
       tb.leaves = [this.fullLocalBox(tb)]
     }
+
+    let purgedCollapse = false
+    for (let i = this.collapses.length - 1; i >= 0; i--) {
+      if (this.collapses[i].isBase) {
+        this.collapses.splice(i, 1)
+        purgedCollapse = true
+      }
+    }
+    if (purgedCollapse) this.syncUniforms()
 
     for (const c of this.caps) {
       if (!c.active) continue
@@ -2146,8 +2492,80 @@ export class WorldDestructionSystem {
     return this.uniforms
   }
 
-  /** Exact CPU parity test for whether world point (x, y, z) falls inside any active HE/Nova carved void. */
+  /** Check whether a smaller blast is already completely contained within an existing larger carve cavity. */
+  isSwallowedByExistingCarve(center: Vec, radius: number): boolean {
+    for (let i = 0; i < this.records.length; i++) {
+      const rec = this.records[i]
+      if (rec.radius < radius + 0.5) continue
+      const d = rec.center.distanceTo(center)
+      if (d + radius * 0.65 <= rec.radius) return true
+    }
+    return false
+  }
+
+  /** Check whether world point (x, y, z) lies inside any structurally collapsed OBB region. */
+  isPointCollapsed(x: number, y: number, z: number, pad = 0): boolean {
+    const count = this.collapses.length
+    if (count === 0 || y <= 0.045) return false
+    for (let i = 0; i < count; i++) {
+      const c = this.collapses[i]
+      const dy = Math.abs(y - c.cy)
+      if (dy > c.hy + pad) continue
+      const dx = x - c.cx
+      const dz = z - c.cz
+      const cc = Math.cos(c.yaw)
+      const ss = Math.sin(c.yaw)
+      const lx = dx * cc - dz * ss
+      const lz = dx * ss + dz * cc
+      if (Math.abs(lx) <= c.hx + pad && Math.abs(lz) <= c.hz + pad) return true
+    }
+    return false
+  }
+
+  /**
+   * Exact CPU parity test for whether world point (x, y, z) lies inside ANY surviving solid architectural volume
+   * (non-floor TrackedBox leaf, or un-cratered ground at y <= 0.08) and NOT inside a carved void or collapsed region.
+   */
+  hasSolidSupportAt(x: number, y: number, z: number, pad = 0.06, includeVisualOnly = true): boolean {
+    if (this.isPointCarved(x, y, z, -0.02)) return false
+    if (this.isPointCollapsed(x, y, z, 0)) return false
+    if (y <= 0.08) {
+      const gs = this.sampleGroundSurface(x, z)
+      if (!gs.inside || gs.y >= y - 0.14) return true
+    }
+    for (let i = 0; i < this.boxes.length; i++) {
+      const tb = this.boxes[i]
+      if (tb.isFloor || tb.collapsed || tb.leaves.length === 0) continue
+      if (!includeVisualOnly && tb.visualOnly) continue
+      if (!tb.carved && tb.collider && !tb.collider.isEnabled()) continue
+      const dy = y - tb.y
+      if (Math.abs(dy) > tb.h * 0.5 + pad) continue
+      const dx = x - tb.x
+      const dz = z - tb.z
+      const lx = dx * tb.cos - dz * tb.sin
+      if (Math.abs(lx) > tb.w * 0.5 + pad) continue
+      const lz = dx * tb.sin + dz * tb.cos
+      if (Math.abs(lz) > tb.d * 0.5 + pad) continue
+      for (let li = 0; li < tb.leaves.length; li++) {
+        const lf = tb.leaves[li]
+        if (
+          lx >= lf.minX - pad &&
+          lx <= lf.maxX + pad &&
+          dy >= lf.minY - pad &&
+          dy <= lf.maxY + pad &&
+          lz >= lf.minZ - pad &&
+          lz <= lf.maxZ + pad
+        ) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  /** Exact CPU parity test for whether world point (x, y, z) falls inside any active HE/Nova carved void or collapsed structure. */
   isPointCarved(x: number, y: number, z: number, pad = 0): boolean {
+    if (y > 0.045 && this.isPointCollapsed(x, y, z, pad)) return true
     const count = this.records.length
     if (count === 0) return false
     for (let i = 0; i < count; i++) {
@@ -2176,9 +2594,14 @@ export class WorldDestructionSystem {
         }
         const maxR = rec.radius * 1.02 + Math.max(0, pad)
         if (distSq >= maxR * maxR) continue
-        const qx = x * 2.15 + rec.seed * 1.7
-        const qy = y * 2.15 + rec.seed * 0.9
-        const qz = z * 2.15 - rec.seed * 1.3
+        const dist = Math.sqrt(distSq)
+        const invD = dist > 1e-5 ? 1 / dist : 0
+        const dirX = dist > 1e-5 ? dx * invD : 0
+        const dirY = dist > 1e-5 ? dy * invD : 1
+        const dirZ = dist > 1e-5 ? dz * invD : 0
+        const qx = dirX * 3.1 + rec.seed * 1.7
+        const qy = dirY * 3.1 + rec.seed * 0.9
+        const qz = dirZ * 3.1 - rec.seed * 1.3
         const a = Math.sin(qx * 1.7 + Math.cos(qz * 2.1)) * Math.cos(qy * 1.9 + Math.sin(qx * 1.3))
         const b = Math.sin(qz * 3.8 - qx * 2.9 + rec.seed) * Math.cos(qy * 3.4 + qz * 2.2)
         const jag = a * 0.62 + b * 0.38
@@ -2190,16 +2613,249 @@ export class WorldDestructionSystem {
     return false
   }
 
+  private buildLeafNode(tb: TrackedBox, leafIdx: number, leaf: LocalBox): LeafNode {
+    const hx = (leaf.maxX - leaf.minX) * 0.5
+    const hy = (leaf.maxY - leaf.minY) * 0.5
+    const hz = (leaf.maxZ - leaf.minZ) * 0.5
+    const mx = (leaf.minX + leaf.maxX) * 0.5
+    const my = (leaf.minY + leaf.maxY) * 0.5
+    const mz = (leaf.minZ + leaf.maxZ) * 0.5
+    const wx = tb.x + mx * tb.cos + mz * tb.sin
+    const wy = tb.y + my
+    const wz = tb.z - mx * tb.sin + mz * tb.cos
+    const absCos = Math.abs(tb.cos)
+    const absSin = Math.abs(tb.sin)
+    const extX = hx * absCos + hz * absSin
+    const extZ = hx * absSin + hz * absCos
+    return {
+      tb,
+      leafIdx,
+      leaf,
+      wx,
+      wy,
+      wz,
+      hx,
+      hy,
+      hz,
+      cos: tb.cos,
+      sin: tb.sin,
+      aMinX: wx - extX,
+      aMaxX: wx + extX,
+      aMinY: wy - hy,
+      aMaxY: wy + hy,
+      aMinZ: wz - extZ,
+      aMaxZ: wz + extZ,
+    }
+  }
+
+  private isLeafGrounded(n: LeafNode, checkCraters: boolean): boolean {
+    if (n.tb.indestructible || n.tb.noCollapse) return true
+    if (n.aMinY > 0.22) return false
+    if (!checkCraters || this.records.length === 0) return true
+    const maxDrop = 0.42
+    const checkPt = (sx: number, sz: number): boolean => {
+      const gs = this.sampleGroundSurface(sx, sz)
+      return !gs.inside || gs.y >= n.aMinY - maxDrop
+    }
+    if (checkPt(n.wx, n.wz)) return true
+    const sx = n.hx * 0.82
+    const sz = n.hz * 0.82
+    for (const dx of [-sx, sx]) {
+      for (const dz of [-sz, sz]) {
+        const px = n.wx + dx * n.cos + dz * n.sin
+        const pz = n.wz - dx * n.sin + dz * n.cos
+        if (checkPt(px, pz)) return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * One-time baseline connectivity pass at sector bind time so every genuinely grounded building
+   * structure is tracked and any intentionally decorative floating mesh is never falsely collapsed.
+   */
+  private computeInitialGroundedness() {
+    const nodes: LeafNode[] = []
+    for (let i = 0; i < this.boxes.length; i++) {
+      const tb = this.boxes[i]
+      if (tb.isFloor || tb.leaves.length === 0) continue
+      nodes.push(this.buildLeafNode(tb, 0, tb.leaves[0]))
+    }
+    const n = nodes.length
+    if (n === 0) return
+    const visited = new Uint8Array(n)
+    const queue: number[] = []
+    for (let i = 0; i < n; i++) {
+      if (this.isLeafGrounded(nodes[i], false)) {
+        visited[i] = 1
+        queue.push(i)
+      }
+    }
+    let head = 0
+    while (head < queue.length) {
+      const curIdx = queue[head++]
+      const cur = nodes[curIdx]
+      for (let j = 0; j < n; j++) {
+        if (visited[j]) continue
+        if (leavesTouch(cur, nodes[j])) {
+          visited[j] = 1
+          queue.push(j)
+        }
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      nodes[i].tb.initiallyGrounded = visited[i] === 1
+    }
+  }
+
+  /**
+   * Run structural connectivity BFS across all surviving leaves of initially-grounded structures.
+   * Any disconnected upper wall, watchtower top, gantry beam, roof slab, mullion, skylight beam,
+   * stacked container, or undermined fragment that lost all paths to solid ground collapses cleanly!
+   */
+  private evaluateStructuralCollapse(
+    mode: CarveMode,
+    blastCenter: Vec,
+    blastRadius: number,
+    recordId: number,
+    seed: number,
+  ): CollapsedPieceEvent[] {
+    const nodes: LeafNode[] = []
+    for (let i = 0; i < this.boxes.length; i++) {
+      const tb = this.boxes[i]
+      if (tb.isFloor || tb.collapsed || !tb.initiallyGrounded || tb.leaves.length === 0) continue
+      if (!tb.carved && tb.collider && !tb.collider.isEnabled()) continue
+      for (let li = 0; li < tb.leaves.length; li++) {
+        const lf = tb.leaves[li]
+        if (lf.maxX - lf.minX < 0.05 || lf.maxY - lf.minY < 0.05 || lf.maxZ - lf.minZ < 0.05) continue
+        nodes.push(this.buildLeafNode(tb, li, lf))
+      }
+    }
+    const n = nodes.length
+    if (n === 0) return []
+
+    const visited = new Uint8Array(n)
+    const queue: number[] = []
+    for (let i = 0; i < n; i++) {
+      if (this.isLeafGrounded(nodes[i], true)) {
+        visited[i] = 1
+        queue.push(i)
+      }
+    }
+
+    let head = 0
+    while (head < queue.length) {
+      const curIdx = queue[head++]
+      const cur = nodes[curIdx]
+      for (let j = 0; j < n; j++) {
+        if (visited[j]) continue
+        if (leavesTouch(cur, nodes[j])) {
+          visited[j] = 1
+          queue.push(j)
+        }
+      }
+    }
+
+    const collapsedByBox = new Map<TrackedBox, Set<number>>()
+    for (let i = 0; i < n; i++) {
+      if (visited[i]) continue
+      const nd = nodes[i]
+      let set = collapsedByBox.get(nd.tb)
+      if (!set) {
+        set = new Set<number>()
+        collapsedByBox.set(nd.tb, set)
+      }
+      set.add(nd.leafIdx)
+    }
+
+    if (collapsedByBox.size === 0) return []
+
+    const events: CollapsedPieceEvent[] = []
+    for (const [tb, idxSet] of collapsedByBox) {
+      const collapsedLeaves: LocalBox[] = []
+      const survivingLeaves: LocalBox[] = []
+      for (let li = 0; li < tb.leaves.length; li++) {
+        if (idxSet.has(li)) collapsedLeaves.push(tb.leaves[li])
+        else survivingLeaves.push(tb.leaves[li])
+      }
+
+      const mergedCollapsed = mergeLeaves(collapsedLeaves, true)
+      const isWholeBox = survivingLeaves.length === 0
+      if (isWholeBox) {
+        tb.collapsed = true
+        if (tb.attachedObjects) {
+          for (const obj of tb.attachedObjects) obj.visible = false
+        }
+      }
+      this.commitBoxLeaves(tb, survivingLeaves)
+
+      // Record visual collapse OBBs so baked static meshes, decals, blood & shadows discard collapsed chunks cleanly!
+      // Whenever 100% of a box is gone (`isWholeBox`), cover the entire original box (+ collapsePad) in ONE record
+      // so zero carved-edge jag slivers, ribs, latches, or labels can ever remain hovering!
+      const recordList = isWholeBox ? [this.fullLocalBox(tb)] : mergedCollapsed
+      for (let k = 0; k < recordList.length; k++) {
+        const lf = recordList[k]
+        const hx = (lf.maxX - lf.minX) * 0.5
+        const hy = (lf.maxY - lf.minY) * 0.5
+        const hz = (lf.maxZ - lf.minZ) * 0.5
+        if (hx < 0.03 || hy < 0.03 || hz < 0.03) continue
+        const mx = (lf.minX + lf.maxX) * 0.5
+        const my = (lf.minY + lf.maxY) * 0.5
+        const mz = (lf.minZ + lf.maxZ) * 0.5
+        const cx = tb.x + mx * tb.cos + mz * tb.sin
+        const cy = tb.y + my
+        const cz = tb.z - mx * tb.sin + mz * tb.cos
+
+        if (this.collapses.length >= MAX_COLLAPSES) {
+          this.collapses.shift()
+        }
+        const extraPad = isWholeBox ? (tb.collapsePad ?? 0) : 0
+        this.collapses.push({
+          cx,
+          cy,
+          cz,
+          yaw: tb.yaw,
+          hx: hx + extraPad,
+          hy: hy + (extraPad > 0 ? Math.min(0.08, extraPad) : 0),
+          hz: hz + extraPad,
+          mode,
+          isBase: !!tb.isBase,
+        })
+
+        const size = new V(hx * 2, hy * 2, hz * 2)
+        const center = new V(cx, cy, cz)
+        const volume = size.x * size.y * size.z
+        const maxExtent = Math.max(hx, hy, hz)
+        const wasVaporized =
+          mode === 'nova' && center.distanceTo(blastCenter) <= blastRadius + maxExtent * 0.55
+        const material: 'concrete' | 'metal' = tb.structureMaterial ?? 'concrete'
+        events.push({ center, size, volume, mode, material, wasVaporized })
+
+        if (!wasVaporized && volume >= 0.25) {
+          this.spawnCollapsedPieceRubble(center, size, tb.yaw, material, seed + k * 7.3, recordId)
+        }
+      }
+    }
+
+    return events
+  }
+
   /**
    * Carve a 3D blast breach ('he') or exact spherical void ('nova') into static geometry & physics!
-   * Overlapping ground craters automatically merge into ONE seamless CSG-union sculpted terrain mesh!
+   * Overlapping ground craters automatically merge into ONE seamless CSG-union sculpted terrain mesh,
+   * and any disconnected architectural superstructures lose support and collapse cleanly!
    */
   applyCarve(
     center: Vec,
     radius: number,
     mode: CarveMode,
     opts?: CarveOptions,
-  ): { wallsBreached: number; groundCratered: boolean; groundRadius: number } {
+  ): {
+    wallsBreached: number
+    groundCratered: boolean
+    groundRadius: number
+    collapsed: CollapsedPieceEvent[]
+  } {
     const safeR = Math.max(0.5, radius)
     const seed = (this.seedCounter++ * 1.6180339) % 97.3
     const groundRad =
@@ -2232,9 +2888,9 @@ export class WorldDestructionSystem {
     let groundCratered = false
 
     for (const tb of this.boxes) {
-      if (tb.indestructible) continue
+      if (tb.indestructible || tb.collapsed) continue
       const hitEvicted = !!evicted && tb.carved && this.recordHitsBox(evicted, tb)
-      if (!hitEvicted && !tb.carved && !tb.collider.isEnabled()) continue
+      if (!hitEvicted && !tb.carved && tb.collider && !tb.collider.isEnabled()) continue
       const hitRec = this.recordHitsBox(rec, tb)
       if (!hitEvicted && !hitRec) continue
 
@@ -2243,34 +2899,73 @@ export class WorldDestructionSystem {
       } else {
         const nextLeaves = this.carveBoxLeavesWithRecord(tb, tb.leaves, rec)
         this.commitBoxLeaves(tb, nextLeaves)
+        // If carving obliterated 100% of a non-floor box's physics leaves, also visually collapse the box so
+        // zero protruding ribs, latches, labels, or jagged skin slivers ever hover in mid-air!
+        if (!tb.isFloor && nextLeaves.length === 0 && !tb.collapsed) {
+          tb.collapsed = true
+          if (tb.attachedObjects) {
+            for (const obj of tb.attachedObjects) obj.visible = false
+          }
+          const extraPad = tb.collapsePad ?? 0
+          if (this.collapses.length >= MAX_COLLAPSES) {
+            this.collapses.shift()
+          }
+          this.collapses.push({
+            cx: tb.x,
+            cy: tb.y,
+            cz: tb.z,
+            yaw: tb.yaw,
+            hx: tb.w * 0.5 + extraPad,
+            hy: tb.h * 0.5 + (extraPad > 0 ? Math.min(0.08, extraPad) : 0),
+            hz: tb.d * 0.5 + extraPad,
+            mode,
+            isBase: !!tb.isBase,
+          })
+        }
       }
-      collidersModified = true
+      if (!tb.visualOnly) collidersModified = true
       if (hitRec) {
         if (tb.isFloor) {
           groundCratered = true
         } else {
           wallsBreached++
-          affectedWallBoxes.push(tb)
+          if (!tb.visualOnly) affectedWallBoxes.push(tb)
         }
       }
     }
 
     if (!groundCratered) rec.groundRadius = 0
-    this.syncUniforms()
 
-    if (affectedWallBoxes.length > 0) {
-      if (affectedWallBoxes.length > MAX_CAP_BOXES) {
-        affectedWallBoxes.sort((a, b) => b.w * b.h * b.d - a.w * a.h * a.d)
-      }
-      const capBoxes = affectedWallBoxes.slice(0, MAX_CAP_BOXES)
-      this.activateInteriorCap(recIdx, rec, capBoxes)
-    }
-
-    // Rebuild unified CSG-merged ground crater clusters BEFORE spawning new crater-conforming rubble
-    // so new rubble & any existing nearby rubble conform cleanly to the exact merged crater terrain!
+    // Rebuild unified CSG-merged ground crater clusters BEFORE structural collapse & rubble placement
+    // so crater-undermining checks & rubble seating read the exact new crater surface!
     if ((groundCratered && rec.groundRadius >= 0.45) || (!!evicted && evicted.groundRadius >= 0.45)) {
       this.rebuildUnifiedGroundCraters()
       collidersModified = true
+    }
+
+    // Evaluate structural connectivity across all surviving walls/roofs/columns/beams & collapse floating remnants!
+    let collapsed: CollapsedPieceEvent[] = []
+    if (wallsBreached > 0 || groundCratered) {
+      collapsed = this.evaluateStructuralCollapse(mode, center, safeR, rec.id, seed)
+      if (collapsed.length > 0) collidersModified = true
+    }
+
+    // Sync carved spheres + collapsed structural OBBs to GPU DataTexture
+    this.syncUniforms()
+
+    // Prune any previously wall-mounted breach rebar whose concrete anchor was carved or collapsed,
+    // AND prune any stale interior cross-section caps tied to collapsed/obliterated boxes!
+    this.pruneDetachedWallRubble()
+    this.pruneStaleCaps()
+
+    if (affectedWallBoxes.length > 0) {
+      const survivingCapBoxes = affectedWallBoxes.filter((b) => !b.collapsed && b.leaves.length > 0)
+      if (survivingCapBoxes.length > 0) {
+        if (survivingCapBoxes.length > MAX_CAP_BOXES) {
+          survivingCapBoxes.sort((a, b) => b.w * b.h * b.d - a.w * a.h * a.d)
+        }
+        this.activateInteriorCap(recIdx, rec, survivingCapBoxes.slice(0, MAX_CAP_BOXES))
+      }
     }
 
     if (mode === 'nova') {
@@ -2290,20 +2985,26 @@ export class WorldDestructionSystem {
       this.world.propagateModifiedBodyPositionsToColliders()
     }
 
-    return { wallsBreached, groundCratered, groundRadius: rec.groundRadius }
+    return { wallsBreached, groundCratered, groundRadius: rec.groundRadius, collapsed }
   }
 
   private commitBoxLeaves(tb: TrackedBox, nextLeaves: LocalBox[]) {
     if (!tb.carved) {
       tb.carved = true
-      tb.collider.setCollisionGroups(0)
-      tb.collider.setSolverGroups(0)
-      tb.collider.setEnabled(false)
+      if (tb.collider) {
+        tb.collider.setCollisionGroups(0)
+        tb.collider.setSolverGroups(0)
+        tb.collider.setEnabled(false)
+      }
     } else {
       for (const sc of tb.subColliders) this.world.removeCollider(sc, true)
       tb.subColliders.length = 0
     }
     tb.leaves = nextLeaves
+    if (nextLeaves.length === 0 && tb.attachedObjects) {
+      for (const obj of tb.attachedObjects) obj.visible = false
+    }
+    if (tb.visualOnly || !tb.collider) return
     _tmpQuat.setFromAxisAngle(_up, tb.yaw)
     for (const leaf of nextLeaves) {
       const hx = (leaf.maxX - leaf.minX) * 0.5
@@ -2320,6 +3021,32 @@ export class WorldDestructionSystem {
         R.ColliderDesc.cuboid(hx, hy, hz).setTranslation(wx, wy, wz).setRotation(_tmpQuat),
       )
       tb.subColliders.push(col)
+    }
+  }
+
+  /** Drop collapsed or 0-leaf boxes from all active CavityCapSlots so no phantom brown shells hover in mid-air! */
+  private pruneStaleCaps() {
+    for (const c of this.caps) {
+      if (!c.active) continue
+      const surviving = c.boxes.filter((b) => !b.collapsed && b.leaves.length > 0)
+      if (surviving.length === 0) {
+        c.active = false
+        c.recordIdx = -1
+        c.boxes.length = 0
+        c.mesh.visible = false
+        c.capUniforms.uSelfIdx.value = -1
+        c.capUniforms.uBoxCount.value = 0
+      } else if (surviving.length !== c.boxes.length) {
+        c.boxes = surviving
+        const u = c.capUniforms
+        const n = Math.min(MAX_CAP_BOXES, surviving.length)
+        u.uBoxCount.value = n
+        for (let i = 0; i < n; i++) {
+          const b = surviving[i]
+          u.uBoxPosYaw.value[i].set(b.x, b.y, b.z, b.yaw)
+          u.uBoxHalf.value[i].set(b.w * 0.5, b.h * 0.5, b.d * 0.5, 1)
+        }
+      }
     }
   }
 
@@ -2581,7 +3308,7 @@ export class WorldDestructionSystem {
   }
 
   private enforceRubbleBudget() {
-    while (this.heRubbleGroup.children.length >= 36) {
+    while (this.heRubbleGroup.children.length >= 64) {
       // Evict oldest non-collapse rubble cluster first so major base collapse slabs persist
       const victim =
         this.heRubbleGroup.children.find((ch) => !ch.userData.collapseRubble) ??
@@ -2591,7 +3318,88 @@ export class WorldDestructionSystem {
     }
   }
 
-  /** Spawn gnarled concrete chunks & bent twisted steel rebar jutting out of an HE-blasted wall breach! */
+  /** Remove any wall-mounted breach rebar whose concrete wall anchor was subsequently carved or collapsed! */
+  private pruneDetachedWallRubble() {
+    for (let i = this.heRubbleGroup.children.length - 1; i >= 0; i--) {
+      const cluster = this.heRubbleGroup.children[i]
+      if (!cluster.userData.hasWallAnchors) continue
+      for (let j = cluster.children.length - 1; j >= 0; j--) {
+        const piece = cluster.children[j]
+        const anchor = piece.userData.wallAnchor as Vec | undefined
+        if (!anchor) continue
+        if (!this.hasSolidSupportAt(anchor.x, anchor.y, anchor.z, 0.06, false)) {
+          this.removeRubbleNode(piece)
+        }
+      }
+      if (cluster.children.length === 0) {
+        this.heRubbleGroup.remove(cluster)
+      }
+    }
+  }
+
+  /** Spawn grounded concrete/steel rubble pile directly beneath a structurally collapsed roof, wall, beam or tower! */
+  private spawnCollapsedPieceRubble(
+    center: Vec,
+    size: Vec,
+    yaw: number,
+    material: 'concrete' | 'metal',
+    seed: number,
+    recordId: number,
+  ) {
+    this.enforceRubbleBudget()
+    const r = random(Math.floor(Math.abs(seed) * 1013) + 521)
+    const cluster = group(this.heRubbleGroup)
+    cluster.userData.recordId = recordId
+
+    const spread = Math.max(0.65, Math.min(3.4, Math.max(size.x, size.z) * 0.45))
+    const slabCount = Math.max(2, Math.min(6, Math.round(Math.cbrt(size.x * size.y * size.z) * 1.4)))
+    for (let i = 0; i < slabCount; i++) {
+      const a = (i / slabCount) * Math.PI * 2 + (r() - 0.5) * 0.6
+      const dist = r() * spread
+      const rx = center.x + Math.cos(a) * dist
+      const rz = center.z + Math.sin(a) * dist
+      if (this.isInsideEpicenterClear(rx, rz)) continue
+      const sw = 0.42 + r() * Math.min(1.45, Math.max(0.5, size.x * 0.45))
+      const sh = 0.16 + r() * 0.22
+      const sd = 0.36 + r() * Math.min(1.25, Math.max(0.45, size.z * 0.45))
+      const mat =
+        material === 'metal'
+          ? i % 2 === 0
+            ? this.steelBeamMat
+            : this.scorchedMat
+          : i % 3 === 0
+            ? this.scorchedMat
+            : i % 2 === 0
+              ? this.rubbleMat
+              : this.slabMat
+      const piece = this.makeRubbleBox(cluster, mat, sw, sh, sd, false)
+      this.seatOnGround(
+        piece,
+        rx,
+        rz,
+        sh * 0.32,
+        new T.Euler((r() - 0.5) * 0.35, yaw + (r() - 0.5) * 1.4, (r() - 0.5) * 0.35),
+      )
+    }
+    if (material === 'metal' || size.x * size.y * size.z > 4.0) {
+      const beamLen = Math.min(2.6, Math.max(0.9, Math.max(size.x, size.z) * 0.5))
+      const bx = center.x + (r() - 0.5) * spread
+      const bz = center.z + (r() - 0.5) * spread
+      if (!this.isInsideEpicenterClear(bx, bz)) {
+        const beam = this.makeRubbleBox(cluster, this.steelBeamMat, beamLen, 0.14, 0.16, false)
+        this.seatOnGround(
+          beam,
+          bx,
+          bz,
+          0.04,
+          new T.Euler((r() - 0.5) * 0.35, yaw + r() * 2.4, (r() - 0.5) * 0.35),
+        )
+      }
+    }
+    if (cluster.children.length === 0) this.heRubbleGroup.remove(cluster)
+  }
+
+  /** Spawn gnarled concrete chunks & bent twisted steel rebar anchored ONLY into real surviving HE-blasted concrete rims! */
   private spawnHeBreachRubble(
     center: Vec,
     radius: number,
@@ -2601,13 +3409,13 @@ export class WorldDestructionSystem {
   ) {
     this.enforceRubbleBudget()
     const r = random(Math.floor(seed * 997) + 131)
-    const primary = boxes[0]
-    if (!primary) return
+    if (boxes.length === 0) return
 
     const allBaseWalls = boxes.every((b) => b.isBase && !b.isFloor)
     const wallCluster = group(this.heRubbleGroup)
     wallCluster.userData.recordId = recordId
     wallCluster.userData.onBaseWall = allBaseWalls
+    wallCluster.userData.hasWallAnchors = true
 
     const groundCluster = group(this.heRubbleGroup)
     groundCluster.userData.recordId = recordId
@@ -2615,26 +3423,23 @@ export class WorldDestructionSystem {
     const rodCount = Math.min(8, Math.max(4, Math.round(radius * 1.1)))
     for (let i = 0; i < rodCount; i++) {
       const theta = (i / rodCount) * Math.PI * 2 + (r() - 0.5) * 0.45
-      const phi = (r() - 0.35) * 1.25
+      const phi = (r() - 0.35) * 1.15
       const dirX = Math.cos(theta) * Math.cos(phi)
       const dirY = Math.sin(phi)
       const dirZ = Math.sin(theta) * Math.cos(phi)
-      const px = center.x + dirX * radius * 0.88
-      const py = Math.max(0.14, center.y + dirY * radius * 0.72)
-      const pz = center.z + dirZ * radius * 0.88
-      const dx = px - primary.x
-      const dy = py - primary.y
-      const dz = pz - primary.z
-      const lx = dx * primary.cos - dz * primary.sin
-      const lz = dx * primary.sin + dz * primary.cos
-      if (
-        Math.abs(lx) <= primary.w * 0.55 &&
-        Math.abs(dy) <= primary.h * 0.55 &&
-        Math.abs(lz) <= primary.d * 0.55
-      ) {
-        const rod = this.makeRubbleRod(wallCluster, this.rebarMat, 0.018, 0.55 + r() * 0.45)
+      // Probe slightly outside the carved breach rim to verify real surviving solid concrete anchor!
+      const rimR = radius * (0.94 + r() * 0.14)
+      const px = center.x + dirX * rimR
+      const py = Math.max(0.24, center.y + dirY * rimR * 0.85)
+      const pz = center.z + dirZ * rimR
+      const ax = px + dirX * 0.16
+      const ay = py + dirY * 0.12
+      const az = pz + dirZ * 0.16
+      if (!this.isPointCarved(ax, ay, az, 0) && this.hasSolidSupportAt(ax, ay, az, 0.06, false)) {
+        const rod = this.makeRubbleRod(wallCluster, this.rebarMat, 0.018, 0.48 + r() * 0.38)
         rod.position.set(px, py, pz)
-        rod.rotation.set((r() - 0.5) * 1.4, r() * 3.1, (r() - 0.5) * 1.4)
+        rod.rotation.set((r() - 0.5) * 1.3, r() * 3.1, (r() - 0.5) * 1.3)
+        rod.userData.wallAnchor = new V(ax, ay, az)
       }
       const rx = center.x + Math.cos(theta) * (radius * (0.45 + r() * 0.65))
       const rz = center.z + Math.sin(theta) * (radius * (0.45 + r() * 0.65))
@@ -2884,34 +3689,86 @@ export class WorldDestructionSystem {
 
   private syncUniforms() {
     const count = Math.min(MAX_CARVES, this.records.length)
+    const cCount = Math.min(MAX_COLLAPSES, this.collapses.length)
     this.uniforms.uCarveCount.value = count
-    const spArr = this.uniforms.uCarveSpheres.value
-    const mtArr = this.uniforms.uCarveMeta.value
+    this.uniforms.uCollapseCount.value = cCount
+    const buf = this.uniforms.dataBuf
+    const row1 = DATA_TEX_W * 4
+    const row2 = DATA_TEX_W * 8
+    const row3 = DATA_TEX_W * 12
+
     for (let i = 0; i < count; i++) {
       const r = this.records[i]
-      spArr[i].set(r.center.x, r.center.y, r.center.z, r.radius)
-      mtArr[i].set(r.mode === 'nova' ? 2 : 1, r.heat, r.seed, r.groundRadius)
+      const o0 = i * 4
+      buf[o0] = r.center.x
+      buf[o0 + 1] = r.center.y
+      buf[o0 + 2] = r.center.z
+      buf[o0 + 3] = r.radius
+      const o1 = row1 + o0
+      buf[o1] = r.mode === 'nova' ? 2 : 1
+      buf[o1 + 1] = r.heat
+      buf[o1 + 2] = r.seed
+      buf[o1 + 3] = r.groundRadius
     }
     for (let i = count; i < MAX_CARVES; i++) {
-      spArr[i].set(0, -9999, 0, 0)
-      mtArr[i].set(0, 0, 0, 0)
+      const o0 = i * 4
+      buf[o0] = 0
+      buf[o0 + 1] = -9999
+      buf[o0 + 2] = 0
+      buf[o0 + 3] = 0
+      const o1 = row1 + o0
+      buf[o1] = 0
+      buf[o1 + 1] = 0
+      buf[o1 + 2] = 0
+      buf[o1 + 3] = 0
     }
+
+    for (let i = 0; i < cCount; i++) {
+      const c = this.collapses[i]
+      const o2 = row2 + i * 4
+      buf[o2] = c.cx
+      buf[o2 + 1] = c.cy
+      buf[o2 + 2] = c.cz
+      buf[o2 + 3] = c.yaw
+      const o3 = row3 + i * 4
+      buf[o3] = c.hx
+      buf[o3 + 1] = c.hy
+      buf[o3 + 2] = c.hz
+      buf[o3 + 3] = c.mode === 'nova' ? 2 : 1
+    }
+    for (let i = cCount; i < MAX_COLLAPSES; i++) {
+      const o2 = row2 + i * 4
+      buf[o2] = 0
+      buf[o2 + 1] = -9999
+      buf[o2 + 2] = 0
+      buf[o2 + 3] = 0
+      const o3 = row3 + i * 4
+      buf[o3] = 0
+      buf[o3 + 1] = 0
+      buf[o3 + 2] = 0
+      buf[o3 + 3] = 0
+    }
+
+    this.uniforms.uDestructTex.value.needsUpdate = true
   }
 
   /** Cool glowing molten obsidian rims & HE breach embers smoothly down to dark volcanic obsidian glass. */
   update(worldDt: number) {
     if (!this.records.length || worldDt <= 0) return
     let dirty = false
+    const buf = this.uniforms.dataBuf
+    const row1 = DATA_TEX_W * 4
     for (let i = 0; i < this.records.length; i++) {
       const r = this.records[i]
       if (r.heat > 0) {
         const rate = r.mode === 'nova' ? 0.38 : r.radius >= 6.0 ? 0.12 : 0.32
         r.heat = Math.max(0, r.heat - worldDt * rate)
-        this.uniforms.uCarveMeta.value[i].y = r.heat
+        buf[row1 + i * 4 + 1] = r.heat
         dirty = true
       }
     }
     if (dirty) {
+      this.uniforms.uDestructTex.value.needsUpdate = true
       for (const c of this.caps) {
         if (c.active && c.recordIdx >= 0 && c.recordIdx < this.records.length) {
           c.capUniforms.uHeat.value = this.records[c.recordIdx].heat
@@ -2920,26 +3777,33 @@ export class WorldDestructionSystem {
     }
   }
 
-  /** Restore all carved walls, ground colliders, caps, unified crater patches & rubble back to pristine state. */
+  /** Restore all carved walls, collapsed structures, ground colliders, caps, unified crater patches & rubble back to pristine state. */
   reset() {
     let dirty = false
     this.epicenterClearPos = null
     this.epicenterClearRadius = 0
     for (const tb of this.boxes) {
-      if (tb.carved) {
+      if (tb.carved || tb.collapsed) {
         for (const sc of tb.subColliders) this.world.removeCollider(sc, true)
         tb.subColliders.length = 0
         tb.carved = false
+        tb.collapsed = false
         tb.leaves = [this.fullLocalBox(tb)]
-        tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
-        tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
-        tb.collider.setEnabled(true)
-        dirty = true
+        if (tb.collider) {
+          tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
+          tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
+          tb.collider.setEnabled(true)
+          dirty = true
+        }
+        if (tb.attachedObjects) {
+          for (const obj of tb.attachedObjects) obj.visible = true
+        }
       } else if (tb.leaves.length !== 1) {
         tb.leaves = [this.fullLocalBox(tb)]
       }
     }
     this.records.length = 0
+    this.collapses.length = 0
     this.syncUniforms()
     this.deactivateCarveVisuals()
     for (const c of this.caps) {
@@ -2976,6 +3840,7 @@ export class WorldDestructionSystem {
     }
     this.boxes.length = 0
     this.records.length = 0
+    this.collapses.length = 0
     this.syncUniforms()
     this.deactivateCarveVisuals()
     for (const c of this.caps) {
@@ -2996,7 +3861,9 @@ export class WorldDestructionSystem {
     for (const c of this.rubbleColliders) this.world.removeCollider(c, true)
     this.rubbleColliders.length = 0
     this.sectorBindings.length = 0
+    this.destructibleBindings.length = 0
     this.sectorClonedBySrc.clear()
+    this.destructibleClonedBySrc.clear()
     for (const m of this.ownedMaterials) m.dispose()
     this.ownedMaterials.length = 0
     if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
@@ -3018,7 +3885,9 @@ export class WorldDestructionSystem {
     this.carveDepthDoubleMat.dispose()
     this.carveDepthMapMat.dispose()
     this.carveDepthDoubleMapMat.dispose()
+    this.carveDepthNovaMat.dispose()
     this.depthDummyTex.dispose()
+    this.uniforms.uDestructTex.value.dispose()
     this.capSphereGeo.dispose()
     this.rubbleBoxGeo.dispose()
     this.rubbleRodGeo.dispose()
