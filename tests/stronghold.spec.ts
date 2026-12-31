@@ -380,3 +380,196 @@ test('Sector 04 browser HUD: Sector Select menu 4th card, subsystem chips, corne
 
   expect(errors).toEqual([])
 })
+
+test('Sector 04 Base Assault dynamics: zero-cooldown multi-drop, base-wide alarm & coordinated rally, escalating enemy QRF & base-lost collapse', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const redrockUrl = '/src/redrock.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { REDROCK_CORE_POS }: typeof import('../src/redrock') = await import(redrockUrl)
+
+    const g = await createSandbox()
+    g.setSeed(9404)
+    g.setMode('stronghold')
+    g.settings.god = true
+
+    const run = (ticks: number) => {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    const aimAt = (target: InstanceType<typeof V>) => {
+      g.look()
+      const d = target.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(Math.max(-0.99, Math.min(0.99, d.y)))
+      g.yaw = Math.atan2(-d.x, -d.z)
+      g.look()
+    }
+
+    const killBotReliably = (b: (typeof g.bots)[number]) => {
+      g.selectWeapon('m90')
+      for (let attempt = 0; attempt < 3 && b.anatomy.alive; attempt++) {
+        const bp = b.body.translation()
+        g.player.setTranslation(new V(bp.x, bp.y, bp.z + 2.4), true)
+        g.world.propagateModifiedBodyPositionsToColliders()
+        g.sync(1)
+        const headPt = new V()
+        b.model.head.getWorldPosition(headPt)
+        aimAt(headPt)
+        g.key('Fire')
+        run(2)
+        g.keys.delete('Fire')
+        run(62)
+      }
+    }
+
+    // 1. Zero-cooldown multi-wave friendly drop pods in Base Assault (3 back-to-back drops -> 12 pods in flight cleanly!)
+    g.setReinforcementSize(4)
+    const drop1 = g.callFriendlyReinforcements(new V(-8, 0, 44))
+    const cdAfter1 = g.reinforcements.friendlyCooldown
+    const drop2 = g.canCallFriendlyReinforcements() && g.callFriendlyReinforcements(new V(0, 0, 44))
+    const cdAfter2 = g.reinforcements.friendlyCooldown
+    const drop3 = g.canCallFriendlyReinforcements() && g.callFriendlyReinforcements(new V(8, 0, 44))
+    const multiDropZeroCooldown = drop1 && drop2 && drop3 && cdAfter1 === 0 && cdAfter2 === 0
+    const twelvePodsInFlight = g.reinforcements.pendingFriendlyDeployCount === 12
+    run(220) // ~3.7s -> all 12 friendlies land intact!
+    const twelveFriendliesLanded = g.bots.filter((b) => b.team === 'friendly').length === 12
+
+    // 2. Hostile explosives NEVER self-destruct their own Command Core / subsystems while base is hostile!
+    const sh = g.sector.stronghold!
+    const coreHpBeforeEnemyBlast = sh.getSubsystem('core')!.hp
+    sh.applyBlast(REDROCK_CORE_POS, 6.0, 'grenade', g.fx, { attackerTeam: 'enemy' })
+    const enemyBlastProtectedOwnCore = sh.getSubsystem('core')!.hp === coreHpBeforeEnemyBlast
+
+    // 3. Assaulting Outer Checkpoint alarms the ENTIRE Redrock Stronghold (all zones alert + reserves deploy + distant defenders converge!)
+    g.reset()
+    g.settings.god = true
+    g.setReinforcementSize(4)
+    run(4)
+    const citadelDefender = g.bots.find((b) => b.team === 'enemy' && b.ai.zone === 'courtyard')!
+    const eastDepotDefender = g.bots.find((b) => b.team === 'enemy' && b.ai.zone === 'east_depot')!
+    const eastStartPos = new V(
+      eastDepotDefender.body.translation().x,
+      eastDepotDefender.body.translation().y,
+      eastDepotDefender.body.translation().z,
+    )
+    const startedStealth =
+      g.mission.alertLevel === 'stealth' &&
+      citadelDefender.ai.alertState === 'patrol' &&
+      eastDepotDefender.ai.alertState === 'patrol'
+
+    // Drop 2 friendly squads near Checkpoint Alpha -> battle erupts & whole base mobilizes!
+    g.callFriendlyReinforcements(new V(-4, 0, 30))
+    g.callFriendlyReinforcements(new V(4, 0, 30))
+    run(380) // ~6.3s -> pods land, checkpoint fire starts, whole stronghold alarms & reserves deploy!
+    const aliveEnemiesAfterAlarm = g.bots.filter((b) => b.team === 'enemy' && b.anatomy.alive)
+    const allZonesAlarmed =
+      g.mission.alertLevel === 'alarm' &&
+      aliveEnemiesAfterAlarm.length > 0 &&
+      aliveEnemiesAfterAlarm.every((b) => b.ai.alertState === 'alert')
+    const reservesMobilizedByAssault = g.mission.reservesActivated
+    const eastMovedToSupport =
+      !eastDepotDefender.anatomy.alive ||
+      Math.hypot(
+        eastDepotDefender.body.translation().x - eastStartPos.x,
+        eastDepotDefender.body.translation().z - eastStartPos.z,
+      ) > 4.0
+
+    // 4. Relentless Stronghold QRF Escalation: when defenders are thinned while Comms is online, enemies call QRF gunships!
+    let eliminated = 0
+    for (const b of g.bots) {
+      if (eliminated >= 8 || g.mission.dynamicQrfWavesSent >= 1) break
+      if (b.team !== 'enemy' || !b.anatomy.alive || b.ai.qrfCallTimer > 0) continue
+      killBotReliably(b)
+      if (!b.anatomy.alive) eliminated++
+    }
+    // Step up to 10s so surviving defender completes 3.2s flare call and QRF gunship(s) fly in and deploy troopers!
+    let sawQrfFlare = g.mission.qrfCallerBotIdx >= 0
+    for (let t = 0; t < 600 && g.mission.dynamicQrfWavesSent < 1; t++) {
+      g.tick()
+      if (!sawQrfFlare && g.mission.qrfCallerBotIdx >= 0) sawQrfFlare = true
+    }
+    run(220)
+    const strongholdQrfCalled =
+      (sawQrfFlare || g.mission.dynamicQrfWavesSent >= 1) &&
+      g.mission.dynamicQrfWavesSent >= 1 &&
+      g.reinforcements.enemyQrfDispatched >= 1 &&
+      !g.mission.baseLost
+
+    // 5. Base Lost Collapse: shatter the Command Core & wipe garrison down to <= 3 stragglers -> Syndicate Command aborts QRF!
+    // First wait for any active gunships to finish dropping troops
+    for (let t = 0; t < 360 && g.reinforcements.inboundGunshipCount > 0; t++) g.tick()
+    // Destroy fragile Core (with friendly damage) and thin defenders down to 2 survivors
+    sh.damageSubsystem(sh.getSubsystem('core')!, 500, g.fx)
+    g.mission.onSubsystemDestroyed('core', g.sector)
+    for (let pass = 0; pass < 3; pass++) {
+      const liveEnemiesNow = g.bots.filter((b) => b.team === 'enemy' && b.anatomy.alive)
+      if (liveEnemiesNow.length <= 2) break
+      for (const b of liveEnemiesNow.slice(0, liveEnemiesNow.length - 2)) {
+        killBotReliably(b)
+      }
+      for (let t = 0; t < 180 && g.reinforcements.inboundGunshipCount > 0; t++) g.tick()
+    }
+    run(12)
+    const qrfBeforeWait = g.reinforcements.enemyQrfDispatched
+    const baseDeclaredLost = g.mission.baseLost && g.mission.baseLostReason !== 'none'
+    // Advance 6s -> ZERO additional QRF calls or gunships once Syndicate Command declares the base lost!
+    run(360)
+    const qrfStoppedAfterBaseLost =
+      g.mission.qrfCallerBotIdx === -1 && g.reinforcements.enemyQrfDispatched === qrfBeforeWait
+
+    // 6. Clean 2-cycle reset -> strict zero scene / body / collider leaks!
+    g.reset()
+    run(4)
+    const c1Scene = g.scene.children.length
+    const c1Bodies = g.world.bodies.len()
+    const c1Colliders = g.world.colliders.len()
+    g.callFriendlyReinforcements(new V(0, 0, 44))
+    g.callFriendlyReinforcements(new V(6, 0, 44))
+    g.callEnemyQrf({ roles: ['rifleman', 'heavy', 'medic', 'grenadier'] })
+    run(220)
+    g.reset()
+    run(4)
+    const leakDelta = {
+      scene: g.scene.children.length - c1Scene,
+      bodies: g.world.bodies.len() - c1Bodies,
+      colliders: g.world.colliders.len() - c1Colliders,
+    }
+
+    return {
+      multiDropZeroCooldown,
+      twelvePodsInFlight,
+      twelveFriendliesLanded,
+      enemyBlastProtectedOwnCore,
+      startedStealth,
+      allZonesAlarmed,
+      reservesMobilizedByAssault,
+      eastMovedToSupport,
+      strongholdQrfCalled,
+      baseDeclaredLost,
+      qrfStoppedAfterBaseLost,
+      leakDelta,
+    }
+  })
+
+  expect(res).toEqual({
+    multiDropZeroCooldown: true,
+    twelvePodsInFlight: true,
+    twelveFriendliesLanded: true,
+    enemyBlastProtectedOwnCore: true,
+    startedStealth: true,
+    allZonesAlarmed: true,
+    reservesMobilizedByAssault: true,
+    eastMovedToSupport: true,
+    strongholdQrfCalled: true,
+    baseDeclaredLost: true,
+    qrfStoppedAfterBaseLost: true,
+    leakDelta: { scene: 0, bodies: 0, colliders: 0 },
+  })
+})

@@ -138,7 +138,7 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
     g.settings.friendlyFire = false
 
     // ------------------------------------------------------------------
-    // 4. Sandbox Unlimited Drops + Configurable Squad Size (6) + Autonomous AI-vs-AI Firefight
+    // 4. Sandbox Zero-Cooldown Unlimited Drops + Configurable Squad Size (6) + Autonomous AI-vs-AI Firefight
     // ------------------------------------------------------------------
     g.reset()
     g.settings.god = true
@@ -148,6 +148,9 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
     g.world.propagateModifiedBodyPositionsToColliders()
     g.setReinforcementSize(6)
     g.callFriendlyReinforcements(new V(0, 0, 8))
+    // Zero cooldown: can immediately call another drop on the very next tick without overwriting in-flight pods!
+    const zeroCooldownSandbox =
+      g.reinforcements.friendlyCooldown === 0 && g.canCallFriendlyReinforcements()
     let sawFriendlyShot = false
     const startEnemyAlive = g.activeEnemyCount()
     for (let t = 0; t < 220; t++) {
@@ -157,15 +160,15 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
     const sixFriendliesDeployed =
       g.activeFriendlyCount() >= 4 && g.bots.filter((b) => b.team === 'friendly').length === 6
 
-    // Sandbox unlimited: wait past 1.5s debounce and call a 2nd drop immediately!
+    // Unlimited back-to-back drops cleanly deploy a second squad!
     const secondDropAllowed =
       g.canCallFriendlyReinforcements() && g.callFriendlyReinforcements(new V(-5, 0, 8))
     for (let t = 0; t < 420; t++) {
       g.tick()
       if (!sawFriendlyShot && g.shots.some((s) => s.team === 'friendly')) sawFriendlyShot = true
     }
-    const unlimitedCappedAt12 =
-      g.activeFriendlyCount() <= 12 && g.bots.filter((b) => b.team === 'friendly').length >= 8
+    const unlimitedWithinCap =
+      g.activeFriendlyCount() <= g.friendlyCap() && g.bots.filter((b) => b.team === 'friendly').length >= 8
     const endEnemyAlive = g.activeEnemyCount()
     const sawEnemyVsFriendlyHit =
       g.friendlyCasualties > 0 ||
@@ -183,7 +186,7 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
         ))
 
     // ------------------------------------------------------------------
-    // 5. Mission Mode (Blackglass): Cooldown & Cap, Stealth Zero-QRF, Flare Call + Intercept, Armored QRF Gunship!
+    // 5. Mission Mode (Blackglass): Zero-Cooldown Multi-Drop, Stealth Zero-QRF, Flare Call + Intercept, QRF Gunship!
     // ------------------------------------------------------------------
     g.setReinforcementSize(4)
     g.setMode('mission')
@@ -196,12 +199,13 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
       g.mission.qrfCallerBotIdx === -1 &&
       g.reinforcements.enemyQrfDispatched === 0
 
-    // Mission friendly drop enforces 30s cooldown & cap!
-    const missionDropOk = g.callFriendlyReinforcements(new V(0, 0, 22))
-    const missionCooldownEnforced =
-      missionDropOk && g.reinforcements.friendlyCooldown > 25 && !g.canCallFriendlyReinforcements()
-    run(210)
-    const missionFourAllies = g.activeFriendlyCount() === 4
+    // Mission friendly drops also have ZERO cooldown and allow calling multiple squads back-to-back!
+    const missionDrop1Ok = g.callFriendlyReinforcements(new V(0, 0, 22))
+    const missionZeroCooldown =
+      missionDrop1Ok && g.reinforcements.friendlyCooldown === 0 && g.canCallFriendlyReinforcements()
+    const missionDrop2Ok = g.callFriendlyReinforcements(new V(-5, 0, 22))
+    run(220)
+    const missionMultiDropAllies = missionDrop2Ok && g.bots.filter((b) => b.team === 'friendly').length === 8
 
     // Clear friendly allies so we can cleanly test deterministic Enemy QRF Flare Call + Intercept Counterplay!
     g.reset()
@@ -362,14 +366,15 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
       hardenedDoubled,
       ffOnKilled,
       sixFriendliesDeployed,
+      zeroCooldownSandbox,
       secondDropAllowed,
-      unlimitedCappedAt12,
+      unlimitedWithinCap,
       sawFriendlyShot,
       sawEnemyVsFriendlyHit,
       friendliesEngagedAndDamaged,
       stealthZeroQrf,
-      missionCooldownEnforced,
-      missionFourAllies,
+      missionZeroCooldown,
+      missionMultiDropAllies,
       qrfFlareStarted,
       qrfIntercepted,
       gunshipDispatched,
@@ -398,14 +403,15 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
   expect(res.hardenedDoubled).toBe(true)
   expect(res.ffOnKilled).toBe(true)
   expect(res.sixFriendliesDeployed).toBe(true)
+  expect(res.zeroCooldownSandbox).toBe(true)
   expect(res.secondDropAllowed).toBe(true)
-  expect(res.unlimitedCappedAt12).toBe(true)
+  expect(res.unlimitedWithinCap).toBe(true)
   expect(res.sawFriendlyShot).toBe(true)
   expect(res.sawEnemyVsFriendlyHit).toBe(true)
   expect(res.friendliesEngagedAndDamaged).toBe(true)
   expect(res.stealthZeroQrf).toBe(true)
-  expect(res.missionCooldownEnforced).toBe(true)
-  expect(res.missionFourAllies).toBe(true)
+  expect(res.missionZeroCooldown).toBe(true)
+  expect(res.missionMultiDropAllies).toBe(true)
   expect(res.qrfFlareStarted).toBe(true)
   expect(res.qrfIntercepted).toBe(true)
   expect(res.gunshipDispatched).toBe(true)
