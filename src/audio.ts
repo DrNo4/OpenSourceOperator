@@ -3329,7 +3329,7 @@ export class AudioFX {
   // ==========================================================================
 
   /** LD-9 Valkyrie SOFLAM target-designation lock confirm */
-  airstrikeLock(nova?: boolean) {
+  airstrikeLock(nova?: boolean, mega = true) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = synthSr(this.ctx)
     const buf = this.bank.get('as:lock', () => synthDesignatorLock(sr))
@@ -3342,9 +3342,14 @@ export class AudioFX {
           ? this.lastStrikeOrdnance === 'novastrike'
           : undefined
     if (isNova === true) {
-      this.enqueueSlot0('novaDrone:orbit:1', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', true, v))
-      this.enqueueSlot0('novaDrone:player:1', 2, (v) => synthNovaDroneLaunch(sr, 'player', true, v))
-      this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
+      if (mega) {
+        this.enqueueSlot0('novaDrone:orbit:1', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', true, v))
+        this.enqueueSlot0('novaDrone:player:1', 2, (v) => synthNovaDroneLaunch(sr, 'player', true, v))
+        this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
+      } else {
+        this.enqueueSlot0('novaDrone:orbit:0', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', false, v))
+        this.enqueueSlot0('novaExp', 2, (v) => synthNovaDetonation(sr, false, v))
+      }
     } else if (isNova === false) {
       this.enqueueSingle('as:jet', () => synthJetFlyover(sr))
       this.enqueueSlot0('as:whistle', 3, (v) => synthBombWhistle(sr, v))

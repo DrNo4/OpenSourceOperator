@@ -1169,6 +1169,7 @@ export class Sandbox {
     this.airstrike = new AirstrikeController(scene)
     this.destruction = new WorldDestructionSystem(scene, this.world)
     this.gore.setCarveUniforms(this.destruction.getCarveUniforms())
+    this.fx.setCarveUniforms(this.destruction.getCarveUniforms())
     this.propModels = [propModel(false), propModel(true)]
     this.controller.enableAutostep(0.285, 0.17, false)
     this.controller.enableSnapToGround(0.24)
@@ -9446,7 +9447,7 @@ export class Sandbox {
       this.fx.burst(startPos, 0x9cf8ff, 10, 6.5)
       this.fx.audio.novaDroneLaunch(startPos, 'player', false)
     } else {
-      this.fx.audio.airstrikeLock(true)
+      this.fx.audio.airstrikeLock(true, false)
     }
     return true
   }
@@ -11077,7 +11078,7 @@ export class Sandbox {
       }
       const bPos = vec(b.body.translation())
       // Exact shortest distance from Nova center to the soldier's vertical body segment (feet..head)
-      const feetY = Math.max(0, bPos.y - 0.92)
+      const feetY = bPos.y - 0.92
       const headY = bPos.y + 0.72
       const clampedY = Math.max(feetY, Math.min(headY, center.y))
       const bodyDist = Math.hypot(bPos.x - center.x, clampedY - center.y, bPos.z - center.z)
@@ -11102,8 +11103,8 @@ export class Sandbox {
 
     // 8. Retina glare flash + exact-boundary player vaporization check!
     const playerPos = vec(this.player.translation())
-    const pFeetY = Math.max(0, playerPos.y - this.capsuleHalfH - CAPSULE_RADIUS)
-    const pHeadY = this.eye.y + 0.14
+    const pFeetY = playerPos.y - this.capsuleHalfH - CAPSULE_RADIUS
+    const pHeadY = Math.max(pFeetY, this.eye.y + 0.14)
     const pClampedY = Math.max(pFeetY, Math.min(pHeadY, center.y))
     const playerCapsuleDist = Math.hypot(playerPos.x - center.x, pClampedY - center.y, playerPos.z - center.z)
 
@@ -11358,6 +11359,8 @@ export class Sandbox {
     this.fx.clearDecalsForOwner(BASE_DECAL_OWNER)
     for (const seg of this.destructibles.barriers) this.fx.clearDecalsForOwner(seg.collider.handle)
     for (const pane of this.destructibles.glassPanes) this.fx.clearDecalsForOwner(pane.collider.handle)
+    const decalClearR = Math.max(0, Math.min(zone.radius - 1.0, 27.0))
+    this.fx.clearDecalsInRadius(zone.center.x, zone.center.z, decalClearR)
     this.sector.craterBase?.(style)
     this.gore.removePoolsInRadius(zone.center.x, zone.center.z, zone.radius + 7.0)
     this.rebuildDecalIndex()
@@ -15111,6 +15114,9 @@ export class Sandbox {
     }
     for (const bl of this.bolters) {
       bl.visual.root.position.copy(bl.pos).lerp(bl.previous, 1 - alpha)
+    }
+    for (const dr of this.novaDrones) {
+      if (dr.launched) dr.visual.root.position.copy(dr.pos).lerp(dr.previous, 1 - alpha)
     }
 
     const showVitals =

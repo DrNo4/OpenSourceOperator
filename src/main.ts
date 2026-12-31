@@ -407,6 +407,7 @@ async function start() {
     } else {
       requestLock(source)
     }
+    g.fx.audio.volume = g.settings.volume
     g.fx.audio.start()
     startLoop()
   }
@@ -774,6 +775,7 @@ async function start() {
     g.look(g.renderPosition)
     updateAtmosphere(wind, camera.quaternion)
     view.update(clampedDt)
+    g.fx.audio.volume = g.settings.volume
     g.fx.audio.updateContinuous(clampedDt, {
       active: state === 'running',
       time: g.time,
