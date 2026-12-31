@@ -11864,3 +11864,310 @@ test('hardens floating blood on broken barriers/glass/props & carved voids, deca
     h8HudWaypointNaNGuardKeepsInfClamping: true,
   })
 })
+
+test('Nova Drone strikes vaporize helipad rings and corner lights while keeping surviving indicators live', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+  const results = await page.evaluate(async () => {
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const T: typeof import('three') = await import(threeUrl)
+    const harnessUrl = '/tests/harness.ts'
+    const vaultUrl = '/src/vault.ts'
+    const compoundUrl = '/src/compound.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { VAULT_EXFIL_POS, VAULT_ALT_EXFIL_POS }: typeof import('../src/vault') = await import(vaultUrl)
+    const { COMPOUND_EXFIL_POS, COMPOUND_ALT_EXFIL_POS }: typeof import('../src/compound') = await import(
+      compoundUrl
+    )
+
+    const g = await createSandbox()
+    const gAny = g as unknown as {
+      novaDrones: {
+        elapsed: number
+        flightDur: number
+        launched: boolean
+      }[]
+      launchNovaDrone: (
+        target?: import('three').Vector3,
+        delivery?: 'player' | 'orbit',
+        radius?: number,
+      ) => boolean
+      updateNovaDrones: (dt: number) => void
+      destruction: {
+        ownedMaterials: import('three').Material[]
+        update: (dt: number) => void
+      }
+      sector: {
+        root: import('three').Group
+        setExfilActive?: (a: boolean) => void
+        setVipEvacVisual?: (a: boolean, evacIdx?: number) => void
+        animate?: (t: number) => void
+      }
+    }
+
+    const strikeWithNovaDrone = (target: import('three').Vector3, radius = 4.5) => {
+      g.settings.grenadeSupply = 'unlimited'
+      const ok = gAny.launchNovaDrone(target, 'orbit', radius)
+      const dr = gAny.novaDrones[gAny.novaDrones.length - 1]
+      if (!ok || !dr) return false
+      dr.launched = true
+      dr.elapsed = dr.flightDur + 1
+      gAny.updateNovaDrones(1 / 60)
+      return gAny.novaDrones.length === 0
+    }
+
+    const inspectHelipads = (
+      mode: 'airstrike' | 'mission',
+      swPos: import('three').Vector3,
+      sePos: import('three').Vector3,
+    ) => {
+      g.setMode(mode)
+      g.settings.grenadeSupply = 'unlimited'
+      g.reset()
+      // Strike the east side of both helipads via Nova Drone (partial vaporization leaving west side intact)
+      const swStruck = strikeWithNovaDrone(new V(swPos.x + 2.6, 0.05, swPos.z + 1.4), 4.5)
+      const seStruck = strikeWithNovaDrone(new V(sePos.x + 2.6, 0.05, sePos.z + 1.4), 4.5)
+      // Cool molten rim glow completely so pixel checks inspect cold crater vs surviving markings
+      for (let i = 0; i < 60; i++) gAny.destruction.update(0.1)
+
+      gAny.sector.setExfilActive?.(true)
+      gAny.sector.setVipEvacVisual?.(true, 1)
+      gAny.sector.animate?.(0.35)
+
+      const ownedSet = new Set(gAny.destruction.ownedMaterials)
+      let ringsCarvedInPlaceAndLive = 0
+      let cornerLightsCarvedInPlaceAndLive = 0
+      const rings: import('three').Mesh[] = []
+      const cornerLights: import('three').Mesh[] = []
+
+      gAny.sector.root.traverse((obj) => {
+        if (!(obj as { isMesh?: boolean }).isMesh) return
+        const meshObj = obj as import('three').Mesh
+        const mat = meshObj.material as import('three').MeshBasicMaterial & {
+          isMeshBasicMaterial?: boolean
+        }
+        if (!mat?.isMeshBasicMaterial) return
+        const geo = meshObj.geometry as import('three').RingGeometry & {
+          parameters?: { innerRadius?: number; outerRadius?: number }
+        }
+        if (
+          geo?.type === 'RingGeometry' &&
+          Math.abs((geo.parameters?.innerRadius ?? 0) - 3.15) < 0.05 &&
+          Math.abs((geo.parameters?.outerRadius ?? 0) - 3.55) < 0.05
+        ) {
+          rings.push(meshObj)
+          if (
+            !meshObj.userData.noCarve &&
+            mat.userData.carveInPlace === true &&
+            mat.userData.__osoCarveInjected === true &&
+            !ownedSet.has(mat) &&
+            mat.opacity > 0.25
+          ) {
+            ringsCarvedInPlaceAndLive++
+          }
+        } else if (
+          Math.abs(meshObj.position.y - 0.27) < 0.01 &&
+          Math.abs(meshObj.scale.x - 0.2) < 0.01 &&
+          Math.abs(meshObj.scale.y - 0.08) < 0.01 &&
+          Math.abs(meshObj.scale.z - 0.2) < 0.01
+        ) {
+          cornerLights.push(meshObj)
+          if (
+            !meshObj.userData.noCarve &&
+            mat.userData.carveInPlace === true &&
+            mat.userData.__osoCarveInjected === true &&
+            !ownedSet.has(mat) &&
+            Math.max(mat.color.r, mat.color.g, mat.color.b) > 0.3
+          ) {
+            cornerLightsCarvedInPlaceAndLive++
+          }
+        }
+      })
+
+      return {
+        swStruck,
+        seStruck,
+        ringCount: rings.length,
+        ringsCarvedInPlaceAndLive,
+        cornerLightCount: cornerLights.length,
+        cornerLightsCarvedInPlaceAndLive,
+        rings,
+        cornerLights,
+      }
+    }
+
+    const missionCheck = inspectHelipads('mission', COMPOUND_EXFIL_POS, COMPOUND_ALT_EXFIL_POS)
+    const vaultCheck = inspectHelipads('airstrike', VAULT_EXFIL_POS, VAULT_ALT_EXFIL_POS)
+
+    // Render the helipad rings and corner lights directly in WebGL2 over a black clear color to verify
+    // GPU fragment discard vaporizes pixels inside the Nova sphere while preserving uncarved pixels outside!
+    const canvas = document.createElement('canvas')
+    canvas.width = 64
+    canvas.height = 64
+    const renderer = new T.WebGLRenderer({ canvas, antialias: false })
+    renderer.setClearColor(0x000000, 1)
+    const gl = renderer.getContext()
+    const cam = new T.PerspectiveCamera(40, 1, 0.1, 40)
+    const pixelBuf = new Uint8Array(64 * 64 * 4)
+
+    const sampleNonBlackRatio = (
+      targetMeshes: import('three').Mesh[],
+      lookX: number,
+      lookY: number,
+      lookZ: number,
+    ) => {
+      const isoScene = new T.Scene()
+      const origParents = targetMeshes.map((m) => m.parent)
+      const origPos = targetMeshes.map((m) => m.position.clone())
+      const origQuat = targetMeshes.map((m) => m.quaternion.clone())
+      const origScale = targetMeshes.map((m) => m.scale.clone())
+      try {
+        for (const m of targetMeshes) {
+          m.updateWorldMatrix(true, false)
+          const wp = new V()
+          const wq = new T.Quaternion()
+          const ws = new V()
+          m.matrixWorld.decompose(wp, wq, ws)
+          isoScene.add(m)
+          m.position.copy(wp)
+          m.quaternion.copy(wq)
+          m.scale.copy(ws)
+          m.updateMatrixWorld(true)
+        }
+        cam.position.set(lookX, lookY + 1.4, lookZ + 0.01)
+        cam.lookAt(lookX, lookY, lookZ)
+        cam.updateMatrixWorld(true)
+        renderer.render(isoScene, cam)
+        gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuf)
+        let litPixels = 0
+        for (let i = 0; i < pixelBuf.length; i += 4) {
+          if (pixelBuf[i] > 12 || pixelBuf[i + 1] > 12 || pixelBuf[i + 2] > 12) litPixels++
+        }
+        return litPixels / (64 * 64)
+      } finally {
+        for (let i = 0; i < targetMeshes.length; i++) {
+          const p = origParents[i]
+          const m = targetMeshes[i]
+          if (p) p.add(m)
+          m.position.copy(origPos[i])
+          m.quaternion.copy(origQuat[i])
+          m.scale.copy(origScale[i])
+          m.updateMatrixWorld(true)
+        }
+      }
+    }
+
+    // Inside Nova sphere on east arc of both rings (x + 3.35, z) -> must be 100% vaporized (0 lit pixels)
+    // Outside Nova sphere on west arc of both rings (x - 3.35, z) -> must still render visibly (> 0.05)
+    const swRingInsideCrater = sampleNonBlackRatio(
+      vaultCheck.rings,
+      VAULT_EXFIL_POS.x + 3.35,
+      0.052,
+      VAULT_EXFIL_POS.z,
+    )
+    const swRingOutsideCrater = sampleNonBlackRatio(
+      vaultCheck.rings,
+      VAULT_EXFIL_POS.x - 3.35,
+      0.052,
+      VAULT_EXFIL_POS.z,
+    )
+    const seRingInsideCrater = sampleNonBlackRatio(
+      vaultCheck.rings,
+      VAULT_ALT_EXFIL_POS.x + 3.35,
+      0.052,
+      VAULT_ALT_EXFIL_POS.z,
+    )
+    const seRingOutsideCrater = sampleNonBlackRatio(
+      vaultCheck.rings,
+      VAULT_ALT_EXFIL_POS.x - 3.35,
+      0.052,
+      VAULT_ALT_EXFIL_POS.z,
+    )
+    // SE corner light cap at (+3.7, 0.27, +3.7) is inside strike at (+2.6, 0.05, +1.4) (dist ~2.56m < 4.5m)
+    // NW corner light cap at (-3.7, 0.27, -3.7) is outside strike (dist ~8.1m > 4.5m)
+    const swLightInsideCrater = sampleNonBlackRatio(
+      vaultCheck.cornerLights,
+      VAULT_EXFIL_POS.x + 3.7,
+      0.27,
+      VAULT_EXFIL_POS.z + 3.7,
+    )
+    const swLightOutsideCrater = sampleNonBlackRatio(
+      vaultCheck.cornerLights,
+      VAULT_EXFIL_POS.x - 3.7,
+      0.27,
+      VAULT_EXFIL_POS.z - 3.7,
+    )
+    const seLightInsideCrater = sampleNonBlackRatio(
+      vaultCheck.cornerLights,
+      VAULT_ALT_EXFIL_POS.x + 3.7,
+      0.27,
+      VAULT_ALT_EXFIL_POS.z + 3.7,
+    )
+    const seLightOutsideCrater = sampleNonBlackRatio(
+      vaultCheck.cornerLights,
+      VAULT_ALT_EXFIL_POS.x - 3.7,
+      0.27,
+      VAULT_ALT_EXFIL_POS.z - 3.7,
+    )
+
+    // After reset(), carves clear and previously vaporized ring/light spots render again cleanly
+    g.reset()
+    gAny.sector.setExfilActive?.(true)
+    gAny.sector.setVipEvacVisual?.(true, 1)
+    gAny.sector.animate?.(0.35)
+    const swRingAfterReset = sampleNonBlackRatio(
+      vaultCheck.rings,
+      VAULT_EXFIL_POS.x + 3.35,
+      0.052,
+      VAULT_EXFIL_POS.z,
+    )
+    const seRingAfterReset = sampleNonBlackRatio(
+      vaultCheck.rings,
+      VAULT_ALT_EXFIL_POS.x + 3.35,
+      0.052,
+      VAULT_ALT_EXFIL_POS.z,
+    )
+
+    const glErr = gl.getError()
+    renderer.dispose()
+    g.reset()
+
+    return {
+      missionReady:
+        missionCheck.swStruck &&
+        missionCheck.seStruck &&
+        missionCheck.ringCount === 2 &&
+        missionCheck.ringsCarvedInPlaceAndLive === 2 &&
+        missionCheck.cornerLightCount === 8 &&
+        missionCheck.cornerLightsCarvedInPlaceAndLive === 8,
+      vaultReady:
+        vaultCheck.swStruck &&
+        vaultCheck.seStruck &&
+        vaultCheck.ringCount === 2 &&
+        vaultCheck.ringsCarvedInPlaceAndLive === 2 &&
+        vaultCheck.cornerLightCount === 8 &&
+        vaultCheck.cornerLightsCarvedInPlaceAndLive === 8,
+      swRingVaporized: swRingInsideCrater === 0 && swRingOutsideCrater > 0.05,
+      seRingVaporized: seRingInsideCrater === 0 && seRingOutsideCrater > 0.05,
+      swLightVaporized: swLightInsideCrater === 0 && swLightOutsideCrater > 0.01,
+      seLightVaporized: seLightInsideCrater === 0 && seLightOutsideCrater > 0.01,
+      restoredAfterReset: swRingAfterReset > 0.05 && seRingAfterReset > 0.05,
+      zeroGlErrors: glErr === 0,
+    }
+  })
+
+  expect(results).toEqual({
+    missionReady: true,
+    vaultReady: true,
+    swRingVaporized: true,
+    seRingVaporized: true,
+    swLightVaporized: true,
+    seLightVaporized: true,
+    restoredAfterReset: true,
+    zeroGlErrors: true,
+  })
+})
