@@ -509,3 +509,304 @@ test('browser E2E: Outpost Threat Tier menu controls, live sliders/toggles, Leve
 
   expect(errors).toEqual([])
 })
+
+test('enemy friendly-fire discipline: rocket corridor/blast/windup abort, grenade bounce/ally safety & multi-sector combat soak', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    function parkOtherBots(keepIndices: number[]) {
+      const keep = new Set(keepIndices)
+      g.bots.forEach((b, i) => {
+        if (keep.has(i)) return
+        b.body.setTranslation(new V(-17 + i * 2.1, 0.99, -18), true)
+        b.fire = 99
+        b.ai.rocketCooldown = 99
+        b.ai.grenadeCooldown = 99
+      })
+      g.world.propagateModifiedBodyPositionsToColliders()
+    }
+
+    // ------------------------------------------------------------------------
+    // 1. ROCKET CORRIDOR DISCIPLINE: Heavy holds rocket when an ally is in the firing lane,
+    //    then launches cleanly once the ally clears out!
+    // ------------------------------------------------------------------------
+    g.reset()
+    g.setThreatTier('supersoldier')
+    g.rebuildSquad('heavy')
+    g.settings.god = true
+    g.settings.hostile = false
+    parkOtherBots([0, 1])
+    g.bots[0].body.setTranslation(new V(0, 0.99, -4.0), true)
+    g.bots[1].body.setTranslation(new V(0, 0.99, 2.5), true) // squarely between Heavy and player at (0, 14.3)!
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.bots[0].ai.rocketCooldown = 0.02
+    g.bots[0].fire = 10
+    g.bots[1].ai.rocketCooldown = 99
+    g.bots[1].fire = 10
+    run(2)
+    g.settings.hostile = true
+    for (let i = 0; i < 45; i++) {
+      // Pin ally in lane while Heavy evaluates rocket shot
+      g.bots[1].body.setTranslation(new V(0, 0.99, 2.5), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.tick()
+    }
+    const heldForCorridorAlly =
+      g.rockets.length === 0 && g.rocketsHeldForSafety > 0 && g.bots[1].anatomy.alive
+
+    // Clear ally far off-axis -> Heavy now launches cleanly!
+    g.bots[1].body.setTranslation(new V(12.0, 0.99, -6.0), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.bots[0].ai.rocketCooldown = 0.02
+    let firedAfterLaneClear = false
+    for (let i = 0; i < 75; i++) {
+      g.tick()
+      if (g.rockets.length > 0) {
+        firedAfterLaneClear = true
+        break
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // 2. ROCKET DANGER-CLOSE BLAST SAFETY: Heavy holds rocket when an ally is brawling next to player!
+    // ------------------------------------------------------------------------
+    g.reset()
+    g.setThreatTier('supersoldier')
+    g.rebuildSquad('heavy')
+    g.settings.god = true
+    g.settings.hostile = false
+    parkOtherBots([0, 1])
+    g.bots[0].body.setTranslation(new V(0, 0.99, -4.0), true)
+    g.bots[1].body.setTranslation(new V(2.4, 0.99, 13.4), true) // <6.8m from player at (0, 14.3)!
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.bots[0].ai.rocketCooldown = 0.02
+    g.bots[0].fire = 10
+    g.bots[1].ai.rocketCooldown = 99
+    g.bots[1].fire = 10
+    run(2)
+    g.settings.hostile = true
+    for (let i = 0; i < 45; i++) {
+      g.bots[1].body.setTranslation(new V(2.4, 0.99, 13.4), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.tick()
+    }
+    const heldForDangerCloseAlly =
+      g.rockets.length === 0 && g.rocketsHeldForSafety > 0 && g.bots[1].anatomy.alive
+
+    // ------------------------------------------------------------------------
+    // 3. MID-WINDUP ROCKET ABORT: Ally steps directly into lane mid-windup -> Heavy aborts cleanly!
+    // ------------------------------------------------------------------------
+    g.reset()
+    g.setThreatTier('supersoldier')
+    g.rebuildSquad('heavy')
+    g.settings.god = true
+    g.settings.hostile = false
+    parkOtherBots([0, 1])
+    g.bots[0].body.setTranslation(new V(0, 0.99, -4.0), true)
+    g.bots[1].body.setTranslation(new V(11.0, 0.99, 2.0), true) // initially clear
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.bots[0].ai.rocketCooldown = 0.02
+    g.bots[0].fire = 10
+    g.bots[1].ai.rocketCooldown = 99
+    g.bots[1].fire = 10
+    run(2)
+    g.settings.hostile = true
+    let startedWindup = false
+    let abortedMidWindup = false
+    const heldBeforeAbort = g.rocketsHeldForSafety
+    for (let i = 0; i < 55; i++) {
+      g.tick()
+      if (!startedWindup && g.bots[0].ai.rocketWindup > 0) {
+        startedWindup = true
+        // Step ally straight into the rocket corridor right in front of Heavy!
+        g.bots[1].body.setTranslation(new V(0, 0.99, 1.8), true)
+        g.world.propagateModifiedBodyPositionsToColliders()
+        g.tick()
+        abortedMidWindup =
+          g.bots[0].ai.rocketWindup === 0 &&
+          g.rockets.length === 0 &&
+          g.rocketsHeldForSafety > heldBeforeAbort
+        break
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. GRENADE ALLY-BLAST & BOUNCE-BACK SAFETY:
+    //    - Grenadier holds frag when an ally is standing beside the player
+    //    - Grenadier holds frag when facing straight into a solid wall 1.6m away (would bounce back!)
+    //    - Grenadier throws cleanly & populates predictedLanding once lane & target are clear!
+    // ------------------------------------------------------------------------
+    g.reset()
+    g.setThreatTier('supersoldier')
+    g.rebuildSquad('grenadier')
+    g.settings.god = true
+    g.settings.hostile = false
+    parkOtherBots([0, 1])
+    g.bots[0].body.setTranslation(new V(0, 0.99, 4.5), true)
+    g.bots[1].body.setTranslation(new V(1.8, 0.99, 13.8), true) // right next to player!
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.bots[0].ai.grenadeCooldown = 0.02
+    g.bots[0].ai.rocketCooldown = 99
+    g.bots[0].fire = 10
+    g.bots[1].ai.grenadeCooldown = 99
+    g.bots[1].ai.rocketCooldown = 99
+    g.bots[1].fire = 10
+    run(2)
+    g.settings.hostile = true
+    for (let i = 0; i < 40; i++) {
+      g.bots[1].body.setTranslation(new V(1.8, 0.99, 13.8), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.tick()
+    }
+    const heldGrenadeForAlly =
+      g.grenades.length === 0 && g.grenadesHeldForSafety > 0 && g.bots[1].anatomy.alive
+
+    // Bounce-back check: Grenadier tucked right behind tall Container #10 (x=11.4, z=0.95, halfW=3.5, halfD=1.5)
+    // trying to throw through it at player on the other side!
+    g.reset()
+    g.setThreatTier('supersoldier')
+    g.rebuildSquad('grenadier')
+    g.settings.god = true
+    g.settings.hostile = false
+    parkOtherBots([0])
+    g.bots[0].body.setTranslation(new V(11.4, 0.99, -1.3), true) // 0.75m behind tall container south wall
+    g.bots[0].ai.lkp.set(11.4, 1.4, 8.5)
+    g.bots[0].ai.lkpAge = 0.2
+    g.bots[0].ai.grenadeCooldown = 0.02
+    g.bots[0].ai.rocketCooldown = 99
+    g.bots[0].fire = 10
+    g.player.setTranslation(new V(11.4, 0.93, 8.5), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.look()
+    run(2)
+    g.settings.hostile = true
+    for (let i = 0; i < 35; i++) {
+      g.bots[0].body.setTranslation(new V(11.4, 0.99, -1.3), true)
+      g.bots[0].ai.lkp.set(11.4, 1.4, 8.5)
+      g.bots[0].ai.lkpAge = 0.2
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.tick()
+    }
+    const heldGrenadeForBounceBack = g.grenades.length === 0 && g.grenadesHeldForSafety > 0
+
+    // Clear lane throw -> succeeds and populates predictedLanding near player!
+    g.reset()
+    g.setThreatTier('supersoldier')
+    g.rebuildSquad('grenadier')
+    g.settings.god = true
+    g.settings.hostile = false
+    parkOtherBots([0])
+    g.bots[0].body.setTranslation(new V(0, 0.99, 4.5), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.bots[0].ai.grenadeCooldown = 0.02
+    g.bots[0].ai.rocketCooldown = 99
+    g.bots[0].fire = 10
+    run(2)
+    g.settings.hostile = true
+    let clearGrenadeThrew = false
+    let clearGrenadeHasPrediction = false
+    for (let i = 0; i < 45; i++) {
+      g.tick()
+      if (g.grenades.length > 0) {
+        clearGrenadeThrew = true
+        clearGrenadeHasPrediction =
+          !!g.grenades[0].predictedLanding && g.grenades[0].predictedLanding.distanceTo(g.eye) < 5.5
+        break
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // 5. MULTI-SECTOR COMBAT SOAK (Citadel Grenadier Squad in Dustfall Range + Blackglass Compound):
+    //    Player stands/moves in god mode without firing a single shot while full squads
+    //    unleash rockets, frags & maneuvers for 12s per sector -> ZERO friendly-fire deaths,
+    //    while ordnance STILL fires actively whenever lanes are clear!
+    // ------------------------------------------------------------------------
+    g.reset()
+    g.setThreatTier('citadel')
+    g.rebuildSquad('grenadier')
+    g.settings.god = true
+    g.settings.respawn = false
+    g.settings.hostile = true
+    const rangeStartAlive = g.bots.filter((b) => b.anatomy.alive).length
+    let rangeEnemyOrdnanceSeen = 0
+    for (let i = 0; i < 720; i++) {
+      // Strafe periodically along the south line so Grenadiers have both clear & contested angles
+      g.player.setTranslation(new V(Math.sin(i * 0.02) * 5.5, 0.93, 15.0 + Math.cos(i * 0.015) * 2.0), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.tick()
+      if (g.rockets.length > 0 || g.grenades.length > 0) rangeEnemyOrdnanceSeen++
+    }
+    const rangeAliveAfterSoak = g.bots.filter((b) => b.anatomy.alive).length
+    const rangeZeroFfDeaths = rangeAliveAfterSoak === rangeStartAlive
+
+    // Blackglass Compound tight indoor/courtyard soak!
+    g.setMode('mission')
+    g.setThreatTier('supersoldier')
+    g.settings.god = true
+    g.player.setTranslation(new V(0, 0.93, 6.0), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.pitch = 1.2 // fire one loud warning round straight into the sky to put the entire compound on alarm!
+    g.look()
+    g.key('Fire')
+    run(2)
+    g.release()
+    g.pitch = 0
+    g.look()
+    const compoundStartAlive = g.bots.filter((b) => b.anatomy.alive).length
+    for (let i = 0; i < 660; i++) {
+      g.player.setTranslation(new V(Math.sin(i * 0.022) * 6.5, 0.93, 4.5 + Math.cos(i * 0.018) * 3.0), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.tick()
+    }
+    const compoundAliveAfterSoak = g.bots.filter((b) => b.anatomy.alive).length
+    const compoundZeroFfDeaths = compoundAliveAfterSoak === compoundStartAlive
+    const compoundSafetyEngaged = g.rocketsHeldForSafety + g.grenadesHeldForSafety > 0
+
+    g.setMode('sandbox')
+
+    return {
+      heldForCorridorAlly,
+      firedAfterLaneClear,
+      heldForDangerCloseAlly,
+      startedWindup,
+      abortedMidWindup,
+      heldGrenadeForAlly,
+      heldGrenadeForBounceBack,
+      clearGrenadeThrew,
+      clearGrenadeHasPrediction,
+      rangeZeroFfDeaths,
+      rangeEnemyOrdnanceSeen: rangeEnemyOrdnanceSeen > 0,
+      compoundZeroFfDeaths,
+      compoundSafetyEngaged,
+    }
+  })
+
+  expect(res).toEqual({
+    heldForCorridorAlly: true,
+    firedAfterLaneClear: true,
+    heldForDangerCloseAlly: true,
+    startedWindup: true,
+    abortedMidWindup: true,
+    heldGrenadeForAlly: true,
+    heldGrenadeForBounceBack: true,
+    clearGrenadeThrew: true,
+    clearGrenadeHasPrediction: true,
+    rangeZeroFfDeaths: true,
+    rangeEnemyOrdnanceSeen: true,
+    compoundZeroFfDeaths: true,
+    compoundSafetyEngaged: true,
+  })
+})

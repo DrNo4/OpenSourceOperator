@@ -1017,18 +1017,22 @@ export function findSafeVipCover(
 
 /**
  * Compute initial ballistic velocity for a lobbed grenade arcing from `start` to `target` with gravity `g`.
- * Supports both ground-level flushes and high-arc throws onto elevated platforms/containers/rooftops.
+ * Supports both ground-level flushes, flatter indoor/doorway throws (`flightScale < 1`), and high-arc
+ * throws onto elevated platforms/containers/rooftops (`flightScale > 1`).
  */
-export function computeGrenadeArc(start: Vec, target: Vec, gravity: number): Vec {
+export function computeGrenadeArc(start: Vec, target: Vec, gravity: number, flightScale = 1): Vec {
   const dx = target.x - start.x
   const dz = target.z - start.z
   const horiz = Math.hypot(dx, dz)
   const dy = target.y - start.y
-  const flightTime = Math.min(1.65, Math.max(0.68, horiz / 11.2 + Math.max(0, dy) * 0.085))
+  const baseTime = Math.min(1.65, Math.max(0.68, horiz / 11.2 + Math.max(0, dy) * 0.085))
+  const flightTime = Math.min(1.85, Math.max(0.48, baseTime * flightScale))
   const vx = dx / flightTime
   const vz = dz / flightTime
   const vy = (dy + 0.5 * gravity * flightTime * flightTime) / flightTime
-  return new V(vx, Math.min(18.5, Math.max(4.8, vy)), vz)
+  const minVy = flightScale < 0.95 ? 3.4 : 4.8
+  const maxVy = flightScale > 1.05 ? 20.5 : 18.5
+  return new V(vx, Math.min(maxVy, Math.max(minVy, vy)), vz)
 }
 
 export type SquadMemberView = {

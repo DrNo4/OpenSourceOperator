@@ -241,6 +241,7 @@
         <div id="prompt">
           <svg><use href="#mouse" /></svg><span id="promptText">Click to play</span>
         </div>
+        <div id="debugHud" hidden></div>
         <div id="ballistics" hidden>
           <svg id="bodyDiagram" viewBox="0 0 64 112" aria-hidden="true">
             <rect data-part="head" x="23" y="4" width="18" height="20" rx="8" />
@@ -441,6 +442,7 @@
               </label>
               <label>Invulnerable <input id="god" type="checkbox" /></label>
               <label>Show key hints <input id="hints" type="checkbox" checked /></label>
+              <label>Tactical debug overlay [F3] <input id="debugOverlay" type="checkbox" /></label>
               <div class="actions">
                 <button id="add">Add soldier</button><button id="reset">Reset range</button>
               </div>
@@ -481,6 +483,8 @@
                 <dd>Interact terminal or grab / throw</dd>
                 <dt>R / V</dt>
                 <dd>Reload or flourish / change view</dd>
+                <dt>F3</dt>
+                <dd>Tactical debug &amp; telemetry overlay</dd>
               </dl>
             </div>
           </div>

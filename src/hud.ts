@@ -82,7 +82,7 @@ const formatControl = (id: (typeof controls)[number][0], val: number) =>
 
 const input = (id: string) => el<HTMLInputElement>(id)
 const selectEl = (id: string) => el<HTMLSelectElement>(id)
-const checks = ['hostile', 'respawn', 'god', 'hints', 'enemyRockets', 'enemyCombos'] as const
+const checks = ['hostile', 'respawn', 'god', 'hints', 'enemyRockets', 'enemyCombos', 'debugOverlay'] as const
 const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 
 type WeaponSlotDom = {
@@ -245,9 +245,12 @@ export class Hud {
   private hitTargetEl = el('hitTarget')
   private hitDetailEl = el('hitDetail')
   private hitStatusEl = el('hitStatus')
+  private debugHudEl = el('debugHud')
   private diagramEls = new Map<HitZone, SVGElement>()
 
   // Dirty-check caches for per-frame DOM writes
+  private lastDebugHudVisible = false
+  private lastDebugHudHtml = ''
   private lastBallisticsHidden = true
   private lastHitTarget = ''
   private lastHitDetail = ''
@@ -434,6 +437,7 @@ export class Hud {
     for (const id of checks) {
       input(id).onchange = () => {
         if (id === 'hostile') g.toggleHostile(input(id).checked)
+        else if (id === 'debugOverlay') g.setDebugOverlay(input(id).checked)
         else {
           s[id] = input(id).checked
           if (id === 'respawn') el('respawnTimeRow').classList.toggle('muted', !s.respawn)
@@ -541,6 +545,7 @@ export class Hud {
       g.setNovaDelivery(defaults.novaDelivery)
       g.setAILevel(defaults.aiLevel)
       g.setThreatTier(defaults.threatTier)
+      g.setDebugOverlay(defaults.debugOverlay)
       if (squadChanged) g.rebuildSquad(defaults.squad)
       g.setArchetype(defaults.archetype, true)
       this.prepare()
@@ -1050,7 +1055,8 @@ export class Hud {
     sx = Math.max(padX, Math.min(this.vw - padX, sx))
     sy = Math.max(padY, Math.min(this.vh - padY, sy))
     if (!Number.isFinite(sx)) sx = Math.max(padX, Math.min(this.vw - padX, this.vw * 0.5))
-    if (!Number.isFinite(sy)) sy = Math.max(padY, Math.min(this.vh - padY, behind ? this.vh - 48 : this.vh * 0.5))
+    if (!Number.isFinite(sy))
+      sy = Math.max(padY, Math.min(this.vh - padY, behind ? this.vh - 48 : this.vh * 0.5))
     const px = Math.round(sx * 2) / 2
     const py = Math.round(sy * 2) / 2
     const tr = `translate3d(${px}px,${py}px,0) translate(-50%,-50%)`
@@ -1675,8 +1681,8 @@ export class Hud {
       ? g.grenadePrime.kind === 'nova'
         ? `DESIGNATING ${grenadeSpec('nova').code} (${g.resolvedNovaDelivery(false) === 'orbit' ? 'ORBITAL DRONE' : 'ROCKET DRONE'})  ·  RELEASE [G] / [LMB] LAUNCH  ·  [R] MODE  ·  [RMB] CANCEL`
         : g.grenadePrime.cooking
-          ? `COOKING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.max(0, g.grenadePrime.fuse).toFixed(1)}s  ·  RELEASE [G] TO THROW`
-          : `AIMING ${grenadeSpec(g.grenadePrime.kind).code}  ·  RELEASE [G] THROW  ·  [LMB / R] COOK  ·  [RMB] CANCEL`
+          ? `COOKING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.round(g.grenadePreviewRange)}m  ·  ${Math.max(0, g.grenadePrime.fuse).toFixed(1)}s  ·  RELEASE [G] TO THROW`
+          : `AIMING ${grenadeSpec(g.grenadePrime.kind).code}  ·  ${Math.round(g.grenadePreviewRange)}m  ·  RELEASE [G] THROW  ·  [LMB / R] COOK  ·  [RMB] CANCEL`
       : g.notice > 0
         ? g.message
         : g.held
@@ -1794,6 +1800,35 @@ export class Hud {
     if (gFuseTr !== this.lastGrenadeFuseTr) {
       this.lastGrenadeFuseTr = gFuseTr
       this.grenadeFuseBarEl.style.transform = gFuseTr
+    }
+
+    const showDebug = !!g.settings.debugOverlay
+    if (showDebug !== this.lastDebugHudVisible) {
+      this.lastDebugHudVisible = showDebug
+      this.debugHudEl.hidden = !showDebug
+    }
+    if (showDebug) {
+      const t = g.telemetry
+      const alive = g.bots.filter((b) => b.anatomy.alive && !b.ai.extracted).length
+      const seed = g.getSeed()
+      const lastThrow = t.lastPlayerThrow()
+      const throwLine = lastThrow
+        ? `LAST THROW: ${lastThrow.kind.toUpperCase()} ${lastThrow.range.toFixed(1)}m (err ${lastThrow.error.toFixed(2)}m)`
+        : 'LAST THROW: —'
+      const recent = t.events
+        .slice(-3)
+        .map((ev) => `[${ev.time.toFixed(1)}s] ${ev.detail}`)
+        .join('\n')
+      const html =
+        `<b>TACTICAL DEBUG [F3]</b> · ${g.mode.toUpperCase()} · SEED ${seed === null ? 'RAND' : seed}\n` +
+        `BOTS ${alive}/${g.bots.length} · RK ${t.rocketsFired} fired / <em>${t.rocketsHeld + t.rocketsAborted} held</em>\n` +
+        `FRAGS ${t.grenadesFired} fired / <em>${t.grenadesHeld + t.grenadesAborted} held</em> · FF BRACE ${t.enemyFfBlocks}\n` +
+        `${throwLine}` +
+        (recent ? `\n${recent}` : '')
+      if (html !== this.lastDebugHudHtml) {
+        this.lastDebugHudHtml = html
+        this.debugHudEl.innerHTML = html
+      }
     }
   }
 }

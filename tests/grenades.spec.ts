@@ -740,6 +740,7 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await expect(page.locator('#grenadeTag')).toHaveText('FRAG')
   await page.keyboard.down('KeyG')
   await expect(page.locator('#grenadeSlot')).toHaveClass(/aiming/)
+  await expect(page.locator('#message')).toContainText(/AIMING M-67 FRAG\s+·\s+\d+m/)
   await page.keyboard.press('KeyR')
   await expect(page.locator('#grenadeSlot')).toHaveClass(/cooking/)
   await page.keyboard.up('KeyG')
@@ -856,4 +857,182 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await snapshot('ironspire-nova-rim')
 
   expect(errors).toEqual([])
+})
+
+test('super-soldier Frag & HE throw range, exact preview-to-detonation precision, crosshair convergence & strafe stability', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const url = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(url)
+    const g = await createSandbox()
+
+    function run(ticks: number) {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+
+    /**
+     * Aim, hold [G] to capture the live predicted landing point & range, release [G] to throw,
+     * and step the real simulation until detonation to measure true range, lateral drift & preview error!
+     */
+    function measureThrow(
+      kind: 'frag' | 'he',
+      pos: InstanceType<typeof V>,
+      yaw: number,
+      pitch: number,
+      strafeVelX = 0,
+    ) {
+      g.settings.god = true
+      g.settings.hostile = false
+      g.setGrenadeSupply('unlimited')
+      g.selectGrenade(kind)
+      g.player.setTranslation(pos, true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.velocity.set(strafeVelX, 0, 0)
+      g.yaw = yaw
+      g.pitch = pitch
+      g.look()
+      // Aim without cooking so grenadePreviewLanding updates cleanly
+      g.key('KeyG')
+      g.velocity.set(strafeVelX, 0, 0)
+      g.tick()
+      const predicted = g.grenadePreviewLanding.clone()
+      const previewRange = g.grenadePreviewRange
+      const eyeStart = g.eye.clone()
+
+      // Release G to throw with exact same state (pin position before release tick so drift measures true launch alignment!)
+      g.player.setTranslation(pos, true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.look()
+      const eyeAtThrow = g.eye.clone()
+      g.keys.delete('KeyG')
+      g.velocity.set(strafeVelX, 0, 0)
+      g.tick()
+      const gr = g.grenades[g.grenades.length - 1]
+      const spawned = !!gr
+      const lastPos = gr ? gr.pos.clone() : new V()
+      let firstGroundPos: InstanceType<typeof V> | null = null
+      let prevVy = gr ? gr.vel.y : 0
+      for (let t = 0; t < 240 && g.grenades.includes(gr); t++) {
+        lastPos.copy(gr.pos)
+        g.tick()
+        if (!firstGroundPos && prevVy < -1.5 && gr.vel.y >= -0.5) {
+          firstGroundPos = gr.pos.clone()
+        }
+        prevVy = gr.vel.y
+      }
+      const horizRange = Math.hypot(lastPos.x - eyeStart.x, lastPos.z - eyeStart.z)
+      const previewError = lastPos.distanceTo(predicted)
+      const postBounceRoll = firstGroundPos
+        ? Math.hypot(lastPos.x - firstGroundPos.x, lastPos.z - firstGroundPos.z)
+        : 0
+      return {
+        spawned,
+        horizRange,
+        previewRange,
+        previewError,
+        driftX: Math.abs(lastPos.x - eyeAtThrow.x),
+        finalPos: lastPos,
+        postBounceRoll,
+      }
+    }
+
+    // 1. Open canyon long-range super-soldier throws on Ironspire Vault (Overlook at z=46 -> 100m+ clear valley!)
+    g.setMode('airstrike')
+    g.settings.god = true
+    g.settings.hostile = false
+    g.setArchetype('vanguard', false)
+    run(4)
+    const overlookPos = new V(0, 4.2 + 0.93, 46.0)
+
+    const fragFlat = measureThrow('frag', overlookPos, 0, 0)
+    const heFlat = measureThrow('he', overlookPos, 0, 0)
+    const fragLong = measureThrow('frag', overlookPos, 0, 0.46) // ~26.4 deg arc
+    const heLong = measureThrow('he', overlookPos, 0, 0.5) // ~28.6 deg arc
+
+    // Juggernaut throws even further than Vanguard!
+    g.setArchetype('juggernaut', false)
+    const juggFragLong = measureThrow('frag', overlookPos, 0, 0.46)
+    g.setArchetype('vanguard', false)
+
+    // 2. Dustfall Range precision tests: level center-line, elevated mid-range, strafing sideways, and wall bank-shot!
+    g.setMode('sandbox')
+    g.settings.god = true
+    g.settings.hostile = false
+    run(4)
+
+    // Level throw down exact center lane (x = 0, yaw = 0) -> zero left-hand parallax drift!
+    const fragCenter = measureThrow('frag', new V(0, 0.93, 14.3), 0, 0)
+    g.reset()
+    const heCenter = measureThrow('he', new V(0, 0.93, 14.3), 0, 0)
+
+    // High-speed sideways strafing throw (+7.5 m/s lateral velocity!) -> super-soldier stabilization keeps it dead-center!
+    g.reset()
+    const fragStrafe = measureThrow('frag', new V(0, 0.93, 14.3), 0, 0, 7.5)
+    g.reset()
+    const heStrafe = measureThrow('he', new V(0, 0.93, 14.3), 0, 0, -7.5)
+
+    // Wall bank-shot angled at the West concrete perimeter wall (x = -22) -> preview matches bank & settle!
+    g.reset()
+    const fragBank = measureThrow('frag', new V(-14.0, 0.93, 10.0), 0.72, 0.05)
+    g.reset()
+    const heBank = measureThrow('he', new V(-14.0, 0.93, 10.0), 0.72, 0.05)
+
+    return {
+      fragFlatRange: fragFlat.horizRange,
+      heFlatRange: heFlat.horizRange,
+      fragLongRange: fragLong.horizRange,
+      heLongRange: heLong.horizRange,
+      juggThrowsFurther: juggFragLong.horizRange > fragLong.horizRange + 3.0,
+      fragFlatPreviewErr: fragFlat.previewError,
+      heFlatPreviewErr: heFlat.previewError,
+      fragLongPreviewErr: fragLong.previewError,
+      heLongPreviewErr: heLong.previewError,
+      fragCenterPreviewErr: fragCenter.previewError,
+      heCenterPreviewErr: heCenter.previewError,
+      fragBankPreviewErr: fragBank.previewError,
+      heBankPreviewErr: heBank.previewError,
+      fragCenterDriftX: fragCenter.driftX,
+      heCenterDriftX: heCenter.driftX,
+      fragStrafeDriftX: fragStrafe.driftX,
+      heStrafeDriftX: heStrafe.driftX,
+      fragLongRoll: fragLong.postBounceRoll,
+      heLongRoll: heLong.postBounceRoll,
+      previewRangeSynced: Math.abs(fragLong.previewRange - fragLong.horizRange) < 0.25,
+    }
+  })
+
+  // Much further super-soldier range for BOTH Frag and HE
+  expect(res.fragFlatRange).toBeGreaterThan(22)
+  expect(res.heFlatRange).toBeGreaterThan(20)
+  expect(res.fragLongRange).toBeGreaterThan(58)
+  expect(res.heLongRange).toBeGreaterThan(52)
+  expect(res.juggThrowsFurther).toBe(true)
+
+  // Pinpoint preview-to-detonation accuracy (<0.18m error even across 60m+ arcs and wall bank-shots!)
+  expect(res.fragFlatPreviewErr).toBeLessThan(0.18)
+  expect(res.heFlatPreviewErr).toBeLessThan(0.18)
+  expect(res.fragLongPreviewErr).toBeLessThan(0.18)
+  expect(res.heLongPreviewErr).toBeLessThan(0.18)
+  expect(res.fragCenterPreviewErr).toBeLessThan(0.18)
+  expect(res.heCenterPreviewErr).toBeLessThan(0.18)
+  expect(res.fragBankPreviewErr).toBeLessThan(0.18)
+  expect(res.heBankPreviewErr).toBeLessThan(0.18)
+  expect(res.previewRangeSynced).toBe(true)
+
+  // Zero left-hand parallax drift & full strafe-stabilized crosshair accuracy!
+  expect(res.fragCenterDriftX).toBeLessThan(0.15)
+  expect(res.heCenterDriftX).toBeLessThan(0.15)
+  expect(res.fragStrafeDriftX).toBeLessThan(0.15)
+  expect(res.heStrafeDriftX).toBeLessThan(0.15)
+
+  // Controlled tactical ground settle (never skids 20m past target on 60m throws!)
+  expect(res.fragLongRoll).toBeLessThan(8.5)
+  expect(res.heLongRoll).toBeLessThan(6.0)
 })

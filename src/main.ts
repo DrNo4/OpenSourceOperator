@@ -6,6 +6,7 @@ import { desert } from './desert'
 import { setSoftwareRenderMode } from './shaders'
 import { PostFX } from './postfx'
 import { Sandbox, step } from './sandbox'
+import { installDevBridge } from './debug'
 import { SECTOR_CATALOG, type SectorId } from './sector'
 import { TOTAL_KITS } from './weapons'
 import { View } from './view'
@@ -63,6 +64,7 @@ async function start() {
 
   type LockSource = 'canvas' | 'resume' | 'escape' | 'key' | 'timer'
   let state: 'ready' | 'running' | 'paused' | 'levels' = 'ready'
+  let simPaused = false
   let contextLost = false
   let locked = false
   let everLocked = false
@@ -687,6 +689,7 @@ async function start() {
     'ArrowLeft',
     'ArrowRight',
     'Escape',
+    'F3',
   ])
   addEventListener('keydown', (e) => {
     if (e.repeat || e.metaKey || e.altKey) return
@@ -706,6 +709,13 @@ async function start() {
         (CROUCH_GAME_KEYS.has(e.code) || /^Digit[1-9]$/.test(e.code))
       if (!crouchedInGame) return
       e.preventDefault()
+    }
+    if (e.code === 'F3') {
+      e.preventDefault()
+      g.setDebugOverlay(!g.settings.debugOverlay)
+      hud.prepare()
+      g.say(g.settings.debugOverlay ? 'TACTICAL DEBUG OVERLAY  /  ON' : 'TACTICAL DEBUG OVERLAY  /  OFF', 1.2)
+      return
     }
     if (e.code === 'Escape') {
       if (state === 'paused' || state === 'levels') {
@@ -756,7 +766,7 @@ async function start() {
     const dt = Math.max(0, (now - last) / 1000)
     last = now
     if (state === 'paused' || state === 'levels' || contextLost) return
-    if (state === 'running') {
+    if (state === 'running' && !simPaused) {
       acc += Math.min(dt, 0.15)
       while (acc >= step) {
         const tap = queuedFire && !g.keys.has('Fire')
@@ -804,6 +814,39 @@ async function start() {
       rafId = requestAnimationFrame(frame)
     }
   }
+  // Optional URL dev/debug bootstrap: ?seed=<int>, ?debug=1, ?dev=1 (zero impact on normal sessions!)
+  const params = new URLSearchParams(location.search)
+  const seedParam = params.get('seed')
+  if (seedParam !== null && seedParam.trim() !== '') {
+    const parsedSeed = Number(seedParam)
+    if (Number.isFinite(parsedSeed)) g.setSeed(parsedSeed)
+  }
+  const debugParam = params.get('debug')
+  if (debugParam === '1' || debugParam === 'true') {
+    g.setDebugOverlay(true)
+    hud.prepare()
+  }
+  const devParam = params.get('dev')
+  if (devParam === '1' || devParam === 'true' || debugParam === '1' || debugParam === 'true') {
+    installDevBridge(g, {
+      getSimPaused: () => simPaused,
+      setSimPaused: (p) => {
+        simPaused = p
+      },
+      onStep: (ticks) => {
+        for (let i = 0; i < ticks; i++) g.tick()
+        g.sync(1)
+        g.look(g.renderPosition)
+        draw()
+      },
+      onSyncHud: () => {
+        hud.prepare()
+        hud.prepareLevelMenu()
+        hud.update()
+      },
+    })
+  }
+
   frame(last)
   el('loading').hidden = true
 }

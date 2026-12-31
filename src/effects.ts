@@ -925,7 +925,7 @@ export class Effects {
       depthWrite: false,
       toneMapped: false,
     })
-    this.previewBeads = new T.InstancedMesh(new T.SphereGeometry(0.036, 8, 6), this.previewBeadMat, 32)
+    this.previewBeads = new T.InstancedMesh(new T.SphereGeometry(0.036, 8, 6), this.previewBeadMat, 48)
     this.previewBeads.castShadow = this.previewBeads.receiveShadow = false
     this.previewBeads.frustumCulled = false
     this.previewBeads.count = 0
@@ -3267,11 +3267,13 @@ export class Effects {
       .multiplyScalar(cooking ? 1.9 : 1.55)
 
     const startIdx = kind === 'nova' ? 0 : points.length > 3 ? 2 : 0
-    const count = Math.min(32, Math.max(0, points.length - startIdx))
+    const count = Math.min(48, Math.max(0, points.length - startIdx))
+    const totalSpan = points.length > 1 ? points[0].distanceTo(landingPos) : 0
+    const farBoost = Math.min(1.65, 1 + Math.max(0, totalSpan - 18) * 0.015)
     for (let i = 0; i < count; i++) {
       const p = points[i + startIdx]
       const t = count > 1 ? i / (count - 1) : 0
-      const sc = (0.72 + 0.42 * (1 - t)) * (urgent ? 1.15 : 1.0)
+      const sc = (0.72 + 0.42 * (1 - t)) * (1 + t * (farBoost - 1)) * (urgent ? 1.15 : 1.0)
       _dummy.position.copy(p)
       _dummy.quaternion.identity()
       _dummy.scale.setScalar(sc)
@@ -3281,7 +3283,7 @@ export class Effects {
     this.previewBeads.count = count
     if (count > 0) this.previewBeads.instanceMatrix.needsUpdate = true
 
-    const ringY = Math.max(0.05, landingPos.y + 0.05)
+    const ringY = Math.max(-9.45, landingPos.y + 0.05)
     this.previewRing.position.set(landingPos.x, ringY, landingPos.z)
     this.previewRing.scale.setScalar(Math.max(0.6, blastRadius))
     this.previewCoreDot.position.set(landingPos.x, ringY + 0.01, landingPos.z)

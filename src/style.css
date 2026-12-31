@@ -2022,6 +2022,35 @@ dd {
   margin: 0;
   text-align: right;
 }
+#debugHud {
+  position: fixed;
+  top: 5.2rem;
+  left: var(--pad);
+  z-index: 6;
+  max-width: 24rem;
+  padding: 0.55rem 0.72rem;
+  border: 1px solid rgba(92, 244, 255, 0.34);
+  border-radius: 0.42rem;
+  background: rgba(9, 14, 20, 0.8);
+  color: #dcebf5;
+  font:
+    600 0.72rem/1.38 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
+  letter-spacing: 0.02em;
+  white-space: pre-line;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+}
+#debugHud b {
+  color: #6df5ff;
+}
+#debugHud em {
+  font-style: normal;
+  color: #ff9c54;
+}
 @media (max-width: 800px) {
   :root {
     --pad: 1.4rem;
