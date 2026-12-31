@@ -26,26 +26,31 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     }
 
     // ------------------------------------------------------------------
-    // 1. Supply defaults & cycling (Sandbox = Unlimited, Mission = Tactical 4/2/1, configurable limits)
+    // 1. Supply defaults & cycling (Unlimited default across ALL modes, 5-type T cycle, configurable limits)
     // ------------------------------------------------------------------
     const sandboxDefaultUnlimited =
       g.settings.grenadeSupply === 'unlimited' &&
       !Number.isFinite(g.remainingGrenades('frag')) &&
       !Number.isFinite(g.remainingGrenades('he')) &&
+      !Number.isFinite(g.remainingGrenades('he_rocket')) &&
+      !Number.isFinite(g.remainingGrenades('he_strike')) &&
       !Number.isFinite(g.remainingGrenades('nova'))
 
-    // Cycle Frag -> HE -> Nova -> Frag via KeyT
+    // Cycle Frag -> HE -> HE Rocket -> HE Strike -> Nova -> Frag via KeyT
     const cycleSeq: string[] = [g.selectedGrenade]
-    g.key('KeyT')
-    cycleSeq.push(g.selectedGrenade)
-    g.key('KeyT')
-    cycleSeq.push(g.selectedGrenade)
-    g.key('KeyT')
-    cycleSeq.push(g.selectedGrenade)
+    for (let i = 0; i < 5; i++) {
+      g.key('KeyT')
+      cycleSeq.push(g.selectedGrenade)
+    }
 
     // Test finite limit in sandbox
     g.setGrenadeSupply('2')
-    const limitedStart = g.remainingGrenades('frag') === 2 && g.remainingGrenades('nova') === 2
+    const limitedStart =
+      g.remainingGrenades('frag') === 2 &&
+      g.remainingGrenades('he') === 2 &&
+      g.remainingGrenades('he_rocket') === 2 &&
+      g.remainingGrenades('he_strike') === 2 &&
+      g.remainingGrenades('nova') === 2
     // Tap G -> release G -> throws 1 frag and decrements count to 1
     g.key('KeyG')
     run(2)
@@ -161,16 +166,39 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     run(1)
     const keyRCookWorked = keyRCookHoldFuse < 1.8 && keyRDidNotReload && (g.grenades[0]?.fuse ?? 99) < 1.8
 
-    // Test Mission default tactical supply (4 Frag / 2 HE / 1 Nova) and Sandbox restore
+    // Test Unlimited default persists across ALL modes (Sandbox, Blackglass Compound, Ironspire Vault)
+    // AND manual 'tactical' supply option still works when chosen!
     g.setMode('mission')
-    const missionTacticalSupply =
+    const missionDefaultUnlimited =
+      g.settings.grenadeSupply === 'unlimited' &&
+      !Number.isFinite(g.remainingGrenades('frag')) &&
+      !Number.isFinite(g.remainingGrenades('he')) &&
+      !Number.isFinite(g.remainingGrenades('he_rocket')) &&
+      !Number.isFinite(g.remainingGrenades('he_strike')) &&
+      !Number.isFinite(g.remainingGrenades('nova'))
+    g.setMode('airstrike')
+    const airstrikeDefaultUnlimited =
+      g.settings.grenadeSupply === 'unlimited' &&
+      !Number.isFinite(g.remainingGrenades('frag')) &&
+      !Number.isFinite(g.remainingGrenades('he')) &&
+      !Number.isFinite(g.remainingGrenades('he_rocket')) &&
+      !Number.isFinite(g.remainingGrenades('he_strike')) &&
+      !Number.isFinite(g.remainingGrenades('nova'))
+    g.setGrenadeSupply('tactical')
+    const manualTacticalSupply =
       g.settings.grenadeSupply === 'tactical' &&
       g.remainingGrenades('frag') === 4 &&
       g.remainingGrenades('he') === 2 &&
+      g.remainingGrenades('he_rocket') === 2 &&
+      g.remainingGrenades('he_strike') === 2 &&
       g.remainingGrenades('nova') === 1
+    g.setGrenadeSupply('unlimited')
     g.setMode('sandbox')
     const sandboxRestoredUnlimited =
-      g.settings.grenadeSupply === 'unlimited' && !Number.isFinite(g.remainingGrenades('nova'))
+      g.settings.grenadeSupply === 'unlimited' &&
+      !Number.isFinite(g.remainingGrenades('he_rocket')) &&
+      !Number.isFinite(g.remainingGrenades('he_strike')) &&
+      !Number.isFinite(g.remainingGrenades('nova'))
 
     // ------------------------------------------------------------------
     // 2. Fragment Grenade: cover blocks fragments; exposed distant target is NOT guaranteed-killed!
@@ -271,6 +299,172 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     })
     run(4)
     const heDemolishedBarrier = barrier0.stage === 3
+
+    // ------------------------------------------------------------------
+    // 3b. Drone-delivered HE additions (M-99R HE Rocket-Drone from player & M-99S HE Strike Drone from orbit):
+    //     - Mimic Nova's drone delivery mechanism on [G] (spot designation, never cooked, [R]/[B] live flip, [RMB] cancel)
+    //     - Detonate with full M-99 HE concussive demolition (breach walls, demolish barriers, chain barrels, kill inside blast!)
+    //     - Available & unlimited across ALL modes (Sandbox, Blackglass Compound, Ironspire Vault)!
+    // ------------------------------------------------------------------
+    g.reset()
+    g.settings.god = true
+    g.settings.hostile = false
+    g.settings.heBlastRadius = 5.5
+    g.setNovaDelivery('auto')
+
+    g.selectGrenade('he_rocket')
+    g.key('KeyG')
+    run(180) // Hold well past 2.55s HE fuse -> NEVER cooks or explodes in hand!
+    const heDroneDesignatingNotCooking =
+      g.grenadePrime !== null &&
+      g.grenadePrime.kind === 'he_rocket' &&
+      g.grenadePrime.cooking === false &&
+      g.grenadePrime.fuse === g.grenadePrime.maxFuse
+
+    // Pressing KeyR while designating HE Rocket flips live to HE Strike WITHOUT mutating Nova delivery!
+    g.key('KeyR')
+    g.keys.delete('KeyR')
+    run(2)
+    const heDroneFlippedToStrike =
+      g.grenadePrime !== null &&
+      g.grenadePrime.kind === 'he_strike' &&
+      g.selectedGrenade === 'he_strike' &&
+      g.grenadePrime.cooking === false &&
+      g.settings.novaDelivery === 'auto'
+    // Pressing KeyB flips right back to HE Rocket
+    g.key('KeyB')
+    g.keys.delete('KeyB')
+    run(2)
+    const heDroneFlippedBackToRocket =
+      g.grenadePrime !== null &&
+      g.grenadePrime.kind === 'he_rocket' &&
+      g.selectedGrenade === 'he_rocket' &&
+      g.settings.novaDelivery === 'auto'
+
+    // Cancel safely with RMB -> zero drone launched!
+    g.key('AltFire')
+    g.keys.delete('AltFire')
+    g.keys.delete('KeyG')
+    run(2)
+    const heDroneCancelNoLaunch = g.grenadePrime === null && g.novaDrones.length === 0
+
+    // Test M-99R HE Rocket-Drone (Player launch): clear LOS to perimeter wall at x=-8, z=-22 ->
+    // breaches static perimeter wall, kills inside, spares outside, chain-explodes barrel!
+    g.player.setTranslation(new V(-8, 0.93, -12.0), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.yaw = 0
+    g.pitch = 0
+    g.look()
+    const heRocketWallRayStart = new V(-8, 1.4, -20.0)
+    const beforeHeRocketWall = !!(
+      g as unknown as {
+        rayEnvironment: (o: InstanceType<typeof V>, d: InstanceType<typeof V>, l: number) => unknown
+      }
+    ).rayEnvironment(heRocketWallRayStart, wallRayDir, 4.0)
+    g.bots[0].body.setTranslation(new V(-8, 0.99, -19.6), true)
+    g.bots[1].body.setTranslation(new V(4, 0.99, -19.6), true)
+    run(3)
+    const launchedHeRocket = g.launchHeDrone(new V(-8, 1.2, -21.55), 'player', g.settings.heBlastRadius)
+    const heRocketDroneActive =
+      launchedHeRocket &&
+      g.novaDrones.length === 1 &&
+      g.novaDrones[0].payload === 'he' &&
+      g.novaDrones[0].delivery === 'player' &&
+      g.grenades.length === 0 &&
+      g.heDronesLaunched === 1
+    run(75)
+    const afterHeRocketWall = !!(
+      g as unknown as {
+        rayEnvironment: (o: InstanceType<typeof V>, d: InstanceType<typeof V>, l: number) => unknown
+      }
+    ).rayEnvironment(heRocketWallRayStart, wallRayDir, 4.0)
+    const heRocketBreachedWallAndKilled =
+      g.novaDrones.length === 0 &&
+      beforeHeRocketWall &&
+      !afterHeRocketWall &&
+      g.heWallsBreached > 0 &&
+      !g.bots[0].anatomy.alive &&
+      g.bots[1].anatomy.alive
+
+    // Return to spawn for clear LOS to fuel barrel & Jersey barrier
+    g.player.setTranslation(new V(0, 0.93, 14.3), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.look()
+
+    // Verify HE Rocket-Drone chain-explodes fuel barrel (distinct from Nova's silent vaporization!)
+    const heBarrelTarget = new V(-3.34, 0.65, 6.88)
+    const heBarrelBefore = g.barrelExplosions
+    const heNearBarrel = g.props.find((p) => p.isBarrel && p.home.distanceTo(heBarrelTarget) < 1.2)!
+    g.launchHeDrone(heBarrelTarget, 'player', 5.5)
+    run(70)
+    const heRocketChainExplodedBarrel = heNearBarrel.destroyed && g.barrelExplosions > heBarrelBefore
+
+    // Test M-99S HE Strike Drone (Orbital dive from above): demolishes Jersey barrier to stage 3 & kills enemy inside!
+    const heBarrier1 = g.destructibles.barriers.find((b) => b.barrierId === 1 && b.segmentIndex === 1)!
+    const heStrikeTarget = heBarrier1.worldCenter.clone().add(new V(0, 0.35, 0.4))
+    g.bots[2].body.setTranslation(heStrikeTarget.clone().add(new V(0, 0.65, -2.0)), true)
+    g.bots[3].body.setTranslation(heStrikeTarget.clone().add(new V(11.0, 0.65, 0)), true)
+    run(3)
+    const launchedHeStrike = g.launchHeDrone(heStrikeTarget, 'orbit', g.settings.heBlastRadius)
+    const heStrikeDroneActive =
+      launchedHeStrike &&
+      g.novaDrones.length === 1 &&
+      g.novaDrones[0].payload === 'he' &&
+      g.novaDrones[0].delivery === 'orbit' &&
+      g.grenades.length === 0 &&
+      g.heDronesLaunched >= 3
+    run(75)
+    const heStrikeDemolishedAndKilled =
+      g.novaDrones.length === 0 &&
+      heBarrier1.stage === 3 &&
+      !heBarrier1.vaporized &&
+      !g.bots[2].anatomy.alive &&
+      g.bots[3].anatomy.alive
+
+    // Verify [G] release launches BOTH HE drone variants cleanly across Mission (Blackglass) & Air Strike (Ironspire)!
+    g.setMode('mission')
+    g.settings.god = true
+    g.settings.hostile = false
+    run(3)
+    g.selectGrenade('he_rocket')
+    g.key('KeyG')
+    run(4)
+    g.keys.delete('KeyG')
+    run(1)
+    const missionHeRocketLaunched =
+      g.novaDrones.length === 1 && g.novaDrones[0].payload === 'he' && g.novaDrones[0].delivery === 'player'
+    run(80)
+    g.selectGrenade('he_strike')
+    g.key('KeyG')
+    run(4)
+    g.key('Fire') // LMB confirms designation & launches immediately!
+    g.keys.delete('KeyG')
+    run(1)
+    const missionHeStrikeLaunched =
+      g.novaDrones.length === 1 && g.novaDrones[0].payload === 'he' && g.novaDrones[0].delivery === 'orbit'
+    run(80)
+
+    g.setMode('airstrike')
+    g.settings.god = true
+    g.settings.hostile = false
+    run(3)
+    g.selectGrenade('he_rocket')
+    g.key('KeyG')
+    run(4)
+    g.keys.delete('KeyG')
+    run(1)
+    const airstrikeHeRocketLaunched =
+      g.novaDrones.length === 1 && g.novaDrones[0].payload === 'he' && g.novaDrones[0].delivery === 'player'
+    run(80)
+    g.selectGrenade('he_strike')
+    g.key('KeyG')
+    run(4)
+    g.keys.delete('KeyG')
+    run(1)
+    const airstrikeHeStrikeLaunched =
+      g.novaDrones.length === 1 && g.novaDrones[0].payload === 'he' && g.novaDrones[0].delivery === 'orbit'
+    run(80)
+    g.setMode('sandbox')
 
     // ------------------------------------------------------------------
     // 4. Forever War Nova Strike Drone (NEVER hand-thrown!):
@@ -527,7 +721,9 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
       aimThrowFullFuse,
       cookWorked,
       keyRCookWorked,
-      missionTacticalSupply,
+      missionDefaultUnlimited,
+      airstrikeDefaultUnlimited,
+      manualTacticalSupply,
       sandboxRestoredUnlimited,
       fragBlockedByCover,
       fragDidNotCarveWalls,
@@ -535,6 +731,19 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
       heKilledInside,
       heSparedOutside,
       heDemolishedBarrier,
+      heDroneDesignatingNotCooking,
+      heDroneFlippedToStrike,
+      heDroneFlippedBackToRocket,
+      heDroneCancelNoLaunch,
+      heRocketDroneActive,
+      heRocketBreachedWallAndKilled,
+      heRocketChainExplodedBarrel,
+      heStrikeDroneActive,
+      heStrikeDemolishedAndKilled,
+      missionHeRocketLaunched,
+      missionHeStrikeLaunched,
+      airstrikeHeRocketLaunched,
+      airstrikeHeStrikeLaunched,
       sandboxDefaultDelivery,
       novaDesignatingNotCooking,
       novaModeToggledLive,
@@ -571,7 +780,7 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
 
   expect(results).toEqual({
     sandboxDefaultUnlimited: true,
-    cycleSeq: ['frag', 'he', 'nova', 'frag'],
+    cycleSeq: ['frag', 'he', 'he_rocket', 'he_strike', 'nova', 'frag'],
     limitedStart: true,
     afterOneThrow: true,
     aimNoCookActive: true,
@@ -584,7 +793,9 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     aimThrowFullFuse: true,
     cookWorked: true,
     keyRCookWorked: true,
-    missionTacticalSupply: true,
+    missionDefaultUnlimited: true,
+    airstrikeDefaultUnlimited: true,
+    manualTacticalSupply: true,
     sandboxRestoredUnlimited: true,
     fragBlockedByCover: true,
     fragDidNotCarveWalls: true,
@@ -592,6 +803,19 @@ test('player grenades simulation: Frag shrapnel cover/anatomy, HE environment de
     heKilledInside: true,
     heSparedOutside: true,
     heDemolishedBarrier: true,
+    heDroneDesignatingNotCooking: true,
+    heDroneFlippedToStrike: true,
+    heDroneFlippedBackToRocket: true,
+    heDroneCancelNoLaunch: true,
+    heRocketDroneActive: true,
+    heRocketBreachedWallAndKilled: true,
+    heRocketChainExplodedBarrel: true,
+    heStrikeDroneActive: true,
+    heStrikeDemolishedAndKilled: true,
+    missionHeRocketLaunched: true,
+    missionHeStrikeLaunched: true,
+    airstrikeHeRocketLaunched: true,
+    airstrikeHeStrikeLaunched: true,
     sandboxDefaultDelivery: true,
     novaDesignatingNotCooking: true,
     novaModeToggledLive: true,
@@ -649,9 +873,31 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await expect(page.locator('#grenadeTag')).toHaveText('FRAG')
   await expect(page.locator('#grenadeCount')).toHaveText('∞')
 
-  // 2. Press T to cycle FRAG -> HE -> NOVA -> FRAG
+  // 2. Press T to cycle FRAG -> HE -> HE ROCKET -> HE STRIKE -> NOVA
   await page.keyboard.press('t')
   await expect(page.locator('#grenadeTag')).toHaveText('HE')
+  await page.keyboard.press('t')
+  await expect(page.locator('#grenadeTag')).toHaveText('HE ROCKET')
+  await expect(page.locator('#grenadeCount')).toHaveText('∞')
+
+  // Hold G on HE ROCKET -> designates player rocket-drone (never cooks!), R flips live to HE STRIKE, RMB cancels!
+  await page.keyboard.down('KeyG')
+  await expect(page.locator('#grenadeSlot')).toHaveClass(/aiming/)
+  await expect(page.locator('#grenadeSlot')).not.toHaveClass(/cooking/)
+  await expect(page.locator('#message')).toContainText('DESIGNATING M-99R HE ROCKET')
+  await expect(page.locator('#message')).toContainText('ROCKET DRONE')
+  await page.keyboard.press('KeyR')
+  await expect(page.locator('#grenadeTag')).toHaveText('HE STRIKE')
+  await expect(page.locator('#message')).toContainText('DESIGNATING M-99S HE STRIKE')
+  await expect(page.locator('#message')).toContainText('ORBITAL DRONE')
+  await expect(page.locator('#grenadeSlot')).not.toHaveClass(/cooking/)
+  await page.mouse.down({ button: 'right' })
+  await page.waitForTimeout(50)
+  await page.mouse.up({ button: 'right' })
+  await page.keyboard.up('KeyG')
+  await expect(page.locator('#grenadeSlot')).not.toHaveClass(/aiming/)
+
+  // Press T from HE STRIKE -> NOVA
   await page.keyboard.press('t')
   await expect(page.locator('#grenadeTag')).toHaveText('NOVA')
   await snapshot('hud-nova-selected')
@@ -779,18 +1025,44 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await page.keyboard.up('KeyG')
   await expect(page.locator('#grenadeCount')).toHaveText('1')
 
-  // 6. Switch to Mission sector (Blackglass Compound) -> defaults to Tactical (4 Frag / 2 HE / 1 Nova)!
+  // Restore unlimited before switching to Mission so we verify Mission defaults + unlimited across modes
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#defaults').click()
+  await expect(page.locator('#grenadeSupply')).toHaveValue('unlimited')
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
+  await expect(page.locator('#grenadeCount')).toHaveText('∞')
+
+  // 6. Switch to Mission sector (Blackglass Compound) -> defaults to Unlimited (∞) for ALL 5 ordnance types!
   await page.keyboard.press('m')
   await expect(page.locator('#levelMenu')).toBeVisible()
   await page.locator('#levelMenu .levelCard[data-sector="mission"] .levelDeploy').click()
   await expect(page.locator('#grenadeTag')).toHaveText('FRAG')
-  await expect(page.locator('#grenadeCount')).toHaveText('4')
+  await expect(page.locator('#grenadeCount')).toHaveText('∞')
   await page.keyboard.press('t')
   await expect(page.locator('#grenadeTag')).toHaveText('HE')
-  await expect(page.locator('#grenadeCount')).toHaveText('2')
+  await expect(page.locator('#grenadeCount')).toHaveText('∞')
+  await page.keyboard.press('t')
+  await expect(page.locator('#grenadeTag')).toHaveText('HE ROCKET')
+  await expect(page.locator('#grenadeCount')).toHaveText('∞')
+  await page.keyboard.press('t')
+  await expect(page.locator('#grenadeTag')).toHaveText('HE STRIKE')
+  await expect(page.locator('#grenadeCount')).toHaveText('∞')
   await page.keyboard.press('t')
   await expect(page.locator('#grenadeTag')).toHaveText('NOVA')
-  await expect(page.locator('#grenadeCount')).toHaveText('1')
+  await expect(page.locator('#grenadeCount')).toHaveText('∞')
+
+  // Verify Restore Defaults in Mission mode ALSO restores Unlimited (∞)!
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#grenadeSupply').selectOption('tactical')
+  await expect(page.locator('#grenadeSupply')).toHaveValue('tactical')
+  await page.locator('#defaults').click()
+  await expect(page.locator('#grenadeSupply')).toHaveValue('unlimited')
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
+  await expect(page.locator('#grenadeCount')).toHaveText('∞')
 
   // 7. Slot [6] Ordnance stack: press 6 -> LD-9 Valkyrie, press 6 again -> LD-9 Nova + cyan optical HUD!
   await page.keyboard.press('6')

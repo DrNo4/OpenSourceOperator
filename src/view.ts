@@ -20,6 +20,7 @@ import {
   gauntlet,
 } from './models'
 import { isFirearmKit, WEAPON_ORDER, type WeaponId } from './weapons'
+import { isDroneGrenade } from './grenades'
 import type { Sandbox } from './sandbox'
 import type { ArchetypeId } from './archetypes'
 
@@ -537,7 +538,11 @@ export class View {
         l.rotation.x = (i ? 1 : -1) * Math.sin(stride) * motion * (0.57 - cr * 0.2) + (i ? 0.42 : -0.52) * cr
       })
       o.arms[0].rotation.set(-0.59 - swing, 0.32, -0.16 - swing)
-      const gThrow3p = g.grenadeThrowAnim > 0 ? Math.sin((1 - g.grenadeThrowAnim / 0.36) * Math.PI) : 0
+      const gThrow3p =
+        g.grenadeThrowAnim > 0
+          ? Math.sin((1 - g.grenadeThrowAnim / 0.36) * Math.PI) *
+            (isDroneGrenade(g.grenadeThrowKind) ? 0.28 : 1.0)
+          : 0
       const gCook3p = g.grenadePrime ? (g.grenadePrime.cooking ? 0.92 : 0.68) : 0
       o.arms[1].rotation.set(-0.72 - gCook3p - gThrow3p * 1.15, -0.36 + gThrow3p * 0.42, 0.18)
 
@@ -1053,19 +1058,25 @@ export class View {
 
     // Left-hand Ordnance Rig:
     // - M-67 Frag / M-99 HE: grenade cooking & overhand whip throw
-    // - M-1000 Nova: steady handheld laser target designator & drone uplink (never hand-thrown!)
+    // - M-99R HE Rocket / M-99S HE Strike / M-1000 Nova: steady handheld laser designator & drone uplink (never hand-thrown!)
     const priming = g.grenadePrime
     const throwing = g.grenadeThrowAnim > 0
     this.handGrenade.root.visible = !g.held && (!!priming || throwing)
     if (this.handGrenade.root.visible) {
       const gKind = priming ? priming.kind : g.grenadeThrowKind
-      const isNovaDes = gKind === 'nova'
+      const isDroneDes = isDroneGrenade(gKind)
+      const desColor = gKind === 'he_strike' ? 0xff5828 : gKind === 'he_rocket' ? 0xff9c2a : 0x66f4ff
+      const desFlashColor = gKind === 'he_strike' ? 0xff8a48 : gKind === 'he_rocket' ? 0xffc864 : 0x9cfaff
+      const desGlowColor = gKind === 'he_strike' ? 0xff5422 : gKind === 'he_rocket' ? 0xff9624 : 0x62f4ff
       this.handGrenade.frag.visible = gKind === 'frag'
       this.handGrenade.he.visible = gKind === 'he'
-      this.handGrenade.nova.visible = isNovaDes
+      this.handGrenade.nova.visible = isDroneDes
+      if (isDroneDes) {
+        ;(this.handGrenade.novaGlow.material as T.SpriteMaterial).color.setHex(desGlowColor)
+      }
       if (priming) {
         const lift = Math.min(1, priming.holdTime * 7.5)
-        if (isNovaDes) {
+        if (isDroneDes) {
           // Steady handheld laser designator aiming pose (zero grenade pin-pull or overhand whip!)
           this.handGrenade.root.position.set(
             T.MathUtils.lerp(-0.42, -0.21, lift),
@@ -1074,7 +1085,7 @@ export class View {
           )
           this.handGrenade.root.rotation.set(0.04 + (1 - lift) * 0.25, 0.14, -0.05)
           const pulse = 1.85 + 0.75 * Math.sin(g.time * 10)
-          this.handGrenade.novaCoreMat.color.setHex(0x66f4ff).multiplyScalar(pulse)
+          this.handGrenade.novaCoreMat.color.setHex(desColor).multiplyScalar(pulse)
           this.handGrenade.novaGlow.scale.setScalar(0.2 + 0.05 * Math.sin(g.time * 10))
         } else {
           const cooking = priming.cooking
@@ -1108,14 +1119,14 @@ export class View {
           }
         }
         this.handGrenade.mount.visible = true
-      } else if (isNovaDes) {
-        // Crisp uplink launch-confirm kick & stow for Nova designator (NOT a grenade throw!)
+      } else if (isDroneDes) {
+        // Crisp uplink launch-confirm kick & stow for Nova / HE drone designator (NOT a grenade throw!)
         const u = 1 - g.grenadeThrowAnim / 0.36
         const kickBack = Math.exp(-u * 9) * 0.045
         const drop = Math.max(0, (u - 0.25) / 0.75)
         this.handGrenade.root.position.set(-0.21 - drop * 0.14, -0.16 - drop * 0.28, -0.46 + kickBack)
         this.handGrenade.root.rotation.set(0.04 + kickBack * 3.2 - drop * 0.3, 0.14, -0.05)
-        this.handGrenade.novaCoreMat.color.setHex(0x9cfaff).multiplyScalar(2.8 * (1 - drop))
+        this.handGrenade.novaCoreMat.color.setHex(desFlashColor).multiplyScalar(2.8 * (1 - drop))
         this.handGrenade.novaGlow.scale.setScalar(0.28 * (1 - drop))
         this.handGrenade.mount.visible = true
       } else {

@@ -2,6 +2,7 @@ import type { Vec } from './art'
 import type { ArchetypeId } from './archetypes'
 import type { RadioEvent } from './ai'
 import type { AmmoModeId, FirearmId, WeaponId } from './weapons'
+import type { GrenadeKind } from './grenades'
 import {
   type AudioSampleData,
   buildDesertAmbienceBuffer,
@@ -406,15 +407,24 @@ export class AudioFX {
     })
   }
 
-  private prewarmGrenadeBlast(kind: 'frag' | 'he' | 'nova') {
+  private prewarmGrenadeBlast(kind: GrenadeKind) {
     if (!this.ctx) return
     const sr = synthSr(this.ctx)
     if (kind === 'nova') {
       this.enqueueSlot0('novaDrone:player:0', 2, (v) => synthNovaDroneLaunch(sr, 'player', false, v))
       this.enqueueSlot0('novaDrone:orbit:0', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', false, v))
       this.enqueueSlot0('novaExp', 2, (v) => synthNovaDetonation(sr, false, v))
-    } else if (kind === 'he') this.enqueueSlot0('heExp', 2, (v) => synthHeGrenadeBlast(sr, v))
-    else this.enqueueSlot0('exp', 2, (v) => synthExplosion(sr, v))
+    } else if (kind === 'he_rocket') {
+      this.enqueueSlot0('novaDrone:player:0', 2, (v) => synthNovaDroneLaunch(sr, 'player', false, v))
+      this.enqueueSlot0('heExp', 2, (v) => synthHeGrenadeBlast(sr, v))
+    } else if (kind === 'he_strike') {
+      this.enqueueSlot0('novaDrone:orbit:0', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', false, v))
+      this.enqueueSlot0('heExp', 2, (v) => synthHeGrenadeBlast(sr, v))
+    } else if (kind === 'he') {
+      this.enqueueSlot0('heExp', 2, (v) => synthHeGrenadeBlast(sr, v))
+    } else {
+      this.enqueueSlot0('exp', 2, (v) => synthExplosion(sr, v))
+    }
   }
 
   private clearWindInitTimer() {
@@ -2675,13 +2685,26 @@ export class AudioFX {
     })
   }
 
-  /** Crisp ordnance type switch tactile cue (Frag mechanical click / HE heavy thump / Nova tactical designator click) */
-  grenadeSelect(kind: 'frag' | 'he' | 'nova') {
+  /** Crisp ordnance type switch tactile cue (Frag mechanical click / HE heavy thump / HE & Nova drone relay click) */
+  grenadeSelect(kind: GrenadeKind) {
     if (!this.ready()) return
     if (kind === 'nova') {
       // Grounded tactical hardware relay click + crisp low-key targeter arm detent (zero cartoon chime!)
       this.toneLayer({ type: 'triangle', f0: 420, f1: 280, dur: 0.032, gain: 0.08, raw: true })
       this.toneLayer({ type: 'triangle', f0: 940, f1: 780, dur: 0.028, gain: 0.045, delay: 0.024, raw: true })
+    } else if (kind === 'he_rocket' || kind === 'he_strike') {
+      // Heavy HE mechanical detent + crisp drone-uplink relay click
+      const high = kind === 'he_strike' ? 760 : 620
+      this.toneLayer({ type: 'triangle', f0: 290, f1: 185, dur: 0.052, gain: 0.09, raw: true })
+      this.toneLayer({
+        type: 'triangle',
+        f0: high,
+        f1: high * 0.84,
+        dur: 0.03,
+        gain: 0.05,
+        delay: 0.022,
+        raw: true,
+      })
     } else if (kind === 'he') {
       this.toneLayer({ type: 'triangle', f0: 260, f1: 155, dur: 0.075, gain: 0.1, raw: true })
       this.toneLayer({ type: 'sawtooth', f0: 520, f1: 420, dur: 0.045, gain: 0.055, delay: 0.02, raw: true })
@@ -2789,7 +2812,7 @@ export class AudioFX {
   }
 
   /** Crisp tactical grip/unclip click when readying a grenade to aim (safety spoon still held) */
-  grenadeReady(pos?: Vec, kind?: 'frag' | 'he' | 'nova') {
+  grenadeReady(pos?: Vec, kind?: GrenadeKind) {
     if (!this.ready()) return
     const sp = this.spatial(pos)
     this.toneLayer({
@@ -2830,7 +2853,7 @@ export class AudioFX {
   }
 
   /** Metallic grenade safety-pin pull & spoon fly-off tick */
-  grenadePin(pos?: Vec, kind?: 'frag' | 'he' | 'nova') {
+  grenadePin(pos?: Vec, kind?: GrenadeKind) {
     if (!this.ready() || !this.bank || !this.ctx) return
     const sr = synthSr(this.ctx)
     const sp = this.spatial(pos)
@@ -3368,6 +3391,16 @@ export class AudioFX {
       this.enqueueSlot0('novaDrone:player:1', 2, (v) => synthNovaDroneLaunch(sr, 'player', true, v))
       this.enqueueSlot0('novaMega', 2, (v) => synthNovaDetonation(sr, true, v))
     }
+  }
+
+  /** Orbital tactical HE Strike Drone lock confirm + tactical prewarm (orbital dive + HE blast) */
+  heDroneLock() {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    const sr = synthSr(this.ctx)
+    const buf = this.bank.get('as:lock', () => synthDesignatorLock(sr))
+    this.playBuffer(buf, { gain: 0.42, bus: 'ui', bulletTimePitch: false })
+    this.enqueueSlot0('novaDrone:orbit:0', 2, (v) => synthNovaDroneLaunch(sr, 'orbit', false, v))
+    this.enqueueSlot0('heExp', 2, (v) => synthHeGrenadeBlast(sr, v))
   }
 
   /** Encrypted VHF CAS flight radio confirm ('inbound' / 'splash') */

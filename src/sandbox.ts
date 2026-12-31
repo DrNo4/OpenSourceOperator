@@ -27,9 +27,13 @@ import {
 } from './debug'
 import {
   buildGrenadeInventory,
+  fixedDroneDelivery,
   formatGrenadeCount,
+  GRENADE_ORDER,
   GRENADE_SPECS,
   grenadeSpec,
+  isDroneGrenade,
+  isHeGrenade,
   nextGrenadeKind,
   type GrenadeKind,
   type GrenadeSpec,
@@ -695,8 +699,11 @@ export type PlayerBolter = {
   smokeAccum: number
 }
 
+export type TacticalDronePayload = 'nova' | 'he'
+
 export type ActiveNovaDrone = {
   visual: NovaDroneVisual
+  payload: TacticalDronePayload
   delivery: ResolvedNovaDelivery
   startPos: Vec
   targetPos: Vec
@@ -834,7 +841,6 @@ export class Sandbox {
   private propModels: [T.Group, T.Group]
   private savedSandboxHostile = defaults.hostile
   private savedSandboxRespawn = defaults.respawn
-  private savedSandboxGrenadeSupply: GrenadeSupplyMode = defaults.grenadeSupply
   private _missionBotViews: MissionBotView[] = []
   private _patrolGoal = new V()
   private _visCheckDir = new V()
@@ -885,6 +891,7 @@ export class Sandbox {
   grenadesIntercepted = 0
   grenadesThrown = 0
   novaDronesLaunched = 0
+  heDronesLaunched = 0
   novaVaporizations = 0
   heWallsBreached = 0
   rocketsIntercepted = 0
@@ -1423,16 +1430,13 @@ export class Sandbox {
     if (this.mode === 'sandbox') {
       this.savedSandboxHostile = this.settings.hostile
       this.savedSandboxRespawn = this.settings.respawn
-      this.savedSandboxGrenadeSupply = this.settings.grenadeSupply
     }
     if (isMissionSector(next)) {
       this.settings.hostile = true
       this.settings.respawn = false
-      this.settings.grenadeSupply = 'tactical'
     } else {
       this.settings.hostile = this.savedSandboxHostile
       this.settings.respawn = this.savedSandboxRespawn
-      this.settings.grenadeSupply = this.savedSandboxGrenadeSupply
     }
     this.mountSector(next, true)
     this.reset()
@@ -2077,6 +2081,7 @@ export class Sandbox {
       this.grenadesIntercepted =
       this.grenadesThrown =
       this.novaDronesLaunched =
+      this.heDronesLaunched =
       this.novaVaporizations =
       this.heWallsBreached =
       this.rocketsIntercepted =
@@ -4017,8 +4022,8 @@ export class Sandbox {
   key(code: string) {
     this.keys.add(code)
     if (code === 'Fire' && this.grenadePrime) {
-      if (this.grenadePrime.kind === 'nova') {
-        this.confirmNovaDesignation()
+      if (isDroneGrenade(this.grenadePrime.kind)) {
+        this.confirmDroneDesignation()
       } else {
         this.startGrenadeCook()
       }
@@ -4034,13 +4039,19 @@ export class Sandbox {
     if (code === 'KeyR' && this.grenadePrime) {
       if (this.grenadePrime.kind === 'nova') {
         this.cycleNovaDelivery(false)
+      } else if (isDroneGrenade(this.grenadePrime.kind)) {
+        this.toggleHeDroneMode()
       } else {
         this.startGrenadeCook()
       }
       return
     }
-    if (code === 'KeyB' && this.grenadePrime && this.grenadePrime.kind === 'nova') {
-      this.cycleNovaDelivery(false)
+    if (code === 'KeyB' && this.grenadePrime && isDroneGrenade(this.grenadePrime.kind)) {
+      if (this.grenadePrime.kind === 'nova') {
+        this.cycleNovaDelivery(false)
+      } else {
+        this.toggleHeDroneMode()
+      }
       return
     }
     if (code === 'KeyF' && this.grenadePrime) return
@@ -9497,7 +9508,6 @@ export class Sandbox {
 
   setGrenadeSupply(mode: GrenadeSupplyMode) {
     this.settings.grenadeSupply = mode
-    if (this.mode === 'sandbox') this.savedSandboxGrenadeSupply = mode
     this.grenadeInventory = buildGrenadeInventory(mode)
   }
 
@@ -9509,6 +9519,10 @@ export class Sandbox {
     if (this.settings.novaDelivery !== 'auto') return this.settings.novaDelivery
     const meta = getSectorMeta(this.mode)
     return forDesignator ? meta.novaStrikeDelivery : meta.novaDelivery
+  }
+
+  resolvedDroneDelivery(kind: GrenadeKind): ResolvedNovaDelivery {
+    return fixedDroneDelivery(kind) ?? this.resolvedNovaDelivery(false)
   }
 
   cycleNovaDelivery(forDesignator = false): ResolvedNovaDelivery {
@@ -9523,12 +9537,33 @@ export class Sandbox {
     return next
   }
 
+  /** Toggle live between player-launched HE Rocket-Drone and orbital HE Strike Drone without altering Nova delivery. */
+  toggleHeDroneMode(): GrenadeKind {
+    const cur = this.grenadePrime ? this.grenadePrime.kind : this.selectedGrenade
+    const next: GrenadeKind = cur === 'he_strike' ? 'he_rocket' : 'he_strike'
+    if (this.grenadePrime && this.remainingGrenades(next) <= 0) return cur
+    this.selectedGrenade = next
+    if (this.grenadePrime) {
+      const spec = grenadeSpec(next)
+      this.grenadePrime.kind = next
+      this.grenadePrime.fuse = spec.fuse
+      this.grenadePrime.maxFuse = spec.fuse
+    }
+    const delivery: ResolvedNovaDelivery = next === 'he_strike' ? 'orbit' : 'player'
+    this.fx.audio.novaDeliveryToggle(delivery)
+    this.say(
+      next === 'he_strike' ? 'HE DRONE  /  ORBITAL STRIKE DRONE (ABOVE)' : 'HE DRONE  /  PLAYER ROCKET-DRONE',
+      1.5,
+    )
+    return next
+  }
+
   remainingGrenades(kind: GrenadeKind = this.selectedGrenade): number {
     return this.grenadeInventory[kind] ?? 0
   }
 
   effectiveGrenadeRadius(kind: GrenadeKind): number {
-    if (kind === 'he') return Math.max(2.0, this.settings.heBlastRadius)
+    if (isHeGrenade(kind)) return Math.max(2.0, this.settings.heBlastRadius)
     if (kind === 'nova') return Math.max(1.5, this.settings.novaBlastRadius)
     return 5.2
   }
@@ -9552,9 +9587,13 @@ export class Sandbox {
     const radHint =
       kind === 'he'
         ? ` · ${this.effectiveGrenadeRadius('he').toFixed(1)}m BLAST`
-        : kind === 'nova'
-          ? ` · ${this.effectiveGrenadeRadius('nova').toFixed(1)}m ${this.resolvedNovaDelivery(false) === 'orbit' ? 'ORBITAL DRONE' : 'ROCKET DRONE'}`
-          : ' · SHRAPNEL'
+        : kind === 'he_rocket'
+          ? ` · ${this.effectiveGrenadeRadius('he_rocket').toFixed(1)}m PLAYER ROCKET-DRONE`
+          : kind === 'he_strike'
+            ? ` · ${this.effectiveGrenadeRadius('he_strike').toFixed(1)}m ORBITAL DRONE`
+            : kind === 'nova'
+              ? ` · ${this.effectiveGrenadeRadius('nova').toFixed(1)}m ${this.resolvedNovaDelivery(false) === 'orbit' ? 'ORBITAL DRONE' : 'ROCKET DRONE'}`
+              : ' · SHRAPNEL'
     this.say(`ORDNANCE  /  ${spec.code}${radHint} (${formatGrenadeCount(this.remainingGrenades(kind))})`, 1.6)
   }
 
@@ -9562,7 +9601,7 @@ export class Sandbox {
     if (this.grenadePrime?.cooking) return
     if (this.grenadePrime) {
       let candidate = nextGrenadeKind(this.selectedGrenade)
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < GRENADE_ORDER.length - 1; i++) {
         if (this.remainingGrenades(candidate) > 0) {
           this.selectGrenade(candidate)
           return
@@ -9579,7 +9618,11 @@ export class Sandbox {
     const kind = this.selectedGrenade
     if (this.held) {
       this.say(
-        kind === 'nova' ? 'Drop prop [F] before designating Nova' : 'Drop prop [F] before throwing grenade',
+        kind === 'nova'
+          ? 'Drop prop [F] before designating Nova'
+          : isDroneGrenade(kind)
+            ? 'Drop prop [F] before designating HE drone'
+            : 'Drop prop [F] before throwing grenade',
         1.2,
       )
       return false
@@ -9588,7 +9631,14 @@ export class Sandbox {
     if (count <= 0) {
       const spec = grenadeSpec(kind)
       this.fx.audio.dryFire('p42')
-      this.say(kind === 'nova' ? 'NO NOVA DRONES REMAINING' : `NO ${spec.shortName} GRENADES REMAINING`, 1.2)
+      this.say(
+        kind === 'nova'
+          ? 'NO NOVA DRONES REMAINING'
+          : isDroneGrenade(kind)
+            ? `NO ${spec.shortName} DRONES REMAINING`
+            : `NO ${spec.shortName} GRENADES REMAINING`,
+        1.2,
+      )
       return false
     }
     const spec = grenadeSpec(kind)
@@ -9613,7 +9663,7 @@ export class Sandbox {
   /** Pull the pin / release the safety spoon on a readied grenade to start cooking the live fuse. */
   startGrenadeCook(): boolean {
     const prime = this.grenadePrime
-    if (!prime || prime.cooking || prime.kind === 'nova') return false
+    if (!prime || prime.cooking || isDroneGrenade(prime.kind)) return false
     prime.cooking = true
     prime.cookTime = 0
     prime.beepTimer = 0.36
@@ -9621,29 +9671,38 @@ export class Sandbox {
     return true
   }
 
-  /** Safely stow a readied (uncooked) grenade or cancel Nova spot designation without consuming ordnance. */
+  /** Safely stow a readied (uncooked) grenade or cancel drone spot designation without consuming ordnance. */
   cancelGrenadePrime(silent = false): boolean {
     const prime = this.grenadePrime
     if (!prime || prime.cooking) return false
-    const wasNova = prime.kind === 'nova'
+    const kind = prime.kind
     this.grenadePrime = null
     this.fx.hideGrenadePreview()
     this.keys.delete('AltFire')
     this.keys.delete('Fire')
     if (!silent) {
       this.fx.audio.grenadeStow(this.eye)
-      this.say(wasNova ? 'NOVA DESIGNATION CANCELLED' : 'GRENADE STOWED', 0.9)
+      this.say(
+        kind === 'nova'
+          ? 'NOVA DESIGNATION CANCELLED'
+          : isDroneGrenade(kind)
+            ? 'HE DRONE DESIGNATION CANCELLED'
+            : 'GRENADE STOWED',
+        0.9,
+      )
     }
     return true
   }
 
-  /** Confirm an active [G] Nova spot designation and launch the fast Nova Strike Drone. */
-  private confirmNovaDesignation(): boolean {
+  /** Confirm an active [G] drone spot designation (Nova or HE Drone) and launch the fast strike drone. */
+  private confirmDroneDesignation(): boolean {
     const prime = this.grenadePrime
-    if (!prime || prime.kind !== 'nova') return false
+    if (!prime || !isDroneGrenade(prime.kind)) return false
+    const kind = prime.kind
     this.grenadePrime = null
     this.fx.hideGrenadePreview()
-    return this.launchNovaDrone()
+    if (kind === 'nova') return this.launchNovaDrone()
+    return this.launchHeDrone(undefined, kind === 'he_strike' ? 'orbit' : 'player')
   }
 
   /** Shoulder-mounted Nova rocket-drone launch origin (slightly right & above eye, wall-clamped). */
@@ -9711,18 +9770,43 @@ export class Sandbox {
     explicitDelivery?: ResolvedNovaDelivery,
     explicitRadius?: number,
   ): boolean {
-    const count = this.remainingGrenades('nova')
+    return this.launchTacticalDrone('nova', explicitTarget, explicitDelivery, explicitRadius)
+  }
+
+  /**
+   * Launch a fast rocket-propelled HE Strike Drone to the designated spot
+   * (either fired directly from player as M-99R HE Rocket-Drone OR diving from orbit/above as M-99S HE Strike Drone).
+   */
+  launchHeDrone(
+    explicitTarget?: Vec,
+    explicitDelivery?: ResolvedNovaDelivery,
+    explicitRadius?: number,
+  ): boolean {
+    const delivery: ResolvedNovaDelivery =
+      explicitDelivery ?? (this.selectedGrenade === 'he_strike' ? 'orbit' : 'player')
+    const kind: 'he_rocket' | 'he_strike' = delivery === 'orbit' ? 'he_strike' : 'he_rocket'
+    return this.launchTacticalDrone(kind, explicitTarget, delivery, explicitRadius)
+  }
+
+  private launchTacticalDrone(
+    kind: 'nova' | 'he_rocket' | 'he_strike',
+    explicitTarget?: Vec,
+    explicitDelivery?: ResolvedNovaDelivery,
+    explicitRadius?: number,
+  ): boolean {
+    const count = this.remainingGrenades(kind)
     if (count <= 0) return false
-    const visual = this.fx.acquireNovaDrone()
+    const payload: TacticalDronePayload = kind === 'nova' ? 'nova' : 'he'
+    const visual = this.fx.acquireNovaDrone(payload)
     if (!visual) return false
 
     if (Number.isFinite(count)) {
-      this.grenadeInventory.nova = Math.max(0, count - 1)
+      this.grenadeInventory[kind] = Math.max(0, count - 1)
     }
 
-    const delivery: ResolvedNovaDelivery = explicitDelivery ?? this.resolvedNovaDelivery(false)
+    const delivery: ResolvedNovaDelivery = explicitDelivery ?? this.resolvedDroneDelivery(kind)
     const targetPos = explicitTarget ? explicitTarget.clone() : this.resolveNovaTargetPoint()
-    const radius = explicitRadius ?? this.effectiveGrenadeRadius('nova')
+    const radius = explicitRadius ?? this.effectiveGrenadeRadius(kind)
     const startPos = new V()
     let releaseDelay = 0
     let flightDur = 0.45
@@ -9758,6 +9842,7 @@ export class Sandbox {
 
     const drone: ActiveNovaDrone = {
       visual,
+      payload,
       delivery,
       startPos,
       targetPos,
@@ -9773,22 +9858,27 @@ export class Sandbox {
     }
     this.novaDrones.push(drone)
     this.grenadesThrown++
-    this.novaDronesLaunched++
-    this.grenadeThrowKind = 'nova'
+    if (payload === 'nova') this.novaDronesLaunched++
+    else this.heDronesLaunched++
+    this.grenadeThrowKind = kind
     this.grenadeThrowAnim = 0.36
     this.grenadeCooldown = 0.34
 
     if (delivery === 'player') {
-      this.fx.flashLight(startPos, 0x8efaff, 10, 10, 0.1)
-      this.fx.burst(startPos, 0x9cf8ff, 10, 6.5)
+      const flashHex = payload === 'he' ? 0xff9628 : 0x8efaff
+      const sparkHex = payload === 'he' ? 0xffb84c : 0x9cf8ff
+      this.fx.flashLight(startPos, flashHex, 10, 10, 0.1)
+      this.fx.burst(startPos, sparkHex, 10, 6.5)
       this.fx.audio.novaDroneLaunch(startPos, 'player', false)
+    } else if (payload === 'he') {
+      this.fx.audio.heDroneLock()
     } else {
       this.fx.audio.airstrikeLock(true, false)
     }
     return true
   }
 
-  /** Step active tactical Nova Strike Drones (fast player rocket-drone OR orbital plunge -> Nova vaporization!) */
+  /** Step active tactical Strike Drones (fast player rocket-drone OR orbital plunge -> Nova vaporization OR HE demolition!) */
   private updateNovaDrones(worldDt: number) {
     if (!this.novaDrones.length || worldDt <= 0) return
     // Snapshot array because triggerNovaVaporization() may vaporize & splice sibling drones mid-tick
@@ -9848,17 +9938,21 @@ export class Sandbox {
           this.fx.releaseNovaDrone(dr.visual)
           const curIdx = this.novaDrones.indexOf(dr)
           if (curIdx !== -1) this.novaDrones.splice(curIdx, 1)
-          this.triggerNovaVaporization(impactPoint, dr.radius, {
-            mega: false,
-            fromPlayer: true,
-            fromAirstrike: false,
-            craterBase: false,
-          })
+          if (dr.payload === 'he') {
+            this.detonateHeGrenade(impactPoint, dr.radius, false)
+          } else {
+            this.triggerNovaVaporization(impactPoint, dr.radius, {
+              mega: false,
+              fromPlayer: true,
+              fromAirstrike: false,
+              craterBase: false,
+            })
+          }
           this.notifyMissionVipOfBlast(impactPoint, Math.max(10.5, dr.radius + 4.5))
           continue
         }
 
-        // Align drone nose along flight velocity & animate rocket thruster plume + ion contrail
+        // Align drone nose along flight velocity & animate rocket thruster plume + contrail
         dr.visual.root.position.copy(dr.pos)
         if (stepLen > 1e-5) {
           dr.visual.root.lookAt(this._projTrail.copy(dr.pos).add(stepVec))
@@ -9867,9 +9961,22 @@ export class Sandbox {
         dr.trailAccum += worldDt
         if (dr.trailAccum >= 0.014) {
           dr.trailAccum = 0
-          this.fx.line(dr.previous, dr.pos, 0x8efaff, dr.delivery === 'orbit' ? 0.055 : 0.036, 0.22)
+          const isHe = dr.payload === 'he'
+          this.fx.line(
+            dr.previous,
+            dr.pos,
+            isHe ? 0xff9a34 : 0x8efaff,
+            dr.delivery === 'orbit' ? 0.055 : 0.036,
+            0.22,
+          )
           this.fx.smoke(dr.pos.clone(), new V(0, 0.45, 0), {
-            color: dr.delivery === 'orbit' ? 0xc2f6ff : 0xdbe9f2,
+            color: isHe
+              ? dr.delivery === 'orbit'
+                ? 0xffbe74
+                : 0xdccfc4
+              : dr.delivery === 'orbit'
+                ? 0xc2f6ff
+                : 0xdbe9f2,
             size: dr.delivery === 'orbit' ? 0.42 : 0.28,
             grow: 1.05,
             life: 0.45,
@@ -10002,11 +10109,17 @@ export class Sandbox {
     }
   }
 
-  /** Throw the active (or specified) player grenade with remaining fuse (Nova routes to fast drone launch!). */
+  /** Throw the active (or specified) player grenade with remaining fuse (Nova & HE drones route to fast drone launch!). */
   throwPlayerGrenade(explicitKind?: GrenadeKind, explicitFuse?: number): boolean {
     const kind = explicitKind ?? this.selectedGrenade
     if (kind === 'nova') {
       return this.launchNovaDrone()
+    }
+    if (kind === 'he_rocket') {
+      return this.launchHeDrone(undefined, 'player')
+    }
+    if (kind === 'he_strike') {
+      return this.launchHeDrone(undefined, 'orbit')
     }
     const count = this.remainingGrenades(kind)
     if (count <= 0) return false
@@ -10076,7 +10189,7 @@ export class Sandbox {
       return
     }
 
-    // Released G -> throw grenade (Frag/HE) OR launch fast Nova Strike Drone at designated spot!
+    // Released G -> throw grenade (Frag/HE) OR launch fast Strike Drone (Nova / HE Rocket / HE Strike) at designated spot!
     if (!this.keys.has('KeyG')) {
       const pKind = prime.kind
       const pFuse = prime.fuse
@@ -10084,6 +10197,10 @@ export class Sandbox {
       this.fx.hideGrenadePreview()
       if (pKind === 'nova') {
         this.launchNovaDrone()
+      } else if (pKind === 'he_rocket') {
+        this.launchHeDrone(undefined, 'player')
+      } else if (pKind === 'he_strike') {
+        this.launchHeDrone(undefined, 'orbit')
       } else {
         this.throwPlayerGrenade(pKind, pFuse)
       }
@@ -10093,15 +10210,18 @@ export class Sandbox {
     // Step aim hold timer cleanly
     prime.holdTime += step
 
-    // M-1000 Nova: Spot Designation + Drone Flight Preview (NEVER hand-thrown or cooked in hand!)
-    if (prime.kind === 'nova') {
+    // Drone-delivered ordnance (M-1000 Nova, M-99R HE Rocket-Drone, M-99S HE Strike Drone):
+    // Spot Designation + Drone Flight Preview (NEVER hand-thrown or cooked in hand!)
+    if (isDroneGrenade(prime.kind)) {
       prime.cooking = false
       prime.fuse = prime.maxFuse
       const targetPt = this.resolveNovaTargetPoint()
-      const delivery = this.resolvedNovaDelivery(false)
-      const rad = this.effectiveGrenadeRadius('nova')
+      const delivery = this.resolvedDroneDelivery(prime.kind)
+      const rad = this.effectiveGrenadeRadius(prime.kind)
       const playerDist = targetPt.distanceTo(this.eye)
-      const dangerClose = playerDist <= rad + 0.5
+      const dangerClose = prime.kind === 'nova' ? playerDist <= rad + 0.5 : playerDist <= rad * 1.15
+      this.grenadePreviewLanding.copy(targetPt)
+      this.grenadePreviewRange = Math.hypot(targetPt.x - this.eye.x, targetPt.z - this.eye.z)
 
       const pathStart = new V()
       let loft = 0
@@ -10138,7 +10258,7 @@ export class Sandbox {
         this._arcPoints.slice(0, steps),
         targetPt,
         rad,
-        'nova',
+        prime.kind,
         dangerClose,
         1,
         this.time,
@@ -11269,7 +11389,7 @@ export class Sandbox {
         fromAirstrike: false,
         craterBase: false,
       })
-    } else if (kind === 'he') {
+    } else if (isHeGrenade(kind)) {
       this.detonateHeGrenade(blastPos, radius, intercepted)
     } else {
       this.detonateFragGrenade(blastPos, fromPlayer, intercepted, owner)
@@ -12127,7 +12247,7 @@ export class Sandbox {
       gr.visual.root.rotation.z += gr.rot.z * worldDt
       const urgent = gr.fuse < 0.72
       const blink = Math.sin(this.worldTime * (urgent ? 32 : 12)) > 0
-      const dimHex = kind === 'nova' ? 0x104458 : kind === 'he' ? 0x5c2408 : 0x5c0c08
+      const dimHex = kind === 'nova' ? 0x104458 : isHeGrenade(kind) ? 0x5c2408 : 0x5c0c08
       gr.visual.ledMat.color.setHex(blink ? spec.ledHex : dimHex).multiplyScalar(blink ? 2.2 : 0.8)
       gr.visual.halo.scale.setScalar(blink ? (urgent ? 0.96 : 0.64) : 0.26)
 
