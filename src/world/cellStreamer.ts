@@ -4,6 +4,7 @@ import type { DestructibleEnvironment } from '../destructibles'
 import type { BaseCraterStyle, CaptureVisualState } from '../sector'
 import type { BaseOwnership, StrongholdSystem } from '../stronghold'
 import type { BuiltBaseCell, BuiltMinorPoiCell } from './baseTemplates'
+import type { BuiltCorridorLandmarkCell } from './corridorLandmarks'
 import type { TerrainChunkManager, TerrainCutoutCircle } from './terrainChunks'
 
 const DEFAULT_GROUPS = 0xffffffff >>> 0
@@ -12,12 +13,16 @@ const BASE_STREAM_IN = 285
 const BASE_STREAM_OUT = 350
 const POI_STREAM_IN = 215
 const POI_STREAM_OUT = 265
+const LANDMARK_STREAM_IN = 245
+const LANDMARK_STREAM_OUT = 305
 
 export type CellStreamerStats = {
   basesHydrated: number
   basesTotal: number
   poisHydrated: number
   poisTotal: number
+  landmarksHydrated: number
+  landmarksTotal: number
 }
 
 /**
@@ -31,6 +36,8 @@ export type CellStreamerStats = {
 export class PoiCellStreamer {
   private baseById = new Map<string, BuiltBaseCell>()
   private poiById = new Map<string, BuiltMinorPoiCell>()
+  private landmarkById = new Map<string, BuiltCorridorLandmarkCell>()
+  private relayByHandle = new Map<number, BuiltCorridorLandmarkCell>()
   private allBaseIntactHandles = new Set<number>()
   private lastAnimTime = 0
   private readonly _smokePointsOut: Vec[] = []
@@ -44,6 +51,7 @@ export class PoiCellStreamer {
     private terrain: TerrainChunkManager,
     private stronghold: StrongholdSystem,
     private destructibles: DestructibleEnvironment,
+    readonly landmarks: BuiltCorridorLandmarkCell[] = [],
   ) {
     for (const b of bases) {
       this.baseById.set(b.id, b)
@@ -57,6 +65,10 @@ export class PoiCellStreamer {
     for (const p of pois) {
       this.poiById.set(p.blueprint.id, p)
     }
+    for (const l of landmarks) {
+      this.landmarkById.set(l.id, l)
+      if (l.relayCoreHandle >= 0) this.relayByHandle.set(l.relayCoreHandle, l)
+    }
   }
 
   getBase(id: string): BuiltBaseCell | undefined {
@@ -65,6 +77,14 @@ export class PoiCellStreamer {
 
   getPoi(id: string): BuiltMinorPoiCell | undefined {
     return this.poiById.get(id)
+  }
+
+  getLandmark(id: string): BuiltCorridorLandmarkCell | undefined {
+    return this.landmarkById.get(id)
+  }
+
+  lookupRelayColliderHandle(handle: number): BuiltCorridorLandmarkCell | undefined {
+    return this.relayByHandle.get(handle)
   }
 
   isBaseColliderHandle(handle: number): boolean {
@@ -140,7 +160,40 @@ export class PoiCellStreamer {
     this.setColliders(p.colliders, streamed)
   }
 
-  /** Update streaming state for all bases & minor POIs around `focusPos` (and any priority focus IDs). */
+  private applyLandmarkStream(l: BuiltCorridorLandmarkCell, streamed: boolean) {
+    l.streamed = streamed
+    l.hlodRoot.visible = !streamed
+    const showRuins = streamed && l.relayDestroyed && !!l.ruinRoot
+    l.intactRoot.visible = streamed && !showRuins
+    if (l.ruinRoot) l.ruinRoot.visible = showRuins
+    this.setColliders(l.colliders, streamed)
+    if (l.relayCoreCollider) {
+      this.setColliders([l.relayCoreCollider], streamed && !l.relayDestroyed)
+    }
+  }
+
+  setLandmarkRelayDestroyed(landmarkId: string, destroyed: boolean) {
+    const l = this.landmarkById.get(landmarkId)
+    if (!l || l.blueprint.kind !== 'relay_pylon') return
+    l.relayDestroyed = destroyed
+    if (!destroyed) l.relayHp = l.relayMaxHp
+    const hex = destroyed ? 0x3cf296 : 0xff4228
+    l.beaconMat.color.setHex(hex).multiplyScalar(destroyed ? 1.1 : 2.3)
+    l.hlodBeaconMat.color.setHex(hex).multiplyScalar(destroyed ? 1.0 : 2.5)
+    this.applyLandmarkStream(l, l.streamed)
+    this.world.propagateModifiedBodyPositionsToColliders()
+  }
+
+  setLandmarkMortarHijacked(landmarkId: string, hijacked: boolean) {
+    const l = this.landmarkById.get(landmarkId)
+    if (!l || l.blueprint.kind !== 'mortar_battery') return
+    l.mortarHijacked = hijacked
+    const hex = hijacked ? 0x4cf4ff : 0xff8c24
+    l.beaconMat.color.setHex(hex).multiplyScalar(2.3)
+    l.hlodBeaconMat.color.setHex(hex).multiplyScalar(2.5)
+  }
+
+  /** Update streaming state for all bases, minor POIs & corridor landmarks around `focusPos`. */
   update(
     focusPos: Vec,
     forceIds?: ReadonlySet<string>,
@@ -149,6 +202,7 @@ export class PoiCellStreamer {
   ) {
     let baseBudget = forceFull ? 999 : 1
     let poiBudget = forceFull ? 999 : 2
+    let landmarkBudget = forceFull ? 999 : 2
     let physicsDirty = false
 
     for (const b of this.bases) {
@@ -175,6 +229,18 @@ export class PoiCellStreamer {
         physicsDirty = true
       } else if (p.streamed && d > POI_STREAM_OUT) {
         this.applyPoiStream(p, false)
+        physicsDirty = true
+      }
+    }
+
+    for (const l of this.landmarks) {
+      const d = Math.hypot(l.center.x - focusPos.x, l.center.z - focusPos.z)
+      if (!l.streamed && d <= LANDMARK_STREAM_IN && (landmarkBudget > 0 || d < 120)) {
+        this.applyLandmarkStream(l, true)
+        landmarkBudget--
+        physicsDirty = true
+      } else if (l.streamed && d > LANDMARK_STREAM_OUT) {
+        this.applyLandmarkStream(l, false)
         physicsDirty = true
       }
     }
@@ -365,6 +431,37 @@ export class PoiCellStreamer {
         b.hlodBeaconMat.color.setHex(hex).multiplyScalar(pulse)
       }
     }
+    for (const l of this.landmarks) {
+      if (l.streamed) {
+        if (l.updraftRing && l.updraftRingMat) {
+          const cycle = (time * 1.45 + l.center.x * 0.01) % 1
+          l.updraftRing.position.y = 0.8 + cycle * 4.4
+          const sc = 0.88 + cycle * 0.32
+          l.updraftRing.scale.set(sc, sc, 1)
+          l.updraftRingMat.opacity = Math.sin(cycle * Math.PI) * 0.82
+        }
+        if (l.relaySpinRing && !l.relayDestroyed) {
+          l.relaySpinRing.rotation.z = time * 1.4
+          l.relaySpinRing.position.y = 6.4 + Math.sin(time * 3.0) * 0.28
+        }
+        if (l.mortarConsole) l.mortarConsole.animate(time)
+      } else {
+        const pulse = 1.6 + 0.9 * Math.sin(time * 2.6 + l.center.z * 0.02)
+        const hex =
+          l.blueprint.kind === 'relay_pylon'
+            ? l.relayDestroyed
+              ? 0x3cf296
+              : 0xff4228
+            : l.blueprint.kind === 'mortar_battery'
+              ? l.mortarHijacked
+                ? 0x4cf4ff
+                : 0xff8c24
+              : l.blueprint.hasUpdraft
+                ? 0x4cf4ff
+                : 0xf4c842
+        l.hlodBeaconMat.color.setHex(hex).multiplyScalar(pulse)
+      }
+    }
   }
 
   getStats(): CellStreamerStats {
@@ -372,11 +469,15 @@ export class PoiCellStreamer {
     for (const b of this.bases) if (b.streamed) basesHydrated++
     let poisHydrated = 0
     for (const p of this.pois) if (p.streamed) poisHydrated++
+    let landmarksHydrated = 0
+    for (const l of this.landmarks) if (l.streamed) landmarksHydrated++
     return {
       basesHydrated,
       basesTotal: this.bases.length,
       poisHydrated,
       poisTotal: this.pois.length,
+      landmarksHydrated,
+      landmarksTotal: this.landmarks.length,
     }
   }
 
@@ -396,6 +497,13 @@ export class PoiCellStreamer {
       for (const c of p.colliders) this.world.removeCollider(c, true)
       for (const g of p.ownedGeos) g.dispose()
       for (const m of p.ownedMats) m.dispose()
+    }
+    for (const l of this.landmarks) {
+      for (const c of l.colliders) this.world.removeCollider(c, true)
+      if (l.relayCoreCollider) this.world.removeCollider(l.relayCoreCollider, true)
+      l.mortarConsole?.dispose()
+      for (const g of l.ownedGeos) g.dispose()
+      for (const m of l.ownedMats) m.dispose()
     }
   }
 }

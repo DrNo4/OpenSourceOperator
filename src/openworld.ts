@@ -28,10 +28,13 @@ import {
 } from './world/baseTemplates'
 import { BaseRepairSystem } from './world/baseRepair'
 import { PoiCellStreamer } from './world/cellStreamer'
+import { CorridorEventSystem } from './world/corridorEvents'
+import { buildCorridorLandmarkCell, type BuiltCorridorLandmarkCell } from './world/corridorLandmarks'
 import { ScatterChunkManager } from './world/scatterChunks'
 import { TerrainChunkManager } from './world/terrainChunks'
 import {
   OPEN_WORLD_BASE_BLUEPRINTS,
+  OPEN_WORLD_CORRIDOR_LANDMARKS,
   OPEN_WORLD_HALF,
   OPEN_WORLD_MINOR_POIS,
   OPEN_WORLD_ROAD_LINKS,
@@ -39,6 +42,7 @@ import {
   sampleTerrainHeight,
   sampleTerrainSurface,
 } from './world/terrainField'
+import { WingmanSkiffSystem } from './world/wingmanSkiffs'
 import { WorldDirector } from './world/worldDirector'
 import { WorldNav } from './world/worldNav'
 
@@ -52,9 +56,12 @@ export type OpenWorldRuntime = {
   worldNav: WorldNav
   director: WorldDirector
   repair: BaseRepairSystem
+  events: CorridorEventSystem
+  wingmanSkiffs: WingmanSkiffSystem
   topoCanvas: HTMLCanvasElement
   bases: readonly BuiltBaseCell[]
   pois: readonly BuiltMinorPoiCell[]
+  landmarks: readonly BuiltCorridorLandmarkCell[]
   updateStreaming: (
     focusPos: Vec,
     extraPhysicsPoints?: readonly Vec[],
@@ -95,10 +102,11 @@ export function openworld(
   const terrain = new TerrainChunkManager(root, world)
   const scatter = new ScatterChunkManager(root, world)
 
-  // 2. Build All 9 Modular Bases + 16 Minor Roadside POIs (start dehydrated -> HLOD visible)
+  // 2. Build All 9 Modular Bases + 16 Minor Roadside POIs + 9 Corridor Landmarks (start dehydrated -> HLOD visible)
   const coverIdRef = { next: 100 }
   const builtBases: BuiltBaseCell[] = []
   const builtPois: BuiltMinorPoiCell[] = []
+  const builtLandmarks: BuiltCorridorLandmarkCell[] = []
 
   const allCarvableBoxes: CarvableBoxSpec[] = []
   const allSubsystems: SubsystemSpec[] = []
@@ -133,6 +141,13 @@ export function openworld(
     allCover.push(...poi.cover)
   }
 
+  for (const lmBp of OPEN_WORLD_CORRIDOR_LANDMARKS) {
+    const lm = buildCorridorLandmarkCell(root, world, lmBp, coverIdRef)
+    builtLandmarks.push(lm)
+    allProps.push(...lm.props)
+    allCover.push(...lm.cover)
+  }
+
   // 3. Shared Destructibles & Stronghold Infrastructure (streamed per-base via PoiCellStreamer!)
   const destructibleLayout: DestructibleLayout = {
     barriers: allBarriers,
@@ -143,11 +158,13 @@ export function openworld(
   const destructibles = new DestructibleEnvironment(scene, world, destructibleLayout)
   const stronghold = new StrongholdSystem(root, world, allSubsystems, allTurrets)
 
-  // 4. Cell Streamer, Hierarchical Navigation, Repair System & A-Life World Director
-  const streamer = new PoiCellStreamer(world, builtBases, builtPois, terrain, stronghold, destructibles)
-  const worldNav = new WorldNav(builtBases, builtPois, terrain, scatter)
+  // 4. Cell Streamer, Hierarchical Navigation, Repair, Dynamic Corridor Events, Wingman Skiffs & A-Life Director
+  const streamer = new PoiCellStreamer(world, builtBases, builtPois, terrain, stronghold, destructibles, builtLandmarks)
+  const worldNav = new WorldNav(builtBases, builtPois, terrain, scatter, builtLandmarks)
   streamer.onBaseGeometryChanged = () => worldNav.invalidateSlidingWindow()
   const repair = new BaseRepairSystem(root)
+  const events = new CorridorEventSystem(root, world)
+  const wingmanSkiffs = new WingmanSkiffSystem(root)
   const director = new WorldDirector()
   director.reset()
 
@@ -265,6 +282,29 @@ export function openworld(
           label: `SALVAGE ${p.blueprint.label} (+${p.blueprint.supplyReward} OM)`,
         }),
       ),
+    ...builtLandmarks
+      .filter((l) => !!l.salvagePos)
+      .map(
+        (l): InteractiveTerminal => ({
+          id: 'salvage',
+          landmarkId: l.id,
+          pos: l.salvagePos!.clone(),
+          radius: 3.8,
+          label: `SALVAGE ${l.blueprint.label} (+${l.blueprint.supplyReward} OM)`,
+        }),
+      ),
+    ...builtLandmarks
+      .filter((l) => !!l.mortarTerminalPos)
+      .map(
+        (l): InteractiveTerminal => ({
+          id: 'mortar',
+          landmarkId: l.id,
+          baseId: l.blueprint.linkedBaseId,
+          pos: l.mortarTerminalPos!.clone(),
+          radius: 4.0,
+          label: `HIJACK ${l.blueprint.label} · FIRE SUPPORT SALVO`,
+        }),
+      ),
     {
       id: 'resupply',
       pos: homeCell.resupplyPos.clone(),
@@ -291,9 +331,12 @@ export function openworld(
     worldNav,
     director,
     repair,
+    events,
+    wingmanSkiffs,
     topoCanvas,
     bases: builtBases,
     pois: builtPois,
+    landmarks: builtLandmarks,
     updateStreaming(focusPos, extraPhysicsPoints, forceIds, forceFull = false, urgentForceIds) {
       terrain.update(focusPos, extraPhysicsPoints, forceFull)
       scatter.update(focusPos, forceFull)
@@ -347,6 +390,8 @@ export function openworld(
   }
 
   const dispose = () => {
+    wingmanSkiffs.dispose()
+    events.dispose()
     repair.dispose()
     streamer.dispose()
     scatter.dispose()
@@ -389,7 +434,10 @@ export function openworld(
     getRuinSmokePoints: () => streamer.getRuinSmokePoints(),
     surfaceAt,
     groundSurfaceAt: surfaceAt,
-    animate: (time: number) => streamer.animate(time),
+    animate: (time: number) => {
+      terrain.animate(time)
+      streamer.animate(time)
+    },
     setAlarmVisual,
     setCaptureVisual,
     setBaseOwnership,
@@ -404,8 +452,19 @@ export function openworld(
       streamer.craterBaseAt(baseId, style)
     },
     restoreBase: () => {
+      events.clear()
+      wingmanSkiffs.clear()
       repair.clear()
       streamer.restoreAllBases()
+      for (const l of builtLandmarks) {
+        if (l.blueprint.kind === 'relay_pylon') streamer.setLandmarkRelayDestroyed(l.id, false)
+        if (l.blueprint.kind === 'mortar_battery') {
+          streamer.setLandmarkMortarHijacked(l.id, false)
+          l.mortarCooldown = 0
+        }
+        l.cleared = false
+        l.salvaged = false
+      }
       director.reset()
     },
     restoreBaseAt: (baseId, owner = 'friendly') => streamer.restoreBaseAt(baseId, owner),

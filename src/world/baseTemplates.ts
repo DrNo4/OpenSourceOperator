@@ -1335,32 +1335,46 @@ export function buildMinorPoiCell(
   let salvagePos: Vec | undefined
 
   if (bp.kind === 'roadblock') {
+    // Upgraded Fortified Highway Toll-Gantry (overhead truss, twin guard booths, destructible barrels & capturable flag!)
     addBox(st, concrete, -4.6, 0.65, 0, 3.6, 1.3, 0.85, true)
     addBox(st, concrete, 4.6, 0.65, 0, 3.6, 1.3, 0.85, true)
-    addBox(st, darkConcrete, -8.5, 1.4, -2.5, 3.2, 2.8, 3.2, false)
+    addBox(st, darkConcrete, -8.5, 1.5, -2.2, 3.4, 3.0, 3.4, false)
+    addBox(st, darkConcrete, 8.5, 1.5, -2.2, 3.2, 3.0, 3.2, false)
+    // Overhead steel highway gantry spanning the full road width (clear 5.2m headroom for VX-Skiff & convoys!)
+    box(st, steel, -8.5, 4.2, -2.2, 0.55, 2.8, 0.55)
+    box(st, steel, 8.5, 4.2, -2.2, 0.55, 2.8, 0.55)
+    box(st, steel, 0, 5.55, -2.2, 17.8, 0.62, 0.95)
+    box(st, darkWall, 0, 5.6, -1.7, 9.6, 0.72, 0.14)
     decal(st, stripes, -4.6, 0.9, 0.45, 3.2, 0.25)
     decal(st, stripes, 4.6, 0.9, 0.45, 3.2, 0.25)
-    cylinder(st, galv, -8.5, 4.4, -2.5, 0.08, 3.4, 8)
-    box(intactRoot, beaconMat, -8.5, 6.2, -2.5, 0.36, 0.36, 0.36).castShadow = false
+    decal(st, stripes, 0, 5.55, -1.6, 9.2, 0.26)
+    cylinder(st, galv, -8.5, 7.2, -2.2, 0.08, 3.4, 8)
+    box(intactRoot, beaconMat, -8.5, 9.0, -2.2, 0.42, 0.42, 0.42).castShadow = false
+    box(intactRoot, beaconMat, 0, 6.2, -2.2, 2.4, 0.18, 0.24).castShadow = false
     const p1 = toW(-2.2, 0, -1.5)
     const p2 = toW(2.2, 0, -1.5)
     props.push([p1.x, p1.z, cy, 1], [p2.x, p2.z, cy, 1])
-    // HLOD
-    box(hlodRoot, darkConcrete, 0, 1.2, 0, 10, 2.4, 3).castShadow = false
-    box(hlodRoot, hlodBeaconMat, 0, 5.5, 0, 0.7, 0.7, 0.7).castShadow = false
+    // HLOD gantry silhouette
+    box(hlodRoot, darkConcrete, -8.5, 2.2, -2.2, 3.6, 4.4, 3.6).castShadow = false
+    box(hlodRoot, darkConcrete, 8.5, 2.2, -2.2, 3.4, 4.4, 3.4).castShadow = false
+    box(hlodRoot, steel, 0, 5.5, -2.2, 17.8, 1.0, 1.2).castShadow = false
+    box(hlodRoot, hlodBeaconMat, 0, 8.4, -2.2, 0.85, 0.85, 0.85).castShadow = false
   } else if (bp.kind === 'watchtower') {
-    addBox(st, darkConcrete, 0, 3.2, 0, 3.6, 6.4, 3.6, false)
-    box(st, steel, 0, 6.55, 0, 4.5, 0.28, 4.5)
-    box(st, darkWall, 0, 7.6, 0, 3.8, 1.9, 3.8)
-    box(st, steel, 0, 8.65, 0, 4.6, 0.22, 4.6)
-    cylinder(st, galv, 0, 10.2, 0, 0.08, 3.0, 8)
-    box(intactRoot, beaconMat, 0, 11.8, 0, 0.42, 0.42, 0.42).castShadow = false
-    addBox(st, concrete, -4.5, 0.6, 3.5, 3.0, 1.2, 0.8, true)
-    addBox(st, concrete, 4.5, 0.6, 3.5, 3.0, 1.2, 0.8, true)
+    // Upgraded Overwatch Sniper Tower with floodlight balcony, radar mast & fortified perimeter
+    addBox(st, darkConcrete, 0, 3.2, 0, 3.8, 6.4, 3.8, false)
+    box(st, steel, 0, 6.55, 0, 5.2, 0.32, 5.2)
+    box(st, darkWall, 0, 7.65, 0, 4.0, 2.0, 4.0)
+    box(st, steel, 0, 8.75, 0, 5.4, 0.26, 5.4)
+    cylinder(st, galv, 0, 10.6, 0, 0.1, 3.6, 8)
+    box(st, steel, 0.7, 10.9, 0, 1.4, 0.85, 0.18)
+    box(intactRoot, beaconMat, 0, 12.6, 0, 0.46, 0.46, 0.46).castShadow = false
+    addBox(st, concrete, -4.8, 0.6, 3.6, 3.2, 1.2, 0.85, true)
+    addBox(st, concrete, 4.8, 0.6, 3.6, 3.2, 1.2, 0.85, true)
+    addBox(st, concrete, 0, 0.6, -4.8, 4.2, 1.2, 0.85, true)
     const p1 = toW(4.2, 0, -1.2)
     props.push([p1.x, p1.z, cy, 1])
-    box(hlodRoot, darkConcrete, 0, 4.2, 0, 4.0, 8.4, 4.0).castShadow = false
-    box(hlodRoot, hlodBeaconMat, 0, 11.2, 0, 0.8, 0.8, 0.8).castShadow = false
+    box(hlodRoot, darkConcrete, 0, 4.4, 0, 4.4, 8.8, 4.4).castShadow = false
+    box(hlodRoot, hlodBeaconMat, 0, 12.2, 0, 0.88, 0.88, 0.88).castShadow = false
   } else if (bp.kind === 'crashed_pod') {
     // Tilted smoking Aegis drop-pod wreck + interactive salvage crate!
     const podTilt = group(st, 0, 1.0, 0)

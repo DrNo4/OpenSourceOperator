@@ -28,7 +28,17 @@ import type { OpenWorldRuntime } from './openworld'
 
 export type SectorId = 'sandbox' | 'mission' | 'airstrike' | 'stronghold' | 'frontier' | 'openworld'
 export type MissionKind = 'sabotage' | 'blueprint' | 'stronghold' | 'frontier' | 'openworld'
-export type TerminalId = 'dispatch' | 'return' | 'mainframe' | 'core' | 'resupply' | 'repair' | 'salvage'
+export type TerminalId =
+  | 'dispatch'
+  | 'return'
+  | 'mainframe'
+  | 'core'
+  | 'resupply'
+  | 'repair'
+  | 'salvage'
+  | 'mortar'
+  | 'crucible'
+  | 'beacon'
 export type MainframeVisualState = 'idle' | 'uploading' | 'paused' | 'complete'
 export type CaptureVisualState = 'idle' | 'capturing' | 'paused' | 'captured' | 'destroyed'
 export type BaseCraterStyle = 'none' | 'jdam' | 'nova'
@@ -193,6 +203,7 @@ export type InteractiveTerminal = {
   label: string
   baseId?: string
   poiId?: string
+  landmarkId?: string
 }
 
 export type FastTravelPoint = {

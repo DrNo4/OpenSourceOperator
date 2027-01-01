@@ -1063,6 +1063,7 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
     const dirTestOpts = {
       patrolDensity: 'off' as const,
       syndicateAggression: 'off' as const,
+      corridorEvents: 'off' as const,
       freeSandboxRepairs: false,
       redeployStyle: 'instant' as const,
       superMobility: true,
@@ -2003,4 +2004,364 @@ test('Omnimatter Harvesters, VX-Skiff Hover-Speeder, 3D Orbital Drop-Pod Hot-Dro
   expect(res.sunbreakDropWasFree).toBe(true)
   expect(res.cloneRespawnedInPod).toBe(true)
   expect(res.cleanAfterSwitch).toBe(true)
+})
+
+test('Sector 06 desert revitalization, mid-corridor landmarks & sabotage, dynamic corridor events, Orbital Army Sling, 6-man Wingman Hover-Skiffs, Staged Spearhead Assault, Forward Rally Beacon & Save/Load round-trip', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const tfUrl = '/src/world/terrainField.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const {
+      OPEN_WORLD_CORRIDOR_LANDMARKS,
+      bakeOpenWorldTerrainSplatBytes,
+      sampleTerrainHeight,
+    }: typeof import('../src/world/terrainField') = await import(tfUrl)
+
+    const g = await createSandbox()
+    g.setSeed(9612)
+    g.settings.god = true
+
+    const run = (ticks: number) => {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    const teleport = (x: number, z: number, yaw = 0) => {
+      const ow = g.sector.openWorld!
+      ow.updateStreaming(new V(x, sampleTerrainHeight(x, z), z), undefined, undefined, true)
+      const y = g.nav.elevationAt(x, z) + 0.93
+      g.player.setTranslation(new V(x, y, z), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.velocity.setScalar(0)
+      g.yaw = yaw
+      g.pitch = 0
+      g.look()
+    }
+
+    const baseSceneChildren = g.scene.children.length
+    const baseBodies = g.world.bodies.len()
+    const baseColliders = g.world.colliders.len()
+
+    g.setMode('openworld')
+    g.settings.god = true
+    g.settings.syndicateAggression = 'off'
+    g.settings.corridorEvents = 'off'
+    run(4)
+
+    const ow = g.sector.openWorld!
+    const sh = g.sector.stronghold!
+
+    // 1. Baked 512x512 Terrain Splat Map & Zero CSG Carve Bloat
+    const splatBytes = bakeOpenWorldTerrainSplatBytes(512)
+    let roadPx = 0
+    let arroyoPx = 0
+    let alkaliPx = 0
+    let aoLowPx = 0
+    for (let i = 0; i < splatBytes.length; i += 4) {
+      if (splatBytes[i] > 140) roadPx++
+      if (splatBytes[i + 1] > 80) arroyoPx++
+      if (splatBytes[i + 2] < 150) aoLowPx++
+      if (splatBytes[i + 3] > 150) alkaliPx++
+    }
+    const splatTexOk =
+      ow.terrain.splatTexture.image.width === 512 &&
+      roadPx > 500 &&
+      arroyoPx > 500 &&
+      alkaliPx > 500 &&
+      aoLowPx > 500
+    const zeroCsgBloat = g.destruction.getUsageCounts().carves === 0
+
+    // 2. All 9 Mid-Corridor Hero Landmarks stream & Redstone Canyon Arch Updraft launches player skyward!
+    const landmarkCount = ow.landmarks.length
+    const archLm = OPEN_WORLD_CORRIDOR_LANDMARKS.find((l) => l.id === 'lm_arch')!
+    teleport(archLm.x, archLm.z)
+    run(6)
+    const archHydrated = !!ow.streamer.getLandmark('lm_arch')?.streamed
+    const updraftLaunched = g.velocity.y > 12 || g.player.translation().y > sampleTerrainHeight(archLm.x, archLm.z) + 2.5
+
+    // 3. Capturable Fortified Roadblock flips to Aegis friendly & stations a friendly checkpoint garrison!
+    const rbPoi = ow.director.getPoiState('poi_rb_south')!
+    teleport(rbPoi.spec.x, rbPoi.spec.z + 18)
+    run(6)
+    const omPreRb = g.territory.warSupplies
+    for (let i = 0; i < g.bots.length; i++) {
+      const b = g.bots[i]
+      if (b.team === 'enemy' && b.ai.poiId === 'poi_rb_south' && b.anatomy.alive) {
+        b.anatomy.alive = false
+        b.hp = 0
+      }
+    }
+    run(35)
+    const rbFlippedFriendly = rbPoi.cleared && rbPoi.owner === 'friendly'
+    const rbRewardedOm = g.territory.warSupplies >= omPreRb + rbPoi.spec.supplyReward
+    const rbGarrisonSpawned = ow.director.squads.some(
+      (s) => s.team === 'friendly' && s.kind === 'garrison' && s.poiId === 'poi_rb_south',
+    )
+
+    // 4. Base-Linked Sabotage EW Relay Pylon knocks out Valkyrie AA Radar & turrets for 90s!
+    const valkRelay = OPEN_WORLD_CORRIDOR_LANDMARKS.find((l) => l.id === 'lm_relay_valkyrie')!
+    const valkBase = g.territory.getBase('valkyrie')!
+    const aaJammedBeforeSabotage = sh.isAirspaceJammed(valkBase.spec.center)
+    teleport(valkRelay.x, valkRelay.z + 12)
+    run(6)
+    const relayCell = ow.streamer.getLandmark('lm_relay_valkyrie')!
+    const omBeforeRelay = g.territory.warSupplies
+    // Blast the relay core via explosion path
+    ;(g as unknown as { damageStrongholdBlast: (c: Vec, r: number, w: string, d?: number) => void }).damageStrongholdBlast(
+      relayCell.relayCorePos!,
+      8,
+      'he_grenade',
+      260,
+    )
+    run(4)
+    const relayDestroyed = relayCell.relayDestroyed
+    const valkDisruptedSec = sh.getBaseDisruptionRemaining('valkyrie')
+    const aaClearedAfterSabotage = !sh.isAirspaceJammed(valkBase.spec.center)
+    const relayOmAwarded = g.territory.warSupplies >= omBeforeRelay + valkRelay.supplyReward
+
+    // 5. Hijack Overwatch Mortar Battery -> launches 4-round cyan support salvo onto hostile base!
+    const mortarLm = OPEN_WORLD_CORRIDOR_LANDMARKS.find((l) => l.id === 'lm_mortar_west')!
+    teleport(mortarLm.x, mortarLm.z + 3)
+    run(6)
+    const mortarCell = ow.streamer.getLandmark('lm_mortar_west')!
+    const hijackOk = g.interactTerminal({
+      id: 'mortar',
+      landmarkId: 'lm_mortar_west',
+      baseId: 'redstone',
+      pos: mortarCell.mortarTerminalPos!,
+      radius: 4.5,
+      label: 'HIJACK MORTAR',
+    })
+    const mortarShellsFired = ow.events.mortarShells.length === 4 && mortarCell.mortarHijacked
+    run(260) // let all 4 arcing shells detonate cleanly
+    const mortarShellsLanded = ow.events.mortarShells.length === 0
+
+    // 6. Dynamic Corridor Events: Syndicate Convoy intercept, Orbital Crucible Drop & Distress Flare rescue!
+    const convoyOk = g.spawnCorridorConvoy('dustgate', 'saltwind')
+    const activeConvoy = ow.events.convoys[0]
+    const omBeforeConvoy = g.territory.warSupplies
+    ow.events.damageConvoy(activeConvoy, 999, g.fx)
+    run(4)
+    const convoyDestroyedAndStarved =
+      convoyOk &&
+      ow.events.convoys.length === 0 &&
+      g.territory.warSupplies >= omBeforeConvoy + 145 &&
+      ow.director.getBaseStarvedRemaining('saltwind') > 90
+
+    const crucibleOk = g.spawnCrucibleDrop({ x: 40, z: 260 })
+    const cDrop = ow.events.crucibleDrops[0]
+    run(165) // complete 2.4s orbital plunge
+    const crucibleLanded = crucibleOk && cDrop.landed
+    const omBeforeCrucible = g.territory.warSupplies
+    teleport(cDrop.pos.x, cDrop.pos.z + 1.8)
+    run(2)
+    const crucibleClaimed = g.interactTerminal({
+      id: 'crucible',
+      poiId: cDrop.id,
+      pos: cDrop.pos,
+      radius: 4.4,
+      label: 'CRACK CRUCIBLE',
+    })
+    const crucibleRewarded =
+      crucibleClaimed &&
+      g.territory.warSupplies >= omBeforeCrucible + 100 &&
+      (g.crucibleOverchargeTimer > 30 || g.reinforcements.pendingFriendlyDeployCount > 0)
+
+    const distressOk = g.spawnDistressFlare({ x: -85, z: 255 })
+    const dEv = ow.events.distressEvents[0]
+    teleport(dEv.pos.x, dEv.pos.z + 20)
+    run(6)
+    const distressHydrated = distressOk && dEv.hydrated
+    const omBeforeDistress = g.territory.warSupplies
+    for (let i = 0; i < g.bots.length; i++) {
+      const b = g.bots[i]
+      if (b.distressEventId === dEv.id && b.team === 'enemy' && b.anatomy.alive) {
+        b.anatomy.alive = false
+        b.hp = 0
+      }
+    }
+    run(6)
+    const distressRescued = distressHydrated && ow.events.distressEvents.length === 0 && g.territory.warSupplies >= omBeforeDistress + 50
+
+    const huntersOk = g.spawnApexHunterTeam()
+    const hunterCount = g.bots.filter((b) => b.hunterTeam && b.anatomy.alive).length
+
+    // 7. Orbital Army Sling recalls existing distant veterans (preserving roles!) + 6-Man Wingman Hover-Skiffs!
+    // Clear existing bots so we get an exact clean count of our 6 veterans
+    for (let i = g.bots.length - 1; i >= 0; i--) {
+      if (g.bots[i].team === 'enemy') {
+        g.bots[i].anatomy.alive = false
+        g.bots[i].hp = 0
+      }
+    }
+    run(4)
+    const slingOriginRoles: ('heavy' | 'marksman' | 'medic' | 'rifleman' | 'grenadier' | 'recon')[] = [
+      'heavy',
+      'marksman',
+      'medic',
+      'rifleman',
+      'grenadier',
+      'recon',
+    ]
+    for (let k = 0; k < slingOriginRoles.length; k++) {
+      g.addBot(-220 + k * 3, 280, slingOriginRoles[k], g.bots.length, {
+        y: sampleTerrainHeight(-220 + k * 3, 280),
+        team: 'friendly',
+        alertState: 'alert',
+        isReinforcement: true,
+      })
+    }
+    teleport(10, 315)
+    run(4)
+    const slingTarget = new V(10, sampleTerrainHeight(10, 295), 295)
+    const slungCount = g.orbitalSlingArmy(slingTarget, { maxCount: 6 })
+    run(260) // let all slung Mk-IV pods deploy veterans cleanly
+    const landedNearTarget = g.bots.filter((b) => {
+      if (b.team !== 'friendly' || !b.anatomy.alive) return false
+      const p = b.body.translation()
+      return Math.hypot(p.x - slingTarget.x, p.z - slingTarget.z) < 40
+    }).length
+
+    // Switch to FOLLOW & mount VX-Skiff -> verify Wingman Hover-Skiffs print & cruise beside us (up to 6!)
+    g.squadOrderMode = 'follow'
+    g.squadOrderActive = true
+    g.settings.hostile = false
+    // Ensure zero live enemies within 42m so wingmen stay mounted during fast cruise
+    teleport(10, 290, 0)
+    run(4)
+    g.toggleSpeeder()
+    g.keys.add('KeyW')
+    g.keys.add('ShiftLeft')
+    run(90)
+    const peakWingmanSkiffs = ow.wingmanSkiffs.activeCount
+    g.keys.delete('ShiftLeft')
+    g.keys.delete('KeyW')
+    g.dismountSpeeder(false)
+    run(120)
+    const wingmanSkiffsReclaimed = ow.wingmanSkiffs.activeCount === 0
+
+    // 8. Staged Spearhead Assault + Forward Rally Beacon + Save/Load Round-Trip!
+    const stagedOk = g.stageAssaultOnBase('dustgate')
+    const stagedModeHold = g.stagedAssaultBaseId === 'dustgate' && String(g.squadOrderMode) === 'hold'
+    // Advance close to Dustgate -> auto-triggers synchronized assault!
+    const dg = g.territory.getBase('dustgate')!
+    teleport(dg.spec.center.x, dg.spec.center.z + dg.spec.radius + 20)
+    run(6)
+    const stagedAutoLaunched = g.stagedAssaultBaseId === null && String(g.squadOrderMode) === 'assault'
+
+    const beaconOk = g.deployForwardRallyBeacon(45, 240)
+    g.settings.corridorEvents = 'high'
+    const savedData = g.exportOpenWorldSave()!
+    const savedOk =
+      savedData.options.corridorEvents === 'high' &&
+      !!savedData.rallyBeacon &&
+      Math.abs(savedData.rallyBeacon.x - 45) < 1 &&
+      !!savedData.landmarks?.some((l) => l.id === 'lm_relay_valkyrie' && l.relayDestroyed) &&
+      !!savedData.landmarks?.some((l) => l.id === 'lm_mortar_west' && l.mortarHijacked)
+
+    // Reload from exported save & verify state restored!
+    const loadedOk = g.loadOpenWorld(savedData)
+    const loadedRestored =
+      loadedOk &&
+      g.settings.corridorEvents === 'high' &&
+      !!g.sector.openWorld!.events.rallyBeacon &&
+      !!g.sector.openWorld!.streamer.getLandmark('lm_relay_valkyrie')?.relayDestroyed &&
+      !!g.sector.openWorld!.streamer.getLandmark('lm_mortar_west')?.mortarHijacked
+
+    // 9. Two-cycle teardown back to Sector 01 Sandbox verifying zero scene / Rapier leaks!
+    g.setMode('sandbox')
+    run(4)
+    const afterCycle1 = {
+      scene: g.scene.children.length,
+      bodies: g.world.bodies.len(),
+      colliders: g.world.colliders.len(),
+    }
+    g.setMode('openworld')
+    run(4)
+    g.setMode('sandbox')
+    run(4)
+    const sceneDelta = Math.abs(g.scene.children.length - afterCycle1.scene)
+    const bodyDelta = Math.abs(g.world.bodies.len() - baseBodies)
+    const colliderDelta = Math.abs(g.world.colliders.len() - baseColliders)
+
+    return {
+      splatTexOk,
+      zeroCsgBloat,
+      landmarkCount,
+      archHydrated,
+      updraftLaunched,
+      rbFlippedFriendly,
+      rbRewardedOm,
+      rbGarrisonSpawned,
+      aaJammedBeforeSabotage,
+      relayDestroyed,
+      valkDisruptedSec,
+      aaClearedAfterSabotage,
+      relayOmAwarded,
+      hijackOk,
+      mortarShellsFired,
+      mortarShellsLanded,
+      convoyDestroyedAndStarved,
+      crucibleLanded,
+      crucibleRewarded,
+      distressRescued,
+      huntersOk,
+      hunterCount,
+      slungCount,
+      landedNearTarget,
+      peakWingmanSkiffs,
+      wingmanSkiffsReclaimed,
+      stagedOk,
+      stagedModeHold,
+      stagedAutoLaunched,
+      beaconOk,
+      savedOk,
+      loadedRestored,
+      sceneDelta,
+      bodyDelta,
+      colliderDelta,
+    }
+  })
+
+  expect(res.splatTexOk).toBe(true)
+  expect(res.zeroCsgBloat).toBe(true)
+  expect(res.landmarkCount).toBe(9)
+  expect(res.archHydrated).toBe(true)
+  expect(res.updraftLaunched).toBe(true)
+  expect(res.rbFlippedFriendly).toBe(true)
+  expect(res.rbRewardedOm).toBe(true)
+  expect(res.rbGarrisonSpawned).toBe(true)
+  expect(res.aaJammedBeforeSabotage).toBe(true)
+  expect(res.relayDestroyed).toBe(true)
+  expect(res.valkDisruptedSec).toBeGreaterThan(60)
+  expect(res.aaClearedAfterSabotage).toBe(true)
+  expect(res.relayOmAwarded).toBe(true)
+  expect(res.hijackOk).toBe(true)
+  expect(res.mortarShellsFired).toBe(true)
+  expect(res.mortarShellsLanded).toBe(true)
+  expect(res.convoyDestroyedAndStarved).toBe(true)
+  expect(res.crucibleLanded).toBe(true)
+  expect(res.crucibleRewarded).toBe(true)
+  expect(res.distressRescued).toBe(true)
+  expect(res.huntersOk).toBe(true)
+  expect(res.hunterCount).toBe(3)
+  expect(res.slungCount).toBe(6)
+  expect(res.landedNearTarget).toBeGreaterThanOrEqual(5)
+  expect(res.peakWingmanSkiffs).toBeGreaterThanOrEqual(4)
+  expect(res.wingmanSkiffsReclaimed).toBe(true)
+  expect(res.stagedOk).toBe(true)
+  expect(res.stagedModeHold).toBe(true)
+  expect(res.stagedAutoLaunched).toBe(true)
+  expect(res.beaconOk).toBe(true)
+  expect(res.savedOk).toBe(true)
+  expect(res.loadedRestored).toBe(true)
+  expect(res.sceneDelta).toBe(0)
+  expect(res.bodyDelta).toBeLessThanOrEqual(2)
+  expect(res.colliderDelta).toBeLessThanOrEqual(2)
 })

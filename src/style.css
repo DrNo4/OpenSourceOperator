@@ -2055,8 +2055,8 @@ kbd {
   width: 15.8rem;
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
-  padding: 0.65rem 0.72rem;
+  gap: 0.38rem;
+  padding: 0.52rem 0.68rem;
   border-radius: 0.28rem;
   background: rgba(11, 20, 30, 0.92);
   border: 1px solid rgba(88, 214, 248, 0.28);
@@ -2114,16 +2114,16 @@ kbd {
 .tiStats {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 0.38rem;
+  gap: 0.28rem;
 }
 .tiStats > div {
   background: rgba(20, 34, 48, 0.75);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 0.2rem;
-  padding: 0.3rem 0.42rem;
+  padding: 0.22rem 0.38rem;
   display: flex;
   flex-direction: column;
-  gap: 0.1rem;
+  gap: 0.06rem;
 }
 .tiStats span {
   font-size: 0.62rem;
@@ -2137,10 +2137,10 @@ kbd {
 .tiSection {
   display: flex;
   flex-direction: column;
-  gap: 0.34rem;
+  gap: 0.24rem;
 }
 .tiLabel {
-  font-size: 0.68rem;
+  font-size: 0.66rem;
   font-weight: 800;
   letter-spacing: 0.1rem;
   color: #7cc8e6;
@@ -2148,11 +2148,11 @@ kbd {
 .tiBtnGrid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 0.32rem;
+  gap: 0.24rem;
 }
 .tiBtnGrid button {
   pointer-events: auto;
-  padding: 0.36rem 0.42rem;
+  padding: 0.28rem 0.38rem;
   border-radius: 0.2rem;
   border: 1px solid rgba(255, 255, 255, 0.18);
   background: #172738;

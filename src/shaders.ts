@@ -4,6 +4,11 @@ export type BatchMaterialKind = 'matte' | 'metal' | 'polymer' | 'fabric' | 'skin
 
 export type WorldSurfaceStyle = 'sand' | 'stone' | 'paint' | 'slab' | 'metal' | 'strata' | 'terrain'
 
+export type WorldSurfaceOptions = {
+  splatMap?: T.DataTexture
+  uTime?: { value: number }
+}
+
 // Shared desert sun direction (aligned across desert sky, shadow directional light, world shaders, and viewmodel!)
 export const SUN_DIRECTION = new T.Vector3(-34, 30, 14).normalize()
 
@@ -56,10 +61,20 @@ float osoFbm3(vec3 p) {
  * sedimentary rock strata, tarmac oil/tar variation, and fine silica/concrete micro-detail
  * directly into Three.js MeshStandardMaterial!
  */
-export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: WorldSurfaceStyle) {
-  mat.customProgramCacheKey = () => (_softwareRenderMode ? '' : `oso-world-surface-v1-${style}`)
+export function enhanceWorldSurfaceMaterial(
+  mat: T.MeshStandardMaterial,
+  style: WorldSurfaceStyle,
+  opts?: WorldSurfaceOptions,
+) {
+  const hasSplat = style === 'terrain' && !!opts?.splatMap
+  mat.customProgramCacheKey = () =>
+    _softwareRenderMode ? '' : `oso-world-surface-v2-${style}${hasSplat ? '-splat' : ''}`
   mat.onBeforeCompile = (shader) => {
     if (_softwareRenderMode) return
+    if (hasSplat) {
+      shader.uniforms.uOsoTerrainSplat = { value: opts!.splatMap }
+      shader.uniforms.uOsoTime = opts!.uTime ?? { value: 0 }
+    }
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -86,27 +101,133 @@ export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: 
 
     const styleCode =
       style === 'terrain'
-        ? /* glsl */ `
-          // World-space multi-region badlands terrain: seamless chunk borders, wind-rippled sand/salt,
-          // highway tarmac grit, and automatic stratified sandstone cliff bands on steep slopes!
+        ? hasSplat
+          ? /* glsl */ `
+          // AAA Procedural Multi-Biome Badlands Terrain (linear PBR calibrated — zero chalky whiteout!):
+          // Combines baked 512x512 world splat (crisp highways, dry arroyos, valley cavity AO, alkali brine)
+          // with per-pixel sand ripples, cracked salt polygons, canyon strata, drifting cloud shadows & bump relief!
+          vec2 splatUv = clamp((wp.xz + 640.0) / 1280.0, 0.001, 0.999);
+          vec4 splat = texture2D(uOsoTerrainSplat, splatUv);
+          float roadVal = splat.r;
+          float arroyoVal = splat.g;
+          float cavityAO = splat.b;
+          float alkaliVal = splat.a;
+
+          float macroLarge = osoFbm3(wp * vec3(0.011, 0.02, 0.011));
+          float macro = osoFbm3(wp * vec3(0.042, 0.055, 0.042));
+          float mid = osoVNoise3(wp * vec3(0.28, 0.32, 0.28));
+          float fine = osoVNoise3(wp * 4.2);
+          float flatMask = smoothstep(0.68, 0.92, wn.y);
+          float steepMask = 1.0 - smoothstep(0.56, 0.87, wn.y);
+
+          // Rich warm sunlit dune crests vs deeper sienna-umber windward troughs
+          vec3 duneWarm = vec3(1.10, 1.01, 0.88);
+          vec3 duneDeep = vec3(0.70, 0.59, 0.50);
+          diffuseColor.rgb *= mix(duneDeep, duneWarm, smoothstep(0.22, 0.80, macroLarge * 0.62 + macro * 0.38));
+          diffuseColor.rgb *= 0.90 + 0.20 * mid;
+
+          // Wind-swept sand ripple contrast & height scalar for screen-space derivative bump mapping
+          float ripplePhase = wp.x * 2.8 + wp.z * 1.45 + macro * 5.6;
+          float ripple = sin(ripplePhase) * 0.5 + 0.5;
+          float rippleFine = sin(wp.x * 7.4 + wp.z * 3.8 + mid * 3.2) * 0.5 + 0.5;
+          diffuseColor.rgb *= mix(1.0, 0.94 + 0.12 * ripple, flatMask * (1.0 - smoothstep(0.45, 0.65, roadVal)));
+          osoBumpH = (ripple * 0.42 + rippleFine * 0.14 + mid * 0.48 + fine * 0.22) * 0.068;
+
+          // Dry Desert Arroyo / Gravel Washes (darker stony riverbed channels breaking up open dunes)
+          if (arroyoVal > 0.02) {
+            float pebble = osoVNoise3(wp * 2.4);
+            vec3 arroyoCol = mix(vec3(0.16, 0.12, 0.09), vec3(0.32, 0.24, 0.17), pebble * 0.65 + mid * 0.35);
+            diffuseColor.rgb = mix(diffuseColor.rgb, arroyoCol, arroyoVal * 0.68);
+            osoBumpH += arroyoVal * (pebble - 0.5) * 0.09;
+            osoRoughMod += arroyoVal * 0.06;
+          }
+
+          // Alkali Cracked Polygonal Salt Pan & Sky-Reflecting Shallow Mineral Brine Pools
+          if (alkaliVal > 0.05) {
+            float saltMask = smoothstep(0.12, 0.52, alkaliVal);
+            float brineMask = smoothstep(0.70, 0.92, alkaliVal);
+            // Organic polygonal salt crust ridges & dark damp mineral cracks
+            vec2 sp = wp.xz * 0.48 + vec2(macro * 1.6, mid * 0.8);
+            float crackA = abs(sin(sp.x * 3.1 + sin(sp.y * 2.7)) + cos(sp.y * 3.3 - cos(sp.x * 2.3)));
+            float crackLine = 1.0 - smoothstep(0.05, 0.24, crackA);
+            vec3 saltCrust = mix(vec3(0.44, 0.37, 0.29), vec3(0.56, 0.48, 0.37), macro);
+            vec3 crackCol = vec3(0.18, 0.15, 0.13);
+            vec3 alkaliCol = mix(saltCrust, crackCol, crackLine * 0.55);
+            // Shallow mineral brine mirror pools (warm amber-teal tint, smooth glossy sky reflection!)
+            vec3 brineCol = mix(vec3(0.18, 0.25, 0.26), vec3(0.29, 0.33, 0.30), macro);
+            alkaliCol = mix(alkaliCol, brineCol, brineMask * 0.78);
+            diffuseColor.rgb = mix(diffuseColor.rgb, alkaliCol, saltMask * (1.0 - steepMask * 0.85));
+            osoBumpH = mix(osoBumpH, (1.0 - crackLine) * 0.055 + fine * 0.014, saltMask * (1.0 - brineMask * 0.9));
+            osoRoughMod = mix(osoRoughMod, mix(0.02, -0.74, brineMask), saltMask);
+            osoMetalMod += brineMask * 0.12;
+          }
+
+          // Steep Stratified Monument-Valley Sandstone & Volcanic Cliff Bands (linear-space calibrated!)
+          if (steepMask > 0.01) {
+            float warp = osoFbm3(wp * vec3(0.045, 0.06, 0.045)) * 2.6;
+            float bandA = sin(wp.y * 1.35 + warp) * 0.5 + 0.5;
+            float bandB = sin(wp.y * 4.1 + warp * 1.45 + 1.1) * 0.5 + 0.5;
+            vec3 strataDark = vec3(0.19, 0.085, 0.048);
+            vec3 strataWarm = vec3(0.48, 0.24, 0.115);
+            vec3 strataCol = mix(strataDark, strataWarm, bandA * 0.64 + bandB * 0.36);
+            float varnish = smoothstep(0.52, 0.84, osoFbm3(vec3(wp.x * 0.15, wp.y * 0.026, wp.z * 0.15)));
+            strataCol = mix(strataCol, vec3(0.075, 0.055, 0.048), varnish * 0.52);
+            diffuseColor.rgb = mix(diffuseColor.rgb, strataCol * (0.82 + 0.34 * mid), steepMask * 0.86);
+            osoBumpH += steepMask * ((bandA * 0.5 + bandB * 0.5) * 0.085 + mid * 0.05);
+            osoRoughMod += steepMask * 0.06;
+          }
+
+          // Crisp Per-Pixel Desert Highway Asphalt, Gravel Shoulders, Sand Drifts & Faded Centerline!
+          if (roadVal > 0.04) {
+            float shoulderMask = smoothstep(0.08, 0.44, roadVal) * (1.0 - smoothstep(0.48, 0.62, roadVal));
+            float tarmacMask = smoothstep(0.48, 0.60, roadVal);
+            float asphaltGrit = osoVNoise3(wp * 5.8);
+            float asphaltCrack = smoothstep(0.78, 0.91, osoVNoise3(wp * vec3(0.65, 0.2, 0.65)));
+            // Gravel shoulder blends sand into road
+            vec3 gravelCol = mix(vec3(0.24, 0.19, 0.15), vec3(0.36, 0.27, 0.19), mid);
+            diffuseColor.rgb = mix(diffuseColor.rgb, gravelCol, shoulderMask * 0.72);
+            // Weathered dark tarmac with faint dual wheel ruts & wind-blown sand encroachments on edges
+            float edgeSand = (1.0 - smoothstep(0.55, 0.84, roadVal)) * smoothstep(0.48, 0.80, macro);
+            vec3 tarmacCol = vec3(0.085, 0.09, 0.098) * (0.84 + 0.30 * mid + (asphaltGrit - 0.5) * 0.14);
+            tarmacCol *= 1.0 - asphaltCrack * 0.28;
+            // Faded ochre-amber highway dashed centerline along roadVal > 0.91
+            float dashMask = smoothstep(0.905, 0.945, roadVal) * step(0.42, fract((wp.x * 0.055 + wp.z * 0.055) + 0.25));
+            tarmacCol = mix(tarmacCol, vec3(0.52, 0.38, 0.14), dashMask * 0.68 * (0.65 + 0.35 * mid));
+            tarmacCol = mix(tarmacCol, vec3(0.46, 0.29, 0.14), edgeSand * 0.58);
+            diffuseColor.rgb = mix(diffuseColor.rgb, tarmacCol, tarmacMask);
+            osoBumpH = mix(osoBumpH, asphaltGrit * 0.028 - asphaltCrack * 0.032, tarmacMask);
+            osoRoughMod = mix(osoRoughMod, mix(-0.14, 0.06, asphaltGrit) + edgeSand * 0.16, tarmacMask);
+          }
+
+          // Local Valley Cavity AO + Slow Drifting Macro Desert Cloud Shadows across all 1.2 km!
+          diffuseColor.rgb *= mix(0.68, 1.08, cavityAO);
+          vec2 cloudUv = wp.xz * 0.0022 + vec2(uOsoTime * 0.0042, uOsoTime * 0.0019);
+          float cloudFbm = osoFbm3(vec3(cloudUv, 0.37));
+          float cloudShadow = smoothstep(0.49, 0.74, cloudFbm);
+          vec3 cloudTint = mix(vec3(1.0), vec3(0.56, 0.60, 0.68), cloudShadow * 0.68);
+          diffuseColor.rgb *= cloudTint;
+
+          // Subtle silica sparkle on dry sunlit sand
+          float silica = smoothstep(0.90, 0.995, osoHash31(floor(wp * 34.0))) * 0.26 * flatMask * (1.0 - smoothstep(0.45, 0.65, roadVal));
+          osoRoughMod += mix(-0.06, 0.09, fine) - silica;
+        `
+          : /* glsl */ `
           float macro = osoFbm3(wp * vec3(0.032, 0.05, 0.032));
           float mid = osoVNoise3(wp * vec3(0.24, 0.28, 0.24));
           float fine = osoVNoise3(wp * 3.8);
           float flatMask = smoothstep(0.68, 0.92, wn.y);
           float steepMask = 1.0 - smoothstep(0.55, 0.88, wn.y);
-          // Subtle dune/alkali wind ripples on flatter ground
           float ripple = sin(wp.x * 3.6 + wp.z * 1.9 + macro * 5.8) * 0.5 + 0.5;
           diffuseColor.rgb *= mix(0.86, 1.12, macro);
           diffuseColor.rgb *= 0.93 + 0.14 * mid;
           diffuseColor.rgb *= mix(1.0, 0.96 + 0.08 * ripple, flatMask);
-          // Automatic horizontal sedimentary Navajo sandstone cliff bands on steep canyon faces!
           if (steepMask > 0.01) {
             float warp = osoFbm3(wp * vec3(0.045, 0.06, 0.045)) * 2.4;
             float bandA = sin(wp.y * 1.25 + warp) * 0.5 + 0.5;
             float bandB = sin(wp.y * 3.8 + warp * 1.4 + 1.1) * 0.5 + 0.5;
-            vec3 strataCol = mix(vec3(0.56, 0.34, 0.24), vec3(0.92, 0.72, 0.52), bandA * 0.65 + bandB * 0.35);
+            vec3 strataCol = mix(vec3(0.22, 0.10, 0.055), vec3(0.48, 0.25, 0.12), bandA * 0.65 + bandB * 0.35);
             float varnish = smoothstep(0.56, 0.86, osoFbm3(vec3(wp.x * 0.14, wp.y * 0.026, wp.z * 0.14)));
-            strataCol = mix(strataCol, vec3(0.30, 0.22, 0.19), varnish * 0.44);
+            strataCol = mix(strataCol, vec3(0.09, 0.06, 0.05), varnish * 0.44);
             diffuseColor.rgb = mix(diffuseColor.rgb, strataCol * (0.85 + 0.28 * mid), steepMask * 0.82);
           }
           osoRoughMod = mix(-0.07, 0.10, fine) + steepMask * 0.06 - smoothstep(0.88, 0.99, osoHash31(floor(wp * 34.0))) * 0.34 * flatMask;
@@ -230,12 +351,18 @@ export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: 
                   osoMetalMod = -dust * 0.45;
                 `
 
+    const terrainUniformDecl = hasSplat
+      ? `uniform sampler2D uOsoTerrainSplat;
+        uniform float uOsoTime;`
+      : ''
+
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         varying vec3 vOsoWorldPos;
         varying vec3 vOsoWorldNorm;
+        ${terrainUniformDecl}
         ${GLSL_HASH_NOISE}`,
       )
       .replace(
@@ -243,6 +370,7 @@ export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: 
         `#include <color_fragment>
         float osoRoughMod = 0.0;
         float osoMetalMod = 0.0;
+        float osoBumpH = 0.0;
         {
           vec3 wp = vOsoWorldPos;
           vec3 wn = normalize(vOsoWorldNorm);
@@ -259,6 +387,26 @@ export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: 
         `#include <metalnessmap_fragment>
         metalnessFactor = clamp(metalnessFactor + osoMetalMod, 0.0, 1.0);`,
       )
+
+    if (hasSplat) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          vec3 vSigmaX = dFdx(-vViewPosition);
+          vec3 vSigmaY = dFdy(-vViewPosition);
+          vec3 vN = normal;
+          vec3 R1 = cross(vSigmaY, vN);
+          vec3 R2 = cross(vN, vSigmaX);
+          float fDet = dot(vSigmaX, R1);
+          if (abs(fDet) > 1e-6) {
+            vec3 vGrad = sign(fDet) * (dFdx(osoBumpH) * R1 + dFdy(osoBumpH) * R2);
+            float bumpFade = smoothstep(235.0, 16.0, length(vViewPosition));
+            normal = normalize(abs(fDet) * vN - vGrad * bumpFade);
+          }
+        }`,
+      )
+    }
   }
 }
 

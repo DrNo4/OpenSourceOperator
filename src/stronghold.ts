@@ -296,6 +296,7 @@ export class StrongholdSystem {
   private ownedMats: T.Material[] = []
   private _inRangeCands: { c: TurretTargetCandidate; d: number; idx: number }[] = []
   private _reconstitutedOut: SubsystemNode[] = []
+  private disruptedBases = new Map<string, number>()
 
   constructor(
     parent: T.Object3D,
@@ -963,10 +964,27 @@ export class StrongholdSystem {
     return this.subsystems.find((s) => s.baseId === baseId && s.kind === kind)
   }
 
+  /** Temporarily disrupt a base's AA Radar & power down its hostile sentry turrets (e.g. sabotaged mid-corridor Relay Pylon). */
+  applyTemporaryDisruption(baseId: string, durationSec = 90) {
+    if (!baseId || durationSec <= 0) return
+    const prev = this.disruptedBases.get(baseId) ?? 0
+    this.disruptedBases.set(baseId, Math.max(prev, durationSec))
+    for (const t of this.turrets) {
+      if (t.baseId === baseId && !t.destroyed && t.team === 'enemy') {
+        t.empTimer = Math.max(t.empTimer, durationSec)
+      }
+    }
+  }
+
+  getBaseDisruptionRemaining(baseId: string): number {
+    return this.disruptedBases.get(baseId) ?? 0
+  }
+
   getAirspaceJammer(point: Vec): SubsystemNode | null {
     for (const s of this.subsystems) {
       if (s.kind !== 'aa_radar' || s.state === 'destroyed' || s.state === 'captured') continue
       if (!s.baseId && this.ownership === 'friendly') continue
+      if (s.baseId && (this.disruptedBases.get(s.baseId) ?? 0) > 0) continue
       const d = Math.hypot(point.x - s.aaCenter.x, point.z - s.aaCenter.z)
       if (d <= s.aaRadius) return s
     }
@@ -1537,6 +1555,15 @@ export class StrongholdSystem {
     const shots: TurretShotEvent[] = []
 
     // 1. Animate subsystems, subterranean Harvester Seed-Core self-reconstitution & smoke plumes
+    // Tick down temporary EW/Power disruption timers (mid-corridor sabotage pylons)
+    if (dt > 0 && this.disruptedBases.size > 0) {
+      for (const [bid, rem] of this.disruptedBases) {
+        const next = rem - dt
+        if (next <= 0) this.disruptedBases.delete(bid)
+        else this.disruptedBases.set(bid, next)
+      }
+    }
+
     let collidersChanged = false
     for (const s of this.subsystems) {
       // Harvesters slowly self-reconstitute from their subterranean Seed Core even while streamed out
@@ -1852,6 +1879,7 @@ export class StrongholdSystem {
     // Honor per-base streaming state (dehydrated Sector 06 bases keep colliders disabled, matching
     // `repairBase()`), and drop stale perk/scratch state so a fresh reset can never leak them!
     this.turretHardenedBonus = false
+    this.disruptedBases.clear()
     this._inRangeCands.length = 0
     this._reconstitutedOut.length = 0
     for (const s of this.subsystems) {
@@ -1896,6 +1924,7 @@ export class StrongholdSystem {
   }
 
   dispose() {
+    this.disruptedBases.clear()
     this._inRangeCands.length = 0
     for (const s of this.subsystems) {
       for (const c of s.colliders) this.world.removeCollider(c, true)

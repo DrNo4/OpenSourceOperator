@@ -466,12 +466,22 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     if (groundMat.normalMap) groundMat.normalMap.repeat.set(sandRep, sandRep)
     if (groundMat.roughnessMap) groundMat.roughnessMap.repeat.set(sandRep, sandRep)
     if (isFullOpenWorld) {
+      // Golden-hour Sector 06 atmosphere: richer warm contrast & crisp distant silhouettes (Sectors 01–05 untouched!)
+      sun.color.setHex(0xffd7a3)
+      sun.intensity = 3.55
+      hemi.color.setHex(0x78b2f6)
+      hemi.groundColor.setHex(0x9a5930)
+      hemi.intensity = 0.58
+      scene.environmentIntensity = 0.74
       cliffs.scale.set(9.8, 3.2, 9.8)
       cliffs.updateMatrix()
       cliffs.updateMatrixWorld(true)
       moteHalfSpan = 72
       currentShadowHalf = 78
-      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.00068
+      if (scene.fog instanceof T.FogExp2) {
+        scene.fog.color.setHex(0xd6a97c)
+        scene.fog.density = 0.00056
+      }
       Object.assign(sun.shadow.camera, {
         left: -78,
         right: 78,
@@ -481,7 +491,17 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
         far: 260,
       })
       updateSunFocus(0, 420)
-    } else if (isFrontier) {
+    } else {
+      // Restore exact baseline Sectors 01–05 desert lighting & fog
+      sun.color.setHex(0xffe1b8)
+      sun.intensity = 3.75
+      hemi.color.setHex(0x88bfff)
+      hemi.groundColor.setHex(0xc8844c)
+      hemi.intensity = 0.66
+      scene.environmentIntensity = 0.84
+      if (scene.fog instanceof T.FogExp2) scene.fog.color.setHex(0xe2be96)
+    }
+    if (!isFullOpenWorld && isFrontier) {
       cliffs.scale.set(4.95, 2.15, 4.95)
       cliffs.updateMatrix()
       cliffs.updateMatrixWorld(true)

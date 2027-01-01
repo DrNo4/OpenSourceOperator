@@ -11,10 +11,12 @@ export const OPEN_WORLD_SAVE_VERSION = 1
 export type OpenWorldPatrolDensity = 'off' | 'low' | 'standard' | 'high'
 export type OpenWorldAggression = 'off' | 'low' | 'standard' | 'relentless'
 export type OpenWorldRedeployStyle = 'pod' | 'instant'
+export type OpenWorldCorridorEvents = 'off' | 'standard' | 'high'
 
 export type OpenWorldSandboxOptions = {
   patrolDensity: OpenWorldPatrolDensity
   syndicateAggression: OpenWorldAggression
+  corridorEvents: OpenWorldCorridorEvents
   freeSandboxRepairs: boolean
   redeployStyle: OpenWorldRedeployStyle
   superMobility: boolean
@@ -24,6 +26,7 @@ export type OpenWorldSandboxOptions = {
 export const DEFAULT_OPEN_WORLD_OPTIONS: OpenWorldSandboxOptions = {
   patrolDensity: 'standard',
   syndicateAggression: 'standard',
+  corridorEvents: 'standard',
   freeSandboxRepairs: false,
   redeployStyle: 'pod',
   superMobility: true,
@@ -54,6 +57,15 @@ export type SavedMinorPoiState = {
   cleared: boolean
   salvaged: boolean
   respawnTimer: number
+  owner?: 'friendly' | 'hostile'
+}
+
+export type SavedLandmarkState = {
+  id: string
+  cleared: boolean
+  salvaged: boolean
+  relayDestroyed: boolean
+  mortarHijacked: boolean
 }
 
 export type SavedVirtualPatrol = {
@@ -83,6 +95,8 @@ export type OpenWorldSaveData = {
   basesRepaired: number
   bases: SavedBaseState[]
   pois: SavedMinorPoiState[]
+  landmarks?: SavedLandmarkState[]
+  rallyBeacon?: { x: number; z: number } | null
   patrols: SavedVirtualPatrol[]
   craters: TerrainCraterStamp[]
   options: OpenWorldSandboxOptions
@@ -92,6 +106,7 @@ const VALID_ARCHETYPES = new Set<ArchetypeId>(['vanguard', 'juggernaut', 'arc', 
 const VALID_ROLES = new Set<SoldierRole>(['rifleman', 'recon', 'heavy', 'medic', 'marksman', 'grenadier', 'director'])
 const VALID_PATROL_DENSITIES = new Set<OpenWorldPatrolDensity>(['off', 'low', 'standard', 'high'])
 const VALID_AGGRESSIONS = new Set<OpenWorldAggression>(['off', 'low', 'standard', 'relentless'])
+const VALID_CORRIDOR_EVENTS = new Set<OpenWorldCorridorEvents>(['off', 'standard', 'high'])
 const VALID_REDEPLOY_STYLES = new Set<OpenWorldRedeployStyle>(['pod', 'instant'])
 const VALID_BASE_STATUSES = new Set<TerritoryBaseStatus>([
   'hostile',
@@ -199,7 +214,39 @@ export function validateOpenWorldSave(raw: unknown): OpenWorldSaveData | null {
         cleared: !!p.cleared,
         salvaged: !!p.salvaged,
         respawnTimer: Number.isFinite(p.respawnTimer) && (p.respawnTimer as number) >= 0 ? (p.respawnTimer as number) : 0,
+        owner: p.owner === 'friendly' ? 'friendly' : 'hostile',
       })
+    }
+  }
+
+  const landmarks: SavedLandmarkState[] = []
+  const seenLmIds = new Set<string>()
+  if (Array.isArray(d.landmarks)) {
+    for (const item of d.landmarks) {
+      if (!item || typeof item !== 'object') continue
+      const lm = item as Partial<SavedLandmarkState>
+      if (typeof lm.id !== 'string' || lm.id.length === 0 || seenLmIds.has(lm.id)) continue
+      seenLmIds.add(lm.id)
+      landmarks.push({
+        id: lm.id,
+        cleared: !!lm.cleared,
+        salvaged: !!lm.salvaged,
+        relayDestroyed: !!lm.relayDestroyed,
+        mortarHijacked: !!lm.mortarHijacked,
+      })
+    }
+  }
+
+  let rallyBeacon: { x: number; z: number } | null = null
+  if (
+    d.rallyBeacon &&
+    typeof d.rallyBeacon === 'object' &&
+    Number.isFinite(d.rallyBeacon.x) &&
+    Number.isFinite(d.rallyBeacon.z)
+  ) {
+    rallyBeacon = {
+      x: Math.max(-570, Math.min(570, d.rallyBeacon.x)),
+      z: Math.max(-570, Math.min(570, d.rallyBeacon.z)),
     }
   }
 
@@ -259,6 +306,9 @@ export function validateOpenWorldSave(raw: unknown): OpenWorldSaveData | null {
     syndicateAggression: VALID_AGGRESSIONS.has(rawOpts.syndicateAggression as OpenWorldAggression)
       ? (rawOpts.syndicateAggression as OpenWorldAggression)
       : DEFAULT_OPEN_WORLD_OPTIONS.syndicateAggression,
+    corridorEvents: VALID_CORRIDOR_EVENTS.has(rawOpts.corridorEvents as OpenWorldCorridorEvents)
+      ? (rawOpts.corridorEvents as OpenWorldCorridorEvents)
+      : DEFAULT_OPEN_WORLD_OPTIONS.corridorEvents,
     freeSandboxRepairs:
       typeof rawOpts.freeSandboxRepairs === 'boolean'
         ? rawOpts.freeSandboxRepairs
@@ -299,6 +349,8 @@ export function validateOpenWorldSave(raw: unknown): OpenWorldSaveData | null {
     basesRepaired: Math.max(0, Math.round(Number.isFinite(d.basesRepaired) ? (d.basesRepaired as number) : 0)),
     bases,
     pois,
+    landmarks,
+    rallyBeacon,
     patrols,
     craters,
     options,
