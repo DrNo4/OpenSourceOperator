@@ -729,14 +729,18 @@ export class ReinforcementController {
     pod.sonarMesh.visible = false
   }
 
-  clear() {
-    this.friendlyCooldown = 0
-    this.lzBeaconTimer = 0
-    this.lzBeaconGroup.visible = false
+  hidePreview() {
     this.previewGroup.visible = false
     this.preview.active = false
     this.preview.valid = false
     for (const pip of this.previewPips) pip.visible = false
+  }
+
+  clear() {
+    this.friendlyCooldown = 0
+    this.lzBeaconTimer = 0
+    this.lzBeaconGroup.visible = false
+    this.hidePreview()
     for (const pod of this.pods) {
       this.removePodCollider(pod)
       pod.phase = 'idle'
@@ -966,8 +970,10 @@ export class ReinforcementController {
     fx: Effects,
     cooldownOverride?: number,
     garrisonBaseId?: string,
+    preResolvedLayout?: { valid: boolean; snapped: boolean; center: Vec; slots: Vec[] },
   ): { ok: boolean; snapped: boolean; center: Vec; count: number } {
-    const layout = this.resolveDropLayout(centerTarget, roles.length, nav, boundsLimit, hasOpenSky)
+    const layout =
+      preResolvedLayout ?? this.resolveDropLayout(centerTarget, roles.length, nav, boundsLimit, hasOpenSky)
     if (!layout.valid || layout.slots.length === 0) {
       return { ok: false, snapped: false, center: centerTarget.clone(), count: 0 }
     }

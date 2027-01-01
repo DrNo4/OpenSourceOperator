@@ -763,8 +763,8 @@ async function start() {
       }
     }
     if (e.button === 0) {
-      queuedFire = !g.held && !g.grenadePrime
       g.key('Fire')
+      queuedFire = g.keys.has('Fire')
     }
     if (e.button === 1) {
       e.preventDefault()
