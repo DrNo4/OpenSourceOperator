@@ -493,7 +493,9 @@ export class View {
                   ? 15
                   : 21
     const sprintFov = this.sprintPose * 3.8
-    const targetFov = s.fov - ads * adsZoom + sprintFov + (g.dashTime > 0 ? 12 : 0) - g.bulletTimeBlend * 5.5
+    const overdriveFov = g.overdriveBlend * 7.5 + (g.gliding ? 5.0 : 0) + (g.redeployActive ? 13 : 0)
+    const targetFov =
+      s.fov - ads * adsZoom + sprintFov + overdriveFov + (g.dashTime > 0 ? 12 : 0) - g.bulletTimeBlend * 5.5
     g.camera.fov = damp(g.camera.fov, targetFov, 15, dt)
     g.camera.updateProjectionMatrix()
 

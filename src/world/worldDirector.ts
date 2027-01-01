@@ -1,0 +1,810 @@
+import { V, type Vec } from '../art'
+import type { SoldierRole } from '../soldier'
+import type { TerritoryController } from '../territory'
+import {
+  OPEN_WORLD_BASE_BLUEPRINTS,
+  OPEN_WORLD_BASE_MAP,
+  OPEN_WORLD_MINOR_POIS,
+  sampleTerrainHeight,
+  type MinorPoiBlueprint,
+  type OpenWorldBaseBlueprint,
+  type OpenWorldPerkId,
+} from './terrainField'
+import type {
+  OpenWorldAggression,
+  OpenWorldPatrolDensity,
+  OpenWorldSandboxOptions,
+  SavedMinorPoiState,
+  SavedVirtualPatrol,
+} from './worldSave'
+
+export type VirtualSquadKind = 'patrol' | 'poi' | 'garrison'
+
+export type VirtualSquad = {
+  id: string
+  team: 'enemy' | 'friendly'
+  kind: VirtualSquadKind
+  homeBaseId?: string
+  targetBaseId?: string
+  poiId?: string
+  pos: Vec
+  yaw: number
+  route: Vec[]
+  routeIdx: number
+  speed: number
+  members: SoldierRole[]
+  hydrated: boolean
+  skirmishWithId: string | null
+  skirmishTimer: number
+  waitTimer: number
+}
+
+export type MinorPoiRuntimeState = {
+  spec: MinorPoiBlueprint
+  cleared: boolean
+  salvaged: boolean
+  respawnTimer: number
+  squadId: string
+}
+
+export type OpenWorldPerks = {
+  logisticsSupply: boolean
+  reconGrid: boolean
+  airEw: boolean
+  naniteFoundry: boolean
+  armyLogistics: boolean
+  orbitalOverdrive: boolean
+  defenseNetwork: boolean
+  frontierSupremacy: boolean
+  airstrikeCooldownSec: number
+  qrfCooldownMult: number
+  friendlyCapBonus: number
+  heavyDropSquad: boolean
+  passiveSupplyPerMin: number
+  thrusterRechargeMult: number
+  raidCooldownMult: number
+}
+
+export type DirectorTickOutput = {
+  hydrateSquads: VirtualSquad[]
+  dehydrateSquadIds: string[]
+  passiveSuppliesAdded: number
+  syndicateRebuildBaseId: string | null
+  syndicateRaidBaseId: string | null
+  banners: string[]
+}
+
+export type FrontlineSkirmishMarker = {
+  x: number
+  z: number
+  intensity: number
+}
+
+const HYDRATE_DIST = 210
+const DEHYDRATE_DIST = 265
+const SKIRMISH_ENGAGE_DIST = 48
+const SKIRMISH_ATTRITION_SEC = 6.2
+const POI_RESPAWN_SEC = 280
+const SYNDICATE_REBUILD_WAIT_SEC = 210
+
+const PATROL_CAPS: Record<OpenWorldPatrolDensity, { enemy: number; friendly: number }> = {
+  off: { enemy: 0, friendly: 0 },
+  low: { enemy: 3, friendly: 2 },
+  standard: { enemy: 6, friendly: 4 },
+  high: { enemy: 10, friendly: 6 },
+}
+
+const AGGRESSION_MULT: Record<OpenWorldAggression, number> = {
+  off: 0,
+  low: 0.55,
+  standard: 1.0,
+  relentless: 1.85,
+}
+
+const ENEMY_PATROL_ROLES: readonly SoldierRole[][] = [
+  ['rifleman', 'recon', 'rifleman'],
+  ['rifleman', 'heavy', 'grenadier'],
+  ['recon', 'marksman', 'rifleman', 'medic'],
+  ['heavy', 'rifleman', 'medic', 'grenadier'],
+]
+
+const FRIENDLY_PATROL_ROLES: readonly SoldierRole[][] = [
+  ['rifleman', 'heavy', 'medic'],
+  ['rifleman', 'recon', 'grenadier'],
+  ['heavy', 'rifleman', 'marksman', 'medic'],
+]
+
+const PERK_BIT_BY_ID: Record<OpenWorldPerkId, number> = {
+  home: 0,
+  logistics_supply: 1 << 0,
+  recon_grid: 1 << 1,
+  air_ew: 1 << 2,
+  nanite_foundry: 1 << 3,
+  army_logistics: 1 << 4,
+  orbital_overdrive: 1 << 5,
+  defense_network: 1 << 6,
+  frontier_supremacy: 1 << 7,
+}
+
+const BASE_PERK_BIT = new Map<string, number>()
+for (const bp of OPEN_WORLD_BASE_BLUEPRINTS) {
+  if (bp.perkId) BASE_PERK_BIT.set(bp.id, PERK_BIT_BY_ID[bp.perkId])
+}
+
+/**
+ * Industry-Standard "A-Life" Open-World Director for Sector 06 (Redrock Expanse):
+ * - Runs virtualized patrols, minor roadside POI garrisons, and offscreen frontline border skirmishes at 2 Hz.
+ * - Hydrates nearby squads (`<= 210m`) cleanly into real 3D Rapier bots and dehydrates distant ones (`> 265m`)
+ *   preserving exact surviving roles & coordinates!
+ * - Tracks all 8 Sector 06 perks, territory Voronoi ownership, passive War Supplies income, minor POI salvage,
+ *   and configurable Syndicate counter-raids & ruin-rebuild attempts.
+ */
+export class WorldDirector {
+  squads: VirtualSquad[] = []
+  pois: MinorPoiRuntimeState[] = []
+  private squadMap = new Map<string, VirtualSquad>()
+  private poiMap = new Map<string, MinorPoiRuntimeState>()
+  private nextSquadSeq = 1
+  private simAccum = 0
+  private supplyAccum = 0
+  private patrolSpawnTimer = 4.0
+  private raidDirectorTimer = 48.0
+  private destroyedTimers = new Map<string, number>()
+  private cachedPerkBits = -1
+  private cachedCapturedCount = -1
+  private cachedPerks: OpenWorldPerks | null = null
+  private readonly _skirmishesOut: FrontlineSkirmishMarker[] = []
+  private readonly _tickOut: DirectorTickOutput = {
+    hydrateSquads: [],
+    dehydrateSquadIds: [],
+    passiveSuppliesAdded: 0,
+    syndicateRebuildBaseId: null,
+    syndicateRaidBaseId: null,
+    banners: [],
+  }
+  basesRepaired = 0
+
+  reset() {
+    this.squads.length = 0
+    this.pois.length = 0
+    this.squadMap.clear()
+    this.poiMap.clear()
+    this.destroyedTimers.clear()
+    this.cachedPerkBits = -1
+    this.cachedCapturedCount = -1
+    this.cachedPerks = null
+    this.nextSquadSeq = 1
+    this.simAccum = 0
+    this.supplyAccum = 0
+    this.patrolSpawnTimer = 3.0
+    this.raidDirectorTimer = 48.0
+    this.basesRepaired = 0
+
+    // Seed all 16 Minor Roadside POIs with their initial virtualized guard squads
+    for (let i = 0; i < OPEN_WORLD_MINOR_POIS.length; i++) {
+      const spec = OPEN_WORLD_MINOR_POIS[i]
+      const squad = this.createPoiSquad(spec)
+      const st: MinorPoiRuntimeState = {
+        spec,
+        cleared: false,
+        salvaged: false,
+        respawnTimer: 0,
+        squadId: squad.id,
+      }
+      this.pois.push(st)
+      this.poiMap.set(spec.id, st)
+    }
+
+    // Seed initial Syndicate & Aegis roving patrols across the frontier so the world feels alive from second 0!
+    this.seedInitialPatrols()
+  }
+
+  private createPoiSquad(spec: MinorPoiBlueprint): VirtualSquad {
+    const id = `poi_${spec.id}_${this.nextSquadSeq++}`
+    const roles: SoldierRole[] = []
+    if (spec.kind === 'watchtower') {
+      roles.push('marksman', 'recon')
+      if (spec.guardCount >= 3) roles.push('rifleman')
+    } else if (spec.kind === 'supply_cache') {
+      roles.push('heavy', 'rifleman', 'grenadier')
+      if (spec.guardCount >= 4) roles.push('medic')
+    } else if (spec.kind === 'crashed_pod') {
+      roles.push('recon', 'rifleman')
+      if (spec.guardCount >= 3) roles.push('grenadier')
+    } else {
+      roles.push('rifleman', 'rifleman', 'grenadier')
+      if (spec.guardCount >= 4) roles.push('heavy')
+    }
+    const y = sampleTerrainHeight(spec.x, spec.z)
+    const sq: VirtualSquad = {
+      id,
+      team: 'enemy',
+      kind: 'poi',
+      poiId: spec.id,
+      pos: new V(spec.x, y, spec.z),
+      yaw: spec.yaw,
+      route: [new V(spec.x, y, spec.z)],
+      routeIdx: 0,
+      speed: 0,
+      members: roles,
+      hydrated: false,
+      skirmishWithId: null,
+      skirmishTimer: 0,
+      waitTimer: 0,
+    }
+    this.squads.push(sq)
+    this.squadMap.set(id, sq)
+    return sq
+  }
+
+  private seedInitialPatrols() {
+    // 1 friendly Aegis scout patrol departing north from Home FOB toward Dustgate
+    this.spawnPatrolBetween('fob_home', 'dustgate', 'friendly', 0.35)
+    // 4 Syndicate patrols walking connected hostile highways
+    this.spawnPatrolBetween('dustgate', 'saltwind', 'enemy', 0.5)
+    this.spawnPatrolBetween('dustgate', 'valkyrie', 'enemy', 0.55)
+    this.spawnPatrolBetween('ironworks', 'sunbreak', 'enemy', 0.45)
+    this.spawnPatrolBetween('redstone', 'blackridge', 'enemy', 0.5)
+  }
+
+  spawnPatrolBetween(
+    fromBaseId: string,
+    toBaseId: string,
+    team: 'enemy' | 'friendly',
+    startFrac = 0.15,
+    customRoles?: SoldierRole[],
+  ): VirtualSquad | null {
+    const a = OPEN_WORLD_BASE_MAP.get(fromBaseId)
+    const b = OPEN_WORLD_BASE_MAP.get(toBaseId)
+    if (!a || !b) return null
+    const id = `pat_${team[0]}_${this.nextSquadSeq++}`
+    const sx = a.x + (b.x - a.x) * startFrac
+    const sz = a.z + (b.z - a.z) * startFrac
+    const sy = sampleTerrainHeight(sx, sz)
+    const pool = team === 'friendly' ? FRIENDLY_PATROL_ROLES : ENEMY_PATROL_ROLES
+    const roles = customRoles
+      ? [...customRoles]
+      : [...pool[this.nextSquadSeq % pool.length]]
+    const route = [
+      new V(a.x, a.padY, a.z),
+      new V((a.x + b.x) * 0.5, sampleTerrainHeight((a.x + b.x) * 0.5, (a.z + b.z) * 0.5), (a.z + b.z) * 0.5),
+      new V(b.x, b.padY, b.z),
+    ]
+    const sq: VirtualSquad = {
+      id,
+      team,
+      kind: 'patrol',
+      homeBaseId: fromBaseId,
+      targetBaseId: toBaseId,
+      pos: new V(sx, sy, sz),
+      yaw: Math.atan2(b.x - a.x, b.z - a.z),
+      route,
+      routeIdx: startFrac > 0.5 ? 2 : 1,
+      speed: team === 'friendly' ? 4.4 : 4.1,
+      members: roles,
+      hydrated: false,
+      skirmishWithId: null,
+      skirmishTimer: 0,
+      waitTimer: 0,
+    }
+    this.squads.push(sq)
+    this.squadMap.set(id, sq)
+    return sq
+  }
+
+  getSquad(id: string): VirtualSquad | undefined {
+    return this.squadMap.get(id)
+  }
+
+  getPoiState(id: string): MinorPoiRuntimeState | undefined {
+    return this.poiMap.get(id)
+  }
+
+  /** Sync live hydrated bot positions & surviving roles back into their VirtualSquad record. */
+  syncHydratedSquad(
+    squadId: string,
+    avgPos: Vec,
+    survivingRoles: readonly SoldierRole[],
+  ): { clearedPoi?: MinorPoiRuntimeState } {
+    const sq = this.squadMap.get(squadId)
+    if (!sq) return {}
+    // Copy roles rather than aliasing caller scratch array!
+    sq.members.length = survivingRoles.length
+    for (let i = 0; i < survivingRoles.length; i++) sq.members[i] = survivingRoles[i]
+    if (survivingRoles.length > 0) {
+      sq.pos.copy(avgPos)
+      return {}
+    }
+    // Squad wiped out!
+    sq.hydrated = false
+    sq.skirmishWithId = null
+    let clearedPoi: MinorPoiRuntimeState | undefined
+    if (sq.kind === 'poi' && sq.poiId) {
+      const poi = this.poiMap.get(sq.poiId)
+      if (poi && poi.squadId === squadId && !poi.cleared) {
+        poi.cleared = true
+        poi.respawnTimer = POI_RESPAWN_SEC
+        clearedPoi = poi
+      }
+    }
+    this.removeSquad(squadId)
+    return clearedPoi ? { clearedPoi } : {}
+  }
+
+  /** Called when a squad dehydrates cleanly past `> 265m` — keeps surviving members & exact position! */
+  markDehydrated(squadId: string, avgPos?: Vec, survivingRoles?: readonly SoldierRole[]) {
+    const sq = this.squadMap.get(squadId)
+    if (!sq) return
+    sq.hydrated = false
+    if (avgPos) sq.pos.copy(avgPos)
+    if (survivingRoles) {
+      sq.members.length = survivingRoles.length
+      for (let i = 0; i < survivingRoles.length; i++) sq.members[i] = survivingRoles[i]
+    }
+    if (sq.members.length === 0) {
+      this.removeSquad(squadId)
+    }
+  }
+
+  private removeSquad(id: string) {
+    const sq = this.squadMap.get(id)
+    if (!sq) return
+    if (sq.skirmishWithId) {
+      const opp = this.squadMap.get(sq.skirmishWithId)
+      if (opp && opp.skirmishWithId === id) opp.skirmishWithId = null
+    }
+    this.squadMap.delete(id)
+    const idx = this.squads.indexOf(sq)
+    if (idx >= 0) this.squads.splice(idx, 1)
+  }
+
+  /** Claim interactive [F] salvage from a Crashed Aegis Drop Pod or Syndicate Supply Cache! */
+  salvageMinorPoi(poiId: string): { ok: boolean; supplies: number; refillAmmo: boolean; label: string } {
+    const poi = this.poiMap.get(poiId)
+    if (!poi || poi.salvaged) {
+      return { ok: false, supplies: 0, refillAmmo: false, label: '' }
+    }
+    poi.salvaged = true
+    poi.cleared = true
+    poi.respawnTimer = POI_RESPAWN_SEC
+    return {
+      ok: true,
+      supplies: poi.spec.supplyReward,
+      refillAmmo: poi.spec.kind === 'crashed_pod',
+      label: poi.spec.label,
+    }
+  }
+
+  /** Evaluate all 8 Sector 06 unique live territory perks (cached by live bitmask + capturedCount). */
+  getPerks(territory: TerritoryController): OpenWorldPerks {
+    let bits = 0
+    const bases = territory.bases
+    for (let i = 0; i < bases.length; i++) {
+      const b = bases[i]
+      if (b.status !== 'captured' && b.status !== 'contested') continue
+      const bit = BASE_PERK_BIT.get(b.spec.id)
+      if (bit) bits |= bit
+    }
+    const capturedCount = territory.capturedCount
+    if (this.cachedPerks && bits === this.cachedPerkBits && capturedCount === this.cachedCapturedCount) {
+      return this.cachedPerks
+    }
+    const logisticsSupply = (bits & (1 << 0)) !== 0
+    const reconGrid = (bits & (1 << 1)) !== 0
+    const airEw = (bits & (1 << 2)) !== 0
+    const naniteFoundry = (bits & (1 << 3)) !== 0
+    const armyLogistics = (bits & (1 << 4)) !== 0
+    const orbitalOverdrive = (bits & (1 << 5)) !== 0
+    const defenseNetwork = (bits & (1 << 6)) !== 0
+    const frontierSupremacy = (bits & (1 << 7)) !== 0
+    const passiveSupplyPerMin = (logisticsSupply ? 12 : 0) + capturedCount * 4
+
+    this.cachedPerkBits = bits
+    this.cachedCapturedCount = capturedCount
+    this.cachedPerks = {
+      logisticsSupply,
+      reconGrid,
+      airEw,
+      naniteFoundry,
+      armyLogistics,
+      orbitalOverdrive,
+      defenseNetwork,
+      frontierSupremacy,
+      airstrikeCooldownSec: airEw ? 5.0 : 10.5,
+      qrfCooldownMult: airEw ? 1.35 : 1.0,
+      friendlyCapBonus: armyLogistics ? 12 : 0,
+      heavyDropSquad: armyLogistics,
+      passiveSupplyPerMin,
+      thrusterRechargeMult: orbitalOverdrive ? 1.35 : 1.0,
+      raidCooldownMult: frontierSupremacy ? 3.2 : 1.0,
+    }
+    return this.cachedPerks
+  }
+
+  /** Voronoi nearest-base ownership check: determines if `(x, z)` lies inside Friendly Aegis Territory! */
+  isPointInFriendlyTerritory(x: number, z: number, territory: TerritoryController): boolean {
+    let bestBp: OpenWorldBaseBlueprint = OPEN_WORLD_BASE_BLUEPRINTS[0]
+    let bestDistSq = Infinity
+    for (let i = 0; i < OPEN_WORLD_BASE_BLUEPRINTS.length; i++) {
+      const bp = OPEN_WORLD_BASE_BLUEPRINTS[i]
+      const dx = x - bp.x
+      const dz = z - bp.z
+      const dSq = dx * dx + dz * dz
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq
+        bestBp = bp
+      }
+    }
+    if (bestBp.tier === 0) return true
+    const tb = territory.getBase(bestBp.id)
+    return !!tb && (tb.status === 'captured' || tb.status === 'contested')
+  }
+
+  /** Collect pulsing frontline clash coordinates for the [Tab] Strategic World Map. */
+  getActiveSkirmishes(): readonly FrontlineSkirmishMarker[] {
+    const out = this._skirmishesOut
+    out.length = 0
+    for (let i = 0; i < this.squads.length; i++) {
+      const sq = this.squads[i]
+      const oppId = sq.skirmishWithId
+      if (!oppId || sq.id > oppId) continue
+      const opp = this.squadMap.get(oppId)
+      if (!opp) continue
+      out.push({
+        x: (sq.pos.x + opp.pos.x) * 0.5,
+        z: (sq.pos.z + opp.pos.z) * 0.5,
+        intensity: Math.min(1, (sq.members.length + opp.members.length) / 6),
+      })
+    }
+    return out
+  }
+
+  /** Fast check if the next `update(worldDt, ...)` call will execute the 2 Hz simulation step. */
+  willRunSimStep(worldDt: number): boolean {
+    return worldDt > 0 && this.simAccum + worldDt >= 0.45
+  }
+
+  /** Main A-Life Director update (runs lightweight 2 Hz offscreen world simulation + hydration dispatch). */
+  update(
+    worldDt: number,
+    playerPos: Vec,
+    hostileEnabled: boolean,
+    territory: TerritoryController,
+    opts: OpenWorldSandboxOptions,
+    activeEnemyBots: number,
+    activeFriendlyBots: number,
+    maxEnemyBots: number,
+    maxFriendlyBots: number,
+    hasActiveRepairAt: (baseId: string) => boolean,
+  ): DirectorTickOutput {
+    const out = this._tickOut
+    out.hydrateSquads.length = 0
+    out.dehydrateSquadIds.length = 0
+    out.passiveSuppliesAdded = 0
+    out.syndicateRebuildBaseId = null
+    out.syndicateRaidBaseId = null
+    out.banners.length = 0
+    if (worldDt <= 0) return out
+
+    const perks = this.getPerks(territory)
+
+    // 1. Passive War Supplies trickle from captured territory & Dustgate Logistics perk
+    if (perks.passiveSupplyPerMin > 0) {
+      this.supplyAccum += (perks.passiveSupplyPerMin / 60) * worldDt
+      if (this.supplyAccum >= 5) {
+        const whole = Math.floor(this.supplyAccum)
+        this.supplyAccum -= whole
+        out.passiveSuppliesAdded = whole
+      }
+    }
+
+    // 2. Tick A-Life virtualized patrols, skirmishes & POI respawns at ~2 Hz (0.5s step)
+    this.simAccum += worldDt
+    const stepDt = this.simAccum
+    if (stepDt < 0.45) return out
+    this.simAccum = 0
+
+    const caps = PATROL_CAPS[opts.patrolDensity]
+    const aggMult = AGGRESSION_MULT[opts.syndicateAggression]
+
+    // 2a. Move non-hydrated patrols along connected base corridors
+    for (let i = this.squads.length - 1; i >= 0; i--) {
+      const sq = this.squads[i]
+      if (sq.members.length === 0 && sq.kind !== 'poi') {
+        this.removeSquad(sq.id)
+        continue
+      }
+      if (sq.hydrated || sq.kind !== 'patrol') continue
+
+      // Handle offscreen Frontline Skirmish attrition
+      if (sq.skirmishWithId) {
+        const opp = this.squadMap.get(sq.skirmishWithId)
+        if (!opp || opp.members.length === 0 || opp.hydrated) {
+          sq.skirmishWithId = null
+          sq.skirmishTimer = 0
+        } else {
+          sq.skirmishTimer += stepDt
+          if (sq.skirmishTimer >= SKIRMISH_ATTRITION_SEC) {
+            sq.skirmishTimer = 0
+            // Slight random attrition on one side
+            if (Math.random() < 0.52) opp.members.pop()
+            else sq.members.pop()
+            if (opp.members.length === 0) {
+              this.removeSquad(opp.id)
+              sq.skirmishWithId = null
+            } else if (sq.members.length === 0) {
+              this.removeSquad(sq.id)
+              continue
+            }
+          }
+          continue
+        }
+      }
+
+      if (sq.waitTimer > 0) {
+        sq.waitTimer = Math.max(0, sq.waitTimer - stepDt)
+        continue
+      }
+
+      const wp = sq.route[sq.routeIdx]
+      if (!wp) continue
+      const dx = wp.x - sq.pos.x
+      const dz = wp.z - sq.pos.z
+      const d = Math.hypot(dx, dz)
+      const move = sq.speed * stepDt
+      if (d <= Math.max(4.5, move)) {
+        sq.pos.x = wp.x
+        sq.pos.z = wp.z
+        sq.pos.y = sampleTerrainHeight(wp.x, wp.z)
+        if (sq.routeIdx < sq.route.length - 1) {
+          sq.routeIdx++
+        } else {
+          // Arrived at target base -> pick a new neighbor patrol destination!
+          const curId = sq.targetBaseId ?? sq.homeBaseId
+          const curBp = curId ? OPEN_WORLD_BASE_MAP.get(curId) : undefined
+          if (curBp && curBp.neighbors.length > 0) {
+            const nextId = curBp.neighbors[Math.floor(Math.random() * curBp.neighbors.length)]
+            const nextBp = OPEN_WORLD_BASE_MAP.get(nextId)
+            if (nextBp) {
+              sq.homeBaseId = curId
+              sq.targetBaseId = nextId
+              const mx = (curBp.x + nextBp.x) * 0.5
+              const mz = (curBp.z + nextBp.z) * 0.5
+              sq.route = [
+                new V(curBp.x, curBp.padY, curBp.z),
+                new V(mx, sampleTerrainHeight(mx, mz), mz),
+                new V(nextBp.x, nextBp.padY, nextBp.z),
+              ]
+              sq.routeIdx = 1
+              sq.waitTimer = 3.0
+            }
+          }
+        }
+      } else {
+        const inv = move / d
+        sq.pos.x += dx * inv
+        sq.pos.z += dz * inv
+        sq.pos.y = sampleTerrainHeight(sq.pos.x, sq.pos.z)
+        sq.yaw = Math.atan2(dx, dz)
+      }
+    }
+
+    // 2b. Detect new offscreen Frontline Skirmishes between opposing roving patrols
+    if (hostileEnabled) {
+      for (let i = 0; i < this.squads.length; i++) {
+        const a = this.squads[i]
+        if (a.hydrated || a.kind !== 'patrol' || a.skirmishWithId || a.members.length === 0) continue
+        for (let j = i + 1; j < this.squads.length; j++) {
+          const b = this.squads[j]
+          if (b.hydrated || b.kind !== 'patrol' || b.team === a.team || b.skirmishWithId || b.members.length === 0) {
+            continue
+          }
+          if (Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z) <= SKIRMISH_ENGAGE_DIST) {
+            a.skirmishWithId = b.id
+            b.skirmishWithId = a.id
+            a.skirmishTimer = 0
+            b.skirmishTimer = 0
+            break
+          }
+        }
+      }
+    }
+
+    // 2c. Spawn fresh patrols from active friendly & hostile bases up to patrolDensity caps
+    if (opts.patrolDensity !== 'off') {
+      this.patrolSpawnTimer -= stepDt
+      if (this.patrolSpawnTimer <= 0) {
+        this.patrolSpawnTimer = 14.0
+        let enemyPatrols = 0
+        let friendlyPatrols = 0
+        for (const sq of this.squads) {
+          if (sq.kind !== 'patrol') continue
+          if (sq.team === 'enemy') enemyPatrols++
+          else friendlyPatrols++
+        }
+        if (enemyPatrols < caps.enemy) {
+          const hostileBases = territory.bases.filter((b) => b.status === 'hostile')
+          if (hostileBases.length > 0) {
+            const pick = hostileBases[Math.floor(Math.random() * hostileBases.length)]
+            const bp = OPEN_WORLD_BASE_MAP.get(pick.spec.id)
+            if (bp && bp.neighbors.length > 0) {
+              const dst = bp.neighbors[Math.floor(Math.random() * bp.neighbors.length)]
+              this.spawnPatrolBetween(bp.id, dst, 'enemy', 0.14)
+            }
+          }
+        }
+        if (friendlyPatrols < caps.friendly) {
+          const friendlyIds = ['fob_home', ...territory.bases.filter((b) => b.status === 'captured').map((b) => b.spec.id)]
+          const pickId = friendlyIds[Math.floor(Math.random() * friendlyIds.length)]
+          const bp = OPEN_WORLD_BASE_MAP.get(pickId)
+          if (bp && bp.neighbors.length > 0) {
+            const dst = bp.neighbors[Math.floor(Math.random() * bp.neighbors.length)]
+            this.spawnPatrolBetween(bp.id, dst, 'friendly', 0.14)
+          }
+        }
+      }
+    }
+
+    // 2d. Minor POI slow refresh in distant hostile territory (keeps roaming interesting!)
+    if (aggMult > 0) {
+      for (const poi of this.pois) {
+        if (!poi.cleared) continue
+        if (Math.hypot(poi.spec.x - playerPos.x, poi.spec.z - playerPos.z) < 340) continue
+        if (this.isPointInFriendlyTerritory(poi.spec.x, poi.spec.z, territory)) continue
+        poi.respawnTimer -= stepDt * aggMult
+        if (poi.respawnTimer <= 0) {
+          const prevSq = this.squadMap.get(poi.squadId)
+          if (prevSq?.hydrated) continue
+          if (prevSq) this.removeSquad(poi.squadId)
+          poi.cleared = false
+          poi.salvaged = false
+          const sq = this.createPoiSquad(poi.spec)
+          poi.squadId = sq.id
+        }
+      }
+    }
+
+    // 2e. Syndicate Engineer Rebuild attempts on abandoned destroyed bases (living tug-of-war!)
+    if (hostileEnabled && aggMult > 0 && territory.hostileCount > 0) {
+      for (const b of territory.bases) {
+        if (b.status !== 'destroyed' || hasActiveRepairAt(b.spec.id)) {
+          this.destroyedTimers.delete(b.spec.id)
+          continue
+        }
+        if (Math.hypot(b.spec.center.x - playerPos.x, b.spec.center.z - playerPos.z) < 230) continue
+        const prev = this.destroyedTimers.get(b.spec.id) ?? 0
+        const next = prev + stepDt * aggMult
+        this.destroyedTimers.set(b.spec.id, next)
+        if (next >= SYNDICATE_REBUILD_WAIT_SEC && !out.syndicateRebuildBaseId) {
+          this.destroyedTimers.set(b.spec.id, 0)
+          out.syndicateRebuildBaseId = b.spec.id
+          out.banners.push(`SYNDICATE ENGINEERS REBUILDING ${b.spec.name}  /  INTERCEPT OR CLAIM IT!`)
+        }
+      }
+    }
+
+    // 2f. Dynamic Frontline Counter-Raid cadence scaled by Syndicate Aggression + Overlord Supremacy perk
+    if (hostileEnabled && aggMult > 0 && territory.capturedCount > 0 && !territory.activeRaidBaseId) {
+      const rate = aggMult / perks.raidCooldownMult
+      this.raidDirectorTimer -= stepDt * rate
+      if (this.raidDirectorTimer <= 0) {
+        this.raidDirectorTimer = 64.0
+        // Prefer frontline captured bases adjacent to a hostile base!
+        const captured = territory.bases.filter((b) => b.status === 'captured')
+        const frontline = captured.filter((b) => {
+          const bp = OPEN_WORLD_BASE_MAP.get(b.spec.id)
+          return !!bp?.neighbors.some((nid) => {
+            const nb = territory.getBase(nid)
+            return nb && (nb.status === 'hostile' || nb.status === 'capturing')
+          })
+        })
+        const pool = frontline.length > 0 ? frontline : captured
+        if (pool.length > 0 && territory.hostileCount > 0) {
+          const chosen = pool[Math.floor(Math.random() * pool.length)]
+          out.syndicateRaidBaseId = chosen.spec.id
+        }
+      }
+    }
+
+    // 3. Seamless Hydration / Dehydration Bubble around Player (priority sorted by distance!)
+    let projEnemy = activeEnemyBots
+    let projFriendly = activeFriendlyBots
+    const sorted = [...this.squads].sort(
+      (a, b) =>
+        Math.hypot(a.pos.x - playerPos.x, a.pos.z - playerPos.z) -
+        Math.hypot(b.pos.x - playerPos.x, b.pos.z - playerPos.z),
+    )
+
+    for (const sq of sorted) {
+      const d = Math.hypot(sq.pos.x - playerPos.x, sq.pos.z - playerPos.z)
+      if (!sq.hydrated && sq.members.length > 0 && d <= HYDRATE_DIST) {
+        if (sq.team === 'enemy' && projEnemy + sq.members.length <= maxEnemyBots) {
+          sq.hydrated = true
+          projEnemy += sq.members.length
+          out.hydrateSquads.push(sq)
+        } else if (sq.team === 'friendly' && projFriendly + sq.members.length <= maxFriendlyBots) {
+          sq.hydrated = true
+          projFriendly += sq.members.length
+          out.hydrateSquads.push(sq)
+        }
+      } else if (sq.hydrated && d > DEHYDRATE_DIST) {
+        out.dehydrateSquadIds.push(sq.id)
+      }
+    }
+
+    return out
+  }
+
+  exportPoiStates(): SavedMinorPoiState[] {
+    return this.pois.map((p) => ({
+      id: p.spec.id,
+      cleared: p.cleared,
+      salvaged: p.salvaged,
+      respawnTimer: Math.round(p.respawnTimer),
+    }))
+  }
+
+  exportPatrols(): SavedVirtualPatrol[] {
+    return this.squads
+      .filter((s) => s.kind === 'patrol' && s.members.length > 0)
+      .map((s) => ({
+        id: s.id,
+        team: s.team,
+        homeBaseId: s.homeBaseId,
+        targetBaseId: s.targetBaseId,
+        x: Math.round(s.pos.x * 10) / 10,
+        z: Math.round(s.pos.z * 10) / 10,
+        members: [...s.members],
+      }))
+  }
+
+  importState(pois: readonly SavedMinorPoiState[], patrols: readonly SavedVirtualPatrol[]) {
+    for (const saved of pois) {
+      const p = this.poiMap.get(saved.id)
+      if (!p) continue
+      p.cleared = !!saved.cleared
+      p.salvaged = !!saved.salvaged
+      p.respawnTimer = saved.respawnTimer || 0
+      if (p.cleared) {
+        const sq = this.squadMap.get(p.squadId)
+        if (sq) {
+          sq.members = []
+          sq.hydrated = false
+        }
+      }
+    }
+    // Replace existing non-POI patrols with saved patrols
+    for (let i = this.squads.length - 1; i >= 0; i--) {
+      if (this.squads[i].kind === 'patrol') this.removeSquad(this.squads[i].id)
+    }
+    for (const sp of patrols) {
+      if (!sp.homeBaseId || !sp.targetBaseId || !sp.members?.length) continue
+      const sq = this.spawnPatrolBetween(sp.homeBaseId, sp.targetBaseId, sp.team, 0.5, sp.members)
+      if (sq) {
+        sq.pos.set(sp.x, sampleTerrainHeight(sp.x, sp.z), sp.z)
+      }
+    }
+  }
+
+  getStats() {
+    let virtualSquads = 0
+    let hydratedSquads = 0
+    let patrols = 0
+    let poisCleared = 0
+    for (const s of this.squads) {
+      if (s.members.length === 0) continue
+      if (s.hydrated) hydratedSquads++
+      else virtualSquads++
+      if (s.kind === 'patrol') patrols++
+    }
+    for (const p of this.pois) if (p.cleared) poisCleared++
+    return {
+      virtualSquads,
+      hydratedSquads,
+      patrols,
+      poisCleared,
+      poisTotal: this.pois.length,
+      skirmishes: this.getActiveSkirmishes().length,
+    }
+  }
+}

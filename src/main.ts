@@ -64,7 +64,15 @@ async function start() {
     (mode) => {
       setArenaProfile(mode)
       const nextFar =
-        mode === 'frontier' ? 1320 : mode === 'stronghold' ? 880 : mode === 'airstrike' ? 520 : 280
+        mode === 'openworld'
+          ? 2200
+          : mode === 'frontier'
+            ? 1320
+            : mode === 'stronghold'
+              ? 880
+              : mode === 'airstrike'
+                ? 520
+                : 280
       if (camera.far !== nextFar) {
         camera.far = nextFar
         camera.updateProjectionMatrix()
@@ -354,6 +362,13 @@ async function start() {
     onTacticalMapClosed: () => {
       if (state === 'running' && !locked && !captureUnsupported) {
         requestLock('key')
+      }
+    },
+    onTacticalMapHidden: () => {
+      if (state === 'running' && !locked && !lockPending && !captureUnsupported) {
+        needsPointerLock = true
+        setPrompt('Click to lock mouse', true)
+        canvas.style.cursor = 'default'
       }
     },
   })
@@ -782,7 +797,9 @@ async function start() {
     if (!Number.isFinite(e.movementX) || !Number.isFinite(e.movementY)) return
     const speed = 0.002 * g.settings.sensitivity * (g.aiming ? 0.62 : 1)
     g.yaw -= e.movementX * speed
-    g.pitch = T.MathUtils.clamp(g.pitch - e.movementY * speed, -1.47, 1.47)
+    if (!g.redeployActive) {
+      g.pitch = T.MathUtils.clamp(g.pitch - e.movementY * speed, -1.47, 1.47)
+    }
   })
   canvas.onwheel = (e) => {
     if (state === 'running' && (!e.ctrlKey || g.keys.has('ControlLeft')) && e.deltaY !== 0) {
@@ -822,9 +839,9 @@ async function start() {
   addEventListener('keydown', (e) => {
     if (!booted || e.repeat || e.metaKey || e.altKey) return
     if (e.code === 'ControlLeft') {
-      if (state === 'running') {
+      if (state === 'running' && !g.tacticalMapOpen) {
         e.preventDefault()
-        if (!locked && !lockPending && !captureUnsupported && !g.tacticalMapOpen) requestLock('key')
+        if (!locked && !lockPending && !captureUnsupported) requestLock('key')
         g.key('ControlLeft')
       }
       return
@@ -877,6 +894,8 @@ async function start() {
       if (e.code === 'Tab') {
         const nowOpen = g.toggleTacticalMap()
         if (nowOpen) {
+          queuedFire = false
+          g.cancelActiveInputs()
           suppressUnlockPauseUntil = performance.now() + 500
           lockAttemptId++
           lockPending = false
@@ -892,7 +911,19 @@ async function start() {
         }
         return
       }
-      if (!locked && !lockPending && !captureUnsupported && !g.tacticalMapOpen) requestLock('key')
+      if (g.tacticalMapOpen) {
+        if (
+          e.code === 'KeyZ' ||
+          e.code === 'KeyC' ||
+          e.code === 'KeyX' ||
+          e.code === 'KeyH' ||
+          e.code === 'KeyE'
+        ) {
+          g.key(e.code)
+        }
+        return
+      }
+      if (!locked && !lockPending && !captureUnsupported) requestLock('key')
       g.key(e.code)
     }
   })

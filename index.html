@@ -214,11 +214,51 @@
             <div id="tmapFrontierBar" class="tmapFrontierBar" hidden>
               <span id="tmapTerritoryStats">CONTROL 0% · SUPPLIES 0 · CAPTURED 0/4</span>
               <div class="tmapActions">
+                <button type="button" id="tmapCenterBtn" hidden>Center</button>
+                <button type="button" id="tmapZoomResetBtn" hidden>1.0×</button>
                 <button type="button" id="tmapRallyBtn">Rally Garrisons</button>
                 <button type="button" id="tmapRaidBtn">Test Raid</button>
+                <button type="button" id="tmapSaveBtn" hidden>Save</button>
+                <button type="button" id="tmapLoadBtn" hidden>Load</button>
               </div>
             </div>
-            <canvas id="tacticalMapCanvas" width="520" height="520"></canvas>
+            <div class="tmapBody">
+              <canvas id="tacticalMapCanvas" width="520" height="520"></canvas>
+              <aside id="tmapInspector" class="tmapInspector" hidden>
+                <div class="tiHead">
+                  <span id="tiName">SELECT A BASE</span>
+                  <em id="tiStatus" class="hostile">HOSTILE</em>
+                </div>
+                <div id="tiMeta" class="tiMeta">Click any base on the map to inspect hardware, dispatch Nanite repairs, or run Sandbox Director overrides.</div>
+                <div id="tiStats" class="tiStats" hidden>
+                  <div><span>INTEGRITY</span><strong id="tiIntegrity">100%</strong></div>
+                  <div><span>SUBSYSTEMS</span><strong id="tiSubs">0/0</strong></div>
+                  <div><span>TURRETS</span><strong id="tiTurrets">0/0</strong></div>
+                  <div><span>PERK</span><strong id="tiPerk">—</strong></div>
+                </div>
+                <div id="tiActions" class="tiSection" hidden>
+                  <div class="tiLabel">TACTICAL COMMAND</div>
+                  <div class="tiBtnGrid">
+                    <button type="button" id="tiAssault">Order Assault</button>
+                    <button type="button" id="tiDefend">Order Defend</button>
+                    <button type="button" id="tiRedeploy">Orbital Redeploy</button>
+                    <button type="button" id="tiRepair" class="accent">Nanite Repair</button>
+                  </div>
+                </div>
+                <div id="tiDirector" class="tiSection" hidden>
+                  <div class="tiLabel">SANDBOX DIRECTOR (INSTANT)</div>
+                  <div class="tiBtnGrid">
+                    <button type="button" id="tiDirRepair">Instant Repair</button>
+                    <button type="button" id="tiDirFlipAegis">Flip → Aegis</button>
+                    <button type="button" id="tiDirFlipSynd">Flip → Syndicate</button>
+                    <button type="button" id="tiDirRaid">Trigger Raid</button>
+                    <button type="button" id="tiDirCraterJdam">Crater JDAM</button>
+                    <button type="button" id="tiDirCraterNova">Crater Nova</button>
+                    <button type="button" id="tiDirPatrol">Spawn Patrol</button>
+                  </div>
+                </div>
+              </aside>
+            </div>
             <div id="tmapHint" class="tmapHint" hidden>
               CLICK HOSTILE BASE TO ORDER ASSAULT · CLICK CAPTURED BASE / FOB TO FAST-TRAVEL · RMB TO DEFEND
             </div>
@@ -288,6 +328,11 @@
         <div id="suppression"></div>
         <div id="message"></div>
         <div id="interactPrompt" hidden><kbd>F</kbd><span id="interactText"></span></div>
+        <div id="redeployHud" hidden>
+          <span class="rdEye">AEGIS ORBITAL DROP-POD REDEPLOY</span>
+          <strong id="redeployTitle">DUSTGATE CHECKPOINT</strong>
+          <div class="rdAlt">ALT <em id="redeployAlt">128m</em> · <kbd>SPACE</kbd> SKIP</div>
+        </div>
         <div id="missionDebrief" hidden>
           <div id="debriefCard" class="debriefCard">
             <div id="debriefEyebrow" class="debriefEyebrow">CONTRACT COMPLETE // SECTOR 02</div>
@@ -334,6 +379,11 @@
             <span id="archName">VANGUARD</span>
             <em id="archTag">TACTICAL SOLDIER</em>
             <b id="stanceBadge" hidden>CROUCH</b>
+            <b id="mobilityBadge" hidden>OVERDRIVE</b>
+          </div>
+          <div id="thrusterRow" class="thrusterRow" hidden>
+            <span>EXO</span><strong id="thrusterVal">100</strong>
+            <div class="meter"><div id="thrusterBar"></div></div>
           </div>
           <div class="focusRow">
             <svg><use href="#focus" /></svg><strong id="focusVal">100</strong>
@@ -482,6 +532,7 @@
                   <option value="airstrike">Ironspire Vault — Blueprint &amp; Air Strike</option>
                   <option value="stronghold">Redrock Basin — Open-World Stronghold Assault</option>
                   <option value="frontier">Iron Mesa Frontier — 4-Base Open-World Territory</option>
+                  <option value="openworld">Redrock Expanse — 1.2 km Full Open-World Sandbox</option>
                 </select></label
               >
               <label id="squadRow"
@@ -540,6 +591,46 @@
                 </select></label
               >
               <label>Syndicate counter-raids <input id="counterRaids" type="checkbox" checked /></label>
+              <div id="openWorldSettings" class="openWorldSettings" hidden>
+                <h3>Open-World Sandbox (Sector 06)</h3>
+                <label
+                  >Roving patrol density
+                  <select id="patrolDensity">
+                    <option value="off">Off</option>
+                    <option value="low">Low</option>
+                    <option value="standard" selected>Standard</option>
+                    <option value="high">High</option>
+                  </select></label
+                >
+                <label
+                  >Syndicate aggression
+                  <select id="syndicateAggression">
+                    <option value="off">Off (Peaceful)</option>
+                    <option value="low">Low</option>
+                    <option value="standard" selected>Standard</option>
+                    <option value="relentless">Relentless</option>
+                  </select></label
+                >
+                <label
+                  >Orbital redeploy style
+                  <select id="redeployStyle">
+                    <option value="pod" selected>Orbital Drop-Pod Descent</option>
+                    <option value="instant">Instant Teleport</option>
+                  </select></label
+                >
+                <label>Free sandbox repairs &amp; drops <input id="freeSandboxRepairs" type="checkbox" /></label>
+                <label>Super Soldier Overdrive &amp; Glide <input id="superMobility" type="checkbox" checked /></label>
+                <label class="sliderRow">
+                  <span>Overdrive sprint boost</span>
+                  <input id="overdriveMult" type="range" min="1.0" max="2.0" step="0.05" value="1.35" />
+                  <output id="overdriveMultOut">1.35×</output>
+                </label>
+                <div class="actions">
+                  <button type="button" id="owSaveBtn">Save World</button>
+                  <button type="button" id="owLoadBtn">Load World</button>
+                  <button type="button" id="owClearSaveBtn">Clear Save</button>
+                </div>
+              </div>
               <label>Friendly fire <input id="friendlyFire" type="checkbox" /></label>
               <label>Hostile soldiers <input id="hostile" type="checkbox" /></label>
               <label id="respawnRow"

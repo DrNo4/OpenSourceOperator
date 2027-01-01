@@ -29,6 +29,7 @@ export type DestructibleBarrierSegment = {
   collider: R.Collider
   worldCenter: Vec
   baseWorldX: number
+  baseWorldY: number
   baseWorldZ: number
   baseLocalX: number
   yaw: number
@@ -154,7 +155,7 @@ export type GlassPaneSpec = readonly [
 ]
 
 export type DestructibleLayout = {
-  barriers: readonly [x: number, z: number, rot: number][]
+  barriers: readonly (readonly [x: number, z: number, rot: number, y?: number])[]
   glassPanes: readonly GlassPaneSpec[]
   lamps: readonly [x: number, y: number, z: number, rotX?: number][]
   beacons: readonly [x: number, y: number, z: number][]
@@ -572,11 +573,11 @@ export class DestructibleEnvironment {
     this.root = group(scene)
 
     // 1. Build Concrete Jersey Barriers (3 independent destructible segments each!)
-    layout.barriers.forEach(([bx, bz, rot], barrierId) => {
+    layout.barriers.forEach(([bx, bz, rot, by = 0], barrierId) => {
       const cos = Math.cos(rot)
       const sin = Math.sin(rot)
       // Shadow spans whole barrier
-      const bGroup = group(this.root, bx, 0, bz)
+      const bGroup = group(this.root, bx, by, bz)
       bGroup.rotation.y = rot
       const barrierShadow = shadow(bGroup, 0, 0, 5.68, 1.71)
 
@@ -591,15 +592,18 @@ export class DestructibleEnvironment {
 
         const halfH = BARRIER_HEIGHTS[0] * 0.5
         const collider = world.createCollider(
-          R.ColliderDesc.cuboid(SEG_HALF_W, halfH, SEG_HALF_D).setTranslation(wx, halfH, wz).setRotation(q),
+          R.ColliderDesc.cuboid(SEG_HALF_W, halfH, SEG_HALF_D)
+            .setTranslation(wx, by + halfH, wz)
+            .setRotation(q),
         )
         const seg: DestructibleBarrierSegment = {
           kind: 'barrier',
           barrierId,
           segmentIndex: segIdx + 1,
           collider,
-          worldCenter: new V(wx, halfH, wz),
+          worldCenter: new V(wx, by + halfH, wz),
           baseWorldX: wx,
+          baseWorldY: by,
           baseWorldZ: wz,
           baseLocalX: localX,
           yaw: rot,
@@ -1167,10 +1171,10 @@ export class DestructibleEnvironment {
     const halfH = h * 0.5
     seg.collider.setHalfExtents({ x: SEG_HALF_W, y: halfH, z: SEG_HALF_D })
     if (!seg.craterConformed) {
-      seg.collider.setTranslation({ x: seg.baseWorldX, y: halfH, z: seg.baseWorldZ })
-      seg.worldCenter.set(seg.baseWorldX, halfH, seg.baseWorldZ)
+      seg.collider.setTranslation({ x: seg.baseWorldX, y: seg.baseWorldY + halfH, z: seg.baseWorldZ })
+      seg.worldCenter.set(seg.baseWorldX, seg.baseWorldY + halfH, seg.baseWorldZ)
     } else {
-      const yBase = seg.segGroup.position.y
+      const yBase = seg.baseWorldY + seg.segGroup.position.y
       const up = new V(0, 1, 0).applyQuaternion(seg.segGroup.getWorldQuaternion(new T.Quaternion()))
       const cx = seg.baseWorldX + up.x * halfH
       const cy = yBase + up.y * halfH
@@ -1413,7 +1417,7 @@ export class DestructibleEnvironment {
 
     // 2. Lamps & security beacons: never leave floating broken stubs when wall/tower is blasted or collapses!
     for (const fix of this.fixtures) {
-      if (fix.vaporized || fix.removedByStructure) continue
+      if (fix.vaporized || fix.removedByStructure || !fix.fixtureGroup.visible) continue
       const d = fix.worldCenter.distanceTo(center)
       let supported = true
       if (fix.supportAnchors.length > 0) {
@@ -1448,7 +1452,7 @@ export class DestructibleEnvironment {
     // 3. Jersey barriers: conform rubble/damaged segments smoothly onto sculpted crater bowls (zero mid-air hovering!)
     const crateredBarriers = new Set<number>()
     for (const seg of this.barriers) {
-      if (seg.vaporized) continue
+      if (seg.vaporized || !seg.segGroup.visible) continue
       const cos = Math.cos(seg.yaw)
       const sin = Math.sin(seg.yaw)
       const gs = sampleGroundSurface(seg.baseWorldX, seg.baseWorldZ)
@@ -1737,6 +1741,99 @@ export class DestructibleEnvironment {
         o.geometry.dispose()
       }
     })
+  }
+
+  /** Repair all barriers, glass panes, lamps & beacons inside a single repaired/rebuilt base zone! */
+  repairZone(center: Vec, radius: number, enabled = true) {
+    const up = new V(0, 1, 0)
+    const baseQ = new T.Quaternion()
+    const grp = enabled ? DEFAULT_COLLIDER_GROUPS : 0
+    for (const seg of this.barriers) {
+      if (Math.hypot(seg.baseWorldX - center.x, seg.baseWorldZ - center.z) > radius) continue
+      seg.vaporized = false
+      seg.craterConformed = false
+      seg.hp = seg.maxHp
+      seg.stage = 0
+      seg.segGroup.position.set(seg.baseLocalX, 0, 0)
+      seg.segGroup.quaternion.identity()
+      baseQ.setFromAxisAngle(up, seg.yaw)
+      seg.collider.setRotation({ x: baseQ.x, y: baseQ.y, z: baseQ.z, w: baseQ.w })
+      if (seg.barrierShadow) seg.barrierShadow.visible = enabled
+      seg.segGroup.visible = enabled
+      seg.collider.setCollisionGroups(grp)
+      seg.collider.setSolverGroups(grp)
+      seg.collider.setEnabled(enabled)
+      this.syncBarrierSegment(seg)
+    }
+    for (const pane of this.glassPanes) {
+      if (Math.hypot(pane.worldCenter.x - center.x, pane.worldCenter.z - center.z) > radius) continue
+      const wasActiveSee =
+        pane.seeThrough && !pane.vaporized && !pane.frameDestroyed && pane.stage < 2 && pane.paneGroup.visible
+      pane.vaporized = false
+      pane.frameDestroyed = false
+      pane.novaGrazed = false
+      pane.hp = pane.maxHp
+      pane.stage = 0
+      pane.paneGroup.visible = enabled
+      pane.frame.visible = true
+      const nowActiveSee = pane.seeThrough && enabled
+      if (wasActiveSee && !nowActiveSee) this.activeSeeThroughGlassCount = Math.max(0, this.activeSeeThroughGlassCount - 1)
+      else if (!wasActiveSee && nowActiveSee) this.activeSeeThroughGlassCount++
+      this.syncGlassPane(pane)
+      if (!enabled) {
+        pane.collider.setCollisionGroups(0)
+        pane.collider.setSolverGroups(0)
+        pane.collider.setEnabled(false)
+      }
+    }
+    for (const fix of this.fixtures) {
+      if (Math.hypot(fix.worldCenter.x - center.x, fix.worldCenter.z - center.z) > radius) continue
+      fix.vaporized = false
+      fix.removedByStructure = false
+      fix.broken = false
+      fix.fixtureGroup.visible = enabled
+      fix.intactMesh.visible = true
+      fix.brokenMesh.visible = false
+      fix.collider.setCollisionGroups(grp)
+      fix.collider.setSolverGroups(grp)
+      fix.collider.setEnabled(enabled)
+    }
+  }
+
+  /** Stream destructible barriers, glass & fixtures in a base zone on/off without altering their damage state! */
+  setZoneStreamedEnabled(center: Vec, radius: number, enabled: boolean) {
+    const grp = enabled ? DEFAULT_COLLIDER_GROUPS : 0
+    for (const seg of this.barriers) {
+      if (Math.hypot(seg.baseWorldX - center.x, seg.baseWorldZ - center.z) > radius) continue
+      seg.segGroup.visible = enabled
+      if (seg.barrierShadow) seg.barrierShadow.visible = enabled && !seg.vaporized
+      const colOn = enabled && !seg.vaporized
+      seg.collider.setCollisionGroups(colOn ? grp : 0)
+      seg.collider.setSolverGroups(colOn ? grp : 0)
+      seg.collider.setEnabled(colOn)
+    }
+    for (const pane of this.glassPanes) {
+      if (Math.hypot(pane.worldCenter.x - center.x, pane.worldCenter.z - center.z) > radius) continue
+      const gone = !!pane.vaporized || !!pane.frameDestroyed
+      const wasActiveSee = pane.seeThrough && !gone && pane.stage < 2 && pane.paneGroup.visible
+      pane.paneGroup.visible = enabled && !gone
+      const nowActiveSee = pane.seeThrough && !gone && pane.stage < 2 && pane.paneGroup.visible
+      if (wasActiveSee && !nowActiveSee) this.activeSeeThroughGlassCount = Math.max(0, this.activeSeeThroughGlassCount - 1)
+      else if (!wasActiveSee && nowActiveSee) this.activeSeeThroughGlassCount++
+      const colOn = enabled && !gone && pane.stage < 2
+      pane.collider.setCollisionGroups(colOn ? grp : 0)
+      pane.collider.setSolverGroups(colOn ? grp : 0)
+      pane.collider.setEnabled(colOn)
+    }
+    for (const fix of this.fixtures) {
+      if (Math.hypot(fix.worldCenter.x - center.x, fix.worldCenter.z - center.z) > radius) continue
+      const gone = !!fix.vaporized || !!fix.removedByStructure
+      fix.fixtureGroup.visible = enabled && !gone
+      const colOn = enabled && !gone && !fix.broken
+      fix.collider.setCollisionGroups(colOn ? grp : 0)
+      fix.collider.setSolverGroups(colOn ? grp : 0)
+      fix.collider.setEnabled(colOn)
+    }
   }
 
   reset() {

@@ -448,10 +448,13 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     const isAirstrike = mode === 'airstrike'
     const isStronghold = mode === 'stronghold'
     const isFrontier = mode === 'frontier'
-    const isOpenWorld = isStronghold || isFrontier
+    const isFullOpenWorld = mode === 'openworld'
+    const isOpenWorld = isStronghold || isFrontier || isFullOpenWorld
     innerCliffs.visible = !isMission
     detail.visible = !isMission
     setCraterHole(false)
+    // Sector 06 replaces the flat desert plane with its own chunked sculpted heightfield terrain!
+    ground.visible = !isFullOpenWorld
     dynamicSunTrack = isOpenWorld
     activeGroundSize = isFrontier ? 2460 : isStronghold ? 1640 : isAirstrike ? 520 : baseGroundSize
     const gScale = activeGroundSize / baseGroundSize
@@ -462,7 +465,23 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     if (groundMat.map) groundMat.map.repeat.set(sandRep, sandRep)
     if (groundMat.normalMap) groundMat.normalMap.repeat.set(sandRep, sandRep)
     if (groundMat.roughnessMap) groundMat.roughnessMap.repeat.set(sandRep, sandRep)
-    if (isFrontier) {
+    if (isFullOpenWorld) {
+      cliffs.scale.set(9.8, 3.2, 9.8)
+      cliffs.updateMatrix()
+      cliffs.updateMatrixWorld(true)
+      moteHalfSpan = 72
+      currentShadowHalf = 78
+      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.00068
+      Object.assign(sun.shadow.camera, {
+        left: -78,
+        right: 78,
+        top: 78,
+        bottom: -78,
+        near: 4,
+        far: 260,
+      })
+      updateSunFocus(0, 420)
+    } else if (isFrontier) {
       cliffs.scale.set(4.95, 2.15, 4.95)
       cliffs.updateMatrix()
       cliffs.updateMatrixWorld(true)

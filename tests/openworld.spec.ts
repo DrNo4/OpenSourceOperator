@@ -1,0 +1,800 @@
+import { expect, test } from '@playwright/test'
+import type { Vec } from '../src/art'
+
+test('Sector 06 Redrock Expanse simulation: 1.2km heightfield parity, LOD/HLOD streaming, hierarchical nav, A-Life patrols & salvage, Nanite base repair/rebuild, Super Soldier mobility, Orbital Redeploy, Save/Load & zero leaks', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const tfUrl = '/src/world/terrainField.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { OPEN_WORLD_BASE_BLUEPRINTS, OPEN_WORLD_MINOR_POIS, sampleTerrainHeight }: typeof import('../src/world/terrainField') =
+      await import(tfUrl)
+
+    const g = await createSandbox()
+    g.setSeed(9606)
+    g.settings.god = true
+
+    const run = (ticks: number) => {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    const teleport = (x: number, z: number, yaw = 0) => {
+      const ow = g.sector.openWorld!
+      ow.updateStreaming(new V(x, sampleTerrainHeight(x, z), z), undefined, undefined, true)
+      const y = g.nav.elevationAt(x, z) + 0.93
+      g.player.setTranslation(new V(x, y, z), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.velocity.setScalar(0)
+      g.yaw = yaw
+      g.pitch = 0
+      g.look()
+    }
+
+    // 0. Baseline leak counters on Dustfall Sandbox
+    const baseSceneChildren = g.scene.children.length
+    const baseBodies = g.world.bodies.len()
+    const baseColliders = g.world.colliders.len()
+
+    // 1. Mount Sector 06 (Redrock Expanse)
+    g.setMode('openworld')
+    g.settings.god = true
+    g.settings.syndicateAggression = 'off' // deterministic isolated checks first
+    run(4)
+
+    const ow = g.sector.openWorld!
+    const baseCount = g.territory.bases.length
+    const poiCount = ow.director.pois.length
+    const telInit = ow.getTelemetry()
+
+    // 2. Heightfield Physics Parity across all 4 sub-regions (Sunstone, Redrock +11.5m, Alkali 0m, Ironspine +12.5m)
+    const parityProbes: [string, number, number][] = [
+      ['sunstone_fob', 0, 412],
+      ['sunstone_dune', -55, 290],
+      ['redrock_valkyrie', -310, 85],
+      ['redrock_slope', -215, 110],
+      ['alkali_ironworks', 340, -55],
+      ['ironspine_blackridge', -165, -365],
+      ['ironspine_overlord', 55, -445],
+    ]
+    const parityErrors: { name: string; diff: number; expected: number; rayY: number | null }[] = []
+    for (const [name, px, pz] of parityProbes) {
+      ow.updateStreaming(new V(px, sampleTerrainHeight(px, pz), pz), undefined, undefined, true)
+      const isBaseCenter =
+        name.includes('valkyrie') ||
+        name.includes('ironworks') ||
+        name.includes('blackridge') ||
+        name.includes('overlord')
+      const probeX = isBaseCenter ? px + 34 : px
+      const probeZ = isBaseCenter ? pz + 34 : pz
+      const expOpen = sampleTerrainHeight(probeX, probeZ)
+      const hitOpen = g.ray(new V(probeX, expOpen + 60, probeZ), new V(0, -1, 0), 120)
+      const openRayY = hitOpen ? expOpen + 60 - hitOpen.timeOfImpact : null
+      const diff = openRayY === null ? 999 : Math.abs(openRayY - expOpen)
+      if (diff > 0.35) parityErrors.push({ name, diff, expected: expOpen, rayY: openRayY })
+    }
+
+    // Check streaming bounds: activeHeightfields <= 16, LOD rings populated
+    const telAfterProbes = ow.getTelemetry()
+
+    // 3. Open-Terrain Blast Crater Deformation (real walkable heightfield depression without CSG wall saturation!)
+    teleport(85, 290)
+    run(2)
+    const craterX = 85
+    const craterZ = 278
+    const preCraterY = ow.terrain.sampleHeightWithCraters(craterX, craterZ)
+    const preCsgCarves = g.destruction.getUsageCounts().carves
+    ow.stampTerrainCrater(craterX, craterZ, 6.5, 2.2, 'he')
+    const postCraterY = ow.terrain.sampleHeightWithCraters(craterX, craterZ)
+    const postCraterHit = g.ray(new V(craterX, preCraterY + 25, craterZ), new V(0, -1, 0), 60)
+    const postCraterRayY = postCraterHit ? preCraterY + 25 - postCraterHit.timeOfImpact : 999
+    const postCsgCarves = g.destruction.getUsageCounts().carves
+
+    // 4. POI Cell Streaming & HLOD Hysteresis
+    teleport(0, 416)
+    run(4)
+    const fobHydratedAtStart = !!ow.streamer.getBase('fob_home')?.streamed
+    const overlordDehydratedAtStart = !ow.streamer.getBase('overlord')?.streamed
+    teleport(55, -415)
+    run(6)
+    const overlordHydratedAtNorth = !!ow.streamer.getBase('overlord')?.streamed
+    const fobDehydratedAtNorth = !ow.streamer.getBase('fob_home')?.streamed
+
+    // 5. Hierarchical Open-World Navigation (860m cross-map macro route + Citadel upper deck local A* + wilderness sliding grid)
+    const macroPath = g.nav.findPath(new V(0, 2, 415), new V(55, 9, -420))
+    const citadelUpperPath = g.nav.findPath(new V(55 - 20, 8.99, -445 - 2), new V(55 - 8, 12.59, -445 - 24))
+    const citadelUpperOk =
+      citadelUpperPath.length > 0 && citadelUpperPath[citadelUpperPath.length - 1].y > 11.2
+    teleport(120, 240)
+    run(3)
+    const wildPath = g.nav.findPath(new V(120, g.nav.elevationAt(120, 240) + 0.99, 240), new V(165, g.nav.elevationAt(165, 210) + 0.99, 210))
+
+    // 6. A-Life Patrol Virtualization, Hydration/Dehydration & Minor POI Salvage
+    const testPatrol = ow.director.spawnPatrolBetween('dustgate', 'saltwind', 'enemy', 0.45)!
+    const patStartX = testPatrol.pos.x
+    const patStartZ = testPatrol.pos.z
+    // Move far away so patrol ticks virtually offscreen!
+    teleport(-350, -350)
+    run(70) // > 1.1s so 2 Hz A-Life director advances virtual patrol
+    const patMovedOffscreen = Math.hypot(testPatrol.pos.x - patStartX, testPatrol.pos.z - patStartZ) > 1.0
+    // Jump near patrol -> hydrates cleanly into 3D bots!
+    teleport(testPatrol.pos.x + 12, testPatrol.pos.z + 12)
+    run(40)
+    const patHydrated = testPatrol.hydrated && g.bots.some((b) => b.ai.virtualSquadId === testPatrol.id)
+    // Jump far away -> dehydrates cleanly back into virtual data!
+    teleport(-400, 380)
+    run(40)
+    const patDehydrated = !testPatrol.hydrated && !g.bots.some((b) => b.ai.virtualSquadId === testPatrol.id)
+
+    // Salvage Crashed Aegis Drop Pod
+    const podPoi = OPEN_WORLD_MINOR_POIS.find((p) => p.kind === 'crashed_pod')!
+    const podCell = ow.streamer.getPoi(podPoi.id)!
+    const suppliesBeforeSalvage = g.territory.warSupplies
+    teleport(podCell.salvagePos!.x, podCell.salvagePos!.z + 1.4, 0)
+    run(3)
+    const salvageOk = g.interactTerminal({
+      id: 'salvage',
+      poiId: podPoi.id,
+      pos: podCell.salvagePos!,
+      radius: 4,
+      label: 'SALVAGE',
+    })
+    const suppliesAfterSalvage = g.territory.warSupplies
+
+    // 7. Base Perks, Nova Cratering, Timed Aegis Nanite Rebuild & Sandbox Director Controls
+    g.runDirectorAction('valkyrie', 'flip_friendly')
+    g.runDirectorAction('ironworks', 'flip_friendly')
+    g.runDirectorAction('redstone', 'flip_friendly')
+    g.runDirectorAction('blackridge', 'flip_friendly')
+    const perks = ow.director.getPerks(g.territory)
+    const capWithIronworks = g.friendlyCap()
+    const foundryQuote = g.getBaseRepairQuote('dustgate') // hostile initially -> blockedReason expected
+    // Crater Dustgate with Nova via Director, verify cratered, then trigger timed Nanite Rebuild!
+    g.runDirectorAction('dustgate', 'crater_nova')
+    const dustgateCratered = !!g.sector.isBaseCrateredAt?.('dustgate')
+    const quoteCratered = g.getBaseRepairQuote('dustgate')!
+    g.territory.warSupplies += 500
+    const rebuildStarted = g.startBaseRepair('dustgate')
+    // Advance past rebuild duration (14s * 0.5 Redstone Foundry perk = 7s => ~460 ticks)
+    teleport(0, 185)
+    run(470)
+    const dustgateRebuilt =
+      !g.sector.isBaseCrateredAt?.('dustgate') &&
+      g.territory.getBase('dustgate')?.status === 'captured' &&
+      (g.sector.stronghold?.getBaseIntegrityStats('dustgate').hpRatio ?? 0) >= 0.99
+
+    // 8. Super Soldier Overdrive Sprint, Exo-Thruster Glide, Mid-Air Dash & Orbital Drop-Pod Redeploy
+    teleport(260, 160, 0)
+    run(6)
+    g.keys.add('KeyW')
+    g.keys.add('ShiftLeft')
+    const sprintStartZ = g.player.translation().z
+    run(110) // ~1.83s continuous sprint -> Overdrive engages!
+    const overdrivePeak = g.overdriveBlend
+    const sprintDist = Math.abs(g.player.translation().z - sprintStartZ)
+    g.keys.delete('ShiftLeft')
+    // Jump -> wait past apex -> hold Space to Exo-Thruster Glide + Q air-dash!
+    g.key('Space')
+    run(26)
+    g.keys.add('Space')
+    const fuelBeforeGlide = g.thrusterFuel
+    run(32)
+    const glided = g.gliding || g.thrusterFuel < fuelBeforeGlide - 4
+    g.key('KeyQ')
+    const airDashed = g.dashTime > 0
+    g.keys.delete('Space')
+    g.keys.delete('KeyW')
+    run(10)
+
+    // Orbital Drop-Pod Redeploy (pod mode) -> starts at high altitude, descends & lands!
+    g.settings.redeployStyle = 'pod'
+    const redeployStarted = g.fastTravelTo('dustgate', false)
+    const redeployInitAlt = g.redeployAltitude
+    run(160) // ~2.66s > 2.35s descent
+    const redeployLanded = !g.redeployActive && Math.hypot(g.player.translation().x - 0, g.player.translation().z - 174) < 30
+
+    // Endless Sandbox Player Death Recovery (never wipes captured bases!)
+    g.settings.god = false
+    g.health = 0
+    run(2)
+    const survivedDeathWithoutWipe = g.health === 100 && g.territory.capturedCount >= 5
+    g.settings.god = true
+
+    // 9. Save / Load Round-Trip Persistence!
+    g.runDirectorAction('saltwind', 'crater_jdam')
+    const savedOk = g.saveOpenWorld()
+    const savedSupplies = g.territory.warSupplies
+    const savedCaptured = g.territory.capturedCount
+    g.reset()
+    const resetClearedCaptured = g.territory.capturedCount === 0
+    const loadedOk = g.loadOpenWorld()
+    const restoredMatches =
+      g.territory.warSupplies === savedSupplies &&
+      g.territory.capturedCount === savedCaptured &&
+      !!g.sector.isBaseCrateredAt?.('saltwind') &&
+      !!ow.director.getPoiState(podPoi.id)?.salvaged
+
+    // 10. Zero-Leak Teardown across 2 full mount -> crater -> rebuild -> dispose cycles!
+    g.setMode('sandbox')
+    run(4)
+    const afterCycle1 = {
+      scene: g.scene.children.length,
+      bodies: g.world.bodies.len(),
+      colliders: g.world.colliders.len(),
+    }
+    g.setMode('openworld')
+    run(4)
+    g.runDirectorAction('dustgate', 'crater_nova')
+    g.runDirectorAction('dustgate', 'repair')
+    g.setMode('sandbox')
+    run(4)
+    const afterCycle2 = {
+      scene: g.scene.children.length,
+      bodies: g.world.bodies.len(),
+      colliders: g.world.colliders.len(),
+    }
+
+    return {
+      baseCount,
+      poiCount,
+      telInit,
+      telAfterProbes,
+      parityErrors,
+      preCraterY,
+      postCraterY,
+      postCraterRayY,
+      csgCarvesUnchanged: preCsgCarves === postCsgCarves,
+      fobHydratedAtStart,
+      overlordDehydratedAtStart,
+      overlordHydratedAtNorth,
+      fobDehydratedAtNorth,
+      macroPathLen: macroPath.length,
+      citadelUpperOk,
+      wildPathLen: wildPath.length,
+      patMovedOffscreen,
+      patHydrated,
+      patDehydrated,
+      salvageOk,
+      suppliesGained: suppliesAfterSalvage - suppliesBeforeSalvage,
+      airstrikeCd: perks.airstrikeCooldownSec,
+      foundryPerk: perks.naniteFoundry,
+      capWithIronworks,
+      foundryBlockedHostile: !!foundryQuote?.blockedReason,
+      dustgateCratered,
+      quoteCrateredCost: quoteCratered.cost,
+      rebuildStarted,
+      dustgateRebuilt,
+      overdrivePeak,
+      sprintDist,
+      glided,
+      airDashed,
+      redeployStarted,
+      redeployInitAlt,
+      redeployLanded,
+      survivedDeathWithoutWipe,
+      savedOk,
+      resetClearedCaptured,
+      loadedOk,
+      restoredMatches,
+      leaks: {
+        sceneDeltaCycle2: afterCycle2.scene - afterCycle1.scene,
+        bodiesDelta1: afterCycle1.bodies - baseBodies,
+        bodiesDelta2: afterCycle2.bodies - baseBodies,
+        collidersDelta1: afterCycle1.colliders - baseColliders,
+        collidersDelta2: afterCycle2.colliders - baseColliders,
+      },
+      allBlueprintsCount: OPEN_WORLD_BASE_BLUEPRINTS.length,
+    }
+  })
+
+  expect(res.allBlueprintsCount).toBe(9)
+  expect(res.baseCount).toBe(8)
+  expect(res.poiCount).toBe(16)
+  expect(res.parityErrors).toEqual([])
+  expect(res.telInit.terrain.totalChunks).toBe(100)
+  expect(res.telInit.terrain.activeHeightfields).toBeLessThanOrEqual(16)
+  expect(res.telAfterProbes.terrain.activeHeightfields).toBeLessThanOrEqual(16)
+  expect(res.telInit.terrain.lod0).toBeGreaterThan(0)
+  expect(res.telInit.terrain.lod2).toBeGreaterThan(0)
+
+  // Open-terrain cratering
+  expect(res.postCraterY).toBeLessThan(res.preCraterY - 1.2)
+  expect(Math.abs(res.postCraterRayY - res.postCraterY)).toBeLessThan(0.55)
+  expect(res.csgCarvesUnchanged).toBe(true)
+
+  // HLOD Cell Streaming
+  expect(res.fobHydratedAtStart).toBe(true)
+  expect(res.overlordDehydratedAtStart).toBe(true)
+  expect(res.overlordHydratedAtNorth).toBe(true)
+  expect(res.fobDehydratedAtNorth).toBe(true)
+
+  // Hierarchical Nav
+  expect(res.macroPathLen).toBeGreaterThanOrEqual(4)
+  expect(res.citadelUpperOk).toBe(true)
+  expect(res.wildPathLen).toBeGreaterThanOrEqual(1)
+
+  // A-Life Patrols & Salvage
+  expect(res.patMovedOffscreen).toBe(true)
+  expect(res.patHydrated).toBe(true)
+  expect(res.patDehydrated).toBe(true)
+  expect(res.salvageOk).toBe(true)
+  expect(res.suppliesGained).toBeGreaterThanOrEqual(60)
+
+  // Perks, Cratering & Timed Aegis Nanite Rebuild
+  expect(res.airstrikeCd).toBe(5.0)
+  expect(res.foundryPerk).toBe(true)
+  expect(res.capWithIronworks).toBe(36)
+  expect(res.foundryBlockedHostile).toBe(true)
+  expect(res.dustgateCratered).toBe(true)
+  expect(res.quoteCrateredCost).toBe(125) // 250 * 0.5 Redstone Nanite Foundry perk!
+  expect(res.rebuildStarted).toBe(true)
+  expect(res.dustgateRebuilt).toBe(true)
+
+  // Super Soldier Traversal & Orbital Drop-Pod Redeploy
+  expect(res.overdrivePeak).toBeGreaterThan(0.5)
+  expect(res.sprintDist).toBeGreaterThan(15)
+  expect(res.glided).toBe(true)
+  expect(res.airDashed).toBe(true)
+  expect(res.redeployStarted).toBe(true)
+  expect(res.redeployInitAlt).toBeGreaterThan(100)
+  expect(res.redeployLanded).toBe(true)
+  expect(res.survivedDeathWithoutWipe).toBe(true)
+
+  // Save/Load Round-Trip
+  expect(res.savedOk).toBe(true)
+  expect(res.resetClearedCaptured).toBe(true)
+  expect(res.loadedOk).toBe(true)
+  expect(res.restoredMatches).toBe(true)
+
+  // Zero Resource Leaks across mount-crater-rebuild-dispose cycles!
+  expect(res.leaks.sceneDeltaCycle2).toBe(0)
+  expect(res.leaks.bodiesDelta1).toBe(0)
+  expect(res.leaks.bodiesDelta2).toBe(0)
+  expect(res.leaks.collidersDelta1).toBe(0)
+  expect(res.leaks.collidersDelta2).toBe(0)
+})
+
+test('Sector 06 Redrock Expanse browser E2E: Sector menu [6], pan/zoom [Tab] Map, Base Inspector & Sandbox Director UI with zero console errors', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(`console.error: ${m.text()}`)
+  })
+
+  await page.goto('/')
+  await page.waitForSelector('#viewport')
+  await page.waitForFunction(() => document.getElementById('loading')?.hidden === true, { timeout: 25000 })
+
+  // Click viewport to enter play, open Sector Menu via [M], deploy Sector 06 via [6]
+  await page.click('#viewport')
+  await page.keyboard.press('KeyM')
+  await expect(page.locator('#levelMenu')).toBeVisible()
+  await expect(page.locator('.levelCard[data-sector="openworld"]')).toBeVisible()
+  await page.keyboard.press('Digit6')
+  await expect(page.locator('#location')).toContainText('REDROCK EXPANSE')
+  await expect(page.locator('#miniRadarWrap')).toBeVisible()
+  await expect(page.locator('#thrusterRow')).toBeVisible()
+
+  // Open [Tab] Strategic World Map and verify Base Inspector + Director controls work!
+  await page.keyboard.press('Tab')
+  await expect(page.locator('#tacticalMapOverlay')).toBeVisible()
+  await expect(page.locator('#tmapInspector')).toBeVisible()
+  await expect(page.locator('#tiDirFlipAegis')).toBeVisible()
+
+  // Click Director Flip -> Aegis and verify Territory Control % rises!
+  await page.click('#tiDirFlipAegis')
+  await expect(page.locator('#tmapTerritoryStats')).not.toContainText('CONTROL 0%')
+
+  // Center & Reset Zoom buttons synchronize the zoom readout cleanly
+  await page.click('#tmapCenterBtn')
+  await expect(page.locator('#tmapZoomResetBtn')).toHaveText('2.0×')
+  await page.click('#tmapZoomResetBtn')
+  await expect(page.locator('#tmapZoomResetBtn')).toHaveText('1.0×')
+
+  // Save World from Map bar & close map cleanly
+  await page.click('#tmapSaveBtn')
+  await page.click('#tmapClose')
+  await expect(page.locator('#tacticalMapOverlay')).toBeHidden()
+
+  expect(errors).toEqual([])
+})
+
+test('Sector 06 hardening invariants: distant explosions never launch resting corpses, carved collider streaming/repair parity, Nova rebuild reachability, corrupt save sanitization, raid/blast parity & leak-free streaming', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const tfUrl = '/src/world/terrainField.ts'
+    const wsUrl = '/src/world/worldSave.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { sampleTerrainHeight }: typeof import('../src/world/terrainField') = await import(tfUrl)
+    const { validateOpenWorldSave }: typeof import('../src/world/worldSave') = await import(wsUrl)
+
+    const g = await createSandbox()
+    g.setSeed(7706)
+    g.settings.god = true
+    g.setMode('openworld')
+    g.settings.god = true
+    g.settings.syndicateAggression = 'off'
+
+    const run = (ticks: number) => {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    const teleport = (x: number, z: number) => {
+      const ow = g.sector.openWorld!
+      ow.updateStreaming(new V(x, sampleTerrainHeight(x, z), z), undefined, undefined, true)
+      const y = g.nav.elevationAt(x, z) + 0.93
+      g.player.setTranslation(new V(x, y, z), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.velocity.setScalar(0)
+      g.look()
+    }
+
+    const ow = g.sector.openWorld!
+
+    // H2: After mount/reset at Home FOB, Citadel see-through glass counter must NOT be leaked at +12,
+    // and distant props must remain disabled!
+    g.reset()
+    run(2)
+    const glassLeakedAtFob = g.destructibles.hasActiveSeeThroughGlass()
+    const farPropsEnabledAfterReset = g.props.filter(
+      (p) => !p.destroyed && p.body.isEnabled() && Math.hypot(p.home.x, p.home.z - 416.5) > 250,
+    ).length
+
+    // 1. Flying Corpses Regression Test: kill garrison bots at Dustgate (padY=1) & trigger explosions 35-95m away!
+    teleport(0, 225)
+    run(15)
+    const gPriv = g as unknown as {
+      applyAnatomicalHit: (...args: unknown[]) => void
+      detonateHeGrenade: (p: Vec, r: number, i: boolean) => void
+      hurtPlayer: (d: number) => void
+    }
+    const killedBots: typeof g.bots = []
+    for (const b of g.bots) {
+      if (!b.anatomy.alive || b.team !== 'enemy') continue
+      const bp = b.body.translation()
+      gPriv.applyAnatomicalHit(
+        b,
+        'head',
+        new V(bp.x, bp.y + 0.4, bp.z),
+        new V(0, 0, -1),
+        new V(0, 0, 1),
+        new V(0, 0.2, 0),
+        {
+          limbDamage: 10,
+          helmetDamage: 200,
+          torsoDamage: 200,
+          impulse: 2.2,
+          impactStyle: 'ballistic',
+          weaponKind: 'ballistic',
+        },
+      )
+      killedBots.push(b)
+      if (killedBots.length >= 4) break
+    }
+    // Let half settle asleep while keeping freshly settled/awake ragdolls too
+    run(180)
+    const startYs = killedBots.map((b) => (b.ragdoll ? b.ragdoll.getCenter(new V()).y : b.corpsePos.y))
+    let maxCorpseRise = 0
+    let maxCorpseVy = 0
+    const checkCorpses = (ticks: number) => {
+      for (let t = 0; t < ticks; t++) {
+        g.tick()
+        for (let i = 0; i < killedBots.length; i++) {
+          const r = killedBots[i].ragdoll
+          if (!r) continue
+          const c = r.getCenter(new V())
+          const rise = c.y - startYs[i]
+          if (rise > maxCorpseRise) maxCorpseRise = rise
+          const ch = r.bones.get('chest')
+          if (ch) {
+            const vy = ch.body.linvel().y
+            if (vy > maxCorpseVy) maxCorpseVy = vy
+          }
+        }
+      }
+    }
+    // Same-chunk HE explosion (35m away), opposite-side HE explosion (-55m away), Nova (45m away), direct stamp (60m away)
+    gPriv.detonateHeGrenade(new V(35, sampleTerrainHeight(35, 210) + 0.3, 210), 6.0, false)
+    checkCorpses(45)
+    gPriv.detonateHeGrenade(new V(-55, sampleTerrainHeight(-55, 215) + 0.3, 215), 7.0, false)
+    checkCorpses(45)
+    g.triggerNovaVaporization(new V(45, sampleTerrainHeight(45, 225) + 0.3, 225), 9.0, {
+      mega: false,
+      fromPlayer: true,
+      fromAirstrike: false,
+    })
+    checkCorpses(45)
+    ow.stampTerrainCrater(60, 200, 6.5, 2.2, 'he')
+    checkCorpses(30)
+
+    // Audit fix verification #1: Dehydrated distant Citadel lamps (Overlord/Blackridge) must NOT be destroyed by explosions 600m+ away!
+    const destrFixtures = (g.destructibles as unknown as {
+      fixtures: Array<{ worldCenter: Vec; removedByStructure: boolean; broken: boolean }>
+    }).fixtures
+    const distantDestroyedFixtures = destrFixtures.filter(
+      (f) => f.worldCenter.z < -200 && (f.removedByStructure || f.broken),
+    ).length
+
+    // Audit fix verification #3: Player & living bots standing on a freshly cratered (pending-broadphase) chunk never sink below terrain!
+    const pxBeforePending = g.player.translation()
+    const groundBeforePending = ow.terrain.sampleHeightWithCraters(pxBeforePending.x, pxBeforePending.z)
+    const livePendingBot = g.bots.find(
+      (b) =>
+        b.anatomy.alive &&
+        Math.hypot(b.body.translation().x - pxBeforePending.x, b.body.translation().z - pxBeforePending.z) < 90,
+    )
+    const botBeforePos = livePendingBot ? livePendingBot.body.translation() : null
+    const botGroundBefore = botBeforePos
+      ? ow.terrain.sampleHeightWithCraters(botBeforePos.x, botBeforePos.z)
+      : 0
+    ow.stampTerrainCrater(pxBeforePending.x + 18, pxBeforePending.z, 5.0, 1.8, 'he')
+    if (botBeforePos) ow.stampTerrainCrater(botBeforePos.x + 18, botBeforePos.z, 5.0, 1.8, 'he')
+    const wasPendingBeforeTick = ow.terrain.isPendingBroadphaseAt(pxBeforePending.x, pxBeforePending.z)
+    // Simulate downward falling velocity into the pending chunk on this tick
+    g.velocity.y = -12
+    if (livePendingBot) livePendingBot.velocity.y = -12
+    g.tick()
+    const pyAfterPending = g.player.translation().y
+    const playerStayedAbovePendingTerrain = pyAfterPending >= groundBeforePending + 0.85
+    const botStayedAbovePendingTerrain =
+      !livePendingBot || livePendingBot.body.translation().y >= botGroundBefore + 0.90
+
+    // Teleport far away (>500m) so Dustgate chunk evicts, tick, and confirm corpses never fall into void!
+    teleport(55, -410)
+    run(40)
+    const minCorpseYAfterEvict = Math.min(
+      ...killedBots.map((b) => (b.ragdoll ? b.ragdoll.getCenter(new V()).y : b.corpsePos.y)),
+    )
+
+    // 2. H1: Carved wall collider streaming dehydration/rehydration + Nanite repair re-carvability + zero duplicate CSG ground patches!
+    teleport(0, 175)
+    run(5)
+    const dustCell = ow.streamer.getBase('dustgate')!
+    // Dustgate (0, 150, padY=1) South-West perimeter wall is at local (-14, 1.8, 18.5) -> world (-14, 2.8, 168.5)
+    // Also carve Dustgate's upper command bunker roof (0, 4.65, 144.5) to verify dehydrated carved upper structures
+    // NEVER falsely collapse when an unrelated HE explosion detonates 600m away!
+    const wallPt = new V(-14, 2.8, 168.5)
+    const carve1 = g.destruction.applyCarve(wallPt, 4.5, 'he')
+    g.destruction.applyCarve(new V(0, dustCell.padY + 3.65, 144.5), 3.0, 'he')
+    const collapsesBeforeDehydrate = g.destruction.collapseCount
+    run(2)
+    // Audit fix verification #4: Overlapping base-pad blasts pass uncratered `padY` as `externalGround.floorY`!
+    gPriv.detonateHeGrenade(new V(8, dustCell.padY + 0.3, 154), 5.0, false)
+    gPriv.detonateHeGrenade(new V(9, ow.terrain.sampleHeightWithCraters(9, 154) + 0.3, 154), 5.5, false)
+    const destrRecords = (g.destruction as unknown as {
+      records: Array<{ center: Vec; floorY: number; externalGround?: boolean }>
+    }).records
+    const overlapRec = destrRecords[destrRecords.length - 1]
+    const overlapFloorMatchesPadY =
+      !!overlapRec?.externalGround && Math.abs(overlapRec.floorY - dustCell.padY) < 0.05
+    // Stream away (>470m) so Dustgate dehydrates, detonate an unrelated HE blast at z=-320, and verify:
+    // (a) carved sub-colliders are disabled, and (b) dehydrated carved upper roof does NOT falsely collapse!
+    teleport(0, -320)
+    run(5)
+    gPriv.detonateHeGrenade(new V(20, sampleTerrainHeight(20, -320) + 0.3, -320), 5.5, false)
+    run(2)
+    const dehydratedRoofFalseCollapse = g.destruction.collapseCount > collapsesBeforeDehydrate
+    const rayWhileDehydrated = g.ray(new V(-14, 2.8, 173), new V(0, 0, -1), 9)
+    teleport(0, 175)
+    run(5)
+    const rayThroughBreachAfterReturn = g.ray(new V(-14, 2.8, 173), new V(0, 0, -1), 9)
+    // Repair Dustgate -> wall becomes solid again AND re-carvable (`craterRemoved === false`) AND zero duplicate CSG patches!
+    g.runDirectorAction('dustgate', 'repair')
+    run(2)
+    const craterPatchesAfterRepair = g.destruction.craterPatchCount
+    const rayAfterRepair = g.ray(new V(-14, 2.8, 173), new V(0, 0, -1), 9)
+    const carveAfterRepair = g.destruction.applyCarve(wallPt, 4.5, 'he')
+
+    // Verify Minor POI noCarve & slabGroup carveFloorOnly + JDAM hides slabGroup!
+    let poiAllNoCarve = true
+    ow.pois[0].intactRoot.traverse((o) => {
+      if ('isMesh' in o && o.isMesh && !o.userData.noCarve) poiAllNoCarve = false
+    })
+    let slabFloorOnly = true
+    dustCell.slabGroup.traverse((o) => {
+      if ('isMesh' in o && o.isMesh && !o.userData.carveFloorOnly) slabFloorOnly = false
+    })
+    g.runDirectorAction('dustgate', 'crater_jdam')
+    const slabHiddenOnJdam = !dustCell.slabGroup.visible
+
+    // 3. H4 + H5 + H6: Nova bowl elevation, reachable [F] NANITE REBUILD inside Nova pit, crater cancels active repair!
+    g.runDirectorAction('dustgate', 'repair')
+    g.runDirectorAction('dustgate', 'crater_nova')
+    const novaCenterElev = g.nav.elevationAt(dustCell.center.x, dustCell.center.z)
+    teleport(dustCell.center.x, dustCell.center.z)
+    run(4)
+    const nearRepairInsideNovaPit = g.nearbyTerminal?.id === 'repair' && g.nearbyTerminal?.baseId === 'dustgate'
+
+    // Start Nanite rebuild, then crater again via sector.craterBaseAt -> active repair MUST be cancelled!
+    g.runDirectorAction('dustgate', 'flip_friendly')
+    g.sector.stronghold!.damageSubsystem(
+      g.sector.stronghold!.getBaseSubsystem('dustgate', 'comms')!,
+      200,
+    )
+    g.territory.warSupplies += 500
+    g.startBaseRepair('dustgate')
+    const hadRepairJob = !!ow.repair.getActiveJob('dustgate')
+    g.sector.craterBaseAt?.('dustgate', 'nova')
+    const jobCancelledOnCrater = !ow.repair.getActiveJob('dustgate')
+
+    // H4: Overlord captured still allows Sector 06 Counter-Raids while hostile bases remain; enemy blast hurts friendly turret!
+    g.runDirectorAction('overlord', 'flip_friendly')
+    g.runDirectorAction('dustgate', 'flip_friendly')
+    const raidAllowedWithOverlord = g.triggerTerritoryCounterRaid('dustgate')
+    // Enemy blast against captured Dustgate turret deals damage while Core stays protected!
+    teleport(0, 155)
+    run(4)
+    const sh = g.sector.stronghold!
+    const dustTurret = sh.turrets.find((t) => t.baseId === 'dustgate' && !t.destroyed)!
+    const dustCore = sh.getBaseSubsystem('dustgate', 'core')!
+    const tHpBefore = dustTurret.hp
+    const cHpBefore = dustCore.hp
+    sh.applyBlast(dustTurret.pos, 6.0, 'he_grenade', undefined, { attackerTeam: 'enemy' })
+    sh.applyBlast(dustCore.pos, 6.0, 'he_grenade', undefined, { attackerTeam: 'enemy' })
+    const enemyBlastHurtFriendlyTurret = dustTurret.hp < tHpBefore
+    const enemyBlastProtectedFriendlyCore = dustCore.hp === cHpBefore
+
+    // 4. H6: Orbital Drop-Pod Redeploy immunity + mid-air exportOpenWorldSave saves grounded target!
+    g.settings.redeployStyle = 'pod'
+    g.settings.god = false
+    g.health = 100
+    g.armor = g.archetype.maxArmor
+    g.fastTravelTo('fob_home', false)
+    const midDropHp0 = g.health
+    gPriv.hurtPlayer(50)
+    const immuneDuringDrop = g.health === midDropHp0
+    const midDropSave = g.exportOpenWorldSave()!
+    const savedGroundedYDuringDrop = midDropSave.player.y < 15
+    g.settings.god = true
+
+    // 5. H3: Corrupt save JSON sanitization + full loadOpenWorld teardown (clears redeployActive & dehydrated colliders)!
+    const dirtySave = validateOpenWorldSave({
+      schemaVersion: 1,
+      player: { x: 0, y: 2, z: 416, yaw: 0, archetype: 'INVALID_CLASS' },
+      warSupplies: 120,
+      bases: [
+        null,
+        {
+          id: 'dustgate',
+          status: 'capturing',
+          ownership: 'hostile',
+          cratered: false,
+          craterStyle: 'none',
+          coreDestroyed: false,
+          reservesActivated: false,
+          subHp: { dustgate_comms: NaN },
+          turretHp: {},
+          repairJob: { targetOwner: 'destroyed', isRebuild: false, elapsed: 5, duration: 15, cost: 50 },
+        },
+        {
+          id: 'valkyrie',
+          status: 'captured',
+          ownership: 'friendly',
+          cratered: false,
+          craterStyle: 'none',
+          coreDestroyed: false,
+          reservesActivated: false,
+          subHp: {},
+          turretHp: {},
+          repairJob: { targetOwner: 'friendly', isRebuild: false, elapsed: 400, duration: 500, cost: 60 },
+        },
+      ],
+      pois: [null, { id: 'poi_rb_south', cleared: false, salvaged: false, respawnTimer: -5 }],
+      patrols: [null, { id: 'p1', team: 'enemy', x: 10, z: 10, members: ['BAD_ROLE', 'rifleman'] }],
+      craters: [null, { x: 0, z: 0, radius: 0, depth: 2, mode: 'he' }, { x: 20, z: 20, radius: 5, depth: 1.5, mode: 'he' }],
+      options: { patrolDensity: 'BOGUS', syndicateAggression: 'BOGUS', overdriveMult: NaN, redeployStyle: 'BOGUS' },
+    })
+    const dirtyDestroyedRepairRejected = dirtySave?.bases.find((b) => b.id === 'dustgate')?.repairJob === null
+    const valkJob = dirtySave?.bases.find((b) => b.id === 'valkyrie')?.repairJob
+    const dirtyRepairClampedOrder = !!valkJob && valkJob.duration === 120 && valkJob.elapsed <= valkJob.duration
+    const loadCorruptOk = dirtySave ? g.loadOpenWorld(dirtySave) : false
+    run(5)
+    const redeployClearedOnLoad = !g.redeployActive
+    const overlordCellAfterLoad = ow.streamer.getBase('overlord')!
+    const overlordCollidersDisabledAfterLoad =
+      !overlordCellAfterLoad.streamed && overlordCellAfterLoad.intactColliders.every((c) => !c.isEnabled())
+
+    return {
+      glassLeakedAtFob,
+      farPropsEnabledAfterReset,
+      maxCorpseRise,
+      maxCorpseVy,
+      minCorpseYAfterEvict,
+      distantDestroyedFixtures,
+      wasPendingBeforeTick,
+      playerStayedAbovePendingTerrain,
+      botStayedAbovePendingTerrain,
+      overlapFloorMatchesPadY,
+      dehydratedRoofFalseCollapse,
+      craterPatchesAfterRepair,
+      carve1Walls: carve1.wallsBreached,
+      rayWhileDehydratedHit: !!rayWhileDehydrated,
+      rayThroughBreachAfterReturnHit: !!rayThroughBreachAfterReturn,
+      rayAfterRepairHit: !!rayAfterRepair,
+      carveAfterRepairWalls: carveAfterRepair.wallsBreached,
+      poiAllNoCarve,
+      slabFloorOnly,
+      slabHiddenOnJdam,
+      novaCenterElev,
+      dustPadY: dustCell.padY,
+      nearRepairInsideNovaPit,
+      hadRepairJob,
+      jobCancelledOnCrater,
+      raidAllowedWithOverlord,
+      enemyBlastHurtFriendlyTurret,
+      enemyBlastProtectedFriendlyCore,
+      immuneDuringDrop,
+      savedGroundedYDuringDrop,
+      dirtySanitizedArch: dirtySave?.player.archetype,
+      dirtySanitizedDensity: dirtySave?.options.patrolDensity,
+      dirtySanitizedOverdrive: dirtySave?.options.overdriveMult,
+      dirtySanitizedCraters: dirtySave?.craters.length,
+      dirtyDestroyedRepairRejected,
+      dirtyRepairClampedOrder,
+      loadCorruptOk,
+      redeployClearedOnLoad,
+      overlordCollidersDisabledAfterLoad,
+    }
+  })
+
+  expect(res.glassLeakedAtFob).toBe(false)
+  expect(res.farPropsEnabledAfterReset).toBe(0)
+
+  // Flying corpses bug strictly eliminated + pending-broadphase capsule grounding!
+  expect(res.maxCorpseRise).toBeLessThan(0.25)
+  expect(res.maxCorpseVy).toBeLessThan(1.0)
+  expect(res.minCorpseYAfterEvict).toBeGreaterThan(-1.0)
+  expect(res.distantDestroyedFixtures).toBe(0)
+  expect(res.wasPendingBeforeTick).toBe(true)
+  expect(res.playerStayedAbovePendingTerrain).toBe(true)
+  expect(res.botStayedAbovePendingTerrain).toBe(true)
+
+  // H1: Carved collider streaming + repair re-carvability + visual parity + zero duplicate CSG ground patches
+  expect(res.carve1Walls).toBeGreaterThan(0)
+  expect(res.overlapFloorMatchesPadY).toBe(true)
+  expect(res.dehydratedRoofFalseCollapse).toBe(false)
+  expect(res.craterPatchesAfterRepair).toBe(0)
+  expect(res.rayWhileDehydratedHit).toBe(false)
+  expect(res.rayThroughBreachAfterReturnHit).toBe(false)
+  expect(res.rayAfterRepairHit).toBe(true)
+  expect(res.carveAfterRepairWalls).toBeGreaterThan(0)
+  expect(res.poiAllNoCarve).toBe(true)
+  expect(res.slabFloorOnly).toBe(true)
+  expect(res.slabHiddenOnJdam).toBe(true)
+
+  // H4 + H5 + H6: Nova bowl nav elevation, reachable rebuild terminal, crater cancels repair, raids & turret blast parity
+  expect(res.novaCenterElev).toBeLessThan(res.dustPadY - 2.5)
+  expect(res.nearRepairInsideNovaPit).toBe(true)
+  expect(res.hadRepairJob).toBe(true)
+  expect(res.jobCancelledOnCrater).toBe(true)
+  expect(res.raidAllowedWithOverlord).toBe(true)
+  expect(res.enemyBlastHurtFriendlyTurret).toBe(true)
+  expect(res.enemyBlastProtectedFriendlyCore).toBe(true)
+  expect(res.immuneDuringDrop).toBe(true)
+  expect(res.savedGroundedYDuringDrop).toBe(true)
+
+  // H3: Corrupt save sanitization & clean loadOpenWorld teardown
+  expect(res.dirtySanitizedArch).toBe('vanguard')
+  expect(res.dirtySanitizedDensity).toBe('standard')
+  expect(res.dirtySanitizedOverdrive).toBe(1.35)
+  expect(res.dirtySanitizedCraters).toBe(1)
+  expect(res.dirtyDestroyedRepairRejected).toBe(true)
+  expect(res.dirtyRepairClampedOrder).toBe(true)
+  expect(res.loadCorruptOk).toBe(true)
+  expect(res.redeployClearedOnLoad).toBe(true)
+  expect(res.overlordCollidersDisabledAfterLoad).toBe(true)
+})

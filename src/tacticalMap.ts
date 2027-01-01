@@ -1,6 +1,7 @@
 import type { Sandbox } from './sandbox'
 import type { TacticalMapMeta } from './sector'
 import type { TerritoryBaseStatus } from './territory'
+import { OPEN_WORLD_BASE_BLUEPRINTS, OPEN_WORLD_HALF } from './world/terrainField'
 
 const FALLBACK_META: Record<string, TacticalMapMeta> = {
   sandbox: {
@@ -41,6 +42,12 @@ const FALLBACK_META: Record<string, TacticalMapMeta> = {
   },
 }
 
+export type TacticalMapView = {
+  zoom: number
+  centerX: number
+  centerZ: number
+}
+
 export type TacticalMapHit =
   | { kind: 'fob'; id: 'fob_home'; label: string }
   | { kind: 'base'; baseId: string; label: string; status: TerritoryBaseStatus }
@@ -53,24 +60,190 @@ type MapTransform = {
   offY: number
   spanX: number
   spanZ: number
+  viewMinX: number
+  viewMaxX: number
+  viewMinZ: number
+  viewMaxZ: number
   toX: (wx: number) => number
   toY: (wz: number) => number
   toWorldX: (px: number) => number
   toWorldZ: (py: number) => number
 }
 
-function getMapTransform(canvas: HTMLCanvasElement, g: Sandbox, fullMode: boolean): MapTransform {
+const MINI_RADAR_OPEN_WORLD_RADIUS = 230
+
+// Cached Voronoi territory influence canvas for Sector 06 (redrawn only when ownership changes!)
+let _voronoiCanvas: HTMLCanvasElement | null = null
+let _voronoiKey = -1
+
+const VORONOI_STATUS_CODE: Record<TerritoryBaseStatus, number> = {
+  hostile: 0,
+  capturing: 1,
+  captured: 2,
+  contested: 3,
+  core_destroyed: 4,
+  destroyed: 5,
+}
+
+function getTerritoryVoronoiOverlay(g: Sandbox): HTMLCanvasElement | null {
+  if (!g.sector.openWorld || !g.territory.active) return null
+  let key = 0
+  const bases = g.territory.bases
+  for (let i = 0; i < bases.length; i++) {
+    key = (key << 3) | (VORONOI_STATUS_CODE[bases[i].status] & 7)
+  }
+  if (_voronoiCanvas && _voronoiKey === key) return _voronoiCanvas
+
+  const size = 144
+  if (!_voronoiCanvas) {
+    _voronoiCanvas = document.createElement('canvas')
+    _voronoiCanvas.width = size
+    _voronoiCanvas.height = size
+  }
+  const ctx = _voronoiCanvas.getContext('2d')
+  if (!ctx) return null
+  const img = ctx.createImageData(size, size)
+  const data = img.data
+  const span = OPEN_WORLD_HALF * 2
+
+  const sites = OPEN_WORLD_BASE_BLUEPRINTS.map((bp) => {
+    const tb = bp.tier === 0 ? null : g.territory.getBase(bp.id)
+    const state =
+      bp.tier === 0
+        ? 'friendly'
+        : tb?.status === 'captured' || tb?.status === 'contested'
+          ? 'friendly'
+          : tb?.status === 'destroyed'
+            ? 'destroyed'
+            : 'hostile'
+    return { x: bp.x, z: bp.z, state }
+  })
+
+  for (let py = 0; py < size; py++) {
+    const wz = -OPEN_WORLD_HALF + (py / (size - 1)) * span
+    for (let px = 0; px < size; px++) {
+      const wx = -OPEN_WORLD_HALF + (px / (size - 1)) * span
+      let bestD1 = Infinity
+      let bestD2 = Infinity
+      let bestIdx = 0
+      let secondIdx = 0
+      for (let i = 0; i < sites.length; i++) {
+        const dx = wx - sites[i].x
+        const dz = wz - sites[i].z
+        const dSq = dx * dx + dz * dz
+        if (dSq < bestD1) {
+          bestD2 = bestD1
+          secondIdx = bestIdx
+          bestD1 = dSq
+          bestIdx = i
+        } else if (dSq < bestD2) {
+          bestD2 = dSq
+          secondIdx = i
+        }
+      }
+      const d1 = Math.sqrt(bestD1)
+      const d2 = Math.sqrt(bestD2)
+      const isBorder = d2 - d1 < 12.0 && sites[bestIdx].state !== sites[secondIdx].state
+      const st = sites[bestIdx].state
+      const o = (py * size + px) * 4
+      if (isBorder) {
+        data[o] = 248
+        data[o + 1] = 232
+        data[o + 2] = 160
+        data[o + 3] = 135
+      } else if (st === 'friendly') {
+        data[o] = 44
+        data[o + 1] = 228
+        data[o + 2] = 245
+        data[o + 3] = 36
+      } else if (st === 'destroyed') {
+        data[o] = 120
+        data[o + 1] = 92
+        data[o + 2] = 80
+        data[o + 3] = 28
+      } else {
+        data[o] = 236
+        data[o + 1] = 68
+        data[o + 2] = 48
+        data[o + 3] = 30
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+  _voronoiKey = key
+  return _voronoiCanvas
+}
+
+function getMapTransform(
+  canvas: HTMLCanvasElement,
+  g: Sandbox,
+  fullMode: boolean,
+  view?: TacticalMapView,
+): MapTransform {
   const w = canvas.width
   const h = canvas.height
   const meta = g.sector.mapConfig ?? FALLBACK_META[g.mode] ?? FALLBACK_META.sandbox
-  const pad = fullMode ? 24 : 8
-  const spanX = Math.max(1, meta.maxX - meta.minX)
-  const spanZ = Math.max(1, meta.maxZ - meta.minZ)
+  const pad = fullMode ? 18 : 4
+
+  // Sliding player-centered corner minimap radar in Sector 06 (230m local window!)
+  if (!fullMode && g.sector.openWorld) {
+    const px = g.renderPosition.x
+    const pz = g.renderPosition.z
+    const r = MINI_RADAR_OPEN_WORLD_RADIUS
+    const span = r * 2
+    const availW = w - pad * 2
+    const availH = h - pad * 2
+    const scale = Math.min(availW / span, availH / span)
+    const offX = pad + (availW - span * scale) * 0.5
+    const offY = pad + (availH - span * scale) * 0.5
+    const viewMinX = px - r
+    const viewMinZ = pz - r
+    return {
+      meta,
+      scale,
+      offX,
+      offY,
+      spanX: span,
+      spanZ: span,
+      viewMinX,
+      viewMaxX: px + r,
+      viewMinZ,
+      viewMaxZ: pz + r,
+      toX: (wx: number) => offX + (wx - viewMinX) * scale,
+      toY: (wz: number) => offY + (wz - viewMinZ) * scale,
+      toWorldX: (cx: number) => viewMinX + (cx - offX) / scale,
+      toWorldZ: (cy: number) => viewMinZ + (cy - offY) / scale,
+    }
+  }
+
+  const baseSpanX = Math.max(1, meta.maxX - meta.minX)
+  const baseSpanZ = Math.max(1, meta.maxZ - meta.minZ)
+  const zoom = fullMode && view ? Math.max(1.0, Math.min(4.5, view.zoom)) : 1.0
+  const spanX = baseSpanX / zoom
+  const spanZ = baseSpanZ / zoom
+  const halfX = spanX * 0.5
+  const halfZ = spanZ * 0.5
+  const defaultCx = (meta.minX + meta.maxX) * 0.5
+  const defaultCz = (meta.minZ + meta.maxZ) * 0.5
+  const cx =
+    fullMode && view && zoom > 1.001
+      ? Math.max(meta.minX + halfX, Math.min(meta.maxX - halfX, view.centerX))
+      : defaultCx
+  const cz =
+    fullMode && view && zoom > 1.001
+      ? Math.max(meta.minZ + halfZ, Math.min(meta.maxZ - halfZ, view.centerZ))
+      : defaultCz
+
+  const viewMinX = cx - halfX
+  const viewMaxX = cx + halfX
+  const viewMinZ = cz - halfZ
+  const viewMaxZ = cz + halfZ
   const availW = w - pad * 2
   const availH = h - pad * 2
   const scale = Math.min(availW / spanX, availH / spanZ)
   const offX = pad + (availW - spanX * scale) * 0.5
   const offY = pad + (availH - spanZ * scale) * 0.5
+
   return {
     meta,
     scale,
@@ -78,31 +251,74 @@ function getMapTransform(canvas: HTMLCanvasElement, g: Sandbox, fullMode: boolea
     offY,
     spanX,
     spanZ,
-    toX: (wx: number) => offX + (wx - meta.minX) * scale,
-    toY: (wz: number) => offY + (wz - meta.minZ) * scale,
-    toWorldX: (px: number) => meta.minX + (px - offX) / scale,
-    toWorldZ: (py: number) => meta.minZ + (py - offY) / scale,
+    viewMinX,
+    viewMaxX,
+    viewMinZ,
+    viewMaxZ,
+    toX: (wx: number) => offX + (wx - viewMinX) * scale,
+    toY: (wz: number) => offY + (wz - viewMinZ) * scale,
+    toWorldX: (px: number) => viewMinX + (px - offX) / scale,
+    toWorldZ: (py: number) => viewMinZ + (py - offY) / scale,
   }
 }
 
+/** Clamp `view.zoom`, `view.centerX`, and `view.centerZ` strictly to the valid visible map bounds. */
+export function clampTacticalMapView(g: Sandbox, view: TacticalMapView) {
+  const meta = g.sector.mapConfig ?? FALLBACK_META[g.mode] ?? FALLBACK_META.sandbox
+  const zoom = Math.max(1.0, Math.min(4.5, Number.isFinite(view.zoom) ? view.zoom : 1.0))
+  view.zoom = zoom <= 1.01 ? 1.0 : zoom
+  const defaultCx = (meta.minX + meta.maxX) * 0.5
+  const defaultCz = (meta.minZ + meta.maxZ) * 0.5
+  if (view.zoom <= 1.001) {
+    view.centerX = defaultCx
+    view.centerZ = defaultCz
+    return
+  }
+  const halfX = Math.max(1, meta.maxX - meta.minX) / (2 * view.zoom)
+  const halfZ = Math.max(1, meta.maxZ - meta.minZ) / (2 * view.zoom)
+  const cx = Number.isFinite(view.centerX) ? view.centerX : defaultCx
+  const cz = Number.isFinite(view.centerZ) ? view.centerZ : defaultCz
+  view.centerX = Math.max(meta.minX + halfX, Math.min(meta.maxX - halfX, cx))
+  view.centerZ = Math.max(meta.minZ + halfZ, Math.min(meta.maxZ - halfZ, cz))
+}
+
+/** Convert a client mouse coordinate on the tactical map canvas into world `(worldX, worldZ)` (or null if outside visible bounds). */
+export function mapClientToWorld(
+  canvas: HTMLCanvasElement,
+  g: Sandbox,
+  clientX: number,
+  clientY: number,
+  view?: TacticalMapView,
+): { worldX: number; worldZ: number } | null {
+  const rect = canvas.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return null
+  const px = ((clientX - rect.left) / rect.width) * canvas.width
+  const py = ((clientY - rect.top) / rect.height) * canvas.height
+  const xf = getMapTransform(canvas, g, true, view)
+  const wx = xf.toWorldX(px)
+  const wz = xf.toWorldZ(py)
+  if (wx < xf.viewMinX || wx > xf.viewMaxX || wz < xf.viewMinZ || wz > xf.viewMaxZ) return null
+  return { worldX: wx, worldZ: wz }
+}
+
 /**
- * Hit-test a mouse click/hover position on the [Tab] Strategic Battle Map canvas.
- * Resolves Home FOB, Territory Bases (for Fast-Travel or Army Assault), or open valley coordinates.
+ * Hit-test a mouse click/hover position on the [Tab] Strategic Battle Map canvas (pan/zoom aware!).
  */
 export function hitTestTacticalMap(
   canvas: HTMLCanvasElement,
   g: Sandbox,
   clientX: number,
   clientY: number,
+  view?: TacticalMapView,
 ): TacticalMapHit | null {
   const rect = canvas.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return null
   const px = ((clientX - rect.left) / rect.width) * canvas.width
   const py = ((clientY - rect.top) / rect.height) * canvas.height
-  const xf = getMapTransform(canvas, g, true)
+  const xf = getMapTransform(canvas, g, true, view)
   const wx = xf.toWorldX(px)
   const wz = xf.toWorldZ(py)
-  if (wx < xf.meta.minX || wx > xf.meta.maxX || wz < xf.meta.minZ || wz > xf.meta.maxZ) {
+  if (wx < xf.viewMinX || wx > xf.viewMaxX || wz < xf.viewMinZ || wz > xf.viewMaxZ) {
     return null
   }
 
@@ -111,7 +327,7 @@ export function hitTestTacticalMap(
     for (const b of g.territory.bases) {
       const bx = xf.toX(b.spec.center.x)
       const by = xf.toY(b.spec.center.z)
-      const hitPx = Math.max(22, b.spec.radius * xf.scale)
+      const hitPx = Math.max(20, b.spec.radius * xf.scale)
       if (Math.hypot(px - bx, py - by) <= hitPx) {
         return { kind: 'base', baseId: b.spec.id, label: b.spec.name, status: b.status }
       }
@@ -119,7 +335,7 @@ export function hitTestTacticalMap(
     if (g.sector.fobPos) {
       const fx = xf.toX(g.sector.fobPos.x)
       const fy = xf.toY(g.sector.fobPos.z)
-      if (Math.hypot(px - fx, py - fy) <= 28) {
+      if (Math.hypot(px - fx, py - fy) <= 26) {
         return { kind: 'fob', id: 'fob_home', label: 'AEGIS HOME FOB' }
       }
     }
@@ -128,57 +344,93 @@ export function hitTestTacticalMap(
   return { kind: 'point', worldX: wx, worldZ: wz }
 }
 
+/** Convert pixel drag delta on the map canvas into world-space pan delta. */
+export function mapDragDeltaToWorld(
+  canvas: HTMLCanvasElement,
+  g: Sandbox,
+  dxClient: number,
+  dyClient: number,
+  view: TacticalMapView,
+): { dwx: number; dwz: number } {
+  const rect = canvas.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return { dwx: 0, dwz: 0 }
+  const xf = getMapTransform(canvas, g, true, view)
+  const dxPx = (dxClient / rect.width) * canvas.width
+  const dyPx = (dyClient / rect.height) * canvas.height
+  return { dwx: -dxPx / xf.scale, dwz: -dyPx / xf.scale }
+}
+
 /**
- * Renders both the compact corner open-world radar and the full [Tab] Strategic Battle Map.
- * Driven purely by SectorInstance.mapConfig + live Sandbox/Territory state so Single-Base (Sector 04)
- * and Multi-Base Territory (Sector 05) both render crisply with zero allocations.
+ * Renders both the compact corner radar (sliding 230m window in Sector 06!) and the full [Tab] Strategic Battle Map
+ * (pan/zoom topographic relief + Voronoi territory + Minor POIs + Patrols + Skirmishes + Base Integrity/Repair!).
  */
 export function renderTacticalMap(
   canvas: HTMLCanvasElement,
   g: Sandbox,
   fullMode: boolean,
   hoveredId?: string | null,
+  view?: TacticalMapView,
 ) {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   const w = canvas.width
   const h = canvas.height
-  const xf = getMapTransform(canvas, g, fullMode)
-  const { meta, scale, offX, offY, spanX, spanZ, toX, toY } = xf
+  const xf = getMapTransform(canvas, g, fullMode, view)
+  const { meta, scale, offX, offY, spanX, spanZ, viewMinX, viewMaxX, viewMinZ, viewMaxZ, toX, toY } = xf
+  const ow = g.sector.openWorld
+  const owPerks = ow ? ow.director.getPerks(g.territory) : null
+  const invScale = 1 / Math.max(1e-4, scale)
+  const padIcon = (fullMode ? 18 : 10) * invScale
+  const padLabel = (fullMode ? 76 : 16) * invScale
+  const inView = (x: number, z: number, margin: number) =>
+    x + margin >= viewMinX && x - margin <= viewMaxX && z + margin >= viewMinZ && z - margin <= viewMaxZ
 
   // Background slate
   ctx.clearRect(0, 0, w, h)
   ctx.fillStyle = fullMode ? '#09121ce8' : '#08111ad6'
   ctx.fillRect(0, 0, w, h)
 
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(offX, offY, spanX * scale, spanZ * scale)
+  ctx.clip()
+
+  // Sector 06 Topographic Relief Canvas + Voronoi Territory Influence Layer!
+  if (ow) {
+    const mapX = toX(-OPEN_WORLD_HALF)
+    const mapY = toY(-OPEN_WORLD_HALF)
+    const mapW = OPEN_WORLD_HALF * 2 * scale
+    const mapH = OPEN_WORLD_HALF * 2 * scale
+    ctx.drawImage(ow.topoCanvas, mapX, mapY, mapW, mapH)
+    const voronoi = getTerritoryVoronoiOverlay(g)
+    if (voronoi) {
+      ctx.drawImage(voronoi, mapX, mapY, mapW, mapH)
+    }
+  }
+
   // Subtle tactical coordinate grid
-  const gridStep = spanX > 200 ? 40 : spanX > 100 ? 25 : 10
-  ctx.strokeStyle = 'rgba(116, 178, 214, 0.11)'
+  const gridStep = spanX > 700 ? 150 : spanX > 300 ? 100 : spanX > 140 ? 40 : 20
+  ctx.strokeStyle = ow ? 'rgba(136, 198, 228, 0.14)' : 'rgba(116, 178, 214, 0.11)'
   ctx.lineWidth = 1
   ctx.beginPath()
-  for (let gx = Math.ceil(meta.minX / gridStep) * gridStep; gx <= meta.maxX; gx += gridStep) {
+  for (let gx = Math.ceil(viewMinX / gridStep) * gridStep; gx <= viewMaxX; gx += gridStep) {
     const px = toX(gx)
     ctx.moveTo(px, offY)
     ctx.lineTo(px, offY + spanZ * scale)
   }
-  for (let gz = Math.ceil(meta.minZ / gridStep) * gridStep; gz <= meta.maxZ; gz += gridStep) {
+  for (let gz = Math.ceil(viewMinZ / gridStep) * gridStep; gz <= viewMaxZ; gz += gridStep) {
     const py = toY(gz)
     ctx.moveTo(offX, py)
     ctx.lineTo(offX + spanX * scale, py)
   }
   ctx.stroke()
 
-  // Map outer boundary frame
-  ctx.strokeStyle = 'rgba(102, 226, 255, 0.24)'
-  ctx.lineWidth = 1.2
-  ctx.strokeRect(offX, offY, spanX * scale, spanZ * scale)
-
   // Supply-line corridor links between multi-base POIs
   if (meta.links && meta.links.length > 0) {
     ctx.save()
     ctx.setLineDash(fullMode ? [6, 5] : [3, 3])
-    ctx.strokeStyle = 'rgba(124, 198, 232, 0.26)'
-    ctx.lineWidth = fullMode ? 1.6 : 1.0
+    ctx.strokeStyle = ow ? 'rgba(186, 222, 242, 0.30)' : 'rgba(124, 198, 232, 0.26)'
+    ctx.lineWidth = fullMode ? 1.5 : 1.0
     ctx.beginPath()
     for (const [x1, z1, x2, z2] of meta.links) {
       ctx.moveTo(toX(x1), toY(z1))
@@ -213,11 +465,14 @@ export function renderTacticalMap(
 
   // Terrain landmarks, roads, ridges, FOB & stronghold structures
   for (const r of meta.rects) {
+    const rMargin = Math.max(r.w, r.d) * 0.5 + (fullMode && r.label ? padLabel : padIcon)
+    if (!inView(r.x, r.z, rMargin)) continue
     const rx = toX(r.x - r.w * 0.5)
     const ry = toY(r.z - r.d * 0.5)
     const rw = r.w * scale
     const rd = r.d * scale
     const bs = baseStateForRect(r.baseId)
+    const selected = !!r.baseId && g.selectedMapBaseId === r.baseId
     if (r.kind === 'road') {
       ctx.fillStyle = 'rgba(130, 146, 162, 0.22)'
       ctx.fillRect(rx, ry, rw, rd)
@@ -229,32 +484,33 @@ export function renderTacticalMap(
       ctx.strokeRect(rx, ry, rw, rd)
     } else if (r.kind === 'fob') {
       const hovered = hoveredId === 'fob_home'
-      ctx.fillStyle = hovered ? 'rgba(54, 232, 255, 0.28)' : 'rgba(54, 214, 240, 0.16)'
-      ctx.strokeStyle = hovered ? '#ffffff' : 'rgba(84, 240, 255, 0.65)'
-      ctx.lineWidth = hovered ? 2.2 : 1.5
+      ctx.fillStyle = hovered ? 'rgba(54, 232, 255, 0.32)' : 'rgba(54, 214, 240, 0.20)'
+      ctx.strokeStyle = hovered ? '#ffffff' : 'rgba(84, 240, 255, 0.80)'
+      ctx.lineWidth = hovered ? 2.4 : 1.7
       ctx.fillRect(rx, ry, rw, rd)
       ctx.strokeRect(rx, ry, rw, rd)
     } else if (r.kind === 'wall') {
       const hovered = !!r.baseId && hoveredId === r.baseId
       ctx.fillStyle = bs.cratered
-        ? 'rgba(120, 82, 68, 0.16)'
+        ? 'rgba(120, 82, 68, 0.24)'
         : bs.contested
-          ? 'rgba(255, 174, 38, 0.22)'
+          ? 'rgba(255, 174, 38, 0.28)'
           : bs.friendly
-            ? 'rgba(54, 242, 180, 0.16)'
-            : 'rgba(230, 68, 46, 0.13)'
-      ctx.strokeStyle = hovered
-        ? '#ffffff'
-        : bs.cratered
-          ? 'rgba(170, 112, 88, 0.48)'
-          : bs.contested
-            ? '#ffb430'
-            : bs.capturing
-              ? '#5cf4ff'
-              : bs.friendly
-                ? 'rgba(60, 244, 186, 0.80)'
-                : 'rgba(255, 86, 62, 0.68)'
-      ctx.lineWidth = hovered ? 2.6 : fullMode ? 2 : 1.4
+            ? 'rgba(54, 242, 180, 0.22)'
+            : 'rgba(230, 68, 46, 0.20)'
+      ctx.strokeStyle =
+        hovered || selected
+          ? '#ffffff'
+          : bs.cratered
+            ? 'rgba(170, 112, 88, 0.65)'
+            : bs.contested
+              ? '#ffb430'
+              : bs.capturing
+                ? '#5cf4ff'
+                : bs.friendly
+                  ? 'rgba(60, 244, 186, 0.88)'
+                  : 'rgba(255, 86, 62, 0.82)'
+      ctx.lineWidth = hovered || selected ? 2.8 : fullMode ? 2 : 1.5
       ctx.fillRect(rx, ry, rw, rd)
       ctx.strokeRect(rx, ry, rw, rd)
     } else if (r.kind === 'building') {
@@ -285,21 +541,118 @@ export function renderTacticalMap(
             : bs.friendly
               ? '#84ffe0'
               : bs.cratered
-                ? '#988882'
-                : 'rgba(232, 240, 248, 0.74)'
+                ? '#b49e94'
+                : '#ffe0d4'
       ctx.font = '800 10.5px "Barlow Condensed", sans-serif'
       ctx.textAlign = 'center'
-      const labelY = r.baseId ? toY(r.z - r.d * 0.5) - 5 : toY(r.z) + 4
+      const labelY = r.baseId ? toY(r.z - r.d * 0.5) - 6 : toY(r.z - r.d * 0.5) - 5
       ctx.fillText(r.label, toX(r.x), labelY)
     }
   }
 
-  // Multi-Base Territory Status Rings (Capture Progress, Raid Pulse, Fast-Travel Badge, Tier Tag)
+  // Sector 06 Minor Roadside POIs (Roadblocks, Watchtowers, Crashed Pods, Caches)
+  if (ow && owPerks) {
+    for (const poi of ow.director.pois) {
+      if (!inView(poi.spec.x, poi.spec.z, padIcon)) continue
+      const px = toX(poi.spec.x)
+      const py = toY(poi.spec.z)
+      const distPlayer = Math.hypot(poi.spec.x - g.renderPosition.x, poi.spec.z - g.renderPosition.z)
+      // Reveal all POIs when Recon Grid perk is active, or within 380m, or if already cleared/crashed pod
+      if (!owPerks.reconGrid && distPlayer > 380 && !poi.cleared && poi.spec.kind !== 'crashed_pod') continue
+      const r = fullMode ? 4.4 : 3.0
+      ctx.save()
+      ctx.translate(px, py)
+      const col = poi.cleared
+        ? 'rgba(84, 236, 168, 0.55)'
+        : poi.spec.kind === 'crashed_pod'
+          ? '#5cf4ff'
+          : poi.spec.kind === 'supply_cache'
+            ? '#f4c842'
+            : '#ff7848'
+      ctx.strokeStyle = col
+      ctx.fillStyle = poi.cleared ? 'rgba(40, 120, 86, 0.35)' : col
+      ctx.lineWidth = 1.4
+      if (poi.spec.kind === 'crashed_pod') {
+        ctx.beginPath()
+        ctx.moveTo(0, -r)
+        ctx.lineTo(r, 0)
+        ctx.lineTo(0, r)
+        ctx.lineTo(-r, 0)
+        ctx.closePath()
+        ctx.fill()
+      } else if (poi.spec.kind === 'watchtower') {
+        ctx.beginPath()
+        ctx.moveTo(0, -r)
+        ctx.lineTo(r, r * 0.85)
+        ctx.lineTo(-r, r * 0.85)
+        ctx.closePath()
+        ctx.stroke()
+      } else {
+        ctx.fillRect(-r * 0.75, -r * 0.75, r * 1.5, r * 1.5)
+      }
+      ctx.restore()
+    }
+  }
+
+  // Multi-Base Territory Status Rings (Capture Progress, Repair Arc, Raid Pulse, Integrity, Selection!)
   if (g.territory.active) {
+    const sh = g.sector.stronghold
     for (const b of g.territory.bases) {
+      if (!inView(b.spec.center.x, b.spec.center.z, b.spec.radius + padLabel)) continue
       const bx = toX(b.spec.center.x)
       const by = toY(b.spec.center.z)
-      const rad = Math.max(fullMode ? 12 : 6, b.spec.radius * scale * 0.82)
+      const rad = Math.max(fullMode ? 14 : 7, b.spec.radius * scale * 0.86)
+      const repairJob = ow?.repair.getActiveJob(b.spec.id)
+      const selected = g.selectedMapBaseId === b.spec.id
+
+      if (selected && fullMode) {
+        ctx.save()
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 2.0
+        ctx.setLineDash([4, 3])
+        ctx.beginPath()
+        ctx.arc(bx, by, rad + 5, 0, Math.PI * 2)
+        ctx.stroke()
+        ctx.restore()
+      }
+
+      // Active Nanite Repair / Rebuild Progress Ring!
+      if (repairJob) {
+        const prog = Math.min(1, repairJob.elapsed / repairJob.duration)
+        const rCol = repairJob.targetOwner === 'hostile' ? '#ff7c32' : '#4cf4ff'
+        ctx.save()
+        ctx.strokeStyle = rCol
+        ctx.lineWidth = fullMode ? 3.0 : 2.0
+        ctx.beginPath()
+        ctx.arc(bx, by, rad + 2, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * prog)
+        ctx.stroke()
+        if (fullMode) {
+          ctx.fillStyle = rCol
+          ctx.font = '900 10px "Barlow Condensed", sans-serif'
+          ctx.textAlign = 'center'
+          ctx.fillText(
+            `${repairJob.isRebuild ? 'REBUILD' : 'REPAIR'} ${Math.round(prog * 100)}%`,
+            bx,
+            by + rad + 13,
+          )
+        }
+        ctx.restore()
+        continue
+      }
+
+      // Base structural integrity ring in Sector 06 when damaged
+      if (ow && sh && !b.cratered && b.status !== 'destroyed') {
+        const stats = sh.getBaseIntegrityStats(b.spec.id)
+        if (stats.hpRatio < 0.99) {
+          ctx.save()
+          ctx.strokeStyle = stats.hpRatio < 0.5 ? '#ff8a34' : '#ffe066'
+          ctx.lineWidth = fullMode ? 2.2 : 1.4
+          ctx.beginPath()
+          ctx.arc(bx, by, rad + 1.5, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * stats.hpRatio)
+          ctx.stroke()
+          ctx.restore()
+        }
+      }
 
       if (b.underRaid) {
         const pulse = 0.5 + 0.5 * Math.sin(g.time * 8.0)
@@ -330,14 +683,14 @@ export function renderTacticalMap(
         ctx.restore()
       } else if (fullMode) {
         ctx.save()
-        ctx.font = '800 10px "Barlow Condensed", sans-serif'
+        ctx.font = '800 9.5px "Barlow Condensed", sans-serif'
         ctx.textAlign = 'center'
         if (b.status === 'captured') {
           ctx.fillStyle = '#5cf4bc'
-          ctx.fillText(`AEGIS · FT · +${b.spec.perkLabel}`, bx, by + rad + 12)
+          ctx.fillText(`AEGIS · +${b.spec.perkLabel}`, bx, by + rad + 12)
         } else if (b.status === 'destroyed') {
-          ctx.fillStyle = '#9c867c'
-          ctx.fillText('DESTROYED', bx, by + rad + 12)
+          ctx.fillStyle = '#c4a698'
+          ctx.fillText(ow ? 'RUIN · REBUILDABLE' : 'DESTROYED', bx, by + rad + 12)
         } else {
           ctx.fillStyle = '#ff9884'
           ctx.fillText(`T${b.spec.tier} · +${b.spec.perkLabel}`, bx, by + rad + 12)
@@ -350,17 +703,17 @@ export function renderTacticalMap(
   // Stronghold Subsystems + AA Jamming Bubbles + Automated Sentry Turrets
   const sh = g.sector.stronghold
   if (sh) {
-    // AA Jamming Umbrella Circles
     for (const s of sh.subsystems) {
       if (s.kind === 'aa_radar' && s.state !== 'destroyed' && s.state !== 'captured') {
+        if (!inView(s.aaCenter.x, s.aaCenter.z, s.aaRadius + 10)) continue
         const ax = toX(s.aaCenter.x)
         const ay = toY(s.aaCenter.z)
         const ar = s.aaRadius * scale
         ctx.save()
         ctx.setLineDash(fullMode ? [7, 5] : [4, 3])
-        ctx.strokeStyle = 'rgba(255, 158, 46, 0.65)'
+        ctx.strokeStyle = 'rgba(255, 158, 46, 0.62)'
         ctx.fillStyle = 'rgba(255, 118, 38, 0.055)'
-        ctx.lineWidth = fullMode ? 1.8 : 1.1
+        ctx.lineWidth = fullMode ? 1.6 : 1.1
         ctx.beginPath()
         ctx.arc(ax, ay, ar, 0, Math.PI * 2)
         ctx.fill()
@@ -369,73 +722,110 @@ export function renderTacticalMap(
       }
     }
 
-    // Automated Sentry Turrets (hex/diamond)
-    for (const t of sh.turrets) {
-      const tx = toX(t.pos.x)
-      const ty = toY(t.pos.z)
-      const r = fullMode ? 4.8 : 2.6
-      ctx.save()
-      ctx.translate(tx, ty)
-      ctx.beginPath()
-      ctx.moveTo(0, -r)
-      ctx.lineTo(r, 0)
-      ctx.lineTo(0, r)
-      ctx.lineTo(-r, 0)
-      ctx.closePath()
-      if (t.destroyed) {
-        ctx.strokeStyle = 'rgba(130, 142, 154, 0.45)'
-        ctx.lineWidth = 1
-        ctx.stroke()
-      } else if (!t.powered || t.empTimer > 0) {
-        ctx.fillStyle = 'rgba(120, 140, 160, 0.55)'
-        ctx.fill()
-      } else {
-        ctx.fillStyle = t.team === 'friendly' ? '#4cf4ff' : '#ff5a36'
-        ctx.fill()
+    // Show individual turret & subsystem icons when zoomed in or on non-1.2km maps
+    const showHardwareDetail = !ow || !fullMode || (view?.zoom ?? 1) >= 1.75
+    if (showHardwareDetail) {
+      for (const t of sh.turrets) {
+        if (!inView(t.pos.x, t.pos.z, padIcon)) continue
+        const tx = toX(t.pos.x)
+        const ty = toY(t.pos.z)
+        const r = fullMode ? 4.2 : 2.5
+        ctx.save()
+        ctx.translate(tx, ty)
+        ctx.beginPath()
+        ctx.moveTo(0, -r)
+        ctx.lineTo(r, 0)
+        ctx.lineTo(0, r)
+        ctx.lineTo(-r, 0)
+        ctx.closePath()
+        if (t.destroyed) {
+          ctx.strokeStyle = 'rgba(130, 142, 154, 0.45)'
+          ctx.lineWidth = 1
+          ctx.stroke()
+        } else if (!t.powered || t.empTimer > 0) {
+          ctx.fillStyle = 'rgba(120, 140, 160, 0.55)'
+          ctx.fill()
+        } else {
+          ctx.fillStyle = t.team === 'friendly' ? '#4cf4ff' : '#ff5a36'
+          ctx.fill()
+        }
+        ctx.restore()
       }
+
+      for (const s of sh.subsystems) {
+        if (!inView(s.pos.x, s.pos.z, fullMode ? padLabel : padIcon)) continue
+        const sx = toX(s.pos.x)
+        const sy = toY(s.pos.z)
+        const rad = fullMode ? (s.kind === 'core' ? 6.5 : 4.8) : s.kind === 'core' ? 4.0 : 3.0
+        const col =
+          s.state === 'destroyed'
+            ? s.kind === 'core'
+              ? '#ff3d32'
+              : '#6f7e8a'
+            : s.state === 'captured'
+              ? '#3cf296'
+              : s.kind === 'core'
+                ? '#58ecff'
+                : '#ffaa32'
+
+        ctx.save()
+        ctx.strokeStyle = col
+        ctx.fillStyle = s.state === 'destroyed' ? 'rgba(20,24,30,0.85)' : col
+        ctx.lineWidth = fullMode ? 1.8 : 1.2
+        ctx.beginPath()
+        ctx.arc(sx, sy, rad, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+        if (fullMode && (s.kind !== 'core' || !g.territory.active)) {
+          ctx.fillStyle = s.state === 'destroyed' ? '#95a5b4' : '#ffffff'
+          ctx.font = '800 9px "Barlow Condensed", sans-serif'
+          ctx.textAlign = 'center'
+          ctx.fillText(s.shortLabel, sx, sy - rad - 3)
+        }
+        ctx.restore()
+      }
+    }
+  }
+
+  // Sector 06 Virtualized A-Life Patrols & Offscreen Frontline Skirmish Flash Markers!
+  if (ow && owPerks) {
+    for (const sq of ow.director.squads) {
+      if (sq.hydrated || sq.kind !== 'patrol' || sq.members.length === 0) continue
+      if (!inView(sq.pos.x, sq.pos.z, padIcon)) continue
+      if (sq.team === 'enemy' && !owPerks.reconGrid) {
+        if (Math.hypot(sq.pos.x - g.renderPosition.x, sq.pos.z - g.renderPosition.z) > 360) continue
+      }
+      const px = toX(sq.pos.x)
+      const py = toY(sq.pos.z)
+      ctx.save()
+      ctx.translate(px, py)
+      ctx.fillStyle = sq.team === 'friendly' ? '#4cf4ff' : '#ff6848'
+      ctx.strokeStyle = '#08111a'
+      ctx.lineWidth = 1.1
+      const sz = fullMode ? 4.4 : 3.0
+      ctx.beginPath()
+      ctx.arc(0, 0, sz, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
       ctx.restore()
     }
 
-    // Subsystems (AA, Comms, Power, Core)
-    for (const s of sh.subsystems) {
-      const sx = toX(s.pos.x)
-      const sy = toY(s.pos.z)
-      const rad = fullMode ? (s.kind === 'core' ? 7.5 : 5.5) : s.kind === 'core' ? 4.2 : 3.2
-      const col =
-        s.state === 'destroyed'
-          ? s.kind === 'core'
-            ? '#ff3d32'
-            : '#6f7e8a'
-          : s.state === 'captured'
-            ? '#3cf296'
-            : s.kind === 'core'
-              ? '#58ecff'
-              : '#ffaa32'
-
+    for (const sk of ow.director.getActiveSkirmishes()) {
+      if (!inView(sk.x, sk.z, padLabel)) continue
+      const sx = toX(sk.x)
+      const sy = toY(sk.z)
+      const pulse = 0.5 + 0.5 * Math.sin(g.time * 9.0)
       ctx.save()
-      ctx.strokeStyle = col
-      ctx.fillStyle = s.state === 'destroyed' ? 'rgba(20,24,30,0.85)' : col
-      ctx.lineWidth = fullMode ? 1.9 : 1.3
+      ctx.strokeStyle = `rgba(255, 204, 68, ${0.55 + pulse * 0.45})`
+      ctx.lineWidth = fullMode ? 2.2 : 1.5
       ctx.beginPath()
-      ctx.arc(sx, sy, rad, 0, Math.PI * 2)
-      ctx.fill()
+      ctx.arc(sx, sy, (fullMode ? 9 : 6) + pulse * 4, 0, Math.PI * 2)
       ctx.stroke()
-
-      if (s.state === 'destroyed') {
-        ctx.strokeStyle = s.kind === 'core' ? '#ff4638' : '#a8b6c2'
-        ctx.lineWidth = fullMode ? 1.8 : 1.2
-        ctx.beginPath()
-        ctx.moveTo(sx - rad * 0.65, sy - rad * 0.65)
-        ctx.lineTo(sx + rad * 0.65, sy + rad * 0.65)
-        ctx.moveTo(sx + rad * 0.65, sy - rad * 0.65)
-        ctx.lineTo(sx - rad * 0.65, sy + rad * 0.65)
-        ctx.stroke()
-      }
-      if (fullMode && (s.kind !== 'core' || !g.territory.active)) {
-        ctx.fillStyle = s.state === 'destroyed' ? '#95a5b4' : '#ffffff'
-        ctx.font = '800 9.5px "Barlow Condensed", sans-serif'
+      if (fullMode) {
+        ctx.fillStyle = '#ffe066'
+        ctx.font = '900 9.5px "Barlow Condensed", sans-serif'
         ctx.textAlign = 'center'
-        ctx.fillText(s.shortLabel, sx, sy - rad - 4)
+        ctx.fillText('CLASH', sx, sy - 11)
       }
       ctx.restore()
     }
@@ -498,36 +888,29 @@ export function renderTacticalMap(
     ctx.restore()
   }
 
-  // Living Soldiers (Hostiles crimson, Raiders amber-red, Mobile Allies cyan circles, Base Garrisons emerald squares)
+  // Living Hydrated Soldiers
   for (let i = 0; i < g.bots.length; i++) {
     const b = g.bots[i]
     if (!b.anatomy.alive || b.ai.extracted) continue
     const bp = b.body.translation()
+    if (!inView(bp.x, bp.z, padIcon)) continue
     const bx = toX(bp.x)
     const by = toY(bp.z)
     if (b.team === 'friendly') {
       const isHoldGarrison = !!b.ai.isGarrison && !g.garrisonsRallied
       if (isHoldGarrison) {
-        const s = fullMode ? 3.5 : 2.1
+        const s = fullMode ? 3.5 : 2.2
         ctx.fillStyle = '#3cf296'
         ctx.fillRect(bx - s, by - s, s * 2, s * 2)
       } else {
         ctx.fillStyle = '#4cf4ff'
         ctx.beginPath()
-        ctx.arc(bx, by, fullMode ? 4.0 : 2.4, 0, Math.PI * 2)
+        ctx.arc(bx, by, fullMode ? 4.0 : 2.5, 0, Math.PI * 2)
         ctx.fill()
-        if (g.squadOrderActive && (g.squadOrderMode === 'assault' || g.squadOrderMode === 'hold')) {
-          ctx.strokeStyle = 'rgba(76, 244, 255, 0.22)'
-          ctx.lineWidth = 1
-          ctx.beginPath()
-          ctx.moveTo(bx, by)
-          ctx.lineTo(toX(g.squadOrderPoint.x), toY(g.squadOrderPoint.z))
-          ctx.stroke()
-        }
       }
     } else {
       ctx.fillStyle = b.ai.isHvt ? '#ffd25a' : b.ai.raidTargetBaseId ? '#ff9c28' : '#ff4634'
-      const sz = fullMode ? (b.ai.isHvt ? 5.2 : 3.5) : 2.2
+      const sz = fullMode ? (b.ai.isHvt ? 5.2 : 3.5) : 2.4
       ctx.beginPath()
       ctx.moveTo(bx, by - sz)
       ctx.lineTo(bx + sz * 0.85, by + sz * 0.8)
@@ -544,13 +927,13 @@ export function renderTacticalMap(
   ctx.save()
   ctx.translate(plX, plY)
   ctx.rotate(heading)
-  ctx.fillStyle = 'rgba(136, 248, 255, 0.16)'
+  ctx.fillStyle = 'rgba(136, 248, 255, 0.18)'
   ctx.beginPath()
   ctx.moveTo(0, 0)
-  ctx.arc(0, 0, fullMode ? 28 : 18, -0.52, 0.52)
+  ctx.arc(0, 0, fullMode ? 26 : 20, -0.52, 0.52)
   ctx.closePath()
   ctx.fill()
-  const ps = fullMode ? 7.2 : 4.5
+  const ps = fullMode ? 7.2 : 4.8
   ctx.fillStyle = '#ffffff'
   ctx.strokeStyle = '#08121c'
   ctx.lineWidth = 1.4
@@ -564,9 +947,17 @@ export function renderTacticalMap(
   ctx.stroke()
   ctx.restore()
 
-  // North Compass Indicator
-  ctx.fillStyle = 'rgba(166, 218, 244, 0.72)'
+  ctx.restore()
+
+  // Map outer boundary frame
+  ctx.strokeStyle = 'rgba(102, 226, 255, 0.32)'
+  ctx.lineWidth = 1.2
+  ctx.strokeRect(offX, offY, spanX * scale, spanZ * scale)
+
+  // North Compass & Zoom Readout
+  ctx.fillStyle = 'rgba(186, 228, 250, 0.85)'
   ctx.font = fullMode ? '800 12px "Barlow Condensed", sans-serif' : '800 10px "Barlow Condensed", sans-serif'
   ctx.textAlign = 'left'
-  ctx.fillText('N ▲', offX + 6, offY + (fullMode ? 16 : 13))
+  const zoomTag = fullMode && ow && view ? `  ·  ${view.zoom.toFixed(1)}×` : ''
+  ctx.fillText(`N ▲${zoomTag}`, offX + 6, offY + (fullMode ? 16 : 13))
 }

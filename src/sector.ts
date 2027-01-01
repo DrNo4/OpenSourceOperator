@@ -24,10 +24,11 @@ import type { SoldierRole } from './soldier'
 import type { ResolvedNovaDelivery } from './grenades'
 import type { BaseOwnership, StrongholdSystem } from './stronghold'
 import type { TerritoryBaseSpec } from './territory'
+import type { OpenWorldRuntime } from './openworld'
 
-export type SectorId = 'sandbox' | 'mission' | 'airstrike' | 'stronghold' | 'frontier'
-export type MissionKind = 'sabotage' | 'blueprint' | 'stronghold' | 'frontier'
-export type TerminalId = 'dispatch' | 'return' | 'mainframe' | 'core' | 'resupply'
+export type SectorId = 'sandbox' | 'mission' | 'airstrike' | 'stronghold' | 'frontier' | 'openworld'
+export type MissionKind = 'sabotage' | 'blueprint' | 'stronghold' | 'frontier' | 'openworld'
+export type TerminalId = 'dispatch' | 'return' | 'mainframe' | 'core' | 'resupply' | 'repair' | 'salvage'
 export type MainframeVisualState = 'idle' | 'uploading' | 'paused' | 'complete'
 export type CaptureVisualState = 'idle' | 'capturing' | 'paused' | 'captured' | 'destroyed'
 export type BaseCraterStyle = 'none' | 'jdam' | 'nova'
@@ -160,6 +161,21 @@ export const SECTOR_CATALOG: readonly SectorMeta[] = [
     tags: ['4-BASE OPEN WORLD', 'LIVE PERKS & RAIDS', 'INTERACTIVE MAP'],
     accent: '#f4c842',
   },
+  {
+    id: 'openworld',
+    key: 6,
+    code: 'SECTOR 06',
+    name: 'Redrock Expanse',
+    kind: 'sandbox',
+    missionKind: 'openworld',
+    novaDelivery: 'orbit',
+    novaStrikeDelivery: 'orbit',
+    subtitle: 'Full Open-World Sandbox · 1.2 km × 1.2 km Living Frontier',
+    description:
+      'Seamless 1.2 km × 1.2 km sculpted desert badlands with 4 distinct regions, 8 escalating bases, 16 roadside POIs, A-Life roving patrols & border skirmishes, Nanite base repair & ruin rebuilding, Super Soldier Overdrive & Exo-Glide, Orbital Drop-Pod Redeploy, pan/zoom Director Map, and Save/Load.',
+    tags: ['1.2 KM OPEN WORLD', 'BASE REPAIR & REBUILD', 'ENDLESS SANDBOX'],
+    accent: '#42f4ff',
+  },
 ] as const
 
 export function isMissionSector(id: SectorId): boolean {
@@ -176,6 +192,7 @@ export type InteractiveTerminal = {
   radius: number
   label: string
   baseId?: string
+  poiId?: string
 }
 
 export type FastTravelPoint = {
@@ -277,6 +294,7 @@ export type SectorInstance = {
   spawn: Vec
   spawnYaw: number
   boundsRadius: number
+  minFloorY?: number
   navBoundsLimit: number
   flankBoundsLimit: number
   destructibles: DestructibleEnvironment
@@ -299,6 +317,7 @@ export type SectorInstance = {
   territoryBases?: readonly TerritoryBaseSpec[]
   fastTravelPoints?: readonly FastTravelPoint[]
   mapConfig?: TacticalMapMeta
+  openWorld?: OpenWorldRuntime
   infiltrateBounds?: { minX: number; maxX: number; minZ: number; maxZ: number }
   airstrikeZone?: { center: Vec; radius: number }
   airstrikeZones?: readonly BaseAirstrikeZone[]
@@ -322,10 +341,12 @@ export type SectorInstance = {
   craterBase?: (style?: 'jdam' | 'nova') => void
   craterBaseAt?: (baseId: string, style?: 'jdam' | 'nova') => void
   restoreBase?: () => void
+  restoreBaseAt?: (baseId: string, owner?: BaseOwnership) => void
   isBaseCratered?: () => boolean
   isBaseCrateredAt?: (baseId: string) => boolean
   getCraterStyle?: () => BaseCraterStyle
   isBaseCollider?: (collider: { handle: number }) => boolean
+  isTerrainCollider?: (collider: { handle: number }) => boolean
   dispose: () => void
 }
 

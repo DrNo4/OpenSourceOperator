@@ -1845,13 +1845,235 @@ kbd {
     sans-serif;
   letter-spacing: 0.08rem;
 }
+.tmapBody {
+  display: flex;
+  align-items: stretch;
+  gap: 0.7rem;
+}
 #tacticalMapCanvas {
   display: block;
   align-self: center;
-  width: min(520px, 72vh);
-  height: min(520px, 72vh);
+  width: min(520px, 70vh);
+  height: min(520px, 70vh);
   border-radius: 0.24rem;
   border: 1px solid rgba(116, 188, 224, 0.25);
+}
+.tmapInspector {
+  width: 15.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.65rem 0.72rem;
+  border-radius: 0.28rem;
+  background: rgba(11, 20, 30, 0.92);
+  border: 1px solid rgba(88, 214, 248, 0.28);
+  font-family: 'Barlow Condensed', sans-serif;
+  color: #dcecf8;
+  overflow-y: auto;
+  max-height: min(520px, 70vh);
+}
+.tmapInspector[hidden] {
+  display: none;
+}
+.tiHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  padding-bottom: 0.35rem;
+}
+#tiName {
+  font-weight: 800;
+  font-size: 1.02rem;
+  letter-spacing: 0.08rem;
+  color: #fff;
+}
+#tiStatus {
+  font-style: normal;
+  font-weight: 800;
+  font-size: 0.7rem;
+  letter-spacing: 0.08rem;
+  padding: 0.16rem 0.42rem;
+  border-radius: 0.18rem;
+  background: rgba(255, 76, 52, 0.22);
+  color: #ff9c88;
+}
+#tiStatus.captured {
+  background: rgba(54, 242, 180, 0.2);
+  color: #7effcf;
+}
+#tiStatus.destroyed {
+  background: rgba(154, 118, 102, 0.24);
+  color: #d6b6a8;
+}
+#tiStatus.contested,
+#tiStatus.repairing {
+  background: rgba(255, 190, 48, 0.22);
+  color: #ffd978;
+}
+.tiMeta {
+  font-family: Barlow, sans-serif;
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: #9fb8ca;
+}
+.tiStats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.38rem;
+}
+.tiStats > div {
+  background: rgba(20, 34, 48, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0.2rem;
+  padding: 0.3rem 0.42rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+.tiStats span {
+  font-size: 0.62rem;
+  letter-spacing: 0.08rem;
+  color: #84a4b8;
+}
+.tiStats strong {
+  font-size: 0.88rem;
+  color: #e8f6ff;
+}
+.tiSection {
+  display: flex;
+  flex-direction: column;
+  gap: 0.34rem;
+}
+.tiLabel {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.1rem;
+  color: #7cc8e6;
+}
+.tiBtnGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.32rem;
+}
+.tiBtnGrid button {
+  pointer-events: auto;
+  padding: 0.36rem 0.42rem;
+  border-radius: 0.2rem;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #172738;
+  color: #e2f2ff;
+  font:
+    700 0.74rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.05rem;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.tiBtnGrid button:hover:not(:disabled) {
+  border-color: #56e8ff;
+  background: #1d354c;
+}
+.tiBtnGrid button.accent {
+  background: rgba(56, 226, 255, 0.22);
+  border-color: rgba(84, 238, 255, 0.65);
+  color: #8cf8ff;
+}
+.tiBtnGrid button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+#redeployHud {
+  position: absolute;
+  top: 22%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.65rem 1.35rem;
+  border-radius: 0.3rem;
+  background: rgba(7, 18, 28, 0.82);
+  border: 1px solid rgba(76, 244, 255, 0.65);
+  box-shadow: 0 0 28px rgba(76, 244, 255, 0.24);
+  font-family: 'Barlow Condensed', sans-serif;
+  pointer-events: none;
+  z-index: 9;
+}
+#redeployHud[hidden] {
+  display: none;
+}
+.rdEye {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.16rem;
+  color: #74f4ff;
+}
+#redeployTitle {
+  font-size: 1.45rem;
+  letter-spacing: 0.08rem;
+  color: #ffffff;
+}
+.rdAlt {
+  font-size: 0.85rem;
+  letter-spacing: 0.1rem;
+  color: #ffd084;
+}
+.rdAlt em {
+  font-style: normal;
+  font-weight: 800;
+  color: #ffffff;
+}
+.thrusterRow {
+  display: flex;
+  align-items: center;
+  gap: 0.48rem;
+  margin-bottom: 0.26rem;
+  font:
+    800 0.72rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.1rem;
+  color: #7cf4ff;
+}
+.thrusterRow[hidden] {
+  display: none;
+}
+.thrusterRow strong {
+  min-width: 1.7rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+#thrusterBar {
+  background: linear-gradient(90deg, #28c8ff, #7cf8ff);
+  transform-origin: left;
+}
+#mobilityBadge {
+  margin-left: 0.4rem;
+  padding: 0.12rem 0.4rem;
+  border-radius: 0.16rem;
+  background: rgba(54, 232, 255, 0.22);
+  border: 1px solid rgba(88, 244, 255, 0.65);
+  color: #8cf8ff;
+  font-size: 0.65rem;
+  letter-spacing: 0.1rem;
+}
+.openWorldSettings {
+  margin: 0.55rem 0;
+  padding: 0.55rem 0.68rem;
+  border-radius: 0.24rem;
+  background: rgba(14, 26, 38, 0.78);
+  border: 1px solid rgba(76, 244, 255, 0.28);
+}
+.openWorldSettings h3 {
+  margin: 0 0 0.4rem;
+  font:
+    800 0.8rem/1 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.12rem;
+  text-transform: uppercase;
+  color: #74f4ff;
 }
 .tmapLegend {
   display: flex;

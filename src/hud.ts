@@ -26,7 +26,21 @@ import { AI_PROFILES, THREAT_ORDER, THREAT_PROFILES, type AILevel, type ThreatTi
 import { currentEyeDrop } from './locomotion'
 import type { FriendlyResilience, SquadPreset } from './soldier'
 import { isMissionSector, SECTOR_CATALOG, type SectorId } from './sector'
-import { hitTestTacticalMap, renderTacticalMap } from './tacticalMap'
+import {
+  clampTacticalMapView,
+  hitTestTacticalMap,
+  mapClientToWorld,
+  mapDragDeltaToWorld,
+  renderTacticalMap,
+  type TacticalMapView,
+} from './tacticalMap'
+import { OPEN_WORLD_BASE_MAP } from './world/terrainField'
+import {
+  hasOpenWorldSave,
+  type OpenWorldAggression,
+  type OpenWorldPatrolDensity,
+  type OpenWorldRedeployStyle,
+} from './world/worldSave'
 import { AIRSTRIKE_COOLDOWN_SEC } from './airstrike'
 import { FRIENDLY_MISSION_COOLDOWN_SEC, FRIENDLY_SANDBOX_DEBOUNCE_SEC } from './reinforcements'
 import {
@@ -101,6 +115,8 @@ const checks = [
 const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 const DEFAULT_TMAP_HINT =
   'CLICK HOSTILE BASE TO ORDER ASSAULT · CLICK CAPTURED BASE / FOB TO FAST-TRAVEL · RMB TO DEFEND'
+const OPEN_WORLD_TMAP_HINT =
+  'SCROLL TO ZOOM · DRAG TO PAN · CLICK BASE TO INSPECT/REPAIR/DIRECTOR · SHIFT+CLICK FRIENDLY ZONE FOR ORBITAL DROP'
 
 type WeaponSlotDom = {
   root: HTMLDivElement
@@ -206,10 +222,55 @@ export class Hud {
   private tmapCloseEl = el<HTMLButtonElement>('tmapClose')
   private tmapFrontierBarEl = el('tmapFrontierBar')
   private tmapTerritoryStatsEl = el('tmapTerritoryStats')
+  private tmapCenterBtnEl = el<HTMLButtonElement>('tmapCenterBtn')
+  private tmapZoomResetBtnEl = el<HTMLButtonElement>('tmapZoomResetBtn')
   private tmapRallyBtnEl = el<HTMLButtonElement>('tmapRallyBtn')
   private tmapRaidBtnEl = el<HTMLButtonElement>('tmapRaidBtn')
+  private tmapSaveBtnEl = el<HTMLButtonElement>('tmapSaveBtn')
+  private tmapLoadBtnEl = el<HTMLButtonElement>('tmapLoadBtn')
   private tmapHintEl = el('tmapHint')
   private tacticalMapCanvasEl = el<HTMLCanvasElement>('tacticalMapCanvas')
+  private tmapInspectorEl = el('tmapInspector')
+  private tiNameEl = el('tiName')
+  private tiStatusEl = el('tiStatus')
+  private tiMetaEl = el('tiMeta')
+  private tiStatsEl = el('tiStats')
+  private tiIntegrityEl = el('tiIntegrity')
+  private tiSubsEl = el('tiSubs')
+  private tiTurretsEl = el('tiTurrets')
+  private tiPerkEl = el('tiPerk')
+  private tiActionsEl = el('tiActions')
+  private tiDirectorEl = el('tiDirector')
+  private tiAssaultEl = el<HTMLButtonElement>('tiAssault')
+  private tiDefendEl = el<HTMLButtonElement>('tiDefend')
+  private tiRedeployEl = el<HTMLButtonElement>('tiRedeploy')
+  private tiRepairEl = el<HTMLButtonElement>('tiRepair')
+  private tiDirRepairEl = el<HTMLButtonElement>('tiDirRepair')
+  private tiDirFlipAegisEl = el<HTMLButtonElement>('tiDirFlipAegis')
+  private tiDirFlipSyndEl = el<HTMLButtonElement>('tiDirFlipSynd')
+  private tiDirRaidEl = el<HTMLButtonElement>('tiDirRaid')
+  private tiDirCraterJdamEl = el<HTMLButtonElement>('tiDirCraterJdam')
+  private tiDirCraterNovaEl = el<HTMLButtonElement>('tiDirCraterNova')
+  private tiDirPatrolEl = el<HTMLButtonElement>('tiDirPatrol')
+  private redeployHudEl = el('redeployHud')
+  private redeployTitleEl = el('redeployTitle')
+  private redeployAltEl = el('redeployAlt')
+  private thrusterRowEl = el('thrusterRow')
+  private thrusterValEl = el('thrusterVal')
+  private thrusterBarEl = el('thrusterBar')
+  private mobilityBadgeEl = el('mobilityBadge')
+  private mapView: TacticalMapView = { zoom: 1, centerX: 0, centerZ: 0 }
+  private mapDragging = false
+  private mapDragged = false
+  private mapDragLastX = 0
+  private mapDragLastY = 0
+  private lastInspectorKey = ''
+  private lastRedeployVisible = false
+  private lastRedeployLabel = ''
+  private lastRedeployAlt = ''
+  private lastThrusterVisible = false
+  private lastThrusterVal = ''
+  private lastMobilityText = ''
   private squadOrderSlotEl = el<HTMLButtonElement>('squadOrderSlot')
   private squadOrderTagEl = el('squadOrderTag')
   private squadOrderCountEl = el('squadOrderCount')
@@ -434,6 +495,7 @@ export class Hud {
       openLevelMenu?: () => void
       selectLevel?: (id: SectorId, restart?: boolean) => void
       onTacticalMapClosed?: () => void
+      onTacticalMapHidden?: () => void
     },
   ) {
     const s = g.settings
@@ -622,29 +684,120 @@ export class Hud {
     this.tmapRallyBtnEl.onclick = () => {
       g.toggleRallyGarrisons()
       this.tmapRallyBtnEl.blur()
-      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
     }
     this.tmapRaidBtnEl.onclick = () => {
       const ok = g.triggerTerritoryCounterRaid()
-      if (!ok) g.say('CAPTURE A BASE WHILE CITADEL STANDS TO TRIGGER A COUNTER-RAID', 2.2)
+      if (!ok) g.say('CAPTURE A BASE WHILE HOSTILES REMAIN TO TRIGGER A COUNTER-RAID', 2.2)
       this.tmapRaidBtnEl.blur()
-      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
     }
+    this.tmapCenterBtnEl.onclick = () => {
+      this.mapView.centerX = g.renderPosition.x
+      this.mapView.centerZ = g.renderPosition.z
+      if (this.mapView.zoom < 1.8) this.mapView.zoom = 2.0
+      clampTacticalMapView(g, this.mapView)
+      this.tmapZoomResetBtnEl.textContent = `${this.mapView.zoom.toFixed(1)}×`
+      this.tmapCenterBtnEl.blur()
+      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+    }
+    this.tmapZoomResetBtnEl.onclick = () => {
+      this.mapView.zoom = 1.0
+      this.mapView.centerX = 0
+      this.mapView.centerZ = 0
+      clampTacticalMapView(g, this.mapView)
+      this.tmapZoomResetBtnEl.textContent = `${this.mapView.zoom.toFixed(1)}×`
+      this.tmapZoomResetBtnEl.blur()
+      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+    }
+    this.tmapSaveBtnEl.onclick = () => {
+      const ok = g.saveOpenWorld()
+      g.say(ok ? 'OPEN-WORLD SANDBOX SAVED TO LOCAL STORAGE' : 'UNABLE TO SAVE WORLD', 2.0)
+      this.tmapSaveBtnEl.blur()
+      this.prepare()
+    }
+    this.tmapLoadBtnEl.onclick = () => {
+      const ok = g.loadOpenWorld()
+      if (!ok) g.say('NO OPEN-WORLD SAVE FOUND', 2.0)
+      this.tmapLoadBtnEl.blur()
+      this.prepare()
+      this.refreshOpenWorldInspector(true)
+      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+    }
+
+    // Pan & Zoom handlers for the Sector 06 Open-World Strategic Map
+    this.tacticalMapCanvasEl.addEventListener(
+      'wheel',
+      (e) => {
+        if (!g.tacticalMapOpen || !g.sector.openWorld) return
+        e.preventDefault()
+        const factor = e.deltaY < 0 ? 1.22 : 1 / 1.22
+        const prevZoom = this.mapView.zoom
+        const nextZoom = Math.max(1.0, Math.min(4.5, prevZoom * factor))
+        if (Math.abs(nextZoom - prevZoom) > 0.001) {
+          const pt = mapClientToWorld(this.tacticalMapCanvasEl, g, e.clientX, e.clientY, this.mapView)
+          if (pt && nextZoom > prevZoom) {
+            this.mapView.centerX += (pt.worldX - this.mapView.centerX) * 0.25
+            this.mapView.centerZ += (pt.worldZ - this.mapView.centerZ) * 0.25
+          }
+          this.mapView.zoom = nextZoom
+          clampTacticalMapView(g, this.mapView)
+          this.tmapZoomResetBtnEl.textContent = `${this.mapView.zoom.toFixed(1)}×`
+          renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+        }
+      },
+      { passive: false },
+    )
+    this.tacticalMapCanvasEl.onmousedown = (e) => {
+      if (e.button !== 0 || !g.tacticalMapOpen || !g.sector.openWorld || this.mapView.zoom <= 1.01) return
+      this.mapDragging = true
+      this.mapDragged = false
+      this.mapDragLastX = e.clientX
+      this.mapDragLastY = e.clientY
+    }
+    window.addEventListener('mouseup', () => {
+      this.mapDragging = false
+    })
+    window.addEventListener('blur', () => {
+      this.mapDragging = false
+      this.mapDragged = false
+    })
     this.tacticalMapCanvasEl.onmousemove = (e) => {
       if (!g.tacticalMapOpen) return
+      if (this.mapDragging && (e.buttons & 1) === 0) {
+        this.mapDragging = false
+        this.mapDragged = false
+      }
+      if (this.mapDragging && g.sector.openWorld && this.mapView.zoom > 1.01) {
+        const dx = e.clientX - this.mapDragLastX
+        const dy = e.clientY - this.mapDragLastY
+        if (Math.hypot(dx, dy) > 2) {
+          this.mapDragged = true
+          const d = mapDragDeltaToWorld(this.tacticalMapCanvasEl, g, dx, dy, this.mapView)
+          this.mapView.centerX += d.dwx
+          this.mapView.centerZ += d.dwz
+          clampTacticalMapView(g, this.mapView)
+          this.mapDragLastX = e.clientX
+          this.mapDragLastY = e.clientY
+          renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+          return
+        }
+      }
       const prevHover = this.hoveredMapId
-      const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY)
+      const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY, this.mapView)
       const nextId = hit?.kind === 'base' ? hit.baseId : hit?.kind === 'fob' ? hit.id : null
       this.hoveredMapId = nextId
       const nextCursor = hit ? 'pointer' : 'default'
       if (nextCursor !== this.lastTmapCursor) {
         this.tacticalMapCanvasEl.style.cursor = this.lastTmapCursor = nextCursor
       }
-      let hint = DEFAULT_TMAP_HINT
+      let hint = g.sector.openWorld ? OPEN_WORLD_TMAP_HINT : DEFAULT_TMAP_HINT
       if (hit?.kind === 'fob') {
-        hint = `CLICK TO FAST-TRAVEL → ${hit.label}`
+        hint = `CLICK TO ${g.sector.openWorld ? 'ORBITAL REDEPLOY' : 'FAST-TRAVEL'} → ${hit.label}`
       } else if (hit?.kind === 'base') {
-        if (hit.status === 'captured' || hit.status === 'contested') {
+        if (g.sector.openWorld) {
+          hint = `CLICK TO SELECT ${hit.label} (INSPECT / REPAIR / REDEPLOY / DIRECTOR) · RMB: DEFEND`
+        } else if (hit.status === 'captured' || hit.status === 'contested') {
           hint = `LMB: FAST-TRAVEL → ${hit.label}  ·  RMB: SEND ARMY TO DEFEND`
         } else if (hit.status === 'destroyed') {
           hint = `${hit.label} DESTROYED  ·  CLICK TO PING SQUAD MOVE`
@@ -656,42 +809,120 @@ export class Hud {
         this.tmapHintEl.textContent = this.lastTmapHint = hint
       }
       if (nextId !== prevHover) {
-        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
       }
     }
     this.tacticalMapCanvasEl.onmouseleave = () => {
       const prevHover = this.hoveredMapId
       this.resetTmapHover()
       if (prevHover !== null && g.tacticalMapOpen) {
-        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
       }
     }
     this.tacticalMapCanvasEl.onclick = (e) => {
       if (!g.tacticalMapOpen) return
-      const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY)
+      if (this.mapDragged) {
+        this.mapDragged = false
+        return
+      }
+      const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY, this.mapView)
       if (!hit) return
       if (hit.kind === 'fob') {
         if (g.fastTravelTo(hit.id)) this.hooks?.onTacticalMapClosed?.()
       } else if (hit.kind === 'base') {
+        if (g.sector.openWorld) {
+          g.selectedMapBaseId = hit.baseId
+          this.refreshOpenWorldInspector(true)
+          renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+          return
+        }
         if (hit.status === 'captured' || hit.status === 'contested') {
           if (g.fastTravelTo(hit.baseId)) this.hooks?.onTacticalMapClosed?.()
         } else {
           g.orderArmyToBase(hit.baseId, 'assault')
-          renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+          renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
         }
       } else {
+        if (g.sector.openWorld && e.shiftKey) {
+          if (g.redeployToPoint(hit.worldX, hit.worldZ, g.yaw, 'FRIENDLY TERRITORY')) {
+            this.hooks?.onTacticalMapClosed?.()
+          }
+          return
+        }
         g.issueSquadPing(new V(hit.worldX, g.nav.elevationAt(hit.worldX, hit.worldZ), hit.worldZ))
-        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
       }
     }
     this.tacticalMapCanvasEl.oncontextmenu = (e) => {
       e.preventDefault()
       if (!g.tacticalMapOpen) return
-      const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY)
+      const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY, this.mapView)
       if (hit?.kind === 'base') {
         g.orderArmyToBase(hit.baseId, 'defend')
-        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+      } else if (hit?.kind === 'point' && g.sector.openWorld) {
+        g.issueSquadPing(new V(hit.worldX, g.nav.elevationAt(hit.worldX, hit.worldZ), hit.worldZ))
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
       }
+    }
+
+    // Sector 06 Base Inspector & Sandbox Director button bindings
+    const runWithSelected = (fn: (id: string) => void) => {
+      const bid = g.selectedMapBaseId
+      if (!bid) return
+      fn(bid)
+      this.refreshOpenWorldInspector(true)
+      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+    }
+    this.tiAssaultEl.onclick = () => runWithSelected((id) => g.orderArmyToBase(id, 'assault'))
+    this.tiDefendEl.onclick = () => runWithSelected((id) => g.orderArmyToBase(id, 'defend'))
+    this.tiRedeployEl.onclick = () => {
+      const bid = g.selectedMapBaseId
+      if (bid && g.fastTravelTo(bid)) this.hooks?.onTacticalMapClosed?.()
+    }
+    this.tiRepairEl.onclick = () => runWithSelected((id) => g.startBaseRepair(id))
+    this.tiDirRepairEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'repair'))
+    this.tiDirFlipAegisEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'flip_friendly'))
+    this.tiDirFlipSyndEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'flip_hostile'))
+    this.tiDirRaidEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'raid'))
+    this.tiDirCraterJdamEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'crater_jdam'))
+    this.tiDirCraterNovaEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'crater_nova'))
+    this.tiDirPatrolEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'spawn_patrol'))
+
+    // Sector 06 Open-World Sandbox settings bindings in Esc menu
+    selectEl('patrolDensity').onchange = () => {
+      s.patrolDensity = selectEl('patrolDensity').value as OpenWorldPatrolDensity
+    }
+    selectEl('syndicateAggression').onchange = () => {
+      s.syndicateAggression = selectEl('syndicateAggression').value as OpenWorldAggression
+    }
+    selectEl('redeployStyle').onchange = () => {
+      s.redeployStyle = selectEl('redeployStyle').value as OpenWorldRedeployStyle
+    }
+    input('freeSandboxRepairs').onchange = () => {
+      s.freeSandboxRepairs = input('freeSandboxRepairs').checked
+    }
+    input('superMobility').onchange = () => {
+      s.superMobility = input('superMobility').checked
+    }
+    input('overdriveMult').oninput = () => {
+      s.overdriveMult = +input('overdriveMult').value
+      text('overdriveMultOut', formatMult(s.overdriveMult))
+    }
+    el('owSaveBtn').onclick = () => {
+      const ok = g.saveOpenWorld()
+      this.prepare()
+      text('owSaveBtn', ok ? 'Saved ✓' : 'Save failed')
+    }
+    el('owLoadBtn').onclick = () => {
+      const ok = g.loadOpenWorld()
+      this.prepare()
+      text('owLoadBtn', ok ? 'Loaded ✓' : 'No save')
+    }
+    el('owClearSaveBtn').onclick = () => {
+      g.resetOpenWorldSave()
+      this.prepare()
+      text('owClearSaveBtn', 'Save cleared ✓')
     }
     const reinSizeInput = input('reinforcementSize')
     reinSizeInput.oninput = () => {
@@ -875,11 +1106,89 @@ export class Hud {
     el('respawnTimeRow').hidden = isMission
     el('respawnTimeRow').classList.toggle('muted', !s.respawn)
     el('add').hidden = isMission
+    el('openWorldSettings').hidden = !this.g.isOpenWorldSandbox
+    selectEl('patrolDensity').value = s.patrolDensity
+    selectEl('syndicateAggression').value = s.syndicateAggression
+    selectEl('redeployStyle').value = s.redeployStyle
+    input('freeSandboxRepairs').checked = s.freeSandboxRepairs
+    input('superMobility').checked = s.superMobility
+    input('overdriveMult').value = String(s.overdriveMult)
+    text('overdriveMultOut', formatMult(s.overdriveMult))
+    const hasSave = hasOpenWorldSave()
+    ;(el('owLoadBtn') as HTMLButtonElement).disabled = !hasSave
+    this.tmapLoadBtnEl.disabled = !hasSave
+    text('owSaveBtn', 'Save World')
+    text('owLoadBtn', hasSave ? 'Load World' : 'No Save')
+    text('owClearSaveBtn', 'Clear Save')
     for (const id of checks) input(id).checked = s[id]
     selectEl('quality').value = String(s.quality)
     input('tint').value = s.tint
     text('add', 'Add soldier')
-    text('reset', isMission ? 'Restart mission' : 'Reset range')
+    text('reset', this.g.isOpenWorldSandbox ? 'Reset Frontier' : isMission ? 'Restart mission' : 'Reset range')
+  }
+
+  private refreshOpenWorldInspector(force = false) {
+    const g = this.g
+    const ow = g.sector.openWorld
+    if (!ow || !g.tacticalMapOpen) {
+      this.tmapInspectorEl.hidden = true
+      return
+    }
+    this.tmapInspectorEl.hidden = false
+    const bid = g.selectedMapBaseId ?? g.territory.bases[0]?.spec.id ?? null
+    if (bid && g.selectedMapBaseId !== bid) g.selectedMapBaseId = bid
+    const base = bid ? g.territory.getBase(bid) : undefined
+    if (!base) return
+    const bp = OPEN_WORLD_BASE_MAP.get(base.spec.id)
+    const sh = g.sector.stronghold
+    const hw = sh?.getBaseIntegrityStats(base.spec.id)
+    const quote = g.getBaseRepairQuote(base.spec.id)
+    const job = ow.repair.getActiveJob(base.spec.id)
+    const key = `${base.spec.id}|${base.status}|${base.underRaid ? 1 : 0}|${hw ? Math.round(hw.hpRatio * 100) : 100}|${hw?.subAlive}|${hw?.turretAlive}|${job ? Math.round(job.elapsed) : -1}|${quote?.blockedReason ?? ''}|${quote?.cost ?? -1}|${quote?.needsRepair ? 1 : 0}|${quote?.isRebuild ? 1 : 0}|${g.territory.warSupplies}|${g.settings.freeSandboxRepairs}`
+    if (!force && key === this.lastInspectorKey) return
+    this.lastInspectorKey = key
+
+    this.tiNameEl.textContent = base.spec.name
+    const statusText = job
+      ? `${job.isRebuild ? 'REBUILDING' : 'REPAIRING'} ${Math.round((job.elapsed / job.duration) * 100)}%`
+      : base.underRaid
+        ? 'UNDER RAID'
+        : base.status.toUpperCase()
+    this.tiStatusEl.textContent = statusText
+    this.tiStatusEl.className = job
+      ? 'repairing'
+      : base.underRaid
+        ? 'contested'
+        : base.status === 'captured'
+          ? 'captured'
+          : base.status === 'destroyed'
+            ? 'destroyed'
+            : 'hostile'
+    this.tiMetaEl.textContent = `${bp?.regionLabel ?? 'FRONTIER'} · TIER ${base.spec.tier} · ${base.spec.perkSummary}`
+    this.tiStatsEl.hidden = false
+    this.tiActionsEl.hidden = false
+    this.tiDirectorEl.hidden = false
+
+    const integ = quote ? quote.integrityPct : 100
+    this.tiIntegrityEl.textContent = `${integ}%`
+    this.tiSubsEl.textContent = hw ? `${hw.subAlive}/${hw.subTotal}` : '—'
+    this.tiTurretsEl.textContent = hw ? `${hw.turretAlive}/${hw.turretTotal}` : '—'
+    this.tiPerkEl.textContent = base.spec.perkLabel
+
+    const canRedeploy = base.status === 'captured' || base.status === 'contested'
+    this.tiRedeployEl.disabled = !canRedeploy
+    if (job) {
+      this.tiRepairEl.textContent = `${job.isRebuild ? 'Rebuilding' : 'Repairing'} ${Math.round((job.elapsed / job.duration) * 100)}%`
+      this.tiRepairEl.disabled = true
+    } else if (quote && quote.needsRepair && !quote.blockedReason) {
+      const verb = quote.isRebuild ? 'Rebuild' : 'Repair'
+      this.tiRepairEl.textContent = quote.cost > 0 ? `${verb} (${quote.cost} SUP)` : `${verb} (FREE)`
+      this.tiRepairEl.disabled = g.territory.warSupplies < quote.cost
+    } else {
+      this.tiRepairEl.textContent = quote?.blockedReason === 'BASE AT 100% INTEGRITY' ? '100% Intact' : 'Repair Locked'
+      this.tiRepairEl.disabled = true
+    }
+    this.tiDirRaidEl.disabled = base.status !== 'captured'
   }
 
   private compass() {
@@ -1300,8 +1609,9 @@ export class Hud {
     if (this.lastTmapCursor !== 'default') {
       this.tacticalMapCanvasEl.style.cursor = this.lastTmapCursor = 'default'
     }
-    if (this.lastTmapHint !== DEFAULT_TMAP_HINT) {
-      this.tmapHintEl.textContent = this.lastTmapHint = DEFAULT_TMAP_HINT
+    const defaultHint = this.g.sector.openWorld ? OPEN_WORLD_TMAP_HINT : DEFAULT_TMAP_HINT
+    if (this.lastTmapHint !== defaultHint) {
+      this.tmapHintEl.textContent = this.lastTmapHint = defaultHint
     }
   }
 
@@ -1310,7 +1620,8 @@ export class Hud {
     const isMission = g.isMissionMode
     const isBlueprint = g.sector.missionKind === 'blueprint'
     const isStronghold = g.sector.missionKind === 'stronghold'
-    const isFrontier = g.sector.missionKind === 'frontier'
+    const isFrontier = g.sector.missionKind === 'frontier' || g.sector.missionKind === 'openworld'
+    const isFullOpenWorld = g.sector.missionKind === 'openworld'
 
     if (this.lastMode !== g.mode) {
       this.lastMode = g.mode
@@ -1320,10 +1631,16 @@ export class Hud {
       this.missionTrackerEl.hidden = !isMission
       this.mObjectivesEl.hidden = isFrontier
       this.frontierTrackerEl.hidden = !isFrontier
-      this.miniRadarTitleEl.textContent = isFrontier ? 'FRONTIER RADAR' : 'REDROCK RADAR'
+      this.miniRadarTitleEl.textContent = isFullOpenWorld
+        ? 'EXPANSE RADAR'
+        : isFrontier
+          ? 'FRONTIER RADAR'
+          : 'REDROCK RADAR'
       if (isMission) {
         this.mTitleEl.textContent = g.sector.contractTitle ?? 'CONTRACT // BLACKGLASS'
       }
+      this.mapView = { zoom: 1.0, centerX: 0, centerZ: 0 }
+      this.lastInspectorKey = ''
       this.lastDebriefKey = ''
       this.resetTmapHover()
       this.prepareLevelMenu()
@@ -2418,12 +2735,25 @@ export class Hud {
       this.lastTmapHidden = hideTmap
       this.tacticalMapOverlayEl.hidden = hideTmap
       if (hideTmap) {
+        this.mapDragging = false
+        this.mapDragged = false
         this.resetTmapHover()
+        this.tmapInspectorEl.hidden = true
+        this.hooks?.onTacticalMapHidden?.()
       } else {
+        const isOw = !!g.sector.openWorld
+        this.resetTmapHover()
         this.tmapTitleEl.textContent = `TACTICAL MAP // ${g.sector.title.toUpperCase()}`
         this.tmapFrontierBarEl.hidden = !g.territory.active
         this.tmapHintEl.hidden = !g.territory.active
-        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+        this.tmapCenterBtnEl.hidden = !isOw
+        this.tmapZoomResetBtnEl.hidden = !isOw
+        this.tmapSaveBtnEl.hidden = !isOw
+        this.tmapLoadBtnEl.hidden = !isOw
+        this.tmapLoadBtnEl.disabled = !hasOpenWorldSave()
+        this.tmapZoomResetBtnEl.textContent = `${this.mapView.zoom.toFixed(1)}×`
+        this.refreshOpenWorldInspector(true)
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
       }
     }
     this.mapFrameTick++
@@ -2448,7 +2778,44 @@ export class Hud {
         }
       }
       if (this.mapFrameTick % 2 === 0) {
-        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId)
+        if (g.sector.openWorld) this.refreshOpenWorldInspector(false)
+        renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+      }
+    }
+
+    // Sector 06 Exo-Thruster Gauge, Overdrive Badge & Orbital Drop-Pod Redeploy Altitude Banner
+    const showThruster = g.isSuperMobilityActive
+    if (showThruster !== this.lastThrusterVisible) {
+      this.lastThrusterVisible = showThruster
+      this.thrusterRowEl.hidden = !showThruster
+    }
+    if (showThruster) {
+      const tv = String(Math.round(g.thrusterFuel))
+      if (tv !== this.lastThrusterVal) {
+        this.lastThrusterVal = tv
+        this.thrusterValEl.textContent = tv
+        this.thrusterBarEl.style.transform = clampScale(g.thrusterFuel / 100)
+      }
+    }
+    const mobTag = g.gliding ? 'EXO-GLIDE' : g.overdriveBlend > 0.35 ? 'OVERDRIVE' : ''
+    if (mobTag !== this.lastMobilityText) {
+      this.lastMobilityText = mobTag
+      this.mobilityBadgeEl.hidden = !mobTag
+      if (mobTag) this.mobilityBadgeEl.textContent = mobTag
+    }
+    if (g.redeployActive !== this.lastRedeployVisible) {
+      this.lastRedeployVisible = g.redeployActive
+      this.redeployHudEl.hidden = !g.redeployActive
+    }
+    if (g.redeployActive) {
+      if (g.redeployLabel !== this.lastRedeployLabel) {
+        this.lastRedeployLabel = g.redeployLabel
+        this.redeployTitleEl.textContent = g.redeployLabel
+      }
+      const altStr = `${Math.round(g.redeployAltitude)}m`
+      if (altStr !== this.lastRedeployAlt) {
+        this.lastRedeployAlt = altStr
+        this.redeployAltEl.textContent = altStr
       }
     }
 
@@ -2466,6 +2833,14 @@ export class Hud {
       const throwLine = lastThrow
         ? `LAST THROW: ${lastThrow.kind.toUpperCase()} ${lastThrow.range.toFixed(1)}m (err ${lastThrow.error.toFixed(2)}m)`
         : 'LAST THROW: —'
+      let owLine = ''
+      if (g.sector.openWorld) {
+        const tel = g.sector.openWorld.getTelemetry()
+        const dUse = g.destruction.getUsageCounts()
+        owLine =
+          `\nWORLD: LOD0/1/2 ${tel.terrain.lod0}/${tel.terrain.lod1}/${tel.terrain.lod2} · HF ${tel.terrain.activeHeightfields} · CRATERS ${tel.terrain.totalCraters}` +
+          `\nCELLS: BASES ${tel.cells.basesHydrated}/${tel.cells.basesTotal} · POIs ${tel.cells.poisHydrated}/${tel.cells.poisTotal} · A-LIFE ${tel.director.hydratedSquads}h/${tel.director.virtualSquads}v · CLASH ${tel.director.skirmishes} · CSG ${dUse.carves}/${dUse.maxCarves}`
+      }
       const recent = t.events
         .slice(-3)
         .map((ev) => `[${ev.time.toFixed(1)}s] ${ev.detail}`)
@@ -2474,7 +2849,7 @@ export class Hud {
         `<b>TACTICAL DEBUG [F3]</b> · ${g.mode.toUpperCase()} · SEED ${seed === null ? 'RAND' : seed}\n` +
         `ENEMIES ${aliveEnemies} · ALLIES ${aliveFriendlies} · PODS ${g.reinforcements.activePodCount} · QRF ${g.reinforcements.activeGunshipCount}\n` +
         `RK ${t.rocketsFired} fired / <em>${t.rocketsHeld + t.rocketsAborted} held</em> · FRAGS ${t.grenadesFired} fired / <em>${t.grenadesHeld + t.grenadesAborted} held</em>\n` +
-        `${throwLine}` +
+        `${throwLine}${owLine}` +
         (recent ? `\n${recent}` : '')
       if (html !== this.lastDebugHudHtml) {
         this.lastDebugHudHtml = html

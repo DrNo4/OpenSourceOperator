@@ -21,7 +21,7 @@ export type NavMapConfig = {
   cellSize: number
   obstacles: readonly StaticBox[]
   elevationFn: (wx: number, wz: number) => number
-  extraBlockedFn?: (wx: number, wz: number) => boolean
+  extraBlockedFn?: (wx: number, wz: number, ix?: number, iz?: number) => boolean
   maxRayDist?: number
   maxExpansions?: number
 }
@@ -112,17 +112,17 @@ for (let r = 0; r < THREAT_RAYS; r++) {
  * stair transitions, sightline-exposure cost weighting, and string-pulling smoothing.
  */
 export class TacticalNav {
-  private readonly minX: number
-  private readonly maxX: number
-  private readonly minZ: number
-  private readonly maxZ: number
-  private readonly cellSize: number
-  private readonly invCellSize: number
-  private readonly dimX: number
-  private readonly dimZ: number
-  private readonly cellCount: number
-  private readonly maxRayDist: number
-  private readonly baseMaxExpansions: number
+  private minX: number
+  private maxX: number
+  private minZ: number
+  private maxZ: number
+  private cellSize: number
+  private invCellSize: number
+  private dimX: number
+  private dimZ: number
+  private cellCount: number
+  private maxRayDist: number
+  private baseMaxExpansions: number
   private baseBlocked: Uint8Array
   private permanentBlocked: Uint8Array
   private blocked: Uint8Array
@@ -184,51 +184,157 @@ export class TacticalNav {
     this.openHeap = new Int32Array(this.cellCount)
     this.heapPos = new Int32Array(this.cellCount)
 
+    this.populateGrid(config)
+  }
+
+  /** Rebuild the grid in-place (reusing all 16 TypedArrays when dimensions match — zero GC churn on sliding nav windows!). */
+  rebuild(config: NavMapConfig) {
+    this.minX = config.minX
+    this.maxX = config.maxX
+    this.minZ = config.minZ
+    this.maxZ = config.maxZ
+    this.cellSize = config.cellSize
+    this.invCellSize = 1 / this.cellSize
+    const nextDimX = Math.ceil((this.maxX - this.minX) / this.cellSize - 1e-9)
+    const nextDimZ = Math.ceil((this.maxZ - this.minZ) / this.cellSize - 1e-9)
+    const nextCount = nextDimX * nextDimZ
+    this.maxRayDist = config.maxRayDist ?? Math.hypot(this.maxX - this.minX, this.maxZ - this.minZ)
+    this.baseMaxExpansions = config.maxExpansions ?? 380
+
+    if (nextCount !== this.cellCount) {
+      this.dimX = nextDimX
+      this.dimZ = nextDimZ
+      this.cellCount = nextCount
+      this.baseBlocked = new Uint8Array(this.cellCount)
+      this.permanentBlocked = new Uint8Array(this.cellCount)
+      this.blocked = new Uint8Array(this.cellCount)
+      this.elev = new Float32Array(this.cellCount)
+      this.baseOpaqueHeight = new Float32Array(this.cellCount)
+      this.opaqueHeight = new Float32Array(this.cellCount)
+      this.cellBarrierId = new Int8Array(this.cellCount)
+      this.exposure = new Float32Array(this.cellCount)
+      this.hazard = new Float32Array(this.cellCount)
+      this.gScore = new Float32Array(this.cellCount)
+      this.fScore = new Float32Array(this.cellCount)
+      this.cameFrom = new Int32Array(this.cellCount)
+      this.visitedGen = new Uint32Array(this.cellCount)
+      this.closedGen = new Uint32Array(this.cellCount)
+      this.openHeap = new Int32Array(this.cellCount)
+      this.heapPos = new Int32Array(this.cellCount)
+    } else {
+      this.dimX = nextDimX
+      this.dimZ = nextDimZ
+      this.baseBlocked.fill(0)
+      this.permanentBlocked.fill(0)
+      this.blocked.fill(0)
+      this.baseOpaqueHeight.fill(0)
+      this.opaqueHeight.fill(0)
+      this.exposure.fill(0)
+      this.hazard.fill(0)
+      this.visitedGen.fill(0)
+      this.closedGen.fill(0)
+    }
+
+    this.searchGen = 0
+    this.heapSize = 0
+    this.threatReady = false
+    this.terrainVer++
+    this.lastExpTerrainVer = -1
+    this.lastExpX = NaN
+    this.lastExpY = NaN
+    this.lastExpZ = NaN
+    this.lastExpFx = NaN
+    this.lastExpFz = NaN
+    this.hadHazards = false
+    this.barrierCells.clear()
+
+    this.populateGrid(config)
+  }
+
+  private populateGrid(config: NavMapConfig) {
     this.cellBarrierId.fill(-1)
     const obstacles = config.obstacles
     const borderXMin = this.minX + 0.4
     const borderXMax = this.maxX - 0.4
     const borderZMin = this.minZ + 0.4
     const borderZMax = this.maxZ - 0.4
+    const extraBlockedFn = config.extraBlockedFn
 
+    // Pass 1: Elevation, perimeter border cells & extra terrain walkability blockers
     for (let iz = 0; iz < this.dimZ; iz++) {
       const wz = this.minZ + (iz + 0.5) * this.cellSize
+      const rowBase = iz * this.dimX
+      const zBorder = wz < borderZMin || wz > borderZMax
       for (let ix = 0; ix < this.dimX; ix++) {
         const wx = this.minX + (ix + 0.5) * this.cellSize
-        const idx = iz * this.dimX + ix
-        const cellY = config.elevationFn(wx, wz)
-        this.elev[idx] = cellY
-        // Perimeter boundary check
-        if (wx < borderXMin || wx > borderXMax || wz < borderZMin || wz > borderZMax) {
+        const idx = rowBase + ix
+        this.elev[idx] = config.elevationFn(wx, wz)
+        if (zBorder || wx < borderXMin || wx > borderXMax) {
           this.blocked[idx] = 1
           this.baseBlocked[idx] = 1
           this.permanentBlocked[idx] = 1
           continue
         }
-        let hit = false
-        let obsH = 0
-        for (let k = 0; k < obstacles.length; k++) {
-          const obs = obstacles[k]
-          const baseY = obs.minY ?? 0
-          const topY = baseY + obs.height
-          // Only block walking if the obstacle spans this cell's standing elevation
-          if (cellY + 1.5 > baseY && cellY < topY - 0.15 && pointInsideBox(wx, wz, obs, PAD)) {
-            hit = true
-          }
-          // Sightline opacity tracks world-space top height of any obstacle on this footprint
-          if (pointInsideBox(wx, wz, obs, 0.08) && topY > obsH) {
-            obsH = topY
-            if (obs.barrierId !== undefined) this.cellBarrierId[idx] = obs.barrierId
-          }
-        }
-        if (config.extraBlockedFn && config.extraBlockedFn(wx, wz)) {
-          hit = true
+        if (extraBlockedFn && extraBlockedFn(wx, wz, ix, iz)) {
+          this.blocked[idx] = 1
+          this.baseBlocked[idx] = 1
           this.permanentBlocked[idx] = 1
         }
-        this.blocked[idx] = hit ? 1 : 0
-        this.baseBlocked[idx] = hit ? 1 : 0
-        this.baseOpaqueHeight[idx] = obsH
-        this.opaqueHeight[idx] = obsH
+      }
+    }
+
+    // Pass 2: Tight rotated-AABB obstacle rasterization (preserves exact obstacle ordering, border skipping & f32 tie-breaks!)
+    const maxIxLim = this.dimX - 1
+    const maxIzLim = this.dimZ - 1
+    for (let k = 0; k < obstacles.length; k++) {
+      const obs = obstacles[k]
+      const c = Math.cos(obs.yaw)
+      const s = Math.sin(obs.yaw)
+      const absC = Math.abs(c)
+      const absS = Math.abs(s)
+      const extX = (obs.halfW + PAD) * absC + (obs.halfD + PAD) * absS
+      const extZ = (obs.halfW + PAD) * absS + (obs.halfD + PAD) * absC
+      const minIx = Math.max(0, Math.floor((obs.x - extX - this.minX) * this.invCellSize))
+      const maxIx = Math.min(maxIxLim, Math.floor((obs.x + extX - this.minX) * this.invCellSize))
+      if (minIx > maxIx) continue
+      const minIz = Math.max(0, Math.floor((obs.z - extZ - this.minZ) * this.invCellSize))
+      const maxIz = Math.min(maxIzLim, Math.floor((obs.z + extZ - this.minZ) * this.invCellSize))
+      if (minIz > maxIz) continue
+
+      const baseY = obs.minY ?? 0
+      const topY = baseY + obs.height
+      const topYF32 = Math.fround(topY)
+      const padW = obs.halfW + PAD
+      const padD = obs.halfD + PAD
+      const opW = obs.halfW + 0.08
+      const opD = obs.halfD + 0.08
+      const bid = obs.barrierId
+
+      for (let iz = minIz; iz <= maxIz; iz++) {
+        const wz = this.minZ + (iz + 0.5) * this.cellSize
+        if (wz < borderZMin || wz > borderZMax) continue
+        const dz = wz - obs.z
+        const rowBase = iz * this.dimX
+        for (let ix = minIx; ix <= maxIx; ix++) {
+          const wx = this.minX + (ix + 0.5) * this.cellSize
+          if (wx < borderXMin || wx > borderXMax) continue
+          const dx = wx - obs.x
+          const lx = Math.abs(dx * c - dz * s)
+          if (lx > padW) continue
+          const lz = Math.abs(dx * s + dz * c)
+          if (lz > padD) continue
+          const idx = rowBase + ix
+          const cellY = this.elev[idx]
+          if (cellY + 1.5 > baseY && cellY < topY - 0.15) {
+            this.blocked[idx] = 1
+            this.baseBlocked[idx] = 1
+          }
+          if (lx <= opW && lz <= opD && topYF32 > this.baseOpaqueHeight[idx]) {
+            this.baseOpaqueHeight[idx] = topYF32
+            this.opaqueHeight[idx] = topYF32
+            if (bid !== undefined) this.cellBarrierId[idx] = bid
+          }
+        }
       }
     }
 
