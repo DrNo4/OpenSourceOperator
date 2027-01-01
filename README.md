@@ -132,7 +132,8 @@ Then open the local URL Vite prints and click the range to capture the mouse.
 | --- | --- |
 | Mouse / arrows | Look |
 | WASD / Shift / Space | Move / sprint (continuous `Shift` = **Overdrive** in Sector 06) / jump (hold `Space` past apex = **Exo-Glide**; tap `Space` to skip Drop-Pod descent) |
-| Left Ctrl | Crouch / take cover |
+| Left Ctrl | Crouch / take cover (`Hold` or `Toggle` in `Esc` menu — Toggle avoids holding `Ctrl+W` in windowed tabs / Firefox / Safari) |
+| F11 | Toggle fullscreen (engages Chromium Keyboard Lock API to capture `Ctrl+W` and gameplay shortcuts seamlessly; windowed tabs guard active play with a close confirmation) |
 | H | Toggle live soldier combat on / off |
 | M | Open Sector & Level Select Menu (Dustfall / Blackglass / Ironspire / Redrock Basin / Iron Mesa Frontier / Redrock Expanse — tap `1–6` to deploy) |
 | Tab | Toggle interactive Strategic Battle Map overlay (Sectors 04–06: pan/zoom topographic map, click bases to Assault / Fast-Travel / Orbital Redeploy, inspect bases, Nanite Repair, Sandbox Director & Save/Load; live corner radar) |

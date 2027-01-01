@@ -187,7 +187,7 @@ label,
 #stats {
   right: var(--pad);
   top: 2.3rem;
-  gap: 0.42rem;
+  gap: 0.3rem;
   font-weight: 700;
   font-size: 0.9rem;
   letter-spacing: 0.05rem;
@@ -205,11 +205,12 @@ label,
   width: 1px;
   height: 0.95rem;
   background: #fff7;
-  margin: 0 0.28rem;
+  margin: 0 0.16rem;
 }
 #pause,
 #combatToggle,
-#modeToggle {
+#modeToggle,
+#fullscreenToggle {
   pointer-events: auto;
   display: flex;
   align-items: center;
@@ -217,6 +218,27 @@ label,
   text-shadow: inherit;
   font-size: 0.83rem;
   letter-spacing: 0.06rem;
+}
+#fullscreenToggle {
+  justify-content: center;
+  padding: 0.22rem 0.34rem;
+  border-radius: 0.24rem;
+  border: 1px solid #ffffff38;
+  background: #101b27a8;
+  color: #e6eff8;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+#fullscreenToggle svg {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+#fullscreenToggle.active {
+  border-color: #66e2ffaa;
+  background: #0d2b38c8;
+  color: #8cf2ff;
 }
 #modeToggle {
   padding: 0.14rem 0.56rem 0.14rem 0.24rem;
@@ -657,7 +679,7 @@ kbd {
 }
 #compass {
   top: 1.52rem;
-  width: 21rem;
+  width: 17.5rem;
   height: 3.5rem;
   left: 50%;
   transform: translateX(-50%);
@@ -2661,6 +2683,8 @@ label {
   justify-content: space-between;
 }
 header {
+  flex-wrap: wrap;
+  gap: 0.5rem;
   border-bottom: 1px solid #fff2;
   padding-bottom: 0.9rem;
 }
@@ -2748,6 +2772,31 @@ select,
   font-size: 0.88rem;
   font-weight: 700;
 }
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+#menuFullscreen {
+  background: #1d2b38;
+  border: 1px solid #ffffff28;
+  color: #e0eaf3;
+  text-transform: uppercase;
+  letter-spacing: 0.052rem;
+}
+#menuFullscreen.active {
+  background: #113545;
+  border-color: #66e2ffaa;
+  color: #a6f4ff;
+}
+#menuFullscreen kbd {
+  margin-left: 0.48rem;
+  background: none;
+  border-color: #ffffff44;
+}
+#menuFullscreen:hover kbd {
+  border-color: #0007;
+}
 #resume {
   background: var(--orange);
   color: #141820;
@@ -2813,18 +2862,38 @@ dd {
   font-style: normal;
   color: #ff9c54;
 }
-@media (max-width: 800px) {
+@media (max-width: 1120px) {
+  #compass {
+    width: 13.5rem;
+  }
+  #stats {
+    right: 1.8rem;
+  }
+}
+@media (max-width: 860px) {
   :root {
     --pad: 1.4rem;
   }
+  #stats {
+    right: var(--pad);
+  }
+  #fps,
+  #fps + i,
+  #fullscreenToggle,
+  #fullscreenDivider {
+    display: none;
+  }
   #compass {
-    width: 20rem;
+    width: 12rem;
   }
   .meter {
     width: 8rem;
   }
 }
 @media (max-width: 640px) {
+  #stats {
+    gap: 0.72rem;
+  }
   #compass,
   #help,
   #fps,
