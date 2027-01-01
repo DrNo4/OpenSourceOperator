@@ -18,7 +18,8 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
 
   await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
   await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
-  await expect(page.locator('.marker:visible').first()).toBeVisible()
+  await expect(page.locator('.marker')).toHaveCount(5)
+  await expect(page.locator('.marker:visible')).toHaveCount(0)
   await expect(page.locator('#archName')).toHaveText('VANGUARD')
   await snapshot('range')
 
@@ -246,7 +247,9 @@ test('lifecycle & HUD hardening: composited markers across resize, paused qualit
   await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
   await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
 
-  // Verify markers use GPU-composited translate3d transforms and reposition cleanly across viewport resize
+  // Unit markers default OFF for a clean player view; [F3] debug overlay reveals them using GPU-composited translate3d transforms across resize
+  await expect(page.locator('.marker:visible')).toHaveCount(0)
+  await page.keyboard.press('F3')
   const marker = page.locator('.marker:visible').first()
   await expect(marker).toBeVisible()
   const initialTransform = await marker.evaluate((n) => (n as HTMLElement).style.transform)
@@ -261,6 +264,8 @@ test('lifecycle & HUD hardening: composited markers across resize, paused qualit
     /^translate3d\([\d.]+px,\s*[\d.]+px,\s*0(?:px)?\)\s+translate\(-50%,\s*-100%\)$/,
   )
   expect(resizedTransform).not.toBe(initialTransform)
+  await page.keyboard.press('F3')
+  await expect(page.locator('.marker:visible')).toHaveCount(0)
 
   // Enter gameplay, switch stacked weapon groups (Slots 1-5 + wheel wrap), and verify cached #ammo strong stays bound
   await page.mouse.click(480, 270)

@@ -529,7 +529,7 @@
           <button type="button" id="qdCombat" class="qdPill">COMBAT</button>
           <button type="button" id="qdGod" class="qdPill">GOD</button>
           <button type="button" id="qdInfAmmo" class="qdPill">INF AMMO</button>
-          <button type="button" id="qdDebug" class="qdPill">F3 HUD</button>
+          <button type="button" id="qdDebug" class="qdPill" title="Toggle Tactical Debug Overlay + Overhead Unit Status Tags (F3)">F3 HUD</button>
         </div>
         <div class="qdActionGrid">
           <button type="button" id="qdHeal" class="qdActBtn accent">Heal &amp; Resupply</button>
@@ -1159,7 +1159,7 @@
                     <label class="ccRow ccSwitchRow" data-search="tactical debug overlay f3 telemetry">
                       <span class="ccRowText">
                         <b>Tactical debug overlay [F3]</b>
-                        <small>3D AI state rings, cover tethers, safety lanes &amp; streaming telemetry</small>
+                        <small>3D AI state rings, overhead unit status tags, cover tethers &amp; streaming telemetry</small>
                       </span>
                       <span class="ccSwitchWrap">
                         <input id="debugOverlay" type="checkbox" />
@@ -1306,6 +1306,32 @@
                         <option value="hidden">Hidden (Press O to show)</option>
                       </select>
                     </label>
+                    <label
+                      class="ccRow"
+                      data-setting="unitMarkers"
+                      data-search="unit markers nameplates name tags status reports ai tags overhead hud immersive clean debug"
+                    >
+                      <span class="ccRowLabel">Unit markers &amp; AI tags</span>
+                      <select id="unitMarkers">
+                        <option value="off" selected>Off (Clean Player View · F3 shows all)</option>
+                        <option value="minimal">Minimal (Subtle chevrons only)</option>
+                        <option value="full">Full (AI status tags, limbs &amp; armor)</option>
+                      </select>
+                    </label>
+                    <label
+                      class="ccRow ccSwitchRow"
+                      data-setting="ballisticsHud"
+                      data-search="hit ballistics report anatomy diagram status card hud"
+                    >
+                      <span class="ccRowText">
+                        <b>Show hit ballistics report</b>
+                        <small>Bottom-left anatomical diagram &amp; clotting telemetry after landing hits</small>
+                      </span>
+                      <span class="ccSwitchWrap">
+                        <input id="ballisticsHud" type="checkbox" checked />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
                     <label class="ccRow ccSwitchRow" data-search="show key hints hud controls">
                       <span class="ccRowText">
                         <b>Show HUD key hints</b>
@@ -1383,7 +1409,7 @@
                       <dt>F2</dt>
                       <dd>Open Sector &amp; World Select directly</dd>
                       <dt>F3</dt>
-                      <dd>Tactical debug &amp; streaming overlay</dd>
+                      <dd>Tactical debug, unit AI status tags &amp; streaming overlay</dd>
                       <dt>M</dt>
                       <dd>Reserved (unbound for future Map binding)</dd>
                     </dl>

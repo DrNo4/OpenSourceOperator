@@ -215,6 +215,7 @@ export type VitalOverlayMode = 'bt' | 'always' | 'off'
 export type CrouchMode = 'hold' | 'toggle'
 export type ObjectiveHudMode = 'auto' | 'compact' | 'expanded' | 'hidden'
 export type ResolvedObjectiveHudState = 'compact' | 'expanded' | 'hidden'
+export type UnitMarkerMode = 'off' | 'minimal' | 'full'
 export type EnemyReinforcementMode = 'missions' | 'all' | 'off'
 
 export const CORPSE_DURATION_STEPS = [4, 7.5, 15, 30, 60, 180, 300, 900, Infinity] as const
@@ -285,6 +286,8 @@ export const defaults = {
   god: false,
   hints: true,
   objectiveHud: 'auto' as ObjectiveHudMode,
+  unitMarkers: 'off' as UnitMarkerMode,
+  ballisticsHud: true,
   debugOverlay: false,
   tint: '#ff7824',
   quality: 1,
@@ -2868,7 +2871,7 @@ export class Sandbox {
     }
   }
 
-  private hydrateVirtualSquad(sq: VirtualSquad) {
+  private hydrateVirtualSquad(sq: VirtualSquad, combatHot = false, skipRevive = false) {
     const preLen = this.bots.length
     const count = sq.members.length
     for (let i = 0; i < count; i++) {
@@ -2882,15 +2885,15 @@ export class Sandbox {
         postYaw: sq.yaw,
         zone: 'exterior',
         team: sq.team,
-        alertState: sq.team === 'friendly' || !!sq.skirmishWithId ? 'alert' : 'patrol',
+        alertState: sq.team === 'friendly' || combatHot || !!sq.skirmishWithId ? 'alert' : 'patrol',
         isReinforcement: true,
-        skipRevive: false,
+        skipRevive,
         deferBroadphaseSync: true,
         virtualSquadId: sq.id,
         poiId: sq.poiId,
       })
     }
-    if (this.bots.length > preLen) {
+    if (!skipRevive && this.bots.length > preLen) {
       this.world.propagateModifiedBodyPositionsToColliders()
       this.refreshBotPositions(preLen)
     }
@@ -4496,6 +4499,7 @@ export class Sandbox {
     this.scene.add(model.root)
     const marker = document.createElement('div')
     marker.className = team === 'friendly' ? 'marker friendly' : opts?.isHvt ? 'marker hvt' : 'marker'
+    marker.hidden = true
     marker.innerHTML =
       '<em class="tag" hidden></em><div class="limbs"><span></span><span></span><span></span><span></span></div><i class="plateBar"></i><b></b>'
     document.getElementById('markers')!.append(marker)
@@ -4771,6 +4775,16 @@ export class Sandbox {
           skipRevive: true,
         }),
       )
+      if (this.sector.openWorld) {
+        const opening = this.sector.openWorld.director.collectImmediateHydrations(
+          this.sector.spawn,
+          32,
+          this.friendlyCap(),
+        )
+        for (let i = 0; i < opening.length; i++) {
+          this.hydrateVirtualSquad(opening[i].squad, opening[i].combatHot, true)
+        }
+      }
     } else {
       // Remove any friendly or reinforcement bots on Sandbox reset before resetting core target squad
       for (let i = this.bots.length - 1; i >= 0; i--) {

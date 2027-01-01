@@ -10997,6 +10997,7 @@ test('hardens saber-grenade WASM safety, destruction leaf peeling/merging & crat
     // H9: Hud.markers() recovers immediately if b.marker.hidden was mutated externally before revive
     g.setMode('sandbox')
     g.reset()
+    g.settings.unitMarkers = 'full'
     g.yaw = 0
     g.pitch = 0
     gAny.player.setTranslation({ x: 0, y: 1.0, z: 10 }, true)
@@ -11015,6 +11016,7 @@ test('hardens saber-grenade WASM safety, destruction leaf peeling/merging & crat
     g.sync()
     hud.update()
     const h9MarkerHiddenDesyncFixed = visibleBefore && !mBot.marker.hidden
+    g.settings.unitMarkers = 'off'
 
     // H10: Projected blood pools parented to degraded/hidden destructible barrier stages are reclaimed cleanly
     g.setMode('sandbox')

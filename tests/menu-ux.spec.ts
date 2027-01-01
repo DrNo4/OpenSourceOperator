@@ -274,8 +274,11 @@ test('simulation verification: all new tunables (infiniteAmmo, btDrain/Recharge,
       corpseDuration: 'Infinity',
       infiniteAmmo: true,
       objectiveHud: 'hidden',
+      unitMarkers: 'minimal',
+      ballisticsHud: false,
     })
     const invalidObjectiveHud = sanitizeSettingsPatch({ objectiveHud: 'invalid_hud' }).objectiveHud
+    const invalidUnitMarkers = sanitizeSettingsPatch({ unitMarkers: 'bogus_markers' }).unitMarkers
     const badJson = parseTuningJson('not-json')
 
     return {
@@ -301,6 +304,7 @@ test('simulation verification: all new tunables (infiniteAmmo, btDrain/Recharge,
       owCycle3,
       clamped,
       invalidObjectiveHud,
+      invalidUnitMarkers,
       badJsonOk: badJson.ok,
     }
   })
@@ -331,7 +335,10 @@ test('simulation verification: all new tunables (infiniteAmmo, btDrain/Recharge,
   expect(result.clamped.corpseDuration).toBe(Infinity)
   expect(result.clamped.infiniteAmmo).toBe(true)
   expect(result.clamped.objectiveHud).toBe('hidden')
+  expect(result.clamped.unitMarkers).toBe('minimal')
+  expect(result.clamped.ballisticsHud).toBe(false)
   expect(result.invalidObjectiveHud).toBeUndefined()
+  expect(result.invalidUnitMarkers).toBeUndefined()
   expect(result.badJsonOk).toBe(false)
 })
 

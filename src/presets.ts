@@ -6,6 +6,7 @@ import {
   type EnemyReinforcementMode,
   type ObjectiveHudMode,
   type SandboxSettings,
+  type UnitMarkerMode,
   type VitalOverlayMode,
 } from './sandbox'
 import type { ArchetypeId } from './archetypes'
@@ -223,6 +224,7 @@ const VALID_AGGRESSIONS = new Set<OpenWorldAggression>(['off', 'low', 'standard'
 const VALID_REDEPLOY = new Set<OpenWorldRedeployStyle>(['pod', 'instant'])
 const VALID_CROUCH_MODES = new Set<CrouchMode>(['hold', 'toggle'])
 const VALID_OBJECTIVE_HUD_MODES = new Set<ObjectiveHudMode>(['auto', 'compact', 'expanded', 'hidden'])
+const VALID_UNIT_MARKER_MODES = new Set<UnitMarkerMode>(['off', 'minimal', 'full'])
 
 const NUMERIC_BOUNDS: Partial<Record<keyof SandboxSettings, readonly [number, number]>> = {
   enemyDamage: [0.5, 2.5],
@@ -265,6 +267,7 @@ const BOOLEAN_KEYS: readonly (keyof SandboxSettings)[] = [
   'respawn',
   'god',
   'hints',
+  'ballisticsHud',
   'debugOverlay',
   'friendlyFire',
   'counterRaids',
@@ -321,6 +324,8 @@ export function sanitizeSettingsPatch(raw: unknown): Partial<SandboxSettings> {
     out.crouchMode = src.crouchMode as CrouchMode
   if (VALID_OBJECTIVE_HUD_MODES.has(src.objectiveHud as ObjectiveHudMode))
     out.objectiveHud = src.objectiveHud as ObjectiveHudMode
+  if (VALID_UNIT_MARKER_MODES.has(src.unitMarkers as UnitMarkerMode))
+    out.unitMarkers = src.unitMarkers as UnitMarkerMode
 
   if (typeof src.tint === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.tint)) {
     out.tint = src.tint

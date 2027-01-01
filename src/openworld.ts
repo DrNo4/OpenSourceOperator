@@ -43,7 +43,7 @@ import { WorldDirector } from './world/worldDirector'
 import { WorldNav } from './world/worldNav'
 
 export const OPEN_WORLD_FOB_POS = new V(0, 1.0, 420)
-export const OPEN_WORLD_SPAWN_POS = new V(0, 1.93, 416.5)
+export const OPEN_WORLD_SPAWN_POS = new V(0, 1.93, 407.5)
 
 export type OpenWorldRuntime = {
   terrain: TerrainChunkManager

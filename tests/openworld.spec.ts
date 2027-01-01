@@ -41,8 +41,23 @@ test('Sector 06 Redrock Expanse simulation: 1.2km heightfield parity, LOD/HLOD s
     const baseBodies = g.world.bodies.len()
     const baseColliders = g.world.colliders.len()
 
-    // 1. Mount Sector 06 (Redrock Expanse)
+    // 1. Mount Sector 06 (Redrock Expanse) & verify Frame-0 opening vanguard + highway blockade staging
     g.setMode('openworld')
+    const spawnPos = g.player.translation()
+    const openingAllies = g.bots.filter((b) => b.team === 'friendly' && b.anatomy.alive && !!b.ai.virtualSquadId)
+    const openingBlockade = g.bots.filter((b) => b.team === 'enemy' && b.anatomy.alive && b.ai.poiId === 'poi_rb_south')
+    const allyAvgDistFromSpawn =
+      openingAllies.length > 0
+        ? openingAllies.reduce((sum, b) => sum + Math.hypot(b.home.x - spawnPos.x, b.home.z - spawnPos.z), 0) /
+          openingAllies.length
+        : 999
+    const blockadeAvgDistFromSpawn =
+      openingBlockade.length > 0
+        ? openingBlockade.reduce((sum, b) => sum + Math.hypot(b.home.x - spawnPos.x, b.home.z - spawnPos.z), 0) /
+          openingBlockade.length
+        : 999
+    const blockadeCombatHot =
+      openingBlockade.length === 4 && openingBlockade.every((b) => b.ai.alertState === 'alert')
     g.settings.god = true
     g.settings.syndicateAggression = 'off' // deterministic isolated checks first
     run(4)
@@ -242,6 +257,10 @@ test('Sector 06 Redrock Expanse simulation: 1.2km heightfield parity, LOD/HLOD s
     return {
       baseCount,
       poiCount,
+      openingAllyCount: openingAllies.length,
+      allyAvgDistFromSpawn,
+      blockadeAvgDistFromSpawn,
+      blockadeCombatHot,
       telInit,
       telAfterProbes,
       parityErrors,
@@ -295,6 +314,12 @@ test('Sector 06 Redrock Expanse simulation: 1.2km heightfield parity, LOD/HLOD s
   expect(res.allBlueprintsCount).toBe(9)
   expect(res.baseCount).toBe(8)
   expect(res.poiCount).toBe(16)
+  expect(res.openingAllyCount).toBeGreaterThanOrEqual(3)
+  expect(res.allyAvgDistFromSpawn).toBeGreaterThan(10)
+  expect(res.allyAvgDistFromSpawn).toBeLessThan(26)
+  expect(res.blockadeAvgDistFromSpawn).toBeGreaterThan(48)
+  expect(res.blockadeAvgDistFromSpawn).toBeLessThan(72)
+  expect(res.blockadeCombatHot).toBe(true)
   expect(res.parityErrors).toEqual([])
   expect(res.telInit.terrain.totalChunks).toBe(100)
   expect(res.telInit.terrain.activeHeightfields).toBeLessThanOrEqual(16)
@@ -382,16 +407,26 @@ test('Sector 06 Redrock Expanse browser E2E: Sector menu [6], pan/zoom [Tab] Map
   await expect(page.locator('#miniRadarWrap')).toBeVisible()
   await expect(page.locator('#thrusterRow')).toBeVisible()
 
-  // Sector 06 defaults to sleek Compact objective bar (not blocking top-left viewport)
+  // Sector 06 defaults to sleek Compact objective bar + clean player HUD (no overhead unit nameplates or distant core pill clutter!)
   const tracker = page.locator('#missionTracker')
   await expect(tracker).toBeVisible()
   await expect(tracker).toHaveClass(/compact/)
   await expect(page.locator('#mCompactSummary')).toBeVisible()
   await expect(page.locator('#mCompactSummary')).toContainText('0/8 BASES')
   await expect(page.locator('#frontierTracker')).toBeHidden()
+  await expect(page.locator('.marker:visible')).toHaveCount(0)
+  await expect(page.locator('#wpMainframe')).toBeHidden()
   const compactBox = await tracker.boundingBox()
   expect(compactBox).not.toBeNull()
   expect(compactBox!.height).toBeLessThan(60)
+
+  // [F3] Tactical Debug Overlay reveals full overhead unit AI tags & waypoints on demand, then restores clean player view when toggled off
+  await page.keyboard.press('F3')
+  await expect(page.locator('.marker:visible').first()).toBeVisible()
+  await expect(page.locator('#wpMainframe')).toBeVisible()
+  await page.keyboard.press('F3')
+  await expect(page.locator('.marker:visible')).toHaveCount(0)
+  await expect(page.locator('#wpMainframe')).toBeHidden()
 
   // Press [O] to cycle Compact -> Hidden -> Expanded -> Compact
   await page.keyboard.press('KeyO')
@@ -407,15 +442,29 @@ test('Sector 06 Redrock Expanse browser E2E: Sector menu [6], pan/zoom [Tab] Map
   await page.keyboard.press('KeyO')
   await expect(tracker).toHaveClass(/compact/)
 
-  // Verify Esc Display & Audio Objective tracker HUD setting syncs with [O] and supports Hidden / Auto
+  // Verify Esc Display & Audio Objective tracker HUD + Unit markers modes (Off / Minimal / Full) sync cleanly
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
   await page.locator('#ccNav .ccNavBtn[data-tab="settings"]').click()
   await expect(page.locator('#objectiveHud')).toHaveValue('compact')
+  await expect(page.locator('#unitMarkers')).toHaveValue('off')
+  await page.locator('#unitMarkers').selectOption('minimal')
+  await page.locator('#resume').click()
+  await expect(page.locator('.marker.minimal:visible').first()).toBeVisible()
+  await expect(page.locator('.marker.minimal:visible .tag').first()).toBeHidden()
+  await page.keyboard.press('Escape')
+  await page.locator('#ccNav .ccNavBtn[data-tab="settings"]').click()
+  await page.locator('#unitMarkers').selectOption('full')
+  await page.locator('#resume').click()
+  await expect(page.locator('.marker:not(.minimal):visible').first()).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.locator('#ccNav .ccNavBtn[data-tab="settings"]').click()
+  await page.locator('#unitMarkers').selectOption('off')
   await page.locator('#objectiveHud').selectOption('hidden')
   await page.locator('#resume').click()
   await expect(tracker).toBeHidden()
-  // Restore back to Auto (Compact in Open World) via [O] -> Expanded -> Compact, or Esc Auto
+  await expect(page.locator('.marker:visible')).toHaveCount(0)
+  // Restore back to Auto (Compact in Open World) via Esc
   await page.keyboard.press('Escape')
   await page.locator('#ccNav .ccNavBtn[data-tab="settings"]').click()
   await page.locator('#objectiveHud').selectOption('auto')

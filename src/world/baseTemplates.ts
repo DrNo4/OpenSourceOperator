@@ -566,9 +566,11 @@ export function buildOpenWorldBaseCell(
     bake(slabGroup)
     freezeStatic(slabGroup)
 
-    // North defensive parapet with wide central road exit
+    // North defensive parapet with wide central road exit + forward highway staging barricades
     addWall(st, concrete, -18, 0.85, -14.5, 18, 1.7, 0.8)
     addWall(st, concrete, 18, 0.85, -14.5, 18, 1.7, 0.8)
+    addBarrierAt(-5.8, -27.5, 0.16)
+    addBarrierAt(5.8, -27.5, -0.16)
     addWall(st, darkConcrete, -27.5, 1.9, 0, 1.0, 3.8, 30)
     addWall(st, darkConcrete, 27.5, 1.9, 0, 1.0, 3.8, 30)
     addWall(st, darkConcrete, 0, 1.9, 14.5, 56, 3.8, 1.0)

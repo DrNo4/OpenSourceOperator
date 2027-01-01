@@ -1046,6 +1046,15 @@ kbd {
   height: 1.55rem;
   filter: drop-shadow(0 1px 2px #420f0a99);
 }
+.marker.minimal {
+  width: 1.2rem;
+  height: 0.72rem;
+}
+.marker.minimal .tag,
+.marker.minimal .limbs,
+.marker.minimal .plateBar {
+  display: none;
+}
 .marker .tag {
   display: block;
   position: absolute;
