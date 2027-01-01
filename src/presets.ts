@@ -4,6 +4,7 @@ import {
   RESPAWN_TIME_STEPS,
   type CrouchMode,
   type EnemyReinforcementMode,
+  type ObjectiveHudMode,
   type SandboxSettings,
   type VitalOverlayMode,
 } from './sandbox'
@@ -221,6 +222,7 @@ const VALID_PATROLS = new Set<OpenWorldPatrolDensity>(['off', 'low', 'standard',
 const VALID_AGGRESSIONS = new Set<OpenWorldAggression>(['off', 'low', 'standard', 'relentless'])
 const VALID_REDEPLOY = new Set<OpenWorldRedeployStyle>(['pod', 'instant'])
 const VALID_CROUCH_MODES = new Set<CrouchMode>(['hold', 'toggle'])
+const VALID_OBJECTIVE_HUD_MODES = new Set<ObjectiveHudMode>(['auto', 'compact', 'expanded', 'hidden'])
 
 const NUMERIC_BOUNDS: Partial<Record<keyof SandboxSettings, readonly [number, number]>> = {
   enemyDamage: [0.5, 2.5],
@@ -317,6 +319,8 @@ export function sanitizeSettingsPatch(raw: unknown): Partial<SandboxSettings> {
     out.redeployStyle = src.redeployStyle as OpenWorldRedeployStyle
   if (VALID_CROUCH_MODES.has(src.crouchMode as CrouchMode))
     out.crouchMode = src.crouchMode as CrouchMode
+  if (VALID_OBJECTIVE_HUD_MODES.has(src.objectiveHud as ObjectiveHudMode))
+    out.objectiveHud = src.objectiveHud as ObjectiveHudMode
 
   if (typeof src.tint === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.tint)) {
     out.tint = src.tint

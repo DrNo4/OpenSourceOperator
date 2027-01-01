@@ -239,7 +239,18 @@ test('simulation verification: all new tunables (infiniteAmmo, btDrain/Recharge,
     g.clearBattlefieldCorpses()
     g.clearBattlefieldCraters()
 
-    // 8. Sanitizer rejects corrupt values & clamps numeric bounds cleanly
+    // 8. Objective HUD auto/cycle behavior + sanitizer validation
+    g.setMode('sandbox')
+    const sandboxCycle = g.cycleObjectiveHud()
+    g.setMode('frontier')
+    const frontierAuto = g.resolveObjectiveHudState()
+    g.setMode('openworld')
+    const owAuto = g.resolveObjectiveHudState()
+    const owCycle1 = g.cycleObjectiveHud()
+    const owCycle2 = g.cycleObjectiveHud()
+    const owCycle3 = g.cycleObjectiveHud()
+
+    // 9. Sanitizer rejects corrupt values & clamps numeric bounds cleanly
     const clamped = sanitizeSettingsPatch({
       jumpHeight: 999,
       gravity: -50,
@@ -247,7 +258,9 @@ test('simulation verification: all new tunables (infiniteAmmo, btDrain/Recharge,
       archetype: 'invalid_class',
       corpseDuration: 'Infinity',
       infiniteAmmo: true,
+      objectiveHud: 'hidden',
     })
+    const invalidObjectiveHud = sanitizeSettingsPatch({ objectiveHud: 'invalid_hud' }).objectiveHud
     const badJson = parseTuningJson('not-json')
 
     return {
@@ -263,7 +276,14 @@ test('simulation verification: all new tunables (infiniteAmmo, btDrain/Recharge,
       granted,
       supDelta: supAfter - supBefore,
       warped,
+      sandboxCycle,
+      frontierAuto,
+      owAuto,
+      owCycle1,
+      owCycle2,
+      owCycle3,
       clamped,
+      invalidObjectiveHud,
       badJsonOk: badJson.ok,
     }
   })
@@ -279,11 +299,19 @@ test('simulation verification: all new tunables (infiniteAmmo, btDrain/Recharge,
   expect(result.granted).toBe(true)
   expect(result.supDelta).toBe(500)
   expect(result.warped).toBe(true)
+  expect(result.sandboxCycle).toBeNull()
+  expect(result.frontierAuto).toBe('expanded')
+  expect(result.owAuto).toBe('compact')
+  expect(result.owCycle1).toBe('hidden')
+  expect(result.owCycle2).toBe('expanded')
+  expect(result.owCycle3).toBe('compact')
   expect(result.clamped.jumpHeight).toBe(12)
   expect(result.clamped.gravity).toBe(8)
   expect(result.clamped.btDrainMult).toBeUndefined()
   expect(result.clamped.archetype).toBeUndefined()
   expect(result.clamped.corpseDuration).toBe(Infinity)
   expect(result.clamped.infiniteAmmo).toBe(true)
+  expect(result.clamped.objectiveHud).toBe('hidden')
+  expect(result.invalidObjectiveHud).toBeUndefined()
   expect(result.badJsonOk).toBe(false)
 })

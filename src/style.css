@@ -283,36 +283,174 @@ label,
 #missionTracker {
   top: 6.35rem;
   left: var(--pad);
-  width: 19.2rem;
-  padding: 0.56rem 0.78rem 0.62rem;
+  width: 22.2rem;
+  padding: 0.52rem 0.7rem 0.58rem;
   background: #0c151fd4;
   border-left: 3px solid var(--orange);
   border-radius: 0.22rem;
   text-shadow: none;
+  z-index: 5;
+}
+#missionTracker.compact {
+  width: auto;
+  max-width: 24rem;
+  padding: 0.26rem 0.44rem 0.28rem 0.54rem;
+  background: rgba(11, 20, 30, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 3px solid var(--orange);
+}
+#missionTracker.compact .mHeader {
+  padding-bottom: 0;
+  border-bottom: 0;
+  margin-bottom: 0;
+  gap: 0.48rem;
+}
+#missionTracker.compact .mTitle,
+#missionTracker.compact .mBody {
+  display: none;
+}
+#missionTracker.openworld:not(.compact) {
+  padding: 0.46rem 0.68rem 0.5rem;
+}
+#missionTracker.openworld:not(.compact) .ftBasesList {
+  gap: 0.16rem;
+}
+#missionTracker.openworld:not(.compact) .ftBasesList li {
+  padding: 0.14rem 0.3rem;
+  font-size: 0.72rem;
+}
+#missionTracker.openworld:not(.compact) #objAirstrikeHint {
+  margin-top: 0.34rem;
+  padding-top: 0.3rem;
+  font-size: 0.64rem;
+  letter-spacing: 0.06rem;
 }
 .mHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
-  padding-bottom: 0.4rem;
+  gap: 0.42rem;
+  padding-bottom: 0.38rem;
   border-bottom: 1px solid #ffffff20;
-  margin-bottom: 0.44rem;
+  margin-bottom: 0.4rem;
+}
+.mHeaderRight {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+}
+.mControls {
+  display: flex;
+  align-items: center;
+  gap: 0.18rem;
+  flex-shrink: 0;
+}
+.mCtrlBtn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.16rem;
+  height: 1.2rem;
+  padding: 0 0.24rem;
+  border-radius: 0.18rem;
+  border: 1px solid #ffffff2a;
+  background: #142230ad;
+  color: #b7ccde;
+  font:
+    700 0.64rem/1 'Barlow Condensed',
+    sans-serif;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+.mCtrlBtn:hover,
+.mCtrlBtn.touchActive {
+  background: #1f354ae0;
+  border-color: #ffffff66;
+  color: #ffffff;
+}
+.mCtrlBtn.mHideBtn {
+  min-width: 1.2rem;
+  padding: 0 0.2rem;
+  font-size: 0.62rem;
+}
+.mCtrlBtn.mHideBtn:hover,
+.mCtrlBtn.mHideBtn.touchActive {
+  background: #4e1714dc;
+  border-color: #ff6248aa;
+  color: #ffd6ce;
+}
+.mCtrlBtn kbd {
+  min-width: 0.94rem;
+  height: 0.88rem;
+  padding: 0 0.14rem;
+  font-size: 0.56rem;
+  border-color: #ffffff54;
+  background: #0b1621a6;
+  color: #dcebf8;
 }
 .mTitle {
   font:
-    800 0.82rem/1 'Barlow Condensed',
+    800 0.75rem/1.05 'Barlow Condensed',
     sans-serif;
-  letter-spacing: 0.11rem;
+  letter-spacing: 0.06rem;
   color: #e6eff8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.mCompactSummary {
+  font:
+    800 0.75rem/1.05 'Barlow Condensed',
+    sans-serif;
+  letter-spacing: 0.07rem;
+  color: #dcecf8;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.mCompactSummary.active {
+  color: #84f2ff;
+}
+.mCompactSummary.danger {
+  color: #ffd29e;
+}
+.mCompactSummary.done {
+  color: #8effc8;
+}
+.mCompactProgress {
+  height: 2.5px;
+  margin-top: 0.24rem;
+  border-radius: 2px;
+  background: #142230cc;
+  overflow: hidden;
+}
+#mCompactProgressFill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, #3cf296, #4cf4ff);
+  transition: transform 0.1s linear;
+}
+.mCompactProgress.active #mCompactProgressFill {
+  background: linear-gradient(90deg, #38d8ff, #80ffe6);
+}
+.mCompactProgress.danger #mCompactProgressFill {
+  background: linear-gradient(90deg, #ff9d28, #ff3e2c);
 }
 #alertBadge {
   font:
-    800 0.68rem/1 'Barlow Condensed',
+    800 0.64rem/1 'Barlow Condensed',
     sans-serif;
-  letter-spacing: 0.1rem;
-  padding: 0.16rem 0.44rem;
+  letter-spacing: 0.08rem;
+  padding: 0.16rem 0.38rem;
   border-radius: 0.18rem;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 #alertBadge.stealth {
   background: #103229cc;

@@ -210,6 +210,8 @@ import {
 
 export type VitalOverlayMode = 'bt' | 'always' | 'off'
 export type CrouchMode = 'hold' | 'toggle'
+export type ObjectiveHudMode = 'auto' | 'compact' | 'expanded' | 'hidden'
+export type ResolvedObjectiveHudState = 'compact' | 'expanded' | 'hidden'
 export type EnemyReinforcementMode = 'missions' | 'all' | 'off'
 
 export const CORPSE_DURATION_STEPS = [4, 7.5, 15, 30, 60, 180, 300, 900, Infinity] as const
@@ -279,6 +281,7 @@ export const defaults = {
   respawn: true,
   god: false,
   hints: true,
+  objectiveHud: 'auto' as ObjectiveHudMode,
   debugOverlay: false,
   tint: '#ff7824',
   quality: 1,
@@ -6693,6 +6696,8 @@ export class Sandbox {
         this.settings.third = !this.settings.third
       } else if (code === 'KeyH') {
         this.toggleHostile()
+      } else if (code === 'KeyO') {
+        this.cycleObjectiveHud()
       } else if (code === 'F2') {
         if (this.onOpenLevelMenu) this.onOpenLevelMenu()
         else this.toggleMode()
@@ -6784,6 +6789,7 @@ export class Sandbox {
     }
     if (code === 'KeyV') this.settings.third = !this.settings.third
     if (code === 'KeyH') this.toggleHostile()
+    if (code === 'KeyO') this.cycleObjectiveHud()
     if (code === 'F2') {
       if (this.onOpenLevelMenu) this.onOpenLevelMenu()
       else this.toggleMode()
@@ -6933,6 +6939,35 @@ export class Sandbox {
   setCrouchMode(mode: CrouchMode) {
     this.settings.crouchMode = mode
     if (mode !== 'toggle') this.crouchToggle = false
+  }
+
+  resolveObjectiveHudState(): ResolvedObjectiveHudState {
+    const mode = this.settings.objectiveHud
+    if (mode === 'auto') return this.mode === 'openworld' ? 'compact' : 'expanded'
+    return mode
+  }
+
+  setObjectiveHud(mode: ObjectiveHudMode, announce = false): ResolvedObjectiveHudState {
+    this.settings.objectiveHud = mode
+    const resolved = this.resolveObjectiveHudState()
+    if (announce && this.isMissionMode) {
+      if (resolved === 'hidden') {
+        this.say('OBJECTIVE HUD  /  HIDDEN  ·  PRESS [O] TO SHOW', 2.0)
+      } else if (resolved === 'compact') {
+        this.say('OBJECTIVE HUD  /  COMPACT  ·  [O] TO HIDE', 1.6)
+      } else {
+        this.say('OBJECTIVE HUD  /  EXPANDED  ·  [O] TO MINIMIZE', 1.6)
+      }
+    }
+    return resolved
+  }
+
+  cycleObjectiveHud(): ResolvedObjectiveHudState | null {
+    if (!this.isMissionMode) return null
+    const cur = this.resolveObjectiveHudState()
+    const next: ResolvedObjectiveHudState =
+      cur === 'expanded' ? 'compact' : cur === 'compact' ? 'hidden' : 'expanded'
+    return this.setObjectiveHud(next, true)
   }
 
   /** Smooth Left-Ctrl tactical crouch with ground-anchored capsule scaling, crouch-jump tuck, and ceiling clearance! */
