@@ -2831,6 +2831,7 @@ export class WorldDestructionSystem {
         }
         if (cluster.children.length === 0) this.removeRubbleNode(cluster)
       }
+      this.pruneDetachedWallRubble()
     }
 
     if (dirty) this.world.propagateModifiedBodyPositionsToColliders()

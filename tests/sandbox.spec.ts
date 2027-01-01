@@ -10949,6 +10949,7 @@ test('hardens saber-grenade WASM safety, destruction leaf peeling/merging & crat
       samplesDuringQuad === 0 && samplesDuringView === 2 && pfxAny.sceneTarget.samples === 2
     pfx.dispose()
     pRenderer.dispose()
+    pRenderer.forceContextLoss()
 
     // H8: Same-tick canPlay deduplication on cryoShatter, bolterExplode, singularityCollapse, and impact (0.014s < 1 frame)
     const audio = new AudioFX()
@@ -11404,6 +11405,7 @@ test('hardens Nova drone splice safety, carved sector indicators, indexed nav mi
       glErr === 0
     pfx.dispose()
     pRenderer.dispose()
+    pRenderer.forceContextLoss()
 
     // H8: Single-pass mountSector()/reset() avoids duplicate bot spawn, 3x revive/broadphase syncs & redundant decal rebuilds
     let decalRebuilds = 0
@@ -15156,7 +15158,7 @@ test('hardening invariants (H1, H3-H10): reinforcePrime release/LZ validation, c
           z: number
         }[]
         collapses: { isBase: boolean }[]
-        sectorBindings: { mesh: import('three').Mesh }[]
+        sectorBindings: { mesh: import('three').Mesh; floorOnly: boolean }[]
         heRubbleGroup: import('three').Group
         hasPendingFloorSync: () => boolean
         applyCarve: (
@@ -15358,12 +15360,17 @@ test('hardening invariants (H1, H3-H10): reinforcePrime release/LZ validation, c
 
     g.setMode('stronghold')
     g.reset()
-    // H8: check Redrock JDAM ruinsRoot meshes all have noCarve = true and none are bound to carving shaders
-    const redrockBoundSet = new Set(gAny.destruction.sectorBindings.map((b) => b.mesh))
+    // H8: check Redrock JDAM ruins: 3D ruin stubs/rubble have noCarve (unbound), while flat ground ring has carveFloorOnly (bound floorOnly)
+    const redrockBindMap = new Map(gAny.destruction.sectorBindings.map((b) => [b.mesh, b]))
     const redrockRevealedRuins = collectNewlyVisibleMeshes(() => g.sector.craterBase?.('jdam'))
+    const redrockNoCarveCount = redrockRevealedRuins.filter((m) => !!m.userData.noCarve && !redrockBindMap.has(m)).length
+    const redrockFloorRingCount = redrockRevealedRuins.filter(
+      (m) => !!m.userData.carveFloorOnly && redrockBindMap.get(m)?.floorOnly === true,
+    ).length
     const redrockRuinsCheck =
-      redrockRevealedRuins.length > 0 &&
-      redrockRevealedRuins.every((m) => !!m.userData.noCarve && !redrockBoundSet.has(m))
+      redrockNoCarveCount > 0 &&
+      redrockFloorRingCount === 1 &&
+      redrockNoCarveCount + redrockFloorRingCount === redrockRevealedRuins.length
 
     // H6: Nova-crater Redrock, then detonate an HE carve outside the base — zero phantom visualOnly collapses!
     g.reset()
@@ -15381,19 +15388,24 @@ test('hardening invariants (H1, H3-H10): reinforcePrime release/LZ validation, c
       collapsesAfterExtCarve === 0 &&
       allResetClearedCraterRemoved
 
-    // Also check Frontier JDAM ruinsRoot meshes across all 4 bases have noCarve = true
+    // Also check Frontier JDAM ruins across all 4 bases: 3D ruin stubs/rubble noCarve + 4 flat ground rings carveFloorOnly
     g.setMode('frontier')
     g.reset()
-    const frontierBoundSet = new Set(gAny.destruction.sectorBindings.map((b) => b.mesh))
+    const frontierBindMap = new Map(gAny.destruction.sectorBindings.map((b) => [b.mesh, b]))
     const frontierRevealedRuins = collectNewlyVisibleMeshes(() => {
       g.sector.craterBaseAt?.('outpost', 'jdam')
       g.sector.craterBaseAt?.('relay', 'jdam')
       g.sector.craterBaseAt?.('depot', 'jdam')
       g.sector.craterBaseAt?.('citadel', 'jdam')
     })
+    const frontierNoCarveCount = frontierRevealedRuins.filter((m) => !!m.userData.noCarve && !frontierBindMap.has(m)).length
+    const frontierFloorRingCount = frontierRevealedRuins.filter(
+      (m) => !!m.userData.carveFloorOnly && frontierBindMap.get(m)?.floorOnly === true,
+    ).length
     const frontierRuinsCheck =
-      frontierRevealedRuins.length >= 4 &&
-      frontierRevealedRuins.every((m) => !!m.userData.noCarve && !frontierBoundSet.has(m))
+      frontierNoCarveCount >= 4 &&
+      frontierFloorRingCount === 4 &&
+      frontierNoCarveCount + frontierFloorRingCount === frontierRevealedRuins.length
     const h8RuinsNoCarve = redrockRuinsCheck && frontierRuinsCheck
 
     // ------------------------------------------------------------------
@@ -15408,15 +15420,19 @@ test('hardening invariants (H1, H3-H10): reinforcePrime release/LZ validation, c
     const flatProbe = gAny.probeStaticFloor(0, 1.5, 110, 4.5)
     const h7FlatSameTickAccurate =
       !!flatProbe && flatSurf.inside && Math.abs(flatProbe.point.y - flatSurf.y) < 0.05 && flatProbe.point.y < -0.15
-    // 2. Raised plateau carve (Valkyrie Ridge at (-76, 3.2, -4) sitting directly above permanent y=0 floor!)
-    gAny.destruction.applyCarve(new V(-76, 3.5, -4), 3.6, 'he')
-    const plateauSurf = gAny.destruction.sampleGroundSurface(-76, -4, 3.2)
-    const plateauProbe = gAny.probeStaticFloor(-76, 4.6, -4, 5.5)
+    // 2. Raised plateau carve (open Valkyrie Ridge SE courtyard at (-60, 3.2, 12) sitting directly above permanent y=0 floor!)
+    gAny.destruction.applyCarve(new V(-60, 3.5, 12), 3.6, 'he')
+    const plateauSurf = gAny.destruction.sampleGroundSurface(-60, 12, 3.2)
+    const plateauProbe = gAny.probeStaticFloor(-60, 4.6, 12, 5.5)
     const h7PlateauSameTickNoFallthrough =
       !!plateauProbe &&
       plateauSurf.inside &&
       plateauProbe.point.y > 1.5 &&
       Math.abs(plateauProbe.point.y - plateauSurf.y) < 0.05
+    // 3. Solid-wall occlusion must NOT be bypassed by pending floor fallback (inside intact wall at (-10, 1.2, 54) -> null)
+    const solidWallBox = gAny.destruction.boxes.find((b) => !b.isFloor && !b.visualOnly && !b.craterRemoved)!
+    const occludedWallProbe = gAny.probeStaticFloor(solidWallBox.x, solidWallBox.y, solidWallBox.z, 4.5)
+    const h7SolidWallStillOccludes = occludedWallProbe === null
     g.tick()
     const h7ClearedAfterStep = !gAny.destruction.hasPendingFloorSync()
 
@@ -15497,6 +15513,7 @@ test('hardening invariants (H1, H3-H10): reinforcePrime release/LZ validation, c
     aoTex.dispose()
     pfx.dispose()
     pRenderer.dispose()
+    pRenderer.forceContextLoss()
 
     // ------------------------------------------------------------------
     // H10: TacticalNav barrier cell index & no-op terrainVer guard
@@ -15542,6 +15559,7 @@ test('hardening invariants (H1, H3-H10): reinforcePrime release/LZ validation, c
       h7PendingFlagSet,
       h7FlatSameTickAccurate,
       h7PlateauSameTickNoFallthrough,
+      h7SolidWallStillOccludes,
       h7ClearedAfterStep,
       h8RuinsNoCarve,
       h9PostFxInfSanitized,
@@ -15566,6 +15584,7 @@ test('hardening invariants (H1, H3-H10): reinforcePrime release/LZ validation, c
     h7PendingFlagSet: true,
     h7FlatSameTickAccurate: true,
     h7PlateauSameTickNoFallthrough: true,
+    h7SolidWallStillOccludes: true,
     h7ClearedAfterStep: true,
     h8RuinsNoCarve: true,
     h9PostFxInfSanitized: true,

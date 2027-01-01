@@ -4379,7 +4379,7 @@ export class Sandbox {
     }
     if (this.destruction.hasPendingFloorSync()) {
       const pending = this.destruction.probePendingFloor(x, y, z, maxDist)
-      if (pending && (!hit || hit.normal.y < 0.35 || pending.toi < hit.timeOfImpact - 1e-3)) {
+      if (pending && (!hit || pending.toi < hit.timeOfImpact - 1e-3)) {
         const pt = new V(x, pending.y, z)
         const n = new V(pending.nx, pending.ny, pending.nz)
         return { point: pt, normal: n, surface: this.surfaceAt(pt, n) }
