@@ -289,9 +289,12 @@ export function bake(root: T.Group) {
   root.updateWorldMatrix(true, true)
   _bakeInv.copy(root.matrixWorld).invert()
   const batches = new Map<T.Material, (BakeBucket | undefined)[]>()
+  const sourceGeosToDispose = new Set<T.BufferGeometry>()
   root.traverse((o) => {
     if (!(o instanceof T.Mesh)) return
-    const geo = o.geometry.clone()
+    const srcGeo = o.geometry
+    if (!srcGeo.userData?.shared) sourceGeosToDispose.add(srcGeo)
+    const geo = srcGeo.clone()
     if (geo.userData?.shared) {
       geo.userData = { ...geo.userData }
       delete geo.userData.shared
@@ -300,32 +303,65 @@ export function bake(root: T.Group) {
     let mat = o.material as T.Material
     const kind = (mat.userData?.matKind as BatchMaterialKind | undefined) ?? 'matte'
     const isBatchableFlesh = mat instanceof T.MeshPhysicalMaterial && kind === 'flesh'
-    if (
-      mat instanceof T.MeshStandardMaterial &&
-      (!(mat instanceof T.MeshPhysicalMaterial) || isBatchableFlesh) &&
-      !mat.map &&
-      !mat.normalMap &&
-      !mat.roughnessMap &&
-      !mat.vertexColors &&
-      !mat.transparent &&
-      mat.side === T.FrontSide &&
-      mat.emissiveIntensity === 0
-    ) {
-      const rgb = new Float32Array(geo.attributes.position.count * 3)
-      for (let i = 0; i < rgb.length; i += 3) mat.color.toArray(rgb, i)
-      geo.setAttribute('color', new T.BufferAttribute(rgb, 3))
-      mat = getBatchMaterial(mat.roughness, mat.metalness, mat.envMapIntensity, kind)
-    } else if (
-      mat instanceof T.MeshLambertMaterial &&
-      !mat.map &&
-      !mat.vertexColors &&
-      !mat.transparent &&
-      mat.side === T.FrontSide
-    ) {
-      const rgb = new Float32Array(geo.attributes.position.count * 3)
-      for (let i = 0; i < rgb.length; i += 3) mat.color.toArray(rgb, i)
-      geo.setAttribute('color', new T.BufferAttribute(rgb, 3))
-      mat = getBatchMaterial(0.8, 0.04, 0.85, 'matte')
+    if (mat instanceof T.MeshStandardMaterial) {
+      const hasEmissive =
+        mat.emissiveIntensity > 0 &&
+        (mat.emissive.r > 0 || mat.emissive.g > 0 || mat.emissive.b > 0 || !!mat.emissiveMap)
+      if (
+        (!(mat instanceof T.MeshPhysicalMaterial) || isBatchableFlesh) &&
+        !hasEmissive &&
+        !mat.map &&
+        !mat.roughnessMap &&
+        !mat.normalMap &&
+        !mat.metalnessMap &&
+        !mat.bumpMap &&
+        !mat.aoMap &&
+        !mat.alphaMap &&
+        !mat.vertexColors &&
+        !mat.transparent &&
+        mat.opacity >= 1 &&
+        mat.alphaTest === 0 &&
+        !mat.polygonOffset &&
+        mat.depthWrite &&
+        !mat.flatShading &&
+        !mat.wireframe &&
+        !mat.userData?.carveInPlace &&
+        mat.side === T.FrontSide &&
+        (mat.userData?.matKind !== undefined || mat.onBeforeCompile === T.Material.prototype.onBeforeCompile)
+      ) {
+        const rgb = new Float32Array(geo.attributes.position.count * 3)
+        for (let i = 0; i < rgb.length; i += 3) mat.color.toArray(rgb, i)
+        geo.setAttribute('color', new T.BufferAttribute(rgb, 3))
+        mat = getBatchMaterial(mat.roughness, mat.metalness, mat.envMapIntensity, kind)
+      }
+    } else if (mat instanceof T.MeshLambertMaterial) {
+      const hasEmissive =
+        mat.emissiveIntensity > 0 &&
+        (mat.emissive.r > 0 || mat.emissive.g > 0 || mat.emissive.b > 0 || !!mat.emissiveMap)
+      if (
+        !hasEmissive &&
+        !mat.map &&
+        !mat.normalMap &&
+        !mat.bumpMap &&
+        !mat.aoMap &&
+        !mat.alphaMap &&
+        !mat.vertexColors &&
+        !mat.transparent &&
+        mat.opacity >= 1 &&
+        mat.alphaTest === 0 &&
+        !mat.polygonOffset &&
+        mat.depthWrite &&
+        !mat.flatShading &&
+        !mat.wireframe &&
+        !mat.userData?.carveInPlace &&
+        mat.side === T.FrontSide &&
+        (mat.userData?.matKind !== undefined || mat.onBeforeCompile === T.Material.prototype.onBeforeCompile)
+      ) {
+        const rgb = new Float32Array(geo.attributes.position.count * 3)
+        for (let i = 0; i < rgb.length; i += 3) mat.color.toArray(rgb, i)
+        geo.setAttribute('color', new T.BufferAttribute(rgb, 3))
+        mat = getBatchMaterial(0.8, 0.04, 0.85, 'matte')
+      }
     }
     const effectiveCastShadow =
       o.castShadow && !(mat.transparent || mat.alphaTest || mat instanceof T.MeshBasicMaterial)
@@ -344,6 +380,7 @@ export function bake(root: T.Group) {
     bucket.geos.push(geo)
   })
   root.clear()
+  for (const g of sourceGeosToDispose) g.dispose()
   for (const byFlags of batches.values()) {
     for (const bucket of byFlags) {
       if (!bucket) continue
@@ -355,11 +392,9 @@ export function bake(root: T.Group) {
       } else {
         // Normalize optional attributes & index presence across geometries merged into the same batch
         const hasColor = geos.some((g) => !!g.attributes.color)
-        const hasUv = geos.every((g) => !!g.attributes.uv)
         const anyIndexed = geos.some((g) => g.index !== null)
         for (const g of geos) {
           if (!g.attributes.normal) g.computeVertexNormals()
-          if (!hasUv && g.attributes.uv) g.deleteAttribute('uv')
           if (hasColor && !g.attributes.color) {
             const rgb = new Float32Array(g.attributes.position.count * 3).fill(1)
             g.setAttribute('color', new T.BufferAttribute(rgb, 3))
@@ -371,8 +406,43 @@ export function bake(root: T.Group) {
             g.setIndex(new T.BufferAttribute(idxArr, 1))
           }
         }
+        // Intersect attribute sets (and strip incompatible optional attributes) so mergeGeometries never fails
+        const commonAttrs = new Set<string>(Object.keys(geos[0].attributes))
+        for (let i = 1; i < geos.length; i++) {
+          const attrs = geos[i].attributes
+          for (const name of commonAttrs) {
+            if (name === 'position') continue
+            const a0 = geos[0].attributes[name]
+            const ai = attrs[name]
+            const gpu0 = a0 instanceof T.BufferAttribute ? a0.gpuType : undefined
+            const gpui = ai instanceof T.BufferAttribute ? ai.gpuType : undefined
+            if (
+              !ai ||
+              ai.itemSize !== a0.itemSize ||
+              ai.array.constructor !== a0.array.constructor ||
+              ai.normalized !== a0.normalized ||
+              gpui !== gpu0
+            ) {
+              commonAttrs.delete(name)
+            }
+          }
+        }
+        for (const g of geos) {
+          for (const name of Object.keys(g.attributes)) {
+            if (!commonAttrs.has(name)) g.deleteAttribute(name)
+          }
+        }
         merged = mergeGeometries(geos, false)
-        for (const g of geos) g.dispose()
+        if (merged) {
+          for (const g of geos) g.dispose()
+        } else {
+          for (const g of geos) {
+            const m = mesh(root, g, mat)
+            m.castShadow = castShadow
+            m.receiveShadow = receiveShadow
+          }
+          continue
+        }
       }
       if (!merged) continue
       const m = mesh(root, merged, mat)

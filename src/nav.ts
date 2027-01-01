@@ -124,6 +124,7 @@ export class TacticalNav {
   private readonly maxRayDist: number
   private readonly baseMaxExpansions: number
   private baseBlocked: Uint8Array
+  private permanentBlocked: Uint8Array
   private blocked: Uint8Array
   private elev: Float32Array
   private baseOpaqueHeight: Float32Array
@@ -159,13 +160,14 @@ export class TacticalNav {
     this.maxZ = config.maxZ
     this.cellSize = config.cellSize
     this.invCellSize = 1 / this.cellSize
-    this.dimX = Math.round((this.maxX - this.minX) / this.cellSize)
-    this.dimZ = Math.round((this.maxZ - this.minZ) / this.cellSize)
+    this.dimX = Math.ceil((this.maxX - this.minX) / this.cellSize - 1e-9)
+    this.dimZ = Math.ceil((this.maxZ - this.minZ) / this.cellSize - 1e-9)
     this.cellCount = this.dimX * this.dimZ
     this.maxRayDist = config.maxRayDist ?? Math.hypot(this.maxX - this.minX, this.maxZ - this.minZ)
     this.baseMaxExpansions = config.maxExpansions ?? 380
 
     this.baseBlocked = new Uint8Array(this.cellCount)
+    this.permanentBlocked = new Uint8Array(this.cellCount)
     this.blocked = new Uint8Array(this.cellCount)
     this.elev = new Float32Array(this.cellCount)
     this.baseOpaqueHeight = new Float32Array(this.cellCount)
@@ -199,6 +201,7 @@ export class TacticalNav {
         if (wx < borderXMin || wx > borderXMax || wz < borderZMin || wz > borderZMax) {
           this.blocked[idx] = 1
           this.baseBlocked[idx] = 1
+          this.permanentBlocked[idx] = 1
           continue
         }
         let hit = false
@@ -217,7 +220,10 @@ export class TacticalNav {
             if (obs.barrierId !== undefined) this.cellBarrierId[idx] = obs.barrierId
           }
         }
-        if (config.extraBlockedFn && config.extraBlockedFn(wx, wz)) hit = true
+        if (config.extraBlockedFn && config.extraBlockedFn(wx, wz)) {
+          hit = true
+          this.permanentBlocked[idx] = 1
+        }
         this.blocked[idx] = hit ? 1 : 0
         this.baseBlocked[idx] = hit ? 1 : 0
         this.baseOpaqueHeight[idx] = obsH
@@ -304,7 +310,7 @@ export class TacticalNav {
         const cellY = this.elev[idx]
         // Clear opaque cover & walking blockage if the blast cavity breaches eye/standing elevation
         if (center.y - radius <= cellY + 1.25 && center.y + radius >= cellY + 0.35) {
-          this.blocked[idx] = 0
+          if (!this.permanentBlocked[idx]) this.blocked[idx] = 0
           this.opaqueHeight[idx] = Math.min(this.opaqueHeight[idx], Math.max(0, cellY))
         }
       }
@@ -373,10 +379,11 @@ export class TacticalNav {
       const minZ = this.minZ
       const invCellSize = this.invCellSize
       const dimX = this.dimX
+      const dimZ = this.dimZ
       const rayMinX = minX + 0.1
-      const rayMaxX = this.maxX - 0.1
+      const rayMaxX = Math.min(this.maxX - 0.1, minX + dimX * this.cellSize - 1e-4)
       const rayMinZ = minZ + 0.1
-      const rayMaxZ = this.maxZ - 0.1
+      const rayMaxZ = Math.min(this.maxZ - 0.1, minZ + dimZ * this.cellSize - 1e-4)
       const opaqueHeight = this.opaqueHeight
       const elev = this.elev
       const exposure = this.exposure
@@ -395,6 +402,7 @@ export class TacticalNav {
           if (!(wx >= rayMinX && wx <= rayMaxX && wz >= rayMinZ && wz <= rayMaxZ)) break
           const ix = ((wx - minX) * invCellSize) | 0
           const iz = ((wz - minZ) * invCellSize) | 0
+          if (ix < 0 || ix >= dimX || iz < 0 || iz >= dimZ) break
           const idx = iz * dimX + ix
 
           const obsH = opaqueHeight[idx]

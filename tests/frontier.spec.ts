@@ -418,6 +418,76 @@ test('Sector 05 Iron Mesa Frontier live HUD, Sector Select card, and interactive
   await expect(page.locator('#tmapFrontierBar')).toBeVisible()
   await expect(page.locator('#tmapHint')).toBeVisible()
 
+  // H6 & H10 invariants: gameplay keys while Tactical Map is open NEVER engage pointer lock or leak #prompt,
+  // stationary mousemove events over unchanged hover state do NOT storm-redraw the 520x520 canvas,
+  // and #ftBasesList li nodes stay pooled in place without innerHTML teardown!
+  const mapHardening = await page.evaluate(async () => {
+    let lockRequests = 0
+    const origReq = HTMLCanvasElement.prototype.requestPointerLock
+    HTMLCanvasElement.prototype.requestPointerLock = function (...args: unknown[]) {
+      lockRequests++
+      return origReq.apply(this, args as [])
+    }
+    try {
+      for (const code of ['KeyZ', 'KeyC', 'KeyW', 'ControlLeft']) {
+        window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true }))
+        window.dispatchEvent(new KeyboardEvent('keyup', { code, bubbles: true, cancelable: true }))
+      }
+    } finally {
+      HTMLCanvasElement.prototype.requestPointerLock = origReq
+    }
+    const promptEl = document.getElementById('prompt')
+    const promptHidden = !promptEl || promptEl.hidden || !promptEl.classList.contains('show')
+
+    const tmapCanvas = document.getElementById('tacticalMapCanvas') as HTMLCanvasElement
+    const ctx = tmapCanvas.getContext('2d')!
+    const rect = tmapCanvas.getBoundingClientRect()
+    // Reset hover cleanly via mouseleave first
+    tmapCanvas.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }))
+    let fillCalls = 0
+    const origFillRect = ctx.fillRect.bind(ctx)
+    ctx.fillRect = ((...args: [number, number, number, number]) => {
+      fillCalls++
+      return origFillRect(...args)
+    }) as typeof ctx.fillRect
+    try {
+      // 8 mousemove events across empty corner space (hover stays null -> 0 synchronous redraws!)
+      for (let i = 0; i < 8; i++) {
+        tmapCanvas.dispatchEvent(
+          new MouseEvent('mousemove', {
+            clientX: rect.left + 12 + i * 2,
+            clientY: rect.top + 12 + i * 2,
+            bubbles: true,
+          }),
+        )
+      }
+    } finally {
+      ctx.fillRect = origFillRect
+    }
+
+    const rowNodesBefore = Array.from(document.querySelectorAll('#ftBasesList li'))
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    const rowNodesAfter = Array.from(document.querySelectorAll('#ftBasesList li'))
+    const rowNodesPreserved =
+      rowNodesBefore.length === 4 &&
+      rowNodesAfter.length === 4 &&
+      rowNodesBefore.every((node, i) => node === rowNodesAfter[i])
+    return {
+      lockRequests,
+      promptHidden,
+      idleMousemoveFillCalls: fillCalls,
+      rowCount: rowNodesBefore.length,
+      rowNodesPreserved,
+    }
+  })
+  expect(mapHardening).toEqual({
+    lockRequests: 0,
+    promptHidden: true,
+    idleMousemoveFillCalls: 0,
+    rowCount: 4,
+    rowNodesPreserved: true,
+  })
+
   // Verify #tacticalMapCanvas sits cleanly INSIDE .tmapCard (not pinned at (0,0))
   const cardBox = await page.locator('.tmapCard').boundingBox()
   const tmapCanvasBox = await page.locator('#tacticalMapCanvas').boundingBox()

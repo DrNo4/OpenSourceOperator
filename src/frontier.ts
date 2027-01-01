@@ -2026,27 +2026,76 @@ export function frontier(
     stronghold.setCaptureVisual(state, progress, baseId)
   }
 
+  const setAlarmVisual = (active: boolean) => {
+    for (const bv of baseVisuals.values()) {
+      bv.alarmActive = active
+      if (!active) bv.raidActive = false
+    }
+    const anyAlarm = Array.from(baseVisuals.values()).some((b) => b.alarmActive && !b.cratered)
+    destructibles.setAlarmMode(anyAlarm)
+  }
+
+  const setCaptureVisual = (state: CaptureVisualState, progress: number) => {
+    for (const bv of baseVisuals.values()) {
+      stronghold.setCaptureVisual(state, progress, bv.id)
+    }
+  }
+
+  const setBaseOwnership = (owner: BaseOwnership) => {
+    for (const bv of baseVisuals.values()) {
+      if (owner === 'hostile') bv.raidActive = false
+      setBaseOwnershipAt(bv.id, owner)
+    }
+  }
+
   const craterBaseAt = (baseId: string, style: 'jdam' | 'nova' = 'jdam') => {
     const bv = baseVisuals.get(baseId)
     if (!bv || bv.cratered) return
     const spec = FRONTIER_BASES.find((b) => b.id === baseId)
     bv.cratered = true
     bv.craterStyle = style
-    bv.alarmActive = false
     bv.raidActive = false
+    setBaseAlarmAt(baseId, false)
     bv.intactRoot.visible = false
     for (const c of bv.intactColliders) {
       c.setCollisionGroups(0)
       c.setSolverGroups(0)
       c.setEnabled(false)
     }
-    // If Overlord Citadel is cratered, also disable its glass panes
+    // If Overlord Citadel is cratered, cleanly destroy its glass frames & disable its tower/gatehouse fixtures
     if (baseId === 'citadel') {
-      for (const pane of destructibles.glassPanes) {
-        pane.paneGroup.visible = false
-        pane.collider.setCollisionGroups(0)
-        pane.collider.setSolverGroups(0)
-        pane.collider.setEnabled(false)
+      destructibles.destroyAllGlassFrames(style === 'nova')
+      for (const fix of destructibles.fixtures) {
+        fix.vaporized = style === 'nova'
+        fix.removedByStructure = true
+        fix.broken = true
+        fix.intactMesh.visible = false
+        fix.brokenMesh.visible = false
+        fix.collider.setCollisionGroups(0)
+        fix.collider.setSolverGroups(0)
+        fix.collider.setEnabled(false)
+      }
+    }
+    // Disable base-interior destructible concrete barriers so none hover over the leveled ruins or Nova pit
+    const barrierClearR = style === 'nova' ? bv.novaHoleRadius + 1.0 : (spec?.radius ?? 24)
+    const touchedBarrierIds = new Set<number>()
+    for (const seg of destructibles.barriers) {
+      if (Math.hypot(seg.baseWorldX - bv.center.x, seg.baseWorldZ - bv.center.z) <= barrierClearR) {
+        seg.vaporized = true
+        seg.hp = 0
+        seg.stage = 3
+        for (let s = 0; s < seg.stages.length; s++) seg.stages[s].visible = false
+        seg.collider.setCollisionGroups(0)
+        seg.collider.setSolverGroups(0)
+        seg.collider.setEnabled(false)
+        touchedBarrierIds.add(seg.barrierId)
+      }
+    }
+    for (const bid of touchedBarrierIds) {
+      const segs = destructibles.barriers.filter((s) => s.barrierId === bid)
+      if (segs.length > 0 && segs.every((s) => s.vaporized || s.stage >= 3)) {
+        const shadowMesh = segs[0].barrierShadow
+        if (shadowMesh) shadowMesh.visible = false
       }
     }
     stronghold.destroyInZone(bv.center, (spec?.radius ?? 34) + 6, undefined, baseId)
@@ -2260,6 +2309,9 @@ export function frontier(
     surfaceAt,
     groundSurfaceAt: surfaceAt,
     animate,
+    setAlarmVisual,
+    setCaptureVisual,
+    setBaseOwnership,
     setBaseAlarmAt,
     setBaseOwnershipAt,
     setBaseCaptureVisualAt,

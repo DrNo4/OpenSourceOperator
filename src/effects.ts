@@ -1060,7 +1060,9 @@ export class Effects {
 
     // Pre-allocate pooled Fast Tactical Strike Drones (Nova & HE) + target lock beacons (12 slots, zero scene.children leaks!)
     const beaconShaftGeo = new T.CylinderGeometry(0.08, 0.42, 26, 12, 1, true)
+    beaconShaftGeo.userData.shared = true
     const beaconRingGeo = new T.RingGeometry(0.84, 1.0, 36)
+    beaconRingGeo.userData.shared = true
     for (let i = 0; i < 12; i++) {
       const built = novaDrone(false)
       built.root.visible = false

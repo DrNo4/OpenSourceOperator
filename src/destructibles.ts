@@ -849,7 +849,14 @@ export class DestructibleEnvironment {
 
   isSeeThroughGlassHandle(handle: number): boolean {
     const entry = this.byCollider.get(handle)
-    return !!entry && entry.kind === 'glass' && entry.seeThrough && entry.stage < 2
+    return (
+      !!entry &&
+      entry.kind === 'glass' &&
+      entry.seeThrough &&
+      entry.stage < 2 &&
+      !entry.frameDestroyed &&
+      entry.paneGroup.visible
+    )
   }
 
   isFixtureCollider(collider: R.Collider): boolean {
@@ -1264,6 +1271,21 @@ export class DestructibleEnvironment {
     return hadGlass
   }
 
+  /** Destroy and hide all glass pane frames (e.g. when a compound/citadel collapses or is vaporized), keeping see-through counters & colliders in sync. */
+  destroyAllGlassFrames(vaporized = false): void {
+    let dirty = false
+    for (const pane of this.glassPanes) {
+      if (!(pane.frameDestroyed && (!vaporized || pane.vaporized))) {
+        this.destroyGlassPaneFrame(pane, vaporized)
+        dirty = true
+      }
+      pane.paneGroup.visible = false
+    }
+    if (dirty) {
+      this.world.propagateModifiedBodyPositionsToColliders()
+    }
+  }
+
   /**
    * Synchronize window frames, shootable fixtures, and Jersey barriers after ANY structural HE/Nova carve
    * or architectural collapse:
@@ -1308,7 +1330,7 @@ export class DestructibleEnvironment {
 
     // 1. Glass window frames: direct structural blast + wall-support verification
     for (const pane of this.glassPanes) {
-      if (pane.vaporized || pane.frameDestroyed) continue
+      if (pane.vaporized || pane.frameDestroyed || !pane.paneGroup.visible) continue
       const obbDist = this.distanceToGlassPaneObb(pane, center)
       const supported = this.isGlassPaneSupported(pane, hasSolidSupportAt)
 
@@ -1649,7 +1671,7 @@ export class DestructibleEnvironment {
     }
 
     for (const pane of this.glassPanes) {
-      if (pane.vaporized || pane.frameDestroyed) continue
+      if (pane.vaporized || pane.frameDestroyed || !pane.paneGroup.visible) continue
       if (pane.worldCenter.distanceTo(center) > radius + 0.25) continue
       this.destroyGlassPaneFrame(pane, true)
       vaporizedHandles.push(pane.collider.handle)
@@ -1743,6 +1765,7 @@ export class DestructibleEnvironment {
       pane.novaGrazed = false
       pane.hp = pane.maxHp
       pane.stage = 0
+      pane.paneGroup.visible = true
       pane.frame.visible = true
       if (pane.seeThrough) this.activeSeeThroughGlassCount++
       this.syncGlassPane(pane)

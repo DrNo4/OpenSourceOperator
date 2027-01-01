@@ -254,6 +254,7 @@ const _tmpB = new V()
 const _tmpDir = new V()
 const _up = new V(0, 1, 0)
 const _quat = new T.Quaternion()
+const _euler = new T.Euler(0, 0, 0, 'YXZ')
 
 /**
  * Reusable Open-World Stronghold Infrastructure & Automated Defense System.
@@ -270,6 +271,7 @@ export class StrongholdSystem {
   private turretByHandle = new Map<number, { turret: SentryTurret; isEye: boolean }>()
   private ownedGeos: T.BufferGeometry[] = []
   private ownedMats: T.Material[] = []
+  private _inRangeCands: { c: TurretTargetCandidate; d: number; idx: number }[] = []
 
   constructor(
     parent: T.Object3D,
@@ -1248,18 +1250,45 @@ export class StrongholdSystem {
         continue
       }
 
-      // Find nearest visible opposing target within range
+      // Find nearest visible opposing target within range (distance-sorted to prune occluded LOS raycasts)
       let bestTarget: TurretTargetCandidate | null = null
-      let bestDist = t.range
       _tmpA.set(t.pos.x, t.pos.y + 1.24, t.pos.z)
+      const inRange = this._inRangeCands
+      let candCount = 0
       for (let i = 0; i < candidates.length; i++) {
         const c = candidates[i]
         if (c.team === t.team) continue
         const d = _tmpA.distanceTo(c.aimPos)
-        if (d > bestDist || d < 1.2) continue
-        if (!hasLos(_tmpA, c.aimPos)) continue
-        bestDist = d
-        bestTarget = c
+        if (d > t.range || d < 1.2) continue
+        let entry = inRange[candCount]
+        if (!entry) {
+          entry = { c, d, idx: i }
+          inRange[candCount] = entry
+        } else {
+          entry.c = c
+          entry.d = d
+          entry.idx = i
+        }
+        candCount++
+      }
+      // Insertion sort ascending by distance, descending by original index on exact ties (matches d > bestDist overwrite)
+      for (let i = 1; i < candCount; i++) {
+        const cur = inRange[i]
+        const curD = cur.d
+        const curIdx = cur.idx
+        let j = i - 1
+        while (j >= 0 && (inRange[j].d > curD || (inRange[j].d === curD && inRange[j].idx < curIdx))) {
+          inRange[j + 1] = inRange[j]
+          j--
+        }
+        inRange[j + 1] = cur
+      }
+      for (let i = 0; i < candCount; i++) {
+        const c = inRange[i].c
+        if (hasLos(_tmpA, c.aimPos)) {
+          bestTarget = c
+          break
+        }
       }
 
       if (!bestTarget) {
@@ -1312,7 +1341,7 @@ export class StrongholdSystem {
         t.fireCooldown = t.burstLeft > 0 ? 0.15 : 1.35
         // Compute muzzle world origin
         _tmpB.set(0, 0.08, 1.18)
-        _quat.setFromEuler(new T.Euler(t.pitch, t.yaw, 0, 'YXZ'))
+        _quat.setFromEuler(_euler.set(t.pitch, t.yaw, 0, 'YXZ'))
         _tmpB.applyQuaternion(_quat).add(_tmpA)
         const dir = _tmpDir.copy(bestTarget.aimPos).sub(_tmpB).normalize()
         shots.push({
