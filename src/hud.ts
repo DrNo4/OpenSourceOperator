@@ -1,5 +1,5 @@
 import { V, type Vec } from './art'
-import { archetypes, type ArchetypeId } from './archetypes'
+import { archetypeOrder, archetypes, type ArchetypeId } from './archetypes'
 import {
   firearmForKit,
   firearmModeCount,
@@ -17,15 +17,17 @@ import {
   formatRespawnTime,
   RESPAWN_TIME_STEPS,
   respawnTimeStepIndex,
+  type CrouchMode,
   type EnemyReinforcementMode,
   type Sandbox,
+  type SandboxSettings,
   type VitalOverlayMode,
 } from './sandbox'
 import type { HitZone } from './anatomy'
 import { AI_PROFILES, THREAT_ORDER, THREAT_PROFILES, type AILevel, type ThreatTier } from './ai'
 import { currentEyeDrop } from './locomotion'
 import type { FriendlyResilience, SquadPreset } from './soldier'
-import { isMissionSector, SECTOR_CATALOG, type SectorId } from './sector'
+import { getSectorMeta, isMissionSector, SECTOR_CATALOG, type SectorId } from './sector'
 import {
   clampTacticalMapView,
   hitTestTacticalMap,
@@ -53,6 +55,28 @@ import {
   type NovaDeliveryMode,
   type ResolvedNovaDelivery,
 } from './grenades'
+import {
+  BUILTIN_PRESETS,
+  deleteCustomProfile,
+  diffSettingsFromDefaults,
+  loadCustomProfiles,
+  parseTuningJson,
+  saveCustomProfile,
+  serializeSettingsJson,
+} from './presets'
+
+export type CommandTab =
+  | 'overview'
+  | 'sectors'
+  | 'operator'
+  | 'arsenal'
+  | 'ai'
+  | 'world'
+  | 'presets'
+  | 'settings'
+  | 'controls'
+
+type QuickDrawerTab = 'playstyle' | 'move' | 'combat' | 'ai' | 'world'
 
 export function el<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id) as T
@@ -67,37 +91,148 @@ const clampScale = (ratio: number) => {
   return v <= 0.0005 ? 'scaleX(0)' : v >= 0.9995 ? 'scaleX(1)' : `scaleX(${v.toFixed(3)})`
 }
 
-const controls = [
-  ['bulletTimeScale', 'Bullet time scale', 0.1, 0.6, 0.02],
-  ['vitalGrace', 'Vital grace mult', 0.5, 2, 0.05],
-  ['gore', 'Gore intensity', 0.25, 2, 0.05],
-  ['corpseDuration', 'Corpse duration', 0, CORPSE_DURATION_STEPS.length - 1, 1],
-  ['heBlastRadius', 'HE blast radius', 2.5, 12, 0.5],
-  ['novaBlastRadius', 'Nova sphere radius', 2, 10, 0.5],
-  ['sensitivity', 'Mouse sensitivity', 0.2, 3, 0.05],
-  ['fov', 'Field of view', 50, 100, 1],
-  ['speed', 'Move speed', 2, 11, 0.1],
-  ['gravity', 'Gravity', 8, 34, 0.5],
-  ['jumpHeight', 'Jump height', 0.5, 12, 0.1],
-  ['dash', 'Dash distance', 3, 13, 0.5],
-  ['recoil', 'Weapon recoil', 0, 2, 0.1],
-  ['volume', 'Volume', 0, 1, 0.05],
-] as const
+type NumericSettingKey = {
+  [K in keyof SandboxSettings]: SandboxSettings[K] extends number ? K : never
+}[keyof SandboxSettings]
 
-const enemyControls = [
-  ['enemyDamage', 'Enemy damage', 0.5, 2.5, 0.05],
-  ['enemyShotSpeed', 'Bullet velocity', 0.4, 2.0, 0.05],
-  ['enemyFireRate', 'Enemy fire rate', 0.5, 2.0, 0.05],
-] as const
+type SliderDef = {
+  id: NumericSettingKey
+  container: string
+  tab: CommandTab
+  group: string
+  title: string
+  min: number
+  max: number
+  step: number
+  search: string
+  stepped?: 'corpseDuration'
+}
+
+const SLIDER_DEFS: readonly SliderDef[] = [
+  // Operator & Mobility -> Movement
+  { id: 'speed', container: 'slidersMove', tab: 'operator', group: 'mobility', title: 'Move speed', min: 2, max: 11, step: 0.1, search: 'move walk speed movement' },
+  { id: 'sprintMult', container: 'slidersMove', tab: 'operator', group: 'mobility', title: 'Sprint speed mult', min: 0.75, max: 2.25, step: 0.05, search: 'sprint run speed mult mobility' },
+  { id: 'jumpHeight', container: 'slidersMove', tab: 'operator', group: 'mobility', title: 'Jump height', min: 0.5, max: 12, step: 0.1, search: 'jump height apex vertical mobility' },
+  { id: 'gravity', container: 'slidersMove', tab: 'operator', group: 'mobility', title: 'Gravity', min: 8, max: 34, step: 0.5, search: 'gravity fall physics weight' },
+  { id: 'dash', container: 'slidersMove', tab: 'operator', group: 'mobility', title: 'Dash distance', min: 3, max: 13, step: 0.5, search: 'dash distance rush q' },
+  { id: 'dashCooldownMult', container: 'slidersMove', tab: 'operator', group: 'mobility', title: 'Dash cooldown', min: 0.2, max: 2.0, step: 0.1, search: 'dash cooldown q mobility' },
+  { id: 'exoFuelMult', container: 'slidersMove', tab: 'operator', group: 'mobility', title: 'Exo-Glide fuel drain', min: 0, max: 2.5, step: 0.1, search: 'exo glide fuel thruster drain infinite' },
+  // Operator & Mobility -> Reflexes
+  { id: 'bulletTimeScale', container: 'slidersReflex', tab: 'operator', group: 'reflex', title: 'Bullet time scale', min: 0.1, max: 0.6, step: 0.02, search: 'bullet time slow motion scale focus e' },
+  { id: 'btDrainMult', container: 'slidersReflex', tab: 'operator', group: 'reflex', title: 'Focus drain rate', min: 0, max: 2.0, step: 0.1, search: 'bullet time focus drain infinite' },
+  { id: 'btRechargeMult', container: 'slidersReflex', tab: 'operator', group: 'reflex', title: 'Focus recharge rate', min: 0.5, max: 3.0, step: 0.1, search: 'bullet time focus recharge recovery' },
+  { id: 'vitalGrace', container: 'slidersReflex', tab: 'operator', group: 'reflex', title: 'Vital grace mult', min: 0.5, max: 2, step: 0.05, search: 'vital grace heart head aim hitbox' },
+  { id: 'playerDamageMult', container: 'slidersReflex', tab: 'operator', group: 'reflex', title: 'Player damage taken', min: 0.25, max: 2.5, step: 0.05, search: 'player damage taken armor health lethality' },
+  // Arsenal & Destruction -> Weapons
+  { id: 'recoil', container: 'slidersWeapon', tab: 'arsenal', group: 'arsenal', title: 'Weapon recoil', min: 0, max: 2, step: 0.1, search: 'weapon recoil kick gun handling' },
+  // Arsenal & Destruction -> Ordnance & Cooldowns
+  { id: 'heBlastRadius', container: 'slidersOrdnance', tab: 'arsenal', group: 'destruction', title: 'HE blast radius', min: 2.5, max: 12, step: 0.5, search: 'he blast radius demolition grenade crater' },
+  { id: 'novaBlastRadius', container: 'slidersOrdnance', tab: 'arsenal', group: 'destruction', title: 'Nova sphere radius', min: 2, max: 10, step: 0.5, search: 'nova sphere radius vaporization obsidian' },
+  { id: 'airstrikeCooldownMult', container: 'slidersOrdnance', tab: 'arsenal', group: 'destruction', title: 'Air strike cooldown', min: 0, max: 2.0, step: 0.1, search: 'airstrike nova strike cooldown instant valkyrie' },
+  { id: 'podCooldownSec', container: 'slidersOrdnance', tab: 'arsenal', group: 'destruction', title: 'Drop pod cooldown', min: 0, max: 24, step: 1, search: 'drop pod orbital reinforcement cooldown instant' },
+  // Arsenal & Destruction -> Gore & Persistence
+  { id: 'gore', container: 'slidersGore', tab: 'arsenal', group: 'destruction', title: 'Gore intensity', min: 0.25, max: 2, step: 0.05, search: 'gore blood intensity dismemberment' },
+  { id: 'corpseDuration', container: 'slidersGore', tab: 'arsenal', group: 'destruction', title: 'Corpse duration', min: 0, max: CORPSE_DURATION_STEPS.length - 1, step: 1, search: 'corpse duration ragdoll persistence bodies', stepped: 'corpseDuration' },
+  // AI, Squads & Threat -> Enemy Lethality
+  { id: 'enemyDamage', container: 'enemySliders', tab: 'ai', group: 'ai', title: 'Enemy damage', min: 0.5, max: 2.5, step: 0.05, search: 'enemy damage hostile lethality' },
+  { id: 'enemyShotSpeed', container: 'enemySliders', tab: 'ai', group: 'ai', title: 'Bullet velocity', min: 0.4, max: 2.0, step: 0.05, search: 'enemy bullet velocity shot speed projectile' },
+  { id: 'enemyFireRate', container: 'enemySliders', tab: 'ai', group: 'ai', title: 'Enemy fire rate', min: 0.5, max: 2.0, step: 0.05, search: 'enemy fire rate cadence burst' },
+  // AI, Squads & Threat -> Stealth
+  { id: 'stealthDetectMult', container: 'slidersStealth', tab: 'ai', group: 'ai', title: 'Stealth detection rate', min: 0, max: 2.0, step: 0.1, search: 'stealth detection awareness vision cone ghost' },
+  // AI, Squads & Threat -> Forces
+  { id: 'friendlyCapOverride', container: 'slidersForces', tab: 'ai', group: 'forces', title: 'Friendly army cap', min: 0, max: 48, step: 4, search: 'friendly army cap allies max limit' },
+  // Display & Audio -> Camera
+  { id: 'sensitivity', container: 'slidersCamera', tab: 'settings', group: 'camera', title: 'Mouse sensitivity', min: 0.2, max: 3, step: 0.05, search: 'mouse sensitivity look aim' },
+  { id: 'adsSensMult', container: 'slidersCamera', tab: 'settings', group: 'camera', title: 'ADS sensitivity mult', min: 0.25, max: 1.25, step: 0.05, search: 'ads zoom aim down sights sensitivity' },
+  { id: 'fov', container: 'slidersCamera', tab: 'settings', group: 'camera', title: 'Field of view', min: 50, max: 100, step: 1, search: 'field of view fov camera' },
+  // Display & Audio -> Audio
+  { id: 'volume', container: 'slidersAudio', tab: 'settings', group: 'display', title: 'Master volume', min: 0, max: 1, step: 0.05, search: 'volume sound audio dsp' },
+]
+
+const SLIDER_BY_ID = new Map<NumericSettingKey, SliderDef>(SLIDER_DEFS.map((d) => [d.id, d]))
+
+const RESET_GROUPS: Record<string, readonly (keyof SandboxSettings)[]> = {
+  mobility: ['speed', 'sprintMult', 'jumpHeight', 'gravity', 'dash', 'dashCooldownMult', 'exoFuelMult', 'superMobility', 'overdriveMult'],
+  reflex: ['archetype', 'bulletTimeScale', 'btDrainMult', 'btRechargeMult', 'vitalGrace', 'playerDamageMult', 'vitalOverlay', 'god'],
+  arsenal: ['recoil', 'infiniteAmmo', 'grenadeSupply', 'novaDelivery'],
+  destruction: ['heBlastRadius', 'novaBlastRadius', 'airstrikeCooldownMult', 'podCooldownSec', 'gore', 'corpseDuration'],
+  ai: ['threatTier', 'aiLevel', 'squad', 'enemyDamage', 'enemyShotSpeed', 'enemyFireRate', 'stealthDetectMult', 'enemyRockets', 'enemyCombos', 'hostile'],
+  forces: ['reinforcementSize', 'friendlyResilience', 'friendlyCapOverride', 'enemyReinforcements', 'counterRaids', 'friendlyFire', 'respawn', 'respawnTime'],
+  world: ['patrolDensity', 'syndicateAggression', 'redeployStyle', 'freeSandboxRepairs'],
+  camera: ['third', 'crouchMode', 'sensitivity', 'adsSensMult', 'fov', 'invertY'],
+  display: ['quality', 'volume', 'tint', 'hints'],
+}
+
+const TAB_SETTINGS_MAP: Partial<Record<CommandTab, readonly (keyof SandboxSettings)[]>> = {
+  operator: [...RESET_GROUPS.mobility, ...RESET_GROUPS.reflex],
+  arsenal: [...RESET_GROUPS.arsenal, ...RESET_GROUPS.destruction],
+  ai: [...RESET_GROUPS.ai, ...RESET_GROUPS.forces],
+  world: [...RESET_GROUPS.world, 'debugOverlay'],
+  settings: [...RESET_GROUPS.camera, ...RESET_GROUPS.display],
+}
+
+const DEV_ONLY_TABS = new Set<CommandTab>(['operator', 'arsenal', 'ai', 'world', 'presets'])
+
+const TINT_SWATCHES = ['#ff7824', '#ffb020', '#28d8ff', '#ff384c', '#3cf296', '#b86cff', '#e6edf5'] as const
 
 const formatMult = (val: number) => `${Number(val.toFixed(2))}×`
 
-const formatControl = (id: (typeof controls)[number][0], val: number) =>
-  id === 'corpseDuration'
-    ? formatCorpseDuration(val)
-    : id === 'jumpHeight' || id === 'heBlastRadius' || id === 'novaBlastRadius'
-      ? `${val.toFixed(1)}m`
-      : String(val)
+const formatSliderValue = (id: NumericSettingKey, val: number): string => {
+  switch (id) {
+    case 'corpseDuration':
+      return formatCorpseDuration(val)
+    case 'jumpHeight':
+    case 'heBlastRadius':
+    case 'novaBlastRadius':
+      return `${val.toFixed(1)}m`
+    case 'btDrainMult':
+    case 'exoFuelMult':
+      return val <= 0.001 ? 'Infinite' : formatMult(val)
+    case 'airstrikeCooldownMult':
+      return val <= 0.001 ? 'Instant' : formatMult(val)
+    case 'podCooldownSec':
+      return val <= 0 ? 'Instant' : `${Math.round(val)}s`
+    case 'stealthDetectMult':
+      return val <= 0.001 ? 'Ghost' : formatMult(val)
+    case 'friendlyCapOverride':
+      return val < 8 ? 'Auto' : String(Math.round(val))
+    case 'enemyDamage':
+    case 'enemyShotSpeed':
+    case 'enemyFireRate':
+    case 'sprintMult':
+    case 'dashCooldownMult':
+    case 'btRechargeMult':
+    case 'playerDamageMult':
+    case 'adsSensMult':
+    case 'overdriveMult':
+      return formatMult(val)
+    case 'fov':
+      return `${Math.round(val)}°`
+    case 'volume':
+      return `${Math.round(val * 100)}%`
+    default:
+      return String(val)
+  }
+}
+
+function setRangeFill(rangeEl: HTMLInputElement) {
+  const min = Number(rangeEl.min) || 0
+  const max = Number(rangeEl.max) || 1
+  const val = Number(rangeEl.value)
+  const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0
+  rangeEl.style.setProperty('--pct', `${pct.toFixed(1)}%`)
+}
+
+function isSettingModified(current: SandboxSettings, key: keyof SandboxSettings): boolean {
+  const cur = current[key]
+  const def = defaults[key]
+  if (typeof cur === 'number' && typeof def === 'number') {
+    if (cur === def) return false
+    if (Number.isFinite(cur) && Number.isFinite(def) && Math.abs(cur - def) < 1e-4) return false
+    return true
+  }
+  return cur !== def
+}
 
 const input = (id: string) => el<HTMLInputElement>(id)
 const selectEl = (id: string) => el<HTMLSelectElement>(id)
@@ -111,6 +246,8 @@ const checks = [
   'friendlyFire',
   'counterRaids',
   'debugOverlay',
+  'infiniteAmmo',
+  'invertY',
 ] as const
 const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 const DEFAULT_TMAP_HINT =
@@ -179,8 +316,33 @@ export class Hud {
 
   // Cached HUD DOM nodes
   private locationEl = el('location')
+  private tuneToggleEl = el<HTMLButtonElement>('tuneToggle')
+  private tuneSepEl = el('tuneSep')
+  private helpTuneHintEl = el('helpTuneHint')
   private modeToggleEl = el('modeToggle')
   private modeLabelEl = el('modeLabel')
+  private menuEl = el('menu')
+  private ccMainEl = el('ccMain')
+  private ccSearchEl = input('ccSearch')
+  private ccSearchClearEl = el<HTMLButtonElement>('ccSearchClear')
+  private ccSearchCountEl = el('ccSearchCount')
+  private ccSearchBannerEl = el('ccSearchBanner')
+  private ccSearchSummaryEl = el('ccSearchSummary')
+  private quickDrawerEl = el('quickDrawer')
+  private qdBodyEl = el('qdBody')
+  private qdTelemetryEl = el('qdTelemetry')
+  private qdHintEl = el('qdHint')
+  private activeTab: CommandTab = 'overview'
+  private activeQdTab: QuickDrawerTab = 'playstyle'
+  private qdOpen = false
+  private qdPinned = false
+  private qdPassthrough = false
+  private qdTelemetryTick = 0
+  private navButtons = new Map<CommandTab, HTMLButtonElement>()
+  private panes = new Map<CommandTab, HTMLElement>()
+  private archCards = new Map<ArchetypeId, HTMLButtonElement>()
+  private tintSwatches: HTMLButtonElement[] = []
+  private onQualityResize: () => void
   private missionTrackerEl = el('missionTracker')
   private mTitleEl = el('mTitle')
   private mObjectivesEl = el('mObjectives')
@@ -496,8 +658,16 @@ export class Hud {
       selectLevel?: (id: SectorId, restart?: boolean) => void
       onTacticalMapClosed?: () => void
       onTacticalMapHidden?: () => void
+      onToggleQuickDrawer?: () => void
+      onCloseQuickDrawer?: () => void
+      onOpenFullFromDrawer?: () => void
+      onPinQuickDrawer?: (pinned: boolean) => void
+      onDevToolsChanged?: (enabled: boolean) => void
+      onOpenMapFromMenu?: () => void
+      onResume?: () => void
     },
   ) {
+    this.onQualityResize = resize
     const s = g.settings
     const svgNs = 'http://www.w3.org/2000/svg'
     const rushSlot = el('rush')
@@ -556,28 +726,36 @@ export class Hud {
       this.hitArcNodes.push(arc)
       this.hitArcCache.push({ op: '0', deg: NaN, heavy: false })
     }
-    for (const [id, title, min, max, step] of controls) {
+    // Build all categorized Command Center sliders with tactical fill tracks & click-to-reset outputs
+    for (const def of SLIDER_DEFS) {
       const row = document.createElement('label')
-      row.innerHTML = `<span>${title}</span><input id="${id}" type="range" min="${min}" max="${max}" step="${step}"><output id="${id}Out"></output>`
-      el('sliders').append(row)
-      input(id).oninput = () => {
-        if (id === 'corpseDuration') {
-          const idx = Math.max(0, Math.min(CORPSE_DURATION_STEPS.length - 1, Math.round(+input(id).value)))
+      row.className = 'ccRow sliderRow'
+      row.dataset.setting = def.id
+      row.dataset.search = `${def.title.toLowerCase()} ${def.search}`
+      row.innerHTML = `<span class="ccRowLabel">${def.title}</span><input id="${def.id}" type="range" min="${def.min}" max="${def.max}" step="${def.step}"><output id="${def.id}Out" title="Click to reset to default"></output>`
+      el(def.container).append(row)
+      const inp = input(def.id)
+      const out = el(`${def.id}Out`)
+      inp.oninput = () => {
+        if (def.stepped === 'corpseDuration') {
+          const idx = Math.max(0, Math.min(CORPSE_DURATION_STEPS.length - 1, Math.round(+inp.value)))
           s.corpseDuration = CORPSE_DURATION_STEPS[idx]
         } else {
-          s[id] = +input(id).value
-          if (id === 'volume') g.fx.audio.volume = s.volume
+          ;(s as Record<string, unknown>)[def.id] = +inp.value
+          if (def.id === 'volume') g.fx.audio.volume = s.volume
         }
-        text(id + 'Out', formatControl(id, s[id]))
+        setRangeFill(inp)
+        text(`${def.id}Out`, formatSliderValue(def.id, s[def.id]))
+        this.refreshModifiedIndicators()
+        if (this.qdOpen) this.renderQuickDrawerBody()
       }
-    }
-    for (const [id, title, min, max, step] of enemyControls) {
-      const row = document.createElement('label')
-      row.innerHTML = `<span>${title}</span><input id="${id}" type="range" min="${min}" max="${max}" step="${step}"><output id="${id}Out"></output>`
-      el('enemySliders').append(row)
-      input(id).oninput = () => {
-        s[id] = +input(id).value
-        text(id + 'Out', formatMult(s[id]))
+      out.onclick = (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        if (!isSettingModified(s, def.id)) return
+        ;(s as Record<string, unknown>)[def.id] = defaults[def.id]
+        if (def.id === 'volume') g.fx.audio.volume = s.volume
+        this.prepare()
       }
     }
     const respawnTimeInput = input('respawnTime')
@@ -587,7 +765,16 @@ export class Hud {
     respawnTimeInput.oninput = () => {
       const idx = Math.max(0, Math.min(RESPAWN_TIME_STEPS.length - 1, Math.round(+respawnTimeInput.value)))
       s.respawnTime = RESPAWN_TIME_STEPS[idx]
+      setRangeFill(respawnTimeInput)
       text('respawnTimeOut', formatRespawnTime(s.respawnTime))
+      this.refreshModifiedIndicators()
+    }
+    el('respawnTimeOut').onclick = (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      if (!isSettingModified(s, 'respawnTime')) return
+      s.respawnTime = defaults.respawnTime
+      this.prepare()
     }
     for (const id of checks) {
       input(id).onchange = () => {
@@ -597,13 +784,27 @@ export class Hud {
           s[id] = input(id).checked
           if (id === 'respawn') el('respawnTimeRow').classList.toggle('muted', !s.respawn)
         }
+        this.syncCommandHeaderAndActions()
+        this.refreshModifiedIndicators()
+        if (this.qdOpen) this.syncQuickDrawerHeader()
       }
+    }
+    // Master Dev / Sandbox Tools toggle
+    input('devToolsEnabled').onchange = () => {
+      s.devToolsEnabled = input('devToolsEnabled').checked
+      this.applyDevToolsMode()
+      this.hooks?.onDevToolsChanged?.(s.devToolsEnabled)
+    }
+    this.tuneToggleEl.onclick = () => {
+      this.hooks?.onToggleQuickDrawer?.()
+      this.tuneToggleEl.blur()
     }
     this.combatToggleEl.onclick = () => {
       g.toggleHostile()
       this.lastHostile = g.settings.hostile
       this.combatToggleEl.className = g.settings.hostile ? 'live' : 'passive'
       this.combatLabelEl.textContent = g.settings.hostile ? 'ENGAGING' : 'PASSIVE'
+      if (this.qdOpen) this.syncQuickDrawerHeader()
       this.combatToggleEl.blur()
     }
     this.ammoModeBtnEl.onclick = () => {
@@ -646,7 +847,13 @@ export class Hud {
     }
     this.buildLevelMenuCards()
     this.buildLevelThreatBar()
-    input('tint').oninput = () => (s.tint = input('tint').value)
+    this.initCommandCenterChrome()
+    this.initQuickDrawer()
+    input('tint').oninput = () => {
+      s.tint = input('tint').value
+      this.syncTintSwatches()
+      this.refreshModifiedIndicators()
+    }
     selectEl('archetype').onchange = () => {
       g.setArchetype(selectEl('archetype').value as ArchetypeId, true)
       this.prepare()
@@ -654,10 +861,12 @@ export class Hud {
     selectEl('squad').onchange = () => {
       g.rebuildSquad(selectEl('squad').value as SquadPreset)
       text('add', 'Add soldier')
+      this.refreshModifiedIndicators()
     }
     selectEl('aiLevel').onchange = () => {
       g.setAILevel(selectEl('aiLevel').value as AILevel)
       text('aiSummary', AI_PROFILES[s.aiLevel].summary)
+      this.refreshModifiedIndicators()
     }
     selectEl('threatTier').onchange = () => {
       g.setThreatTier(selectEl('threatTier').value as ThreatTier)
@@ -889,25 +1098,39 @@ export class Hud {
     this.tiDirCraterNovaEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'crater_nova'))
     this.tiDirPatrolEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'spawn_patrol'))
 
-    // Sector 06 Open-World Sandbox settings bindings in Esc menu
+    // Sector 06 Open-World Sandbox settings bindings in Command Center
     selectEl('patrolDensity').onchange = () => {
       s.patrolDensity = selectEl('patrolDensity').value as OpenWorldPatrolDensity
+      this.refreshModifiedIndicators()
     }
     selectEl('syndicateAggression').onchange = () => {
       s.syndicateAggression = selectEl('syndicateAggression').value as OpenWorldAggression
+      this.refreshModifiedIndicators()
     }
     selectEl('redeployStyle').onchange = () => {
       s.redeployStyle = selectEl('redeployStyle').value as OpenWorldRedeployStyle
+      this.refreshModifiedIndicators()
     }
     input('freeSandboxRepairs').onchange = () => {
       s.freeSandboxRepairs = input('freeSandboxRepairs').checked
+      this.refreshModifiedIndicators()
     }
     input('superMobility').onchange = () => {
       s.superMobility = input('superMobility').checked
+      this.refreshModifiedIndicators()
     }
     input('overdriveMult').oninput = () => {
       s.overdriveMult = +input('overdriveMult').value
+      setRangeFill(input('overdriveMult'))
       text('overdriveMultOut', formatMult(s.overdriveMult))
+      this.refreshModifiedIndicators()
+    }
+    el('overdriveMultOut').onclick = (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      if (!isSettingModified(s, 'overdriveMult')) return
+      s.overdriveMult = defaults.overdriveMult
+      this.prepare()
     }
     el('owSaveBtn').onclick = () => {
       const ok = g.saveOpenWorld()
@@ -927,13 +1150,24 @@ export class Hud {
     const reinSizeInput = input('reinforcementSize')
     reinSizeInput.oninput = () => {
       g.setReinforcementSize(+reinSizeInput.value)
+      setRangeFill(reinSizeInput)
       text('reinforcementSizeOut', s.reinforcementSize)
+      this.refreshModifiedIndicators()
+    }
+    el('reinforcementSizeOut').onclick = (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      if (!isSettingModified(s, 'reinforcementSize')) return
+      g.setReinforcementSize(defaults.reinforcementSize)
+      this.prepare()
     }
     selectEl('friendlyResilience').onchange = () => {
       g.setFriendlyResilience(selectEl('friendlyResilience').value as FriendlyResilience)
+      this.refreshModifiedIndicators()
     }
     selectEl('enemyReinforcements').onchange = () => {
       s.enemyReinforcements = selectEl('enemyReinforcements').value as EnemyReinforcementMode
+      this.refreshModifiedIndicators()
     }
     el('callQrf').onclick = () => {
       const ok = g.callEnemyQrf()
@@ -941,16 +1175,27 @@ export class Hud {
     }
     selectEl('grenadeSupply').onchange = () => {
       g.setGrenadeSupply(selectEl('grenadeSupply').value as GrenadeSupplyMode)
+      this.refreshModifiedIndicators()
     }
     selectEl('novaDelivery').onchange = () => {
       g.setNovaDelivery(selectEl('novaDelivery').value as NovaDeliveryMode)
+      this.refreshModifiedIndicators()
     }
     selectEl('vitalOverlay').onchange = () => {
       s.vitalOverlay = selectEl('vitalOverlay').value as VitalOverlayMode
+      this.refreshModifiedIndicators()
     }
-    selectEl('view').onchange = () => (s.third = !!selectEl('view').selectedIndex)
+    selectEl('view').onchange = () => {
+      s.third = !!selectEl('view').selectedIndex
+      this.refreshModifiedIndicators()
+    }
+    selectEl('crouchMode').onchange = () => {
+      g.setCrouchMode(selectEl('crouchMode').value as CrouchMode)
+      this.refreshModifiedIndicators()
+    }
     selectEl('quality').onchange = () => {
       s.quality = +selectEl('quality').value
+      this.refreshModifiedIndicators()
       resize()
     }
     el('reset').onclick = () => {
@@ -961,6 +1206,7 @@ export class Hud {
     el('add').onclick = () => {
       text('add', g.addBot() ? `Soldiers: ${g.bots.length}` : 'Range full')
       g.sync()
+      this.syncOverviewStats()
     }
     el('defaults').onclick = () => {
       const squadChanged = s.squad !== defaults.squad
@@ -975,6 +1221,7 @@ export class Hud {
       g.setAILevel(defaults.aiLevel)
       g.setThreatTier(defaults.threatTier)
       g.setDebugOverlay(defaults.debugOverlay)
+      g.setCrouchMode(defaults.crouchMode)
       if (squadChanged) g.rebuildSquad(defaults.squad)
       g.setArchetype(defaults.archetype, true)
       this.prepare()
@@ -984,18 +1231,936 @@ export class Hud {
     this.prepare()
   }
 
+  private initCommandCenterChrome() {
+    const g = this.g
+    const s = g.settings
+
+    // Navigation buttons & panes
+    const navEls = document.querySelectorAll<HTMLButtonElement>('#ccNav .ccNavBtn[data-tab]')
+    for (let i = 0; i < navEls.length; i++) {
+      const btn = navEls[i]
+      const tab = btn.dataset.tab as CommandTab
+      this.navButtons.set(tab, btn)
+      btn.onclick = () => {
+        this.clearSearch()
+        this.setActiveTab(tab)
+      }
+    }
+    const paneEls = document.querySelectorAll<HTMLElement>('#ccMain .ccPane[data-pane]')
+    for (let i = 0; i < paneEls.length; i++) {
+      const pane = paneEls[i]
+      this.panes.set(pane.dataset.pane as CommandTab, pane)
+    }
+
+    // Search filter across all settings
+    this.ccSearchEl.oninput = () => this.applySearch(this.ccSearchEl.value)
+    this.ccSearchClearEl.onclick = () => {
+      this.clearSearch()
+      this.ccSearchEl.focus()
+    }
+    el('ccSearchReset').onclick = () => this.clearSearch()
+
+    // Quick-Action Bar buttons
+    el('ccActCombat').onclick = () => {
+      g.toggleHostile()
+      this.prepare()
+    }
+    el('ccActGod').onclick = () => {
+      s.god = !s.god
+      this.prepare()
+    }
+    el('ccActInfAmmo').onclick = () => {
+      s.infiniteAmmo = !s.infiniteAmmo
+      this.prepare()
+    }
+    el('ccActHeal').onclick = () => {
+      g.healAndResupply()
+      this.syncOverviewStats()
+      text('ccActHeal', 'Resupplied ✓')
+    }
+    el('ccActPods').onclick = () => {
+      const ok = g.callFriendlyReinforcements()
+      this.syncOverviewStats()
+      text('ccActPods', ok ? 'Pods Inbound ✓' : '+Drop Pods')
+    }
+    el('ccActCorpses').onclick = () => {
+      g.clearBattlefieldCorpses()
+      this.syncOverviewStats()
+      text('ccActCorpses', 'Corpses Cleared ✓')
+    }
+    el('ccActCraters').onclick = () => {
+      g.clearBattlefieldCraters()
+      this.syncOverviewStats()
+      text('ccActCraters', 'Craters Cleared ✓')
+    }
+    el('ccBtnClearCorpses').onclick = () => {
+      g.clearBattlefieldCorpses()
+      this.syncOverviewStats()
+    }
+    el('ccBtnClearCraters').onclick = () => {
+      g.clearBattlefieldCraters()
+      this.syncOverviewStats()
+    }
+
+    // Overview hero & cross-navigation buttons
+    el('ccHeroSectors').onclick = () => this.setActiveTab('sectors')
+    el('ccHeroMap').onclick = () => this.hooks?.onOpenMapFromMenu?.()
+    el('ccHeroDrawer').onclick = () => this.hooks?.onToggleQuickDrawer?.()
+    el('ccOpenLiveDrawer').onclick = () => this.hooks?.onToggleQuickDrawer?.()
+    el('ccGoPresets').onclick = () => this.setActiveTab('presets')
+    el('ccOpenMapFromWorld').onclick = () => this.hooks?.onOpenMapFromMenu?.()
+    el('ccDeployOpenWorld').onclick = () => this.hooks?.selectLevel?.('openworld', false)
+    el('ccAddSup250').onclick = () => {
+      if (g.grantWarSupplies(250)) this.prepare()
+    }
+    el('ccAddSup1000').onclick = () => {
+      if (g.grantWarSupplies(1000)) this.prepare()
+    }
+
+    // Per-card reset buttons
+    const resetBtns = document.querySelectorAll<HTMLButtonElement>('[data-reset-group]')
+    for (let i = 0; i < resetBtns.length; i++) {
+      const btn = resetBtns[i]
+      const groupKey = btn.dataset.resetGroup!
+      btn.onclick = () => {
+        const keys = RESET_GROUPS[groupKey]
+        if (!keys) return
+        const patch: Partial<SandboxSettings> = {}
+        for (const k of keys) {
+          ;(patch as Record<string, unknown>)[k] = defaults[k]
+        }
+        g.applySettingsPatch(patch, this.onQualityResize)
+        this.prepare()
+        this.prepareLevelMenu()
+      }
+    }
+
+    // Visual Soldier Class Cards (Overview)
+    const archWrap = el('ccArchCards')
+    archWrap.innerHTML = ''
+    for (const id of archetypeOrder) {
+      const a = archetypes[id]
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'ccArchCard'
+      btn.dataset.arch = id
+      btn.style.setProperty('--card-accent', a.accentHex)
+      const armorPct = Math.round((a.maxArmor / 100) * 100)
+      const speedPct = Math.round(((a.speedMult - 0.75) / 0.5) * 100)
+      const btPct = Math.round((a.btMaxFocus / 130) * 100)
+      btn.innerHTML = `
+        <div class="ccArchTop">
+          <span class="ccArchName">${a.name}</span>
+          <span class="ccArchTag">${a.tag}</span>
+        </div>
+        <div class="ccArchMeters">
+          <div class="ccArchMeterRow"><span>ARMOR</span><div class="ccArchTrack"><i style="width:${armorPct}%"></i></div></div>
+          <div class="ccArchMeterRow"><span>SPEED</span><div class="ccArchTrack"><i style="width:${Math.max(20, Math.min(100, speedPct))}%"></i></div></div>
+          <div class="ccArchMeterRow"><span>FOCUS</span><div class="ccArchTrack"><i style="width:${btPct}%"></i></div></div>
+        </div>
+      `
+      btn.onclick = () => {
+        g.setArchetype(id, true)
+        this.prepare()
+      }
+      archWrap.append(btn)
+      this.archCards.set(id, btn)
+    }
+
+    // Armor Accent Swatches
+    const swWrap = el('ccTintSwatches')
+    swWrap.innerHTML = ''
+    this.tintSwatches = []
+    for (const hex of TINT_SWATCHES) {
+      const sw = document.createElement('button')
+      sw.type = 'button'
+      sw.className = 'ccSwatch'
+      sw.style.background = hex
+      sw.dataset.hex = hex
+      sw.title = hex
+      sw.onclick = () => {
+        s.tint = hex
+        input('tint').value = hex
+        this.syncTintSwatches()
+        this.refreshModifiedIndicators()
+      }
+      swWrap.append(sw)
+      this.tintSwatches.push(sw)
+    }
+
+    // Build Curated Playstyle Presets (Overview strip + Full Presets tab)
+    const quickStrip = el('ccQuickPresets')
+    const fullGrid = el('ccPresetGrid')
+    quickStrip.innerHTML = ''
+    fullGrid.innerHTML = ''
+    const applyPreset = (patch: Partial<SandboxSettings>, label: string) => {
+      g.applySettingsPatch(patch, this.onQualityResize)
+      this.prepare()
+      this.prepareLevelMenu()
+      g.say(`PRESET APPLIED  /  ${label.toUpperCase()}`, 1.8)
+    }
+    for (const p of BUILTIN_PRESETS) {
+      const chip = document.createElement('button')
+      chip.type = 'button'
+      chip.className = 'ccPresetChip'
+      chip.dataset.preset = p.id
+      chip.style.setProperty('--preset-accent', p.accent)
+      chip.innerHTML = `<span>${p.name}</span><em>${p.badge}</em>`
+      chip.title = p.summary
+      chip.onclick = () => applyPreset(p.patch, p.name)
+      quickStrip.append(chip)
+
+      const card = document.createElement('div')
+      card.className = 'ccPresetCard'
+      card.dataset.preset = p.id
+      card.style.setProperty('--preset-accent', p.accent)
+      card.innerHTML = `
+        <div class="ccPresetCardHead">
+          <strong>${p.name}</strong>
+          <span>${p.badge}</span>
+        </div>
+        <p>${p.summary}</p>
+        <div class="ccPresetTags">${p.tags.map((t) => `<span>${t}</span>`).join('')}</div>
+        <button type="button" class="ccPresetApply">Apply Preset</button>
+      `
+      card.querySelector<HTMLButtonElement>('.ccPresetApply')!.onclick = () => applyPreset(p.patch, p.name)
+      fullGrid.append(card)
+    }
+
+    // Custom Profiles Save / Load / Delete
+    const profNameEl = input('ccProfileName')
+    el('ccProfileSave').onclick = () => {
+      const rawName = profNameEl.value.trim() || `Profile ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+      const saved = saveCustomProfile(rawName, s)
+      if (saved) {
+        profNameEl.value = ''
+        this.renderCustomProfiles()
+        g.say(`PROFILE SAVED  /  ${saved.name.toUpperCase()}`, 1.6)
+      }
+    }
+
+    // Config JSON Export / Import
+    const jsonArea = el<HTMLTextAreaElement>('ccJsonArea')
+    const jsonStatus = el('ccJsonStatus')
+    const setJsonStatus = (msg: string, cls: '' | 'ok' | 'err' = '') => {
+      jsonStatus.textContent = msg
+      jsonStatus.className = cls ? `ccJsonStatus ${cls}` : 'ccJsonStatus'
+    }
+    const copyConfig = (overridesOnly: boolean) => {
+      const txt = serializeSettingsJson(s, overridesOnly)
+      jsonArea.value = txt
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(txt).then(
+          () => setJsonStatus(overridesOnly ? 'Copied overrides JSON to clipboard ✓' : 'Copied full JSON to clipboard ✓', 'ok'),
+          () => setJsonStatus('Loaded JSON into box below (copy manually)', 'ok'),
+        )
+      } else {
+        setJsonStatus('Loaded JSON into box below', 'ok')
+      }
+    }
+    el('ccJsonCopyDiff').onclick = () => copyConfig(true)
+    el('ccJsonCopyFull').onclick = () => copyConfig(false)
+    el('ccJsonLoadCurrent').onclick = () => {
+      jsonArea.value = serializeSettingsJson(s, true)
+      const diffCount = Object.keys(diffSettingsFromDefaults(s)).length
+      setJsonStatus(diffCount > 0 ? `Showing ${diffCount} modified override(s)` : 'All settings at defaults', 'ok')
+    }
+    el('ccJsonImportBtn').onclick = () => {
+      const parsed = parseTuningJson(jsonArea.value)
+      if (!parsed.ok) {
+        setJsonStatus(`Import error: ${parsed.error}`, 'err')
+        return
+      }
+      g.applySettingsPatch(parsed.patch, this.onQualityResize)
+      this.prepare()
+      this.prepareLevelMenu()
+      setJsonStatus(`Applied ${parsed.count} tuning setting(s) ✓`, 'ok')
+      g.say(`CONFIG JSON APPLIED  /  ${parsed.count} SETTINGS`, 1.8)
+    }
+
+    this.renderCustomProfiles()
+  }
+
+  private renderCustomProfiles() {
+    const list = el('ccProfileList')
+    const profiles = loadCustomProfiles()
+    list.innerHTML = ''
+    if (profiles.length === 0) {
+      list.innerHTML = `<div class="ccCardSub">No custom profiles saved yet. Tune your sliders and click <b>Save Snapshot</b>.</div>`
+      return
+    }
+    for (const p of profiles) {
+      const item = document.createElement('div')
+      item.className = 'ccProfileItem'
+      const d = new Date(p.savedAt)
+      const stamp = Number.isFinite(d.getTime()) ? d.toLocaleDateString() : ''
+      const archName = p.settings.archetype ? archetypes[p.settings.archetype].name : 'Custom'
+      item.innerHTML = `
+        <div>
+          <strong>${p.name}</strong>
+          <small>${archName}${stamp ? ` · ${stamp}` : ''}</small>
+        </div>
+        <div class="ccProfileBtns">
+          <button type="button" class="apply">Apply</button>
+          <button type="button" class="del">Delete</button>
+        </div>
+      `
+      item.querySelector<HTMLButtonElement>('.apply')!.onclick = () => {
+        this.g.applySettingsPatch(p.settings, this.onQualityResize)
+        this.prepare()
+        this.prepareLevelMenu()
+        this.g.say(`PROFILE LOADED  /  ${p.name.toUpperCase()}`, 1.6)
+      }
+      item.querySelector<HTMLButtonElement>('.del')!.onclick = () => {
+        deleteCustomProfile(p.id)
+        this.renderCustomProfiles()
+      }
+      list.append(item)
+    }
+  }
+
+  private initQuickDrawer() {
+    const g = this.g
+    const s = g.settings
+
+    el('qdClose').onclick = () => this.hooks?.onCloseQuickDrawer?.()
+    el('qdOpenFull').onclick = () => this.hooks?.onOpenFullFromDrawer?.()
+    el('qdPin').onclick = () => {
+      this.qdPinned = !this.qdPinned
+      this.hooks?.onPinQuickDrawer?.(this.qdPinned)
+      this.syncQuickDrawerHeader()
+    }
+    el('qdCombat').onclick = () => {
+      g.toggleHostile()
+      this.syncQuickDrawerHeader()
+      this.prepare()
+    }
+    el('qdGod').onclick = () => {
+      s.god = !s.god
+      this.syncQuickDrawerHeader()
+      this.prepare()
+    }
+    el('qdInfAmmo').onclick = () => {
+      s.infiniteAmmo = !s.infiniteAmmo
+      this.syncQuickDrawerHeader()
+      this.prepare()
+    }
+    el('qdDebug').onclick = () => {
+      g.setDebugOverlay(!s.debugOverlay)
+      this.syncQuickDrawerHeader()
+      this.prepare()
+    }
+    el('qdHeal').onclick = () => g.healAndResupply()
+    el('qdPods').onclick = () => g.callFriendlyReinforcements()
+    el('qdQrf').onclick = () => g.callEnemyQrf()
+    el('qdCorpses').onclick = () => g.clearBattlefieldCorpses()
+    el('qdCraters').onclick = () => g.clearBattlefieldCraters()
+    el('qdExtraAction').onclick = () => {
+      if (g.territory.active) {
+        g.grantWarSupplies(500)
+      } else if (!g.isMissionMode) {
+        g.addBot()
+        g.sync()
+      } else {
+        g.reset()
+      }
+      this.syncQuickDrawerHeader()
+    }
+
+    const qdTabEls = document.querySelectorAll<HTMLButtonElement>('#qdTabs .qdTab[data-qdtab]')
+    for (let i = 0; i < qdTabEls.length; i++) {
+      const btn = qdTabEls[i]
+      btn.onclick = () => {
+        this.activeQdTab = btn.dataset.qdtab as QuickDrawerTab
+        for (let k = 0; k < qdTabEls.length; k++) {
+          qdTabEls[k].classList.toggle('active', qdTabEls[k] === btn)
+        }
+        this.renderQuickDrawerBody()
+      }
+    }
+  }
+
+  setQuickDrawerState(open: boolean, pinned: boolean, passthrough: boolean) {
+    this.qdOpen = open
+    this.qdPinned = pinned
+    this.qdPassthrough = passthrough
+    this.quickDrawerEl.hidden = !open
+    this.quickDrawerEl.classList.toggle('passthrough', passthrough)
+    el('game').classList.toggle('qd-open', open)
+    this.tuneToggleEl.classList.toggle('open', open)
+    if (open) {
+      this.syncQuickDrawerHeader()
+      this.renderQuickDrawerBody()
+    }
+  }
+
+  private syncQuickDrawerHeader() {
+    const g = this.g
+    const s = g.settings
+    const pinBtn = el('qdPin')
+    pinBtn.textContent = this.qdPinned ? 'PINNED' : 'AUTO'
+    pinBtn.classList.toggle('pinned', this.qdPinned)
+
+    const cBtn = el('qdCombat')
+    cBtn.textContent = s.hostile ? 'ENGAGING' : 'PASSIVE'
+    cBtn.className = s.hostile ? 'qdPill live' : 'qdPill'
+    el('qdGod').className = s.god ? 'qdPill on' : 'qdPill'
+    el('qdInfAmmo').className = s.infiniteAmmo ? 'qdPill on' : 'qdPill'
+    el('qdDebug').className = s.debugOverlay ? 'qdPill on' : 'qdPill'
+
+    const extraBtn = el('qdExtraAction')
+    extraBtn.textContent = g.territory.active ? '+500 Supplies' : !g.isMissionMode ? '+Soldier' : 'Restart'
+    this.qdHintEl.textContent = this.qdPassthrough ? 'PINNED · [F1] EDIT' : 'CLICK CANVAS TO TEST'
+  }
+
+  private renderQuickDrawerBody() {
+    const g = this.g
+    const s = g.settings
+    const body = this.qdBodyEl
+    body.innerHTML = ''
+
+    const addSlider = (id: NumericSettingKey) => {
+      const def = SLIDER_BY_ID.get(id)
+      if (!def) return
+      const row = document.createElement('label')
+      row.className = 'qdRow'
+      const curVal = def.stepped === 'corpseDuration' ? corpseDurationStepIndex(s.corpseDuration) : s[id]
+      row.innerHTML = `<span>${def.title}</span><input type="range" min="${def.min}" max="${def.max}" step="${def.step}" value="${curVal}"><output>${formatSliderValue(id, s[id])}</output>`
+      const rng = row.querySelector<HTMLInputElement>('input')!
+      const out = row.querySelector<HTMLOutputElement>('output')!
+      setRangeFill(rng)
+      rng.oninput = () => {
+        if (def.stepped === 'corpseDuration') {
+          const idx = Math.max(0, Math.min(CORPSE_DURATION_STEPS.length - 1, Math.round(+rng.value)))
+          s.corpseDuration = CORPSE_DURATION_STEPS[idx]
+        } else {
+          ;(s as Record<string, unknown>)[id] = +rng.value
+          if (id === 'volume') g.fx.audio.volume = s.volume
+        }
+        setRangeFill(rng)
+        out.textContent = formatSliderValue(id, s[id])
+        this.prepare()
+      }
+      body.append(row)
+    }
+
+    if (this.activeQdTab === 'playstyle') {
+      const lblA = document.createElement('div')
+      lblA.className = 'qdSectionLabel'
+      lblA.textContent = 'SOLDIER CLASS'
+      body.append(lblA)
+      const archGrid = document.createElement('div')
+      archGrid.className = 'qdMiniPills'
+      for (const id of archetypeOrder) {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.className = s.archetype === id ? 'qdMiniPill active' : 'qdMiniPill'
+        b.textContent = archetypes[id].name
+        b.onclick = () => {
+          g.setArchetype(id, true)
+          this.prepare()
+          this.renderQuickDrawerBody()
+        }
+        archGrid.append(b)
+      }
+      body.append(archGrid)
+
+      const lblP = document.createElement('div')
+      lblP.className = 'qdSectionLabel'
+      lblP.textContent = 'PLAYSTYLE PRESETS'
+      body.append(lblP)
+      const pGrid = document.createElement('div')
+      pGrid.className = 'qdMiniPills'
+      for (const p of BUILTIN_PRESETS) {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.className = 'qdMiniPill'
+        b.textContent = p.name
+        b.title = p.summary
+        b.onclick = () => {
+          g.applySettingsPatch(p.patch, this.onQualityResize)
+          this.prepare()
+          this.prepareLevelMenu()
+          this.syncQuickDrawerHeader()
+          this.renderQuickDrawerBody()
+          g.say(`PRESET  /  ${p.name.toUpperCase()}`, 1.5)
+        }
+        pGrid.append(b)
+      }
+      body.append(pGrid)
+
+      const lblT = document.createElement('div')
+      lblT.className = 'qdSectionLabel'
+      lblT.textContent = 'INSTANT WARP / BASE TELEPORT'
+      body.append(lblT)
+      const warpRow = document.createElement('div')
+      warpRow.className = 'qdRow'
+      const sel = document.createElement('select')
+      sel.style.flex = '1'
+      sel.style.maxWidth = 'none'
+      const targets = this.collectTeleportTargets()
+      for (const t of targets) {
+        const opt = document.createElement('option')
+        opt.value = t.id
+        opt.textContent = `${t.label} (${t.tag})`
+        sel.append(opt)
+      }
+      const goBtn = document.createElement('button')
+      goBtn.type = 'button'
+      goBtn.className = 'qdActBtn accent'
+      goBtn.textContent = 'Warp'
+      goBtn.onclick = () => {
+        g.devTeleportTo(sel.value, true)
+      }
+      warpRow.append(sel, goBtn)
+      body.append(warpRow)
+      return
+    }
+
+    if (this.activeQdTab === 'move') {
+      addSlider('speed')
+      addSlider('sprintMult')
+      addSlider('jumpHeight')
+      addSlider('gravity')
+      addSlider('dash')
+      addSlider('dashCooldownMult')
+      addSlider('exoFuelMult')
+      // Overdrive mult slider
+      const odRow = document.createElement('label')
+      odRow.className = 'qdRow'
+      odRow.innerHTML = `<span>Overdrive boost</span><input type="range" min="1.0" max="2.0" step="0.05" value="${s.overdriveMult}"><output>${formatMult(s.overdriveMult)}</output>`
+      const odInp = odRow.querySelector<HTMLInputElement>('input')!
+      const odOut = odRow.querySelector<HTMLOutputElement>('output')!
+      setRangeFill(odInp)
+      odInp.oninput = () => {
+        s.overdriveMult = +odInp.value
+        setRangeFill(odInp)
+        odOut.textContent = formatMult(s.overdriveMult)
+        this.prepare()
+      }
+      body.append(odRow)
+      addSlider('fov')
+      return
+    }
+
+    if (this.activeQdTab === 'combat') {
+      addSlider('bulletTimeScale')
+      addSlider('btDrainMult')
+      addSlider('btRechargeMult')
+      addSlider('vitalGrace')
+      addSlider('playerDamageMult')
+      addSlider('recoil')
+      addSlider('heBlastRadius')
+      addSlider('novaBlastRadius')
+      addSlider('airstrikeCooldownMult')
+      addSlider('podCooldownSec')
+      addSlider('gore')
+      return
+    }
+
+    if (this.activeQdTab === 'ai') {
+      const lblT = document.createElement('div')
+      lblT.className = 'qdSectionLabel'
+      lblT.textContent = 'OUTPOST THREAT TIER'
+      body.append(lblT)
+      const tGrid = document.createElement('div')
+      tGrid.className = 'qdMiniPills'
+      for (const tier of THREAT_ORDER) {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.className = s.threatTier === tier ? 'qdMiniPill active' : 'qdMiniPill'
+        b.textContent = THREAT_PROFILES[tier].shortLabel
+        b.onclick = () => {
+          g.setThreatTier(tier)
+          this.prepare()
+          this.prepareLevelMenu()
+          this.renderQuickDrawerBody()
+        }
+        tGrid.append(b)
+      }
+      body.append(tGrid)
+
+      addSlider('enemyDamage')
+      addSlider('enemyFireRate')
+      addSlider('enemyShotSpeed')
+      addSlider('stealthDetectMult')
+      addSlider('friendlyCapOverride')
+      return
+    }
+
+    // World tab in Quick Drawer
+    const addSelectRow = (
+      labelText: string,
+      options: readonly [string, string][],
+      current: string,
+      onChange: (val: string) => void,
+    ) => {
+      const row = document.createElement('label')
+      row.className = 'qdRow'
+      const span = document.createElement('span')
+      span.textContent = labelText
+      const sel = document.createElement('select')
+      for (const [val, txt] of options) {
+        const opt = document.createElement('option')
+        opt.value = val
+        opt.textContent = txt
+        if (val === current) opt.selected = true
+        sel.append(opt)
+      }
+      sel.onchange = () => {
+        onChange(sel.value)
+        this.prepare()
+      }
+      row.append(span, sel)
+      body.append(row)
+    }
+
+    addSelectRow(
+      'Patrol density',
+      [
+        ['off', 'Off'],
+        ['low', 'Low'],
+        ['standard', 'Standard'],
+        ['high', 'High'],
+      ],
+      s.patrolDensity,
+      (v) => (s.patrolDensity = v as OpenWorldPatrolDensity),
+    )
+    addSelectRow(
+      'Aggression',
+      [
+        ['off', 'Off'],
+        ['low', 'Low'],
+        ['standard', 'Standard'],
+        ['relentless', 'Relentless'],
+      ],
+      s.syndicateAggression,
+      (v) => (s.syndicateAggression = v as OpenWorldAggression),
+    )
+    addSelectRow(
+      'Redeploy style',
+      [
+        ['pod', 'Drop-Pod'],
+        ['instant', 'Instant'],
+      ],
+      s.redeployStyle,
+      (v) => (s.redeployStyle = v as OpenWorldRedeployStyle),
+    )
+    const freeRow = document.createElement('div')
+    freeRow.className = 'qdMiniPills'
+    const freeBtn = document.createElement('button')
+    freeBtn.type = 'button'
+    freeBtn.className = s.freeSandboxRepairs ? 'qdMiniPill active' : 'qdMiniPill'
+    freeBtn.textContent = s.freeSandboxRepairs ? 'Free Repairs: ON' : 'Free Repairs: OFF'
+    freeBtn.onclick = () => {
+      s.freeSandboxRepairs = !s.freeSandboxRepairs
+      this.prepare()
+      this.renderQuickDrawerBody()
+    }
+    const mapBtn = document.createElement('button')
+    mapBtn.type = 'button'
+    mapBtn.className = 'qdMiniPill'
+    mapBtn.textContent = 'Director Map [TAB]'
+    mapBtn.onclick = () => {
+      this.hooks?.onCloseQuickDrawer?.()
+      g.toggleTacticalMap(true)
+    }
+    freeRow.append(freeBtn, mapBtn)
+    body.append(freeRow)
+
+    if (g.isOpenWorldSandbox) {
+      const saveRow = document.createElement('div')
+      saveRow.className = 'qdMiniPills'
+      const sv = document.createElement('button')
+      sv.type = 'button'
+      sv.className = 'qdMiniPill'
+      sv.textContent = 'Save World'
+      sv.onclick = () => {
+        const ok = g.saveOpenWorld()
+        g.say(ok ? 'OPEN WORLD SAVED' : 'SAVE FAILED', 1.6)
+      }
+      const ld = document.createElement('button')
+      ld.type = 'button'
+      ld.className = 'qdMiniPill'
+      ld.textContent = 'Load World'
+      ld.disabled = !hasOpenWorldSave()
+      ld.onclick = () => {
+        g.loadOpenWorld()
+        this.prepare()
+      }
+      saveRow.append(sv, ld)
+      body.append(saveRow)
+    } else {
+      const depBtn = document.createElement('button')
+      depBtn.type = 'button'
+      depBtn.className = 'qdActBtn accent'
+      depBtn.textContent = 'Deploy Sector 06 (Redrock Expanse)'
+      depBtn.onclick = () => {
+        this.hooks?.onCloseQuickDrawer?.()
+        this.hooks?.selectLevel?.('openworld', false)
+      }
+      body.append(depBtn)
+    }
+  }
+
+  getActiveTab(): CommandTab {
+    return this.activeTab
+  }
+
+  setActiveTab(tab: CommandTab) {
+    const resolved: CommandTab = !this.g.settings.devToolsEnabled && DEV_ONLY_TABS.has(tab) ? 'overview' : tab
+    this.activeTab = resolved
+    for (const [id, btn] of this.navButtons) {
+      btn.classList.toggle('active', id === resolved)
+    }
+    for (const [id, pane] of this.panes) {
+      pane.classList.toggle('active', id === resolved)
+    }
+    if (resolved === 'sectors') this.prepareLevelMenu()
+    if (resolved === 'overview') this.syncOverviewStats()
+    if (resolved === 'world') this.syncWorldTab()
+    if (resolved === 'presets') this.renderCustomProfiles()
+  }
+
+  hasActiveSearch(): boolean {
+    return this.ccMainEl.classList.contains('searching') || this.ccSearchEl.value.trim().length > 0
+  }
+
+  clearSearch() {
+    if (!this.ccSearchEl.value && !this.ccMainEl.classList.contains('searching')) return
+    this.ccSearchEl.value = ''
+    this.applySearch('')
+  }
+
+  private applySearch(rawQuery: string) {
+    const q = rawQuery.trim().toLowerCase()
+    const searching = q.length > 0
+    this.ccMainEl.classList.toggle('searching', searching)
+    this.ccSearchClearEl.hidden = !searching
+    this.ccSearchBannerEl.hidden = !searching
+    this.ccSearchCountEl.hidden = !searching
+
+    const devOn = this.g.settings.devToolsEnabled
+    const rows = this.ccMainEl.querySelectorAll<HTMLElement>('[data-search]')
+    let totalMatches = 0
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]
+      if (!searching) {
+        delete row.dataset.searchMatch
+        continue
+      }
+      const inDevHidden = !devOn && !!row.closest('[data-dev-only="true"]')
+      const hay = `${row.dataset.search ?? ''} ${row.textContent ?? ''}`.toLowerCase()
+      const matched = !inDevHidden && !row.hidden && hay.includes(q)
+      row.dataset.searchMatch = matched ? 'true' : 'false'
+      if (matched) totalMatches++
+    }
+
+    const cards = this.ccMainEl.querySelectorAll<HTMLElement>('.ccCard')
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i]
+      if (!searching) {
+        delete card.dataset.searchEmpty
+        continue
+      }
+      const hasMatch = !!card.querySelector('[data-search-match="true"]')
+      card.dataset.searchEmpty = hasMatch ? 'false' : 'true'
+    }
+
+    for (const [, pane] of this.panes) {
+      if (!searching) {
+        delete pane.dataset.searchEmpty
+        continue
+      }
+      const hasMatch = !!pane.querySelector('[data-search-match="true"]')
+      pane.dataset.searchEmpty = hasMatch ? 'false' : 'true'
+    }
+
+    if (searching) {
+      this.ccSearchCountEl.textContent = `${totalMatches}`
+      this.ccSearchSummaryEl.textContent =
+        totalMatches > 0
+          ? `Found ${totalMatches} matching control${totalMatches === 1 ? '' : 's'} for "${rawQuery.trim()}"`
+          : `No settings matched "${rawQuery.trim()}"`
+    }
+  }
+
+  private applyDevToolsMode() {
+    const devOn = this.g.settings.devToolsEnabled
+    input('devToolsEnabled').checked = devOn
+    this.menuEl.classList.toggle('player-mode', !devOn)
+    document.querySelector('.ccDevSwitch')?.classList.toggle('off', !devOn)
+    this.tuneToggleEl.hidden = !devOn
+    this.tuneSepEl.hidden = !devOn
+    this.helpTuneHintEl.innerHTML = devOn
+      ? 'Quick-Tune / Sectors <kbd>F1</kbd> <kbd>F2</kbd>'
+      : 'Sector / World select <kbd>F2</kbd>'
+    if (!devOn && DEV_ONLY_TABS.has(this.activeTab)) {
+      this.setActiveTab('overview')
+    }
+    if (this.ccSearchEl.value.trim()) this.applySearch(this.ccSearchEl.value)
+  }
+
+  private syncTintSwatches() {
+    const cur = this.g.settings.tint.toLowerCase()
+    for (const sw of this.tintSwatches) {
+      sw.classList.toggle('active', (sw.dataset.hex ?? '').toLowerCase() === cur)
+    }
+  }
+
+  private collectTeleportTargets(): { id: string; label: string; tag: string; cls: string }[] {
+    const g = this.g
+    const list: { id: string; label: string; tag: string; cls: string }[] = [
+      { id: 'spawn', label: `${g.sector.title} Spawn`, tag: 'SPAWN', cls: 'friendly' },
+    ]
+    if (g.sector.fastTravelPoints) {
+      for (const ft of g.sector.fastTravelPoints) {
+        if (!ft.baseId) {
+          list.push({ id: ft.id, label: ft.label, tag: 'FOB', cls: 'friendly' })
+        }
+      }
+    }
+    if (g.territory.active) {
+      for (const b of g.territory.bases) {
+        const cls = b.status === 'captured' || b.status === 'contested' ? 'friendly' : 'hostile'
+        list.push({
+          id: b.spec.id,
+          label: b.spec.name,
+          tag: b.status === 'captured' ? 'AEGIS' : b.status === 'destroyed' ? 'RUIN' : `T${b.spec.tier}`,
+          cls,
+        })
+      }
+    }
+    return list
+  }
+
+  private syncWorldTab() {
+    const g = this.g
+    el('ccDeployOpenWorld').hidden = g.isOpenWorldSandbox
+    const hasTerritory = g.territory.active
+    text('ccSuppliesVal', hasTerritory ? String(g.territory.warSupplies) : 'N/A (Territory / S06)')
+    ;(el('ccAddSup250') as HTMLButtonElement).disabled = !hasTerritory
+    ;(el('ccAddSup1000') as HTMLButtonElement).disabled = !hasTerritory
+
+    const tpGrid = el('ccTeleportList')
+    tpGrid.innerHTML = ''
+    for (const t of this.collectTeleportTargets()) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = `ccTeleportBtn ${t.cls}`
+      btn.innerHTML = `<span>${t.label}</span><em>${t.tag}</em>`
+      btn.onclick = () => {
+        if (g.devTeleportTo(t.id, true)) {
+          this.hooks?.onResume?.()
+        }
+      }
+      tpGrid.append(btn)
+    }
+
+    const dUse = g.destruction.getUsageCounts()
+    const seed = g.getSeed()
+    let stats =
+      `SECTOR: ${g.sector.title.toUpperCase()} (${g.mode}) · SEED: ${seed === null ? 'RANDOM' : seed}\n` +
+      `FORCES: ${g.activeFriendlyCount()}/${g.friendlyCap()} AEGIS · ${g.activeEnemyCount()} HOSTILE · ${g.corpses.length} CORPSES\n` +
+      `DESTRUCTION: ${dUse.carves}/${dUse.maxCarves} CARVES`
+    if (g.sector.openWorld) {
+      const tel = g.sector.openWorld.getTelemetry()
+      stats +=
+        `\nOPEN WORLD: HF ${tel.terrain.activeHeightfields} · CRATERS ${tel.terrain.totalCraters} · BASES ${tel.cells.basesHydrated}/${tel.cells.basesTotal} HYDRATED` +
+        `\nA-LIFE: ${tel.director.hydratedSquads} HYDRATED / ${tel.director.virtualSquads} VIRTUAL · SKIRMISHES ${tel.director.skirmishes}`
+    }
+    text('ccWorldStats', stats)
+  }
+
+  private syncOverviewStats() {
+    const g = this.g
+    const meta = getSectorMeta(g.mode)
+    text('ccHeroEyebrow', `ACTIVE OPERATION // ${meta.code}`)
+    text('ccHeroTitle', meta.name.toUpperCase())
+    text('ccHeroDesc', meta.description)
+    text('ovKills', String(g.kills).padStart(2, '0'))
+    text('ovAllies', `${g.activeFriendlyCount()} / ${g.friendlyCap()}`)
+    text('ovEnemies', String(g.activeEnemyCount()))
+    text(
+      'ovTerritory',
+      g.territory.active ? `${g.territory.controlPct}% · ${g.territory.warSupplies} SUP` : meta.kind.toUpperCase(),
+    )
+    const dUse = g.destruction.getUsageCounts()
+    text('ovCarves', `${dUse.carves}/${dUse.maxCarves} · ${g.corpses.length}`)
+    for (const [id, btn] of this.archCards) {
+      btn.classList.toggle('active', g.settings.archetype === id)
+    }
+  }
+
+  private syncCommandHeaderAndActions() {
+    const g = this.g
+    const s = g.settings
+    const meta = getSectorMeta(g.mode)
+    text('ccSectorChip', `${meta.code} · ${meta.name.toUpperCase()}`)
+    text('ccClassChip', archetypes[s.archetype].name.toUpperCase())
+    text('ccThreatChip', THREAT_PROFILES[s.threatTier].shortLabel)
+
+    const actCombat = el('ccActCombat')
+    actCombat.classList.toggle('live', s.hostile)
+    actCombat.querySelector('span')!.textContent = s.hostile ? 'Combat: ENGAGING' : 'Combat: PASSIVE'
+    el('ccActGod').classList.toggle('active', s.god)
+    el('ccActInfAmmo').classList.toggle('active', s.infiniteAmmo)
+    text('ccActHeal', 'Heal & Resupply')
+    text('ccActPods', '+Drop Pods')
+    text('ccActCorpses', 'Clear Corpses')
+    text('ccActCraters', 'Clear Craters')
+  }
+
+  private refreshModifiedIndicators() {
+    const s = this.g.settings
+    const diff = diffSettingsFromDefaults(s)
+    // Ignore devToolsEnabled from modified tuning count so turning preview mode off doesn't look like a tuning drift
+    delete diff.devToolsEnabled
+    const totalMod = Object.keys(diff).length
+
+    const modChip = el('ccModChip')
+    modChip.hidden = totalMod === 0
+    if (totalMod > 0) modChip.textContent = `${totalMod} MODIFIED`
+
+    const defBadge = el('defaultsBadge')
+    defBadge.hidden = totalMod === 0
+    if (totalMod > 0) defBadge.textContent = String(totalMod)
+
+    // Per-row modified highlight
+    const settingRows = this.ccMainEl.querySelectorAll<HTMLElement>('[data-setting]')
+    for (let i = 0; i < settingRows.length; i++) {
+      const row = settingRows[i]
+      const key = row.dataset.setting as keyof SandboxSettings
+      row.classList.toggle('modified', isSettingModified(s, key))
+    }
+
+    // Per-tab modified count badges
+    for (const [tab, keys] of Object.entries(TAB_SETTINGS_MAP) as [CommandTab, readonly (keyof SandboxSettings)[]][]) {
+      const badge = document.querySelector<HTMLElement>(`.ccTabBadge[data-badge="${tab}"]`)
+      if (!badge) continue
+      let count = 0
+      for (let i = 0; i < keys.length; i++) {
+        if (isSettingModified(s, keys[i])) count++
+      }
+      badge.hidden = count === 0
+      if (count > 0) badge.textContent = String(count)
+    }
+  }
+
   private buildLevelMenuCards() {
     this.levelGridEl.innerHTML = ''
     this.levelCards.clear()
     for (const meta of SECTOR_CATALOG) {
       const card = document.createElement('div')
-      card.className = 'levelCard'
+      card.className = meta.id === 'openworld' ? 'levelCard featured' : 'levelCard'
       card.dataset.sector = meta.id
       card.style.setProperty('--card-accent', meta.accent)
       card.innerHTML = `
         <div class="levelCardTop">
           <span class="levelCode">${meta.code}</span>
           <div class="levelBadges">
+            ${meta.id === 'openworld' ? '<span class="levelMainPill">MAIN OPEN WORLD</span>' : ''}
             <span class="levelActivePill" hidden>ACTIVE</span>
             <kbd>${meta.key}</kbd>
           </div>
@@ -1084,38 +2249,43 @@ export class Hud {
     selectEl('vitalOverlay').value = s.vitalOverlay
     selectEl('grenadeSupply').value = s.grenadeSupply
     selectEl('novaDelivery').value = s.novaDelivery
-    input('reinforcementSize').value = String(s.reinforcementSize)
+    const reinInp = input('reinforcementSize')
+    reinInp.value = String(s.reinforcementSize)
+    setRangeFill(reinInp)
     text('reinforcementSizeOut', s.reinforcementSize)
     selectEl('friendlyResilience').value = s.friendlyResilience
     selectEl('enemyReinforcements').value = s.enemyReinforcements
     text('callQrf', 'Call Enemy QRF')
     selectEl('view').selectedIndex = +s.third
-    for (const [id] of controls) {
-      input(id).value =
-        id === 'corpseDuration' ? String(corpseDurationStepIndex(s.corpseDuration)) : String(s[id])
-      text(id + 'Out', formatControl(id, s[id]))
+    selectEl('crouchMode').value = s.crouchMode
+    for (const def of SLIDER_DEFS) {
+      const inp = input(def.id)
+      inp.value =
+        def.stepped === 'corpseDuration' ? String(corpseDurationStepIndex(s.corpseDuration)) : String(s[def.id])
+      setRangeFill(inp)
+      text(`${def.id}Out`, formatSliderValue(def.id, s[def.id]))
     }
-    for (const [id] of enemyControls) {
-      input(id).value = String(s[id])
-      text(id + 'Out', formatMult(s[id]))
-    }
-    input('respawnTime').value = String(respawnTimeStepIndex(s.respawnTime))
+    const respInp = input('respawnTime')
+    respInp.value = String(respawnTimeStepIndex(s.respawnTime))
+    setRangeFill(respInp)
     text('respawnTimeOut', formatRespawnTime(s.respawnTime))
     el('squadRow').hidden = isMission
     el('respawnRow').hidden = isMission
     el('respawnTimeRow').hidden = isMission
     el('respawnTimeRow').classList.toggle('muted', !s.respawn)
     el('add').hidden = isMission
-    el('openWorldSettings').hidden = !this.g.isOpenWorldSandbox
     selectEl('patrolDensity').value = s.patrolDensity
     selectEl('syndicateAggression').value = s.syndicateAggression
     selectEl('redeployStyle').value = s.redeployStyle
     input('freeSandboxRepairs').checked = s.freeSandboxRepairs
     input('superMobility').checked = s.superMobility
-    input('overdriveMult').value = String(s.overdriveMult)
+    const odInp = input('overdriveMult')
+    odInp.value = String(s.overdriveMult)
+    setRangeFill(odInp)
     text('overdriveMultOut', formatMult(s.overdriveMult))
     const hasSave = hasOpenWorldSave()
-    ;(el('owLoadBtn') as HTMLButtonElement).disabled = !hasSave
+    ;(el('owSaveBtn') as HTMLButtonElement).disabled = !this.g.isOpenWorldSandbox
+    ;(el('owLoadBtn') as HTMLButtonElement).disabled = !this.g.isOpenWorldSandbox || !hasSave
     this.tmapLoadBtnEl.disabled = !hasSave
     text('owSaveBtn', 'Save World')
     text('owLoadBtn', hasSave ? 'Load World' : 'No Save')
@@ -1123,8 +2293,15 @@ export class Hud {
     for (const id of checks) input(id).checked = s[id]
     selectEl('quality').value = String(s.quality)
     input('tint').value = s.tint
+    this.syncTintSwatches()
     text('add', 'Add soldier')
     text('reset', this.g.isOpenWorldSandbox ? 'Reset Frontier' : isMission ? 'Restart mission' : 'Reset range')
+    this.applyDevToolsMode()
+    this.syncCommandHeaderAndActions()
+    this.syncOverviewStats()
+    this.syncWorldTab()
+    this.refreshModifiedIndicators()
+    if (this.qdOpen) this.syncQuickDrawerHeader()
   }
 
   private refreshOpenWorldInspector(force = false) {
@@ -1167,7 +2344,7 @@ export class Hud {
     this.tiMetaEl.textContent = `${bp?.regionLabel ?? 'FRONTIER'} · TIER ${base.spec.tier} · ${base.spec.perkSummary}`
     this.tiStatsEl.hidden = false
     this.tiActionsEl.hidden = false
-    this.tiDirectorEl.hidden = false
+    this.tiDirectorEl.hidden = !g.settings.devToolsEnabled
 
     const integ = quote ? quote.integrityPct : 100
     this.tiIntegrityEl.textContent = `${integ}%`
@@ -2557,10 +3734,10 @@ export class Hud {
     let magRatio = 1
     let magCol = meta.barColor
     if (gun) {
-      const ammoStr = String(g.mags[g.kit])
+      const ammoStr = g.settings.infiniteAmmo ? '∞' : String(g.mags[g.kit])
       if (ammoStr !== this.lastAmmoText) this.ammoValEl.textContent = this.lastAmmoText = ammoStr
-      magRatio = g.mags[g.kit] / gun.magSize
-      magCol = gun.barColor
+      magRatio = g.settings.infiniteAmmo ? 1 : g.mags[g.kit] / gun.magSize
+      magCol = g.settings.infiniteAmmo ? '#5cf4ff' : gun.barColor
     } else if (wId === 'airstrike' || wId === 'novastrike') {
       const as = g.airstrike
       const ammoStr = as.active ? 'INB' : as.cooldown > 0 ? `${Math.ceil(as.cooldown)}s` : 'RDY'
@@ -2823,6 +4000,14 @@ export class Hud {
     if (showDebug !== this.lastDebugHudVisible) {
       this.lastDebugHudVisible = showDebug
       this.debugHudEl.hidden = !showDebug
+    }
+    if (this.qdOpen) {
+      this.qdTelemetryTick++
+      if (this.qdTelemetryTick % 6 === 0) {
+        const spd = Math.hypot(g.velocity.x, g.velocity.z)
+        const dUse = g.destruction.getUsageCounts()
+        this.qdTelemetryEl.textContent = `${spd.toFixed(1)}m/s · Y${g.renderPosition.y.toFixed(1)} · ${activeAllies}A/${g.activeEnemyCount()}E · CSG ${dUse.carves}`
+      }
     }
     if (showDebug) {
       const t = g.telemetry

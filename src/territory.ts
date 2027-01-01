@@ -459,6 +459,7 @@ export class TerritoryController {
     kind: SubsystemKind,
     sector: SectorInstance,
     bots?: readonly MissionBotView[],
+    dehydratedEnemyCount = 0,
   ): {
     coreLostNow: boolean
     commsCutNow: boolean
@@ -493,12 +494,13 @@ export class TerritoryController {
       b.captureProgress = 0
       b.status = 'core_destroyed'
       sector.setBaseCaptureVisualAt?.(baseId, 'destroyed', 0)
-      // If all defenders at this base are already wiped, mark base destroyed right away!
+      // If all defenders at this base are already wiped (including dehydrated Sector 06 garrisons),
+      // mark base destroyed right away!
       if (bots) {
         const aliveAtBase = bots.filter(
           (m) => m.alive && m.team === 'enemy' && m.ai.baseId === baseId,
         ).length
-        if (aliveAtBase === 0) {
+        if (aliveAtBase + Math.max(0, dehydratedEnemyCount) === 0) {
           this.finalizeBaseDestroyed(b, sector, false)
           out.baseDestroyedNow = true
           out.theaterCompletedNow = this.checkTheaterComplete()
@@ -650,6 +652,7 @@ export class TerritoryController {
       inboundGunshipCount: number
       /** Sector 06 only: surviving enemy count of a DEHYDRATED base garrison (0 for hydrated/neutral bases). */
       getDehydratedEnemyCount?: (baseId: string) => number
+      stealthDetectMult?: number
     },
   ): TerritoryTickResult {
     const res: TerritoryTickResult = {
@@ -855,7 +858,8 @@ export class TerritoryController {
           bot.ai.lkpAge = 0
           if (wasPatrol) res.spottedNew = true
           const rangeSpeed = spottedDist < 8 ? 1.75 : spottedDist < 18 ? 1.15 : 0.85
-          bot.ai.spotTimer += worldDt * rangeSpeed
+          const detectMult = Math.max(0, opts.stealthDetectMult ?? 1)
+          bot.ai.spotTimer += worldDt * rangeSpeed * detectMult
           if (bot.ai.spotTimer >= FRONTIER_REFLEX_SPOT_SEC) {
             bot.ai.alertState = 'alert'
             bot.ai.spotTimer = FRONTIER_REFLEX_SPOT_SEC

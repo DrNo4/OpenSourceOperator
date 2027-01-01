@@ -156,11 +156,13 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await expect(page.locator('#archName')).toHaveText('VANGUARD')
   await expect(page.locator('#gunName')).toContainText('CONDUIT')
 
-  // Esc Menu: verify tuning controls, Corpse duration steps, Respawn time steps, class select, add bot, reset
+  // Esc Command Center: verify tabbed tuning controls, Corpse duration steps, Respawn time steps, class select, add bot, reset
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="operator"]').click()
   await expect(page.locator('#bulletTimeScale')).toBeVisible()
   await expect(page.locator('#vitalGrace')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="arsenal"]').click()
   await expect(page.locator('#gore')).toBeVisible()
   await expect(page.locator('#corpseDuration')).toBeVisible()
   await expect(page.locator('#corpseDurationOut')).toHaveText('5 min')
@@ -176,6 +178,7 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
     await page.locator('#corpseDuration').dispatchEvent('input')
     await expect(page.locator('#corpseDurationOut')).toHaveText(label)
   }
+  await page.locator('#ccNav .ccNavBtn[data-tab="ai"]').click()
   await expect(page.locator('#respawnTime')).toBeVisible()
   await expect(page.locator('#respawnTimeOut')).toHaveText('7.5s')
   for (const [stepIdx, label] of [
@@ -192,15 +195,18 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await page.locator('#respawn').uncheck()
   await expect(page.locator('#respawnTimeRow')).toHaveClass(/muted/)
   await page.locator('#defaults').click()
-  await expect(page.locator('#corpseDurationOut')).toHaveText('5 min')
   await expect(page.locator('#respawnTimeOut')).toHaveText('7.5s')
   await expect(page.locator('#respawnTimeRow')).not.toHaveClass(/muted/)
+  await page.locator('#ccNav .ccNavBtn[data-tab="arsenal"]').click()
+  await expect(page.locator('#corpseDurationOut')).toHaveText('5 min')
   // Configurable Jump height slider (0.5m..12.0m) & Soldier AI selector (standard/advanced/apex)
+  await page.locator('#ccNav .ccNavBtn[data-tab="operator"]').click()
   await expect(page.locator('#jumpHeight')).toBeVisible()
   await expect(page.locator('#jumpHeightOut')).toHaveText('3.0m')
   await page.locator('#jumpHeight').fill('6.5')
   await page.locator('#jumpHeight').dispatchEvent('input')
   await expect(page.locator('#jumpHeightOut')).toHaveText('6.5m')
+  await page.locator('#ccNav .ccNavBtn[data-tab="ai"]').click()
   await expect(page.locator('#aiLevel')).toHaveValue('advanced')
   await expect(page.locator('#aiSummary')).toContainText('Stealth')
   await page.locator('#aiLevel').selectOption('apex')
@@ -208,10 +214,12 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await page.locator('#aiLevel').selectOption('standard')
   await expect(page.locator('#aiSummary')).toContainText('Classic')
   await page.locator('#defaults').click()
-  await expect(page.locator('#jumpHeightOut')).toHaveText('3.0m')
   await expect(page.locator('#aiLevel')).toHaveValue('advanced')
+  await page.locator('#ccNav .ccNavBtn[data-tab="operator"]').click()
+  await expect(page.locator('#jumpHeightOut')).toHaveText('3.0m')
   await page.locator('#archetype').selectOption('reaper')
   await page.locator('#archetype').selectOption('vanguard')
+  await page.locator('#ccNav .ccNavBtn[data-tab="ai"]').click()
   await page.locator('#squad').selectOption('heavy')
   await page.locator('#squad').selectOption('mixed')
   await page.locator('#hostile').check()
@@ -287,6 +295,7 @@ test('lifecycle & HUD hardening: composited markers across resize, paused qualit
   // Pause, change render scale & restore defaults while paused, then verify canvas dimensions & clean resume
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="settings"]').click()
   await page.locator('#quality').selectOption('0.7')
   await page.locator('#defaults').click()
   const canvasDims = await page.locator('#viewport').evaluate((c) => {
@@ -337,6 +346,7 @@ test('pointer lock recovers cleanly after using menu and allows full 360+ degree
   // 2. Open menu with Escape, interact with menu controls, and simulate Escape resume lock rejection
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="operator"]').click()
   await page.locator('#vitalOverlay').selectOption('always')
   await page.evaluate(() => {
     ;(window as unknown as { __rejectLockCalls: number }).__rejectLockCalls = 1
@@ -572,6 +582,7 @@ test('HUD hardening pass 3: stacked hotbar resets cleanly from kit 0 & Dash bar 
   await page.keyboard.press('KeyQ')
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="operator"]').click()
   await page.locator('#archetype').selectOption('reaper')
   await page.locator('#resume').click()
   await expect(page.locator('#hud')).toBeVisible()
@@ -902,6 +913,278 @@ test('hardening H1 & H2: LMB confirm of [X] orbital drop zone never discharges V
   await page.waitForTimeout(250)
   await expect(page.locator('#ammo strong')).toHaveText('40')
   await expect(page.locator('#combatToggle')).toHaveClass(/live/)
+
+  expect(errors).toEqual([])
+})
+
+test('Ctrl+W close protection: fullscreen keyboard lock, beforeunload guard, repeat prevention, HUD clearance, and Toggle Crouch mode', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+
+  await page.addInitScript(() => {
+    const win = window as unknown as {
+      __kbLog: Array<{ op: 'lock' | 'unlock'; keys?: string[]; rejected?: boolean }>
+      __kbRejectNext: number
+      __kbDelayMs: number
+    }
+    win.__kbLog = []
+    win.__kbRejectNext = 0
+    win.__kbDelayMs = 0
+    const nav = navigator as Navigator & {
+      keyboard?: { lock?: (keys?: string[]) => Promise<void>; unlock?: () => void }
+    }
+    if (nav.keyboard && typeof nav.keyboard.lock === 'function') {
+      const origLock = nav.keyboard.lock.bind(nav.keyboard)
+      nav.keyboard.lock = async (keys?: string[]) => {
+        if (win.__kbDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, win.__kbDelayMs))
+        }
+        if (win.__kbRejectNext > 0) {
+          win.__kbRejectNext--
+          win.__kbLog.push({ op: 'lock', keys: keys ? [...keys] : undefined, rejected: true })
+          throw new DOMException('Keyboard lock denied', 'SecurityError')
+        }
+        win.__kbLog.push({ op: 'lock', keys: keys ? [...keys] : undefined, rejected: false })
+        await origLock(keys)
+      }
+      const origUnlock = nav.keyboard.unlock?.bind(nav.keyboard)
+      nav.keyboard.unlock = () => {
+        win.__kbLog.push({ op: 'unlock' })
+        origUnlock?.()
+      }
+    }
+  })
+
+  await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
+  await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
+
+  // 0. Verify #stats never collides with #compass across desktop and compact viewports
+  for (const vp of [
+    { width: 1920, height: 1080 },
+    { width: 1366, height: 768 },
+    { width: 1280, height: 720 },
+    { width: 1024, height: 768 },
+    { width: 800, height: 600 },
+  ]) {
+    await page.setViewportSize(vp)
+    const clearance = await page.evaluate(() => {
+      const compass = document.getElementById('compass')!.getBoundingClientRect()
+      const stats = document.getElementById('stats')!.getBoundingClientRect()
+      return { compassRight: compass.right, statsLeft: stats.left, gap: stats.left - compass.right }
+    })
+    expect(
+      clearance.gap,
+      `#stats overlapped #compass at ${vp.width}x${vp.height}: ${JSON.stringify(clearance)}`,
+    ).toBeGreaterThanOrEqual(0)
+  }
+  await page.setViewportSize({ width: 1366, height: 768 })
+
+  const checkBeforeUnloadPrevented = () =>
+    page.evaluate(() => {
+      const ev = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(ev)
+      return ev.defaultPrevented
+    })
+
+  // 1. Before entering active play (ready state), beforeunload does NOT block closing the tab
+  expect(await checkBeforeUnloadPrevented()).toBe(false)
+
+  // Enter gameplay
+  await page.mouse.click(683, 384)
+  await expect(page.locator('#prompt')).toBeHidden()
+
+  // 2. While actively running, beforeunload DOES guard against accidental Ctrl+W tab closure
+  expect(await checkBeforeUnloadPrevented()).toBe(true)
+
+  // 3. Repeat keydown & Ctrl+Shift gameplay combos while crouched are prevented; DevTools shortcuts stay unblocked
+  await page.keyboard.down('ControlLeft')
+  await expect(page.locator('#stanceBadge')).toBeVisible()
+  const keyChecks = await page.evaluate(() => {
+    const dispatch = (init: KeyboardEventInit) => {
+      const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+      window.dispatchEvent(ev)
+      return ev.defaultPrevented
+    }
+    return {
+      ctrlWRepeat: dispatch({ code: 'KeyW', key: 'w', ctrlKey: true, repeat: true }),
+      ctrlShiftW: dispatch({ code: 'KeyW', key: 'W', ctrlKey: true, shiftKey: true }),
+      ctrlShiftR: dispatch({ code: 'KeyR', key: 'R', ctrlKey: true, shiftKey: true }),
+      ctrlShiftQ: dispatch({ code: 'KeyQ', key: 'Q', ctrlKey: true, shiftKey: true }),
+      ctrlShiftT: dispatch({ code: 'KeyT', key: 'T', ctrlKey: true, shiftKey: true }),
+      ctrlShiftI: dispatch({ code: 'KeyI', key: 'I', ctrlKey: true, shiftKey: true }),
+      ctrlShiftC: dispatch({ code: 'KeyC', key: 'C', ctrlKey: true, shiftKey: true }),
+    }
+  })
+  expect(keyChecks).toEqual({
+    ctrlWRepeat: true,
+    ctrlShiftW: true,
+    ctrlShiftR: true,
+    ctrlShiftQ: true,
+    ctrlShiftT: true,
+    ctrlShiftI: false,
+    ctrlShiftC: false,
+  })
+
+  // 4. Cancelling beforeunload clears held keys so ControlLeft/KeyW never stick down, AND blur/pointerlock while crouching still guards unload
+  await page.keyboard.down('KeyW')
+  expect(await checkBeforeUnloadPrevented()).toBe(true)
+  // After beforeunload prevented unload, held keys were cleared so releasing isn't needed to stand up
+  await expect(page.locator('#stanceBadge')).toBeHidden()
+  await page.keyboard.up('KeyW')
+  await page.keyboard.up('ControlLeft')
+
+  // Re-crouch, then verify pointerlockchange drop while crouched still guards immediate beforeunload
+  await page.keyboard.down('ControlLeft')
+  await expect(page.locator('#stanceBadge')).toBeVisible()
+  const unlockCrouchUnloadGuarded = await page.evaluate(() => {
+    document.exitPointerLock()
+    const ev = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(ev)
+    return ev.defaultPrevented
+  })
+  expect(unlockCrouchUnloadGuarded).toBe(true)
+  await page.keyboard.up('ControlLeft')
+  await expect(page.locator('#menu')).toBeVisible()
+
+  // Resume, then explicitly pause via Escape -> beforeunload does NOT block intentional close while paused
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  expect(await checkBeforeUnloadPrevented()).toBe(false)
+
+  // 5. Rejected keyboard.lock() in fullscreen must NOT display the false "CTRL+W CAPTURE ACTIVE" toast
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
+  await page.evaluate(() => {
+    ;(window as unknown as { __kbRejectNext: number }).__kbRejectNext = 4
+  })
+  await page.keyboard.press('F11')
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true)
+  await expect(page.locator('#message')).toHaveText('FULLSCREEN ACTIVE')
+  await page.keyboard.press('F11')
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false)
+
+  // 6. Fullscreen (F11) engages Keyboard Lock with KeyW (and WITHOUT Tab so Alt+Tab isn't trapped),
+  //    narrows to ['Escape'] on pause, defers Esc resume on hold vs tap, and unlocks on exit
+  await page.evaluate(() => {
+    ;(window as unknown as { __kbRejectNext: number }).__kbRejectNext = 0
+  })
+  await page.keyboard.press('F11')
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true)
+  await expect(page.locator('#fullscreenToggle')).toHaveClass(/active/)
+  await expect(page.locator('#message')).toContainText('CTRL+W CAPTURE ACTIVE')
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const log = (window as unknown as { __kbLog: Array<{ op: string; keys?: string[]; rejected?: boolean }> })
+          .__kbLog
+        const last = log[log.length - 1]
+        return (
+          last?.op === 'lock' &&
+          !last.rejected &&
+          Boolean(last.keys?.includes('KeyW')) &&
+          !last.keys?.includes('Tab')
+        )
+      }),
+    )
+    .toBe(true)
+
+  // Pausing while in fullscreen narrows keyboard lock to Escape only (so Ctrl+W works while paused)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await expect(page.locator('#menuFullscreen')).toHaveClass(/active/)
+  await expect(page.locator('#menuFullscreen')).toHaveAttribute('aria-pressed', 'true')
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const log = (window as unknown as { __kbLog: Array<{ op: string; keys?: string[]; rejected?: boolean }> })
+          .__kbLog
+        const last = log[log.length - 1]
+        return last?.op === 'lock' && !last.rejected && last.keys?.length === 1 && last.keys[0] === 'Escape'
+      }),
+    )
+    .toBe(true)
+
+  // Holding Esc while paused in fullscreen does NOT immediately unpause into combat; short tap DOES resume
+  await page.keyboard.down('Escape')
+  await page.waitForTimeout(420)
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.keyboard.up('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeHidden()
+
+  // Rapid pause -> resume under delayed keyboard.lock() converges cleanly to PLAY lock (no out-of-order stale lock)
+  await page.evaluate(() => {
+    ;(window as unknown as { __kbDelayMs: number }).__kbDelayMs = 80
+  })
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="settings"]').click()
+  await page.locator('#crouchMode').selectOption('toggle')
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const log = (window as unknown as { __kbLog: Array<{ op: string; keys?: string[]; rejected?: boolean }> })
+          .__kbLog
+        const last = log[log.length - 1]
+        return last?.op === 'lock' && !last.rejected && Boolean(last.keys?.includes('KeyW'))
+      }),
+    )
+    .toBe(true)
+  await page.evaluate(() => {
+    ;(window as unknown as { __kbDelayMs: number }).__kbDelayMs = 0
+  })
+
+  // Exit fullscreen via #menuFullscreen button -> unlocks Keyboard Lock cleanly
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#menuFullscreen').click()
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false)
+  await expect(page.locator('#menuFullscreen')).toHaveAttribute('aria-pressed', 'false')
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const log = (window as unknown as { __kbLog: Array<{ op: string; keys?: string[] }> }).__kbLog
+        return log[log.length - 1]?.op === 'unlock'
+      }),
+    )
+    .toBe(true)
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
+
+  // 7. Toggle Crouch mode allows crouched WASD movement without holding Ctrl+W
+  await page.keyboard.press('ControlLeft')
+  await expect(page.locator('#stanceBadge')).toBeVisible()
+  await page.keyboard.down('KeyW')
+  await page.waitForTimeout(160)
+  await page.keyboard.up('KeyW')
+  await expect(page.locator('#stanceBadge')).toBeVisible()
+
+  // Tapping Left Ctrl again stands back up
+  await page.keyboard.press('ControlLeft')
+  await expect(page.locator('#stanceBadge')).toBeHidden()
+
+  // Tapping Left Ctrl then Shift stands back up into sprint
+  await page.keyboard.press('ControlLeft')
+  await expect(page.locator('#stanceBadge')).toBeVisible()
+  await page.keyboard.press('ShiftLeft')
+  await expect(page.locator('#stanceBadge')).toBeHidden()
+
+  // Restore defaults resets crouchMode back to Hold (Left Ctrl)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="settings"]').click()
+  await page.locator('#defaults').click()
+  await expect(page.locator('#crouchMode')).toHaveValue('hold')
 
   expect(errors).toEqual([])
 })

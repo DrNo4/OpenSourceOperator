@@ -372,9 +372,9 @@ test('Sector 06 Redrock Expanse browser E2E: Sector menu [6], pan/zoom [Tab] Map
   await page.waitForSelector('#viewport')
   await page.waitForFunction(() => document.getElementById('loading')?.hidden === true, { timeout: 25000 })
 
-  // Click viewport to enter play, open Sector Menu via [M], deploy Sector 06 via [6]
+  // Click viewport to enter play, open Sector Menu via [F2], deploy Sector 06 via [6]
   await page.click('#viewport')
-  await page.keyboard.press('KeyM')
+  await page.keyboard.press('F2')
   await expect(page.locator('#levelMenu')).toBeVisible()
   await expect(page.locator('.levelCard[data-sector="openworld"]')).toBeVisible()
   await page.keyboard.press('Digit6')
@@ -851,21 +851,38 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
       ) => { point: Vec; dynamicParent?: unknown; isVisual?: boolean } | null
       syncPropStageVisuals: (p: unknown) => void
       updatePropsAndLeaks: (dt: number) => void
+      applyStructuralDestruction: (center: Vec, radius: number, mode: 'he' | 'nova') => unknown
+      detonateHeGrenade: (blastPos: Vec, radius: number, intercepted: boolean) => void
+      baseGarrisonSnapshots: Map<string, { team: string; roles: string[]; alerted: boolean }>
       staticDecalMeshes: Array<{ mesh: { userData: Record<string, unknown> } }>
       staticAnimatedMeshes: Array<{ mesh: { userData: Record<string, unknown> } }>
     }
 
-    // ---- H1a (e2e wiring): a DEHYDRATED garrison must never let its core-destroyed base finalize
+    // ---- H1a (e2e wiring + mixed-team dehydration safety): a DEHYDRATED garrison must never let
+    // its core-destroyed base finalize, and a leftover opposite-team bot at a lower index must never
+    // corrupt the snapshot's `team` or inflate `roles`!
     teleport(0, 225)
     run(15)
     const dustB = g.territory.getBase('dustgate')!
+    const dustBots = g.bots.filter((b) => b.ai.baseId === 'dustgate' && !b.ai.virtualSquadId && b.anatomy.alive)
+    const dustExpectedEnemies = Math.max(0, dustBots.length - 1)
+    if (dustBots.length >= 2) {
+      // Simulate a leftover friendly garrison bot sitting at a lower index than hostile raiders
+      dustBots[0].team = 'friendly'
+    }
     dustB.status = 'core_destroyed'
     dustB.reservesActivated = true
     teleport(55, -445) // >350m from Dustgate -> garrison dehydrates
     run(10)
     const h1E2eNotResolved = dustB.status === 'core_destroyed'
+    const dustSnap = gPriv.baseGarrisonSnapshots.get('dustgate')
+    const h1DehydrateMixedTeamSafe =
+      dustBots.length >= 2 &&
+      !!dustSnap &&
+      dustSnap.team === 'enemy' &&
+      dustSnap.roles.length === dustExpectedEnemies
 
-    // ---- H1b (unit): territory.update 1c neutralization gate honors getDehydratedEnemyCount
+    // ---- H1b (unit): territory.update 1c neutralization gate + onSubsystemDestroyed honor dehydrated count
     const valkB = g.territory.getBase('valkyrie')!
     valkB.status = 'core_destroyed'
     valkB.reservesActivated = true
@@ -883,6 +900,15 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
     const h1GateHolds = h1Res1.destroyedBaseId === null && valkB.status === 'core_destroyed'
     const h1Res2 = g.territory.update(0, 0.016, farPos, farEye, true, [], g.sector, () => true, tOpts(() => 0))
     const h1GateReleases = h1Res2.destroyedBaseId === 'valkyrie'
+
+    const ironB = g.territory.getBase('ironworks')!
+    const h1Sub1 = g.territory.onSubsystemDestroyed('ironworks', 'core', g.sector, [], 3)
+    const h1SubDestroyedHolds = !h1Sub1.baseDestroyedNow && ironB.status === 'core_destroyed'
+    ironB.coreDestroyed = false
+    ironB.status = 'hostile'
+    const h1Sub2 = g.territory.onSubsystemDestroyed('ironworks', 'core', g.sector, [], 0)
+    const h1SubDestroyedReleases =
+      h1Sub2.baseDestroyedNow && (ironB.status as string) === 'destroyed'
 
     // ---- H1c (unit): QRF `baseLost` lockout never fires while dehydrated enemies survive
     const saltB = g.territory.getBase('saltwind')!
@@ -917,6 +943,62 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
     sqE.hydrated = false
     const h2Unhydrated = ow.director.getActiveSkirmishes().length === baseSk + 1
 
+    // Exercise syncHydratedSquad wipeout -> opponent skirmish link must be cleared reciprocally
+    sqE.hydrated = true
+    ow.director.syncHydratedSquad(sqE.id, sqE.pos, [])
+    const h2SyncWipeoutClearsOpp =
+      ow.director.getSquad(sqE.id) === undefined &&
+      sqF.skirmishWithId === null &&
+      sqF.skirmishTimer === 0
+
+    // Exercise WorldDirector.update() loop 2a: hydrated squad drops skirmish link reciprocally, and
+    // splicing a lower-indexed opponent (`oppIdx < i`) never double-steps the surviving squad!
+    const dirTestOpts = {
+      patrolDensity: 'off' as const,
+      syndicateAggression: 'off' as const,
+      freeSandboxRepairs: false,
+      redeployStyle: 'instant' as const,
+      superMobility: true,
+      overdriveMult: 1,
+    }
+    const sqHydA = ow.director.spawnPatrolBetween('dustgate', 'saltwind', 'enemy', 0.4)!
+    const sqHydB = ow.director.spawnPatrolBetween('dustgate', 'saltwind', 'friendly', 0.4)!
+    sqHydA.skirmishWithId = sqHydB.id
+    sqHydB.skirmishWithId = sqHydA.id
+    sqHydA.hydrated = true
+    sqHydB.hydrated = false
+    ow.director.update(0.5, farPos, true, g.territory, dirTestOpts, 0, 0, 32, 24, () => false)
+    const h2UpdateHydratedClearsOpp = sqHydA.skirmishWithId === null && sqHydB.skirmishWithId === null
+
+    const sqLow = ow.director.spawnPatrolBetween('dustgate', 'valkyrie', 'enemy', 0.25, ['rifleman'])!
+    const sqHigh = ow.director.spawnPatrolBetween('dustgate', 'valkyrie', 'friendly', 0.25, [
+      'rifleman',
+      'heavy',
+      'medic',
+    ])!
+    // Place both at an isolated coordinate away from seeded patrols & waypoints so step 2b cannot
+    // re-link sqHigh AND a double-step would immediately move sqHigh along its route!
+    sqLow.pos.set(-540, 0, -540)
+    sqHigh.pos.set(-540, 0, -540)
+    sqLow.skirmishWithId = sqHigh.id
+    sqHigh.skirmishWithId = sqLow.id
+    sqLow.skirmishTimer = 0
+    sqHigh.skirmishTimer = 6.1
+    const preHighX = sqHigh.pos.x
+    const preHighZ = sqHigh.pos.z
+    const origRandom = Math.random
+    let h2UpdateOppSpliceNoDoubleStep = false
+    try {
+      Math.random = () => 0.1 // < 0.52 -> sqHigh eliminates sqLow's last member (`oppIdx < i`)
+      ow.director.update(0.5, farPos, true, g.territory, dirTestOpts, 0, 0, 32, 24, () => false)
+      h2UpdateOppSpliceNoDoubleStep =
+        ow.director.getSquad(sqLow.id) === undefined &&
+        sqHigh.skirmishWithId === null &&
+        Math.hypot(sqHigh.pos.x - preHighX, sqHigh.pos.z - preHighZ) < 1e-6
+    } finally {
+      Math.random = origRandom
+    }
+
     // ---- H3: a max-radius crater stamped across a chunk seam is fully cleared by its base zone
     ow.terrain.stampCrater(-310, 27, 26, 2.2, 'he')
     const h3Stamped = ow.terrain.exportCraters().some((c) => c.x === -310 && c.z === 27 && c.radius === 26)
@@ -934,6 +1016,7 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
     const h4VaporPruned = g.bots.indexOf(t1) === -1
     const t2 = enemyBots[1] ?? null
     let h4Deferred = false
+    let h4QrfPreservesLastHit = false
     let h4ShatterPruned = false
     if (t2) {
       t2.isReinforcement = true
@@ -944,19 +1027,36 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
       g.tick()
       // shatterFrozenTarget(fromPlayer) records a hit report -> lastHit holds t2 -> prune deferred
       h4Deferred = g.bots.indexOf(t2) !== -1
+      // Calling QRF inside the 4.6s HUD window must also honor the lastHit barrier (not wipe it!)
+      g.callEnemyQrf({ lz: new V(55, 7.5, -430) })
+      h4QrfPreservesLastHit = g.bots.indexOf(t2) !== -1 && g.lastHit?.bot === t2
+      g.reinforcements.clear()
       g.time += 5
       g.tick()
       h4ShatterPruned = g.bots.indexOf(t2) === -1
     }
 
-    // ---- H5: JDAM base cratering reclaims the base's CSG CarveRecord slots in Sector 06
+    // ---- H5: JDAM base cratering reclaims Sector 06 `externalGround` CSG CarveRecord slots while
+    // preserving real TerrainChunkManager craters & spawning zero duplicate CSG ground patches!
+    teleport(0, 225)
+    run(5)
     const carvesBefore = g.destruction.getUsageCounts().carves
-    g.destruction.applyCarve(new V(-14, 2.8, 168.5), 4.5, 'he')
+    gPriv.applyStructuralDestruction(new V(0, 1.3, 150), 4.5, 'he')
     const h5CarvesCreated = g.destruction.getUsageCounts().carves
+    const h5TerrainCraterBefore = ow.terrain
+      .exportCraters()
+      .some((c) => Math.hypot(c.x - 0, c.z - 150) < 1.0)
     gPriv.pendingCraterBaseId = 'dustgate'
     gPriv.executeBaseCratering('jdam')
     const h5CarvesAfter = g.destruction.getUsageCounts().carves
     const h5CarvesReclaimed = h5CarvesAfter <= carvesBefore
+    const h5TerrainCraterSurvives = ow.terrain
+      .exportCraters()
+      .some((c) => Math.hypot(c.x - 0, c.z - 150) < 1.0)
+    const h5NoUnifiedGroundPatch =
+      (g.destruction as unknown as { craterPatches: unknown[] }).craterPatches.length === 0
+    teleport(55, -445)
+    run(5)
 
     // ---- H6: dehydrated turrets drop stale locks; reset() honors streaming; dispose clears candidates
     const sh = g.sector.stronghold!
@@ -990,11 +1090,17 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
     const h7StageSync = !farProps[0].model.visible && farProps[0].sleepSynced === true
     const farBarrel = farProps.find((p) => p.isBarrel)
     let h7IgnitedHeld = false
+    let h7BlastSkipsStreamDisabled = false
     if (farBarrel) {
       farBarrel.ignitedFuse = 0.05
       gPriv.updatePropsAndLeaks(0.2)
       h7IgnitedHeld = !farBarrel.destroyed && Math.abs(farBarrel.ignitedFuse - 0.05) < 1e-6
       farBarrel.ignitedFuse = 0
+      // Tactical blasts occurring near streamed-out props (220m–350m gap) must not detonate/ignite them!
+      const fbTr = farBarrel.body.translation()
+      gPriv.detonateHeGrenade(new V(fbTr.x, fbTr.y, fbTr.z), 4.5, false)
+      h7BlastSkipsStreamDisabled =
+        !farBarrel.destroyed && farBarrel.ignitedFuse === 0 && !farBarrel.body.isEnabled()
     }
 
     // ---- H8: decal index excludes terrain chunks & HLOD proxies; probeVisualRay occludes behind terrain
@@ -1013,9 +1119,12 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
     const h8TerrainHit = !!prHit && Math.abs(prHit.point.y - duneY) < 0.35
 
     // Discriminating Step 1c check: place an active prop directly underneath the dune, confirm it IS
-    // hittable from below the dune, then confirm a ray from above hits live terrain instead of tunneling!
+    // hittable from below the dune, then confirm a ray from above hits live terrain instead of tunneling —
+    // BOTH on uncratered dunes AND on a solid HE crater rim whose coords overlap an `externalGround` CarveRecord!
     let h8PropHittableUnder = false
     let h8TerrainOccludesProp = false
+    let h8CraterRimOccludesProp = false
+    let h8CraterRimFallbackHits = false
     const testProp = g.props.find((p) => !p.destroyed)
     if (testProp) {
       const savedTr = testProp.body.translation()
@@ -1039,6 +1148,25 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
         Math.abs(occHit.point.y - duneY) < 0.35 &&
         occHit.dynamicParent === undefined &&
         occHit.isVisual === false
+
+      // Stamp an HE crater + `externalGround` CarveRecord at (-55, 290); verify solid crater rim/edge
+      // is never rejected by `isPointCarved` in Step 1c OR the `probeStaticRay` fallback!
+      gPriv.applyStructuralDestruction(new V(-55, duneY + 0.3, 290), 4.5, 'he')
+      const rimX = -55 + 4.4
+      const rimZ = 290
+      const rimY = ow.terrain.sampleHeightWithCraters(rimX, rimZ)
+      testProp.body.setTranslation(new V(rimX, rimY - 2.6, rimZ), true)
+      testProp.model.position.set(rimX, rimY - 2.6, rimZ)
+      testProp.model.updateWorldMatrix(true, true)
+      const occRimHit = gPriv.probeVisualRay(new V(rimX, rimY + 12, rimZ), new V(0, -1, 0), 30, true)
+      h8CraterRimOccludesProp =
+        !!occRimHit &&
+        Math.abs(occRimHit.point.y - rimY) < 0.45 &&
+        occRimHit.dynamicParent === undefined &&
+        occRimHit.isVisual === false
+      const fbRimHit = gPriv.probeVisualRay(new V(rimX, rimY + 12, rimZ), new V(0, -1, 0), 30, false)
+      h8CraterRimFallbackHits = !!fbRimHit && Math.abs(fbRimHit.point.y - rimY) < 0.45
+
       testProp.body.setTranslation(savedPos, false)
       testProp.model.position.copy(savedPos)
       testProp.model.visible = savedVisible
@@ -1081,8 +1209,11 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
 
     return {
       h1E2eNotResolved,
+      h1DehydrateMixedTeamSafe,
       h1GateHolds,
       h1GateReleases,
+      h1SubDestroyedHolds,
+      h1SubDestroyedReleases,
       h1BaseLostHolds,
       h1BaseLostReleases,
       h2Reciprocal,
@@ -1090,15 +1221,22 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
       h2MarkDehyd,
       h2Hydrated,
       h2Unhydrated,
+      h2SyncWipeoutClearsOpp,
+      h2UpdateHydratedClearsOpp,
+      h2UpdateOppSpliceNoDoubleStep,
       h3Stamped,
       h3Cleared,
       h4TargetCount,
       h4VaporPruned,
       h4Deferred,
+      h4QrfPreservesLastHit,
       h4ShatterPruned,
       h5CarvesCreated,
       h5CarvesAfter,
       h5CarvesReclaimed,
+      h5TerrainCraterBefore,
+      h5TerrainCraterSurvives,
+      h5NoUnifiedGroundPatch,
       h6LockCleared,
       h6CollidersOff,
       h6ResetKeepsStreamed,
@@ -1107,44 +1245,57 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
       h7FarHidden,
       h7StageSync,
       h7IgnitedHeld,
+      h7BlastSkipsStreamDisabled,
       h8NoTerrainEntries,
       h8NoHlodEntries,
       h8IndexNonEmpty,
       h8TerrainHit,
       h8PropHittableUnder,
       h8TerrainOccludesProp,
+      h8CraterRimOccludesProp,
+      h8CraterRimFallbackHits,
       h8BoulderNotPunchedThrough,
     }
   })
 
-  // H1: dehydrated Sector 06 garrisons block neutralization & QRF lockout until truly cleared
+  // H1: dehydrated Sector 06 garrisons block neutralization, subsystem finalize & QRF lockout; mixed teams stay pure
   expect(res.h1E2eNotResolved).toBe(true)
+  expect(res.h1DehydrateMixedTeamSafe).toBe(true)
   expect(res.h1GateHolds).toBe(true)
   expect(res.h1GateReleases).toBe(true)
+  expect(res.h1SubDestroyedHolds).toBe(true)
+  expect(res.h1SubDestroyedReleases).toBe(true)
   expect(res.h1BaseLostHolds).toBe(true)
   expect(res.h1BaseLostReleases).toBe(true)
 
-  // H2: skirmish markers require reciprocal, unhydrated links; dehydration clears both sides
+  // H2: skirmish markers & WorldDirector.update/syncHydratedSquad preserve reciprocal links without double-stepping
   expect(res.h2Reciprocal).toBe(true)
   expect(res.h2OneWay).toBe(true)
   expect(res.h2MarkDehyd).toBe(true)
   expect(res.h2Hydrated).toBe(true)
   expect(res.h2Unhydrated).toBe(true)
+  expect(res.h2SyncWipeoutClearsOpp).toBe(true)
+  expect(res.h2UpdateHydratedClearsOpp).toBe(true)
+  expect(res.h2UpdateOppSpliceNoDoubleStep).toBe(true)
 
   // H3: chunk-seam half-crater copies are never sheared or resurrected
   expect(res.h3Stamped).toBe(true)
   expect(res.h3Cleared).toBe(true)
 
-  // H4: reinforcement bots are pruned promptly; the active HUD lastHit target is deferred
+  // H4: reinforcement bots are pruned promptly; the active HUD lastHit target is deferred across tick & QRF
   expect(res.h4TargetCount).toBeGreaterThan(1)
   expect(res.h4VaporPruned).toBe(true)
   expect(res.h4Deferred).toBe(true)
+  expect(res.h4QrfPreservesLastHit).toBe(true)
   expect(res.h4ShatterPruned).toBe(true)
 
-  // H5: JDAM cratering reclaims CarveRecord slots instead of leaking the MAX_CARVES budget
+  // H5: JDAM cratering reclaims Sector 06 externalGround CarveRecords while preserving terrain craters
   expect(res.h5CarvesCreated).toBeGreaterThan(0)
   expect(res.h5CarvesAfter).toBeLessThan(res.h5CarvesCreated)
   expect(res.h5CarvesReclaimed).toBe(true)
+  expect(res.h5TerrainCraterBefore).toBe(true)
+  expect(res.h5TerrainCraterSurvives).toBe(true)
+  expect(res.h5NoUnifiedGroundPatch).toBe(true)
 
   // H6: dehydrated turret locks reset, reset() honors streaming, dispose clears scratch state
   expect(res.h6LockCleared).toBe(true)
@@ -1153,17 +1304,20 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
   expect(res.h6BonusReset).toBe(true)
   expect(res.h6DisposeCleared).toBe(true)
 
-  // H7: streamed-out props never reappear through visual sync or detonate while streamed out
+  // H7: streamed-out props never reappear through visual sync, detonate on leak ticks, or react to distant blasts
   expect(res.h7FarHidden).toBe(true)
   expect(res.h7StageSync).toBe(true)
   expect(res.h7IgnitedHeld).toBe(true)
+  expect(res.h7BlastSkipsStreamDisabled).toBe(true)
 
-  // H8: decal index drops terrain/HLOD weight, terrain occludes behind-dune props, boulders stay solid
+  // H8: decal index drops terrain/HLOD weight, terrain & crater rims occlude behind-dune props, boulders stay solid
   expect(res.h8NoTerrainEntries).toBe(true)
   expect(res.h8NoHlodEntries).toBe(true)
   expect(res.h8IndexNonEmpty).toBe(true)
   expect(res.h8TerrainHit).toBe(true)
   expect(res.h8PropHittableUnder).toBe(true)
   expect(res.h8TerrainOccludesProp).toBe(true)
+  expect(res.h8CraterRimOccludesProp).toBe(true)
+  expect(res.h8CraterRimFallbackHits).toBe(true)
   expect(res.h8BoulderNotPunchedThrough).toBe(true)
 })
