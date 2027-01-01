@@ -1757,3 +1757,201 @@ test('recent hardening invariants: clearBattlefieldCraters collider/nav resync a
   expect(res.h9TopoGuardUncacheable).toBe(true)
   expect(res.h9EdgeSafe).toBe(true)
 })
+
+test('Omnimatter Harvesters, VX-Skiff Hover-Speeder, 3D Orbital Drop-Pod Hot-Drop & Clone Respawn', async ({ page }) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const tfUrl = '/src/world/terrainField.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { OPEN_WORLD_BASE_BLUEPRINTS }: typeof import('../src/world/terrainField') = await import(tfUrl)
+
+    const g = await createSandbox()
+    g.setSeed(9607)
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+    }
+
+    // 1. Sectors 01-05 invariance: VX-Skiff summon is strictly gated to Sector 06!
+    const speederBlockedInSandbox = !g.toggleSpeeder() && !g.speeder.isActive
+
+    // 2. Mount Sector 06 & verify Omnimatter Harvesters across all 9 installations!
+    g.setMode('openworld')
+    g.settings.god = true
+    g.settings.hostile = false
+    run(4)
+    const ow = g.sector.openWorld!
+    const sh = g.sector.stronghold!
+
+    const allHarvesters = sh.subsystems.filter((s) => s.kind === 'harvester')
+    const homeHarv = sh.getBaseSubsystem('fob_home', 'harvester')
+    const dustHarv = sh.getBaseSubsystem('dustgate', 'harvester')
+    const initFriendlyOmRate = sh.getFriendlyHarvesterRate() // Home FOB (+4/m)
+
+    // Destroy hostile Dustgate Harvester -> awards OM salvage & starts subterranean Seed-Core self-reconstitution!
+    g.player.setTranslation(new V(0, 2, 150), true)
+    ow.updateStreaming(new V(0, 2, 150), undefined, undefined, true)
+    run(2)
+    const omBeforeBreach = g.territory.warSupplies
+    const breachHit = sh.damageSubsystem(dustHarv!, 999, g.fx)
+    if (breachHit) (g as unknown as { handleSubsystemHit: (r: typeof breachHit) => void }).handleSubsystemHit(breachHit)
+    const omAfterBreach = g.territory.warSupplies
+    const dustHarvDestroyed = dustHarv!.state === 'destroyed' && !dustHarv!.selfRepairBlocked
+
+    // Capture Dustgate intact while its Harvester Seed Core is still reconstituting -> completes back as friendly cyan!
+    g.sector.setBaseOwnershipAt!('dustgate', 'friendly')
+    const rateWhileDustOffline = sh.getFriendlyHarvesterRate()
+    // Fast-forward Harvester Seed-Core self-reconstitution (~50s)
+    sh.update(50, g.worldTime + 50, false, [], () => false, g.fx)
+    const reconList = sh.popReconstitutedHarvesters()
+    const dustHarvReconstitutedFriendly =
+      rateWhileDustOffline === 4 &&
+      dustHarv!.state === 'captured' &&
+      reconList.some((h) => h.id === dustHarv!.id) &&
+      sh.getFriendlyHarvesterRate() === 12
+    g.runDirectorAction('dustgate', 'flip_friendly')
+
+    // Cratering a base MUST block subterranean Seed-Core self-reconstitution until rebuilt!
+    g.runDirectorAction('dustgate', 'crater_jdam')
+    const craterBlockedSelfRepair = dustHarv!.state === 'destroyed' && dustHarv!.selfRepairBlocked
+    sh.update(65, g.worldTime + 115, false, [], () => false, g.fx)
+    const stayedDeadWhenCratered = dustHarv!.state === 'destroyed'
+    g.runDirectorAction('dustgate', 'repair')
+    const restoredAfterRebuild = dustHarv!.state === 'captured' && !dustHarv!.selfRepairBlocked
+
+    // 3. Aegis VX-Skiff Omnimatter Hover-Speeder: print -> ride -> boost -> hop -> Bullet-Time bail -> coast -> reclaim!
+    g.player.setTranslation(new V(240, 2, 220), true)
+    g.yaw = 0
+    ow.updateStreaming(new V(240, 2, 220), undefined, undefined, true)
+    run(4)
+    const summonedOk = g.toggleSpeeder() && g.speeder.isRiding && g.speeder.state === 'printing'
+    g.keys.add('KeyW')
+    g.keys.add('ShiftLeft')
+    const startZ = g.player.translation().z
+    run(130) // ~2.16s printing + afterburner sprint
+    const reachedRidingState = g.speeder.state === 'riding'
+    const peakSpeed = Math.abs(g.speeder.speed)
+    const travelDist = Math.abs(g.player.translation().z - startZ)
+    const groundAtRider = g.nav.elevationAt(g.player.translation().x, g.player.translation().z)
+    const aboveTerrain = g.player.translation().y > groundAtRider + 0.3
+
+    // Repulsor Hop
+    const yBeforeHop = g.speeder.pos.y
+    g.key('Space')
+    run(14)
+    const hoppedUp = g.speeder.pos.y > yBeforeHop + 0.55
+
+    // Bullet-Time Bailout (E) -> dismounts into BT while uncrewed skiff coasts & auto-reclaims via IP-Denial!
+    g.keys.delete('ShiftLeft')
+    g.keys.delete('KeyW')
+    g.key('KeyE')
+    const bailedIntoBt =
+      !g.speeder.isRiding && g.bulletTime && (g.speeder.state === 'coasting' || g.speeder.state === 'reclaiming')
+    if (g.bulletTime) g.toggleBulletTime()
+    run(440) // allow full coast + IP-Denial reclaim dissolve
+    const reclaimedCleanly = g.speeder.state === 'inactive' && !g.speeder.root.visible
+
+    // 4. 3D Orbital Drop-Pod Hot-Drop + AA Radar Jamming + Sunbreak Free Hot-Drop + Clone Shell Respawn!
+    g.settings.freeSandboxRepairs = false
+    g.settings.redeployStyle = 'pod'
+    g.territory.warSupplies = 100
+    // Valkyrie has an active hostile AA Radar -> Hot-Drop into Valkyrie must be jammed!
+    const valkyrieBp = OPEN_WORLD_BASE_BLUEPRINTS.find((b) => b.id === 'valkyrie')!
+    const jammedByAa = !g.redeployToPoint(valkyrieBp.x, valkyrieBp.z, 0, 'VALKYRIE', false, false, { forcePod: true })
+    // Destroy Valkyrie AA Radar -> Hot-Drop into Valkyrie succeeds & deducts 35 OM!
+    const valkAa = sh.getBaseSubsystem('valkyrie', 'aa_radar')!
+    sh.damageSubsystem(valkAa, 999)
+    const omBeforeHotDrop = g.territory.warSupplies
+    const hotDropOk = g.orbitalDropToBase('valkyrie')
+    const omSpent = omBeforeHotDrop - g.territory.warSupplies
+    const podDescendingVisible = g.redeployActive && g.playerDropPod.phase === 'descending' && g.playerDropPod.visible
+    run(160) // complete 2.35s 3D pod plunge -> transitions to post_land boost-back & hard-light plinth!
+    const podLandedPostPhase = !g.redeployActive && g.playerDropPod.phase === 'post_land'
+
+    // Sunbreak Airfield makes open-map Hot-Drops FREE (0 OM)!
+    g.runDirectorAction('sunbreak', 'flip_friendly')
+    const omBeforeSunbreakDrop = g.territory.warSupplies
+    const freeDropOk = g.redeployToPoint(-120, -180, 0, 'OPEN DESERT', false, false, { forcePod: true })
+    const sunbreakDropWasFree = g.territory.warSupplies === omBeforeSunbreakDrop
+    g.key('Space') // skip descent cleanly
+
+    // Clone Shell Respawn via Orbital Drop Pod on death in Sector 06!
+    const shellBeforeDeath = g.cloneShellCount
+    g.settings.god = false
+    g.health = 0
+    run(2)
+    const cloneRespawnedInPod =
+      g.health === 100 &&
+      g.cloneShellCount === shellBeforeDeath + 1 &&
+      g.redeployActive &&
+      g.playerDropPod.phase === 'descending'
+    g.settings.god = true
+
+    // Clean teardown back to sandbox with zero Rapier leak
+    g.setMode('sandbox')
+    run(4)
+    const cleanAfterSwitch = !g.speeder.isActive && g.playerDropPod.phase === 'inactive'
+
+    return {
+      speederBlockedInSandbox,
+      harvesterCount: allHarvesters.length,
+      homeHarvFriendly: homeHarv?.state === 'captured',
+      initFriendlyOmRate,
+      salvageGained: omAfterBreach - omBeforeBreach,
+      dustHarvDestroyed,
+      dustHarvReconstitutedFriendly,
+      craterBlockedSelfRepair,
+      stayedDeadWhenCratered,
+      restoredAfterRebuild,
+      summonedOk,
+      reachedRidingState,
+      peakSpeed,
+      travelDist,
+      aboveTerrain,
+      hoppedUp,
+      bailedIntoBt,
+      reclaimedCleanly,
+      jammedByAa,
+      hotDropOk,
+      omSpent,
+      podDescendingVisible,
+      podLandedPostPhase,
+      freeDropOk,
+      sunbreakDropWasFree,
+      cloneRespawnedInPod,
+      cleanAfterSwitch,
+    }
+  })
+
+  expect(res.speederBlockedInSandbox).toBe(true)
+  expect(res.harvesterCount).toBe(9)
+  expect(res.homeHarvFriendly).toBe(true)
+  expect(res.initFriendlyOmRate).toBe(4)
+  expect(res.salvageGained).toBe(65)
+  expect(res.dustHarvDestroyed).toBe(true)
+  expect(res.dustHarvReconstitutedFriendly).toBe(true)
+  expect(res.craterBlockedSelfRepair).toBe(true)
+  expect(res.stayedDeadWhenCratered).toBe(true)
+  expect(res.restoredAfterRebuild).toBe(true)
+  expect(res.summonedOk).toBe(true)
+  expect(res.reachedRidingState).toBe(true)
+  expect(res.peakSpeed).toBeGreaterThan(32)
+  expect(res.travelDist).toBeGreaterThan(45)
+  expect(res.aboveTerrain).toBe(true)
+  expect(res.hoppedUp).toBe(true)
+  expect(res.bailedIntoBt).toBe(true)
+  expect(res.reclaimedCleanly).toBe(true)
+  expect(res.jammedByAa).toBe(true)
+  expect(res.hotDropOk).toBe(true)
+  expect(res.omSpent).toBe(35)
+  expect(res.podDescendingVisible).toBe(true)
+  expect(res.podLandedPostPhase).toBe(true)
+  expect(res.freeDropOk).toBe(true)
+  expect(res.sunbreakDropWasFree).toBe(true)
+  expect(res.cloneRespawnedInPod).toBe(true)
+  expect(res.cleanAfterSwitch).toBe(true)
+})

@@ -389,7 +389,7 @@ export class WorldDirector {
   }
 
   /** Evaluate all 8 Sector 06 unique live territory perks (cached by live bitmask + capturedCount). */
-  getPerks(territory: TerritoryController): OpenWorldPerks {
+  getPerks(territory: TerritoryController, harvesterOmPerMin?: number): OpenWorldPerks {
     let bits = 0
     const bases = territory.bases
     for (let i = 0; i < bases.length; i++) {
@@ -399,10 +399,18 @@ export class WorldDirector {
       if (bit) bits |= bit
     }
     const capturedCount = territory.capturedCount
-    if (this.cachedPerks && bits === this.cachedPerkBits && capturedCount === this.cachedCapturedCount) {
+    const logisticsSupply = (bits & (1 << 0)) !== 0
+    const livePassive =
+      (logisticsSupply ? 12 : 0) +
+      (harvesterOmPerMin !== undefined ? harvesterOmPerMin : capturedCount * 4)
+    if (
+      this.cachedPerks &&
+      bits === this.cachedPerkBits &&
+      capturedCount === this.cachedCapturedCount &&
+      this.cachedPerks.passiveSupplyPerMin === livePassive
+    ) {
       return this.cachedPerks
     }
-    const logisticsSupply = (bits & (1 << 0)) !== 0
     const reconGrid = (bits & (1 << 1)) !== 0
     const airEw = (bits & (1 << 2)) !== 0
     const naniteFoundry = (bits & (1 << 3)) !== 0
@@ -410,7 +418,7 @@ export class WorldDirector {
     const orbitalOverdrive = (bits & (1 << 5)) !== 0
     const defenseNetwork = (bits & (1 << 6)) !== 0
     const frontierSupremacy = (bits & (1 << 7)) !== 0
-    const passiveSupplyPerMin = (logisticsSupply ? 12 : 0) + capturedCount * 4
+    const passiveSupplyPerMin = livePassive
 
     this.cachedPerkBits = bits
     this.cachedCapturedCount = capturedCount
@@ -490,6 +498,7 @@ export class WorldDirector {
     maxEnemyBots: number,
     maxFriendlyBots: number,
     hasActiveRepairAt: (baseId: string) => boolean,
+    harvesterOmPerMin?: number,
   ): DirectorTickOutput {
     const out = this._tickOut
     out.hydrateSquads.length = 0
@@ -500,9 +509,9 @@ export class WorldDirector {
     out.banners.length = 0
     if (worldDt <= 0) return out
 
-    const perks = this.getPerks(territory)
+    const perks = this.getPerks(territory, harvesterOmPerMin)
 
-    // 1. Passive War Supplies trickle from captured territory & Dustgate Logistics perk
+    // 1. Passive Omnimatter trickle from intact friendly Base Harvesters & Dustgate Logistics perk
     if (perks.passiveSupplyPerMin > 0) {
       this.supplyAccum += (perks.passiveSupplyPerMin / 60) * worldDt
       if (this.supplyAccum >= 5) {

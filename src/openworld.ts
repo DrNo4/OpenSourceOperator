@@ -251,7 +251,7 @@ export function openworld(
         baseId: b.id,
         pos: b.center.clone(),
         radius: 6.5,
-        label: `NANITE REBUILD ${b.name}`,
+        label: `OMNIMATTER REBUILD ${b.name}`,
       }),
     ),
     ...builtPois
@@ -262,7 +262,7 @@ export function openworld(
           poiId: p.blueprint.id,
           pos: p.salvagePos!.clone(),
           radius: 3.8,
-          label: `SALVAGE ${p.blueprint.label} (+${p.blueprint.supplyReward} SUPPLIES)`,
+          label: `SALVAGE ${p.blueprint.label} (+${p.blueprint.supplyReward} OM)`,
         }),
       ),
     {

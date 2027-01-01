@@ -283,7 +283,16 @@ export function validateOpenWorldSave(raw: unknown): OpenWorldSaveData | null {
       yaw: Number.isFinite(d.player.yaw) ? d.player.yaw : 0,
       archetype,
     },
-    warSupplies: Math.max(0, Math.round(Number.isFinite(d.warSupplies) ? (d.warSupplies as number) : 0)),
+    warSupplies: Math.max(
+      0,
+      Math.round(
+        Number.isFinite(d.warSupplies)
+          ? (d.warSupplies as number)
+          : Number.isFinite((d as Record<string, unknown>).omnimatter)
+            ? ((d as Record<string, unknown>).omnimatter as number)
+            : 0,
+      ),
+    ),
     elapsedSec: Math.max(0, Number.isFinite(d.elapsedSec) ? (d.elapsedSec as number) : 0),
     kills: Math.max(0, Math.round(Number.isFinite(d.kills) ? (d.kills as number) : 0)),
     raidsRepelled: Math.max(0, Math.round(Number.isFinite(d.raidsRepelled) ? (d.raidsRepelled as number) : 0)),

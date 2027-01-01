@@ -585,6 +585,20 @@ export function buildOpenWorldBaseCell(
     addContainer(st, 17, 0, -5, false, grey)
     addContainer(st, -17, 0, -9, false, cyanArmor)
     flagBanner = addFlagMast(st, 22, -10, 10.5)
+    subsystems.push({
+      id: `${bp.id}_harvester`,
+      baseId: bp.id,
+      kind: 'harvester',
+      label: `${bp.shortName} OMNI HARVESTER`,
+      shortLabel: 'OMNI',
+      pos: toW(19, 0, 7),
+      yaw,
+      maxHp: 210,
+      initialOwner: 'friendly',
+      omRate: 4,
+      selfRepairSec: 40,
+      salvageOm: 0,
+    })
     resupplyLocal = new V(-11, 0, 1.5)
     returnLocal = new V(11, 0, 1.5)
     fastTravelLocal = new V(0, 0.93, -3.5)
@@ -632,6 +646,19 @@ export function buildOpenWorldBaseCell(
     subsystemIds.comms = `${bp.id}_comms`
     subsystems.push(
       { id: `${bp.id}_comms`, baseId: bp.id, kind: 'comms', label: `${bp.shortName} COMMS RELAY`, shortLabel: 'COMMS', pos: commsW, yaw, maxHp: 155 },
+      {
+        id: `${bp.id}_harvester`,
+        baseId: bp.id,
+        kind: 'harvester',
+        label: `${bp.shortName} OMNI HARVESTER`,
+        shortLabel: 'OMNI',
+        pos: toW(14, 0, -1.5),
+        yaw,
+        maxHp: 185,
+        omRate: 8,
+        selfRepairSec: 48,
+        salvageOm: 65,
+      },
       { id: `${bp.id}_core`, baseId: bp.id, kind: 'core', label: `${bp.name} CORE`, shortLabel: bp.shortName, pos: coreW, yaw, maxHp: 230 },
     )
     turrets.push(
@@ -705,6 +732,19 @@ export function buildOpenWorldBaseCell(
         aaCenter: new V(cx, cy, cz),
       },
       { id: `${bp.id}_comms`, baseId: bp.id, kind: 'comms', label: `${bp.shortName} COMMS ARRAY`, shortLabel: 'COMMS', pos: toW(18, 0, -16), yaw: yaw - 0.4, maxHp: 180 },
+      {
+        id: `${bp.id}_harvester`,
+        baseId: bp.id,
+        kind: 'harvester',
+        label: `${bp.shortName} OMNI HARVESTER`,
+        shortLabel: 'OMNI',
+        pos: toW(-18, 0, -2),
+        yaw: yaw + Math.PI * 0.5,
+        maxHp: 215,
+        omRate: 12,
+        selfRepairSec: 52,
+        salvageOm: 95,
+      },
       { id: `${bp.id}_core`, baseId: bp.id, kind: 'core', label: `${bp.name} CORE`, shortLabel: bp.shortName, pos: toW(coreLocal.x, 0, coreLocal.z), yaw, maxHp: 260 },
     )
     turrets.push(
@@ -787,6 +827,19 @@ export function buildOpenWorldBaseCell(
     subsystems.push(
       { id: `${bp.id}_power`, baseId: bp.id, kind: 'power', label: `${bp.shortName} POWER GRID`, shortLabel: 'POWER', pos: toW(18, 0, -20), yaw: yaw - Math.PI * 0.5, maxHp: 205, powerGroup: bp.id },
       { id: `${bp.id}_comms`, baseId: bp.id, kind: 'comms', label: `${bp.shortName} COMMS`, shortLabel: 'COMMS', pos: toW(-18, 0, -20), yaw: yaw + 0.5, maxHp: 180 },
+      {
+        id: `${bp.id}_harvester`,
+        baseId: bp.id,
+        kind: 'harvester',
+        label: `${bp.shortName} OMNI HARVESTER`,
+        shortLabel: 'OMNI',
+        pos: toW(16.5, 0, 3.5),
+        yaw: yaw - Math.PI * 0.5,
+        maxHp: 230,
+        omRate: bp.perkId === 'nanite_foundry' ? 16 : 12,
+        selfRepairSec: bp.perkId === 'nanite_foundry' ? 38 : 52,
+        salvageOm: 105,
+      },
       { id: `${bp.id}_core`, baseId: bp.id, kind: 'core', label: `${bp.name} CORE`, shortLabel: bp.shortName, pos: toW(coreLocal.x, 0, coreLocal.z), yaw, maxHp: 265 },
     )
     turrets.push(
@@ -961,6 +1014,19 @@ export function buildOpenWorldBaseCell(
       },
       { id: `${bp.id}_comms`, baseId: bp.id, kind: 'comms', label: `${bp.shortName} COMMAND COMMS`, shortLabel: 'COMMS', pos: toW(31, 0, -12), yaw: yaw - 0.35, maxHp: 215 },
       { id: `${bp.id}_power`, baseId: bp.id, kind: 'power', label: `${bp.shortName} REACTOR`, shortLabel: 'POWER', pos: toW(31, 0, 16), yaw: yaw - Math.PI * 0.5, maxHp: 235, powerGroup: bp.id },
+      {
+        id: `${bp.id}_harvester`,
+        baseId: bp.id,
+        kind: 'harvester',
+        label: `${bp.shortName} OMNI HARVESTER`,
+        shortLabel: 'OMNI',
+        pos: toW(-33, 0, 17),
+        yaw: yaw + Math.PI * 0.5,
+        maxHp: 260,
+        omRate: 18,
+        selfRepairSec: 56,
+        salvageOm: 135,
+      },
       { id: `${bp.id}_core`, baseId: bp.id, kind: 'core', label: `${bp.name} CORE`, shortLabel: bp.shortName, pos: toW(coreLocal.x, 0, coreLocal.z), yaw, maxHp: 320 },
     )
     turrets.push(

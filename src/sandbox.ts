@@ -51,6 +51,8 @@ import {
   type PodImpactEvent,
   type QrfDeployEvent,
 } from './reinforcements'
+import { OmnimatterSpeeder } from './speeder'
+import { PlayerDropPod } from './playerPod'
 import {
   DestructibleEnvironment,
   getDestructiblePrewarmMaterials,
@@ -954,6 +956,11 @@ export class Sandbox {
   redeployAltitude = 0
   redeployElapsed = 0
   redeployDuration = 2.4
+  cloneShellCount = 1
+  speeder!: OmnimatterSpeeder
+  playerDropPod!: PlayerDropPod
+  private speederHopQueued = false
+  private speederRamCooldown = new Map<number, number>()
   // Open-World base garrison hydration tracking
   private hydratedBaseGarrisons = new Set<string>()
   private baseGarrisonSnapshots = new Map<string, { team: SoldierTeam; roles: SoldierRole[]; alerted: boolean }>()
@@ -1406,6 +1413,8 @@ export class Sandbox {
     this._lastPoolPersistence = this.settings.corpseDuration
     this.airstrike = new AirstrikeController(scene)
     this.reinforcements = new ReinforcementController(scene, this.world, () => this.physicsRng.next())
+    this.speeder = new OmnimatterSpeeder(scene)
+    this.playerDropPod = new PlayerDropPod(scene)
     this.destruction = new WorldDestructionSystem(scene, this.world)
     this.debugOverlay = new DebugOverlay(scene)
     this.initSquadOrderBeacon()
@@ -1687,6 +1696,11 @@ export class Sandbox {
     this.airDashUsed = false
     this.redeployActive = false
     this.redeployAltitude = 0
+    this.cloneShellCount = 1
+    this.speeder?.clear()
+    this.playerDropPod?.clear()
+    this.speederHopQueued = false
+    this.speederRamCooldown.clear()
     this.hydratedBaseGarrisons.clear()
     this.baseGarrisonSnapshots.clear()
     this.openWorldAutoSaveCooldown = 0
@@ -1928,8 +1942,8 @@ export class Sandbox {
     this.fx.audio.uiCue('objectiveDone')
     this.say(
       delta >= 0
-        ? `WAR SUPPLIES +${delta}  /  TOTAL ${this.territory.warSupplies}`
-        : `WAR SUPPLIES ${delta}  /  TOTAL ${this.territory.warSupplies}`,
+        ? `OMNIMATTER +${delta} OM  /  TOTAL ${this.territory.warSupplies} OM`
+        : `OMNIMATTER ${delta} OM  /  TOTAL ${this.territory.warSupplies} OM`,
       1.6,
     )
     return true
@@ -2109,34 +2123,56 @@ export class Sandbox {
     return true
   }
 
+  /** Explicit 3D Orbital Drop-Pod insertion to a base (free on friendly bases; tactical Hot-Drop on hostile bases when AA is offline!). */
+  orbitalDropToBase(idOrBaseId: string): boolean {
+    const pts = this.sector.fastTravelPoints
+    if (!pts || !pts.length) return false
+    const pt = pts.find((p) => p.id === idOrBaseId || p.baseId === idOrBaseId)
+    if (!pt) return false
+    if (!this.sector.openWorld) return this.fastTravelTo(idOrBaseId, false)
+    const isFriendly = pt.alwaysUnlocked || this.territory.isBaseFastTravelUnlocked(pt.baseId)
+    return this.redeployToPoint(pt.pos.x, pt.pos.z, pt.yaw, pt.label, false, isFriendly, {
+      forcePod: true,
+    })
+  }
+
   /**
-   * Orbital Drop-Pod Redeploy (Sector 06) into any captured base, Home FOB, or friendly-controlled territory!
-   * Supports both dramatic 2.4s Orbital Drop-Pod descent (skippable with Space) and Instant Teleport mode.
+   * Orbital Drop-Pod Redeploy (Sector 06) into any captured base, Home FOB, or open-map LZ outside active AA!
+   * Supports dramatic 3D Aegis Mk-IV Drop-Pod descent (skippable with Space) and Instant Teleport mode.
    */
   redeployToPoint(
     wx: number,
     wz: number,
     yaw = this.yaw,
-    label = 'FRIENDLY TERRITORY',
+    label = 'DROP ZONE',
     forceInstant = false,
     bypassTerritoryCheck = false,
+    opts?: { forcePod?: boolean },
   ): boolean {
     const ow = this.sector.openWorld
     if (!ow) return false
     const cx = T.MathUtils.clamp(wx, -572, 572)
     const cz = T.MathUtils.clamp(wz, -572, 572)
+    let hotDropCost = 0
     if (!bypassTerritoryCheck) {
-      const inFriendly = ow.director.isPointInFriendlyTerritory(cx, cz, this.territory)
-      const perks = ow.director.getPerks(this.territory)
-      if (!inFriendly) {
+      const jammer = this.sector.stronghold?.getAirspaceJammer(new V(cx, 0, cz))
+      if (jammer && !this.settings.freeSandboxRepairs) {
         this.fx.audio.uiCue('spotted')
-        this.say('ORBITAL REDEPLOY BLOCKED  /  TARGET OUTSIDE FRIENDLY TERRITORY', 2.2)
+        this.say(`DROP POD JAMMED  /  DESTROY ${jammer.label} FIRST`, 2.4)
         return false
       }
-      if (!perks.orbitalOverdrive && !this.settings.freeSandboxRepairs) {
-        this.fx.audio.uiCue('spotted')
-        this.say('FREE-DROP REDEPLOY LOCKED  /  CAPTURE SUNBREAK AIRFIELD OR REDEPLOY AT A BASE', 2.4)
-        return false
+      const inFriendly = ow.director.isPointInFriendlyTerritory(cx, cz, this.territory)
+      const perks = ow.director.getPerks(this.territory, this.sector.stronghold?.getFriendlyHarvesterRate())
+      if (!inFriendly && !perks.orbitalOverdrive && !this.settings.freeSandboxRepairs) {
+        hotDropCost = 35
+        if (this.territory.warSupplies < hotDropCost) {
+          this.fx.audio.uiCue('spotted')
+          this.say(
+            `HOT-DROP REQUIRES ${hotDropCost} OM (HAVE ${this.territory.warSupplies} OM · CAPTURE SUNBREAK FOR FREE DROPS)`,
+            2.6,
+          )
+          return false
+        }
       }
     }
 
@@ -2146,7 +2182,7 @@ export class Sandbox {
     const preY = this.nav.elevationAt(landX, landZ)
     const targetGround = new V(landX, preY, landZ)
     ow.updateStreaming(targetGround, undefined, undefined, true)
-    // For free-drop redeploys (Sunbreak Airfield), nudge out of solid walls/boulders if clicked directly on one
+    // Nudge out of solid walls/boulders if clicked directly on one during open-map drop
     if (!bypassTerritoryCheck && !this.nav.isWalkable(landX, landZ)) {
       let found = false
       for (let rad = 2; rad <= 12 && !found; rad += 2) {
@@ -2163,9 +2199,13 @@ export class Sandbox {
         }
       }
     }
+    if (hotDropCost > 0) {
+      this.territory.warSupplies = Math.max(0, this.territory.warSupplies - hotDropCost)
+    }
     const finalY = this.nav.elevationAt(landX, landZ) + 0.93
     const landPos = new V(landX, finalY, landZ)
     this.cancelActiveInputs()
+    if (this.speeder.isRiding) this.speeder.clear()
     this.held = undefined
     this.crouching = false
     this.crouchToggle = false
@@ -2177,10 +2217,11 @@ export class Sandbox {
     this.airDashUsed = false
     this.tacticalMapOpen = false
 
-    const useInstant = forceInstant || this.settings.redeployStyle === 'instant'
+    const useInstant = !opts?.forcePod && (forceInstant || this.settings.redeployStyle === 'instant')
     if (useInstant) {
       this.redeployActive = false
       this.redeployAltitude = 0
+      this.playerDropPod.clear()
       this.player.setTranslation(landPos, true)
       this.world.propagateModifiedBodyPositionsToColliders()
       this.velocity.setScalar(0)
@@ -2192,11 +2233,11 @@ export class Sandbox {
       this.previous.copy(landPos)
       this.look(landPos)
       this.fx.audio.uiCue('sectorSwap')
-      this.say(`REDEPLOYED  /  ${label}`, 1.9)
+      this.say(`WARPED  /  ${label}`, 1.9)
       return true
     }
 
-    // Dramatic Orbital Drop-Pod Descent!
+    // Dramatic 3D Aegis Mk-IV Orbital Drop-Pod Descent!
     this.redeployActive = true
     this.redeployTarget.copy(landPos)
     this.redeployYaw = yaw
@@ -2205,6 +2246,7 @@ export class Sandbox {
     this.redeployDuration = 2.35
     this.redeployAltitude = 128
     const startPos = new V(landX, finalY + this.redeployAltitude, landZ)
+    this.playerDropPod.beginDescent(new V(landX, finalY - 0.93, landZ), yaw, this.redeployAltitude)
     this.player.setTranslation(startPos, true)
     this.world.propagateModifiedBodyPositionsToColliders()
     this.velocity.setScalar(0)
@@ -2215,8 +2257,13 @@ export class Sandbox {
     this.renderPosition.copy(startPos)
     this.previous.copy(startPos)
     this.look(startPos)
-    this.fx.audio.uiCue('sectorSwap')
-    this.say(`ORBITAL DROP REDEPLOY  /  ${label} (SPACE TO SKIP)`, 2.2)
+    this.fx.audio.dropPodEntry(startPos)
+    this.say(
+      hotDropCost > 0
+        ? `ORBITAL HOT-DROP  /  ${label} (-${hotDropCost} OM · SPACE TO SKIP)`
+        : `ORBITAL DROP POD  /  ${label} (SPACE TO SKIP)`,
+      2.2,
+    )
     return true
   }
 
@@ -2225,6 +2272,11 @@ export class Sandbox {
     const land = this.redeployTarget.clone()
     this.redeployActive = false
     this.redeployAltitude = 0
+    // Place player cleanly right in front of the opened Aegis Mk-IV pod cabin (facing yaw)
+    const fwdX = -Math.sin(this.redeployYaw)
+    const fwdZ = -Math.cos(this.redeployYaw)
+    const podGround = new V(land.x - fwdX * 1.15, land.y - 0.93, land.z - fwdZ * 1.15)
+    this.playerDropPod.onTouchdown(podGround, this.fx)
     this.player.setTranslation(land, true)
     this.world.propagateModifiedBodyPositionsToColliders()
     this.velocity.setScalar(0)
@@ -2235,7 +2287,6 @@ export class Sandbox {
     this.look(land)
     this.landingVel = Math.max(this.landingVel, 5.5)
     this.triggerJuice(0.03, 0.72)
-    this.fx.burst(land.clone().setY(land.y - 0.7), 0x4cf4ff, 26, 9.5)
     this.fx.audio.land(this.groundSurfaceAt(land), 1.0, true)
     this.say(`TOUCHDOWN  /  ${this.redeployLabel}`, 1.8)
   }
@@ -2249,6 +2300,7 @@ export class Sandbox {
     const alt = Math.max(0, (1 - ease) * 128)
     this.redeployAltitude = alt
     const pos = new V(this.redeployTarget.x, this.redeployTarget.y + alt, this.redeployTarget.z)
+    this.playerDropPod.updateDescent(t, alt, this.time, this.fx)
     this.player.setTranslation(pos, true)
     this.world.propagateModifiedBodyPositionsToColliders()
     this.pitch = T.MathUtils.lerp(-0.58, -0.05, Math.pow(t, 1.8))
@@ -2257,6 +2309,178 @@ export class Sandbox {
     }
     if (t >= 1) {
       this.finishOrbitalRedeploy()
+    }
+  }
+
+  /** Toggle the Aegis VX-Skiff Omnimatter Hover-Speeder (Sector 06 fast cross-map travel!). */
+  toggleSpeeder(): boolean {
+    if (!this.sector.openWorld || this.redeployActive) return false
+    if (this.speeder.isRiding) {
+      this.dismountSpeeder(false)
+      return true
+    }
+    return this.summonSpeeder()
+  }
+
+  summonSpeeder(): boolean {
+    if (!this.sector.openWorld || this.redeployActive || this.speeder.isRiding) return false
+    const pPos = vec(this.player.translation())
+    // Verify clear overhead/mounting clearance so player never clips through low bunker ceilings
+    const overhead = this.ray(new V(pPos.x, pPos.y + 0.35, pPos.z), up, 3.0)
+    if (overhead && overhead.timeOfImpact < 2.4) {
+      this.fx.audio.uiCue('spotted')
+      this.say('VX-SKIFF BLOCKED  /  MOVE OUTDOORS FOR OMNIMATTER FABRICATION', 2.0)
+      return false
+    }
+    this.cancelActiveInputs()
+    this.held = undefined
+    this.crouching = false
+    this.crouchToggle = false
+    this.crouch = 0
+    this.capsuleHalfH = STAND_HALF_H
+    this.capsule.setHalfHeight(STAND_HALF_H)
+    this.gliding = false
+    this.overdriveCharge = 0
+    this.overdriveBlend = 0
+    this.dashTime = 0
+    this.speederHopQueued = false
+    this.speederRamCooldown.clear()
+    const groundY = this.sampleSpeederGroundY(pPos.x, pPos.z)
+    this.speeder.summon(pPos, this.yaw, groundY, this.velocity, this.fx)
+    this.fx.audio.speederCue('summon')
+    this.say('VX-SKIFF PRINTED  /  SHIFT BOOST · SPACE HOP · N/F/E BAIL', 2.4)
+    return true
+  }
+
+  dismountSpeeder(triggerBulletTime = false) {
+    if (!this.speeder.isRiding) return
+    const { exitPos, exitVel } = this.speeder.dismount(this.fx)
+    this.speederHopQueued = false
+    this.player.setTranslation(exitPos, true)
+    this.world.propagateModifiedBodyPositionsToColliders()
+    this.previous.copy(exitPos)
+    this.renderPosition.copy(exitPos)
+    this.velocity.copy(exitVel)
+    this.grounded = false
+    this.airDashUsed = false
+    if (triggerBulletTime && !this.bulletTime && this.focus > 8) {
+      this.toggleBulletTime()
+    }
+    this.fx.audio.uiCue('sectorSwap')
+  }
+
+  private sampleSpeederGroundY(x: number, z: number): number {
+    let gy = this.nav.elevationAt(x, z)
+    const owTerrain = this.sector.openWorld?.terrain
+    if (owTerrain?.hasPendingBroadphaseSync()) {
+      const pendingY = owTerrain.samplePendingColliderY(x, z)
+      if (pendingY !== null && pendingY > gy) gy = pendingY
+    }
+    return gy
+  }
+
+  private handleSpeederRam(pos: Vec, vel: Vec, speed: number, riding: boolean): boolean {
+    let hitSomething = false
+    // 1. Kinetic ramming against live hostile soldiers (respects Super Soldier blunt-trauma invariant!)
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      if (!b.anatomy.alive || b.ai.extracted || b.team === 'friendly') continue
+      const lastCd = this.speederRamCooldown.get(i) ?? -10
+      if (this.time - lastCd < 0.45) continue
+      const bp = this._botPositions[i] ?? vec(b.body.translation())
+      const dx = bp.x - pos.x
+      const dz = bp.z - pos.z
+      if (dx * dx + dz * dz > 2.25 * 2.25 || Math.abs(bp.y - pos.y) > 2.2) continue
+      this.speederRamCooldown.set(i, this.time)
+      hitSomething = true
+      const dir =
+        vel.lengthSq() > 1e-4
+          ? vel.clone().normalize()
+          : new V(-Math.sin(this.speeder.yaw), 0, -Math.cos(this.speeder.yaw))
+      this.applyAnatomicalHit(
+        b,
+        speed >= 24 ? 'vitals' : 'torso',
+        bp,
+        dir,
+        dir.clone().negate(),
+        new V(0, 0.25, 0.16),
+        {
+          limbDamage: speed >= 24 ? 90 : 48,
+          limbDismember: 'none',
+          headTrauma: 'intact',
+          chestRupture: false,
+          armorPen: 1.6,
+          stagger: 1.0,
+          impulse: Math.min(26, speed * 0.62),
+          gorePower: 0.75,
+          gibScale: 0.1,
+          exitSplatter: false,
+          impactStyle: 'blunt',
+          weaponKind: 'blunt_prop',
+        },
+      )
+      this.fx.audio.propFoley('impact', bp)
+      this.fx.burst(bp, 0x62f4ff, 10, 6.2)
+      if (riding) this.triggerJuice(0.02, 0.35)
+    }
+
+    // 2. Explode red fuel barrels on contact!
+    for (let i = 0; i < this.props.length; i++) {
+      const p = this.props[i]
+      if (!p.isBarrel || p.destroyed || p.streamDisabled) continue
+      const pp = p.curPos
+      if (Math.hypot(pp.x - pos.x, pp.z - pos.z) < 2.35 && Math.abs(pp.y - pos.y) < 2.1) {
+        this.explodeBarrel(p)
+        hitSomething = true
+      }
+    }
+
+    // 3. Uncrewed coasting skiff halts & reclaims on solid obstacle impact
+    if (!riding && !hitSomething && !this.nav.isWalkable(pos.x, pos.z)) {
+      this.fx.burst(pos, 0x56f4ff, 16, 7.5)
+      hitSomething = true
+    }
+    return hitSomething
+  }
+
+  private stepSpeeder(dt: number) {
+    if (!this.speeder.isActive) return
+    const throttle = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0)
+    const steer = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0)
+    const boost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')
+    const hop = this.speederHopQueued
+    this.speederHopQueued = false
+
+    const res = this.speeder.update(
+      dt,
+      this.time,
+      {
+        throttle,
+        steer,
+        boost,
+        hop,
+        aimYaw: this.yaw,
+      },
+      {
+        sampleGroundY: (x, z) => this.sampleSpeederGroundY(x, z),
+        moveCapsule: (delta) => {
+          this.controller.computeColliderMovement(this.capsule, delta, undefined, QUERY_NO_RAGDOLL)
+          return vec(this.controller.computedMovement())
+        },
+        onRamCheck: (pos, vel, spd, riding) => this.handleSpeederRam(pos, vel, spd, riding),
+        onAudioReclaim: (pos) => this.fx.audio.dropPodReclaim(pos),
+        onAudioHop: () => this.fx.audio.speederCue('hop'),
+        onAudioBoost: () => this.fx.audio.speederCue('boost'),
+      },
+      this.fx,
+    )
+
+    if (res.riderPos) {
+      this.player.setNextKinematicTranslation(res.riderPos)
+      this.velocity.copy(this.speeder.vel)
+      this.grounded = this.speeder.grounded
+      this.motion = 0
+      this.sprinting = false
     }
   }
 
@@ -2326,7 +2550,7 @@ export class Sandbox {
     if (this.territory.warSupplies < quote.cost) {
       this.fx.audio.uiCue('spotted')
       this.say(
-        `NEED ${quote.cost} WAR SUPPLIES TO ${quote.isRebuild ? 'REBUILD' : 'REPAIR'} ${base.spec.shortName} (HAVE ${this.territory.warSupplies})`,
+        `NEED ${quote.cost} OM TO ${quote.isRebuild ? 'REBUILD' : 'REPAIR'} ${base.spec.shortName} (HAVE ${this.territory.warSupplies} OM)`,
         2.4,
       )
       return false
@@ -2854,7 +3078,7 @@ export class Sandbox {
         this.territory.warSupplies += p.spec.supplyReward
         ow.streamer.setPoiClearedVisual(p.spec.id, true)
         this.fx.audio.uiCue('objectiveDone')
-        this.say(`${p.spec.label} CLEARED  /  +${p.spec.supplyReward} WAR SUPPLIES`, 2.5)
+        this.say(`${p.spec.label} CLEARED  /  +${p.spec.supplyReward} OM`, 2.5)
         this.scheduleOpenWorldAutoSave()
       }
     }
@@ -2868,6 +3092,7 @@ export class Sandbox {
     dirOpts.redeployStyle = this.settings.redeployStyle
     dirOpts.superMobility = this.settings.superMobility
     dirOpts.overdriveMult = this.settings.overdriveMult
+    const harvesterOmPerMin = this.sector.stronghold?.getFriendlyHarvesterRate()
     const dirRes = ow.director.update(
       worldDt,
       playerPos,
@@ -2879,6 +3104,7 @@ export class Sandbox {
       32,
       willStep ? this.friendlyCap() : 24,
       (bid) => !!ow.repair.getActiveJob(bid),
+      harvesterOmPerMin,
     )
 
     if (dirRes.passiveSuppliesAdded > 0) {
@@ -3016,6 +3242,10 @@ export class Sandbox {
     this.capsule.setHalfHeight(STAND_HALF_H)
     this.redeployActive = false
     this.redeployAltitude = 0
+    this.speeder.clear()
+    this.playerDropPod.clear()
+    this.speederHopQueued = false
+    this.speederRamCooldown.clear()
     this.overdriveCharge = 0
     this.overdriveBlend = 0
     this.gliding = false
@@ -4481,6 +4711,11 @@ export class Sandbox {
     this.airDashUsed = false
     this.redeployActive = false
     this.redeployAltitude = 0
+    this.cloneShellCount = 1
+    this.speeder.clear()
+    this.playerDropPod.clear()
+    this.speederHopQueued = false
+    this.speederRamCooldown.clear()
     this.hydratedBaseGarrisons.clear()
     this.baseGarrisonSnapshots.clear()
     this.openWorldAutoSaveCooldown = 0
@@ -5947,6 +6182,66 @@ export class Sandbox {
 
   look(p = vec(this.player.translation())) {
     const camera = this.camera
+    if (this.redeployActive) {
+      // Dramatic exterior Orbital Drop-Pod chase camera framing the 3D Aegis Mk-IV capsule & desert LZ below!
+      const t = Math.min(1, this.redeployElapsed / Math.max(0.1, this.redeployDuration))
+      const podCenter = new V(p.x, p.y + 0.55, p.z)
+      const camBack = T.MathUtils.lerp(6.4, 4.6, t)
+      const camUp = T.MathUtils.lerp(4.4, 2.6, t)
+      const camSide = T.MathUtils.lerp(2.2, 1.1, t)
+      const sinY = Math.sin(this.redeployYaw)
+      const cosY = Math.cos(this.redeployYaw)
+      camera.position.set(
+        podCenter.x + sinY * camBack + cosY * camSide,
+        podCenter.y + camUp,
+        podCenter.z + cosY * camBack - sinY * camSide,
+      )
+      this.eye.copy(podCenter)
+      camera.lookAt(podCenter.x, podCenter.y - T.MathUtils.lerp(4.5, 1.2, t), podCenter.z)
+      camera.getWorldDirection(this.forward)
+      if (this.shake > 0.004) {
+        camera.rotation.z += Math.sin(this.time * 68) * this.shake * 0.022
+        camera.rotation.x += Math.cos(this.time * 54) * this.shake * 0.011
+      }
+      camera.updateMatrixWorld()
+      this.target.copy(this.redeployTarget)
+      return
+    }
+    if (this.speeder.isRiding) {
+      // Seated Aegis VX-Skiff camera (1P cockpit looking over sculpted fork + diegetic HUD, or 3P chase cam!)
+      const spPos = this.speeder.root.position
+      this.eye.set(spPos.x, spPos.y + 0.86, spPos.z)
+      camera.rotation.set(this.pitch, this.yaw, -this.speeder.bank * 0.44, 'YXZ')
+      camera.getWorldDirection(this.forward)
+      camera.position.copy(this.eye)
+      if (this.settings.third) {
+        const arm = new V(0, 1.38, 5.1 + this.speeder.boostBlend * 0.85).applyQuaternion(camera.quaternion)
+        const distance = arm.length()
+        arm.normalize()
+        const wall = this.world.castShape(
+          this.eye,
+          new T.Quaternion(),
+          arm,
+          this.geometry,
+          0,
+          distance,
+          true,
+          undefined,
+          QUERY_NO_RAGDOLL,
+          undefined,
+          this.player,
+        )
+        camera.position.addScaledVector(arm, wall ? Math.max(0.8, wall.time_of_impact - 0.12) : distance)
+      }
+      if (this.shake > 0.004) {
+        camera.rotation.z += Math.sin(this.time * 68) * this.shake * 0.018
+        camera.rotation.x += Math.cos(this.time * 54) * this.shake * 0.009
+      }
+      camera.updateMatrixWorld()
+      const hit = this.ray(camera.position, this.forward, 145)
+      this.target.copy(camera.position).addScaledVector(this.forward, hit?.timeOfImpact ?? 145)
+      return
+    }
     const bob = this.motion * Math.sin(this.stride * 2) * 0.026 * (1 - this.crouch * 0.45)
     this.eye.copy(p)
     this.eye.y += T.MathUtils.lerp(STAND_EYE_OFFSET, CROUCH_EYE_OFFSET, this.crouch) + bob
@@ -6224,7 +6519,7 @@ export class Sandbox {
       }
       this.fx.audio.uiCue('objectiveDone')
       this.say(
-        `${sal.label} SALVAGED  /  +${sal.supplies} WAR SUPPLIES${sal.refillAmmo ? ' · AMMO & ARMOR REFILLED' : ''}`,
+        `${sal.label} SALVAGED  /  +${sal.supplies} OM${sal.refillAmmo ? ' · AMMO & ARMOR REFILLED' : ''}`,
         2.5,
       )
       return true
@@ -6722,6 +7017,32 @@ export class Sandbox {
       }
       return
     }
+    if (this.speeder.isRiding) {
+      this.keys.add(code)
+      if (code === 'KeyN' || code === 'KeyF') {
+        this.dismountSpeeder(false)
+      } else if (code === 'KeyE' || code === 'BulletTime') {
+        this.dismountSpeeder(true)
+      } else if (code === 'Space') {
+        this.speederHopQueued = true
+      } else if (code === 'KeyV') {
+        this.settings.third = !this.settings.third
+      } else if (code === 'KeyH') {
+        this.toggleHostile()
+      } else if (code === 'KeyO') {
+        this.cycleObjectiveHud()
+      } else if (code === 'F2') {
+        if (this.onOpenLevelMenu) this.onOpenLevelMenu()
+        else this.toggleMode()
+      } else if (code === 'KeyZ') {
+        this.issueSquadPing()
+      } else if (code === 'KeyC') {
+        this.cycleSquadOrder()
+      } else if (code === 'Tab') {
+        this.toggleTacticalMap()
+      }
+      return
+    }
     this.keys.add(code)
     if (code === 'Fire' && this.grenadePrime) {
       if (isDroneGrenade(this.grenadePrime.kind)) {
@@ -6802,6 +7123,7 @@ export class Sandbox {
       this.jumpBuffer = 0.15
     }
     if (code === 'KeyV') this.settings.third = !this.settings.third
+    if (code === 'KeyN') this.toggleSpeeder()
     if (code === 'KeyH') this.toggleHostile()
     if (code === 'KeyO') this.cycleObjectiveHud()
     if (code === 'F2') {
@@ -15381,7 +15703,22 @@ export class Sandbox {
           } else if (res.kind === 'power') {
             this.fx.audio.uiCue('objectiveDone')
             this.say(`${res.label} DESTROYED  /  LINKED SENTRY TURRETS OFFLINE`, 3.0)
+          } else if (res.kind === 'harvester') {
+            const node = this.sector.stronghold?.getSubsystemById(res.id)
+            const salvage = node?.salvageOm ?? 75
+            if (salvage > 0) this.territory.warSupplies += salvage
+            this.fx.audio.uiCue('objectiveDone')
+            this.say(
+              `${res.label} BREACHED  /  +${salvage} OM SALVAGED · SEED CORE RECONSTITUTING`,
+              3.2,
+            )
           }
+        } else if (res.kind === 'harvester') {
+          this.fx.audio.uiCue('spotted')
+          this.say(
+            `! ${res.label} DESTROYED  /  OM GENERATION HALTED (SELF-REPAIRING · OR REPAIR BASE)`,
+            3.2,
+          )
         }
         if (res.kind === 'core' && tSub.coreLostNow) {
           this.fx.audio.uiCue(tSub.theaterCompletedNow ? 'missionComplete' : 'missionFailed')
@@ -15714,6 +16051,14 @@ export class Sandbox {
       (a, b) => this.hasVisualLos(a, b),
       this.fx,
     )
+    const reconHarvesters = sh.popReconstitutedHarvesters()
+    for (let i = 0; i < reconHarvesters.length; i++) {
+      const h = reconHarvesters[i]
+      if (h.state === 'captured') {
+        this.fx.audio.uiCue('objectiveDone')
+        this.say(`${h.label} RECONSTITUTED  /  +${h.omRate} OM/m BACK ONLINE`, 2.6)
+      }
+    }
     // Snapshot direct Bot references before noise/damage callbacks can mutate `this.bots`
     const shotTargets = this._turretShotTargets
     shotTargets.length = shots.length
@@ -20742,20 +21087,32 @@ export class Sandbox {
           : signedTurn * 0.65
     this.saberPanBias += (targetPan - this.saberPanBias) * Math.min(1, step * 10)
 
-    if (!this.redeployActive) {
+    if (!this.redeployActive && !this.speeder.isRiding) {
       this.updateCrouch(playerDt, this._tickPlayerPos)
     }
     this.look(this._tickPlayerPos)
     const isMeleeKit = isMeleeWeapon(curWeapon)
     const finishingRush =
-      !this.redeployActive && isMeleeKit && !this.held && this.dashTime > 0 && this.dashTime <= playerDt + 1e-6
+      !this.redeployActive &&
+      !this.speeder.isRiding &&
+      isMeleeKit &&
+      !this.held &&
+      this.dashTime > 0 &&
+      this.dashTime <= playerDt + 1e-6
 
     let respawned = false
     if (this.redeployActive) {
       this.stepOrbitalRedeploy(step)
       this._tickPlayerPos.copy(this.player.translation())
       this.look(this._tickPlayerPos)
+    } else if (this.speeder.isRiding) {
+      this.stepSpeeder(playerDt)
+      this._tickPlayerPos.copy(this.player.translation())
+      this.look(this._tickPlayerPos)
     } else {
+      if (this.speeder.isActive) {
+        this.stepSpeeder(worldDt)
+      }
       respawned = this.move(playerDt, this._tickPlayerPos)
       if (respawned) {
         this._tickPlayerPos.copy(this.player.translation())
@@ -20766,6 +21123,9 @@ export class Sandbox {
       // Update live player grenade cooking & 3D trajectory arc preview + [X] Orbital Drop Zone preview
       this.updateGrenadePrime(worldDt)
       this.updateReinforcePrime(playerDt)
+    }
+    if (this.playerDropPod.phase === 'post_land') {
+      this.playerDropPod.updatePostLand(worldDt, this.time, this.fx)
     }
 
     // Animate active [Z] Tactical Squad Order 3D beacon
@@ -21250,6 +21610,7 @@ export class Sandbox {
     if (this.health <= 0) {
       if (this.isOpenWorldSandbox) {
         let bestId = 'fob_home'
+        let bestLabel = 'AEGIS HOME FOB'
         let bestDist = Infinity
         const pts = this.sector.fastTravelPoints ?? []
         for (const pt of pts) {
@@ -21258,15 +21619,22 @@ export class Sandbox {
           if (d < bestDist) {
             bestDist = d
             bestId = pt.id
+            bestLabel = pt.label
           }
         }
         this.release()
+        this.speeder.clear()
         this.health = 100
         this.armor = this.archetype.maxArmor
         this.focus = this.archetype.btMaxFocus
         this.thrusterFuel = 100
-        this.fastTravelTo(bestId, true)
-        this.say('OPERATOR DOWN  /  REDEPLOYED TO NEAREST AEGIS BASE', 2.6)
+        this.cloneShellCount++
+        const shellTag = `#${String(this.cloneShellCount).padStart(3, '0')}`
+        this.fastTravelTo(bestId, this.settings.redeployStyle === 'instant')
+        this.say(
+          `CLONE SHELL ${shellTag} PRINTED  /  ${this.settings.redeployStyle === 'instant' ? 'DEPLOYED' : 'ORBITAL DROP'} → ${bestLabel}`,
+          2.8,
+        )
       } else if (this.isMissionMode) {
         this.reset()
         this.say('OPERATOR DOWN  /  MISSION RESTARTED', 2.4)
@@ -21291,6 +21659,9 @@ export class Sandbox {
   // Interpolate positions on high refresh displays, but sample mouse look every frame.
   sync(alpha = 1) {
     this.renderPosition.copy(this.player.translation()).lerp(this.previous, 1 - alpha)
+    if (this.speeder.isActive) {
+      this.speeder.syncTransform(alpha)
+    }
     for (const p of this.props) {
       if (p.destroyed || p.streamDisabled || !p.body.isEnabled()) {
         p.shade.visible = false

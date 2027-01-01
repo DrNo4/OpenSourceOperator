@@ -399,6 +399,7 @@ export class Hud {
   private tmapCloseEl = el<HTMLButtonElement>('tmapClose')
   private tmapFrontierBarEl = el('tmapFrontierBar')
   private tmapTerritoryStatsEl = el('tmapTerritoryStats')
+  private tmapDropModeBtnEl = el<HTMLButtonElement>('tmapDropModeBtn')
   private tmapCenterBtnEl = el<HTMLButtonElement>('tmapCenterBtn')
   private tmapZoomResetBtnEl = el<HTMLButtonElement>('tmapZoomResetBtn')
   private tmapRallyBtnEl = el<HTMLButtonElement>('tmapRallyBtn')
@@ -415,12 +416,14 @@ export class Hud {
   private tiIntegrityEl = el('tiIntegrity')
   private tiSubsEl = el('tiSubs')
   private tiTurretsEl = el('tiTurrets')
+  private tiHarvesterEl = el('tiHarvester')
   private tiPerkEl = el('tiPerk')
   private tiActionsEl = el('tiActions')
   private tiDirectorEl = el('tiDirector')
   private tiAssaultEl = el<HTMLButtonElement>('tiAssault')
   private tiDefendEl = el<HTMLButtonElement>('tiDefend')
   private tiRedeployEl = el<HTMLButtonElement>('tiRedeploy')
+  private tiInstantWarpEl = el<HTMLButtonElement>('tiInstantWarp')
   private tiRepairEl = el<HTMLButtonElement>('tiRepair')
   private tiDirRepairEl = el<HTMLButtonElement>('tiDirRepair')
   private tiDirFlipAegisEl = el<HTMLButtonElement>('tiDirFlipAegis')
@@ -432,11 +435,16 @@ export class Hud {
   private redeployHudEl = el('redeployHud')
   private redeployTitleEl = el('redeployTitle')
   private redeployAltEl = el('redeployAlt')
+  private speederHudEl = el('speederHud')
+  private speederTagEl = el('speederTag')
+  private speederSpeedEl = el('speederSpeed')
+  private speederBoostBarEl = el('speederBoostBar')
   private thrusterRowEl = el('thrusterRow')
   private thrusterValEl = el('thrusterVal')
   private thrusterBarEl = el('thrusterBar')
   private mobilityBadgeEl = el('mobilityBadge')
   private mapView: TacticalMapView = { zoom: 1, centerX: 0, centerZ: 0 }
+  private mapDropMode = false
   private mapDragging = false
   private mapDragged = false
   private mapDragLastX = 0
@@ -445,6 +453,10 @@ export class Hud {
   private lastRedeployVisible = false
   private lastRedeployLabel = ''
   private lastRedeployAlt = ''
+  private lastSpeederVisible = false
+  private lastSpeederSpeed = ''
+  private lastSpeederTag = ''
+  private lastSpeederBoosting = false
   private lastThrusterVisible = false
   private lastThrusterVal = ''
   private lastMobilityText = ''
@@ -1063,10 +1075,37 @@ export class Hud {
         renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
       }
     }
+    this.tmapDropModeBtnEl.onclick = () => {
+      if (!g.sector.openWorld) return
+      this.mapDropMode = !this.mapDropMode
+      this.tmapDropModeBtnEl.classList.toggle('dropArmed', this.mapDropMode)
+      this.tmapDropModeBtnEl.textContent = this.mapDropMode ? 'Drop Pod LZ: ARMED' : 'Drop Pod LZ'
+      this.tacticalMapCanvasEl.style.cursor = this.mapDropMode ? 'crosshair' : ''
+    }
     this.tacticalMapCanvasEl.onclick = (e) => {
       if (!g.tacticalMapOpen) return
       if (this.mapDragged) {
         this.mapDragged = false
+        return
+      }
+      if (g.sector.openWorld && (this.mapDropMode || e.shiftKey)) {
+        const pt = mapClientToWorld(this.tacticalMapCanvasEl, g, e.clientX, e.clientY, this.mapView)
+        if (pt) {
+          const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY, this.mapView)
+          const ok =
+            hit?.kind === 'fob'
+              ? g.orbitalDropToBase(hit.id)
+              : hit?.kind === 'base'
+                ? g.orbitalDropToBase(hit.baseId)
+                : g.redeployToPoint(pt.worldX, pt.worldZ, g.yaw, 'ORBITAL DROP LZ', false, false, { forcePod: true })
+          if (ok) {
+            this.mapDropMode = false
+            this.tmapDropModeBtnEl.classList.remove('dropArmed')
+            this.tmapDropModeBtnEl.textContent = 'Drop Pod LZ'
+            this.tacticalMapCanvasEl.style.cursor = ''
+            this.hooks?.onTacticalMapClosed?.()
+          }
+        }
         return
       }
       const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY, this.mapView)
@@ -1087,12 +1126,6 @@ export class Hud {
           renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
         }
       } else {
-        if (g.sector.openWorld && e.shiftKey) {
-          if (g.redeployToPoint(hit.worldX, hit.worldZ, g.yaw, 'FRIENDLY TERRITORY')) {
-            this.hooks?.onTacticalMapClosed?.()
-          }
-          return
-        }
         g.issueSquadPing(new V(hit.worldX, g.nav.elevationAt(hit.worldX, hit.worldZ), hit.worldZ))
         renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
       }
@@ -1122,7 +1155,11 @@ export class Hud {
     this.tiDefendEl.onclick = () => runWithSelected((id) => g.orderArmyToBase(id, 'defend'))
     this.tiRedeployEl.onclick = () => {
       const bid = g.selectedMapBaseId
-      if (bid && g.fastTravelTo(bid)) this.hooks?.onTacticalMapClosed?.()
+      if (bid && g.orbitalDropToBase(bid)) this.hooks?.onTacticalMapClosed?.()
+    }
+    this.tiInstantWarpEl.onclick = () => {
+      const bid = g.selectedMapBaseId
+      if (bid && g.fastTravelTo(bid, true)) this.hooks?.onTacticalMapClosed?.()
     }
     this.tiRepairEl.onclick = () => runWithSelected((id) => g.startBaseRepair(id))
     this.tiDirRepairEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'repair'))
@@ -1678,7 +1715,7 @@ export class Hud {
     el('qdDebug').className = s.debugOverlay ? 'qdPill on' : 'qdPill'
 
     const extraBtn = el('qdExtraAction')
-    extraBtn.textContent = g.territory.active ? '+500 Supplies' : !g.isMissionMode ? '+Soldier' : 'Restart'
+    extraBtn.textContent = g.territory.active ? '+500 OM' : !g.isMissionMode ? '+Soldier' : 'Restart'
     this.qdHintEl.textContent = this.qdPassthrough ? 'PINNED · [F1] EDIT' : 'CLICK CANVAS TO TEST'
   }
 
@@ -2122,7 +2159,14 @@ export class Hud {
     const g = this.g
     el('ccDeployOpenWorld').hidden = g.isOpenWorldSandbox
     const hasTerritory = g.territory.active
-    text('ccSuppliesVal', hasTerritory ? String(g.territory.warSupplies) : 'N/A (Territory / S06)')
+    text(
+      'ccSuppliesVal',
+      hasTerritory
+        ? g.sector.openWorld
+          ? `${g.territory.warSupplies} OM (+${g.sector.openWorld.director.getPerks(g.territory, g.sector.stronghold?.getFriendlyHarvesterRate()).passiveSupplyPerMin}/m)`
+          : `${g.territory.warSupplies} OM`
+        : 'N/A (Territory / S06)',
+    )
     ;(el('ccAddSup250') as HTMLButtonElement).disabled = !hasTerritory
     ;(el('ccAddSup1000') as HTMLButtonElement).disabled = !hasTerritory
 
@@ -2180,7 +2224,7 @@ export class Hud {
     text('ovEnemies', String(g.activeEnemyCount()))
     text(
       'ovTerritory',
-      g.territory.active ? `${g.territory.controlPct}% · ${g.territory.warSupplies} SUP` : meta.kind.toUpperCase(),
+      g.territory.active ? `${g.territory.controlPct}% · ${g.territory.warSupplies} OM` : meta.kind.toUpperCase(),
     )
     const dUse = g.destruction.getUsageCounts()
     text('ovCarves', `${dUse.carves}/${dUse.maxCarves} · ${g.corpses.length}`)
@@ -2411,9 +2455,11 @@ export class Hud {
     const bp = OPEN_WORLD_BASE_MAP.get(base.spec.id)
     const sh = g.sector.stronghold
     const hw = sh?.getBaseIntegrityStats(base.spec.id)
+    const harv = sh?.getBaseHarvesterStatus(base.spec.id)
     const quote = g.getBaseRepairQuote(base.spec.id)
     const job = ow.repair.getActiveJob(base.spec.id)
-    const key = `${base.spec.id}|${base.status}|${base.underRaid ? 1 : 0}|${hw ? Math.round(hw.hpRatio * 100) : 100}|${hw?.subAlive}|${hw?.turretAlive}|${job ? Math.round(job.elapsed) : -1}|${quote?.blockedReason ?? ''}|${quote?.cost ?? -1}|${quote?.needsRepair ? 1 : 0}|${quote?.isRebuild ? 1 : 0}|${g.territory.warSupplies}|${g.settings.freeSandboxRepairs}`
+    const harvPct = harv ? Math.round(harv.selfRepairPct * 100) : 0
+    const key = `${base.spec.id}|${base.status}|${base.underRaid ? 1 : 0}|${hw ? Math.round(hw.hpRatio * 100) : 100}|${hw?.subAlive}|${hw?.turretAlive}|${harv?.online ? 1 : 0}|${harv?.selfRepairBlocked ? 1 : 0}|${harvPct}|${job ? Math.round(job.elapsed) : -1}|${quote?.blockedReason ?? ''}|${quote?.cost ?? -1}|${quote?.needsRepair ? 1 : 0}|${quote?.isRebuild ? 1 : 0}|${g.territory.warSupplies}|${g.settings.freeSandboxRepairs}`
     if (!force && key === this.lastInspectorKey) return
     this.lastInspectorKey = key
 
@@ -2442,16 +2488,36 @@ export class Hud {
     this.tiIntegrityEl.textContent = `${integ}%`
     this.tiSubsEl.textContent = hw ? `${hw.subAlive}/${hw.subTotal}` : '—'
     this.tiTurretsEl.textContent = hw ? `${hw.turretAlive}/${hw.turretTotal}` : '—'
+    this.tiHarvesterEl.textContent = !harv
+      ? '—'
+      : harv.online
+        ? base.status === 'captured' || base.status === 'contested'
+          ? `ONLINE +${harv.omRate}/m`
+          : `HOSTILE (+${harv.omRate}/m)`
+        : harv.selfRepairBlocked
+          ? 'CRATERED'
+          : `SEED CORE ${harvPct}%`
     this.tiPerkEl.textContent = base.spec.perkLabel
 
-    const canRedeploy = base.status === 'captured' || base.status === 'contested'
-    this.tiRedeployEl.disabled = !canRedeploy
+    const isFriendlyBase = base.status === 'captured' || base.status === 'contested'
+    const aaJammed = !isFriendlyBase && !g.settings.freeSandboxRepairs && !!sh?.isAirspaceJammed(base.spec.fastTravelPos)
+    const perks = ow.director.getPerks(g.territory, sh?.getFriendlyHarvesterRate())
+    const hotDropFree = isFriendlyBase || perks.orbitalOverdrive || g.settings.freeSandboxRepairs
+    this.tiRedeployEl.disabled = aaJammed || (!hotDropFree && g.territory.warSupplies < 35)
+    this.tiRedeployEl.textContent = aaJammed
+      ? 'Drop Jammed (AA)'
+      : isFriendlyBase
+        ? 'Orbital Drop'
+        : hotDropFree
+          ? 'Hot-Drop (FREE)'
+          : 'Hot-Drop (35 OM)'
+    this.tiInstantWarpEl.disabled = !isFriendlyBase
     if (job) {
       this.tiRepairEl.textContent = `${job.isRebuild ? 'Rebuilding' : 'Repairing'} ${Math.round((job.elapsed / job.duration) * 100)}%`
       this.tiRepairEl.disabled = true
     } else if (quote && quote.needsRepair && !quote.blockedReason) {
       const verb = quote.isRebuild ? 'Rebuild' : 'Repair'
-      this.tiRepairEl.textContent = quote.cost > 0 ? `${verb} (${quote.cost} SUP)` : `${verb} (FREE)`
+      this.tiRepairEl.textContent = quote.cost > 0 ? `${verb} (${quote.cost} OM)` : `${verb} (FREE)`
       this.tiRepairEl.disabled = g.territory.warSupplies < quote.cost
     } else {
       this.tiRepairEl.textContent = quote?.blockedReason === 'BASE AT 100% INTEGRITY' ? '100% Intact' : 'Repair Locked'
@@ -3017,7 +3083,10 @@ export class Hud {
       if (pctStr !== this.lastFtControlPct) {
         this.ftControlPctEl.textContent = this.lastFtControlPct = pctStr
       }
-      const supStr = `SUPPLIES ${tr.warSupplies}`
+      const omRate = g.sector.openWorld
+        ? g.sector.openWorld.director.getPerks(tr, g.sector.stronghold?.getFriendlyHarvesterRate()).passiveSupplyPerMin
+        : 0
+      const supStr = omRate > 0 ? `OM ${tr.warSupplies} (+${omRate}/m)` : `OM ${tr.warSupplies}`
       if (supStr !== this.lastFtSupplies) {
         this.ftSuppliesEl.textContent = this.lastFtSupplies = supStr
       }
@@ -3099,7 +3168,7 @@ export class Hud {
       if (raidBase) {
         this.syncCompactStrip(
           isCompact,
-          `! RAID ${raidBase.spec.shortName} ${Math.round(raidBase.raidProgress * 100)}% · ${tr.warSupplies} SUP`,
+          `! RAID ${raidBase.spec.shortName} ${Math.round(raidBase.raidProgress * 100)}% · ${tr.warSupplies} OM`,
           'danger',
           raidBase.raidProgress,
           'danger',
@@ -3107,7 +3176,7 @@ export class Hud {
       } else if (capBase) {
         this.syncCompactStrip(
           isCompact,
-          `CAP ${capBase.spec.shortName} ${Math.round(capBase.captureProgress * 100)}% · ${tr.warSupplies} SUP`,
+          `CAP ${capBase.spec.shortName} ${Math.round(capBase.captureProgress * 100)}% · ${tr.warSupplies} OM`,
           'active',
           capBase.captureProgress,
           'active',
@@ -3115,13 +3184,13 @@ export class Hud {
       } else if (tr.completed) {
         this.syncCompactStrip(
           isCompact,
-          `${tr.controlPct}% · ${tr.capturedCount}/${tr.bases.length} AEGIS · ${tr.warSupplies} SUP`,
+          `${tr.controlPct}% · ${tr.capturedCount}/${tr.bases.length} AEGIS · ${tr.warSupplies} OM`,
           'done',
         )
       } else {
         this.syncCompactStrip(
           isCompact,
-          `${tr.controlPct}% · ${tr.capturedCount}/${tr.bases.length} BASES · ${tr.warSupplies} SUP`,
+          `${tr.controlPct}% · ${tr.capturedCount}/${tr.bases.length} BASES · ${tr.warSupplies} OM`,
         )
       }
 
@@ -3176,7 +3245,7 @@ export class Hud {
         if (kStr !== this.lastDebriefKills) {
           this.debriefKillsEl.textContent = this.lastDebriefKills = kStr
         }
-        const aStr = `${tr.capturedCount} CAP · ${tr.destroyedCount} DEST · ${tr.warSupplies} SUP`
+        const aStr = `${tr.capturedCount} CAP · ${tr.destroyedCount} DEST · ${tr.warSupplies} OM`
         if (aStr !== this.lastDebriefArchive) {
           this.debriefArchiveEl.textContent = this.lastDebriefArchive = aStr
           this.debriefArchiveEl.className = tr.capturedCount > 0 ? 'ok' : 'fail'
@@ -4151,6 +4220,10 @@ export class Hud {
       this.lastTmapHidden = hideTmap
       this.tacticalMapOverlayEl.hidden = hideTmap
       if (hideTmap) {
+        this.mapDropMode = false
+        this.tmapDropModeBtnEl.classList.remove('dropArmed')
+        this.tmapDropModeBtnEl.textContent = 'Drop Pod LZ'
+        this.tacticalMapCanvasEl.style.cursor = ''
         this.mapDragging = false
         this.mapDragged = false
         this.resetTmapHover()
@@ -4162,6 +4235,7 @@ export class Hud {
         this.tmapTitleEl.textContent = `TACTICAL MAP // ${g.sector.title.toUpperCase()}`
         this.tmapFrontierBarEl.hidden = !g.territory.active
         this.tmapHintEl.hidden = !g.territory.active
+        this.tmapDropModeBtnEl.hidden = !isOw
         this.tmapCenterBtnEl.hidden = !isOw
         this.tmapZoomResetBtnEl.hidden = !isOw
         this.tmapSaveBtnEl.hidden = !isOw
@@ -4183,7 +4257,13 @@ export class Hud {
       }
       if (g.territory.active) {
         const tr = g.territory
-        const tStat = `CONTROL ${tr.controlPct}% · SUPPLIES ${tr.warSupplies} · CAPTURED ${tr.capturedCount}/${tr.bases.length}`
+        const omRate = g.sector.openWorld
+          ? g.sector.openWorld.director.getPerks(tr, g.sector.stronghold?.getFriendlyHarvesterRate()).passiveSupplyPerMin
+          : 0
+        const tStat =
+          omRate > 0
+            ? `CONTROL ${tr.controlPct}% · OM ${tr.warSupplies} (+${omRate}/m) · CAPTURED ${tr.capturedCount}/${tr.bases.length}`
+            : `CONTROL ${tr.controlPct}% · OM ${tr.warSupplies} · CAPTURED ${tr.capturedCount}/${tr.bases.length}`
         if (tStat !== this.lastTmapTerritoryStats) {
           this.tmapTerritoryStatsEl.textContent = this.lastTmapTerritoryStats = tStat
         }
@@ -4213,11 +4293,46 @@ export class Hud {
         this.thrusterBarEl.style.transform = clampScale(g.thrusterFuel / 100)
       }
     }
-    const mobTag = g.gliding ? 'EXO-GLIDE' : g.overdriveBlend > 0.35 ? 'OVERDRIVE' : ''
+    const mobTag = g.speeder.isRiding
+      ? g.speeder.boosting
+        ? 'VX-SKIFF BOOST'
+        : 'VX-SKIFF'
+      : g.gliding
+        ? 'EXO-GLIDE'
+        : g.overdriveBlend > 0.35
+          ? 'OVERDRIVE'
+          : ''
     if (mobTag !== this.lastMobilityText) {
       this.lastMobilityText = mobTag
       this.mobilityBadgeEl.hidden = !mobTag
       if (mobTag) this.mobilityBadgeEl.textContent = mobTag
+    }
+    const showSpeeder = g.speeder.isRiding
+    if (showSpeeder !== this.lastSpeederVisible) {
+      this.lastSpeederVisible = showSpeeder
+      this.speederHudEl.hidden = !showSpeeder
+    }
+    if (showSpeeder) {
+      const spStr = `${Math.round(Math.abs(g.speeder.speed))} M/S`
+      if (spStr !== this.lastSpeederSpeed) {
+        this.lastSpeederSpeed = spStr
+        this.speederSpeedEl.textContent = spStr
+      }
+      const spTag =
+        g.speeder.state === 'printing'
+          ? 'AEGIS VX-SKIFF // PRINTING'
+          : g.speeder.boosting
+            ? 'AEGIS VX-SKIFF // AFTERBURNER'
+            : 'AEGIS VX-SKIFF // CRUISE'
+      if (spTag !== this.lastSpeederTag) {
+        this.lastSpeederTag = spTag
+        this.speederTagEl.textContent = spTag
+      }
+      if (g.speeder.boosting !== this.lastSpeederBoosting) {
+        this.lastSpeederBoosting = g.speeder.boosting
+        this.speederHudEl.classList.toggle('boosting', g.speeder.boosting)
+      }
+      this.speederBoostBarEl.style.transform = clampScale(g.speeder.boostFuel / 100)
     }
     if (g.redeployActive !== this.lastRedeployVisible) {
       this.lastRedeployVisible = g.redeployActive

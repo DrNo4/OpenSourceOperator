@@ -493,13 +493,17 @@ export class View {
                   ? 15
                   : 21
     const sprintFov = this.sprintPose * 3.8
-    const overdriveFov = g.overdriveBlend * 7.5 + (g.gliding ? 5.0 : 0) + (g.redeployActive ? 13 : 0)
+    const speederFov = g.speeder.isRiding
+      ? Math.min(14, Math.abs(g.speeder.speed) * 0.28) + g.speeder.boostBlend * 9.5
+      : 0
+    const overdriveFov =
+      g.overdriveBlend * 7.5 + (g.gliding ? 5.0 : 0) + (g.redeployActive ? 13 : 0) + speederFov
     const targetFov =
       s.fov - ads * adsZoom + sprintFov + overdriveFov + (g.dashTime > 0 ? 12 : 0) - g.bulletTimeBlend * 5.5
     g.camera.fov = damp(g.camera.fov, targetFov, 15, dt)
     g.camera.updateProjectionMatrix()
 
-    const showOperator = s.third && g.camera.position.distanceTo(g.eye) > 0.73
+    const showOperator = !g.redeployActive && s.third && g.camera.position.distanceTo(g.eye) > 0.73
     let o = this.operator
     if (showOperator) {
       const tint = parseInt(s.tint.slice(1), 16)
@@ -525,51 +529,69 @@ export class View {
     const reloadProg = g.reload > 0 ? 1 - g.reload / reloadDur : 0
 
     if (o && o.root.visible) {
-      const p = g.renderPosition
-      const cr = g.crouch
-      const footOffset = g.capsuleHalfH + 0.345 + 0.02
-      o.root.position.set(p.x, p.y - footOffset, p.z)
-      o.root.rotation.y = g.yaw + Math.PI
-      o.body.position.y = 1.09 - cr * 0.54
-      o.body.position.z = cr * 0.12
-      o.body.rotation.set(-g.pitch * 0.54 + cr * 0.34, -swing * 1.44, 0)
-      o.legs.forEach((l, i) => {
-        l.position.y = 0.922 - cr * 0.42
-        l.position.z = (i ? -0.12 : 0.14) * cr
-        l.scale.y = 1 - cr * 0.42
-        l.rotation.x = (i ? 1 : -1) * Math.sin(stride) * motion * (0.57 - cr * 0.2) + (i ? 0.42 : -0.52) * cr
-      })
-      o.arms[0].rotation.set(-0.59 - swing, 0.32, -0.16 - swing)
-      const gThrow3p =
-        g.grenadeThrowAnim > 0
-          ? Math.sin((1 - g.grenadeThrowAnim / 0.36) * Math.PI) *
-            (isDroneGrenade(g.grenadeThrowKind) ? 0.28 : 1.0)
-          : 0
-      const gCook3p = g.grenadePrime ? (g.grenadePrime.cooking ? 0.92 : 0.68) : 0
-      o.arms[1].rotation.set(-0.72 - gCook3p - gThrow3p * 1.15, -0.36 + gThrow3p * 0.42, 0.18)
+      if (g.speeder.isRiding) {
+        const sp = g.speeder.root.position
+        o.root.position.set(sp.x, sp.y - 0.56, sp.z)
+        o.root.rotation.y = g.speeder.yaw + Math.PI
+        o.body.position.y = 0.88
+        o.body.position.z = -0.18
+        o.body.rotation.set(0.32, 0, g.speeder.bank * 0.65)
+        o.legs.forEach((l, i) => {
+          l.position.y = 0.68
+          l.position.z = -0.05
+          l.scale.y = 0.76
+          l.rotation.x = i ? 0.58 : 0.58
+        })
+        o.arms[0].rotation.set(-1.12, 0.22, -0.12)
+        o.arms[1].rotation.set(-1.12, -0.22, 0.12)
+        for (const id of WEAPON_ORDER) this.thirdWeapons[id].visible = false
+      } else {
+        const p = g.renderPosition
+        const cr = g.crouch
+        const footOffset = g.capsuleHalfH + 0.345 + 0.02
+        o.root.position.set(p.x, p.y - footOffset, p.z)
+        o.root.rotation.y = g.yaw + Math.PI
+        o.body.position.y = 1.09 - cr * 0.54
+        o.body.position.z = cr * 0.12
+        o.body.rotation.set(-g.pitch * 0.54 + cr * 0.34, -swing * 1.44, 0)
+        o.legs.forEach((l, i) => {
+          l.position.y = 0.922 - cr * 0.42
+          l.position.z = (i ? -0.12 : 0.14) * cr
+          l.scale.y = 1 - cr * 0.42
+          l.rotation.x = (i ? 1 : -1) * Math.sin(stride) * motion * (0.57 - cr * 0.2) + (i ? 0.42 : -0.52) * cr
+        })
+        o.arms[0].rotation.set(-0.59 - swing, 0.32, -0.16 - swing)
+        const gThrow3p =
+          g.grenadeThrowAnim > 0
+            ? Math.sin((1 - g.grenadeThrowAnim / 0.36) * Math.PI) *
+              (isDroneGrenade(g.grenadeThrowKind) ? 0.28 : 1.0)
+            : 0
+        const gCook3p = g.grenadePrime ? (g.grenadePrime.cooking ? 0.92 : 0.68) : 0
+        o.arms[1].rotation.set(-0.72 - gCook3p - gThrow3p * 1.15, -0.36 + gThrow3p * 0.42, 0.18)
 
-      for (const id of WEAPON_ORDER) this.thirdWeapons[id].visible = !g.held && id === wId
-      if (wId === 'saber' || wId === 'katana') {
-        const w = this.thirdWeapons[wId]
-        const thirdSlash =
-          wId === 'saber' && g.swing > 0
-            ? kineticSlashCurve(1 - g.swing / Math.max(0.08, g.saberSwingDur))
-            : swing
-        o.arms[0].rotation.set(-0.3 - thirdSlash * 0.44, 0.07 + thirdSlash * 0.68, -0.26)
-        w.rotation.set(0.66 + thirdSlash * 1.42, 0, 0.26 - this.guard * 1.65)
-        if (wId === 'saber' && this.thirdSaberBlade) {
-          const d = Math.max(0.001, g.saberDeploy)
-          this.thirdSaberBlade.visible = g.saberDeploy > 0.015
-          this.thirdSaberBlade.scale.set(1, d, 1)
+        for (const id of WEAPON_ORDER) this.thirdWeapons[id].visible = !g.held && id === wId
+        if (wId === 'saber' || wId === 'katana') {
+          const w = this.thirdWeapons[wId]
+          const thirdSlash =
+            wId === 'saber' && g.swing > 0
+              ? kineticSlashCurve(1 - g.swing / Math.max(0.08, g.saberSwingDur))
+              : swing
+          o.arms[0].rotation.set(-0.3 - thirdSlash * 0.44, 0.07 + thirdSlash * 0.68, -0.26)
+          w.rotation.set(0.66 + thirdSlash * 1.42, 0, 0.26 - this.guard * 1.65)
+          if (wId === 'saber' && this.thirdSaberBlade) {
+            const d = Math.max(0.001, g.saberDeploy)
+            this.thirdSaberBlade.visible = g.saberDeploy > 0.015
+            this.thirdSaberBlade.scale.set(1, d, 1)
+          }
+        } else if (wId === 'breacher') {
+          o.arms[0].rotation.set(-0.45 - swing * 1.2, 0.18, -0.1)
         }
-      } else if (wId === 'breacher') {
-        o.arms[0].rotation.set(-0.45 - swing * 1.2, 0.18, -0.1)
+        this.thirdWeapons.arc.children[1].rotation.y = g.time * 2
       }
-      this.thirdWeapons.arc.children[1].rotation.y = g.time * 2
     }
 
     // First-person viewmodels
-    this.root.visible = !showOperator
+    this.root.visible = !showOperator && !g.redeployActive && !g.speeder.isRiding
     this.rifle.p.visible = wId === 'vx07'
     this.heavy.p.visible = wId === 'k50'
     this.shotgun.p.visible = wId === 'sg12'

@@ -214,7 +214,7 @@
             <div id="frontierTracker" hidden>
               <div class="ftControlRow">
                 <span id="ftControlPct">TERRITORY 0%</span>
-                <strong id="ftSupplies">SUPPLIES 0</strong>
+                <strong id="ftSupplies">OM 0</strong>
               </div>
               <div class="ftControlBar"><div id="ftControlFill"></div></div>
               <ul id="ftBasesList" class="ftBasesList"></ul>
@@ -246,8 +246,9 @@
               <button type="button" id="tmapClose">Close <kbd>TAB</kbd></button>
             </div>
             <div id="tmapFrontierBar" class="tmapFrontierBar" hidden>
-              <span id="tmapTerritoryStats">CONTROL 0% · SUPPLIES 0 · CAPTURED 0/4</span>
+              <span id="tmapTerritoryStats">CONTROL 0% · OM 0 · CAPTURED 0/4</span>
               <div class="tmapActions">
+                <button type="button" id="tmapDropModeBtn" hidden title="Click anywhere outside AA to plunge via 3D Orbital Drop Pod">Drop Pod LZ</button>
                 <button type="button" id="tmapCenterBtn" hidden>Center</button>
                 <button type="button" id="tmapZoomResetBtn" hidden>1.0×</button>
                 <button type="button" id="tmapRallyBtn">Rally Garrisons</button>
@@ -263,20 +264,22 @@
                   <span id="tiName">SELECT A BASE</span>
                   <em id="tiStatus" class="hostile">HOSTILE</em>
                 </div>
-                <div id="tiMeta" class="tiMeta">Click any base on the map to inspect hardware, dispatch Nanite repairs, or run Sandbox Director overrides.</div>
+                <div id="tiMeta" class="tiMeta">Click any base on the map to inspect hardware, dispatch Omnimatter repairs, or run Sandbox Director overrides.</div>
                 <div id="tiStats" class="tiStats" hidden>
                   <div><span>INTEGRITY</span><strong id="tiIntegrity">100%</strong></div>
                   <div><span>SUBSYSTEMS</span><strong id="tiSubs">0/0</strong></div>
                   <div><span>TURRETS</span><strong id="tiTurrets">0/0</strong></div>
-                  <div><span>PERK</span><strong id="tiPerk">—</strong></div>
+                  <div><span>HARVESTER</span><strong id="tiHarvester">—</strong></div>
+                  <div style="grid-column: span 2"><span>PERK</span><strong id="tiPerk">—</strong></div>
                 </div>
                 <div id="tiActions" class="tiSection" hidden>
                   <div class="tiLabel">TACTICAL COMMAND</div>
                   <div class="tiBtnGrid">
                     <button type="button" id="tiAssault">Order Assault</button>
                     <button type="button" id="tiDefend">Order Defend</button>
-                    <button type="button" id="tiRedeploy">Orbital Redeploy</button>
-                    <button type="button" id="tiRepair" class="accent">Nanite Repair</button>
+                    <button type="button" id="tiRedeploy" class="accent">Orbital Drop</button>
+                    <button type="button" id="tiInstantWarp">Instant Warp</button>
+                    <button type="button" id="tiRepair" class="accent" style="grid-column: span 2">Omnimatter Repair</button>
                   </div>
                 </div>
                 <div id="tiDirector" class="tiSection" hidden>
@@ -294,7 +297,7 @@
               </aside>
             </div>
             <div id="tmapHint" class="tmapHint" hidden>
-              CLICK HOSTILE BASE TO ORDER ASSAULT · CLICK CAPTURED BASE / FOB TO FAST-TRAVEL · RMB TO DEFEND
+              CLICK BASE TO INSPECT / ORDER · USE DROP POD LZ OR SHIFT+CLICK FOR 3D ORBITAL DROP · RMB TO DEFEND
             </div>
             <div class="tmapLegend">
               <span><i class="lg-player"></i>YOU</span>
@@ -375,9 +378,19 @@
         <div id="message"></div>
         <div id="interactPrompt" hidden><kbd>F</kbd><span id="interactText"></span></div>
         <div id="redeployHud" hidden>
-          <span class="rdEye">AEGIS ORBITAL DROP-POD REDEPLOY</span>
+          <span class="rdEye">AEGIS MK-IV ORBITAL DROP-POD INSERTION</span>
           <strong id="redeployTitle">DUSTGATE CHECKPOINT</strong>
           <div class="rdAlt">ALT <em id="redeployAlt">128m</em> · <kbd>SPACE</kbd> SKIP</div>
+        </div>
+        <div id="speederHud" hidden>
+          <div class="spTop">
+            <span id="speederTag">AEGIS VX-SKIFF // CRUISE</span>
+            <strong id="speederSpeed">0 M/S</strong>
+          </div>
+          <div class="spBar"><div id="speederBoostBar"></div></div>
+          <div class="spKeys">
+            <kbd>SHIFT</kbd> BOOST · <kbd>SPACE</kbd> HOP · <kbd>N</kbd>/<kbd>F</kbd> DISMOUNT · <kbd>E</kbd> BT BAIL
+          </div>
         </div>
         <div id="missionDebrief" hidden>
           <div id="debriefCard" class="debriefCard">
@@ -482,7 +495,7 @@
           <div>Switch ammo mode <kbd>B</kbd></div>
           <div>Aim / throw grenade <kbd>G</kbd></div>
           <div>Switch grenade <kbd>T</kbd></div>
-          <div>Call drop pods <kbd>X</kbd></div>
+          <div>Drop pods / Skiff <kbd>X</kbd> <kbd>N</kbd></div>
           <div>Squad ping / order <kbd>Z</kbd> <kbd>C</kbd></div>
           <div>Switch view <kbd>V</kbd></div>
           <div>Interact / Grab <kbd>F</kbd></div>
@@ -713,7 +726,7 @@
                     <strong id="ovEnemies">0</strong>
                   </div>
                   <div class="ccStatTile">
-                    <span>TERRITORY / SUPPLIES</span>
+                    <span>TERRITORY / OMNIMATTER</span>
                     <strong id="ovTerritory">SANDBOX</strong>
                   </div>
                   <div class="ccStatTile" data-dev-only="true">
@@ -1103,10 +1116,10 @@
                         <option value="instant">Instant Teleport</option>
                       </select>
                     </label>
-                    <label class="ccRow ccSwitchRow" data-search="free sandbox repairs drops nanite rebuild">
+                    <label class="ccRow ccSwitchRow" data-search="free sandbox repairs drops omnimatter nanite rebuild">
                       <span class="ccRowText">
                         <b>Free sandbox repairs &amp; drops</b>
-                        <small>Zero supply cost for Nanite base repairs, rebuilds &amp; free-drop redeploys</small>
+                        <small>Zero Omnimatter cost for base repairs, rebuilds &amp; hot-drop redeploys</small>
                       </span>
                       <span class="ccSwitchWrap">
                         <input id="freeSandboxRepairs" type="checkbox" />
@@ -1114,10 +1127,10 @@
                       </span>
                     </label>
 
-                    <div class="ccSubDivider">WAR SUPPLIES &amp; PERSISTENCE</div>
+                    <div class="ccSubDivider">OMNIMATTER (OM) &amp; PERSISTENCE</div>
                     <div class="ccSupplyBar">
                       <div>
-                        <span>WAR SUPPLIES</span>
+                        <span>OMNIMATTER (OM)</span>
                         <strong id="ccSuppliesVal">—</strong>
                       </div>
                       <div class="ccInlineBtns">
@@ -1323,6 +1336,8 @@
                       <dd>Look around</dd>
                       <dt>WASD / Shift / Space</dt>
                       <dd>Move / Overdrive sprint / Jump &amp; Exo-Glide</dd>
+                      <dt>N</dt>
+                      <dd>Print / mount Aegis VX-Skiff Hover-Speeder (Sector 06; Shift boost, Space hop, E Bullet-Time bail)</dd>
                       <dt>Left Ctrl</dt>
                       <dd>Crouch / take cover (Hold or Toggle)</dd>
                       <dt>F11</dt>
