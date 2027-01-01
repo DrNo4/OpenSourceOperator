@@ -157,53 +157,82 @@
         <div id="missionTracker" hidden>
           <div class="mHeader">
             <span id="mTitle" class="mTitle">CONTRACT // BLACKGLASS</span>
-            <span id="alertBadge" class="stealth">STEALTH</span>
-          </div>
-          <ul id="mObjectives" class="mObjectives">
-            <li id="objInfiltrate"><i></i><span id="objInfiltrateText">Breach Blackglass Compound</span></li>
-            <li id="objUpload">
-              <i></i>
-              <div class="objBody">
-                <span id="objUploadText">Connect to Mainframe &amp; Upload Virus</span>
-                <div id="uploadWrap" hidden>
-                  <div class="uploadBar"><div id="uploadFill"></div></div>
-                  <b id="uploadPct">0%</b>
-                </div>
+            <span id="mCompactSummary" class="mCompactSummary" hidden></span>
+            <div class="mHeaderRight">
+              <span id="alertBadge" class="stealth">STEALTH</span>
+              <div class="mControls">
+                <button
+                  type="button"
+                  id="mToggleCompact"
+                  class="mCtrlBtn"
+                  aria-label="Minimize or expand objective tracker (O)"
+                  aria-expanded="true"
+                  title="Minimize to compact bar (or press O to cycle)"
+                >
+                  <kbd>O</kbd><span id="mToggleIcon" aria-hidden="true">▾</span>
+                </button>
+                <button
+                  type="button"
+                  id="mHideBtn"
+                  class="mCtrlBtn mHideBtn"
+                  aria-label="Hide objective tracker (O)"
+                  title="Hide objective tracker (press O to restore)"
+                >
+                  ✕
+                </button>
               </div>
-            </li>
-            <li id="objHvt">
-              <i></i>
-              <div class="objBody">
-                <span id="objHvtText">Eliminate Lead Director (Dr. Kestrel)</span>
-                <div id="vipEvacWrap" hidden>
-                  <div class="evacBar"><div id="vipEvacFill"></div></div>
-                  <b id="vipEvacTime">15s</b>
-                </div>
-              </div>
-            </li>
-            <li id="objExfil" hidden><i></i><span>Reach Extraction Helipad</span></li>
-          </ul>
-          <div id="frontierTracker" hidden>
-            <div class="ftControlRow">
-              <span id="ftControlPct">TERRITORY 0%</span>
-              <strong id="ftSupplies">SUPPLIES 0</strong>
-            </div>
-            <div class="ftControlBar"><div id="ftControlFill"></div></div>
-            <ul id="ftBasesList" class="ftBasesList"></ul>
-            <div id="ftPerksRow" class="ftPerksRow">
-              <span id="perkStaging" class="perkChip">STAGING</span>
-              <span id="perkAirEw" class="perkChip">AIR 5s · EW</span>
-              <span id="perkLogistics" class="perkChip">ARMY 32</span>
-              <span id="perkDomination" class="perkChip">NO RAIDS</span>
             </div>
           </div>
-          <div id="subsystemsRow" hidden>
-            <span id="subAa" class="subChip active">AA</span>
-            <span id="subComms" class="subChip active">COMMS</span>
-            <span id="subPower" class="subChip active">POWER</span>
-            <span id="subCore" class="subChip core">CORE</span>
+          <div id="mCompactProgress" class="mCompactProgress" hidden>
+            <div id="mCompactProgressFill"></div>
           </div>
-          <div id="objAirstrikeHint" hidden>OPT: <kbd>6</kbd> CALL AIR STRIKE TO CRATER BASE</div>
+          <div class="mBody">
+            <ul id="mObjectives" class="mObjectives">
+              <li id="objInfiltrate"><i></i><span id="objInfiltrateText">Breach Blackglass Compound</span></li>
+              <li id="objUpload">
+                <i></i>
+                <div class="objBody">
+                  <span id="objUploadText">Connect to Mainframe &amp; Upload Virus</span>
+                  <div id="uploadWrap" hidden>
+                    <div class="uploadBar"><div id="uploadFill"></div></div>
+                    <b id="uploadPct">0%</b>
+                  </div>
+                </div>
+              </li>
+              <li id="objHvt">
+                <i></i>
+                <div class="objBody">
+                  <span id="objHvtText">Eliminate Lead Director (Dr. Kestrel)</span>
+                  <div id="vipEvacWrap" hidden>
+                    <div class="evacBar"><div id="vipEvacFill"></div></div>
+                    <b id="vipEvacTime">15s</b>
+                  </div>
+                </div>
+              </li>
+              <li id="objExfil" hidden><i></i><span>Reach Extraction Helipad</span></li>
+            </ul>
+            <div id="frontierTracker" hidden>
+              <div class="ftControlRow">
+                <span id="ftControlPct">TERRITORY 0%</span>
+                <strong id="ftSupplies">SUPPLIES 0</strong>
+              </div>
+              <div class="ftControlBar"><div id="ftControlFill"></div></div>
+              <ul id="ftBasesList" class="ftBasesList"></ul>
+              <div id="ftPerksRow" class="ftPerksRow">
+                <span id="perkStaging" class="perkChip">STAGING</span>
+                <span id="perkAirEw" class="perkChip">AIR 5s · EW</span>
+                <span id="perkLogistics" class="perkChip">ARMY 32</span>
+                <span id="perkDomination" class="perkChip">NO RAIDS</span>
+              </div>
+            </div>
+            <div id="subsystemsRow" hidden>
+              <span id="subAa" class="subChip active">AA</span>
+              <span id="subComms" class="subChip active">COMMS</span>
+              <span id="subPower" class="subChip active">POWER</span>
+              <span id="subCore" class="subChip core">CORE</span>
+            </div>
+            <div id="objAirstrikeHint" hidden>OPT: <kbd>6</kbd> CALL AIR STRIKE TO CRATER BASE</div>
+          </div>
         </div>
         <div id="miniRadarWrap" hidden>
           <canvas id="miniRadarCanvas" width="166" height="166"></canvas>
@@ -446,7 +475,7 @@
         </div>
         <div id="help">
           <div id="helpTuneHint">Quick-Tune / Sectors <kbd>F1</kbd> <kbd>F2</kbd></div>
-          <div>Tactical map <kbd>TAB</kbd></div>
+          <div>Tactical map / Tracker <kbd>TAB</kbd> <kbd>O</kbd></div>
           <div>Combat on / off <kbd>H</kbd></div>
           <div>Bullet time <kbd>E</kbd></div>
           <div>Weapons / Air Strike <kbd>1–6</kbd></div>
@@ -1251,6 +1280,19 @@
                         <input id="tint" type="color" value="#ff7824" />
                       </div>
                     </label>
+                    <label
+                      class="ccRow"
+                      data-setting="objectiveHud"
+                      data-search="objective tracker hud open world hide minimize collapse compact territory"
+                    >
+                      <span class="ccRowLabel">Objective tracker HUD</span>
+                      <select id="objectiveHud">
+                        <option value="auto" selected>Auto (Compact in Open World)</option>
+                        <option value="compact">Compact bar</option>
+                        <option value="expanded">Expanded panel</option>
+                        <option value="hidden">Hidden (Press O to show)</option>
+                      </select>
+                    </label>
                     <label class="ccRow ccSwitchRow" data-search="show key hints hud controls">
                       <span class="ccRowText">
                         <b>Show HUD key hints</b>
@@ -1315,6 +1357,8 @@
                       <dd>Ping squad assault · Cycle squad order</dd>
                       <dt>Tab</dt>
                       <dd>Toggle Strategic Battle Map</dd>
+                      <dt>O</dt>
+                      <dd>Cycle objective / open-world HUD (Compact · Hidden · Expanded)</dd>
                       <dt>H</dt>
                       <dd>Toggle live soldier combat on / off</dd>
                       <dt>Esc</dt>

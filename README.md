@@ -139,6 +139,7 @@ Then open the local URL Vite prints and click the range to capture the mouse.
 | F2 | Open Unified Command Center directly on **Sectors & Worlds** tab (tap `1–6` to deploy Dustfall / Blackglass / Ironspire / Redrock Basin / Iron Mesa Frontier / Redrock Expanse) |
 | M | Reserved (unbound for future Map keybinding) |
 | Tab | Toggle interactive Strategic Battle Map overlay (Sectors 04–06: pan/zoom topographic map, click bases to Assault / Fast-Travel / Orbital Redeploy, inspect bases, Nanite Repair, Sandbox Director & Save/Load; live corner radar) |
+| O | Cycle top-left Objective / Open-World Tracker HUD between **Compact**, **Hidden**, and **Expanded** (defaults to slim **Compact** bar in Sector 06 Redrock Expanse; also configurable in `Esc` → **Display & Audio**) |
 | Z / C | Tap `Z` to ping a 3D cyan **Assault Order** for your Aegis squad; tap `C` to cycle **`ASSAULT` / `HOLD` / `FOLLOW` / `AUTO`** |
 | E / Middle mouse | Toggle Bullet Time |
 | 1–6 or wheel | Weapon groups & LD-9 Valkyrie / Nova Strike (`6`) — tap key to cycle stack |

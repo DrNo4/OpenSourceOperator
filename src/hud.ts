@@ -19,6 +19,8 @@ import {
   respawnTimeStepIndex,
   type CrouchMode,
   type EnemyReinforcementMode,
+  type ObjectiveHudMode,
+  type ResolvedObjectiveHudState,
   type Sandbox,
   type SandboxSettings,
   type VitalOverlayMode,
@@ -160,7 +162,7 @@ const RESET_GROUPS: Record<string, readonly (keyof SandboxSettings)[]> = {
   forces: ['reinforcementSize', 'friendlyResilience', 'friendlyCapOverride', 'enemyReinforcements', 'counterRaids', 'friendlyFire', 'respawn', 'respawnTime'],
   world: ['patrolDensity', 'syndicateAggression', 'redeployStyle', 'freeSandboxRepairs'],
   camera: ['third', 'crouchMode', 'sensitivity', 'adsSensMult', 'fov', 'invertY'],
-  display: ['quality', 'volume', 'tint', 'hints'],
+  display: ['quality', 'volume', 'tint', 'objectiveHud', 'hints'],
 }
 
 const TAB_SETTINGS_MAP: Partial<Record<CommandTab, readonly (keyof SandboxSettings)[]>> = {
@@ -345,6 +347,12 @@ export class Hud {
   private onQualityResize: () => void
   private missionTrackerEl = el('missionTracker')
   private mTitleEl = el('mTitle')
+  private mCompactSummaryEl = el('mCompactSummary')
+  private mToggleCompactEl = el<HTMLButtonElement>('mToggleCompact')
+  private mToggleIconEl = el('mToggleIcon')
+  private mHideBtnEl = el<HTMLButtonElement>('mHideBtn')
+  private mCompactProgressEl = el('mCompactProgress')
+  private mCompactProgressFillEl = el('mCompactProgressFill')
   private mObjectivesEl = el('mObjectives')
   private alertBadgeEl = el('alertBadge')
   private frontierTrackerEl = el('frontierTracker')
@@ -613,6 +621,12 @@ export class Hud {
   private lastMagBarBg = ''
   private lastRushTr = ''
   private lastMode: SectorId | '' = ''
+  private lastTrackerDisplay: ResolvedObjectiveHudState | '' = ''
+  private lastCompactSummary = ''
+  private lastCompactTone = ''
+  private lastCompactProgressHidden = true
+  private lastCompactProgressScale = ''
+  private lastCompactProgressTone = ''
   private lastAlertBadgeText = ''
   private lastAlertBadgeClass = ''
   private lastObjInfiltrate = false
@@ -818,6 +832,17 @@ export class Hud {
         this.prepare()
       }
       this.modeToggleEl.blur()
+    }
+    this.mToggleCompactEl.onclick = () => {
+      const cur = g.resolveObjectiveHudState()
+      g.setObjectiveHud(cur === 'compact' ? 'expanded' : 'compact', true)
+      this.prepare()
+      this.mToggleCompactEl.blur()
+    }
+    this.mHideBtnEl.onclick = () => {
+      g.setObjectiveHud('hidden', true)
+      this.prepare()
+      this.mHideBtnEl.blur()
     }
     selectEl('sectorMode').onchange = () => {
       g.setMode(selectEl('sectorMode').value as SectorId)
@@ -1191,6 +1216,10 @@ export class Hud {
     }
     selectEl('crouchMode').onchange = () => {
       g.setCrouchMode(selectEl('crouchMode').value as CrouchMode)
+      this.refreshModifiedIndicators()
+    }
+    selectEl('objectiveHud').onchange = () => {
+      g.setObjectiveHud(selectEl('objectiveHud').value as ObjectiveHudMode, false)
       this.refreshModifiedIndicators()
     }
     selectEl('quality').onchange = () => {
@@ -2258,6 +2287,7 @@ export class Hud {
     text('callQrf', 'Call Enemy QRF')
     selectEl('view').selectedIndex = +s.third
     selectEl('crouchMode').value = s.crouchMode
+    selectEl('objectiveHud').value = s.objectiveHud
     for (const def of SLIDER_DEFS) {
       const inp = input(def.id)
       inp.value =
@@ -2792,6 +2822,44 @@ export class Hud {
     }
   }
 
+  private syncCompactStrip(
+    isCompact: boolean,
+    summary: string,
+    tone: '' | 'active' | 'danger' | 'done' = '',
+    progress: number | null = null,
+    progressTone: '' | 'active' | 'danger' = '',
+  ) {
+    if (!isCompact) {
+      if (!this.lastCompactProgressHidden) {
+        this.lastCompactProgressHidden = true
+        this.mCompactProgressEl.hidden = true
+      }
+      return
+    }
+    if (summary !== this.lastCompactSummary) {
+      this.mCompactSummaryEl.textContent = this.lastCompactSummary = summary
+    }
+    const cls = tone ? `mCompactSummary ${tone}` : 'mCompactSummary'
+    if (cls !== this.lastCompactTone) {
+      this.mCompactSummaryEl.className = this.lastCompactTone = cls
+    }
+    const hideProg = progress === null
+    if (hideProg !== this.lastCompactProgressHidden) {
+      this.lastCompactProgressHidden = hideProg
+      this.mCompactProgressEl.hidden = hideProg
+    }
+    if (!hideProg) {
+      const pCls = progressTone ? `mCompactProgress ${progressTone}` : 'mCompactProgress'
+      if (pCls !== this.lastCompactProgressTone) {
+        this.mCompactProgressEl.className = this.lastCompactProgressTone = pCls
+      }
+      const scale = clampScale(progress)
+      if (scale !== this.lastCompactProgressScale) {
+        this.mCompactProgressFillEl.style.transform = this.lastCompactProgressScale = scale
+      }
+    }
+  }
+
   private updateMissionHud() {
     const g = this.g
     const isMission = g.isMissionMode
@@ -2805,7 +2873,7 @@ export class Hud {
       this.locationEl.innerHTML = g.sector.locationHtml
       this.modeToggleEl.classList.toggle('mission', isMission)
       this.modeLabelEl.textContent = 'SECTORS'
-      this.missionTrackerEl.hidden = !isMission
+      this.missionTrackerEl.classList.toggle('openworld', isFullOpenWorld)
       this.mObjectivesEl.hidden = isFrontier
       this.frontierTrackerEl.hidden = !isFrontier
       this.miniRadarTitleEl.textContent = isFullOpenWorld
@@ -2821,6 +2889,20 @@ export class Hud {
       this.lastDebriefKey = ''
       this.resetTmapHover()
       this.prepareLevelMenu()
+    }
+
+    const trackerDisplay: ResolvedObjectiveHudState = isMission ? g.resolveObjectiveHudState() : 'hidden'
+    const isCompact = trackerDisplay === 'compact'
+    if (trackerDisplay !== this.lastTrackerDisplay) {
+      this.lastTrackerDisplay = trackerDisplay
+      this.missionTrackerEl.hidden = trackerDisplay === 'hidden'
+      this.missionTrackerEl.classList.toggle('compact', isCompact)
+      this.mCompactSummaryEl.hidden = !isCompact
+      this.mToggleIconEl.textContent = isCompact ? '▸' : '▾'
+      this.mToggleCompactEl.title = isCompact
+        ? 'Expand full tracker (or press O to cycle)'
+        : 'Minimize to compact bar (or press O to cycle)'
+      this.mToggleCompactEl.setAttribute('aria-expanded', String(!isCompact))
     }
 
     // Contextual interactive console prompt ([F] ...)
@@ -2952,6 +3034,35 @@ export class Hud {
         }
       }
 
+      if (raidBase) {
+        this.syncCompactStrip(
+          isCompact,
+          `! RAID ${raidBase.spec.shortName} ${Math.round(raidBase.raidProgress * 100)}% · ${tr.warSupplies} SUP`,
+          'danger',
+          raidBase.raidProgress,
+          'danger',
+        )
+      } else if (capBase) {
+        this.syncCompactStrip(
+          isCompact,
+          `CAP ${capBase.spec.shortName} ${Math.round(capBase.captureProgress * 100)}% · ${tr.warSupplies} SUP`,
+          'active',
+          capBase.captureProgress,
+          'active',
+        )
+      } else if (tr.completed) {
+        this.syncCompactStrip(
+          isCompact,
+          `${tr.controlPct}% · ${tr.capturedCount}/${tr.bases.length} AEGIS · ${tr.warSupplies} SUP`,
+          'done',
+        )
+      } else {
+        this.syncCompactStrip(
+          isCompact,
+          `${tr.controlPct}% · ${tr.capturedCount}/${tr.bases.length} BASES · ${tr.warSupplies} SUP`,
+        )
+      }
+
       // 3D World Waypoint: prioritize Under-Raid base -> Actively Capturing Core -> Nearest Hostile Core!
       const wpBase = raidBase ?? capBase ?? tr.findNearestHostileBase(g.renderPosition)
       if (wpBase && !tr.completed) {
@@ -3013,6 +3124,7 @@ export class Hud {
     }
 
     if (!isMission) {
+      this.syncCompactStrip(false, '')
       this.projectWaypoint(this.wpMainframeEl, this.wpMainframeDistEl, null)
       this.projectWaypoint(this.wpHvtEl, this.wpHvtDistEl, null)
       this.projectWaypoint(this.wpExfilEl, this.wpExfilDistEl, null)
@@ -3252,6 +3364,71 @@ export class Hud {
       if (hintHtml !== this.lastAirstrikeHintHtml) {
         this.objAirstrikeHintEl.innerHTML = this.lastAirstrikeHintHtml = hintHtml
       }
+    }
+
+    if (isStronghold) {
+      if (baseCratered) {
+        this.syncCompactStrip(isCompact, 'STRONGHOLD CRATERED', 'danger')
+      } else if (m.strongholdState === 'captured') {
+        this.syncCompactStrip(isCompact, `AEGIS BASE ONLINE · ${g.activeFriendlyCount()} ALLIES`, 'done')
+      } else if (m.coreDestroyed) {
+        this.syncCompactStrip(isCompact, `CORE LOST · ${aliveEnemiesNow} HOSTILES`, 'danger')
+      } else if (uploadActive) {
+        this.syncCompactStrip(
+          isCompact,
+          m.captureState === 'paused'
+            ? 'CAPTURE PAUSED · COMMAND CORE'
+            : `CAP CORE ${Math.round(m.captureProgress * 100)}%`,
+          'active',
+          m.captureProgress,
+          'active',
+        )
+      } else {
+        const downSubs =
+          (m.subsystemsDestroyed.aa ? 1 : 0) +
+          (m.subsystemsDestroyed.comms ? 1 : 0) +
+          (m.subsystemsDestroyed.power ? 1 : 0)
+        this.syncCompactStrip(isCompact, `SUBS ${downSubs}/3 · CORE · ${aliveEnemiesNow} HOSTILES`)
+      }
+    } else if (m.failed) {
+      this.syncCompactStrip(isCompact, 'CONTRACT FAILED', 'danger')
+    } else if (m.completed) {
+      this.syncCompactStrip(isCompact, 'CONTRACT COMPLETE', 'done')
+    } else if (m.vipPhase === 'evac_hold') {
+      this.syncCompactStrip(
+        isCompact,
+        `HVT EVAC ${Math.ceil(m.vipEvacTimeRemaining)}s`,
+        'danger',
+        m.vipEvacProgress,
+        'danger',
+      )
+    } else if (uploadActive) {
+      this.syncCompactStrip(
+        isCompact,
+        `${isBlueprint ? 'BLUEPRINT' : 'UPLOAD'} ${Math.round(m.uploadProgress * 100)}%`,
+        'active',
+        m.uploadProgress,
+        'active',
+      )
+    } else if (m.exfilUnlocked) {
+      this.syncCompactStrip(isCompact, 'EXFIL READY · REACH HELIPAD', 'done')
+    } else {
+      const doneCount =
+        (m.infiltrated ? 1 : 0) + (uploadDone ? 1 : 0) + (m.hvtEliminated ? 1 : 0)
+      const nextStep = !m.infiltrated
+        ? 'BREACH COMPOUND'
+        : !uploadDone && !(isBlueprint && m.blueprintDestroyed)
+          ? isBlueprint
+            ? 'BLUEPRINT VAULT'
+            : 'MAINFRAME UPLOAD'
+          : !m.hvtEliminated
+            ? 'ELIMINATE HVT'
+            : 'EXTRACTION'
+      this.syncCompactStrip(
+        isCompact,
+        `${doneCount}/3 OBJ · ${nextStep}`,
+        m.vipPhase === 'breakout' ? 'danger' : '',
+      )
     }
 
     // 3D Projected Objective Waypoints
