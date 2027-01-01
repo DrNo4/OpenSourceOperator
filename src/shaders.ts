@@ -2,7 +2,7 @@ import * as T from 'three'
 
 export type BatchMaterialKind = 'matte' | 'metal' | 'polymer' | 'fabric' | 'skin' | 'flesh' | 'bone'
 
-export type WorldSurfaceStyle = 'sand' | 'stone' | 'paint' | 'slab' | 'metal' | 'strata'
+export type WorldSurfaceStyle = 'sand' | 'stone' | 'paint' | 'slab' | 'metal' | 'strata' | 'terrain'
 
 // Shared desert sun direction (aligned across desert sky, shadow directional light, world shaders, and viewmodel!)
 export const SUN_DIRECTION = new T.Vector3(-34, 30, 14).normalize()
@@ -85,7 +85,33 @@ export function enhanceWorldSurfaceMaterial(mat: T.MeshStandardMaterial, style: 
       )
 
     const styleCode =
-      style === 'sand'
+      style === 'terrain'
+        ? /* glsl */ `
+          // World-space multi-region badlands terrain: seamless chunk borders, wind-rippled sand/salt,
+          // highway tarmac grit, and automatic stratified sandstone cliff bands on steep slopes!
+          float macro = osoFbm3(wp * vec3(0.032, 0.05, 0.032));
+          float mid = osoVNoise3(wp * vec3(0.24, 0.28, 0.24));
+          float fine = osoVNoise3(wp * 3.8);
+          float flatMask = smoothstep(0.68, 0.92, wn.y);
+          float steepMask = 1.0 - smoothstep(0.55, 0.88, wn.y);
+          // Subtle dune/alkali wind ripples on flatter ground
+          float ripple = sin(wp.x * 3.6 + wp.z * 1.9 + macro * 5.8) * 0.5 + 0.5;
+          diffuseColor.rgb *= mix(0.86, 1.12, macro);
+          diffuseColor.rgb *= 0.93 + 0.14 * mid;
+          diffuseColor.rgb *= mix(1.0, 0.96 + 0.08 * ripple, flatMask);
+          // Automatic horizontal sedimentary Navajo sandstone cliff bands on steep canyon faces!
+          if (steepMask > 0.01) {
+            float warp = osoFbm3(wp * vec3(0.045, 0.06, 0.045)) * 2.4;
+            float bandA = sin(wp.y * 1.25 + warp) * 0.5 + 0.5;
+            float bandB = sin(wp.y * 3.8 + warp * 1.4 + 1.1) * 0.5 + 0.5;
+            vec3 strataCol = mix(vec3(0.56, 0.34, 0.24), vec3(0.92, 0.72, 0.52), bandA * 0.65 + bandB * 0.35);
+            float varnish = smoothstep(0.56, 0.86, osoFbm3(vec3(wp.x * 0.14, wp.y * 0.026, wp.z * 0.14)));
+            strataCol = mix(strataCol, vec3(0.30, 0.22, 0.19), varnish * 0.44);
+            diffuseColor.rgb = mix(diffuseColor.rgb, strataCol * (0.85 + 0.28 * mid), steepMask * 0.82);
+          }
+          osoRoughMod = mix(-0.07, 0.10, fine) + steepMask * 0.06 - smoothstep(0.88, 0.99, osoHash31(floor(wp * 34.0))) * 0.34 * flatMask;
+        `
+        : style === 'sand'
         ? /* glsl */ `
           float macro = osoFbm3(wp * vec3(0.055, 0.08, 0.055));
           float mid = osoVNoise3(wp * vec3(0.32, 0.4, 0.32));

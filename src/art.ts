@@ -558,6 +558,15 @@ const SURFACE_CFG: Record<
     env: 0.68,
     scale: 1.12,
   },
+  terrain: {
+    seed: 2049,
+    normalStrength: 1.9,
+    roughBase: 0.89,
+    roughAmp: 0.16,
+    metalness: 0.02,
+    env: 0.72,
+    scale: 1.1,
+  },
   strata: {
     seed: 7321,
     normalStrength: 2.15,

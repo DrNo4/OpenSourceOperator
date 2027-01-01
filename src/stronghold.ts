@@ -134,6 +134,7 @@ export type SubsystemNode = {
   ringMat?: T.MeshBasicMaterial
   smokeAccum: number
   warnedDamaged: boolean
+  streamedActive: boolean
   captureState: 'idle' | 'capturing' | 'paused' | 'captured' | 'destroyed'
   captureProgress: number
   lastDrawnPct: number
@@ -155,6 +156,7 @@ export type SentryTurret = {
   team: SoldierTeam
   powered: boolean
   destroyed: boolean
+  streamedActive: boolean
   empTimer: number
   lockTimer: number
   burstLeft: number
@@ -265,6 +267,7 @@ const _euler = new T.Euler(0, 0, 0, 'YXZ')
 export class StrongholdSystem {
   root = new T.Group()
   ownership: BaseOwnership = 'hostile'
+  turretHardenedBonus = false
   readonly subsystems: SubsystemNode[] = []
   readonly turrets: SentryTurret[] = []
   private subsystemByHandle = new Map<number, SubsystemNode>()
@@ -592,6 +595,7 @@ export class StrongholdSystem {
       ringMat,
       smokeAccum: 0,
       warnedDamaged: false,
+      streamedActive: true,
       captureState: 'idle',
       captureProgress: 0,
       lastDrawnPct: -1,
@@ -699,6 +703,7 @@ export class StrongholdSystem {
       team: 'enemy',
       powered: true,
       destroyed: false,
+      streamedActive: true,
       empTimer: 0,
       lockTimer: 0,
       burstLeft: 0,
@@ -1045,6 +1050,178 @@ export class StrongholdSystem {
     }
   }
 
+  /** Stream a single base's subsystems & turrets in/out (zero physics/render/AI cost when distant!). */
+  setBaseStreamedEnabled(baseId: string, active: boolean) {
+    for (const s of this.subsystems) {
+      if (s.baseId !== baseId) continue
+      if (s.streamedActive === active) continue
+      s.streamedActive = active
+      s.root.visible = active
+      const colOn = active && s.state !== 'destroyed'
+      this.setCollidersEnabled(s.colliders, colOn)
+    }
+    for (const t of this.turrets) {
+      if (t.baseId !== baseId) continue
+      if (t.streamedActive === active) continue
+      t.streamedActive = active
+      t.root.visible = active
+      if (!active) t.laserBeam.visible = false
+      const colOn = active && !t.destroyed
+      this.setCollidersEnabled([t.bodyCollider, t.eyeCollider], colOn)
+    }
+    this.world.propagateModifiedBodyPositionsToColliders()
+  }
+
+  /** Repair all subsystems & turrets of a single base back to 100% intact state aligned with `owner`! */
+  repairBase(baseId: string, owner: BaseOwnership) {
+    const isFriendly = owner === 'friendly'
+    for (const s of this.subsystems) {
+      if (s.baseId !== baseId) continue
+      s.hp = s.maxHp
+      s.state = isFriendly ? 'captured' : 'intact'
+      s.warnedDamaged = false
+      s.smokeAccum = 0
+      s.captureState = isFriendly ? 'captured' : 'idle'
+      s.captureProgress = isFriendly ? 1 : 0
+      s.lastDrawnPct = -1
+      s.intactGroup.visible = true
+      s.ruinGroup.visible = false
+      this.setCollidersEnabled(s.colliders, s.streamedActive)
+      if (s.kind === 'core') this.redrawCoreScreen(s)
+    }
+    for (const t of this.turrets) {
+      if (t.baseId !== baseId) continue
+      const hpBonus = isFriendly && this.turretHardenedBonus ? 1.4 : 1.0
+      t.hp = Math.round(t.maxHp * hpBonus)
+      t.team = isFriendly ? 'friendly' : 'enemy'
+      t.powered = true
+      t.destroyed = false
+      t.empTimer = 0
+      t.lockTimer = 0
+      t.burstLeft = 0
+      t.fireCooldown = 0.4
+      t.recoil = 0
+      t.targetKey = ''
+      t.yaw = t.baseYaw
+      t.pitch = 0
+      t.headPivot.rotation.y = t.yaw
+      t.gunPivot.rotation.x = 0
+      t.laserBeam.visible = false
+      t.intactGroup.visible = true
+      t.ruinGroup.visible = false
+      this.setCollidersEnabled([t.bodyCollider, t.eyeCollider], t.streamedActive)
+    }
+    this.world.propagateModifiedBodyPositionsToColliders()
+  }
+
+  /** Apply or remove Blackridge Watch friendly turret hardening bonus (+40% HP & faster lock). */
+  setTurretHardenedBonus(enabled: boolean) {
+    if (this.turretHardenedBonus === enabled) return
+    this.turretHardenedBonus = enabled
+    for (const t of this.turrets) {
+      if (t.destroyed || t.team !== 'friendly') continue
+      const targetMax = enabled ? Math.round(t.maxHp * 1.4) : t.maxHp
+      t.hp = enabled ? Math.max(t.hp, targetMax) : Math.min(t.hp, targetMax)
+    }
+  }
+
+  /** Summarize per-base live hardware integrity for Base Inspector, HUD rings, and repair pricing. */
+  getBaseIntegrityStats(baseId: string): {
+    subAlive: number
+    subTotal: number
+    turretAlive: number
+    turretTotal: number
+    coreAlive: boolean
+    hpRatio: number
+  } {
+    let subAlive = 0
+    let subTotal = 0
+    let turretAlive = 0
+    let turretTotal = 0
+    let coreAlive = true
+    let curHp = 0
+    let totHp = 0
+    for (const s of this.subsystems) {
+      if (s.baseId !== baseId) continue
+      subTotal++
+      totHp += s.maxHp
+      curHp += Math.max(0, Math.min(s.maxHp, s.hp))
+      if (s.state !== 'destroyed') subAlive++
+      else if (s.kind === 'core') coreAlive = false
+    }
+    for (const t of this.turrets) {
+      if (t.baseId !== baseId) continue
+      turretTotal++
+      totHp += t.maxHp
+      curHp += Math.max(0, Math.min(t.maxHp, t.hp))
+      if (!t.destroyed) turretAlive++
+    }
+    return {
+      subAlive,
+      subTotal,
+      turretAlive,
+      turretTotal,
+      coreAlive,
+      hpRatio: totHp > 0 ? curHp / totHp : 1,
+    }
+  }
+
+  /** Export per-base subsystem & turret HP for Save/Load persistence. */
+  snapshotBaseHealth(baseId: string): { subHp: Record<string, number>; turretHp: Record<string, number> } {
+    const subHp: Record<string, number> = {}
+    const turretHp: Record<string, number> = {}
+    for (const s of this.subsystems) {
+      if (s.baseId === baseId) subHp[s.id] = Math.round(s.hp)
+    }
+    for (const t of this.turrets) {
+      if (t.baseId === baseId) turretHp[t.id] = Math.round(t.hp)
+    }
+    return { subHp, turretHp }
+  }
+
+  /** Restore saved subsystem & turret HP cleanly for `baseId`. */
+  restoreBaseHealth(
+    baseId: string,
+    owner: BaseOwnership,
+    snap: { subHp?: Record<string, number>; turretHp?: Record<string, number> },
+  ) {
+    this.repairBase(baseId, owner)
+    if (snap.subHp) {
+      for (const s of this.subsystems) {
+        if (s.baseId !== baseId) continue
+        const saved = snap.subHp[s.id]
+        if (saved === undefined) continue
+        if (saved <= 0) {
+          this.destroySubsystem(s)
+        } else {
+          s.hp = Math.min(s.maxHp, saved)
+          if (owner !== 'friendly' && s.hp < s.maxHp * 0.65) s.state = 'damaged'
+          if (s.kind === 'core') this.redrawCoreScreen(s)
+        }
+      }
+    }
+    if (snap.turretHp) {
+      for (const t of this.turrets) {
+        if (t.baseId !== baseId) continue
+        const saved = snap.turretHp[t.id]
+        if (saved === undefined) continue
+        if (saved <= 0) {
+          t.hp = 0
+          t.destroyed = true
+          t.powered = false
+          t.laserBeam.visible = false
+          t.intactGroup.visible = false
+          t.ruinGroup.visible = true
+          this.setCollidersEnabled([t.bodyCollider, t.eyeCollider], false)
+        } else {
+          t.hp = Math.min(this.turretHardenedBonus && t.team === 'friendly' ? Math.round(t.maxHp * 1.4) : t.maxHp, saved)
+          t.powered = this.isPowerOnline(t.powerGroup)
+        }
+      }
+    }
+    this.world.propagateModifiedBodyPositionsToColliders()
+  }
+
   /** Flip ownership for a single base (multi-base sectors) OR entire stronghold (when baseId omitted). */
   setBaseOwnership(baseId: string, owner: BaseOwnership) {
     for (const s of this.subsystems) {
@@ -1123,6 +1300,7 @@ export class StrongholdSystem {
 
     // 1. Animate subsystems & damaged/wrecked smoke plumes
     for (const s of this.subsystems) {
+      if (!s.streamedActive) continue
       if (s.state !== 'destroyed') {
         for (let i = 0; i < s.spinParts.length; i++) {
           s.spinParts[i].rotation.y = time * 0.72 + i
@@ -1188,6 +1366,7 @@ export class StrongholdSystem {
 
     // 2. Automated Sentry Turret AI, Targeting & Burst Firing
     for (const t of this.turrets) {
+      if (!t.streamedActive) continue
       if (t.destroyed) {
         if (fx && dt > 0) {
           t.smokeAccum += dt
@@ -1333,8 +1512,9 @@ export class StrongholdSystem {
         t.lockTimer = Math.max(0, t.lockTimer - dt * 0.5)
       }
 
-      // Lock-on telegraph (0.72s) -> 4-round autocannon burst -> 1.35s recovery
-      if (t.lockTimer >= 0.72 && t.fireCooldown <= 0) {
+      // Lock-on telegraph (0.72s, or 0.52s with Blackridge hardened bonus) -> 4-round autocannon burst -> recovery
+      const lockReq = t.team === 'friendly' && this.turretHardenedBonus ? 0.52 : 0.72
+      if (t.lockTimer >= lockReq && t.fireCooldown <= 0) {
         if (t.burstLeft <= 0) t.burstLeft = 4
         t.burstLeft--
         t.recoil = 1

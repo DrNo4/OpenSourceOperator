@@ -6,12 +6,24 @@ import { compound } from './compound'
 import { vault } from './vault'
 import { redrock } from './redrock'
 import { frontier } from './frontier'
+import { openworld } from './openworld'
 import {
   resolveHardwareDamage,
+  type BaseOwnership,
   type SubsystemHitResult,
   type TurretHitResult,
   type TurretTargetCandidate,
 } from './stronghold'
+import {
+  DEFAULT_OPEN_WORLD_OPTIONS,
+  clearOpenWorldSave,
+  loadOpenWorldFromStorage,
+  saveOpenWorldToStorage,
+  type OpenWorldSaveData,
+} from './world/worldSave'
+import { OPEN_WORLD_BASE_MAP } from './world/terrainField'
+import type { VirtualSquad } from './world/worldDirector'
+import type { BaseRepairQuote } from './world/baseRepair'
 import {
   getSectorMeta,
   isMissionSector,
@@ -276,6 +288,13 @@ export const defaults = {
   friendlyFire: false, // player -> friendly damage disabled by default for crisp Bullet Time flow
   enemyReinforcements: 'missions' as EnemyReinforcementMode, // 'missions' (Blackglass/Ironspire) | 'all' (+Sandbox auto-waves) | 'off'
   counterRaids: true, // Syndicate QRF counter-raids against captured bases in Sector 05 Iron Mesa Frontier
+  // Sector 06 Open-World Sandbox tuning defaults
+  patrolDensity: DEFAULT_OPEN_WORLD_OPTIONS.patrolDensity,
+  syndicateAggression: DEFAULT_OPEN_WORLD_OPTIONS.syndicateAggression,
+  freeSandboxRepairs: DEFAULT_OPEN_WORLD_OPTIONS.freeSandboxRepairs,
+  redeployStyle: DEFAULT_OPEN_WORLD_OPTIONS.redeployStyle,
+  superMobility: DEFAULT_OPEN_WORLD_OPTIONS.superMobility,
+  overdriveMult: DEFAULT_OPEN_WORLD_OPTIONS.overdriveMult,
 }
 
 type WeaponBloodProfile = {
@@ -895,6 +914,25 @@ export class Sandbox {
   squadOrderPoint = new V()
   squadOrderActive = false
   tacticalMapOpen = false
+  selectedMapBaseId: string | null = null
+  // Super Soldier Open-World Mobility (Overdrive Sprint, Exo-Thruster Glide, Air-Dash)
+  overdriveCharge = 0
+  overdriveBlend = 0
+  thrusterFuel = 100
+  gliding = false
+  private airDashUsed = false
+  // Orbital Drop-Pod Redeploy state
+  redeployActive = false
+  redeployTarget = new V()
+  redeployYaw = 0
+  redeployLabel = ''
+  redeployAltitude = 0
+  redeployElapsed = 0
+  redeployDuration = 2.4
+  // Open-World base garrison hydration tracking
+  private hydratedBaseGarrisons = new Set<string>()
+  private baseGarrisonSnapshots = new Map<string, { team: SoldierTeam; roles: SoldierRole[]; alerted: boolean }>()
+  private openWorldAutoSaveCooldown = 0
   private squadOrderRoot = new T.Group()
   private squadOrderRing!: T.Mesh
   private squadOrderRingMat!: T.MeshBasicMaterial
@@ -1581,19 +1619,31 @@ export class Sandbox {
     this.squadOrderActive = false
     this.squadOrderRoot.visible = false
     this.tacticalMapOpen = false
+    this.selectedMapBaseId = null
     this.garrisonsRallied = false
     this.pendingCraterBaseId = null
+    this.overdriveCharge = 0
+    this.overdriveBlend = 0
+    this.thrusterFuel = 100
+    this.gliding = false
+    this.airDashUsed = false
+    this.redeployActive = false
+    this.redeployAltitude = 0
+    this.hydratedBaseGarrisons.clear()
+    this.baseGarrisonSnapshots.clear()
     this.fx.resetSectorAccentLights()
     const built =
-      next === 'frontier'
-        ? frontier(this.scene, this.world, this.onCraterGroundHoles, this.fx.sectorAccentLights)
-        : next === 'stronghold'
-          ? redrock(this.scene, this.world, this.onCraterGround, this.fx.sectorAccentLights)
-          : next === 'airstrike'
-            ? vault(this.scene, this.world, this.onCraterGround, this.fx.sectorAccentLights)
-            : next === 'mission'
-              ? compound(this.scene, this.world, this.fx.sectorAccentLights)
-              : range(this.scene, this.world)
+      next === 'openworld'
+        ? openworld(this.scene, this.world, this.fx.sectorAccentLights)
+        : next === 'frontier'
+          ? frontier(this.scene, this.world, this.onCraterGroundHoles, this.fx.sectorAccentLights)
+          : next === 'stronghold'
+            ? redrock(this.scene, this.world, this.onCraterGround, this.fx.sectorAccentLights)
+            : next === 'airstrike'
+              ? vault(this.scene, this.world, this.onCraterGround, this.fx.sectorAccentLights)
+              : next === 'mission'
+                ? compound(this.scene, this.world, this.fx.sectorAccentLights)
+                : range(this.scene, this.world)
     this.sector = built
     this.destructibles = built.destructibles
     this.destruction.bindSector(built.root, built.carvableBoxes ?? [])
@@ -1608,6 +1658,9 @@ export class Sandbox {
     this.rebuildDecalIndex()
     this.decalIndexCratered = false
     this.rebuildProps()
+    if (this.sector.openWorld) {
+      this.syncOpenWorldPropStreaming(this.sector.spawn)
+    }
     if (!disposePrev) this.onSectorChange?.(next)
   }
 
@@ -1629,16 +1682,18 @@ export class Sandbox {
     this.onSectorChange?.(next)
     this.fx.audio.uiCue('sectorSwap')
     this.say(
-      next === 'frontier'
-        ? 'SECTOR 05  /  IRON MESA FRONTIER — CAPTURE BASES FOR LIVE PERKS OR LEVEL THEM · [TAB] COMMAND MAP'
-        : next === 'stronghold'
-          ? 'SECTOR 04  /  REDROCK BASIN — ASSAULT STRONGHOLD, CAPTURE CORE OR DISABLE AA & LEVEL BASE'
-          : next === 'airstrike'
-            ? 'SECTOR 03  /  IRONSPIRE VAULT — STEAL BLUEPRINT (+BONUS) & KILL VIP, OR PRESS [6] FOR AIR STRIKE'
-            : next === 'mission'
-              ? 'SECTOR 02  /  BLACKGLASS COMPOUND — UPLOAD VIRUS & ELIMINATE DIRECTOR'
-              : 'SECTOR 01  /  DUSTFALL RANGE SANDBOX',
-      3.0,
+      next === 'openworld'
+        ? 'SECTOR 06  /  REDROCK EXPANSE — 1.2 KM OPEN-WORLD SANDBOX · CAPTURE, REPAIR & REBUILD BASES · [TAB] WORLD MAP'
+        : next === 'frontier'
+          ? 'SECTOR 05  /  IRON MESA FRONTIER — CAPTURE BASES FOR LIVE PERKS OR LEVEL THEM · [TAB] COMMAND MAP'
+          : next === 'stronghold'
+            ? 'SECTOR 04  /  REDROCK BASIN — ASSAULT STRONGHOLD, CAPTURE CORE OR DISABLE AA & LEVEL BASE'
+            : next === 'airstrike'
+              ? 'SECTOR 03  /  IRONSPIRE VAULT — STEAL BLUEPRINT (+BONUS) & KILL VIP, OR PRESS [6] FOR AIR STRIKE'
+              : next === 'mission'
+                ? 'SECTOR 02  /  BLACKGLASS COMPOUND — UPLOAD VIRUS & ELIMINATE DIRECTOR'
+                : 'SECTOR 01  /  DUSTFALL RANGE SANDBOX',
+      3.2,
     )
     return true
   }
@@ -1647,12 +1702,20 @@ export class Sandbox {
     return this.setMode(this.mode === 'sandbox' ? 'mission' : 'sandbox')
   }
 
+  get isOpenWorldSandbox(): boolean {
+    return this.mode === 'openworld'
+  }
+
   get isFrontierMode(): boolean {
-    return this.mode === 'frontier'
+    return this.mode === 'frontier' || this.mode === 'openworld'
   }
 
   get isOpenWorldMode(): boolean {
-    return this.mode === 'stronghold' || this.mode === 'frontier'
+    return this.mode === 'stronghold' || this.mode === 'frontier' || this.mode === 'openworld'
+  }
+
+  get isSuperMobilityActive(): boolean {
+    return this.settings.superMobility && this.isOpenWorldSandbox
   }
 
   dismissMissionDebrief() {
@@ -1717,6 +1780,9 @@ export class Sandbox {
   }
 
   friendlyCap(): number {
+    if (this.sector.openWorld) {
+      return 24 + this.sector.openWorld.director.getPerks(this.territory).friendlyCapBonus
+    }
     return 24 + (this.territory.active ? this.territory.getActivePerks().friendlyCapBonus : 0)
   }
 
@@ -1763,7 +1829,7 @@ export class Sandbox {
     return true
   }
 
-  fastTravelTo(idOrBaseId: string): boolean {
+  fastTravelTo(idOrBaseId: string, forceInstant = false): boolean {
     const pts = this.sector.fastTravelPoints
     if (!pts || !pts.length) return false
     const pt = pts.find((p) => p.id === idOrBaseId || p.baseId === idOrBaseId)
@@ -1772,6 +1838,9 @@ export class Sandbox {
       this.fx.audio.uiCue('spotted')
       this.say(`FAST TRAVEL LOCKED  /  CAPTURE ${pt.label} INTACT FIRST`, 2.0)
       return false
+    }
+    if (this.sector.openWorld) {
+      return this.redeployToPoint(pt.pos.x, pt.pos.z, pt.yaw, pt.label, forceInstant, true)
     }
     this.player.setTranslation(pt.pos, true)
     this.world.propagateModifiedBodyPositionsToColliders()
@@ -1785,6 +1854,783 @@ export class Sandbox {
     this.fx.audio.uiCue('sectorSwap')
     this.say(`REDEPLOYED  /  ${pt.label}`, 1.8)
     return true
+  }
+
+  /**
+   * Orbital Drop-Pod Redeploy (Sector 06) into any captured base, Home FOB, or friendly-controlled territory!
+   * Supports both dramatic 2.4s Orbital Drop-Pod descent (skippable with Space) and Instant Teleport mode.
+   */
+  redeployToPoint(
+    wx: number,
+    wz: number,
+    yaw = this.yaw,
+    label = 'FRIENDLY TERRITORY',
+    forceInstant = false,
+    bypassTerritoryCheck = false,
+  ): boolean {
+    const ow = this.sector.openWorld
+    if (!ow) return false
+    const cx = T.MathUtils.clamp(wx, -572, 572)
+    const cz = T.MathUtils.clamp(wz, -572, 572)
+    if (!bypassTerritoryCheck) {
+      const inFriendly = ow.director.isPointInFriendlyTerritory(cx, cz, this.territory)
+      const perks = ow.director.getPerks(this.territory)
+      if (!inFriendly) {
+        this.fx.audio.uiCue('spotted')
+        this.say('ORBITAL REDEPLOY BLOCKED  /  TARGET OUTSIDE FRIENDLY TERRITORY', 2.2)
+        return false
+      }
+      if (!perks.orbitalOverdrive && !this.settings.freeSandboxRepairs) {
+        this.fx.audio.uiCue('spotted')
+        this.say('FREE-DROP REDEPLOY LOCKED  /  CAPTURE SUNBREAK AIRFIELD OR REDEPLOY AT A BASE', 2.4)
+        return false
+      }
+    }
+
+    // Stream target terrain chunks & base colliders synchronously BEFORE landing so touchdown is 100% solid!
+    const preY = this.nav.elevationAt(cx, cz)
+    const targetGround = new V(cx, preY, cz)
+    ow.updateStreaming(targetGround, undefined, undefined, true)
+    const finalY = this.nav.elevationAt(cx, cz) + 0.93
+    const landPos = new V(cx, finalY, cz)
+    this.tacticalMapOpen = false
+
+    const useInstant = forceInstant || this.settings.redeployStyle === 'instant'
+    if (useInstant) {
+      this.redeployActive = false
+      this.player.setTranslation(landPos, true)
+      this.world.propagateModifiedBodyPositionsToColliders()
+      this.velocity.setScalar(0)
+      this.dashTime = 0
+      this.gliding = false
+      this.overdriveCharge = 0
+      this.overdriveBlend = 0
+      this.yaw = yaw
+      this.pitch = 0
+      this.renderPosition.copy(landPos)
+      this.previous.copy(landPos)
+      this.look(landPos)
+      this.fx.audio.uiCue('sectorSwap')
+      this.say(`REDEPLOYED  /  ${label}`, 1.9)
+      return true
+    }
+
+    // Dramatic Orbital Drop-Pod Descent!
+    this.redeployActive = true
+    this.redeployTarget.copy(landPos)
+    this.redeployYaw = yaw
+    this.redeployLabel = label
+    this.redeployElapsed = 0
+    this.redeployDuration = 2.35
+    this.redeployAltitude = 128
+    const startPos = new V(cx, finalY + this.redeployAltitude, cz)
+    this.player.setTranslation(startPos, true)
+    this.world.propagateModifiedBodyPositionsToColliders()
+    this.velocity.setScalar(0)
+    this.dashTime = 0
+    this.gliding = false
+    this.yaw = yaw
+    this.pitch = -0.58
+    this.renderPosition.copy(startPos)
+    this.previous.copy(startPos)
+    this.look(startPos)
+    this.fx.audio.uiCue('sectorSwap')
+    this.say(`ORBITAL DROP REDEPLOY  /  ${label} (SPACE TO SKIP)`, 2.2)
+    return true
+  }
+
+  private finishOrbitalRedeploy() {
+    if (!this.redeployActive) return
+    const land = this.redeployTarget.clone()
+    this.redeployActive = false
+    this.redeployAltitude = 0
+    this.player.setTranslation(land, true)
+    this.world.propagateModifiedBodyPositionsToColliders()
+    this.velocity.setScalar(0)
+    this.previous.copy(land)
+    this.renderPosition.copy(land)
+    this.yaw = this.redeployYaw
+    this.pitch = 0
+    this.look(land)
+    this.landingVel = Math.max(this.landingVel, 5.5)
+    this.triggerJuice(0.03, 0.72)
+    this.fx.burst(land.clone().setY(land.y - 0.7), 0x4cf4ff, 26, 9.5)
+    this.fx.audio.land(this.groundSurfaceAt(land), 1.0, true)
+    this.say(`TOUCHDOWN  /  ${this.redeployLabel}`, 1.8)
+  }
+
+  private stepOrbitalRedeploy(dt: number) {
+    if (!this.redeployActive) return
+    this.redeployElapsed += dt
+    const t = Math.min(1, this.redeployElapsed / this.redeployDuration)
+    // Fast terminal plunge followed by crisp retro-thruster deceleration in final 28%!
+    const ease = t < 0.72 ? (t / 0.72) * 0.84 : 0.84 + (1 - Math.pow(1 - (t - 0.72) / 0.28, 3)) * 0.16
+    const alt = Math.max(0, (1 - ease) * 128)
+    this.redeployAltitude = alt
+    const pos = new V(this.redeployTarget.x, this.redeployTarget.y + alt, this.redeployTarget.z)
+    this.player.setTranslation(pos, true)
+    this.world.propagateModifiedBodyPositionsToColliders()
+    this.pitch = T.MathUtils.lerp(-0.58, -0.05, Math.pow(t, 1.8))
+    if (t > 0.72 && t < 0.94) {
+      this.triggerJuice(0, 0.22)
+    }
+    if (t >= 1) {
+      this.finishOrbitalRedeploy()
+    }
+  }
+
+  // ============================================================================
+  // SECTOR 06 — OPEN-WORLD SANDBOX: STREAMING, A-LIFE, REPAIR, DIRECTOR & SAVE
+  // ============================================================================
+
+  private scheduleOpenWorldAutoSave() {
+    if (!this.sector.openWorld) return
+    this.openWorldAutoSaveCooldown = 1.5
+  }
+
+  getBaseRepairQuote(baseId: string): BaseRepairQuote | null {
+    const ow = this.sector.openWorld
+    const sh = this.sector.stronghold
+    const base = this.territory.getBase(baseId)
+    if (!ow || !sh || !base) return null
+    const perks = ow.director.getPerks(this.territory)
+    const enemyCountAtBase = this.bots.filter(
+      (b) => b.anatomy.alive && b.team === 'enemy' && b.ai.baseId === baseId,
+    ).length
+    return ow.repair.getRepairQuote(base, sh, {
+      foundryPerk: perks.naniteFoundry,
+      freeSandbox: this.settings.freeSandboxRepairs,
+      enemyCountAtBase,
+    })
+  }
+
+  /**
+   * Initiate Aegis Nanite Base Repair or Full Ruin Reconstruction (via Terminal, [Tab] Map, Director, or Syndicate!).
+   */
+  startBaseRepair(
+    baseId: string,
+    opts: { instant?: boolean; targetOwner?: BaseOwnership; fromSyndicate?: boolean } = {},
+  ): boolean {
+    const ow = this.sector.openWorld
+    const base = this.territory.getBase(baseId)
+    if (!ow || !base) return false
+    const targetOwner: BaseOwnership = opts.targetOwner ?? (opts.fromSyndicate ? 'hostile' : 'friendly')
+
+    if (opts.instant) {
+      ow.repair.cancelJob(baseId)
+      this.completeOpenWorldRepair(baseId, targetOwner, base.cratered || base.coreDestroyed || base.status === 'destroyed')
+      return true
+    }
+
+    if (opts.fromSyndicate) {
+      ow.repair.startJob(baseId, base.spec.center, base.spec.radius, {
+        targetOwner: 'hostile',
+        isRebuild: true,
+        duration: 24,
+        cost: 0,
+      })
+      this.fx.audio.uiCue('alarm')
+      return true
+    }
+
+    const quote = this.getBaseRepairQuote(baseId)
+    if (!quote) return false
+    if (quote.blockedReason) {
+      this.fx.audio.uiCue('spotted')
+      this.say(`${base.spec.shortName}  /  ${quote.blockedReason}`, 2.1)
+      return false
+    }
+    if (this.territory.warSupplies < quote.cost) {
+      this.fx.audio.uiCue('spotted')
+      this.say(
+        `NEED ${quote.cost} WAR SUPPLIES TO ${quote.isRebuild ? 'REBUILD' : 'REPAIR'} ${base.spec.shortName} (HAVE ${this.territory.warSupplies})`,
+        2.4,
+      )
+      return false
+    }
+    this.territory.warSupplies -= quote.cost
+    ow.repair.startJob(baseId, base.spec.center, base.spec.radius, {
+      targetOwner,
+      isRebuild: quote.isRebuild,
+      duration: quote.duration,
+      cost: quote.cost,
+    })
+    this.fx.audio.uiCue('uplinkStart')
+    this.say(
+      `AEGIS FAB-POD DEPLOYED  /  ${quote.isRebuild ? 'REBUILDING' : 'REPAIRING'} ${base.spec.name} (${Math.round(quote.duration)}s)`,
+      2.6,
+    )
+    return true
+  }
+
+  private completeOpenWorldRepair(baseId: string, targetOwner: BaseOwnership, isRebuild: boolean) {
+    const ow = this.sector.openWorld
+    const base = this.territory.getBase(baseId)
+    if (!ow || !base) return
+
+    // 1. Reclaim all CSG wall carves & collapses inside this base footprint (prevents ever saturating global 96-slot budget!)
+    this.destruction.reclaimCarvesInZone(base.spec.center, base.spec.radius + 12, true)
+    // 2. Restore intact base geometry, colliders, subsystems, turrets, barriers, glass & local nav
+    ow.streamer.restoreBaseAt(baseId, targetOwner)
+    this.rebuildDecalIndex()
+
+    // 3. Synchronize TerritoryBaseState cleanly
+    base.cratered = false
+    base.craterStyle = 'none'
+    base.coreDestroyed = false
+    base.baseLost = false
+    base.underRaid = false
+    base.raidProgress = 0
+    base.alerted = false
+    base.counterAttackTriggered = false
+    base.qrfWavesSent = 0
+    base.ownership = targetOwner
+    if (targetOwner === 'friendly') {
+      base.status = 'captured'
+      base.captureState = 'captured'
+      base.captureProgress = 1
+      base.infiltrated = true
+      base.reservesActivated = true
+      ow.director.basesRepaired++
+    } else {
+      base.status = 'hostile'
+      base.captureState = 'idle'
+      base.captureProgress = 0
+      base.infiltrated = false
+      base.reservesActivated = false
+    }
+    this.territory.completed = false
+    this.territory.dismissedDebrief = true
+
+    // Clear stale hydrated garrison snapshot and re-populate if currently streamed in
+    this.baseGarrisonSnapshots.delete(baseId)
+    this.clearBaseBots(baseId)
+    this.hydratedBaseGarrisons.delete(baseId)
+    const cell = ow.streamer.getBase(baseId)
+    if (cell?.streamed) {
+      this.hydrateBaseGarrison(baseId)
+    }
+
+    // Apply Blackridge turret hardening perk sync
+    const perks = ow.director.getPerks(this.territory)
+    this.sector.stronghold?.setTurretHardenedBonus(perks.defenseNetwork)
+
+    this.fx.audio.uiCue('objectiveDone')
+    this.say(
+      targetOwner === 'friendly'
+        ? `${base.spec.name} ${isRebuild ? 'REBUILT' : 'REPAIRED'}  /  100% AEGIS INTEGRITY (+${base.spec.perkLabel})`
+        : `${base.spec.name} REBUILT BY SYNDICATE  /  HOSTILE GARRISON ONLINE`,
+      2.8,
+    )
+    this.scheduleOpenWorldAutoSave()
+  }
+
+  /** Instant Sandbox Director Controls on the [Tab] World Map for rapid open-world testing & feel tuning! */
+  runDirectorAction(
+    baseId: string,
+    action: 'repair' | 'flip_friendly' | 'flip_hostile' | 'crater_jdam' | 'crater_nova' | 'raid' | 'spawn_patrol',
+  ): boolean {
+    const ow = this.sector.openWorld
+    const base = this.territory.getBase(baseId)
+    if (!ow || !base) return false
+
+    if (action === 'repair') {
+      const targetOwner: BaseOwnership =
+        base.status === 'hostile' || base.status === 'capturing' ? 'hostile' : 'friendly'
+      return this.startBaseRepair(baseId, { instant: true, targetOwner })
+    }
+    if (action === 'flip_friendly') {
+      return this.startBaseRepair(baseId, { instant: true, targetOwner: 'friendly' })
+    }
+    if (action === 'flip_hostile') {
+      return this.startBaseRepair(baseId, { instant: true, targetOwner: 'hostile' })
+    }
+    if (action === 'crater_jdam' || action === 'crater_nova') {
+      const style = action === 'crater_nova' ? 'nova' : 'jdam'
+      ow.repair.cancelJob(baseId)
+      this.destruction.reclaimCarvesInZone(base.spec.center, base.spec.radius + 12, false)
+      ow.streamer.craterBaseAt(baseId, style)
+      this.territory.onBaseCratered(baseId, style, this.sector, this.buildMissionBotViews(true))
+      this.clearBaseBots(baseId)
+      this.hydratedBaseGarrisons.delete(baseId)
+      this.baseGarrisonSnapshots.delete(baseId)
+      this.fx.audio.uiCue('objectiveDone')
+      this.say(`DIRECTOR  /  ${base.spec.name} ${style === 'nova' ? 'NOVA CRATERED' : 'JDAM CRATERED'}`, 2.2)
+      this.scheduleOpenWorldAutoSave()
+      return true
+    }
+    if (action === 'raid') {
+      if (base.status !== 'captured') {
+        this.say(`DIRECTOR  /  CAPTURE ${base.spec.shortName} BEFORE TRIGGERING COUNTER-RAID`, 2.0)
+        return false
+      }
+      return this.triggerTerritoryCounterRaid(baseId)
+    }
+    if (action === 'spawn_patrol') {
+      const bp = OPEN_WORLD_BASE_MAP.get(baseId)
+      if (!bp || !bp.neighbors.length) return false
+      const dst = bp.neighbors[Math.floor(Math.random() * bp.neighbors.length)]
+      const team = base.status === 'captured' || base.status === 'contested' ? 'friendly' : 'enemy'
+      const sq = ow.director.spawnPatrolBetween(baseId, dst, team, 0.12)
+      if (sq) {
+        this.say(`DIRECTOR  /  DISPATCHED ${team === 'friendly' ? 'AEGIS' : 'SYNDICATE'} PATROL FROM ${base.spec.shortName}`, 2.0)
+        return true
+      }
+      return false
+    }
+    return false
+  }
+
+  private syncOpenWorldPropStreaming(focusPos: Vec) {
+    if (!this.sector.openWorld) return
+    const streamIn = 185
+    const streamOut = 220
+    let dirty = false
+    for (let i = 0; i < this.props.length; i++) {
+      const p = this.props[i]
+      if (p.destroyed || this.held === p) continue
+      const pp = p.body.translation()
+      const d = Math.hypot(pp.x - focusPos.x, pp.z - focusPos.z)
+      const enabled = p.body.isEnabled()
+      if (!enabled && d <= streamIn) {
+        p.body.setEnabled(true)
+        p.model.visible = true
+        p.sleepSynced = false
+        dirty = true
+      } else if (enabled && d > streamOut) {
+        p.body.setEnabled(false)
+        p.model.visible = false
+        p.shade.visible = false
+        p.sleepSynced = true
+        dirty = true
+      }
+    }
+    if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
+  }
+
+  private clearBaseBots(baseId: string) {
+    for (let i = this.bots.length - 1; i >= 0; i--) {
+      if (this.bots[i].ai.baseId === baseId) {
+        this.removeBotAt(i)
+      }
+    }
+  }
+
+  private hydrateBaseGarrison(baseId: string) {
+    const base = this.territory.getBase(baseId)
+    if (!base || base.status === 'destroyed' || base.cratered) return
+    if (this.hydratedBaseGarrisons.has(baseId)) return
+    this.hydratedBaseGarrisons.add(baseId)
+
+    const snap = this.baseGarrisonSnapshots.get(baseId)
+    const isFriendly = base.status === 'captured' || base.status === 'contested'
+    const preLen = this.bots.length
+
+    if (snap && ((snap.team === 'friendly') === isFriendly)) {
+      const spawns = isFriendly ? base.spec.friendlyGarrison : base.spec.initialBots
+      for (let i = 0; i < snap.roles.length; i++) {
+        if (isFriendly && this.activeFriendlyCount() >= this.friendlyCap()) break
+        if (!isFriendly && this.activeEnemyCount() >= 32) break
+        const sp = spawns[i % Math.max(1, spawns.length)]
+        if (!sp) continue
+        this.addBot(sp.x, sp.z, snap.roles[i], preLen + i, {
+          y: sp.y,
+          postYaw: sp.postYaw,
+          zone: sp.zone,
+          baseId,
+          team: snap.team,
+          isGarrison: isFriendly,
+          garrisonHome: isFriendly ? new V(sp.x, sp.y ?? base.spec.center.y, sp.z) : undefined,
+          alertState: isFriendly || snap.alerted ? 'alert' : 'patrol',
+          isReinforcement: true,
+          skipRevive: false,
+        })
+      }
+    } else if (isFriendly) {
+      for (let i = 0; i < base.spec.friendlyGarrison.length; i++) {
+        if (this.activeFriendlyCount() >= this.friendlyCap()) break
+        const sp = base.spec.friendlyGarrison[i]
+        this.addBot(sp.x, sp.z, sp.role, preLen + i, {
+          y: sp.y,
+          postYaw: sp.postYaw,
+          zone: sp.zone,
+          baseId,
+          team: 'friendly',
+          isGarrison: true,
+          garrisonHome: new V(sp.x, sp.y ?? base.spec.center.y, sp.z),
+          alertState: 'alert',
+          isReinforcement: true,
+          skipRevive: false,
+        })
+      }
+    } else {
+      for (let i = 0; i < base.spec.initialBots.length; i++) {
+        if (this.activeEnemyCount() >= 32) break
+        const sp = base.spec.initialBots[i]
+        this.addBot(sp.x, sp.z, sp.role, preLen + i, {
+          y: sp.y,
+          patrol: sp.patrol,
+          postYaw: sp.postYaw,
+          zone: sp.zone,
+          baseId,
+          team: 'enemy',
+          alertState: base.alerted ? 'alert' : 'patrol',
+          isReinforcement: true,
+          skipRevive: false,
+        })
+      }
+    }
+    this.refreshBotPositions(preLen)
+  }
+
+  private dehydrateBaseGarrison(baseId: string) {
+    if (!this.hydratedBaseGarrisons.has(baseId)) return
+    this.hydratedBaseGarrisons.delete(baseId)
+    const base = this.territory.getBase(baseId)
+    const survivingRoles: SoldierRole[] = []
+    let team: SoldierTeam = base && (base.status === 'captured' || base.status === 'contested') ? 'friendly' : 'enemy'
+    for (let i = this.bots.length - 1; i >= 0; i--) {
+      const b = this.bots[i]
+      if (b.ai.baseId !== baseId || b.ai.virtualSquadId) continue
+      if (b.anatomy.alive && !b.ai.extracted) {
+        team = b.team
+        survivingRoles.push(b.role)
+      }
+      this.removeBotAt(i)
+    }
+    if (base && base.status !== 'destroyed') {
+      this.baseGarrisonSnapshots.set(baseId, {
+        team,
+        roles: survivingRoles,
+        alerted: base.alerted,
+      })
+    }
+  }
+
+  private hydrateVirtualSquad(sq: VirtualSquad) {
+    const preLen = this.bots.length
+    const count = sq.members.length
+    for (let i = 0; i < count; i++) {
+      const ang = (i / Math.max(1, count)) * Math.PI * 2 + sq.yaw
+      const rad = count > 1 ? 2.4 : 0
+      const bx = T.MathUtils.clamp(sq.pos.x + Math.cos(ang) * rad, -574, 574)
+      const bz = T.MathUtils.clamp(sq.pos.z + Math.sin(ang) * rad, -574, 574)
+      const by = this.nav.elevationAt(bx, bz)
+      this.addBot(bx, bz, sq.members[i], preLen + i, {
+        y: by,
+        postYaw: sq.yaw,
+        zone: 'exterior',
+        team: sq.team,
+        alertState: sq.team === 'friendly' || !!sq.skirmishWithId ? 'alert' : 'patrol',
+        isReinforcement: true,
+        skipRevive: false,
+        virtualSquadId: sq.id,
+        poiId: sq.poiId,
+      })
+    }
+    this.refreshBotPositions(preLen)
+  }
+
+  private dehydrateVirtualSquad(squadId: string) {
+    const ow = this.sector.openWorld
+    if (!ow) return
+    const roles: SoldierRole[] = []
+    let sx = 0
+    let sy = 0
+    let sz = 0
+    for (let i = this.bots.length - 1; i >= 0; i--) {
+      const b = this.bots[i]
+      if (b.ai.virtualSquadId !== squadId) continue
+      if (b.anatomy.alive && !b.ai.extracted) {
+        const bp = b.body.translation()
+        sx += bp.x
+        sy += bp.y
+        sz += bp.z
+        roles.push(b.role)
+      }
+      this.removeBotAt(i)
+    }
+    const avg = roles.length > 0 ? new V(sx / roles.length, sy / roles.length - 0.99, sz / roles.length) : undefined
+    ow.director.markDehydrated(squadId, avg, roles)
+  }
+
+  private tickOpenWorld(worldDt: number, playerPos: Vec) {
+    const ow = this.sector.openWorld
+    if (!ow) return
+
+    // 1. Gather priority active points (drop pods, gunships, active repairs) for physics/cell streaming
+    const extraPts: Vec[] = []
+    const forceIds = new Set<string>()
+    for (const p of this.reinforcements.getActiveDropPodCoords()) extraPts.push(new V(p.x, 0, p.z))
+    for (const g of this.reinforcements.getActiveGunshipCoords()) extraPts.push(new V(g.x, 0, g.z))
+    for (const job of ow.repair.getAllJobs()) {
+      extraPts.push(job.center)
+      forceIds.add(job.baseId)
+    }
+    if (this.pendingCraterBaseId) forceIds.add(this.pendingCraterBaseId)
+    if (this.territory.activeRaidBaseId) forceIds.add(this.territory.activeRaidBaseId)
+
+    ow.updateStreaming(playerPos, extraPts, forceIds, false)
+    this.syncOpenWorldPropStreaming(playerPos)
+
+    // 2. Sync base garrison hydration / dehydration with PoiCellStreamer!
+    for (const cell of ow.bases) {
+      if (cell.blueprint.tier === 0) continue
+      if (cell.streamed && !this.hydratedBaseGarrisons.has(cell.id)) {
+        this.hydrateBaseGarrison(cell.id)
+      } else if (!cell.streamed && this.hydratedBaseGarrisons.has(cell.id)) {
+        this.dehydrateBaseGarrison(cell.id)
+      }
+    }
+
+    // 3. Sync Blackridge Watch turret hardening perk
+    const perks = ow.director.getPerks(this.territory)
+    this.sector.stronghold?.setTurretHardenedBonus(perks.defenseNetwork)
+
+    // 4. Tick active Nanite Base Repair & Ruin Reconstruction jobs
+    const doneRepairs = ow.repair.update(worldDt, this.worldTime, playerPos, this.fx)
+    for (const ev of doneRepairs) {
+      this.completeOpenWorldRepair(ev.baseId, ev.targetOwner, ev.isRebuild)
+    }
+
+    // 5. Sync hydrated A-Life virtual squad headcounts/positions back into WorldDirector
+    const squadBuckets = new Map<string, { sx: number; sy: number; sz: number; roles: SoldierRole[] }>()
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      const sid = b.ai.virtualSquadId
+      if (!sid) continue
+      let bk = squadBuckets.get(sid)
+      if (!bk) {
+        bk = { sx: 0, sy: 0, sz: 0, roles: [] }
+        squadBuckets.set(sid, bk)
+      }
+      if (b.anatomy.alive && !b.ai.extracted) {
+        const bp = this._botPositions[i] ?? vec(b.body.translation())
+        bk.sx += bp.x
+        bk.sy += bp.y
+        bk.sz += bp.z
+        bk.roles.push(b.role)
+      }
+    }
+    for (const sq of ow.director.squads) {
+      if (!sq.hydrated) continue
+      const bk = squadBuckets.get(sq.id)
+      const roles = bk ? bk.roles : []
+      const avg =
+        bk && roles.length > 0
+          ? new V(bk.sx / roles.length, bk.sy / roles.length - 0.99, bk.sz / roles.length)
+          : sq.pos
+      const syncRes = ow.director.syncHydratedSquad(sq.id, avg, roles)
+      if (syncRes.clearedPoi) {
+        const p = syncRes.clearedPoi
+        this.territory.warSupplies += p.spec.supplyReward
+        ow.streamer.setPoiClearedVisual(p.spec.id, true)
+        this.fx.audio.uiCue('objectiveDone')
+        this.say(`${p.spec.label} CLEARED  /  +${p.spec.supplyReward} WAR SUPPLIES`, 2.5)
+        this.scheduleOpenWorldAutoSave()
+      }
+    }
+
+    // 6. Step A-Life Director (2 Hz virtual patrols, frontline skirmishes, hydration & dynamic raids/rebuilds!)
+    const dirRes = ow.director.update(
+      worldDt,
+      playerPos,
+      this.settings.hostile,
+      this.territory,
+      {
+        patrolDensity: this.settings.patrolDensity,
+        syndicateAggression: this.settings.syndicateAggression,
+        freeSandboxRepairs: this.settings.freeSandboxRepairs,
+        redeployStyle: this.settings.redeployStyle,
+        superMobility: this.settings.superMobility,
+        overdriveMult: this.settings.overdriveMult,
+      },
+      this.activeEnemyCount(),
+      this.activeFriendlyCount(),
+      32,
+      this.friendlyCap(),
+      (bid) => !!ow.repair.getActiveJob(bid),
+    )
+
+    if (dirRes.passiveSuppliesAdded > 0) {
+      this.territory.warSupplies += dirRes.passiveSuppliesAdded
+    }
+    for (const sq of dirRes.hydrateSquads) {
+      this.hydrateVirtualSquad(sq)
+    }
+    for (const sid of dirRes.dehydrateSquadIds) {
+      this.dehydrateVirtualSquad(sid)
+    }
+    if (dirRes.syndicateRebuildBaseId) {
+      this.startBaseRepair(dirRes.syndicateRebuildBaseId, { fromSyndicate: true })
+    }
+    if (dirRes.syndicateRaidBaseId && this.settings.counterRaids && this.settings.enemyReinforcements !== 'off') {
+      this.triggerTerritoryCounterRaid(dirRes.syndicateRaidBaseId)
+    }
+    if (dirRes.banners.length > 0) {
+      this.say(dirRes.banners[0], 3.0)
+    }
+
+    // 7. Debounced auto-save to localStorage
+    if (this.openWorldAutoSaveCooldown > 0) {
+      this.openWorldAutoSaveCooldown -= worldDt
+      if (this.openWorldAutoSaveCooldown <= 0) {
+        this.saveOpenWorld()
+      }
+    }
+  }
+
+  /** Export complete versioned Sector 06 Open-World Sandbox state for localStorage or JSON download. */
+  exportOpenWorldSave(): OpenWorldSaveData | null {
+    const ow = this.sector.openWorld
+    const sh = this.sector.stronghold
+    if (!ow || !sh) return null
+    const p = this.player.translation()
+    return {
+      schemaVersion: 1,
+      savedAt: Date.now(),
+      player: {
+        x: Math.round(p.x * 100) / 100,
+        y: Math.round(p.y * 100) / 100,
+        z: Math.round(p.z * 100) / 100,
+        yaw: Math.round(this.yaw * 1000) / 1000,
+        archetype: this.settings.archetype,
+      },
+      warSupplies: this.territory.warSupplies,
+      elapsedSec: Math.round(this.territory.elapsedSec),
+      kills: this.kills,
+      raidsRepelled: this.territory.raidsRepelled,
+      basesRepaired: ow.director.basesRepaired,
+      bases: this.territory.bases.map((b) => {
+        const snap = sh.snapshotBaseHealth(b.spec.id)
+        const job = ow.repair.getActiveJob(b.spec.id)
+        return {
+          id: b.spec.id,
+          status: b.status,
+          ownership: b.ownership,
+          cratered: b.cratered,
+          craterStyle: b.craterStyle,
+          coreDestroyed: b.coreDestroyed,
+          reservesActivated: b.reservesActivated,
+          subHp: snap.subHp,
+          turretHp: snap.turretHp,
+          repairJob: job
+            ? {
+                targetOwner: job.targetOwner,
+                isRebuild: job.isRebuild,
+                elapsed: Math.round(job.elapsed * 10) / 10,
+                duration: job.duration,
+                cost: job.cost,
+              }
+            : null,
+        }
+      }),
+      pois: ow.director.exportPoiStates(),
+      patrols: ow.director.exportPatrols(),
+      craters: ow.terrain.exportCraters(),
+      options: {
+        patrolDensity: this.settings.patrolDensity,
+        syndicateAggression: this.settings.syndicateAggression,
+        freeSandboxRepairs: this.settings.freeSandboxRepairs,
+        redeployStyle: this.settings.redeployStyle,
+        superMobility: this.settings.superMobility,
+        overdriveMult: this.settings.overdriveMult,
+      },
+    }
+  }
+
+  saveOpenWorld(): boolean {
+    const data = this.exportOpenWorldSave()
+    if (!data) return false
+    return saveOpenWorldToStorage(data)
+  }
+
+  loadOpenWorld(explicitData?: OpenWorldSaveData): boolean {
+    const data = explicitData ?? loadOpenWorldFromStorage()
+    if (!data) return false
+    if (this.mode !== 'openworld') this.setMode('openworld')
+    const ow = this.sector.openWorld
+    const sh = this.sector.stronghold
+    if (!ow || !sh) return false
+
+    // Apply saved open-world sandbox options
+    this.settings.patrolDensity = data.options.patrolDensity
+    this.settings.syndicateAggression = data.options.syndicateAggression
+    this.settings.freeSandboxRepairs = data.options.freeSandboxRepairs
+    this.settings.redeployStyle = data.options.redeployStyle
+    this.settings.superMobility = data.options.superMobility
+    this.settings.overdriveMult = data.options.overdriveMult
+    if (data.player.archetype && data.player.archetype !== this.settings.archetype) {
+      this.setArchetype(data.player.archetype)
+    }
+
+    // Clear bots, repairs, craters & restore baseline first
+    for (const b of this.bots.splice(0)) this.removeBot(b)
+    this.hydratedBaseGarrisons.clear()
+    this.baseGarrisonSnapshots.clear()
+    ow.repair.clear()
+    ow.director.reset()
+    ow.streamer.restoreAllBases()
+    this.destruction.reset()
+    this.territory.reset(this.sector.territoryBases)
+
+    // Restore stats & War Supplies
+    this.territory.warSupplies = data.warSupplies
+    this.territory.elapsedSec = data.elapsedSec
+    this.territory.raidsRepelled = data.raidsRepelled
+    this.kills = data.kills
+    ow.director.basesRepaired = data.basesRepaired
+
+    // Restore per-base states (ownership, craters, subsystem/turret HP, active repair jobs)
+    for (const sb of data.bases) {
+      const tb = this.territory.getBase(sb.id)
+      if (!tb) continue
+      tb.status = sb.status === 'contested' ? 'captured' : sb.status
+      tb.ownership = sb.ownership
+      tb.cratered = sb.cratered
+      tb.craterStyle = sb.craterStyle
+      tb.coreDestroyed = sb.coreDestroyed
+      tb.reservesActivated = sb.reservesActivated
+      tb.captureState = tb.status === 'captured' ? 'captured' : tb.coreDestroyed ? 'destroyed' : 'idle'
+      tb.captureProgress = tb.status === 'captured' ? 1 : 0
+      if (sb.cratered) {
+        ow.streamer.craterBaseAt(sb.id, sb.craterStyle === 'nova' ? 'nova' : 'jdam')
+      } else {
+        sh.restoreBaseHealth(sb.id, sb.ownership, { subHp: sb.subHp, turretHp: sb.turretHp })
+        ow.streamer.setBaseOwnershipAt(sb.id, sb.ownership)
+      }
+      if (sb.repairJob) {
+        ow.repair.startJob(sb.id, tb.spec.center, tb.spec.radius, sb.repairJob)
+      }
+    }
+
+    // Restore terrain craters, minor POIs & patrols
+    ow.terrain.importCraters(data.craters)
+    ow.director.importState(data.pois, data.patrols)
+    for (const p of ow.director.pois) {
+      ow.streamer.setPoiClearedVisual(p.spec.id, p.cleared)
+    }
+
+    // Position player & force synchronous stream mount at saved coordinates
+    const landY = Math.max(ow.terrain.sampleHeightWithCraters(data.player.x, data.player.z) + 0.93, data.player.y)
+    const dest = new V(data.player.x, landY, data.player.z)
+    ow.updateStreaming(dest, undefined, undefined, true)
+    this.player.setTranslation(dest, true)
+    this.world.propagateModifiedBodyPositionsToColliders()
+    this.velocity.setScalar(0)
+    this.yaw = data.player.yaw
+    this.pitch = 0
+    this.previous.copy(dest)
+    this.renderPosition.copy(dest)
+    this.look(dest)
+    this.fx.audio.uiCue('objectiveDone')
+    this.say('REDROCK EXPANSE  /  OPEN-WORLD SAVE LOADED', 2.4)
+    return true
+  }
+
+  resetOpenWorldSave() {
+    clearOpenWorldSave()
+    if (this.mode === 'openworld') this.reset()
   }
 
   canCallFriendlyReinforcements(): boolean {
@@ -2839,6 +3685,8 @@ export class Sandbox {
       isGarrison?: boolean
       garrisonHome?: Vec
       raidTargetBaseId?: string
+      virtualSquadId?: string
+      poiId?: string
     },
   ) {
     if (x === undefined || z === undefined) {
@@ -2886,6 +3734,8 @@ export class Sandbox {
     ai.isGarrison = !!opts?.isGarrison
     ai.garrisonHome = opts?.garrisonHome?.clone()
     ai.raidTargetBaseId = opts?.raidTargetBaseId
+    ai.virtualSquadId = opts?.virtualSquadId
+    ai.poiId = opts?.poiId
     const plateMax = team === 'friendly' ? this.friendlyPlateForRole(chosenRole) : spec.plateMax
     const maxHp = team === 'friendly' ? this.friendlyMaxHpForRole(chosenRole) : 100
     const bot: Bot = {
@@ -3074,8 +3924,28 @@ export class Sandbox {
     this.squadOrderActive = false
     this.squadOrderRoot.visible = false
     this.tacticalMapOpen = false
+    this.selectedMapBaseId = null
     this.garrisonsRallied = false
     this.pendingCraterBaseId = null
+    this.overdriveCharge = 0
+    this.overdriveBlend = 0
+    this.thrusterFuel = 100
+    this.gliding = false
+    this.airDashUsed = false
+    this.redeployActive = false
+    this.redeployAltitude = 0
+    this.hydratedBaseGarrisons.clear()
+    this.baseGarrisonSnapshots.clear()
+    if (this.sector.openWorld) {
+      this.sector.openWorld.repair.clear()
+      this.sector.openWorld.director.reset()
+      this.sector.openWorld.streamer.restoreAllBases()
+      this.sector.openWorld.updateStreaming(this.sector.spawn, undefined, undefined, true)
+      this.syncOpenWorldPropStreaming(this.sector.spawn)
+      for (const poi of this.sector.openWorld.pois) {
+        this.sector.openWorld.streamer.setPoiClearedVisual(poi.blueprint.id, false)
+      }
+    }
     this.grenadeInventory = buildGrenadeInventory(this.settings.grenadeSupply)
     this.grenadePrime = null
     this.grenadeThrowAnim = 0
@@ -4645,6 +5515,14 @@ export class Sandbox {
       if (t.id === 'resupply' && t.baseId && this.territory.active) {
         if (!this.territory.isBaseResupplyUnlocked(t.baseId)) continue
       }
+      if (t.id === 'salvage' && t.poiId && this.sector.openWorld) {
+        const ps = this.sector.openWorld.director.getPoiState(t.poiId)
+        if (!ps || ps.salvaged) continue
+      }
+      if (t.id === 'repair' && t.baseId && this.sector.openWorld) {
+        const q = this.getBaseRepairQuote(t.baseId)
+        if (!q || !q.needsRepair || q.blockedReason) continue
+      }
       const dx = t.pos.x - p.x
       const dy = t.pos.y + 1.0 - p.y
       const dz = t.pos.z - p.z
@@ -4677,6 +5555,27 @@ export class Sandbox {
       else this.setMode('sandbox')
       return true
     }
+    if (target.id === 'salvage' && target.poiId && this.sector.openWorld) {
+      const sal = this.sector.openWorld.director.salvageMinorPoi(target.poiId)
+      if (!sal.ok) return false
+      this.territory.warSupplies += sal.supplies
+      this.sector.openWorld.streamer.setPoiClearedVisual(target.poiId, true)
+      if (sal.refillAmmo) {
+        this.modeMags = this.initModeMags()
+        this.mags = this.initMags()
+        this.grenadeInventory = buildGrenadeInventory(this.settings.grenadeSupply)
+        this.armor = this.archetype.maxArmor
+      }
+      this.fx.audio.uiCue('objectiveDone')
+      this.say(
+        `${sal.label} SALVAGED  /  +${sal.supplies} WAR SUPPLIES${sal.refillAmmo ? ' · AMMO & ARMOR REFILLED' : ''}`,
+        2.5,
+      )
+      return true
+    }
+    if (target.id === 'repair' && target.baseId && this.sector.openWorld) {
+      return this.startBaseRepair(target.baseId)
+    }
     if (target.id === 'resupply') {
       if (target.baseId && this.territory.active && !this.territory.isBaseResupplyUnlocked(target.baseId)) {
         return false
@@ -4689,6 +5588,13 @@ export class Sandbox {
       this.grenadeInventory = buildGrenadeInventory(this.settings.grenadeSupply)
       this.reload = 0
       this.fx.audio.uiCue('objectiveDone')
+      if (target.baseId && this.sector.openWorld) {
+        const q = this.getBaseRepairQuote(target.baseId)
+        if (q && q.needsRepair && !q.blockedReason && this.territory.warSupplies >= q.cost) {
+          this.startBaseRepair(target.baseId)
+          return true
+        }
+      }
       this.say('AEGIS ARMORY  /  AMMO, ARMOR & ORDNANCE RESUPPLIED', 2.2)
       return true
     }
@@ -5191,7 +6097,13 @@ export class Sandbox {
       return
     }
     if (code === 'Fire') this.fireLatch = false
-    if (code === 'Space') this.jumpBuffer = 0.15
+    if (code === 'Space') {
+      if (this.redeployActive) {
+        this.finishOrbitalRedeploy()
+        return
+      }
+      this.jumpBuffer = 0.15
+    }
     if (code === 'KeyV') this.settings.third = !this.settings.third
     if (code === 'KeyH') this.toggleHostile()
     if (code === 'KeyM') {
@@ -5233,21 +6145,30 @@ export class Sandbox {
       }
     }
     if (code === 'KeyQ' && this.cooldown <= 0) {
-      const dir = this.walkDirection()
-      const isMeleeSlot = isMeleeWeapon(this.weaponId)
-      if (!dir.lengthSq() || isMeleeSlot) dir.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw))
-      const dashDist = this.settings.dash * this.archetype.dashMult
-      this.rushing.copy(dir).multiplyScalar(dashDist / 0.2)
-      this.dashTime = 0.2
-      this.cooldown = this.archetype.id === 'reaper' ? 1.2 : 1.6
-      if (this.weaponId === 'saber') {
-        this.saberFlourishTime = 0
-        this.saberFlare = Math.max(this.saberFlare, 0.72)
+      if (!this.grounded && this.isSuperMobilityActive && this.airDashUsed) {
+        // One air-dash per jump arc; resets cleanly on landing
+      } else {
+        const dir = this.walkDirection()
+        const isMeleeSlot = isMeleeWeapon(this.weaponId)
+        if (!dir.lengthSq() || isMeleeSlot) dir.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw))
+        const dashDist =
+          this.settings.dash * this.archetype.dashMult * (this.isSuperMobilityActive && !this.grounded ? 1.25 : 1)
+        this.rushing.copy(dir).multiplyScalar(dashDist / 0.2)
+        this.dashTime = 0.2
+        if (!this.grounded && this.isSuperMobilityActive) {
+          this.airDashUsed = true
+          this.velocity.y = Math.max(this.velocity.y, 1.8)
+        }
+        this.cooldown = this.archetype.id === 'reaper' ? 1.2 : 1.6
+        if (this.weaponId === 'saber') {
+          this.saberFlourishTime = 0
+          this.saberFlare = Math.max(this.saberFlare, 0.72)
+        }
+        if (this.archetype.id === 'reaper' && this.bulletTime) {
+          this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 12)
+        }
+        this.fx.audio.dash(this.archetype.id)
       }
-      if (this.archetype.id === 'reaper' && this.bulletTime) {
-        this.focus = Math.min(this.archetype.btMaxFocus, this.focus + 12)
-      }
-      this.fx.audio.dash(this.archetype.id)
     }
     if (code === 'KeyF') {
       if (this.held) {
@@ -5380,13 +6301,14 @@ export class Sandbox {
   }
 
   private voidFloorY(): number {
-    if (this.sector.getCraterStyle?.() === 'nova') return -11.5
+    const baseMin = this.sector.minFloorY ?? -4
+    if (this.sector.getCraterStyle?.() === 'nova') return Math.min(baseMin, -11.5)
     const records = this.destruction.records
     for (let i = 0; i < records.length; i++) {
       const r = records[i]
-      if (r.mode === 'nova' && r.groundRadius >= 10) return -6.5
+      if (r.mode === 'nova' && r.groundRadius >= 10) return Math.min(baseMin, -6.5)
     }
-    return -4
+    return baseMin
   }
 
   private move(dt: number, playerPos?: Vec) {
@@ -5396,14 +6318,29 @@ export class Sandbox {
     const moving = walkDir.lengthSq() > 0.01
     const sprintKey = !this.crouching && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'))
     const crouchSpeedMul = T.MathUtils.lerp(1, 0.54, this.crouch)
+    const superMob = this.isSuperMobilityActive
+
+    const canOverdrive =
+      superMob && sprintKey && moving && !this.aiming && !this.guarding && !this.crouching && (this.grounded || this.gliding)
+    if (canOverdrive) {
+      this.overdriveCharge = Math.min(2.0, this.overdriveCharge + dt)
+      const targetBlend = this.overdriveCharge > 0.75 ? Math.min(1, (this.overdriveCharge - 0.75) / 0.75) : 0
+      this.overdriveBlend = T.MathUtils.damp(this.overdriveBlend, targetBlend, 6.5, dt)
+    } else {
+      this.overdriveCharge = 0
+      this.overdriveBlend = T.MathUtils.damp(this.overdriveBlend, 0, 10, dt)
+      if (this.overdriveBlend < 0.005) this.overdriveBlend = 0
+    }
+    const overdriveScale = 1 + this.overdriveBlend * Math.max(0.1, cfg.overdriveMult - 1) * 1.45
+
     const desired = walkDir.multiplyScalar(
       cfg.speed *
         arch.speedMult *
-        (this.aiming || this.guarding ? 0.53 : sprintKey ? 1.62 : 1) *
+        (this.aiming || this.guarding ? 0.53 : sprintKey ? 1.62 * overdriveScale : 1) *
         crouchSpeedMul,
     )
     const v = this.velocity
-    const accel = 1 - (this.grounded ? 0.68 : 0.918) ** (dt / step)
+    const accel = 1 - (this.grounded ? 0.68 : this.gliding ? 0.86 : 0.918) ** (dt / step)
     v.x += (desired.x - v.x) * accel
     v.z += (desired.z - v.z) * accel
     const gEff = Math.max(1, cfg.gravity * arch.gravityMult)
@@ -5412,26 +6349,52 @@ export class Sandbox {
       this.jumpBuffer = this.grace = 0
       const pNow = playerPos ?? vec(this.player.translation())
       let targetHeight = this.effectiveJumpHeight()
-      // Guarantee clean escape jump clearance from deep carved Nova craters even if player lowered jumpHeight
       if (pNow.y < 0.72) targetHeight = Math.max(targetHeight, 2.85)
-      // Exact discrete Euler half-step compensation so apex reaches targetHeight cleanly across any gravity or Bullet Time!
+      if (superMob && this.overdriveBlend > 0.35) targetHeight *= 1 + this.overdriveBlend * 0.28
       v.y = Math.sqrt(2 * gEff * targetHeight) + 0.5 * gEff * dt
       this.fx.audio.jump(this.groundSurfaceAt(pNow), arch.id === 'juggernaut')
     }
     this.jumpBuffer -= dt
-    v.y -= gEff * dt
+
+    const thrusterMult = this.sector.openWorld
+      ? this.sector.openWorld.director.getPerks(this.territory).thrusterRechargeMult
+      : 1.0
+    const wantGlide =
+      superMob &&
+      !this.grounded &&
+      this.grace <= 0 &&
+      this.keys.has('Space') &&
+      v.y < 0.9 &&
+      this.thrusterFuel > 2 &&
+      this.dashTime <= 0
+    if (wantGlide) {
+      this.gliding = true
+      this.thrusterFuel = Math.max(0, this.thrusterFuel - dt * 27)
+      v.y = Math.max(v.y - gEff * dt * 0.16, -2.35)
+    } else {
+      this.gliding = false
+      v.y -= gEff * dt
+      if (this.grounded) {
+        this.thrusterFuel = Math.min(100, this.thrusterFuel + dt * 36 * thrusterMult)
+      }
+    }
+
     const delta = v.clone().multiplyScalar(dt)
     if (this.dashTime > 0) {
       delta.copy(this.rushing).multiplyScalar(Math.min(dt, this.dashTime))
-      delta.y = -0.002
+      delta.y = superMob && !this.grounded ? Math.max(0, v.y * dt * 0.25) : -0.002
       this.dashTime = this.dashTime <= dt + 1e-6 ? 0 : this.dashTime - dt
-      v.y = 0
+      if (this.grounded) v.y = 0
     }
     const c = this.controller
     c.computeColliderMovement(this.capsule, delta, undefined, QUERY_NO_RAGDOLL)
     const actual = vec(c.computedMovement())
     const wasGrounded = this.grounded
     this.grounded = c.computedGrounded()
+    if (this.grounded) {
+      this.airDashUsed = false
+      this.gliding = false
+    }
     this.sprinting =
       sprintKey &&
       moving &&
@@ -13118,6 +14081,15 @@ export class Sandbox {
       if (wallsBreached > 0) {
         this.nav.carveBlastOpening(center, mode === 'nova' ? radius : radius * 0.95)
       }
+      if (this.sector.openWorld) {
+        const terrY = this.sector.openWorld.terrain.sampleHeightWithCraters(center.x, center.z)
+        if (center.y - radius <= terrY + 0.85) {
+          const depth = mode === 'nova' ? Math.min(4.8, radius * 0.68) : Math.min(2.6, radius * 0.34)
+          this.sector.openWorld.stampTerrainCrater(center.x, center.z, radius * 1.15, depth, mode)
+          groundCratered = true
+          groundRadius = Math.max(groundRadius, radius)
+        }
+      }
       const clearR = mode === 'nova' ? radius + 0.15 : radius * 0.92
       this.fx.clearDecalsInSphere(center, clearR)
       this.gore.clearInSphere(center, clearR)
@@ -13530,7 +14502,8 @@ export class Sandbox {
   /** Raycast forward up to 320m for LD-9 Valkyrie laser target painting (falls back to y=0 ground plane!) */
   private resolveDesignatorPoint(): Vec | null {
     const dir = this.aimDirection()
-    const maxDist = this.mode === 'frontier' ? 320 : this.mode === 'stronghold' ? 240 : 160
+    const maxDist =
+      this.mode === 'openworld' ? 420 : this.mode === 'frontier' ? 320 : this.mode === 'stronghold' ? 240 : 160
     const hit = this.rayEnvironment(this.eye, dir, maxDist)
     if (hit) {
       return this.eye.clone().addScaledVector(dir, hit.timeOfImpact)
@@ -14018,6 +14991,9 @@ export class Sandbox {
     const launchOrigin =
       ordnance === 'nova' && novaDelivery === 'player' ? this.computeNovaShoulderOrigin(new V()) : undefined
     const sampleStrikeSurfaceY = (x: number, z: number): number => {
+      if (this.sector.openWorld) {
+        return this.nav.elevationAt(x, z) + 0.25
+      }
       const hit = this.rayEnvironment(new V(x, 24, z), new V(0, -1, 0), 28)
       if (!hit) return 0.25
       const hitY = 24 - hit.timeOfImpact
@@ -14031,9 +15007,11 @@ export class Sandbox {
       if (hitY > 1.8) return 1.15
       return Math.max(0.25, hitY)
     }
-    const strikeCooldown = this.territory.active
-      ? this.territory.getActivePerks().airstrikeCooldownSec
-      : AIRSTRIKE_COOLDOWN_SEC
+    const strikeCooldown = this.sector.openWorld
+      ? this.sector.openWorld.director.getPerks(this.territory).airstrikeCooldownSec
+      : this.territory.active
+        ? this.territory.getActivePerks().airstrikeCooldownSec
+        : AIRSTRIKE_COOLDOWN_SEC
     const ok = this.airstrike.callStrike(
       target,
       this.yaw,
@@ -18881,12 +19859,19 @@ export class Sandbox {
     const isMeleeKit = isMeleeWeapon(curWeapon)
     const finishingRush = isMeleeKit && !this.held && this.dashTime > 0 && this.dashTime <= playerDt + 1e-6
 
-    const respawned = this.move(playerDt, this._tickPlayerPos)
-    if (respawned) {
+    let respawned = false
+    if (this.redeployActive) {
+      this.stepOrbitalRedeploy(step)
       this._tickPlayerPos.copy(this.player.translation())
       this.look(this._tickPlayerPos)
-    } else if (!finishingRush) {
-      this.combat(playerDt)
+    } else {
+      respawned = this.move(playerDt, this._tickPlayerPos)
+      if (respawned) {
+        this._tickPlayerPos.copy(this.player.translation())
+        this.look(this._tickPlayerPos)
+      } else if (!finishingRush) {
+        this.combat(playerDt)
+      }
     }
 
     // Update live player grenade cooking & 3D trajectory arc preview + [X] Orbital Drop Zone preview
@@ -18959,6 +19944,9 @@ export class Sandbox {
     }
 
     this.refreshBotPositions(0)
+    if (this.sector.openWorld) {
+      this.tickOpenWorld(worldDt, this._tickPlayerPos)
+    }
     if (this.sector.stronghold) {
       this.updateStrongholdTurrets(worldDt)
     }
@@ -18974,12 +19962,19 @@ export class Sandbox {
         (f, t) => this.hasVisualLos(f, t),
         {
           qrfEnabled: this.settings.enemyReinforcements !== 'off',
-          counterRaidsEnabled: this.settings.counterRaids,
+          counterRaidsEnabled: this.isOpenWorldSandbox ? false : this.settings.counterRaids,
           threatTier: this.settings.threatTier,
           activeGunshipCount: this.reinforcements.activeGunshipCount,
           inboundGunshipCount: this.reinforcements.inboundGunshipCount,
         },
       )
+      if (this.isOpenWorldSandbox && tRes.theaterCompletedNow) {
+        this.territory.dismissedDebrief = true
+        this.say('REDROCK EXPANSE SECURED  /  100% AEGIS CONTROL · SANDBOX REMAINS LIVE!', 3.6)
+      }
+      if (this.isOpenWorldSandbox && (tRes.capturedBaseId || tRes.destroyedBaseId || tRes.raidLostBaseId)) {
+        this.scheduleOpenWorldAutoSave()
+      }
       if (tRes.spottedNew) this.fx.audio.uiCue('spotted')
       if (tRes.alarmTriggered) this.fx.audio.uiCue('alarm')
       if (tRes.uplinkTick) this.fx.audio.uiCue('uplinkTick')
@@ -19265,7 +20260,7 @@ export class Sandbox {
 
     // Thrown heavy props slam into bots with massive kinetic trauma; recover props fallen off the floor or outside arena walls
     for (const p of this.props) {
-      if (p.destroyed) continue
+      if (p.destroyed || !p.body.isEnabled()) continue
       const sleeping = p.body.isSleeping()
       if (p.sleepSynced && sleeping && p.thrown <= 0 && this.held !== p) continue
       const pp = p.body.translation()
@@ -19352,7 +20347,25 @@ export class Sandbox {
     }
 
     if (this.health <= 0) {
-      if (this.isMissionMode) {
+      if (this.isOpenWorldSandbox) {
+        let bestId = 'fob_home'
+        let bestDist = Infinity
+        const pts = this.sector.fastTravelPoints ?? []
+        for (const pt of pts) {
+          if (!pt.alwaysUnlocked && !this.territory.isBaseFastTravelUnlocked(pt.baseId)) continue
+          const d = Math.hypot(pt.pos.x - this._tickPlayerPos.x, pt.pos.z - this._tickPlayerPos.z)
+          if (d < bestDist) {
+            bestDist = d
+            bestId = pt.id
+          }
+        }
+        this.health = 100
+        this.armor = this.archetype.maxArmor
+        this.focus = this.archetype.btMaxFocus
+        this.thrusterFuel = 100
+        this.fastTravelTo(bestId, true)
+        this.say('OPERATOR DOWN  /  REDEPLOYED TO NEAREST AEGIS BASE', 2.6)
+      } else if (this.isMissionMode) {
         this.reset()
         this.say('OPERATOR DOWN  /  MISSION RESTARTED', 2.4)
       } else {
@@ -19377,7 +20390,7 @@ export class Sandbox {
   sync(alpha = 1) {
     this.renderPosition.copy(this.player.translation()).lerp(this.previous, 1 - alpha)
     for (const p of this.props) {
-      if (p.destroyed) {
+      if (p.destroyed || !p.body.isEnabled()) {
         p.shade.visible = false
         continue
       }
@@ -19385,8 +20398,9 @@ export class Sandbox {
       p.sleepSynced = false
       const pos = p.model.position.copy(p.body.translation()).lerp(p.previous, 1 - alpha)
       p.model.quaternion.copy(p.body.rotation())
-      p.shade.position.set(pos.x, 0.014, pos.z)
-      p.shade.visible = pos.y < 1.12
+      const pGroundY = this.sector.openWorld ? this.nav.elevationAt(pos.x, pos.z) : 0
+      p.shade.position.set(pos.x, pGroundY + 0.014, pos.z)
+      p.shade.visible = pos.y - pGroundY < 1.12
     }
     for (const gr of this.grenades) {
       gr.visual.root.position.copy(gr.pos).lerp(gr.previous, 1 - alpha)

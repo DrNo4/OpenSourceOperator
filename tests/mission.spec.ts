@@ -753,7 +753,7 @@ test('browser E2E: M opens multi-level Sector Select Menu, switches between Blac
   // Press M -> opens the Multi-Level Sector Select Menu showing all 3 levels with Dustfall active!
   await page.keyboard.press('m')
   await expect(page.locator('#levelMenu')).toBeVisible()
-  await expect(page.locator('#levelMenu .levelCard')).toHaveCount(5)
+  await expect(page.locator('#levelMenu .levelCard')).toHaveCount(6)
   await expect(page.locator('#levelMenu .levelCard[data-sector="sandbox"]')).toHaveClass(/current/)
   await snapshot('level-select-menu')
 

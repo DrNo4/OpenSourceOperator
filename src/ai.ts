@@ -358,11 +358,13 @@ export type BotAI = {
     | 'outpost'
     | 'relay'
     | 'depot'
-  // Multi-base open-world territory ownership, garrison home anchor & counter-raid target
+  // Multi-base open-world territory ownership, garrison home anchor, counter-raid target & A-Life virtualization
   baseId?: string
   isGarrison?: boolean
   garrisonHome?: Vec
   raidTargetBaseId?: string
+  virtualSquadId?: string
+  poiId?: string
   // VIP protection, escort & dynamic evacuation state
   escortSlot: number // -1 = none, 0 = lead rear-guard, 1 = point-man/west guard, 2 = frag/flank denial, 3 = close medic shield
   vipGoal: Vec
@@ -470,6 +472,8 @@ export function createBotAI(role: SoldierRole, phase: number, team: SoldierTeam 
     isGarrison: false,
     garrisonHome: undefined,
     raidTargetBaseId: undefined,
+    virtualSquadId: undefined,
+    poiId: undefined,
     escortSlot: -1,
     vipGoal: new V(),
     vipGoalLow: true,

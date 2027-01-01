@@ -64,7 +64,15 @@ async function start() {
     (mode) => {
       setArenaProfile(mode)
       const nextFar =
-        mode === 'frontier' ? 1320 : mode === 'stronghold' ? 880 : mode === 'airstrike' ? 520 : 280
+        mode === 'openworld'
+          ? 2200
+          : mode === 'frontier'
+            ? 1320
+            : mode === 'stronghold'
+              ? 880
+              : mode === 'airstrike'
+                ? 520
+                : 280
       if (camera.far !== nextFar) {
         camera.far = nextFar
         camera.updateProjectionMatrix()

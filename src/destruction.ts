@@ -2637,6 +2637,45 @@ export class WorldDestructionSystem {
   }
 
   /**
+   * Reclaim all CSG carves, collapse boxes, wall rubble, and sub-colliders inside a base repair zone
+   * AND restore original intact colliders for boxes in that zone (enables infinite open-world destroy + rebuild!).
+   */
+  reclaimCarvesInZone(center: Vec, radius: number, restoreOriginalColliders = true) {
+    this.clearZoneCarvings(center, radius, true)
+    let dirty = false
+    if (restoreOriginalColliders) {
+      for (const tb of this.boxes) {
+        if (!tb.isBase || !tb.collider) continue
+        const d = Math.hypot(tb.x - center.x, tb.z - center.z)
+        if (d > radius + Math.max(tb.w, tb.d) * 0.5) continue
+        tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
+        tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
+        tb.collider.setEnabled(true)
+        dirty = true
+      }
+    }
+    const children = this.heRubbleGroup.children
+    for (let i = children.length - 1; i >= 0; i--) {
+      const ch = children[i]
+      if (Math.hypot(ch.position.x - center.x, ch.position.z - center.z) <= radius + 4) {
+        this.removeRubbleNode(ch)
+        dirty = true
+      }
+    }
+    if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
+  }
+
+  /** Report live carve & collapse slot consumption for [F3] Open-World Telemetry. */
+  getUsageCounts() {
+    return {
+      carves: this.records.length,
+      maxCarves: MAX_CARVES,
+      collapses: this.collapses.length,
+      maxCollapses: MAX_COLLAPSES,
+    }
+  }
+
+  /**
    * Purge carved walls/collapses (and optionally ground craters when `includeFloors = true`) strictly inside
    * a single base's zone `(center, radius)` without disturbing other bases in multi-base open-world theaters!
    */
