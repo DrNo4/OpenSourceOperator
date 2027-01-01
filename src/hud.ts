@@ -460,6 +460,7 @@ export class Hud {
   private lastSpeederSpeed = ''
   private lastSpeederTag = ''
   private lastSpeederBoosting = false
+  private lastSpeederBoostTr = ''
   private lastThrusterVisible = false
   private lastThrusterVal = ''
   private lastMobilityText = ''
@@ -3099,9 +3100,9 @@ export class Hud {
 
     if (isFrontier && g.territory.active) {
       const tr = g.territory
-      const perks = tr.getActivePerks()
       const raidBase = tr.activeRaidBaseId ? tr.getBase(tr.activeRaidBaseId) : undefined
       const capBase = tr.bases.find((b) => b.status === 'capturing')
+      const anyAlerted = !tr.completed && !raidBase && !capBase && tr.bases.some((b) => b.alerted)
 
       const alertText = tr.completed
         ? 'SECURED'
@@ -3109,14 +3110,14 @@ export class Hud {
           ? 'RAID ALERT'
           : capBase
             ? 'CAPTURING'
-            : tr.bases.some((b) => b.alerted)
+            : anyAlerted
               ? 'COMBAT'
               : 'OPEN WORLD'
       const alertCls = tr.completed
         ? 'stealth'
         : raidBase
           ? 'alarm'
-          : capBase || tr.bases.some((b) => b.alerted)
+          : capBase || anyAlerted
             ? 'suspicious'
             : 'stealth'
       if (alertText !== this.lastAlertBadgeText) {
@@ -3126,89 +3127,93 @@ export class Hud {
         this.alertBadgeEl.className = this.lastAlertBadgeClass = alertCls
       }
 
-      const pctStr = `TERRITORY ${tr.controlPct}%`
-      if (pctStr !== this.lastFtControlPct) {
-        this.ftControlPctEl.textContent = this.lastFtControlPct = pctStr
-      }
-      const omRate = g.sector.openWorld
-        ? g.sector.openWorld.director.getPerks(tr, g.sector.stronghold?.getFriendlyHarvesterRate()).passiveSupplyPerMin
-        : 0
-      const supStr = omRate > 0 ? `OM ${tr.warSupplies} (+${omRate}/m)` : `OM ${tr.warSupplies}`
-      if (supStr !== this.lastFtSupplies) {
-        this.ftSuppliesEl.textContent = this.lastFtSupplies = supStr
-      }
-      const ctrlScale = clampScale(tr.controlPct / 100)
-      if (ctrlScale !== this.lastFtControlScale) {
-        this.ftControlFillEl.style.transform = this.lastFtControlScale = ctrlScale
-      }
-
-      if (tr.bases.length !== this.ftBaseRows.length) {
-        this.ftBasesListEl.textContent = ''
-        this.ftBaseRows = []
-        for (let i = 0; i < tr.bases.length; i++) {
-          const li = document.createElement('li')
-          const nameEl = document.createElement('span')
-          const statusEl = document.createElement('em')
-          li.append(nameEl, statusEl)
-          this.ftBasesListEl.append(li)
-          this.ftBaseRows.push({ li, nameEl, statusEl, cls: '', name: '', status: '' })
+      if (trackerDisplay === 'expanded') {
+        const perks = tr.getActivePerks()
+        const pctStr = `TERRITORY ${tr.controlPct}%`
+        if (pctStr !== this.lastFtControlPct) {
+          this.ftControlPctEl.textContent = this.lastFtControlPct = pctStr
         }
-      }
-      for (let i = 0; i < tr.bases.length; i++) {
-        const b = tr.bases[i]
-        const row = this.ftBaseRows[i]
-        const cls =
-          b.underRaid || b.status === 'contested'
-            ? 'contested'
-            : b.status === 'captured'
-              ? 'captured'
-              : b.status === 'capturing'
-                ? 'capturing'
+        const omRate = g.sector.openWorld
+          ? g.sector.openWorld.director.getPerks(tr, g.sector.stronghold?.getFriendlyHarvesterRate())
+              .passiveSupplyPerMin
+          : 0
+        const supStr = omRate > 0 ? `OM ${tr.warSupplies} (+${omRate}/m)` : `OM ${tr.warSupplies}`
+        if (supStr !== this.lastFtSupplies) {
+          this.ftSuppliesEl.textContent = this.lastFtSupplies = supStr
+        }
+        const ctrlScale = clampScale(tr.controlPct / 100)
+        if (ctrlScale !== this.lastFtControlScale) {
+          this.ftControlFillEl.style.transform = this.lastFtControlScale = ctrlScale
+        }
+
+        if (tr.bases.length !== this.ftBaseRows.length) {
+          this.ftBasesListEl.textContent = ''
+          this.ftBaseRows = []
+          for (let i = 0; i < tr.bases.length; i++) {
+            const li = document.createElement('li')
+            const nameEl = document.createElement('span')
+            const statusEl = document.createElement('em')
+            li.append(nameEl, statusEl)
+            this.ftBasesListEl.append(li)
+            this.ftBaseRows.push({ li, nameEl, statusEl, cls: '', name: '', status: '' })
+          }
+        }
+        for (let i = 0; i < tr.bases.length; i++) {
+          const b = tr.bases[i]
+          const row = this.ftBaseRows[i]
+          const cls =
+            b.underRaid || b.status === 'contested'
+              ? 'contested'
+              : b.status === 'captured'
+                ? 'captured'
+                : b.status === 'capturing'
+                  ? 'capturing'
+                  : b.status === 'destroyed'
+                    ? 'destroyed'
+                    : ''
+          const statusTag = b.underRaid
+            ? `RAID ${Math.round(b.raidProgress * 100)}%`
+            : b.status === 'capturing'
+              ? `CAP ${Math.round(b.captureProgress * 100)}%`
+              : b.status === 'captured'
+                ? `AEGIS · +${b.spec.perkLabel}`
                 : b.status === 'destroyed'
-                  ? 'destroyed'
-                  : ''
-        const statusTag = b.underRaid
-          ? `RAID ${Math.round(b.raidProgress * 100)}%`
-          : b.status === 'capturing'
-            ? `CAP ${Math.round(b.captureProgress * 100)}%`
-            : b.status === 'captured'
-              ? `AEGIS · +${b.spec.perkLabel}`
-              : b.status === 'destroyed'
-                ? 'DESTROYED'
-                : b.status === 'core_destroyed'
-                  ? 'CORE LOST'
-                  : `T${b.spec.tier} · HOSTILE`
-        if (cls !== row.cls) row.li.className = row.cls = cls
-        if (b.spec.shortName !== row.name) row.nameEl.textContent = row.name = b.spec.shortName
-        if (statusTag !== row.status) row.statusEl.textContent = row.status = statusTag
-      }
+                  ? 'DESTROYED'
+                  : b.status === 'core_destroyed'
+                    ? 'CORE LOST'
+                    : `T${b.spec.tier} · HOSTILE`
+          if (cls !== row.cls) row.li.className = row.cls = cls
+          if (b.spec.shortName !== row.name) row.nameEl.textContent = row.name = b.spec.shortName
+          if (statusTag !== row.status) row.statusEl.textContent = row.status = statusTag
+        }
 
-      if (perks.staging !== this.lastPerkStaging) {
-        this.lastPerkStaging = perks.staging
-        this.perkStagingEl.classList.toggle('on', perks.staging)
-      }
-      if (perks.airEw !== this.lastPerkAirEw) {
-        this.lastPerkAirEw = perks.airEw
-        this.perkAirEwEl.classList.toggle('on', perks.airEw)
-      }
-      if (perks.logistics !== this.lastPerkLogistics) {
-        this.lastPerkLogistics = perks.logistics
-        this.perkLogisticsEl.classList.toggle('on', perks.logistics)
-      }
-      if (perks.domination !== this.lastPerkDomination) {
-        this.lastPerkDomination = perks.domination
-        this.perkDominationEl.classList.toggle('on', perks.domination)
-      }
+        if (perks.staging !== this.lastPerkStaging) {
+          this.lastPerkStaging = perks.staging
+          this.perkStagingEl.classList.toggle('on', perks.staging)
+        }
+        if (perks.airEw !== this.lastPerkAirEw) {
+          this.lastPerkAirEw = perks.airEw
+          this.perkAirEwEl.classList.toggle('on', perks.airEw)
+        }
+        if (perks.logistics !== this.lastPerkLogistics) {
+          this.lastPerkLogistics = perks.logistics
+          this.perkLogisticsEl.classList.toggle('on', perks.logistics)
+        }
+        if (perks.domination !== this.lastPerkDomination) {
+          this.lastPerkDomination = perks.domination
+          this.perkDominationEl.classList.toggle('on', perks.domination)
+        }
 
-      const hideAirHint = tr.completed
-      if (hideAirHint !== this.lastAirstrikeHintHidden) {
-        this.lastAirstrikeHintHidden = hideAirHint
-        this.objAirstrikeHintEl.hidden = hideAirHint
-      }
-      if (!hideAirHint) {
-        const hintHtml = '<kbd>TAB</kbd> CLICK BASES TO ASSAULT / FAST-TRAVEL · <kbd>X</kbd> ARMY'
-        if (hintHtml !== this.lastAirstrikeHintHtml) {
-          this.objAirstrikeHintEl.innerHTML = this.lastAirstrikeHintHtml = hintHtml
+        const hideAirHint = tr.completed
+        if (hideAirHint !== this.lastAirstrikeHintHidden) {
+          this.lastAirstrikeHintHidden = hideAirHint
+          this.objAirstrikeHintEl.hidden = hideAirHint
+        }
+        if (!hideAirHint) {
+          const hintHtml = '<kbd>TAB</kbd> CLICK BASES TO ASSAULT / FAST-TRAVEL · <kbd>X</kbd> ARMY'
+          if (hintHtml !== this.lastAirstrikeHintHtml) {
+            this.objAirstrikeHintEl.innerHTML = this.lastAirstrikeHintHtml = hintHtml
+          }
         }
       }
 
@@ -4391,7 +4396,10 @@ export class Hud {
         this.lastSpeederBoosting = g.speeder.boosting
         this.speederHudEl.classList.toggle('boosting', g.speeder.boosting)
       }
-      this.speederBoostBarEl.style.transform = clampScale(g.speeder.boostFuel / 100)
+      const boostTr = clampScale(g.speeder.boostFuel / 100)
+      if (boostTr !== this.lastSpeederBoostTr) {
+        this.speederBoostBarEl.style.transform = this.lastSpeederBoostTr = boostTr
+      }
     }
     if (g.redeployActive !== this.lastRedeployVisible) {
       this.lastRedeployVisible = g.redeployActive

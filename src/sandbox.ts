@@ -963,10 +963,19 @@ export class Sandbox {
   speeder!: OmnimatterSpeeder
   playerDropPod!: PlayerDropPod
   private speederHopQueued = false
-  private speederRamCooldown = new Map<number, number>()
+  private speederRamCooldown = new WeakMap<Bot, number>()
   // Open-World base garrison hydration tracking
   private hydratedBaseGarrisons = new Set<string>()
   private baseGarrisonSnapshots = new Map<string, { team: SoldierTeam; roles: SoldierRole[]; alerted: boolean }>()
+  private pendingBaseGarrisonRoles = new Map<
+    string,
+    { team: SoldierTeam; roles: SoldierRole[]; nextSpawnIdx: number; alerted: boolean }
+  >()
+  private platformOverwatchCoverIds = new Set<number>()
+  private _ignitedBarrelX: number[] = []
+  private _ignitedBarrelZ: number[] = []
+  private _ignitedBarrelCount = 0
+  private _harvesterEvictPos = new V()
   private openWorldAutoSaveCooldown = 0
   private readonly _owExtraPts: Vec[] = []
   private readonly _owForceIds = new Set<string>()
@@ -1273,6 +1282,7 @@ export class Sandbox {
   private decalTriStamp = new Uint32Array(0)
   private decalTriGen = 0
   private decalMeshVis = new Uint8Array(0)
+  private decalMeshVisStamp = new Uint32Array(0)
   private decalOvOffsets = new Int32Array(0)
   private decalOvIndices = new Int32Array(0)
   private decalOvStamp = new Uint32Array(0)
@@ -1310,9 +1320,7 @@ export class Sandbox {
     const cz0 = Math.max(0, Math.min(rows - 1, Math.floor((bz0 - minZ) * invCell)))
     const cz1 = Math.max(0, Math.min(rows - 1, Math.floor((bz1 - minZ) * invCell)))
     const meshVis = this.decalMeshVis
-    for (let i = 0; i < this.staticDecalMeshes.length; i++) {
-      meshVis[i] = this.isObjectVisible(this.staticDecalMeshes[i].mesh) ? 1 : 0
-    }
+    const meshVisStamp = this.decalMeshVisStamp
     const gen = this.nextDecalTriGen()
     const stamp = this.decalTriStamp
     const offsets = this.decalCellOffsets
@@ -1332,7 +1340,12 @@ export class Sandbox {
           const ti = cellTris[k]
           if (stamp[ti] === gen) continue
           stamp[ti] = gen
-          if (!meshVis[meshIdxs[ti]]) continue
+          const mi = meshIdxs[ti]
+          if (meshVisStamp[mi] !== gen) {
+            meshVisStamp[mi] = gen
+            meshVis[mi] = this.isObjectVisible(this.staticDecalMeshes[mi].mesh) ? 1 : 0
+          }
+          if (!meshVis[mi]) continue
           if (maxYs[ti] < by0 || minYs[ti] > by1) continue
           const vOff = ti * 9
           const x0 = verts[vOff]
@@ -1371,19 +1384,15 @@ export class Sandbox {
   private readonly onlyTerrainHandle = (h: number) => !!this.sector?.openWorld?.terrain.isTerrainCollider(h)
   private lastStaticHitWasTerrain = false
   private readonly getDehydratedBaseEnemyCount = (baseId: string): number => {
-    if (this.hydratedBaseGarrisons.has(baseId)) return 0
+    const tb = this.territory.getBase(baseId)
+    if (!tb || tb.cratered || tb.status === 'destroyed') return 0
+    if (this.hydratedBaseGarrisons.has(baseId)) {
+      const pend = this.pendingBaseGarrisonRoles.get(baseId)
+      return pend && pend.team === 'enemy' ? pend.roles.length : 0
+    }
     const snap = this.baseGarrisonSnapshots.get(baseId)
     if (snap) return snap.team === 'enemy' ? snap.roles.length : 0
-    const tb = this.territory.getBase(baseId)
-    if (
-      !tb ||
-      tb.cratered ||
-      tb.status === 'destroyed' ||
-      tb.status === 'captured' ||
-      tb.status === 'contested'
-    ) {
-      return 0
-    }
+    if (tb.status === 'captured' || tb.status === 'contested') return 0
     return tb.spec.initialBots.length
   }
   private isActiveLastHitBot(b: Bot): boolean {
@@ -1703,9 +1712,11 @@ export class Sandbox {
     this.speeder?.clear()
     this.playerDropPod?.clear()
     this.speederHopQueued = false
-    this.speederRamCooldown.clear()
+    this.speederRamCooldown = new WeakMap()
     this.hydratedBaseGarrisons.clear()
     this.baseGarrisonSnapshots.clear()
+    this.pendingBaseGarrisonRoles.clear()
+    this._ignitedBarrelCount = 0
     this.openWorldAutoSaveCooldown = 0
     this._pendingEnemyReinforcementPrune = false
     this.fx.resetSectorAccentLights()
@@ -1722,6 +1733,10 @@ export class Sandbox {
                 ? compound(this.scene, this.world, this.fx.sectorAccentLights)
                 : range(this.scene, this.world)
     this.sector = built
+    this.platformOverwatchCoverIds.clear()
+    for (let i = 0; i < built.cover.length; i++) {
+      if (built.cover[i].platformOverwatch) this.platformOverwatchCoverIds.add(built.cover[i].id)
+    }
     this.destructibles = built.destructibles
     this.destruction.bindSector(
       built.root,
@@ -2208,7 +2223,9 @@ export class Sandbox {
     const finalY = this.nav.elevationAt(landX, landZ) + 0.93
     const landPos = new V(landX, finalY, landZ)
     this.cancelActiveInputs()
-    if (this.speeder.isRiding) this.speeder.clear()
+    if (this.speeder.isActive) this.speeder.clear()
+    this.speederHopQueued = false
+    this.speederRamCooldown = new WeakMap()
     this.held = undefined
     this.crouching = false
     this.crouchToggle = false
@@ -2347,9 +2364,13 @@ export class Sandbox {
     this.overdriveBlend = 0
     this.dashTime = 0
     this.speederHopQueued = false
-    this.speederRamCooldown.clear()
+    this.speederRamCooldown = new WeakMap()
     const groundY = this.sampleSpeederGroundY(pPos.x, pPos.z)
     this.speeder.summon(pPos, this.yaw, groundY, this.velocity, this.fx)
+    this.player.setTranslation(this.speeder.pos, true)
+    this.world.propagateModifiedBodyPositionsToColliders()
+    this.previous.copy(this.speeder.pos)
+    this.renderPosition.copy(this.speeder.pos)
     this.fx.audio.speederCue('summon')
     this.say('VX-SKIFF PRINTED  /  SHIFT BOOST · SPACE HOP · N/F/E BAIL', 2.4)
     return true
@@ -2388,13 +2409,13 @@ export class Sandbox {
     for (let i = 0; i < this.bots.length; i++) {
       const b = this.bots[i]
       if (!b.anatomy.alive || b.ai.extracted || b.team === 'friendly') continue
-      const lastCd = this.speederRamCooldown.get(i) ?? -10
+      const lastCd = this.speederRamCooldown.get(b) ?? -10
       if (this.time - lastCd < 0.45) continue
       const bp = this._botPositions[i] ?? vec(b.body.translation())
       const dx = bp.x - pos.x
       const dz = bp.z - pos.z
       if (dx * dx + dz * dz > 2.25 * 2.25 || Math.abs(bp.y - pos.y) > 2.2) continue
-      this.speederRamCooldown.set(i, this.time)
+      this.speederRamCooldown.set(b, this.time)
       hitSomething = true
       const dir =
         vel.lengthSq() > 1e-4
@@ -2507,6 +2528,7 @@ export class Sandbox {
       const b = this.bots[i]
       if (b.anatomy.alive && b.team === 'enemy' && b.ai.baseId === baseId) enemyCountAtBase++
     }
+    enemyCountAtBase += this.getDehydratedBaseEnemyCount(baseId)
     return ow.repair.getRepairQuote(base, sh, {
       foundryPerk: perks.naniteFoundry,
       freeSandbox: this.settings.freeSandboxRepairs,
@@ -2636,6 +2658,7 @@ export class Sandbox {
     // Clear stale hydrated garrison snapshot and re-populate if currently streamed in (keep live defenders during an active raid!)
     if (!preserveActiveRaid) {
       this.baseGarrisonSnapshots.delete(baseId)
+      this.pendingBaseGarrisonRoles.delete(baseId)
       this.clearBaseBots(baseId)
       this.hydratedBaseGarrisons.delete(baseId)
       const cell = ow.streamer.getBase(baseId)
@@ -2687,6 +2710,7 @@ export class Sandbox {
       this.clearBaseBots(baseId)
       this.hydratedBaseGarrisons.delete(baseId)
       this.baseGarrisonSnapshots.delete(baseId)
+      this.pendingBaseGarrisonRoles.delete(baseId)
       this.fx.audio.uiCue('objectiveDone')
       this.say(`DIRECTOR  /  ${base.spec.name} ${style === 'nova' ? 'NOVA CRATERED' : 'JDAM CRATERED'}`, 2.2)
       this.scheduleOpenWorldAutoSave()
@@ -2772,6 +2796,7 @@ export class Sandbox {
     if (!base || base.status === 'destroyed' || base.cratered) return
     if (this.hydratedBaseGarrisons.has(baseId)) return
     this.hydratedBaseGarrisons.add(baseId)
+    this.pendingBaseGarrisonRoles.delete(baseId)
 
     const snap = this.baseGarrisonSnapshots.get(baseId)
     const isFriendly = base.status === 'captured' || base.status === 'contested'
@@ -2783,7 +2808,15 @@ export class Sandbox {
     if (snap && (snap.team === 'friendly') === isFriendly) {
       const spawns = isFriendly ? base.spec.friendlyGarrison : base.spec.initialBots
       for (let i = 0; i < snap.roles.length; i++) {
-        if (activeCount >= cap) break
+        if (activeCount >= cap) {
+          this.pendingBaseGarrisonRoles.set(baseId, {
+            team: snap.team,
+            roles: snap.roles.slice(i),
+            nextSpawnIdx: i,
+            alerted: isFriendly || snap.alerted,
+          })
+          break
+        }
         const sp = spawns[i % Math.max(1, spawns.length)]
         if (!sp) continue
         this.addBot(sp.x, sp.z, snap.roles[i], preLen + i, {
@@ -2803,7 +2836,15 @@ export class Sandbox {
       }
     } else if (isFriendly) {
       for (let i = 0; i < base.spec.friendlyGarrison.length; i++) {
-        if (activeCount >= cap) break
+        if (activeCount >= cap) {
+          this.pendingBaseGarrisonRoles.set(baseId, {
+            team: 'friendly',
+            roles: base.spec.friendlyGarrison.slice(i).map((s) => s.role),
+            nextSpawnIdx: i,
+            alerted: true,
+          })
+          break
+        }
         const sp = base.spec.friendlyGarrison[i]
         this.addBot(sp.x, sp.z, sp.role, preLen + i, {
           y: sp.y,
@@ -2822,7 +2863,15 @@ export class Sandbox {
       }
     } else {
       for (let i = 0; i < base.spec.initialBots.length; i++) {
-        if (activeCount >= cap) break
+        if (activeCount >= cap) {
+          this.pendingBaseGarrisonRoles.set(baseId, {
+            team: 'enemy',
+            roles: base.spec.initialBots.slice(i).map((s) => s.role),
+            nextSpawnIdx: i,
+            alerted: base.alerted,
+          })
+          break
+        }
         const sp = base.spec.initialBots[i]
         this.addBot(sp.x, sp.z, sp.role, preLen + i, {
           y: sp.y,
@@ -2837,6 +2886,72 @@ export class Sandbox {
           deferBroadphaseSync: true,
         })
         activeCount++
+      }
+    }
+    if (this.bots.length > preLen) {
+      this.world.propagateModifiedBodyPositionsToColliders()
+      this.refreshBotPositions(preLen)
+    }
+  }
+
+  private drainPendingBaseGarrisons() {
+    if (this.pendingBaseGarrisonRoles.size === 0) return
+    const preLen = this.bots.length
+    let activeFriendly = -1
+    let activeEnemy = -1
+    const fCap = this.friendlyCap()
+    for (const [baseId, pend] of this.pendingBaseGarrisonRoles) {
+      if (!this.hydratedBaseGarrisons.has(baseId)) {
+        this.pendingBaseGarrisonRoles.delete(baseId)
+        continue
+      }
+      const base = this.territory.getBase(baseId)
+      if (!base || base.status === 'destroyed' || base.cratered) {
+        this.pendingBaseGarrisonRoles.delete(baseId)
+        continue
+      }
+      const isFriendly = base.status === 'captured' || base.status === 'contested'
+      if ((pend.team === 'friendly') !== isFriendly) {
+        this.pendingBaseGarrisonRoles.delete(baseId)
+        continue
+      }
+      const cap = isFriendly ? fCap : 32
+      if (isFriendly) {
+        if (activeFriendly < 0) activeFriendly = this.activeFriendlyCount()
+      } else {
+        if (activeEnemy < 0) activeEnemy = this.activeEnemyCount()
+      }
+      let activeCount = isFriendly ? activeFriendly : activeEnemy
+      const spawns = isFriendly ? base.spec.friendlyGarrison : base.spec.initialBots
+      let drained = 0
+      while (drained < pend.roles.length && activeCount < cap) {
+        const spawnIdx = pend.nextSpawnIdx++
+        const sp = spawns[spawnIdx % Math.max(1, spawns.length)]
+        const role = pend.roles[drained]
+        drained++
+        if (!sp) continue
+        this.addBot(sp.x, sp.z, role, this.bots.length, {
+          y: sp.y,
+          patrol: !isFriendly && 'patrol' in sp ? sp.patrol : undefined,
+          postYaw: sp.postYaw,
+          zone: sp.zone,
+          baseId,
+          team: pend.team,
+          isGarrison: isFriendly,
+          garrisonHome: isFriendly ? new V(sp.x, sp.y ?? base.spec.center.y, sp.z) : undefined,
+          alertState: isFriendly || pend.alerted || base.alerted ? 'alert' : 'patrol',
+          isReinforcement: true,
+          skipRevive: false,
+          deferBroadphaseSync: true,
+        })
+        activeCount++
+      }
+      if (isFriendly) activeFriendly = activeCount
+      else activeEnemy = activeCount
+      if (drained >= pend.roles.length) {
+        this.pendingBaseGarrisonRoles.delete(baseId)
+      } else if (drained > 0) {
+        pend.roles.splice(0, drained)
       }
     }
     if (this.bots.length > preLen) {
@@ -2861,6 +2976,13 @@ export class Sandbox {
         survivingRoles.push(b.role)
       }
       this.removeBotAt(i)
+    }
+    const pend = this.pendingBaseGarrisonRoles.get(baseId)
+    if (pend) {
+      this.pendingBaseGarrisonRoles.delete(baseId)
+      if (pend.team === expectedTeam) {
+        for (let i = 0; i < pend.roles.length; i++) survivingRoles.push(pend.roles[i])
+      }
     }
     if (base && base.status !== 'destroyed') {
       this.baseGarrisonSnapshots.set(baseId, {
@@ -3027,6 +3149,9 @@ export class Sandbox {
       } else if (!cell.streamed && this.hydratedBaseGarrisons.has(cell.id)) {
         this.dehydrateBaseGarrison(cell.id)
       }
+    }
+    if (this.pendingBaseGarrisonRoles.size > 0) {
+      this.drainPendingBaseGarrisons()
     }
 
     // 3. Sync Blackridge Watch turret hardening perk
@@ -3248,7 +3373,7 @@ export class Sandbox {
     this.speeder.clear()
     this.playerDropPod.clear()
     this.speederHopQueued = false
-    this.speederRamCooldown.clear()
+    this.speederRamCooldown = new WeakMap()
     this.overdriveCharge = 0
     this.overdriveBlend = 0
     this.gliding = false
@@ -3273,6 +3398,7 @@ export class Sandbox {
     this.lastHit = undefined
     this.hydratedBaseGarrisons.clear()
     this.baseGarrisonSnapshots.clear()
+    this.pendingBaseGarrisonRoles.clear()
     ow.repair.clear()
     ow.director.reset()
     this.destruction.reset()
@@ -3881,8 +4007,33 @@ export class Sandbox {
   }
 
   private handlePodDeploy(ev: PodDeployEvent) {
-    const idx = this.bots.length
     const gBase = ev.garrisonBaseId ? this.territory.getBase(ev.garrisonBaseId) : undefined
+    if (this.sector.openWorld && ev.garrisonBaseId) {
+      if (
+        !gBase ||
+        gBase.cratered ||
+        gBase.status === 'destroyed' ||
+        (gBase.status !== 'captured' && gBase.status !== 'contested')
+      ) {
+        return
+      }
+      if (!this.hydratedBaseGarrisons.has(ev.garrisonBaseId)) {
+        const maxCap = Math.max(8, gBase.spec.friendlyGarrison.length)
+        const existing = this.baseGarrisonSnapshots.get(ev.garrisonBaseId)
+        if (existing && existing.team === 'friendly') {
+          if (existing.roles.length < maxCap) existing.roles.push(ev.role)
+          existing.alerted = true
+        } else {
+          this.baseGarrisonSnapshots.set(ev.garrisonBaseId, {
+            team: 'friendly',
+            roles: [ev.role],
+            alerted: true,
+          })
+        }
+        return
+      }
+    }
+    const idx = this.bots.length
     this.addBot(ev.spawnPos.x, ev.spawnPos.z, ev.role, idx, {
       y: ev.groundY,
       postYaw: ev.yaw,
@@ -3920,6 +4071,34 @@ export class Sandbox {
   }
 
   private handleQrfDeploy(ev: QrfDeployEvent) {
+    if (this.sector.openWorld) {
+      if (ev.raidTargetBaseId) {
+        const rBase = this.territory.getBase(ev.raidTargetBaseId)
+        if (!rBase || rBase.cratered || rBase.status === 'destroyed' || !rBase.underRaid) return
+      } else if (ev.baseId) {
+        const tBase = this.territory.getBase(ev.baseId)
+        if (!tBase || tBase.cratered || tBase.status === 'destroyed') return
+        if (!this.hydratedBaseGarrisons.has(ev.baseId)) {
+          if (tBase.status !== 'captured' && tBase.status !== 'contested') {
+            const maxCap = Math.max(12, tBase.spec.initialBots.length + tBase.spec.reserveBots.length)
+            const existing = this.baseGarrisonSnapshots.get(ev.baseId)
+            if (existing && existing.team === 'enemy') {
+              if (existing.roles.length < maxCap) existing.roles.push(ev.role)
+              existing.alerted = true
+            } else {
+              const roles = tBase.spec.initialBots.map((s) => s.role)
+              if (roles.length < maxCap) roles.push(ev.role)
+              this.baseGarrisonSnapshots.set(ev.baseId, {
+                team: 'enemy',
+                roles,
+                alerted: true,
+              })
+            }
+          }
+          return
+        }
+      }
+    }
     const idx = this.bots.length
     const startFloorY = Math.max(ev.groundY, ev.ropeStartY - 0.99)
     this.addBot(ev.spawnPos.x, ev.spawnPos.z, ev.role, idx, {
@@ -4719,9 +4898,11 @@ export class Sandbox {
     this.speeder.clear()
     this.playerDropPod.clear()
     this.speederHopQueued = false
-    this.speederRamCooldown.clear()
+    this.speederRamCooldown = new WeakMap()
     this.hydratedBaseGarrisons.clear()
     this.baseGarrisonSnapshots.clear()
+    this.pendingBaseGarrisonRoles.clear()
+    this._ignitedBarrelCount = 0
     this.openWorldAutoSaveCooldown = 0
     if (this.sector.openWorld) {
       this.sector.openWorld.repair.clear()
@@ -5148,6 +5329,7 @@ export class Sandbox {
     this.decalTriGen = (this.decalTriGen + 1) >>> 0
     if (this.decalTriGen === 0) {
       this.decalTriStamp.fill(0)
+      this.decalMeshVisStamp.fill(0)
       this.decalTriGen = 1
     }
     return this.decalTriGen
@@ -5259,6 +5441,7 @@ export class Sandbox {
     // Build 2D XZ uniform spatial grid (2.0m CSR cells) over frozen static sector triangles + overlays!
     const nMeshes = this.staticDecalMeshes.length
     this.decalMeshVis = new Uint8Array(nMeshes)
+    this.decalMeshVisStamp = new Uint32Array(nMeshes)
     let rawTriCap = 0
     let gMinX = Infinity
     let gMinZ = Infinity
@@ -5542,9 +5725,7 @@ export class Sandbox {
 
       if (slabOk) {
         const meshVis = this.decalMeshVis
-        for (let i = 0; i < this.staticDecalMeshes.length; i++) {
-          meshVis[i] = this.isObjectVisible(this.staticDecalMeshes[i].mesh) ? 1 : 0
-        }
+        const meshVisStamp = this.decalMeshVisStamp
         const gen = this.nextDecalTriGen()
         const stamp = this.decalTriStamp
         const offsets = this.decalCellOffsets
@@ -5567,7 +5748,12 @@ export class Sandbox {
             const ti = cellTris[k]
             if (stamp[ti] === gen) continue
             stamp[ti] = gen
-            if (!meshVis[meshIdxs[ti]]) continue
+            const mi = meshIdxs[ti]
+            if (meshVisStamp[mi] !== gen) {
+              meshVisStamp[mi] = gen
+              meshVis[mi] = this.isObjectVisible(this.staticDecalMeshes[mi].mesh) ? 1 : 0
+            }
+            if (!meshVis[mi]) continue
             if (maxYs[ti] < rayMinY || minYs[ti] > rayMaxY) continue
             const nOff = ti * 3
             const nx = norms[nOff]
@@ -7032,7 +7218,7 @@ export class Sandbox {
       return
     }
     if (this.speeder.isRiding) {
-      this.keys.add(code)
+      if (code !== 'Fire' && code !== 'AltFire') this.keys.add(code)
       if (code === 'KeyN' || code === 'KeyF') {
         this.dismountSpeeder(false)
       } else if (code === 'KeyE' || code === 'BulletTime') {
@@ -16028,6 +16214,81 @@ export class Sandbox {
     )
   }
 
+  private evictEntitiesFromReconstitutedHarvester(hPos: Vec): boolean {
+    const evictR = 3.1
+    const overlapR = 2.98
+    const overlapRSq = overlapR * overlapR
+    const minHarvY = hPos.y - 0.1
+    const maxHarvY = hPos.y + 6.75
+    let movedAny = false
+
+    const findRimPos = (ex: number, ez: number, out: Vec): void => {
+      const dx = ex - hPos.x
+      const dz = ez - hPos.z
+      const baseAng = dx * dx + dz * dz > 1e-4 ? Math.atan2(dz, dx) : Math.PI * 0.5
+      let tx = hPos.x + Math.cos(baseAng) * evictR
+      let tz = hPos.z + Math.sin(baseAng) * evictR
+      const offsets = [0, 0.5, -0.5, 1.0, -1.0, 1.57, -1.57, 2.35, -2.35, Math.PI]
+      for (let oi = 0; oi < offsets.length; oi++) {
+        const ang = baseAng + offsets[oi]
+        const cx = T.MathUtils.clamp(hPos.x + Math.cos(ang) * evictR, -578, 578)
+        const cz = T.MathUtils.clamp(hPos.z + Math.sin(ang) * evictR, -578, 578)
+        if (this.nav.isWalkable(cx, cz)) {
+          tx = cx
+          tz = cz
+          break
+        }
+      }
+      out.set(tx, 0, tz)
+    }
+
+    if (this.health > 0 && !this.redeployActive) {
+      const pHalfSpan = this.capsuleHalfH + CAPSULE_RADIUS
+      const nextP = this.speeder.isRiding ? this.speeder.pos : this.player.nextTranslation()
+      const dx = nextP.x - hPos.x
+      const dz = nextP.z - hPos.z
+      if (dx * dx + dz * dz < overlapRSq && nextP.y + pHalfSpan > minHarvY && nextP.y - pHalfSpan < maxHarvY) {
+        const safePos = this._harvesterEvictPos
+        findRimPos(nextP.x, nextP.z, safePos)
+        const groundY = this.speeder.isRiding
+          ? this.sampleSpeederGroundY(safePos.x, safePos.z)
+          : this.nav.elevationAt(safePos.x, safePos.z)
+        const minSafeY = groundY + (this.speeder.isRiding ? 1.04 : pHalfSpan + 0.02)
+        safePos.y = Math.max(nextP.y, minSafeY)
+        this.player.setTranslation(safePos, true)
+        this.player.setNextKinematicTranslation(safePos)
+        this._tickPlayerPos.copy(safePos)
+        this.previous.copy(safePos)
+        this.renderPosition.copy(safePos)
+        if (this.speeder.isRiding) {
+          this.speeder.pos.copy(safePos)
+          this.speeder.prevPos.copy(safePos)
+        }
+        movedAny = true
+      }
+    }
+
+    for (let bi = 0; bi < this.bots.length; bi++) {
+      const b = this.bots[bi]
+      if (!b.anatomy.alive || b.ai.extracted) continue
+      const bp = this._botPositions[bi] ?? vec(b.body.translation())
+      const dx = bp.x - hPos.x
+      const dz = bp.z - hPos.z
+      if (dx * dx + dz * dz >= overlapRSq) continue
+      if (bp.y + 0.99 <= minHarvY || bp.y - 0.99 >= maxHarvY) continue
+      const safePos = this._harvesterEvictPos
+      findRimPos(bp.x, bp.z, safePos)
+      const groundY = this.nav.elevationAt(safePos.x, safePos.z)
+      safePos.y = Math.max(bp.y, groundY + 0.99)
+      b.body.setTranslation(safePos, true)
+      b.previous.copy(safePos)
+      this._botPositions[bi]?.copy(safePos)
+      movedAny = true
+    }
+
+    return movedAny
+  }
+
   private updateStrongholdTurrets(worldDt: number) {
     const sh = this.sector.stronghold
     if (!sh) return
@@ -16066,12 +16327,19 @@ export class Sandbox {
       this.fx,
     )
     const reconHarvesters = sh.popReconstitutedHarvesters()
+    let harvesterEvictedAny = false
     for (let i = 0; i < reconHarvesters.length; i++) {
       const h = reconHarvesters[i]
+      if (h.streamedActive && this.evictEntitiesFromReconstitutedHarvester(h.pos)) {
+        harvesterEvictedAny = true
+      }
       if (h.state === 'captured') {
         this.fx.audio.uiCue('objectiveDone')
         this.say(`${h.label} RECONSTITUTED  /  +${h.omRate} OM/m BACK ONLINE`, 2.6)
       }
+    }
+    if (harvesterEvictedAny) {
+      this.world.propagateModifiedBodyPositionsToColliders()
     }
     // Snapshot direct Bot references before noise/damage callbacks can mutate `this.bots`
     const shotTargets = this._turretShotTargets
@@ -16345,6 +16613,7 @@ export class Sandbox {
         style === 'nova' || !!this.sector.openWorld,
       )
       this.baseGarrisonSnapshots.delete(baseId)
+      this.pendingBaseGarrisonRoles.delete(baseId)
       const decalClearR = Math.max(0, Math.min(zone.radius - 1.0, 27.0))
       this.fx.clearDecalsInRadius(zone.center.x, zone.center.z, decalClearR)
       this.sector.craterBaseAt?.(baseId, style)
@@ -16678,19 +16947,32 @@ export class Sandbox {
       navCount = this.pushNavHazard(this._navHazards, navCount, rk.pos.x, rk.pos.z, 5.8)
       covCount = this.pushNavHazard(this._coverHazards, covCount, rk.pos.x, rk.pos.z, 5.8)
     }
+    let ignitedCount = 0
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i]
       if (!p.isBarrel || p.destroyed || p.streamDisabled) continue
       const pp = p.body.translation()
-      const imminent = p.ignitedFuse > 0 || p.leaks.some((l) => l.flaming)
-      if (imminent) {
+      let flaming = p.ignitedFuse > 0
+      if (!flaming) {
+        for (let li = 0; li < p.leaks.length; li++) {
+          if (p.leaks[li].flaming) {
+            flaming = true
+            break
+          }
+        }
+      }
+      if (flaming) {
         navCount = this.pushNavHazard(this._navHazards, navCount, pp.x, pp.z, 5.8)
         covCount = this.pushNavHazard(this._coverHazards, covCount, pp.x, pp.z, 5.8)
+        this._ignitedBarrelX[ignitedCount] = pp.x
+        this._ignitedBarrelZ[ignitedCount] = pp.z
+        ignitedCount++
       } else if (profile.smart) {
         // Mildly discourage taking cover right against an unexploded red fuel drum
         covCount = this.pushNavHazard(this._coverHazards, covCount, pp.x, pp.z, 2.4)
       }
     }
+    this._ignitedBarrelCount = ignitedCount
     this._navHazardCount = navCount
     this._coverHazardCount = covCount
 
@@ -18672,15 +18954,13 @@ export class Sandbox {
               break
             }
           }
-          if (!hasHazard && profile.smart) {
-            for (let i = 0; i < this.props.length; i++) {
-              const p = this.props[i]
-              if (!p.isBarrel || p.destroyed || p.streamDisabled) continue
-              if (p.ignitedFuse <= 0 && !p.leaks.some((l) => l.flaming)) continue
-              const pp = p.body.translation()
-              if (Math.hypot(pp.x - pos.x, pp.z - pos.z) < 5.2) {
-                hazardX = pp.x
-                hazardZ = pp.z
+          if (!hasHazard && profile.smart && this._ignitedBarrelCount > 0) {
+            for (let i = 0; i < this._ignitedBarrelCount; i++) {
+              const bx = this._ignitedBarrelX[i]
+              const bz = this._ignitedBarrelZ[i]
+              if (Math.hypot(bx - pos.x, bz - pos.z) < 5.2) {
+                hazardX = bx
+                hazardZ = bz
                 hasHazard = true
                 break
               }
@@ -18776,17 +19056,21 @@ export class Sandbox {
           ai.callTag = 'EVADE'
           sprinting = !downed && !limping
           this.steerAlongNav(b, botIndex, pos, ai.evadePos, 3.65 * legSpeedMult, undefined, move)
-          const stillNear =
-            this.grenades.some((gr) => gr.pos.distanceTo(pos) < 5.0) ||
-            (profile.smart &&
-              this.props.some(
-                (p) =>
-                  p.isBarrel &&
-                  !p.destroyed &&
-                  !p.streamDisabled &&
-                  (p.ignitedFuse > 0 || p.leaks.some((l) => l.flaming)) &&
-                  Math.hypot(p.body.translation().x - pos.x, p.body.translation().z - pos.z) < 5.2,
-              ))
+          let stillNear = false
+          for (let gi = 0; gi < this.grenades.length; gi++) {
+            if (this.grenades[gi].pos.distanceTo(pos) < 5.0) {
+              stillNear = true
+              break
+            }
+          }
+          if (!stillNear && profile.smart && this._ignitedBarrelCount > 0) {
+            for (let bi = 0; bi < this._ignitedBarrelCount; bi++) {
+              if (Math.hypot(this._ignitedBarrelX[bi] - pos.x, this._ignitedBarrelZ[bi] - pos.z) < 5.2) {
+                stillNear = true
+                break
+              }
+            }
+          }
           if (ai.stateTimer <= 0 || (!stillNear && pos.distanceTo(ai.evadePos) < 1.1)) {
             ai.state = 'engage'
             ai.needsCover = true
@@ -19987,10 +20271,12 @@ export class Sandbox {
               ai.callTag = 'COVER'
               if (ai.coverLow) wantCrouch = limping ? 0 : 0.96
               else wantCrouch = limping ? 0 : 0.24
-              const activeCov =
-                ai.coverId >= 0 ? this.sector.cover.find((c) => c.id === ai.coverId) : undefined
+              const isPlatformOverwatch =
+                ai.coverId >= 0 &&
+                this.platformOverwatchCoverIds.size > 0 &&
+                this.platformOverwatchCoverIds.has(ai.coverId)
               const exposed =
-                !activeCov?.platformOverwatch &&
+                !isPlatformOverwatch &&
                 this.hasEnvLos(
                   this._coverCheckPos.set(pos.x, botFloorY + (ai.coverLow ? 0.85 : 1.35), pos.z),
                   threatEye,
@@ -21024,24 +21310,27 @@ export class Sandbox {
     }
 
     const curWeapon = this.weaponId
+    const weaponSuppressed = this.speeder.isRiding || this.redeployActive
     this.aiming =
+      !weaponSuppressed &&
       (isFirearmKit(this.kit) || curWeapon === 'airstrike' || curWeapon === 'novastrike') &&
       this.keys.has('AltFire') &&
       this.reload <= 0 &&
       !this.held &&
       !this.grenadePrime
     if (this.aiming !== this.prevAiming) {
-      if (this.switchTime <= 0 && this.reload <= 0) this.fx.audio.adsToggle(this.aiming)
+      if (!weaponSuppressed && this.switchTime <= 0 && this.reload <= 0) this.fx.audio.adsToggle(this.aiming)
       this.prevAiming = this.aiming
     }
     this.guarding =
+      !weaponSuppressed &&
       (curWeapon === 'saber' || curWeapon === 'katana') &&
       this.keys.has('AltFire') &&
       this.swing <= 0 &&
       !this.grenadePrime
 
     // Solaris Lightsaber SmoothSwing kinematics, blade deploy/retract, guard tension & combo decay
-    const saberLive = curWeapon === 'saber' && !this.held
+    const saberLive = !weaponSuppressed && curWeapon === 'saber' && !this.held
     if (saberLive) {
       this.saberDeploy = Math.min(1, this.saberDeploy + step * 5.6)
     } else {
@@ -21157,7 +21446,11 @@ export class Sandbox {
     this.nearbyTerminal = this.findNearbyTerminal(this._tickPlayerPos)
     const isNovaDesignator = curWeapon === 'novastrike'
     const designatorEquipped =
-      (curWeapon === 'airstrike' || isNovaDesignator) && !this.held && !this.grenadePrime
+      !this.speeder.isRiding &&
+      !this.redeployActive &&
+      (curWeapon === 'airstrike' || isNovaDesignator) &&
+      !this.held &&
+      !this.grenadePrime
     const designatorAim = designatorEquipped && this.airstrike.canCall ? this.resolveDesignatorPoint() : null
     const designatorJammed = !!designatorAim && !!this.sector.isAirspaceJammed?.(designatorAim)
     const previewZoneMatch = this.resolveAirstrikeBaseZone(designatorAim)
@@ -21255,10 +21548,12 @@ export class Sandbox {
         this.dispatchTerritoryQrf(tRes.spawnCounterAttackBaseId, 4, false)
       }
       if (tRes.capturedBaseId) {
+        this.pendingBaseGarrisonRoles.delete(tRes.capturedBaseId)
         this.spawnTerritoryBaseGarrison(tRes.capturedBaseId)
         this.fx.audio.uiCue('objectiveDone')
       }
       if (tRes.destroyedBaseId) {
+        this.pendingBaseGarrisonRoles.delete(tRes.destroyedBaseId)
         this.fx.audio.uiCue('objectiveDone')
       }
       if (tRes.raidDispatchBaseId) {
@@ -21269,6 +21564,7 @@ export class Sandbox {
         this.fx.radioChirp('contact')
       }
       if (tRes.raidLostBaseId) {
+        this.pendingBaseGarrisonRoles.delete(tRes.raidLostBaseId)
         this.fx.audio.uiCue('missionFailed')
         this.fx.radioChirp('manDown')
       }

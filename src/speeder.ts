@@ -541,9 +541,10 @@ export class OmnimatterSpeeder {
       const actual = cb.moveCapsule(_delta)
       this.pos.add(actual)
 
-      // Clamp safely above terrain surface so speeder NEVER tunnels through high-speed hills/craters
+      // Clamp safely above terrain surface so standing rider capsule (halfHeight 0.555 + radius 0.345 = 0.90m)
+      // NEVER embeds into freshly streamed/cratered pending-broadphase terrain heightfields
       const postGround = cb.sampleGroundY(this.pos.x, this.pos.z)
-      const minY = postGround + 0.56
+      const minY = postGround + 0.92
       if (this.pos.y < minY) {
         this.pos.y = minY
         if (this.vel.y < 0) this.vel.y = 0
