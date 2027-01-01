@@ -368,7 +368,6 @@ export class PoiCellStreamer {
   resyncAllBaseStreamStates() {
     for (const b of this.bases) {
       this.applyBaseStreamVisuals(b, b.streamed)
-      this.destructibles.setZoneStreamedEnabled(b.center, b.radius + 14, b.streamed && !b.cratered)
     }
     this.syncTerrainCutouts()
   }

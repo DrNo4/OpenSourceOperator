@@ -2401,3 +2401,402 @@ test('Sector 06 desert revitalization, mid-corridor landmarks & sabotage, dynami
   expect(res.bodyDelta).toBeLessThanOrEqual(2)
   expect(res.colliderDelta).toBeLessThanOrEqual(2)
 })
+
+test('Hardening H1–H10: VX-Skiff/Drop-Pod weapon isolation, Harvester eviction, garrison/QRF hydration, Home FOB Clear Craters, perks cache & decal/barrel invariants', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+
+    const g = await createSandbox()
+    g.setSeed(9701)
+    g.setMode('openworld')
+    g.settings.god = true
+    g.settings.hostile = true
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+    }
+    run(4)
+    const ow = g.sector.openWorld!
+    const sh = g.sector.stronghold!
+    const gAny = g as unknown as {
+      crouching: boolean
+      capsuleHalfH: number
+      capsule: { setHalfHeight: (h: number) => void }
+      speederRamCooldown: WeakMap<object, number>
+      hydratedBaseGarrisons: Set<string>
+      baseGarrisonSnapshots: Map<string, { team: string; roles: string[]; alerted: boolean }>
+      pendingBaseGarrisonRoles: Map<
+        string,
+        { team: string; roles: string[]; nextSpawnIdx: number; alerted: boolean }
+      >
+      getDehydratedBaseEnemyCount: (id: string) => number
+      hydrateBaseGarrison: (id: string) => void
+      dehydrateBaseGarrison: (id: string) => void
+      handlePodDeploy: (ev: {
+        slotIndex: number
+        role: string
+        spawnPos: InstanceType<typeof V>
+        groundY: number
+        yaw: number
+        garrisonBaseId?: string
+      }) => void
+      handleQrfDeploy: (ev: {
+        role: string
+        spawnPos: InstanceType<typeof V>
+        groundY: number
+        ropeStartY: number
+        yaw: number
+        zone: string
+        baseId?: string
+        raidTargetBaseId?: string
+      }) => void
+      removeBotAt: (idx: number) => void
+      platformOverwatchCoverIds: Set<number>
+      _ignitedBarrelCount: number
+      refreshTacticalGrid: (dt: number) => void
+      decalMeshVisStamp: Uint32Array
+      staticDecalMeshes: { mesh: { visible: boolean } }[]
+      decalTriGen: number
+      nextDecalTriGen: () => number
+      probeVisualRay: (
+        o: InstanceType<typeof V>,
+        d: InstanceType<typeof V>,
+        maxDist: number,
+      ) => { dist: number } | null
+      addBot: (x: number, z: number, role: string, idx: number, opts?: Record<string, unknown>) => void
+    }
+
+    // 1. H9: WorldDirector.getPerks() dual-slot cache returns stable references across alternating 1-arg / 2-arg calls
+    const pDef1 = ow.director.getPerks(g.territory)
+    const pLive1 = ow.director.getPerks(g.territory, sh.getFriendlyHarvesterRate())
+    const pDef2 = ow.director.getPerks(g.territory)
+    const pLive2 = ow.director.getPerks(g.territory, sh.getFriendlyHarvesterRate())
+    const h9PerksDualCached =
+      pDef1 === pDef2 &&
+      pLive1 === pLive2 &&
+      pDef1 !== pLive1 &&
+      pDef1.passiveSupplyPerMin === 0 &&
+      pLive1.passiveSupplyPerMin === 4
+
+    // 2. H2 + H3: Stowed weapon isolation (ADS/Saber Guard/Designator) + crouched summon sync + coasting redeploy clear + WeakMap ram cooldown
+    g.player.setTranslation(new V(0, g.nav.elevationAt(0, 370) + 0.95, 370), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.pitch = -0.25
+    run(2)
+
+    // Equip Slot 6 (airstrike) -> preview valid on foot
+    g.key('Digit6')
+    run(2)
+    const onFootDesignatorValid = g.weaponId === 'airstrike' && g.airstrike.preview.valid
+
+    // Crouch first, then summon VX-Skiff -> player capsule immediately synced to speeder.pos (no underground embedding)
+    gAny.crouching = true
+    gAny.capsuleHalfH = 0.205
+    gAny.capsule.setHalfHeight(0.205)
+    const groundAtSummon = g.nav.elevationAt(0, 370)
+    g.player.setTranslation(new V(0, groundAtSummon + 0.56, 370), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    const summonedFromCrouch = g.summonSpeeder()
+    const postSummonY = g.player.translation().y
+    const h3CrouchedSummonSynced =
+      summonedFromCrouch &&
+      Math.abs(postSummonY - g.speeder.pos.y) < 1e-4 &&
+      postSummonY >= groundAtSummon + 1.0
+
+    // Hold AltFire while riding VX-Skiff with Slot 6 -> NO aiming, NO AltFire latched, NO designator preview!
+    g.key('AltFire')
+    run(4)
+    const h2SpeederNoAimOrDesignator =
+      g.speeder.isRiding &&
+      !g.aiming &&
+      !g.keys.has('AltFire') &&
+      !g.airstrike.preview.valid
+
+    // Dismount while moving -> speeder coasts; redeploying clears coasting skiff AND suppresses designator during drop-pod plunge!
+    g.key('KeyW')
+    run(45)
+    g.keys.delete('KeyW')
+    g.dismountSpeeder(false)
+    const wasCoasting = g.speeder.state === 'coasting' && g.speeder.isActive
+    const podRedeployed = g.redeployToPoint(0, 355, 0, 'TEST DROP', false, true, { forcePod: true })
+    const h3RedeployClearedCoasting = wasCoasting && podRedeployed && !g.speeder.isActive
+    g.key('AltFire')
+    run(4)
+    const h2DropPodNoDesignator = g.redeployActive && !g.aiming && !g.airstrike.preview.valid
+    g.key('Space') // skip drop-pod finish
+    run(2)
+
+    // Saber guard isolation while riding VX-Skiff
+    g.key('Digit4')
+    run(6)
+    const saberDeployedOnFoot = g.weaponId === 'saber' && g.saberDeploy > 0.2
+    g.summonSpeeder()
+    g.key('AltFire')
+    run(6)
+    const h2SpeederNoSaberGuard =
+      saberDeployedOnFoot && g.speeder.isRiding && !g.guarding && !g.keys.has('AltFire')
+    g.dismountSpeeder(false)
+    g.speeder.clear()
+    run(2)
+
+    // WeakMap ram cooldown survives removeBotAt(0) index shift without aliasing
+    const h3RamCooldownIsWeakMap = gAny.speederRamCooldown instanceof WeakMap
+    const b0Start = g.bots.length
+    gAny.addBot(20, 360, 'rifleman', b0Start, { team: 'enemy', isReinforcement: true })
+    gAny.addBot(23, 360, 'rifleman', b0Start + 1, { team: 'enemy', isReinforcement: true })
+    const trackedBot = g.bots[b0Start + 1]
+    gAny.speederRamCooldown.set(trackedBot, g.time)
+    gAny.removeBotAt(b0Start)
+    const h3RamCooldownNoShiftAlias = gAny.speederRamCooldown.get(trackedBot) === g.time
+    gAny.removeBotAt(g.bots.indexOf(trackedBot))
+
+    // 3. H4: Clear Craters while > 350m north of Home FOB preserves Home FOB barriers, and destructibles.reset() restores segGroup/fixtureGroup visibility
+    const farNorth = new V(0, g.nav.elevationAt(0, -100) + 1.0, -100)
+    g.player.setTranslation(farNorth, true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    ow.updateStreaming(farNorth, undefined, undefined, true)
+    run(2)
+    g.clearBattlefieldCraters()
+    const fobCell = ow.streamer.getBase('fob_home')!
+    const fobBarriers = g.destructibles.barriers.filter(
+      (seg) => Math.hypot(seg.baseWorldX - fobCell.center.x, seg.baseWorldZ - fobCell.center.z) <= fobCell.radius + 14,
+    )
+    const h4HomeBarriersPreservedAfterClearCraters =
+      fobBarriers.length > 0 &&
+      fobBarriers.every((seg) => seg.segGroup.visible && seg.collider.isEnabled())
+
+    // Directly test DestructibleEnvironment.reset() restoring segGroup.visible & fixtureGroup.visible
+    g.destructibles.setZoneStreamedEnabled(fobCell.center, fobCell.radius + 14, false)
+    const hiddenBeforeReset = fobBarriers.every((seg) => !seg.segGroup.visible)
+    g.destructibles.reset()
+    const h4ResetRestoresGroupVisibility =
+      hiddenBeforeReset &&
+      fobBarriers.every((seg) => seg.segGroup.visible && seg.collider.isEnabled()) &&
+      g.destructibles.fixtures.every((fix) => fix.fixtureGroup.visible)
+    ow.streamer.resyncAllBaseStreamStates()
+
+    // 4. H5: Harvester Seed-Core reconstitution radially evicts overlapping player AND bot out of newly re-enabled cuboid
+    const homeHarv = sh.getBaseSubsystem('fob_home', 'harvester')!
+    const fobPos = new V(fobCell.center.x, g.nav.elevationAt(fobCell.center.x, fobCell.center.z) + 1.0, fobCell.center.z)
+    g.player.setTranslation(fobPos, true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    ow.updateStreaming(fobPos, undefined, undefined, true)
+    run(2)
+    sh.damageSubsystem(homeHarv, 9999, g.fx)
+    const onPadPlayerPos = new V(homeHarv.pos.x + 0.2, homeHarv.pos.y + 0.95, homeHarv.pos.z + 0.1)
+    g.player.setTranslation(onPadPlayerPos, true)
+    g.player.setNextKinematicTranslation(onPadPlayerPos)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    gAny.addBot(homeHarv.pos.x - 0.25, homeHarv.pos.z - 0.15, 'rifleman', g.bots.length, {
+      y: homeHarv.pos.y,
+      team: 'friendly',
+      isReinforcement: true,
+    })
+    const padBot = g.bots[g.bots.length - 1]
+    homeHarv.selfRepairElapsed = homeHarv.selfRepairDuration - 0.005
+    run(2)
+    const pAfterRecon = g.player.translation()
+    const bAfterRecon = padBot.body.translation()
+    const pHorizAfter = Math.hypot(pAfterRecon.x - homeHarv.pos.x, pAfterRecon.z - homeHarv.pos.z)
+    const bHorizAfter = Math.hypot(bAfterRecon.x - homeHarv.pos.x, bAfterRecon.z - homeHarv.pos.z)
+    const h5HarvesterEvictedPlayerAndBot =
+      homeHarv.state !== 'destroyed' && pHorizAfter >= 2.95 && bHorizAfter >= 2.95
+    const padBotIdx = g.bots.indexOf(padBot)
+    if (padBotIdx >= 0) gAny.removeBotAt(padBotIdx)
+
+    // 5. H6: Cap-saturated base garrison preservation + top-up draining + dehydrated core_destroyed repair quote blocking
+    g.settings.hostile = false
+    const dustBase = g.territory.getBase('dustgate')!
+    const expectedDustCount = dustBase.spec.initialBots.length
+    // Move far from Dustgate so it dehydrates cleanly first
+    g.player.setTranslation(farNorth, true)
+    ow.updateStreaming(farNorth, undefined, undefined, true)
+    run(2)
+    gAny.dehydrateBaseGarrison('dustgate')
+    gAny.baseGarrisonSnapshots.delete('dustgate')
+    // Saturate global enemy count to 32
+    const fillerBots: typeof g.bots = []
+    while (g.activeEnemyCount() < 32) {
+      gAny.addBot(-200 - fillerBots.length * 1.5, -200, 'rifleman', g.bots.length, {
+        team: 'enemy',
+        isReinforcement: true,
+      })
+      fillerBots.push(g.bots[g.bots.length - 1])
+    }
+    // Hydrate Dustgate under full enemy cap -> all roles deferred cleanly into pendingBaseGarrisonRoles
+    gAny.hydrateBaseGarrison('dustgate')
+    const h6PendingRecorded =
+      gAny.pendingBaseGarrisonRoles.get('dustgate')?.roles.length === expectedDustCount &&
+      gAny.getDehydratedBaseEnemyCount('dustgate') === expectedDustCount
+    // Free 2 enemy slots while Dustgate is hydrated & streamed -> drainPendingBaseGarrisons tops up 2 defenders!
+    const dustCell = ow.streamer.getBase('dustgate')!
+    const prevDustStreamed = dustCell.streamed
+    dustCell.streamed = true
+    for (let k = 0; k < 2 && fillerBots.length > 0; k++) {
+      const fb = fillerBots.pop()!
+      const idx = g.bots.indexOf(fb)
+      if (idx >= 0) gAny.removeBotAt(idx)
+    }
+    ;(g as unknown as { drainPendingBaseGarrisons: () => void }).drainPendingBaseGarrisons()
+    const liveDustAfterDrain = g.bots.filter(
+      (b) => b.anatomy.alive && b.team === 'enemy' && b.ai.baseId === 'dustgate',
+    ).length
+    const h6PendingDrainedTopUp =
+      liveDustAfterDrain === 2 &&
+      gAny.pendingBaseGarrisonRoles.get('dustgate')?.roles.length === Math.max(0, expectedDustCount - 2) &&
+      gAny.getDehydratedBaseEnemyCount('dustgate') === Math.max(0, expectedDustCount - 2)
+    dustCell.streamed = prevDustStreamed
+    // Dehydrate Dustgate -> remaining deferred roles + live defenders merge into baseGarrisonSnapshots (NOT wiped!)
+    gAny.dehydrateBaseGarrison('dustgate')
+    const h6SnapshotPreserved =
+      gAny.baseGarrisonSnapshots.get('dustgate')?.roles.length === expectedDustCount &&
+      !gAny.pendingBaseGarrisonRoles.has('dustgate')
+    // Also verify getBaseRepairQuote blocks rebuilding a dehydrated core_destroyed base with surviving defenders!
+    const origStatus = dustBase.status
+    const origCore = dustBase.coreDestroyed
+    dustBase.status = 'core_destroyed'
+    dustBase.coreDestroyed = true
+    const quoteWhileHostilesDehydrated = g.getBaseRepairQuote('dustgate')
+    const h6RepairQuoteBlocksDehydratedHostiles =
+      quoteWhileHostilesDehydrated?.blockedReason === 'CLEAR HOSTILES AT RUIN FIRST'
+    dustBase.status = origStatus
+    dustBase.coreDestroyed = origCore
+    // Clean up filler enemies
+    for (let fi = fillerBots.length - 1; fi >= 0; fi--) {
+      const idx = g.bots.indexOf(fillerBots[fi])
+      if (idx >= 0) gAny.removeBotAt(idx)
+    }
+
+    // 6. H7: Pod / QRF deploy onto already-dehydrated or cratered Sector 06 base folds into snapshot without spawning orphaned live bots
+    const botsBeforeOffstreamPod = g.bots.length
+    dustBase.status = 'captured'
+    dustBase.ownership = 'friendly'
+    gAny.baseGarrisonSnapshots.set('dustgate', { team: 'friendly', roles: [], alerted: true })
+    gAny.handlePodDeploy({
+      slotIndex: 0,
+      role: 'rifleman',
+      spawnPos: dustBase.spec.center.clone(),
+      groundY: dustBase.spec.center.y,
+      yaw: 0,
+      garrisonBaseId: 'dustgate',
+    })
+    const h7PodFoldedNotOrphaned =
+      g.bots.length === botsBeforeOffstreamPod &&
+      gAny.baseGarrisonSnapshots.get('dustgate')?.roles.length === 1
+
+    const redBase = g.territory.getBase('redstone')!
+    gAny.dehydrateBaseGarrison('redstone')
+    gAny.baseGarrisonSnapshots.set('redstone', { team: 'enemy', roles: ['rifleman'], alerted: true })
+    const botsBeforeOffstreamQrf = g.bots.length
+    gAny.handleQrfDeploy({
+      role: 'heavy',
+      spawnPos: redBase.spec.center.clone(),
+      groundY: redBase.spec.center.y,
+      ropeStartY: redBase.spec.center.y + 8,
+      yaw: 0,
+      zone: 'courtyard',
+      baseId: 'redstone',
+    })
+    const h7QrfFoldedNotOrphaned =
+      g.bots.length === botsBeforeOffstreamQrf &&
+      gAny.baseGarrisonSnapshots.get('redstone')?.roles.length === 2
+
+    // Cratered base drops stale QRF arrivals cleanly
+    redBase.cratered = true
+    gAny.handleQrfDeploy({
+      role: 'marksman',
+      spawnPos: redBase.spec.center.clone(),
+      groundY: redBase.spec.center.y,
+      ropeStartY: redBase.spec.center.y + 8,
+      yaw: 0,
+      zone: 'courtyard',
+      baseId: 'redstone',
+    })
+    const h7CrateredQrfDropped =
+      g.bots.length === botsBeforeOffstreamQrf &&
+      gAny.baseGarrisonSnapshots.get('redstone')?.roles.length === 2
+
+    // 7. H8: Ignited barrel cache & platformOverwatchCoverIds Set parity
+    gAny.refreshTacticalGrid(1 / 60)
+    const zeroBurningInitially = gAny._ignitedBarrelCount === 0
+    const barrel = g.props.find((p) => p.isBarrel && !p.destroyed && !p.streamDisabled)
+    let burningTracked = true
+    if (barrel) {
+      barrel.ignitedFuse = 1.5
+      gAny.refreshTacticalGrid(1 / 60)
+      burningTracked = gAny._ignitedBarrelCount >= 1
+      barrel.ignitedFuse = 0
+    }
+    const expectedOverwatchCount = g.sector.cover.filter((c) => c.platformOverwatch).length
+    const h8BarrelAndCoverParity =
+      zeroBurningInitially &&
+      burningTracked &&
+      gAny.platformOverwatchCoverIds.size === expectedOverwatchCount
+
+    // 8. H10: Lazy decalMeshVisStamp parity & Uint32 wraparound reset
+    const h10StampSized = gAny.decalMeshVisStamp.length === gAny.staticDecalMeshes.length
+    gAny.decalTriGen = 0xffffffff
+    const wrappedGen = gAny.nextDecalTriGen()
+    let allStampZeroed = true
+    for (let i = 0; i < gAny.decalMeshVisStamp.length; i++) {
+      if (gAny.decalMeshVisStamp[i] !== 0) {
+        allStampZeroed = false
+        break
+      }
+    }
+    const h10WraparoundClean = h10StampSized && wrappedGen === 1 && allStampZeroed
+
+    return {
+      h9PerksDualCached,
+      onFootDesignatorValid,
+      h3CrouchedSummonSynced,
+      h2SpeederNoAimOrDesignator,
+      h3RedeployClearedCoasting,
+      h2DropPodNoDesignator,
+      h2SpeederNoSaberGuard,
+      h3RamCooldownIsWeakMap,
+      h3RamCooldownNoShiftAlias,
+      h4HomeBarriersPreservedAfterClearCraters,
+      h4ResetRestoresGroupVisibility,
+      h5HarvesterEvictedPlayerAndBot,
+      h6PendingRecorded,
+      h6PendingDrainedTopUp,
+      h6SnapshotPreserved,
+      h6RepairQuoteBlocksDehydratedHostiles,
+      h7PodFoldedNotOrphaned,
+      h7QrfFoldedNotOrphaned,
+      h7CrateredQrfDropped,
+      h8BarrelAndCoverParity,
+      h10WraparoundClean,
+    }
+  })
+
+  expect(res.h9PerksDualCached).toBe(true)
+  expect(res.onFootDesignatorValid).toBe(true)
+  expect(res.h3CrouchedSummonSynced).toBe(true)
+  expect(res.h2SpeederNoAimOrDesignator).toBe(true)
+  expect(res.h3RedeployClearedCoasting).toBe(true)
+  expect(res.h2DropPodNoDesignator).toBe(true)
+  expect(res.h2SpeederNoSaberGuard).toBe(true)
+  expect(res.h3RamCooldownIsWeakMap).toBe(true)
+  expect(res.h3RamCooldownNoShiftAlias).toBe(true)
+  expect(res.h4HomeBarriersPreservedAfterClearCraters).toBe(true)
+  expect(res.h4ResetRestoresGroupVisibility).toBe(true)
+  expect(res.h5HarvesterEvictedPlayerAndBot).toBe(true)
+  expect(res.h6PendingRecorded).toBe(true)
+  expect(res.h6PendingDrainedTopUp).toBe(true)
+  expect(res.h6SnapshotPreserved).toBe(true)
+  expect(res.h6RepairQuoteBlocksDehydratedHostiles).toBe(true)
+  expect(res.h7PodFoldedNotOrphaned).toBe(true)
+  expect(res.h7QrfFoldedNotOrphaned).toBe(true)
+  expect(res.h7CrateredQrfDropped).toBe(true)
+  expect(res.h8BarrelAndCoverParity).toBe(true)
+  expect(res.h10WraparoundClean).toBe(true)
+})

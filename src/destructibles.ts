@@ -1845,6 +1845,7 @@ export class DestructibleEnvironment {
       seg.craterConformed = false
       seg.hp = seg.maxHp
       seg.stage = 0
+      seg.segGroup.visible = true
       seg.segGroup.position.set(seg.baseLocalX, 0, 0)
       seg.segGroup.quaternion.identity()
       baseQ.setFromAxisAngle(up, seg.yaw)
@@ -1871,6 +1872,7 @@ export class DestructibleEnvironment {
       fix.vaporized = false
       fix.removedByStructure = false
       fix.broken = false
+      fix.fixtureGroup.visible = true
       fix.intactMesh.visible = true
       fix.brokenMesh.visible = false
       fix.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)

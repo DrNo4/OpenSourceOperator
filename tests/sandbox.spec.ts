@@ -4147,6 +4147,20 @@ test('production hardening invariants: ragdoll sleep, cached rigs/surfaces, cool
         saberActive: false,
         saberMotion: Number.NaN,
         saberGuard: false,
+        speederActive: true,
+        speederSpeed: Number.NaN,
+        speederBoost: Number.POSITIVE_INFINITY,
+      })
+      audio.updateContinuous(0.016, {
+        active: true,
+        time: 1.0,
+        bulletTimeBlend: 0,
+        saberActive: false,
+        saberMotion: 0,
+        saberGuard: false,
+        speederActive: true,
+        speederSpeed: Number.NEGATIVE_INFINITY,
+        speederBoost: Number.NaN,
       })
       audio.play(0, -10, -1, Number.NaN, true)
       audio.play(0, -10, -1, Number.NaN, false)

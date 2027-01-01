@@ -181,9 +181,12 @@ export class WorldDirector {
   private distressTimer = 54.0
   private hunterTimer = 145.0
   private destroyedTimers = new Map<string, number>()
-  private cachedPerkBits = -1
-  private cachedCapturedCount = -1
-  private cachedPerks: OpenWorldPerks | null = null
+  private cachedDefaultPerkBits = -1
+  private cachedDefaultCapturedCount = -1
+  private cachedDefaultPerks: OpenWorldPerks | null = null
+  private cachedLivePerkBits = -1
+  private cachedLivePassive = -1
+  private cachedLivePerks: OpenWorldPerks | null = null
   private readonly _skirmishesOut: FrontlineSkirmishMarker[] = []
   private readonly _tickOut: DirectorTickOutput = {
     hydrateSquads: [],
@@ -208,9 +211,12 @@ export class WorldDirector {
     this.landmarkMap.clear()
     this.starvedBases.clear()
     this.destroyedTimers.clear()
-    this.cachedPerkBits = -1
-    this.cachedCapturedCount = -1
-    this.cachedPerks = null
+    this.cachedDefaultPerkBits = -1
+    this.cachedDefaultCapturedCount = -1
+    this.cachedDefaultPerks = null
+    this.cachedLivePerkBits = -1
+    this.cachedLivePassive = -1
+    this.cachedLivePerks = null
     this.nextSquadSeq = 1
     this.simAccum = 0
     this.supplyAccum = 0
@@ -590,7 +596,7 @@ export class WorldDirector {
     }
   }
 
-  /** Evaluate all 8 Sector 06 unique live territory perks (cached by live bitmask + capturedCount). */
+  /** Evaluate all 8 Sector 06 unique live territory perks (dual-cached for default vs live harvester rate). */
   getPerks(territory: TerritoryController, harvesterOmPerMin?: number): OpenWorldPerks {
     let bits = 0
     const bases = territory.bases
@@ -605,13 +611,20 @@ export class WorldDirector {
     const livePassive =
       (logisticsSupply ? 12 : 0) +
       (harvesterOmPerMin !== undefined ? harvesterOmPerMin : capturedCount * 4)
-    if (
-      this.cachedPerks &&
-      bits === this.cachedPerkBits &&
-      capturedCount === this.cachedCapturedCount &&
-      this.cachedPerks.passiveSupplyPerMin === livePassive
+    if (harvesterOmPerMin === undefined) {
+      if (
+        this.cachedDefaultPerks &&
+        bits === this.cachedDefaultPerkBits &&
+        capturedCount === this.cachedDefaultCapturedCount
+      ) {
+        return this.cachedDefaultPerks
+      }
+    } else if (
+      this.cachedLivePerks &&
+      bits === this.cachedLivePerkBits &&
+      livePassive === this.cachedLivePassive
     ) {
-      return this.cachedPerks
+      return this.cachedLivePerks
     }
     const reconGrid = (bits & (1 << 1)) !== 0
     const airEw = (bits & (1 << 2)) !== 0
@@ -622,9 +635,7 @@ export class WorldDirector {
     const frontierSupremacy = (bits & (1 << 7)) !== 0
     const passiveSupplyPerMin = livePassive
 
-    this.cachedPerkBits = bits
-    this.cachedCapturedCount = capturedCount
-    this.cachedPerks = {
+    const perks: OpenWorldPerks = {
       logisticsSupply,
       reconGrid,
       airEw,
@@ -641,7 +652,16 @@ export class WorldDirector {
       thrusterRechargeMult: orbitalOverdrive ? 1.35 : 1.0,
       raidCooldownMult: frontierSupremacy ? 3.2 : 1.0,
     }
-    return this.cachedPerks
+    if (harvesterOmPerMin === undefined) {
+      this.cachedDefaultPerkBits = bits
+      this.cachedDefaultCapturedCount = capturedCount
+      this.cachedDefaultPerks = perks
+    } else {
+      this.cachedLivePerkBits = bits
+      this.cachedLivePassive = livePassive
+      this.cachedLivePerks = perks
+    }
+    return perks
   }
 
   /** Voronoi nearest-base ownership check: determines if `(x, z)` lies inside Friendly Aegis Territory! */
