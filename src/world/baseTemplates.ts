@@ -139,8 +139,10 @@ export type BuiltBaseCell = {
   beacons: [x: number, y: number, z: number][]
   props: PropSpawnSpec[]
   cover: CoverObstacle[]
+  navObstacles: StaticBox[]
   localNav: TacticalNav
   elevationOverride?: (wx: number, wz: number) => number | null
+  physicsFootprintPts: Vec[]
   resupplyConsole?: ReturnType<typeof buildFieldConsole>
   resupplyCollider?: R.Collider
   returnConsole?: ReturnType<typeof buildFieldConsole>
@@ -150,6 +152,7 @@ export type BuiltBaseCell = {
   fastTravelPos: Vec
   fastTravelYaw: number
   novaHoleRadius: number
+  novaDepth: number
   novaHeatUniform: { value: number }
   novaHeat: number
   bannerMat: T.MeshBasicMaterial
@@ -530,6 +533,7 @@ export function buildOpenWorldBaseCell(
   const st = group(intactRoot)
   let flagBanner: T.Mesh | undefined
   let novaHoleRadius = 0
+  let novaDepth = 0
   let novaHeatUniform = { value: 0 }
   let resupplyLocal = new V(-12, 0, 12)
   let returnLocal: Vec | undefined
@@ -620,7 +624,8 @@ export function buildOpenWorldBaseCell(
     resupplyLocal = new V(-11, 0, 13)
     fastTravelLocal = new V(0, 0.93, 24)
     novaHoleRadius = 17.5
-    novaHeatUniform = buildRuinsAndNova(44, 38, novaHoleRadius, 3.2)
+    novaDepth = 3.2
+    novaHeatUniform = buildRuinsAndNova(44, 38, novaHoleRadius, novaDepth)
 
     const commsW = toW(-14, 0, -10)
     const coreW = toW(coreLocal.x, 0, coreLocal.z)
@@ -681,7 +686,8 @@ export function buildOpenWorldBaseCell(
     resupplyLocal = new V(-14, 0, 18)
     fastTravelLocal = new V(0, 0.93, 30)
     novaHoleRadius = 21.5
-    novaHeatUniform = buildRuinsAndNova(56, 52, novaHoleRadius, 3.6)
+    novaDepth = 3.6
+    novaHeatUniform = buildRuinsAndNova(56, 52, novaHoleRadius, novaDepth)
 
     subsystemIds.aa = `${bp.id}_aa`
     subsystemIds.comms = `${bp.id}_comms`
@@ -773,7 +779,8 @@ export function buildOpenWorldBaseCell(
     resupplyLocal = new V(-14, 0, 20)
     fastTravelLocal = new V(0, 0.93, 32)
     novaHoleRadius = 22.5
-    novaHeatUniform = buildRuinsAndNova(60, 56, novaHoleRadius, 3.8)
+    novaDepth = 3.8
+    novaHeatUniform = buildRuinsAndNova(60, 56, novaHoleRadius, novaDepth)
 
     subsystemIds.power = `${bp.id}_power`
     subsystemIds.comms = `${bp.id}_comms`
@@ -876,12 +883,13 @@ export function buildOpenWorldBaseCell(
     addWall(st, steel, 0, 7.25, -24.5, 37, 0.35, 10.8, false)
     const citBanner = box(intactRoot, bannerMat, 0, 7.05, -19.05, 18, 0.46, 0.12)
     citBanner.castShadow = false
-    // Twin smooth ramps (x = +-20, rising from y=0 at z=-4 to y=3.6 at z=-20)
+    // Twin smooth ramps (x = +-20, rising from y=0 at z=-4 to y=3.6 at z=-20) — kept in separate noCarve group!
     const slopeAngle = Math.atan2(3.6, 16)
     const rampLen = Math.hypot(16, 3.6)
+    const rampGroup = group(intactRoot)
     for (const s of [-1, 1]) {
       const rx = s * 20
-      const rampVis = box(st, steel, rx, 1.8 - 0.14, -12, 4.0, 0.28, rampLen)
+      const rampVis = box(rampGroup, steel, rx, 1.8 - 0.14, -12, 4.0, 0.28, rampLen)
       rampVis.rotation.x = slopeAngle
       const wp = toW(rx, 1.8 - 0.14, -12)
       const q = new T.Quaternion().setFromEuler(new T.Euler(slopeAngle, yaw, 0, 'YXZ'))
@@ -892,6 +900,11 @@ export function buildOpenWorldBaseCell(
       intactColliderHandles.add(col.handle)
       addWall(st, steel, rx, 3.44, -22.5, 4.0, 0.32, 5.2, false)
     }
+    bake(rampGroup)
+    rampGroup.traverse((o) => {
+      if (o instanceof T.Mesh) o.userData.noCarve = true
+    })
+    freezeStatic(rampGroup)
 
     // Exact upper-deck + twin-ramp elevation override in base-local coordinates!
     elevationOverride = (wx: number, wz: number) => {
@@ -927,7 +940,8 @@ export function buildOpenWorldBaseCell(
     resupplyLocal = new V(-14, 0, 16)
     fastTravelLocal = new V(0, 0.93, 28)
     novaHoleRadius = 27.5
-    novaHeatUniform = buildRuinsAndNova(84, 72, novaHoleRadius, 4.4)
+    novaDepth = 4.4
+    novaHeatUniform = buildRuinsAndNova(84, 72, novaHoleRadius, novaDepth)
 
     subsystemIds.aa = `${bp.id}_aa`
     subsystemIds.comms = `${bp.id}_comms`
@@ -979,6 +993,10 @@ export function buildOpenWorldBaseCell(
 
   bake(st)
   freezeStatic(st)
+  // Mark base concrete apron slabs floor-carvable so open-world terrain craters cut cleanly through them!
+  slabGroup.traverse((o) => {
+    if (o instanceof T.Mesh) o.userData.carveFloorOnly = true
+  })
 
   // Resupply & Dispatch Field Consoles
   const resupplyPos = toW(resupplyLocal.x, 0, resupplyLocal.z)
@@ -1119,6 +1137,15 @@ export function buildOpenWorldBaseCell(
     resupplyCollider.setEnabled(false)
   }
 
+  const footSpan = Math.max(16, bp.radius * 0.72)
+  const physicsFootprintPts: Vec[] = [
+    new V(cx, cy, cz),
+    new V(cx - footSpan, cy, cz - footSpan),
+    new V(cx + footSpan, cy, cz - footSpan),
+    new V(cx - footSpan, cy, cz + footSpan),
+    new V(cx + footSpan, cy, cz + footSpan),
+  ]
+
   return {
     id: bp.id,
     blueprint: bp,
@@ -1145,8 +1172,10 @@ export function buildOpenWorldBaseCell(
     beacons,
     props,
     cover,
+    navObstacles,
     localNav,
     elevationOverride,
+    physicsFootprintPts,
     resupplyConsole,
     resupplyCollider,
     returnConsole,
@@ -1156,6 +1185,7 @@ export function buildOpenWorldBaseCell(
     fastTravelPos,
     fastTravelYaw,
     novaHoleRadius,
+    novaDepth,
     novaHeatUniform,
     novaHeat: 0,
     bannerMat,
@@ -1296,6 +1326,9 @@ export function buildMinorPoiCell(
 
   bake(st)
   freezeStatic(st)
+  intactRoot.traverse((o) => {
+    if (o instanceof T.Mesh) o.userData.noCarve = true
+  })
   hlodRoot.traverse((o) => {
     if (o instanceof T.Mesh) o.userData.noCarve = true
   })

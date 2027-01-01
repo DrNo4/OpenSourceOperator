@@ -33,6 +33,9 @@ export class PoiCellStreamer {
   private poiById = new Map<string, BuiltMinorPoiCell>()
   private allBaseIntactHandles = new Set<number>()
   private lastAnimTime = 0
+  private readonly _smokePointsOut: Vec[] = []
+  onBaseStreamChanged?: (base: BuiltBaseCell, showIntact: boolean) => void
+  onBaseGeometryChanged?: (base: BuiltBaseCell) => void
 
   constructor(
     private world: R.World,
@@ -96,9 +99,10 @@ export class PoiCellStreamer {
       if (b.returnConsole) b.returnConsole.root.visible = false
       if (b.returnCollider) this.setColliders([b.returnCollider], false)
       if (!isHome) {
-        this.stronghold.setBaseStreamedEnabled(b.id, false)
+        this.stronghold.setBaseStreamedEnabled(b.id, false, true)
         this.destructibles.setZoneStreamedEnabled(b.center, b.radius + 14, false)
       }
+      this.onBaseStreamChanged?.(b, false)
       return
     }
 
@@ -107,7 +111,7 @@ export class PoiCellStreamer {
     const showJdam = b.cratered && b.craterStyle === 'jdam'
     const showNova = b.cratered && b.craterStyle === 'nova'
 
-    b.slabGroup.visible = !showNova
+    b.slabGroup.visible = showIntact
     b.intactRoot.visible = showIntact
     b.ruinsRoot.visible = showJdam
     b.novaRuinsRoot.visible = showNova
@@ -123,9 +127,10 @@ export class PoiCellStreamer {
     if (b.returnCollider) this.setColliders([b.returnCollider], isHome)
 
     if (!isHome) {
-      this.stronghold.setBaseStreamedEnabled(b.id, true)
+      this.stronghold.setBaseStreamedEnabled(b.id, true, true)
       this.destructibles.setZoneStreamedEnabled(b.center, b.radius + 14, !b.cratered)
     }
+    this.onBaseStreamChanged?.(b, showIntact)
   }
 
   private applyPoiStream(p: BuiltMinorPoiCell, streamed: boolean) {
@@ -136,16 +141,22 @@ export class PoiCellStreamer {
   }
 
   /** Update streaming state for all bases & minor POIs around `focusPos` (and any priority focus IDs). */
-  update(focusPos: Vec, forceIds?: ReadonlySet<string>, forceFull = false) {
+  update(
+    focusPos: Vec,
+    forceIds?: ReadonlySet<string>,
+    forceFull = false,
+    urgentForceIds?: ReadonlySet<string>,
+  ) {
     let baseBudget = forceFull ? 999 : 1
     let poiBudget = forceFull ? 999 : 2
     let physicsDirty = false
 
     for (const b of this.bases) {
       const d = Math.hypot(b.center.x - focusPos.x, b.center.z - focusPos.z)
-      const forced = !!forceIds?.has(b.id)
-      if (!b.streamed && (d <= BASE_STREAM_IN || (forced && d <= 420))) {
-        if (baseBudget > 0 || d < 160) {
+      const urgent = !!urgentForceIds?.has(b.id)
+      const forced = urgent || !!forceIds?.has(b.id)
+      if (!b.streamed && (d <= BASE_STREAM_IN || urgent || (forced && d <= 420))) {
+        if (baseBudget > 0 || d < 160 || urgent) {
           this.applyBaseStreamVisuals(b, true)
           baseBudget--
           physicsDirty = true
@@ -246,6 +257,7 @@ export class PoiCellStreamer {
     this.setBaseOwnershipAt(baseId, 'destroyed')
     this.applyBaseStreamVisuals(b, b.streamed)
     this.syncTerrainCutouts()
+    this.onBaseGeometryChanged?.(b)
     this.world.propagateModifiedBodyPositionsToColliders()
   }
 
@@ -269,12 +281,17 @@ export class PoiCellStreamer {
     b.localNav.resetDynamicState()
     this.setBaseOwnershipAt(baseId, owner)
     this.applyBaseStreamVisuals(b, b.streamed)
+    this.onBaseGeometryChanged?.(b)
     this.world.propagateModifiedBodyPositionsToColliders()
   }
 
   restoreAllBases() {
     for (const b of this.bases) {
-      if (b.blueprint.tier === 0) continue
+      if (b.blueprint.tier === 0) {
+        // Re-apply Home FOB stream collider state cleanly after destruction.reset()
+        this.applyBaseStreamVisuals(b, b.streamed)
+        continue
+      }
       this.restoreBaseAt(b.id, 'hostile')
     }
     this.terrain.clearAllCraters()
@@ -296,9 +313,12 @@ export class PoiCellStreamer {
   }
 
   getRuinSmokePoints(): Vec[] {
-    const pts: Vec[] = []
-    for (const b of this.bases) {
-      if (b.streamed && b.cratered) pts.push(...b.smokePoints)
+    const pts = this._smokePointsOut
+    pts.length = 0
+    for (let i = 0; i < this.bases.length; i++) {
+      const b = this.bases[i]
+      if (!b.streamed || !b.cratered) continue
+      for (let j = 0; j < b.smokePoints.length; j++) pts.push(b.smokePoints[j])
     }
     return pts
   }

@@ -55,7 +55,13 @@ export type OpenWorldRuntime = {
   topoCanvas: HTMLCanvasElement
   bases: readonly BuiltBaseCell[]
   pois: readonly BuiltMinorPoiCell[]
-  updateStreaming: (focusPos: Vec, extraPhysicsPoints?: readonly Vec[], forceIds?: ReadonlySet<string>, forceFull?: boolean) => void
+  updateStreaming: (
+    focusPos: Vec,
+    extraPhysicsPoints?: readonly Vec[],
+    forceIds?: ReadonlySet<string>,
+    forceFull?: boolean,
+    urgentForceIds?: ReadonlySet<string>,
+  ) => void
   stampTerrainCrater: (x: number, z: number, radius: number, depth: number, mode: 'he' | 'nova') => void
   getHydratedBaseIds: () => string[]
   getTelemetry: () => {
@@ -140,6 +146,7 @@ export function openworld(
   // 4. Cell Streamer, Hierarchical Navigation, Repair System & A-Life World Director
   const streamer = new PoiCellStreamer(world, builtBases, builtPois, terrain, stronghold, destructibles)
   const worldNav = new WorldNav(builtBases, builtPois, terrain, scatter)
+  streamer.onBaseGeometryChanged = () => worldNav.invalidateSlidingWindow()
   const repair = new BaseRepairSystem(root)
   const director = new WorldDirector()
   director.reset()
@@ -287,10 +294,10 @@ export function openworld(
     topoCanvas,
     bases: builtBases,
     pois: builtPois,
-    updateStreaming(focusPos, extraPhysicsPoints, forceIds, forceFull = false) {
+    updateStreaming(focusPos, extraPhysicsPoints, forceIds, forceFull = false, urgentForceIds) {
       terrain.update(focusPos, extraPhysicsPoints, forceFull)
       scatter.update(focusPos, forceFull)
-      streamer.update(focusPos, forceIds, forceFull)
+      streamer.update(focusPos, forceIds, forceFull, urgentForceIds)
       worldNav.recenterSlidingWindow(focusPos.x, focusPos.z, forceFull)
     },
     stampTerrainCrater(x, z, radius, depth, mode) {
@@ -392,7 +399,10 @@ export function openworld(
     setBaseRaidVisualAt: (baseId, active) => streamer.setBaseRaidVisualAt(baseId, active),
     isAirspaceJammed: (pt) => stronghold.isAirspaceJammed(pt),
     isQrfBlocked: () => stronghold.isQrfBlocked(),
-    craterBaseAt: (baseId, style) => streamer.craterBaseAt(baseId, style),
+    craterBaseAt: (baseId, style) => {
+      repair.cancelJob(baseId)
+      streamer.craterBaseAt(baseId, style)
+    },
     restoreBase: () => {
       repair.clear()
       streamer.restoreAllBases()

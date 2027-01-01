@@ -59,12 +59,17 @@ type ChunkState = {
   dirtyPhysics: boolean
   collider: R.Collider | null
   colliderHandle: number
+  pendingBroadphaseSync: boolean
   physicsLastTouch: number
+  baseHeights: Float64Array | null
+  baseNormals: Float32Array | null
+  baseColors: Float32Array | null
 }
 
 const _tmpNrm = new V()
 const _tmpReg = { sunstone: 0, redrock: 0, alkali: 0, ironspine: 0 }
 const _tmpMatW = { r: 1, g: 0, b: 0, a: 0 }
+const _tmpCrater = { dy: 0, scorch: 0, obsidian: 0 }
 
 /**
  * Industry-standard Chunked Terrain Grid (`10×10` chunks of `128m × 128m` = `1,280m × 1,280m`):
@@ -79,6 +84,9 @@ export class TerrainChunkManager {
   private chunks: ChunkState[] = []
   private chunkMap = new Map<string, ChunkState>()
   private colliderHandles = new Set<number>()
+  private pendingSyncChunks = new Set<ChunkState>()
+  private readonly _desiredPhysics = new Set<ChunkState>()
+  private readonly _nonDesiredMounted: ChunkState[] = []
   private frameCounter = 0
 
   constructor(
@@ -129,7 +137,11 @@ export class TerrainChunkManager {
           dirtyPhysics: false,
           collider: null,
           colliderHandle: -1,
+          pendingBroadphaseSync: false,
           physicsLastTouch: 0,
+          baseHeights: null,
+          baseNormals: null,
+          baseColors: null,
         }
         this.chunks.push(ch)
         this.chunkMap.set(key, ch)
@@ -142,16 +154,144 @@ export class TerrainChunkManager {
     return this.colliderHandles.has(handle)
   }
 
-  private chunkCoordsAt(x: number, z: number): [number, number] {
-    const gx = Math.max(
+  /** Fast O(1) check whether the terrain chunk at `(x, z)` currently has a mounted Rapier collider. */
+  hasPhysicsAt(x: number, z: number): boolean {
+    return !!this.getChunk(this.chunkGx(x), this.chunkGz(z))?.collider
+  }
+
+  /** True if any terrain heightfield/trimesh collider was mounted or replaced since the last `world.step()`. */
+  hasPendingBroadphaseSync(): boolean {
+    return this.pendingSyncChunks.size > 0
+  }
+
+  /** True if the terrain chunk covering `(x, z)` was just mounted/replaced and is not yet indexed in `world.broadPhase`. */
+  isPendingBroadphaseAt(x: number, z: number): boolean {
+    if (this.pendingSyncChunks.size === 0) return false
+    return !!this.getChunk(this.chunkGx(x), this.chunkGz(z))?.pendingBroadphaseSync
+  }
+
+  /**
+   * Exact surface Y of a freshly mounted/rebuilt terrain chunk collider at `(x, z)` before `world.step()`
+   * inserts it into `world.broadPhase`, or `null` if `(x, z)` is not on a pending chunk (or lies in a cutout).
+   */
+  samplePendingColliderY(x: number, z: number): number | null {
+    if (this.pendingSyncChunks.size === 0) return null
+    const ch = this.getChunk(this.chunkGx(x), this.chunkGz(z))
+    if (!ch || !ch.pendingBroadphaseSync || !ch.collider || !ch.collider.isValid() || !ch.collider.isEnabled()) {
+      return null
+    }
+    const originY = this.sampleHeightWithCraters(x, z) + 12
+    const ray = new R.Ray({ x, y: originY, z }, { x: 0, y: -1, z: 0 })
+    const toi = ch.collider.castRay(ray, 48, true)
+    if (toi >= 0 && toi <= 48) {
+      return originY - toi
+    }
+    return null
+  }
+
+  /** Called right after `world.step()` once Rapier has indexed all newly mounted terrain colliders into broadPhase. */
+  markBroadphaseSynced() {
+    if (this.pendingSyncChunks.size === 0) return
+    for (const ch of this.pendingSyncChunks) ch.pendingBroadphaseSync = false
+    this.pendingSyncChunks.clear()
+  }
+
+  private passesPendingQueryFilter(
+    filterFlags?: R.QueryFilterFlags,
+    filterGroups?: number,
+  ): boolean {
+    if (filterFlags !== undefined && (filterFlags & R.QueryFilterFlags.EXCLUDE_FIXED) !== 0) return false
+    if (filterGroups !== undefined) {
+      const qFilter = filterGroups & 0xffff
+      const qMember = (filterGroups >>> 16) & 0xffff
+      if (qFilter === 0 || qMember === 0) return false
+    }
+    return true
+  }
+
+  /**
+   * Exact same-tick Rapier collider raycast against ONLY freshly mounted/replaced terrain chunks
+   * not yet indexed into `world.broadPhase` (cleared on the next normal `world.step()`).
+   * Avoids calling `world.timestep = 0; world.step()` mid-tick, which blows up Rapier's contact solver!
+   */
+  castRayPending(
+    ray: R.Ray,
+    maxToi: number,
+    solid: boolean,
+    filterFlags?: R.QueryFilterFlags,
+    filterGroups?: number,
+    excludeColliderHandle?: number,
+    filterPredicate?: (handle: number) => boolean,
+  ): R.RayColliderHit | null {
+    if (this.pendingSyncChunks.size === 0 || !this.passesPendingQueryFilter(filterFlags, filterGroups)) {
+      return null
+    }
+    let bestCol: R.Collider | null = null
+    let bestToi = maxToi
+    for (const ch of this.pendingSyncChunks) {
+      const col = ch.collider
+      if (!col || !col.isValid() || !col.isEnabled()) continue
+      if (excludeColliderHandle !== undefined && ch.colliderHandle === excludeColliderHandle) continue
+      if (filterPredicate && !filterPredicate(ch.colliderHandle)) continue
+      const toi = col.castRay(ray, bestToi, solid)
+      if (toi >= 0 && toi <= bestToi) {
+        bestToi = toi
+        bestCol = col
+      }
+    }
+    return bestCol ? new R.RayColliderHit(bestCol, bestToi) : null
+  }
+
+  castRayAndGetNormalPending(
+    ray: R.Ray,
+    maxToi: number,
+    solid: boolean,
+    filterFlags?: R.QueryFilterFlags,
+    filterGroups?: number,
+    excludeColliderHandle?: number,
+    filterPredicate?: (handle: number) => boolean,
+  ): R.RayColliderIntersection | null {
+    if (this.pendingSyncChunks.size === 0 || !this.passesPendingQueryFilter(filterFlags, filterGroups)) {
+      return null
+    }
+    let bestCol: R.Collider | null = null
+    let bestInter: R.RayIntersection | null = null
+    let bestToi = maxToi
+    for (const ch of this.pendingSyncChunks) {
+      const col = ch.collider
+      if (!col || !col.isValid() || !col.isEnabled()) continue
+      if (excludeColliderHandle !== undefined && ch.colliderHandle === excludeColliderHandle) continue
+      if (filterPredicate && !filterPredicate(ch.colliderHandle)) continue
+      const inter = col.castRayAndGetNormal(ray, bestToi, solid)
+      if (inter && inter.timeOfImpact >= 0 && inter.timeOfImpact <= bestToi) {
+        bestToi = inter.timeOfImpact
+        bestCol = col
+        bestInter = inter
+      }
+    }
+    return bestCol && bestInter
+      ? new R.RayColliderIntersection(
+          bestCol,
+          bestInter.timeOfImpact,
+          bestInter.normal,
+          bestInter.featureType,
+          bestInter.featureId,
+        )
+      : null
+  }
+
+  private chunkGx(x: number): number {
+    return Math.max(
       0,
       Math.min(OPEN_WORLD_CHUNK_GRID - 1, Math.floor((x + OPEN_WORLD_RIM_HALF) / OPEN_WORLD_CHUNK_SIZE)),
     )
-    const gz = Math.max(
+  }
+
+  private chunkGz(z: number): number {
+    return Math.max(
       0,
       Math.min(OPEN_WORLD_CHUNK_GRID - 1, Math.floor((z + OPEN_WORLD_RIM_HALF) / OPEN_WORLD_CHUNK_SIZE)),
     )
-    return [gx, gz]
   }
 
   private getChunk(gx: number, gz: number): ChunkState | undefined {
@@ -159,13 +299,76 @@ export class TerrainChunkManager {
     return this.chunks[gz * OPEN_WORLD_CHUNK_GRID + gx]
   }
 
+  /** Lazily cache exact immutable 33×33 LOD0 base heights once per visited chunk (shared by visuals & physics). */
+  private ensureBaseHeights(ch: ChunkState): Float64Array {
+    if (ch.baseHeights) return ch.baseHeights
+    const res = LOD_RES[0]
+    const n = res + 1
+    const step = OPEN_WORLD_CHUNK_SIZE / res
+    const heights = new Float64Array(n * n)
+    for (let iz = 0; iz <= res; iz++) {
+      const wz = ch.minZ + iz * step
+      const rowBase = iz * n
+      for (let ix = 0; ix <= res; ix++) {
+        heights[rowBase + ix] = sampleTerrainHeight(ch.minX + ix * step, wz)
+      }
+    }
+    ch.baseHeights = heights
+    return heights
+  }
+
+  /** Lazily cache immutable 33×33 LOD0 base normals & pre-scorch albedo RGB (reused across craters & LOD swaps). */
+  private ensureBaseVisuals(ch: ChunkState): {
+    heights: Float64Array
+    normals: Float32Array
+    colors: Float32Array
+  } {
+    const heights = this.ensureBaseHeights(ch)
+    if (ch.baseNormals && ch.baseColors) {
+      return { heights, normals: ch.baseNormals, colors: ch.baseColors }
+    }
+    const res = LOD_RES[0]
+    const n = res + 1
+    const step = OPEN_WORLD_CHUNK_SIZE / res
+    const normals = new Float32Array(n * n * 3)
+    const colors = new Float32Array(n * n * 3)
+    for (let iz = 0; iz <= res; iz++) {
+      const wz = ch.minZ + iz * step
+      for (let ix = 0; ix <= res; ix++) {
+        const wx = ch.minX + ix * step
+        const vi = iz * n + ix
+        sampleTerrainNormal(wx, wz, _tmpNrm)
+        normals[vi * 3] = _tmpNrm.x
+        normals[vi * 3 + 1] = _tmpNrm.y
+        normals[vi * 3 + 2] = _tmpNrm.z
+
+        const reg = sampleRegionWeights(wx, wz, _tmpReg)
+        const mw = sampleTerrainMaterialWeights(wx, wz, _tmpMatW)
+
+        const sandR = 0.89 * reg.sunstone + 0.82 * reg.redrock + 0.86 * reg.alkali + 0.66 * reg.ironspine
+        const sandG = 0.69 * reg.sunstone + 0.51 * reg.redrock + 0.72 * reg.alkali + 0.50 * reg.ironspine
+        const sandB = 0.48 * reg.sunstone + 0.35 * reg.redrock + 0.54 * reg.alkali + 0.39 * reg.ironspine
+
+        const rockR = 0.68 * (1 - reg.ironspine * 0.35)
+        const rockG = 0.41 * (1 - reg.ironspine * 0.38)
+        const rockB = 0.29 * (1 - reg.ironspine * 0.32)
+
+        colors[vi * 3] = sandR * mw.r + rockR * mw.g + 0.87 * mw.b + 0.34 * mw.a
+        colors[vi * 3 + 1] = sandG * mw.r + rockG * mw.g + 0.82 * mw.b + 0.36 * mw.a
+        colors[vi * 3 + 2] = sandB * mw.r + rockB * mw.g + 0.73 * mw.b + 0.39 * mw.a
+      }
+    }
+    ch.baseNormals = normals
+    ch.baseColors = colors
+    return { heights, normals, colors }
+  }
+
   /** Evaluate exact deformed terrain height at `(x, z)` including stamped open-world blast craters! */
   sampleHeightWithCraters(x: number, z: number): number {
     let h = sampleTerrainHeight(x, z)
-    const [gx, gz] = this.chunkCoordsAt(x, z)
-    const ch = this.getChunk(gx, gz)
+    const ch = this.getChunk(this.chunkGx(x), this.chunkGz(z))
     if (!ch || ch.craters.length === 0) return h
-    h += this.computeCraterOffset(ch, x, z).dy
+    h += this.computeCraterOffset(ch, x, z, _tmpCrater).dy
     return h
   }
 
@@ -173,6 +376,7 @@ export class TerrainChunkManager {
     ch: ChunkState,
     x: number,
     z: number,
+    out = _tmpCrater,
   ): { dy: number; scorch: number; obsidian: number } {
     let dy = 0
     let scorch = 0
@@ -205,7 +409,10 @@ export class TerrainChunkManager {
         scorch = Math.max(scorch, rimT * 0.52)
       }
     }
-    return { dy, scorch, obsidian }
+    out.dy = dy
+    out.scorch = scorch
+    out.obsidian = obsidian
+    return out
   }
 
   private isInsideCutout(ch: ChunkState, x: number, z: number): boolean {
@@ -232,69 +439,75 @@ export class TerrainChunkManager {
     const colors = new Float32Array(totalVerts * 3)
     const uvs = new Float32Array(totalVerts * 2)
 
+    const useCache = res === LOD_RES[0] || !!(ch.baseNormals && ch.baseColors && ch.baseHeights)
+    const cached = useCache ? this.ensureBaseVisuals(ch) : null
+    const baseN = LOD_RES[0] + 1
+    const stride = LOD_RES[0] / res
+    const hasCraters = ch.craters.length > 0
+
     for (let iz = 0; iz <= res; iz++) {
       const wz = ch.minZ + iz * step
+      const srcRow = iz * stride * baseN
       for (let ix = 0; ix <= res; ix++) {
         const wx = ch.minX + ix * step
         const vi = iz * n + ix
-        let h = sampleTerrainHeight(wx, wz)
-        let scorch = 0
-        let obsidian = 0
-        if (ch.craters.length > 0) {
-          const co = this.computeCraterOffset(ch, wx, wz)
+        let h: number
+        let cr: number
+        let cg: number
+        let cb: number
+        if (cached) {
+          const svi = srcRow + ix * stride
+          h = cached.heights[svi]
+          normals[vi * 3] = cached.normals[svi * 3]
+          normals[vi * 3 + 1] = cached.normals[svi * 3 + 1]
+          normals[vi * 3 + 2] = cached.normals[svi * 3 + 2]
+          cr = cached.colors[svi * 3]
+          cg = cached.colors[svi * 3 + 1]
+          cb = cached.colors[svi * 3 + 2]
+        } else {
+          h = sampleTerrainHeight(wx, wz)
+          sampleTerrainNormal(wx, wz, _tmpNrm)
+          normals[vi * 3] = _tmpNrm.x
+          normals[vi * 3 + 1] = _tmpNrm.y
+          normals[vi * 3 + 2] = _tmpNrm.z
+
+          const reg = sampleRegionWeights(wx, wz, _tmpReg)
+          const mw = sampleTerrainMaterialWeights(wx, wz, _tmpMatW)
+
+          const sandR = 0.89 * reg.sunstone + 0.82 * reg.redrock + 0.86 * reg.alkali + 0.66 * reg.ironspine
+          const sandG = 0.69 * reg.sunstone + 0.51 * reg.redrock + 0.72 * reg.alkali + 0.50 * reg.ironspine
+          const sandB = 0.48 * reg.sunstone + 0.35 * reg.redrock + 0.54 * reg.alkali + 0.39 * reg.ironspine
+
+          const rockR = 0.68 * (1 - reg.ironspine * 0.35)
+          const rockG = 0.41 * (1 - reg.ironspine * 0.38)
+          const rockB = 0.29 * (1 - reg.ironspine * 0.32)
+
+          cr = sandR * mw.r + rockR * mw.g + 0.87 * mw.b + 0.34 * mw.a
+          cg = sandG * mw.r + rockG * mw.g + 0.82 * mw.b + 0.36 * mw.a
+          cb = sandB * mw.r + rockB * mw.g + 0.73 * mw.b + 0.39 * mw.a
+        }
+
+        if (hasCraters) {
+          const co = this.computeCraterOffset(ch, wx, wz, _tmpCrater)
           h += co.dy
-          scorch = co.scorch
-          obsidian = co.obsidian
+          if (co.scorch > 0) {
+            cr = cr * (1 - co.scorch * 0.74) + 0.14 * co.scorch * 0.74
+            cg = cg * (1 - co.scorch * 0.76) + 0.11 * co.scorch * 0.76
+            cb = cb * (1 - co.scorch * 0.78) + 0.09 * co.scorch * 0.78
+          }
+          if (co.obsidian > 0) {
+            cr = cr * (1 - co.obsidian * 0.88) + 0.10 * co.obsidian * 0.88
+            cg = cg * (1 - co.obsidian * 0.88) + 0.09 * co.obsidian * 0.88
+            cb = cb * (1 - co.obsidian * 0.85) + 0.12 * co.obsidian * 0.85
+          }
         }
 
         positions[vi * 3] = wx
         positions[vi * 3 + 1] = h
         positions[vi * 3 + 2] = wz
 
-        sampleTerrainNormal(wx, wz, _tmpNrm)
-        normals[vi * 3] = _tmpNrm.x
-        normals[vi * 3 + 1] = _tmpNrm.y
-        normals[vi * 3 + 2] = _tmpNrm.z
-
         uvs[vi * 2] = wx * 0.0625
         uvs[vi * 2 + 1] = wz * 0.0625
-
-        // Compute multi-region desert vertex albedo matching existing desert.ts warm terracotta palette!
-        const reg = sampleRegionWeights(wx, wz, _tmpReg)
-        const mw = sampleTerrainMaterialWeights(wx, wz, _tmpMatW)
-
-        // Sub-region sand base color (Sunstone golden ochre vs Redrock rust vs Ironspine dusty umber)
-        const sandR = 0.89 * reg.sunstone + 0.82 * reg.redrock + 0.86 * reg.alkali + 0.66 * reg.ironspine
-        const sandG = 0.69 * reg.sunstone + 0.51 * reg.redrock + 0.72 * reg.alkali + 0.50 * reg.ironspine
-        const sandB = 0.48 * reg.sunstone + 0.35 * reg.redrock + 0.54 * reg.alkali + 0.39 * reg.ironspine
-
-        // Stratified cliff rock, pale alkali salt flats, and weathered asphalt highway colors
-        const rockR = 0.68 * (1 - reg.ironspine * 0.35)
-        const rockG = 0.41 * (1 - reg.ironspine * 0.38)
-        const rockB = 0.29 * (1 - reg.ironspine * 0.32)
-
-        const alkaliR = 0.87
-        const alkaliG = 0.82
-        const alkaliB = 0.73
-
-        const roadR = 0.34
-        const roadG = 0.36
-        const roadB = 0.39
-
-        let cr = sandR * mw.r + rockR * mw.g + alkaliR * mw.b + roadR * mw.a
-        let cg = sandG * mw.r + rockG * mw.g + alkaliG * mw.b + roadG * mw.a
-        let cb = sandB * mw.r + rockB * mw.g + alkaliB * mw.b + roadB * mw.a
-
-        if (scorch > 0) {
-          cr = cr * (1 - scorch * 0.74) + 0.14 * scorch * 0.74
-          cg = cg * (1 - scorch * 0.76) + 0.11 * scorch * 0.76
-          cb = cb * (1 - scorch * 0.78) + 0.09 * scorch * 0.78
-        }
-        if (obsidian > 0) {
-          cr = cr * (1 - obsidian * 0.88) + 0.10 * obsidian * 0.88
-          cg = cg * (1 - obsidian * 0.88) + 0.09 * obsidian * 0.88
-          cb = cb * (1 - obsidian * 0.85) + 0.12 * obsidian * 0.85
-        }
 
         colors[vi * 3] = cr
         colors[vi * 3 + 1] = cg
@@ -303,7 +516,7 @@ export class TerrainChunkManager {
     }
 
     // Recompute exact smooth normals around craters so blast depressions catch dramatic sunlight!
-    if (ch.craters.length > 0) {
+    if (hasCraters) {
       for (let iz = 1; iz < res; iz++) {
         for (let ix = 1; ix < res; ix++) {
           const vi = iz * n + ix
@@ -319,7 +532,9 @@ export class TerrainChunkManager {
       }
     }
 
-    const indices: number[] = []
+    const maxIndices = res * res * 6 + 4 * res * 6
+    const indices = new Uint16Array(maxIndices)
+    let idxWrite = 0
     const hasCutouts = ch.cutouts.length > 0
     for (let iz = 0; iz < res; iz++) {
       const cellMidZ = ch.minZ + (iz + 0.5) * step
@@ -332,7 +547,12 @@ export class TerrainChunkManager {
         const b = a + 1
         const c = a + n
         const d = c + 1
-        indices.push(a, c, b, b, c, d)
+        indices[idxWrite++] = a
+        indices[idxWrite++] = c
+        indices[idxWrite++] = b
+        indices[idxWrite++] = b
+        indices[idxWrite++] = c
+        indices[idxWrite++] = d
       }
     }
 
@@ -361,7 +581,12 @@ export class TerrainChunkManager {
       const t1 = ix + 1
       const s0 = northBase + ix
       const s1 = s0 + 1
-      indices.push(t0, t1, s0, t1, s1, s0)
+      indices[idxWrite++] = t0
+      indices[idxWrite++] = t1
+      indices[idxWrite++] = s0
+      indices[idxWrite++] = t1
+      indices[idxWrite++] = s1
+      indices[idxWrite++] = s0
     }
     // South edge (iz = res, ix = 0..res)
     const southBase = sv
@@ -371,7 +596,12 @@ export class TerrainChunkManager {
       const t1 = t0 + 1
       const s0 = southBase + ix
       const s1 = s0 + 1
-      indices.push(t0, s0, t1, t1, s0, s1)
+      indices[idxWrite++] = t0
+      indices[idxWrite++] = s0
+      indices[idxWrite++] = t1
+      indices[idxWrite++] = t1
+      indices[idxWrite++] = s0
+      indices[idxWrite++] = s1
     }
     // West edge (ix = 0, iz = 0..res)
     const westBase = sv
@@ -381,7 +611,12 @@ export class TerrainChunkManager {
       const t1 = (iz + 1) * n
       const s0 = westBase + iz
       const s1 = s0 + 1
-      indices.push(t0, s0, t1, t1, s0, s1)
+      indices[idxWrite++] = t0
+      indices[idxWrite++] = s0
+      indices[idxWrite++] = t1
+      indices[idxWrite++] = t1
+      indices[idxWrite++] = s0
+      indices[idxWrite++] = s1
     }
     // East edge (ix = res, iz = 0..res)
     const eastBase = sv
@@ -391,7 +626,12 @@ export class TerrainChunkManager {
       const t1 = (iz + 1) * n + res
       const s0 = eastBase + iz
       const s1 = s0 + 1
-      indices.push(t0, t1, s0, t1, s1, s0)
+      indices[idxWrite++] = t0
+      indices[idxWrite++] = t1
+      indices[idxWrite++] = s0
+      indices[idxWrite++] = t1
+      indices[idxWrite++] = s1
+      indices[idxWrite++] = s0
     }
 
     const geo = new T.BufferGeometry()
@@ -399,7 +639,7 @@ export class TerrainChunkManager {
     geo.setAttribute('normal', new T.BufferAttribute(normals, 3))
     geo.setAttribute('color', new T.BufferAttribute(colors, 3))
     geo.setAttribute('uv', new T.BufferAttribute(uvs, 2))
-    geo.setIndex(indices)
+    geo.setIndex(new T.BufferAttribute(idxWrite === maxIndices ? indices : indices.subarray(0, idxWrite), 1))
     geo.computeBoundingSphere()
     geo.computeBoundingBox()
 
@@ -418,23 +658,27 @@ export class TerrainChunkManager {
     this.unmountChunkCollider(ch)
     const res = LOD_RES[0] // Always high-resolution 32×32 (4m) physics matching LOD0 1:1!
     const step = OPEN_WORLD_CHUNK_SIZE / res
+    const baseHeights = this.ensureBaseHeights(ch)
+    const n = res + 1
+    const hasCraters = ch.craters.length > 0
 
     if (ch.cutouts.length > 0) {
-      const n = res + 1
       const verts = new Float32Array(n * n * 3)
       for (let iz = 0; iz <= res; iz++) {
         const wz = ch.minZ + iz * step
+        const rowBase = iz * n
         for (let ix = 0; ix <= res; ix++) {
           const wx = ch.minX + ix * step
-          let h = sampleTerrainHeight(wx, wz)
-          if (ch.craters.length > 0) h += this.computeCraterOffset(ch, wx, wz).dy
-          const vi = iz * n + ix
+          const vi = rowBase + ix
+          let h = baseHeights[vi]
+          if (hasCraters) h += this.computeCraterOffset(ch, wx, wz, _tmpCrater).dy
           verts[vi * 3] = wx
           verts[vi * 3 + 1] = h
           verts[vi * 3 + 2] = wz
         }
       }
-      const idx: number[] = []
+      const idx = new Uint32Array(res * res * 6)
+      let idxWrite = 0
       for (let iz = 0; iz < res; iz++) {
         const cz = ch.minZ + (iz + 0.5) * step
         for (let ix = 0; ix < res; ix++) {
@@ -444,10 +688,17 @@ export class TerrainChunkManager {
           const b = a + 1
           const c = a + n
           const d = c + 1
-          idx.push(a, c, b, b, c, d)
+          idx[idxWrite++] = a
+          idx[idxWrite++] = c
+          idx[idxWrite++] = b
+          idx[idxWrite++] = b
+          idx[idxWrite++] = c
+          idx[idxWrite++] = d
         }
       }
-      const col = this.world.createCollider(R.ColliderDesc.trimesh(verts, new Uint32Array(idx)))
+      const col = this.world.createCollider(
+        R.ColliderDesc.trimesh(verts, idxWrite === idx.length ? idx : idx.subarray(0, idxWrite)),
+      )
       ch.collider = col
       ch.colliderHandle = col.handle
       this.colliderHandles.add(col.handle)
@@ -460,8 +711,8 @@ export class TerrainChunkManager {
         const colBase = ix * (nrows + 1)
         for (let iz = 0; iz <= nrows; iz++) {
           const wz = ch.minZ + iz * step
-          let h = sampleTerrainHeight(wx, wz)
-          if (ch.craters.length > 0) h += this.computeCraterOffset(ch, wx, wz).dy
+          let h = baseHeights[iz * n + ix]
+          if (hasCraters) h += this.computeCraterOffset(ch, wx, wz, _tmpCrater).dy
           heights[colBase + iz] = h
         }
       }
@@ -475,22 +726,29 @@ export class TerrainChunkManager {
       ch.colliderHandle = col.handle
       this.colliderHandles.add(col.handle)
     }
+    ch.pendingBroadphaseSync = true
+    this.pendingSyncChunks.add(ch)
     ch.dirtyPhysics = false
   }
 
   private syncBroadphase() {
-    // Sync Rapier's internal query/broadphase pipeline immediately when streaming new heightfield/trimesh colliders
-    // so same-frame raycasts, craters, and Orbital Drop-Pod landings never miss freshly mounted ground!
-    const prevDt = this.world.timestep
-    this.world.timestep = 0
-    this.world.step()
-    this.world.timestep = prevDt
+    // Propagate collider metadata without EVER stepping `world.step()` with `dt = 0` mid-tick!
+    // (Stepping Rapier with dt=0 blows up contact/joint penetration bias and launches awake ragdolls sky-high.)
+    // Same-tick raycasts hit newly created chunks via `castRayPending` / `castRayAndGetNormalPending` until the
+    // single normal end-of-tick `world.step()` indexes them into `world.broadPhase` and calls `markBroadphaseSynced()`.
+    this.world.propagateModifiedBodyPositionsToColliders()
   }
 
   private unmountChunkCollider(ch: ChunkState) {
     if (!ch.collider) return
     this.colliderHandles.delete(ch.colliderHandle)
-    this.world.removeCollider(ch.collider, true)
+    if (ch.pendingBroadphaseSync) {
+      ch.pendingBroadphaseSync = false
+      this.pendingSyncChunks.delete(ch)
+    }
+    // Pass wakeUp=false: never wake sleeping corpses/props 100m away on an untouched corner of a 128m chunk
+    // (or drop distant sleeping corpses into the void on eviction); Sandbox.wakeDynamicBodiesNear wakes local blast bodies!
+    this.world.removeCollider(ch.collider, false)
     ch.collider = null
     ch.colliderHandle = -1
   }
@@ -502,10 +760,12 @@ export class TerrainChunkManager {
    */
   update(focusPos: Vec, extraPhysicsPoints?: readonly Vec[], forceFull = false) {
     this.frameCounter++
-    const [pgx, pgz] = this.chunkCoordsAt(focusPos.x, focusPos.z)
+    const pgx = this.chunkGx(focusPos.x)
+    const pgz = this.chunkGz(focusPos.z)
 
     // 1. Mark desired physics chunks (3×3 around player + immediate chunks of active events)
-    const desiredPhysics = new Set<ChunkState>()
+    const desiredPhysics = this._desiredPhysics
+    desiredPhysics.clear()
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const ch = this.getChunk(pgx + dx, pgz + dz)
@@ -518,8 +778,7 @@ export class TerrainChunkManager {
     if (extraPhysicsPoints) {
       for (let i = 0; i < extraPhysicsPoints.length && desiredPhysics.size < MAX_ACTIVE_HEIGHTFIELDS; i++) {
         const pt = extraPhysicsPoints[i]
-        const [egx, egz] = this.chunkCoordsAt(pt.x, pt.z)
-        const ch = this.getChunk(egx, egz)
+        const ch = this.getChunk(this.chunkGx(pt.x), this.chunkGz(pt.z))
         if (ch) {
           desiredPhysics.add(ch)
           ch.physicsLastTouch = this.frameCounter
@@ -528,16 +787,19 @@ export class TerrainChunkManager {
     }
 
     // 2. Unmount stale physics colliders strictly enforcing `<= MAX_ACTIVE_HEIGHTFIELDS` (including newly desired chunks!)
-    let toMountCount = 0
-    for (const ch of desiredPhysics) if (!ch.collider) toMountCount++
-    const nonDesiredMounted: ChunkState[] = []
-    for (const ch of this.chunks) {
+    const nonDesiredMounted = this._nonDesiredMounted
+    nonDesiredMounted.length = 0
+    for (let i = 0; i < this.chunks.length; i++) {
+      const ch = this.chunks[i]
       if (ch.collider && !desiredPhysics.has(ch)) nonDesiredMounted.push(ch)
     }
     // Evict oldest-touched non-desired chunks first so total mounted NEVER exceeds MAX_ACTIVE_HEIGHTFIELDS!
-    nonDesiredMounted.sort((a, b) => a.physicsLastTouch - b.physicsLastTouch)
-    let projectedActive = desiredPhysics.size - toMountCount + nonDesiredMounted.length + toMountCount
-    for (const ch of nonDesiredMounted) {
+    if (nonDesiredMounted.length > 1) {
+      nonDesiredMounted.sort((a, b) => a.physicsLastTouch - b.physicsLastTouch)
+    }
+    let projectedActive = desiredPhysics.size + nonDesiredMounted.length
+    for (let i = 0; i < nonDesiredMounted.length; i++) {
+      const ch = nonDesiredMounted[i]
       const stale = forceFull || this.frameCounter - ch.physicsLastTouch > 25 || projectedActive > MAX_ACTIVE_HEIGHTFIELDS
       if (stale) {
         this.unmountChunkCollider(ch)
@@ -595,11 +857,14 @@ export class TerrainChunkManager {
 
   /** Stamp a real, walkable blast crater directly into overlapping heightfield terrain chunks! */
   stampCrater(x: number, z: number, radius: number, depth: number, mode: 'he' | 'nova') {
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(radius) || !Number.isFinite(depth)) return
     const r = Math.max(2.2, Math.min(26, radius))
     const d = Math.max(0.45, Math.min(5.2, depth))
     const pad = r * 1.35
-    const [minGx, minGz] = this.chunkCoordsAt(x - pad, z - pad)
-    const [maxGx, maxGz] = this.chunkCoordsAt(x + pad, z + pad)
+    const minGx = this.chunkGx(x - pad)
+    const minGz = this.chunkGz(z - pad)
+    const maxGx = this.chunkGx(x + pad)
+    const maxGz = this.chunkGz(z + pad)
     const stamp: TerrainCraterStamp = { x, z, radius: r, depth: d, mode }
     let physicsChanged = false
     for (let gz = minGz; gz <= maxGz; gz++) {
@@ -623,8 +888,10 @@ export class TerrainChunkManager {
   /** Clear all open-terrain craters inside a base zone (used when Nanite Repair / Rebuild restores a base!). */
   clearCratersInZone(cx: number, cz: number, radius: number) {
     const pad = radius + 24
-    const [minGx, minGz] = this.chunkCoordsAt(cx - pad, cz - pad)
-    const [maxGx, maxGz] = this.chunkCoordsAt(cx + pad, cz + pad)
+    const minGx = this.chunkGx(cx - pad)
+    const minGz = this.chunkGz(cz - pad)
+    const maxGx = this.chunkGx(cx + pad)
+    const maxGz = this.chunkGz(cz + pad)
     let physicsChanged = false
     for (let gz = minGz; gz <= maxGz; gz++) {
       for (let gx = minGx; gx <= maxGx; gx++) {
@@ -648,6 +915,7 @@ export class TerrainChunkManager {
 
   /** Toggle a circular Nova mega-crater cutout around a cratered base pad (restored cleanly on rebuild!). */
   setBaseCutouts(cutouts: readonly TerrainCutoutCircle[]) {
+    let physicsChanged = false
     for (const ch of this.chunks) {
       const relevant: TerrainCutoutCircle[] = []
       for (const c of cutouts) {
@@ -672,10 +940,11 @@ export class TerrainChunkManager {
         this.rebuildChunkMesh(ch)
         if (ch.collider) {
           this.mountChunkCollider(ch)
-          this.syncBroadphase()
+          physicsChanged = true
         }
       }
     }
+    if (physicsChanged) this.syncBroadphase()
   }
 
   /** Export deduplicated open-terrain craters for Save/Load persistence. */
@@ -703,14 +972,34 @@ export class TerrainChunkManager {
       }
     }
     for (const s of stamps) {
-      const pad = s.radius * 1.35
-      const [minGx, minGz] = this.chunkCoordsAt(s.x - pad, s.z - pad)
-      const [maxGx, maxGz] = this.chunkCoordsAt(s.x + pad, s.z + pad)
+      if (
+        !s ||
+        !Number.isFinite(s.x) ||
+        !Number.isFinite(s.z) ||
+        !Number.isFinite(s.radius) ||
+        !Number.isFinite(s.depth) ||
+        s.radius <= 0 ||
+        s.depth <= 0
+      ) {
+        continue
+      }
+      const clean: TerrainCraterStamp = {
+        x: Math.max(-620, Math.min(620, s.x)),
+        z: Math.max(-620, Math.min(620, s.z)),
+        radius: Math.max(2.2, Math.min(26, s.radius)),
+        depth: Math.max(0.45, Math.min(5.2, s.depth)),
+        mode: s.mode === 'nova' ? 'nova' : 'he',
+      }
+      const pad = clean.radius * 1.35
+      const minGx = this.chunkGx(clean.x - pad)
+      const minGz = this.chunkGz(clean.z - pad)
+      const maxGx = this.chunkGx(clean.x + pad)
+      const maxGz = this.chunkGz(clean.z + pad)
       for (let gz = minGz; gz <= maxGz; gz++) {
         for (let gx = minGx; gx <= maxGx; gx++) {
           const ch = this.getChunk(gx, gz)
           if (!ch) continue
-          if (ch.craters.length < MAX_CRATERS_PER_CHUNK) ch.craters.push({ ...s })
+          if (ch.craters.length < MAX_CRATERS_PER_CHUNK) ch.craters.push({ ...clean })
           ch.dirtyVisual = true
           ch.dirtyPhysics = true
         }
@@ -759,10 +1048,16 @@ export class TerrainChunkManager {
     for (const ch of this.chunks) {
       this.unmountChunkCollider(ch)
       ch.mesh.geometry.dispose()
+      ch.baseHeights = null
+      ch.baseNormals = null
+      ch.baseColors = null
     }
     this.chunks.length = 0
     this.chunkMap.clear()
     this.colliderHandles.clear()
+    this.pendingSyncChunks.clear()
+    this._desiredPhysics.clear()
+    this._nonDesiredMounted.length = 0
     this.material.dispose()
     this.root.parent?.remove(this.root)
   }

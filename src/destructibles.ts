@@ -1417,7 +1417,7 @@ export class DestructibleEnvironment {
 
     // 2. Lamps & security beacons: never leave floating broken stubs when wall/tower is blasted or collapses!
     for (const fix of this.fixtures) {
-      if (fix.vaporized || fix.removedByStructure) continue
+      if (fix.vaporized || fix.removedByStructure || !fix.fixtureGroup.visible) continue
       const d = fix.worldCenter.distanceTo(center)
       let supported = true
       if (fix.supportAnchors.length > 0) {
@@ -1452,7 +1452,7 @@ export class DestructibleEnvironment {
     // 3. Jersey barriers: conform rubble/damaged segments smoothly onto sculpted crater bowls (zero mid-air hovering!)
     const crateredBarriers = new Set<number>()
     for (const seg of this.barriers) {
-      if (seg.vaporized) continue
+      if (seg.vaporized || !seg.segGroup.visible) continue
       const cos = Math.cos(seg.yaw)
       const sin = Math.sin(seg.yaw)
       const gs = sampleGroundSurface(seg.baseWorldX, seg.baseWorldZ)
@@ -1767,7 +1767,8 @@ export class DestructibleEnvironment {
     }
     for (const pane of this.glassPanes) {
       if (Math.hypot(pane.worldCenter.x - center.x, pane.worldCenter.z - center.z) > radius) continue
-      const wasActiveSee = pane.seeThrough && pane.stage < 2 && !pane.frameDestroyed && pane.paneGroup.visible
+      const wasActiveSee =
+        pane.seeThrough && !pane.vaporized && !pane.frameDestroyed && pane.stage < 2 && pane.paneGroup.visible
       pane.vaporized = false
       pane.frameDestroyed = false
       pane.novaGrazed = false
@@ -1775,7 +1776,9 @@ export class DestructibleEnvironment {
       pane.stage = 0
       pane.paneGroup.visible = enabled
       pane.frame.visible = true
-      if (pane.seeThrough && !wasActiveSee && enabled) this.activeSeeThroughGlassCount++
+      const nowActiveSee = pane.seeThrough && enabled
+      if (wasActiveSee && !nowActiveSee) this.activeSeeThroughGlassCount = Math.max(0, this.activeSeeThroughGlassCount - 1)
+      else if (!wasActiveSee && nowActiveSee) this.activeSeeThroughGlassCount++
       this.syncGlassPane(pane)
       if (!enabled) {
         pane.collider.setCollisionGroups(0)

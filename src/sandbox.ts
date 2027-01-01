@@ -19,9 +19,10 @@ import {
   clearOpenWorldSave,
   loadOpenWorldFromStorage,
   saveOpenWorldToStorage,
+  type OpenWorldSandboxOptions,
   type OpenWorldSaveData,
 } from './world/worldSave'
-import { OPEN_WORLD_BASE_MAP } from './world/terrainField'
+import { OPEN_WORLD_BASE_MAP, sampleTerrainHeight } from './world/terrainField'
 import type { VirtualSquad } from './world/worldDirector'
 import type { BaseRepairQuote } from './world/baseRepair'
 import {
@@ -648,6 +649,7 @@ type Prop = {
   curPos: Vec
   curQuat: T.Quaternion
   sleepSynced: boolean
+  streamDisabled: boolean
   stageMeshes: T.Mesh[][]
   thrown: number
   isBarrel: boolean
@@ -933,6 +935,16 @@ export class Sandbox {
   private hydratedBaseGarrisons = new Set<string>()
   private baseGarrisonSnapshots = new Map<string, { team: SoldierTeam; roles: SoldierRole[]; alerted: boolean }>()
   private openWorldAutoSaveCooldown = 0
+  private readonly _owExtraPts: Vec[] = []
+  private readonly _owForceIds = new Set<string>()
+  private readonly _owUrgentForceIds = new Set<string>()
+  private readonly _owPrioritizedPts: { pt: Vec; distSq: number }[] = []
+  private readonly _owSquadBuckets = new Map<string, { sx: number; sy: number; sz: number; roles: SoldierRole[] }>()
+  private readonly _owSquadBucketPool: { sx: number; sy: number; sz: number; roles: SoldierRole[] }[] = []
+  private readonly _owAvgVec = new V()
+  private readonly _owDirOpts: OpenWorldSandboxOptions = { ...DEFAULT_OPEN_WORLD_OPTIONS }
+  private readonly _owEmptyRoles: SoldierRole[] = []
+  private readonly _owPodTmpPool: Vec[] = []
   private squadOrderRoot = new T.Group()
   private squadOrderRing!: T.Mesh
   private squadOrderRingMat!: T.MeshBasicMaterial
@@ -1573,6 +1585,7 @@ export class Sandbox {
         curPos: home.clone(),
         curQuat: new T.Quaternion(),
         sleepSynced: false,
+        streamDisabled: false,
         stageMeshes,
         shade: shadow(this.scene, x, z, 2.46, 2.46),
         thrown: 0,
@@ -1631,6 +1644,8 @@ export class Sandbox {
     this.redeployAltitude = 0
     this.hydratedBaseGarrisons.clear()
     this.baseGarrisonSnapshots.clear()
+    this.openWorldAutoSaveCooldown = 0
+    this._pendingEnemyReinforcementPrune = false
     this.fx.resetSectorAccentLights()
     const built =
       next === 'openworld'
@@ -1646,10 +1661,24 @@ export class Sandbox {
                 : range(this.scene, this.world)
     this.sector = built
     this.destructibles = built.destructibles
-    this.destruction.bindSector(built.root, built.carvableBoxes ?? [])
+    this.destruction.bindSector(
+      built.root,
+      built.carvableBoxes ?? [],
+      built.openWorld
+        ? {
+            externalBaseHeightFn: sampleTerrainHeight,
+            externalCraterHeightFn: (x, z) => built.openWorld!.terrain.sampleHeightWithCraters(x, z),
+          }
+        : undefined,
+    )
+    if (built.openWorld) {
+      built.openWorld.streamer.onBaseStreamChanged = (base, showIntact) => {
+        this.destruction.syncZoneColliderStreaming(base.intactColliderHandles, showIntact)
+      }
+    }
     this.destruction.bindDestructibleGlassRoot(this.destructibles.getGlassRootObjects())
     this.destructibles.initStructuralSupports((x, y, z, pad, incVis) =>
-      this.destruction.hasSolidSupportAt(x, y, z, pad, incVis),
+      this.destruction.hasSolidSupportAt(x, y, z, pad, incVis, true),
     )
     this.nav = built.nav
     this.animateRange = built.animate
@@ -1888,23 +1917,50 @@ export class Sandbox {
     }
 
     // Stream target terrain chunks & base colliders synchronously BEFORE landing so touchdown is 100% solid!
-    const preY = this.nav.elevationAt(cx, cz)
-    const targetGround = new V(cx, preY, cz)
+    let landX = cx
+    let landZ = cz
+    const preY = this.nav.elevationAt(landX, landZ)
+    const targetGround = new V(landX, preY, landZ)
     ow.updateStreaming(targetGround, undefined, undefined, true)
-    const finalY = this.nav.elevationAt(cx, cz) + 0.93
-    const landPos = new V(cx, finalY, cz)
+    // For free-drop redeploys (Sunbreak Airfield), nudge out of solid walls/boulders if clicked directly on one
+    if (!bypassTerritoryCheck && !this.nav.isWalkable(landX, landZ)) {
+      let found = false
+      for (let rad = 2; rad <= 12 && !found; rad += 2) {
+        for (let s = 0; s < 12; s++) {
+          const ang = (s / 12) * Math.PI * 2
+          const tx = T.MathUtils.clamp(cx + Math.cos(ang) * rad, -572, 572)
+          const tz = T.MathUtils.clamp(cz + Math.sin(ang) * rad, -572, 572)
+          if (this.nav.isWalkable(tx, tz)) {
+            landX = tx
+            landZ = tz
+            found = true
+            break
+          }
+        }
+      }
+    }
+    const finalY = this.nav.elevationAt(landX, landZ) + 0.93
+    const landPos = new V(landX, finalY, landZ)
+    this.cancelActiveInputs()
+    this.held = undefined
+    this.crouching = false
+    this.crouch = 0
+    this.capsuleHalfH = STAND_HALF_H
+    this.capsule.setHalfHeight(STAND_HALF_H)
+    this.overdriveCharge = 0
+    this.overdriveBlend = 0
+    this.airDashUsed = false
     this.tacticalMapOpen = false
 
     const useInstant = forceInstant || this.settings.redeployStyle === 'instant'
     if (useInstant) {
       this.redeployActive = false
+      this.redeployAltitude = 0
       this.player.setTranslation(landPos, true)
       this.world.propagateModifiedBodyPositionsToColliders()
       this.velocity.setScalar(0)
       this.dashTime = 0
       this.gliding = false
-      this.overdriveCharge = 0
-      this.overdriveBlend = 0
       this.yaw = yaw
       this.pitch = 0
       this.renderPosition.copy(landPos)
@@ -1923,7 +1979,7 @@ export class Sandbox {
     this.redeployElapsed = 0
     this.redeployDuration = 2.35
     this.redeployAltitude = 128
-    const startPos = new V(cx, finalY + this.redeployAltitude, cz)
+    const startPos = new V(landX, finalY + this.redeployAltitude, landZ)
     this.player.setTranslation(startPos, true)
     this.world.propagateModifiedBodyPositionsToColliders()
     this.velocity.setScalar(0)
@@ -1994,9 +2050,11 @@ export class Sandbox {
     const base = this.territory.getBase(baseId)
     if (!ow || !sh || !base) return null
     const perks = ow.director.getPerks(this.territory)
-    const enemyCountAtBase = this.bots.filter(
-      (b) => b.anatomy.alive && b.team === 'enemy' && b.ai.baseId === baseId,
-    ).length
+    let enemyCountAtBase = 0
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      if (b.anatomy.alive && b.team === 'enemy' && b.ai.baseId === baseId) enemyCountAtBase++
+    }
     return ow.repair.getRepairQuote(base, sh, {
       foundryPerk: perks.naniteFoundry,
       freeSandbox: this.settings.freeSandboxRepairs,
@@ -2068,6 +2126,9 @@ export class Sandbox {
     const base = this.territory.getBase(baseId)
     if (!ow || !base) return
 
+    const preserveActiveRaid = !isRebuild && targetOwner === 'friendly' && base.underRaid
+    const prevRaidProgress = base.raidProgress
+
     // 1. Reclaim all CSG wall carves & collapses inside this base footprint (prevents ever saturating global 96-slot budget!)
     this.destruction.reclaimCarvesInZone(base.spec.center, base.spec.radius + 12, true)
     // 2. Restore intact base geometry, colliders, subsystems, turrets, barriers, glass & local nav
@@ -2079,36 +2140,56 @@ export class Sandbox {
     base.craterStyle = 'none'
     base.coreDestroyed = false
     base.baseLost = false
-    base.underRaid = false
-    base.raidProgress = 0
     base.alerted = false
     base.counterAttackTriggered = false
     base.qrfWavesSent = 0
     base.ownership = targetOwner
-    if (targetOwner === 'friendly') {
-      base.status = 'captured'
+    if (preserveActiveRaid) {
+      base.underRaid = true
+      base.raidProgress = prevRaidProgress
+      base.status = 'contested'
       base.captureState = 'captured'
       base.captureProgress = 1
       base.infiltrated = true
       base.reservesActivated = true
+      ow.streamer.setBaseRaidVisualAt(baseId, true)
       ow.director.basesRepaired++
     } else {
-      base.status = 'hostile'
-      base.captureState = 'idle'
-      base.captureProgress = 0
-      base.infiltrated = false
-      base.reservesActivated = false
+      if (this.territory.activeRaidBaseId === baseId) {
+        this.territory.activeRaidBaseId = null
+        for (let i = this.bots.length - 1; i >= 0; i--) {
+          if (this.bots[i].ai.raidTargetBaseId === baseId) this.removeBotAt(i)
+        }
+      }
+      base.underRaid = false
+      base.raidProgress = 0
+      if (targetOwner === 'friendly') {
+        base.status = 'captured'
+        base.captureState = 'captured'
+        base.captureProgress = 1
+        base.infiltrated = true
+        base.reservesActivated = true
+        ow.director.basesRepaired++
+      } else {
+        base.status = 'hostile'
+        base.captureState = 'idle'
+        base.captureProgress = 0
+        base.infiltrated = false
+        base.reservesActivated = false
+      }
     }
     this.territory.completed = false
     this.territory.dismissedDebrief = true
 
-    // Clear stale hydrated garrison snapshot and re-populate if currently streamed in
-    this.baseGarrisonSnapshots.delete(baseId)
-    this.clearBaseBots(baseId)
-    this.hydratedBaseGarrisons.delete(baseId)
-    const cell = ow.streamer.getBase(baseId)
-    if (cell?.streamed) {
-      this.hydrateBaseGarrison(baseId)
+    // Clear stale hydrated garrison snapshot and re-populate if currently streamed in (keep live defenders during an active raid!)
+    if (!preserveActiveRaid) {
+      this.baseGarrisonSnapshots.delete(baseId)
+      this.clearBaseBots(baseId)
+      this.hydratedBaseGarrisons.delete(baseId)
+      const cell = ow.streamer.getBase(baseId)
+      if (cell?.streamed) {
+        this.hydrateBaseGarrison(baseId)
+      }
     }
 
     // Apply Blackridge turret hardening perk sync
@@ -2182,22 +2263,40 @@ export class Sandbox {
   }
 
   private syncOpenWorldPropStreaming(focusPos: Vec) {
-    if (!this.sector.openWorld) return
-    const streamIn = 185
-    const streamOut = 220
+    const ow = this.sector.openWorld
+    if (!ow) return
+    const terrain = ow.terrain
+    const streamInSq = 185 * 185
+    const streamOutSq = 220 * 220
     let dirty = false
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i]
       if (p.destroyed || this.held === p) continue
-      const pp = p.body.translation()
-      const d = Math.hypot(pp.x - focusPos.x, pp.z - focusPos.z)
-      const enabled = p.body.isEnabled()
-      if (!enabled && d <= streamIn) {
-        p.body.setEnabled(true)
-        p.model.visible = true
-        p.sleepSynced = false
-        dirty = true
-      } else if (enabled && d > streamOut) {
+      let px: number
+      let pz: number
+      if (p.streamDisabled) {
+        px = p.curPos.x
+        pz = p.curPos.z
+      } else {
+        const pp = p.body.translation()
+        px = pp.x
+        pz = pp.z
+        p.curPos.set(pp.x, pp.y, pp.z)
+      }
+      const dx = px - focusPos.x
+      const dz = pz - focusPos.z
+      const dSq = dx * dx + dz * dz
+      const hasPhys = terrain.hasPhysicsAt(px, pz)
+      if (p.streamDisabled) {
+        if (dSq <= streamInSq && hasPhys) {
+          p.streamDisabled = false
+          p.body.setEnabled(true)
+          p.model.visible = true
+          p.sleepSynced = false
+          dirty = true
+        }
+      } else if (dSq > streamOutSq || !hasPhys) {
+        p.streamDisabled = true
         p.body.setEnabled(false)
         p.model.visible = false
         p.shade.visible = false
@@ -2225,12 +2324,14 @@ export class Sandbox {
     const snap = this.baseGarrisonSnapshots.get(baseId)
     const isFriendly = base.status === 'captured' || base.status === 'contested'
     const preLen = this.bots.length
+    const fCap = isFriendly ? this.friendlyCap() : 0
+    let activeCount = isFriendly ? this.activeFriendlyCount() : this.activeEnemyCount()
+    const cap = isFriendly ? fCap : 32
 
-    if (snap && ((snap.team === 'friendly') === isFriendly)) {
+    if (snap && (snap.team === 'friendly') === isFriendly) {
       const spawns = isFriendly ? base.spec.friendlyGarrison : base.spec.initialBots
       for (let i = 0; i < snap.roles.length; i++) {
-        if (isFriendly && this.activeFriendlyCount() >= this.friendlyCap()) break
-        if (!isFriendly && this.activeEnemyCount() >= 32) break
+        if (activeCount >= cap) break
         const sp = spawns[i % Math.max(1, spawns.length)]
         if (!sp) continue
         this.addBot(sp.x, sp.z, snap.roles[i], preLen + i, {
@@ -2244,11 +2345,13 @@ export class Sandbox {
           alertState: isFriendly || snap.alerted ? 'alert' : 'patrol',
           isReinforcement: true,
           skipRevive: false,
+          deferBroadphaseSync: true,
         })
+        activeCount++
       }
     } else if (isFriendly) {
       for (let i = 0; i < base.spec.friendlyGarrison.length; i++) {
-        if (this.activeFriendlyCount() >= this.friendlyCap()) break
+        if (activeCount >= cap) break
         const sp = base.spec.friendlyGarrison[i]
         this.addBot(sp.x, sp.z, sp.role, preLen + i, {
           y: sp.y,
@@ -2261,11 +2364,13 @@ export class Sandbox {
           alertState: 'alert',
           isReinforcement: true,
           skipRevive: false,
+          deferBroadphaseSync: true,
         })
+        activeCount++
       }
     } else {
       for (let i = 0; i < base.spec.initialBots.length; i++) {
-        if (this.activeEnemyCount() >= 32) break
+        if (activeCount >= cap) break
         const sp = base.spec.initialBots[i]
         this.addBot(sp.x, sp.z, sp.role, preLen + i, {
           y: sp.y,
@@ -2277,10 +2382,15 @@ export class Sandbox {
           alertState: base.alerted ? 'alert' : 'patrol',
           isReinforcement: true,
           skipRevive: false,
+          deferBroadphaseSync: true,
         })
+        activeCount++
       }
     }
-    this.refreshBotPositions(preLen)
+    if (this.bots.length > preLen) {
+      this.world.propagateModifiedBodyPositionsToColliders()
+      this.refreshBotPositions(preLen)
+    }
   }
 
   private dehydrateBaseGarrison(baseId: string) {
@@ -2324,11 +2434,15 @@ export class Sandbox {
         alertState: sq.team === 'friendly' || !!sq.skirmishWithId ? 'alert' : 'patrol',
         isReinforcement: true,
         skipRevive: false,
+        deferBroadphaseSync: true,
         virtualSquadId: sq.id,
         poiId: sq.poiId,
       })
     }
-    this.refreshBotPositions(preLen)
+    if (this.bots.length > preLen) {
+      this.world.propagateModifiedBodyPositionsToColliders()
+      this.refreshBotPositions(preLen)
+    }
   }
 
   private dehydrateVirtualSquad(squadId: string) {
@@ -2358,23 +2472,101 @@ export class Sandbox {
     const ow = this.sector.openWorld
     if (!ow) return
 
-    // 1. Gather priority active points (drop pods, gunships, active repairs) for physics/cell streaming
-    const extraPts: Vec[] = []
-    const forceIds = new Set<string>()
-    for (const p of this.reinforcements.getActiveDropPodCoords()) extraPts.push(new V(p.x, 0, p.z))
-    for (const g of this.reinforcements.getActiveGunshipCoords()) extraPts.push(new V(g.x, 0, g.z))
+    // 1. Gather priority active points (drop pods, gunships, active repairs, active raid, hydrated bases & squads)
+    //    using reusable scratch buffers (zero 60 Hz heap churn!) sorted nearest-to-player first.
+    const extraPts = this._owExtraPts
+    extraPts.length = 0
+    const forceIds = this._owForceIds
+    forceIds.clear()
+    const urgentForceIds = this._owUrgentForceIds
+    urgentForceIds.clear()
+
+    let tmpIdx = 0
+    const pushTmpPt = (x: number, z: number) => {
+      let v = this._owPodTmpPool[tmpIdx]
+      if (!v) {
+        v = new V(x, 0, z)
+        this._owPodTmpPool.push(v)
+      } else {
+        v.set(x, 0, z)
+      }
+      tmpIdx++
+      extraPts.push(v)
+    }
+    for (const p of this.reinforcements.getActiveDropPodCoords()) pushTmpPt(p.x, p.z)
+    for (const g of this.reinforcements.getActiveGunshipCoords()) pushTmpPt(g.x, g.z)
     for (const job of ow.repair.getAllJobs()) {
       extraPts.push(job.center)
       forceIds.add(job.baseId)
     }
     if (this.pendingCraterBaseId) forceIds.add(this.pendingCraterBaseId)
-    if (this.territory.activeRaidBaseId) forceIds.add(this.territory.activeRaidBaseId)
+    if (this.territory.activeRaidBaseId) {
+      urgentForceIds.add(this.territory.activeRaidBaseId)
+      const raidCell = ow.streamer.getBase(this.territory.activeRaidBaseId)
+      if (raidCell) {
+        for (let i = 0; i < raidCell.physicsFootprintPts.length; i++) extraPts.push(raidCell.physicsFootprintPts[i])
+      }
+    }
 
-    ow.updateStreaming(playerPos, extraPts, forceIds, false)
+    // Keep terrain heightfields mounted underneath nearby hydrated bases (precomputed chunk-seam corners!) & squads
+    const prioritized = this._owPrioritizedPts
+    prioritized.length = 0
+    for (let i = 0; i < ow.bases.length; i++) {
+      const cell = ow.bases[i]
+      if (!cell.streamed) continue
+      const dx = cell.center.x - playerPos.x
+      const dz = cell.center.z - playerPos.z
+      const dSq = dx * dx + dz * dz
+      const fp = cell.physicsFootprintPts
+      for (let j = 0; j < fp.length; j++) {
+        prioritized.push({ pt: fp[j], distSq: dSq + j })
+      }
+    }
+    for (let i = 0; i < ow.director.squads.length; i++) {
+      const sq = ow.director.squads[i]
+      if (!sq.hydrated) continue
+      const dx = sq.pos.x - playerPos.x
+      const dz = sq.pos.z - playerPos.z
+      prioritized.push({ pt: sq.pos, distSq: dx * dx + dz * dz })
+    }
+    if (prioritized.length > 1) prioritized.sort((a, b) => a.distSq - b.distSq)
+    for (let i = 0; i < prioritized.length; i++) extraPts.push(prioritized[i].pt)
+
+    ow.updateStreaming(playerPos, extraPts, forceIds, false, urgentForceIds)
     this.syncOpenWorldPropStreaming(playerPos)
 
+    // Freeze any ragdoll resting on a distant evicted terrain chunk so it never wakes or falls into the void,
+    // and prune wiped virtual-squad corpses past DEHYDRATE_DIST (265m) so dead patrol/POI bots never leak!
+    const evictSq = 265 * 265
+    for (let i = this.bots.length - 1; i >= 0; i--) {
+      const b = this.bots[i]
+      if (b.anatomy.alive) continue
+      const vsid = b.ai.virtualSquadId
+      if (vsid && !ow.director.getSquad(vsid)?.hydrated) {
+        const dx = b.corpsePos.x - playerPos.x
+        const dz = b.corpsePos.z - playerPos.z
+        if (dx * dx + dz * dz > evictSq) {
+          this.removeBotAt(i)
+          continue
+        }
+      }
+      if (b.ragdoll && !ow.terrain.hasPhysicsAt(b.corpsePos.x, b.corpsePos.z)) {
+        b.ragdoll.forceSleep()
+        b.ragdoll.sleepSynced = true
+      }
+    }
+    for (let i = 0; i < this.corpses.length; i++) {
+      const c = this.corpses[i]
+      if (!c.ragdoll) continue
+      if (!ow.terrain.hasPhysicsAt(c.corpsePos.x, c.corpsePos.z)) {
+        c.ragdoll.forceSleep()
+        c.ragdoll.sleepSynced = true
+      }
+    }
+
     // 2. Sync base garrison hydration / dehydration with PoiCellStreamer!
-    for (const cell of ow.bases) {
+    for (let i = 0; i < ow.bases.length; i++) {
+      const cell = ow.bases[i]
       if (cell.blueprint.tier === 0) continue
       if (cell.streamed && !this.hydratedBaseGarrisons.has(cell.id)) {
         this.hydrateBaseGarrison(cell.id)
@@ -2389,19 +2581,27 @@ export class Sandbox {
 
     // 4. Tick active Nanite Base Repair & Ruin Reconstruction jobs
     const doneRepairs = ow.repair.update(worldDt, this.worldTime, playerPos, this.fx)
-    for (const ev of doneRepairs) {
+    for (let i = 0; i < doneRepairs.length; i++) {
+      const ev = doneRepairs[i]
       this.completeOpenWorldRepair(ev.baseId, ev.targetOwner, ev.isRebuild)
     }
 
-    // 5. Sync hydrated A-Life virtual squad headcounts/positions back into WorldDirector
-    const squadBuckets = new Map<string, { sx: number; sy: number; sz: number; roles: SoldierRole[] }>()
+    // 5. Sync hydrated A-Life virtual squad headcounts/positions back into WorldDirector (reverse-iterated for safe splice!)
+    const squadBuckets = this._owSquadBuckets
+    for (const bk of squadBuckets.values()) {
+      bk.roles.length = 0
+      this._owSquadBucketPool.push(bk)
+    }
+    squadBuckets.clear()
     for (let i = 0; i < this.bots.length; i++) {
       const b = this.bots[i]
       const sid = b.ai.virtualSquadId
       if (!sid) continue
       let bk = squadBuckets.get(sid)
       if (!bk) {
-        bk = { sx: 0, sy: 0, sz: 0, roles: [] }
+        bk = this._owSquadBucketPool.pop() ?? { sx: 0, sy: 0, sz: 0, roles: [] }
+        bk.sx = bk.sy = bk.sz = 0
+        bk.roles.length = 0
         squadBuckets.set(sid, bk)
       }
       if (b.anatomy.alive && !b.ai.extracted) {
@@ -2412,13 +2612,14 @@ export class Sandbox {
         bk.roles.push(b.role)
       }
     }
-    for (const sq of ow.director.squads) {
-      if (!sq.hydrated) continue
+    for (let i = ow.director.squads.length - 1; i >= 0; i--) {
+      const sq = ow.director.squads[i]
+      if (!sq || !sq.hydrated) continue
       const bk = squadBuckets.get(sq.id)
-      const roles = bk ? bk.roles : []
+      const roles = bk ? bk.roles : this._owEmptyRoles
       const avg =
         bk && roles.length > 0
-          ? new V(bk.sx / roles.length, bk.sy / roles.length - 0.99, bk.sz / roles.length)
+          ? this._owAvgVec.set(bk.sx / roles.length, bk.sy / roles.length - 0.99, bk.sz / roles.length)
           : sq.pos
       const syncRes = ow.director.syncHydratedSquad(sq.id, avg, roles)
       if (syncRes.clearedPoi) {
@@ -2432,34 +2633,35 @@ export class Sandbox {
     }
 
     // 6. Step A-Life Director (2 Hz virtual patrols, frontline skirmishes, hydration & dynamic raids/rebuilds!)
+    const willStep = ow.director.willRunSimStep(worldDt)
+    const dirOpts = this._owDirOpts
+    dirOpts.patrolDensity = this.settings.patrolDensity
+    dirOpts.syndicateAggression = this.settings.syndicateAggression
+    dirOpts.freeSandboxRepairs = this.settings.freeSandboxRepairs
+    dirOpts.redeployStyle = this.settings.redeployStyle
+    dirOpts.superMobility = this.settings.superMobility
+    dirOpts.overdriveMult = this.settings.overdriveMult
     const dirRes = ow.director.update(
       worldDt,
       playerPos,
       this.settings.hostile,
       this.territory,
-      {
-        patrolDensity: this.settings.patrolDensity,
-        syndicateAggression: this.settings.syndicateAggression,
-        freeSandboxRepairs: this.settings.freeSandboxRepairs,
-        redeployStyle: this.settings.redeployStyle,
-        superMobility: this.settings.superMobility,
-        overdriveMult: this.settings.overdriveMult,
-      },
-      this.activeEnemyCount(),
-      this.activeFriendlyCount(),
+      dirOpts,
+      willStep ? this.activeEnemyCount() : 0,
+      willStep ? this.activeFriendlyCount() : 0,
       32,
-      this.friendlyCap(),
+      willStep ? this.friendlyCap() : 24,
       (bid) => !!ow.repair.getActiveJob(bid),
     )
 
     if (dirRes.passiveSuppliesAdded > 0) {
       this.territory.warSupplies += dirRes.passiveSuppliesAdded
     }
-    for (const sq of dirRes.hydrateSquads) {
-      this.hydrateVirtualSquad(sq)
+    for (let i = 0; i < dirRes.hydrateSquads.length; i++) {
+      this.hydrateVirtualSquad(dirRes.hydrateSquads[i])
     }
-    for (const sid of dirRes.dehydrateSquadIds) {
-      this.dehydrateVirtualSquad(sid)
+    for (let i = 0; i < dirRes.dehydrateSquadIds.length; i++) {
+      this.dehydrateVirtualSquad(dirRes.dehydrateSquadIds[i])
     }
     if (dirRes.syndicateRebuildBaseId) {
       this.startBaseRepair(dirRes.syndicateRebuildBaseId, { fromSyndicate: true })
@@ -2485,7 +2687,8 @@ export class Sandbox {
     const ow = this.sector.openWorld
     const sh = this.sector.stronghold
     if (!ow || !sh) return null
-    const p = this.player.translation()
+    const p = this.redeployActive ? this.redeployTarget : this.player.translation()
+    const saveYaw = this.redeployActive ? this.redeployYaw : this.yaw
     return {
       schemaVersion: 1,
       savedAt: Date.now(),
@@ -2493,7 +2696,7 @@ export class Sandbox {
         x: Math.round(p.x * 100) / 100,
         y: Math.round(p.y * 100) / 100,
         z: Math.round(p.z * 100) / 100,
-        yaw: Math.round(this.yaw * 1000) / 1000,
+        yaw: Math.round(saveYaw * 1000) / 1000,
         archetype: this.settings.archetype,
       },
       warSupplies: this.territory.warSupplies,
@@ -2564,14 +2767,52 @@ export class Sandbox {
       this.setArchetype(data.player.archetype)
     }
 
-    // Clear bots, repairs, craters & restore baseline first
+    // Full transient world teardown (no leftover pre-load corpses, ordnance, drop pods, redeploys, or timers!)
+    this.release()
+    for (const s of this.shots) s.obj.visible = false
+    this.shots.length = 0
+    this.clearGrenades()
+    this.clearRockets()
+    this.clearBolters()
+    this.clearNovaDrones()
+    this.clearSingularities()
+    this.airstrike.clear()
+    this.reinforcements.clear()
+    this.fx.clear()
+    this.gore.clear()
+    this.clearCorpses()
+    this.pendingCraterBaseId = null
+    this.redeployActive = false
+    this.redeployAltitude = 0
+    this.overdriveCharge = 0
+    this.overdriveBlend = 0
+    this.gliding = false
+    this.airDashUsed = false
+    this.openWorldAutoSaveCooldown = 0
+    this._pendingEnemyReinforcementPrune = false
+    this.squadOrderMode = 'auto'
+    this.squadOrderActive = false
+    this.squadOrderRoot.visible = false
+    this.selectedMapBaseId = null
+    this.garrisonsRallied = false
+    this.squad.reset()
+    this.friendlySquad.reset()
+    this._squadViews.length = 0
+    this._squadViewPool.length = 0
+    this._friendlySquadViews.length = 0
+    this._friendlySquadViewPool.length = 0
+    this._missionBotViews.length = 0
+
+    // Clear bots, repairs, craters & restore baseline FIRST (`destruction.reset()` & `destructibles.reset()` BEFORE `restoreAllBases()`!)
     for (const b of this.bots.splice(0)) this.removeBot(b)
     this.hydratedBaseGarrisons.clear()
     this.baseGarrisonSnapshots.clear()
     ow.repair.clear()
     ow.director.reset()
-    ow.streamer.restoreAllBases()
     this.destruction.reset()
+    this.destructibles.reset()
+    sh.reset()
+    ow.streamer.restoreAllBases()
     this.territory.reset(this.sector.territoryBases)
 
     // Restore stats & War Supplies
@@ -2581,16 +2822,27 @@ export class Sandbox {
     this.kills = data.kills
     ow.director.basesRepaired = data.basesRepaired
 
+    // Pre-apply Blackridge turret hardening perk BEFORE restoring saved turret HP so 140% turrets aren't clamped down!
+    const blackridgeSaved = data.bases.find((sb) => sb.id === 'blackridge')
+    const defenseNetworkActive =
+      !!blackridgeSaved &&
+      !blackridgeSaved.cratered &&
+      (blackridgeSaved.status === 'captured' || blackridgeSaved.status === 'contested')
+    sh.setTurretHardenedBonus(defenseNetworkActive)
+
     // Restore per-base states (ownership, craters, subsystem/turret HP, active repair jobs)
     for (const sb of data.bases) {
       const tb = this.territory.getBase(sb.id)
       if (!tb) continue
-      tb.status = sb.status === 'contested' ? 'captured' : sb.status
+      tb.status =
+        sb.status === 'contested' ? 'captured' : sb.status === 'capturing' ? 'hostile' : sb.status
       tb.ownership = sb.ownership
       tb.cratered = sb.cratered
       tb.craterStyle = sb.craterStyle
       tb.coreDestroyed = sb.coreDestroyed
       tb.reservesActivated = sb.reservesActivated
+      tb.baseLost = tb.status === 'destroyed'
+      tb.infiltrated = tb.status === 'captured'
       tb.captureState = tb.status === 'captured' ? 'captured' : tb.coreDestroyed ? 'destroyed' : 'idle'
       tb.captureProgress = tb.status === 'captured' ? 1 : 0
       if (sb.cratered) {
@@ -2611,10 +2863,39 @@ export class Sandbox {
       ow.streamer.setPoiClearedVisual(p.spec.id, p.cleared)
     }
 
+    // Reset dynamic props in-place cleanly, stream target coordinates, then sync prop streaming & decals/nav!
+    for (const p of this.props) {
+      p.hp = p.maxHp
+      p.stage = 0
+      p.destroyed = false
+      p.ignitedFuse = 0
+      p.leaks = []
+      p.lastWeapon = undefined
+      p.streamDisabled = false
+      p.body.setEnabled(true)
+      const pCol = p.body.collider(0)
+      pCol.setCollisionGroups(0xffffffff >>> 0)
+      pCol.setSolverGroups(0xffffffff >>> 0)
+      pCol.setEnabled(true)
+      p.body.setTranslation(p.home, true)
+      p.previous.copy(p.home)
+      p.curPos.copy(p.home)
+      p.curQuat.identity()
+      p.sleepSynced = false
+      p.body.setRotation(this._idQuat, true)
+      p.body.setLinvel(this._zeroVec, true)
+      p.body.setAngvel(this._zeroVec, true)
+      p.thrown = 0
+      this.syncPropStageVisuals(p)
+    }
+
     // Position player & force synchronous stream mount at saved coordinates
     const landY = Math.max(ow.terrain.sampleHeightWithCraters(data.player.x, data.player.z) + 0.93, data.player.y)
     const dest = new V(data.player.x, landY, data.player.z)
     ow.updateStreaming(dest, undefined, undefined, true)
+    this.syncOpenWorldPropStreaming(dest)
+    this.rebuildDecalIndex()
+    this.syncNavBarriers()
     this.player.setTranslation(dest, true)
     this.world.propagateModifiedBodyPositionsToColliders()
     this.velocity.setScalar(0)
@@ -2629,6 +2910,7 @@ export class Sandbox {
   }
 
   resetOpenWorldSave() {
+    this.openWorldAutoSaveCooldown = 0
     clearOpenWorldSave()
     if (this.mode === 'openworld') this.reset()
   }
@@ -3014,13 +3296,19 @@ export class Sandbox {
       }
     }
 
-    // Cap total excess Sandbox/Stronghold/Frontier QRF bots cleanly so large battles stay silky smooth
+    // Cap total excess Sandbox/Stronghold/Frontier/Open-World QRF bots cleanly so large battles stay silky smooth
     if (!this.isMissionMode || this.isOpenWorldMode) {
-      const maxEnemies = this.mode === 'frontier' ? 32 : this.mode === 'stronghold' ? 24 : 16
+      const maxEnemies = this.isFrontierMode ? 32 : this.mode === 'stronghold' ? 24 : 16
       let aliveEnemies = this.activeEnemyCount()
       for (let i = 0; i < this.bots.length && aliveEnemies + roles.length > maxEnemies; i++) {
         const b = this.bots[i]
-        if (b.team === 'enemy' && b.isReinforcement && b.ai.qrfCallTimer <= 0 && !b.ai.raidTargetBaseId) {
+        if (
+          b.team === 'enemy' &&
+          b.isReinforcement &&
+          !b.ai.virtualSquadId &&
+          b.ai.qrfCallTimer <= 0 &&
+          !b.ai.raidTargetBaseId
+        ) {
           const wasAlive = b.anatomy.alive
           this.removeBotAt(i)
           i--
@@ -3553,6 +3841,7 @@ export class Sandbox {
     b.model.root.visible = false
     b.shade.visible = false
     b.corpseCleared = true
+    if (b.isReinforcement) this._pendingEnemyReinforcementPrune = true
   }
 
   private removeBot(b: Bot) {
@@ -3677,6 +3966,7 @@ export class Sandbox {
     this.world.timestep = step
     this.world.step()
     this.destruction.markBroadphaseSynced()
+    this.sector?.openWorld?.terrain.markBroadphaseSynced()
     this.look()
     this.sync()
   }
@@ -3952,12 +4242,12 @@ export class Sandbox {
     this.redeployAltitude = 0
     this.hydratedBaseGarrisons.clear()
     this.baseGarrisonSnapshots.clear()
+    this.openWorldAutoSaveCooldown = 0
     if (this.sector.openWorld) {
       this.sector.openWorld.repair.clear()
       this.sector.openWorld.director.reset()
       this.sector.openWorld.streamer.restoreAllBases()
       this.sector.openWorld.updateStreaming(this.sector.spawn, undefined, undefined, true)
-      this.syncOpenWorldPropStreaming(this.sector.spawn)
       for (const poi of this.sector.openWorld.pois) {
         this.sector.openWorld.streamer.setPoiClearedVisual(poi.blueprint.id, false)
       }
@@ -4037,6 +4327,7 @@ export class Sandbox {
       p.ignitedFuse = 0
       p.leaks = []
       p.lastWeapon = undefined
+      p.streamDisabled = false
       p.body.setEnabled(true)
       const pCol = p.body.collider(0)
       pCol.setCollisionGroups(0xffffffff >>> 0)
@@ -4053,12 +4344,16 @@ export class Sandbox {
       p.thrown = 0
       this.syncPropStageVisuals(p)
     }
+    if (this.sector.openWorld) {
+      this.syncOpenWorldPropStreaming(this.sector.spawn)
+    }
     this.look()
     for (const b of this.bots) this.revive(b, true)
     this.world.propagateModifiedBodyPositionsToColliders()
     this.world.timestep = step
     this.world.step()
     this.destruction.markBroadphaseSynced()
+    this.sector?.openWorld?.terrain.markBroadphaseSynced()
     this.look()
     this.sync()
   }
@@ -4165,17 +4460,24 @@ export class Sandbox {
     this.gore.clear()
   }
 
-  release() {
-    this.keys.clear()
-    this.held = undefined
+  /** Clear held weapon/fire/aim/prime inputs without touching live world smoke clouds (safe on Tab map open / redeploy!). */
+  cancelActiveInputs() {
+    this.keys.delete('Fire')
+    this.keys.delete('AltFire')
     this.grenadePrime = null
     this.fx.hideGrenadePreview()
     this.reinforcePrime = null
     this.reinforcements.hidePreview()
-    this.smokeClouds.length = 0
-    this.lastSmokeTime = -99
     this.aiming = this.guarding = false
     this.fireLatch = false
+  }
+
+  release() {
+    this.keys.clear()
+    this.held = undefined
+    this.cancelActiveInputs()
+    this.smokeClouds.length = 0
+    this.lastSmokeTime = -99
   }
 
   private prepareRay(pos: Vec, dir: Vec, len: number): boolean {
@@ -4202,7 +4504,7 @@ export class Sandbox {
     excludeRigidBody?: R.RigidBody,
     filterPredicate?: (handle: number) => boolean,
   ): R.RayColliderHit | null {
-    return this.world.broadPhase.castRay(
+    const hit = this.world.broadPhase.castRay(
       this.world.narrowPhase,
       this.world.bodies,
       this.world.colliders,
@@ -4215,6 +4517,21 @@ export class Sandbox {
       excludeRigidBody?.handle,
       filterPredicate,
     )
+    const terrain = this.sector?.openWorld?.terrain
+    if (terrain && terrain.hasPendingBroadphaseSync()) {
+      const limit = hit ? hit.timeOfImpact : maxToi
+      const pHit = terrain.castRayPending(
+        this.queryRay,
+        limit,
+        solid,
+        filterFlags,
+        filterGroups,
+        excludeCollider?.handle,
+        filterPredicate,
+      )
+      if (pHit && (!hit || pHit.timeOfImpact < hit.timeOfImpact)) return pHit
+    }
+    return hit
   }
 
   private castRayNormalFast(
@@ -4226,7 +4543,7 @@ export class Sandbox {
     excludeRigidBody?: R.RigidBody,
     filterPredicate?: (handle: number) => boolean,
   ): R.RayColliderIntersection | null {
-    return this.world.broadPhase.castRayAndGetNormal(
+    const hit = this.world.broadPhase.castRayAndGetNormal(
       this.world.narrowPhase,
       this.world.bodies,
       this.world.colliders,
@@ -4239,6 +4556,21 @@ export class Sandbox {
       excludeRigidBody?.handle,
       filterPredicate,
     )
+    const terrain = this.sector?.openWorld?.terrain
+    if (terrain && terrain.hasPendingBroadphaseSync()) {
+      const limit = hit ? hit.timeOfImpact : maxToi
+      const pHit = terrain.castRayAndGetNormalPending(
+        this.queryRay,
+        limit,
+        solid,
+        filterFlags,
+        filterGroups,
+        excludeCollider?.handle,
+        filterPredicate,
+      )
+      if (pHit && (!hit || pHit.timeOfImpact < hit.timeOfImpact)) return pHit
+    }
+    return hit
   }
 
   ray(pos: Vec, dir: Vec, len: number, ignore = this.player) {
@@ -5506,10 +5838,27 @@ export class Sandbox {
     const terminals = this.sector?.terminals
     if (!terminals || !terminals.length) return null
     const p = playerPos ?? this.player.translation()
+    const fwdX = -Math.sin(this.yaw)
+    const fwdZ = -Math.cos(this.yaw)
     let best: InteractiveTerminal | null = null
     let bestDist = Infinity
     for (let i = 0; i < terminals.length; i++) {
       const t = terminals[i]
+      // Reject out-of-range/out-of-cone terminals FIRST before any state or repair-quote queries (saves ~480 allocs/sec!)
+      const dx = t.pos.x - p.x
+      const dy = t.pos.y + 1.0 - p.y
+      const dz = t.pos.z - p.z
+      const maxDy = t.id === 'repair' ? 6.5 : 2.2
+      if (Math.abs(dy) > maxDy) continue
+      const dSq = dx * dx + dz * dz
+      if (dSq > t.radius * t.radius) continue
+      const dist = Math.sqrt(dSq)
+      if (dist >= bestDist) continue
+      if (dist > 1.85) {
+        const dot = (dx * fwdX + dz * fwdZ) / dist
+        if (dot < 0.25) continue
+      }
+
       if (
         t.id === 'mainframe' &&
         (this.mission.uploadState === 'uploading' ||
@@ -5552,20 +5901,8 @@ export class Sandbox {
         const q = this.getBaseRepairQuote(t.baseId)
         if (!q || !q.needsRepair || q.blockedReason) continue
       }
-      const dx = t.pos.x - p.x
-      const dy = t.pos.y + 1.0 - p.y
-      const dz = t.pos.z - p.z
-      const dist = Math.hypot(dx, dz)
-      if (dist > t.radius || Math.abs(dy) > 2.2) continue
-      const horizLen = dist > 1e-4 ? dist : 1
-      const fwdX = -Math.sin(this.yaw)
-      const fwdZ = -Math.cos(this.yaw)
-      const dot = (dx * fwdX + dz * fwdZ) / horizLen
-      if (dist > 1.85 && dot < 0.25) continue
-      if (dist < bestDist) {
-        bestDist = dist
-        best = t
-      }
+      bestDist = dist
+      best = t
     }
     return best
   }
@@ -6065,6 +6402,23 @@ export class Sandbox {
   }
 
   key(code: string) {
+    if (this.redeployActive) {
+      if (code === 'Space') {
+        this.finishOrbitalRedeploy()
+      } else if (code === 'KeyV') {
+        this.settings.third = !this.settings.third
+      } else if (code === 'KeyH') {
+        this.toggleHostile()
+      } else if (code === 'KeyM') {
+        if (this.onOpenLevelMenu) this.onOpenLevelMenu()
+        else this.toggleMode()
+      } else if (code === 'KeyE' || code === 'BulletTime') {
+        this.toggleBulletTime()
+      } else if (code === 'Tab') {
+        this.toggleTacticalMap()
+      }
+      return
+    }
     this.keys.add(code)
     if (code === 'Fire' && this.grenadePrime) {
       if (isDroneGrenade(this.grenadePrime.kind)) {
@@ -6424,6 +6778,25 @@ export class Sandbox {
       this.airDashUsed = false
       this.gliding = false
     }
+    const dest = this._moveDest.copy(playerPos ?? this.player.translation()).add(actual)
+    // If a terrain chunk collider was mounted/cratered earlier this tick, Rapier's broadPhase has not
+    // indexed it yet until end-of-tick `world.step()`. Clamp against the exact pending heightfield/trimesh
+    // collider surface so the player capsule can never sink or tunnel through zero-thickness terrain!
+    const owTerrain = this.sector.openWorld?.terrain
+    if (owTerrain?.hasPendingBroadphaseSync()) {
+      const pendingSurfY = owTerrain.samplePendingColliderY(dest.x, dest.z)
+      if (pendingSurfY !== null) {
+        const minCenterY = pendingSurfY + this.capsuleHalfH + CAPSULE_RADIUS + 0.018
+        if (dest.y < minCenterY) {
+          dest.y = minCenterY
+        }
+        if (dest.y <= minCenterY + 0.025 && v.y <= 0) {
+          this.grounded = true
+          this.airDashUsed = false
+          this.gliding = false
+        }
+      }
+    }
     this.sprinting =
       sprintKey &&
       moving &&
@@ -6431,7 +6804,6 @@ export class Sandbox {
       !this.guarding &&
       !this.crouching &&
       (this.grounded || this.grace > 0)
-    const dest = this._moveDest.copy(playerPos ?? this.player.translation()).add(actual)
     const groundSurf = this.groundSurfaceAt(dest)
     if (this.grounded && v.y < 0) {
       if (!wasGrounded && v.y < -3.2) {
@@ -14074,6 +14446,22 @@ export class Sandbox {
         p.sleepSynced = false
       }
     }
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      if (b.anatomy.alive || !b.ragdoll) continue
+      const dx = b.corpsePos.x - center.x
+      const dy = b.corpsePos.y - center.y
+      const dz = b.corpsePos.z - center.z
+      if (dx * dx + dy * dy + dz * dz <= rSq) b.ragdoll.wakeUp()
+    }
+    for (let i = 0; i < this.corpses.length; i++) {
+      const c = this.corpses[i]
+      if (!c.ragdoll) continue
+      const dx = c.corpsePos.x - center.x
+      const dy = c.corpsePos.y - center.y
+      const dz = c.corpsePos.z - center.z
+      if (dx * dx + dy * dy + dz * dz <= rSq) c.ragdoll.wakeUp()
+    }
   }
 
   /**
@@ -14097,13 +14485,27 @@ export class Sandbox {
     let collapsedCount = 0
 
     if (!opts?.skipCarve) {
+      let externalGround: { floorY: number; groundRadius: number } | undefined
+      if (this.sector.openWorld) {
+        const terrY = this.sector.openWorld.terrain.sampleHeightWithCraters(center.x, center.z)
+        if (center.y - radius <= terrY + 0.85) {
+          const depth = mode === 'nova' ? Math.min(4.8, radius * 0.68) : Math.min(2.6, radius * 0.34)
+          const craterR = radius * 1.15
+          this.sector.openWorld.stampTerrainCrater(center.x, center.z, craterR, depth, mode)
+          // Use uncratered base elevation for `externalGround.floorY` so overlapping blasts inside an
+          // existing base crater still match the base apron `slabGroup` (`padY + 0.02`) shader plane!
+          externalGround = { floorY: sampleTerrainHeight(center.x, center.z), groundRadius: craterR }
+        }
+      }
+
       const carveRes = this.destruction.applyCarve(center, radius, mode, {
         heavyRubble: opts?.heavyRubble,
         mega: opts?.mega,
+        externalGround,
       })
       wallsBreached = carveRes.wallsBreached
-      groundCratered = carveRes.groundCratered
-      groundRadius = carveRes.groundRadius
+      groundCratered = carveRes.groundCratered || !!externalGround
+      groundRadius = Math.max(carveRes.groundRadius, externalGround ? radius : 0)
       collapsedCount = carveRes.collapsed.length
 
       if (mode === 'he') {
@@ -14111,15 +14513,6 @@ export class Sandbox {
       }
       if (wallsBreached > 0) {
         this.nav.carveBlastOpening(center, mode === 'nova' ? radius : radius * 0.95)
-      }
-      if (this.sector.openWorld) {
-        const terrY = this.sector.openWorld.terrain.sampleHeightWithCraters(center.x, center.z)
-        if (center.y - radius <= terrY + 0.85) {
-          const depth = mode === 'nova' ? Math.min(4.8, radius * 0.68) : Math.min(2.6, radius * 0.34)
-          this.sector.openWorld.stampTerrainCrater(center.x, center.z, radius * 1.15, depth, mode)
-          groundCratered = true
-          groundRadius = Math.max(groundRadius, radius)
-        }
       }
       const clearR = mode === 'nova' ? radius + 0.15 : radius * 0.92
       this.fx.clearDecalsInSphere(center, clearR)
@@ -14599,17 +14992,20 @@ export class Sandbox {
         if (dmgAlert.spawnReserves && res.baseId) this.spawnTerritoryBaseReserves(res.baseId)
         views = this.buildMissionBotViews()
         const tSub = this.territory.onSubsystemDestroyed(res.baseId, res.kind, this.sector, views)
-        if (res.kind === 'aa_radar') {
-          this.fx.audio.uiCue('objectiveDone')
-          this.say(`${res.label} DESTROYED  /  REGIONAL AIRSPACE CLEARED FOR [6] STRIKES & PODS`, 3.2)
-        } else if (res.kind === 'comms') {
-          if (tSub.qrfCallCancelled) this.reinforcements.cancelQrfFlare()
-          this.fx.audio.uiCue('objectiveDone')
-          this.say(`${res.label} DESTROYED  /  BASE QRF LINK SEVERED`, 3.0)
-        } else if (res.kind === 'power') {
-          this.fx.audio.uiCue('objectiveDone')
-          this.say(`${res.label} DESTROYED  /  LINKED SENTRY TURRETS OFFLINE`, 3.0)
-        } else if (res.kind === 'core' && tSub.coreLostNow) {
+        if (res.prevState !== 'captured') {
+          if (res.kind === 'aa_radar') {
+            this.fx.audio.uiCue('objectiveDone')
+            this.say(`${res.label} DESTROYED  /  REGIONAL AIRSPACE CLEARED FOR [6] STRIKES & PODS`, 3.2)
+          } else if (res.kind === 'comms') {
+            if (tSub.qrfCallCancelled) this.reinforcements.cancelQrfFlare()
+            this.fx.audio.uiCue('objectiveDone')
+            this.say(`${res.label} DESTROYED  /  BASE QRF LINK SEVERED`, 3.0)
+          } else if (res.kind === 'power') {
+            this.fx.audio.uiCue('objectiveDone')
+            this.say(`${res.label} DESTROYED  /  LINKED SENTRY TURRETS OFFLINE`, 3.0)
+          }
+        }
+        if (res.kind === 'core' && tSub.coreLostNow) {
           this.fx.audio.uiCue(tSub.theaterCompletedNow ? 'missionComplete' : 'missionFailed')
           this.say(
             tSub.baseDestroyedNow
@@ -15202,7 +15598,12 @@ export class Sandbox {
       const zone = this.sector.airstrikeZones?.find((z) => z.id === baseId)
       if (!zone || this.sector.isBaseCrateredAt?.(baseId)) return
 
-      this.destruction.clearZoneCarvings(zone.center, zone.radius + 4.0, style === 'nova')
+      this.destruction.clearZoneCarvings(
+        zone.center,
+        zone.radius + (this.sector.openWorld ? 12.0 : 4.0),
+        style === 'nova',
+      )
+      this.baseGarrisonSnapshots.delete(baseId)
       const decalClearR = Math.max(0, Math.min(zone.radius - 1.0, 27.0))
       this.fx.clearDecalsInRadius(zone.center.x, zone.center.z, decalClearR)
       this.sector.craterBaseAt?.(baseId, style)
@@ -15210,7 +15611,22 @@ export class Sandbox {
 
       if (style === 'jdam') {
         const fallbackPts: Vec[] = []
-        if (!this.destruction.hasGroundCraterInZone(zone.center, zone.radius)) {
+        if (this.sector.openWorld) {
+          if (this.airstrike.lastJdamImpactPoints.length === 0) {
+            const defaultSalvo: readonly [number, number, number][] = [
+              [-9.5, 6.5, 6.2],
+              [-6.5, -7.2, 6.2],
+              [8.5, 4.5, 6.2],
+              [0, 0, 8.6],
+            ]
+            for (const [dx, dz, rad] of defaultSalvo) {
+              const px = zone.center.x + dx
+              const pz = zone.center.z + dz
+              this.sector.openWorld.stampTerrainCrater(px, pz, rad * 1.15, Math.min(2.6, rad * 0.34), 'he')
+              fallbackPts.push(new V(px, Math.max(0.25, zone.center.y + 0.25), pz))
+            }
+          }
+        } else if (!this.destruction.hasGroundCraterInZone(zone.center, zone.radius)) {
           const defaultSalvo: readonly [number, number, number, boolean][] = [
             [-9.5, 6.5, 6.2, false],
             [-6.5, -7.2, 6.2, false],
@@ -16158,7 +16574,18 @@ export class Sandbox {
       return
     }
     if (t.ragdoll) {
-      t.ragdoll.update(dt, true, this.voidFloorY() + 0.5)
+      const owTerrain = this.sector.openWorld?.terrain
+      if (owTerrain && !owTerrain.hasPhysicsAt(t.corpsePos.x, t.corpsePos.z)) {
+        t.ragdoll.forceSleep()
+        t.ragdoll.sleepSynced = true
+        return
+      }
+      t.ragdoll.update(
+        dt,
+        true,
+        this.voidFloorY() + 0.5,
+        owTerrain ? (x, z) => owTerrain.sampleHeightWithCraters(x, z) : undefined,
+      )
       if (t.ragdoll.sleepSynced && t.ragdoll.poolSpawned) return
       t.ragdoll.getCenter(t.corpsePos, true)
       this._poolProbe.set(t.corpsePos.x, t.corpsePos.y + 0.18, t.corpsePos.z)
@@ -19279,20 +19706,46 @@ export class Sandbox {
     ai.coverCrouch = b.loc.crouch * 0.42
 
     // Drive Rapier character controller with smoothed inertial locomotion velocity + gravity/knockback
-    b.velocity.y -= this.settings.gravity * dt
-    const stepMove = this._botMove.set(b.loc.velX + b.velocity.x, b.velocity.y, b.loc.velZ + b.velocity.z)
+    // (For distant open-world bots outside mounted terrain chunks, follow analytical terrain elevation so they never fall through void!)
+    const owTerrain = this.sector.openWorld?.terrain
     const dampXZ = 0.84 ** (dt / step)
-    b.velocity.x *= dampXZ
-    b.velocity.z *= dampXZ
-    this.controller.computeColliderMovement(
-      b.collider,
-      stepMove.multiplyScalar(dt),
-      undefined,
-      QUERY_NO_RAGDOLL,
-    )
-    if (this.controller.computedGrounded()) b.velocity.y = 0
-    const mv = this.controller.computedMovement()
-    const dest = this._botDest.set(pos.x + mv.x, pos.y + mv.y, pos.z + mv.z)
+    let dest: Vec
+    if (owTerrain && !owTerrain.hasPhysicsAt(pos.x, pos.z)) {
+      b.velocity.y = 0
+      const nx = pos.x + (b.loc.velX + b.velocity.x) * dt
+      const nz = pos.z + (b.loc.velZ + b.velocity.z) * dt
+      b.velocity.x *= dampXZ
+      b.velocity.z *= dampXZ
+      const ny = this.nav.elevationAt(nx, nz) + 0.99
+      dest = this._botDest.set(nx, ny, nz)
+    } else {
+      b.velocity.y -= this.settings.gravity * dt
+      const stepMove = this._botMove.set(b.loc.velX + b.velocity.x, b.velocity.y, b.loc.velZ + b.velocity.z)
+      b.velocity.x *= dampXZ
+      b.velocity.z *= dampXZ
+      this.controller.computeColliderMovement(
+        b.collider,
+        stepMove.multiplyScalar(dt),
+        undefined,
+        QUERY_NO_RAGDOLL,
+      )
+      if (this.controller.computedGrounded()) b.velocity.y = 0
+      const mv = this.controller.computedMovement()
+      dest = this._botDest.set(pos.x + mv.x, pos.y + mv.y, pos.z + mv.z)
+      if (owTerrain && !owTerrain.hasPhysicsAt(dest.x, dest.z)) {
+        b.velocity.y = 0
+        dest.y = this.nav.elevationAt(dest.x, dest.z) + 0.99
+      } else if (owTerrain?.hasPendingBroadphaseSync()) {
+        const pendingSurfY = owTerrain.samplePendingColliderY(dest.x, dest.z)
+        if (pendingSurfY !== null) {
+          const minBotY = pendingSurfY + 0.994
+          if (dest.y < minBotY) {
+            dest.y = minBotY
+            if (b.velocity.y < 0) b.velocity.y = 0
+          }
+        }
+      }
+    }
     if (
       !Number.isFinite(dest.x + dest.y + dest.z) ||
       dest.y < this.voidFloorY() ||
@@ -19381,7 +19834,7 @@ export class Sandbox {
     heavy = false,
     opts?: { thermal?: boolean; rocket?: boolean },
   ) {
-    if (this.settings.god) return
+    if (this.settings.god || this.redeployActive) return
     const threat = THREAT_PROFILES[this.settings.threatTier]
     const dmg = Math.max(1, Math.round(rawDmg * this.archetype.damageTakenMult))
     // Thermal plasma rounds melt player ballistic armor 45% faster!
@@ -19786,7 +20239,7 @@ export class Sandbox {
     this.previous.copy(this.player.translation())
     this._tickPlayerPos.copy(this.previous)
     for (const p of this.props) {
-      if (p.destroyed) continue
+      if (p.destroyed || p.streamDisabled) continue
       if (p.sleepSynced && p.body.isSleeping()) continue
       p.sleepSynced = false
       p.previous.copy(p.body.translation())
@@ -19900,10 +20353,13 @@ export class Sandbox {
           : signedTurn * 0.65
     this.saberPanBias += (targetPan - this.saberPanBias) * Math.min(1, step * 10)
 
-    this.updateCrouch(playerDt, this._tickPlayerPos)
+    if (!this.redeployActive) {
+      this.updateCrouch(playerDt, this._tickPlayerPos)
+    }
     this.look(this._tickPlayerPos)
     const isMeleeKit = isMeleeWeapon(curWeapon)
-    const finishingRush = isMeleeKit && !this.held && this.dashTime > 0 && this.dashTime <= playerDt + 1e-6
+    const finishingRush =
+      !this.redeployActive && isMeleeKit && !this.held && this.dashTime > 0 && this.dashTime <= playerDt + 1e-6
 
     let respawned = false
     if (this.redeployActive) {
@@ -19918,11 +20374,10 @@ export class Sandbox {
       } else if (!finishingRush) {
         this.combat(playerDt)
       }
+      // Update live player grenade cooking & 3D trajectory arc preview + [X] Orbital Drop Zone preview
+      this.updateGrenadePrime(worldDt)
+      this.updateReinforcePrime(playerDt)
     }
-
-    // Update live player grenade cooking & 3D trajectory arc preview + [X] Orbital Drop Zone preview
-    this.updateGrenadePrime(worldDt)
-    this.updateReinforcePrime(playerDt)
 
     // Animate active [Z] Tactical Squad Order 3D beacon
     if (this.squadOrderRoot.visible) {
@@ -19983,7 +20438,7 @@ export class Sandbox {
       this._pendingEnemyReinforcementPrune = false
       for (let i = this.bots.length - 1; i >= 0; i--) {
         const b = this.bots[i]
-        if (b.team === 'enemy' && b.isReinforcement && !b.anatomy.alive && b.corpseCleared) {
+        if (b.isReinforcement && !b.anatomy.alive && b.corpseCleared) {
           this.removeBotAt(i)
         }
       }
@@ -20296,6 +20751,7 @@ export class Sandbox {
     for (const c of this.corpses) c.ragdoll?.capturePrevious(true)
     this.world.step()
     this.destruction.markBroadphaseSynced()
+    this.sector?.openWorld?.terrain.markBroadphaseSynced()
     for (const b of this.bots) this.processRagdollImpacts(b, worldDt)
     for (const c of this.corpses) this.processRagdollImpacts(c, worldDt)
 
@@ -20307,7 +20763,7 @@ export class Sandbox {
 
     // Thrown heavy props slam into bots with massive kinetic trauma; recover props fallen off the floor or outside arena walls
     for (const p of this.props) {
-      if (p.destroyed || !p.body.isEnabled()) continue
+      if (p.destroyed || p.streamDisabled || !p.body.isEnabled()) continue
       const sleeping = p.body.isSleeping()
       if (p.sleepSynced && sleeping && p.thrown <= 0 && this.held !== p) continue
       const pp = p.body.translation()
@@ -20406,6 +20862,7 @@ export class Sandbox {
             bestId = pt.id
           }
         }
+        this.release()
         this.health = 100
         this.armor = this.archetype.maxArmor
         this.focus = this.archetype.btMaxFocus
@@ -20437,7 +20894,7 @@ export class Sandbox {
   sync(alpha = 1) {
     this.renderPosition.copy(this.player.translation()).lerp(this.previous, 1 - alpha)
     for (const p of this.props) {
-      if (p.destroyed || !p.body.isEnabled()) {
+      if (p.destroyed || p.streamDisabled || !p.body.isEnabled()) {
         p.shade.visible = false
         continue
       }

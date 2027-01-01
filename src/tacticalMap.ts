@@ -74,11 +74,24 @@ const MINI_RADAR_OPEN_WORLD_RADIUS = 230
 
 // Cached Voronoi territory influence canvas for Sector 06 (redrawn only when ownership changes!)
 let _voronoiCanvas: HTMLCanvasElement | null = null
-let _voronoiKey = ''
+let _voronoiKey = -1
+
+const VORONOI_STATUS_CODE: Record<TerritoryBaseStatus, number> = {
+  hostile: 0,
+  capturing: 1,
+  captured: 2,
+  contested: 3,
+  core_destroyed: 4,
+  destroyed: 5,
+}
 
 function getTerritoryVoronoiOverlay(g: Sandbox): HTMLCanvasElement | null {
   if (!g.sector.openWorld || !g.territory.active) return null
-  const key = g.territory.bases.map((b) => `${b.spec.id}:${b.status}`).join('|')
+  let key = 0
+  const bases = g.territory.bases
+  for (let i = 0; i < bases.length; i++) {
+    key = (key << 3) | (VORONOI_STATUS_CODE[bases[i].status] & 7)
+  }
   if (_voronoiCanvas && _voronoiKey === key) return _voronoiCanvas
 
   const size = 144
@@ -249,6 +262,45 @@ function getMapTransform(
   }
 }
 
+/** Clamp `view.zoom`, `view.centerX`, and `view.centerZ` strictly to the valid visible map bounds. */
+export function clampTacticalMapView(g: Sandbox, view: TacticalMapView) {
+  const meta = g.sector.mapConfig ?? FALLBACK_META[g.mode] ?? FALLBACK_META.sandbox
+  const zoom = Math.max(1.0, Math.min(4.5, Number.isFinite(view.zoom) ? view.zoom : 1.0))
+  view.zoom = zoom <= 1.01 ? 1.0 : zoom
+  const defaultCx = (meta.minX + meta.maxX) * 0.5
+  const defaultCz = (meta.minZ + meta.maxZ) * 0.5
+  if (view.zoom <= 1.001) {
+    view.centerX = defaultCx
+    view.centerZ = defaultCz
+    return
+  }
+  const halfX = Math.max(1, meta.maxX - meta.minX) / (2 * view.zoom)
+  const halfZ = Math.max(1, meta.maxZ - meta.minZ) / (2 * view.zoom)
+  const cx = Number.isFinite(view.centerX) ? view.centerX : defaultCx
+  const cz = Number.isFinite(view.centerZ) ? view.centerZ : defaultCz
+  view.centerX = Math.max(meta.minX + halfX, Math.min(meta.maxX - halfX, cx))
+  view.centerZ = Math.max(meta.minZ + halfZ, Math.min(meta.maxZ - halfZ, cz))
+}
+
+/** Convert a client mouse coordinate on the tactical map canvas into world `(worldX, worldZ)` (or null if outside visible bounds). */
+export function mapClientToWorld(
+  canvas: HTMLCanvasElement,
+  g: Sandbox,
+  clientX: number,
+  clientY: number,
+  view?: TacticalMapView,
+): { worldX: number; worldZ: number } | null {
+  const rect = canvas.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return null
+  const px = ((clientX - rect.left) / rect.width) * canvas.width
+  const py = ((clientY - rect.top) / rect.height) * canvas.height
+  const xf = getMapTransform(canvas, g, true, view)
+  const wx = xf.toWorldX(px)
+  const wz = xf.toWorldZ(py)
+  if (wx < xf.viewMinX || wx > xf.viewMaxX || wz < xf.viewMinZ || wz > xf.viewMaxZ) return null
+  return { worldX: wx, worldZ: wz }
+}
+
 /**
  * Hit-test a mouse click/hover position on the [Tab] Strategic Battle Map canvas (pan/zoom aware!).
  */
@@ -266,7 +318,7 @@ export function hitTestTacticalMap(
   const xf = getMapTransform(canvas, g, true, view)
   const wx = xf.toWorldX(px)
   const wz = xf.toWorldZ(py)
-  if (wx < xf.meta.minX || wx > xf.meta.maxX || wz < xf.meta.minZ || wz > xf.meta.maxZ) {
+  if (wx < xf.viewMinX || wx > xf.viewMaxX || wz < xf.viewMinZ || wz > xf.viewMaxZ) {
     return null
   }
 
@@ -326,6 +378,12 @@ export function renderTacticalMap(
   const xf = getMapTransform(canvas, g, fullMode, view)
   const { meta, scale, offX, offY, spanX, spanZ, viewMinX, viewMaxX, viewMinZ, viewMaxZ, toX, toY } = xf
   const ow = g.sector.openWorld
+  const owPerks = ow ? ow.director.getPerks(g.territory) : null
+  const invScale = 1 / Math.max(1e-4, scale)
+  const padIcon = (fullMode ? 18 : 10) * invScale
+  const padLabel = (fullMode ? 76 : 16) * invScale
+  const inView = (x: number, z: number, margin: number) =>
+    x + margin >= viewMinX && x - margin <= viewMaxX && z + margin >= viewMinZ && z - margin <= viewMaxZ
 
   // Background slate
   ctx.clearRect(0, 0, w, h)
@@ -407,6 +465,8 @@ export function renderTacticalMap(
 
   // Terrain landmarks, roads, ridges, FOB & stronghold structures
   for (const r of meta.rects) {
+    const rMargin = Math.max(r.w, r.d) * 0.5 + (fullMode && r.label ? padLabel : padIcon)
+    if (!inView(r.x, r.z, rMargin)) continue
     const rx = toX(r.x - r.w * 0.5)
     const ry = toY(r.z - r.d * 0.5)
     const rw = r.w * scale
@@ -491,14 +551,14 @@ export function renderTacticalMap(
   }
 
   // Sector 06 Minor Roadside POIs (Roadblocks, Watchtowers, Crashed Pods, Caches)
-  if (ow) {
-    const perks = ow.director.getPerks(g.territory)
+  if (ow && owPerks) {
     for (const poi of ow.director.pois) {
+      if (!inView(poi.spec.x, poi.spec.z, padIcon)) continue
       const px = toX(poi.spec.x)
       const py = toY(poi.spec.z)
       const distPlayer = Math.hypot(poi.spec.x - g.renderPosition.x, poi.spec.z - g.renderPosition.z)
       // Reveal all POIs when Recon Grid perk is active, or within 380m, or if already cleared/crashed pod
-      if (!perks.reconGrid && distPlayer > 380 && !poi.cleared && poi.spec.kind !== 'crashed_pod') continue
+      if (!owPerks.reconGrid && distPlayer > 380 && !poi.cleared && poi.spec.kind !== 'crashed_pod') continue
       const r = fullMode ? 4.4 : 3.0
       ctx.save()
       ctx.translate(px, py)
@@ -538,6 +598,7 @@ export function renderTacticalMap(
   if (g.territory.active) {
     const sh = g.sector.stronghold
     for (const b of g.territory.bases) {
+      if (!inView(b.spec.center.x, b.spec.center.z, b.spec.radius + padLabel)) continue
       const bx = toX(b.spec.center.x)
       const by = toY(b.spec.center.z)
       const rad = Math.max(fullMode ? 14 : 7, b.spec.radius * scale * 0.86)
@@ -644,6 +705,7 @@ export function renderTacticalMap(
   if (sh) {
     for (const s of sh.subsystems) {
       if (s.kind === 'aa_radar' && s.state !== 'destroyed' && s.state !== 'captured') {
+        if (!inView(s.aaCenter.x, s.aaCenter.z, s.aaRadius + 10)) continue
         const ax = toX(s.aaCenter.x)
         const ay = toY(s.aaCenter.z)
         const ar = s.aaRadius * scale
@@ -664,6 +726,7 @@ export function renderTacticalMap(
     const showHardwareDetail = !ow || !fullMode || (view?.zoom ?? 1) >= 1.75
     if (showHardwareDetail) {
       for (const t of sh.turrets) {
+        if (!inView(t.pos.x, t.pos.z, padIcon)) continue
         const tx = toX(t.pos.x)
         const ty = toY(t.pos.z)
         const r = fullMode ? 4.2 : 2.5
@@ -690,6 +753,7 @@ export function renderTacticalMap(
       }
 
       for (const s of sh.subsystems) {
+        if (!inView(s.pos.x, s.pos.z, fullMode ? padLabel : padIcon)) continue
         const sx = toX(s.pos.x)
         const sy = toY(s.pos.z)
         const rad = fullMode ? (s.kind === 'core' ? 6.5 : 4.8) : s.kind === 'core' ? 4.0 : 3.0
@@ -724,11 +788,11 @@ export function renderTacticalMap(
   }
 
   // Sector 06 Virtualized A-Life Patrols & Offscreen Frontline Skirmish Flash Markers!
-  if (ow) {
-    const perks = ow.director.getPerks(g.territory)
+  if (ow && owPerks) {
     for (const sq of ow.director.squads) {
       if (sq.hydrated || sq.kind !== 'patrol' || sq.members.length === 0) continue
-      if (sq.team === 'enemy' && !perks.reconGrid) {
+      if (!inView(sq.pos.x, sq.pos.z, padIcon)) continue
+      if (sq.team === 'enemy' && !owPerks.reconGrid) {
         if (Math.hypot(sq.pos.x - g.renderPosition.x, sq.pos.z - g.renderPosition.z) > 360) continue
       }
       const px = toX(sq.pos.x)
@@ -747,6 +811,7 @@ export function renderTacticalMap(
     }
 
     for (const sk of ow.director.getActiveSkirmishes()) {
+      if (!inView(sk.x, sk.z, padLabel)) continue
       const sx = toX(sk.x)
       const sy = toY(sk.z)
       const pulse = 0.5 + 0.5 * Math.sin(g.time * 9.0)
@@ -828,6 +893,7 @@ export function renderTacticalMap(
     const b = g.bots[i]
     if (!b.anatomy.alive || b.ai.extracted) continue
     const bp = b.body.translation()
+    if (!inView(bp.x, bp.z, padIcon)) continue
     const bx = toX(bp.x)
     const by = toY(bp.z)
     if (b.team === 'friendly') {

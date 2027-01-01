@@ -483,10 +483,29 @@ export function sampleRegionId(x: number, z: number): OpenWorldRegionId {
 }
 
 const _tmpRegW = { sunstone: 0, redrock: 0, alkali: 0, ironspine: 0 }
+const _tmpHeightRegW = { sunstone: 0, redrock: 0, alkali: 0, ironspine: 0 }
+const _tmpRoad = { dist: 0, roadY: 0, roadMask: 0, gradeMask: 0 }
+const _tmpMatRoad = { dist: 0, roadY: 0, roadMask: 0, gradeMask: 0 }
+
+const BASE_PADS_FAST = OPEN_WORLD_BASE_BLUEPRINTS.map((b) => ({
+  x: b.x,
+  z: b.z,
+  padY: b.padY,
+  flatRadius: b.flatRadius,
+  flatRadiusSq: b.flatRadius * b.flatRadius,
+  blendRadius: b.blendRadius,
+  blendRadiusSq: b.blendRadius * b.blendRadius,
+  matPadOuter: b.flatRadius + 4,
+  matPadOuterSq: (b.flatRadius + 4) * (b.flatRadius + 4),
+}))
 
 /** Compute minimum distance & interpolated elevation to the highway/canyon road network. */
-export function sampleRoadProximity(x: number, z: number): { dist: number; roadY: number; roadMask: number; gradeMask: number } {
-  let bestDist = 1e9
+export function sampleRoadProximity(
+  x: number,
+  z: number,
+  out = { dist: 0, roadY: 0, roadMask: 0, gradeMask: 0 },
+): { dist: number; roadY: number; roadMask: number; gradeMask: number } {
+  let bestDistSq = 1e18
   let bestY = 0
   let bestHalfW = 6
   let bestBlendW = 24
@@ -496,9 +515,11 @@ export function sampleRoadProximity(x: number, z: number): { dist: number; roadY
     const t = clamp01(((x - r.ax) * r.dx + (z - r.az) * r.dz) * r.invLenSq)
     const px = r.ax + r.dx * t
     const pz = r.az + r.dz * t
-    const d = Math.hypot(x - px, z - pz)
-    if (d < bestDist) {
-      bestDist = d
+    const dx = x - px
+    const dz = z - pz
+    const dSq = dx * dx + dz * dz
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq
       // Smooth S-curve along vertical road grade so approaches level nicely into base pads
       const ts = t * t * (3 - 2 * t)
       bestY = r.ay + r.dy * ts
@@ -506,13 +527,25 @@ export function sampleRoadProximity(x: number, z: number): { dist: number; roadY
       bestBlendW = r.blendW
     }
   }
+  const bestDist = bestDistSq < 1e17 ? Math.sqrt(bestDistSq) : 1e9
   if (bestDist >= bestBlendW) {
-    return { dist: bestDist, roadY: 0, roadMask: 0, gradeMask: 0 }
+    out.dist = bestDist
+    out.roadY = 0
+    out.roadMask = 0
+    out.gradeMask = 0
+    return out
   }
-  const roadMask = 1 - smoothstep(bestHalfW - 1.2, bestHalfW + 1.6, bestDist)
-  const gradeMask = 1 - smoothstep(bestHalfW + 0.5, bestBlendW, bestDist)
-  return { dist: bestDist, roadY: bestY, roadMask, gradeMask }
+  out.dist = bestDist
+  out.roadY = bestY
+  out.roadMask = 1 - smoothstep(bestHalfW - 1.2, bestHalfW + 1.6, bestDist)
+  out.gradeMask = 1 - smoothstep(bestHalfW + 0.5, bestBlendW, bestDist)
+  return out
 }
+
+const ROAD_GRADED_POIS = OPEN_WORLD_MINOR_POIS.map((poi) => {
+  const r = sampleRoadProximity(poi.x, poi.z)
+  return { x: poi.x, z: poi.z, roadY: r.roadY, gradeMask: r.gradeMask }
+}).filter((p) => p.gradeMask > 0.35)
 
 /**
  * Deterministic continuous sculpted desert badlands heightfield at world `(x, z)`.
@@ -525,37 +558,48 @@ export function sampleRoadProximity(x: number, z: number): { dist: number; roadY
  * - Impassable perimeter canyon rim cliffs rising `+52m..+72m` beyond `±585m`!
  */
 export function sampleTerrainHeight(x: number, z: number): number {
-  const w = sampleRegionWeights(x, z, _tmpRegW)
+  // Fast exact early-return inside any engineered flat base pad (all 9 pads are disjoint and inside ±495m < 568m)
+  for (let i = 0; i < BASE_PADS_FAST.length; i++) {
+    const b = BASE_PADS_FAST[i]
+    const dx = x - b.x
+    const dz = z - b.z
+    if (dx * dx + dz * dz <= b.flatRadiusSq) return b.padY
+  }
 
-  // Macro & medium terrain noise
+  const w = sampleRegionWeights(x, z, _tmpHeightRegW)
+  const edgeDist = Math.max(Math.abs(x), Math.abs(z))
+
+  // Macro & medium terrain noise (compute ridge octave only where Redrock, Ironspine, or perimeter rim uses it!)
   const nBroad = fbm2(x * 0.0042 + 11.3, z * 0.0042 - 7.1)
-  const nRidge = 1.0 - Math.abs(fbm2(x * 0.0078 - 3.4, z * 0.0078 + 19.2) * 2.0 - 1.0)
+  const needRidge = w.redrock > 0 || w.ironspine > 0 || edgeDist > 568
+  const nRidge = needRidge
+    ? 1.0 - Math.abs(fbm2(x * 0.0078 - 3.4, z * 0.0078 + 19.2) * 2.0 - 1.0)
+    : 0
   const nDetail = vnoise2(x * 0.024 + 5.7, z * 0.024 - 13.1)
 
   // Region 1: Sunstone Basin — gentle sweeping desert dunes
-  const hSunstone = 0.6 + nBroad * 3.4 + (nDetail - 0.5) * 0.6
+  let h = (0.6 + nBroad * 3.4 + (nDetail - 0.5) * 0.6) * w.sunstone
 
   // Region 2: Redrock Mesa Highlands — stepped sandstone terraces & mesas
-  const rawMesa = 3.5 + nBroad * 15.5 + nRidge * 5.2
-  // Terraced step shaping (crisp Monument-Valley benches while staying smooth enough to climb/navigate)
-  const stepH = 4.2
-  const k = rawMesa / stepH
-  const kFloor = Math.floor(k)
-  const kFrac = k - kFloor
-  const terraced = (kFloor + smoothstep(0.18, 0.82, kFrac)) * stepH
-  const hRedrock = terraced + (nDetail - 0.5) * 0.55
+  if (w.redrock > 0) {
+    const rawMesa = 3.5 + nBroad * 15.5 + nRidge * 5.2
+    const stepH = 4.2
+    const k = rawMesa / stepH
+    const kFloor = Math.floor(k)
+    const kFrac = k - kFloor
+    const terraced = (kFloor + smoothstep(0.18, 0.82, kFrac)) * stepH
+    h += (terraced + (nDetail - 0.5) * 0.55) * w.redrock
+  }
 
   // Region 3: Alkali Salt Flats — ultra-flat sun-baked dry lakebed with subtle rim ripples
-  const hAlkali = Math.max(0, (nBroad - 0.35) * 1.4 + (nDetail - 0.5) * 0.25)
+  if (w.alkali > 0) {
+    h += Math.max(0, (nBroad - 0.35) * 1.4 + (nDetail - 0.5) * 0.25) * w.alkali
+  }
 
   // Region 4: Ironspine Canyon — rugged dark volcanic/sandstone ridges
-  const hIronspine = 4.2 + nBroad * 11.0 + nRidge * 7.8 + (nDetail - 0.5) * 0.85
-
-  let h =
-    hSunstone * w.sunstone +
-    hRedrock * w.redrock +
-    hAlkali * w.alkali +
-    hIronspine * w.ironspine
+  if (w.ironspine > 0) {
+    h += (4.2 + nBroad * 11.0 + nRidge * 7.8 + (nDetail - 0.5) * 0.85) * w.ironspine
+  }
 
   // Keep a broad scenic open valley along the central north-south corridor so distant vistas pop!
   const centralValley = 1 - smoothstep(42, 130, Math.abs(x))
@@ -563,48 +607,36 @@ export function sampleTerrainHeight(x: number, z: number): number {
   h = h * (1 - centralValley * valleySpan * 0.48) + 1.2 * (centralValley * valleySpan * 0.48)
 
   // Apply road corridor grading so roads stay cleanly walkable/sprintable across hills & canyons
-  const road = sampleRoadProximity(x, z)
+  const road = sampleRoadProximity(x, z, _tmpRoad)
   if (road.gradeMask > 0) {
     h = h * (1 - road.gradeMask) + road.roadY * road.gradeMask
   }
 
-  // Smoothly flatten minor POI footprints slightly so roadblocks/watchtowers sit evenly
-  for (let i = 0; i < OPEN_WORLD_MINOR_POIS.length; i++) {
-    const poi = OPEN_WORLD_MINOR_POIS[i]
+  // Smoothly flatten road-graded minor POI footprints so roadblocks/watchtowers sit evenly
+  for (let i = 0; i < ROAD_GRADED_POIS.length; i++) {
+    const poi = ROAD_GRADED_POIS[i]
     const dx = x - poi.x
     const dz = z - poi.z
     const dSq = dx * dx + dz * dz
-    if (dSq > 36 * 36) continue
-    const d = Math.sqrt(dSq)
-    // Sample base height at POI center (without recursive call — use smoothed local clamp)
-    const blend = 1 - smoothstep(10, 26, d)
+    if (dSq >= 26 * 26) continue
+    const blend = 1 - smoothstep(10, 26, Math.sqrt(dSq))
     if (blend > 0) {
-      // Gentle local leveling toward rounded meter terrace near POI
-      const poiRoad = sampleRoadProximity(poi.x, poi.z)
-      if (poiRoad.gradeMask > 0.35) {
-        h = h * (1 - blend * 0.85) + poiRoad.roadY * (blend * 0.85)
-      }
+      h = h * (1 - blend * 0.85) + poi.roadY * (blend * 0.85)
     }
   }
 
-  // Apply exact engineered flat pads for all 9 major bases (highest priority inside pad!)
-  for (let i = 0; i < OPEN_WORLD_BASE_BLUEPRINTS.length; i++) {
-    const b = OPEN_WORLD_BASE_BLUEPRINTS[i]
+  // Apply smooth apron blends for all 9 major bases
+  for (let i = 0; i < BASE_PADS_FAST.length; i++) {
+    const b = BASE_PADS_FAST[i]
     const dx = x - b.x
     const dz = z - b.z
     const dSq = dx * dx + dz * dz
-    if (dSq >= b.blendRadius * b.blendRadius) continue
-    const d = Math.sqrt(dSq)
-    if (d <= b.flatRadius) {
-      h = b.padY
-      break
-    }
-    const padBlend = 1 - smoothstep(b.flatRadius, b.blendRadius, d)
+    if (dSq >= b.blendRadiusSq) continue
+    const padBlend = 1 - smoothstep(b.flatRadius, b.blendRadius, Math.sqrt(dSq))
     h = h * (1 - padBlend) + b.padY * padBlend
   }
 
   // Impassable natural perimeter canyon rim cliffs past ±580m (no invisible-box edges!)
-  const edgeDist = Math.max(Math.abs(x), Math.abs(z))
   if (edgeDist > 568) {
     const rimT = smoothstep(568, 636, edgeDist)
     const rimCrag = 0.72 + 0.56 * nRidge + 0.25 * nBroad
@@ -646,15 +678,17 @@ export function sampleTerrainMaterialWeights(
 ) {
   const reg = sampleRegionWeights(x, z, _tmpRegW)
   const slope = sampleTerrainSlope(x, z)
-  const road = sampleRoadProximity(x, z)
+  const road = sampleRoadProximity(x, z, _tmpMatRoad)
 
   // Check if inside any base flat pad
   let padMask = 0
-  for (let i = 0; i < OPEN_WORLD_BASE_BLUEPRINTS.length; i++) {
-    const b = OPEN_WORLD_BASE_BLUEPRINTS[i]
-    const d = Math.hypot(x - b.x, z - b.z)
-    if (d < b.flatRadius + 4) {
-      padMask = Math.max(padMask, 1 - smoothstep(b.flatRadius - 2, b.flatRadius + 4, d))
+  for (let i = 0; i < BASE_PADS_FAST.length; i++) {
+    const b = BASE_PADS_FAST[i]
+    const dx = x - b.x
+    const dz = z - b.z
+    const dSq = dx * dx + dz * dz
+    if (dSq < b.matPadOuterSq) {
+      padMask = Math.max(padMask, 1 - smoothstep(b.flatRadius - 2, b.matPadOuter, Math.sqrt(dSq)))
     }
   }
 
@@ -672,11 +706,13 @@ export function sampleTerrainMaterialWeights(
 }
 
 export function sampleTerrainSurface(x: number, z: number): SurfaceType {
-  for (let i = 0; i < OPEN_WORLD_BASE_BLUEPRINTS.length; i++) {
-    const b = OPEN_WORLD_BASE_BLUEPRINTS[i]
-    if (Math.hypot(x - b.x, z - b.z) <= b.flatRadius) return 'concrete'
+  for (let i = 0; i < BASE_PADS_FAST.length; i++) {
+    const b = BASE_PADS_FAST[i]
+    const dx = x - b.x
+    const dz = z - b.z
+    if (dx * dx + dz * dz <= b.flatRadiusSq) return 'concrete'
   }
-  const road = sampleRoadProximity(x, z)
+  const road = sampleRoadProximity(x, z, _tmpMatRoad)
   if (road.roadMask > 0.45) return 'concrete'
   return 'sand'
 }

@@ -587,14 +587,18 @@ export class TerritoryController {
     sector: SectorInstance,
     preferredBaseId?: string,
   ): TerritoryBaseState | null {
-    if (!this.active || this.activeRaidBaseId || !this.isCitadelStanding()) return null
+    const isOpenWorld = sector.missionKind === 'openworld'
+    if (!this.active || this.activeRaidBaseId) return null
+    if (isOpenWorld ? this.hostileCount <= 0 : !this.isCitadelStanding()) return null
     let target: TerritoryBaseState | undefined
     if (preferredBaseId) {
       const cand = this.baseMap.get(preferredBaseId)
       if (cand && cand.status === 'captured') target = cand
     }
     if (!target) {
-      const captured = this.bases.filter((b) => b.status === 'captured' && b.spec.perkId !== 'domination')
+      const captured = this.bases.filter(
+        (b) => b.status === 'captured' && (isOpenWorld || b.spec.perkId !== 'domination'),
+      )
       if (captured.length === 0) return null
       // Prefer highest-tier captured base (or most strategically valuable)
       captured.sort((a, b) => b.spec.tier - a.spec.tier)

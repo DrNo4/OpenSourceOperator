@@ -8,6 +8,8 @@ export type CarveMode = 'he' | 'nova'
 export type CarveOptions = {
   heavyRubble?: boolean
   mega?: boolean
+  /** External heightfield crater (e.g. Sector 06 TerrainChunkManager) for GPU carveFloorOnly slab cutouts without spawning duplicate CSG floor patches. */
+  externalGround?: { floorY: number; groundRadius: number }
 }
 
 export type CarvableBoxSpec = {
@@ -76,6 +78,7 @@ type TrackedBox = CarvableBoxSpec & {
   carved: boolean
   collapsed: boolean
   craterRemoved: boolean
+  streamDisabled: boolean
   initiallyGrounded: boolean
   leaves: LocalBox[]
   subColliders: R.Collider[]
@@ -91,6 +94,7 @@ export type CarveRecord = {
   groundRadius: number
   floorY: number
   maxCraterDepth: number
+  externalGround?: boolean
 }
 
 type CapUniformBag = {
@@ -1996,6 +2000,8 @@ export class WorldDestructionSystem {
   private collapseUsedBuckets: number[][] = []
   private collapseSeenStamp = new Int32Array(0)
   private collapseStampCounter = 0
+  private externalBaseHeightFn: ((x: number, z: number) => number) | null = null
+  private externalCraterHeightFn: ((x: number, z: number) => number) | null = null
 
   get groundCraterVersion(): number {
     return this._groundCraterVersion
@@ -2057,8 +2063,17 @@ export class WorldDestructionSystem {
   }
 
   /** Register sector static colliders & static meshes; carving shaders activate lazily on first HE/Nova carve (zero overhead beforehand!). */
-  bindSector(sectorRoot: T.Object3D, specs: readonly CarvableBoxSpec[]) {
+  bindSector(
+    sectorRoot: T.Object3D,
+    specs: readonly CarvableBoxSpec[],
+    opts?: {
+      externalBaseHeightFn?: (x: number, z: number) => number
+      externalCraterHeightFn?: (x: number, z: number) => number
+    },
+  ) {
     this.clearBeforeSectorDispose()
+    this.externalBaseHeightFn = opts?.externalBaseHeightFn ?? null
+    this.externalCraterHeightFn = opts?.externalCraterHeightFn ?? null
 
     for (const sp of specs) {
       this.boxes.push({
@@ -2068,6 +2083,7 @@ export class WorldDestructionSystem {
         carved: false,
         collapsed: false,
         craterRemoved: false,
+        streamDisabled: false,
         initiallyGrounded: false,
         leaves: [
           {
@@ -2451,11 +2467,19 @@ export class WorldDestructionSystem {
       tb.leaves = [fullBox]
       tb.carved = false
       if (tb.collider) {
-        const wasDisabled = !tb.collider.isEnabled()
-        tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
-        tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
-        tb.collider.setEnabled(true)
-        if (tb.isFloor && wasDisabled) this.pendingFloorBroadphaseSync = true
+        if (tb.streamDisabled) {
+          if (tb.collider.isEnabled()) {
+            tb.collider.setCollisionGroups(0)
+            tb.collider.setSolverGroups(0)
+            tb.collider.setEnabled(false)
+          }
+        } else {
+          const wasDisabled = !tb.collider.isEnabled()
+          tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
+          tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
+          tb.collider.setEnabled(true)
+          if (tb.isFloor && wasDisabled) this.pendingFloorBroadphaseSync = true
+        }
       }
       if (tb.attachedObjects) {
         for (const obj of tb.attachedObjects) obj.visible = true
@@ -2518,7 +2542,7 @@ export class WorldDestructionSystem {
           oldToNewIdx[i] = -1
           purgedRecords.push(rec)
           purgedIds.add(rec.id)
-          if (rec.groundRadius >= 0.45) purgedHadGround = true
+          if (!rec.externalGround && rec.groundRadius >= 0.45) purgedHadGround = true
         } else {
           oldToNewIdx[i] = survivingRecords.length
           survivingRecords.push(rec)
@@ -2650,25 +2674,53 @@ export class WorldDestructionSystem {
    * AND restore original intact colliders for boxes in that zone (enables infinite open-world destroy + rebuild!).
    */
   reclaimCarvesInZone(center: Vec, radius: number, restoreOriginalColliders = true) {
-    this.clearZoneCarvings(center, radius, true)
+    this.clearZoneCarvings(center, radius, true, !restoreOriginalColliders)
     let dirty = false
     if (restoreOriginalColliders) {
       for (const tb of this.boxes) {
         if (!tb.isBase || !tb.collider) continue
         const d = Math.hypot(tb.x - center.x, tb.z - center.z)
         if (d > radius + Math.max(tb.w, tb.d) * 0.5) continue
+        tb.craterRemoved = false
         tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
         tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
         tb.collider.setEnabled(true)
         dirty = true
       }
     }
-    const children = this.heRubbleGroup.children
-    for (let i = children.length - 1; i >= 0; i--) {
-      const ch = children[i]
-      if (Math.hypot(ch.position.x - center.x, ch.position.z - center.z) <= radius + 4) {
-        this.removeRubbleNode(ch)
+    if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
+  }
+
+  /**
+   * Keep carved/collapsed Rapier colliders in sync when a multi-base open-world cell streams in or out:
+   * - Dehydrated (`showIntact = false`): disables all `subColliders` for carved walls in this base.
+   * - Re-hydrated (`showIntact = true`): keeps original uncarved `tb.collider` disabled on carved/collapsed walls
+   *   and re-enables only surviving carved `subColliders` (prevents invisible solid walls over open breaches!).
+   */
+  syncZoneColliderStreaming(intactHandles: ReadonlySet<number>, showIntact: boolean) {
+    let dirty = false
+    const grp = showIntact ? DEFAULT_COLLIDER_GROUPS : 0
+    for (let i = 0; i < this.boxes.length; i++) {
+      const tb = this.boxes[i]
+      if (!tb.collider || !intactHandles.has(tb.collider.handle)) continue
+      tb.streamDisabled = !showIntact
+      if (!tb.carved && !tb.collapsed) continue
+      if (tb.collider.isEnabled()) {
+        tb.collider.setCollisionGroups(0)
+        tb.collider.setSolverGroups(0)
+        tb.collider.setEnabled(false)
         dirty = true
+      }
+      const subOn = showIntact && !tb.collapsed
+      const subGrp = subOn ? grp : 0
+      for (let j = 0; j < tb.subColliders.length; j++) {
+        const sc = tb.subColliders[j]
+        if (sc.isEnabled() !== subOn) {
+          sc.setCollisionGroups(subGrp)
+          sc.setSolverGroups(subGrp)
+          sc.setEnabled(subOn)
+          dirty = true
+        }
       }
     }
     if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
@@ -2688,7 +2740,7 @@ export class WorldDestructionSystem {
    * Purge carved walls/collapses (and optionally ground craters when `includeFloors = true`) strictly inside
    * a single base's zone `(center, radius)` without disturbing other bases in multi-base open-world theaters!
    */
-  clearZoneCarvings(center: Vec, radius: number, includeFloors: boolean) {
+  clearZoneCarvings(center: Vec, radius: number, includeFloors: boolean, markCraterRemoved = true) {
     let dirty = false
     const zoneBoxes: TrackedBox[] = []
     for (const tb of this.boxes) {
@@ -2706,7 +2758,7 @@ export class WorldDestructionSystem {
       }
       tb.carved = false
       tb.collapsed = false
-      if (!tb.isFloor) tb.craterRemoved = true
+      if (!tb.isFloor) tb.craterRemoved = markCraterRemoved
       tb.leaves = [this.fullLocalBox(tb)]
       if (tb.attachedObjects) {
         for (const obj of tb.attachedObjects) obj.visible = true
@@ -2747,7 +2799,7 @@ export class WorldDestructionSystem {
           oldToNewIdx[i] = -1
           purgedRecords.push(rec)
           purgedIds.add(rec.id)
-          if (rec.groundRadius >= 0.45) purgedHadGround = true
+          if (!rec.externalGround && rec.groundRadius >= 0.45) purgedHadGround = true
         } else {
           oldToNewIdx[i] = survivingRecords.length
           survivingRecords.push(rec)
@@ -2881,7 +2933,7 @@ export class WorldDestructionSystem {
     const rSq = radius * radius
     for (let i = 0; i < this.records.length; i++) {
       const rec = this.records[i]
-      if (rec.groundRadius < 0.45) continue
+      if (rec.externalGround || rec.groundRadius < 0.45) continue
       const dx = rec.center.x - center.x
       const dz = rec.center.z - center.z
       if (dx * dx + dz * dz <= rSq) return true
@@ -2898,7 +2950,7 @@ export class WorldDestructionSystem {
     let maxZ = -Infinity
     for (let i = 0; i < this.records.length; i++) {
       const rec = this.records[i]
-      if (rec.groundRadius < 0.45) continue
+      if (rec.externalGround || rec.groundRadius < 0.45) continue
       this.groundIdxBuf.push(this.groundRecords.length)
       this.groundRecords.push(rec)
       const lim = rec.groundRadius + 0.95
@@ -2919,6 +2971,7 @@ export class WorldDestructionSystem {
   /** Resolve the highest active terrain floor (`isFloor`) top elevation at `(x, z)` at or below `refY + max(0.75, floorThickness)`. */
   resolveTerrainFloorY(x: number, z: number, refY: number): number {
     let bestY = 0
+    let matchedBox = false
     for (let i = 0; i < this.boxes.length; i++) {
       const tb = this.boxes[i]
       if (!tb.isFloor || tb.indestructible || tb.collapsed) continue
@@ -2933,6 +2986,10 @@ export class WorldDestructionSystem {
       const lz = dx * tb.sin + dz * tb.cos
       if (Math.abs(lz) > tb.d * 0.5) continue
       bestY = topY
+      matchedBox = true
+    }
+    if (!matchedBox && this.externalBaseHeightFn) {
+      return this.externalBaseHeightFn(x, z)
     }
     return bestY
   }
@@ -2947,6 +3004,7 @@ export class WorldDestructionSystem {
       z < this.groundMinZ ||
       z > this.groundMaxZ
     ) {
+      if (n === 0 && this.externalCraterHeightFn) return this.externalCraterHeightFn(x, z)
       return baseY
     }
     const rimY = baseY + CRATER_RIM_Y
@@ -3127,16 +3185,27 @@ export class WorldDestructionSystem {
    * Exact CPU parity test for whether world point (x, y, z) lies inside ANY surviving solid architectural volume
    * (non-floor TrackedBox leaf, or un-cratered ground at y <= 0.08) and NOT inside a carved void or collapsed region.
    */
-  hasSolidSupportAt(x: number, y: number, z: number, pad = 0.06, includeVisualOnly = true): boolean {
+  hasSolidSupportAt(
+    x: number,
+    y: number,
+    z: number,
+    pad = 0.06,
+    includeVisualOnly = true,
+    ignoreDisabled = false,
+  ): boolean {
     if (this.isPointCarved(x, y, z, -0.02)) return false
     if (this.isPointCollapsed(x, y, z, 0)) return false
+    if (this.externalCraterHeightFn) {
+      const th = this.externalCraterHeightFn(x, z)
+      if (Math.abs(y - th) <= 0.16) return true
+    }
     if (y <= 0.08) {
       if (this.sampleGroundHeight(x, z, 0) >= y - 0.14) return true
     } else {
       for (let i = 0; i < this.boxes.length; i++) {
         const tb = this.boxes[i]
         if (!tb.isFloor || tb.collapsed || tb.leaves.length === 0) continue
-        if (!tb.carved && tb.collider && !tb.collider.isEnabled()) continue
+        if (!ignoreDisabled && !tb.carved && tb.collider && !tb.collider.isEnabled()) continue
         const topY = tb.y + tb.h * 0.5
         if (topY <= 0.15 || Math.abs(y - topY) > 0.16) continue
         const dx = x - tb.x
@@ -3152,7 +3221,7 @@ export class WorldDestructionSystem {
       const tb = this.boxes[i]
       if (tb.isFloor || tb.collapsed || tb.craterRemoved || tb.leaves.length === 0) continue
       if (!includeVisualOnly && tb.visualOnly) continue
-      if (!tb.carved && tb.collider && !tb.collider.isEnabled()) continue
+      if (!ignoreDisabled && (tb.streamDisabled || (!tb.carved && tb.collider && !tb.collider.isEnabled()))) continue
       const dy = y - tb.y
       if (Math.abs(dy) > tb.h * 0.5 + pad) continue
       const dx = x - tb.x
@@ -3291,9 +3360,14 @@ export class WorldDestructionSystem {
         floorY = topY
         break
       }
+      if (floorY < 0 && this.externalBaseHeightFn) {
+        const th = this.externalBaseHeightFn(n.wx, n.wz)
+        if (Math.abs(n.aMinY - th) <= 0.35) floorY = th
+      }
     }
     if (floorY < 0) return false
-    if (!checkCraters || this.groundRecords.length === 0) return true
+    if (!checkCraters) return true
+    if (this.groundRecords.length === 0 && !this.externalCraterHeightFn) return true
     const maxDrop = 0.42
     const checkPt = (sx: number, sz: number): boolean =>
       this.sampleGroundHeight(sx, sz, floorY) >= n.aMinY - maxDrop
@@ -3364,7 +3438,7 @@ export class WorldDestructionSystem {
     for (let i = 0; i < this.boxes.length; i++) {
       const tb = this.boxes[i]
       if (tb.isFloor || tb.collapsed || tb.craterRemoved || !tb.initiallyGrounded || tb.leaves.length === 0) continue
-      if (!tb.carved && tb.collider && !tb.collider.isEnabled()) continue
+      if (tb.streamDisabled || (!tb.carved && tb.collider && !tb.collider.isEnabled())) continue
       for (let li = 0; li < tb.leaves.length; li++) {
         const lf = tb.leaves[li]
         if (lf.maxX - lf.minX < 0.05 || lf.maxY - lf.minY < 0.05 || lf.maxZ - lf.minZ < 0.05) continue
@@ -3667,6 +3741,7 @@ export class WorldDestructionSystem {
       this.recycleOldestCaps()
       this.pruneHeRubbleForRecordIds(evicted.id)
     }
+    const extGround = opts?.externalGround && opts.externalGround.groundRadius >= 0.45 ? opts.externalGround : undefined
     const rec: CarveRecord = {
       id: this.nextRecordId++,
       center: center.clone(),
@@ -3674,9 +3749,10 @@ export class WorldDestructionSystem {
       mode,
       heat: 1.0,
       seed,
-      groundRadius: groundRad,
-      floorY,
+      groundRadius: extGround ? extGround.groundRadius : groundRad,
+      floorY: extGround ? extGround.floorY : floorY,
       maxCraterDepth,
+      externalGround: !!extGround,
     }
     this.records.push(rec)
     this.activateCarveVisuals()
@@ -3688,7 +3764,7 @@ export class WorldDestructionSystem {
     for (const tb of this.boxes) {
       if (tb.indestructible || tb.collapsed || tb.craterRemoved) continue
       const hitEvicted = !!evicted && tb.carved && this.recordHitsBox(evicted, tb)
-      if (!hitEvicted && !tb.carved && tb.collider && !tb.collider.isEnabled()) continue
+      if (!hitEvicted && (tb.streamDisabled || (!tb.carved && tb.collider && !tb.collider.isEnabled()))) continue
       const hitRec = this.recordHitsBox(rec, tb)
       if (!hitEvicted && !hitRec) continue
 
@@ -3732,11 +3808,14 @@ export class WorldDestructionSystem {
       }
     }
 
-    if (!groundCratered) rec.groundRadius = 0
+    if (!groundCratered && !extGround) rec.groundRadius = 0
 
     // Rebuild unified CSG-merged ground crater clusters BEFORE structural collapse & rubble placement
     // so crater-undermining checks & rubble seating read the exact new crater surface!
-    if ((groundCratered && rec.groundRadius >= 0.45) || (!!evicted && evicted.groundRadius >= 0.45)) {
+    const internalGroundChanged =
+      (groundCratered && !rec.externalGround && rec.groundRadius >= 0.45) ||
+      (!!evicted && !evicted.externalGround && evicted.groundRadius >= 0.45)
+    if (internalGroundChanged) {
       this.refreshGroundCache()
       this.rebuildUnifiedGroundCraters()
       collidersModified = true
@@ -3744,7 +3823,7 @@ export class WorldDestructionSystem {
 
     // Evaluate structural connectivity across all surviving walls/roofs/columns/beams & collapse floating remnants!
     let collapsed: CollapsedPieceEvent[] = []
-    if (wallsBreached > 0 || groundCratered) {
+    if (wallsBreached > 0 || groundCratered || !!extGround) {
       collapsed = this.evaluateStructuralCollapse(mode, center, safeR, rec.id, seed)
       if (collapsed.length > 0) collidersModified = true
     }
@@ -3820,6 +3899,11 @@ export class WorldDestructionSystem {
       const col = this.world.createCollider(
         R.ColliderDesc.cuboid(hx, hy, hz).setTranslation(wx, wy, wz).setRotation(_tmpQuat),
       )
+      if (tb.streamDisabled) {
+        col.setCollisionGroups(0)
+        col.setSolverGroups(0)
+        col.setEnabled(false)
+      }
       tb.subColliders.push(col)
     }
   }
@@ -3904,7 +3988,7 @@ export class WorldDestructionSystem {
     const nextPatches: UnifiedCraterPatch[] = []
     const groundIndices: number[] = []
     for (let i = 0; i < this.records.length; i++) {
-      if (this.records[i].groundRadius >= 0.45) groundIndices.push(i)
+      if (!this.records[i].externalGround && this.records[i].groundRadius >= 0.45) groundIndices.push(i)
     }
 
     if (groundIndices.length > 0) {
@@ -4660,6 +4744,7 @@ export class WorldDestructionSystem {
     this.epicenterClearRadius = 0
     for (const tb of this.boxes) {
       tb.craterRemoved = false
+      tb.streamDisabled = false
       if (tb.carved || tb.collapsed) {
         for (const sc of tb.subColliders) this.world.removeCollider(sc, true)
         tb.subColliders.length = 0
@@ -4709,6 +4794,8 @@ export class WorldDestructionSystem {
   clearBeforeSectorDispose() {
     let dirty = false
     this.pendingFloorBroadphaseSync = false
+    this.externalBaseHeightFn = null
+    this.externalCraterHeightFn = null
     this.epicenterClearPos = null
     this.epicenterClearRadius = 0
     for (const tb of this.boxes) {

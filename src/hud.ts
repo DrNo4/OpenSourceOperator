@@ -27,7 +27,9 @@ import { currentEyeDrop } from './locomotion'
 import type { FriendlyResilience, SquadPreset } from './soldier'
 import { isMissionSector, SECTOR_CATALOG, type SectorId } from './sector'
 import {
+  clampTacticalMapView,
   hitTestTacticalMap,
+  mapClientToWorld,
   mapDragDeltaToWorld,
   renderTacticalMap,
   type TacticalMapView,
@@ -113,6 +115,8 @@ const checks = [
 const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 const DEFAULT_TMAP_HINT =
   'CLICK HOSTILE BASE TO ORDER ASSAULT · CLICK CAPTURED BASE / FOB TO FAST-TRAVEL · RMB TO DEFEND'
+const OPEN_WORLD_TMAP_HINT =
+  'SCROLL TO ZOOM · DRAG TO PAN · CLICK BASE TO INSPECT/REPAIR/DIRECTOR · SHIFT+CLICK FRIENDLY ZONE FOR ORBITAL DROP'
 
 type WeaponSlotDom = {
   root: HTMLDivElement
@@ -262,6 +266,7 @@ export class Hud {
   private mapDragLastY = 0
   private lastInspectorKey = ''
   private lastRedeployVisible = false
+  private lastRedeployLabel = ''
   private lastRedeployAlt = ''
   private lastThrusterVisible = false
   private lastThrusterVal = ''
@@ -490,6 +495,7 @@ export class Hud {
       openLevelMenu?: () => void
       selectLevel?: (id: SectorId, restart?: boolean) => void
       onTacticalMapClosed?: () => void
+      onTacticalMapHidden?: () => void
     },
   ) {
     const s = g.settings
@@ -690,6 +696,8 @@ export class Hud {
       this.mapView.centerX = g.renderPosition.x
       this.mapView.centerZ = g.renderPosition.z
       if (this.mapView.zoom < 1.8) this.mapView.zoom = 2.0
+      clampTacticalMapView(g, this.mapView)
+      this.tmapZoomResetBtnEl.textContent = `${this.mapView.zoom.toFixed(1)}×`
       this.tmapCenterBtnEl.blur()
       renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
     }
@@ -697,6 +705,8 @@ export class Hud {
       this.mapView.zoom = 1.0
       this.mapView.centerX = 0
       this.mapView.centerZ = 0
+      clampTacticalMapView(g, this.mapView)
+      this.tmapZoomResetBtnEl.textContent = `${this.mapView.zoom.toFixed(1)}×`
       this.tmapZoomResetBtnEl.blur()
       renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
     }
@@ -711,6 +721,7 @@ export class Hud {
       if (!ok) g.say('NO OPEN-WORLD SAVE FOUND', 2.0)
       this.tmapLoadBtnEl.blur()
       this.prepare()
+      this.refreshOpenWorldInspector(true)
       renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
     }
 
@@ -724,17 +735,13 @@ export class Hud {
         const prevZoom = this.mapView.zoom
         const nextZoom = Math.max(1.0, Math.min(4.5, prevZoom * factor))
         if (Math.abs(nextZoom - prevZoom) > 0.001) {
-          const hit = hitTestTacticalMap(this.tacticalMapCanvasEl, g, e.clientX, e.clientY, this.mapView)
-          if (hit && hit.kind === 'point' && nextZoom > prevZoom) {
-            this.mapView.centerX += (hit.worldX - this.mapView.centerX) * 0.25
-            this.mapView.centerZ += (hit.worldZ - this.mapView.centerZ) * 0.25
+          const pt = mapClientToWorld(this.tacticalMapCanvasEl, g, e.clientX, e.clientY, this.mapView)
+          if (pt && nextZoom > prevZoom) {
+            this.mapView.centerX += (pt.worldX - this.mapView.centerX) * 0.25
+            this.mapView.centerZ += (pt.worldZ - this.mapView.centerZ) * 0.25
           }
           this.mapView.zoom = nextZoom
-          if (nextZoom <= 1.02) {
-            this.mapView.zoom = 1.0
-            this.mapView.centerX = 0
-            this.mapView.centerZ = 0
-          }
+          clampTacticalMapView(g, this.mapView)
           this.tmapZoomResetBtnEl.textContent = `${this.mapView.zoom.toFixed(1)}×`
           renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
         }
@@ -742,7 +749,7 @@ export class Hud {
       { passive: false },
     )
     this.tacticalMapCanvasEl.onmousedown = (e) => {
-      if (e.button !== 0 || !g.tacticalMapOpen || !g.sector.openWorld) return
+      if (e.button !== 0 || !g.tacticalMapOpen || !g.sector.openWorld || this.mapView.zoom <= 1.01) return
       this.mapDragging = true
       this.mapDragged = false
       this.mapDragLastX = e.clientX
@@ -751,8 +758,16 @@ export class Hud {
     window.addEventListener('mouseup', () => {
       this.mapDragging = false
     })
+    window.addEventListener('blur', () => {
+      this.mapDragging = false
+      this.mapDragged = false
+    })
     this.tacticalMapCanvasEl.onmousemove = (e) => {
       if (!g.tacticalMapOpen) return
+      if (this.mapDragging && (e.buttons & 1) === 0) {
+        this.mapDragging = false
+        this.mapDragged = false
+      }
       if (this.mapDragging && g.sector.openWorld && this.mapView.zoom > 1.01) {
         const dx = e.clientX - this.mapDragLastX
         const dy = e.clientY - this.mapDragLastY
@@ -761,6 +776,7 @@ export class Hud {
           const d = mapDragDeltaToWorld(this.tacticalMapCanvasEl, g, dx, dy, this.mapView)
           this.mapView.centerX += d.dwx
           this.mapView.centerZ += d.dwz
+          clampTacticalMapView(g, this.mapView)
           this.mapDragLastX = e.clientX
           this.mapDragLastY = e.clientY
           renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
@@ -775,9 +791,7 @@ export class Hud {
       if (nextCursor !== this.lastTmapCursor) {
         this.tacticalMapCanvasEl.style.cursor = this.lastTmapCursor = nextCursor
       }
-      let hint = g.sector.openWorld
-        ? 'SCROLL TO ZOOM · DRAG TO PAN · CLICK BASE TO INSPECT/REPAIR/DIRECTOR · SHIFT+CLICK FRIENDLY ZONE FOR ORBITAL DROP'
-        : DEFAULT_TMAP_HINT
+      let hint = g.sector.openWorld ? OPEN_WORLD_TMAP_HINT : DEFAULT_TMAP_HINT
       if (hit?.kind === 'fob') {
         hint = `CLICK TO ${g.sector.openWorld ? 'ORBITAL REDEPLOY' : 'FAST-TRAVEL'} → ${hit.label}`
       } else if (hit?.kind === 'base') {
@@ -897,18 +911,18 @@ export class Hud {
     }
     el('owSaveBtn').onclick = () => {
       const ok = g.saveOpenWorld()
-      text('owSaveBtn', ok ? 'Saved ✓' : 'Save failed')
       this.prepare()
+      text('owSaveBtn', ok ? 'Saved ✓' : 'Save failed')
     }
     el('owLoadBtn').onclick = () => {
       const ok = g.loadOpenWorld()
-      text('owLoadBtn', ok ? 'Loaded ✓' : 'No save')
       this.prepare()
+      text('owLoadBtn', ok ? 'Loaded ✓' : 'No save')
     }
     el('owClearSaveBtn').onclick = () => {
       g.resetOpenWorldSave()
-      text('owClearSaveBtn', 'Save cleared ✓')
       this.prepare()
+      text('owClearSaveBtn', 'Save cleared ✓')
     }
     const reinSizeInput = input('reinforcementSize')
     reinSizeInput.oninput = () => {
@@ -1130,7 +1144,7 @@ export class Hud {
     const hw = sh?.getBaseIntegrityStats(base.spec.id)
     const quote = g.getBaseRepairQuote(base.spec.id)
     const job = ow.repair.getActiveJob(base.spec.id)
-    const key = `${base.spec.id}|${base.status}|${hw ? Math.round(hw.hpRatio * 100) : 100}|${hw?.subAlive}|${hw?.turretAlive}|${job ? Math.round(job.elapsed) : -1}|${g.territory.warSupplies}|${g.settings.freeSandboxRepairs}`
+    const key = `${base.spec.id}|${base.status}|${base.underRaid ? 1 : 0}|${hw ? Math.round(hw.hpRatio * 100) : 100}|${hw?.subAlive}|${hw?.turretAlive}|${job ? Math.round(job.elapsed) : -1}|${quote?.blockedReason ?? ''}|${quote?.cost ?? -1}|${quote?.needsRepair ? 1 : 0}|${quote?.isRebuild ? 1 : 0}|${g.territory.warSupplies}|${g.settings.freeSandboxRepairs}`
     if (!force && key === this.lastInspectorKey) return
     this.lastInspectorKey = key
 
@@ -1595,8 +1609,9 @@ export class Hud {
     if (this.lastTmapCursor !== 'default') {
       this.tacticalMapCanvasEl.style.cursor = this.lastTmapCursor = 'default'
     }
-    if (this.lastTmapHint !== DEFAULT_TMAP_HINT) {
-      this.tmapHintEl.textContent = this.lastTmapHint = DEFAULT_TMAP_HINT
+    const defaultHint = this.g.sector.openWorld ? OPEN_WORLD_TMAP_HINT : DEFAULT_TMAP_HINT
+    if (this.lastTmapHint !== defaultHint) {
+      this.tmapHintEl.textContent = this.lastTmapHint = defaultHint
     }
   }
 
@@ -2720,10 +2735,14 @@ export class Hud {
       this.lastTmapHidden = hideTmap
       this.tacticalMapOverlayEl.hidden = hideTmap
       if (hideTmap) {
+        this.mapDragging = false
+        this.mapDragged = false
         this.resetTmapHover()
         this.tmapInspectorEl.hidden = true
+        this.hooks?.onTacticalMapHidden?.()
       } else {
         const isOw = !!g.sector.openWorld
+        this.resetTmapHover()
         this.tmapTitleEl.textContent = `TACTICAL MAP // ${g.sector.title.toUpperCase()}`
         this.tmapFrontierBarEl.hidden = !g.territory.active
         this.tmapHintEl.hidden = !g.territory.active
@@ -2787,9 +2806,12 @@ export class Hud {
     if (g.redeployActive !== this.lastRedeployVisible) {
       this.lastRedeployVisible = g.redeployActive
       this.redeployHudEl.hidden = !g.redeployActive
-      if (g.redeployActive) this.redeployTitleEl.textContent = g.redeployLabel
     }
     if (g.redeployActive) {
+      if (g.redeployLabel !== this.lastRedeployLabel) {
+        this.lastRedeployLabel = g.redeployLabel
+        this.redeployTitleEl.textContent = g.redeployLabel
+      }
       const altStr = `${Math.round(g.redeployAltitude)}m`
       if (altStr !== this.lastRedeployAlt) {
         this.lastRedeployAlt = altStr

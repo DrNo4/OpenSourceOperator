@@ -1069,6 +1069,39 @@ export class Ragdoll {
     }
   }
 
+  /** Wake a sleeping ragdoll when ground or structure directly beneath it is carved or collapses. */
+  wakeUp() {
+    if (this.destroyed) return
+    this.wakeForImpact()
+  }
+
+  /**
+   * Freeze a ragdoll cleanly asleep (e.g., when its distant open-world terrain chunk streams out)
+   * so it remains grounded in place instead of falling into the void.
+   */
+  forceSleep() {
+    if (this.destroyed) return
+    for (let i = 0; i < this.boneList.length; i++) {
+      const bone = this.boneList[i]
+      bone.curLinvel.x = bone.curLinvel.y = bone.curLinvel.z = 0
+      bone.curAngvel.x = bone.curAngvel.y = bone.curAngvel.z = 0
+      bone.preStepVel.set(0, 0, 0)
+      if (!bone.body.isSleeping()) {
+        bone.body.setLinvel(bone.curLinvel, false)
+        bone.body.setAngvel(bone.curAngvel, false)
+        bone.body.sleep()
+      }
+      bone.sleeping = true
+    }
+    this.settled = true
+    this.sleepBlend = 1
+    this.groundAbsorb = 1
+    this.muscleTone = 0
+    this.spasmTimer = 0
+    this.quietAccum = 0
+    this.postStepCached = false
+  }
+
   /**
    * Apply a localized, bone-accurate physical impulse to a ragdoll when shot or cleaved post-mortem!
    */
@@ -1562,7 +1595,12 @@ export class Ragdoll {
    * arm self-collision promotion, anti-twitch sleep damping, and OOB safety in `worldDt`.
    * Returns heavy impact speed (> 0) for callers not using `detectImpacts()`.
    */
-  update(worldDt: number, useCache = false, minFloorY = -3.5): number {
+  update(
+    worldDt: number,
+    useCache = false,
+    minFloorY = -3.5,
+    recoverGroundY?: (x: number, z: number) => number,
+  ): number {
     if (this.destroyed || worldDt <= 0) return 0
     this.age += worldDt
     this.coreThudCd = Math.max(0, this.coreThudCd - worldDt)
@@ -2022,8 +2060,13 @@ export class Ragdoll {
 
       if (coherentSpan) {
         const dx = hasOob ? (maxX > clampLim ? clampLim - maxX : minX < -clampLim ? -clampLim - minX : 0) : 0
-        const dy = hasOob && minY < 0.25 ? 0.25 - minY : 0
         const dz = hasOob ? (maxZ > clampLim ? clampLim - maxZ : minZ < -clampLim ? -clampLim - minZ : 0) : 0
+        let floorRef = 0
+        if (hasOob && recoverGroundY) {
+          const g = recoverGroundY((minX + maxX) * 0.5 + dx, (minZ + maxZ) * 0.5 + dz)
+          if (Number.isFinite(g)) floorRef = g
+        }
+        const dy = hasOob && minY < floorRef + 0.25 ? floorRef + 0.25 - minY : 0
         for (let i = 0; i < bones.length; i++) {
           const bone = bones[i]
           const t = bone.curPos
@@ -2055,15 +2098,19 @@ export class Ragdoll {
         const anchorBone = this.anchorBone
         if (anchorBone && Number.isFinite(anchorBone.curPos.x + anchorBone.curPos.y + anchorBone.curPos.z)) {
           ax = T.MathUtils.clamp(anchorBone.curPos.x, -anchorLim, anchorLim)
-          ay = T.MathUtils.clamp(anchorBone.curPos.y, 0.4, 8)
           az = T.MathUtils.clamp(anchorBone.curPos.z, -anchorLim, anchorLim)
+          const g = recoverGroundY ? recoverGroundY(ax, az) : 0
+          const floorRef = Number.isFinite(g) ? g : 0
+          ay = T.MathUtils.clamp(anchorBone.curPos.y, floorRef + 0.4, floorRef + 8)
         } else {
           for (let i = 0; i < bones.length; i++) {
             const t = bones[i].curPos
             if (Number.isFinite(t.x + t.y + t.z)) {
               ax = T.MathUtils.clamp(t.x, -anchorLim, anchorLim)
-              ay = T.MathUtils.clamp(t.y, 0.4, 8)
               az = T.MathUtils.clamp(t.z, -anchorLim, anchorLim)
+              const g = recoverGroundY ? recoverGroundY(ax, az) : 0
+              const floorRef = Number.isFinite(g) ? g : 0
+              ay = T.MathUtils.clamp(t.y, floorRef + 0.4, floorRef + 8)
               break
             }
           }

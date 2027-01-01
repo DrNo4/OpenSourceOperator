@@ -976,13 +976,12 @@ export class StrongholdSystem {
   ): { subsystems: SubsystemHitResult[]; turrets: TurretHitResult[] } {
     const subHits: SubsystemHitResult[] = []
     const turHits: TurretHitResult[] = []
-    if (opts?.attackerTeam === 'enemy' && this.ownership === 'hostile') {
-      return { subsystems: subHits, turrets: turHits }
-    }
     const baseDmg = opts?.damageOverride ?? resolveHardwareDamage(weapon, 2, true)
     const isEmp = weapon === 'arc'
     for (const s of this.subsystems) {
-      if (s.state === 'destroyed') continue
+      if (s.state === 'destroyed' || !s.streamedActive) continue
+      const nodeFriendly = s.state === 'captured' || (!s.baseId && this.ownership === 'friendly')
+      if (opts?.attackerTeam === 'enemy' && (!nodeFriendly || s.kind === 'core')) continue
       // Shortest 3D distance from blast center to the subsystem's full vertical bounding cylinder
       // (so hitting the radar dish, comms mast, or concrete base ALL register as full 100% direct hits!)
       const clampedY = Math.max(s.pos.y, Math.min(s.pos.y + s.height, center.y))
@@ -994,7 +993,7 @@ export class StrongholdSystem {
       if (res) subHits.push(res)
     }
     for (const t of this.turrets) {
-      if (t.destroyed) continue
+      if (t.destroyed || !t.streamedActive) continue
       const clampedY = Math.max(t.pos.y, Math.min(t.pos.y + 1.65, center.y))
       const horizDist = Math.max(0, Math.hypot(center.x - t.pos.x, center.z - t.pos.z) - 0.85)
       const d = Math.hypot(horizDist, center.y - clampedY)
@@ -1051,7 +1050,8 @@ export class StrongholdSystem {
   }
 
   /** Stream a single base's subsystems & turrets in/out (zero physics/render/AI cost when distant!). */
-  setBaseStreamedEnabled(baseId: string, active: boolean) {
+  setBaseStreamedEnabled(baseId: string, active: boolean, deferBroadphaseSync = false) {
+    let changed = false
     for (const s of this.subsystems) {
       if (s.baseId !== baseId) continue
       if (s.streamedActive === active) continue
@@ -1059,6 +1059,7 @@ export class StrongholdSystem {
       s.root.visible = active
       const colOn = active && s.state !== 'destroyed'
       this.setCollidersEnabled(s.colliders, colOn)
+      changed = true
     }
     for (const t of this.turrets) {
       if (t.baseId !== baseId) continue
@@ -1068,8 +1069,11 @@ export class StrongholdSystem {
       if (!active) t.laserBeam.visible = false
       const colOn = active && !t.destroyed
       this.setCollidersEnabled([t.bodyCollider, t.eyeCollider], colOn)
+      changed = true
     }
-    this.world.propagateModifiedBodyPositionsToColliders()
+    if (changed && !deferBroadphaseSync) {
+      this.world.propagateModifiedBodyPositionsToColliders()
+    }
   }
 
   /** Repair all subsystems & turrets of a single base back to 100% intact state aligned with `owner`! */

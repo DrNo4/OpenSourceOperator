@@ -132,15 +132,17 @@ export class BaseRepairSystem {
     },
   ): BaseRepairJob {
     this.cancelJob(baseId)
+    const duration = Number.isFinite(opts.duration) ? Math.max(0.5, opts.duration) : 6.0
+    const elapsed = Number.isFinite(opts.elapsed) ? Math.max(0, Math.min(duration, opts.elapsed!)) : 0
     const job: BaseRepairJob = {
       baseId,
       targetOwner: opts.targetOwner,
       isRebuild: opts.isRebuild,
-      elapsed: opts.elapsed ?? 0,
-      duration: Math.max(0.5, opts.duration),
-      cost: opts.cost,
+      elapsed,
+      duration,
+      cost: Number.isFinite(opts.cost) ? Math.max(0, Math.round(opts.cost)) : 0,
       center: center.clone(),
-      radius,
+      radius: Number.isFinite(radius) ? Math.max(4, radius) : 24,
     }
     this.jobs.set(baseId, job)
     this.spawnVisual(job)

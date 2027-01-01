@@ -104,17 +104,25 @@ export class ScatterChunkManager {
     this.generateChunkSpecs()
   }
 
+  private readonly _roadScratch = { dist: 0, roadY: 0, roadMask: 0, gradeMask: 0 }
+
   private isClearForScatter(x: number, z: number, minPadMargin: number): boolean {
     if (Math.abs(x) > OPEN_WORLD_HALF - 18 || Math.abs(z) > OPEN_WORLD_HALF - 18) return false
-    const road = sampleRoadProximity(x, z)
+    const road = sampleRoadProximity(x, z, this._roadScratch)
     if (road.dist < 11.5) return false
     for (let i = 0; i < OPEN_WORLD_BASE_BLUEPRINTS.length; i++) {
       const b = OPEN_WORLD_BASE_BLUEPRINTS[i]
-      if (Math.hypot(x - b.x, z - b.z) < b.flatRadius + minPadMargin) return false
+      const lim = b.flatRadius + minPadMargin
+      const dx = x - b.x
+      const dz = z - b.z
+      if (dx * dx + dz * dz < lim * lim) return false
     }
     for (let i = 0; i < OPEN_WORLD_MINOR_POIS.length; i++) {
       const p = OPEN_WORLD_MINOR_POIS[i]
-      if (Math.hypot(x - p.x, z - p.z) < 20 + minPadMargin * 0.4) return false
+      const lim = 20 + minPadMargin * 0.4
+      const dx = x - p.x
+      const dz = z - p.z
+      if (dx * dx + dz * dz < lim * lim) return false
     }
     return true
   }

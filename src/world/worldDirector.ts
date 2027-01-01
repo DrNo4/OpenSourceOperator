@@ -114,6 +114,23 @@ const FRIENDLY_PATROL_ROLES: readonly SoldierRole[][] = [
   ['heavy', 'rifleman', 'marksman', 'medic'],
 ]
 
+const PERK_BIT_BY_ID: Record<OpenWorldPerkId, number> = {
+  home: 0,
+  logistics_supply: 1 << 0,
+  recon_grid: 1 << 1,
+  air_ew: 1 << 2,
+  nanite_foundry: 1 << 3,
+  army_logistics: 1 << 4,
+  orbital_overdrive: 1 << 5,
+  defense_network: 1 << 6,
+  frontier_supremacy: 1 << 7,
+}
+
+const BASE_PERK_BIT = new Map<string, number>()
+for (const bp of OPEN_WORLD_BASE_BLUEPRINTS) {
+  if (bp.perkId) BASE_PERK_BIT.set(bp.id, PERK_BIT_BY_ID[bp.perkId])
+}
+
 /**
  * Industry-Standard "A-Life" Open-World Director for Sector 06 (Redrock Expanse):
  * - Runs virtualized patrols, minor roadside POI garrisons, and offscreen frontline border skirmishes at 2 Hz.
@@ -133,6 +150,18 @@ export class WorldDirector {
   private patrolSpawnTimer = 4.0
   private raidDirectorTimer = 48.0
   private destroyedTimers = new Map<string, number>()
+  private cachedPerkBits = -1
+  private cachedCapturedCount = -1
+  private cachedPerks: OpenWorldPerks | null = null
+  private readonly _skirmishesOut: FrontlineSkirmishMarker[] = []
+  private readonly _tickOut: DirectorTickOutput = {
+    hydrateSquads: [],
+    dehydrateSquadIds: [],
+    passiveSuppliesAdded: 0,
+    syndicateRebuildBaseId: null,
+    syndicateRaidBaseId: null,
+    banners: [],
+  }
   basesRepaired = 0
 
   reset() {
@@ -141,6 +170,9 @@ export class WorldDirector {
     this.squadMap.clear()
     this.poiMap.clear()
     this.destroyedTimers.clear()
+    this.cachedPerkBits = -1
+    this.cachedCapturedCount = -1
+    this.cachedPerks = null
     this.nextSquadSeq = 1
     this.simAccum = 0
     this.supplyAccum = 0
@@ -269,10 +301,16 @@ export class WorldDirector {
   }
 
   /** Sync live hydrated bot positions & surviving roles back into their VirtualSquad record. */
-  syncHydratedSquad(squadId: string, avgPos: Vec, survivingRoles: SoldierRole[]): { clearedPoi?: MinorPoiRuntimeState } {
+  syncHydratedSquad(
+    squadId: string,
+    avgPos: Vec,
+    survivingRoles: readonly SoldierRole[],
+  ): { clearedPoi?: MinorPoiRuntimeState } {
     const sq = this.squadMap.get(squadId)
     if (!sq) return {}
-    sq.members = survivingRoles
+    // Copy roles rather than aliasing caller scratch array!
+    sq.members.length = survivingRoles.length
+    for (let i = 0; i < survivingRoles.length; i++) sq.members[i] = survivingRoles[i]
     if (survivingRoles.length > 0) {
       sq.pos.copy(avgPos)
       return {}
@@ -280,27 +318,30 @@ export class WorldDirector {
     // Squad wiped out!
     sq.hydrated = false
     sq.skirmishWithId = null
+    let clearedPoi: MinorPoiRuntimeState | undefined
     if (sq.kind === 'poi' && sq.poiId) {
       const poi = this.poiMap.get(sq.poiId)
-      if (poi && !poi.cleared) {
+      if (poi && poi.squadId === squadId && !poi.cleared) {
         poi.cleared = true
         poi.respawnTimer = POI_RESPAWN_SEC
-        return { clearedPoi: poi }
+        clearedPoi = poi
       }
-    } else {
-      this.removeSquad(squadId)
     }
-    return {}
+    this.removeSquad(squadId)
+    return clearedPoi ? { clearedPoi } : {}
   }
 
   /** Called when a squad dehydrates cleanly past `> 265m` — keeps surviving members & exact position! */
-  markDehydrated(squadId: string, avgPos?: Vec, survivingRoles?: SoldierRole[]) {
+  markDehydrated(squadId: string, avgPos?: Vec, survivingRoles?: readonly SoldierRole[]) {
     const sq = this.squadMap.get(squadId)
     if (!sq) return
     sq.hydrated = false
     if (avgPos) sq.pos.copy(avgPos)
-    if (survivingRoles) sq.members = survivingRoles
-    if (sq.members.length === 0 && sq.kind !== 'poi') {
+    if (survivingRoles) {
+      sq.members.length = survivingRoles.length
+      for (let i = 0; i < survivingRoles.length; i++) sq.members[i] = survivingRoles[i]
+    }
+    if (sq.members.length === 0) {
       this.removeSquad(squadId)
     }
   }
@@ -334,29 +375,33 @@ export class WorldDirector {
     }
   }
 
-  /** Evaluate all 8 Sector 06 unique live territory perks! */
+  /** Evaluate all 8 Sector 06 unique live territory perks (cached by live bitmask + capturedCount). */
   getPerks(territory: TerritoryController): OpenWorldPerks {
-    const has = (perkId: OpenWorldPerkId) => {
-      for (const b of territory.bases) {
-        if (b.status !== 'captured' && b.status !== 'contested') continue
-        const bp = OPEN_WORLD_BASE_MAP.get(b.spec.id)
-        if (bp?.perkId === perkId) return true
-      }
-      return false
+    let bits = 0
+    const bases = territory.bases
+    for (let i = 0; i < bases.length; i++) {
+      const b = bases[i]
+      if (b.status !== 'captured' && b.status !== 'contested') continue
+      const bit = BASE_PERK_BIT.get(b.spec.id)
+      if (bit) bits |= bit
     }
-    const logisticsSupply = has('logistics_supply')
-    const reconGrid = has('recon_grid')
-    const airEw = has('air_ew')
-    const naniteFoundry = has('nanite_foundry')
-    const armyLogistics = has('army_logistics')
-    const orbitalOverdrive = has('orbital_overdrive')
-    const defenseNetwork = has('defense_network')
-    const frontierSupremacy = has('frontier_supremacy')
-
     const capturedCount = territory.capturedCount
+    if (this.cachedPerks && bits === this.cachedPerkBits && capturedCount === this.cachedCapturedCount) {
+      return this.cachedPerks
+    }
+    const logisticsSupply = (bits & (1 << 0)) !== 0
+    const reconGrid = (bits & (1 << 1)) !== 0
+    const airEw = (bits & (1 << 2)) !== 0
+    const naniteFoundry = (bits & (1 << 3)) !== 0
+    const armyLogistics = (bits & (1 << 4)) !== 0
+    const orbitalOverdrive = (bits & (1 << 5)) !== 0
+    const defenseNetwork = (bits & (1 << 6)) !== 0
+    const frontierSupremacy = (bits & (1 << 7)) !== 0
     const passiveSupplyPerMin = (logisticsSupply ? 12 : 0) + capturedCount * 4
 
-    return {
+    this.cachedPerkBits = bits
+    this.cachedCapturedCount = capturedCount
+    this.cachedPerks = {
       logisticsSupply,
       reconGrid,
       airEw,
@@ -373,6 +418,7 @@ export class WorldDirector {
       thrusterRechargeMult: orbitalOverdrive ? 1.35 : 1.0,
       raidCooldownMult: frontierSupremacy ? 3.2 : 1.0,
     }
+    return this.cachedPerks
   }
 
   /** Voronoi nearest-base ownership check: determines if `(x, z)` lies inside Friendly Aegis Territory! */
@@ -395,15 +441,15 @@ export class WorldDirector {
   }
 
   /** Collect pulsing frontline clash coordinates for the [Tab] Strategic World Map. */
-  getActiveSkirmishes(): FrontlineSkirmishMarker[] {
-    const out: FrontlineSkirmishMarker[] = []
-    const seen = new Set<string>()
-    for (const sq of this.squads) {
-      if (!sq.skirmishWithId || seen.has(sq.id)) continue
-      const opp = this.squadMap.get(sq.skirmishWithId)
+  getActiveSkirmishes(): readonly FrontlineSkirmishMarker[] {
+    const out = this._skirmishesOut
+    out.length = 0
+    for (let i = 0; i < this.squads.length; i++) {
+      const sq = this.squads[i]
+      const oppId = sq.skirmishWithId
+      if (!oppId || sq.id > oppId) continue
+      const opp = this.squadMap.get(oppId)
       if (!opp) continue
-      seen.add(sq.id)
-      seen.add(opp.id)
       out.push({
         x: (sq.pos.x + opp.pos.x) * 0.5,
         z: (sq.pos.z + opp.pos.z) * 0.5,
@@ -411,6 +457,11 @@ export class WorldDirector {
       })
     }
     return out
+  }
+
+  /** Fast check if the next `update(worldDt, ...)` call will execute the 2 Hz simulation step. */
+  willRunSimStep(worldDt: number): boolean {
+    return worldDt > 0 && this.simAccum + worldDt >= 0.45
   }
 
   /** Main A-Life Director update (runs lightweight 2 Hz offscreen world simulation + hydration dispatch). */
@@ -426,14 +477,13 @@ export class WorldDirector {
     maxFriendlyBots: number,
     hasActiveRepairAt: (baseId: string) => boolean,
   ): DirectorTickOutput {
-    const out: DirectorTickOutput = {
-      hydrateSquads: [],
-      dehydrateSquadIds: [],
-      passiveSuppliesAdded: 0,
-      syndicateRebuildBaseId: null,
-      syndicateRaidBaseId: null,
-      banners: [],
-    }
+    const out = this._tickOut
+    out.hydrateSquads.length = 0
+    out.dehydrateSquadIds.length = 0
+    out.passiveSuppliesAdded = 0
+    out.syndicateRebuildBaseId = null
+    out.syndicateRaidBaseId = null
+    out.banners.length = 0
     if (worldDt <= 0) return out
 
     const perks = this.getPerks(territory)
@@ -603,6 +653,9 @@ export class WorldDirector {
         if (this.isPointInFriendlyTerritory(poi.spec.x, poi.spec.z, territory)) continue
         poi.respawnTimer -= stepDt * aggMult
         if (poi.respawnTimer <= 0) {
+          const prevSq = this.squadMap.get(poi.squadId)
+          if (prevSq?.hydrated) continue
+          if (prevSq) this.removeSquad(poi.squadId)
           poi.cleared = false
           poi.salvaged = false
           const sq = this.createPoiSquad(poi.spec)

@@ -36,6 +36,9 @@ export class WorldNav extends TacticalNav {
   private slidingCenterX = NaN
   private slidingCenterZ = NaN
   private slidingObsScratch: StaticBox[] = []
+  private readonly _slopeZRowA = new Float64Array(73)
+  private readonly _slopeZRowB = new Float64Array(73)
+  private readonly _firstVecScratch = new V()
   private lastThreatArgs: {
     px: number
     py: number
@@ -123,8 +126,16 @@ export class WorldNav extends TacticalNav {
     this.macroNodes = nodes
   }
 
+  /** Force-rebuild the sliding wilderness grid in place (called when a base is cratered or restored!). */
+  invalidateSlidingWindow() {
+    if (Number.isFinite(this.slidingCenterX) && Number.isFinite(this.slidingCenterZ)) {
+      this.recenterSlidingWindow(this.slidingCenterX, this.slidingCenterZ, true)
+    }
+  }
+
   /** Re-center the player-following `144m × 144m` wilderness combat grid whenever player moves > 36m. */
   recenterSlidingWindow(cx: number, cz: number, force = false) {
+    if (!Number.isFinite(cx) || !Number.isFinite(cz)) return
     if (!force && Math.hypot(cx - this.slidingCenterX, cz - this.slidingCenterZ) < SLIDING_RECENTER_DIST) {
       return
     }
@@ -133,30 +144,92 @@ export class WorldNav extends TacticalNav {
     const obs = this.slidingObsScratch
     obs.length = 0
 
-    // Gather scatter cover boulders & nearby minor POI obstacles inside window
+    // Gather scatter cover boulders, nearby minor POIs & overlapping non-cratered base walls inside window!
     this.scatter.collectObstaclesNear(cx, cz, SLIDING_HALF + 6, obs)
-    for (const p of this.pois) {
+    for (let i = 0; i < this.pois.length; i++) {
+      const p = this.pois[i]
       if (Math.abs(p.center.x - cx) <= SLIDING_HALF + 16 && Math.abs(p.center.z - cz) <= SLIDING_HALF + 16) {
-        for (const o of p.navObstacles) obs.push(o)
+        for (let j = 0; j < p.navObstacles.length; j++) obs.push(p.navObstacles[j])
+      }
+    }
+    const overlappingBases: BuiltBaseCell[] = []
+    for (let i = 0; i < this.bases.length; i++) {
+      const b = this.bases[i]
+      if (b.cratered) continue
+      const pad = Math.max(44, b.radius + 16)
+      if (Math.abs(b.center.x - cx) <= SLIDING_HALF + pad && Math.abs(b.center.z - cz) <= SLIDING_HALF + pad) {
+        overlappingBases.push(b)
+        for (let j = 0; j < b.navObstacles.length; j++) obs.push(b.navObstacles[j])
       }
     }
 
-    this.slidingGrid = new TacticalNav({
-      minX: cx - SLIDING_HALF,
-      maxX: cx + SLIDING_HALF,
-      minZ: cz - SLIDING_HALF,
-      maxZ: cz + SLIDING_HALF,
+    const minX = cx - SLIDING_HALF
+    const maxX = cx + SLIDING_HALF
+    const minZ = cz - SLIDING_HALF
+    const maxZ = cz + SLIDING_HALF
+    const dimX = Math.ceil((maxX - minX) / SLIDING_CELL - 1e-9)
+
+    // Shared-edge central-difference slope sampling (SLIDING_CELL === 2.0, eps === 1.0 => exact 50% sample reuse!)
+    let curRow = this._slopeZRowA
+    let nextRow = this._slopeZRowB
+    let cachedIz = -1
+    let prevHR = 0
+    let prevHIx = -2
+    const sampleRowZ = (zEdge: number, dst: Float64Array) => {
+      for (let i = 0; i < dimX; i++) {
+        dst[i] = sampleTerrainHeight(minX + (i + 0.5) * SLIDING_CELL, zEdge)
+      }
+    }
+
+    const config = {
+      minX,
+      maxX,
+      minZ,
+      maxZ,
       cellSize: SLIDING_CELL,
       obstacles: obs,
-      elevationFn: (wx, wz) => this.terrain.sampleHeightWithCraters(wx, wz),
-      extraBlockedFn: (wx, wz) => {
+      elevationFn: (wx: number, wz: number) => {
+        for (let i = 0; i < overlappingBases.length; i++) {
+          const ov = overlappingBases[i].elevationOverride?.(wx, wz)
+          if (ov !== null && ov !== undefined) return ov
+        }
+        return this.terrain.sampleHeightWithCraters(wx, wz)
+      },
+      extraBlockedFn: (wx: number, wz: number, ix?: number, iz?: number) => {
         if (Math.abs(wx) > OPEN_WORLD_HALF - 16 || Math.abs(wz) > OPEN_WORLD_HALF - 16) return true
-        // Block sheer unwalkable cliff walls (keep roads & gentle slopes walkable!)
-        return sampleTerrainSlope(wx, wz) > 0.68
+        if (ix === undefined || iz === undefined || dimX > curRow.length) {
+          return sampleTerrainSlope(wx, wz) > 0.68
+        }
+        if (iz !== cachedIz) {
+          if (cachedIz >= 0 && iz === cachedIz + 1) {
+            const tmp = curRow
+            curRow = nextRow
+            nextRow = tmp
+            sampleRowZ(wz + 1.0, nextRow)
+          } else {
+            sampleRowZ(wz - 1.0, curRow)
+            sampleRowZ(wz + 1.0, nextRow)
+          }
+          cachedIz = iz
+          prevHIx = -2
+        }
+        const hL = prevHIx === ix - 1 ? prevHR : sampleTerrainHeight(wx - 1.0, wz)
+        const hR = sampleTerrainHeight(wx + 1.0, wz)
+        prevHR = hR
+        prevHIx = ix
+        const gx = (hR - hL) * 0.5
+        const gz = (nextRow[ix] - curRow[ix]) * 0.5
+        return Math.hypot(gx, gz) > 0.68
       },
       maxRayDist: 86,
       maxExpansions: 780,
-    })
+    }
+
+    if (this.slidingGrid) {
+      this.slidingGrid.rebuild(config)
+    } else {
+      this.slidingGrid = new TacticalNav(config)
+    }
 
     if (this.lastThreatArgs) {
       const t = this.lastThreatArgs
@@ -164,11 +237,11 @@ export class WorldNav extends TacticalNav {
     }
   }
 
-  /** Locate the hydrated base whose local nav grid contains `(x, z)` (if any). */
+  /** Locate the hydrated non-cratered base whose local nav grid contains `(x, z)` (if any). */
   private findBaseLocalNav(x: number, z: number): BuiltBaseCell | undefined {
     for (let i = 0; i < this.bases.length; i++) {
       const b = this.bases[i]
-      if (!b.streamed) continue
+      if (!b.streamed || b.cratered) continue
       const pad = Math.max(44, b.radius + 14)
       if (Math.abs(x - b.center.x) <= pad && Math.abs(z - b.center.z) <= pad) {
         return b
@@ -195,7 +268,20 @@ export class WorldNav extends TacticalNav {
   override elevationAt(x: number, z: number): number {
     for (let i = 0; i < this.bases.length; i++) {
       const b = this.bases[i]
-      if (b.streamed && !b.cratered && b.elevationOverride) {
+      if (b.cratered && b.craterStyle === 'nova' && b.novaHoleRadius > 0 && b.novaDepth > 0) {
+        const outerR = b.novaHoleRadius + 2.4
+        const dx = x - b.center.x
+        const dz = z - b.center.z
+        const dSq = dx * dx + dz * dz
+        if (dSq <= outerR * outerR) {
+          const t = Math.sqrt(dSq) / outerR
+          const bowlY =
+            t <= 0.88
+              ? -b.novaDepth * Math.cos((t / 0.88) * Math.PI * 0.5)
+              : (1 - (t - 0.88) / 0.12) * 0.45 - 0.02
+          return b.padY + bowlY
+        }
+      } else if (b.streamed && !b.cratered && b.elevationOverride) {
         const ov = b.elevationOverride(x, z)
         if (ov !== null) return ov
       }
@@ -253,7 +339,7 @@ export class WorldNav extends TacticalNav {
     this.recenterSlidingWindow(playerX, playerZ, false)
     this.slidingGrid.updateThreatMap(playerX, playerY, playerZ, playerFwdX, playerFwdZ, hazards, hazardCount)
     for (const b of this.bases) {
-      if (!b.streamed) continue
+      if (!b.streamed || b.cratered) continue
       if (Math.hypot(b.center.x - playerX, b.center.z - playerZ) <= b.radius + 95) {
         b.localNav.updateThreatMap(playerX, playerY, playerZ, playerFwdX, playerFwdZ, hazards, hazardCount)
       }
@@ -282,6 +368,7 @@ export class WorldNav extends TacticalNav {
 
   /** Instant macro A* over road/base/POI waypoint graph (~68 nodes, <0.05ms!). */
   findMacroRoute(startX: number, startZ: number, goalX: number, goalZ: number): NavPoint[] {
+    if (!Number.isFinite(startX + startZ + goalX + goalZ)) return []
     const nodes = this.macroNodes
     const n = nodes.length
     if (n === 0) return [{ x: goalX, y: sampleTerrainHeight(goalX, goalZ) + 0.99, z: goalZ }]
@@ -363,9 +450,10 @@ export class WorldNav extends TacticalNav {
     stealthWeight = 0,
   ): NavPoint[] {
     out.length = 0
+    if (!Number.isFinite(start.x + start.z + goal.x + goal.z)) return out
     const dist = Math.hypot(goal.x - start.x, goal.z - start.z)
 
-    // 1. Inside the same hydrated base -> full high-res base localNav A*!
+    // 1. Inside the same hydrated non-cratered base -> full high-res base localNav A*!
     const baseS = this.findBaseLocalNav(start.x, start.z)
     const baseG = this.findBaseLocalNav(goal.x, goal.z)
     if (baseS && baseS === baseG) {
@@ -384,15 +472,26 @@ export class WorldNav extends TacticalNav {
       return out
     }
     const first = macro[0]
-    const firstVec = new V(first.x, first.y, first.z)
     if (baseS) {
-      // Route cleanly out of base gate toward first macro road node
-      baseS.localNav.findPath(start, firstVec, avoidThreat, out, 0)
+      // Clamp exit target strictly inside base localNav interior bounds before routing to macro[0]
+      const pad = Math.max(44, baseS.radius + 14) - 2.5
+      const ex = Math.max(baseS.center.x - pad, Math.min(baseS.center.x + pad, first.x))
+      const ez = Math.max(baseS.center.z - pad, Math.min(baseS.center.z + pad, first.z))
+      const clampedOutside = Math.abs(ex - first.x) > 0.5 || Math.abs(ez - first.z) > 0.5
+      this._firstVecScratch.set(ex, this.elevationAt(ex, ez) + 0.99, ez)
+      baseS.localNav.findPath(start, this._firstVecScratch, avoidThreat, out, 0)
+      if (clampedOutside) out.push(first)
       for (let i = 1; i < macro.length; i++) out.push(macro[i])
       return out
     }
-    if (this.insideSliding(start.x, start.z) && this.insideSliding(first.x, first.z)) {
-      this.slidingGrid.findPath(start, firstVec, avoidThreat, out, stealthWeight * 0.5)
+    if (this.insideSliding(start.x, start.z)) {
+      const lim = SLIDING_HALF - 4.0
+      const ex = Math.max(this.slidingCenterX - lim, Math.min(this.slidingCenterX + lim, first.x))
+      const ez = Math.max(this.slidingCenterZ - lim, Math.min(this.slidingCenterZ + lim, first.z))
+      const clampedOutside = Math.abs(ex - first.x) > 0.5 || Math.abs(ez - first.z) > 0.5
+      this._firstVecScratch.set(ex, this.elevationAt(ex, ez) + 0.99, ez)
+      this.slidingGrid.findPath(start, this._firstVecScratch, avoidThreat, out, stealthWeight * 0.5)
+      if (clampedOutside) out.push(first)
       for (let i = 1; i < macro.length; i++) out.push(macro[i])
       return out
     }
