@@ -906,7 +906,7 @@ test('hardening H1 & H2: LMB confirm of [X] orbital drop zone never discharges V
   expect(errors).toEqual([])
 })
 
-test('Ctrl+W close protection: fullscreen keyboard lock, beforeunload guard, repeat prevention, and Toggle Crouch mode', async ({
+test('Ctrl+W close protection: fullscreen keyboard lock, beforeunload guard, repeat prevention, HUD clearance, and Toggle Crouch mode', async ({
   page,
 }) => {
   const errors: string[] = []
@@ -917,21 +917,29 @@ test('Ctrl+W close protection: fullscreen keyboard lock, beforeunload guard, rep
 
   await page.addInitScript(() => {
     const win = window as unknown as {
-      __kbLog: Array<{ op: 'lock' | 'unlock'; keys?: string[] }>
+      __kbLog: Array<{ op: 'lock' | 'unlock'; keys?: string[]; rejected?: boolean }>
+      __kbRejectNext: number
+      __kbDelayMs: number
     }
     win.__kbLog = []
+    win.__kbRejectNext = 0
+    win.__kbDelayMs = 0
     const nav = navigator as Navigator & {
       keyboard?: { lock?: (keys?: string[]) => Promise<void>; unlock?: () => void }
     }
     if (nav.keyboard && typeof nav.keyboard.lock === 'function') {
       const origLock = nav.keyboard.lock.bind(nav.keyboard)
       nav.keyboard.lock = async (keys?: string[]) => {
-        win.__kbLog.push({ op: 'lock', keys: keys ? [...keys] : undefined })
-        try {
-          await origLock(keys)
-        } catch {
-          // Headless environments may reject native lock while still verifying invocation
+        if (win.__kbDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, win.__kbDelayMs))
         }
+        if (win.__kbRejectNext > 0) {
+          win.__kbRejectNext--
+          win.__kbLog.push({ op: 'lock', keys: keys ? [...keys] : undefined, rejected: true })
+          throw new DOMException('Keyboard lock denied', 'SecurityError')
+        }
+        win.__kbLog.push({ op: 'lock', keys: keys ? [...keys] : undefined, rejected: false })
+        await origLock(keys)
       }
       const origUnlock = nav.keyboard.unlock?.bind(nav.keyboard)
       nav.keyboard.unlock = () => {
@@ -943,6 +951,27 @@ test('Ctrl+W close protection: fullscreen keyboard lock, beforeunload guard, rep
 
   await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
   await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
+
+  // 0. Verify #stats never collides with #compass across desktop and compact viewports
+  for (const vp of [
+    { width: 1920, height: 1080 },
+    { width: 1366, height: 768 },
+    { width: 1280, height: 720 },
+    { width: 1024, height: 768 },
+    { width: 800, height: 600 },
+  ]) {
+    await page.setViewportSize(vp)
+    const clearance = await page.evaluate(() => {
+      const compass = document.getElementById('compass')!.getBoundingClientRect()
+      const stats = document.getElementById('stats')!.getBoundingClientRect()
+      return { compassRight: compass.right, statsLeft: stats.left, gap: stats.left - compass.right }
+    })
+    expect(
+      clearance.gap,
+      `#stats overlapped #compass at ${vp.width}x${vp.height}: ${JSON.stringify(clearance)}`,
+    ).toBeGreaterThanOrEqual(0)
+  }
+  await page.setViewportSize({ width: 1366, height: 768 })
 
   const checkBeforeUnloadPrevented = () =>
     page.evaluate(() => {
@@ -961,7 +990,7 @@ test('Ctrl+W close protection: fullscreen keyboard lock, beforeunload guard, rep
   // 2. While actively running, beforeunload DOES guard against accidental Ctrl+W tab closure
   expect(await checkBeforeUnloadPrevented()).toBe(true)
 
-  // 3. Repeat keydown & Ctrl+Shift+W while crouched are prevented; DevTools Ctrl+Shift+I stays unblocked
+  // 3. Repeat keydown & Ctrl+Shift gameplay combos while crouched are prevented; DevTools shortcuts stay unblocked
   await page.keyboard.down('ControlLeft')
   await expect(page.locator('#stanceBadge')).toBeVisible()
   const keyChecks = await page.evaluate(() => {
@@ -973,23 +1002,41 @@ test('Ctrl+W close protection: fullscreen keyboard lock, beforeunload guard, rep
     return {
       ctrlWRepeat: dispatch({ code: 'KeyW', key: 'w', ctrlKey: true, repeat: true }),
       ctrlShiftW: dispatch({ code: 'KeyW', key: 'W', ctrlKey: true, shiftKey: true }),
+      ctrlShiftR: dispatch({ code: 'KeyR', key: 'R', ctrlKey: true, shiftKey: true }),
+      ctrlShiftQ: dispatch({ code: 'KeyQ', key: 'Q', ctrlKey: true, shiftKey: true }),
+      ctrlShiftT: dispatch({ code: 'KeyT', key: 'T', ctrlKey: true, shiftKey: true }),
       ctrlShiftI: dispatch({ code: 'KeyI', key: 'I', ctrlKey: true, shiftKey: true }),
+      ctrlShiftC: dispatch({ code: 'KeyC', key: 'C', ctrlKey: true, shiftKey: true }),
     }
   })
   expect(keyChecks).toEqual({
     ctrlWRepeat: true,
     ctrlShiftW: true,
+    ctrlShiftR: true,
+    ctrlShiftQ: true,
+    ctrlShiftT: true,
     ctrlShiftI: false,
+    ctrlShiftC: false,
   })
 
-  // 4. Even if blur fires right before beforeunload while Left Ctrl is held, unload stays guarded
-  const blurCrouchUnloadGuarded = await page.evaluate(() => {
-    window.dispatchEvent(new Event('blur'))
+  // 4. Cancelling beforeunload clears held keys so ControlLeft/KeyW never stick down, AND blur/pointerlock while crouching still guards unload
+  await page.keyboard.down('KeyW')
+  expect(await checkBeforeUnloadPrevented()).toBe(true)
+  // After beforeunload prevented unload, held keys were cleared so releasing isn't needed to stand up
+  await expect(page.locator('#stanceBadge')).toBeHidden()
+  await page.keyboard.up('KeyW')
+  await page.keyboard.up('ControlLeft')
+
+  // Re-crouch, then verify pointerlockchange drop while crouched still guards immediate beforeunload
+  await page.keyboard.down('ControlLeft')
+  await expect(page.locator('#stanceBadge')).toBeVisible()
+  const unlockCrouchUnloadGuarded = await page.evaluate(() => {
+    document.exitPointerLock()
     const ev = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(ev)
     return ev.defaultPrevented
   })
-  expect(blurCrouchUnloadGuarded).toBe(true)
+  expect(unlockCrouchUnloadGuarded).toBe(true)
   await page.keyboard.up('ControlLeft')
   await expect(page.locator('#menu')).toBeVisible()
 
@@ -1000,18 +1047,39 @@ test('Ctrl+W close protection: fullscreen keyboard lock, beforeunload guard, rep
   await expect(page.locator('#menu')).toBeVisible()
   expect(await checkBeforeUnloadPrevented()).toBe(false)
 
-  // 5. Fullscreen (F11) engages Keyboard Lock with KeyW during play, narrows to ['Escape'] on pause, and unlocks on exit
+  // 5. Rejected keyboard.lock() in fullscreen must NOT display the false "CTRL+W CAPTURE ACTIVE" toast
   await page.locator('#resume').click()
   await expect(page.locator('#menu')).toBeHidden()
+  await page.evaluate(() => {
+    ;(window as unknown as { __kbRejectNext: number }).__kbRejectNext = 4
+  })
+  await page.keyboard.press('F11')
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true)
+  await expect(page.locator('#message')).toHaveText('FULLSCREEN ACTIVE')
+  await page.keyboard.press('F11')
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false)
+
+  // 6. Fullscreen (F11) engages Keyboard Lock with KeyW (and WITHOUT Tab so Alt+Tab isn't trapped),
+  //    narrows to ['Escape'] on pause, defers Esc resume on hold vs tap, and unlocks on exit
+  await page.evaluate(() => {
+    ;(window as unknown as { __kbRejectNext: number }).__kbRejectNext = 0
+  })
   await page.keyboard.press('F11')
   await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true)
   await expect(page.locator('#fullscreenToggle')).toHaveClass(/active/)
+  await expect(page.locator('#message')).toContainText('CTRL+W CAPTURE ACTIVE')
   await expect
     .poll(() =>
       page.evaluate(() => {
-        const log = (window as unknown as { __kbLog: Array<{ op: string; keys?: string[] }> }).__kbLog
+        const log = (window as unknown as { __kbLog: Array<{ op: string; keys?: string[]; rejected?: boolean }> })
+          .__kbLog
         const last = log[log.length - 1]
-        return last?.op === 'lock' && Boolean(last.keys?.includes('KeyW'))
+        return (
+          last?.op === 'lock' &&
+          !last.rejected &&
+          Boolean(last.keys?.includes('KeyW')) &&
+          !last.keys?.includes('Tab')
+        )
       }),
     )
     .toBe(true)
@@ -1020,34 +1088,56 @@ test('Ctrl+W close protection: fullscreen keyboard lock, beforeunload guard, rep
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
   await expect(page.locator('#menuFullscreen')).toHaveClass(/active/)
+  await expect(page.locator('#menuFullscreen')).toHaveAttribute('aria-pressed', 'true')
   await expect
     .poll(() =>
       page.evaluate(() => {
-        const log = (window as unknown as { __kbLog: Array<{ op: string; keys?: string[] }> }).__kbLog
+        const log = (window as unknown as { __kbLog: Array<{ op: string; keys?: string[]; rejected?: boolean }> })
+          .__kbLog
         const last = log[log.length - 1]
-        return last?.op === 'lock' && last.keys?.length === 1 && last.keys[0] === 'Escape'
+        return last?.op === 'lock' && !last.rejected && last.keys?.length === 1 && last.keys[0] === 'Escape'
       }),
     )
     .toBe(true)
 
-  // 6. Toggle Crouch mode in Esc menu allows crouched WASD movement without holding Ctrl+W
+  // Holding Esc while paused in fullscreen does NOT immediately unpause into combat; short tap DOES resume
+  await page.keyboard.down('Escape')
+  await page.waitForTimeout(420)
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.keyboard.up('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeHidden()
+
+  // Rapid pause -> resume under delayed keyboard.lock() converges cleanly to PLAY lock (no out-of-order stale lock)
+  await page.evaluate(() => {
+    ;(window as unknown as { __kbDelayMs: number }).__kbDelayMs = 80
+  })
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
   await page.locator('#crouchMode').selectOption('toggle')
   await page.locator('#resume').click()
   await expect(page.locator('#menu')).toBeHidden()
   await expect
     .poll(() =>
       page.evaluate(() => {
-        const log = (window as unknown as { __kbLog: Array<{ op: string; keys?: string[] }> }).__kbLog
+        const log = (window as unknown as { __kbLog: Array<{ op: string; keys?: string[]; rejected?: boolean }> })
+          .__kbLog
         const last = log[log.length - 1]
-        return last?.op === 'lock' && Boolean(last.keys?.includes('KeyW'))
+        return last?.op === 'lock' && !last.rejected && Boolean(last.keys?.includes('KeyW'))
       }),
     )
     .toBe(true)
+  await page.evaluate(() => {
+    ;(window as unknown as { __kbDelayMs: number }).__kbDelayMs = 0
+  })
 
-  // Exit fullscreen via F11 -> unlocks Keyboard Lock cleanly
-  await page.keyboard.press('F11')
+  // Exit fullscreen via #menuFullscreen button -> unlocks Keyboard Lock cleanly
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#menuFullscreen').click()
   await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false)
-  await expect(page.locator('#fullscreenToggle')).not.toHaveClass(/active/)
+  await expect(page.locator('#menuFullscreen')).toHaveAttribute('aria-pressed', 'false')
   await expect
     .poll(() =>
       page.evaluate(() => {
@@ -1056,8 +1146,10 @@ test('Ctrl+W close protection: fullscreen keyboard lock, beforeunload guard, rep
       }),
     )
     .toBe(true)
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
 
-  // Tap & release Left Ctrl -> stays crouched while walking forward with plain W!
+  // 7. Toggle Crouch mode allows crouched WASD movement without holding Ctrl+W
   await page.keyboard.press('ControlLeft')
   await expect(page.locator('#stanceBadge')).toBeVisible()
   await page.keyboard.down('KeyW')
