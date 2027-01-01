@@ -40,6 +40,7 @@ const LOD0_DIST = 235
 const LOD1_DIST = 510
 const HYSTERESIS = 22
 const MAX_CRATERS_PER_CHUNK = 24
+const MAX_CRATER_RADIUS = 26
 const MAX_ACTIVE_HEIGHTFIELDS = 16
 const SKIRT_DROP = 2.6
 
@@ -858,7 +859,7 @@ export class TerrainChunkManager {
   /** Stamp a real, walkable blast crater directly into overlapping heightfield terrain chunks! */
   stampCrater(x: number, z: number, radius: number, depth: number, mode: 'he' | 'nova') {
     if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(radius) || !Number.isFinite(depth)) return
-    const r = Math.max(2.2, Math.min(26, radius))
+    const r = Math.max(2.2, Math.min(MAX_CRATER_RADIUS, radius))
     const d = Math.max(0.45, Math.min(5.2, depth))
     const pad = r * 1.35
     const minGx = this.chunkGx(x - pad)
@@ -887,7 +888,10 @@ export class TerrainChunkManager {
 
   /** Clear all open-terrain craters inside a base zone (used when Nanite Repair / Rebuild restores a base!). */
   clearCratersInZone(cx: number, cz: number, radius: number) {
-    const pad = radius + 24
+    // `stampCrater` copies a stamp into every chunk within `r * 1.35` of its center, and the zone
+    // filter matches craters up to `r * 0.5` beyond `radius` — scan the full `r * 1.85` reach so no
+    // chunk-seam half-crater copy is ever sheared or resurrected as a Save/Load zombie!
+    const pad = radius + MAX_CRATER_RADIUS * 1.85 + 1
     const minGx = this.chunkGx(cx - pad)
     const minGz = this.chunkGz(cz - pad)
     const maxGx = this.chunkGx(cx + pad)
@@ -986,7 +990,7 @@ export class TerrainChunkManager {
       const clean: TerrainCraterStamp = {
         x: Math.max(-620, Math.min(620, s.x)),
         z: Math.max(-620, Math.min(620, s.z)),
-        radius: Math.max(2.2, Math.min(26, s.radius)),
+        radius: Math.max(2.2, Math.min(MAX_CRATER_RADIUS, s.radius)),
         depth: Math.max(0.45, Math.min(5.2, s.depth)),
         mode: s.mode === 'nova' ? 'nova' : 'he',
       }

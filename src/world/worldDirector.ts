@@ -317,7 +317,6 @@ export class WorldDirector {
     }
     // Squad wiped out!
     sq.hydrated = false
-    sq.skirmishWithId = null
     let clearedPoi: MinorPoiRuntimeState | undefined
     if (sq.kind === 'poi' && sq.poiId) {
       const poi = this.poiMap.get(sq.poiId)
@@ -341,18 +340,32 @@ export class WorldDirector {
       sq.members.length = survivingRoles.length
       for (let i = 0; i < survivingRoles.length; i++) sq.members[i] = survivingRoles[i]
     }
+    // Drop any stale frontline skirmish link BEFORE the wipeout check so re-dehydrated squads
+    // never apply cross-map remote attrition through a dangling opponent pointer!
+    this.clearSkirmish(sq)
     if (sq.members.length === 0) {
       this.removeSquad(squadId)
+    }
+  }
+
+  /** Reciprocally clear a squad's frontline skirmish link on BOTH sides (never leave dangling pointers!). */
+  private clearSkirmish(sq: VirtualSquad) {
+    const oppId = sq.skirmishWithId
+    sq.skirmishWithId = null
+    sq.skirmishTimer = 0
+    if (oppId) {
+      const opp = this.squadMap.get(oppId)
+      if (opp && opp.skirmishWithId === sq.id) {
+        opp.skirmishWithId = null
+        opp.skirmishTimer = 0
+      }
     }
   }
 
   private removeSquad(id: string) {
     const sq = this.squadMap.get(id)
     if (!sq) return
-    if (sq.skirmishWithId) {
-      const opp = this.squadMap.get(sq.skirmishWithId)
-      if (opp && opp.skirmishWithId === id) opp.skirmishWithId = null
-    }
+    this.clearSkirmish(sq)
     this.squadMap.delete(id)
     const idx = this.squads.indexOf(sq)
     if (idx >= 0) this.squads.splice(idx, 1)
@@ -447,9 +460,10 @@ export class WorldDirector {
     for (let i = 0; i < this.squads.length; i++) {
       const sq = this.squads[i]
       const oppId = sq.skirmishWithId
-      if (!oppId || sq.id > oppId) continue
+      // Hydrated squads fight as real 3D bots — never emit ghost clash markers for them!
+      if (sq.hydrated || !oppId || sq.id > oppId) continue
       const opp = this.squadMap.get(oppId)
-      if (!opp) continue
+      if (!opp || opp.hydrated || opp.skirmishWithId !== sq.id) continue
       out.push({
         x: (sq.pos.x + opp.pos.x) * 0.5,
         z: (sq.pos.z + opp.pos.z) * 0.5,
@@ -514,14 +528,19 @@ export class WorldDirector {
         this.removeSquad(sq.id)
         continue
       }
-      if (sq.hydrated || sq.kind !== 'patrol') continue
+      // Hydrated squads fight as real 3D bots — drop any stale virtual skirmish link (reciprocally!)
+      // so distant virtual patrols never ghost-marker or remote-attrit against live combat.
+      if (sq.hydrated) {
+        if (sq.skirmishWithId) this.clearSkirmish(sq)
+        continue
+      }
+      if (sq.kind !== 'patrol') continue
 
       // Handle offscreen Frontline Skirmish attrition
       if (sq.skirmishWithId) {
         const opp = this.squadMap.get(sq.skirmishWithId)
-        if (!opp || opp.members.length === 0 || opp.hydrated) {
-          sq.skirmishWithId = null
-          sq.skirmishTimer = 0
+        if (!opp || opp.members.length === 0 || opp.hydrated || opp.skirmishWithId !== sq.id) {
+          this.clearSkirmish(sq)
         } else {
           sq.skirmishTimer += stepDt
           if (sq.skirmishTimer >= SKIRMISH_ATTRITION_SEC) {
@@ -530,7 +549,11 @@ export class WorldDirector {
             if (Math.random() < 0.52) opp.members.pop()
             else sq.members.pop()
             if (opp.members.length === 0) {
+              // Splicing a lower-indexed opponent shifts `sq` down — compensate so this
+              // reverse loop never double-steps `sq` in a single tick!
+              const oppIdx = this.squads.indexOf(opp)
               this.removeSquad(opp.id)
+              if (oppIdx >= 0 && oppIdx < i) i--
               sq.skirmishWithId = null
             } else if (sq.members.length === 0) {
               this.removeSquad(sq.id)

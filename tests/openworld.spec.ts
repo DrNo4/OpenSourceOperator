@@ -798,3 +798,285 @@ test('Sector 06 hardening invariants: distant explosions never launch resting co
   expect(res.redeployClearedOnLoad).toBe(true)
   expect(res.overlordCollidersDisabledAfterLoad).toBe(true)
 })
+
+test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates, skirmish link hygiene, chunk-seam crater clearing, reinforcement pruning & lastHit barrier, JDAM carve slot reclaim, turret streaming reset, prop stream guards, decal index terrain/HLOD exclusion & Rapier ground occlusion', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const tfUrl = '/src/world/terrainField.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { sampleTerrainHeight }: typeof import('../src/world/terrainField') = await import(tfUrl)
+
+    const g = await createSandbox()
+    g.setSeed(4806)
+    g.settings.god = true
+    g.setMode('openworld')
+    g.settings.god = true
+    g.settings.syndicateAggression = 'off'
+
+    const run = (ticks: number) => {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    const teleport = (x: number, z: number) => {
+      const ow = g.sector.openWorld!
+      ow.updateStreaming(new V(x, sampleTerrainHeight(x, z), z), undefined, undefined, true)
+      const y = g.nav.elevationAt(x, z) + 0.93
+      g.player.setTranslation(new V(x, y, z), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.velocity.setScalar(0)
+      g.yaw = 0
+      g.pitch = 0
+      g.look()
+    }
+
+    const ow = g.sector.openWorld!
+    const gPriv = g as unknown as {
+      vaporizeBot: (b: unknown, pos: { x: number; y: number; z: number }, fromAirstrike: boolean) => void
+      freezeBotSolid: (b: unknown, zone: string, point: { x: number; y: number; z: number }, dir: Vec) => void
+      shatterFrozenTarget: (target: unknown, point: { x: number; y: number; z: number }, dir: Vec, fromPlayer?: boolean) => void
+      pendingCraterBaseId: string | null
+      executeBaseCratering: (style: string) => void
+      probeVisualRay: (origin: Vec, dir: Vec, maxDist: number, includeDynamic?: boolean) => { point: Vec } | null
+      syncPropStageVisuals: (p: unknown) => void
+      staticDecalMeshes: Array<{ mesh: { userData: Record<string, unknown> } }>
+      staticAnimatedMeshes: Array<{ mesh: { userData: Record<string, unknown> } }>
+    }
+
+    // ---- H1a (e2e wiring): a DEHYDRATED garrison must never let its core-destroyed base finalize
+    teleport(0, 225)
+    run(15)
+    const dustB = g.territory.getBase('dustgate')!
+    dustB.status = 'core_destroyed'
+    dustB.reservesActivated = true
+    teleport(55, -445) // >350m from Dustgate -> garrison dehydrates
+    run(10)
+    const h1E2eNotResolved = dustB.status === 'core_destroyed'
+
+    // ---- H1b (unit): territory.update 1c neutralization gate honors getDehydratedEnemyCount
+    const valkB = g.territory.getBase('valkyrie')!
+    valkB.status = 'core_destroyed'
+    valkB.reservesActivated = true
+    const farPos = new V(600, 0, 600)
+    const farEye = new V(600, 1.6, 600)
+    const tOpts = (cb: (baseId: string) => number) => ({
+      qrfEnabled: true,
+      counterRaidsEnabled: false,
+      threatTier: 'garrison' as const,
+      activeGunshipCount: 0,
+      inboundGunshipCount: 0,
+      getDehydratedEnemyCount: cb,
+    })
+    const h1Res1 = g.territory.update(0, 0.016, farPos, farEye, true, [], g.sector, () => true, tOpts(() => 3))
+    const h1GateHolds = h1Res1.destroyedBaseId === null && valkB.status === 'core_destroyed'
+    const h1Res2 = g.territory.update(0, 0.016, farPos, farEye, true, [], g.sector, () => true, tOpts(() => 0))
+    const h1GateReleases = h1Res2.destroyedBaseId === 'valkyrie'
+
+    // ---- H1c (unit): QRF `baseLost` lockout never fires while dehydrated enemies survive
+    const saltB = g.territory.getBase('saltwind')!
+    saltB.alerted = true
+    saltB.reservesActivated = true
+    saltB.guardsEliminated = 4
+    saltB.qrfCooldown = 0
+    saltB.qrfWavesSent = 0
+    g.territory.update(0, 0.016, farPos, farEye, true, [], g.sector, () => true, tOpts((id) => (id === 'saltwind' ? 3 : 0)))
+    const h1BaseLostHolds = saltB.baseLost === false
+    g.territory.update(0, 0.016, farPos, farEye, true, [], g.sector, () => true, tOpts(() => 0))
+    const h1BaseLostReleases = saltB.baseLost === true
+
+    // ---- H2: skirmish links are reciprocal-only, never ghost-marker hydrated squads, dehydrate clears both
+    const sqE = ow.director.spawnPatrolBetween('dustgate', 'saltwind', 'enemy', 0.5)!
+    const sqF = ow.director.spawnPatrolBetween('dustgate', 'saltwind', 'friendly', 0.5)!
+    const baseSk = ow.director.getActiveSkirmishes().length
+    sqE.skirmishWithId = sqF.id
+    sqF.skirmishWithId = sqE.id
+    const h2Reciprocal = ow.director.getActiveSkirmishes().length === baseSk + 1
+    sqF.skirmishWithId = null
+    const h2OneWay = ow.director.getActiveSkirmishes().length === baseSk
+    sqE.skirmishWithId = sqF.id
+    sqF.skirmishWithId = sqE.id
+    ow.director.markDehydrated(sqE.id)
+    const h2MarkDehyd =
+      sqE.skirmishWithId === null && sqF.skirmishWithId === null && ow.director.getActiveSkirmishes().length === baseSk
+    sqE.skirmishWithId = sqF.id
+    sqF.skirmishWithId = sqE.id
+    sqE.hydrated = true
+    const h2Hydrated = ow.director.getActiveSkirmishes().length === baseSk
+    sqE.hydrated = false
+    const h2Unhydrated = ow.director.getActiveSkirmishes().length === baseSk + 1
+
+    // ---- H3: a max-radius crater stamped across a chunk seam is fully cleared by its base zone
+    ow.terrain.stampCrater(-310, 27, 26, 2.2, 'he')
+    const h3Stamped = ow.terrain.exportCraters().some((c) => c.x === -310 && c.z === 27 && c.radius === 26)
+    ow.terrain.clearCratersInZone(-310, 85, 46)
+    const h3Cleared = !ow.terrain.exportCraters().some((c) => c.x === -310 && c.z === 27)
+
+    // ---- H4: vaporized/shattered reinforcement bots are pruned; the HUD lastHit target is deferred 4.6s
+    const enemyBots = g.bots.filter((b) => b.team === 'enemy' && b.anatomy.alive)
+    const h4TargetCount = enemyBots.length
+    const t1 = enemyBots[0]
+    t1.isReinforcement = true
+    const t1Pos = t1.body.translation()
+    gPriv.vaporizeBot(t1, new V(t1Pos.x, t1Pos.y, t1Pos.z), false)
+    g.tick()
+    const h4VaporPruned = g.bots.indexOf(t1) === -1
+    const t2 = enemyBots[1] ?? null
+    let h4Deferred = false
+    let h4ShatterPruned = false
+    if (t2) {
+      t2.isReinforcement = true
+      const t2Pos = t2.body.translation()
+      const t2V = new V(t2Pos.x, t2Pos.y, t2Pos.z)
+      gPriv.freezeBotSolid(t2, 'vitals', t2V, new V(0, 0, -1))
+      gPriv.shatterFrozenTarget(t2, t2V, new V(0, 0, -1), true)
+      g.tick()
+      // shatterFrozenTarget(fromPlayer) records a hit report -> lastHit holds t2 -> prune deferred
+      h4Deferred = g.bots.indexOf(t2) !== -1
+      g.time += 5
+      g.tick()
+      h4ShatterPruned = g.bots.indexOf(t2) === -1
+    }
+
+    // ---- H5: JDAM base cratering reclaims the base's CSG CarveRecord slots in Sector 06
+    const carvesBefore = g.destruction.getUsageCounts().carves
+    g.destruction.applyCarve(new V(-14, 2.8, 168.5), 4.5, 'he')
+    const h5CarvesCreated = g.destruction.getUsageCounts().carves
+    gPriv.pendingCraterBaseId = 'dustgate'
+    gPriv.executeBaseCratering('jdam')
+    const h5CarvesAfter = g.destruction.getUsageCounts().carves
+
+    // ---- H6: dehydrated turrets drop stale locks; reset() honors streaming; dispose clears candidates
+    const sh = g.sector.stronghold!
+    const t0 = sh.turrets.find((t) => t.baseId && t.baseId !== 'fob_home')
+    let h6LockCleared = false
+    let h6CollidersOff = false
+    let h6ResetKeepsStreamed = false
+    if (t0) {
+      // Force the active->in dehydration transition deterministically (the player may already be
+      // far from this base, leaving it dehydrated — the guard would then skip the lock clear).
+      sh.setBaseStreamedEnabled(t0.baseId!, true, true)
+      t0.lockTimer = 1.5
+      t0.burstLeft = 3
+      t0.targetKey = 'ghost-target'
+      sh.setBaseStreamedEnabled(t0.baseId!, false, true)
+      h6LockCleared = t0.lockTimer === 0 && t0.burstLeft === 0 && t0.targetKey === '' && !t0.streamedActive
+      h6CollidersOff = !t0.bodyCollider.isEnabled()
+      sh.reset()
+      // reset() must NOT force-enable colliders of a dehydrated base (pre-fix leak!)
+      h6ResetKeepsStreamed = !t0.bodyCollider.isEnabled()
+    }
+    sh.turretHardenedBonus = true
+    sh.reset()
+    const h6BonusReset = (sh.turretHardenedBonus as boolean) === false
+
+    // ---- H7: streamed-out props stay hidden & sleep-synced, even through the visual sync path
+    const farProps = g.props.filter((p) => !p.destroyed && p.streamDisabled)
+    const h7FarHidden = farProps.length > 0 && farProps.every((p) => !p.model.visible && p.sleepSynced && !p.body.isEnabled())
+    gPriv.syncPropStageVisuals(farProps[0])
+    const h7StageSync = !farProps[0].model.visible && farProps[0].sleepSynced === true
+
+    // ---- H8: decal index excludes terrain chunks & HLOD proxies; probeVisualRay still finds ground
+    const hlodSet = new Set<object>()
+    for (const b of ow.bases) b.hlodRoot.traverse((o) => hlodSet.add(o))
+    for (const p of ow.pois) p.hlodRoot.traverse((o) => hlodSet.add(o))
+    const decalArr = gPriv.staticDecalMeshes.concat(gPriv.staticAnimatedMeshes)
+    const h8NoTerrainEntries = decalArr.filter((e) => e.mesh.userData.isTerrainChunk === true).length === 0
+    const h8NoHlodEntries = decalArr.filter((e) => hlodSet.has(e.mesh)).length === 0
+    const h8IndexNonEmpty = decalArr.length > 0
+    teleport(-55, 290)
+    run(3)
+    const duneY = sampleTerrainHeight(-55, 290)
+    const prHit = gPriv.probeVisualRay(new V(-55, duneY + 25, 290), new V(0, -1, 0), 60, false)
+    const h8TerrainHit = !!prHit && Math.abs(prHit.point.y - duneY) < 0.35
+
+    // H6 dispose check runs LAST: dispose() removes every stronghold collider from the Rapier
+    // world, so no further tick may touch those (now dangling) handles.
+    const shPriv = sh as unknown as { _inRangeCands: unknown[] }
+    shPriv._inRangeCands.push({ c: null, d: 0, idx: 0 })
+    sh.dispose()
+    const h6DisposeCleared = shPriv._inRangeCands.length === 0
+
+    return {
+      h1E2eNotResolved,
+      h1GateHolds,
+      h1GateReleases,
+      h1BaseLostHolds,
+      h1BaseLostReleases,
+      h2Reciprocal,
+      h2OneWay,
+      h2MarkDehyd,
+      h2Hydrated,
+      h2Unhydrated,
+      h3Stamped,
+      h3Cleared,
+      h4TargetCount,
+      h4VaporPruned,
+      h4Deferred,
+      h4ShatterPruned,
+      h5CarvesCreated,
+      h5CarvesAfter,
+      h6LockCleared,
+      h6CollidersOff,
+      h6ResetKeepsStreamed,
+      h6BonusReset,
+      h6DisposeCleared,
+      h7FarHidden,
+      h7StageSync,
+      h8NoTerrainEntries,
+      h8NoHlodEntries,
+      h8IndexNonEmpty,
+      h8TerrainHit,
+    }
+  })
+
+  // H1: dehydrated Sector 06 garrisons block neutralization & QRF lockout until truly cleared
+  expect(res.h1E2eNotResolved).toBe(true)
+  expect(res.h1GateHolds).toBe(true)
+  expect(res.h1GateReleases).toBe(true)
+  expect(res.h1BaseLostHolds).toBe(true)
+  expect(res.h1BaseLostReleases).toBe(true)
+
+  // H2: skirmish markers require reciprocal, unhydrated links; dehydration clears both sides
+  expect(res.h2Reciprocal).toBe(true)
+  expect(res.h2OneWay).toBe(true)
+  expect(res.h2MarkDehyd).toBe(true)
+  expect(res.h2Hydrated).toBe(true)
+  expect(res.h2Unhydrated).toBe(true)
+
+  // H3: chunk-seam half-crater copies are never sheared or resurrected
+  expect(res.h3Stamped).toBe(true)
+  expect(res.h3Cleared).toBe(true)
+
+  // H4: reinforcement bots are pruned promptly; the active HUD lastHit target is deferred
+  expect(res.h4TargetCount).toBeGreaterThan(1)
+  expect(res.h4VaporPruned).toBe(true)
+  expect(res.h4Deferred).toBe(true)
+  expect(res.h4ShatterPruned).toBe(true)
+
+  // H5: JDAM cratering reclaims CarveRecord slots instead of leaking the MAX_CARVES budget
+  expect(res.h5CarvesCreated).toBeGreaterThan(0)
+  expect(res.h5CarvesAfter).toBeLessThan(res.h5CarvesCreated)
+
+  // H6: dehydrated turret locks reset, reset() honors streaming, dispose clears scratch state
+  expect(res.h6LockCleared).toBe(true)
+  expect(res.h6CollidersOff).toBe(true)
+  expect(res.h6ResetKeepsStreamed).toBe(true)
+  expect(res.h6BonusReset).toBe(true)
+  expect(res.h6DisposeCleared).toBe(true)
+
+  // H7: streamed-out props never reappear through visual sync paths
+  expect(res.h7FarHidden).toBe(true)
+  expect(res.h7StageSync).toBe(true)
+
+  // H8: decal index drops terrain/HLOD weight but ground occlusion is preserved via Rapier
+  expect(res.h8NoTerrainEntries).toBe(true)
+  expect(res.h8NoHlodEntries).toBe(true)
+  expect(res.h8IndexNonEmpty).toBe(true)
+  expect(res.h8TerrainHit).toBe(true)
+})

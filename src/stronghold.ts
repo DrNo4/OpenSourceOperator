@@ -1066,7 +1066,14 @@ export class StrongholdSystem {
       if (t.streamedActive === active) continue
       t.streamedActive = active
       t.root.visible = active
-      if (!active) t.laserBeam.visible = false
+      if (!active) {
+        // Dehydrated turrets must not keep a stale lock — re-hydrated turrets perform their
+        // normal 0.72s lock-on telegraph instead of firing on frame 1!
+        t.laserBeam.visible = false
+        t.lockTimer = 0
+        t.burstLeft = 0
+        t.targetKey = ''
+      }
       const colOn = active && !t.destroyed
       this.setCollidersEnabled([t.bodyCollider, t.eyeCollider], colOn)
       changed = true
@@ -1546,6 +1553,10 @@ export class StrongholdSystem {
 
   reset() {
     this.ownership = 'hostile'
+    // Honor per-base streaming state (dehydrated Sector 06 bases keep colliders disabled, matching
+    // `repairBase()`), and drop stale perk/scratch state so a fresh reset can never leak them!
+    this.turretHardenedBonus = false
+    this._inRangeCands.length = 0
     for (const s of this.subsystems) {
       s.hp = s.maxHp
       s.state = 'intact'
@@ -1556,7 +1567,7 @@ export class StrongholdSystem {
       s.lastDrawnPct = -1
       s.intactGroup.visible = true
       s.ruinGroup.visible = false
-      this.setCollidersEnabled(s.colliders, true)
+      this.setCollidersEnabled(s.colliders, s.streamedActive)
       if (s.kind === 'core') this.redrawCoreScreen(s)
     }
     for (const t of this.turrets) {
@@ -1577,12 +1588,13 @@ export class StrongholdSystem {
       t.laserBeam.visible = false
       t.intactGroup.visible = true
       t.ruinGroup.visible = false
-      this.setCollidersEnabled([t.bodyCollider, t.eyeCollider], true)
+      this.setCollidersEnabled([t.bodyCollider, t.eyeCollider], t.streamedActive)
     }
     this.world.propagateModifiedBodyPositionsToColliders()
   }
 
   dispose() {
+    this._inRangeCands.length = 0
     for (const s of this.subsystems) {
       for (const c of s.colliders) this.world.removeCollider(c, true)
       s.screenTex?.dispose()

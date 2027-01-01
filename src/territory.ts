@@ -648,6 +648,8 @@ export class TerritoryController {
       threatTier: ThreatTier
       activeGunshipCount: number
       inboundGunshipCount: number
+      /** Sector 06 only: surviving enemy count of a DEHYDRATED base garrison (0 for hydrated/neutral bases). */
+      getDehydratedEnemyCount?: (baseId: string) => number
     },
   ): TerritoryTickResult {
     const res: TerritoryTickResult = {
@@ -798,7 +800,10 @@ export class TerritoryController {
         const aliveAtBase = bots.filter(
           (m) => m.alive && m.team === 'enemy' && m.ai.baseId === sp.id,
         ).length
-        if (aliveAtBase === 0 && (b.reservesActivated || b.guardsEliminated >= 2)) {
+        // Dehydrated Sector 06 garrisons live in snapshots, not `bots` — never finalize a base whose
+        // surviving defenders are merely streamed out!
+        const totalAlive = aliveAtBase + (opts.getDehydratedEnemyCount?.(sp.id) ?? 0)
+        if (totalAlive === 0 && (b.reservesActivated || b.guardsEliminated >= 2)) {
           this.finalizeBaseDestroyed(b, sector, false)
           if (this.qrfCallerBaseId === sp.id && this.clearActiveQrfCaller(bots)) {
             res.qrfCallAborted = true
@@ -947,7 +952,9 @@ export class TerritoryController {
           )
           const minTarget = b.spec.tier === 3 ? 10 : b.spec.tier === 2 ? 6 : 4
           if (aliveBaseEnemies.length === 0) {
-            if (b.reservesActivated && b.guardsEliminated >= 4) b.baseLost = true
+            // Dehydrated Sector 06 garrisons must never permanently lock out QRF via a false `baseLost`!
+            const dehydratedEnemies = opts.getDehydratedEnemyCount?.(b.spec.id) ?? 0
+            if (dehydratedEnemies === 0 && b.reservesActivated && b.guardsEliminated >= 4) b.baseLost = true
             continue
           }
           if (aliveBaseEnemies.length >= minTarget) continue
