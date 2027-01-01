@@ -1201,13 +1201,17 @@ export function redrock(
       rb.rotation.set(0.25 * r, 0.4 * r, 0.35 * r)
     }
   }
-  // Scorched crater floor mound ring & blackened rubble blocks
+  // Scorched crater floor mound ring (kept floor-carvable so ground craters cut cleanly through it) & blackened rubble blocks
   const craterBowlGeo = new T.RingGeometry(12.0, 30.0, 40)
   ownedGeos.push(craterBowlGeo)
   const craterBowl = new T.Mesh(craterBowlGeo, charredMat)
   craterBowl.rotation.x = -Math.PI / 2
   craterBowl.position.set(0, 0.02, -56.0)
-  ruinStatic.add(craterBowl)
+  craterBowl.castShadow = false
+  craterBowl.receiveShadow = true
+  craterBowl.userData.carveFloorOnly = true
+  ruinsRoot.add(craterBowl)
+  freezeStatic(craterBowl)
   for (let i = 0; i < 24; i++) {
     const a = (i / 24) * Math.PI * 2 + rng() * 0.2
     const rad = 11 + rng() * 17
@@ -1221,6 +1225,9 @@ export function redrock(
   }
   bake(ruinStatic)
   freezeStatic(ruinStatic)
+  ruinStatic.traverse((o) => {
+    o.userData.noCarve = true
+  })
 
   // Nova Obsidian Mega-Crater Bowl (for LD-9 Nova Strike!)
   const NOVA_CRATER_RADIUS = 26.0

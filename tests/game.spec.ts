@@ -863,3 +863,45 @@ test('B key and HUD ammo pill toggle VX-07 5.56 AP & Bolter, K-50 Cryo, and M-90
 
   expect(errors).toEqual([])
 })
+
+test('hardening H1 & H2: LMB confirm of [X] orbital drop zone never discharges VX-07, and Escape pause cancels primed drop without phantom salvo', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+
+  await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
+  await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 15000 })
+  await expect(page.locator('#ammo strong')).toHaveText('40')
+
+  // Focus canvas into active gameplay
+  await page.mouse.click(683, 384)
+  await expect(page.locator('#prompt')).toBeHidden()
+
+  // H1 live E2E: hold [X] to prime drop zone, press Escape to pause, release [X], resume -> NO phantom drop or hostile flip!
+  await page.keyboard.down('KeyX')
+  await expect(page.locator('#message')).toContainText('DESIGNATING ORBITAL DROP ZONE', { timeout: 5000 })
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.keyboard.up('KeyX')
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
+  await page.waitForTimeout(250)
+  await expect(page.locator('#combatToggle')).toHaveClass(/passive/)
+  await expect(page.locator('#ammo strong')).toHaveText('40')
+
+  // H2 live E2E: hold [X] to prime drop zone, click LMB to confirm -> drop launches with ZERO rounds discharged from VX-07!
+  await page.keyboard.down('KeyX')
+  await expect(page.locator('#message')).toContainText('DESIGNATING ORBITAL DROP ZONE', { timeout: 5000 })
+  await page.mouse.down({ button: 'left' })
+  await page.mouse.up({ button: 'left' })
+  await page.keyboard.up('KeyX')
+  await page.waitForTimeout(250)
+  await expect(page.locator('#ammo strong')).toHaveText('40')
+  await expect(page.locator('#combatToggle')).toHaveClass(/live/)
+
+  expect(errors).toEqual([])
+})

@@ -75,6 +75,7 @@ type TrackedBox = CarvableBoxSpec & {
   sin: number
   carved: boolean
   collapsed: boolean
+  craterRemoved: boolean
   initiallyGrounded: boolean
   leaves: LocalBox[]
   subColliders: R.Collider[]
@@ -1963,6 +1964,8 @@ export class WorldDestructionSystem {
   private heRubbleGroup = new T.Group()
   private rubbleColliders: R.Collider[] = []
   private ownedMaterials: T.Material[] = []
+  private pendingFloorBroadphaseSync = false
+  private readonly _pendingFloorHit = { y: 0, toi: 0, nx: 0, ny: 1, nz: 0 }
   private ownedWorldMaterials: T.Material[] = []
   private sectorClonedBySrc = new Map<T.Material, T.Material>()
   private sectorFloorClonedBySrc = new Map<T.Material, T.Material>()
@@ -2064,6 +2067,7 @@ export class WorldDestructionSystem {
         sin: Math.sin(sp.yaw),
         carved: false,
         collapsed: false,
+        craterRemoved: false,
         initiallyGrounded: false,
         leaves: [
           {
@@ -2429,7 +2433,7 @@ export class WorldDestructionSystem {
   }
 
   private reconcileBoxLeaves(tb: TrackedBox) {
-    if (tb.collapsed) return
+    if (tb.collapsed || tb.craterRemoved) return
     const fullBox = this.fullLocalBox(tb)
     let leaves: LocalBox[] = [fullBox]
     let hitAny = false
@@ -2447,9 +2451,11 @@ export class WorldDestructionSystem {
       tb.leaves = [fullBox]
       tb.carved = false
       if (tb.collider) {
+        const wasDisabled = !tb.collider.isEnabled()
         tb.collider.setCollisionGroups(DEFAULT_COLLIDER_GROUPS)
         tb.collider.setSolverGroups(DEFAULT_COLLIDER_GROUPS)
         tb.collider.setEnabled(true)
+        if (tb.isFloor && wasDisabled) this.pendingFloorBroadphaseSync = true
       }
       if (tb.attachedObjects) {
         for (const obj of tb.attachedObjects) obj.visible = true
@@ -2477,6 +2483,7 @@ export class WorldDestructionSystem {
       tb.subColliders.length = 0
       tb.carved = false
       tb.collapsed = false
+      if (!tb.isFloor) tb.craterRemoved = true
       tb.leaves = [this.fullLocalBox(tb)]
       if (tb.attachedObjects) {
         for (const obj of tb.attachedObjects) obj.visible = true
@@ -2587,6 +2594,7 @@ export class WorldDestructionSystem {
       }
       tb.carved = false
       tb.collapsed = false
+      tb.craterRemoved = true
       tb.leaves = [this.fullLocalBox(tb)]
       if (tb.attachedObjects) {
         for (const obj of tb.attachedObjects) obj.visible = true
@@ -2632,6 +2640,7 @@ export class WorldDestructionSystem {
       if (!ch.userData.onBaseWall) continue
       this.removeRubbleNode(ch)
     }
+    this.pruneDetachedWallRubble()
 
     if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
   }
@@ -2697,6 +2706,7 @@ export class WorldDestructionSystem {
       }
       tb.carved = false
       tb.collapsed = false
+      if (!tb.isFloor) tb.craterRemoved = true
       tb.leaves = [this.fullLocalBox(tb)]
       if (tb.attachedObjects) {
         for (const obj of tb.attachedObjects) obj.visible = true
@@ -2860,6 +2870,7 @@ export class WorldDestructionSystem {
         }
         if (cluster.children.length === 0) this.removeRubbleNode(cluster)
       }
+      this.pruneDetachedWallRubble()
     }
 
     if (dirty) this.world.propagateModifiedBodyPositionsToColliders()
@@ -3007,6 +3018,77 @@ export class WorldDestructionSystem {
     return { y: ev.physY, nx: ev.nx, ny: ev.ny, nz: ev.nz, inside: true }
   }
 
+  hasPendingFloorSync(): boolean {
+    return this.pendingFloorBroadphaseSync
+  }
+
+  markBroadphaseSynced() {
+    this.pendingFloorBroadphaseSync = false
+  }
+
+  /**
+   * Analytical floor surface fallback for the same tick after `applyCarve()` mutates floor colliders,
+   * before `world.step()` inserts the newly created sub-colliders / crater trimesh into Rapier's broadphase.
+   */
+  probePendingFloor(
+    x: number,
+    y: number,
+    z: number,
+    maxDist: number,
+  ): { y: number; toi: number; nx: number; ny: number; nz: number } | null {
+    if (!this.pendingFloorBroadphaseSync) return null
+    let found = false
+    let bestToi = Infinity
+    let bestY = 0
+    let bestNx = 0
+    let bestNy = 1
+    let bestNz = 0
+    for (let i = 0; i < this.boxes.length; i++) {
+      const tb = this.boxes[i]
+      if (!tb.isFloor || tb.collapsed || tb.visualOnly || !tb.collider) continue
+      if (!tb.carved && !tb.collider.isEnabled()) continue
+      const dx = x - tb.x
+      const dz = z - tb.z
+      const lx = dx * tb.cos - dz * tb.sin
+      if (Math.abs(lx) > tb.w * 0.5) continue
+      const lz = dx * tb.sin + dz * tb.cos
+      if (Math.abs(lz) > tb.d * 0.5) continue
+      const topY = tb.y + tb.h * 0.5
+      const surf = this.sampleGroundSurface(x, z, topY)
+      if (!surf.inside && tb.carved) {
+        let onLeaf = false
+        for (let li = 0; li < tb.leaves.length; li++) {
+          const lf = tb.leaves[li]
+          if (lx >= lf.minX && lx <= lf.maxX && lz >= lf.minZ && lz <= lf.maxZ) {
+            onLeaf = true
+            break
+          }
+        }
+        if (!onLeaf) continue
+      }
+      if (surf.ny < 0.35) continue
+      if (surf.y > y + 0.02) continue
+      const dist = y - surf.y
+      if (dist > maxDist) continue
+      const toi = Math.max(0, dist)
+      if (toi < bestToi) {
+        found = true
+        bestToi = toi
+        bestY = surf.y
+        bestNx = surf.nx
+        bestNy = surf.ny
+        bestNz = surf.nz
+      }
+    }
+    if (!found) return null
+    this._pendingFloorHit.y = bestY
+    this._pendingFloorHit.toi = bestToi
+    this._pendingFloorHit.nx = bestNx
+    this._pendingFloorHit.ny = bestNy
+    this._pendingFloorHit.nz = bestNz
+    return this._pendingFloorHit
+  }
+
   getCarveUniforms(): CarveUniforms {
     return this.uniforms
   }
@@ -3068,7 +3150,7 @@ export class WorldDestructionSystem {
     }
     for (let i = 0; i < this.boxes.length; i++) {
       const tb = this.boxes[i]
-      if (tb.isFloor || tb.collapsed || tb.leaves.length === 0) continue
+      if (tb.isFloor || tb.collapsed || tb.craterRemoved || tb.leaves.length === 0) continue
       if (!includeVisualOnly && tb.visualOnly) continue
       if (!tb.carved && tb.collider && !tb.collider.isEnabled()) continue
       const dy = y - tb.y
@@ -3281,7 +3363,7 @@ export class WorldDestructionSystem {
     const nodes: LeafNode[] = []
     for (let i = 0; i < this.boxes.length; i++) {
       const tb = this.boxes[i]
-      if (tb.isFloor || tb.collapsed || !tb.initiallyGrounded || tb.leaves.length === 0) continue
+      if (tb.isFloor || tb.collapsed || tb.craterRemoved || !tb.initiallyGrounded || tb.leaves.length === 0) continue
       if (!tb.carved && tb.collider && !tb.collider.isEnabled()) continue
       for (let li = 0; li < tb.leaves.length; li++) {
         const lf = tb.leaves[li]
@@ -3604,7 +3686,7 @@ export class WorldDestructionSystem {
     let groundCratered = false
 
     for (const tb of this.boxes) {
-      if (tb.indestructible || tb.collapsed) continue
+      if (tb.indestructible || tb.collapsed || tb.craterRemoved) continue
       const hitEvicted = !!evicted && tb.carved && this.recordHitsBox(evicted, tb)
       if (!hitEvicted && !tb.carved && tb.collider && !tb.collider.isEnabled()) continue
       const hitRec = this.recordHitsBox(rec, tb)
@@ -3722,6 +3804,7 @@ export class WorldDestructionSystem {
       for (const obj of tb.attachedObjects) obj.visible = false
     }
     if (tb.visualOnly || !tb.collider) return
+    if (tb.isFloor) this.pendingFloorBroadphaseSync = true
     _tmpQuat.setFromAxisAngle(_up, tb.yaw)
     for (const leaf of nextLeaves) {
       const hx = (leaf.maxX - leaf.minX) * 0.5
@@ -3745,7 +3828,7 @@ export class WorldDestructionSystem {
   private pruneStaleCaps() {
     for (const c of this.caps) {
       if (!c.active) continue
-      const surviving = c.boxes.filter((b) => !b.collapsed && b.leaves.length > 0)
+      const surviving = c.boxes.filter((b) => !b.collapsed && !b.craterRemoved && b.leaves.length > 0)
       if (surviving.length === 0) {
         c.active = false
         c.recordIdx = -1
@@ -3872,6 +3955,7 @@ export class WorldDestructionSystem {
         mesh.receiveShadow = true
         this.root.add(mesh)
         const collider = this.world.createCollider(R.ColliderDesc.trimesh(built.vertices, built.indices))
+        this.pendingFloorBroadphaseSync = true
         nextPatches.push({ mesh, collider, key })
       }
     }
@@ -4571,9 +4655,11 @@ export class WorldDestructionSystem {
   /** Restore all carved walls, collapsed structures, ground colliders, caps, unified crater patches & rubble back to pristine state. */
   reset() {
     let dirty = false
+    this.pendingFloorBroadphaseSync = false
     this.epicenterClearPos = null
     this.epicenterClearRadius = 0
     for (const tb of this.boxes) {
+      tb.craterRemoved = false
       if (tb.carved || tb.collapsed) {
         for (const sc of tb.subColliders) this.world.removeCollider(sc, true)
         tb.subColliders.length = 0
@@ -4622,6 +4708,7 @@ export class WorldDestructionSystem {
   /** Release destruction-owned sub-colliders, crater patches, rubble & cloned materials BEFORE sector dispose. */
   clearBeforeSectorDispose() {
     let dirty = false
+    this.pendingFloorBroadphaseSync = false
     this.epicenterClearPos = null
     this.epicenterClearRadius = 0
     for (const tb of this.boxes) {

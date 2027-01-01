@@ -254,6 +254,12 @@ float hash12(vec2 p) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
+vec3 sanitizeWorldHdr(vec3 c) {
+  c = mix(c, vec3(0.0), isnan(c));
+  c = mix(c, sign(c) * 65504.0, isinf(c));
+  return clamp(c, vec3(0.0), vec3(65504.0));
+}
+
 void main() {
   float rawD = texture2D(tDepth, vUv).r;
   float linZ = rawD >= 0.9997 ? uFar : linearizeDepth(rawD);
@@ -270,7 +276,7 @@ void main() {
     if (dCheck < 0.9997 && linearizeDepth(dCheck) < 18.0) sampleUv = vUv;
   }
 
-  vec3 col = texture2D(tWorld, sampleUv).rgb;
+  vec3 col = sanitizeWorldHdr(texture2D(tWorld, sampleUv).rgb);
 
   // Apply half-res GTAO + Screen-Space Contact Shadows to world geometry (never sky!)
   if (rawD < 0.9997) {
@@ -319,7 +325,7 @@ void main() {
     }
   }
 
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(65504.0)), 1.0);
 }
 `
 
@@ -333,6 +339,7 @@ void main() {
   vec3 c = texture2D(tDiffuse, vUv).rgb;
   // Prevent NaN/Inf fireflies from blowing out the bloom pyramid
   c = mix(c, vec3(0.0), isnan(c));
+  c = mix(c, sign(c) * 16.0, isinf(c));
   c = clamp(c, vec3(0.0), vec3(16.0));
   float br = max(c.r, max(c.g, c.b));
   float soft = clamp(br - uThreshold + uKnee, 0.0, 2.0 * uKnee);

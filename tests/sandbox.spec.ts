@@ -10949,6 +10949,7 @@ test('hardens saber-grenade WASM safety, destruction leaf peeling/merging & crat
       samplesDuringQuad === 0 && samplesDuringView === 2 && pfxAny.sceneTarget.samples === 2
     pfx.dispose()
     pRenderer.dispose()
+    pRenderer.forceContextLoss()
 
     // H8: Same-tick canPlay deduplication on cryoShatter, bolterExplode, singularityCollapse, and impact (0.014s < 1 frame)
     const audio = new AudioFX()
@@ -11404,6 +11405,7 @@ test('hardens Nova drone splice safety, carved sector indicators, indexed nav mi
       glErr === 0
     pfx.dispose()
     pRenderer.dispose()
+    pRenderer.forceContextLoss()
 
     // H8: Single-pass mountSector()/reset() avoids duplicate bot spawn, 3x revive/broadphase syncs & redundant decal rebuilds
     let decalRebuilds = 0
@@ -15087,5 +15089,505 @@ test('hardening invariants (H1-H5, H7-H9): Frontier splice/territory/reset/QRF/g
     h8AudioPrewarmReset: true,
     h9BakePbrBatchingActive: true,
     h9TurretPrunedAndTieExact: true,
+  })
+})
+
+test('hardening invariants (H1, H3-H10): reinforcePrime release/LZ validation, contested territory, Nova/Cryo attribution, visualOnly crater cleanup, same-tick floor probe, ruins noCarve, HDR Inf guards & nav barrier index', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const postfxUrl = '/src/postfx.ts'
+    const threeUrl = '/node_modules/three/build/three.module.js'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { PostFX }: typeof import('../src/postfx') = await import(postfxUrl)
+    const T: typeof import('three') = await import(threeUrl)
+
+    const g = await createSandbox()
+    const gAny = g as unknown as {
+      reinforcePrime: { holdTime: number } | null
+      effectsReset: () => void
+      vaporizeBot: (b: (typeof g.bots)[number], pos: InstanceType<typeof V>, fromAirstrike: boolean) => void
+      freezeBotSolid: (
+        b: (typeof g.bots)[number],
+        zone: 'torso',
+        pt: InstanceType<typeof V>,
+        dir: InstanceType<typeof V>,
+      ) => void
+      handleSubsystemHit: (res: {
+        id: string
+        baseId?: string
+        kind: 'aa_radar' | 'comms' | 'power' | 'core'
+        label: string
+        hp: number
+        maxHp: number
+        prevState: 'intact'
+        state: 'destroyed'
+        justDamaged: boolean
+        justDestroyed: boolean
+        worldCenter: InstanceType<typeof V>
+      }) => void
+      executeBaseCratering: (style: 'jdam' | 'nova') => void
+      probeStaticFloor: (
+        x: number,
+        y: number,
+        z: number,
+        maxDist?: number,
+      ) => { point: InstanceType<typeof V>; normal: InstanceType<typeof V> } | null
+      hasDropClearSky: (x: number, y: number, z: number) => boolean
+      addBot: (
+        x: number,
+        z: number,
+        role: 'rifleman' | 'heavy',
+        slot: number,
+        opts?: { team?: 'friendly' | 'enemy'; isReinforcement?: boolean; y?: number },
+      ) => void
+      destruction: {
+        boxes: {
+          isBase?: boolean
+          isFloor?: boolean
+          visualOnly?: boolean
+          craterRemoved: boolean
+          x: number
+          y: number
+          z: number
+        }[]
+        collapses: { isBase: boolean }[]
+        sectorBindings: { mesh: import('three').Mesh; floorOnly: boolean }[]
+        heRubbleGroup: import('three').Group
+        hasPendingFloorSync: () => boolean
+        applyCarve: (
+          c: InstanceType<typeof V>,
+          r: number,
+          mode: 'he' | 'nova',
+        ) => { groundCratered: boolean; floorY: number; groundRadius: number; wallsBreached: number; collapsed: unknown[] }
+        sampleGroundSurface: (x: number, z: number, baseY?: number) => { y: number; ny: number; inside: boolean }
+        hasSolidSupportAt: (x: number, y: number, z: number, pad?: number, includeVisualOnly?: boolean) => boolean
+      }
+      reinforcements: {
+        preview: { active: boolean; valid: boolean }
+        previewGroup: { visible: boolean }
+        friendlyDropsCalled: number
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // H1: Sandbox.release() and effectsReset() cancel active reinforcePrime & hide drop preview
+    // ------------------------------------------------------------------
+    g.setMode('sandbox')
+    g.reset()
+    g.settings.hostile = false
+    g.key('KeyX')
+    for (let i = 0; i < 4; i++) g.tick()
+    const h1PrimedBeforeRelease = gAny.reinforcePrime !== null && gAny.reinforcements.preview.active
+    g.release()
+    const h1ClearedOnRelease =
+      gAny.reinforcePrime === null &&
+      !gAny.reinforcements.preview.active &&
+      !gAny.reinforcements.previewGroup.visible
+    for (let i = 0; i < 5; i++) g.tick()
+    const h1NoPhantomDropOnResume =
+      gAny.reinforcements.friendlyDropsCalled === 0 && !g.settings.hostile
+
+    g.key('KeyX')
+    for (let i = 0; i < 4; i++) g.tick()
+    gAny.effectsReset()
+    const h1ClearedOnEffectsReset =
+      gAny.reinforcePrime === null &&
+      !gAny.reinforcements.preview.active &&
+      !gAny.reinforcements.previewGroup.visible
+    for (let i = 0; i < 5; i++) g.tick()
+    const h1NoPhantomDropAfterEffectsReset =
+      gAny.reinforcements.friendlyDropsCalled === 0 && !g.settings.hostile
+
+    // ------------------------------------------------------------------
+    // H3: TerritoryController guards 'contested' bases during counter-raids
+    // ------------------------------------------------------------------
+    g.setMode('frontier')
+    g.reset()
+    g.settings.god = true
+    g.settings.hostile = true
+    const outpost = g.territory.getBase('outpost')!
+    // Capture Dustgate Outpost cleanly first
+    outpost.status = 'captured'
+    outpost.ownership = 'friendly'
+    outpost.captureState = 'captured'
+    outpost.captureProgress = 1
+    outpost.alerted = false
+    const raidStarted = g.triggerTerritoryCounterRaid('outpost')
+    const suppliesBefore = g.territory.warSupplies
+    const nearestHostileWhileContested = g.territory.findNearestHostileBase(outpost.spec.center)
+    // Blast friendly core to 0 HP during active counter-raid
+    gAny.handleSubsystemHit({
+      id: 'outpost_core',
+      baseId: 'outpost',
+      kind: 'core',
+      label: 'OUTPOST CORE',
+      hp: 0,
+      maxHp: 500,
+      prevState: 'intact',
+      state: 'destroyed',
+      justDamaged: true,
+      justDestroyed: true,
+      worldCenter: outpost.spec.corePos.clone(),
+    })
+    const views = g.bots.map((b, index) => ({
+      index,
+      alive: b.anatomy.alive,
+      team: b.team,
+      pos: b.body.translation() as unknown as InstanceType<typeof V>,
+      ai: b.ai,
+      isHvt: b.ai.isHvt,
+    }))
+    const alertRes = g.territory.alertBase('outpost', outpost.spec.center, views as never, g.sector)
+    const outpostNow = g.territory.getBase('outpost')!
+    const h3ContestedProtected =
+      raidStarted &&
+      (outpostNow.status as string) === 'contested' &&
+      outpostNow.underRaid &&
+      !outpostNow.alerted &&
+      !alertRes.newlyAlerted &&
+      !alertRes.spawnReserves &&
+      g.territory.warSupplies === suppliesBefore &&
+      nearestHostileWhileContested?.spec.id !== 'outpost'
+
+    // ------------------------------------------------------------------
+    // H4: callFriendlyReinforcements validates LZ BEFORE trimming allies or toggling hostile
+    // ------------------------------------------------------------------
+    g.setMode('stronghold')
+    g.reset()
+    g.settings.god = true
+    g.settings.reinforcementSize = 4
+    // Populate 24 living friendly troops (cap = 24)
+    for (let i = 0; i < 24; i++) {
+      gAny.addBot(-12 + (i % 6) * 4, 30 + Math.floor(i / 6) * 4, 'rifleman', g.bots.length, {
+        team: 'friendly',
+        isReinforcement: true,
+      })
+    }
+    const friendlyBeforeBlockedDrop = g.activeFriendlyCount()
+    // Aim dead center of Redrock's 56m AA Radar umbrella (>24m from clear sky -> invalid LZ)
+    const blockedRes = g.callFriendlyReinforcements(new V(0, 0, -56))
+    const h4NoAlliesTrimmedOnFailedDrop =
+      friendlyBeforeBlockedDrop === 24 && !blockedRes && g.activeFriendlyCount() === 24
+
+    // Also confirm Sandbox does NOT flip hostile when LZ is blocked
+    g.setMode('sandbox')
+    g.reset()
+    g.settings.hostile = false
+    const origSky = gAny.hasDropClearSky.bind(g)
+    gAny.hasDropClearSky = () => false
+    const sandboxBlocked = g.callFriendlyReinforcements(new V(0, 0, -10))
+    gAny.hasDropClearSky = origSky
+    const h4SandboxStaysPassiveOnFailedDrop = !sandboxBlocked && !g.settings.hostile
+
+    // ------------------------------------------------------------------
+    // H5: vaporizeBot & freezeBotSolid preserve friendly/reinforcement invariants & kill attribution
+    // ------------------------------------------------------------------
+    g.setMode('sandbox')
+    g.reset()
+    g.settings.respawn = true
+    g.settings.respawnTime = 1.0
+    g.settings.friendlyFire = true
+    gAny.addBot(-4, -8, 'rifleman', g.bots.length, { team: 'friendly', isReinforcement: true })
+    const allyVap = g.bots[g.bots.length - 1]
+    gAny.addBot(0, -8, 'rifleman', g.bots.length, { team: 'friendly', isReinforcement: true })
+    const allyCryo = g.bots[g.bots.length - 1]
+    gAny.addBot(4, -8, 'rifleman', g.bots.length, { team: 'enemy', isReinforcement: true })
+    const enemyReinf = g.bots[g.bots.length - 1]
+
+    gAny.vaporizeBot(allyVap, new V(-4, 1, -8), false)
+    const h5AllyVapOk =
+      allyVap.hp === 0 &&
+      !Number.isFinite(allyVap.dead) &&
+      g.friendlyCasualties === 1 &&
+      g.kills === 0 &&
+      g.novaVaporizations === 0
+
+    gAny.freezeBotSolid(allyCryo, 'torso', new V(0, 1.2, -8), new V(0, 0, -1))
+    const h5AllyCryoOk =
+      allyCryo.hp === 0 &&
+      !Number.isFinite(allyCryo.dead) &&
+      g.friendlyCasualties === 2 &&
+      g.kills === 0
+
+    gAny.vaporizeBot(enemyReinf, new V(4, 1, -8), false)
+    const h5EnemyReinfOk =
+      enemyReinf.hp === 0 &&
+      !Number.isFinite(enemyReinf.dead) &&
+      g.kills === 1 &&
+      g.novaVaporizations === 1
+
+    // Frontier friendly vaporization must not inflate territory.guardsEliminated
+    g.setMode('frontier')
+    g.reset()
+    gAny.addBot(0, 72, 'rifleman', g.bots.length, { team: 'friendly', isReinforcement: true })
+    const frontierAlly = g.bots[g.bots.length - 1]
+    const guardsBefore = g.territory.guardsEliminated
+    gAny.vaporizeBot(frontierAlly, new V(0, 1, 72), true)
+    const h5FrontierAllyNotCountedAsGuard =
+      g.territory.guardsEliminated === guardsBefore && g.friendlyCasualties === 1
+
+    // ------------------------------------------------------------------
+    // H6 & H8: visualOnly base boxes marked craterRemoved after craterBase() & ruinsRoot noCarve = true
+    // ------------------------------------------------------------------
+    const collectNewlyVisibleMeshes = (trigger: () => void): import('three').Mesh[] => {
+      const hiddenBefore = new Set<import('three').Mesh>()
+      const isHierarchyVisible = (obj: import('three').Object3D): boolean => {
+        let cur: import('three').Object3D | null = obj
+        while (cur) {
+          if (!cur.visible) return false
+          cur = cur.parent
+        }
+        return true
+      }
+      g.sector.root.traverse((o) => {
+        const m = o as import('three').Mesh
+        if (m.isMesh && !isHierarchyVisible(m)) hiddenBefore.add(m)
+      })
+      trigger()
+      const revealed: import('three').Mesh[] = []
+      for (const m of hiddenBefore) {
+        if (isHierarchyVisible(m)) revealed.push(m)
+      }
+      return revealed
+    }
+
+    g.setMode('stronghold')
+    g.reset()
+    // H8: check Redrock JDAM ruins: 3D ruin stubs/rubble have noCarve (unbound), while flat ground ring has carveFloorOnly (bound floorOnly)
+    const redrockBindMap = new Map(gAny.destruction.sectorBindings.map((b) => [b.mesh, b]))
+    const redrockRevealedRuins = collectNewlyVisibleMeshes(() => g.sector.craterBase?.('jdam'))
+    const redrockNoCarveCount = redrockRevealedRuins.filter((m) => !!m.userData.noCarve && !redrockBindMap.has(m)).length
+    const redrockFloorRingCount = redrockRevealedRuins.filter(
+      (m) => !!m.userData.carveFloorOnly && redrockBindMap.get(m)?.floorOnly === true,
+    ).length
+    const redrockRuinsCheck =
+      redrockNoCarveCount > 0 &&
+      redrockFloorRingCount === 1 &&
+      redrockNoCarveCount + redrockFloorRingCount === redrockRevealedRuins.length
+
+    // H6: Nova-crater Redrock, then detonate an HE carve outside the base — zero phantom visualOnly collapses!
+    g.reset()
+    gAny.executeBaseCratering('nova')
+    const collapsesAfterNova = gAny.destruction.collapses.filter((c) => c.isBase).length
+    const mullionSupportAfterNova = gAny.destruction.hasSolidSupportAt(-16.0, 1.9, -56.0, 0.1, true)
+    const extCarve = gAny.destruction.applyCarve(new V(0, 0.35, 34), 3.6, 'he')
+    const collapsesAfterExtCarve = gAny.destruction.collapses.filter((c) => c.isBase).length
+    g.reset()
+    const allResetClearedCraterRemoved = gAny.destruction.boxes.every((b) => !b.craterRemoved)
+    const h6VisualOnlyCraterCleanup =
+      collapsesAfterNova === 0 &&
+      !mullionSupportAfterNova &&
+      extCarve.collapsed.length === 0 &&
+      collapsesAfterExtCarve === 0 &&
+      allResetClearedCraterRemoved
+
+    // Also check Frontier JDAM ruins across all 4 bases: 3D ruin stubs/rubble noCarve + 4 flat ground rings carveFloorOnly
+    g.setMode('frontier')
+    g.reset()
+    const frontierBindMap = new Map(gAny.destruction.sectorBindings.map((b) => [b.mesh, b]))
+    const frontierRevealedRuins = collectNewlyVisibleMeshes(() => {
+      g.sector.craterBaseAt?.('outpost', 'jdam')
+      g.sector.craterBaseAt?.('relay', 'jdam')
+      g.sector.craterBaseAt?.('depot', 'jdam')
+      g.sector.craterBaseAt?.('citadel', 'jdam')
+    })
+    const frontierNoCarveCount = frontierRevealedRuins.filter((m) => !!m.userData.noCarve && !frontierBindMap.has(m)).length
+    const frontierFloorRingCount = frontierRevealedRuins.filter(
+      (m) => !!m.userData.carveFloorOnly && frontierBindMap.get(m)?.floorOnly === true,
+    ).length
+    const frontierRuinsCheck =
+      frontierNoCarveCount >= 4 &&
+      frontierFloorRingCount === 4 &&
+      frontierNoCarveCount + frontierFloorRingCount === frontierRevealedRuins.length
+    const h8RuinsNoCarve = redrockRuinsCheck && frontierRuinsCheck
+
+    // ------------------------------------------------------------------
+    // H7: Same-tick probeStaticFloor bridges Rapier broadphase blind spot on flat AND raised plateaus
+    // ------------------------------------------------------------------
+    g.setMode('frontier')
+    g.reset()
+    // 1. Flat ground carve (without calling g.tick() / world.step())
+    gAny.destruction.applyCarve(new V(0, 0.35, 110), 3.8, 'he')
+    const h7PendingFlagSet = gAny.destruction.hasPendingFloorSync()
+    const flatSurf = gAny.destruction.sampleGroundSurface(0, 110, 0)
+    const flatProbe = gAny.probeStaticFloor(0, 1.5, 110, 4.5)
+    const h7FlatSameTickAccurate =
+      !!flatProbe && flatSurf.inside && Math.abs(flatProbe.point.y - flatSurf.y) < 0.05 && flatProbe.point.y < -0.15
+    // 2. Raised plateau carve (open Valkyrie Ridge SE courtyard at (-60, 3.2, 12) sitting directly above permanent y=0 floor!)
+    gAny.destruction.applyCarve(new V(-60, 3.5, 12), 3.6, 'he')
+    const plateauSurf = gAny.destruction.sampleGroundSurface(-60, 12, 3.2)
+    const plateauProbe = gAny.probeStaticFloor(-60, 4.6, 12, 5.5)
+    const h7PlateauSameTickNoFallthrough =
+      !!plateauProbe &&
+      plateauSurf.inside &&
+      plateauProbe.point.y > 1.5 &&
+      Math.abs(plateauProbe.point.y - plateauSurf.y) < 0.05
+    // 3. Solid-wall occlusion must NOT be bypassed by pending floor fallback (inside intact wall at (-10, 1.2, 54) -> null)
+    const solidWallBox = gAny.destruction.boxes.find((b) => !b.isFloor && !b.visualOnly && !b.craterRemoved)!
+    const occludedWallProbe = gAny.probeStaticFloor(solidWallBox.x, solidWallBox.y, solidWallBox.z, 4.5)
+    const h7SolidWallStillOccludes = occludedWallProbe === null
+    g.tick()
+    const h7ClearedAfterStep = !gAny.destruction.hasPendingFloorSync()
+
+    // ------------------------------------------------------------------
+    // H9: WORLD_ENHANCE_FRAG & THRESHOLD_FRAG sanitize +Inf/NaN without black-quad corruption
+    // ------------------------------------------------------------------
+    const pCanvas = document.createElement('canvas')
+    pCanvas.width = 64
+    pCanvas.height = 64
+    const pRenderer = new T.WebGLRenderer({ canvas: pCanvas, antialias: false })
+    const pfx = new PostFX(pRenderer)
+    pfx.resize(64, 64, 1)
+    const pfxAny = pfx as unknown as {
+      worldEnhanceMat: import('three').ShaderMaterial
+      threshMat: import('three').ShaderMaterial
+      quadScene: import('three').Scene
+      quadCam: import('three').OrthographicCamera
+      quad: import('three').Mesh
+    }
+    const worldFrag = pfxAny.worldEnhanceMat.fragmentShader
+    const threshFrag = pfxAny.threshMat.fragmentShader
+    // Feed an IEEE-754 binary16 +Inf (0x7c00) texture directly into both WORLD_ENHANCE_FRAG and THRESHOLD_FRAG
+    // (runs on both hardware GPUs and software WebGL2 where PostFX skips depth FX by default)
+    const infHalfData = new Uint16Array(4 * 4 * 4).fill(0x7c00)
+    const infTex = new T.DataTexture(infHalfData, 4, 4, T.RGBAFormat, T.HalfFloatType)
+    infTex.minFilter = T.NearestFilter
+    infTex.magFilter = T.NearestFilter
+    infTex.needsUpdate = true
+    // Depth 0.5 -> linearizeDepth(0.5) ~ 0.09m < 14m -> distFactor === 0.0 (the exact mix(+Inf, aerialCol, 0.0) hazard!)
+    const depthData = new Uint8Array(4 * 4 * 4).fill(128)
+    const depthTex = new T.DataTexture(depthData, 4, 4, T.RGBAFormat, T.UnsignedByteType)
+    depthTex.minFilter = T.NearestFilter
+    depthTex.magFilter = T.NearestFilter
+    depthTex.needsUpdate = true
+    const aoData = new Uint8Array(4 * 4 * 4).fill(255)
+    const aoTex = new T.DataTexture(aoData, 4, 4, T.RGBAFormat, T.UnsignedByteType)
+    aoTex.minFilter = T.NearestFilter
+    aoTex.magFilter = T.NearestFilter
+    aoTex.needsUpdate = true
+
+    const gl = pRenderer.getContext()
+    const pxWorld = new Uint8Array(4)
+    const pxThresh = new Uint8Array(4)
+
+    pfxAny.worldEnhanceMat.uniforms.tWorld.value = infTex
+    pfxAny.worldEnhanceMat.uniforms.tDepth.value = depthTex
+    pfxAny.worldEnhanceMat.uniforms.tAo.value = aoTex
+    pfxAny.worldEnhanceMat.uniforms.uNear.value = 0.045
+    pfxAny.worldEnhanceMat.uniforms.uFar.value = 280
+    pfxAny.worldEnhanceMat.uniforms.uOutdoor.value = 1.0
+    pfxAny.worldEnhanceMat.uniforms.uSunVisible.value = 0.0
+    pfxAny.quad.material = pfxAny.worldEnhanceMat
+    pRenderer.setRenderTarget(null)
+    pRenderer.render(pfxAny.quadScene, pfxAny.quadCam)
+    gl.readPixels(32, 32, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pxWorld)
+
+    pfxAny.threshMat.uniforms.tDiffuse.value = infTex
+    pfxAny.threshMat.uniforms.uThreshold.value = 1.0
+    pfxAny.threshMat.uniforms.uKnee.value = 0.5
+    pfxAny.quad.material = pfxAny.threshMat
+    pRenderer.render(pfxAny.quadScene, pfxAny.quadCam)
+    gl.readPixels(32, 32, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pxThresh)
+
+    const h9PostFxInfSanitized =
+      worldFrag.includes('sanitizeWorldHdr') &&
+      worldFrag.includes('isinf(c)') &&
+      worldFrag.includes('clamp(col, vec3(0.0), vec3(65504.0))') &&
+      threshFrag.includes('isinf(c)') &&
+      gl.getError() === 0 &&
+      pxWorld[0] >= 240 &&
+      pxWorld[1] >= 240 &&
+      pxWorld[2] >= 240 &&
+      pxThresh[0] >= 240 &&
+      pxThresh[1] >= 240 &&
+      pxThresh[2] >= 240
+    infTex.dispose()
+    depthTex.dispose()
+    aoTex.dispose()
+    pfx.dispose()
+    pRenderer.dispose()
+    pRenderer.forceContextLoss()
+
+    // ------------------------------------------------------------------
+    // H10: TacticalNav barrier cell index & no-op terrainVer guard
+    // ------------------------------------------------------------------
+    g.setMode('frontier')
+    g.reset()
+    const navAny = g.nav as unknown as {
+      terrainVer: number
+      cellBarrierId: Int8Array
+      opaqueHeight: Float32Array
+      barrierCells: Map<number, number[]>
+    }
+    const ver0 = navAny.terrainVer
+    g.nav.setBarrierCoverHeight(0, 1.12)
+    const verAfterNoOp1 = navAny.terrainVer
+    g.nav.setBarrierCoverHeight(0, 0.28)
+    const verAfterChange = navAny.terrainVer
+    const b0Cells = navAny.barrierCells.get(0) ?? []
+    const allB0Updated =
+      b0Cells.length > 0 && b0Cells.every((idx) => Math.abs(navAny.opaqueHeight[idx] - 0.28) < 1e-4)
+    g.nav.setBarrierCoverHeight(0, 0.28)
+    const verAfterNoOp2 = navAny.terrainVer
+    const h10NavBarrierIndexAndNoOpGuard =
+      verAfterNoOp1 === ver0 &&
+      verAfterChange === ver0 + 1 &&
+      allB0Updated &&
+      verAfterNoOp2 === verAfterChange
+
+    return {
+      h1PrimedBeforeRelease,
+      h1ClearedOnRelease,
+      h1NoPhantomDropOnResume,
+      h1ClearedOnEffectsReset,
+      h1NoPhantomDropAfterEffectsReset,
+      h3ContestedProtected,
+      h4NoAlliesTrimmedOnFailedDrop,
+      h4SandboxStaysPassiveOnFailedDrop,
+      h5AllyVapOk,
+      h5AllyCryoOk,
+      h5EnemyReinfOk,
+      h5FrontierAllyNotCountedAsGuard,
+      h6VisualOnlyCraterCleanup,
+      h7PendingFlagSet,
+      h7FlatSameTickAccurate,
+      h7PlateauSameTickNoFallthrough,
+      h7SolidWallStillOccludes,
+      h7ClearedAfterStep,
+      h8RuinsNoCarve,
+      h9PostFxInfSanitized,
+      h10NavBarrierIndexAndNoOpGuard,
+    }
+  })
+
+  expect(res).toEqual({
+    h1PrimedBeforeRelease: true,
+    h1ClearedOnRelease: true,
+    h1NoPhantomDropOnResume: true,
+    h1ClearedOnEffectsReset: true,
+    h1NoPhantomDropAfterEffectsReset: true,
+    h3ContestedProtected: true,
+    h4NoAlliesTrimmedOnFailedDrop: true,
+    h4SandboxStaysPassiveOnFailedDrop: true,
+    h5AllyVapOk: true,
+    h5AllyCryoOk: true,
+    h5EnemyReinfOk: true,
+    h5FrontierAllyNotCountedAsGuard: true,
+    h6VisualOnlyCraterCleanup: true,
+    h7PendingFlagSet: true,
+    h7FlatSameTickAccurate: true,
+    h7PlateauSameTickNoFallthrough: true,
+    h7SolidWallStillOccludes: true,
+    h7ClearedAfterStep: true,
+    h8RuinsNoCarve: true,
+    h9PostFxInfSanitized: true,
+    h10NavBarrierIndexAndNoOpGuard: true,
   })
 })

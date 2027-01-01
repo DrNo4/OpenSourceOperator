@@ -1529,7 +1529,11 @@ export function frontier(
     const bowl = new T.Mesh(bowlGeo, charredMat)
     bowl.rotation.x = -Math.PI / 2
     bowl.position.set(bv.center.x, baseY + 0.025, bv.center.z)
-    ruinStatic.add(bowl)
+    bowl.castShadow = false
+    bowl.receiveShadow = true
+    bowl.userData.carveFloorOnly = true
+    bv.ruinsRoot.add(bowl)
+    freezeStatic(bowl)
     for (let i = 0; i < rubbleCount; i++) {
       const a = (i / rubbleCount) * Math.PI * 2 + rng() * 0.25
       const rad = 6 + rng() * 13
@@ -1543,6 +1547,9 @@ export function frontier(
     }
     bake(ruinStatic)
     freezeStatic(ruinStatic)
+    ruinStatic.traverse((o) => {
+      o.userData.noCarve = true
+    })
   }
 
   // ============================================================================
