@@ -787,7 +787,10 @@ export class TerritoryController {
               this.activeRaidBaseId = null
             }
             if (this.checkTheaterComplete()) res.theaterCompletedNow = true
-            res.banner = `${sp.name} CAPTURED  /  +${sp.perkLabel} ONLINE (+${sp.supplyValue} SUPPLIES)`
+            res.banner =
+              this.capturedCount === this.bases.length && this.bases.length >= 8
+                ? `${sp.name} CAPTURED  /  SECTOR CONSOLIDATED (+${sp.supplyValue} OM · ORBITAL DIRECTORATE SYNC)`
+                : `${sp.name} CAPTURED  /  +${sp.perkLabel} ONLINE (+${sp.supplyValue} OM)`
           } else {
             sector.setBaseCaptureVisualAt?.(sp.id, 'capturing', b.captureProgress)
           }
@@ -1030,7 +1033,7 @@ export class TerritoryController {
             sector.setBaseRaidVisualAt?.(rb.spec.id, false)
             res.raidRepelledBaseId = rb.spec.id
             if (this.checkTheaterComplete()) res.theaterCompletedNow = true
-            res.banner = `COUNTER-RAID REPELLED AT ${rb.spec.shortName}  /  +75 WAR SUPPLIES`
+            res.banner = `COUNTER-RAID REPELLED AT ${rb.spec.shortName}  /  +75 OM`
           } else if (raidersAtCore > defendersAtCore) {
             rb.raidProgress = Math.min(1, rb.raidProgress + worldDt / FRONTIER_RAID_DURATION_SEC)
             if (rb.raidProgress >= 1) {

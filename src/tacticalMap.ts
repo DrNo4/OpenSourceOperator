@@ -756,26 +756,54 @@ export function renderTacticalMap(
         if (!inView(s.pos.x, s.pos.z, fullMode ? padLabel : padIcon)) continue
         const sx = toX(s.pos.x)
         const sy = toY(s.pos.z)
-        const rad = fullMode ? (s.kind === 'core' ? 6.5 : 4.8) : s.kind === 'core' ? 4.0 : 3.0
+        const rad = fullMode ? (s.kind === 'core' ? 6.5 : s.kind === 'harvester' ? 5.6 : 4.8) : s.kind === 'core' ? 4.0 : 3.0
         const col =
           s.state === 'destroyed'
             ? s.kind === 'core'
               ? '#ff3d32'
-              : '#6f7e8a'
+              : s.kind === 'harvester' && !s.selfRepairBlocked
+                ? '#4cf4ff'
+                : '#6f7e8a'
             : s.state === 'captured'
-              ? '#3cf296'
+              ? s.kind === 'harvester'
+                ? '#4cf4ff'
+                : '#3cf296'
               : s.kind === 'core'
                 ? '#58ecff'
-                : '#ffaa32'
+                : s.kind === 'harvester'
+                  ? '#ff7838'
+                  : '#ffaa32'
 
         ctx.save()
         ctx.strokeStyle = col
         ctx.fillStyle = s.state === 'destroyed' ? 'rgba(20,24,30,0.85)' : col
         ctx.lineWidth = fullMode ? 1.8 : 1.2
-        ctx.beginPath()
-        ctx.arc(sx, sy, rad, 0, Math.PI * 2)
-        ctx.fill()
-        ctx.stroke()
+        if (s.kind === 'harvester') {
+          ctx.beginPath()
+          for (let k = 0; k < 6; k++) {
+            const a = (k * Math.PI) / 3 - Math.PI / 6
+            const px = sx + Math.cos(a) * rad
+            const py = sy + Math.sin(a) * rad
+            if (k === 0) ctx.moveTo(px, py)
+            else ctx.lineTo(px, py)
+          }
+          ctx.closePath()
+          ctx.fill()
+          ctx.stroke()
+          if (s.state === 'destroyed' && !s.selfRepairBlocked && s.selfRepairDuration > 0) {
+            const prog = Math.min(1, s.selfRepairElapsed / s.selfRepairDuration)
+            ctx.strokeStyle = '#6cf8ff'
+            ctx.lineWidth = 2.0
+            ctx.beginPath()
+            ctx.arc(sx, sy, rad + 2.5, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * prog)
+            ctx.stroke()
+          }
+        } else {
+          ctx.beginPath()
+          ctx.arc(sx, sy, rad, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.stroke()
+        }
         if (fullMode && (s.kind !== 'core' || !g.territory.active)) {
           ctx.fillStyle = s.state === 'destroyed' ? '#95a5b4' : '#ffffff'
           ctx.font = '800 9px "Barlow Condensed", sans-serif'
@@ -857,7 +885,25 @@ export function renderTacticalMap(
     ctx.restore()
   }
 
-  // Inbound Orbital Drop Pods & Armored QRF Gunships
+  // Inbound Orbital Drop Pods, Active VX-Skiff Hover-Speeder & Armored QRF Gunships
+  if (g.speeder.isActive && !g.speeder.isRiding && inView(g.speeder.pos.x, g.speeder.pos.z, padIcon)) {
+    const vx = toX(g.speeder.pos.x)
+    const vy = toY(g.speeder.pos.z)
+    ctx.save()
+    ctx.translate(vx, vy)
+    ctx.rotate(-g.speeder.yaw)
+    ctx.fillStyle = '#52f6ff'
+    ctx.strokeStyle = '#081822'
+    ctx.lineWidth = 1.2
+    ctx.beginPath()
+    ctx.moveTo(0, fullMode ? -6 : -4)
+    ctx.lineTo(fullMode ? 4 : 2.6, fullMode ? 5 : 3.2)
+    ctx.lineTo(fullMode ? -4 : -2.6, fullMode ? 5 : 3.2)
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+    ctx.restore()
+  }
   for (const pod of g.reinforcements.getActiveDropPodCoords()) {
     const px = toX(pod.x)
     const py = toY(pod.z)

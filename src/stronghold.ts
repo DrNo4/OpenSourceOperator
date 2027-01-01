@@ -23,7 +23,7 @@ import type { SoldierTeam } from './soldier'
 
 const DEFAULT_GROUPS = 0xffffffff >>> 0
 
-export type SubsystemKind = 'aa_radar' | 'comms' | 'power' | 'core'
+export type SubsystemKind = 'aa_radar' | 'comms' | 'power' | 'core' | 'harvester'
 export type SubsystemState = 'intact' | 'damaged' | 'destroyed' | 'captured'
 export type BaseOwnership = 'hostile' | 'friendly' | 'destroyed'
 
@@ -42,6 +42,14 @@ export type SubsystemSpec = {
   aaCenter?: Vec
   /** Power group ID linked to turrets (default 'main'). */
   powerGroup?: string
+  /** Optional starting owner (e.g. 'friendly' for Home FOB Omnimatter Harvester). */
+  initialOwner?: 'hostile' | 'friendly'
+  /** Passive Omnimatter/min output while friendly & intact (for 'harvester'). */
+  omRate?: number
+  /** Subterranean Seed-Core self-reconstitution duration in seconds (for 'harvester'). */
+  selfRepairSec?: number
+  /** Immediate Omnimatter salvage burst when hostile harvester is breached. */
+  salvageOm?: number
 }
 
 export type TurretSpec = {
@@ -138,6 +146,18 @@ export type SubsystemNode = {
   captureState: 'idle' | 'capturing' | 'paused' | 'captured' | 'destroyed'
   captureProgress: number
   lastDrawnPct: number
+  initialOwner: 'hostile' | 'friendly'
+  owner: BaseOwnership
+  omRate: number
+  salvageOm: number
+  selfRepairDuration: number
+  selfRepairElapsed: number
+  selfRepairBlocked: boolean
+  harvesterBeam?: T.Mesh
+  harvesterBeamMat?: T.MeshBasicMaterial
+  harvesterHolo?: T.Mesh
+  harvesterHoloMat?: T.MeshBasicMaterial
+  seedCoreMat?: T.MeshBasicMaterial
 }
 
 export type SentryTurret = {
@@ -275,6 +295,7 @@ export class StrongholdSystem {
   private ownedGeos: T.BufferGeometry[] = []
   private ownedMats: T.Material[] = []
   private _inRangeCands: { c: TurretTargetCandidate; d: number; idx: number }[] = []
+  private _reconstitutedOut: SubsystemNode[] = []
 
   constructor(
     parent: T.Object3D,
@@ -347,8 +368,126 @@ export class StrongholdSystem {
     let holoRing1: T.Mesh | undefined
     let holoRing2: T.Mesh | undefined
     let ringMat: T.MeshBasicMaterial | undefined
+    let harvesterBeam: T.Mesh | undefined
+    let harvesterBeamMat: T.MeshBasicMaterial | undefined
+    let harvesterHolo: T.Mesh | undefined
+    let harvesterHoloMat: T.MeshBasicMaterial | undefined
+    let seedCoreMat: T.MeshBasicMaterial | undefined
 
-    if (spec.kind === 'aa_radar') {
+    if (spec.kind === 'harvester') {
+      hitRadius = 2.8
+      height = 7.4
+      centerY = 3.2
+      const startFriendly = spec.initialOwner === 'friendly'
+      statusMat.color.setHex(startFriendly ? 0x4cf4ff : 0xff5a2c).multiplyScalar(2.4)
+      accentMat = this.trackMat(lit(startFriendly ? 0x7ef8ff : 0xffaa38, 2.4))
+
+      const stat = group(intactGroup)
+      // Armored octagonal extraction pad & crust-bore collar
+      cylinder(stat, concrete, 0, 0.24, 0, 3.05, 0.48, 8)
+      cylinder(stat, sSteel, 0, 0.56, 0, 2.25, 0.26, 8)
+      cylinder(stat, sDark, 0, 0.78, 0, 1.48, 0.28, 12)
+      decal(stat, stripes, 0, 0.34, 2.75, 2.4, 0.22)
+      label(stat, 'OMNI  HARVESTER', '#7ef4ff', 0, 0.96, 1.85, 2.9, 0.42)
+      // 3 angled heavy industrial derrick pylons framing the Omnimatter synthesis column
+      for (let i = 0; i < 3; i++) {
+        const a = (i * Math.PI * 2) / 3 + Math.PI / 6
+        const ca = Math.cos(a)
+        const sa = Math.sin(a)
+        const leg = box(stat, sSteel, ca * 1.48, 3.35, sa * 1.48, 0.36, 5.6, 0.44)
+        leg.rotation.y = -a
+        leg.rotation.z = 0.14
+        const foot = box(stat, sDark, ca * 1.95, 0.88, sa * 1.95, 0.72, 0.72, 0.72)
+        foot.rotation.y = -a
+        const brace = box(stat, sTrim, ca * 1.15, 5.85, sa * 1.15, 0.26, 0.95, 0.32)
+        brace.rotation.y = -a
+        brace.rotation.z = -0.32
+      }
+      // Crown collector manifold & translucent containment cylinder
+      cylinder(stat, sDark, 0, 6.28, 0, 1.12, 0.52, 12)
+      cylinder(stat, sTrim, 0, 6.66, 0, 0.82, 0.28, 12)
+      cylinder(stat, sGlass, 0, 3.45, 0, 0.74, 4.9, 16)
+      cylinder(stat, sGold, 0, 1.04, 0, 0.84, 0.12, 16)
+      cylinder(stat, sGold, 0, 5.88, 0, 0.84, 0.12, 16)
+      bake(stat)
+      freezeStatic(stat)
+
+      // Pulsing crust-bore plasma extraction beam + core crystal column
+      harvesterBeamMat = this.trackMat(
+        new T.MeshBasicMaterial({
+          color: new T.Color(startFriendly ? 0x4cf4ff : 0xff5a2c).multiplyScalar(2.6),
+          transparent: true,
+          opacity: 0.76,
+          blending: T.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false,
+        }),
+      )
+      harvesterBeam = new T.Mesh(this.trackGeo(new T.CylinderGeometry(0.28, 0.52, 5.4, 14, 1, true)), harvesterBeamMat)
+      harvesterBeam.position.set(0, 3.25, 0)
+      harvesterBeam.castShadow = false
+      harvesterBeam.userData.noCarve = true
+      intactGroup.add(harvesterBeam)
+
+      // Dual counter-spinning magnetic collector rings orbiting the glass column
+      const ringA = group(intactGroup, 0, 2.55, 0)
+      const rMeshA = new T.Mesh(this.trackGeo(new T.TorusGeometry(1.16, 0.085, 8, 24)), sTrim)
+      rMeshA.rotation.x = Math.PI / 2
+      ringA.add(rMeshA)
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2
+        box(ringA, statusMat, Math.cos(a) * 1.16, 0, Math.sin(a) * 1.16, 0.18, 0.16, 0.18).castShadow = false
+      }
+      const ringB = group(intactGroup, 0, 4.45, 0)
+      const rMeshB = new T.Mesh(this.trackGeo(new T.TorusGeometry(1.06, 0.075, 8, 24)), sGalv)
+      rMeshB.rotation.x = Math.PI / 2
+      ringB.add(rMeshB)
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2 + Math.PI / 4
+        box(ringB, accentMat, Math.cos(a) * 1.06, 0, Math.sin(a) * 1.06, 0.16, 0.14, 0.16).castShadow = false
+      }
+      spinParts.push(ringA, ringB)
+
+      // Top status spire beacon
+      box(intactGroup, statusMat, 0, 7.12, 0, 0.34, 0.42, 0.34).castShadow = false
+
+      // Ruined Harvester + Protected Subterranean Seed Core + Wireframe Self-Reconstitution Shimmer!
+      const ruin = group(ruinGroup)
+      cylinder(ruin, concrete, 0, 0.24, 0, 3.05, 0.48, 8)
+      cylinder(ruin, sCharred, 0, 0.56, 0, 1.95, 0.26, 8)
+      for (let i = 0; i < 3; i++) {
+        const a = (i * Math.PI * 2) / 3 + 0.3
+        const stub = box(ruin, sCharred, Math.cos(a) * 1.55, 0.85, Math.sin(a) * 1.55, 0.34, 1.35, 0.42)
+        stub.rotation.set(0.38, -a, -0.52)
+      }
+      bake(ruin)
+      freezeStatic(ruin)
+
+      seedCoreMat = this.trackMat(lit(startFriendly ? 0x4cf4ff : 0xff7838, 2.2))
+      const seedCoreMesh = cylinder(ruinGroup, seedCoreMat, 0, 0.72, 0, 0.68, 0.18, 12)
+      seedCoreMesh.castShadow = false
+      harvesterHoloMat = this.trackMat(
+        new T.MeshBasicMaterial({
+          color: startFriendly ? 0x4cf4ff : 0xff7838,
+          transparent: true,
+          opacity: 0.22,
+          wireframe: true,
+          depthWrite: false,
+          toneMapped: false,
+        }),
+      )
+      harvesterHolo = new T.Mesh(this.trackGeo(new T.CylinderGeometry(0.95, 1.55, 5.6, 12, 4, true)), harvesterHoloMat)
+      harvesterHolo.position.set(0, 0.8, 0)
+      harvesterHolo.scale.set(1, 0.05, 1)
+      harvesterHolo.visible = false
+      harvesterHolo.userData.noCarve = true
+      ruinGroup.add(harvesterHolo)
+
+      colliders.push(
+        this.addBoxCollider(spec.pos.x, spec.pos.y + 1.5, spec.pos.z, 1.85, 1.5, 1.85, yaw),
+        this.addBoxCollider(spec.pos.x, spec.pos.y + 4.8, spec.pos.z, 1.25, 1.9, 1.25, yaw),
+      )
+    } else if (spec.kind === 'aa_radar') {
       hitRadius = 3.4
       height = 6.2
       centerY = 2.9
@@ -562,6 +701,7 @@ export class StrongholdSystem {
       colliders.push(this.addBoxCollider(spec.pos.x, spec.pos.y + 1.35, spec.pos.z, 1.45, 1.35, 0.95, yaw))
     }
 
+    const initialOwner: 'hostile' | 'friendly' = spec.initialOwner ?? 'hostile'
     const node: SubsystemNode = {
       id: spec.id,
       baseId: spec.baseId,
@@ -573,7 +713,7 @@ export class StrongholdSystem {
       yaw,
       hp: spec.maxHp,
       maxHp: spec.maxHp,
-      state: 'intact',
+      state: initialOwner === 'friendly' ? 'captured' : 'intact',
       aaRadius: spec.aaRadius ?? (spec.kind === 'aa_radar' ? 54 : 0),
       aaCenter: (spec.aaCenter ?? spec.pos).clone(),
       powerGroup: spec.powerGroup ?? 'main',
@@ -596,9 +736,21 @@ export class StrongholdSystem {
       smokeAccum: 0,
       warnedDamaged: false,
       streamedActive: true,
-      captureState: 'idle',
-      captureProgress: 0,
+      captureState: initialOwner === 'friendly' ? 'captured' : 'idle',
+      captureProgress: initialOwner === 'friendly' ? 1 : 0,
       lastDrawnPct: -1,
+      initialOwner,
+      owner: initialOwner,
+      omRate: spec.omRate ?? (spec.kind === 'harvester' ? 8 : 0),
+      salvageOm: spec.salvageOm ?? (spec.kind === 'harvester' ? 75 : 0),
+      selfRepairDuration: spec.selfRepairSec ?? (spec.kind === 'harvester' ? 50 : 0),
+      selfRepairElapsed: 0,
+      selfRepairBlocked: false,
+      harvesterBeam,
+      harvesterBeamMat,
+      harvesterHolo,
+      harvesterHoloMat,
+      seedCoreMat,
     }
     if (spec.kind === 'core') {
       this.redrawCoreScreen(node)
@@ -811,14 +963,73 @@ export class StrongholdSystem {
     return this.subsystems.find((s) => s.baseId === baseId && s.kind === kind)
   }
 
-  isAirspaceJammed(point: Vec): boolean {
+  getAirspaceJammer(point: Vec): SubsystemNode | null {
     for (const s of this.subsystems) {
       if (s.kind !== 'aa_radar' || s.state === 'destroyed' || s.state === 'captured') continue
       if (!s.baseId && this.ownership === 'friendly') continue
       const d = Math.hypot(point.x - s.aaCenter.x, point.z - s.aaCenter.z)
-      if (d <= s.aaRadius) return true
+      if (d <= s.aaRadius) return s
     }
-    return false
+    return null
+  }
+
+  isAirspaceJammed(point: Vec): boolean {
+    return this.getAirspaceJammer(point) !== null
+  }
+
+  /** Total live passive Omnimatter/min output across all friendly & intact Base Harvesters. */
+  getFriendlyHarvesterRate(): number {
+    let rate = 0
+    for (const s of this.subsystems) {
+      if (s.kind === 'harvester' && s.state === 'captured' && s.omRate > 0) {
+        rate += s.omRate
+      }
+    }
+    return rate
+  }
+
+  /** Inspect live Harvester status (intact, damaged, self-reconstituting Seed Core, or blocked by crater). */
+  getBaseHarvesterStatus(baseId: string): {
+    node: SubsystemNode
+    online: boolean
+    omRate: number
+    selfRepairPct: number
+    selfRepairBlocked: boolean
+  } | null {
+    const h = this.getBaseSubsystem(baseId, 'harvester')
+    if (!h) return null
+    const online = h.state !== 'destroyed'
+    const selfRepairPct =
+      !online && !h.selfRepairBlocked && h.selfRepairDuration > 0
+        ? Math.min(1, h.selfRepairElapsed / h.selfRepairDuration)
+        : 0
+    return {
+      node: h,
+      online,
+      omRate: h.omRate,
+      selfRepairPct,
+      selfRepairBlocked: h.selfRepairBlocked,
+    }
+  }
+
+  /** Block or unblock subterranean Seed-Core self-reconstitution (blocked while a base is cratered!). */
+  setBaseSelfRepairBlocked(baseId: string, blocked: boolean) {
+    for (const s of this.subsystems) {
+      if (s.baseId !== baseId || s.kind !== 'harvester') continue
+      s.selfRepairBlocked = blocked
+      if (blocked) {
+        s.selfRepairElapsed = 0
+        if (s.harvesterHolo) s.harvesterHolo.visible = false
+      }
+    }
+  }
+
+  /** Pop Harvesters that completed subterranean Seed-Core self-reconstitution on the latest tick. */
+  popReconstitutedHarvesters(): SubsystemNode[] {
+    if (this._reconstitutedOut.length === 0) return []
+    const out = this._reconstitutedOut.slice()
+    this._reconstitutedOut.length = 0
+    return out
   }
 
   isQrfBlocked(): boolean {
@@ -858,8 +1069,13 @@ export class StrongholdSystem {
     node.hp = 0
     node.state = 'destroyed'
     node.captureState = 'destroyed'
+    node.selfRepairElapsed = 0
     node.intactGroup.visible = false
     node.ruinGroup.visible = true
+    if (node.harvesterHolo) {
+      node.harvesterHolo.visible = false
+      node.harvesterHolo.scale.set(1, 0.05, 1)
+    }
     this.setCollidersEnabled(node.colliders, false)
     if (node.kind === 'power') {
       // Kill power to all turrets in this power group!
@@ -876,7 +1092,12 @@ export class StrongholdSystem {
     }
     if (fx) {
       fx.heGrenadeExplode(node.worldCenter, node.kind === 'core' ? 4.2 : 5.2)
-      fx.burst(node.worldCenter, node.kind === 'core' ? 0x52e8ff : 0xffaa44, 28, 8.8)
+      fx.burst(
+        node.worldCenter,
+        node.kind === 'core' || node.kind === 'harvester' ? 0x52e8ff : 0xffaa44,
+        node.kind === 'harvester' ? 36 : 28,
+        node.kind === 'harvester' ? 10.5 : 8.8,
+      )
     }
   }
 
@@ -1089,14 +1310,18 @@ export class StrongholdSystem {
     for (const s of this.subsystems) {
       if (s.baseId !== baseId) continue
       s.hp = s.maxHp
+      s.owner = owner
       s.state = isFriendly ? 'captured' : 'intact'
       s.warnedDamaged = false
       s.smokeAccum = 0
+      s.selfRepairElapsed = 0
+      s.selfRepairBlocked = false
       s.captureState = isFriendly ? 'captured' : 'idle'
       s.captureProgress = isFriendly ? 1 : 0
       s.lastDrawnPct = -1
       s.intactGroup.visible = true
       s.ruinGroup.visible = false
+      if (s.harvesterHolo) s.harvesterHolo.visible = false
       this.setCollidersEnabled(s.colliders, s.streamedActive)
       if (s.kind === 'core') this.redrawCoreScreen(s)
     }
@@ -1236,7 +1461,9 @@ export class StrongholdSystem {
   /** Flip ownership for a single base (multi-base sectors) OR entire stronghold (when baseId omitted). */
   setBaseOwnership(baseId: string, owner: BaseOwnership) {
     for (const s of this.subsystems) {
-      if (s.baseId !== baseId || s.state === 'destroyed') continue
+      if (s.baseId !== baseId) continue
+      s.owner = owner
+      if (s.state === 'destroyed') continue
       if (owner === 'friendly') {
         s.state = 'captured'
         if (s.kind === 'core') {
@@ -1309,15 +1536,76 @@ export class StrongholdSystem {
   ): TurretShotEvent[] {
     const shots: TurretShotEvent[] = []
 
-    // 1. Animate subsystems & damaged/wrecked smoke plumes
+    // 1. Animate subsystems, subterranean Harvester Seed-Core self-reconstitution & smoke plumes
+    let collidersChanged = false
     for (const s of this.subsystems) {
+      // Harvesters slowly self-reconstitute from their subterranean Seed Core even while streamed out
+      // (unless their owning base was leveled/cratered)!
+      if (
+        s.kind === 'harvester' &&
+        s.state === 'destroyed' &&
+        !s.selfRepairBlocked &&
+        s.selfRepairDuration > 0 &&
+        dt > 0
+      ) {
+        s.selfRepairElapsed += dt
+        const prog = Math.min(1, s.selfRepairElapsed / s.selfRepairDuration)
+        const targetFriendly = s.owner === 'friendly' || (!s.baseId && this.ownership === 'friendly')
+        const reconCol = targetFriendly ? 0x4cf4ff : 0xff7838
+        if (s.streamedActive) {
+          if (s.seedCoreMat) {
+            s.seedCoreMat.color.setHex(reconCol).multiplyScalar(1.6 + 1.4 * Math.sin(time * 7.5))
+          }
+          if (s.harvesterHolo && s.harvesterHoloMat) {
+            s.harvesterHolo.visible = prog > 0.04
+            const hScale = Math.max(0.05, prog)
+            s.harvesterHolo.scale.set(1, hScale, 1)
+            s.harvesterHolo.position.y = 0.72 + hScale * 2.8
+            s.harvesterHolo.rotation.y = time * 1.1
+            s.harvesterHoloMat.color.setHex(reconCol)
+            s.harvesterHoloMat.opacity = 0.14 + 0.16 * Math.sin(time * 8.0) + prog * 0.15
+          }
+        }
+        if (s.selfRepairElapsed >= s.selfRepairDuration) {
+          s.selfRepairElapsed = 0
+          s.hp = s.maxHp
+          s.state = targetFriendly ? 'captured' : 'intact'
+          s.captureState = targetFriendly ? 'captured' : 'idle'
+          s.warnedDamaged = false
+          s.smokeAccum = 0
+          s.intactGroup.visible = true
+          s.ruinGroup.visible = false
+          if (s.harvesterHolo) s.harvesterHolo.visible = false
+          this.setCollidersEnabled(s.colliders, s.streamedActive)
+          collidersChanged = true
+          if (fx && s.streamedActive) {
+            fx.burst(s.worldCenter, reconCol, 30, 9.5)
+          }
+          this._reconstitutedOut.push(s)
+        }
+      }
+
       if (!s.streamedActive) continue
       if (s.state !== 'destroyed') {
         for (let i = 0; i < s.spinParts.length; i++) {
-          s.spinParts[i].rotation.y = time * 0.72 + i
+          const dir = s.kind === 'harvester' && i % 2 === 1 ? -1.15 : 1.0
+          s.spinParts[i].rotation.y = time * 0.72 * dir + i
         }
         const isFriendly = s.state === 'captured' || (!s.baseId && this.ownership === 'friendly')
-        if (s.kind === 'core') {
+        if (s.kind === 'harvester') {
+          const col = isFriendly ? 0x4cf4ff : s.state === 'damaged' ? 0xff9628 : 0xff4c28
+          const pulse = 1.65 + 0.85 * Math.sin(time * (s.state === 'damaged' ? 11.0 : 3.6))
+          s.statusMat.color.setHex(col).multiplyScalar(pulse)
+          if (s.accentMat) {
+            s.accentMat.color.setHex(isFriendly ? 0x8efaff : 0xffb238).multiplyScalar(1.8 + 0.5 * Math.sin(time * 4.5))
+          }
+          if (s.harvesterBeam && s.harvesterBeamMat) {
+            s.harvesterBeamMat.color.setHex(col).multiplyScalar(2.2 + 0.65 * Math.sin(time * 6.0))
+            s.harvesterBeamMat.opacity = 0.58 + 0.22 * Math.sin(time * 5.2)
+            const rScale = 0.92 + 0.12 * Math.sin(time * 7.5)
+            s.harvesterBeam.scale.set(rScale, 1, rScale)
+          }
+        } else if (s.kind === 'core') {
           if (s.holoGroup) {
             s.holoGroup.position.y = 2.22 + Math.sin(time * 2.5) * 0.1
             s.holoGroup.rotation.y = time * 1.15
@@ -1356,8 +1644,13 @@ export class StrongholdSystem {
         }
       }
 
-      // Damaged or destroyed smoke cues
-      if (fx && dt > 0 && (s.state === 'damaged' || s.state === 'destroyed')) {
+      // Damaged or destroyed smoke cues (suppressed for self-reconstituting Harvesters once wireframe rises!)
+      if (
+        fx &&
+        dt > 0 &&
+        (s.state === 'damaged' ||
+          (s.state === 'destroyed' && (s.kind !== 'harvester' || s.selfRepairBlocked || s.selfRepairElapsed < 5)))
+      ) {
         s.smokeAccum += dt
         const rate = s.state === 'destroyed' ? 0.28 : 0.42
         if (s.smokeAccum >= rate) {
@@ -1373,6 +1666,9 @@ export class StrongholdSystem {
           })
         }
       }
+    }
+    if (collidersChanged) {
+      this.world.propagateModifiedBodyPositionsToColliders()
     }
 
     // 2. Automated Sentry Turret AI, Targeting & Burst Firing
@@ -1557,16 +1853,22 @@ export class StrongholdSystem {
     // `repairBase()`), and drop stale perk/scratch state so a fresh reset can never leak them!
     this.turretHardenedBonus = false
     this._inRangeCands.length = 0
+    this._reconstitutedOut.length = 0
     for (const s of this.subsystems) {
+      const startFriendly = s.initialOwner === 'friendly'
       s.hp = s.maxHp
-      s.state = 'intact'
+      s.owner = s.initialOwner
+      s.state = startFriendly ? 'captured' : 'intact'
       s.warnedDamaged = false
       s.smokeAccum = 0
-      s.captureState = 'idle'
-      s.captureProgress = 0
+      s.selfRepairElapsed = 0
+      s.selfRepairBlocked = false
+      s.captureState = startFriendly ? 'captured' : 'idle'
+      s.captureProgress = startFriendly ? 1 : 0
       s.lastDrawnPct = -1
       s.intactGroup.visible = true
       s.ruinGroup.visible = false
+      if (s.harvesterHolo) s.harvesterHolo.visible = false
       this.setCollidersEnabled(s.colliders, s.streamedActive)
       if (s.kind === 'core') this.redrawCoreScreen(s)
     }

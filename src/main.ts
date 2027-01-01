@@ -172,6 +172,7 @@ async function start() {
     'KeyQ',
     'KeyE',
     'KeyV',
+    'KeyN',
     'KeyX',
     'KeyZ',
     'KeyC',
@@ -577,6 +578,9 @@ async function start() {
       saberActive: false,
       saberMotion: 0,
       saberGuard: false,
+      speederActive: false,
+      speederSpeed: 0,
+      speederBoost: 0,
     })
     el('menu').hidden = false
     el('hud').hidden = true
@@ -1126,6 +1130,7 @@ async function start() {
     'KeyE',
     'KeyB',
     'KeyV',
+    'KeyN',
     'KeyH',
     'KeyO',
     'ArrowUp',
@@ -1350,7 +1355,7 @@ async function start() {
       active: state === 'running',
       time: g.time,
       bulletTimeBlend: g.bulletTimeBlend,
-      saberActive: g.weaponId === 'saber' && !g.held,
+      saberActive: g.weaponId === 'saber' && !g.held && !g.speeder.isRiding && !g.redeployActive,
       saberMotion: Math.min(
         1,
         (g.swing > 0 ? 0.92 : 0) +
@@ -1363,6 +1368,9 @@ async function start() {
       saberPanBias: g.saberPanBias,
       saberDeploy: g.saberDeploy,
       saberFlare: g.saberFlare,
+      speederActive: g.speeder.isRiding,
+      speederSpeed: Math.abs(g.speeder.speed),
+      speederBoost: g.speeder.boostBlend,
     })
     hud.update()
     draw()

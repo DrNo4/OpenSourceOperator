@@ -286,6 +286,15 @@ export class AudioFX {
   private saberDeflectLastTime = -10
   private saberDeflectStreak = 0
   private heartbeatTimer = 0
+  private speederOscA?: OscillatorNode
+  private speederOscB?: OscillatorNode
+  private speederFilter?: BiquadFilterNode
+  private speederGain?: GainNode
+  private speederOffElapsed = 0
+  private lastSpeederGain = NaN
+  private lastSpeederFreqA = NaN
+  private lastSpeederFreqB = NaN
+  private lastSpeederFilterHz = NaN
 
   // Dirty-check caches for continuous AudioParam targets (reset to NaN on init/rebuild)
   private lastMasterGain = NaN
@@ -647,6 +656,7 @@ export class AudioFX {
           this.resumeLiveContext(c, true)
         } else if (this.wantSuspended && c.state !== 'running') {
           if (this.saberReady || this.saberMasterGain) this.stopSaberContinuous()
+          if (this.speederOscA || this.speederGain) this.stopSpeederContinuous()
           if (this.windSrc || this.windGain) this.stopContinuousWind()
         }
       })
@@ -817,6 +827,61 @@ export class AudioFX {
     this.resetSaberParamCache()
   }
 
+  private ensureSpeederContinuous() {
+    const c = this.ctx
+    if (!c || !this.btFilter || this.speederOscA) return
+    const created: AudioNode[] = []
+    try {
+      const oscA = c.createOscillator()
+      oscA.type = 'sawtooth'
+      oscA.frequency.value = 64
+      const oscB = c.createOscillator()
+      oscB.type = 'triangle'
+      oscB.frequency.value = 128.6
+      const filter = c.createBiquadFilter()
+      filter.type = 'lowpass'
+      filter.frequency.value = 340
+      filter.Q.value = 2.6
+      const gain = c.createGain()
+      gain.gain.value = 0
+      oscA.connect(filter)
+      oscB.connect(filter)
+      filter.connect(gain).connect(this.btFilter)
+      created.push(oscA, oscB, filter, gain)
+      const t = this.now()
+      oscA.start(t)
+      oscB.start(t)
+      this.speederOscA = oscA
+      this.speederOscB = oscB
+      this.speederFilter = filter
+      this.speederGain = gain
+      this.lastSpeederGain = NaN
+      this.lastSpeederFreqA = NaN
+      this.lastSpeederFreqB = NaN
+      this.lastSpeederFilterHz = NaN
+    } catch {
+      disconnectNodes(created)
+    }
+  }
+
+  private stopSpeederContinuous() {
+    for (const osc of [this.speederOscA, this.speederOscB]) {
+      if (!osc) continue
+      try {
+        osc.stop()
+      } catch {}
+    }
+    disconnectNodes([this.speederOscA, this.speederOscB, this.speederFilter, this.speederGain])
+    this.speederOscA = this.speederOscB = undefined
+    this.speederFilter = undefined
+    this.speederGain = undefined
+    this.speederOffElapsed = 0
+    this.lastSpeederGain = NaN
+    this.lastSpeederFreqA = NaN
+    this.lastSpeederFreqB = NaN
+    this.lastSpeederFilterHz = NaN
+  }
+
   /**
    * Initialize the audio graph and lazy physical DSP sample bank.
    * Accepts an optional injected BaseAudioContext (e.g., OfflineAudioContext for rendering/testing).
@@ -831,6 +896,7 @@ export class AudioFX {
       this.clearPrewarmQueue()
       this.stopContinuousWind()
       this.stopSaberContinuous()
+      this.stopSpeederContinuous()
       this.lastStrikeOrdnance = undefined
       this.isInjectedCtx = !!injectedCtx
       this.baselinePrewarmSeeded = false
@@ -1388,6 +1454,9 @@ export class AudioFX {
       saberPanBias?: number
       saberDeploy?: number
       saberFlare?: number
+      speederActive?: boolean
+      speederSpeed?: number
+      speederBoost?: number
     },
   ) {
     if (opts.active) this.cancelSuspend()
@@ -1400,6 +1469,9 @@ export class AudioFX {
       if (muted) this.clearWindInitTimer()
       if ((!opts.active || !opts.saberActive || muted) && (this.saberReady || this.saberMasterGain)) {
         this.stopSaberContinuous()
+      }
+      if ((!opts.active || !opts.speederActive || muted) && (this.speederOscA || this.speederGain)) {
+        this.stopSpeederContinuous()
       }
       if ((!opts.active || muted) && (this.windSrc || this.windGain)) {
         this.stopContinuousWind()
@@ -1596,6 +1668,43 @@ export class AudioFX {
           this.lastSaberPan = pan
           this.saberPanner.pan.setTargetAtTime(pan, now, 0.048)
         }
+      }
+    }
+
+    // Continuous Aegis VX-Skiff anti-grav turbine hum & boost harmonic
+    const wantSpeeder = !!(opts.active && opts.speederActive && safeVol > 0)
+    if (wantSpeeder) {
+      this.speederOffElapsed = 0
+      if (!this.speederOscA) this.ensureSpeederContinuous()
+    } else if (!this.offline && (this.speederOscA || this.speederGain)) {
+      this.speederOffElapsed += safeDt
+      if (this.speederOffElapsed >= 0.25) {
+        this.stopSpeederContinuous()
+      }
+    }
+    if (this.speederOscA && this.speederOscB && this.speederFilter && this.speederGain) {
+      const spNorm = Math.max(0, Math.min(1.4, (opts.speederSpeed ?? 0) / 36))
+      const boostNorm = Math.max(0, Math.min(1, opts.speederBoost ?? 0))
+      const btPitch = 0.65 + 0.35 * this.safePitchScale()
+      const fA = Math.max(30, Math.min(hiHz, (58 + spNorm * 72 + boostNorm * 44) * btPitch))
+      const fB = Math.max(40, Math.min(hiHz, (118 + spNorm * 148 + boostNorm * 105) * btPitch))
+      const filtHz = Math.max(120, Math.min(hiHz, 280 + spNorm * 760 + boostNorm * 980))
+      const gLvl = wantSpeeder ? (0.048 + spNorm * 0.055 + boostNorm * 0.042) * (1 - bt * 0.25) : 0
+      if (!(Math.abs(gLvl - this.lastSpeederGain) <= 1e-4)) {
+        this.lastSpeederGain = gLvl
+        this.speederGain.gain.setTargetAtTime(gLvl, now, wantSpeeder ? 0.05 : 0.035)
+      }
+      if (!(Math.abs(fA - this.lastSpeederFreqA) <= 0.4)) {
+        this.lastSpeederFreqA = fA
+        this.speederOscA.frequency.setTargetAtTime(fA, now, 0.05)
+      }
+      if (!(Math.abs(fB - this.lastSpeederFreqB) <= 0.4)) {
+        this.lastSpeederFreqB = fB
+        this.speederOscB.frequency.setTargetAtTime(fB, now, 0.05)
+      }
+      if (!(Math.abs(filtHz - this.lastSpeederFilterHz) <= 1.0)) {
+        this.lastSpeederFilterHz = filtHz
+        this.speederFilter.frequency.setTargetAtTime(filtHz, now, 0.05)
       }
     }
 
@@ -3762,6 +3871,21 @@ export class AudioFX {
       reverb: 0.38,
       bus: 'world',
     })
+  }
+
+  /** Omnimatter Hover-Speeder (VX-Skiff) materialize chime, repulsor hop & plasma boost ignition */
+  speederCue(kind: 'summon' | 'hop' | 'boost') {
+    if (!this.ready()) return
+    if (kind === 'summon') {
+      this.playRawPulse(220, 680, 0.24, 0.09, 0)
+      this.playRawPulse(440, 1020, 0.28, 0.065, 0.08)
+    } else if (kind === 'hop') {
+      this.playRawPulse(135, 48, 0.22, 0.13, 0)
+      this.playRawPulse(310, 640, 0.14, 0.05, 0.02)
+    } else {
+      this.playRawPulse(140, 420, 0.26, 0.09, 0)
+      this.playRawPulse(280, 760, 0.22, 0.055, 0.05)
+    }
   }
 
   /** Heavy Armored QRF Gunship twin-rotor pass / hover / egress audio */

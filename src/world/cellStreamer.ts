@@ -49,8 +49,8 @@ export class PoiCellStreamer {
       this.baseById.set(b.id, b)
       for (const h of b.intactColliderHandles) this.allBaseIntactHandles.add(h)
       // Initially disable subsystems/turrets/destructibles until streamed in
+      this.stronghold.setBaseStreamedEnabled(b.id, false)
       if (b.blueprint.tier > 0) {
-        this.stronghold.setBaseStreamedEnabled(b.id, false)
         this.destructibles.setZoneStreamedEnabled(b.center, b.radius + 14, false)
       }
     }
@@ -98,8 +98,8 @@ export class PoiCellStreamer {
       if (b.resupplyCollider) this.setColliders([b.resupplyCollider], false)
       if (b.returnConsole) b.returnConsole.root.visible = false
       if (b.returnCollider) this.setColliders([b.returnCollider], false)
+      this.stronghold.setBaseStreamedEnabled(b.id, false, true)
       if (!isHome) {
-        this.stronghold.setBaseStreamedEnabled(b.id, false, true)
         this.destructibles.setZoneStreamedEnabled(b.center, b.radius + 14, false)
       }
       this.onBaseStreamChanged?.(b, false, b.cratered)
@@ -126,8 +126,8 @@ export class PoiCellStreamer {
     if (b.returnConsole) b.returnConsole.root.visible = isHome
     if (b.returnCollider) this.setColliders([b.returnCollider], isHome)
 
+    this.stronghold.setBaseStreamedEnabled(b.id, true, true)
     if (!isHome) {
-      this.stronghold.setBaseStreamedEnabled(b.id, true, true)
       this.destructibles.setZoneStreamedEnabled(b.center, b.radius + 14, !b.cratered)
     }
     this.onBaseStreamChanged?.(b, showIntact, b.cratered)
@@ -253,6 +253,7 @@ export class PoiCellStreamer {
       b.novaHeatUniform.value = 1.0
     }
     this.stronghold.destroyInZone(b.center, b.radius + 8, undefined, baseId)
+    this.stronghold.setBaseSelfRepairBlocked(baseId, true)
     this.destructibles.setZoneStreamedEnabled(b.center, b.radius + 14, false)
     this.setBaseOwnershipAt(baseId, 'destroyed')
     this.applyBaseStreamVisuals(b, b.streamed)
