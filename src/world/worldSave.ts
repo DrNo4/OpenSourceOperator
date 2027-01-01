@@ -101,8 +101,6 @@ const VALID_BASE_STATUSES = new Set<TerritoryBaseStatus>([
   'core_destroyed',
   'destroyed',
 ])
-const VALID_OWNERSHIPS = new Set<BaseOwnership>(['hostile', 'friendly', 'destroyed'])
-const VALID_CRATER_STYLES = new Set<BaseCraterStyle>(['none', 'jdam', 'nova'])
 
 function sanitizeHpRecord(raw: unknown): Record<string, number> {
   const out: Record<string, number> = {}
@@ -129,25 +127,30 @@ export function validateOpenWorldSave(raw: unknown): OpenWorldSaveData | null {
     : 'vanguard'
 
   const bases: SavedBaseState[] = []
+  const seenBaseIds = new Set<string>()
   for (const item of d.bases) {
     if (!item || typeof item !== 'object') continue
     const b = item as Partial<SavedBaseState>
-    if (typeof b.id !== 'string' || b.id.length === 0) continue
-    const status: TerritoryBaseStatus = VALID_BASE_STATUSES.has(b.status as TerritoryBaseStatus)
+    if (typeof b.id !== 'string' || b.id.length === 0 || seenBaseIds.has(b.id)) continue
+    seenBaseIds.add(b.id)
+    const rawStatus: TerritoryBaseStatus = VALID_BASE_STATUSES.has(b.status as TerritoryBaseStatus)
       ? (b.status as TerritoryBaseStatus)
       : 'hostile'
-    const ownership: BaseOwnership = VALID_OWNERSHIPS.has(b.ownership as BaseOwnership)
-      ? (b.ownership as BaseOwnership)
+    const cratered = !!b.cratered
+    const status: TerritoryBaseStatus = cratered ? 'destroyed' : rawStatus
+    const ownership: BaseOwnership = cratered
+      ? 'destroyed'
       : status === 'captured' || status === 'contested'
         ? 'friendly'
         : status === 'destroyed'
           ? 'destroyed'
           : 'hostile'
-    const craterStyle: BaseCraterStyle = VALID_CRATER_STYLES.has(b.craterStyle as BaseCraterStyle)
-      ? (b.craterStyle as BaseCraterStyle)
-      : b.cratered
-        ? 'jdam'
-        : 'none'
+    const craterStyle: BaseCraterStyle = cratered
+      ? b.craterStyle === 'nova'
+        ? 'nova'
+        : 'jdam'
+      : 'none'
+    const coreDestroyed = cratered || status === 'destroyed' || status === 'core_destroyed'
     let repairJob: SavedBaseState['repairJob'] = null
     if (b.repairJob && typeof b.repairJob === 'object') {
       const rj = b.repairJob
@@ -172,9 +175,9 @@ export function validateOpenWorldSave(raw: unknown): OpenWorldSaveData | null {
       id: b.id,
       status,
       ownership,
-      cratered: !!b.cratered,
+      cratered,
       craterStyle,
-      coreDestroyed: !!b.coreDestroyed,
+      coreDestroyed,
       reservesActivated: !!b.reservesActivated,
       subHp: sanitizeHpRecord(b.subHp),
       turretHp: sanitizeHpRecord(b.turretHp),
@@ -184,11 +187,13 @@ export function validateOpenWorldSave(raw: unknown): OpenWorldSaveData | null {
   if (bases.length === 0) return null
 
   const pois: SavedMinorPoiState[] = []
+  const seenPoiIds = new Set<string>()
   if (Array.isArray(d.pois)) {
     for (const item of d.pois) {
       if (!item || typeof item !== 'object') continue
       const p = item as Partial<SavedMinorPoiState>
-      if (typeof p.id !== 'string' || p.id.length === 0) continue
+      if (typeof p.id !== 'string' || p.id.length === 0 || seenPoiIds.has(p.id)) continue
+      seenPoiIds.add(p.id)
       pois.push({
         id: p.id,
         cleared: !!p.cleared,
@@ -198,9 +203,11 @@ export function validateOpenWorldSave(raw: unknown): OpenWorldSaveData | null {
     }
   }
 
+  const MAX_SAVED_PATROLS = 32
   const patrols: SavedVirtualPatrol[] = []
   if (Array.isArray(d.patrols)) {
     for (const item of d.patrols) {
+      if (patrols.length >= MAX_SAVED_PATROLS) break
       if (!item || typeof item !== 'object') continue
       const p = item as Partial<SavedVirtualPatrol>
       if (!Number.isFinite(p.x) || !Number.isFinite(p.z) || !Array.isArray(p.members)) continue

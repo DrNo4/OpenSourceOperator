@@ -34,7 +34,7 @@ export class PoiCellStreamer {
   private allBaseIntactHandles = new Set<number>()
   private lastAnimTime = 0
   private readonly _smokePointsOut: Vec[] = []
-  onBaseStreamChanged?: (base: BuiltBaseCell, showIntact: boolean) => void
+  onBaseStreamChanged?: (base: BuiltBaseCell, showIntact: boolean, cratered: boolean) => void
   onBaseGeometryChanged?: (base: BuiltBaseCell) => void
 
   constructor(
@@ -102,7 +102,7 @@ export class PoiCellStreamer {
         this.stronghold.setBaseStreamedEnabled(b.id, false, true)
         this.destructibles.setZoneStreamedEnabled(b.center, b.radius + 14, false)
       }
-      this.onBaseStreamChanged?.(b, false)
+      this.onBaseStreamChanged?.(b, false, b.cratered)
       return
     }
 
@@ -130,7 +130,7 @@ export class PoiCellStreamer {
       this.stronghold.setBaseStreamedEnabled(b.id, true, true)
       this.destructibles.setZoneStreamedEnabled(b.center, b.radius + 14, !b.cratered)
     }
-    this.onBaseStreamChanged?.(b, showIntact)
+    this.onBaseStreamChanged?.(b, showIntact, b.cratered)
   }
 
   private applyPoiStream(p: BuiltMinorPoiCell, streamed: boolean) {

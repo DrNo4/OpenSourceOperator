@@ -404,6 +404,7 @@ async function start() {
   hud = new Hud(g, () => resize(), {
     openLevelMenu: () => openLevelMenu(),
     selectLevel: (id: SectorId, restart?: boolean) => {
+      closeQuickDrawer(false)
       if (id !== g.mode) g.setMode(id)
       else if (restart) g.reset()
       hud.prepare()
@@ -438,43 +439,35 @@ async function start() {
       }
     },
     onOpenMapFromMenu: () => {
-      play('resume')
-      if (!g.tacticalMapOpen) {
-        g.toggleTacticalMap(true)
-        queuedFire = false
-        g.cancelActiveInputs()
-        suppressUnlockPauseUntil = performance.now() + 500
-        lockAttemptId++
-        lockPending = false
-        needsPointerLock = false
-        clearLockTimers()
-        setPrompt('Click to lock mouse', false)
-        canvas.style.cursor = 'default'
-        try {
-          if (document.pointerLockElement) document.exitPointerLock()
-        } catch {}
-      }
+      if (!booted || contextLost) return
+      closeQuickDrawer(false)
+      if (!g.tacticalMapOpen) g.toggleTacticalMap(true)
+      queuedFire = false
+      g.cancelActiveInputs()
+      suppressUnlockPauseUntil = Math.max(suppressUnlockPauseUntil, performance.now() + 500)
+      lockAttemptId++
+      lockPending = false
+      needsPointerLock = false
+      clearLockTimers()
+      setPrompt('Click to lock mouse', false)
+      canvas.style.cursor = 'default'
+      try {
+        if (document.pointerLockElement) document.exitPointerLock()
+      } catch {}
+      if (state !== 'running') play('resume')
     },
     onResume: () => play('resume'),
   })
   const onLockFailed = (attemptId: number, source: LockSource) => {
-    if (
-      attemptId !== lockAttemptId ||
-      !lockPending ||
-      state !== 'running' ||
-      g.tacticalMapOpen ||
-      isQuickDrawerInteractive()
-    ) {
+    if (attemptId !== lockAttemptId || !lockPending) return
+    lockPending = false
+    clearLockTimers()
+    if (state !== 'running' || g.tacticalMapOpen || isQuickDrawerInteractive()) {
       return
     }
     if (document.pointerLockElement === canvas) {
       syncLocked()
       return
-    }
-    lockPending = false
-    if (lockFallbackTimer) {
-      window.clearTimeout(lockFallbackTimer)
-      lockFallbackTimer = 0
     }
     const elapsedSinceUnlock = lastUnlockAt > 0 ? performance.now() - lastUnlockAt : Infinity
     const inCooldown = elapsedSinceUnlock < 1800

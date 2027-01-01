@@ -344,6 +344,13 @@ export class Hud {
   private panes = new Map<CommandTab, HTMLElement>()
   private archCards = new Map<ArchetypeId, HTMLButtonElement>()
   private tintSwatches: HTMLButtonElement[] = []
+  private ccDevSwitchEl: HTMLElement | null = null
+  private ccModChipEl = el('ccModChip')
+  private defaultsBadgeEl = el('defaultsBadge')
+  private settingRows: { el: HTMLElement; key: keyof SandboxSettings }[] = []
+  private tabBadges: { el: HTMLElement; keys: readonly (keyof SandboxSettings)[] }[] = []
+  private lastHelpTuneHintDevOn: boolean | null = null
+  private lastTeleportTargetsSig = ''
   private onQualityResize: () => void
   private missionTrackerEl = el('missionTracker')
   private mTitleEl = el('mTitle')
@@ -983,14 +990,17 @@ export class Hud {
       { passive: false },
     )
     this.tacticalMapCanvasEl.onmousedown = (e) => {
-      if (e.button !== 0 || !g.tacticalMapOpen || !g.sector.openWorld || this.mapView.zoom <= 1.01) return
-      this.mapDragging = true
+      if (e.button !== 0) return
       this.mapDragged = false
+      if (!g.tacticalMapOpen || !g.sector.openWorld || this.mapView.zoom <= 1.01) return
+      this.mapDragging = true
       this.mapDragLastX = e.clientX
       this.mapDragLastY = e.clientY
     }
-    window.addEventListener('mouseup', () => {
+    window.addEventListener('mouseup', (e) => {
+      if (!this.mapDragging || e.button !== 0) return
       this.mapDragging = false
+      if (e.target !== this.tacticalMapCanvasEl) this.mapDragged = false
     })
     window.addEventListener('blur', () => {
       this.mapDragging = false
@@ -1280,6 +1290,19 @@ export class Hud {
       const pane = paneEls[i]
       this.panes.set(pane.dataset.pane as CommandTab, pane)
     }
+    this.ccDevSwitchEl = document.querySelector<HTMLElement>('.ccDevSwitch')
+    this.settingRows = Array.from(this.ccMainEl.querySelectorAll<HTMLElement>('[data-setting]')).map((row) => ({
+      el: row,
+      key: row.dataset.setting as keyof SandboxSettings,
+    }))
+    this.tabBadges = []
+    for (const [tab, keys] of Object.entries(TAB_SETTINGS_MAP) as [
+      CommandTab,
+      readonly (keyof SandboxSettings)[],
+    ][]) {
+      const badge = document.querySelector<HTMLElement>(`.ccTabBadge[data-badge="${tab}"]`)
+      if (badge) this.tabBadges.push({ el: badge, keys })
+    }
 
     // Search filter across all settings
     this.ccSearchEl.oninput = () => this.applySearch(this.ccSearchEl.value)
@@ -1513,9 +1536,15 @@ export class Hud {
   private renderCustomProfiles() {
     const list = el('ccProfileList')
     const profiles = loadCustomProfiles()
-    list.innerHTML = ''
+    list.replaceChildren()
     if (profiles.length === 0) {
-      list.innerHTML = `<div class="ccCardSub">No custom profiles saved yet. Tune your sliders and click <b>Save Snapshot</b>.</div>`
+      const empty = document.createElement('div')
+      empty.className = 'ccCardSub'
+      empty.append('No custom profiles saved yet. Tune your sliders and click ')
+      const b = document.createElement('b')
+      b.textContent = 'Save Snapshot'
+      empty.append(b, '.')
+      list.append(empty)
       return
     }
     for (const p of profiles) {
@@ -1524,26 +1553,37 @@ export class Hud {
       const d = new Date(p.savedAt)
       const stamp = Number.isFinite(d.getTime()) ? d.toLocaleDateString() : ''
       const archName = p.settings.archetype ? archetypes[p.settings.archetype].name : 'Custom'
-      item.innerHTML = `
-        <div>
-          <strong>${p.name}</strong>
-          <small>${archName}${stamp ? ` · ${stamp}` : ''}</small>
-        </div>
-        <div class="ccProfileBtns">
-          <button type="button" class="apply">Apply</button>
-          <button type="button" class="del">Delete</button>
-        </div>
-      `
-      item.querySelector<HTMLButtonElement>('.apply')!.onclick = () => {
+
+      const info = document.createElement('div')
+      const titleEl = document.createElement('strong')
+      titleEl.textContent = p.name
+      const metaEl = document.createElement('small')
+      metaEl.textContent = `${archName}${stamp ? ` · ${stamp}` : ''}`
+      info.append(titleEl, metaEl)
+
+      const btns = document.createElement('div')
+      btns.className = 'ccProfileBtns'
+      const applyBtn = document.createElement('button')
+      applyBtn.type = 'button'
+      applyBtn.className = 'apply'
+      applyBtn.textContent = 'Apply'
+      applyBtn.onclick = () => {
         this.g.applySettingsPatch(p.settings, this.onQualityResize)
         this.prepare()
         this.prepareLevelMenu()
         this.g.say(`PROFILE LOADED  /  ${p.name.toUpperCase()}`, 1.6)
       }
-      item.querySelector<HTMLButtonElement>('.del')!.onclick = () => {
+      const delBtn = document.createElement('button')
+      delBtn.type = 'button'
+      delBtn.className = 'del'
+      delBtn.textContent = 'Delete'
+      delBtn.onclick = () => {
         deleteCustomProfile(p.id)
         this.renderCustomProfiles()
       }
+      btns.append(applyBtn, delBtn)
+
+      item.append(info, btns)
       list.append(item)
     }
   }
@@ -1659,16 +1699,23 @@ export class Hud {
       const out = row.querySelector<HTMLOutputElement>('output')!
       setRangeFill(rng)
       rng.oninput = () => {
+        let menuVal = rng.value
         if (def.stepped === 'corpseDuration') {
           const idx = Math.max(0, Math.min(CORPSE_DURATION_STEPS.length - 1, Math.round(+rng.value)))
           s.corpseDuration = CORPSE_DURATION_STEPS[idx]
+          menuVal = String(idx)
         } else {
           ;(s as Record<string, unknown>)[id] = +rng.value
           if (id === 'volume') g.fx.audio.volume = s.volume
         }
         setRangeFill(rng)
-        out.textContent = formatSliderValue(id, s[id])
-        this.prepare()
+        const formatted = formatSliderValue(id, s[id])
+        out.textContent = formatted
+        const menuInp = input(id)
+        menuInp.value = menuVal
+        setRangeFill(menuInp)
+        text(`${id}Out`, formatted)
+        this.refreshModifiedIndicators()
       }
       body.append(row)
     }
@@ -1764,8 +1811,13 @@ export class Hud {
       odInp.oninput = () => {
         s.overdriveMult = +odInp.value
         setRangeFill(odInp)
-        odOut.textContent = formatMult(s.overdriveMult)
-        this.prepare()
+        const formatted = formatMult(s.overdriveMult)
+        odOut.textContent = formatted
+        const menuOd = input('overdriveMult')
+        menuOd.value = odInp.value
+        setRangeFill(menuOd)
+        text('overdriveMultOut', formatted)
+        this.refreshModifiedIndicators()
       }
       body.append(odRow)
       addSlider('fov')
@@ -1891,8 +1943,8 @@ export class Hud {
     mapBtn.className = 'qdMiniPill'
     mapBtn.textContent = 'Director Map [TAB]'
     mapBtn.onclick = () => {
-      this.hooks?.onCloseQuickDrawer?.()
-      g.toggleTacticalMap(true)
+      if (this.hooks?.onOpenMapFromMenu) this.hooks.onOpenMapFromMenu()
+      else g.toggleTacticalMap(true)
     }
     freeRow.append(freeBtn, mapBtn)
     body.append(freeRow)
@@ -1925,7 +1977,6 @@ export class Hud {
       depBtn.className = 'qdActBtn accent'
       depBtn.textContent = 'Deploy Sector 06 (Redrock Expanse)'
       depBtn.onclick = () => {
-        this.hooks?.onCloseQuickDrawer?.()
         this.hooks?.selectLevel?.('openworld', false)
       }
       body.append(depBtn)
@@ -2019,12 +2070,15 @@ export class Hud {
     const devOn = this.g.settings.devToolsEnabled
     input('devToolsEnabled').checked = devOn
     this.menuEl.classList.toggle('player-mode', !devOn)
-    document.querySelector('.ccDevSwitch')?.classList.toggle('off', !devOn)
+    this.ccDevSwitchEl?.classList.toggle('off', !devOn)
     this.tuneToggleEl.hidden = !devOn
     this.tuneSepEl.hidden = !devOn
-    this.helpTuneHintEl.innerHTML = devOn
-      ? 'Quick-Tune / Sectors <kbd>F1</kbd> <kbd>F2</kbd>'
-      : 'Sector / World select <kbd>F2</kbd>'
+    if (this.lastHelpTuneHintDevOn !== devOn) {
+      this.lastHelpTuneHintDevOn = devOn
+      this.helpTuneHintEl.innerHTML = devOn
+        ? 'Quick-Tune / Sectors <kbd>F1</kbd> <kbd>F2</kbd>'
+        : 'Sector / World select <kbd>F2</kbd>'
+    }
     if (!devOn && DEV_ONLY_TABS.has(this.activeTab)) {
       this.setActiveTab('overview')
     }
@@ -2072,19 +2126,32 @@ export class Hud {
     ;(el('ccAddSup250') as HTMLButtonElement).disabled = !hasTerritory
     ;(el('ccAddSup1000') as HTMLButtonElement).disabled = !hasTerritory
 
-    const tpGrid = el('ccTeleportList')
-    tpGrid.innerHTML = ''
-    for (const t of this.collectTeleportTargets()) {
-      const btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = `ccTeleportBtn ${t.cls}`
-      btn.innerHTML = `<span>${t.label}</span><em>${t.tag}</em>`
-      btn.onclick = () => {
-        if (g.devTeleportTo(t.id, true)) {
-          this.hooks?.onResume?.()
+    const targets = this.collectTeleportTargets()
+    let sig = ''
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i]
+      sig += `${t.id}\x1f${t.label}\x1f${t.tag}\x1f${t.cls}\x1e`
+    }
+    if (sig !== this.lastTeleportTargetsSig) {
+      this.lastTeleportTargetsSig = sig
+      const tpGrid = el('ccTeleportList')
+      tpGrid.replaceChildren()
+      for (const t of targets) {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = `ccTeleportBtn ${t.cls}`
+        const lbl = document.createElement('span')
+        lbl.textContent = t.label
+        const tag = document.createElement('em')
+        tag.textContent = t.tag
+        btn.append(lbl, tag)
+        btn.onclick = () => {
+          if (g.devTeleportTo(t.id, true)) {
+            this.hooks?.onResume?.()
+          }
         }
+        tpGrid.append(btn)
       }
-      tpGrid.append(btn)
     }
 
     const dUse = g.destruction.getUsageCounts()
@@ -2148,29 +2215,24 @@ export class Hud {
     delete diff.devToolsEnabled
     const totalMod = Object.keys(diff).length
 
-    const modChip = el('ccModChip')
-    modChip.hidden = totalMod === 0
-    if (totalMod > 0) modChip.textContent = `${totalMod} MODIFIED`
+    this.ccModChipEl.hidden = totalMod === 0
+    if (totalMod > 0) this.ccModChipEl.textContent = `${totalMod} MODIFIED`
 
-    const defBadge = el('defaultsBadge')
-    defBadge.hidden = totalMod === 0
-    if (totalMod > 0) defBadge.textContent = String(totalMod)
+    this.defaultsBadgeEl.hidden = totalMod === 0
+    if (totalMod > 0) this.defaultsBadgeEl.textContent = String(totalMod)
 
-    // Per-row modified highlight
-    const settingRows = this.ccMainEl.querySelectorAll<HTMLElement>('[data-setting]')
-    for (let i = 0; i < settingRows.length; i++) {
-      const row = settingRows[i]
-      const key = row.dataset.setting as keyof SandboxSettings
-      row.classList.toggle('modified', isSettingModified(s, key))
+    // Per-row modified highlight (cached static DOM references)
+    for (let i = 0; i < this.settingRows.length; i++) {
+      const entry = this.settingRows[i]
+      entry.el.classList.toggle('modified', isSettingModified(s, entry.key))
     }
 
-    // Per-tab modified count badges
-    for (const [tab, keys] of Object.entries(TAB_SETTINGS_MAP) as [CommandTab, readonly (keyof SandboxSettings)[]][]) {
-      const badge = document.querySelector<HTMLElement>(`.ccTabBadge[data-badge="${tab}"]`)
-      if (!badge) continue
+    // Per-tab modified count badges (cached static DOM references)
+    for (let i = 0; i < this.tabBadges.length; i++) {
+      const { el: badge, keys } = this.tabBadges[i]
       let count = 0
-      for (let i = 0; i < keys.length; i++) {
-        if (isSettingModified(s, keys[i])) count++
+      for (let j = 0; j < keys.length; j++) {
+        if (isSettingModified(s, keys[j])) count++
       }
       badge.hidden = count === 0
       if (count > 0) badge.textContent = String(count)

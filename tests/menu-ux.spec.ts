@@ -166,17 +166,32 @@ test('simulation verification: all new tunables (infiniteAmmo, btDrain/Recharge,
     const gAny = g as unknown as {
       mags: number[]
       cooldown: number
+      reload: number
+      attack: number
       hurtPlayer: (rawDmg: number) => void
       move: (dt: number) => void
     }
 
-    // 1. Infinite Ammo keeps magazine untouched while firing
+    // 1. Infinite Ammo keeps magazine untouched while firing AND fires cleanly even from an empty magazine without reload lockout
     g.settings.infiniteAmmo = true
     const magBefore = gAny.mags[g.kit]
     g.key('Fire')
     for (let i = 0; i < 12; i++) g.tick()
     g.keys.delete('Fire')
     const infiniteAmmoHeldMag = gAny.mags[g.kit] === magBefore
+
+    gAny.mags[g.kit] = 0
+    gAny.reload = 0
+    gAny.attack = 0
+    g.key('KeyR')
+    g.tick()
+    g.keys.delete('KeyR')
+    const infiniteAmmoSkipsReload = gAny.reload === 0
+    g.key('Fire')
+    g.tick()
+    g.keys.delete('Fire')
+    const infiniteAmmoFiresEmptyMag = gAny.attack > 0 && gAny.reload === 0 && gAny.mags[g.kit] === 0
+    gAny.mags[g.kit] = magBefore
 
     // 2. Bullet Time drain = 0 (Infinite Focus) prevents focus drain in Bullet Time; recharge mult speeds refill
     g.settings.btDrainMult = 0
@@ -265,6 +280,8 @@ test('simulation verification: all new tunables (infiniteAmmo, btDrain/Recharge,
 
     return {
       infiniteAmmoHeldMag,
+      infiniteAmmoSkipsReload,
+      infiniteAmmoFiresEmptyMag,
       zeroDrainHeldFocus,
       fastRechargeFocus,
       doubledDamageTaken,
@@ -289,6 +306,8 @@ test('simulation verification: all new tunables (infiniteAmmo, btDrain/Recharge,
   })
 
   expect(result.infiniteAmmoHeldMag).toBe(true)
+  expect(result.infiniteAmmoSkipsReload).toBe(true)
+  expect(result.infiniteAmmoFiresEmptyMag).toBe(true)
   expect(result.zeroDrainHeldFocus).toBe(true)
   expect(result.fastRechargeFocus).toBe(true)
   expect(result.doubledDamageTaken).toBeGreaterThan(result.halvedDamageTaken)
@@ -314,4 +333,217 @@ test('simulation verification: all new tunables (infiniteAmmo, btDrain/Recharge,
   expect(result.clamped.objectiveHud).toBe('hidden')
   expect(result.invalidObjectiveHud).toBeUndefined()
   expect(result.badJsonOk).toBe(false)
+})
+
+test('hardening invariants: custom profile XSS/boot safety, Quick-Tune zero-prepare sync, Tactical Map pointer-lock & off-canvas drag recovery', async ({
+  page,
+}) => {
+  test.setTimeout(120_000)
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+
+  await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
+  await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 25000 })
+  await page.click('#viewport')
+  await expect(page.locator('#prompt')).toBeHidden()
+
+  // H1: Saving HTML-comment & XSS-like custom profile names renders safely as literal text and survives full page reload!
+  await page.keyboard.press('F2')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="presets"]').click()
+
+  const commentName = 'Reaper <!-- brick'
+  const xssName = '<img src=x onerror="window.__xss=1">'
+  await page.locator('#ccProfileName').fill(commentName)
+  await page.locator('#ccProfileSave').click()
+  await page.locator('#ccProfileName').fill(xssName)
+  await page.locator('#ccProfileSave').click()
+
+  await expect(page.locator('#ccProfileList .ccProfileItem')).toHaveCount(2)
+  await expect(page.locator('#ccProfileList .ccProfileItem .apply')).toHaveCount(2)
+  await expect(page.locator('#ccProfileList .ccProfileItem .del')).toHaveCount(2)
+  const textsBeforeReload = await page.locator('#ccProfileList .ccProfileItem strong').allTextContents()
+  expect(textsBeforeReload).toContain(commentName)
+  expect(textsBeforeReload).toContain(xssName)
+  expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined()
+
+  // Full page reload must boot cleanly without throwing in new Hud() -> renderCustomProfiles()
+  await page.reload()
+  await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 25000 })
+  expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined()
+  await page.click('#viewport')
+  await expect(page.locator('#prompt')).toBeHidden()
+
+  await page.keyboard.press('F2')
+  await page.locator('#ccNav .ccNavBtn[data-tab="presets"]').click()
+  const textsAfterReload = await page.locator('#ccProfileList .ccProfileItem strong').allTextContents()
+  expect(textsAfterReload).toContain(commentName)
+  expect(textsAfterReload).toContain(xssName)
+  while ((await page.locator('#ccProfileList .ccProfileItem .del').count()) > 0) {
+    await page.locator('#ccProfileList .ccProfileItem .del').first().click()
+  }
+  await page.locator('#resume').click()
+  await expect(page.locator('#menu')).toBeHidden()
+
+  // H8: Dragging Quick-Tune Drawer sliders updates mirrored #menu controls & modified indicators
+  // WITHOUT firing Hud.prepare() (0 localStorage reads, zero #helpTuneHint / #ccTeleportList DOM clobber)
+  await page.keyboard.press('F1')
+  await expect(page.locator('#quickDrawer')).toBeVisible()
+  await page.locator('#quickDrawer .qdTab[data-qdtab="move"]').click()
+
+  const qdPerf = await page.evaluate(() => {
+    const origGet = Storage.prototype.getItem
+    let lsReads = 0
+    Storage.prototype.getItem = function (key: string) {
+      lsReads++
+      return origGet.call(this, key)
+    }
+    try {
+      const kbdBefore = document.querySelector('#helpTuneHint kbd')
+      const tpBtnBefore = document.querySelector('#ccTeleportList button')
+      const sliders = document.querySelectorAll<HTMLInputElement>('#qdBody input[type="range"]')
+      const speedSlider = sliders[0]
+      const odSlider = sliders[7]
+      speedSlider.value = '9.8'
+      speedSlider.dispatchEvent(new Event('input', { bubbles: true }))
+      odSlider.value = '1.8'
+      odSlider.dispatchEvent(new Event('input', { bubbles: true }))
+      return {
+        lsReads,
+        kbdSameNode: kbdBefore !== null && kbdBefore === document.querySelector('#helpTuneHint kbd'),
+        tpSameNode: tpBtnBefore === null || tpBtnBefore === document.querySelector('#ccTeleportList button'),
+        menuSpeedVal: (document.getElementById('speed') as HTMLInputElement).value,
+        menuSpeedOut: document.getElementById('speedOut')?.textContent ?? '',
+        menuOdVal: (document.getElementById('overdriveMult') as HTMLInputElement).value,
+        menuOdOut: document.getElementById('overdriveMultOut')?.textContent ?? '',
+        modChipHidden: document.getElementById('ccModChip')?.hidden ?? true,
+      }
+    } finally {
+      Storage.prototype.getItem = origGet
+    }
+  })
+  expect(qdPerf.lsReads).toBe(0)
+  expect(qdPerf.kbdSameNode).toBe(true)
+  expect(qdPerf.tpSameNode).toBe(true)
+  expect(qdPerf.menuSpeedVal).toBe('9.8')
+  expect(qdPerf.menuSpeedOut).toContain('9.8')
+  expect(qdPerf.menuOdVal).toBe('1.8')
+  expect(qdPerf.menuOdOut).toContain('1.8×')
+  expect(qdPerf.modChipHidden).toBe(false)
+
+  // H3: Quick Drawer "Director Map [TAB]" and Command Center "Strategic Map [TAB]" must NOT fire spurious
+  // requestPointerLock() calls or wedge lockPending when pointer lock rejects during cooldown!
+  await page.evaluate(() => {
+    const canvas = document.getElementById('viewport') as HTMLCanvasElement & { __plCalls?: number }
+    canvas.__plCalls = 0
+    canvas.requestPointerLock = (() => {
+      canvas.__plCalls = (canvas.__plCalls ?? 0) + 1
+      return Promise.reject(new DOMException('Cooldown', 'SecurityError'))
+    }) as unknown as typeof canvas.requestPointerLock
+  })
+  await page.locator('#quickDrawer .qdTab[data-qdtab="world"]').click()
+  await page.locator('#qdBody button:has-text("Director Map")').click()
+  await expect(page.locator('#tacticalMapOverlay')).toBeVisible()
+  const plCallsOnQdMapOpen = await page.evaluate(
+    () => (document.getElementById('viewport') as HTMLCanvasElement & { __plCalls?: number }).__plCalls ?? 0,
+  )
+  expect(plCallsOnQdMapOpen).toBe(0)
+
+  // Closing the map and clicking the canvas must still request pointer lock cleanly (never wedged by lockPending!)
+  await page.locator('#tmapClose').click()
+  await expect(page.locator('#tacticalMapOverlay')).toBeHidden()
+  await page.click('#viewport')
+  const plCallsAfterMapClose = await page.evaluate(
+    () => (document.getElementById('viewport') as HTMLCanvasElement & { __plCalls?: number }).__plCalls ?? 0,
+  )
+  expect(plCallsAfterMapClose).toBeGreaterThanOrEqual(1)
+
+  // Command Center #ccHeroMap must also open map cleanly without firing a spurious lock bounce
+  await page.keyboard.press('F2')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="overview"]').click()
+  const plBeforeHeroMap = await page.evaluate(
+    () => (document.getElementById('viewport') as HTMLCanvasElement & { __plCalls?: number }).__plCalls ?? 0,
+  )
+  await page.locator('#ccHeroMap').click()
+  await expect(page.locator('#tacticalMapOverlay')).toBeVisible()
+  const plAfterHeroMap = await page.evaluate(
+    () => (document.getElementById('viewport') as HTMLCanvasElement & { __plCalls?: number }).__plCalls ?? 0,
+  )
+  expect(plAfterHeroMap).toBe(plBeforeHeroMap)
+  await page.locator('#tmapClose').click()
+  await expect(page.locator('#tacticalMapOverlay')).toBeHidden()
+
+  // H7: Sector 06 Tactical Map off-canvas pan release must NOT swallow subsequent 1.0× base clicks
+  await page.keyboard.press('F2')
+  await expect(page.locator('#levelMenu')).toBeVisible()
+  await page.locator('.levelCard[data-sector="openworld"] .levelDeploy').click()
+  await expect(page.locator('#menu')).toBeHidden({ timeout: 25000 })
+
+  await page.keyboard.press('Tab')
+  await expect(page.locator('#tacticalMapOverlay')).toBeVisible()
+  await expect(page.locator('#tmapInspector')).toBeVisible()
+
+  const offCanvasClickRecovered = await page.evaluate(() => {
+    const cv = document.getElementById('tacticalMapCanvas') as HTMLCanvasElement
+    const rect = cv.getBoundingClientRect()
+    // Zoom in > 1.01 so panning activates
+    cv.dispatchEvent(
+      new WheelEvent('wheel', {
+        deltaY: -240,
+        clientX: rect.left + rect.width * 0.5,
+        clientY: rect.top + rect.height * 0.5,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    const zoomedLabel = document.getElementById('tmapZoomResetBtn')?.textContent ?? ''
+    // Drag on canvas, then release mouse button OUTSIDE the canvas on document.body
+    cv.dispatchEvent(
+      new MouseEvent('mousedown', {
+        button: 0,
+        buttons: 1,
+        clientX: rect.left + rect.width * 0.5,
+        clientY: rect.top + rect.height * 0.5,
+        bubbles: true,
+      }),
+    )
+    cv.dispatchEvent(
+      new MouseEvent('mousemove', {
+        button: 0,
+        buttons: 1,
+        clientX: rect.left + rect.width * 0.5 + 32,
+        clientY: rect.top + rect.height * 0.5 + 24,
+        bubbles: true,
+      }),
+    )
+    document.body.dispatchEvent(new MouseEvent('mouseup', { button: 0, bubbles: true }))
+    // Reset back to 1.0× zoom
+    document.getElementById('tmapZoomResetBtn')!.click()
+    const beforeName = document.getElementById('tiName')?.textContent ?? ''
+    // Click Saltwind Outpost (x=290, z=210 in [-600, 600] world space, fullMode pad=18 canvas px)
+    const pad = 18
+    const availW = cv.width - pad * 2
+    const availH = cv.height - pad * 2
+    const scale = Math.min(availW / 1200, availH / 1200)
+    const offX = pad + (availW - 1200 * scale) * 0.5
+    const offY = pad + (availH - 1200 * scale) * 0.5
+    const cx = offX + (290 + 600) * scale
+    const cy = offY + (210 + 600) * scale
+    const sx = rect.left + (cx / cv.width) * rect.width
+    const sy = rect.top + (cy / cv.height) * rect.height
+    cv.dispatchEvent(new MouseEvent('mousedown', { button: 0, buttons: 1, clientX: sx, clientY: sy, bubbles: true }))
+    cv.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: sx, clientY: sy, bubbles: true }))
+    cv.dispatchEvent(new MouseEvent('click', { button: 0, clientX: sx, clientY: sy, bubbles: true }))
+    const afterName = document.getElementById('tiName')?.textContent ?? ''
+    return { zoomedLabel, beforeName, afterName }
+  })
+  expect(offCanvasClickRecovered.zoomedLabel).not.toBe('1.0×')
+  expect(offCanvasClickRecovered.afterName.toUpperCase()).toContain('SALTWIND')
+  expect(offCanvasClickRecovered.afterName).not.toBe(offCanvasClickRecovered.beforeName)
+
+  expect(errors).toEqual([])
 })

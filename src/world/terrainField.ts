@@ -487,7 +487,19 @@ const _tmpHeightRegW = { sunstone: 0, redrock: 0, alkali: 0, ironspine: 0 }
 const _tmpRoad = { dist: 0, roadY: 0, roadMask: 0, gradeMask: 0 }
 const _tmpMatRoad = { dist: 0, roadY: 0, roadMask: 0, gradeMask: 0 }
 
-const BASE_PADS_FAST = OPEN_WORLD_BASE_BLUEPRINTS.map((b) => ({
+type BasePadFast = {
+  x: number
+  z: number
+  padY: number
+  flatRadius: number
+  flatRadiusSq: number
+  blendRadius: number
+  blendRadiusSq: number
+  matPadOuter: number
+  matPadOuterSq: number
+}
+
+const BASE_PADS_FAST: readonly BasePadFast[] = OPEN_WORLD_BASE_BLUEPRINTS.map((b) => ({
   x: b.x,
   z: b.z,
   padY: b.padY,
@@ -499,18 +511,71 @@ const BASE_PADS_FAST = OPEN_WORLD_BASE_BLUEPRINTS.map((b) => ({
   matPadOuterSq: (b.flatRadius + 4) * (b.flatRadius + 4),
 }))
 
+// Exact power-of-2 64m spatial bucket grid over [-640, +640] (20×20 = 400 cells).
+// All base pads (<= ±531m), roads (<= ±470m), and road-graded POIs (<= ±481m) lie strictly inside [-640, +640].
+// Insertion preserves strictly ascending source-index order and full road AABBs for 100% bit-exact parity.
+const SPATIAL_MIN = -640
+const SPATIAL_GRID = 20
+const SPATIAL_INV_CELL = 1 / 64 // 0.015625 exact in IEEE 754
+const SPATIAL_PAD_EPS = 1e-6
+const EMPTY_PADS: readonly BasePadFast[] = []
+const EMPTY_ROADS: readonly RoadFast[] = []
+
+function spatialCellIndex(x: number, z: number): number {
+  const u = (x - SPATIAL_MIN) * SPATIAL_INV_CELL
+  const v = (z - SPATIAL_MIN) * SPATIAL_INV_CELL
+  if (!(u >= 0 && u < SPATIAL_GRID && v >= 0 && v < SPATIAL_GRID)) return -1
+  return (v | 0) * SPATIAL_GRID + (u | 0)
+}
+
+function buildSpatialBuckets<T>(
+  items: readonly T[],
+  bounds: (item: T) => { minX: number; maxX: number; minZ: number; maxZ: number },
+): readonly (readonly T[])[] {
+  const grid: T[][] = Array.from({ length: SPATIAL_GRID * SPATIAL_GRID }, () => [])
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    const b = bounds(item)
+    const c0 = Math.max(0, Math.floor((b.minX - SPATIAL_PAD_EPS - SPATIAL_MIN) * SPATIAL_INV_CELL))
+    const c1 = Math.min(SPATIAL_GRID - 1, Math.floor((b.maxX + SPATIAL_PAD_EPS - SPATIAL_MIN) * SPATIAL_INV_CELL))
+    const r0 = Math.max(0, Math.floor((b.minZ - SPATIAL_PAD_EPS - SPATIAL_MIN) * SPATIAL_INV_CELL))
+    const r1 = Math.min(SPATIAL_GRID - 1, Math.floor((b.maxZ + SPATIAL_PAD_EPS - SPATIAL_MIN) * SPATIAL_INV_CELL))
+    for (let r = r0; r <= r1; r++) {
+      const rowOff = r * SPATIAL_GRID
+      for (let c = c0; c <= c1; c++) {
+        grid[rowOff + c].push(item)
+      }
+    }
+  }
+  return grid
+}
+
+const PAD_BUCKETS = buildSpatialBuckets(BASE_PADS_FAST, (b) => {
+  const rad = Math.max(b.blendRadius, b.matPadOuter)
+  return { minX: b.x - rad, maxX: b.x + rad, minZ: b.z - rad, maxZ: b.z + rad }
+})
+
+const ROAD_BUCKETS = buildSpatialBuckets(ROADS_FAST, (r) => ({
+  minX: r.minX,
+  maxX: r.maxX,
+  minZ: r.minZ,
+  maxZ: r.maxZ,
+}))
+
 /** Compute minimum distance & interpolated elevation to the highway/canyon road network. */
 export function sampleRoadProximity(
   x: number,
   z: number,
   out = { dist: 0, roadY: 0, roadMask: 0, gradeMask: 0 },
 ): { dist: number; roadY: number; roadMask: number; gradeMask: number } {
+  const cell = spatialCellIndex(x, z)
+  const roads = cell >= 0 ? ROAD_BUCKETS[cell] : EMPTY_ROADS
   let bestDistSq = 1e18
   let bestY = 0
   let bestHalfW = 6
   let bestBlendW = 24
-  for (let i = 0; i < ROADS_FAST.length; i++) {
-    const r = ROADS_FAST[i]
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i]
     if (x < r.minX || x > r.maxX || z < r.minZ || z > r.maxZ) continue
     const t = clamp01(((x - r.ax) * r.dx + (z - r.az) * r.dz) * r.invLenSq)
     const px = r.ax + r.dx * t
@@ -547,6 +612,14 @@ const ROAD_GRADED_POIS = OPEN_WORLD_MINOR_POIS.map((poi) => {
   return { x: poi.x, z: poi.z, roadY: r.roadY, gradeMask: r.gradeMask }
 }).filter((p) => p.gradeMask > 0.35)
 
+const EMPTY_POIS: readonly (typeof ROAD_GRADED_POIS)[number][] = []
+const POI_BUCKETS = buildSpatialBuckets(ROAD_GRADED_POIS, (p) => ({
+  minX: p.x - 26,
+  maxX: p.x + 26,
+  minZ: p.z - 26,
+  maxZ: p.z + 26,
+}))
+
 /**
  * Deterministic continuous sculpted desert badlands heightfield at world `(x, z)`.
  * Always returns `y >= 0` across the entire 1.2 km × 1.2 km playable world:
@@ -558,16 +631,27 @@ const ROAD_GRADED_POIS = OPEN_WORLD_MINOR_POIS.map((poi) => {
  * - Impassable perimeter canyon rim cliffs rising `+52m..+72m` beyond `±585m`!
  */
 export function sampleTerrainHeight(x: number, z: number): number {
-  // Fast exact early-return inside any engineered flat base pad (all 9 pads are disjoint and inside ±495m < 568m)
-  for (let i = 0; i < BASE_PADS_FAST.length; i++) {
-    const b = BASE_PADS_FAST[i]
+  const cell = spatialCellIndex(x, z)
+  const pads = cell >= 0 ? PAD_BUCKETS[cell] : EMPTY_PADS
+  // Fast exact early-return inside any engineered flat base pad (all 9 pads are disjoint and inside ±531m < 568m)
+  let blendPad: BasePadFast | null = null
+  let blendDSq = 0
+  for (let i = 0; i < pads.length; i++) {
+    const b = pads[i]
     const dx = x - b.x
     const dz = z - b.z
-    if (dx * dx + dz * dz <= b.flatRadiusSq) return b.padY
+    const dSq = dx * dx + dz * dz
+    if (dSq <= b.flatRadiusSq) return b.padY
+    if (dSq < b.blendRadiusSq) {
+      blendPad = b
+      blendDSq = dSq
+      break
+    }
   }
 
   const w = sampleRegionWeights(x, z, _tmpHeightRegW)
-  const edgeDist = Math.max(Math.abs(x), Math.abs(z))
+  const ax = Math.abs(x)
+  const edgeDist = Math.max(ax, Math.abs(z))
 
   // Macro & medium terrain noise (compute ridge octave only where Redrock, Ironspine, or perimeter rim uses it!)
   const nBroad = fbm2(x * 0.0042 + 11.3, z * 0.0042 - 7.1)
@@ -602,9 +686,11 @@ export function sampleTerrainHeight(x: number, z: number): number {
   }
 
   // Keep a broad scenic open valley along the central north-south corridor so distant vistas pop!
-  const centralValley = 1 - smoothstep(42, 130, Math.abs(x))
-  const valleySpan = smoothstep(380, 260, z) * smoothstep(-340, -160, z)
-  h = h * (1 - centralValley * valleySpan * 0.48) + 1.2 * (centralValley * valleySpan * 0.48)
+  if (ax < 130 && z < 380 && z > -340) {
+    const centralValley = 1 - smoothstep(42, 130, ax)
+    const valleySpan = smoothstep(380, 260, z) * smoothstep(-340, -160, z)
+    h = h * (1 - centralValley * valleySpan * 0.48) + 1.2 * (centralValley * valleySpan * 0.48)
+  }
 
   // Apply road corridor grading so roads stay cleanly walkable/sprintable across hills & canyons
   const road = sampleRoadProximity(x, z, _tmpRoad)
@@ -613,8 +699,9 @@ export function sampleTerrainHeight(x: number, z: number): number {
   }
 
   // Smoothly flatten road-graded minor POI footprints so roadblocks/watchtowers sit evenly
-  for (let i = 0; i < ROAD_GRADED_POIS.length; i++) {
-    const poi = ROAD_GRADED_POIS[i]
+  const pois = cell >= 0 ? POI_BUCKETS[cell] : EMPTY_POIS
+  for (let i = 0; i < pois.length; i++) {
+    const poi = pois[i]
     const dx = x - poi.x
     const dz = z - poi.z
     const dSq = dx * dx + dz * dz
@@ -625,15 +712,10 @@ export function sampleTerrainHeight(x: number, z: number): number {
     }
   }
 
-  // Apply smooth apron blends for all 9 major bases
-  for (let i = 0; i < BASE_PADS_FAST.length; i++) {
-    const b = BASE_PADS_FAST[i]
-    const dx = x - b.x
-    const dz = z - b.z
-    const dSq = dx * dx + dz * dz
-    if (dSq >= b.blendRadiusSq) continue
-    const padBlend = 1 - smoothstep(b.flatRadius, b.blendRadius, Math.sqrt(dSq))
-    h = h * (1 - padBlend) + b.padY * padBlend
+  // Apply smooth apron blend for the overlapping major base (pairwise disjoint)
+  if (blendPad) {
+    const padBlend = 1 - smoothstep(blendPad.flatRadius, blendPad.blendRadius, Math.sqrt(blendDSq))
+    h = h * (1 - padBlend) + blendPad.padY * padBlend
   }
 
   // Impassable natural perimeter canyon rim cliffs past ±580m (no invisible-box edges!)
@@ -677,13 +759,14 @@ export function sampleTerrainMaterialWeights(
   out = { r: 1, g: 0, b: 0, a: 0 },
 ) {
   const reg = sampleRegionWeights(x, z, _tmpRegW)
-  const slope = sampleTerrainSlope(x, z)
   const road = sampleRoadProximity(x, z, _tmpMatRoad)
 
   // Check if inside any base flat pad
+  const cell = spatialCellIndex(x, z)
+  const pads = cell >= 0 ? PAD_BUCKETS[cell] : EMPTY_PADS
   let padMask = 0
-  for (let i = 0; i < BASE_PADS_FAST.length; i++) {
-    const b = BASE_PADS_FAST[i]
+  for (let i = 0; i < pads.length; i++) {
+    const b = pads[i]
     const dx = x - b.x
     const dz = z - b.z
     const dSq = dx * dx + dz * dz
@@ -693,7 +776,10 @@ export function sampleTerrainMaterialWeights(
   }
 
   const asphalt = clamp01(Math.max(road.roadMask, padMask * 0.65))
-  const rock = clamp01(smoothstep(0.24, 0.58, slope) + reg.ironspine * 0.35 + reg.redrock * 0.22)
+  const rock =
+    asphalt >= 1
+      ? 0
+      : clamp01(smoothstep(0.24, 0.58, sampleTerrainSlope(x, z)) + reg.ironspine * 0.35 + reg.redrock * 0.22)
   const alkali = clamp01(reg.alkali * (1 - rock * 0.85) * (1 - asphalt))
   const sand = Math.max(0.01, (1 - rock * 0.85) * (1 - alkali) * (1 - asphalt))
 
@@ -706,8 +792,10 @@ export function sampleTerrainMaterialWeights(
 }
 
 export function sampleTerrainSurface(x: number, z: number): SurfaceType {
-  for (let i = 0; i < BASE_PADS_FAST.length; i++) {
-    const b = BASE_PADS_FAST[i]
+  const cell = spatialCellIndex(x, z)
+  const pads = cell >= 0 ? PAD_BUCKETS[cell] : EMPTY_PADS
+  for (let i = 0; i < pads.length; i++) {
+    const b = pads[i]
     const dx = x - b.x
     const dz = z - b.z
     if (dx * dx + dz * dz <= b.flatRadiusSq) return 'concrete'
@@ -717,12 +805,20 @@ export function sampleTerrainSurface(x: number, z: number): SurfaceType {
   return 'sand'
 }
 
+const topoCanvasCache = new Map<number, HTMLCanvasElement>()
+const MAX_TOPO_CACHE_ENTRIES = 4
+
 /**
  * Bake a crisp 512×512 offscreen topographic hillshade + biome + highway map canvas
  * once when Sector 06 mounts so the pan/zoom [Tab] Strategic Map and sliding corner radar
  * draw rich desert terrain relief at 1 drawImage() call per frame!
  */
 export function bakeOpenWorldTopoCanvas(size = 512): HTMLCanvasElement {
+  const cacheable = Number.isInteger(size) && size >= 2 && size <= 1024
+  if (cacheable) {
+    const cached = topoCanvasCache.get(size)
+    if (cached) return cached
+  }
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
@@ -791,5 +887,8 @@ export function bakeOpenWorldTopoCanvas(size = 512): HTMLCanvasElement {
   }
   ctx.restore()
 
+  if (cacheable && topoCanvasCache.size < MAX_TOPO_CACHE_ENTRIES) {
+    topoCanvasCache.set(size, canvas)
+  }
   return canvas
 }

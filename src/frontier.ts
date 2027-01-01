@@ -2055,22 +2055,10 @@ export function frontier(
     }
   }
 
-  const craterBaseAt = (baseId: string, style: 'jdam' | 'nova' = 'jdam') => {
-    const bv = baseVisuals.get(baseId)
-    if (!bv || bv.cratered) return
-    const spec = FRONTIER_BASES.find((b) => b.id === baseId)
-    bv.cratered = true
-    bv.craterStyle = style
-    bv.raidActive = false
-    setBaseAlarmAt(baseId, false)
-    bv.intactRoot.visible = false
-    for (const c of bv.intactColliders) {
-      c.setCollisionGroups(0)
-      c.setSolverGroups(0)
-      c.setEnabled(false)
-    }
+  const disableCrateredBaseDestructibles = (bv: BaseRuntimeVisuals, style: 'jdam' | 'nova') => {
+    const spec = FRONTIER_BASES.find((b) => b.id === bv.id)
     // If Overlord Citadel is cratered, cleanly destroy its glass frames & disable its tower/gatehouse fixtures
-    if (baseId === 'citadel') {
+    if (bv.id === 'citadel') {
       destructibles.destroyAllGlassFrames(style === 'nova')
       for (const fix of destructibles.fixtures) {
         fix.vaporized = style === 'nova'
@@ -2105,6 +2093,23 @@ export function frontier(
         if (shadowMesh) shadowMesh.visible = false
       }
     }
+  }
+
+  const craterBaseAt = (baseId: string, style: 'jdam' | 'nova' = 'jdam') => {
+    const bv = baseVisuals.get(baseId)
+    if (!bv || bv.cratered) return
+    const spec = FRONTIER_BASES.find((b) => b.id === baseId)
+    bv.cratered = true
+    bv.craterStyle = style
+    bv.raidActive = false
+    setBaseAlarmAt(baseId, false)
+    bv.intactRoot.visible = false
+    for (const c of bv.intactColliders) {
+      c.setCollisionGroups(0)
+      c.setSolverGroups(0)
+      c.setEnabled(false)
+    }
+    disableCrateredBaseDestructibles(bv, style)
     stronghold.destroyInZone(bv.center, (spec?.radius ?? 34) + 6, undefined, baseId)
     setBaseOwnershipAt(baseId, 'destroyed')
 
@@ -2136,6 +2141,28 @@ export function frontier(
       }
     }
     world.propagateModifiedBodyPositionsToColliders()
+  }
+
+  const resyncColliderStates = () => {
+    for (const bv of baseVisuals.values()) {
+      const showResupply = bv.ownership === 'friendly' && !bv.cratered
+      bv.resupplyConsole.root.visible = showResupply
+      bv.resupplyCollider.setCollisionGroups(showResupply ? DEFAULT_GROUPS : 0)
+      bv.resupplyCollider.setSolverGroups(showResupply ? DEFAULT_GROUPS : 0)
+      bv.resupplyCollider.setEnabled(showResupply)
+      if (!bv.cratered) continue
+      for (const c of bv.intactColliders) {
+        c.setCollisionGroups(0)
+        c.setSolverGroups(0)
+        c.setEnabled(false)
+      }
+      if (bv.craterStyle === 'nova' && bv.floorCollider) {
+        bv.floorCollider.setCollisionGroups(0)
+        bv.floorCollider.setSolverGroups(0)
+        bv.floorCollider.setEnabled(false)
+      }
+      disableCrateredBaseDestructibles(bv, bv.craterStyle === 'nova' ? 'nova' : 'jdam')
+    }
   }
 
   const restoreBase = () => {
@@ -2327,6 +2354,7 @@ export function frontier(
     isQrfBlocked: () => stronghold.isQrfBlocked(),
     craterBaseAt,
     restoreBase,
+    resyncColliderStates,
     isBaseCratered: () => Array.from(baseVisuals.values()).some((b) => b.cratered),
     isBaseCrateredAt: (baseId) => !!baseVisuals.get(baseId)?.cratered,
     getCraterStyle: () =>
