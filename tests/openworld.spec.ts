@@ -2017,16 +2017,42 @@ test('Sector 06 desert revitalization, mid-corridor landmarks & sabotage, dynami
   const res = await page.evaluate(async () => {
     const harnessUrl = '/tests/harness.ts'
     const tfUrl = '/src/world/terrainField.ts'
-    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const desertUrl = '/src/desert.ts'
+    const { createSandbox, V, Mesh }: typeof import('./harness') = await import(harnessUrl)
     const {
       OPEN_WORLD_CORRIDOR_LANDMARKS,
       bakeOpenWorldTerrainSplatBytes,
       sampleTerrainHeight,
     }: typeof import('../src/world/terrainField') = await import(tfUrl)
+    const { desert }: typeof import('../src/desert') = await import(desertUrl)
 
     const g = await createSandbox()
+    // Mount real desert atmosphere & horizon mesas so we strictly verify Sector 06 cliff clearance & fog!
+    const env = desert(g.scene)
     g.setSeed(9612)
     g.settings.god = true
+
+    // Verify desertCliffs never intrude inside the ±600m playable expanse or any base when Sector 06 mounts!
+    env.setArenaProfile('openworld')
+    const cliffsObj = g.scene.getObjectByName('desertCliffs')!
+    const owCliffsScale = cliffsObj.scale.x
+    const owFogDensity = (g.scene.fog as { density?: number } | null)?.density ?? 1
+    let minCliffRadius = Infinity
+    const vTmp = new V()
+    cliffsObj.traverse((o) => {
+      if (!(o instanceof Mesh)) return
+      const posAttr = o.geometry.attributes.position
+      if (!posAttr) return
+      for (let i = 0; i < posAttr.count; i++) {
+        vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(o.matrixWorld)
+        const r = Math.hypot(vTmp.x, vTmp.z)
+        if (r < minCliffRadius) minCliffRadius = r
+      }
+    })
+    env.setArenaProfile('sandbox')
+    const sandboxCliffsScale = cliffsObj.scale.x
+    const sandboxFogDensity = (g.scene.fog as { density?: number } | null)?.density ?? 0
+    env.setArenaProfile('openworld')
 
     const run = (ticks: number) => {
       for (let i = 0; i < ticks; i++) g.tick()
@@ -2291,6 +2317,11 @@ test('Sector 06 desert revitalization, mid-corridor landmarks & sabotage, dynami
     const colliderDelta = Math.abs(g.world.colliders.len() - baseColliders)
 
     return {
+      owCliffsScale,
+      owFogDensity,
+      minCliffRadius,
+      sandboxCliffsScale,
+      sandboxFogDensity,
       splatTexOk,
       zeroCsgBloat,
       landmarkCount,
@@ -2329,6 +2360,11 @@ test('Sector 06 desert revitalization, mid-corridor landmarks & sabotage, dynami
     }
   })
 
+  expect(res.owCliffsScale).toBeGreaterThanOrEqual(14)
+  expect(res.owFogDensity).toBeLessThan(0.001)
+  expect(res.minCliffRadius).toBeGreaterThan(600)
+  expect(res.sandboxCliffsScale).toBe(1)
+  expect(res.sandboxFogDensity).toBeGreaterThan(0.005)
   expect(res.splatTexOk).toBe(true)
   expect(res.zeroCsgBloat).toBe(true)
   expect(res.landmarkCount).toBe(9)
