@@ -382,9 +382,9 @@ test('Sector 05 Iron Mesa Frontier live HUD, Sector Select card, and interactive
   await page.goto('/')
   await page.waitForSelector('#loading', { state: 'hidden', timeout: 30000 })
 
-  // Enter running state, open [M] Sector Select Menu, and deploy straight into Sector 05 (Iron Mesa Frontier)
+  // Enter running state, open [F2] Sector Select tab, and deploy straight into Sector 05 (Iron Mesa Frontier)
   await page.click('#viewport')
-  await page.keyboard.press('KeyM')
+  await page.keyboard.press('F2')
   await expect(page.locator('#levelMenu')).toBeVisible()
   const frontierCard = page.locator('#levelGrid .levelCard').filter({ hasText: 'Iron Mesa Frontier' })
   await expect(frontierCard).toBeVisible()

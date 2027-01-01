@@ -156,11 +156,13 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await expect(page.locator('#archName')).toHaveText('VANGUARD')
   await expect(page.locator('#gunName')).toContainText('CONDUIT')
 
-  // Esc Menu: verify tuning controls, Corpse duration steps, Respawn time steps, class select, add bot, reset
+  // Esc Command Center: verify tabbed tuning controls, Corpse duration steps, Respawn time steps, class select, add bot, reset
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="operator"]').click()
   await expect(page.locator('#bulletTimeScale')).toBeVisible()
   await expect(page.locator('#vitalGrace')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="arsenal"]').click()
   await expect(page.locator('#gore')).toBeVisible()
   await expect(page.locator('#corpseDuration')).toBeVisible()
   await expect(page.locator('#corpseDurationOut')).toHaveText('5 min')
@@ -176,6 +178,7 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
     await page.locator('#corpseDuration').dispatchEvent('input')
     await expect(page.locator('#corpseDurationOut')).toHaveText(label)
   }
+  await page.locator('#ccNav .ccNavBtn[data-tab="ai"]').click()
   await expect(page.locator('#respawnTime')).toBeVisible()
   await expect(page.locator('#respawnTimeOut')).toHaveText('7.5s')
   for (const [stepIdx, label] of [
@@ -192,15 +195,18 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await page.locator('#respawn').uncheck()
   await expect(page.locator('#respawnTimeRow')).toHaveClass(/muted/)
   await page.locator('#defaults').click()
-  await expect(page.locator('#corpseDurationOut')).toHaveText('5 min')
   await expect(page.locator('#respawnTimeOut')).toHaveText('7.5s')
   await expect(page.locator('#respawnTimeRow')).not.toHaveClass(/muted/)
+  await page.locator('#ccNav .ccNavBtn[data-tab="arsenal"]').click()
+  await expect(page.locator('#corpseDurationOut')).toHaveText('5 min')
   // Configurable Jump height slider (0.5m..12.0m) & Soldier AI selector (standard/advanced/apex)
+  await page.locator('#ccNav .ccNavBtn[data-tab="operator"]').click()
   await expect(page.locator('#jumpHeight')).toBeVisible()
   await expect(page.locator('#jumpHeightOut')).toHaveText('3.0m')
   await page.locator('#jumpHeight').fill('6.5')
   await page.locator('#jumpHeight').dispatchEvent('input')
   await expect(page.locator('#jumpHeightOut')).toHaveText('6.5m')
+  await page.locator('#ccNav .ccNavBtn[data-tab="ai"]').click()
   await expect(page.locator('#aiLevel')).toHaveValue('advanced')
   await expect(page.locator('#aiSummary')).toContainText('Stealth')
   await page.locator('#aiLevel').selectOption('apex')
@@ -208,10 +214,12 @@ test('loads Super Soldier sandbox, tests weapons, Bullet Time, archetypes, and t
   await page.locator('#aiLevel').selectOption('standard')
   await expect(page.locator('#aiSummary')).toContainText('Classic')
   await page.locator('#defaults').click()
-  await expect(page.locator('#jumpHeightOut')).toHaveText('3.0m')
   await expect(page.locator('#aiLevel')).toHaveValue('advanced')
+  await page.locator('#ccNav .ccNavBtn[data-tab="operator"]').click()
+  await expect(page.locator('#jumpHeightOut')).toHaveText('3.0m')
   await page.locator('#archetype').selectOption('reaper')
   await page.locator('#archetype').selectOption('vanguard')
+  await page.locator('#ccNav .ccNavBtn[data-tab="ai"]').click()
   await page.locator('#squad').selectOption('heavy')
   await page.locator('#squad').selectOption('mixed')
   await page.locator('#hostile').check()
@@ -287,6 +295,7 @@ test('lifecycle & HUD hardening: composited markers across resize, paused qualit
   // Pause, change render scale & restore defaults while paused, then verify canvas dimensions & clean resume
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="settings"]').click()
   await page.locator('#quality').selectOption('0.7')
   await page.locator('#defaults').click()
   const canvasDims = await page.locator('#viewport').evaluate((c) => {
@@ -337,6 +346,7 @@ test('pointer lock recovers cleanly after using menu and allows full 360+ degree
   // 2. Open menu with Escape, interact with menu controls, and simulate Escape resume lock rejection
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="operator"]').click()
   await page.locator('#vitalOverlay').selectOption('always')
   await page.evaluate(() => {
     ;(window as unknown as { __rejectLockCalls: number }).__rejectLockCalls = 1
@@ -572,6 +582,7 @@ test('HUD hardening pass 3: stacked hotbar resets cleanly from kit 0 & Dash bar 
   await page.keyboard.press('KeyQ')
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="operator"]').click()
   await page.locator('#archetype').selectOption('reaper')
   await page.locator('#resume').click()
   await expect(page.locator('#hud')).toBeVisible()

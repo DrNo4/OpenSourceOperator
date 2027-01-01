@@ -648,6 +648,7 @@ export class TerritoryController {
       threatTier: ThreatTier
       activeGunshipCount: number
       inboundGunshipCount: number
+      stealthDetectMult?: number
     },
   ): TerritoryTickResult {
     const res: TerritoryTickResult = {
@@ -850,7 +851,8 @@ export class TerritoryController {
           bot.ai.lkpAge = 0
           if (wasPatrol) res.spottedNew = true
           const rangeSpeed = spottedDist < 8 ? 1.75 : spottedDist < 18 ? 1.15 : 0.85
-          bot.ai.spotTimer += worldDt * rangeSpeed
+          const detectMult = Math.max(0, opts.stealthDetectMult ?? 1)
+          bot.ai.spotTimer += worldDt * rangeSpeed * detectMult
           if (bot.ai.spotTimer >= FRONTIER_REFLEX_SPOT_SEC) {
             bot.ai.alertState = 'alert'
             bot.ai.spotTimer = FRONTIER_REFLEX_SPOT_SEC

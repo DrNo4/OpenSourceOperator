@@ -212,6 +212,7 @@ test('live browser E2E: ?dev=1&debug=1&seed=1337 window.__OSO__ bridge, scenario
 
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="world"]').click()
   await expect(page.locator('#debugOverlay')).toBeChecked()
   await page.locator('#debugOverlay').uncheck()
   await expect(page.locator('#debugOverlay')).not.toBeChecked()

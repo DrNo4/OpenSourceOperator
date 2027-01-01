@@ -296,7 +296,24 @@ export const defaults = {
   redeployStyle: DEFAULT_OPEN_WORLD_OPTIONS.redeployStyle,
   superMobility: DEFAULT_OPEN_WORLD_OPTIONS.superMobility,
   overdriveMult: DEFAULT_OPEN_WORLD_OPTIONS.overdriveMult,
+  // Studio / Playtester Command Center tunables (all neutral defaults)
+  devToolsEnabled: true,
+  infiniteAmmo: false,
+  btDrainMult: 1.0,
+  btRechargeMult: 1.0,
+  playerDamageMult: 1.0,
+  sprintMult: 1.0,
+  exoFuelMult: 1.0,
+  dashCooldownMult: 1.0,
+  airstrikeCooldownMult: 1.0,
+  podCooldownSec: 0,
+  adsSensMult: 0.62,
+  invertY: false,
+  stealthDetectMult: 1.0,
+  friendlyCapOverride: 0,
 }
+
+export type SandboxSettings = typeof defaults
 
 type WeaponBloodProfile = {
   corpsePoolMode: DeathPoolMode
@@ -1809,10 +1826,167 @@ export class Sandbox {
   }
 
   friendlyCap(): number {
+    if (this.settings.friendlyCapOverride > 0) {
+      return Math.max(4, Math.min(48, Math.round(this.settings.friendlyCapOverride)))
+    }
     if (this.sector.openWorld) {
       return 24 + this.sector.openWorld.director.getPerks(this.territory).friendlyCapBonus
     }
     return 24 + (this.territory.active ? this.territory.getActivePerks().friendlyCapBonus : 0)
+  }
+
+  /** Playtester Quick-Action: restore full health, armor, focus, exo fuel, magazines, grenades, and cooldowns. */
+  healAndResupply() {
+    this.health = 100
+    this.armor = this.archetype.maxArmor
+    this.focus = this.archetype.btMaxFocus
+    this.thrusterFuel = 100
+    this.mana = 100
+    this.damage = 0
+    this.suppression = 0
+    this.regen = 0
+    this.clotTimer = 0
+    this.reload = 0
+    this.cooldown = 0
+    this.airstrike.cooldown = 0
+    this.reinforcements.friendlyCooldown = 0
+    this.modeMags = this.initModeMags()
+    this.mags = this.initMags()
+    this.grenadeInventory = buildGrenadeInventory(this.settings.grenadeSupply)
+    this.fx.audio.uiCue('objectiveDone')
+    this.say('OPERATOR RESUPPLIED  /  HEALTH · ARMOR · AMMO · COOLDOWNS', 1.8)
+  }
+
+  /** Playtester Quick-Action: clear active ragdoll corpses, dead bots awaiting expiry, and gore decals. */
+  clearBattlefieldCorpses() {
+    this.clearCorpses()
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i]
+      if (!b.anatomy.alive && !b.corpseCleared) this.expireDeadBotCorpse(b)
+    }
+    this.gore.clear()
+    this.say('CORPSES & BLOOD DECALS CLEARED', 1.6)
+  }
+
+  /** Playtester Quick-Action: reset CSG wall/floor carves, destructible props, and loose terrain craters safely. */
+  clearBattlefieldCraters() {
+    this.destruction.reset()
+    this.destructibles.reset()
+    if (this.sector.openWorld) {
+      this.sector.openWorld.terrain.importCraters([])
+      this.sector.openWorld.streamer.resyncAllBaseStreamStates()
+    }
+    this.world.propagateModifiedBodyPositionsToColliders()
+    this.say('CRATERS & STRUCTURAL CARVES CLEARED', 1.6)
+  }
+
+  /** Playtester Quick-Action: add War Supplies in Frontier / Open-World sectors. */
+  grantWarSupplies(amount = 500): boolean {
+    if (!this.territory.active) return false
+    const delta = Math.round(amount)
+    this.territory.warSupplies = Math.max(0, Math.min(99999, this.territory.warSupplies + delta))
+    this.fx.audio.uiCue('objectiveDone')
+    this.say(
+      delta >= 0
+        ? `WAR SUPPLIES +${delta}  /  TOTAL ${this.territory.warSupplies}`
+        : `WAR SUPPLIES ${delta}  /  TOTAL ${this.territory.warSupplies}`,
+      1.6,
+    )
+    return true
+  }
+
+  /** Playtester Quick-Action: warp to sector spawn, FOB, or any base (bypasses capture lock in dev mode). */
+  devTeleportTo(targetId: string, forceInstant = true): boolean {
+    let dest: Vec | null = null
+    let yaw = this.sector.spawnYaw
+    let label = this.sector.title.toUpperCase()
+    if (targetId === 'spawn') {
+      dest = this.sector.spawn.clone()
+      label = `${this.sector.title.toUpperCase()} SPAWN`
+    } else {
+      const ft = this.sector.fastTravelPoints?.find((p) => p.id === targetId || p.baseId === targetId)
+      if (ft) {
+        dest = ft.pos.clone()
+        yaw = ft.yaw
+        label = ft.label
+      } else if (this.territory.active) {
+        const base = this.territory.getBase(targetId)
+        if (base) {
+          const zOff = base.spec.radius + 10
+          const tx = base.spec.center.x
+          const tz = T.MathUtils.clamp(base.spec.center.z + zOff, -560, 560)
+          dest = new V(tx, this.nav.elevationAt(tx, tz) + 0.93, tz)
+          yaw = 0
+          label = base.spec.name
+        }
+      }
+    }
+    if (!dest) return false
+    if (this.sector.openWorld) {
+      return this.redeployToPoint(dest.x, dest.z, yaw, label, forceInstant, true)
+    }
+    this.cancelActiveInputs()
+    this.held = undefined
+    this.crouching = false
+    this.crouch = 0
+    this.capsuleHalfH = STAND_HALF_H
+    this.capsule.setHalfHeight(STAND_HALF_H)
+    this.player.setTranslation(dest, true)
+    this.world.propagateModifiedBodyPositionsToColliders()
+    this.velocity.setScalar(0)
+    this.dashTime = 0
+    this.gliding = false
+    this.yaw = yaw
+    this.pitch = 0
+    this.renderPosition.copy(dest)
+    this.previous.copy(dest)
+    this.look(dest)
+    this.tacticalMapOpen = false
+    this.fx.audio.uiCue('sectorSwap')
+    this.say(`TELEPORTED  /  ${label}`, 1.7)
+    return true
+  }
+
+  /** Apply a partial settings patch cleanly (used by Playstyle Presets & JSON Config Import). */
+  applySettingsPatch(patch: Partial<SandboxSettings>, onQualityResize?: () => void) {
+    const s = this.settings
+    const prevSquad = s.squad
+    const prevQuality = s.quality
+    const prevHostile = s.hostile
+    const prevArch = s.archetype
+    const prevThreat = s.threatTier
+    const prevAi = s.aiLevel
+    const prevGrenade = s.grenadeSupply
+    const prevNova = s.novaDelivery
+    const prevReinSize = s.reinforcementSize
+    const prevFriendlyRes = s.friendlyResilience
+    const prevDebug = s.debugOverlay
+
+    // Apply threat tier first if present so explicit enemy sliders in the same patch can override it
+    if (patch.threatTier !== undefined && patch.threatTier !== prevThreat) {
+      this.setThreatTier(patch.threatTier)
+    }
+    // Apply archetype before explicit tuning overrides so preset sliders win over archetype defaults
+    if (patch.archetype !== undefined && patch.archetype !== prevArch) {
+      this.setArchetype(patch.archetype, patch.tint === undefined)
+    }
+
+    const { threatTier: _t, archetype: _a, hostile: nextHostile, ...rest } = patch
+    Object.assign(s, rest)
+
+    if (nextHostile !== undefined && nextHostile !== prevHostile) {
+      this.toggleHostile(nextHostile)
+    }
+    if (this.isMissionMode) s.respawn = false
+    if (s.aiLevel !== prevAi) this.setAILevel(s.aiLevel)
+    if (s.grenadeSupply !== prevGrenade) this.setGrenadeSupply(s.grenadeSupply)
+    if (s.novaDelivery !== prevNova) this.setNovaDelivery(s.novaDelivery)
+    if (s.reinforcementSize !== prevReinSize) this.setReinforcementSize(s.reinforcementSize)
+    if (s.friendlyResilience !== prevFriendlyRes) this.setFriendlyResilience(s.friendlyResilience)
+    if (s.debugOverlay !== prevDebug) this.setDebugOverlay(s.debugOverlay)
+    if (!this.isMissionMode && s.squad !== prevSquad) this.rebuildSquad(s.squad)
+    this.fx.audio.volume = s.volume
+    if (s.quality !== prevQuality) onQualityResize?.()
   }
 
   activeGarrisonCount(): number {
@@ -3249,7 +3423,7 @@ export class Sandbox {
       hasSky,
       !this.isMissionMode,
       this.fx,
-      0,
+      Math.max(0, this.settings.podCooldownSec),
       undefined,
       layout,
     )
@@ -6409,7 +6583,7 @@ export class Sandbox {
         this.settings.third = !this.settings.third
       } else if (code === 'KeyH') {
         this.toggleHostile()
-      } else if (code === 'KeyM') {
+      } else if (code === 'F2') {
         if (this.onOpenLevelMenu) this.onOpenLevelMenu()
         else this.toggleMode()
       } else if (code === 'KeyE' || code === 'BulletTime') {
@@ -6489,7 +6663,7 @@ export class Sandbox {
     }
     if (code === 'KeyV') this.settings.third = !this.settings.third
     if (code === 'KeyH') this.toggleHostile()
-    if (code === 'KeyM') {
+    if (code === 'F2') {
       if (this.onOpenLevelMenu) this.onOpenLevelMenu()
       else this.toggleMode()
     }
@@ -6542,7 +6716,8 @@ export class Sandbox {
           this.airDashUsed = true
           this.velocity.y = Math.max(this.velocity.y, 1.8)
         }
-        this.cooldown = this.archetype.id === 'reaper' ? 1.2 : 1.6
+        this.cooldown =
+          (this.archetype.id === 'reaper' ? 1.2 : 1.6) * Math.max(0.1, this.settings.dashCooldownMult)
         if (this.weaponId === 'saber') {
           this.saberFlourishTime = 0
           this.saberFlare = Math.max(this.saberFlare, 0.72)
@@ -6719,7 +6894,7 @@ export class Sandbox {
     const desired = walkDir.multiplyScalar(
       cfg.speed *
         arch.speedMult *
-        (this.aiming || this.guarding ? 0.53 : sprintKey ? 1.62 * overdriveScale : 1) *
+        (this.aiming || this.guarding ? 0.53 : sprintKey ? 1.62 * cfg.sprintMult * overdriveScale : 1) *
         crouchSpeedMul,
     )
     const v = this.velocity
@@ -6752,13 +6927,14 @@ export class Sandbox {
       this.dashTime <= 0
     if (wantGlide) {
       this.gliding = true
-      this.thrusterFuel = Math.max(0, this.thrusterFuel - dt * 27)
+      this.thrusterFuel = Math.max(0, this.thrusterFuel - dt * 27 * Math.max(0, cfg.exoFuelMult))
       v.y = Math.max(v.y - gEff * dt * 0.16, -2.35)
     } else {
       this.gliding = false
       v.y -= gEff * dt
       if (this.grounded) {
-        this.thrusterFuel = Math.min(100, this.thrusterFuel + dt * 36 * thrusterMult)
+        const refillBoost = cfg.exoFuelMult <= 0.05 ? 3 : 1
+        this.thrusterFuel = Math.min(100, this.thrusterFuel + dt * 36 * thrusterMult * refillBoost)
       }
     }
 
@@ -9949,8 +10125,10 @@ export class Sandbox {
   }
 
   private fireWeapon(gun: ResolvedFirearmSpec) {
-    this.mags[this.kit]--
-    this.syncActiveMag(this.kit)
+    if (!this.settings.infiniteAmmo) {
+      this.mags[this.kit]--
+      this.syncActiveMag(this.kit)
+    }
     this.attack = gun.fireInterval
     this.kick = Math.min(1.8, this.kick * 0.35 + gun.kick)
     this.fireLatch = !gun.auto
@@ -15449,11 +15627,12 @@ export class Sandbox {
       if (hitY > 1.8) return 1.15
       return Math.max(0.25, hitY)
     }
-    const strikeCooldown = this.sector.openWorld
+    const baseStrikeCooldown = this.sector.openWorld
       ? this.sector.openWorld.director.getPerks(this.territory).airstrikeCooldownSec
       : this.territory.active
         ? this.territory.getActivePerks().airstrikeCooldownSec
         : AIRSTRIKE_COOLDOWN_SEC
+    const strikeCooldown = Math.max(0, baseStrikeCooldown * Math.max(0, this.settings.airstrikeCooldownMult))
     const ok = this.airstrike.callStrike(
       target,
       this.yaw,
@@ -19836,7 +20015,10 @@ export class Sandbox {
   ) {
     if (this.settings.god || this.redeployActive) return
     const threat = THREAT_PROFILES[this.settings.threatTier]
-    const dmg = Math.max(1, Math.round(rawDmg * this.archetype.damageTakenMult))
+    const dmg = Math.max(
+      1,
+      Math.round(rawDmg * this.archetype.damageTakenMult * Math.max(0.1, this.settings.playerDamageMult)),
+    )
     // Thermal plasma rounds melt player ballistic armor 45% faster!
     const armorMult = opts?.thermal ? 1.45 : 1
     const armorDmg = Math.min(this.armor, Math.round(dmg * armorMult))
@@ -20177,10 +20359,13 @@ export class Sandbox {
     // Update Bullet Time focus pool and dual time-scales
     const arch = this.archetype
     if (this.bulletTime) {
-      this.focus = Math.max(0, this.focus - arch.btDrainRate * step)
+      this.focus = Math.max(0, this.focus - arch.btDrainRate * Math.max(0, this.settings.btDrainMult) * step)
       if (this.focus <= 0) this.toggleBulletTime(false)
     } else {
-      this.focus = Math.min(arch.btMaxFocus, this.focus + arch.btRechargeRate * step)
+      this.focus = Math.min(
+        arch.btMaxFocus,
+        this.focus + arch.btRechargeRate * Math.max(0.1, this.settings.btRechargeMult) * step,
+      )
     }
 
     const blendTarget = this.bulletTime ? 1 : 0
@@ -20467,6 +20652,7 @@ export class Sandbox {
           threatTier: this.settings.threatTier,
           activeGunshipCount: this.reinforcements.activeGunshipCount,
           inboundGunshipCount: this.reinforcements.inboundGunshipCount,
+          stealthDetectMult: this.settings.stealthDetectMult,
         },
       )
       if (this.isOpenWorldSandbox && tRes.theaterCompletedNow) {
@@ -20539,6 +20725,7 @@ export class Sandbox {
           activeGunshipCount: this.reinforcements.activeGunshipCount,
           inboundGunshipCount: this.reinforcements.inboundGunshipCount,
           qrfBlocked: !!this.sector.isQrfBlocked?.(),
+          stealthDetectMult: this.settings.stealthDetectMult,
         },
       )
       if (mRes.spottedNew) this.fx.audio.uiCue('spotted')

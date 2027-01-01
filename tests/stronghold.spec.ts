@@ -336,11 +336,11 @@ test('Sector 04 browser HUD: Sector Select menu 4th card, subsystem chips, corne
   await page.goto('/?dev=1')
   await page.waitForSelector('#loading', { state: 'hidden', timeout: 25_000 })
 
-  // Start session & open [M] Sector Select Menu
+  // Start session & open [F2] Sector Select tab
   await page.click('#viewport')
   await page.waitForTimeout(120)
-  await page.keyboard.press('KeyM')
-  await page.waitForSelector('#levelMenu:not([hidden])')
+  await page.keyboard.press('F2')
+  await expect(page.locator('#levelMenu')).toBeVisible()
 
   const cards = page.locator('#levelGrid .levelCard')
   await expect(cards).toHaveCount(6)
@@ -349,7 +349,7 @@ test('Sector 04 browser HUD: Sector Select menu 4th card, subsystem chips, corne
 
   // Deploy straight into Sector 04 — Redrock Basin!
   await sector4Card.click()
-  await page.waitForSelector('#levelMenu', { state: 'hidden' })
+  await expect(page.locator('#levelMenu')).toBeHidden()
   await page.waitForTimeout(180)
 
   await expect(page.locator('#mTitle')).toHaveText('OPERATION // REDROCK BASIN')

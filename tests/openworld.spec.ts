@@ -372,9 +372,9 @@ test('Sector 06 Redrock Expanse browser E2E: Sector menu [6], pan/zoom [Tab] Map
   await page.waitForSelector('#viewport')
   await page.waitForFunction(() => document.getElementById('loading')?.hidden === true, { timeout: 25000 })
 
-  // Click viewport to enter play, open Sector Menu via [M], deploy Sector 06 via [6]
+  // Click viewport to enter play, open Sector Menu via [F2], deploy Sector 06 via [6]
   await page.click('#viewport')
-  await page.keyboard.press('KeyM')
+  await page.keyboard.press('F2')
   await expect(page.locator('#levelMenu')).toBeVisible()
   await expect(page.locator('.levelCard[data-sector="openworld"]')).toBeVisible()
   await page.keyboard.press('Digit6')

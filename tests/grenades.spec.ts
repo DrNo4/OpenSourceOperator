@@ -993,9 +993,10 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await expect(page.locator('#grenadeSlot')).not.toHaveClass(/cooking/)
   await page.keyboard.up('ControlLeft')
 
-  // 5. Esc Settings Menu: tune Grenade supply to finite limit ('2'), tune Nova delivery, HE & Nova blast radii!
+  // 5. Esc Command Center -> Arsenal tab: tune Grenade supply to finite limit ('2'), tune Nova delivery, HE & Nova blast radii!
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="arsenal"]').click()
   await expect(page.locator('#grenadeSupply')).toHaveValue('unlimited')
   await page.locator('#grenadeSupply').selectOption('2')
   await page.locator('#novaDelivery').selectOption('auto')
@@ -1035,7 +1036,7 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await expect(page.locator('#grenadeCount')).toHaveText('∞')
 
   // 6. Switch to Mission sector (Blackglass Compound) -> defaults to Unlimited (∞) for ALL 5 ordnance types!
-  await page.keyboard.press('m')
+  await page.keyboard.press('F2')
   await expect(page.locator('#levelMenu')).toBeVisible()
   await page.locator('#levelMenu .levelCard[data-sector="mission"] .levelDeploy').click()
   await expect(page.locator('#grenadeTag')).toHaveText('FRAG')
@@ -1056,6 +1057,7 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   // Verify Restore Defaults in Mission mode ALSO restores Unlimited (∞)!
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="arsenal"]').click()
   await page.locator('#grenadeSupply').selectOption('tactical')
   await expect(page.locator('#grenadeSupply')).toHaveValue('tactical')
   await page.locator('#defaults').click()
@@ -1087,7 +1089,7 @@ test('live browser E2E: grenade HUD slot, T cycling, G cook/throw, crouch throw,
   await page.mouse.up({ button: 'right' })
 
   // 8. Deploy to Ironspire Vault & call an LD-9 Nova Bomb Airstrike -> verify colossal smooth Nova Crater from overlook & rim!
-  await page.keyboard.press('m')
+  await page.keyboard.press('F2')
   await expect(page.locator('#levelMenu')).toBeVisible()
   await page.locator('#levelMenu .levelCard[data-sector="airstrike"] .levelDeploy').click()
   await page.keyboard.press('6')
