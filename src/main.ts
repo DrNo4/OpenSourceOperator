@@ -65,7 +65,7 @@ async function start() {
       setArenaProfile(mode)
       const nextFar =
         mode === 'openworld'
-          ? 2200
+          ? 2800
           : mode === 'frontier'
             ? 1320
             : mode === 'stronghold'

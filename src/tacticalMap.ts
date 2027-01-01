@@ -857,6 +857,203 @@ export function renderTacticalMap(
       }
       ctx.restore()
     }
+
+    // Mid-Corridor Hero Landmarks, Base-Linked Sabotage Relays & Overwatch Mortar Batteries
+    for (const lm of ow.landmarks) {
+      if (!inView(lm.center.x, lm.center.z, padLabel)) continue
+      const lx = toX(lm.center.x)
+      const ly = toY(lm.center.z)
+      if (lm.blueprint.kind === 'relay_pylon') {
+        // Dashed sabotage link line to parent base
+        if (!lm.relayDestroyed && lm.blueprint.linkedBaseId && fullMode) {
+          const tb = g.territory.getBase(lm.blueprint.linkedBaseId)
+          if (tb) {
+            ctx.save()
+            ctx.setLineDash([4, 4])
+            ctx.strokeStyle = 'rgba(255, 86, 54, 0.48)'
+            ctx.lineWidth = 1.2
+            ctx.beginPath()
+            ctx.moveTo(lx, ly)
+            ctx.lineTo(toX(tb.spec.center.x), toY(tb.spec.center.z))
+            ctx.stroke()
+            ctx.restore()
+          }
+        }
+        const sz = fullMode ? 5.2 : 3.2
+        ctx.save()
+        ctx.translate(lx, ly)
+        ctx.fillStyle = lm.relayDestroyed ? '#3cf296' : '#ff462c'
+        ctx.strokeStyle = '#08121c'
+        ctx.lineWidth = 1.2
+        ctx.beginPath()
+        ctx.moveTo(0, -sz)
+        ctx.lineTo(sz, 0)
+        ctx.lineTo(0, sz)
+        ctx.lineTo(-sz, 0)
+        ctx.closePath()
+        ctx.fill()
+        ctx.stroke()
+        if (fullMode) {
+          ctx.fillStyle = lm.relayDestroyed ? '#5cf4bc' : '#ff9884'
+          ctx.font = '800 8.5px "Barlow Condensed", sans-serif'
+          ctx.textAlign = 'center'
+          ctx.fillText(lm.relayDestroyed ? 'RELAY OFF' : 'EW RELAY', 0, -sz - 3)
+        }
+        ctx.restore()
+      } else if (lm.blueprint.kind === 'mortar_battery') {
+        const sz = fullMode ? 5.2 : 3.2
+        ctx.save()
+        ctx.translate(lx, ly)
+        ctx.fillStyle = lm.mortarHijacked ? '#4cf4ff' : '#ff9428'
+        ctx.strokeStyle = '#08121c'
+        ctx.lineWidth = 1.2
+        ctx.beginPath()
+        ctx.moveTo(0, -sz)
+        ctx.lineTo(sz, sz * 0.85)
+        ctx.lineTo(-sz, sz * 0.85)
+        ctx.closePath()
+        ctx.fill()
+        ctx.stroke()
+        if (fullMode) {
+          ctx.fillStyle = lm.mortarHijacked ? '#7ef8ff' : '#ffc270'
+          ctx.font = '800 8.5px "Barlow Condensed", sans-serif'
+          ctx.textAlign = 'center'
+          ctx.fillText(lm.mortarHijacked ? 'AEGIS MORTAR' : 'MORTAR', 0, -sz - 3)
+        }
+        ctx.restore()
+      } else if (fullMode && (owPerks.reconGrid || (view?.zoom ?? 1) >= 1.35 || Math.hypot(lm.center.x - g.renderPosition.x, lm.center.z - g.renderPosition.z) < 320)) {
+        ctx.save()
+        ctx.strokeStyle = lm.blueprint.hasUpdraft ? 'rgba(76, 244, 255, 0.72)' : 'rgba(244, 200, 66, 0.65)'
+        ctx.lineWidth = 1.4
+        ctx.beginPath()
+        ctx.arc(lx, ly, 4.2, 0, Math.PI * 2)
+        ctx.stroke()
+        ctx.fillStyle = lm.blueprint.hasUpdraft ? '#7ef8ff' : '#f4d97c'
+        ctx.font = '800 8px "Barlow Condensed", sans-serif'
+        ctx.textAlign = 'center'
+        const tag =
+          lm.blueprint.kind === 'overpass'
+            ? 'OVERPASS'
+            : lm.blueprint.kind === 'freighter'
+              ? 'FREIGHTER'
+              : lm.blueprint.kind === 'arch'
+                ? 'ARCH · UPDRAFT'
+                : 'CONDUIT · UPDRAFT'
+        ctx.fillText(tag, lx, ly - 7)
+        ctx.restore()
+      }
+    }
+
+    // Active Dynamic Corridor Events: Syndicate Convoys, Orbital Crucible Drops, Distress Flares & Rally Beacon!
+    for (const cv of ow.events.convoys) {
+      if (!inView(cv.pos.x, cv.pos.z, padLabel)) continue
+      const cx = toX(cv.pos.x)
+      const cy = toY(cv.pos.z)
+      ctx.save()
+      ctx.translate(cx, cy)
+      ctx.rotate(-cv.yaw + Math.PI)
+      ctx.fillStyle = '#ff9c28'
+      ctx.strokeStyle = '#ff3220'
+      ctx.lineWidth = 1.6
+      const s = fullMode ? 6.4 : 4.2
+      ctx.beginPath()
+      ctx.moveTo(0, -s)
+      ctx.lineTo(s * 0.7, s)
+      ctx.lineTo(-s * 0.7, s)
+      ctx.closePath()
+      ctx.fill()
+      ctx.stroke()
+      ctx.restore()
+      if (fullMode) {
+        ctx.save()
+        ctx.fillStyle = '#ffc052'
+        ctx.font = '900 9.5px "Barlow Condensed", sans-serif'
+        ctx.textAlign = 'center'
+        ctx.fillText('CONVOY', cx, cy - 10)
+        ctx.restore()
+      }
+    }
+    for (const drop of ow.events.crucibleDrops) {
+      if (!inView(drop.pos.x, drop.pos.z, padLabel)) continue
+      const dx = toX(drop.pos.x)
+      const dy = toY(drop.pos.z)
+      const pulse = 0.5 + 0.5 * Math.sin(g.time * 7.5)
+      ctx.save()
+      ctx.strokeStyle = '#ffd24c'
+      ctx.fillStyle = 'rgba(255, 200, 56, 0.32)'
+      ctx.lineWidth = fullMode ? 2.2 : 1.5
+      const r = (fullMode ? 8.5 : 5.2) + pulse * 3.2
+      ctx.beginPath()
+      ctx.arc(dx, dy, r, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+      if (fullMode) {
+        ctx.fillStyle = '#ffe680'
+        ctx.font = '900 9.5px "Barlow Condensed", sans-serif'
+        ctx.textAlign = 'center'
+        ctx.fillText('CRUCIBLE DROP', dx, dy - r - 3)
+      }
+      ctx.restore()
+    }
+    for (const ev of ow.events.distressEvents) {
+      if (!inView(ev.pos.x, ev.pos.z, padLabel)) continue
+      const sx = toX(ev.pos.x)
+      const sy = toY(ev.pos.z)
+      const pulse = 0.5 + 0.5 * Math.sin(g.time * 8.5)
+      ctx.save()
+      ctx.strokeStyle = '#5cf4ff'
+      ctx.lineWidth = fullMode ? 2.0 : 1.4
+      ctx.beginPath()
+      ctx.arc(sx, sy, (fullMode ? 7.5 : 4.8) + pulse * 3.0, 0, Math.PI * 2)
+      ctx.stroke()
+      if (fullMode) {
+        ctx.fillStyle = '#8efaff'
+        ctx.font = '900 9.5px "Barlow Condensed", sans-serif'
+        ctx.textAlign = 'center'
+        ctx.fillText('AEGIS SOS', sx, sy - 11)
+      }
+      ctx.restore()
+    }
+    if (ow.events.rallyBeacon && inView(ow.events.rallyBeacon.pos.x, ow.events.rallyBeacon.pos.z, padLabel)) {
+      const rx = toX(ow.events.rallyBeacon.pos.x)
+      const ry = toY(ow.events.rallyBeacon.pos.z)
+      const sz = fullMode ? 6.2 : 3.8
+      ctx.save()
+      ctx.translate(rx, ry)
+      ctx.fillStyle = '#4cf4ff'
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = 1.4
+      ctx.beginPath()
+      ctx.moveTo(0, -sz)
+      ctx.lineTo(sz, 0)
+      ctx.lineTo(0, sz)
+      ctx.lineTo(-sz, 0)
+      ctx.closePath()
+      ctx.fill()
+      ctx.stroke()
+      if (fullMode) {
+        ctx.fillStyle = '#9cfaff'
+        ctx.font = '900 9px "Barlow Condensed", sans-serif'
+        ctx.textAlign = 'center'
+        ctx.fillText('RALLY BEACON', 0, -sz - 4)
+      }
+      ctx.restore()
+    }
+    // Staged Spearhead Assault Vector Line!
+    if (g.stagedAssaultBaseId && fullMode) {
+      const tb = g.territory.getBase(g.stagedAssaultBaseId)
+      if (tb) {
+        ctx.save()
+        ctx.setLineDash([6, 4])
+        ctx.strokeStyle = '#ffe066'
+        ctx.lineWidth = 2.0
+        ctx.beginPath()
+        ctx.moveTo(toX(g.stagedAssaultPos.x), toY(g.stagedAssaultPos.z))
+        ctx.lineTo(toX(tb.spec.center.x), toY(tb.spec.center.z))
+        ctx.stroke()
+        ctx.restore()
+      }
+    }
   }
 
   // Active [Z] Squad Order Beacon & Vector Line
@@ -880,7 +1077,15 @@ export function renderTacticalMap(
       ctx.fillStyle = ordCol
       ctx.font = '800 10px "Barlow Condensed", sans-serif'
       ctx.textAlign = 'center'
-      ctx.fillText(g.squadOrderMode === 'hold' ? 'DEFEND / HOLD' : 'ARMY ASSAULT', ox, oy - 11)
+      ctx.fillText(
+        g.stagedAssaultBaseId
+          ? 'STAGED SPEARHEAD'
+          : g.squadOrderMode === 'hold'
+            ? 'DEFEND / HOLD'
+            : 'ARMY ASSAULT',
+        ox,
+        oy - 11,
+      )
     }
     ctx.restore()
   }

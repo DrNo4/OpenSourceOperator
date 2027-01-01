@@ -69,6 +69,29 @@ export type MinorPoiBlueprint = {
   region: OpenWorldRegionId
 }
 
+export type CorridorLandmarkKind =
+  | 'overpass'
+  | 'freighter'
+  | 'arch'
+  | 'conduit'
+  | 'relay_pylon'
+  | 'mortar_battery'
+
+export type CorridorLandmarkBlueprint = {
+  id: string
+  kind: CorridorLandmarkKind
+  label: string
+  x: number
+  z: number
+  yaw: number
+  radius: number
+  region: OpenWorldRegionId
+  linkedBaseId?: string
+  guardCount: number
+  supplyReward: number
+  hasUpdraft?: boolean
+}
+
 export type RoadSegment = {
   ax: number
   az: number
@@ -322,6 +345,135 @@ export const OPEN_WORLD_MINOR_POIS: readonly MinorPoiBlueprint[] = [
   { id: 'poi_cache_east', kind: 'supply_cache', label: 'ALKALI FUEL STASH', x: 455, z: 265, yaw: -0.7, supplyReward: 80, guardCount: 3, region: 'alkali' },
   { id: 'poi_cache_north', kind: 'supply_cache', label: 'CALDERA ARMORY VAULT', x: -40, z: -265, yaw: 0.15, supplyReward: 95, guardCount: 4, region: 'ironspine' },
 ] as const
+
+// ----------------------------------------------------------------------------
+// 9 Mid-Corridor Hero Landmarks & Base-Linked Tactical Satellites
+// Placed strictly 120m–200m between major bases & clear of highways and minor POIs
+// ----------------------------------------------------------------------------
+export const OPEN_WORLD_CORRIDOR_LANDMARKS: readonly CorridorLandmarkBlueprint[] = [
+  // 4 Signature Biome Vertical Setpieces
+  {
+    id: 'lm_overpass',
+    kind: 'overpass',
+    label: 'SHATTERED HIGHWAY OVERPASS',
+    x: 92,
+    z: 245,
+    yaw: 0.42,
+    radius: 26,
+    region: 'sunstone',
+    guardCount: 3,
+    supplyReward: 65,
+  },
+  {
+    id: 'lm_freighter',
+    kind: 'freighter',
+    label: 'CRASHED ORBITAL FREIGHTER',
+    x: 315,
+    z: 75,
+    yaw: -0.52,
+    radius: 28,
+    region: 'alkali',
+    guardCount: 4,
+    supplyReward: 90,
+  },
+  {
+    id: 'lm_arch',
+    kind: 'arch',
+    label: 'REDSTONE CANYON ARCH',
+    x: -245,
+    z: -25,
+    yaw: 0.25,
+    radius: 26,
+    region: 'redrock',
+    guardCount: 2,
+    supplyReward: 60,
+    hasUpdraft: true,
+  },
+  {
+    id: 'lm_conduit',
+    kind: 'conduit',
+    label: 'IRONSPINE CONDUIT TRENCH',
+    x: 185,
+    z: -165,
+    yaw: -0.45,
+    radius: 26,
+    region: 'ironspine',
+    guardCount: 3,
+    supplyReward: 75,
+    hasUpdraft: true,
+  },
+  // 3 Base-Linked Sabotage EW / Power Relay Pylons (disrupt linked base AA & outer turrets for 90s!)
+  {
+    id: 'lm_relay_valkyrie',
+    kind: 'relay_pylon',
+    label: 'VALKYRIE EW RELAY PYLON',
+    x: -185,
+    z: 45,
+    yaw: 0.45,
+    radius: 18,
+    region: 'redrock',
+    linkedBaseId: 'valkyrie',
+    guardCount: 3,
+    supplyReward: 75,
+  },
+  {
+    id: 'lm_relay_ironworks',
+    kind: 'relay_pylon',
+    label: 'IRONWORKS POWER CONDUIT',
+    x: 205,
+    z: -55,
+    yaw: -0.25,
+    radius: 18,
+    region: 'alkali',
+    linkedBaseId: 'ironworks',
+    guardCount: 3,
+    supplyReward: 75,
+  },
+  {
+    id: 'lm_relay_overlord',
+    kind: 'relay_pylon',
+    label: 'CALDERA AA BOOSTER PYLON',
+    x: 25,
+    z: -320,
+    yaw: 0.15,
+    radius: 18,
+    region: 'ironspine',
+    linkedBaseId: 'overlord',
+    guardCount: 4,
+    supplyReward: 95,
+  },
+  // 2 Hijackable Overwatch Mortar Batteries (clear guards + [F] to shell nearest hostile base!)
+  {
+    id: 'lm_mortar_west',
+    kind: 'mortar_battery',
+    label: 'MESA OVERWATCH MORTAR',
+    x: -235,
+    z: -155,
+    yaw: 0.35,
+    radius: 18,
+    region: 'redrock',
+    linkedBaseId: 'redstone',
+    guardCount: 4,
+    supplyReward: 85,
+  },
+  {
+    id: 'lm_mortar_east',
+    kind: 'mortar_battery',
+    label: 'ALKALI RIDGE MORTAR',
+    x: 295,
+    z: -190,
+    yaw: -0.18,
+    radius: 18,
+    region: 'alkali',
+    linkedBaseId: 'sunbreak',
+    guardCount: 4,
+    supplyReward: 85,
+  },
+] as const
+
+export const OPEN_WORLD_LANDMARK_MAP = new Map<string, CorridorLandmarkBlueprint>(
+  OPEN_WORLD_CORRIDOR_LANDMARKS.map((l) => [l.id, l]),
+)
 
 // ----------------------------------------------------------------------------
 // Connected Highway & Canyon Road Corridor Network
@@ -803,6 +955,112 @@ export function sampleTerrainSurface(x: number, z: number): SurfaceType {
   const road = sampleRoadProximity(x, z, _tmpMatRoad)
   if (road.roadMask > 0.45) return 'concrete'
   return 'sand'
+}
+
+/** Deterministic meandering dry riverbed / desert arroyo wash mask (`0..1`) breaking up open sand expanses. */
+export function sampleDryArroyoMask(x: number, z: number): number {
+  const warp1 = (fbm2(x * 0.0045 + 3.1, z * 0.0045 - 6.4) - 0.5) * 120
+  const warp2 = (fbm2(x * 0.0052 - 9.2, z * 0.0052 + 4.7) - 0.5) * 95
+  // Two sweeping natural drainage washes winding diagonally across the basin
+  const d1 = Math.abs(x * 0.72 + z * 0.69 - 225 + warp1)
+  const d2 = Math.abs(-x * 0.64 + z * 0.77 + 125 + warp2)
+  const wash1 = 1 - smoothstep(6.5, 22.0, d1)
+  const wash2 = 1 - smoothstep(6.0, 20.0, d2)
+  return clamp01(Math.max(wash1, wash2))
+}
+
+const terrainSplatCache = new Map<number, Uint8Array>()
+
+/**
+ * Bake a crisp `size×size` (default `512×512`, `2.5m/texel`) linear world-space RGBA terrain splat map
+ * covering `[-OPEN_WORLD_RIM_HALF, +OPEN_WORLD_RIM_HALF]` once per session:
+ * - `R`: high-precision road profile (`0` off-road, `0.15..0.55` gravel shoulder, `0.55..0.90` asphalt, `0.90..1.0` centerline)
+ * - `G`: dry desert arroyo / gravel wash channel mask (masked off base pads & roads)
+ * - `B`: precomputed terrain cavity / valley Ambient Occlusion (`0.18..1.0`)
+ * - `A`: Alkali cracked salt-pan (`0.42..0.76`) & shallow reflective brine pools (`0.76..1.0`)
+ */
+export function bakeOpenWorldTerrainSplatBytes(size = 512): Uint8Array {
+  const cached = terrainSplatCache.get(size)
+  if (cached) return cached
+  const bytes = new Uint8Array(size * size * 4)
+  const minC = -OPEN_WORLD_RIM_HALF
+  const span = OPEN_WORLD_RIM_HALF * 2
+  const reg = { sunstone: 0, redrock: 0, alkali: 0, ironspine: 0 }
+  const road = { dist: 0, roadY: 0, roadMask: 0, gradeMask: 0 }
+
+  for (let py = 0; py < size; py++) {
+    const wz = minC + ((py + 0.5) / size) * span
+    for (let px = 0; px < size; px++) {
+      const wx = minC + ((px + 0.5) / size) * span
+      const h = sampleTerrainHeight(wx, wz)
+      sampleRegionWeights(wx, wz, reg)
+      sampleRoadProximity(wx, wz, road)
+
+      // Check base pad apron proximity
+      const cell = spatialCellIndex(wx, wz)
+      const pads = cell >= 0 ? PAD_BUCKETS[cell] : EMPTY_PADS
+      let onPad = 0
+      for (let i = 0; i < pads.length; i++) {
+        const b = pads[i]
+        const dx = wx - b.x
+        const dz = wz - b.z
+        const dSq = dx * dx + dz * dz
+        if (dSq < b.matPadOuterSq) {
+          onPad = Math.max(onPad, 1 - smoothstep(b.flatRadius - 2, b.matPadOuter, Math.sqrt(dSq)))
+        }
+      }
+
+      // R: Exact crisp road profile at 2.5m/texel (eliminates coarse 4m–16m vertex smudge!)
+      let roadProfile = 0
+      if (road.dist < 10.5) {
+        const halfW = 5.6
+        if (road.dist < 0.9) {
+          roadProfile = 0.92 + (1 - road.dist / 0.9) * 0.08
+        } else if (road.dist < halfW) {
+          const laneT = (road.dist - 0.9) / Math.max(0.1, halfW - 0.9)
+          roadProfile = 0.88 - laneT * 0.32
+        } else {
+          roadProfile = (1 - smoothstep(halfW, halfW + 4.4, road.dist)) * 0.54
+        }
+      }
+      roadProfile = clamp01(Math.max(roadProfile, onPad * 0.62))
+
+      // G: Dry arroyo gravel/silt riverbed wash (cleared off roads & pads)
+      const slope = sampleTerrainSlope(wx, wz)
+      const arroyoRaw = sampleDryArroyoMask(wx, wz) * (1 - smoothstep(0.32, 0.58, slope))
+      const arroyo = clamp01(arroyoRaw * (1 - Math.max(roadProfile * 1.4, onPad)))
+
+      // B: Local curvature / valley Ambient Occlusion (grounds valleys, washes, and cliff feet!)
+      const aoStep = 7.5
+      const hAvg =
+        (sampleTerrainHeight(wx - aoStep, wz) +
+          sampleTerrainHeight(wx + aoStep, wz) +
+          sampleTerrainHeight(wx, wz - aoStep) +
+          sampleTerrainHeight(wx, wz + aoStep)) *
+        0.25
+      const curv = h - hAvg // negative in valleys/troughs, positive on crests
+      const cavityAO = clamp01(0.66 + curv * 0.085 - smoothstep(0.28, 0.72, slope) * 0.14)
+
+      // A: Alkali cracked salt pan + flat shallow reflective mineral brine pools
+      let alkaliMask = 0
+      if (reg.alkali > 0.2 && roadProfile < 0.48 && onPad < 0.3) {
+        const flat = 1 - smoothstep(0.06, 0.26, slope)
+        const poolNoise = fbm2(wx * 0.011 + 17.4, wz * 0.011 - 8.9)
+        const saltBase = smoothstep(0.22, 0.62, reg.alkali) * flat
+        const brine = smoothstep(0.56, 0.74, poolNoise) * smoothstep(0.45, 0.8, reg.alkali) * flat
+        alkaliMask = clamp01(saltBase * 0.68 + brine * 0.32)
+      }
+
+      const o = (py * size + px) * 4
+      bytes[o] = Math.round(roadProfile * 255)
+      bytes[o + 1] = Math.round(arroyo * 255)
+      bytes[o + 2] = Math.round(cavityAO * 255)
+      bytes[o + 3] = Math.round(alkaliMask * 255)
+    }
+  }
+
+  if (terrainSplatCache.size < 2) terrainSplatCache.set(size, bytes)
+  return bytes
 }
 
 const topoCanvasCache = new Map<number, HTMLCanvasElement>()

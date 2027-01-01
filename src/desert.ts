@@ -466,12 +466,34 @@ export function desert(scene: T.Scene, opts: DesertOptions = {}) {
     if (groundMat.normalMap) groundMat.normalMap.repeat.set(sandRep, sandRep)
     if (groundMat.roughnessMap) groundMat.roughnessMap.repeat.set(sandRep, sandRep)
     if (isFullOpenWorld) {
-      cliffs.scale.set(9.8, 3.2, 9.8)
+      // Golden-hour Sector 06 atmosphere: richer warm contrast & crisp distant silhouettes (Sectors 01–05 untouched!)
+      sun.color.setHex(0xffd7a3)
+      sun.intensity = 3.55
+      hemi.color.setHex(0x78b2f6)
+      hemi.groundColor.setHex(0x9a5930)
+      hemi.intensity = 0.58
+      scene.environmentIntensity = 0.74
+      if (scene.fog instanceof T.FogExp2) scene.fog.color.setHex(0xd6a97c)
+    } else {
+      // Restore exact baseline Sectors 01–05 desert lighting & fog
+      sun.color.setHex(0xffe1b8)
+      sun.intensity = 3.75
+      hemi.color.setHex(0x88bfff)
+      hemi.groundColor.setHex(0xc8844c)
+      hemi.intensity = 0.66
+      scene.environmentIntensity = 0.84
+      if (scene.fog instanceof T.FogExp2) scene.fog.color.setHex(0xe2be96)
+    }
+
+    if (isFullOpenWorld) {
+      // Scale distant horizon mesas cleanly beyond the ±640m playable canyon rim (min inner vertex > 650m!)
+      // so zero collider-less horizon mesas can ever clip into any base or corridor!
+      cliffs.scale.set(14.5, 4.0, 14.5)
       cliffs.updateMatrix()
       cliffs.updateMatrixWorld(true)
       moteHalfSpan = 72
       currentShadowHalf = 78
-      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.00068
+      if (scene.fog instanceof T.FogExp2) scene.fog.density = 0.00052
       Object.assign(sun.shadow.camera, {
         left: -78,
         right: 78,

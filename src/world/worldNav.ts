@@ -1,10 +1,12 @@
 import { V, type Vec } from '../art'
 import { TacticalNav, type NavHazard, type NavPoint, type StaticBox } from '../nav'
 import type { BuiltBaseCell, BuiltMinorPoiCell } from './baseTemplates'
+import type { BuiltCorridorLandmarkCell } from './corridorLandmarks'
 import type { ScatterChunkManager } from './scatterChunks'
 import type { TerrainChunkManager } from './terrainChunks'
 import {
   OPEN_WORLD_BASE_BLUEPRINTS,
+  OPEN_WORLD_CORRIDOR_LANDMARKS,
   OPEN_WORLD_HALF,
   OPEN_WORLD_MINOR_POIS,
   OPEN_WORLD_ROADS,
@@ -52,6 +54,7 @@ export class WorldNav extends TacticalNav {
     private pois: readonly BuiltMinorPoiCell[],
     private terrain: TerrainChunkManager,
     private scatter: ScatterChunkManager,
+    private landmarks: readonly BuiltCorridorLandmarkCell[] = [],
   ) {
     // Minimal 1-cell stub for parent class (all public queries route through hierarchical layers below)
     super({
@@ -111,7 +114,7 @@ export class WorldNav extends TacticalNav {
       }
     }
 
-    // 3. Connect all 16 minor POIs to their 2 nearest macro road nodes
+    // 3. Connect all 16 minor POIs & 9 corridor landmarks to their 2 nearest macro road nodes
     for (const poi of OPEN_WORLD_MINOR_POIS) {
       const pid = addNode(poi.x, poi.z)
       const nearest = nodes
@@ -120,6 +123,16 @@ export class WorldNav extends TacticalNav {
         .sort((a, b) => a.d - b.d)
       for (let k = 0; k < Math.min(2, nearest.length); k++) {
         if (nearest[k].d < 220) link(pid, nearest[k].id)
+      }
+    }
+    for (const lm of OPEN_WORLD_CORRIDOR_LANDMARKS) {
+      const lid = addNode(lm.x, lm.z)
+      const nearest = nodes
+        .filter((n) => n.id !== lid)
+        .map((n) => ({ id: n.id, d: Math.hypot(n.x - lm.x, n.z - lm.z) }))
+        .sort((a, b) => a.d - b.d)
+      for (let k = 0; k < Math.min(2, nearest.length); k++) {
+        if (nearest[k].d < 240) link(lid, nearest[k].id)
       }
     }
 
@@ -144,12 +157,18 @@ export class WorldNav extends TacticalNav {
     const obs = this.slidingObsScratch
     obs.length = 0
 
-    // Gather scatter cover boulders, nearby minor POIs & overlapping non-cratered base walls inside window!
+    // Gather scatter cover boulders, nearby minor POIs, corridor landmarks & non-cratered base walls inside window!
     this.scatter.collectObstaclesNear(cx, cz, SLIDING_HALF + 6, obs)
     for (let i = 0; i < this.pois.length; i++) {
       const p = this.pois[i]
       if (Math.abs(p.center.x - cx) <= SLIDING_HALF + 16 && Math.abs(p.center.z - cz) <= SLIDING_HALF + 16) {
         for (let j = 0; j < p.navObstacles.length; j++) obs.push(p.navObstacles[j])
+      }
+    }
+    for (let i = 0; i < this.landmarks.length; i++) {
+      const l = this.landmarks[i]
+      if (Math.abs(l.center.x - cx) <= SLIDING_HALF + 28 && Math.abs(l.center.z - cz) <= SLIDING_HALF + 28) {
+        for (let j = 0; j < l.navObstacles.length; j++) obs.push(l.navObstacles[j])
       }
     }
     const overlappingBases: BuiltBaseCell[] = []

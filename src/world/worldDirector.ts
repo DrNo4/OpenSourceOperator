@@ -4,16 +4,20 @@ import type { TerritoryController } from '../territory'
 import {
   OPEN_WORLD_BASE_BLUEPRINTS,
   OPEN_WORLD_BASE_MAP,
+  OPEN_WORLD_CORRIDOR_LANDMARKS,
   OPEN_WORLD_MINOR_POIS,
   sampleTerrainHeight,
+  type CorridorLandmarkBlueprint,
   type MinorPoiBlueprint,
   type OpenWorldBaseBlueprint,
   type OpenWorldPerkId,
 } from './terrainField'
 import type {
   OpenWorldAggression,
+  OpenWorldCorridorEvents,
   OpenWorldPatrolDensity,
   OpenWorldSandboxOptions,
+  SavedLandmarkState,
   SavedMinorPoiState,
   SavedVirtualPatrol,
 } from './worldSave'
@@ -45,6 +49,16 @@ export type MinorPoiRuntimeState = {
   salvaged: boolean
   respawnTimer: number
   squadId: string
+  owner: 'friendly' | 'hostile'
+}
+
+export type CorridorLandmarkRuntimeState = {
+  spec: CorridorLandmarkBlueprint
+  cleared: boolean
+  salvaged: boolean
+  relayDestroyed: boolean
+  mortarHijacked: boolean
+  squadId: string
 }
 
 export type OpenWorldPerks = {
@@ -71,6 +85,10 @@ export type DirectorTickOutput = {
   passiveSuppliesAdded: number
   syndicateRebuildBaseId: string | null
   syndicateRaidBaseId: string | null
+  spawnConvoyRoute: { fromBaseId: string; targetBaseId: string } | null
+  spawnCrucibleDrop: boolean
+  spawnDistressFlare: boolean
+  spawnApexHunters: boolean
   banners: string[]
 }
 
@@ -99,6 +117,12 @@ const AGGRESSION_MULT: Record<OpenWorldAggression, number> = {
   low: 0.55,
   standard: 1.0,
   relentless: 1.85,
+}
+
+const CORRIDOR_EVENT_RATE: Record<OpenWorldCorridorEvents, number> = {
+  off: 0,
+  standard: 1.0,
+  high: 1.85,
 }
 
 const ENEMY_PATROL_ROLES: readonly SoldierRole[][] = [
@@ -142,13 +166,20 @@ for (const bp of OPEN_WORLD_BASE_BLUEPRINTS) {
 export class WorldDirector {
   squads: VirtualSquad[] = []
   pois: MinorPoiRuntimeState[] = []
+  landmarks: CorridorLandmarkRuntimeState[] = []
   private squadMap = new Map<string, VirtualSquad>()
   private poiMap = new Map<string, MinorPoiRuntimeState>()
+  private landmarkMap = new Map<string, CorridorLandmarkRuntimeState>()
+  private starvedBases = new Map<string, number>()
   private nextSquadSeq = 1
   private simAccum = 0
   private supplyAccum = 0
   private patrolSpawnTimer = 4.0
   private raidDirectorTimer = 48.0
+  private convoyTimer = 26.0
+  private crucibleTimer = 78.0
+  private distressTimer = 54.0
+  private hunterTimer = 145.0
   private destroyedTimers = new Map<string, number>()
   private cachedDefaultPerkBits = -1
   private cachedDefaultCapturedCount = -1
@@ -163,6 +194,10 @@ export class WorldDirector {
     passiveSuppliesAdded: 0,
     syndicateRebuildBaseId: null,
     syndicateRaidBaseId: null,
+    spawnConvoyRoute: null,
+    spawnCrucibleDrop: false,
+    spawnDistressFlare: false,
+    spawnApexHunters: false,
     banners: [],
   }
   basesRepaired = 0
@@ -170,8 +205,11 @@ export class WorldDirector {
   reset() {
     this.squads.length = 0
     this.pois.length = 0
+    this.landmarks.length = 0
     this.squadMap.clear()
     this.poiMap.clear()
+    this.landmarkMap.clear()
+    this.starvedBases.clear()
     this.destroyedTimers.clear()
     this.cachedDefaultPerkBits = -1
     this.cachedDefaultCapturedCount = -1
@@ -184,6 +222,10 @@ export class WorldDirector {
     this.supplyAccum = 0
     this.patrolSpawnTimer = 3.0
     this.raidDirectorTimer = 48.0
+    this.convoyTimer = 24.0
+    this.crucibleTimer = 72.0
+    this.distressTimer = 52.0
+    this.hunterTimer = 140.0
     this.basesRepaired = 0
 
     // Seed all 16 Minor Roadside POIs with their initial virtualized guard squads
@@ -196,13 +238,66 @@ export class WorldDirector {
         salvaged: false,
         respawnTimer: 0,
         squadId: squad.id,
+        owner: 'hostile',
       }
       this.pois.push(st)
       this.poiMap.set(spec.id, st)
     }
 
+    // Seed all 9 Corridor Landmarks (setpieces, base-linked sabotage relays & mortar batteries)
+    for (let i = 0; i < OPEN_WORLD_CORRIDOR_LANDMARKS.length; i++) {
+      const spec = OPEN_WORLD_CORRIDOR_LANDMARKS[i]
+      const squad = this.createLandmarkSquad(spec)
+      const st: CorridorLandmarkRuntimeState = {
+        spec,
+        cleared: false,
+        salvaged: false,
+        relayDestroyed: false,
+        mortarHijacked: false,
+        squadId: squad.id,
+      }
+      this.landmarks.push(st)
+      this.landmarkMap.set(spec.id, st)
+    }
+
     // Seed initial Syndicate & Aegis roving patrols across the frontier so the world feels alive from second 0!
     this.seedInitialPatrols()
+  }
+
+  private createLandmarkSquad(spec: CorridorLandmarkBlueprint): VirtualSquad {
+    const id = `lm_${spec.id}_${this.nextSquadSeq++}`
+    const roles: SoldierRole[] = []
+    if (spec.kind === 'relay_pylon') {
+      roles.push('heavy', 'rifleman', 'recon')
+      if (spec.guardCount >= 4) roles.push('medic')
+    } else if (spec.kind === 'mortar_battery') {
+      roles.push('grenadier', 'heavy', 'marksman')
+      if (spec.guardCount >= 4) roles.push('rifleman')
+    } else {
+      roles.push('rifleman', 'recon')
+      if (spec.guardCount >= 3) roles.push('grenadier')
+      if (spec.guardCount >= 4) roles.push('heavy')
+    }
+    const y = sampleTerrainHeight(spec.x, spec.z)
+    const sq: VirtualSquad = {
+      id,
+      team: 'enemy',
+      kind: 'poi',
+      poiId: spec.id,
+      pos: new V(spec.x, y, spec.z),
+      yaw: spec.yaw,
+      route: [new V(spec.x, y, spec.z)],
+      routeIdx: 0,
+      speed: 0,
+      members: roles,
+      hydrated: false,
+      skirmishWithId: null,
+      skirmishTimer: 0,
+      waitTimer: 0,
+    }
+    this.squads.push(sq)
+    this.squadMap.set(id, sq)
+    return sq
   }
 
   private createPoiSquad(spec: MinorPoiBlueprint): VirtualSquad {
@@ -349,12 +444,51 @@ export class WorldDirector {
     return this.poiMap.get(id)
   }
 
+  getLandmarkState(id: string): CorridorLandmarkRuntimeState | undefined {
+    return this.landmarkMap.get(id)
+  }
+
+  /** Record temporary base starvation (e.g. from intercepting a Syndicate supply convoy heading to `baseId`). */
+  markBaseStarved(baseId: string, durationSec = 120) {
+    const prev = this.starvedBases.get(baseId) ?? 0
+    this.starvedBases.set(baseId, Math.max(prev, durationSec))
+  }
+
+  getBaseStarvedRemaining(baseId: string): number {
+    return this.starvedBases.get(baseId) ?? 0
+  }
+
+  /** Station a 2-man friendly Aegis Checkpoint Garrison at a cleared roadblock or watchtower! */
+  spawnCheckpointGarrison(spec: MinorPoiBlueprint): VirtualSquad {
+    const id = `garr_${spec.id}_${this.nextSquadSeq++}`
+    const y = sampleTerrainHeight(spec.x, spec.z)
+    const sq: VirtualSquad = {
+      id,
+      team: 'friendly',
+      kind: 'garrison',
+      poiId: spec.id,
+      pos: new V(spec.x, y, spec.z),
+      yaw: spec.yaw,
+      route: [new V(spec.x, y, spec.z)],
+      routeIdx: 0,
+      speed: 0,
+      members: ['rifleman', spec.kind === 'watchtower' ? 'marksman' : 'heavy'],
+      hydrated: false,
+      skirmishWithId: null,
+      skirmishTimer: 0,
+      waitTimer: 0,
+    }
+    this.squads.push(sq)
+    this.squadMap.set(id, sq)
+    return sq
+  }
+
   /** Sync live hydrated bot positions & surviving roles back into their VirtualSquad record. */
   syncHydratedSquad(
     squadId: string,
     avgPos: Vec,
     survivingRoles: readonly SoldierRole[],
-  ): { clearedPoi?: MinorPoiRuntimeState } {
+  ): { clearedPoi?: MinorPoiRuntimeState; clearedLandmark?: CorridorLandmarkRuntimeState } {
     const sq = this.squadMap.get(squadId)
     if (!sq) return {}
     // Copy roles rather than aliasing caller scratch array!
@@ -367,16 +501,27 @@ export class WorldDirector {
     // Squad wiped out!
     sq.hydrated = false
     let clearedPoi: MinorPoiRuntimeState | undefined
+    let clearedLandmark: CorridorLandmarkRuntimeState | undefined
     if (sq.kind === 'poi' && sq.poiId) {
       const poi = this.poiMap.get(sq.poiId)
       if (poi && poi.squadId === squadId && !poi.cleared) {
         poi.cleared = true
         poi.respawnTimer = POI_RESPAWN_SEC
+        if (poi.spec.kind === 'roadblock' || poi.spec.kind === 'watchtower') {
+          poi.owner = 'friendly'
+          this.spawnCheckpointGarrison(poi.spec)
+        }
         clearedPoi = poi
+      } else {
+        const lm = this.landmarkMap.get(sq.poiId)
+        if (lm && lm.squadId === squadId && !lm.cleared) {
+          lm.cleared = true
+          clearedLandmark = lm
+        }
       }
     }
     this.removeSquad(squadId)
-    return clearedPoi ? { clearedPoi } : {}
+    return { clearedPoi, clearedLandmark }
   }
 
   /** Called when a squad dehydrates cleanly past `> 265m` — keeps surviving members & exact position! */
@@ -434,6 +579,20 @@ export class WorldDirector {
       supplies: poi.spec.supplyReward,
       refillAmmo: poi.spec.kind === 'crashed_pod',
       label: poi.spec.label,
+    }
+  }
+
+  /** Claim interactive [F] salvage from a Mid-Corridor Hero Landmark crate! */
+  salvageLandmark(landmarkId: string): { ok: boolean; supplies: number; label: string } {
+    const lm = this.landmarkMap.get(landmarkId)
+    if (!lm || lm.salvaged) {
+      return { ok: false, supplies: 0, label: '' }
+    }
+    lm.salvaged = true
+    return {
+      ok: true,
+      supplies: lm.spec.supplyReward,
+      label: lm.spec.label,
     }
   }
 
@@ -569,8 +728,21 @@ export class WorldDirector {
     out.passiveSuppliesAdded = 0
     out.syndicateRebuildBaseId = null
     out.syndicateRaidBaseId = null
+    out.spawnConvoyRoute = null
+    out.spawnCrucibleDrop = false
+    out.spawnDistressFlare = false
+    out.spawnApexHunters = false
     out.banners.length = 0
     if (worldDt <= 0) return out
+
+    // Tick down base starvation timers
+    if (this.starvedBases.size > 0) {
+      for (const [bid, rem] of this.starvedBases) {
+        const next = rem - worldDt
+        if (next <= 0) this.starvedBases.delete(bid)
+        else this.starvedBases.set(bid, next)
+      }
+    }
 
     const perks = this.getPerks(territory, harvesterOmPerMin)
 
@@ -592,6 +764,7 @@ export class WorldDirector {
 
     const caps = PATROL_CAPS[opts.patrolDensity]
     const aggMult = AGGRESSION_MULT[opts.syndicateAggression]
+    const eventRate = CORRIDOR_EVENT_RATE[opts.corridorEvents ?? 'standard']
 
     // 2a. Move non-hydrated patrols along connected base corridors
     for (let i = this.squads.length - 1; i >= 0; i--) {
@@ -753,8 +926,48 @@ export class WorldDirector {
           if (prevSq) this.removeSquad(poi.squadId)
           poi.cleared = false
           poi.salvaged = false
+          poi.owner = 'hostile'
           const sq = this.createPoiSquad(poi.spec)
           poi.squadId = sq.id
+        }
+      }
+    }
+
+    // 2g. Dynamic Corridor Events cadence (Syndicate Convoys, Crucible Drops, Distress Flares, Apex Hunters!)
+    if (hostileEnabled && eventRate > 0 && territory.hostileCount > 0) {
+      this.convoyTimer -= stepDt * eventRate
+      if (this.convoyTimer <= 0) {
+        this.convoyTimer = 78.0
+        const hostileIds = new Set(territory.bases.filter((b) => b.status === 'hostile').map((b) => b.spec.id))
+        const pairs: { fromBaseId: string; targetBaseId: string }[] = []
+        for (const bp of OPEN_WORLD_BASE_BLUEPRINTS) {
+          if (!hostileIds.has(bp.id)) continue
+          for (const nid of bp.neighbors) {
+            if (hostileIds.has(nid)) pairs.push({ fromBaseId: bp.id, targetBaseId: nid })
+          }
+        }
+        if (pairs.length > 0) {
+          out.spawnConvoyRoute = pairs[Math.floor(Math.random() * pairs.length)]
+        }
+      }
+
+      this.crucibleTimer -= stepDt * eventRate
+      if (this.crucibleTimer <= 0) {
+        this.crucibleTimer = 145.0
+        out.spawnCrucibleDrop = true
+      }
+
+      this.distressTimer -= stepDt * eventRate
+      if (this.distressTimer <= 0) {
+        this.distressTimer = 115.0
+        out.spawnDistressFlare = true
+      }
+
+      if (aggMult >= 1.0 && territory.capturedCount >= 2) {
+        this.hunterTimer -= stepDt * eventRate * aggMult
+        if (this.hunterTimer <= 0) {
+          this.hunterTimer = 185.0
+          out.spawnApexHunters = true
         }
       }
     }
@@ -836,6 +1049,17 @@ export class WorldDirector {
       cleared: p.cleared,
       salvaged: p.salvaged,
       respawnTimer: Math.round(p.respawnTimer),
+      owner: p.owner,
+    }))
+  }
+
+  exportLandmarkStates(): SavedLandmarkState[] {
+    return this.landmarks.map((l) => ({
+      id: l.spec.id,
+      cleared: l.cleared,
+      salvaged: l.salvaged,
+      relayDestroyed: l.relayDestroyed,
+      mortarHijacked: l.mortarHijacked,
     }))
   }
 
@@ -853,18 +1077,40 @@ export class WorldDirector {
       }))
   }
 
-  importState(pois: readonly SavedMinorPoiState[], patrols: readonly SavedVirtualPatrol[]) {
+  importState(
+    pois: readonly SavedMinorPoiState[],
+    patrols: readonly SavedVirtualPatrol[],
+    landmarks?: readonly SavedLandmarkState[],
+  ) {
     for (const saved of pois) {
       const p = this.poiMap.get(saved.id)
       if (!p) continue
       p.cleared = !!saved.cleared
       p.salvaged = !!saved.salvaged
       p.respawnTimer = saved.respawnTimer || 0
+      p.owner = saved.owner === 'friendly' ? 'friendly' : 'hostile'
       if (p.cleared) {
         const sq = this.squadMap.get(p.squadId)
         if (sq) {
           sq.members = []
           sq.hydrated = false
+        }
+      }
+    }
+    if (landmarks) {
+      for (const saved of landmarks) {
+        const lm = this.landmarkMap.get(saved.id)
+        if (!lm) continue
+        lm.cleared = !!saved.cleared
+        lm.salvaged = !!saved.salvaged
+        lm.relayDestroyed = !!saved.relayDestroyed
+        lm.mortarHijacked = !!saved.mortarHijacked
+        if (lm.cleared) {
+          const sq = this.squadMap.get(lm.squadId)
+          if (sq) {
+            sq.members = []
+            sq.hydrated = false
+          }
         }
       }
     }

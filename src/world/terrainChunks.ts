@@ -6,6 +6,7 @@ import {
   OPEN_WORLD_CHUNK_GRID,
   OPEN_WORLD_CHUNK_SIZE,
   OPEN_WORLD_RIM_HALF,
+  bakeOpenWorldTerrainSplatBytes,
   sampleRegionWeights,
   sampleTerrainHeight,
   sampleTerrainMaterialWeights,
@@ -82,6 +83,8 @@ const _tmpCrater = { dy: 0, scorch: 0, obsidian: 0 }
 export class TerrainChunkManager {
   readonly root = new T.Group()
   readonly material: T.MeshStandardMaterial
+  readonly splatTexture: T.DataTexture
+  private readonly uTerrainTime = { value: 0 }
   private chunks: ChunkState[] = []
   private chunkMap = new Map<string, ChunkState>()
   private colliderHandles = new Set<number>()
@@ -97,15 +100,30 @@ export class TerrainChunkManager {
     this.root.name = 'openWorldTerrain'
     parent.add(this.root)
 
+    // Bake 512×512 linear world-space splat texture (crisp roads, dry arroyos, cavity AO, alkali brine)
+    const splatSize = 512
+    const splatBytes = bakeOpenWorldTerrainSplatBytes(splatSize)
+    this.splatTexture = new T.DataTexture(splatBytes, splatSize, splatSize, T.RGBAFormat)
+    this.splatTexture.colorSpace = T.NoColorSpace
+    this.splatTexture.magFilter = T.LinearFilter
+    this.splatTexture.minFilter = T.LinearMipmapLinearFilter
+    this.splatTexture.generateMipmaps = true
+    this.splatTexture.wrapS = T.ClampToEdgeWrapping
+    this.splatTexture.wrapT = T.ClampToEdgeWrapping
+    this.splatTexture.needsUpdate = true
+
     this.material = new T.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
       roughness: 0.9,
       metalness: 0.03,
-      envMapIntensity: 0.72,
+      envMapIntensity: 0.68,
       side: T.FrontSide,
     })
-    enhanceWorldSurfaceMaterial(this.material, 'terrain')
+    enhanceWorldSurfaceMaterial(this.material, 'terrain', {
+      splatMap: this.splatTexture,
+      uTime: this.uTerrainTime,
+    })
 
     for (let gz = 0; gz < OPEN_WORLD_CHUNK_GRID; gz++) {
       for (let gx = 0; gx < OPEN_WORLD_CHUNK_GRID; gx++) {
@@ -346,17 +364,18 @@ export class TerrainChunkManager {
         const reg = sampleRegionWeights(wx, wz, _tmpReg)
         const mw = sampleTerrainMaterialWeights(wx, wz, _tmpMatW)
 
-        const sandR = 0.89 * reg.sunstone + 0.82 * reg.redrock + 0.86 * reg.alkali + 0.66 * reg.ironspine
-        const sandG = 0.69 * reg.sunstone + 0.51 * reg.redrock + 0.72 * reg.alkali + 0.50 * reg.ironspine
-        const sandB = 0.48 * reg.sunstone + 0.35 * reg.redrock + 0.54 * reg.alkali + 0.39 * reg.ironspine
+        // Physically calibrated LINEAR vertex albedos (prevents sRGB-in-linear whiteout under HDR sun!)
+        const sandR = 0.56 * reg.sunstone + 0.46 * reg.redrock + 0.52 * reg.alkali + 0.23 * reg.ironspine
+        const sandG = 0.32 * reg.sunstone + 0.17 * reg.redrock + 0.38 * reg.alkali + 0.155 * reg.ironspine
+        const sandB = 0.135 * reg.sunstone + 0.08 * reg.redrock + 0.24 * reg.alkali + 0.115 * reg.ironspine
 
-        const rockR = 0.68 * (1 - reg.ironspine * 0.35)
-        const rockG = 0.41 * (1 - reg.ironspine * 0.38)
-        const rockB = 0.29 * (1 - reg.ironspine * 0.32)
+        const rockR = 0.34 * (1 - reg.ironspine * 0.55)
+        const rockG = 0.135 * (1 - reg.ironspine * 0.42)
+        const rockB = 0.072 * (1 - reg.ironspine * 0.24)
 
-        colors[vi * 3] = sandR * mw.r + rockR * mw.g + 0.87 * mw.b + 0.34 * mw.a
-        colors[vi * 3 + 1] = sandG * mw.r + rockG * mw.g + 0.82 * mw.b + 0.36 * mw.a
-        colors[vi * 3 + 2] = sandB * mw.r + rockB * mw.g + 0.73 * mw.b + 0.39 * mw.a
+        colors[vi * 3] = sandR * mw.r + rockR * mw.g + 0.48 * mw.b + 0.105 * mw.a
+        colors[vi * 3 + 1] = sandG * mw.r + rockG * mw.g + 0.41 * mw.b + 0.112 * mw.a
+        colors[vi * 3 + 2] = sandB * mw.r + rockB * mw.g + 0.31 * mw.b + 0.122 * mw.a
       }
     }
     ch.baseNormals = normals
@@ -475,17 +494,18 @@ export class TerrainChunkManager {
           const reg = sampleRegionWeights(wx, wz, _tmpReg)
           const mw = sampleTerrainMaterialWeights(wx, wz, _tmpMatW)
 
-          const sandR = 0.89 * reg.sunstone + 0.82 * reg.redrock + 0.86 * reg.alkali + 0.66 * reg.ironspine
-          const sandG = 0.69 * reg.sunstone + 0.51 * reg.redrock + 0.72 * reg.alkali + 0.50 * reg.ironspine
-          const sandB = 0.48 * reg.sunstone + 0.35 * reg.redrock + 0.54 * reg.alkali + 0.39 * reg.ironspine
+          // Physically calibrated LINEAR vertex albedos (matches ensureBaseVisuals 1:1)
+          const sandR = 0.56 * reg.sunstone + 0.46 * reg.redrock + 0.52 * reg.alkali + 0.23 * reg.ironspine
+          const sandG = 0.32 * reg.sunstone + 0.17 * reg.redrock + 0.38 * reg.alkali + 0.155 * reg.ironspine
+          const sandB = 0.135 * reg.sunstone + 0.08 * reg.redrock + 0.24 * reg.alkali + 0.115 * reg.ironspine
 
-          const rockR = 0.68 * (1 - reg.ironspine * 0.35)
-          const rockG = 0.41 * (1 - reg.ironspine * 0.38)
-          const rockB = 0.29 * (1 - reg.ironspine * 0.32)
+          const rockR = 0.34 * (1 - reg.ironspine * 0.55)
+          const rockG = 0.135 * (1 - reg.ironspine * 0.42)
+          const rockB = 0.072 * (1 - reg.ironspine * 0.24)
 
-          cr = sandR * mw.r + rockR * mw.g + 0.87 * mw.b + 0.34 * mw.a
-          cg = sandG * mw.r + rockG * mw.g + 0.82 * mw.b + 0.36 * mw.a
-          cb = sandB * mw.r + rockB * mw.g + 0.73 * mw.b + 0.39 * mw.a
+          cr = sandR * mw.r + rockR * mw.g + 0.48 * mw.b + 0.105 * mw.a
+          cg = sandG * mw.r + rockG * mw.g + 0.41 * mw.b + 0.112 * mw.a
+          cb = sandB * mw.r + rockB * mw.g + 0.31 * mw.b + 0.122 * mw.a
         }
 
         if (hasCraters) {
@@ -1025,6 +1045,11 @@ export class TerrainChunkManager {
     this.setBaseCutouts([])
   }
 
+  /** Advance slow drifting desert cloud shadow uniform once per frame. */
+  animate(time: number) {
+    this.uTerrainTime.value = time
+  }
+
   getStats(): TerrainChunkStats {
     let lod0 = 0
     let lod1 = 0
@@ -1062,6 +1087,7 @@ export class TerrainChunkManager {
     this.pendingSyncChunks.clear()
     this._desiredPhysics.clear()
     this._nonDesiredMounted.length = 0
+    this.splatTexture.dispose()
     this.material.dispose()
     this.root.parent?.remove(this.root)
   }

@@ -43,6 +43,7 @@ import { OPEN_WORLD_BASE_MAP } from './world/terrainField'
 import {
   hasOpenWorldSave,
   type OpenWorldAggression,
+  type OpenWorldCorridorEvents,
   type OpenWorldPatrolDensity,
   type OpenWorldRedeployStyle,
 } from './world/worldSave'
@@ -161,7 +162,7 @@ const RESET_GROUPS: Record<string, readonly (keyof SandboxSettings)[]> = {
   destruction: ['heBlastRadius', 'novaBlastRadius', 'airstrikeCooldownMult', 'podCooldownSec', 'gore', 'corpseDuration'],
   ai: ['threatTier', 'aiLevel', 'squad', 'enemyDamage', 'enemyShotSpeed', 'enemyFireRate', 'stealthDetectMult', 'enemyRockets', 'enemyCombos', 'hostile'],
   forces: ['reinforcementSize', 'friendlyResilience', 'friendlyCapOverride', 'enemyReinforcements', 'counterRaids', 'friendlyFire', 'respawn', 'respawnTime'],
-  world: ['patrolDensity', 'syndicateAggression', 'redeployStyle', 'freeSandboxRepairs'],
+  world: ['patrolDensity', 'syndicateAggression', 'corridorEvents', 'redeployStyle', 'freeSandboxRepairs'],
   camera: ['third', 'crouchMode', 'sensitivity', 'adsSensMult', 'fov', 'invertY'],
   display: ['quality', 'volume', 'tint', 'objectiveHud', 'unitMarkers', 'ballisticsHud', 'hints'],
 }
@@ -403,6 +404,8 @@ export class Hud {
   private tmapFrontierBarEl = el('tmapFrontierBar')
   private tmapTerritoryStatsEl = el('tmapTerritoryStats')
   private tmapDropModeBtnEl = el<HTMLButtonElement>('tmapDropModeBtn')
+  private tmapSlingModeBtnEl = el<HTMLButtonElement>('tmapSlingModeBtn')
+  private tmapBeaconModeBtnEl = el<HTMLButtonElement>('tmapBeaconModeBtn')
   private tmapCenterBtnEl = el<HTMLButtonElement>('tmapCenterBtn')
   private tmapZoomResetBtnEl = el<HTMLButtonElement>('tmapZoomResetBtn')
   private tmapRallyBtnEl = el<HTMLButtonElement>('tmapRallyBtn')
@@ -425,6 +428,8 @@ export class Hud {
   private tiDirectorEl = el('tiDirector')
   private tiAssaultEl = el<HTMLButtonElement>('tiAssault')
   private tiDefendEl = el<HTMLButtonElement>('tiDefend')
+  private tiStageAssaultEl = el<HTMLButtonElement>('tiStageAssault')
+  private tiSlingArmyEl = el<HTMLButtonElement>('tiSlingArmy')
   private tiRedeployEl = el<HTMLButtonElement>('tiRedeploy')
   private tiInstantWarpEl = el<HTMLButtonElement>('tiInstantWarp')
   private tiRepairEl = el<HTMLButtonElement>('tiRepair')
@@ -435,6 +440,9 @@ export class Hud {
   private tiDirCraterJdamEl = el<HTMLButtonElement>('tiDirCraterJdam')
   private tiDirCraterNovaEl = el<HTMLButtonElement>('tiDirCraterNova')
   private tiDirPatrolEl = el<HTMLButtonElement>('tiDirPatrol')
+  private tiDirConvoyEl = el<HTMLButtonElement>('tiDirConvoy')
+  private tiDirCrucibleEl = el<HTMLButtonElement>('tiDirCrucible')
+  private tiDirDistressEl = el<HTMLButtonElement>('tiDirDistress')
   private redeployHudEl = el('redeployHud')
   private redeployTitleEl = el('redeployTitle')
   private redeployAltEl = el('redeployAlt')
@@ -448,6 +456,8 @@ export class Hud {
   private mobilityBadgeEl = el('mobilityBadge')
   private mapView: TacticalMapView = { zoom: 1, centerX: 0, centerZ: 0 }
   private mapDropMode = false
+  private mapSlingMode = false
+  private mapBeaconMode = false
   private mapDragging = false
   private mapDragged = false
   private mapDragLastX = 0
@@ -1079,17 +1089,67 @@ export class Hud {
         renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
       }
     }
+    const clearMapModes = () => {
+      this.mapDropMode = false
+      this.mapSlingMode = false
+      this.mapBeaconMode = false
+      this.tmapDropModeBtnEl.classList.remove('dropArmed')
+      this.tmapDropModeBtnEl.textContent = 'Drop Pod LZ'
+      this.tmapSlingModeBtnEl.classList.remove('dropArmed')
+      this.tmapSlingModeBtnEl.textContent = 'Orbital Sling'
+      this.tmapBeaconModeBtnEl.classList.remove('dropArmed')
+      this.tmapBeaconModeBtnEl.textContent = 'Rally Beacon'
+      this.tacticalMapCanvasEl.style.cursor = ''
+    }
     this.tmapDropModeBtnEl.onclick = () => {
       if (!g.sector.openWorld) return
-      this.mapDropMode = !this.mapDropMode
-      this.tmapDropModeBtnEl.classList.toggle('dropArmed', this.mapDropMode)
-      this.tmapDropModeBtnEl.textContent = this.mapDropMode ? 'Drop Pod LZ: ARMED' : 'Drop Pod LZ'
-      this.tacticalMapCanvasEl.style.cursor = this.mapDropMode ? 'crosshair' : ''
+      const next = !this.mapDropMode
+      clearMapModes()
+      this.mapDropMode = next
+      this.tmapDropModeBtnEl.classList.toggle('dropArmed', next)
+      this.tmapDropModeBtnEl.textContent = next ? 'Drop Pod LZ: ARMED' : 'Drop Pod LZ'
+      this.tacticalMapCanvasEl.style.cursor = next ? 'crosshair' : ''
+    }
+    this.tmapSlingModeBtnEl.onclick = () => {
+      if (!g.sector.openWorld) return
+      const next = !this.mapSlingMode
+      clearMapModes()
+      this.mapSlingMode = next
+      this.tmapSlingModeBtnEl.classList.toggle('dropArmed', next)
+      this.tmapSlingModeBtnEl.textContent = next ? 'Orbital Sling: ARMED' : 'Orbital Sling'
+      this.tacticalMapCanvasEl.style.cursor = next ? 'crosshair' : ''
+    }
+    this.tmapBeaconModeBtnEl.onclick = () => {
+      if (!g.sector.openWorld) return
+      const next = !this.mapBeaconMode
+      clearMapModes()
+      this.mapBeaconMode = next
+      this.tmapBeaconModeBtnEl.classList.toggle('dropArmed', next)
+      this.tmapBeaconModeBtnEl.textContent = next ? 'Rally Beacon: ARMED' : 'Rally Beacon'
+      this.tacticalMapCanvasEl.style.cursor = next ? 'crosshair' : ''
     }
     this.tacticalMapCanvasEl.onclick = (e) => {
       if (!g.tacticalMapOpen) return
       if (this.mapDragged) {
         this.mapDragged = false
+        return
+      }
+      if (g.sector.openWorld && this.mapSlingMode) {
+        const pt = mapClientToWorld(this.tacticalMapCanvasEl, g, e.clientX, e.clientY, this.mapView)
+        if (pt) {
+          g.orbitalSlingArmy(new V(pt.worldX, g.nav.elevationAt(pt.worldX, pt.worldZ), pt.worldZ))
+          clearMapModes()
+          renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+        }
+        return
+      }
+      if (g.sector.openWorld && this.mapBeaconMode) {
+        const pt = mapClientToWorld(this.tacticalMapCanvasEl, g, e.clientX, e.clientY, this.mapView)
+        if (pt) {
+          g.deployForwardRallyBeacon(pt.worldX, pt.worldZ)
+          clearMapModes()
+          renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+        }
         return
       }
       if (g.sector.openWorld && (this.mapDropMode || e.shiftKey)) {
@@ -1103,10 +1163,7 @@ export class Hud {
                 ? g.orbitalDropToBase(hit.baseId)
                 : g.redeployToPoint(pt.worldX, pt.worldZ, g.yaw, 'ORBITAL DROP LZ', false, false, { forcePod: true })
           if (ok) {
-            this.mapDropMode = false
-            this.tmapDropModeBtnEl.classList.remove('dropArmed')
-            this.tmapDropModeBtnEl.textContent = 'Drop Pod LZ'
-            this.tacticalMapCanvasEl.style.cursor = ''
+            clearMapModes()
             this.hooks?.onTacticalMapClosed?.()
           }
         }
@@ -1157,6 +1214,12 @@ export class Hud {
     }
     this.tiAssaultEl.onclick = () => runWithSelected((id) => g.orderArmyToBase(id, 'assault'))
     this.tiDefendEl.onclick = () => runWithSelected((id) => g.orderArmyToBase(id, 'defend'))
+    this.tiStageAssaultEl.onclick = () => runWithSelected((id) => g.stageAssaultOnBase(id))
+    this.tiSlingArmyEl.onclick = () =>
+      runWithSelected((id) => {
+        const b = g.territory.getBase(id)
+        if (b) g.orbitalSlingArmy(b.spec.center)
+      })
     this.tiRedeployEl.onclick = () => {
       const bid = g.selectedMapBaseId
       if (bid && g.orbitalDropToBase(bid)) this.hooks?.onTacticalMapClosed?.()
@@ -1173,6 +1236,18 @@ export class Hud {
     this.tiDirCraterJdamEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'crater_jdam'))
     this.tiDirCraterNovaEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'crater_nova'))
     this.tiDirPatrolEl.onclick = () => runWithSelected((id) => g.runDirectorAction(id, 'spawn_patrol'))
+    this.tiDirConvoyEl.onclick = () => {
+      g.spawnCorridorConvoy()
+      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+    }
+    this.tiDirCrucibleEl.onclick = () => {
+      g.spawnCrucibleDrop()
+      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+    }
+    this.tiDirDistressEl.onclick = () => {
+      g.spawnDistressFlare()
+      renderTacticalMap(this.tacticalMapCanvasEl, g, true, this.hoveredMapId, this.mapView)
+    }
 
     // Sector 06 Open-World Sandbox settings bindings in Command Center
     selectEl('patrolDensity').onchange = () => {
@@ -1181,6 +1256,10 @@ export class Hud {
     }
     selectEl('syndicateAggression').onchange = () => {
       s.syndicateAggression = selectEl('syndicateAggression').value as OpenWorldAggression
+      this.refreshModifiedIndicators()
+    }
+    selectEl('corridorEvents').onchange = () => {
+      s.corridorEvents = selectEl('corridorEvents').value as OpenWorldCorridorEvents
       this.refreshModifiedIndicators()
     }
     selectEl('redeployStyle').onchange = () => {
@@ -1965,6 +2044,16 @@ export class Hud {
       (v) => (s.syndicateAggression = v as OpenWorldAggression),
     )
     addSelectRow(
+      'Corridor events',
+      [
+        ['off', 'Off'],
+        ['standard', 'Standard'],
+        ['high', 'High'],
+      ],
+      s.corridorEvents,
+      (v) => (s.corridorEvents = v as OpenWorldCorridorEvents),
+    )
+    addSelectRow(
       'Redeploy style',
       [
         ['pod', 'Drop-Pod'],
@@ -2432,6 +2521,7 @@ export class Hud {
     el('add').hidden = isMission
     selectEl('patrolDensity').value = s.patrolDensity
     selectEl('syndicateAggression').value = s.syndicateAggression
+    selectEl('corridorEvents').value = s.corridorEvents
     selectEl('redeployStyle').value = s.redeployStyle
     input('freeSandboxRepairs').checked = s.freeSandboxRepairs
     input('superMobility').checked = s.superMobility
@@ -2499,7 +2589,13 @@ export class Hud {
           : base.status === 'destroyed'
             ? 'destroyed'
             : 'hostile'
-    this.tiMetaEl.textContent = `${bp?.regionLabel ?? 'FRONTIER'} · TIER ${base.spec.tier} · ${base.spec.perkSummary}`
+    const disruptedSec = Math.ceil(sh?.getBaseDisruptionRemaining(base.spec.id) ?? 0)
+    const starvedSec = Math.ceil(ow.director.getBaseStarvedRemaining(base.spec.id))
+    const statusExtras: string[] = []
+    if (disruptedSec > 0) statusExtras.push(`AA/TURRETS DISRUPTED (${disruptedSec}s)`)
+    if (starvedSec > 0) statusExtras.push(`SUPPLY STARVED (${starvedSec}s)`)
+    this.tiMetaEl.textContent = `${bp?.regionLabel ?? 'FRONTIER'} · TIER ${base.spec.tier} · ${base.spec.perkSummary}${statusExtras.length > 0 ? ' · ' + statusExtras.join(' · ') : ''}`
+    this.tiStageAssaultEl.disabled = base.status === 'captured' || base.status === 'destroyed'
     this.tiStatsEl.hidden = false
     this.tiActionsEl.hidden = false
     this.tiDirectorEl.hidden = !g.settings.devToolsEnabled
@@ -4285,8 +4381,14 @@ export class Hud {
       this.tacticalMapOverlayEl.hidden = hideTmap
       if (hideTmap) {
         this.mapDropMode = false
+        this.mapSlingMode = false
+        this.mapBeaconMode = false
         this.tmapDropModeBtnEl.classList.remove('dropArmed')
         this.tmapDropModeBtnEl.textContent = 'Drop Pod LZ'
+        this.tmapSlingModeBtnEl.classList.remove('dropArmed')
+        this.tmapSlingModeBtnEl.textContent = 'Orbital Sling'
+        this.tmapBeaconModeBtnEl.classList.remove('dropArmed')
+        this.tmapBeaconModeBtnEl.textContent = 'Rally Beacon'
         this.tacticalMapCanvasEl.style.cursor = ''
         this.mapDragging = false
         this.mapDragged = false
@@ -4300,6 +4402,8 @@ export class Hud {
         this.tmapFrontierBarEl.hidden = !g.territory.active
         this.tmapHintEl.hidden = !g.territory.active
         this.tmapDropModeBtnEl.hidden = !isOw
+        this.tmapSlingModeBtnEl.hidden = !isOw
+        this.tmapBeaconModeBtnEl.hidden = !isOw
         this.tmapCenterBtnEl.hidden = !isOw
         this.tmapZoomResetBtnEl.hidden = !isOw
         this.tmapSaveBtnEl.hidden = !isOw
