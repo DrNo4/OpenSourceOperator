@@ -238,13 +238,56 @@ export class WorldDirector {
   }
 
   private seedInitialPatrols() {
-    // 1 friendly Aegis scout patrol departing north from Home FOB toward Dustgate
-    this.spawnPatrolBetween('fob_home', 'dustgate', 'friendly', 0.35)
+    // 1 friendly Aegis vanguard fireteam staged just behind the Home FOB forward barricades facing the South Highway Blockade
+    this.spawnPatrolBetween('fob_home', 'dustgate', 'friendly', 0.095)
     // 4 Syndicate patrols walking connected hostile highways
     this.spawnPatrolBetween('dustgate', 'saltwind', 'enemy', 0.5)
     this.spawnPatrolBetween('dustgate', 'valkyrie', 'enemy', 0.55)
     this.spawnPatrolBetween('ironworks', 'sunbreak', 'enemy', 0.45)
     this.spawnPatrolBetween('redstone', 'blackridge', 'enemy', 0.5)
+  }
+
+  /**
+   * Synchronously hydrate virtual squads already inside HYDRATE_DIST on Frame 0 (avoids 0.45s pop-in at spawn).
+   * Marks enemy squads already facing a nearby friendly vanguard (<= 56m) as `combatHot` for balanced immediate firefights.
+   */
+  collectImmediateHydrations(
+    focusPos: Vec,
+    maxEnemyBots = 32,
+    maxFriendlyBots = 24,
+  ): { squad: VirtualSquad; combatHot: boolean }[] {
+    const out: { squad: VirtualSquad; combatHot: boolean }[] = []
+    let projEnemy = 0
+    let projFriendly = 0
+    const sorted = [...this.squads].sort(
+      (a, b) =>
+        Math.hypot(a.pos.x - focusPos.x, a.pos.z - focusPos.z) -
+        Math.hypot(b.pos.x - focusPos.x, b.pos.z - focusPos.z),
+    )
+    for (let i = 0; i < sorted.length; i++) {
+      const sq = sorted[i]
+      if (sq.hydrated || sq.members.length === 0) continue
+      const d = Math.hypot(sq.pos.x - focusPos.x, sq.pos.z - focusPos.z)
+      if (d > HYDRATE_DIST) break
+      if (sq.team === 'enemy') {
+        if (projEnemy + sq.members.length > maxEnemyBots) continue
+        projEnemy += sq.members.length
+      } else {
+        if (projFriendly + sq.members.length > maxFriendlyBots) continue
+        projFriendly += sq.members.length
+      }
+      sq.hydrated = true
+      const combatHot =
+        sq.team === 'enemy' &&
+        this.squads.some(
+          (other) =>
+            other.team === 'friendly' &&
+            other.members.length > 0 &&
+            Math.hypot(other.pos.x - sq.pos.x, other.pos.z - sq.pos.z) <= 56,
+        )
+      out.push({ squad: sq, combatHot })
+    }
+    return out
   }
 
   spawnPatrolBetween(

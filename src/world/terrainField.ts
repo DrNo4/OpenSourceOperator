@@ -302,7 +302,7 @@ export const OPEN_WORLD_BASE_MAP = new Map<string, OpenWorldBaseBlueprint>(
 // ----------------------------------------------------------------------------
 export const OPEN_WORLD_MINOR_POIS: readonly MinorPoiBlueprint[] = [
   // 5 Destructible Highway Roadblocks
-  { id: 'poi_rb_south', kind: 'roadblock', label: 'SOUTH HIGHWAY BLOCKADE', x: 0, z: 285, yaw: 0, supplyReward: 40, guardCount: 3, region: 'sunstone' },
+  { id: 'poi_rb_south', kind: 'roadblock', label: 'SOUTH HIGHWAY BLOCKADE', x: 0, z: 348, yaw: 0, supplyReward: 45, guardCount: 4, region: 'sunstone' },
   { id: 'poi_rb_se', kind: 'roadblock', label: 'SALT TRAIL CHECKPOINT', x: 152, z: 312, yaw: -0.78, supplyReward: 40, guardCount: 3, region: 'alkali' },
   { id: 'poi_rb_west', kind: 'roadblock', label: 'MESA SWITCHBACK GATE', x: -162, z: 118, yaw: 1.35, supplyReward: 45, guardCount: 4, region: 'redrock' },
   { id: 'poi_rb_east', kind: 'roadblock', label: 'REFINERY ACCESS GATE', x: 178, z: 48, yaw: -0.95, supplyReward: 45, guardCount: 4, region: 'alkali' },

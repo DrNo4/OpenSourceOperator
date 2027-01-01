@@ -23,6 +23,7 @@ import {
   type ResolvedObjectiveHudState,
   type Sandbox,
   type SandboxSettings,
+  type UnitMarkerMode,
   type VitalOverlayMode,
 } from './sandbox'
 import type { HitZone } from './anatomy'
@@ -162,7 +163,7 @@ const RESET_GROUPS: Record<string, readonly (keyof SandboxSettings)[]> = {
   forces: ['reinforcementSize', 'friendlyResilience', 'friendlyCapOverride', 'enemyReinforcements', 'counterRaids', 'friendlyFire', 'respawn', 'respawnTime'],
   world: ['patrolDensity', 'syndicateAggression', 'redeployStyle', 'freeSandboxRepairs'],
   camera: ['third', 'crouchMode', 'sensitivity', 'adsSensMult', 'fov', 'invertY'],
-  display: ['quality', 'volume', 'tint', 'objectiveHud', 'hints'],
+  display: ['quality', 'volume', 'tint', 'objectiveHud', 'unitMarkers', 'ballisticsHud', 'hints'],
 }
 
 const TAB_SETTINGS_MAP: Partial<Record<CommandTab, readonly (keyof SandboxSettings)[]>> = {
@@ -243,6 +244,7 @@ const checks = [
   'respawn',
   'god',
   'hints',
+  'ballisticsHud',
   'enemyRockets',
   'enemyCombos',
   'friendlyFire',
@@ -280,6 +282,7 @@ function formatMissionTime(sec: number): string {
 type MarkerCache = {
   x: number
   y: number
+  minimal: boolean
   clotting: boolean
   qrfCall: boolean
   tag: string
@@ -1269,6 +1272,11 @@ export class Hud {
       g.setObjectiveHud(selectEl('objectiveHud').value as ObjectiveHudMode, false)
       this.refreshModifiedIndicators()
     }
+    selectEl('unitMarkers').onchange = () => {
+      s.unitMarkers = selectEl('unitMarkers').value as UnitMarkerMode
+      this.refreshModifiedIndicators()
+      if (this.qdOpen) this.renderQuickDrawerBody()
+    }
     selectEl('quality').onchange = () => {
       s.quality = +selectEl('quality').value
       this.refreshModifiedIndicators()
@@ -1964,6 +1972,16 @@ export class Hud {
       s.redeployStyle,
       (v) => (s.redeployStyle = v as OpenWorldRedeployStyle),
     )
+    addSelectRow(
+      'Unit markers',
+      [
+        ['off', 'Off (Clean)'],
+        ['minimal', 'Minimal'],
+        ['full', 'Full AI Tags'],
+      ],
+      s.unitMarkers,
+      (v) => (s.unitMarkers = v as UnitMarkerMode),
+    )
     const freeRow = document.createElement('div')
     freeRow.className = 'qdMiniPills'
     const freeBtn = document.createElement('button')
@@ -2394,6 +2412,7 @@ export class Hud {
     selectEl('view').selectedIndex = +s.third
     selectEl('crouchMode').value = s.crouchMode
     selectEl('objectiveHud').value = s.objectiveHud
+    selectEl('unitMarkers').value = s.unitMarkers
     for (const def of SLIDER_DEFS) {
       const inp = input(def.id)
       inp.value =
@@ -2558,6 +2577,14 @@ export class Hud {
 
   private markers() {
     const g = this.g
+    const effectiveMode: UnitMarkerMode = g.settings.debugOverlay ? 'full' : g.settings.unitMarkers
+    if (effectiveMode === 'off') {
+      for (const b of g.bots) {
+        if (!b.marker.hidden) b.marker.hidden = true
+      }
+      return
+    }
+    const isMinimal = effectiveMode === 'minimal'
     const vw = this.vw
     const vh = this.vh
     for (const b of g.bots) {
@@ -2570,6 +2597,7 @@ export class Hud {
         cache = {
           x: NaN,
           y: NaN,
+          minimal: false,
           clotting: false,
           qrfCall: false,
           tag: '',
@@ -2614,6 +2642,11 @@ export class Hud {
 
       if (m.hidden) m.hidden = false
 
+      if (isMinimal !== cache.minimal) {
+        cache.minimal = isMinimal
+        m.classList.toggle('minimal', isMinimal)
+      }
+
       const px = Math.round((_mScreen.x + 1) * 0.5 * vw * 2) / 2
       const py = Math.round((1 - _mScreen.y) * 0.5 * vh * 2) / 2
       if (px !== cache.x || py !== cache.y) {
@@ -2626,6 +2659,19 @@ export class Hud {
       if (clotting !== cache.clotting) {
         cache.clotting = clotting
         m.classList.toggle('clotting', clotting)
+      }
+
+      if (isMinimal) {
+        if (cache.tag !== '') {
+          cache.tag = ''
+          cache.tagEl.textContent = ''
+          cache.tagEl.hidden = true
+        }
+        if (cache.qrfCall) {
+          cache.qrfCall = false
+          m.classList.toggle('qrf-call', false)
+        }
+        continue
       }
 
       const tag =
@@ -2771,7 +2817,8 @@ export class Hud {
   private ballistics() {
     const g = this.g
     const rep = g.lastHit
-    const hide = !rep || g.time - rep.time > 4.6
+    const showCard = g.settings.ballisticsHud || g.settings.debugOverlay
+    const hide = !showCard || !rep || g.time - rep.time > 4.6
     if (hide !== this.lastBallisticsHidden) {
       this.lastBallisticsHidden = hide
       this.ballisticsEl.hidden = hide
@@ -3195,8 +3242,20 @@ export class Hud {
       }
 
       // 3D World Waypoint: prioritize Under-Raid base -> Actively Capturing Core -> Nearest Hostile Core!
+      // In Sector 06 Open World, keep distant passive base pills off the horizon unless approaching (<= 150m),
+      // actively capturing/defending, expanded tracker, or [F3] debug overlay (and hide when tracker is hidden via [O]).
       const wpBase = raidBase ?? capBase ?? tr.findNearestHostileBase(g.renderPosition)
-      if (wpBase && !tr.completed) {
+      const showWp =
+        !!wpBase &&
+        !tr.completed &&
+        (!isFullOpenWorld ||
+          (trackerDisplay !== 'hidden' &&
+            (wpBase.underRaid ||
+              wpBase.status === 'capturing' ||
+              trackerDisplay === 'expanded' ||
+              g.settings.debugOverlay ||
+              g.renderPosition.distanceTo(wpBase.spec.corePos) <= 150)))
+      if (showWp && wpBase) {
         const wpLbl = wpBase.underRaid
           ? `! DEFEND ${wpBase.spec.shortName}`
           : wpBase.status === 'capturing'
