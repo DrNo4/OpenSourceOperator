@@ -82,8 +82,8 @@ export type SectorMeta = {
 }
 
 /**
- * Registry of all playable sectors / test levels selectable from the [M] Sector Select Menu
- * and the [Esc] settings menu. Adding a new test level is as simple as adding an entry here
+ * Registry of all playable sectors / test levels selectable from the [F2] Sector Select tab
+ * and the [Esc] Tactical Command Center. Adding a new test level is as simple as adding an entry here
  * and wiring its builder in Sandbox.mountSector().
  */
 export const SECTOR_CATALOG: readonly SectorMeta[] = [
@@ -410,7 +410,7 @@ export function buildFieldConsole(
     c.fillText(subline, 26, 134)
     c.fillStyle = '#9bb6c9'
     c.font = '700 22px Barlow, sans-serif'
-    c.fillText('PRESS [F] TO DEPLOY  ·  OR [M] ANYTIME', 26, 188)
+    c.fillText('PRESS [F] TO DEPLOY  ·  OR [F2] ANYTIME', 26, 188)
     // Tactical telemetry bars
     c.fillStyle = accentHex
     for (let i = 0; i < 12; i++) {

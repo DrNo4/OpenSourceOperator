@@ -281,8 +281,12 @@
         <div id="compass"><div id="ticks"></div></div>
         <div id="stats">
           <svg><use href="#skull" /></svg><span id="kills">00</span> <i></i><span id="fps">— FPS</span><i></i>
-          <button id="modeToggle" aria-label="Open Sector and Level Select Menu">
-            <kbd>M</kbd><span id="modeLabel">SECTORS</span>
+          <button id="tuneToggle" aria-label="Toggle Live Quick-Tune Drawer (F1)">
+            <kbd>F1</kbd><span>TUNE</span>
+          </button>
+          <i id="tuneSep"></i>
+          <button id="modeToggle" aria-label="Open Sector and Level Select Menu (F2)">
+            <kbd>F2</kbd><span id="modeLabel">SECTORS</span>
           </button>
           <i></i>
           <button id="combatToggle" class="passive" aria-label="Toggle live soldier combat">
@@ -297,7 +301,7 @@
             <svg><use href="#fullscreen" /></svg>
           </button>
           <i></i>
-          <button id="pause" aria-label="Pause and tune sandbox"><kbd>ESC</kbd><span>MENU</span></button>
+          <button id="pause" aria-label="Pause and open Command Center"><kbd>ESC</kbd><span>MENU</span></button>
         </div>
         <div id="markers"></div>
         <div id="waypoints">
@@ -362,7 +366,7 @@
             <div class="debriefActions">
               <button id="debriefReplay">Replay <kbd>R</kbd></button>
               <button id="debriefRoam">Free Roam</button>
-              <button id="debriefSectors">Sectors <kbd>M</kbd></button>
+              <button id="debriefSectors">Sectors <kbd>F2</kbd></button>
               <button id="debriefSandbox">Sandbox</button>
             </div>
           </div>
@@ -441,7 +445,7 @@
           </button>
         </div>
         <div id="help">
-          <div>Level / Sector select <kbd>M</kbd></div>
+          <div id="helpTuneHint">Quick-Tune / Sectors <kbd>F1</kbd> <kbd>F2</kbd></div>
           <div>Tactical map <kbd>TAB</kbd></div>
           <div>Combat on / off <kbd>H</kbd></div>
           <div>Bullet time <kbd>E</kbd></div>
@@ -466,282 +470,876 @@
           <div id="mag"><div></div></div>
         </div>
       </div>
-      <section id="menu" hidden>
-        <div class="panel">
-          <header>
-            <div class="brand"><i></i>Super<span>Soldier</span></div>
-            <div class="headerActions">
-              <button id="menuFullscreen" type="button">Fullscreen <kbd>F11</kbd></button>
-              <button id="resume">Resume <kbd>ESC</kbd></button>
-            </div>
-          </header>
-          <div class="columns">
-            <div>
-              <h2>Super Soldier &amp; tuning</h2>
-              <label
-                >Soldier class
-                <select id="archetype">
-                  <option value="vanguard">Vanguard — Tactical</option>
-                  <option value="juggernaut">Juggernaut — Heavy</option>
-                  <option value="arc">Arc-Soldier — Bio-Electric</option>
-                  <option value="reaper">Reaper — Reflex Blade</option>
-                </select></label
-              >
-              <p id="archSummary"></p>
-              <div id="sliders"></div>
-              <label
-                >Grenade supply
-                <select id="grenadeSupply">
-                  <option value="unlimited" selected>Unlimited (∞)</option>
-                  <option value="tactical">Tactical (4 Frag · 2 HE ea · 1 Nova)</option>
-                  <option value="1">1 per type</option>
-                  <option value="2">2 per type</option>
-                  <option value="3">3 per type</option>
-                  <option value="4">4 per type</option>
-                  <option value="6">6 per type</option>
-                  <option value="8">8 per type</option>
-                  <option value="12">12 per type</option>
-                  <option value="0">0 (Disabled)</option>
-                </select></label
-              >
-              <label
-                >Nova drone delivery
-                <select id="novaDelivery">
-                  <option value="auto" selected>Auto (By level)</option>
-                  <option value="player">Player rocket-drone</option>
-                  <option value="orbit">Orbital drone (Above)</option>
-                </select></label
-              >
-              <label
-                >Vital zone optics
-                <select id="vitalOverlay">
-                  <option value="bt" selected>During Bullet Time</option>
-                  <option value="always">Always visible</option>
-                  <option value="off">Off</option>
-                </select></label
-              >
-              <label
-                >Camera
-                <select id="view">
-                  <option>First person</option>
-                  <option>Third person</option>
-                </select></label
-              >
-              <label
-                >Crouch mode
-                <select id="crouchMode">
-                  <option value="hold" selected>Hold (Left Ctrl)</option>
-                  <option value="toggle">Toggle (Tap Left Ctrl · Avoids Ctrl+W)</option>
-                </select></label
-              >
-              <label>Armor accent <input id="tint" type="color" value="#ff7824" /></label>
-              <label
-                >Render scale
-                <select id="quality">
-                  <option value="0.7">70%</option>
-                  <option value="1" selected>100%</option>
-                  <option value="1.5">150%</option>
-                </select></label
-              >
-              <button id="defaults">Restore defaults</button>
-            </div>
-            <div>
-              <h2>Range &amp; sector controls</h2>
-              <label
-                >Active sector
-                <select id="sectorMode">
-                  <option value="sandbox" selected>Dustfall Range — Sandbox</option>
-                  <option value="mission">Blackglass Compound — Sabotage &amp; HVT</option>
-                  <option value="airstrike">Ironspire Vault — Blueprint &amp; Air Strike</option>
-                  <option value="stronghold">Redrock Basin — Open-World Stronghold Assault</option>
-                  <option value="frontier">Iron Mesa Frontier — 4-Base Open-World Territory</option>
-                  <option value="openworld">Redrock Expanse — 1.2 km Full Open-World Sandbox</option>
-                </select></label
-              >
-              <label id="squadRow"
-                >Target squad
-                <select id="squad">
-                  <option value="mixed" selected>Mixed squad (6 classes)</option>
-                  <option value="rifleman">Infantry riflemen</option>
-                  <option value="recon">Recon scouts (unarmored)</option>
-                  <option value="heavy">Heavy breachers (armored)</option>
-                  <option value="medic">Field medics</option>
-                  <option value="marksman">Designated marksmen</option>
-                  <option value="grenadier">Assault grenadiers</option>
-                </select></label
-              >
-              <label
-                >Soldier AI
-                <select id="aiLevel">
-                  <option value="standard">Standard (Classic)</option>
-                  <option value="advanced" selected>Advanced (Smart Squad)</option>
-                  <option value="apex">Apex (Spec-Ops)</option>
-                </select></label
-              >
-              <p id="aiSummary"></p>
-              <label
-                >Outpost threat
-                <select id="threatTier">
-                  <option value="garrison">Tier 1 · Garrison (Easy)</option>
-                  <option value="hardened">Tier 2 · Hardened Outpost (Medium)</option>
-                  <option value="supersoldier" selected>Tier 3 · Super Soldier Force (Hard)</option>
-                  <option value="citadel">Tier 4 · Apex Citadel (Extreme)</option>
-                </select></label
-              >
-              <p id="threatSummary"></p>
-              <div id="enemySliders"></div>
-              <label>Enemy rockets <input id="enemyRockets" type="checkbox" checked /></label>
-              <label>Super Soldier weapon combos <input id="enemyCombos" type="checkbox" checked /></label>
-              <label class="sliderRow" id="reinforcementSizeRow">
-                <span>Reinforcement squad size</span>
-                <input id="reinforcementSize" type="range" min="1" max="8" step="1" value="4" />
-                <output id="reinforcementSizeOut">4</output>
-              </label>
-              <label
-                >Friendly resilience
-                <select id="friendlyResilience">
-                  <option value="standard" selected>Standard (Mortal fireteam)</option>
-                  <option value="hardened">Hardened (2× durability)</option>
-                  <option value="supersoldier">Super Soldier (Vitals only)</option>
-                </select></label
-              >
-              <label
-                >Enemy reinforcements
-                <select id="enemyReinforcements">
-                  <option value="missions" selected>Missions (Blackglass &amp; Ironspire)</option>
-                  <option value="all">All sectors (+Sandbox auto-waves)</option>
-                  <option value="off">Off</option>
-                </select></label
-              >
-              <label>Syndicate counter-raids <input id="counterRaids" type="checkbox" checked /></label>
-              <div id="openWorldSettings" class="openWorldSettings" hidden>
-                <h3>Open-World Sandbox (Sector 06)</h3>
-                <label
-                  >Roving patrol density
-                  <select id="patrolDensity">
-                    <option value="off">Off</option>
-                    <option value="low">Low</option>
-                    <option value="standard" selected>Standard</option>
-                    <option value="high">High</option>
-                  </select></label
-                >
-                <label
-                  >Syndicate aggression
-                  <select id="syndicateAggression">
-                    <option value="off">Off (Peaceful)</option>
-                    <option value="low">Low</option>
-                    <option value="standard" selected>Standard</option>
-                    <option value="relentless">Relentless</option>
-                  </select></label
-                >
-                <label
-                  >Orbital redeploy style
-                  <select id="redeployStyle">
-                    <option value="pod" selected>Orbital Drop-Pod Descent</option>
-                    <option value="instant">Instant Teleport</option>
-                  </select></label
-                >
-                <label>Free sandbox repairs &amp; drops <input id="freeSandboxRepairs" type="checkbox" /></label>
-                <label>Super Soldier Overdrive &amp; Glide <input id="superMobility" type="checkbox" checked /></label>
-                <label class="sliderRow">
-                  <span>Overdrive sprint boost</span>
-                  <input id="overdriveMult" type="range" min="1.0" max="2.0" step="0.05" value="1.35" />
-                  <output id="overdriveMultOut">1.35×</output>
-                </label>
-                <div class="actions">
-                  <button type="button" id="owSaveBtn">Save World</button>
-                  <button type="button" id="owLoadBtn">Load World</button>
-                  <button type="button" id="owClearSaveBtn">Clear Save</button>
-                </div>
-              </div>
-              <label>Friendly fire <input id="friendlyFire" type="checkbox" /></label>
-              <label>Hostile soldiers <input id="hostile" type="checkbox" /></label>
-              <label id="respawnRow"
-                >Auto-respawn soldiers <input id="respawn" type="checkbox" checked
-              /></label>
-              <label class="sliderRow" id="respawnTimeRow">
-                <span>Respawn time</span>
-                <input id="respawnTime" type="range" min="0" max="10" step="1" />
-                <output id="respawnTimeOut"></output>
-              </label>
-              <label>Invulnerable <input id="god" type="checkbox" /></label>
-              <label>Show key hints <input id="hints" type="checkbox" checked /></label>
-              <label>Tactical debug overlay [F3] <input id="debugOverlay" type="checkbox" /></label>
-              <div class="actions">
-                <button id="add">Add soldier</button>
-                <button id="callQrf">Call Enemy QRF</button>
-                <button id="reset">Reset range</button>
-              </div>
-              <div class="rules">
-                <strong>Super Soldier physiology:</strong> All units clot instantly — limb and outer-torso
-                hits wound, fracture, or dismember depending on weapon trauma without bleeding out. Standard
-                5.56mm rifles, experimental HV-AP pistol rounds, bio-arc blasts, and blunt rams kill or wound
-                cleanly; heavy anti-materiel calibers, close-range buckshot, and blades sever limbs and
-                rupture vitals. Hit <b>head</b> or <b>heart core</b> for an instant kill.
-              </div>
-              <h2>Field guide</h2>
-              <dl>
-                <dt>Mouse / arrows</dt>
-                <dd>Look around</dd>
-                <dt>WASD / Shift / Space</dt>
-                <dd>Move / sprint / jump</dd>
-                <dt>Left Ctrl</dt>
-                <dd>Crouch / cover (Hold or Toggle)</dd>
-                <dt>F11</dt>
-                <dd>Fullscreen (locks Ctrl+W in Chromium)</dd>
-                <dt>E · Middle mouse</dt>
-                <dd>Toggle Bullet Time</dd>
-                <dt>H</dt>
-                <dd>Toggle soldiers engaging on / off</dd>
-                <dt>M</dt>
-                <dd>Open Sector / Level Select Menu</dd>
-                <dt>1–6 · Wheel</dt>
-                <dd>Weapon groups &amp; Air / Nova Strike [6]</dd>
-                <dt>B</dt>
-                <dd>Switch ammo / Nova drone mode</dd>
-                <dt>G (hold aim) · LMB/R · RMB</dt>
-                <dd>Throw / cook · Drone designate</dd>
-                <dt>T</dt>
-                <dd>Cycle ordnance (Frag · HE · HE Drones · Nova)</dd>
-                <dt>X (tap / hold aim)</dt>
-                <dd>Call orbital drop-pod reinforcements</dd>
-                <dt>Z · C</dt>
-                <dd>Ping squad assault target · Cycle squad order</dd>
-                <dt>Tab</dt>
-                <dd>Toggle Strategic Battle Map</dd>
-                <dt>Left / Right mouse</dt>
-                <dd>Fire or strike / ADS or alt</dd>
-                <dt>Q</dt>
-                <dd>Dash · melee rush</dd>
-                <dt>F / Left mouse</dt>
-                <dd>Interact terminal or grab / throw</dd>
-                <dt>R / V</dt>
-                <dd>Reload or flourish / change view</dd>
-                <dt>F3</dt>
-                <dd>Tactical debug &amp; telemetry overlay</dd>
-              </dl>
-            </div>
+      <aside id="quickDrawer" hidden aria-label="Live Playtest Quick-Tune Drawer">
+        <div class="qdHeader">
+          <div class="qdTitleWrap">
+            <span class="qdDot"></span>
+            <span class="qdTitle">LIVE TUNER</span>
+            <kbd>F1</kbd>
+          </div>
+          <div class="qdHeadBtns">
+            <button type="button" id="qdPin" class="qdChipBtn" title="Pin drawer while shooting">AUTO</button>
+            <button type="button" id="qdOpenFull" class="qdChipBtn" title="Open Full Command Center (Esc)">FULL</button>
+            <button type="button" id="qdClose" class="qdCloseBtn" aria-label="Close Quick-Tune Drawer">✕</button>
           </div>
         </div>
-      </section>
-      <section id="levelMenu" hidden>
-        <div class="panel levelPanel">
-          <header>
-            <div class="levelHead">
+        <div class="qdToggleRow">
+          <button type="button" id="qdCombat" class="qdPill">COMBAT</button>
+          <button type="button" id="qdGod" class="qdPill">GOD</button>
+          <button type="button" id="qdInfAmmo" class="qdPill">INF AMMO</button>
+          <button type="button" id="qdDebug" class="qdPill">F3 HUD</button>
+        </div>
+        <div class="qdActionGrid">
+          <button type="button" id="qdHeal" class="qdActBtn accent">Heal &amp; Resupply</button>
+          <button type="button" id="qdPods" class="qdActBtn">+Drop Pods</button>
+          <button type="button" id="qdQrf" class="qdActBtn">+Enemy QRF</button>
+          <button type="button" id="qdCorpses" class="qdActBtn">Clear Corpses</button>
+          <button type="button" id="qdCraters" class="qdActBtn">Clear Craters</button>
+          <button type="button" id="qdExtraAction" class="qdActBtn">+Soldier</button>
+        </div>
+        <div id="qdTabs" class="qdTabs" role="tablist">
+          <button type="button" class="qdTab active" data-qdtab="playstyle" role="tab">Playstyle</button>
+          <button type="button" class="qdTab" data-qdtab="move" role="tab">Move</button>
+          <button type="button" class="qdTab" data-qdtab="combat" role="tab">Combat</button>
+          <button type="button" class="qdTab" data-qdtab="ai" role="tab">AI</button>
+          <button type="button" class="qdTab" data-qdtab="world" role="tab">World</button>
+        </div>
+        <div id="qdBody" class="qdBody"></div>
+        <div class="qdFooter">
+          <span id="qdTelemetry">LIVE · 0.0 m/s · Y 0.0m</span>
+          <span id="qdHint">CLICK CANVAS TO TEST</span>
+        </div>
+      </aside>
+      <section id="menu" hidden>
+        <div class="ccShell">
+          <header class="ccTop">
+            <div class="ccTopLeft">
               <div class="brand"><i></i>Super<span>Soldier</span></div>
-              <span class="levelSub">SECTOR &amp; LEVEL SELECT</span>
+              <div class="ccMetaStrip">
+                <span id="ccSectorChip" class="ccChip sector">SECTOR 01 · DUSTFALL RANGE</span>
+                <span id="ccClassChip" class="ccChip arch">VANGUARD</span>
+                <span id="ccThreatChip" class="ccChip threat">T3 SUPER SOLDIER</span>
+                <span id="ccModChip" class="ccChip mod" hidden>0 MODIFIED</span>
+              </div>
             </div>
-            <button id="levelClose">Resume <kbd>M</kbd></button>
+            <div class="ccSearchWrap" id="ccSearchWrap">
+              <input
+                id="ccSearch"
+                type="search"
+                placeholder="Search settings, sliders, AI, open world..."
+                autocomplete="off"
+                spellcheck="false"
+                aria-label="Search settings"
+              />
+              <span id="ccSearchCount" hidden></span>
+              <button type="button" id="ccSearchClear" hidden aria-label="Clear search">✕</button>
+            </div>
+            <div class="ccTopRight">
+              <label class="ccDevSwitch" title="Toggle Sandbox / Dev Workbench tools (ON for dev testing, OFF to preview clean player pause menu)">
+                <input id="devToolsEnabled" type="checkbox" checked />
+                <span class="ccSwitchTrack"><i></i></span>
+                <span class="ccDevLabel">DEV TOOLS</span>
+              </label>
+              <button type="button" id="menuFullscreen" class="ccBtnGhost">Fullscreen <kbd>F11</kbd></button>
+              <button type="button" id="defaults" class="ccBtnGhost">
+                <span>Restore defaults</span>
+                <em id="defaultsBadge" hidden>0</em>
+              </button>
+              <button type="button" id="resume">Resume <kbd>ESC</kbd></button>
+            </div>
           </header>
-          <p class="levelIntro">
-            Choose a live sandbox or mission test sector. All Super Soldier tuning sliders, classes, and
-            weapons — including the <b>[6] LD-9 Valkyrie Air Strike Designator</b> — carry across every level.
-          </p>
-          <div class="levelThreatWrap">
-            <span class="levelThreatLabel">OUTPOST THREAT TIER</span>
-            <div id="levelThreatBar" class="levelThreatBar"></div>
+
+          <div id="ccActionBar" class="ccActionBar">
+            <span class="ccActGroupLabel">LIVE ACTIONS</span>
+            <button type="button" id="ccActCombat" class="ccQuickBtn">
+              <b class="ccLed"></b><span>Combat: PASSIVE</span><kbd>H</kbd>
+            </button>
+            <button type="button" id="ccActGod" class="ccQuickBtn"><span>God Mode</span></button>
+            <button type="button" id="ccActInfAmmo" class="ccQuickBtn"><span>Inf Ammo</span></button>
+            <i class="ccActSep"></i>
+            <button type="button" id="ccActHeal" class="ccQuickBtn accent">Heal &amp; Resupply</button>
+            <button type="button" id="ccActPods" class="ccQuickBtn">+Drop Pods</button>
+            <button type="button" id="callQrf" class="ccQuickBtn">Call Enemy QRF</button>
+            <button type="button" id="add" class="ccQuickBtn">Add soldier</button>
+            <i class="ccActSep"></i>
+            <button type="button" id="ccActCorpses" class="ccQuickBtn">Clear Corpses</button>
+            <button type="button" id="ccActCraters" class="ccQuickBtn">Clear Craters</button>
+            <button type="button" id="reset" class="ccQuickBtn danger">Reset range</button>
           </div>
-          <div id="levelGrid" class="levelGrid"></div>
+
+          <div class="ccBody">
+            <nav id="ccNav" class="ccNav" aria-label="Command Center Navigation">
+              <div class="ccNavSection">
+                <div class="ccNavGroup">OPERATIONS</div>
+                <button type="button" class="ccNavBtn active" data-tab="overview">
+                  <span class="ccNavTitle">Overview</span>
+                  <span class="ccNavSub">Status · Class · Presets</span>
+                </button>
+                <button type="button" class="ccNavBtn" data-tab="sectors">
+                  <span class="ccNavRow">
+                    <span class="ccNavTitle">Sectors &amp; Worlds</span>
+                    <kbd>F2</kbd>
+                  </span>
+                  <span class="ccNavSub">Sector 06 Main + Labs</span>
+                </button>
+              </div>
+
+              <div class="ccNavSection" data-dev-only="true">
+                <div class="ccNavGroup">PLAYTEST WORKBENCH</div>
+                <button type="button" class="ccNavBtn" data-tab="operator">
+                  <span class="ccNavRow">
+                    <span class="ccNavTitle">Operator &amp; Mobility</span>
+                    <em class="ccTabBadge" data-badge="operator" hidden></em>
+                  </span>
+                  <span class="ccNavSub">Movement · Bullet Time · Exo</span>
+                </button>
+                <button type="button" class="ccNavBtn" data-tab="arsenal">
+                  <span class="ccNavRow">
+                    <span class="ccNavTitle">Arsenal &amp; Destruction</span>
+                    <em class="ccTabBadge" data-badge="arsenal" hidden></em>
+                  </span>
+                  <span class="ccNavSub">Ordnance · Gore · Cooldowns</span>
+                </button>
+                <button type="button" class="ccNavBtn" data-tab="ai">
+                  <span class="ccNavRow">
+                    <span class="ccNavTitle">AI, Squads &amp; Threat</span>
+                    <em class="ccTabBadge" data-badge="ai" hidden></em>
+                  </span>
+                  <span class="ccNavSub">Threat Tiers · Fireteams · QRF</span>
+                </button>
+                <button type="button" class="ccNavBtn" data-tab="world">
+                  <span class="ccNavRow">
+                    <span class="ccNavTitle">Open World &amp; Director</span>
+                    <em class="ccTabBadge" data-badge="world" hidden></em>
+                  </span>
+                  <span class="ccNavSub">A-Life · Warp · Save · Debug</span>
+                </button>
+                <button type="button" class="ccNavBtn" data-tab="presets">
+                  <span class="ccNavTitle">Presets &amp; Config</span>
+                  <span class="ccNavSub">Profiles · JSON Export</span>
+                </button>
+              </div>
+
+              <div class="ccNavSection">
+                <div class="ccNavGroup">SYSTEM</div>
+                <button type="button" class="ccNavBtn" data-tab="settings">
+                  <span class="ccNavRow">
+                    <span class="ccNavTitle">Display &amp; Audio</span>
+                    <em class="ccTabBadge" data-badge="settings" hidden></em>
+                  </span>
+                  <span class="ccNavSub">Camera · FOV · Sensitivity</span>
+                </button>
+                <button type="button" class="ccNavBtn" data-tab="controls">
+                  <span class="ccNavTitle">Controls &amp; Guide</span>
+                  <span class="ccNavSub">Keybinds · Physiology</span>
+                </button>
+              </div>
+
+              <div class="ccNavFoot" data-dev-only="true">
+                <button type="button" id="ccOpenLiveDrawer" class="ccDrawerLaunch">
+                  <span>Open Live Quick-Tune</span>
+                  <kbd>F1</kbd>
+                </button>
+              </div>
+            </nav>
+
+            <div id="ccMain" class="ccMain">
+              <div id="ccSearchBanner" class="ccSearchBanner" hidden>
+                <span id="ccSearchSummary">Showing matching controls</span>
+                <button type="button" id="ccSearchReset">Exit Search</button>
+              </div>
+
+              <!-- PANE 1: OVERVIEW -->
+              <div class="ccPane active" data-pane="overview">
+                <div class="ccHeroCard">
+                  <div class="ccHeroInfo">
+                    <div id="ccHeroEyebrow" class="ccEyebrow">ACTIVE OPERATION // SECTOR 01</div>
+                    <h2 id="ccHeroTitle" class="ccHeroTitle">DUSTFALL RANGE</h2>
+                    <p id="ccHeroDesc" class="ccHeroDesc"></p>
+                  </div>
+                  <div class="ccHeroActions">
+                    <button type="button" id="ccHeroSectors" class="ccPrimaryBtn">
+                      Switch Sector / World <kbd>F2</kbd>
+                    </button>
+                    <button type="button" id="ccHeroMap" class="ccSecondaryBtn">
+                      Strategic Map <kbd>TAB</kbd>
+                    </button>
+                    <button type="button" id="ccHeroDrawer" class="ccSecondaryBtn" data-dev-only="true">
+                      Live Quick-Tune <kbd>F1</kbd>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="ccStatGrid">
+                  <div class="ccStatTile">
+                    <span>ELIMINATIONS</span>
+                    <strong id="ovKills">00</strong>
+                  </div>
+                  <div class="ccStatTile">
+                    <span>AEGIS ALLIES</span>
+                    <strong id="ovAllies">0 / 24</strong>
+                  </div>
+                  <div class="ccStatTile">
+                    <span>HOSTILES ACTIVE</span>
+                    <strong id="ovEnemies">0</strong>
+                  </div>
+                  <div class="ccStatTile">
+                    <span>TERRITORY / SUPPLIES</span>
+                    <strong id="ovTerritory">SANDBOX</strong>
+                  </div>
+                  <div class="ccStatTile" data-dev-only="true">
+                    <span>CSG CARVES / CORPSES</span>
+                    <strong id="ovCarves">0 / 96 · 0</strong>
+                  </div>
+                </div>
+
+                <div class="ccCard">
+                  <div class="ccCardHead">
+                    <div>
+                      <h3>Super Soldier Class</h3>
+                      <p id="archSummary" class="ccCardSub"></p>
+                    </div>
+                    <span class="ccPillHint">Applies immediately across all sectors</span>
+                  </div>
+                  <div id="ccArchCards" class="ccArchCards"></div>
+                </div>
+
+                <div class="ccCard" data-dev-only="true">
+                  <div class="ccCardHead">
+                    <div>
+                      <h3>Quick Playstyle Presets</h3>
+                      <p class="ccCardSub">
+                        Swap entire feel profiles in one click — or customize &amp; export JSON in the Presets tab.
+                      </p>
+                    </div>
+                    <button type="button" id="ccGoPresets" class="ccMiniLink">Manage All Presets →</button>
+                  </div>
+                  <div id="ccQuickPresets" class="ccQuickPresetStrip"></div>
+                </div>
+
+                <div class="rules">
+                  <strong>Super Soldier physiology:</strong> All units clot instantly — limb and outer-torso
+                  hits wound, fracture, or dismember depending on weapon trauma without bleeding out. Standard
+                  5.56mm rifles, experimental HV-AP pistol rounds, bio-arc blasts, and blunt rams kill or wound
+                  cleanly; heavy anti-materiel calibers, close-range buckshot, and blades sever limbs and
+                  rupture vitals. Hit <b>head</b> or <b>heart core</b> for an instant kill.
+                </div>
+              </div>
+
+              <!-- PANE 2: SECTORS & WORLDS (retains #levelMenu for seamless sector switching & hotkeys) -->
+              <section id="levelMenu" class="ccPane" data-pane="sectors">
+                <div class="ccPaneHeader">
+                  <div>
+                    <div class="ccEyebrow">SECTOR &amp; WORLD SELECT · HOTKEYS [1]–[6]</div>
+                    <h2 class="ccPaneTitle">DEPLOY OPERATION</h2>
+                  </div>
+                  <div class="ccPaneHeaderActions">
+                    <label class="ccInlineSelect">
+                      <span>Quick select</span>
+                      <select id="sectorMode">
+                        <option value="sandbox" selected>Dustfall Range — Sandbox</option>
+                        <option value="mission">Blackglass Compound — Sabotage &amp; HVT</option>
+                        <option value="airstrike">Ironspire Vault — Blueprint &amp; Air Strike</option>
+                        <option value="stronghold">Redrock Basin — Open-World Stronghold Assault</option>
+                        <option value="frontier">Iron Mesa Frontier — 4-Base Open-World Territory</option>
+                        <option value="openworld">Redrock Expanse — 1.2 km Full Open-World Sandbox</option>
+                      </select>
+                    </label>
+                    <button type="button" id="levelClose">Resume <kbd>F2</kbd></button>
+                  </div>
+                </div>
+                <p class="levelIntro">
+                  <b>Sector 06 — Redrock Expanse</b> is the full 1.2 km × 1.2 km open-world frontier. Sectors
+                  01–05 stay one click away as focused combat, stealth, air-strike, and stronghold test labs.
+                  All Super Soldier classes, presets, and tuning sliders carry seamlessly across every sector.
+                </p>
+                <div class="levelThreatWrap">
+                  <span class="levelThreatLabel">OUTPOST THREAT TIER</span>
+                  <div id="levelThreatBar" class="levelThreatBar"></div>
+                </div>
+                <div id="levelGrid" class="levelGrid"></div>
+              </section>
+
+              <!-- PANE 3: OPERATOR & MOBILITY -->
+              <div class="ccPane" data-pane="operator" data-dev-only="true">
+                <div class="ccPaneHeader">
+                  <div>
+                    <div class="ccEyebrow">PLAYTEST WORKBENCH // OPERATOR</div>
+                    <h2 class="ccPaneTitle">OPERATOR, MOBILITY &amp; REFLEXES</h2>
+                  </div>
+                </div>
+                <div class="ccGrid2">
+                  <div class="ccCard">
+                    <div class="ccCardHead">
+                      <h3>Movement &amp; Exo-Traversal</h3>
+                      <button type="button" class="ccResetSec" data-reset-group="mobility">Reset</button>
+                    </div>
+                    <div id="slidersMove" class="ccControlList"></div>
+                    <label class="ccRow ccSwitchRow" data-search="super soldier overdrive exo glide mobility">
+                      <span class="ccRowText">
+                        <b>Super Soldier Overdrive &amp; Exo-Glide</b>
+                        <small>Sprint momentum ramp, airborne Exo-Glide &amp; mid-air dash (Sector 06)</small>
+                      </span>
+                      <span class="ccSwitchWrap">
+                        <input id="superMobility" type="checkbox" checked />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+                    <label class="ccRow sliderRow" data-search="overdrive sprint boost speed">
+                      <span class="ccRowLabel">Overdrive sprint boost</span>
+                      <input id="overdriveMult" type="range" min="1.0" max="2.0" step="0.05" value="1.35" />
+                      <output id="overdriveMultOut">1.35×</output>
+                    </label>
+                  </div>
+
+                  <div class="ccCard">
+                    <div class="ccCardHead">
+                      <h3>Bullet Time, Optics &amp; Resilience</h3>
+                      <button type="button" class="ccResetSec" data-reset-group="reflex">Reset</button>
+                    </div>
+                    <label class="ccRow" data-search="soldier class archetype vanguard juggernaut arc reaper">
+                      <span class="ccRowLabel">Soldier class</span>
+                      <select id="archetype">
+                        <option value="vanguard">Vanguard — Tactical</option>
+                        <option value="juggernaut">Juggernaut — Heavy</option>
+                        <option value="arc">Arc-Soldier — Bio-Electric</option>
+                        <option value="reaper">Reaper — Reflex Blade</option>
+                      </select>
+                    </label>
+                    <div id="slidersReflex" class="ccControlList"></div>
+                    <label class="ccRow" data-search="vital zone optics heart head bullet time overlay">
+                      <span class="ccRowLabel">Vital zone optics</span>
+                      <select id="vitalOverlay">
+                        <option value="bt" selected>During Bullet Time</option>
+                        <option value="always">Always visible</option>
+                        <option value="off">Off</option>
+                      </select>
+                    </label>
+                    <label class="ccRow ccSwitchRow" data-search="invulnerable god mode immortal">
+                      <span class="ccRowText">
+                        <b>Invulnerable (God Mode)</b>
+                        <small>Take zero damage from gunfire, explosives, and falls</small>
+                      </span>
+                      <span class="ccSwitchWrap">
+                        <input id="god" type="checkbox" />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANE 4: ARSENAL & DESTRUCTION -->
+              <div class="ccPane" data-pane="arsenal" data-dev-only="true">
+                <div class="ccPaneHeader">
+                  <div>
+                    <div class="ccEyebrow">PLAYTEST WORKBENCH // ARSENAL</div>
+                    <h2 class="ccPaneTitle">WEAPONS, ORDNANCE &amp; DESTRUCTION</h2>
+                  </div>
+                </div>
+                <div class="ccGrid2">
+                  <div class="ccCard">
+                    <div class="ccCardHead">
+                      <h3>Firearms &amp; Ordnance Supply</h3>
+                      <button type="button" class="ccResetSec" data-reset-group="arsenal">Reset</button>
+                    </div>
+                    <div id="slidersWeapon" class="ccControlList"></div>
+                    <label class="ccRow ccSwitchRow" data-search="infinite ammo no reload unlimited magazine">
+                      <span class="ccRowText">
+                        <b>Infinite Magazine (No Reload)</b>
+                        <small>Fire continuously without consuming magazine rounds</small>
+                      </span>
+                      <span class="ccSwitchWrap">
+                        <input id="infiniteAmmo" type="checkbox" />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+                    <label class="ccRow" data-search="grenade supply unlimited tactical frag he nova">
+                      <span class="ccRowLabel">Grenade supply</span>
+                      <select id="grenadeSupply">
+                        <option value="unlimited" selected>Unlimited (∞)</option>
+                        <option value="tactical">Tactical (4 Frag · 2 HE ea · 1 Nova)</option>
+                        <option value="1">1 per type</option>
+                        <option value="2">2 per type</option>
+                        <option value="3">3 per type</option>
+                        <option value="4">4 per type</option>
+                        <option value="6">6 per type</option>
+                        <option value="8">8 per type</option>
+                        <option value="12">12 per type</option>
+                        <option value="0">0 (Disabled)</option>
+                      </select>
+                    </label>
+                    <label class="ccRow" data-search="nova drone delivery orbital player rocket">
+                      <span class="ccRowLabel">Nova drone delivery</span>
+                      <select id="novaDelivery">
+                        <option value="auto" selected>Auto (By level)</option>
+                        <option value="player">Player rocket-drone</option>
+                        <option value="orbit">Orbital drone (Above)</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div class="ccCard">
+                    <div class="ccCardHead">
+                      <h3>Blast Radii, Strike Cooldowns &amp; Gore</h3>
+                      <button type="button" class="ccResetSec" data-reset-group="destruction">Reset</button>
+                    </div>
+                    <div id="slidersOrdnance" class="ccControlList"></div>
+                    <div id="slidersGore" class="ccControlList"></div>
+                    <div class="ccInlineBtns">
+                      <button type="button" id="ccBtnClearCorpses" class="ccSecondaryBtn">Clear Corpses &amp; Blood</button>
+                      <button type="button" id="ccBtnClearCraters" class="ccSecondaryBtn">Clear Craters &amp; Carves</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANE 5: AI, SQUADS & THREAT -->
+              <div class="ccPane" data-pane="ai" data-dev-only="true">
+                <div class="ccPaneHeader">
+                  <div>
+                    <div class="ccEyebrow">PLAYTEST WORKBENCH // OPPOSITION</div>
+                    <h2 class="ccPaneTitle">AI, THREAT TIERS &amp; FORCES</h2>
+                  </div>
+                </div>
+                <div class="ccGrid2">
+                  <div class="ccCard">
+                    <div class="ccCardHead">
+                      <h3>Outpost Threat &amp; Squad Intelligence</h3>
+                      <button type="button" class="ccResetSec" data-reset-group="ai">Reset</button>
+                    </div>
+                    <label class="ccRow" data-search="outpost threat tier difficulty garrison hardened supersoldier citadel">
+                      <span class="ccRowLabel">Outpost threat</span>
+                      <select id="threatTier">
+                        <option value="garrison">Tier 1 · Garrison (Easy)</option>
+                        <option value="hardened">Tier 2 · Hardened Outpost (Medium)</option>
+                        <option value="supersoldier" selected>Tier 3 · Super Soldier Force (Hard)</option>
+                        <option value="citadel">Tier 4 · Apex Citadel (Extreme)</option>
+                      </select>
+                    </label>
+                    <p id="threatSummary" class="ccInlineSummary"></p>
+
+                    <label class="ccRow" data-search="soldier ai level standard advanced apex smart squad">
+                      <span class="ccRowLabel">Soldier AI</span>
+                      <select id="aiLevel">
+                        <option value="standard">Standard (Classic)</option>
+                        <option value="advanced" selected>Advanced (Smart Squad)</option>
+                        <option value="apex">Apex (Spec-Ops)</option>
+                      </select>
+                    </label>
+                    <p id="aiSummary" class="ccInlineSummary"></p>
+
+                    <label class="ccRow" id="squadRow" data-search="target squad preset rifleman recon heavy medic marksman grenadier">
+                      <span class="ccRowLabel">Target squad</span>
+                      <select id="squad">
+                        <option value="mixed" selected>Mixed squad (6 classes)</option>
+                        <option value="rifleman">Infantry riflemen</option>
+                        <option value="recon">Recon scouts (unarmored)</option>
+                        <option value="heavy">Heavy breachers (armored)</option>
+                        <option value="medic">Field medics</option>
+                        <option value="marksman">Designated marksmen</option>
+                        <option value="grenadier">Assault grenadiers</option>
+                      </select>
+                    </label>
+
+                    <div id="enemySliders" class="ccControlList"></div>
+                    <div id="slidersStealth" class="ccControlList"></div>
+
+                    <label class="ccRow ccSwitchRow" data-search="hostile soldiers combat engaging passive">
+                      <span class="ccRowText">
+                        <b>Hostile soldiers engaging [H]</b>
+                        <small>Live firefights and patrol engagement</small>
+                      </span>
+                      <span class="ccSwitchWrap">
+                        <input id="hostile" type="checkbox" />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+                    <label class="ccRow ccSwitchRow" data-search="enemy rockets rpg heavy grenadier">
+                      <span class="ccRowText"><b>Enemy rockets</b></span>
+                      <span class="ccSwitchWrap">
+                        <input id="enemyRockets" type="checkbox" checked />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+                    <label class="ccRow ccSwitchRow" data-search="super soldier weapon combos dual weapons">
+                      <span class="ccRowText"><b>Super Soldier weapon combos</b></span>
+                      <span class="ccSwitchWrap">
+                        <input id="enemyCombos" type="checkbox" checked />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+                  </div>
+
+                  <div class="ccCard">
+                    <div class="ccCardHead">
+                      <h3>Reinforcements, Respawn &amp; Friendlies</h3>
+                      <button type="button" class="ccResetSec" data-reset-group="forces">Reset</button>
+                    </div>
+                    <label class="ccRow sliderRow" id="reinforcementSizeRow" data-search="reinforcement squad size drop pod allies">
+                      <span class="ccRowLabel">Reinforcement squad size</span>
+                      <input id="reinforcementSize" type="range" min="1" max="8" step="1" value="4" />
+                      <output id="reinforcementSizeOut">4</output>
+                    </label>
+                    <label class="ccRow" data-search="friendly resilience allies mortal hardened supersoldier">
+                      <span class="ccRowLabel">Friendly resilience</span>
+                      <select id="friendlyResilience">
+                        <option value="standard" selected>Standard (Mortal fireteam)</option>
+                        <option value="hardened">Hardened (2× durability)</option>
+                        <option value="supersoldier">Super Soldier (Vitals only)</option>
+                      </select>
+                    </label>
+                    <div id="slidersForces" class="ccControlList"></div>
+                    <label class="ccRow" data-search="enemy reinforcements qrf gunships waves">
+                      <span class="ccRowLabel">Enemy reinforcements</span>
+                      <select id="enemyReinforcements">
+                        <option value="missions" selected>Missions (Blackglass &amp; Ironspire)</option>
+                        <option value="all">All sectors (+Sandbox auto-waves)</option>
+                        <option value="off">Off</option>
+                      </select>
+                    </label>
+                    <label class="ccRow ccSwitchRow" data-search="syndicate counter raids territory frontier">
+                      <span class="ccRowText">
+                        <b>Syndicate counter-raids</b>
+                        <small>Hostile QRF assaults against captured bases (Sector 05)</small>
+                      </span>
+                      <span class="ccSwitchWrap">
+                        <input id="counterRaids" type="checkbox" checked />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+                    <label class="ccRow ccSwitchRow" data-search="friendly fire allies team damage">
+                      <span class="ccRowText"><b>Friendly fire</b></span>
+                      <span class="ccSwitchWrap">
+                        <input id="friendlyFire" type="checkbox" />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+                    <label class="ccRow ccSwitchRow" id="respawnRow" data-search="auto respawn soldiers sandbox">
+                      <span class="ccRowText"><b>Auto-respawn soldiers</b></span>
+                      <span class="ccSwitchWrap">
+                        <input id="respawn" type="checkbox" checked />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+                    <label class="ccRow sliderRow" id="respawnTimeRow" data-search="respawn time delay seconds">
+                      <span class="ccRowLabel">Respawn time</span>
+                      <input id="respawnTime" type="range" min="0" max="10" step="1" />
+                      <output id="respawnTimeOut"></output>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANE 6: OPEN WORLD & DIRECTOR -->
+              <div class="ccPane" data-pane="world" data-dev-only="true">
+                <div class="ccPaneHeader">
+                  <div>
+                    <div class="ccEyebrow">SECTOR 06 // REDROCK EXPANSE &amp; DIRECTOR</div>
+                    <h2 class="ccPaneTitle">OPEN-WORLD SANDBOX &amp; DEBUG</h2>
+                  </div>
+                  <button type="button" id="ccDeployOpenWorld" class="ccPrimaryBtn" hidden>
+                    Deploy to Sector 06 Redrock Expanse
+                  </button>
+                </div>
+
+                <div class="ccGrid2">
+                  <div id="openWorldSettings" class="ccCard">
+                    <div class="ccCardHead">
+                      <h3>A-Life, Aggression &amp; Redeploy</h3>
+                      <button type="button" class="ccResetSec" data-reset-group="world">Reset</button>
+                    </div>
+                    <label class="ccRow" data-search="roving patrol density open world a-life">
+                      <span class="ccRowLabel">Roving patrol density</span>
+                      <select id="patrolDensity">
+                        <option value="off">Off</option>
+                        <option value="low">Low</option>
+                        <option value="standard" selected>Standard</option>
+                        <option value="high">High</option>
+                      </select>
+                    </label>
+                    <label class="ccRow" data-search="syndicate aggression raids tempo">
+                      <span class="ccRowLabel">Syndicate aggression</span>
+                      <select id="syndicateAggression">
+                        <option value="off">Off (Peaceful)</option>
+                        <option value="low">Low</option>
+                        <option value="standard" selected>Standard</option>
+                        <option value="relentless">Relentless</option>
+                      </select>
+                    </label>
+                    <label class="ccRow" data-search="orbital redeploy style drop pod instant teleport">
+                      <span class="ccRowLabel">Orbital redeploy style</span>
+                      <select id="redeployStyle">
+                        <option value="pod" selected>Orbital Drop-Pod Descent</option>
+                        <option value="instant">Instant Teleport</option>
+                      </select>
+                    </label>
+                    <label class="ccRow ccSwitchRow" data-search="free sandbox repairs drops nanite rebuild">
+                      <span class="ccRowText">
+                        <b>Free sandbox repairs &amp; drops</b>
+                        <small>Zero supply cost for Nanite base repairs, rebuilds &amp; free-drop redeploys</small>
+                      </span>
+                      <span class="ccSwitchWrap">
+                        <input id="freeSandboxRepairs" type="checkbox" />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+
+                    <div class="ccSubDivider">WAR SUPPLIES &amp; PERSISTENCE</div>
+                    <div class="ccSupplyBar">
+                      <div>
+                        <span>WAR SUPPLIES</span>
+                        <strong id="ccSuppliesVal">—</strong>
+                      </div>
+                      <div class="ccInlineBtns">
+                        <button type="button" id="ccAddSup250" class="ccSecondaryBtn">+250</button>
+                        <button type="button" id="ccAddSup1000" class="ccSecondaryBtn accent">+1000</button>
+                      </div>
+                    </div>
+                    <div class="actions ccSaveActions">
+                      <button type="button" id="owSaveBtn">Save World</button>
+                      <button type="button" id="owLoadBtn">Load World</button>
+                      <button type="button" id="owClearSaveBtn">Clear Save</button>
+                    </div>
+                  </div>
+
+                  <div class="ccCard">
+                    <div class="ccCardHead">
+                      <h3>Instant Warp / Base Teleport</h3>
+                      <button type="button" id="ccOpenMapFromWorld" class="ccMiniLink">Open [Tab] Director Map →</button>
+                    </div>
+                    <p class="ccCardSub">
+                      Jump directly to sector spawn, FOB, or any base to test engagements, assaults, and destruction.
+                    </p>
+                    <div id="ccTeleportList" class="ccTeleportGrid"></div>
+
+                    <div class="ccSubDivider">TELEMETRY &amp; DEBUG TOOLS</div>
+                    <label class="ccRow ccSwitchRow" data-search="tactical debug overlay f3 telemetry">
+                      <span class="ccRowText">
+                        <b>Tactical debug overlay [F3]</b>
+                        <small>3D AI state rings, cover tethers, safety lanes &amp; streaming telemetry</small>
+                      </span>
+                      <span class="ccSwitchWrap">
+                        <input id="debugOverlay" type="checkbox" />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+                    <div id="ccWorldStats" class="ccTelemetryBox"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANE 7: PLAYSTYLE PRESETS & CONFIG JSON -->
+              <div class="ccPane" data-pane="presets" data-dev-only="true">
+                <div class="ccPaneHeader">
+                  <div>
+                    <div class="ccEyebrow">PLAYSTYLE LAB // PROFILES &amp; EXPORT</div>
+                    <h2 class="ccPaneTitle">PRESETS &amp; CONFIGURATION</h2>
+                  </div>
+                </div>
+
+                <div class="ccCard">
+                  <div class="ccCardHead">
+                    <div>
+                      <h3>Curated Playstyle Presets</h3>
+                      <p class="ccCardSub">Test drastically different game-feel directions in one click.</p>
+                    </div>
+                  </div>
+                  <div id="ccPresetGrid" class="ccPresetGrid"></div>
+                </div>
+
+                <div class="ccGrid2">
+                  <div class="ccCard">
+                    <div class="ccCardHead">
+                      <h3>Saved Custom Profiles</h3>
+                    </div>
+                    <p class="ccCardSub">Snapshot your current sliders &amp; toggles to local storage for instant A/B comparisons.</p>
+                    <div class="ccProfileForm">
+                      <input
+                        id="ccProfileName"
+                        type="text"
+                        maxlength="42"
+                        placeholder="Profile name (e.g. Fast Expanse Test)"
+                        autocomplete="off"
+                      />
+                      <button type="button" id="ccProfileSave" class="ccPrimaryBtn">Save Snapshot</button>
+                    </div>
+                    <div id="ccProfileList" class="ccProfileList"></div>
+                  </div>
+
+                  <div class="ccCard">
+                    <div class="ccCardHead">
+                      <h3>Config JSON Export / Import</h3>
+                    </div>
+                    <p class="ccCardSub">Copy modified overrides to share or promote into code defaults, or paste JSON to apply.</p>
+                    <div class="ccInlineBtns">
+                      <button type="button" id="ccJsonCopyDiff" class="ccSecondaryBtn accent">Copy Overrides JSON</button>
+                      <button type="button" id="ccJsonCopyFull" class="ccSecondaryBtn">Copy Full JSON</button>
+                      <button type="button" id="ccJsonLoadCurrent" class="ccSecondaryBtn">Inspect Current</button>
+                    </div>
+                    <textarea
+                      id="ccJsonArea"
+                      class="ccJsonArea"
+                      rows="7"
+                      spellcheck="false"
+                      placeholder='Paste tuning JSON here, e.g. {"jumpHeight": 5.5, "bulletTimeScale": 0.16}'
+                    ></textarea>
+                    <div class="ccJsonFoot">
+                      <span id="ccJsonStatus" class="ccJsonStatus">Ready</span>
+                      <button type="button" id="ccJsonImportBtn" class="ccPrimaryBtn">Apply JSON</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANE 8: DISPLAY, CAMERA & AUDIO -->
+              <div class="ccPane" data-pane="settings">
+                <div class="ccPaneHeader">
+                  <div>
+                    <div class="ccEyebrow">SYSTEM // VISUALS, INPUT &amp; AUDIO</div>
+                    <h2 class="ccPaneTitle">DISPLAY, CAMERA &amp; AUDIO</h2>
+                  </div>
+                </div>
+                <div class="ccGrid2">
+                  <div class="ccCard">
+                    <div class="ccCardHead">
+                      <h3>Camera &amp; Mouse Input</h3>
+                      <button type="button" class="ccResetSec" data-reset-group="camera">Reset</button>
+                    </div>
+                    <label class="ccRow" data-search="camera perspective first person third person view v">
+                      <span class="ccRowLabel">Camera perspective</span>
+                      <select id="view">
+                        <option>First person</option>
+                        <option>Third person</option>
+                      </select>
+                    </label>
+                    <label class="ccRow" data-setting="crouchMode" data-search="crouch mode hold toggle ctrl w control">
+                      <span class="ccRowLabel">Crouch mode</span>
+                      <select id="crouchMode">
+                        <option value="hold" selected>Hold (Left Ctrl)</option>
+                        <option value="toggle">Toggle (Tap Left Ctrl · Avoids Ctrl+W)</option>
+                      </select>
+                    </label>
+                    <div id="slidersCamera" class="ccControlList"></div>
+                    <label class="ccRow ccSwitchRow" data-search="invert y axis mouse vertical look">
+                      <span class="ccRowText"><b>Invert Y-Axis look</b></span>
+                      <span class="ccSwitchWrap">
+                        <input id="invertY" type="checkbox" />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+                  </div>
+
+                  <div class="ccCard">
+                    <div class="ccCardHead">
+                      <h3>Graphics, Audio &amp; HUD</h3>
+                      <button type="button" class="ccResetSec" data-reset-group="display">Reset</button>
+                    </div>
+                    <label class="ccRow" data-search="render scale quality resolution performance">
+                      <span class="ccRowLabel">Render scale</span>
+                      <select id="quality">
+                        <option value="0.7">70%</option>
+                        <option value="1" selected>100%</option>
+                        <option value="1.5">150%</option>
+                      </select>
+                    </label>
+                    <div id="slidersAudio" class="ccControlList"></div>
+                    <label class="ccRow" data-search="armor accent color tint suit">
+                      <span class="ccRowLabel">Armor accent</span>
+                      <div class="ccColorRow">
+                        <div id="ccTintSwatches" class="ccSwatches"></div>
+                        <input id="tint" type="color" value="#ff7824" />
+                      </div>
+                    </label>
+                    <label class="ccRow ccSwitchRow" data-search="show key hints hud controls">
+                      <span class="ccRowText">
+                        <b>Show HUD key hints</b>
+                        <small>Compact bottom-right keyboard control reminder list</small>
+                      </span>
+                      <span class="ccSwitchWrap">
+                        <input id="hints" type="checkbox" checked />
+                        <span class="ccSwitchTrack"><i></i></span>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANE 9: CONTROLS & FIELD GUIDE -->
+              <div class="ccPane" data-pane="controls">
+                <div class="ccPaneHeader">
+                  <div>
+                    <div class="ccEyebrow">FIELD MANUAL // BINDINGS &amp; MECHANICS</div>
+                    <h2 class="ccPaneTitle">CONTROLS &amp; FIELD GUIDE</h2>
+                  </div>
+                </div>
+                <div class="ccGrid2">
+                  <div class="ccCard">
+                    <h3>Movement &amp; Combat</h3>
+                    <dl class="ccGuideList">
+                      <dt>Mouse / arrows</dt>
+                      <dd>Look around</dd>
+                      <dt>WASD / Shift / Space</dt>
+                      <dd>Move / Overdrive sprint / Jump &amp; Exo-Glide</dd>
+                      <dt>Left Ctrl</dt>
+                      <dd>Crouch / take cover (Hold or Toggle)</dd>
+                      <dt>F11</dt>
+                      <dd>Fullscreen (locks Ctrl+W in Chromium)</dd>
+                      <dt>Q</dt>
+                      <dd>Dash · mid-air dash · melee rush</dd>
+                      <dt>E · Middle mouse</dt>
+                      <dd>Toggle Bullet Time</dd>
+                      <dt>1–6 · Wheel</dt>
+                      <dd>Weapon stacks &amp; Air / Nova Strike [6]</dd>
+                      <dt>B</dt>
+                      <dd>Switch alt ammo / Nova delivery mode</dd>
+                      <dt>Left / Right mouse</dt>
+                      <dd>Fire or strike / ADS, rangefinder or guard</dd>
+                      <dt>R / V</dt>
+                      <dd>Reload or flourish / switch camera view</dd>
+                      <dt>F / Left mouse</dt>
+                      <dd>Interact terminal or grab / throw prop</dd>
+                    </dl>
+                  </div>
+
+                  <div class="ccCard">
+                    <h3>Ordnance, Squads &amp; Workbench</h3>
+                    <dl class="ccGuideList">
+                      <dt>G (hold aim) · LMB/R · RMB</dt>
+                      <dd>Throw / cook · Drone designate</dd>
+                      <dt>T</dt>
+                      <dd>Cycle ordnance (Frag · HE · Drones · Nova)</dd>
+                      <dt>X (tap / hold aim)</dt>
+                      <dd>Call orbital drop-pod reinforcements</dd>
+                      <dt>Z · C</dt>
+                      <dd>Ping squad assault · Cycle squad order</dd>
+                      <dt>Tab</dt>
+                      <dd>Toggle Strategic Battle Map</dd>
+                      <dt>H</dt>
+                      <dd>Toggle live soldier combat on / off</dd>
+                      <dt>Esc</dt>
+                      <dd>Open / close Tactical Command Center</dd>
+                      <dt>F1 · Backtick (`)</dt>
+                      <dd>Toggle Live Quick-Tune HUD Drawer</dd>
+                      <dt>F2</dt>
+                      <dd>Open Sector &amp; World Select directly</dd>
+                      <dt>F3</dt>
+                      <dd>Tactical debug &amp; streaming overlay</dd>
+                      <dt>M</dt>
+                      <dd>Reserved (unbound for future Map binding)</dd>
+                    </dl>
+                  </div>
+                </div>
+                <div class="rules">
+                  <strong>Super Soldier physiology:</strong> All units clot instantly — limb and outer-torso
+                  hits wound, fracture, or dismember depending on weapon trauma without bleeding out. Standard
+                  5.56mm rifles, experimental HV-AP pistol rounds, bio-arc blasts, and blunt rams kill or wound
+                  cleanly; heavy anti-materiel calibers, close-range buckshot, and blades sever limbs and
+                  rupture vitals. Hit <b>head</b> or <b>heart core</b> for an instant kill.
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
       <div id="loading">

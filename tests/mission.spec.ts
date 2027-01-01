@@ -750,8 +750,8 @@ test('browser E2E: M opens multi-level Sector Select Menu, switches between Blac
   await page.mouse.click(683, 384)
   await expect(page.locator('#prompt')).toBeHidden()
 
-  // Press M -> opens the Multi-Level Sector Select Menu showing all 3 levels with Dustfall active!
-  await page.keyboard.press('m')
+  // Press F2 -> opens the Unified Sector Select tab showing all 6 sectors with Dustfall active!
+  await page.keyboard.press('F2')
   await expect(page.locator('#levelMenu')).toBeVisible()
   await expect(page.locator('#levelMenu .levelCard')).toHaveCount(6)
   await expect(page.locator('#levelMenu .levelCard[data-sector="sandbox"]')).toHaveClass(/current/)
@@ -780,8 +780,8 @@ test('browser E2E: M opens multi-level Sector Select Menu, switches between Blac
   await page.keyboard.up('ShiftLeft')
   await snapshot('mission-courtyard')
 
-  // Press M again -> switch to Sector 03: Ironspire Vault (Blueprint Heist & Air Strike Test!)
-  await page.keyboard.press('m')
+  // Press F2 again -> switch to Sector 03: Ironspire Vault (Blueprint Heist & Air Strike Test!)
+  await page.keyboard.press('F2')
   await expect(page.locator('#levelMenu')).toBeVisible()
   await expect(page.locator('#levelMenu .levelCard[data-sector="mission"]')).toHaveClass(/current/)
   await page.locator('#levelMenu .levelCard[data-sector="airstrike"] .levelDeploy').click()
@@ -817,18 +817,23 @@ test('browser E2E: M opens multi-level Sector Select Menu, switches between Blac
   await page.waitForTimeout(600)
   await snapshot('ironspire-cratered')
 
-  // Esc menu reflects Ironspire Vault selector & live tuning sliders
+  // Esc Command Center reflects Ironspire Vault selector & live tuning sliders
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="sectors"]').click()
   await expect(page.locator('#sectorMode')).toHaveValue('airstrike')
   await expect(page.locator('#reset')).toHaveText('Restart mission')
+  await page.locator('#ccNav .ccNavBtn[data-tab="ai"]').click()
   await expect(page.locator('#squadRow')).toBeHidden()
+  await page.locator('#ccNav .ccNavBtn[data-tab="operator"]').click()
   await expect(page.locator('#jumpHeight')).toBeVisible()
   await snapshot('mission-menu')
 
-  // Switch back to Dustfall Sandbox via Esc menu selector
+  // Switch back to Dustfall Sandbox via Sectors tab quick selector
+  await page.locator('#ccNav .ccNavBtn[data-tab="sectors"]').click()
   await page.locator('#sectorMode').selectOption('sandbox')
   await expect(page.locator('#reset')).toHaveText('Reset range')
+  await page.locator('#ccNav .ccNavBtn[data-tab="ai"]').click()
   await expect(page.locator('#squadRow')).toBeVisible()
   await page.locator('#resume').click()
   await expect(page.locator('#location')).toContainText('DUSTFALL RANGE')
@@ -1197,12 +1202,13 @@ test('browser E2E: Mission Debrief buttons (Replay, Free Roam, Sectors, Sandbox)
   // Lower render scale to 70% so software WebGL completes 3 full airstrike+exfil loops briskly
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="settings"]').click()
   await page.locator('#quality').selectOption('0.7')
   await page.locator('#resume').click()
   await expect(page.locator('#menu')).toBeHidden()
 
   // Deploy to Sector 03: Ironspire Vault
-  await page.keyboard.press('m')
+  await page.keyboard.press('F2')
   await expect(page.locator('#levelMenu')).toBeVisible()
   await page.locator('#levelMenu .levelCard[data-sector="airstrike"] .levelDeploy').click()
   await expect(page.locator('#levelMenu')).toBeHidden()

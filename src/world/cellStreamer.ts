@@ -297,6 +297,15 @@ export class PoiCellStreamer {
     this.terrain.clearAllCraters()
   }
 
+  /** Re-sync intact/dehydrated base stream colliders and destructibles after an external destruction.reset(). */
+  resyncAllBaseStreamStates() {
+    for (const b of this.bases) {
+      this.applyBaseStreamVisuals(b, b.streamed)
+      this.destructibles.setZoneStreamedEnabled(b.center, b.radius + 14, b.streamed && !b.cratered)
+    }
+    this.syncTerrainCutouts()
+  }
+
   setPoiClearedVisual(poiId: string, cleared: boolean) {
     const p = this.poiById.get(poiId)
     if (!p) return

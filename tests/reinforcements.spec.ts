@@ -513,9 +513,10 @@ test('reinforcements browser HUD slot, Esc menu controls, and dev bridge integra
   await expect(page.locator('#reinforceSlot')).toBeVisible()
   await expect(page.locator('#reinforceCount')).toHaveText('×4')
 
-  // Open Esc menu, adjust squad size slider to 6, change resilience & enemy QRF mode, and click Call Enemy QRF
+  // Open Esc Command Center -> AI, Squads & Threat tab, adjust squad size slider to 6, change resilience & enemy QRF mode, and click Call Enemy QRF
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="ai"]').click()
 
   await page.locator('#reinforcementSize').fill('6')
   await page.locator('#reinforcementSize').dispatchEvent('input')

@@ -460,9 +460,10 @@ test('browser E2E: Outpost Threat Tier menu controls, live sliders/toggles, Leve
   await page.mouse.click(683, 384)
   await expect(page.locator('#prompt')).toBeHidden()
 
-  // Open Esc menu & verify default Tier 3 Super Soldier settings
+  // Open Esc Command Center -> AI, Squads & Threat tab & verify default Tier 3 Super Soldier settings
   await page.keyboard.press('Escape')
   await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="ai"]').click()
   await expect(page.locator('#threatTier')).toHaveValue('supersoldier')
   await expect(page.locator('#enemyDamage')).toHaveValue('1')
   await expect(page.locator('#enemyShotSpeed')).toHaveValue('1')
@@ -486,9 +487,9 @@ test('browser E2E: Outpost Threat Tier menu controls, live sliders/toggles, Leve
   await expect(page.locator('#enemyRockets')).toBeChecked()
   await expect(page.locator('#enemyCombos')).toBeChecked()
 
-  // Open [M] Sector Select Menu -> verify Outpost Threat Tier bar syncs cleanly
+  // Open [F2] Sector Select tab -> verify Outpost Threat Tier bar syncs cleanly
   await page.locator('#resume').click()
-  await page.keyboard.press('m')
+  await page.keyboard.press('F2')
   await expect(page.locator('#levelMenu')).toBeVisible()
   await expect(page.locator('#levelThreatBar .levelThreatBtn')).toHaveCount(4)
   await expect(page.locator('#levelThreatBar .levelThreatBtn[data-tier="citadel"]')).toHaveClass(/active/)
@@ -498,6 +499,7 @@ test('browser E2E: Outpost Threat Tier menu controls, live sliders/toggles, Leve
   // Verify Esc menu reflects Tier 2 Hardened & Restore Defaults snaps back to Tier 3 Super Soldier
   await page.locator('#levelClose').click()
   await page.keyboard.press('Escape')
+  await page.locator('#ccNav .ccNavBtn[data-tab="ai"]').click()
   await expect(page.locator('#threatTier')).toHaveValue('hardened')
   await page.locator('#defaults').click()
   await expect(page.locator('#threatTier')).toHaveValue('supersoldier')

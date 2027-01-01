@@ -1,7 +1,7 @@
 import './style.css'
 import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
-import { Hud, el } from './hud'
+import { Hud, el, type CommandTab } from './hud'
 import { desert } from './desert'
 import { setSoftwareRenderMode } from './shaders'
 import { PostFX } from './postfx'
@@ -167,7 +167,6 @@ async function start() {
     'KeyF',
     'KeyG',
     'KeyH',
-    'KeyM',
     'KeyB',
     'KeyQ',
     'KeyE',
@@ -185,10 +184,16 @@ async function start() {
     'Digit7',
     'Digit8',
     'Digit9',
+    'F1',
+    'F2',
+    'Backquote',
     'Escape',
   ]
   const FULLSCREEN_MENU_LOCK_KEYS = ['Escape']
-  let state: 'ready' | 'running' | 'paused' | 'levels' = 'ready'
+  let state: 'ready' | 'running' | 'paused' = 'ready'
+  let quickDrawerOpen = false
+  let quickDrawerPinned = false
+  let quickDrawerPassthrough = false
   let booted = false
   let simPaused = false
   let contextLost = false
@@ -364,7 +369,7 @@ async function start() {
     }
   }
   const startLoop = () => {
-    if (!booted || rafId || state === 'paused' || state === 'levels' || document.hidden || contextLost) return
+    if (!booted || rafId || state === 'paused' || document.hidden || contextLost) return
     last = performance.now()
     rafId = requestAnimationFrame(frame)
   }
@@ -384,12 +389,17 @@ async function start() {
     }
     view.resize()
     if (hud) hud.resize(w, h)
-    if ((state === 'paused' || state === 'levels') && !contextLost) draw()
+    if (state === 'paused' && !contextLost) draw()
   }
   addEventListener('resize', () => resize())
   resize()
   let play!: (source: LockSource) => void
+  let pause!: (tab?: CommandTab) => void
   let openLevelMenu!: () => void
+  let openQuickDrawer!: () => void
+  let closeQuickDrawer!: (relock?: boolean) => void
+  let toggleQuickDrawer!: () => void
+  const isQuickDrawerInteractive = () => quickDrawerOpen && !quickDrawerPassthrough
   hud = new Hud(g, () => resize(), {
     openLevelMenu: () => openLevelMenu(),
     selectLevel: (id: SectorId, restart?: boolean) => {
@@ -400,20 +410,62 @@ async function start() {
       play('resume')
     },
     onTacticalMapClosed: () => {
-      if (state === 'running' && !locked && !captureUnsupported) {
+      if (state === 'running' && !isQuickDrawerInteractive() && !locked && !captureUnsupported) {
         requestLock('key')
       }
     },
     onTacticalMapHidden: () => {
-      if (state === 'running' && !locked && !lockPending && !captureUnsupported) {
+      if (state === 'running' && !isQuickDrawerInteractive() && !locked && !lockPending && !captureUnsupported) {
         needsPointerLock = true
         setPrompt('Click to lock mouse', true)
         canvas.style.cursor = 'default'
       }
     },
+    onToggleQuickDrawer: () => toggleQuickDrawer(),
+    onCloseQuickDrawer: () => closeQuickDrawer(true),
+    onOpenFullFromDrawer: () => pause(),
+    onPinQuickDrawer: (pinned: boolean) => {
+      quickDrawerPinned = pinned
+      if (!pinned) quickDrawerPassthrough = false
+      hud.setQuickDrawerState(quickDrawerOpen, quickDrawerPinned, quickDrawerPassthrough)
+    },
+    onDevToolsChanged: (enabled: boolean) => {
+      if (!enabled && quickDrawerOpen) {
+        quickDrawerOpen = false
+        quickDrawerPassthrough = false
+        hud.setQuickDrawerState(false, quickDrawerPinned, false)
+      }
+    },
+    onOpenMapFromMenu: () => {
+      play('resume')
+      if (!g.tacticalMapOpen) {
+        g.toggleTacticalMap(true)
+        queuedFire = false
+        g.cancelActiveInputs()
+        suppressUnlockPauseUntil = performance.now() + 500
+        lockAttemptId++
+        lockPending = false
+        needsPointerLock = false
+        clearLockTimers()
+        setPrompt('Click to lock mouse', false)
+        canvas.style.cursor = 'default'
+        try {
+          if (document.pointerLockElement) document.exitPointerLock()
+        } catch {}
+      }
+    },
+    onResume: () => play('resume'),
   })
   const onLockFailed = (attemptId: number, source: LockSource) => {
-    if (attemptId !== lockAttemptId || !lockPending || state !== 'running' || g.tacticalMapOpen) return
+    if (
+      attemptId !== lockAttemptId ||
+      !lockPending ||
+      state !== 'running' ||
+      g.tacticalMapOpen ||
+      isQuickDrawerInteractive()
+    ) {
+      return
+    }
     if (document.pointerLockElement === canvas) {
       syncLocked()
       return
@@ -444,14 +496,21 @@ async function start() {
       const delay = Math.max(150, Math.ceil(1350 - elapsedSinceUnlock))
       retryLockTimer = window.setTimeout(() => {
         retryLockTimer = 0
-        if (state === 'running' && !locked && !lockPending && needsPointerLock && !g.tacticalMapOpen) {
+        if (
+          state === 'running' &&
+          !locked &&
+          !lockPending &&
+          needsPointerLock &&
+          !g.tacticalMapOpen &&
+          !isQuickDrawerInteractive()
+        ) {
           requestLock('timer')
         }
       }, delay)
     }
   }
   const requestLock = (source: LockSource) => {
-    if (state !== 'running' || contextLost || g.tacticalMapOpen) return
+    if (state !== 'running' || contextLost || g.tacticalMapOpen || isQuickDrawerInteractive()) return
     if (document.pointerLockElement === canvas) {
       syncLocked()
       return
@@ -475,7 +534,12 @@ async function start() {
         result.then(
           () => {
             if (attemptId !== lockAttemptId) return
-            if (state === 'running' && !g.tacticalMapOpen && document.pointerLockElement === canvas) {
+            if (
+              state === 'running' &&
+              !g.tacticalMapOpen &&
+              !isQuickDrawerInteractive() &&
+              document.pointerLockElement === canvas
+            ) {
               syncLocked()
             } else {
               onLockFailed(attemptId, source)
@@ -495,9 +559,14 @@ async function start() {
       onLockFailed(attemptId, source)
     }
   }
-  const suspendForModal = (nextState: 'paused' | 'levels') => {
+  const suspendForModal = () => {
     clearActiveHudTap()
-    state = nextState
+    if (quickDrawerOpen) {
+      quickDrawerOpen = false
+      quickDrawerPassthrough = false
+      hud.setQuickDrawerState(false, quickDrawerPinned, false)
+    }
+    state = 'paused'
     locked = false
     lockAttemptId++
     lockPending = false
@@ -515,8 +584,7 @@ async function start() {
       saberMotion: 0,
       saberGuard: false,
     })
-    el('menu').hidden = nextState !== 'paused'
-    el('levelMenu').hidden = nextState !== 'levels'
+    el('menu').hidden = false
     el('hud').hidden = true
     setPrompt('Click to play', false)
     canvas.style.cursor = 'default'
@@ -525,21 +593,28 @@ async function start() {
       if (document.pointerLockElement) document.exitPointerLock()
     } catch {}
   }
-  const pause = () => {
+  pause = (tab?: CommandTab) => {
     if (!booted) return
+    if (tab) {
+      hud.clearSearch()
+      hud.setActiveTab(tab)
+    }
     hud.prepare()
-    suspendForModal('paused')
+    suspendForModal()
   }
   openLevelMenu = () => {
     if (!booted) return
     lastCrouchBlurAt = 0
+    hud.clearSearch()
+    hud.setActiveTab('sectors')
+    hud.prepare()
     hud.prepareLevelMenu()
-    suspendForModal('levels')
+    suspendForModal()
   }
   openLevelMenuRef = openLevelMenu
   const desiredKeyboardLockMode = (): 'none' | 'menu' | 'play' => {
     if (!document.fullscreenElement) return 'none'
-    return state === 'running' ? 'play' : 'menu'
+    return state === 'running' && !isQuickDrawerInteractive() ? 'play' : 'menu'
   }
   const syncKeyboardLock = (): Promise<boolean> => {
     if (!keyboardApi) return Promise.resolve(false)
@@ -607,7 +682,14 @@ async function start() {
       .then(async () => {
         syncFullscreenUi()
         const playLocked = await syncKeyboardLock()
-        if (state === 'running' && !g.tacticalMapOpen && !locked && !lockPending && !captureUnsupported) {
+        if (
+          state === 'running' &&
+          !g.tacticalMapOpen &&
+          !isQuickDrawerInteractive() &&
+          !locked &&
+          !lockPending &&
+          !captureUnsupported
+        ) {
           requestLock('key')
         }
         if (state === 'running' && document.fullscreenElement) {
@@ -636,6 +718,54 @@ async function start() {
     resize()
   })
   syncFullscreenUi()
+  openQuickDrawer = () => {
+    if (!booted || contextLost || !g.settings.devToolsEnabled) return
+    if (state !== 'running') {
+      state = 'running'
+      el('menu').hidden = true
+      el('hud').hidden = false
+      g.fx.audio.volume = g.settings.volume
+      g.fx.audio.start()
+      startLoop()
+    }
+    if (g.tacticalMapOpen) g.toggleTacticalMap(false)
+    quickDrawerOpen = true
+    quickDrawerPassthrough = false
+    queuedFire = false
+    g.cancelActiveInputs()
+    suppressUnlockPauseUntil = Math.max(suppressUnlockPauseUntil, performance.now() + 500)
+    lockAttemptId++
+    lockPending = false
+    needsPointerLock = false
+    clearLockTimers()
+    setPrompt('Click to lock mouse', false)
+    canvas.style.cursor = 'default'
+    hud.setQuickDrawerState(true, quickDrawerPinned, false)
+    void syncKeyboardLock()
+    try {
+      if (document.pointerLockElement) document.exitPointerLock()
+    } catch {}
+  }
+  closeQuickDrawer = (relock = true) => {
+    if (!quickDrawerOpen) return
+    quickDrawerOpen = false
+    quickDrawerPassthrough = false
+    hud.setQuickDrawerState(false, quickDrawerPinned, false)
+    void syncKeyboardLock()
+    if (relock && state === 'running' && !g.tacticalMapOpen && !locked && !captureUnsupported) {
+      requestLock('key')
+    }
+  }
+  toggleQuickDrawer = () => {
+    if (!g.settings.devToolsEnabled) return
+    if (quickDrawerOpen && quickDrawerPassthrough) {
+      openQuickDrawer()
+    } else if (quickDrawerOpen) {
+      closeQuickDrawer(true)
+    } else {
+      openQuickDrawer()
+    }
+  }
   play = (source: LockSource) => {
     if (!booted || contextLost) return
     if (document.activeElement instanceof HTMLElement && document.activeElement !== canvas) {
@@ -645,13 +775,12 @@ async function start() {
     pendingFullscreenEscResumeAt = 0
     state = 'running'
     el('menu').hidden = true
-    el('levelMenu').hidden = true
     el('hud').hidden = false
     canvas.focus({ preventScroll: true })
     void syncKeyboardLock()
     // Embedded browsers can deny mouse capture. Relative motion still works over the canvas.
     // Acquire pointer lock while transient user activation is freshest, before audio DSP init.
-    if (g.tacticalMapOpen) {
+    if (g.tacticalMapOpen || isQuickDrawerInteractive()) {
       needsPointerLock = false
       setPrompt('Click to play', false)
       canvas.style.cursor = 'default'
@@ -673,9 +802,9 @@ async function start() {
   el('levelClose').onclick = () => play('resume')
   document.addEventListener('pointerlockchange', () => {
     const isLocked = document.pointerLockElement === canvas
-    if (isLocked && (state !== 'running' || g.tacticalMapOpen)) {
+    if (isLocked && (state !== 'running' || g.tacticalMapOpen || isQuickDrawerInteractive())) {
       locked = false
-      if (g.tacticalMapOpen) {
+      if (g.tacticalMapOpen || isQuickDrawerInteractive()) {
         lockPending = false
         needsPointerLock = false
         clearLockTimers()
@@ -695,7 +824,7 @@ async function start() {
     }
     if (wasLocked && state === 'running') {
       lastUnlockAt = performance.now()
-      if (g.tacticalMapOpen) {
+      if (g.tacticalMapOpen || isQuickDrawerInteractive()) {
         needsPointerLock = false
         setPrompt('Click to lock mouse', false)
         canvas.style.cursor = 'default'
@@ -733,7 +862,7 @@ async function start() {
     bakeSky(renderer, view.scene)
     resize(true)
     void warmGpuAssets(true)
-    if (state !== 'paused' && state !== 'levels') startLoop()
+    if (state !== 'paused') startLoop()
   })
   window.addEventListener(
     'touchstart',
@@ -917,6 +1046,20 @@ async function start() {
       return
     }
     if (state !== 'running' || g.tacticalMapOpen) return
+    if (isQuickDrawerInteractive()) {
+      if (quickDrawerPinned) {
+        quickDrawerPassthrough = true
+        hud.setQuickDrawerState(true, true, true)
+      } else {
+        quickDrawerOpen = false
+        quickDrawerPassthrough = false
+        hud.setQuickDrawerState(false, quickDrawerPinned, false)
+      }
+      void syncKeyboardLock()
+      if (!captureUnsupported) requestLock('canvas')
+      else canvas.style.cursor = 'none'
+      return
+    }
     if (!locked && !captureUnsupported) {
       const recapturing = needsPointerLock
       requestLock('canvas')
@@ -940,19 +1083,26 @@ async function start() {
     if (e.button === 2) g.keys.delete('AltFire')
   })
   addEventListener('mousemove', (e) => {
-    if (state !== 'running' || g.tacticalMapOpen) return
+    if (state !== 'running' || g.tacticalMapOpen || isQuickDrawerInteractive()) return
     if (!locked && !captureUnsupported) return
     if (!Number.isFinite(e.movementX) || !Number.isFinite(e.movementY)) return
-    const speed = 0.002 * g.settings.sensitivity * (g.aiming ? 0.62 : 1)
+    const speed = 0.002 * g.settings.sensitivity * (g.aiming ? g.settings.adsSensMult : 1)
     g.yaw -= e.movementX * speed
     if (!g.redeployActive) {
-      g.pitch = T.MathUtils.clamp(g.pitch - e.movementY * speed, -1.47, 1.47)
+      const dy = (g.settings.invertY ? 1 : -1) * e.movementY * speed
+      g.pitch = T.MathUtils.clamp(g.pitch + dy, -1.47, 1.47)
     }
   })
   canvas.addEventListener(
     'wheel',
     (e) => {
-      if (state === 'running' && !g.tacticalMapOpen && (!e.ctrlKey || g.keys.has('ControlLeft')) && e.deltaY !== 0) {
+      if (
+        state === 'running' &&
+        !g.tacticalMapOpen &&
+        !isQuickDrawerInteractive() &&
+        (!e.ctrlKey || g.keys.has('ControlLeft')) &&
+        e.deltaY !== 0
+      ) {
         if (e.ctrlKey) e.preventDefault()
         g.select((g.kit + (e.deltaY > 0 ? 1 : TOTAL_KITS - 1)) % TOTAL_KITS)
       }
@@ -983,17 +1133,28 @@ async function start() {
     'KeyB',
     'KeyV',
     'KeyH',
-    'KeyM',
     'ArrowUp',
     'ArrowDown',
     'ArrowLeft',
     'ArrowRight',
     'Escape',
+    'F1',
+    'F2',
     'F3',
+    'Backquote',
   ])
   const CROUCH_MAP_KEYS = new Set(['Tab', 'Escape', 'KeyZ', 'KeyC', 'KeyX', 'KeyH', 'KeyE'])
+  const isTypingInMenu = () => {
+    const active = document.activeElement
+    if (active instanceof HTMLTextAreaElement) return true
+    if (active instanceof HTMLInputElement) {
+      return active.type === 'text' || active.type === 'search'
+    }
+    return false
+  }
   addEventListener('keydown', (e) => {
     if (!booted || e.metaKey || e.altKey) return
+    const typing = isTypingInMenu()
     if (e.code === 'F11' && (!e.ctrlKey || (state === 'running' && g.keys.has('ControlLeft')))) {
       if (fullscreenSupported) {
         e.preventDefault()
@@ -1002,7 +1163,7 @@ async function start() {
       return
     }
     if (e.code === 'ControlLeft') {
-      if (state === 'running' && !g.tacticalMapOpen) {
+      if (state === 'running' && !g.tacticalMapOpen && !isQuickDrawerInteractive()) {
         e.preventDefault()
         if (!e.repeat) {
           if (!locked && !lockPending && !captureUnsupported) requestLock('key')
@@ -1025,23 +1186,36 @@ async function start() {
       if (!crouchedInGame) return
       e.preventDefault()
     }
-    if (e.code === 'F3' || (state === 'running' && (e.code === 'Space' || e.code === 'Tab'))) {
+    if ((e.code === 'F3' && !typing) || (state === 'running' && !isQuickDrawerInteractive() && (e.code === 'Space' || e.code === 'Tab'))) {
       e.preventDefault()
     }
     if (e.repeat) return
-    if (e.code === 'F3') {
+    if (e.code === 'F3' && !typing) {
       g.setDebugOverlay(!g.settings.debugOverlay)
       hud.prepare()
       g.say(g.settings.debugOverlay ? 'TACTICAL DEBUG OVERLAY  /  ON' : 'TACTICAL DEBUG OVERLAY  /  OFF', 1.2)
       return
     }
     if (e.code === 'Escape') {
+      if (state === 'paused' && hud.hasActiveSearch()) {
+        hud.clearSearch()
+        if (typing) (document.activeElement as HTMLElement).blur()
+        return
+      }
+      if (typing) {
+        ;(document.activeElement as HTMLElement).blur()
+        return
+      }
+      if (state === 'running' && isQuickDrawerInteractive()) {
+        closeQuickDrawer(true)
+        return
+      }
       if (state === 'running' && g.tacticalMapOpen) {
         g.toggleTacticalMap(false)
         if (!locked && !captureUnsupported) requestLock('key')
         return
       }
-      if (state === 'paused' || state === 'levels') {
+      if (state === 'paused') {
         if (performance.now() - unlockedPauseAt < 80) return
         if (document.fullscreenElement && appliedKeyboardLockMode === 'menu') {
           // Defer resume to keyup so holding Esc (~1.5s) exits fullscreen without unpausing into combat.
@@ -1053,13 +1227,19 @@ async function start() {
         lastCrouchBlurAt = 0
         pause()
       }
-    } else if (e.code === 'KeyM') {
-      if (state === 'levels') {
+    } else if ((e.code === 'F1' || e.code === 'Backquote') && !typing) {
+      if (g.settings.devToolsEnabled) {
+        e.preventDefault()
+        toggleQuickDrawer()
+      }
+    } else if (e.code === 'F2' && !typing) {
+      e.preventDefault()
+      if (state === 'paused' && hud.getActiveTab() === 'sectors') {
         play('key')
       } else {
         openLevelMenu()
       }
-    } else if (state === 'levels' && /^Digit[1-9]$/.test(e.code)) {
+    } else if (state === 'paused' && hud.getActiveTab() === 'sectors' && !typing && /^Digit[1-9]$/.test(e.code)) {
       const idx = +e.code[5] - 1
       const target = SECTOR_CATALOG[idx]
       if (target) {
@@ -1069,6 +1249,7 @@ async function start() {
         play('key')
       }
     } else if (state === 'running') {
+      if (isQuickDrawerInteractive()) return
       if (e.code === 'Tab') {
         const nowOpen = g.toggleTacticalMap()
         if (nowOpen) {
@@ -1110,7 +1291,7 @@ async function start() {
     if (e.code === 'Escape' && pendingFullscreenEscResumeAt > 0) {
       const heldMs = performance.now() - pendingFullscreenEscResumeAt
       pendingFullscreenEscResumeAt = 0
-      if (heldMs < 350 && document.fullscreenElement && (state === 'paused' || state === 'levels')) {
+      if (heldMs < 350 && document.fullscreenElement && state === 'paused') {
         play('escape')
       }
     }
@@ -1149,7 +1330,7 @@ async function start() {
     rafId = 0
     const dt = Math.max(0, (now - last) / 1000)
     last = now
-    if (state === 'paused' || state === 'levels' || contextLost) return
+    if (state === 'paused' || contextLost) return
     if (state === 'running' && !simPaused) {
       acc += Math.min(dt, 0.15)
       while (acc >= step) {

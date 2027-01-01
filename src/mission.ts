@@ -754,6 +754,7 @@ export class MissionController {
       activeGunshipCount?: number
       inboundGunshipCount?: number
       qrfBlocked?: boolean
+      stealthDetectMult?: number
     },
   ): MissionTickResult {
     const res: MissionTickResult = {
@@ -1029,7 +1030,8 @@ export class MissionController {
           }
           // Reflex fill speed scales with range (slowed naturally by Bullet Time via worldDt!)
           const rangeSpeed = spottedDist < 7 ? 1.75 : spottedDist < 15 ? 1.15 : 0.82
-          b.ai.spotTimer += worldDt * rangeSpeed
+          const detectMult = Math.max(0, qrfOpts?.stealthDetectMult ?? 1)
+          b.ai.spotTimer += worldDt * rangeSpeed * detectMult
           if (b.ai.spotTimer >= REFLEX_SPOT_SEC) {
             const newlyAlarmed = this.triggerFullAlarm(spottedEye, bots, sector)
             if (newlyAlarmed) {

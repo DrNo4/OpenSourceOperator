@@ -1,0 +1,289 @@
+import { expect, test } from '@playwright/test'
+import { pathToFileURL } from 'node:url'
+
+test('Unified Command Center, F2 Sectors, M unbound, Search, Modified indicators, Presets/JSON, Dev Tools preview & Live Quick-Tune Drawer', async ({
+  page,
+}) => {
+  test.setTimeout(120_000)
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+
+  await page.goto(process.env.OFFLINE ? pathToFileURL('dist/index.html').href : '/')
+  await expect(page.locator('#loading'), errors.join('\n')).toBeHidden({ timeout: 25000 })
+  await page.click('#viewport')
+  await expect(page.locator('#prompt')).toBeHidden()
+
+  // 1. KeyM is intentionally unbound/reserved -> pressing M must NOT open any menu or overlay!
+  await page.keyboard.press('KeyM')
+  await page.waitForTimeout(120)
+  await expect(page.locator('#menu')).toBeHidden()
+  await expect(page.locator('#levelMenu')).toBeHidden()
+  await expect(page.locator('#quickDrawer')).toBeHidden()
+
+  // 2. F2 opens Unified Command Center directly on the Sectors & Worlds tab (#levelMenu) with Sector 06 featured
+  await page.keyboard.press('F2')
+  await expect(page.locator('#menu')).toBeVisible()
+  await expect(page.locator('#levelMenu')).toBeVisible()
+  await expect(page.locator('#levelGrid .levelCard')).toHaveCount(6)
+  await expect(page.locator('.levelCard[data-sector="openworld"]')).toHaveClass(/featured/)
+  await expect(page.locator('.levelCard[data-sector="openworld"] .levelMainPill')).toContainText('MAIN OPEN WORLD')
+
+  // Pressing F2 while on Sectors tab toggles back to play cleanly
+  await page.keyboard.press('F2')
+  await expect(page.locator('#menu')).toBeHidden()
+
+  // 3. F1 and Backquote (`) toggle the non-pausing Live Quick-Tune HUD Drawer cleanly without opening #menu
+  await page.keyboard.press('F1')
+  await expect(page.locator('#quickDrawer')).toBeVisible()
+  await expect(page.locator('#menu')).toBeHidden()
+  await expect(page.locator('#tuneToggle')).toHaveClass(/open/)
+
+  // Live Quick-Tune toggles sync directly with game state (God, Inf Ammo, Combat)
+  await page.locator('#qdGod').click()
+  await expect(page.locator('#qdGod')).toHaveClass(/on/)
+  await page.locator('#qdInfAmmo').click()
+  await expect(page.locator('#qdInfAmmo')).toHaveClass(/on/)
+  await expect(page.locator('#ammo strong')).toHaveText('∞')
+
+  // Switch Quick-Tune Drawer tab to Move, adjust Jump height slider live, verify HUD stays running
+  await page.locator('#qdTabs .qdTab[data-qdtab="move"]').click()
+  await expect(page.locator('#qdBody .qdRow')).not.toHaveCount(0)
+
+  // Toggle PINNED mode -> clicking canvas switches drawer into passthrough monitor mode instead of closing!
+  await page.locator('#qdPin').click()
+  await expect(page.locator('#qdPin')).toHaveText('PINNED')
+  await page.mouse.click(220, 380)
+  await expect(page.locator('#quickDrawer')).toBeVisible()
+  await expect(page.locator('#quickDrawer')).toHaveClass(/passthrough/)
+
+  // Tap Backquote (`) to regain interactive focus on pinned drawer, then unpin & close via Escape
+  await page.keyboard.press('Backquote')
+  await expect(page.locator('#quickDrawer')).not.toHaveClass(/passthrough/)
+  await page.locator('#qdPin').click()
+  await expect(page.locator('#qdPin')).toHaveText('AUTO')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#quickDrawer')).toBeHidden()
+  await expect(page.locator('#menu')).toBeHidden()
+
+  // 4. Open Unified Command Center via Escape -> test Overview visual class cards, Search, Modified badges & click-to-reset
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#menu')).toBeVisible()
+  await page.locator('#ccNav .ccNavBtn[data-tab="overview"]').click()
+  await expect(page.locator('#ccArchCards .ccArchCard')).toHaveCount(4)
+  await page.locator('#ccArchCards .ccArchCard[data-arch="reaper"]').click()
+  await expect(page.locator('#ccClassChip')).toHaveText('REAPER')
+  await expect(page.locator('#ccModChip')).toBeVisible()
+
+  // Instant Search filters matching controls across tabs (e.g. "stealth") & Escape clears search without closing #menu
+  await page.locator('#ccSearch').fill('stealth')
+  await expect(page.locator('#ccSearchBanner')).toBeVisible()
+  await expect(page.locator('#stealthDetectMult')).toBeVisible()
+  await page.locator('#stealthDetectMult').fill('0')
+  await page.locator('#stealthDetectMult').dispatchEvent('input')
+  await expect(page.locator('#stealthDetectMultOut')).toHaveText('Ghost')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#ccSearch')).toHaveValue('')
+  await expect(page.locator('#menu')).toBeVisible()
+
+  // Click-to-reset a single modified slider output snaps only that slider back to default
+  await page.locator('#ccNav .ccNavBtn[data-tab="ai"]').click()
+  await expect(page.locator('#stealthDetectMultOut')).toHaveText('Ghost')
+  await page.locator('#stealthDetectMultOut').click()
+  await expect(page.locator('#stealthDetectMultOut')).toHaveText('1×')
+
+  // 5. Playstyle Presets, Custom Profile Save/Load & JSON Config Import/Export
+  await page.locator('#ccNav .ccNavBtn[data-tab="presets"]').click()
+  await expect(page.locator('#ccPresetGrid .ccPresetCard')).toHaveCount(6)
+  await page.locator('#ccPresetGrid .ccPresetCard[data-preset="titan"] .ccPresetApply').click()
+  await expect(page.locator('#ccClassChip')).toHaveText('JUGGERNAUT')
+
+  // Save current state as a Custom Profile, restore defaults, then re-apply the saved profile
+  await page.locator('#ccProfileName').fill('Titan Test Build')
+  await page.locator('#ccProfileSave').click()
+  await expect(page.locator('#ccProfileList')).toContainText('Titan Test Build')
+  await page.locator('#defaults').click()
+  await expect(page.locator('#ccClassChip')).toHaveText('VANGUARD')
+  await page.locator('#ccProfileList .ccProfileItem .apply').first().click()
+  await expect(page.locator('#ccClassChip')).toHaveText('JUGGERNAUT')
+
+  // JSON Export & Validated Import (rejects invalid JSON, clamps out-of-range values safely)
+  await page.locator('#ccJsonLoadCurrent').click()
+  const exportedJson = await page.locator('#ccJsonArea').inputValue()
+  expect(exportedJson).toContain('oso_tuning_v1')
+  await page.locator('#ccJsonArea').fill('{ not valid json')
+  await page.locator('#ccJsonImportBtn').click()
+  await expect(page.locator('#ccJsonStatus')).toHaveClass(/err/)
+  await page.locator('#ccJsonArea').fill('{"jumpHeight": 999, "btDrainMult": 0, "infiniteAmmo": true}')
+  await page.locator('#ccJsonImportBtn').click()
+  await expect(page.locator('#ccJsonStatus')).toHaveClass(/ok/)
+  await page.locator('#ccNav .ccNavBtn[data-tab="operator"]').click()
+  await expect(page.locator('#jumpHeightOut')).toHaveText('12.0m')
+  await expect(page.locator('#btDrainMultOut')).toHaveText('Infinite')
+
+  // 6. Master 'Dev Tools' Toggle OFF -> Release Preview Mode hides dev workbench tabs, action bar & F1 drawer
+  await page.locator('#devToolsEnabled').uncheck()
+  await expect(page.locator('#menu')).toHaveClass(/player-mode/)
+  await expect(page.locator('#ccActionBar')).toBeHidden()
+  await expect(page.locator('#ccNav .ccNavBtn[data-tab="operator"]')).toBeHidden()
+  await expect(page.locator('#ccNav .ccNavBtn[data-tab="settings"]')).toBeVisible()
+  await page.locator('#resume').click()
+  await expect(page.locator('#tuneToggle')).toBeHidden()
+  // F1 must stay inert when Dev Tools is OFF
+  await page.keyboard.press('F1')
+  await expect(page.locator('#quickDrawer')).toBeHidden()
+
+  // Turn Dev Tools back ON -> full workbench and F1 Quick-Tune return immediately
+  await page.keyboard.press('Escape')
+  await page.locator('#devToolsEnabled').check()
+  await expect(page.locator('#menu')).not.toHaveClass(/player-mode/)
+  await expect(page.locator('#ccActionBar')).toBeVisible()
+  await page.locator('#defaults').click()
+  await page.locator('#resume').click()
+  await expect(page.locator('#tuneToggle')).toBeVisible()
+
+  expect(errors).toEqual([])
+})
+
+test('simulation verification: all new tunables (infiniteAmmo, btDrain/Recharge, playerDamageMult, sprintMult, exoFuelMult, dashCooldownMult, airstrikeCooldownMult, podCooldownSec, stealthDetectMult, friendlyCapOverride) & quick actions', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const result = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const presetsUrl = '/src/presets.ts'
+    const { createSandbox } = (await import(harnessUrl)) as typeof import('./harness')
+    const { sanitizeSettingsPatch, parseTuningJson } = (await import(
+      presetsUrl
+    )) as typeof import('../src/presets')
+    const g = await createSandbox()
+    const gAny = g as unknown as {
+      mags: number[]
+      cooldown: number
+      hurtPlayer: (rawDmg: number) => void
+      move: (dt: number) => void
+    }
+
+    // 1. Infinite Ammo keeps magazine untouched while firing
+    g.settings.infiniteAmmo = true
+    const magBefore = gAny.mags[g.kit]
+    g.key('Fire')
+    for (let i = 0; i < 12; i++) g.tick()
+    g.keys.delete('Fire')
+    const infiniteAmmoHeldMag = gAny.mags[g.kit] === magBefore
+
+    // 2. Bullet Time drain = 0 (Infinite Focus) prevents focus drain in Bullet Time; recharge mult speeds refill
+    g.settings.btDrainMult = 0
+    g.focus = 80
+    g.toggleBulletTime(true)
+    for (let i = 0; i < 40; i++) g.tick()
+    const zeroDrainHeldFocus = g.focus >= 79.9 && g.bulletTime
+    g.toggleBulletTime(false)
+    g.focus = 20
+    g.settings.btRechargeMult = 3.0
+    for (let i = 0; i < 30; i++) g.tick()
+    const fastRechargeFocus = g.focus > 35
+
+    // 3. Player Damage Mult scales incoming damage accurately
+    g.settings.god = false
+    g.settings.playerDamageMult = 2.0
+    g.health = 100
+    g.armor = 0
+    gAny.hurtPlayer(10)
+    const doubledDamageTaken = 100 - g.health
+    g.settings.playerDamageMult = 0.5
+    g.health = 100
+    g.armor = 0
+    gAny.hurtPlayer(10)
+    const halvedDamageTaken = 100 - g.health
+
+    // 4. Dash Cooldown Mult scales Q dash cooldown
+    g.settings.dashCooldownMult = 0.5
+    gAny.cooldown = 0
+    g.key('KeyQ')
+    const halvedDashCd = gAny.cooldown
+    g.keys.delete('KeyQ')
+
+    // 5. Friendly Cap Override & Pod Cooldown Sec
+    g.settings.friendlyCapOverride = 40
+    const capOverridden = g.friendlyCap() === 40
+    g.settings.friendlyCapOverride = 0
+    const capAuto = g.friendlyCap() === 24
+
+    // 6. Heal & Resupply restores health, armor, focus, mags & clears cooldowns
+    g.health = 25
+    g.armor = 0
+    g.focus = 10
+    g.airstrike.cooldown = 12
+    g.reinforcements.friendlyCooldown = 10
+    g.healAndResupply()
+    const resuppliedCleanly =
+      g.health === 100 &&
+      g.armor === g.archetype.maxArmor &&
+      g.focus === g.archetype.btMaxFocus &&
+      g.airstrike.cooldown === 0 &&
+      g.reinforcements.friendlyCooldown === 0
+
+    // 7. Quick-Actions in Sector 06: Grant War Supplies, Dev Teleport, Clear Corpses & Clear Craters
+    g.setMode('openworld')
+    const supBefore = g.territory.warSupplies
+    const granted = g.grantWarSupplies(500)
+    const supAfter = g.territory.warSupplies
+    const warped = g.devTeleportTo('overlord', true)
+    g.clearBattlefieldCorpses()
+    g.clearBattlefieldCraters()
+
+    // 8. Sanitizer rejects corrupt values & clamps numeric bounds cleanly
+    const clamped = sanitizeSettingsPatch({
+      jumpHeight: 999,
+      gravity: -50,
+      btDrainMult: NaN,
+      archetype: 'invalid_class',
+      corpseDuration: 'Infinity',
+      infiniteAmmo: true,
+    })
+    const badJson = parseTuningJson('not-json')
+
+    return {
+      infiniteAmmoHeldMag,
+      zeroDrainHeldFocus,
+      fastRechargeFocus,
+      doubledDamageTaken,
+      halvedDamageTaken,
+      halvedDashCd,
+      capOverridden,
+      capAuto,
+      resuppliedCleanly,
+      granted,
+      supDelta: supAfter - supBefore,
+      warped,
+      clamped,
+      badJsonOk: badJson.ok,
+    }
+  })
+
+  expect(result.infiniteAmmoHeldMag).toBe(true)
+  expect(result.zeroDrainHeldFocus).toBe(true)
+  expect(result.fastRechargeFocus).toBe(true)
+  expect(result.doubledDamageTaken).toBeGreaterThan(result.halvedDamageTaken)
+  expect(result.halvedDashCd).toBeCloseTo(0.8, 1)
+  expect(result.capOverridden).toBe(true)
+  expect(result.capAuto).toBe(true)
+  expect(result.resuppliedCleanly).toBe(true)
+  expect(result.granted).toBe(true)
+  expect(result.supDelta).toBe(500)
+  expect(result.warped).toBe(true)
+  expect(result.clamped.jumpHeight).toBe(12)
+  expect(result.clamped.gravity).toBe(8)
+  expect(result.clamped.btDrainMult).toBeUndefined()
+  expect(result.clamped.archetype).toBeUndefined()
+  expect(result.clamped.corpseDuration).toBe(Infinity)
+  expect(result.clamped.infiniteAmmo).toBe(true)
+  expect(result.badJsonOk).toBe(false)
+})
