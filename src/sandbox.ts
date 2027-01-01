@@ -5353,37 +5353,35 @@ export class Sandbox {
       }
     }
 
-    // 1c. Sector 06 live terrain heightfields: terrain chunks & HLOD proxies are deliberately excluded
-    // from the JS decal index (rebuildDecalIndex walk) — query the real Rapier heightfield colliders so
-    // ground occlusion & gore wall probes behave exactly like the old indexed-triangle path (1a/1b/props).
-    if (this.sector.openWorld) {
-      const terrMax = hasBest ? Math.min(maxDist, bestDist) : maxDist
-      if (terrMax >= 0.001) {
-        const terrHit = this.rayStaticWorld(origin, rayDir, terrMax, this.onlyTerrainHandle)
+    if (hasBest) {
+      // 1c. Sector 06 live terrain occlusion: terrain chunks are excluded from the JS decal index,
+      // so check whether live Rapier heightfields occlude a visual hit before returning.
+      // (When `!hasBest`, execution falls straight through to `probeStaticRay` below — a single
+      // Rapier cast covering terrain heightfields, pending chunks, AND InstancedMesh scatter boulders!)
+      if (this.sector.openWorld && bestDist > 0.025) {
+        const terrHit = this.rayStaticWorld(origin, rayDir, bestDist - 0.02, this.onlyTerrainHandle)
         if (terrHit) {
           const terrToi = terrHit.timeOfImpact
-          // `>= 0.001` mirrors the old Raycaster near plane (origin-on-surface hits never surfaced);
-          // strict `<` matches the 1a/1b/props `distance >= bestDist` competition exactly.
-          if (terrToi >= 0.001 && (!hasBest || terrToi < bestDist)) {
-            const tPt = origin.clone().addScaledVector(rayDir, terrToi)
-            if (!(tPt.y > -0.005 && this.destruction.isPointCarved(tPt.x, tPt.y, tPt.z, 0.02))) {
-              bestDist = terrToi
-              hasBest = true
-              bestPx = tPt.x
-              bestPy = tPt.y
-              bestPz = tPt.z
-              bestNx = terrHit.normal.x
-              bestNy = terrHit.normal.y
-              bestNz = terrHit.normal.z
-              bestParent = undefined
-              bestIsStatic = true
+          if (
+            terrToi >= 0.001 &&
+            terrHit.normal.x * dx + terrHit.normal.y * dy + terrHit.normal.z * dz < -0.02
+          ) {
+            const tPx = ox + dx * terrToi
+            const tPy = oy + dy * terrToi
+            const tPz = oz + dz * terrToi
+            if (!(tPy > -0.005 && this.destruction.isPointCarved(tPx, tPy, tPz, 0.02))) {
+              const tPt = new V(tPx, tPy, tPz)
+              const tNorm = vec(terrHit.normal)
+              return {
+                point: tPt,
+                normal: tNorm,
+                surface: this.surfaceAt(tPt, tNorm),
+                isVisual: false,
+              }
             }
           }
         }
       }
-    }
-
-    if (hasBest) {
       const bestPt = new V(bestPx, bestPy, bestPz)
       const bestNormal = new V(bestNx, bestNy, bestNz)
       let overlayLift = 0

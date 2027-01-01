@@ -843,8 +843,14 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
       shatterFrozenTarget: (target: unknown, point: { x: number; y: number; z: number }, dir: Vec, fromPlayer?: boolean) => void
       pendingCraterBaseId: string | null
       executeBaseCratering: (style: string) => void
-      probeVisualRay: (origin: Vec, dir: Vec, maxDist: number, includeDynamic?: boolean) => { point: Vec } | null
+      probeVisualRay: (
+        origin: Vec,
+        dir: Vec,
+        maxDist: number,
+        includeDynamic?: boolean,
+      ) => { point: Vec; dynamicParent?: unknown; isVisual?: boolean } | null
       syncPropStageVisuals: (p: unknown) => void
+      updatePropsAndLeaks: (dt: number) => void
       staticDecalMeshes: Array<{ mesh: { userData: Record<string, unknown> } }>
       staticAnimatedMeshes: Array<{ mesh: { userData: Record<string, unknown> } }>
     }
@@ -950,6 +956,7 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
     gPriv.pendingCraterBaseId = 'dustgate'
     gPriv.executeBaseCratering('jdam')
     const h5CarvesAfter = g.destruction.getUsageCounts().carves
+    const h5CarvesReclaimed = h5CarvesAfter <= carvesBefore
 
     // ---- H6: dehydrated turrets drop stale locks; reset() honors streaming; dispose clears candidates
     const sh = g.sector.stronghold!
@@ -975,13 +982,23 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
     sh.reset()
     const h6BonusReset = (sh.turretHardenedBonus as boolean) === false
 
-    // ---- H7: streamed-out props stay hidden & sleep-synced, even through the visual sync path
+    // ---- H7: streamed-out props stay hidden & sleep-synced, even through visual sync & leak ticks
     const farProps = g.props.filter((p) => !p.destroyed && p.streamDisabled)
-    const h7FarHidden = farProps.length > 0 && farProps.every((p) => !p.model.visible && p.sleepSynced && !p.body.isEnabled())
+    const h7FarHidden =
+      farProps.length > 0 && farProps.every((p) => !p.model.visible && p.sleepSynced && !p.body.isEnabled())
     gPriv.syncPropStageVisuals(farProps[0])
     const h7StageSync = !farProps[0].model.visible && farProps[0].sleepSynced === true
+    const farBarrel = farProps.find((p) => p.isBarrel)
+    let h7IgnitedHeld = false
+    if (farBarrel) {
+      farBarrel.ignitedFuse = 0.05
+      gPriv.updatePropsAndLeaks(0.2)
+      h7IgnitedHeld = !farBarrel.destroyed && Math.abs(farBarrel.ignitedFuse - 0.05) < 1e-6
+      farBarrel.ignitedFuse = 0
+    }
 
-    // ---- H8: decal index excludes terrain chunks & HLOD proxies; probeVisualRay still finds ground
+    // ---- H8: decal index excludes terrain chunks & HLOD proxies; probeVisualRay occludes behind terrain
+    // without punching through Sector 06 scatter boulders!
     const hlodSet = new Set<object>()
     for (const b of ow.bases) b.hlodRoot.traverse((o) => hlodSet.add(o))
     for (const p of ow.pois) p.hlodRoot.traverse((o) => hlodSet.add(o))
@@ -994,6 +1011,66 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
     const duneY = sampleTerrainHeight(-55, 290)
     const prHit = gPriv.probeVisualRay(new V(-55, duneY + 25, 290), new V(0, -1, 0), 60, false)
     const h8TerrainHit = !!prHit && Math.abs(prHit.point.y - duneY) < 0.35
+
+    // Discriminating Step 1c check: place an active prop directly underneath the dune, confirm it IS
+    // hittable from below the dune, then confirm a ray from above hits live terrain instead of tunneling!
+    let h8PropHittableUnder = false
+    let h8TerrainOccludesProp = false
+    const testProp = g.props.find((p) => !p.destroyed)
+    if (testProp) {
+      const savedTr = testProp.body.translation()
+      const savedPos = new V(savedTr.x, savedTr.y, savedTr.z)
+      const savedStreamDisabled = testProp.streamDisabled
+      const savedVisible = testProp.model.visible
+      const savedSleep = testProp.sleepSynced
+      const savedEnabled = testProp.body.isEnabled()
+      testProp.streamDisabled = false
+      testProp.sleepSynced = false
+      testProp.body.setEnabled(true)
+      testProp.body.setTranslation(new V(-55, duneY - 2.6, 290), true)
+      testProp.model.position.set(-55, duneY - 2.6, 290)
+      testProp.model.visible = true
+      testProp.model.updateWorldMatrix(true, true)
+      const subHit = gPriv.probeVisualRay(new V(-55, duneY - 0.6, 290), new V(0, -1, 0), 10, true)
+      h8PropHittableUnder = !!subHit && subHit.dynamicParent === testProp.model
+      const occHit = gPriv.probeVisualRay(new V(-55, duneY + 12, 290), new V(0, -1, 0), 30, true)
+      h8TerrainOccludesProp =
+        !!occHit &&
+        Math.abs(occHit.point.y - duneY) < 0.35 &&
+        occHit.dynamicParent === undefined &&
+        occHit.isVisual === false
+      testProp.body.setTranslation(savedPos, false)
+      testProp.model.position.copy(savedPos)
+      testProp.model.visible = savedVisible
+      testProp.streamDisabled = savedStreamDisabled
+      testProp.sleepSynced = savedSleep
+      testProp.body.setEnabled(savedEnabled)
+      testProp.model.updateWorldMatrix(true, true)
+    }
+
+    // Scatter boulder non-punch-through check: rays hitting an InstancedMesh cover boulder must land on
+    // the boulder collider above terrain rather than punching through to the heightfield behind it!
+    let h8BoulderNotPunchedThrough = false
+    const scatterPriv = ow.scatter as unknown as {
+      chunks: Array<{
+        mountedPhysics: boolean
+        boulders: Array<{ x: number; y: number; z: number; ry: number }>
+      }>
+    }
+    const mountedBoulder = scatterPriv.chunks
+      .filter((ch) => ch.mountedPhysics)
+      .flatMap((ch) => ch.boulders)
+      .find((b) => b.ry >= 0.8)
+    if (mountedBoulder) {
+      const bGroundY = sampleTerrainHeight(mountedBoulder.x, mountedBoulder.z)
+      const bHit = gPriv.probeVisualRay(
+        new V(mountedBoulder.x, bGroundY + 14, mountedBoulder.z),
+        new V(0, -1, 0),
+        30,
+        false,
+      )
+      h8BoulderNotPunchedThrough = !!bHit && bHit.point.y > bGroundY + 0.35
+    }
 
     // H6 dispose check runs LAST: dispose() removes every stronghold collider from the Rapier
     // world, so no further tick may touch those (now dangling) handles.
@@ -1021,6 +1098,7 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
       h4ShatterPruned,
       h5CarvesCreated,
       h5CarvesAfter,
+      h5CarvesReclaimed,
       h6LockCleared,
       h6CollidersOff,
       h6ResetKeepsStreamed,
@@ -1028,10 +1106,14 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
       h6DisposeCleared,
       h7FarHidden,
       h7StageSync,
+      h7IgnitedHeld,
       h8NoTerrainEntries,
       h8NoHlodEntries,
       h8IndexNonEmpty,
       h8TerrainHit,
+      h8PropHittableUnder,
+      h8TerrainOccludesProp,
+      h8BoulderNotPunchedThrough,
     }
   })
 
@@ -1062,6 +1144,7 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
   // H5: JDAM cratering reclaims CarveRecord slots instead of leaking the MAX_CARVES budget
   expect(res.h5CarvesCreated).toBeGreaterThan(0)
   expect(res.h5CarvesAfter).toBeLessThan(res.h5CarvesCreated)
+  expect(res.h5CarvesReclaimed).toBe(true)
 
   // H6: dehydrated turret locks reset, reset() honors streaming, dispose clears scratch state
   expect(res.h6LockCleared).toBe(true)
@@ -1070,13 +1153,17 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
   expect(res.h6BonusReset).toBe(true)
   expect(res.h6DisposeCleared).toBe(true)
 
-  // H7: streamed-out props never reappear through visual sync paths
+  // H7: streamed-out props never reappear through visual sync or detonate while streamed out
   expect(res.h7FarHidden).toBe(true)
   expect(res.h7StageSync).toBe(true)
+  expect(res.h7IgnitedHeld).toBe(true)
 
-  // H8: decal index drops terrain/HLOD weight but ground occlusion is preserved via Rapier
+  // H8: decal index drops terrain/HLOD weight, terrain occludes behind-dune props, boulders stay solid
   expect(res.h8NoTerrainEntries).toBe(true)
   expect(res.h8NoHlodEntries).toBe(true)
   expect(res.h8IndexNonEmpty).toBe(true)
   expect(res.h8TerrainHit).toBe(true)
+  expect(res.h8PropHittableUnder).toBe(true)
+  expect(res.h8TerrainOccludesProp).toBe(true)
+  expect(res.h8BoulderNotPunchedThrough).toBe(true)
 })
