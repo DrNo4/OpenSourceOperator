@@ -19,6 +19,7 @@ import {
   clearOpenWorldSave,
   loadOpenWorldFromStorage,
   saveOpenWorldToStorage,
+  validateOpenWorldSave,
   type OpenWorldSandboxOptions,
   type OpenWorldSaveData,
 } from './world/worldSave'
@@ -1716,8 +1717,8 @@ export class Sandbox {
         : undefined,
     )
     if (built.openWorld) {
-      built.openWorld.streamer.onBaseStreamChanged = (base, showIntact) => {
-        this.destruction.syncZoneColliderStreaming(base.intactColliderHandles, showIntact)
+      built.openWorld.streamer.onBaseStreamChanged = (base, showIntact, cratered) => {
+        this.destruction.syncZoneColliderStreaming(base.intactColliderHandles, showIntact, cratered)
       }
     }
     this.destruction.bindDestructibleGlassRoot(this.destructibles.getGlassRootObjects())
@@ -1902,7 +1903,19 @@ export class Sandbox {
     if (this.sector.openWorld) {
       this.sector.openWorld.terrain.importCraters([])
       this.sector.openWorld.streamer.resyncAllBaseStreamStates()
+    } else if (!this.territory.active && this.sector.isBaseCratered?.()) {
+      this.destruction.clearBaseWallCarvings()
+    } else if (this.territory.active && this.sector.airstrikeZones) {
+      for (const zone of this.sector.airstrikeZones) {
+        if (this.sector.isBaseCrateredAt?.(zone.id)) {
+          this.destruction.clearZoneCarvings(zone.center, zone.radius + 4.0, false, true)
+        }
+      }
     }
+    this.sector.resyncColliderStates?.()
+    this.nav.resetDynamicState()
+    this.sector.openWorld?.worldNav.invalidateSlidingWindow()
+    this.syncNavBarriers()
     this.world.propagateModifiedBodyPositionsToColliders()
     this.say('CRATERS & STRUCTURAL CARVES CLEARED', 1.6)
   }
@@ -2963,7 +2976,7 @@ export class Sandbox {
   }
 
   loadOpenWorld(explicitData?: OpenWorldSaveData): boolean {
-    const data = explicitData ?? loadOpenWorldFromStorage()
+    const data = explicitData !== undefined ? validateOpenWorldSave(explicitData) : loadOpenWorldFromStorage()
     if (!data) return false
     if (this.mode !== 'openworld') this.setMode('openworld')
     const ow = this.sector.openWorld
@@ -3024,6 +3037,7 @@ export class Sandbox {
 
     // Clear bots, repairs, craters & restore baseline FIRST (`destruction.reset()` & `destructibles.reset()` BEFORE `restoreAllBases()`!)
     for (const b of this.bots.splice(0)) this.removeBot(b)
+    this.lastHit = undefined
     this.hydratedBaseGarrisons.clear()
     this.baseGarrisonSnapshots.clear()
     ow.repair.clear()
@@ -6899,7 +6913,7 @@ export class Sandbox {
   private startReload() {
     const gun = this.currentFirearmOrNull()
     if (!gun || this.reload > 0) return
-    if (this.mags[this.kit] >= gun.magSize) return
+    if (this.settings.infiniteAmmo || this.mags[this.kit] >= gun.magSize) return
     this.reload = gun.reloadTime
     this.reloadStage = 1
     this.fx.audio.reloadStage('magOut', undefined, gun.id, gun.modeId)
@@ -10342,7 +10356,7 @@ export class Sandbox {
 
     this.lastShotBarrierPierces = 0
     this.fx.audio.gunshot(gun.id, {
-      ammoLeft: this.mags[this.kit],
+      ammoLeft: this.settings.infiniteAmmo ? gun.magSize : this.mags[this.kit],
       magSize: gun.magSize,
       mode: gun.modeId,
     })
@@ -11843,7 +11857,7 @@ export class Sandbox {
     const gun = this.currentFirearmOrNull()
     if (gun) {
       if (!gun.auto && this.fireLatch) return
-      if (this.mags[this.kit] <= 0) {
+      if (!this.settings.infiniteAmmo && this.mags[this.kit] <= 0) {
         this.fx.audio.dryFire(gun.id)
         this.startReload()
         return

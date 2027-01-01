@@ -342,6 +342,7 @@ export type SectorInstance = {
   craterBaseAt?: (baseId: string, style?: 'jdam' | 'nova') => void
   restoreBase?: () => void
   restoreBaseAt?: (baseId: string, owner?: BaseOwnership) => void
+  resyncColliderStates?: () => void
   isBaseCratered?: () => boolean
   isBaseCrateredAt?: (baseId: string) => boolean
   getCraterStyle?: () => BaseCraterStyle

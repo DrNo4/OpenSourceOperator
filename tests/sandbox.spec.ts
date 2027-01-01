@@ -241,8 +241,12 @@ test('super soldier anatomy, instant-clot resilience, caliber grace, bullet time
     g.reset()
     const restored = new V().copy(box.body.translation()).distanceTo(box.home)
     g.settings.hostile = true
-    run(190)
-    const armorAfterHostile = g.armor
+    let armorAfterHostile = g.armor
+    for (let i = 0; i < 190; i++) {
+      g.tick()
+      if (g.armor < armorAfterHostile) armorAfterHostile = g.armor
+    }
+    g.look()
 
     return {
       walked,

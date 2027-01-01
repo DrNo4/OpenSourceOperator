@@ -265,7 +265,7 @@ export class ScatterChunkManager {
 
   private unmountPhysics(ch: ScatterChunkData) {
     if (!ch.mountedPhysics) return
-    for (const c of ch.colliders) this.world.removeCollider(c, true)
+    for (const c of ch.colliders) this.world.removeCollider(c, false)
     ch.colliders.length = 0
     ch.mountedPhysics = false
   }

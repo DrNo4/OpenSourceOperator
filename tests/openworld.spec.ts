@@ -1379,3 +1379,334 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
   expect(res.h8CraterRimFallbackHits).toBe(true)
   expect(res.h8BoulderNotPunchedThrough).toBe(true)
 })
+
+test('recent hardening invariants: clearBattlefieldCraters collider/nav resync across Sectors 03-06, save reconciliation, scatter wakeUp=false & terrainField parity + topo cache', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const tfUrl = '/src/world/terrainField.ts'
+    const saveUrl = '/src/world/worldSave.ts'
+    const { createSandbox, V, R }: typeof import('./harness') = await import(harnessUrl)
+    const {
+      OPEN_WORLD_BASE_BLUEPRINTS,
+      OPEN_WORLD_ROADS,
+      bakeOpenWorldTopoCanvas,
+      sampleRoadProximity,
+      sampleTerrainHeight,
+      sampleTerrainMaterialWeights,
+      sampleTerrainSurface,
+    }: typeof import('../src/world/terrainField') = await import(tfUrl)
+    const { OPEN_WORLD_SAVE_VERSION, validateOpenWorldSave }: typeof import('../src/world/worldSave') =
+      await import(saveUrl)
+
+    const g = await createSandbox()
+    g.setSeed(7106)
+    g.settings.god = true
+    const gPriv = g as unknown as {
+      destruction: { boxes: Array<{ isBase?: boolean; isFloor?: boolean; craterRemoved?: boolean; streamDisabled?: boolean; collider?: { handle: number; isEnabled(): boolean } }> }
+      destructibles: {
+        root: { visible: boolean }
+        barriers: Array<{ baseWorldX: number; baseWorldZ: number; vaporized: boolean; collider: { isEnabled(): boolean } }>
+        glassPanes: Array<{ collider: { isEnabled(): boolean } }>
+        fixtures: Array<{ intactMesh: { visible: boolean }; collider: { isEnabled(): boolean } }>
+        hasActiveSeeThroughGlass(): boolean
+      }
+      lastHit: unknown
+    }
+
+    // ---- H2a: Sector 05 (Frontier) uncratered clearBattlefieldCraters keeps hostile resupplyColliders disabled
+    g.setMode('frontier')
+    const s05DisabledBefore = gPriv.destruction.boxes.filter((b) => b.collider && !b.collider.isEnabled()).length
+    g.clearBattlefieldCraters()
+    const s05DisabledAfter = gPriv.destruction.boxes.filter((b) => b.collider && !b.collider.isEnabled()).length
+    const h2FrontierResupplyStayDisabled = s05DisabledBefore >= 4 && s05DisabledAfter === s05DisabledBefore
+
+    // ---- H2b: Sector 05 cratered (Citadel Nova + Dustgate JDAM) clearBattlefieldCraters keeps walls, Nova floor,
+    // Citadel glass/fixtures & cratered interior barriers disabled while preserving Dustgate JDAM floor
+    g.sector.craterBaseAt?.('citadel', 'nova')
+    g.sector.craterBaseAt?.('dustgate', 'jdam')
+    const s05CrateredDisabledBefore = gPriv.destruction.boxes.filter((b) => b.collider && !b.collider.isEnabled()).length
+    g.clearBattlefieldCraters()
+    const s05CrateredDisabledAfter = gPriv.destruction.boxes.filter((b) => b.collider && !b.collider.isEnabled()).length
+    const h2FrontierCrateredCollidersPreserved =
+      s05CrateredDisabledBefore > s05DisabledBefore && s05CrateredDisabledAfter === s05CrateredDisabledBefore
+    const h2FrontierCitadelGlassOff = !gPriv.destructibles.hasActiveSeeThroughGlass()
+    const h2FrontierCitadelFixturesOff = gPriv.destructibles.fixtures.every(
+      (f) => !f.intactMesh.visible && !f.collider.isEnabled(),
+    )
+    const citadelZone = g.sector.airstrikeZones!.find((z) => z.id === 'citadel')!
+    const h2FrontierCitadelCraterRemoved = gPriv.destruction.boxes.some(
+      (b) =>
+        b.isBase &&
+        !b.isFloor &&
+        Math.hypot(
+          (b as unknown as { x: number }).x - citadelZone.center.x,
+          (b as unknown as { z: number }).z - citadelZone.center.z,
+        ) <= citadelZone.radius &&
+        b.craterRemoved === true,
+    )
+
+    // ---- H2c: Sector 03 (Air Strike Nova) & Sector 04 (Stronghold JDAM) clearBattlefieldCraters
+    g.setMode('airstrike')
+    g.sector.craterBase?.('nova')
+    const s03DisabledBefore = gPriv.destruction.boxes.filter((b) => b.collider && !b.collider.isEnabled()).length
+    g.clearBattlefieldCraters()
+    const s03DisabledAfter = gPriv.destruction.boxes.filter((b) => b.collider && !b.collider.isEnabled()).length
+    const h2VaultNovaPreserved =
+      s03DisabledBefore > 0 &&
+      s03DisabledAfter === s03DisabledBefore &&
+      !gPriv.destructibles.root.visible &&
+      gPriv.destructibles.barriers.every((b) => !b.collider.isEnabled()) &&
+      gPriv.destructibles.glassPanes.every((p) => !p.collider.isEnabled()) &&
+      gPriv.destructibles.fixtures.every((f) => !f.collider.isEnabled()) &&
+      gPriv.destruction.boxes.filter((b) => b.isBase && !b.isFloor).every((b) => b.craterRemoved === true)
+
+    g.setMode('stronghold')
+    g.sector.craterBase?.('jdam')
+    const s04DisabledBefore = gPriv.destruction.boxes.filter((b) => b.collider && !b.collider.isEnabled()).length
+    g.clearBattlefieldCraters()
+    const s04DisabledAfter = gPriv.destruction.boxes.filter((b) => b.collider && !b.collider.isEnabled()).length
+    const h2StrongholdJdamPreserved =
+      s04DisabledBefore > 0 &&
+      s04DisabledAfter === s04DisabledBefore &&
+      !gPriv.destructibles.root.visible &&
+      gPriv.destructibles.barriers.every((b) => !b.collider.isEnabled()) &&
+      gPriv.destruction.boxes.filter((b) => b.isBase && !b.isFloor).every((b) => b.craterRemoved === true)
+
+    // ---- H2d: Sector 06 craterRemoved synced across clearBattlefieldCraters & restoreBaseAt
+    g.setMode('openworld')
+    const ow = g.sector.openWorld!
+    const dustCell = ow.streamer.getBase('dustgate')!
+    const overlordCell = ow.streamer.getBase('overlord')!
+    ow.updateStreaming(dustCell.center, undefined, undefined, true)
+    ow.streamer.craterBaseAt('dustgate', 'nova')
+    g.clearBattlefieldCraters()
+    const dustBoxes = gPriv.destruction.boxes.filter(
+      (b) => b.collider && dustCell.intactColliderHandles.has(b.collider.handle),
+    )
+    const overlordBoxes = gPriv.destruction.boxes.filter(
+      (b) => b.collider && overlordCell.intactColliderHandles.has(b.collider.handle),
+    )
+    const h2OwCraterRemovedSynced =
+      dustBoxes.length > 0 &&
+      dustBoxes.every((b) => b.craterRemoved === true && b.streamDisabled === true && !b.collider!.isEnabled()) &&
+      overlordBoxes.length > 0 &&
+      overlordBoxes.every((b) => b.craterRemoved === false && b.streamDisabled === true)
+    ow.streamer.restoreBaseAt('dustgate', 'friendly')
+    const h2OwRestoreClearsCraterRemoved = dustBoxes.every(
+      (b) => b.craterRemoved === false && b.streamDisabled === false && b.collider!.isEnabled(),
+    )
+
+    // ---- H4: validateOpenWorldSave cross-field reconciliation, dedup, patrol cap & loadOpenWorld(explicitData)
+    const badRaw = {
+      schemaVersion: OPEN_WORLD_SAVE_VERSION,
+      savedAt: Date.now(),
+      player: { x: 0, y: 2, z: 420, yaw: 0, archetype: 'vanguard' },
+      warSupplies: 300,
+      elapsedSec: 50,
+      kills: 5,
+      raidsRepelled: 1,
+      basesRepaired: 0,
+      bases: [
+        // Contradictory: cratered=true with status='captured', ownership='friendly', craterStyle='none'
+        {
+          id: 'dustgate',
+          status: 'captured',
+          ownership: 'friendly',
+          cratered: true,
+          craterStyle: 'none',
+          coreDestroyed: false,
+          reservesActivated: false,
+          subHp: {},
+          turretHp: {},
+        },
+        // Duplicate base ID that must be dropped (first wins)
+        {
+          id: 'dustgate',
+          status: 'captured',
+          ownership: 'friendly',
+          cratered: false,
+          craterStyle: 'none',
+          coreDestroyed: false,
+          reservesActivated: false,
+          subHp: {},
+          turretHp: {},
+        },
+        // Legitimate non-cratered core-destroyed base (must NOT be coerced to cratered!)
+        {
+          id: 'saltwind',
+          status: 'destroyed',
+          ownership: 'hostile',
+          cratered: false,
+          craterStyle: 'jdam',
+          coreDestroyed: false,
+          reservesActivated: false,
+          subHp: {},
+          turretHp: {},
+        },
+        // Contradictory core_destroyed with ownership='friendly'
+        {
+          id: 'ironworks',
+          status: 'core_destroyed',
+          ownership: 'friendly',
+          cratered: false,
+          craterStyle: 'none',
+          coreDestroyed: false,
+          reservesActivated: false,
+          subHp: {},
+          turretHp: {},
+        },
+      ],
+      pois: [
+        { id: 'poi_rb_south', cleared: true, salvaged: true, respawnTimer: 20 },
+        { id: 'poi_rb_south', cleared: false, salvaged: false, respawnTimer: 0 },
+      ],
+      patrols: Array.from({ length: 60 }, (_, i) => ({
+        id: `p_${i}`,
+        team: 'enemy',
+        x: 0,
+        z: 100,
+        members: ['rifleman'],
+      })),
+      craters: [],
+      options: {},
+    }
+    const validated = validateOpenWorldSave(badRaw)!
+    const vDust = validated.bases.find((b) => b.id === 'dustgate')!
+    const vSalt = validated.bases.find((b) => b.id === 'saltwind')!
+    const vIron = validated.bases.find((b) => b.id === 'ironworks')!
+    const h4ValidatedCleanly =
+      validated.bases.length === 3 &&
+      vDust.cratered === true &&
+      vDust.status === 'destroyed' &&
+      vDust.ownership === 'destroyed' &&
+      vDust.coreDestroyed === true &&
+      vDust.craterStyle === 'jdam' &&
+      vSalt.cratered === false &&
+      vSalt.status === 'destroyed' &&
+      vSalt.ownership === 'destroyed' &&
+      vSalt.coreDestroyed === true &&
+      vSalt.craterStyle === 'none' &&
+      vIron.cratered === false &&
+      vIron.status === 'core_destroyed' &&
+      vIron.ownership === 'hostile' &&
+      vIron.coreDestroyed === true &&
+      validated.pois.length === 1 &&
+      validated.pois[0].cleared === true &&
+      validated.patrols.length === 32
+
+    const h4RejectsInvalidExplicit = !g.loadOpenWorld({
+      ...badRaw,
+      schemaVersion: 999,
+    } as unknown as Parameters<typeof g.loadOpenWorld>[0])
+    gPriv.lastHit = { bot: {} }
+    const h4LoadsValidatedExplicit = g.loadOpenWorld(
+      badRaw as unknown as Parameters<typeof g.loadOpenWorld>[0],
+    )
+    const tbDust = g.territory.getBase('dustgate')!
+    const tbSalt = g.territory.getBase('saltwind')!
+    const h4ExplicitReconciled =
+      h4LoadsValidatedExplicit &&
+      gPriv.lastHit === undefined &&
+      tbDust.cratered === true &&
+      tbDust.status === 'destroyed' &&
+      tbDust.ownership === 'destroyed' &&
+      ow.streamer.getBase('dustgate')!.cratered === true &&
+      tbSalt.cratered === false &&
+      tbSalt.status === 'destroyed' &&
+      ow.streamer.getBase('saltwind')!.cratered === false
+
+    // ---- H6: ScatterChunkManager.unmountPhysics() passes wakeUp=false (sleeping bodies stay asleep)
+    const scatterPriv = ow.scatter as unknown as {
+      chunks: Array<{
+        cx: number
+        cz: number
+        mountedPhysics: boolean
+        boulders: Array<{ x: number; y: number; z: number; rx: number; ry: number; rz: number }>
+      }>
+    }
+    ow.updateStreaming(new V(0, sampleTerrainHeight(0, 260), 260), undefined, undefined, true)
+    const targetChunk = scatterPriv.chunks.find((ch) => ch.mountedPhysics && ch.boulders.length > 0)!
+    const boulder = targetChunk.boulders[0]
+    const sleeperBody = g.world.createRigidBody(
+      R.RigidBodyDesc.dynamic().setTranslation(boulder.x, boulder.y + boulder.ry * 0.68 + 0.35, boulder.z),
+    )
+    const sleeperCol = g.world.createCollider(R.ColliderDesc.cuboid(0.35, 0.35, 0.35), sleeperBody)
+    for (let i = 0; i < 4; i++) g.world.step()
+    sleeperBody.sleep()
+    const wasSleepingBefore = sleeperBody.isSleeping()
+    // Move far enough (>235m) to evict targetChunk's physics while keeping sleeperBody intact
+    const farX = targetChunk.cx > 0 ? -420 : 420
+    const farZ = targetChunk.cz > 0 ? -420 : 420
+    ow.scatter.update(new V(farX, 0, farZ), true)
+    const h6Unmounted = !targetChunk.mountedPhysics
+    const h6StayedAsleep = wasSleepingBefore && sleeperBody.isSleeping()
+    g.world.removeCollider(sleeperCol, false)
+    g.world.removeRigidBody(sleeperBody)
+
+    // ---- H9: terrainField spatial buckets & topoCanvas cache invariants
+    const topoA = bakeOpenWorldTopoCanvas(512)
+    const topoB = bakeOpenWorldTopoCanvas(512)
+    const h9TopoCached = topoA === topoB && topoA.width === 512 && topoA.height === 512
+    const uncacheableA = bakeOpenWorldTopoCanvas(1)
+    const uncacheableB = bakeOpenWorldTopoCanvas(1)
+    const h9TopoGuardUncacheable = uncacheableA !== uncacheableB
+    const h9EdgeSafe =
+      Number.isFinite(sampleTerrainHeight(-640, -640)) &&
+      Number.isFinite(sampleTerrainHeight(641, 641)) &&
+      Number.isNaN(sampleTerrainHeight(NaN, 0)) &&
+      sampleRoadProximity(641, 641).dist === 1e9 &&
+      sampleRoadProximity(NaN, 0).dist === 1e9 &&
+      OPEN_WORLD_BASE_BLUEPRINTS.every(
+        (b) =>
+          sampleTerrainHeight(b.x, b.z) === b.padY &&
+          sampleTerrainSurface(b.x, b.z) === 'concrete' &&
+          Number.isFinite(sampleTerrainMaterialWeights(b.x, b.z).a),
+      ) &&
+      OPEN_WORLD_ROADS.every((r) => sampleRoadProximity((r.ax + r.bx) * 0.5, (r.az + r.bz) * 0.5).roadMask > 0.9)
+
+    return {
+      h2FrontierResupplyStayDisabled,
+      h2FrontierCrateredCollidersPreserved,
+      h2FrontierCitadelGlassOff,
+      h2FrontierCitadelFixturesOff,
+      h2FrontierCitadelCraterRemoved,
+      h2VaultNovaPreserved,
+      h2StrongholdJdamPreserved,
+      h2OwCraterRemovedSynced,
+      h2OwRestoreClearsCraterRemoved,
+      h4ValidatedCleanly,
+      h4RejectsInvalidExplicit,
+      h4ExplicitReconciled,
+      h6Unmounted,
+      h6StayedAsleep,
+      h9TopoCached,
+      h9TopoGuardUncacheable,
+      h9EdgeSafe,
+    }
+  })
+
+  expect(res.h2FrontierResupplyStayDisabled).toBe(true)
+  expect(res.h2FrontierCrateredCollidersPreserved).toBe(true)
+  expect(res.h2FrontierCitadelGlassOff).toBe(true)
+  expect(res.h2FrontierCitadelFixturesOff).toBe(true)
+  expect(res.h2FrontierCitadelCraterRemoved).toBe(true)
+  expect(res.h2VaultNovaPreserved).toBe(true)
+  expect(res.h2StrongholdJdamPreserved).toBe(true)
+  expect(res.h2OwCraterRemovedSynced).toBe(true)
+  expect(res.h2OwRestoreClearsCraterRemoved).toBe(true)
+  expect(res.h4ValidatedCleanly).toBe(true)
+  expect(res.h4RejectsInvalidExplicit).toBe(true)
+  expect(res.h4ExplicitReconciled).toBe(true)
+  expect(res.h6Unmounted).toBe(true)
+  expect(res.h6StayedAsleep).toBe(true)
+  expect(res.h9TopoCached).toBe(true)
+  expect(res.h9TopoGuardUncacheable).toBe(true)
+  expect(res.h9EdgeSafe).toBe(true)
+})

@@ -1414,6 +1414,36 @@ export function redrock(
     world.propagateModifiedBodyPositionsToColliders()
   }
 
+  const resyncColliderStates = () => {
+    if (!baseCratered) return
+    for (const c of intactColliders) {
+      c.setCollisionGroups(0)
+      c.setSolverGroups(0)
+      c.setEnabled(false)
+    }
+    destructibles.root.visible = false
+    for (const seg of destructibles.barriers) {
+      seg.collider.setCollisionGroups(0)
+      seg.collider.setSolverGroups(0)
+      seg.collider.setEnabled(false)
+    }
+    for (const pane of destructibles.glassPanes) {
+      pane.collider.setCollisionGroups(0)
+      pane.collider.setSolverGroups(0)
+      pane.collider.setEnabled(false)
+    }
+    for (const fix of destructibles.fixtures) {
+      fix.collider.setCollisionGroups(0)
+      fix.collider.setSolverGroups(0)
+      fix.collider.setEnabled(false)
+    }
+    if (craterStyle === 'nova') {
+      centerFloorCollider.setCollisionGroups(0)
+      centerFloorCollider.setSolverGroups(0)
+      centerFloorCollider.setEnabled(false)
+    }
+  }
+
   const restoreBase = () => {
     baseCratered = false
     craterStyle = 'none'
@@ -1577,6 +1607,7 @@ export function redrock(
     isQrfBlocked: () => stronghold.isQrfBlocked(),
     craterBase,
     restoreBase,
+    resyncColliderStates,
     isBaseCratered: () => baseCratered,
     getCraterStyle: () => craterStyle,
     isBaseCollider: (c) => intactColliderHandles.has(c.handle),

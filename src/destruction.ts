@@ -2697,13 +2697,14 @@ export class WorldDestructionSystem {
    * - Re-hydrated (`showIntact = true`): keeps original uncarved `tb.collider` disabled on carved/collapsed walls
    *   and re-enables only surviving carved `subColliders` (prevents invisible solid walls over open breaches!).
    */
-  syncZoneColliderStreaming(intactHandles: ReadonlySet<number>, showIntact: boolean) {
+  syncZoneColliderStreaming(intactHandles: ReadonlySet<number>, showIntact: boolean, cratered = false) {
     let dirty = false
     const grp = showIntact ? DEFAULT_COLLIDER_GROUPS : 0
     for (let i = 0; i < this.boxes.length; i++) {
       const tb = this.boxes[i]
       if (!tb.collider || !intactHandles.has(tb.collider.handle)) continue
       tb.streamDisabled = !showIntact
+      tb.craterRemoved = cratered
       if (!tb.carved && !tb.collapsed) continue
       if (tb.collider.isEnabled()) {
         tb.collider.setCollisionGroups(0)
