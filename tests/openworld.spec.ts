@@ -1427,30 +1427,73 @@ test('recent hardening invariants: clearBattlefieldCraters collider/nav resync a
     const s05DisabledAfter = gPriv.destruction.boxes.filter((b) => b.collider && !b.collider.isEnabled()).length
     const h2FrontierResupplyStayDisabled = s05DisabledBefore >= 4 && s05DisabledAfter === s05DisabledBefore
 
-    // ---- H2b: Sector 05 cratered (Citadel Nova + Dustgate JDAM) clearBattlefieldCraters keeps walls, Nova floor,
-    // Citadel glass/fixtures & cratered interior barriers disabled while preserving Dustgate JDAM floor
+    // ---- H2b: Sector 05 cratered (Citadel Nova + Outpost JDAM) clearBattlefieldCraters keeps walls, Nova floor,
+    // Citadel glass/fixtures & cratered interior barriers disabled while preserving Outpost JDAM floor
     g.sector.craterBaseAt?.('citadel', 'nova')
-    g.sector.craterBaseAt?.('dustgate', 'jdam')
+    g.sector.craterBaseAt?.('outpost', 'jdam')
+    const h2FrontierBothCratered =
+      g.sector.isBaseCrateredAt?.('citadel') === true && g.sector.isBaseCrateredAt?.('outpost') === true
     const s05CrateredDisabledBefore = gPriv.destruction.boxes.filter((b) => b.collider && !b.collider.isEnabled()).length
     g.clearBattlefieldCraters()
     const s05CrateredDisabledAfter = gPriv.destruction.boxes.filter((b) => b.collider && !b.collider.isEnabled()).length
     const h2FrontierCrateredCollidersPreserved =
-      s05CrateredDisabledBefore > s05DisabledBefore && s05CrateredDisabledAfter === s05CrateredDisabledBefore
+      h2FrontierBothCratered &&
+      s05CrateredDisabledBefore > s05DisabledBefore &&
+      s05CrateredDisabledAfter === s05CrateredDisabledBefore
+    const outpostFloorBox = gPriv.destruction.boxes.find(
+      (b) =>
+        b.isBase &&
+        b.isFloor &&
+        Math.abs((b as unknown as { x: number }).x - 0) < 0.5 &&
+        Math.abs((b as unknown as { z: number }).z - 72) < 0.5,
+    )
+    const citadelFloorBox = gPriv.destruction.boxes.find(
+      (b) =>
+        b.isBase &&
+        b.isFloor &&
+        Math.abs((b as unknown as { x: number }).x - 0) < 0.5 &&
+        Math.abs((b as unknown as { z: number }).z - -112) < 0.5,
+    )
+    const h2FrontierFloorParity =
+      !!outpostFloorBox?.collider?.isEnabled() && !!citadelFloorBox?.collider && !citadelFloorBox.collider.isEnabled()
     const h2FrontierCitadelGlassOff = !gPriv.destructibles.hasActiveSeeThroughGlass()
     const h2FrontierCitadelFixturesOff = gPriv.destructibles.fixtures.every(
       (f) => !f.intactMesh.visible && !f.collider.isEnabled(),
     )
     const citadelZone = g.sector.airstrikeZones!.find((z) => z.id === 'citadel')!
-    const h2FrontierCitadelCraterRemoved = gPriv.destruction.boxes.some(
-      (b) =>
-        b.isBase &&
-        !b.isFloor &&
-        Math.hypot(
-          (b as unknown as { x: number }).x - citadelZone.center.x,
-          (b as unknown as { z: number }).z - citadelZone.center.z,
-        ) <= citadelZone.radius &&
-        b.craterRemoved === true,
+    const outpostZone = g.sector.airstrikeZones!.find((z) => z.id === 'outpost')!
+    const outpostBarriers = gPriv.destructibles.barriers.filter(
+      (seg) => Math.hypot(seg.baseWorldX - outpostZone.center.x, seg.baseWorldZ - outpostZone.center.z) <= outpostZone.radius,
     )
+    const citadelBarriers = gPriv.destructibles.barriers.filter(
+      (seg) => Math.hypot(seg.baseWorldX - citadelZone.center.x, seg.baseWorldZ - citadelZone.center.z) <= 29,
+    )
+    const h2FrontierInteriorBarriersOff =
+      outpostBarriers.length > 0 &&
+      citadelBarriers.length > 0 &&
+      outpostBarriers.every((seg) => seg.vaporized && !seg.collider.isEnabled()) &&
+      citadelBarriers.every((seg) => seg.vaporized && !seg.collider.isEnabled())
+    const h2FrontierCitadelCraterRemoved =
+      gPriv.destruction.boxes.some(
+        (b) =>
+          b.isBase &&
+          !b.isFloor &&
+          Math.hypot(
+            (b as unknown as { x: number }).x - citadelZone.center.x,
+            (b as unknown as { z: number }).z - citadelZone.center.z,
+          ) <= citadelZone.radius &&
+          b.craterRemoved === true,
+      ) &&
+      gPriv.destruction.boxes.some(
+        (b) =>
+          b.isBase &&
+          !b.isFloor &&
+          Math.hypot(
+            (b as unknown as { x: number }).x - outpostZone.center.x,
+            (b as unknown as { z: number }).z - outpostZone.center.z,
+          ) <= outpostZone.radius &&
+          b.craterRemoved === true,
+      )
 
     // ---- H2c: Sector 03 (Air Strike Nova) & Sector 04 (Stronghold JDAM) clearBattlefieldCraters
     g.setMode('airstrike')
@@ -1674,8 +1717,10 @@ test('recent hardening invariants: clearBattlefieldCraters collider/nav resync a
     return {
       h2FrontierResupplyStayDisabled,
       h2FrontierCrateredCollidersPreserved,
+      h2FrontierFloorParity,
       h2FrontierCitadelGlassOff,
       h2FrontierCitadelFixturesOff,
+      h2FrontierInteriorBarriersOff,
       h2FrontierCitadelCraterRemoved,
       h2VaultNovaPreserved,
       h2StrongholdJdamPreserved,
@@ -1694,8 +1739,10 @@ test('recent hardening invariants: clearBattlefieldCraters collider/nav resync a
 
   expect(res.h2FrontierResupplyStayDisabled).toBe(true)
   expect(res.h2FrontierCrateredCollidersPreserved).toBe(true)
+  expect(res.h2FrontierFloorParity).toBe(true)
   expect(res.h2FrontierCitadelGlassOff).toBe(true)
   expect(res.h2FrontierCitadelFixturesOff).toBe(true)
+  expect(res.h2FrontierInteriorBarriersOff).toBe(true)
   expect(res.h2FrontierCitadelCraterRemoved).toBe(true)
   expect(res.h2VaultNovaPreserved).toBe(true)
   expect(res.h2StrongholdJdamPreserved).toBe(true)
