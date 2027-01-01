@@ -769,6 +769,10 @@ export class AudioFX {
     this.lastBtFilterHz = NaN
     this.lastWindGain = NaN
     this.lastWindFilterHz = NaN
+    this.lastSpeederGain = NaN
+    this.lastSpeederFreqA = NaN
+    this.lastSpeederFreqB = NaN
+    this.lastSpeederFilterHz = NaN
     this.resetSaberParamCache()
   }
 
@@ -831,6 +835,7 @@ export class AudioFX {
     const c = this.ctx
     if (!c || !this.btFilter || this.speederOscA) return
     const created: AudioNode[] = []
+    const started: OscillatorNode[] = []
     try {
       const oscA = c.createOscillator()
       oscA.type = 'sawtooth'
@@ -850,7 +855,9 @@ export class AudioFX {
       created.push(oscA, oscB, filter, gain)
       const t = this.now()
       oscA.start(t)
+      started.push(oscA)
       oscB.start(t)
+      started.push(oscB)
       this.speederOscA = oscA
       this.speederOscB = oscB
       this.speederFilter = filter
@@ -860,6 +867,11 @@ export class AudioFX {
       this.lastSpeederFreqB = NaN
       this.lastSpeederFilterHz = NaN
     } catch {
+      for (const osc of started) {
+        try {
+          osc.stop()
+        } catch {}
+      }
       disconnectNodes(created)
     }
   }
@@ -1683,8 +1695,12 @@ export class AudioFX {
       }
     }
     if (this.speederOscA && this.speederOscB && this.speederFilter && this.speederGain) {
-      const spNorm = Math.max(0, Math.min(1.4, (opts.speederSpeed ?? 0) / 36))
-      const boostNorm = Math.max(0, Math.min(1, opts.speederBoost ?? 0))
+      const rawSpeed =
+        opts.speederSpeed !== undefined && Number.isFinite(opts.speederSpeed) ? opts.speederSpeed : 0
+      const rawBoost =
+        opts.speederBoost !== undefined && Number.isFinite(opts.speederBoost) ? opts.speederBoost : 0
+      const spNorm = Math.max(0, Math.min(1.4, rawSpeed / 36))
+      const boostNorm = Math.max(0, Math.min(1, rawBoost))
       const btPitch = 0.65 + 0.35 * this.safePitchScale()
       const fA = Math.max(30, Math.min(hiHz, (58 + spNorm * 72 + boostNorm * 44) * btPitch))
       const fB = Math.max(40, Math.min(hiHz, (118 + spNorm * 148 + boostNorm * 105) * btPitch))
