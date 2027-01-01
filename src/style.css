@@ -209,7 +209,8 @@ label,
 }
 #pause,
 #combatToggle,
-#modeToggle {
+#modeToggle,
+#fullscreenToggle {
   pointer-events: auto;
   display: flex;
   align-items: center;
@@ -217,6 +218,27 @@ label,
   text-shadow: inherit;
   font-size: 0.83rem;
   letter-spacing: 0.06rem;
+}
+#fullscreenToggle {
+  gap: 0.3rem;
+  padding: 0.14rem 0.42rem;
+  border-radius: 0.24rem;
+  border: 1px solid #ffffff38;
+  background: #101b27a8;
+  color: #e6eff8;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+#fullscreenToggle svg {
+  width: 0.92rem;
+  height: 0.92rem;
+}
+#fullscreenToggle.active {
+  border-color: #66e2ffaa;
+  background: #0d2b38c8;
+  color: #8cf2ff;
 }
 #modeToggle {
   padding: 0.14rem 0.56rem 0.14rem 0.24rem;
@@ -2747,6 +2769,28 @@ select,
   border-radius: 0.2rem;
   font-size: 0.88rem;
   font-weight: 700;
+}
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+#menuFullscreen {
+  background: #1d2b38;
+  border: 1px solid #ffffff28;
+  color: #e0eaf3;
+  text-transform: uppercase;
+  letter-spacing: 0.052rem;
+}
+#menuFullscreen.active {
+  background: #113545;
+  border-color: #66e2ffaa;
+  color: #a6f4ff;
+}
+#menuFullscreen kbd {
+  margin-left: 0.48rem;
+  background: none;
+  border-color: #ffffff44;
 }
 #resume {
   background: var(--orange);

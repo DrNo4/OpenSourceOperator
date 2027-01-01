@@ -152,6 +152,43 @@ async function start() {
   }
 
   type LockSource = 'canvas' | 'resume' | 'escape' | 'key' | 'timer'
+  type KeyboardLockApi = {
+    lock?: (keyCodes?: string[]) => Promise<void>
+    unlock?: () => void
+  }
+  const keyboardApi = (navigator as Navigator & { keyboard?: KeyboardLockApi }).keyboard
+  const FULLSCREEN_PLAY_LOCK_KEYS = [
+    'KeyW',
+    'KeyA',
+    'KeyS',
+    'KeyD',
+    'KeyR',
+    'KeyT',
+    'KeyF',
+    'KeyG',
+    'KeyH',
+    'KeyM',
+    'KeyB',
+    'KeyQ',
+    'KeyE',
+    'KeyV',
+    'KeyX',
+    'KeyZ',
+    'KeyC',
+    'Tab',
+    'Space',
+    'Digit1',
+    'Digit2',
+    'Digit3',
+    'Digit4',
+    'Digit5',
+    'Digit6',
+    'Digit7',
+    'Digit8',
+    'Digit9',
+    'Escape',
+  ]
+  const FULLSCREEN_MENU_LOCK_KEYS = ['Escape']
   let state: 'ready' | 'running' | 'paused' | 'levels' = 'ready'
   let booted = false
   let simPaused = false
@@ -165,6 +202,9 @@ async function start() {
   let lastLockSource: LockSource = 'canvas'
   let lastUnlockAt = 0
   let unlockedPauseAt = 0
+  let lastCrouchBlurAt = 0
+  let keyboardLockMode: 'none' | 'menu' | 'play' = 'none'
+  let keyboardLockReqId = 0
   let lockFallbackTimer = 0
   let retryLockTimer = 0
   let queuedFire = false
@@ -480,6 +520,7 @@ async function start() {
     el('hud').hidden = true
     setPrompt('Click to play', false)
     canvas.style.cursor = 'default'
+    syncKeyboardLock()
     try {
       if (document.pointerLockElement) document.exitPointerLock()
     } catch {}
@@ -491,20 +532,117 @@ async function start() {
   }
   openLevelMenu = () => {
     if (!booted) return
+    lastCrouchBlurAt = 0
     hud.prepareLevelMenu()
     suspendForModal('levels')
   }
   openLevelMenuRef = openLevelMenu
+  const syncKeyboardLock = (force = false) => {
+    if (!keyboardApi) return
+    const isFullscreen = Boolean(document.fullscreenElement)
+    const desired: 'none' | 'menu' | 'play' = !isFullscreen
+      ? 'none'
+      : state === 'running'
+        ? 'play'
+        : 'menu'
+    if (!force && desired === keyboardLockMode) return
+    keyboardLockMode = desired
+    const reqId = ++keyboardLockReqId
+    if (desired === 'none') {
+      try {
+        keyboardApi.unlock?.()
+      } catch {}
+      return
+    }
+    if (typeof keyboardApi.lock !== 'function') return
+    const keys = desired === 'play' ? FULLSCREEN_PLAY_LOCK_KEYS : FULLSCREEN_MENU_LOCK_KEYS
+    try {
+      Promise.resolve(keyboardApi.lock(keys)).then(
+        () => {
+          if (reqId !== keyboardLockReqId && keyboardLockMode === 'none') {
+            try {
+              keyboardApi.unlock?.()
+            } catch {}
+          }
+        },
+        () => {
+          if (reqId === keyboardLockReqId) keyboardLockMode = 'none'
+        },
+      )
+    } catch {
+      if (reqId === keyboardLockReqId) keyboardLockMode = 'none'
+    }
+  }
+  const fullscreenBtn = el<HTMLButtonElement>('fullscreenToggle')
+  const fullscreenDivider = el('fullscreenDivider')
+  const menuFullscreenBtn = el<HTMLButtonElement>('menuFullscreen')
+  const fullscreenSupported =
+    typeof document.documentElement.requestFullscreen === 'function' &&
+    document.fullscreenEnabled !== false
+  if (!fullscreenSupported) {
+    fullscreenBtn.hidden = true
+    fullscreenDivider.hidden = true
+    menuFullscreenBtn.hidden = true
+  }
+  const syncFullscreenUi = () => {
+    const active = Boolean(document.fullscreenElement)
+    fullscreenBtn.classList.toggle('active', active)
+    fullscreenBtn.setAttribute('aria-pressed', String(active))
+    fullscreenBtn.title = active
+      ? 'Exit fullscreen (F11 or hold Esc)'
+      : 'Fullscreen (F11) — captures Ctrl+W while crouching in Chromium browsers'
+    menuFullscreenBtn.classList.toggle('active', active)
+    menuFullscreenBtn.innerHTML = active ? 'Exit Fullscreen <kbd>F11</kbd>' : 'Fullscreen <kbd>F11</kbd>'
+  }
+  const toggleFullscreen = () => {
+    if (!fullscreenSupported) return
+    if (document.fullscreenElement) {
+      suppressUnlockPauseUntil = Math.max(suppressUnlockPauseUntil, performance.now() + 400)
+      Promise.resolve(document.exitFullscreen?.()).catch(() => undefined)
+      return
+    }
+    suppressUnlockPauseUntil = Math.max(suppressUnlockPauseUntil, performance.now() + 400)
+    Promise.resolve(document.documentElement.requestFullscreen())
+      .then(() => {
+        syncFullscreenUi()
+        syncKeyboardLock()
+        if (state === 'running' && !g.tacticalMapOpen && !locked && !lockPending && !captureUnsupported) {
+          requestLock('key')
+        }
+        if (state === 'running' && typeof keyboardApi?.lock === 'function') {
+          g.say('FULLSCREEN  /  CTRL+W CAPTURE ACTIVE', 1.8)
+        }
+      })
+      .catch(() => {
+        if (state === 'running') g.say('FULLSCREEN UNAVAILABLE', 1.4)
+      })
+  }
+  fullscreenBtn.onclick = () => {
+    toggleFullscreen()
+    fullscreenBtn.blur()
+  }
+  menuFullscreenBtn.onclick = () => {
+    toggleFullscreen()
+    menuFullscreenBtn.blur()
+  }
+  document.addEventListener('fullscreenchange', () => {
+    syncFullscreenUi()
+    syncKeyboardLock()
+    resize()
+  })
+  syncFullscreenUi()
   play = (source: LockSource) => {
     if (!booted || contextLost) return
     if (document.activeElement instanceof HTMLElement && document.activeElement !== canvas) {
       document.activeElement.blur()
     }
+    lastCrouchBlurAt = 0
     state = 'running'
     el('menu').hidden = true
     el('levelMenu').hidden = true
     el('hud').hidden = false
     canvas.focus({ preventScroll: true })
+    syncKeyboardLock()
     // Embedded browsers can deny mouse capture. Relative motion still works over the canvas.
     // Acquire pointer lock while transient user activation is freshest, before audio DSP init.
     if (g.tacticalMapOpen) {
@@ -521,7 +659,10 @@ async function start() {
     g.fx.audio.start()
     startLoop()
   }
-  el('pause').onclick = pause
+  el('pause').onclick = () => {
+    lastCrouchBlurAt = 0
+    pause()
+  }
   el('resume').onclick = () => play('resume')
   el('levelClose').onclick = () => play('resume')
   document.addEventListener('pointerlockchange', () => {
@@ -807,7 +948,7 @@ async function start() {
       g.select((g.kit + (e.deltaY > 0 ? 1 : TOTAL_KITS - 1)) % TOTAL_KITS)
     }
   }
-  const CROUCH_GAME_KEYS = new Set([
+  const CROUCH_MOVE_KEYS = new Set([
     'KeyW',
     'KeyA',
     'KeyS',
@@ -815,6 +956,9 @@ async function start() {
     'Space',
     'ShiftLeft',
     'ShiftRight',
+  ])
+  const CROUCH_GAME_KEYS = new Set([
+    ...CROUCH_MOVE_KEYS,
     'KeyR',
     'KeyF',
     'KeyG',
@@ -837,26 +981,42 @@ async function start() {
     'F3',
   ])
   addEventListener('keydown', (e) => {
-    if (!booted || e.repeat || e.metaKey || e.altKey) return
+    if (!booted || e.metaKey || e.altKey) return
+    if (e.code === 'F11' && !e.ctrlKey) {
+      if (fullscreenSupported) {
+        e.preventDefault()
+        if (!e.repeat) toggleFullscreen()
+      }
+      return
+    }
     if (e.code === 'ControlLeft') {
       if (state === 'running' && !g.tacticalMapOpen) {
         e.preventDefault()
-        if (!locked && !lockPending && !captureUnsupported) requestLock('key')
-        g.key('ControlLeft')
+        if (!e.repeat) {
+          if (!locked && !lockPending && !captureUnsupported) requestLock('key')
+          g.key('ControlLeft')
+        }
       }
       return
     }
     if (e.ctrlKey) {
+      const isMoveKey = CROUCH_MOVE_KEYS.has(e.code)
+      const isGameKey = CROUCH_GAME_KEYS.has(e.code) || /^Digit[1-9]$/.test(e.code)
+      const isMapDismissKey = e.code === 'Tab' || e.code === 'Escape'
       const crouchedInGame =
         state === 'running' &&
-        g.keys.has('ControlLeft') &&
-        !e.shiftKey &&
-        (CROUCH_GAME_KEYS.has(e.code) || /^Digit[1-9]$/.test(e.code))
+        (!g.tacticalMapOpen
+          ? (g.keys.has('ControlLeft') && (isMoveKey || (!e.shiftKey && isGameKey))) ||
+            (isMoveKey && !e.shiftKey)
+          : g.keys.has('ControlLeft') && !e.shiftKey && isMapDismissKey)
       if (!crouchedInGame) return
       e.preventDefault()
     }
-    if (e.code === 'F3') {
+    if (e.code === 'F3' || (state === 'running' && (e.code === 'Space' || e.code === 'Tab'))) {
       e.preventDefault()
+    }
+    if (e.repeat) return
+    if (e.code === 'F3') {
       g.setDebugOverlay(!g.settings.debugOverlay)
       hud.prepare()
       g.say(g.settings.debugOverlay ? 'TACTICAL DEBUG OVERLAY  /  ON' : 'TACTICAL DEBUG OVERLAY  /  OFF', 1.2)
@@ -872,6 +1032,7 @@ async function start() {
         if (performance.now() - unlockedPauseAt < 80) return
         play('escape')
       } else {
+        lastCrouchBlurAt = 0
         pause()
       }
     } else if (e.code === 'KeyM') {
@@ -890,7 +1051,6 @@ async function start() {
         play('key')
       }
     } else if (state === 'running') {
-      if (e.code === 'Space' || e.code === 'Tab') e.preventDefault()
       if (e.code === 'Tab') {
         const nowOpen = g.toggleTacticalMap()
         if (nowOpen) {
@@ -928,8 +1088,18 @@ async function start() {
     }
   })
   addEventListener('keyup', (e) => g.keys.delete(e.code))
+  addEventListener('beforeunload', (e) => {
+    const recentlyCrouchedBlur = lastCrouchBlurAt > 0 && performance.now() - lastCrouchBlurAt < 400
+    if (state === 'running' || recentlyCrouchedBlur) {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+  })
   addEventListener('blur', () => {
-    if (state === 'running') pause()
+    if (state === 'running') {
+      lastCrouchBlurAt = g.keys.has('ControlLeft') ? performance.now() : 0
+      pause()
+    }
   })
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {

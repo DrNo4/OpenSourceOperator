@@ -209,6 +209,7 @@ import {
 } from './anatomy'
 
 export type VitalOverlayMode = 'bt' | 'always' | 'off'
+export type CrouchMode = 'hold' | 'toggle'
 export type EnemyReinforcementMode = 'missions' | 'all' | 'off'
 
 export const CORPSE_DURATION_STEPS = [4, 7.5, 15, 30, 60, 180, 300, 900, Infinity] as const
@@ -273,6 +274,7 @@ export const defaults = {
   recoil: 1,
   volume: 0.65,
   third: false,
+  crouchMode: 'hold' as CrouchMode,
   hostile: false,
   respawn: true,
   god: false,
@@ -1061,6 +1063,7 @@ export class Sandbox {
   landingVel = 0
   sprinting = false
   crouching = false
+  crouchToggle = false
   crouch = 0
   capsuleHalfH = STAND_HALF_H
   recoilTorque = 0
@@ -1944,6 +1947,7 @@ export class Sandbox {
     this.cancelActiveInputs()
     this.held = undefined
     this.crouching = false
+    this.crouchToggle = false
     this.crouch = 0
     this.capsuleHalfH = STAND_HALF_H
     this.capsule.setHalfHeight(STAND_HALF_H)
@@ -4361,6 +4365,7 @@ export class Sandbox {
   private effectsReset() {
     const startPos = this.sector?.spawn ?? spawn
     this.crouching = false
+    this.crouchToggle = false
     this.crouch = 0
     this.capsuleHalfH = STAND_HALF_H
     this.capsule.setHalfHeight(STAND_HALF_H)
@@ -6480,6 +6485,17 @@ export class Sandbox {
       return
     }
     if (code === 'Fire') this.fireLatch = false
+    if (code === 'ControlLeft' && this.settings.crouchMode === 'toggle') {
+      this.crouchToggle = !this.crouchToggle
+    }
+    if (
+      (code === 'ShiftLeft' || code === 'ShiftRight') &&
+      this.settings.crouchMode === 'toggle' &&
+      this.crouchToggle &&
+      this.canStandUp()
+    ) {
+      this.crouchToggle = false
+    }
     if (code === 'Space') {
       if (this.redeployActive) {
         this.finishOrbitalRedeploy()
@@ -6634,9 +6650,15 @@ export class Sandbox {
     return !hit
   }
 
+  setCrouchMode(mode: CrouchMode) {
+    this.settings.crouchMode = mode
+    if (mode !== 'toggle') this.crouchToggle = false
+  }
+
   /** Smooth Left-Ctrl tactical crouch with ground-anchored capsule scaling, crouch-jump tuck, and ceiling clearance! */
   private updateCrouch(dt: number, playerPos: Vec) {
-    const wantCrouch = this.keys.has('ControlLeft')
+    const wantCrouch =
+      this.settings.crouchMode === 'toggle' ? this.crouchToggle : this.keys.has('ControlLeft')
     const blockedOverhead =
       !wantCrouch && (this.crouching || this.crouch > 0.04) && !this.canStandUp(playerPos)
     const target = wantCrouch || blockedOverhead ? 1 : 0

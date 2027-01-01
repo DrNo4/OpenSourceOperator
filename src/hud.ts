@@ -17,6 +17,7 @@ import {
   formatRespawnTime,
   RESPAWN_TIME_STEPS,
   respawnTimeStepIndex,
+  type CrouchMode,
   type EnemyReinforcementMode,
   type Sandbox,
   type VitalOverlayMode,
@@ -949,6 +950,9 @@ export class Hud {
       s.vitalOverlay = selectEl('vitalOverlay').value as VitalOverlayMode
     }
     selectEl('view').onchange = () => (s.third = !!selectEl('view').selectedIndex)
+    selectEl('crouchMode').onchange = () => {
+      g.setCrouchMode(selectEl('crouchMode').value as CrouchMode)
+    }
     selectEl('quality').onchange = () => {
       s.quality = +selectEl('quality').value
       resize()
@@ -975,6 +979,7 @@ export class Hud {
       g.setAILevel(defaults.aiLevel)
       g.setThreatTier(defaults.threatTier)
       g.setDebugOverlay(defaults.debugOverlay)
+      g.setCrouchMode(defaults.crouchMode)
       if (squadChanged) g.rebuildSquad(defaults.squad)
       g.setArchetype(defaults.archetype, true)
       this.prepare()
@@ -1090,6 +1095,7 @@ export class Hud {
     selectEl('enemyReinforcements').value = s.enemyReinforcements
     text('callQrf', 'Call Enemy QRF')
     selectEl('view').selectedIndex = +s.third
+    selectEl('crouchMode').value = s.crouchMode
     for (const [id] of controls) {
       input(id).value =
         id === 'corpseDuration' ? String(corpseDurationStepIndex(s.corpseDuration)) : String(s[id])
