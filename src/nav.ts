@@ -130,6 +130,7 @@ export class TacticalNav {
   private baseOpaqueHeight: Float32Array
   private opaqueHeight: Float32Array
   private cellBarrierId: Int8Array
+  private barrierCells = new Map<number, number[]>()
   private exposure: Float32Array
   private hazard: Float32Array
   private threatReady = false
@@ -230,6 +231,17 @@ export class TacticalNav {
         this.opaqueHeight[idx] = obsH
       }
     }
+
+    for (let i = 0; i < this.cellCount; i++) {
+      const bid = this.cellBarrierId[i]
+      if (bid < 0) continue
+      let list = this.barrierCells.get(bid)
+      if (!list) {
+        list = []
+        this.barrierCells.set(bid, list)
+      }
+      list.push(i)
+    }
   }
 
   private toCellX(x: number): number {
@@ -283,12 +295,18 @@ export class TacticalNav {
 
   /** Update sightline height for a destructible concrete barrier when chewed down to rubble. */
   setBarrierCoverHeight(barrierId: number, height: number) {
-    for (let i = 0; i < this.cellCount; i++) {
-      if (this.cellBarrierId[i] === barrierId) {
-        this.opaqueHeight[i] = height
+    const cells = this.barrierCells.get(barrierId)
+    if (!cells) return
+    const h32 = Math.fround(height)
+    let changed = false
+    for (let i = 0; i < cells.length; i++) {
+      const idx = cells[i]
+      if (this.opaqueHeight[idx] !== h32) {
+        this.opaqueHeight[idx] = h32
+        changed = true
       }
     }
-    this.terrainVer++
+    if (changed) this.terrainVer++
   }
 
   /** Open walkable & sightline cells inside a wall/cover breach carved by HE or Nova explosives. */

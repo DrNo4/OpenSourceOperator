@@ -2049,10 +2049,24 @@ export class Sandbox {
   callFriendlyReinforcements(targetPoint?: Vec): boolean {
     if (!this.canCallFriendlyReinforcements()) return false
     const desired = Math.max(1, Math.min(8, Math.round(this.settings.reinforcementSize)))
+    const rawCenter = targetPoint ?? this.resolveReinforceAimPoint()
+    const hasSky = (x: number, y: number, z: number) => this.hasDropClearSky(x, y, z)
+    const layout = this.reinforcements.resolveDropLayout(
+      rawCenter,
+      desired,
+      this.nav,
+      this.sector.navBoundsLimit,
+      hasSky,
+    )
+    if (!layout.valid || layout.slots.length === 0) {
+      this.say('NO CLEAR DROP ZONE  /  AIM AT OPEN SKY OUTSIDE AA', 1.5)
+      return false
+    }
+
     const activeAllies = this.activeFriendlyCount()
     const pendingAllies = this.reinforcements.pendingFriendlyDeployCount
     const cap = this.friendlyCap()
-    const dropCount = desired
+    const dropCount = Math.min(desired, layout.slots.length)
 
     // Unlimited zero-cooldown drops across all sectors: trim oldest non-garrison friendly bots first if
     // live + in-flight drop pods would exceed the active cap (24 default, 32 with Ironworks Depot perk!).
@@ -2079,7 +2093,6 @@ export class Sandbox {
       this.toggleHostile(true)
     }
 
-    const rawCenter = targetPoint ?? this.resolveReinforceAimPoint()
     // Orient pod doors & hard-light barricades toward nearest living enemy or compound center
     const faceTarget = this.resolveDropFaceTarget(rawCenter)
 
@@ -2105,10 +2118,12 @@ export class Sandbox {
       faceTarget,
       this.nav,
       this.sector.navBoundsLimit,
-      (x, y, z) => this.hasDropClearSky(x, y, z),
+      hasSky,
       !this.isMissionMode,
       this.fx,
       0,
+      undefined,
+      layout,
     )
     if (!res.ok) {
       this.say('NO CLEAR DROP ZONE  /  AIM AT OPEN SKY OUTSIDE AA', 1.5)
@@ -2815,6 +2830,7 @@ export class Sandbox {
     this.world.propagateModifiedBodyPositionsToColliders()
     this.world.timestep = step
     this.world.step()
+    this.destruction.markBroadphaseSynced()
     this.look()
     this.sync()
   }
@@ -3172,6 +3188,7 @@ export class Sandbox {
     this.world.propagateModifiedBodyPositionsToColliders()
     this.world.timestep = step
     this.world.step()
+    this.destruction.markBroadphaseSynced()
     this.look()
     this.sync()
   }
@@ -3194,6 +3211,8 @@ export class Sandbox {
     this.grenadePreviewRange = 0
     this.grenadePreviewLanding.setScalar(0)
     this.fx.hideGrenadePreview()
+    this.reinforcePrime = null
+    this.reinforcements.hidePreview()
     this.smokeClouds.length = 0
     this.lastSmokeTime = -99
     this.aiming = this.guarding = false
@@ -3281,6 +3300,8 @@ export class Sandbox {
     this.held = undefined
     this.grenadePrime = null
     this.fx.hideGrenadePreview()
+    this.reinforcePrime = null
+    this.reinforcements.hidePreview()
     this.smokeClouds.length = 0
     this.lastSmokeTime = -99
     this.aiming = this.guarding = false
@@ -4355,6 +4376,14 @@ export class Sandbox {
     // Skip destructible barrier/glass/fixture proxy cuboids so flat floor pools & micro-spatters never float on broken rebar tips.
     if (hit && this.destructibles?.isDestructibleHandle(hit.collider.handle)) {
       hit = this.rayStaticWorld(this._poolProbe, this._downVec, maxDist, this.skipDestructibleHandle)
+    }
+    if (this.destruction.hasPendingFloorSync()) {
+      const pending = this.destruction.probePendingFloor(x, y, z, maxDist)
+      if (pending && (!hit || hit.normal.y < 0.35 || pending.toi < hit.timeOfImpact - 1e-3)) {
+        const pt = new V(x, pending.y, z)
+        const n = new V(pending.nx, pending.ny, pending.nz)
+        return { point: pt, normal: n, surface: this.surfaceAt(pt, n) }
+      }
     }
     if (!hit || hit.normal.y < 0.35) return null
     const pt = new V(x, y - hit.timeOfImpact, z)
@@ -8274,7 +8303,8 @@ export class Sandbox {
     b.corpseAge = 0
     b.corpseCleared = false
     b.cryoMistTimer = 0.25
-    b.dead = Math.max(0, this.settings.respawnTime)
+    b.hp = 0
+    b.dead = b.team === 'friendly' || b.isReinforcement ? Infinity : Math.max(0, this.settings.respawnTime)
     b.burstLeft = 0
     b.muzzleTimer = 0
     b.ai.laserTime = 0
@@ -8322,47 +8352,50 @@ export class Sandbox {
     applyCryoFreezeRig(b.model)
     setSoldierMatrixAutoUpdate(b.model, false)
 
-    this.kills++
-    this.vitalKills++
-    if (this.isMissionMode) {
-      const views = this.buildMissionBotViews()
-      if (this.territory.active) {
-        if (b.team === 'enemy') {
+    if (b.team === 'friendly') {
+      this.friendlyCasualties++
+      this.say(`ALLY DOWN  /  ${b.spec.label}`, 1.6)
+    } else {
+      this.kills++
+      this.vitalKills++
+      if (this.isMissionMode) {
+        const views = this.buildMissionBotViews()
+        if (this.territory.active) {
           const tk = this.territory.onBotKilled(b.ai.baseId, this.eye, b.corpsePos, false, false, views, this.sector)
           if (tk.spawnReservesBaseId) this.spawnTerritoryBaseReserves(tk.spawnReservesBaseId)
-        }
-      } else {
-        const mKill = this.mission.onBotKilled(
-          { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
-          true,
-          views,
-          this.sector,
-          this.eye,
-          false,
-          { victimPos: b.corpsePos, loudKill: false },
-        )
-        const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
-        const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
-        if (mKill.hvtDone) {
-          this.fx.audio.uiCue('objectiveDone')
-          this.say(
-            mKill.exfilUnlocked
-              ? `${hvtRoleUpper} FROZEN SOLID  /  PROCEED TO EXTRACTION PAD`
-              : `HVT FROZEN SOLID  /  ${hvtUpper} NEUTRALIZED`,
-            2.8,
+        } else {
+          const mKill = this.mission.onBotKilled(
+            { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
+            true,
+            views,
+            this.sector,
+            this.eye,
+            false,
+            { victimPos: b.corpsePos, loudKill: false },
           )
-        } else if (mKill.vipBreakout) {
-          this.deployBreakoutSmoke()
-          this.fx.audio.uiCue('vipBreakout')
-          this.fx.radioChirp('flank')
-          this.say(`VIP BODYGUARD FROZEN  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
-        } else if (mKill.exfilUnlocked) {
-          this.fx.audio.uiCue('objectiveDone')
-          this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
+          const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+          const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
+          if (mKill.hvtDone) {
+            this.fx.audio.uiCue('objectiveDone')
+            this.say(
+              mKill.exfilUnlocked
+                ? `${hvtRoleUpper} FROZEN SOLID  /  PROCEED TO EXTRACTION PAD`
+                : `HVT FROZEN SOLID  /  ${hvtUpper} NEUTRALIZED`,
+              2.8,
+            )
+          } else if (mKill.vipBreakout) {
+            this.deployBreakoutSmoke()
+            this.fx.audio.uiCue('vipBreakout')
+            this.fx.radioChirp('flank')
+            this.say(`VIP BODYGUARD FROZEN  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+          } else if (mKill.exfilUnlocked) {
+            this.fx.audio.uiCue('objectiveDone')
+            this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
+          }
         }
       }
+      this.focus = Math.min(this.archetype.btMaxFocus, this.focus + this.archetype.btKillRefund)
     }
-    this.focus = Math.min(this.archetype.btMaxFocus, this.focus + this.archetype.btKillRefund)
 
     const chestWorld = new V(pos.x, b.corpseGroundY + (downed ? 0.55 : 1.15), pos.z)
     this.fx.cryoFreezeBurst(chestWorld, b.corpseGroundY)
@@ -8372,11 +8405,9 @@ export class Sandbox {
     this.recordHitReport(b, zone, { lethal: true, frozen: true })
 
     if (this.settings.hostile) {
-      const members = this.buildSquadViews(false)
-      if (
-        this.squad.recordCasualty(b.corpsePos, this.worldTime, members) &&
-        this.squad.canRadio(this.worldTime, 1.8)
-      ) {
+      const sq = b.team === 'friendly' ? this.friendlySquad : this.squad
+      const members = this.buildSquadViews(false, false, b.team)
+      if (sq.recordCasualty(b.corpsePos, this.worldTime, members) && sq.canRadio(this.worldTime, 1.8)) {
         this.fx.radioChirp('manDown')
       }
     }
@@ -13462,11 +13493,16 @@ export class Sandbox {
     b.anatomy.alive = false
     b.anatomy.headIntact = false
     b.anatomy.clotFlash = 0
+    b.hp = 0
+    b.burstLeft = 0
+    b.muzzleTimer = 0
     b.ai.coverId = -1
     b.ai.coverCrouch = 0
     b.ai.laserTime = 0
     b.ai.rocketWindup = 0
     b.ai.grenadeWindup = 0
+    b.ai.qrfCallTimer = 0
+    b.ai.fastRopeTimer = 0
     b.model.muzzleFlash.visible = false
     b.collider.setEnabled(false)
     b.collider.setCollisionGroups(0)
@@ -13481,9 +13517,14 @@ export class Sandbox {
     b.corpsePos.copy(pos)
     b.corpseAge = 0
     b.corpseCleared = true
-    b.dead = Math.max(0, this.settings.respawnTime)
+    b.dead = b.team === 'friendly' || b.isReinforcement ? Infinity : Math.max(0, this.settings.respawnTime)
 
     this.fx.vaporizeMotes(pos, 16)
+    if (b.team === 'friendly') {
+      this.friendlyCasualties++
+      this.say(`ALLY DOWN  /  ${b.spec.label}`, 1.6)
+      return
+    }
     this.kills++
     this.vitalKills++
     this.novaVaporizations++
@@ -13776,11 +13817,16 @@ export class Sandbox {
     const base = this.territory.getBase(baseId)
     if (!base || !base.spec.friendlyGarrison.length) return
     const roles = base.spec.friendlyGarrison.map((s) => s.role)
+    const lz = base.spec.fastTravelPos.clone().setY(base.spec.center.y)
+    const hasSky = (x: number, y: number, z: number) => this.hasOpenSky(x, y, z)
+    const layout = this.reinforcements.resolveDropLayout(lz, roles.length, this.nav, this.sector.navBoundsLimit, hasSky)
+    if (!layout.valid || layout.slots.length === 0) return
+    const dropCount = Math.min(roles.length, layout.slots.length)
     const cap = this.friendlyCap()
     let curAllies = this.activeFriendlyCount() + this.reinforcements.pendingFriendlyDeployCount
     // Make room cleanly if near cap, prioritizing oldest non-garrison mobile troops first
-    for (let pass = 0; pass < 2 && curAllies + roles.length > cap; pass++) {
-      for (let i = 0; i < this.bots.length && curAllies + roles.length > cap; i++) {
+    for (let pass = 0; pass < 2 && curAllies + dropCount > cap; pass++) {
+      for (let i = 0; i < this.bots.length && curAllies + dropCount > cap; i++) {
         const b = this.bots[i]
         if (b.team === 'friendly' && (pass === 1 || !b.ai.isGarrison)) {
           const wasAlive = b.anatomy.alive
@@ -13790,19 +13836,19 @@ export class Sandbox {
         }
       }
     }
-    const lz = base.spec.fastTravelPos.clone().setY(base.spec.center.y)
     const faceOut = base.spec.center.clone().add(new V(0, 0, -24))
     this.reinforcements.callFriendlyDrop(
       lz,
-      roles,
+      roles.slice(0, dropCount),
       faceOut,
       this.nav,
       this.sector.navBoundsLimit,
-      (x, y, z) => this.hasOpenSky(x, y, z),
+      hasSky,
       false,
       this.fx,
       0,
       baseId,
+      layout,
     )
   }
 
@@ -19254,6 +19300,7 @@ export class Sandbox {
     for (const b of this.bots) b.ragdoll?.capturePrevious(true)
     for (const c of this.corpses) c.ragdoll?.capturePrevious(true)
     this.world.step()
+    this.destruction.markBroadphaseSynced()
     for (const b of this.bots) this.processRagdollImpacts(b, worldDt)
     for (const c of this.corpses) this.processRagdollImpacts(c, worldDt)
 

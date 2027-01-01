@@ -1221,6 +1221,9 @@ export function redrock(
   }
   bake(ruinStatic)
   freezeStatic(ruinStatic)
+  ruinsRoot.traverse((o) => {
+    o.userData.noCarve = true
+  })
 
   // Nova Obsidian Mega-Crater Bowl (for LD-9 Nova Strike!)
   const NOVA_CRATER_RADIUS = 26.0

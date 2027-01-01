@@ -229,11 +229,15 @@ export class TerritoryController {
     return best
   }
 
+  private isPlayerOwned(status: TerritoryBaseStatus): boolean {
+    return status === 'captured' || status === 'contested'
+  }
+
   findNearestHostileBase(pos: Vec): TerritoryBaseState | undefined {
     let best: TerritoryBaseState | undefined
     let bestDist = Infinity
     for (const b of this.bases) {
-      if (b.status === 'captured' || b.status === 'destroyed') continue
+      if (this.isPlayerOwned(b.status) || b.status === 'destroyed') continue
       const d = Math.hypot(pos.x - b.spec.center.x, pos.z - b.spec.center.z)
       if (d < bestDist) {
         bestDist = d
@@ -328,7 +332,7 @@ export class TerritoryController {
     sector: SectorInstance,
   ): { newlyAlerted: boolean; spawnReserves: boolean } {
     const b = this.baseMap.get(baseId)
-    if (!b || b.status === 'captured' || b.status === 'destroyed') {
+    if (!b || this.isPlayerOwned(b.status) || b.status === 'destroyed') {
       return { newlyAlerted: false, spawnReserves: false }
     }
     const newlyAlerted = !b.alerted
@@ -482,7 +486,7 @@ export class TerritoryController {
       }
     }
 
-    if (kind === 'core' && !b.coreDestroyed && b.status !== 'captured' && b.status !== 'destroyed') {
+    if (kind === 'core' && !b.coreDestroyed && !this.isPlayerOwned(b.status) && b.status !== 'destroyed') {
       b.coreDestroyed = true
       out.coreLostNow = true
       b.captureState = 'destroyed'
@@ -570,7 +574,7 @@ export class TerritoryController {
     const b = this.baseMap.get(baseId)
     if (b) {
       b.guardsEliminated++
-      if ((loudKill || fromFriendly) && sourcePos && victimPos && b.status !== 'captured' && b.status !== 'destroyed') {
+      if ((loudKill || fromFriendly) && sourcePos && victimPos && !this.isPlayerOwned(b.status) && b.status !== 'destroyed') {
         const res = this.alertBase(baseId, sourcePos, bots, sector)
         if (res.spawnReserves) return { spawnReservesBaseId: baseId }
       }
@@ -874,9 +878,9 @@ export class TerritoryController {
         const caller = bots.find((m) => m.index === this.qrfCallerBotIdx)
         const baseObj = this.qrfCallerBaseId ? this.baseMap.get(this.qrfCallerBaseId) : undefined
         const commsCut = !!baseObj && !!sector.stronghold?.isBaseQrfBlocked(baseObj.spec.id)
-        if (!caller || !caller.alive || caller.team !== 'enemy' || !baseObj || baseObj.status === 'captured' || baseObj.status === 'destroyed' || commsCut) {
+        if (!caller || !caller.alive || caller.team !== 'enemy' || !baseObj || this.isPlayerOwned(baseObj.status) || baseObj.status === 'destroyed' || commsCut) {
           this.clearActiveQrfCaller(bots)
-          if (!commsCut && baseObj && baseObj.status !== 'captured' && baseObj.status !== 'destroyed') {
+          if (!commsCut && baseObj && !this.isPlayerOwned(baseObj.status) && baseObj.status !== 'destroyed') {
             this.qrfIntercepts++
             baseObj.qrfCooldown = 14.0 * perks.qrfCooldownMult
             res.qrfCallIntercepted = true
@@ -926,7 +930,7 @@ export class TerritoryController {
         let bestBase: TerritoryBaseState | undefined
         let bestCaller: MissionBotView | undefined
         for (const b of this.bases) {
-          if (!b.alerted || b.baseLost || b.status === 'captured' || b.status === 'destroyed') continue
+          if (!b.alerted || b.baseLost || this.isPlayerOwned(b.status) || b.status === 'destroyed') continue
           if (b.qrfCooldown > 0) {
             b.qrfCooldown = Math.max(0, b.qrfCooldown - worldDt)
             continue

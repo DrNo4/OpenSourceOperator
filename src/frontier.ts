@@ -1543,6 +1543,9 @@ export function frontier(
     }
     bake(ruinStatic)
     freezeStatic(ruinStatic)
+    bv.ruinsRoot.traverse((o) => {
+      o.userData.noCarve = true
+    })
   }
 
   // ============================================================================
