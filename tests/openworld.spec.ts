@@ -798,3 +798,526 @@ test('Sector 06 hardening invariants: distant explosions never launch resting co
   expect(res.redeployClearedOnLoad).toBe(true)
   expect(res.overlordCollidersDisabledAfterLoad).toBe(true)
 })
+
+test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates, skirmish link hygiene, chunk-seam crater clearing, reinforcement pruning & lastHit barrier, JDAM carve slot reclaim, turret streaming reset, prop stream guards, decal index terrain/HLOD exclusion & Rapier ground occlusion', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const tfUrl = '/src/world/terrainField.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { sampleTerrainHeight }: typeof import('../src/world/terrainField') = await import(tfUrl)
+
+    const g = await createSandbox()
+    g.setSeed(4806)
+    g.settings.god = true
+    g.setMode('openworld')
+    g.settings.god = true
+    g.settings.syndicateAggression = 'off'
+
+    const run = (ticks: number) => {
+      for (let i = 0; i < ticks; i++) g.tick()
+      g.look()
+    }
+    const teleport = (x: number, z: number) => {
+      const ow = g.sector.openWorld!
+      ow.updateStreaming(new V(x, sampleTerrainHeight(x, z), z), undefined, undefined, true)
+      const y = g.nav.elevationAt(x, z) + 0.93
+      g.player.setTranslation(new V(x, y, z), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.velocity.setScalar(0)
+      g.yaw = 0
+      g.pitch = 0
+      g.look()
+    }
+
+    const ow = g.sector.openWorld!
+    const gPriv = g as unknown as {
+      vaporizeBot: (b: unknown, pos: { x: number; y: number; z: number }, fromAirstrike: boolean) => void
+      freezeBotSolid: (b: unknown, zone: string, point: { x: number; y: number; z: number }, dir: Vec) => void
+      shatterFrozenTarget: (target: unknown, point: { x: number; y: number; z: number }, dir: Vec, fromPlayer?: boolean) => void
+      pendingCraterBaseId: string | null
+      executeBaseCratering: (style: string) => void
+      probeVisualRay: (
+        origin: Vec,
+        dir: Vec,
+        maxDist: number,
+        includeDynamic?: boolean,
+      ) => { point: Vec; dynamicParent?: unknown; isVisual?: boolean } | null
+      syncPropStageVisuals: (p: unknown) => void
+      updatePropsAndLeaks: (dt: number) => void
+      applyStructuralDestruction: (center: Vec, radius: number, mode: 'he' | 'nova') => unknown
+      detonateHeGrenade: (blastPos: Vec, radius: number, intercepted: boolean) => void
+      baseGarrisonSnapshots: Map<string, { team: string; roles: string[]; alerted: boolean }>
+      staticDecalMeshes: Array<{ mesh: { userData: Record<string, unknown> } }>
+      staticAnimatedMeshes: Array<{ mesh: { userData: Record<string, unknown> } }>
+    }
+
+    // ---- H1a (e2e wiring + mixed-team dehydration safety): a DEHYDRATED garrison must never let
+    // its core-destroyed base finalize, and a leftover opposite-team bot at a lower index must never
+    // corrupt the snapshot's `team` or inflate `roles`!
+    teleport(0, 225)
+    run(15)
+    const dustB = g.territory.getBase('dustgate')!
+    const dustBots = g.bots.filter((b) => b.ai.baseId === 'dustgate' && !b.ai.virtualSquadId && b.anatomy.alive)
+    const dustExpectedEnemies = Math.max(0, dustBots.length - 1)
+    if (dustBots.length >= 2) {
+      // Simulate a leftover friendly garrison bot sitting at a lower index than hostile raiders
+      dustBots[0].team = 'friendly'
+    }
+    dustB.status = 'core_destroyed'
+    dustB.reservesActivated = true
+    teleport(55, -445) // >350m from Dustgate -> garrison dehydrates
+    run(10)
+    const h1E2eNotResolved = dustB.status === 'core_destroyed'
+    const dustSnap = gPriv.baseGarrisonSnapshots.get('dustgate')
+    const h1DehydrateMixedTeamSafe =
+      dustBots.length >= 2 &&
+      !!dustSnap &&
+      dustSnap.team === 'enemy' &&
+      dustSnap.roles.length === dustExpectedEnemies
+
+    // ---- H1b (unit): territory.update 1c neutralization gate + onSubsystemDestroyed honor dehydrated count
+    const valkB = g.territory.getBase('valkyrie')!
+    valkB.status = 'core_destroyed'
+    valkB.reservesActivated = true
+    const farPos = new V(600, 0, 600)
+    const farEye = new V(600, 1.6, 600)
+    const tOpts = (cb: (baseId: string) => number) => ({
+      qrfEnabled: true,
+      counterRaidsEnabled: false,
+      threatTier: 'garrison' as const,
+      activeGunshipCount: 0,
+      inboundGunshipCount: 0,
+      getDehydratedEnemyCount: cb,
+    })
+    const h1Res1 = g.territory.update(0, 0.016, farPos, farEye, true, [], g.sector, () => true, tOpts(() => 3))
+    const h1GateHolds = h1Res1.destroyedBaseId === null && valkB.status === 'core_destroyed'
+    const h1Res2 = g.territory.update(0, 0.016, farPos, farEye, true, [], g.sector, () => true, tOpts(() => 0))
+    const h1GateReleases = h1Res2.destroyedBaseId === 'valkyrie'
+
+    const ironB = g.territory.getBase('ironworks')!
+    const h1Sub1 = g.territory.onSubsystemDestroyed('ironworks', 'core', g.sector, [], 3)
+    const h1SubDestroyedHolds = !h1Sub1.baseDestroyedNow && ironB.status === 'core_destroyed'
+    ironB.coreDestroyed = false
+    ironB.status = 'hostile'
+    const h1Sub2 = g.territory.onSubsystemDestroyed('ironworks', 'core', g.sector, [], 0)
+    const h1SubDestroyedReleases =
+      h1Sub2.baseDestroyedNow && (ironB.status as string) === 'destroyed'
+
+    // ---- H1c (unit): QRF `baseLost` lockout never fires while dehydrated enemies survive
+    const saltB = g.territory.getBase('saltwind')!
+    saltB.alerted = true
+    saltB.reservesActivated = true
+    saltB.guardsEliminated = 4
+    saltB.qrfCooldown = 0
+    saltB.qrfWavesSent = 0
+    g.territory.update(0, 0.016, farPos, farEye, true, [], g.sector, () => true, tOpts((id) => (id === 'saltwind' ? 3 : 0)))
+    const h1BaseLostHolds = saltB.baseLost === false
+    g.territory.update(0, 0.016, farPos, farEye, true, [], g.sector, () => true, tOpts(() => 0))
+    const h1BaseLostReleases = saltB.baseLost === true
+
+    // ---- H2: skirmish links are reciprocal-only, never ghost-marker hydrated squads, dehydrate clears both
+    const sqE = ow.director.spawnPatrolBetween('dustgate', 'saltwind', 'enemy', 0.5)!
+    const sqF = ow.director.spawnPatrolBetween('dustgate', 'saltwind', 'friendly', 0.5)!
+    const baseSk = ow.director.getActiveSkirmishes().length
+    sqE.skirmishWithId = sqF.id
+    sqF.skirmishWithId = sqE.id
+    const h2Reciprocal = ow.director.getActiveSkirmishes().length === baseSk + 1
+    sqF.skirmishWithId = null
+    const h2OneWay = ow.director.getActiveSkirmishes().length === baseSk
+    sqE.skirmishWithId = sqF.id
+    sqF.skirmishWithId = sqE.id
+    ow.director.markDehydrated(sqE.id)
+    const h2MarkDehyd =
+      sqE.skirmishWithId === null && sqF.skirmishWithId === null && ow.director.getActiveSkirmishes().length === baseSk
+    sqE.skirmishWithId = sqF.id
+    sqF.skirmishWithId = sqE.id
+    sqE.hydrated = true
+    const h2Hydrated = ow.director.getActiveSkirmishes().length === baseSk
+    sqE.hydrated = false
+    const h2Unhydrated = ow.director.getActiveSkirmishes().length === baseSk + 1
+
+    // Exercise syncHydratedSquad wipeout -> opponent skirmish link must be cleared reciprocally
+    sqE.hydrated = true
+    ow.director.syncHydratedSquad(sqE.id, sqE.pos, [])
+    const h2SyncWipeoutClearsOpp =
+      ow.director.getSquad(sqE.id) === undefined &&
+      sqF.skirmishWithId === null &&
+      sqF.skirmishTimer === 0
+
+    // Exercise WorldDirector.update() loop 2a: hydrated squad drops skirmish link reciprocally, and
+    // splicing a lower-indexed opponent (`oppIdx < i`) never double-steps the surviving squad!
+    const dirTestOpts = {
+      patrolDensity: 'off' as const,
+      syndicateAggression: 'off' as const,
+      freeSandboxRepairs: false,
+      redeployStyle: 'instant' as const,
+      superMobility: true,
+      overdriveMult: 1,
+    }
+    const sqHydA = ow.director.spawnPatrolBetween('dustgate', 'saltwind', 'enemy', 0.4)!
+    const sqHydB = ow.director.spawnPatrolBetween('dustgate', 'saltwind', 'friendly', 0.4)!
+    sqHydA.skirmishWithId = sqHydB.id
+    sqHydB.skirmishWithId = sqHydA.id
+    sqHydA.hydrated = true
+    sqHydB.hydrated = false
+    ow.director.update(0.5, farPos, true, g.territory, dirTestOpts, 0, 0, 32, 24, () => false)
+    const h2UpdateHydratedClearsOpp = sqHydA.skirmishWithId === null && sqHydB.skirmishWithId === null
+
+    const sqLow = ow.director.spawnPatrolBetween('dustgate', 'valkyrie', 'enemy', 0.25, ['rifleman'])!
+    const sqHigh = ow.director.spawnPatrolBetween('dustgate', 'valkyrie', 'friendly', 0.25, [
+      'rifleman',
+      'heavy',
+      'medic',
+    ])!
+    // Place both at an isolated coordinate away from seeded patrols & waypoints so step 2b cannot
+    // re-link sqHigh AND a double-step would immediately move sqHigh along its route!
+    sqLow.pos.set(-540, 0, -540)
+    sqHigh.pos.set(-540, 0, -540)
+    sqLow.skirmishWithId = sqHigh.id
+    sqHigh.skirmishWithId = sqLow.id
+    sqLow.skirmishTimer = 0
+    sqHigh.skirmishTimer = 6.1
+    const preHighX = sqHigh.pos.x
+    const preHighZ = sqHigh.pos.z
+    const origRandom = Math.random
+    let h2UpdateOppSpliceNoDoubleStep = false
+    try {
+      Math.random = () => 0.1 // < 0.52 -> sqHigh eliminates sqLow's last member (`oppIdx < i`)
+      ow.director.update(0.5, farPos, true, g.territory, dirTestOpts, 0, 0, 32, 24, () => false)
+      h2UpdateOppSpliceNoDoubleStep =
+        ow.director.getSquad(sqLow.id) === undefined &&
+        sqHigh.skirmishWithId === null &&
+        Math.hypot(sqHigh.pos.x - preHighX, sqHigh.pos.z - preHighZ) < 1e-6
+    } finally {
+      Math.random = origRandom
+    }
+
+    // ---- H3: a max-radius crater stamped across a chunk seam is fully cleared by its base zone
+    ow.terrain.stampCrater(-310, 27, 26, 2.2, 'he')
+    const h3Stamped = ow.terrain.exportCraters().some((c) => c.x === -310 && c.z === 27 && c.radius === 26)
+    ow.terrain.clearCratersInZone(-310, 85, 46)
+    const h3Cleared = !ow.terrain.exportCraters().some((c) => c.x === -310 && c.z === 27)
+
+    // ---- H4: vaporized/shattered reinforcement bots are pruned; the HUD lastHit target is deferred 4.6s
+    const enemyBots = g.bots.filter((b) => b.team === 'enemy' && b.anatomy.alive)
+    const h4TargetCount = enemyBots.length
+    const t1 = enemyBots[0]
+    t1.isReinforcement = true
+    const t1Pos = t1.body.translation()
+    gPriv.vaporizeBot(t1, new V(t1Pos.x, t1Pos.y, t1Pos.z), false)
+    g.tick()
+    const h4VaporPruned = g.bots.indexOf(t1) === -1
+    const t2 = enemyBots[1] ?? null
+    let h4Deferred = false
+    let h4QrfPreservesLastHit = false
+    let h4ShatterPruned = false
+    if (t2) {
+      t2.isReinforcement = true
+      const t2Pos = t2.body.translation()
+      const t2V = new V(t2Pos.x, t2Pos.y, t2Pos.z)
+      gPriv.freezeBotSolid(t2, 'vitals', t2V, new V(0, 0, -1))
+      gPriv.shatterFrozenTarget(t2, t2V, new V(0, 0, -1), true)
+      g.tick()
+      // shatterFrozenTarget(fromPlayer) records a hit report -> lastHit holds t2 -> prune deferred
+      h4Deferred = g.bots.indexOf(t2) !== -1
+      // Calling QRF inside the 4.6s HUD window must also honor the lastHit barrier (not wipe it!)
+      g.callEnemyQrf({ lz: new V(55, 7.5, -430) })
+      h4QrfPreservesLastHit = g.bots.indexOf(t2) !== -1 && g.lastHit?.bot === t2
+      g.reinforcements.clear()
+      g.time += 5
+      g.tick()
+      h4ShatterPruned = g.bots.indexOf(t2) === -1
+    }
+
+    // ---- H5: JDAM base cratering reclaims Sector 06 `externalGround` CSG CarveRecord slots while
+    // preserving real TerrainChunkManager craters & spawning zero duplicate CSG ground patches!
+    teleport(0, 225)
+    run(5)
+    const carvesBefore = g.destruction.getUsageCounts().carves
+    gPriv.applyStructuralDestruction(new V(0, 1.3, 150), 4.5, 'he')
+    const h5CarvesCreated = g.destruction.getUsageCounts().carves
+    const h5TerrainCraterBefore = ow.terrain
+      .exportCraters()
+      .some((c) => Math.hypot(c.x - 0, c.z - 150) < 1.0)
+    gPriv.pendingCraterBaseId = 'dustgate'
+    gPriv.executeBaseCratering('jdam')
+    const h5CarvesAfter = g.destruction.getUsageCounts().carves
+    const h5CarvesReclaimed = h5CarvesAfter <= carvesBefore
+    const h5TerrainCraterSurvives = ow.terrain
+      .exportCraters()
+      .some((c) => Math.hypot(c.x - 0, c.z - 150) < 1.0)
+    const h5NoUnifiedGroundPatch =
+      (g.destruction as unknown as { craterPatches: unknown[] }).craterPatches.length === 0
+    teleport(55, -445)
+    run(5)
+
+    // ---- H6: dehydrated turrets drop stale locks; reset() honors streaming; dispose clears candidates
+    const sh = g.sector.stronghold!
+    const t0 = sh.turrets.find((t) => t.baseId && t.baseId !== 'fob_home')
+    let h6LockCleared = false
+    let h6CollidersOff = false
+    let h6ResetKeepsStreamed = false
+    if (t0) {
+      // Force the active->in dehydration transition deterministically (the player may already be
+      // far from this base, leaving it dehydrated — the guard would then skip the lock clear).
+      sh.setBaseStreamedEnabled(t0.baseId!, true, true)
+      t0.lockTimer = 1.5
+      t0.burstLeft = 3
+      t0.targetKey = 'ghost-target'
+      sh.setBaseStreamedEnabled(t0.baseId!, false, true)
+      h6LockCleared = t0.lockTimer === 0 && t0.burstLeft === 0 && t0.targetKey === '' && !t0.streamedActive
+      h6CollidersOff = !t0.bodyCollider.isEnabled()
+      sh.reset()
+      // reset() must NOT force-enable colliders of a dehydrated base (pre-fix leak!)
+      h6ResetKeepsStreamed = !t0.bodyCollider.isEnabled()
+    }
+    sh.turretHardenedBonus = true
+    sh.reset()
+    const h6BonusReset = (sh.turretHardenedBonus as boolean) === false
+
+    // ---- H7: streamed-out props stay hidden & sleep-synced, even through visual sync & leak ticks
+    const farProps = g.props.filter((p) => !p.destroyed && p.streamDisabled)
+    const h7FarHidden =
+      farProps.length > 0 && farProps.every((p) => !p.model.visible && p.sleepSynced && !p.body.isEnabled())
+    gPriv.syncPropStageVisuals(farProps[0])
+    const h7StageSync = !farProps[0].model.visible && farProps[0].sleepSynced === true
+    const farBarrel = farProps.find((p) => p.isBarrel)
+    let h7IgnitedHeld = false
+    let h7BlastSkipsStreamDisabled = false
+    if (farBarrel) {
+      farBarrel.ignitedFuse = 0.05
+      gPriv.updatePropsAndLeaks(0.2)
+      h7IgnitedHeld = !farBarrel.destroyed && Math.abs(farBarrel.ignitedFuse - 0.05) < 1e-6
+      farBarrel.ignitedFuse = 0
+      // Tactical blasts occurring near streamed-out props (220m–350m gap) must not detonate/ignite them!
+      const fbTr = farBarrel.body.translation()
+      gPriv.detonateHeGrenade(new V(fbTr.x, fbTr.y, fbTr.z), 4.5, false)
+      h7BlastSkipsStreamDisabled =
+        !farBarrel.destroyed && farBarrel.ignitedFuse === 0 && !farBarrel.body.isEnabled()
+    }
+
+    // ---- H8: decal index excludes terrain chunks & HLOD proxies; probeVisualRay occludes behind terrain
+    // without punching through Sector 06 scatter boulders!
+    const hlodSet = new Set<object>()
+    for (const b of ow.bases) b.hlodRoot.traverse((o) => hlodSet.add(o))
+    for (const p of ow.pois) p.hlodRoot.traverse((o) => hlodSet.add(o))
+    const decalArr = gPriv.staticDecalMeshes.concat(gPriv.staticAnimatedMeshes)
+    const h8NoTerrainEntries = decalArr.filter((e) => e.mesh.userData.isTerrainChunk === true).length === 0
+    const h8NoHlodEntries = decalArr.filter((e) => hlodSet.has(e.mesh)).length === 0
+    const h8IndexNonEmpty = decalArr.length > 0
+    teleport(-55, 290)
+    run(3)
+    const duneY = sampleTerrainHeight(-55, 290)
+    const prHit = gPriv.probeVisualRay(new V(-55, duneY + 25, 290), new V(0, -1, 0), 60, false)
+    const h8TerrainHit = !!prHit && Math.abs(prHit.point.y - duneY) < 0.35
+
+    // Discriminating Step 1c check: place an active prop directly underneath the dune, confirm it IS
+    // hittable from below the dune, then confirm a ray from above hits live terrain instead of tunneling —
+    // BOTH on uncratered dunes AND on a solid HE crater rim whose coords overlap an `externalGround` CarveRecord!
+    let h8PropHittableUnder = false
+    let h8TerrainOccludesProp = false
+    let h8CraterRimOccludesProp = false
+    let h8CraterRimFallbackHits = false
+    const testProp = g.props.find((p) => !p.destroyed)
+    if (testProp) {
+      const savedTr = testProp.body.translation()
+      const savedPos = new V(savedTr.x, savedTr.y, savedTr.z)
+      const savedStreamDisabled = testProp.streamDisabled
+      const savedVisible = testProp.model.visible
+      const savedSleep = testProp.sleepSynced
+      const savedEnabled = testProp.body.isEnabled()
+      testProp.streamDisabled = false
+      testProp.sleepSynced = false
+      testProp.body.setEnabled(true)
+      testProp.body.setTranslation(new V(-55, duneY - 2.6, 290), true)
+      testProp.model.position.set(-55, duneY - 2.6, 290)
+      testProp.model.visible = true
+      testProp.model.updateWorldMatrix(true, true)
+      const subHit = gPriv.probeVisualRay(new V(-55, duneY - 0.6, 290), new V(0, -1, 0), 10, true)
+      h8PropHittableUnder = !!subHit && subHit.dynamicParent === testProp.model
+      const occHit = gPriv.probeVisualRay(new V(-55, duneY + 12, 290), new V(0, -1, 0), 30, true)
+      h8TerrainOccludesProp =
+        !!occHit &&
+        Math.abs(occHit.point.y - duneY) < 0.35 &&
+        occHit.dynamicParent === undefined &&
+        occHit.isVisual === false
+
+      // Stamp an HE crater + `externalGround` CarveRecord at (-55, 290); verify solid crater rim/edge
+      // is never rejected by `isPointCarved` in Step 1c OR the `probeStaticRay` fallback!
+      gPriv.applyStructuralDestruction(new V(-55, duneY + 0.3, 290), 4.5, 'he')
+      const rimX = -55 + 4.4
+      const rimZ = 290
+      const rimY = ow.terrain.sampleHeightWithCraters(rimX, rimZ)
+      testProp.body.setTranslation(new V(rimX, rimY - 2.6, rimZ), true)
+      testProp.model.position.set(rimX, rimY - 2.6, rimZ)
+      testProp.model.updateWorldMatrix(true, true)
+      const occRimHit = gPriv.probeVisualRay(new V(rimX, rimY + 12, rimZ), new V(0, -1, 0), 30, true)
+      h8CraterRimOccludesProp =
+        !!occRimHit &&
+        Math.abs(occRimHit.point.y - rimY) < 0.45 &&
+        occRimHit.dynamicParent === undefined &&
+        occRimHit.isVisual === false
+      const fbRimHit = gPriv.probeVisualRay(new V(rimX, rimY + 12, rimZ), new V(0, -1, 0), 30, false)
+      h8CraterRimFallbackHits = !!fbRimHit && Math.abs(fbRimHit.point.y - rimY) < 0.45
+
+      testProp.body.setTranslation(savedPos, false)
+      testProp.model.position.copy(savedPos)
+      testProp.model.visible = savedVisible
+      testProp.streamDisabled = savedStreamDisabled
+      testProp.sleepSynced = savedSleep
+      testProp.body.setEnabled(savedEnabled)
+      testProp.model.updateWorldMatrix(true, true)
+    }
+
+    // Scatter boulder non-punch-through check: rays hitting an InstancedMesh cover boulder must land on
+    // the boulder collider above terrain rather than punching through to the heightfield behind it!
+    let h8BoulderNotPunchedThrough = false
+    const scatterPriv = ow.scatter as unknown as {
+      chunks: Array<{
+        mountedPhysics: boolean
+        boulders: Array<{ x: number; y: number; z: number; ry: number }>
+      }>
+    }
+    const mountedBoulder = scatterPriv.chunks
+      .filter((ch) => ch.mountedPhysics)
+      .flatMap((ch) => ch.boulders)
+      .find((b) => b.ry >= 0.8)
+    if (mountedBoulder) {
+      const bGroundY = sampleTerrainHeight(mountedBoulder.x, mountedBoulder.z)
+      const bHit = gPriv.probeVisualRay(
+        new V(mountedBoulder.x, bGroundY + 14, mountedBoulder.z),
+        new V(0, -1, 0),
+        30,
+        false,
+      )
+      h8BoulderNotPunchedThrough = !!bHit && bHit.point.y > bGroundY + 0.35
+    }
+
+    // H6 dispose check runs LAST: dispose() removes every stronghold collider from the Rapier
+    // world, so no further tick may touch those (now dangling) handles.
+    const shPriv = sh as unknown as { _inRangeCands: unknown[] }
+    shPriv._inRangeCands.push({ c: null, d: 0, idx: 0 })
+    sh.dispose()
+    const h6DisposeCleared = shPriv._inRangeCands.length === 0
+
+    return {
+      h1E2eNotResolved,
+      h1DehydrateMixedTeamSafe,
+      h1GateHolds,
+      h1GateReleases,
+      h1SubDestroyedHolds,
+      h1SubDestroyedReleases,
+      h1BaseLostHolds,
+      h1BaseLostReleases,
+      h2Reciprocal,
+      h2OneWay,
+      h2MarkDehyd,
+      h2Hydrated,
+      h2Unhydrated,
+      h2SyncWipeoutClearsOpp,
+      h2UpdateHydratedClearsOpp,
+      h2UpdateOppSpliceNoDoubleStep,
+      h3Stamped,
+      h3Cleared,
+      h4TargetCount,
+      h4VaporPruned,
+      h4Deferred,
+      h4QrfPreservesLastHit,
+      h4ShatterPruned,
+      h5CarvesCreated,
+      h5CarvesAfter,
+      h5CarvesReclaimed,
+      h5TerrainCraterBefore,
+      h5TerrainCraterSurvives,
+      h5NoUnifiedGroundPatch,
+      h6LockCleared,
+      h6CollidersOff,
+      h6ResetKeepsStreamed,
+      h6BonusReset,
+      h6DisposeCleared,
+      h7FarHidden,
+      h7StageSync,
+      h7IgnitedHeld,
+      h7BlastSkipsStreamDisabled,
+      h8NoTerrainEntries,
+      h8NoHlodEntries,
+      h8IndexNonEmpty,
+      h8TerrainHit,
+      h8PropHittableUnder,
+      h8TerrainOccludesProp,
+      h8CraterRimOccludesProp,
+      h8CraterRimFallbackHits,
+      h8BoulderNotPunchedThrough,
+    }
+  })
+
+  // H1: dehydrated Sector 06 garrisons block neutralization, subsystem finalize & QRF lockout; mixed teams stay pure
+  expect(res.h1E2eNotResolved).toBe(true)
+  expect(res.h1DehydrateMixedTeamSafe).toBe(true)
+  expect(res.h1GateHolds).toBe(true)
+  expect(res.h1GateReleases).toBe(true)
+  expect(res.h1SubDestroyedHolds).toBe(true)
+  expect(res.h1SubDestroyedReleases).toBe(true)
+  expect(res.h1BaseLostHolds).toBe(true)
+  expect(res.h1BaseLostReleases).toBe(true)
+
+  // H2: skirmish markers & WorldDirector.update/syncHydratedSquad preserve reciprocal links without double-stepping
+  expect(res.h2Reciprocal).toBe(true)
+  expect(res.h2OneWay).toBe(true)
+  expect(res.h2MarkDehyd).toBe(true)
+  expect(res.h2Hydrated).toBe(true)
+  expect(res.h2Unhydrated).toBe(true)
+  expect(res.h2SyncWipeoutClearsOpp).toBe(true)
+  expect(res.h2UpdateHydratedClearsOpp).toBe(true)
+  expect(res.h2UpdateOppSpliceNoDoubleStep).toBe(true)
+
+  // H3: chunk-seam half-crater copies are never sheared or resurrected
+  expect(res.h3Stamped).toBe(true)
+  expect(res.h3Cleared).toBe(true)
+
+  // H4: reinforcement bots are pruned promptly; the active HUD lastHit target is deferred across tick & QRF
+  expect(res.h4TargetCount).toBeGreaterThan(1)
+  expect(res.h4VaporPruned).toBe(true)
+  expect(res.h4Deferred).toBe(true)
+  expect(res.h4QrfPreservesLastHit).toBe(true)
+  expect(res.h4ShatterPruned).toBe(true)
+
+  // H5: JDAM cratering reclaims Sector 06 externalGround CarveRecords while preserving terrain craters
+  expect(res.h5CarvesCreated).toBeGreaterThan(0)
+  expect(res.h5CarvesAfter).toBeLessThan(res.h5CarvesCreated)
+  expect(res.h5CarvesReclaimed).toBe(true)
+  expect(res.h5TerrainCraterBefore).toBe(true)
+  expect(res.h5TerrainCraterSurvives).toBe(true)
+  expect(res.h5NoUnifiedGroundPatch).toBe(true)
+
+  // H6: dehydrated turret locks reset, reset() honors streaming, dispose clears scratch state
+  expect(res.h6LockCleared).toBe(true)
+  expect(res.h6CollidersOff).toBe(true)
+  expect(res.h6ResetKeepsStreamed).toBe(true)
+  expect(res.h6BonusReset).toBe(true)
+  expect(res.h6DisposeCleared).toBe(true)
+
+  // H7: streamed-out props never reappear through visual sync, detonate on leak ticks, or react to distant blasts
+  expect(res.h7FarHidden).toBe(true)
+  expect(res.h7StageSync).toBe(true)
+  expect(res.h7IgnitedHeld).toBe(true)
+  expect(res.h7BlastSkipsStreamDisabled).toBe(true)
+
+  // H8: decal index drops terrain/HLOD weight, terrain & crater rims occlude behind-dune props, boulders stay solid
+  expect(res.h8NoTerrainEntries).toBe(true)
+  expect(res.h8NoHlodEntries).toBe(true)
+  expect(res.h8IndexNonEmpty).toBe(true)
+  expect(res.h8TerrainHit).toBe(true)
+  expect(res.h8PropHittableUnder).toBe(true)
+  expect(res.h8TerrainOccludesProp).toBe(true)
+  expect(res.h8CraterRimOccludesProp).toBe(true)
+  expect(res.h8CraterRimFallbackHits).toBe(true)
+  expect(res.h8BoulderNotPunchedThrough).toBe(true)
+})

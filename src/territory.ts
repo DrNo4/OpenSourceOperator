@@ -459,6 +459,7 @@ export class TerritoryController {
     kind: SubsystemKind,
     sector: SectorInstance,
     bots?: readonly MissionBotView[],
+    dehydratedEnemyCount = 0,
   ): {
     coreLostNow: boolean
     commsCutNow: boolean
@@ -493,12 +494,13 @@ export class TerritoryController {
       b.captureProgress = 0
       b.status = 'core_destroyed'
       sector.setBaseCaptureVisualAt?.(baseId, 'destroyed', 0)
-      // If all defenders at this base are already wiped, mark base destroyed right away!
+      // If all defenders at this base are already wiped (including dehydrated Sector 06 garrisons),
+      // mark base destroyed right away!
       if (bots) {
         const aliveAtBase = bots.filter(
           (m) => m.alive && m.team === 'enemy' && m.ai.baseId === baseId,
         ).length
-        if (aliveAtBase === 0) {
+        if (aliveAtBase + Math.max(0, dehydratedEnemyCount) === 0) {
           this.finalizeBaseDestroyed(b, sector, false)
           out.baseDestroyedNow = true
           out.theaterCompletedNow = this.checkTheaterComplete()
@@ -648,6 +650,8 @@ export class TerritoryController {
       threatTier: ThreatTier
       activeGunshipCount: number
       inboundGunshipCount: number
+      /** Sector 06 only: surviving enemy count of a DEHYDRATED base garrison (0 for hydrated/neutral bases). */
+      getDehydratedEnemyCount?: (baseId: string) => number
       stealthDetectMult?: number
     },
   ): TerritoryTickResult {
@@ -799,7 +803,10 @@ export class TerritoryController {
         const aliveAtBase = bots.filter(
           (m) => m.alive && m.team === 'enemy' && m.ai.baseId === sp.id,
         ).length
-        if (aliveAtBase === 0 && (b.reservesActivated || b.guardsEliminated >= 2)) {
+        // Dehydrated Sector 06 garrisons live in snapshots, not `bots` — never finalize a base whose
+        // surviving defenders are merely streamed out!
+        const totalAlive = aliveAtBase + (opts.getDehydratedEnemyCount?.(sp.id) ?? 0)
+        if (totalAlive === 0 && (b.reservesActivated || b.guardsEliminated >= 2)) {
           this.finalizeBaseDestroyed(b, sector, false)
           if (this.qrfCallerBaseId === sp.id && this.clearActiveQrfCaller(bots)) {
             res.qrfCallAborted = true
@@ -949,7 +956,9 @@ export class TerritoryController {
           )
           const minTarget = b.spec.tier === 3 ? 10 : b.spec.tier === 2 ? 6 : 4
           if (aliveBaseEnemies.length === 0) {
-            if (b.reservesActivated && b.guardsEliminated >= 4) b.baseLost = true
+            // Dehydrated Sector 06 garrisons must never permanently lock out QRF via a false `baseLost`!
+            const dehydratedEnemies = opts.getDehydratedEnemyCount?.(b.spec.id) ?? 0
+            if (dehydratedEnemies === 0 && b.reservesActivated && b.guardsEliminated >= 4) b.baseLost = true
             continue
           }
           if (aliveBaseEnemies.length >= minTarget) continue

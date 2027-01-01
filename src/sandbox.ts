@@ -1354,6 +1354,27 @@ export class Sandbox {
   }
   private readonly skipSeeThroughGlassHandle = (h: number) => !this.destructibles.isSeeThroughGlassHandle(h)
   private readonly skipDestructibleHandle = (h: number) => !this.destructibles.isDestructibleHandle(h)
+  private readonly onlyTerrainHandle = (h: number) => !!this.sector?.openWorld?.terrain.isTerrainCollider(h)
+  private lastStaticHitWasTerrain = false
+  private readonly getDehydratedBaseEnemyCount = (baseId: string): number => {
+    if (this.hydratedBaseGarrisons.has(baseId)) return 0
+    const snap = this.baseGarrisonSnapshots.get(baseId)
+    if (snap) return snap.team === 'enemy' ? snap.roles.length : 0
+    const tb = this.territory.getBase(baseId)
+    if (
+      !tb ||
+      tb.cratered ||
+      tb.status === 'destroyed' ||
+      tb.status === 'captured' ||
+      tb.status === 'contested'
+    ) {
+      return 0
+    }
+    return tb.spec.initialBots.length
+  }
+  private isActiveLastHitBot(b: Bot): boolean {
+    return this.lastHit?.bot === b && this.time - this.lastHit.time <= 4.6
+  }
 
   constructor(
     public scene: T.Scene,
@@ -2586,19 +2607,21 @@ export class Sandbox {
     this.hydratedBaseGarrisons.delete(baseId)
     const base = this.territory.getBase(baseId)
     const survivingRoles: SoldierRole[] = []
-    let team: SoldierTeam = base && (base.status === 'captured' || base.status === 'contested') ? 'friendly' : 'enemy'
+    const expectedTeam: SoldierTeam =
+      base && (base.status === 'captured' || base.status === 'contested') ? 'friendly' : 'enemy'
     for (let i = this.bots.length - 1; i >= 0; i--) {
       const b = this.bots[i]
       if (b.ai.baseId !== baseId || b.ai.virtualSquadId) continue
-      if (b.anatomy.alive && !b.ai.extracted) {
-        team = b.team
+      // Strictly snapshot defenders belonging to the base's live expectedTeam so leftover
+      // opposite-team bots after a counter-raid flip can never corrupt `snap.team` or `roles`!
+      if (b.anatomy.alive && !b.ai.extracted && b.team === expectedTeam) {
         survivingRoles.push(b.role)
       }
       this.removeBotAt(i)
     }
     if (base && base.status !== 'destroyed') {
       this.baseGarrisonSnapshots.set(baseId, {
-        team,
+        team: expectedTeam,
         roles: survivingRoles,
         alerted: base.alerted,
       })
@@ -3407,6 +3430,10 @@ export class Sandbox {
     for (let i = this.bots.length - 1; i >= 0; i--) {
       const b = this.bots[i]
       if (b.isReinforcement && !b.anatomy.alive && b.corpseCleared) {
+        if (this.isActiveLastHitBot(b)) {
+          this._pendingEnemyReinforcementPrune = true
+          continue
+        }
         this.removeBotAt(i)
       }
     }
@@ -3485,6 +3512,10 @@ export class Sandbox {
     for (let i = this.bots.length - 1; i >= 0; i--) {
       const b = this.bots[i]
       if (b.team === 'enemy' && b.isReinforcement && !b.anatomy.alive && b.corpseCleared) {
+        if (this.isActiveLastHitBot(b)) {
+          this._pendingEnemyReinforcementPrune = true
+          continue
+        }
         this.removeBotAt(i)
       }
     }
@@ -4916,28 +4947,48 @@ export class Sandbox {
     if (this.destructibles?.root) this.destructibles.root.updateMatrixWorld(true)
     if (!this.sector?.root) return
     this.sector.root.updateMatrixWorld(true)
-    this.sector.root.traverse((o) => {
-      if (!(o instanceof T.Mesh) || o instanceof T.InstancedMesh) return
-      if (!this.isObjectVisible(o)) return
-      const geo = o.geometry
-      if (!geo?.attributes?.position || geo.attributes.position.count < 3) return
-      const mat = Array.isArray(o.material) ? o.material[0] : o.material
-      if (!mat || mat.transparent || mat instanceof T.MeshBasicMaterial || mat.side === T.DoubleSide) return
-      const stdMat = mat as T.MeshStandardMaterial
-      const alphaTest = stdMat.alphaTest ?? 0
-      if (stdMat.polygonOffset || alphaTest > 0) {
-        this.extractOverlayQuadsFromMesh(o, this.staticOverlayQuads)
-        return
+    // Sector 06: exclude the 100 streamed terrain chunks, temporary Fab-Pod repair roots & distant
+    // HLOD proxies from the decal index — live Rapier heightfields (probeVisualRay terrain
+    // occlusion + probeStaticRay fallback) handle ground hits far cheaper than brute-force JS
+    // raycasts over thousands of stale-AABB LOD0 triangles & 4-6 MB of oversized grid cells!
+    const ow = this.sector.openWorld
+    const skipRoots: Set<T.Object3D> | undefined = ow
+      ? new Set<T.Object3D>([
+          ow.terrain.root,
+          ow.repair.root,
+          ...ow.bases.map((b) => b.hlodRoot),
+          ...ow.pois.map((p) => p.hlodRoot),
+        ])
+      : undefined
+    const walk = (o: T.Object3D) => {
+      if (!o.visible || o.userData?.isTerrainChunk) return
+      if (skipRoots && skipRoots.has(o)) return
+      if (o instanceof T.Mesh && !(o instanceof T.InstancedMesh)) {
+        const geo = o.geometry
+        if (geo?.attributes?.position && geo.attributes.position.count >= 3) {
+          const mat = Array.isArray(o.material) ? o.material[0] : o.material
+          if (mat && !mat.transparent && !(mat instanceof T.MeshBasicMaterial) && mat.side !== T.DoubleSide) {
+            const stdMat = mat as T.MeshStandardMaterial
+            const alphaTest = stdMat.alphaTest ?? 0
+            if (stdMat.polygonOffset || alphaTest > 0) {
+              this.extractOverlayQuadsFromMesh(o, this.staticOverlayQuads)
+            } else {
+              if (!geo.boundingBox) geo.computeBoundingBox()
+              if (geo.boundingBox) {
+                const box = geo.boundingBox.clone().applyMatrix4(o.matrixWorld)
+                if (o.matrixAutoUpdate) {
+                  this.staticAnimatedMeshes.push({ mesh: o, box })
+                } else {
+                  this.staticDecalMeshes.push({ mesh: o, box })
+                }
+              }
+            }
+          }
+        }
       }
-      if (!geo.boundingBox) geo.computeBoundingBox()
-      if (!geo.boundingBox) return
-      const box = geo.boundingBox.clone().applyMatrix4(o.matrixWorld)
-      if (o.matrixAutoUpdate) {
-        this.staticAnimatedMeshes.push({ mesh: o, box })
-      } else {
-        this.staticDecalMeshes.push({ mesh: o, box })
-      }
-    })
+      for (let i = 0; i < o.children.length; i++) walk(o.children[i])
+    }
+    walk(this.sector.root)
 
     // Build 2D XZ uniform spatial grid (2.0m CSR cells) over frozen static sector triangles + overlays!
     const nMeshes = this.staticDecalMeshes.length
@@ -5393,7 +5444,7 @@ export class Sandbox {
       for (let i = 0; i < this.destructibles.barriers.length; i++) {
         const seg = this.destructibles.barriers[i]
         const stageGrp = seg.stages[seg.stage]
-        if (!stageGrp || !stageGrp.visible) continue
+        if (!seg.segGroup.visible || !stageGrp || !stageGrp.visible) continue
         rc.ray.closestPointToPoint(seg.worldCenter, closestPt)
         if (closestPt.distanceToSquared(seg.worldCenter) > 1.75 * 1.75) continue
         const cached = this.barrierDecalCache[i]?.[seg.stage]
@@ -5421,7 +5472,7 @@ export class Sandbox {
       }
       for (let i = 0; i < this.destructibles.glassPanes.length; i++) {
         const pane = this.destructibles.glassPanes[i]
-        if (pane.stage >= 2) continue
+        if (pane.stage >= 2 || !pane.paneGroup.visible) continue
         const grp = pane.stage === 0 ? pane.intact : pane.cracked
         if (!grp.visible) continue
         const r = Math.max(pane.width, pane.height) * 0.78 + 0.35
@@ -5462,7 +5513,7 @@ export class Sandbox {
       const localPt = this.decalScratchLocalPt
       for (let i = 0; i < this.props.length; i++) {
         const p = this.props[i]
-        if (p.destroyed) continue
+        if (p.destroyed || p.streamDisabled) continue
         if (p.sleepSynced && p.body.isSleeping()) {
           pPos.copy(p.curPos)
         } else {
@@ -5527,6 +5578,31 @@ export class Sandbox {
     }
 
     if (hasBest) {
+      // 1c. Sector 06 live terrain occlusion: terrain chunks are excluded from the JS decal index,
+      // so check whether live Rapier heightfields occlude a visual hit before returning.
+      // (When `!hasBest`, execution falls straight through to `probeStaticRay` below — a single
+      // Rapier cast covering terrain heightfields, pending chunks, AND InstancedMesh scatter boulders!)
+      if (this.sector.openWorld && bestDist > 0.025) {
+        const terrHit = this.rayStaticWorld(origin, rayDir, bestDist - 0.02, this.onlyTerrainHandle)
+        if (terrHit) {
+          const terrToi = terrHit.timeOfImpact
+          if (
+            terrToi >= 0.001 &&
+            terrHit.normal.x * dx + terrHit.normal.y * dy + terrHit.normal.z * dz < -0.02
+          ) {
+            // Sector 06 terrain chunks carry `noCarve = true` and deform/cutout directly in Rapier,
+            // so every `onlyTerrainHandle` hit is guaranteed solid live terrain (never CSG-carved!).
+            const tPt = new V(ox + dx * terrToi, oy + dy * terrToi, oz + dz * terrToi)
+            const tNorm = vec(terrHit.normal)
+            return {
+              point: tPt,
+              normal: tNorm,
+              surface: this.surfaceAt(tPt, tNorm),
+              isVisual: false,
+            }
+          }
+        }
+      }
       const bestPt = new V(bestPx, bestPy, bestPz)
       const bestNormal = new V(bestNx, bestNy, bestNz)
       let overlayLift = 0
@@ -5611,6 +5687,7 @@ export class Sandbox {
     const fallback = this.probeStaticRay(origin, rayDir, maxDist)
     if (
       fallback &&
+      !(this.sector.openWorld && this.lastStaticHitWasTerrain) &&
       fallback.point.y > -0.005 &&
       this.destruction.isPointCarved(fallback.point.x, fallback.point.y, fallback.point.z, 0.02)
     ) {
@@ -5692,7 +5769,7 @@ export class Sandbox {
       for (let i = 0; i < this.destructibles.barriers.length; i++) {
         const seg = this.destructibles.barriers[i]
         const stageGrp = seg.stages[seg.stage]
-        if (!stageGrp || !stageGrp.visible) continue
+        if (!seg.segGroup.visible || !stageGrp || !stageGrp.visible) continue
         exp.copy(worldBox).expandByScalar(1.45)
         if (!exp.containsPoint(seg.worldCenter)) continue
         const cached = this.barrierDecalCache[i]?.[seg.stage]
@@ -5707,7 +5784,7 @@ export class Sandbox {
       }
       for (let i = 0; i < this.destructibles.glassPanes.length; i++) {
         const pane = this.destructibles.glassPanes[i]
-        if (pane.stage >= 2) continue
+        if (pane.stage >= 2 || !pane.paneGroup.visible) continue
         const grp = pane.stage === 0 ? pane.intact : pane.cracked
         if (!grp.visible) continue
         exp.copy(worldBox).expandByScalar(Math.max(pane.width, pane.height) * 0.7 + 0.35)
@@ -5726,7 +5803,7 @@ export class Sandbox {
       const pPos = this.decalScratchPos
       for (let i = 0; i < this.props.length; i++) {
         const p = this.props[i]
-        if (p.destroyed) continue
+        if (p.destroyed || p.streamDisabled) continue
         const sleeping = p.sleepSynced && p.body.isSleeping()
         if (sleeping) {
           pPos.copy(p.curPos)
@@ -5753,12 +5830,14 @@ export class Sandbox {
   }
 
   private probeStaticRay(origin: Vec, dir: Vec, maxDist: number): BloodSurfaceInfo | null {
+    this.lastStaticHitWasTerrain = false
     let hit = this.rayStaticWorld(origin, dir, maxDist)
     // Skip destructible barrier/glass/fixture proxy cuboids; probeVisualRay Step 2 handles their exact visual meshes.
     if (hit && this.destructibles?.isDestructibleHandle(hit.collider.handle)) {
       hit = this.rayStaticWorld(origin, dir, maxDist, this.skipDestructibleHandle)
     }
     if (!hit) return null
+    this.lastStaticHitWasTerrain = !!this.sector?.openWorld?.terrain.isTerrainCollider(hit.collider.handle)
     const lenSq = dir.lengthSq()
     const scale = lenSq > 1e-12 ? hit.timeOfImpact / Math.sqrt(lenSq) : hit.timeOfImpact
     const pt = origin.clone().addScaledVector(dir, scale)
@@ -7119,8 +7198,10 @@ export class Sandbox {
   }
 
   private syncPropStageVisuals(p: Prop) {
-    p.sleepSynced = false
-    p.model.visible = !p.destroyed
+    // Streamed-out Sector 06 props (>220m) stay physically disabled & visually hidden — never
+    // re-show them with dead colliders from any 60 Hz visual sync path!
+    p.sleepSynced = p.streamDisabled
+    p.model.visible = !p.destroyed && !p.streamDisabled
     for (let i = 0; i < 3 && i < p.model.children.length; i++) {
       p.model.children[i].visible = !p.destroyed && p.stage === i
     }
@@ -7290,7 +7371,7 @@ export class Sandbox {
 
     // Knock & damage nearby crates, and chain-ignite adjacent pressurized fuel barrels!
     for (const other of this.props) {
-      if (other === prop || other.destroyed) continue
+      if (other === prop || other.destroyed || other.streamDisabled) continue
       const oPos = vec(other.body.translation())
       const d = oPos.clone().sub(blastPos)
       const dist = d.length()
@@ -7380,7 +7461,7 @@ export class Sandbox {
     const worldPt = new V()
     const worldDir = new V()
     for (const p of this.props) {
-      if (p.destroyed) continue
+      if (p.destroyed || p.streamDisabled) continue
       if (p.ignitedFuse > 0) {
         p.ignitedFuse -= worldDt
         const bp = p.body.translation()
@@ -9998,6 +10079,9 @@ export class Sandbox {
       target.model.root.visible = false
       target.shade.visible = false
       target.corpseCleared = true
+      // Reinforcement garrison/QRF bots must be pruned from `this.bots` — but defer while they
+      // remain the active HUD Ballistics `lastHit` target inside its 4.6s display window!
+      if (target.isReinforcement) this._pendingEnemyReinforcementPrune = true
       if (fromPlayer) {
         this.recordHitReport(target, target.anatomy.deathZone ?? 'vitals', {
           lethal: true,
@@ -12177,7 +12261,7 @@ export class Sandbox {
     // 5. Secondary fuel barrel chain-explosion check (don't blow up red drums right beside allies!)
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i]
-      if (!p.isBarrel || p.destroyed) continue
+      if (!p.isBarrel || p.destroyed || p.streamDisabled) continue
       const pp = p.body.translation()
       const nearImpact =
         Math.hypot(pp.x - this._rkImpact.x, pp.y - this._rkImpact.y, pp.z - this._rkImpact.z) < 5.6 ||
@@ -12274,7 +12358,7 @@ export class Sandbox {
 
     // Chain-detonate barrels & hurl crates / corpses!
     for (const p of this.props) {
-      if (p.destroyed) continue
+      if (p.destroyed || p.streamDisabled) continue
       const pPos = vec(p.body.translation())
       const d = pPos.clone().sub(blastPos)
       const dist = d.length()
@@ -13512,7 +13596,7 @@ export class Sandbox {
     this.damageStrongholdBlast(impactPt, 2.8, 'bolter')
 
     for (const p of this.props) {
-      if (p.destroyed) continue
+      if (p.destroyed || p.streamDisabled) continue
       const pPos = vec(p.body.translation())
       const d = pPos.clone().sub(impactPt)
       const dist = d.length()
@@ -13789,7 +13873,7 @@ export class Sandbox {
 
     // Fling captured crates & barrels explosively outward (detonating barrels trapped in the core!)
     for (const p of this.props) {
-      if (p.destroyed) continue
+      if (p.destroyed || p.streamDisabled) continue
       const pPos = vec(p.body.translation())
       const d = pPos.clone().sub(blastPos)
       const dist = d.length()
@@ -13922,7 +14006,7 @@ export class Sandbox {
       // Pull & swirl dynamic props (crates & barrels) into the orbiting event horizon (zero allocations)!
       for (let pi = 0; pi < this.props.length; pi++) {
         const p = this.props[pi]
-        if (p.destroyed || this.held === p) continue
+        if (p.destroyed || p.streamDisabled || this.held === p) continue
         const pt = p.body.translation()
         const dx = wx - pt.x
         const dy = wy - pt.y
@@ -14282,7 +14366,7 @@ export class Sandbox {
       let barrelHazard = false
       for (let i = 0; i < this.props.length; i++) {
         const p = this.props[i]
-        if (!p.isBarrel || p.destroyed) continue
+        if (!p.isBarrel || p.destroyed || p.streamDisabled) continue
         const pp = p.body.translation()
         if (Math.hypot(pp.x - this._grSimPos.x, pp.y - this._grSimPos.y, pp.z - this._grSimPos.z) >= 4.0) {
           continue
@@ -14467,7 +14551,7 @@ export class Sandbox {
     this.damageStrongholdBlast(blastPos, fromPlayer ? 5.2 : 5.8, 'grenade', undefined, fragTeam)
 
     for (const p of this.props) {
-      if (p.destroyed) continue
+      if (p.destroyed || p.streamDisabled) continue
       const pPos = vec(p.body.translation())
       const d = pPos.clone().sub(blastPos)
       const dist = d.length()
@@ -14670,7 +14754,7 @@ export class Sandbox {
     const rSq = radius * radius
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i]
-      if (p.destroyed) continue
+      if (p.destroyed || p.streamDisabled) continue
       const pos = p.body.translation()
       const dx = pos.x - center.x
       const dy = pos.y - center.y
@@ -14841,7 +14925,7 @@ export class Sandbox {
 
     // 3. Obliterate crates & instantaneously chain-detonate pressurized fuel barrels!
     for (const p of this.props) {
-      if (p.destroyed) continue
+      if (p.destroyed || p.streamDisabled) continue
       const pPos = vec(p.body.translation())
       const d = pPos.clone().sub(blastPos)
       const dist = d.length()
@@ -15116,6 +15200,9 @@ export class Sandbox {
     b.corpsePos.copy(pos)
     b.corpseAge = 0
     b.corpseCleared = true
+    // Nova-vaporized reinforcement bots must be pruned from `this.bots` — the top-of-tick
+    // barrier defers removal only while the bot is the active HUD `lastHit` target (<= 4.6s)!
+    if (b.isReinforcement) this._pendingEnemyReinforcementPrune = true
     b.dead = b.team === 'friendly' || b.isReinforcement ? Infinity : Math.max(0, this.settings.respawnTime)
 
     this.fx.vaporizeMotes(pos, 16)
@@ -15225,7 +15312,15 @@ export class Sandbox {
         const dmgAlert = this.territory.onSubsystemDamaged(res.baseId, res.worldCenter, views, this.sector)
         if (dmgAlert.spawnReserves && res.baseId) this.spawnTerritoryBaseReserves(res.baseId)
         views = this.buildMissionBotViews()
-        const tSub = this.territory.onSubsystemDestroyed(res.baseId, res.kind, this.sector, views)
+        const dehydratedEnemies =
+          this.sector.openWorld && res.baseId ? this.getDehydratedBaseEnemyCount(res.baseId) : 0
+        const tSub = this.territory.onSubsystemDestroyed(
+          res.baseId,
+          res.kind,
+          this.sector,
+          views,
+          dehydratedEnemies,
+        )
         if (res.prevState !== 'captured') {
           if (res.kind === 'aa_radar') {
             this.fx.audio.uiCue('objectiveDone')
@@ -15765,7 +15860,7 @@ export class Sandbox {
 
     // 3. Chain-detonate barrels & shatter crates in the blast radius
     for (const prop of this.props) {
-      if (prop.destroyed) continue
+      if (prop.destroyed || prop.streamDisabled) continue
       const pPos = vec(prop.body.translation())
       const dist = pPos.distanceTo(pos)
       if (dist > radius * 1.1) continue
@@ -15833,10 +15928,13 @@ export class Sandbox {
       const zone = this.sector.airstrikeZones?.find((z) => z.id === baseId)
       if (!zone || this.sector.isBaseCrateredAt?.(baseId)) return
 
+      // Sector 06 terrain craters live on TerrainChunkManager (`externalGround`), and JDAM hides the
+      // intact pad + slab group — reclaim the base's CSG CarveRecord slots exactly like Nova does,
+      // mirroring `runDirectorAction('crater_jdam')`, so the global MAX_CARVES budget never leaks!
       this.destruction.clearZoneCarvings(
         zone.center,
         zone.radius + (this.sector.openWorld ? 12.0 : 4.0),
-        style === 'nova',
+        style === 'nova' || !!this.sector.openWorld,
       )
       this.baseGarrisonSnapshots.delete(baseId)
       const decalClearR = Math.max(0, Math.min(zone.radius - 1.0, 27.0))
@@ -16135,7 +16233,7 @@ export class Sandbox {
       if (!cov) return false
       for (let i = 0; i < this.props.length; i++) {
         const p = this.props[i]
-        if (p.destroyed || p.isBarrel) continue
+        if (p.destroyed || p.streamDisabled || p.isBarrel) continue
         const pp = p.body.translation()
         if (Math.hypot(pp.x - cov.x, pp.z - cov.z) < 2.2) return true
       }
@@ -16174,7 +16272,7 @@ export class Sandbox {
     }
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i]
-      if (!p.isBarrel || p.destroyed) continue
+      if (!p.isBarrel || p.destroyed || p.streamDisabled) continue
       const pp = p.body.translation()
       const imminent = p.ignitedFuse > 0 || p.leaks.some((l) => l.flaming)
       if (imminent) {
@@ -16214,7 +16312,7 @@ export class Sandbox {
     let chosen: Prop | null = null
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i]
-      if (!p.isBarrel || p.destroyed || p.ignitedFuse > 0) continue
+      if (!p.isBarrel || p.destroyed || p.streamDisabled || p.ignitedFuse > 0) continue
       const pp = p.body.translation()
       const dPlayer = Math.hypot(pp.x - playerTarget.x, pp.y - playerTarget.y, pp.z - playerTarget.z)
       if (dPlayer >= bestDist) continue
@@ -18169,7 +18267,7 @@ export class Sandbox {
           if (!hasHazard && profile.smart) {
             for (let i = 0; i < this.props.length; i++) {
               const p = this.props[i]
-              if (!p.isBarrel || p.destroyed) continue
+              if (!p.isBarrel || p.destroyed || p.streamDisabled) continue
               if (p.ignitedFuse <= 0 && !p.leaks.some((l) => l.flaming)) continue
               const pp = p.body.translation()
               if (Math.hypot(pp.x - pos.x, pp.z - pos.z) < 5.2) {
@@ -18277,6 +18375,7 @@ export class Sandbox {
                 (p) =>
                   p.isBarrel &&
                   !p.destroyed &&
+                  !p.streamDisabled &&
                   (p.ignitedFuse > 0 || p.leaks.some((l) => l.flaming)) &&
                   Math.hypot(p.body.translation().x - pos.x, p.body.translation().z - pos.z) < 5.2,
               ))
@@ -20680,6 +20779,12 @@ export class Sandbox {
       for (let i = this.bots.length - 1; i >= 0; i--) {
         const b = this.bots[i]
         if (b.isReinforcement && !b.anatomy.alive && b.corpseCleared) {
+          // Preserve the player's 4.6s HUD Ballistics readout: never remove the active
+          // `lastHit` bot while its report is still on screen (`removeBot` would wipe it)!
+          if (this.isActiveLastHitBot(b)) {
+            this._pendingEnemyReinforcementPrune = true
+            continue
+          }
           this.removeBotAt(i)
         }
       }
@@ -20708,6 +20813,7 @@ export class Sandbox {
           threatTier: this.settings.threatTier,
           activeGunshipCount: this.reinforcements.activeGunshipCount,
           inboundGunshipCount: this.reinforcements.inboundGunshipCount,
+          getDehydratedEnemyCount: this.sector.openWorld ? this.getDehydratedBaseEnemyCount : undefined,
           stealthDetectMult: this.settings.stealthDetectMult,
         },
       )
