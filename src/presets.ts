@@ -2,6 +2,7 @@ import {
   CORPSE_DURATION_STEPS,
   defaults,
   RESPAWN_TIME_STEPS,
+  type CrouchMode,
   type EnemyReinforcementMode,
   type SandboxSettings,
   type VitalOverlayMode,
@@ -219,6 +220,7 @@ const VALID_ENEMY_REINF = new Set<EnemyReinforcementMode>(['missions', 'all', 'o
 const VALID_PATROLS = new Set<OpenWorldPatrolDensity>(['off', 'low', 'standard', 'high'])
 const VALID_AGGRESSIONS = new Set<OpenWorldAggression>(['off', 'low', 'standard', 'relentless'])
 const VALID_REDEPLOY = new Set<OpenWorldRedeployStyle>(['pod', 'instant'])
+const VALID_CROUCH_MODES = new Set<CrouchMode>(['hold', 'toggle'])
 
 const NUMERIC_BOUNDS: Partial<Record<keyof SandboxSettings, readonly [number, number]>> = {
   enemyDamage: [0.5, 2.5],
@@ -313,6 +315,8 @@ export function sanitizeSettingsPatch(raw: unknown): Partial<SandboxSettings> {
     out.syndicateAggression = src.syndicateAggression as OpenWorldAggression
   if (VALID_REDEPLOY.has(src.redeployStyle as OpenWorldRedeployStyle))
     out.redeployStyle = src.redeployStyle as OpenWorldRedeployStyle
+  if (VALID_CROUCH_MODES.has(src.crouchMode as CrouchMode))
+    out.crouchMode = src.crouchMode as CrouchMode
 
   if (typeof src.tint === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.tint)) {
     out.tint = src.tint

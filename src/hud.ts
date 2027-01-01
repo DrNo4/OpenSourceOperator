@@ -17,6 +17,7 @@ import {
   formatRespawnTime,
   RESPAWN_TIME_STEPS,
   respawnTimeStepIndex,
+  type CrouchMode,
   type EnemyReinforcementMode,
   type Sandbox,
   type SandboxSettings,
@@ -158,7 +159,7 @@ const RESET_GROUPS: Record<string, readonly (keyof SandboxSettings)[]> = {
   ai: ['threatTier', 'aiLevel', 'squad', 'enemyDamage', 'enemyShotSpeed', 'enemyFireRate', 'stealthDetectMult', 'enemyRockets', 'enemyCombos', 'hostile'],
   forces: ['reinforcementSize', 'friendlyResilience', 'friendlyCapOverride', 'enemyReinforcements', 'counterRaids', 'friendlyFire', 'respawn', 'respawnTime'],
   world: ['patrolDensity', 'syndicateAggression', 'redeployStyle', 'freeSandboxRepairs'],
-  camera: ['third', 'sensitivity', 'adsSensMult', 'fov', 'invertY'],
+  camera: ['third', 'crouchMode', 'sensitivity', 'adsSensMult', 'fov', 'invertY'],
   display: ['quality', 'volume', 'tint', 'hints'],
 }
 
@@ -1188,6 +1189,10 @@ export class Hud {
       s.third = !!selectEl('view').selectedIndex
       this.refreshModifiedIndicators()
     }
+    selectEl('crouchMode').onchange = () => {
+      g.setCrouchMode(selectEl('crouchMode').value as CrouchMode)
+      this.refreshModifiedIndicators()
+    }
     selectEl('quality').onchange = () => {
       s.quality = +selectEl('quality').value
       this.refreshModifiedIndicators()
@@ -1216,6 +1221,7 @@ export class Hud {
       g.setAILevel(defaults.aiLevel)
       g.setThreatTier(defaults.threatTier)
       g.setDebugOverlay(defaults.debugOverlay)
+      g.setCrouchMode(defaults.crouchMode)
       if (squadChanged) g.rebuildSquad(defaults.squad)
       g.setArchetype(defaults.archetype, true)
       this.prepare()
@@ -2251,6 +2257,7 @@ export class Hud {
     selectEl('enemyReinforcements').value = s.enemyReinforcements
     text('callQrf', 'Call Enemy QRF')
     selectEl('view').selectedIndex = +s.third
+    selectEl('crouchMode').value = s.crouchMode
     for (const def of SLIDER_DEFS) {
       const inp = input(def.id)
       inp.value =

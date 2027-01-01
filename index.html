@@ -142,6 +142,11 @@
         <rect x="2" y="1" width="16" height="24" rx="8" stroke="currentColor" stroke-width="2" fill="none" />
         <rect x="8.6" y="5" width="2.8" height="6" rx="1.4" />
       </symbol>
+      <symbol id="fullscreen" viewBox="0 0 24 24">
+        <path
+          d="M3 9V3h6v2H5v4H3zm18 0h-2V5h-4V3h6v6zM9 21H3v-6h2v4h4v2zm12 0h-6v-2h4v-4h2v6z"
+        />
+      </symbol>
     </svg>
     <main id="game">
       <canvas id="viewport" tabindex="0" aria-label="Super Soldier Dustfall Sandbox"></canvas>
@@ -286,6 +291,14 @@
           <i></i>
           <button id="combatToggle" class="passive" aria-label="Toggle live soldier combat">
             <kbd>H</kbd><b></b><span id="combatLabel">PASSIVE</span>
+          </button>
+          <i id="fullscreenDivider"></i>
+          <button
+            id="fullscreenToggle"
+            aria-label="Toggle fullscreen (F11) — captures Ctrl+W while crouching"
+            title="Fullscreen (F11) — captures Ctrl+W while crouching in Chromium browsers"
+          >
+            <svg><use href="#fullscreen" /></svg>
           </button>
           <i></i>
           <button id="pause" aria-label="Pause and open Command Center"><kbd>ESC</kbd><span>MENU</span></button>
@@ -527,6 +540,7 @@
                 <span class="ccSwitchTrack"><i></i></span>
                 <span class="ccDevLabel">DEV TOOLS</span>
               </label>
+              <button type="button" id="menuFullscreen" class="ccBtnGhost">Fullscreen <kbd>F11</kbd></button>
               <button type="button" id="defaults" class="ccBtnGhost">
                 <span>Restore defaults</span>
                 <em id="defaultsBadge" hidden>0</em>
@@ -1199,6 +1213,13 @@
                         <option>Third person</option>
                       </select>
                     </label>
+                    <label class="ccRow" data-setting="crouchMode" data-search="crouch mode hold toggle ctrl w control">
+                      <span class="ccRowLabel">Crouch mode</span>
+                      <select id="crouchMode">
+                        <option value="hold" selected>Hold (Left Ctrl)</option>
+                        <option value="toggle">Toggle (Tap Left Ctrl · Avoids Ctrl+W)</option>
+                      </select>
+                    </label>
                     <div id="slidersCamera" class="ccControlList"></div>
                     <label class="ccRow ccSwitchRow" data-search="invert y axis mouse vertical look">
                       <span class="ccRowText"><b>Invert Y-Axis look</b></span>
@@ -1261,7 +1282,9 @@
                       <dt>WASD / Shift / Space</dt>
                       <dd>Move / Overdrive sprint / Jump &amp; Exo-Glide</dd>
                       <dt>Left Ctrl</dt>
-                      <dd>Crouch / take cover</dd>
+                      <dd>Crouch / take cover (Hold or Toggle)</dd>
+                      <dt>F11</dt>
+                      <dd>Fullscreen (locks Ctrl+W in Chromium)</dd>
                       <dt>Q</dt>
                       <dd>Dash · mid-air dash · melee rush</dd>
                       <dt>E · Middle mouse</dt>

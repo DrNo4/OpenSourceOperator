@@ -132,7 +132,8 @@ Then open the local URL Vite prints and click the range to capture the mouse.
 | --- | --- |
 | Mouse / arrows | Look |
 | WASD / Shift / Space | Move / sprint (continuous `Shift` = **Overdrive** in Sector 06) / jump (hold `Space` past apex = **Exo-Glide**; tap `Space` to skip Drop-Pod descent) |
-| Left Ctrl | Crouch / take cover |
+| Left Ctrl | Crouch / take cover (`Hold` or `Toggle` in `Esc` menu — Toggle avoids holding `Ctrl+W` in windowed tabs / Firefox / Safari) |
+| F11 | Toggle fullscreen (engages Chromium Keyboard Lock API to capture `Ctrl+W` and gameplay shortcuts seamlessly; windowed tabs guard active play with a close confirmation) |
 | H | Toggle live soldier combat on / off |
 | F1 / `` ` `` | Toggle collapsible **Live Quick-Tune HUD Drawer** (`AUTO` or `PINNED` passthrough mode) for mid-action tuning & quick actions |
 | F2 | Open Unified Command Center directly on **Sectors & Worlds** tab (tap `1–6` to deploy Dustfall / Blackglass / Ironspire / Redrock Basin / Iron Mesa Frontier / Redrock Expanse) |
