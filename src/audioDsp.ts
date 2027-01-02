@@ -11132,3 +11132,117 @@ export function synthQrfFlare(sr: number): Float32Array {
   }
   return finalizeMono(out, sr, 0.86, 40)
 }
+
+/**
+ * Aegis Orbital Fab-Pod petal unfold, anti-grav spire ascension & holographic CAD blueprint lock-on swell.
+ */
+export function synthFabSpireDeploy(sr: number): Float32Array {
+  const rng = makeRng(0xfa8591e)
+  const dur = 1.45
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svfServo = new SVF()
+  const svfAir = new SVF()
+  let phSub = 0
+  let phA = 0
+  let phB = 0
+  let phC = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const u = t / dur
+    // Precision hydraulic armored petal bloom (0..0.38s)
+    const servoEnv = t < 0.42 ? Math.min(1, t / 0.025) * Math.exp(-t * 6.5) : 0
+    const servo = svfServo.process(white(rng), 920 + t * 2400, 2.6, sr, 'bp') * servoEnv * 0.44
+    // Rising magnetic core / containment dome harmonic sweep (0.12..1.45s)
+    const fSub = 68 + 74 * (1 - Math.exp(-Math.max(0, t - 0.08) * 3.8))
+    phSub += fSub * invSr * Math.PI * 2
+    const subEnv = Math.min(1, t / 0.14) * Math.pow(Math.max(0, 1 - u), 0.72)
+    const sub = Math.sin(phSub) * subEnv * 0.42
+
+    // Crystalline holographic blueprint projection fifth chord (0.22..1.45s)
+    let holo = 0
+    if (t > 0.18) {
+      const th = t - 0.18
+      const hu = th / (dur - 0.18)
+      const hEnv = Math.min(1, th / 0.12) * Math.pow(Math.max(0, 1 - hu), 0.92)
+      const fBase = 294 + hu * 146
+      phA += fBase * invSr * Math.PI * 2
+      phB += fBase * 1.498 * invSr * Math.PI * 2
+      phC += fBase * 2.0 * invSr * Math.PI * 2
+      const shimmer = 0.8 + 0.2 * Math.sin(th * 44)
+      const mist = svfAir.process(white(rng), 2100 + hu * 2600, 1.8, sr, 'bp') * 0.22
+      holo = (Math.sin(phA) * 0.42 + Math.sin(phB) * 0.34 + Math.sin(phC) * 0.22 + mist) * hEnv * shimmer * 0.68
+    }
+    out[i] = softClip(servo + sub + holo, 1.18)
+  }
+  return finalizeMono(out, sr, 0.84, 28)
+}
+
+/**
+ * Shimmering crystalline Omnimatter 3D-printer sintering & nanite swarm weave pulse.
+ */
+export function synthNaniteWeavePulse(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0xfa8ea70 + variant * 131)
+  const dur = 0.82
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svfSpark = new SVF()
+  const baseHz = variant === 0 ? 420 : 495
+  let ph1 = 0
+  let ph2 = 0
+  let phG = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const u = t / dur
+    const env = Math.sin(Math.min(1, u) * Math.PI) * Math.pow(Math.max(0, 1 - u), 0.35)
+    const sweep = baseHz * (0.94 + u * 0.34)
+    ph1 += sweep * invSr * Math.PI * 2
+    ph2 += sweep * 1.498 * invSr * Math.PI * 2
+    // Micro-granular hexagonal assembly crystal ticks
+    const step = Math.floor(t * 22) % 4
+    const mult = step === 0 ? 1.5 : step === 1 ? 2.0 : step === 2 ? 2.5 : 3.0
+    phG += sweep * mult * invSr * Math.PI * 2
+    const tick = 0.45 + 0.55 * Math.sin(t * 22 * Math.PI * 2)
+    const sizzle = svfSpark.process(white(rng), 3100 + u * 2400, 2.2, sr, 'bp') * 0.28
+    out[i] = softClip((Math.sin(ph1) * 0.34 + Math.sin(ph2) * 0.26 + Math.sin(phG) * 0.2 * tick + sizzle) * env, 1.15)
+  }
+  return finalizeMono(out, sr, 0.72, 36)
+}
+
+/**
+ * Omnimatter Base Reconstruction structural lock-in: deep resonant stabilization boom + crystalline power chord.
+ */
+export function synthFabComplete(sr: number): Float32Array {
+  const rng = makeRng(0xfa8c091)
+  const dur = 1.65
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svfAir = new SVF()
+  let phSub = 0
+  let ph1 = 0
+  let ph2 = 0
+  let ph3 = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const u = t / dur
+    // Deep cinematic molecular-bond lock-in drop
+    const fSub = 118 * Math.exp(-t * 3.6) + 46
+    phSub += fSub * invSr * Math.PI * 2
+    const subEnv = Math.min(1, t / 0.018) * Math.exp(-t * 2.4)
+    const sub = Math.sin(phSub) * subEnv * 0.78
+
+    // Radiant ascending harmonic fifth-octave stabilization chord
+    const cEnv = Math.min(1, t / 0.05) * Math.pow(Math.max(0, 1 - u), 1.25)
+    ph1 += 330 * invSr * Math.PI * 2
+    ph2 += 495 * invSr * Math.PI * 2
+    ph3 += 660 * invSr * Math.PI * 2
+    const shimmer = 0.85 + 0.15 * Math.sin(t * 28)
+    const chord = (Math.sin(ph1) * 0.42 + Math.sin(ph2) * 0.34 + Math.sin(ph3) * 0.24) * cEnv * shimmer * 0.68
+    const air = svfAir.process(white(rng), 2800 * Math.exp(-t * 1.4) + 900, 1.4, sr, 'bp') * Math.exp(-t * 3.2) * 0.32
+    out[i] = softClip(sub + chord + air, 1.22)
+  }
+  return finalizeMono(out, sr, 0.88, 26)
+}

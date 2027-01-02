@@ -68,6 +68,9 @@ import {
   synthDropPodShieldDeploy,
   synthDropPodShieldHit,
   synthDropPodSlam,
+  synthFabComplete,
+  synthFabSpireDeploy,
+  synthNaniteWeavePulse,
   synthP42,
   synthPlayerHurt,
   synthPropFoley,
@@ -3886,6 +3889,62 @@ export class AudioFX {
       airHz: sp.airHz,
       reverb: 0.38,
       bus: 'world',
+    })
+  }
+
+  /** Orbital Fab-Pod petal unfold, anti-grav spire ascension & holographic CAD blueprint lock-on */
+  fabSpireDeploy(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('fab:deploy', 0.15)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.bank.get('fab:deploy', () => synthFabSpireDeploy(sr))
+    this.playBuffer(buf, {
+      gain: 0.62 * Math.max(0.28, sp.atten),
+      rate: 0.97 + Math.random() * 0.06,
+      delay: Math.min(0.12, sp.delay),
+      pan: sp.pan * 0.82,
+      airHz: Math.max(4800, sp.airHz),
+      reverb: 0.46,
+      bus: 'world',
+    })
+  }
+
+  /** Escalating crystalline Omnimatter 3D-printing weave pulse (pitch rises subtly with rebuild progress!) */
+  naniteWeavePulse(pos: Vec, progress = 0.5) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('fab:weave', 0.45)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    if (sp.atten < 0.08) return
+    const buf = this.pickVar('fab:weave', 2, (v) => synthNaniteWeavePulse(sr, v))
+    const pClamped = Math.max(0, Math.min(1, progress))
+    this.playBuffer(buf, {
+      gain: 0.34 * sp.atten,
+      rate: 0.88 + pClamped * 0.34 + (Math.random() - 0.5) * 0.04,
+      delay: Math.min(0.12, sp.delay),
+      pan: sp.pan * 0.85,
+      airHz: Math.max(4200, sp.airHz),
+      reverb: 0.42,
+      bus: 'world',
+    })
+  }
+
+  /** Omnimatter Base Reconstruction structural molecular lock-in boom & harmonic chord */
+  fabComplete(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('fab:complete', 0.15)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.bank.get('fab:complete', () => synthFabComplete(sr))
+    this.playBuffer(buf, {
+      gain: 0.78 * Math.max(0.36, sp.atten),
+      rate: 0.98 + Math.random() * 0.04,
+      delay: Math.min(0.12, sp.delay),
+      pan: sp.pan * 0.76,
+      airHz: Math.max(5400, sp.airHz),
+      reverb: 0.56,
+      bus: 'weapon',
     })
   }
 

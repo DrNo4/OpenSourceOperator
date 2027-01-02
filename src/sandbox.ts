@@ -2656,6 +2656,31 @@ export class Sandbox {
     ow.streamer.restoreBaseAt(baseId, targetOwner)
     this.rebuildDecalIndex()
 
+    // Lift player cleanly onto the restored concrete apron if they watched a Nova crater rebuild from inside the pit
+    if (isRebuild && !this.redeployActive) {
+      const restoredCell = ow.streamer.getBase(baseId)
+      if (restoredCell) {
+        const pPos = this.speeder.isRiding ? this.speeder.pos : this.player.nextTranslation()
+        const dx = pPos.x - restoredCell.center.x
+        const dz = pPos.z - restoredCell.center.z
+        const pHalfSpan = this.capsuleHalfH + CAPSULE_RADIUS
+        const minPadY = restoredCell.padY + (this.speeder.isRiding ? 1.06 : pHalfSpan + 0.06)
+        if (dx * dx + dz * dz <= (restoredCell.radius + 4) * (restoredCell.radius + 4) && pPos.y < minPadY - 0.15) {
+          const lifted = new V(pPos.x, minPadY, pPos.z)
+          this.player.setTranslation(lifted, true)
+          this.player.setNextKinematicTranslation(lifted)
+          this._tickPlayerPos.copy(lifted)
+          this.previous.copy(lifted)
+          this.renderPosition.copy(lifted)
+          if (this.speeder.isRiding) {
+            this.speeder.pos.copy(lifted)
+            this.speeder.prevPos.copy(lifted)
+          }
+          this.world.propagateModifiedBodyPositionsToColliders()
+        }
+      }
+    }
+
     // 3. Synchronize TerritoryBaseState cleanly
     base.cratered = false
     base.craterStyle = 'none'

@@ -1420,6 +1420,52 @@ export class StrongholdSystem {
     }
   }
 
+  /** Collect visual target groups of all subsystems & turrets at `baseId` for Nanite Reconstruction printing! */
+  getBaseRebuildTargets(baseId: string): {
+    kind: string
+    pos: Vec
+    height: number
+    root: T.Group
+    intactGroup: T.Group
+    ruinGroup: T.Group
+    isDestroyed: () => boolean
+  }[] {
+    const out: {
+      kind: string
+      pos: Vec
+      height: number
+      root: T.Group
+      intactGroup: T.Group
+      ruinGroup: T.Group
+      isDestroyed: () => boolean
+    }[] = []
+    for (const s of this.subsystems) {
+      if (s.baseId !== baseId) continue
+      out.push({
+        kind: s.kind,
+        pos: s.pos,
+        height: s.height,
+        root: s.root,
+        intactGroup: s.intactGroup,
+        ruinGroup: s.ruinGroup,
+        isDestroyed: () => s.state === 'destroyed',
+      })
+    }
+    for (const t of this.turrets) {
+      if (t.baseId !== baseId) continue
+      out.push({
+        kind: 'turret',
+        pos: t.pos,
+        height: 2.35,
+        root: t.root,
+        intactGroup: t.intactGroup,
+        ruinGroup: t.ruinGroup,
+        isDestroyed: () => t.destroyed,
+      })
+    }
+    return out
+  }
+
   /** Export per-base subsystem & turret HP for Save/Load persistence. */
   snapshotBaseHealth(baseId: string): { subHp: Record<string, number>; turretHp: Record<string, number> } {
     const subHp: Record<string, number> = {}

@@ -164,7 +164,7 @@ export function openworld(
   const streamer = new PoiCellStreamer(world, builtBases, builtPois, terrain, stronghold, destructibles, builtLandmarks)
   const worldNav = new WorldNav(builtBases, builtPois, terrain, scatter, builtLandmarks)
   streamer.onBaseGeometryChanged = () => worldNav.invalidateSlidingWindow()
-  const repair = new BaseRepairSystem(root)
+  const repair = new BaseRepairSystem(root, streamer, stronghold)
   const events = new CorridorEventSystem(root, world)
   const wingmanSkiffs = new WingmanSkiffSystem(root)
   const director = new WorldDirector()

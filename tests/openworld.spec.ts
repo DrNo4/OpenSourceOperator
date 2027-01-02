@@ -3083,3 +3083,120 @@ test('Sector 06 crater visual & structural destruction pass: GPU terrain crater 
   expect(res.reloadOk).toBe(true)
   expect(res.gpuAfterReload).toBeGreaterThan(0)
 })
+
+test('Sector 06 Omnimatter 5-act base reconstruction VFX: real-geometry mirroring, rubble dissolve & cancel restore, Nova pit player safety lift, Act 5 boost-back cleanup & audio DSP', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const audioDspUrl = '/src/audioDsp.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { synthFabComplete, synthFabSpireDeploy, synthNaniteWeavePulse }: typeof import('../src/audioDsp') =
+      await import(audioDspUrl)
+
+    const g = await createSandbox()
+    g.setSeed(9660)
+    g.setMode('openworld')
+    g.settings.god = true
+    g.settings.freeSandboxRepairs = true
+    g.settings.syndicateAggression = 'off'
+    g.settings.patrolDensity = 'off'
+    g.settings.corridorEvents = 'off'
+    g.toggleHostile(false)
+
+    const ow = g.sector.openWorld!
+    const runSec = (sec: number) => {
+      const n = Math.max(1, Math.round(sec * 60))
+      for (let i = 0; i < n; i++) g.tick()
+    }
+
+    // 1. JDAM Ruin Rebuild: rubble hides during reclamation dissolve AND restores cleanly if aborted mid-rebuild!
+    const dustCell = ow.streamer.getBase('dustgate')!
+    ow.updateStreaming(new V(dustCell.center.x, dustCell.padY, dustCell.center.z + 32), undefined, new Set(['dustgate']), true)
+    g.player.setTranslation(new V(dustCell.center.x, dustCell.padY + 1.0, dustCell.center.z + 32), true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    g.runDirectorAction('dustgate', 'crater_jdam')
+    runSec(0.1)
+    const ruinsVisibleBefore = dustCell.ruinsRoot.visible
+    const startedJdam = g.startBaseRepair('dustgate')
+    runSec(3.0) // Act 2 (~21% of 14s): rubble dissolve active, repair root mounted with mirrored geometry!
+    const repairChildrenActive = ow.repair.root.children.length
+    const ruinsHiddenMidRebuild = !dustCell.ruinsRoot.visible
+    // Abort mid-rebuild -> JDAM ruins must immediately become visible again & repair root empties!
+    ow.repair.cancelJob('dustgate')
+    const ruinsRestoredOnCancel = dustCell.ruinsRoot.visible
+    const repairChildrenAfterCancel = ow.repair.root.children.length
+
+    // 2. Nova Crater Rebuild with player standing INSIDE the obsidian crater pit watching -> safe lift onto pad on completion!
+    g.runDirectorAction('dustgate', 'crater_nova')
+    runSec(0.1)
+    const pitPos = new V(dustCell.center.x, dustCell.padY - dustCell.novaDepth + 1.0, dustCell.center.z)
+    g.player.setTranslation(pitPos, true)
+    g.world.propagateModifiedBodyPositionsToColliders()
+    const startedNova = g.startBaseRepair('dustgate')
+    const job = ow.repair.getActiveJob('dustgate')!
+    // Fast-forward cleanly through Acts 1 -> 4 -> Completion Lock-In
+    runSec(job.duration + 0.15)
+    const activeJobRightAfterDone = ow.repair.getActiveJob('dustgate')
+    const playerYAfterNovaRebuild = g.player.translation().y
+    const finishingActiveRightAfterDone = ow.repair.root.children.length > 0
+
+    // 3. Let Act 5 Orbital Boost-Back & Plinth IP-Denial Reclamation finish -> ZERO leaked children under ow.repair.root!
+    runSec(2.6)
+    const repairChildrenAfterBoostBack = ow.repair.root.children.length
+    const baseIntactAfterRebuild = !dustCell.cratered && dustCell.intactRoot.visible && dustCell.ownership === 'friendly'
+
+    // 4. Spatial Repair Audio DSP synthesis sanity check (finite, non-silent buffers)
+    const checkBuf = (buf: Float32Array) => {
+      let peak = 0
+      for (let i = 0; i < buf.length; i++) {
+        if (!Number.isFinite(buf[i])) return -1
+        const a = Math.abs(buf[i])
+        if (a > peak) peak = a
+      }
+      return peak
+    }
+    const deployPeak = checkBuf(synthFabSpireDeploy(44100))
+    const weavePeak = checkBuf(synthNaniteWeavePulse(44100, 0))
+    const completePeak = checkBuf(synthFabComplete(44100))
+
+    return {
+      ruinsVisibleBefore,
+      startedJdam,
+      repairChildrenActive,
+      ruinsHiddenMidRebuild,
+      ruinsRestoredOnCancel,
+      repairChildrenAfterCancel,
+      startedNova,
+      activeJobClearedImmediately: !activeJobRightAfterDone,
+      playerLiftedOntoPad: playerYAfterNovaRebuild >= dustCell.padY + 0.75,
+      finishingActiveRightAfterDone,
+      repairChildrenAfterBoostBack,
+      baseIntactAfterRebuild,
+      deployPeak,
+      weavePeak,
+      completePeak,
+    }
+  })
+
+  expect(res.ruinsVisibleBefore).toBe(true)
+  expect(res.startedJdam).toBe(true)
+  expect(res.repairChildrenActive).toBe(1)
+  expect(res.ruinsHiddenMidRebuild).toBe(true)
+  expect(res.ruinsRestoredOnCancel).toBe(true)
+  expect(res.repairChildrenAfterCancel).toBe(0)
+  expect(res.startedNova).toBe(true)
+  expect(res.activeJobClearedImmediately).toBe(true)
+  expect(res.playerLiftedOntoPad).toBe(true)
+  expect(res.finishingActiveRightAfterDone).toBe(true)
+  expect(res.repairChildrenAfterBoostBack).toBe(0)
+  expect(res.baseIntactAfterRebuild).toBe(true)
+  expect(res.deployPeak).toBeGreaterThan(0.1)
+  expect(res.weavePeak).toBeGreaterThan(0.1)
+  expect(res.completePeak).toBeGreaterThan(0.1)
+})
