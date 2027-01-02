@@ -648,7 +648,14 @@ export function applySoldierPose(
   const aim = loc.aimBlend
   const reload = loc.reloadBlend
   const stag = Math.min(1, anatomy.stagger * 3.0)
-  const jitter = anatomy.electrified > 0 ? Math.sin(opts.time * 75 + opts.phase) * 0.12 : 0
+  const burnFlail = anatomy.burning ? Math.sin(opts.time * 16 + opts.phase * 2.3) : 0
+  const burnFlailB = anatomy.burning ? Math.cos(opts.time * 21 + opts.phase * 1.7) : 0
+  const jitter =
+    anatomy.electrified > 0
+      ? Math.sin(opts.time * 75 + opts.phase) * 0.12
+      : anatomy.burning
+        ? burnFlail * 0.16
+        : 0
   const lungeSin = loc.lungePhase > 0 ? Math.sin(loc.lungePhase * Math.PI) : 0
 
   // Local velocity components in lower-body frame
@@ -888,9 +895,15 @@ export function applySoldierPose(
     }
 
     rig.arms[0].position.set(-rig.armX, 0.38, 0)
-    rig.arms[0].rotation.set(rArmX + anatomy.armKick[0] * 0.65, rArmY, rArmZ)
-    rig.forearms[0].position.set(0, -0.285, 0)
-    rig.forearms[0].rotation.set(rForeX, 0, 0)
+    if (anatomy.burning) {
+      rig.arms[0].rotation.set(-1.15 + burnFlail * 0.75, 0.45 + burnFlailB * 0.5, -0.45 + burnFlail * 0.45)
+      rig.forearms[0].position.set(0, -0.285, 0)
+      rig.forearms[0].rotation.set(-0.75 + burnFlailB * 0.5, 0, 0)
+    } else {
+      rig.arms[0].rotation.set(rArmX + anatomy.armKick[0] * 0.65, rArmY, rArmZ)
+      rig.forearms[0].position.set(0, -0.285, 0)
+      rig.forearms[0].rotation.set(rForeX, 0, 0)
+    }
 
     // Left arm
     let lArmX = -0.22

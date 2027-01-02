@@ -12,9 +12,13 @@ export type WeaponImpactKind =
   | 'm90'
   | 'x4'
   | 'p42'
+  | 'm77'
   | 'bolter'
   | 'cryo'
   | 'singularity'
+  | 'dragons_breath'
+  | 'breacher_slug'
+  | 'disintegrator'
   | 'saber'
   | 'katana'
   | 'blade'
@@ -3001,6 +3005,61 @@ export function resolveSurfaceImpact(
         smokeWisp: { color: 0x2d2420, hot: true },
       }
 
+    case 'disintegrator':
+      return {
+        tile: 'phaser_melt',
+        scaleX: surface === 'sand' ? 0.56 : 0.44,
+        scaleY: surface === 'sand' ? 0.56 : 0.44,
+        tint: 0xffd2f4,
+        alignToTangent: false,
+        glow: { startColor: 0xff54c4, midColor: 0x9c28ff, intensity: 3.4, duration: 4.0, flicker: true },
+        passThroughBarrel: false,
+        smokeWisp: { color: 0xd69cff, hot: true, electric: true },
+      }
+
+    case 'dragons_breath':
+      return {
+        tile: 'phaser_melt',
+        scaleX: surface === 'sand' ? 0.34 : 0.26,
+        scaleY: surface === 'sand' ? 0.34 : 0.26,
+        tint: 0xffe2b8,
+        alignToTangent: false,
+        glow: { startColor: 0xffbe38, midColor: 0xff4608, intensity: 3.2, duration: 3.8 },
+        passThroughBarrel: false,
+        smokeWisp: { color: 0x2b2019, hot: true },
+      }
+
+    case 'breacher_slug':
+      return {
+        tile:
+          surface === 'metal'
+            ? 'metal_heavy'
+            : surface === 'glass'
+              ? 'glass_shatter'
+              : 'blast_crater',
+        scaleX: surface === 'glass' ? 0.65 : 0.96,
+        scaleY: surface === 'glass' ? 0.65 : 0.96,
+        tint: 0xffffff,
+        alignToTangent: false,
+        glow: { startColor: 0xff7824, midColor: 0x9e3210, intensity: 1.9, duration: 1.8 },
+        passThroughBarrel: true,
+        exitTile: 'metal_heavy',
+        exitScale: 0.42,
+        smokeWisp: { color: 0x7a7066, hot: false },
+      }
+
+    case 'm77':
+      return {
+        tile: surface === 'glass' ? 'glass_shatter' : 'saber_slash',
+        scaleX: surface === 'glass' ? 0.44 : 0.72,
+        scaleY: surface === 'glass' ? 0.44 : 0.14,
+        tint: 0xffe6cc,
+        alignToTangent: surface !== 'glass',
+        glow: { startColor: 0xff9a38, midColor: 0xc83a10, intensity: 2.8, duration: 2.8 },
+        passThroughBarrel: false,
+        smokeWisp: { color: 0x423832, hot: true },
+      }
+
     case 'saber':
       return {
         tile: 'saber_slash',
@@ -3225,10 +3284,10 @@ export function resolveBodyWound(
   alignToTangent: boolean
 } {
   if (opts.armorSurface) {
-    if (weapon === 'x4' || weapon === 'saber') {
+    if (weapon === 'x4' || weapon === 'saber' || weapon === 'dragons_breath' || weapon === 'disintegrator') {
       return {
         kind: weapon === 'saber' ? 'saber_slash' : 'armor_melt',
-        scale: weapon === 'saber' ? 1.15 : 0.95,
+        scale: weapon === 'saber' ? 1.15 : weapon === 'disintegrator' ? 1.25 : 0.95,
         alignToTangent: weapon === 'saber',
       }
     }
@@ -3303,7 +3362,19 @@ export function resolveBodyWound(
             alignToTangent: false,
           }
     case 'x4':
-      return { kind: 'phaser', scale: 1.28, alignToTangent: false }
+    case 'dragons_breath':
+    case 'disintegrator':
+      return { kind: 'phaser', scale: weapon === 'dragons_breath' ? 1.15 : 1.28, alignToTangent: false }
+    case 'breacher_slug':
+      return {
+        kind: 'bullet_heavy',
+        scale: 1.72,
+        exitKind: 'bullet_exit',
+        exitScale: 1.96,
+        alignToTangent: false,
+      }
+    case 'm77':
+      return { kind: 'blade_slash', scale: 1.32, alignToTangent: true }
     case 'saber':
       return { kind: 'saber_slash', scale: 1.05, alignToTangent: true }
     case 'katana':
@@ -3447,6 +3518,76 @@ export function resolveStructureDamage(
         chipScale: 0.78,
         punctureLeak: false,
         ignite: true,
+        instantExplode: false,
+        crush: false,
+        cleave: true,
+        shatterGlassInstant: true,
+      }
+    case 'dragons_breath':
+      // Molten magnesium slag: instantly ignites barrels, scorches crates & shatters glass!
+      return {
+        damage:
+          material === 'glass' || material === 'fixture'
+            ? 56
+            : material === 'barrel'
+              ? 95
+              : material === 'crate'
+                ? 36
+                : 12,
+        chew: 10,
+        heat: 58,
+        chipScale: 0.85,
+        punctureLeak: false,
+        ignite: true,
+        instantExplode: material === 'barrel',
+        crush: false,
+        cleave: false,
+        shatterGlassInstant: true,
+      }
+    case 'breacher_slug':
+      // 12-Ga CSG Breacher Sabot: obliterates Jersey barriers, crates, glass & explodes barrels!
+      return {
+        damage: material === 'concrete' ? 92 : 135,
+        chew: 88,
+        heat: 18,
+        chipScale: 1.85,
+        punctureLeak: false,
+        ignite: material === 'barrel',
+        instantExplode: material === 'barrel',
+        crush: true,
+        cleave: false,
+        shatterGlassInstant: true,
+      }
+    case 'disintegrator':
+      // Overcharged Molecular Disruptor: vaporizes glass/fixtures/crates cleanly!
+      return {
+        damage: material === 'concrete' ? 42 : 125,
+        chew: 36,
+        heat: 65,
+        chipScale: 1.1,
+        punctureLeak: false,
+        ignite: true,
+        instantExplode: material === 'barrel',
+        crush: false,
+        cleave: true,
+        shatterGlassInstant: true,
+      }
+    case 'm77':
+      // 180mm Monomolecular Sawblade Disc: cleanly cleaves crates, shatters glass & slices barrels!
+      return {
+        damage:
+          material === 'glass' || material === 'fixture'
+            ? 100
+            : material === 'barrel'
+              ? 64
+              : material === 'crate'
+                ? 76
+                : 24,
+        chew: 22,
+        heat: 16,
+        chipScale: 1.1,
+        punctureLeak: material === 'barrel',
+        ignite: false,
         instantExplode: false,
         crush: false,
         cleave: true,

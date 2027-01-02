@@ -2983,6 +2983,10 @@ export class Hud {
       tags.push(a.frozenShattered ? 'SHATTERED' : a.iceHp <= 65 ? 'ICE CRACKED' : 'FROZEN SOLID')
     } else if (!a.alive) tags.push('DOWN')
     else {
+      if (a.burning) tags.push('BURNING')
+      else if (a.charred >= 0.85) tags.push('CHARRED')
+      if (a.bisected) tags.push('BISECTED')
+      if (a.disintegrating || a.disintegrated) tags.push('VAPORIZED')
       if (a.helmetMax > 0 && a.helmetHp === 0) tags.push('HELMET CRUMBLED')
       else if (a.helmetMax > 0 && a.helmetHp <= a.helmetMax * 0.5) tags.push('HELMET CRACKED')
       if (a.plateMax > 0 && a.plateHp === 0) tags.push('PLATE BROKEN')
@@ -3049,7 +3053,15 @@ export class Hud {
       ? a.frozenShattered
         ? 'CRYO STATUE SHATTERED'
         : `ICE INTEGRITY ${Math.ceil(a.iceHp)} / ${a.iceMaxHp}`
-      : `${plateStatus}${helmStatus}`
+      : a.disintegrating || a.disintegrated
+        ? 'MOLECULARLY VAPORIZED · ZERO CORPSE'
+        : a.bisected
+          ? 'EXACT-PLANE BISECTION · 2 HALVES'
+          : a.burning
+            ? `THERMAL IGNITION · ${Math.max(0, a.burnTimer).toFixed(1)}s`
+            : a.charred >= 0.85
+              ? 'INCINERATED · CHARRED REMAINS'
+              : `${plateStatus}${helmStatus}`
     if (statusText !== this.lastHitStatus) this.hitStatusEl.textContent = this.lastHitStatus = statusText
   }
 
@@ -4179,12 +4191,16 @@ export class Hud {
     const crouchTighten = 1 - g.crouch * 0.32
     const rawSpread =
       (wId === 'sg12'
-        ? 12 + g.kick * 8
+        ? g.ammoModeId === 'breacher'
+          ? 5 + g.kick * 6
+          : 12 + g.kick * 8
         : wId === 'm90'
           ? g.kick * 4 + g.motion * 1.5
-          : wId === 'p42'
-            ? g.kick * 4.5 + g.motion * 1.8
-            : g.kick * 7 + g.motion * 3) * crouchTighten
+          : wId === 'm77'
+            ? 4.5 + g.kick * 5 + g.motion * 1.8
+            : wId === 'p42'
+              ? g.kick * 4.5 + g.motion * 1.8
+              : g.kick * 7 + g.motion * 3) * crouchTighten
     const spread = `${Math.round(rawSpread * 20) / 20}px`
     if (spread !== this.lastSpread) {
       this.lastSpread = spread

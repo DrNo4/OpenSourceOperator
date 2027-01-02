@@ -940,7 +940,14 @@ export function enhanceBatchMaterial(mat: T.MeshStandardMaterial, kind: BatchMat
   }
 }
 
-export type OpticReticleKind = 'eotech' | 'milDot' | 'shotgunRing' | 'railCross' | 'phaserHex' | 'pistolDot'
+export type OpticReticleKind =
+  | 'eotech'
+  | 'milDot'
+  | 'shotgunRing'
+  | 'railCross'
+  | 'phaserHex'
+  | 'pistolDot'
+  | 'sawSlot'
 
 /**
  * Infinite-focus parallax holographic & red-dot weapon optic shader!
@@ -964,13 +971,16 @@ export function createHolographicOpticMaterial(
             ? 3
             : kind === 'phaserHex'
               ? 4
-              : 5
+              : kind === 'sawSlot'
+                ? 6
+                : 5
 
   return new T.ShaderMaterial({
     uniforms: {
       uReticleColor: { value: reticleCol },
       uTintColor: { value: tintCol },
       uReticleId: { value: reticleId },
+      uReticleAngle: { value: 0 },
       uBrightness: { value: 2.85 },
     },
     vertexShader: /* glsl */ `
@@ -993,6 +1003,7 @@ export function createHolographicOpticMaterial(
       uniform vec3 uReticleColor;
       uniform vec3 uTintColor;
       uniform int uReticleId;
+      uniform float uReticleAngle;
       uniform float uBrightness;
       varying vec2 vUv;
       varying vec3 vLocalViewDir;
@@ -1047,6 +1058,18 @@ export function createHolographicOpticMaterial(
           float ring = invSmoothstep(0.01, 0.036, abs(r - 0.42));
           float diag = invSmoothstep(0.006, 0.022, abs(ax - ay)) * smoothstep(0.2, 0.24, r) * invSmoothstep(0.52, 0.56, r);
           ret = max(max(dotC * 1.25, ring * 0.85), diag * 0.8);
+        } else if (uReticleId == 6) {
+          // M-77 Sawblade rotating cut-plane line + disc brackets + center dot!
+          float ca = cos(uReticleAngle);
+          float sa = sin(uReticleAngle);
+          vec2 rp = vec2(p.x * ca + p.y * sa, -p.x * sa + p.y * ca);
+          float rAx = abs(rp.x);
+          float rAy = abs(rp.y);
+          float dotC = invSmoothstep(0.024, 0.06, r);
+          float cutLine = invSmoothstep(0.007, 0.024, rAy) * smoothstep(0.1, 0.14, rAx) * invSmoothstep(0.68, 0.74, rAx);
+          float endCaps = invSmoothstep(0.008, 0.024, abs(rAx - 0.68)) * invSmoothstep(0.14, 0.18, rAy);
+          float discArc = invSmoothstep(0.009, 0.03, abs(r - 0.34)) * smoothstep(0.09, 0.15, rAy);
+          ret = max(max(dotC * 1.35, cutLine * 1.15), max(endCaps * 0.9, discArc * 0.62));
         } else {
           // P-42 Micro-RMR precision surgical emitter dot + delicate micro-halo
           float dotC = invSmoothstep(0.024, 0.068, r);
@@ -2102,4 +2125,169 @@ export function createFabBeamMaterial(isHostile: boolean): T.ShaderMaterial {
     blending: T.AdditiveBlending,
     toneMapped: false,
   })
+}
+
+export type BisectionClipUniforms = {
+  /** Mesh-local cut plane (nx, ny, nz, -dot(n, p)): keeps dot(localPos, xyz) + w >= 0. */
+  uCutPlane: { value: T.Vector4 }
+  /** 1.0 right as the monomolecular saw slices through (blazing seam), cooling smoothly to 0.0 (wet arterial rim). */
+  uSeamGlow: { value: number }
+}
+
+/**
+ * Inject exact mesh-local clip-plane bisection into a cloned soldier PBR MeshStandardMaterial!
+ * Because clipping runs in mesh-local coordinates, both severed halves stay razor-locked to their exact
+ * cut geometry as they slide apart in Bullet Time and tumble independently in Rapier3D physics!
+ */
+export function applyBisectionClipShader(mat: T.MeshStandardMaterial, uniforms: BisectionClipUniforms) {
+  mat.side = T.DoubleSide
+  mat.customProgramCacheKey = () => `oso-bisection-clip-v1-${mat.type}`
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCutPlane = uniforms.uCutPlane
+    shader.uniforms.uSeamGlow = uniforms.uSeamGlow
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vBisectLocalPos;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vBisectLocalPos = transformed;`,
+      )
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec4 uCutPlane;
+        uniform float uSeamGlow;
+        varying vec3 vBisectLocalPos;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float bisectDist = dot(vBisectLocalPos, uCutPlane.xyz) + uCutPlane.w;
+        if (bisectDist < 0.0) discard;
+        // Dark glistening arterial crimson trim immediately along the razor-cut rim
+        float bisectRim = 1.0 - smoothstep(0.0, 0.032, bisectDist);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.32, 0.015, 0.02), bisectRim * 0.88);`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        float bisectSeam = (1.0 - smoothstep(0.0, 0.024, bisectDist)) * uSeamGlow;
+        float bisectCore = (1.0 - smoothstep(0.0, 0.009, bisectDist)) * uSeamGlow;
+        totalEmissiveRadiance += mix(vec3(1.0, 0.22, 0.08), vec3(1.0, 0.94, 0.82), bisectCore) * (bisectSeam * 3.4 + bisectCore * 5.2);`,
+      )
+  }
+}
+
+export type DisintegrateUniforms = {
+  /** 0.0 -> 1.0 sweeping vaporization wave progress. */
+  uProgress: { value: number }
+  /** 0.0 -> 1.0 early translucent X-ray shell flare so the glowing internal skeleton shines through! */
+  uXrayReveal: { value: number }
+  /** World-space origin of the disintegrator beam hit (wave expands radially outward from impact!). */
+  uOrigin: { value: T.Vector3 }
+  /** Elapsed time for high-frequency molecular ionization shimmer. */
+  uTime: { value: number }
+}
+
+/**
+ * Inject X-4 Phase Disintegrator molecular vaporization shader into cloned soldier PBR materials:
+ * Phase 1 flares the outer suit into a translucent ionized violet-magenta Fresnel shell exposing the
+ * glowing internal X-ray skeleton; Phase 2 sweeps an incandescent disintegration front radially outward
+ * from the exact impact point, vaporizing the target into rising ash with zero corpse remaining!
+ */
+export function applyDisintegrateShader(mat: T.MeshStandardMaterial, uniforms: DisintegrateUniforms) {
+  mat.transparent = true
+  mat.side = T.DoubleSide
+  mat.customProgramCacheKey = () => `oso-phase-disintegrate-v1-${mat.type}`
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uProgress = uniforms.uProgress
+    shader.uniforms.uXrayReveal = uniforms.uXrayReveal
+    shader.uniforms.uOrigin = uniforms.uOrigin
+    shader.uniforms.uTime = uniforms.uTime
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vDisintWorldPos;
+        varying vec3 vDisintViewNorm;
+        varying vec3 vDisintViewDir;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vec4 disintWp = modelMatrix * vec4(transformed, 1.0);
+        vDisintWorldPos = disintWp.xyz;
+        vec4 disintMv = modelViewMatrix * vec4(transformed, 1.0);
+        vDisintViewNorm = normalize(normalMatrix * normal);
+        vDisintViewDir = normalize(-disintMv.xyz);`,
+      )
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uProgress;
+        uniform float uXrayReveal;
+        uniform vec3 uOrigin;
+        uniform float uTime;
+        varying vec3 vDisintWorldPos;
+        varying vec3 vDisintViewNorm;
+        varying vec3 vDisintViewDir;
+        float disintHash(vec3 p) {
+          p = fract(p * 0.3183099 + vec3(0.11, 0.17, 0.23));
+          p *= 17.0;
+          return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+        }
+        float disintNoise(vec3 p) {
+          vec3 i = floor(p);
+          vec3 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float n000 = disintHash(i);
+          float n100 = disintHash(i + vec3(1.0, 0.0, 0.0));
+          float n010 = disintHash(i + vec3(0.0, 1.0, 0.0));
+          float n110 = disintHash(i + vec3(1.0, 1.0, 0.0));
+          float n001 = disintHash(i + vec3(0.0, 0.0, 1.0));
+          float n101 = disintHash(i + vec3(1.0, 0.0, 1.0));
+          float n011 = disintHash(i + vec3(0.0, 1.0, 1.0));
+          float n111 = disintHash(i + vec3(1.0, 1.0, 1.0));
+          return mix(
+            mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
+            mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y),
+            f.z
+          );
+        }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float disintDist = distance(vDisintWorldPos, uOrigin);
+        float disintN = disintNoise(vDisintWorldPos * 10.5 + vec3(0.0, uTime * 2.4, 0.0)) * 0.42
+                      + disintNoise(vDisintWorldPos * 24.0 - vec3(uTime * 3.1, 0.0, 0.0)) * 0.16;
+        float disintMask = disintDist * 0.62 + disintN;
+        float disintFront = uProgress * 1.95 - 0.22;
+        if (uProgress > 0.001 && disintMask < disintFront) discard;
+        float disintEdgeDist = max(0.0, disintMask - disintFront);
+        float disintFresnel = pow(1.0 - abs(dot(normalize(vDisintViewNorm), normalize(vDisintViewDir))), 2.1);
+        // Turn outer armor/flesh semi-translucent during X-ray flash so the glowing internal skeleton pops!
+        float disintShellAlpha = mix(1.0, 0.16 + disintFresnel * 0.68, clamp(uXrayReveal, 0.0, 1.0));
+        diffuseColor.a *= disintShellAlpha;`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        float dBand = (1.0 - smoothstep(0.0, 0.26, disintEdgeDist)) * smoothstep(0.0, 0.06, uProgress);
+        float dHot = (1.0 - smoothstep(0.0, 0.075, disintEdgeDist)) * smoothstep(0.0, 0.04, uProgress);
+        vec3 dEdgeCol = mix(vec3(0.95, 0.22, 0.85), vec3(1.0, 0.96, 0.92), dHot);
+        vec3 dShellCol = vec3(1.0, 0.36, 0.78) * (0.35 + disintFresnel * 2.4) * uXrayReveal;
+        totalEmissiveRadiance += dShellCol + dEdgeCol * (dBand * 3.2 + dHot * 5.8);`,
+      )
+  }
 }

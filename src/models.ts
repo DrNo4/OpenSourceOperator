@@ -501,6 +501,110 @@ export function phaser() {
   return { p, dot, mag }
 }
 
+/** Shared procedural 180mm monomolecular serrated tungsten-carbide saw disc (viewmodel chamber + flying world projectiles). */
+export function buildSawDiscMesh(radius = 0.155, glowing = true): T.Group {
+  const g = new T.Group()
+  const discSteel = metal(0x7c8e9c, 0.18, 0.94, 1.55)
+  const rimHot = lit(0xff7228, glowing ? 2.6 : 1.5)
+  const coreDark = gunmetal(0x202730, 0.92, 0.62)
+  // Thin razor body plate
+  cylinder(g, discSteel, 0, 0, 0, radius * 0.88, 0.011, 24)
+  // Recessed center magnetic drive hub
+  cylinder(g, coreDark, 0, 0, 0, radius * 0.34, 0.018, 14)
+  cylinder(g, rimHot, 0, 0, 0, radius * 0.18, 0.022, 12)
+  // Incandescent superheated outer cutting bevel ring
+  const ring = new T.Mesh(new T.TorusGeometry(radius * 0.91, 0.0085, 8, 28), rimHot)
+  ring.rotation.x = Math.PI / 2
+  g.add(ring)
+  // 12 swept monomolecular saw teeth around perimeter
+  const toothCount = 12
+  for (let i = 0; i < toothCount; i++) {
+    const a = (i / toothCount) * Math.PI * 2
+    const t = box(
+      g,
+      i % 2 === 0 ? rimHot : edge,
+      Math.cos(a) * radius * 0.97,
+      0,
+      Math.sin(a) * radius * 0.97,
+      radius * 0.22,
+      0.009,
+      radius * 0.13,
+      0.002,
+    )
+    t.rotation.y = -a + 0.42
+  }
+  bake(g)
+  return g
+}
+
+// Slot 5 (Exotic): M-77 SAWBLADE (Magnetic Monomolecular Disc Launcher) — rotating cleavage rail + spinning disc!
+export function sawblade() {
+  const p = new T.Group()
+  const gun = group(p, 0, -0.185, 0)
+  const sawGlow = lit(0xff6c38, 2.35)
+  // Heavy angular magnetic chassis & rear capacitor stock
+  box(gun, dark, 0, 0.012, 0.08, 0.19, 0.155, 0.54, 0.022)
+  box(gun, receiverMetal, 0, 0.032, -0.18, 0.175, 0.135, 0.28, 0.018)
+  box(gun, black, 0, -0.145, 0.2, 0.09, 0.19, 0.11, 0.014).rotation.x = -0.24
+  box(gun, dark, 0, 0.002, 0.44, 0.155, 0.165, 0.28, 0.024)
+  for (const s of [-1, 1]) {
+    box(gun, black, s * 0.108, -0.01, 0.06, 0.038, 0.092, 0.28, 0.008)
+    box(gun, sawGlow, s * 0.128, -0.01, 0.06, 0.009, 0.032, 0.21, 0.003)
+  }
+  // Cylindrical rotary collar connecting receiver to the tiltable magnetic launch jaws
+  tube(gun, steel, -0.34, 0.088, 0.11, 0, 0.015)
+  tube(gun, sawGlow, -0.38, 0.091, 0.016, 0, 0.015)
+
+  // Holographic blade-plane sight hood centered at (0,0,0) for ADS
+  box(p, dark, 0, -0.064, 0, 0.186, 0.056, 0.19, 0.01)
+  for (const s of [-1, 1]) {
+    box(p, steel, s * 0.074, 0.01, 0, 0.022, 0.098, 0.13, 0.006)
+    box(p, sawGlow, s * 0.078, 0.016, 0.064, 0.009, 0.046, 0.006)
+  }
+  box(p, dark, 0, 0.07, 0, 0.116, 0.02, 0.13, 0.005)
+  label(p, 'M-77', '#ff8048', 0, -0.076, 0.098, 0.054, 0.015)
+  bake(p)
+
+  // Rotating twin-jaw magnetic launch rail (tilts smoothly on Z-axis for HORIZ / DIAG / VERT!)
+  const rail = group(p, 0, -0.17, -0.42)
+  for (const s of [-1, 1]) {
+    // Wide flared magnetic accelerator prongs framing the spinning saw disc
+    box(rail, steel, s * 0.125, 0.028, -0.26, 0.042, 0.026, 0.56, 0.006)
+    box(rail, dark, s * 0.125, -0.028, -0.26, 0.042, 0.026, 0.56, 0.006)
+    box(rail, edge, s * 0.148, 0, -0.22, 0.012, 0.058, 0.44, 0.004)
+    for (let i = 0; i < 4; i++) {
+      box(rail, sawGlow, s * 0.102, 0, -0.08 - i * 0.125, 0.018, 0.046, 0.036, 0.003)
+    }
+  }
+  // Upper/lower magnetic shroud bridge near rear of rail
+  box(rail, dark, 0, 0.048, -0.08, 0.24, 0.024, 0.16, 0.006)
+  box(rail, dark, 0, -0.048, -0.08, 0.24, 0.024, 0.16, 0.006)
+  bake(rail)
+
+  // Visible spinning monomolecular saw disc suspended in the magnetic rail slot!
+  const disc = buildSawDiscMesh(0.118, true)
+  disc.position.set(0, 0, -0.34)
+  rail.add(disc)
+
+  // Detachable drum-stack disc magazine under receiver
+  const mag = group(p, 0, -0.335, -0.12)
+  cylinder(mag, receiverMetal, 0, 0, 0, 0.12, 0.14, 18)
+  cylinder(mag, sawGlow, 0, 0, 0, 0.124, 0.024, 18)
+  bake(mag)
+
+  const dot = decal(
+    p,
+    createHolographicOpticMaterial('sawSlot', 0xff6c38, 0xff9448),
+    0,
+    0.012,
+    -0.022,
+    0.132,
+    0.092,
+  )
+  glow(p, 0xff6c38, 0, -0.17, -0.94, 0.26)
+  return { p, dot, mag, rail, disc }
+}
+
 // Slot 8: P-42 LANCET (4.2mm Experimental HV-AP High-Capacity Pistol) — compact reciprocating slide, extended 60rd mag & micro-RMR!
 export function pistol() {
   const p = new T.Group()

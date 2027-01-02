@@ -23,6 +23,12 @@ import {
 } from './art'
 import { VITAL_CORE_CENTER, type LimbZone } from './anatomy'
 import { muzzleFlashSprite, type HumanoidRig } from './models'
+import {
+  applyBisectionClipShader,
+  applyDisintegrateShader,
+  type DisintegrateUniforms,
+} from './shaders'
+import type { BoneId } from './ragdoll'
 
 export type SoldierRole = 'rifleman' | 'recon' | 'heavy' | 'medic' | 'marksman' | 'grenadier' | 'director'
 export type SoldierTeam = 'enemy' | 'friendly'
@@ -215,6 +221,15 @@ export type SoldierRig = HumanoidRig & {
   cryoPlinth?: T.Group
   swappableMeshes: T.Mesh[]
   cryoState: 0 | 1 | 2
+  charredMat?: T.MeshStandardMaterial
+  charredHeat?: number
+  disintegrateMats?: T.MeshStandardMaterial[]
+  disintegrateUniforms?: DisintegrateUniforms
+  skeletonFlash?: T.Group[]
+  skeletonFlashMat?: T.MeshBasicMaterial
+  bisectMats?: T.MeshStandardMaterial[]
+  bisectCaps?: T.Object3D[]
+  bisectActive?: boolean
 }
 
 const skinTones = [0xdba480, 0xc38963, 0x8a583b, 0xe4b694, 0xa66e4c]
@@ -517,6 +532,637 @@ export function clearCryoFreezeRig(rig: SoldierRig) {
   rig.cryoState = 0
   if (rig.cryoCrust) rig.cryoCrust.visible = false
   if (rig.cryoPlinth) rig.cryoPlinth.visible = false
+}
+
+// ============================================================================
+// DRAGON'S BREATH CHARRED-EMBER CORPSE SHADER / MATERIAL SWAP
+// ============================================================================
+
+let _charredTextures: { albedo: T.CanvasTexture; emissive: T.CanvasTexture } | null = null
+
+function getCharredTextures() {
+  if (_charredTextures) return _charredTextures
+  const albedo = texture(256, 256, (c) => {
+    c.fillStyle = '#141110'
+    c.fillRect(0, 0, 256, 256)
+    // Sooty carbonized mottling & scorched armor ash scales
+    for (let i = 0; i < 64; i++) {
+      const x = (i * 53) % 256
+      const y = (i * 89) % 256
+      const r = 10 + (i % 5) * 6
+      c.fillStyle = i % 2 === 0 ? 'rgba(38, 30, 26, 0.55)' : 'rgba(8, 6, 5, 0.65)'
+      c.beginPath()
+      c.arc(x, y, r, 0, Math.PI * 2)
+      c.fill()
+    }
+  })
+  const emissive = texture(256, 256, (c) => {
+    c.fillStyle = '#000000'
+    c.fillRect(0, 0, 256, 256)
+    // Jagged glowing molten ember veins & smoldering slag fissures across charred body!
+    c.lineCap = 'round'
+    for (let i = 0; i < 34; i++) {
+      let x = (i * 61) % 256
+      let y = (i * 103) % 256
+      c.strokeStyle = i % 3 === 0 ? '#ffbb34' : '#ff4d0a'
+      c.lineWidth = i % 4 === 0 ? 3.2 : 1.7
+      c.beginPath()
+      c.moveTo(x, y)
+      for (let s = 0; s < 4; s++) {
+        const a = (i * 1.37 + s * 1.1) % (Math.PI * 2)
+        x += Math.cos(a) * (14 + ((i + s) % 4) * 7)
+        y += Math.sin(a) * (14 + ((i + s) % 4) * 7)
+        c.lineTo(x, y)
+      }
+      c.stroke()
+    }
+    for (let i = 0; i < 42; i++) {
+      const x = (i * 79 + 13) % 256
+      const y = (i * 47 + 29) % 256
+      c.fillStyle = i % 2 === 0 ? '#ff7c14' : '#ffdd66'
+      c.beginPath()
+      c.arc(x, y, 1.8 + (i % 3) * 1.1, 0, Math.PI * 2)
+      c.fill()
+    }
+  })
+  _charredTextures = { albedo, emissive }
+  return _charredTextures
+}
+
+/** Swap a burning/incinerated soldier's rig into glowing-ember carbonized char (Dragon's Breath!). */
+export function applyCharredRig(rig: SoldierRig, heat = 1.0) {
+  const tex = getCharredTextures()
+  if (!rig.charredMat) {
+    rig.charredMat = new T.MeshStandardMaterial({
+      map: tex.albedo,
+      color: 0x261d19,
+      roughness: 0.92,
+      metalness: 0.08,
+      emissive: new T.Color(0xff5a12),
+      emissiveMap: tex.emissive,
+      emissiveIntensity: 3.1 * heat,
+    })
+  } else {
+    rig.charredMat.emissiveIntensity = 3.1 * heat
+  }
+  rig.charredHeat = heat
+  const meshes = rig.swappableMeshes
+  for (let i = 0; i < meshes.length; i++) {
+    meshes[i].material = rig.charredMat
+  }
+}
+
+/** Smoothly cool a charred corpse's glowing ember cracks down to blackened ash (O(1), zero allocs!). */
+export function updateCharredRigHeat(rig: SoldierRig, heat: number) {
+  if (!rig.charredMat) return
+  rig.charredHeat = heat
+  rig.charredMat.emissiveIntensity = 0.06 + Math.max(0, heat) * 3.15
+}
+
+/** Restore normal soldier PBR materials and dispose per-rig charred material cleanly. */
+export function clearCharredRig(rig: SoldierRig) {
+  if (!rig.charredMat) return
+  const meshes = rig.swappableMeshes
+  for (let i = 0; i < meshes.length; i++) {
+    const m = meshes[i]
+    if (m.userData.defaultMat) m.material = m.userData.defaultMat
+  }
+  rig.charredMat.dispose()
+  rig.charredMat = undefined
+  rig.charredHeat = undefined
+}
+
+// ============================================================================
+// X-4 PHASE DISINTEGRATOR — PROCEDURAL X-RAY SKELETON FLASH + GPU DISSOLVE
+// ============================================================================
+
+let _skelGeos: {
+  skull: T.SphereGeometry
+  jaw: T.BoxGeometry
+  vertebra: T.CylinderGeometry
+  rib: T.TorusGeometry
+  pelvisArch: T.TorusGeometry
+  boneLong: T.CylinderGeometry
+  jointOrb: T.SphereGeometry
+} | null = null
+
+function getSkeletonGeos() {
+  if (_skelGeos) return _skelGeos
+  _skelGeos = {
+    skull: new T.SphereGeometry(0.112, 12, 10),
+    jaw: new T.BoxGeometry(0.11, 0.075, 0.11),
+    vertebra: new T.CylinderGeometry(0.036, 0.038, 0.052, 8),
+    rib: new T.TorusGeometry(0.145, 0.015, 6, 14, Math.PI * 1.55),
+    pelvisArch: new T.TorusGeometry(0.14, 0.032, 6, 12, Math.PI),
+    boneLong: new T.CylinderGeometry(0.025, 0.028, 0.29, 8),
+    jointOrb: new T.SphereGeometry(0.042, 8, 6),
+  }
+  for (const g of Object.values(_skelGeos)) g.userData.shared = true
+  return _skelGeos
+}
+
+/**
+ * Activate X-4 Phase Disintegrator vaporization on a soldier rig:
+ * 1) Swaps every mesh in `swappableMeshes` to cloned materials with directional GPU dissolve + Fresnel shell.
+ * 2) Attaches a glowing procedural X-ray human skeleton directly onto the rig's articulated bone groups so it
+ *    flashes straight through the silhouette in the soldier's exact mid-action pose!
+ */
+export function applyDisintegrateRig(rig: SoldierRig, hitPointWorld: T.Vector3): DisintegrateUniforms {
+  clearDisintegrateRig(rig)
+  const uniforms: DisintegrateUniforms = {
+    uProgress: { value: 0 },
+    uXrayReveal: { value: 1 },
+    uOrigin: { value: hitPointWorld.clone() },
+    uTime: { value: 0 },
+  }
+  const mats: T.MeshStandardMaterial[] = []
+  const matMap = new Map<T.Material, T.MeshStandardMaterial>()
+  const meshes = rig.swappableMeshes
+  for (let i = 0; i < meshes.length; i++) {
+    const m = meshes[i]
+    const orig = (m.userData.defaultMat ?? m.material) as T.Material
+    if (Array.isArray(orig)) continue
+    let cloned = matMap.get(orig)
+    if (!cloned) {
+      if (orig instanceof T.MeshStandardMaterial) {
+        cloned = orig.clone()
+      } else {
+        cloned = new T.MeshStandardMaterial({ color: 0x3b444c, roughness: 0.72, metalness: 0.15 })
+      }
+      applyDisintegrateShader(cloned, uniforms)
+      matMap.set(orig, cloned)
+      mats.push(cloned)
+    }
+    m.material = cloned
+  }
+
+  // Procedural glowing white-cyan X-ray skeleton parented directly onto articulated rig groups!
+  const geos = getSkeletonGeos()
+  const skelMat = new T.MeshBasicMaterial({
+    color: new T.Color(0xfff4ff).multiplyScalar(3.4),
+    transparent: true,
+    opacity: 0.96,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const skelGroups: T.Group[] = []
+  const attach = (parent: T.Object3D, build: (g: T.Group) => void) => {
+    const g = new T.Group()
+    g.userData.isSkeletonFlash = true
+    build(g)
+    g.traverse((o) => {
+      if (o instanceof T.Mesh) {
+        o.userData.isSkeletonFlash = true
+        o.renderOrder = 6
+      }
+    })
+    parent.add(g)
+    skelGroups.push(g)
+  }
+
+  if (rig.head.visible) {
+    attach(rig.head, (g) => {
+      const cranium = new T.Mesh(geos.skull, skelMat)
+      cranium.position.set(0, 0.19, 0.015)
+      cranium.scale.set(0.92, 1.06, 1.02)
+      const jaw = new T.Mesh(geos.jaw, skelMat)
+      jaw.position.set(0, 0.095, 0.055)
+      g.add(cranium, jaw)
+    })
+  }
+  if (rig.body.visible) {
+    attach(rig.body, (g) => {
+      // Thoracic spine vertebrae
+      for (let i = 0; i < 6; i++) {
+        const v = new T.Mesh(geos.vertebra, skelMat)
+        v.position.set(0, 0.06 + i * 0.082, -0.055)
+        g.add(v)
+      }
+      // 4 glowing curved ribcage arcs + collar clavicles
+      for (let i = 0; i < 4; i++) {
+        const rib = new T.Mesh(geos.rib, skelMat)
+        rib.position.set(0, 0.16 + i * 0.072, 0.01)
+        rib.rotation.set(Math.PI * 0.5, 0, Math.PI * 0.725)
+        const s = i === 0 ? 0.88 : i === 3 ? 0.92 : 1.04
+        rib.scale.set(s * 1.08, s * 0.82, 1)
+        g.add(rib)
+      }
+      for (const s of [-1, 1]) {
+        const sh = new T.Mesh(geos.jointOrb, skelMat)
+        sh.position.set(s * rig.armX * 0.82, 0.39, 0)
+        g.add(sh)
+      }
+    })
+  }
+  if (rig.pelvis.visible) {
+    attach(rig.pelvis, (g) => {
+      const arch = new T.Mesh(geos.pelvisArch, skelMat)
+      arch.position.set(0, -0.01, 0)
+      arch.rotation.set(Math.PI * 0.5, 0, 0)
+      arch.scale.set(1.1, 0.75, 1)
+      g.add(arch)
+    })
+  }
+  for (let i = 0; i < 2; i++) {
+    if (rig.arms[i].visible) {
+      attach(rig.arms[i], (g) => {
+        const hum = new T.Mesh(geos.boneLong, skelMat)
+        hum.position.set(0, -0.145, 0)
+        hum.scale.set(0.85, 0.95, 0.85)
+        g.add(hum)
+      })
+    }
+    if (rig.forearms[i].visible) {
+      attach(rig.forearms[i], (g) => {
+        const s = i === 0 ? -1 : 1
+        const rad = new T.Mesh(geos.boneLong, skelMat)
+        rad.position.set(-s * 0.06, -0.06, 0.14)
+        rad.rotation.set(1.15, 0, s * 0.25)
+        rad.scale.set(0.75, 0.88, 0.75)
+        g.add(rad)
+      })
+    }
+    if (rig.legs[i].visible) {
+      attach(rig.legs[i], (g) => {
+        const fem = new T.Mesh(geos.boneLong, skelMat)
+        fem.position.set(0, -0.22, 0)
+        fem.scale.set(1.1, 1.38, 1.1)
+        const knee = new T.Mesh(geos.jointOrb, skelMat)
+        knee.position.set(0, -0.44, 0.02)
+        g.add(fem, knee)
+      })
+    }
+    if (rig.shins[i].visible) {
+      attach(rig.shins[i], (g) => {
+        const tib = new T.Mesh(geos.boneLong, skelMat)
+        tib.position.set(0, -0.22, 0)
+        tib.scale.set(0.95, 1.36, 0.95)
+        g.add(tib)
+      })
+    }
+  }
+
+  rig.disintegrateMats = mats
+  rig.disintegrateUniforms = uniforms
+  rig.skeletonFlash = skelGroups
+  rig.skeletonFlashMat = skelMat
+  return uniforms
+}
+
+/** Update Phase Disintegrator dissolve wave & glowing X-ray skeleton flash over 0..1 progress. */
+export function updateDisintegrateRig(rig: SoldierRig, progress: number, time: number) {
+  const u = rig.disintegrateUniforms
+  if (!u) return
+  const p = T.MathUtils.clamp(progress, 0, 1)
+  u.uProgress.value = p
+  u.uTime.value = time
+  // Strong X-ray translucent flash during early phase (0.0 -> 0.42), fading as the body finishes vaporizing
+  const xrayIn = T.MathUtils.smoothstep(p, 0.0, 0.08)
+  const xrayOut = 1 - T.MathUtils.smoothstep(p, 0.42, 0.78)
+  u.uXrayReveal.value = xrayIn * xrayOut
+  if (rig.skeletonFlashMat) {
+    const skelAlpha = T.MathUtils.smoothstep(p, 0.0, 0.06) * (1 - T.MathUtils.smoothstep(p, 0.34, 0.66))
+    const flicker = 0.85 + 0.15 * Math.sin(time * 58)
+    rig.skeletonFlashMat.opacity = skelAlpha * flicker
+    if (rig.skeletonFlash) {
+      const vis = skelAlpha > 0.01
+      for (let i = 0; i < rig.skeletonFlash.length; i++) rig.skeletonFlash[i].visible = vis
+    }
+  }
+}
+
+/** Clean up Phase Disintegrator materials & X-ray skeleton overlay and restore default PBR materials. */
+export function clearDisintegrateRig(rig: SoldierRig) {
+  if (rig.skeletonFlash) {
+    for (let i = 0; i < rig.skeletonFlash.length; i++) rig.skeletonFlash[i].removeFromParent()
+    rig.skeletonFlash = undefined
+  }
+  if (rig.skeletonFlashMat) {
+    rig.skeletonFlashMat.dispose()
+    rig.skeletonFlashMat = undefined
+  }
+  if (rig.disintegrateMats) {
+    const meshes = rig.swappableMeshes
+    for (let i = 0; i < meshes.length; i++) {
+      const m = meshes[i]
+      if (m.userData.defaultMat) m.material = m.userData.defaultMat
+    }
+    for (let i = 0; i < rig.disintegrateMats.length; i++) rig.disintegrateMats[i].dispose()
+    rig.disintegrateMats = undefined
+    rig.disintegrateUniforms = undefined
+  }
+}
+
+// ============================================================================
+// M-77 SAWBLADE — EXACT-PLANE GPU BISECTION & ANATOMICAL CROSS-SECTION CAPS
+// ============================================================================
+
+let _bisectCapGeos: {
+  fleshDisc: T.CylinderGeometry
+  innerMeat: T.CylinderGeometry
+  spineCore: T.CylinderGeometry
+  ribArc: T.TorusGeometry
+  seamRing: T.TorusGeometry
+} | null = null
+
+function getBisectCapGeos() {
+  if (_bisectCapGeos) return _bisectCapGeos
+  _bisectCapGeos = {
+    fleshDisc: new T.CylinderGeometry(1.0, 0.96, 0.016, 18),
+    innerMeat: new T.CylinderGeometry(0.82, 0.8, 0.02, 16),
+    spineCore: new T.CylinderGeometry(0.18, 0.18, 0.028, 10),
+    ribArc: new T.TorusGeometry(0.74, 0.055, 6, 14, Math.PI * 1.45),
+    seamRing: new T.TorusGeometry(0.99, 0.036, 6, 20),
+  }
+  for (const g of Object.values(_bisectCapGeos)) g.userData.shared = true
+  return _bisectCapGeos
+}
+
+/** Build a wet crimson anatomical cross-section cap (muscle, severed spine vertebra, rib rim & cooling seam glow). */
+function buildBisectionCapMesh(
+  rx: number,
+  rz: number,
+  seamGlowMat: T.MeshBasicMaterial,
+  showSpine = true,
+): T.Group {
+  const g = new T.Group()
+  const geos = getBisectCapGeos()
+  const outer = new T.Mesh(geos.fleshDisc, meatDark)
+  outer.scale.set(rx, 1, rz)
+  const inner = new T.Mesh(geos.innerMeat, meatBright)
+  inner.scale.set(rx, 1, rz)
+  const ring = new T.Mesh(geos.seamRing, seamGlowMat)
+  ring.rotation.x = Math.PI * 0.5
+  ring.scale.set(rx, rz, 1)
+  g.add(outer, inner, ring)
+  if (showSpine) {
+    const spine = new T.Mesh(geos.spineCore, boneCol)
+    spine.position.set(0, 0, -rz * 0.34)
+    spine.scale.set(rx * 0.85, 1, rz * 0.85)
+    const ribs = new T.Mesh(geos.ribArc, boneCol)
+    ribs.rotation.set(Math.PI * 0.5, 0, Math.PI * 0.775)
+    ribs.scale.set(rx * 0.92, rz * 0.82, 1)
+    g.add(spine, ribs)
+  }
+  g.traverse((o) => {
+    if (o instanceof T.Mesh) o.userData.isBisectCap = true
+  })
+  return g
+}
+
+const _biInv = new T.Matrix4()
+const _biLocalPt = new T.Vector3()
+const _biLocalNorm = new T.Vector3()
+const _biWorldCenter = new T.Vector3()
+const _biUp = new T.Vector3(0, 1, 0)
+const _biQuat = new T.Quaternion()
+
+/**
+ * Configure a soldier rig as one severed half (`side = +1` or `-1`) of an exact world-space cut plane!
+ * - Classifies every anatomical bone relative to `(cutPointW, cutNormalW * side)`.
+ * - Hides bones wholly on the opposite side of the plane.
+ * - Injects exact mesh-local GPU clipping into every bone intersected by the plane (so the cut stays
+ *   razor-locked to each bone even as both severed halves tumble in Rapier3D physics!).
+ * - Attaches glistening wet anatomical flesh & severed spine cross-section caps right on the cut plane!
+ */
+export function applyBisectionHalf(
+  rig: SoldierRig,
+  cutPointW: T.Vector3,
+  cutNormalW: T.Vector3,
+  side: 1 | -1,
+  seamGlowU: { value: number },
+  seamRingMat: T.MeshBasicMaterial,
+): { keptBones: Set<BoneId>; splitBones: Set<BoneId> } {
+  clearBisectionRig(rig)
+  rig.root.updateMatrixWorld(true)
+
+  const signedNorm = cutNormalW.clone().normalize().multiplyScalar(side)
+  const keptBones = new Set<BoneId>()
+  const splitBones = new Set<BoneId>()
+  const clipBones = new Set<BoneId>()
+
+  type BoneCheck = { id: BoneId; obj: T.Object3D; localCenter: [number, number, number]; radius: number }
+  const checks: BoneCheck[] = [
+    { id: 'pelvis', obj: rig.pelvis, localCenter: [0, 0, 0], radius: 0.21 },
+    { id: 'chest', obj: rig.body, localCenter: [0, 0.25, 0], radius: 0.31 },
+    { id: 'head', obj: rig.head, localCenter: [0, 0.16, 0.02], radius: 0.18 },
+    { id: 'armR', obj: rig.arms[0], localCenter: [0, -0.15, 0], radius: 0.18 },
+    { id: 'forearmR', obj: rig.forearms[0], localCenter: [0.06, -0.06, 0.14], radius: 0.18 },
+    { id: 'armL', obj: rig.arms[1], localCenter: [0, -0.15, 0], radius: 0.18 },
+    { id: 'forearmL', obj: rig.forearms[1], localCenter: [-0.06, -0.06, 0.14], radius: 0.18 },
+    { id: 'legR', obj: rig.legs[0], localCenter: [0, -0.22, 0], radius: 0.24 },
+    { id: 'shinR', obj: rig.shins[0], localCenter: [0, -0.23, 0.02], radius: 0.25 },
+    { id: 'legL', obj: rig.legs[1], localCenter: [0, -0.22, 0], radius: 0.24 },
+    { id: 'shinL', obj: rig.shins[1], localCenter: [0, -0.23, 0.02], radius: 0.25 },
+  ]
+
+  for (const c of checks) {
+    if (!c.obj.visible) continue
+    _biWorldCenter.set(c.localCenter[0], c.localCenter[1], c.localCenter[2]).applyMatrix4(c.obj.matrixWorld)
+    const sd = _biWorldCenter.sub(cutPointW).dot(signedNorm)
+    if (sd < -c.radius) continue
+    keptBones.add(c.id)
+    if (sd <= c.radius) {
+      splitBones.add(c.id)
+      clipBones.add(c.id)
+    }
+  }
+
+  // Keep arm/leg parent groups when their child segment is kept; head-only neck cuts do NOT force a 26kg chest collider!
+  if (keptBones.has('forearmR') && !keptBones.has('armR')) {
+    keptBones.add('armR')
+    clipBones.add('armR')
+  }
+  if (keptBones.has('forearmL') && !keptBones.has('armL')) {
+    keptBones.add('armL')
+    clipBones.add('armL')
+  }
+  if (keptBones.has('shinR') && !keptBones.has('legR')) {
+    keptBones.add('legR')
+    clipBones.add('legR')
+  }
+  if (keptBones.has('shinL') && !keptBones.has('legL')) {
+    keptBones.add('legL')
+    clipBones.add('legL')
+  }
+  // Guarantee at least one core rigid body so neither half can ever be empty
+  if (keptBones.size === 0) {
+    keptBones.add(side > 0 ? 'chest' : 'pelvis')
+    splitBones.add(side > 0 ? 'chest' : 'pelvis')
+    clipBones.add(side > 0 ? 'chest' : 'pelvis')
+  }
+
+  // Hide wholly excluded bone groups on this half (keep rig.body visible as transform container if head/arms survived without chest!)
+  const bodyNeededAsParent =
+    !keptBones.has('chest') && (keptBones.has('head') || keptBones.has('armR') || keptBones.has('armL'))
+  const groupByBone: Record<BoneId, T.Object3D> = {
+    pelvis: rig.pelvis,
+    chest: rig.body,
+    head: rig.head,
+    armR: rig.arms[0],
+    forearmR: rig.forearms[0],
+    armL: rig.arms[1],
+    forearmL: rig.forearms[1],
+    legR: rig.legs[0],
+    shinR: rig.shins[0],
+    legL: rig.legs[1],
+    shinL: rig.shins[1],
+  }
+  for (const id of Object.keys(groupByBone) as BoneId[]) {
+    if (!keptBones.has(id)) {
+      if (id === 'chest' && bodyNeededAsParent) {
+        // Hide torso visual sub-groups while keeping rig.body container visible for head/arms!
+        rig.torsoIntact.visible = false
+        rig.torsoDamaged.visible = false
+        rig.torsoRuptured.visible = false
+        rig.plateIntact.visible = false
+        rig.plateDamaged.visible = false
+        rig.plateBreached.visible = false
+      } else {
+        groupByBone[id].visible = false
+      }
+    }
+  }
+  // Hide held weapon on bisected halves (dropped separately)
+  rig.weaponMount.visible = false
+
+  // Apply exact mesh-local clip-plane shader ONLY to meshes belonging directly to clipped bones!
+  const bisectMats: T.MeshStandardMaterial[] = []
+  const childBoneRoots = new Set<T.Object3D>([
+    rig.head,
+    rig.arms[0],
+    rig.arms[1],
+    rig.forearms[0],
+    rig.forearms[1],
+    rig.shins[0],
+    rig.shins[1],
+  ])
+
+  const clipDirectMeshes = (boneRoot: T.Object3D) => {
+    const visit = (node: T.Object3D) => {
+      if (node !== boneRoot && childBoneRoots.has(node)) return
+      if (
+        node instanceof T.Mesh &&
+        !node.userData.isVitalOverlay &&
+        !node.userData.isCryoCrust &&
+        !node.userData.isBisectCap
+      ) {
+        const orig = (node.userData.defaultMat ?? node.material) as T.Material
+        if (!Array.isArray(orig)) {
+          _biInv.copy(node.matrixWorld).invert()
+          _biLocalPt.copy(cutPointW).applyMatrix4(_biInv)
+          // Transform normal cleanly into mesh-local space using inverse-transpose (= transpose of matrixWorld!)
+          const e = node.matrixWorld.elements
+          _biLocalNorm
+            .set(
+              e[0] * signedNorm.x + e[1] * signedNorm.y + e[2] * signedNorm.z,
+              e[4] * signedNorm.x + e[5] * signedNorm.y + e[6] * signedNorm.z,
+              e[8] * signedNorm.x + e[9] * signedNorm.y + e[10] * signedNorm.z,
+            )
+            .normalize()
+          const planeD = -_biLocalNorm.dot(_biLocalPt)
+          const cloned =
+            orig instanceof T.MeshStandardMaterial
+              ? orig.clone()
+              : new T.MeshStandardMaterial({ color: 0x3b444c, roughness: 0.72 })
+          applyBisectionClipShader(cloned, {
+            uCutPlane: { value: new T.Vector4(_biLocalNorm.x, _biLocalNorm.y, _biLocalNorm.z, planeD) },
+            uSeamGlow: seamGlowU,
+          })
+          node.material = cloned
+          bisectMats.push(cloned)
+        }
+      }
+      for (let i = 0; i < node.children.length; i++) visit(node.children[i])
+    }
+    visit(boneRoot)
+  }
+
+  for (const id of clipBones) {
+    clipDirectMeshes(groupByBone[id])
+  }
+
+  // Attach wet crimson anatomical cross-section cap(s) onto split core bones right at the exact cut plane!
+  const bisectCaps: T.Object3D[] = []
+  const capTargets: readonly [BoneId, T.Object3D, number, number, boolean][] = [
+    ['chest', rig.body, 0.165, 0.118, true],
+    ['pelvis', rig.pelvis, 0.15, 0.105, true],
+    ['head', rig.head, 0.092, 0.096, false],
+  ]
+  for (const [id, obj, rx, rz, showSpine] of capTargets) {
+    if (!splitBones.has(id) || !obj.visible) continue
+    _biInv.copy(obj.matrixWorld).invert()
+    _biLocalPt.copy(cutPointW).applyMatrix4(_biInv)
+    // Keep cap neatly clamped inside the bone's anatomical envelope so diagonal/vertical caps never poke outside!
+    if (id === 'chest') {
+      _biLocalPt.x = T.MathUtils.clamp(_biLocalPt.x, -0.14, 0.14)
+      _biLocalPt.y = T.MathUtils.clamp(_biLocalPt.y, 0.03, 0.45)
+      _biLocalPt.z = T.MathUtils.clamp(_biLocalPt.z, -0.09, 0.09)
+    } else if (id === 'pelvis') {
+      _biLocalPt.x = T.MathUtils.clamp(_biLocalPt.x, -0.12, 0.12)
+      _biLocalPt.y = T.MathUtils.clamp(_biLocalPt.y, -0.06, 0.08)
+      _biLocalPt.z = T.MathUtils.clamp(_biLocalPt.z, -0.08, 0.08)
+    } else {
+      _biLocalPt.x = T.MathUtils.clamp(_biLocalPt.x, -0.06, 0.06)
+      _biLocalPt.y = T.MathUtils.clamp(_biLocalPt.y, 0.04, 0.28)
+      _biLocalPt.z = T.MathUtils.clamp(_biLocalPt.z, -0.06, 0.07)
+    }
+    const e = obj.matrixWorld.elements
+    _biLocalNorm
+      .set(
+        e[0] * signedNorm.x + e[1] * signedNorm.y + e[2] * signedNorm.z,
+        e[4] * signedNorm.x + e[5] * signedNorm.y + e[6] * signedNorm.z,
+        e[8] * signedNorm.x + e[9] * signedNorm.y + e[10] * signedNorm.z,
+      )
+      .normalize()
+    // Orient cylinder cap (+Y axis) along the cut plane normal, sizing width based on vertical vs horizontal plane!
+    const vertFactor = Math.abs(_biLocalNorm.y)
+    const capRx = T.MathUtils.lerp(id === 'chest' ? 0.19 : rx, rx, vertFactor)
+    const capRz = T.MathUtils.lerp(id === 'chest' ? 0.11 : rz, rz, vertFactor)
+    const cap = buildBisectionCapMesh(capRx, capRz, seamRingMat, showSpine)
+    cap.position.copy(_biLocalPt).addScaledVector(_biLocalNorm, 0.004)
+    _biQuat.setFromUnitVectors(_biUp, _biLocalNorm)
+    cap.quaternion.copy(_biQuat)
+    obj.add(cap)
+    bisectCaps.push(cap)
+  }
+
+  rig.bisectMats = bisectMats
+  rig.bisectCaps = bisectCaps
+  rig.bisectActive = true
+  return { keptBones, splitBones }
+}
+
+/** Restore a soldier rig cleanly after bisection (on respawn, corpse clear, or disposal). */
+export function clearBisectionRig(rig: SoldierRig) {
+  if (!rig.bisectActive && !rig.bisectMats && !rig.bisectCaps) return
+  if (rig.bisectCaps) {
+    for (let i = 0; i < rig.bisectCaps.length; i++) rig.bisectCaps[i].removeFromParent()
+    rig.bisectCaps = undefined
+  }
+  if (rig.bisectMats) {
+    const meshes = rig.swappableMeshes
+    for (let i = 0; i < meshes.length; i++) {
+      const m = meshes[i]
+      if (m.userData.defaultMat) m.material = m.userData.defaultMat
+    }
+    for (let i = 0; i < rig.bisectMats.length; i++) rig.bisectMats[i].dispose()
+    rig.bisectMats = undefined
+  }
+  rig.pelvis.visible = true
+  rig.body.visible = true
+  rig.head.visible = true
+  rig.arms[0].visible = true
+  rig.arms[1].visible = true
+  rig.forearms[0].visible = true
+  rig.forearms[1].visible = true
+  rig.legs[0].visible = true
+  rig.legs[1].visible = true
+  rig.shins[0].visible = true
+  rig.shins[1].visible = true
+  rig.weaponMount.visible = true
+  rig.bisectActive = false
 }
 
 function tube(p: T.Object3D, color: Paint, z: number, r: number, l: number, x = 0, y = 0) {
@@ -2452,8 +3098,17 @@ export function resetSoldierPose(rig: SoldierRig) {
 }
 
 export function disposeSoldier(rig: SoldierRig) {
+  clearCharredRig(rig)
+  clearDisintegrateRig(rig)
+  clearBisectionRig(rig)
   rig.root.traverse((o) => {
-    if (o instanceof T.Mesh && !o.userData.isWoundSubmesh && !o.geometry.userData?.shared) {
+    if (
+      o instanceof T.Mesh &&
+      !o.userData.isWoundSubmesh &&
+      !o.userData.isSkeletonFlash &&
+      !o.userData.isBisectCap &&
+      !o.geometry.userData?.shared
+    ) {
       o.geometry.dispose()
     }
   })

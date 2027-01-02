@@ -7,6 +7,7 @@ import {
   shotgun,
   railgun,
   phaser,
+  sawblade,
   pistol,
   lightsaber,
   airstrikeDesignator,
@@ -225,6 +226,7 @@ export class View {
   shotgun = shotgun()
   railgun = railgun()
   phaser = phaser()
+  sawblade = sawblade()
   pistol = pistol()
   saber = lightsaber()
   designator = airstrikeDesignator()
@@ -237,6 +239,7 @@ export class View {
   flashShotgun: T.Sprite
   flashRail: T.Sprite
   flashPhaser: T.Sprite
+  flashSawblade: T.Sprite
   flashPistol: T.Sprite
   private operator?: ReturnType<typeof humanoid>
   accent: number
@@ -270,13 +273,16 @@ export class View {
   private flashSpin = 0
   private lastFlashOn = false
   private lastOpticKey = ''
-  private baseFlashScale: Record<'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42', number> = {
+  private sawRailAngle = 0
+  private sawDiscSpin = 0
+  private baseFlashScale: Record<'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42' | 'm77', number> = {
     vx07: 0.52,
     k50: 0.9,
     sg12: 0.82,
     m90: 1.08,
     x4: 0.78,
     p42: 0.34,
+    m77: 0.68,
   }
 
   constructor(private game: Sandbox) {
@@ -299,6 +305,7 @@ export class View {
       p42: this.pistol.p.clone(true),
       m90: this.railgun.p.clone(true),
       x4: this.phaser.p.clone(true),
+      m77: this.sawblade.p.clone(true),
       arc: this.magic.p.clone(true),
       saber: this.saber.p.clone(true),
       katana: this.katana.clone(true),
@@ -312,6 +319,7 @@ export class View {
     this.flashShotgun = muzzleFlashSprite(this.shotgun.p, 0xff8228, 0, -0.12, -0.88, 0.82)
     this.flashRail = muzzleFlashSprite(this.railgun.p, 0x52f6ff, 0, -0.18, -1.28, 1.08)
     this.flashPhaser = muzzleFlashSprite(this.phaser.p, 0xff9228, 0, -0.15, -0.85, 0.78)
+    this.flashSawblade = muzzleFlashSprite(this.sawblade.p, 0xff9a44, 0, -0.17, -0.96, 0.68)
     this.flashPistol = muzzleFlashSprite(this.pistol.p, 0xb8ffe8, 0, -0.094, -0.59, 0.34)
 
     this.root.add(
@@ -320,6 +328,7 @@ export class View {
       this.shotgun.p,
       this.railgun.p,
       this.phaser.p,
+      this.sawblade.p,
       this.pistol.p,
       this.saber.p,
       this.designator.p,
@@ -336,7 +345,14 @@ export class View {
     this.katanaBloodMat = this.katanaBlood?.userData.bloodMat as T.MeshPhysicalMaterial | undefined
 
     // Left support hand on firearms
-    for (const gun of [this.rifle.p, this.heavy.p, this.shotgun.p, this.railgun.p, this.phaser.p]) {
+    for (const gun of [
+      this.rifle.p,
+      this.heavy.p,
+      this.shotgun.p,
+      this.railgun.p,
+      this.phaser.p,
+      this.sawblade.p,
+    ]) {
       const hand = gauntlet(gun, false)
       hand.position.set(-0.044, -0.226, -0.34)
       hand.rotation.set(0.31, -0.57, -0.66)
@@ -367,6 +383,8 @@ export class View {
     this.thirdWeapons.m90.position.set(-0.14, 0.24, 0.74)
     this.thirdWeapons.x4.rotation.y = Math.PI
     this.thirdWeapons.x4.position.set(-0.14, 0.22, 0.6)
+    this.thirdWeapons.m77.rotation.y = Math.PI
+    this.thirdWeapons.m77.position.set(-0.14, 0.23, 0.66)
     this.thirdWeapons.saber.position.set(0, -0.33, 0.42)
     this.thirdWeapons.p42.rotation.y = Math.PI
     this.thirdWeapons.p42.position.set(-0.14, 0.23, 0.56)
@@ -398,6 +416,7 @@ export class View {
       this.thirdWeapons.arc,
       this.thirdWeapons.m90,
       this.thirdWeapons.x4,
+      this.thirdWeapons.m77,
       this.thirdWeapons.p42,
       this.thirdWeapons.airstrike,
       this.thirdWeapons.novastrike,
@@ -489,9 +508,11 @@ export class View {
               ? 14
               : wId === 'x4'
                 ? 18
-                : wId === 'p42'
-                  ? 15
-                  : 21
+                : wId === 'm77'
+                  ? 19
+                  : wId === 'p42'
+                    ? 15
+                    : 21
     const sprintFov = this.sprintPose * 3.8
     const speederFov = g.speeder.isRiding
       ? Math.min(14, Math.abs(g.speeder.speed) * 0.28) + g.speeder.boostBlend * 9.5
@@ -597,6 +618,7 @@ export class View {
     this.shotgun.p.visible = wId === 'sg12'
     this.railgun.p.visible = wId === 'm90'
     this.phaser.p.visible = wId === 'x4'
+    this.sawblade.p.visible = wId === 'm77'
     this.pistol.p.visible = wId === 'p42'
     this.saber.p.visible = wId === 'saber'
     // Hide handheld SOFLAM housing once raised all the way into full binocular optical HUD!
@@ -654,7 +676,9 @@ export class View {
                   ? this.railgun.dot
                   : wId === 'x4'
                     ? this.phaser.dot
-                    : this.pistol.dot
+                    : wId === 'm77'
+                      ? this.sawblade.dot
+                      : this.pistol.dot
         const mat = dotMesh.material as T.ShaderMaterial
         if (mat?.uniforms?.uReticleColor && mat?.uniforms?.uTintColor) {
           mat.uniforms.uReticleColor.value.setHex(curGun.opticColor)
@@ -671,7 +695,9 @@ export class View {
                   ? this.flashRail
                   : wId === 'x4'
                     ? this.flashPhaser
-                    : this.flashPistol
+                    : wId === 'm77'
+                      ? this.flashSawblade
+                      : this.flashPistol
         fSprite.material.color.setHex(curGun.flashColor).multiplyScalar(1.75)
         fSprite.scale.setScalar(this.baseFlashScale[curGun.id] * curGun.flashScale)
       }
@@ -687,7 +713,9 @@ export class View {
                 ? this.railgun.p
                 : wId === 'x4'
                   ? this.phaser.p
-                  : this.pistol.p
+                  : wId === 'm77'
+                    ? this.sawblade.p
+                    : this.pistol.p
 
       // 3-beat tactical reload choreography + crisp ammo-mode selector cant!
       let cantRoll = -0.34 * ammoDip
@@ -725,7 +753,17 @@ export class View {
       const sp = this.sprintPose * (1 - ads)
       const isPistol = wId === 'p42'
       const zBase =
-        wId === 'm90' ? -0.52 : wId === 'k50' ? -0.5 : wId === 'x4' ? -0.51 : isPistol ? -0.49 : -0.534
+        wId === 'm90'
+          ? -0.52
+          : wId === 'k50'
+            ? -0.5
+            : wId === 'x4'
+              ? -0.51
+              : wId === 'm77'
+                ? -0.52
+                : isPistol
+                  ? -0.49
+                  : -0.534
       const kickZ =
         wId === 'm90'
           ? 0.115
@@ -733,11 +771,13 @@ export class View {
             ? 0.095
             : wId === 'sg12'
               ? 0.082
-              : wId === 'x4'
-                ? 0.026
-                : isPistol
-                  ? 0.042
-                  : 0.054
+              : wId === 'm77'
+                ? 0.076
+                : wId === 'x4'
+                  ? 0.026
+                  : isPistol
+                    ? 0.042
+                    : 0.054
       const kickPitch =
         wId === 'm90'
           ? 0.105
@@ -745,11 +785,13 @@ export class View {
             ? 0.088
             : wId === 'sg12'
               ? 0.105
-              : wId === 'x4'
-                ? 0.02
-                : isPistol
-                  ? 0.072
-                  : 0.048
+              : wId === 'm77'
+                ? 0.072
+                : wId === 'x4'
+                  ? 0.02
+                  : isPistol
+                    ? 0.072
+                    : 0.048
       const torque = g.recoilTorque * kick * 0.032 * (1 - ads * 0.65)
 
       gun.position.set(
@@ -770,6 +812,21 @@ export class View {
       this.heavy.mag.position.y = -0.375 - (wId === 'k50' ? magDrop : 0)
       this.railgun.mag.position.y = -0.34 - (wId === 'm90' ? magDrop : 0)
       this.phaser.mag.position.y = -0.305 - (wId === 'x4' ? magDrop : 0)
+      this.sawblade.mag.position.y = -0.335 - (wId === 'm77' ? magDrop : 0)
+      if (wId === 'm77') {
+        const targetAngle =
+          curGun.modeId === 'saw_vert' ? Math.PI * 0.5 : curGun.modeId === 'saw_diag' ? Math.PI * 0.25 : 0
+        this.sawRailAngle = damp(this.sawRailAngle, targetAngle, 16, dt)
+        this.sawblade.rail.rotation.z = this.sawRailAngle
+        const sawMat = this.sawblade.dot.material as T.ShaderMaterial
+        if (sawMat?.uniforms?.uReticleAngle) sawMat.uniforms.uReticleAngle.value = this.sawRailAngle
+        const hasDisc = (g.settings.infiniteAmmo || g.ammo > 0) && g.reload <= 0
+        const chamberFeed = g.attack > 0 ? Math.max(0, 1 - g.attack / curGun.fireInterval) : 1
+        this.sawblade.disc.visible = hasDisc && chamberFeed > 0.22
+        this.sawblade.disc.position.z = -0.14 - Math.min(1, chamberFeed * 1.35) * 0.2
+        this.sawDiscSpin += safeDt * (g.aiming ? 26 : 16)
+        this.sawblade.disc.rotation.y = this.sawDiscSpin
+      }
       const pistolRack =
         isPistol && g.reload > 0 && reloadProg > 0.78 && reloadProg < 0.94
           ? Math.sin(((reloadProg - 0.78) / 0.16) * Math.PI) * 0.095
@@ -796,6 +853,7 @@ export class View {
     this.flashShotgun.visible = firingFlash && wId === 'sg12'
     this.flashRail.visible = firingFlash && wId === 'm90'
     this.flashPhaser.visible = firingFlash && wId === 'x4'
+    this.flashSawblade.visible = firingFlash && wId === 'm77'
     this.flashPistol.visible = firingFlash && wId === 'p42'
     if (firingFlash) {
       const f =
@@ -809,7 +867,9 @@ export class View {
                 ? this.flashRail
                 : wId === 'x4'
                   ? this.flashPhaser
-                  : this.flashPistol
+                  : wId === 'm77'
+                    ? this.flashSawblade
+                    : this.flashPistol
       f.material.rotation = this.flashSpin
     }
 
@@ -980,7 +1040,9 @@ export class View {
             ? 0x4ef6ff
             : wId === 'x4'
               ? 0xff8420
-              : wId === 'p42'
+              : wId === 'm77'
+                ? 0xff8040
+                : wId === 'p42'
                 ? 0xb8ffe8
                 : g.archetype.electricGore
                   ? 0x6ef6ff

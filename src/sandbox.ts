@@ -88,8 +88,14 @@ import {
 import {
   ROLES,
   ROLE_ORDER,
+  applyBisectionHalf,
+  applyCharredRig,
   applyCryoFreezeRig,
+  applyDisintegrateRig,
+  clearBisectionRig,
+  clearCharredRig,
   clearCryoFreezeRig,
+  clearDisintegrateRig,
   createSoldierTarget,
   disposeSoldier,
   friendlyRoleForSlot,
@@ -99,6 +105,8 @@ import {
   restoreStumpMaterials,
   setCryoCrackedRig,
   setSoldierMatrixAutoUpdate,
+  updateCharredRigHeat,
+  updateDisintegrateRig,
   type FriendlyResilience,
   type RoleSpec,
   type SoldierRig,
@@ -114,7 +122,9 @@ import {
   type GrenadeVisual,
   type NovaDroneVisual,
   type RocketVisual,
+  type SawDiscVisual,
   type SingularityVisual,
+  type SlagVisual,
   type SurfaceType,
 } from './effects'
 import {
@@ -139,6 +149,7 @@ import {
   PLAYER_BOT_GROUPS,
   QUERY_NO_RAGDOLL,
   Ragdoll,
+  type BoneId,
   type ImpactStyle,
   type RagdollImpactEvent,
 } from './ragdoll'
@@ -486,6 +497,64 @@ const WEAPON_BLOOD_PROFILES: Record<WeaponImpactKind, WeaponBloodProfile> = {
     groundMicros: 8,
     postMortemPoolScale: 1.0,
   },
+  m77: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 6.8,
+    lethalWallRange: 8.8,
+    nonVitalWallScale: 1.18,
+    lethalWallScale: 1.85,
+    nonVitalFloorScale: 0.96,
+    corpsePoolScale: 2.35,
+    cranialPoolScale: 1.82,
+    bleedPerHit: 0.76,
+    lethalBleed: 1.75,
+    groundMicros: 12,
+    wideCone: true,
+    postMortemPoolScale: 1.12,
+  },
+  dragons_breath: {
+    corpsePoolMode: 'thermal',
+    nonVitalWallRange: 4.0,
+    lethalWallRange: 4.8,
+    nonVitalWallScale: 0.65,
+    lethalWallScale: 0.9,
+    nonVitalFloorScale: 0.55,
+    corpsePoolScale: 1.45,
+    cranialPoolScale: 0.9,
+    bleedPerHit: 0.1,
+    lethalBleed: 0.1,
+    groundMicros: 4,
+    postMortemPoolScale: 0.5,
+  },
+  breacher_slug: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 7.2,
+    lethalWallRange: 9.4,
+    nonVitalWallScale: 1.28,
+    lethalWallScale: 1.92,
+    nonVitalFloorScale: 0.98,
+    corpsePoolScale: 2.38,
+    cranialPoolScale: 1.88,
+    bleedPerHit: 0.85,
+    lethalBleed: 1.72,
+    groundMicros: 11,
+    wideCone: true,
+    postMortemPoolScale: 1.18,
+  },
+  disintegrator: {
+    corpsePoolMode: 'disintegrated',
+    nonVitalWallRange: 0,
+    lethalWallRange: 0,
+    nonVitalWallScale: 0,
+    lethalWallScale: 0,
+    nonVitalFloorScale: 0,
+    corpsePoolScale: 0,
+    cranialPoolScale: 0,
+    bleedPerHit: 0,
+    lethalBleed: 0,
+    groundMicros: 0,
+    postMortemPoolScale: 0,
+  },
   katana: {
     corpsePoolMode: 'bleed',
     nonVitalWallRange: 4.5,
@@ -823,6 +892,60 @@ export type SingularityWell = {
   directCrushDelay: number
 }
 
+export type PlayerSawDisc = {
+  visual: SawDiscVisual
+  pos: Vec
+  previous: Vec
+  dir: Vec
+  planeNormal: Vec
+  speed: number
+  life: number
+  bouncesLeft: number
+  spinAngle: number
+  embedded: boolean
+  embedTimer: number
+  sparkAccum: number
+  colorHex: number
+  hitTargets: Set<AnatomicalTarget>
+}
+
+export type PlayerSlag = {
+  visual: SlagVisual
+  pos: Vec
+  previous: Vec
+  vel: Vec
+  life: number
+  bouncesLeft: number
+  trailAccum: number
+  hitBots: Set<AnatomicalTarget>
+}
+
+export type BisectDelayState = {
+  elapsed: number
+  duration: number
+  released: boolean
+  slideDir: Vec
+  planeNormal: Vec
+  hitPoint: Vec
+  baseOriginA: Vec
+  halfABones: Set<BoneId>
+  halfASplit: Set<BoneId>
+  halfBBones: Set<BoneId>
+  halfBSplit: Set<BoneId>
+  baseVel: Vec
+  headgearOn: boolean
+  floorY: number
+}
+
+export type ActiveDisintegration = {
+  target: AnatomicalTarget
+  age: number
+  duration: number
+  hitPoint: Vec
+  basePos: Vec
+  ashAccum: number
+}
+
 export type Corpse = {
   model: SoldierRig
   role: SoldierRole
@@ -834,6 +957,12 @@ export type Corpse = {
   corpseYaw: number
   thermalDeath: boolean
   ragdoll?: Ragdoll
+  bisectRig?: SoldierRig
+  bisectRagdoll?: Ragdoll
+  bisectSeamMat?: T.MeshBasicMaterial
+  bisectSeamGlowU?: { value: number }
+  bisectDelay?: BisectDelayState
+  charCoolTimer?: number
   frozenBody?: R.RigidBody
   frozenCollider?: R.Collider
   cryoMistTimer?: number
@@ -878,6 +1007,13 @@ export type Bot = {
   thermalLegSever: boolean
   crawlBleedDrops: number
   ragdoll?: Ragdoll
+  bisectRig?: SoldierRig
+  bisectRagdoll?: Ragdoll
+  bisectSeamMat?: T.MeshBasicMaterial
+  bisectSeamGlowU?: { value: number }
+  bisectDelay?: BisectDelayState
+  charCoolTimer?: number
+  burnPlumeTimer?: number
   frozenBody?: R.RigidBody
   frozenCollider?: R.Collider
   cryoMistTimer?: number
@@ -1048,8 +1184,16 @@ export class Sandbox {
   grenades: Grenade[] = []
   rockets: Rocket[] = []
   bolters: PlayerBolter[] = []
+  sawDiscs: PlayerSawDisc[] = []
+  slags: PlayerSlag[] = []
+  disintegrations: ActiveDisintegration[] = []
   novaDrones: ActiveNovaDrone[] = []
   singularities: SingularityWell[] = []
+  sawBisections = 0
+  sawRicochets = 0
+  burnKills = 0
+  breacherCarves = 0
+  disintegrationKills = 0
   private frozenByColliderHandle = new Map<number, AnatomicalTarget>()
   smokeClouds: SmokeCloud[] = []
   private lastSmokeTime = -99
@@ -3272,6 +3416,10 @@ export class Sandbox {
       if (b.ragdoll && !ow.terrain.hasPhysicsAt(b.corpsePos.x, b.corpsePos.z)) {
         b.ragdoll.forceSleep()
         b.ragdoll.sleepSynced = true
+        if (b.bisectRagdoll) {
+          b.bisectRagdoll.forceSleep()
+          b.bisectRagdoll.sleepSynced = true
+        }
       }
     }
     for (let i = 0; i < this.corpses.length; i++) {
@@ -3280,6 +3428,10 @@ export class Sandbox {
       if (!ow.terrain.hasPhysicsAt(c.corpsePos.x, c.corpsePos.z)) {
         c.ragdoll.forceSleep()
         c.ragdoll.sleepSynced = true
+        if (c.bisectRagdoll) {
+          c.bisectRagdoll.forceSleep()
+          c.bisectRagdoll.sleepSynced = true
+        }
       }
     }
 
@@ -3823,6 +3975,9 @@ export class Sandbox {
     this.clearGrenades()
     this.clearRockets()
     this.clearBolters()
+    this.clearSawDiscs()
+    this.clearSlags()
+    this.clearDisintegrations()
     this.clearNovaDrones()
     this.clearSingularities()
     this.airstrike.clear()
@@ -5514,9 +5669,17 @@ export class Sandbox {
       if (found < 0 || found === cur) return false
       next = found
     }
-    this.modeMags[this.kit][cur] = this.mags[this.kit]
-    this.ammoModes[this.kit] = next
-    this.mags[this.kit] = this.modeMags[this.kit][next]
+    if (base.id === 'm77') {
+      // M-77 Sawblade [B] rotates the magnetic launch rail angle — all 3 orientations share the exact same disc drum!
+      const sharedMag = this.mags[this.kit]
+      for (let i = 0; i < count; i++) this.modeMags[this.kit][i] = sharedMag
+      this.ammoModes[this.kit] = next
+      this.mags[this.kit] = sharedMag
+    } else {
+      this.modeMags[this.kit][cur] = this.mags[this.kit]
+      this.ammoModes[this.kit] = next
+      this.mags[this.kit] = this.modeMags[this.kit][next]
+    }
     this.reload = 0
     this.reloadStage = 0
     this.fireLatch = false
@@ -5661,6 +5824,51 @@ export class Sandbox {
     this.bolters.length = 0
   }
 
+  private clearSawDiscs() {
+    for (const d of this.sawDiscs) this.fx.releaseSawDisc(d.visual)
+    this.sawDiscs.length = 0
+    this.fx.hideSawPreview()
+  }
+
+  private clearSlags() {
+    for (const s of this.slags) this.fx.releaseSlag(s.visual)
+    this.slags.length = 0
+  }
+
+  private clearDisintegrations() {
+    for (const d of this.disintegrations) {
+      clearDisintegrateRig(d.target.model)
+      if (d.target.bisectRig) clearDisintegrateRig(d.target.bisectRig)
+    }
+    this.disintegrations.length = 0
+  }
+
+  private cleanupSpecialCorpseState(t: AnatomicalTarget) {
+    for (let i = this.disintegrations.length - 1; i >= 0; i--) {
+      if (this.disintegrations[i].target === t) this.disintegrations.splice(i, 1)
+    }
+    if (t.bisectRagdoll) {
+      t.bisectRagdoll.destroy()
+      t.bisectRagdoll = undefined
+    }
+    if (t.bisectRig) {
+      this.gore.clearWoundsFor(t.bisectRig.root)
+      this.scene.remove(t.bisectRig.root)
+      disposeSoldier(t.bisectRig)
+      t.bisectRig = undefined
+    }
+    if (t.bisectSeamMat) {
+      t.bisectSeamMat.dispose()
+      t.bisectSeamMat = undefined
+    }
+    t.bisectSeamGlowU = undefined
+    t.bisectDelay = undefined
+    t.charCoolTimer = 0
+    clearCharredRig(t.model)
+    clearDisintegrateRig(t.model)
+    clearBisectionRig(t.model)
+  }
+
   private clearNovaDrones() {
     for (const dr of this.novaDrones) this.fx.releaseNovaDrone(dr.visual)
     this.novaDrones.length = 0
@@ -5711,6 +5919,7 @@ export class Sandbox {
 
   private removeCorpse(c: Corpse) {
     this.destroyFrozenCollider(c)
+    this.cleanupSpecialCorpseState(c)
     c.ragdoll?.destroy()
     c.ragdoll = undefined
     this.gore.clearWoundsFor(c.model.root)
@@ -5739,10 +5948,19 @@ export class Sandbox {
       corpseYaw: b.corpseYaw,
       thermalDeath: b.thermalDeath,
       ragdoll: b.ragdoll,
+      bisectRig: b.bisectRig,
+      bisectRagdoll: b.bisectRagdoll,
+      bisectSeamMat: b.bisectSeamMat,
+      bisectSeamGlowU: b.bisectSeamGlowU,
+      bisectDelay: b.bisectDelay,
+      charCoolTimer: b.charCoolTimer,
       frozenBody: b.frozenBody,
       frozenCollider: b.frozenCollider,
       cryoMistTimer: b.cryoMistTimer,
       age: b.corpseAge,
+    }
+    for (let i = 0; i < this.disintegrations.length; i++) {
+      if (this.disintegrations[i].target === b) this.disintegrations[i].target = corpse
     }
     if (corpse.frozenCollider) {
       this.frozenByColliderHandle.set(corpse.frozenCollider.handle, corpse)
@@ -5761,6 +5979,13 @@ export class Sandbox {
     b.anatomy = createAnatomy(b.spec.plateMax, b.spec.helmetMax)
     b.shade = shadow(this.scene, b.home.x, b.home.z, 1.56, 1.04)
     b.ragdoll = undefined
+    b.bisectRig = undefined
+    b.bisectRagdoll = undefined
+    b.bisectSeamMat = undefined
+    b.bisectSeamGlowU = undefined
+    b.bisectDelay = undefined
+    b.charCoolTimer = 0
+    b.burnPlumeTimer = 0
     b.frozenBody = undefined
     b.frozenCollider = undefined
     b.cryoMistTimer = 0
@@ -5778,6 +6003,7 @@ export class Sandbox {
       }
     }
     this.destroyFrozenCollider(b)
+    this.cleanupSpecialCorpseState(b)
     b.ragdoll?.destroy()
     b.ragdoll = undefined
     this.gore.clearWoundsFor(b.model.root)
@@ -5796,6 +6022,7 @@ export class Sandbox {
       if (this.singularities[i].directBot === b) this.singularities[i].directBot = undefined
     }
     this.destroyFrozenCollider(b)
+    this.cleanupSpecialCorpseState(b)
     b.ragdoll?.destroy()
     b.ragdoll = undefined
     this.gore.clearWoundsFor(b.model.root)
@@ -5893,6 +6120,9 @@ export class Sandbox {
     this.clearGrenades()
     this.clearRockets()
     this.clearBolters()
+    this.clearSawDiscs()
+    this.clearSlags()
+    this.clearDisintegrations()
     this.clearNovaDrones()
     this.clearSingularities()
     this.fx.resetLasers()
@@ -6047,9 +6277,11 @@ export class Sandbox {
       if (this.singularities[i].directBot === b) this.singularities[i].directBot = undefined
     }
     this.destroyFrozenCollider(b)
+    this.cleanupSpecialCorpseState(b)
     b.ragdoll?.destroy()
     b.ragdoll = undefined
     b.cryoMistTimer = 0
+    b.burnPlumeTimer = 0
     b.body.setEnabled(true)
     b.collider.setEnabled(true)
     b.collider.setCollisionGroups(PLAYER_BOT_GROUPS)
@@ -6159,6 +6391,11 @@ export class Sandbox {
       this.novaDronesLaunched =
       this.heDronesLaunched =
       this.novaVaporizations =
+      this.sawBisections =
+      this.sawRicochets =
+      this.burnKills =
+      this.breacherCarves =
+      this.disintegrationKills =
       this.heWallsBreached =
       this.rocketsIntercepted =
       this.rocketsDeflected =
@@ -6448,6 +6685,9 @@ export class Sandbox {
     this.grenades = []
     this.rockets = []
     this.clearBolters()
+    this.clearSawDiscs()
+    this.clearSlags()
+    this.clearDisintegrations()
     this.clearNovaDrones()
     this.clearSingularities()
     this.hitIndicators = []
@@ -7666,14 +7906,19 @@ export class Sandbox {
     for (let i = 0; i < this.bots.length; i++) {
       const b = this.bots[i]
       if (b.team === 'friendly' && b.anatomy.alive && !this.settings.friendlyFire) continue
+      if (b.anatomy.disintegrating || b.anatomy.disintegrated) continue
       if ((b.anatomy.alive && !b.ai.extracted) || (!b.anatomy.alive && !b.corpseCleared)) out.push(b)
     }
-    for (let i = 0; i < this.corpses.length; i++) out.push(this.corpses[i])
+    for (let i = 0; i < this.corpses.length; i++) {
+      const c = this.corpses[i]
+      if (!c.anatomy.disintegrating && !c.anatomy.disintegrated) out.push(c)
+    }
     return out
   }
 
   private isTargetActive(t: AnatomicalTarget): boolean {
     if (!t.model.root.parent) return false
+    if (t.anatomy.disintegrating || t.anatomy.disintegrated) return false
     if ('body' in t) {
       return (
         (t.anatomy.alive && !t.ai.extracted) ||
@@ -9371,6 +9616,7 @@ export class Sandbox {
     this.blastFrozenStatues(blastPos, 5.4, 'grenade')
     for (const c of this.corpses) {
       c.ragdoll?.applyBlastImpulse(blastPos, 7.2, 15)
+      c.bisectRagdoll?.applyBlastImpulse(blastPos, 7.2, 15)
     }
     const barrelBotCount = this.bots.length
     for (let bi = 0; bi < barrelBotCount; bi++) {
@@ -9378,6 +9624,7 @@ export class Sandbox {
       if (b.ai.extracted) continue
       if (!b.anatomy.alive) {
         b.ragdoll?.applyBlastImpulse(blastPos, 7.2, 15)
+        b.bisectRagdoll?.applyBlastImpulse(blastPos, 7.2, 15)
         continue
       }
       const bPos = vec(b.body.translation())
@@ -12331,17 +12578,25 @@ export class Sandbox {
               ? 24
               : gun.modeId === 'singularity'
                 ? 68
-                : gun.id === 'p42'
-                  ? 13
-                  : gun.id === 'x4'
-                    ? 14
-                    : gun.id === 'vx07'
-                      ? 34
-                      : gun.id === 'sg12'
-                        ? 42
-                        : gun.id === 'k50'
-                          ? 72
-                          : 76
+                : gun.modeId === 'dragons_breath'
+                  ? 48
+                  : gun.modeId === 'breacher'
+                    ? 58
+                    : gun.modeId === 'disintegrator'
+                      ? 16
+                      : gun.id === 'm77'
+                        ? 26
+                        : gun.id === 'p42'
+                          ? 13
+                          : gun.id === 'x4'
+                            ? 14
+                            : gun.id === 'vx07'
+                              ? 34
+                              : gun.id === 'sg12'
+                                ? 42
+                                : gun.id === 'k50'
+                                  ? 72
+                                  : 76
       this.emitMissionNoise(this.eye, noiseRadius, true)
     }
 
@@ -12387,8 +12642,20 @@ export class Sandbox {
           ? 0.055
           : 0.085,
     )
-    if (gun.id !== 'x4' && gun.modeId !== 'cryo' && gun.modeId !== 'singularity') {
-      this.fx.muzzleSmoke(muzzle, baseDir, gun.id === 'k50' || gun.id === 'sg12' || gun.modeId === 'bolter')
+    if (
+      gun.id !== 'x4' &&
+      gun.id !== 'm77' &&
+      gun.modeId !== 'cryo' &&
+      gun.modeId !== 'singularity' &&
+      gun.modeId !== 'dragons_breath'
+    ) {
+      this.fx.muzzleSmoke(
+        muzzle,
+        baseDir,
+        gun.id === 'k50' || gun.id === 'sg12' || gun.modeId === 'bolter' || gun.modeId === 'breacher',
+      )
+    } else if (gun.modeId === 'dragons_breath') {
+      this.fx.dragonFireMuzzle(muzzle, baseDir)
     } else if (gun.modeId === 'cryo') {
       // Cold frosty sublimation plume from muzzle!
       this.fx.smoke(muzzle.clone().addScaledVector(baseDir, 0.14), baseDir.clone().multiplyScalar(2.4), {
@@ -12428,6 +12695,50 @@ export class Sandbox {
     const headGrace = this.effectiveHeadGrace()
     const crouchSpreadMul = T.MathUtils.lerp(1, 0.65, this.crouch)
     const crouchRecoilMul = T.MathUtils.lerp(1, 0.78, this.crouch)
+
+    // --- NEW WEAPON: M-77 SAWBLADE (EXACT-PLANE BISECTION + 3x RICOCHET DISC LAUNCHER) ---
+    if (gun.id === 'm77') {
+      this.spawnSawDisc(muzzle, baseDir, right, camUp, gun)
+      this.pitch = Math.min(
+        1.45,
+        this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult * crouchRecoilMul,
+      )
+      this.matrixSynced.clear()
+      return
+    }
+
+    // --- ALT AMMO MODE: SG-12 DRAGON'S BREATH (BOUNCING MOLTEN MAGNESIUM SLAG) ---
+    if (gun.modeId === 'dragons_breath') {
+      this.fireDragonsBreath(gun, muzzle, baseDir, right, camUp, crouchSpreadMul)
+      this.pitch = Math.min(
+        1.45,
+        this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult * crouchRecoilMul,
+      )
+      this.matrixSynced.clear()
+      return
+    }
+
+    // --- ALT AMMO MODE: SG-12 BREACHER SLUG (CSG WALL/COVER CARVING SABOT) ---
+    if (gun.modeId === 'breacher') {
+      this.fireBreacherSlug(gun, muzzle, baseDir, right, camUp, vitalGrace, headGrace, crouchSpreadMul)
+      this.pitch = Math.min(
+        1.45,
+        this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult * crouchRecoilMul,
+      )
+      this.matrixSynced.clear()
+      return
+    }
+
+    // --- ALT AMMO MODE: X-4 MAX-SETTING PHASE DISINTEGRATOR (SKELETAL FLASH + ZERO-CORPSE DISSOLVE) ---
+    if (gun.modeId === 'disintegrator') {
+      this.fireDisintegrator(gun, muzzle, baseDir, vitalGrace, headGrace)
+      this.pitch = Math.min(
+        1.45,
+        this.pitch + gun.recoilPitch * this.settings.recoil * this.archetype.recoilMult * crouchRecoilMul,
+      )
+      this.matrixSynced.clear()
+      return
+    }
 
     // --- ALT AMMO MODE 1: VX-07 18mm MASS-REACTIVE BOLTER MICRO-RPG ---
     if (gun.modeId === 'bolter') {
@@ -13417,6 +13728,7 @@ export class Sandbox {
             const unit = dSq > 1e-10 ? center.clone().sub(pos).divideScalar(Math.sqrt(dSq)) : this.forward
             if (!opts.cone || unit.dot(this.forward) >= 0.44) {
               item.ragdoll.applyBlastImpulse(pos, radius, power * 0.72)
+              item.bisectRagdoll?.applyBlastImpulse(pos, radius, power * 0.72)
               this.fx.burst(center, opts.color ?? 0xffd461, 8, 4)
             }
           }
@@ -14488,6 +14800,7 @@ export class Sandbox {
     }
     for (const c of this.corpses) {
       c.ragdoll?.applyBlastImpulse(blastPos, 8.2, 18)
+      c.bisectRagdoll?.applyBlastImpulse(blastPos, 8.2, 18)
     }
     this.blastFrozenStatues(blastPos, 5.8, 'grenade', intercepted || rk.deflected)
     const friendlyHostile = intercepted || rk.deflected
@@ -14497,6 +14810,7 @@ export class Sandbox {
       if (b.ai.extracted) continue
       if (!b.anatomy.alive) {
         b.ragdoll?.applyBlastImpulse(blastPos, 8.2, 18)
+        b.bisectRagdoll?.applyBlastImpulse(blastPos, 8.2, 18)
         continue
       }
       const hurtsTarget = friendlyHostile
@@ -15731,6 +16045,7 @@ export class Sandbox {
 
     for (const c of this.corpses) {
       c.ragdoll?.applyBlastImpulse(impactPt, 4.2, 13)
+      c.bisectRagdoll?.applyBlastImpulse(impactPt, 4.2, 13)
     }
 
     // Secondary splash on adjacent living soldiers (tight 2.35m radius!)
@@ -15740,6 +16055,7 @@ export class Sandbox {
       if (b === directTarget || b.ai.extracted) continue
       if (!b.anatomy.alive) {
         b.ragdoll?.applyBlastImpulse(impactPt, 4.2, 13)
+        b.bisectRagdoll?.applyBlastImpulse(impactPt, 4.2, 13)
         continue
       }
       const bPos = vec(b.body.translation())
@@ -15916,6 +16232,1191 @@ export class Sandbox {
     this.matrixSynced.clear()
   }
 
+  // ============================================================================
+  // M-77 SAWBLADE: SPINNING DISC LAUNCH, 3x RICOCHET, LASER PREVIEW & EXACT-PLANE BISECTION
+  // ============================================================================
+
+  private computeSawPlaneNormal(dir: Vec, right: Vec, camUp: Vec, modeId: AmmoModeId): Vec {
+    const n = new V()
+    if (modeId === 'saw_vert') {
+      n.copy(right)
+    } else if (modeId === 'saw_diag') {
+      n.copy(camUp).multiplyScalar(Math.SQRT1_2).addScaledVector(right, Math.SQRT1_2)
+    } else {
+      n.copy(camUp)
+    }
+    // Orthonormalize against flight direction
+    n.addScaledVector(dir, -n.dot(dir))
+    if (n.lengthSq() < 1e-6) n.set(0, 1, 0)
+    else n.normalize()
+    return n
+  }
+
+  private orientSawDiscVisual(d: PlayerSawDisc) {
+    // Disc mesh lies flat in its local XZ plane (normal = local +Y)
+    const up = d.planeNormal
+    const fwd = d.dir
+    const side = new V().crossVectors(up, fwd)
+    if (side.lengthSq() < 1e-6) side.set(1, 0, 0)
+    else side.normalize()
+    const orthoFwd = new V().crossVectors(side, up).normalize()
+    const m = new T.Matrix4().makeBasis(side, up, orthoFwd)
+    d.visual.root.quaternion.setFromRotationMatrix(m)
+    d.visual.disc.rotation.y = d.spinAngle
+  }
+
+  private spawnSawDisc(muzzle: Vec, baseDir: Vec, right: Vec, camUp: Vec, gun: ResolvedFirearmSpec) {
+    let visual = this.fx.acquireSawDisc()
+    if (!visual && this.sawDiscs.length > 0) {
+      const oldest = this.sawDiscs.shift()!
+      this.fx.releaseSawDisc(oldest.visual)
+      visual = this.fx.acquireSawDisc()
+    }
+    if (!visual) return
+    const dir = baseDir.clone().normalize()
+    const planeNormal = this.computeSawPlaneNormal(dir, right, camUp, gun.modeId)
+    const start = this.eye.clone().addScaledVector(dir, 0.52)
+    const disc: PlayerSawDisc = {
+      visual,
+      pos: start.clone(),
+      previous: start.clone(),
+      dir,
+      planeNormal,
+      speed: 48,
+      life: 2.6,
+      bouncesLeft: 3,
+      spinAngle: 0,
+      embedded: false,
+      embedTimer: 0,
+      sparkAccum: 0,
+      colorHex: gun.opticColor,
+      hitTargets: new Set<AnatomicalTarget>(),
+    }
+    visual.root.position.copy(start)
+    this.orientSawDiscVisual(disc)
+    this.fx.line(muzzle, start, gun.opticColor, 0.02, 0.09)
+    this.sawDiscs.push(disc)
+  }
+
+  private copyRigPoseForBisection(src: SoldierRig, dst: SoldierRig, anatomy: AnatomyState) {
+    dst.root.position.copy(src.root.position)
+    dst.root.quaternion.copy(src.root.quaternion)
+    dst.pelvis.position.copy(src.pelvis.position)
+    dst.pelvis.quaternion.copy(src.pelvis.quaternion)
+    dst.body.position.copy(src.body.position)
+    dst.body.quaternion.copy(src.body.quaternion)
+    dst.head.position.copy(src.head.position)
+    dst.head.quaternion.copy(src.head.quaternion)
+    for (let i = 0; i < 2; i++) {
+      dst.arms[i].position.copy(src.arms[i].position)
+      dst.arms[i].quaternion.copy(src.arms[i].quaternion)
+      dst.forearms[i].position.copy(src.forearms[i].position)
+      dst.forearms[i].quaternion.copy(src.forearms[i].quaternion)
+      dst.legs[i].position.copy(src.legs[i].position)
+      dst.legs[i].quaternion.copy(src.legs[i].quaternion)
+      dst.shins[i].position.copy(src.shins[i].position)
+      dst.shins[i].quaternion.copy(src.shins[i].quaternion)
+    }
+    dst.head.visible = anatomy.headIntact
+    dst.headgear.visible = src.headgear.visible
+    dst.headgearDamaged.visible = src.headgearDamaged.visible
+    dst.plateIntact.visible = src.plateIntact.visible
+    dst.plateDamaged.visible = src.plateDamaged.visible
+    dst.plateBreached.visible = src.plateBreached.visible
+    dst.torsoIntact.visible = src.torsoIntact.visible
+    dst.torsoDamaged.visible = src.torsoDamaged.visible
+    dst.torsoRuptured.visible = src.torsoRuptured.visible
+    dst.arms[0].visible = !anatomy.severed.armR
+    dst.arms[1].visible = !anatomy.severed.armL
+    dst.legs[0].visible = !anatomy.severed.legR
+    dst.legs[1].visible = !anatomy.severed.legL
+    dst.weaponMount.visible = false
+    dst.muzzleFlash.visible = false
+    dst.vitalOverlay.head.visible = false
+    dst.vitalOverlay.heart.visible = false
+    dst.vitalOverlay.graceRing.visible = false
+    dst.root.updateMatrixWorld(true)
+  }
+
+  /**
+   * M-77 Sawblade Signature Kill: cleanly cuts a Super Soldier in half right along the disc's exact 3D impact plane!
+   * Holds a dramatic 0.21s Bullet-Time slide beat where the severed half glides sideways along the glowing cut plane
+   * while arterial mist erupts, before releasing BOTH severed halves as independent Rapier3D physics ragdolls!
+   */
+  private bisectBot(b: Bot, hitPoint: Vec, discDir: Vec, planeNormal: Vec, cutColorHex: number) {
+    if (!b.anatomy.alive) return
+    if (b.team === 'friendly' && !this.settings.friendlyFire) return
+    const pos = vec(b.body.translation())
+    this.syncBotPose(b, pos, true)
+    b.model.root.updateMatrixWorld(true)
+
+    b.anatomy.alive = false
+    b.anatomy.bisected = true
+    b.anatomy.deathWeapon = 'm77'
+    b.anatomy.deathZone = 'vitals'
+    b.anatomy.deathPoolMode = 'bleed'
+    b.anatomy.bleedTrauma += 1.9
+    b.thermalDeath = false
+    b.corpseAge = 0
+    b.corpseCleared = false
+    b.hp = 0
+    b.dead = b.team === 'friendly' || b.isReinforcement ? Infinity : Math.max(0, this.settings.respawnTime)
+    b.burstLeft = 0
+    b.muzzleTimer = 0
+    b.ai.laserTime = 0
+    b.ai.rocketWindup = 0
+    b.ai.grenadeWindup = 0
+    b.ai.qrfCallTimer = 0
+    b.ai.fastRopeTimer = 0
+    b.ai.coverId = -1
+    b.ai.coverCrouch = 0
+    b.model.muzzleFlash.visible = false
+    b.model.vitalOverlay.head.visible = false
+    b.model.vitalOverlay.heart.visible = false
+    b.model.vitalOverlay.graceRing.visible = false
+
+    b.collider.setEnabled(false)
+    b.collider.setCollisionGroups(0)
+    b.collider.setSolverGroups(0)
+    b.body.setEnabled(false)
+    b.corpsePos.copy(pos)
+    b.corpseYaw = b.model.root.rotation.y
+    b.corpseGroundY = Math.max(0.016, pos.y - 0.974)
+    this.dropWeapon(b, discDir, 6.5)
+
+    // Ensure consistent cut normal orientation (prefer +Y for horizontal/diagonal so Half A = upper sliding half!)
+    const cutNorm = planeNormal.clone().normalize()
+    if (cutNorm.y < -0.15) cutNorm.negate()
+    const slideDir = discDir.clone().addScaledVector(cutNorm, -discDir.dot(cutNorm))
+    if (slideDir.lengthSq() < 1e-4) slideDir.set(1, 0, 0)
+    else slideDir.normalize()
+
+    // Spawn twin rig in exact mid-action pose for the second severed half!
+    const bisectRig = createSoldierTarget(b.role, b.slotIndex, b.team)
+    this.copyRigPoseForBisection(b.model, bisectRig, b.anatomy)
+    this.scene.add(bisectRig.root)
+
+    const seamGlowU = { value: 1.0 }
+    const seamRingMat = new T.MeshBasicMaterial({
+      color: new T.Color(cutColorHex).multiplyScalar(3.4),
+      transparent: true,
+      opacity: 0.95,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+
+    const halfA = applyBisectionHalf(b.model, hitPoint, cutNorm, 1, seamGlowU, seamRingMat)
+    const halfB = applyBisectionHalf(bisectRig, hitPoint, cutNorm, -1, seamGlowU, seamRingMat)
+
+    b.bisectRig = bisectRig
+    b.bisectSeamMat = seamRingMat
+    b.bisectSeamGlowU = seamGlowU
+    b.bisectDelay = {
+      elapsed: 0,
+      duration: 0.21,
+      released: false,
+      slideDir,
+      planeNormal: cutNorm,
+      hitPoint: hitPoint.clone(),
+      baseOriginA: b.model.root.position.clone(),
+      halfABones: halfA.keptBones,
+      halfASplit: halfA.splitBones,
+      halfBBones: halfB.keptBones,
+      halfBSplit: halfB.splitBones,
+      baseVel: b.velocity.clone(),
+      headgearOn: b.anatomy.headgearOn,
+      floorY: b.corpseGroundY,
+    }
+
+    // Incandescent razor cut seam flash + massive arterial exit mist & gore spray!
+    this.fx.sawBisectFlash(hitPoint, slideDir, cutColorHex)
+    const goreMul = 2.05 * this.archetype.goreScale * this.settings.gore
+    const bisectFloor = this.probeStaticFloor(hitPoint.x, hitPoint.y + 0.3, hitPoint.z, 3.6) ?? undefined
+    this.gore.spray(hitPoint, slideDir, goreMul, true, false, 0.95, 'blade', undefined, bisectFloor)
+    this.gore.spray(hitPoint, cutNorm, goreMul * 0.72, false, false, 0.6, 'blade', undefined, bisectFloor)
+    this.triggerLensBlood(hitPoint, 1.35)
+    this.triggerJuice(0.032, 0.44)
+
+    if (b.team === 'friendly') {
+      this.friendlyCasualties++
+      this.say(`ALLY DOWN  /  ${b.spec.label}`, 1.6)
+    } else {
+      this.kills++
+      this.vitalKills++
+      this.dismemberments++
+      this.sawBisections++
+      this.focus = Math.min(this.archetype.btMaxFocus, this.focus + this.archetype.btKillRefund)
+      this.telemetry.recordKill(this.worldTime, 'm77', 'vitals', b.corpsePos)
+      if (this.isMissionMode) {
+        const views = this.buildMissionBotViews()
+        if (this.territory.active) {
+          const tk = this.territory.onBotKilled(b.ai.baseId, this.eye, b.corpsePos, false, false, views, this.sector)
+          if (tk.spawnReservesBaseId) this.spawnTerritoryBaseReserves(tk.spawnReservesBaseId)
+        } else {
+          const mKill = this.mission.onBotKilled(
+            { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
+            true,
+            views,
+            this.sector,
+            this.eye,
+            false,
+            { victimPos: b.corpsePos, loudKill: false },
+          )
+          const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+          const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
+          if (mKill.hvtDone) {
+            this.fx.audio.uiCue('objectiveDone')
+            this.say(
+              mKill.exfilUnlocked
+                ? `${hvtRoleUpper} BISECTED  /  PROCEED TO EXTRACTION PAD`
+                : `HVT BISECTED  /  ${hvtUpper} NEUTRALIZED`,
+              2.8,
+            )
+          } else if (mKill.vipBreakout) {
+            this.deployBreakoutSmoke()
+            this.fx.audio.uiCue('vipBreakout')
+            this.fx.radioChirp('flank')
+            this.say(`VIP BODYGUARD BISECTED  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+          } else if (mKill.exfilUnlocked) {
+            this.fx.audio.uiCue('objectiveDone')
+            this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
+          }
+        }
+      }
+      if (this.settings.hostile) {
+        const members = this.buildSquadViews(false, false, 'enemy')
+        if (this.squad.recordCasualty(b.corpsePos, this.worldTime, members) && this.squad.canRadio(this.worldTime, 1.8)) {
+          this.fx.radioChirp('manDown')
+        }
+      }
+    }
+
+    this.setHitFeedback('SAWBLADE · CLEAN BISECTION', true, false, 'critical')
+    this.recordHitReport(b, 'vitals', { lethal: true, severed: true })
+  }
+
+  /** Release both severed halves into live independent Rapier3D physics ragdolls right after the Bullet-Time slide beat! */
+  private releaseBisectRagdolls(t: AnatomicalTarget) {
+    const bd = t.bisectDelay
+    if (!bd || bd.released) return
+    bd.released = true
+    t.model.root.updateMatrixWorld(true)
+    if (t.bisectRig) t.bisectRig.root.updateMatrixWorld(true)
+
+    const boundsLimit = Math.max(22.5, this.sector.boundsRadius - 2)
+    t.ragdoll?.destroy()
+    t.ragdoll = new Ragdoll(this.world, t.model, t.anatomy, {
+      zone: 'vitals',
+      hitPoint: bd.hitPoint,
+      dir: bd.slideDir,
+      impulse: 5.2,
+      baseVelocity: bd.baseVel,
+      role: t.role,
+      impactStyle: 'blade',
+      slashTangent: bd.slideDir,
+      headgearOn: bd.headgearOn,
+      floorY: bd.floorY,
+      boundsLimit,
+      rand: () => this.physicsRng.next(),
+      includeBones: bd.halfABones,
+      bisectHalf: { normal: bd.planeNormal, side: 1, splitBones: bd.halfASplit },
+    })
+    const partVelA = bd.slideDir.clone().multiplyScalar(2.9).addScaledVector(bd.planeNormal, 1.25)
+    t.ragdoll.applyUniformVelocityImpulse(partVelA, new V((this.rand() - 0.5) * 3.4, (this.rand() - 0.5) * 2.8, (this.rand() - 0.5) * 3.4))
+
+    if (t.bisectRig) {
+      t.bisectRagdoll?.destroy()
+      t.bisectRagdoll = new Ragdoll(this.world, t.bisectRig, t.anatomy, {
+        zone: 'vitals',
+        hitPoint: bd.hitPoint,
+        dir: bd.slideDir.clone().negate(),
+        impulse: 2.2,
+        baseVelocity: bd.baseVel.clone().multiplyScalar(0.5),
+        role: t.role,
+        impactStyle: 'blade',
+        slashTangent: bd.slideDir.clone().negate(),
+        headgearOn: bd.headgearOn,
+        floorY: bd.floorY,
+        boundsLimit,
+        rand: () => this.physicsRng.next(),
+        includeBones: bd.halfBBones,
+        bisectHalf: { normal: bd.planeNormal, side: -1, splitBones: bd.halfBSplit },
+      })
+      const partVelB = bd.slideDir.clone().multiplyScalar(-0.65).addScaledVector(bd.planeNormal, -0.45)
+      t.bisectRagdoll.applyUniformVelocityImpulse(partVelB)
+    }
+    const bisectFloor = this.probeStaticFloor(bd.hitPoint.x, bd.hitPoint.y + 0.3, bd.hitPoint.z, 3.6) ?? undefined
+    this.gore.spray(bd.hitPoint, bd.slideDir, 1.5 * this.settings.gore, true, false, 0.7, 'blade', undefined, bisectFloor)
+  }
+
+  private updateSawDiscs(worldDt: number) {
+    if (!this.sawDiscs.length || worldDt <= 0) return
+    const targets = this.collectTargets()
+    this.matrixSynced.clear()
+
+    for (let i = this.sawDiscs.length - 1; i >= 0; i--) {
+      const d = this.sawDiscs[i]
+      d.previous.copy(d.pos)
+
+      if (d.embedded) {
+        d.embedTimer -= worldDt
+        const rpm = Math.max(0, d.embedTimer / 2.2)
+        d.spinAngle += worldDt * (38 * rpm * rpm)
+        d.visual.disc.rotation.y = d.spinAngle
+        d.sparkAccum += worldDt
+        if (rpm > 0.15 && d.sparkAccum >= 0.08) {
+          d.sparkAccum = 0
+          this.fx.burst(d.pos, 0xffaa44, 4, 4.8 * rpm)
+        }
+        if (d.embedTimer <= 0) {
+          this.fx.releaseSawDisc(d.visual)
+          this.sawDiscs.splice(i, 1)
+        }
+        continue
+      }
+
+      d.life -= worldDt
+      if (d.life <= 0) {
+        this.fx.releaseSawDisc(d.visual)
+        this.sawDiscs.splice(i, 1)
+        continue
+      }
+
+      d.spinAngle += worldDt * 64
+      const stepLen = d.speed * worldDt
+      const envHit = this.rayEnvironment(d.pos, d.dir, stepLen + 0.08)
+      const maxStepDist = envHit ? envHit.timeOfImpact : stepLen
+
+      // Intercept mid-air enemy grenades & rockets!
+      for (let gi = this.grenades.length - 1; gi >= 0; gi--) {
+        const gr = this.grenades[gi]
+        this._fireToBot.copy(gr.pos).sub(d.pos)
+        const proj = this._fireToBot.dot(d.dir)
+        if (proj >= -0.1 && proj <= maxStepDist + 0.1) {
+          const perpSq = this._fireToBot.lengthSq() - proj * proj
+          if (perpSq <= 0.36 * 0.36) {
+            this.detonateGrenade(gr, true)
+            this.grenadesIntercepted++
+          }
+        }
+      }
+
+      // Slice cleanly through EVERY anatomical target along this step (multi-target penetration!)
+      for (let ti = 0; ti < targets.length; ti++) {
+        const t = targets[ti]
+        if (d.hitTargets.has(t) || !this.isTargetActive(t)) continue
+        const alive = t.anatomy.alive && 'body' in t
+        if (alive) this._fireToBot.copy(t.body.translation())
+        else this._fireToBot.copy(t.corpsePos)
+        this._fireToBot.sub(d.pos)
+        const proj = this._fireToBot.dot(d.dir)
+        const wideEnv = !alive || isDowned(t.anatomy)
+        const pad = wideEnv ? 2.1 : 1.15
+        if (proj < -pad || proj > maxStepDist + pad) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq > (wideEnv ? 4.2 : 1.75)) continue
+
+        this.syncTargetForRaycast(t)
+        const hit = raycastAnatomy(d.pos, d.dir, maxStepDist + 0.15, t.model, t.anatomy, 0.12, 0.06, true, true)
+        if (!hit) continue
+        d.hitTargets.add(t)
+
+        if (t.anatomy.frozen) {
+          this.shatterFrozenTarget(t, hit.point, d.dir, true)
+          continue
+        }
+
+        if (alive && 'body' in t) {
+          const z = hit.zone
+          const isLimb = z === 'armR' || z === 'armL' || z === 'legR' || z === 'legL'
+          // Check if the saw path also passes through head/vitals/torso behind a struck limb!
+          let hitsCore = !isLimb
+          if (isLimb) {
+            const coreCheck = raycastAnatomy(
+              d.pos,
+              d.dir,
+              maxStepDist + 0.85,
+              t.model,
+              t.anatomy,
+              0.12,
+              0.06,
+              false,
+              true,
+            )
+            if (coreCheck && (coreCheck.zone === 'head' || coreCheck.zone === 'vitals' || coreCheck.zone === 'torso')) {
+              hitsCore = true
+              hit.point.copy(coreCheck.point)
+            }
+          }
+          if (hitsCore) {
+            this.bisectBot(t, hit.point, d.dir, d.planeNormal, d.colorHex)
+          } else {
+            // Pure limb-only graze: slice the struck limb cleanly right off while Super Soldier survives & clots!
+            const limbZone = z as LimbZone
+            if (!t.anatomy.severed[limbZone]) {
+              this.severLimb(t, limbZone, d.dir, 9.5, 1.8 * this.settings.gore, false, 'm77')
+              this.fx.audio.sawBisect(hit.point)
+              this.setHitFeedback('SAWBLADE · LIMB SEVERED', false, false, 'critical')
+            }
+          }
+        } else {
+          // Post-mortem cleave on an existing dead ragdoll!
+          this.applyAnatomicalHit(t, hit.zone, hit.point, d.dir, hit.normal, hit.localPoint, {
+            limbDamage: 220,
+            limbDismember: 'instant',
+            headTrauma: 'decapitate',
+            chestRupture: false,
+            armorPen: 2.8,
+            torsoDamage: 120,
+            stagger: 0.4,
+            impulse: 8.5,
+            gorePower: 1.7,
+            gibScale: 0.75,
+            impactStyle: 'blade',
+            weaponKind: 'm77',
+            hitSubPart: hit.subPart,
+            hitPartObj: hit.partObj,
+          })
+          this.fx.audio.sawBisect(hit.point)
+        }
+      }
+
+      if (envHit) {
+        const impactPt = d.pos.clone().addScaledVector(d.dir, Math.max(0, envHit.timeOfImpact - 0.03))
+        const impactNorm = vec(envHit.normal).normalize()
+        const body = envHit.collider.parent()
+        if (body?.isDynamic() && body.isEnabled()) {
+          body.applyImpulseAtPoint(d.dir.clone().multiplyScalar(48), impactPt, true)
+        }
+        const isGlass = this.destructibles.isGlassCollider(envHit.collider)
+        const surf = this.surfaceAt(impactPt, impactNorm)
+        this.applyEnvironmentImpact(impactPt, impactNorm, d.dir, envHit.collider, 'm77', {
+          power: 1.45,
+          playAudio: false,
+        })
+        // Shattering glass lets the sawblade slice straight through without burning a bounce!
+        if (isGlass) {
+          d.pos.copy(impactPt).addScaledVector(d.dir, 0.14)
+          this.orientSawDiscVisual(d)
+          continue
+        }
+        // Check if we can ricochet (up to 3 bounces off solid concrete/metal/stone!)
+        const steepness = Math.abs(d.dir.dot(impactNorm))
+        if (d.bouncesLeft > 0 && (surf !== 'sand' || steepness < 0.78)) {
+          d.bouncesLeft--
+          this.sawRicochets++
+          d.hitTargets.clear() // Allow a bank-shot ricochet to catch enemies on the return path!
+          const newDir = d.dir.clone().addScaledVector(impactNorm, -2 * d.dir.dot(impactNorm)).normalize()
+          // Keep the cutting plane smoothly aligned through the bounce
+          d.planeNormal.addScaledVector(newDir, -d.planeNormal.dot(newDir))
+          if (d.planeNormal.lengthSq() < 1e-4) d.planeNormal.set(0, 1, 0)
+          else d.planeNormal.normalize()
+          d.dir.copy(newDir)
+          d.pos.copy(impactPt).addScaledVector(impactNorm, 0.06)
+          d.speed = Math.max(34, d.speed * 0.92)
+          this.fx.sawRicochetBurst(impactPt, impactNorm)
+          this.fx.line(d.previous, impactPt, d.colorHex, 0.022, 0.18)
+          this.orientSawDiscVisual(d)
+        } else {
+          // Embed spinning & sparking into the final surface!
+          d.pos.copy(impactPt).addScaledVector(impactNorm, 0.02)
+          d.embedded = true
+          d.embedTimer = 2.2
+          this.fx.sawRicochetBurst(impactPt, impactNorm)
+          this.orientSawDiscVisual(d)
+        }
+      } else {
+        d.pos.addScaledVector(d.dir, stepLen)
+        d.visual.root.position.copy(d.pos)
+        this.orientSawDiscVisual(d)
+        this.fx.line(d.previous, d.pos, d.colorHex, 0.018, 0.11)
+      }
+    }
+    this._targets.length = 0
+    this.matrixSynced.clear()
+  }
+
+  /** Project live 3-bounce holographic ricochet laser preview while holding RMB ADS on M-77 Sawblade! */
+  private updateSawLaserPreview() {
+    if (this.weaponId !== 'm77' || !this.aiming || this.reload > 0 || this.held || this.speeder.isRiding) {
+      this.fx.hideSawPreview()
+      return
+    }
+    const gun = this.currentFirearm()
+    const baseDir = this.aimDirection()
+    const right = new V(1, 0, 0).applyQuaternion(this.camera.quaternion)
+    const camUp = new V(0, 1, 0).applyQuaternion(this.camera.quaternion)
+    const planeNormal = this.computeSawPlaneNormal(baseDir, right, camUp, gun.modeId)
+    const muzzle = this.eye.clone().add(new V(0.11, -0.11, -0.68).applyQuaternion(this.camera.quaternion))
+    const points: Vec[] = [muzzle]
+    const bounceNormals: Vec[] = []
+    let curOrigin = this.eye.clone()
+    let curDir = baseDir.clone()
+    let remaining = 85
+
+    for (let bounce = 0; bounce < 4 && remaining > 0.5; bounce++) {
+      const hit = this.rayEnvironment(curOrigin, curDir, remaining)
+      if (!hit) {
+        points.push(curOrigin.clone().addScaledVector(curDir, remaining))
+        break
+      }
+      const pt = curOrigin.clone().addScaledVector(curDir, hit.timeOfImpact)
+      const n = vec(hit.normal).normalize()
+      points.push(pt)
+      remaining -= hit.timeOfImpact
+      if (bounce < 3) {
+        bounceNormals.push(n)
+        curDir = curDir.clone().addScaledVector(n, -2 * curDir.dot(n)).normalize()
+        curOrigin = pt.clone().addScaledVector(n, 0.05)
+      }
+    }
+    this.fx.updateSawPreview(points, bounceNormals, planeNormal, gun.opticColor)
+  }
+
+  // ============================================================================
+  // SG-12 DRAGON'S BREATH: BOUNCING MOLTEN MAGNESIUM SLAG & ANTI-CLOT BURNING
+  // ============================================================================
+
+  private fireDragonsBreath(
+    gun: ResolvedFirearmSpec,
+    muzzle: Vec,
+    baseDir: Vec,
+    right: Vec,
+    camUp: Vec,
+    crouchSpreadMul: number,
+  ) {
+    const spread = (this.aiming ? gun.adsSpread : gun.spread) * crouchSpreadMul
+    const count = gun.pellets
+    for (let p = 0; p < count; p++) {
+      let visual = this.fx.acquireSlag()
+      if (!visual && this.slags.length > 0) {
+        const oldest = this.slags.shift()!
+        this.fx.releaseSlag(oldest.visual)
+        visual = this.fx.acquireSlag()
+      }
+      if (!visual) break
+      const ang = this.rand() * Math.PI * 2
+      const rad = Math.sqrt(this.rand()) * spread
+      const dir = baseDir
+        .clone()
+        .addScaledVector(right, Math.cos(ang) * rad)
+        .addScaledVector(camUp, Math.sin(ang) * rad)
+        .normalize()
+      const start = this.eye.clone().addScaledVector(dir, 0.45)
+      const speed = 44 + this.rand() * 14
+      visual.root.position.copy(start)
+      this.fx.line(muzzle, start, 0xffd268, 0.016, 0.07)
+      this.slags.push({
+        visual,
+        pos: start,
+        previous: start.clone(),
+        vel: dir.multiplyScalar(speed),
+        life: 0.78 + this.rand() * 0.28,
+        bouncesLeft: 2,
+        trailAccum: 0,
+        hitBots: new Set<AnatomicalTarget>(),
+      })
+    }
+  }
+
+  private igniteBot(b: Bot, heatAdd: number, hitPt: Vec, dir: Vec) {
+    if (!b.anatomy.alive) return
+    if (b.team === 'friendly' && !this.settings.friendlyFire) return
+    const a = b.anatomy
+    // Rapidly melt ballistic armor plates & helmet!
+    if (a.plateHp > 0) {
+      a.plateHp = Math.max(0, a.plateHp - heatAdd * 0.95)
+      const broken = a.plateHp <= 0
+      b.model.plateIntact.visible = a.plateHp > a.plateMax * 0.48
+      b.model.plateDamaged.visible = a.plateHp > 0 && a.plateHp <= a.plateMax * 0.48
+      b.model.plateBreached.visible = broken
+      this.fx.phaserMelt(hitPt)
+      if (broken) this.setHitFeedback("DRAGON'S BREATH · ARMOR MELTED", false, false, 'armor')
+    }
+    if (a.helmetHp > 0 && a.headgearOn) {
+      a.helmetHp = Math.max(0, a.helmetHp - heatAdd * 0.65)
+      if (a.helmetHp <= 0) {
+        a.headgearOn = false
+        b.model.headgear.visible = false
+        b.model.headgearDamaged.visible = false
+      }
+    }
+
+    a.burnLevel = Math.min(100, a.burnLevel + heatAdd)
+    a.stagger = Math.max(a.stagger, 0.55)
+    a.staggerDir.copy(dir).setY(0)
+    b.poseDirty = true
+    b.burstLeft = 0
+    b.ai.laserTime = 0
+    b.ai.rocketWindup = 0
+    this.gore.thermalSpray(hitPt, dir.clone().negate(), 1.15 * this.settings.gore, false, 0.35)
+
+    if (!a.burning && a.burnLevel >= 42) {
+      a.burning = true
+      a.burnTimer = 1.95
+      b.burnPlumeTimer = 0
+      this.fx.burningPlume(hitPt)
+      this.setHitFeedback("DRAGON'S BREATH · IGNITED", false, false, 'critical')
+      this.recordHitReport(b, 'torso', { lethal: false, armorHit: a.plateHp > 0 })
+    } else if (a.burning) {
+      // Additional molten slag accelerates incineration!
+      a.burnTimer = Math.max(0.08, a.burnTimer - 0.38)
+    }
+  }
+
+  private incinerateBot(b: Bot) {
+    if (!b.anatomy.alive) return
+    const pos = vec(b.body.translation())
+    const chestPt = new V(pos.x, pos.y + 0.16, pos.z)
+    const fallDir = b.anatomy.staggerDir.lengthSq() > 1e-4 ? b.anatomy.staggerDir.clone().normalize() : new V(0, 0, -1)
+    b.anatomy.burning = false
+    b.anatomy.burnTimer = 0
+    b.anatomy.charred = 1.0
+    b.charCoolTimer = 6.5
+    this.applyAnatomicalHit(b, 'vitals', chestPt, fallDir, fallDir.clone().negate(), new V(0, 0.25, 0.12), {
+      limbDamage: 0,
+      limbDismember: 'none',
+      headTrauma: 'intact',
+      chestRupture: false,
+      armorPen: 3.0,
+      helmetDamage: 0,
+      torsoDamage: 40,
+      thermal: true,
+      armorMelt: 100,
+      stagger: 0.4,
+      impulse: 2.6,
+      gorePower: 1.2,
+      gibScale: 0.1,
+      exitSplatter: false,
+      impactStyle: 'thermal',
+      weaponKind: 'dragons_breath',
+    })
+    applyCharredRig(b.model, 1.0)
+    this.fx.burningPlume(chestPt)
+    if (b.team === 'enemy') {
+      this.burnKills++
+      this.setHitFeedback("DRAGON'S BREATH · INCINERATED", true, false, 'critical')
+    }
+  }
+
+  private updateSlags(worldDt: number) {
+    if (!this.slags.length || worldDt <= 0) return
+    const targets = this.collectTargets()
+    this.matrixSynced.clear()
+    const grav = this.settings.gravity * 0.72
+
+    for (let i = this.slags.length - 1; i >= 0; i--) {
+      const s = this.slags[i]
+      s.previous.copy(s.pos)
+      s.life -= worldDt
+      if (s.life <= 0) {
+        this.fx.releaseSlag(s.visual)
+        this.slags.splice(i, 1)
+        continue
+      }
+
+      s.vel.y -= grav * worldDt
+      const spd = s.vel.length()
+      if (spd < 1.2) {
+        this.fx.releaseSlag(s.visual)
+        this.slags.splice(i, 1)
+        continue
+      }
+      const dir = s.vel.clone().divideScalar(spd)
+      const stepLen = spd * worldDt
+      const envHit = this.rayEnvironment(s.pos, dir, stepLen + 0.06)
+      let bestDist = envHit ? envHit.timeOfImpact : stepLen
+      let hitTarget: AnatomicalTarget | undefined
+      let hitZone: ReturnType<typeof raycastAnatomy> = null
+
+      for (let ti = 0; ti < targets.length; ti++) {
+        const t = targets[ti]
+        if (s.hitBots.has(t) || !this.isTargetActive(t)) continue
+        const alive = t.anatomy.alive && 'body' in t
+        if (alive) this._fireToBot.copy(t.body.translation())
+        else this._fireToBot.copy(t.corpsePos)
+        this._fireToBot.sub(s.pos)
+        const proj = this._fireToBot.dot(dir)
+        if (proj < -0.8 || proj > bestDist + 0.8) continue
+        const perpSq = this._fireToBot.lengthSq() - proj * proj
+        if (perpSq > 2.2) continue
+        this.syncTargetForRaycast(t)
+        const hit = raycastAnatomy(s.pos, dir, bestDist, t.model, t.anatomy, 0.08, 0.04, false, true)
+        if (hit && hit.distance < bestDist) {
+          bestDist = hit.distance
+          hitTarget = t
+          hitZone = hit
+        }
+      }
+
+      if (hitTarget && hitZone) {
+        s.hitBots.add(hitTarget)
+        if (hitTarget.anatomy.frozen) {
+          // Molten magnesium melts frozen Cryo statues in a flash steam burst!
+          this.shatterFrozenTarget(hitTarget, hitZone.point, dir, true)
+          this.fx.smoke(hitZone.point, new V(0, 2.2, 0), {
+            color: 0xe6f8ff,
+            size: 0.72,
+            grow: 1.8,
+            life: 0.9,
+            opacity: 0.62,
+          })
+        } else if (hitTarget.anatomy.alive && 'body' in hitTarget) {
+          this.igniteBot(hitTarget, 24, hitZone.point, dir)
+          // Point-blank headshot/heart hit on unarmored target can still drop immediately into charred ragdoll
+          if ((hitZone.zone === 'head' || hitZone.zone === 'vitals') && hitTarget.anatomy.plateHp <= 0 && hitTarget.anatomy.burnLevel >= 78) {
+            this.incinerateBot(hitTarget)
+          }
+        } else {
+          // Scorches & chars already-downed corpses!
+          applyCharredRig(hitTarget.model, 0.9)
+          hitTarget.charCoolTimer = Math.max(hitTarget.charCoolTimer ?? 0, 5.0)
+          this.gore.thermalSpray(hitZone.point, hitZone.normal, 0.9, false, 0.25)
+        }
+        this.fx.line(s.previous, hitZone.point, 0xffaa28, 0.016, 0.1)
+        this.fx.releaseSlag(s.visual)
+        this.slags.splice(i, 1)
+        continue
+      }
+
+      if (envHit) {
+        const impactPt = s.pos.clone().addScaledVector(dir, Math.max(0, envHit.timeOfImpact - 0.02))
+        const impactNorm = vec(envHit.normal).normalize()
+        this.applyEnvironmentImpact(impactPt, impactNorm, dir, envHit.collider, 'dragons_breath', {
+          power: 0.85,
+          playAudio: false,
+          reducedParticles: true,
+        })
+        this.fx.line(s.previous, impactPt, 0xffae2c, 0.015, 0.11)
+        this.fx.burst(impactPt, 0xffbe38, 6, 6.2)
+        if (s.bouncesLeft > 0) {
+          s.bouncesLeft--
+          const dot = s.vel.dot(impactNorm)
+          s.vel.addScaledVector(impactNorm, -1.62 * dot).multiplyScalar(0.68)
+          s.pos.copy(impactPt).addScaledVector(impactNorm, 0.04)
+          s.visual.root.position.copy(s.pos)
+        } else {
+          this.fx.releaseSlag(s.visual)
+          this.slags.splice(i, 1)
+        }
+      } else {
+        s.pos.addScaledVector(s.vel, worldDt)
+        s.visual.root.position.copy(s.pos)
+        this.fx.line(s.previous, s.pos, 0xffb22e, 0.014, 0.085)
+        s.trailAccum += worldDt
+        if (s.trailAccum >= 0.055) {
+          s.trailAccum = 0
+          this.fx.smoke(s.pos, new V((this.rand() - 0.5) * 0.4, 0.65, (this.rand() - 0.5) * 0.4), {
+            color: 0xff8a20,
+            size: 0.14,
+            grow: 0.45,
+            life: 0.24,
+            opacity: 0.55,
+            drag: 2.5,
+            rise: 0.8,
+          })
+        }
+      }
+    }
+    this._targets.length = 0
+    this.matrixSynced.clear()
+  }
+
+  // ============================================================================
+  // SG-12 BREACHER SLUG: TACTICAL CSG WALL/COVER CARVING SABOT
+  // ============================================================================
+
+  private fireBreacherSlug(
+    gun: ResolvedFirearmSpec,
+    muzzle: Vec,
+    baseDir: Vec,
+    right: Vec,
+    camUp: Vec,
+    vitalGrace: number,
+    headGrace: number,
+    crouchSpreadMul: number,
+  ) {
+    const dir = baseDir.clone()
+    const sp = (this.aiming ? gun.adsSpread : gun.spread) * crouchSpreadMul
+    if (sp > 1e-4) {
+      dir.addScaledVector(right, (this.rand() - 0.5) * sp)
+      dir.addScaledVector(camUp, (this.rand() - 0.5) * sp)
+      dir.normalize()
+    }
+
+    const envHit = this.rayEnvironment(this.eye, dir, 140)
+    let bestDist = envHit ? envHit.timeOfImpact : 140
+    let bestTarget: AnatomicalTarget | undefined
+    let bestZoneHit: ReturnType<typeof raycastAnatomy> = null
+    const targets = this.collectTargets()
+
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i]
+      const alive = t.anatomy.alive && 'body' in t
+      if (alive) this._fireToBot.copy(t.body.translation())
+      else this._fireToBot.copy(t.corpsePos)
+      this._fireToBot.sub(this.eye)
+      const proj = this._fireToBot.dot(dir)
+      const wideEnv = !alive || isDowned(t.anatomy)
+      const pad = wideEnv ? 2.2 : 1.2
+      if (proj < -pad || proj > bestDist + pad) continue
+      const perpSq = this._fireToBot.lengthSq() - proj * proj
+      if (perpSq > (wideEnv ? 4.4 : 1.85)) continue
+      this.syncTargetForRaycast(t)
+      const hit = raycastAnatomy(this.eye, dir, bestDist, t.model, t.anatomy, vitalGrace, headGrace, true, true)
+      if (hit && hit.distance < bestDist) {
+        bestDist = hit.distance
+        bestTarget = t
+        bestZoneHit = hit
+      }
+    }
+
+    this._fireEnd.copy(this.eye).addScaledVector(dir, bestDist)
+    this.fx.line(muzzle, this._fireEnd, gun.tracerColor ?? 0xff8c44, gun.tracerWidth, gun.tracerLife)
+
+    if (bestTarget && bestZoneHit) {
+      if (bestTarget.anatomy.frozen) {
+        this.shatterFrozenTarget(bestTarget, bestZoneHit.point, dir, true)
+      } else {
+        this.applyAnatomicalHit(
+          bestTarget,
+          bestZoneHit.zone,
+          bestZoneHit.point,
+          dir,
+          bestZoneHit.normal,
+          bestZoneHit.localPoint,
+          {
+            limbDamage: gun.limbDamage,
+            limbDismember: gun.limbDismember,
+            headTrauma: gun.headTrauma,
+            chestRupture: gun.chestRupture,
+            armorPen: gun.armorPen,
+            helmetDamage: gun.helmetDamage,
+            torsoDamage: gun.torsoDamage,
+            stagger: gun.stagger,
+            impulse: gun.impulse,
+            gorePower: gun.gorePower,
+            gibScale: gun.gibScale,
+            exitSplatter: true,
+            impactStyle: 'blunt',
+            weaponKind: 'breacher_slug',
+            hitSubPart: bestZoneHit.subPart,
+            hitPartObj: bestZoneHit.partObj,
+          },
+        )
+      }
+      this.triggerJuice(0.026, 0.42)
+      this._targets.length = 0
+      return
+    }
+
+    if (envHit) {
+      const impactPt = this._fireEnd.clone()
+      const impactNorm = vec(envHit.normal).normalize()
+      const body = envHit.collider.parent()
+      if (body?.isDynamic() && body.isEnabled()) {
+        body.applyImpulseAtPoint(dir.clone().multiplyScalar(gun.propImpulse), impactPt, true)
+      }
+
+      // Demolish Jersey barriers, crates, glass panes, fixtures, and strongholds!
+      const dHits = this.destructibles.applyBlast(impactPt, 1.85, 'breacher_slug')
+      this.handleBlastDestructibles(dHits, impactPt, false)
+      this.damageStrongholdBlast(impactPt, 2.0, 'breacher_slug')
+      this.applyEnvironmentImpact(impactPt, impactNorm, dir, envHit.collider, 'breacher_slug', {
+        power: 1.9,
+        playAudio: false,
+      })
+
+      // Punch a crisp ~0.94m CSG tactical breach hole right through walls, bunkers & shipping containers!
+      // Guarded so open desert dirt and duplicate shots into an already-carved hole never waste MAX_CARVES slots!
+      const carveCenter = impactPt.clone().addScaledVector(dir, 0.24)
+      let carvedWall = false
+      if (
+        this.destruction.hasCarvableStructureNear(carveCenter, 0.94) &&
+        !this.destruction.hasNearbyCarve(carveCenter, 0.42)
+      ) {
+        const res = this.applyStructuralDestruction(carveCenter, 0.94, 'he', {
+          skipGround: true,
+          playCrumbleAudio: false,
+        })
+        if (res.wallsBreached > 0 || res.collapsedCount > 0) {
+          carvedWall = true
+          this.breacherCarves++
+        }
+      }
+
+      this.fx.breacherBlast(impactPt, impactNorm, carvedWall)
+      this.blastFrozenStatues(impactPt, 2.0, 'breacher_slug', true)
+      this.triggerJuice(carvedWall ? 0.024 : 0.012, carvedWall ? 0.42 : 0.26)
+
+      // Post-breach spall/concussion follow-through cone right behind breached walls or barriers!
+      if (carvedWall || dHits.length > 0) {
+        const spallOrigin = impactPt.clone().addScaledVector(dir, 0.55)
+        for (let bi = 0; bi < this.bots.length; bi++) {
+          const b = this.bots[bi]
+          if (b.ai.extracted || !b.anatomy.alive) continue
+          if (b.team === 'friendly' && !this.settings.friendlyFire) continue
+          const bPos = vec(b.body.translation())
+          const toB = bPos.clone().sub(spallOrigin)
+          const dist = toB.length()
+          if (dist > 3.6) continue
+          const fwdDot = dist > 1e-4 ? toB.dot(dir) / dist : 1
+          if (fwdDot < 0.25) continue
+          this.syncBotPose(b, bPos, true)
+          const unit = dist > 1e-4 ? toB.divideScalar(dist) : dir
+          this.applyAnatomicalHit(b, 'torso', bPos, unit, unit.clone().negate(), new V(0, 0.22, 0.14), {
+            limbDamage: 48,
+            limbDismember: 'none',
+            headTrauma: 'intact',
+            chestRupture: false,
+            armorPen: 1.4,
+            helmetDamage: 40,
+            torsoDamage: 42,
+            stagger: 0.92,
+            impulse: 12.5,
+            gorePower: 0.95,
+            gibScale: 0.25,
+            impactStyle: 'blunt',
+            weaponKind: 'breacher_slug',
+          })
+        }
+      }
+    }
+    this._targets.length = 0
+  }
+
+  // ============================================================================
+  // X-4 PHASE DISINTEGRATOR: SKELETAL-FLASH MOLECULAR VAPORIZATION (ZERO CORPSE)
+  // ============================================================================
+
+  private fireDisintegrator(
+    gun: ResolvedFirearmSpec,
+    muzzle: Vec,
+    baseDir: Vec,
+    vitalGrace: number,
+    headGrace: number,
+  ) {
+    const dir = baseDir.clone()
+    const envHit = this.rayEnvironment(this.eye, dir, 200)
+    let bestDist = envHit ? envHit.timeOfImpact : 200
+    let bestTarget: AnatomicalTarget | undefined
+    let bestZoneHit: ReturnType<typeof raycastAnatomy> = null
+    const targets = this.collectTargets()
+
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i]
+      const alive = t.anatomy.alive && 'body' in t
+      if (alive) this._fireToBot.copy(t.body.translation())
+      else this._fireToBot.copy(t.corpsePos)
+      this._fireToBot.sub(this.eye)
+      const proj = this._fireToBot.dot(dir)
+      const wideEnv = !alive || isDowned(t.anatomy)
+      const pad = wideEnv ? 2.2 : 1.2
+      if (proj < -pad || proj > bestDist + pad) continue
+      const perpSq = this._fireToBot.lengthSq() - proj * proj
+      if (perpSq > (wideEnv ? 4.4 : 1.85)) continue
+      this.syncTargetForRaycast(t)
+      const hit = raycastAnatomy(this.eye, dir, bestDist, t.model, t.anatomy, vitalGrace, headGrace, false, true)
+      if (hit && hit.distance < bestDist) {
+        bestDist = hit.distance
+        bestTarget = t
+        bestZoneHit = hit
+      }
+    }
+
+    this._targets.length = 0
+    this._fireEnd.copy(this.eye).addScaledVector(dir, bestDist)
+    this.fx.disintegratorBeam(muzzle, this._fireEnd)
+
+    if (bestTarget && bestZoneHit) {
+      this.disintegrateTarget(bestTarget, bestZoneHit.zone, bestZoneHit.point)
+    } else if (envHit) {
+      const body = envHit.collider.parent()
+      if (body?.isDynamic() && body.isEnabled()) {
+        body.applyImpulseAtPoint(dir.clone().multiplyScalar(gun.propImpulse), this._fireEnd, true)
+      }
+      this.applyEnvironmentImpact(this._fireEnd, vec(envHit.normal), dir, envHit.collider, 'disintegrator', {
+        power: 1.5,
+      })
+    }
+  }
+
+  /**
+   * Vaporize a living soldier, downed ragdoll, bisected half, or Cryo statue cleanly via X-4 Phase Disintegrator:
+   * 1) Immediate X-ray glowing internal skeleton flash inside a translucent magenta-violet Fresnel shell.
+   * 2) Radial GPU dissolve wave crawling outward from the exact hit point into rising ionization ash.
+   * 3) Zero corpse / zero blood pool remaining (clean stealth evidence erasure!).
+   */
+  private disintegrateTarget(target: AnatomicalTarget, zone: HitZone, hitPoint: Vec) {
+    if (target.anatomy.disintegrating || target.anatomy.disintegrated) return
+    const wasAlive = target.anatomy.alive && 'body' in target
+    if (wasAlive && target.team === 'friendly' && !this.settings.friendlyFire) return
+
+    target.anatomy.disintegrating = true
+    target.anatomy.disintegrated = false
+    target.anatomy.deathWeapon = 'disintegrator'
+    target.anatomy.deathZone = zone
+    target.anatomy.deathPoolMode = 'disintegrated'
+    target.anatomy.corpsePoolSpawned = true
+    this.destroyFrozenCollider(target)
+    clearCryoFreezeRig(target.model)
+    clearCharredRig(target.model)
+
+    if (wasAlive && 'body' in target) {
+      const b = target
+      b.anatomy.alive = false
+      b.anatomy.burning = false
+      b.hp = 0
+      b.corpseAge = 0
+      b.corpseCleared = false
+      b.dead = b.team === 'friendly' || b.isReinforcement ? Infinity : Math.max(0, this.settings.respawnTime)
+      b.burstLeft = 0
+      b.muzzleTimer = 0
+      b.ai.laserTime = 0
+      b.ai.rocketWindup = 0
+      b.ai.grenadeWindup = 0
+      b.ai.qrfCallTimer = 0
+      b.ai.fastRopeTimer = 0
+      b.ai.coverId = -1
+      b.ai.coverCrouch = 0
+      b.model.muzzleFlash.visible = false
+      b.model.vitalOverlay.head.visible = false
+      b.model.vitalOverlay.heart.visible = false
+      b.model.vitalOverlay.graceRing.visible = false
+
+      const pos = vec(b.body.translation())
+      b.corpsePos.copy(pos)
+      b.corpseYaw = b.model.root.rotation.y
+      b.corpseGroundY = Math.max(0.016, pos.y - 0.974)
+      this.syncBotPose(b, pos, true)
+
+      b.collider.setEnabled(false)
+      b.collider.setCollisionGroups(0)
+      b.collider.setSolverGroups(0)
+      b.body.setEnabled(false)
+
+      if (b.team === 'friendly') {
+        this.friendlyCasualties++
+        this.say(`ALLY DOWN  /  ${b.spec.label}`, 1.6)
+      } else {
+        this.kills++
+        this.vitalKills++
+        this.disintegrationKills++
+        this.focus = Math.min(this.archetype.btMaxFocus, this.focus + this.archetype.btKillRefund)
+        this.telemetry.recordKill(this.worldTime, 'disintegrator', zone, b.corpsePos)
+        if (this.isMissionMode) {
+          const views = this.buildMissionBotViews()
+          if (this.territory.active) {
+            const tk = this.territory.onBotKilled(b.ai.baseId, this.eye, b.corpsePos, false, false, views, this.sector)
+            if (tk.spawnReservesBaseId) this.spawnTerritoryBaseReserves(tk.spawnReservesBaseId)
+          } else {
+            const mKill = this.mission.onBotKilled(
+              { isHvt: b.ai.isHvt, zone: b.ai.zone, role: b.role },
+              true,
+              views,
+              this.sector,
+              this.eye,
+              false,
+              { victimPos: b.corpsePos, loudKill: false },
+            )
+            const hvtUpper = (this.sector.hvtName ?? 'Dr. Kestrel').toUpperCase()
+            const hvtRoleUpper = (this.sector.hvtTitle ?? 'DIRECTOR').toUpperCase()
+            if (mKill.hvtDone) {
+              this.fx.audio.uiCue('objectiveDone')
+              this.say(
+                mKill.exfilUnlocked
+                  ? `${hvtRoleUpper} DISINTEGRATED  /  PROCEED TO EXTRACTION PAD`
+                  : `HVT DISINTEGRATED  /  ${hvtUpper} VAPORIZED`,
+                2.8,
+              )
+            } else if (mKill.vipBreakout) {
+              this.deployBreakoutSmoke()
+              this.fx.audio.uiCue('vipBreakout')
+              this.fx.radioChirp('flank')
+              this.say(`VIP BODYGUARD VAPORIZED  /  ${hvtUpper} BREAKING FOR ${this.mission.vipEvacLabel}`, 2.8)
+            } else if (mKill.exfilUnlocked) {
+              this.fx.audio.uiCue('objectiveDone')
+              this.say('OBJECTIVES COMPLETE  /  PROCEED TO EXTRACTION PAD', 2.8)
+            }
+          }
+        }
+      }
+      this.setHitFeedback('DISINTEGRATOR · VAPORIZED', true, false, 'critical')
+      this.recordHitReport(b, zone, { lethal: true })
+    } else {
+      // Evidence-scrubbing an already dead ragdoll or bisected corpse!
+      target.ragdoll?.forceSleep()
+      target.bisectRagdoll?.forceSleep()
+      this.setHitFeedback('CORPSE VAPORIZED', false, false, 'critical')
+    }
+
+    target.model.root.updateMatrixWorld(true)
+    applyDisintegrateRig(target.model, hitPoint)
+    if (target.bisectRig) {
+      target.bisectRig.root.updateMatrixWorld(true)
+      applyDisintegrateRig(target.bisectRig, hitPoint)
+    }
+
+    this.fx.audio.disintegrateDissolve(hitPoint)
+    this.fx.flashLight(hitPoint, 0xff54c4, 15, 14, 0.28)
+    this.fx.disintegrateAshBurst(hitPoint, 18)
+    this.triggerJuice(0.024, 0.32)
+
+    this.disintegrations.push({
+      target,
+      age: 0,
+      duration: 1.12,
+      hitPoint: hitPoint.clone(),
+      basePos: target.model.root.position.clone(),
+      ashAccum: 0,
+    })
+  }
+
+  private updateDisintegrations(worldDt: number) {
+    if (!this.disintegrations.length || worldDt <= 0) return
+    for (let i = this.disintegrations.length - 1; i >= 0; i--) {
+      const d = this.disintegrations[i]
+      d.age += worldDt
+      const progress = Math.min(1, d.age / d.duration)
+      updateDisintegrateRig(d.target.model, progress, this.worldTime)
+      if (d.target.bisectRig) updateDisintegrateRig(d.target.bisectRig, progress, this.worldTime)
+
+      // Subtle ionized tremor during early skeletal-flash lock (only if not a ragdoll)
+      if (!d.target.ragdoll && progress < 0.65) {
+        const j = 0.015 * (1 - progress)
+        d.target.model.root.position.set(
+          d.basePos.x + (this.rand() - 0.5) * j * 2,
+          d.basePos.y,
+          d.basePos.z + (this.rand() - 0.5) * j * 2,
+        )
+      }
+
+      d.ashAccum += worldDt
+      if (d.ashAccum >= 0.075) {
+        d.ashAccum = 0
+        this.fx.disintegrateAshBurst(d.target.corpsePos, 7)
+      }
+
+      if (progress >= 1) {
+        this.disintegrations.splice(i, 1)
+        const t = d.target
+        t.anatomy.disintegrating = false
+        t.anatomy.disintegrated = true
+        // Leave a subtle smoldering dark ionization ash smudge on the floor beneath where they stood
+        const floorPt = new V(t.corpsePos.x, t.corpseGroundY + 0.01, t.corpsePos.z)
+        this.gore.addPool(floorPt, 0.72, new V(0, 1, 0), true, false, { priority: 1, skipSecondary: true })
+        if ('body' in t) {
+          this.expireDeadBotCorpse(t)
+        } else {
+          const ci = this.corpses.indexOf(t)
+          if (ci >= 0) this.corpses.splice(ci, 1)
+          this.removeCorpse(t)
+        }
+      }
+    }
+  }
+
   private spawnSingularity(pos: Vec, directBot?: Bot) {
     const visual = this.fx.acquireSingularity()
     if (!visual) {
@@ -16008,6 +17509,7 @@ export class Sandbox {
     // Fling all captured ragdolls explosively outward!
     for (const c of this.corpses) {
       c.ragdoll?.applyBlastImpulse(blastPos, 7.8, 22)
+      c.bisectRagdoll?.applyBlastImpulse(blastPos, 7.8, 22)
     }
     const singBotCount = this.bots.length
     for (let bi = 0; bi < singBotCount; bi++) {
@@ -16015,6 +17517,7 @@ export class Sandbox {
       if (b.ai.extracted) continue
       if (!b.anatomy.alive) {
         b.ragdoll?.applyBlastImpulse(blastPos, 7.8, 22)
+        b.bisectRagdoll?.applyBlastImpulse(blastPos, 7.8, 22)
         continue
       }
       const bPos = vec(b.body.translation())
@@ -16198,6 +17701,7 @@ export class Sandbox {
       // Pull & orbit ragdolls (both detached corpses and dead bots)
       for (let ci = 0; ci < this.corpses.length; ci++) {
         this.corpses[ci].ragdoll?.applyGravityPull(well.pos, pullRadius, 28, worldDt)
+        this.corpses[ci].bisectRagdoll?.applyGravityPull(well.pos, pullRadius, 28, worldDt)
       }
       const singPullBotCount = this.bots.length
       for (let bi = 0; bi < singPullBotCount; bi++) {
@@ -16209,6 +17713,7 @@ export class Sandbox {
         if (!b.anatomy.alive) {
           if (well.directBot === b) well.directBot = undefined
           b.ragdoll?.applyGravityPull(well.pos, pullRadius, 28, worldDt)
+          b.bisectRagdoll?.applyGravityPull(well.pos, pullRadius, 28, worldDt)
           continue
         }
         const bt = b.body.translation()
@@ -16693,6 +18198,7 @@ export class Sandbox {
 
     for (const c of this.corpses) {
       c.ragdoll?.applyBlastImpulse(blastPos, 5.2, 8)
+      c.bisectRagdoll?.applyBlastImpulse(blastPos, 5.2, 8)
     }
     this.blastFrozenStatues(blastPos, 4.6, 'grenade', intercepted)
 
@@ -16706,6 +18212,7 @@ export class Sandbox {
       if (b.ai.extracted) continue
       if (!b.anatomy.alive) {
         b.ragdoll?.applyBlastImpulse(blastPos, 5.4, 9)
+        b.bisectRagdoll?.applyBlastImpulse(blastPos, 5.4, 9)
         continue
       }
       const bPos = vec(b.body.translation())
@@ -16886,7 +18393,10 @@ export class Sandbox {
       const dx = b.corpsePos.x - center.x
       const dy = b.corpsePos.y - center.y
       const dz = b.corpsePos.z - center.z
-      if (dx * dx + dy * dy + dz * dz <= rSq) b.ragdoll.wakeUp()
+      if (dx * dx + dy * dy + dz * dz <= rSq) {
+        b.ragdoll.wakeUp()
+        b.bisectRagdoll?.wakeUp()
+      }
     }
     for (let i = 0; i < this.corpses.length; i++) {
       const c = this.corpses[i]
@@ -16894,7 +18404,10 @@ export class Sandbox {
       const dx = c.corpsePos.x - center.x
       const dy = c.corpsePos.y - center.y
       const dz = c.corpsePos.z - center.z
-      if (dx * dx + dy * dy + dz * dz <= rSq) c.ragdoll.wakeUp()
+      if (dx * dx + dy * dy + dz * dz <= rSq) {
+        c.ragdoll.wakeUp()
+        c.bisectRagdoll?.wakeUp()
+      }
     }
   }
 
@@ -16910,6 +18423,7 @@ export class Sandbox {
       heavyRubble?: boolean
       mega?: boolean
       skipCarve?: boolean
+      skipGround?: boolean
       playCrumbleAudio?: boolean
     },
   ): { wallsBreached: number; groundCratered: boolean; groundRadius: number; collapsedCount: number } {
@@ -16924,7 +18438,7 @@ export class Sandbox {
       if (this.sector.openWorld) {
         const baseTerrY = sampleTerrainHeight(center.x, center.z)
         const terrY = this.sector.openWorld.terrain.sampleHeightWithCraters(center.x, center.z)
-        if (center.y - radius <= terrY + 0.85) {
+        if (!opts?.skipGround && center.y - radius <= terrY + 0.85) {
           const dyTerr = Math.max(0, center.y - baseTerrY)
           const rHoriz =
             dyTerr < radius ? Math.sqrt(Math.max(0, radius * radius - dyTerr * dyTerr)) : radius * 0.55
@@ -16954,6 +18468,7 @@ export class Sandbox {
       const carveRes = this.destruction.applyCarve(center, radius, mode, {
         heavyRubble: opts?.heavyRubble,
         mega: opts?.mega,
+        skipGround: opts?.skipGround,
         externalGround,
       })
       wallsBreached = carveRes.wallsBreached
@@ -17108,6 +18623,7 @@ export class Sandbox {
     this.blastFrozenStatues(blastPos, radius * 1.2, 'he_grenade', true)
     for (const c of this.corpses) {
       c.ragdoll?.applyBlastImpulse(blastPos, radius * 1.45, 24)
+      c.bisectRagdoll?.applyBlastImpulse(blastPos, radius * 1.45, 24)
     }
     const heBotCount = this.bots.length
     for (let bi = 0; bi < heBotCount; bi++) {
@@ -17115,6 +18631,7 @@ export class Sandbox {
       if (b.ai.extracted) continue
       if (!b.anatomy.alive) {
         b.ragdoll?.applyBlastImpulse(blastPos, radius * 1.45, 24)
+        b.bisectRagdoll?.applyBlastImpulse(blastPos, radius * 1.45, 24)
         continue
       }
       const bPos = vec(b.body.translation())
@@ -18194,6 +19711,7 @@ export class Sandbox {
     this.blastFrozenStatues(pos, radius * 1.1, 'he_grenade', true)
     for (const c of this.corpses) {
       c.ragdoll?.applyBlastImpulse(pos, radius * 1.15, mega ? 26 : 18)
+      c.bisectRagdoll?.applyBlastImpulse(pos, radius * 1.15, mega ? 26 : 18)
     }
     const strikeBotCount = this.bots.length
     for (let bi = 0; bi < strikeBotCount; bi++) {
@@ -18201,6 +19719,7 @@ export class Sandbox {
       if (b.ai.extracted) continue
       if (!b.anatomy.alive) {
         b.ragdoll?.applyBlastImpulse(pos, radius * 1.15, mega ? 26 : 18)
+        b.bisectRagdoll?.applyBlastImpulse(pos, radius * 1.15, mega ? 26 : 18)
         continue
       }
       const bPos = vec(b.body.translation())
@@ -19220,6 +20739,43 @@ export class Sandbox {
 
   private updateCorpsePhysics(t: AnatomicalTarget, dt: number) {
     const a = t.anatomy
+    if (a.disintegrating || a.disintegrated) return
+    // Smoothly cool Dragon's Breath charred ember cracks down to blackened carbon over 6.5s
+    if (t.charCoolTimer && t.charCoolTimer > 0 && dt > 0) {
+      t.charCoolTimer = Math.max(0, t.charCoolTimer - dt)
+      updateCharredRigHeat(t.model, t.charCoolTimer / 6.5)
+      if (t.charCoolTimer > 1.5 && this.rand() < dt * 2.4) {
+        this.fx.smoke(t.corpsePos, new V((this.rand() - 0.5) * 0.3, 0.9, (this.rand() - 0.5) * 0.3), {
+          color: 0x201a17,
+          size: 0.34,
+          grow: 1.0,
+          life: 0.85,
+          opacity: 0.34,
+          drag: 1.8,
+          rise: 1.2,
+        })
+      }
+    }
+    // M-77 Sawblade Bullet-Time razor slide beat + glowing cut-seam cooling + dual-half ragdoll update!
+    if (t.bisectSeamGlowU && t.bisectSeamGlowU.value > 0 && dt > 0) {
+      if (!t.bisectDelay || t.bisectDelay.released) {
+        t.bisectSeamGlowU.value = Math.max(0, t.bisectSeamGlowU.value - dt * 0.72)
+        if (t.bisectSeamMat) t.bisectSeamMat.opacity = t.bisectSeamGlowU.value * 0.95
+      }
+    }
+    if (t.bisectDelay && !t.bisectDelay.released) {
+      t.bisectDelay.elapsed += dt
+      const u = Math.min(1, t.bisectDelay.elapsed / t.bisectDelay.duration)
+      const slide = u * u * 0.24
+      t.model.root.position
+        .copy(t.bisectDelay.baseOriginA)
+        .addScaledVector(t.bisectDelay.slideDir, slide)
+        .addScaledVector(t.bisectDelay.planeNormal, u * 0.036)
+      if (t.bisectDelay.elapsed >= t.bisectDelay.duration) {
+        this.releaseBisectRagdolls(t)
+      }
+      return
+    }
     if (a.frozen) {
       // Frozen ice statues stay locked solidly in their exact pose and shed gentle sub-zero mist wisps!
       if (!a.frozenShattered && dt > 0) {
@@ -19232,8 +20788,21 @@ export class Sandbox {
       }
       return
     }
+    const owTerrain = this.sector.openWorld?.terrain
+    if (t.bisectRagdoll && t.bisectRig) {
+      if (owTerrain && !owTerrain.hasPhysicsAt(t.corpsePos.x, t.corpsePos.z)) {
+        t.bisectRagdoll.forceSleep()
+        t.bisectRagdoll.sleepSynced = true
+      } else {
+        t.bisectRagdoll.update(
+          dt,
+          true,
+          this.voidFloorY() + 0.5,
+          owTerrain ? (x, z) => owTerrain.sampleHeightWithCraters(x, z) : undefined,
+        )
+      }
+    }
     if (t.ragdoll) {
-      const owTerrain = this.sector.openWorld?.terrain
       if (owTerrain && !owTerrain.hasPhysicsAt(t.corpsePos.x, t.corpsePos.z)) {
         t.ragdoll.forceSleep()
         t.ragdoll.sleepSynced = true
@@ -20195,6 +21764,37 @@ export class Sandbox {
     a.stagger = Math.max(0, a.stagger - dt * staggerRecovery)
     a.clotFlash = Math.max(0, a.clotFlash - dt)
     a.electrified = Math.max(0, a.electrified - dt)
+    // Dragon's Breath anti-clot thermal burn tick: overrides instant-clotting, melts armor, forces frantic flail & incinerates!
+    if (a.burning) {
+      a.burnTimer -= dt
+      a.stagger = Math.max(a.stagger, 0.28)
+      a.charred = Math.min(1, a.charred + dt * 0.55)
+      if (a.plateHp > 0) {
+        a.plateHp = Math.max(0, a.plateHp - dt * 42)
+        b.model.plateIntact.visible = a.plateHp > a.plateMax * 0.48
+        b.model.plateDamaged.visible = a.plateHp > 0 && a.plateHp <= a.plateMax * 0.48
+        b.model.plateBreached.visible = a.plateHp <= 0
+      }
+      if (a.charred >= 0.32 && !b.model.charredMat) {
+        applyCharredRig(b.model, 1.0)
+      }
+      b.burnPlumeTimer = (b.burnPlumeTimer ?? 0) - dt
+      if (b.burnPlumeTimer <= 0) {
+        b.burnPlumeTimer = 0.14 + this.rand() * 0.08
+        this._ammoScratchA.set(prePos.x, prePos.y + 0.16, prePos.z)
+        this.fx.burningPlume(this._ammoScratchA)
+      }
+      b.burstLeft = 0
+      ai.laserTime = 0
+      ai.rocketWindup = 0
+      ai.qrfCallTimer = 0
+      if (a.burnTimer <= 0) {
+        this.incinerateBot(b)
+        return false
+      }
+    } else if (a.burnLevel > 0) {
+      a.burnLevel = Math.max(0, a.burnLevel - dt * 10)
+    }
     b.meleeCooldown = Math.max(0, b.meleeCooldown - dt)
     ai.targetSwitchTimer = Math.max(0, ai.targetSwitchTimer - dt)
     ai.suppression = Math.max(0, ai.suppression - dt * 0.24)
@@ -23577,16 +25177,36 @@ export class Sandbox {
     this.updateNovaDrones(worldDt)
     this.updateRockets(worldDt)
     this.updateBolters(worldDt)
+    this.updateSawDiscs(worldDt)
+    this.updateSlags(worldDt)
+    this.updateDisintegrations(worldDt)
+    this.updateSawLaserPreview()
     this.updateSingularities(worldDt)
     this.updateSmokeClouds(worldDt)
     this.updatePropsAndLeaks(worldDt)
-    for (const b of this.bots) b.ragdoll?.capturePrevious(true)
-    for (const c of this.corpses) c.ragdoll?.capturePrevious(true)
+    for (const b of this.bots) {
+      b.ragdoll?.capturePrevious(true)
+      b.bisectRagdoll?.capturePrevious(true)
+    }
+    for (const c of this.corpses) {
+      c.ragdoll?.capturePrevious(true)
+      c.bisectRagdoll?.capturePrevious(true)
+    }
     this.world.step()
     this.destruction.markBroadphaseSynced()
     this.sector?.openWorld?.terrain.markBroadphaseSynced()
-    for (const b of this.bots) this.processRagdollImpacts(b, worldDt)
-    for (const c of this.corpses) this.processRagdollImpacts(c, worldDt)
+    for (const b of this.bots) {
+      this.processRagdollImpacts(b, worldDt)
+      if (b.bisectRagdoll && b.bisectRig && !b.bisectRagdoll.sleepSynced) {
+        b.bisectRagdoll.syncToRig(b.bisectRig, 1, false, true)
+      }
+    }
+    for (const c of this.corpses) {
+      this.processRagdollImpacts(c, worldDt)
+      if (c.bisectRagdoll && c.bisectRig && !c.bisectRagdoll.sleepSynced) {
+        c.bisectRagdoll.syncToRig(c.bisectRig, 1, false, true)
+      }
+    }
 
     // Resolve melee rush at the actual collision-limited endpoint
     if (finishingRush && !respawned) {
@@ -23759,6 +25379,12 @@ export class Sandbox {
     for (const bl of this.bolters) {
       bl.visual.root.position.copy(bl.pos).lerp(bl.previous, 1 - alpha)
     }
+    for (const sd of this.sawDiscs) {
+      if (!sd.embedded) sd.visual.root.position.copy(sd.pos).lerp(sd.previous, 1 - alpha)
+    }
+    for (const sl of this.slags) {
+      sl.visual.root.position.copy(sl.pos).lerp(sl.previous, 1 - alpha)
+    }
     for (const dr of this.novaDrones) {
       if (dr.launched) dr.visual.root.position.copy(dr.pos).lerp(dr.previous, 1 - alpha)
     }
@@ -23802,8 +25428,16 @@ export class Sandbox {
           b.shade.rotation.z = 0
           b.shade.visible = b.corpsePos.y - b.corpseGroundY < 1.6
         }
+        if (b.bisectRagdoll && b.bisectRig && !b.bisectRagdoll.sleepSynced) {
+          b.bisectRagdoll.syncToRig(b.bisectRig, alpha, false, true)
+        }
       } else if (b.corpseCleared) {
         b.shade.visible = false
+      } else if (b.anatomy.bisected || b.anatomy.disintegrating) {
+        b.shade.position.set(b.corpsePos.x, b.corpseGroundY, b.corpsePos.z)
+        b.shade.scale.set(1, 1, 1)
+        b.shade.rotation.z = 0
+        b.shade.visible = !b.anatomy.disintegrated
       } else if (b.anatomy.frozen) {
         b.shade.position.set(b.corpsePos.x, b.corpseGroundY, b.corpsePos.z)
         b.shade.scale.set(1, 1, 1)
@@ -23839,6 +25473,9 @@ export class Sandbox {
           c.ragdoll.getCenter(c.corpsePos, true)
           c.shade.position.set(c.corpsePos.x, c.corpseGroundY, c.corpsePos.z)
           c.shade.visible = c.corpsePos.y - c.corpseGroundY < 1.6
+        }
+        if (c.bisectRagdoll && c.bisectRig && !c.bisectRagdoll.sleepSynced) {
+          c.bisectRagdoll.syncToRig(c.bisectRig, alpha, false, true)
         }
       } else if (c.anatomy.frozen) {
         c.shade.position.set(c.corpsePos.x, c.corpseGroundY, c.corpsePos.z)

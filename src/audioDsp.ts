@@ -2961,9 +2961,19 @@ export function synthEnemyShot(
 
 export function synthReloadFoley(
   sr: number,
-  weapon: 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42',
+  weapon: 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42' | 'm77',
   stage: 'magOut' | 'magIn' | 'boltRack',
-  mode: 'standard' | 'ap' | 'bolter' | 'cryo' | 'singularity' = 'standard',
+  mode:
+    | 'standard'
+    | 'ap'
+    | 'bolter'
+    | 'cryo'
+    | 'singularity'
+    | 'dragons_breath'
+    | 'breacher'
+    | 'disintegrator'
+    | 'saw_diag'
+    | 'saw_vert' = 'standard',
 ): Float32Array {
   const modeSalt =
     mode === 'cryo' ? 409 : mode === 'bolter' ? 211 : mode === 'singularity' ? 613 : mode === 'ap' ? 307 : 0
@@ -3000,7 +3010,7 @@ export function synthReloadFoley(
     return finalizeMono(out, sr, 0.88, 12)
   }
 
-  if (weapon === 'm90') {
+  if (weapon === 'm90' || weapon === 'm77') {
     // M-90 Railgun: magnetic clamp release + pressurized cryogenic coolant purge + heavy battery seat + industrial HV rail lock!
     const len = Math.floor(sr * (stage === 'boltRack' ? 0.42 : 0.3))
     const out = new Float32Array(len)
@@ -8471,7 +8481,17 @@ export function synthAirstrikeBlast(sr: number, mega: boolean, variant = 0): Ste
 /** Tactile mechanical ammo-selector & breech-lock switch with subtle mode signature */
 export function synthAmmoSwitch(
   sr: number,
-  mode: 'standard' | 'ap' | 'bolter' | 'cryo' | 'singularity',
+  mode:
+    | 'standard'
+    | 'ap'
+    | 'bolter'
+    | 'cryo'
+    | 'singularity'
+    | 'dragons_breath'
+    | 'breacher'
+    | 'disintegrator'
+    | 'saw_diag'
+    | 'saw_vert',
 ): Float32Array {
   const rng = makeRng(
     mode === 'bolter'
@@ -8482,8 +8502,116 @@ export function synthAmmoSwitch(
           ? 91203
           : mode === 'ap'
             ? 91204
-            : 91200,
+            : mode === 'dragons_breath'
+              ? 91205
+              : mode === 'breacher'
+                ? 91206
+                : mode === 'disintegrator'
+                  ? 91207
+                  : mode === 'saw_diag'
+                    ? 91208
+                    : mode === 'saw_vert'
+                      ? 91209
+                      : 91200,
   )
+
+  if (mode === 'saw_diag' || mode === 'saw_vert') {
+    // Motorized magnetic saw-rail rotational indexing servo + crisp mechanical detent lock!
+    const dur = 0.24
+    const len = Math.floor(sr * dur)
+    const out = new Float32Array(len)
+    const invSr = 1 / sr
+    const fStart = mode === 'saw_vert' ? 620 : 480
+    const fEnd = mode === 'saw_vert' ? 1240 : 890
+    let ph = 0
+    for (let i = 0; i < len; i++) {
+      const t = i * invSr
+      if (t > 0.01 && t < 0.16) {
+        const u = (t - 0.01) / 0.15
+        const f = fStart + (fEnd - fStart) * u
+        ph += f * invSr * Math.PI * 2
+        const env = Math.sin(u * Math.PI)
+        out[i] += (Math.sin(ph) * 0.28 + Math.sin(ph * 2.02) * 0.14) * env
+      }
+    }
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.152,
+        bodyHz: 320,
+        midHz: 1850,
+        hiHz: 4650,
+        durSec: 0.022,
+        amp: 0.88,
+        thud: 0.56,
+        metalness: 0.68,
+        reboundMs: 3.0,
+      },
+      rng,
+    )
+    return finalizeMono(out, sr, 0.84, 24)
+  }
+
+  if (mode === 'disintegrator') {
+    // Overcharged molecular disruptor safety-interlock snap + rising harmonic power-rail charge!
+    const dur = 0.34
+    const len = Math.floor(sr * dur)
+    const out = new Float32Array(len)
+    const invSr = 1 / sr
+    addMechClick(
+      out,
+      sr,
+      { startSec: 0.006, bodyHz: 440, midHz: 2300, hiHz: 5600, durSec: 0.016, amp: 0.68, thud: 0.35, metalness: 0.6 },
+      rng,
+    )
+    let ph1 = 0
+    let ph2 = 0
+    for (let i = 0; i < len; i++) {
+      const t = i * invSr
+      if (t < 0.025) continue
+      const u = (t - 0.025) / (dur - 0.025)
+      const f = 320 + u * u * 1160
+      ph1 += f * invSr * Math.PI * 2
+      ph2 += f * 1.502 * invSr * Math.PI * 2
+      const env = Math.min(1, u * 5) * Math.pow(Math.max(0, 1 - u), 0.72)
+      out[i] += (Math.sin(ph1) * 0.4 + Math.sin(ph2) * 0.28) * env
+    }
+    return finalizeMono(out, sr, 0.84, 28)
+  }
+
+  if (mode === 'dragons_breath' || mode === 'breacher') {
+    // Heavy 12-Ga tactical tube-feed rack + incendiary igniter snap / heavy sabot chamber thump!
+    const dur = 0.28
+    const len = Math.floor(sr * dur)
+    const out = new Float32Array(len)
+    addRailScrape(out, sr, 0.01, 0.075, 920, 2200, 0.48, 165, rng)
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.088,
+        bodyHz: mode === 'breacher' ? 195 : 290,
+        midHz: 1480,
+        hiHz: 4200,
+        durSec: 0.024,
+        amp: 0.9,
+        thud: mode === 'breacher' ? 0.82 : 0.56,
+        metalness: 0.56,
+        reboundMs: 3.4,
+      },
+      rng,
+    )
+    if (mode === 'dragons_breath') {
+      addNoiseBurst(
+        out,
+        sr,
+        { startSec: 0.11, durSec: 0.12, f0: 6400, f1: 2200, q: 1.2, mode: 'bp', amp: 0.34, crackleMix: 0.42 },
+        rng,
+      )
+    }
+    return finalizeMono(out, sr, 0.86, 22)
+  }
 
   if (mode === 'cryo') {
     // K-50 Cryo-Stasis breech engagement: heavy steel selector throw -> rail slide -> breech lock -> pressurized LN2 chill hiss & frost seal!
@@ -11245,4 +11373,225 @@ export function synthFabComplete(sr: number): Float32Array {
     out[i] = softClip(sub + chord + air, 1.22)
   }
   return finalizeMono(out, sr, 0.88, 26)
+}
+
+// ============================================================================
+// NEW ARSENAL DSP: M-77 SAWBLADE, DRAGON'S BREATH, BREACHER SLUG, DISINTEGRATOR
+// ============================================================================
+
+/** M-77 Sawblade magnetic disc launch: crisp EM rail snap + rising spinning-blade buzz + Doppler zing! */
+export function synthM77Sawblade(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0x775a01 + variant * 257)
+  const dur = 0.54
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svf = new SVF()
+  let phSaw = 0
+  let phSub = 0
+  let phRing = 0
+  const pitchVar = 0.96 + variant * 0.04
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    // Sharp magnetic rail kick transient
+    const fSub = (190 * Math.exp(-t * 24) + 52) * pitchVar
+    phSub += fSub * invSr * Math.PI * 2
+    const sub = Math.sin(phSub) * Math.exp(-t * 14) * 0.72
+    // High-RPM serrated disc turbine whine sweeping with launch Doppler
+    const fSaw = (760 + 1380 * (1 - Math.exp(-t * 18))) * Math.exp(-t * 1.15) * pitchVar
+    phSaw += fSaw * invSr * Math.PI * 2
+    phRing += fSaw * 2.38 * invSr * Math.PI * 2
+    const sawEnv = Math.min(1, t / 0.008) * Math.exp(-t * 5.2)
+    const teeth = (Math.sin(phSaw) * 0.45 + Math.sin(phSaw * 2) * 0.24 + Math.sin(phRing) * 0.18) * sawEnv
+    // Air-slice whoosh from spinning monomolecular edge
+    const air = svf.process(white(rng), 3600 * Math.exp(-t * 3.4) + 950, 1.8, sr, 'bp') * Math.exp(-t * 8.5) * 0.48
+    out[i] = softClip(sub + teeth + air, 1.24)
+  }
+  addMechClick(
+    out,
+    sr,
+    { startSec: 0.002, bodyHz: 460, midHz: 2450, hiHz: 6200, durSec: 0.018, amp: 0.76, thud: 0.45, metalness: 0.72 },
+    rng,
+  )
+  return finalizeMono(out, sr, 0.92, 24)
+}
+
+/** High-Q metallic sawblade wall ricochet zing + sizzling spark transient! */
+export function synthSawRicochet(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0x775a42 + variant * 193)
+  const dur = 0.42
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const baseHz = (1950 + variant * 340) * (0.95 + rng() * 0.1)
+  let ph1 = 0
+  let ph2 = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const sweep = baseHz * (0.72 + 0.65 * Math.exp(-t * 14))
+    ph1 += sweep * invSr * Math.PI * 2
+    ph2 += sweep * 1.58 * invSr * Math.PI * 2
+    const env = Math.min(1, t / 0.003) * Math.exp(-t * 8.2)
+    out[i] = softClip((Math.sin(ph1) * 0.52 + Math.sin(ph2) * 0.34) * env, 1.2)
+  }
+  addNoiseBurst(
+    out,
+    sr,
+    { startSec: 0.002, durSec: 0.14, f0: 7200, f1: 2100, q: 1.5, mode: 'bp', amp: 0.48, crackleMix: 0.55 },
+    rng,
+  )
+  return finalizeMono(out, sr, 0.9, 28)
+}
+
+/** Visceral exact-plane sawblade bisection cleave: high-speed razor shear + wet split + low resonant drop! */
+export function synthSawBisect(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0x775ab1 + variant * 311)
+  const dur = 0.62
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svf = new SVF()
+  let phSub = 0
+  let phZip = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    // Heavy sub-bass spine/torso severance drop
+    const fSub = 135 * Math.exp(-t * 9.5) + 38
+    phSub += fSub * invSr * Math.PI * 2
+    const sub = Math.sin(phSub) * Math.min(1, t / 0.006) * Math.exp(-t * 6.2) * 0.82
+    // Monomolecular razor zip through armor & bone
+    const fZip = 2400 * Math.exp(-t * 5.8) + 460
+    phZip += fZip * invSr * Math.PI * 2
+    const zip = Math.sin(phZip) * Math.min(1, t / 0.004) * Math.exp(-t * 9.5) * 0.38
+    // Wet arterial shear tear
+    const wet =
+      svf.process(white(rng), 1450 * Math.exp(-t * 3.8) + 340, 1.35, sr, 'bp') *
+      Math.min(1, t / 0.01) *
+      Math.exp(-t * 5.4) *
+      0.66
+    out[i] = softClip(sub + zip + wet, 1.28)
+  }
+  addNoiseBurst(
+    out,
+    sr,
+    { startSec: 0.005, durSec: 0.22, f0: 5400, f1: 1200, q: 1.4, mode: 'bp', amp: 0.44, crackleMix: 0.48 },
+    rng,
+  )
+  return finalizeMono(out, sr, 0.94, 24)
+}
+
+/** SG-12 Dragon's Breath shot: roaring 12-gauge incendiary blast + magnesium whoosh + sizzling spark crackle tail! */
+export function synthDragonsBreath(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0xd4a601 + variant * 281)
+  const dur = 0.86
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svfFire = new SVF()
+  const svfCrackle = new SVF()
+  let phSub = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    // Punchy 12-ga shotgun breech thump
+    const fSub = 152 * Math.exp(-t * 16) + 36
+    phSub += fSub * invSr * Math.PI * 2
+    const boom = Math.sin(phSub) * Math.exp(-t * 11) * 0.78
+    // Roaring fiery magnesium flame jet whoosh (sustained 0..0.45s)
+    const fireEnv = Math.min(1, t / 0.012) * Math.exp(-t * 3.9)
+    const roar = svfFire.process(white(rng), 620 + 1850 * Math.exp(-t * 4.5), 0.95, sr, 'bp') * fireEnv * 0.86
+    // Incandescent magnesium spark crackle sizzling out into the air
+    const sparkBurst = rng() > 0.945 ? (rng() * 2 - 1) * 2.2 : 0
+    const sizzleEnv = Math.min(1, t / 0.02) * Math.exp(-t * 2.9)
+    const sizzle =
+      svfCrackle.process(white(rng) * 0.45 + sparkBurst, 4800 - t * 2200, 1.4, sr, 'hp') * sizzleEnv * 0.46
+    out[i] = softClip(boom + roar + sizzle, 1.28)
+  }
+  return finalizeMono(out, sr, 0.94, 24)
+}
+
+/** SG-12 Breacher Slug shot: thunderous heavy demolition sabot cannon punch + pressurized breach shock! */
+export function synthBreacherSlug(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0xb4ea01 + variant * 239)
+  const dur = 0.72
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svf = new SVF()
+  let phSub = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    // Huge deep sub-bass demolition sabot blast
+    const fSub = 132 * Math.exp(-t * 14) + 28
+    phSub += fSub * invSr * Math.PI * 2
+    const boom = Math.sin(phSub) * Math.exp(-t * 7.8) * 0.96
+    // Sharp supersonic sabot crack + hollow heavy barrel bark
+    const crack =
+      svf.process(white(rng), 2800 * Math.exp(-t * 7.2) + 240, 0.85, sr, 'bp') *
+      Math.min(1, t / 0.002) *
+      Math.exp(-t * 9.5) *
+      0.78
+    out[i] = softClip(boom + crack, 1.32)
+  }
+  addMechClick(
+    out,
+    sr,
+    { startSec: 0.003, bodyHz: 210, midHz: 1180, hiHz: 3900, durSec: 0.024, amp: 0.72, thud: 0.8, metalness: 0.5 },
+    rng,
+  )
+  return finalizeMono(out, sr, 0.96, 22)
+}
+
+/** X-4 Phase Disintegrator overcharged beam: soaring sci-fi harmonic disruptor pulse + heavy ionized bass! */
+export function synthDisintegrator(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0xd15101 + variant * 317)
+  const dur = 0.76
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svf = new SVF()
+  let phA = 0
+  let phB = 0
+  let phSub = 0
+  const detune = 1.0 + (variant - 0.5) * 0.04
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const u = t / dur
+    const env = Math.min(1, t / 0.012) * Math.pow(Math.max(0, 1 - u), 1.25)
+    // Dual beating phase-disruptor harmonic waves sweeping upward then settling
+    const fBase = (460 + 820 * Math.exp(-t * 7.2) + 260 * Math.sin(t * 24)) * detune
+    phA += fBase * invSr * Math.PI * 2
+    phB += fBase * 1.498 * invSr * Math.PI * 2
+    phSub += (96 * Math.exp(-t * 4.2) + 42) * invSr * Math.PI * 2
+    const beam = (Math.sin(phA) * 0.44 + Math.sin(phB) * 0.34 + Math.sin(phA * 2.01) * 0.18) * env
+    const sub = Math.sin(phSub) * Math.min(1, t / 0.008) * Math.exp(-t * 4.6) * 0.62
+    const ion = svf.process(white(rng), 4200 - u * 2400, 1.8, sr, 'bp') * env * 0.38
+    out[i] = softClip(beam + sub + ion, 1.22)
+  }
+  return finalizeMono(out, sr, 0.92, 26)
+}
+
+/** Molecular vaporization & ash-dissolve shimmer when a target disintegrates to nothing! */
+export function synthDisintegrateDissolve(sr: number, variant = 0): Float32Array {
+  const rng = makeRng(0xd15501 + variant * 181)
+  const dur = 1.08
+  const len = Math.floor(sr * dur)
+  const out = new Float32Array(len)
+  const invSr = 1 / sr
+  const svf = new SVF()
+  let ph1 = 0
+  let ph2 = 0
+  for (let i = 0; i < len; i++) {
+    const t = i * invSr
+    const u = t / dur
+    const env = Math.min(1, t / 0.04) * Math.pow(Math.max(0, 1 - u), 1.15)
+    // Eerie descending crystalline phase shimmer + ionization fizz
+    const f = 1480 * Math.exp(-u * 1.55) + 210
+    ph1 += f * invSr * Math.PI * 2
+    ph2 += f * 1.334 * invSr * Math.PI * 2
+    const shimmer = 0.72 + 0.28 * Math.sin(t * 48)
+    const tone = (Math.sin(ph1) * 0.36 + Math.sin(ph2) * 0.28) * shimmer * env
+    const fizz = svf.process(white(rng), 5600 * (1 - u * 0.6) + 800, 1.4, sr, 'bp') * env * 0.54
+    out[i] = softClip(tone + fizz, 1.18)
+  }
+  return finalizeMono(out, sr, 0.86, 30)
 }
