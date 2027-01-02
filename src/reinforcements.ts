@@ -42,6 +42,9 @@ export type PodDeployEvent = {
   role: SoldierRole
   slotIndex: number
   garrisonBaseId?: string
+  virtualSquadId?: string
+  poiId?: string
+  garrisonHome?: Vec
 }
 
 export type QrfDeployEvent = {
@@ -71,6 +74,9 @@ type DropPodSlot = {
   role: SoldierRole
   slotIndex: number
   garrisonBaseId?: string
+  virtualSquadId?: string
+  poiId?: string
+  garrisonHome?: Vec
   entrySoundPlayed: boolean
   boostAudioPlayed: boolean
   shieldAudioPlayed: boolean
@@ -134,6 +140,16 @@ type SignalFlare = {
   pos: Vec
   vel: Vec
   smokeAccum: number
+  sprite: T.Sprite
+  core: T.Mesh
+}
+
+type QrfPrepBeacon = {
+  active: boolean
+  progress: number
+  age: number
+  sparkAccum: number
+  pos: Vec
   sprite: T.Sprite
   core: T.Mesh
 }
@@ -243,8 +259,10 @@ export class ReinforcementController {
   // Pooled Armored QRF Gunships (up to 2)
   private gunships: GunshipSlot[] = []
 
-  // Rising crimson QRF caller signal flare
+  // Rising crimson QRF caller signal flare (launched when QRF call commits!)
   private flare: SignalFlare
+  // On-caller crimson priming beacon during the pre-launch interceptable QRF windup
+  private prepBeacon: QrfPrepBeacon
 
   constructor(
     private scene: T.Scene,
@@ -509,11 +527,41 @@ export class ReinforcementController {
       core: flareCore,
     }
     this.flare.core.parent!.visible = false
+
+    // 6. On-Caller Crimson Flare-Prep Beacon (visible during pre-launch intercept window!)
+    const prepGroup = new T.Group()
+    const prepCore = new T.Mesh(
+      new T.SphereGeometry(0.11, 8, 6),
+      new T.MeshBasicMaterial({ color: new T.Color(0xff3824).multiplyScalar(2.9), toneMapped: false }),
+    )
+    prepCore.castShadow = false
+    prepGroup.add(prepCore)
+    const prepSprite = glow(prepGroup, 0xff2c1a, 0, 0, 0, 1.8)
+    prepGroup.visible = false
+    this.root.add(prepGroup)
+    this.prepBeacon = {
+      active: false,
+      progress: 0,
+      age: 0,
+      sparkAccum: 0,
+      pos: new V(),
+      sprite: prepSprite,
+      core: prepCore,
+    }
   }
 
   get hasActiveDropPods(): boolean {
     for (const p of this.pods) {
       if (p.phase === 'beacon' || p.phase === 'reentry' || p.phase === 'retro' || p.phase === 'hatch') {
+        return true
+      }
+    }
+    return false
+  }
+
+  hasPendingPodsForSquad(squadId: string): boolean {
+    for (const p of this.pods) {
+      if (p.virtualSquadId === squadId && !p.deployed && p.phase !== 'idle') {
         return true
       }
     }
@@ -753,6 +801,10 @@ export class ReinforcementController {
       pod.shieldImpactFlash = 0
       pod.vacantTimer = 0
       pod.capsuleOffsetY = 0
+      pod.garrisonBaseId = undefined
+      pod.virtualSquadId = undefined
+      pod.poiId = undefined
+      pod.garrisonHome = undefined
       this.resetPodVisuals(pod)
     }
     this.colliderToPod.clear()
@@ -765,6 +817,7 @@ export class ReinforcementController {
     }
     this.flare.active = false
     if (this.flare.core.parent) this.flare.core.parent.visible = false
+    this.clearQrfPrepBeacon()
   }
 
   /**
@@ -971,6 +1024,7 @@ export class ReinforcementController {
     cooldownOverride?: number,
     garrisonBaseId?: string,
     preResolvedLayout?: { valid: boolean; snapped: boolean; center: Vec; slots: Vec[] },
+    extra?: { virtualSquadId?: string; poiId?: string; garrisonHome?: Vec },
   ): { ok: boolean; snapped: boolean; center: Vec; count: number } {
     const layout =
       preResolvedLayout ?? this.resolveDropLayout(centerTarget, roles.length, nav, boundsLimit, hasOpenSky)
@@ -1096,6 +1150,9 @@ export class ReinforcementController {
       slot.yaw = yaw
       slot.role = roles[i]
       slot.garrisonBaseId = garrisonBaseId
+      slot.virtualSquadId = extra?.virtualSquadId
+      slot.poiId = extra?.poiId
+      slot.garrisonHome = extra?.garrisonHome ? extra.garrisonHome.clone() : undefined
       slot.slotIndex = i
       slot.phase = 'beacon'
       slot.age = 0
@@ -1267,13 +1324,32 @@ export class ReinforcementController {
     return true
   }
 
-  /** Fire a rising crimson signal flare over an enemy caller during their 3.2s QRF call window! */
+  /** Position & pulse the on-caller crimson flare-priming beacon during the pre-launch intercept window! */
+  updateQrfPrepBeacon(origin: Vec, progress01: number) {
+    this.prepBeacon.active = true
+    this.prepBeacon.progress = T.MathUtils.clamp(progress01, 0, 1)
+    this.prepBeacon.pos.set(origin.x, origin.y + 1.48, origin.z)
+    const parent = this.prepBeacon.core.parent!
+    parent.position.copy(this.prepBeacon.pos)
+    parent.visible = true
+  }
+
+  /** Clear the pre-launch flare-priming beacon (caller intercepted, aborted, or flare just launched). */
+  clearQrfPrepBeacon() {
+    this.prepBeacon.active = false
+    this.prepBeacon.age = 0
+    this.prepBeacon.sparkAccum = 0
+    if (this.prepBeacon.core.parent) this.prepBeacon.core.parent.visible = false
+  }
+
+  /** Fire a rising crimson signal flare into the sky once the enemy caller commits QRF! */
   launchQrfFlare(origin: Vec, fx: Effects) {
+    this.clearQrfPrepBeacon()
     this.flare.active = true
     this.flare.age = 0
-    this.flare.maxAge = QRF_CALL_DURATION_SEC + 0.4
-    this.flare.pos.set(origin.x, origin.y + 1.45, origin.z)
-    this.flare.vel.set((Math.random() - 0.5) * 1.4, 11.8, (Math.random() - 0.5) * 1.4)
+    this.flare.maxAge = QRF_CALL_DURATION_SEC + 0.6
+    this.flare.pos.set(origin.x, origin.y + 1.5, origin.z)
+    this.flare.vel.set((Math.random() - 0.5) * 1.4, 12.2, (Math.random() - 0.5) * 1.4)
     this.flare.smokeAccum = 0
     const parent = this.flare.core.parent!
     parent.position.copy(this.flare.pos)
@@ -1638,6 +1714,9 @@ export class ReinforcementController {
             role: pod.role,
             slotIndex: pod.slotIndex,
             garrisonBaseId: pod.garrisonBaseId,
+            virtualSquadId: pod.virtualSquadId,
+            poiId: pod.poiId,
+            garrisonHome: pod.garrisonHome ? pod.garrisonHome.clone() : undefined,
           })
         }
         if (pod.age >= 0.3) {
@@ -1994,7 +2073,29 @@ export class ReinforcementController {
       }
     }
 
-    // 4. Update Rising Crimson QRF Caller Signal Flare
+    // 4. Update On-Caller Crimson Flare-Prep Beacon (pulsing faster as flare launch nears!)
+    if (this.prepBeacon.active) {
+      this.prepBeacon.age += worldDt
+      const freq = 10 + this.prepBeacon.progress * 26
+      const pulse = 0.65 + 0.45 * Math.sin(this.prepBeacon.age * freq)
+      const growth = 0.72 + this.prepBeacon.progress * 0.75
+      this.prepBeacon.sprite.scale.setScalar(1.9 * growth * pulse)
+      this.prepBeacon.core.scale.setScalar(0.8 + this.prepBeacon.progress * 0.55)
+      this.prepBeacon.sparkAccum += worldDt
+      if (this.prepBeacon.sparkAccum >= 0.16) {
+        this.prepBeacon.sparkAccum = 0
+        fx.smoke(this.prepBeacon.pos, new V((Math.random() - 0.5) * 0.5, 1.35, (Math.random() - 0.5) * 0.5), {
+          color: 0xff4632,
+          size: 0.28,
+          grow: 0.65,
+          life: 0.55,
+          opacity: 0.45,
+          rise: 0.8,
+        })
+      }
+    }
+
+    // 5. Update Rising Crimson QRF Caller Signal Flare (stays burning in the sky until burnout!)
     if (this.flare.active) {
       this.flare.age += worldDt
       this.flare.vel.y = Math.max(1.6, this.flare.vel.y - worldDt * 4.4)
@@ -2052,6 +2153,7 @@ export class ReinforcementController {
     disposeOwnedMat(this.lzBeaconShaftMat)
     disposeOwnedMat(this.lzBeaconRingMat)
     disposeOwnedMat(this.flare.core.material as T.Material)
+    disposeOwnedMat(this.prepBeacon.core.material as T.Material)
     for (const p of this.pods) {
       for (const m of p.mesh.ownedMaterials) disposeOwnedMat(m)
       disposeOwnedMat(p.sonarMat)

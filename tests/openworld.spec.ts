@@ -3083,3 +3083,413 @@ test('Sector 06 crater visual & structural destruction pass: GPU terrain crater 
   expect(res.reloadOk).toBe(true)
   expect(res.gpuAfterReload).toBeGreaterThan(0)
 })
+
+test('playtest fixes: zero friendly pop-in (offscreen patrol spawns + drop-pod checkpoint garrisons), post-flare QRF commitment & exact rock/spire trimesh colliders', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const tfUrl = '/src/world/terrainField.ts'
+    const { createSandbox, V, R, T }: typeof import('./harness') = await import(harnessUrl)
+    const { sampleTerrainHeight }: typeof import('../src/world/terrainField') = await import(tfUrl)
+
+    const g = await createSandbox()
+    g.setSeed(8181)
+    g.setMode('openworld')
+    g.settings.god = true
+    g.settings.patrolDensity = 'standard'
+    g.settings.syndicateAggression = 'off'
+    g.settings.corridorEvents = 'off'
+
+    const ow = g.sector.openWorld!
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+    }
+    const teleport = (x: number, z: number) => {
+      const y = g.nav.elevationAt(x, z) + 0.93
+      g.player.setTranslation(new V(x, y, z), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.velocity.setScalar(0)
+      g.look()
+    }
+
+    // ------------------------------------------------------------------
+    // 1. Zero Friendly Patrol Pop-In Near Home FOB at Start of Game
+    // ------------------------------------------------------------------
+    const initialFriendlyPatrolIds = new Set(
+      ow.director.squads.filter((s) => s.team === 'friendly' && s.kind === 'patrol').map((s) => s.id),
+    )
+    // Advance >18s while walking forward from Home FOB toward South Highway Blockade
+    teleport(0, 392)
+    run(260) // ~4.3s (past initial 3.0s patrolSpawnTimer)
+    teleport(0, 372)
+    run(260) // another ~4.3s
+    const extraFriendlyPatrolsNearStart = ow.director.squads.filter(
+      (s) => s.team === 'friendly' && s.kind === 'patrol' && !initialFriendlyPatrolIds.has(s.id),
+    ).length
+
+    // Once player moves >230m away from Home FOB, offscreen friendly patrols CAN spawn cleanly at Home FOB!
+    teleport(0, 120)
+    // Force next patrol spawn tick to fire promptly
+    ;(ow.director as unknown as { patrolSpawnTimer: number }).patrolSpawnTimer = 0.05
+    run(40)
+    const offscreenFriendlyPatrols = ow.director.squads.filter(
+      (s) => s.team === 'friendly' && s.kind === 'patrol' && !initialFriendlyPatrolIds.has(s.id),
+    )
+    const offscreenPatrolSpawnedFar =
+      offscreenFriendlyPatrols.length >= 1 &&
+      offscreenFriendlyPatrols.every((s) => !s.hydrated && Math.hypot(s.pos.x - 0, s.pos.z - 120) > 210)
+
+    // Auto-picked Distress Flare respects horizon distance >= 225m so pinned allies never pop in front of player
+    teleport(0, 390)
+    run(4)
+    g.spawnDistressFlare()
+    const distressEv = ow.events.distressEvents[0]
+    const distressDistFromPlayer = distressEv
+      ? Math.hypot(distressEv.pos.x - 0, distressEv.pos.z - 390)
+      : 0
+    ow.events.clear()
+
+    // ------------------------------------------------------------------
+    // 2. Clearing Roadblock Deploys Checkpoint Garrison via Orbital Drop Pods (Zero Thin-Air Pop-In!)
+    // ------------------------------------------------------------------
+    const rbPoi = ow.director.getPoiState('poi_rb_south')!
+    teleport(rbPoi.spec.x, rbPoi.spec.z + 18)
+    run(8)
+    for (const b of g.bots) {
+      if (b.team === 'enemy' && b.ai.poiId === 'poi_rb_south' && b.anatomy.alive) {
+        b.anatomy.alive = false
+        b.hp = 0
+      }
+    }
+    run(4) // 1–4 ticks right after clearing: MUST NOT have popped garrison bots into thin air!
+    const rbGarrSq = ow.director.squads.find(
+      (s) => s.team === 'friendly' && s.kind === 'garrison' && s.poiId === 'poi_rb_south',
+    )
+    const instantPopBots = g.bots.filter(
+      (b) => b.team === 'friendly' && b.anatomy.alive && b.ai.poiId === 'poi_rb_south',
+    ).length
+    const rbDeployingViaPods =
+      !!rbGarrSq &&
+      rbGarrSq.deploying === true &&
+      rbGarrSq.hydrated === false &&
+      instantPopBots === 0 &&
+      g.reinforcements.hasPendingPodsForSquad(rbGarrSq.id)
+
+    // Step ~3.6s so Orbital Drop Pods streak down, slam & deploy the 2 checkpoint garrison soldiers!
+    run(220)
+    const deployedGarrBots = g.bots.filter(
+      (b) => b.team === 'friendly' && b.anatomy.alive && b.ai.poiId === 'poi_rb_south',
+    )
+    const rbDeployedFromPods =
+      !!rbGarrSq &&
+      rbGarrSq.deploying === false &&
+      rbGarrSq.hydrated === true &&
+      deployedGarrBots.length === 2 &&
+      deployedGarrBots.every((b) => b.ai.isGarrison === true)
+
+    // Dehydrate (>265m) and return (<210m): garrison preserves isGarrison cleanly!
+    teleport(0, 40)
+    run(40)
+    const rbDehydratedClean = !!rbGarrSq && !rbGarrSq.hydrated && g.bots.filter((b) => b.ai.poiId === 'poi_rb_south' && b.team === 'friendly').length === 0
+    teleport(rbPoi.spec.x, rbPoi.spec.z + 18)
+    run(40)
+    const rehydratedGarrBots = g.bots.filter(
+      (b) => b.team === 'friendly' && b.anatomy.alive && b.ai.poiId === 'poi_rb_south',
+    )
+    const rbRehydratedAsGarrison =
+      !!rbGarrSq && rbGarrSq.hydrated && rehydratedGarrBots.length === 2 && rehydratedGarrBots.every((b) => b.ai.isGarrison)
+
+    // ------------------------------------------------------------------
+    // 3. Exact Rock & Spire TriMesh Colliders (Zero Invisible Cuboid Air Gaps + Decal Cleanup!)
+    // ------------------------------------------------------------------
+    const scatterPriv = ow.scatter as unknown as {
+      chunks: Array<{
+        mountedVisual: boolean
+        mountedPhysics: boolean
+        boulderMesh: import('three').InstancedMesh | null
+        spireMesh: import('three').InstancedMesh | null
+        boulders: Array<{
+          id: number
+          kind: 'boulder' | 'spire'
+          instanceIndex: number
+          x: number
+          y: number
+          z: number
+          rx: number
+          ry: number
+          rz: number
+          yaw: number
+        }>
+        colliders: (import('@dimforge/rapier3d-compat').Collider | null)[]
+        boulderDestroyed: Uint8Array | null
+      }>
+    }
+
+    // Find a mounted chunk with BOTH a tactical cover boulder and a sandstone spire
+    let testBoulder: { ch: (typeof scatterPriv.chunks)[number]; idx: number } | null = null
+    let testSpire: { ch: (typeof scatterPriv.chunks)[number]; idx: number } | null = null
+    for (const ch of scatterPriv.chunks) {
+      if (!ch.mountedPhysics || !ch.mountedVisual) continue
+      for (let i = 0; i < ch.boulders.length; i++) {
+        if (ch.boulderDestroyed?.[i] || !ch.colliders[i]) continue
+        const b = ch.boulders[i]
+        if (!testBoulder && b.kind === 'boulder' && b.rx >= 1.5 && b.ry >= 1.1) {
+          testBoulder = { ch, idx: i }
+        }
+        if (!testSpire && b.kind === 'spire') {
+          testSpire = { ch, idx: i }
+        }
+      }
+    }
+
+    let boulderIsTrimesh = false
+    let spireIsTrimesh = false
+    let boulderCornerNoPhantomHit = false
+    let boulderVisualPhysicsExact = false
+    let spireVisualPhysicsExact = false
+    let apBlockedByThickBoulder = false
+    let boulderDecalClearedOnBlast = false
+
+    const gPriv = g as unknown as {
+      rayEnvironment: (
+        pos: InstanceType<typeof V>,
+        dir: InstanceType<typeof V>,
+        len: number,
+      ) => { timeOfImpact: number; normal: { x: number; y: number; z: number }; collider: import('@dimforge/rapier3d-compat').Collider } | null
+      applyStructuralDestruction: (center: InstanceType<typeof V>, radius: number, mode: 'he' | 'nova') => unknown
+    }
+
+    if (testBoulder && testBoulder.ch.boulderMesh) {
+      const b = testBoulder.ch.boulders[testBoulder.idx]
+      const col = testBoulder.ch.colliders[testBoulder.idx]!
+      boulderIsTrimesh = col.shapeType() === R.ShapeType.TriMesh && ow.scatter.isScatterCollider(col.handle)
+
+      // Make sure world matrices are up to date for Three.js Raycaster comparison
+      testBoulder.ch.boulderMesh.updateMatrixWorld(true)
+      const rc = new T.Raycaster()
+
+      // A) Sweep a 5×5 grid of rays across the old cuboid's entire cross-section (center, shoulders & sharp
+      //    upper corners up to y + 1.16*ry): visual Three.js InstancedMesh and Rapier TriMesh MUST agree on
+      //    100% of rays (zero phantom invisible-box hits & sub-2cm hit parity), with empty-air corner rays passing cleanly!
+      const cosY = Math.cos(b.yaw)
+      const sinY = Math.sin(b.yaw)
+      const rayDirOver = new V(cosY, 0, -sinY).normalize()
+      let silhouetteMismatches = 0
+      let emptyAirCornerMisses = 0
+      let maxSurfaceErr = 0
+      const lateralFracs = [-0.68, -0.34, 0, 0.34, 0.68]
+      const heightFracs = [0.28, 0.55, 0.82, 1.02, 1.15]
+      for (const lf of lateralFracs) {
+        for (const hf of heightFracs) {
+          const lat = lf * b.rz
+          const ryPt = b.y + hf * b.ry
+          const origin = new V(
+            b.x + sinY * lat - cosY * 8,
+            ryPt,
+            b.z + cosY * lat + sinY * 8,
+          )
+          rc.set(origin, rayDirOver)
+          rc.far = 16
+          const vHit = rc
+            .intersectObject(testBoulder.ch.boulderMesh, false)
+            .find((h) => h.instanceId === b.instanceIndex)
+          const pHit = col.castRayAndGetNormal(new R.Ray(origin, rayDirOver), 16, true)
+          if (Boolean(vHit) !== Boolean(pHit)) {
+            silhouetteMismatches++
+          } else if (!vHit && !pHit) {
+            emptyAirCornerMisses++
+          } else if (vHit && pHit) {
+            const pPt = origin.clone().addScaledVector(rayDirOver, pHit.timeOfImpact)
+            const err = vHit.point.distanceTo(pPt)
+            if (err > maxSurfaceErr) maxSurfaceErr = err
+          }
+        }
+      }
+      boulderCornerNoPhantomHit =
+        silhouetteMismatches === 0 && emptyAirCornerMisses >= 4 && maxSurfaceErr < 0.02
+
+      // B) Direct ray into visible boulder center: visual Three.js InstancedMesh hit & Rapier TriMesh hit
+      //    must match to sub-centimeter precision (< 0.02m) with identical surface normal!
+      const centerTarget = new V(b.x, b.y + b.ry * 0.45, b.z)
+      const rayStartDirect = new V(b.x + 10, centerTarget.y, b.z)
+      const rayDirDirect = new V(-1, 0, 0)
+      rc.set(rayStartDirect, rayDirDirect)
+      rc.far = 20
+      const visHitDirect = rc
+        .intersectObject(testBoulder.ch.boulderMesh, false)
+        .find((h) => h.instanceId === b.instanceIndex)
+      const physHitDirect = col.castRayAndGetNormal(new R.Ray(rayStartDirect, rayDirDirect), 20, true)
+      if (visHitDirect && physHitDirect) {
+        const physPt = rayStartDirect.clone().addScaledVector(rayDirDirect, physHitDirect.timeOfImpact)
+        const distErr = visHitDirect.point.distanceTo(physPt)
+        const physNorm = new V(physHitDirect.normal.x, physHitDirect.normal.y, physHitDirect.normal.z).normalize()
+        const visNorm = visHitDirect.face
+          ? visHitDirect.face.normal
+              .clone()
+              .transformDirection(
+                new T.Matrix4().fromArray(
+                  (testBoulder.ch.boulderMesh.instanceMatrix.array as Float32Array),
+                  b.instanceIndex * 16,
+                ),
+              )
+              .normalize()
+          : physNorm
+        boulderVisualPhysicsExact = distErr < 0.02 && Math.abs(physNorm.dot(visNorm)) > 0.98
+      }
+
+      // C) TriMesh chord-thickness check for barrier-piercing weapons:
+      //    entering the boulder's front face and casting forward inside must hit the true far rock face
+      //    (multi-meter chord > 0.8*rx, NOT <5mm grazing paper!), while P-42 (8.5m AP budget) punches through cleanly!
+      if (physHitDirect) {
+        const entryPt = rayStartDirect.clone().addScaledVector(rayDirDirect, physHitDirect.timeOfImpact)
+        const insidePt = entryPt.clone().addScaledVector(rayDirDirect, 0.005)
+        const shortExit = col.castRayAndGetNormal(new R.Ray(insidePt, rayDirDirect), 0.5, false)
+        const fullExit = col.castRayAndGetNormal(new R.Ray(insidePt, rayDirDirect), 12.0, false)
+        apBlockedByThickBoulder =
+          shortExit === null && fullExit !== null && fullExit.timeOfImpact > b.rx * 0.8
+      }
+
+      // D) Firing VX-07 stamps a decal owned by the boulder handle; blasting the boulder purges it cleanly!
+      teleport(b.x + b.rx + 4.5, b.z)
+      run(2)
+      g.selectWeapon('vx07')
+      run(16)
+      const aimVec = centerTarget.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(Math.max(-0.99, Math.min(0.99, aimVec.y)))
+      g.yaw = Math.atan2(-aimVec.x, -aimVec.z)
+      g.look()
+      g.key('Fire')
+      run(2)
+      g.keys.delete('Fire')
+      const fxPriv = g.fx as unknown as {
+        decalCount: number
+        decalStates: { hidden: boolean; ownerId: number }[]
+      }
+      const countOwned = (id: number) => {
+        let n = 0
+        for (let i = 0; i < fxPriv.decalCount; i++) {
+          const st = fxPriv.decalStates[i]
+          if (!st.hidden && st.ownerId === id) n++
+        }
+        return n
+      }
+      const bHandle = col.handle
+      const ownedBeforeBlast = countOwned(bHandle)
+      gPriv.applyStructuralDestruction(new V(b.x, sampleTerrainHeight(b.x, b.z) + 0.3, b.z), 6.0, 'nova')
+      const ownedAfterBlast = countOwned(bHandle)
+      boulderDecalClearedOnBlast =
+        ownedBeforeBlast >= 1 && ownedAfterBlast === 0 && !ow.scatter.isScatterCollider(bHandle)
+    }
+
+    if (testSpire && testSpire.ch.spireMesh) {
+      const s = testSpire.ch.boulders[testSpire.idx]
+      const col = testSpire.ch.colliders[testSpire.idx]!
+      spireIsTrimesh = col.shapeType() === R.ShapeType.TriMesh && ow.scatter.isScatterCollider(col.handle)
+      testSpire.ch.spireMesh.updateMatrixWorld(true)
+      const rc = new T.Raycaster()
+      const rayStartSpire = new V(s.x + 14, s.y + 1.8, s.z)
+      const rayDirSpire = new V(-1, 0, 0)
+      rc.set(rayStartSpire, rayDirSpire)
+      rc.far = 28
+      const visSpire = rc
+        .intersectObject(testSpire.ch.spireMesh, false)
+        .find((h) => h.instanceId === s.instanceIndex)
+      const physSpire = col.castRayAndGetNormal(new R.Ray(rayStartSpire, rayDirSpire), 28, true)
+      if (visSpire && physSpire) {
+        const physPt = rayStartSpire.clone().addScaledVector(rayDirSpire, physSpire.timeOfImpact)
+        spireVisualPhysicsExact = visSpire.point.distanceTo(physPt) < 0.02
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // 4. Sector 06 Territory QRF: Post-Flare Caller Kill Still Dispatches Gunship!
+    // ------------------------------------------------------------------
+    g.setMode('openworld')
+    g.settings.god = true
+    g.settings.hostile = true
+    g.settings.enemyReinforcements = 'missions'
+    const dustBase = g.territory.getBase('dustgate')!
+    teleport(dustBase.spec.center.x, dustBase.spec.center.z + 20)
+    run(10)
+    dustBase.alerted = true
+    dustBase.qrfCooldown = 0
+    dustBase.baseLost = false
+    // Thin Dustgate defenders down to 2 so QRF triggers immediately
+    const dustEnemies = g.bots.filter((b) => b.team === 'enemy' && b.anatomy.alive && b.ai.baseId === 'dustgate')
+    for (let i = 2; i < dustEnemies.length; i++) {
+      dustEnemies[i].anatomy.alive = false
+      dustEnemies[i].hp = 0
+    }
+    const reinfPriv = g.reinforcements as unknown as {
+      flare: { active: boolean }
+      prepBeacon: { active: boolean }
+    }
+    run(10)
+    const terrCallerIdx = g.territory.qrfCallerBotIdx
+    const terrPrepBeforeFlare = terrCallerIdx >= 0 && reinfPriv.prepBeacon.active && !reinfPriv.flare.active
+    const qrfDispatchedBefore = g.reinforcements.enemyQrfDispatched
+    for (let t = 0; t < 240 && !reinfPriv.flare.active; t++) g.tick()
+    const terrFlareLaunched =
+      reinfPriv.flare.active &&
+      !reinfPriv.prepBeacon.active &&
+      g.reinforcements.enemyQrfDispatched === qrfDispatchedBefore + 1
+    // Immediately kill the caller right after the flare launches -> flare stays lit & gunship still arrives!
+    if (terrCallerIdx >= 0 && g.bots[terrCallerIdx]) {
+      g.bots[terrCallerIdx].anatomy.alive = false
+      g.bots[terrCallerIdx].hp = 0
+    }
+    run(6)
+    const terrFlareSurvivesKill = reinfPriv.flare.active && g.reinforcements.activeGunshipCount >= 1
+    const enemiesBeforeDrop = g.bots.filter((b) => b.team === 'enemy' && b.anatomy.alive).length
+    run(220)
+    const terrQrfLandedAfterKill =
+      g.bots.filter((b) => b.team === 'enemy' && b.anatomy.alive).length > enemiesBeforeDrop
+
+    return {
+      extraFriendlyPatrolsNearStart,
+      offscreenPatrolSpawnedFar,
+      distressDistFromPlayer,
+      rbDeployingViaPods,
+      rbDeployedFromPods,
+      rbDehydratedClean,
+      rbRehydratedAsGarrison,
+      boulderIsTrimesh,
+      spireIsTrimesh,
+      boulderCornerNoPhantomHit,
+      boulderVisualPhysicsExact,
+      spireVisualPhysicsExact,
+      apBlockedByThickBoulder,
+      boulderDecalClearedOnBlast,
+      terrPrepBeforeFlare,
+      terrFlareLaunched,
+      terrFlareSurvivesKill,
+      terrQrfLandedAfterKill,
+    }
+  })
+
+  expect(res.extraFriendlyPatrolsNearStart).toBe(0)
+  expect(res.offscreenPatrolSpawnedFar).toBe(true)
+  expect(res.distressDistFromPlayer).toBeGreaterThanOrEqual(220)
+  expect(res.rbDeployingViaPods).toBe(true)
+  expect(res.rbDeployedFromPods).toBe(true)
+  expect(res.rbDehydratedClean).toBe(true)
+  expect(res.rbRehydratedAsGarrison).toBe(true)
+  expect(res.boulderIsTrimesh).toBe(true)
+  expect(res.spireIsTrimesh).toBe(true)
+  expect(res.boulderCornerNoPhantomHit).toBe(true)
+  expect(res.boulderVisualPhysicsExact).toBe(true)
+  expect(res.spireVisualPhysicsExact).toBe(true)
+  expect(res.apBlockedByThickBoulder).toBe(true)
+  expect(res.boulderDecalClearedOnBlast).toBe(true)
+  expect(res.terrPrepBeforeFlare).toBe(true)
+  expect(res.terrFlareLaunched).toBe(true)
+  expect(res.terrFlareSurvivesKill).toBe(true)
+  expect(res.terrQrfLandedAfterKill).toBe(true)
+})
