@@ -163,6 +163,8 @@ export type GoreEnvironmentProbe = {
 export type PoolOptions = {
   bladeTangent?: Vec | null
   slowBleed?: boolean
+  /** SR-01 Oracle anti-coagulant hyper-thinned blood: spreads fluidly, drips briskly, and NEVER clots (uCoag = 0)! */
+  nonClotting?: boolean
   style?: 'pool' | 'wall' | 'blade' | 'smear'
   dir?: Vec | null
   surface?: SurfaceType
@@ -307,6 +309,7 @@ type BloodPool = {
   electric?: boolean
   isWall?: boolean
   slowBleed?: boolean
+  nonClotting?: boolean
   surface: SurfaceType
   priority: 0 | 1 | 2
   flowRate: number
@@ -4726,15 +4729,22 @@ export class GoreSystem {
             }
             parent.add(m)
 
-            const flowRate = opts?.slowBleed
-              ? recSurf === 'sand'
-                ? 0.26
-                : 0.22
-              : recSurf === 'sand'
-                ? 0.65
-                : 0.82
-            const dripRate =
-              (recSurf === 'metal' ? 0.34 : recSurf === 'sand' ? 0.18 : 0.25) + Math.random() * 0.14
+            const flowRate = opts?.nonClotting
+              ? opts.slowBleed
+                ? recSurf === 'sand'
+                  ? 0.36
+                  : 0.34
+                : 1.05
+              : opts?.slowBleed
+                ? recSurf === 'sand'
+                  ? 0.26
+                  : 0.22
+                : recSurf === 'sand'
+                  ? 0.65
+                  : 0.82
+            const dripRate = opts?.nonClotting
+              ? (recSurf === 'metal' ? 0.56 : recSurf === 'sand' ? 0.34 : 0.46) + Math.random() * 0.16
+              : (recSurf === 'metal' ? 0.34 : recSurf === 'sand' ? 0.18 : 0.25) + Math.random() * 0.14
 
             this.pools.push({
               mesh: m,
@@ -4750,6 +4760,7 @@ export class GoreSystem {
               electric,
               isWall,
               slowBleed: !!opts?.slowBleed,
+              nonClotting: !!opts?.nonClotting,
               surface: recSurf,
               priority: recPriority,
               flowRate,
@@ -4869,15 +4880,22 @@ export class GoreSystem {
       m.scale.set(0.22, 0.22, 1)
     }
 
-    const flowRate = opts?.slowBleed
-      ? resolvedSurf === 'sand'
-        ? 0.26
-        : 0.22
-      : resolvedSurf === 'sand'
-        ? 0.65
-        : 0.82
-    const dripRate =
-      (resolvedSurf === 'metal' ? 0.34 : resolvedSurf === 'sand' ? 0.18 : 0.25) + Math.random() * 0.14
+    const flowRate = opts?.nonClotting
+      ? opts.slowBleed
+        ? resolvedSurf === 'sand'
+          ? 0.36
+          : 0.34
+        : 1.05
+      : opts?.slowBleed
+        ? resolvedSurf === 'sand'
+          ? 0.26
+          : 0.22
+        : resolvedSurf === 'sand'
+          ? 0.65
+          : 0.82
+    const dripRate = opts?.nonClotting
+      ? (resolvedSurf === 'metal' ? 0.56 : resolvedSurf === 'sand' ? 0.34 : 0.46) + Math.random() * 0.16
+      : (resolvedSurf === 'metal' ? 0.34 : resolvedSurf === 'sand' ? 0.18 : 0.25) + Math.random() * 0.14
     const maxAge = opts?.maxAge ?? this.poolMaxAge
 
     this.pools.push({
@@ -4893,6 +4911,7 @@ export class GoreSystem {
       electric,
       isWall,
       slowBleed: !!opts?.slowBleed,
+      nonClotting: !!opts?.nonClotting,
       surface: resolvedSurf,
       priority,
       flowRate,
@@ -4941,6 +4960,7 @@ export class GoreSystem {
     const randomSpin =
       !spec.localTangent &&
       spec.kind !== 'bullet_pinhole' &&
+      spec.kind !== 'smart_micro' &&
       spec.kind !== 'bullet_small' &&
       spec.kind !== 'bullet_exit' &&
       spec.kind !== 'bullet_heavy' &&
@@ -5108,6 +5128,7 @@ export class GoreSystem {
 
     // Rising smoke / ember / crackling arc wisp directly off superheated or electrified wounds!
     if (
+      spec.kind === 'smart_micro' ||
       spec.kind === 'phaser' ||
       spec.kind === 'saber_slash' ||
       spec.kind === 'armor_melt' ||
@@ -5117,6 +5138,7 @@ export class GoreSystem {
       spec.kind === 'chest_cavity_rim_railgun'
     ) {
       const isRail = spec.kind === 'railgun' || spec.kind === 'chest_cavity_rim_railgun'
+      const isSmart = spec.kind === 'smart_micro'
       const isTherm =
         spec.kind === 'phaser' ||
         spec.kind === 'saber_slash' ||
@@ -5125,12 +5147,16 @@ export class GoreSystem {
       this.addArterialSpurt(
         woundGroup,
         new V(0, 0.45, 0.85),
-        spec.kind === 'arc_burn' ? 1.15 : 1.35,
-        0.55,
-        spec.kind === 'arc_burn' || isRail,
+        isSmart ? 0.55 : spec.kind === 'arc_burn' ? 1.15 : 1.35,
+        isSmart ? 0.35 : 0.55,
+        isSmart || spec.kind === 'arc_burn' || isRail,
         isTherm,
         isRail,
       )
+      // SR-01 Oracle anti-coagulant bleed-out: thinned unclotted crimson blood streams briskly out of the surgical puncture!
+      if (isSmart) {
+        this.addArterialSpurt(woundGroup, new V(0, 0.24, 0.92), 2.55, 1.18, false, false, false)
+      }
     }
 
     if (this.wounds.length > MAX_WOUNDS) {
@@ -5748,22 +5774,35 @@ export class GoreSystem {
           const dripGrow = Math.min(1, p.age * p.dripRate)
           p.uniforms.uDrip.value = Math.min(1, 0.04 + 0.96 * (1 - Math.pow(1 - dripGrow, 1.85)))
         }
-        // Gradual differential coagulation: sand absorbs faster, concrete/metal hold wet arterial gloss longer!
-        const coagDur = p.surface === 'sand' ? 14.0 : p.slowBleed ? 24.0 : p.isWall ? 16.0 : 18.0
-        const coagT = Math.min(1, p.age / coagDur)
-        p.uniforms.uCoag.value = coagT
+        // Gradual differential coagulation: sand absorbs faster, concrete/metal hold wet arterial gloss longer.
+        // Anti-coagulated hyper-thinned blood (SR-01 Oracle) NEVER clots (uCoag stays 0, permanently mirror-wet!).
         const isSand = p.surface === 'sand'
         const isMetal = p.surface === 'metal'
-        // Keep physical material properties aligned for reflections & tests (never milky fog, always >= 0.20 clearcoat!)
-        p.mat.roughness = isSand ? 0.36 + coagT * 0.52 : (isMetal ? 0.065 : 0.09) + coagT * 0.44
-        p.mat.clearcoat = isSand
-          ? Math.max(0.2, 0.28 - coagT * 0.08)
-          : Math.max(0.24, (isMetal ? 0.9 : 0.82) - coagT * 0.56)
-        p.mat.clearcoatRoughness = (isSand ? 0.22 : 0.05) + coagT * 0.18
-        p.mat.envMapIntensity = (isSand ? 0.12 : p.isWall ? 0.26 : 0.22) - coagT * (isSand ? 0.06 : 0.1)
-        p.uniforms.uFade.value = fading ? Math.max(0, (p.maxAge - p.age) / 3.0) : 1.0
-        if (coagT >= 1.0 && p.uniforms.uFlow.value >= 1.0 && p.uniforms.uDrip.value >= 1.0 && !fading) {
-          p.settled = true
+        if (p.nonClotting) {
+          p.uniforms.uCoag.value = 0
+          p.mat.roughness = isSand ? 0.24 : isMetal ? 0.055 : 0.07
+          p.mat.clearcoat = isSand ? 0.42 : isMetal ? 0.94 : 0.88
+          p.mat.clearcoatRoughness = isSand ? 0.14 : 0.035
+          p.mat.envMapIntensity = isSand ? 0.22 : p.isWall ? 0.32 : 0.28
+          p.uniforms.uFade.value = fading ? Math.max(0, (p.maxAge - p.age) / 3.0) : 1.0
+          if (p.uniforms.uFlow.value >= 1.0 && p.uniforms.uDrip.value >= 1.0 && !fading) {
+            p.settled = true
+          }
+        } else {
+          const coagDur = isSand ? 14.0 : p.slowBleed ? 24.0 : p.isWall ? 16.0 : 18.0
+          const coagT = Math.min(1, p.age / coagDur)
+          p.uniforms.uCoag.value = coagT
+          // Keep physical material properties aligned for reflections & tests (never milky fog, always >= 0.20 clearcoat!)
+          p.mat.roughness = isSand ? 0.36 + coagT * 0.52 : (isMetal ? 0.065 : 0.09) + coagT * 0.44
+          p.mat.clearcoat = isSand
+            ? Math.max(0.2, 0.28 - coagT * 0.08)
+            : Math.max(0.24, (isMetal ? 0.9 : 0.82) - coagT * 0.56)
+          p.mat.clearcoatRoughness = (isSand ? 0.22 : 0.05) + coagT * 0.18
+          p.mat.envMapIntensity = (isSand ? 0.12 : p.isWall ? 0.26 : 0.22) - coagT * (isSand ? 0.06 : 0.1)
+          p.uniforms.uFade.value = fading ? Math.max(0, (p.maxAge - p.age) / 3.0) : 1.0
+          if (coagT >= 1.0 && p.uniforms.uFlow.value >= 1.0 && p.uniforms.uDrip.value >= 1.0 && !fading) {
+            p.settled = true
+          }
         }
       } else {
         // Thermal scorch / electric char decal expansion & cooling (skip scale animation on 3D projected meshes)

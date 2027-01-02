@@ -2618,6 +2618,203 @@ export function synthP42(sr: number, variant: number): StereoData {
   return finalizeStereo(L, R, sr, 0.97, 16)
 }
 
+/**
+ * SR-01 Oracle — Skunkworks Omnimatter Smart Rifle:
+ * Featherweight, laser-tight futuristic signature fusing a sub-millisecond crystalline Micro-Forge synthesis chirp,
+ * a hyper-velocity hollow carbon-rail supersonic snap, and a sleek ionized downrange tail!
+ */
+export function synthSR01(sr: number, variant: number): StereoData {
+  const rng = makeRng(0x520100 + variant * 8191)
+  const len = Math.floor(sr * 0.48)
+  const dry = new Float32Array(len)
+  const mech = new Float32Array(len)
+  const tailL = new Float32Array(len)
+  const tailR = new Float32Array(len)
+  const jit = 0.97 + rng() * 0.06
+
+  const svfWhip = new SVF()
+  const svfAir = new SVF()
+  const svfRail = new SVF()
+  const svfSub = new SVF()
+  const dryLen = Math.floor(sr * 0.14)
+  for (let i = 0; i < dryLen; i++) {
+    const t = i / sr
+    // 1. Sub-millisecond crystalline Omnimatter Micro-Forge print chirp (0..9ms — unmistakable futuristic synthesis!)
+    const chirpEnv = (t < 0.00035 ? t / 0.00035 : 1) * Math.exp(-t * 235)
+    const chirpFreq = (2850 + 3900 * Math.min(1, t * 145)) * jit
+    const chirp =
+      (Math.sin(2 * Math.PI * chirpFreq * t) * 0.62 + Math.sin(2 * Math.PI * chirpFreq * 1.504 * t) * 0.34) *
+      chirpEnv
+
+    // 2. Crisp hyper-velocity caseless magnetic sabot Friedlander shock + tight carbon-rail punch
+    const tFire = Math.max(0, t - 0.0009)
+    const shock = t >= 0.0009 ? friedlander(tFire, 0.0019 * jit, 2.2, 0.00004) : 0
+    const bodyPop = t >= 0.0009 ? friedlander(tFire, 0.0095 * jit, 2.4, 0.00018) : 0
+    const subPunch =
+      svfSub.process(white(rng) * 0.72 + crackle(rng, 2.1) * 0.58, 250 * jit, 0.85, sr, 'lp') *
+      (tFire < 0.0007 ? tFire / 0.0007 : 1) *
+      Math.exp(-tFire * 32)
+
+    // 3. Featherweight hollow ceramic-carbon acoustic rail resonance (640 -> 2100 Hz)
+    const railEnv = (tFire < 0.00045 ? tFire / 0.00045 : 1) * Math.exp(-tFire * 48)
+    const rail = svfRail.process(
+      white(rng) * 0.42 + crackle(rng, 2.3) * 1.38,
+      (2050 * Math.exp(-tFire * 24) + 640) * jit,
+      1.08,
+      sr,
+      'bp',
+    )
+
+    // 4. Razor-sharp ionized supersonic dart whip-crack (4.2 - 12.8 kHz)
+    const whipEnv = (tFire < 0.00012 ? tFire / 0.00012 : 1) * Math.exp(-tFire * 118)
+    const whip = svfWhip.process(
+      white(rng) * 0.25 + crackle(rng, 1.95) * 1.82,
+      (6400 - 2600 * Math.min(1, tFire * 48)) * jit,
+      0.8,
+      sr,
+      'bp',
+    )
+    const air =
+      svfAir.process(crackle(rng, 1.9) * 1.65 + white(rng) * 0.24, 8200 * jit, 0.84, sr, 'hp') *
+      Math.exp(-tFire * 140)
+
+    const mix =
+      chirp * 0.68 +
+      shock * 1.32 +
+      bodyPop * 0.96 +
+      subPunch * 1.04 +
+      rail * railEnv * 1.56 +
+      whip * whipEnv * 2.15 +
+      air * 1.12
+    dry[i] += softClip(mix, 1.78, 0.12)
+  }
+
+  // Subtle crystalline piezo micro-forge chamber ring & rapid vent shimmer (ZERO clattering brass/bolt!)
+  addModes(
+    mech,
+    sr,
+    0.002,
+    [
+      [3420 * jit, 0.032, 0.18],
+      [5140 * jit, 0.024, 0.14],
+      [7680 * jit, 0.016, 0.09],
+    ],
+    rng,
+    0.008,
+  )
+  addNoiseBurst(
+    mech,
+    sr,
+    {
+      startSec: 0.012,
+      durSec: 0.052,
+      f0: 7800 * jit,
+      f1: 3100 * jit,
+      q: 1.4,
+      mode: 'bp',
+      amp: 0.22,
+      attackSec: 0.003,
+      decayPow: 1.9,
+    },
+    rng,
+  )
+
+  // Clean wide-stereo supersonic zip & ionized canyon reflection
+  addSupersonicCrackle(
+    tailL,
+    sr,
+    {
+      startSec: 0.01,
+      durSec: 0.26,
+      rateHz: 420,
+      amp: 0.34,
+      widthMsMin: 0.08,
+      widthMsMax: 0.36,
+      decayPow: 2.1,
+      fHigh: 7200,
+      fLow: 920,
+    },
+    rng,
+  )
+  addSupersonicCrackle(
+    tailR,
+    sr,
+    {
+      startSec: 0.012,
+      durSec: 0.27,
+      rateHz: 400,
+      amp: 0.34,
+      widthMsMin: 0.08,
+      widthMsMax: 0.38,
+      decayPow: 2.1,
+      fHigh: 7000,
+      fLow: 900,
+    },
+    rng,
+  )
+
+  const [L, R] = stereoizeGunshot(
+    dry,
+    sr,
+    {
+      mechMono: mech,
+      mechPan: 0.1,
+      tailL,
+      tailR,
+      earlyGain: 0.26,
+      groundGain: 0.16,
+      wallGain: 0.24,
+      width: 0.98,
+    },
+    rng,
+  )
+  for (let i = 0; i < len; i++) {
+    L[i] = softClip(L[i], 1.62)
+    R[i] = softClip(R[i], 1.62)
+  }
+  return finalizeStereo(L, R, sr, 0.95, 16)
+}
+
+/** SR-01 Oracle Surgical Bio-Disruptor Kill Resonance: crisp sub-harmonic neural drop + iridescent crystal shimmer! */
+export function synthSmartKill(sr: number, throughWall: boolean, variant: number): Float32Array {
+  const rng = makeRng(0x529900 + (throughWall ? 131 : 0) + variant * 4993)
+  const len = Math.floor(sr * 0.34)
+  const out = new Float32Array(len)
+  const jit = 0.96 + rng() * 0.08
+
+  for (let i = 0; i < len; i++) {
+    const t = i / sr
+    // Clean downward sub-harmonic nerve-collapse pulse (175 Hz -> 48 Hz)
+    const dropEnv = (t < 0.0025 ? t / 0.0025 : 1) * Math.exp(-t * 14.5)
+    const fSub = (48 + 132 * Math.exp(-t * 28)) * jit
+    const sub = Math.sin(2 * Math.PI * fSub * t) * dropEnv * 0.54
+    // Crystalline surgical disruptor shimmer harmonic (chilling, clean, high-tech!)
+    const shimEnv = (t < 0.0012 ? t / 0.0012 : 1) * Math.exp(-t * (throughWall ? 16 : 22))
+    const fA = (throughWall ? 2480 : 2120) * jit
+    const fB = fA * 1.498
+    const shim =
+      (Math.sin(2 * Math.PI * fA * t) * 0.24 + Math.sin(2 * Math.PI * fB * t) * 0.16) * shimEnv
+    out[i] += sub + shim
+  }
+  addNoiseBurst(
+    out,
+    sr,
+    {
+      startSec: 0.001,
+      durSec: 0.055,
+      f0: 5400 * jit,
+      f1: 1850 * jit,
+      q: 1.5,
+      mode: 'bp',
+      amp: 0.28,
+      attackSec: 0.0015,
+      decayPow: 2.1,
+    },
+    rng,
+  )
+  return finalizeMono(out, sr, 0.88, 10)
+}
+
 /** Enemy soldier weapons — 6 distinct role-authentic outdoor ballistic signatures (ZERO drum sines!) */
 export function synthEnemyShot(
   sr: number,
@@ -2961,7 +3158,7 @@ export function synthEnemyShot(
 
 export function synthReloadFoley(
   sr: number,
-  weapon: 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42' | 'm77',
+  weapon: 'vx07' | 'k50' | 'sr01' | 'sg12' | 'm90' | 'x4' | 'p42' | 'm77',
   stage: 'magOut' | 'magIn' | 'boltRack',
   mode:
     | 'standard'
@@ -3226,6 +3423,104 @@ export function synthReloadFoley(
           thud: 0.34,
           metalness: 0.5,
           reboundMs: 2.6,
+        },
+        rng,
+      )
+    }
+    return finalizeMono(out, sr, 0.88, 12)
+  }
+
+  if (weapon === 'sr01') {
+    // SR-01 Oracle: featherweight ceramic magnetic latch -> solid-state Omnimatter core snap -> piezo micro-forge calibration!
+    const len = Math.floor(sr * (stage === 'boltRack' ? 0.22 : 0.2))
+    const out = new Float32Array(len)
+    if (stage === 'magOut') {
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: 0.003,
+          bodyHz: 680,
+          midHz: 3250,
+          hiHz: 7100,
+          durSec: 0.011,
+          amp: 0.56,
+          thud: 0.16,
+          metalness: 0.42,
+        },
+        rng,
+      )
+      addNoiseBurst(
+        out,
+        sr,
+        {
+          startSec: 0.012,
+          durSec: 0.11,
+          f0: 6800,
+          f1: 2400,
+          q: 1.3,
+          mode: 'bp',
+          amp: 0.36,
+          attackSec: 0.004,
+          decayPow: 1.85,
+        },
+        rng,
+      )
+    } else if (stage === 'magIn') {
+      addRailScrape(out, sr, 0.006, 0.038, 1850, 4100, 0.28, 220, rng)
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: 0.044,
+          bodyHz: 420,
+          midHz: 2450,
+          hiHz: 5900,
+          durSec: 0.016,
+          amp: 0.72,
+          thud: 0.34,
+          metalness: 0.5,
+          reboundMs: 2.4,
+        },
+        rng,
+      )
+      addModes(
+        out,
+        sr,
+        0.048,
+        [
+          [2640, 0.045, 0.14],
+          [3960, 0.035, 0.1],
+        ],
+        rng,
+        0.006,
+      )
+    } else {
+      addModes(
+        out,
+        sr,
+        0.008,
+        [
+          [2820, 0.042, 0.15],
+          [4240, 0.052, 0.14],
+          [5660, 0.038, 0.1],
+        ],
+        rng,
+        0.005,
+      )
+      addMechClick(
+        out,
+        sr,
+        {
+          startSec: 0.088,
+          bodyHz: 580,
+          midHz: 3350,
+          hiHz: 7400,
+          durSec: 0.013,
+          amp: 0.68,
+          thud: 0.22,
+          metalness: 0.52,
+          reboundMs: 2.2,
         },
         rng,
       )
@@ -3662,6 +3957,7 @@ export function synthWeaponDraw(
   kind:
     | 'rifle'
     | 'heavy'
+    | 'smart'
     | 'shotgun'
     | 'pistol'
     | 'railgun'
@@ -3797,6 +4093,36 @@ export function synthWeaponDraw(
         reboundMs: 3.0,
       },
       rng,
+    )
+  } else if (kind === 'smart') {
+    // Featherweight carbon chassis shoulder + crisp crystalline terahertz optic boot-up chime-click!
+    addMechClick(
+      out,
+      sr,
+      {
+        startSec: 0.048,
+        bodyHz: 620,
+        midHz: 3150,
+        hiHz: 7200,
+        durSec: 0.012,
+        amp: 0.54,
+        thud: 0.18,
+        metalness: 0.48,
+        reboundMs: 2.0,
+      },
+      rng,
+    )
+    addModes(
+      out,
+      sr,
+      0.068,
+      [
+        [2740, 0.046, 0.16],
+        [4120, 0.042, 0.14],
+        [6180, 0.028, 0.08],
+      ],
+      rng,
+      0.005,
     )
   } else if (kind === 'pistol') {
     // Fast kydex holster zip draw + crisp steel safety tick

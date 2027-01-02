@@ -2730,6 +2730,62 @@ export class Effects {
       return
     }
 
+    // --- SR-01 ORACLE ADAPTIVE OMNIMATTER DART ---
+    if (weapon === 'sr01') {
+      if (surface === 'glass') {
+        this.spawnDebris(pos, normal, 0xd8f8ff, reduced ? 3 : 6, 5.2, 0.52)
+        this.burst(pos, 0xa8f4ff, reduced ? 3 : 7, 6.0)
+        if (playAudio) this.audio.impact('glass', pos, 0.72)
+      } else if (surface === 'metal') {
+        this.burst(pos, 0x9cf4ff, reduced ? 4 : 9, 7.2)
+        this.burst(pos, 0xd28cff, reduced ? 2 : 5, 5.6)
+        if (!reduced) this.flashLight(pos, 0x9cf6ff, 2.8, 5.2, 0.055)
+        if (playAudio) this.audio.impact('metal', pos, 0.82)
+      } else if (surface === 'concrete') {
+        this.burst(pos, 0xa6f2ff, reduced ? 3 : 7, 5.8)
+        this.burst(pos, 0xd092ff, reduced ? 2 : 4, 4.4)
+        this.spawnDebris(pos, normal, 0xc8c0b2, reduced ? 1 : 3, 4.6, 0.42)
+        this.smoke(
+          pos.clone().addScaledVector(normal, 0.04),
+          normal
+            .clone()
+            .multiplyScalar(1.3)
+            .add(
+              new V((Math.random() - 0.5) * 0.5, 0.32 + Math.random() * 0.32, (Math.random() - 0.5) * 0.5),
+            ),
+          {
+            color: 0xd0e2ea,
+            size: reduced ? 0.11 : 0.15,
+            grow: 0.45,
+            life: 0.5,
+            opacity: 0.34,
+          },
+        )
+        if (!reduced) this.flashLight(pos, 0x90ecff, 2.2, 4.4, 0.048)
+        if (playAudio) this.audio.impact('concrete', pos, 0.76)
+      } else {
+        this.burst(pos, 0xa4f0ff, reduced ? 3 : 6, 5.2)
+        this.smoke(
+          pos.clone().addScaledVector(normal, 0.04),
+          normal
+            .clone()
+            .multiplyScalar(1.1)
+            .add(
+              new V((Math.random() - 0.5) * 0.45, 0.3 + Math.random() * 0.3, (Math.random() - 0.5) * 0.45),
+            ),
+          {
+            color: 0xd4c8b8,
+            size: reduced ? 0.11 : 0.15,
+            grow: 0.44,
+            life: 0.48,
+            opacity: 0.32,
+          },
+        )
+        if (playAudio) this.audio.impact('sand', pos, 0.7)
+      }
+      return
+    }
+
     // --- EXPERIMENTAL HV-AP NEEDLE (P-42 LANCET) ---
     if (weapon === 'p42') {
       if (surface === 'glass') {
@@ -4273,6 +4329,69 @@ export class Effects {
   apTracer(a: Vec, b: Vec, wakeColor = 0x86ffd0) {
     this.line(a, b, 0xffffff, 0.0045, 0.085)
     this.line(a, b, wakeColor, 0.011, 0.115)
+  }
+
+  /** SR-01 Oracle adaptive Omnimatter dart tracer: incandescent white-prism core + live synthesized payload wake! */
+  smartTracer(a: Vec, b: Vec, accentHex = 0x88f4ff, secondaryHex = 0xc878ff) {
+    this.line(a, b, 0xffffff, 0.0044, 0.095)
+    this.line(a, b, accentHex, 0.0115, 0.145)
+    this.line(a, b, secondaryHex, 0.018, 0.085)
+  }
+
+  /** Subtle prism shimmer vapor vented from the SR-01 Oracle's fluted caseless micro-forge shroud */
+  smartMuzzleVent(pos: Vec, dir: Vec, accentHex = 0x88f4ff) {
+    this.smoke(
+      pos.clone().addScaledVector(dir, 0.12),
+      dir
+        .clone()
+        .multiplyScalar(1.9)
+        .add(new V((Math.random() - 0.5) * 0.45, 0.22 + Math.random() * 0.2, (Math.random() - 0.5) * 0.45)),
+      {
+        color: accentHex,
+        size: 0.11,
+        grow: 0.34,
+        life: 0.28,
+        opacity: 0.28,
+        drag: 4.2,
+        rise: 0.25,
+      },
+    )
+    this.burst(pos.clone().addScaledVector(dir, 0.08), accentHex, 4, 3.8)
+  }
+
+  /**
+   * SR-01 Oracle Surgical Bio-Disruptor / Nerve-Collapse Pulse:
+   * Clean glowing micro-impact flash + luminous iridescent neural-cascade arc racing from impact -> heart core -> skull!
+   */
+  smartDisruptorPulse(impactPt: Vec, corePt: Vec, headPt: Vec, accentHex = 0xc878ff) {
+    this.flashLight(impactPt, accentHex, 4.4, 5.2, 0.095)
+    // Clean iridescent prism bursts at surgical entry point & heart/neural shutdown
+    this.burst(impactPt, 0xffffff, 5, 4.8)
+    this.burst(impactPt, 0x8cf4ff, 8, 5.4)
+    this.burst(impactPt, accentHex, 8, 4.2)
+    // Luminous neural-cascade filaments visibly tracing from struck limb/body up through the heart core & brain!
+    if (impactPt.distanceToSquared(corePt) > 0.015) {
+      this.line(impactPt, corePt, 0x98f6ff, 0.014, 0.19)
+      this.line(impactPt, corePt, accentHex, 0.024, 0.14)
+    }
+    if (corePt.distanceToSquared(headPt) > 0.01) {
+      this.line(corePt, headPt, accentHex, 0.014, 0.21)
+      this.line(corePt, headPt, 0xffffff, 0.006, 0.16)
+    }
+    this.burst(headPt, accentHex, 6, 3.2)
+    this.smoke(
+      impactPt.clone(),
+      new V((Math.random() - 0.5) * 0.35, 0.65, (Math.random() - 0.5) * 0.35),
+      {
+        color: accentHex,
+        size: 0.14,
+        grow: 0.42,
+        life: 0.46,
+        opacity: 0.36,
+        drag: 3.0,
+        rise: 0.55,
+      },
+    )
   }
 
   /** Focused supersonic exit spray jet shooting out the far side of a penetrated barrier, crate, barrel, or container */

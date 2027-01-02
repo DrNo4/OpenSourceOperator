@@ -95,6 +95,8 @@ import {
   synthSawRicochet,
   synthSG12Pump,
   synthSG12Shot,
+  synthSmartKill,
+  synthSR01,
   synthSingularityCollapse,
   synthSingularityPulse,
   synthSingularityShot,
@@ -599,6 +601,7 @@ export class AudioFX {
     this.enqueueIdleSingle('thud:sand', () => synthBodyThud(sr, 'sand', 0))
     // High-frequency firearms & enemy gunfire (heavy airstrike/saber/nova buffers prewarm on weaponDraw / lock!)
     this.enqueueIdleSlot('gun:p42', 6, 0, (v) => synthP42(sr, v))
+    this.enqueueIdleSlot('gun:sr01', 6, 0, (v) => synthSR01(sr, v))
     this.enqueueIdleSlot('gun:x4', 5, 0, (v) => synthX4(sr, v))
     this.enqueueIdleSlot('gun:sg12', 4, 0, (v) => synthSG12Shot(sr, v))
     this.enqueueIdleSlot('gun:k50', 4, 0, (v) => synthK50(sr, v))
@@ -2299,13 +2302,15 @@ export class AudioFX {
         ? this.pickVar('gun:vx07', 6, (v) => synthVX07(sr, v))
         : id === 'k50'
           ? this.pickVar('gun:k50', 4, (v) => synthK50(sr, v))
-          : id === 'sg12'
-            ? this.pickVar('gun:sg12', 4, (v) => synthSG12Shot(sr, v))
-            : id === 'm90'
-              ? this.pickVar('gun:m90', 4, (v) => synthM90(sr, v))
-              : id === 'p42'
-                ? this.pickVar('gun:p42', 6, (v) => synthP42(sr, v))
-                : this.pickVar('gun:x4', 5, (v) => synthX4(sr, v), `gun:${id}`)
+          : id === 'sr01'
+            ? this.pickVar('gun:sr01', 6, (v) => synthSR01(sr, v))
+            : id === 'sg12'
+              ? this.pickVar('gun:sg12', 4, (v) => synthSG12Shot(sr, v))
+              : id === 'm90'
+                ? this.pickVar('gun:m90', 4, (v) => synthM90(sr, v))
+                : id === 'p42'
+                  ? this.pickVar('gun:p42', 6, (v) => synthP42(sr, v))
+                  : this.pickVar('gun:x4', 5, (v) => synthX4(sr, v), `gun:${id}`)
 
     if (id === 'vx07') {
       this.playBuffer(buf, { gain: 0.96, rate: jit, formantHz, formantGainDb, reverb: 0.6, bus: 'weapon' })
@@ -2313,6 +2318,9 @@ export class AudioFX {
     } else if (id === 'k50') {
       this.playBuffer(buf, { gain: 1.02, rate: jit, reverb: 0.94, bus: 'weapon' })
       this.triggerBlastDuck(0.76)
+    } else if (id === 'sr01') {
+      this.playBuffer(buf, { gain: 0.94, rate: jit, formantHz, formantGainDb, reverb: 0.56, bus: 'weapon' })
+      this.triggerBlastDuck(0.26)
     } else if (id === 'sg12') {
       this.playBuffer(buf, { gain: 1.02, rate: jit, reverb: 0.78, bus: 'weapon' })
       this.triggerBlastDuck(0.56)
@@ -2349,10 +2357,12 @@ export class AudioFX {
 
     // Subtle tactile low-ammo mechanical metallic cue on the final rounds of a magazine
     if (opts && opts.ammoLeft !== undefined && opts.magSize !== undefined) {
-      const thresh = id === 'p42' ? 8 : id === 'vx07' ? 5 : id === 'x4' ? 6 : 2
+      const thresh = id === 'p42' ? 8 : id === 'vx07' ? 5 : id === 'sr01' ? 5 : id === 'x4' ? 6 : 2
       if (opts.ammoLeft <= thresh && id !== 'm90') {
         const urgency = 1 - opts.ammoLeft / Math.max(1, thresh)
-        const dryBuf = this.bank.get(id === 'x4' ? 'dry:e' : 'dry:b', () => synthDryFire(sr, id === 'x4'))
+        const dryBuf = this.bank.get(id === 'x4' || id === 'sr01' ? 'dry:e' : 'dry:b', () =>
+          synthDryFire(sr, id === 'x4' || id === 'sr01'),
+        )
         this.playBuffer(dryBuf, {
           gain: 0.08 + urgency * 0.1,
           rate: 1.04 + urgency * 0.16,
@@ -2370,7 +2380,7 @@ export class AudioFX {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('dryFire', 0.16)) return
     const sr = synthSr(this.ctx)
-    const energy = id === 'm90' || id === 'x4' || id === 'm77'
+    const energy = id === 'm90' || id === 'x4' || id === 'sr01' || id === 'm77'
     const buf = this.bank.get(energy ? 'dry:e' : 'dry:b', () => synthDryFire(sr, energy))
     this.playBuffer(buf, {
       gain: 0.44,
@@ -2416,19 +2426,21 @@ export class AudioFX {
         ? 'rifle'
         : weapon === 'k50'
           ? 'heavy'
-          : weapon === 'sg12'
-            ? 'shotgun'
-            : weapon === 'm90'
-              ? 'railgun'
-              : weapon === 'x4'
-                ? 'phaser'
-                : weapon === 'm77'
-                  ? 'railgun'
-                  : weapon === 'p42'
-                  ? 'pistol'
-                  : weapon === 'novastrike'
-                    ? 'airstrike'
-                    : weapon
+          : weapon === 'sr01'
+            ? 'smart'
+            : weapon === 'sg12'
+              ? 'shotgun'
+              : weapon === 'm90'
+                ? 'railgun'
+                : weapon === 'x4'
+                  ? 'phaser'
+                  : weapon === 'm77'
+                    ? 'railgun'
+                    : weapon === 'p42'
+                      ? 'pistol'
+                      : weapon === 'novastrike'
+                        ? 'airstrike'
+                        : weapon
     const gain = key === 'katana' ? 0.42 : key === 'heavy' ? 0.4 : 0.34
     const buf = this.bank.get(`draw:${key}`, () => synthWeaponDraw(sr, key))
     this.playBuffer(buf, {
@@ -2439,6 +2451,7 @@ export class AudioFX {
     })
     if (weapon === 'vx07') this.enqueueSlot0('gun:vx07', 6, (v) => synthVX07(sr, v))
     else if (weapon === 'k50') this.enqueueSlot0('gun:k50', 4, (v) => synthK50(sr, v))
+    else if (weapon === 'sr01') this.enqueueSlot0('gun:sr01', 6, (v) => synthSR01(sr, v))
     else if (weapon === 'sg12') {
       this.enqueueSlot0('gun:sg12', 4, (v) => synthSG12Shot(sr, v))
       this.enqueueSlot0('sg12:pump', 3, (v) => synthSG12Pump(sr, v))
@@ -2777,6 +2790,27 @@ export class AudioFX {
         pan: sp.pan,
         airHz: sp.airHz,
         reverb: sp.reverb * 0.35,
+        bus: 'world',
+      },
+    )
+  }
+
+  /** SR-01 Oracle surgical bio-disruptor kill resonance (clean futuristic neural collapse chime + sub drop) */
+  smartKill(pos?: Vec, throughWall = false) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay(throughWall ? 'imp:smart:1' : 'imp:smart:0', 0.04)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const key = throughWall ? 'imp:smartWall' : 'imp:smart'
+    this.playBuffer(
+      this.pickVar(key, 2, (v) => synthSmartKill(sr, throughWall, v)),
+      {
+        gain: (throughWall ? 0.68 : 0.58) * Math.max(0.45, sp.atten),
+        rate: 0.96 + Math.random() * 0.08,
+        delay: sp.delay,
+        pan: sp.pan,
+        airHz: Math.max(4200, sp.airHz),
+        reverb: sp.reverb * 0.32,
         bus: 'world',
       },
     )

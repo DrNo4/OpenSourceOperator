@@ -546,6 +546,9 @@ export class Hud {
   private grenadeDistEl = el('grenadeDist')
   private hitEl = el('hit')
   private calloutEl = el('callout')
+  private oracleHudEl = el('oracleHud')
+  private oraclePayloadEl = el('oraclePayload')
+  private oracleDetailEl = el('oracleDetail')
   private reticleEl = el('reticle')
   private messageEl = el('message')
   private helpEl = el('help')
@@ -570,6 +573,11 @@ export class Hud {
   // Dirty-check caches for per-frame DOM writes
   private lastDebugHudVisible = false
   private lastDebugHudHtml = ''
+  private lastOracleHidden = true
+  private lastOraclePayload = ''
+  private lastOracleDetail = ''
+  private lastOracleAccent = ''
+  private lastOracleCls = ''
   private lastSubsystemsHidden = true
   private lastSubAaCls = ''
   private lastSubCommsCls = ''
@@ -4188,6 +4196,29 @@ export class Hud {
       this.reticleEl.hidden = reticleHidden
     }
     const wId = g.weaponId
+    const hideOracle =
+      wId !== 'sr01' || !!g.held || g.redeployActive || g.speeder.isRiding
+    if (hideOracle !== this.lastOracleHidden) {
+      this.lastOracleHidden = hideOracle
+      this.oracleHudEl.hidden = hideOracle
+    }
+    if (!hideOracle) {
+      const scan = g.oracleScan
+      if (scan.payloadLabel !== this.lastOraclePayload) {
+        this.oraclePayloadEl.textContent = this.lastOraclePayload = scan.payloadLabel
+      }
+      if (scan.detailLabel !== this.lastOracleDetail) {
+        this.oracleDetailEl.textContent = this.lastOracleDetail = scan.detailLabel
+      }
+      if (scan.accentCss !== this.lastOracleAccent) {
+        this.lastOracleAccent = scan.accentCss
+        this.oracleHudEl.style.setProperty('--oracle-accent', scan.accentCss)
+      }
+      const orCls = `${g.aiming ? 'ads' : 'hip'}${scan.locked ? ' locked' : ''}${scan.blocked ? ' blocked' : ''}`
+      if (orCls !== this.lastOracleCls) {
+        this.oracleHudEl.className = this.lastOracleCls = orCls
+      }
+    }
     const crouchTighten = 1 - g.crouch * 0.32
     const rawSpread =
       (wId === 'sg12'
@@ -4196,9 +4227,11 @@ export class Hud {
           : 12 + g.kick * 8
         : wId === 'm90'
           ? g.kick * 4 + g.motion * 1.5
-          : wId === 'm77'
-            ? 4.5 + g.kick * 5 + g.motion * 1.8
-            : wId === 'p42'
+          : wId === 'sr01'
+            ? g.kick * 3.8 + g.motion * 1.5
+            : wId === 'm77'
+              ? 4.5 + g.kick * 5 + g.motion * 1.8
+              : wId === 'p42'
               ? g.kick * 4.5 + g.motion * 1.8
               : g.kick * 7 + g.motion * 3) * crouchTighten
     const spread = `${Math.round(rawSpread * 20) / 20}px`

@@ -4,6 +4,7 @@ import { SUN_DIRECTION } from './shaders'
 import {
   rifle,
   heavyRifle,
+  smartRifle,
   shotgun,
   railgun,
   phaser,
@@ -223,6 +224,7 @@ export class View {
   root = group(this.scene)
   rifle = rifle()
   heavy = heavyRifle()
+  smart = smartRifle()
   shotgun = shotgun()
   railgun = railgun()
   phaser = phaser()
@@ -236,6 +238,7 @@ export class View {
   breacher = breacherFist()
   flashCarbine: T.Sprite
   flashHeavy: T.Sprite
+  flashSmart: T.Sprite
   flashShotgun: T.Sprite
   flashRail: T.Sprite
   flashPhaser: T.Sprite
@@ -275,15 +278,19 @@ export class View {
   private lastOpticKey = ''
   private sawRailAngle = 0
   private sawDiscSpin = 0
-  private baseFlashScale: Record<'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42' | 'm77', number> = {
+  private baseFlashScale: Record<'vx07' | 'k50' | 'sr01' | 'sg12' | 'm90' | 'x4' | 'p42' | 'm77', number> = {
     vx07: 0.52,
     k50: 0.9,
+    sr01: 0.44,
     sg12: 0.82,
     m90: 1.08,
     x4: 0.78,
     p42: 0.34,
     m77: 0.68,
   }
+  private oracleTintColor = new T.Color(0x76f6ff)
+  private oracleTargetColor = new T.Color(0x76f6ff)
+  private readonly _whiteColor = new T.Color(0xffffff)
 
   constructor(private game: Sandbox) {
     // Balanced PBR three-point + sky-IBL viewmodel rig dynamically synced to the world desert sun direction!
@@ -301,6 +308,7 @@ export class View {
     this.thirdWeapons = {
       vx07: this.rifle.p.clone(true),
       k50: this.heavy.p.clone(true),
+      sr01: this.smart.p.clone(true),
       sg12: this.shotgun.p.clone(true),
       p42: this.pistol.p.clone(true),
       m90: this.railgun.p.clone(true),
@@ -316,6 +324,7 @@ export class View {
 
     this.flashCarbine = muzzleFlashSprite(this.rifle.p, 0xffbe42, 0, -0.11, -0.85, 0.52)
     this.flashHeavy = muzzleFlashSprite(this.heavy.p, 0xffa832, 0, -0.15, -1.25, 0.9)
+    this.flashSmart = muzzleFlashSprite(this.smart.p, 0xb4f4ff, 0, -0.142, -0.89, 0.44)
     this.flashShotgun = muzzleFlashSprite(this.shotgun.p, 0xff8228, 0, -0.12, -0.88, 0.82)
     this.flashRail = muzzleFlashSprite(this.railgun.p, 0x52f6ff, 0, -0.18, -1.28, 1.08)
     this.flashPhaser = muzzleFlashSprite(this.phaser.p, 0xff9228, 0, -0.15, -0.85, 0.78)
@@ -325,6 +334,7 @@ export class View {
     this.root.add(
       this.rifle.p,
       this.heavy.p,
+      this.smart.p,
       this.shotgun.p,
       this.railgun.p,
       this.phaser.p,
@@ -358,6 +368,12 @@ export class View {
       hand.rotation.set(0.31, -0.57, -0.66)
     }
     {
+      // Lightweight ceramic-cyan support hand tucked along the SR-01 Oracle's slim carbon shroud
+      const smartHand = gauntlet(this.smart.p, false, 0x76f6ff)
+      smartHand.position.set(-0.04, -0.214, -0.36)
+      smartHand.rotation.set(0.31, -0.56, -0.64)
+    }
+    {
       // Compact two-handed tactical pistol grip support hand
       const pistolHand = gauntlet(this.pistol.p, false, 0x52d89c)
       pistolHand.position.set(-0.048, -0.275, 0.04)
@@ -374,6 +390,8 @@ export class View {
     this.thirdWeapons.vx07.position.set(-0.14, 0.23, 0.65)
     this.thirdWeapons.k50.rotation.y = Math.PI
     this.thirdWeapons.k50.position.set(-0.14, 0.24, 0.72)
+    this.thirdWeapons.sr01.rotation.y = Math.PI
+    this.thirdWeapons.sr01.position.set(-0.14, 0.23, 0.66)
     this.thirdWeapons.sg12.rotation.y = Math.PI
     this.thirdWeapons.sg12.position.set(-0.14, 0.22, 0.62)
     this.thirdWeapons.breacher.position.set(0, -0.45, 0.44)
@@ -412,6 +430,7 @@ export class View {
     op.body.add(
       this.thirdWeapons.vx07,
       this.thirdWeapons.k50,
+      this.thirdWeapons.sr01,
       this.thirdWeapons.sg12,
       this.thirdWeapons.arc,
       this.thirdWeapons.m90,
@@ -477,7 +496,7 @@ export class View {
     this.swayX = damp(this.swayX, targetSwayX, 13, dt)
     this.swayY = damp(this.swayY, targetSwayY, 13, dt)
 
-    this.aim = damp(this.aim, +g.aiming, 22, dt)
+    this.aim = damp(this.aim, +g.aiming, wId === 'sr01' ? 28 : 22, dt)
     this.guard = damp(this.guard, +g.guarding, 22, dt)
     const cosY = Math.cos(g.yaw)
     const sinY = Math.sin(g.yaw)
@@ -504,15 +523,17 @@ export class View {
           ? 32
           : wId === 'k50'
             ? 29
-            : wId === 'sg12'
-              ? 14
-              : wId === 'x4'
-                ? 18
-                : wId === 'm77'
-                  ? 19
-                  : wId === 'p42'
-                    ? 15
-                    : 21
+            : wId === 'sr01'
+              ? 26
+              : wId === 'sg12'
+                ? 14
+                : wId === 'x4'
+                  ? 18
+                  : wId === 'm77'
+                    ? 19
+                    : wId === 'p42'
+                      ? 15
+                      : 21
     const sprintFov = this.sprintPose * 3.8
     const speederFov = g.speeder.isRiding
       ? Math.min(14, Math.abs(g.speeder.speed) * 0.28) + g.speeder.boostBlend * 9.5
@@ -615,6 +636,7 @@ export class View {
     this.root.visible = !showOperator && !g.redeployActive && !g.speeder.isRiding
     this.rifle.p.visible = wId === 'vx07'
     this.heavy.p.visible = wId === 'k50'
+    this.smart.p.visible = wId === 'sr01'
     this.shotgun.p.visible = wId === 'sg12'
     this.railgun.p.visible = wId === 'm90'
     this.phaser.p.visible = wId === 'x4'
@@ -670,15 +692,17 @@ export class View {
             ? this.rifle.dot
             : wId === 'k50'
               ? this.heavy.dot
-              : wId === 'sg12'
-                ? this.shotgun.dot
-                : wId === 'm90'
-                  ? this.railgun.dot
-                  : wId === 'x4'
-                    ? this.phaser.dot
-                    : wId === 'm77'
-                      ? this.sawblade.dot
-                      : this.pistol.dot
+              : wId === 'sr01'
+                ? this.smart.dot
+                : wId === 'sg12'
+                  ? this.shotgun.dot
+                  : wId === 'm90'
+                    ? this.railgun.dot
+                    : wId === 'x4'
+                      ? this.phaser.dot
+                      : wId === 'm77'
+                        ? this.sawblade.dot
+                        : this.pistol.dot
         const mat = dotMesh.material as T.ShaderMaterial
         if (mat?.uniforms?.uReticleColor && mat?.uniforms?.uTintColor) {
           mat.uniforms.uReticleColor.value.setHex(curGun.opticColor)
@@ -689,15 +713,17 @@ export class View {
             ? this.flashCarbine
             : wId === 'k50'
               ? this.flashHeavy
-              : wId === 'sg12'
-                ? this.flashShotgun
-                : wId === 'm90'
-                  ? this.flashRail
-                  : wId === 'x4'
-                    ? this.flashPhaser
-                    : wId === 'm77'
-                      ? this.flashSawblade
-                      : this.flashPistol
+              : wId === 'sr01'
+                ? this.flashSmart
+                : wId === 'sg12'
+                  ? this.flashShotgun
+                  : wId === 'm90'
+                    ? this.flashRail
+                    : wId === 'x4'
+                      ? this.flashPhaser
+                      : wId === 'm77'
+                        ? this.flashSawblade
+                        : this.flashPistol
         fSprite.material.color.setHex(curGun.flashColor).multiplyScalar(1.75)
         fSprite.scale.setScalar(this.baseFlashScale[curGun.id] * curGun.flashScale)
       }
@@ -707,15 +733,17 @@ export class View {
           ? this.rifle.p
           : wId === 'k50'
             ? this.heavy.p
-            : wId === 'sg12'
-              ? this.shotgun.p
-              : wId === 'm90'
-                ? this.railgun.p
-                : wId === 'x4'
-                  ? this.phaser.p
-                  : wId === 'm77'
-                    ? this.sawblade.p
-                    : this.pistol.p
+            : wId === 'sr01'
+              ? this.smart.p
+              : wId === 'sg12'
+                ? this.shotgun.p
+                : wId === 'm90'
+                  ? this.railgun.p
+                  : wId === 'x4'
+                    ? this.phaser.p
+                    : wId === 'm77'
+                      ? this.sawblade.p
+                      : this.pistol.p
 
       // 3-beat tactical reload choreography + crisp ammo-mode selector cant!
       let cantRoll = -0.34 * ammoDip
@@ -752,18 +780,21 @@ export class View {
       // Tactical sprint carry tilt (barrels dip slightly across chest in high-speed sprint)
       const sp = this.sprintPose * (1 - ads)
       const isPistol = wId === 'p42'
+      const isSmart = wId === 'sr01'
       const zBase =
         wId === 'm90'
           ? -0.52
           : wId === 'k50'
             ? -0.5
-            : wId === 'x4'
-              ? -0.51
-              : wId === 'm77'
-                ? -0.52
-                : isPistol
-                  ? -0.49
-                  : -0.534
+            : isSmart
+              ? -0.518
+              : wId === 'x4'
+                ? -0.51
+                : wId === 'm77'
+                  ? -0.52
+                  : isPistol
+                    ? -0.49
+                    : -0.534
       const kickZ =
         wId === 'm90'
           ? 0.115
@@ -773,8 +804,10 @@ export class View {
               ? 0.082
               : wId === 'm77'
                 ? 0.076
-                : wId === 'x4'
-                  ? 0.026
+                : isSmart
+                  ? 0.036
+                  : wId === 'x4'
+                    ? 0.026
                   : isPistol
                     ? 0.042
                     : 0.054
@@ -787,17 +820,22 @@ export class View {
               ? 0.105
               : wId === 'm77'
                 ? 0.072
-                : wId === 'x4'
-                  ? 0.02
-                  : isPistol
-                    ? 0.072
-                    : 0.048
-      const torque = g.recoilTorque * kick * 0.032 * (1 - ads * 0.65)
+                : isSmart
+                  ? 0.034
+                  : wId === 'x4'
+                    ? 0.02
+                    : isPistol
+                      ? 0.072
+                      : 0.048
+      const torque = g.recoilTorque * kick * (isSmart ? 0.018 : 0.032) * (1 - ads * 0.65)
 
       gun.position.set(
-        (isPistol ? 0.21 : 0.241) * (1 - ads) - sp * 0.08,
-        (isPistol ? -0.132 : -0.153) * (1 - ads) - (isPistol ? 0.008 : 0.01) * ads - sp * 0.065 + reloadY,
-        zBase + ads * (isPistol ? 0.145 : 0.188) + sp * 0.04 + kick * kickZ + reloadZ,
+        (isPistol ? 0.21 : isSmart ? 0.228 : 0.241) * (1 - ads) - sp * 0.08,
+        (isPistol ? -0.132 : isSmart ? -0.146 : -0.153) * (1 - ads) -
+          (isPistol ? 0.008 : 0.01) * ads -
+          sp * 0.065 +
+          reloadY,
+        zBase + ads * (isPistol ? 0.145 : isSmart ? 0.195 : 0.188) + sp * 0.04 + kick * kickZ + reloadZ,
       )
       gun.rotation.set(
         0.065 * (1 - ads) - sp * 0.26 + kick * kickPitch * recoilScale + cantPitch,
@@ -805,11 +843,31 @@ export class View {
         -0.071 * (1 - ads) + sp * 0.28 + torque + cantRoll,
       )
 
-      // Reciprocating bolts, pistol slide, sliding magazines, and shotgun pump-action forend animation!
+      // Reciprocating bolts, pistol slide, sliding magazines, SR-01 Micro-Forge core, and shotgun pump-action!
       this.rifle.bolt.position.z = -0.03 + (wId === 'vx07' ? Math.min(1, kick * 1.15) * 0.11 : 0)
       this.rifle.mag.position.y = -0.33 - (wId === 'vx07' ? magDrop : 0)
       this.heavy.bolt.position.z = 0.12 + (wId === 'k50' ? Math.min(1, kick * 0.9) * 0.14 : 0)
       this.heavy.mag.position.y = -0.375 - (wId === 'k50' ? magDrop : 0)
+      this.smart.mag.position.y = -0.295 - (isSmart ? magDrop * 0.85 : 0)
+      if (isSmart) {
+        const scan = g.oracleScan
+        this.oracleTargetColor.setHex(scan.accentHex)
+        this.oracleTintColor.lerp(this.oracleTargetColor, Math.min(1, dt * 16))
+        const forgePulse = 1 + Math.sin(g.time * (scan.locked ? 16 : 6)) * (scan.locked ? 0.14 : 0.06)
+        const shotFlare = Math.min(1, kick * 1.8)
+        this.smart.forgeCore.rotation.y += safeDt * (2.6 + (scan.locked ? 3.4 : 0) + shotFlare * 18)
+        this.smart.forgeCore.rotation.x = Math.sin(g.time * 3.1) * 0.34
+        this.smart.forgeCore.scale.setScalar(forgePulse + shotFlare * 0.28)
+        this.smart.forgeCoreMat.emissive.copy(this.oracleTintColor)
+        this.smart.forgeCoreMat.emissiveIntensity = 2.2 + (scan.locked ? 1.1 : 0) + shotFlare * 2.4
+        this.smart.statusMat.color.copy(this.oracleTintColor).multiplyScalar(1.85 + shotFlare * 1.2)
+        const smartOpticMat = this.smart.dot.material as T.ShaderMaterial
+        if (smartOpticMat?.uniforms?.uReticleColor) {
+          smartOpticMat.uniforms.uReticleColor.value.copy(this.oracleTintColor)
+          smartOpticMat.uniforms.uBrightness.value = 2.75 + (scan.locked ? 0.65 : 0) + ads * 0.45
+        }
+        this.flashSmart.material.color.copy(this.oracleTintColor).lerp(this._whiteColor, 0.45).multiplyScalar(1.85)
+      }
       this.railgun.mag.position.y = -0.34 - (wId === 'm90' ? magDrop : 0)
       this.phaser.mag.position.y = -0.305 - (wId === 'x4' ? magDrop : 0)
       this.sawblade.mag.position.y = -0.335 - (wId === 'm77' ? magDrop : 0)
@@ -843,13 +901,14 @@ export class View {
       this.shotgun.pump.position.z = -0.39 + pumpSlide
     }
 
-    const firingFlash = kick > (wId === 'x4' ? 0.28 : wId === 'p42' ? 0.42 : 0.62) && firearm
+    const firingFlash = kick > (wId === 'x4' ? 0.28 : wId === 'sr01' ? 0.36 : wId === 'p42' ? 0.42 : 0.62) && firearm
     if (firingFlash && !this.lastFlashOn) {
       this.flashSpin = Math.random() * Math.PI * 2
     }
     this.lastFlashOn = firingFlash
     this.flashCarbine.visible = firingFlash && wId === 'vx07'
     this.flashHeavy.visible = firingFlash && wId === 'k50'
+    this.flashSmart.visible = firingFlash && wId === 'sr01'
     this.flashShotgun.visible = firingFlash && wId === 'sg12'
     this.flashRail.visible = firingFlash && wId === 'm90'
     this.flashPhaser.visible = firingFlash && wId === 'x4'
@@ -861,15 +920,17 @@ export class View {
           ? this.flashCarbine
           : wId === 'k50'
             ? this.flashHeavy
-            : wId === 'sg12'
-              ? this.flashShotgun
-              : wId === 'm90'
-                ? this.flashRail
-                : wId === 'x4'
-                  ? this.flashPhaser
-                  : wId === 'm77'
-                    ? this.flashSawblade
-                    : this.flashPistol
+            : wId === 'sr01'
+              ? this.flashSmart
+              : wId === 'sg12'
+                ? this.flashShotgun
+                : wId === 'm90'
+                  ? this.flashRail
+                  : wId === 'x4'
+                    ? this.flashPhaser
+                    : wId === 'm77'
+                      ? this.flashSawblade
+                      : this.flashPistol
       f.material.rotation = this.flashSpin
     }
 
@@ -1025,28 +1086,34 @@ export class View {
       this.weaponLight.intensity = firingFlash
         ? wId === 'm90' || curGun.modeId === 'bolter'
           ? 2.4
-          : wId === 'p42'
-            ? 0.95
-            : wId === 'vx07'
-              ? curGun.modeId === 'ap'
-                ? 1.22
-                : 1.05
-              : 1.95
-        : 0
+          : wId === 'sr01'
+            ? 1.55
+            : wId === 'p42'
+              ? 0.95
+              : wId === 'vx07'
+                ? curGun.modeId === 'ap'
+                  ? 1.22
+                  : 1.05
+                : 1.95
+        : wId === 'sr01'
+          ? 0.26
+          : 0
       this.weaponLight.color.setHex(
-        curGun.modeIndex > 0
-          ? curGun.flashColor
-          : wId === 'm90'
-            ? 0x4ef6ff
-            : wId === 'x4'
-              ? 0xff8420
-              : wId === 'm77'
-                ? 0xff8040
-                : wId === 'p42'
-                ? 0xb8ffe8
-                : g.archetype.electricGore
-                  ? 0x6ef6ff
-                  : 0xffa648,
+        wId === 'sr01'
+          ? g.oracleScan.accentHex
+          : curGun.modeIndex > 0
+            ? curGun.flashColor
+            : wId === 'm90'
+              ? 0x4ef6ff
+              : wId === 'x4'
+                ? 0xff8420
+                : wId === 'm77'
+                  ? 0xff8040
+                  : wId === 'p42'
+                    ? 0xb8ffe8
+                    : g.archetype.electricGore
+                      ? 0x6ef6ff
+                      : 0xffa648,
       )
     } else if (wId === 'saber') {
       this.saber.p.updateMatrix()
