@@ -2262,36 +2262,36 @@ export class AudioFX {
     }
     if (mode === 'dragons_breath') {
       const buf = this.pickVar('gun:dragons_breath', 3, (v) => synthDragonsBreath(sr, v))
-      this.playBuffer(buf, { gain: 1.04, rate: jit, reverb: 0.82, bus: 'weapon' })
+      this.playBuffer(buf, { gain: 1.04, rate: jit, reverb: 0.8, bus: 'weapon' })
       this.triggerBlastDuck(0.6)
-      const pumpDelay = 0.21 / Math.max(0.55, Math.sqrt(this.safePitchScale()))
+      const pumpDelay = 0.175 / Math.max(0.55, Math.sqrt(this.safePitchScale()))
       this.playBuffer(
         this.pickVar('sg12:pump', 3, (v) => synthSG12Pump(sr, v)),
-        { gain: 0.6, rate: 0.96 + Math.random() * 0.06, delay: pumpDelay, pan: 0.1, reverb: 0.16, bus: 'world' },
+        { gain: 0.6, rate: 0.97 + Math.random() * 0.06, delay: pumpDelay, pan: 0.1, reverb: 0.16, bus: 'world' },
       )
       return
     }
     if (mode === 'breacher') {
       const buf = this.pickVar('gun:breacher_slug', 3, (v) => synthBreacherSlug(sr, v))
-      this.playBuffer(buf, { gain: 1.08, rate: jit, reverb: 0.92, bus: 'weapon' })
-      this.triggerBlastDuck(0.76)
-      const pumpDelay = 0.22 / Math.max(0.55, Math.sqrt(this.safePitchScale()))
+      this.playBuffer(buf, { gain: 1.06, rate: jit, reverb: 0.88, bus: 'weapon' })
+      this.triggerBlastDuck(0.72)
+      const pumpDelay = 0.175 / Math.max(0.55, Math.sqrt(this.safePitchScale()))
       this.playBuffer(
         this.pickVar('sg12:pump', 3, (v) => synthSG12Pump(sr, v)),
-        { gain: 0.64, rate: 0.92 + Math.random() * 0.06, delay: pumpDelay, pan: 0.1, reverb: 0.18, bus: 'world' },
+        { gain: 0.62, rate: 0.94 + Math.random() * 0.06, delay: pumpDelay, pan: 0.1, reverb: 0.18, bus: 'world' },
       )
       return
     }
     if (mode === 'disintegrator') {
       const buf = this.pickVar('gun:disintegrator', 3, (v) => synthDisintegrator(sr, v))
-      this.playBuffer(buf, { gain: 1.02, rate: jit, reverb: 0.72, bus: 'weapon' })
-      this.triggerBlastDuck(0.54)
+      this.playBuffer(buf, { gain: 1.02, rate: jit, reverb: 0.64, bus: 'weapon' })
+      this.triggerBlastDuck(0.56)
       return
     }
     if (id === 'm77') {
       const buf = this.pickVar('gun:m77', 3, (v) => synthM77Sawblade(sr, v))
-      this.playBuffer(buf, { gain: 1.02, rate: jit, reverb: 0.66, bus: 'weapon' })
-      this.triggerBlastDuck(0.42)
+      this.playBuffer(buf, { gain: 1.0, rate: jit, reverb: 0.54, bus: 'weapon' })
+      this.triggerBlastDuck(0.38)
       return
     }
     const buf =

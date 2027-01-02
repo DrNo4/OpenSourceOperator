@@ -287,13 +287,15 @@ test.describe('M-77 Sawblade + SG-12 Dragon Breath / Breacher Slug + X-4 Disinte
         }
         return buf.length > 600 && peak > 0.08 && peak <= 1.05
       }
+      const checkStereo = (pair: readonly [Float32Array, Float32Array]) =>
+        checkBuf(pair[0]) && checkBuf(pair[1]) && pair[0].length === pair[1].length
       const dspOk =
-        checkBuf(dsp.synthM77Sawblade(sr, 0)) &&
+        checkStereo(dsp.synthM77Sawblade(sr, 0)) &&
         checkBuf(dsp.synthSawRicochet(sr, 0)) &&
         checkBuf(dsp.synthSawBisect(sr, 0)) &&
-        checkBuf(dsp.synthDragonsBreath(sr, 0)) &&
-        checkBuf(dsp.synthBreacherSlug(sr, 0)) &&
-        checkBuf(dsp.synthDisintegrator(sr, 0)) &&
+        checkStereo(dsp.synthDragonsBreath(sr, 0)) &&
+        checkStereo(dsp.synthBreacherSlug(sr, 0)) &&
+        checkStereo(dsp.synthDisintegrator(sr, 0)) &&
         checkBuf(dsp.synthDisintegrateDissolve(sr, 0)) &&
         checkBuf(dsp.synthAmmoSwitch(sr, 'dragons_breath')) &&
         checkBuf(dsp.synthAmmoSwitch(sr, 'breacher')) &&
