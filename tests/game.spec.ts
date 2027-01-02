@@ -267,16 +267,21 @@ test('lifecycle & HUD hardening: composited markers across resize, paused qualit
   await page.keyboard.press('F3')
   await expect(page.locator('.marker:visible')).toHaveCount(0)
 
-  // Enter gameplay, switch stacked weapon groups (Slots 1-5 + wheel wrap), and verify cached #ammo strong stays bound
+  // Enter gameplay, switch stacked weapon groups (Slots 1-6 + wheel wrap), and verify cached #ammo strong stays bound
   await page.mouse.click(480, 270)
   await page.keyboard.press('1') // VX-07 -> K-50
   await expect(page.locator('#ammo strong')).toHaveText('8')
   await page.mouse.down()
   await expect(page.locator('#ammo strong')).toHaveText('7')
   await page.mouse.up()
+  await page.keyboard.press('1') // K-50 -> SR-01 Oracle Smart Rifle
+  await expect(page.locator('#gunName')).toContainText('SR-01 ORACLE')
+  await expect(page.locator('#ammo strong')).toHaveText('28')
+  await expect(page.locator('#oracleHud')).toBeVisible()
   await page.keyboard.press('2') // P-42 Lancet
   await expect(page.locator('#gunName')).toContainText('P-42 LANCET')
   await expect(page.locator('#ammo strong')).toHaveText('60')
+  await expect(page.locator('#oracleHud')).toBeHidden()
   await page.keyboard.press('4') // Solaris Lightsaber
   await expect(page.locator('#ammo strong')).toHaveText('∞')
   await page.keyboard.press('4') // Phantom Katana

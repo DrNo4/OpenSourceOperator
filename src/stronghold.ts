@@ -243,6 +243,8 @@ export function resolveHardwareDamage(weapon: WeaponImpactKind, dist: number, is
       return 68
     case 'bolter':
       return isBlast ? 78 : 56
+    case 'sr01':
+      return 58
     case 'p42':
       return 28
     case 'sg12':

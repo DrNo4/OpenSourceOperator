@@ -940,7 +940,14 @@ export function enhanceBatchMaterial(mat: T.MeshStandardMaterial, kind: BatchMat
   }
 }
 
-export type OpticReticleKind = 'eotech' | 'milDot' | 'shotgunRing' | 'railCross' | 'phaserHex' | 'pistolDot'
+export type OpticReticleKind =
+  | 'eotech'
+  | 'milDot'
+  | 'shotgunRing'
+  | 'railCross'
+  | 'phaserHex'
+  | 'pistolDot'
+  | 'oracleSmart'
 
 /**
  * Infinite-focus parallax holographic & red-dot weapon optic shader!
@@ -964,7 +971,9 @@ export function createHolographicOpticMaterial(
             ? 3
             : kind === 'phaserHex'
               ? 4
-              : 5
+              : kind === 'oracleSmart'
+                ? 6
+                : 5
 
   return new T.ShaderMaterial({
     uniforms: {
@@ -1047,6 +1056,15 @@ export function createHolographicOpticMaterial(
           float ring = invSmoothstep(0.01, 0.036, abs(r - 0.42));
           float diag = invSmoothstep(0.006, 0.022, abs(ax - ay)) * smoothstep(0.2, 0.24, r) * invSmoothstep(0.52, 0.56, r);
           ret = max(max(dotC * 1.25, ring * 0.85), diag * 0.8);
+        } else if (uReticleId == 6) {
+          // SR-01 Oracle frameless terahertz smart-synthesis aperture: pinpoint core, diamond prism & corner lock brackets!
+          float dotC = invSmoothstep(0.018, 0.048, r);
+          float diam = invSmoothstep(0.007, 0.024, abs((ax + ay) - 0.22));
+          float cornerH = invSmoothstep(0.006, 0.02, abs(ay - 0.46)) * smoothstep(0.28, 0.32, ax) * invSmoothstep(0.47, 0.51, ax);
+          float cornerV = invSmoothstep(0.006, 0.02, abs(ax - 0.46)) * smoothstep(0.28, 0.32, ay) * invSmoothstep(0.47, 0.51, ay);
+          float sideTick = invSmoothstep(0.005, 0.016, ay) * smoothstep(0.32, 0.36, ax) * invSmoothstep(0.62, 0.66, ax);
+          float topTick = invSmoothstep(0.005, 0.016, ax) * smoothstep(0.32, 0.36, ay) * invSmoothstep(0.52, 0.56, ay);
+          ret = max(max(dotC * 1.45, diam * 0.82), max(max(cornerH, cornerV) * 0.92, max(sideTick, topTick) * 0.72));
         } else {
           // P-42 Micro-RMR precision surgical emitter dot + delicate micro-halo
           float dotC = invSmoothstep(0.024, 0.068, r);
@@ -2099,6 +2117,68 @@ export function createFabBeamMaterial(isHostile: boolean): T.ShaderMaterial {
     transparent: true,
     depthWrite: false,
     side: T.DoubleSide,
+    blending: T.AdditiveBlending,
+    toneMapped: false,
+  })
+}
+
+/**
+ * SR-01 Oracle Terahertz Through-Wall X-Ray Silhouette Shader:
+ * Uses depthFunc = GreaterDepth so ONLY occluded body parts behind walls, barriers, and containers glow
+ * in razor-crisp holographic Fresnel scanlines, leaving exposed parts peeking out of cover 100% clean PBR!
+ */
+export function createXraySilhouetteMaterial(colorHex: number): T.ShaderMaterial {
+  return new T.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new T.Color(colorHex) },
+      uOpacity: { value: 0 },
+      uTime: { value: 0 },
+      uLock: { value: 0 },
+      uSharpness: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+      varying float vWorldY;
+      void main() {
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vWorldY = worldPos.y;
+        vec4 mvPos = viewMatrix * worldPos;
+        vViewNorm = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      uniform float uTime;
+      uniform float uLock;
+      uniform float uSharpness;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+      varying float vWorldY;
+
+      void main() {
+        if (uOpacity <= 0.004) discard;
+        float ndv = abs(dot(normalize(vViewNorm), normalize(vViewDir)));
+        float fresnel = pow(1.0 - clamp(ndv, 0.0, 1.0), mix(1.35, 1.75, uSharpness));
+        // Subtle terahertz scanlines + gentle vertical interrogation sweep
+        float scanline = 0.8 + 0.2 * sin(vWorldY * 36.0 - uTime * 6.5);
+        float sweep = smoothstep(0.62, 1.0, sin(vWorldY * 3.8 - uTime * 3.4));
+        float coreFill = mix(0.14, 0.28, uSharpness) + uLock * 0.14;
+        float edgeGlow = fresnel * mix(0.88, 1.45, uSharpness);
+        float intensity = (coreFill + edgeGlow + sweep * 0.24) * scanline * uOpacity;
+        vec3 lockTint = mix(uColor, vec3(0.95, 0.88, 1.0), clamp(fresnel * 0.52 + uLock * 0.35, 0.0, 0.85));
+        float hdr = mix(1.25, 1.95, uSharpness) + uLock * 0.55;
+        gl_FragColor = vec4(lockTint * hdr * intensity, clamp(intensity, 0.0, 0.92));
+      }
+    `,
+    transparent: true,
+    depthTest: true,
+    depthFunc: T.GreaterDepth,
+    depthWrite: false,
+    side: T.FrontSide,
     blending: T.AdditiveBlending,
     toneMapped: false,
   })

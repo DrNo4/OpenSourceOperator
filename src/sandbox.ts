@@ -99,6 +99,7 @@ import {
   restoreStumpMaterials,
   setCryoCrackedRig,
   setSoldierMatrixAutoUpdate,
+  setSoldierXrayVisible,
   type FriendlyResilience,
   type RoleSpec,
   type SoldierRig,
@@ -213,6 +214,29 @@ import {
 
 export type VitalOverlayMode = 'bt' | 'always' | 'off'
 export type CrouchMode = 'hold' | 'toggle'
+export type OracleSynthMode =
+  | 'idle'
+  | 'bio_vital'
+  | 'bio_disrupt'
+  | 'armor_phase'
+  | 'wall_breach'
+  | 'hardware_therm'
+  | 'cryo_shatter'
+  | 'blocked'
+
+export type OracleScanState = {
+  mode: OracleSynthMode
+  payloadLabel: string
+  detailLabel: string
+  accentHex: number
+  accentCss: string
+  wallDepth: number
+  wallCount: number
+  targetRange: number
+  targetBotUid: number
+  locked: boolean
+  blocked: boolean
+}
 export type ObjectiveHudMode = 'auto' | 'compact' | 'expanded' | 'hidden'
 export type ResolvedObjectiveHudState = 'compact' | 'expanded' | 'hidden'
 export type UnitMarkerMode = 'off' | 'minimal' | 'full'
@@ -344,6 +368,20 @@ type WeaponBloodProfile = {
 }
 
 const WEAPON_BLOOD_PROFILES: Record<WeaponImpactKind, WeaponBloodProfile> = {
+  sr01: {
+    corpsePoolMode: 'bleed',
+    nonVitalWallRange: 5.8,
+    lethalWallRange: 7.4,
+    nonVitalWallScale: 0.95,
+    lethalWallScale: 1.52,
+    nonVitalFloorScale: 0.72,
+    corpsePoolScale: 2.55,
+    cranialPoolScale: 2.25,
+    bleedPerHit: 0.65,
+    lethalBleed: 1.65,
+    groundMicros: 11,
+    postMortemPoolScale: 0.95,
+  },
   p42: {
     corpsePoolMode: 'bleed',
     nonVitalWallRange: 3.4,
@@ -1077,6 +1115,30 @@ export class Sandbox {
   focus = archetypes[defaults.archetype].btMaxFocus
   bulletTime = false
   bulletTimeBlend = 0
+  oracleAdsBlend = 0
+  oracleScan: OracleScanState = {
+    mode: 'idle',
+    payloadLabel: 'KINETIC FLX',
+    detailLabel: 'OM-FORGE READY',
+    accentHex: 0x76f6ff,
+    accentCss: '#76f6ff',
+    wallDepth: 0,
+    wallCount: 0,
+    targetRange: 0,
+    targetBotUid: -1,
+    locked: false,
+    blocked: false,
+  }
+  private readonly _oracleSkipped = new Set<number>()
+  private readonly _oracleOrigin = new V()
+  private readonly _oracleInsidePt = new V()
+  private readonly _oracleDir = new V()
+  private readonly _oracleToBot = new V()
+  private readonly _oracleHeadPt = new V()
+  private readonly _oraclePelvisPt = new V()
+  private readonly _oracleCorePt = new V()
+  private readonly _oracleRay = new R.Ray(new V(), new V(0, 0, -1))
+  private readonly _xrayColor = new T.Color()
   worldScale = 1
   playerScale = 1
   kills = 0
@@ -5750,6 +5812,7 @@ export class Sandbox {
     corpse.model.vitalOverlay.head.visible = false
     corpse.model.vitalOverlay.heart.visible = false
     corpse.model.vitalOverlay.graceRing.visible = false
+    setSoldierXrayVisible(corpse.model, false)
     this.corpses.push(corpse)
     if (this.lastHit?.bot === b && !this.lastHit.anatomy) {
       this.lastHit.anatomy = corpse.anatomy
@@ -6388,6 +6451,8 @@ export class Sandbox {
     this.focus = this.archetype.btMaxFocus
     this.bulletTime = false
     this.bulletTimeBlend = 0
+    this.oracleAdsBlend = 0
+    this.resetOracleScan()
     this.worldScale = 1
     this.playerScale = 1
     this.fx.audio.pitchScale = 1
@@ -8540,6 +8605,11 @@ export class Sandbox {
       this.saberDeploy = 0
       this.fx.saberRetract()
     }
+    if (prevId === 'sr01' && nextId !== 'sr01') {
+      this.oracleAdsBlend = 0
+      this.resetOracleScan()
+      for (const b of this.bots) setSoldierXrayVisible(b.model, false)
+    }
     if (nextId === 'saber') {
       this.saberDeploy = this.held ? 0 : 0.01
       this.saberStep = 0
@@ -10550,6 +10620,7 @@ export class Sandbox {
           this.gore.addPool(behind.point, wallScale, behind.normal, thermal, wallElectric, {
             bladeTangent,
             surface: behind.surface,
+            nonClotting: weapon === 'sr01',
             priority: lethal ? 2 : 1,
             forceProject: isDyn,
             preferParent: behind.dynamicParent,
@@ -10626,6 +10697,7 @@ export class Sandbox {
             bladeTangent: isBlade ? bladeTangent : null,
             style: isBlade && bladeTangent ? 'blade' : 'pool',
             surface: fl.surface,
+            nonClotting: weapon === 'sr01',
             priority: lethal ? 1 : 0,
             skipSecondary: !lethal,
           })
@@ -10656,6 +10728,8 @@ export class Sandbox {
     switch (weapon) {
       case 'p42':
         return 'pinhole'
+      case 'sr01':
+        return 'ballistic'
       case 'k50':
         return 'heavy'
       case 'sg12':
@@ -10826,6 +10900,7 @@ export class Sandbox {
       armorMelt?: number
       plateDamage?: number
       cleanArmorPierce?: boolean
+      smartLethal?: boolean
       barrierPierced?: boolean
       saber?: boolean
       source?: string
@@ -11255,12 +11330,13 @@ export class Sandbox {
       if (b.hp <= 0) mortalLethal = true
     }
 
-    // --- LETHAL VITAL HIT (HEAD OR HEART/STERNUM CORE, OR MORTAL ALLY HP DEPLETED) ---
-    // Note: Standard/Hardened friendly soldiers survive a single stray torso/vitals hit if HP > 0 (unless headshot!).
+    // --- LETHAL VITAL HIT (HEAD OR HEART/STERNUM CORE, SMART RIFLE UNIVERSAL SYNTH KILL, OR MORTAL ALLY HP DEPLETED) ---
+    // Note: Standard/Hardened friendly soldiers survive a single stray torso/vitals hit if HP > 0 (unless headshot or smartLethal!).
+    const smartKill = !!opts.smartLethal
     const vitalKillNow =
-      zone === 'head' || mortalLethal || (zone === 'vitals' && (!isFriendlyMortal || b.hp <= 0))
+      smartKill || zone === 'head' || mortalLethal || (zone === 'vitals' && (!isFriendlyMortal || b.hp <= 0))
     if (vitalKillNow) {
-      const killZone: HitZone = zone === 'head' ? 'head' : 'vitals'
+      const killZone: HitZone = smartKill ? zone : zone === 'head' ? 'head' : 'vitals'
       const killProf = WEAPON_BLOOD_PROFILES[weaponKind] ?? WEAPON_BLOOD_PROFILES.vx07
       b.anatomy.alive = false
       b.hp = 0
@@ -11280,6 +11356,7 @@ export class Sandbox {
       b.ai.coverId = -1
       b.ai.coverCrouch = 0
       b.model.muzzleFlash.visible = false
+      setSoldierXrayVisible(b.model, false)
       // Disable collider & zero its groups BEFORE disabling body (works around Rapier 0.19 character-controller ghost cache)
       b.collider.setEnabled(false)
       b.collider.setCollisionGroups(0)
@@ -11377,7 +11454,72 @@ export class Sandbox {
       let helmetPiercedOnKill = false
       let headDestroyed = false
       let helmetCrumbledOnKill = false
-      if (killZone === 'head') {
+      if (smartKill) {
+        // SR-01 Oracle Surgical Nerve-Collapse Kill: clean glowing micro-hole on exact struck bone + iridescent
+        // bio-disruptor cascade racing to heart core & skull — body, head, and armor remain completely intact!
+        if (zone === 'head' && b.anatomy.helmetHp > 0) {
+          helmetPiercedOnKill = true
+          b.anatomy.helmetHp = Math.max(1, b.anatomy.helmetHp - 10)
+          this.syncHelmetVisuals(b)
+          this.fx.armorSpall(point, normal, 6, false)
+        } else if ((zone === 'vitals' || zone === 'torso') && b.anatomy.plateHp > 0) {
+          platePiercedOnKill = true
+          b.anatomy.plateHp = Math.max(1, b.anatomy.plateHp - 10)
+          this.syncTorsoVisuals(b)
+          this.fx.armorSpall(point, normal, 6, false)
+        }
+        if (zone === 'head') {
+          b.anatomy.headSnap.set(-0.52, (this.rand() - 0.5) * 0.28, 0)
+        }
+        this.attachPartWound(b, woundPartObj, woundSubPart, point, normal, dir, weaponKind, {
+          scaleMul: zone === 'head' ? 0.85 : 0.96,
+          cqbShotgun: false,
+        })
+        // Hyper-thinned anti-coagulated blood sprays vividly out of the clean surgical puncture (zero bone/meat chunks!)
+        this.gore.spray(point, dir, goreIntensity * 1.32, true, false, 0, 'ballistic')
+        this.triggerLensBlood(point, goreIntensity * 0.65)
+        if (exitSplatter) {
+          this.sprayExitSplatter(
+            point,
+            dir,
+            Math.max(1.15, killProf.lethalWallScale),
+            false,
+            false,
+            null,
+            weaponKind,
+            true,
+          )
+        }
+        // Compute live heart-core & cranial world targets for the iridescent bio-disruptor cascade pulse!
+        b.model.body.getWorldPosition(this._oracleCorePt)
+        this._oracleCorePt.y += 0.22
+        b.model.head.getWorldPosition(this._oracleHeadPt)
+        this._oracleHeadPt.y += 0.16
+        const pulseHex = opts.barrierPierced
+          ? 0xffd862
+          : zone === 'head' || zone === 'vitals'
+            ? 0x9cf6ff
+            : 0xd874ff
+        this.fx.smartDisruptorPulse(point, this._oracleCorePt, this._oracleHeadPt, pulseHex)
+        this.fx.audio.smartKill(point, !!opts.barrierPierced)
+        if (fromPlayer) {
+          const isBioOverride = zone !== 'head' && zone !== 'vitals'
+          this.setHitFeedback(
+            opts.barrierPierced
+              ? zone === 'head'
+                ? 'ORACLE BREACH · NEURAL HEADSHOT'
+                : 'ORACLE BREACH · BIO-DISRUPT'
+              : platePiercedOnKill || helmetPiercedOnKill
+                ? 'SMART SYNTH · PHASE-AP KILL'
+                : isBioOverride
+                  ? 'SMART SYNTH · BIO-DISRUPT'
+                  : 'SMART SYNTH · NEURAL SABOT',
+            true,
+            isBioOverride,
+            'critical',
+          )
+        }
+      } else if (killZone === 'head') {
         const destroyHead = opts.headTrauma !== 'intact'
         const decap = opts.headTrauma === 'decapitate'
         const hadHeadgear = b.anatomy.headgearOn
@@ -12014,6 +12156,7 @@ export class Sandbox {
     b.model.vitalOverlay.head.visible = false
     b.model.vitalOverlay.heart.visible = false
     b.model.vitalOverlay.graceRing.visible = false
+    setSoldierXrayVisible(b.model, false)
 
     const pos = vec(b.body.translation())
     b.corpsePos.copy(pos)
@@ -12178,6 +12321,7 @@ export class Sandbox {
 
     const instantShatter =
       weaponKind === 'k50' ||
+      weaponKind === 'sr01' ||
       weaponKind === 'bolter' ||
       weaponKind === 'm90' ||
       weaponKind === 'singularity' ||
@@ -12333,8 +12477,10 @@ export class Sandbox {
                 ? 68
                 : gun.id === 'p42'
                   ? 13
-                  : gun.id === 'x4'
-                    ? 14
+                  : gun.id === 'sr01'
+                    ? 22
+                    : gun.id === 'x4'
+                      ? 14
                     : gun.id === 'vx07'
                       ? 34
                       : gun.id === 'sg12'
@@ -12352,6 +12498,7 @@ export class Sandbox {
 
     // Bot poses & world matrices sync lazily per broadphase match in syncTargetForRaycast()
     this.matrixSynced.clear()
+    if (gun.id === 'sr01') this.updateOracleScan()
 
     this.lastShotBarrierPierces = 0
     this.fx.audio.gunshot(gun.id, {
@@ -12362,9 +12509,10 @@ export class Sandbox {
     this.recoilTorque = (this.rand() - 0.5) * 2
     if (gun.id === 'sg12') this.pumpTimer = 0.42
     if (gun.id === 'm90') this.blastFlash = Math.max(this.blastFlash, 0.42)
+    const smartFlashHex = gun.id === 'sr01' ? this.oracleScan.accentHex : gun.flashColor
     this.fx.flashLight(
       muzzle,
-      gun.flashColor,
+      smartFlashHex,
       gun.modeId === 'bolter'
         ? 7.2
         : gun.modeId === 'ap'
@@ -12373,21 +12521,29 @@ export class Sandbox {
             ? 5.8
             : gun.modeId === 'singularity'
               ? 8.4
-              : gun.id === 'p42'
-                ? 2.6
-                : gun.id === 'vx07'
-                  ? 3.8
-                  : gun.id === 'x4'
-                    ? 2.8
-                    : 6.4,
-      gun.id === 'k50' || gun.id === 'm90' || gun.modeId === 'bolter' ? 11 : gun.id === 'p42' ? 6 : 7.5,
-      gun.id === 'p42'
+              : gun.id === 'sr01'
+                ? 3.4
+                : gun.id === 'p42'
+                  ? 2.6
+                  : gun.id === 'vx07'
+                    ? 3.8
+                    : gun.id === 'x4'
+                      ? 2.8
+                      : 6.4,
+      gun.id === 'k50' || gun.id === 'm90' || gun.modeId === 'bolter'
+        ? 11
+        : gun.id === 'p42' || gun.id === 'sr01'
+          ? 6.5
+          : 7.5,
+      gun.id === 'p42' || gun.id === 'sr01'
         ? 0.048
         : gun.id === 'vx07' && (gun.modeId === 'standard' || gun.modeId === 'ap')
           ? 0.055
           : 0.085,
     )
-    if (gun.id !== 'x4' && gun.modeId !== 'cryo' && gun.modeId !== 'singularity') {
+    if (gun.id === 'sr01') {
+      this.fx.smartMuzzleVent(muzzle, baseDir, smartFlashHex)
+    } else if (gun.id !== 'x4' && gun.modeId !== 'cryo' && gun.modeId !== 'singularity') {
       this.fx.muzzleSmoke(muzzle, baseDir, gun.id === 'k50' || gun.id === 'sg12' || gun.modeId === 'bolter')
     } else if (gun.modeId === 'cryo') {
       // Cold frosty sublimation plume from muzzle!
@@ -12814,7 +12970,21 @@ export class Sandbox {
 
       this._fireEnd.copy(this.eye).addScaledVector(dir, maxDist)
       if (gun.id === 'm90') this.fx.railBeam(muzzle, this._fireEnd)
-      else this.fx.apTracer(muzzle, this._fireEnd)
+      else if (gun.id === 'sr01') {
+        const sc = this.oracleScan
+        const primary =
+          sc.mode === 'wall_breach'
+            ? 0xffd862
+            : sc.mode === 'hardware_therm'
+              ? 0xff9844
+              : sc.mode === 'armor_phase'
+                ? 0x72c8ff
+                : sc.mode === 'bio_disrupt' || sc.mode === 'bio_vital'
+                  ? 0xd874ff
+                  : 0x88f4ff
+        const secondary = sc.mode === 'wall_breach' ? 0x7cf6ff : 0xc878ff
+        this.fx.smartTracer(muzzle, this._fireEnd, primary, secondary)
+      } else this.fx.apTracer(muzzle, this._fireEnd)
 
       // Detonate any frag grenades along the high-velocity trajectory!
       const piercedGrenades: Grenade[] = []
@@ -12905,6 +13075,7 @@ export class Sandbox {
           gibScale: gun.gibScale,
           graceKill: hit.graceKill,
           cleanArmorPierce: gun.cleanArmorPierce,
+          smartLethal: gun.smartLethal,
           barrierPierced: barriersBefore > 0,
           impactStyle: gun.id === 'm90' ? 'railgun' : 'ballistic',
           weaponKind: gun.id,
@@ -12981,9 +13152,13 @@ export class Sandbox {
         this.setHitFeedback(
           gun.id === 'm90'
             ? `RAILGUN MULTI-KILL · x${pierceKills}`
-            : anyBarrierKill
-              ? `BARRIER MULTI-KILL · x${pierceKills}`
-              : `AP OVER-PENETRATION · x${pierceKills}`,
+            : gun.id === 'sr01'
+              ? anyBarrierKill
+                ? `ORACLE BREACH MULTI-KILL · x${pierceKills}`
+                : `ORACLE MULTI-KILL · x${pierceKills}`
+              : anyBarrierKill
+                ? `BARRIER MULTI-KILL · x${pierceKills}`
+                : `AP OVER-PENETRATION · x${pierceKills}`,
           true,
           false,
           'critical',
@@ -19127,7 +19302,8 @@ export class Sandbox {
       return
     }
 
-    // 4. Bleeding ballistic / blade / shrapnel / railgun corpses — weapon-matched creeping arterial hemorrhage pools!
+    // 4. Bleeding ballistic / blade / shrapnel / railgun / SR-01 anti-coagulant corpses!
+    const nonClotting = weaponKey === 'sr01'
     const traumaBoost =
       1.0 +
       Math.min(0.38, Math.max(0, a.bleedTrauma - 0.8) * 0.12) +
@@ -19135,7 +19311,53 @@ export class Sandbox {
       (a.torsoStage === 1 ? 0.08 : 0)
     const isIntactHeadshot = a.deathZone === 'head' && a.headIntact
 
-    if (isIntactHeadshot) {
+    if (nonClotting) {
+      // SR-01 Oracle Anti-Coagulant Hemorrhage: blood is hyper-thinned and NEVER clots, draining a wide
+      // mirror-gloss crimson puddle directly under the exact struck limb/head/torso plus a connecting body pool!
+      const dz = a.deathZone ?? 'vitals'
+      const woundOrigin = new V()
+      if (dz === 'head') {
+        woundOrigin.set(0, 0.16, 0)
+        t.model.head.localToWorld(woundOrigin)
+      } else if (dz === 'armR') {
+        woundOrigin.set(0, -0.18, 0)
+        t.model.arms[0].localToWorld(woundOrigin)
+      } else if (dz === 'armL') {
+        woundOrigin.set(0, -0.18, 0)
+        t.model.arms[1].localToWorld(woundOrigin)
+      } else if (dz === 'legR') {
+        woundOrigin.set(0, -0.26, 0)
+        t.model.legs[0].localToWorld(woundOrigin)
+      } else if (dz === 'legL') {
+        woundOrigin.set(0, -0.26, 0)
+        t.model.legs[1].localToWorld(woundOrigin)
+      } else {
+        woundOrigin.copy(chestPt)
+      }
+      const wFl = this.probeStaticFloor(woundOrigin.x, woundOrigin.y + 0.35, woundOrigin.z, 3.6)
+      const wPt = wFl ? wFl.point : basePt
+      const wNorm = wFl ? wFl.normal : baseNorm
+      const wSurf = wFl ? wFl.surface : baseSurf
+      const primaryScale = T.MathUtils.clamp(
+        (dz === 'head' ? prof.cranialPoolScale : prof.corpsePoolScale) * traumaBoost * goreMul,
+        1.55,
+        2.85,
+      )
+      this.gore.addPool(wPt, primaryScale, wNorm, false, false, {
+        surface: wSurf,
+        slowBleed: true,
+        nonClotting: true,
+        priority: 2,
+      })
+      if (dz !== 'vitals' && dz !== 'torso' && wPt.distanceToSquared(basePt) >= 0.08) {
+        this.gore.addPool(basePt, T.MathUtils.clamp(primaryScale * 0.68, 1.15, 2.05), baseNorm, false, false, {
+          surface: baseSurf,
+          slowBleed: true,
+          nonClotting: true,
+          priority: 2,
+        })
+      }
+    } else if (isIntactHeadshot) {
       // Anchor primary cranial arterial pool directly beneath the resting head!
       const headPt = new V(0, 0.16, 0)
       t.model.head.localToWorld(headPt)
@@ -19501,6 +19723,7 @@ export class Sandbox {
     hvt.model.vitalOverlay.head.visible = false
     hvt.model.vitalOverlay.heart.visible = false
     hvt.model.vitalOverlay.graceRing.visible = false
+    setSoldierXrayVisible(hvt.model, false)
     hvt.shade.visible = false
     hvt.marker.hidden = true
     // Zero interaction groups before disabling collider/body to prevent Rapier 0.19 ghost-collider hits.
@@ -22951,6 +23174,16 @@ export class Sandbox {
     this.bulletTimeBlend += (blendTarget - this.bulletTimeBlend) * Math.min(1, step * blendRate)
     if (Math.abs(this.bulletTimeBlend - blendTarget) < 0.004) this.bulletTimeBlend = blendTarget
 
+    // Smooth SR-01 Oracle Hybrid Terahertz Scanner blend (0 = subtle mid-range hip-fire -> 1 = sharp long-range ADS)
+    const oracleTarget = this.weaponId === 'sr01' && this.aiming && !this.held ? 1 : 0
+    this.oracleAdsBlend += (oracleTarget - this.oracleAdsBlend) * Math.min(1, step * 14)
+    if (Math.abs(this.oracleAdsBlend - oracleTarget) < 0.004) this.oracleAdsBlend = oracleTarget
+    if (this.weaponId === 'sr01' && !this.held && !this.redeployActive && !this.speeder.isRiding) {
+      this.updateOracleScan()
+    } else if (this.oracleScan.mode !== 'idle') {
+      this.resetOracleScan()
+    }
+
     const targetWorld = T.MathUtils.clamp(
       this.settings.bulletTimeScale * (arch.btWorldScale / 0.22),
       0.08,
@@ -23766,6 +23999,11 @@ export class Sandbox {
     const showVitals =
       this.settings.vitalOverlay === 'always' ||
       (this.settings.vitalOverlay === 'bt' && this.bulletTimeBlend > 0.08)
+    const smartEquipped =
+      this.weaponId === 'sr01' && !this.held && !this.redeployActive && !this.speeder.isRiding
+    const xrayBlend = this.oracleAdsBlend
+    const xrayMaxRange = this.oracleXrayRange()
+    const xrayFadeStart = T.MathUtils.lerp(30, 105, xrayBlend)
     const graceRadius = 0.115 + this.effectiveVitalGrace()
     const pulse = 0.88 + Math.sin(this.time * 7) * 0.12
     const vitalOpacity =
@@ -23779,6 +24017,7 @@ export class Sandbox {
         b.model.vitalOverlay.head.visible = false
         b.model.vitalOverlay.heart.visible = false
         b.model.vitalOverlay.graceRing.visible = false
+        setSoldierXrayVisible(b.model, false)
         continue
       }
       if (b.anatomy.alive) {
@@ -23830,6 +24069,49 @@ export class Sandbox {
         ov.heart.rotation.y = this.time * 2.2
         ov.graceRing.scale.setScalar(graceRadius * pulse)
       }
+
+      // SR-01 Oracle Hybrid Terahertz Through-Wall X-Ray Vision:
+      // Subtle mid-range scan at hip-fire (<=46m) smoothly ramping to razor-sharp long-range ADS scanner (<=135m)!
+      let showXray = false
+      if (smartEquipped && b.anatomy.alive) {
+        const bp = b.body.translation()
+        const dx = bp.x - this.eye.x
+        const dy = bp.y - this.eye.y
+        const dz = bp.z - this.eye.z
+        const distSq = dx * dx + dy * dy + dz * dz
+        if (distSq > 0.25 && distSq <= xrayMaxRange * xrayMaxRange) {
+          const dist = Math.sqrt(distSq)
+          const drop = currentEyeDrop(b.loc, b.anatomy)
+          this._oracleHeadPt.set(bp.x, bp.y + 0.56 - drop, bp.z)
+          this._oraclePelvisPt.set(bp.x, bp.y - 0.14 - drop * 0.45, bp.z)
+          // Enable GreaterDepth X-ray whenever any part of the soldier is occluded behind walls/cover (keeps open-LOS armor crisp!)
+          const occluded =
+            !this.hasVisualLos(this.eye, this._oracleHeadPt) ||
+            !this.hasVisualLos(this.eye, this._oraclePelvisPt)
+          if (occluded) {
+            showXray = true
+            const distFade =
+              dist <= xrayFadeStart
+                ? 1
+                : Math.max(0, 1 - (dist - xrayFadeStart) / Math.max(1, xrayMaxRange - xrayFadeStart))
+            const isEnemy = b.team === 'enemy'
+            const isLocked = isEnemy && b.uid === this.oracleScan.targetBotUid
+            const baseOp = isEnemy
+              ? T.MathUtils.lerp(0.34, 0.9, xrayBlend) + (isLocked ? 0.18 : 0)
+              : T.MathUtils.lerp(0.18, 0.44, xrayBlend)
+            const mat = b.model.xrayOverlay.mat
+            this._xrayColor.setHex(
+              isEnemy ? (isLocked ? 0xe080ff : xrayBlend > 0.35 ? 0xff4e7c : 0xff6e54) : 0x3ad8ff,
+            )
+            mat.uniforms.uColor.value.copy(this._xrayColor)
+            mat.uniforms.uOpacity.value = Math.min(1, baseOp * distFade)
+            mat.uniforms.uSharpness.value = 0.2 + 0.8 * xrayBlend
+            mat.uniforms.uLock.value = isLocked ? 1 : 0
+            mat.uniforms.uTime.value = this.time
+          }
+        }
+      }
+      setSoldierXrayVisible(b.model, showXray)
     }
 
     for (const c of this.corpses) {
@@ -23850,5 +24132,271 @@ export class Sandbox {
     }
 
     this.updateDebugOverlay()
+  }
+
+  /** Current effective SR-01 Oracle X-Ray wall-vision range (46m hip-fire -> 135m ADS). */
+  oracleXrayRange(): number {
+    return T.MathUtils.lerp(46, 135, this.oracleAdsBlend)
+  }
+
+  private resetOracleScan() {
+    const s = this.oracleScan
+    s.mode = 'idle'
+    s.payloadLabel = 'KINETIC FLX'
+    s.detailLabel = 'OM-FORGE READY'
+    s.accentHex = 0x76f6ff
+    s.accentCss = '#76f6ff'
+    s.wallDepth = 0
+    s.wallCount = 0
+    s.targetRange = 0
+    s.targetBotUid = -1
+    s.locked = false
+    s.blocked = false
+  }
+
+  /**
+   * Real-time SR-01 Oracle sightline analyzer: computes exact penetrable wall thickness (<=14m),
+   * target biology/armor/hardware class, and selects the bespoke Omnimatter cartridge blueprint!
+   */
+  updateOracleScan() {
+    const s = this.oracleScan
+    const dir = this._oracleDir.copy(this.aimDirection())
+    const maxScanDist = 145
+    const maxSolid = 14.0
+    const maxPierces = 8
+
+    this._oracleSkipped.clear()
+    this._oracleOrigin.copy(this.eye)
+    let totalDist = 0
+    let remainingSolid = maxSolid
+    let pierces = 0
+    let maxDist = maxScanDist
+    let blockedByDeepSolid = false
+    let firstHardwareDist = Infinity
+    let wallDepthBeforeTarget = 0
+    let wallCountBeforeTarget = 0
+
+    // Track cumulative pierced barrier thickness along ray so we know exact depth before any target!
+    const segExitDists: number[] = []
+    const segThick: number[] = []
+
+    for (let iter = 0; iter < maxPierces + 4 && totalDist < maxScanDist; iter++) {
+      const hit = this.rayEnvironmentFiltered(this._oracleOrigin, dir, maxScanDist - totalDist, this._oracleSkipped)
+      if (!hit) {
+        maxDist = maxScanDist
+        break
+      }
+      const entryDist = totalDist + hit.timeOfImpact
+      const col = hit.collider
+      const body = col.parent()
+
+      // Identify interactive hardware / fuel barrels / crates / destructibles along the sightline
+      if (firstHardwareDist === Infinity) {
+        const dEntry = this.destructibles.lookupCollider(col)
+        const ow = this.sector.openWorld
+        if (dEntry && dEntry.kind !== 'glass') {
+          firstHardwareDist = entryDist
+        } else if (body?.isDynamic()) {
+          firstHardwareDist = entryDist
+        } else if (
+          this.sector.stronghold?.isHardwareCollider(col) ||
+          !!ow?.streamer.lookupRelayColliderHandle(col.handle) ||
+          !!ow?.streamer.lookupPoiTargetColliderHandle(col.handle)
+        ) {
+          firstHardwareDist = entryDist
+        }
+      }
+
+      const entryY = this.eye.y + dir.y * entryDist
+      const isGround = !body?.isDynamic() && entryY <= 0.06 && hit.normal.y > 0.72 && dir.y < -0.02
+      if (isGround || pierces >= maxPierces || remainingSolid <= 0.02) {
+        maxDist = entryDist
+        blockedByDeepSolid = true
+        break
+      }
+
+      this._oracleSkipped.add(col.handle)
+      const probeStep = 0.005
+      this._oracleInsidePt.copy(this.eye).addScaledVector(dir, entryDist + probeStep)
+      let thickness = probeStep
+      const isTriMesh = col.shapeType() === R.ShapeType.TriMesh
+      if (isTriMesh) {
+        this._oracleRay.origin = this._oracleInsidePt
+        this._oracleRay.dir = dir
+        const exitHit = col.castRay(this._oracleRay, remainingSolid + 0.02, false)
+        if (exitHit !== null) {
+          thickness = probeStep + exitHit
+          if (thickness > remainingSolid) {
+            maxDist = entryDist
+            blockedByDeepSolid = true
+            break
+          }
+        } else {
+          const deepExit = col.castRay(this._oracleRay, 32.0, false)
+          if (deepExit !== null || (hit.normal.y > 0.65 && dir.y < -0.02)) {
+            maxDist = entryDist
+            blockedByDeepSolid = true
+            break
+          }
+        }
+      } else if (col.containsPoint(this._oracleInsidePt)) {
+        this._oracleRay.origin = this._oracleInsidePt
+        this._oracleRay.dir = dir
+        const exitHit = col.castRay(this._oracleRay, remainingSolid + 0.02, false)
+        if (exitHit === null || probeStep + exitHit > remainingSolid) {
+          maxDist = entryDist
+          blockedByDeepSolid = true
+          break
+        }
+        thickness = probeStep + exitHit
+      }
+
+      remainingSolid -= thickness
+      pierces++
+      const exitDist = entryDist + thickness
+      segExitDists.push(exitDist)
+      segThick.push(thickness)
+      totalDist = exitDist + 0.008
+      this._oracleOrigin.copy(this.eye).addScaledVector(dir, totalDist)
+      maxDist = maxScanDist
+    }
+
+    // Check living enemies & frozen statues along penetrable sightline (plus blocked enemies behind deep terrain!)
+    let bestBot: Bot | null = null
+    let bestZone: HitZone = 'torso'
+    let bestDist = maxDist
+    let bestFrozenDist = Infinity
+    let blockedBotDist = Infinity
+
+    for (const b of this.bots) {
+      if (b.ai.extracted) continue
+      if (b.anatomy.frozen && !b.anatomy.frozenShattered) {
+        this._oracleToBot.copy(b.corpsePos).sub(this.eye)
+        const proj = this._oracleToBot.dot(dir)
+        if (proj > 0.3 && proj < maxDist && proj < bestFrozenDist) {
+          const perpSq = this._oracleToBot.lengthSq() - proj * proj
+          if (perpSq < 0.72) bestFrozenDist = proj
+        }
+        continue
+      }
+      if (!b.anatomy.alive || b.team !== 'enemy') continue
+      this._oracleToBot.copy(b.body.translation()).sub(this.eye)
+      const proj = this._oracleToBot.dot(dir)
+      if (proj < 0.2 || proj > maxScanDist) continue
+      const perpSq = this._oracleToBot.lengthSq() - proj * proj
+      if (perpSq > 1.7) continue
+
+      if (proj > maxDist) {
+        if (blockedByDeepSolid && perpSq < 0.55 && proj < blockedBotDist) blockedBotDist = proj
+        continue
+      }
+
+      this.syncTargetForRaycast(b)
+      const hit = raycastAnatomy(this.eye, dir, bestDist, b.model, b.anatomy, 0.02, 0.015, true, true)
+      if (hit && hit.distance < bestDist) {
+        bestDist = hit.distance
+        bestBot = b
+        bestZone = hit.zone
+      }
+    }
+
+    if (bestBot) {
+      for (let i = 0; i < segExitDists.length; i++) {
+        if (segExitDists[i] < bestDist) {
+          wallCountBeforeTarget++
+          wallDepthBeforeTarget += segThick[i]
+        }
+      }
+      s.targetBotUid = bestBot.uid
+      s.targetRange = bestDist
+      s.wallDepth = wallDepthBeforeTarget
+      s.wallCount = wallCountBeforeTarget
+      s.locked = true
+      s.blocked = false
+
+      if (wallCountBeforeTarget > 0) {
+        s.mode = 'wall_breach'
+        s.payloadLabel = 'TANDEM BREACH'
+        s.detailLabel = `${wallDepthBeforeTarget.toFixed(1)}m WALL · ${Math.round(bestDist)}m`
+        s.accentHex = 0xffd862
+        s.accentCss = '#ffd862'
+      } else if (
+        (bestZone === 'head' && bestBot.anatomy.helmetHp > 0) ||
+        ((bestZone === 'vitals' || bestZone === 'torso') && bestBot.anatomy.plateHp > 0)
+      ) {
+        s.mode = 'armor_phase'
+        s.payloadLabel = 'PHASE-AP DART'
+        s.detailLabel = `ARMOR LOCK · ${Math.round(bestDist)}m`
+        s.accentHex = 0x72c8ff
+        s.accentCss = '#72c8ff'
+      } else if (bestZone === 'head' || bestZone === 'vitals') {
+        s.mode = 'bio_vital'
+        s.payloadLabel = 'NEURAL SABOT'
+        s.detailLabel = `VITAL LOCK · ${Math.round(bestDist)}m`
+        s.accentHex = 0xd874ff
+        s.accentCss = '#d874ff'
+      } else {
+        s.mode = 'bio_disrupt'
+        s.payloadLabel = 'BIO-DISRUPT'
+        s.detailLabel = `CLOT OVERRIDE · ${Math.round(bestDist)}m`
+        s.accentHex = 0xe668ff
+        s.accentCss = '#e668ff'
+      }
+      return
+    }
+
+    s.targetBotUid = -1
+    if (bestFrozenDist < Infinity) {
+      s.mode = 'cryo_shatter'
+      s.payloadLabel = 'RESONANT SLUG'
+      s.detailLabel = `CRYO SHATTER · ${Math.round(bestFrozenDist)}m`
+      s.accentHex = 0x7efaff
+      s.accentCss = '#7efaff'
+      s.targetRange = bestFrozenDist
+      s.wallDepth = 0
+      s.wallCount = 0
+      s.locked = true
+      s.blocked = false
+      return
+    }
+
+    if (blockedBotDist < Infinity) {
+      s.mode = 'blocked'
+      s.payloadLabel = 'TERRAIN BLOCKED'
+      s.detailLabel = `SOLID > 14m · ${Math.round(blockedBotDist)}m`
+      s.accentHex = 0xff5a68
+      s.accentCss = '#ff5a68'
+      s.targetRange = blockedBotDist
+      s.wallDepth = maxSolid
+      s.wallCount = pierces
+      s.locked = false
+      s.blocked = true
+      return
+    }
+
+    if (firstHardwareDist < Infinity) {
+      s.mode = 'hardware_therm'
+      s.payloadLabel = 'THERM-BREACH'
+      s.detailLabel = `MATERIEL · ${Math.round(firstHardwareDist)}m`
+      s.accentHex = 0xff9844
+      s.accentCss = '#ff9844'
+      s.targetRange = firstHardwareDist
+      s.wallDepth = maxSolid - remainingSolid
+      s.wallCount = pierces
+      s.locked = true
+      s.blocked = false
+      return
+    }
+
+    s.mode = 'idle'
+    s.payloadLabel = 'KINETIC FLX'
+    s.wallDepth = maxSolid - remainingSolid
+    s.wallCount = pierces
+    s.targetRange = maxDist
+    s.detailLabel = pierces > 0 ? `PIERCE ${s.wallDepth.toFixed(1)}m COVER` : 'OM-FORGE READY'
+    s.accentHex = 0x76f6ff
+    s.accentCss = '#76f6ff'
+    s.locked = false
+    s.blocked = false
   }
 }

@@ -8,6 +8,7 @@ export type ImpactSurface = SurfaceType | 'glass'
 export type WeaponImpactKind =
   | 'vx07'
   | 'k50'
+  | 'sr01'
   | 'sg12'
   | 'm90'
   | 'x4'
@@ -29,6 +30,7 @@ export type WeaponImpactKind =
 
 export type WoundKind =
   | 'bullet_pinhole'
+  | 'smart_micro'
   | 'bullet_small'
   | 'bullet_exit'
   | 'bullet_heavy'
@@ -750,6 +752,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
   let emCanvas: HTMLCanvasElement | null = null
   let ec: CanvasRenderingContext2D | null = null
   const needEmissive =
+    kind === 'smart_micro' ||
     kind === 'railgun' ||
     kind === 'phaser' ||
     kind === 'saber_slash' ||
@@ -824,6 +827,91 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         roughStart: 0.1,
         roughEnd: 0.62,
         metalness: 0.03,
+      }
+      break
+    }
+
+    case 'smart_micro': {
+      // SR-01 Oracle surgical micro-hole: ultra-clean dark micro-bore with glowing iridescent cyan-violet disruptor halo,
+      // delicate neural veins, and thin glossy unclotted arterial bleed rivulets!
+      aspect = [0.92, 1.38]
+      const cy = mid * 0.72
+      // Thin unclotted crimson blood seep + glossy downward rivulets draining freely from the puncture
+      drawOrganicBloodSoak(c, mid, cy + 2, 26, 24, rng, { lobes: 7, alpha: 0.9 })
+      drawBloodDrips(c, mid, cy + 4, 8.5, 56, 5, rng, 'rgba(176, 10, 18, 0.95)')
+
+      const halo = c.createRadialGradient(mid, cy, 2.5, mid, cy, 24)
+      halo.addColorStop(0, 'rgba(18, 12, 34, 0.96)')
+      halo.addColorStop(0.28, 'rgba(64, 42, 118, 0.84)')
+      halo.addColorStop(0.62, 'rgba(42, 122, 152, 0.36)')
+      halo.addColorStop(1, 'rgba(30, 80, 110, 0)')
+      c.fillStyle = halo
+      c.beginPath()
+      c.arc(mid, cy, 24, 0, Math.PI * 2)
+      c.fill()
+
+      // Fine radiating iridescent neural-collapse micro-filaments
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 + (rng() - 0.5) * 0.4
+        const len = 14 + rng() * 14
+        const mx = mid + Math.cos(a + 0.18) * (len * 0.55)
+        const my = cy + Math.sin(a + 0.18) * (len * 0.55)
+        const ex = mid + Math.cos(a) * len
+        const ey = cy + Math.sin(a) * len
+        c.strokeStyle = i % 2 === 0 ? 'rgba(148, 246, 255, 0.72)' : 'rgba(210, 132, 255, 0.68)'
+        c.lineWidth = 1.35
+        c.beginPath()
+        c.moveTo(mid + Math.cos(a) * 4.5, cy + Math.sin(a) * 4.5)
+        c.quadraticCurveTo(mx, my, ex, ey)
+        c.stroke()
+        if (ec) {
+          ec.strokeStyle = i % 2 === 0 ? 'rgba(140, 248, 255, 0.95)' : 'rgba(216, 128, 255, 0.92)'
+          ec.lineWidth = 1.65
+          ec.beginPath()
+          ec.moveTo(mid + Math.cos(a) * 4.2, cy + Math.sin(a) * 4.2)
+          ec.quadraticCurveTo(mx, my, ex, ey)
+          ec.stroke()
+        }
+      }
+
+      // Razor-clean surgical micro-bore center + glowing cyan-violet rim
+      const rim = c.createRadialGradient(mid, cy, 3.4, mid, cy, 8.8)
+      rim.addColorStop(0, 'rgba(235, 252, 255, 0.98)')
+      rim.addColorStop(0.5, 'rgba(182, 124, 255, 0.85)')
+      rim.addColorStop(1, 'rgba(72, 210, 255, 0)')
+      c.fillStyle = rim
+      c.beginPath()
+      c.arc(mid, cy, 8.8, 0, Math.PI * 2)
+      c.fill()
+
+      c.fillStyle = 'rgba(5, 4, 10, 0.99)'
+      c.beginPath()
+      c.arc(mid, cy, 4.3, 0, Math.PI * 2)
+      c.fill()
+
+      if (ec) {
+        const emRim = ec.createRadialGradient(mid, cy, 3.2, mid, cy, 13.5)
+        emRim.addColorStop(0, 'rgba(255, 255, 255, 1)')
+        emRim.addColorStop(0.38, 'rgba(148, 246, 255, 0.96)')
+        emRim.addColorStop(0.72, 'rgba(208, 122, 255, 0.56)')
+        emRim.addColorStop(1, 'rgba(0, 0, 0, 0)')
+        ec.fillStyle = emRim
+        ec.beginPath()
+        ec.arc(mid, cy, 13.5, 0, Math.PI * 2)
+        ec.fill()
+      }
+
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.038, 0.14, 0.42, 0.12, 0.08, 0.34)
+      cooling = {
+        mode: 'thermal',
+        duration: 3.4,
+        startColor: 0xffffff,
+        endColor: 0x922a32,
+        emissiveStart: 0x9cf6ff,
+        emissivePeak: 2.9,
+        roughStart: 0.08,
+        roughEnd: 0.18,
+        metalness: 0.14,
       }
       break
     }
@@ -1696,6 +1784,7 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
 
 export const CORE_WOUND_KINDS: readonly WoundKind[] = [
   'bullet_pinhole',
+  'smart_micro',
   'bullet_small',
   'bullet_heavy',
   'bullet_exit',
@@ -1707,6 +1796,7 @@ export const CORE_WOUND_KINDS: readonly WoundKind[] = [
 
 export const ALL_WOUND_KINDS: readonly WoundKind[] = [
   'bullet_pinhole',
+  'smart_micro',
   'bullet_small',
   'bullet_exit',
   'bullet_heavy',
@@ -3174,6 +3264,23 @@ export function resolveSurfaceImpact(
         passThroughBarrel: false,
       }
 
+    case 'sr01':
+      return {
+        tile:
+          surface === 'metal'
+            ? 'metal_small'
+            : surface === 'sand'
+              ? 'sand_crater'
+              : surface === 'glass'
+                ? 'glass_shatter'
+                : 'concrete_pellet',
+        scaleX: surface === 'sand' ? 0.105 : surface === 'glass' ? 0.14 : 0.078,
+        scaleY: surface === 'sand' ? 0.105 : surface === 'glass' ? 0.14 : 0.078,
+        tint: 0xd8f6ff,
+        alignToTangent: false,
+        passThroughBarrel: false,
+      }
+
     case 'p42':
       return {
         tile:
@@ -3232,6 +3339,9 @@ export function resolveBodyWound(
         alignToTangent: weapon === 'saber',
       }
     }
+    if (weapon === 'sr01') {
+      return { kind: 'smart_micro', scale: 0.58, alignToTangent: false }
+    }
     if (weapon === 'm90') {
       return { kind: 'railgun', scale: 1.05, alignToTangent: false }
     }
@@ -3255,6 +3365,14 @@ export function resolveBodyWound(
   }
 
   switch (weapon) {
+    case 'sr01':
+      return {
+        kind: 'smart_micro',
+        scale: 0.82,
+        exitKind: 'smart_micro',
+        exitScale: 0.9,
+        alignToTangent: false,
+      }
     case 'p42':
       return {
         kind: 'bullet_pinhole',
@@ -3352,6 +3470,30 @@ export function resolveStructureDamage(
 ): StructureDamageSpec {
   const closeMul = dist <= 8.5 ? 1 : dist <= 15 ? 0.52 : 0.3
   switch (weapon) {
+    case 'sr01':
+      // SR-01 Oracle adaptive breaching payload: punches clean through cover while rapidly shredding crates/barriers & igniting fuel barrels!
+      return {
+        damage:
+          material === 'glass'
+            ? 100
+            : material === 'fixture'
+              ? 100
+              : material === 'barrel'
+                ? 55
+                : material === 'crate'
+                  ? 42
+                  : 24,
+        chew: 22,
+        heat: material === 'barrel' ? 36 : 12,
+        chipScale: 0.65,
+        punctureLeak: material === 'barrel',
+        ignite: material === 'barrel',
+        instantExplode: false,
+        shatterGlassInstant: material === 'glass',
+        crush: false,
+        cleave: false,
+      }
+
     case 'p42':
       // Surgical 4.2mm tungsten AP needle: punches tiny clean holes with minimal structural crumbling!
       return {
@@ -3712,6 +3854,7 @@ export function resolveGrazingProfile(
   const ballistic =
     weapon === 'vx07' ||
     weapon === 'k50' ||
+    weapon === 'sr01' ||
     weapon === 'sg12' ||
     weapon === 'p42' ||
     weapon === 'm90' ||
@@ -3725,10 +3868,13 @@ export function resolveGrazingProfile(
   const stretchX = 1 + (cfg.maxStretch - 1) * t
   const squeezeY = 1 - (1 - cfg.minWidthScale) * t
   const damageMul =
-    c >= cfg.damageFalloffCos || weapon === 'm90'
+    c >= cfg.damageFalloffCos || weapon === 'm90' || weapon === 'sr01'
       ? 1
       : cfg.minDamageMul + (1 - cfg.minDamageMul) * (c / Math.max(0.05, cfg.damageFalloffCos))
   const isRicochet =
-    c <= cfg.ricochetCos && (surface === 'metal' || surface === 'concrete') && weapon !== 'm90'
+    c <= cfg.ricochetCos &&
+    (surface === 'metal' || surface === 'concrete') &&
+    weapon !== 'm90' &&
+    weapon !== 'sr01'
   return { isGrazing: true, isRicochet, stretchX, squeezeY, damageMul }
 }

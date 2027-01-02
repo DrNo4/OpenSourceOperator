@@ -1,10 +1,11 @@
-export type FirearmId = 'vx07' | 'k50' | 'sg12' | 'm90' | 'x4' | 'p42'
+export type FirearmId = 'vx07' | 'k50' | 'sr01' | 'sg12' | 'm90' | 'x4' | 'p42'
 export type SpecialWeaponId = 'saber' | 'katana' | 'breacher' | 'arc' | 'airstrike' | 'novastrike'
 export type WeaponId = FirearmId | SpecialWeaponId
 export type WeaponCategoryId = 'rifles' | 'sidearms' | 'shotguns' | 'melee' | 'exotic' | 'ordnance'
 export type WeaponIconId =
   | '#rifle'
   | '#heavy'
+  | '#smartrifle'
   | '#pistol'
   | '#shotgun'
   | '#saber'
@@ -81,7 +82,7 @@ export type WeaponGroupSpec = {
  * Adding new weapons is just adding a spec and placing its ID into a group (or adding a new group).
  */
 export const WEAPON_GROUPS: readonly WeaponGroupSpec[] = [
-  { id: 'rifles', key: 1, label: 'RIFLES', weapons: ['vx07', 'k50'] },
+  { id: 'rifles', key: 1, label: 'RIFLES', weapons: ['vx07', 'k50', 'sr01'] },
   { id: 'sidearms', key: 2, label: 'SIDEARMS', weapons: ['p42'] },
   { id: 'shotguns', key: 3, label: 'SHOTGUNS', weapons: ['sg12'] },
   { id: 'melee', key: 4, label: 'MELEE', weapons: ['saber', 'katana', 'breacher'] },
@@ -148,6 +149,8 @@ type FirearmDef = {
   maxBarrierPierces?: number
   // Ultra-clean micro-caliber AP: punches a tiny pinhole straight through intact plates/helmets without shattering them.
   cleanArmorPierce?: boolean
+  // Sub-millisecond Omnimatter adaptive synthesis: overrides instant-clotting for instant surgical kill on ANY hit.
+  smartLethal?: boolean
   // Directed thermal plasma beam: melts ballistic armor rapidly and cauterizes wounds (X-4 Phaser).
   thermal?: boolean
   // Extra armor-plate melt damage per hit (for thermal weapons).
@@ -413,6 +416,57 @@ const firearmDefs: readonly FirearmDef[] = [
         tracerColor: 0x9cfaff,
       },
     ],
+  },
+  {
+    id: 'sr01',
+    code: 'SR-01 ORACLE',
+    shortName: 'SR-01',
+    role: 'SMART RIFLE',
+    caliber: 'OM-Adaptive Dart',
+    tagline: 'OMNIMATTER SYNTH · X-RAY OPTIC · UNIVERSAL LETHAL',
+    barColor: '#88f4ff',
+    accentColor: '#b584ff',
+    icon: '#smartrifle',
+    wideIcon: true,
+    // Solid-state Omnimatter Feed Core: flash-prints bespoke caseless lethal darts right before ignition (~450 RPM).
+    magSize: 28,
+    fireInterval: 0.133,
+    reloadTime: 1.12,
+    pellets: 1,
+    spread: 0.0032,
+    adsSpread: 0.00025,
+    vitalGrace: 0.02,
+    headGrace: 0.015,
+    armorPen: 4.0,
+    helmetDamage: 18,
+    torsoDamage: 12,
+    limbDamage: 18,
+    limbDismember: 'none',
+    headTrauma: 'intact',
+    chestRupture: false,
+    penetratesLimb: true,
+    pierceTargets: true,
+    pierceBarriers: 14.0,
+    maxBarrierPierces: 8,
+    cleanArmorPierce: true,
+    smartLethal: true,
+    casing: 'none',
+    stagger: 0.18,
+    impulse: 2.35,
+    propImpulse: 44,
+    recoilPitch: 0.0038,
+    kick: 0.56,
+    gorePower: 1.35,
+    gibScale: 0,
+    auto: true,
+    tracerWidth: 0.0085,
+    tracerLife: 0.13,
+    tracerColor: 0x9cf8ff,
+    sfx: [520, 96, 0.16, 0.32, 7400, 320, 0.18, 0.42],
+    standardLabel: 'OM-SYNTH',
+    opticColor: 0x76f6ff,
+    opticTint: 0x52c8ff,
+    flashColor: 0xb4f4ff,
   },
   {
     id: 'sg12',
