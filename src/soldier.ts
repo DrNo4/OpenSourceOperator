@@ -23,6 +23,7 @@ import {
 } from './art'
 import { VITAL_CORE_CENTER, type LimbZone } from './anatomy'
 import { muzzleFlashSprite, type HumanoidRig } from './models'
+import { createXraySilhouetteMaterial } from './shaders'
 
 export type SoldierRole = 'rifleman' | 'recon' | 'heavy' | 'medic' | 'marksman' | 'grenadier' | 'director'
 export type SoldierTeam = 'enemy' | 'friendly'
@@ -215,6 +216,11 @@ export type SoldierRig = HumanoidRig & {
   cryoPlinth?: T.Group
   swappableMeshes: T.Mesh[]
   cryoState: 0 | 1 | 2
+  xrayOverlay: {
+    meshes: T.Mesh[]
+    mat: T.ShaderMaterial
+    visible: boolean
+  }
 }
 
 const skinTones = [0xdba480, 0xc38963, 0x8a583b, 0xe4b694, 0xa66e4c]
@@ -254,6 +260,23 @@ const vitalHeartGeo = new T.OctahedronGeometry(0.115, 0)
 vitalHeartGeo.userData.shared = true
 const vitalGraceGeo = new T.RingGeometry(0.86, 1.0, 28)
 vitalGraceGeo.userData.shared = true
+
+// Shared lightweight articulated silhouette proxies for SR-01 Oracle Terahertz X-Ray wall-vision
+// Slightly proud of body contours so GreaterDepth draws cleanly behind walls without overdrawing open-LOS armor!
+const xrayHeadGeo = new T.CapsuleGeometry(0.155, 0.14, 4, 10)
+xrayHeadGeo.userData.shared = true
+const xrayTorsoGeo = new T.BoxGeometry(0.49, 0.58, 0.34)
+xrayTorsoGeo.userData.shared = true
+const xrayPelvisGeo = new T.BoxGeometry(0.39, 0.25, 0.29)
+xrayPelvisGeo.userData.shared = true
+const xrayArmGeo = new T.CapsuleGeometry(0.088, 0.22, 3, 8)
+xrayArmGeo.userData.shared = true
+const xrayForearmGeo = new T.CapsuleGeometry(0.076, 0.21, 3, 8)
+xrayForearmGeo.userData.shared = true
+const xrayLegGeo = new T.CapsuleGeometry(0.112, 0.32, 3, 8)
+xrayLegGeo.userData.shared = true
+const xrayShinGeo = new T.CapsuleGeometry(0.094, 0.34, 3, 8)
+xrayShinGeo.userData.shared = true
 
 function markSharedGeos(root: T.Object3D) {
   root.traverse((o) => {
@@ -2340,6 +2363,32 @@ export function createSoldierTarget(role: SoldierRole, variant = 0, team: Soldie
   const leftBlaster = tpl.leftBlaster.clone(true)
   forearm1.add(leftBlaster)
 
+  // SR-01 Oracle Terahertz Through-Wall X-Ray Silhouette proxies (1 shared ShaderMaterial per soldier!)
+  const xrayMat = createXraySilhouetteMaterial(team === 'friendly' ? 0x3ad8ff : 0xff4b78)
+  const addXrayPart = (parent: T.Object3D, geo: T.BufferGeometry, x: number, y: number, z: number) => {
+    const m = new T.Mesh(geo, xrayMat)
+    m.position.set(x, y, z)
+    m.visible = false
+    m.renderOrder = 18
+    m.userData.isVitalOverlay = true
+    m.userData.isXrayOverlay = true
+    parent.add(m)
+    return m
+  }
+  const xrayMeshes: T.Mesh[] = [
+    addXrayPart(head, xrayHeadGeo, 0, 0.19, 0.01),
+    addXrayPart(body, xrayTorsoGeo, 0, 0.22, 0.02),
+    addXrayPart(pelvis, xrayPelvisGeo, 0, 0.02, 0),
+    addXrayPart(arm0, xrayArmGeo, 0, -0.14, 0),
+    addXrayPart(arm1, xrayArmGeo, 0, -0.14, 0),
+    addXrayPart(forearm0, xrayForearmGeo, 0, -0.14, 0),
+    addXrayPart(forearm1, xrayForearmGeo, 0, -0.14, 0),
+    addXrayPart(leg0, xrayLegGeo, 0, -0.22, 0),
+    addXrayPart(leg1, xrayLegGeo, 0, -0.22, 0),
+    addXrayPart(shin0, xrayShinGeo, 0, -0.24, 0),
+    addXrayPart(shin1, xrayShinGeo, 0, -0.24, 0),
+  ]
+
   const swappableMeshes = collectSwappableMeshes(root)
 
   // Freeze static child matrices (keep only the 13 animated joints + 2 animated vital overlays dynamic)
@@ -2404,7 +2453,19 @@ export function createSoldierTarget(role: SoldierRole, variant = 0, team: Soldie
       heart: vitalHeart,
       graceRing: vitalGraceRing,
     },
+    xrayOverlay: {
+      meshes: xrayMeshes,
+      mat: xrayMat,
+      visible: false,
+    },
   }
+}
+
+export function setSoldierXrayVisible(rig: SoldierRig, visible: boolean): void {
+  if (rig.xrayOverlay.visible === visible) return
+  rig.xrayOverlay.visible = visible
+  const meshes = rig.xrayOverlay.meshes
+  for (let i = 0; i < meshes.length; i++) meshes[i].visible = visible
 }
 
 export function setSoldierMatrixAutoUpdate(rig: SoldierRig, auto: boolean): void {
@@ -2460,4 +2521,5 @@ export function disposeSoldier(rig: SoldierRig) {
   ;(rig.vitalOverlay.head.material as T.Material).dispose()
   ;(rig.vitalOverlay.heart.material as T.Material).dispose()
   ;(rig.vitalOverlay.graceRing.material as T.Material).dispose()
+  rig.xrayOverlay.mat.dispose()
 }

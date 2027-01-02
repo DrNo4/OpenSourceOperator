@@ -2611,19 +2611,20 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
       }
     }
 
-    // 1. All 6 player firearms render rich, non-clipping, acoustically distinct output
+    // 1. All 7 player firearms render rich, non-clipping, acoustically distinct output
     const vx = await measure(0.8, (a) => a.gunshot('vx07', { ammoLeft: 20, magSize: 40 }))
     const vxAp = await measure(0.8, (a) => a.gunshot('vx07', { ammoLeft: 20, magSize: 30, mode: 'ap' }))
     const k50 = await measure(1.2, (a) => a.gunshot('k50'))
+    const sr01 = await measure(0.8, (a) => a.gunshot('sr01', { ammoLeft: 14, magSize: 28 }))
     const sg12 = await measure(0.9, (a) => a.gunshot('sg12'))
     const m90 = await measure(1.2, (a) => a.gunshot('m90'))
     const x4 = await measure(0.6, (a) => a.gunshot('x4'))
     const p42 = await measure(0.7, (a) => a.gunshot('p42', { ammoLeft: 20, magSize: 60 }))
 
-    const allWeaponsCleanAndAudible = [vx, vxAp, k50, sg12, m90, x4, p42].every(
+    const allWeaponsCleanAndAudible = [vx, vxAp, k50, sr01, sg12, m90, x4, p42].every(
       (m) => m.clipped === 0 && m.peak > 0.15 && m.peak < 0.995 && m.rms > 0.01,
     )
-    const playerGunsTrueStereo = [vx, vxAp, k50, sg12, m90, p42].every((m) => m.stereoWidth > 0.22)
+    const playerGunsTrueStereo = [vx, vxAp, k50, sr01, sg12, m90, p42].every((m) => m.stereoWidth > 0.22)
     const k50HeavierThanVx07 = k50.lateRms > vx.lateRms * 1.35
     const sg12HasPumpEnergy = sg12.lateRms > 0.015
     const glassImpact = await measure(0.55, (a) => a.impact('glass', new V(0, 1.6, 9), 1.0))
@@ -2633,9 +2634,9 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
       glassImpact.peak > 0.08 &&
       glassImpact.rms > 0.008
 
-    // 2. Weapon-specific reloads across all 6 weapons render non-silent & distinct
+    // 2. Weapon-specific reloads across all 7 weapons render non-silent & distinct
     const reloadMetrics = await Promise.all(
-      (['vx07', 'k50', 'sg12', 'm90', 'x4', 'p42'] as const).map((w) =>
+      (['vx07', 'k50', 'sr01', 'sg12', 'm90', 'x4', 'p42'] as const).map((w) =>
         measure(1.5, (a) => {
           a.timeOffset = 0.02
           a.reloadStage('magOut', undefined, w)
@@ -2671,9 +2672,11 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
         t += dt
       }
       step(() => a.dryFire('vx07'))
+      step(() => a.dryFire('sr01'))
       step(() => a.dryFire('p42'))
       step(() => a.weaponDraw('vx07'))
       step(() => a.weaponDraw('k50'))
+      step(() => a.weaponDraw('sr01'))
       step(() => a.weaponDraw('sg12'))
       step(() => a.weaponDraw('p42'))
       step(() => a.weaponDraw('katana'))
@@ -2690,6 +2693,7 @@ test('realistic physical-modeling DSP audio: firearms, weapon-specific reloads, 
       step(() => a.impact('flesh', new V(0, 1.3, 9), 1.0))
       step(() => a.headshot(new V(0, 1.6, 9), true))
       step(() => a.vitalKill(new V(0, 1.3, 9), true))
+      step(() => a.smartKill(new V(0, 1.3, 9), true))
       step(() => a.dismember(new V(0, 1.2, 9)))
       step(() => a.impact('thermal', new V(0, 1.3, 9), 1.1))
       step(() => a.bulletWhiz(new V(0.7, 1.6, 13.7), 0.9))
@@ -5266,7 +5270,9 @@ test('stacked weapon groups, freed C key, universal Melee & Arc Conduit, and con
     const seq: string[] = [g.weaponId]
     g.key('Digit1') // vx07 -> k50
     seq.push(g.weaponId)
-    g.key('Digit1') // k50 -> vx07
+    g.key('Digit1') // k50 -> sr01
+    seq.push(g.weaponId)
+    g.key('Digit1') // sr01 -> vx07
     seq.push(g.weaponId)
     g.key('Digit2') // p42
     seq.push(g.weaponId)
@@ -5449,7 +5455,7 @@ test('stacked weapon groups, freed C key, universal Melee & Arc Conduit, and con
     cKeyFreed: true,
     noMonoblade: true,
     groupLayout: [
-      { key: 1, id: 'rifles', weapons: ['vx07', 'k50'] },
+      { key: 1, id: 'rifles', weapons: ['vx07', 'k50', 'sr01'] },
       { key: 2, id: 'sidearms', weapons: ['p42'] },
       { key: 3, id: 'shotguns', weapons: ['sg12'] },
       { key: 4, id: 'melee', weapons: ['saber', 'katana', 'breacher'] },
@@ -5459,6 +5465,7 @@ test('stacked weapon groups, freed C key, universal Melee & Arc Conduit, and con
     seq: [
       'vx07',
       'k50',
+      'sr01',
       'vx07',
       'p42',
       'p42',
@@ -15611,5 +15618,207 @@ test('hardening invariants (H1, H3-H10): reinforcePrime release/LZ validation, c
     h8RuinsNoCarve: true,
     h9PostFxInfSanitized: true,
     h10NavBarrierIndexAndNoOpGuard: true,
+  })
+})
+
+test('SR-01 Oracle Smart Rifle: Slot 1 precision auto, universal surgical lethality, deep wall penetration, adaptive synthesis & hybrid X-ray vision', async ({
+  page,
+}) => {
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const impactsUrl = '/src/impacts.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { resolveBodyWound, resolveStructureDamage }: typeof import('../src/impacts') = await import(impactsUrl)
+    const g = await createSandbox()
+
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+      g.look()
+      g.sync(1)
+    }
+    const aim = (pt: InstanceType<typeof V>) => {
+      const v = pt.clone().sub(g.eye).normalize()
+      g.pitch = Math.asin(v.y)
+      g.yaw = Math.atan2(-v.x, -v.z)
+      g.look()
+    }
+
+    // 1. Slot 1 cycles VX-07 -> K-50 -> SR-01 Oracle: 28-rd core, ~450 RPM full-auto, caseless, surgical wound profile
+    g.rebuildSquad('heavy')
+    g.reset()
+    g.key('Digit1') // k50
+    g.key('Digit1') // sr01
+    g.release()
+    run(16)
+    const slot1Selected = g.weaponId === 'sr01'
+    const spec = g.currentFirearm()
+    const cadenceOk =
+      spec.magSize === 28 &&
+      spec.auto === true &&
+      Math.abs(spec.fireInterval - 0.133) < 0.005 &&
+      spec.casing === 'none' &&
+      spec.pierceBarriers === 14.0 &&
+      spec.smartLethal === true
+    const woundProfile = resolveBodyWound('sr01')
+    const surgicalWoundProfileOk = woundProfile.kind === 'smart_micro' && woundProfile.exitKind === 'smart_micro'
+    const barrelStruct = resolveStructureDamage('sr01', 'barrel')
+    const hardwareDamageOk = barrelStruct.damage >= 50 && barrelStruct.ignite === true
+
+    // Full-auto burst fires multiple rounds while Fire is held (caseless -> 0 casings spawned)
+    aim(new V(0, 2.4, -20))
+    const magBeforeBurst = g.mags[g.kit]
+    g.key('Fire')
+    run(18) // 0.30s -> >= 2 shots at 0.133s interval
+    g.release()
+    const autoBurstFired =
+      magBeforeBurst - g.mags[g.kit] >= 2 && (g.fx as unknown as { casingCount: number }).casingCount === 0
+    // Reload restores full 28-rd Omnimatter core
+    g.key('KeyR')
+    g.release()
+    run(80)
+    const reloadOk = g.mags[g.kit] === 28
+
+    // 2. Universal Surgical Lethality: 1-shot limb hit on Heavy Breacher overrides instant-clotting & leaves body 100% intact!
+    g.bots[0].body.setTranslation(new V(0, 0.99, 8.0), true)
+    for (let i = 1; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(22 + i * 3, 0.99, -22), true)
+    run(8)
+    // Aim strictly at the right leg/thigh (non-vital for every normal rifle!)
+    aim(new V(-0.16, 0.62, 8.0))
+    run(3)
+    const scanLimbMode = g.oracleScan.mode
+    const scanLimbLocked = g.oracleScan.locked && g.oracleScan.targetBotUid === g.bots[0].uid
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(10)
+    const limbKillInstant = !g.bots[0].anatomy.alive
+    const limbBodyIntact =
+      g.bots[0].anatomy.headIntact &&
+      !g.bots[0].anatomy.chestRuptured &&
+      !g.bots[0].anatomy.severed.armR &&
+      !g.bots[0].anatomy.severed.armL &&
+      !g.bots[0].anatomy.severed.legR &&
+      !g.bots[0].anatomy.severed.legL
+    const limbCalloutOk = g.hitCallout.includes('BIO-DISRUPT')
+
+    // 3. Armor Phase-AP: 1-shot through intact Heavy Breacher Level IV chest plate (body + plate intact, zero deflection!)
+    g.reset()
+    g.selectWeapon('sr01')
+    run(16)
+    g.bots[0].body.setTranslation(new V(0, 0.99, 8.0), true)
+    for (let i = 1; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(22 + i * 3, 0.99, -22), true)
+    run(8)
+    aim(new V(0, 1.37, 8.0))
+    run(3)
+    const scanArmorMode = g.oracleScan.mode
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(10)
+    const armorPiercedKill = !g.bots[0].anatomy.alive && g.lastHit?.armorPierced === true && !g.bots[0].anatomy.chestRuptured
+
+    // 4. Deep Wall Penetration + Hybrid Through-Wall X-Ray Vision:
+    // Dustfall Range west shipping container sits around (-10.8, y=0..2.7, z=-2.2) — place player & bot across solid container!
+    g.reset()
+    g.selectWeapon('sr01')
+    run(16)
+    // Exposed bot at open LOS should NOT show X-ray clutter
+    g.bots[0].body.setTranslation(new V(0, 0.99, 8.0), true)
+    // Occluded mid-range bot behind solid west container (~18m away from spawn at (0, y, 16.5))
+    // Place player directly south of the (-10.8, 0, -2.2) container looking north through its solid body!
+    g.player.setTranslation(new V(-10.8, 1.25, 4.5), true)
+    g.bots[0].body.setTranslation(new V(-10.8, 0.99, 9.0), true) // open LOS behind player -> move in front open: (-6, 0.99, 0)
+    g.bots[0].body.setTranslation(new V(-4.2, 0.99, 2.0), true) // clear open LOS
+    g.bots[1].body.setTranslation(new V(-10.8, 0.99, -7.8), true) // occluded directly behind west shipping container (~12.3m away)
+    for (let i = 2; i < g.bots.length; i++) g.bots[i].body.setTranslation(new V(30 + i * 2, 0.99, -30), true)
+    run(10)
+    aim(new V(-10.8, 1.35, -7.8))
+    run(4)
+    const openBotNoXray = g.bots[0].model.xrayOverlay.visible === false
+    const hipOccludedXrayOn = g.bots[1].model.xrayOverlay.visible === true
+    const hipOpacity = g.bots[1].model.xrayOverlay.mat.uniforms.uOpacity.value as number
+    const hipSharpness = g.bots[1].model.xrayOverlay.mat.uniforms.uSharpness.value as number
+    const hipRange = g.oracleXrayRange()
+
+    // Now aim down sights (ADS via AltFire): scanner range, opacity, and sharpness ramp up cleanly!
+    g.key('AltFire')
+    run(24)
+    const adsOpacity = g.bots[1].model.xrayOverlay.mat.uniforms.uOpacity.value as number
+    const adsSharpness = g.bots[1].model.xrayOverlay.mat.uniforms.uSharpness.value as number
+    const adsRange = g.oracleXrayRange()
+    const wallScanDetected =
+      g.oracleScan.mode === 'wall_breach' &&
+      g.oracleScan.wallCount >= 1 &&
+      g.oracleScan.wallDepth > 1.0 &&
+      g.oracleScan.locked === true
+
+    // Fire straight through the shipping container -> kills occluded Heavy Breacher cleanly & disables dead X-ray!
+    g.key('Fire')
+    run(1)
+    g.release()
+    run(10)
+    const wallBangKill =
+      !g.bots[1].anatomy.alive &&
+      g.lastShotBarrierPierces >= 1 &&
+      g.lastHit?.barrierPierced === true &&
+      g.bots[1].model.xrayOverlay.visible === false
+
+    // 5. Switching away from SR-01 immediately clears all X-ray overlays & resets scan telemetry
+    g.bots[2].body.setTranslation(new V(-10.8, 0.99, -7.8), true)
+    run(5)
+    const xrayBeforeSwitch = g.bots[2].model.xrayOverlay.visible === true
+    g.selectWeapon('vx07')
+    run(4)
+    const xrayClearedAfterSwitch =
+      g.bots[2].model.xrayOverlay.visible === false && g.oracleScan.mode === 'idle'
+
+    return {
+      slot1Selected,
+      cadenceOk,
+      surgicalWoundProfileOk,
+      hardwareDamageOk,
+      autoBurstFired,
+      reloadOk,
+      scanLimbMode,
+      scanLimbLocked,
+      limbKillInstant,
+      limbBodyIntact,
+      limbCalloutOk,
+      scanArmorMode,
+      armorPiercedKill,
+      openBotNoXray,
+      hipOccludedXrayOn,
+      hybridRampsOnAds:
+        adsRange > hipRange * 2.2 && adsOpacity > hipOpacity * 1.4 && adsSharpness > hipSharpness + 0.5,
+      wallScanDetected,
+      wallBangKill,
+      xrayBeforeSwitch,
+      xrayClearedAfterSwitch,
+    }
+  })
+
+  expect(res).toEqual({
+    slot1Selected: true,
+    cadenceOk: true,
+    surgicalWoundProfileOk: true,
+    hardwareDamageOk: true,
+    autoBurstFired: true,
+    reloadOk: true,
+    scanLimbMode: 'bio_disrupt',
+    scanLimbLocked: true,
+    limbKillInstant: true,
+    limbBodyIntact: true,
+    limbCalloutOk: true,
+    scanArmorMode: 'armor_phase',
+    armorPiercedKill: true,
+    openBotNoXray: true,
+    hipOccludedXrayOn: true,
+    hybridRampsOnAds: true,
+    wallScanDetected: true,
+    wallBangKill: true,
+    xrayBeforeSwitch: true,
+    xrayClearedAfterSwitch: true,
   })
 })

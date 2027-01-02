@@ -4941,6 +4941,7 @@ export class GoreSystem {
     const randomSpin =
       !spec.localTangent &&
       spec.kind !== 'bullet_pinhole' &&
+      spec.kind !== 'smart_micro' &&
       spec.kind !== 'bullet_small' &&
       spec.kind !== 'bullet_exit' &&
       spec.kind !== 'bullet_heavy' &&
@@ -5108,6 +5109,7 @@ export class GoreSystem {
 
     // Rising smoke / ember / crackling arc wisp directly off superheated or electrified wounds!
     if (
+      spec.kind === 'smart_micro' ||
       spec.kind === 'phaser' ||
       spec.kind === 'saber_slash' ||
       spec.kind === 'armor_melt' ||
@@ -5117,6 +5119,7 @@ export class GoreSystem {
       spec.kind === 'chest_cavity_rim_railgun'
     ) {
       const isRail = spec.kind === 'railgun' || spec.kind === 'chest_cavity_rim_railgun'
+      const isSmart = spec.kind === 'smart_micro'
       const isTherm =
         spec.kind === 'phaser' ||
         spec.kind === 'saber_slash' ||
@@ -5125,9 +5128,9 @@ export class GoreSystem {
       this.addArterialSpurt(
         woundGroup,
         new V(0, 0.45, 0.85),
-        spec.kind === 'arc_burn' ? 1.15 : 1.35,
-        0.55,
-        spec.kind === 'arc_burn' || isRail,
+        isSmart ? 0.65 : spec.kind === 'arc_burn' ? 1.15 : 1.35,
+        isSmart ? 0.35 : 0.55,
+        isSmart || spec.kind === 'arc_burn' || isRail,
         isTherm,
         isRail,
       )

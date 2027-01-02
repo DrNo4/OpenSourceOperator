@@ -332,6 +332,111 @@ export function heavyRifle() {
   return { p, dot, bolt, mag }
 }
 
+// Slot 1 (Stack 3): SR-01 ORACLE — Skunkworks Omnimatter Smart Rifle.
+// Featherweight ceramic-white & matte-carbon chassis, exposed quartz Zero-Delay Micro-Forge chamber,
+// dynamic suspended Omnimatter crystal core, frameless floating AR terahertz optic, and solid-state feed core!
+export function smartRifle() {
+  const p = new T.Group()
+  const gun = group(p, 0, -0.168, 0)
+  const ceramic = polymer(0xe2e7ef, 0.28, 0.14)
+  const ceramicSlate = polymer(0x9ca9b8, 0.34, 0.22)
+  const carbon = gripPolymer(0x161c26)
+  const titanium = metal(0xc4d2e0, 0.18, 0.92, 1.5)
+  const chamberGlass = glass(0x3a6486, 0.34, 0.04, 2.0)
+
+  // Sleek tapered matte-carbon internal spine & trigger assembly
+  box(gun, carbon, 0, -0.022, -0.04, 0.104, 0.094, 0.72, 0.016)
+  box(gun, dark, 0, -0.056, 0.12, 0.096, 0.072, 0.34, 0.012)
+  // Sculpted featherweight Aegis ceramic-white upper carapace (open mid-receiver for Micro-Forge window!)
+  box(gun, ceramic, 0, 0.032, 0.18, 0.118, 0.076, 0.27, 0.02)
+  box(gun, ceramic, 0, 0.03, -0.34, 0.112, 0.072, 0.34, 0.02)
+  box(gun, ceramicSlate, 0, 0.058, -0.19, 0.072, 0.024, 0.16, 0.008)
+  // Fluted skeletonized micro-rail barrel shroud + open precision vent ports
+  box(gun, carbon, 0, 0.022, -0.57, 0.088, 0.068, 0.24, 0.014)
+  box(gun, ceramic, 0, 0.046, -0.56, 0.076, 0.026, 0.26, 0.01)
+  tube(gun, titanium, -0.66, 0.022, 0.34, 0, 0.026)
+  tube(gun, carbon, -0.78, 0.031, 0.11, 0, 0.026)
+  // Sleek twin-blade micro-compensator & aerodynamic ceramic/titanium ribs
+  for (const s of [-1, 1]) {
+    box(gun, titanium, s * 0.032, 0.026, -0.82, 0.012, 0.044, 0.096, 0.004)
+    box(gun, ceramic, s * 0.056, 0.006, 0.14, 0.016, 0.046, 0.26, 0.006)
+    box(gun, titanium, s * 0.054, 0.008, -0.34, 0.014, 0.022, 0.3, 0.004)
+    for (let i = 0; i < 5; i++) {
+      box(gun, carbon, s * 0.046, 0.024, -0.45 - i * 0.048, 0.008, 0.032, 0.022, 0.002).rotation.x = 0.32
+    }
+    // Exposed Micro-Forge quartz side pillars
+    box(gun, titanium, s * 0.052, 0.022, -0.055, 0.012, 0.068, 0.018, 0.003)
+    box(gun, titanium, s * 0.052, 0.022, -0.175, 0.012, 0.068, 0.018, 0.003)
+  }
+  // Exposed quartz Micro-Forge chamber glass enclosure
+  box(gun, chamberGlass, 0, 0.026, -0.115, 0.096, 0.062, 0.135, 0.008)
+  // Slim ergonomic swept grip & lightweight skeletonized cheek stock
+  box(gun, carbon, 0, -0.134, 0.12, 0.072, 0.176, 0.088, 0.014).rotation.x = -0.26
+  box(gun, ceramic, 0, 0.006, 0.39, 0.106, 0.112, 0.26, 0.022)
+  box(gun, carbon, 0, -0.046, 0.38, 0.082, 0.054, 0.21, 0.012)
+  box(gun, titanium, 0, 0.058, 0.35, 0.068, 0.012, 0.17, 0.005)
+  // Ultra-slim titanium under-rail terahertz wall-scanner emitter bar
+  box(gun, carbon, 0, -0.034, -0.42, 0.064, 0.032, 0.26, 0.008)
+  box(gun, titanium, 0, -0.034, -0.556, 0.046, 0.022, 0.016, 0.004)
+
+  // Frameless Floating AR Terahertz Smart-Optic centered at (0, 0, 0) — open top, zero bulky box hood!
+  box(p, carbon, 0, -0.056, -0.008, 0.138, 0.028, 0.155, 0.007)
+  box(p, ceramic, 0, -0.044, -0.01, 0.126, 0.016, 0.12, 0.006)
+  for (const s of [-1, 1]) {
+    box(p, ceramic, s * 0.068, -0.016, -0.014, 0.013, 0.058, 0.042, 0.005).rotation.z = -s * 0.14
+    box(p, titanium, s * 0.064, 0.02, -0.014, 0.01, 0.026, 0.032, 0.003).rotation.z = s * 0.28
+  }
+  label(p, 'SR-01', '#9cf8ff', 0, -0.056, 0.072, 0.048, 0.013)
+  bake(p)
+
+  // Dynamic live-tinted Micro-Forge telemetry strips + terahertz emitter lens (live color updates!)
+  const statusMat = lit(0x76f6ff, 2.35)
+  for (const s of [-1, 1]) {
+    const strip = box(p, statusMat, s * 0.059, -0.156, -0.34, 0.006, 0.009, 0.22, 0.002)
+    strip.name = 'oracleStatusStrip'
+    box(p, statusMat, s * 0.067, -0.026, 0.008, 0.006, 0.022, 0.006)
+  }
+  tube(p, statusMat, -0.566, 0.009, 0.008, 0, -0.202)
+  box(p, statusMat, 0, -0.041, 0.056, 0.068, 0.006, 0.006)
+
+  // Exposed suspended Omnimatter Micro-Forge Crystal Core (spins & shifts color live with synthesized cartridge!)
+  const forgeCoreMat = new T.MeshStandardMaterial({
+    color: 0xd8fcff,
+    emissive: 0x76f6ff,
+    emissiveIntensity: 2.6,
+    roughness: 0.12,
+    metalness: 0.35,
+    toneMapped: false,
+  })
+  const forgeCore = new T.Group()
+  forgeCore.position.set(0, -0.142, -0.115)
+  const coreCrystal = new T.Mesh(new T.OctahedronGeometry(0.022, 0), forgeCoreMat)
+  coreCrystal.scale.set(0.85, 0.85, 1.85)
+  const coreRing = new T.Mesh(new T.TorusGeometry(0.026, 0.0032, 8, 18), statusMat)
+  forgeCore.add(coreCrystal, coreRing)
+  p.add(forgeCore)
+
+  // Separate animated Solid-State Omnimatter Feed Core magazine
+  const mag = group(p, 0, -0.295, -0.105)
+  box(mag, carbon, 0, 0.012, 0, 0.082, 0.155, 0.118, 0.012).rotation.x = 0.14
+  box(mag, ceramic, 0, -0.072, -0.012, 0.09, 0.03, 0.128, 0.008).rotation.x = 0.14
+  bake(mag)
+  for (const s of [-1, 1]) {
+    box(mag, statusMat, s * 0.042, 0.01, -0.002, 0.006, 0.112, 0.044, 0.002).rotation.x = 0.14
+  }
+
+  const dot = decal(
+    p,
+    createHolographicOpticMaterial('oracleSmart', 0x76f6ff, 0x52c8ff),
+    0,
+    0.012,
+    -0.014,
+    0.138,
+    0.096,
+  )
+  return { p, dot, mag, forgeCore, forgeCoreMat, statusMat }
+}
+
 // Slot 3: SG-12 SHREDDER (12-Gauge Combat Shotgun) — brutal close-quarters dismemberment & gore!
 export function shotgun() {
   const p = new T.Group()
