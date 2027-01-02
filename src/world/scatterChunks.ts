@@ -22,6 +22,8 @@ import {
 
 export type TacticalBoulderRecord = {
   id: number
+  kind: 'boulder' | 'spire'
+  instanceIndex: number
   x: number
   y: number
   z: number
@@ -29,6 +31,11 @@ export type TacticalBoulderRecord = {
   ry: number
   rz: number
   yaw: number
+}
+
+type TriMeshTemplate = {
+  verts: Float32Array
+  indices: Uint32Array
 }
 
 type ScatterChunkData = {
@@ -121,6 +128,61 @@ function mergeSimpleGeos(geos: T.BufferGeometry[]): T.BufferGeometry {
 }
 
 /**
+ * Extract a compact welded triangle-mesh template `(verts, indices)` directly from a Three.js BufferGeometry
+ * so Rapier trimesh colliders match the rendered instanced rock/spire silhouette to sub-millimeter precision.
+ */
+function extractTriMeshTemplate(geo: T.BufferGeometry): TriMeshTemplate {
+  const pos = geo.attributes.position
+  const idx = geo.index
+  const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3)
+  const vertMap = new Map<string, number>()
+  const verts: number[] = []
+  const indices: number[] = []
+
+  const getVert = (rawIdx: number): number => {
+    const x = pos.getX(rawIdx)
+    const y = pos.getY(rawIdx)
+    const z = pos.getZ(rawIdx)
+    const key = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`
+    const existing = vertMap.get(key)
+    if (existing !== undefined) return existing
+    const nextIdx = verts.length / 3
+    verts.push(x, y, z)
+    vertMap.set(key, nextIdx)
+    return nextIdx
+  }
+
+  for (let t = 0; t < triCount; t++) {
+    const r0 = idx ? idx.getX(t * 3) : t * 3
+    const r1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1
+    const r2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2
+    const i0 = getVert(r0)
+    const i1 = getVert(r1)
+    const i2 = getVert(r2)
+    if (i0 === i1 || i1 === i2 || i0 === i2) continue
+    const ax = verts[i0 * 3],
+      ay = verts[i0 * 3 + 1],
+      az = verts[i0 * 3 + 2]
+    const e1x = verts[i1 * 3] - ax,
+      e1y = verts[i1 * 3 + 1] - ay,
+      e1z = verts[i1 * 3 + 2] - az
+    const e2x = verts[i2 * 3] - ax,
+      e2y = verts[i2 * 3 + 1] - ay,
+      e2z = verts[i2 * 3 + 2] - az
+    const cx = e1y * e2z - e1z * e2y
+    const cy = e1z * e2x - e1x * e2z
+    const cz = e1x * e2y - e1y * e2x
+    if (cx * cx + cy * cy + cz * cz < 1e-10) continue
+    indices.push(i0, i1, i2)
+  }
+
+  return {
+    verts: new Float32Array(verts),
+    indices: new Uint32Array(indices),
+  }
+}
+
+/**
  * Chunked Instanced Desert Formations, Biome Props & Roadside Highway Infrastructure for Sector 06:
  * - Deterministically builds clustered sandstone spires/buttes + talus cover boulders, branched desert flora,
  *   and roadside highway utility pylons / guardrails per `128m` chunk (strictly clear of bases, POIs & landmarks!)
@@ -131,11 +193,14 @@ export class ScatterChunkManager {
   private chunks: ScatterChunkData[] = []
   private stoneGeo: T.BufferGeometry
   private spireGeo: T.BufferGeometry
+  private stoneTemplate: TriMeshTemplate
+  private spireTemplate: TriMeshTemplate
   private scrubGeo: T.BufferGeometry
   private pylonGeo: T.BufferGeometry
   private railGeo: T.BufferGeometry
   private scatterMat: T.MeshStandardMaterial
   private metalMat: T.MeshStandardMaterial
+  private colliderHandles = new Set<number>()
   private nextCoverId = 4000
 
   constructor(
@@ -157,6 +222,7 @@ export class ScatterChunkManager {
     }
     this.stoneGeo.computeVertexNormals()
     this.stoneGeo.userData.shared = true
+    this.stoneTemplate = extractTriMeshTemplate(this.stoneGeo)
 
     // 2. Angular stepped Monument-Valley rock spire / tabular mini-butte geometry (height ~1, radius ~1)
     const baseTier = new T.CylinderGeometry(0.76, 1.18, 0.42, 7)
@@ -172,6 +238,7 @@ export class ScatterChunkManager {
     midTier.dispose()
     capTier.dispose()
     this.spireGeo.userData.shared = true
+    this.spireTemplate = extractTriMeshTemplate(this.spireGeo)
 
     // 3. Multi-branched Desert Joshua-tree / Creosote clump silhouette (dramatically richer than single cones!)
     const trunk = new T.CylinderGeometry(0.07, 0.14, 0.95, 5)
@@ -391,21 +458,25 @@ export class ScatterChunkManager {
           const pal = BOULDER_PALETTE[reg]
           const rBase = reg === 'redrock' ? 2.4 + rand() * 2.4 : reg === 'ironspine' ? 1.8 + rand() * 1.9 : 2.0 + rand() * 2.0
           const hTall = reg === 'redrock' ? 5.2 + rand() * 6.4 : reg === 'ironspine' ? 4.8 + rand() * 5.8 : 3.2 + rand() * 4.2
+          const zScale = 0.82 + rand() * 0.36
           const yaw = rand() * Math.PI * 2
+          const spireInstIdx = spCols.length
           _dummy.position.set(x, y - 0.35, z)
           _dummy.rotation.set((rand() - 0.5) * 0.08, yaw, (rand() - 0.5) * 0.08)
-          _dummy.scale.set(rBase, hTall, rBase * (0.82 + rand() * 0.36))
+          _dummy.scale.set(rBase, hTall, rBase * zScale)
           _dummy.updateMatrix()
           pushMat(spMats)
           spCols.push(pal[i % pal.length])
           boulders.push({
             id: this.nextCoverId++,
+            kind: 'spire',
+            instanceIndex: spireInstIdx,
             x,
             y,
             z,
             rx: rBase * 0.92,
             ry: Math.min(4.6, hTall * 0.52),
-            rz: rBase * 0.92,
+            rz: rBase * zScale * 0.92,
             yaw,
           })
 
@@ -445,6 +516,7 @@ export class ScatterChunkManager {
           const ry = isTactical ? 1.15 + rand() * 1.05 : 0.28 + rand() * 0.52
           const rz = isTactical ? 1.35 + rand() * 1.35 : 0.4 + rand() * 0.82
           const yaw = rand() * Math.PI * 2
+          const boulderInstIdx = bCols.length
           _dummy.position.set(x, y + ry * 0.36, z)
           _dummy.rotation.set((rand() - 0.5) * 0.22, yaw, (rand() - 0.5) * 0.22)
           _dummy.scale.set(rx, ry, rz)
@@ -452,7 +524,18 @@ export class ScatterChunkManager {
           pushMat(bMats)
           bCols.push(pal[i % pal.length])
           if (isTactical) {
-            boulders.push({ id: this.nextCoverId++, x, y, z, rx, ry, rz, yaw })
+            boulders.push({
+              id: this.nextCoverId++,
+              kind: 'boulder',
+              instanceIndex: boulderInstIdx,
+              x,
+              y,
+              z,
+              rx,
+              ry,
+              rz,
+              yaw,
+            })
           }
         }
 
@@ -640,6 +723,10 @@ export class ScatterChunkManager {
     ch.mountedVisual = false
   }
 
+  isScatterCollider(handle: number): boolean {
+    return this.colliderHandles.has(handle)
+  }
+
   private mountPhysics(ch: ScatterChunkData) {
     if (ch.mountedPhysics) return
     for (let i = 0; i < ch.boulders.length; i++) {
@@ -648,12 +735,33 @@ export class ScatterChunkManager {
         continue
       }
       const b = ch.boulders[i]
-      const halfY = b.ry * 0.68
-      const col = this.world.createCollider(
-        R.ColliderDesc.cuboid(b.rx * 0.72, halfY, b.rz * 0.72)
-          .setTranslation(b.x, b.y + halfY * 0.75, b.z)
-          .setRotation({ x: 0, y: Math.sin(b.yaw * 0.5), z: 0, w: Math.cos(b.yaw * 0.5) }),
-      )
+      const tpl = b.kind === 'spire' ? this.spireTemplate : this.stoneTemplate
+      const mats = b.kind === 'spire' ? ch.spireMatrices : ch.boulderMatrices
+      const off = b.instanceIndex * 16
+      const m0 = mats[off],
+        m1 = mats[off + 1],
+        m2 = mats[off + 2]
+      const m4 = mats[off + 4],
+        m5 = mats[off + 5],
+        m6 = mats[off + 6]
+      const m8 = mats[off + 8],
+        m9 = mats[off + 9],
+        m10 = mats[off + 10]
+      const m12 = mats[off + 12],
+        m13 = mats[off + 13],
+        m14 = mats[off + 14]
+      const src = tpl.verts
+      const worldVerts = new Float32Array(src.length)
+      for (let v = 0; v < src.length; v += 3) {
+        const lx = src[v],
+          ly = src[v + 1],
+          lz = src[v + 2]
+        worldVerts[v] = m0 * lx + m4 * ly + m8 * lz + m12
+        worldVerts[v + 1] = m1 * lx + m5 * ly + m9 * lz + m13
+        worldVerts[v + 2] = m2 * lx + m6 * ly + m10 * lz + m14
+      }
+      const col = this.world.createCollider(R.ColliderDesc.trimesh(worldVerts, tpl.indices))
+      this.colliderHandles.add(col.handle)
       ch.colliders.push(col)
     }
     ch.mountedPhysics = true
@@ -662,7 +770,10 @@ export class ScatterChunkManager {
   private unmountPhysics(ch: ScatterChunkData) {
     if (!ch.mountedPhysics) return
     for (const c of ch.colliders) {
-      if (c) this.world.removeCollider(c, false)
+      if (c) {
+        this.colliderHandles.delete(c.handle)
+        this.world.removeCollider(c, false)
+      }
     }
     ch.colliders.length = 0
     ch.mountedPhysics = false
@@ -676,12 +787,18 @@ export class ScatterChunkManager {
     center: Vec,
     radius: number,
     mode: 'he' | 'nova',
-  ): { bouldersDestroyed: number; propsDestroyed: number; destroyedPositions: Vec[] } {
+  ): {
+    bouldersDestroyed: number
+    propsDestroyed: number
+    destroyedPositions: Vec[]
+    destroyedColliderHandles: number[]
+  } {
     const safeR = Math.max(1.2, radius)
     const reach = OPEN_WORLD_CHUNK_SIZE * 0.55 + safeR + 4
     let bouldersDestroyed = 0
     let propsDestroyed = 0
     const destroyedPositions: Vec[] = []
+    const destroyedColliderHandles: number[] = []
     let collidersChanged = false
 
     const blastLayer = (
@@ -779,23 +896,58 @@ export class ScatterChunkManager {
         true,
       )
 
-      // Remove Rapier cover colliders for tactical boulders & spires inside the blast radius!
+      // Remove Rapier trimesh colliders in strict 1:1 lockstep with blasted visual boulders & spires!
       if (ch.boulders.length > 0) {
         for (let i = 0; i < ch.boulders.length; i++) {
           if (ch.boulderDestroyed?.[i]) continue
           const b = ch.boulders[i]
-          const isSpire = b.ry > 2.3
-          const effR = isSpire ? spireR : boulderR
-          if (effR <= 0) continue
-          const dx = b.x - center.x
-          const dz = b.z - center.z
-          const dy = (b.y - center.y) * 0.55
-          if (dx * dx + dy * dy + dz * dz > effR * effR) continue
+          const isSpire = b.kind === 'spire'
+          const visualMask = isSpire ? ch.destroyedSpires : ch.destroyedBoulders
+          let hit = !!(visualMask && visualMask[b.instanceIndex])
+          if (!hit) {
+            const effR = isSpire ? spireR : boulderR
+            if (effR > 0) {
+              const dx = b.x - center.x
+              const dz = b.z - center.z
+              const dy = (b.y - center.y) * 0.55
+              if (dx * dx + dy * dy + dz * dz <= effR * effR) {
+                hit = true
+                // Keep visual instance strictly in lockstep if center-proximity caught it
+                if (isSpire) {
+                  if (!ch.destroyedSpires) ch.destroyedSpires = new Uint8Array(ch.spireColors.length)
+                  ch.destroyedSpires[b.instanceIndex] = 1
+                  if (ch.spireMesh) {
+                    ;(ch.spireMesh.instanceMatrix.array as Float32Array).fill(
+                      0,
+                      b.instanceIndex * 16,
+                      b.instanceIndex * 16 + 16,
+                    )
+                    ch.spireMesh.instanceMatrix.needsUpdate = true
+                  }
+                } else {
+                  if (!ch.destroyedBoulders) ch.destroyedBoulders = new Uint8Array(ch.boulderColors.length)
+                  ch.destroyedBoulders[b.instanceIndex] = 1
+                  if (ch.boulderMesh) {
+                    ;(ch.boulderMesh.instanceMatrix.array as Float32Array).fill(
+                      0,
+                      b.instanceIndex * 16,
+                      b.instanceIndex * 16 + 16,
+                    )
+                    ch.boulderMesh.instanceMatrix.needsUpdate = true
+                  }
+                }
+              }
+            }
+          }
+          if (!hit) continue
           if (!ch.boulderDestroyed) ch.boulderDestroyed = new Uint8Array(ch.boulders.length)
           ch.boulderDestroyed[i] = 1
           bouldersDestroyed++
           if (ch.mountedPhysics && ch.colliders[i]) {
-            this.world.removeCollider(ch.colliders[i]!, false)
+            const col = ch.colliders[i]!
+            destroyedColliderHandles.push(col.handle)
+            this.colliderHandles.delete(col.handle)
+            this.world.removeCollider(col, false)
             ch.colliders[i] = null
             collidersChanged = true
           }
@@ -804,7 +956,7 @@ export class ScatterChunkManager {
     }
 
     if (collidersChanged) this.world.propagateModifiedBodyPositionsToColliders()
-    return { bouldersDestroyed, propsDestroyed, destroyedPositions }
+    return { bouldersDestroyed, propsDestroyed, destroyedPositions, destroyedColliderHandles }
   }
 
   /** Restore all blasted desert boulders, spires, scrub, utility pylons & guardrails on reset / load! */
@@ -872,7 +1024,7 @@ export class ScatterChunkManager {
         if (Math.abs(b.x - cx) > halfExtent || Math.abs(b.z - cz) > halfExtent) continue
         const hw = b.rx * 0.72
         const hd = b.rz * 0.72
-        const h = b.ry * 1.15
+        const h = b.kind === 'spire' ? b.ry * 1.8 : b.ry * 0.94
         outObs.push({ x: b.x, z: b.z, halfW: hw, halfD: hd, yaw: b.yaw, height: h, minY: b.y })
         if (outCover) {
           outCover.push({ id: b.id, x: b.x, z: b.z, halfW: hw, halfD: hd, yaw: b.yaw, low: h < 1.55, y: b.y })

@@ -38,6 +38,10 @@ export type VirtualSquad = {
   speed: number
   members: SoldierRole[]
   hydrated: boolean
+  /** True while an orbital drop-pod salvo is actively descending to deploy this squad. */
+  deploying?: boolean
+  /** Newly assigned checkpoint garrison awaiting Orbital Drop Pod deployment when near the player. */
+  pendingPodDeploy?: boolean
   skirmishWithId: string | null
   skirmishTimer: number
   waitTimer: number
@@ -81,6 +85,7 @@ export type OpenWorldPerks = {
 
 export type DirectorTickOutput = {
   hydrateSquads: VirtualSquad[]
+  podDeploySquads: VirtualSquad[]
   dehydrateSquadIds: string[]
   passiveSuppliesAdded: number
   syndicateRebuildBaseId: string | null
@@ -190,6 +195,7 @@ export class WorldDirector {
   private readonly _skirmishesOut: FrontlineSkirmishMarker[] = []
   private readonly _tickOut: DirectorTickOutput = {
     hydrateSquads: [],
+    podDeploySquads: [],
     dehydrateSquadIds: [],
     passiveSuppliesAdded: 0,
     syndicateRebuildBaseId: null,
@@ -459,7 +465,7 @@ export class WorldDirector {
   }
 
   /** Station a 2-man friendly Aegis Checkpoint Garrison at a cleared roadblock or watchtower! */
-  spawnCheckpointGarrison(spec: MinorPoiBlueprint): VirtualSquad {
+  spawnCheckpointGarrison(spec: MinorPoiBlueprint, pendingPodDeploy = false): VirtualSquad {
     const id = `garr_${spec.id}_${this.nextSquadSeq++}`
     const y = sampleTerrainHeight(spec.x, spec.z)
     const sq: VirtualSquad = {
@@ -474,6 +480,8 @@ export class WorldDirector {
       speed: 0,
       members: ['rifleman', spec.kind === 'watchtower' ? 'marksman' : 'heavy'],
       hydrated: false,
+      deploying: false,
+      pendingPodDeploy,
       skirmishWithId: null,
       skirmishTimer: 0,
       waitTimer: 0,
@@ -488,7 +496,11 @@ export class WorldDirector {
     squadId: string,
     avgPos: Vec,
     survivingRoles: readonly SoldierRole[],
-  ): { clearedPoi?: MinorPoiRuntimeState; clearedLandmark?: CorridorLandmarkRuntimeState } {
+  ): {
+    clearedPoi?: MinorPoiRuntimeState
+    clearedLandmark?: CorridorLandmarkRuntimeState
+    spawnedGarrison?: VirtualSquad
+  } {
     const sq = this.squadMap.get(squadId)
     if (!sq) return {}
     // Copy roles rather than aliasing caller scratch array!
@@ -502,6 +514,7 @@ export class WorldDirector {
     sq.hydrated = false
     let clearedPoi: MinorPoiRuntimeState | undefined
     let clearedLandmark: CorridorLandmarkRuntimeState | undefined
+    let spawnedGarrison: VirtualSquad | undefined
     if (sq.kind === 'poi' && sq.poiId) {
       const poi = this.poiMap.get(sq.poiId)
       if (poi && poi.squadId === squadId && !poi.cleared) {
@@ -509,7 +522,7 @@ export class WorldDirector {
         poi.respawnTimer = POI_RESPAWN_SEC
         if (poi.spec.kind === 'roadblock' || poi.spec.kind === 'watchtower') {
           poi.owner = 'friendly'
-          this.spawnCheckpointGarrison(poi.spec)
+          spawnedGarrison = this.spawnCheckpointGarrison(poi.spec, true)
         }
         clearedPoi = poi
       } else {
@@ -521,7 +534,7 @@ export class WorldDirector {
       }
     }
     this.removeSquad(squadId)
-    return { clearedPoi, clearedLandmark }
+    return { clearedPoi, clearedLandmark, spawnedGarrison }
   }
 
   /** Called when a squad dehydrates cleanly past `> 265m` — keeps surviving members & exact position! */
@@ -724,6 +737,7 @@ export class WorldDirector {
   ): DirectorTickOutput {
     const out = this._tickOut
     out.hydrateSquads.length = 0
+    out.podDeploySquads.length = 0
     out.dehydrateSquadIds.length = 0
     out.passiveSuppliesAdded = 0
     out.syndicateRebuildBaseId = null
@@ -879,10 +893,33 @@ export class WorldDirector {
     }
 
     // 2c. Spawn fresh patrols from active friendly & hostile bases up to patrolDensity caps
+    //     Strictly require spawn coordinates > HYDRATE_DIST + 12m from player so fresh patrols
+    //     NEVER pop into thin air in front of the player (especially leaving Home FOB at start)!
     if (opts.patrolDensity !== 'off') {
       this.patrolSpawnTimer -= stepDt
       if (this.patrolSpawnTimer <= 0) {
         this.patrolSpawnTimer = 14.0
+        const minSpawnDistSq = (HYDRATE_DIST + 12) * (HYDRATE_DIST + 12)
+        const collectOffscreenRoutes = (baseIds: readonly string[], startFrac: number) => {
+          const routes: { fromId: string; toId: string }[] = []
+          for (let i = 0; i < baseIds.length; i++) {
+            const a = OPEN_WORLD_BASE_MAP.get(baseIds[i])
+            if (!a) continue
+            for (let j = 0; j < a.neighbors.length; j++) {
+              const b = OPEN_WORLD_BASE_MAP.get(a.neighbors[j])
+              if (!b) continue
+              const sx = a.x + (b.x - a.x) * startFrac
+              const sz = a.z + (b.z - a.z) * startFrac
+              const dx = sx - playerPos.x
+              const dz = sz - playerPos.z
+              if (dx * dx + dz * dz > minSpawnDistSq) {
+                routes.push({ fromId: a.id, toId: b.id })
+              }
+            }
+          }
+          return routes
+        }
+
         let enemyPatrols = 0
         let friendlyPatrols = 0
         for (const sq of this.squads) {
@@ -891,23 +928,19 @@ export class WorldDirector {
           else friendlyPatrols++
         }
         if (enemyPatrols < caps.enemy) {
-          const hostileBases = territory.bases.filter((b) => b.status === 'hostile')
-          if (hostileBases.length > 0) {
-            const pick = hostileBases[Math.floor(Math.random() * hostileBases.length)]
-            const bp = OPEN_WORLD_BASE_MAP.get(pick.spec.id)
-            if (bp && bp.neighbors.length > 0) {
-              const dst = bp.neighbors[Math.floor(Math.random() * bp.neighbors.length)]
-              this.spawnPatrolBetween(bp.id, dst, 'enemy', 0.14)
-            }
+          const hostileIds = territory.bases.filter((b) => b.status === 'hostile').map((b) => b.spec.id)
+          const routes = collectOffscreenRoutes(hostileIds, 0.14)
+          if (routes.length > 0) {
+            const pick = routes[Math.floor(Math.random() * routes.length)]
+            this.spawnPatrolBetween(pick.fromId, pick.toId, 'enemy', 0.14)
           }
         }
         if (friendlyPatrols < caps.friendly) {
           const friendlyIds = ['fob_home', ...territory.bases.filter((b) => b.status === 'captured').map((b) => b.spec.id)]
-          const pickId = friendlyIds[Math.floor(Math.random() * friendlyIds.length)]
-          const bp = OPEN_WORLD_BASE_MAP.get(pickId)
-          if (bp && bp.neighbors.length > 0) {
-            const dst = bp.neighbors[Math.floor(Math.random() * bp.neighbors.length)]
-            this.spawnPatrolBetween(bp.id, dst, 'friendly', 0.14)
+          const routes = collectOffscreenRoutes(friendlyIds, 0.14)
+          if (routes.length > 0) {
+            const pick = routes[Math.floor(Math.random() * routes.length)]
+            this.spawnPatrolBetween(pick.fromId, pick.toId, 'friendly', 0.14)
           }
         }
       }
@@ -1024,9 +1057,15 @@ export class WorldDirector {
     )
 
     for (const sq of sorted) {
+      if (sq.deploying) continue
       const d = Math.hypot(sq.pos.x - playerPos.x, sq.pos.z - playerPos.z)
       if (!sq.hydrated && sq.members.length > 0 && d <= HYDRATE_DIST) {
-        if (sq.team === 'enemy' && projEnemy + sq.members.length <= maxEnemyBots) {
+        if (sq.pendingPodDeploy && sq.team === 'friendly') {
+          if (projFriendly + sq.members.length <= maxFriendlyBots) {
+            projFriendly += sq.members.length
+            out.podDeploySquads.push(sq)
+          }
+        } else if (sq.team === 'enemy' && projEnemy + sq.members.length <= maxEnemyBots) {
           sq.hydrated = true
           projEnemy += sq.members.length
           out.hydrateSquads.push(sq)
@@ -1035,6 +1074,9 @@ export class WorldDirector {
           projFriendly += sq.members.length
           out.hydrateSquads.push(sq)
         }
+      } else if (!sq.hydrated && sq.pendingPodDeploy && d > HYDRATE_DIST) {
+        // Player left the cleared checkpoint before pods dropped — clear pod flag so it hydrates cleanly at horizon on return
+        sq.pendingPodDeploy = false
       } else if (sq.hydrated && d > DEHYDRATE_DIST) {
         out.dehydrateSquadIds.push(sq.id)
       }

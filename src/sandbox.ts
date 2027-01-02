@@ -3068,6 +3068,7 @@ export class Sandbox {
   private hydrateVirtualSquad(sq: VirtualSquad, combatHot = false, skipRevive = false) {
     const preLen = this.bots.length
     const count = sq.members.length
+    const isGarrison = sq.kind === 'garrison'
     for (let i = 0; i < count; i++) {
       const ang = (i / Math.max(1, count)) * Math.PI * 2 + sq.yaw
       const rad = count > 1 ? 2.4 : 0
@@ -3081,6 +3082,8 @@ export class Sandbox {
         team: sq.team,
         alertState: sq.team === 'friendly' || combatHot || !!sq.skirmishWithId ? 'alert' : 'patrol',
         isReinforcement: true,
+        isGarrison,
+        garrisonHome: isGarrison ? sq.pos.clone() : undefined,
         skipRevive,
         deferBroadphaseSync: true,
         virtualSquadId: sq.id,
@@ -3091,6 +3094,60 @@ export class Sandbox {
       this.world.propagateModifiedBodyPositionsToColliders()
       this.refreshBotPositions(preLen)
     }
+  }
+
+  /**
+   * Deploy a newly assigned Aegis Checkpoint Garrison via Orbital Drop Pods instead of popping
+   * soldiers out of thin air right in front of the player when a roadblock or watchtower is cleared!
+   */
+  private deployCheckpointGarrisonViaPods(sq: VirtualSquad): boolean {
+    if (sq.deploying || sq.hydrated || sq.members.length === 0) return false
+    const cap = this.friendlyCap()
+    const curAllies = this.activeFriendlyCount() + this.reinforcements.pendingFriendlyDeployCount
+    const avail = cap - curAllies
+    if (avail <= 0) return false
+
+    const dropCount = Math.min(sq.members.length, avail)
+    // Offset LZ slightly beside the checkpoint so pods always clear gantries/towers cleanly in open sky
+    const offDist = 7.5
+    const rawLz = new V(
+      T.MathUtils.clamp(sq.pos.x + Math.sin(sq.yaw) * offDist, -565, 565),
+      sq.pos.y,
+      T.MathUtils.clamp(sq.pos.z + Math.cos(sq.yaw) * offDist, -565, 565),
+    )
+    const hasSky = (x: number, y: number, z: number) => this.hasOpenSky(x, y, z)
+    const layout = this.reinforcements.resolveDropLayout(
+      rawLz,
+      dropCount,
+      this.nav,
+      this.sector.navBoundsLimit,
+      hasSky,
+    )
+    if (!layout.valid || layout.slots.length === 0) return false
+    const actualCount = Math.min(dropCount, layout.slots.length)
+    const faceOut = new V(sq.pos.x - Math.sin(sq.yaw) * 24, sq.pos.y, sq.pos.z - Math.cos(sq.yaw) * 24)
+    const dropRes = this.reinforcements.callFriendlyDrop(
+      rawLz,
+      sq.members.slice(0, actualCount),
+      faceOut,
+      this.nav,
+      this.sector.navBoundsLimit,
+      hasSky,
+      false,
+      this.fx,
+      0,
+      undefined,
+      layout,
+      {
+        virtualSquadId: sq.id,
+        poiId: sq.poiId,
+        garrisonHome: sq.pos.clone(),
+      },
+    )
+    if (!dropRes.ok) return false
+    sq.deploying = true
+    sq.pendingPodDeploy = false
+    return true
   }
 
   private dehydrateVirtualSquad(squadId: string) {
@@ -3536,7 +3593,15 @@ export class Sandbox {
     }
     for (let i = ow.director.squads.length - 1; i >= 0; i--) {
       const sq = ow.director.squads[i]
-      if (!sq || !sq.hydrated) continue
+      if (!sq) continue
+      // Safety reconciliation: if an orbital pod-deploying squad has no pending pods left
+      // (e.g., pod slot recycled during heavy salvo spam), settle its hydrated state cleanly.
+      if (sq.deploying && !this.reinforcements.hasPendingPodsForSquad(sq.id)) {
+        const bk = squadBuckets.get(sq.id)
+        sq.deploying = false
+        sq.hydrated = !!(bk && bk.roles.length > 0)
+      }
+      if (!sq.hydrated) continue
       const bk = squadBuckets.get(sq.id)
       const roles = bk ? bk.roles : this._owEmptyRoles
       const avg =
@@ -3548,10 +3613,19 @@ export class Sandbox {
         const p = syncRes.clearedPoi
         this.territory.warSupplies += p.spec.supplyReward
         ow.streamer.setPoiClearedVisual(p.spec.id, true)
+        let garrisonInbound = false
+        if (
+          syncRes.spawnedGarrison &&
+          Math.hypot(p.spec.x - playerPos.x, p.spec.z - playerPos.z) <= 210
+        ) {
+          garrisonInbound = this.deployCheckpointGarrisonViaPods(syncRes.spawnedGarrison)
+        }
         this.fx.audio.uiCue('objectiveDone')
         this.say(
           p.owner === 'friendly'
-            ? `${p.spec.label} SECURED BY AEGIS  /  CHECKPOINT GARRISON DEPLOYED (+${p.spec.supplyReward} OM)`
+            ? garrisonInbound
+              ? `${p.spec.label} SECURED BY AEGIS  /  CHECKPOINT GARRISON INBOUND (+${p.spec.supplyReward} OM)`
+              : `${p.spec.label} SECURED BY AEGIS  /  +${p.spec.supplyReward} OM`
             : `${p.spec.label} CLEARED  /  +${p.spec.supplyReward} OM`,
           2.6,
         )
@@ -3597,6 +3671,9 @@ export class Sandbox {
     }
     for (let i = 0; i < dirRes.hydrateSquads.length; i++) {
       this.hydrateVirtualSquad(dirRes.hydrateSquads[i])
+    }
+    for (let i = 0; i < dirRes.podDeploySquads.length; i++) {
+      this.deployCheckpointGarrisonViaPods(dirRes.podDeploySquads[i])
     }
     for (let i = 0; i < dirRes.dehydrateSquadIds.length; i++) {
       this.dehydrateVirtualSquad(dirRes.dehydrateSquadIds[i])
@@ -4310,7 +4387,7 @@ export class Sandbox {
     if (!ow) return false
     const spot = pos
       ? { x: T.MathUtils.clamp(pos.x, -560, 560), z: T.MathUtils.clamp(pos.z, -560, 560), region: 'BADLANDS' }
-      : ow.events.pickCorridorSpot(this._tickPlayerPos)
+      : ow.events.pickCorridorSpot(this._tickPlayerPos, 225)
     const ev = ow.events.spawnDistressEvent(spot)
     if (!ev) return false
     this.fx.radioChirp('contact')
@@ -4956,7 +5033,25 @@ export class Sandbox {
         return
       }
     }
+    const vSq =
+      this.sector.openWorld && ev.virtualSquadId
+        ? this.sector.openWorld.director.getSquad(ev.virtualSquadId)
+        : undefined
+    if (ev.virtualSquadId && this.sector.openWorld) {
+      if (!vSq) return
+      const pPos = this.player.translation()
+      if (Math.hypot(ev.spawnPos.x - pPos.x, ev.spawnPos.z - pPos.z) > 265) {
+        if (!this.reinforcements.hasPendingPodsForSquad(ev.virtualSquadId)) {
+          vSq.deploying = false
+          vSq.hydrated = this.bots.some(
+            (b) => b.ai.virtualSquadId === ev.virtualSquadId && b.anatomy.alive && !b.ai.extracted,
+          )
+        }
+        return
+      }
+    }
     const idx = this.bots.length
+    const isGarrison = !!ev.garrisonBaseId || !!ev.virtualSquadId
     this.addBot(ev.spawnPos.x, ev.spawnPos.z, ev.role, idx, {
       y: ev.groundY,
       postYaw: ev.yaw,
@@ -4965,9 +5060,19 @@ export class Sandbox {
       team: 'friendly',
       isReinforcement: true,
       baseId: ev.garrisonBaseId,
-      isGarrison: !!ev.garrisonBaseId,
-      garrisonHome: gBase ? gBase.spec.corePos.clone() : undefined,
+      isGarrison,
+      garrisonHome: ev.garrisonHome
+        ? ev.garrisonHome.clone()
+        : gBase
+          ? gBase.spec.corePos.clone()
+          : undefined,
+      virtualSquadId: ev.virtualSquadId,
+      poiId: ev.poiId,
     })
+    if (vSq && ev.virtualSquadId && !this.reinforcements.hasPendingPodsForSquad(ev.virtualSquadId)) {
+      vSq.deploying = false
+      vSq.hydrated = true
+    }
     const spawned = this.bots[this.bots.length - 1]
     if (spawned) {
       spawned.fire = 0.28 + ev.slotIndex * 0.14
@@ -5457,7 +5562,7 @@ export class Sandbox {
     if (this.mission.qrfCallerBotIdx === index) {
       this.mission.qrfCallerBotIdx = -1
       this.mission.qrfCallRemaining = 0
-      this.reinforcements.cancelQrfFlare()
+      this.reinforcements.clearQrfPrepBeacon()
     } else if (this.mission.qrfCallerBotIdx > index) {
       this.mission.qrfCallerBotIdx--
     }
@@ -5466,7 +5571,7 @@ export class Sandbox {
       this.territory.qrfCallerBotIdx = -1
       this.territory.qrfCallerBaseId = null
       this.territory.qrfCallRemaining = 0
-      this.reinforcements.cancelQrfFlare()
+      this.reinforcements.clearQrfPrepBeacon()
     } else if (this.territory.qrfCallerBotIdx > index) {
       this.territory.qrfCallerBotIdx--
     }
@@ -5474,7 +5579,7 @@ export class Sandbox {
     if (this.sandboxQrfCallerIdx === index) {
       this.sandboxQrfCallerIdx = -1
       this.sandboxQrfCallRemaining = 0
-      this.reinforcements.cancelQrfFlare()
+      this.reinforcements.clearQrfPrepBeacon()
     } else if (this.sandboxQrfCallerIdx > index) {
       this.sandboxQrfCallerIdx--
     }
@@ -8861,6 +8966,7 @@ export class Sandbox {
   private impactSurfaceAt(pos: Vec, normal?: Vec, dynamicBody = false, collider?: R.Collider): ImpactSurface {
     if (dynamicBody) return 'metal'
     if (collider && this.destructibles.isGlassCollider(collider)) return 'glass'
+    if (collider && this.sector.openWorld?.scatter.isScatterCollider(collider.handle)) return 'concrete'
     return this.surfaceAt(pos, normal, false)
   }
 
@@ -9352,6 +9458,7 @@ export class Sandbox {
     maxHalfExtent: number,
   ): {
     clip: DecalClipSupport
+    canPlaceDecal?: boolean
     cornerWrap?: { pos: Vec; normal: Vec; clip: DecalClipSupport; cornerDir: Vec }
   } {
     const worldN = envNormal.clone()
@@ -9528,24 +9635,43 @@ export class Sandbox {
       return { clip, cornerWrap }
     }
 
-    // Fallback for non-cuboid surfaces (e.g. sculpted crater trimesh): probe 4 directions for safe edge bounds
+    // Fallback for non-cuboid surfaces (rock/spire trimeshes, crater trimeshes, heightfields):
+    // tightly probe coplanar support in 4 directions so decals NEVER overhang curved rock edges into mid-air!
     const refUp = Math.abs(worldN.y) > 0.9 ? new V(0, 0, 1) : new V(0, 1, 0)
     const faceU = new V().crossVectors(refUp, worldN).normalize()
     const faceV = new V().crossVectors(worldN, faceU).normalize()
-    const probeSpan = (dir: Vec) => {
-      const origin = hitPt.clone().addScaledVector(dir, maxHalfExtent).addScaledVector(worldN, 0.08)
-      const hit = this.rayEnvironment(origin, worldN.clone().negate(), 0.24)
-      return hit ? maxHalfExtent : maxHalfExtent * 0.45
+    const negN = worldN.clone().negate()
+    const probeDist = 0.06
+    const maxPlaneDrop = 0.032
+    const hasCoplanarSupport = (dir: Vec, span: number) => {
+      const origin = hitPt.clone().addScaledVector(dir, span).addScaledVector(worldN, probeDist)
+      const hit = this.rayEnvironment(origin, negN, probeDist + maxPlaneDrop + 0.02)
+      if (!hit) return false
+      if (Math.abs(hit.timeOfImpact - probeDist) > maxPlaneDrop) return false
+      const hnDot = hit.normal.x * worldN.x + hit.normal.y * worldN.y + hit.normal.z * worldN.z
+      return hnDot >= 0.45
     }
+    const probeSpan = (dir: Vec) => {
+      if (hasCoplanarSupport(dir, maxHalfExtent)) return maxHalfExtent
+      if (hasCoplanarSupport(dir, maxHalfExtent * 0.6)) return maxHalfExtent * 0.6
+      if (hasCoplanarSupport(dir, maxHalfExtent * 0.3)) return maxHalfExtent * 0.3
+      return 0.008
+    }
+    const left = probeSpan(faceU.clone().negate())
+    const right = probeSpan(faceU)
+    const down = probeSpan(faceV.clone().negate())
+    const up = probeSpan(faceV)
+    const minSupportedSpan = Math.min(0.038, maxHalfExtent * 0.45)
     return {
       clip: {
         faceU,
         faceV,
-        left: probeSpan(faceU.clone().negate()),
-        right: probeSpan(faceU),
-        down: probeSpan(faceV.clone().negate()),
-        up: probeSpan(faceV),
+        left,
+        right,
+        down,
+        up,
       },
+      canPlaceDecal: left + right >= minSupportedSpan && down + up >= minSupportedSpan,
     }
   }
 
@@ -9973,19 +10099,24 @@ export class Sandbox {
       return
     }
 
-    // Static world architecture (concrete walls, pillars, doorways, containers, asphalt, desert sand)
+    // Static world architecture (concrete walls, pillars, doorways, containers, rocks, asphalt, desert sand)
+    const isScatterRock = !!owLive?.scatter.isScatterCollider(hitCollider.handle)
     const surf = this.impactSurfaceAt(hitPt, normUnit, false, hitCollider)
     const grazing = resolveGrazingProfile(cosTheta, weapon, surf)
     const resolved = resolveSurfaceImpact(weapon, surf, power)
     const maxHalf = Math.max(resolved.scaleX * grazing.stretchX, resolved.scaleY) * 0.65
     const support = this.computeStaticDecalSupport(hitCollider, hitPt, normUnit, maxHalf)
-    const ownerId = this.sector.isBaseCollider?.(hitCollider) ? BASE_DECAL_OWNER : 0
-    const surfTint = this.surfaceDustTint(hitPt, normUnit, surf)
+    const ownerId = isScatterRock
+      ? hitCollider.handle
+      : this.sector.isBaseCollider?.(hitCollider)
+        ? BASE_DECAL_OWNER
+        : 0
+    const surfTint = isScatterRock ? 0xa66a44 : this.surfaceDustTint(hitPt, normUnit, surf)
 
     this.fx.weaponSurfaceImpact(hitPt, normUnit, surf, weapon, {
       power,
       tangent: opts.tangent ?? (grazing.isGrazing ? grazeTangent : null),
-      placeDecal: true,
+      placeDecal: support.canPlaceDecal !== false,
       playAudio: opts.playAudio,
       electric: opts.electric,
       reducedParticles: opts.reducedParticles,
@@ -12337,7 +12468,59 @@ export class Sandbox {
           let exitNormal = dir.clone()
           let grazing = false
 
-          if (!col.containsPoint(insidePt)) {
+          const isTriMesh = col.shapeType() === R.ShapeType.TriMesh
+          if (isTriMesh) {
+            // Closed TriMesh colliders (boulders, spires, crater meshes) are shells so `containsPoint` is false inside;
+            // trace forward from `insidePt` with `solid = false` to find the actual exit face & true chord thickness!
+            insideRay.origin = insidePt
+            insideRay.dir = dir
+            const exitHit = col.castRayAndGetNormal(insideRay, remainingSolid + 0.02, false)
+            if (exitHit) {
+              thickness = probeStep + exitHit.timeOfImpact
+              if (thickness > remainingSolid) {
+                barrierEvents.push({
+                  collider: col,
+                  entryPt,
+                  entryNormal,
+                  entryDist,
+                  exitPt: entryPt,
+                  exitNormal: entryNormal,
+                  exitDist: entryDist,
+                  penetrated: false,
+                  buriedEntry: tEntry < 0.012 && barrierEvents.length > 0,
+                  buriedExit: true,
+                })
+                maxDist = entryDist
+                break
+              }
+              exitNormal = vec(exitHit.normal)
+              if (exitNormal.dot(dir) < 0) exitNormal.negate()
+              if (exitNormal.lengthSq() < 1e-6) exitNormal.copy(dir)
+              else exitNormal.normalize()
+            } else {
+              const deepExit = col.castRay(insideRay, 32.0, false)
+              const openTerrainFloor = entryNormal.y > 0.65 && dir.y < -0.02
+              if (deepExit !== null || openTerrainFloor) {
+                // Thick solid rock/spire or open ground trimesh exceeds penetration budget — embeds here!
+                barrierEvents.push({
+                  collider: col,
+                  entryPt,
+                  entryNormal,
+                  entryDist,
+                  exitPt: entryPt,
+                  exitNormal: entryNormal,
+                  exitDist: entryDist,
+                  penetrated: false,
+                  buriedEntry: tEntry < 0.012 && barrierEvents.length > 0,
+                  buriedExit: true,
+                })
+                maxDist = entryDist
+                break
+              }
+              // Grazed a razor-thin silhouette corner/edge (< 5mm chord)
+              grazing = true
+            }
+          } else if (!col.containsPoint(insidePt)) {
             // Grazed a thin corner/edge (< 5mm chord)
             grazing = true
           } else {
@@ -16555,6 +16738,9 @@ export class Sandbox {
         }
         const scRes = this.sector.openWorld.scatter.applyBlast(center, radius, mode)
         scatterDestroyedBoulders = scRes.bouldersDestroyed
+        for (let i = 0; i < scRes.destroyedColliderHandles.length; i++) {
+          this.fx.clearDecalsForOwner(scRes.destroyedColliderHandles[i])
+        }
         for (let i = 0; i < scRes.destroyedPositions.length; i++) {
           const sp = scRes.destroyedPositions[i]
           if (mode === 'nova') {
@@ -17082,7 +17268,7 @@ export class Sandbox {
             this.fx.audio.uiCue('objectiveDone')
             this.say(`${res.label} DESTROYED  /  REGIONAL AIRSPACE CLEARED FOR [6] STRIKES & PODS`, 3.2)
           } else if (res.kind === 'comms') {
-            if (tSub.qrfCallCancelled) this.reinforcements.cancelQrfFlare()
+            if (tSub.qrfCallCancelled) this.reinforcements.clearQrfPrepBeacon()
             this.fx.audio.uiCue('objectiveDone')
             this.say(`${res.label} DESTROYED  /  BASE QRF LINK SEVERED`, 3.0)
           } else if (res.kind === 'power') {
@@ -17147,7 +17333,7 @@ export class Sandbox {
         this.fx.audio.uiCue('objectiveDone')
         this.say('AA RADAR DESTROYED  /  AIRSPACE CLEARED FOR [6] AIR STRIKES & INNER DROP PODS', 3.2)
       } else if (res.kind === 'comms') {
-        this.reinforcements.cancelQrfFlare()
+        this.reinforcements.clearQrfPrepBeacon()
         this.fx.audio.uiCue('objectiveDone')
         this.say('COMMS TOWER DESTROYED  /  ENEMY QRF GUNSHIP WAVES CUT OFF', 3.0)
       } else if (res.kind === 'power') {
@@ -17909,7 +18095,7 @@ export class Sandbox {
       }
 
       const tRes = this.territory.onBaseCratered(baseId, style, this.sector, this.buildMissionBotViews())
-      if (tRes.qrfCallCancelled) this.reinforcements.cancelQrfFlare()
+      if (tRes.qrfCallCancelled) this.reinforcements.clearQrfPrepBeacon()
       if (tRes.theaterCompletedNow) {
         this.fx.audio.uiCue('missionComplete')
       } else {
@@ -18022,7 +18208,7 @@ export class Sandbox {
     // 4. Update mission controller (destroys un-downloaded blueprint/core, unlocks exfil or resolves Scorched Earth!)
     if (this.isMissionMode) {
       const mRes = this.mission.onBaseCratered(this.sector, hvtEliminatedInStrike, this.buildMissionBotViews())
-      if (mRes.qrfCallCancelled) this.reinforcements.cancelQrfFlare()
+      if (mRes.qrfCallCancelled) this.reinforcements.clearQrfPrepBeacon()
       if (mRes.strongholdLeveled) {
         this.fx.audio.uiCue('missionComplete')
         this.say(
@@ -22814,20 +23000,29 @@ export class Sandbox {
         this.fx.radioChirp('manDown')
       }
       if (tRes.qrfCallIntercepted) {
-        this.reinforcements.cancelQrfFlare()
+        this.reinforcements.clearQrfPrepBeacon()
         this.fx.audio.uiCue('qrfIntercepted')
       } else if (tRes.qrfCallAborted) {
-        this.reinforcements.cancelQrfFlare()
+        this.reinforcements.clearQrfPrepBeacon()
       }
       if (tRes.qrfCallStartedBotIdx >= 0) {
         const callerBot = this.bots[this.territory.qrfCallerBotIdx]
         if (callerBot) {
-          this.reinforcements.launchQrfFlare(vec(callerBot.body.translation()), this.fx)
+          this.reinforcements.updateQrfPrepBeacon(vec(callerBot.body.translation()), 0)
           this.fx.radioChirp('contact')
+        }
+      } else if (this.territory.qrfCallerBotIdx >= 0) {
+        const callerBot = this.bots[this.territory.qrfCallerBotIdx]
+        if (callerBot && callerBot.anatomy.alive) {
+          const progress = 1 - this.territory.qrfCallRemaining / QRF_CALL_DURATION_SEC
+          this.reinforcements.updateQrfPrepBeacon(vec(callerBot.body.translation()), progress)
         }
       }
       if (tRes.spawnDynamicQrfBaseId) {
-        this.reinforcements.cancelQrfFlare()
+        this.reinforcements.clearQrfPrepBeacon()
+        if (tRes.qrfFlareOrigin) {
+          this.reinforcements.launchQrfFlare(tRes.qrfFlareOrigin, this.fx)
+        }
         this.dispatchTerritoryQrf(tRes.spawnDynamicQrfBaseId, tRes.qrfCount, tRes.qrfDualWave)
       }
       if (tRes.theaterCompletedNow) {
@@ -22869,26 +23064,35 @@ export class Sandbox {
         this.spawnFriendlyCaptureGarrison()
       }
       if (mRes.baseLostNow) {
-        this.reinforcements.cancelQrfFlare()
+        this.reinforcements.clearQrfPrepBeacon()
         this.fx.audio.uiCue('objectiveDone')
         this.fx.radioChirp('manDown')
       }
       if (mRes.qrfCallIntercepted) {
-        this.reinforcements.cancelQrfFlare()
+        this.reinforcements.clearQrfPrepBeacon()
         this.fx.audio.uiCue('qrfIntercepted')
       } else if (mRes.qrfCallAborted) {
-        this.reinforcements.cancelQrfFlare()
+        this.reinforcements.clearQrfPrepBeacon()
       }
       if (mRes.qrfCallStartedBotIdx >= 0) {
         const callerIdx = this.mission.qrfCallerBotIdx
         const callerBot = callerIdx >= 0 ? this.bots[callerIdx] : undefined
         if (callerBot) {
-          this.reinforcements.launchQrfFlare(vec(callerBot.body.translation()), this.fx)
+          this.reinforcements.updateQrfPrepBeacon(vec(callerBot.body.translation()), 0)
           this.fx.radioChirp('contact')
+        }
+      } else if (this.mission.qrfCallerBotIdx >= 0) {
+        const callerBot = this.bots[this.mission.qrfCallerBotIdx]
+        if (callerBot && callerBot.anatomy.alive) {
+          const progress = 1 - this.mission.qrfCallRemaining / QRF_CALL_DURATION_SEC
+          this.reinforcements.updateQrfPrepBeacon(vec(callerBot.body.translation()), progress)
         }
       }
       if (mRes.spawnDynamicQrf) {
-        this.reinforcements.cancelQrfFlare()
+        this.reinforcements.clearQrfPrepBeacon()
+        if (mRes.qrfFlareOrigin) {
+          this.reinforcements.launchQrfFlare(mRes.qrfFlareOrigin, this.fx)
+        }
         const wavePool: SoldierRole[] = ['rifleman', 'heavy', 'grenadier', 'medic', 'recon', 'rifleman']
         if (mRes.qrfDualWave) {
           const perShip = mRes.qrfCount ?? 4
@@ -22934,7 +23138,7 @@ export class Sandbox {
       if (mRes.missionCompleted) this.fx.audio.uiCue('missionComplete')
       if (mRes.banner) this.say(mRes.banner, 2.8)
     } else if (this.settings.hostile && this.settings.enemyReinforcements === 'all' && worldDt > 0) {
-      // Optional Sandbox automatic Enemy QRF waves (with identical 3.2s interceptable crimson signal-flare caller!)
+      // Optional Sandbox automatic Enemy QRF waves (pre-launch intercept window -> sky flare commits QRF!)
       if (this.sandboxQrfCooldown > 0)
         this.sandboxQrfCooldown = Math.max(0, this.sandboxQrfCooldown - worldDt)
       if (this.sandboxQrfCallerIdx >= 0) {
@@ -22943,18 +23147,22 @@ export class Sandbox {
           this.sandboxQrfCallerIdx = -1
           this.sandboxQrfCallRemaining = 0
           this.sandboxQrfCooldown = 14
-          this.reinforcements.cancelQrfFlare()
+          this.reinforcements.clearQrfPrepBeacon()
           this.fx.audio.uiCue('qrfIntercepted')
           this.say('QRF CALL INTERCEPTED  /  GUNSHIP ABORTED', 2.0)
         } else {
           this.sandboxQrfCallRemaining = Math.max(0, this.sandboxQrfCallRemaining - worldDt)
           caller.ai.qrfCallTimer = this.sandboxQrfCallRemaining
           if (this.sandboxQrfCallRemaining <= 0) {
+            const flareOrigin = vec(caller.body.translation())
             caller.ai.qrfCallTimer = 0
             this.sandboxQrfCallerIdx = -1
             this.sandboxQrfCooldown = 24
-            this.reinforcements.cancelQrfFlare()
-            this.callEnemyQrf({ reason: 'HOSTILE QRF GUNSHIP INBOUND  /  SANDBOX WAVE' })
+            this.reinforcements.launchQrfFlare(flareOrigin, this.fx)
+            this.callEnemyQrf({ reason: 'QRF FLARE UP  /  HOSTILE GUNSHIP INBOUND' })
+          } else {
+            const progress = 1 - this.sandboxQrfCallRemaining / QRF_CALL_DURATION_SEC
+            this.reinforcements.updateQrfPrepBeacon(vec(caller.body.translation()), progress)
           }
         }
       } else if (this.sandboxQrfCooldown <= 0 && !this.reinforcements.hasActiveGunship) {
@@ -22967,9 +23175,9 @@ export class Sandbox {
             this.sandboxQrfCallRemaining = QRF_CALL_DURATION_SEC
             caller.ai.qrfCallTimer = QRF_CALL_DURATION_SEC
             caller.ai.qrfCallDuration = QRF_CALL_DURATION_SEC
-            this.reinforcements.launchQrfFlare(vec(caller.body.translation()), this.fx)
+            this.reinforcements.updateQrfPrepBeacon(vec(caller.body.translation()), 0)
             this.fx.radioChirp('contact')
-            this.say('ENEMY CALLING QRF  /  ELIMINATE FLARE CALLER TO INTERCEPT', 2.4)
+            this.say('ENEMY CALLING QRF  /  ELIMINATE CALLER BEFORE FLARE LAUNCH', 2.4)
           }
         }
       }
@@ -22978,7 +23186,7 @@ export class Sandbox {
       if (caller) caller.ai.qrfCallTimer = 0
       this.sandboxQrfCallerIdx = -1
       this.sandboxQrfCallRemaining = 0
-      this.reinforcements.cancelQrfFlare()
+      this.reinforcements.clearQrfPrepBeacon()
     }
 
     this._claimedCover.clear()

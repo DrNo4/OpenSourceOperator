@@ -101,6 +101,7 @@ export type TerritoryTickResult = {
   qrfCallIntercepted: boolean
   qrfCallAborted?: boolean
   spawnDynamicQrfBaseId: string | null
+  qrfFlareOrigin?: Vec
   qrfCount: number
   qrfDualWave: boolean
   theaterCompletedNow: boolean
@@ -908,6 +909,7 @@ export class TerritoryController {
           this.qrfCallRemaining = Math.max(0, this.qrfCallRemaining - worldDt)
           caller.ai.qrfCallTimer = this.qrfCallRemaining
           if (this.qrfCallRemaining <= 0) {
+            const flareOrigin = caller.pos.clone()
             this.clearActiveQrfCaller(bots)
             if (inboundProjected >= 2) {
               baseObj.qrfCooldown = 4.0 * perks.qrfCooldownMult
@@ -933,11 +935,12 @@ export class TerritoryController {
                   : 20.0
               baseObj.qrfCooldown = baseCd * perks.qrfCooldownMult
               res.spawnDynamicQrfBaseId = baseObj.spec.id
+              res.qrfFlareOrigin = flareOrigin
               res.qrfCount = dual ? 4 : Math.min(6, (baseObj.spec.tier === 3 ? 5 : 4) + (escalation >= 3 ? 1 : 0))
               res.qrfDualWave = dual
               res.banner = dual
-                ? `HEAVY SYNDICATE QRF  /  TWIN GUNSHIPS INBOUND TO ${baseObj.spec.shortName}`
-                : `HOSTILE QRF GUNSHIP INBOUND  /  ${baseObj.spec.shortName}`
+                ? `QRF FLARE UP  /  TWIN GUNSHIPS INBOUND TO ${baseObj.spec.shortName}`
+                : `QRF FLARE UP  /  HOSTILE GUNSHIP INBOUND TO ${baseObj.spec.shortName}`
             }
           }
         }
@@ -985,7 +988,7 @@ export class TerritoryController {
           bestCaller.ai.qrfCallTimer = QRF_CALL_DURATION_SEC
           bestCaller.ai.qrfCallDuration = QRF_CALL_DURATION_SEC
           res.qrfCallStartedBotIdx = bestCaller.index
-          res.banner = `${bestBase.spec.shortName} CALLING QRF  /  ELIMINATE FLARE CALLER TO INTERCEPT`
+          res.banner = `${bestBase.spec.shortName} CALLING QRF  /  ELIMINATE CALLER BEFORE FLARE LAUNCH`
         }
       }
     }

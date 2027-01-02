@@ -58,6 +58,7 @@ export type MissionTickResult = {
   qrfCallStartedBotIdx: number
   qrfCallIntercepted: boolean
   qrfCallAborted?: boolean
+  qrfFlareOrigin?: Vec
   exfilUnlocked: boolean
   missionCompleted: boolean
   vipBunkered: boolean
@@ -1357,6 +1358,7 @@ export class MissionController {
               this.qrfCallRemaining = Math.max(0, this.qrfCallRemaining - worldDt)
               caller.ai.qrfCallTimer = this.qrfCallRemaining
               if (this.qrfCallRemaining <= 0) {
+                const flareOrigin = caller.pos.clone()
                 this.clearActiveQrfCaller(bots)
                 const inboundProjected = inboundGunships + (res.spawnCounterAttackQrf ? 1 : 0)
                 if (inboundProjected >= 2) {
@@ -1383,11 +1385,12 @@ export class MissionController {
                           ? 12.0
                           : 14.0
                   res.spawnDynamicQrf = true
+                  res.qrfFlareOrigin = flareOrigin
                   res.qrfCount = qrfCount
                   res.qrfDualWave = dualWave
                   res.banner = dualWave
-                    ? 'HEAVY SYNDICATE QRF  /  TWIN GUNSHIPS INBOUND TO REPEL ASSAULT'
-                    : 'HOSTILE QRF GUNSHIP INBOUND  /  STRONGHOLD REINFORCEMENTS'
+                    ? 'QRF FLARE UP  /  TWIN GUNSHIPS INBOUND TO REPEL ASSAULT'
+                    : 'QRF FLARE UP  /  HOSTILE GUNSHIP INBOUND TO STRONGHOLD'
                 }
               }
             }
@@ -1436,7 +1439,7 @@ export class MissionController {
             bestCaller.ai.qrfCallTimer = QRF_CALL_DURATION_SEC
             bestCaller.ai.qrfCallDuration = QRF_CALL_DURATION_SEC
             res.qrfCallStartedBotIdx = bestCaller.index
-            res.banner = 'STRONGHOLD CALLING QRF  /  ELIMINATE FLARE CALLER TO INTERCEPT'
+            res.banner = 'STRONGHOLD CALLING QRF  /  ELIMINATE CALLER BEFORE FLARE LAUNCH'
           }
         }
       } else if (qrfOpts?.enabled === false || qrfOpts?.qrfBlocked) {
@@ -1460,6 +1463,7 @@ export class MissionController {
             this.qrfCallRemaining = Math.max(0, this.qrfCallRemaining - worldDt)
             caller.ai.qrfCallTimer = this.qrfCallRemaining
             if (this.qrfCallRemaining <= 0) {
+              const flareOrigin = caller.pos.clone()
               this.clearActiveQrfCaller(bots)
               if (inboundGunships >= 2) {
                 this.dynamicQrfCooldown = 4.0
@@ -1468,7 +1472,8 @@ export class MissionController {
                 this.dynamicQrfWavesSent++
                 this.dynamicQrfCooldown = 28.0
                 res.spawnDynamicQrf = true
-                res.banner = 'HOSTILE QRF GUNSHIP INBOUND  /  BASE REINFORCEMENTS'
+                res.qrfFlareOrigin = flareOrigin
+                res.banner = 'QRF FLARE UP  /  HOSTILE GUNSHIP INBOUND'
               }
             }
           }
@@ -1503,7 +1508,7 @@ export class MissionController {
             bestCaller.ai.qrfCallTimer = QRF_CALL_DURATION_SEC
             bestCaller.ai.qrfCallDuration = QRF_CALL_DURATION_SEC
             res.qrfCallStartedBotIdx = bestCaller.index
-            res.banner = 'ENEMY CALLING QRF  /  ELIMINATE FLARE CALLER TO INTERCEPT'
+            res.banner = 'ENEMY CALLING QRF  /  ELIMINATE CALLER BEFORE FLARE LAUNCH'
           }
         }
       }
