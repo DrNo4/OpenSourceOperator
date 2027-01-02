@@ -965,6 +965,7 @@ export class AirstrikeController {
     // 4. High-velocity sparks, flying concrete slabs, torn dark rubble chunks & concussive smoke/dust!
     fx.burst(pos.clone().add(new V(0, 1.0, 0)), 0xffa62c, mega ? 120 : 62, mega ? 27 : 19)
     fx.burst(pos.clone().add(new V(0, 1.5, 0)), 0xfff0a4, mega ? 58 : 28, mega ? 19 : 13)
+    const floorY = Math.max(0, pos.y - 0.15)
     fx.spawnSlabs(
       pos.clone().add(new V(0, 0.85, 0)),
       _up,
@@ -973,6 +974,7 @@ export class AirstrikeController {
       mega ? 17.5 : 13.0,
       mega ? 1.85 : 1.4,
       1.35,
+      floorY,
     )
     fx.spawnDebris(
       pos.clone().add(new V(0, 0.7, 0)),
@@ -981,6 +983,7 @@ export class AirstrikeController {
       mega ? 38 : 22,
       mega ? 16 : 11.5,
       mega ? 1.75 : 1.35,
+      floorY,
     )
 
     // Billowing concussive smoke column + fast radial desert dust shock-skirt!

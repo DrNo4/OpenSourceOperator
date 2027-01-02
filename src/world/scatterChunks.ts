@@ -1,6 +1,6 @@
 import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
-import { random, type Vec } from '../art'
+import { V, random, type Vec } from '../art'
 import { enhanceBatchMaterial } from '../shaders'
 import type { CoverObstacle } from '../ai'
 import type { StaticBox } from '../nav'
@@ -50,7 +50,18 @@ type ScatterChunkData = {
   mountedVisual: boolean
   mountedPhysics: boolean
   visualGroup: T.Group | null
-  colliders: R.Collider[]
+  boulderMesh: T.InstancedMesh | null
+  spireMesh: T.InstancedMesh | null
+  scrubMesh: T.InstancedMesh | null
+  pylonMesh: T.InstancedMesh | null
+  railMesh: T.InstancedMesh | null
+  destroyedBoulders: Uint8Array | null
+  destroyedSpires: Uint8Array | null
+  destroyedScrub: Uint8Array | null
+  destroyedPylons: Uint8Array | null
+  destroyedRails: Uint8Array | null
+  boulderDestroyed: Uint8Array | null
+  colliders: (R.Collider | null)[]
 }
 
 const VISUAL_STREAM_IN = 420
@@ -513,6 +524,17 @@ export class ScatterChunkManager {
           mountedVisual: false,
           mountedPhysics: false,
           visualGroup: null,
+          boulderMesh: null,
+          spireMesh: null,
+          scrubMesh: null,
+          pylonMesh: null,
+          railMesh: null,
+          destroyedBoulders: null,
+          destroyedSpires: null,
+          destroyedScrub: null,
+          destroyedPylons: null,
+          destroyedRails: null,
+          boulderDestroyed: null,
           colliders: [],
         })
       }
@@ -526,10 +548,17 @@ export class ScatterChunkManager {
     matrices: Float32Array,
     colors: Uint32Array,
     castShadow: boolean,
-  ) {
-    if (colors.length === 0) return
+    destroyed: Uint8Array | null,
+  ): T.InstancedMesh | null {
+    if (colors.length === 0) return null
     const inst = new T.InstancedMesh(geo, mat, colors.length)
-    ;(inst.instanceMatrix.array as Float32Array).set(matrices)
+    const dst = inst.instanceMatrix.array as Float32Array
+    dst.set(matrices)
+    if (destroyed) {
+      for (let i = 0; i < colors.length; i++) {
+        if (destroyed[i]) dst.fill(0, i * 16, i * 16 + 16)
+      }
+    }
     for (let i = 0; i < colors.length; i++) {
       inst.setColorAt(i, _tmpCol.setHex(colors[i]))
     }
@@ -540,16 +569,57 @@ export class ScatterChunkManager {
     inst.receiveShadow = true
     inst.userData.noCarve = true
     g.add(inst)
+    return inst
   }
 
   private mountVisual(ch: ScatterChunkData) {
     if (ch.mountedVisual) return
     const g = new T.Group()
-    this.addInstancedLayer(g, this.stoneGeo, this.scatterMat, ch.boulderMatrices, ch.boulderColors, true)
-    this.addInstancedLayer(g, this.spireGeo, this.scatterMat, ch.spireMatrices, ch.spireColors, true)
-    this.addInstancedLayer(g, this.scrubGeo, this.scatterMat, ch.scrubMatrices, ch.scrubColors, false)
-    this.addInstancedLayer(g, this.pylonGeo, this.metalMat, ch.roadsideMatrices, ch.roadsideColors, true)
-    this.addInstancedLayer(g, this.railGeo, this.metalMat, ch.railMatrices, ch.railColors, false)
+    ch.boulderMesh = this.addInstancedLayer(
+      g,
+      this.stoneGeo,
+      this.scatterMat,
+      ch.boulderMatrices,
+      ch.boulderColors,
+      true,
+      ch.destroyedBoulders,
+    )
+    ch.spireMesh = this.addInstancedLayer(
+      g,
+      this.spireGeo,
+      this.scatterMat,
+      ch.spireMatrices,
+      ch.spireColors,
+      true,
+      ch.destroyedSpires,
+    )
+    ch.scrubMesh = this.addInstancedLayer(
+      g,
+      this.scrubGeo,
+      this.scatterMat,
+      ch.scrubMatrices,
+      ch.scrubColors,
+      false,
+      ch.destroyedScrub,
+    )
+    ch.pylonMesh = this.addInstancedLayer(
+      g,
+      this.pylonGeo,
+      this.metalMat,
+      ch.roadsideMatrices,
+      ch.roadsideColors,
+      true,
+      ch.destroyedPylons,
+    )
+    ch.railMesh = this.addInstancedLayer(
+      g,
+      this.railGeo,
+      this.metalMat,
+      ch.railMatrices,
+      ch.railColors,
+      false,
+      ch.destroyedRails,
+    )
     this.root.add(g)
     ch.visualGroup = g
     ch.mountedVisual = true
@@ -562,12 +632,22 @@ export class ScatterChunkManager {
       if (o instanceof T.InstancedMesh) o.dispose()
     })
     ch.visualGroup = null
+    ch.boulderMesh = null
+    ch.spireMesh = null
+    ch.scrubMesh = null
+    ch.pylonMesh = null
+    ch.railMesh = null
     ch.mountedVisual = false
   }
 
   private mountPhysics(ch: ScatterChunkData) {
     if (ch.mountedPhysics) return
-    for (const b of ch.boulders) {
+    for (let i = 0; i < ch.boulders.length; i++) {
+      if (ch.boulderDestroyed?.[i]) {
+        ch.colliders.push(null)
+        continue
+      }
+      const b = ch.boulders[i]
       const halfY = b.ry * 0.68
       const col = this.world.createCollider(
         R.ColliderDesc.cuboid(b.rx * 0.72, halfY, b.rz * 0.72)
@@ -581,9 +661,181 @@ export class ScatterChunkManager {
 
   private unmountPhysics(ch: ScatterChunkData) {
     if (!ch.mountedPhysics) return
-    for (const c of ch.colliders) this.world.removeCollider(c, false)
+    for (const c of ch.colliders) {
+      if (c) this.world.removeCollider(c, false)
+    }
     ch.colliders.length = 0
     ch.mountedPhysics = false
+  }
+
+  /**
+   * Vaporize (Nova) or shatter/clear (HE) desert boulders, sandstone spires, scrub trees, roadside utility pylons,
+   * and highway guardrails inside a blast sphere so scatter NEVER floats intact over a newly blasted crater!
+   */
+  applyBlast(
+    center: Vec,
+    radius: number,
+    mode: 'he' | 'nova',
+  ): { bouldersDestroyed: number; propsDestroyed: number; destroyedPositions: Vec[] } {
+    const safeR = Math.max(1.2, radius)
+    const reach = OPEN_WORLD_CHUNK_SIZE * 0.55 + safeR + 4
+    let bouldersDestroyed = 0
+    let propsDestroyed = 0
+    const destroyedPositions: Vec[] = []
+    let collidersChanged = false
+
+    const blastLayer = (
+      matrices: Float32Array,
+      count: number,
+      mesh: T.InstancedMesh | null,
+      getMask: () => Uint8Array,
+      existingMask: Uint8Array | null,
+      effR: number,
+      recordPos: boolean,
+    ) => {
+      if (count === 0) return
+      const rSq = effR * effR
+      let mask = existingMask
+      let meshDirty = false
+      for (let i = 0; i < count; i++) {
+        if (mask && mask[i]) continue
+        const off = i * 16
+        const ix = matrices[off + 12]
+        const iy = matrices[off + 13]
+        const iz = matrices[off + 14]
+        const dx = ix - center.x
+        const dz = iz - center.z
+        const dy = (iy - center.y) * 0.55
+        if (dx * dx + dy * dy + dz * dz > rSq) continue
+        if (!mask) mask = getMask()
+        mask[i] = 1
+        propsDestroyed++
+        if (recordPos && destroyedPositions.length < 12) {
+          destroyedPositions.push(new V(ix, iy + 0.5, iz))
+        }
+        if (mesh) {
+          ;(mesh.instanceMatrix.array as Float32Array).fill(0, off, off + 16)
+          meshDirty = true
+        }
+      }
+      if (meshDirty && mesh) {
+        mesh.instanceMatrix.needsUpdate = true
+      }
+    }
+
+    for (const ch of this.chunks) {
+      if (Math.abs(ch.cx - center.x) > reach || Math.abs(ch.cz - center.z) > reach) continue
+      const isNova = mode === 'nova'
+      const boulderR = isNova ? safeR + 1.4 : safeR * 1.18 + 0.8
+      const spireR = isNova ? safeR + 0.9 : safeR >= 4.2 ? safeR * 0.95 : 0
+      const scrubR = isNova ? safeR + 1.8 : safeR * 1.42 + 0.8
+      const roadPropR = isNova ? safeR + 1.5 : safeR * 1.35 + 0.6
+
+      blastLayer(
+        ch.boulderMatrices,
+        ch.boulderColors.length,
+        ch.boulderMesh,
+        () => (ch.destroyedBoulders = new Uint8Array(ch.boulderColors.length)),
+        ch.destroyedBoulders,
+        boulderR,
+        true,
+      )
+      if (spireR > 0) {
+        blastLayer(
+          ch.spireMatrices,
+          ch.spireColors.length,
+          ch.spireMesh,
+          () => (ch.destroyedSpires = new Uint8Array(ch.spireColors.length)),
+          ch.destroyedSpires,
+          spireR,
+          true,
+        )
+      }
+      blastLayer(
+        ch.scrubMatrices,
+        ch.scrubColors.length,
+        ch.scrubMesh,
+        () => (ch.destroyedScrub = new Uint8Array(ch.scrubColors.length)),
+        ch.destroyedScrub,
+        scrubR,
+        false,
+      )
+      blastLayer(
+        ch.roadsideMatrices,
+        ch.roadsideColors.length,
+        ch.pylonMesh,
+        () => (ch.destroyedPylons = new Uint8Array(ch.roadsideColors.length)),
+        ch.destroyedPylons,
+        roadPropR,
+        true,
+      )
+      blastLayer(
+        ch.railMatrices,
+        ch.railColors.length,
+        ch.railMesh,
+        () => (ch.destroyedRails = new Uint8Array(ch.railColors.length)),
+        ch.destroyedRails,
+        roadPropR,
+        true,
+      )
+
+      // Remove Rapier cover colliders for tactical boulders & spires inside the blast radius!
+      if (ch.boulders.length > 0) {
+        for (let i = 0; i < ch.boulders.length; i++) {
+          if (ch.boulderDestroyed?.[i]) continue
+          const b = ch.boulders[i]
+          const isSpire = b.ry > 2.3
+          const effR = isSpire ? spireR : boulderR
+          if (effR <= 0) continue
+          const dx = b.x - center.x
+          const dz = b.z - center.z
+          const dy = (b.y - center.y) * 0.55
+          if (dx * dx + dy * dy + dz * dz > effR * effR) continue
+          if (!ch.boulderDestroyed) ch.boulderDestroyed = new Uint8Array(ch.boulders.length)
+          ch.boulderDestroyed[i] = 1
+          bouldersDestroyed++
+          if (ch.mountedPhysics && ch.colliders[i]) {
+            this.world.removeCollider(ch.colliders[i]!, false)
+            ch.colliders[i] = null
+            collidersChanged = true
+          }
+        }
+      }
+    }
+
+    if (collidersChanged) this.world.propagateModifiedBodyPositionsToColliders()
+    return { bouldersDestroyed, propsDestroyed, destroyedPositions }
+  }
+
+  /** Restore all blasted desert boulders, spires, scrub, utility pylons & guardrails on reset / load! */
+  reset() {
+    let collidersChanged = false
+    for (const ch of this.chunks) {
+      const hadDestroyed =
+        !!ch.destroyedBoulders ||
+        !!ch.destroyedSpires ||
+        !!ch.destroyedScrub ||
+        !!ch.destroyedPylons ||
+        !!ch.destroyedRails ||
+        !!ch.boulderDestroyed
+      if (!hadDestroyed) continue
+      ch.destroyedBoulders = null
+      ch.destroyedSpires = null
+      ch.destroyedScrub = null
+      ch.destroyedPylons = null
+      ch.destroyedRails = null
+      ch.boulderDestroyed = null
+      if (ch.mountedVisual) {
+        this.unmountVisual(ch)
+        this.mountVisual(ch)
+      }
+      if (ch.mountedPhysics) {
+        this.unmountPhysics(ch)
+        this.mountPhysics(ch)
+        collidersChanged = true
+      }
+    }
+    if (collidersChanged) this.world.propagateModifiedBodyPositionsToColliders()
   }
 
   update(focusPos: Vec, forceFull = false) {
@@ -614,7 +866,9 @@ export class ScatterChunkManager {
       ) {
         continue
       }
-      for (const b of ch.boulders) {
+      for (let i = 0; i < ch.boulders.length; i++) {
+        if (ch.boulderDestroyed?.[i]) continue
+        const b = ch.boulders[i]
         if (Math.abs(b.x - cx) > halfExtent || Math.abs(b.z - cz) > halfExtent) continue
         const hw = b.rx * 0.72
         const hd = b.rz * 0.72

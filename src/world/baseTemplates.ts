@@ -180,6 +180,8 @@ export type BuiltMinorPoiCell = {
   hlodRoot: T.Group
   intactRoot: T.Group
   colliders: R.Collider[]
+  intactColliderHandles: Set<number>
+  carvableBoxes: CarvableBoxSpec[]
   cover: CoverObstacle[]
   navObstacles: StaticBox[]
   props: PropSpawnSpec[]
@@ -301,6 +303,7 @@ export function buildOpenWorldBaseCell(
         d,
         yaw: yaw + localYaw,
         isBase: !isHome,
+        streamZoneId: bp.id,
       })
     }
     return col
@@ -350,6 +353,9 @@ export function buildOpenWorldBaseCell(
     box(st, mat, lx, ly + 1.4, lz, w, 2.8, d)
     box(st, steel, lx, ly + 2.84, lz, w + 0.08, 0.08, d + 0.08)
     addLocalCollider(intactColliders, lx, ly + 1.4, lz, w, 2.8, d, 0, true, true)
+    const cBox = carvableBoxes[carvableBoxes.length - 1]
+    cBox.structureMaterial = 'metal'
+    cBox.collapsePad = 0.12
     const wp = toW(lx, ly, lz)
     navObstacles.push({ x: wp.x, z: wp.z, halfW: w * 0.5 + 0.15, halfD: d * 0.5 + 0.15, yaw, height: 2.85, minY: cy + ly })
     if (addCover) {
@@ -380,6 +386,21 @@ export function buildOpenWorldBaseCell(
     flag.castShadow = false
     const beacon = box(intactRoot, beaconMat, lx, height + 0.75, lz, 0.48, 0.48, 0.48)
     beacon.castShadow = false
+    const mastW = toW(lx, height * 0.5 + 0.8, lz)
+    carvableBoxes.push({
+      x: mastW.x,
+      y: mastW.y,
+      z: mastW.z,
+      w: 1.2,
+      h: height,
+      d: 1.2,
+      yaw,
+      isBase: !isHome,
+      visualOnly: true,
+      structureMaterial: 'metal',
+      attachedObjects: [flag, beacon],
+      streamZoneId: bp.id,
+    })
     return flag
   }
 
@@ -454,20 +475,24 @@ export function buildOpenWorldBaseCell(
     )
     novaHeatUniform.value = 0
     ownedMats.push(novaMat)
-    const rings = 14
-    const segs = 32
+    const rings = 20
+    const segs = 64
     const verts: number[] = []
     const uvs: number[] = []
     const idx: number[] = []
     verts.push(0, -novaDepth, 0)
     uvs.push(0.5, 0.5)
+    const lipExt = 3.2
     for (let r = 1; r <= rings; r++) {
-      const t = r / rings
-      const rad = t * (novaRadius + 2.4)
+      // Exact world-meter rim collar so ALL base tiers (17.5m..38m) arch cleanly over the 1.33m terrain cutout grid!
+      const rad =
+        r <= rings - 5
+          ? (r / (rings - 5)) * novaRadius
+          : novaRadius + ((r - (rings - 5)) / 5) * lipExt
       const bowlY =
-        t <= 0.88
-          ? -novaDepth * Math.cos((t / 0.88) * Math.PI * 0.5)
-          : (1 - (t - 0.88) / 0.12) * 0.45 - 0.02
+        rad <= novaRadius
+          ? -novaDepth * Math.cos((rad / novaRadius) * Math.PI * 0.5) + (rad / novaRadius) * 0.06
+          : 0.06 - Math.pow((rad - novaRadius) / lipExt, 2.2) * 0.14
       for (let s = 0; s < segs; s++) {
         const a = (s / segs) * Math.PI * 2
         const px = Math.cos(a) * rad
@@ -627,6 +652,8 @@ export function buildOpenWorldBaseCell(
     addWall(st, steel, 0, 3.65, -5.5, 14.2, 0.3, 10.8, false)
     const banner = box(intactRoot, bannerMat, 0, 3.45, -0.05, 8.8, 0.42, 0.1)
     banner.castShadow = false
+    carvableBoxes[carvableBoxes.length - 1].structureMaterial = 'metal'
+    carvableBoxes[carvableBoxes.length - 1].attachedObjects = [banner]
     addContainer(st, -13.5, 0, 8, true, grey)
     addContainer(st, 13.5, 0, 8, true, rust)
     addBarrierAt(-5.5, 12.5, 0.14)
@@ -700,6 +727,8 @@ export function buildOpenWorldBaseCell(
     addWall(st, steel, 0, 3.95, -4, 19.4, 0.32, 15, false)
     const banner = box(intactRoot, bannerMat, 0, 3.7, 3.55, 11.5, 0.44, 0.1)
     banner.castShadow = false
+    carvableBoxes[carvableBoxes.length - 1].structureMaterial = 'metal'
+    carvableBoxes[carvableBoxes.length - 1].attachedObjects = [banner]
     addContainer(st, -17, 0, 10, true, olive)
     addContainer(st, 17, 0, 10, true, grey)
     addContainer(st, 16, 0, -12, false, rust)
@@ -805,6 +834,8 @@ export function buildOpenWorldBaseCell(
     addWall(st, steel, 0, 3.95, -4, 17.4, 0.32, 15, false)
     const banner = box(intactRoot, bannerMat, 0, 3.7, 3.55, 10.6, 0.44, 0.1)
     banner.castShadow = false
+    carvableBoxes[carvableBoxes.length - 1].structureMaterial = 'metal'
+    carvableBoxes[carvableBoxes.length - 1].attachedObjects = [banner]
 
     addContainer(st, 16, 0, 12, false, rust)
     addContainer(st, 17, 0, -14, true, grey)
@@ -898,6 +929,21 @@ export function buildOpenWorldBaseCell(
       twBanner.castShadow = false
       const twFlood = box(intactRoot, floodMat, tx, 10.3, tz + 2.12, 2.4, 0.26, 0.14)
       twFlood.castShadow = false
+      const twCabW = toW(tx, 10.75, tz)
+      carvableBoxes.push({
+        x: twCabW.x,
+        y: twCabW.y,
+        z: twCabW.z,
+        w: 4.8,
+        h: 5.7,
+        d: 4.8,
+        yaw,
+        isBase: true,
+        visualOnly: true,
+        structureMaterial: 'metal',
+        attachedObjects: [twBeacon, twBanner, twFlood],
+        streamZoneId: bp.id,
+      })
       const bW = toW(tx, 13.7, tz)
       beacons.push([bW.x, bW.y, bW.z])
       const lW = toW(s * 7.6, 5.9, 36.2)
@@ -938,6 +984,8 @@ export function buildOpenWorldBaseCell(
     addWall(st, steel, 0, 7.25, -24.5, 37, 0.35, 10.8, false)
     const citBanner = box(intactRoot, bannerMat, 0, 7.05, -19.05, 18, 0.46, 0.12)
     citBanner.castShadow = false
+    carvableBoxes[carvableBoxes.length - 1].structureMaterial = 'metal'
+    carvableBoxes[carvableBoxes.length - 1].attachedObjects = [citBanner]
     // Twin smooth ramps (x = +-20, rising from y=0 at z=-4 to y=3.6 at z=-20) — kept in separate noCarve group!
     const slopeAngle = Math.atan2(3.6, 16)
     const rampLen = Math.hypot(16, 3.6)
@@ -1304,6 +1352,8 @@ export function buildMinorPoiCell(
   const ownedGeos: T.BufferGeometry[] = []
   const ownedMats: T.Material[] = [beaconMat, hlodBeaconMat]
   const colliders: R.Collider[] = []
+  const intactColliderHandles = new Set<number>()
+  const carvableBoxes: CarvableBoxSpec[] = []
   const cover: CoverObstacle[] = []
   const navObstacles: StaticBox[] = []
   const props: PropSpawnSpec[] = []
@@ -1319,23 +1369,64 @@ export function buildMinorPoiCell(
     h: number,
     d: number,
     lowCover = false,
+    opts?: { carvable?: boolean; material?: 'concrete' | 'metal'; collapsePad?: number; conformTerrain?: boolean },
   ) => {
-    box(g, mat, lx, ly, lz, w, h, d)
-    const wp = toW(lx, ly, lz)
+    const wp0 = toW(lx, ly, lz)
+    const groundDelta = opts?.conformTerrain ? sampleTerrainHeight(wp0.x, wp0.z) - cy : 0
+    const footSink = opts?.conformTerrain ? 0.35 : 0
+    const effH = h + footSink
+    const effLy = ly + groundDelta - footSink * 0.5
+    box(g, mat, lx, effLy, lz, w, effH, d)
+    const wp = toW(lx, effLy, lz)
     const q = { x: 0, y: Math.sin(yaw * 0.5), z: 0, w: Math.cos(yaw * 0.5) }
     const col = world.createCollider(
-      R.ColliderDesc.cuboid(w * 0.5, h * 0.5, d * 0.5).setTranslation(wp.x, wp.y, wp.z).setRotation(q),
+      R.ColliderDesc.cuboid(w * 0.5, effH * 0.5, d * 0.5).setTranslation(wp.x, wp.y, wp.z).setRotation(q),
     )
     colliders.push(col)
-    navObstacles.push({ x: wp.x, z: wp.z, halfW: w * 0.5 + 0.14, halfD: d * 0.5 + 0.14, yaw, height: h, minY: cy })
-    cover.push({ id: coverIdRef.next++, x: wp.x, z: wp.z, halfW: w * 0.5, halfD: d * 0.5, yaw, low: lowCover, y: cy })
+    intactColliderHandles.add(col.handle)
+    if (opts?.carvable !== false) {
+      carvableBoxes.push({
+        collider: col,
+        x: wp.x,
+        y: wp.y,
+        z: wp.z,
+        w,
+        h: effH,
+        d,
+        yaw,
+        isBase: false,
+        structureMaterial: opts?.material ?? 'concrete',
+        collapsePad: opts?.collapsePad,
+        streamZoneId: bp.id,
+      })
+    }
+    navObstacles.push({
+      x: wp.x,
+      z: wp.z,
+      halfW: w * 0.5 + 0.14,
+      halfD: d * 0.5 + 0.14,
+      yaw,
+      height: h,
+      minY: cy + groundDelta,
+    })
+    cover.push({
+      id: coverIdRef.next++,
+      x: wp.x,
+      z: wp.z,
+      halfW: w * 0.5,
+      halfD: d * 0.5,
+      yaw,
+      low: lowCover,
+      y: cy + groundDelta,
+    })
   }
 
   const st = group(intactRoot)
+  const noCarveSt = group(intactRoot)
   let salvagePos: Vec | undefined
 
   if (bp.kind === 'roadblock') {
-    // Upgraded Fortified Highway Toll-Gantry (overhead truss, twin guard booths, destructible barrels & capturable flag!)
+    // Upgraded Fortified Highway Toll-Gantry (carvable booths & barriers + collapsible overhead steel gantry!)
     addBox(st, concrete, -4.6, 0.65, 0, 3.6, 1.3, 0.85, true)
     addBox(st, concrete, 4.6, 0.65, 0, 3.6, 1.3, 0.85, true)
     addBox(st, darkConcrete, -8.5, 1.5, -2.2, 3.4, 3.0, 3.4, false)
@@ -1349,8 +1440,53 @@ export function buildMinorPoiCell(
     decal(st, stripes, 4.6, 0.9, 0.45, 3.2, 0.25)
     decal(st, stripes, 0, 5.55, -1.6, 9.2, 0.26)
     cylinder(st, galv, -8.5, 7.2, -2.2, 0.08, 3.4, 8)
-    box(intactRoot, beaconMat, -8.5, 9.0, -2.2, 0.42, 0.42, 0.42).castShadow = false
-    box(intactRoot, beaconMat, 0, 6.2, -2.2, 2.4, 0.18, 0.24).castShadow = false
+    const mastBeacon = box(intactRoot, beaconMat, -8.5, 9.0, -2.2, 0.42, 0.42, 0.42)
+    mastBeacon.castShadow = false
+    const gantryBeacon = box(intactRoot, beaconMat, 0, 6.2, -2.2, 2.4, 0.18, 0.24)
+    gantryBeacon.castShadow = false
+    for (const sx of [-8.5, 8.5]) {
+      const colW = toW(sx, 4.2, -2.2)
+      carvableBoxes.push({
+        x: colW.x,
+        y: colW.y,
+        z: colW.z,
+        w: 0.72,
+        h: 2.85,
+        d: 0.72,
+        yaw,
+        visualOnly: true,
+        structureMaterial: 'metal',
+        streamZoneId: bp.id,
+      })
+    }
+    const trussW = toW(0, 5.58, -2.1)
+    carvableBoxes.push({
+      x: trussW.x,
+      y: trussW.y,
+      z: trussW.z,
+      w: 18.0,
+      h: 0.92,
+      d: 1.4,
+      yaw,
+      visualOnly: true,
+      structureMaterial: 'metal',
+      attachedObjects: [gantryBeacon],
+      streamZoneId: bp.id,
+    })
+    const mastW = toW(-8.5, 7.2, -2.2)
+    carvableBoxes.push({
+      x: mastW.x,
+      y: mastW.y,
+      z: mastW.z,
+      w: 0.55,
+      h: 3.55,
+      d: 0.55,
+      yaw,
+      visualOnly: true,
+      structureMaterial: 'metal',
+      attachedObjects: [mastBeacon],
+      streamZoneId: bp.id,
+    })
     const p1 = toW(-2.2, 0, -1.5)
     const p2 = toW(2.2, 0, -1.5)
     props.push([p1.x, p1.z, cy, 1], [p2.x, p2.z, cy, 1])
@@ -1360,44 +1496,70 @@ export function buildMinorPoiCell(
     box(hlodRoot, steel, 0, 5.5, -2.2, 17.8, 1.0, 1.2).castShadow = false
     box(hlodRoot, hlodBeaconMat, 0, 8.4, -2.2, 0.85, 0.85, 0.85).castShadow = false
   } else if (bp.kind === 'watchtower') {
-    // Upgraded Overwatch Sniper Tower with floodlight balcony, radar mast & fortified perimeter
-    addBox(st, darkConcrete, 0, 3.2, 0, 3.8, 6.4, 3.8, false)
+    // Upgraded Overwatch Sniper Tower: blast or undermine the concrete shaft -> entire guardhouse cab + radar mast collapse!
+    addBox(st, darkConcrete, 0, 2.95, 0, 3.8, 6.9, 3.8, false)
     box(st, steel, 0, 6.55, 0, 5.2, 0.32, 5.2)
     box(st, darkWall, 0, 7.65, 0, 4.0, 2.0, 4.0)
     box(st, steel, 0, 8.75, 0, 5.4, 0.26, 5.4)
     cylinder(st, galv, 0, 10.6, 0, 0.1, 3.6, 8)
     box(st, steel, 0.7, 10.9, 0, 1.4, 0.85, 0.18)
-    box(intactRoot, beaconMat, 0, 12.6, 0, 0.46, 0.46, 0.46).castShadow = false
-    addBox(st, concrete, -4.8, 0.6, 3.6, 3.2, 1.2, 0.85, true)
-    addBox(st, concrete, 4.8, 0.6, 3.6, 3.2, 1.2, 0.85, true)
-    addBox(st, concrete, 0, 0.6, -4.8, 4.2, 1.2, 0.85, true)
+    const towerBeacon = box(intactRoot, beaconMat, 0, 12.6, 0, 0.46, 0.46, 0.46)
+    towerBeacon.castShadow = false
+    const cabW = toW(0, 9.4, 0)
+    carvableBoxes.push({
+      x: cabW.x,
+      y: cabW.y,
+      z: cabW.z,
+      w: 5.5,
+      h: 6.2,
+      d: 5.5,
+      yaw,
+      visualOnly: true,
+      structureMaterial: 'metal',
+      attachedObjects: [towerBeacon],
+      streamZoneId: bp.id,
+    })
+    addBox(st, concrete, -4.8, 0.6, 3.6, 3.2, 1.2, 0.85, true, { conformTerrain: true })
+    addBox(st, concrete, 4.8, 0.6, 3.6, 3.2, 1.2, 0.85, true, { conformTerrain: true })
+    addBox(st, concrete, 0, 0.6, -4.8, 4.2, 1.2, 0.85, true, { conformTerrain: true })
     const p1 = toW(4.2, 0, -1.2)
-    props.push([p1.x, p1.z, cy, 1])
+    props.push([p1.x, p1.z, sampleTerrainHeight(p1.x, p1.z), 1])
     box(hlodRoot, darkConcrete, 0, 4.4, 0, 4.4, 8.8, 4.4).castShadow = false
     box(hlodRoot, hlodBeaconMat, 0, 12.2, 0, 0.88, 0.88, 0.88).castShadow = false
   } else if (bp.kind === 'crashed_pod') {
-    // Tilted smoking Aegis drop-pod wreck + interactive salvage crate!
-    const podTilt = group(st, 0, 1.0, 0)
+    // Tilted smoking Aegis drop-pod wreck + interactive salvage crate (kept noCarve so salvage stays reachable)
+    const podTilt = group(noCarveSt, 0, 1.0, 0)
     podTilt.rotation.set(0.55, 0.4, -0.35)
     cylinder(podTilt, cyanArmor, 0, 0, 0, 1.2, 3.2, 10)
     cylinder(podTilt, darkWall, 0, 1.8, 0, 0.85, 0.9, 10)
     const wp = toW(0, 1.0, 0)
     const col = world.createCollider(R.ColliderDesc.cuboid(1.4, 1.2, 1.4).setTranslation(wp.x, wp.y, wp.z))
     colliders.push(col)
+    intactColliderHandles.add(col.handle)
     navObstacles.push({ x: wp.x, z: wp.z, halfW: 1.6, halfD: 1.6, yaw, height: 2.2, minY: cy })
     cover.push({ id: coverIdRef.next++, x: wp.x, z: wp.z, halfW: 1.4, halfD: 1.4, yaw, low: true, y: cy })
-    box(st, yellow, 2.4, 0.45, 1.6, 1.2, 0.9, 0.9)
-    box(intactRoot, beaconMat, 2.4, 1.25, 1.6, 0.34, 0.34, 0.34).castShadow = false
+    box(noCarveSt, yellow, 2.4, 0.45, 1.6, 1.2, 0.9, 0.9)
+    const podBeacon = box(noCarveSt, beaconMat, 2.4, 1.25, 1.6, 0.34, 0.34, 0.34)
+    podBeacon.castShadow = false
     salvagePos = toW(2.4, 0, 1.6)
     box(hlodRoot, cyanArmor, 0, 1.2, 0, 2.8, 2.4, 2.8).castShadow = false
     box(hlodRoot, hlodBeaconMat, 0, 4.5, 0, 0.72, 0.72, 0.72).castShadow = false
   } else {
-    // Hidden Syndicate Supply Cache (container + fortified crates + barrels + salvage!)
-    addBox(st, rust, -3.2, 1.4, 0, 6.0, 2.8, 2.8, false)
-    addBox(st, grey, 3.4, 1.4, -1.8, 2.8, 2.8, 5.4, false)
-    addBox(st, concrete, 0.5, 0.6, 4.2, 4.2, 1.2, 0.8, true)
-    box(st, yellow, 0.2, 0.55, -0.8, 1.6, 1.1, 1.2)
-    box(intactRoot, beaconMat, 0.2, 1.55, -0.8, 0.38, 0.38, 0.38).castShadow = false
+    // Hidden Syndicate Supply Cache (carvable containers & concrete cover + protected salvage crate!)
+    addBox(st, rust, -3.2, 1.4, 0, 6.0, 2.8, 2.8, false, {
+      material: 'metal',
+      collapsePad: 0.12,
+      conformTerrain: true,
+    })
+    addBox(st, grey, 3.4, 1.4, -1.8, 2.8, 2.8, 5.4, false, {
+      material: 'metal',
+      collapsePad: 0.12,
+      conformTerrain: true,
+    })
+    addBox(st, concrete, 0.5, 0.6, 4.2, 4.2, 1.2, 0.8, true, { conformTerrain: true })
+    box(noCarveSt, yellow, 0.2, 0.55, -0.8, 1.6, 1.1, 1.2)
+    const cacheBeacon = box(noCarveSt, beaconMat, 0.2, 1.55, -0.8, 0.38, 0.38, 0.38)
+    cacheBeacon.castShadow = false
     salvagePos = toW(0.2, 0, -0.8)
     const p1 = toW(-2.0, 0, 3.0)
     const p2 = toW(3.5, 0, 3.2)
@@ -1408,9 +1570,11 @@ export function buildMinorPoiCell(
 
   bake(st)
   freezeStatic(st)
-  intactRoot.traverse((o) => {
+  bake(noCarveSt)
+  noCarveSt.traverse((o) => {
     if (o instanceof T.Mesh) o.userData.noCarve = true
   })
+  freezeStatic(noCarveSt)
   hlodRoot.traverse((o) => {
     if (o instanceof T.Mesh) o.userData.noCarve = true
   })
@@ -1432,6 +1596,8 @@ export function buildMinorPoiCell(
     hlodRoot,
     intactRoot,
     colliders,
+    intactColliderHandles,
+    carvableBoxes,
     cover,
     navObstacles,
     props,

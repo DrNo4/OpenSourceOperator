@@ -4,9 +4,17 @@ export type BatchMaterialKind = 'matte' | 'metal' | 'polymer' | 'fabric' | 'skin
 
 export type WorldSurfaceStyle = 'sand' | 'stone' | 'paint' | 'slab' | 'metal' | 'strata' | 'terrain'
 
+export const TERRAIN_CRATER_TEX_W = 128
+export const TERRAIN_CRATER_TEX_H = 4
+export const MAX_GPU_TERRAIN_CRATERS = 128
+export const MAX_GPU_BASE_CUTOUTS = 8
+
 export type WorldSurfaceOptions = {
   splatMap?: T.DataTexture
   uTime?: { value: number }
+  craterTex?: T.DataTexture
+  uCraterCount?: { value: number }
+  uCutoutCount?: { value: number }
 }
 
 // Shared desert sun direction (aligned across desert sky, shadow directional light, world shaders, and viewmodel!)
@@ -67,13 +75,22 @@ export function enhanceWorldSurfaceMaterial(
   opts?: WorldSurfaceOptions,
 ) {
   const hasSplat = style === 'terrain' && !!opts?.splatMap
+  const hasCraters = hasSplat && !!opts?.craterTex
   mat.customProgramCacheKey = () =>
-    _softwareRenderMode ? '' : `oso-world-surface-v2-${style}${hasSplat ? '-splat' : ''}`
+    _softwareRenderMode
+      ? ''
+      : `oso-world-surface-v3-${style}${hasSplat ? '-splat' : ''}${hasCraters ? '-craters' : ''}`
   mat.onBeforeCompile = (shader) => {
     if (_softwareRenderMode) return
     if (hasSplat) {
       shader.uniforms.uOsoTerrainSplat = { value: opts!.splatMap }
       shader.uniforms.uOsoTime = opts!.uTime ?? { value: 0 }
+    }
+    if (hasCraters) {
+      shader.uniforms.uOsoTerrainCraterTex = { value: opts!.craterTex }
+      shader.uniforms.uOsoCraterCount = opts!.uCraterCount ?? { value: 0 }
+      shader.uniforms.uOsoCutoutCount = opts!.uCutoutCount ?? { value: 0 }
+      shader.uniforms.uOsoSunDir = { value: SUN_DIRECTION }
     }
 
     shader.vertexShader = shader.vertexShader
@@ -81,7 +98,13 @@ export function enhanceWorldSurfaceMaterial(
         '#include <common>',
         `#include <common>
         varying vec3 vOsoWorldPos;
-        varying vec3 vOsoWorldNorm;`,
+        varying vec3 vOsoWorldNorm;${
+          hasCraters
+            ? `
+        attribute float aCraterProx;
+        varying float vOsoCraterProx;`
+            : ''
+        }`,
       )
       .replace(
         '#include <project_vertex>',
@@ -96,7 +119,12 @@ export function enhanceWorldSurfaceMaterial(
         #ifdef USE_INSTANCING
           osoNm = osoNm * mat3(instanceMatrix);
         #endif
-        vOsoWorldNorm = normalize(osoNm * objectNormal);`,
+        vOsoWorldNorm = normalize(osoNm * objectNormal);${
+          hasCraters
+            ? `
+        vOsoCraterProx = aCraterProx;`
+            : ''
+        }`,
       )
 
     const styleCode =
@@ -209,7 +237,261 @@ export function enhanceWorldSurfaceMaterial(
 
           // Subtle silica sparkle on dry sunlit sand
           float silica = smoothstep(0.90, 0.995, osoHash31(floor(wp * 34.0))) * 0.26 * flatMask * (1.0 - smoothstep(0.45, 0.65, roadVal));
-          osoRoughMod += mix(-0.06, 0.09, fine) - silica;
+          osoRoughMod += mix(-0.06, 0.09, fine) - silica;${
+            hasCraters
+              ? /* glsl */ `
+
+          // Per-pixel Forever War Nova Obsidian & Concussive HE Landscape Crater Shading!
+          // Runs AFTER sand/arroyo/alkali/strata/highway passes so craters visibly glass & char EVERY biome!
+          if (vOsoCraterProx > 0.001 && (uOsoCraterCount > 0 || uOsoCutoutCount > 0)) {
+            float bestDep = 1.0;
+            float winMode = 0.0;
+            float winHeat = 0.0;
+            float winSeed = 1.0;
+            float winR = 4.0;
+            float winDepth = 1.5;
+            float winRNorm = 1.0;
+            vec2 winCenter = vec2(0.0);
+            vec3 winCraterN = wn;
+
+            float heSootHalo = 0.0;
+            float heRimGlow = 0.0;
+            float novaHalo = 0.0;
+            float novaLipCore = 0.0;
+            float novaRimGlow = 0.0;
+            float novaRimHeat = 0.0;
+
+            for (int ci = 0; ci < ${MAX_GPU_TERRAIN_CRATERS}; ci++) {
+              if (ci >= uOsoCraterCount) break;
+              vec4 c0 = osoTerrCraterGeom(uOsoTerrainCraterTex, ci);
+              float cRad = c0.z;
+              if (cRad < 0.4) continue;
+              vec2 cd = wp.xz - c0.xy;
+              float cLim = cRad * 1.72 + 0.6;
+              float dSq = dot(cd, cd);
+              if (dSq > cLim * cLim) continue;
+              vec4 c1 = osoTerrCraterMeta(uOsoTerrainCraterTex, ci);
+              float cMode = c1.x;
+              float cHeat = c1.y;
+              float cSeed = c1.z;
+              float cDepth = c0.w;
+              float dist = sqrt(dSq);
+
+              if (cMode > 1.5) {
+                // Forever War Nova: razor-sharp constant-curvature spherical obsidian bowl + thermal-flash scorch apron
+                float u = dist / max(0.25, cRad);
+                if (u < 1.0) {
+                  float rCap = (cRad * cRad + cDepth * cDepth) / max(0.001, 2.0 * cDepth);
+                  float yCap = rCap - cDepth;
+                  float under = max(0.0001, rCap * rCap - dSq);
+                  float dep = min(0.0, yCap - sqrt(under));
+                  if (dep < bestDep) {
+                    bestDep = dep;
+                    winMode = 2.0;
+                    winHeat = cHeat;
+                    winSeed = cSeed;
+                    winR = cRad;
+                    winDepth = cDepth;
+                    winRNorm = u;
+                    winCenter = c0.xy;
+                    vec3 spN = normalize(vec3(-cd.x, sqrt(under), -cd.y));
+                    winCraterN = normalize(spN + vec3(wn.x, 0.0, wn.z) * 0.14);
+                  }
+                } else {
+                  float edgeDist = dist - cRad;
+                  float haloSpan = clamp(cRad * 0.36, 1.35, 4.4);
+                  if (edgeDist < haloSpan) {
+                    float nAng = dSq > 1e-10 ? atan(cd.y, cd.x) : 0.0;
+                    float flashRays = 0.78 + 0.22 * (sin(nAng * 17.0 + cSeed * 1.4) * 0.5 + 0.5);
+                    float rimF = (1.0 - smoothstep(0.0, haloSpan, edgeDist)) * flashRays;
+                    float lipF = 1.0 - smoothstep(0.0, min(0.45, haloSpan * 0.32), edgeDist);
+                    novaHalo = max(novaHalo, rimF);
+                    novaLipCore = max(novaLipCore, lipF);
+                    if (cHeat > 0.01 && edgeDist < 0.28) {
+                      float eg = (1.0 - smoothstep(0.0, 0.26, edgeDist)) * cHeat;
+                      if (eg > novaRimGlow) {
+                        novaRimGlow = eg;
+                        novaRimHeat = cHeat;
+                      }
+                    }
+                  }
+                }
+              } else if (cMode > 0.5) {
+                // High Explosive: jagged multi-harmonic crater pit + dramatic radial blast soot streaks!
+                float rimFac = osoTerrHeRim(cd, cSeed);
+                float effR = max(0.25, cRad * rimFac);
+                float u = dist / effR;
+                if (u < 1.0) {
+                  float t = 1.0 - u * u;
+                  float dep = -cDepth * t * (0.44 + 0.56 * t);
+                  if (dep < bestDep) {
+                    bestDep = dep;
+                    winMode = 1.0;
+                    winHeat = cHeat;
+                    winSeed = cSeed;
+                    winR = effR;
+                    winDepth = cDepth;
+                    winRNorm = u;
+                    winCenter = c0.xy;
+                    float dhdr = (2.0 * u / effR) * cDepth * (0.44 + 1.12 * t);
+                    vec2 dir2 = dist > 0.001 ? (cd / dist) : vec2(0.0);
+                    vec3 paraN = normalize(vec3(-dir2.x * dhdr, 1.0, -dir2.y * dhdr));
+                    winCraterN = normalize(mix(wn, paraN, 0.62));
+                  }
+                } else if (u < 1.82) {
+                  float ang = dSq > 1e-10 ? atan(cd.y, cd.x) : 0.0;
+                  float raysA = sin(ang * 11.0 + cSeed * 1.9) * 0.5 + 0.5;
+                  float raysB = sin(ang * 23.0 - cSeed * 3.1) * 0.5 + 0.5;
+                  float rayMod = raysA * 0.62 + raysB * 0.38;
+                  float reach = 1.48 + 0.34 * rayMod;
+                  float soot = (1.0 - smoothstep(1.0, reach, u)) * (0.78 + 0.22 * rayMod);
+                  heSootHalo = max(heSootHalo, soot);
+                  if (cHeat > 0.01 && (dist - effR) < 0.36) {
+                    float eg = (1.0 - smoothstep(0.0, 0.34, dist - effR)) * cHeat * cHeat;
+                    heRimGlow = max(heRimGlow, eg);
+                  }
+                }
+              }
+            }
+
+            // Base Nova Mega-Crater Cutout Outer Seared Obsidian Rim Halo
+            for (int bi = 0; bi < ${MAX_GPU_BASE_CUTOUTS}; bi++) {
+              if (bi >= uOsoCutoutCount) break;
+              vec4 bc = osoTerrBaseCutout(uOsoTerrainCraterTex, bi);
+              float bRad = bc.z;
+              if (bRad < 1.0) continue;
+              vec2 bd = wp.xz - bc.xy;
+              float bMax = bRad + 5.2;
+              float bdSq = dot(bd, bd);
+              if (bdSq > bMax * bMax) continue;
+              float bDist = sqrt(bdSq);
+              float bHalo = 1.0 - smoothstep(bRad - 0.2, bRad + 4.8, bDist);
+              float bLip = 1.0 - smoothstep(bRad - 0.2, bRad + 1.05, bDist);
+              novaHalo = max(novaHalo, bHalo);
+              novaLipCore = max(novaLipCore, bLip);
+              if (bc.w > 0.01 && bDist > bRad - 0.45 && bDist < bRad + 0.72) {
+                float edgeBand = smoothstep(bRad - 0.45, bRad + 0.05, bDist) * (1.0 - smoothstep(bRad + 0.05, bRad + 0.65, bDist));
+                float eg = edgeBand * bc.w;
+                if (eg > novaRimGlow) {
+                  novaRimGlow = eg;
+                  novaRimHeat = bc.w;
+                }
+              }
+            }
+
+            // 1. Apply outer blast halos FIRST (scorching cleanly over roads, salt flats, dunes & strata!)
+            if (heSootHalo > 0.005 && winMode < 0.5) {
+              float ashN = osoVNoise3(wp * 3.8);
+              vec3 sootCol = mix(vec3(0.016, 0.013, 0.011), vec3(0.068, 0.048, 0.034), ashN * 0.62);
+              diffuseColor.rgb = mix(diffuseColor.rgb, sootCol, clamp(heSootHalo * 0.94, 0.0, 0.95));
+              osoRoughMod = mix(osoRoughMod, 0.08, heSootHalo);
+              osoBumpH += heSootHalo * (ashN - 0.45) * 0.105;
+              if (heRimGlow > 0.01) {
+                float rimEmber = smoothstep(0.45, 0.85, ashN) * heRimGlow * heRimGlow;
+                osoCraterGlow += vec3(1.95, 0.34, 0.03) * (rimEmber * 0.42);
+              }
+            }
+            if (novaHalo > 0.005 && winMode < 0.5) {
+              float fuseN = osoVNoise3(wp * 5.8);
+              vec3 scorchApron = mix(vec3(0.020, 0.017, 0.016), vec3(0.095, 0.062, 0.034), fuseN * 0.55);
+              vec3 fusedGlass = mix(scorchApron, vec3(0.006, 0.007, 0.010), novaLipCore * 0.85);
+              float mask = clamp(novaHalo * 0.88 + novaLipCore * 0.30, 0.0, 0.98);
+              diffuseColor.rgb = mix(diffuseColor.rgb, fusedGlass, mask);
+              osoCraterMatBlend = max(osoCraterMatBlend, mask * 0.90);
+              osoCraterRough = mix(0.76, 0.34, novaLipCore);
+              osoCraterMetal = mix(0.03, 0.08, novaLipCore);
+              if (novaRimGlow > 0.01) {
+                vec3 hotRim = mix(vec3(1.55, 0.34, 0.04), vec3(0.45, 1.35, 1.85), clamp(novaRimHeat * 2.2 - 1.45, 0.0, 1.0));
+                osoCraterGlow += hotRim * (novaRimGlow * novaRimGlow * (0.28 + 0.42 * fuseN));
+              }
+            }
+
+            // 2. Apply Winning Interior Crater PBR Material (overrides strata/tarmac/salt 100%!)
+            if (winMode > 1.5) {
+              // FOREVER WAR VITRIFIED SATIN PITCH-BLACK VOLCANIC OBSIDIAN HEMISPHERE!
+              float depthBelow = max(0.0, -bestDep);
+              float crN1 = osoVNoise3(wp * 1.35 + vec3(winSeed));
+              float crN2 = osoVNoise3(wp * 5.6 - vec3(winSeed));
+              float crFine = osoVNoise3(wp * 16.5);
+              float ringWave = sin(winRNorm * 32.0 + crN1 * 3.4) * 0.5 + 0.5;
+              vec2 wD = wp.xz - winCenter;
+              float wAng = dot(wD, wD) > 1e-10 ? atan(wD.y, wD.x) : 0.0;
+              float radialFlow = sin(wAng * 18.0 + crN1 * 5.0) * 0.5 + 0.5;
+
+              vec3 obsCore = vec3(0.004, 0.005, 0.008);
+              vec3 obsGlaze = vec3(0.028, 0.029, 0.038);
+              vec3 fusedRim = vec3(0.115, 0.070, 0.032);
+              vec3 col = mix(obsCore, obsGlaze, ringWave * 0.44 + crN2 * 0.32 + radialFlow * 0.24);
+              float rimCrust = smoothstep(0.90, 1.0, winRNorm) * (1.0 - clamp(depthBelow / 0.42, 0.0, 1.0));
+              col = mix(col, fusedRim, rimCrust * 0.78);
+              col *= 0.80 + 0.40 * crFine;
+              diffuseColor.rgb = col;
+
+              osoCraterMatBlend = 1.0;
+              osoCraterRough = clamp(0.34 + crN2 * 0.16 + rimCrust * 0.34 + (1.0 - ringWave) * 0.10, 0.32, 0.84);
+              osoCraterMetal = mix(0.08, 0.02, rimCrust);
+              osoBumpH = (ringWave * 0.42 + crN2 * 0.30 + crFine * 0.16) * 0.032;
+              osoCraterWorldN = winCraterN;
+              osoCraterNormBlend = 0.88;
+
+              // Analytic desert-rim crescent sun shadow sweeping across the obsidian hemisphere!
+              if (depthBelow > 0.03 && uOsoSunDir.y > 0.05) {
+                float tExit = depthBelow / uOsoSunDir.y;
+                vec2 exitXZ = wp.xz + uOsoSunDir.xz * tExit;
+                float exitR = length(exitXZ - winCenter);
+                osoCraterSunVis = 1.0 - smoothstep(winR - 0.28, winR + 0.18, exitR);
+              }
+              float lipCrease = mix(0.50, 1.0, smoothstep(0.0, 0.22, depthBelow));
+              osoCraterAO = mix(1.0, 0.28, clamp(depthBelow / max(0.8, winDepth), 0.0, 1.0)) * lipCrease;
+
+              if (winHeat > 0.01) {
+                // Sparse, localized, razor-thin glowing plasma/magma fissures etched into dark obsidian core!
+                float crackNet = osoCraterCrack(wp * 0.58 + vec3(winSeed * 0.7));
+                float patchMask = smoothstep(0.42, 0.78, crN1);
+                float ringCrack = pow(ringWave, 9.0) * smoothstep(0.55, 0.88, crN1);
+                float fissure = clamp(crackNet * patchMask * 0.92 + ringCrack * 0.36, 0.0, 1.0);
+                vec3 thermCol = mix(vec3(1.85, 0.34, 0.03), vec3(0.42, 1.38, 1.95), clamp(winHeat * 2.1 - 1.35, 0.0, 1.0));
+                float coreFocus = pow(clamp(1.0 - winRNorm * 0.88, 0.0, 1.0), 1.25) * 0.85 + 0.15;
+                osoCraterGlow += thermCol * (winHeat * winHeat * coreFocus * (0.005 + 1.15 * fissure));
+              }
+            } else if (winMode > 0.5) {
+              // HIGH EXPLOSIVE JAGGED BLASTED EARTH & SCORCHED CRUSHED ROCK CRATER!
+              float depthBelow = max(0.0, -bestDep);
+              float crN1 = osoVNoise3(wp * 1.5 + vec3(winSeed));
+              float crN2 = osoVNoise3(wp * 6.4 - vec3(winSeed));
+              float crGrit = osoVNoise3(wp * 15.0);
+              float rockCrag = osoCraterCrack(wp * 0.95 + vec3(winSeed));
+              vec3 charSoil = mix(vec3(0.014, 0.012, 0.010), vec3(0.135, 0.090, 0.058), smoothstep(0.20, 1.0, winRNorm));
+              diffuseColor.rgb = charSoil * (0.68 + 0.56 * (crN1 * 0.52 + crGrit * 0.48)) * (1.0 - rockCrag * 0.28);
+
+              osoCraterMatBlend = 1.0;
+              osoCraterRough = 0.95;
+              osoCraterMetal = 0.02;
+              osoBumpH = (crN1 * 0.44 + crN2 * 0.42 + crGrit * 0.28 - rockCrag * 0.30) * 0.15;
+              osoCraterWorldN = winCraterN;
+              osoCraterNormBlend = 0.58;
+
+              if (depthBelow > 0.03 && uOsoSunDir.y > 0.05) {
+                float tExit = depthBelow / uOsoSunDir.y;
+                vec2 exitXZ = wp.xz + uOsoSunDir.xz * tExit;
+                float exitR = length(exitXZ - winCenter);
+                osoCraterSunVis = 1.0 - smoothstep(winR - 0.30, winR + 0.22, exitR);
+              }
+              float lipCrease = mix(0.56, 1.0, smoothstep(0.0, 0.22, depthBelow));
+              osoCraterAO = mix(1.0, 0.32, clamp(depthBelow / max(0.75, winDepth), 0.0, 1.0)) * lipCrease;
+
+              if (winHeat > 0.01) {
+                // Realistic localized smoldering red-orange ember pockets & sparse heat cracks near blast core (never a lava lake!)
+                float hotPocket = smoothstep(0.54, 0.86, crN1 * 0.62 + crN2 * 0.38);
+                float crackEmber = osoCraterCrack(wp * 0.85 + vec3(winSeed)) * smoothstep(0.46, 0.80, crN1);
+                float coreFalloff = pow(clamp(1.0 - winRNorm * 0.92, 0.0, 1.0), 1.4);
+                float ember = (crackEmber * 0.72 + hotPocket * 0.42) * coreFalloff * winHeat * winHeat;
+                osoCraterGlow += vec3(2.05, 0.34, 0.03) * ember * 1.15;
+              }
+            }
+          }`
+              : ''
+          }
         `
           : /* glsl */ `
           float macro = osoFbm3(wp * vec3(0.032, 0.05, 0.032));
@@ -353,7 +635,32 @@ export function enhanceWorldSurfaceMaterial(
 
     const terrainUniformDecl = hasSplat
       ? `uniform sampler2D uOsoTerrainSplat;
-        uniform float uOsoTime;`
+        uniform float uOsoTime;${
+          hasCraters
+            ? `
+        varying float vOsoCraterProx;
+        uniform sampler2D uOsoTerrainCraterTex;
+        uniform int uOsoCraterCount;
+        uniform int uOsoCutoutCount;
+        uniform vec3 uOsoSunDir;
+        vec4 osoTerrCraterGeom(sampler2D tex, int i) {
+          return texture2D(tex, vec2((float(i) + 0.5) / ${TERRAIN_CRATER_TEX_W.toFixed(1)}, 0.125));
+        }
+        vec4 osoTerrCraterMeta(sampler2D tex, int i) {
+          return texture2D(tex, vec2((float(i) + 0.5) / ${TERRAIN_CRATER_TEX_W.toFixed(1)}, 0.375));
+        }
+        vec4 osoTerrBaseCutout(sampler2D tex, int i) {
+          return texture2D(tex, vec2((float(i) + 0.5) / ${TERRAIN_CRATER_TEX_W.toFixed(1)}, 0.625));
+        }
+        float osoTerrHeRim(vec2 d, float seed) {
+          float ang = dot(d, d) > 1e-12 ? atan(d.y, d.x) : 0.0;
+          float j = sin(ang * 3.0 + seed * 0.8) * 0.032
+                  + sin(ang * 5.0 + seed * 1.7) * 0.024
+                  + cos(ang * 11.0 - seed * 2.3) * 0.016;
+          return 0.94 + j;
+        }`
+            : ''
+        }`
       : ''
 
     shader.fragmentShader = shader.fragmentShader
@@ -363,14 +670,36 @@ export function enhanceWorldSurfaceMaterial(
         varying vec3 vOsoWorldPos;
         varying vec3 vOsoWorldNorm;
         ${terrainUniformDecl}
-        ${GLSL_HASH_NOISE}`,
+        ${GLSL_HASH_NOISE}${
+          hasCraters
+            ? `
+        float osoCraterCrack(vec3 p) {
+          float a = 1.0 - abs(osoVNoise3(p) * 2.0 - 1.0);
+          float b = 1.0 - abs(osoVNoise3(p * 2.15 + vec3(7.3, 1.9, -4.1)) * 2.0 - 1.0);
+          float c = max(pow(a, 11.0), pow(b, 13.0) * 0.65);
+          return smoothstep(0.45, 0.96, c);
+        }`
+            : ''
+        }`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         float osoRoughMod = 0.0;
         float osoMetalMod = 0.0;
-        float osoBumpH = 0.0;
+        float osoBumpH = 0.0;${
+          hasCraters
+            ? `
+        float osoCraterMatBlend = 0.0;
+        float osoCraterRough = 0.9;
+        float osoCraterMetal = 0.03;
+        float osoCraterSunVis = 1.0;
+        float osoCraterAO = 1.0;
+        float osoCraterNormBlend = 0.0;
+        vec3 osoCraterWorldN = vec3(0.0, 1.0, 0.0);
+        vec3 osoCraterGlow = vec3(0.0);`
+            : ''
+        }
         {
           vec3 wp = vOsoWorldPos;
           vec3 wn = normalize(vOsoWorldNorm);
@@ -380,19 +709,41 @@ export function enhanceWorldSurfaceMaterial(
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = clamp(roughnessFactor + osoRoughMod, 0.06, 0.98);`,
+        roughnessFactor = clamp(roughnessFactor + osoRoughMod, 0.06, 0.98);${
+          hasCraters
+            ? `
+        if (osoCraterMatBlend > 0.001) {
+          roughnessFactor = mix(roughnessFactor, osoCraterRough, osoCraterMatBlend);
+        }`
+            : ''
+        }`,
       )
       .replace(
         '#include <metalnessmap_fragment>',
         `#include <metalnessmap_fragment>
-        metalnessFactor = clamp(metalnessFactor + osoMetalMod, 0.0, 1.0);`,
+        metalnessFactor = clamp(metalnessFactor + osoMetalMod, 0.0, 1.0);${
+          hasCraters
+            ? `
+        if (osoCraterMatBlend > 0.001) {
+          metalnessFactor = mix(metalnessFactor, osoCraterMetal, osoCraterMatBlend);
+        }`
+            : ''
+        }`,
       )
 
     if (hasSplat) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        {
+        {${
+          hasCraters
+            ? `
+          if (osoCraterNormBlend > 0.001) {
+            vec3 cViewN = normalize((viewMatrix * vec4(osoCraterWorldN, 0.0)).xyz);
+            normal = normalize(mix(normal, cViewN, osoCraterNormBlend));
+          }`
+            : ''
+        }
           vec3 vSigmaX = dFdx(-vViewPosition);
           vec3 vSigmaY = dFdy(-vViewPosition);
           vec3 vN = normal;
@@ -406,6 +757,27 @@ export function enhanceWorldSurfaceMaterial(
           }
         }`,
       )
+    }
+
+    if (hasCraters) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+          if (osoCraterSunVis < 0.999) {
+            reflectedLight.directDiffuse *= osoCraterSunVis;
+            reflectedLight.directSpecular *= osoCraterSunVis;
+          }
+          if (osoCraterAO < 0.999) {
+            reflectedLight.indirectDiffuse *= osoCraterAO;
+            reflectedLight.indirectSpecular *= mix(0.45, 1.0, osoCraterAO);
+          }`,
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          totalEmissiveRadiance += osoCraterGlow;`,
+        )
     }
   }
 }

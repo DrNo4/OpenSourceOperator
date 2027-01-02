@@ -42,6 +42,8 @@ export class PoiCellStreamer {
   private lastAnimTime = 0
   private readonly _smokePointsOut: Vec[] = []
   onBaseStreamChanged?: (base: BuiltBaseCell, showIntact: boolean, cratered: boolean) => void
+  onPoiStreamChanged?: (poi: BuiltMinorPoiCell, streamed: boolean) => void
+  onLandmarkStreamChanged?: (landmark: BuiltCorridorLandmarkCell, streamed: boolean) => void
   onBaseGeometryChanged?: (base: BuiltBaseCell) => void
 
   constructor(
@@ -158,6 +160,7 @@ export class PoiCellStreamer {
     p.hlodRoot.visible = !streamed
     p.intactRoot.visible = streamed
     this.setColliders(p.colliders, streamed)
+    this.onPoiStreamChanged?.(p, streamed)
   }
 
   private applyLandmarkStream(l: BuiltCorridorLandmarkCell, streamed: boolean) {
@@ -170,6 +173,7 @@ export class PoiCellStreamer {
     if (l.relayCoreCollider) {
       this.setColliders([l.relayCoreCollider], streamed && !l.relayDestroyed)
     }
+    this.onLandmarkStreamChanged?.(l, streamed && !showRuins)
   }
 
   setLandmarkRelayDestroyed(landmarkId: string, destroyed: boolean) {
@@ -254,7 +258,7 @@ export class PoiCellStreamer {
     const cutouts: TerrainCutoutCircle[] = []
     for (const b of this.bases) {
       if (b.cratered && b.craterStyle === 'nova' && b.novaHoleRadius > 0) {
-        cutouts.push({ cx: b.center.x, cz: b.center.z, radius: b.novaHoleRadius })
+        cutouts.push({ cx: b.center.x, cz: b.center.z, radius: b.novaHoleRadius, heat: b.novaHeat })
       }
     }
     this.terrain.setBaseCutouts(cutouts)
@@ -364,10 +368,16 @@ export class PoiCellStreamer {
     this.terrain.clearAllCraters()
   }
 
-  /** Re-sync intact/dehydrated base stream colliders and destructibles after an external destruction.reset(). */
+  /** Re-sync intact/dehydrated base, minor POI & landmark stream colliders and destructibles after bindSector() or destruction.reset(). */
   resyncAllBaseStreamStates() {
     for (const b of this.bases) {
       this.applyBaseStreamVisuals(b, b.streamed)
+    }
+    for (const p of this.pois) {
+      this.applyPoiStream(p, p.streamed)
+    }
+    for (const l of this.landmarks) {
+      this.applyLandmarkStream(l, l.streamed)
     }
     this.syncTerrainCutouts()
   }
@@ -414,7 +424,7 @@ export class PoiCellStreamer {
           b.beaconMat.color.setHex(beaconHex).multiplyScalar(pulse)
           if (b.flagBanner) b.flagBanner.rotation.y = Math.sin(time * 3.1 + b.center.x * 0.02) * 0.14
         } else if (b.craterStyle === 'nova' && b.novaHeat > 0) {
-          b.novaHeat = Math.max(0, b.novaHeat - dt * 0.25)
+          b.novaHeat = Math.max(0, b.novaHeat - dt * 0.14)
           b.novaHeatUniform.value = b.novaHeat
         }
       } else {
