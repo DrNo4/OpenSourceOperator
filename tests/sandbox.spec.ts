@@ -5295,6 +5295,8 @@ test('stacked weapon groups, freed C key, universal Melee & Arc Conduit, and con
     seq.push(g.weaponId)
     g.key('Digit5') // arc
     seq.push(g.weaponId)
+    g.key('Digit5') // m77
+    seq.push(g.weaponId)
     g.key('Digit5') // wraps -> m90
     seq.push(g.weaponId)
     // Switch back to Slot 4 -> remembers katana, then tapping 4 again advances to breacher!
@@ -5459,7 +5461,7 @@ test('stacked weapon groups, freed C key, universal Melee & Arc Conduit, and con
       { key: 2, id: 'sidearms', weapons: ['p42'] },
       { key: 3, id: 'shotguns', weapons: ['sg12'] },
       { key: 4, id: 'melee', weapons: ['saber', 'katana', 'breacher'] },
-      { key: 5, id: 'exotic', weapons: ['m90', 'x4', 'arc'] },
+      { key: 5, id: 'exotic', weapons: ['m90', 'x4', 'arc', 'm77'] },
       { key: 6, id: 'ordnance', weapons: ['airstrike', 'novastrike'] },
     ],
     seq: [
@@ -5477,6 +5479,7 @@ test('stacked weapon groups, freed C key, universal Melee & Arc Conduit, and con
       'm90',
       'x4',
       'arc',
+      'm77',
       'm90',
     ],
     rememberedKatana: true,

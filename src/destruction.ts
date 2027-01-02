@@ -8,6 +8,8 @@ export type CarveMode = 'he' | 'nova'
 export type CarveOptions = {
   heavyRubble?: boolean
   mega?: boolean
+  /** Skip floor/ground cratering (e.g. SG-12 Breacher Slug punching wall/cover holes without burning floor crater slots). */
+  skipGround?: boolean
   /** External heightfield crater (e.g. Sector 06 TerrainChunkManager) for GPU carveFloorOnly slab cutouts without spawning duplicate CSG floor patches. */
   externalGround?: { floorY: number; groundRadius: number }
 }
@@ -3669,6 +3671,43 @@ export class WorldDestructionSystem {
     return events
   }
 
+  /** Check whether an existing carve record already overlaps `center` within `minDist` (prevents duplicate Breacher Slug micro-carves wasting slots). */
+  hasNearbyCarve(center: Vec, minDist = 0.42): boolean {
+    const r2 = minDist * minDist
+    for (let i = 0; i < this.records.length; i++) {
+      const rec = this.records[i]
+      if (rec.externalGround) continue
+      const dx = rec.center.x - center.x
+      const dy = rec.center.y - center.y
+      const dz = rec.center.z - center.z
+      if (dx * dx + dy * dy + dz * dz <= r2) return true
+    }
+    return false
+  }
+
+  /** True if at least one active, non-floor carvable structure box intersects a sphere of `radius` around `center`. */
+  hasCarvableStructureNear(center: Vec, radius: number): boolean {
+    const r = Math.max(0.5, radius)
+    for (let i = 0; i < this.boxes.length; i++) {
+      const tb = this.boxes[i]
+      if (tb.isFloor || tb.indestructible || tb.collapsed || tb.craterRemoved) continue
+      if (tb.streamDisabled || (!tb.carved && tb.collider && !tb.collider.isEnabled())) continue
+      const dx = center.x - tb.x
+      const dy = center.y - tb.y
+      const dz = center.z - tb.z
+      const lx = dx * tb.cos - dz * tb.sin
+      const lz = dx * tb.sin + dz * tb.cos
+      const cx = Math.max(-tb.w * 0.5, Math.min(tb.w * 0.5, lx))
+      const cy = Math.max(-tb.h * 0.5, Math.min(tb.h * 0.5, dy))
+      const cz = Math.max(-tb.d * 0.5, Math.min(tb.d * 0.5, lz))
+      const ox = lx - cx
+      const oy = dy - cy
+      const oz = lz - cz
+      if (ox * ox + oy * oy + oz * oz <= r * r) return true
+    }
+    return false
+  }
+
   /**
    * Carve a 3D blast breach ('he') or exact spherical void ('nova') into static geometry & physics!
    * Overlapping ground craters automatically merge into ONE seamless CSG-union sculpted terrain mesh,
@@ -3730,7 +3769,7 @@ export class WorldDestructionSystem {
     const floorY = inDisabledPlateauCutout ? disabledPlateauTopY : targetFloor ? targetFloorY : 0
     const dyFloor = Math.max(0, center.y - floorY)
     let groundRad =
-      !inDisabledPlateauCutout && dyFloor < safeR
+      !opts?.skipGround && !inDisabledPlateauCutout && dyFloor < safeR
         ? Math.sqrt(Math.max(0, safeR * safeR - dyFloor * dyFloor)) * (mode === 'nova' ? 1.0 : 0.78)
         : 0
     let maxCraterDepth = 0

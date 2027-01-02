@@ -27,6 +27,7 @@ import {
   synthBolterShot,
   synthBombWhistle,
   synthBreacher,
+  synthBreacherSlug,
   synthBulletTimeShift,
   synthBulletWhiz,
   synthCasing,
@@ -35,6 +36,9 @@ import {
   synthCryoShot,
   synthDash,
   synthDesignatorLock,
+  synthDisintegrateDissolve,
+  synthDisintegrator,
+  synthDragonsBreath,
   synthDryFire,
   synthEnemyShot,
   synthEquipmentDrop,
@@ -56,6 +60,7 @@ import {
   synthJetFlyover,
   synthK50,
   synthLampPop,
+  synthM77Sawblade,
   synthM90,
   synthMetalTear,
   synthNovaDetonation,
@@ -86,6 +91,8 @@ import {
   synthSaberIgnite,
   synthSaberRetract,
   synthSaberSwing,
+  synthSawBisect,
+  synthSawRicochet,
   synthSG12Pump,
   synthSG12Shot,
   synthSmartKill,
@@ -2256,6 +2263,40 @@ export class AudioFX {
       this.triggerBlastDuck(0.76)
       return
     }
+    if (mode === 'dragons_breath') {
+      const buf = this.pickVar('gun:dragons_breath', 3, (v) => synthDragonsBreath(sr, v))
+      this.playBuffer(buf, { gain: 1.04, rate: jit, reverb: 0.8, bus: 'weapon' })
+      this.triggerBlastDuck(0.6)
+      const pumpDelay = 0.175 / Math.max(0.55, Math.sqrt(this.safePitchScale()))
+      this.playBuffer(
+        this.pickVar('sg12:pump', 3, (v) => synthSG12Pump(sr, v)),
+        { gain: 0.6, rate: 0.97 + Math.random() * 0.06, delay: pumpDelay, pan: 0.1, reverb: 0.16, bus: 'world' },
+      )
+      return
+    }
+    if (mode === 'breacher') {
+      const buf = this.pickVar('gun:breacher_slug', 3, (v) => synthBreacherSlug(sr, v))
+      this.playBuffer(buf, { gain: 1.06, rate: jit, reverb: 0.88, bus: 'weapon' })
+      this.triggerBlastDuck(0.72)
+      const pumpDelay = 0.175 / Math.max(0.55, Math.sqrt(this.safePitchScale()))
+      this.playBuffer(
+        this.pickVar('sg12:pump', 3, (v) => synthSG12Pump(sr, v)),
+        { gain: 0.62, rate: 0.94 + Math.random() * 0.06, delay: pumpDelay, pan: 0.1, reverb: 0.18, bus: 'world' },
+      )
+      return
+    }
+    if (mode === 'disintegrator') {
+      const buf = this.pickVar('gun:disintegrator', 3, (v) => synthDisintegrator(sr, v))
+      this.playBuffer(buf, { gain: 1.02, rate: jit, reverb: 0.64, bus: 'weapon' })
+      this.triggerBlastDuck(0.56)
+      return
+    }
+    if (id === 'm77') {
+      const buf = this.pickVar('gun:m77', 3, (v) => synthM77Sawblade(sr, v))
+      this.playBuffer(buf, { gain: 1.0, rate: jit, reverb: 0.54, bus: 'weapon' })
+      this.triggerBlastDuck(0.38)
+      return
+    }
     const buf =
       id === 'vx07'
         ? this.pickVar('gun:vx07', 6, (v) => synthVX07(sr, v))
@@ -2339,7 +2380,7 @@ export class AudioFX {
     if (!this.ready() || !this.bank || !this.ctx) return
     if (!this.canPlay('dryFire', 0.16)) return
     const sr = synthSr(this.ctx)
-    const energy = id === 'm90' || id === 'x4' || id === 'sr01'
+    const energy = id === 'm90' || id === 'x4' || id === 'sr01' || id === 'm77'
     const buf = this.bank.get(energy ? 'dry:e' : 'dry:b', () => synthDryFire(sr, energy))
     this.playBuffer(buf, {
       gain: 0.44,
@@ -2393,11 +2434,13 @@ export class AudioFX {
                 ? 'railgun'
                 : weapon === 'x4'
                   ? 'phaser'
-                  : weapon === 'p42'
-                    ? 'pistol'
-                    : weapon === 'novastrike'
-                      ? 'airstrike'
-                      : weapon
+                  : weapon === 'm77'
+                    ? 'railgun'
+                    : weapon === 'p42'
+                      ? 'pistol'
+                      : weapon === 'novastrike'
+                        ? 'airstrike'
+                        : weapon
     const gain = key === 'katana' ? 0.42 : key === 'heavy' ? 0.4 : 0.34
     const buf = this.bank.get(`draw:${key}`, () => synthWeaponDraw(sr, key))
     this.playBuffer(buf, {
@@ -2415,6 +2458,11 @@ export class AudioFX {
     } else if (weapon === 'm90') this.enqueueSlot0('gun:m90', 4, (v) => synthM90(sr, v))
     else if (weapon === 'p42') this.enqueueSlot0('gun:p42', 6, (v) => synthP42(sr, v))
     else if (weapon === 'x4') this.enqueueSlot0('gun:x4', 5, (v) => synthX4(sr, v))
+    else if (weapon === 'm77') {
+      this.enqueueSlot0('gun:m77', 3, (v) => synthM77Sawblade(sr, v))
+      this.enqueueSlot0('saw:ric', 3, (v) => synthSawRicochet(sr, v))
+      this.enqueueSlot0('saw:bisect', 2, (v) => synthSawBisect(sr, v))
+    }
     else if (weapon === 'katana') {
       this.enqueueSlot0('kat:sw', 2, (v) => synthBladeSlash(sr, true, v))
     } else if (weapon === 'breacher') {
@@ -4162,7 +4210,86 @@ export class AudioFX {
       this.enqueueSlot0('gun:singularity', 2, (v) => synthSingularityShot(sr, v))
       this.enqueueSingle('sing:pulse', () => synthSingularityPulse(sr))
       this.enqueueSlot0('sing:collapse', 2, (v) => synthSingularityCollapse(sr, v))
+    } else if (mode === 'dragons_breath') {
+      this.enqueueSlot0('gun:dragons_breath', 3, (v) => synthDragonsBreath(sr, v))
+    } else if (mode === 'breacher') {
+      this.enqueueSlot0('gun:breacher_slug', 3, (v) => synthBreacherSlug(sr, v))
+    } else if (mode === 'disintegrator') {
+      this.enqueueSlot0('gun:disintegrator', 3, (v) => synthDisintegrator(sr, v))
+      this.enqueueSlot0('disint:dissolve', 2, (v) => synthDisintegrateDissolve(sr, v))
+    } else if (mode === 'saw_diag' || mode === 'saw_vert') {
+      this.enqueueSlot0('gun:m77', 3, (v) => synthM77Sawblade(sr, v))
     }
+  }
+
+  sawRicochet(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('sawRic', 0.03)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.pickVar('saw:ric', 3, (v) => synthSawRicochet(sr, v))
+    this.playBuffer(buf, {
+      gain: Math.min(0.92, 0.84 * sp.atten),
+      rate: 0.94 + Math.random() * 0.14,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: Math.max(6800, sp.airHz),
+      reverb: Math.max(0.28, sp.reverb * 0.72),
+      bus: 'world',
+    })
+  }
+
+  sawBisect(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('sawBisect', 0.04)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.pickVar('saw:bisect', 2, (v) => synthSawBisect(sr, v))
+    this.playBuffer(buf, {
+      gain: Math.min(1.06, 0.98 * sp.atten),
+      rate: 0.96 + Math.random() * 0.08,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      hpHz: sp.hpHz,
+      reverb: Math.max(0.32, sp.reverb * 0.75),
+      bus: 'weapon',
+    })
+    if (sp.atten > 0.3) this.triggerBlastDuck(0.42 * sp.atten)
+  }
+
+  breacherCarve(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('brCarve', 0.05)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.pickVar('concreteCrumble', 2, (v) => synthConcreteCrumble(sr, true, v))
+    this.playBuffer(buf, {
+      gain: Math.min(1.04, 0.94 * sp.atten),
+      rate: 0.86 + Math.random() * 0.12,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: sp.airHz,
+      reverb: Math.max(0.38, sp.reverb * 0.84),
+      bus: 'world',
+    })
+  }
+
+  disintegrateDissolve(pos: Vec) {
+    if (!this.ready() || !this.bank || !this.ctx) return
+    if (!this.canPlay('disintDis', 0.04)) return
+    const sr = synthSr(this.ctx)
+    const sp = this.spatial(pos)
+    const buf = this.pickVar('disint:dissolve', 2, (v) => synthDisintegrateDissolve(sr, v))
+    this.playBuffer(buf, {
+      gain: Math.min(0.96, 0.88 * sp.atten),
+      rate: 0.95 + Math.random() * 0.1,
+      delay: sp.delay,
+      pan: sp.pan,
+      airHz: Math.max(6400, sp.airHz),
+      reverb: Math.max(0.36, sp.reverb * 0.82),
+      bus: 'world',
+    })
   }
 
   bolterExplode(pos: Vec) {

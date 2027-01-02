@@ -8,7 +8,7 @@ export type HitSubPart =
 
 export type TorsoStage = 0 | 1 | 2
 
-export type DeathPoolMode = 'bleed' | 'thermal' | 'electric' | 'blunt' | 'railgun' | 'cryo'
+export type DeathPoolMode = 'bleed' | 'thermal' | 'electric' | 'blunt' | 'railgun' | 'cryo' | 'disintegrated'
 
 export type AnatomyState = {
   alive: boolean
@@ -50,6 +50,15 @@ export type AnatomyState = {
   frozenShattered: boolean
   iceHp: number
   iceMaxHp: number
+  // Dragon's Breath anti-clot thermal burn & charring state
+  burnLevel: number
+  burning: boolean
+  burnTimer: number
+  charred: number
+  // Sawblade exact-plane bisection & X-4 Phase Disintegrator state
+  bisected: boolean
+  disintegrating: boolean
+  disintegrated: boolean
 }
 
 export function createAnatomy(plateMax = 0, helmetMax = 0): AnatomyState {
@@ -89,6 +98,13 @@ export function createAnatomy(plateMax = 0, helmetMax = 0): AnatomyState {
     frozenShattered: false,
     iceHp: 0,
     iceMaxHp: 100,
+    burnLevel: 0,
+    burning: false,
+    burnTimer: 0,
+    charred: 0,
+    bisected: false,
+    disintegrating: false,
+    disintegrated: false,
   }
 }
 
@@ -126,6 +142,13 @@ export function resetAnatomy(a: AnatomyState) {
   a.frozenShattered = false
   a.iceHp = 0
   a.iceMaxHp = 100
+  a.burnLevel = 0
+  a.burning = false
+  a.burnTimer = 0
+  a.charred = 0
+  a.bisected = false
+  a.disintegrating = false
+  a.disintegrated = false
 }
 
 export type RigParts = {

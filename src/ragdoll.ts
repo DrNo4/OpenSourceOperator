@@ -126,6 +126,10 @@ export type RagdollDeathImpulse = {
   floorY?: number
   boundsLimit?: number
   rand?: () => number
+  /** Optional subset of bones to build (used by M-77 Sawblade dual-half exact-plane bisection!). */
+  includeBones?: ReadonlySet<BoneId>
+  /** Optional collider offset/shrink for split torso/pelvis halves so dual ragdoll halves never interpenetrate on spawn. */
+  bisectHalf?: { normal: Vec; side: 1 | -1; splitBones?: ReadonlySet<BoneId> }
 }
 
 // Ragdoll gravity scale: Sandbox uses 21 m/s^2 for snappy Super Soldier jumps, while realistic
@@ -276,6 +280,9 @@ export class Ragdoll {
     const hs = this.role === 'heavy' ? 1.07 : this.role === 'recon' ? 0.96 : 1.0
     const heavyArmorBonus = this.role === 'heavy' ? 1.15 : 1.0
     const ragdollGroups = allocateRagdollGroups()
+    const keepBone = (id: BoneId) => !death.includeBones || death.includeBones.has(id)
+    const isSplitBone = (id: BoneId) => !!death.bisectHalf?.splitBones?.has(id)
+    const splitScale = (id: BoneId) => (isSplitBone(id) ? 0.68 : 1.0)
 
     // Ensure no bone collider starts embedded below the local floor plane (prevents underground ejection pops
     // when dying mid-kneel, downed seated/prone/crawling, missing a leg, or stepping over uneven terrain!)
@@ -287,32 +294,40 @@ export class Ragdoll {
         const y = _pos.y - pad
         if (y < minColliderY) minColliderY = y
       }
-      samplePoint(rig.pelvis, 0, -0.1, 0)
-      samplePoint(rig.pelvis, 0, 0, 0.13 * hs)
-      samplePoint(rig.pelvis, 0, 0, -0.13 * hs)
-      samplePoint(rig.body, 0, 0.25, 0, 0.15 * hs)
-      samplePoint(rig.body, 0, 0.42, 0.12 * hs, 0.05)
-      if (anatomy.headIntact) {
+      if (keepBone('pelvis')) {
+        samplePoint(rig.pelvis, 0, -0.1, 0)
+        samplePoint(rig.pelvis, 0, 0, 0.13 * hs)
+        samplePoint(rig.pelvis, 0, 0, -0.13 * hs)
+      }
+      if (keepBone('chest')) {
+        samplePoint(rig.body, 0, 0.25, 0, 0.15 * hs)
+        samplePoint(rig.body, 0, 0.42, 0.12 * hs, 0.05)
+      }
+      if (anatomy.headIntact && keepBone('head')) {
         samplePoint(rig.head, 0, 0.164, 0.024, 0.115)
       }
       for (const [zone, idx] of [
         ['armR', 0],
         ['armL', 1],
       ] as const) {
-        if (anatomy.severed[zone]) continue
+        if (anatomy.severed[zone] || !keepBone(zone)) continue
         const s = idx === 0 ? -1 : 1
         samplePoint(rig.arms[idx], 0, -0.22, 0, 0.068 * hs)
-        samplePoint(rig.forearms[idx], -s * 0.06, -0.065, 0.145, 0.062 * hs)
+        const fId: BoneId = zone === 'armR' ? 'forearmR' : 'forearmL'
+        if (keepBone(fId)) samplePoint(rig.forearms[idx], -s * 0.06, -0.065, 0.145, 0.062 * hs)
       }
       for (const [zone, idx] of [
         ['legR', 0],
         ['legL', 1],
       ] as const) {
-        if (anatomy.severed[zone]) continue
+        if (anatomy.severed[zone] || !keepBone(zone)) continue
         samplePoint(rig.legs[idx], 0, -0.225, 0, 0.088 * hs)
         samplePoint(rig.legs[idx], 0, -0.44, 0, 0.075 * hs)
-        for (const zOff of [-0.064, 0.076, 0.216]) {
-          samplePoint(rig.shins[idx], 0, -0.462, zOff)
+        const sId: BoneId = zone === 'legR' ? 'shinR' : 'shinL'
+        if (keepBone(sId)) {
+          for (const zOff of [-0.064, 0.076, 0.216]) {
+            samplePoint(rig.shins[idx], 0, -0.462, zOff)
+          }
         }
       }
       const targetMinY = death.floorY + 0.008
@@ -372,7 +387,7 @@ export class Ragdoll {
       }
       this.bones.set(id, boneState)
       this.boneList.push(boneState)
-      if (id === 'chest' || (id === 'pelvis' && !this.anchorBone)) {
+      if (id === 'chest' || (id === 'pelvis' && !this.anchorBone) || !this.anchorBone) {
         this.anchorBone = boneState
       }
       return body
@@ -434,77 +449,101 @@ export class Ragdoll {
       })
     }
 
-    // 1. Pelvis & Chest (always present — rounded colliders + rear tactical pack for authentic body roll!)
-    addBone(
-      'pelvis',
-      rig.pelvis,
-      [
+    // 1. Pelvis & Chest (filtered cleanly when bisected into dual halves!)
+    if (keepBone('pelvis')) {
+      const ps = splitScale('pelvis')
+      addBone(
+        'pelvis',
+        rig.pelvis,
+        [
+          {
+            desc: R.ColliderDesc.roundCuboid(0.172 * hs * ps, 0.072 * ps, 0.106 * hs * ps, 0.022),
+            mass: 16.0 * heavyArmorBonus * ps,
+            friction: 0.92,
+          },
+        ],
+        undefined,
+        0.08,
+        0.95,
+        true,
+        10.5,
+      )
+    }
+    if (keepBone('chest')) {
+      const cs = splitScale('chest')
+      const chestColliders: { desc: R.ColliderDesc; mass: number; friction: number }[] = [
         {
-          desc: R.ColliderDesc.roundCuboid(0.172 * hs, 0.072, 0.106 * hs, 0.028),
-          mass: 16.0 * heavyArmorBonus,
-          friction: 0.92,
+          desc: R.ColliderDesc.roundCuboid(0.19 * hs * cs, 0.174 * cs, 0.114 * hs * cs, 0.028).setTranslation(
+            0,
+            0.25,
+            0,
+          ),
+          mass: 26.8 * heavyArmorBonus * cs,
+          friction: 0.9,
         },
-      ],
-      undefined,
-      0.08,
-      0.95,
-      true,
-      10.5,
-    )
-    const chestColliders: { desc: R.ColliderDesc; mass: number; friction: number }[] = [
-      {
-        desc: R.ColliderDesc.roundCuboid(0.19 * hs, 0.174, 0.114 * hs, 0.036).setTranslation(0, 0.25, 0),
-        mass: 26.8 * heavyArmorBonus,
-        friction: 0.9,
-      },
-      // Tactical rear pack / plate carrier depth so supine bodies tilt naturally instead of lying flat like cardboard
-      {
-        desc: R.ColliderDesc.roundCuboid(0.132 * hs, 0.145, 0.056, 0.024).setTranslation(
-          0,
-          0.26,
-          -0.178 * hs,
-        ),
-        mass: 2.2,
-        friction: 0.88,
-      },
-    ]
-    addBone('chest', rig.body, chestColliders, 'pelvis', 0.08, 0.95, true, 10.5)
-    addSpherical(
-      'spine',
-      'pelvis',
-      'chest',
-      { x: 0, y: 0.125, z: 0 },
-      { x: 0, y: 0, z: 0 },
-      {
-        twistAxisY: 1,
-        minX: -0.44,
-        maxX: 0.78,
-        minZ: -0.42,
-        maxZ: 0.42,
-        minTwist: -0.56,
-        maxTwist: 0.56,
-        stiffness: 14,
-        damping: 11.5,
-        toneTarget: makeTargetQuat(0.24, 0, 0), // Dying torso hunches subtly forward
-        toneStrength: 7.5,
-      },
-    )
+      ]
+      if (!isSplitBone('chest')) {
+        // Tactical rear pack / plate carrier depth so supine bodies tilt naturally instead of lying flat like cardboard
+        chestColliders.push({
+          desc: R.ColliderDesc.roundCuboid(0.132 * hs, 0.145, 0.056, 0.024).setTranslation(
+            0,
+            0.26,
+            -0.178 * hs,
+          ),
+          mass: 2.2,
+          friction: 0.88,
+        })
+      }
+      addBone(
+        'chest',
+        rig.body,
+        chestColliders,
+        keepBone('pelvis') ? 'pelvis' : undefined,
+        0.08,
+        0.95,
+        true,
+        10.5,
+      )
+    }
+    if (keepBone('pelvis') && keepBone('chest')) {
+      addSpherical(
+        'spine',
+        'pelvis',
+        'chest',
+        { x: 0, y: 0.125, z: 0 },
+        { x: 0, y: 0, z: 0 },
+        {
+          twistAxisY: 1,
+          minX: -0.44,
+          maxX: 0.78,
+          minZ: -0.42,
+          maxZ: 0.42,
+          minTwist: -0.56,
+          maxTwist: 0.56,
+          stiffness: 14,
+          damping: 11.5,
+          toneTarget: makeTargetQuat(0.24, 0, 0), // Dying torso hunches subtly forward
+          toneStrength: 7.5,
+        },
+      )
+    }
 
     // 2. Head (only if intact — short vertical capsule approximates skull+jaw so heads rest on cheek/temple!)
-    if (anatomy.headIntact) {
+    if (anatomy.headIntact && keepBone('head')) {
       const helmetMass = death.headgearOn && this.role === 'heavy' ? 1.15 : 1.0
+      const headScale = splitScale('head')
       addBone(
         'head',
         rig.head,
         [
           {
-            desc: R.ColliderDesc.capsule(0.036, 0.104).setTranslation(0, 0.164, 0.024),
-            mass: 5.0 * helmetMass,
+            desc: R.ColliderDesc.capsule(0.036 * headScale, 0.104 * headScale).setTranslation(0, 0.164, 0.024),
+            mass: 5.0 * helmetMass * headScale,
             friction: 0.62,
             restitution: 0.0,
           },
         ],
-        'chest',
+        keepBone('chest') ? 'chest' : undefined,
         0.07,
         1.25,
         true,
@@ -538,7 +577,7 @@ export class Ragdoll {
       ['armL', 'armL', 'forearmL', 1, 1],
     ]
     for (const [zone, uId, fId, idx, s] of armDefs) {
-      if (anatomy.severed[zone]) continue
+      if (anatomy.severed[zone] || !keepBone(uId)) continue
       addBone(
         uId,
         rig.arms[idx],
@@ -549,7 +588,7 @@ export class Ragdoll {
             friction: 0.56,
           },
         ],
-        'chest',
+        keepBone('chest') ? 'chest' : undefined,
         0.07,
         1.65,
         false,
@@ -577,6 +616,7 @@ export class Ragdoll {
         },
       )
 
+      if (!keepBone(fId)) continue
       _forearmDir.set(-s * 0.12, -0.125, 0.285).normalize()
       _forearmQuat.setFromUnitVectors(_upAxis, _forearmDir)
       addBone(
@@ -619,7 +659,7 @@ export class Ragdoll {
       ['legL', 'legL', 'shinL', 1, 1],
     ]
     for (const [zone, uId, sId, idx, s] of legDefs) {
-      if (anatomy.severed[zone]) continue
+      if (anatomy.severed[zone] || !keepBone(uId)) continue
       addBone(
         uId,
         rig.legs[idx],
@@ -657,6 +697,7 @@ export class Ragdoll {
         },
       )
 
+      if (!keepBone(sId)) continue
       addBone(
         sId,
         rig.shins[idx],
@@ -1326,6 +1367,23 @@ export class Ragdoll {
         }
       }
     }
+  }
+
+  /** Apply a clean linear + slight angular impulse to every bone of a bisected half right as it separates! */
+  applyUniformVelocityImpulse(velDelta: Vec, angDelta?: Vec) {
+    if (this.destroyed) return
+    this.wakeForImpact()
+    for (let i = 0; i < this.boneList.length; i++) {
+      const b = this.boneList[i]
+      if (!b.body.isValid()) continue
+      const cur = b.body.linvel()
+      b.body.setLinvel({ x: cur.x + velDelta.x, y: cur.y + velDelta.y, z: cur.z + velDelta.z }, true)
+      if (angDelta) {
+        const av = b.body.angvel()
+        b.body.setAngvel({ x: av.x + angDelta.x, y: av.y + angDelta.y, z: av.z + angDelta.z }, true)
+      }
+    }
+    this.externalImpulseGuard = 2
   }
 
   /**
@@ -2302,6 +2360,26 @@ export class Ragdoll {
           _cQuat,
           useCache,
         )
+      }
+    } else if (this.bones.has('head') || this.bones.has('armR') || this.bones.has('armL')) {
+      // Pure neck/head or shoulder-only severed half (no chest body): keep rig.body at world identity so child bones sit at world transforms!
+      rig.body.position.set(0, 0, 0)
+      rig.body.quaternion.identity()
+      if (this.sampleBone('head', alpha, _cPos, _cQuat, useCache)) {
+        rig.head.position.copy(_cPos)
+        rig.head.quaternion.copy(_cQuat)
+      }
+      if (this.sampleBone('armR', alpha, _pPos, _pQuat, useCache)) {
+        rig.arms[0].position.copy(_pPos)
+        rig.arms[0].quaternion.copy(_pQuat)
+        _pInvQuat.copy(_pQuat).invert()
+        this.applyRelativeToParent(rig.forearms[0], 'forearmR', _pPos, _pInvQuat, alpha, _cPos, _cQuat, useCache)
+      }
+      if (this.sampleBone('armL', alpha, _pPos, _pQuat, useCache)) {
+        rig.arms[1].position.copy(_pPos)
+        rig.arms[1].quaternion.copy(_pQuat)
+        _pInvQuat.copy(_pQuat).invert()
+        this.applyRelativeToParent(rig.forearms[1], 'forearmL', _pPos, _pInvQuat, alpha, _cPos, _cQuat, useCache)
       }
     }
 

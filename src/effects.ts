@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { V, type Vec, mesh, lit, texture } from './art'
-import { glow, novaDrone } from './models'
+import { buildSawDiscMesh, glow, novaDrone } from './models'
 import { AudioFX, type SaberCleaveKind, type SaberSwingKind, type SurfaceType } from './audio'
 import type { RadioEvent } from './ai'
 import type { FirearmId } from './weapons'
@@ -205,6 +205,20 @@ export type RocketVisual = {
 export type BolterVisual = {
   root: T.Group
   plume: T.Mesh
+  halo: T.Sprite
+  inUse: boolean
+}
+
+export type SawDiscVisual = {
+  root: T.Group
+  disc: T.Group
+  halo: T.Sprite
+  inUse: boolean
+}
+
+export type SlagVisual = {
+  root: T.Group
+  core: T.Mesh
   halo: T.Sprite
   inUse: boolean
 }
@@ -441,6 +455,13 @@ export class Effects {
   private grenadePool: GrenadeVisual[] = []
   private rocketPool: RocketVisual[] = []
   private bolterPool: BolterVisual[] = []
+  private sawDiscPool: SawDiscVisual[] = []
+  private slagPool: SlagVisual[] = []
+  private sawPreviewRoot = new T.Group()
+  private sawPreviewSegs: T.Mesh[] = []
+  private sawPreviewNodes: T.Mesh[] = []
+  private sawPreviewCutBar!: T.Mesh
+  private sawPreviewMat!: T.MeshBasicMaterial
   private novaDronePool: NovaDroneVisual[] = []
   private singularityPool: SingularityVisual[] = []
   private heShockwaves: HeShockwaveSlot[] = []
@@ -1164,6 +1185,66 @@ export class Effects {
       scene.add(root)
       this.bolterPool.push({ root, plume, halo, inUse: false })
     }
+
+    // Pre-allocate pooled M-77 Sawblade spinning monomolecular disc projectiles (visible in Bullet Time!)
+    for (let i = 0; i < 10; i++) {
+      const root = new T.Group()
+      const disc = buildSawDiscMesh(0.165, true)
+      root.add(disc)
+      const halo = glow(root, 0xff7830, 0, 0, 0, 0.52)
+      root.visible = false
+      scene.add(root)
+      this.sawDiscPool.push({ root, disc, halo, inUse: false })
+    }
+
+    // Pre-allocate pooled SG-12 Dragon's Breath incandescent molten magnesium slag bolts
+    const slagGeo = new T.OctahedronGeometry(0.036, 0)
+    const slagMat = new T.MeshBasicMaterial({
+      color: new T.Color(0xfff0aa).multiplyScalar(3.4),
+      toneMapped: false,
+    })
+    for (let i = 0; i < 28; i++) {
+      const root = new T.Group()
+      const core = new T.Mesh(slagGeo, slagMat)
+      root.add(core)
+      const halo = glow(root, 0xff9a24, 0, 0, 0, 0.34)
+      root.visible = false
+      scene.add(root)
+      this.slagPool.push({ root, core, halo, inUse: false })
+    }
+
+    // Pre-allocate M-77 Sawblade RMB ADS 3-bounce holographic ricochet laser preview
+    this.sawPreviewMat = new T.MeshBasicMaterial({
+      color: new T.Color(0xff6c38).multiplyScalar(2.4),
+      transparent: true,
+      opacity: 0.72,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    const sawSegGeo = new T.BoxGeometry(0.011, 0.011, 1)
+    const sawNodeGeo = new T.TorusGeometry(0.11, 0.016, 6, 18)
+    for (let i = 0; i < 4; i++) {
+      const seg = new T.Mesh(sawSegGeo, this.sawPreviewMat)
+      seg.visible = false
+      seg.frustumCulled = false
+      this.sawPreviewRoot.add(seg)
+      this.sawPreviewSegs.push(seg)
+    }
+    for (let i = 0; i < 3; i++) {
+      const node = new T.Mesh(sawNodeGeo, this.sawPreviewMat)
+      node.visible = false
+      node.frustumCulled = false
+      this.sawPreviewRoot.add(node)
+      this.sawPreviewNodes.push(node)
+    }
+    // Glowing cutting-plane bar projected onto the first aim hit showing HORIZ / DIAG / VERT cut line!
+    this.sawPreviewCutBar = new T.Mesh(new T.BoxGeometry(0.46, 0.016, 0.016), this.sawPreviewMat)
+    this.sawPreviewCutBar.visible = false
+    this.sawPreviewCutBar.frustumCulled = false
+    this.sawPreviewRoot.add(this.sawPreviewCutBar)
+    this.sawPreviewRoot.visible = false
+    scene.add(this.sawPreviewRoot)
 
     // Pre-allocate pooled M-90 Singularity Micro-Black-Hole visuals (dark event horizon + dual spinning accretion rings;
     // world lighting reuses permanent flashLights pool so NUM_POINT_LIGHTS stays strictly constant with zero shader recompiles!)
@@ -3754,6 +3835,184 @@ export class Effects {
     this.flashLight(a, 0xff8420, 3.2, 6, 0.05)
   }
 
+  /** X-4 Max-Setting Phase Disintegrator beam: incandescent white-magenta core + violet outer sheath + helical ion rings! */
+  disintegratorBeam(a: Vec, b: Vec) {
+    this.line(a, b, 0xffffff, 0.022, 0.28)
+    this.line(a, b, 0xff52c4, 0.062, 0.36)
+    this.line(a, b, 0xa82eff, 0.095, 0.42)
+    this.flashLight(a, 0xff5cc8, 8.8, 12, 0.16)
+    const dir = b.clone().sub(a)
+    const len = dir.length()
+    if (len < 0.6) return
+    dir.divideScalar(len)
+    const u = new V(Math.abs(dir.y) > 0.9 ? 1 : 0, Math.abs(dir.y) > 0.9 ? 0 : 1, 0).cross(dir).normalize()
+    const v = new V().crossVectors(dir, u).normalize()
+    const steps = Math.min(28, Math.max(8, Math.floor(len * 1.4)))
+    const pPrev = new V()
+    const pCurr = new V()
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps
+      const dist = t * Math.min(len, 48)
+      const ang = t * Math.PI * 10
+      const rad = 0.075 + 0.035 * Math.sin(t * Math.PI)
+      pCurr
+        .copy(a)
+        .addScaledVector(dir, dist)
+        .addScaledVector(u, Math.cos(ang) * rad)
+        .addScaledVector(v, Math.sin(ang) * rad)
+      if (i > 0) this.line(pPrev, pCurr, i % 2 === 0 ? 0xff70d8 : 0xc052ff, 0.016, 0.34)
+      pPrev.copy(pCurr)
+    }
+  }
+
+  /** Rising glowing magenta/orange/white ionization ash & ember motes from a disintegrating target! */
+  disintegrateAshBurst(center: Vec, count = 14) {
+    let minIdx = MAX_PARTICLES
+    let maxIdx = -1
+    for (let i = 0; i < count; i++) {
+      const col = i % 3 === 0 ? 0xffffff : i % 3 === 1 ? 0xff66cc : 0xff9a44
+      const idx = this.allocParticle(col, 0.55 + Math.random() * 0.75, 2.8)
+      const p = this.particles[idx]
+      p.pos.set(
+        center.x + (Math.random() - 0.5) * 0.58,
+        center.y + (Math.random() - 0.45) * 1.45,
+        center.z + (Math.random() - 0.5) * 0.58,
+      )
+      p.vel.set((Math.random() - 0.5) * 1.25, 1.85 + Math.random() * 2.6, (Math.random() - 0.5) * 1.25)
+      p.moving = true
+      const s = 0.02 + Math.random() * 0.024
+      p.scale.set(s, s * 1.6, s)
+      _dummy.position.copy(p.pos)
+      _dummy.rotation.set(0, 0, 0)
+      _dummy.scale.copy(p.scale)
+      _dummy.updateMatrix()
+      p.quat.copy(_dummy.quaternion)
+      this.particleMesh.setMatrixAt(idx, _dummy.matrix)
+      if (idx < minIdx) minIdx = idx
+      if (idx > maxIdx) maxIdx = idx
+    }
+    markRangeDirty(this.particleMesh.instanceMatrix, minIdx, maxIdx, this.particleCount)
+    this.smoke(
+      center,
+      new V((Math.random() - 0.5) * 0.5, 1.1 + Math.random() * 0.7, (Math.random() - 0.5) * 0.5),
+      {
+        color: 0xc862d8,
+        size: 0.44,
+        grow: 1.35,
+        life: 0.72,
+        opacity: 0.34,
+        drag: 2.0,
+        rise: 1.3,
+      },
+    )
+  }
+
+  /** SG-12 Dragon's Breath roaring magnesium muzzle fireball + spark cone! */
+  dragonFireMuzzle(muzzle: Vec, dir: Vec) {
+    this.flashLight(muzzle, 0xffaa28, 12.5, 13, 0.14)
+    this.burst(muzzle.clone().addScaledVector(dir, 0.25), 0xffe484, 24, 14)
+    for (let i = 0; i < 4; i++) {
+      _fxScratchA.copy(muzzle).addScaledVector(dir, 0.2 + i * 0.26)
+      _fxScratchB
+        .copy(dir)
+        .multiplyScalar(7.5 + i * 2.4)
+        .add(_fxScratchC.set((Math.random() - 0.5) * 2.8, (Math.random() - 0.3) * 2.2, (Math.random() - 0.5) * 2.8))
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i < 2 ? 0xffe074 : 0xff6e14,
+        size: 0.36 + i * 0.12,
+        grow: 1.45,
+        life: 0.28 + Math.random() * 0.14,
+        opacity: 0.85,
+        drag: 4.5,
+        rise: 1.4,
+      })
+    }
+  }
+
+  /** Volumetric flame & ember plume emitted continuously by a burning Dragon's Breath victim! */
+  burningPlume(pos: Vec) {
+    this.flashLight(pos, 0xff7a18, 6.5, 8.5, 0.12)
+    this.burst(pos, 0xffb838, 6, 4.4)
+    _fxScratchA.set(
+      pos.x + (Math.random() - 0.5) * 0.36,
+      pos.y + (Math.random() - 0.25) * 0.65,
+      pos.z + (Math.random() - 0.5) * 0.36,
+    )
+    _fxScratchB.set((Math.random() - 0.5) * 0.9, 1.9 + Math.random() * 1.4, (Math.random() - 0.5) * 0.9)
+    this.smoke(_fxScratchA, _fxScratchB, {
+      color: Math.random() < 0.6 ? 0xff7e18 : 0xffe068,
+      size: 0.34 + Math.random() * 0.16,
+      grow: 0.95,
+      life: 0.36 + Math.random() * 0.18,
+      opacity: 0.82,
+      drag: 2.2,
+      rise: 2.1,
+    })
+    if (Math.random() < 0.55) {
+      this.smoke(_fxScratchA, _fxScratchB.clone().multiplyScalar(0.65), {
+        color: 0x1e1815,
+        size: 0.42,
+        grow: 1.35,
+        life: 0.95,
+        opacity: 0.42,
+        drag: 1.8,
+        rise: 1.6,
+      })
+    }
+  }
+
+  /** SG-12 Breacher Slug concussive CSG breach dust burst & concrete spall! */
+  breacherBlast(pos: Vec, normal: Vec, carvedWall: boolean) {
+    if (carvedWall) this.audio.breacherCarve(pos)
+    this.flashLight(pos, 0xff8a30, carvedWall ? 16 : 11, carvedWall ? 15 : 11, 0.18)
+    this.burst(pos, 0xffbe68, carvedWall ? 26 : 16, 11.5)
+    this.spawnDebris(pos, normal, 0x8e8474, carvedWall ? 14 : 8, carvedWall ? 10.5 : 7.5, carvedWall ? 1.4 : 1.0)
+    for (let i = 0; i < (carvedWall ? 5 : 3); i++) {
+      _fxScratchA.copy(pos).addScaledVector(normal, 0.12 + i * 0.08)
+      _fxScratchB
+        .copy(normal)
+        .multiplyScalar(2.4 + Math.random() * 3.2)
+        .add(_fxScratchC.set((Math.random() - 0.5) * 3.2, 0.6 + Math.random() * 1.8, (Math.random() - 0.5) * 3.2))
+      this.smoke(_fxScratchA, _fxScratchB, {
+        color: i === 0 ? 0xffa652 : 0xb8aa96,
+        size: i === 0 ? 0.58 : 0.72 + Math.random() * 0.25,
+        grow: 2.1,
+        life: i === 0 ? 0.28 : 1.15 + Math.random() * 0.45,
+        opacity: i === 0 ? 0.8 : 0.58,
+        drag: 2.6,
+        rise: 0.65,
+      })
+    }
+  }
+
+  /** M-77 Sawblade high-energy metallic wall ricochet spark burst & zing! */
+  sawRicochetBurst(pos: Vec, normal: Vec) {
+    this.audio.sawRicochet(pos)
+    this.flashLight(pos, 0xff9a38, 10.5, 10, 0.12)
+    this.burst(pos, 0xffe49c, 22, 13.5)
+    this.burst(pos, 0xff6e20, 14, 9.5)
+    this.smoke(pos, normal.clone().multiplyScalar(2.2), {
+      color: 0xffaa48,
+      size: 0.28,
+      grow: 0.9,
+      life: 0.24,
+      opacity: 0.65,
+      drag: 4.0,
+      rise: 0.5,
+    })
+  }
+
+  /** M-77 Sawblade razor-thin incandescent cut seam flash when bisecting a soldier! */
+  sawBisectFlash(pos: Vec, cutTangent: Vec, colorHex = 0xff5a28) {
+    this.audio.sawBisect(pos)
+    this.flashLight(pos, colorHex, 14, 12, 0.22)
+    const a = pos.clone().addScaledVector(cutTangent, -0.58)
+    const b = pos.clone().addScaledVector(cutTangent, 0.58)
+    this.line(a, b, 0xfff8e8, 0.024, 0.24)
+    this.line(a, b, colorHex, 0.068, 0.32)
+    this.burst(pos, 0xff9844, 18, 8.8)
+  }
+
   /** K-50 Cryo-Stasis Lance beam: white-hot zero-kelvin core + cyan frost ribbon + sublimation vapor trail */
   cryoBeam(a: Vec, b: Vec) {
     this.line(a, b, 0xf6ffff, 0.018, 0.24)
@@ -4312,6 +4571,98 @@ export class Effects {
     b.root.visible = false
   }
 
+  acquireSawDisc(): SawDiscVisual | null {
+    const slot = this.sawDiscPool.find((d) => !d.inUse)
+    if (!slot) return null
+    slot.inUse = true
+    slot.root.visible = true
+    return slot
+  }
+
+  releaseSawDisc(d: SawDiscVisual) {
+    d.inUse = false
+    d.root.visible = false
+  }
+
+  acquireSlag(): SlagVisual | null {
+    const slot = this.slagPool.find((s) => !s.inUse)
+    if (!slot) return null
+    slot.inUse = true
+    slot.root.visible = true
+    return slot
+  }
+
+  releaseSlag(s: SlagVisual) {
+    s.inUse = false
+    s.root.visible = false
+  }
+
+  /** Render live 3-bounce holographic ricochet laser preview + projected cut-plane bar while ADSing M-77 Sawblade! */
+  updateSawPreview(points: readonly Vec[], bounceNormals: readonly Vec[], planeNormal: Vec, colorHex: number) {
+    const segCount = Math.min(this.sawPreviewSegs.length, Math.max(0, points.length - 1))
+    if (segCount <= 0) {
+      this.hideSawPreview()
+      return
+    }
+    this.sawPreviewRoot.visible = true
+    this.sawPreviewMat.color.setHex(colorHex).multiplyScalar(2.4)
+    for (let i = 0; i < this.sawPreviewSegs.length; i++) {
+      const seg = this.sawPreviewSegs[i]
+      if (i < segCount) {
+        const a = points[i]
+        const b = points[i + 1]
+        const len = a.distanceTo(b)
+        if (len > 0.02) {
+          seg.visible = true
+          seg.position.copy(a).add(b).multiplyScalar(0.5)
+          seg.scale.set(1, 1, len)
+          seg.lookAt(b)
+        } else {
+          seg.visible = false
+        }
+      } else {
+        seg.visible = false
+      }
+    }
+    for (let i = 0; i < this.sawPreviewNodes.length; i++) {
+      const node = this.sawPreviewNodes[i]
+      if (i < bounceNormals.length && i + 1 < points.length) {
+        node.visible = true
+        node.position.copy(points[i + 1]).addScaledVector(bounceNormals[i], 0.03)
+        _fxScratchA.copy(node.position).add(bounceNormals[i])
+        node.lookAt(_fxScratchA)
+      } else {
+        node.visible = false
+      }
+    }
+    if (points.length >= 2) {
+      const hitPt = points[1]
+      const segDir = _fxScratchA.copy(hitPt).sub(points[0])
+      if (segDir.lengthSq() > 1e-4) {
+        segDir.normalize()
+        const cutAxis = _fxScratchB.crossVectors(planeNormal, segDir)
+        if (cutAxis.lengthSq() > 1e-4) {
+          cutAxis.normalize()
+          const orthoFwd = _fxScratchC.crossVectors(cutAxis, planeNormal).normalize()
+          const m = new T.Matrix4().makeBasis(cutAxis, planeNormal, orthoFwd)
+          this.sawPreviewCutBar.visible = true
+          this.sawPreviewCutBar.position.copy(hitPt).addScaledVector(segDir, -0.04)
+          this.sawPreviewCutBar.quaternion.setFromRotationMatrix(m)
+        } else {
+          this.sawPreviewCutBar.visible = false
+        }
+      } else {
+        this.sawPreviewCutBar.visible = false
+      }
+    } else {
+      this.sawPreviewCutBar.visible = false
+    }
+  }
+
+  hideSawPreview() {
+    this.sawPreviewRoot.visible = false
+  }
+
   acquireNovaDrone(payload: 'nova' | 'he' = 'nova'): NovaDroneVisual | null {
     const slot = this.novaDronePool.find((d) => !d.inUse)
     if (!slot) return null
@@ -4832,6 +5183,15 @@ export class Effects {
       b.inUse = false
       b.root.visible = false
     }
+    for (const d of this.sawDiscPool) {
+      d.inUse = false
+      d.root.visible = false
+    }
+    for (const sl of this.slagPool) {
+      sl.inUse = false
+      sl.root.visible = false
+    }
+    this.hideSawPreview()
     for (const d of this.novaDronePool) {
       d.inUse = false
       d.root.visible = false
