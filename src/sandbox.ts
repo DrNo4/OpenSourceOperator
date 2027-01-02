@@ -1005,6 +1005,8 @@ export class Sandbox {
   crucibleOverchargeKind: 'focus_overdrive' | 'exotic_refill' | 'veteran_drop' | null = null
   private updraftCooldown = 0
   private wingmanSlowTimer = 0
+  private aegisRaidDefenseDispatchedFor: string | null = null
+  private aegisRaidDefenseDelay = 0
   private nextBotUid = 1
   friendlyKills = 0
   friendlyCasualties = 0
@@ -1391,7 +1393,15 @@ export class Sandbox {
       }
     }
   }
+  private _losSkipHandleA = -1
+  private _losSkipHandleB = -1
   private readonly skipSeeThroughGlassHandle = (h: number) => !this.destructibles.isSeeThroughGlassHandle(h)
+  private readonly skipTurretSelfHandle = (h: number) =>
+    h !== this._losSkipHandleA && h !== this._losSkipHandleB
+  private readonly skipTurretAndGlassHandle = (h: number) =>
+    h !== this._losSkipHandleA &&
+    h !== this._losSkipHandleB &&
+    !this.destructibles.isSeeThroughGlassHandle(h)
   private readonly skipDestructibleHandle = (h: number) => !this.destructibles.isDestructibleHandle(h)
   private readonly onlyTerrainHandle = (h: number) => !!this.sector?.openWorld?.terrain.isTerrainCollider(h)
   private lastStaticHitWasTerrain = false
@@ -1921,7 +1931,7 @@ export class Sandbox {
       return Math.max(4, Math.min(48, Math.round(this.settings.friendlyCapOverride)))
     }
     if (this.sector.openWorld) {
-      return 24 + this.sector.openWorld.director.getPerks(this.territory).friendlyCapBonus
+      return 28 + this.sector.openWorld.director.getPerks(this.territory).friendlyCapBonus
     }
     return 24 + (this.territory.active ? this.territory.getActivePerks().friendlyCapBonus : 0)
   }
@@ -2128,6 +2138,9 @@ export class Sandbox {
     this.squadOrderPoint.set(cx, cy, cz)
     this.squadOrderRoot.position.set(cx, cy, cz)
     this.squadOrderRoot.visible = true
+    if (mode === 'assault' && this.sector.openWorld) {
+      this.sector.openWorld.director.setManualFrontTarget(baseId)
+    }
     this.fx.radioChirp(mode === 'defend' ? 'contact' : 'flank')
     this.say(
       mode === 'defend'
@@ -2875,7 +2888,7 @@ export class Sandbox {
     const preLen = this.bots.length
     const fCap = isFriendly ? this.friendlyCap() : 0
     let activeCount = isFriendly ? this.activeFriendlyCount() : this.activeEnemyCount()
-    const cap = isFriendly ? fCap : 32
+    const cap = isFriendly ? fCap : 48
 
     if (snap && (snap.team === 'friendly') === isFriendly) {
       const spawns = isFriendly ? base.spec.friendlyGarrison : base.spec.initialBots
@@ -2987,7 +3000,7 @@ export class Sandbox {
         this.pendingBaseGarrisonRoles.delete(baseId)
         continue
       }
-      const cap = isFriendly ? fCap : 32
+      const cap = isFriendly ? fCap : 48
       if (isFriendly) {
         if (activeFriendly < 0) activeFriendly = this.activeFriendlyCount()
       } else {
@@ -3084,6 +3097,7 @@ export class Sandbox {
         isReinforcement: true,
         isGarrison,
         garrisonHome: isGarrison ? sq.pos.clone() : undefined,
+        assaultTargetBaseId: sq.kind === 'assault' ? sq.targetBaseId : undefined,
         skipRevive,
         deferBroadphaseSync: true,
         virtualSquadId: sq.id,
@@ -3294,7 +3308,7 @@ export class Sandbox {
       this.completeOpenWorldRepair(ev.baseId, ev.targetOwner, ev.isRebuild)
     }
 
-    // 4b. Crucible Overcharge buff, Thermal Updraft Vents & Overwatch Mortar Batteries
+    // 4b. Crucible Overcharge buff & Thermal Updraft Vents
     if (this.crucibleOverchargeTimer > 0) {
       this.crucibleOverchargeTimer = Math.max(0, this.crucibleOverchargeTimer - worldDt)
       if (this.crucibleOverchargeKind === 'focus_overdrive') {
@@ -3309,7 +3323,6 @@ export class Sandbox {
 
     for (let i = 0; i < ow.landmarks.length; i++) {
       const lm = ow.landmarks[i]
-      if (lm.mortarCooldown > 0) lm.mortarCooldown = Math.max(0, lm.mortarCooldown - worldDt)
       if (!lm.streamed) continue
       // Thermal Updraft Vent launch under Canyon Arch & Ironspine Conduit Trench!
       if (lm.updraftPos && lm.updraftRadius && this.updraftCooldown <= 0 && !this.redeployActive) {
@@ -3334,46 +3347,18 @@ export class Sandbox {
           this.say('THERMAL UPDRAFT  /  HOLD SPACE TO EXO-GLIDE', 1.6)
         }
       }
-      // Hostile Overwatch Mortar Battery periodic telegraphed corridor shell
-      if (
-        lm.blueprint.kind === 'mortar_battery' &&
-        !lm.mortarHijacked &&
-        !lm.cleared &&
-        this.settings.hostile
-      ) {
-        const dp = Math.hypot(playerPos.x - lm.center.x, playerPos.z - lm.center.z)
-        if (dp >= 42 && dp <= 165) {
-          lm.mortarHostileFireTimer -= worldDt
-          if (lm.mortarHostileFireTimer <= 0) {
-            lm.mortarHostileFireTimer = 11.5
-            const tx = playerPos.x + (this.rand() - 0.5) * 7.5
-            const tz = playerPos.z + (this.rand() - 0.5) * 7.5
-            const ty = this.nav.elevationAt(tx, tz)
-            ow.events.launchMortarShell(
-              'enemy',
-              lm.center.clone().add(new V(0, 3.8, 0)),
-              new V(tx, ty, tz),
-              2.45,
-              7.2,
-              68,
-            )
-            this.fx.audio.uiCue('spotted')
-            this.say(`${lm.blueprint.label} INCOMING MORTAR  /  EVADE RED ZONE!`, 2.2)
-          }
-        }
-      }
     }
 
-    // 4c. Step Dynamic Corridor Events (Convoys, Crucible Drops, Distress Flares, Mortar Shells, Dust Devils)
+    // 4c. Step Dynamic Corridor Events (Syndicate QRF Columns, Crucible Drops, Distress Flares, Dust Devils)
     ow.events.update(worldDt, this.time, playerPos, ow.director.getActiveSkirmishes(), this.fx, {
       onSpawnConvoyEscort: (convoy) => {
-        const roles: SoldierRole[] = ['heavy', 'rifleman', 'grenadier']
+        const roles: SoldierRole[] = ['heavy', 'rifleman', 'grenadier', 'recon', 'medic']
         const preLen = this.bots.length
         for (let k = 0; k < roles.length; k++) {
-          if (this.activeEnemyCount() >= 34) break
-          const ang = convoy.yaw + (k - 1) * 1.15
-          const ex = T.MathUtils.clamp(convoy.pos.x + Math.cos(ang) * 4.6, -574, 574)
-          const ez = T.MathUtils.clamp(convoy.pos.z + Math.sin(ang) * 4.6, -574, 574)
+          if (this.activeEnemyCount() >= 48) break
+          const ang = convoy.yaw + (k - 2) * 0.95
+          const ex = T.MathUtils.clamp(convoy.pos.x + Math.cos(ang) * 5.2, -574, 574)
+          const ez = T.MathUtils.clamp(convoy.pos.z + Math.sin(ang) * 5.2, -574, 574)
           this.addBot(ex, ez, roles[k], preLen + k, {
             y: this.nav.elevationAt(ex, ez),
             team: 'enemy',
@@ -3397,24 +3382,24 @@ export class Sandbox {
         const dstName = this.territory.getBase(convoy.targetBaseId)?.spec.shortName ?? convoy.targetBaseId.toUpperCase()
         this.fx.audio.uiCue('objectiveDone')
         this.say(
-          `SYNDICATE CONVOY DESTROYED  /  +${om} OM · AMMO REFILLED · ${dstName} STARVED (120s)`,
+          `SYNDICATE QRF COLUMN DESTROYED  /  +${om} OM · ${dstName} REINFORCEMENTS STARVED (120s)`,
           3.2,
         )
         this.scheduleOpenWorldAutoSave()
       },
       onConvoyArrived: (convoy) => {
         const dstName = this.territory.getBase(convoy.targetBaseId)?.spec.shortName ?? convoy.targetBaseId.toUpperCase()
-        this.say(`SYNDICATE SUPPLY CONVOY REACHED ${dstName}`, 2.0)
+        this.say(`SYNDICATE QRF COLUMN REINFORCED ${dstName}`, 2.0)
       },
       onCrucibleLanded: (drop) => {
         this.fx.radioChirp('contact')
-        this.say(`${drop.label} TOUCHDOWN  /  CONTEST & CRACK [F] FOR OVERCHARGE`, 3.0)
+        this.say(`${drop.label} TOUCHDOWN  /  ELIMINATE INTERCEPTORS OR LINK [F] FOR OVERCHARGE`, 3.0)
       },
       onSpawnCrucibleInterceptors: (drop) => {
-        const roles: SoldierRole[] = ['recon', 'heavy', 'rifleman']
+        const roles: SoldierRole[] = ['recon', 'heavy', 'rifleman', 'grenadier', 'medic']
         const preLen = this.bots.length
         for (let k = 0; k < roles.length; k++) {
-          if (this.activeEnemyCount() >= 34) break
+          if (this.activeEnemyCount() >= 48) break
           const a = (k / roles.length) * Math.PI * 2
           const ex = T.MathUtils.clamp(drop.pos.x + Math.cos(a) * 14, -574, 574)
           const ez = T.MathUtils.clamp(drop.pos.z + Math.sin(a) * 14, -574, 574)
@@ -3424,6 +3409,7 @@ export class Sandbox {
             alertState: 'alert',
             isReinforcement: true,
             deferBroadphaseSync: true,
+            poiId: drop.id,
           })
         }
         if (this.bots.length > preLen) {
@@ -3433,7 +3419,7 @@ export class Sandbox {
       },
       onHydrateDistress: (ev) => {
         const allyRoles: SoldierRole[] = ['rifleman', 'heavy', 'medic']
-        const hunterRoles: SoldierRole[] = ['rifleman', 'recon', 'grenadier', 'marksman']
+        const hunterRoles: SoldierRole[] = ['rifleman', 'recon', 'grenadier', 'marksman', 'heavy']
         const preLen = this.bots.length
         for (let k = 0; k < allyRoles.length; k++) {
           if (this.activeFriendlyCount() >= this.friendlyCap()) break
@@ -3450,7 +3436,7 @@ export class Sandbox {
           })
         }
         for (let k = 0; k < hunterRoles.length; k++) {
-          if (this.activeEnemyCount() >= 34) break
+          if (this.activeEnemyCount() >= 48) break
           const a = (k / hunterRoles.length) * Math.PI * 2 + 0.5
           const ex = T.MathUtils.clamp(ev.pos.x + Math.cos(a) * 22, -574, 574)
           const ez = T.MathUtils.clamp(ev.pos.z + Math.sin(a) * 22, -574, 574)
@@ -3468,52 +3454,31 @@ export class Sandbox {
           this.refreshBotPositions(preLen)
         }
       },
-      onMortarImpact: (shell) => {
-        const pt = shell.targetPos
-        const surf = ow.terrain.sampleSurfaceWithCraters(pt.x, pt.z)
-        const floorNorm = new V(surf.nx, surf.ny, surf.nz)
-        const carveRes = this.applyStructuralDestruction(new V(pt.x, pt.y + 0.25, pt.z), 3.4, 'he', {
-          playCrumbleAudio: false,
-        })
-        this.fx.barrelExplosionVfx(pt.clone(), surf.y, carveRes.groundCratered, floorNorm)
-        if (shell.team === 'friendly') {
-          this.damageStrongholdBlast(pt, shell.blastRadius, 'he_grenade', shell.damage, 'friendly')
-        }
-        // Damage soldiers inside mortar radius
-        for (let k = 0; k < this.bots.length; k++) {
-          const b = this.bots[k]
-          if (!b.anatomy.alive || b.ai.extracted) continue
-          if (shell.team === 'friendly' && b.team === 'friendly') continue
-          const bp = this._botPositions[k] ?? vec(b.body.translation())
-          const d = Math.hypot(bp.x - pt.x, bp.z - pt.z)
-          if (d > shell.blastRadius) continue
-          const dir = bp.clone().sub(pt).normalize()
-          this.applyAnatomicalHit(b, 'vitals', bp, dir, dir.clone().negate(), new V(0, 0.25, 0.14), {
-            limbDamage: shell.damage,
-            limbDismember: d < shell.blastRadius * 0.48 ? 'instant' : 'none',
-            headTrauma: 'intact',
-            chestRupture: d < shell.blastRadius * 0.42,
-            armorPen: 1.8,
-            stagger: 1.0,
-            impulse: 18,
-            gorePower: 1.1,
-            gibScale: 0.55,
-            exitSplatter: false,
-            impactStyle: 'blast',
-            weaponKind: 'he_grenade',
-          })
-        }
-        // Damage player if caught inside a hostile mortar blast
-        if (shell.team === 'enemy' && !this.settings.god) {
-          const dp = Math.hypot(playerPos.x - pt.x, playerPos.z - pt.z)
-          if (dp < shell.blastRadius) {
-            this.triggerJuice(0.03, 0.75)
-            const dmg = Math.round(shell.damage * (1 - dp / shell.blastRadius) * 0.65)
-            if (dmg > 0) this.hurtPlayer(dmg, pt, true)
-          }
-        }
-      },
     })
+
+    // Auto-claim landed Crucible Drops once nearby interceptors are cleared & operator is within 14m (combat-first telemetry upload!)
+    for (let i = ow.events.crucibleDrops.length - 1; i >= 0; i--) {
+      const drop = ow.events.crucibleDrops[i]
+      if (!drop.landed || drop.claimed || !drop.interceptSpawned) continue
+      if (Math.hypot(drop.pos.x - playerPos.x, drop.pos.z - playerPos.z) > 14.0) continue
+      let interceptorsAlive = 0
+      for (let k = 0; k < this.bots.length; k++) {
+        const b = this.bots[k]
+        if (b.team === 'enemy' && b.anatomy.alive && !b.ai.extracted && b.ai.poiId === drop.id) {
+          interceptorsAlive++
+          break
+        }
+      }
+      if (interceptorsAlive === 0) {
+        const claimed = ow.events.claimCrucibleDrop(drop.id, this.fx)
+        if (claimed) {
+          this.territory.warSupplies += 100
+          this.fx.audio.uiCue('objectiveDone')
+          this.applyCrucibleOvercharge(claimed.overcharge, claimed.pos)
+          this.scheduleOpenWorldAutoSave()
+        }
+      }
+    }
 
     // Check active Distress Flares for rescue completion (all hunters eliminated -> survivors join mobile army!)
     for (let i = ow.events.distressEvents.length - 1; i >= 0; i--) {
@@ -3636,12 +3601,32 @@ export class Sandbox {
         const cell = ow.streamer.getLandmark(lm.spec.id)
         if (cell) cell.cleared = true
         this.fx.audio.uiCue('objectiveDone')
-        this.say(`${lm.spec.label} GARRISON CLEARED`, 2.2)
+        // Hero setpieces auto-award combat control OM & nano-top-up on clear (zero crate looting!)
+        if (lm.spec.kind !== 'relay_pylon' && lm.spec.kind !== 'clone_outpost') {
+          this.territory.warSupplies += lm.spec.supplyReward
+          this.armor = Math.min(this.archetype.maxArmor, this.armor + 35)
+          this.say(`${lm.spec.label} SECURED  /  +${lm.spec.supplyReward} OM · CORRIDOR CLEAR`, 2.6)
+        } else {
+          this.say(`${lm.spec.label} GARRISON CLEARED  /  DESTROY CORE TO SABOTAGE LINKED BASE`, 2.4)
+        }
         this.scheduleOpenWorldAutoSave()
       }
     }
 
-    // 6. Step A-Life Director (2 Hz virtual patrols, frontline skirmishes, corridor events, hydration & raids!)
+    // 5b. Autonomous Aegis Raid Auto-Defense: scramble rapid-response drop pods to any raided base!
+    const raidBid = this.territory.activeRaidBaseId
+    if (!raidBid) {
+      this.aegisRaidDefenseDispatchedFor = null
+      this.aegisRaidDefenseDelay = 0
+    } else if (this.aegisRaidDefenseDispatchedFor !== raidBid) {
+      this.aegisRaidDefenseDelay += worldDt
+      if (this.aegisRaidDefenseDelay >= 5.0) {
+        this.aegisRaidDefenseDispatchedFor = raidBid
+        this.dispatchAegisRaidAutoDefense(raidBid)
+      }
+    }
+
+    // 6. Step A-Life Director (2 Hz virtual patrols, Autonomous Aegis Commander, frontline skirmishes, corridor events, hydration & raids!)
     const willStep = ow.director.willRunSimStep(worldDt)
     const dirOpts = this._owDirOpts
     dirOpts.patrolDensity = this.settings.patrolDensity
@@ -3660,10 +3645,11 @@ export class Sandbox {
       dirOpts,
       willStep ? this.activeEnemyCount() : 0,
       willStep ? this.activeFriendlyCount() : 0,
-      32,
-      willStep ? this.friendlyCap() : 24,
+      48,
+      willStep ? this.friendlyCap() : 28,
       (bid) => !!ow.repair.getActiveJob(bid),
       harvesterOmPerMin,
+      this.getDehydratedBaseEnemyCount,
     )
 
     if (dirRes.passiveSuppliesAdded > 0) {
@@ -3677,6 +3663,33 @@ export class Sandbox {
     }
     for (let i = 0; i < dirRes.dehydrateSquadIds.length; i++) {
       this.dehydrateVirtualSquad(dirRes.dehydrateSquadIds[i])
+    }
+    if (dirRes.aegisLaunchAssault) {
+      this.dispatchAegisAutonomousAssault(
+        dirRes.aegisLaunchAssault.fromBaseId,
+        dirRes.aegisLaunchAssault.targetBaseId,
+        dirRes.aegisLaunchAssault.roles,
+      )
+    }
+    if (dirRes.aegisSiegeWearBase) {
+      this.applyOffscreenSiegeCasualties(dirRes.aegisSiegeWearBase.baseId, dirRes.aegisSiegeWearBase.casualties)
+    }
+    if (dirRes.aegisAutoCaptureBaseId) {
+      const cap = this.territory.completeAutonomousCapture(dirRes.aegisAutoCaptureBaseId, this.sector)
+      if (cap.ok) {
+        this.baseGarrisonSnapshots.delete(dirRes.aegisAutoCaptureBaseId)
+        this.pendingBaseGarrisonRoles.delete(dirRes.aegisAutoCaptureBaseId)
+        if (this.hydratedBaseGarrisons.has(dirRes.aegisAutoCaptureBaseId)) {
+          this.spawnTerritoryBaseGarrison(dirRes.aegisAutoCaptureBaseId)
+        }
+        this.fx.audio.uiCue('objectiveDone')
+        this.say(cap.banner, 3.2)
+        if (cap.theaterCompletedNow) {
+          this.territory.dismissedDebrief = true
+          this.say('REDROCK EXPANSE SECURED  /  100% AEGIS CONTROL · SANDBOX REMAINS LIVE!', 3.6)
+        }
+        this.scheduleOpenWorldAutoSave()
+      }
     }
     if (dirRes.syndicateRebuildBaseId) {
       this.startBaseRepair(dirRes.syndicateRebuildBaseId, { fromSyndicate: true })
@@ -3918,20 +3931,23 @@ export class Sandbox {
     ow.streamer.resyncAllBaseStreamStates()
     ow.director.importState(data.pois, data.patrols, data.landmarks)
     for (const p of ow.director.pois) {
-      ow.streamer.setPoiClearedVisual(p.spec.id, p.cleared)
+      const pCell = ow.streamer.getPoi(p.spec.id)
+      if (pCell?.targetCoreCollider) {
+        ow.streamer.setPoiTargetDestroyed(p.spec.id, p.targetDestroyed)
+      } else {
+        ow.streamer.setPoiClearedVisual(p.spec.id, p.cleared)
+      }
     }
     for (const lm of ow.director.landmarks) {
       const cell = ow.streamer.getLandmark(lm.spec.id)
       if (!cell) continue
       cell.cleared = lm.cleared
-      cell.salvaged = lm.salvaged
-      if (cell.blueprint.kind === 'relay_pylon') {
+      if (cell.blueprint.kind === 'relay_pylon' || cell.blueprint.kind === 'clone_outpost') {
         ow.streamer.setLandmarkRelayDestroyed(lm.spec.id, lm.relayDestroyed)
       }
-      if (cell.blueprint.kind === 'mortar_battery') {
-        ow.streamer.setLandmarkMortarHijacked(lm.spec.id, lm.mortarHijacked)
-      }
     }
+    this.aegisRaidDefenseDispatchedFor = null
+    this.aegisRaidDefenseDelay = 0
     if (data.rallyBeacon) {
       ow.events.deployRallyBeacon(data.rallyBeacon.x, data.rallyBeacon.z)
     }
@@ -4338,7 +4354,7 @@ export class Sandbox {
     return true
   }
 
-  /** Spawn a Syndicate Armored Omnimatter Convoy (Director / Sandbox Map trigger). */
+  /** Spawn a Syndicate Armored QRF Assault Column reinforcing between hostile bases (Director / Sandbox Map trigger). */
   spawnCorridorConvoy(fromBaseId?: string, targetBaseId?: string): boolean {
     const ow = this.sector.openWorld
     if (!ow) return false
@@ -4363,8 +4379,167 @@ export class Sandbox {
     const srcName = this.territory.getBase(src)?.spec.shortName ?? src.toUpperCase()
     const dstName = this.territory.getBase(dst)?.spec.shortName ?? dst.toUpperCase()
     this.fx.radioChirp('contact')
-    this.say(`SYNDICATE OMNIMATTER CONVOY SPOTTED  /  ${srcName} → ${dstName}`, 2.8)
+    this.say(`SYNDICATE QRF ASSAULT COLUMN SPOTTED  /  ${srcName} → ${dstName}`, 2.8)
     return true
+  }
+
+  /** Autonomous Aegis Commander: launch an assault wave via 3D Orbital Drop Pods (if near) or A-Life march (if offscreen)! */
+  private dispatchAegisAutonomousAssault(fromBaseId: string, targetBaseId: string, roles: readonly SoldierRole[]) {
+    const ow = this.sector.openWorld
+    const tb = this.territory.getBase(targetBaseId)
+    if (!ow || !tb || (tb.status !== 'hostile' && tb.status !== 'capturing')) return
+    const pPos = this.player.translation()
+    const distPlayer = Math.hypot(tb.spec.center.x - pPos.x, tb.spec.center.z - pPos.z)
+    const targetCell = ow.streamer.getBase(targetBaseId)
+    const nearAction = !!targetCell?.streamed || distPlayer <= 285
+    if (nearAction) {
+      const cap = this.friendlyCap()
+      const curAllies = this.activeFriendlyCount() + this.reinforcements.pendingFriendlyDeployCount
+      const avail = cap - curAllies
+      if (avail >= 2) {
+        const dropRoles = roles.slice(0, Math.min(roles.length, avail))
+        const fromCell = ow.streamer.getBase(fromBaseId)
+        const dirX = fromCell ? fromCell.center.x - tb.spec.center.x : 0
+        const dirZ = fromCell ? fromCell.center.z - tb.spec.center.z : 1
+        const dLen = Math.hypot(dirX, dirZ) || 1
+        // Drop cleanly outside any active AA umbrella (~88m if AA online, ~46m if AA down!)
+        const aaUp = !!this.sector.stronghold?.isAirspaceJammed(tb.spec.center)
+        const dropDist = aaUp ? Math.max(88, tb.spec.radius + 54) : Math.max(46, tb.spec.radius + 16)
+        const lx = T.MathUtils.clamp(tb.spec.center.x + (dirX / dLen) * dropDist, -562, 562)
+        const lz = T.MathUtils.clamp(tb.spec.center.z + (dirZ / dLen) * dropDist, -562, 562)
+        const rawLz = new V(lx, this.nav.elevationAt(lx, lz), lz)
+        const hasSky = (x: number, y: number, z: number) => this.hasOpenSky(x, y, z)
+        const layout = this.reinforcements.resolveDropLayout(
+          rawLz,
+          dropRoles.length,
+          this.nav,
+          this.sector.navBoundsLimit,
+          hasSky,
+        )
+        if (layout.valid && layout.slots.length > 0) {
+          const sq = ow.director.spawnAegisAssaultSquad(fromBaseId, targetBaseId, dropRoles.slice(0, layout.slots.length), 0.9)
+          if (sq) {
+            sq.pos.copy(rawLz)
+            const res = this.reinforcements.callFriendlyDrop(
+              rawLz,
+              dropRoles.slice(0, layout.slots.length),
+              tb.spec.corePos,
+              this.nav,
+              this.sector.navBoundsLimit,
+              hasSky,
+              false,
+              this.fx,
+              0,
+              undefined,
+              layout,
+              { virtualSquadId: sq.id },
+            )
+            if (res.ok) {
+              sq.deploying = true
+              this.fx.radioChirp('flank')
+              this.say(`AEGIS COMMAND: ASSAULT TASK FORCE DROPPING ON ${tb.spec.shortName}!`, 2.8)
+              return
+            }
+          }
+        }
+      }
+    }
+    // Offscreen or near cap -> dispatch virtualized Aegis Assault Task Force along the desert corridor!
+    const sq = ow.director.spawnAegisAssaultSquad(fromBaseId, targetBaseId, roles, 0.14)
+    if (sq) {
+      this.say(`AEGIS COMMAND: ASSAULT WAVE ADVANCING ON ${tb.spec.shortName}`, 2.4)
+    }
+  }
+
+  /** Autonomous Aegis Rapid-Response: automatically drop reinforcements onto a captured base under Syndicate raid! */
+  private dispatchAegisRaidAutoDefense(baseId: string) {
+    const ow = this.sector.openWorld
+    const rb = this.territory.getBase(baseId)
+    if (!ow || !rb || !rb.underRaid || rb.status === 'destroyed' || rb.cratered) return
+    const perks = ow.director.getPerks(this.territory)
+    const roles: SoldierRole[] = perks.eliteGarrisons
+      ? ['heavy', 'heavy', 'marksman', 'grenadier', 'medic']
+      : ['heavy', 'rifleman', 'grenadier', 'medic']
+    const cap = this.friendlyCap()
+    const curAllies = this.activeFriendlyCount() + this.reinforcements.pendingFriendlyDeployCount
+    const avail = Math.min(roles.length, Math.max(0, cap - curAllies))
+    if (avail <= 0) return
+    const lz = rb.spec.fastTravelPos.clone().setY(rb.spec.center.y)
+    const hasSky = (x: number, y: number, z: number) => this.hasOpenSky(x, y, z)
+    const layout = this.reinforcements.resolveDropLayout(lz, avail, this.nav, this.sector.navBoundsLimit, hasSky)
+    if (!layout.valid || layout.slots.length === 0) return
+    const actual = Math.min(avail, layout.slots.length)
+    const res = this.reinforcements.callFriendlyDrop(
+      lz,
+      roles.slice(0, actual),
+      rb.spec.corePos,
+      this.nav,
+      this.sector.navBoundsLimit,
+      hasSky,
+      false,
+      this.fx,
+      0,
+      baseId,
+      layout,
+    )
+    if (res.ok) {
+      this.fx.radioChirp('contact')
+      this.say(`AEGIS AUTO-DEFENSE: RAPID-RESPONSE PODS INBOUND TO ${rb.spec.shortName}!`, 2.8)
+    }
+  }
+
+  /** Apply balanced offscreen tug-of-war attrition from an Aegis Assault Task Force onto a dehydrated hostile base. */
+  private applyOffscreenSiegeCasualties(baseId: string, casualties: number) {
+    if (casualties <= 0 || this.hydratedBaseGarrisons.has(baseId)) return
+    const tb = this.territory.getBase(baseId)
+    if (!tb || tb.status !== 'hostile') return
+    const existing = this.baseGarrisonSnapshots.get(baseId)
+    const roles = existing && existing.team === 'enemy' ? existing.roles.slice() : tb.spec.initialBots.map((s) => s.role)
+    const keep = Math.max(1, roles.length - casualties)
+    roles.length = keep
+    this.baseGarrisonSnapshots.set(baseId, { team: 'enemy', roles, alerted: true })
+  }
+
+  /** One-click [Tab] action: Orbital Drop straight into the hottest active Aegis frontline battle or raid defense! */
+  joinFrontlineBattle(): boolean {
+    const ow = this.sector.openWorld
+    if (!ow) return false
+    // Priority 1: Active Syndicate Counter-Raid on a friendly base (free instant drop!)
+    if (this.territory.activeRaidBaseId) {
+      const rb = this.territory.getBase(this.territory.activeRaidBaseId)
+      if (rb) {
+        return this.redeployToPoint(
+          rb.spec.fastTravelPos.x,
+          rb.spec.fastTravelPos.z,
+          rb.spec.fastTravelYaw,
+          `DEFEND ${rb.spec.shortName}`,
+          this.settings.redeployStyle === 'instant',
+          true,
+        )
+      }
+    }
+    // Priority 2: Active Aegis Frontline Offensive target (drop just outside AA umbrella!)
+    const front = ow.director.resolveAegisFront(this.territory)
+    if (!front) return false
+    const tb = this.territory.getBase(front.targetBaseId)
+    const fromCell = ow.streamer.getBase(front.fromBaseId)
+    if (!tb) return false
+    const dirX = fromCell ? fromCell.center.x - tb.spec.center.x : 0
+    const dirZ = fromCell ? fromCell.center.z - tb.spec.center.z : 1
+    const dLen = Math.hypot(dirX, dirZ) || 1
+    const aaUp = !!this.sector.stronghold?.isAirspaceJammed(tb.spec.center)
+    const dropDist = aaUp ? Math.max(90, tb.spec.radius + 56) : Math.max(52, tb.spec.radius + 20)
+    const tx = T.MathUtils.clamp(tb.spec.center.x + (dirX / dLen) * dropDist, -560, 560)
+    const tz = T.MathUtils.clamp(tb.spec.center.z + (dirZ / dLen) * dropDist, -560, 560)
+    const yaw = Math.atan2(tb.spec.center.x - tx, tb.spec.center.z - tz)
+    return this.redeployToPoint(
+      tx,
+      tz,
+      yaw,
+      `FRONTLINE · ${tb.spec.shortName}`,
+      this.settings.redeployStyle === 'instant',
+      true,
+    )
   }
 
   /** Drop a Contested Orbital Crucible Pod in no-man's-land (Director / Sandbox Map trigger). */
@@ -4395,16 +4570,16 @@ export class Sandbox {
     return true
   }
 
-  /** Dispatch a 3-man Rogue Syndicate Apex Hunter Kill-Team in no-man's-land. */
+  /** Dispatch a 5-man Rogue Syndicate Apex Hunter Kill-Team in no-man's-land. */
   spawnApexHunterTeam(): boolean {
     const ow = this.sector.openWorld
-    if (!ow || this.activeEnemyCount() >= 31) return false
+    if (!ow || this.activeEnemyCount() >= 44) return false
     const pPos = this.player.translation()
     const ang = this.yaw + (this.rand() - 0.5) * 1.1
     const dist = 78
     const bx = T.MathUtils.clamp(pPos.x - Math.sin(ang) * dist, -560, 560)
     const bz = T.MathUtils.clamp(pPos.z - Math.cos(ang) * dist, -560, 560)
-    const roles: SoldierRole[] = ['marksman', 'recon', 'heavy']
+    const roles: SoldierRole[] = ['marksman', 'recon', 'heavy', 'grenadier', 'medic']
     const preLen = this.bots.length
     for (let k = 0; k < roles.length; k++) {
       const ox = bx + (k - 1) * 4.2
@@ -4509,14 +4684,16 @@ export class Sandbox {
     )
   }
 
-  /** Apply damage to a mid-corridor Sabotage Relay Pylon core; disrupts linked base AA & turrets for 90s when destroyed! */
+  /** Apply damage to a mid-corridor Sabotage Relay Pylon OR Field Clone-Fab Outpost core! */
   private damageRelayLandmark(landmarkId: string, dmg: number, hitPt?: Vec): boolean {
     const ow = this.sector.openWorld
     if (!ow) return false
     const lm = ow.streamer.getLandmark(landmarkId)
-    if (!lm || lm.blueprint.kind !== 'relay_pylon' || lm.relayDestroyed) return false
+    if (!lm || (lm.blueprint.kind !== 'relay_pylon' && lm.blueprint.kind !== 'clone_outpost') || lm.relayDestroyed) {
+      return false
+    }
     lm.relayHp = Math.max(0, lm.relayHp - dmg)
-    if (hitPt) this.fx.burst(hitPt, 0x56f4ff, 10, 7.5)
+    if (hitPt) this.fx.burst(hitPt, lm.blueprint.kind === 'clone_outpost' ? 0xff6e38 : 0x56f4ff, 10, 7.5)
     if (lm.relayHp > 0) {
       const pct = Math.ceil((lm.relayHp / lm.relayMaxHp) * 100)
       this.setHitFeedback(`${lm.blueprint.label} · ${pct}%`, false, false, 'armor')
@@ -4525,22 +4702,105 @@ export class Sandbox {
     ow.streamer.setLandmarkRelayDestroyed(lm.id, true)
     const dirState = ow.director.getLandmarkState(lm.id)
     if (dirState) dirState.relayDestroyed = true
-    const blastPos = lm.relayCorePos ?? lm.center.clone().add(new V(0, 5.5, 0))
+    const blastPos = lm.relayCorePos ?? lm.center.clone().add(new V(0, 4.5, 0))
     const surf = ow.terrain.sampleSurfaceWithCraters(lm.center.x, lm.center.z)
     this.fx.barrelExplosionVfx(blastPos.clone(), surf.y, false, new V(surf.nx, surf.ny, surf.nz))
-    this.fx.burst(blastPos.clone(), 0x4cf4ff, 44, 15.0)
+    this.fx.burst(blastPos.clone(), lm.blueprint.kind === 'clone_outpost' ? 0xff7838 : 0x4cf4ff, 44, 15.0)
     this.territory.warSupplies += lm.blueprint.supplyReward
     const linkedId = lm.blueprint.linkedBaseId
-    if (linkedId && this.sector.stronghold) {
-      this.sector.stronghold.applyTemporaryDisruption(linkedId, 90)
-      const bName = this.territory.getBase(linkedId)?.spec.shortName ?? linkedId.toUpperCase()
-      this.fx.audio.uiCue('objectiveDone')
+    const bName = linkedId
+      ? (this.territory.getBase(linkedId)?.spec.shortName ?? linkedId.toUpperCase())
+      : 'FRONTIER'
+    this.fx.audio.uiCue('objectiveDone')
+    if (lm.blueprint.kind === 'clone_outpost') {
+      if (linkedId) {
+        ow.director.markBaseStarved(linkedId, 120)
+        this.sector.stronghold?.applyTemporaryDisruption(linkedId, 120)
+      }
+      // Drop a 3-man Aegis Vanguard squad via Orbital Drop Pods to exploit the destroyed Clone-Fab Outpost!
+      const cap = this.friendlyCap()
+      const curAllies = this.activeFriendlyCount() + this.reinforcements.pendingFriendlyDeployCount
+      const dropCount = Math.min(3, Math.max(0, cap - curAllies))
+      if (dropCount > 0) {
+        const linkedTb = linkedId ? this.territory.getBase(linkedId) : undefined
+        const dropLz = lm.center.clone().add(new V(0, 0, 12))
+        const hasSky = (x: number, y: number, z: number) => this.hasOpenSky(x, y, z)
+        const layout = this.reinforcements.resolveDropLayout(
+          dropLz,
+          dropCount,
+          this.nav,
+          this.sector.navBoundsLimit,
+          hasSky,
+        )
+        if (layout.valid && layout.slots.length > 0) {
+          const baseRoles: SoldierRole[] = ['heavy', 'rifleman', 'medic']
+          const roles: SoldierRole[] = baseRoles.slice(0, Math.min(dropCount, layout.slots.length))
+          const sq = linkedId
+            ? ow.director.spawnAegisAssaultSquad('fob_home', linkedId, roles, 0.85)
+            : null
+          if (sq) sq.pos.copy(dropLz)
+          const res = this.reinforcements.callFriendlyDrop(
+            dropLz,
+            roles,
+            linkedTb?.spec.corePos ?? lm.center,
+            this.nav,
+            this.sector.navBoundsLimit,
+            hasSky,
+            false,
+            this.fx,
+            0,
+            undefined,
+            layout,
+            sq ? { virtualSquadId: sq.id } : undefined,
+          )
+          if (res.ok && sq) sq.deploying = true
+        }
+      }
       this.say(
-        `${lm.blueprint.label} DESTROYED  /  ${bName} AA RADAR & TURRETS OFFLINE 90s (+${lm.blueprint.supplyReward} OM)`,
+        `${lm.blueprint.label} DESTROYED  /  ${bName} CLONE-FAB STARVED 120s · AEGIS VANGUARD INBOUND (+${lm.blueprint.supplyReward} OM)`,
+        3.5,
+      )
+    } else if (linkedId && this.sector.stronghold) {
+      this.sector.stronghold.applyTemporaryDisruption(linkedId, 90)
+      this.say(
+        `${lm.blueprint.label} DESTROYED  /  ${bName} AA RADAR & CLONE-FAB OFFLINE 90s (+${lm.blueprint.supplyReward} OM)`,
         3.5,
       )
     }
     this.scheduleOpenWorldAutoSave()
+    return true
+  }
+
+  /** Apply combat damage to a Minor POI Field Bore-Harvester or Forward Sensor Post core! */
+  private damageMinorPoiCore(poiId: string, dmg: number, hitPt?: Vec): boolean {
+    const ow = this.sector.openWorld
+    if (!ow) return false
+    const poi = ow.streamer.getPoi(poiId)
+    if (!poi || !poi.targetCoreCollider || poi.targetDestroyed) return false
+    poi.targetHp = Math.max(0, poi.targetHp - dmg)
+    if (hitPt) this.fx.burst(hitPt, poi.blueprint.kind === 'field_harvester' ? 0xffa838 : 0xff5238, 10, 7.2)
+    if (poi.targetHp > 0) {
+      const pct = Math.ceil((poi.targetHp / poi.targetMaxHp) * 100)
+      this.setHitFeedback(`${poi.blueprint.label} · ${pct}%`, false, false, 'armor')
+      return false
+    }
+    ow.streamer.setPoiTargetDestroyed(poiId, true)
+    const res = ow.director.markPoiTargetDestroyed(poiId)
+    const blastPos = poi.targetCorePos ?? poi.center.clone().add(new V(0, 3.2, 0))
+    const surf = ow.terrain.sampleSurfaceWithCraters(poi.center.x, poi.center.z)
+    this.fx.barrelExplosionVfx(blastPos.clone(), surf.y, false, new V(surf.nx, surf.ny, surf.nz))
+    this.fx.burst(blastPos.clone(), poi.blueprint.kind === 'field_harvester' ? 0xffb238 : 0x4cf4ff, 38, 13.5)
+    if (res.ok) {
+      this.territory.warSupplies += res.supplies
+      this.fx.audio.uiCue('objectiveDone')
+      this.say(
+        res.grantRecon
+          ? `${res.label} DESTROYED  /  +${res.supplies} OM · WIDEBAND RECON ACTIVE (90s)`
+          : `${res.label} DESTROYED  /  +${res.supplies} OM KINETIC SURGE`,
+        3.2,
+      )
+      this.scheduleOpenWorldAutoSave()
+    }
     return true
   }
 
@@ -4898,7 +5158,7 @@ export class Sandbox {
 
     // Cap total excess Sandbox/Stronghold/Frontier/Open-World QRF bots cleanly so large battles stay silky smooth
     if (!this.isMissionMode || this.isOpenWorldMode) {
-      const maxEnemies = this.isFrontierMode ? 32 : this.mode === 'stronghold' ? 24 : 16
+      const maxEnemies = this.isOpenWorldSandbox ? 48 : this.isFrontierMode ? 32 : this.mode === 'stronghold' ? 24 : 16
       let aliveEnemies = this.activeEnemyCount()
       for (let i = 0; i < this.bots.length && aliveEnemies + roles.length > maxEnemies; i++) {
         const b = this.bots[i]
@@ -5051,7 +5311,8 @@ export class Sandbox {
       }
     }
     const idx = this.bots.length
-    const isGarrison = !!ev.garrisonBaseId || !!ev.virtualSquadId
+    const isGarrison = !!ev.garrisonBaseId || (!!vSq && vSq.kind === 'garrison')
+    const assaultTargetBaseId = vSq && vSq.kind === 'assault' ? vSq.targetBaseId : undefined
     this.addBot(ev.spawnPos.x, ev.spawnPos.z, ev.role, idx, {
       y: ev.groundY,
       postYaw: ev.yaw,
@@ -5066,6 +5327,7 @@ export class Sandbox {
         : gBase
           ? gBase.spec.corePos.clone()
           : undefined,
+      assaultTargetBaseId,
       virtualSquadId: ev.virtualSquadId,
       poiId: ev.poiId,
     })
@@ -5079,9 +5341,10 @@ export class Sandbox {
       spawned.loc.aimYaw = ev.yaw
       spawned.loc.legYaw = ev.yaw
       spawned.loc.crouch = 0.65
-      // Acquire initial LKP toward nearest living enemy or base center
+      // Acquire initial LKP toward nearest living enemy or assault/base center
+      const assaultBase = assaultTargetBaseId ? this.territory.getBase(assaultTargetBaseId) : undefined
       const fallbackGoal =
-        gBase?.spec.corePos ?? this.sector.airstrikeZone?.center ?? new V(0, 1.4, -8)
+        assaultBase?.spec.corePos ?? gBase?.spec.corePos ?? this.sector.airstrikeZone?.center ?? new V(0, 1.4, -8)
       spawned.ai.lkp.set(fallbackGoal.x, 1.4, fallbackGoal.z)
       let bestD = Infinity
       for (const other of this.bots) {
@@ -5673,6 +5936,7 @@ export class Sandbox {
       isGarrison?: boolean
       garrisonHome?: Vec
       raidTargetBaseId?: string
+      assaultTargetBaseId?: string
       virtualSquadId?: string
       poiId?: string
       distressEventId?: string
@@ -5725,6 +5989,7 @@ export class Sandbox {
     ai.isGarrison = !!opts?.isGarrison
     ai.garrisonHome = opts?.garrisonHome?.clone()
     ai.raidTargetBaseId = opts?.raidTargetBaseId
+    ai.assaultTargetBaseId = opts?.assaultTargetBaseId
     ai.virtualSquadId = opts?.virtualSquadId
     ai.poiId = opts?.poiId
     const plateMax = team === 'friendly' ? this.friendlyPlateForRole(chosenRole) : spec.plateMax
@@ -5954,19 +6219,21 @@ export class Sandbox {
       this.sector.openWorld.updateStreaming(this.sector.spawn, undefined, undefined, true)
       this.sector.openWorld.streamer.resyncAllBaseStreamStates()
       for (const poi of this.sector.openWorld.pois) {
-        this.sector.openWorld.streamer.setPoiClearedVisual(poi.blueprint.id, false)
+        if (poi.targetCoreCollider) {
+          this.sector.openWorld.streamer.setPoiTargetDestroyed(poi.blueprint.id, false)
+        } else {
+          this.sector.openWorld.streamer.setPoiClearedVisual(poi.blueprint.id, false)
+        }
+        poi.cleared = false
       }
       for (const lm of this.sector.openWorld.landmarks) {
-        if (lm.blueprint.kind === 'relay_pylon') {
+        if (lm.blueprint.kind === 'relay_pylon' || lm.blueprint.kind === 'clone_outpost') {
           this.sector.openWorld.streamer.setLandmarkRelayDestroyed(lm.id, false)
         }
-        if (lm.blueprint.kind === 'mortar_battery') {
-          this.sector.openWorld.streamer.setLandmarkMortarHijacked(lm.id, false)
-          lm.mortarCooldown = 0
-        }
         lm.cleared = false
-        lm.salvaged = false
       }
+      this.aegisRaidDefenseDispatchedFor = null
+      this.aegisRaidDefenseDelay = 0
     }
     this.grenadeInventory = buildGrenadeInventory(this.settings.grenadeSupply)
     this.grenadePrime = null
@@ -6014,7 +6281,7 @@ export class Sandbox {
       if (this.sector.openWorld) {
         const opening = this.sector.openWorld.director.collectImmediateHydrations(
           this.sector.spawn,
-          32,
+          48,
           this.friendlyCap(),
         )
         for (let i = 0; i < opening.length; i++) {
@@ -7564,12 +7831,23 @@ export class Sandbox {
   }
 
   /** Visual line-of-sight check that sees through intact clear lab/office glass panes while respecting walls & barriers. */
-  hasVisualLos(from: Vec, to: Vec, ignore = this.player): boolean {
+  hasVisualLos(
+    from: Vec,
+    to: Vec,
+    ignore = this.player,
+    skipHandleA = -1,
+    skipHandleB = -1,
+  ): boolean {
     this._visCheckDir.copy(to).sub(from)
     const dist = this._visCheckDir.length()
     if (dist <= 1e-4) return true
     this._visCheckDir.divideScalar(dist)
     if (!this.prepareRay(from, this._visCheckDir, dist)) return false
+    const useSkip = skipHandleA >= 0 || skipHandleB >= 0
+    if (useSkip) {
+      this._losSkipHandleA = skipHandleA
+      this._losSkipHandleB = skipHandleB
+    }
     const hit = this.castRayFast(
       dist,
       true,
@@ -7577,6 +7855,7 @@ export class Sandbox {
       QUERY_NO_RAGDOLL,
       undefined,
       ignore,
+      useSkip ? this.skipTurretSelfHandle : undefined,
     )
     if (!hit) return true
     if (
@@ -7592,7 +7871,7 @@ export class Sandbox {
       QUERY_NO_RAGDOLL,
       undefined,
       ignore,
-      this.skipSeeThroughGlassHandle,
+      useSkip ? this.skipTurretAndGlassHandle : this.skipSeeThroughGlassHandle,
     )
     return !filtered
   }
@@ -7735,18 +8014,6 @@ export class Sandbox {
       if (t.id === 'resupply' && t.baseId && this.territory.active) {
         if (!this.territory.isBaseResupplyUnlocked(t.baseId)) continue
       }
-      if (t.id === 'salvage' && t.poiId && this.sector.openWorld) {
-        const ps = this.sector.openWorld.director.getPoiState(t.poiId)
-        if (!ps || ps.salvaged) continue
-      }
-      if (t.id === 'salvage' && t.landmarkId && this.sector.openWorld) {
-        const ls = this.sector.openWorld.director.getLandmarkState(t.landmarkId)
-        if (!ls || ls.salvaged) continue
-      }
-      if (t.id === 'mortar' && t.landmarkId && this.sector.openWorld) {
-        const lm = this.sector.openWorld.streamer.getLandmark(t.landmarkId)
-        if (!lm || !lm.streamed || lm.mortarCooldown > 0) continue
-      }
       if (t.id === 'repair' && t.baseId && this.sector.openWorld) {
         const q = this.getBaseRepairQuote(t.baseId)
         if (!q || !q.needsRepair || q.blockedReason) continue
@@ -7768,7 +8035,7 @@ export class Sandbox {
             poiId: d.id,
             pos: d.pos,
             radius: 4.4,
-            label: `CRACK ${d.label} (+100 OM · OVERCHARGE)`,
+            label: `LINK ${d.label} TELEMETRY (+100 OM · OVERCHARGE)`,
           }
         }
       }
@@ -7801,91 +8068,6 @@ export class Sandbox {
       if ((this.mode === 'airstrike' || this.isOpenWorldMode) && this.onOpenLevelMenu)
         this.onOpenLevelMenu()
       else this.setMode('sandbox')
-      return true
-    }
-    if (target.id === 'salvage' && target.poiId && this.sector.openWorld) {
-      const sal = this.sector.openWorld.director.salvageMinorPoi(target.poiId)
-      if (!sal.ok) return false
-      this.territory.warSupplies += sal.supplies
-      this.sector.openWorld.streamer.setPoiClearedVisual(target.poiId, true)
-      if (sal.refillAmmo) {
-        this.modeMags = this.initModeMags()
-        this.mags = this.initMags()
-        this.grenadeInventory = buildGrenadeInventory(this.settings.grenadeSupply)
-        this.armor = this.archetype.maxArmor
-      }
-      this.fx.audio.uiCue('objectiveDone')
-      this.say(
-        `${sal.label} SALVAGED  /  +${sal.supplies} OM${sal.refillAmmo ? ' · AMMO & ARMOR REFILLED' : ''}`,
-        2.5,
-      )
-      return true
-    }
-    if (target.id === 'salvage' && target.landmarkId && this.sector.openWorld) {
-      const sal = this.sector.openWorld.director.salvageLandmark(target.landmarkId)
-      if (!sal.ok) return false
-      const cell = this.sector.openWorld.streamer.getLandmark(target.landmarkId)
-      if (cell) cell.salvaged = true
-      this.territory.warSupplies += sal.supplies
-      this.modeMags = this.initModeMags()
-      this.mags = this.initMags()
-      this.armor = this.archetype.maxArmor
-      this.fx.audio.uiCue('objectiveDone')
-      this.say(`${sal.label} SALVAGED  /  +${sal.supplies} OM · AMMO & ARMOR REFILLED`, 2.5)
-      this.scheduleOpenWorldAutoSave()
-      return true
-    }
-    if (target.id === 'mortar' && target.landmarkId && this.sector.openWorld) {
-      const ow = this.sector.openWorld
-      const lm = ow.streamer.getLandmark(target.landmarkId)
-      if (!lm || lm.mortarCooldown > 0) return false
-      // Pick linked hostile base or nearest remaining hostile base!
-      let dstBase = target.baseId ? this.territory.getBase(target.baseId) : undefined
-      if (!dstBase || dstBase.status !== 'hostile') {
-        let bestD = Infinity
-        for (const b of this.territory.bases) {
-          if (b.status !== 'hostile') continue
-          const d = Math.hypot(b.spec.center.x - lm.center.x, b.spec.center.z - lm.center.z)
-          if (d < bestD) {
-            bestD = d
-            dstBase = b
-          }
-        }
-      }
-      if (!dstBase) {
-        this.say('MORTAR ONLINE  /  NO HOSTILE BASES REMAINING TO SHELL', 2.0)
-        return false
-      }
-      ow.streamer.setLandmarkMortarHijacked(lm.id, true)
-      const dirLm = ow.director.getLandmarkState(lm.id)
-      if (dirLm) dirLm.mortarHijacked = true
-      lm.mortarCooldown = 55
-      // Rotate turret barrels toward target base and fire 4 staggered cyan plasma-mortar rounds!
-      if (lm.mortarTurretPivot) {
-        lm.mortarTurretPivot.rotation.y =
-          Math.atan2(dstBase.spec.center.x - lm.center.x, dstBase.spec.center.z - lm.center.z) -
-          lm.blueprint.yaw +
-          Math.PI
-      }
-      for (let s = 0; s < 4; s++) {
-        const ang = (s / 4) * Math.PI * 2 + 0.35
-        const rad = s === 0 ? 3.5 : 10.5
-        const tx = dstBase.spec.center.x + Math.cos(ang) * rad
-        const tz = dstBase.spec.center.z + Math.sin(ang) * rad
-        const ty = this.nav.elevationAt(tx, tz)
-        ow.events.launchMortarShell(
-          'friendly',
-          lm.center.clone().add(new V(0, 3.8, 0)),
-          new V(tx, ty, tz),
-          2.2 + s * 0.45,
-          8.5,
-          120,
-        )
-      }
-      this.fx.audio.uiCue('objectiveDone')
-      this.fx.radioChirp('flank')
-      this.say(`MORTAR HIJACKED  /  FIRING 4-ROUND ARTILLERY SALVO ON ${dstBase.spec.name}!`, 3.0)
-      this.scheduleOpenWorldAutoSave()
       return true
     }
     if (target.id === 'crucible' && target.poiId && this.sector.openWorld) {
@@ -9941,7 +10123,7 @@ export class Sandbox {
       return
     }
 
-    // Check Sector 06 Mid-Corridor Sabotage Relay Pylons & Syndicate Hover-Convoys!
+    // Check Sector 06 Mid-Corridor Relay/Clone-Fab Outposts, Minor POI Harvester/Sensor Cores & Syndicate QRF Columns!
     const owLive = this.sector.openWorld
     if (owLive) {
       const relayLm = owLive.streamer.lookupRelayColliderHandle(hitCollider.handle)
@@ -9962,6 +10144,24 @@ export class Sandbox {
         }
         return
       }
+      const poiTarget = owLive.streamer.lookupPoiTargetColliderHandle(hitCollider.handle)
+      if (poiTarget && !poiTarget.targetDestroyed) {
+        this.fx.weaponSurfaceImpact(hitPt, normUnit, 'metal', weapon, {
+          power,
+          tangent: opts.tangent ?? grazeTangent,
+          placeDecal: false,
+          playAudio: opts.playAudio,
+          electric: true,
+          reducedParticles: opts.reducedParticles,
+          reflectDir,
+          floorY,
+        })
+        if (!opts.skipStructureDamage && (opts.attackerTeam ?? 'friendly') === 'friendly') {
+          const dmg = resolveHardwareDamage(weapon, hitDist, false)
+          this.damageMinorPoiCore(poiTarget.blueprint.id, dmg, hitPt)
+        }
+        return
+      }
       const convoyHit = owLive.events.lookupConvoyCollider(hitCollider.handle)
       if (convoyHit) {
         this.fx.weaponSurfaceImpact(hitPt, normUnit, 'metal', weapon, {
@@ -9978,7 +10178,7 @@ export class Sandbox {
           const dmg = resolveHardwareDamage(weapon, hitDist, false)
           owLive.events.damageConvoy(convoyHit, dmg, this.fx)
           const pct = Math.ceil((convoyHit.hp / convoyHit.maxHp) * 100)
-          this.setHitFeedback(`SYNDICATE CONVOY · ${pct}%`, false, false, 'armor')
+          this.setHitFeedback(`SYNDICATE QRF COLUMN · ${pct}%`, false, false, 'armor')
         }
         return
       }
@@ -17273,7 +17473,12 @@ export class Sandbox {
             this.say(`${res.label} DESTROYED  /  BASE QRF LINK SEVERED`, 3.0)
           } else if (res.kind === 'power') {
             this.fx.audio.uiCue('objectiveDone')
-            this.say(`${res.label} DESTROYED  /  LINKED SENTRY TURRETS OFFLINE`, 3.0)
+            this.say(
+              this.sector.openWorld
+                ? `${res.label} DESTROYED  /  CLONE-FAB OFFLINE — RESERVES & QRF CRIPPLED`
+                : `${res.label} DESTROYED  /  LINKED SENTRY TURRETS OFFLINE`,
+              3.0,
+            )
           } else if (res.kind === 'harvester') {
             const node = this.sector.stronghold?.getSubsystemById(res.id)
             const salvage = node?.salvageOm ?? 75
@@ -17409,15 +17614,28 @@ export class Sandbox {
     for (const s of res.subsystems) this.handleSubsystemHit(s)
     for (const t of res.turrets) this.handleTurretHit(t)
 
-    // Also damage Sector 06 Mid-Corridor Sabotage Relay Pylons & Syndicate Hover-Convoys inside blast radius!
+    // Also damage Sector 06 Mid-Corridor Relay/Clone-Fab Outposts, Minor POI Bore/Sensor Cores & Syndicate QRF Columns inside blast radius!
     const ow = this.sector.openWorld
     if (ow && attackerTeam === 'friendly') {
       const blastDmg = damageOverride ?? (weapon === 'he_grenade' ? 140 : weapon === 'singularity' ? 220 : 85)
       for (let i = 0; i < ow.landmarks.length; i++) {
         const lm = ow.landmarks[i]
-        if (lm.blueprint.kind !== 'relay_pylon' || lm.relayDestroyed || !lm.relayCorePos) continue
+        if (
+          (lm.blueprint.kind !== 'relay_pylon' && lm.blueprint.kind !== 'clone_outpost') ||
+          lm.relayDestroyed ||
+          !lm.relayCorePos
+        ) {
+          continue
+        }
         if (lm.relayCorePos.distanceTo(center) <= radius + 4.5) {
           this.damageRelayLandmark(lm.id, blastDmg, lm.relayCorePos)
+        }
+      }
+      for (let i = 0; i < ow.pois.length; i++) {
+        const poi = ow.pois[i]
+        if (!poi.targetCoreCollider || poi.targetDestroyed || !poi.targetCorePos) continue
+        if (poi.targetCorePos.distanceTo(center) <= radius + 4.5) {
+          this.damageMinorPoiCore(poi.blueprint.id, blastDmg, poi.targetCorePos)
         }
       }
       for (let i = 0; i < ow.events.convoys.length; i++) {
@@ -17461,10 +17679,17 @@ export class Sandbox {
     // Defer expired dead enemy reinforcement pruning to the top-of-tick barrier so re-entrant
     // calls inside combat/AoE/turret loops never splice `this.bots` mid-iteration.
     this._pendingEnemyReinforcementPrune = true
-    const maxEnemies = 34
+    const maxEnemies = this.isOpenWorldSandbox ? 48 : 34
+    const cloneFabCrippled =
+      this.isOpenWorldSandbox &&
+      (!(this.sector.stronghold?.isBaseCloneFabOnline(baseId) ?? true) ||
+        (this.sector.openWorld?.director.getBaseStarvedRemaining(baseId) ?? 0) > 0)
+    const reserveLimit = cloneFabCrippled
+      ? Math.max(2, Math.ceil(base.spec.reserveBots.length * 0.5))
+      : base.spec.reserveBots.length
     const preLen = this.bots.length
     const contactGoal = base.hasContact ? base.contactPos : this.eye
-    for (let i = 0; i < base.spec.reserveBots.length; i++) {
+    for (let i = 0; i < reserveLimit; i++) {
       if (this.activeEnemyCount() >= maxEnemies) break
       const sp = base.spec.reserveBots[i]
       this.addBot(sp.x, sp.z, sp.role, preLen + i, {
@@ -17484,13 +17709,22 @@ export class Sandbox {
     }
     this.refreshBotPositions(preLen)
     this.fx.radioChirp('contact')
-    this.say(`${base.spec.name} RESERVES DEPLOYING  /  HEAVY RESISTANCE`, 2.6)
+    this.say(
+      cloneFabCrippled
+        ? `${base.spec.shortName} CLONE-FAB CRIPPLED  /  REDUCED RESERVES DEPLOYING`
+        : `${base.spec.name} RESERVES DEPLOYING  /  HEAVY RESISTANCE`,
+      2.6,
+    )
   }
 
   private spawnTerritoryBaseGarrison(baseId: string) {
     const base = this.territory.getBase(baseId)
     if (!base || !base.spec.friendlyGarrison.length) return
-    const roles = base.spec.friendlyGarrison.map((s) => s.role)
+    const elitePerks = !!this.sector.openWorld?.director.getPerks(this.territory).eliteGarrisons
+    const roles: SoldierRole[] = base.spec.friendlyGarrison.map((s) =>
+      elitePerks && s.role === 'rifleman' ? 'heavy' : s.role,
+    )
+    if (elitePerks && roles.length < 8) roles.push('marksman')
     const lz = base.spec.fastTravelPos.clone().setY(base.spec.center.y)
     const hasSky = (x: number, y: number, z: number) => this.hasOpenSky(x, y, z)
     const layout = this.reinforcements.resolveDropLayout(lz, roles.length, this.nav, this.sector.navBoundsLimit, hasSky)
@@ -17529,10 +17763,12 @@ export class Sandbox {
   private dispatchTerritoryQrf(baseId: string, count: number, dualWave: boolean) {
     const base = this.territory.getBase(baseId)
     if (!base) return
-    const wavePool: SoldierRole[] = ['rifleman', 'heavy', 'grenadier', 'medic', 'recon', 'rifleman']
+    const wavePool: SoldierRole[] = ['rifleman', 'heavy', 'grenadier', 'medic', 'recon', 'marksman', 'heavy']
     const focus = base.captureState === 'capturing' ? base.spec.corePos : base.contactPos
+    const maxSingle = this.isOpenWorldSandbox ? 7 : 6
+    const maxDual = this.isOpenWorldSandbox ? 5 : 4
     if (dualWave) {
-      const perShip = Math.max(2, Math.min(4, count))
+      const perShip = Math.max(2, Math.min(maxDual, count))
       this.callEnemyQrf({
         roles: wavePool.slice(0, perShip),
         baseId,
@@ -17541,7 +17777,7 @@ export class Sandbox {
         reason: `HEAVY SYNDICATE QRF  /  TWIN GUNSHIPS INBOUND TO ${base.spec.shortName}`,
       })
       this.callEnemyQrf({
-        roles: ['recon', 'heavy', 'rifleman', 'medic'].slice(0, perShip) as SoldierRole[],
+        roles: ['recon', 'heavy', 'rifleman', 'medic', 'grenadier'].slice(0, perShip) as SoldierRole[],
         baseId,
         lzPool: base.spec.qrfLzPoints,
         focusPos: focus,
@@ -17549,7 +17785,7 @@ export class Sandbox {
       })
     } else {
       this.callEnemyQrf({
-        roles: wavePool.slice(0, Math.max(2, Math.min(6, count))),
+        roles: wavePool.slice(0, Math.max(2, Math.min(maxSingle, count))),
         baseId,
         lzPool: base.spec.qrfLzPoints,
         focusPos: focus,
@@ -17558,7 +17794,7 @@ export class Sandbox {
     }
   }
 
-  /** Launch a Syndicate Counter-Raid QRF gunship against a captured base in Sector 05! */
+  /** Launch a Syndicate Counter-Raid QRF gunship against a captured base in Sector 05/06! */
   triggerTerritoryCounterRaid(preferredBaseId?: string): boolean {
     if (!this.territory.active || !this.reinforcements.hasAvailableGunshipSlot) return false
     const raided = this.territory.triggerCounterRaid(this.sector, preferredBaseId)
@@ -17570,8 +17806,11 @@ export class Sandbox {
   private dispatchTerritoryRaid(baseId: string) {
     const base = this.territory.getBase(baseId)
     if (!base) return
-    const roles: SoldierRole[] =
-      base.spec.tier >= 2
+    const roles: SoldierRole[] = this.isOpenWorldSandbox
+      ? base.spec.tier >= 2
+        ? ['heavy', 'heavy', 'grenadier', 'marksman', 'recon', 'medic', 'rifleman']
+        : ['heavy', 'rifleman', 'grenadier', 'recon', 'medic', 'rifleman']
+      : base.spec.tier >= 2
         ? ['heavy', 'rifleman', 'grenadier', 'recon', 'medic']
         : ['rifleman', 'heavy', 'recon', 'grenadier']
     this.callEnemyQrf({
@@ -17579,7 +17818,7 @@ export class Sandbox {
       raidTargetBaseId: baseId,
       lzPool: base.spec.qrfLzPoints,
       focusPos: base.spec.corePos,
-      reason: `SYNDICATE COUNTER-RAID INBOUND  /  DEFEND ${base.spec.name} ([TAB] TO FAST-TRAVEL)`,
+      reason: `SYNDICATE COUNTER-RAID INBOUND  /  DEFEND ${base.spec.name} ([TAB] TO DROP IN)`,
     })
     this.fx.audio.uiCue('alarm')
   }
@@ -17713,7 +17952,14 @@ export class Sandbox {
       this.worldTime,
       this.settings.hostile,
       cands,
-      (a, b) => this.hasVisualLos(a, b),
+      (a, b, turret) =>
+        this.hasVisualLos(
+          a,
+          b,
+          this.player,
+          turret ? turret.bodyCollider.handle : -1,
+          turret ? turret.eyeCollider.handle : -1,
+        ),
       this.fx,
     )
     const reconHarvesters = sh.popReconstitutedHarvesters()
@@ -20023,7 +20269,8 @@ export class Sandbox {
       ai.callTag = '! CALLING QRF'
       this._lookTarget.copy(threatEye)
     } else if (this.settings.hostile && b.team === 'friendly' && !tgt.hasTarget && !staggered) {
-      // No active enemies -> captured-base garrisons guard their home base (unless rallied); mobile squads obey [Z]/[C] or rally near Player!
+      // No active enemies -> captured-base garrisons guard their home base (unless rallied);
+      // mobile squads obey [Z]/[C], OR on AUTO in Sector 06 autonomously push active raids, assigned targets, or nearby hostile cores!
       b.burstLeft = 0
       ai.laserTime = 0
       ai.grenadeWindup = 0
@@ -20033,20 +20280,74 @@ export class Sandbox {
         !holdGarrison &&
         this.squadOrderActive &&
         (this.squadOrderMode === 'hold' || this.squadOrderMode === 'assault')
+
+      let autoGoalPos: Vec | null = null
+      let autoTag = 'CLEAR'
+      if (!holdGarrison && !useOrderPin && this.squadOrderMode === 'auto' && this.sector.openWorld) {
+        // 1. Defend an active raided base within 220m
+        if (this.territory.activeRaidBaseId) {
+          const rb = this.territory.getBase(this.territory.activeRaidBaseId)
+          if (rb && Math.hypot(rb.spec.corePos.x - pos.x, rb.spec.corePos.z - pos.z) <= 220) {
+            autoGoalPos = rb.spec.corePos
+            autoTag = 'DEFENDING'
+          }
+        }
+        // 2. Push assigned Aegis Autonomous Assault target base Core
+        if (!autoGoalPos && ai.assaultTargetBaseId) {
+          const ab = this.territory.getBase(ai.assaultTargetBaseId)
+          if (ab && (ab.status === 'hostile' || ab.status === 'capturing') && !ab.coreDestroyed) {
+            autoGoalPos = ab.spec.corePos
+            autoTag = ab.status === 'capturing' ? 'SECURING' : 'ASSAULT'
+          } else {
+            ai.assaultTargetBaseId = undefined
+          }
+        }
+        // 3. Push any nearby hostile/capturing base near player or Aegis frontline target
+        if (!autoGoalPos) {
+          const pPos = this.player.translation()
+          let bestBase: (typeof this.territory.bases)[number] | null = null
+          let bestD = 145
+          for (let bi = 0; bi < this.territory.bases.length; bi++) {
+            const tb = this.territory.bases[bi]
+            if ((tb.status !== 'hostile' && tb.status !== 'capturing') || tb.coreDestroyed) continue
+            const dp = Math.hypot(tb.spec.center.x - pPos.x, tb.spec.center.z - pPos.z)
+            if (dp < bestD) {
+              bestD = dp
+              bestBase = tb
+            }
+          }
+          if (!bestBase && this.sector.openWorld.director.aegisFrontTargetBaseId) {
+            const fb = this.territory.getBase(this.sector.openWorld.director.aegisFrontTargetBaseId)
+            if (
+              fb &&
+              (fb.status === 'hostile' || fb.status === 'capturing') &&
+              !fb.coreDestroyed &&
+              Math.hypot(fb.spec.center.x - pos.x, fb.spec.center.z - pos.z) <= 240
+            ) {
+              bestBase = fb
+            }
+          }
+          if (bestBase) {
+            autoGoalPos = bestBase.spec.corePos
+            autoTag = bestBase.status === 'capturing' ? 'SECURING' : 'ADVANCING'
+          }
+        }
+      }
+
       ai.callTag = holdGarrison
         ? 'GARRISON'
         : useOrderPin
           ? this.squadOrderMode === 'hold'
             ? 'HOLDING'
             : 'ASSAULT'
-          : 'CLEAR'
+          : autoTag
       const anchor = holdGarrison
         ? ai.garrisonHome!
         : useOrderPin
           ? this.squadOrderPoint
-          : this.player.translation()
+          : autoGoalPos ?? this.player.translation()
       const rallyAng = b.slotIndex * 1.57 + 0.4
-      const rallyRad = holdGarrison ? 6.2 : useOrderPin ? 3.4 : 5.2
+      const rallyRad = holdGarrison ? 6.2 : useOrderPin ? 3.4 : autoGoalPos ? 4.2 : 5.2
       const mapCfg = this.sector.mapConfig
       const rx = mapCfg
         ? T.MathUtils.clamp(anchor.x + Math.cos(rallyAng) * rallyRad, mapCfg.minX + 2, mapCfg.maxX - 2)
@@ -22961,6 +23262,10 @@ export class Sandbox {
           activeGunshipCount: this.reinforcements.activeGunshipCount,
           inboundGunshipCount: this.reinforcements.inboundGunshipCount,
           getDehydratedEnemyCount: this.sector.openWorld ? this.getDehydratedBaseEnemyCount : undefined,
+          allowFriendlyAutoCapture: this.isOpenWorldSandbox,
+          isBaseStarved: this.sector.openWorld
+            ? (bid) => this.sector.openWorld!.director.getBaseStarvedRemaining(bid) > 0
+            : undefined,
           stealthDetectMult: this.settings.stealthDetectMult,
         },
       )
@@ -22976,7 +23281,14 @@ export class Sandbox {
       if (tRes.uplinkTick) this.fx.audio.uiCue('uplinkTick')
       for (const bid of tRes.spawnReservesBaseIds) this.spawnTerritoryBaseReserves(bid)
       if (tRes.spawnCounterAttackBaseId) {
-        this.dispatchTerritoryQrf(tRes.spawnCounterAttackBaseId, 4, false)
+        const caCount =
+          this.isOpenWorldSandbox &&
+          (this.sector.stronghold?.isBaseCloneFabOnline(tRes.spawnCounterAttackBaseId) ?? true)
+            ? 5
+            : this.isOpenWorldSandbox
+              ? 3
+              : 4
+        this.dispatchTerritoryQrf(tRes.spawnCounterAttackBaseId, caCount, false)
       }
       if (tRes.capturedBaseId) {
         this.pendingBaseGarrisonRoles.delete(tRes.capturedBaseId)

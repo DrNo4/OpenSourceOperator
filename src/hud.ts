@@ -403,6 +403,7 @@ export class Hud {
   private tmapCloseEl = el<HTMLButtonElement>('tmapClose')
   private tmapFrontierBarEl = el('tmapFrontierBar')
   private tmapTerritoryStatsEl = el('tmapTerritoryStats')
+  private tmapJoinFrontBtnEl = el<HTMLButtonElement>('tmapJoinFrontBtn')
   private tmapDropModeBtnEl = el<HTMLButtonElement>('tmapDropModeBtn')
   private tmapSlingModeBtnEl = el<HTMLButtonElement>('tmapSlingModeBtn')
   private tmapBeaconModeBtnEl = el<HTMLButtonElement>('tmapBeaconModeBtn')
@@ -421,6 +422,7 @@ export class Hud {
   private tiStatsEl = el('tiStats')
   private tiIntegrityEl = el('tiIntegrity')
   private tiSubsEl = el('tiSubs')
+  private tiTurretsLabelEl = el('tiTurretsLabel')
   private tiTurretsEl = el('tiTurrets')
   private tiHarvesterEl = el('tiHarvester')
   private tiPerkEl = el('tiPerk')
@@ -1100,6 +1102,11 @@ export class Hud {
       this.tmapBeaconModeBtnEl.classList.remove('dropArmed')
       this.tmapBeaconModeBtnEl.textContent = 'Rally Beacon'
       this.tacticalMapCanvasEl.style.cursor = ''
+    }
+    this.tmapJoinFrontBtnEl.onclick = () => {
+      if (!g.sector.openWorld) return
+      clearMapModes()
+      if (g.joinFrontlineBattle()) this.hooks?.onTacticalMapClosed?.()
     }
     this.tmapDropModeBtnEl.onclick = () => {
       if (!g.sector.openWorld) return
@@ -2592,8 +2599,10 @@ export class Hud {
     const disruptedSec = Math.ceil(sh?.getBaseDisruptionRemaining(base.spec.id) ?? 0)
     const starvedSec = Math.ceil(ow.director.getBaseStarvedRemaining(base.spec.id))
     const statusExtras: string[] = []
-    if (disruptedSec > 0) statusExtras.push(`AA/TURRETS DISRUPTED (${disruptedSec}s)`)
-    if (starvedSec > 0) statusExtras.push(`SUPPLY STARVED (${starvedSec}s)`)
+    if (disruptedSec > 0) {
+      statusExtras.push(hw?.turretTotal ? `AA/TURRETS DISRUPTED (${disruptedSec}s)` : `AA & CLONE-FAB DISRUPTED (${disruptedSec}s)`)
+    }
+    if (starvedSec > 0) statusExtras.push(`REINFORCEMENTS STARVED (${starvedSec}s)`)
     this.tiMetaEl.textContent = `${bp?.regionLabel ?? 'FRONTIER'} · TIER ${base.spec.tier} · ${base.spec.perkSummary}${statusExtras.length > 0 ? ' · ' + statusExtras.join(' · ') : ''}`
     this.tiStageAssaultEl.disabled = base.status === 'captured' || base.status === 'destroyed'
     this.tiStatsEl.hidden = false
@@ -2603,7 +2612,19 @@ export class Hud {
     const integ = quote ? quote.integrityPct : 100
     this.tiIntegrityEl.textContent = `${integ}%`
     this.tiSubsEl.textContent = hw ? `${hw.subAlive}/${hw.subTotal}` : '—'
-    this.tiTurretsEl.textContent = hw ? `${hw.turretAlive}/${hw.turretTotal}` : '—'
+    if (hw && hw.turretTotal === 0) {
+      this.tiTurretsLabelEl.textContent = 'GARRISON'
+      const isFriendlyBaseNow = base.status === 'captured' || base.status === 'contested'
+      if (base.status === 'destroyed' || base.cratered) {
+        this.tiTurretsEl.textContent = '0 · RUIN'
+      } else {
+        const expected = isFriendlyBaseNow ? base.spec.friendlyGarrison.length : base.spec.initialBots.length + base.spec.reserveBots.length
+        this.tiTurretsEl.textContent = isFriendlyBaseNow ? `${expected} AEGIS` : `${expected} HOSTILE`
+      }
+    } else {
+      this.tiTurretsLabelEl.textContent = 'TURRETS'
+      this.tiTurretsEl.textContent = hw ? `${hw.turretAlive}/${hw.turretTotal}` : '—'
+    }
     this.tiHarvesterEl.textContent = !harv
       ? '—'
       : harv.online
@@ -3316,7 +3337,9 @@ export class Hud {
       if (raidBase) {
         this.syncCompactStrip(
           isCompact,
-          `! RAID ${raidBase.spec.shortName} ${Math.round(raidBase.raidProgress * 100)}% · ${tr.warSupplies} OM`,
+          isFullOpenWorld
+            ? `! RAID ${raidBase.spec.shortName} ${Math.round(raidBase.raidProgress * 100)}% · AEGIS QRF · ${tr.warSupplies} OM`
+            : `! RAID ${raidBase.spec.shortName} ${Math.round(raidBase.raidProgress * 100)}% · ${tr.warSupplies} OM`,
           'danger',
           raidBase.raidProgress,
           'danger',
@@ -3336,9 +3359,13 @@ export class Hud {
           'done',
         )
       } else {
+        const frontId = isFullOpenWorld ? g.sector.openWorld?.director.aegisFrontTargetBaseId : null
+        const frontShort = frontId ? tr.getBase(frontId)?.spec.shortName : undefined
         this.syncCompactStrip(
           isCompact,
-          `${tr.controlPct}% · ${tr.capturedCount}/${tr.bases.length} BASES · ${tr.warSupplies} OM`,
+          frontShort
+            ? `FRONT: AEGIS → ${frontShort} · ${tr.capturedCount}/${tr.bases.length} · ${tr.warSupplies} OM`
+            : `${tr.controlPct}% · ${tr.capturedCount}/${tr.bases.length} BASES · ${tr.warSupplies} OM`,
         )
       }
 
@@ -4401,6 +4428,7 @@ export class Hud {
         this.tmapTitleEl.textContent = `TACTICAL MAP // ${g.sector.title.toUpperCase()}`
         this.tmapFrontierBarEl.hidden = !g.territory.active
         this.tmapHintEl.hidden = !g.territory.active
+        this.tmapJoinFrontBtnEl.hidden = !isOw
         this.tmapDropModeBtnEl.hidden = !isOw
         this.tmapSlingModeBtnEl.hidden = !isOw
         this.tmapBeaconModeBtnEl.hidden = !isOw
@@ -4428,10 +4456,14 @@ export class Hud {
         const omRate = g.sector.openWorld
           ? g.sector.openWorld.director.getPerks(tr, g.sector.stronghold?.getFriendlyHarvesterRate()).passiveSupplyPerMin
           : 0
+        const frontTarget = g.sector.openWorld?.director.aegisFrontTargetBaseId
+          ? tr.getBase(g.sector.openWorld.director.aegisFrontTargetBaseId)?.spec.shortName
+          : undefined
+        const frontTag = frontTarget ? ` · FRONT: ${frontTarget}` : ''
         const tStat =
           omRate > 0
-            ? `CONTROL ${tr.controlPct}% · OM ${tr.warSupplies} (+${omRate}/m) · CAPTURED ${tr.capturedCount}/${tr.bases.length}`
-            : `CONTROL ${tr.controlPct}% · OM ${tr.warSupplies} · CAPTURED ${tr.capturedCount}/${tr.bases.length}`
+            ? `CONTROL ${tr.controlPct}% · OM ${tr.warSupplies} (+${omRate}/m) · ${tr.capturedCount}/${tr.bases.length}${frontTag}`
+            : `CONTROL ${tr.controlPct}% · OM ${tr.warSupplies} · CAPTURED ${tr.capturedCount}/${tr.bases.length}${frontTag}`
         if (tStat !== this.lastTmapTerritoryStats) {
           this.tmapTerritoryStatsEl.textContent = this.lastTmapTerritoryStats = tStat
         }

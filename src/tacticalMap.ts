@@ -550,29 +550,30 @@ export function renderTacticalMap(
     }
   }
 
-  // Sector 06 Minor Roadside POIs (Roadblocks, Watchtowers, Crashed Pods, Caches)
+  // Sector 06 Minor Roadside POIs (Roadblocks, Watchtowers, Field Bore-Harvesters, Forward Sensor Posts)
   if (ow && owPerks) {
+    const widebandRecon = ow.director.hasWidebandRecon(g.territory)
     for (const poi of ow.director.pois) {
       if (!inView(poi.spec.x, poi.spec.z, padIcon)) continue
       const px = toX(poi.spec.x)
       const py = toY(poi.spec.z)
       const distPlayer = Math.hypot(poi.spec.x - g.renderPosition.x, poi.spec.z - g.renderPosition.z)
-      // Reveal all POIs when Recon Grid perk is active, or within 380m, or if already cleared/crashed pod
-      if (!owPerks.reconGrid && distPlayer > 380 && !poi.cleared && poi.spec.kind !== 'crashed_pod') continue
+      // Reveal all POIs when Wideband Recon is active (Saltwind or blown Sensor Post), within 380m, or cleared
+      if (!widebandRecon && distPlayer > 380 && !poi.cleared && poi.spec.kind !== 'field_harvester') continue
       const r = fullMode ? 4.4 : 3.0
       ctx.save()
       ctx.translate(px, py)
       const col = poi.cleared
         ? 'rgba(84, 236, 168, 0.55)'
-        : poi.spec.kind === 'crashed_pod'
-          ? '#5cf4ff'
-          : poi.spec.kind === 'supply_cache'
-            ? '#f4c842'
+        : poi.spec.kind === 'field_harvester'
+          ? '#ffa438'
+          : poi.spec.kind === 'sensor_post'
+            ? '#ff4c38'
             : '#ff7848'
       ctx.strokeStyle = col
       ctx.fillStyle = poi.cleared ? 'rgba(40, 120, 86, 0.35)' : col
       ctx.lineWidth = 1.4
-      if (poi.spec.kind === 'crashed_pod') {
+      if (poi.spec.kind === 'field_harvester' || poi.spec.kind === 'sensor_post') {
         ctx.beginPath()
         ctx.moveTo(0, -r)
         ctx.lineTo(r, 0)
@@ -815,26 +816,94 @@ export function renderTacticalMap(
     }
   }
 
-  // Sector 06 Virtualized A-Life Patrols & Offscreen Frontline Skirmish Flash Markers!
+  // Sector 06 Autonomous Aegis Frontline Vector, Virtualized Patrols, Aegis Assault Waves & Skirmishes!
   if (ow && owPerks) {
+    const widebandRecon = ow.director.hasWidebandRecon(g.territory)
+    // Animated cyan Autonomous Aegis Frontline Offensive Arrow
+    const frontFromId = ow.director.aegisFrontFromBaseId
+    const frontTargetId = ow.director.aegisFrontTargetBaseId
+    if (frontFromId && frontTargetId) {
+      const fromCell = ow.streamer.getBase(frontFromId)
+      const toTb = g.territory.getBase(frontTargetId)
+      if (fromCell && toTb && (toTb.status === 'hostile' || toTb.status === 'capturing')) {
+        const fx = toX(fromCell.center.x)
+        const fy = toY(fromCell.center.z)
+        const tx = toX(toTb.spec.center.x)
+        const ty = toY(toTb.spec.center.z)
+        ctx.save()
+        ctx.setLineDash(fullMode ? [8, 6] : [4, 4])
+        ctx.lineDashOffset = -(g.time * 22)
+        ctx.strokeStyle = 'rgba(76, 244, 255, 0.72)'
+        ctx.lineWidth = fullMode ? 2.4 : 1.5
+        ctx.beginPath()
+        ctx.moveTo(fx, fy)
+        ctx.lineTo(tx, ty)
+        ctx.stroke()
+        // Arrowhead near target base perimeter
+        const ang = Math.atan2(ty - fy, tx - fx)
+        const headDist = Math.max(14, toTb.spec.radius * scale * 0.92)
+        const ax = tx - Math.cos(ang) * headDist
+        const ay = ty - Math.sin(ang) * headDist
+        const ah = fullMode ? 8 : 5
+        ctx.setLineDash([])
+        ctx.fillStyle = '#5cf4ff'
+        ctx.beginPath()
+        ctx.moveTo(ax, ay)
+        ctx.lineTo(ax - Math.cos(ang - 0.45) * ah, ay - Math.sin(ang - 0.45) * ah)
+        ctx.lineTo(ax - Math.cos(ang + 0.45) * ah, ay - Math.sin(ang + 0.45) * ah)
+        ctx.closePath()
+        ctx.fill()
+        if (fullMode && inView(toTb.spec.center.x, toTb.spec.center.z, toTb.spec.radius + padLabel)) {
+          const pulse = 0.5 + 0.5 * Math.sin(g.time * 5.2)
+          ctx.strokeStyle = `rgba(76, 244, 255, ${0.42 + pulse * 0.45})`
+          ctx.lineWidth = 2.0
+          ctx.beginPath()
+          ctx.arc(tx, ty, Math.max(16, toTb.spec.radius * scale * 0.95) + 3 + pulse * 3, 0, Math.PI * 2)
+          ctx.stroke()
+          ctx.fillStyle = '#7ef8ff'
+          ctx.font = '900 9.5px "Barlow Condensed", sans-serif'
+          ctx.textAlign = 'center'
+          ctx.fillText('AEGIS FRONT', tx, ty - Math.max(16, toTb.spec.radius * scale * 0.86) - 18)
+        }
+        ctx.restore()
+      }
+    }
+
     for (const sq of ow.director.squads) {
-      if (sq.hydrated || sq.kind !== 'patrol' || sq.members.length === 0) continue
+      if (sq.hydrated || (sq.kind !== 'patrol' && sq.kind !== 'assault') || sq.members.length === 0) continue
       if (!inView(sq.pos.x, sq.pos.z, padIcon)) continue
-      if (sq.team === 'enemy' && !owPerks.reconGrid) {
+      if (sq.team === 'enemy' && !widebandRecon) {
         if (Math.hypot(sq.pos.x - g.renderPosition.x, sq.pos.z - g.renderPosition.z) > 360) continue
       }
       const px = toX(sq.pos.x)
       const py = toY(sq.pos.z)
       ctx.save()
       ctx.translate(px, py)
-      ctx.fillStyle = sq.team === 'friendly' ? '#4cf4ff' : '#ff6848'
-      ctx.strokeStyle = '#08111a'
-      ctx.lineWidth = 1.1
-      const sz = fullMode ? 4.4 : 3.0
-      ctx.beginPath()
-      ctx.arc(0, 0, sz, 0, Math.PI * 2)
-      ctx.fill()
-      ctx.stroke()
+      if (sq.kind === 'assault') {
+        // Distinct glowing cyan forward chevron for Autonomous Aegis Assault Task Forces!
+        ctx.rotate(-sq.yaw + Math.PI)
+        const s = fullMode ? 6.2 : 3.8
+        ctx.fillStyle = '#5cf8ff'
+        ctx.strokeStyle = '#081420'
+        ctx.lineWidth = 1.3
+        ctx.beginPath()
+        ctx.moveTo(0, -s)
+        ctx.lineTo(s * 0.8, s * 0.75)
+        ctx.lineTo(0, s * 0.25)
+        ctx.lineTo(-s * 0.8, s * 0.75)
+        ctx.closePath()
+        ctx.fill()
+        ctx.stroke()
+      } else {
+        ctx.fillStyle = sq.team === 'friendly' ? '#4cf4ff' : '#ff6848'
+        ctx.strokeStyle = '#08111a'
+        ctx.lineWidth = 1.1
+        const sz = fullMode ? 4.4 : 3.0
+        ctx.beginPath()
+        ctx.arc(0, 0, sz, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+      }
       ctx.restore()
     }
 
@@ -858,19 +927,20 @@ export function renderTacticalMap(
       ctx.restore()
     }
 
-    // Mid-Corridor Hero Landmarks, Base-Linked Sabotage Relays & Overwatch Mortar Batteries
+    // Mid-Corridor Hero Landmarks, Base-Linked Sabotage Relays & Field Clone-Fab Outposts
     for (const lm of ow.landmarks) {
       if (!inView(lm.center.x, lm.center.z, padLabel)) continue
       const lx = toX(lm.center.x)
       const ly = toY(lm.center.z)
-      if (lm.blueprint.kind === 'relay_pylon') {
+      if (lm.blueprint.kind === 'relay_pylon' || lm.blueprint.kind === 'clone_outpost') {
+        const isCloneOutpost = lm.blueprint.kind === 'clone_outpost'
         // Dashed sabotage link line to parent base
         if (!lm.relayDestroyed && lm.blueprint.linkedBaseId && fullMode) {
           const tb = g.territory.getBase(lm.blueprint.linkedBaseId)
           if (tb) {
             ctx.save()
             ctx.setLineDash([4, 4])
-            ctx.strokeStyle = 'rgba(255, 86, 54, 0.48)'
+            ctx.strokeStyle = isCloneOutpost ? 'rgba(255, 110, 48, 0.52)' : 'rgba(255, 86, 54, 0.48)'
             ctx.lineWidth = 1.2
             ctx.beginPath()
             ctx.moveTo(lx, ly)
@@ -882,46 +952,43 @@ export function renderTacticalMap(
         const sz = fullMode ? 5.2 : 3.2
         ctx.save()
         ctx.translate(lx, ly)
-        ctx.fillStyle = lm.relayDestroyed ? '#3cf296' : '#ff462c'
+        ctx.fillStyle = lm.relayDestroyed ? '#3cf296' : isCloneOutpost ? '#ff6a2c' : '#ff462c'
         ctx.strokeStyle = '#08121c'
         ctx.lineWidth = 1.2
-        ctx.beginPath()
-        ctx.moveTo(0, -sz)
-        ctx.lineTo(sz, 0)
-        ctx.lineTo(0, sz)
-        ctx.lineTo(-sz, 0)
-        ctx.closePath()
+        if (isCloneOutpost) {
+          ctx.beginPath()
+          ctx.moveTo(0, -sz)
+          ctx.lineTo(sz, sz * 0.85)
+          ctx.lineTo(-sz, sz * 0.85)
+          ctx.closePath()
+        } else {
+          ctx.beginPath()
+          ctx.moveTo(0, -sz)
+          ctx.lineTo(sz, 0)
+          ctx.lineTo(0, sz)
+          ctx.lineTo(-sz, 0)
+          ctx.closePath()
+        }
         ctx.fill()
         ctx.stroke()
         if (fullMode) {
-          ctx.fillStyle = lm.relayDestroyed ? '#5cf4bc' : '#ff9884'
+          ctx.fillStyle = lm.relayDestroyed ? '#5cf4bc' : isCloneOutpost ? '#ffb278' : '#ff9884'
           ctx.font = '800 8.5px "Barlow Condensed", sans-serif'
           ctx.textAlign = 'center'
-          ctx.fillText(lm.relayDestroyed ? 'RELAY OFF' : 'EW RELAY', 0, -sz - 3)
+          ctx.fillText(
+            isCloneOutpost
+              ? lm.relayDestroyed
+                ? 'FAB DOWN'
+                : 'CLONE OUTPOST'
+              : lm.relayDestroyed
+                ? 'RELAY OFF'
+                : 'EW RELAY',
+            0,
+            -sz - 3,
+          )
         }
         ctx.restore()
-      } else if (lm.blueprint.kind === 'mortar_battery') {
-        const sz = fullMode ? 5.2 : 3.2
-        ctx.save()
-        ctx.translate(lx, ly)
-        ctx.fillStyle = lm.mortarHijacked ? '#4cf4ff' : '#ff9428'
-        ctx.strokeStyle = '#08121c'
-        ctx.lineWidth = 1.2
-        ctx.beginPath()
-        ctx.moveTo(0, -sz)
-        ctx.lineTo(sz, sz * 0.85)
-        ctx.lineTo(-sz, sz * 0.85)
-        ctx.closePath()
-        ctx.fill()
-        ctx.stroke()
-        if (fullMode) {
-          ctx.fillStyle = lm.mortarHijacked ? '#7ef8ff' : '#ffc270'
-          ctx.font = '800 8.5px "Barlow Condensed", sans-serif'
-          ctx.textAlign = 'center'
-          ctx.fillText(lm.mortarHijacked ? 'AEGIS MORTAR' : 'MORTAR', 0, -sz - 3)
-        }
-        ctx.restore()
-      } else if (fullMode && (owPerks.reconGrid || (view?.zoom ?? 1) >= 1.35 || Math.hypot(lm.center.x - g.renderPosition.x, lm.center.z - g.renderPosition.z) < 320)) {
+      } else if (fullMode && (widebandRecon || (view?.zoom ?? 1) >= 1.35 || Math.hypot(lm.center.x - g.renderPosition.x, lm.center.z - g.renderPosition.z) < 320)) {
         ctx.save()
         ctx.strokeStyle = lm.blueprint.hasUpdraft ? 'rgba(76, 244, 255, 0.72)' : 'rgba(244, 200, 66, 0.65)'
         ctx.lineWidth = 1.4
@@ -969,7 +1036,7 @@ export function renderTacticalMap(
         ctx.fillStyle = '#ffc052'
         ctx.font = '900 9.5px "Barlow Condensed", sans-serif'
         ctx.textAlign = 'center'
-        ctx.fillText('CONVOY', cx, cy - 10)
+        ctx.fillText('QRF COLUMN', cx, cy - 10)
         ctx.restore()
       }
     }

@@ -55,7 +55,7 @@ export type OpenWorldBaseBlueprint = {
   neighbors: readonly string[]
 }
 
-export type MinorPoiKind = 'roadblock' | 'watchtower' | 'crashed_pod' | 'supply_cache'
+export type MinorPoiKind = 'roadblock' | 'watchtower' | 'field_harvester' | 'sensor_post'
 
 export type MinorPoiBlueprint = {
   id: string
@@ -75,7 +75,7 @@ export type CorridorLandmarkKind =
   | 'arch'
   | 'conduit'
   | 'relay_pylon'
-  | 'mortar_battery'
+  | 'clone_outpost'
 
 export type CorridorLandmarkBlueprint = {
   id: string
@@ -229,8 +229,8 @@ export const OPEN_WORLD_BASE_BLUEPRINTS: readonly OpenWorldBaseBlueprint[] = [
     template: 'industrial_depot',
     tier: 2,
     perkId: 'army_logistics',
-    perkLabel: 'ARMY CAP 36',
-    perkSummary: 'Raises Friendly Army Cap (24 → 36) & Upgrades Orbital Drop Squads',
+    perkLabel: 'ARMY CAP 40',
+    perkSummary: 'Raises Friendly Army Cap (28 → 40) & Upgrades Orbital Drop Squads',
     x: 340,
     z: -55,
     padY: 0.0,
@@ -275,8 +275,8 @@ export const OPEN_WORLD_BASE_BLUEPRINTS: readonly OpenWorldBaseBlueprint[] = [
     template: 'citadel_fortress',
     tier: 3,
     perkId: 'defense_network',
-    perkLabel: 'TURRETS +40%',
-    perkSummary: 'Hardens All Friendly Base Turrets (+40% HP & Faster Lock) Against Syndicate Raids',
+    perkLabel: 'ELITE GARRISONS',
+    perkSummary: 'Upgrades Friendly Base Garrisons & Autonomous Aegis Assault Waves with Armored Veterans & Faster Deployment',
     x: -165,
     z: -365,
     padY: 12.5,
@@ -322,36 +322,37 @@ export const OPEN_WORLD_BASE_MAP = new Map<string, OpenWorldBaseBlueprint>(
 
 // ----------------------------------------------------------------------------
 // 16 Minor Roadside POIs Populating the Open Spaces Between Major Bases
+// Pure combat & lore-aligned Omnimatter / tactical control sites (zero crate looting!)
 // ----------------------------------------------------------------------------
 export const OPEN_WORLD_MINOR_POIS: readonly MinorPoiBlueprint[] = [
-  // 5 Destructible Highway Roadblocks
-  { id: 'poi_rb_south', kind: 'roadblock', label: 'SOUTH HIGHWAY BLOCKADE', x: 0, z: 348, yaw: 0, supplyReward: 45, guardCount: 4, region: 'sunstone' },
-  { id: 'poi_rb_se', kind: 'roadblock', label: 'SALT TRAIL CHECKPOINT', x: 152, z: 312, yaw: -0.78, supplyReward: 40, guardCount: 3, region: 'alkali' },
-  { id: 'poi_rb_west', kind: 'roadblock', label: 'MESA SWITCHBACK GATE', x: -162, z: 118, yaw: 1.35, supplyReward: 45, guardCount: 4, region: 'redrock' },
-  { id: 'poi_rb_east', kind: 'roadblock', label: 'REFINERY ACCESS GATE', x: 178, z: 48, yaw: -0.95, supplyReward: 45, guardCount: 4, region: 'alkali' },
-  { id: 'poi_rb_north', kind: 'roadblock', label: 'CALDERA APPROACH BLOCKADE', x: 162, z: -260, yaw: -0.62, supplyReward: 50, guardCount: 4, region: 'ironspine' },
-  // 4 High-Ground Overwatch Watchtowers
-  { id: 'poi_wt_sw', kind: 'watchtower', label: 'REDROCK SPINE TOWER', x: -180, z: 265, yaw: 0.45, supplyReward: 45, guardCount: 2, region: 'redrock' },
-  { id: 'poi_wt_midw', kind: 'watchtower', label: 'CANYON RIM WATCH', x: -332, z: -48, yaw: 0.12, supplyReward: 50, guardCount: 3, region: 'redrock' },
-  { id: 'poi_wt_center', kind: 'watchtower', label: 'CENTRAL MESA OVERLOOK', x: -45, z: -85, yaw: 0, supplyReward: 50, guardCount: 3, region: 'sunstone' },
-  { id: 'poi_wt_nw', kind: 'watchtower', label: 'IRONSPINE SNIPER POST', x: -268, z: -285, yaw: 0.65, supplyReward: 55, guardCount: 3, region: 'ironspine' },
-  // 4 Crashed Aegis Orbital Drop Pods (Interactive [F] Salvage + Resupply!)
-  { id: 'poi_pod_sw', kind: 'crashed_pod', label: 'CRASHED AEGIS POD-04', x: -145, z: 345, yaw: 0.3, supplyReward: 60, guardCount: 2, region: 'sunstone' },
-  { id: 'poi_pod_flats', kind: 'crashed_pod', label: 'CRASHED AEGIS POD-09', x: 430, z: 85, yaw: -0.4, supplyReward: 65, guardCount: 3, region: 'alkali' },
-  { id: 'poi_pod_basin', kind: 'crashed_pod', label: 'CRASHED AEGIS POD-12', x: 85, z: -155, yaw: 0.2, supplyReward: 65, guardCount: 3, region: 'ironspine' },
-  { id: 'poi_pod_ne', kind: 'crashed_pod', label: 'CRASHED AEGIS POD-17', x: 435, z: -210, yaw: -0.6, supplyReward: 70, guardCount: 3, region: 'alkali' },
-  // 3 Hidden Syndicate Supply Caches
-  { id: 'poi_cache_west', kind: 'supply_cache', label: 'CANYON MUNITIONS CACHE', x: -455, z: -30, yaw: 0.8, supplyReward: 85, guardCount: 3, region: 'redrock' },
-  { id: 'poi_cache_east', kind: 'supply_cache', label: 'ALKALI FUEL STASH', x: 455, z: 265, yaw: -0.7, supplyReward: 80, guardCount: 3, region: 'alkali' },
-  { id: 'poi_cache_north', kind: 'supply_cache', label: 'CALDERA ARMORY VAULT', x: -40, z: -265, yaw: 0.15, supplyReward: 95, guardCount: 4, region: 'ironspine' },
+  // 5 Destructible Highway Checkpoints (clear enemies -> Aegis drops a friendly highway garrison!)
+  { id: 'poi_rb_south', kind: 'roadblock', label: 'SOUTH HIGHWAY BLOCKADE', x: 0, z: 348, yaw: 0, supplyReward: 50, guardCount: 5, region: 'sunstone' },
+  { id: 'poi_rb_se', kind: 'roadblock', label: 'SALT TRAIL CHECKPOINT', x: 152, z: 312, yaw: -0.78, supplyReward: 45, guardCount: 4, region: 'alkali' },
+  { id: 'poi_rb_west', kind: 'roadblock', label: 'MESA SWITCHBACK GATE', x: -162, z: 118, yaw: 1.35, supplyReward: 50, guardCount: 5, region: 'redrock' },
+  { id: 'poi_rb_east', kind: 'roadblock', label: 'REFINERY ACCESS GATE', x: 178, z: 48, yaw: -0.95, supplyReward: 50, guardCount: 5, region: 'alkali' },
+  { id: 'poi_rb_north', kind: 'roadblock', label: 'CALDERA APPROACH BLOCKADE', x: 162, z: -260, yaw: -0.62, supplyReward: 55, guardCount: 5, region: 'ironspine' },
+  // 4 High-Ground Overwatch Watchtowers (clear enemies -> Aegis drops sniper/rifleman garrison!)
+  { id: 'poi_wt_sw', kind: 'watchtower', label: 'REDROCK SPINE TOWER', x: -180, z: 265, yaw: 0.45, supplyReward: 50, guardCount: 4, region: 'redrock' },
+  { id: 'poi_wt_midw', kind: 'watchtower', label: 'CANYON RIM WATCH', x: -332, z: -48, yaw: 0.12, supplyReward: 55, guardCount: 4, region: 'redrock' },
+  { id: 'poi_wt_center', kind: 'watchtower', label: 'CENTRAL MESA OVERLOOK', x: -45, z: -85, yaw: 0, supplyReward: 55, guardCount: 4, region: 'sunstone' },
+  { id: 'poi_wt_nw', kind: 'watchtower', label: 'IRONSPINE SNIPER POST', x: -268, z: -285, yaw: 0.65, supplyReward: 60, guardCount: 4, region: 'ironspine' },
+  // 4 Syndicate Field Omnimatter Bore-Harvesters (destroy glowing bore core in combat for OM kinetic surge!)
+  { id: 'poi_harv_sw', kind: 'field_harvester', label: 'SUNSTONE FIELD HARVESTER', x: -145, z: 345, yaw: 0.3, supplyReward: 75, guardCount: 4, region: 'sunstone' },
+  { id: 'poi_harv_flats', kind: 'field_harvester', label: 'ALKALI BORE HARVESTER', x: 430, z: 85, yaw: -0.4, supplyReward: 80, guardCount: 5, region: 'alkali' },
+  { id: 'poi_harv_basin', kind: 'field_harvester', label: 'BASIN CRUST EXTRACTOR', x: 85, z: -155, yaw: 0.2, supplyReward: 80, guardCount: 5, region: 'ironspine' },
+  { id: 'poi_harv_ne', kind: 'field_harvester', label: 'NORTH FLATS HARVESTER', x: 435, z: -210, yaw: -0.6, supplyReward: 85, guardCount: 5, region: 'alkali' },
+  // 3 Syndicate Forward Sensor Posts (destroy sensor core for 90s Wideband Recon across enemy patrols!)
+  { id: 'poi_sensor_west', kind: 'sensor_post', label: 'CANYON RECON ARRAY', x: -455, z: -30, yaw: 0.8, supplyReward: 85, guardCount: 5, region: 'redrock' },
+  { id: 'poi_sensor_east', kind: 'sensor_post', label: 'ALKALI SIGNAL BUNKER', x: 455, z: 265, yaw: -0.7, supplyReward: 80, guardCount: 5, region: 'alkali' },
+  { id: 'poi_sensor_north', kind: 'sensor_post', label: 'CALDERA SENSOR POST', x: -40, z: -265, yaw: 0.15, supplyReward: 95, guardCount: 5, region: 'ironspine' },
 ] as const
 
 // ----------------------------------------------------------------------------
-// 9 Mid-Corridor Hero Landmarks & Base-Linked Tactical Satellites
+// 9 Mid-Corridor Hero Landmarks & Base-Linked Tactical Combat Outposts
 // Placed strictly 120m–200m between major bases & clear of highways and minor POIs
 // ----------------------------------------------------------------------------
 export const OPEN_WORLD_CORRIDOR_LANDMARKS: readonly CorridorLandmarkBlueprint[] = [
-  // 4 Signature Biome Vertical Setpieces
+  // 4 Signature Biome Vertical Combat Setpieces
   {
     id: 'lm_overpass',
     kind: 'overpass',
@@ -361,8 +362,8 @@ export const OPEN_WORLD_CORRIDOR_LANDMARKS: readonly CorridorLandmarkBlueprint[]
     yaw: 0.42,
     radius: 26,
     region: 'sunstone',
-    guardCount: 3,
-    supplyReward: 65,
+    guardCount: 5,
+    supplyReward: 70,
   },
   {
     id: 'lm_freighter',
@@ -373,7 +374,7 @@ export const OPEN_WORLD_CORRIDOR_LANDMARKS: readonly CorridorLandmarkBlueprint[]
     yaw: -0.52,
     radius: 28,
     region: 'alkali',
-    guardCount: 4,
+    guardCount: 5,
     supplyReward: 90,
   },
   {
@@ -385,8 +386,8 @@ export const OPEN_WORLD_CORRIDOR_LANDMARKS: readonly CorridorLandmarkBlueprint[]
     yaw: 0.25,
     radius: 26,
     region: 'redrock',
-    guardCount: 2,
-    supplyReward: 60,
+    guardCount: 4,
+    supplyReward: 65,
     hasUpdraft: true,
   },
   {
@@ -398,11 +399,11 @@ export const OPEN_WORLD_CORRIDOR_LANDMARKS: readonly CorridorLandmarkBlueprint[]
     yaw: -0.45,
     radius: 26,
     region: 'ironspine',
-    guardCount: 3,
-    supplyReward: 75,
+    guardCount: 5,
+    supplyReward: 80,
     hasUpdraft: true,
   },
-  // 3 Base-Linked Sabotage EW / Power Relay Pylons (disrupt linked base AA & outer turrets for 90s!)
+  // 3 Base-Linked Sabotage EW / Comms Relay Pylons (disrupt linked base AA & Clone-Fab/QRF for 90s!)
   {
     id: 'lm_relay_valkyrie',
     kind: 'relay_pylon',
@@ -413,21 +414,21 @@ export const OPEN_WORLD_CORRIDOR_LANDMARKS: readonly CorridorLandmarkBlueprint[]
     radius: 18,
     region: 'redrock',
     linkedBaseId: 'valkyrie',
-    guardCount: 3,
-    supplyReward: 75,
+    guardCount: 4,
+    supplyReward: 80,
   },
   {
     id: 'lm_relay_ironworks',
     kind: 'relay_pylon',
-    label: 'IRONWORKS POWER CONDUIT',
+    label: 'IRONWORKS EW CONDUIT',
     x: 205,
     z: -55,
     yaw: -0.25,
     radius: 18,
     region: 'alkali',
     linkedBaseId: 'ironworks',
-    guardCount: 3,
-    supplyReward: 75,
+    guardCount: 4,
+    supplyReward: 80,
   },
   {
     id: 'lm_relay_overlord',
@@ -439,35 +440,35 @@ export const OPEN_WORLD_CORRIDOR_LANDMARKS: readonly CorridorLandmarkBlueprint[]
     radius: 18,
     region: 'ironspine',
     linkedBaseId: 'overlord',
-    guardCount: 4,
-    supplyReward: 95,
+    guardCount: 5,
+    supplyReward: 100,
   },
-  // 2 Hijackable Overwatch Mortar Batteries (clear guards + [F] to shell nearest hostile base!)
+  // 2 Fortified Syndicate Field Clone-Fab Outposts (pure gunfight forts; destroy core to starve linked base & summon Aegis drop!)
   {
-    id: 'lm_mortar_west',
-    kind: 'mortar_battery',
-    label: 'MESA OVERWATCH MORTAR',
+    id: 'lm_clone_west',
+    kind: 'clone_outpost',
+    label: 'MESA CLONE-FAB OUTPOST',
     x: -235,
     z: -155,
     yaw: 0.35,
     radius: 18,
     region: 'redrock',
     linkedBaseId: 'redstone',
-    guardCount: 4,
-    supplyReward: 85,
+    guardCount: 6,
+    supplyReward: 100,
   },
   {
-    id: 'lm_mortar_east',
-    kind: 'mortar_battery',
-    label: 'ALKALI RIDGE MORTAR',
+    id: 'lm_clone_east',
+    kind: 'clone_outpost',
+    label: 'ALKALI CLONE-FAB OUTPOST',
     x: 295,
     z: -190,
     yaw: -0.18,
     radius: 18,
     region: 'alkali',
     linkedBaseId: 'sunbreak',
-    guardCount: 4,
-    supplyReward: 85,
+    guardCount: 6,
+    supplyReward: 100,
   },
 ] as const
 

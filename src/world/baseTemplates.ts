@@ -179,6 +179,7 @@ export type BuiltMinorPoiCell = {
   cellRoot: T.Group
   hlodRoot: T.Group
   intactRoot: T.Group
+  ruinRoot?: T.Group
   colliders: R.Collider[]
   intactColliderHandles: Set<number>
   carvableBoxes: CarvableBoxSpec[]
@@ -187,7 +188,14 @@ export type BuiltMinorPoiCell = {
   props: PropSpawnSpec[]
   beaconMat: T.MeshBasicMaterial
   hlodBeaconMat: T.MeshBasicMaterial
-  salvagePos?: Vec
+  // Destructible field bore-harvester / forward sensor core (combat objective, zero crate looting)
+  targetCoreCollider?: R.Collider
+  targetCoreHandle: number
+  targetCorePos?: Vec
+  targetSpinRing?: T.Mesh
+  targetHp: number
+  targetMaxHp: number
+  targetDestroyed: boolean
   streamed: boolean
   cleared: boolean
   ownedGeos: T.BufferGeometry[]
@@ -690,21 +698,24 @@ export function buildOpenWorldBaseCell(
       },
       { id: `${bp.id}_core`, baseId: bp.id, kind: 'core', label: `${bp.name} CORE`, shortLabel: bp.shortName, pos: coreW, yaw, maxHp: 230 },
     )
-    turrets.push(
-      { id: `t_${bp.id}_w`, baseId: bp.id, label: `${bp.shortName} WEST SENTRY`, pos: toW(-12.5, 0, 15.2), yaw: yaw + 0.15, maxHp: 145, range: 50, powerGroup: bp.id },
-      { id: `t_${bp.id}_e`, baseId: bp.id, label: `${bp.shortName} EAST SENTRY`, pos: toW(12.5, 0, 15.2), yaw: yaw - 0.15, maxHp: 145, range: 50, powerGroup: bp.id },
-    )
     qrfLzPoints.push(toW(-18, 0, -24), toW(18, 0, -24), toW(0, 0, 26))
-    pushBot(initialBots, -6.5, 10, 'rifleman')
-    pushBot(initialBots, 6.5, 10, 'recon')
-    pushBot(initialBots, -7, 1, 'rifleman')
-    pushBot(initialBots, 7, 1, 'grenadier')
-    pushBot(reserveBots, -4.5, -13, 'heavy')
-    pushBot(reserveBots, 4.5, -13, 'medic')
-    pushBot(reserveBots, 0, -14.5, 'rifleman')
+    pushBot(initialBots, -5.5, 10.5, 'rifleman')
+    pushBot(initialBots, 5.5, 10.5, 'rifleman')
+    pushBot(initialBots, -9.5, 13.5, 'recon')
+    pushBot(initialBots, 9.5, 13.5, 'marksman')
+    pushBot(initialBots, -9.5, 1.5, 'heavy')
+    pushBot(initialBots, 8.5, 1.5, 'grenadier')
+    pushBot(initialBots, 0, 3.5, 'medic')
+    pushBot(reserveBots, -5.5, -14.0, 'heavy')
+    pushBot(reserveBots, 5.5, -14.0, 'heavy')
+    pushBot(reserveBots, 0, -14.8, 'medic')
+    pushBot(reserveBots, -11.5, -14.2, 'rifleman')
+    pushBot(reserveBots, 11.5, -14.2, 'grenadier')
     pushBot(friendlyGarrison, -6, 11, 'rifleman', 0, Math.PI)
     pushBot(friendlyGarrison, 6, 11, 'heavy', 0, Math.PI)
     pushBot(friendlyGarrison, 0, 4, 'medic', 0, Math.PI)
+    pushBot(friendlyGarrison, -9, 2, 'marksman', 0, Math.PI)
+    pushBot(friendlyGarrison, 9, 2, 'grenadier', 0, Math.PI)
   } else if (bp.template === 'mesa_relay') {
     // TIER 2A — MESA RELAY / AIRFIELD (56m × 52m) with AA + Comms + 3 Turrets
     buildHlodSilhouette(56, 52, 4.0, 11)
@@ -778,25 +789,28 @@ export function buildOpenWorldBaseCell(
       },
       { id: `${bp.id}_core`, baseId: bp.id, kind: 'core', label: `${bp.name} CORE`, shortLabel: bp.shortName, pos: toW(coreLocal.x, 0, coreLocal.z), yaw, maxHp: 260 },
     )
-    turrets.push(
-      { id: `t_${bp.id}_sw`, baseId: bp.id, label: `${bp.shortName} SW SENTRY`, pos: toW(-14, 0, 21), yaw: yaw + 0.2, maxHp: 165, range: 56, powerGroup: bp.id },
-      { id: `t_${bp.id}_se`, baseId: bp.id, label: `${bp.shortName} SE SENTRY`, pos: toW(14, 0, 21), yaw: yaw - 0.2, maxHp: 165, range: 56, powerGroup: bp.id },
-      { id: `t_${bp.id}_core`, baseId: bp.id, label: `${bp.shortName} CORE SENTRY`, pos: toW(0, 0, 6.5), yaw, maxHp: 165, range: 50, powerGroup: bp.id },
-    )
     qrfLzPoints.push(toW(-20, 0, -30), toW(20, 0, -30), toW(0, 0, 32))
-    pushBot(initialBots, -9, 14, 'rifleman')
-    pushBot(initialBots, 9, 14, 'marksman')
-    pushBot(initialBots, -15, -6, 'heavy')
-    pushBot(initialBots, 15, -6, 'recon')
-    pushBot(initialBots, 0, 2, 'medic')
-    pushBot(reserveBots, -10, -18, 'heavy')
-    pushBot(reserveBots, 10, -18, 'grenadier')
-    pushBot(reserveBots, -5, -16, 'rifleman')
-    pushBot(reserveBots, 5, -16, 'marksman')
+    pushBot(initialBots, -7, 14.5, 'rifleman')
+    pushBot(initialBots, 7, 14.5, 'marksman')
+    pushBot(initialBots, -13, 19, 'heavy')
+    pushBot(initialBots, 13, 19, 'rifleman')
+    pushBot(initialBots, -13, 4, 'recon')
+    pushBot(initialBots, 13, 4, 'grenadier')
+    pushBot(initialBots, -14, -8, 'heavy')
+    pushBot(initialBots, 14, -8, 'marksman')
+    pushBot(initialBots, 0, 6.2, 'medic')
+    pushBot(reserveBots, -10, -19, 'heavy')
+    pushBot(reserveBots, 10, -19, 'heavy')
+    pushBot(reserveBots, -5, -17, 'grenadier')
+    pushBot(reserveBots, 5, -17, 'marksman')
+    pushBot(reserveBots, 0, -20, 'medic')
+    pushBot(reserveBots, 0, -15, 'rifleman')
     pushBot(friendlyGarrison, -9, 16, 'rifleman', 0, Math.PI)
     pushBot(friendlyGarrison, 9, 16, 'marksman', 0, Math.PI)
-    pushBot(friendlyGarrison, -7, 4, 'heavy', 0, Math.PI)
-    pushBot(friendlyGarrison, 7, 4, 'medic', 0, Math.PI)
+    pushBot(friendlyGarrison, -7, 5, 'heavy', 0, Math.PI)
+    pushBot(friendlyGarrison, 7, 5, 'medic', 0, Math.PI)
+    pushBot(friendlyGarrison, -13, 19, 'heavy', 0, Math.PI)
+    pushBot(friendlyGarrison, 13, 19, 'grenadier', 0, Math.PI)
   } else if (bp.template === 'industrial_depot') {
     // TIER 2B — INDUSTRIAL REFINERY / QUARRY (60m × 56m) with Fuel Silos, Weak Breach Wall & Power
     buildHlodSilhouette(60, 56, 4.0, 10.5)
@@ -858,7 +872,7 @@ export function buildOpenWorldBaseCell(
     subsystemIds.power = `${bp.id}_power`
     subsystemIds.comms = `${bp.id}_comms`
     subsystems.push(
-      { id: `${bp.id}_power`, baseId: bp.id, kind: 'power', label: `${bp.shortName} POWER GRID`, shortLabel: 'POWER', pos: toW(18, 0, -20), yaw: yaw - Math.PI * 0.5, maxHp: 205, powerGroup: bp.id },
+      { id: `${bp.id}_power`, baseId: bp.id, kind: 'power', label: `${bp.shortName} CLONE-FAB`, shortLabel: 'CLONE-FAB', pos: toW(18, 0, -20), yaw: yaw - Math.PI * 0.5, maxHp: 205, powerGroup: bp.id },
       { id: `${bp.id}_comms`, baseId: bp.id, kind: 'comms', label: `${bp.shortName} COMMS`, shortLabel: 'COMMS', pos: toW(-18, 0, -20), yaw: yaw + 0.5, maxHp: 180 },
       {
         id: `${bp.id}_harvester`,
@@ -875,25 +889,29 @@ export function buildOpenWorldBaseCell(
       },
       { id: `${bp.id}_core`, baseId: bp.id, kind: 'core', label: `${bp.name} CORE`, shortLabel: bp.shortName, pos: toW(coreLocal.x, 0, coreLocal.z), yaw, maxHp: 265 },
     )
-    turrets.push(
-      { id: `t_${bp.id}_w`, baseId: bp.id, label: `${bp.shortName} WEST SENTRY`, pos: toW(-13, 0, 22.5), yaw: yaw + 0.18, maxHp: 170, range: 55, powerGroup: bp.id },
-      { id: `t_${bp.id}_e`, baseId: bp.id, label: `${bp.shortName} EAST SENTRY`, pos: toW(13, 0, 22.5), yaw: yaw - 0.18, maxHp: 170, range: 55, powerGroup: bp.id },
-      { id: `t_${bp.id}_sub`, baseId: bp.id, label: `${bp.shortName} YARD SENTRY`, pos: toW(12, 0, -10), yaw: yaw - 0.6, maxHp: 170, range: 52, powerGroup: bp.id },
-    )
     qrfLzPoints.push(toW(-22, 0, -32), toW(22, 0, -32), toW(0, 0, 34))
-    pushBot(initialBots, -9, 15, 'rifleman')
-    pushBot(initialBots, 9, 15, 'heavy')
-    pushBot(initialBots, 14, -4, 'grenadier')
-    pushBot(initialBots, -10, -12, 'recon')
-    pushBot(initialBots, 0, 4, 'medic')
+    pushBot(initialBots, -8.5, 15.5, 'rifleman')
+    pushBot(initialBots, 8.5, 15.5, 'heavy')
+    pushBot(initialBots, -13, 21, 'heavy')
+    pushBot(initialBots, 13, 21, 'marksman')
+    pushBot(initialBots, 13, -3, 'grenadier')
+    pushBot(initialBots, 22, -2, 'rifleman')
+    pushBot(initialBots, -10, -10, 'recon')
+    pushBot(initialBots, 11, -10, 'heavy')
+    pushBot(initialBots, 0, 5, 'medic')
     pushBot(reserveBots, -11, -18, 'heavy')
     pushBot(reserveBots, 11, -18, 'heavy')
     pushBot(reserveBots, 0, -19, 'grenadier')
     pushBot(reserveBots, 8, -14, 'rifleman')
+    pushBot(reserveBots, -8, -14, 'marksman')
+    pushBot(reserveBots, 0, -15, 'medic')
+    pushBot(reserveBots, 14, -8, 'recon')
     pushBot(friendlyGarrison, -9, 16, 'heavy', 0, Math.PI)
     pushBot(friendlyGarrison, 9, 16, 'rifleman', 0, Math.PI)
-    pushBot(friendlyGarrison, -7, 4, 'grenadier', 0, Math.PI)
-    pushBot(friendlyGarrison, 7, 4, 'medic', 0, Math.PI)
+    pushBot(friendlyGarrison, -7, 5, 'grenadier', 0, Math.PI)
+    pushBot(friendlyGarrison, 7, 5, 'medic', 0, Math.PI)
+    pushBot(friendlyGarrison, -13, 21, 'marksman', 0, Math.PI)
+    pushBot(friendlyGarrison, 13, 21, 'heavy', 0, Math.PI)
   } else {
     // TIER 3 — CITADEL FORTRESS (84m × 72m) with Twin Watchtowers, 2-Level Command Citadel, Breach Wall, AA+Comms+Power & 5 Heavy Turrets!
     buildHlodSilhouette(84, 72, 4.4, 14)
@@ -1063,7 +1081,7 @@ export function buildOpenWorldBaseCell(
         aaCenter: new V(cx, cy, cz),
       },
       { id: `${bp.id}_comms`, baseId: bp.id, kind: 'comms', label: `${bp.shortName} COMMAND COMMS`, shortLabel: 'COMMS', pos: toW(31, 0, -12), yaw: yaw - 0.35, maxHp: 215 },
-      { id: `${bp.id}_power`, baseId: bp.id, kind: 'power', label: `${bp.shortName} REACTOR`, shortLabel: 'POWER', pos: toW(31, 0, 16), yaw: yaw - Math.PI * 0.5, maxHp: 235, powerGroup: bp.id },
+      { id: `${bp.id}_power`, baseId: bp.id, kind: 'power', label: `${bp.shortName} CLONE-FAB`, shortLabel: 'CLONE-FAB', pos: toW(31, 0, 16), yaw: yaw - Math.PI * 0.5, maxHp: 235, powerGroup: bp.id },
       {
         id: `${bp.id}_harvester`,
         baseId: bp.id,
@@ -1079,32 +1097,37 @@ export function buildOpenWorldBaseCell(
       },
       { id: `${bp.id}_core`, baseId: bp.id, kind: 'core', label: `${bp.name} CORE`, shortLabel: bp.shortName, pos: toW(coreLocal.x, 0, coreLocal.z), yaw, maxHp: 320 },
     )
-    turrets.push(
-      { id: `t_${bp.id}_gw`, baseId: bp.id, label: `${bp.shortName} WEST GATE SENTRY`, pos: toW(-25.5, 2.2, 34.5), yaw: yaw + 0.16, maxHp: 195, range: 62, powerGroup: bp.id, mountType: 'bunker' },
-      { id: `t_${bp.id}_ge`, baseId: bp.id, label: `${bp.shortName} EAST GATE SENTRY`, pos: toW(25.5, 2.2, 34.5), yaw: yaw - 0.16, maxHp: 195, range: 62, powerGroup: bp.id, mountType: 'bunker' },
-      { id: `t_${bp.id}_w`, baseId: bp.id, label: `${bp.shortName} WEST SENTRY`, pos: toW(-29, 0, 5), yaw: yaw + 0.5, maxHp: 185, range: 56, powerGroup: bp.id },
-      { id: `t_${bp.id}_e`, baseId: bp.id, label: `${bp.shortName} EAST SENTRY`, pos: toW(29, 0, 5), yaw: yaw - 0.5, maxHp: 185, range: 56, powerGroup: bp.id },
-      { id: `t_${bp.id}_in`, baseId: bp.id, label: `${bp.shortName} INNER SENTRY`, pos: toW(0, 0, 7), yaw, maxHp: 190, range: 56, powerGroup: bp.id },
-    )
     qrfLzPoints.push(toW(-26, 0, 44), toW(26, 0, 44), toW(-28, 0, 6), toW(28, 0, 6), toW(0, 0, 22))
-    pushBot(initialBots, -10, 28, 'rifleman')
-    pushBot(initialBots, 10, 28, 'rifleman')
+    pushBot(initialBots, -10.5, 28, 'rifleman')
+    pushBot(initialBots, 10.5, 28, 'rifleman')
+    pushBot(initialBots, -20, 29, 'heavy')
+    pushBot(initialBots, 20, 29, 'heavy')
     pushBot(initialBots, -14, 15, 'heavy')
     pushBot(initialBots, 14, 15, 'grenadier')
+    pushBot(initialBots, -29, 5, 'recon')
+    pushBot(initialBots, 29, 5, 'grenadier')
+    pushBot(initialBots, 0, 7, 'medic')
+    pushBot(initialBots, -8, -23, 'marksman', 3.6)
     pushBot(initialBots, 0, -23, 'marksman', 3.6)
-    pushBot(initialBots, -26, -4, 'recon')
+    pushBot(initialBots, 8, -23, 'rifleman', 3.6)
     pushBot(reserveBots, -10, -10, 'heavy')
     pushBot(reserveBots, 10, -10, 'heavy')
     pushBot(reserveBots, -10, -16, 'medic')
     pushBot(reserveBots, 10, -16, 'grenadier')
     pushBot(reserveBots, -12, -24, 'marksman', 3.6)
     pushBot(reserveBots, 12, -24, 'rifleman', 3.6)
+    pushBot(reserveBots, 0, -25, 'heavy', 3.6)
+    pushBot(reserveBots, -24, -18, 'recon')
+    pushBot(reserveBots, 24, -18, 'grenadier')
+    pushBot(reserveBots, 0, -6, 'heavy')
     pushBot(friendlyGarrison, -10, 22, 'heavy', 0, Math.PI)
     pushBot(friendlyGarrison, 10, 22, 'heavy', 0, Math.PI)
     pushBot(friendlyGarrison, -8, 10, 'rifleman', 0, Math.PI)
     pushBot(friendlyGarrison, 8, 10, 'grenadier', 0, Math.PI)
     pushBot(friendlyGarrison, 0, 4, 'medic', 0, Math.PI)
-    pushBot(friendlyGarrison, 0, -23, 'marksman', 3.6, Math.PI)
+    pushBot(friendlyGarrison, -8, -23, 'marksman', 3.6, Math.PI)
+    pushBot(friendlyGarrison, 8, -23, 'marksman', 3.6, Math.PI)
+    pushBot(friendlyGarrison, 0, 16, 'rifleman', 0, Math.PI)
   }
 
   bake(st)
@@ -1323,8 +1346,8 @@ export function buildOpenWorldBaseCell(
 }
 
 /**
- * Build a lightweight modular Minor Roadside POI (roadblock, watchtower, crashed Aegis drop pod, or supply cache)
- * for the open wilderness corridors between major bases!
+ * Build a lightweight modular Minor Roadside POI (roadblock, watchtower, field bore-harvester, or forward sensor post)
+ * for the open wilderness corridors between major bases — pure combat & tactical control, zero crate looting!
  */
 export function buildMinorPoiCell(
   parent: T.Object3D,
@@ -1346,7 +1369,12 @@ export function buildMinorPoiCell(
   const intactRoot = group(cellRoot, cx, cy, cz)
   intactRoot.rotation.y = yaw
 
-  const beaconHex = bp.kind === 'crashed_pod' ? 0x4cf4ff : bp.kind === 'supply_cache' ? 0xf4c842 : 0xff5a32
+  const beaconHex =
+    bp.kind === 'field_harvester'
+      ? 0xff9830
+      : bp.kind === 'sensor_post'
+        ? 0xff4632
+        : 0xff5a32
   const beaconMat = lit(beaconHex, 2.3)
   const hlodBeaconMat = lit(beaconHex, 2.4)
   const ownedGeos: T.BufferGeometry[] = []
@@ -1359,6 +1387,7 @@ export function buildMinorPoiCell(
   const props: PropSpawnSpec[] = []
 
   const toW = (lx: number, ly: number, lz: number) => localToWorld(cx, cy, cz, yaw, lx, ly, lz)
+  const qYaw = { x: 0, y: Math.sin(yaw * 0.5), z: 0, w: Math.cos(yaw * 0.5) }
   const addBox = (
     g: T.Group,
     mat: Paint,
@@ -1378,9 +1407,8 @@ export function buildMinorPoiCell(
     const effLy = ly + groundDelta - footSink * 0.5
     box(g, mat, lx, effLy, lz, w, effH, d)
     const wp = toW(lx, effLy, lz)
-    const q = { x: 0, y: Math.sin(yaw * 0.5), z: 0, w: Math.cos(yaw * 0.5) }
     const col = world.createCollider(
-      R.ColliderDesc.cuboid(w * 0.5, effH * 0.5, d * 0.5).setTranslation(wp.x, wp.y, wp.z).setRotation(q),
+      R.ColliderDesc.cuboid(w * 0.5, effH * 0.5, d * 0.5).setTranslation(wp.x, wp.y, wp.z).setRotation(qYaw),
     )
     colliders.push(col)
     intactColliderHandles.add(col.handle)
@@ -1423,7 +1451,12 @@ export function buildMinorPoiCell(
 
   const st = group(intactRoot)
   const noCarveSt = group(intactRoot)
-  let salvagePos: Vec | undefined
+  let ruinRoot: T.Group | undefined
+  let targetCoreCollider: R.Collider | undefined
+  let targetCoreHandle = -1
+  let targetCorePos: Vec | undefined
+  let targetSpinRing: T.Mesh | undefined
+  let targetMaxHp = 0
 
   if (bp.kind === 'roadblock') {
     // Upgraded Fortified Highway Toll-Gantry (carvable booths & barriers + collapsible overhead steel gantry!)
@@ -1526,46 +1559,102 @@ export function buildMinorPoiCell(
     props.push([p1.x, p1.z, sampleTerrainHeight(p1.x, p1.z), 1])
     box(hlodRoot, darkConcrete, 0, 4.4, 0, 4.4, 8.8, 4.4).castShadow = false
     box(hlodRoot, hlodBeaconMat, 0, 12.2, 0, 0.88, 0.88, 0.88).castShadow = false
-  } else if (bp.kind === 'crashed_pod') {
-    // Tilted smoking Aegis drop-pod wreck + interactive salvage crate (kept noCarve so salvage stays reachable)
-    const podTilt = group(noCarveSt, 0, 1.0, 0)
-    podTilt.rotation.set(0.55, 0.4, -0.35)
-    cylinder(podTilt, cyanArmor, 0, 0, 0, 1.2, 3.2, 10)
-    cylinder(podTilt, darkWall, 0, 1.8, 0, 0.85, 0.9, 10)
-    const wp = toW(0, 1.0, 0)
-    const col = world.createCollider(R.ColliderDesc.cuboid(1.4, 1.2, 1.4).setTranslation(wp.x, wp.y, wp.z))
-    colliders.push(col)
-    intactColliderHandles.add(col.handle)
-    navObstacles.push({ x: wp.x, z: wp.z, halfW: 1.6, halfD: 1.6, yaw, height: 2.2, minY: cy })
-    cover.push({ id: coverIdRef.next++, x: wp.x, z: wp.z, halfW: 1.4, halfD: 1.4, yaw, low: true, y: cy })
-    box(noCarveSt, yellow, 2.4, 0.45, 1.6, 1.2, 0.9, 0.9)
-    const podBeacon = box(noCarveSt, beaconMat, 2.4, 1.25, 1.6, 0.34, 0.34, 0.34)
-    podBeacon.castShadow = false
-    salvagePos = toW(2.4, 0, 1.6)
-    box(hlodRoot, cyanArmor, 0, 1.2, 0, 2.8, 2.4, 2.8).castShadow = false
-    box(hlodRoot, hlodBeaconMat, 0, 4.5, 0, 0.72, 0.72, 0.72).castShadow = false
+  } else if (bp.kind === 'field_harvester') {
+    // Syndicate Mobile Omnimatter Field Bore-Harvester: carvable perimeter barriers + destructible plasma-bore core!
+    addBox(noCarveSt, darkConcrete, 0, 0.35, 0, 4.4, 0.7, 4.4, false, { carvable: false })
+    addBox(st, concrete, -5.2, 0.65, 3.6, 3.6, 1.3, 0.85, true, { conformTerrain: true })
+    addBox(st, concrete, 5.2, 0.65, 3.6, 3.6, 1.3, 0.85, true, { conformTerrain: true })
+    addBox(st, concrete, 0, 0.65, -5.6, 4.4, 1.3, 0.85, true, { conformTerrain: true })
+    // Industrial tripod bore-derrick + pulsing amber Omnimatter plasma column (protected in noCarveSt)
+    for (let k = 0; k < 3; k++) {
+      const a = (k * Math.PI * 2) / 3 + 0.3
+      const leg = cylinder(noCarveSt, steel, Math.cos(a) * 1.4, 3.2, Math.sin(a) * 1.4, 0.22, 6.4, 8)
+      leg.rotation.z = Math.cos(a) * 0.18
+      leg.rotation.x = -Math.sin(a) * 0.18
+    }
+    cylinder(noCarveSt, darkWall, 0, 6.2, 0, 1.2, 0.9, 10)
+    const coreBeam = cylinder(noCarveSt, beaconMat, 0, 3.1, 0, 0.68, 5.2, 10)
+    coreBeam.castShadow = false
+    const ringGeo = new T.TorusGeometry(1.55, 0.16, 10, 22)
+    ownedGeos.push(ringGeo)
+    targetSpinRing = new T.Mesh(ringGeo, beaconMat)
+    targetSpinRing.position.set(0, 3.4, 0)
+    targetSpinRing.rotation.x = Math.PI / 2
+    targetSpinRing.castShadow = false
+    targetSpinRing.userData.noCarve = true
+    intactRoot.add(targetSpinRing)
+    const topCap = box(noCarveSt, beaconMat, 0, 7.2, 0, 0.56, 0.56, 0.56)
+    topCap.castShadow = false
+    targetMaxHp = 150
+    targetCorePos = toW(0, 3.3, 0)
+    targetCoreCollider = world.createCollider(
+      R.ColliderDesc.cuboid(1.45, 3.0, 1.45)
+        .setTranslation(targetCorePos.x, targetCorePos.y, targetCorePos.z)
+        .setRotation(qYaw),
+    )
+    targetCoreHandle = targetCoreCollider.handle
+    // Charred bore-rig wreck shown when blown up
+    ruinRoot = group(cellRoot, cx, cy, cz)
+    ruinRoot.rotation.y = yaw
+    ruinRoot.visible = false
+    box(ruinRoot, charredMat, 0, 0.4, 0, 4.4, 0.8, 4.4)
+    const brokenShaft = cylinder(ruinRoot, rebarMat, 0.35, 1.9, -0.2, 0.34, 2.8, 8)
+    brokenShaft.rotation.z = 0.52
+    ruinRoot.traverse((o) => {
+      if (o instanceof T.Mesh) o.userData.noCarve = true
+    })
+    const p1 = toW(-2.6, 0, 2.2)
+    const p2 = toW(2.8, 0, -2.0)
+    props.push([p1.x, p1.z, cy, 1], [p2.x, p2.z, cy, 1])
+    box(hlodRoot, darkConcrete, 0, 3.2, 0, 3.6, 6.4, 3.6).castShadow = false
+    box(hlodRoot, hlodBeaconMat, 0, 7.2, 0, 0.85, 0.85, 0.85).castShadow = false
   } else {
-    // Hidden Syndicate Supply Cache (carvable containers & concrete cover + protected salvage crate!)
-    addBox(st, rust, -3.2, 1.4, 0, 6.0, 2.8, 2.8, false, {
+    // Syndicate Forward Sensor Post: carvable containers & bunker walls + destructible crimson radar array core!
+    addBox(st, rust, -4.0, 1.4, 0, 5.6, 2.8, 2.6, false, {
       material: 'metal',
       collapsePad: 0.12,
       conformTerrain: true,
     })
-    addBox(st, grey, 3.4, 1.4, -1.8, 2.8, 2.8, 5.4, false, {
+    addBox(st, grey, 4.0, 1.4, -1.6, 2.6, 2.8, 5.2, false, {
       material: 'metal',
       collapsePad: 0.12,
       conformTerrain: true,
     })
-    addBox(st, concrete, 0.5, 0.6, 4.2, 4.2, 1.2, 0.8, true, { conformTerrain: true })
-    box(noCarveSt, yellow, 0.2, 0.55, -0.8, 1.6, 1.1, 1.2)
-    const cacheBeacon = box(noCarveSt, beaconMat, 0.2, 1.55, -0.8, 0.38, 0.38, 0.38)
-    cacheBeacon.castShadow = false
-    salvagePos = toW(0.2, 0, -0.8)
-    const p1 = toW(-2.0, 0, 3.0)
-    const p2 = toW(3.5, 0, 3.2)
-    props.push([p1.x, p1.z, cy, 1], [p2.x, p2.z, cy, 0])
-    box(hlodRoot, rust, 0, 1.4, 0, 8.5, 2.8, 6.5).castShadow = false
-    box(hlodRoot, hlodBeaconMat, 0, 5.2, 0, 0.75, 0.75, 0.75).castShadow = false
+    addBox(st, concrete, 0, 0.65, 4.8, 4.6, 1.3, 0.85, true, { conformTerrain: true })
+    addBox(noCarveSt, darkConcrete, 0, 0.9, -1.0, 3.2, 1.8, 3.2, false, { carvable: false })
+    cylinder(noCarveSt, steel, 0, 4.4, -1.0, 0.36, 5.4, 8)
+    const dishHub = box(noCarveSt, beaconMat, 0, 5.8, -1.0, 1.4, 1.1, 1.4)
+    dishHub.castShadow = false
+    const ringGeo = new T.TorusGeometry(1.75, 0.15, 10, 22)
+    ownedGeos.push(ringGeo)
+    targetSpinRing = new T.Mesh(ringGeo, beaconMat)
+    targetSpinRing.position.set(0, 5.8, -1.0)
+    targetSpinRing.rotation.x = Math.PI / 2
+    targetSpinRing.castShadow = false
+    targetSpinRing.userData.noCarve = true
+    intactRoot.add(targetSpinRing)
+    targetMaxHp = 140
+    targetCorePos = toW(0, 4.6, -1.0)
+    targetCoreCollider = world.createCollider(
+      R.ColliderDesc.cuboid(1.4, 2.9, 1.4)
+        .setTranslation(targetCorePos.x, targetCorePos.y, targetCorePos.z)
+        .setRotation(qYaw),
+    )
+    targetCoreHandle = targetCoreCollider.handle
+    ruinRoot = group(cellRoot, cx, cy, cz)
+    ruinRoot.rotation.y = yaw
+    ruinRoot.visible = false
+    box(ruinRoot, charredMat, 0, 0.8, -1.0, 3.2, 1.6, 3.2)
+    const snappedDish = cylinder(ruinRoot, rebarMat, -0.3, 2.3, -1.0, 0.28, 2.4, 8)
+    snappedDish.rotation.z = -0.48
+    ruinRoot.traverse((o) => {
+      if (o instanceof T.Mesh) o.userData.noCarve = true
+    })
+    const p1 = toW(-2.0, 0, 3.2)
+    const p2 = toW(3.2, 0, 3.2)
+    props.push([p1.x, p1.z, cy, 1], [p2.x, p2.z, cy, 1])
+    box(hlodRoot, darkConcrete, 0, 3.4, -0.8, 7.6, 6.8, 5.8).castShadow = false
+    box(hlodRoot, hlodBeaconMat, 0, 7.4, -1.0, 0.88, 0.88, 0.88).castShadow = false
   }
 
   bake(st)
@@ -1587,6 +1676,11 @@ export function buildMinorPoiCell(
     c.setSolverGroups(0)
     c.setEnabled(false)
   }
+  if (targetCoreCollider) {
+    targetCoreCollider.setCollisionGroups(0)
+    targetCoreCollider.setSolverGroups(0)
+    targetCoreCollider.setEnabled(false)
+  }
 
   return {
     blueprint: bp,
@@ -1595,6 +1689,7 @@ export function buildMinorPoiCell(
     cellRoot,
     hlodRoot,
     intactRoot,
+    ruinRoot,
     colliders,
     intactColliderHandles,
     carvableBoxes,
@@ -1603,7 +1698,13 @@ export function buildMinorPoiCell(
     props,
     beaconMat,
     hlodBeaconMat,
-    salvagePos,
+    targetCoreCollider,
+    targetCoreHandle,
+    targetCorePos,
+    targetSpinRing,
+    targetHp: targetMaxHp,
+    targetMaxHp,
+    targetDestroyed: false,
     streamed: false,
     cleared: false,
     ownedGeos,

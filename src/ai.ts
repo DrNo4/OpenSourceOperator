@@ -363,6 +363,7 @@ export type BotAI = {
   isGarrison?: boolean
   garrisonHome?: Vec
   raidTargetBaseId?: string
+  assaultTargetBaseId?: string
   virtualSquadId?: string
   poiId?: string
   // VIP protection, escort & dynamic evacuation state
@@ -472,6 +473,7 @@ export function createBotAI(role: SoldierRole, phase: number, team: SoldierTeam 
     isGarrison: false,
     garrisonHome: undefined,
     raidTargetBaseId: undefined,
+    assaultTargetBaseId: undefined,
     virtualSquadId: undefined,
     poiId: undefined,
     escortSlot: -1,
@@ -581,6 +583,7 @@ export function resetBotAI(ai: BotAI, role: SoldierRole, phase: number) {
   ai.vipDashTimer = 0
   ai.vipDashCooldown = 0
   ai.extracted = false
+  ai.assaultTargetBaseId = undefined
   ai.targetBotIndex = -1
   ai.targetSwitchTimer = 0
   ai.qrfCallTimer = 0
