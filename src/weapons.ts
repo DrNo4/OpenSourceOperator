@@ -456,7 +456,7 @@ const firearmDefs: readonly FirearmDef[] = [
     propImpulse: 44,
     recoilPitch: 0.0038,
     kick: 0.56,
-    gorePower: 0.36,
+    gorePower: 1.35,
     gibScale: 0,
     auto: true,
     tracerWidth: 0.0085,

@@ -832,17 +832,22 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
     }
 
     case 'smart_micro': {
-      // SR-01 Oracle surgical micro-hole: ultra-clean dark micro-bore with glowing iridescent cyan-violet disruptor halo & delicate neural veins!
-      aspect = [0.95, 0.95]
-      const cy = mid
-      const halo = c.createRadialGradient(mid, cy, 2.5, mid, cy, 26)
+      // SR-01 Oracle surgical micro-hole: ultra-clean dark micro-bore with glowing iridescent cyan-violet disruptor halo,
+      // delicate neural veins, and thin glossy unclotted arterial bleed rivulets!
+      aspect = [0.92, 1.38]
+      const cy = mid * 0.72
+      // Thin unclotted crimson blood seep + glossy downward rivulets draining freely from the puncture
+      drawOrganicBloodSoak(c, mid, cy + 2, 26, 24, rng, { lobes: 7, alpha: 0.9 })
+      drawBloodDrips(c, mid, cy + 4, 8.5, 56, 5, rng, 'rgba(176, 10, 18, 0.95)')
+
+      const halo = c.createRadialGradient(mid, cy, 2.5, mid, cy, 24)
       halo.addColorStop(0, 'rgba(18, 12, 34, 0.96)')
       halo.addColorStop(0.28, 'rgba(64, 42, 118, 0.84)')
       halo.addColorStop(0.62, 'rgba(42, 122, 152, 0.36)')
       halo.addColorStop(1, 'rgba(30, 80, 110, 0)')
       c.fillStyle = halo
       c.beginPath()
-      c.arc(mid, cy, 26, 0, Math.PI * 2)
+      c.arc(mid, cy, 24, 0, Math.PI * 2)
       c.fill()
 
       // Fine radiating iridescent neural-collapse micro-filaments
@@ -896,17 +901,17 @@ function buildWoundTextureSet(kind: WoundKind): WoundTextureSet {
         ec.fill()
       }
 
-      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, 0.5, 0.038, 0.14, 0.42, 0.12, 0.14, 0.58)
+      stampRadialProfile(height, rough, NR_PX, 0, 0, NR_PX, 0.5, cy / S, 0.038, 0.14, 0.42, 0.12, 0.08, 0.34)
       cooling = {
         mode: 'thermal',
         duration: 3.4,
         startColor: 0xffffff,
-        endColor: 0x3b4862,
+        endColor: 0x922a32,
         emissiveStart: 0x9cf6ff,
         emissivePeak: 2.9,
-        roughStart: 0.18,
-        roughEnd: 0.58,
-        metalness: 0.24,
+        roughStart: 0.08,
+        roughEnd: 0.18,
+        metalness: 0.14,
       }
       break
     }

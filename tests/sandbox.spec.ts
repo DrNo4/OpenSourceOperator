@@ -15692,7 +15692,7 @@ test('SR-01 Oracle Smart Rifle: Slot 1 precision auto, universal surgical lethal
     g.key('Fire')
     run(1)
     g.release()
-    run(10)
+    run(125) // ~2.1s: let ragdoll settle & anti-coagulated hyper-thinned blood puddle spread!
     const limbKillInstant = !g.bots[0].anatomy.alive
     const limbBodyIntact =
       g.bots[0].anatomy.headIntact &&
@@ -15702,6 +15702,20 @@ test('SR-01 Oracle Smart Rifle: Slot 1 precision auto, universal surgical lethal
       !g.bots[0].anatomy.severed.legR &&
       !g.bots[0].anatomy.severed.legL
     const limbCalloutOk = g.hitCallout.includes('BIO-DISRUPT')
+    const poolsAny = (
+      g.gore as unknown as {
+        pools: {
+          nonClotting?: boolean
+          targetScaleX: number
+          uniforms?: { uCoag: { value: number }; uFlow: { value: number } }
+          mat: { clearcoat: number }
+        }[]
+      }
+    ).pools
+    const unclottedPools = poolsAny.filter((p) => p.nonClotting && p.targetScaleX >= 1.45)
+    const unclottedPuddleOk =
+      unclottedPools.length >= 1 &&
+      unclottedPools.every((p) => (p.uniforms?.uCoag.value ?? 1) === 0 && p.mat.clearcoat >= 0.35)
 
     // 3. Armor Phase-AP: 1-shot through intact Heavy Breacher Level IV chest plate (body + plate intact, zero deflection!)
     g.reset()
@@ -15786,6 +15800,7 @@ test('SR-01 Oracle Smart Rifle: Slot 1 precision auto, universal surgical lethal
       limbKillInstant,
       limbBodyIntact,
       limbCalloutOk,
+      unclottedPuddleOk,
       scanArmorMode,
       armorPiercedKill,
       openBotNoXray,
@@ -15811,6 +15826,7 @@ test('SR-01 Oracle Smart Rifle: Slot 1 precision auto, universal surgical lethal
     limbKillInstant: true,
     limbBodyIntact: true,
     limbCalloutOk: true,
+    unclottedPuddleOk: true,
     scanArmorMode: 'armor_phase',
     armorPiercedKill: true,
     openBotNoXray: true,

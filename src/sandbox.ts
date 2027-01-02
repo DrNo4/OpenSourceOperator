@@ -370,17 +370,17 @@ type WeaponBloodProfile = {
 const WEAPON_BLOOD_PROFILES: Record<WeaponImpactKind, WeaponBloodProfile> = {
   sr01: {
     corpsePoolMode: 'bleed',
-    nonVitalWallRange: 2.2,
-    lethalWallRange: 2.8,
-    nonVitalWallScale: 0.2,
-    lethalWallScale: 0.34,
-    nonVitalFloorScale: 0,
-    corpsePoolScale: 0.42,
-    cranialPoolScale: 0.38,
-    bleedPerHit: 0.08,
-    lethalBleed: 0.22,
-    groundMicros: 2,
-    postMortemPoolScale: 0.2,
+    nonVitalWallRange: 5.8,
+    lethalWallRange: 7.4,
+    nonVitalWallScale: 0.95,
+    lethalWallScale: 1.52,
+    nonVitalFloorScale: 0.72,
+    corpsePoolScale: 2.55,
+    cranialPoolScale: 2.25,
+    bleedPerHit: 0.65,
+    lethalBleed: 1.65,
+    groundMicros: 11,
+    postMortemPoolScale: 0.95,
   },
   p42: {
     corpsePoolMode: 'bleed',
@@ -10620,6 +10620,7 @@ export class Sandbox {
           this.gore.addPool(behind.point, wallScale, behind.normal, thermal, wallElectric, {
             bladeTangent,
             surface: behind.surface,
+            nonClotting: weapon === 'sr01',
             priority: lethal ? 2 : 1,
             forceProject: isDyn,
             preferParent: behind.dynamicParent,
@@ -10696,6 +10697,7 @@ export class Sandbox {
             bladeTangent: isBlade ? bladeTangent : null,
             style: isBlade && bladeTangent ? 'blade' : 'pool',
             surface: fl.surface,
+            nonClotting: weapon === 'sr01',
             priority: lethal ? 1 : 0,
             skipSecondary: !lethal,
           })
@@ -10724,9 +10726,10 @@ export class Sandbox {
 
   private sprayStyleForWeapon(weapon: WeaponImpactKind): SprayStyle {
     switch (weapon) {
-      case 'sr01':
       case 'p42':
         return 'pinhole'
+      case 'sr01':
+        return 'ballistic'
       case 'k50':
         return 'heavy'
       case 'sg12':
@@ -11469,15 +11472,17 @@ export class Sandbox {
           b.anatomy.headSnap.set(-0.52, (this.rand() - 0.5) * 0.28, 0)
         }
         this.attachPartWound(b, woundPartObj, woundSubPart, point, normal, dir, weaponKind, {
-          scaleMul: zone === 'head' ? 0.8 : 0.92,
+          scaleMul: zone === 'head' ? 0.85 : 0.96,
           cqbShotgun: false,
         })
-        this.gore.spray(point, dir, goreIntensity * 0.72, true, false, 0, 'pinhole')
+        // Hyper-thinned anti-coagulated blood sprays vividly out of the clean surgical puncture (zero bone/meat chunks!)
+        this.gore.spray(point, dir, goreIntensity * 1.32, true, false, 0, 'ballistic')
+        this.triggerLensBlood(point, goreIntensity * 0.65)
         if (exitSplatter) {
           this.sprayExitSplatter(
             point,
             dir,
-            Math.max(0.24, killProf.lethalWallScale * 0.85),
+            Math.max(1.15, killProf.lethalWallScale),
             false,
             false,
             null,
@@ -19297,7 +19302,8 @@ export class Sandbox {
       return
     }
 
-    // 4. Bleeding ballistic / blade / shrapnel / railgun corpses — weapon-matched creeping arterial hemorrhage pools!
+    // 4. Bleeding ballistic / blade / shrapnel / railgun / SR-01 anti-coagulant corpses!
+    const nonClotting = weaponKey === 'sr01'
     const traumaBoost =
       1.0 +
       Math.min(0.38, Math.max(0, a.bleedTrauma - 0.8) * 0.12) +
@@ -19305,7 +19311,53 @@ export class Sandbox {
       (a.torsoStage === 1 ? 0.08 : 0)
     const isIntactHeadshot = a.deathZone === 'head' && a.headIntact
 
-    if (isIntactHeadshot) {
+    if (nonClotting) {
+      // SR-01 Oracle Anti-Coagulant Hemorrhage: blood is hyper-thinned and NEVER clots, draining a wide
+      // mirror-gloss crimson puddle directly under the exact struck limb/head/torso plus a connecting body pool!
+      const dz = a.deathZone ?? 'vitals'
+      const woundOrigin = new V()
+      if (dz === 'head') {
+        woundOrigin.set(0, 0.16, 0)
+        t.model.head.localToWorld(woundOrigin)
+      } else if (dz === 'armR') {
+        woundOrigin.set(0, -0.18, 0)
+        t.model.arms[0].localToWorld(woundOrigin)
+      } else if (dz === 'armL') {
+        woundOrigin.set(0, -0.18, 0)
+        t.model.arms[1].localToWorld(woundOrigin)
+      } else if (dz === 'legR') {
+        woundOrigin.set(0, -0.26, 0)
+        t.model.legs[0].localToWorld(woundOrigin)
+      } else if (dz === 'legL') {
+        woundOrigin.set(0, -0.26, 0)
+        t.model.legs[1].localToWorld(woundOrigin)
+      } else {
+        woundOrigin.copy(chestPt)
+      }
+      const wFl = this.probeStaticFloor(woundOrigin.x, woundOrigin.y + 0.35, woundOrigin.z, 3.6)
+      const wPt = wFl ? wFl.point : basePt
+      const wNorm = wFl ? wFl.normal : baseNorm
+      const wSurf = wFl ? wFl.surface : baseSurf
+      const primaryScale = T.MathUtils.clamp(
+        (dz === 'head' ? prof.cranialPoolScale : prof.corpsePoolScale) * traumaBoost * goreMul,
+        1.55,
+        2.85,
+      )
+      this.gore.addPool(wPt, primaryScale, wNorm, false, false, {
+        surface: wSurf,
+        slowBleed: true,
+        nonClotting: true,
+        priority: 2,
+      })
+      if (dz !== 'vitals' && dz !== 'torso' && wPt.distanceToSquared(basePt) >= 0.08) {
+        this.gore.addPool(basePt, T.MathUtils.clamp(primaryScale * 0.68, 1.15, 2.05), baseNorm, false, false, {
+          surface: baseSurf,
+          slowBleed: true,
+          nonClotting: true,
+          priority: 2,
+        })
+      }
+    } else if (isIntactHeadshot) {
       // Anchor primary cranial arterial pool directly beneath the resting head!
       const headPt = new V(0, 0.16, 0)
       t.model.head.localToWorld(headPt)
