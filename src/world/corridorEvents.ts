@@ -67,20 +67,6 @@ export type ActiveDistressEvent = {
   smokeAccum: number
 }
 
-export type ActiveMortarShell = {
-  team: 'friendly' | 'enemy'
-  startPos: Vec
-  targetPos: Vec
-  elapsed: number
-  duration: number
-  apexHeight: number
-  blastRadius: number
-  damage: number
-  mesh: T.Mesh
-  ring: T.Mesh
-  ringMat: T.MeshBasicMaterial
-}
-
 export type ActiveRallyBeacon = {
   pos: Vec
   root: T.Group
@@ -96,7 +82,6 @@ export type CorridorEventCallbacks = {
   onSpawnCrucibleInterceptors: (drop: ActiveCrucibleDrop) => void
   onCrucibleLanded: (drop: ActiveCrucibleDrop) => void
   onHydrateDistress: (ev: ActiveDistressEvent) => void
-  onMortarImpact: (shell: ActiveMortarShell) => void
 }
 
 type DustDevil = {
@@ -115,7 +100,7 @@ const DEFAULT_GROUPS = 0xffffffff >>> 0
 const CONVOY_CHASSIS_MAT = polymer(0x23272c, 0.56, 0.24)
 const CONVOY_ARMOR_MAT = polymer(0x3b4036, 0.52, 0.18)
 const CONVOY_STEEL_MAT = metal(0x525d66, 0.36, 0.8)
-const CONVOY_CARGO_MAT = lit(0xffa428, 2.2)
+const CONVOY_CARGO_MAT = lit(0xff4228, 2.3)
 const POD_CERAMIC_MAT = polymer(0x262a31, 0.42, 0.26)
 const POD_GOLD_MAT = metal(0xd69a28, 0.28, 0.82)
 const BEACON_CERAMIC_MAT = polymer(0xe0e8ee, 0.35, 0.18)
@@ -143,10 +128,9 @@ const OVERCHARGE_ROTATION: readonly CrucibleOverchargeKind[] = [
 
 /**
  * Dynamic Corridor Event & Living Frontier Manager for Sector 06 (Redrock Expanse):
- * - Syndicate Armored Omnimatter Convoys traversing hostile highway links (hittable hover-hauler + escorts)
- * - Contested Orbital Crucible Drops plunging from orbit with tall amber sky-beams & temporary overcharges
+ * - Syndicate Armored QRF Assault Columns (hover troop/clone carriers reinforcing frontline bases + escorts)
+ * - Directorate Contested Orbital Crucible Drops plunging from orbit with tall amber sky-beams & overcharges
  * - Pinned Aegis Distress Flares whose rescued veterans join your active assault army
- * - Telegraphed plasma-mortar shells (both hostile ridge fire & hijacked friendly support salvos)
  * - Deployable Forward Rally Beacon (field [F] resupply + staging anchor)
  * - Ambient drifting desert dust devils & distant frontline skirmish flare cues
  */
@@ -155,7 +139,6 @@ export class CorridorEventSystem {
   convoys: ActiveConvoy[] = []
   crucibleDrops: ActiveCrucibleDrop[] = []
   distressEvents: ActiveDistressEvent[] = []
-  mortarShells: ActiveMortarShell[] = []
   rallyBeacon: ActiveRallyBeacon | null = null
 
   private convoyByHandle = new Map<number, ActiveConvoy>()
@@ -163,7 +146,6 @@ export class CorridorEventSystem {
   private dustDevilGeo: T.ConeGeometry
   private dustDevilMat: T.MeshBasicMaterial
   private sharedPlumeGeo: T.ConeGeometry
-  private sharedShellGeo: T.SphereGeometry
   private sharedRingGeo: T.RingGeometry
   private ownedMats: T.Material[] = []
   private nextSeq = 1
@@ -181,7 +163,6 @@ export class CorridorEventSystem {
     this.sharedPlumeGeo.rotateX(Math.PI / 2)
     this.sharedPlumeGeo.translate(0, 0, 0.9)
 
-    this.sharedShellGeo = new T.SphereGeometry(0.36, 10, 8)
     this.sharedRingGeo = new T.RingGeometry(0.75, 1.0, 24)
     this.sharedRingGeo.rotateX(-Math.PI / 2)
 
@@ -258,24 +239,23 @@ export class CorridorEventSystem {
     root.rotation.y = yaw
     this.root.add(root)
 
-    // Sculpted Syndicate Armored Hover-Hauler (+Z forward)
+    // Sculpted Syndicate Armored QRF Hover-Carrier (+Z forward)
     box(root, CONVOY_CHASSIS_MAT, 0, -0.15, 0, 2.5, 0.65, 5.8)
-    box(root, CONVOY_ARMOR_MAT, 0, 0.55, 1.55, 2.2, 1.1, 2.1) // armored cab
-    box(root, CONVOY_STEEL_MAT, 0, 0.25, -1.25, 2.35, 0.42, 3.0) // flatbed
-    // Side hover-repulsor skirts
+    box(root, CONVOY_ARMOR_MAT, 0, 0.55, 1.55, 2.25, 1.15, 2.2) // armored command nose
+    box(root, CONVOY_ARMOR_MAT, 0, 0.68, -1.2, 2.35, 1.25, 3.1) // armored troop/clone pod bay
+    // Side hover-repulsor skirts + twin comms aerials
     for (const s of [-1, 1]) {
       box(root, CONVOY_STEEL_MAT, s * 1.4, -0.25, 0.2, 0.45, 0.52, 4.6)
       cylinder(root, CONVOY_CHASSIS_MAT, s * 0.95, 0.15, -2.95, 0.34, 0.95, 10).rotation.x = Math.PI / 2
+      cylinder(root, CONVOY_STEEL_MAT, s * 0.85, 1.85, -2.2, 0.05, 1.2, 6)
     }
-    // Glowing amber Omnimatter cargo canisters on flatbed
-    for (const zOff of [-0.5, -1.45, -2.35]) {
-      const tank = cylinder(root, CONVOY_CARGO_MAT, 0, 0.92, zOff, 0.42, 1.7, 10)
-      tank.rotation.z = Math.PI / 2
-      tank.castShadow = false
+    // Glowing crimson clone-bay visor slits & QRF dorsal beacon
+    for (const s of [-1, 1]) {
+      box(root, CONVOY_CARGO_MAT, s * 1.2, 0.88, -1.2, 0.08, 0.26, 2.2).castShadow = false
     }
     const strobeMat = lit(0xff3824, 2.8)
     this.ownedMats.push(strobeMat)
-    box(root, strobeMat, 0, 1.32, 1.6, 0.9, 0.24, 0.32).castShadow = false
+    box(root, strobeMat, 0, 1.48, 0.8, 0.95, 0.24, 0.36).castShadow = false
 
     const plumeMat = new T.MeshBasicMaterial({
       color: new T.Color(0xff6b24).multiplyScalar(2.4),
@@ -320,8 +300,8 @@ export class CorridorEventSystem {
       speed: 11.2,
       pos: new V(sx, sy, sz),
       yaw,
-      hp: 260,
-      maxHp: 260,
+      hp: 280,
+      maxHp: 280,
       escortSpawned: false,
       root,
       collider,
@@ -534,58 +514,6 @@ export class CorridorEventSystem {
     if (idx >= 0) this.distressEvents.splice(idx, 1)
     ev.shieldMesh.geometry.dispose()
     this.root.remove(ev.root)
-  }
-
-  /** Launch a telegraphed arcing plasma-mortar shell (hostile warning fire or hijacked friendly support!). */
-  launchMortarShell(
-    team: 'friendly' | 'enemy',
-    startPos: Vec,
-    targetPos: Vec,
-    duration = 2.35,
-    blastRadius = 7.5,
-    damage = 95,
-  ) {
-    const colHex = team === 'friendly' ? 0x4cf4ff : 0xff4628
-    const shellMat = new T.MeshBasicMaterial({
-      color: new T.Color(colHex).multiplyScalar(3.0),
-      toneMapped: false,
-    })
-    const ringMat = new T.MeshBasicMaterial({
-      color: colHex,
-      transparent: true,
-      opacity: 0.72,
-      side: T.DoubleSide,
-      depthWrite: false,
-      toneMapped: false,
-    })
-    this.ownedMats.push(shellMat, ringMat)
-
-    const mesh = new T.Mesh(this.sharedShellGeo, shellMat)
-    mesh.position.copy(startPos)
-    mesh.castShadow = false
-    mesh.userData.noCarve = true
-    this.root.add(mesh)
-
-    const ring = new T.Mesh(this.sharedRingGeo, ringMat)
-    ring.position.set(targetPos.x, targetPos.y + 0.14, targetPos.z)
-    ring.scale.setScalar(blastRadius * 0.65)
-    ring.castShadow = false
-    ring.userData.noCarve = true
-    this.root.add(ring)
-
-    this.mortarShells.push({
-      team,
-      startPos: startPos.clone(),
-      targetPos: targetPos.clone(),
-      elapsed: 0,
-      duration,
-      apexHeight: Math.max(26, startPos.distanceTo(targetPos) * 0.34),
-      blastRadius,
-      damage,
-      mesh,
-      ring,
-      ringMat,
-    })
   }
 
   /** Deploy (or relocate) the player's Forward Rally Beacon on open desert terrain! */
@@ -831,30 +759,7 @@ export class CorridorEventSystem {
       }
     }
 
-    // 6. Step Telegraphed Mortar Shells
-    for (let i = this.mortarShells.length - 1; i >= 0; i--) {
-      const s = this.mortarShells[i]
-      s.elapsed += dt
-      const u = Math.min(1, s.elapsed / s.duration)
-      const x = s.startPos.x + (s.targetPos.x - s.startPos.x) * u
-      const z = s.startPos.z + (s.targetPos.z - s.startPos.z) * u
-      const baseY = s.startPos.y + (s.targetPos.y - s.startPos.y) * u
-      const arcY = 4 * s.apexHeight * u * (1 - u)
-      s.mesh.position.set(x, baseY + arcY, z)
-      // Shrink warning ring tightly onto impact zone as shell approaches!
-      const ringScale = s.blastRadius * (0.35 + (1 - u) * 0.65)
-      s.ring.scale.setScalar(ringScale)
-      s.ringMat.opacity = 0.42 + u * 0.52
-
-      if (u >= 1) {
-        this.root.remove(s.mesh)
-        this.root.remove(s.ring)
-        this.mortarShells.splice(i, 1)
-        cb.onMortarImpact(s)
-      }
-    }
-
-    // 7. Animate Forward Rally Beacon
+    // 6. Animate Forward Rally Beacon
     if (this.rallyBeacon) {
       this.rallyBeacon.ringMat.opacity = 0.48 + 0.28 * Math.sin(time * 4.2)
       this.rallyBeacon.beamMat.opacity = 0.16 + 0.1 * Math.sin(time * 3.0)
@@ -865,11 +770,6 @@ export class CorridorEventSystem {
     while (this.convoys.length > 0) this.removeConvoy(this.convoys[0])
     while (this.crucibleDrops.length > 0) this.removeCrucibleDrop(this.crucibleDrops[0])
     while (this.distressEvents.length > 0) this.removeDistressEvent(this.distressEvents[0])
-    for (const s of this.mortarShells) {
-      this.root.remove(s.mesh)
-      this.root.remove(s.ring)
-    }
-    this.mortarShells.length = 0
     this.clearRallyBeacon()
   }
 
@@ -880,7 +780,6 @@ export class CorridorEventSystem {
     this.dustDevilGeo.dispose()
     this.dustDevilMat.dispose()
     this.sharedPlumeGeo.dispose()
-    this.sharedShellGeo.dispose()
     this.sharedRingGeo.dispose()
     for (const m of this.ownedMats) m.dispose()
     this.ownedMats.length = 0

@@ -273,40 +273,6 @@ export function openworld(
         label: `OMNIMATTER REBUILD ${b.name}`,
       }),
     ),
-    ...builtPois
-      .filter((p) => !!p.salvagePos)
-      .map(
-        (p): InteractiveTerminal => ({
-          id: 'salvage',
-          poiId: p.blueprint.id,
-          pos: p.salvagePos!.clone(),
-          radius: 3.8,
-          label: `SALVAGE ${p.blueprint.label} (+${p.blueprint.supplyReward} OM)`,
-        }),
-      ),
-    ...builtLandmarks
-      .filter((l) => !!l.salvagePos)
-      .map(
-        (l): InteractiveTerminal => ({
-          id: 'salvage',
-          landmarkId: l.id,
-          pos: l.salvagePos!.clone(),
-          radius: 3.8,
-          label: `SALVAGE ${l.blueprint.label} (+${l.blueprint.supplyReward} OM)`,
-        }),
-      ),
-    ...builtLandmarks
-      .filter((l) => !!l.mortarTerminalPos)
-      .map(
-        (l): InteractiveTerminal => ({
-          id: 'mortar',
-          landmarkId: l.id,
-          baseId: l.blueprint.linkedBaseId,
-          pos: l.mortarTerminalPos!.clone(),
-          radius: 4.0,
-          label: `HIJACK ${l.blueprint.label} · FIRE SUPPORT SALVO`,
-        }),
-      ),
     {
       id: 'resupply',
       pos: homeCell.resupplyPos.clone(),
@@ -459,14 +425,16 @@ export function openworld(
       repair.clear()
       scatter.reset()
       streamer.restoreAllBases()
+      for (const p of builtPois) {
+        if (p.targetCoreCollider) streamer.setPoiTargetDestroyed(p.blueprint.id, false)
+        else streamer.setPoiClearedVisual(p.blueprint.id, false)
+        p.cleared = false
+      }
       for (const l of builtLandmarks) {
-        if (l.blueprint.kind === 'relay_pylon') streamer.setLandmarkRelayDestroyed(l.id, false)
-        if (l.blueprint.kind === 'mortar_battery') {
-          streamer.setLandmarkMortarHijacked(l.id, false)
-          l.mortarCooldown = 0
+        if (l.blueprint.kind === 'relay_pylon' || l.blueprint.kind === 'clone_outpost') {
+          streamer.setLandmarkRelayDestroyed(l.id, false)
         }
         l.cleared = false
-        l.salvaged = false
       }
       director.reset()
     },

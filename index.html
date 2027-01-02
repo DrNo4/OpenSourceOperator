@@ -248,6 +248,7 @@
             <div id="tmapFrontierBar" class="tmapFrontierBar" hidden>
               <span id="tmapTerritoryStats">CONTROL 0% · OM 0 · CAPTURED 0/4</span>
               <div class="tmapActions">
+                <button type="button" id="tmapJoinFrontBtn" hidden class="accent" title="Orbital Drop straight into the active Aegis frontline assault or raid defense">Join Front</button>
                 <button type="button" id="tmapDropModeBtn" hidden title="Click anywhere outside AA to plunge via 3D Orbital Drop Pod">Drop Pod LZ</button>
                 <button type="button" id="tmapSlingModeBtn" hidden title="Click anywhere outside AA to Orbital-Sling your distant allies straight into the fight">Orbital Sling</button>
                 <button type="button" id="tmapBeaconModeBtn" hidden title="Click open terrain to drop a Forward Rally Beacon &amp; field resupply cache">Rally Beacon</button>
@@ -270,7 +271,7 @@
                 <div id="tiStats" class="tiStats" hidden>
                   <div><span>INTEGRITY</span><strong id="tiIntegrity">100%</strong></div>
                   <div><span>SUBSYSTEMS</span><strong id="tiSubs">0/0</strong></div>
-                  <div><span>TURRETS</span><strong id="tiTurrets">0/0</strong></div>
+                  <div><span id="tiTurretsLabel">TURRETS</span><strong id="tiTurrets">0/0</strong></div>
                   <div><span>HARVESTER</span><strong id="tiHarvester">—</strong></div>
                   <div style="grid-column: span 2"><span>PERK</span><strong id="tiPerk">—</strong></div>
                 </div>
@@ -296,7 +297,7 @@
                     <button type="button" id="tiDirCraterJdam">Crater JDAM</button>
                     <button type="button" id="tiDirCraterNova">Crater Nova</button>
                     <button type="button" id="tiDirPatrol">Spawn Patrol</button>
-                    <button type="button" id="tiDirConvoy">Spawn Convoy</button>
+                    <button type="button" id="tiDirConvoy">QRF Column</button>
                     <button type="button" id="tiDirCrucible">Crucible Drop</button>
                     <button type="button" id="tiDirDistress">Distress SOS</button>
                   </div>

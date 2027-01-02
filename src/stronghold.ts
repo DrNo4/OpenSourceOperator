@@ -980,6 +980,12 @@ export class StrongholdSystem {
     return this.disruptedBases.get(baseId) ?? 0
   }
 
+  /** True while a base's Clone-Fab Reactor (`power`) is intact AND the base is not EW-disrupted. */
+  isBaseCloneFabOnline(baseId: string): boolean {
+    if ((this.disruptedBases.get(baseId) ?? 0) > 0) return false
+    return this.isPowerOnline(baseId)
+  }
+
   getAirspaceJammer(point: Vec): SubsystemNode | null {
     for (const s of this.subsystems) {
       if (s.kind !== 'aa_radar' || s.state === 'destroyed' || s.state === 'captured') continue
@@ -1595,7 +1601,7 @@ export class StrongholdSystem {
     time: number,
     hostileActive: boolean,
     candidates: readonly TurretTargetCandidate[],
-    hasLos: (from: Vec, to: Vec) => boolean,
+    hasLos: (from: Vec, to: Vec, turret?: SentryTurret) => boolean,
     fx?: Effects,
   ): TurretShotEvent[] {
     const shots: TurretShotEvent[] = []
@@ -1844,7 +1850,7 @@ export class StrongholdSystem {
       }
       for (let i = 0; i < candCount; i++) {
         const c = inRange[i].c
-        if (hasLos(_tmpA, c.aimPos)) {
+        if (hasLos(_tmpA, c.aimPos, t)) {
           bestTarget = c
           break
         }

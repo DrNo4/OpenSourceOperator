@@ -36,6 +36,7 @@ export type CellStreamerStats = {
 export class PoiCellStreamer {
   private baseById = new Map<string, BuiltBaseCell>()
   private poiById = new Map<string, BuiltMinorPoiCell>()
+  private poiTargetByHandle = new Map<number, BuiltMinorPoiCell>()
   private landmarkById = new Map<string, BuiltCorridorLandmarkCell>()
   private relayByHandle = new Map<number, BuiltCorridorLandmarkCell>()
   private allBaseIntactHandles = new Set<number>()
@@ -66,6 +67,7 @@ export class PoiCellStreamer {
     }
     for (const p of pois) {
       this.poiById.set(p.blueprint.id, p)
+      if (p.targetCoreHandle >= 0) this.poiTargetByHandle.set(p.targetCoreHandle, p)
     }
     for (const l of landmarks) {
       this.landmarkById.set(l.id, l)
@@ -79,6 +81,10 @@ export class PoiCellStreamer {
 
   getPoi(id: string): BuiltMinorPoiCell | undefined {
     return this.poiById.get(id)
+  }
+
+  lookupPoiTargetColliderHandle(handle: number): BuiltMinorPoiCell | undefined {
+    return this.poiTargetByHandle.get(handle)
   }
 
   getLandmark(id: string): BuiltCorridorLandmarkCell | undefined {
@@ -158,9 +164,31 @@ export class PoiCellStreamer {
   private applyPoiStream(p: BuiltMinorPoiCell, streamed: boolean) {
     p.streamed = streamed
     p.hlodRoot.visible = !streamed
-    p.intactRoot.visible = streamed
+    const showRuins = streamed && p.targetDestroyed && !!p.ruinRoot
+    p.intactRoot.visible = streamed && !showRuins
+    if (p.ruinRoot) p.ruinRoot.visible = showRuins
     this.setColliders(p.colliders, streamed)
-    this.onPoiStreamChanged?.(p, streamed)
+    if (p.targetCoreCollider) {
+      this.setColliders([p.targetCoreCollider], streamed && !p.targetDestroyed)
+    }
+    this.onPoiStreamChanged?.(p, streamed && !showRuins)
+  }
+
+  setPoiTargetDestroyed(poiId: string, destroyed: boolean) {
+    const p = this.poiById.get(poiId)
+    if (!p || !p.targetCoreCollider) return
+    p.targetDestroyed = destroyed
+    if (!destroyed) p.targetHp = p.targetMaxHp
+    if (destroyed) p.cleared = true
+    const hex = destroyed
+      ? 0x3cf296
+      : p.blueprint.kind === 'field_harvester'
+        ? 0xff9830
+        : 0xff4632
+    p.beaconMat.color.setHex(hex).multiplyScalar(destroyed ? 1.1 : 2.3)
+    p.hlodBeaconMat.color.setHex(hex).multiplyScalar(destroyed ? 1.0 : 2.4)
+    this.applyPoiStream(p, p.streamed)
+    this.world.propagateModifiedBodyPositionsToColliders()
   }
 
   private applyLandmarkStream(l: BuiltCorridorLandmarkCell, streamed: boolean) {
@@ -178,23 +206,14 @@ export class PoiCellStreamer {
 
   setLandmarkRelayDestroyed(landmarkId: string, destroyed: boolean) {
     const l = this.landmarkById.get(landmarkId)
-    if (!l || l.blueprint.kind !== 'relay_pylon') return
+    if (!l || (l.blueprint.kind !== 'relay_pylon' && l.blueprint.kind !== 'clone_outpost')) return
     l.relayDestroyed = destroyed
     if (!destroyed) l.relayHp = l.relayMaxHp
-    const hex = destroyed ? 0x3cf296 : 0xff4228
+    const hex = destroyed ? 0x3cf296 : l.blueprint.kind === 'clone_outpost' ? 0xff5a28 : 0xff4228
     l.beaconMat.color.setHex(hex).multiplyScalar(destroyed ? 1.1 : 2.3)
     l.hlodBeaconMat.color.setHex(hex).multiplyScalar(destroyed ? 1.0 : 2.5)
     this.applyLandmarkStream(l, l.streamed)
     this.world.propagateModifiedBodyPositionsToColliders()
-  }
-
-  setLandmarkMortarHijacked(landmarkId: string, hijacked: boolean) {
-    const l = this.landmarkById.get(landmarkId)
-    if (!l || l.blueprint.kind !== 'mortar_battery') return
-    l.mortarHijacked = hijacked
-    const hex = hijacked ? 0x4cf4ff : 0xff8c24
-    l.beaconMat.color.setHex(hex).multiplyScalar(2.3)
-    l.hlodBeaconMat.color.setHex(hex).multiplyScalar(2.5)
   }
 
   /** Update streaming state for all bases, minor POIs & corridor landmarks around `focusPos`. */
@@ -388,10 +407,10 @@ export class PoiCellStreamer {
     p.cleared = cleared
     const hex = cleared
       ? 0x3cf296
-      : p.blueprint.kind === 'crashed_pod'
-        ? 0x4cf4ff
-        : p.blueprint.kind === 'supply_cache'
-          ? 0xf4c842
+      : p.blueprint.kind === 'field_harvester'
+        ? 0xff9830
+        : p.blueprint.kind === 'sensor_post'
+          ? 0xff4632
           : 0xff5a32
     p.beaconMat.color.setHex(hex).multiplyScalar(cleared ? 1.2 : 2.3)
     p.hlodBeaconMat.color.setHex(hex).multiplyScalar(cleared ? 1.0 : 2.4)
@@ -440,6 +459,11 @@ export class PoiCellStreamer {
         b.hlodBeaconMat.color.setHex(hex).multiplyScalar(pulse)
       }
     }
+    for (const p of this.pois) {
+      if (p.streamed && p.targetSpinRing && !p.targetDestroyed) {
+        p.targetSpinRing.rotation.z = time * 1.65
+      }
+    }
     for (const l of this.landmarks) {
       if (l.streamed) {
         if (l.updraftRing && l.updraftRingMat) {
@@ -451,23 +475,21 @@ export class PoiCellStreamer {
         }
         if (l.relaySpinRing && !l.relayDestroyed) {
           l.relaySpinRing.rotation.z = time * 1.4
-          l.relaySpinRing.position.y = 6.4 + Math.sin(time * 3.0) * 0.28
+          const baseY = l.blueprint.kind === 'clone_outpost' ? 3.4 : 6.4
+          l.relaySpinRing.position.y = baseY + Math.sin(time * 3.0) * 0.28
         }
-        if (l.mortarConsole) l.mortarConsole.animate(time)
       } else {
         const pulse = 1.6 + 0.9 * Math.sin(time * 2.6 + l.center.z * 0.02)
         const hex =
-          l.blueprint.kind === 'relay_pylon'
+          l.blueprint.kind === 'relay_pylon' || l.blueprint.kind === 'clone_outpost'
             ? l.relayDestroyed
               ? 0x3cf296
-              : 0xff4228
-            : l.blueprint.kind === 'mortar_battery'
-              ? l.mortarHijacked
-                ? 0x4cf4ff
-                : 0xff8c24
-              : l.blueprint.hasUpdraft
-                ? 0x4cf4ff
-                : 0xf4c842
+              : l.blueprint.kind === 'clone_outpost'
+                ? 0xff5a28
+                : 0xff4228
+            : l.blueprint.hasUpdraft
+              ? 0x4cf4ff
+              : 0xf4c842
         l.hlodBeaconMat.color.setHex(hex).multiplyScalar(pulse)
       }
     }
@@ -504,13 +526,13 @@ export class PoiCellStreamer {
     }
     for (const p of this.pois) {
       for (const c of p.colliders) this.world.removeCollider(c, true)
+      if (p.targetCoreCollider) this.world.removeCollider(p.targetCoreCollider, true)
       for (const g of p.ownedGeos) g.dispose()
       for (const m of p.ownedMats) m.dispose()
     }
     for (const l of this.landmarks) {
       for (const c of l.colliders) this.world.removeCollider(c, true)
       if (l.relayCoreCollider) this.world.removeCollider(l.relayCoreCollider, true)
-      l.mortarConsole?.dispose()
       for (const g of l.ownedGeos) g.dispose()
       for (const m of l.ownedMats) m.dispose()
     }

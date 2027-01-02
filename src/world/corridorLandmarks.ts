@@ -19,7 +19,7 @@ import {
 import type { CoverObstacle } from '../ai'
 import type { CarvableBoxSpec } from '../destruction'
 import type { StaticBox } from '../nav'
-import { buildFieldConsole, type PropSpawnSpec } from '../sector'
+import type { PropSpawnSpec } from '../sector'
 import {
   sampleTerrainHeight,
   type CorridorLandmarkBlueprint,
@@ -27,10 +27,8 @@ import {
 
 const steel = metal(0x2d3741, 0.38, 0.8)
 const darkMetal = metal(0x1f252c, 0.44, 0.72)
-const galv = metal(0x7c868d, 0.34, 0.82)
 const rebar = metal(0x633a25, 0.68, 0.72)
 const darkWall = polymer(0x1b222a, 0.56, 0.14)
-const yellow = polymer(0xe89c1c, 0.46, 0.12)
 const freighterHull = polymer(0x4a5560, 0.5, 0.28)
 const freighterAccent = polymer(0x256d82, 0.44, 0.24)
 const charredMat = polymer(0x181513, 0.9, 0.08)
@@ -93,12 +91,11 @@ export type BuiltCorridorLandmarkCell = {
   beaconMat: T.MeshBasicMaterial
   hlodBeaconMat: T.MeshBasicMaterial
   // Optional setpiece / satellite gameplay hooks
-  salvagePos?: Vec
   updraftPos?: Vec
   updraftRadius?: number
   updraftRing?: T.Mesh
   updraftRingMat?: T.MeshBasicMaterial
-  // Base-linked Sabotage Relay Pylon target
+  // Destructible core target for Sabotage Relay Pylons & Field Clone-Fab Outposts
   relayCoreCollider?: R.Collider
   relayCoreHandle: number
   relayCorePos?: Vec
@@ -107,28 +104,20 @@ export type BuiltCorridorLandmarkCell = {
   relayMaxHp: number
   relayDestroyed: boolean
   relayRespawnTimer: number
-  // Hijackable Overwatch Mortar Battery
-  mortarTerminalPos?: Vec
-  mortarConsole?: ReturnType<typeof buildFieldConsole>
-  mortarTurretPivot?: T.Group
-  mortarHijacked: boolean
-  mortarCooldown: number
-  mortarHostileFireTimer: number
   streamed: boolean
   cleared: boolean
-  salvaged: boolean
   ownedGeos: T.BufferGeometry[]
   ownedMats: T.Material[]
 }
 
 /**
- * Build one of Sector 06's 9 mid-corridor Hero Setpieces & Base-Linked Tactical Satellites:
+ * Build one of Sector 06's 9 mid-corridor Hero Setpieces & Base-Linked Tactical Combat Outposts:
  * - `overpass`: Shattered concrete highway viaduct with jump-ramps & under-bridge ambush arena
  * - `freighter`: Crashed multi-level tilted orbital drop-freighter hull on Alkali Salt Flats
  * - `arch`: Monumental Redrock sandstone arch + active Geothermal Updraft Vent for Exo-Glide / VX-Skiff launches
  * - `conduit`: Ironspine elevated Omnimatter pipeline trench + pressurized thermal updraft vent
- * - `relay_pylon`: Destructible base-linked EW/Power relay spire (disrupts linked base AA & turrets for 90s!)
- * - `mortar_battery`: Guarded plasma-mortar nest (clear guards + [F] to hijack & shell nearest hostile base!)
+ * - `relay_pylon`: Destructible base-linked EW/Comms relay spire (disrupts linked base AA & Clone-Fab/QRF for 90s!)
+ * - `clone_outpost`: Fortified Syndicate Field Clone-Fab Outpost (pure gunfight fort; destroy core to starve linked base & trigger Aegis vanguard drop!)
  */
 export function buildCorridorLandmarkCell(
   parent: T.Object3D,
@@ -153,8 +142,8 @@ export function buildCorridorLandmarkCell(
   const beaconHex =
     bp.kind === 'relay_pylon'
       ? 0xff4228
-      : bp.kind === 'mortar_battery'
-        ? 0xff8c24
+      : bp.kind === 'clone_outpost'
+        ? 0xff5a28
         : bp.kind === 'arch' || bp.kind === 'conduit'
           ? 0x4cf4ff
           : 0xf4c842
@@ -255,7 +244,6 @@ export function buildCorridorLandmarkCell(
   const st = group(intactRoot)
   const noCarveSt = group(intactRoot)
   let ruinRoot: T.Group | undefined
-  let salvagePos: Vec | undefined
   let updraftPos: Vec | undefined
   let updraftRadius: number | undefined
   let updraftRing: T.Mesh | undefined
@@ -264,9 +252,6 @@ export function buildCorridorLandmarkCell(
   let relayCoreHandle = -1
   let relayCorePos: Vec | undefined
   let relaySpinRing: T.Mesh | undefined
-  let mortarTerminalPos: Vec | undefined
-  let mortarConsole: ReturnType<typeof buildFieldConsole> | undefined
-  let mortarTurretPivot: T.Group | undefined
 
   if (bp.kind === 'overpass') {
     // Shattered concrete highway viaduct: carvable piers, collapsible cantilevered decks, container & barrier!
@@ -321,10 +306,7 @@ export function buildCorridorLandmarkCell(
     addBox(st, rust, -1.8, 1.4, -2.4, 5.6, 2.8, 2.5, { material: 'metal', collapsePad: 0.12 })
     addBox(st, concrete, 2.8, 0.65, 2.4, 4.0, 1.3, 0.85, { lowCover: true })
     decal(st, stripes, 2.8, 0.9, 2.85, 3.6, 0.24)
-    // Salvage crate tucked under the north pier (protected in noCarveSt)
-    box(noCarveSt, yellow, 2.2, 0.55, -2.4, 1.4, 1.1, 1.1)
-    box(noCarveSt, beaconMat, 2.2, 1.55, -2.4, 0.36, 0.36, 0.36).castShadow = false
-    salvagePos = toW(2.2, 0, -2.4)
+    box(noCarveSt, beaconMat, 0, 6.2, 0, 0.42, 0.42, 0.42).castShadow = false
     const p1 = toW(-4.5, 0, 3.2)
     const p2 = toW(5.2, 0, -1.8)
     props.push([p1.x, p1.z, cy, 1], [p2.x, p2.z, cy, 0])
@@ -353,10 +335,7 @@ export function buildCorridorLandmarkCell(
     // Interior carvable cargo containers & cover plates
     addBox(st, rust, -1.6, 1.1, 3.4, 2.4, 2.2, 4.2, { material: 'metal', collapsePad: 0.12 })
     addBox(st, concrete, 1.8, 0.65, -2.8, 3.2, 1.3, 0.85, { lowCover: true })
-    // Cracked glowing salvage vault inside cargo bay (protected in noCarveSt)
-    box(noCarveSt, yellow, 0, 0.6, -5.5, 1.7, 1.2, 1.3)
-    box(noCarveSt, beaconMat, 0, 1.65, -5.5, 0.42, 0.42, 0.42).castShadow = false
-    salvagePos = toW(0, 0, -5.5)
+    box(noCarveSt, beaconMat, 0, 6.1, -5.5, 0.46, 0.46, 0.46).castShadow = false
     const p1 = toW(2.4, 0, 6.2)
     const p2 = toW(-2.2, 0, -0.5)
     props.push([p1.x, p1.z, cy, 1], [p2.x, p2.z, cy, 1])
@@ -394,10 +373,8 @@ export function buildCorridorLandmarkCell(
     intactRoot.add(updraftRing)
     updraftPos = toW(0, 0, 0)
     updraftRadius = 5.4
-    // Field salvage chest beside west pillar (protected in noCarveSt)
-    box(noCarveSt, yellow, -5.6, 0.52, 3.4, 1.3, 1.0, 1.0)
-    box(noCarveSt, beaconMat, -5.6, 1.45, 3.4, 0.36, 0.36, 0.36).castShadow = false
-    salvagePos = toW(-5.6, 0, 3.4)
+    // Tactical cover barricade beside west pillar
+    addBox(st, concrete, -5.6, 0.65, 3.4, 3.6, 1.3, 0.85, { lowCover: true, conformTerrain: true })
     // HLOD
     box(hlodRoot, sandstone, -10.5, 5.5, 0, 6.4, 11, 7).castShadow = false
     box(hlodRoot, sandstone, 10.5, 5.5, 0, 6.4, 11, 7).castShadow = false
@@ -447,9 +424,6 @@ export function buildCorridorLandmarkCell(
     updraftRadius = 5.0
     addBox(st, concrete, -4.4, 0.65, 4.2, 3.8, 1.3, 0.85, { lowCover: true, conformTerrain: true })
     addBox(st, concrete, 4.4, 0.65, -4.2, 3.8, 1.3, 0.85, { lowCover: true, conformTerrain: true })
-    box(noCarveSt, yellow, 5.6, 0.55, 2.2, 1.4, 1.1, 1.1)
-    box(noCarveSt, beaconMat, 5.6, 1.55, 2.2, 0.36, 0.36, 0.36).castShadow = false
-    salvagePos = toW(5.6, 0, 2.2)
     const p1 = toW(-4.2, 0, -2.5)
     props.push([p1.x, p1.z, cy, 1])
     // HLOD
@@ -511,50 +485,65 @@ export function buildCorridorLandmarkCell(
     box(hlodRoot, darkConcrete, 0, 7.2, 0, 3.4, 14.4, 3.4).castShadow = false
     box(hlodRoot, hlodBeaconMat, 0, 15.2, 0, 1.15, 1.15, 1.15).castShadow = false
   } else {
-    // Hijackable Overwatch Mortar Battery (carvable concrete blast walls + protected mortar turret & console!)
-    addBox(noCarveSt, darkConcrete, 0, 0.3, 0, 8.6, 0.6, 8.6, { noNav: true, carvable: false })
-    addBox(st, concrete, -4.4, 0.85, 0, 0.9, 1.7, 7.2, { lowCover: true })
-    addBox(st, concrete, 4.4, 0.85, 0, 0.9, 1.7, 7.2, { lowCover: true })
-    addBox(st, concrete, 0, 0.85, -4.4, 7.2, 1.7, 0.9, { lowCover: true })
-    addBox(st, concrete, -2.8, 0.7, 4.4, 2.6, 1.4, 0.9, { lowCover: true })
-    addBox(st, concrete, 2.8, 0.7, 4.4, 2.6, 1.4, 0.9, { lowCover: true })
-    decal(st, stripes, 0, 1.1, -3.92, 6.2, 0.28)
-    // Heavy twin-barrel plasma mortar turret on central pedestal (protected in noCarveSt)
-    cylinder(noCarveSt, steel, 0, 1.1, 0, 1.45, 1.2, 12)
-    mortarTurretPivot = group(intactRoot, 0, 1.8, 0)
-    box(mortarTurretPivot, darkMetal, 0, 0.4, 0, 1.9, 1.0, 2.1)
-    for (const sx of [-0.46, 0.46]) {
-      const barrel = cylinder(mortarTurretPivot, steel, sx, 1.55, -0.75, 0.24, 3.2, 10)
-      barrel.rotation.x = 0.68
-      const collar = cylinder(mortarTurretPivot, galv, sx, 0.9, -0.25, 0.32, 0.7, 10)
-      collar.rotation.x = 0.68
+    // Fortified Syndicate Field Clone-Fab Outpost (pure gunfight combat fort + destructible Clone-Fab Core!)
+    addBox(noCarveSt, darkConcrete, 0, 0.3, 0, 10.4, 0.6, 10.4, { noNav: true, carvable: false })
+    // Carvable reinforced perimeter bunker walls with clean flanking doorways
+    addBox(st, concrete, -5.8, 0.95, 0, 0.95, 1.9, 8.6, { lowCover: true })
+    addBox(st, concrete, 5.8, 0.95, 0, 0.95, 1.9, 8.6, { lowCover: true })
+    addBox(st, concrete, 0, 0.95, -5.8, 9.2, 1.9, 0.95, { lowCover: true })
+    addBox(st, concrete, -3.4, 0.8, 5.8, 3.2, 1.6, 0.95, { lowCover: true })
+    addBox(st, concrete, 3.4, 0.8, 5.8, 3.2, 1.6, 0.95, { lowCover: true })
+    // Outer desert ambush barriers
+    addBox(st, concrete, -8.5, 0.65, 8.2, 3.8, 1.3, 0.85, { lowCover: true, conformTerrain: true })
+    addBox(st, concrete, 8.5, 0.65, 8.2, 3.8, 1.3, 0.85, { lowCover: true, conformTerrain: true })
+    decal(st, stripes, 0, 1.2, -5.3, 7.6, 0.28)
+    // Central Destructible Omnimatter Field Clone-Fab Matrix Core (protected in noCarveSt)
+    cylinder(noCarveSt, darkMetal, 0, 0.95, 0, 2.2, 0.7, 12)
+    for (let k = 0; k < 4; k++) {
+      const a = (k * Math.PI) / 2 + Math.PI / 4
+      box(noCarveSt, steel, Math.cos(a) * 1.7, 3.4, Math.sin(a) * 1.7, 0.36, 4.6, 0.36)
     }
-    mortarTurretPivot.traverse((o) => {
+    cylinder(noCarveSt, darkWall, 0, 5.8, 0, 2.0, 0.65, 12)
+    const vatCore = cylinder(noCarveSt, beaconMat, 0, 3.3, 0, 1.15, 4.2, 12)
+    vatCore.castShadow = false
+    const spinGeo = new T.TorusGeometry(2.1, 0.2, 10, 24)
+    ownedGeos.push(spinGeo)
+    relaySpinRing = new T.Mesh(spinGeo, beaconMat)
+    relaySpinRing.position.set(0, 3.4, 0)
+    relaySpinRing.rotation.x = Math.PI / 2
+    relaySpinRing.castShadow = false
+    relaySpinRing.userData.noCarve = true
+    intactRoot.add(relaySpinRing)
+    box(noCarveSt, beaconMat, 0, 6.9, 0, 0.64, 0.64, 0.64).castShadow = false
+
+    // Dedicated hittable Rapier collider for the Clone-Fab Core!
+    relayCorePos = toW(0, 3.4, 0)
+    relayCoreCollider = world.createCollider(
+      R.ColliderDesc.cuboid(1.85, 3.0, 1.85)
+        .setTranslation(relayCorePos.x, relayCorePos.y, relayCorePos.z)
+        .setRotation(qYaw),
+    )
+    relayCoreHandle = relayCoreCollider.handle
+
+    // Ruin state mesh shown once Clone-Fab Core is destroyed
+    ruinRoot = group(cellRoot, cx, cy, cz)
+    ruinRoot.rotation.y = yaw
+    ruinRoot.visible = false
+    box(ruinRoot, charredMat, 0, 0.85, 0, 4.8, 1.7, 4.8)
+    const snapped = cylinder(ruinRoot, rebar, 0.45, 2.4, -0.25, 0.42, 2.8, 8)
+    snapped.rotation.z = 0.48
+    ruinRoot.traverse((o) => {
       if (o instanceof T.Mesh) o.userData.noCarve = true
     })
-    box(noCarveSt, beaconMat, 0, 4.6, 0, 0.46, 0.46, 0.46).castShadow = false
 
-    // Interactive Fire-Control Console (`[F]` Hijack & Fire Support Salvo!)
-    mortarTerminalPos = toW(0, 0.6, 2.8)
-    mortarConsole = buildFieldConsole(
-      intactRoot,
-      0,
-      0.6,
-      2.8,
-      0,
-      'MORTAR BATTERY',
-      'HIJACK · FIRE SALVO',
-      '#ff9830',
-      0xff9830,
-    )
-    const p1 = toW(-3.1, 0.6, -2.5)
-    const p2 = toW(3.1, 0.6, -2.5)
-    props.push([p1.x, p1.z, cy + 0.6, 1], [p2.x, p2.z, cy + 0.6, 0])
+    const p1 = toW(-3.6, 0.6, -2.8)
+    const p2 = toW(3.6, 0.6, -2.8)
+    props.push([p1.x, p1.z, cy + 0.6, 1], [p2.x, p2.z, cy + 0.6, 1])
 
     // HLOD
-    box(hlodRoot, darkConcrete, 0, 1.4, 0, 8.8, 2.8, 8.8).castShadow = false
-    box(hlodRoot, steel, 0, 3.2, 0, 2.2, 2.8, 2.2).castShadow = false
-    box(hlodRoot, hlodBeaconMat, 0, 6.2, 0, 0.95, 0.95, 0.95).castShadow = false
+    box(hlodRoot, darkConcrete, 0, 1.4, 0, 11.4, 2.8, 11.4).castShadow = false
+    box(hlodRoot, steel, 0, 3.8, 0, 3.6, 4.6, 3.6).castShadow = false
+    box(hlodRoot, hlodBeaconMat, 0, 7.6, 0, 1.05, 1.05, 1.05).castShadow = false
   }
 
   bake(st)
@@ -582,6 +571,7 @@ export function buildCorridorLandmarkCell(
     relayCoreCollider.setEnabled(false)
   }
 
+  const coreHp = bp.kind === 'clone_outpost' ? 200 : bp.kind === 'relay_pylon' ? 160 : 0
   return {
     id: bp.id,
     blueprint: bp,
@@ -599,7 +589,6 @@ export function buildCorridorLandmarkCell(
     props,
     beaconMat,
     hlodBeaconMat,
-    salvagePos,
     updraftPos,
     updraftRadius,
     updraftRing,
@@ -608,19 +597,12 @@ export function buildCorridorLandmarkCell(
     relayCoreHandle,
     relayCorePos,
     relaySpinRing,
-    relayHp: bp.kind === 'relay_pylon' ? 160 : 0,
-    relayMaxHp: bp.kind === 'relay_pylon' ? 160 : 0,
+    relayHp: coreHp,
+    relayMaxHp: coreHp,
     relayDestroyed: false,
     relayRespawnTimer: 0,
-    mortarTerminalPos,
-    mortarConsole,
-    mortarTurretPivot,
-    mortarHijacked: false,
-    mortarCooldown: 0,
-    mortarHostileFireTimer: 16,
     streamed: false,
     cleared: false,
-    salvaged: false,
     ownedGeos,
     ownedMats,
   }

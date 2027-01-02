@@ -124,11 +124,18 @@ test('Sector 04 Redrock Basin simulation: open-world nav, AA jamming, Comms/Powe
       g.mission.subsystemsDestroyed.comms &&
       !!g.sector.isQrfBlocked?.()
 
-    // 5. Automated Sentry Turret Arc Conduit EMP Stun + Power Generator Shutdown
+    // 5. Automated Sentry Turret Live LOS Acquisition + Burst Firing + Arc Conduit EMP Stun + Power Generator Shutdown
     const cpTurret = sh.turrets.find((t) => t.id === 'turret_checkpoint')!
+    teleport(cpTurret.pos.x + 5.5, cpTurret.pos.y + 0.93, cpTurret.pos.z + 4.5)
+    let turretAcquiredLos = false
+    let turretFiredBurst = false
+    for (let k = 0; k < 95; k++) {
+      g.tick()
+      if (cpTurret.laserBeam.visible && cpTurret.targetKey === 'player') turretAcquiredLos = true
+      if (cpTurret.recoil > 0.2) turretFiredBurst = true
+    }
     g.selectWeapon('arc')
     run(24) // Wait for draw animation to finish before casting Arc Nova
-    teleport(cpTurret.pos.x + 5.5, cpTurret.pos.y + 0.93, cpTurret.pos.z + 4.5)
     aimAt(cpTurret.worldCenter)
     g.key('AltFire') // Arc Nova EMP pulse!
     run(4)
@@ -277,6 +284,8 @@ test('Sector 04 Redrock Basin simulation: open-world nav, AA jamming, Comms/Powe
       aaDestroyedClearedAirspace,
       qrfInitiallyOpen,
       commsCutQrf,
+      turretAcquiredLos,
+      turretFiredBurst,
       turretEmpStunned,
       powerKilledTurrets,
       resetRestoredHardware,
@@ -308,6 +317,8 @@ test('Sector 04 Redrock Basin simulation: open-world nav, AA jamming, Comms/Powe
     aaDestroyedClearedAirspace: true,
     qrfInitiallyOpen: true,
     commsCutQrf: true,
+    turretAcquiredLos: true,
+    turretFiredBurst: true,
     turretEmpStunned: true,
     powerKilledTurrets: true,
     resetRestoredHardware: true,

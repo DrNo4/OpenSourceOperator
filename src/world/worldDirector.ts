@@ -22,7 +22,7 @@ import type {
   SavedVirtualPatrol,
 } from './worldSave'
 
-export type VirtualSquadKind = 'patrol' | 'poi' | 'garrison'
+export type VirtualSquadKind = 'patrol' | 'poi' | 'garrison' | 'assault'
 
 export type VirtualSquad = {
   id: string
@@ -50,7 +50,7 @@ export type VirtualSquad = {
 export type MinorPoiRuntimeState = {
   spec: MinorPoiBlueprint
   cleared: boolean
-  salvaged: boolean
+  targetDestroyed: boolean
   respawnTimer: number
   squadId: string
   owner: 'friendly' | 'hostile'
@@ -59,9 +59,7 @@ export type MinorPoiRuntimeState = {
 export type CorridorLandmarkRuntimeState = {
   spec: CorridorLandmarkBlueprint
   cleared: boolean
-  salvaged: boolean
   relayDestroyed: boolean
-  mortarHijacked: boolean
   squadId: string
 }
 
@@ -73,6 +71,7 @@ export type OpenWorldPerks = {
   armyLogistics: boolean
   orbitalOverdrive: boolean
   defenseNetwork: boolean
+  eliteGarrisons: boolean
   frontierSupremacy: boolean
   airstrikeCooldownSec: number
   qrfCooldownMult: number
@@ -90,6 +89,9 @@ export type DirectorTickOutput = {
   passiveSuppliesAdded: number
   syndicateRebuildBaseId: string | null
   syndicateRaidBaseId: string | null
+  aegisLaunchAssault: { fromBaseId: string; targetBaseId: string; roles: SoldierRole[] } | null
+  aegisAutoCaptureBaseId: string | null
+  aegisSiegeWearBase: { baseId: string; casualties: number } | null
   spawnConvoyRoute: { fromBaseId: string; targetBaseId: string } | null
   spawnCrucibleDrop: boolean
   spawnDistressFlare: boolean
@@ -131,15 +133,15 @@ const CORRIDOR_EVENT_RATE: Record<OpenWorldCorridorEvents, number> = {
 }
 
 const ENEMY_PATROL_ROLES: readonly SoldierRole[][] = [
-  ['rifleman', 'recon', 'rifleman'],
-  ['rifleman', 'heavy', 'grenadier'],
-  ['recon', 'marksman', 'rifleman', 'medic'],
-  ['heavy', 'rifleman', 'medic', 'grenadier'],
+  ['rifleman', 'recon', 'rifleman', 'grenadier'],
+  ['rifleman', 'heavy', 'grenadier', 'medic'],
+  ['recon', 'marksman', 'rifleman', 'heavy'],
+  ['heavy', 'rifleman', 'medic', 'grenadier', 'marksman'],
 ]
 
 const FRIENDLY_PATROL_ROLES: readonly SoldierRole[][] = [
-  ['rifleman', 'heavy', 'medic'],
-  ['rifleman', 'recon', 'grenadier'],
+  ['rifleman', 'heavy', 'medic', 'rifleman'],
+  ['rifleman', 'recon', 'grenadier', 'heavy'],
   ['heavy', 'rifleman', 'marksman', 'medic'],
 ]
 
@@ -181,11 +183,16 @@ export class WorldDirector {
   private supplyAccum = 0
   private patrolSpawnTimer = 4.0
   private raidDirectorTimer = 48.0
+  private aegisAssaultTimer = 26.0
   private convoyTimer = 26.0
   private crucibleTimer = 78.0
   private distressTimer = 54.0
   private hunterTimer = 145.0
   private destroyedTimers = new Map<string, number>()
+  aegisFrontFromBaseId: string | null = 'fob_home'
+  aegisFrontTargetBaseId: string | null = 'dustgate'
+  aegisManualTargetBaseId: string | null = null
+  tempReconTimer = 0
   private cachedDefaultPerkBits = -1
   private cachedDefaultCapturedCount = -1
   private cachedDefaultPerks: OpenWorldPerks | null = null
@@ -200,6 +207,9 @@ export class WorldDirector {
     passiveSuppliesAdded: 0,
     syndicateRebuildBaseId: null,
     syndicateRaidBaseId: null,
+    aegisLaunchAssault: null,
+    aegisAutoCaptureBaseId: null,
+    aegisSiegeWearBase: null,
     spawnConvoyRoute: null,
     spawnCrucibleDrop: false,
     spawnDistressFlare: false,
@@ -228,6 +238,11 @@ export class WorldDirector {
     this.supplyAccum = 0
     this.patrolSpawnTimer = 3.0
     this.raidDirectorTimer = 48.0
+    this.aegisAssaultTimer = 24.0
+    this.aegisFrontFromBaseId = 'fob_home'
+    this.aegisFrontTargetBaseId = 'dustgate'
+    this.aegisManualTargetBaseId = null
+    this.tempReconTimer = 0
     this.convoyTimer = 24.0
     this.crucibleTimer = 72.0
     this.distressTimer = 52.0
@@ -241,7 +256,7 @@ export class WorldDirector {
       const st: MinorPoiRuntimeState = {
         spec,
         cleared: false,
-        salvaged: false,
+        targetDestroyed: false,
         respawnTimer: 0,
         squadId: squad.id,
         owner: 'hostile',
@@ -250,16 +265,14 @@ export class WorldDirector {
       this.poiMap.set(spec.id, st)
     }
 
-    // Seed all 9 Corridor Landmarks (setpieces, base-linked sabotage relays & mortar batteries)
+    // Seed all 9 Corridor Landmarks (setpieces, base-linked sabotage relays & field clone-fab outposts)
     for (let i = 0; i < OPEN_WORLD_CORRIDOR_LANDMARKS.length; i++) {
       const spec = OPEN_WORLD_CORRIDOR_LANDMARKS[i]
       const squad = this.createLandmarkSquad(spec)
       const st: CorridorLandmarkRuntimeState = {
         spec,
         cleared: false,
-        salvaged: false,
         relayDestroyed: false,
-        mortarHijacked: false,
         squadId: squad.id,
       }
       this.landmarks.push(st)
@@ -274,15 +287,13 @@ export class WorldDirector {
     const id = `lm_${spec.id}_${this.nextSquadSeq++}`
     const roles: SoldierRole[] = []
     if (spec.kind === 'relay_pylon') {
-      roles.push('heavy', 'rifleman', 'recon')
-      if (spec.guardCount >= 4) roles.push('medic')
-    } else if (spec.kind === 'mortar_battery') {
-      roles.push('grenadier', 'heavy', 'marksman')
-      if (spec.guardCount >= 4) roles.push('rifleman')
+      roles.push('heavy', 'rifleman', 'recon', 'medic')
+      if (spec.guardCount >= 5) roles.push('marksman')
+    } else if (spec.kind === 'clone_outpost') {
+      roles.push('heavy', 'heavy', 'grenadier', 'marksman', 'rifleman', 'medic')
     } else {
-      roles.push('rifleman', 'recon')
-      if (spec.guardCount >= 3) roles.push('grenadier')
-      if (spec.guardCount >= 4) roles.push('heavy')
+      roles.push('rifleman', 'recon', 'grenadier', 'heavy')
+      if (spec.guardCount >= 5) roles.push('medic')
     }
     const y = sampleTerrainHeight(spec.x, spec.z)
     const sq: VirtualSquad = {
@@ -310,17 +321,17 @@ export class WorldDirector {
     const id = `poi_${spec.id}_${this.nextSquadSeq++}`
     const roles: SoldierRole[] = []
     if (spec.kind === 'watchtower') {
-      roles.push('marksman', 'recon')
-      if (spec.guardCount >= 3) roles.push('rifleman')
-    } else if (spec.kind === 'supply_cache') {
-      roles.push('heavy', 'rifleman', 'grenadier')
-      if (spec.guardCount >= 4) roles.push('medic')
-    } else if (spec.kind === 'crashed_pod') {
-      roles.push('recon', 'rifleman')
-      if (spec.guardCount >= 3) roles.push('grenadier')
+      roles.push('marksman', 'marksman', 'recon')
+      if (spec.guardCount >= 4) roles.push('rifleman')
+    } else if (spec.kind === 'sensor_post') {
+      roles.push('heavy', 'rifleman', 'marksman', 'grenadier')
+      if (spec.guardCount >= 5) roles.push('medic')
+    } else if (spec.kind === 'field_harvester') {
+      roles.push('heavy', 'rifleman', 'recon', 'grenadier')
+      if (spec.guardCount >= 5) roles.push('medic')
     } else {
-      roles.push('rifleman', 'rifleman', 'grenadier')
-      if (spec.guardCount >= 4) roles.push('heavy')
+      roles.push('rifleman', 'rifleman', 'grenadier', 'heavy')
+      if (spec.guardCount >= 5) roles.push('medic')
     }
     const y = sampleTerrainHeight(spec.x, spec.z)
     const sq: VirtualSquad = {
@@ -360,8 +371,8 @@ export class WorldDirector {
    */
   collectImmediateHydrations(
     focusPos: Vec,
-    maxEnemyBots = 32,
-    maxFriendlyBots = 24,
+    maxEnemyBots = 48,
+    maxFriendlyBots = 28,
   ): { squad: VirtualSquad; combatHot: boolean }[] {
     const out: { squad: VirtualSquad; combatHot: boolean }[] = []
     let projEnemy = 0
@@ -578,34 +589,164 @@ export class WorldDirector {
     if (idx >= 0) this.squads.splice(idx, 1)
   }
 
-  /** Claim interactive [F] salvage from a Crashed Aegis Drop Pod or Syndicate Supply Cache! */
-  salvageMinorPoi(poiId: string): { ok: boolean; supplies: number; refillAmmo: boolean; label: string } {
-    const poi = this.poiMap.get(poiId)
-    if (!poi || poi.salvaged) {
-      return { ok: false, supplies: 0, refillAmmo: false, label: '' }
+  /** Spawn a virtualized autonomous Aegis Assault Task Force marching from `fromBaseId` toward `targetBaseId`. */
+  spawnAegisAssaultSquad(
+    fromBaseId: string,
+    targetBaseId: string,
+    roles: readonly SoldierRole[],
+    startFrac = 0.14,
+  ): VirtualSquad | null {
+    const a = OPEN_WORLD_BASE_MAP.get(fromBaseId)
+    const b = OPEN_WORLD_BASE_MAP.get(targetBaseId)
+    if (!a || !b) return null
+    const id = `aegis_assault_${this.nextSquadSeq++}`
+    const sx = a.x + (b.x - a.x) * startFrac
+    const sz = a.z + (b.z - a.z) * startFrac
+    const sy = sampleTerrainHeight(sx, sz)
+    const mx = (a.x + b.x) * 0.5
+    const mz = (a.z + b.z) * 0.5
+    const sq: VirtualSquad = {
+      id,
+      team: 'friendly',
+      kind: 'assault',
+      homeBaseId: fromBaseId,
+      targetBaseId,
+      pos: new V(sx, sy, sz),
+      yaw: Math.atan2(b.x - a.x, b.z - a.z),
+      route: [
+        new V(a.x, a.padY, a.z),
+        new V(mx, sampleTerrainHeight(mx, mz), mz),
+        new V(b.x, b.padY, b.z),
+      ],
+      routeIdx: startFrac > 0.5 ? 2 : 1,
+      speed: 5.4,
+      members: [...roles],
+      hydrated: false,
+      skirmishWithId: null,
+      skirmishTimer: 0,
+      waitTimer: 0,
     }
-    poi.salvaged = true
+    this.squads.push(sq)
+    this.squadMap.set(id, sq)
+    return sq
+  }
+
+  /** Direct Aegis HQ's Autonomous Commander to prioritize a specific hostile base (or clear manual override). */
+  setManualFrontTarget(baseId: string | null) {
+    this.aegisManualTargetBaseId = baseId
+  }
+
+  /** Grant temporary Wideband Recon (e.g. from destroying a Syndicate Forward Sensor Post). */
+  grantTempRecon(durationSec = 90) {
+    this.tempReconTimer = Math.max(this.tempReconTimer, durationSec)
+  }
+
+  hasWidebandRecon(territory: TerritoryController): boolean {
+    return this.tempReconTimer > 0 || this.getPerks(territory).reconGrid
+  }
+
+  /** Resolve Aegis HQ's current frontline offensive pair `(fromBaseId -> targetBaseId)`. */
+  resolveAegisFront(territory: TerritoryController): { fromBaseId: string; targetBaseId: string } | null {
+    const friendlyIds: string[] = ['fob_home']
+    for (const b of territory.bases) {
+      if (b.status === 'captured' || b.status === 'contested') friendlyIds.push(b.spec.id)
+    }
+    const isAttackable = (id: string) => {
+      const tb = territory.getBase(id)
+      return !!tb && (tb.status === 'hostile' || tb.status === 'capturing')
+    }
+    const nearestFriendlyTo = (targetId: string): string => {
+      const tBp = OPEN_WORLD_BASE_MAP.get(targetId)
+      if (!tBp) return 'fob_home'
+      let bestId = 'fob_home'
+      let bestD = Infinity
+      for (const fid of friendlyIds) {
+        const fBp = OPEN_WORLD_BASE_MAP.get(fid)
+        if (!fBp) continue
+        const d = Math.hypot(tBp.x - fBp.x, tBp.z - fBp.z)
+        if (d < bestD) {
+          bestD = d
+          bestId = fid
+        }
+      }
+      return bestId
+    }
+
+    // Honor player's explicit map assault selection while that base remains hostile/capturing!
+    if (this.aegisManualTargetBaseId) {
+      if (isAttackable(this.aegisManualTargetBaseId)) {
+        const fromBaseId = nearestFriendlyTo(this.aegisManualTargetBaseId)
+        this.aegisFrontFromBaseId = fromBaseId
+        this.aegisFrontTargetBaseId = this.aegisManualTargetBaseId
+        return { fromBaseId, targetBaseId: this.aegisManualTargetBaseId }
+      }
+      this.aegisManualTargetBaseId = null
+    }
+
+    // Pick best frontline hostile base adjacent to any friendly territory (prefer lower tier, capturing, or starved)
+    let bestPair: { fromBaseId: string; targetBaseId: string; score: number } | null = null
+    for (const fid of friendlyIds) {
+      const fBp = OPEN_WORLD_BASE_MAP.get(fid)
+      if (!fBp) continue
+      for (const nid of fBp.neighbors) {
+        if (!isAttackable(nid)) continue
+        const nBp = OPEN_WORLD_BASE_MAP.get(nid)
+        const tb = territory.getBase(nid)
+        if (!nBp || !tb) continue
+        const dist = Math.hypot(nBp.x - fBp.x, nBp.z - fBp.z)
+        const capBonus = tb.status === 'capturing' ? -240 : 0
+        const starveBonus = this.getBaseStarvedRemaining(nid) > 0 ? -90 : 0
+        const score = nBp.tier * 130 + dist * 0.35 + capBonus + starveBonus
+        if (!bestPair || score < bestPair.score) {
+          bestPair = { fromBaseId: fid, targetBaseId: nid, score }
+        }
+      }
+    }
+    if (bestPair) {
+      this.aegisFrontFromBaseId = bestPair.fromBaseId
+      this.aegisFrontTargetBaseId = bestPair.targetBaseId
+      return { fromBaseId: bestPair.fromBaseId, targetBaseId: bestPair.targetBaseId }
+    }
+
+    // Fallback if all adjacent neighbors were cratered: pick closest remaining hostile base
+    let fbPair: { fromBaseId: string; targetBaseId: string; dist: number } | null = null
+    for (const b of territory.bases) {
+      if (!isAttackable(b.spec.id)) continue
+      const fid = nearestFriendlyTo(b.spec.id)
+      const fBp = OPEN_WORLD_BASE_MAP.get(fid)
+      const nBp = OPEN_WORLD_BASE_MAP.get(b.spec.id)
+      if (!fBp || !nBp) continue
+      const dist = Math.hypot(nBp.x - fBp.x, nBp.z - fBp.z) + nBp.tier * 90
+      if (!fbPair || dist < fbPair.dist) {
+        fbPair = { fromBaseId: fid, targetBaseId: b.spec.id, dist }
+      }
+    }
+    if (fbPair) {
+      this.aegisFrontFromBaseId = fbPair.fromBaseId
+      this.aegisFrontTargetBaseId = fbPair.targetBaseId
+      return { fromBaseId: fbPair.fromBaseId, targetBaseId: fbPair.targetBaseId }
+    }
+    this.aegisFrontFromBaseId = null
+    this.aegisFrontTargetBaseId = null
+    return null
+  }
+
+  /** Record destruction of a Field Bore-Harvester or Forward Sensor Post core! */
+  markPoiTargetDestroyed(poiId: string): { ok: boolean; supplies: number; grantRecon: boolean; label: string } {
+    const poi = this.poiMap.get(poiId)
+    if (!poi || poi.targetDestroyed) {
+      return { ok: false, supplies: 0, grantRecon: false, label: '' }
+    }
+    poi.targetDestroyed = true
     poi.cleared = true
     poi.respawnTimer = POI_RESPAWN_SEC
+    const grantRecon = poi.spec.kind === 'sensor_post'
+    if (grantRecon) this.grantTempRecon(90)
     return {
       ok: true,
       supplies: poi.spec.supplyReward,
-      refillAmmo: poi.spec.kind === 'crashed_pod',
+      grantRecon,
       label: poi.spec.label,
-    }
-  }
-
-  /** Claim interactive [F] salvage from a Mid-Corridor Hero Landmark crate! */
-  salvageLandmark(landmarkId: string): { ok: boolean; supplies: number; label: string } {
-    const lm = this.landmarkMap.get(landmarkId)
-    if (!lm || lm.salvaged) {
-      return { ok: false, supplies: 0, label: '' }
-    }
-    lm.salvaged = true
-    return {
-      ok: true,
-      supplies: lm.spec.supplyReward,
-      label: lm.spec.label,
     }
   }
 
@@ -656,6 +797,7 @@ export class WorldDirector {
       armyLogistics,
       orbitalOverdrive,
       defenseNetwork,
+      eliteGarrisons: defenseNetwork,
       frontierSupremacy,
       airstrikeCooldownSec: airEw ? 5.0 : 10.5,
       qrfCooldownMult: airEw ? 1.35 : 1.0,
@@ -734,6 +876,7 @@ export class WorldDirector {
     maxFriendlyBots: number,
     hasActiveRepairAt: (baseId: string) => boolean,
     harvesterOmPerMin?: number,
+    getOffscreenBaseDefenderCount?: (baseId: string) => number,
   ): DirectorTickOutput {
     const out = this._tickOut
     out.hydrateSquads.length = 0
@@ -742,12 +885,19 @@ export class WorldDirector {
     out.passiveSuppliesAdded = 0
     out.syndicateRebuildBaseId = null
     out.syndicateRaidBaseId = null
+    out.aegisLaunchAssault = null
+    out.aegisAutoCaptureBaseId = null
+    out.aegisSiegeWearBase = null
     out.spawnConvoyRoute = null
     out.spawnCrucibleDrop = false
     out.spawnDistressFlare = false
     out.spawnApexHunters = false
     out.banners.length = 0
     if (worldDt <= 0) return out
+
+    if (this.tempReconTimer > 0) {
+      this.tempReconTimer = Math.max(0, this.tempReconTimer - worldDt)
+    }
 
     // Tick down base starvation timers
     if (this.starvedBases.size > 0) {
@@ -780,7 +930,7 @@ export class WorldDirector {
     const aggMult = AGGRESSION_MULT[opts.syndicateAggression]
     const eventRate = CORRIDOR_EVENT_RATE[opts.corridorEvents ?? 'standard']
 
-    // 2a. Move non-hydrated patrols along connected base corridors
+    // 2a. Move non-hydrated patrols & autonomous Aegis assault task forces along connected base corridors
     for (let i = this.squads.length - 1; i >= 0; i--) {
       const sq = this.squads[i]
       if (sq.members.length === 0 && sq.kind !== 'poi') {
@@ -793,7 +943,7 @@ export class WorldDirector {
         if (sq.skirmishWithId) this.clearSkirmish(sq)
         continue
       }
-      if (sq.kind !== 'patrol') continue
+      if (sq.kind !== 'patrol' && sq.kind !== 'assault') continue
 
       // Handle offscreen Frontline Skirmish attrition
       if (sq.skirmishWithId) {
@@ -804,8 +954,9 @@ export class WorldDirector {
           sq.skirmishTimer += stepDt
           if (sq.skirmishTimer >= SKIRMISH_ATTRITION_SEC) {
             sq.skirmishTimer = 0
-            // Slight random attrition on one side
-            if (Math.random() < 0.52) opp.members.pop()
+            // Slight edge for Aegis assault task forces in open-road skirmishes
+            const aegisEdge = sq.kind === 'assault' ? 0.62 : opp.kind === 'assault' ? 0.38 : 0.52
+            if (Math.random() < aegisEdge) opp.members.pop()
             else sq.members.pop()
             if (opp.members.length === 0) {
               // Splicing a lower-indexed opponent shifts `sq` down — compensate so this
@@ -840,6 +991,33 @@ export class WorldDirector {
         sq.pos.y = sampleTerrainHeight(wp.x, wp.z)
         if (sq.routeIdx < sq.route.length - 1) {
           sq.routeIdx++
+        } else if (sq.kind === 'assault') {
+          // Autonomous Aegis Assault Task Force arrived at its target base offscreen -> balanced tug-of-war siege!
+          const tid = sq.targetBaseId
+          const tb = tid ? territory.getBase(tid) : undefined
+          if (tb && (tb.status === 'hostile' || tb.status === 'capturing') && !tb.coreDestroyed) {
+            const defCount = getOffscreenBaseDefenderCount
+              ? getOffscreenBaseDefenderCount(tb.spec.id)
+              : tb.spec.initialBots.length
+            const power = sq.members.length + (perks.eliteGarrisons ? 1 : 0)
+            // Weakened base (<= 3 defenders or wiped to 0 by siege) -> Aegis autonomously captures it!
+            if (defCount <= Math.min(3, power - 1)) {
+              if (!out.aegisAutoCaptureBaseId) {
+                out.aegisAutoCaptureBaseId = tb.spec.id
+              }
+            } else {
+              // Balanced tug-of-war clash: wears down the hostile garrison so next wave or player push cracks it!
+              const casualties = Math.min(defCount - 1, Math.max(2, Math.round(power * 0.65)))
+              if (!out.aegisSiegeWearBase) {
+                out.aegisSiegeWearBase = { baseId: tb.spec.id, casualties }
+              }
+              out.banners.push(
+                `AEGIS ASSAULT CLASH AT ${tb.spec.shortName}  /  GARRISON WEAKENED (${Math.max(1, defCount - casualties)} LEFT)`,
+              )
+            }
+          }
+          this.removeSquad(sq.id)
+          continue
         } else {
           // Arrived at target base -> pick a new neighbor patrol destination!
           const curId = sq.targetBaseId ?? sq.homeBaseId
@@ -871,14 +1049,14 @@ export class WorldDirector {
       }
     }
 
-    // 2b. Detect new offscreen Frontline Skirmishes between opposing roving patrols
+    // 2b. Detect new offscreen Frontline Skirmishes between opposing roving patrols & assault squads
     if (hostileEnabled) {
       for (let i = 0; i < this.squads.length; i++) {
         const a = this.squads[i]
-        if (a.hydrated || a.kind !== 'patrol' || a.skirmishWithId || a.members.length === 0) continue
+        if (a.hydrated || (a.kind !== 'patrol' && a.kind !== 'assault') || a.skirmishWithId || a.members.length === 0) continue
         for (let j = i + 1; j < this.squads.length; j++) {
           const b = this.squads[j]
-          if (b.hydrated || b.kind !== 'patrol' || b.team === a.team || b.skirmishWithId || b.members.length === 0) {
+          if (b.hydrated || (b.kind !== 'patrol' && b.kind !== 'assault') || b.team === a.team || b.skirmishWithId || b.members.length === 0) {
             continue
           }
           if (Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z) <= SKIRMISH_ENGAGE_DIST) {
@@ -887,6 +1065,29 @@ export class WorldDirector {
             a.skirmishTimer = 0
             b.skirmishTimer = 0
             break
+          }
+        }
+      }
+    }
+
+    // 2b-ii. Autonomous Aegis Commander: maintain live frontline target & schedule offensive waves!
+    const front = this.resolveAegisFront(territory)
+    if (hostileEnabled && front) {
+      const activeAssaults = this.squads.filter((s) => s.kind === 'assault' && s.members.length > 0).length
+      const maxAssaults = perks.eliteGarrisons ? 3 : 2
+      if (activeAssaults < maxAssaults) {
+        const tempoMult = perks.eliteGarrisons ? 1.32 : 1.0
+        this.aegisAssaultTimer -= stepDt * tempoMult
+        if (this.aegisAssaultTimer <= 0) {
+          this.aegisAssaultTimer = Math.max(28.0, 44.0 - territory.capturedCount * 1.8)
+          const roles: SoldierRole[] =
+            perks.eliteGarrisons || perks.heavyDropSquad
+              ? ['heavy', 'heavy', 'marksman', 'grenadier', 'medic']
+              : ['heavy', 'rifleman', 'grenadier', 'medic']
+          out.aegisLaunchAssault = {
+            fromBaseId: front.fromBaseId,
+            targetBaseId: front.targetBaseId,
+            roles,
           }
         }
       }
@@ -958,7 +1159,7 @@ export class WorldDirector {
           if (prevSq?.hydrated) continue
           if (prevSq) this.removeSquad(poi.squadId)
           poi.cleared = false
-          poi.salvaged = false
+          poi.targetDestroyed = false
           poi.owner = 'hostile'
           const sq = this.createPoiSquad(poi.spec)
           poi.squadId = sq.id
@@ -1089,7 +1290,7 @@ export class WorldDirector {
     return this.pois.map((p) => ({
       id: p.spec.id,
       cleared: p.cleared,
-      salvaged: p.salvaged,
+      targetDestroyed: p.targetDestroyed,
       respawnTimer: Math.round(p.respawnTimer),
       owner: p.owner,
     }))
@@ -1099,15 +1300,13 @@ export class WorldDirector {
     return this.landmarks.map((l) => ({
       id: l.spec.id,
       cleared: l.cleared,
-      salvaged: l.salvaged,
       relayDestroyed: l.relayDestroyed,
-      mortarHijacked: l.mortarHijacked,
     }))
   }
 
   exportPatrols(): SavedVirtualPatrol[] {
     return this.squads
-      .filter((s) => s.kind === 'patrol' && s.members.length > 0)
+      .filter((s) => (s.kind === 'patrol' || s.kind === 'assault') && s.members.length > 0)
       .map((s) => ({
         id: s.id,
         team: s.team,
@@ -1128,7 +1327,7 @@ export class WorldDirector {
       const p = this.poiMap.get(saved.id)
       if (!p) continue
       p.cleared = !!saved.cleared
-      p.salvaged = !!saved.salvaged
+      p.targetDestroyed = !!saved.targetDestroyed
       p.respawnTimer = saved.respawnTimer || 0
       p.owner = saved.owner === 'friendly' ? 'friendly' : 'hostile'
       if (p.cleared) {
@@ -1144,9 +1343,7 @@ export class WorldDirector {
         const lm = this.landmarkMap.get(saved.id)
         if (!lm) continue
         lm.cleared = !!saved.cleared
-        lm.salvaged = !!saved.salvaged
         lm.relayDestroyed = !!saved.relayDestroyed
-        lm.mortarHijacked = !!saved.mortarHijacked
         if (lm.cleared) {
           const sq = this.squadMap.get(lm.squadId)
           if (sq) {
@@ -1158,7 +1355,7 @@ export class WorldDirector {
     }
     // Replace existing non-POI patrols with saved patrols
     for (let i = this.squads.length - 1; i >= 0; i--) {
-      if (this.squads[i].kind === 'patrol') this.removeSquad(this.squads[i].id)
+      if (this.squads[i].kind === 'patrol' || this.squads[i].kind === 'assault') this.removeSquad(this.squads[i].id)
     }
     for (const sp of patrols) {
       if (!sp.homeBaseId || !sp.targetBaseId || !sp.members?.length) continue

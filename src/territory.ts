@@ -585,6 +585,32 @@ export class TerritoryController {
     return { spawnReservesBaseId: null }
   }
 
+  /** Complete an autonomous offscreen Aegis base capture (Sector 06 Aegis Commander). */
+  completeAutonomousCapture(baseId: string, sector: SectorInstance): { ok: boolean; banner: string; theaterCompletedNow: boolean } {
+    const b = this.baseMap.get(baseId)
+    if (!b || b.status === 'captured' || b.status === 'destroyed' || b.coreDestroyed) {
+      return { ok: false, banner: '', theaterCompletedNow: false }
+    }
+    const sp = b.spec
+    b.captureState = 'captured'
+    b.captureProgress = 1
+    b.status = 'captured'
+    b.ownership = 'friendly'
+    b.alerted = false
+    b.underRaid = false
+    b.raidProgress = 0
+    this.warSupplies += sp.supplyValue
+    sector.setBaseOwnershipAt?.(sp.id, 'friendly')
+    sector.setBaseCaptureVisualAt?.(sp.id, 'captured', 1)
+    sector.setBaseAlarmAt?.(sp.id, false)
+    const theaterCompletedNow = this.checkTheaterComplete()
+    return {
+      ok: true,
+      banner: `AEGIS TASK FORCE CAPTURED ${sp.name}  /  +${sp.perkLabel} ONLINE (+${sp.supplyValue} OM)`,
+      theaterCompletedNow,
+    }
+  }
+
   /** Manually or automatically initiate a Syndicate Counter-Raid on a captured base! */
   triggerCounterRaid(
     sector: SectorInstance,
@@ -653,6 +679,10 @@ export class TerritoryController {
       inboundGunshipCount: number
       /** Sector 06 only: surviving enemy count of a DEHYDRATED base garrison (0 for hydrated/neutral bases). */
       getDehydratedEnemyCount?: (baseId: string) => number
+      /** Sector 06 only: allows hydrated Aegis friendly forces to auto-initiate & finish capturing cleared bases. */
+      allowFriendlyAutoCapture?: boolean
+      /** Sector 06 only: checks whether a base is starved of clone-fab supply (slows/shrinks QRF). */
+      isBaseStarved?: (baseId: string) => boolean
       stealthDetectMult?: number
     },
   ): TerritoryTickResult {
@@ -726,7 +756,31 @@ export class TerritoryController {
         }
       }
 
-      // 1b. Active Capture Hold Progression for this base's Command Core
+      // 1b. Active Capture Hold Progression for this base's Command Core (plus Sector 06 autonomous friendly capture!)
+      let friendlyAtCore = 0
+      let hostileAtCore = 0
+      if (opts.allowFriendlyAutoCapture && !b.coreDestroyed && b.status !== 'captured' && b.status !== 'destroyed') {
+        for (let i = 0; i < bots.length; i++) {
+          const m = bots[i]
+          if (!m.alive) continue
+          const dc = Math.hypot(m.pos.x - sp.corePos.x, m.pos.z - sp.corePos.z)
+          if (m.team === 'friendly' && dc <= FRONTIER_CAPTURE_TETHER_RADIUS) friendlyAtCore++
+          else if (m.team === 'enemy' && dc <= 18.0) hostileAtCore++
+        }
+        if (
+          b.captureState === 'idle' &&
+          b.status === 'hostile' &&
+          friendlyAtCore >= 2 &&
+          hostileAtCore === 0
+        ) {
+          b.captureState = 'capturing'
+          b.status = 'capturing'
+          sector.setBaseCaptureVisualAt?.(sp.id, 'capturing', b.captureProgress)
+          if (!res.banner) {
+            res.banner = `AEGIS SQUAD HACKING ${sp.name} CORE  /  HOLD OR ASSIST!`
+          }
+        }
+      }
       if (
         (b.captureState === 'capturing' || b.captureState === 'paused') &&
         !b.coreDestroyed &&
@@ -735,13 +789,17 @@ export class TerritoryController {
       ) {
         const dist = Math.hypot(playerPos.x - sp.corePos.x, playerPos.z - sp.corePos.z)
         const dy = Math.abs(playerPos.y - sp.corePos.y)
-        const inRange = dist <= FRONTIER_CAPTURE_TETHER_RADIUS && dy < 4.8
+        const playerInRange = dist <= FRONTIER_CAPTURE_TETHER_RADIUS && dy < 4.8
+        const friendlyHolding = !!opts.allowFriendlyAutoCapture && friendlyAtCore >= 1 && hostileAtCore === 0
+        const inRange = playerInRange || friendlyHolding
         if (inRange) {
           if (b.captureState === 'paused') {
             b.captureState = 'capturing'
             res.banner = `CAPTURE RESUMED  /  HOLD ${sp.shortName} CORE`
           }
-          b.captureProgress = Math.min(1, b.captureProgress + realDt / sp.captureDuration)
+          // Player + friendly squads progress cleanly (pure friendly hold progresses at 0.85x pace so player jumping in accelerates!)
+          const pace = playerInRange ? 1.0 : 0.85
+          b.captureProgress = Math.min(1, b.captureProgress + (realDt * pace) / sp.captureDuration)
           this.tickCueAccum += realDt
           if (this.tickCueAccum >= 1.35) {
             this.tickCueAccum = 0
@@ -916,9 +974,25 @@ export class TerritoryController {
               res.qrfCallAborted = true
             } else {
               const tier = opts.threatTier
-              const maxWaves = baseObj.spec.tier === 3 ? 6 : baseObj.spec.tier === 2 ? 3 : 2
+              const isOw = sector.missionKind === 'openworld'
+              const cloneFabCrippled =
+                isOw &&
+                (!(sector.stronghold?.isBaseCloneFabOnline(baseObj.spec.id) ?? true) ||
+                  !!opts.isBaseStarved?.(baseObj.spec.id))
+              const maxWaves = isOw
+                ? baseObj.spec.tier === 3
+                  ? 7
+                  : baseObj.spec.tier === 2
+                    ? 4
+                    : 3
+                : baseObj.spec.tier === 3
+                  ? 6
+                  : baseObj.spec.tier === 2
+                    ? 3
+                    : 2
               const slotsAvail = 2 - inboundProjected
               const dual =
+                !cloneFabCrippled &&
                 baseObj.spec.tier === 3 &&
                 activeProjected === 0 &&
                 slotsAvail >= 2 &&
@@ -933,14 +1007,24 @@ export class TerritoryController {
                     ? 13.0
                     : 16.0
                   : 20.0
-              baseObj.qrfCooldown = baseCd * perks.qrfCooldownMult
+              baseObj.qrfCooldown = baseCd * perks.qrfCooldownMult * (cloneFabCrippled ? 1.65 : 1.0)
               res.spawnDynamicQrfBaseId = baseObj.spec.id
               res.qrfFlareOrigin = flareOrigin
-              res.qrfCount = dual ? 4 : Math.min(6, (baseObj.spec.tier === 3 ? 5 : 4) + (escalation >= 3 ? 1 : 0))
+              res.qrfCount = cloneFabCrippled
+                ? 3
+                : isOw
+                  ? dual
+                    ? 5
+                    : Math.min(7, (baseObj.spec.tier === 3 ? 6 : 5) + (escalation >= 3 ? 1 : 0))
+                  : dual
+                    ? 4
+                    : Math.min(6, (baseObj.spec.tier === 3 ? 5 : 4) + (escalation >= 3 ? 1 : 0))
               res.qrfDualWave = dual
               res.banner = dual
                 ? `QRF FLARE UP  /  TWIN GUNSHIPS INBOUND TO ${baseObj.spec.shortName}`
-                : `QRF FLARE UP  /  HOSTILE GUNSHIP INBOUND TO ${baseObj.spec.shortName}`
+                : cloneFabCrippled
+                  ? `WEAKENED QRF FLARE  /  SMALL GUNSHIP INBOUND TO ${baseObj.spec.shortName}`
+                  : `QRF FLARE UP  /  HOSTILE GUNSHIP INBOUND TO ${baseObj.spec.shortName}`
             }
           }
         }
@@ -948,6 +1032,7 @@ export class TerritoryController {
         // Pick the most threatened alerted hostile base that is eligible to call QRF
         let bestBase: TerritoryBaseState | undefined
         let bestCaller: MissionBotView | undefined
+        const isOw = sector.missionKind === 'openworld'
         for (const b of this.bases) {
           if (!b.alerted || b.baseLost || this.isPlayerOwned(b.status) || b.status === 'destroyed') continue
           if (b.qrfCooldown > 0) {
@@ -955,12 +1040,32 @@ export class TerritoryController {
             continue
           }
           if (sector.stronghold?.isBaseQrfBlocked(b.spec.id)) continue
-          const maxWaves = b.spec.tier === 3 ? 6 : b.spec.tier === 2 ? 3 : 2
+          const maxWaves = isOw
+            ? b.spec.tier === 3
+              ? 7
+              : b.spec.tier === 2
+                ? 4
+                : 3
+            : b.spec.tier === 3
+              ? 6
+              : b.spec.tier === 2
+                ? 3
+                : 2
           if (b.qrfWavesSent >= maxWaves) continue
           const aliveBaseEnemies = bots.filter(
             (m) => m.alive && m.team === 'enemy' && m.ai.baseId === b.spec.id,
           )
-          const minTarget = b.spec.tier === 3 ? 10 : b.spec.tier === 2 ? 6 : 4
+          const minTarget = isOw
+            ? b.spec.tier === 3
+              ? 14
+              : b.spec.tier === 2
+                ? 9
+                : 6
+            : b.spec.tier === 3
+              ? 10
+              : b.spec.tier === 2
+                ? 6
+                : 4
           if (aliveBaseEnemies.length === 0) {
             // Dehydrated Sector 06 garrisons must never permanently lock out QRF via a false `baseLost`!
             const dehydratedEnemies = opts.getDehydratedEnemyCount?.(b.spec.id) ?? 0

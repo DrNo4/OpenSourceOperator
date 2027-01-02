@@ -57,7 +57,7 @@ test('Sector 06 Redrock Expanse simulation: 1.2km heightfield parity, LOD/HLOD s
           openingBlockade.length
         : 999
     const blockadeCombatHot =
-      openingBlockade.length === 4 && openingBlockade.every((b) => b.ai.alertState === 'alert')
+      openingBlockade.length === 5 && openingBlockade.every((b) => b.ai.alertState === 'alert')
     g.settings.god = true
     g.settings.syndicateAggression = 'off' // deterministic isolated checks first
     run(4)
@@ -146,19 +146,20 @@ test('Sector 06 Redrock Expanse simulation: 1.2km heightfield parity, LOD/HLOD s
     run(40)
     const patDehydrated = !testPatrol.hydrated && !g.bots.some((b) => b.ai.virtualSquadId === testPatrol.id)
 
-    // Salvage Crashed Aegis Drop Pod
-    const podPoi = OPEN_WORLD_MINOR_POIS.find((p) => p.kind === 'crashed_pod')!
-    const podCell = ow.streamer.getPoi(podPoi.id)!
-    const suppliesBeforeSalvage = g.territory.warSupplies
-    teleport(podCell.salvagePos!.x, podCell.salvagePos!.z + 1.4, 0)
+    // Destroy Syndicate Field Bore-Harvester core in combat (pure combat objective, zero crate looting!)
+    const harvPoi = OPEN_WORLD_MINOR_POIS.find((p) => p.kind === 'field_harvester')!
+    const harvCell = ow.streamer.getPoi(harvPoi.id)!
+    const suppliesBeforeHarv = g.territory.warSupplies
+    teleport(harvPoi.x, harvPoi.z + 8.0, 0)
+    run(6)
+    ;(g as unknown as { damageStrongholdBlast: (c: Vec, r: number, w: string, d?: number) => void }).damageStrongholdBlast(
+      harvCell.targetCorePos!,
+      7,
+      'he_grenade',
+      240,
+    )
     run(3)
-    const salvageOk = g.interactTerminal({
-      id: 'salvage',
-      poiId: podPoi.id,
-      pos: podCell.salvagePos!,
-      radius: 4,
-      label: 'SALVAGE',
-    })
+    const salvageOk = harvCell.targetDestroyed && !!ow.director.getPoiState(harvPoi.id)?.targetDestroyed
     const suppliesAfterSalvage = g.territory.warSupplies
 
     // 7. Base Perks, Nova Cratering, Timed Aegis Nanite Rebuild & Sandbox Director Controls
@@ -232,7 +233,7 @@ test('Sector 06 Redrock Expanse simulation: 1.2km heightfield parity, LOD/HLOD s
       g.territory.warSupplies === savedSupplies &&
       g.territory.capturedCount === savedCaptured &&
       !!g.sector.isBaseCrateredAt?.('saltwind') &&
-      !!ow.director.getPoiState(podPoi.id)?.salvaged
+      !!ow.director.getPoiState(harvPoi.id)?.targetDestroyed
 
     // 10. Zero-Leak Teardown across 2 full mount -> crater -> rebuild -> dispose cycles!
     g.setMode('sandbox')
@@ -279,7 +280,7 @@ test('Sector 06 Redrock Expanse simulation: 1.2km heightfield parity, LOD/HLOD s
       patHydrated,
       patDehydrated,
       salvageOk,
-      suppliesGained: suppliesAfterSalvage - suppliesBeforeSalvage,
+      suppliesGained: suppliesAfterSalvage - suppliesBeforeHarv,
       airstrikeCd: perks.airstrikeCooldownSec,
       foundryPerk: perks.naniteFoundry,
       capWithIronworks,
@@ -353,7 +354,7 @@ test('Sector 06 Redrock Expanse simulation: 1.2km heightfield parity, LOD/HLOD s
   // Perks, Cratering & Timed Aegis Nanite Rebuild
   expect(res.airstrikeCd).toBe(5.0)
   expect(res.foundryPerk).toBe(true)
-  expect(res.capWithIronworks).toBe(36)
+  expect(res.capWithIronworks).toBe(40)
   expect(res.foundryBlockedHostile).toBe(true)
   expect(res.dustgateCratered).toBe(true)
   expect(res.quoteCrateredCost).toBe(125) // 250 * 0.5 Redstone Nanite Foundry perk!
@@ -412,7 +413,8 @@ test('Sector 06 Redrock Expanse browser E2E: Sector menu [6], pan/zoom [Tab] Map
   await expect(tracker).toBeVisible()
   await expect(tracker).toHaveClass(/compact/)
   await expect(page.locator('#mCompactSummary')).toBeVisible()
-  await expect(page.locator('#mCompactSummary')).toContainText('0/8 BASES')
+  await expect(page.locator('#mCompactSummary')).toContainText('FRONT: AEGIS → DUSTGATE')
+  await expect(page.locator('#mCompactSummary')).toContainText('0/8')
   await expect(page.locator('#frontierTracker')).toBeHidden()
   await expect(page.locator('.marker:visible')).toHaveCount(0)
   await expect(page.locator('#wpMainframe')).toBeHidden()
@@ -472,10 +474,12 @@ test('Sector 06 Redrock Expanse browser E2E: Sector menu [6], pan/zoom [Tab] Map
   await expect(tracker).toBeVisible()
   await expect(tracker).toHaveClass(/compact/)
 
-  // Open [Tab] Strategic World Map and verify Base Inspector + Director controls work!
+  // Open [Tab] Strategic World Map and verify Base Inspector, GARRISON stat, Join Front button & Director controls work!
   await page.keyboard.press('Tab')
   await expect(page.locator('#tacticalMapOverlay')).toBeVisible()
+  await expect(page.locator('#tmapJoinFrontBtn')).toBeVisible()
   await expect(page.locator('#tmapInspector')).toBeVisible()
+  await expect(page.locator('#tiTurretsLabel')).toHaveText('GARRISON')
   await expect(page.locator('#tiDirFlipAegis')).toBeVisible()
 
   // Click Director Flip -> Aegis and verify Territory Control % rises!
@@ -492,7 +496,8 @@ test('Sector 06 Redrock Expanse browser E2E: Sector menu [6], pan/zoom [Tab] Map
   await page.click('#tmapSaveBtn')
   await page.click('#tmapClose')
   await expect(page.locator('#tacticalMapOverlay')).toBeHidden()
-  await expect(page.locator('#mCompactSummary')).toContainText('1/8 BASES')
+  await expect(page.locator('#mCompactSummary')).toContainText('FRONT: AEGIS → SALTWIND')
+  await expect(page.locator('#mCompactSummary')).toContainText('1/8')
 
   // Click header Hide button (✕) and Collapse/Expand button while unlocked (e.g. with F1 drawer open), then restore with [O]
   await page.keyboard.press('F1')
@@ -706,20 +711,19 @@ test('Sector 06 hardening invariants: distant explosions never launch resting co
     const rayAfterRepair = g.ray(new V(-14, 2.8, 173), new V(0, 0, -1), 9)
     const carveAfterRepair = g.destruction.applyCarve(wallPt, 4.5, 'he')
 
-    // Verify Minor POI carvable/noCarve invariants (crashed_pod & HLOD proxies stay noCarve while roadblock/watchtower/supply_cache are carvable!) & slabGroup carveFloorOnly + JDAM hides slabGroup!
-    const podPoi = ow.pois.find((p) => p.blueprint.kind === 'crashed_pod')!
+    // Verify Minor POI carvable/noCarve invariants (HLOD proxies & target cores stay noCarve while all 16 structural POIs register carvableBoxes!) & slabGroup carveFloorOnly + JDAM hides slabGroup!
     let poiProtectedNoCarve = true
-    podPoi.intactRoot.traverse((o) => {
-      if ('isMesh' in o && o.isMesh && !o.userData.noCarve) poiProtectedNoCarve = false
-    })
     for (const p of ow.pois) {
       p.hlodRoot.traverse((o) => {
         if ('isMesh' in o && o.isMesh && !o.userData.noCarve) poiProtectedNoCarve = false
       })
+      if (p.ruinRoot) {
+        p.ruinRoot.traverse((o) => {
+          if ('isMesh' in o && o.isMesh && !o.userData.noCarve) poiProtectedNoCarve = false
+        })
+      }
     }
-    const structuralPoisCarvable = ow.pois
-      .filter((p) => p.blueprint.kind !== 'crashed_pod')
-      .every((p) => p.carvableBoxes.length > 0)
+    const structuralPoisCarvable = ow.pois.every((p) => p.carvableBoxes.length > 0)
     let slabFloorOnly = true
     dustCell.slabGroup.traverse((o) => {
       if ('isMesh' in o && o.isMesh && !o.userData.carveFloorOnly) slabFloorOnly = false
@@ -747,21 +751,20 @@ test('Sector 06 hardening invariants: distant explosions never launch resting co
     g.sector.craterBaseAt?.('dustgate', 'nova')
     const jobCancelledOnCrater = !ow.repair.getActiveJob('dustgate')
 
-    // H4: Overlord captured still allows Sector 06 Counter-Raids while hostile bases remain; enemy blast hurts friendly turret!
+    // H4: Overlord captured still allows Sector 06 Counter-Raids while hostile bases remain; enemy blast hurts friendly Harvester while Core stays protected (and Sector 06 has 0 turrets)!
     g.runDirectorAction('overlord', 'flip_friendly')
     g.runDirectorAction('dustgate', 'flip_friendly')
     const raidAllowedWithOverlord = g.triggerTerritoryCounterRaid('dustgate')
-    // Enemy blast against captured Dustgate turret deals damage while Core stays protected!
     teleport(0, 155)
     run(4)
     const sh = g.sector.stronghold!
-    const dustTurret = sh.turrets.find((t) => t.baseId === 'dustgate' && !t.destroyed)!
+    const dustHarv = sh.getBaseSubsystem('dustgate', 'harvester')!
     const dustCore = sh.getBaseSubsystem('dustgate', 'core')!
-    const tHpBefore = dustTurret.hp
+    const hHpBefore = dustHarv.hp
     const cHpBefore = dustCore.hp
-    sh.applyBlast(dustTurret.pos, 6.0, 'he_grenade', undefined, { attackerTeam: 'enemy' })
+    sh.applyBlast(dustHarv.pos, 6.0, 'he_grenade', undefined, { attackerTeam: 'enemy' })
     sh.applyBlast(dustCore.pos, 6.0, 'he_grenade', undefined, { attackerTeam: 'enemy' })
-    const enemyBlastHurtFriendlyTurret = dustTurret.hp < tHpBefore
+    const enemyBlastHurtFriendlyTurret = sh.turrets.length === 0 && dustHarv.hp < hHpBefore
     const enemyBlastProtectedFriendlyCore = dustCore.hp === cHpBefore
 
     // 4. H6: Orbital Drop-Pod Redeploy immunity + mid-air exportOpenWorldSave saves grounded target!
@@ -1177,25 +1180,19 @@ test('Sector 06 hardening pass H1–H8: dehydrated garrison neutralization gates
     teleport(55, -445)
     run(5)
 
-    // ---- H6: dehydrated turrets drop stale locks; reset() honors streaming; dispose clears candidates
+    // ---- H6: dehydrated base subsystems disable colliders; reset() honors streaming; Sector 06 has 0 turrets; bonus flag resets
     const sh = g.sector.stronghold!
-    const t0 = sh.turrets.find((t) => t.baseId && t.baseId !== 'fob_home')
-    let h6LockCleared = false
+    const s0 = sh.subsystems.find((s) => s.baseId && s.baseId !== 'fob_home' && s.colliders.length > 0)
+    let h6LockCleared = sh.turrets.length === 0
     let h6CollidersOff = false
     let h6ResetKeepsStreamed = false
-    if (t0) {
-      // Force the active->in dehydration transition deterministically (the player may already be
-      // far from this base, leaving it dehydrated — the guard would then skip the lock clear).
-      sh.setBaseStreamedEnabled(t0.baseId!, true, true)
-      t0.lockTimer = 1.5
-      t0.burstLeft = 3
-      t0.targetKey = 'ghost-target'
-      sh.setBaseStreamedEnabled(t0.baseId!, false, true)
-      h6LockCleared = t0.lockTimer === 0 && t0.burstLeft === 0 && t0.targetKey === '' && !t0.streamedActive
-      h6CollidersOff = !t0.bodyCollider.isEnabled()
+    if (s0) {
+      sh.setBaseStreamedEnabled(s0.baseId!, true, true)
+      sh.setBaseStreamedEnabled(s0.baseId!, false, true)
+      h6CollidersOff = !s0.streamedActive && s0.colliders.every((c) => !c.isEnabled())
       sh.reset()
       // reset() must NOT force-enable colliders of a dehydrated base (pre-fix leak!)
-      h6ResetKeepsStreamed = !t0.bodyCollider.isEnabled()
+      h6ResetKeepsStreamed = s0.colliders.every((c) => !c.isEnabled())
     }
     sh.turretHardenedBonus = true
     sh.reset()
@@ -2162,22 +2159,25 @@ test('Sector 06 desert revitalization, mid-corridor landmarks & sabotage, dynami
     const aaClearedAfterSabotage = !sh.isAirspaceJammed(valkBase.spec.center)
     const relayOmAwarded = g.territory.warSupplies >= omBeforeRelay + valkRelay.supplyReward
 
-    // 5. Hijack Overwatch Mortar Battery -> launches 4-round cyan support salvo onto hostile base!
-    const mortarLm = OPEN_WORLD_CORRIDOR_LANDMARKS.find((l) => l.id === 'lm_mortar_west')!
-    teleport(mortarLm.x, mortarLm.z + 3)
+    // 5. Destroy Syndicate Field Clone-Fab Outpost (replaces old mortar battery!) -> starves & disrupts Redstone + drops Aegis Vanguard!
+    const cloneLm = OPEN_WORLD_CORRIDOR_LANDMARKS.find((l) => l.id === 'lm_clone_west')!
+    teleport(cloneLm.x, cloneLm.z + 10)
     run(6)
-    const mortarCell = ow.streamer.getLandmark('lm_mortar_west')!
-    const hijackOk = g.interactTerminal({
-      id: 'mortar',
-      landmarkId: 'lm_mortar_west',
-      baseId: 'redstone',
-      pos: mortarCell.mortarTerminalPos!,
-      radius: 4.5,
-      label: 'HIJACK MORTAR',
-    })
-    const mortarShellsFired = ow.events.mortarShells.length === 4 && mortarCell.mortarHijacked
-    run(260) // let all 4 arcing shells detonate cleanly
-    const mortarShellsLanded = ow.events.mortarShells.length === 0
+    const cloneCell = ow.streamer.getLandmark('lm_clone_west')!
+    const omBeforeClone = g.territory.warSupplies
+    ;(g as unknown as { damageStrongholdBlast: (c: Vec, r: number, w: string, d?: number) => void }).damageStrongholdBlast(
+      cloneCell.relayCorePos!,
+      8,
+      'he_grenade',
+      280,
+    )
+    run(6)
+    const hijackOk = cloneCell.relayDestroyed && g.territory.warSupplies >= omBeforeClone + cloneLm.supplyReward
+    const mortarShellsFired =
+      ow.director.getBaseStarvedRemaining('redstone') > 90 && sh.getBaseDisruptionRemaining('redstone') > 90
+    const mortarShellsLanded =
+      g.reinforcements.pendingFriendlyDeployCount > 0 ||
+      ow.director.squads.some((s) => s.kind === 'assault' && s.targetBaseId === 'redstone')
 
     // 6. Dynamic Corridor Events: Syndicate Convoy intercept, Orbital Crucible Drop & Distress Flare rescue!
     const convoyOk = g.spawnCorridorConvoy('dustgate', 'saltwind')
@@ -2300,7 +2300,7 @@ test('Sector 06 desert revitalization, mid-corridor landmarks & sabotage, dynami
       !!savedData.rallyBeacon &&
       Math.abs(savedData.rallyBeacon.x - 45) < 1 &&
       !!savedData.landmarks?.some((l) => l.id === 'lm_relay_valkyrie' && l.relayDestroyed) &&
-      !!savedData.landmarks?.some((l) => l.id === 'lm_mortar_west' && l.mortarHijacked)
+      !!savedData.landmarks?.some((l) => l.id === 'lm_clone_west' && l.relayDestroyed)
 
     // Reload from exported save & verify state restored!
     const loadedOk = g.loadOpenWorld(savedData)
@@ -2309,7 +2309,7 @@ test('Sector 06 desert revitalization, mid-corridor landmarks & sabotage, dynami
       g.settings.corridorEvents === 'high' &&
       !!g.sector.openWorld!.events.rallyBeacon &&
       !!g.sector.openWorld!.streamer.getLandmark('lm_relay_valkyrie')?.relayDestroyed &&
-      !!g.sector.openWorld!.streamer.getLandmark('lm_mortar_west')?.mortarHijacked
+      !!g.sector.openWorld!.streamer.getLandmark('lm_clone_west')?.relayDestroyed
 
     // 9. Two-cycle teardown back to Sector 01 Sandbox verifying zero scene / Rapier leaks!
     g.setMode('sandbox')
@@ -2397,7 +2397,7 @@ test('Sector 06 desert revitalization, mid-corridor landmarks & sabotage, dynami
   expect(res.crucibleRewarded).toBe(true)
   expect(res.distressRescued).toBe(true)
   expect(res.huntersOk).toBe(true)
-  expect(res.hunterCount).toBe(3)
+  expect(res.hunterCount).toBe(5)
   expect(res.slungCount).toBe(6)
   expect(res.landedNearTarget).toBeGreaterThanOrEqual(5)
   expect(res.peakWingmanSkiffs).toBeGreaterThanOrEqual(4)
@@ -2632,9 +2632,9 @@ test('Hardening H1–H10: VX-Skiff/Drop-Pod weapon isolation, Harvester eviction
     run(2)
     gAny.dehydrateBaseGarrison('dustgate')
     gAny.baseGarrisonSnapshots.delete('dustgate')
-    // Saturate global enemy count to 32
+    // Saturate global enemy count to 48
     const fillerBots: typeof g.bots = []
-    while (g.activeEnemyCount() < 32) {
+    while (g.activeEnemyCount() < 48) {
       gAny.addBot(-200 - fillerBots.length * 1.5, -200, 'rifleman', g.bots.length, {
         team: 'enemy',
         isReinforcement: true,
@@ -2968,15 +2968,15 @@ test('Sector 06 crater visual & structural destruction pass: GPU terrain crater 
     const scatterHit = ow.scatter.applyBlast(new V(sampleBoulder.x, sampleBoulder.y, sampleBoulder.z), 8.0, 'nova')
     const boulderColliderCleared = sampleChunk.colliders[0] === null && sampleChunk.boulderDestroyed?.[0] === 1
 
-    // 6. Mortar Battery shelling a hostile base craters & breaches inside the base (no longer skipped!)
+    // 6. Direct HE demolition blast inside a hostile base craters & breaches inside the base (zero hostile mortars!)
     const dust = ow.streamer.getBase('dustgate')!
     teleport(dust.center.x, dust.center.z + 24)
     run(4)
-    const dustImpactPt = new V(dust.center.x - 13.5, dust.padY + 0.1, dust.center.z + 8)
+    const dustImpactPt = new V(dust.center.x - 13.5, dust.padY + 0.25, dust.center.z + 8)
     const gpuBeforeMortar = ow.terrain.activeGpuCraterCount
     const dustYBeforeMortar = ow.terrain.sampleHeightWithCraters(dustImpactPt.x, dustImpactPt.z)
-    ow.events.launchMortarShell('friendly', new V(dust.center.x, dust.padY + 40, dust.center.z + 60), dustImpactPt, 0.15, 7.5, 95)
-    run(18)
+    gPriv.applyStructuralDestruction(dustImpactPt, 3.6, 'he', { playCrumbleAudio: false })
+    run(4)
     const mortarCrateredBase =
       ow.terrain.activeGpuCraterCount > gpuBeforeMortar &&
       ow.terrain.sampleHeightWithCraters(dustImpactPt.x, dustImpactPt.z) < dustYBeforeMortar - 0.3
@@ -3609,4 +3609,180 @@ test('Sector 06 Omnimatter 5-act base reconstruction VFX: real-geometry mirrorin
   expect(res.deployPeak).toBeGreaterThan(0.1)
   expect(res.weavePeak).toBeGreaterThan(0.1)
   expect(res.completePeak).toBeGreaterThan(0.1)
+})
+
+test('Sector 06 Combat & Autonomous Aegis Commander overhaul: 0 turrets/mortars, larger garrisons, Clone-Fab Reactor reserve/QRF cripple, lore-true POIs & Autonomous Aegis assault/raid-defense/auto-capture', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const tfUrl = '/src/world/terrainField.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { OPEN_WORLD_MINOR_POIS, OPEN_WORLD_CORRIDOR_LANDMARKS }: typeof import('../src/world/terrainField') =
+      await import(tfUrl)
+
+    const g = await createSandbox()
+    g.setSeed(2027)
+    g.setMode('openworld')
+    g.settings.god = true
+    g.settings.hostile = true
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++) g.tick()
+    }
+    const teleport = (x: number, z: number, yaw = 0) => {
+      const y = g.nav.elevationAt(x, z) + 0.93
+      g.player.setTranslation({ x, y, z }, true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.velocity.setScalar(0)
+      g.yaw = yaw
+      g.pitch = 0
+      g.tick()
+    }
+
+    const ow = g.sector.openWorld!
+    const sh = g.sector.stronghold!
+
+    // 1. Zero turrets in Sector 06, zero loot/salvage/mortar terminals, and scaled-up garrisons across all 3 tiers!
+    const turretCount = sh.turrets.length
+    const noLootOrMortarTerminals = g.sector.terminals!.every((t) => t.id !== 'salvage' && t.id !== 'mortar')
+    const noMortarLandmarks = OPEN_WORLD_CORRIDOR_LANDMARKS.every((l) => l.kind !== ('mortar_battery' as string))
+    const dustSpec = g.territory.getBase('dustgate')!.spec
+    const valkSpec = g.territory.getBase('valkyrie')!.spec
+    const ironSpec = g.territory.getBase('ironworks')!.spec
+    const overSpec = g.territory.getBase('overlord')!.spec
+    const garrisonCounts = {
+      t1Init: dustSpec.initialBots.length,
+      t1Res: dustSpec.reserveBots.length,
+      t2RelayInit: valkSpec.initialBots.length,
+      t2DepotInit: ironSpec.initialBots.length,
+      t3Init: overSpec.initialBots.length,
+      t3Res: overSpec.reserveBots.length,
+    }
+
+    // 2. Sensor Post destruction grants 90s Wideband Recon + OM (zero crate looting)
+    const sensorPoi = OPEN_WORLD_MINOR_POIS.find((p) => p.kind === 'sensor_post')!
+    teleport(sensorPoi.x, sensorPoi.z + 9)
+    run(6)
+    const sensorCell = ow.streamer.getPoi(sensorPoi.id)!
+    const reconBefore = ow.director.hasWidebandRecon(g.territory)
+    ;(g as unknown as { damageStrongholdBlast: (c: Vec, r: number, w: string, d?: number) => void }).damageStrongholdBlast(
+      sensorCell.targetCorePos!,
+      7,
+      'he_grenade',
+      240,
+    )
+    run(3)
+    const sensorDestroyedGrantsRecon =
+      sensorCell.targetDestroyed && !reconBefore && ow.director.hasWidebandRecon(g.territory) && ow.director.tempReconTimer > 60
+
+    // 3. Clone-Fab Reactor (`power`) destruction halves base reserves!
+    const ironBase = g.territory.getBase('ironworks')!
+    teleport(ironBase.spec.center.x, ironBase.spec.center.z + 20)
+    run(6)
+    const ironCloneFab = sh.getBaseSubsystem('ironworks', 'power')!
+    const cloneFabLabelOk = ironCloneFab.shortLabel === 'CLONE-FAB'
+    sh.damageSubsystem(ironCloneFab, 500)
+    const cloneFabOffline = !sh.isBaseCloneFabOnline('ironworks')
+    const enemiesBeforeReserves = g.activeEnemyCount()
+    ;(g as unknown as { spawnTerritoryBaseReserves: (id: string) => void }).spawnTerritoryBaseReserves('ironworks')
+    const reservesSpawnedWhenCrippled = g.activeEnemyCount() - enemiesBeforeReserves
+
+    // 4. Blackridge ELITE GARRISONS perk
+    g.runDirectorAction('blackridge', 'flip_friendly')
+    const elitePerkActive = ow.director.getPerks(g.territory).eliteGarrisons
+
+    // 5. Autonomous Aegis Commander: frontline resolution + offscreen tug-of-war capture of weakened base!
+    const front = ow.director.resolveAegisFront(g.territory)
+    const frontResolved = !!front && front.targetBaseId === 'dustgate'
+    // Weaken dehydrated Dustgate down to 2 defenders offscreen & let an Aegis Assault squad arrive -> autonomous capture!
+    teleport(-400, -350) // far from Dustgate so Dustgate is cleanly dehydrated
+    run(10)
+    ;(
+      g as unknown as {
+        baseGarrisonSnapshots: Map<string, { team: string; roles: string[]; alerted: boolean }>
+      }
+    ).baseGarrisonSnapshots.set('dustgate', { team: 'enemy', roles: ['rifleman', 'heavy'], alerted: true })
+    const assaultSq = ow.director.spawnAegisAssaultSquad('fob_home', 'dustgate', ['heavy', 'heavy', 'marksman', 'grenadier', 'medic'], 0.96)!
+    assaultSq.routeIdx = assaultSq.route.length - 1
+    assaultSq.pos.set(dustSpec.center.x, dustSpec.center.y, dustSpec.center.z + 3)
+    run(45) // > 0.45s director tick -> squad arrives & captures weakened Dustgate autonomously!
+    const offscreenAutoCaptured = g.territory.getBase('dustgate')?.status === 'captured'
+
+    // 6. Autonomous Aegis Raid Auto-Defense: raid on captured Dustgate automatically scrambles friendly drop pods after 5s!
+    const raidStarted = g.triggerTerritoryCounterRaid('dustgate')
+    const pendingBefore = g.reinforcements.pendingFriendlyDeployCount
+    run(340) // ~5.6s > 5.0s raid auto-defense delay
+    const autoDefensePodsDispatched =
+      raidStarted &&
+      (g.reinforcements.pendingFriendlyDeployCount > pendingBefore ||
+        (g as unknown as { aegisRaidDefenseDispatchedFor: string | null }).aegisRaidDefenseDispatchedFor === 'dustgate')
+
+    // 7. Hydrated Autonomous Friendly Core Capture (Aegis troops holding a cleared hostile Core auto-capture without player!)
+    const saltBase = g.territory.getBase('saltwind')!
+    teleport(saltBase.spec.center.x, saltBase.spec.center.z + 45) // stay 45m outside Core tether!
+    run(6)
+    // Clear all enemies at Saltwind and place 3 friendly Aegis troopers directly on Saltwind Core
+    for (let i = 0; i < g.bots.length; i++) {
+      if (g.bots[i].team === 'enemy' && g.bots[i].anatomy.alive) {
+        g.bots[i].anatomy.alive = false
+        g.bots[i].hp = 0
+      }
+    }
+    for (let k = 0; k < 3; k++) {
+      g.addBot(saltBase.spec.corePos.x + (k - 1) * 1.5, saltBase.spec.corePos.z + 1.2, 'heavy', g.bots.length, {
+        y: saltBase.spec.corePos.y,
+        team: 'friendly',
+        alertState: 'alert',
+        isReinforcement: true,
+      })
+    }
+    run(12)
+    const friendlyAutoCaptureStarted = saltBase.status === 'capturing' && saltBase.captureProgress > 0
+
+    // 8. One-click Join Frontline Battle hot-drop works cleanly
+    const joinFrontOk = g.joinFrontlineBattle()
+
+    return {
+      turretCount,
+      noLootOrMortarTerminals,
+      noMortarLandmarks,
+      garrisonCounts,
+      sensorDestroyedGrantsRecon,
+      cloneFabLabelOk,
+      cloneFabOffline,
+      reservesSpawnedWhenCrippled,
+      fullIronReserves: ironSpec.reserveBots.length,
+      elitePerkActive,
+      frontResolved,
+      offscreenAutoCaptured,
+      autoDefensePodsDispatched,
+      friendlyAutoCaptureStarted,
+      joinFrontOk,
+    }
+  })
+
+  expect(res.turretCount).toBe(0)
+  expect(res.noLootOrMortarTerminals).toBe(true)
+  expect(res.noMortarLandmarks).toBe(true)
+  expect(res.garrisonCounts.t1Init).toBe(7)
+  expect(res.garrisonCounts.t1Res).toBe(5)
+  expect(res.garrisonCounts.t2RelayInit).toBe(9)
+  expect(res.garrisonCounts.t2DepotInit).toBe(9)
+  expect(res.garrisonCounts.t3Init).toBe(12)
+  expect(res.garrisonCounts.t3Res).toBe(10)
+  expect(res.sensorDestroyedGrantsRecon).toBe(true)
+  expect(res.cloneFabLabelOk).toBe(true)
+  expect(res.cloneFabOffline).toBe(true)
+  expect(res.reservesSpawnedWhenCrippled).toBeLessThan(res.fullIronReserves)
+  expect(res.elitePerkActive).toBe(true)
+  expect(res.frontResolved).toBe(true)
+  expect(res.offscreenAutoCaptured).toBe(true)
+  expect(res.autoDefensePodsDispatched).toBe(true)
+  expect(res.friendlyAutoCaptureStarted).toBe(true)
+  expect(res.joinFrontOk).toBe(true)
 })

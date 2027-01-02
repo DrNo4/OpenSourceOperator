@@ -55,7 +55,8 @@ export type SavedBaseState = {
 export type SavedMinorPoiState = {
   id: string
   cleared: boolean
-  salvaged: boolean
+  targetDestroyed?: boolean
+  salvaged?: boolean
   respawnTimer: number
   owner?: 'friendly' | 'hostile'
 }
@@ -63,9 +64,9 @@ export type SavedMinorPoiState = {
 export type SavedLandmarkState = {
   id: string
   cleared: boolean
-  salvaged: boolean
   relayDestroyed: boolean
-  mortarHijacked: boolean
+  salvaged?: boolean
+  mortarHijacked?: boolean
 }
 
 export type SavedVirtualPatrol = {
@@ -212,7 +213,7 @@ export function validateOpenWorldSave(raw: unknown): OpenWorldSaveData | null {
       pois.push({
         id: p.id,
         cleared: !!p.cleared,
-        salvaged: !!p.salvaged,
+        targetDestroyed: !!p.targetDestroyed,
         respawnTimer: Number.isFinite(p.respawnTimer) && (p.respawnTimer as number) >= 0 ? (p.respawnTimer as number) : 0,
         owner: p.owner === 'friendly' ? 'friendly' : 'hostile',
       })
@@ -230,9 +231,7 @@ export function validateOpenWorldSave(raw: unknown): OpenWorldSaveData | null {
       landmarks.push({
         id: lm.id,
         cleared: !!lm.cleared,
-        salvaged: !!lm.salvaged,
         relayDestroyed: !!lm.relayDestroyed,
-        mortarHijacked: !!lm.mortarHijacked,
       })
     }
   }
