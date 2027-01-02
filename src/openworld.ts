@@ -137,6 +137,7 @@ export function openworld(
   for (const poiBp of OPEN_WORLD_MINOR_POIS) {
     const poi = buildMinorPoiCell(root, world, poiBp, coverIdRef)
     builtPois.push(poi)
+    allCarvableBoxes.push(...poi.carvableBoxes)
     allProps.push(...poi.props)
     allCover.push(...poi.cover)
   }
@@ -144,6 +145,7 @@ export function openworld(
   for (const lmBp of OPEN_WORLD_CORRIDOR_LANDMARKS) {
     const lm = buildCorridorLandmarkCell(root, world, lmBp, coverIdRef)
     builtLandmarks.push(lm)
+    allCarvableBoxes.push(...lm.carvableBoxes)
     allProps.push(...lm.props)
     allCover.push(...lm.cover)
   }
@@ -455,6 +457,7 @@ export function openworld(
       events.clear()
       wingmanSkiffs.clear()
       repair.clear()
+      scatter.reset()
       streamer.restoreAllBases()
       for (const l of builtLandmarks) {
         if (l.blueprint.kind === 'relay_pylon') streamer.setLandmarkRelayDestroyed(l.id, false)

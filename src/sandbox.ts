@@ -1446,7 +1446,7 @@ export class Sandbox {
     this.fx.setCarveUniforms(this.destruction.getCarveUniforms())
     this.fx.setFloorHeightSampler(
       (x, z, baseY) => this.destruction.sampleGroundHeight(x, z, baseY),
-      () => this.destruction.groundCraterVersion,
+      () => this.destruction.groundCraterVersion + (this.sector?.openWorld?.terrain.craterVersion ?? 0),
     )
     this.propModels = [propModel(false), propModel(true)]
     this.controller.enableAutostep(0.285, 0.17, false)
@@ -1763,13 +1763,26 @@ export class Sandbox {
         ? {
             externalBaseHeightFn: sampleTerrainHeight,
             externalCraterHeightFn: (x, z) => built.openWorld!.terrain.sampleHeightWithCraters(x, z),
+            externalCraterSurfaceFn: (x, z) => built.openWorld!.terrain.sampleSurfaceWithCraters(x, z),
           }
         : undefined,
     )
     if (built.openWorld) {
       built.openWorld.streamer.onBaseStreamChanged = (base, showIntact, cratered) => {
-        this.destruction.syncZoneColliderStreaming(base.intactColliderHandles, showIntact, cratered)
+        this.destruction.syncZoneColliderStreaming(base.intactColliderHandles, showIntact, cratered, base.id)
       }
+      built.openWorld.streamer.onPoiStreamChanged = (poi, streamed) => {
+        this.destruction.syncZoneColliderStreaming(
+          poi.intactColliderHandles,
+          streamed,
+          false,
+          poi.blueprint.id,
+        )
+      }
+      built.openWorld.streamer.onLandmarkStreamChanged = (lm, streamed) => {
+        this.destruction.syncZoneColliderStreaming(lm.intactColliderHandles, streamed, false, lm.id)
+      }
+      built.openWorld.streamer.resyncAllBaseStreamStates()
     }
     this.destruction.bindDestructibleGlassRoot(this.destructibles.getGlassRootObjects())
     this.destructibles.initStructuralSupports((x, y, z, pad, incVis) =>
@@ -1952,6 +1965,7 @@ export class Sandbox {
     this.destructibles.reset()
     if (this.sector.openWorld) {
       this.sector.openWorld.terrain.importCraters([])
+      this.sector.openWorld.scatter.reset()
       this.sector.openWorld.streamer.resyncAllBaseStreamStates()
     } else if (!this.territory.active && this.sector.isBaseCratered?.()) {
       this.destruction.clearBaseWallCarvings()
@@ -2363,8 +2377,9 @@ export class Sandbox {
   summonSpeeder(): boolean {
     if (!this.sector.openWorld || this.redeployActive || this.speeder.isRiding) return false
     const pPos = vec(this.player.translation())
-    // Verify clear overhead/mounting clearance so player never clips through low bunker ceilings
-    const overhead = this.ray(new V(pPos.x, pPos.y + 0.35, pPos.z), up, 3.0)
+    // Verify clear static overhead ceiling clearance so player never clips through low bunker roofs
+    // (ignore kinematic/dynamic soldier capsules standing right beside us in FOLLOW mode!)
+    const overhead = this.rayStaticWorld(new V(pPos.x, pPos.y + 0.35, pPos.z), up, 3.0)
     if (overhead && overhead.timeOfImpact < 2.4) {
       this.fx.audio.uiCue('spotted')
       this.say('VX-SKIFF BLOCKED  /  MOVE OUTDOORS FOR OMNIMATTER FABRICATION', 2.0)
@@ -3373,7 +3388,12 @@ export class Sandbox {
       },
       onMortarImpact: (shell) => {
         const pt = shell.targetPos
-        this.fx.barrelExplosionVfx(pt.clone())
+        const surf = ow.terrain.sampleSurfaceWithCraters(pt.x, pt.z)
+        const floorNorm = new V(surf.nx, surf.ny, surf.nz)
+        const carveRes = this.applyStructuralDestruction(new V(pt.x, pt.y + 0.25, pt.z), 3.4, 'he', {
+          playCrumbleAudio: false,
+        })
+        this.fx.barrelExplosionVfx(pt.clone(), surf.y, carveRes.groundCratered, floorNorm)
         if (shell.team === 'friendly') {
           this.damageStrongholdBlast(pt, shell.blastRadius, 'he_grenade', shell.damage, 'friendly')
         }
@@ -3409,13 +3429,6 @@ export class Sandbox {
             const dmg = Math.round(shell.damage * (1 - dp / shell.blastRadius) * 0.65)
             if (dmg > 0) this.hurtPlayer(dmg, pt, true)
           }
-        }
-        // Stamp a walkable crater in open terrain (skip base concrete slabs!)
-        const nearBase = ow.bases.some(
-          (b) => Math.hypot(b.center.x - pt.x, b.center.z - pt.z) <= b.blueprint.flatRadius + 4,
-        )
-        if (!nearBase) {
-          ow.stampTerrainCrater(pt.x, pt.z, 3.6, 1.05, 'he')
         }
       },
     })
@@ -3747,6 +3760,7 @@ export class Sandbox {
     this.pendingBaseGarrisonRoles.clear()
     ow.repair.clear()
     ow.director.reset()
+    ow.scatter.reset()
     this.destruction.reset()
     this.destructibles.reset()
     sh.reset()
@@ -3794,8 +3808,12 @@ export class Sandbox {
       }
     }
 
-    // Restore terrain craters, minor POIs, corridor landmarks, rally beacon & patrols
+    // Restore terrain craters, scatter clearances, minor POIs, corridor landmarks, rally beacon & patrols
     ow.terrain.importCraters(data.craters)
+    for (const c of data.craters) {
+      ow.scatter.applyBlast(new V(c.x, sampleTerrainHeight(c.x, c.z), c.z), c.radius, c.mode)
+    }
+    ow.streamer.resyncAllBaseStreamStates()
     ow.director.importState(data.pois, data.patrols, data.landmarks)
     for (const p of ow.director.pois) {
       ow.streamer.setPoiClearedVisual(p.spec.id, p.cleared)
@@ -4406,7 +4424,8 @@ export class Sandbox {
     const dirState = ow.director.getLandmarkState(lm.id)
     if (dirState) dirState.relayDestroyed = true
     const blastPos = lm.relayCorePos ?? lm.center.clone().add(new V(0, 5.5, 0))
-    this.fx.barrelExplosionVfx(blastPos.clone())
+    const surf = ow.terrain.sampleSurfaceWithCraters(lm.center.x, lm.center.z)
+    this.fx.barrelExplosionVfx(blastPos.clone(), surf.y, false, new V(surf.nx, surf.ny, surf.nz))
     this.fx.burst(blastPos.clone(), 0x4cf4ff, 44, 15.0)
     this.territory.warSupplies += lm.blueprint.supplyReward
     const linkedId = lm.blueprint.linkedBaseId
@@ -5799,9 +5818,11 @@ export class Sandbox {
       this.sector.openWorld.events.clear()
       this.sector.openWorld.wingmanSkiffs.clear()
       this.sector.openWorld.repair.clear()
+      this.sector.openWorld.scatter.reset()
       this.sector.openWorld.director.reset()
       this.sector.openWorld.streamer.restoreAllBases()
       this.sector.openWorld.updateStreaming(this.sector.spawn, undefined, undefined, true)
+      this.sector.openWorld.streamer.resyncAllBaseStreamStates()
       for (const poi of this.sector.openWorld.pois) {
         this.sector.openWorld.streamer.setPoiClearedVisual(poi.blueprint.id, false)
       }
@@ -8964,15 +8985,22 @@ export class Sandbox {
     this.syncPropStageVisuals(prop)
     this.barrelExplosions++
 
-    this.fx.barrelExplosionVfx(blastPos)
-    this.emitMissionNoise(blastPos, 36, true)
-
     // Pressurized fuel barrel detonation carves a localized 1.95m breach & knocks out adjacent window frames
     // (skipped when already swallowed inside a larger HE/JDAM/Nova blast cavity so carve slots aren't wasted!)
     const barrelCarveR = 1.95
+    let barrelGroundCratered = false
     if (!opts?.skipCarve && !this.destruction.isSwallowedByExistingCarve(blastPos, barrelCarveR)) {
-      this.applyStructuralDestruction(blastPos, barrelCarveR, 'he', { playCrumbleAudio: false })
+      barrelGroundCratered = this.applyStructuralDestruction(blastPos, barrelCarveR, 'he', {
+        playCrumbleAudio: false,
+      }).groundCratered
     }
+    const barrelSurf = this.sector.openWorld
+      ? this.sector.openWorld.terrain.sampleSurfaceWithCraters(blastPos.x, blastPos.z)
+      : null
+    const barrelFloorY = barrelSurf ? barrelSurf.y : this.destruction.resolveTerrainFloorY(blastPos.x, blastPos.z, blastPos.y)
+    const barrelNorm = barrelSurf ? new V(barrelSurf.nx, barrelSurf.ny, barrelSurf.nz) : undefined
+    this.fx.barrelExplosionVfx(blastPos, barrelFloorY, barrelGroundCratered, barrelNorm)
+    this.emitMissionNoise(blastPos, 36, true)
 
     const playerDist = blastPos.distanceTo(this.eye)
     if (playerDist < 16) {
@@ -13996,7 +14024,14 @@ export class Sandbox {
     this.fx.releaseRocket(rk.visual)
 
     const blastPos = rk.pos.clone()
-    this.fx.rocketExplode(blastPos)
+    // Rockets carve real 2.45m jagged wall breaches, knock out window frames, crater ground, & reshape tactical cover!
+    const rocketCarve = this.applyStructuralDestruction(blastPos, 2.45, 'he')
+    const rkSurf = this.sector.openWorld
+      ? this.sector.openWorld.terrain.sampleSurfaceWithCraters(blastPos.x, blastPos.z)
+      : null
+    const rkFloorY = rkSurf ? rkSurf.y : this.destruction.resolveTerrainFloorY(blastPos.x, blastPos.z, blastPos.y)
+    const rkNorm = rkSurf ? new V(rkSurf.nx, rkSurf.ny, rkSurf.nz) : undefined
+    this.fx.rocketExplode(blastPos, rkFloorY, rocketCarve.groundCratered, rkNorm)
     this.emitMissionNoise(blastPos, 46, true)
 
     const playerDist = blastPos.distanceTo(this.eye)
@@ -14014,8 +14049,6 @@ export class Sandbox {
       this.hurtPlayer(raw, rk.sourcePos ?? blastPos, true, { rocket: true })
     }
 
-    // Rockets carve real 2.45m jagged wall breaches, knock out window frames, crater ground, & reshape tactical cover!
-    this.applyStructuralDestruction(blastPos, 2.45, 'he')
     const dBlastHits = this.destructibles.applyBlast(blastPos, rk.blastRadius + 0.8, 'grenade')
     this.handleBlastDestructibles(dBlastHits, blastPos, false)
     this.damageStrongholdBlast(blastPos, rk.blastRadius + 1.2, 'grenade', undefined, rkTeam)
@@ -15517,8 +15550,12 @@ export class Sandbox {
     this.fx.releaseSingularity(well.visual)
 
     const blastPos = well.pos.clone()
-    const floorY = this.nav.elevationAt(blastPos.x, blastPos.z)
-    this.fx.singularityCollapse(blastPos, floorY)
+    const singSurf = this.sector.openWorld
+      ? this.sector.openWorld.terrain.sampleSurfaceWithCraters(blastPos.x, blastPos.z)
+      : null
+    const floorY = singSurf ? singSurf.y : this.nav.elevationAt(blastPos.x, blastPos.z)
+    const singNorm = singSurf ? new V(singSurf.nx, singSurf.ny, singSurf.nz) : undefined
+    this.fx.singularityCollapse(blastPos, floorY, singNorm)
     this.emitMissionNoise(blastPos, 64, true)
 
     const playerDist = blastPos.distanceTo(this.eye)
@@ -16189,7 +16226,14 @@ export class Sandbox {
     const fragTeam: SoldierTeam = fromPlayer ? 'friendly' : (team ?? 'enemy')
     this.fx.burst(blastPos, 0xff7a22, 42, 12.5)
     this.fx.burst(blastPos, 0xffe488, 20, 8)
-    this.fx.grenadeExplode(blastPos)
+    const fragSurf = this.sector.openWorld
+      ? this.sector.openWorld.terrain.sampleSurfaceWithCraters(blastPos.x, blastPos.z)
+      : null
+    const fragFloorY = fragSurf
+      ? fragSurf.y
+      : this.destruction.resolveTerrainFloorY(blastPos.x, blastPos.z, blastPos.y)
+    const fragNorm = fragSurf ? new V(fragSurf.nx, fragSurf.ny, fragSurf.nz) : undefined
+    this.fx.grenadeExplode(blastPos, fragFloorY, fragNorm)
     this.emitMissionNoise(blastPos, 34, true)
 
     const playerDist = blastPos.distanceTo(this.eye)
@@ -16468,15 +16512,31 @@ export class Sandbox {
 
     if (!opts?.skipCarve) {
       let externalGround: { floorY: number; groundRadius: number } | undefined
+      let scatterDestroyedBoulders = 0
       if (this.sector.openWorld) {
+        const baseTerrY = sampleTerrainHeight(center.x, center.z)
         const terrY = this.sector.openWorld.terrain.sampleHeightWithCraters(center.x, center.z)
         if (center.y - radius <= terrY + 0.85) {
-          const depth = mode === 'nova' ? Math.min(4.8, radius * 0.68) : Math.min(2.6, radius * 0.34)
-          const craterR = radius * 1.15
+          const dyTerr = Math.max(0, center.y - baseTerrY)
+          const rHoriz =
+            dyTerr < radius ? Math.sqrt(Math.max(0, radius * radius - dyTerr * dyTerr)) : radius * 0.55
+          const craterR = mode === 'nova' ? Math.max(2.2, rHoriz) : Math.max(2.2, rHoriz * 1.12)
+          const depth =
+            mode === 'nova' ? Math.min(4.8, craterR * 0.56) : Math.min(2.8, craterR * 0.36)
           this.sector.openWorld.stampTerrainCrater(center.x, center.z, craterR, depth, mode)
           // Use uncratered base elevation for `externalGround.floorY` so overlapping blasts inside an
           // existing base crater still match the base apron `slabGroup` (`padY + 0.02`) shader plane!
-          externalGround = { floorY: sampleTerrainHeight(center.x, center.z), groundRadius: craterR }
+          externalGround = { floorY: baseTerrY, groundRadius: craterR }
+        }
+        const scRes = this.sector.openWorld.scatter.applyBlast(center, radius, mode)
+        scatterDestroyedBoulders = scRes.bouldersDestroyed
+        for (let i = 0; i < scRes.destroyedPositions.length; i++) {
+          const sp = scRes.destroyedPositions[i]
+          if (mode === 'nova') {
+            this.fx.vaporizeMotes(sp, 8)
+          } else {
+            this.fx.spawnDebris(sp, new V(0, 1, 0), 0x8a5b3c, 6, 8.5, 1.1, sp.y - 0.5)
+          }
         }
       }
 
@@ -16487,8 +16547,12 @@ export class Sandbox {
       })
       wallsBreached = carveRes.wallsBreached
       groundCratered = carveRes.groundCratered || !!externalGround
-      groundRadius = Math.max(carveRes.groundRadius, externalGround ? radius : 0)
+      groundRadius = Math.max(carveRes.groundRadius, externalGround ? externalGround.groundRadius : 0)
       collapsedCount = carveRes.collapsed.length
+
+      if (this.sector.openWorld && (scatterDestroyedBoulders > 0 || wallsBreached > 0 || collapsedCount > 0)) {
+        this.sector.openWorld.worldNav.invalidateSlidingWindow()
+      }
 
       if (mode === 'he') {
         this.heWallsBreached += wallsBreached
@@ -16576,7 +16640,10 @@ export class Sandbox {
    * chain-detonates fuel barrels, and violently obliterates soldiers & ragdolls inside the blast wave!
    */
   private detonateHeGrenade(blastPos: Vec, radius: number, intercepted: boolean) {
-    this.fx.heGrenadeExplode(blastPos, radius)
+    const heFloorY = this.sector.openWorld
+      ? this.sector.openWorld.terrain.sampleHeightWithCraters(blastPos.x, blastPos.z)
+      : this.destruction.resolveTerrainFloorY(blastPos.x, blastPos.z, blastPos.y)
+    this.fx.heGrenadeExplode(blastPos, radius, heFloorY)
     this.emitMissionNoise(blastPos, Math.max(44, radius * 7), true)
 
     // 1. Real 3D Environment Demolition + Structural Collapse + Window Frame / Barrier / Fixture Support Sync!
@@ -22641,6 +22708,7 @@ export class Sandbox {
       isCoverZoneOccupied: (x, z, r) => this.isDropCoverZoneOccupied(x, z, r),
     })
     this.destruction.update(worldDt)
+    this.sector.openWorld?.terrain.updateHeat(worldDt)
 
     if (this._pendingEnemyReinforcementPrune) {
       this._pendingEnemyReinforcementPrune = false

@@ -40,6 +40,8 @@ export type CarvableBoxSpec = {
   collapsePad?: number
   /** Optional animated/dynamic child meshes (radar dishes, flags, beacons) hidden when this box collapses and restored on reset(). */
   attachedObjects?: readonly T.Object3D[]
+  /** Optional open-world streaming zone ID (base, minor POI, or corridor landmark) for syncing collider & visualOnly boxes on stream in/out. */
+  streamZoneId?: string
 }
 
 export type CollapseBoxRecord = {
@@ -1273,25 +1275,30 @@ export function createNovaMegaCraterMaterial(
         float shockRings = sin(rNorm * 42.0 + mN1 * 4.5) * 0.5 + 0.5;
         float mAng = dot(mD, mD) > 1e-12 ? atan(mD.y, mD.x) : 0.0;
         float radialFlow = sin(mAng * 18.0 + mN1 * 6.0) * 0.5 + 0.5;
-        vec3 obsCore = vec3(0.011, 0.013, 0.017);
-        vec3 obsGlaze = vec3(0.054, 0.05, 0.053);
-        vec3 fusedSand = vec3(0.13, 0.088, 0.054);
-        vec3 col = mix(obsCore, obsGlaze, shockRings * 0.42 + mN2 * 0.36 + radialFlow * 0.22);
+        vec3 obsCore = vec3(0.005, 0.006, 0.010);
+        vec3 obsGlaze = vec3(0.034, 0.034, 0.044);
+        vec3 fusedSand = vec3(0.13, 0.084, 0.044);
+        vec3 col = mix(obsCore, obsGlaze, shockRings * 0.44 + mN2 * 0.34 + radialFlow * 0.22);
         float rimBand = smoothstep(0.9, 1.01, rNorm);
         col = mix(col, fusedSand, rimBand * 0.82);
         col *= 0.8 + 0.42 * mFine;
         diffuseColor.rgb = col;
 
-        float megaRough = clamp(0.36 + mN2 * 0.18 + rimBand * 0.44 + (1.0 - shockRings) * 0.12, 0.32, 0.88);
+        float megaRough = clamp(0.34 + mN2 * 0.16 + rimBand * 0.42 + (1.0 - shockRings) * 0.10, 0.32, 0.86);
         float megaMetal = mix(0.08, 0.02, rimBand);
-        float lipCrease = mix(0.55, 1.0, smoothstep(0.0, 0.25, depthBelow));
-        float megaAO = mix(1.0, 0.34, clamp(depthBelow / max(1.0, mDepth), 0.0, 1.0)) * lipCrease;
+        float lipCrease = mix(0.52, 1.0, smoothstep(0.0, 0.25, depthBelow));
+        float megaAO = mix(1.0, 0.28, clamp(depthBelow / max(1.0, mDepth), 0.0, 1.0)) * lipCrease;
         vec3 megaGlow = vec3(0.0);
         if (uHeat > 0.01) {
-          float vein = smoothstep(0.58, 0.94, mN1 * 0.55 + shockRings * 0.45);
-          vec3 thermCol = mix(vec3(1.65, 0.36, 0.04), vec3(1.1, 1.85, 2.3), clamp(uHeat * 1.6 - 0.85, 0.0, 1.0));
-          float coreHeat = (1.0 - rNorm * 0.5) * 0.8 + 0.2;
-          megaGlow = thermCol * (uHeat * uHeat * coreHeat * (0.06 + 1.35 * vein));
+          float cA = 1.0 - abs(osoCarveNoise3(vMegaWp * 0.42 + vec3(4.2)) * 2.0 - 1.0);
+          float cB = 1.0 - abs(osoCarveNoise3(vMegaWp * 0.94 + vec3(-6.1, 2.3, 5.7)) * 2.0 - 1.0);
+          float crack = smoothstep(0.45, 0.96, max(pow(cA, 11.0), pow(cB, 13.0) * 0.65));
+          float patchMask = smoothstep(0.44, 0.78, mN1);
+          float ringCrack = pow(shockRings, 9.0) * smoothstep(0.56, 0.88, mN1);
+          float vein = clamp(crack * patchMask * 0.92 + ringCrack * 0.32, 0.0, 1.0);
+          vec3 thermCol = mix(vec3(1.85, 0.34, 0.03), vec3(0.42, 1.38, 1.95), clamp(uHeat * 2.1 - 1.35, 0.0, 1.0));
+          float coreHeat = pow(clamp(1.0 - rNorm * 0.88, 0.0, 1.0), 1.25) * 0.85 + 0.15;
+          megaGlow = thermCol * (uHeat * uHeat * coreHeat * (0.005 + 1.10 * vein));
         }`,
       )
       .replace(
@@ -2002,6 +2009,9 @@ export class WorldDestructionSystem {
   private collapseStampCounter = 0
   private externalBaseHeightFn: ((x: number, z: number) => number) | null = null
   private externalCraterHeightFn: ((x: number, z: number) => number) | null = null
+  private externalCraterSurfaceFn:
+    | ((x: number, z: number) => { y: number; nx: number; ny: number; nz: number; inside: boolean })
+    | null = null
 
   get groundCraterVersion(): number {
     return this._groundCraterVersion
@@ -2069,11 +2079,16 @@ export class WorldDestructionSystem {
     opts?: {
       externalBaseHeightFn?: (x: number, z: number) => number
       externalCraterHeightFn?: (x: number, z: number) => number
+      externalCraterSurfaceFn?: (
+        x: number,
+        z: number,
+      ) => { y: number; nx: number; ny: number; nz: number; inside: boolean }
     },
   ) {
     this.clearBeforeSectorDispose()
     this.externalBaseHeightFn = opts?.externalBaseHeightFn ?? null
     this.externalCraterHeightFn = opts?.externalCraterHeightFn ?? null
+    this.externalCraterSurfaceFn = opts?.externalCraterSurfaceFn ?? null
 
     for (const sp of specs) {
       this.boxes.push({
@@ -2697,15 +2712,28 @@ export class WorldDestructionSystem {
    * - Re-hydrated (`showIntact = true`): keeps original uncarved `tb.collider` disabled on carved/collapsed walls
    *   and re-enables only surviving carved `subColliders` (prevents invisible solid walls over open breaches!).
    */
-  syncZoneColliderStreaming(intactHandles: ReadonlySet<number>, showIntact: boolean, cratered = false) {
+  syncZoneColliderStreaming(
+    intactHandles: ReadonlySet<number>,
+    showIntact: boolean,
+    cratered = false,
+    streamZoneId?: string,
+  ) {
     let dirty = false
     const grp = showIntact ? DEFAULT_COLLIDER_GROUPS : 0
     for (let i = 0; i < this.boxes.length; i++) {
       const tb = this.boxes[i]
-      if (!tb.collider || !intactHandles.has(tb.collider.handle)) continue
+      const matchesZone = streamZoneId !== undefined && tb.streamZoneId === streamZoneId
+      const matchesHandle = !!tb.collider && intactHandles.has(tb.collider.handle)
+      if (!matchesZone && !matchesHandle) continue
       tb.streamDisabled = !showIntact
       tb.craterRemoved = cratered
-      if (!tb.carved && !tb.collapsed) continue
+      if (tb.attachedObjects) {
+        const showAttached = showIntact && !tb.collapsed && !cratered && tb.leaves.length > 0
+        for (let a = 0; a < tb.attachedObjects.length; a++) {
+          tb.attachedObjects[a].visible = showAttached
+        }
+      }
+      if (!tb.collider || (!tb.carved && !tb.collapsed)) continue
       if (tb.collider.isEnabled()) {
         tb.collider.setCollisionGroups(0)
         tb.collider.setSolverGroups(0)
@@ -3068,6 +3096,9 @@ export class WorldDestructionSystem {
       z < this.groundMinZ ||
       z > this.groundMaxZ
     ) {
+      if (this.groundRecords.length === 0 && this.externalCraterSurfaceFn) {
+        return this.externalCraterSurfaceFn(x, z)
+      }
       return { y: baseY, nx: 0, ny: 1, nz: 0, inside: false }
     }
     const ev = evalCraterClusterSurface(x, z, this.groundRecords, this.groundIdxBuf, baseY)
@@ -3363,7 +3394,7 @@ export class WorldDestructionSystem {
       }
       if (floorY < 0 && this.externalBaseHeightFn) {
         const th = this.externalBaseHeightFn(n.wx, n.wz)
-        if (Math.abs(n.aMinY - th) <= 0.35) floorY = th
+        if (n.aMinY <= th + 0.65 && n.aMinY >= th - 1.65) floorY = th
       }
     }
     if (floorY < 0) return false
@@ -3820,6 +3851,8 @@ export class WorldDestructionSystem {
       this.refreshGroundCache()
       this.rebuildUnifiedGroundCraters()
       collidersModified = true
+    } else if (extGround) {
+      this.reconformGroundRubble()
     }
 
     // Evaluate structural connectivity across all surviving walls/roofs/columns/beams & collapse floating remnants!
@@ -3855,7 +3888,7 @@ export class WorldDestructionSystem {
       if (affectedWallBoxes.length > 0) {
         this.spawnHeBreachRubble(center, safeR, affectedWallBoxes, seed, rec.id, rec.floorY)
       }
-      if (groundCratered && rec.groundRadius >= 0.45 && (opts?.heavyRubble || safeR >= 5.2)) {
+      if ((groundCratered || !!extGround) && rec.groundRadius >= 0.45 && (opts?.heavyRubble || safeR >= 4.2)) {
         this.spawnHeCraterRubble(center, rec.groundRadius, seed, rec.id, !!opts?.mega, rec.floorY)
       }
     }
@@ -4408,7 +4441,7 @@ export class WorldDestructionSystem {
       const sx = center.x + Math.cos(a) * dist
       const sz = center.z + Math.sin(a) * dist
       if (this.isInsideEpicenterClear(sx, sz)) continue
-      if (baseY > 0.15 && Math.abs(this.resolveTerrainFloorY(sx, sz, baseY) - baseY) > 0.35) continue
+      if (!this.externalCraterSurfaceFn && baseY > 0.15 && Math.abs(this.resolveTerrainFloorY(sx, sz, baseY) - baseY) > 0.35) continue
       const sw = (mega ? 1.45 : 0.95) + r() * (mega ? 1.35 : 0.85)
       const sh = 0.22 + r() * 0.16
       const sd = (mega ? 1.15 : 0.78) + r() * (mega ? 1.05 : 0.72)
@@ -4440,7 +4473,7 @@ export class WorldDestructionSystem {
       const bx = center.x + Math.cos(a) * dist
       const bz = center.z + Math.sin(a) * dist
       if (this.isInsideEpicenterClear(bx, bz)) continue
-      if (baseY > 0.15 && Math.abs(this.resolveTerrainFloorY(bx, bz, baseY) - baseY) > 0.35) continue
+      if (!this.externalCraterSurfaceFn && baseY > 0.15 && Math.abs(this.resolveTerrainFloorY(bx, bz, baseY) - baseY) > 0.35) continue
       const bw = 0.32 + r() * (mega ? 0.64 : 0.45)
       const bh = 0.2 + r() * (mega ? 0.38 : 0.28)
       const bd = 0.28 + r() * (mega ? 0.58 : 0.4)
@@ -4466,7 +4499,7 @@ export class WorldDestructionSystem {
       const gx = center.x + Math.cos(a) * dist
       const gz = center.z + Math.sin(a) * dist
       if (this.isInsideEpicenterClear(gx, gz)) continue
-      if (baseY > 0.15 && Math.abs(this.resolveTerrainFloorY(gx, gz, baseY) - baseY) > 0.35) continue
+      if (!this.externalCraterSurfaceFn && baseY > 0.15 && Math.abs(this.resolveTerrainFloorY(gx, gz, baseY) - baseY) > 0.35) continue
       const len = (mega ? 2.1 : 1.45) + r() * 1.25
       const beam = this.makeRubbleBox(cluster, this.steelBeamMat, len, 0.16, 0.18, false)
       this.seatOnGround(
@@ -4528,7 +4561,7 @@ export class WorldDestructionSystem {
       const sx = center.x + dx
       const sz = center.z + dz
       if (this.isInsideEpicenterClear(sx, sz)) continue
-      if (baseY > 0.15 && Math.abs(this.resolveTerrainFloorY(sx, sz, baseY) - baseY) > 0.35) continue
+      if (!this.externalCraterSurfaceFn && baseY > 0.15 && Math.abs(this.resolveTerrainFloorY(sx, sz, baseY) - baseY) > 0.35) continue
       const mat = i % 3 === 0 ? this.rubbleMat : i % 2 === 0 ? this.slabMat : this.scorchedMat
       const slab = this.makeRubbleBox(cluster, mat, sw, sh, sd, true)
       const col = this.world.createCollider(R.ColliderDesc.cuboid(sw * 0.5, sh * 0.5, sd * 0.5))
@@ -4555,7 +4588,7 @@ export class WorldDestructionSystem {
       const gx = center.x + Math.cos(a) * dist
       const gz = center.z + Math.sin(a) * dist
       if (this.isInsideEpicenterClear(gx, gz)) continue
-      if (baseY > 0.15 && Math.abs(this.resolveTerrainFloorY(gx, gz, baseY) - baseY) > 0.35) continue
+      if (!this.externalCraterSurfaceFn && baseY > 0.15 && Math.abs(this.resolveTerrainFloorY(gx, gz, baseY) - baseY) > 0.35) continue
       const gl = 3.4 + r() * 2.2
       const girder = this.makeRubbleBox(cluster, this.steelBeamMat, gl, 0.22, 0.24, true)
       this.seatOnGround(
@@ -4579,7 +4612,7 @@ export class WorldDestructionSystem {
         const rx = ip.x + Math.cos(a) * dist
         const rz = ip.z + Math.sin(a) * dist
         if (this.isInsideEpicenterClear(rx, rz)) continue
-        if (baseY > 0.15 && Math.abs(this.resolveTerrainFloorY(rx, rz, baseY) - baseY) > 0.35) continue
+        if (!this.externalCraterSurfaceFn && baseY > 0.15 && Math.abs(this.resolveTerrainFloorY(rx, rz, baseY) - baseY) > 0.35) continue
         const bw = 0.45 + r() * 0.72
         const bh = 0.24 + r() * 0.38
         const bd = 0.38 + r() * 0.62
@@ -4797,6 +4830,7 @@ export class WorldDestructionSystem {
     this.pendingFloorBroadphaseSync = false
     this.externalBaseHeightFn = null
     this.externalCraterHeightFn = null
+    this.externalCraterSurfaceFn = null
     this.epicenterClearPos = null
     this.epicenterClearRadius = 0
     for (const tb of this.boxes) {

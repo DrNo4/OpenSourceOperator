@@ -1727,12 +1727,12 @@ export class Effects {
   }
 
   /** Catastrophic secondary pressurized fuel drum fireball explosion! */
-  barrelExplosionVfx(pos: Vec) {
+  barrelExplosionVfx(pos: Vec, floorY = 0, skipGroundDecal = false, floorNormal?: Vec) {
     this.flashLight(pos, 0xff8c1c, 22, 22, 0.34)
     this.burst(pos, 0xff7a18, 56, 15)
     this.burst(pos, 0xffe484, 28, 9.5)
-    this.spawnSlabs(pos, _up, [0x261d19, 0xd95b1e, 0x2f3c46, 0xff7e1a], 16, 9.2, 1.18, 1.25)
-    this.spawnDebris(pos, _up, 0x28221e, 18, 8.8, 1.2)
+    this.spawnSlabs(pos, _up, [0x261d19, 0xd95b1e, 0x2f3c46, 0xff7e1a], 16, 9.2, 1.18, 1.25, floorY)
+    this.spawnDebris(pos, _up, 0x28221e, 18, 8.8, 1.2, floorY)
     // Bright rising fire core puffs
     for (let i = 0; i < 9; i++) {
       this.smoke(
@@ -1769,13 +1769,15 @@ export class Effects {
         },
       )
     }
-    this.addSurfaceDecal(new V(pos.x, 0.02, pos.z), _up, {
-      tile: 'blast_crater',
-      scaleX: 2.35,
-      scaleY: 2.35,
-      tint: 0xffffff,
-      glow: { startColor: 0xff7818, midColor: 0xb82406, intensity: 1.9, duration: 2.8 },
-    })
+    if (!skipGroundDecal) {
+      this.addSurfaceDecal(new V(pos.x, floorY + 0.03, pos.z), floorNormal ?? _up, {
+        tile: 'blast_crater',
+        scaleX: 2.35,
+        scaleY: 2.35,
+        tint: 0xffffff,
+        glow: { startColor: 0xff7818, midColor: 0xb82406, intensity: 1.9, duration: 2.8 },
+      })
+    }
     this.audio.explosion(pos)
   }
 
@@ -2999,12 +3001,12 @@ export class Effects {
     }
   }
 
-  rocketExplode(pos: Vec) {
+  rocketExplode(pos: Vec, floorY = 0, skipGroundDecal = false, floorNormal?: Vec) {
     this.audio.rocketExplode(pos)
     this.flashLight(pos, 0xff8824, 22, 24, 0.34)
     this.burst(pos, 0xff6e1c, 64, 16.5)
     this.burst(pos, 0xffe896, 30, 11)
-    this.spawnDebris(pos, _up, 0x3b3531, 20, 10.5, 1.55)
+    this.spawnDebris(pos, _up, 0x3b3531, 20, 10.5, 1.55, floorY)
     for (let i = 0; i < 9; i++) {
       this.smoke(
         pos
@@ -3039,12 +3041,14 @@ export class Effects {
         },
       )
     }
-    this.addSurfaceDecal(new V(pos.x, 0.02, pos.z), _up, {
-      tile: 'blast_crater',
-      scaleX: 2.6,
-      scaleY: 2.6,
-      tint: 0xffffff,
-    })
+    if (!skipGroundDecal) {
+      this.addSurfaceDecal(new V(pos.x, floorY + 0.03, pos.z), floorNormal ?? _up, {
+        tile: 'blast_crater',
+        scaleX: 2.6,
+        scaleY: 2.6,
+        tint: 0xffffff,
+      })
+    }
   }
 
   soldierFootstep(dist: number, sprint: boolean, heavy: boolean, pos?: Vec, surface: SurfaceType = 'sand') {
@@ -3191,12 +3195,12 @@ export class Effects {
     this.audio.grenadeBeep(urgent, pos)
   }
 
-  grenadeExplode(pos?: Vec) {
+  grenadeExplode(pos?: Vec, floorY = 0, floorNormal?: Vec) {
     this.audio.explosion(pos)
     if (pos) {
       // Blinding flash + incandescent fire core + rising billowing dark smoke & desert dirt column + wide blast crater!
       this.flashLight(pos, 0xff9428, 16, 18, 0.26)
-      this.spawnDebris(pos, _up, 0x3b3531, 14, 8.2, 1.35)
+      this.spawnDebris(pos, _up, 0x3b3531, 14, 8.2, 1.35, floorY)
       for (let i = 0; i < 6; i++) {
         this.smoke(
           pos
@@ -3231,7 +3235,7 @@ export class Effects {
           },
         )
       }
-      this.addSurfaceDecal(new V(pos.x, 0.02, pos.z), _up, {
+      this.addSurfaceDecal(new V(pos.x, floorY + 0.03, pos.z), floorNormal ?? _up, {
         tile: 'blast_crater',
         scaleX: 1.85,
         scaleY: 1.85,
@@ -3241,7 +3245,7 @@ export class Effects {
   }
 
   /** Heavy M-99 High Explosive concussive demolition VFX + expanding Mach shockwave dome & slab shower! */
-  heGrenadeExplode(pos: Vec, radius: number) {
+  heGrenadeExplode(pos: Vec, radius: number, floorY = 0) {
     this.audio.heGrenadeExplode(pos, radius)
     const rScale = Math.max(0.65, radius / 5.5)
     this.flashLight(
@@ -3296,6 +3300,7 @@ export class Effects {
       12.5 * Math.min(1.4, rScale),
       1.35 * Math.min(1.3, rScale),
       1.25,
+      floorY,
     )
     this.spawnDebris(
       pos.clone().add(new V(0, 0.4, 0)),
@@ -3304,6 +3309,7 @@ export class Effects {
       Math.min(32, Math.round(20 * rScale)),
       12 * rScale,
       1.5,
+      floorY,
     )
     const firePuffs = Math.min(14, Math.round(9 * rScale))
     for (let i = 0; i < firePuffs; i++) {
@@ -3953,12 +3959,12 @@ export class Effects {
   }
 
   /** Electric-violet Hawking collapse detonation when a Singularity pinches shut! */
-  singularityCollapse(pos: Vec, floorY = 0.02) {
+  singularityCollapse(pos: Vec, floorY = 0.02, floorNormal?: Vec) {
     this.audio.singularityCollapse(pos)
     this.flashLight(pos, 0xc864ff, 26, 26, 0.36)
     this.burst(pos, 0xd888ff, 44, 17.5)
     this.burst(pos, 0x6af4ff, 22, 13.5)
-    this.spawnDebris(pos, _up, 0x2c2236, 14, 11.2, 1.45)
+    this.spawnDebris(pos, _up, 0x2c2236, 14, 11.2, 1.45, floorY)
     for (let i = 0; i < 6; i++) {
       const ang = (i / 6) * Math.PI * 2
       _fxScratchA.set(
@@ -3994,8 +4000,8 @@ export class Effects {
         rise: 0.9,
       })
     }
-    _fxScratchA.set(pos.x, floorY + 0.02, pos.z)
-    this.addSurfaceDecal(_fxScratchA, _up, {
+    _fxScratchA.set(pos.x, floorY + 0.03, pos.z)
+    this.addSurfaceDecal(_fxScratchA, floorNormal ?? _up, {
       tile: 'blast_crater',
       scaleX: 2.75,
       scaleY: 2.75,

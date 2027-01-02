@@ -706,11 +706,20 @@ test('Sector 06 hardening invariants: distant explosions never launch resting co
     const rayAfterRepair = g.ray(new V(-14, 2.8, 173), new V(0, 0, -1), 9)
     const carveAfterRepair = g.destruction.applyCarve(wallPt, 4.5, 'he')
 
-    // Verify Minor POI noCarve & slabGroup carveFloorOnly + JDAM hides slabGroup!
-    let poiAllNoCarve = true
-    ow.pois[0].intactRoot.traverse((o) => {
-      if ('isMesh' in o && o.isMesh && !o.userData.noCarve) poiAllNoCarve = false
+    // Verify Minor POI carvable/noCarve invariants (crashed_pod & HLOD proxies stay noCarve while roadblock/watchtower/supply_cache are carvable!) & slabGroup carveFloorOnly + JDAM hides slabGroup!
+    const podPoi = ow.pois.find((p) => p.blueprint.kind === 'crashed_pod')!
+    let poiProtectedNoCarve = true
+    podPoi.intactRoot.traverse((o) => {
+      if ('isMesh' in o && o.isMesh && !o.userData.noCarve) poiProtectedNoCarve = false
     })
+    for (const p of ow.pois) {
+      p.hlodRoot.traverse((o) => {
+        if ('isMesh' in o && o.isMesh && !o.userData.noCarve) poiProtectedNoCarve = false
+      })
+    }
+    const structuralPoisCarvable = ow.pois
+      .filter((p) => p.blueprint.kind !== 'crashed_pod')
+      .every((p) => p.carvableBoxes.length > 0)
     let slabFloorOnly = true
     dustCell.slabGroup.traverse((o) => {
       if ('isMesh' in o && o.isMesh && !o.userData.carveFloorOnly) slabFloorOnly = false
@@ -833,7 +842,8 @@ test('Sector 06 hardening invariants: distant explosions never launch resting co
       rayThroughBreachAfterReturnHit: !!rayThroughBreachAfterReturn,
       rayAfterRepairHit: !!rayAfterRepair,
       carveAfterRepairWalls: carveAfterRepair.wallsBreached,
-      poiAllNoCarve,
+      poiProtectedNoCarve,
+      structuralPoisCarvable,
       slabFloorOnly,
       slabHiddenOnJdam,
       novaCenterElev,
@@ -879,7 +889,8 @@ test('Sector 06 hardening invariants: distant explosions never launch resting co
   expect(res.rayThroughBreachAfterReturnHit).toBe(false)
   expect(res.rayAfterRepairHit).toBe(true)
   expect(res.carveAfterRepairWalls).toBeGreaterThan(0)
-  expect(res.poiAllNoCarve).toBe(true)
+  expect(res.poiProtectedNoCarve).toBe(true)
+  expect(res.structuralPoisCarvable).toBe(true)
   expect(res.slabFloorOnly).toBe(true)
   expect(res.slabHiddenOnJdam).toBe(true)
 
@@ -2799,4 +2810,276 @@ test('Hardening H1–H10: VX-Skiff/Drop-Pod weapon isolation, Harvester eviction
   expect(res.h7CrateredQrfDropped).toBe(true)
   expect(res.h8BarrelAndCoverParity).toBe(true)
   expect(res.h10WraparoundClean).toBe(true)
+})
+
+test('Sector 06 crater visual & structural destruction pass: GPU terrain crater heat/cooling, 64x64 small-blast cratering, watchtower/citadel/roadblock/landmark collapse, scatter blast clearance & reset, mortar base cratering & cutout skirt exclusion', async ({
+  page,
+}) => {
+  await page.route('**/simulation', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<div id="markers"></div>' }),
+  )
+  await page.goto('/simulation')
+
+  const res = await page.evaluate(async () => {
+    const harnessUrl = '/tests/harness.ts'
+    const tfUrl = '/src/world/terrainField.ts'
+    const { createSandbox, V }: typeof import('./harness') = await import(harnessUrl)
+    const { sampleTerrainHeight }: typeof import('../src/world/terrainField') = await import(tfUrl)
+
+    const g = await createSandbox()
+    g.setSeed(9606)
+    g.settings.god = true
+    g.settings.hostile = false
+    g.setMode('openworld')
+    g.settings.god = true
+    g.settings.hostile = false
+    g.settings.syndicateAggression = 'off'
+
+    const ow = g.sector.openWorld!
+    const gPriv = g as unknown as {
+      detonateHeGrenade: (pt: typeof V.prototype, r?: number, fromPlayer?: boolean) => void
+      triggerNovaVaporization: (
+        pt: typeof V.prototype,
+        r: number,
+        opts: { mega: boolean; fromPlayer: boolean; fromAirstrike: boolean },
+      ) => void
+      applyStructuralDestruction: (
+        pt: typeof V.prototype,
+        r: number,
+        mode: 'he' | 'nova',
+        opts?: { playCrumbleAudio?: boolean },
+      ) => { groundCratered: boolean; wallsBreached: number; collapsed: number }
+    }
+
+    const run = (ticks: number) => {
+      for (let i = 0; i < ticks; i++) g.tick()
+    }
+    const teleport = (x: number, z: number) => {
+      const y = ow.terrain.sampleHeightWithCraters(x, z)
+      g.player.setTranslation(new V(x, y + 0.93, z), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      ow.updateStreaming(new V(x, y, z), undefined, undefined, true)
+    }
+
+    // 1. GPU Terrain Crater Registry + Heat Cooling + Small M-RPG/Barrel 64x64 Cratering + Sloped Surface Normals!
+    const openX = 24
+    const openZ = 284
+    teleport(openX, openZ + 18)
+    run(2)
+    const ver0 = ow.terrain.craterVersion
+    const novaY = sampleTerrainHeight(openX, openZ)
+    gPriv.triggerNovaVaporization(new V(openX, novaY + 0.2, openZ), 9.5, {
+      mega: true,
+      fromPlayer: true,
+      fromAirstrike: true,
+    })
+    const mrpgX = openX + 20
+    const mrpgZ = openZ
+    const mrpgBaseY = sampleTerrainHeight(mrpgX, mrpgZ)
+    const mrpgRes = gPriv.applyStructuralDestruction(new V(mrpgX, mrpgBaseY + 0.25, mrpgZ), 2.45, 'he', {
+      playCrumbleAudio: false,
+    })
+    const barrelX = openX + 30
+    const barrelZ = openZ
+    const barrelBaseY = sampleTerrainHeight(barrelX, barrelZ)
+    const barrelRes = gPriv.applyStructuralDestruction(new V(barrelX, barrelBaseY + 0.25, barrelZ), 1.95, 'he', {
+      playCrumbleAudio: false,
+    })
+    const heX = openX + 13
+    const heZ = openZ - 14
+    gPriv.detonateHeGrenade(new V(heX, sampleTerrainHeight(heX, heZ) + 0.3, heZ), 5.2, false)
+    const gpuCountFresh = ow.terrain.activeGpuCraterCount
+    const heatFresh = ow.terrain.maxActiveCraterHeat
+    const verAfterStamp = ow.terrain.craterVersion
+    const mrpgDepth = mrpgBaseY - ow.terrain.sampleHeightWithCraters(mrpgX, mrpgZ)
+    const barrelDepth = barrelBaseY - ow.terrain.sampleHeightWithCraters(barrelX, barrelZ)
+    const novaSlopeSurf = ow.terrain.sampleSurfaceWithCraters(openX + 4.5, openZ)
+    const novaSlopeNonVertical = novaSlopeSurf.inside && Math.hypot(novaSlopeSurf.nx, novaSlopeSurf.nz) > 0.12
+    const rubbleCountAfterHe = g.destruction.rubbleClusterCount
+    run(90) // ~1.5s cooling
+    const heatAfterCool = ow.terrain.maxActiveCraterHeat
+
+    // 2. Minor POI Watchtower blast underneath -> collapses shaft + upper guardhouse cab, hides beacon, does NOT false-collapse dehydrated POIs!
+    const wt = ow.pois.find((p) => p.blueprint.kind === 'watchtower')!
+    const otherWt = ow.pois.find((p) => p.blueprint.kind === 'watchtower' && p !== wt)!
+    teleport(wt.center.x + 16, wt.center.z + 16)
+    run(4)
+    const wtStreamed = wt.streamed
+    const otherWtDehydrated = !otherWt.streamed
+    const collapsesBeforeWt = g.destruction.collapseCount
+    gPriv.detonateHeGrenade(new V(wt.center.x, wt.groundY + 0.4, wt.center.z + 1.0), 5.5, false)
+    run(6)
+    const wtCollapsesAdded = g.destruction.collapseCount - collapsesBeforeWt
+    const wtBeaconHidden = wt.carvableBoxes.some(
+      (b) => b.visualOnly && (b.attachedObjects?.length ?? 0) > 0 && b.attachedObjects!.every((o) => !o.visible),
+    )
+
+    // 3. Roadblock Gantry + Corridor Overpass structural collapse!
+    const rb = ow.pois.find((p) => p.blueprint.kind === 'roadblock')!
+    teleport(rb.center.x, rb.center.z + 18)
+    run(4)
+    const collapsesBeforeRb = g.destruction.collapseCount
+    gPriv.triggerNovaVaporization(new V(rb.center.x - 8.5, rb.groundY + 1.0, rb.center.z - 2.2), 6.5, {
+      mega: false,
+      fromPlayer: true,
+      fromAirstrike: false,
+    })
+    run(4)
+    const rbCollapsesAdded = g.destruction.collapseCount - collapsesBeforeRb
+
+    const overpass = ow.landmarks.find((l) => l.blueprint.kind === 'overpass')!
+    teleport(overpass.center.x, overpass.center.z + 22)
+    run(4)
+    const collapsesBeforeOv = g.destruction.collapseCount
+    gPriv.triggerNovaVaporization(new V(overpass.center.x, overpass.groundY + 1.5, overpass.center.z), 12.0, {
+      mega: true,
+      fromPlayer: true,
+      fromAirstrike: true,
+    })
+    run(4)
+    const ovCollapsesAdded = g.destruction.collapseCount - collapsesBeforeOv
+
+    // 4. Citadel Twin Watchtower (Overlord) blast at base -> collapses upper cab & hides beacon/banner/floodlight!
+    const ovBase = ow.streamer.getBase('overlord')!
+    const twCab = ovBase.carvableBoxes.find((b) => b.visualOnly && (b.attachedObjects?.length ?? 0) >= 3)!
+    teleport(twCab.x, twCab.z + 18)
+    run(5)
+    const collapsesBeforeCitadelTw = g.destruction.collapseCount
+    gPriv.detonateHeGrenade(new V(twCab.x, ovBase.padY + 1.0, twCab.z), 6.0, false)
+    run(4)
+    const citadelTwCollapsed =
+      g.destruction.collapseCount > collapsesBeforeCitadelTw &&
+      twCab.attachedObjects!.every((o) => !o.visible)
+
+    // 5. Desert Scatter Blast Clearance + Restore on clearBattlefieldCraters!
+    const scatterAny = ow.scatter as unknown as {
+      chunks: Array<{
+        cx: number
+        cz: number
+        boulders: Array<{ x: number; y: number; z: number }>
+        boulderDestroyed: Uint8Array | null
+        colliders: Array<unknown | null>
+      }>
+    }
+    const sampleChunk = scatterAny.chunks.find((c) => c.boulders.length > 0)!
+    const sampleBoulder = sampleChunk.boulders[0]
+    teleport(sampleBoulder.x + 12, sampleBoulder.z + 12)
+    run(4)
+    const scatterHit = ow.scatter.applyBlast(new V(sampleBoulder.x, sampleBoulder.y, sampleBoulder.z), 8.0, 'nova')
+    const boulderColliderCleared = sampleChunk.colliders[0] === null && sampleChunk.boulderDestroyed?.[0] === 1
+
+    // 6. Mortar Battery shelling a hostile base craters & breaches inside the base (no longer skipped!)
+    const dust = ow.streamer.getBase('dustgate')!
+    teleport(dust.center.x, dust.center.z + 24)
+    run(4)
+    const dustImpactPt = new V(dust.center.x - 13.5, dust.padY + 0.1, dust.center.z + 8)
+    const gpuBeforeMortar = ow.terrain.activeGpuCraterCount
+    const dustYBeforeMortar = ow.terrain.sampleHeightWithCraters(dustImpactPt.x, dustImpactPt.z)
+    ow.events.launchMortarShell('friendly', new V(dust.center.x, dust.padY + 40, dust.center.z + 60), dustImpactPt, 0.15, 7.5, 95)
+    run(18)
+    const mortarCrateredBase =
+      ow.terrain.activeGpuCraterCount > gpuBeforeMortar &&
+      ow.terrain.sampleHeightWithCraters(dustImpactPt.x, dustImpactPt.z) < dustYBeforeMortar - 0.3
+
+    // 7. Chunk-boundary Dustgate Nova cutout excludes interior drop-skirt quads (no vertical wall slicing crater!)
+    g.runDirectorAction('dustgate', 'crater_nova')
+    run(3)
+    const terrainAny = ow.terrain as unknown as {
+      chunks: Array<{
+        minX: number
+        minZ: number
+        cutouts: Array<{ cx: number; cz: number; radius: number }>
+        mesh: { geometry: { attributes: { position: { array: Float32Array } }; index: { array: Uint16Array | Uint32Array } } }
+      }>
+    }
+    const dustChunks = terrainAny.chunks.filter((c) => c.cutouts.length > 0 && c.minZ === 128)
+    let interiorSkirtTrisFound = 0
+    for (const ch of dustChunks) {
+      const pos = ch.mesh.geometry.attributes.position.array
+      const idx = ch.mesh.geometry.index.array
+      for (let i = 0; i < idx.length; i += 3) {
+        const i0 = idx[i] * 3
+        const i1 = idx[i + 1] * 3
+        const i2 = idx[i + 2] * 3
+        const minY = Math.min(pos[i0 + 1], pos[i1 + 1], pos[i2 + 1])
+        const maxY = Math.max(pos[i0 + 1], pos[i1 + 1], pos[i2 + 1])
+        // Vertical drop-skirt triangle drops by ~2.6m straight down along x=0
+        if (maxY - minY > 1.8) {
+          const mx = (pos[i0] + pos[i1] + pos[i2]) / 3
+          const mz = (pos[i0 + 2] + pos[i1 + 2] + pos[i2 + 2]) / 3
+          if (Math.hypot(mx - dust.center.x, mz - dust.center.z) < dust.novaHoleRadius - 0.5) {
+            interiorSkirtTrisFound++
+          }
+        }
+      }
+    }
+
+    // 8. Save/Load restores GPU craters cleanly, and clearBattlefieldCraters resets GPU craters + scatter!
+    const saved = g.exportOpenWorldSave()!
+    const savedCraterCount = saved.craters.length
+    g.clearBattlefieldCraters()
+    const gpuAfterClear = ow.terrain.activeGpuCraterCount
+    const scatterRestoredAfterClear = sampleChunk.boulderDestroyed === null
+    const reloadOk = g.loadOpenWorld(saved)
+    run(4)
+    const gpuAfterReload = ow.terrain.activeGpuCraterCount
+
+    return {
+      verIncremented: verAfterStamp > ver0,
+      gpuCountFresh,
+      heatFresh,
+      heatAfterCool,
+      mrpgCratered: mrpgRes.groundCratered,
+      barrelCratered: barrelRes.groundCratered,
+      mrpgDepth,
+      barrelDepth,
+      novaSlopeNonVertical,
+      rubbleCountAfterHe,
+      wtStreamed,
+      otherWtDehydrated,
+      wtCollapsesAdded,
+      wtBeaconHidden,
+      rbCollapsesAdded,
+      ovCollapsesAdded,
+      citadelTwCollapsed,
+      scatterBouldersDestroyed: scatterHit.bouldersDestroyed,
+      boulderColliderCleared,
+      mortarCrateredBase,
+      dustChunksChecked: dustChunks.length,
+      interiorSkirtTrisFound,
+      savedCraterCount,
+      gpuAfterClear,
+      scatterRestoredAfterClear,
+      reloadOk,
+      gpuAfterReload,
+    }
+  })
+
+  expect(res.verIncremented).toBe(true)
+  expect(res.gpuCountFresh).toBeGreaterThanOrEqual(3)
+  expect(res.heatFresh).toBeGreaterThan(0.9)
+  expect(res.heatAfterCool).toBeLessThan(res.heatFresh - 0.1)
+  expect(res.mrpgCratered).toBe(true)
+  expect(res.barrelCratered).toBe(true)
+  expect(res.mrpgDepth).toBeGreaterThan(0.4)
+  expect(res.barrelDepth).toBeGreaterThan(0.35)
+  expect(res.novaSlopeNonVertical).toBe(true)
+  expect(res.rubbleCountAfterHe).toBeGreaterThan(0)
+  expect(res.wtStreamed).toBe(true)
+  expect(res.otherWtDehydrated).toBe(true)
+  expect(res.wtCollapsesAdded).toBeGreaterThanOrEqual(2)
+  expect(res.wtBeaconHidden).toBe(true)
+  expect(res.rbCollapsesAdded).toBeGreaterThanOrEqual(1)
+  expect(res.ovCollapsesAdded).toBeGreaterThanOrEqual(1)
+  expect(res.citadelTwCollapsed).toBe(true)
+  expect(res.scatterBouldersDestroyed).toBeGreaterThanOrEqual(1)
+  expect(res.boulderColliderCleared).toBe(true)
+  expect(res.mortarCrateredBase).toBe(true)
+  expect(res.dustChunksChecked).toBe(2)
+  expect(res.interiorSkirtTrisFound).toBe(0)
+  expect(res.savedCraterCount).toBeGreaterThan(0)
+  expect(res.gpuAfterClear).toBe(0)
+  expect(res.scatterRestoredAfterClear).toBe(true)
+  expect(res.reloadOk).toBe(true)
+  expect(res.gpuAfterReload).toBeGreaterThan(0)
 })

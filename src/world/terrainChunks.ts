@@ -1,7 +1,13 @@
 import * as T from 'three'
 import R from '@dimforge/rapier3d-compat'
 import { V, type Vec } from '../art'
-import { enhanceWorldSurfaceMaterial } from '../shaders'
+import {
+  MAX_GPU_BASE_CUTOUTS,
+  MAX_GPU_TERRAIN_CRATERS,
+  TERRAIN_CRATER_TEX_H,
+  TERRAIN_CRATER_TEX_W,
+  enhanceWorldSurfaceMaterial,
+} from '../shaders'
 import {
   OPEN_WORLD_CHUNK_GRID,
   OPEN_WORLD_CHUNK_SIZE,
@@ -25,6 +31,13 @@ export type TerrainCutoutCircle = {
   cx: number
   cz: number
   radius: number
+  heat?: number
+}
+
+type GpuTerrainCrater = TerrainCraterStamp & {
+  heat: number
+  seed: number
+  baseY: number
 }
 
 export type TerrainChunkStats = {
@@ -37,6 +50,8 @@ export type TerrainChunkStats = {
 }
 
 const LOD_RES: readonly [number, number, number] = [32, 16, 8]
+const CRATER_LOD_RES: readonly [number, number, number] = [96, 32, 16]
+const CRATER_PHYS_RES = 64
 const LOD0_DIST = 235
 const LOD1_DIST = 510
 const HYSTERESIS = 22
@@ -44,6 +59,17 @@ const MAX_CRATERS_PER_CHUNK = 24
 const MAX_CRATER_RADIUS = 26
 const MAX_ACTIVE_HEIGHTFIELDS = 16
 const SKIRT_DROP = 2.6
+
+function craterSeedFor(x: number, z: number, radius: number): number {
+  const raw = Math.abs(Math.sin(x * 12.9898 + z * 78.233 + radius * 37.719) * 43758.5453)
+  return (raw % 97.3) + 0.7
+}
+
+function evalTerrainHeRimFactor(dx: number, dz: number, seed: number): number {
+  const ang = dx * dx + dz * dz > 1e-12 ? Math.atan2(dz, dx) : 0
+  const j = Math.sin(ang * 3 + seed * 0.8) * 0.032 + Math.sin(ang * 5 + seed * 1.7) * 0.024
+  return 0.94 + j
+}
 
 type ChunkState = {
   gx: number
@@ -64,6 +90,8 @@ type ChunkState = {
   pendingBroadphaseSync: boolean
   physicsLastTouch: number
   baseHeights: Float64Array | null
+  baseHeights64: Float64Array | null
+  baseHeights96: Float64Array | null
   baseNormals: Float32Array | null
   baseColors: Float32Array | null
 }
@@ -72,6 +100,7 @@ const _tmpNrm = new V()
 const _tmpReg = { sunstone: 0, redrock: 0, alkali: 0, ironspine: 0 }
 const _tmpMatW = { r: 1, g: 0, b: 0, a: 0 }
 const _tmpCrater = { dy: 0, scorch: 0, obsidian: 0 }
+const _tmpSurface = { y: 0, nx: 0, ny: 1, nz: 0, inside: false }
 
 /**
  * Industry-standard Chunked Terrain Grid (`10×10` chunks of `128m × 128m` = `1,280m × 1,280m`):
@@ -84,7 +113,14 @@ export class TerrainChunkManager {
   readonly root = new T.Group()
   readonly material: T.MeshStandardMaterial
   readonly splatTexture: T.DataTexture
+  readonly craterTexture: T.DataTexture
+  private readonly craterDataBuf = new Float32Array(TERRAIN_CRATER_TEX_W * TERRAIN_CRATER_TEX_H * 4)
+  private readonly uCraterCount = { value: 0 }
+  private readonly uCutoutCount = { value: 0 }
   private readonly uTerrainTime = { value: 0 }
+  private gpuCraters: GpuTerrainCrater[] = []
+  private gpuCutouts: { cx: number; cz: number; radius: number; heat: number }[] = []
+  private _craterVersion = 0
   private chunks: ChunkState[] = []
   private chunkMap = new Map<string, ChunkState>()
   private colliderHandles = new Set<number>()
@@ -92,6 +128,22 @@ export class TerrainChunkManager {
   private readonly _desiredPhysics = new Set<ChunkState>()
   private readonly _nonDesiredMounted: ChunkState[] = []
   private frameCounter = 0
+
+  get craterVersion(): number {
+    return this._craterVersion
+  }
+
+  get activeGpuCraterCount(): number {
+    return this.gpuCraters.length
+  }
+
+  get maxActiveCraterHeat(): number {
+    let m = 0
+    for (let i = 0; i < this.gpuCraters.length; i++) {
+      if (this.gpuCraters[i].heat > m) m = this.gpuCraters[i].heat
+    }
+    return m
+  }
 
   constructor(
     parent: T.Object3D,
@@ -112,6 +164,22 @@ export class TerrainChunkManager {
     this.splatTexture.wrapT = T.ClampToEdgeWrapping
     this.splatTexture.needsUpdate = true
 
+    // GPU per-pixel crater & base-cutout DataTexture (128×4 RGBA FloatType: obsidian bowls, jagged HE scorch, cooling heat)
+    this.craterTexture = new T.DataTexture(
+      this.craterDataBuf,
+      TERRAIN_CRATER_TEX_W,
+      TERRAIN_CRATER_TEX_H,
+      T.RGBAFormat,
+      T.FloatType,
+    )
+    this.craterTexture.minFilter = T.NearestFilter
+    this.craterTexture.magFilter = T.NearestFilter
+    this.craterTexture.wrapS = T.ClampToEdgeWrapping
+    this.craterTexture.wrapT = T.ClampToEdgeWrapping
+    this.craterTexture.generateMipmaps = false
+    this.craterTexture.flipY = false
+    this.craterTexture.needsUpdate = true
+
     this.material = new T.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
@@ -123,6 +191,9 @@ export class TerrainChunkManager {
     enhanceWorldSurfaceMaterial(this.material, 'terrain', {
       splatMap: this.splatTexture,
       uTime: this.uTerrainTime,
+      craterTex: this.craterTexture,
+      uCraterCount: this.uCraterCount,
+      uCutoutCount: this.uCutoutCount,
     })
 
     for (let gz = 0; gz < OPEN_WORLD_CHUNK_GRID; gz++) {
@@ -159,6 +230,8 @@ export class TerrainChunkManager {
           pendingBroadphaseSync: false,
           physicsLastTouch: 0,
           baseHeights: null,
+          baseHeights64: null,
+          baseHeights96: null,
           baseNormals: null,
           baseColors: null,
         }
@@ -336,6 +409,42 @@ export class TerrainChunkManager {
     return heights
   }
 
+  /** Lazily cache exact immutable 65×65 physics (2.0m) base heights ONLY on cratered/cutout chunks! */
+  private ensureBaseHeights64(ch: ChunkState): Float64Array {
+    if (ch.baseHeights64) return ch.baseHeights64
+    const res = CRATER_PHYS_RES
+    const n = res + 1
+    const step = OPEN_WORLD_CHUNK_SIZE / res
+    const heights = new Float64Array(n * n)
+    for (let iz = 0; iz <= res; iz++) {
+      const wz = ch.minZ + iz * step
+      const rowBase = iz * n
+      for (let ix = 0; ix <= res; ix++) {
+        heights[rowBase + ix] = sampleTerrainHeight(ch.minX + ix * step, wz)
+      }
+    }
+    ch.baseHeights64 = heights
+    return heights
+  }
+
+  /** Lazily cache exact immutable 97×97 high-res visual (1.33m) base heights ONLY on cratered/cutout LOD0 chunks! */
+  private ensureBaseHeights96(ch: ChunkState): Float64Array {
+    if (ch.baseHeights96) return ch.baseHeights96
+    const res = CRATER_LOD_RES[0]
+    const n = res + 1
+    const step = OPEN_WORLD_CHUNK_SIZE / res
+    const heights = new Float64Array(n * n)
+    for (let iz = 0; iz <= res; iz++) {
+      const wz = ch.minZ + iz * step
+      const rowBase = iz * n
+      for (let ix = 0; ix <= res; ix++) {
+        heights[rowBase + ix] = sampleTerrainHeight(ch.minX + ix * step, wz)
+      }
+    }
+    ch.baseHeights96 = heights
+    return heights
+  }
+
   /** Lazily cache immutable 33×33 LOD0 base normals & pre-scorch albedo RGB (reused across craters & LOD swaps). */
   private ensureBaseVisuals(ch: ChunkState): {
     heights: Float64Array
@@ -392,6 +501,34 @@ export class TerrainChunkManager {
     return h
   }
 
+  /** Exact terrain height + upward surface normal + crater-interior flag at `(x, z)` for rubble & barrier conforming! */
+  sampleSurfaceWithCraters(
+    x: number,
+    z: number,
+  ): { y: number; nx: number; ny: number; nz: number; inside: boolean } {
+    const ch = this.getChunk(this.chunkGx(x), this.chunkGz(z))
+    const baseH = sampleTerrainHeight(x, z)
+    let dy = 0
+    if (ch && ch.craters.length > 0) {
+      dy = this.computeCraterOffset(ch, x, z, _tmpCrater).dy
+    }
+    const y = baseH + dy
+    const eps = 0.35
+    const hL = this.sampleHeightWithCraters(x - eps, z)
+    const hR = this.sampleHeightWithCraters(x + eps, z)
+    const hD = this.sampleHeightWithCraters(x, z - eps)
+    const hU = this.sampleHeightWithCraters(x, z + eps)
+    const gx = (hR - hL) / (2 * eps)
+    const gz = (hU - hD) / (2 * eps)
+    const invL = 1 / Math.hypot(gx, 1, gz)
+    _tmpSurface.y = y
+    _tmpSurface.nx = -gx * invL
+    _tmpSurface.ny = invL
+    _tmpSurface.nz = -gz * invL
+    _tmpSurface.inside = dy < -0.05
+    return _tmpSurface
+  }
+
   private computeCraterOffset(
     ch: ChunkState,
     x: number,
@@ -406,27 +543,37 @@ export class TerrainChunkManager {
       const c = craters[i]
       const dx = x - c.x
       const dz = z - c.z
-      const outer = c.radius * 1.28
+      const outer = c.radius * (c.mode === 'nova' ? 1.05 : 1.56)
       const dSq = dx * dx + dz * dz
       if (dSq >= outer * outer) continue
       const d = Math.sqrt(dSq)
-      const u = d / c.radius
-      if (u < 1.0) {
-        // Parabolic / spherical crater bowl
-        const bowl = c.mode === 'nova' ? Math.sqrt(Math.max(0, 1 - u * u)) : (1 - u * u) * (1 - u * u * 0.25)
-        const dep = -c.depth * bowl
-        if (dep < dy) dy = dep
-        if (c.mode === 'nova') {
-          obsidian = Math.max(obsidian, Math.min(1, (1 - u * 0.65) * 1.25))
-        } else {
-          scorch = Math.max(scorch, Math.min(1, (1 - u * 0.55) * 1.15))
+      if (c.mode === 'nova') {
+        const u = d / c.radius
+        if (u < 1.0) {
+          // Forever War exact constant-curvature spherical cap vaporization (smooth crisp beveled lip, zero vertical cliff sawtooth!)
+          const rCap = (c.radius * c.radius + c.depth * c.depth) / Math.max(0.001, 2 * c.depth)
+          const yCap = rCap - c.depth
+          const dep = Math.min(0, yCap - Math.sqrt(Math.max(1e-4, rCap * rCap - dSq)))
+          if (dep < dy) dy = dep
+          obsidian = Math.max(obsidian, Math.min(1, (1 - u * 0.5) * 1.25))
         }
       } else {
-        // Raised blasted earthen ejecta rim
-        const rimT = 1 - (u - 1.0) / 0.28
-        const rim = rimT * rimT * (3 - 2 * rimT) * c.depth * (c.mode === 'nova' ? 0.14 : 0.2)
-        dy += rim
-        scorch = Math.max(scorch, rimT * 0.52)
+        const seed = craterSeedFor(c.x, c.z, c.radius)
+        const effR = Math.max(0.25, c.radius * evalTerrainHeRimFactor(dx, dz, seed))
+        const u = d / effR
+        if (u < 1.0) {
+          // Smooth C1-continuous concave blast pit (zero lip step-discontinuity -> zero polygon sawtooth!)
+          const t = 1 - u * u
+          const dep = -c.depth * t * (0.44 + 0.56 * t)
+          if (dep < dy) dy = dep
+          scorch = Math.max(scorch, Math.min(1, (1 - u * 0.45) * 1.2))
+        } else if (u < 1.52) {
+          // Broad C1-continuous natural blasted-earth ejecta berm (0 at u=1.0, smooth peak at u=1.17, 0 at u=1.52)
+          const bT = (u - 1.0) / 0.52
+          const mound = 4 * bT * (1 - bT) * (1 - bT)
+          dy += mound * c.depth * 0.22
+          scorch = Math.max(scorch, (1 - bT) * 0.72)
+        }
       }
     }
     out.dy = dy
@@ -440,14 +587,39 @@ export class TerrainChunkManager {
       const c = ch.cutouts[i]
       const dx = x - c.cx
       const dz = z - c.cz
-      if (dx * dx + dz * dz < c.radius * c.radius) return true
+      // Cut terrain out to `c.radius + 0.85` so innermost kept vertices stay >= `c.radius - 0.09`
+      // while the 64-segment circular obsidian collar covers cleanly out to `c.radius + 3.2` — ZERO rim poke-through!
+      const rCut = c.radius + 0.85
+      if (dx * dx + dz * dz < rCut * rCut) return true
+    }
+    return false
+  }
+
+  private isVertexNearCraterOrCutout(ch: ChunkState, wx: number, wz: number, step: number): boolean {
+    const padStep = step * 1.5 + 2.0
+    for (let i = 0; i < ch.craters.length; i++) {
+      const c = ch.craters[i]
+      const lim = c.radius * 1.88 + padStep
+      const dx = wx - c.x
+      const dz = wz - c.z
+      if (dx * dx + dz * dz <= lim * lim) return true
+    }
+    for (let i = 0; i < ch.cutouts.length; i++) {
+      const cut = ch.cutouts[i]
+      const lim = cut.radius + 6.5 + padStep
+      const dx = wx - cut.cx
+      const dz = wz - cut.cz
+      if (dx * dx + dz * dz <= lim * lim) return true
     }
     return false
   }
 
   /** Build seam-free skirted LOD chunk mesh (`res×res` interior quads + 4 edge drop skirts). */
   private rebuildChunkMesh(ch: ChunkState) {
-    const res = LOD_RES[ch.lod]
+    const hasCraters = ch.craters.length > 0
+    const hasCutouts = ch.cutouts.length > 0
+    const highRes = hasCraters || hasCutouts
+    const res = highRes ? CRATER_LOD_RES[ch.lod] : LOD_RES[ch.lod]
     const n = res + 1
     const step = OPEN_WORLD_CHUNK_SIZE / res
     const topVertCount = n * n
@@ -458,16 +630,18 @@ export class TerrainChunkManager {
     const normals = new Float32Array(totalVerts * 3)
     const colors = new Float32Array(totalVerts * 3)
     const uvs = new Float32Array(totalVerts * 2)
+    const craterProx = new Float32Array(totalVerts)
 
-    const useCache = res === LOD_RES[0] || !!(ch.baseNormals && ch.baseColors && ch.baseHeights)
+    const baseRes = LOD_RES[0]
+    const baseN = baseRes + 1
+    const useCache =
+      res >= baseRes || !!(ch.baseNormals && ch.baseColors && ch.baseHeights)
     const cached = useCache ? this.ensureBaseVisuals(ch) : null
-    const baseN = LOD_RES[0] + 1
-    const stride = LOD_RES[0] / res
-    const hasCraters = ch.craters.length > 0
+    const heightsHi = res === CRATER_LOD_RES[0] ? this.ensureBaseHeights96(ch) : null
+    const nHi = CRATER_LOD_RES[0] + 1
 
     for (let iz = 0; iz <= res; iz++) {
       const wz = ch.minZ + iz * step
-      const srcRow = iz * stride * baseN
       for (let ix = 0; ix <= res; ix++) {
         const wx = ch.minX + ix * step
         const vi = iz * n + ix
@@ -475,8 +649,62 @@ export class TerrainChunkManager {
         let cr: number
         let cg: number
         let cb: number
-        if (cached) {
-          const svi = srcRow + ix * stride
+        if (heightsHi && cached) {
+          // Adaptive 96×96 (1.33m) cratered/cutout LOD0: ultra-smooth crater curvature + fast bilinear base colors/normals
+          h = heightsHi[iz * nHi + ix]
+          const gx = (ix * baseRes) / res
+          const gz = (iz * baseRes) / res
+          const x0 = Math.min(baseRes, Math.floor(gx))
+          const z0 = Math.min(baseRes, Math.floor(gz))
+          const x1 = Math.min(baseRes, x0 + 1)
+          const z1 = Math.min(baseRes, z0 + 1)
+          const tx = gx - x0
+          const tz = gz - z0
+          const w00 = (1 - tx) * (1 - tz)
+          const w10 = tx * (1 - tz)
+          const w01 = (1 - tx) * tz
+          const w11 = tx * tz
+          const i00 = (z0 * baseN + x0) * 3
+          const i10 = (z0 * baseN + x1) * 3
+          const i01 = (z1 * baseN + x0) * 3
+          const i11 = (z1 * baseN + x1) * 3
+          const nx =
+            cached.normals[i00] * w00 +
+            cached.normals[i10] * w10 +
+            cached.normals[i01] * w01 +
+            cached.normals[i11] * w11
+          const ny =
+            cached.normals[i00 + 1] * w00 +
+            cached.normals[i10 + 1] * w10 +
+            cached.normals[i01 + 1] * w01 +
+            cached.normals[i11 + 1] * w11
+          const nz =
+            cached.normals[i00 + 2] * w00 +
+            cached.normals[i10 + 2] * w10 +
+            cached.normals[i01 + 2] * w01 +
+            cached.normals[i11 + 2] * w11
+          const nLen = Math.hypot(nx, ny, nz) || 1
+          normals[vi * 3] = nx / nLen
+          normals[vi * 3 + 1] = ny / nLen
+          normals[vi * 3 + 2] = nz / nLen
+          cr =
+            cached.colors[i00] * w00 +
+            cached.colors[i10] * w10 +
+            cached.colors[i01] * w01 +
+            cached.colors[i11] * w11
+          cg =
+            cached.colors[i00 + 1] * w00 +
+            cached.colors[i10 + 1] * w10 +
+            cached.colors[i01 + 1] * w01 +
+            cached.colors[i11 + 1] * w11
+          cb =
+            cached.colors[i00 + 2] * w00 +
+            cached.colors[i10 + 2] * w10 +
+            cached.colors[i01 + 2] * w01 +
+            cached.colors[i11 + 2] * w11
+        } else if (cached) {
+          const stride = baseRes / res
+          const svi = iz * stride * baseN + ix * stride
           h = cached.heights[svi]
           normals[vi * 3] = cached.normals[svi * 3]
           normals[vi * 3 + 1] = cached.normals[svi * 3 + 1]
@@ -511,16 +739,21 @@ export class TerrainChunkManager {
         if (hasCraters) {
           const co = this.computeCraterOffset(ch, wx, wz, _tmpCrater)
           h += co.dy
+          // Deep linear software-mode vertex fallback (hardware GPU shader renders full per-pixel obsidian & soot!)
           if (co.scorch > 0) {
-            cr = cr * (1 - co.scorch * 0.74) + 0.14 * co.scorch * 0.74
-            cg = cg * (1 - co.scorch * 0.76) + 0.11 * co.scorch * 0.76
-            cb = cb * (1 - co.scorch * 0.78) + 0.09 * co.scorch * 0.78
+            cr = cr * (1 - co.scorch * 0.84) + 0.045 * co.scorch * 0.84
+            cg = cg * (1 - co.scorch * 0.85) + 0.036 * co.scorch * 0.85
+            cb = cb * (1 - co.scorch * 0.86) + 0.030 * co.scorch * 0.86
           }
           if (co.obsidian > 0) {
-            cr = cr * (1 - co.obsidian * 0.88) + 0.10 * co.obsidian * 0.88
-            cg = cg * (1 - co.obsidian * 0.88) + 0.09 * co.obsidian * 0.88
-            cb = cb * (1 - co.obsidian * 0.85) + 0.12 * co.obsidian * 0.85
+            cr = cr * (1 - co.obsidian * 0.94) + 0.020 * co.obsidian * 0.94
+            cg = cg * (1 - co.obsidian * 0.94) + 0.020 * co.obsidian * 0.94
+            cb = cb * (1 - co.obsidian * 0.92) + 0.026 * co.obsidian * 0.92
           }
+        }
+
+        if (highRes && this.isVertexNearCraterOrCutout(ch, wx, wz, step)) {
+          craterProx[vi] = 1.0
         }
 
         positions[vi * 3] = wx
@@ -556,7 +789,6 @@ export class TerrainChunkManager {
     const maxIndices = res * res * 6 + 4 * res * 6
     const indices = new Uint16Array(maxIndices)
     let idxWrite = 0
-    const hasCutouts = ch.cutouts.length > 0
     for (let iz = 0; iz < res; iz++) {
       const cellMidZ = ch.minZ + (iz + 0.5) * step
       for (let ix = 0; ix < res; ix++) {
@@ -591,6 +823,7 @@ export class TerrainChunkManager {
       colors[sv * 3 + 2] = colors[srcVi * 3 + 2]
       uvs[sv * 2] = uvs[srcVi * 2]
       uvs[sv * 2 + 1] = uvs[srcVi * 2 + 1]
+      craterProx[sv] = craterProx[srcVi]
       return sv++
     }
 
@@ -598,6 +831,7 @@ export class TerrainChunkManager {
     const northBase = sv
     for (let ix = 0; ix <= res; ix++) copySkirtVert(ix)
     for (let ix = 0; ix < res; ix++) {
+      if (hasCutouts && this.isInsideCutout(ch, ch.minX + (ix + 0.5) * step, ch.minZ)) continue
       const t0 = ix
       const t1 = ix + 1
       const s0 = northBase + ix
@@ -613,6 +847,12 @@ export class TerrainChunkManager {
     const southBase = sv
     for (let ix = 0; ix <= res; ix++) copySkirtVert(res * n + ix)
     for (let ix = 0; ix < res; ix++) {
+      if (
+        hasCutouts &&
+        this.isInsideCutout(ch, ch.minX + (ix + 0.5) * step, ch.minZ + OPEN_WORLD_CHUNK_SIZE)
+      ) {
+        continue
+      }
       const t0 = res * n + ix
       const t1 = t0 + 1
       const s0 = southBase + ix
@@ -628,6 +868,7 @@ export class TerrainChunkManager {
     const westBase = sv
     for (let iz = 0; iz <= res; iz++) copySkirtVert(iz * n)
     for (let iz = 0; iz < res; iz++) {
+      if (hasCutouts && this.isInsideCutout(ch, ch.minX, ch.minZ + (iz + 0.5) * step)) continue
       const t0 = iz * n
       const t1 = (iz + 1) * n
       const s0 = westBase + iz
@@ -643,6 +884,12 @@ export class TerrainChunkManager {
     const eastBase = sv
     for (let iz = 0; iz <= res; iz++) copySkirtVert(iz * n + res)
     for (let iz = 0; iz < res; iz++) {
+      if (
+        hasCutouts &&
+        this.isInsideCutout(ch, ch.minX + OPEN_WORLD_CHUNK_SIZE, ch.minZ + (iz + 0.5) * step)
+      ) {
+        continue
+      }
       const t0 = iz * n + res
       const t1 = (iz + 1) * n + res
       const s0 = eastBase + iz
@@ -660,6 +907,7 @@ export class TerrainChunkManager {
     geo.setAttribute('normal', new T.BufferAttribute(normals, 3))
     geo.setAttribute('color', new T.BufferAttribute(colors, 3))
     geo.setAttribute('uv', new T.BufferAttribute(uvs, 2))
+    geo.setAttribute('aCraterProx', new T.BufferAttribute(craterProx, 1))
     geo.setIndex(new T.BufferAttribute(idxWrite === maxIndices ? indices : indices.subarray(0, idxWrite), 1))
     geo.computeBoundingSphere()
     geo.computeBoundingBox()
@@ -671,17 +919,19 @@ export class TerrainChunkManager {
 
   /**
    * Mount/rebuild Rapier3D physics collider for this chunk:
-   * - Standard chunks use fast `ColliderDesc.heightfield(nrows, ncols, heights, scale)` where
-   *   `heights[ix * (nrows + 1) + iz]` (verified column-major: `ix` along X, `iz` along Z!).
-   * - Chunks with active Nova circular cutouts use a matching perforated `ColliderDesc.trimesh`.
+   * - Untouched chunks use fast 32×32 (4m) `ColliderDesc.heightfield`; cratered/cutout chunks upgrade
+   *   seamlessly to 64×64 (2m) matching LOD0 1:1 so even small M-RPG & barrel craters are genuinely walkable!
+   * - Column-major indexing: `heights[ix * (nrows + 1) + iz]` (`ix` along X, `iz` along Z!).
+   * - Chunks with active Nova circular cutouts use a matching perforated 64×64 `ColliderDesc.trimesh`.
    */
   private mountChunkCollider(ch: ChunkState) {
     this.unmountChunkCollider(ch)
-    const res = LOD_RES[0] // Always high-resolution 32×32 (4m) physics matching LOD0 1:1!
-    const step = OPEN_WORLD_CHUNK_SIZE / res
-    const baseHeights = this.ensureBaseHeights(ch)
-    const n = res + 1
     const hasCraters = ch.craters.length > 0
+    const highRes = hasCraters || ch.cutouts.length > 0
+    const res = highRes ? CRATER_PHYS_RES : LOD_RES[0]
+    const step = OPEN_WORLD_CHUNK_SIZE / res
+    const baseHeights = highRes ? this.ensureBaseHeights64(ch) : this.ensureBaseHeights(ch)
+    const n = res + 1
 
     if (ch.cutouts.length > 0) {
       const verts = new Float32Array(n * n * 3)
@@ -876,17 +1126,108 @@ export class TerrainChunkManager {
     }
   }
 
-  /** Stamp a real, walkable blast crater directly into overlapping heightfield terrain chunks! */
+  private syncCraterTexture() {
+    const buf = this.craterDataBuf
+    const cCount = Math.min(MAX_GPU_TERRAIN_CRATERS, this.gpuCraters.length)
+    const bCount = Math.min(MAX_GPU_BASE_CUTOUTS, this.gpuCutouts.length)
+    this.uCraterCount.value = cCount
+    this.uCutoutCount.value = bCount
+    const row1 = TERRAIN_CRATER_TEX_W * 4
+    const row2 = TERRAIN_CRATER_TEX_W * 8
+
+    for (let i = 0; i < cCount; i++) {
+      const c = this.gpuCraters[i]
+      const o = i * 4
+      buf[o] = c.x
+      buf[o + 1] = c.z
+      buf[o + 2] = c.radius
+      buf[o + 3] = c.depth
+      const o1 = row1 + o
+      buf[o1] = c.mode === 'nova' ? 2 : 1
+      buf[o1 + 1] = c.heat
+      buf[o1 + 2] = c.seed
+      buf[o1 + 3] = c.baseY
+    }
+    for (let i = cCount; i < MAX_GPU_TERRAIN_CRATERS; i++) {
+      const o = i * 4
+      buf[o] = 0
+      buf[o + 1] = 0
+      buf[o + 2] = 0
+      buf[o + 3] = 0
+      const o1 = row1 + o
+      buf[o1] = 0
+      buf[o1 + 1] = 0
+      buf[o1 + 2] = 0
+      buf[o1 + 3] = 0
+    }
+    for (let i = 0; i < bCount; i++) {
+      const cut = this.gpuCutouts[i]
+      const o2 = row2 + i * 4
+      buf[o2] = cut.cx
+      buf[o2 + 1] = cut.cz
+      buf[o2 + 2] = cut.radius
+      buf[o2 + 3] = cut.heat
+    }
+    for (let i = bCount; i < MAX_GPU_BASE_CUTOUTS; i++) {
+      const o2 = row2 + i * 4
+      buf[o2] = 0
+      buf[o2 + 1] = 0
+      buf[o2 + 2] = 0
+      buf[o2 + 3] = 0
+    }
+    this.craterTexture.needsUpdate = true
+  }
+
+  /** Smoothly cool fresh glowing Nova obsidian plasma veins & HE blast embers down to cooled obsidian / charred earth! */
+  updateHeat(worldDt: number) {
+    if (worldDt <= 0) return
+    let dirty = false
+    const buf = this.craterDataBuf
+    const row1 = TERRAIN_CRATER_TEX_W * 4
+    const row2 = TERRAIN_CRATER_TEX_W * 8
+    for (let i = 0; i < this.gpuCraters.length; i++) {
+      const c = this.gpuCraters[i]
+      if (c.heat > 0) {
+        const rate = c.mode === 'nova' ? 0.15 : c.radius >= 6.2 ? 0.11 : 0.22
+        c.heat = Math.max(0, c.heat - worldDt * rate)
+        buf[row1 + i * 4 + 1] = c.heat
+        dirty = true
+      }
+    }
+    for (let i = 0; i < this.gpuCutouts.length; i++) {
+      const cut = this.gpuCutouts[i]
+      if (cut.heat > 0) {
+        cut.heat = Math.max(0, cut.heat - worldDt * 0.14)
+        buf[row2 + i * 4 + 3] = cut.heat
+        dirty = true
+      }
+    }
+    if (dirty) this.craterTexture.needsUpdate = true
+  }
+
+  /** Stamp a real, walkable blast crater directly into overlapping heightfield terrain chunks + GPU shader! */
   stampCrater(x: number, z: number, radius: number, depth: number, mode: 'he' | 'nova') {
     if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(radius) || !Number.isFinite(depth)) return
     const r = Math.max(2.2, Math.min(MAX_CRATER_RADIUS, radius))
     const d = Math.max(0.45, Math.min(5.2, depth))
-    const pad = r * 1.35
+    // Pad covers outer HE radial blast soot halo (`1.82 * r`) so halos never clip at chunk borders!
+    const pad = r * 1.88 + 2.0
     const minGx = this.chunkGx(x - pad)
     const minGz = this.chunkGz(z - pad)
     const maxGx = this.chunkGx(x + pad)
     const maxGz = this.chunkGz(z + pad)
     const stamp: TerrainCraterStamp = { x, z, radius: r, depth: d, mode }
+
+    if (this.gpuCraters.length >= MAX_GPU_TERRAIN_CRATERS) this.gpuCraters.shift()
+    this.gpuCraters.push({
+      ...stamp,
+      heat: 1.0,
+      seed: craterSeedFor(x, z, r),
+      baseY: sampleTerrainHeight(x, z),
+    })
+    this._craterVersion++
+    this.syncCraterTexture()
+
     let physicsChanged = false
     for (let gz = minGz; gz <= maxGz; gz++) {
       for (let gx = minGx; gx <= maxGx; gx++) {
@@ -908,14 +1249,17 @@ export class TerrainChunkManager {
 
   /** Clear all open-terrain craters inside a base zone (used when Nanite Repair / Rebuild restores a base!). */
   clearCratersInZone(cx: number, cz: number, radius: number) {
-    // `stampCrater` copies a stamp into every chunk within `r * 1.35` of its center, and the zone
-    // filter matches craters up to `r * 0.5` beyond `radius` — scan the full `r * 1.85` reach so no
+    // `stampCrater` copies a stamp into every chunk within `r * 1.88 + 2` of its center, and the zone
+    // filter matches craters up to `r * 0.5` beyond `radius` — scan full `r * 2.45 + 4` reach so no
     // chunk-seam half-crater copy is ever sheared or resurrected as a Save/Load zombie!
-    const pad = radius + MAX_CRATER_RADIUS * 1.85 + 1
+    const pad = radius + MAX_CRATER_RADIUS * 2.45 + 4
     const minGx = this.chunkGx(cx - pad)
     const minGz = this.chunkGz(cz - pad)
     const maxGx = this.chunkGx(cx + pad)
     const maxGz = this.chunkGz(cz + pad)
+    const prevGpu = this.gpuCraters.length
+    this.gpuCraters = this.gpuCraters.filter((c) => Math.hypot(c.x - cx, c.z - cz) > radius + c.radius * 0.5)
+    let anyChanged = this.gpuCraters.length !== prevGpu
     let physicsChanged = false
     for (let gz = minGz; gz <= maxGz; gz++) {
       for (let gx = minGx; gx <= maxGx; gx++) {
@@ -924,6 +1268,7 @@ export class TerrainChunkManager {
         const before = ch.craters.length
         ch.craters = ch.craters.filter((c) => Math.hypot(c.x - cx, c.z - cz) > radius + c.radius * 0.5)
         if (ch.craters.length !== before) {
+          anyChanged = true
           ch.dirtyVisual = true
           ch.dirtyPhysics = true
           this.rebuildChunkMesh(ch)
@@ -934,18 +1279,34 @@ export class TerrainChunkManager {
         }
       }
     }
+    if (anyChanged) {
+      this._craterVersion++
+      this.syncCraterTexture()
+    }
     if (physicsChanged) this.syncBroadphase()
   }
 
   /** Toggle a circular Nova mega-crater cutout around a cratered base pad (restored cleanly on rebuild!). */
   setBaseCutouts(cutouts: readonly TerrainCutoutCircle[]) {
+    const prevByKey = new Map<string, number>()
+    for (const old of this.gpuCutouts) {
+      prevByKey.set(`${old.cx.toFixed(1)},${old.cz.toFixed(1)}`, old.heat)
+    }
+    this.gpuCutouts = cutouts.slice(0, MAX_GPU_BASE_CUTOUTS).map((c) => ({
+      cx: c.cx,
+      cz: c.cz,
+      radius: c.radius,
+      heat: c.heat ?? prevByKey.get(`${c.cx.toFixed(1)},${c.cz.toFixed(1)}`) ?? 0,
+    }))
+    this.syncCraterTexture()
+
     let physicsChanged = false
     for (const ch of this.chunks) {
       const relevant: TerrainCutoutCircle[] = []
       for (const c of cutouts) {
         const nearX = Math.max(ch.minX, Math.min(ch.minX + OPEN_WORLD_CHUNK_SIZE, c.cx))
         const nearZ = Math.max(ch.minZ, Math.min(ch.minZ + OPEN_WORLD_CHUNK_SIZE, c.cz))
-        if (Math.hypot(nearX - c.cx, nearZ - c.cz) <= c.radius + 6) {
+        if (Math.hypot(nearX - c.cx, nearZ - c.cz) <= c.radius + 8) {
           relevant.push(c)
         }
       }
@@ -968,7 +1329,10 @@ export class TerrainChunkManager {
         }
       }
     }
-    if (physicsChanged) this.syncBroadphase()
+    if (physicsChanged) {
+      this._craterVersion++
+      this.syncBroadphase()
+    }
   }
 
   /** Export deduplicated open-terrain craters for Save/Load persistence. */
@@ -988,6 +1352,7 @@ export class TerrainChunkManager {
 
   /** Clear all craters & restore from saved list. */
   importCraters(stamps: readonly TerrainCraterStamp[]) {
+    this.gpuCraters.length = 0
     for (const ch of this.chunks) {
       if (ch.craters.length > 0) {
         ch.craters = []
@@ -1014,7 +1379,14 @@ export class TerrainChunkManager {
         depth: Math.max(0.45, Math.min(5.2, s.depth)),
         mode: s.mode === 'nova' ? 'nova' : 'he',
       }
-      const pad = clean.radius * 1.35
+      if (this.gpuCraters.length >= MAX_GPU_TERRAIN_CRATERS) this.gpuCraters.shift()
+      this.gpuCraters.push({
+        ...clean,
+        heat: 0,
+        seed: craterSeedFor(clean.x, clean.z, clean.radius),
+        baseY: sampleTerrainHeight(clean.x, clean.z),
+      })
+      const pad = clean.radius * 1.78 + 2.0
       const minGx = this.chunkGx(clean.x - pad)
       const minGz = this.chunkGz(clean.z - pad)
       const maxGx = this.chunkGx(clean.x + pad)
@@ -1029,6 +1401,8 @@ export class TerrainChunkManager {
         }
       }
     }
+    this._craterVersion++
+    this.syncCraterTexture()
     let physicsChanged = false
     for (const ch of this.chunks) {
       if (ch.dirtyVisual) this.rebuildChunkMesh(ch)
@@ -1078,6 +1452,8 @@ export class TerrainChunkManager {
       this.unmountChunkCollider(ch)
       ch.mesh.geometry.dispose()
       ch.baseHeights = null
+      ch.baseHeights64 = null
+      ch.baseHeights96 = null
       ch.baseNormals = null
       ch.baseColors = null
     }
@@ -1087,7 +1463,10 @@ export class TerrainChunkManager {
     this.pendingSyncChunks.clear()
     this._desiredPhysics.clear()
     this._nonDesiredMounted.length = 0
+    this.gpuCraters.length = 0
+    this.gpuCutouts.length = 0
     this.splatTexture.dispose()
+    this.craterTexture.dispose()
     this.material.dispose()
     this.root.parent?.remove(this.root)
   }
