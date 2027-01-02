@@ -356,14 +356,24 @@ export class CorridorEventSystem {
   }
 
   /** Pick a scenic open-corridor spot reasonably close to the player (or random if none near). */
-  pickCorridorSpot(preferNear?: Vec): { x: number; z: number; region: string } {
+  pickCorridorSpot(preferNear?: Vec, minDist = 0): { x: number; z: number; region: string } {
     if (preferNear) {
-      const scored = CORRIDOR_EVENT_SPOTS.map((s) => {
-        const d = Math.hypot(s.x - preferNear.x, s.z - preferNear.z)
-        // Prefer 130m–320m away so player can spot the sky-beam/flare and rush over!
-        const score = Math.abs(d - 205) + Math.random() * 65
-        return { s, score }
-      }).sort((a, b) => a.score - b.score)
+      const candidates =
+        minDist > 0
+          ? CORRIDOR_EVENT_SPOTS.filter(
+              (s) => Math.hypot(s.x - preferNear.x, s.z - preferNear.z) >= minDist,
+            )
+          : CORRIDOR_EVENT_SPOTS
+      const pool = candidates.length > 0 ? candidates : CORRIDOR_EVENT_SPOTS
+      const targetDist = Math.max(205, minDist + 35)
+      const scored = pool
+        .map((s) => {
+          const d = Math.hypot(s.x - preferNear.x, s.z - preferNear.z)
+          // Prefer horizon distance so player spots the sky-beam/flare and rides in cleanly without pop-in!
+          const score = Math.abs(d - targetDist) + Math.random() * 65
+          return { s, score }
+        })
+        .sort((a, b) => a.score - b.score)
       return scored[0].s
     }
     return CORRIDOR_EVENT_SPOTS[Math.floor(Math.random() * CORRIDOR_EVENT_SPOTS.length)]

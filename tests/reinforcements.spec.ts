@@ -307,10 +307,19 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
       if (!b.anatomy.alive) dropped++
     }
     run(10)
+    const reinfPriv = g.reinforcements as unknown as {
+      flare: { active: boolean }
+      prepBeacon: { active: boolean }
+    }
     const callerIdx = g.mission.qrfCallerBotIdx
-    const qrfFlareStarted = callerIdx >= 0 && g.bots[callerIdx]?.ai.qrfCallTimer > 0
+    // During pre-launch windup: on-caller prep beacon is lit while sky flare has NOT launched yet!
+    const qrfFlareStarted =
+      callerIdx >= 0 &&
+      g.bots[callerIdx]?.ai.qrfCallTimer > 0 &&
+      reinfPriv.prepBeacon.active &&
+      !reinfPriv.flare.active
 
-    // Kill the flare caller before 3.2s expires -> QRF CALL INTERCEPTED!
+    // Kill the caller BEFORE the 3.2s pre-launch window expires -> QRF CALL INTERCEPTED (zero sky flare)!
     let qrfIntercepted = false
     if (callerIdx >= 0) {
       const caller = g.bots[callerIdx]
@@ -323,8 +332,57 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
       g.keys.delete('Fire')
       run(8)
       qrfIntercepted =
-        !caller.anatomy.alive && g.mission.qrfIntercepts >= 1 && g.mission.qrfCallerBotIdx === -1
+        !caller.anatomy.alive &&
+        g.mission.qrfIntercepts >= 1 &&
+        g.mission.qrfCallerBotIdx === -1 &&
+        !reinfPriv.prepBeacon.active &&
+        !reinfPriv.flare.active
     }
+
+    // Now allow a second surviving defender to FINISH priming and LAUNCH the crimson sky flare,
+    // then immediately kill them right after the flare is in the air -> flare STAYS active & QRF STILL arrives!
+    g.mission.dynamicQrfCooldown = 0
+    run(10)
+    const caller2Idx = g.mission.qrfCallerBotIdx
+    const qrfBeforeFlareCommit = g.reinforcements.enemyQrfDispatched
+    const interceptsBeforeCommit = g.mission.qrfIntercepts
+    const enemiesBeforeFlareCommit = g.bots.filter((b) => b.team === 'enemy').length
+    // Step until the caller completes priming and launches the rising sky flare (~3.2s)
+    for (let t = 0; t < 240 && !reinfPriv.flare.active; t++) g.tick()
+    const flareLaunchedOnCommit =
+      reinfPriv.flare.active &&
+      !reinfPriv.prepBeacon.active &&
+      g.reinforcements.enemyQrfDispatched === qrfBeforeFlareCommit + 1 &&
+      g.reinforcements.activeGunshipCount >= 1
+    // Immediately eliminate the caller while the flare is soaring in the sky!
+    let callerKilledPostFlare = false
+    if (caller2Idx >= 0 && g.bots[caller2Idx]?.anatomy.alive) {
+      const c2 = g.bots[caller2Idx]
+      const cp2 = c2.body.translation()
+      g.player.setTranslation(new V(cp2.x, cp2.y, cp2.z + 2.0), true)
+      g.world.propagateModifiedBodyPositionsToColliders()
+      g.selectWeapon('k50')
+      g.mags[g.kit] = 5
+      g.reload = 0
+      g.cooldown = 0
+      g.sync(1)
+      const headPt2 = new V()
+      c2.model.head.getWorldPosition(headPt2)
+      headPt2.y += 0.14
+      aimAt(headPt2)
+      g.key('Fire')
+      run(4)
+      g.keys.delete('Fire')
+      run(6)
+      callerKilledPostFlare = !c2.anatomy.alive
+    }
+    // Killing the caller after flare launch must NOT cancel the mid-air flare or abort the QRF gunship!
+    const flareKeptAfterPostKill =
+      reinfPriv.flare.active && g.mission.qrfIntercepts === interceptsBeforeCommit
+    run(220) // Gunship approaches, hovers & fast-ropes reinforcements even though caller is dead!
+    const qrfArrivedAfterPostFlareKill =
+      g.bots.filter((b) => b.team === 'enemy').length > enemiesBeforeFlareCommit
+    run(240) // Let committed gunship exit cleanly before direct gunship dispatch test below!
 
     // Dispatch Armored QRF Gunship directly -> approaches, hovers, fast-ropes troopers, and exits cleanly!
     const enemiesBeforeQrf = g.bots.filter((b) => b.team === 'enemy').length
@@ -452,6 +510,10 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
       missionMultiDropAllies,
       qrfFlareStarted,
       qrfIntercepted,
+      flareLaunchedOnCommit,
+      callerKilledPostFlare,
+      flareKeptAfterPostKill,
+      qrfArrivedAfterPostFlareKill,
       gunshipDispatched,
       gunshipActiveDuringApproach,
       qrfTroopersLanded,
@@ -492,6 +554,10 @@ test('reinforcements simulation: orbital drop pods, autonomous friendly AI vs en
   expect(res.missionMultiDropAllies).toBe(true)
   expect(res.qrfFlareStarted).toBe(true)
   expect(res.qrfIntercepted).toBe(true)
+  expect(res.flareLaunchedOnCommit).toBe(true)
+  expect(res.callerKilledPostFlare).toBe(true)
+  expect(res.flareKeptAfterPostKill).toBe(true)
+  expect(res.qrfArrivedAfterPostFlareKill).toBe(true)
   expect(res.gunshipDispatched).toBe(true)
   expect(res.gunshipActiveDuringApproach).toBe(true)
   expect(res.qrfTroopersLanded).toBe(true)

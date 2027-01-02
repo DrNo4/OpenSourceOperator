@@ -14780,7 +14780,7 @@ test('hardening invariants (H1-H5, H7-H9): Frontier splice/territory/reset/QRF/g
     const h4WallRebarCleared = remainingCitadelWallRebar === 0
 
     // ------------------------------------------------------------------
-    // H5: QRF caller paralysis fix, comms flare cancel & gunship pool hijack protection
+    // H5: QRF caller paralysis fix, comms prep-beacon cancel & gunship pool hijack protection
     // ------------------------------------------------------------------
     g.reset()
     g.settings.god = true
@@ -14792,9 +14792,10 @@ test('hardening invariants (H1-H5, H7-H9): Frontier splice/territory/reset/QRF/g
     g.territory.qrfCallerBaseId = 'relay'
     g.territory.qrfCallRemaining = 2.8
     relayCaller.ai.qrfCallTimer = 2.8
-    g.reinforcements.launchQrfFlare(new V(-74, 3.2, -4), g.fx)
+    g.reinforcements.updateQrfPrepBeacon(new V(-74, 3.2, -4), 0.15)
     const reinfAny = g.reinforcements as unknown as {
       flare: { active: boolean }
+      prepBeacon: { active: boolean }
       gunships: { lz: InstanceType<typeof V>; phase: string; troopers: unknown[] }[]
     }
     const valkComms = g.sector.stronghold!.subsystems.find(
@@ -14816,26 +14817,26 @@ test('hardening invariants (H1-H5, H7-H9): Frontier splice/territory/reset/QRF/g
     const h5CommsCancelledFlare =
       relayCaller.ai.qrfCallTimer === 0 &&
       g.territory.qrfCallerBotIdx === -1 &&
-      !reinfAny.flare.active
+      !reinfAny.prepBeacon.active
 
-    // Toggle QRF off mid-call -> caller released, flare cancelled, zero false intercept count
+    // Toggle QRF off mid-call -> caller released, prep beacon cancelled, zero false intercept count
     const outCallerIdx = g.bots.findIndex((b) => b.team === 'enemy' && b.anatomy.alive && b.ai.baseId === 'outpost')
     const outCaller = g.bots[outCallerIdx]
     g.territory.qrfCallerBotIdx = outCallerIdx
     g.territory.qrfCallerBaseId = 'outpost'
     g.territory.qrfCallRemaining = 2.5
     outCaller.ai.qrfCallTimer = 2.5
-    g.reinforcements.launchQrfFlare(new V(0, 0, 72), g.fx)
+    g.reinforcements.updateQrfPrepBeacon(new V(0, 0, 72), 0.25)
     const interceptsBefore = g.territory.qrfIntercepts
     g.settings.enemyReinforcements = 'off'
     g.tick()
     const h5ToggleOffUnstuck =
       outCaller.ai.qrfCallTimer === 0 &&
       g.territory.qrfCallerBotIdx === -1 &&
-      !reinfAny.flare.active &&
+      !reinfAny.prepBeacon.active &&
       g.territory.qrfIntercepts === interceptsBefore
 
-    // Same-tick capture-abort on Base A + new QRF start on Base B must NOT extinguish Base B's fresh flare!
+    // Same-tick capture-abort on Base A + new QRF start on Base B must NOT extinguish Base B's fresh prep beacon!
     g.settings.enemyReinforcements = 'missions'
     const outCapBase = g.territory.getBase('outpost')!
     const depBase = g.territory.getBase('depot')!
@@ -14848,7 +14849,7 @@ test('hardening invariants (H1-H5, H7-H9): Frontier splice/territory/reset/QRF/g
     g.territory.qrfCallerBaseId = 'outpost'
     g.territory.qrfCallRemaining = 2.5
     outCaller.ai.qrfCallTimer = 2.5
-    g.reinforcements.launchQrfFlare(new V(0, 0, 72), g.fx)
+    g.reinforcements.updateQrfPrepBeacon(new V(0, 0, 72), 0.25)
     // Make Depot alerted & eligible with a nearby friendly so Section 3 starts Depot's QRF on the exact same tick
     depBase.alerted = true
     depBase.qrfCooldown = 0
@@ -14867,9 +14868,10 @@ test('hardening invariants (H1-H5, H7-H9): Frontier splice/territory/reset/QRF/g
     const h5SameTickAbortThenStartKeepsFlare =
       outCaller.ai.qrfCallTimer === 0 &&
       g.territory.qrfCallerBaseId === 'depot' &&
-      reinfAny.flare.active
+      reinfAny.prepBeacon.active &&
+      !reinfAny.flare.active
     // Clear Depot QRF caller cleanly before gunship pool test
-    g.reinforcements.cancelQrfFlare()
+    g.reinforcements.clearQrfPrepBeacon()
     g.territory.qrfCallerBotIdx = -1
     g.territory.qrfCallerBaseId = null
     g.territory.qrfCallRemaining = 0
