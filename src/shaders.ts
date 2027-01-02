@@ -1337,11 +1337,12 @@ export function createHardLightShieldMaterial(): T.ShaderMaterial {
  * Touchdown Holographic Tactical Sonar Ring shader:
  * Crisp double-edged cyan radar sweep with degree tick marks and hex wake trailing behind the front.
  */
-export function createDropPodSonarMaterial(): T.ShaderMaterial {
+export function createDropPodSonarMaterial(colorHex = 0x2ee0ff): T.ShaderMaterial {
   return new T.ShaderMaterial({
     uniforms: {
       uProgress: { value: 0.0 },
       uTime: { value: 0.0 },
+      uColor: { value: new T.Color(colorHex) },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -1353,6 +1354,7 @@ export function createDropPodSonarMaterial(): T.ShaderMaterial {
     fragmentShader: /* glsl */ `
       uniform float uProgress;
       uniform float uTime;
+      uniform vec3 uColor;
       varying vec2 vUv;
       ${GLSL_HEX_GRID}
 
@@ -1379,8 +1381,8 @@ export function createDropPodSonarMaterial(): T.ShaderMaterial {
         float intensity = (primary * 1.35 + echo + ticks + hexLine) * fade;
         if (intensity <= 0.004) discard;
 
-        vec3 col = mix(vec3(0.18, 0.88, 1.0), vec3(0.92, 1.0, 1.0), clamp(primary * 0.85, 0.0, 1.0));
-        gl_FragColor = vec4(col * 2.25 * intensity, clamp(intensity, 0.0, 0.92));
+        vec3 col = mix(uColor, vec3(0.96, 1.0, 1.0), clamp(primary * 0.85, 0.0, 1.0));
+        gl_FragColor = vec4(col * 1.75 * intensity, clamp(intensity, 0.0, 0.9));
       }
     `,
     transparent: true,
@@ -1396,19 +1398,27 @@ export type NaniteDissolveUniforms = {
   uDissolve: { value: number }
   uTime: { value: number }
   uBaseY: { value: number }
+  uHeightSpan?: { value: number }
+  uColor?: { value: T.Color }
 }
 
+const DEFAULT_NANITE_COLOR = new T.Color(0x2eeaff)
+
 /**
- * Inject Aegis IP-Denial Nanite Reclamation hex-grid dissolve shader into a plinth PBR MeshStandardMaterial.
+ * Inject Aegis IP-Denial Nanite Reclamation hex-grid dissolve shader into a plinth or rubble PBR MeshStandardMaterial.
  * At uDissolve = 0: renders as normal PBR armor. As uDissolve sweeps 0 -> 1: peels away hex tiles top-down
- * along a unified world-height white-cyan ionized reclamation scanline!
+ * along a unified world-height white-cyan (or faction-tinted) ionized reclamation scanline!
  */
 export function applyNaniteDissolveShader(mat: T.MeshStandardMaterial, uniforms: NaniteDissolveUniforms) {
-  mat.customProgramCacheKey = () => 'oso-pod-nanite-dissolve-v1'
+  const heightSpanU = uniforms.uHeightSpan ?? { value: 1.02 }
+  const colorU = uniforms.uColor ?? { value: DEFAULT_NANITE_COLOR }
+  mat.customProgramCacheKey = () => 'oso-pod-nanite-dissolve-v2'
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uDissolve = uniforms.uDissolve
     shader.uniforms.uTime = uniforms.uTime
     shader.uniforms.uBaseY = uniforms.uBaseY
+    shader.uniforms.uHeightSpan = heightSpanU
+    shader.uniforms.uNaniteColor = colorU
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -1431,6 +1441,8 @@ export function applyNaniteDissolveShader(mat: T.MeshStandardMaterial, uniforms:
         uniform float uDissolve;
         uniform float uTime;
         uniform float uBaseY;
+        uniform float uHeightSpan;
+        uniform vec3 uNaniteColor;
         varying vec3 vNaniteLocalPos;
         varying float vNaniteWorldY;
         ${GLSL_HEX_GRID}`,
@@ -1440,21 +1452,654 @@ export function applyNaniteDissolveShader(mat: T.MeshStandardMaterial, uniforms:
         `#include <emissivemap_fragment>
         if (uDissolve > 0.001) {
           float relY = vNaniteWorldY - uBaseY;
-          vec2 hexCoord = vec2(vNaniteLocalPos.x * 6.8 + vNaniteLocalPos.z * 5.2, relY * 9.2);
+          float span = max(0.35, uHeightSpan);
+          float hexScale = span > 1.6 ? 2.4 : 6.8;
+          vec2 hexCoord = vec2((vNaniteLocalPos.x + vNaniteLocalPos.z * 0.76) * hexScale, relY * (hexScale * 1.32));
           vec4 hx = osoHexGrid(hexCoord);
           float cellRand = fract(sin(dot(hx.yz, vec2(127.1, 311.7))) * 43758.5453);
           float hexBorder = 1.0 - smoothstep(0.03, 0.11, hx.x);
-          // Sweep top-down across plinth (relY in -0.04..0.98) with staggered per-hex-tile vaporization
-          float hNorm = clamp((relY + 0.04) / 1.02, 0.0, 1.0);
-          float mask = (1.0 - hNorm) + cellRand * 0.16;
-          float front = uDissolve * 1.24 - 0.04;
+          // Sweep top-down across structure with staggered per-hex-tile vaporization
+          float hNorm = clamp((relY + 0.04) / span, 0.0, 1.0);
+          float mask = (1.0 - hNorm) + cellRand * 0.18;
+          float front = uDissolve * 1.26 - 0.04;
           if (mask < front) discard;
           float distToFront = mask - front;
-          float band = 1.0 - smoothstep(0.0, 0.16, distToFront);
-          float hotLip = 1.0 - smoothstep(0.0, 0.045, distToFront);
-          vec3 naniteCol = mix(vec3(0.18, 0.92, 1.0), vec3(0.95, 1.0, 1.0), hotLip);
+          float band = 1.0 - smoothstep(0.0, 0.18, distToFront);
+          float hotLip = 1.0 - smoothstep(0.0, 0.05, distToFront);
+          vec3 naniteCol = mix(uNaniteColor, vec3(0.96, 1.0, 1.0), hotLip);
           totalEmissiveRadiance += naniteCol * (band * (1.35 + hexBorder * 2.5) + hotLip * 3.6);
         }`,
       )
   }
+}
+
+export type OmnimatterPrintUniforms = {
+  uBuildY: { value: number }
+  uPadY: { value: number }
+  uMaxH: { value: number }
+  uCenter: { value: T.Vector3 }
+  uRadialRadius: { value: number }
+  uRadialMode: { value: number }
+  uTime: { value: number }
+  uColorA: { value: T.Color }
+  uColorB: { value: T.Color }
+  uVerifyWave: { value: number }
+}
+
+/**
+ * Inject Aegis/Syndicate Omnimatter 3D-Printing & Hex-Lattice Materialization shader into cloned PBR base
+ * materials: builds real concrete, steel, silos, bunkers, and turrets bottom-up (or foundation slabs
+ * radially outward across craters) with staggered analytical hexagonal tiles, a blazing laser-sintering
+ * leading lip, cooling circuit veins, and an Act 4 structural verification pulse!
+ */
+export function applyOmnimatterPrintShader(
+  mat: T.MeshStandardMaterial,
+  uniforms: OmnimatterPrintUniforms,
+) {
+  mat.customProgramCacheKey = () => 'oso-omnimatter-print-v1'
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uBuildY = uniforms.uBuildY
+    shader.uniforms.uPadY = uniforms.uPadY
+    shader.uniforms.uMaxH = uniforms.uMaxH
+    shader.uniforms.uCenter = uniforms.uCenter
+    shader.uniforms.uRadialRadius = uniforms.uRadialRadius
+    shader.uniforms.uRadialMode = uniforms.uRadialMode
+    shader.uniforms.uTime = uniforms.uTime
+    shader.uniforms.uColorA = uniforms.uColorA
+    shader.uniforms.uColorB = uniforms.uColorB
+    shader.uniforms.uVerifyWave = uniforms.uVerifyWave
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vOmniWorldPos;
+        varying vec3 vOmniWorldNorm;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vec4 omniWp = modelMatrix * vec4(transformed, 1.0);
+        vOmniWorldPos = omniWp.xyz;
+        vOmniWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`,
+      )
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uBuildY;
+        uniform float uPadY;
+        uniform float uMaxH;
+        uniform vec3 uCenter;
+        uniform float uRadialRadius;
+        uniform float uRadialMode;
+        uniform float uTime;
+        uniform vec3 uColorA;
+        uniform vec3 uColorB;
+        uniform float uVerifyWave;
+        varying vec3 vOmniWorldPos;
+        varying vec3 vOmniWorldNorm;
+        ${GLSL_HEX_GRID}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec3 osoPrintGlow = vec3(0.0);
+        {
+          vec3 an = abs(normalize(vOmniWorldNorm));
+          vec2 triUv = an.y > 0.65
+            ? vOmniWorldPos.xz * 1.28
+            : (an.x > an.z ? vOmniWorldPos.zy : vOmniWorldPos.xy) * 1.42;
+          vec4 hx = osoHexGrid(triUv);
+          float cellRand = fract(sin(dot(hx.yz, vec2(127.1, 311.7))) * 43758.5453);
+          float hexBorder = 1.0 - smoothstep(0.018, 0.072, hx.x);
+          float relY = vOmniWorldPos.y - uPadY;
+          float radDist = length(vOmniWorldPos.xz - uCenter.xz);
+
+          if (uRadialMode > 0.5) {
+            // Radial outward crater-bridging Omnimatter foundation print
+            float hexStagger = cellRand * 2.35 + sin(radDist * 0.55 - uTime * 3.4) * 0.16;
+            float frontR = uRadialRadius - hexStagger;
+            if (radDist > frontR) discard;
+            float behind = frontR - radDist;
+            float hotLip = 1.0 - smoothstep(0.0, 0.42, behind);
+            float cureBand = 1.0 - smoothstep(0.0, 3.6, behind);
+            float solidT = smoothstep(0.28, 2.5, behind);
+            vec3 rawMatter = mix(vec3(0.025, 0.055, 0.085), uColorA * 0.16, 0.35);
+            diffuseColor.rgb = mix(rawMatter, diffuseColor.rgb, solidT);
+            float shimmer = 0.72 + 0.28 * sin(uTime * 8.5 + cellRand * 18.0);
+            osoPrintGlow += uColorA * (cureBand * (0.14 + hexBorder * 1.85) * shimmer);
+            osoPrintGlow += uColorB * (hotLip * (1.75 + hexBorder * 1.35));
+          } else {
+            // Bottom-up volumetric architectural Omnimatter fabrication with subtle radial crown lag
+            float radialLag = radDist * 0.028;
+            float effBuildY = (uBuildY - uPadY) - radialLag;
+            float cellH = relY + cellRand * 0.85;
+            if (cellH > effBuildY) discard;
+            float below = effBuildY - cellH;
+            float hotLip = 1.0 - smoothstep(0.0, 0.28, below);
+            float cureBand = 1.0 - smoothstep(0.0, 2.45, below);
+            float solidT = smoothstep(0.20, 1.65, below);
+            // Rich dark ionized carbon-lattice precursor cools dramatically into sunlit PBR concrete & steel!
+            vec3 rawMatter = mix(vec3(0.022, 0.048, 0.075), uColorA * 0.15, 0.32);
+            diffuseColor.rgb = mix(rawMatter, diffuseColor.rgb, solidT);
+            float striations = 0.65 + 0.35 * sin(relY * 22.0 - uTime * 9.0);
+            float shimmer = 0.72 + 0.28 * sin(uTime * 11.0 + cellRand * 21.0);
+            osoPrintGlow += uColorA * (cureBand * (0.15 * striations + hexBorder * 2.15) * shimmer);
+            osoPrintGlow += uColorB * (hotLip * (2.05 + hexBorder * 1.45));
+          }
+
+          // Act 4 rapid integrity-check verification sweep right before completion lock-in!
+          if (uVerifyWave >= 0.0) {
+            float vTarget = uVerifyWave * (uMaxH + 3.2) - 1.0;
+            float vBand = exp(-abs(relY - vTarget) * 2.3);
+            vec3 verifyCol = mix(uColorA, uColorB, 0.35);
+            osoPrintGlow += verifyCol * vBand * (0.55 + hexBorder * 2.15);
+          }
+        }`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += osoPrintGlow;`,
+      )
+  }
+}
+
+/**
+ * Emissive / glass companion shader for mirrored banners, watchtower beacons, floodlights & glass
+ * during Omnimatter Base Reconstruction — powers on seamlessly as the build plane crosses each piece!
+ */
+export function createOmnimatterEmissivePrintMaterial(
+  colorHex: number,
+  uniforms: OmnimatterPrintUniforms,
+  intensity = 1.95,
+  opacity = 1.0,
+): T.ShaderMaterial {
+  const baseCol = new T.Color(colorHex)
+  return new T.ShaderMaterial({
+    uniforms: {
+      uBaseColor: { value: baseCol },
+      uIntensity: { value: intensity },
+      uOpacity: { value: opacity },
+      uBuildY: uniforms.uBuildY,
+      uPadY: uniforms.uPadY,
+      uMaxH: uniforms.uMaxH,
+      uCenter: uniforms.uCenter,
+      uTime: uniforms.uTime,
+      uColorA: uniforms.uColorA,
+      uColorB: uniforms.uColorB,
+      uVerifyWave: uniforms.uVerifyWave,
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNorm;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNorm = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uBaseColor;
+      uniform float uIntensity;
+      uniform float uOpacity;
+      uniform float uBuildY;
+      uniform float uPadY;
+      uniform float uMaxH;
+      uniform vec3 uCenter;
+      uniform float uTime;
+      uniform vec3 uColorA;
+      uniform vec3 uColorB;
+      uniform float uVerifyWave;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNorm;
+      ${GLSL_HEX_GRID}
+
+      void main() {
+        vec3 an = abs(normalize(vWorldNorm));
+        vec2 triUv = an.y > 0.65
+          ? vWorldPos.xz * 1.45
+          : (an.x > an.z ? vWorldPos.zy : vWorldPos.xy) * 1.55;
+        vec4 hx = osoHexGrid(triUv);
+        float cellRand = fract(sin(dot(hx.yz, vec2(127.1, 311.7))) * 43758.5453);
+        float hexBorder = 1.0 - smoothstep(0.025, 0.095, hx.x);
+        float relY = vWorldPos.y - uPadY;
+        float radDist = length(vWorldPos.xz - uCenter.xz);
+        float effBuildY = (uBuildY - uPadY) - radDist * 0.032;
+        float cellH = relY + cellRand * 0.62;
+        if (cellH > effBuildY) discard;
+        float below = effBuildY - cellH;
+        float hotLip = 1.0 - smoothstep(0.0, 0.34, below);
+        float cureBand = 1.0 - smoothstep(0.0, 1.6, below);
+        vec3 col = uBaseColor * uIntensity;
+        col += uColorA * cureBand * (0.4 + hexBorder * 1.8) + uColorB * hotLip * 2.6;
+        if (uVerifyWave >= 0.0) {
+          float vTarget = uVerifyWave * (uMaxH + 3.2) - 1.0;
+          float vBand = exp(-abs(relY - vTarget) * 2.1);
+          col += uColorB * vBand * 1.3;
+        }
+        gl_FragColor = vec4(col, uOpacity);
+      }
+    `,
+    transparent: opacity < 0.99,
+    depthWrite: opacity >= 0.99,
+    toneMapped: false,
+  })
+}
+
+export type NaniteBlueprintUniforms = {
+  uTime: { value: number }
+  uRevealRadius: { value: number }
+  uBuildY: { value: number }
+  uPadY: { value: number }
+  uCenter: { value: T.Vector3 }
+  uOpacity: { value: number }
+  uColorA: { value: T.Color }
+  uColorB: { value: T.Color }
+  uIsPartial: { value: number }
+}
+
+/**
+ * Volumetric Holographic CAD Blueprint Projection shader for Aegis/Syndicate Base Reconstruction:
+ * Radiates outward across the ruined footprint as a razor-sharp glowing architectural schematic
+ * hovering directly above the rising solid Omnimatter print plane!
+ */
+export function createNaniteBlueprintMaterial(uniforms: NaniteBlueprintUniforms): T.ShaderMaterial {
+  return new T.ShaderMaterial({
+    uniforms,
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNorm;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNorm = normalize(mat3(modelMatrix) * normal);
+        vec4 mvPos = viewMatrix * wp;
+        vViewNorm = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uRevealRadius;
+      uniform float uBuildY;
+      uniform float uPadY;
+      uniform vec3 uCenter;
+      uniform float uOpacity;
+      uniform vec3 uColorA;
+      uniform vec3 uColorB;
+      uniform float uIsPartial;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNorm;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+      ${GLSL_HEX_GRID}
+
+      void main() {
+        if (uOpacity <= 0.004) discard;
+        vec2 dXZ = vWorldPos.xz - uCenter.xz;
+        float radDist = length(dXZ);
+        if (radDist > uRevealRadius + 0.6) discard;
+
+        float relY = vWorldPos.y - uPadY;
+        float effBuildY = (uBuildY - uPadY) - radDist * 0.032;
+
+        // For full rebuilds: hide blueprint once solid matter finishes printing beneath it!
+        // For partial field repairs: keep a crisp diagnostic laser band riding right along the print front!
+        float aboveMask = 1.0;
+        float frontGlow = 0.0;
+        if (uIsPartial > 0.5) {
+          float distToWave = abs(relY - effBuildY);
+          float bandWin = exp(-distToWave * 0.65);
+          aboveMask = max(bandWin * 1.15, smoothstep(effBuildY - 0.15, effBuildY + 0.35, relY) * 0.42);
+          frontGlow = exp(-distToWave * 3.4);
+        } else {
+          if (relY < effBuildY - 0.28) discard;
+          aboveMask = smoothstep(effBuildY - 0.28, effBuildY + 0.12, relY);
+          frontGlow = exp(-abs(relY - (effBuildY + 0.18)) * 4.2);
+        }
+
+        // Radial holographic reveal leading ring
+        float revealFront = exp(-abs(radDist - uRevealRadius) * 1.85);
+        float revealFade = 1.0 - smoothstep(uRevealRadius - 0.4, uRevealRadius + 0.55, radDist);
+
+        // Crisp grazing Fresnel architectural silhouette contours
+        float ndv = abs(dot(normalize(vViewNorm), normalize(vViewDir)));
+        float fresnel = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.15);
+
+        // Razor-sharp world-space architectural CAD elevation slices + vertical framing grid + fine hex lattice
+        float hSlice = 1.0 - smoothstep(0.0, 0.032, abs(fract(relY * 1.85) - 0.5));
+        float vGridX = 1.0 - smoothstep(0.0, 0.024, abs(fract(vWorldPos.x * 0.55) - 0.5));
+        float vGridZ = 1.0 - smoothstep(0.0, 0.024, abs(fract(vWorldPos.z * 0.55) - 0.5));
+        float vGrid = max(vGridX, vGridZ) * 0.48;
+
+        vec3 an = abs(normalize(vWorldNorm));
+        vec2 hexUv = an.y > 0.65
+          ? vWorldPos.xz * 1.15
+          : (an.x > an.z ? vWorldPos.zy : vWorldPos.xy) * 1.25;
+        vec4 hx = osoHexGrid(hexUv);
+        float hexLine = (1.0 - smoothstep(0.016, 0.052, hx.x)) * 0.42;
+
+        // Ascending holographic telemetry scan pulse
+        float scanWave = exp(-abs(fract(relY * 0.14 - uTime * 0.42) - 0.5) * 22.0) * 0.55;
+        float pulse = 0.88 + 0.12 * sin(uTime * 5.2 + radDist * 0.35);
+
+        float pattern = 0.035 + fresnel * 0.68 + hSlice * 0.55 + vGrid * 0.38 + hexLine * 0.42 + scanWave;
+        float energy = (pattern * aboveMask + frontGlow * 0.95 + revealFront * 0.95) * revealFade * pulse * uOpacity;
+        if (energy <= 0.004) discard;
+
+        vec3 col = mix(uColorA, uColorB, clamp(fresnel * 0.32 + frontGlow * 0.72 + revealFront * 0.65 + hSlice * 0.22, 0.0, 1.0));
+        gl_FragColor = vec4(col * (0.92 + frontGlow * 0.85 + revealFront * 0.75), clamp(energy * 0.58, 0.0, 0.72));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: T.FrontSide,
+    blending: T.AdditiveBlending,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    toneMapped: false,
+  })
+}
+
+/**
+ * Custom GLSL Hex-Lattice Omnimatter Containment Dome shader (replaces basic wireframe sphere):
+ * Seam-free triplanar hex energy grid, ultra-clear center window (Fresnel rim visibility),
+ * synchronized print-elevation energy belt, ascending telemetry waves, and hex-tile completion dissolve!
+ */
+export function createNaniteDomeMaterial(isHostile: boolean): T.ShaderMaterial {
+  const colA = new T.Color(isHostile ? 0xff3614 : 0x0caeff)
+  const colB = new T.Color(isHostile ? 0xffe4a8 : 0xd8fdff)
+  return new T.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+      uBuildNorm: { value: 0 },
+      uDissolve: { value: 0 },
+      uColorA: { value: colA },
+      uColorB: { value: colB },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vLocalPos;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+      void main() {
+        vLocalPos = position;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewNorm = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform float uBuildNorm;
+      uniform float uDissolve;
+      uniform vec3 uColorA;
+      uniform vec3 uColorB;
+      varying vec3 vLocalPos;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+      ${GLSL_HEX_GRID}
+
+      void main() {
+        if (uOpacity <= 0.004) discard;
+        vec3 p = normalize(vLocalPos);
+        float y = clamp(vLocalPos.y, 0.0, 1.0);
+
+        // Seam-free triplanar hexagonal energy lattice across the entire hemisphere (zero pole pinching!)
+        vec3 w = pow(abs(p), vec3(4.0));
+        w /= max(0.0001, w.x + w.y + w.z);
+        vec4 hxX = osoHexGrid(p.zy * 11.0);
+        vec4 hxY = osoHexGrid(p.xz * 11.0);
+        vec4 hxZ = osoHexGrid(p.xy * 11.0);
+        float hexDist = hxX.x * w.x + hxY.x * w.y + hxZ.x * w.z;
+        float hexEdge = 1.0 - smoothstep(0.015, 0.052, hexDist);
+        // Dominant-axis exact hex cell ID for razor-crisp hexagonal tile dissolve (zero corner staircasing!)
+        vec2 domId = (w.x >= w.y && w.x >= w.z) ? hxX.yz : (w.y >= w.z ? hxY.yz : hxZ.yz);
+        float cellRand = fract(sin(dot(domId, vec2(127.1, 311.7))) * 43758.5453);
+
+        // Clean Act 4 bottom-up hexagonal dome vaporization!
+        if (uDissolve > 0.001) {
+          float dMask = y + cellRand * 0.22;
+          float dFront = uDissolve * 1.28 - 0.04;
+          if (dMask < dFront) discard;
+        }
+
+        // Grazing Fresnel: keep center crystal-clear like a museum window so the printing fortress shines inside!
+        float ndv = abs(dot(normalize(vViewNorm), normalize(vViewDir)));
+        float fresnel = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.55);
+
+        // Sleek equatorial energy ring synchronized to active build plane height!
+        float buildBelt = exp(-abs(y - clamp(uBuildNorm, 0.03, 0.92)) * 38.0);
+        // Ascending holographic telemetry pulse bands
+        float scanA = exp(-abs(fract(y * 1.4 - uTime * 0.34) - 0.5) * 30.0) * 0.42;
+        // Crisp ground emitter anchor skirt glow
+        float baseSkirt = 1.0 - smoothstep(0.0, 0.075, y);
+        float cellPulse = 0.65 + 0.35 * sin(uTime * 3.4 + cellRand * 6.2831);
+
+        // Subtle dissolve lip glow during Act 4 release
+        float disLip = uDissolve > 0.001
+          ? exp(-abs((y + cellRand * 0.22) - (uDissolve * 1.28 - 0.04)) * 22.0) * 1.15
+          : 0.0;
+
+        float bodyFill = (0.008 + fresnel * 0.14) * cellPulse;
+        float lattice = hexEdge * (0.075 + fresnel * 0.62 + buildBelt * 0.72 + scanA * 0.45 + baseSkirt * 0.42) * cellPulse;
+        float intensity = (bodyFill + lattice + buildBelt * 0.36 + baseSkirt * 0.28 + disLip) * uOpacity;
+        if (intensity <= 0.003) discard;
+
+        vec3 col = mix(uColorA, uColorB, clamp(buildBelt * 0.65 + fresnel * 0.24 + disLip * 0.65, 0.0, 1.0));
+        gl_FragColor = vec4(col * (1.05 + buildBelt * 0.85 + disLip * 0.95), clamp(intensity * 0.68, 0.0, 0.74));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    blending: T.AdditiveBlending,
+    toneMapped: false,
+  })
+}
+
+/**
+ * Ground-projected holographic CAD calibration grid & rotating telemetry perimeter ring.
+ */
+export function createNaniteGroundGridMaterial(isHostile: boolean): T.ShaderMaterial {
+  const colA = new T.Color(isHostile ? 0xff481c : 0x0cb2ff)
+  const colB = new T.Color(isHostile ? 0xffe4a8 : 0xd8fcff)
+  return new T.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uExpand: { value: 0.1 },
+      uOpacity: { value: 1.0 },
+      uColorA: { value: colA },
+      uColorB: { value: colB },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uExpand;
+      uniform float uOpacity;
+      uniform vec3 uColorA;
+      uniform vec3 uColorB;
+      varying vec2 vUv;
+      ${GLSL_HEX_GRID}
+
+      void main() {
+        vec2 p = vUv * 2.0 - 1.0;
+        float r = length(p);
+        float lim = clamp(uExpand, 0.02, 1.0) * 0.92;
+        if (r > lim + 0.035 || r > 0.985 || uOpacity <= 0.004) discard;
+
+        float ang = dot(p, p) > 1e-10 ? atan(p.y, p.x) : 0.0;
+        // Razor-crisp outer perimeter locking ring + inner secondary telemetry ring
+        float outerRing = exp(-abs(r - lim) * 96.0);
+        float innerRing = exp(-abs(r - lim * 0.88) * 105.0) * 0.48;
+
+        // Rotating segmented corporate compass degree ticks around outer perimeter
+        float tickWave = smoothstep(0.68, 0.95, cos((ang + uTime * 0.18) * 48.0));
+        float tickBand = exp(-abs(r - (lim - 0.028)) * 74.0) * tickWave * 0.72;
+
+        // 4 cardinal tactical alignment brackets slowly counter-rotating
+        float arcWave = smoothstep(0.78, 0.92, abs(cos((ang - uTime * 0.12) * 2.0)));
+        float arcBand = exp(-abs(r - (lim - 0.068)) * 82.0) * arcWave * 0.62;
+
+        // Sweeping radar diagnostic spoke
+        float spokeAng = fract((ang - uTime * 1.15) / 6.2831853);
+        float radarSweep = smoothstep(0.86, 1.0, spokeAng) * (1.0 - smoothstep(lim - 0.015, lim + 0.01, r)) * 0.34;
+
+        // Crisp architectural ground CAD hex-grid projection fading softly from rim inward
+        vec4 hx = osoHexGrid(p * 18.0);
+        float hexLine = 1.0 - smoothstep(0.016, 0.052, hx.x);
+        float hexMask = smoothstep(lim * 0.32, lim * 0.92, r) * (1.0 - smoothstep(lim - 0.01, lim + 0.015, r));
+        float hexGrid = hexLine * (0.24 * hexMask + radarSweep * 0.72);
+
+        float intensity = (outerRing * 1.15 + innerRing + tickBand + arcBand + hexGrid + radarSweep * 0.14) * uOpacity;
+        if (intensity <= 0.004) discard;
+        vec3 col = mix(uColorA, uColorB, clamp(outerRing * 0.72 + tickBand * 0.35, 0.0, 1.0));
+        gl_FragColor = vec4(col * 1.25, clamp(intensity * 0.64, 0.0, 0.74));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    blending: T.AdditiveBlending,
+    toneMapped: false,
+  })
+}
+
+/**
+ * Volumetric Horizontal 3D-Printer Laser Scan Sheet riding at active elevation y = uBuildY inside the dome:
+ * Projects sweeping dual-axis SLA laser lines, concentric ripple pulses, and a bright perimeter weld ring!
+ */
+export function createNaniteScanPlaneMaterial(isHostile: boolean): T.ShaderMaterial {
+  const colA = new T.Color(isHostile ? 0xff4e22 : 0x0cb8ff)
+  const colB = new T.Color(isHostile ? 0xffe8b4 : 0xe4fdff)
+  return new T.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+      uColorA: { value: colA },
+      uColorB: { value: colB },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uColorA;
+      uniform vec3 uColorB;
+      varying vec2 vUv;
+      ${GLSL_HEX_GRID}
+
+      void main() {
+        vec2 p = vUv * 2.0 - 1.0;
+        float r = length(p);
+        if (r > 1.0 || uOpacity <= 0.004) discard;
+
+        // Razor-sleek outer rim locking into containment dome equatorial belt
+        float rim = exp(-abs(r - 0.965) * 68.0) * 0.95;
+        float innerHalo = exp(-abs(r - 0.14) * 20.0) * 0.42;
+
+        // Sweeping stereolithography dual-axis laser scanlines crossing the active print floor!
+        float sweepX = exp(-abs(p.x - sin(uTime * 1.65) * 0.78) * 52.0);
+        float sweepY = exp(-abs(p.y - cos(uTime * 1.25) * 0.78) * 52.0);
+        float lasers = max(sweepX, sweepY) * (1.0 - smoothstep(0.84, 0.98, r)) * 0.85;
+
+        // Outward concentric fabrication phase waves
+        float ripples = pow(max(0.0, 0.5 + 0.5 * cos(r * 28.0 - uTime * 7.5)), 7.0) * (1.0 - r * 0.65) * 0.28;
+
+        // Delicate gossamer hex-grid energy membrane (ultra-clear so architecture shines cleanly!)
+        vec4 hx = osoHexGrid(p * 14.0);
+        float hexEdge = (1.0 - smoothstep(0.016, 0.052, hx.x)) * (0.045 + lasers * 0.52 + ripples * 0.35);
+
+        float edgeFade = 1.0 - smoothstep(0.95, 1.0, r);
+        float intensity = (rim + innerHalo + lasers * 0.62 + ripples + hexEdge) * edgeFade * uOpacity;
+        if (intensity <= 0.003) discard;
+
+        vec3 col = mix(uColorA, uColorB, clamp(rim * 0.55 + lasers * 0.75, 0.0, 1.0));
+        gl_FragColor = vec4(col * 1.25, clamp(intensity * 0.44, 0.0, 0.58));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    blending: T.AdditiveBlending,
+    toneMapped: false,
+  })
+}
+
+/**
+ * Volumetric Laser-Sintering & Orbital Conduit Beam shader:
+ * White-hot core axis, saturated faction plasma sheath, and high-speed traveling energy pulses!
+ */
+export function createFabBeamMaterial(isHostile: boolean): T.ShaderMaterial {
+  const colA = new T.Color(isHostile ? 0xff4e22 : 0x26eaff)
+  const colB = new T.Color(isHostile ? 0xfff0c4 : 0xf2ffff)
+  return new T.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 1.0 },
+      uSpeed: { value: 28.0 },
+      uColorA: { value: colA },
+      uColorB: { value: colB },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewNorm = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform float uSpeed;
+      uniform vec3 uColorA;
+      uniform vec3 uColorB;
+      varying vec2 vUv;
+      varying vec3 vViewNorm;
+      varying vec3 vViewDir;
+
+      void main() {
+        if (uOpacity <= 0.004) discard;
+        float ndv = abs(dot(normalize(vViewNorm), normalize(vViewDir)));
+        float core = pow(clamp(ndv, 0.0, 1.0), 1.55);
+        // High-speed plasma energy pulses racing along the beam toward the contact point!
+        float pulse = 0.68 + 0.32 * cos(vUv.y * 22.0 + uTime * uSpeed);
+        float endFade = smoothstep(0.0, 0.06, vUv.y) * (1.0 - smoothstep(0.94, 1.0, vUv.y));
+        float intensity = (0.18 + core * 0.95) * pulse * endFade * uOpacity;
+        vec3 col = mix(uColorA, uColorB, clamp(core * 0.85, 0.0, 1.0));
+        gl_FragColor = vec4(col * (2.15 + core * 1.6), clamp(intensity, 0.0, 0.95));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    blending: T.AdditiveBlending,
+    toneMapped: false,
+  })
 }
